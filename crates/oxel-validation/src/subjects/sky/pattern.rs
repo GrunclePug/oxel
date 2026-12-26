@@ -68,7 +68,7 @@ pub const RAIN: Rig = Rig::new(
         // The worst cell counts.
         let off = |x: &&f64| (**x - 1.).abs();
         let worst = days.iter().max_by(|x, y| off(x).total_cmp(&off(y)));
-        b.target(&TARGETS, "d-rain", *worst.unwrap());
+        b.target(&TARGETS, "d-rain", *worst.expect("there are twelve days"));
     },
 );
 

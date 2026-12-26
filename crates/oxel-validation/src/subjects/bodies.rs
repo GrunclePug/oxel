@@ -97,12 +97,16 @@ impl Lab {
     fn at(&self, body: Slot) -> [f64; 3] {
         self.bodies
             .pose(&self.world, body)
-            .unwrap()
+            .expect("no body leaves the lab")
             .at
             .relative_to(Location::ZERO)
     }
     fn speed(&self, body: Slot) -> [f64; 3] {
-        let [x, y, z, ..] = self.bodies.state(&self.world, body).unwrap().twist;
+        let [x, y, z, ..] = self
+            .bodies
+            .state(&self.world, body)
+            .expect("no body leaves the lab")
+            .twist;
         [x, y, z]
     }
     fn lead(&mut self, body: Slot, velocity: [f64; 3]) {
@@ -115,7 +119,11 @@ impl Lab {
     }
     /// A joint to a post outside the tank that keeps only these ways fixed.
     fn guide(&mut self, body: Slot, post: Slot, locked: engine::JointAxesMask) -> Link {
-        let [post_at, at] = [post, body].map(|b| self.bodies.pose(&self.world, b).unwrap());
+        let [post_at, at] = [post, body].map(|b| {
+            self.bodies
+                .pose(&self.world, b)
+                .expect("no body leaves the lab")
+        });
         let mut joint = engine::GenericJoint::new(locked);
         joint.local_frame1.translation = engine::Vector::from_array(at.at.relative_to(post_at.at));
         joint.local_frame1.rotation = engine::Rotation::from_array(at.turn);
@@ -317,7 +325,11 @@ fn roll_of_a_box(bench: &mut Bench) {
         let mut tilts = vec![tilt];
         for _ in 0..ticks(310. / 60.) {
             lab.run(tick());
-            let [_, _, z, w] = lab.bodies.pose(&lab.world, body).unwrap().turn;
+            let [_, _, z, w] = lab
+                .bodies
+                .pose(&lab.world, body)
+                .expect("the body is still there")
+                .turn;
             tilts.push(2. * z.atan2(w) * 180. / PI);
         }
         let turns = turns(&tilts, tick() / LARGER.sqrt());
@@ -411,7 +423,7 @@ fn sinking_stone(bench: &mut Bench) {
         }
         let speed = (8. / 3. * radius * 9.81 * (STONE / 1000. - 1.) / drag).sqrt();
         let mm = 2e3 * radius;
-        let got = curve.last().unwrap()[1];
+        let got = curve.last().expect("the stone sinks for at least a tick")[1];
         let sinks = bench.near(
             &format!("sinking speed of a ball of {mm} mm"),
             "m/s",
@@ -507,7 +519,9 @@ fn ship_wake(bench: &mut Bench) {
         let back = 1.2 * LONG + f64::from(k) * CELL;
         let high = |x: f64| lab.level(x, bow - back);
         let across = (0..28).map(|i| (f64::from(i) + 0.5) * CELL);
-        let top = across.max_by(|a, b| high(*a).total_cmp(&high(*b))).unwrap();
+        let top = across
+            .max_by(|a, b| high(*a).total_cmp(&high(*b)))
+            .expect("there are 28 places across");
         arms.push([back, (top / back).atan().to_degrees()]);
     }
     let real = arms.iter().filter(|a| (a[1] - 18.6).abs() < 2. * 1.8);
@@ -549,7 +563,7 @@ fn drop_into_sand(bench: &mut Bench) {
             lab.run(tick());
             curve.push([f64::from(i) * tick(), 0.45 - lab.at(ball)[1]]);
         }
-        let got = curve.last().unwrap()[1];
+        let got = curve.last().expect("the ball falls for at least a tick")[1];
         // The sand of the world has the plates of one dense sand. The same ball
         // went 0.15 to 0.23 m into a dense one.
         let pit = bench.near(
@@ -663,7 +677,7 @@ fn momentum(bench: &mut Bench) {
         .within("momentum that the log lost", "N s", lost, 20.0..=3. * mass)
         .must();
     // While it brakes, the push of the waves reaches the log a tick later.
-    let left = curve.last().unwrap()[1];
+    let left = curve.last().expect("the log floats for at least a tick")[1];
     bench
         .near(
             "what is missing after 0.85 s, over it",

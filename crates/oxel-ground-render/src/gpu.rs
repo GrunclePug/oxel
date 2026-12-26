@@ -86,10 +86,8 @@ impl Gpu {
                 } else {
                     limits.clone()
                 },
-                // SAFETY: wgpu says that its ray queries may still have faults of their own, and
-                // asks for this word that we know. Nothing else here is experimental.
                 experimental_features: if rays {
-                    unsafe { ExperimentalFeatures::enabled() }
+                    oxel_experimental::ray_query_opt_in()
                 } else {
                     ExperimentalFeatures::disabled()
                 },

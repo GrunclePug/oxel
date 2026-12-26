@@ -26,7 +26,8 @@ pub fn fins() -> Rows {
                 at(aspect, 2.5e6, from + if from > 0. { -a } else { a })[0].abs(),
             )
         });
-        all.max_by(|a, b| a.1.total_cmp(&b.1)).unwrap()
+        all.max_by(|a, b| a.1.total_cmp(&b.1))
+            .expect("there are 450 angles")
     };
     let mut out: Rows = vec![];
     let mut put = |id: &str, v: f64| out.push((id.to_string(), v));

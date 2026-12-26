@@ -37,7 +37,11 @@ fn take(
     }
 }
 fn asleep(g: &Graph, name: &str) -> bool {
-    g.systems().iter().find(|s| s.name == name).unwrap().asleep
+    g.systems()
+        .iter()
+        .find(|s| s.name == name)
+        .expect("a system of this name")
+        .asleep
 }
 fn waiting(g: &Graph, inbox: &Port<Inbox<f64>>) -> f64 {
     g.look(inbox).all().map(|a| a.2).sum()

@@ -157,14 +157,17 @@ impl Gas {
             .filter(|l| !l.starts_with('#'))
             .map(|line| {
                 let w: Vec<&str> = line.split('\t').collect();
-                let x: Vec<f64> = w[1..].iter().map(|v| v.parse().unwrap()).collect();
+                let x: Vec<f64> = w[1..]
+                    .iter()
+                    .map(|v| v.parse().expect("numbers after the name"))
+                    .collect();
                 let mut fit = [[0.; 9]; 2];
                 fit[0].copy_from_slice(&x[7..16]);
                 fit[1].copy_from_slice(&x[16..25]);
                 Species {
                     name: w[0].into(),
                     mass: x[0],
-                    atoms: x[2..7].try_into().unwrap(),
+                    atoms: x[2..7].try_into().expect("a column for each element"),
                     fit,
                 }
             })
@@ -172,7 +175,10 @@ impl Gas {
         Self { species }
     }
     pub fn index(&self, name: &str) -> usize {
-        self.species.iter().position(|s| s.name == name).unwrap()
+        self.species
+            .iter()
+            .position(|s| s.name == name)
+            .expect("a gas of the table")
     }
     pub fn share(&self, s: &State, name: &str) -> f64 {
         s.n[self.index(name)] / s.total
@@ -363,7 +369,7 @@ fn eliminate(m: &mut [[f64; E + 3]; E + 2], n: usize) -> [f64; E + 2] {
     for c in 0..n {
         let best = (c..n)
             .max_by(|&a, &b| m[a][c].abs().total_cmp(&m[b][c].abs()))
-            .unwrap();
+            .expect("c is below n");
         m.swap(c, best);
         let row = m[c];
         for line in m.iter_mut().take(n).skip(c + 1) {

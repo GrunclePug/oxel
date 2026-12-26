@@ -5,14 +5,14 @@ mod silt;
 pub use silt::*;
 mod face;
 pub use face::{
-    body_pressure, body_pressure_moment, displaced_face, face, occupied_face,
-    supported_body_pressure_moment, Face,
+    Face, body_pressure, body_pressure_moment, displaced_face, face, occupied_face,
+    supported_body_pressure_moment,
 };
 
 mod cell;
 pub use cell::{
-    bed_drag, bed_velocity_factor, wave_velocity_factor, Cell, BED_DRAG_CF, STONE_ROUGH,
-    SURFACE_TENSION, VISCOSITY,
+    BED_DRAG_CF, Cell, STONE_ROUGH, SURFACE_TENSION, VISCOSITY, bed_drag, bed_velocity_factor,
+    wave_velocity_factor,
 };
 pub mod flow;
 mod mixing;

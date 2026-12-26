@@ -18,8 +18,8 @@ mod stamp;
 mod store;
 mod way;
 use crate::{
+    CELL, Location,
     atlas::{Atlas, Key, SIDE},
-    Location, CELL,
 };
 use oxel_systems::ground::{Contact, Underside};
 use oxel_vehicle::{self as rig, Rolling, Tread};
@@ -27,8 +27,8 @@ use pattern::Pattern;
 use stamp::{Field, Pressed};
 use std::collections::BTreeMap;
 use std::f64::consts::{PI, TAU};
-pub use store::{ImprintPatch, Texel, IMPRINT_TEXELS};
-use store::{Store, CAPACITY};
+use store::{CAPACITY, Store};
+pub use store::{IMPRINT_TEXELS, ImprintPatch, Texel};
 use way::{Over, Rect, Way};
 
 const TEXEL: f64 = CELL / IMPRINT_TEXELS as f64;
@@ -523,10 +523,10 @@ impl Imprints {
         for (&w, track) in &mut tracks {
             let own = !self.guest && w < TRUCK;
             let moments = moments(&notes, w, own, dt);
-            if !moments.is_empty() {
-                if let Some(t) = tread(w) {
-                    Pattern::keep(&mut track.pattern, t);
-                }
+            if !moments.is_empty()
+                && let Some(t) = tread(w)
+            {
+                Pattern::keep(&mut track.pattern, t);
             }
             let touches: Vec<Touch> = moments
                 .iter()

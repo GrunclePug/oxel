@@ -8,7 +8,7 @@ use std::time::Instant;
 
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
-    let num = |k: usize| a[k].parse::<f64>().unwrap();
+    let num = |k: usize| a[k].parse::<f64>().expect("a number");
     let (scene, n, hz, upto) = (a[0].as_str(), num(1) as usize, num(2), num(3));
     let f = Fabric {
         stretch: [2e4, 1.5e4],

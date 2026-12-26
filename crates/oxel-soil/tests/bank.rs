@@ -1,5 +1,5 @@
 //! When banks give way, against the textbook.
-use oxel_soil::native::{wedge, Layer, Profile, Slice, G};
+use oxel_soil::native::{G, Layer, Profile, Slice, wedge};
 
 const CELL: f64 = 0.140625;
 fn column(soil: [f64; 4], moisture: f64, compaction: f64) -> Profile {

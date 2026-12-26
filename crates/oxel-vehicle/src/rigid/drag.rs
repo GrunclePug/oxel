@@ -1,6 +1,6 @@
 //! The air holds the pickup back and pushes it aside.
-use super::dynamics::{body_row, Motion};
 use super::Vehicle;
+use super::dynamics::{Motion, body_row};
 use oxel_systems::math::*;
 
 /// Force over the dynamic pressure of air that comes from the side, from above

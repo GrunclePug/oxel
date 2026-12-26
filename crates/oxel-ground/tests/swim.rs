@@ -1,5 +1,5 @@
 //! What a light body gets from still water.
-use oxel_ground::{systems::TICK, Column, Controls, Domain, Ground, Guest, Immersion, Location};
+use oxel_ground::{Column, Controls, Domain, Ground, Guest, Immersion, Location, systems::TICK};
 
 /// A round log of 30 cm by 20 cm that only moves along Z.
 struct Log {

@@ -4,7 +4,7 @@
 //! a plate sinks straight down and the snow beside it does not move (Abele 1970,
 //! CRREL Research Report 273, and Richmond and Blaisdell 1981, Special Report
 //! 81-17). So one column is one test piece.
-use super::{Snow, ICE};
+use super::{ICE, Snow};
 
 /// What a load leaves at, `ln(density/ice) = ln(loose/ice) / (1 + (load/PACKS)^BENDS)`.
 /// Lines of equal load run into the point of solid ice when the logarithm of the

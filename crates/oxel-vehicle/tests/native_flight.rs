@@ -1,6 +1,6 @@
 use oxel_systems::ground::{Ground, Surface};
 use oxel_systems::math::*;
-use oxel_vehicle::rigid::{spring_energy, FREE_TRAVEL, GRAVITY, INERTIA, SPRUNG_MASS};
+use oxel_vehicle::rigid::{FREE_TRAVEL, GRAVITY, INERTIA, SPRUNG_MASS, spring_energy};
 use oxel_vehicle::{Controls, Road, Vehicle};
 
 struct Plain;
@@ -439,8 +439,9 @@ fn braking_in_the_air_leaves_the_wheels_their_spin() {
         v.step(1. / 60., brake, &mut Plain);
     }
     let body = inverse(v.orientation, v.angular_velocity);
-    assert!(v
-        .wheels
-        .iter()
-        .all(|w| (w.omega - dot(body, w.local_axle())).abs() < 1e-6));
+    assert!(
+        v.wheels
+            .iter()
+            .all(|w| (w.omega - dot(body, w.local_axle())).abs() < 1e-6)
+    );
 }

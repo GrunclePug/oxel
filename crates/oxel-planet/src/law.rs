@@ -75,7 +75,11 @@ pub fn slow(seed: u64, p: V3, c: &Cause, cut: f64) -> [f32; SLOW] {
 /// Ground at one cell. Nothing finer than two cells is added, so that a coarse
 /// level sees the mean of a finer one.
 pub fn ground(seed: u64, p: V3, slow: &[f32; SLOW], cut: f64, pitch: f64) -> Ground {
-    let c = Cause::from(slow[..CAUSES].try_into().unwrap());
+    let c = Cause::from(
+        slow[..CAUSES]
+            .try_into()
+            .expect("a slice of CAUSES numbers"),
+    );
     let n = |k: usize| {
         let (salt, wave, octaves, gain) = NOISES[k];
         slow[CAUSES + k] as f64

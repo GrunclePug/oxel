@@ -5,8 +5,10 @@ use oxel_bodies::{Bodies, Pose, Shape, Solid};
 use oxel_ground::{CELL, Column, Domain, Location, systems::Slot};
 
 #[path = "../../../oxel-bodies/examples/flat.rs"]
+#[expect(dead_code, reason = "its `main` is for the example alone")]
 mod flat;
 #[path = "../../../oxel-bodies/examples/guest.rs"]
+#[expect(dead_code, reason = "its `main` is for the example alone")]
 mod guest;
 use flat::{Flat, Form};
 use guest::Balls;
@@ -150,7 +152,7 @@ fn own(bench: &mut Bench) {
             .graph()
             .look(&world.ports().bodies)
             .last(ball)
-            .unwrap()[0]
+            .expect("the ball is still there")[0]
     };
     let mut world = dirt();
     let balls = Balls::join(&mut world);
@@ -237,7 +239,13 @@ fn own(bench: &mut Bench) {
     let one = bodies.add(&mut world, wood, Pose::at(Location::new(0., 0.3, 0.)));
     let state = |world: &Domain| {
         let ball = HEAVY * seen(world, ball).twist[0] + balls.booked(world)[0];
-        [ball, 100. * bodies.state(world, one).unwrap().twist[0]]
+        [
+            ball,
+            100. * bodies
+                .state(world, one)
+                .expect("the block is still there")
+                .twist[0],
+        ]
     };
     let mut before = state(&world);
     let mut fast = 0.;

@@ -299,11 +299,7 @@ impl Drive {
             // Whichever side drives, the gear takes its part.
             let behind = |w: f64| {
                 let out = (self.shaft * (w - was) / (ratio * h) + load * self.dogs) / ratio;
-                if out > 0. {
-                    out / GEARS
-                } else {
-                    out * GEARS
-                }
+                if out > 0. { out / GEARS } else { out * GEARS }
             };
             self.crank = self.motor.turn(make, was, behind, h);
             self.spin = self.crank / ratio * self.dogs;

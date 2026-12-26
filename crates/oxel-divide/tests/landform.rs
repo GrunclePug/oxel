@@ -1,8 +1,8 @@
 //! Validate actual generated stock and contact heights through the public
 //! world API. The cross-section area is from the measured panel trapezoids,
 //! independent of the cell width, display normals or camera.
-use oxel_divide::{open, Scenario};
-use oxel_ground::{Location, CELL};
+use oxel_divide::{Scenario, open};
+use oxel_ground::{CELL, Location};
 
 #[test]
 fn waterline_and_storage_at_the_anderson_cross_section() {
@@ -46,10 +46,11 @@ fn landscape_and_track_are_physical_stocks() {
         for ix in -90i32..=90 {
             let (x, z) = (ix as f64 * CELL, iz as f64 * CELL);
             let c = w.sample(Location::new(x, 0., z));
-            assert!(c
-                .material
-                .into_iter()
-                .all(|v| (0.0..=1.0000001).contains(&v)));
+            assert!(
+                c.material
+                    .into_iter()
+                    .all(|v| (0.0..=1.0000001).contains(&v))
+            );
             assert!((c.bedrock + c.overburden + c.snow - c.height).abs() < 1e-11);
             if x.abs() < 1.5 && z < 8. {
                 min = min.min(c.material[0]);

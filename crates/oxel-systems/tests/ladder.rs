@@ -12,7 +12,9 @@ fn watch(place: &mut Graph, name: &str, step: Step) -> Log {
     let own = log.clone();
     place.add(name, step, |_| {
         move |_: &Io, over: Span| {
-            own.lock().unwrap().push(over);
+            own.lock()
+                .expect("no holder of the lock panicked")
+                .push(over);
             Next::Again
         }
     });

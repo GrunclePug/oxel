@@ -198,14 +198,14 @@ impl System for Water {
             };
             self.list = tiles.at.values().copied().collect();
             self.list
-                .sort_by_key(|s| !edge(tiles.store.get(*s).unwrap()));
+                .sort_by_key(|s| !edge(tiles.store.get(*s).expect("every key leads to a tile")));
             self.first = self
                 .list
                 .iter()
-                .filter(|s| edge(tiles.store.get(**s).unwrap()))
+                .filter(|s| edge(tiles.store.get(**s).expect("every key leads to a tile")))
                 .count();
             for &slot in &self.list {
-                let state = look.begin(slot).unwrap();
+                let state = look.begin(slot).expect("every tile shows its water");
                 takes.take(slot, over, |i, a| state[i] = state[i].plus(a));
                 look.step(
                     slot,
@@ -237,12 +237,15 @@ impl System for Water {
         let mut own = io.give(&self.gives);
         let mut change = vec![Wet::default(); N * N];
         for &slot in &self.list[part] {
-            let tile = tiles.store.get(slot).unwrap();
+            let tile = tiles.store.get(slot).expect("every key leads to a tile");
             change.fill(Wet::default());
             let area = dx * over.dt();
             let near = SIDES.map(|s| tiles.at.get(&[tile.key[0] + s.0, tile.key[1] + s.1]));
             // Neighbours have not moved yet or show where they were.
-            let before = |s: Slot, i: usize| look.at(s, i, over.from).unwrap();
+            let before = |s: Slot, i: usize| {
+                look.at(s, i, over.from)
+                    .expect("every tile shows its water")
+            };
             let mine: Vec<Wet> = (0..N * N).map(|i| before(slot, i)).collect();
             for (s, (x, z, axis)) in SIDES.into_iter().enumerate() {
                 let ahead = x + z > 0;
@@ -264,7 +267,11 @@ impl System for Water {
                         change[i] = change[i]
                             .plus(gain(me, column(mine[j], tile.bed[j], dx, axis), area)[0]);
                     } else if let Some(&next) = near[s] {
-                        let bed = tiles.store.get(next).unwrap().bed[j];
+                        let bed = tiles
+                            .store
+                            .get(next)
+                            .expect("every key leads to a tile")
+                            .bed[j];
                         change[i] = change[i]
                             .plus(gain(me, column(before(next, j), bed, dx, axis), area)[0]);
                     } else {
@@ -275,15 +282,25 @@ impl System for Water {
                         let find = |t: &Tiles, c: Key| {
                             let slot = *t.at.get(&c.map(|v| v.div_euclid(N as i64)))?;
                             let [a, b] = c.map(|v| v.rem_euclid(N as i64) as usize);
-                            Some((slot, a + N * b, t.store.get(slot).unwrap().bed[a + N * b]))
+                            Some((
+                                slot,
+                                a + N * b,
+                                t.store.get(slot).expect("every key leads to a tile").bed
+                                    [a + N * b],
+                            ))
                         };
                         let mut found = false;
                         if let Some((tiles, look, inbox)) = &mut coarser
                             && let Some((slot, j, bed)) = find(tiles, cell.map(|v| v.div_euclid(2)))
                         {
                             // The finer side says what crosses, both book it.
-                            let other =
-                                column(look.at(slot, j, over.from).unwrap(), bed, 2. * dx, axis);
+                            let other = column(
+                                look.at(slot, j, over.from)
+                                    .expect("every tile shows its water"),
+                                bed,
+                                2. * dx,
+                                axis,
+                            );
                             let [a, b] = gain(me, other, area);
                             change[i] = change[i].plus(a);
                             inbox.give(slot, j, b, over);
@@ -299,8 +316,12 @@ impl System for Water {
                                     [2 * cell[0] + half, 2 * cell[1] + near]
                                 };
                                 if let Some((other, j, bed)) = find(tiles, c) {
-                                    let other =
-                                        column(look.last(other).unwrap()[j], bed, 0.5 * dx, axis);
+                                    let other = column(
+                                        look.last(other).expect("every tile shows its water")[j],
+                                        bed,
+                                        0.5 * dx,
+                                        axis,
+                                    );
                                     let a = gain(me, other, 0.5 * area)[0];
                                     change[i] = change[i].plus(a);
                                     own.give(slot, i, a.times(-1.), over);
@@ -331,7 +352,7 @@ impl System for Water {
                     }
                 }
             }
-            let after = look.step(slot, over).unwrap().1;
+            let after = look.step(slot, over).expect("every tile shows its water").1;
             after
                 .iter_mut()
                 .zip(&change)
@@ -399,7 +420,12 @@ impl System for Detail {
                     (i % N + N * q as usize % (2 * N)) / 2
                         + N * ((i / N + N * (q as usize / 2)) / 2)
                 };
-                for (i, w) in fine_look.last(slot).unwrap().iter().enumerate() {
+                for (i, w) in fine_look
+                    .last(slot)
+                    .expect("every tile shows its water")
+                    .iter()
+                    .enumerate()
+                {
                     water[place(i)] = water[place(i)].plus(*w);
                 }
                 fine_look.leave(slot);
@@ -444,7 +470,10 @@ impl System for Detail {
             if let (Some(slot), Some((tiles, look, inbox))) = (slot, &mut coarse) {
                 tiles.at.remove(&key);
                 tiles.store.remove(slot);
-                water = look.last(slot).unwrap().to_vec();
+                water = look
+                    .last(slot)
+                    .expect("every tile shows its water")
+                    .to_vec();
                 look.leave(slot);
                 wait = inbox.leave(slot).collect();
             } else {
@@ -620,7 +649,7 @@ impl Lake {
             tiles
                 .at
                 .values()
-                .for_each(|s| parts.extend(look.last(*s).unwrap()));
+                .for_each(|s| parts.extend(look.last(*s).expect("every tile shows its water")));
             parts.extend(self.graph.look(&l.inbox).all().map(|a| a.2));
             parts.push(self.graph.look(&l.inbox).lost);
         }
@@ -662,8 +691,17 @@ impl Lake {
             let (tiles, look) = (self.graph.look(&l.tiles), self.graph.look(&l.look));
             let dx = self.shape.cell * (1 << n) as f64;
             for (key, slot) in &tiles.at {
-                let bed = &tiles.store.get(*slot).unwrap().bed;
-                for (i, w) in look.last(*slot).unwrap().iter().enumerate() {
+                let bed = &tiles
+                    .store
+                    .get(*slot)
+                    .expect("every key leads to a tile")
+                    .bed;
+                for (i, w) in look
+                    .last(*slot)
+                    .expect("every tile shows its water")
+                    .iter()
+                    .enumerate()
+                {
                     let at = [
                         (key[0] * N as i64 + (i % N) as i64) as f64 + 0.5,
                         (key[1] * N as i64 + (i / N) as i64) as f64 + 0.5,

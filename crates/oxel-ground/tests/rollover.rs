@@ -1,4 +1,4 @@
-use oxel_divide::{open, Scenario};
+use oxel_divide::{Scenario, open};
 use oxel_ground::{Controls, Location, TyreKind};
 
 /// Full throttle up to this speed in m/s, or for three seconds. Then nobody drives
@@ -88,7 +88,12 @@ fn run(until: f64) -> (f64, f64, f64) {
     } else {
         "moving"
     };
-    eprintln!("ramp {until} speed={launch:?} min={minimum} rest={resting} travel={} outcome={outcome} up_min={settled_down} up_max={settled_up} water={} minerals={:?}",x.hypot(z),budget.water_equivalent_m3(),budget.minerals_m3);
+    eprintln!(
+        "ramp {until} speed={launch:?} min={minimum} rest={resting} travel={} outcome={outcome} up_min={settled_down} up_max={settled_up} water={} minerals={:?}",
+        x.hypot(z),
+        budget.water_equivalent_m3(),
+        budget.minerals_m3
+    );
     assert!(budget.water_equivalent_m3().abs() < 1e-8);
     assert!(budget.minerals_m3.into_iter().all(|v| v.abs() < 1e-8));
     (minimum, resting, x.hypot(z))

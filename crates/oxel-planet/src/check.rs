@@ -152,17 +152,29 @@ pub fn seams(w: &World, places: &[V3]) -> f64 {
                     i: x * side + cell(k)[0] + out[0],
                     j: y * side + cell(k)[1] + out[1],
                 };
-                let (id, _) = s.resolve(at(0)).unwrap();
+                let (id, _) = s
+                    .resolve(at(0))
+                    .expect("only corners have nothing behind them");
                 let there = Arc::new(w.sheet(id.face, id.i / side, id.j / side));
                 for k in (0..side).step_by(3) {
                     let c = cell(k);
                     let mut mine =
                         Patch::new(&w.globe, here.clone(), c[0] as usize, c[1] as usize, 0.);
-                    let (id, turn) = s.resolve(at(k)).unwrap();
+                    let (id, turn) = s
+                        .resolve(at(k))
+                        .expect("only corners have nothing behind them");
                     if (id.i / side, id.j / side)
                         != (
-                            s.resolve(at(0)).unwrap().0.i / side,
-                            s.resolve(at(0)).unwrap().0.j / side,
+                            s.resolve(at(0))
+                                .expect("only corners have nothing behind them")
+                                .0
+                                .i
+                                / side,
+                            s.resolve(at(0))
+                                .expect("only corners have nothing behind them")
+                                .0
+                                .j
+                                / side,
                         )
                     {
                         continue;
@@ -219,7 +231,10 @@ pub fn uphill(w: &World, places: &[V3]) -> (usize, usize, f32) {
                     i: x * side + k as i32 % side,
                     j: y * side + k as i32 / side,
                 };
-                let m = g.sphere.neighbour(id, a.to as usize).unwrap();
+                let m = g
+                    .sphere
+                    .neighbour(id, a.to as usize)
+                    .expect("rivers do not end at corners");
                 let b = w.tile(l, m.face, m.i / side, m.j / side).flow
                     [(m.j % side * side + m.i % side) as usize];
                 all += 1;
@@ -257,7 +272,12 @@ pub fn ends(w: &World, level: u8, many: u64) -> (usize, f64) {
                     [(at.j % side * side + at.i % side) as usize];
                 match f.to {
                     SINK | DEEP => return (true, n as f64 * pitch(level) / 1e3),
-                    d if d < 8 => at = g.sphere.neighbour(at, d as usize).unwrap(),
+                    d if d < 8 => {
+                        at = g
+                            .sphere
+                            .neighbour(at, d as usize)
+                            .expect("rivers do not end at corners")
+                    }
                     _ => return (false, 0.),
                 }
             }
@@ -314,7 +334,7 @@ pub fn cost(w: &World, p: V3) -> Cost {
     let one = rayon::ThreadPoolBuilder::new()
         .num_threads(1)
         .build()
-        .unwrap();
+        .expect("the system refused a thread");
     one.install(|| {
         let fresh = World::new(w.globe.clone());
         let clock = Instant::now();

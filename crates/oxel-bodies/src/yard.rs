@@ -199,8 +199,11 @@ impl Yard {
             ..Body::default()
         };
         let bubble = self.bubble([at]);
-        let home = self.bubbles.get_mut(&bubble).unwrap();
-        let entry = self.entries.get_mut(slot).unwrap();
+        let home = self
+            .bubbles
+            .get_mut(&bubble)
+            .expect("the bubble was just found or made");
+        let entry = self.entries.get_mut(slot).expect("it was just put there");
         entry.bubble = bubble;
         home.take_in(slot, entry, &state, false);
         home.show(entry, 0.)
@@ -234,7 +237,7 @@ impl Yard {
         for (bubble, body) in old {
             self.bubbles
                 .get_mut(&bubble)
-                .unwrap()
+                .expect("guests forget a bubble that goes")
                 .world
                 .remove_body(body);
         }
@@ -255,8 +258,14 @@ impl Yard {
             .flat_map(|tie| tie.ends)
             .collect();
         ends.into_iter().for_each(|end| self.firm(end));
-        let entry = self.entries.remove(slot).unwrap();
-        let home = self.bubbles.get_mut(&entry.bubble).unwrap();
+        let entry = self
+            .entries
+            .remove(slot)
+            .expect("it was there a moment ago");
+        let home = self
+            .bubbles
+            .get_mut(&entry.bubble)
+            .expect("every body is in a bubble");
         home.let_go(slot, &entry);
         self.stirred |= !entry.swim.holds.is_empty();
         if home.members.is_empty() {
@@ -270,7 +279,11 @@ impl Yard {
     /// Leave the ground to the skin of a body, which this returns.
     pub fn plough(&mut self, slot: Slot, pitch: f64) -> Option<Form> {
         let entry = self.entries.get_mut(slot)?;
-        let world = &mut self.bubbles.get_mut(&entry.bubble).unwrap().world;
+        let world = &mut self
+            .bubbles
+            .get_mut(&entry.bubble)
+            .expect("every body is in a bubble")
+            .world;
         for part in [
             entry.pit.take().map(|p| p.collider),
             entry.plate.take().map(|p| p.collider),
@@ -293,11 +306,23 @@ impl Yard {
         };
         let (first, second) = (home(a), home(b));
         self.merge(first, second);
-        let [(ha, ca), (hb, cb)] =
-            [a, b].map(|s| self.entries.get(s).map(|e| (e.handle, e.com)).unwrap());
+        let [(ha, ca), (hb, cb)] = [a, b].map(|s| {
+            self.entries
+                .get(s)
+                .map(|e| (e.handle, e.com))
+                .expect("both ends of a tie are there")
+        });
         // The smaller bubble has gone into the other one, and that may have been the first.
-        let home = self.entries.get(a).unwrap().bubble;
-        let world = &mut self.bubbles.get_mut(&home).unwrap().world;
+        let home = self
+            .entries
+            .get(a)
+            .expect("both ends of a tie are there")
+            .bubble;
+        let world = &mut self
+            .bubbles
+            .get_mut(&home)
+            .expect("every body is in a bubble")
+            .world;
         let handle = world.insert_impulse_joint(ha, hb, joint.about(ca, cb));
         for body in [ha, hb] {
             world.wake_up(body, true);
@@ -313,19 +338,38 @@ impl Yard {
     /// What hangs together gets shorter steps, and so does what touches it.
     fn firm(&mut self, slot: Slot) {
         let tied = self.ties.iter().any(|t| t.1.ends.contains(&slot));
-        let entry = self.entries.get(slot).unwrap();
-        let body = &mut self.bubbles.get_mut(&entry.bubble).unwrap().world.bodies[entry.handle];
+        let entry = self.entries.get(slot).expect("a body goes after its ties");
+        let body = &mut self
+            .bubbles
+            .get_mut(&entry.bubble)
+            .expect("every body is in a bubble")
+            .world
+            .bodies[entry.handle];
         body.set_additional_solver_iterations(if tied { FIRM - 1 } else { 0 });
     }
     pub fn unlink(&mut self, link: Link) -> bool {
         let Some(tie) = self.ties.remove(link.0) else {
             return false;
         };
-        let home = self.entries.get(tie.ends[0]).unwrap().bubble;
-        let world = &mut self.bubbles.get_mut(&home).unwrap().world;
+        let home = self
+            .entries
+            .get(tie.ends[0])
+            .expect("both ends of a tie are there")
+            .bubble;
+        let world = &mut self
+            .bubbles
+            .get_mut(&home)
+            .expect("every body is in a bubble")
+            .world;
         world.remove_impulse_joint(tie.handle);
         for end in tie.ends {
-            world.wake_up(self.entries.get(end).unwrap().handle, true);
+            world.wake_up(
+                self.entries
+                    .get(end)
+                    .expect("both ends of a tie are there")
+                    .handle,
+                true,
+            );
         }
         tie.ends.into_iter().for_each(|end| self.firm(end));
         true
@@ -336,7 +380,11 @@ impl Yard {
             return false;
         };
         entry.led = twist;
-        let world = &mut self.bubbles.get_mut(&entry.bubble).unwrap().world;
+        let world = &mut self
+            .bubbles
+            .get_mut(&entry.bubble)
+            .expect("every body is in a bubble")
+            .world;
         let body = &mut world.bodies[entry.handle];
         let kind = if twist.is_some() {
             engine::RigidBodyType::KinematicVelocityBased
@@ -382,11 +430,14 @@ impl Yard {
     }
     /// Move bodies with all that ties them from one bubble into another.
     fn carry(&mut self, members: &[Slot], from: u32, into: u32) {
-        let mut old = self.bubbles.remove(&from).unwrap();
-        let home = self.bubbles.get_mut(&into).unwrap();
+        let mut old = self.bubbles.remove(&from).expect("both bubbles are there");
+        let home = self.bubbles.get_mut(&into).expect("both bubbles are there");
         let by = old.origin.relative_to(home.origin);
         for &slot in members {
-            let entry = self.entries.get_mut(slot).unwrap();
+            let entry = self
+                .entries
+                .get_mut(slot)
+                .expect("every member has an entry");
             let (state, asleep) = (
                 old.show(entry, 0.),
                 old.world.bodies[entry.handle].is_sleeping(),
@@ -419,10 +470,13 @@ impl Yard {
             .map(|t| t.0)
             .collect();
         for tie in ties {
-            let tie = self.ties.get_mut(tie).unwrap();
-            let [(ha, ca), (hb, cb)] = tie
-                .ends
-                .map(|s| self.entries.get(s).map(|e| (e.handle, e.com)).unwrap());
+            let tie = self.ties.get_mut(tie).expect("nothing unties them here");
+            let [(ha, ca), (hb, cb)] = tie.ends.map(|s| {
+                self.entries
+                    .get(s)
+                    .map(|e| (e.handle, e.com))
+                    .expect("both ends of a tie are there")
+            });
             tie.handle = home
                 .world
                 .insert_impulse_joint(ha, hb, tie.joint.about(ca, cb));
@@ -484,7 +538,10 @@ impl Yard {
             for &(b, other, reach) in &all[i + 1..] {
                 if norm(a.relative_to(b)) < far + reach + GAP {
                     let name = self.bubble([a, b]);
-                    let home = self.bubbles.get_mut(&name).unwrap();
+                    let home = self
+                        .bubbles
+                        .get_mut(&name)
+                        .expect("the bubble was just found or made");
                     home.expect(a, size);
                     home.expect(b, other);
                 }
@@ -512,11 +569,18 @@ impl Yard {
         if apart.is_empty() || self.ties.iter().any(|t| tied(&t)) {
             return;
         }
-        let at = bubble.place_of(self.entries.get(apart[0]).unwrap());
+        let at = bubble.place_of(
+            self.entries
+                .get(apart[0])
+                .expect("every member has an entry"),
+        );
         self.named += 1;
         self.bubbles.insert(self.named, Bubble::new(at));
         self.carry(&apart, name, self.named);
-        self.bubbles.get_mut(&name).unwrap().measure(&self.entries);
+        self.bubbles
+            .get_mut(&name)
+            .expect("the others are still in it")
+            .measure(&self.entries);
     }
 }
 
@@ -634,7 +698,11 @@ impl Yard {
             .iter()
             .filter(|t| t.1.joint.strength != [f64::INFINITY; 2])
         {
-            let home = self.entries.get(tie.ends[0]).unwrap().bubble;
+            let home = self
+                .entries
+                .get(tie.ends[0])
+                .expect("both ends of a tie are there")
+                .bubble;
             let world = &self.bubbles[&home].world;
             let Some(joint) = world.impulse_joints.get(tie.handle) else {
                 continue;

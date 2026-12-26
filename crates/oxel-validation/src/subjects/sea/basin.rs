@@ -75,7 +75,10 @@ pub fn shoal(cell: f64) -> Rows {
         .lines()
         .skip(3)
         .map(|l| {
-            let v: Vec<f64> = l.split(',').map(|v| v.parse().unwrap()).collect();
+            let v: Vec<f64> = l
+                .split(',')
+                .map(|v| v.parse().expect("shoal.csv holds numbers"))
+                .collect();
             [v[0], v[1], v[2], v[3] / 23.2]
         })
         .collect();
@@ -169,7 +172,7 @@ pub fn along(cell: f64) -> Rows {
         let most = (0..n[0])
             .filter(|&i| sum[i][1] > 0.8 * sum[60][1])
             .max_by(|&a, &b| v[a].total_cmp(&v[b]))
-            .unwrap();
+            .expect("cell 60 is always wet");
         out.push((format!("along.{name}"), v[most]));
         if name == "smooth" {
             out.push((

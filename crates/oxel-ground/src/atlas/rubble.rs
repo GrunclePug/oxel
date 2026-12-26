@@ -1,6 +1,6 @@
 //! The top of a column of soil that has come loose and runs over the rest.
 use super::{CellMask, Patch};
-use oxel_soil::native::{fade, LODGED_M};
+use oxel_soil::native::{LODGED_M, fade};
 
 /// By column, how much of its top has broken off and not come to lie yet, in m.
 ///
@@ -19,11 +19,7 @@ impl Rubble {
     /// How deep the top runs. None where the column stands or moves as a whole.
     #[inline]
     pub fn runs(&self, i: usize) -> f64 {
-        if self.0[i] > LODGED_M {
-            self.0[i]
-        } else {
-            0.
-        }
+        if self.0[i] > LODGED_M { self.0[i] } else { 0. }
     }
     /// The column stands from now on, or moves as a whole.
     #[inline]
@@ -155,7 +151,7 @@ impl Patch {
 #[cfg(test)]
 mod tests {
     use crate::divide::Scenario;
-    use crate::{atlas::Atlas, Column, Controls, Domain, Location};
+    use crate::{Column, Controls, Domain, Location, atlas::Atlas};
 
     /// Speeds in m/s of all rubble, by what lies on the column in m.
     fn fastest(map: &Atlas) -> f64 {

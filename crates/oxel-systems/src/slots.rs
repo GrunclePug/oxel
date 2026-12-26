@@ -105,7 +105,14 @@ impl<T> Store<T> {
             .iter()
             .enumerate()
             .filter(move |i| name(*i).1)
-            .map(move |i| (name(i).0, i.1.1.as_ref().unwrap()))
+            .map(move |i| {
+                (
+                    name(i).0,
+                    i.1.1
+                        .as_ref()
+                        .expect("the filter leaves only things that are there"),
+                )
+            })
     }
 }
 

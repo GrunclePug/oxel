@@ -345,15 +345,28 @@ fn lateral(s: &Surface) -> f64 {
 }
 
 fn surface(name: &str) -> Surface {
-    surfaces().into_iter().find(|s| s.name == name).unwrap()
+    surfaces()
+        .into_iter()
+        .find(|s| s.name == name)
+        .expect("a surface of the list")
 }
 fn wheel_line(d: &Domain) -> String {
     let p = d.pose();
     let w = |i: usize| p.wheels[i];
     format!(
         "loads {:.0}/{:.0}/{:.0}/{:.0} N slip {:.2}/{:.2}/{:.2}/{:.2} sink {:.3}/{:.3}/{:.3}/{:.3} m",
-        w(0).load, w(1).load, w(2).load, w(3).load, w(0).slip, w(1).slip, w(2).slip, w(3).slip,
-        w(0).sinkage, w(1).sinkage, w(2).sinkage, w(3).sinkage
+        w(0).load,
+        w(1).load,
+        w(2).load,
+        w(3).load,
+        w(0).slip,
+        w(1).slip,
+        w(2).slip,
+        w(3).slip,
+        w(0).sinkage,
+        w(1).sinkage,
+        w(2).sinkage,
+        w(3).sinkage
     )
 }
 /// Lowest bed under the rear axle relative to the virgin bed, in metres.
@@ -471,8 +484,17 @@ fn behaviours() {
                         lmin = lmin.min(l);
                     }
                     let p1 = pos(&car.d);
-                    out += &format!("park {name} {deg}°: drift {:.3} m in 10 s, |v|max {:.4} m/s |ω|max {:.4} rad/s, FL load {:.0}..{:.0} N\n",
-                        ((p1[0] - p0[0]).powi(2) + (p1[1] - p0[1]).powi(2) + (p1[2] - p0[2]).powi(2)).sqrt(), vmax, wmax, lmin, lmax);
+                    out += &format!(
+                        "park {name} {deg}°: drift {:.3} m in 10 s, |v|max {:.4} m/s |ω|max {:.4} rad/s, FL load {:.0}..{:.0} N\n",
+                        ((p1[0] - p0[0]).powi(2)
+                            + (p1[1] - p0[1]).powi(2)
+                            + (p1[2] - p0[2]).powi(2))
+                        .sqrt(),
+                        vmax,
+                        wmax,
+                        lmin,
+                        lmax
+                    );
                 }
                 out
             }),
@@ -504,8 +526,15 @@ fn behaviours() {
                             stalled += DT;
                         }
                     }
-                    out += &format!("step {name} {:.0} cm at 3 m/s: peak wheel load {:.0} N (static ~4000), peak vertical accel {:.1} g, |vy|max {:.2}, z {:.1} m, slow {:.1} s\n",
-                        step * 100., peak, jerk, vy, pos(&car.d)[2], stalled);
+                    out += &format!(
+                        "step {name} {:.0} cm at 3 m/s: peak wheel load {:.0} N (static ~4000), peak vertical accel {:.1} g, |vy|max {:.2}, z {:.1} m, slow {:.1} s\n",
+                        step * 100.,
+                        peak,
+                        jerk,
+                        vy,
+                        pos(&car.d)[2],
+                        stalled
+                    );
                 }
                 out
             }),
@@ -525,8 +554,12 @@ fn behaviours() {
                     car.run(8., |_, _| {});
                     let v = vfwd(&car.d);
                     let load: f64 = car.d.pose().wheels.iter().map(|w| w.load).sum();
-                    out += &format!("water {depth} m: wheel load at rest {:.0}% of dry, after 8 s half throttle v {:.2} m/s, load {:.0}%\n",
-                        100. * rest / dry, v, 100. * load / dry);
+                    out += &format!(
+                        "water {depth} m: wheel load at rest {:.0}% of dry, after 8 s half throttle v {:.2} m/s, load {:.0}%\n",
+                        100. * rest / dry,
+                        v,
+                        100. * load / dry
+                    );
                 }
                 out
             }),
@@ -572,7 +605,9 @@ fn main() {
         .filter(|s| s.name.contains(&filter))
         .collect();
     let f = |x: Option<f64>, p: usize| x.map_or("—".into(), |v| format!("{v:.p$}"));
-    println!("| surface | tyre | 0→10 m/s s | v@15 s m/s | 10→0 brake m | rut 1 pass cm | rut 5 passes cm | berm cm | slip @8 m/s | climb ° | lateral g | coast 10→0 m |");
+    println!(
+        "| surface | tyre | 0→10 m/s s | v@15 s m/s | 10→0 brake m | rut 1 pass cm | rut 5 passes cm | berm cm | slip @8 m/s | climb ° | lateral g | coast 10→0 m |"
+    );
     println!("|---|---|---|---|---|---|---|---|---|---|---|---|");
     // One world at a time, each dropped before the next; rows print as they finish.
     for s in &list {
@@ -612,8 +647,19 @@ fn main() {
         };
         println!(
             "| {} | {:?} | {} | {:.1} | {} | {:.1} | {:.1} | {:.1} | {:.3} ({:.1} m/s) | {:.0} | {:.2} | {} |",
-            s.name, s.tyre, f(r.t10, 2), r.top, f(r.brake10, 1), 100. * r.rut1, 100. * r.rut5, 100. * r.berm5,
-            r.slip, r.cruise, r.climb, r.lat_g, f(r.coast, 0)
+            s.name,
+            s.tyre,
+            f(r.t10, 2),
+            r.top,
+            f(r.brake10, 1),
+            100. * r.rut1,
+            100. * r.rut5,
+            100. * r.berm5,
+            r.slip,
+            r.cruise,
+            r.climb,
+            r.lat_g,
+            f(r.coast, 0)
         );
     }
 }

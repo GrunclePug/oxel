@@ -165,18 +165,18 @@ pub(crate) fn halves<T: Send>(
 /// physical key order on the caller, so worker scheduling cannot affect play.
 pub(crate) fn each<T: Send>(items: &mut [T], min_len: usize, body: impl Fn(usize, &mut T) + Sync) {
     #[cfg(not(target_arch = "wasm32"))]
-    if items.len() > min_len {
-        if let Some(pool) = pool() {
-            use rayon::prelude::*;
-            pool.install(|| {
-                items
-                    .par_iter_mut()
-                    .enumerate()
-                    .with_min_len(min_len)
-                    .for_each(|(i, v)| body(i, v))
-            });
-            return;
-        }
+    if items.len() > min_len
+        && let Some(pool) = pool()
+    {
+        use rayon::prelude::*;
+        pool.install(|| {
+            items
+                .par_iter_mut()
+                .enumerate()
+                .with_min_len(min_len)
+                .for_each(|(i, v)| body(i, v))
+        });
+        return;
     }
     #[cfg(target_arch = "wasm32")]
     let _ = min_len;
@@ -200,18 +200,18 @@ pub(crate) fn zip_each<A: Send, B: Send>(
 ) {
     assert_eq!(a.len(), b.len());
     #[cfg(not(target_arch = "wasm32"))]
-    if a.len() > 16 {
-        if let Some(pool) = pool() {
-            use rayon::prelude::*;
-            pool.install(|| {
-                a.par_iter_mut()
-                    .zip(b.par_iter_mut())
-                    .enumerate()
-                    .with_min_len(4)
-                    .for_each(|(i, (a, b))| body(i, a, b))
-            });
-            return;
-        }
+    if a.len() > 16
+        && let Some(pool) = pool()
+    {
+        use rayon::prelude::*;
+        pool.install(|| {
+            a.par_iter_mut()
+                .zip(b.par_iter_mut())
+                .enumerate()
+                .with_min_len(4)
+                .for_each(|(i, (a, b))| body(i, a, b))
+        });
+        return;
     }
     for (i, (a, b)) in a.iter_mut().zip(b).enumerate() {
         body(i, a, b);
@@ -228,16 +228,16 @@ pub(crate) fn ranges<A: Send, B: Send>(
 ) {
     assert_eq!(a.len().div_ceil(batch), values.len());
     #[cfg(not(target_arch = "wasm32"))]
-    if values.len() >= 4 {
-        if let Some(pool) = pool() {
-            use rayon::prelude::*;
-            pool.install(|| {
-                a.par_chunks_mut(batch)
-                    .zip(values.par_iter_mut())
-                    .for_each(|(chunk, v)| *v = f(chunk))
-            });
-            return;
-        }
+    if values.len() >= 4
+        && let Some(pool) = pool()
+    {
+        use rayon::prelude::*;
+        pool.install(|| {
+            a.par_chunks_mut(batch)
+                .zip(values.par_iter_mut())
+                .for_each(|(chunk, v)| *v = f(chunk))
+        });
+        return;
     }
     for (chunk, v) in a.chunks_mut(batch).zip(values) {
         *v = f(chunk);

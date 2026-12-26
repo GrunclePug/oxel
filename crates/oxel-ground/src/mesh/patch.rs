@@ -1,6 +1,6 @@
 //! What one update changed in a mesh, so that another thread can keep an
 //! equal copy without ever waiting for the world.
-use super::pieces::{push_joined, Piece};
+use super::pieces::{Piece, push_joined};
 use crate::{Location, Mesh, Vertex};
 use std::ops::Range;
 

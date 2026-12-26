@@ -1,6 +1,6 @@
 //! Integrate exactly one complete stress stencil and compare two materials.
 //! A coarse neighbour is displaced along the face as well as across it.
-use oxel_soil::native::{self, snow, Change, Face, Layer, G};
+use oxel_soil::native::{self, Change, Face, G, Layer, snow};
 
 const DX: f64 = 9. / 64.;
 const DT: f64 = 1. / 120.;
@@ -41,11 +41,7 @@ fn initial(dx: f64, h: f64, split: f64, sample: impl Fn([f64; 2]) -> snow::Snow)
             let distance = if refine { 1.5 * DX } else { dx };
             let length = dx / halves as f64;
             let bias = if refine {
-                if j == 0 {
-                    split * DX
-                } else {
-                    -split * DX
-                }
+                if j == 0 { split * DX } else { -split * DX }
             } else {
                 0.
             };
@@ -152,7 +148,10 @@ fn smooth_inclines_preserve_cross_slope_momentum_on_either_side_of_a_split() {
                             along /= 1. + drag * DT * DT * along;
                         }
                         let error = (state[0] - along * x).hypot(state[1] - along * z);
-                        assert!(error<1e-10,"step {step} angle {angle}, h {h}, dx {dx} bias {split}, got {state:?} expected {along}*[{x},{z}]");
+                        assert!(
+                            error < 1e-10,
+                            "step {step} angle {angle}, h {h}, dx {dx} bias {split}, got {state:?} expected {along}*[{x},{z}]"
+                        );
                     }
                 }
             }

@@ -1,4 +1,4 @@
-use oxel_hydro::{advance_column, Column, Forcing, BULK_KG_M3, GRAIN_KG_M3};
+use oxel_hydro::{BULK_KG_M3, Column, Forcing, GRAIN_KG_M3, advance_column};
 
 fn near(a: f64, b: f64) {
     assert!(
@@ -214,7 +214,7 @@ fn a_subnormal_discharge_cannot_poison_a_coarse_cell() {
 
 #[test]
 fn equilibrium_at_each_class_matches_the_direct_formula() {
-    use oxel_hydro::{equilibrium_fraction, fall_speed, BED_DRAG_CF};
+    use oxel_hydro::{BED_DRAG_CF, equilibrium_fraction, fall_speed};
     for (j, critical, grading) in [
         (0, 7.16, [1., 0., 0.]),
         (1, 0.168, [0.95, 0.04, 0.01]),

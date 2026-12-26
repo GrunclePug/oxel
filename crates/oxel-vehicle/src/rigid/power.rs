@@ -1,7 +1,7 @@
 //! The pickup's petrol engine and gearbox from `oxel-burn`: 4.3 L, six gears
 //! and a converter.
 use super::dynamics::{Constraint, Motion};
-use super::{Controls, CORNER_WEIGHT, RADIUS, TYRE_STIFFNESS};
+use super::{CORNER_WEIGHT, Controls, RADIUS, TYRE_STIFFNESS};
 use oxel_burn::gas::Gas;
 use oxel_burn::gears::{Drive, Gears, Lever, Pull};
 use oxel_burn::piston::Make;

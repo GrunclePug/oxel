@@ -11,8 +11,8 @@
 //! With a pace of 1, 60 or 1000 the weather of a January in the Rocky Mountains passes
 //! over the drive, at so many seconds of the planet in one of the game.
 //! Keep a memory cap on it, as for `drive_bench`.
-use oxel_divide::{open, Scenario};
-use oxel_ground::sky::{passing, Site};
+use oxel_divide::{Scenario, open};
+use oxel_ground::sky::{Site, passing};
 use oxel_ground::{Controls, Location, Mesh, TyreKind, Wind};
 use std::{f64::consts::TAU, time::Instant};
 
@@ -91,7 +91,9 @@ fn main() {
     let (mut metres, mut rescues, mut stuck, mut back) = (0., 0, 0., 0u32);
     let mut mark = w.pose().position;
     let mut clock = processor();
-    println!("s | m | km/h | tick p50 p95 p99 max ms | processor ms/tick ms/s | mesh ms | tiles awake moving far | patches hot stored | stored MB | parcels | memory MB | water m3 | minerals m3 | rescues");
+    println!(
+        "s | m | km/h | tick p50 p95 p99 max ms | processor ms/tick ms/s | mesh ms | tiles awake moving far | patches hot stored | stored MB | parcels | memory MB | water m3 | minerals m3 | rescues"
+    );
     let stretch = ticks / ROWS;
     // The mesh is made fifteen times a second, as beside a game.
     let (drawn, check) = (count(1. / 15.).max(1), count(10.));

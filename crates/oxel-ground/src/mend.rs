@@ -203,10 +203,12 @@ mod tests {
                 let n = was.len().isqrt();
                 let beside = [Some(6), 7_usize.checked_sub(n), Some(7 + n)];
                 assert_eq!(now[7].layer.bed, was[7].layer.bed);
-                assert!(beside
-                    .into_iter()
-                    .flatten()
-                    .any(|k| now[7].env.snow_swe == was[k].env.snow_swe));
+                assert!(
+                    beside
+                        .into_iter()
+                        .flatten()
+                        .any(|k| now[7].env.snow_swe == was[k].env.snow_swe)
+                );
                 assert_eq!(heal(map), 0);
             }
         }
@@ -221,11 +223,13 @@ mod tests {
         }
         assert_eq!(heal(map), 1);
         let made = Patch::new(map.patches[t].key, &map.site, 1);
-        assert!(map.patches[t]
-            .data
-            .iter()
-            .zip(&made.data)
-            .all(|(a, b)| a.layer.bed == b.layer.bed && a.is_sound()));
+        assert!(
+            map.patches[t]
+                .data
+                .iter()
+                .zip(&made.data)
+                .all(|(a, b)| a.layer.bed == b.layer.bed && a.is_sound())
+        );
     }
 
     #[test]

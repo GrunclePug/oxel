@@ -19,7 +19,7 @@ fn blow(
     let place = |tarp: &Tarp, world: &Domain| -> Vec<Location> {
         tarp.crates
             .iter()
-            .map(|c| tarp.bodies.pose(world, c.0).unwrap().at)
+            .map(|c| tarp.bodies.pose(world, c.0).expect("no crate leaves").at)
             .collect()
     };
     let stood = place(&tarp, &world);

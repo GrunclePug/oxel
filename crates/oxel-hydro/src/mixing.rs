@@ -2,7 +2,7 @@
 //! flux owns all net water transfer. Tracer diffusion is an equal volume
 //! exchange in both directions, independent of the sign of advection.
 
-use crate::{Cell, BED_DRAG_CF};
+use crate::{BED_DRAG_CF, Cell};
 
 /// Additional one-way discharge per face width, m²/s, for each donor.
 /// `axis` is the face normal (0 for X, 1 for Z). `wet_m` is the common

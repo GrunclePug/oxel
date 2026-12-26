@@ -261,11 +261,7 @@ fn an_exposed_corner_and_a_graded_ledge_have_no_missing_wedges() {
     impl Ground for Edge {
         fn sample(&self, x: f64, z: f64) -> Surface {
             let h = if self.corner {
-                if x >= 0. && z >= 0. {
-                    0.35
-                } else {
-                    0.
-                }
+                if x >= 0. && z >= 0. { 0.35 } else { 0. }
             } else if self.width > 0. {
                 0.42 * (z / self.width).clamp(0., 1.)
             } else if z >= 0. {
@@ -489,15 +485,18 @@ fn both_loaded_surfaces_follow_the_local_frame_and_expire_on_separation() {
         }
         let mut towed = v.clone();
         towed.relocate(0., -5., 0., &g);
-        assert!(towed
-            .wheels
-            .iter()
-            .all(|w| w.patches == [PatchPlane::default(); 2]));
+        assert!(
+            towed
+                .wheels
+                .iter()
+                .all(|w| w.patches == [PatchPlane::default(); 2])
+        );
         v.step(1. / 240., Controls::default(), &mut g);
-        assert!(v
-            .wheels
-            .iter()
-            .all(|w| w.patches == [PatchPlane::default(); 2]));
+        assert!(
+            v.wheels
+                .iter()
+                .all(|w| w.patches == [PatchPlane::default(); 2])
+        );
         return;
     }
     panic!("missing floor and edge support");

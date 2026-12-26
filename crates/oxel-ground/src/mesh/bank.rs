@@ -6,8 +6,8 @@
 //!   normal of the water, both from the connected wet vertices around it.
 //! - Every other dry one keeps exactly `+0` and its own normal.
 use super::{
-    asks::{Bits, Row},
     Level, MAX_STRIDE, WET_EPS,
+    asks::{Bits, Row},
 };
 
 /// Depth scale (m) over which a wet neighbour counts for more and more, from nothing at

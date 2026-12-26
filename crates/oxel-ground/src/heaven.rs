@@ -1,10 +1,10 @@
 //! The sky over a [`Domain`]: its wind moves dust, spray and snow, and its rain,
 //! snow, sun and warmth work on the ground (`atlas/weathering.rs`). What falls and
 //! the clouds that it falls out of are told here, whoever set the weather.
-use crate::{falling::Roof, Domain, Falling, Location, CELL};
+use crate::{CELL, Domain, Falling, Location, falling::Roof};
 use oxel_hydro::Forcing;
 use oxel_sky::{
-    outlook::Clouds, place::Moment, Above, Lately, Outlook, Passing, Reading, Sky, Spell,
+    Above, Lately, Outlook, Passing, Reading, Sky, Spell, outlook::Clouds, place::Moment,
 };
 use oxel_systems::{Body, Io, Next, Node, Port, Span, Step, Time};
 
@@ -60,7 +60,7 @@ impl Domain {
         let new = stations.is_none();
         above.count(self.heights(), stations);
         if new {
-            let first = above.stations().unwrap().first().clone();
+            let first = above.stations().expect("just counted").first().clone();
             self.bed.map.begin_weather(first);
         }
         self.bed.map.under_sky = true;
@@ -139,7 +139,7 @@ impl Domain {
         let heights = self.heights();
         let mut above = self.graph_mut().edit(&port);
         above.count(heights, None);
-        let first = above.stations().unwrap().first().clone();
+        let first = above.stations().expect("just counted").first().clone();
         drop(above);
         self.bed.map.begin_weather(first);
         self.bed.map.under_sky = true;

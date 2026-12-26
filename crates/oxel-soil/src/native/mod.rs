@@ -14,16 +14,16 @@ pub mod plough;
 pub mod pores;
 pub mod snow;
 mod stream;
-pub use bank::{wedge, Grip, Slice, Wedge};
-pub use contact::{Load, Rut, Strength, FLOWING_SAND};
+pub use bank::{Grip, Slice, Wedge, wedge};
+pub use contact::{FLOWING_SAND, Load, Rut, Strength};
 pub use depth::{Profile, Soil, Strata};
 pub use grain::{
-    air_drag_rate, bearing_pressure, collide_all, crush_pressure, largest_spinning, shards,
-    throw_of_dice, Grain, Ground, Shard, TreadRelease,
+    Grain, Ground, Shard, TreadRelease, air_drag_rate, bearing_pressure, collide_all,
+    crush_pressure, largest_spinning, shards, throw_of_dice,
 };
 pub use plate::{Plate, THROWS};
 pub use stream::{
-    advance, advance_held, exchange, fade, flux, flux_between, flux_held, Change, Face, Flux,
+    Change, Face, Flux, advance, advance_held, exchange, fade, flux, flux_between, flux_held,
 };
 
 pub const G: f64 = 9.80665;
@@ -116,11 +116,7 @@ impl Layer {
     #[inline]
     pub fn density(&self) -> f64 {
         let h = self.depth();
-        if h > 0. {
-            self.mass_per_area() / h
-        } else {
-            0.
-        }
+        if h > 0. { self.mass_per_area() / h } else { 0. }
     }
     /// The top of it as a layer of its own, on the rest as its bed. Whatever
     /// momentum the column has is in there. A load that it remembers stays below.

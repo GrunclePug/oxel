@@ -1,8 +1,8 @@
 //! Surface and subsurface inventory, independent of tile scale and observers.
-use crate::{bed_drag, bed_velocity_factor, Cell, Spray, BED_DRAG_CF, STONE_ROUGH};
+use crate::{BED_DRAG_CF, Cell, STONE_ROUGH, Spray, bed_drag, bed_velocity_factor};
 
-use oxel_soil::native::{grading::surface, pores, Layer};
-pub use oxel_soil::native::{pores::WATER_DENSITY, BULK_DENSITY as BULK_KG_M3};
+pub use oxel_soil::native::{BULK_DENSITY as BULK_KG_M3, pores::WATER_DENSITY};
+use oxel_soil::native::{Layer, grading::surface, pores};
 pub const GRAIN_KG_M3: f64 = 2650.;
 /// Water in the ground that moves less than this counts as still, m/s: 4 mm in
 /// an hour. Emptier pores let ever less through and never quite stop.

@@ -1,6 +1,6 @@
 //! Water on its own, against solutions on paper.
-use oxel_hydro::flow::{Alone, Cargo, Flow, Place, Water, CELLS, SIDE};
-use oxel_hydro::{mixing_flux, Cell, Relief};
+use oxel_hydro::flow::{Alone, CELLS, Cargo, Flow, Place, SIDE, Water};
+use oxel_hydro::{Cell, Relief, mixing_flux};
 use oxel_systems::{Ladder, Time};
 use std::sync::Arc;
 
@@ -33,7 +33,7 @@ fn at(flow: &Flow, cell: f64, p: [f64; 2]) -> Water {
         },
         ((z & 15) * 16 + (x & 15)) as usize,
     )
-    .unwrap()
+    .expect("the flow covers this place")
 }
 fn run(flow: &mut Flow, seconds: f64) {
     flow.advance(flow.now().after(seconds), &Alone);
@@ -77,11 +77,7 @@ fn a_dam_breaks_as_on_paper() {
             let h: f64 = 0.5 * (lo + hi);
             let left = 2. * (c0 - (g * h).sqrt());
             let right = (h - below) * (0.5 * g * (h + below) / (h * below).max(1e-300)).sqrt();
-            if left > right {
-                lo = h
-            } else {
-                hi = h
-            }
+            if left > right { lo = h } else { hi = h }
         }
         let (star, u) = (lo, 2. * (c0 - (g * lo).sqrt()));
         let shock = if below > 0. {
@@ -94,11 +90,7 @@ fn a_dam_breaks_as_on_paper() {
             if s < -c0 {
                 deep
             } else if below > 0. && s > u - (g * star).sqrt() {
-                if s < shock {
-                    star
-                } else {
-                    below
-                }
+                if s < shock { star } else { below }
             } else if s < 2. * c0 {
                 (2. * c0 - s).powi(2) / (9. * g)
             } else {
@@ -144,10 +136,12 @@ fn a_ring_keeps_its_height() {
     });
     let [coarse, fine] = tops;
     eprintln!("{coarse:?} m on 14 cm, {fine:?} m on 7 cm");
-    assert!(coarse
-        .iter()
-        .chain(&fine)
-        .all(|h| (h / fine[0] - 1.).abs() < 0.08));
+    assert!(
+        coarse
+            .iter()
+            .chain(&fine)
+            .all(|h| (h / fine[0] - 1.).abs() < 0.08)
+    );
 }
 
 /// A long wave rocks in a basin without a rough bed. Little of it may get lost.

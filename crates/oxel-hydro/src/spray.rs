@@ -1,7 +1,7 @@
 //! A packet represents many drops sharing a velocity and composition.
 //! The liquid volume determines its inventory. Its aerodynamic size comes
 //! from the emitting tread, independent of the integration timestep.
-use crate::{spatial::*, tread_data::*, SURFACE_TENSION, WATER_DENSITY};
+use crate::{SURFACE_TENSION, WATER_DENSITY, spatial::*, tread_data::*};
 use oxel_systems::GRAVITY as G;
 const MU_AIR: f64 = 1.81e-5;
 

@@ -2,16 +2,16 @@
 //! at the end of the frame. A signed impulse is accumulated separately for
 //! each hub and the sprung body before enforcing the suspension constraints.
 use crate::{
+    Diagnostics, Location,
     hull::Shell,
     others::{Around, Flying},
     panels::Face,
-    Diagnostics, Location,
 };
 use oxel_hydro::SprayHit;
 use oxel_systems::math::*;
 use oxel_vehicle::{
-    rigid::{tyre_distance, RADIUS, WIDTH},
     Vehicle,
+    rigid::{RADIUS, WIDTH, tyre_distance},
 };
 use std::sync::LazyLock;
 
@@ -373,10 +373,10 @@ impl Sweep {
             });
         for (i, w) in self.tyres.iter().enumerate() {
             let limit = best.as_ref().map_or(1., |b| b.hit.fraction);
-            if let Some(h) = w.hit(i, start, end, dt, r, limit) {
-                if best.is_none() || h.hit.fraction < limit {
-                    best = Some(h);
-                }
+            if let Some(h) = w.hit(i, start, end, dt, r, limit)
+                && (best.is_none() || h.hit.fraction < limit)
+            {
+                best = Some(h);
             }
         }
         best
@@ -434,7 +434,10 @@ impl Sweep {
 
     /// Water slides on over a tyre and keeps its spread along it. The first panel ends its
     /// flight: it has given its speed towards there, and is where it met it.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each one is a different part of the world, and they are lent apart"
+    )]
     pub fn splash(
         &self,
         shell: &Shell,
@@ -481,7 +484,10 @@ impl Sweep {
     /// Stop something at whatever is solid on its way from `previous`. `on_hit` hears
     /// of every contact: whether it is a panel of the pickup, and the normal. If it says
     /// so there, the way ends.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each one is a different part of the world, and they are lent apart"
+    )]
     pub fn constrain(
         &self,
         shell: &Shell,
@@ -555,7 +561,10 @@ impl Sweep {
         dot(delta, delta) <= broad * broad
     }
     /// The same for the pickup alone.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each one is a different part of the world, and they are lent apart"
+    )]
     pub fn at_truck(
         &self,
         shell: &Shell,

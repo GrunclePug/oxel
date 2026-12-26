@@ -1,4 +1,4 @@
-use oxel_hydro::{mixing_flux, Cell, BED_DRAG_CF};
+use oxel_hydro::{BED_DRAG_CF, Cell, mixing_flux};
 
 #[test]
 fn mixing_respects_dry_sills_and_counts_upwind_dispersion_once() {

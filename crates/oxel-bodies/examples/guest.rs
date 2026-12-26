@@ -245,7 +245,6 @@ impl Balls {
     }
 }
 
-#[allow(dead_code)]
 fn main() {
     use oxel_bodies::{Bodies, Pose, Shape, Solid};
     use oxel_ground::Column;
@@ -275,11 +274,11 @@ fn main() {
             .graph()
             .look(&world.ports().bodies)
             .last(ball)
-            .unwrap()[0];
+            .expect("the ball is there")[0];
         let [x, y, _] = seen.at.relative_to(Location::ZERO);
         let crate_ = bodies
             .pose(&world, one)
-            .unwrap()
+            .expect("the crate is there")
             .at
             .relative_to(Location::ZERO);
         println!(

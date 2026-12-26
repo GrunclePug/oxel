@@ -103,9 +103,11 @@ fn a_drop_cannot_tunnel_through_a_thin_panel_or_hit_its_empty_corner() {
     assert!((hit.fraction - (0.4 - 0.026) / 0.8).abs() < 1e-9);
     assert_eq!(hit.normal, [0., 0., -1.]);
     assert!((hit.point[2] + 0.025).abs() < 1e-10);
-    assert!(droplet([0.5008, 0.6508, 0.4])
-        .hit_box([0.5008, 0.6508, -0.4], &b, 1. / 60.)
-        .is_none());
+    assert!(
+        droplet([0.5008, 0.6508, 0.4])
+            .hit_box([0.5008, 0.6508, -0.4], &b, 1. / 60.)
+            .is_none()
+    );
     let edge = droplet([0.5006, 0.6506, 0.4])
         .hit_box([0.5006, 0.6506, -0.4], &b, 1. / 60.)
         .unwrap();
@@ -149,9 +151,11 @@ fn rotating_panel_sweeps_even_if_both_endpoint_tests_are_dry() {
 
 #[test]
 fn outgoing_tangent_does_not_rehit_and_embedded_sources_get_a_surface() {
-    assert!(droplet([0., 0., 0.1])
-        .hit_box([0., 0., 0.026], &slab(), 1. / 60.)
-        .is_none());
+    assert!(
+        droplet([0., 0., 0.1])
+            .hit_box([0., 0., 0.026], &slab(), 1. / 60.)
+            .is_none()
+    );
     let hit = droplet([0., 0., 0.1])
         .hit_box([0., 0., 0.015], &slab(), 1. / 60.)
         .unwrap();

@@ -1,4 +1,4 @@
-use oxel_hydro::{advance_column, immerse, Column, Forcing, Immersion, WaterDomain, WheelMemory};
+use oxel_hydro::{Column, Forcing, Immersion, WaterDomain, WheelMemory, advance_column, immerse};
 
 const PITCH: f64 = 9. / 64.;
 const SIDE: usize = 16;

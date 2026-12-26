@@ -170,7 +170,8 @@ impl World {
                     if last.as_ref().is_none_or(|l| l.0 != key) {
                         last = Some((key, self.tile(w.level, key.0, key.1, key.2)));
                     }
-                    last.as_ref().unwrap().1.flow[((id.j % s) * s + id.i % s) as usize]
+                    last.as_ref().expect("set just above").1.flow
+                        [((id.j % s) * s + id.i % s) as usize]
                 };
                 f.to = turn_dir(f.to, turn.back());
                 f
@@ -277,7 +278,12 @@ impl World {
                 if f.to == VOID || f.to == DEEP {
                     continue;
                 }
-                let me = noise::of(g.seed ^ 4, up.id[k].unwrap().0);
+                let me = noise::of(
+                    g.seed ^ 4,
+                    up.id[k]
+                        .expect("cells behind a corner are void and skipped above")
+                        .0,
+                );
                 // Where the river crosses to the next cell: left or right half
                 // of a shared side, or the shared corner. Bends are cut on
                 // their inner side, so that a river loses the angles of the
@@ -325,7 +331,10 @@ impl World {
                     if e.to != (d + 4) & 7 || e.area < least {
                         continue;
                     }
-                    let them = noise::of(g.seed ^ 4, up.id[m].unwrap().0);
+                    let them = noise::of(
+                        g.seed ^ 4,
+                        up.id[m].expect("nothing flows in from behind a corner").0,
+                    );
                     // Same gate, seen from the cell below.
                     let v = gate(e.to, f.to, them);
                     let back = DIRS[e.to as usize];
@@ -349,7 +358,8 @@ impl World {
                         let to = near
                             .iter()
                             .position(|&s| into as isize + s == out as isize)
-                            .unwrap() as u8;
+                            .expect("both cells lie in the same block of four")
+                            as u8;
                         *t = Flow { z, to, brim, ..e };
                         held[into] = true;
                     }
@@ -369,7 +379,15 @@ impl World {
                 }
                 let v = DIRS[f.to as usize];
                 let out = (2 * q + (v[1] > 0) as usize) * side + 2 * p + (v[0] > 0) as usize;
-                let me = hash(noise::of(g.seed ^ 4, up.id[k].unwrap().0), 17);
+                let me = hash(
+                    noise::of(
+                        g.seed ^ 4,
+                        up.id[k]
+                            .expect("cells behind a corner are void and skipped above")
+                            .0,
+                    ),
+                    17,
+                );
                 let into = (out as isize + near[f.to as usize]) as usize;
                 if me & 3 == 0 || !held[into] || flow[out].to != f.to {
                     continue;
@@ -385,7 +403,8 @@ impl World {
                     let on = near
                         .iter()
                         .position(|&s| m as isize + s == into as isize)
-                        .unwrap() as u8;
+                        .expect("a step aside stays next to the way ahead")
+                        as u8;
                     flow[m] = Flow {
                         z: 0.5 * (flow[out].z + flow[into].z),
                         to: on,
@@ -661,7 +680,7 @@ impl World {
                         let at = |d: usize| z[(k as isize + near[d]) as usize];
                         at(a).total_cmp(&at(b))
                     });
-                    flow[k].to = low.unwrap() as u8;
+                    flow[k].to = low.expect("a cell has eight neighbours") as u8;
                 }
             }
             for &k in &rivers {

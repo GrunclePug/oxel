@@ -2,13 +2,13 @@
 //! The world applies a single donor limiter to geometrical volume and advects
 //! all extensive stocks using the same donor fraction. This module owns no
 //! heat, phase change, pressure ejection, history or spatial storage.
-use super::{dot, stream, Change, Face, G};
+use super::{Change, Face, G, dot, stream};
 
 mod age;
 mod bonds;
 mod loft;
 mod press;
-pub use age::{new_density, STIFFENS};
+pub use age::{STIFFENS, new_density};
 pub use bonds::{broken, grown};
 pub use loft::Torn;
 pub use press::Press;
@@ -147,11 +147,7 @@ impl Snow {
         }
         // Integral of u(t)=u0/(1+k*|u0|*t) over the donor path.
         let b = dt * self.encounter_rate();
-        if b > 0. {
-            v * (b.ln_1p() / b)
-        } else {
-            v
-        }
+        if b > 0. { v * (b.ln_1p() / b) } else { v }
     }
 
     #[inline]

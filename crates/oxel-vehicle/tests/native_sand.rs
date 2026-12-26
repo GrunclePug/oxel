@@ -1,6 +1,6 @@
 use oxel_systems::ground::{Contact, Ground, Strength, Surface};
 use oxel_systems::math::*;
-use oxel_vehicle::rigid::{bed::Track, RADIUS, WIDTH};
+use oxel_vehicle::rigid::{RADIUS, WIDTH, bed::Track};
 use oxel_vehicle::{Controls, Road, Rolling, Tread, Vehicle};
 
 #[derive(Default)]

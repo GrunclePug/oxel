@@ -5,7 +5,9 @@ use oxel_ground::{Column, Domain, Location};
 use std::time::Instant;
 
 fn main() {
-    let args = std::env::args().skip(1).map(|a| a.parse().unwrap());
+    let args = std::env::args()
+        .skip(1)
+        .map(|a| a.parse().expect("a number"));
     let &[celsius, mm, pace, minutes] = &args.collect::<Vec<f64>>()[..] else {
         panic!("degrees C, mm/h, pace, minutes");
     };
@@ -47,7 +49,10 @@ fn main() {
         );
         println!(
             "{:.1} km: {ms:.2} ms, {tiles} tiles, {kept} kept, {mb:.1} MB, {:.1e} m3 off, snow {:.3} m, wet {:.2}",
-            minute as f64 * 0.9, w.inventory().water_equivalent_m3(), here.snow, here.moisture,
+            minute as f64 * 0.9,
+            w.inventory().water_equivalent_m3(),
+            here.snow,
+            here.moisture,
         );
         let slow = sums.iter().filter(|s| s.0 > 100.);
         let slow = slow.map(|(mean, most, name)| format!("{name} {mean:.0} ({most:.0}) us"));

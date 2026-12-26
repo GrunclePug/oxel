@@ -191,7 +191,13 @@ fn li(kind: &str, medium: &str) -> impl Iterator<Item = (Vec<&'static str>, Vec<
             .skip(2)
             .partition(|w: &&str| w.parse::<f64>().is_err());
         let numbers: Vec<&str> = numbers;
-        (words, numbers.iter().map(|w| w.parse().unwrap()).collect())
+        (
+            words,
+            numbers
+                .iter()
+                .map(|w| w.parse().expect("only numbers are left"))
+                .collect(),
+        )
     })
 }
 
@@ -303,7 +309,10 @@ fn turning_legs(bench: &mut Bench) {
                 .map(|i| force(15. * f64::from(i) - 120., &mut bank))
                 .collect();
             for (side, what) in [("z", "lift"), ("x", "thrust")] {
-                let row = li("leg", name).find(|r| r.0 == [shape, side]).unwrap().1;
+                let row = li("leg", name)
+                    .find(|r| r.0 == [shape, side])
+                    .expect("the paper has every leg in every bed")
+                    .1;
                 let most = |v: &mut dyn Iterator<Item = f64>| v.fold(f64::NEG_INFINITY, f64::max);
                 // Two curves leak in from above at the end of the record.
                 let measured = most(&mut row[..14].iter().copied());

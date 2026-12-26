@@ -199,7 +199,7 @@ pub struct Look {
 static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 pub fn picture(clothes: &[&Cloth], solids: &[Solid], look: &Look, size: [usize; 2], path: &str) {
     // The shadows fill much memory.
-    let _one = ONE.lock().unwrap();
+    let _one = ONE.lock().expect("no holder of the lock panicked");
     let mut m = Mesh::default();
     clothes.iter().for_each(|c| cloth(c, &mut m));
     bodies(solids, &mut m);
@@ -335,5 +335,5 @@ pub fn picture(clothes: &[&Cloth], solids: &[Solid], look: &Look, size: [usize; 
         size[1] as u32 / 2,
         image::ColorType::Rgb8,
     )
-    .unwrap();
+    .expect("write the picture");
 }

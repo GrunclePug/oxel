@@ -262,7 +262,9 @@ fn wet_slope(bench: &mut Bench) {
     // said 1.77 m/s and one 5 % harder 0.72. So it is the middle one of five.
     let mut runs: Vec<_> = std::thread::scope(|s| {
         let runs = [80., 90., 100., 110., 120.].map(|rain| s.spawn(move || rained_on(rain)));
-        runs.into_iter().map(|run| run.join().unwrap()).collect()
+        runs.into_iter()
+            .map(|run| run.join().expect("no rain panicked"))
+            .collect()
     });
     runs.sort_by(|a, b| a[2].total_cmp(&b[2]));
     let [crept, _, speed] = runs[2];

@@ -1,17 +1,17 @@
 //! Live native simulation. Body addresses are independent of both the render
 //! mesh and the moving rigid frame. Only the rig integrates in a local chart.
 use crate::{
-    atlas::{leaf::Split, tile, Atlas},
+    Brush, Controls, Diagnostics, Geology, Location, Material, Particle, TerrainSample, TruckPose,
+    TyreKind, WheelPose,
+    atlas::{Atlas, leaf::Split, tile},
     contact::Coupling,
     dynamics::Dynamics,
     site::Site,
-    tick::{self, chart, Guest, Land, Orders, Tick},
-    Brush, Controls, Diagnostics, Geology, Location, Material, Particle, TerrainSample, TruckPose,
-    TyreKind, WheelPose,
+    tick::{self, Guest, Land, Orders, Tick, chart},
 };
 use oxel_hydro::Forcing;
 use oxel_systems::ground::Ground;
-use oxel_systems::{Air, Field, Graph, Port, Ports, Slot, Time, GRAVITY};
+use oxel_systems::{Air, Field, GRAVITY, Graph, Port, Ports, Slot, Time};
 use oxel_vehicle::{self as rig, Vehicle};
 
 /// The longest step in seconds that a world takes in one tick. A longer one
@@ -851,8 +851,8 @@ impl Drop for Visit<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::divide::Scenario;
     use crate::CELL;
+    use crate::divide::Scenario;
     #[test]
     fn a_box_that_starts_over_keeps_its_walls() {
         let pool = || crate::Column {
@@ -968,8 +968,8 @@ mod tests {
 #[cfg(test)]
 mod tread_tests {
     use super::*;
-    use crate::divide::Scenario;
     use crate::CELL;
+    use crate::divide::Scenario;
     #[test]
     fn finite_contact_planes_follow_the_truck_chart() {
         let mut d = crate::divide::open(Scenario::Rollover, 42);
@@ -1026,16 +1026,17 @@ mod tread_tests {
         }
         assert_eq!(old[1].centre_offset, -0.023);
         d.relocate(Location::ZERO, 0.4);
-        assert!(d
-            .pose()
-            .wheels
-            .iter()
-            .flat_map(|w| w.patches)
-            .all(|p| p.load == 0.));
+        assert!(
+            d.pose()
+                .wheels
+                .iter()
+                .flat_map(|w| w.patches)
+                .all(|p| p.load == 0.)
+        );
     }
     #[test]
     fn recovery_keeps_the_loaded_physical_tread_and_wheel_phase() {
-        use oxel_systems::math::{compose, turn, X};
+        use oxel_systems::math::{X, compose, turn};
         let mut w = crate::divide::open(Scenario::ProvingGround, 42);
         for i in 0..4 {
             let mut grid = w.tread(i).clone();

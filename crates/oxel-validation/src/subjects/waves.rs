@@ -126,7 +126,7 @@ fn run_up(bench: &mut Bench) {
             flume.run(0.05);
             // The eye sees a film of a millimetre as wet.
             let wet = flume.columns.iter().rfind(|c| c.water.depth > 1e-3);
-            top = top.max(wet.unwrap().water.bed / DEEP - 1.);
+            top = top.max(wet.expect("the sea before the slope is wet").water.bed / DEEP - 1.);
         }
         bench
             .near(&format!("run-up of a wave of {high}"), "1", top, up, spread)

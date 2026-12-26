@@ -1,6 +1,6 @@
 //! Undisturbed ground of a project, as its columns come to rest.
 use crate::ground::GroundCell;
-use crate::{atlas::Key, geology::Inlet, Geology, Location, CELL};
+use crate::{CELL, Geology, Location, atlas::Key, geology::Inlet};
 use std::sync::Arc;
 
 #[derive(Clone)]
@@ -224,7 +224,7 @@ impl Site {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{divide::Scenario, Brush, Column, Controls, Tool};
+    use crate::{Brush, Column, Controls, Tool, divide::Scenario};
 
     /// Cells whose loose cover lies steeper than it can rest, in tiles
     /// scattered over the land. Every cell counts, on its steepest side.

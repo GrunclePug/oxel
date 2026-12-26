@@ -37,8 +37,16 @@ fn profile_flood() {
                 })
                 .unwrap();
             let u = fast.layer.velocity;
-            eprintln!("fast at {:.3?} h={:.3e}, bed={:.4}, u={:.3?}, cover={:.3}, water={:.3}, time={:.2?}",
-                pos.relative_to(Location::ZERO),fast.layer.depth(),fast.layer.bed,u,fast.asphalt,fast.env.water.depth,fast.layer.travel);
+            eprintln!(
+                "fast at {:.3?} h={:.3e}, bed={:.4}, u={:.3?}, cover={:.3}, water={:.3}, time={:.2?}",
+                pos.relative_to(Location::ZERO),
+                fast.layer.depth(),
+                fast.layer.bed,
+                u,
+                fast.asphalt,
+                fast.env.water.depth,
+                fast.layer.travel
+            );
             let mut wet = [0; 4];
             let mut loose = 0;
             let mut live = [0; 4];
@@ -59,7 +67,11 @@ fn profile_flood() {
             }
             let time = w.graph().look(&w.tick.dynamics).durations;
             let other = all.saturating_sub(time.iter().sum());
-            eprintln!("{tick} {all:.2?} plan/soil/water/apply/sources {time:.2?} rig+etc {other:.2?} mobile {active}/{loose} wet cells {live:?}/{wet:?}, substeps {}/{}",w.diagnostics().soil_steps,w.diagnostics().substeps);
+            eprintln!(
+                "{tick} {all:.2?} plan/soil/water/apply/sources {time:.2?} rig+etc {other:.2?} mobile {active}/{loose} wet cells {live:?}/{wet:?}, substeps {}/{}",
+                w.diagnostics().soil_steps,
+                w.diagnostics().substeps
+            );
         }
     }
 }
@@ -149,8 +161,16 @@ fn profile_field() {
             );
             if long {
                 let d = w.diagnostics();
-                eprintln!("drive xyz={:.6?} cells={} offscreen={} substeps water/mineral/snow={}/{}/{} snow moved={:e}",
-                    p.position.relative_to(Location::ZERO),d.active_cells,d.offscreen_tiles,d.substeps,d.soil_steps,d.snow_steps,d.moved_snow_m3);
+                eprintln!(
+                    "drive xyz={:.6?} cells={} offscreen={} substeps water/mineral/snow={}/{}/{} snow moved={:e}",
+                    p.position.relative_to(Location::ZERO),
+                    d.active_cells,
+                    d.offscreen_tiles,
+                    d.substeps,
+                    d.soil_steps,
+                    d.snow_steps,
+                    d.moved_snow_m3
+                );
             }
         }
         if long && tick >= 509 {
@@ -167,7 +187,9 @@ fn profile_field() {
             costs.push(row);
         }
     }
-    eprintln!("ms: plan truck rebase particles grid build mineral prepare transfer source step mesh combined");
+    eprintln!(
+        "ms: plan truck rebase particles grid build mineral prepare transfer source step mesh combined"
+    );
     for pct in [50, 95, 99] {
         let values: Vec<_> = (0..costs[0].len())
             .map(|i| {
@@ -297,7 +319,12 @@ fn profile_systems() {
             let mut rows: Vec<_> = sums.into_iter().map(|(k, v)| (v / n, k)).collect();
             rows.sort_by(|a, b| b.0.total_cmp(&a.0));
             let d = w.diagnostics();
-            eprint!("{name:7}{what:6}{all:7.3} ms, {} tiles, {} moving, {} put away, {water:.0} ns per cell of water |",d.active_tiles,d.dynamic_tiles,w.residency().1);
+            eprint!(
+                "{name:7}{what:6}{all:7.3} ms, {} tiles, {} moving, {} put away, {water:.0} ns per cell of water |",
+                d.active_tiles,
+                d.dynamic_tiles,
+                w.residency().1
+            );
             for (ms, name) in rows.iter().take(11) {
                 eprint!(" {name} {ms:.3}");
             }

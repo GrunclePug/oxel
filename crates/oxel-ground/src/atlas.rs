@@ -2,10 +2,10 @@
 use crate::archive::Archive;
 use crate::shared::Shared;
 use crate::{
-    ground::{compress, GroundCell, Residual},
+    CELL, Location, TerrainSample,
+    ground::{GroundCell, Residual, compress},
     site::Site,
     view::Look,
-    Location, TerrainSample, CELL,
 };
 use oxel_systems::GRAVITY;
 use std::collections::BTreeMap;
@@ -555,8 +555,8 @@ impl Patch {
             self.level += 1;
         }
         while self.level > level {
-            let finer = self.finer.pop().unwrap();
-            let shape = self.shapes.pop().unwrap();
+            let finer = self.finer.pop().expect("finer columns for each level");
+            let shape = self.shapes.pop().expect("a shape for each level");
             self.data = finer.promote(&self.data, self.n(), &shape);
             self.level -= 1;
         }
@@ -1318,7 +1318,10 @@ impl Atlas {
             }
             self.geometry += 1;
             if tells_all() {
-                self.retired.get_mut().unwrap().insert(key, self.serial);
+                self.retired
+                    .get_mut()
+                    .expect("no holder of the lock panicked")
+                    .insert(key, self.serial);
             }
             if t.altered {
                 retired.push((t, None));
@@ -1338,7 +1341,12 @@ impl Atlas {
             *archive = Archive::encode(t, site, next, now)
         });
         for (t, a) in retired {
-            let last = self.retired.get_mut().unwrap().entry(t.key).or_default();
+            let last = self
+                .retired
+                .get_mut()
+                .expect("no holder of the lock panicked")
+                .entry(t.key)
+                .or_default();
             *last = t.stamp.max(*last);
             if let Some(a) = a {
                 if t.active && a.has_snow {
@@ -1407,7 +1415,7 @@ impl Atlas {
             ));
         });
         for (key, _, active, _, _, t) in fresh {
-            let mut t = t.unwrap();
+            let mut t = t.expect("every fresh tile was loaded");
             t.active = active;
             if t.altered && t.wet && t.level > 0 {
                 t.shows.mark(serial, CellMask::ALL);
@@ -1800,7 +1808,12 @@ impl StampIndex {
         if let Some(w) = &map.weather {
             self.land = w.paint;
         }
-        for (key, stamp) in map.retired.lock().unwrap().drain() {
+        for (key, stamp) in map
+            .retired
+            .lock()
+            .expect("no holder of the lock panicked")
+            .drain()
+        {
             for side in [&mut self.all, &mut self.solid] {
                 side.cells.remove(&key);
                 side.record(key, stamp);
@@ -2300,8 +2313,8 @@ mod storage_tests {
 mod liquid_tests {
     use crate::divide::Scenario;
     use crate::{
+        CELL, Location, Mesh,
         atlas::{local, tile},
-        Location, Mesh, CELL,
     };
     #[test]
     fn submerged_volume_and_bank_extrapolation_never_enter_liquid_support() {

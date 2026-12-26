@@ -10,23 +10,23 @@ mod dynamics;
 mod geometry;
 pub use geometry::{tyre_distance, tyre_support};
 mod hull;
-pub use hull::{pieces, HULL_BOXES, ROOFS};
+pub use hull::{HULL_BOXES, ROOFS, pieces};
 mod planing;
-pub use planing::{planing, SLIDE};
+pub use planing::{SLIDE, planing};
 mod power;
 pub use power::Power;
 mod road;
 use road::DEFAULT_GRAVEL_D50;
-pub use road::{Road, Rolling, PLATE_PRESSURES};
+pub use road::{PLATE_PRESSURES, Road, Rolling};
 mod step;
-pub use step::{spring_energy, FREE_TRAVEL};
+pub use step::{FREE_TRAVEL, spring_energy};
 mod tread;
 pub use tread::{Tread, TreadCell};
 mod water;
 use oxel_systems::{
+    Air,
     ground::{Contact, Ground, Immersion, Strength, Surface},
     math::*,
-    Air,
 };
 
 pub const RADIUS: f64 = 0.44;

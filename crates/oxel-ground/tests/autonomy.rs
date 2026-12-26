@@ -1,7 +1,7 @@
 //! Dormancy is a physical state. These controls vary only the lifetime
 //! of an observer's cache, including overlap *before* the truck departs.
-use oxel_divide::{open, Divide, Scenario};
-use oxel_ground::{Brush, Controls, Domain, Location, Material, Tool, CELL};
+use oxel_divide::{Divide, Scenario, open};
+use oxel_ground::{Brush, CELL, Controls, Domain, Location, Material, Tool};
 
 const DT: f64 = 1. / 60.;
 /// A tile works out what air, snow, water and soil exchange once in so many seconds.
@@ -78,7 +78,9 @@ fn a_guard_retained_before_departure_has_the_same_wave_clock_as_an_evicted_one()
                 .max((a.flow[1] - b.flow[1]).abs());
         }
     }
-    eprintln!("gate peak={peak} m/s graph={first:?}, 9919 gauges: pitch={pitch}, max dh={depth}, max du={speed}");
+    eprintln!(
+        "gate peak={peak} m/s graph={first:?}, 9919 gauges: pitch={pitch}, max dh={depth}, max du={speed}"
+    );
     for w in [&near, &away] {
         check_balance(w);
     }
@@ -220,7 +222,10 @@ fn parked_regional_water_stays_level_over_thirty_seconds() {
             check_balance(&w);
         }
     }
-    eprintln!("{:.2}s gate={gate}, max dh={dh} du={peak} where={worst:?}, lateral and active counts={history:?}",start.elapsed().as_secs_f64());
+    eprintln!(
+        "{:.2}s gate={gate}, max dh={dh} du={peak} where={worst:?}, lateral and active counts={history:?}",
+        start.elapsed().as_secs_f64()
+    );
     assert!(gate > 1.);
     assert!(dh < 1e-9 && peak < 1e-9);
 }
@@ -464,7 +469,15 @@ fn profile_thermal_drive() {
             let (_, a, c, r, o) = samples[samples.len() - 1];
             let p = w.pose().position.relative_to(Location::ZERO);
             let (_, cold, bytes) = w.residency();
-            eprintln!("DRIVE,{air},{tick},{},{:.5},{:.5},{a},{c},{r},{o},{cold},{bytes},{:.9},{:.9},{:.9},{peak_error:.3e}",samples.len(),times[times.len()/2],times[times.len()*95/100],p[0],p[1],p[2]);
+            eprintln!(
+                "DRIVE,{air},{tick},{},{:.5},{:.5},{a},{c},{r},{o},{cold},{bytes},{:.9},{:.9},{:.9},{peak_error:.3e}",
+                samples.len(),
+                times[times.len() / 2],
+                times[times.len() * 95 / 100],
+                p[0],
+                p[1],
+                p[2]
+            );
             samples.clear();
         }
     }
@@ -642,7 +655,11 @@ fn a_draining_film_preserves_cross_edge_transfer_after_mechanical_sleep() {
                 }
                 let east = p.translated([CELL, 0., 0.]);
                 let h = w.sample(east).water;
-                eprintln!("FILM,{tick},{:?},{:?},{h:.15e},{support:.15e},{across:.15e},{total:.15e},{wet}",w.active_pitch(p),w.active_pitch(east));
+                eprintln!(
+                    "FILM,{tick},{:?},{:?},{h:.15e},{support:.15e},{across:.15e},{total:.15e},{wet}",
+                    w.active_pitch(p),
+                    w.active_pitch(east)
+                );
                 rows.push((h, across, total));
             }
         }
@@ -837,7 +854,9 @@ fn meltwater_crosses_corners_and_prewetted_faces_at_its_source_resolution() {
         let control = run(p.translated([0., 0., -4.5]));
         let remote = run(far());
         for (control, remote) in control.into_iter().zip(remote) {
-            eprintln!("melt cell [-1,{z}] dormancy={dormant} prewet={wet} fine={control:?} remote={remote:?}");
+            eprintln!(
+                "melt cell [-1,{z}] dormancy={dormant} prewet={wet} fine={control:?} remote={remote:?}"
+            );
             assert!(control.0 > 0. && control.1 > 0.);
             assert!(
                 (remote.0 / control.0 - 1.).abs() < 0.01

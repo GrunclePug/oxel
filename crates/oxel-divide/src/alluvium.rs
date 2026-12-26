@@ -4,11 +4,11 @@
 //! No dependence on the camera, solver resolution, LOD or elapsed time.
 use super::{
     cascades::{self, Hillslope},
-    lattice::{mix, smooth, Point},
+    lattice::{Point, mix, smooth},
     survey,
 };
-use oxel_ground::{GroundCell, CELL};
-use oxel_soil::native::{grading, Layer};
+use oxel_ground::{CELL, GroundCell};
+use oxel_soil::native::{Layer, grading};
 
 /// Anderson Creek, regular gage, May 23 2014. Metres leftward from the
 /// right edge of water and measured depth below the local free surface.

@@ -1,10 +1,10 @@
 //! What the wind asks of the [`Land`], tile by tile: what lies on top of each
 //! cell, and what it takes from there or lays down.
 use crate::{
+    CELL, Domain, Land, Particle,
     atlas::{Atlas, CellMask, Key, SIDE},
     cargo::deposit_snow,
     ground::GroundCell,
-    Domain, Land, Particle, CELL,
 };
 use oxel_soil::native::BULK_DENSITY;
 use oxel_vehicle::Cargo;

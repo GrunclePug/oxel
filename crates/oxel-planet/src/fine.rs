@@ -98,7 +98,9 @@ fn taps(
 ) -> [f32; 3] {
     let (mut s, mut d) = ([0f32; 4], [0f32; 4]);
     for r in 0..4 {
-        let z: &[f32; 4] = of[first + r * row..][..4].try_into().unwrap();
+        let z: &[f32; 4] = of[first + r * row..][..4]
+            .try_into()
+            .expect("a slice of four");
         for c in 0..4 {
             let v = z[c] - zero;
             s[c] += b[r] * v;
@@ -198,7 +200,7 @@ impl World {
             if last.as_ref().is_none_or(|l| l.0 != at) {
                 last = Some((at, self.tile(LAST, at.0, at.1, at.2)));
             }
-            let t = &last.as_ref().unwrap().1;
+            let t = &last.as_ref().expect("set just above").1;
             let m = (id.j % side * side + id.i % side) as usize;
             (flow[k], mean[k], ground[k]) = (t.flow[m], t.mean[m], t.ground[m]);
             flow[k].to = turn_dir(flow[k].to, turn.back());
@@ -663,7 +665,11 @@ impl Patch {
         // Two faces of the cube meet at a slant that each sees mirrored. The
         // slant fades towards the edge, so that both measure alike there.
         let side = 1i32 << LAST;
-        let off = node.map(|v| v.min(side - 1 - v)).into_iter().min().unwrap();
+        let off = node
+            .map(|v| v.min(side - 1 - v))
+            .into_iter()
+            .min()
+            .expect("a node has two coordinates");
         let metric = [
             metric[0],
             0.5 * metric[2] * smooth(0., 32., off as f32),
@@ -1001,7 +1007,10 @@ impl Patch {
         spot
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each one is a different part of the world, and they are lent apart"
+    )]
     fn cover(
         &self,
         z: f32,

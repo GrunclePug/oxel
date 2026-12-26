@@ -51,7 +51,7 @@ fn figure(svg: &mut String, shown: &Shown, x: f64, y: f64) {
     ] {
         for (a, b) in bones {
             let ([x, y], [u, v]) = (p(a), p(b));
-            writeln!(svg, r#"<line x1="{x:.1}" y1="{y:.1}" x2="{u:.1}" y2="{v:.1}" stroke="{colour}" stroke-width="3"/>"#).unwrap();
+            writeln!(svg, r#"<line x1="{x:.1}" y1="{y:.1}" x2="{u:.1}" y2="{v:.1}" stroke="{colour}" stroke-width="3"/>"#).expect("a string takes any text");
         }
     }
     let [x, y] = p(Head);
@@ -60,7 +60,7 @@ fn figure(svg: &mut String, shown: &Shown, x: f64, y: f64) {
         r##"<circle cx="{x:.1}" cy="{:.1}" r="9" fill="none" stroke="#111" stroke-width="3"/>"##,
         y - 8.
     )
-    .unwrap();
+    .expect("a string takes any text");
 }
 
 fn main() {
@@ -138,7 +138,7 @@ fn trace(scene: String, seconds: f64) {
     }
     let mut svg = String::new();
     let ticks = (seconds / DT) as usize;
-    writeln!(table, "   t      z      y   hip    vz     vy  feet  sink        load        hold  sway  power left").unwrap();
+    writeln!(table, "   t      z      y   hip    vz     vy  feet  sink        load        hold  sway  power left").expect("a string takes any text");
     let rows = std::env::var("ROWS").map_or(6, |v| v.parse().expect("ticks for each row"));
     let every = if ["run", "jump"].contains(&scene.as_str()) {
         4
@@ -196,19 +196,19 @@ fn trace(scene: String, seconds: f64) {
                 if who.lies() { "lies " } else { "" },
                 if who.swims() { "swims" } else { "" },
             )
-            .unwrap();
+            .expect("a string takes any text");
         }
     }
     let b = who.books();
-    writeln!(table, "{b:?}").unwrap();
+    writeln!(table, "{b:?}").expect("a string takes any text");
     let sum: Vec<f64> = (0..3)
         .map(|k| b.feet[k] + b.water[k] + b.wind[k] + b.weight[k] - who.mass() * who.velocity()[k])
         .collect();
-    writeln!(table, "momentum left over {sum:?}").unwrap();
-    std::fs::create_dir_all("captures/walker").unwrap();
+    writeln!(table, "momentum left over {sum:?}").expect("a string takes any text");
+    std::fs::create_dir_all("captures/walker").expect("make captures/walker");
     let file = format!("captures/walker/{scene}.svg");
     let rows = ticks / every / 24 + 1;
     let long = 34. * 24. + 60. + 100. * who.at().relative_to(Location::ZERO)[2].max(1.);
-    std::fs::write(&file, format!(r##"<svg xmlns="http://www.w3.org/2000/svg" width="{long:.0}" height="{}"><rect width="100%" height="100%" fill="#fff"/>{svg}</svg>"##, 260 * rows + 60)).unwrap();
-    std::fs::write(file.replace("svg", "txt"), table).unwrap();
+    std::fs::write(&file, format!(r##"<svg xmlns="http://www.w3.org/2000/svg" width="{long:.0}" height="{}"><rect width="100%" height="100%" fill="#fff"/>{svg}</svg>"##, 260 * rows + 60)).expect("write the strip");
+    std::fs::write(file.replace("svg", "txt"), table).expect("write the table");
 }

@@ -238,7 +238,10 @@ fn a_heap_wakes_its_ground(bench: &mut Bench) {
             .map(|[x, z]| world.sample(middle(x, z)).height)
             .collect::<Vec<_>>()
     });
-    let (real, ours) = (heaps.next().unwrap(), heaps.next().unwrap());
+    let (real, ours) = (
+        heaps.next().expect("there are two worlds"),
+        heaps.next().expect("there are two worlds"),
+    );
     let apart = real
         .iter()
         .zip(&ours)

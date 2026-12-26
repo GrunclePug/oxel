@@ -14,10 +14,10 @@
 //! generated to the last bit and share neither the films nor that time, so that
 //! the weather can go on from the start in them.
 use crate::{
+    CELL, Inventory,
     atlas::{CellMask, Kept, Patch},
     ground::GroundCell,
     site::Site,
-    Inventory, CELL,
 };
 use oxel_hydro::{Cell, Column};
 use oxel_soil::native::Layer;
@@ -215,7 +215,25 @@ fn lanes(c: &mut GroundCell) -> Lanes<'_> {
         depth,
         vx: wx,
         vz: wz,
-        cargo: [air, c1, c2, c3, l0, l1, l2, l3, l4, l5, l6, l7, l8, l9, l10, l11],
+        cargo:
+            [
+                air,
+                c1,
+                c2,
+                c3,
+                l0,
+                l1,
+                l2,
+                l3,
+                l4,
+                l5,
+                l6,
+                l7,
+                l8,
+                l9,
+                l10,
+                l11,
+            ],
     } = water;
     Lanes {
         stocks: [
@@ -534,7 +552,10 @@ impl Packed {
         }
         let class = blocks.map(|b| {
             let bits = u32::BITS - b.iter().fold(0, |a, n| a | n).leading_zeros();
-            WIDTH.iter().position(|&w| w >= bits).unwrap() as u8
+            WIDTH
+                .iter()
+                .position(|&w| w >= bits)
+                .expect("32 bits hold any step") as u8
         });
         Self {
             signed,
@@ -794,7 +815,7 @@ impl Archive {
             .iter();
         for (i, n) in books(&mut inv).into_iter().enumerate() {
             if self.books >> i & 1 == 1 {
-                *n = f64::from_le_bytes(*from.next().unwrap());
+                *n = f64::from_le_bytes(*from.next().expect("a number for each book that changed"));
             }
         }
         inv
@@ -815,7 +836,9 @@ impl Archive {
             starts
                 + 32
                 + usize::from(u16::from_le_bytes(
-                    self.bytes[starts + 2 * b..][..2].try_into().unwrap(),
+                    self.bytes[starts + 2 * b..][..2]
+                        .try_into()
+                        .expect("two bytes"),
                 ))
         };
         let mut classes = self.bytes[classes..starts].iter().skip(b / 2).step_by(8);
@@ -833,8 +856,9 @@ impl Archive {
             let has = |lanes: u64| lanes >> lane & 1 == 1;
             let mut n = 0;
             if has(self.coded) {
-                let width =
-                    WIDTH[usize::from(classes.next().unwrap() >> (b % 2 * 4) & 15)] as usize;
+                let width = WIDTH[usize::from(
+                    classes.next().expect("a class for each coded lane") >> (b % 2 * 4) & 15,
+                )] as usize;
                 if width > 0 {
                     let v = read(&self.bytes, at, k, width);
                     n = if has(self.signed) {
@@ -850,9 +874,11 @@ impl Archive {
                 let coarse = stock(*to, STOCK[lane], n);
                 let (mut film, mut holds) = (0., false);
                 if has(self.films.into()) {
-                    film = f64::from_le_bytes(*films.next().unwrap());
+                    film = f64::from_le_bytes(
+                        *films.next().expect("a film for each lane that has one"),
+                    );
                     holds = if has(self.spots.into()) {
-                        spots.next().unwrap() >> (i % 8) & 1 == 1
+                        spots.next().expect("a mask for each lane with spots") >> (i % 8) & 1 == 1
                     } else {
                         coarse > 0.
                     };
@@ -1076,17 +1102,19 @@ mod tests {
     fn all_lanes_come_back_within_their_steps() {
         let site = Site::divide(Scenario::Rollover, 42);
         let key = [-((1_i128 << 96) + 3), 1_i128 << 111];
-        assert!(Archive::encode(
-            &mut {
-                let mut t = Patch::new(key, &site, 0);
-                t.touch(12);
-                t
-            },
-            &site,
-            1,
-            3600.
-        )
-        .is_none());
+        assert!(
+            Archive::encode(
+                &mut {
+                    let mut t = Patch::new(key, &site, 0);
+                    t.touch(12);
+                    t
+                },
+                &site,
+                1,
+                3600.
+            )
+            .is_none()
+        );
         for only in (0..STOCKS + LABELS).map(Some).chain([None]) {
             let mut t = Patch::new(key, &site, 0);
             t.touch(12);
@@ -1225,8 +1253,8 @@ mod tests {
     #[test]
     fn untouched_cells_under_a_sky_keep_nothing() {
         use crate::{
-            sky::{Planet, Sky, Spell},
             Column, Domain, Location,
+            sky::{Planet, Sky, Spell},
         };
         let snows = Spell {
             pressure: 101_325.,
@@ -1335,9 +1363,11 @@ mod tests {
             c.layer.travel = [3., -1., 7.];
             c.sync();
         }
-        assert!(put_away(&mut t, &site)
-            .sizes()
-            .all(|(lane, _)| !lane.starts_with("travel") && lane != "packing"));
+        assert!(
+            put_away(&mut t, &site)
+                .sizes()
+                .all(|(lane, _)| !lane.starts_with("travel") && lane != "packing")
+        );
     }
     #[test]
     fn a_second_round_trip_changes_nothing() {
@@ -1421,7 +1451,7 @@ mod tests {
     /// it, look at it and leave it again.
     #[test]
     fn a_drive_comes_back_as_it_was() {
-        use crate::{atlas::distance, Controls, Domain, Location};
+        use crate::{Controls, Domain, Location, atlas::distance};
         for air in [-2., 16.] {
             let mut w = crate::divide::open(Scenario::ProvingGround, 42);
             w.set_wind(crate::Wind {
@@ -1616,8 +1646,15 @@ mod tests {
                 .unwrap()
                 .bytes() as f64
         });
-        eprintln!("{n} tiles of tracks, {} bytes each: point {:.0} ns, generated cell {initial:.0} ns, \
+        eprintln!(
+            "{n} tiles of tracks, {} bytes each: point {:.0} ns, generated cell {initial:.0} ns, \
             restore {:.1} us, encode {:.1} us, generated tile {:.1} us, a patch {:.1} us ({sum:.0})",
-            all.iter().map(|a|a.1.bytes()).sum::<usize>()/n,point-copy,restore/1e3,encode/1e3,tile/1e3,fresh/1e3);
+            all.iter().map(|a| a.1.bytes()).sum::<usize>() / n,
+            point - copy,
+            restore / 1e3,
+            encode / 1e3,
+            tile / 1e3,
+            fresh / 1e3
+        );
     }
 }

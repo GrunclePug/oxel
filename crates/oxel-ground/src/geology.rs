@@ -1,7 +1,7 @@
 //! Where undisturbed ground comes from. A project describes one column of
 //! soil, rock, water and snow at any address. The simulation asks for columns
 //! when something comes near, keeps what changed, and draws the rest as is.
-use crate::{ground::GroundCell, Location, CELL};
+use crate::{CELL, Location, ground::GroundCell};
 use oxel_soil::native::Layer;
 
 /// One cell of ground before anything touched it, 14 cm on a side.

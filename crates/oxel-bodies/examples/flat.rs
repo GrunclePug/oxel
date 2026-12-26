@@ -409,7 +409,6 @@ fn rows(form: Form, turn: two::Rotation, arm: f64) -> Option<Two> {
     }
 }
 
-#[allow(dead_code)]
 fn main() {
     use oxel_ground::{Column, systems::TICK};
     // A bank of dirt that goes down into a pond.

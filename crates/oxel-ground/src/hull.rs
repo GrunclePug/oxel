@@ -4,7 +4,7 @@
 use crate::Location;
 use oxel_hydro::{MovingBox, SprayHit};
 use oxel_systems::math::*;
-use oxel_vehicle::{rigid::HULL_BOXES, Vehicle};
+use oxel_vehicle::{Vehicle, rigid::HULL_BOXES};
 #[cfg(test)]
 use {
     crate::Diagnostics,
@@ -168,11 +168,7 @@ impl Near {
     #[inline]
     const fn slice(from: f64, per: f64, at: f64) -> usize {
         let slice = ((at - from) * per) as usize;
-        if slice < SLICES {
-            slice
-        } else {
-            SLICES - 1
-        }
+        if slice < SLICES { slice } else { SLICES - 1 }
     }
     const fn new(boxes: &[[Vec3; 2]], from: [f64; 3], per: [f64; 3]) -> Self {
         assert!(boxes.len() <= u64::BITS as usize);
@@ -749,10 +745,10 @@ impl Shell {
             if next <= t {
                 return None;
             }
-            if let Some(bf) = best_f {
-                if next >= bf {
-                    return None;
-                }
+            if let Some(bf) = best_f
+                && next >= bf
+            {
+                return None;
             }
             t = next;
         }

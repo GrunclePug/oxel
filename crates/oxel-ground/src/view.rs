@@ -17,10 +17,10 @@
 //!   the place, by how near they are. Where there are finer cells, see
 //!   [`crate::atlas::leaf`], those are the ones around it.
 use crate::{
-    atlas::{add, leaf::Relief, local, tile, Atlas, Key, Known, Lying, Patch, Weathering, SIDE},
-    ground::{distribute, packed, saturate, GroundCell},
+    CELL, Location, TerrainSample,
+    atlas::{Atlas, Key, Known, Lying, Patch, SIDE, Weathering, add, leaf::Relief, local, tile},
+    ground::{GroundCell, distribute, packed, saturate},
     projection::{Cover, Optics},
-    Location, TerrainSample, CELL,
 };
 use oxel_soil::native::Layer;
 type Water = oxel_hydro::Cell<16>;
@@ -594,8 +594,28 @@ const LANES: usize = 20;
 /// Bedrock, asphalt, depth of the soil, snow and the water in it, moisture, compaction and
 /// rut. Then the soil by kind, its travel, rock and joints, and the way of the snow.
 fn shown(lanes: &[f64; LANES]) -> TerrainSample {
-    let &[bedrock, asphalt, overburden, snow, snow_swe, moisture, compaction, rut, a, b, c, d, x, y, z, rock, joints, u, w, _] =
-        lanes;
+    let &[
+        bedrock,
+        asphalt,
+        overburden,
+        snow,
+        snow_swe,
+        moisture,
+        compaction,
+        rut,
+        a,
+        b,
+        c,
+        d,
+        x,
+        y,
+        z,
+        rock,
+        joints,
+        u,
+        w,
+        _,
+    ] = lanes;
     TerrainSample {
         bedrock,
         asphalt,
@@ -941,7 +961,7 @@ impl<'a> Reader<'a> {
             Some(place) => self.rooms.fine_waters.put(c, Waters::of(place)),
             None => self.unfold(c),
         }
-        *self.rooms.fine_waters.get(c).unwrap()
+        *self.rooms.fine_waters.get(c).expect("just put there")
     }
     fn fine_solid(&mut self, c: Key) -> Grounds {
         if let Some(found) = self.rooms.fine_grounds.get(c) {
@@ -951,7 +971,7 @@ impl<'a> Reader<'a> {
             Some(place) => self.rooms.fine_grounds.put(c, Grounds::of(place)),
             None => self.unfold(c),
         }
-        *self.rooms.fine_grounds.get(c).unwrap()
+        *self.rooms.fine_grounds.get(c).expect("just put there")
     }
     /// Whether such a print lies in one of the cells that touch a place.
     fn print_around(&mut self, p: Location) -> bool {
@@ -1241,7 +1261,11 @@ mod tests {
                         let near = |what: &str, a: &[f64], b: &[f64]| {
                             const OFF: f64 = 1e-8;
                             let same = a.iter().zip(b).all(|(a, b)| (a - b).abs() < OFF);
-                            assert!(same, "{what} at {p:?}, level {}: the picture has {a:?} and the solver {b:?}, at most {OFF} apart", t.level);
+                            assert!(
+                                same,
+                                "{what} at {p:?}, level {}: the picture has {a:?} and the solver {b:?}, at most {OFF} apart",
+                                t.level
+                            );
                         };
                         near("height", &[a.height], &[b.height]);
                         near("snow", &[a.snow], &[b.snow]);
@@ -1430,7 +1454,9 @@ mod tests {
                 }
             }
         }
-        println!("{kinds:?} places in leaves, where one was put away, and elsewhere, {odd} at such an edge");
+        println!(
+            "{kinds:?} places in leaves, where one was put away, and elsewhere, {odd} at such an edge"
+        );
         assert!(kinds.iter().all(|&n| n > 200) && 10_000 * odd <= kinds.iter().sum());
     }
 }

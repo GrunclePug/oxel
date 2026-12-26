@@ -99,7 +99,7 @@ pub fn surf() -> Rows {
         let i = BARS
             .iter()
             .rposition(|p| p[0] <= x)
-            .unwrap()
+            .expect("no cell lies before the first gauge")
             .min(BARS.len() - 2);
         let ([a, h], [b, g]) = (BARS[i], BARS[i + 1]);
         -(h + (g - h) * (x - a) / (b - a))

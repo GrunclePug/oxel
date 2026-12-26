@@ -2,15 +2,15 @@
 //! with a bare half and an opaque half is half covered however deep the
 //! second half is. Neither a coverage sample nor a morph moves material.
 use crate::{
+    Location,
     archive::Archive,
-    atlas::{local, tile, Key, Lying, Patch},
+    atlas::{Key, Lying, Patch, local, tile},
     ground::GroundCell,
     view::Look,
-    Location,
 };
 use oxel_soil::native::{
-    measured::{DIAMETER_M, QUARTZ_DENSITY},
     BULK_DENSITY,
+    measured::{DIAMETER_M, QUARTZ_DENSITY},
 };
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
@@ -110,10 +110,10 @@ enum Source<'a> {
 impl Source<'_> {
     #[inline]
     fn read(self, a: Look, c: Key) -> Cover {
-        if let Self::Patch(t) = self {
-            if t.active || a.weather.is_none() {
-                return t.cover(local(c));
-            }
+        if let Self::Patch(t) = self
+            && (t.active || a.weather.is_none())
+        {
+            return t.cover(local(c));
         }
         self.generated(a, c)
     }
@@ -321,7 +321,7 @@ mod tests {
     use crate::divide::Scenario;
     use crate::{
         archive::Archive,
-        atlas::{tile, Patch, SIDE},
+        atlas::{Patch, SIDE, tile},
         view::Look,
     };
     #[test]

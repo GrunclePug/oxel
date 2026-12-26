@@ -1,7 +1,7 @@
 //! What the ground is at a depth. Plates, wheels, roots, piles and shovels all
 //! ask here, and so do banks that may slide. The answer follows from the column
 //! at that moment and is stored nowhere.
-use super::{bank, pores, weighted, Layer, G};
+use super::{G, Layer, bank, pores, weighted};
 pub use pores::WATER_DENSITY;
 
 /// Strength at one depth below one place.

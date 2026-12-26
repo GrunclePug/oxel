@@ -1,25 +1,24 @@
 //! Rigid-body exchange with the same mineral and liquid columns used by
 //! the finite-volume solver. Positions presented to the rig are frame-local.
 use crate::{
+    CELL, Diagnostics, Location, Material,
     atlas::{
-        add,
+        Atlas, CellMask, Key, add,
         leaf::{Split, Spot},
-        Atlas, CellMask, Key,
     },
     debris::Debris,
     ground::GroundCell,
     murk::Murk,
-    Diagnostics, Location, Material, CELL,
 };
 use oxel_hydro::{self as water, Column, Sheet, SplashDomain, Spray, WaterDomain, WheelMemory};
 use oxel_soil::native::{
-    snow::{Press, Snow},
     Layer, Load, Strength,
+    snow::{Press, Snow},
 };
 use oxel_systems::{
+    Body, Froth, GRAVITY, Push,
     ground::{self, Contact, Ground, Immersion, Reaction},
     skin::Skin,
-    Body, Froth, Push, GRAVITY,
 };
 use oxel_vehicle::{self as rig, Road, Rolling, Tread};
 
@@ -1113,7 +1112,7 @@ impl Road for Coupling {
         self.cargo(r)
     }
     fn bed(&self, x: f64, z: f64, width: f64) -> Option<rig::rigid::bed::Bed> {
-        use rig::rigid::{bed::Bed, PLATE_PRESSURES};
+        use rig::rigid::{PLATE_PRESSURES, bed::Bed};
         let (soil, substrate) = self.soil(x, z)?;
         // Mud with its pores full runs back behind the wheel. No wheel has been
         // measured in it here, and the law for solid ground stops a pickup dead.
@@ -1394,8 +1393,8 @@ impl SplashDomain for Coupling {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::divide::Scenario;
     use crate::Domain;
+    use crate::divide::Scenario;
     #[test]
     fn water_uses_loaded_recess_at_the_exit_angle() {
         let lifted = |blocked: bool, phase: f64| {

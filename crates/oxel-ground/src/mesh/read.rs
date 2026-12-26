@@ -1,13 +1,14 @@
 //! Reads what the land shows into the rows of the grid that have to know, each place
 //! straight into where it stays.
 use super::{
+    Free, Land, Level, MAX_STRIDE, PackedSample, Reads,
     asks::{Bits, Grid, Row},
-    support, Free, Land, Level, PackedSample, Reads, MAX_STRIDE,
+    support,
 };
 use crate::{
-    projection::{reads, Optics},
+    CELL, Location,
+    projection::{Optics, reads},
     view::Wet,
-    Location, CELL,
 };
 
 /// Into how many parts about all of it comes apart, each of them no less than so much, see

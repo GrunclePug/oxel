@@ -752,7 +752,9 @@ fn drips_wait_for_the_turn_of_their_tile() {
             (came, sank, asked as f64 / f64::from(seconds))
         });
         let fell = volume * f64::from(seconds * a_second);
-        println!("{rate} Hz: came, sank and turns a second {turns:?}, in every step {steps:?}, of {fell} m³");
+        println!(
+            "{rate} Hz: came, sank and turns a second {turns:?}, in every step {steps:?}, of {fell} m³"
+        );
         for (came, ..) in [turns, steps] {
             assert!((came - fell).abs() < 1e-3 * fell, "{came} m³ of {fell}");
         }
@@ -834,7 +836,10 @@ fn no_turn_in_a_cloudburst_shows() {
             let ends = was[&[0, 0]][0];
             (most, ends)
         });
-        println!("{name}: largest step {:.5?} in turns, {:.5?} in every tick; after 20 s {:.4?} and {:.4?}", turns.0, steps.0, turns.1, steps.1);
+        println!(
+            "{name}: largest step {:.5?} in turns, {:.5?} in every tick; after 20 s {:.4?} and {:.4?}",
+            turns.0, steps.0, turns.1, steps.1
+        );
         for k in 0..3 {
             assert!(
                 turns.0[k] < LEAST[k],
@@ -887,7 +892,10 @@ fn land_that_slept_gets_all_of_its_rain() {
             (fell, places)
         });
         let [turns, steps] = worlds;
-        println!("{rate} steps a second: {:.6} and {:.6} m³ fell, mm of water on the way {:.4?} and {:.4?}", turns.0, steps.0, turns.1, steps.1);
+        println!(
+            "{rate} steps a second: {:.6} and {:.6} m³ fell, mm of water on the way {:.4?} and {:.4?}",
+            turns.0, steps.0, turns.1, steps.1
+        );
         // One turn of 40 mm an hour, in mm, and on the 27 m by 27 m where it falls.
         let turn = 40. / 3600. * EXCHANGE.max(1. / rate);
         assert!((turns.0 - steps.0).abs() < 1e-3 * turn * 27. * 27.);

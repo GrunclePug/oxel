@@ -1,19 +1,20 @@
 [package]
 name = "oxel-validation"
-description = "Published experiments, rebuilt small and judged against their own numbers"
-version = "0.2.0"
-edition = "2024"
+description = "Published experiments measured in Oxel's simulation and compared with their own numbers"
+version.workspace = true
+edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
+repository.workspace = true
 
 [dependencies]
 glam = { version = "0.33.12", features = ["bytemuck"] }
-num-complex = "0.4.6"
+num-complex.workspace = true
 # For the example of oxel-bodies that rigs/engines measures.
 rapier2d-f64.workspace = true
 rayon.workspace = true
-rustfft = "6.4"
+rustfft.workspace = true
 serde_json.workspace = true
 oxel-bodies.workspace = true
 oxel-ground.workspace = true
@@ -37,14 +38,20 @@ oxel-walker.workspace = true
 oxel-planet.workspace = true
 
 [dev-dependencies]
-libtest-mimic = "0.8.2"
+libtest-mimic.workspace = true
 
 [[test]]
 name = "rigs"
 harness = false
 
-# The laws here use the maths of the standard library and time themselves against
-# the clock. Only the crates of the engine promise equal bits on every platform.
+# The simulation uses the platform's math and reads the clock, so it drops the
+# two determinism bans. Cargo cannot inherit the rest of the workspace's table.
+[lints.rust]
+unsafe_code = "forbid"
+
 [lints.clippy]
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
 disallowed_methods = "allow"
 disallowed_types = "allow"
+unwrap_used = "warn"

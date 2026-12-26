@@ -1,6 +1,6 @@
 //! The water that is drawn round the pickup holds no spike, in any single tick.
-use oxel_divide::{open, Scenario};
-use oxel_ground::{Controls, Domain, Location, Mesh, TyreKind, CELL};
+use oxel_divide::{Scenario, open};
+use oxel_ground::{CELL, Controls, Domain, Location, Mesh, TyreKind};
 use std::collections::HashMap;
 
 /// Standing waves break once their crest is sharper than a right angle, and no

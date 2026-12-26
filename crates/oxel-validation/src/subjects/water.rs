@@ -278,7 +278,7 @@ fn column_collapse(bench: &mut Bench) {
         time += 0.01;
         // One millimetre of water shows on a film.
         let wet = flume.columns.iter().rposition(|c| c.water.depth > 1e-3);
-        let front = (wet.unwrap() + 1) as f64 / 40.;
+        let front = (wet.expect("the block of water is still wet") + 1) as f64 / 40.;
         if front >= rows[k].0 {
             if k == 0 {
                 start = time - rows[0].1;
@@ -456,7 +456,7 @@ impl Swings {
     /// Watches a flume at `at` for `last` seconds, `step` apart.
     pub fn watch(tank: &mut Flume, at: [f64; 2], still: f64, last: f64, step: f64) -> Self {
         let mut curve = vec![[0., tank.level(at) - still]];
-        while curve.last().unwrap()[0] < last {
+        while curve.last().expect("the curve starts with a point")[0] < last {
             tank.run(step);
             curve.push([curve.len() as f64 * step, tank.level(at) - still]);
         }
@@ -470,12 +470,12 @@ impl Swings {
         let mut low = self.0[0][1];
         for &[time, level] in &self.0[1..] {
             low = low.min(level);
-            let top = tops.last_mut().unwrap();
+            let top = tops.last_mut().expect("the start is a crest");
             if level > (0.2 * top[1]).max(1e-6) && low < 0.5 * level.min(top[1]) {
                 tops.push([time, level]);
                 low = level;
             } else if level > top[1] && tops.len() > 1 {
-                *tops.last_mut().unwrap() = [time, level];
+                *tops.last_mut().expect("the start is a crest") = [time, level];
                 low = level;
             }
         }
@@ -933,7 +933,7 @@ fn swing_over_a_rough_bed(bench: &mut Bench) {
     bench
         .within("time at which nothing runs", "s", busy, 0. ..=time)
         .must();
-    let left = rest.0.last().unwrap()[1].abs();
+    let left = rest.0.last().expect("the curve starts with a point")[1].abs();
     bench
         .within(
             "height that stays at the wall",
@@ -1033,8 +1033,12 @@ fn splash_from_afar(bench: &mut Bench) {
                 real.push([time, theory(time)]);
             }
         }
-        let crest =
-            |curve: &[[f64; 2]]| *curve.iter().max_by(|a, b| a[1].total_cmp(&b[1])).unwrap();
+        let crest = |curve: &[[f64; 2]]| {
+            *curve
+                .iter()
+                .max_by(|a, b| a[1].total_cmp(&b[1]))
+                .expect("the curve has points")
+        };
         let (a, b) = (crest(&ours), crest(&real));
         let what = format!("30 m from a heap {} m wide", 2. * wide);
         bench.near(

@@ -1,6 +1,6 @@
 //! Water that a hull throws, from the columns it lies in into the air.
 use crate::contact::Coupling;
-use oxel_hydro::{Seam, Sheet, SplashDomain, Spray, WaterDomain, WATER_DENSITY};
+use oxel_hydro::{Seam, Sheet, SplashDomain, Spray, WATER_DENSITY, WaterDomain};
 use oxel_systems::{ground::Jet, math::*};
 
 /// Random speed in the jet over its own. It comes smoothly out of the pressure

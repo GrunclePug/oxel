@@ -30,7 +30,7 @@ pub fn place(start: Time, step: Step) -> (Graph, Yard) {
                 (io.write(&bodies), io.write(&look), io.take(&pushes));
             let all: Vec<Slot> = bodies.iter().map(|b| b.0).collect();
             for slot in all {
-                let b = bodies.get_mut(slot).unwrap();
+                let b = bodies.get_mut(slot).expect("the slot comes from the store");
                 pushes.take(slot, over, |_, push| {
                     for (v, row) in b.twist.iter_mut().zip(&b.mobility) {
                         *v += dot(row, &push.six);
@@ -38,7 +38,7 @@ pub fn place(start: Time, step: Step) -> (Graph, Yard) {
                 });
                 (0..6).for_each(|i| b.twist[i] += b.free[i]);
                 b.at = b.at.translated([0, 1, 2].map(|i| b.twist[i] * over.dt()));
-                look.step(slot, over).unwrap().1[0] = *b;
+                look.step(slot, over).expect("every body is seen").1[0] = *b;
             }
             Next::Again
         }

@@ -1,4 +1,8 @@
 //! Water in three dimensions, only where something stirs it.
+#![expect(
+    unsafe_code,
+    reason = "vector instructions, and rows of one tile that several threads fill side by side"
+)]
 pub mod air;
 mod beside;
 pub mod block;

@@ -1,10 +1,10 @@
 //! What a system that simulates bodies of its own asks of the [`Land`] tile by
 //! tile, beside what it asks around one place with [`Land::meet`].
 use crate::{
-    atlas::{add, Key, SIDE},
+    CELL, Land, Location,
+    atlas::{Key, SIDE, add},
     pressure::{self, Afloat, Floats},
     swell::Wave,
-    Land, Location, CELL,
 };
 use oxel_soil::native::{Plate, THROWS};
 
@@ -28,7 +28,7 @@ impl Land {
             .into_iter()
             .map(|(x, z)| last(add(tile, x, z)))
             .max()
-            .unwrap()
+            .expect("four tiles")
     }
     /// Elevation in m of the solid surface, snow included, at the cell centres
     /// of a tile and at the first ones beyond it: a row along +X for each step
@@ -107,10 +107,10 @@ impl Land {
     /// beyond the walls of a box.
     pub fn pool(&self, cell: Key) -> Option<Pool> {
         let map = &self.0.map;
-        if let Some([low, high]) = map.site.walls() {
-            if (0..2).any(|k| cell[k] < low[k] || cell[k] >= high[k]) {
-                return None;
-            }
+        if let Some([low, high]) = map.site.walls()
+            && (0..2).any(|k| cell[k] < low[k] || cell[k] >= high[k])
+        {
+            return None;
         }
         let (tile, i) = map
             .index(cell)

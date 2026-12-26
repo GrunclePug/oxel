@@ -5,10 +5,10 @@
 use crate::divide::Scenario;
 #[cfg(test)]
 use crate::{
+    Location,
     archive::Archive,
     atlas::{Atlas, Key},
     view::Look,
-    Location,
 };
 use oxel_soil::native::snow::opacity;
 
@@ -39,7 +39,7 @@ impl Atlas {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{atlas::add, site::Site, Controls, Material, Mesh, TyreKind, CELL};
+    use crate::{CELL, Controls, Material, Mesh, TyreKind, atlas::add, site::Site};
 
     #[test]
     fn a_positive_fine_ice_footprint_survives_a_rounded_zero_mean() {
@@ -184,7 +184,10 @@ mod tests {
                             let got = atlas.cover(p, level, swe);
                             let exp = ref_cover(&atlas, p, level, swe);
                             assert!(
-                                got[0] >= 0.0 && got[0] <= 1.0 && got[1] >= 0.0 && got[1] <= got[0] + 1e-6,
+                                got[0] >= 0.0
+                                    && got[0] <= 1.0
+                                    && got[1] >= 0.0
+                                    && got[1] <= got[0] + 1e-6,
                                 "area mask X must bound Y at {scenario:?} c={c:?} L{level}: {got:?}"
                             );
                             assert!(
@@ -333,10 +336,10 @@ mod tests {
                         let sum_swe: f64 = t.data.iter().map(|c| c.env.snow_swe).sum();
                         if sum_swe > 0.0 {
                             saw_altered_coarse_snow = true;
-                            if let Some(&prev) = prev_coarse_swe.get(&t.key) {
-                                if (sum_swe - prev).abs() > 1e-12 {
-                                    saw_coarse_swe_evolution = true;
-                                }
+                            if let Some(&prev) = prev_coarse_swe.get(&t.key)
+                                && (sum_swe - prev).abs() > 1e-12
+                            {
+                                saw_coarse_swe_evolution = true;
                             }
                             prev_coarse_swe.insert(t.key, sum_swe);
                             if coarse_probe_cells.len() < 12 {
@@ -601,7 +604,7 @@ mod tests {
 mod projection_tests {
     use crate::atlas::{local, tile};
     use crate::divide::Scenario;
-    use crate::{Location, Mesh, Vertex, CELL};
+    use crate::{CELL, Location, Mesh, Vertex};
 
     fn vertex(m: &Mesh, x: i128, z: i128) -> Vertex {
         let p = Location::at_cell(x, z).translated([CELL / 2., 0., CELL / 2.]);
@@ -804,11 +807,12 @@ mod projection_tests {
                             "ice={ice} x={x} post {i}/{j} area={area} material={:?}",
                             v.material
                         );
-                        assert!(v
-                            .material
-                            .iter()
-                            .enumerate()
-                            .all(|(k, u)| lane == k || *u == 0.));
+                        assert!(
+                            v.material
+                                .iter()
+                                .enumerate()
+                                .all(|(k, u)| lane == k || *u == 0.)
+                        );
                         // Actual stock follows the geometric point interpolation.
                         let expected_h = h * relative_h;
                         assert!((v.soil[lane] as f64 - expected_h).abs() < 4e-7 * h);
@@ -851,7 +855,9 @@ mod projection_tests {
                         assert!(rel.abs() < 1e-7 && offset.abs() < 1e-8 && cross.abs() < 1e-8);
                     }
                 }
-                eprintln!("strip morph detail={detail} ice={ice} n={count} return={max_return:e} max absolute oracle={max_oracle:e} snow={max_ice:e}, integral relative={max_mass:e}, dx={max_offset:e} dz={max_cross:e} m");
+                eprintln!(
+                    "strip morph detail={detail} ice={ice} n={count} return={max_return:e} max absolute oracle={max_oracle:e} snow={max_ice:e}, integral relative={max_mass:e}, dx={max_offset:e} dz={max_cross:e} m"
+                );
                 // The varying interpolation weight does not conserve a narrow
                 // stripe's image-space integral. Report the worst departure from
                 // the constant physical stock separately from mesh error above.
@@ -912,11 +918,12 @@ mod projection_tests {
             );
             assert_eq!(v.soil[lane], depth as f32);
             assert!((v.coverage[1] as f64 / 65535. - optical).abs() <= 0.51 / 65535.);
-            assert!(v
-                .material
-                .iter()
-                .enumerate()
-                .all(|(k, h)| k == lane || *h == 0.));
+            assert!(
+                v.material
+                    .iter()
+                    .enumerate()
+                    .all(|(k, h)| k == lane || *h == 0.)
+            );
             errors.push((name, seen, expected));
         }
         for (name, seen, expected) in errors {

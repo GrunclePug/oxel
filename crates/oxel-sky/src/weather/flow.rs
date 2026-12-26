@@ -82,7 +82,7 @@ impl<const L: usize> Levels<L> {
 
 lanes! {
     /// What crosses an edge: air, Pa m2/s, and what it carries.
-    Flux, Fluxes<L> {
+    Flux, Fluxes<L>, #[expect(dead_code, reason = "an edge is only written, a lane at a time")] {
         air: [f64; L],
         theta: [f64; L],
         wind: [[f64; L]; 3],
@@ -104,7 +104,7 @@ lanes! {
     /// On a slope two large terms cancel, and with few layers not well enough. So
     /// both are measured against a standard atmosphere, for which they cancel
     /// exactly: temperature = `STANDARD[0]` * exner to the power of `STANDARD[1]`.
-    View, Views<L> {
+    View, Views<L>, #[expect(dead_code, reason = "nobody reads a view back, or its numbers in a row")] {
         /// Surface pressure to the power of gas / heat.
         exner: f64,
         /// Potential temperature, and height times gravity, beyond the standard.
@@ -311,7 +311,10 @@ impl<const L: usize> Flow<L> {
     }
 
     /// Moves `next` to `dt` after `air` with the fluxes of `next`.
-    #[expect(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "three states of the air and its grid"
+    )]
     fn update(
         &mut self,
         facts: &Facts,

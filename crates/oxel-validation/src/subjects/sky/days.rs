@@ -152,7 +152,7 @@ fn range(h: &[Hour], f: impl Fn(&Hour) -> f64 + Copy) -> f64 {
 fn latest(h: &[Hour], f: impl Fn(&Hour) -> f64) -> f64 {
     let i = (1..23)
         .max_by(|&a, &b| f(&h[a]).total_cmp(&f(&h[b])))
-        .unwrap();
+        .expect("a day has hours");
     let (a, b, c) = (f(&h[i - 1]), f(&h[i]), f(&h[i + 1]));
     i as f64 + 0.5 + 0.5 * (a - c) / (a - 2. * b + c) - 12.
 }
@@ -172,7 +172,8 @@ fn station(name: &str, month: u32, sample: &str) -> (Vec<Row>, Place) {
         .collect();
     let fact = |what: &str| {
         let row = rows.iter().find(|r| r.text("name") == what);
-        row.unwrap().need("value")
+        row.expect("every station has its latitude and height")
+            .need("value")
     };
     let (latitude, height) = (fact("latitude"), fact("height"));
     let season = EARTH.season((f64::from(month) * 30.4 - 15.) * EARTH.day);
@@ -429,7 +430,11 @@ pub const LEIPZIG: Rig = Rig::new("sky/leipzig-wind", "Lettau 1950", |b| {
     let turn = (air.u[0][1] / air.u[0][0]).atan().to_degrees();
     b.target(&TARGETS, "n-leipzig-turn", turn);
     let top = (0..z.len()).max_by(|&a, &b| air.speed(a).total_cmp(&air.speed(b)));
-    b.target(&TARGETS, "n-leipzig-top", z[top.unwrap()]);
+    b.target(
+        &TARGETS,
+        "n-leipzig-top",
+        z[top.expect("the air has levels")],
+    );
 });
 
 /// Thirty hard days: cold with snow, thaw with rain, frost, drying sun.

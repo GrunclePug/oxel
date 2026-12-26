@@ -581,7 +581,7 @@ fn system(
         let (mut still, mut windy) = (true, false);
         let slots: Vec<Slot> = cloths.iter().map(|c| c.0).collect();
         for slot in slots {
-            let laid = cloths.get_mut(slot).unwrap();
+            let laid = cloths.get_mut(slot).expect("a cloth that is there");
             laid.look_down(&land);
             windy |= laid.blow(&air, over);
             let (mut solids, whose) = laid.gather(bodies, &look, over);

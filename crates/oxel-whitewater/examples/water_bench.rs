@@ -29,7 +29,10 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let num = |k: &str, d: f64| {
         args.iter()
-            .find_map(|a| a.strip_prefix(&format!("{k}=")).map(|v| v.parse().unwrap()))
+            .find_map(|a| {
+                a.strip_prefix(&format!("{k}="))
+                    .map(|v| v.parse().expect("a number after the ="))
+            })
             .unwrap_or(d)
     };
     let rounds = num("rounds", 2.) as usize;

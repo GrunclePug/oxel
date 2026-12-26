@@ -147,7 +147,7 @@ fn spread(seed: u64, n: usize) -> Vec<V3> {
                 let near = |p: V3| v.iter().map(|&q| arc(p, q)).fold(f64::MAX, f64::min);
                 near(a).total_cmp(&near(b))
             })
-            .unwrap();
+            .expect("there are twelve tries");
         v.push(best);
     }
     v
@@ -279,7 +279,7 @@ impl Tectonics {
             .into_par_iter()
             .map(|t| (score(t), t))
             .max_by(|a, b| a.0.total_cmp(&b.0))
-            .unwrap()
+            .expect("there are 6000 tries")
             .1;
         for (p, w) in self.plates.iter_mut().zip(spins(best)) {
             p.spin = w;
@@ -293,7 +293,7 @@ impl Tectonics {
             .enumerate()
             .map(|(k, s)| (arc(q, s.seed) / RADIUS - s.weight, k))
             .min_by(|a, b| a.0.total_cmp(&b.0))
-            .unwrap()
+            .expect("a planet has plates")
             .1 as u8
     }
 
@@ -518,7 +518,7 @@ impl Draft {
                 best = (worst, Some([x, y, z]));
             }
         }
-        Sphere::new(best.1.unwrap())
+        Sphere::new(best.1.expect("the first turn beats the start value"))
     }
 
     pub fn sample(&self, p: (u8, f64, f64)) -> Cause {

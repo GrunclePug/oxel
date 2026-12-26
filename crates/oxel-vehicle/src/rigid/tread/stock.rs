@@ -1,7 +1,7 @@
 //! Loose-equivalent solid cargo in tread coordinates. Material may only
 //! enter or leave by a transfer the ground has actually accepted.
 use super::*;
-use crate::rigid::dynamics::{hub_row, Motion, ZERO};
+use crate::rigid::dynamics::{Motion, ZERO, hub_row};
 use std::{
     ops::Range,
     sync::{Mutex, PoisonError},
@@ -117,11 +117,7 @@ impl Sector {
 }
 
 fn ratio(x: f64, y: f64) -> f64 {
-    if y > 0. {
-        x / y
-    } else {
-        0.
-    }
+    if y > 0. { x / y } else { 0. }
 }
 fn mix(value: f32, old: f64, new: f64, added: f64) -> f32 {
     if added <= 0. {

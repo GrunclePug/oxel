@@ -614,11 +614,12 @@ fn a_new_anchor_moves_no_ground() {
             bring(at, 200., 1, &mut other, &land);
             assert!((other.height_at(probe).unwrap() - height.unwrap()).abs() < 1e-5);
             let whole = |p: &&Piece| p.quarters == 15 && p.rim == [[0, 16]; 2];
-            assert!(mesh
-                .pieces
-                .iter()
-                .filter(whole)
-                .all(|p| other.posts(p.slot) == mesh.posts(p.slot)));
+            assert!(
+                mesh.pieces
+                    .iter()
+                    .filter(whole)
+                    .all(|p| other.posts(p.slot) == mesh.posts(p.slot))
+            );
             assert!(step == 0 || other.anchor.cell != anchor.cell);
         }
     }
@@ -681,11 +682,12 @@ fn water_carries_its_load_from_level_to_level() {
     };
     let v = between(&empty, [&film, &empty], 0.25);
     assert!((v.liquid - 1.25e-10).abs() < 1e-16 && (v.water - 0.2).abs() < 1e-6);
-    assert!(v
-        .sediment
-        .iter()
-        .zip(film.sediment)
-        .all(|(a, b)| (f64::from(*a) - b).abs() < 1e-6));
+    assert!(
+        v.sediment
+            .iter()
+            .zip(film.sediment)
+            .all(|(a, b)| (f64::from(*a) - b).abs() < 1e-6)
+    );
     let v = between(&film, [&empty, &empty], 1.);
     assert_eq!((v.liquid, v.sediment), (0., [0.; 4]));
 }

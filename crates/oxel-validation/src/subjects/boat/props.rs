@@ -132,8 +132,8 @@ pub fn vp1304() -> Propeller {
             .map(|r| [r[0], r[3], r[5], r[13], r[11]])
             .filter(|r| r.iter().all(|x| x.is_finite()))
             .collect();
-    if table.last().unwrap()[0] < 1. {
-        let t = *table.last().unwrap();
+    if table.last().expect("the table has rows")[0] < 1. {
+        let t = *table.last().expect("the table has rows");
         table.push([1., 0., t[2], t[3], t[4]]);
     }
     Propeller::new(0.25, 5., &table, 0.3)
@@ -258,7 +258,11 @@ pub fn depth() -> Rows {
         ("0.8", "0.0"),
         ("0.4", "-0.5"),
     ] {
-        let [t, q] = shallow(&p1374, j.parse().unwrap(), h.parse().unwrap());
+        let [t, q] = shallow(
+            &p1374,
+            j.parse().expect("j is a number"),
+            h.parse().expect("h is a number"),
+        );
         if t < 0.9 {
             powers.push(q.ln() / t.ln());
         }
@@ -384,6 +388,6 @@ pub fn side_and_jet() -> Rows {
         .iter()
         .map(|r| on_bed(r[6], 0.01 * r[2], 1.)[0] / end.exp() / (0.01 * (r[3] + r[10])))
         .max_by(|a, b| a.ln().abs().total_cmp(&b.ln().abs()));
-    out.push(("jet.scour".into(), worst.unwrap()));
+    out.push(("jet.scour".into(), worst.expect("six tests are compared")));
     out
 }

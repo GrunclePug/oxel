@@ -1,7 +1,7 @@
 //! The camera must not release
 //! stored potential energy or change the clock of a distant disturbance.
-use oxel_divide::{open, Scenario};
-use oxel_ground::{Brush, Controls, Domain, Location, Material, Tool, CELL};
+use oxel_divide::{Scenario, open};
+use oxel_ground::{Brush, CELL, Controls, Domain, Location, Material, Tool};
 
 const DT: f64 = 1. / 60.;
 const BANK: [[f64; 2]; 8] = [
@@ -163,7 +163,10 @@ fn compare(ticks: u32) {
             }
         }
     }
-    eprintln!("frames={} first={first:?} bank={bank:?} pitch_diffs={pitch_diffs} release={crest:?} offscreen_current={observed_flow} second={before}/{injected}/{post} peaks={peaks:?}",ticks+1);
+    eprintln!(
+        "frames={} first={first:?} bank={bank:?} pitch_diffs={pitch_diffs} release={crest:?} offscreen_current={observed_flow} second={before}/{injected}/{post} peaks={peaks:?}",
+        ticks + 1
+    );
     assert!(observed_flow > 0.01);
     if ticks >= 210 {
         assert!(injected - before > 0.01 && (injected - post).abs() > 0.01);

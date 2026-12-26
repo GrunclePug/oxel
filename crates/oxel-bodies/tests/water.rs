@@ -35,7 +35,7 @@ fn drum(mass: f64) -> (Solid, f64) {
 fn height(bodies: &Bodies, pool: &Domain, body: Slot) -> f64 {
     bodies
         .pose(pool, body)
-        .unwrap()
+        .expect("the body is there")
         .at
         .relative_to(Location::ZERO)[1]
 }

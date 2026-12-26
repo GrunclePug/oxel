@@ -3,17 +3,17 @@
 //! ground pushes harder than its weight and the thrust hold it down, and a
 //! propeller that digs brakes its engine.
 use crate::{
-    body::{add, times, wrench, Six},
+    body::{Six, add, times, wrench},
     prop::Propeller,
     vessel::{Drive, Vessel},
 };
-use glam::{dvec3, DQuat, DVec3};
+use glam::{DQuat, DVec3, dvec3};
 use oxel_ground::{
-    systems::{
-        skin::{Form, Skin},
-        Body, Push,
-    },
     Location,
+    systems::{
+        Body, Push,
+        skin::{Form, Skin},
+    },
 };
 use std::f64::consts::TAU;
 
@@ -273,7 +273,7 @@ impl Vessel {
 mod tests {
     use super::*;
     use crate::designs;
-    use oxel_ground::systems::skin::{meet, Answer, Face, Medium};
+    use oxel_ground::systems::skin::{Answer, Face, Medium, meet};
     use std::ops::Range;
 
     /// Sand that yields at a pressure that grows with the depth, in N/m³, and

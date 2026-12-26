@@ -370,7 +370,7 @@ fn hurl(world: &mut Domain, speed: f64) {
         .graph()
         .look(&ports.bodies)
         .last(Domain::PICKUP)
-        .unwrap()[0]
+        .expect("a pickup")[0]
         .mobility[0][0];
     let push = Push::at(0, [0.; 3], [0., 0., speed / 3.6 / ease]);
     let from = world.graph().now();
@@ -425,7 +425,8 @@ fn pushed(world: &mut Domain) -> Arc<Mutex<f64>> {
             let pushes = io.give(&pushes);
             let due = |t| ease * pushes.due(Domain::PICKUP, 0, t).six[2];
             // The end of a blow comes with the next tick.
-            *speed.lock().unwrap() = took + due(Time(over.to.0 + 1));
+            *speed.lock().expect("no holder of the lock panicked") =
+                took + due(Time(over.to.0 + 1));
             took += due(over.to);
             Next::Again
         }
@@ -449,7 +450,7 @@ fn crash(thick: f64, speed: f64, rate: f64) -> [f64; 2] {
             break;
         }
     }
-    let left = *left.lock().unwrap();
+    let left = *left.lock().expect("no holder of the lock panicked");
     println!(
         "{speed} km/h, trunk of {thick} m, {rate} Hz: {far:.2} m past its axis, {left:.2} m/s"
     );

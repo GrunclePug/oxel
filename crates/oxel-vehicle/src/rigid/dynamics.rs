@@ -6,7 +6,7 @@
 mod distribution;
 use super::*;
 pub(super) use distribution::Distribution;
-use distribution::{rotor, Coupled};
+use distribution::{Coupled, rotor};
 
 pub(super) const N: usize = 14;
 pub(super) type Row = [f64; N];

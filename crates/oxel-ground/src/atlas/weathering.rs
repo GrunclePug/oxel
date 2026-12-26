@@ -15,8 +15,8 @@
 //! ([`Lately`]) and until when each piece of land knows the weather, and brings
 //! all of it to the same moment. Land takes in what the stations said only when
 //! pictures have come to that, so that none has to go back.
-use super::{tile, Atlas, CellMask, Fresh, Key, Patch, SIDE};
-use crate::{archive::Archive, ground::GroundCell, site::smooth, Falling, Location, CELL};
+use super::{Atlas, CellMask, Fresh, Key, Patch, SIDE, tile};
+use crate::{CELL, Falling, Location, archive::Archive, ground::GroundCell, site::smooth};
 use oxel_sky::cover::{Began, Cover};
 use oxel_sky::ground::{HOLDS, ICE, ZERO};
 use oxel_sky::lately::Seen;
@@ -365,10 +365,10 @@ impl Turn<'_> {
         if self.since.roofed.contains(i) {
             return Change::default();
         }
-        if let Until::Kept(then, cells) = &self.since.until {
-            if cells.contains(i) {
-                return lie.weather(c, [then, &self.since.mean.at(today.says)], today);
-            }
+        if let Until::Kept(then, cells) = &self.since.until
+            && cells.contains(i)
+        {
+            return lie.weather(c, [then, &self.since.mean.at(today.says)], today);
         }
         let level = lie.level();
         let k = self.floors.iter().position(|f| f.0 == level);
@@ -635,18 +635,18 @@ impl Weathering {
         let (raw, rise) = map.site.lying(c);
         let lie = Lie::new(&raw, rise);
         let mut s = raw;
-        if let Some(a) = map.dormant.get(&key) {
-            if a.holds(i) {
-                s = a.point(raw, i);
-                match &a.sky {
-                    Some(kept) => kept.read(&mut s, &lie, self.today()),
-                    None => {
-                        lie.weather(&mut s, [&START, &lie.at(&self.now)], self.today())
-                            .gave
-                    }
-                };
-                return s;
-            }
+        if let Some(a) = map.dormant.get(&key)
+            && a.holds(i)
+        {
+            s = a.point(raw, i);
+            match &a.sky {
+                Some(kept) => kept.read(&mut s, &lie, self.today()),
+                None => {
+                    lie.weather(&mut s, [&START, &lie.at(&self.now)], self.today())
+                        .gave
+                }
+            };
+            return s;
         }
         lie.weather(&mut s, [&START, &lie.at(&self.now)], self.today());
         s
@@ -883,11 +883,7 @@ impl Paint {
         let when = move |block: Key| {
             let turn = phase(block) as u64 % TURNS;
             let [now, before] = coats.map(|c| c.at(turn));
-            if now <= serial {
-                now
-            } else {
-                before
-            }
+            if now <= serial { now } else { before }
         };
         // Most of the time all of it is dry.
         let some = coats[0].at(TURNS - 1) > since;

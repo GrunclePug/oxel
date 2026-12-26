@@ -4,7 +4,7 @@
 //! of what is asked of it it can give.
 use super::bank::{self, Kind, Mover};
 use super::{
-    blocked, Alert, Atlas, Carried, Diagnostics, Dynamics, Edge, Network, Patch, Pick, Span,
+    Alert, Atlas, Carried, Diagnostics, Dynamics, Edge, Network, Patch, Pick, Span, blocked,
 };
 use crate::atlas::{CellMask, Key};
 use oxel_soil::native::{self as soil, Change, Flux, Layer};
@@ -501,7 +501,9 @@ impl End {
                 .all(|a| a.is_finite())
             {
                 let (key, change, new) = (tile.key, slot.change, c.layer);
-                crate::mend::wrong(format_args!("mineral state in {key:?}, i={i} dt={dt} area={area}: {old:?} {change:?} -> {new:?}"));
+                crate::mend::wrong(format_args!(
+                    "mineral state in {key:?}, i={i} dt={dt} area={area}: {old:?} {change:?} -> {new:?}"
+                ));
                 c.layer = old;
             }
             if (Layer {

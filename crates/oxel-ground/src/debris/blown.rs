@@ -1,8 +1,8 @@
 //! What a jet of gas tears off the ground, on its way into the air, and how a
 //! heavy cloud of it comes down again.
 use super::{haze::Puff, *};
-use oxel_soil::native::{throw_of_dice, BULK_DENSITY};
-use oxel_systems::math::{norm, Vec3};
+use oxel_soil::native::{BULK_DENSITY, throw_of_dice};
+use oxel_systems::math::{Vec3, norm};
 use oxel_vehicle::Cargo;
 
 /// Grains that a jet picks up one by one, medium sand, m.

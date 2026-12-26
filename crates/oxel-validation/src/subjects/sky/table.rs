@@ -30,7 +30,10 @@ pub fn rows(text: &str) -> Vec<Row> {
             match c {
                 '"' => quoted = !quoted,
                 ',' if !quoted => cells.push(String::new()),
-                c => cells.last_mut().unwrap().push(c),
+                c => cells
+                    .last_mut()
+                    .expect("a line has at least one cell")
+                    .push(c),
             }
         }
         cells

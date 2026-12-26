@@ -19,7 +19,7 @@
 
 use crate::projection::Optics;
 use crate::view::Wet;
-use crate::{Location, Mesh, TerrainSample, CELL};
+use crate::{CELL, Location, Mesh, TerrainSample};
 
 #[cfg(test)]
 mod anew;
@@ -30,11 +30,11 @@ mod pieces;
 mod read;
 #[cfg(test)]
 mod tests;
-pub(crate) use asks::{Asks, Grid, AROUND, GROUND, WATER};
+pub(crate) use asks::{AROUND, Asks, GROUND, Grid, WATER};
 use asks::{Bits, Row};
 pub use patch::MeshPatch;
 use pieces::Held;
-pub use pieces::{Piece, POSTS, QUADS};
+pub use pieces::{POSTS, Piece, QUADS};
 
 const MAX_LEVELS: usize = 20;
 /// No level has more places along a side of its table.
@@ -787,20 +787,12 @@ fn snap((whole, part): (i128, f64), before: Option<i128>) -> i128 {
 
 #[inline]
 fn finite_or_zero(v: f64) -> f64 {
-    if v.is_finite() {
-        v
-    } else {
-        0.0
-    }
+    if v.is_finite() { v } else { 0.0 }
 }
 
 #[inline]
 fn clamp_nonneg(v: f64) -> f64 {
-    if v.is_finite() && v > 0.0 {
-        v
-    } else {
-        0.0
-    }
+    if v.is_finite() && v > 0.0 { v } else { 0.0 }
 }
 
 #[inline]

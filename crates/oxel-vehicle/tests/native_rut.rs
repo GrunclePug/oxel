@@ -4,8 +4,8 @@
 use oxel_systems::ground::{Contact, Ground, Strength, Surface};
 use oxel_systems::math::*;
 use oxel_vehicle::rigid::{
-    bed::{Bed, Track},
     CORNER_WEIGHT, HALF_WHEELBASE, PLATE_PRESSURES, RADIUS, TYRE_STIFFNESS, WIDTH,
+    bed::{Bed, Track},
 };
 use oxel_vehicle::{Controls, Road, Rolling, Tread, Vehicle};
 
@@ -76,7 +76,10 @@ fn guided(grade: f64, rut: f64, s: f64, d: f64) -> (Contact, [f64; 2]) {
         w.omega = d * 1.76 * (1. + s.min(0.)) / (RADIUS - CORNER_WEIGHT / TYRE_STIFFNESS);
     }
     v.step(1e-8, Controls::default(), &mut g);
-    (g.c.unwrap(), [v.wheels[2].torque, g.tread])
+    (
+        g.c.expect("wheel 2 is on the ground"),
+        [v.wheels[2].torque, g.tread],
+    )
 }
 #[test]
 fn pressure_front_is_charged_once_but_external_grade_is_unchanged() {

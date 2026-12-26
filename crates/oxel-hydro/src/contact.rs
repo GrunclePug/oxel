@@ -1,8 +1,8 @@
 //! Six-degree-of-freedom cylinder coupling. No globals and no observer
 //! coordinates. All positions use the caller's current metric frame.
-use crate::{cylinder_law, submerged::deep, Column, Form, Spray, SURFACE_TENSION, WATER_DENSITY};
-pub use oxel_systems::ground::Immersion;
+use crate::{Column, Form, SURFACE_TENSION, Spray, WATER_DENSITY, cylinder_law, submerged::deep};
 use oxel_systems::GRAVITY;
+pub use oxel_systems::ground::Immersion;
 mod cache;
 mod delivery;
 mod groove;
@@ -16,10 +16,10 @@ mod splash;
 pub use splash::{dice, part_water};
 mod tear;
 use crate::spatial::*;
-use delivery::{deliver, Kind};
+use delivery::{Kind, deliver};
 use skin::tread;
 use std::cell::Cell;
-pub use tear::{whole_drop, Seam, Sheet, Wake};
+pub use tear::{Seam, Sheet, Wake, whole_drop};
 
 /// Caller maps each coordinate to its true persistent cell and area [m²].
 pub trait WaterDomain {
@@ -518,31 +518,31 @@ fn sample(
                         ),
                     );
                     let center = add(q.position, rim);
-                    if let Some((c, _)) = terrain.water_cell(center[0], center[2]) {
-                        if c.water.depth > 0. {
-                            let h = c.water.depth;
-                            let bed = c.water.bed;
-                            let (floor, stage) = if let Some(far) = ambient {
-                                let z = bed_at(terrain, center).unwrap_or(bed);
-                                (z, far.head_at(z, center))
-                            } else {
-                                let (z, depth) = local_film(terrain, center, bed, h);
-                                (z, z + depth)
-                            };
-                            let origin = q.position[1]
-                                + grade * (slope * ax - q.axle[1] * (y[0] + y[1]) * 0.5);
-                            let [area, px, py] =
-                                geom.cap(ax, [a, b], y, floor - origin, stage - origin);
-                            if area > 1e-12 * r * r {
-                                face = area;
-                                cap = add(
-                                    mul(q.axle, ax),
-                                    add(
-                                        mul(tangent, (px / area).clamp(a, b)),
-                                        mul(vertical, (py / area).clamp(y[0], y[1])),
-                                    ),
-                                );
-                            }
+                    if let Some((c, _)) = terrain.water_cell(center[0], center[2])
+                        && c.water.depth > 0.
+                    {
+                        let h = c.water.depth;
+                        let bed = c.water.bed;
+                        let (floor, stage) = if let Some(far) = ambient {
+                            let z = bed_at(terrain, center).unwrap_or(bed);
+                            (z, far.head_at(z, center))
+                        } else {
+                            let (z, depth) = local_film(terrain, center, bed, h);
+                            (z, z + depth)
+                        };
+                        let origin =
+                            q.position[1] + grade * (slope * ax - q.axle[1] * (y[0] + y[1]) * 0.5);
+                        let [area, px, py] =
+                            geom.cap(ax, [a, b], y, floor - origin, stage - origin);
+                        if area > 1e-12 * r * r {
+                            face = area;
+                            cap = add(
+                                mul(q.axle, ax),
+                                add(
+                                    mul(tangent, (px / area).clamp(a, b)),
+                                    mul(vertical, (py / area).clamp(y[0], y[1])),
+                                ),
+                            );
                         }
                     }
                 }

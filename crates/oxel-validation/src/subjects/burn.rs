@@ -161,7 +161,13 @@ fn equilibrium(b: &mut Bench) {
         .skip(1)
     {
         let w: Vec<&str> = line.split('\t').collect();
-        let v: Vec<f64> = w[2..].iter().map(|x| x.parse().unwrap()).collect();
+        let v: Vec<f64> = w[2..]
+            .iter()
+            .map(|x| {
+                x.parse()
+                    .expect("cea.tsv holds numbers from the third column on")
+            })
+            .collect();
         let [ratio, pc, area] = [v[0], v[1], v[2]];
         let t = if w[1] == "H2/O2" {
             &HYDROLOX
@@ -701,7 +707,9 @@ fn sand_crater(b: &mut Bench) {
         .lines()
         .skip(1)
         .map(|line| {
-            let (who, rest) = line.split_once('\t').unwrap();
+            let (who, rest) = line
+                .split_once('\t')
+                .expect("a crater starts with the name of who dug it");
             let numbers = rest.split('\t').map(|x| x.parse().unwrap_or(f64::NAN));
             (who, numbers.collect())
         })
@@ -1246,7 +1254,7 @@ fn over_moon(full: Nozzle, force: f64) -> Plume {
         pc *= force / j.thrust;
         p
     };
-    (0..8).map(&mut run).last().unwrap()
+    (0..8).map(&mut run).last().expect("it runs eight times")
 }
 /// m of height at which the ground first bears no more.
 fn first_dust(p: &Plume) -> f64 {
@@ -1284,14 +1292,23 @@ fn moon_landing(b: &mut Bench) {
     let apollo = over_moon(lunar, 12.15e3);
     b.target(&TARGETS, "p-onset-16", first_dust(&apollo));
     let (k, path) = land(&apollo);
-    let gone = path.last().unwrap()[1];
+    let gone = path.last().expect("the way down has steps")[1];
     // The speed that grains take was fitted on Earth, so this one is held out.
     b.target(&TARGETS, "p-mass-16", gone / 1e3).use_ = crate::Use::HeldOut;
-    let by = |h: f64| path.iter().find(|p| p[0] <= h).unwrap()[1] / gone;
+    let by = |h: f64| {
+        path.iter()
+            .find(|p| p[0] <= h)
+            .expect("the way down ends at 1.5 m")[1]
+            / gone
+    };
     b.target(&TARGETS, "p-share-20", by(20.)).gap("known gap");
     b.target(&TARGETS, "p-share-11", by(11.2)).gap("known gap");
     b.target(&TARGETS, "p-depth", deepest(&k) * 100.);
-    let last = k.depth.iter().rposition(|d| *d > 1e-3).unwrap();
+    let last = k
+        .depth
+        .iter()
+        .rposition(|d| *d > 1e-3)
+        .expect("the jet digs somewhere");
     b.target(&TARGETS, "p-reach", last as f64 * k.width);
     b.curve("soil gone by height", ["m", "kg"], path);
 
@@ -1302,7 +1319,11 @@ fn moon_landing(b: &mut Bench) {
     let chandrayaan = over_moon(small, 1.5e3);
     b.target(&TARGETS, "p-onset-ch3", first_dust(&chandrayaan));
     let (_, path) = land(&chandrayaan);
-    b.target(&TARGETS, "p-mass-ch3", path.last().unwrap()[1] / 1e3);
+    b.target(
+        &TARGETS,
+        "p-mass-ch3",
+        path.last().expect("the way down has steps")[1] / 1e3,
+    );
 
     // Mass: what left the ground is what was taken from it. Force: what the rings
     // feel and what passes beyond them is the thrust.
@@ -1474,7 +1495,7 @@ fn petrol_stand(b: &mut Bench) {
             .iter()
             .filter(near)
             .min_by(|a, b| off(a).total_cmp(&off(b)))
-            .unwrap();
+            .expect("the stand ran near this speed");
         let got = big.burning(t.fuel, t.ratio, t.p, t.speed).exhaust;
         let r = b.target(&TARGETS, id, got);
         // A full load gets late sparks, and what burns late warms the exhaust.
@@ -1519,7 +1540,7 @@ fn held(make: &Make, air: Air, gas: f64, speed: f64) -> Made {
     (0..2 * ticks(5.))
         .map(|_| k.step(make, pedal, air, speed, tick() / 2.))
         .last()
-        .unwrap()
+        .expect("it runs for at least two steps")
 }
 
 fn petrol_altitude(b: &mut Bench) {
@@ -1891,7 +1912,10 @@ fn pickup_of_the_game(b: &mut Bench) {
     for at in [95., 60., 22.] {
         let one = |k: &[f64; 3]| (k[0] + k[1] * at + k[2] * at * at) * 4.448_22;
         let real = ROLLS.iter().map(one).sum::<f64>() / 5.;
-        let got = held.iter().find(|p| p[0] < at).unwrap()[1];
+        let got = held
+            .iter()
+            .find(|p| p[0] < at)
+            .expect("it rolls until it is below 21 mph")[1];
         let what = format!("force that holds it back at {at} mph out of gear");
         b.near(&what, "N", got, real, 0.1 * real).fitted();
     }
@@ -2107,7 +2131,11 @@ fn cost(b: &mut Bench) {
     b.within("the same with every engine off", "ms", still, 0.0..=0.01);
 
     let day = Air::earth(SEA, 288., 0.);
-    let plume = place.look(&ship.blasts).last(ship.slot).unwrap()[0].plume;
+    let plume = place
+        .look(&ship.blasts)
+        .last(ship.slot)
+        .expect("the ship has engines")[0]
+        .plume;
     let blast = Blast {
         from: Location::default().translated([0., 5., 0.]),
         way: [0., -1., 0.],

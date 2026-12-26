@@ -4,14 +4,14 @@
 //! to the first piece that it touches. So nothing gets through, however fast either of them
 //! is and however long a tick.
 use crate::{
+    Location,
     hull::Near,
     solid::{Reactions, Wrench},
-    Location,
 };
 use oxel_systems::math::*;
 use oxel_systems::{
-    pieces::{Pieces, Seen, Shape, Solids},
     Body, Look, Push, Slot, Time,
+    pieces::{Pieces, Seen, Shape, Solids},
 };
 use std::sync::Arc;
 

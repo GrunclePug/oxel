@@ -146,7 +146,9 @@ fn main() {
         ("gravel", bed(Material::Gravel, 0.25, 0.1, 0., 0.)),
         ("fresh snow", bed(Material::Snow, 0.3, 0., 100., 0.)),
     ];
-    println!("bed | drive | metres | litres per metre | below 1 mm | up deg | outward deg | m/s | highest m");
+    println!(
+        "bed | drive | metres | litres per metre | below 1 mm | up deg | outward deg | m/s | highest m"
+    );
     for (name, bed) in beds.into_iter().filter(|b| b.0.contains(&filter)) {
         for speed in [Some(0.7), Some(1.5), Some(5.), Some(10.), Some(20.), None] {
             let s = drive(bed, speed);

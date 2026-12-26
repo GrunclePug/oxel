@@ -8,23 +8,24 @@
 //! has come together, at the latest after half a second, whatever the step of the
 //! world is.
 use crate::{
+    CELL, Domain, Location,
     atlas::{Atlas, Patch, SIDE},
-    debris::{fines, Debris, Launch, LOOSE},
+    debris::{Debris, LOOSE, Launch, fines},
     ground::GroundCell,
-    workers, Domain, Location, CELL,
+    workers,
 };
 use oxel_burn::{
     blast::{Blast, Load, Reach},
     plume::{drop_size, spray_onset, torn},
-    scour::{damp, dirt_onset, escapes, follows, Soil, TAKES},
+    scour::{Soil, TAKES, damp, dirt_onset, escapes, follows},
 };
 use oxel_hydro::Spray;
 use oxel_soil::native::{grading, snow::Press};
-use oxel_systems::math::{add, norm, scale, Vec3};
-use oxel_systems::{amounts, Air, Io, Linear, Look, Next, Port, Slot, Span, Step, GRAVITY};
+use oxel_systems::math::{Vec3, add, norm, scale};
+use oxel_systems::{Air, GRAVITY, Io, Linear, Look, Next, Port, Slot, Span, Step, amounts};
 use oxel_vehicle::Cargo;
 use std::{
-    collections::{btree_map::Entry, BTreeMap},
+    collections::{BTreeMap, btree_map::Entry},
     f64::consts::PI,
 };
 

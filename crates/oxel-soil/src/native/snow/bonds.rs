@@ -1,5 +1,5 @@
 //! Bonds between the grains of snow: how they grow while it rests, and what they hold.
-use super::{Snow, ICE};
+use super::{ICE, Snow};
 use std::sync::LazyLock;
 
 /// Pressure in Pa that breaks well bonded snow of 300 kg/m³ under a plate, and how it

@@ -1,5 +1,5 @@
 //! What a bed gives to the water that runs over it below something that turns.
-use crate::{fall_speed, DIAMETER, GRAIN_KG_M3};
+use crate::{DIAMETER, GRAIN_KG_M3, fall_speed};
 
 use oxel_systems::GRAVITY as G;
 /// The speed of the water at a bed under a turning wheel is that of its rim over 1

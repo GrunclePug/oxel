@@ -3,7 +3,7 @@
 use oxel_planet::{fine, noise::hash, sphere::unit, store, tile::World};
 fn main() {
     let w = World::new(std::sync::Arc::new(
-        store::Globe::open(7, 10, &store::folder()).unwrap(),
+        store::Globe::open(7, 10, &store::folder()).expect("open the globe"),
     ));
     for p in [
         [-0.52, 0.31, 0.2],

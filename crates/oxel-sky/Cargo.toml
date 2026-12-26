@@ -1,19 +1,26 @@
 [package]
 name = "oxel-sky"
-description = "Air, light, heat of the ground and weather of any planet"
-version = "0.2.0"
-edition = "2024"
+description = "Air, light, ground heat and weather on any planet for Oxel"
+version.workspace = true
+edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
+repository.workspace = true
 
 [dependencies]
 rayon.workspace = true
 oxel-soil.workspace = true
 oxel-systems.workspace = true
 
-# The laws here use the maths of the standard library and time themselves against
-# the clock. Only the crates of the engine promise equal bits on every platform.
+# The simulation uses the platform's math and reads the clock, so it drops the
+# two determinism bans. Cargo cannot inherit the rest of the workspace's table.
+[lints.rust]
+unsafe_code = "forbid"
+
 [lints.clippy]
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
 disallowed_methods = "allow"
 disallowed_types = "allow"
+unwrap_used = "warn"

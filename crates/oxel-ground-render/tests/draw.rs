@@ -27,8 +27,8 @@ impl Stage {
     fn new() -> Option<Self> {
         let gpu = Gpu::new(&wgpu::Instance::default(), None).ok()?;
         let format = wgpu::TextureFormat::Rgba8Unorm;
-        let renderer =
-            Renderer::new(&gpu, SIZE, format, Style::natural(), Sun::default(), None).unwrap();
+        let renderer = Renderer::new(&gpu, SIZE, format, Style::natural(), Sun::default(), None)
+            .expect("the natural style compiles");
         Some(Self {
             gpu,
             renderer,
@@ -48,7 +48,7 @@ impl Stage {
         }
     }
     fn image(&mut self) -> image::RgbaImage {
-        self.sized(SIZE).unwrap()
+        self.sized(SIZE).expect("a window with an area is drawn")
     }
     /// None when the renderer uploaded nothing for a window of this size.
     fn sized(&mut self, size: [u32; 2]) -> Option<image::RgbaImage> {
@@ -110,7 +110,11 @@ impl Stage {
             actors,
         );
         self.gpu.queue.submit([commands.finish()]);
-        (!size.contains(&0) || upload.writes > 0).then(|| self.gpu.screenshot(&target).unwrap())
+        (!size.contains(&0) || upload.writes > 0).then(|| {
+            self.gpu
+                .screenshot(&target)
+                .expect("the pixels come back from the GPU")
+        })
     }
 }
 
@@ -1474,7 +1478,9 @@ impl Pond {
             align: false,
             glance: 0.,
         };
-        self.stage.seen(&camera, SIZE, particles).unwrap()
+        self.stage
+            .seen(&camera, SIZE, particles)
+            .expect("a window with an area is drawn")
     }
 }
 /// The sky is lighter than any water on this lake.
@@ -1877,21 +1883,33 @@ fn draw_settings(
         actors,
     );
     stage.gpu.queue.submit([commands.finish()]);
-    (stage.gpu.screenshot(&target).unwrap(), lens)
+    (
+        stage
+            .gpu
+            .screenshot(&target)
+            .expect("the pixels come back from the GPU"),
+        lens,
+    )
 }
 
 fn read_motion(gpu: &Gpu, texture: &wgpu::Texture) -> Vec<[f32; 2]> {
-    let raw = gpu.read_pixels(texture).unwrap();
+    let raw = gpu
+        .read_pixels(texture)
+        .expect("the pixels come back from the GPU");
     bytemuck::cast_slice::<u8, [f32; 2]>(&raw).to_vec()
 }
 
 fn read_depth(gpu: &Gpu, texture: &wgpu::Texture) -> Vec<f32> {
-    let raw = gpu.read_pixels(texture).unwrap();
+    let raw = gpu
+        .read_pixels(texture)
+        .expect("the pixels come back from the GPU");
     bytemuck::cast_slice::<u8, f32>(&raw).to_vec()
 }
 
 fn read_half4(gpu: &Gpu, texture: &wgpu::Texture) -> Vec<[f32; 4]> {
-    let raw = gpu.read_pixels(texture).unwrap();
+    let raw = gpu
+        .read_pixels(texture)
+        .expect("the pixels come back from the GPU");
     bytemuck::cast_slice::<u8, [u16; 4]>(&raw)
         .iter()
         .map(|q| q.map(|u| half::f16::from_bits(u).to_f32()))

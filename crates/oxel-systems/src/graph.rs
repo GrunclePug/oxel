@@ -334,7 +334,7 @@ impl Graph {
             handles = Some(wire(w));
             Absent
         });
-        (node, handles.unwrap())
+        (node, handles.expect("`add` wires each system once"))
     }
     pub fn remove(&mut self, node: Node) -> Option<Box<dyn System>> {
         let at = self.entries.iter().position(|e| e.id == node.0)?;
@@ -652,7 +652,7 @@ impl Graph {
                 .map(|e| (e.2.clone(), self.seconds(&self.entries[e.1])))
                 .collect();
             // The longest wait of each port.
-            late.sort_by(|a, b| (&a.0, b.1).partial_cmp(&(&b.0, a.1)).unwrap());
+            late.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.total_cmp(&a.1)));
             late.dedup_by(|a, b| a.0 == b.0);
             out.push(Loop {
                 systems: ring.iter().map(|&j| self.entries[j].name.clone()).collect(),

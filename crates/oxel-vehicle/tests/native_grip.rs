@@ -1,7 +1,7 @@
 //! What each kind of ground does to a driven, braked or rolling wheel.
 use oxel_systems::ground::{Ground, Surface};
 use oxel_systems::math::*;
-use oxel_vehicle::rigid::{spring_energy, GRAVITY, INERTIA, SPRUNG_MASS, TYRE_STIFFNESS, WIDTH};
+use oxel_vehicle::rigid::{GRAVITY, INERTIA, SPRUNG_MASS, TYRE_STIFFNESS, WIDTH, spring_energy};
 use oxel_vehicle::{Controls, Road, TyreKind, Vehicle};
 
 const DT: f64 = 1. / 60.;
@@ -56,11 +56,7 @@ fn rough_ground_never_throws_a_coasting_truck() {
         fn sample(&self, x: f64, z: f64) -> Surface {
             let cell = |x: f64, z: f64| {
                 let n = (x.floor() as i64 * 7 + z.floor() as i64 * 13).rem_euclid(5);
-                if z > 8. {
-                    0.03 * n as f64
-                } else {
-                    0.
-                }
+                if z > 8. { 0.03 * n as f64 } else { 0. }
             };
             let height = |x: f64, z: f64| {
                 let (x, z) = (x / 0.14, z / 0.14);

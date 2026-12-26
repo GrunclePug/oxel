@@ -1,7 +1,7 @@
 //! Snow thrown off a tyre: lumps of pressed snow and the powder around them.
 use super::{haze::Puff, *};
 use oxel_soil::native::{air_drag_rate, shards, snow, throw_of_dice};
-use oxel_systems::math::{cross, dot, norm, Vec3};
+use oxel_systems::math::{Vec3, cross, dot, norm};
 use oxel_vehicle::Cargo;
 
 /// Loose crystals and their clusters.
@@ -322,7 +322,10 @@ impl Flakes {
 }
 
 /// Fly every lump and lay the ones that land back into the snow cover.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each one is a different part of the world, and they are lent apart"
+)]
 pub(super) fn fly(
     flakes: &mut Vec<Flakes>,
     map: &mut Atlas,

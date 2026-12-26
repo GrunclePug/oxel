@@ -119,7 +119,7 @@ impl Sheet {
         };
         let mut mass = vec![0.; s.flat.len()];
         for t in s.triangles() {
-            let [a, b, c] = t.map(|k| s.flat[k].unwrap());
+            let [a, b, c] = t.map(|k| s.flat[k].expect("a triangle has all of its corners"));
             let m = 0.5 * (b - a).perp_dot(c - a).abs() * f.weight / 3.;
             t.iter().for_each(|&k| mass[k] += m);
         }

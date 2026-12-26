@@ -140,7 +140,9 @@ fn bar(chunks: usize, how: How, order: impl Fn(usize) -> usize) -> (Graph, Bar) 
     (place, bar)
 }
 fn place_of(slot: Slot) -> usize {
-    (0..).find(|i| Slot::fixed(*i) == slot).unwrap() as usize
+    (0..)
+        .find(|i| Slot::fixed(*i) == slot)
+        .expect("some number names the slot") as usize
 }
 /// Everything, with what is on its way.
 fn read(place: &Graph, bar: &Bar) -> Vec<f64> {

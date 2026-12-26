@@ -1,9 +1,9 @@
 //! The boat drives over a lake and stirs it, without a picture of the world.
 //!
 //! `cargo run --release -p oxel-boat --example drive -- depth=2 time=6 log=0.25 out=captures/race`
-use oxel_boat::{race::Racing, Boat, Controls};
+use oxel_boat::{Boat, Controls, race::Racing};
 use oxel_ground::{Column, Controls as Pedals, Domain, Location};
-use oxel_whitewater::{churn::ACROSS, AROUND, PARTS};
+use oxel_whitewater::{AROUND, PARTS, churn::ACROSS};
 use std::time::Instant;
 
 const TICK: f64 = 1. / 60.;
@@ -114,7 +114,18 @@ fn main() {
                 let near = b.map.near[p as usize];
                 let own = first(p) + i;
                 let c = beside(&near, p, i);
-                println!("   first hub in column {:.1?}; {h:.3} m high {:.2} in {:?} column {} {}, floor {}, beside {:.2?} floors {:?}, near {:?}", hub.map(|v| v / b.cell), b.height[own], b.map.at[p as usize], i % 8, i / 8, b.floor(own), c.map(|c| b.height[c]), c.map(|c| b.floor(c)), near.map(|n| u8::from(n != STILL)));
+                println!(
+                    "   first hub in column {:.1?}; {h:.3} m high {:.2} in {:?} column {} {}, floor {}, beside {:.2?} floors {:?}, near {:?}",
+                    hub.map(|v| v / b.cell),
+                    b.height[own],
+                    b.map.at[p as usize],
+                    i % 8,
+                    i / 8,
+                    b.floor(own),
+                    c.map(|c| b.height[c]),
+                    c.map(|c| b.floor(c)),
+                    near.map(|n| u8::from(n != STILL))
+                );
                 for (k, q) in b.q.iter().enumerate() {
                     println!("      q{k} {:6.2?}", &q[own][20..]);
                 }

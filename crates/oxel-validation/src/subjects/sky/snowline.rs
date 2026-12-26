@@ -36,7 +36,7 @@ fn months(site: &str) -> Vec<Month> {
                 [
                     r.need(&format!("z{l}_m")),
                     r.need(&format!("t{l}_K")),
-                    (l.parse::<f64>().unwrap() * 100.).ln(),
+                    (l.parse::<f64>().expect("a level is a number of hPa") * 100.).ln(),
                     near("rh", l, ""),
                     near("wind", l, "_m_s"),
                 ]
@@ -160,7 +160,11 @@ pub const SNOWLINE: Rig = Rig::new(
             .iter()
             .map(|r| {
                 let name = r.text("glacier");
-                let short = name.split([' ', '.']).next().unwrap().to_lowercase();
+                let short = name
+                    .split([' ', '.'])
+                    .next()
+                    .expect("a split has a first part")
+                    .to_lowercase();
                 let winter = r.number("winter_at_ela_m_we").or(r.number("winter_m_we"));
                 (format!("s-{short}"), name.to_owned(), r.need("lat"), winter)
             })

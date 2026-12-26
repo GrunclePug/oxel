@@ -263,12 +263,15 @@ impl Works {
             let sense = seen.clone();
             let bodies = w.senses(
                 &ports.bodies,
-                move |all| all.last(*sense.lock().unwrap()).map(|b| b[0].twist),
+                move |all| {
+                    all.last(*sense.lock().expect("no holder of the lock panicked"))
+                        .map(|b| b[0].twist)
+                },
                 |was, is| was != is,
             );
             let (gravity, pushes) = (w.reads(&ports.gravity), w.gives(&ports.pushes));
             move |io: &Io, over: Span| {
-                let slot = *seen.lock().unwrap();
+                let slot = *seen.lock().expect("no holder of the lock panicked");
                 let Some(body) = io.read(&bodies).last(slot).map(|b| b[0]) else {
                     return Next::Sleep;
                 };
@@ -298,7 +301,7 @@ impl Works {
         }
     }
     fn slot(&self) -> Slot {
-        *self.stand.lock().unwrap()
+        *self.stand.lock().expect("no holder of the lock panicked")
     }
     /// The body that carries it.
     pub fn body(&self, world: &Domain) -> Option<Body> {
@@ -331,7 +334,7 @@ impl Works {
         world.graph_mut().edit(&self.bench).on.own = own;
         self.bodies.remove(world, self.slot());
         let slot = self.bodies.throw(world, solid, pose, speed, spin);
-        *self.stand.lock().unwrap() = slot;
+        *self.stand.lock().expect("no holder of the lock panicked") = slot;
     }
     pub fn bench<'w>(&'w self, world: &'w Domain) -> impl std::ops::Deref<Target = Bench> + 'w {
         world.graph().look(&self.bench)

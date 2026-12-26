@@ -7,7 +7,7 @@
 //! eddies it was born with pull it open at their own pace, which a smooth
 //! nozzle does not have and a tyre does. So a fast or a thin sheet tears
 //! sooner, and nothing else says how far it flies.
-use super::splash::{dice, LAYERS};
+use super::splash::{LAYERS, dice};
 use super::*;
 use std::f64::consts::PI;
 

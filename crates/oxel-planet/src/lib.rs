@@ -6,8 +6,11 @@
 //! level keeps the rivers of the one above and solves the land between them,
 //! down to 19 m ([`tile`]). Below that a formula answers for each cell
 //! ([`fine`]). A place is the same bit for bit whoever comes first.
-// Grids are walked by index here, and several of them at once.
-#![allow(clippy::needless_range_loop, clippy::type_complexity)]
+#![expect(
+    clippy::needless_range_loop,
+    clippy::type_complexity,
+    reason = "grids are walked by index here, and several of them at once"
+)]
 pub mod check;
 pub mod climate;
 pub mod fine;

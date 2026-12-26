@@ -9,14 +9,13 @@
 //! cells kept more material than the hole leaves room for, it stands around the
 //! hole as a rim.
 use super::{
-    horizontal,
-    store::{Store, Texel, IMPRINT_TEXELS},
-    Note, Response, Sheet, TEXEL,
+    Note, Response, Sheet, TEXEL, horizontal,
+    store::{IMPRINT_TEXELS, Store, Texel},
 };
 use crate::{
-    atlas::{add, Atlas, Key},
+    CELL, Location,
+    atlas::{Atlas, Key, add},
     ground::GroundCell,
-    Location, CELL,
 };
 use oxel_systems::ground::Underside;
 

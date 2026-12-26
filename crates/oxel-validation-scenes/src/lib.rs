@@ -146,6 +146,10 @@ pub const IN_A_FLUME: &str = include_str!("../data/janosi-2004.csv");
 pub fn table(csv: &str) -> Vec<Vec<f64>> {
     csv.lines()
         .skip(1)
-        .map(|l| l.split(',').map(|v| v.parse().unwrap()).collect())
+        .map(|l| {
+            l.split(',')
+                .map(|v| v.parse().expect("a number in every field"))
+                .collect()
+        })
         .collect()
 }

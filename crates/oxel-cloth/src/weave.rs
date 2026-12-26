@@ -364,7 +364,8 @@ impl Threads {
         };
         let flat = |k: usize, lane: usize| {
             let (i, j) = grid(k as isize, lane as isize);
-            sheet.flat[sheet.index(i as usize, j as usize)].unwrap()
+            sheet.flat[sheet.index(i as usize, j as usize)]
+                .expect("asked only where a point is there")
         };
         // Half of each cell beside a link that has all of its corners.
         let width = |k: usize, lane: usize| {
@@ -820,7 +821,8 @@ impl Cells {
                 let [Some(p), Some(q), Some(r), Some(s)] = sheet.corners(i, j) else {
                     continue;
                 };
-                let [p, q, r, s] = [p, q, r, s].map(|k| sheet.flat[k].unwrap());
+                let [p, q, r, s] =
+                    [p, q, r, s].map(|k| sheet.flat[k].expect("the cell has all of its corners"));
                 let area = 0.5 * (r - p).perp_dot(s - q).abs();
                 let scale = 1. / (4. * area);
                 let at = j * wide + i;

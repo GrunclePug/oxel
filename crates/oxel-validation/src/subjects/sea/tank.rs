@@ -123,7 +123,7 @@ impl Beach {
         let best = (0..t.n[0])
             .filter(|&i| (i as f64) * cell > foot - 0.5 * d / s * 0.2)
             .max_by(|&a, &b| seen.height(a).total_cmp(&seen.height(b)))
-            .unwrap();
+            .expect("the tank reaches beyond the foot of the beach");
         let highest = [(best as f64 + 0.5) * cell - foot, seen.height(best)];
         (
             move |x: f64| {
@@ -215,7 +215,7 @@ pub fn solitary(cell: f64) -> Rows {
                             .min(t.depth[a] * 9.)
                             .total_cmp(&t.level(b).min(t.depth[b] * 9.))
                     })
-                    .unwrap();
+                    .expect("the tank has cells");
                 out.push((format!("solitary.crest.{}", looks[next]), t.level(best)));
                 out.push((
                     format!("solitary.place.{}", looks[next]),
@@ -294,7 +294,11 @@ pub fn bar(cell: f64) -> Rows {
     let rows: Vec<Vec<f64>> = table
         .lines()
         .filter(|l| !l.starts_with(['#', 't']))
-        .map(|l| l.split(',').map(|v| v.parse().unwrap()).collect())
+        .map(|l| {
+            l.split(',')
+                .map(|v| v.parse().expect("bar.csv holds numbers"))
+                .collect()
+        })
         .collect();
     let places = [3.04, 9.44, 20.04, 26.04, 30.44, 37.04];
     let bed = |x: f64| -> f64 {
@@ -368,7 +372,7 @@ pub fn bar(cell: f64) -> Rows {
             let sum = |s: f64| (0..6).map(|k| error(s, k)).sum::<f64>();
             sum(*a).total_cmp(&sum(*b))
         })
-        .unwrap();
+        .expect("there are 200 shifts");
     (2..6)
         .map(|k| (format!("bar.{}", places[k]), error(best, k)))
         .collect()

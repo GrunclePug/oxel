@@ -22,7 +22,7 @@ fn velocity(world: &Domain) -> [f64; 3] {
         .graph()
         .look(&world.ports().bodies)
         .last(Domain::PICKUP)
-        .unwrap()[0]
+        .expect("the pickup is there")[0]
         .twist;
     [x, y, z]
 }

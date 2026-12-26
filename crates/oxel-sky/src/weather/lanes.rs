@@ -21,9 +21,10 @@ impl<const N: usize, const M: usize> Flat for [[f64; N]; M] {
     }
 }
 
-/// Makes `$one`, a cell to work on, and `$all`, the arrays that store many.
+/// Makes `$one`, a cell to work on, and `$all`, the arrays that store many. An attribute
+/// after the names goes to the methods of both.
 macro_rules! lanes {
-    ($(#[$about:meta])* $one:ident, $all:ident $(<$L:ident>)? {
+    ($(#[$about:meta])* $one:ident, $all:ident $(<$L:ident>)? $(, #[$rest:meta])? {
         $($(#[$doc:meta])* $lane:ident: $type:ty,)+
     }) => {
         $(#[$about])*
@@ -37,7 +38,7 @@ macro_rules! lanes {
             $(pub $lane: Vec<$type>,)+
         }
 
-        #[allow(dead_code)]
+        $(#[$rest])?
         impl $(<const $L: usize>)? $one $(<$L>)? {
             pub fn read(($($lane,)+): &($(&mut $type,)+)) -> Self {
                 Self { $($lane: **$lane,)+ }
@@ -48,7 +49,7 @@ macro_rules! lanes {
             }
         }
 
-        #[allow(dead_code)]
+        $(#[$rest])?
         impl $(<const $L: usize>)? $all $(<$L>)? {
             pub fn new(cells: impl IntoIterator<Item = $one $(<$L>)?>) -> Self {
                 let mut all = Self { $($lane: Vec::new(),)+ };

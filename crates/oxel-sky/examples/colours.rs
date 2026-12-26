@@ -5,7 +5,7 @@ use oxel_sky::{Paint, Planet, Site, Sky, Spell};
 fn main() {
     let asks: Vec<f64> = std::env::args()
         .skip(1)
-        .map(|a| a.parse().unwrap())
+        .map(|a| a.parse().expect("both are numbers"))
         .collect();
     let [t, humidity] = asks[..] else {
         panic!("colours <degrees C> <humidity>")

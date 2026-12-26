@@ -137,11 +137,7 @@ impl Footing {
     pub fn resistance(&self, hole: f64, drives: bool) -> f64 {
         let dug = (hole - self.sinkage) / self.dragged.max(f64::MIN_POSITIVE);
         let whole = self.drag + self.deeper * dug.clamp(0., 1.);
-        if drives {
-            whole.min(self.most)
-        } else {
-            whole
-        }
+        if drives { whole.min(self.most) } else { whole }
     }
     fn towards(self, b: Self, t: f64) -> Self {
         Self {

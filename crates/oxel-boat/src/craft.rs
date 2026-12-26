@@ -1,7 +1,7 @@
 //! The boat in a world. It floats on the water of a [`oxel_ground::Domain`],
 //! pushes it, and digs itself into its bed.
 use crate::{
-    body::{wrench, Body, Six, Water},
+    body::{Body, Six, Water, wrench},
     designs,
     foil::G,
     limbs,
@@ -9,10 +9,10 @@ use crate::{
     waves::Patch,
 };
 use glam::{DQuat, DVec2, DVec3};
-use oxel_ground::{foam::broken, swell, systems::skin::Skin, Ground, Guest, Jet, Location, CELL};
+use oxel_ground::{CELL, Ground, Guest, Jet, Location, foam::broken, swell, systems::skin::Skin};
 use std::sync::{
-    atomic::{AtomicU64, Ordering::Relaxed},
     Arc,
+    atomic::{AtomicU64, Ordering::Relaxed},
 };
 
 /// What the player holds, each from -1 to 1.
@@ -674,11 +674,7 @@ impl Sheet {
     fn depth(&self) -> f64 {
         let wet = self.spots.iter().map(|s| s.depth).filter(|d| *d > 0.02);
         let (n, sum) = wet.fold((0., 0.), |(n, sum), d| (n + 1., sum + d));
-        if n > 0. {
-            sum / n
-        } else {
-            0.
-        }
+        if n > 0. { sum / n } else { 0. }
     }
 }
 impl Water for Sheet {

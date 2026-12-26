@@ -106,7 +106,7 @@ impl Bench {
             use_: Use::HeldOut,
             gap: None,
         });
-        self.readings.last_mut().unwrap()
+        self.readings.last_mut().expect("just pushed")
     }
     /// A reading against a pre-set target loaded from [`Targets`].
     pub fn target(&mut self, targets: &Targets, id: &str, got: f64) -> &mut Reading {
@@ -119,7 +119,7 @@ impl Bench {
             use_: t.use_,
             gap: None,
         });
-        self.readings.last_mut().unwrap()
+        self.readings.last_mut().expect("just pushed")
     }
     /// A curve for whoever looks into a miss. It goes to a table, not to the scoreboard.
     pub fn curve(

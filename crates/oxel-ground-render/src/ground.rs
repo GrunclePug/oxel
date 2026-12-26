@@ -50,10 +50,7 @@ fn vertex_bytes(v: &[Vertex]) -> &[u8] {
         assert!(offset_of!(Vertex, coverage) == 164);
         assert!(offset_of!(Vertex, liquid) == 168 && offset_of!(Vertex, weather) == 172);
     };
-    // SAFETY: repr(C) Vertex consists of 40 initialized f32s, one u32, two u16s and two final f32s.
-    // The offset assertions above and exact size exclude padding. No alias
-    // outlives the shared slice, and write_buffer copies before returning.
-    unsafe { std::slice::from_raw_parts(v.as_ptr().cast::<u8>(), size_of_val(v)) }
+    bytemuck::cast_slice(v)
 }
 
 /// A piece as `PostCorner` in `ground.wgsl` has it.

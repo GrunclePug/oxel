@@ -29,16 +29,15 @@ pub use clod::Clod;
 use oxel_systems::GRAVITY;
 
 use crate::{
+    Brush, CELL, Diagnostics, Location, Material, Tool,
     atlas::{
-        add,
+        Atlas, Key, add,
         leaf::{Split, Spot},
-        Atlas, Key,
     },
     contact::Coupling,
     ground::GroundCell,
-    Brush, Diagnostics, Location, Material, Tool, CELL,
 };
-use oxel_soil::native::{snow::Snow, throw_of_dice, Layer, TreadRelease, BULK_DENSITY};
+use oxel_soil::native::{BULK_DENSITY, Layer, TreadRelease, snow::Snow, throw_of_dice};
 use std::{collections::BTreeSet, f64::consts::PI};
 
 #[derive(Clone, Copy)]
@@ -317,7 +316,8 @@ struct Reach {
 
 impl Reach {
     fn spot(&self, map: &Atlas, k: Key) -> Spot {
-        map.spot_in(self.grid, k).unwrap()
+        map.spot_in(self.grid, k)
+            .expect("every tile in reach was loaded")
     }
     fn close(&self, map: &mut Atlas) {
         self.sheets.iter().for_each(|&t| map.close(t));

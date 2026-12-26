@@ -749,7 +749,10 @@ fn supported_wet_displacement_speed_and_impulse_converge() {
                 for hz in [30, 60, 120] {
                     let v = roll(hz);
                     for i in 0..3 {
-                        assert!((v[i]/fine[i]-1.).abs()<0.012,"hz={hz} angle={angle}, speed={speed}, r={r}, f={acceptance}: {v:?} vs {fine:?}");
+                        assert!(
+                            (v[i] / fine[i] - 1.).abs() < 0.012,
+                            "hz={hz} angle={angle}, speed={speed}, r={r}, f={acceptance}: {v:?} vs {fine:?}"
+                        );
                     }
                 }
             }
@@ -793,8 +796,10 @@ fn a_current_outside_the_static_cone_cannot_settle_a_slow_clast() {
         for hz in [30, 60, 120] {
             let result = run(hz);
             for k in 0..2 {
-                assert!(result[k]>0.01 && (result[k]/reference[k]-1.).abs() < 0.02,
-                    "{hz} Hz, material={material} slope={angle} acceptance={accept} {result:?} vs {reference:?}");
+                assert!(
+                    result[k] > 0.01 && (result[k] / reference[k] - 1.).abs() < 0.02,
+                    "{hz} Hz, material={material} slope={angle} acceptance={accept} {result:?} vs {reference:?}"
+                );
             }
         }
     }

@@ -12,7 +12,11 @@ mod census;
 mod contact;
 mod coverage;
 #[cfg(test)]
-#[allow(dead_code, unused_imports)]
+#[expect(
+    dead_code,
+    unused_imports,
+    reason = "the unit tests need a part of the map"
+)]
 #[path = "../../oxel-divide/src/lib.rs"]
 mod divide;
 mod ground;
@@ -45,7 +49,7 @@ mod solid;
 pub use edit::Clod;
 mod bench;
 #[doc(hidden)]
-pub use bench::{road_dust, TestBed, ROAD_DUST};
+pub use bench::{ROAD_DUST, TestBed, road_dust};
 mod panels;
 mod parked;
 mod tick;
@@ -53,8 +57,8 @@ mod unrest;
 pub use unrest::Unrest;
 mod around;
 mod skin;
-pub use around::{Bearing, Pool, Waves, FLOOR};
-pub use debris::{Wet, WETS_M};
+pub use around::{Bearing, FLOOR, Pool, Waves};
+pub use debris::{WETS_M, Wet};
 pub use pressure::Afloat;
 mod blown;
 mod sunk;
@@ -63,7 +67,7 @@ pub use api::*;
 pub use blown::{Cover, Covering};
 pub(crate) use domain::Sea;
 pub use domain::{Cells, Domain, LONGEST_TICK};
-pub use mesh::{MeshPatch, Piece, POSTS, QUADS};
+pub use mesh::{MeshPatch, POSTS, Piece, QUADS};
 pub use oxel_hydro::Seam;
 /// Foam on the water, see [`Domain::foam`], and waves, see [`Domain::swell`].
 pub use oxel_sea::{foam, swell};
@@ -90,6 +94,6 @@ mod geology;
 mod imprint;
 pub use geology::{Column, Geology, Heightmap, Inlet};
 pub use ground::GroundCell;
-pub use imprint::{ImprintPatch, Imprints, Texel, IMPRINT_TEXELS};
+pub use imprint::{IMPRINT_TEXELS, ImprintPatch, Imprints, Texel};
 
-pub use frame::{recenter, CELL, PAGE_CELLS};
+pub use frame::{CELL, PAGE_CELLS, recenter};

@@ -1,7 +1,7 @@
 //! Continuous sphere/box collision for a droplet crossing a moving panel.
 //! The trajectory is the actual chord between two integrated positions.
 //! The body moves with constant centre velocity and angular velocity.
-use crate::{spatial::*, Spray};
+use crate::{Spray, spatial::*};
 
 #[derive(Clone, Copy, Debug)]
 pub struct MovingBox {

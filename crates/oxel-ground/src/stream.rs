@@ -1,8 +1,8 @@
 //! What a [`Domain`] shows, on its way from the thread that steps it to the
 //! thread that draws.
 use crate::{
-    between, Diagnostics, Domain, ImprintPatch, Imprints, Location, Mesh, MeshPatch, Particle,
-    Tread, TreadCell, TruckPose,
+    Diagnostics, Domain, ImprintPatch, Imprints, Location, Mesh, MeshPatch, Particle, Tread,
+    TreadCell, TruckPose, between,
 };
 use oxel_sea::{foam::Shown, swell};
 use oxel_sky::Lately;

@@ -283,7 +283,7 @@ pub struct Tally {
 
 #[inline(always)]
 fn pick<W: Wide>(from: &[f32], at: &[u32]) -> W {
-    let at: &[u32; N] = at[..N].try_into().unwrap();
+    let at: &[u32; N] = at[..N].try_into().expect("one for each lane");
     W::of(at.map(|k| from[k as usize]))
 }
 #[inline(always)]
@@ -384,7 +384,7 @@ fn bits<W: Wide>(a: W, b: W) -> u32 {
 
 #[inline(always)]
 fn four<W: Wide>(from: &[[f32; 4]], at: &[u32]) -> Way<W> {
-    let [x, y, z, _] = W::four(from, at[..N].try_into().unwrap());
+    let [x, y, z, _] = W::four(from, at[..N].try_into().expect("one for each lane"));
     Way(x, y, z)
 }
 fn quad(v: Vec3A) -> [f32; 4] {
@@ -432,8 +432,14 @@ impl Job for Run<'_> {
         out.clear();
         let (least, tiny) = (W::all(least), W::all(1e-6));
         for k in (0..near.clear.len()).step_by(N) {
-            let a = W::four(&near.moves, near.two[0][k..k + N].try_into().unwrap());
-            let b = W::four(&near.moves, near.two[1][k..k + N].try_into().unwrap());
+            let a = W::four(
+                &near.moves,
+                near.two[0][k..k + N].try_into().expect("one for each lane"),
+            );
+            let b = W::four(
+                &near.moves,
+                near.two[1][k..k + N].try_into().expect("one for each lane"),
+            );
             let off = Way(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
             let moved = off.dot(off).root() + a[3] + b[3] + tiny;
             let clear = W::read(&near.clear, k);
@@ -693,10 +699,10 @@ impl Near {
         }
         let mut area = 0.;
         for t in sheet.triangles() {
-            let [a, b, c] = t.map(|k| sheet.flat[k].unwrap());
+            let [a, b, c] = t.map(|k| sheet.flat[k].expect("a triangle has all of its corners"));
             area += 0.5 * (b - a).perp_dot(c - a).abs();
-            let i = t.iter().map(|k| k % nu).min().unwrap();
-            let j = t.iter().map(|k| k / nu).min().unwrap();
+            let i = t.iter().map(|k| k % nu).min().expect("three corners");
+            let j = t.iter().map(|k| k / nu).min().expect("three corners");
             let corner = |k: usize| [0, 1, 3, 2][k % nu - i + 2 * (k / nu - j)];
             let has = t.map(corner);
             let cell = &mut cells[j * wide + i];
@@ -747,8 +753,10 @@ impl Near {
         whole.resize(n + N, 0.);
         let mut size = vec![0.; n + N];
         for (size, c) in size.iter_mut().zip(&cells).filter(|(_, c)| count(c) == 2) {
-            let [a, b, c, d] =
-                c.at.map(|k| sheet.flat[k as usize / wide * nu + k as usize % wide].unwrap());
+            let [a, b, c, d] = c.at.map(|k| {
+                sheet.flat[k as usize / wide * nu + k as usize % wide]
+                    .expect("a whole cell has all of its corners")
+            });
             *size = (c - a).perp_dot(d - b).powi(2) as f32;
         }
         Self {
@@ -1040,7 +1048,7 @@ impl Job for Search<'_> {
         // A first distance, from balls and slabs around both.
         near.face::<W>(from);
         for k in (0..to).step_by(N) {
-            let ids = each!(2, s => near.two[s][k..k + N].try_into().unwrap());
+            let ids = each!(2, s => near.two[s][k..k + N].try_into().expect("one for each lane"));
             let (a, b) = (slabs::<W>(near, &ids[0]), slabs::<W>(near, &ids[1]));
             let between = b.1 - a.1;
             let long = between.dot(between).root().max(W::all(1e-9));

@@ -1,4 +1,4 @@
-use oxel_ground::{recenter, Location, CELL, PAGE_CELLS};
+use oxel_ground::{CELL, Location, PAGE_CELLS, recenter};
 
 #[test]
 fn signed_crossings_retain_submillimetres_at_stellar_distances() {

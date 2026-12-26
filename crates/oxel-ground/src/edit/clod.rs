@@ -2,9 +2,9 @@
 //! plate of a tree that tips over, or the load of a shovel. While it is out, its
 //! holder answers for it, so [`Diagnostics`](crate::Diagnostics) counts it as an
 //! edit.
-use super::{cells, expel_excess_pores, Stocks};
-use crate::{atlas::leaf::Spot, ground::GroundCell, Land, Location, TerrainSample};
-use oxel_soil::native::{Layer, BULK_DENSITY};
+use super::{Stocks, cells, expel_excess_pores};
+use crate::{Land, Location, TerrainSample, atlas::leaf::Spot, ground::GroundCell};
+use oxel_soil::native::{BULK_DENSITY, Layer};
 
 /// What is out of the ground, in m³.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -154,8 +154,8 @@ impl Land {
 mod tests {
     use super::*;
     use crate::{
-        systems::{Io, Next, Span, Step},
         Column, Domain,
+        systems::{Io, Next, Span, Step},
     };
     use std::sync::{Arc, Mutex};
 

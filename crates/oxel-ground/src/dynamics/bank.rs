@@ -4,9 +4,9 @@
 //! Soil that sticks is one with the ground until a slab of it or a wedge breaks
 //! off. From then on that much of the top of its column is rubble, which runs
 //! over the rest until it has come to lie. Then it sticks again.
-use super::{within, Alert, Network};
+use super::{Alert, Network, within};
 use crate::{
-    atlas::{add, Atlas, CellMask, Key, Patch, SIDE},
+    atlas::{Atlas, CellMask, Key, Patch, SIDE, add},
     ground::GroundCell,
 };
 use oxel_soil::native::{self as soil, Grip, Layer, Slice, Strata};
@@ -612,17 +612,18 @@ impl Look {
                 let Some(low) = low else { break };
                 let drop = (high - low) / width;
                 // The foot of a face is where it stops being steep.
-                if last > friction && drop < 0.8 * last {
-                    if let Some(foot) = walk.at(place(foot), level) {
-                        self.cut(map, foot, d, width);
-                    }
+                if last > friction
+                    && drop < 0.8 * last
+                    && let Some(foot) = walk.at(place(foot), level)
+                {
+                    self.cut(map, foot, d, width);
                 }
                 (high, last, foot) = (low, drop, n);
             }
-            if last > friction {
-                if let Some(foot) = walk.at(place(foot), level) {
-                    self.cut(map, foot, d, width);
-                }
+            if last > friction
+                && let Some(foot) = walk.at(place(foot), level)
+            {
+                self.cut(map, foot, d, width);
             }
         }
     }
@@ -868,7 +869,7 @@ fn beside(map: &mut Atlas, k: usize, turn: u64) -> [u32; 9] {
                 _ => NOWHERE,
             }
         });
-        let lay = map.patches[k].lay.as_mut().unwrap();
+        let lay = map.patches[k].lay.as_mut().expect("somebody looked at it");
         (
             lay.around,
             lay.geometry,
@@ -1309,7 +1310,7 @@ mod tests {
     /// some of them bare rock at the edge. No face is longer than somebody looks.
     #[test]
     fn a_wet_tile_finds_all_that_each_of_its_columns_would() {
-        use super::{lean, lean_all, may_ask, survey, Look, Network};
+        use super::{Look, Network, lean, lean_all, may_ask, survey};
         let ground = |[x, z]: [f64; 2]| {
             let (a, b) = ((0.6 * x + 0.25 * z) / 2.3, (0.2 * x - 0.7 * z) / 1.7);
             let height = 2.

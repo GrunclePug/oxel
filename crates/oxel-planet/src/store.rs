@@ -69,7 +69,7 @@ impl Globe {
     pub fn new(seed: u64, level: u8) -> Self {
         Draft::new(seed, level).into()
     }
-    #[allow(clippy::len_without_is_empty)]
+    #[expect(clippy::len_without_is_empty, reason = "a globe always has cells")]
     pub fn len(&self) -> usize {
         self.cells.len()
     }
@@ -154,7 +154,9 @@ impl Globe {
         let mut f = std::fs::File::open(file)?;
         let mut head = [0u8; 24];
         f.read_exact(&mut head)?;
-        let word = |at: usize| u32::from_le_bytes(head[at..at + 4].try_into().unwrap());
+        let word = |at: usize| {
+            u32::from_le_bytes(head[at..at + 4].try_into().expect("a slice of four bytes"))
+        };
         let level = word(12);
         if head[..8] != MAGIC || word(8) != VERSION || level > 12 {
             return Err(wrong());
@@ -167,7 +169,11 @@ impl Globe {
             return Err(wrong());
         }
         Ok(Self {
-            seed: u64::from_le_bytes(head[16..].try_into().unwrap()),
+            seed: u64::from_le_bytes(
+                head[16..]
+                    .try_into()
+                    .expect("the last eight bytes of the head"),
+            ),
             level: level as u8,
             sphere: Sphere::new(axes),
             cells,

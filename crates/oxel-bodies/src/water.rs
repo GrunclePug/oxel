@@ -619,7 +619,9 @@ impl Cuts {
 pub(crate) fn upright(turn: Quat) -> (usize, Vec3) {
     let rise = [X, Y, Z].map(|a| rotate(turn, a)[1].abs());
     (
-        (0..3).max_by(|a, b| rise[*a].total_cmp(&rise[*b])).unwrap(),
+        (0..3)
+            .max_by(|a, b| rise[*a].total_cmp(&rise[*b]))
+            .expect("there are three axes"),
         rise,
     )
 }

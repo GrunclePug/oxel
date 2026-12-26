@@ -1,7 +1,7 @@
 //! Forces on the native gravity-flow contract, independently of heat storage.
 use oxel_soil::native::{
-    snow::{add_force, advance, advance_resolved, flux_between, Snow},
     Change, Face, G,
+    snow::{Snow, add_force, advance, advance_resolved, flux_between},
 };
 
 fn fresh(depth: f64) -> Snow {

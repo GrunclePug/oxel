@@ -2,9 +2,9 @@
 //! grouped by the tiles of the atlas.
 use super::held::{Held, Host, Rest, Veil};
 use crate::{
-    atlas::{local, tile, Atlas, CellMask, Key, Patch, SIDE},
-    ground::GroundCell,
     Location,
+    atlas::{Atlas, CellMask, Key, Patch, SIDE, local, tile},
+    ground::GroundCell,
 };
 use std::collections::BTreeMap;
 
@@ -428,25 +428,25 @@ impl Store {
             return;
         }
         for p in &map.patches {
-            if p.stamp + 1 >= map.serial {
-                if let Some(t) = self.tiles.get(&p.key) {
-                    // Water that only runs over a print washes it off slowly.
-                    let wait = if p.worked() + 1 >= map.serial {
-                        TOUCHED_S
-                    } else {
-                        MOVING_S
-                    };
-                    soon(&mut self.due, p.key, t.time + wait);
-                }
+            if p.stamp + 1 >= map.serial
+                && let Some(t) = self.tiles.get(&p.key)
+            {
+                // Water that only runs over a print washes it off slowly.
+                let wait = if p.worked() + 1 >= map.serial {
+                    TOUCHED_S
+                } else {
+                    MOVING_S
+                };
+                soon(&mut self.due, p.key, t.time + wait);
             }
         }
         // Ground that was away may have melted or been worked on meanwhile.
         if std::mem::replace(&mut self.geometry, map.geometry) != map.geometry {
             for p in &map.patches {
-                if let Some(t) = self.tiles.get_mut(&p.key) {
-                    if std::mem::replace(&mut t.seen, map.serial) != self.passed {
-                        soon(&mut self.due, p.key, time);
-                    }
+                if let Some(t) = self.tiles.get_mut(&p.key)
+                    && std::mem::replace(&mut t.seen, map.serial) != self.passed
+                {
+                    soon(&mut self.due, p.key, time);
                 }
             }
             self.passed = map.serial;
@@ -466,7 +466,7 @@ impl Store {
         let now: Vec<Key> = self
             .due
             .iter()
-            .filter(|(_, &at)| at <= time)
+            .filter(|(_, at)| **at <= time)
             .map(|(k, _)| *k)
             .collect();
         for key in &now {
@@ -558,7 +558,7 @@ struct TilePatch {
 
 impl Store {
     fn changed(&self, since: u64) -> impl Iterator<Item = Key> + '_ {
-        let gone = self.removed.iter().filter(move |(_, &r)| r > since);
+        let gone = self.removed.iter().filter(move |(_, r)| **r > since);
         self.tiles
             .iter()
             .filter(move |(_, t)| t.stamp > since)

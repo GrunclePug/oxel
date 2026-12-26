@@ -2,7 +2,7 @@
 //! the first reason that holds for it, and every awake cell is asked whether
 //! it still does anything that one could see or feel.
 use crate::{
-    atlas::{distance, Key, Patch},
+    atlas::{Key, Patch, distance},
     divide::Scenario,
     *,
 };
@@ -80,37 +80,23 @@ fn resident_mb() -> f64 {
 /// Milliseconds that this thread has computed. A busy machine does not change it.
 pub(crate) fn cpu_ms() -> f64 {
     #[cfg(target_os = "linux")]
-    {
-        unsafe extern "C" {
-            fn clock_gettime(clock: i32, time: *mut [i64; 2]) -> i32;
-        }
-        let mut time = [0; 2];
-        // SAFETY: the C library fills in one timespec, which is two i64 here.
-        unsafe {
-            clock_gettime(3, &mut time);
-        }
-        return time[0] as f64 * 1e3 + time[1] as f64 * 1e-6;
-    }
-    #[allow(unreachable_code)]
+    return clock_ms(rustix::time::ClockId::ThreadCPUTime);
+    #[cfg(not(target_os = "linux"))]
     0.
 }
 
 /// Milliseconds that all threads have computed.
 fn all_ms() -> f64 {
     #[cfg(target_os = "linux")]
-    {
-        unsafe extern "C" {
-            fn clock_gettime(clock: i32, time: *mut [i64; 2]) -> i32;
-        }
-        let mut time = [0; 2];
-        // SAFETY: as above.
-        unsafe {
-            clock_gettime(2, &mut time);
-        }
-        return time[0] as f64 * 1e3 + time[1] as f64 * 1e-6;
-    }
-    #[allow(unreachable_code)]
+    return clock_ms(rustix::time::ClockId::ProcessCPUTime);
+    #[cfg(not(target_os = "linux"))]
     0.
+}
+
+#[cfg(target_os = "linux")]
+fn clock_ms(clock: rustix::time::ClockId) -> f64 {
+    let now = rustix::time::clock_gettime(clock);
+    now.tv_sec as f64 * 1e3 + now.tv_nsec as f64 * 1e-6
 }
 
 /// Drive at 10 m/s on a circle through the start with its middle at -X.
@@ -441,9 +427,14 @@ fn cold() {
         m.dormant.len(),
         m.dormant.values().map(|a| a.bytes()).sum::<usize>(),
     );
-    eprintln!("{way:.0} m, {tiles} tiles, {:.2} MB, {rows} cells, {:.0} bytes per tile, {:.1} per cell, {:.0} MB per hour, the process {resident:.0}, balance {:.4e} m3",
-        bytes as f64/1e6,bytes as f64/tiles as f64,bytes as f64/rows as f64,bytes as f64*3600./seconds as f64/1e6,
-        w.inventory().minerals_m3.iter().sum::<f64>());
+    eprintln!(
+        "{way:.0} m, {tiles} tiles, {:.2} MB, {rows} cells, {:.0} bytes per tile, {:.1} per cell, {:.0} MB per hour, the process {resident:.0}, balance {:.4e} m3",
+        bytes as f64 / 1e6,
+        bytes as f64 / tiles as f64,
+        bytes as f64 / rows as f64,
+        bytes as f64 * 3600. / seconds as f64 / 1e6,
+        w.inventory().minerals_m3.iter().sum::<f64>()
+    );
     eprintln!("  by largest change 0,1um,10um,0.1mm,1mm,more [tiles, bytes]: {sizes:?}");
     eprintln!("  bytes per lane: {lanes:?}");
 }
@@ -574,7 +565,10 @@ fn parked() {
                 end[k][0] += a * (e.head() - level);
                 end[k][1] += a;
             }
-            println!("  pond {area:.0} m2, {volume:.2} m3, level {level:.4} m, moving {moving:.3} J, lifted {lifted:.3} J, left/middle/right {:.2?} mm",end.map(|e|1e3*e[0]/e[1].max(1e-9)));
+            println!(
+                "  pond {area:.0} m2, {volume:.2} m3, level {level:.4} m, moving {moving:.3} J, lifted {lifted:.3} J, left/middle/right {:.2?} mm",
+                end.map(|e| 1e3 * e[0] / e[1].max(1e-9))
+            );
             let new = look(&w.bed.map);
             // By what holds of a tile: how many, how many of them far, and the largest and middle change per second.
             let mut kinds: BTreeMap<String, (usize, usize, Vec<[f64; 8]>)> = BTreeMap::new();
@@ -626,12 +620,39 @@ fn parked() {
                     };
                     let bed = |c: &ground::GroundCell| c.layer.height();
                     let wet = t.data.iter().filter(|c| c.env.water.depth > 0.).count();
-                    println!("  {:?} level {} wet {wet}/{} deep {:.2} mm fast {:.2} mm/s wave {:.2} mm bed {:.3}..{:.3} m stage {:.4}..{:.4} snow {:.1} mm {:.2} K soil {:.3} m pores {:.2} altered {} calm {:.2} still {:.2}",
-                    t.key,t.level,t.data.len(),1e3*most(&|c|c.env.water.depth),1e3*most(&|c|if c.env.water.depth>1e-4{c.env.water.vx.hypot(c.env.water.vz)}else{0.}),
-                    1e3*most(&|c|c.env.water.vx.hypot(c.env.water.vz)*(c.env.water.depth/GRAVITY).sqrt()),-most(&|c|-bed(c)),most(&bed),
-                    -most(&|c|if c.env.water.depth>1e-4{-c.env.head()}else{-1e9}),most(&|c|if c.env.water.depth>1e-4{c.env.head()}else{-1e9}),
-                    1e3*most(&|c|c.env.snow_depth),-most(&|c|-c.env.snow_temp_c),most(&|c|c.layer.loose_depth()),
-                    most(&|c|c.env.pore_water/c.env.pore_capacity().max(1e-9)),t.altered,t.calm,t.still);
+                    println!(
+                        "  {:?} level {} wet {wet}/{} deep {:.2} mm fast {:.2} mm/s wave {:.2} mm bed {:.3}..{:.3} m stage {:.4}..{:.4} snow {:.1} mm {:.2} K soil {:.3} m pores {:.2} altered {} calm {:.2} still {:.2}",
+                        t.key,
+                        t.level,
+                        t.data.len(),
+                        1e3 * most(&|c| c.env.water.depth),
+                        1e3 * most(&|c| if c.env.water.depth > 1e-4 {
+                            c.env.water.vx.hypot(c.env.water.vz)
+                        } else {
+                            0.
+                        }),
+                        1e3 * most(&|c| c.env.water.vx.hypot(c.env.water.vz)
+                            * (c.env.water.depth / GRAVITY).sqrt()),
+                        -most(&|c| -bed(c)),
+                        most(&bed),
+                        -most(&|c| if c.env.water.depth > 1e-4 {
+                            -c.env.head()
+                        } else {
+                            -1e9
+                        }),
+                        most(&|c| if c.env.water.depth > 1e-4 {
+                            c.env.head()
+                        } else {
+                            -1e9
+                        }),
+                        1e3 * most(&|c| c.env.snow_depth),
+                        -most(&|c| -c.env.snow_temp_c),
+                        most(&|c| c.layer.loose_depth()),
+                        most(&|c| c.env.pore_water / c.env.pore_capacity().max(1e-9)),
+                        t.altered,
+                        t.calm,
+                        t.still
+                    );
                 }
             }
             for (name, (n, far, rows)) in kinds {
@@ -655,5 +676,7 @@ fn parked() {
         }
         w.step(1. / 60., c);
     }
-    println!("changes per second: ground mm, snow mm, snow temperature K, ice and water of snow mm, its water mm, open water mm, pore water mm, moisture");
+    println!(
+        "changes per second: ground mm, snow mm, snow temperature K, ice and water of snow mm, its water mm, open water mm, pore water mm, moisture"
+    );
 }

@@ -1,7 +1,7 @@
 //! When ground gives way and how what broke runs. Soil that sticks stands as
 //! steep as it is until a slab of it or a wedge above the foot of a face weighs
 //! more than its strength holds. Loose grains only ever have their friction.
-use super::{pores, weighted, Layer, Strata, FLOWING_SAND, G};
+use super::{FLOWING_SAND, G, Layer, Strata, pores, weighted};
 use pores::WATER_DENSITY;
 
 /// Below this cohesion [Pa] soil counts as loose grains. It holds a step of 5 mm.

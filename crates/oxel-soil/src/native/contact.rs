@@ -1,5 +1,5 @@
 //! Plate resistance, stress projection and pressure-controlled wheel loading.
-use super::{dot, measured, weighted, Layer, G, PACKING};
+use super::{G, Layer, PACKING, dot, measured, weighted};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Strength {

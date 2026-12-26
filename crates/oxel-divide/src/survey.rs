@@ -1,6 +1,6 @@
 //! The physical surface uses overlapping USGS 3DEP surveys independent
 //! of viewer and solver pitch. See data/README.md.
-use super::lattice::{mix, smooth, Point};
+use super::lattice::{Point, mix, smooth};
 use oxel_ground::CELL;
 
 #[derive(Clone, Copy)]

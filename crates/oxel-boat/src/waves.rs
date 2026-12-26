@@ -9,8 +9,8 @@ use crate::body::{Body, Sea, Water};
 use crate::foil::{G, RHO};
 use crate::hull::Hull;
 use glam::{DVec2, DVec3};
-use oxel_ground::swell::{Gift, Waves, CELLS};
-use rustfft::{num_complex::Complex32, Fft, FftPlanner};
+use oxel_ground::swell::{CELLS, Gift, Waves};
+use rustfft::{Fft, FftPlanner, num_complex::Complex32};
 use std::f64::consts::PI;
 use std::sync::Arc;
 

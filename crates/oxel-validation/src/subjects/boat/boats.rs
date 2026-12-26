@@ -109,7 +109,10 @@ pub fn ship() -> Rows {
         boat.wheel = (-2. * (heading(&boat) - course) - 60. * spin).clamp(-0.6, 0.6);
         boat.step(&STILL, h);
         let d = &mut boat.drives[0];
-        d.fixed = Some(d.fixed.unwrap() + (goal - boat.body.velocity.length()) * 0.02 * h);
+        d.fixed = Some(
+            d.fixed.expect("the shaft of the tanker has a set speed")
+                + (goal - boat.body.velocity.length()) * 0.02 * h,
+        );
     }
     println!(
         "tanker: {:.3} m/s at {:.3} turns a second (test 1.241)",

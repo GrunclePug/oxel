@@ -15,7 +15,7 @@ fn bed(stiff: f64, exponent: f64, cohesion: f64, friction: f64, shear: [f64; 2])
             rolling: 0.,
         }
     });
-    Bed::from_plates(PLATE_PRESSURES, plates).unwrap()
+    Bed::from_plates(PLATE_PRESSURES, plates).expect("the plates sink in")
 }
 /// Dry sand as the ground has it without its lateral stress.
 fn sand() -> Bed {

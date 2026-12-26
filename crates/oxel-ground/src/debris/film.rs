@@ -7,11 +7,11 @@
 //! All of it is on the truck, so the truck carries its weight and feels what stops it.
 use super::*;
 use crate::{
-    panels::{holding, sign, Face, Next},
     Diagnostics,
+    panels::{Face, Next, holding, sign},
 };
 use haze::AIR;
-use oxel_hydro::{tread_diameter, whole_drop, SURFACE_TENSION, VISCOSITY, WATER_DENSITY};
+use oxel_hydro::{SURFACE_TENSION, VISCOSITY, WATER_DENSITY, tread_diameter, whole_drop};
 use oxel_systems::math::*;
 use oxel_vehicle::Vehicle;
 
@@ -771,10 +771,11 @@ mod tests {
             + s.fell.iter().map(|(_, s)| s.cargo[4]).sum::<f64>();
         assert!((mud - 0.02 * water).abs() < 1e-17);
         // Drops have the colour of the water that they come from. Drying makes it darker.
-        assert!(s
-            .fell
-            .iter()
-            .all(|(_, s)| (s.cargo[4] / s.volume - 0.02).abs() < 1e-3));
+        assert!(
+            s.fell
+                .iter()
+                .all(|(_, s)| (s.cargo[4] / s.volume - 0.02).abs() < 1e-3)
+        );
         let off = sub(sub(add(before, [0., -weight, 0.]), s.given), s.momentum());
         // The air has what has dried.
         assert!(
@@ -838,10 +839,11 @@ mod tests {
             early > 5. * later && later > late && fell(10., 20.) > 0.,
             "{early} {later} {late}"
         );
-        assert!(s
-            .fell
-            .iter()
-            .all(|(_, s)| s.diameter == tread_diameter(0., 0.) && s.volume >= ball(s.diameter)));
+        assert!(
+            s.fell
+                .iter()
+                .all(|(_, s)| s.diameter == tread_diameter(0., 0.) && s.volume >= ball(s.diameter))
+        );
         // Nothing moves any more, so a parked truck may sleep.
         s.given = [0.; 3];
         s.runs(1., 60.);
@@ -902,10 +904,11 @@ mod tests {
             "{} l hang on the door",
             1e3 * s.film.water()
         );
-        assert!(s
-            .fell
-            .iter()
-            .all(|(_, d)| d.position[1] < 1. - 0.3 && d.position[0] > 3.9));
+        assert!(
+            s.fell
+                .iter()
+                .all(|(_, d)| d.position[1] < 1. - 0.3 && d.position[0] > 3.9)
+        );
     }
 
     /// The roof of the model is round, and the bed has gaps below its walls.

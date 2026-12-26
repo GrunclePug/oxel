@@ -107,6 +107,6 @@ pub fn shore(seed: u64, s: &Sphere) -> V3 {
     (0..4000)
         .map(score)
         .min_by(|a, b| a.0.total_cmp(&b.0))
-        .unwrap()
+        .expect("there are 4000 tries")
         .1
 }

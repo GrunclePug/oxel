@@ -677,7 +677,7 @@ fn break_it(bench: &mut Bench) {
         .near("largest torque", "N m", most(2), 107., 11.)
         .fitted();
     // One bolt. The spread is what the three of Fini 2025 have in torque.
-    let turns = path.last().unwrap()[0] - yielded.expect("it yields");
+    let turns = path.last().expect("the nut turned")[0] - yielded.expect("it yields");
     bench.near("turns from yielding to the break", "1", turns, 2.6, 0.6);
 }
 

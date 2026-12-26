@@ -4,7 +4,7 @@
 //! first possible phase transition before removing the hydraulic stencil. No water or
 //! ice moves here.
 use super::{GroundCell, Key, Patch, Places};
-use oxel_hydro::{dry_snow_temperature, Forcing};
+use oxel_hydro::{Forcing, dry_snow_temperature};
 use std::collections::BTreeSet;
 
 /// Snow that may begin to melt within this many seconds stays awake. That is longer

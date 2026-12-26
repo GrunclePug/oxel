@@ -5,7 +5,7 @@
 use super::*;
 use crate::{
     dynamics::STRIKES,
-    jet::{Loan, LENDS},
+    jet::{LENDS, Loan},
     panels::Face,
     solid::Wrench,
 };
@@ -394,11 +394,7 @@ impl DropItem {
         out
     }
     pub(super) fn copies(&self) -> f64 {
-        if self.partner.is_some() {
-            2.
-        } else {
-            1.
-        }
+        if self.partner.is_some() { 2. } else { 1. }
     }
 
     fn combined(&self) -> bool {
@@ -695,7 +691,10 @@ impl Flight<'_> {
 }
 
 impl Debris {
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each one is a different part of the world, and they are lent apart"
+    )]
     pub(super) fn fly_water(
         &mut self,
         map: &mut Atlas,

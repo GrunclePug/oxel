@@ -80,7 +80,7 @@ impl<V: Clone> Places<V> {
     }
     pub fn insert(&mut self, key: Key, value: V) -> Option<V> {
         let mut value = Some(value);
-        let place = self.at(key, || value.take().unwrap());
+        let place = self.at(key, || value.take().expect("called at most once"));
         value.map(|v| std::mem::replace(place, v))
     }
     pub fn remove(&mut self, key: &Key) -> Option<V> {

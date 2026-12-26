@@ -3,7 +3,7 @@
 //!
 //! Something round and wet, such as an arm, takes no air along below some 7 m/s
 //! (Duez and others 2007), so nobody asks for one here.
-use crate::{spatial::*, WATER_DENSITY};
+use crate::{WATER_DENSITY, spatial::*};
 use std::f64::consts::PI;
 
 /// Air behind a disc that goes down at a constant speed, over the cube of its radius,

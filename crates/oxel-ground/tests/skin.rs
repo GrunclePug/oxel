@@ -1,10 +1,10 @@
 //! What the ground does when anything with a skin moves through it.
 use oxel_ground::{
+    CELL, Column, Domain, Location,
     systems::{
-        skin::{Form, Skin},
         Body, Push,
+        skin::{Form, Skin},
     },
-    Column, Domain, Location, CELL,
 };
 
 const SAND: Column = Column {

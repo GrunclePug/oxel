@@ -37,7 +37,14 @@ fn say(what: &str, boat: &Boat) {
     let [x, y, z] = p.at.relative_to(Location::ZERO);
     println!(
         "{what:>12}: at {x:7.1} {y:6.3} {z:7.1}  {:5.2} m/s  trim {:5.2}  heel {:5.2}  draught {:.3}  under keel {:.3}  {:4.0} rpm  air {:.2}  {}",
-        g.speed, g.trim, g.heel, g.draught, g.clearance, g.rpm[0], g.air, if g.aground { "aground" } else { "" }
+        g.speed,
+        g.trim,
+        g.heel,
+        g.draught,
+        g.clearance,
+        g.rpm[0],
+        g.air,
+        if g.aground { "aground" } else { "" }
     );
 }
 const IDLE: Controls = Controls {
@@ -387,7 +394,13 @@ fn cost() {
         let ms = from.elapsed().as_secs_f64() * 1e3 / 480.;
         let (hot, cold, bytes) = world.residency();
         let d = world.diagnostics();
-        println!("{part}: {ms:.2} ms a tick, {} drops, {hot} hot tiles, {cold} cold ({} kB), {} active, {} water steps", world.particles().len(), bytes / 1024, d.active_tiles, d.substeps);
+        println!(
+            "{part}: {ms:.2} ms a tick, {} drops, {hot} hot tiles, {cold} cold ({} kB), {} active, {} water steps",
+            world.particles().len(),
+            bytes / 1024,
+            d.active_tiles,
+            d.substeps
+        );
     }
     say("ran", &boat);
     for s in world.graph().systems() {
@@ -433,7 +446,10 @@ fn waves_behind_it() {
                 .windows(2)
                 .map(|w| ((w[1][1] - w[0][1]) / 0.125).abs())
                 .fold(0., f64::max);
-            println!("  {back:4} m behind: {:6.3} m at {:5.1} m, {:6.3} m at {:5.1} m, slopes to {steep:.2}", top[1], top[0], low[1], low[0]);
+            println!(
+                "  {back:4} m behind: {:6.3} m at {:5.1} m, {:6.3} m at {:5.1} m, slopes to {steep:.2}",
+                top[1], top[0], low[1], low[0]
+            );
         }
         if let Ok(folder) = env::var("MAP") {
             let mut text = String::new();

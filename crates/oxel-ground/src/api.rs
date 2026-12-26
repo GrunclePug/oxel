@@ -386,7 +386,7 @@ impl Diagnostics {
 /// A dry bank adjacent to water carries the nonpositive inundation margin.
 /// Mineral lanes always follow Gravel, Sand, Dirt, Mud. All depths are metres.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct Vertex {
     pub position: [f32; 3],
     pub water: f32,

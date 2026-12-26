@@ -100,7 +100,7 @@ pub fn angle() -> Rows {
         if t < time - 0.01 || !line.is_empty() {
             return;
         }
-        let patch = patch.unwrap();
+        let patch = patch.expect("this tank has a patch");
         // At each distance behind the hull, the place beside the track where
         // the waves of one length hold the most energy.
         for i in 0..24 {
@@ -118,7 +118,7 @@ pub fn angle() -> Rows {
             let best = places
                 .filter(|x| *x > 0.15 * back)
                 .max_by(|a, b| power(*a).total_cmp(&power(*b)));
-            line.push([back, best.unwrap()]);
+            line.push([back, best.expect("some places lie far enough out")]);
         }
     });
     let mean = |f: &dyn Fn(&[f64; 2]) -> f64| line.iter().map(f).sum::<f64>() / line.len() as f64;

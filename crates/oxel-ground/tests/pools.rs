@@ -4,8 +4,9 @@ use oxel_ground::{Column, Controls, Domain, Location, Mesh};
 use std::{
     collections::BTreeSet,
     sync::{
+        Arc, Mutex,
         atomic::{AtomicUsize, Ordering::Relaxed},
-        mpsc, Arc, Mutex,
+        mpsc,
     },
     time::Duration,
 };
@@ -22,7 +23,7 @@ fn without_hanging(what: &str, body: impl FnOnce() + Send + 'static) {
     });
     let late = |_| end.recv_timeout(Duration::from_secs(1)) == Err(mpsc::RecvTimeoutError::Timeout);
     assert!(!(0..180).all(late), "{what} hangs");
-    work.join().unwrap();
+    work.join().expect("the body of the test failed");
 }
 
 fn hills(x: f64, z: f64) -> Column {
@@ -38,7 +39,7 @@ fn pool(count: usize) -> rayon::ThreadPool {
         .num_threads(count)
         .thread_name(|i| format!("host-{i}"))
         .build()
-        .unwrap()
+        .expect("the threads of the pool start")
 }
 
 /// A worker that waits for a part of the mesh may pick up the next tick.

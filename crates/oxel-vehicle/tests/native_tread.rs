@@ -177,7 +177,7 @@ fn rescue_preserves_attached_payload_phase() {
     assert_eq!(v.wheels[0].spin, -1.25);
     assert_eq!(v.mass(), mass);
     assert!(v.tread(0) == &tread);
-    use oxel_systems::math::{compose, turn, Y};
+    use oxel_systems::math::{Y, compose, turn};
     assert_eq!(v.wheels[0].orientation, compose(turn(Y, 0.625), rot));
 }
 

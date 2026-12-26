@@ -364,13 +364,15 @@ impl Bubble {
         }
         let mut acts: Vec<Act> = Vec::with_capacity(awake.len());
         self.basin.begin(
-            self.members.iter().map(|m| &entries.get(*m).unwrap().swim),
+            self.members
+                .iter()
+                .map(|m| &entries.get(*m).expect("every member has an entry").swim),
             out.waves,
         );
         self.stirred = false;
         for &slot in &awake {
             self.forget(slot);
-            let entry = entries.get_mut(slot).unwrap();
+            let entry = entries.get_mut(slot).expect("every member has an entry");
             let body = &mut self.world.bodies[entry.handle];
             let now = Motion::of(body);
             holds[slot.index() as usize] = if entry.ploughs {
@@ -425,7 +427,9 @@ impl Bubble {
         self.touches.clear();
         for _ in 0..parts as usize {
             for act in &mut acts {
-                let entry = entries.get_mut(act.slot).unwrap();
+                let entry = entries
+                    .get_mut(act.slot)
+                    .expect("every member has an entry");
                 let body = &mut self.world.bodies[entry.handle];
                 let now = Motion::of(body);
                 let mut force = act.force;
@@ -458,17 +462,27 @@ impl Bubble {
             self.world.step_with_events(&press::Holds(holds), &());
             for act in &mut acts {
                 // What the engine made of it beyond the forces is what bore it.
-                let now = Motion::of(&self.world.bodies[entries.get(act.slot).unwrap().handle]);
+                let now = Motion::of(
+                    &self.world.bodies[entries
+                        .get(act.slot)
+                        .expect("every member has an entry")
+                        .handle],
+                );
                 act.stands =
                     std::array::from_fn(|k| (now.twist[k] - act.stands[k]) * act.heavy[k] / h);
             }
             self.feel(entries, &awake);
         }
         for slot in visits {
-            guests.get_mut(slot).unwrap().feel(name, &self.world, dt);
+            guests
+                .get_mut(slot)
+                .expect("no guest leaves during a step")
+                .feel(name, &self.world, dt);
         }
         for act in &mut acts {
-            let entry = entries.get_mut(act.slot).unwrap();
+            let entry = entries
+                .get_mut(act.slot)
+                .expect("every member has an entry");
             settle(entry, &mut self.world, act.slot, self.origin, out.land, dt);
             entry.stands = act.stands;
             entry.drags = act.raft.as_ref().map_or([0.; 6], |r| r.drags);
@@ -482,7 +496,7 @@ impl Bubble {
         self.press(entries, &awake, out.land, dt);
         // Some may have been woken by a blow.
         for &slot in &self.members {
-            let entry = entries.get(slot).unwrap();
+            let entry = entries.get(slot).expect("every member has an entry");
             let asleep = self.world.bodies[entry.handle].is_sleeping();
             if asleep && awake.binary_search(&slot).is_err() {
                 continue;
@@ -508,7 +522,7 @@ impl Bubble {
             }
         }
         for &slot in &awake {
-            let entry = entries.get(slot).unwrap();
+            let entry = entries.get(slot).expect("every member has an entry");
             if self.world.bodies[entry.handle].is_sleeping() {
                 self.watch(slot, entry, out.land);
             }
@@ -516,7 +530,7 @@ impl Bubble {
         self.awake = awake;
     }
     fn body(&self, entries: &Entries, slot: Slot) -> &engine::RigidBody {
-        &self.world.bodies[entries.get(slot).unwrap().handle]
+        &self.world.bodies[entries.get(slot).expect("every member has an entry").handle]
     }
     /// What others gave.
     pub fn receive(&mut self, entries: &mut Entries, pushes: &mut Taking<Push>, over: Span) {
@@ -528,7 +542,7 @@ impl Bubble {
             if sum == Push::default() {
                 continue;
             }
-            let entry = entries.get_mut(slot).unwrap();
+            let entry = entries.get_mut(slot).expect("every member has an entry");
             entry.given = sum.six;
             // The ground pushes one that ploughs in every tick, also when it only holds it.
             if !entry.ploughs || self.world.bodies[entry.handle].is_sleeping() {
@@ -679,7 +693,7 @@ impl Bubble {
         touches.sort_by_key(|t| t.0);
         let mut all = &mut touches[..];
         for &slot in awake {
-            let entry = entries.get_mut(slot).unwrap();
+            let entry = entries.get_mut(slot).expect("every member has an entry");
             // Those that a blow woke since have to wait for their next tick.
             let skip = all.partition_point(|t| t.0 < slot);
             let count = all.partition_point(|t| t.0 <= slot);
@@ -804,12 +818,15 @@ impl Bubble {
             !watch.sleepers.is_empty()
         });
         for slot in swept {
-            self.world.wake_up(entries.get(slot).unwrap().handle, true);
+            self.world.wake_up(
+                entries.get(slot).expect("only members are watched").handle,
+                true,
+            );
         }
         stirred.sort_unstable();
         stirred.dedup();
         for slot in stirred {
-            let entry = entries.get(slot).unwrap();
+            let entry = entries.get(slot).expect("only members are watched");
             let body = &self.world.bodies[entry.handle];
             let boxes = body
                 .colliders()
@@ -817,7 +834,7 @@ impl Bubble {
                 .map(|c| self.world.colliders[*c].compute_aabb());
             let all = boxes
                 .reduce(|a, b| engine::BoundingVolume::merged(&a, &b))
-                .unwrap();
+                .expect("a body without a form is not watched");
             let now = bed(self.origin, land, all.mins, all.maxs);
             if now
                 .iter()

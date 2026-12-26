@@ -53,7 +53,7 @@ impl Yard {
         DVec3::from_array(
             self.bodies
                 .pose(&self.world, body)
-                .unwrap()
+                .expect("a body that is there")
                 .at
                 .relative_to(Location::ZERO),
         )
@@ -73,9 +73,13 @@ impl Yard {
         let from = self
             .clothes
             .lay(&self.world, sheet, net, &mut places, &mut normals);
-        let pose = self.bodies.pose(&self.world, body).unwrap();
+        let pose = self
+            .bodies
+            .pose(&self.world, body)
+            .expect("a body that is there");
         let back = DQuat::from_array(pose.turn).inverse();
-        let off = back * DVec3::from_array(from.unwrap().relative_to(pose.at));
+        let off =
+            back * DVec3::from_array(from.expect("a cloth that is there").relative_to(pose.at));
         let own = |p: &Vec3A| (off + back * p.as_dvec3()).as_vec3a();
         let own: Vec<Vec3A> = places.iter().map(own).collect();
         let sides = net.sides.iter();
@@ -85,7 +89,7 @@ impl Yard {
     fn see<R>(&self, cloth: Slot, with: impl FnOnce(&Cloth) -> R) -> R {
         self.clothes
             .see(&self.world, cloth, |c, _| with(c))
-            .unwrap()
+            .expect("a cloth that is there")
     }
 }
 fn corners(c: &Cloth) -> [usize; 4] {

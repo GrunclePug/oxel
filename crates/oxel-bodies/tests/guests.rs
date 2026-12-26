@@ -62,7 +62,7 @@ fn seen(world: &Domain, slot: Slot) -> Body {
         .graph()
         .look(&world.ports().bodies)
         .last(slot)
-        .unwrap()[0]
+        .expect("it is there")[0]
 }
 /// How deep a corner of the pickup's shell is in a block, m.
 fn depth(world: &Domain, block: Slot, half: Vec3) -> f64 {

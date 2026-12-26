@@ -4,8 +4,8 @@
 //! What a place reads is in [`crate::view`] and [`crate::projection`]. Whoever lets it
 //! read more adds that here, or pictures stay behind the land.
 use crate::{
-    atlas::{add, weathering::Paint, Atlas, CellMask, Changed, Key, StampIndex, SIDE},
-    mesh::{Asks, Grid, AROUND, GROUND, WATER},
+    atlas::{Atlas, CellMask, Changed, Key, SIDE, StampIndex, add, weathering::Paint},
+    mesh::{AROUND, Asks, GROUND, Grid, WATER},
     projection::reads,
 };
 
@@ -276,10 +276,10 @@ fn far_apart(index: &StampIndex, t: &Tile, since: u64, level: usize, asks: &mut 
         (cell < ALL).then_some((place, cell as usize))
     };
     let mut ask = |x: Option<(i128, usize)>, z: Option<(i128, usize)>, what: u8| {
-        if let (Some((x, i)), Some((z, j))) = (x, z) {
-            if solid.contains(i + SIDE * j) {
-                asks.places(z, x, 1, what);
-            }
+        if let (Some((x, i)), Some((z, j))) = (x, z)
+            && solid.contains(i + SIDE * j)
+        {
+            asks.places(z, x, 1, what);
         }
     };
     for z in -1..=1 {

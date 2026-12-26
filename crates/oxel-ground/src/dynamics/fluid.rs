@@ -5,17 +5,18 @@
 //! tick. Before it runs it gets what others changed, and afterwards each column
 //! gets what moved. A tile whose waves nobody can see or feel rests together with
 //! its neighbours, see `Patch::rests`, and leaves the flow until something moves.
-use super::{within, Network};
+use super::{Network, within};
 use crate::{
+    Diagnostics, Location,
     atlas::{Atlas, CellMask, Film, KeyMap, SIDE},
     pressure::Load,
-    workers, Diagnostics, Location,
+    workers,
 };
 use oxel_hydro::{
-    flow::{Body, Cargo, Crew, Flow, Place, Press, Water},
     Relief,
+    flow::{Body, Cargo, Crew, Flow, Place, Press, Water},
 };
-use oxel_systems::{Ladder, Time, GRAVITY};
+use oxel_systems::{GRAVITY, Ladder, Time};
 use std::sync::Arc;
 
 /// How much the lean of a surface may change per metre [1/m] before the coarsest
@@ -520,7 +521,7 @@ impl Fluid {
 mod tests {
     use super::*;
     use crate::divide::Scenario;
-    use crate::{atlas::Patch, site::Site, CELL};
+    use crate::{CELL, atlas::Patch, site::Site};
 
     #[test]
     fn counteracting_pressures_can_still_exert_a_couple() {

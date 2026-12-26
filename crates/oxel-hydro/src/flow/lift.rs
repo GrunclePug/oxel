@@ -13,7 +13,7 @@
 //! bore does (Tissier et al. 2012). Where to begin and to end follows from how
 //! fast the level rises over the speed of the wave (Kennedy et al. 2000).
 use super::kernel::{
-    cut, error, exp, high, low, pick, Faces, Field, CELLS, FACES, G, ROOM, SIDE, WIDE,
+    CELLS, FACES, Faces, Field, G, ROOM, SIDE, WIDE, cut, error, exp, high, low, pick,
 };
 use oxel_systems::{Span, Time};
 
@@ -155,11 +155,7 @@ const fn own(row: usize) -> usize {
 }
 #[inline(always)]
 fn on(yes: bool, a: f32) -> f32 {
-    if yes {
-        a
-    } else {
-        0.
-    }
+    if yes { a } else { 0. }
 }
 
 /// Where fronts break now, and what is left of the white water behind them.

@@ -3,8 +3,8 @@
 //! A chunk goes through its whole work at once, so that all of it stays close to
 //! the processor. The faces themselves live only that long, in the memory of the
 //! thread. What stays is what its own cells get and what crosses to others.
-use super::chunk::{empty, Chunk};
-use super::kernel::{Drift, Faces, Field, Kernel, Mixing, Pair, Slit, CELLS, FACES, SIDE, TRACE};
+use super::chunk::{Chunk, empty};
+use super::kernel::{CELLS, Drift, FACES, Faces, Field, Kernel, Mixing, Pair, SIDE, Slit, TRACE};
 use super::lift::Waves;
 use super::ties::{self, Ties};
 use super::{Cargo, Cells, DRAIN};

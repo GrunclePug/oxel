@@ -89,7 +89,7 @@ fn float(v: &Value, default: f32) -> f32 {
     v.as_f64().map_or(default, |x| x as f32)
 }
 fn word(b: &[u8]) -> usize {
-    u32::from_le_bytes(b[..4].try_into().unwrap()) as usize
+    u32::from_le_bytes(b[..4].try_into().expect("four bytes")) as usize
 }
 
 impl Pickup {
@@ -182,7 +182,9 @@ impl Pickup {
                         std::array::from_fn(|j| (normals.item(i)[j] as i8 as f32 / 127.).max(-1.));
                     let uv = uv.as_ref().map_or([0.; 2], |u| {
                         std::array::from_fn(|j| {
-                            f32::from_le_bytes(u.item(i)[4 * j..4 * j + 4].try_into().unwrap())
+                            f32::from_le_bytes(
+                                u.item(i)[4 * j..4 * j + 4].try_into().expect("four bytes"),
+                            )
                         })
                     });
                     out.points.push(Point {
@@ -199,7 +201,9 @@ impl Pickup {
                 let indices = field(&prim["indices"], 5123, 2)?;
                 ensure!(indices.count % 3 == 0);
                 for i in 0..indices.count {
-                    let idx = u16::from_le_bytes(indices.item(i)[..2].try_into().unwrap()) as usize;
+                    let idx =
+                        u16::from_le_bytes(indices.item(i)[..2].try_into().expect("two bytes"))
+                            as usize;
                     ensure!(idx < pos.count);
                     out.indices.push(base + idx as u32);
                 }

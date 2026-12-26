@@ -116,7 +116,7 @@ impl Sphere {
                 let p = cube(face, u, v);
                 let next = (0..6)
                     .max_by(|&a, &b| dot(FACES[a][0], p).total_cmp(&dot(FACES[b][0], p)))
-                    .unwrap();
+                    .expect("a cube has six faces");
                 let q = [dot(p, FACES[next][1]), dot(p, FACES[next][2])]
                     .map(|w| w / dot(p, FACES[next][0]));
                 let local = [u - 2. * x, v - 2. * y];
@@ -233,7 +233,7 @@ impl Sphere {
         ];
         let f = (0..6)
             .max_by(|&a, &b| dot(FACES[a][0], c).total_cmp(&dot(FACES[b][0], c)))
-            .unwrap();
+            .expect("a cube has six faces");
         let w = dot(c, FACES[f][0]);
         let n = (1u64 << level) as f64;
         let g = |k: usize| {

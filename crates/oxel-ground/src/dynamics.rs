@@ -2,8 +2,8 @@
 //! is owned by its negative-axis side. Hanging faces represent equal, disjoint
 //! pieces of the physical edge, irrespective of the integration level.
 use crate::{
-    atlas::{add, Atlas, CellMask, Film, Patch, SIDE},
     Diagnostics, Location,
+    atlas::{Atlas, CellMask, Film, Patch, SIDE, add},
 };
 use fluid::Holds;
 use oxel_hydro::{self as water, Forcing};
@@ -654,7 +654,7 @@ fn tilt(t: &Patch, inside: impl Fn(&Patch, usize) -> bool) -> (f64, f64, f64) {
 }
 #[cfg(test)]
 mod wave_tests {
-    use super::{carries_wave, GRAVITY};
+    use super::{GRAVITY, carries_wave};
     #[test]
     fn a_pool_rests_once_its_waves_are_too_low_to_see() {
         for depth in [0.1_f64, 0.5, 3.] {
@@ -910,11 +910,7 @@ fn next_step(left: f64, dt: f64, rate: f64, cut: &mut usize) -> f64 {
 #[inline]
 fn least_slide(rests: bool, dt: f64) -> f64 {
     const CREEP: f64 = 3e-5;
-    if rests {
-        CREEP * dt
-    } else {
-        0.
-    }
+    if rests { CREEP * dt } else { 0. }
 }
 
 /// Which tiles a tick asks, for tests.
@@ -1180,10 +1176,10 @@ impl Dynamics {
                 {
                     continue;
                 }
-                if let Some(then) = then {
-                    if tile.dry_conduction(i, then, dt, waited).is_some() {
-                        over = dt;
-                    }
+                if let Some(then) = then
+                    && tile.dry_conduction(i, then, dt, waited).is_some()
+                {
+                    over = dt;
                 }
                 let e = &tile.data[i].env;
                 // Restriction and phase change do not commute. Retain
@@ -1197,7 +1193,11 @@ impl Dynamics {
                                 || forcing.solar_wm2 != 0.
                                 || forcing.heat_transfer_wm2k > 0.
                                     && (e.snow_temp_c != forcing.air_temp_c || altered))
-                        || tile.shapes.last().unwrap().partially_wet(i, e.water.depth));
+                        || tile
+                            .shapes
+                            .last()
+                            .expect("a shape for each level")
+                            .partially_wet(i, e.water.depth));
                 if !precipitating && !reservoir && e.snow_swe > 0. && e.water.depth == 0. {
                     if weathered && e.snow_liquid <= 0.03 * e.snow_swe && e.stress_pa == 0. {
                         row.snow += area * e.snow_swe;
@@ -1430,11 +1430,7 @@ fn silted(was: &[f64; 4], now: &[f64; 4]) -> f64 {
 /// thousandth of a millimetre, which dries up in seconds. On bare rock nothing soaks in,
 /// and thinner ones ran on over the land for ever, a cell with each tick.
 fn least_film(map: &Atlas) -> f64 {
-    if map.under_sky {
-        1e-6
-    } else {
-        0.
-    }
+    if map.under_sky { 1e-6 } else { 0. }
 }
 
 /// Local sources act on the connected stocks in this column only.
@@ -1549,7 +1545,7 @@ fn storm_weights(first_center: f64, dx: f64, out: &mut [f64]) {
 mod tests {
     use super::*;
     use crate::divide::Scenario;
-    use crate::{site::Site, CELL};
+    use crate::{CELL, site::Site};
     use oxel_soil::native::Layer;
     #[test]
     fn a_film_and_a_channel_share_a_patch_but_not_an_activation_front() {
@@ -1694,7 +1690,7 @@ mod tests {
     }
     #[test]
     fn hydrostatic_pressure_uses_each_wet_face_and_its_true_lever_once() {
-        use crate::{atlas::TILE, Location};
+        use crate::{Location, atlas::TILE};
         // A flooded tank rests against a fully blocking moving-solid face.
         // Liquid rates are exactly zero but the solid still feels pressure.
         for (l, r) in [(0, 0), (0, 2), (2, 0), (1, 3)] {
@@ -2014,7 +2010,11 @@ mod tests {
                 // and then a slab of it breaks off.
                 let slab = if material == Material::Sand { 24 } else { 0 };
                 let count = moved.iter().filter(|&&m| m > 1e-4).count();
-                assert!(count<=slab,"{material:?} heap {heap}, pressed {pressed}: {count} columns moved up to {} m once woken",moved.iter().fold(0.,|a:f64,b|a.max(*b)));
+                assert!(
+                    count <= slab,
+                    "{material:?} heap {heap}, pressed {pressed}: {count} columns moved up to {} m once woken",
+                    moved.iter().fold(0., |a: f64, b| a.max(*b))
+                );
             }
         }
     }

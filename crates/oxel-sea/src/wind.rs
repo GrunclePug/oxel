@@ -150,7 +150,7 @@ pub fn height(e: &Spectrum, b: &Bins) -> [f64; 2] {
     let per: Vec<f64> = (0..nf).map(|f| of[f] / b.omega[f]).collect();
     let top = (1..nf - 1)
         .max_by(|&a, &c| per[a].total_cmp(&per[c]))
-        .unwrap();
+        .expect("there are more than two frequencies");
     let (l, m, r) = (per[top - 1].ln(), per[top].ln(), per[top + 1].ln());
     let off = 0.5 * (l - r) / (l - 2. * m + r);
     let omega = b.omega[top] * (b.omega[1] / b.omega[0]).powf(off);
@@ -204,7 +204,7 @@ pub fn swell(period: f64) -> f64 {
                 .abs()
                 .total_cmp(&(TAU / b.omega[c] - period).abs())
         })
-        .unwrap();
+        .expect("there are frequencies");
     let mut e = vec![0.; BINS[0] * BINS[1]];
     e[f] = 0.5f64.powi(2) / 16. / b.weight[f];
     let from = height(&e, &b)[0];

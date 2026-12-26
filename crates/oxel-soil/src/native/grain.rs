@@ -2,11 +2,11 @@
 //! use the same contact point. No rendering or lifetime state drives motion.
 mod aero;
 mod breakup;
-use super::{dot, measured, total, weighted, Layer, BULK_DENSITY, G};
-pub use aero::{air_drag_rate, TreadRelease};
-use aero::{tensile, Packet, SAND_M};
+use super::{BULK_DENSITY, G, Layer, dot, measured, total, weighted};
+use aero::{Packet, SAND_M, tensile};
+pub use aero::{TreadRelease, air_drag_rate};
 pub use breakup::{
-    bearing_pressure, crush_pressure, largest_spinning, shards, throw_of_dice, Shard,
+    Shard, bearing_pressure, crush_pressure, largest_spinning, shards, throw_of_dice,
 };
 use std::f64::consts::PI;
 

@@ -8,16 +8,16 @@
 use crate::hull::{Crowd, Shell};
 use crate::solid::{Met, Reactions, Sweep};
 use crate::{
-    atlas::{local, tile, Atlas, Key},
+    Location, Particle,
+    atlas::{Atlas, Key, local, tile},
     dynamics::FILM,
     ground::mineral,
     wind::{Breeze, Flow},
-    Location, Particle,
 };
 use oxel_burn::blast::Reach;
 use oxel_hydro::{Seam, Sheet, Spray, Wake};
 use oxel_soil::native::{
-    bearing_pressure, collide_all, crush_pressure, Grain, Ground, TreadRelease,
+    Grain, Ground, TreadRelease, bearing_pressure, collide_all, crush_pressure,
 };
 use oxel_systems::math::{add, cross, dot, norm, scale, sub};
 use std::f64::consts::PI;
@@ -31,10 +31,10 @@ mod snow;
 #[cfg(test)]
 mod tests;
 mod water;
-pub(crate) use blown::{fines, Launch, GRAIN_M, LOOSE};
-pub use film::{Wet, WETS_M};
+pub(crate) use blown::{GRAIN_M, LOOSE, Launch, fines};
+pub use film::{WETS_M, Wet};
 use haze::Haze;
-pub(crate) use roost::{dust_kg_per_m, DUST};
+pub(crate) use roost::{DUST, dust_kg_per_m};
 use snow::Flakes;
 use water::{DropItem, Fall};
 
@@ -230,10 +230,11 @@ pub struct Debris {
 
 pub(crate) fn receiver(map: &mut Atlas, p: Location) -> (usize, usize) {
     let k = tile(p.cell);
-    if let Some((t, i)) = map.index(p.cell) {
-        if map.patches[t].active && map.patches[t].level == 0 {
-            return (t, i);
-        }
+    if let Some((t, i)) = map.index(p.cell)
+        && map.patches[t].active
+        && map.patches[t].level == 0
+    {
+        return (t, i);
     }
     let t = map.ensure(k, 0);
     map.replan = true;
@@ -637,7 +638,10 @@ impl Debris {
 }
 
 impl Cloud {
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each one is a different part of the world, and they are lent apart"
+    )]
     fn fly(
         &mut self,
         map: &mut Atlas,
@@ -1082,8 +1086,8 @@ fn lay(grain: &mut Grain, previous: [f64; 3], origin: Location, map: &mut Atlas)
 
 #[cfg(test)]
 mod windscreen_tests {
-    use crate::divide::Scenario;
     use crate::Controls;
+    use crate::divide::Scenario;
     use oxel_hydro::Spray;
 
     #[test]
@@ -1118,7 +1122,7 @@ mod windscreen_tests {
 mod address_tests {
     use super::*;
     use crate::divide::Scenario;
-    use crate::{site::Site, CELL};
+    use crate::{CELL, site::Site};
 
     #[test]
     fn a_cached_but_inactive_receiver_is_promoted_by_a_real_impact_only() {
@@ -1455,7 +1459,10 @@ mod solid_tests {
         let d = w.diagnostics();
         eprintln!("swept water paths {path_count}, inside {path_hits}, max {path_max} m");
         assert_eq!(path_hits, 0);
-        eprintln!("field solid/water points {checked:?} inside {count:?}, deepest {deep:?} at {worst:?}, hits {} (wheel {}) and {}",d.solid_hits,d.wheel_hits,d.spray_hits);
+        eprintln!(
+            "field solid/water points {checked:?} inside {count:?}, deepest {deep:?} at {worst:?}, hits {} (wheel {}) and {}",
+            d.solid_hits, d.wheel_hits, d.spray_hits
+        );
         assert!(checked.iter().all(|&n| n > 0));
         assert_eq!(count, [0, 0]);
         eprintln!("inside wheels {rubber:?} deepest {depth:?} at {at:?}");

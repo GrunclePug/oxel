@@ -1,6 +1,6 @@
 //! Published dry-mass sieves, exposed-bed statistics and pebble count
 //! quantiles are independent observations with different sampling frames.
-use oxel_soil::native::{grading::*, BULK_DENSITY};
+use oxel_soil::native::{BULK_DENSITY, grading::*};
 
 fn close(a: f64, b: f64) {
     assert!((a - b).abs() < 1e-12, "{a} vs {b}");

@@ -3,8 +3,14 @@
 use glam::{DVec3, Vec3A};
 use oxel_cloth::{cloth::Cloth, sheet::*, weave::Weave};
 fn cpu() -> f64 {
-    let s = std::fs::read_to_string("/proc/thread-self/schedstat").unwrap();
-    s.split(' ').next().unwrap().parse::<f64>().unwrap() * 1e-9
+    let s = std::fs::read_to_string("/proc/thread-self/schedstat")
+        .expect("read schedstat of this thread");
+    s.split(' ')
+        .next()
+        .expect("a split gives at least one part")
+        .parse::<f64>()
+        .expect("a number of nanoseconds")
+        * 1e-9
 }
 fn main() {
     let f = Fabric::canvas();

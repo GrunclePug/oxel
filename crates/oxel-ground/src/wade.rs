@@ -2,8 +2,9 @@
 //! to, as they were before any wheel moved them, and all write theirs back in turn. So no
 //! wheel comes first, and four threads do it in the time of one.
 use crate::{
-    contact::{plunge, Coupling, Plunge},
-    workers, CELL,
+    CELL,
+    contact::{Coupling, Plunge, plunge},
+    workers,
 };
 use oxel_hydro::{self as water, Column, Sheet, SplashDomain, Spray, WaterDomain, WheelMemory};
 use oxel_systems::ground::{Ground, Immersion, Reaction, Surface};
@@ -213,7 +214,7 @@ pub(crate) fn all<T: Send>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::divide::{open, Scenario};
+    use crate::divide::{Scenario, open};
 
     /// Water of half a metre after four wheels at `places` went through it for one step,
     /// at once or one after the other, with the impulse on each of them.

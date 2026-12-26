@@ -10,15 +10,15 @@
 //! Nothing here depends on the length of a step, and without parcels and wheels in
 //! the water nothing is done.
 use crate::{
+    CELL, Location, Medium, Particle,
     atlas::{Atlas, Key},
     debris::receiver,
     ground::mineral,
-    Location, Medium, Particle, CELL,
 };
-use oxel_hydro::{bubble, grading, picked_up, sinks, speed_on_bed, DIAMETER, GRAIN_KG_M3};
-use oxel_soil::native::{throw_of_dice, BULK_DENSITY};
+use oxel_hydro::{DIAMETER, GRAIN_KG_M3, bubble, grading, picked_up, sinks, speed_on_bed};
+use oxel_soil::native::{BULK_DENSITY, throw_of_dice};
 use oxel_systems::ground::Immersion;
-use oxel_systems::math::{add, cross, norm, scale, sub, Vec3};
+use oxel_systems::math::{Vec3, add, cross, norm, scale, sub};
 use std::f64::consts::{PI, TAU};
 
 use oxel_systems::GRAVITY as G;

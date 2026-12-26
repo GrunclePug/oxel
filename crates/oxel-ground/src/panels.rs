@@ -25,11 +25,7 @@ pub(crate) enum Next {
     Covered,
 }
 pub(crate) fn sign(up: bool) -> f64 {
-    if up {
-        1.
-    } else {
-        -1.
-    }
+    if up { 1. } else { -1. }
 }
 
 /// The panels around a place.

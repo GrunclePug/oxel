@@ -181,12 +181,16 @@ impl Land {
                     let sheet = self.core.sheet(key, threads());
                     if new {
                         // The scout lives as long as the core.
-                        let _ = self.news.lock().unwrap().send(key);
+                        let _ = self
+                            .news
+                            .lock()
+                            .expect("no holder of the lock panicked")
+                            .send(key);
                     }
                     *slot = Some((key, cell, Patch::new(globe, sheet, i, j, 0.)));
                 }
             }
-            let (_, _, patch) = slot.as_mut().unwrap();
+            let (_, _, patch) = slot.as_mut().expect("filled just above");
             work(globe, patch, part[0], part[1])
         })
     }
@@ -207,7 +211,8 @@ impl Land {
             if last.as_ref().is_none_or(|l| l.0 != key) {
                 *last = Some((key, w.tile(level, key.0, key.1, key.2)));
             }
-            [last.as_ref().unwrap().1.mean[(id.j % side * side + id.i % side) as usize]]
+            [last.as_ref().expect("set just above").1.mean
+                [(id.j % side * side + id.i % side) as usize]]
         });
         f64::from(z)
     }
@@ -232,7 +237,7 @@ fn scout(core: &Weak<Core>, inbox: &mpsc::Receiver<Key>) {
         near.extend(inbox.try_iter());
         let Some(core) = core.upgrade() else { return };
         // Whoever came last says where the way leads.
-        let key = near.pop().unwrap();
+        let key = near.pop().expect("one came in above if none was left");
         let missing = core.around(key);
         if !missing.is_empty() {
             core.ready(&missing, (threads() / 4).max(1));

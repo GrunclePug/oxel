@@ -318,7 +318,7 @@ impl Form {
             let ends = side.map(|p| self.gap(p, round));
             let between = self.over(side, round).map(|(_, gap, n)| (gap, n));
             let all = ends.into_iter().chain(between);
-            let (gap, n) = all.min_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
+            let (gap, n) = all.min_by(|a, b| a.0.total_cmp(&b.0)).expect("two ends");
             gap < 0.5 * round && shares(corner - n * (round - gap)).is_none()
         };
         let sides = [[a, b], [b, c], [c, a]];
@@ -380,7 +380,7 @@ fn shares(p: Vec3A, ab: Vec3A, ac: Vec3A) -> Vec3A {
     let far = |s: &Vec3A| (ab * s.y + ac * s.z - p).length_squared();
     all.into_iter()
         .min_by(|a, b| far(a).total_cmp(&far(b)))
-        .unwrap()
+        .expect("three sides")
 }
 
 /// How often all contacts are gone through in a step.

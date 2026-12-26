@@ -1013,7 +1013,10 @@ impl Moving {
         }
     }
     /// A round part of a size against the ground.
-    #[expect(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a stem, its touch and where the force goes"
+    )]
     fn stem(
         &self,
         p: &Pose,
@@ -1202,7 +1205,10 @@ impl Moving {
         }
     }
     /// A piece of round stem in water: lift, drag and the water it takes along.
-    #[expect(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a stem, its touch and where the force goes"
+    )]
     fn wet(
         &self,
         dt: f64,

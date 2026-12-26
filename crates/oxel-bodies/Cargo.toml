@@ -1,11 +1,12 @@
 [package]
 name = "oxel-bodies"
-description = "Any number of rigid bodies that share the ground, the water and each other"
-version = "0.2.0"
-edition = "2024"
+description = "Rigid bodies for Oxel that share the ground, the water and each other"
+version.workspace = true
+edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
+repository.workspace = true
 
 [dependencies]
 rapier3d-f64.workspace = true
@@ -18,8 +19,14 @@ oxel-vehicle.workspace = true
 # For the example of a 2D game only.
 rapier2d-f64.workspace = true
 
-# The laws here use the maths of the standard library and time themselves against
-# the clock. Only the crates of the engine promise equal bits on every platform.
+# The simulation uses the platform's math and reads the clock, so it drops the
+# two determinism bans. Cargo cannot inherit the rest of the workspace's table.
+[lints.rust]
+unsafe_code = "forbid"
+
 [lints.clippy]
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
 disallowed_methods = "allow"
 disallowed_types = "allow"
+unwrap_used = "warn"

@@ -251,13 +251,13 @@ fn shares(bench: &mut Bench) {
     let m = curve
         .iter()
         .max_by(|a, b| (a.holds - a.leans).total_cmp(&(b.holds - b.leans)))
-        .unwrap();
+        .expect("a pull has moments");
     let roots = |m: &Moment| m.answer.by[..3].iter().sum::<f64>();
     let all = |m: &Moment| roots(m) + m.answer.by[3] + m.plate;
     let soil = curve
         .iter()
         .max_by(|a, b| a.answer.by[3].total_cmp(&b.answer.by[3]))
-        .unwrap();
+        .expect("a pull has moments");
     judge(bench, "share.roots", roots(m) / all(m));
     judge(bench, "share.weight", m.plate / all(m));
     judge(bench, "share.soil", m.answer.by[3] / all(m));

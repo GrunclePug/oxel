@@ -1,8 +1,8 @@
 //! Drive a short route with a turn and write the fine prints as grey-scale
 //! images: heights (mid-grey is the smooth surface) and marks.
 //! `cargo run --release -p oxel-ground --example imprint_map [out_dir] [scenario]`
-use oxel_divide::{open, Scenario};
-use oxel_ground::{Controls, Texel, TyreKind, IMPRINT_TEXELS};
+use oxel_divide::{Scenario, open};
+use oxel_ground::{Controls, IMPRINT_TEXELS, Texel, TyreKind};
 
 const EDGE: usize = 16 * IMPRINT_TEXELS;
 
@@ -51,12 +51,24 @@ fn main() -> std::io::Result<()> {
         .collect();
     keys.sort();
     let (x0, x1) = (
-        keys.iter().map(|k| k[0]).min().unwrap(),
-        keys.iter().map(|k| k[0]).max().unwrap(),
+        keys.iter()
+            .map(|k| k[0])
+            .min()
+            .expect("the drive left prints"),
+        keys.iter()
+            .map(|k| k[0])
+            .max()
+            .expect("the drive left prints"),
     );
     let (z0, z1) = (
-        keys.iter().map(|k| k[1]).min().unwrap(),
-        keys.iter().map(|k| k[1]).max().unwrap(),
+        keys.iter()
+            .map(|k| k[1])
+            .min()
+            .expect("the drive left prints"),
+        keys.iter()
+            .map(|k| k[1])
+            .max()
+            .expect("the drive left prints"),
     );
     let w = (x1 - x0 + 1) as usize * EDGE;
     let h = (z1 - z0 + 1) as usize * EDGE;
@@ -81,8 +93,8 @@ fn main() -> std::io::Result<()> {
     let cols: Vec<usize> = (0..w)
         .filter(|&c| rows.iter().any(|&r| marked(r * w + c)))
         .collect();
-    let (r0, r1) = (rows[0], *rows.last().unwrap());
-    let (c0, c1) = (cols[0], *cols.last().unwrap());
+    let (r0, r1) = (rows[0], *rows.last().expect("some texel is marked"));
+    let (c0, c1) = (cols[0], *cols.last().expect("some texel is marked"));
     let write = |name: &str, data: &[u8]| -> std::io::Result<std::path::PathBuf> {
         let (cw, ch) = (c1 - c0 + 1, r1 - r0 + 1);
         let mut bytes = format!("P5\n{cw} {ch}\n255\n").into_bytes();

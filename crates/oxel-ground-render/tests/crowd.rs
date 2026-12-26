@@ -131,7 +131,8 @@ impl Stage {
             finish: "fn style_finish(uv:vec2f)->vec3f { return behind_at(uv); }".into(),
             ..Style::natural()
         };
-        let renderer = Renderer::new(&gpu, SIZE, format, style, Sun::default(), None).unwrap();
+        let renderer = Renderer::new(&gpu, SIZE, format, style, Sun::default(), None)
+            .expect("the style compiles");
         let mut world = Domain::new_empty(|_: [f64; 2]| Column {
             soil: [0., 0.5, 0., 0.],
             ..Column::default()
@@ -147,7 +148,9 @@ impl Stage {
             cut: None,
         };
         let coat = crowd.coat(&coat);
-        crowd.restyle(&renderer.kit(&gpu)).unwrap();
+        crowd
+            .restyle(&renderer.kit(&gpu))
+            .expect("the crowd compiles with the style");
         Some(Self {
             gpu,
             renderer,
@@ -255,7 +258,10 @@ impl Stage {
             &mut self.crowd,
         );
         self.gpu.queue.submit([commands.finish()]);
-        let image = self.gpu.screenshot(&target).unwrap();
+        let image = self
+            .gpu
+            .screenshot(&target)
+            .expect("the pixels come back from the GPU");
         let eye = self
             .mesh
             .anchor

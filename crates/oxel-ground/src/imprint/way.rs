@@ -3,10 +3,10 @@
 //! Between two places a patch moves on an arc, as anything does that keeps its
 //! speed and its rate of turn. So the moment at which it left a point follows
 //! from an equation, and it does not matter how far apart the two places are.
-use super::{store::IMPRINT_TEXELS, TEXEL};
+use super::{TEXEL, store::IMPRINT_TEXELS};
 use crate::{
-    atlas::{add, Key},
-    Location, CELL,
+    CELL, Location,
+    atlas::{Key, add},
 };
 
 use std::ops::Range;

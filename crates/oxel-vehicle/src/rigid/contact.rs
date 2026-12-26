@@ -636,11 +636,7 @@ impl Contacts {
             let wheel = self.0[k].hit.wheel;
             let load = |i: usize, p: &Patch| {
                 let same = i != k && wheel.is_some() && p.hit.wheel == wheel;
-                if same {
-                    p.normal.impulse
-                } else {
-                    0.
-                }
+                if same { p.normal.impulse } else { 0. }
             };
             let beside = self.0.iter().enumerate().map(|(i, p)| load(i, p)).sum();
             self.0[k].beside = beside;

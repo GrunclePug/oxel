@@ -797,28 +797,27 @@ impl<G: Ground> WheelQuery<'_, G> {
         ]
         .map(|[u, v]| self.sample(add(center, add(scale(f, 0.52 * u), scale(b, 0.52 * v)))));
         let highest = ring.iter().map(|p| p[1]).fold(bed.height, f64::max);
-        if base[1] > 1. - 1e-10 {
-            if let Some((edge, edge_sidewall, inward, middle)) =
+        if base[1] > 1. - 1e-10
+            && let Some((edge, edge_sidewall, inward, middle)) =
                 self.terrace(&ring, bed.height, highest)
-            {
-                let floor = self.hit_at(plane, plane.p, plane_sidewall, bed);
-                let mut top = self.g.sample(edge.p[0], edge.p[2]);
+        {
+            let floor = self.hit_at(plane, plane.p, plane_sidewall, bed);
+            let mut top = self.g.sample(edge.p[0], edge.p[2]);
+            if top.height < highest - 1e-5 {
+                let along = unit_or(cross(Y, inward), X);
+                let on_edge = add(middle, scale(along, dot(sub(edge.p, middle), along)));
+                let p = sub(on_edge, scale(inward, 1e-5));
+                top = self.g.sample(p[0], p[2]);
                 if top.height < highest - 1e-5 {
-                    let along = unit_or(cross(Y, inward), X);
-                    let on_edge = add(middle, scale(along, dot(sub(edge.p, middle), along)));
-                    let p = sub(on_edge, scale(inward, 1e-5));
+                    let p = sub(middle, scale(inward, 1e-5));
                     top = self.g.sample(p[0], p[2]);
-                    if top.height < highest - 1e-5 {
-                        let p = sub(middle, scale(inward, 1e-5));
-                        top = self.g.sample(p[0], p[2]);
-                    }
                 }
-                let wall = self.hit_at(edge, edge.p, edge_sidewall, top);
-                if edge.n[1] > 0.98 {
-                    return [Some(if edge.gap < plane.gap { wall } else { floor }), None];
-                }
-                return [Some(floor), Some(wall)];
             }
+            let wall = self.hit_at(edge, edge.p, edge_sidewall, top);
+            if edge.n[1] > 0.98 {
+                return [Some(if edge.gap < plane.gap { wall } else { floor }), None];
+            }
+            return [Some(floor), Some(wall)];
         }
         // The exact answer for a plane needs no iteration. Sample the
         // horizontal footprint at roughly isotropic ~9 cm spacing across

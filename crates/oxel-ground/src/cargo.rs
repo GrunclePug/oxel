@@ -2,8 +2,8 @@
 //! column can leave on a lug. A rejected return remains in the tread.
 use crate::{contact::Coupling, ground::GroundCell};
 use oxel_soil::native::{
-    snow::{Snow, ICE},
-    Grain, TreadRelease, BULK_DENSITY,
+    BULK_DENSITY, Grain, TreadRelease,
+    snow::{ICE, Snow},
 };
 use oxel_systems::GRAVITY;
 use oxel_vehicle::Cargo;

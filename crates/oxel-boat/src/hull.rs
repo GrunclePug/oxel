@@ -3,7 +3,7 @@
 //! passes aft from station to station and keeps what a facet gave it. Planing
 //! lift, slamming, side force and roll damping all come from that one term.
 use crate::body::*;
-use crate::foil::{friction, G, NU, RHO};
+use crate::foil::{G, NU, RHO, friction};
 use glam::DVec3;
 use std::f64::consts::PI;
 
@@ -184,7 +184,11 @@ impl Hull {
                 let [back, here, front] =
                     [z - 0.5 * dz, z, z + 0.5 * dz].map(|z| shape(z.clamp(0., length)));
                 let corner = |s: &Section, k: usize| {
-                    [s.side[0], s.side[s.chine], *s.side.last().unwrap()][k]
+                    [
+                        s.side[0],
+                        s.side[s.chine],
+                        *s.side.last().expect("a section has points"),
+                    ][k]
                 };
                 let facets = std::array::from_fn(|f| {
                     let (part, mirror) = (f % 2, if f < 2 { 1. } else { -1. });

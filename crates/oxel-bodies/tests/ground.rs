@@ -21,7 +21,11 @@ fn at(x: f64, y: f64, z: f64) -> Pose {
     Pose::at(Location::new(x, y, z))
 }
 fn height(world: &Domain, bodies: &Bodies, body: oxel_ground::systems::Slot) -> f64 {
-    bodies.pose(world, body).unwrap().at.local[1]
+    bodies
+        .pose(world, body)
+        .expect("the body is there")
+        .at
+        .local[1]
 }
 
 #[test]

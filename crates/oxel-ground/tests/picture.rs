@@ -1,5 +1,5 @@
 //! What a viewer sees of ground that changes, near and far.
-use oxel_divide::{open, Scenario};
+use oxel_divide::{Scenario, open};
 use oxel_ground::{Brush, Column, Controls, Domain, Location, Material, Mesh, Tool, Vertex};
 
 const DT: f64 = 1. / 60.;

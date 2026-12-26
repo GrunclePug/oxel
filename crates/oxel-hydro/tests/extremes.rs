@@ -1,6 +1,6 @@
 //! Whatever happens to a column, it stays one: every number in it is one, and no stock
 //! is less than nothing. See the test of the same name in `oxel-soil`.
-use oxel_hydro::{advance_column, exchange_column, Column, Forcing, Spray};
+use oxel_hydro::{Column, Forcing, Spray, advance_column, exchange_column};
 use oxel_soil::native::snow::{Press, Snow};
 
 /// Amounts as they come out of differences and shares, not as anybody would choose them.

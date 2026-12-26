@@ -139,8 +139,10 @@ fn divide_route_traverses_dry_and_wetted_sand_on_both_banks() {
             row[far..].iter().filter(sand).count() >= 6,
             "downstream deposit at {x}"
         );
-        assert!(row[wet..=far]
-            .iter()
-            .any(|a| a.sand > 0.45 && a.moisture > 0.9));
+        assert!(
+            row[wet..=far]
+                .iter()
+                .any(|a| a.sand > 0.45 && a.moisture > 0.9)
+        );
     }
 }

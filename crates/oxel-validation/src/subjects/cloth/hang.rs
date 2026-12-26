@@ -99,7 +99,7 @@ fn shadow(c: &Cloth) -> (Vec<f64>, f64) {
 fn folds(edge: &[f64], least: f64) -> usize {
     let start = (0..edge.len())
         .min_by(|&a, &b| edge[a].total_cmp(&edge[b]))
-        .unwrap();
+        .expect("the outline has points");
     let (mut count, mut low, mut high, mut up) = (0, edge[start], edge[start], true);
     for k in 0..=edge.len() {
         let r = edge[(start + k) % edge.len()];
@@ -162,7 +162,10 @@ const FABRICS: [(&str, f64, f64, [f64; 3], f64); 11] = [
 const CELL: f64 = 0.01;
 
 fn fabric(name: &str) -> Fabric {
-    let (_, weight, thick, bend, shear) = *FABRICS.iter().find(|f| f.0 == name).unwrap();
+    let (_, weight, thick, bend, shear) = *FABRICS
+        .iter()
+        .find(|f| f.0 == name)
+        .expect("the fabric is in the table");
     Fabric::woven(weight, thick, bend, shear)
 }
 pub fn fabrics() -> Rows {

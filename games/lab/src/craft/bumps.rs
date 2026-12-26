@@ -85,7 +85,10 @@ impl Bumps {
             graph.edit(&ports.bodies).leave(gone.slot);
             graph.edit(&ports.pushes).leave(gone.slot);
             graph.edit(&ports.pieces).leave(gone.slot);
-            self.given.lock().unwrap().remove(&gone.slot);
+            self.given
+                .lock()
+                .expect("no holder of the lock panicked")
+                .remove(&gone.slot);
         }
         for (card, craft) in crafts.iter_mut() {
             let Moves::Itself(mover) = craft.moves() else {
@@ -154,7 +157,10 @@ impl Bumps {
                 collect(world, self.given.clone());
             }
             let slot = world.graph_mut().edit(&ports.bodies).enter(vec![body]);
-            self.given.lock().unwrap().insert(slot, Push::default());
+            self.given
+                .lock()
+                .expect("no holder of the lock panicked")
+                .insert(slot, Push::default());
             self.known.push(Known { card, which, slot });
             slot
         });
@@ -221,7 +227,7 @@ impl Met<'_> {
             let push = self
                 .given
                 .lock()
-                .unwrap()
+                .expect("no holder of the lock panicked")
                 .get_mut(slot)
                 .map(std::mem::take)
                 .unwrap_or_default();
@@ -280,7 +286,11 @@ fn collect(world: &mut Domain, given: Given) {
         let pushes = w.takes(&pushes);
         move |io: &Io, over: Span| {
             let mut pushes = io.take(&pushes);
-            for (slot, sum) in given.lock().unwrap().iter_mut() {
+            for (slot, sum) in given
+                .lock()
+                .expect("no holder of the lock panicked")
+                .iter_mut()
+            {
                 pushes.take(*slot, over, |_, more| *sum = sum.plus(more));
             }
             Next::Again

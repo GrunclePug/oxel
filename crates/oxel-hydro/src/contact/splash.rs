@@ -6,7 +6,7 @@
 //! along, until the work of the drag is spent. They leave as rows of sheets,
 //! one row per stretch of road, from the crest at the front of the wetted arc
 //! to the foot, far out and behind.
-use super::tear::{rim_speed, Seam, Sheet};
+use super::tear::{Seam, Sheet, rim_speed};
 use super::*;
 use oxel_systems::GRAVITY;
 

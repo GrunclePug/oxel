@@ -18,7 +18,7 @@ mod survey;
 
 use self::lattice::{mix, smooth};
 pub use self::surface::{Sample, Surface};
-use oxel_ground::{Column, Domain, Geology, GroundCell, Inlet, Location, CELL};
+use oxel_ground::{CELL, Column, Domain, Geology, GroundCell, Inlet, Location};
 use oxel_soil::native::Layer;
 
 /// Air at the start in °C. The snow of the valley lies in it.

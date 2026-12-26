@@ -177,8 +177,7 @@ impl std::fmt::Display for Table {
                     sum,
                     "| {name} | 1/{from} | 1/{to} | {what} | {was} | {is} at 1/{} |",
                     RATES[i]
-                )
-                .unwrap();
+                )?;
             }
         }
         f.write_str(&sum)

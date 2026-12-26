@@ -2,8 +2,12 @@
 //!
 //! Every loop runs over plain rows without a branch, so that the compiler turns
 //! four or eight cells at a time into vectors. All widths give the same bits.
-use super::lift::{self, Swell, Waves};
+#![expect(
+    unsafe_code,
+    reason = "functions built for wider vectors, called only where the processor has them"
+)]
 use super::Cargo;
+use super::lift::{self, Swell, Waves};
 pub(super) use crate::face::G;
 
 /// Cells along a side of a chunk, and with two rings of neighbours.
@@ -144,27 +148,15 @@ struct Slopes {
 
 #[inline(always)]
 pub(super) fn pick(yes: bool, a: f64, b: f64) -> f64 {
-    if yes {
-        a
-    } else {
-        b
-    }
+    if yes { a } else { b }
 }
 #[inline(always)]
 pub(super) fn low(a: f64, b: f64) -> f64 {
-    if a < b {
-        a
-    } else {
-        b
-    }
+    if a < b { a } else { b }
 }
 #[inline(always)]
 pub(super) fn high(a: f64, b: f64) -> f64 {
-    if a > b {
-        a
-    } else {
-        b
-    }
+    if a > b { a } else { b }
 }
 
 /// Whether any of them is not zero.
@@ -874,15 +866,15 @@ pub struct Kernel {
 macro_rules! with {
     ($($features:literal)?) => {{
         $(#[target_feature(enable = $features)])?
-        fn wide_faces(f: &Field, cell: f64, dt: f64, slits: &mut [Slit], out: &mut [Faces; 2], lean: &mut Pair) {
+        unsafe fn wide_faces(f: &Field, cell: f64, dt: f64, slits: &mut [Slit], out: &mut [Faces; 2], lean: &mut Pair) {
             run(f, cell, dt, slits, out, lean);
         }
         $(#[target_feature(enable = $features)])?
-        fn wide_give(gain: &Gain, rows: &mut Rows) {
+        unsafe fn wide_give(gain: &Gain, rows: &mut Rows) {
             give(gain, rows);
         }
         $(#[target_feature(enable = $features)])?
-        fn wide_sum(
+        unsafe fn wide_sum(
             faces: &[Faces; 2],
             lean: &Pair,
             volume: &mut [f64; CELLS],
@@ -892,7 +884,7 @@ macro_rules! with {
             sum(faces, lean, volume, push, lost);
         }
         $(#[target_feature(enable = $features)])?
-        fn wide_stir(f: &Field, mixing: &Mixing, axis: usize, out: &mut [f64; FACES]) {
+        unsafe fn wide_stir(f: &Field, mixing: &Mixing, axis: usize, out: &mut [f64; FACES]) {
             if axis == 0 {
                 stir::<1, { SIDE + 1 }, SIDE>(f, mixing, axis, out);
             } else {
@@ -900,35 +892,34 @@ macro_rules! with {
             }
         }
         $(#[target_feature(enable = $features)])?
-        fn wide_cross(parts: [f64; 2], loads: [&Cargo; 2], trace: f64) -> Cargo {
+        unsafe fn wide_cross(parts: [f64; 2], loads: [&Cargo; 2], trace: f64) -> Cargo {
             cross(parts, loads, trace)
         }
         $(#[target_feature(enable = $features)])?
-        fn wide_carry(drift: &Drift, got: &mut [Cargo; CELLS], moved: &mut [u16; SIDE]) {
+        unsafe fn wide_carry(drift: &Drift, got: &mut [Cargo; CELLS], moved: &mut [u16; SIDE]) {
             carry(drift, got, moved);
         }
         $(#[target_feature(enable = $features)])?
-        fn wide_fastest(depth: &[f64; CELLS], speed: &Pair, sag: Option<&[f64; CELLS]>) -> f64 {
+        unsafe fn wide_fastest(depth: &[f64; CELLS], speed: &Pair, sag: Option<&[f64; CELLS]>) -> f64 {
             fastest(depth, speed, sag)
         }
         $(#[target_feature(enable = $features)])?
-        fn wide_begin(waves: &mut Waves, old: &Swell, since: f64, due: bool, cell: f64) {
+        unsafe fn wide_begin(waves: &mut Waves, old: &Swell, since: f64, due: bool, cell: f64) {
             waves.begin(old, since, due, cell);
         }
         $(#[target_feature(enable = $features)])?
-        fn wide_again(waves: &mut Waves) {
+        unsafe fn wide_again(waves: &mut Waves) {
             waves.again();
         }
         $(#[target_feature(enable = $features)])?
-        fn wide_act(waves: &mut Waves, dt: f64) {
+        unsafe fn wide_act(waves: &mut Waves, dt: f64) {
             waves.act(dt);
         }
         $(#[target_feature(enable = $features)])?
-        fn wide_add(f: &Field, pull: &[[f32; ROOM]; 2], cell: f64, out: &mut [Faces; 2]) {
+        unsafe fn wide_add(f: &Field, pull: &[[f32; ROOM]; 2], cell: f64, out: &mut [Faces; 2]) {
             lift::add(f, pull, cell, out);
         }
         // SAFETY: `kernel` asked the processor.
-        #[allow(unused_unsafe)]
         Kernel {
             begin: |waves, old, since, due, cell| unsafe { wide_begin(waves, old, since, due, cell) },
             again: |waves| unsafe { wide_again(waves) },

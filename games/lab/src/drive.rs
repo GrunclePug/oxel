@@ -227,7 +227,7 @@ impl Desk {
         let k = TYRES
             .iter()
             .position(|t| t.value == self.control.tyre)
-            .unwrap();
+            .expect("TYRES lists every kind");
         self.control.tyre = TYRES[(k + 1) % TYRES.len()].value;
     }
     pub fn clear_taps(&mut self) {
@@ -292,7 +292,7 @@ impl Desk {
                 ]
                 .iter()
                 .position(|k| *k == key)
-                .unwrap();
+                .expect("the list has the same six keys");
                 self.brush.tool = TOOLS[i].value;
             }
             Key::P => self.paused = !self.paused,

@@ -1,5 +1,5 @@
 //! What a ground gives to a truck beyond what it gives to everybody.
-use super::{bed, Cargo, Tread, TyreKind, Vehicle};
+use super::{Cargo, Tread, TyreKind, Vehicle, bed};
 use oxel_systems::ground::{Contact, Ground, Immersion, Reaction, Strength};
 use oxel_systems::math::Vec3;
 

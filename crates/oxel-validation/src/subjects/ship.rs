@@ -99,7 +99,7 @@ fn arriving() -> (Ship, f64) {
 
 fn launch(bench: &mut Bench) {
     let sky = sky();
-    let planet = sky.find("Earth").unwrap();
+    let planet = sky.find("Earth").expect("the sky has an Earth");
     // As far north as the pads in Florida.
     let up = DVec3::new(28.5_f64.to_radians().cos(), 28.5_f64.to_radians().sin(), 0.);
     let globe = &sky.planet(planet).globe;
@@ -139,7 +139,7 @@ fn launch(bench: &mut Bench) {
 /// From a round orbit 60 km up, with what is left after the way there.
 fn land(bench: &mut Bench) {
     let sky = sky();
-    let luna = sky.find("Moon").unwrap();
+    let luna = sky.find("Moon").expect("the sky has a Moon");
     let r = sky.planet(luna).shape().radius + 60e3;
     let v = (sky.planet(luna).gm / r).sqrt();
     let at = Free {
@@ -168,7 +168,7 @@ fn land(bench: &mut Bench) {
             }
             f.ship.asleep
         });
-        touch.push(first.unwrap());
+        touch.push(first.expect("the ship touched down before it slept"));
         let Bubble::Ground { stand, .. } = f.bubble() else {
             panic!("it lies on no ground")
         };
@@ -238,7 +238,7 @@ fn budget(bench: &mut Bench) {
     // The stick all the way to one side, from rest and with cold jets.
     let turn = |ship: &Ship| {
         let sky = sky();
-        let earth = sky.find("Earth").unwrap();
+        let earth = sky.find("Earth").expect("the sky has an Earth");
         let worst = [DVec3::X, DVec3::Z].map(|axis| {
             let at = Free {
                 about: earth,

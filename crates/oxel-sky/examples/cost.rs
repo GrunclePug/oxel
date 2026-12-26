@@ -17,12 +17,12 @@ fn each(what: &str, budget: f64, n: u32, mut run: impl FnMut(u32)) {
 
 fn main() {
     let earth = Planet::earth();
-    let profile = Profile::of(&earth).unwrap();
+    let profile = Profile::of(&earth).expect("the earth has air");
     each("air at any height", 100., 4_000_000, |i| {
         black_box(profile.at(f64::from(i) * 0.1));
     });
     each("a profile for a place", 1e6, 200, |i| {
-        let mut air = earth.air.clone().unwrap();
+        let mut air = earth.air.clone().expect("the earth has air");
         air.p += f64::from(i);
         black_box(Profile::new(&earth, &air));
     });

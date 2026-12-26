@@ -1,6 +1,10 @@
 //! Eight numbers at once. A processor with AVX does them in one go, any other
 //! one after the other, and both get the same bits: only operations that are
 //! exact to the last bit are here, and nothing is fused.
+#![expect(
+    unsafe_code,
+    reason = "vector instructions, called only where the processor has them"
+)]
 use std::ops::{Add, AddAssign, Div, Mul, Neg, Sub, SubAssign};
 
 pub const N: usize = 8;
@@ -50,7 +54,7 @@ pub trait Wide:
     fn four(from: &[[f32; 4]], at: &[u32; N]) -> [Self; 4];
     #[inline(always)]
     fn read(from: &[f32], at: usize) -> Self {
-        Self::of(from[at..at + N].try_into().unwrap())
+        Self::of(from[at..at + N].try_into().expect("one for each lane"))
     }
     #[inline(always)]
     fn write(self, to: &mut [f32], at: usize) {

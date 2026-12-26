@@ -3,7 +3,7 @@
 //! tables, so that nobody looks at the others.
 #[cfg(test)]
 use super::unit;
-use super::{place, support, MAX_STRIDE};
+use super::{MAX_STRIDE, place, support};
 use crate::Location;
 
 /// One bit for each place in a row of the toroidal tables.
@@ -425,12 +425,16 @@ mod tests {
                     assert!(row.water.into_iter().all(|k| row.water.has(k)));
                     let beside =
                         |by: usize| (0..stride).map(move |k| row.water.has((k + by) % stride));
-                    assert!((0..stride)
-                        .map(|k| row.water.after(stride).has(k))
-                        .eq(beside(stride - 1)));
-                    assert!((0..stride)
-                        .map(|k| row.water.before(stride).has(k))
-                        .eq(beside(1)));
+                    assert!(
+                        (0..stride)
+                            .map(|k| row.water.after(stride).has(k))
+                            .eq(beside(stride - 1))
+                    );
+                    assert!(
+                        (0..stride)
+                            .map(|k| row.water.before(stride).has(k))
+                            .eq(beside(1))
+                    );
                     assert_eq!(row.water.into_iter().count(), row.water.count());
                 }
             }

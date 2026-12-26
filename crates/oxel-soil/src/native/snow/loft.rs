@@ -1,5 +1,5 @@
 //! Snow that leaves the ground: which wind lifts it, and what a tear leaves of it.
-use super::{Snow, G, GRAIN_M, ICE};
+use super::{G, GRAIN_M, ICE, Snow};
 
 /// Friction speed in m/s at which air moves grains of ice: this times the square root of
 /// `ICE g d / air` (Bagnold's form, fitted by Clifton and others 2006 to nine kinds of

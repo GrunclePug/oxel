@@ -104,7 +104,10 @@ impl SoilBin {
         bin
     }
     pub fn drive(&mut self, carriage: Carriage) {
-        *self.world.carriage_mut().unwrap() = carriage;
+        *self
+            .world
+            .carriage_mut()
+            .expect("a soil bin has a carriage") = carriage;
     }
     /// Go on for some seconds. Returns the mean pull of the wheel in N and the
     /// mean torque it takes in N m.
@@ -113,7 +116,7 @@ impl SoilBin {
         let mut sum = [0.; 2];
         for _ in 0..ticks {
             self.world.step(tick(), Controls::default());
-            let c = self.world.carriage().unwrap();
+            let c = self.world.carriage().expect("a soil bin has a carriage");
             sum = [sum[0] + c.pull, sum[1] + c.torque];
             for t in &mut self.cells {
                 let height = self

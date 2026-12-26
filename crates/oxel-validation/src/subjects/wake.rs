@@ -269,7 +269,7 @@ fn angle(push: Push, time: f64, height: impl Fn(DVec2) -> f64) -> f64 {
         .map(|i| 0.1 * f64::from(i))
         .map(|d| (d, ray(d)))
         .max_by(|a, b| a.1.total_cmp(&b.1))
-        .unwrap()
+        .expect("there are 250 rays")
         .0
 }
 fn highest(bench: &mut Bench) {

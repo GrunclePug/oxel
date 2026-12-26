@@ -1,4 +1,4 @@
-use oxel_divide::{open, Scenario};
+use oxel_divide::{Scenario, open};
 use oxel_ground::{Controls, Location};
 
 #[test]

@@ -12,7 +12,7 @@ pub const EARTH: Rig = Rig::new(
     "sky/standard-air",
     "US Standard Atmosphere 1976, tables I to III",
     |b| {
-        let c = Profile::of(&Planet::earth()).unwrap();
+        let c = Profile::of(&Planet::earth()).expect("Earth has air");
         for (id, got) in [
             ("c-earth-p-5", c.at(5e3).pressure),
             ("c-earth-rho-11", c.at(11e3).density()),
@@ -57,18 +57,18 @@ pub const EARTH: Rig = Rig::new(
 
 /// The data of Phoenix begin 14 km up with 227.65 Pa. That sets the ground.
 pub fn phoenix() -> Profile {
-    let guess = Profile::of(&Planet::mars(762., 237.)).unwrap();
-    Profile::of(&Planet::mars(762. * 227.65 / guess.at(14e3).pressure, 237.)).unwrap()
+    let guess = Profile::of(&Planet::mars(762., 237.)).expect("Mars has air");
+    Profile::of(&Planet::mars(762. * 227.65 / guess.at(14e3).pressure, 237.)).expect("Mars has air")
 }
 pub fn viking_2() -> Profile {
-    Profile::of(&Planet::mars(782., 226.)).unwrap()
+    Profile::of(&Planet::mars(782., 226.)).expect("Mars has air")
 }
 
 pub const MARS: Rig = Rig::new(
     "sky/air-of-mars",
     "Entry profiles of Viking 1 and 2 (1976) and Phoenix (2008), Planetary Data System",
     |b| {
-        let one = Profile::of(&Planet::mars(762., 237.)).unwrap();
+        let one = Profile::of(&Planet::mars(762., 237.)).expect("Mars has air");
         for (id, got) in [
             ("c-mars-rho-10", one.at(10e3).density()),
             ("c-mars-rho-60", one.at(60e3).density()),
@@ -92,7 +92,11 @@ fn read(probe: &str) -> Vec<(f64, f64)> {
     n
 }
 fn made(planet: &Planet) -> &Mix {
-    &planet.air.as_ref().unwrap().mix
+    &planet
+        .air
+        .as_ref()
+        .expect("only planets with air come here")
+        .mix
 }
 
 pub const VENUS: Rig = Rig::new(
@@ -100,8 +104,8 @@ pub const VENUS: Rig = Rig::new(
     "Pioneer Venus probes (Seiff and others 1980)",
     |b| {
         let mut planet = Planet::venus();
-        planet.air.as_mut().unwrap().heat = Heat::Nodes(read("sounder"));
-        let v = Profile::of(&planet).unwrap();
+        planet.air.as_mut().expect("Venus has air").heat = Heat::Nodes(read("sounder"));
+        let v = Profile::of(&planet).expect("Venus has air");
         b.target(&TARGETS, "c-venus-p-0", v.at(0.).pressure);
         b.target(&TARGETS, "c-venus-p-60", v.at(60e3).pressure);
         b.target(&TARGETS, "c-venus-rho-80", v.at(80e3).density());
@@ -112,7 +116,7 @@ pub const TITAN: Rig = Rig::new(
     "sky/air-of-titan",
     "Huygens HASI, Planetary Data System 2006",
     |b| {
-        let t = Profile::of(&Planet::titan()).unwrap();
+        let t = Profile::of(&Planet::titan()).expect("Titan has air");
         b.target(&TARGETS, "c-titan-p-0", t.at(0.).pressure);
         b.target(&TARGETS, "c-titan-t-cold", t.coldest(0., 80e3));
         b.target(&TARGETS, "c-titan-rho-100", t.at(100e3).density());
@@ -131,7 +135,7 @@ pub const MADE: Rig = Rig::new(
             let mix = made(&like).clone();
             let size = (like.gravity, like.radius);
             let grey = |mix: &Mix| Grey::new(mix, p, t, sun, power, lapse);
-            Profile::of(&Planet::made(size, like.orbit, mix, grey)).unwrap()
+            Profile::of(&Planet::made(size, like.orbit, mix, grey)).expect("a made planet has air")
         };
         let e = of(
             Planet::earth(),
@@ -152,7 +156,7 @@ pub const MADE: Rig = Rig::new(
             0.5,
         );
         b.target(&TARGETS, "c-grey-mars-20", m.at(18.7e3).temperature);
-        let v = Profile::of(&Planet::venus()).unwrap();
+        let v = Profile::of(&Planet::venus()).expect("Venus has air");
         b.target(&TARGETS, "c-grey-venus-60", v.at(60e3).temperature);
         let t = of(
             Planet::titan(),

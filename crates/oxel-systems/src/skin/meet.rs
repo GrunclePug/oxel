@@ -406,7 +406,10 @@ fn leaned(face: &Face, press: f64, bears: f64) -> Option<Vec3> {
 
 /// The velocities after `h` seconds in the medium, from those before and those
 /// that they would have without it.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each one is a different part of the world, and they are lent apart"
+)]
 fn settle<M: Medium>(
     medium: &mut M,
     places: &[Place],
@@ -610,7 +613,7 @@ fn solve(a: &mut [f64], b: &mut [f64], n: usize) {
     for c in 0..n {
         let best = (c..n)
             .max_by(|i, j| a[i * n + c].abs().total_cmp(&a[j * n + c].abs()))
-            .unwrap();
+            .expect("c is below n");
         if best != c {
             (0..n).for_each(|k| a.swap(c * n + k, best * n + k));
             b.swap(c, best);

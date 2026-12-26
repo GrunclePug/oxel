@@ -9,7 +9,7 @@ fn sky() -> Arc<Sky> {
 }
 /// A light lander at rest on the Moon.
 fn standing(sky: &Arc<Sky>) -> Flight {
-    let planet = sky.find("Moon").unwrap();
+    let planet = sky.find("Moon").expect("the sky has a Moon");
     let globe = &sky.planet(planet).globe;
     let up = DVec3::new(0.3, 0.1, 0.8).normalize();
     let mut f = Flight::standing(
@@ -147,11 +147,11 @@ fn nobody_feels_a_change_of_axes() {
 struct Watched(Rough, Arc<std::sync::Mutex<f64>>);
 impl Relief for Watched {
     fn column(&self, up: DVec3) -> oxel_ground::Column {
-        *self.1.lock().unwrap() = 0.;
+        *self.1.lock().expect("no holder of the lock panicked") = 0.;
         self.0.column(up)
     }
     fn height(&self, up: DVec3, detail: f64) -> f64 {
-        let mut finest = self.1.lock().unwrap();
+        let mut finest = self.1.lock().expect("no holder of the lock panicked");
         *finest = finest.min(detail);
         self.0.height(up, detail)
     }

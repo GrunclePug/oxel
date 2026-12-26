@@ -1,8 +1,8 @@
 //! One rigid body, and the port through which water reaches it. World axes:
 //! Y up. Body axes: +Z forward, +Y up, +X to port, as the pickup has them.
 use glam::{DMat3, DQuat, DVec3};
-use oxel_ground::systems::tumble;
 use oxel_ground::systems::GRAVITY;
+use oxel_ground::systems::tumble;
 
 /// Newtons and newton metres, their impulses, or metres and radians per
 /// second, in world axes about the centre of mass.
@@ -26,7 +26,7 @@ pub fn solve(mut a: Matrix, mut x: Six) -> Six {
     for i in 0..6 {
         let p = (i..6)
             .max_by(|&p, &q| a[p][i].abs().total_cmp(&a[q][i].abs()))
-            .unwrap();
+            .expect("i is below 6");
         a.swap(i, p);
         x.swap(i, p);
         for r in i + 1..6 {

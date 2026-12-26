@@ -11,11 +11,11 @@
 //! up before anybody reads the cells above ([`Atlas::hand_up`]). A change of
 //! a cell above is handed down before anybody uses the leaf
 //! ([`Atlas::hand_down`]), and keeps the shape that the finer cells have.
-use super::{add, Atlas, CellMask, GroundCell, Key, KeyMap, Patch, CELL, SIDE};
+use super::{Atlas, CELL, CellMask, GroundCell, Key, KeyMap, Patch, SIDE, add};
 use crate::{
-    ground::{merge, spread, spread_four, Gain},
-    shared::Shared,
     Location,
+    ground::{Gain, merge, spread, spread_four},
+    shared::Shared,
 };
 use std::sync::Arc;
 
@@ -384,7 +384,7 @@ impl Atlas {
         });
         let count = fresh.len();
         for (_, made) in fresh {
-            self.seat(made.unwrap());
+            self.seat(made.expect("a leaf was made for each key"));
         }
         count
     }
@@ -678,7 +678,7 @@ impl Atlas {
         self.hand_down(i);
         let k = (0..split.count())
             .find(|&k| split.above(leaf, k) == cell)
-            .unwrap();
+            .expect("the leaf covers the cell");
         for j in split.below(k) {
             self.leaves[i].loosen(j, depth);
         }
@@ -926,7 +926,7 @@ fn fill(room: &mut [f64], sorted: &mut Vec<f64>, mean: f64) {
     let error = mean * room.len() as f64 - room.iter().sum::<f64>();
     let deepest = (0..room.len())
         .max_by(|&a, &b| room[a].total_cmp(&room[b]))
-        .unwrap();
+        .expect("a group has cells");
     room[deepest] = (room[deepest] + error).max(0.);
 }
 
@@ -949,7 +949,7 @@ impl Lane {
     fn of(values: impl Iterator<Item = f64> + Clone, step: f64) -> Self {
         let most = values.clone().fold(0_f64, |m, v| m.max(v.abs()));
         let mut all = values;
-        let mut next = |step: f64| (all.next().unwrap() / step).round();
+        let mut next = |step: f64| (all.next().expect("a value for each cell") / step).round();
         if most <= f64::from(i8::MAX) * step {
             let values = Steps::Small(Box::new(std::array::from_fn(|_| next(step) as i8)));
             return Self {

@@ -43,8 +43,10 @@ pub fn globe(g: &Globe) -> Vec<(String, f64)> {
             s / w
         })
         .collect();
-    let peak =
-        |r: std::ops::Range<usize>| r.max_by(|&a, &b| smooth[a].total_cmp(&smooth[b])).unwrap();
+    let peak = |r: std::ops::Range<usize>| {
+        r.max_by(|&a, &b| smooth[a].total_cmp(&smooth[b]))
+            .expect("neither range is empty")
+    };
     let (sea, land) = (peak(0..95), peak(100..200));
     let mut rows = Vec::new();
     let mut row = |n: &str, v: f64| rows.push((n.to_string(), v));

@@ -1,8 +1,8 @@
 //! The weather works on the ground: near and far, looked at or not.
-use oxel_divide::{open, Divide, Scenario};
+use oxel_divide::{Divide, Scenario, open};
 use oxel_ground::sky::lately::Seen;
 use oxel_ground::sky::{Planet, Site, Sky, Spell};
-use oxel_ground::{Column, Domain, Location, Wind, CELL};
+use oxel_ground::{CELL, Column, Domain, Location, Wind};
 
 const DAY: f64 = 86_400.;
 
@@ -123,7 +123,9 @@ fn no_square_of_land_shows_its_turn() {
         let mean = shows.iter().sum::<f64>() / 40.;
         jump = jump.max((mean - last.replace(mean).unwrap_or(mean)).abs());
     }
-    println!("{raw} of the ground hidden more in one square than in another, {apart} in a picture, which grows by {jump}");
+    println!(
+        "{raw} of the ground hidden more in one square than in another, {apart} in a picture, which grows by {jump}"
+    );
     assert!(
         raw > 0.3 && apart < 0.02 && jump < 0.08 && last.unwrap() > 0.9,
         "{raw} {apart} {jump}"
@@ -401,9 +403,11 @@ fn clouds_by_hand_go_with_the_wind_and_with_what_falls() {
     );
     // A frame between two ticks finds them on their way.
     let ago = now.clone().ago(1.);
-    assert!([0, 1]
-        .iter()
-        .all(|&k| (ago.within(here)[k] - was.within(here)[k]).abs() < 1e-6));
+    assert!(
+        [0, 1]
+            .iter()
+            .all(|&k| (ago.within(here)[k] - was.within(here)[k]).abs() < 1e-6)
+    );
     w.set_weather(0.001 / 3600., 12., false);
     let wet = w.clouds();
     assert!(

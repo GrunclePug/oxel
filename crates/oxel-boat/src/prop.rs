@@ -367,13 +367,13 @@ pub fn wageningen(diameter: f64, blades: usize, area: f64, pitch: f64) -> Propel
         .iter()
         .filter(|r| r[0] == kind)
         .map(|r| {
-            let v = |i: usize| r[i].parse::<f64>().unwrap();
+            let v = |i: usize| r[i].parse::<f64>().expect("numbers after the kind");
             let c = v(2) * area / z;
             let t = v(5) - v(6) * z;
             let ft = bend
                 .iter()
                 .find(|b| b[0] == kind && b[1] == r[1])
-                .map(|b| b[2].parse().unwrap());
+                .map(|b| b[2].parse().expect("numbers after the kind"));
             let part = if blades == 4 { v(7) } else { 1. };
             let thick = if c > 0. { t / c } else { 0.03 };
             [v(1), c, pitch * part, ft.unwrap_or(0.5) * thick, thick]

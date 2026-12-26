@@ -1,4 +1,4 @@
-use oxel_soil::native::{Grain, Ground, TreadRelease, BULK_DENSITY, G};
+use oxel_soil::native::{BULK_DENSITY, G, Grain, Ground, TreadRelease};
 use std::f64::consts::PI;
 // Sample four-mineral tread sector release. Mass by material, not
 // four copies of a ball with the apparent loose inventory diameter.
@@ -193,12 +193,13 @@ fn partial_blast_keeps_fractional_inventory_at_actual_sand_radius() {
         let mut reference = None;
         for p in [&mut g, &mut raw] {
             let (_, j) = p.step_atmosphere(air(), 1. / 60., |j| j);
-            assert!(p
-                .position
-                .iter()
-                .chain(&p.velocity)
-                .chain(&j)
-                .all(|v| v.is_finite()));
+            assert!(
+                p.position
+                    .iter()
+                    .chain(&p.velocity)
+                    .chain(&j)
+                    .all(|v| v.is_finite())
+            );
             assert_eq!(p.volume(), volume);
             assert!(p.velocity[0] > 1. && p.velocity[0] < 2.);
             let old = reference.replace(p.velocity);

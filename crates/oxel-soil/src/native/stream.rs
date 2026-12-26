@@ -1,7 +1,7 @@
 //! Finite volumes on square cells of unequal size. Fluxes are computed on
 //! the old state, then simultaneously limited, accumulated and applied.
 //! A stationary solution is exactly stationary, including its material labels.
-use super::{dot, total, weighted, Grip, Layer, BULK_DENSITY, G, PACKING};
+use super::{BULK_DENSITY, G, Grip, Layer, PACKING, dot, total, weighted};
 
 #[derive(Default, Debug, Copy, Clone)]
 pub struct Face {
@@ -816,11 +816,13 @@ mod tests {
         for (v, h) in delta.added.into_iter().zip(state.soil) {
             assert!((h * area / v - 1.).abs() < 1e-12, "{state:?}");
         }
-        assert!(state
-            .velocity
-            .iter()
-            .chain(&state.travel)
-            .all(|v| v.is_finite()));
+        assert!(
+            state
+                .velocity
+                .iter()
+                .chain(&state.travel)
+                .all(|v| v.is_finite())
+        );
         assert!((state.moisture - 1.).abs() < 1e-12);
     }
 }

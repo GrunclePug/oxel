@@ -1,19 +1,19 @@
 //! The promises of a world on its own thread, with a real clock.
-use oxel_divide::{open, Scenario};
+use oxel_divide::{Scenario, open};
 use oxel_ground::{
-    systems::{
-        clock::{Frame, Live, Mark, Picture, Simulation},
-        TICK,
-    },
     Column, Controls, Domain, Location, Mesh, Stream, TruckPose, View,
+    systems::{
+        TICK,
+        clock::{Frame, Live, Mark, Picture, Simulation},
+    },
 };
 use rayon::{ThreadPool, ThreadPoolBuilder};
 use std::{
     cell::Cell,
     sync::{
+        Arc, Weak,
         atomic::{AtomicBool, Ordering::Relaxed},
         mpsc::{self, RecvTimeoutError},
-        Arc, Weak,
     },
     thread::{self, sleep},
     time::{Duration, Instant},
@@ -267,9 +267,11 @@ fn nothing_moves_in_a_pause_but_commands_still_count() {
         |f| frames.push((f.time, f.picture.pose(f.blend).position, f.lag_s, f.elapsed)),
     );
     let still = &frames[80..];
-    assert!(still
-        .iter()
-        .all(|f| (f.0, f.1) == (still[0].0, still[0].1) && f.2 == 0. && f.3 == 0.));
+    assert!(
+        still
+            .iter()
+            .all(|f| (f.0, f.1) == (still[0].0, still[0].1) && f.2 == 0. && f.3 == 0.)
+    );
     live.send(Order::Steer(0.5));
     let mut heard = false;
     play(
@@ -435,7 +437,8 @@ impl Picture for PooledStream {
         Stream::take(sent, draft, view.0, &mut patch.1)
     }
     fn finish(draft: &mut Self::Draft, (pool, patch): &mut Self::Patch) {
-        pool.unwrap().install(|| Stream::finish(draft, patch));
+        pool.expect("taken before it is finished")
+            .install(|| Stream::finish(draft, patch));
     }
     fn new(first: Self::Patch) -> Self {
         Self(Stream::new(first.1))

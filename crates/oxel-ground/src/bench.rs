@@ -46,7 +46,7 @@ impl Geology for TestBed {
                     asphalt: 1.,
                     water_level: (self.water > 0.).then_some(height + self.water),
                     ..bare
-                }
+                };
             }
             // Snow over frozen, compact dirt.
             Material::Snow => {
@@ -58,7 +58,7 @@ impl Geology for TestBed {
                     snow_density: self.snow_density,
                     snow_bond: self.snow_bond,
                     ..bare
-                }
+                };
             }
             Material::Gravel => 0,
             Material::Sand => 1,
@@ -114,7 +114,7 @@ impl Domain {
     /// Turn the body about its nose axis in place, lifting it clear of the bed.
     #[doc(hidden)]
     pub fn roll_over(&mut self, angle: f64, lift: f64) {
-        use oxel_systems::math::{compose, turn, Z};
+        use oxel_systems::math::{Z, compose, turn};
         self.truck.orientation = compose(turn(Z, angle), self.truck.orientation);
         self.truck.position[1] += lift;
         self.truck.sync_wheels();
@@ -127,8 +127,8 @@ mod settling {
     use super::*;
     use crate::divide::Scenario;
     use crate::{
-        atlas::{add, distance},
         Controls,
+        atlas::{add, distance},
     };
 
     /// Bare rock with a 45 degree ramp up to a plateau ahead of the truck.
@@ -352,8 +352,12 @@ mod settling {
         let early = window(0.25 * metres, 0.5 * metres);
         let late = window(0.75 * metres, f64::INFINITY);
         let far = trace.iter().rev().take(10).map(|r| r.2).max().unwrap();
-        eprintln!("{name}: max dynamic tiles {early} over {:.0}-{:.0} m, {late} beyond {:.0} m; remote sliding tiles {far}",
-            0.25*metres,0.5*metres,0.75*metres);
+        eprintln!(
+            "{name}: max dynamic tiles {early} over {:.0}-{:.0} m, {late} beyond {:.0} m; remote sliding tiles {far}",
+            0.25 * metres,
+            0.5 * metres,
+            0.75 * metres
+        );
         assert!(
             trace.last().unwrap().0 >= metres,
             "{name} only covered {:.0} m",

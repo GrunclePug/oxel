@@ -218,7 +218,10 @@ impl Vehicle {
                 let read = self.carry(h, ground);
                 sum = [sum[0] + read[0], sum[1] + read[1]];
             }
-            let c = self.carriage.as_mut().unwrap();
+            let c = self
+                .carriage
+                .as_mut()
+                .expect("no step takes the carriage away");
             [c.pull, c.torque] = sum.map(|v| v / dt);
             return;
         }

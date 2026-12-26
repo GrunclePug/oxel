@@ -5,11 +5,11 @@
 use crate::{
     craft::Pose,
     designs,
-    limbs::{foil, wings, Wing},
+    limbs::{Wing, foil, wings},
     prop::Propeller,
     shapes::Workboat,
 };
-use glam::{dvec2, dvec3, DQuat, DVec2, DVec3};
+use glam::{DQuat, DVec2, DVec3, dvec2, dvec3};
 use oxel_ground::Location;
 use std::f64::consts::{PI, TAU};
 
@@ -227,7 +227,7 @@ impl Shape {
             })
             .collect();
         self.skin(&rows, true, &paint);
-        let top = rows.last().unwrap().clone();
+        let top = rows.last().expect("a stack has sections").clone();
         self.plate(&top, paint(top[0]));
         let mut foot = rows[0].clone();
         foot.reverse();
@@ -763,7 +763,7 @@ fn propeller(prop: &Propeller) -> Shape {
                     .filter(|q| q.r > hub)
                     .map(|q| (q.r, q.chord, q.pitch, q.thick)),
             );
-            let last = *rings.last().unwrap();
+            let last = *rings.last().expect("the first ring is pushed above");
             rings.push((radius, 0.25 * last.1, last.2, last.3));
             rows = rings
                 .iter()

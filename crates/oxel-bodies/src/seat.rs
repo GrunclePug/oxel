@@ -217,7 +217,7 @@ impl Seat {
             let far = |f: &Rect| norm(sub(t.1.at, f.middle));
             (0..feet.len())
                 .min_by(|a, b| far(&feet[*a]).total_cmp(&far(&feet[*b])))
-                .unwrap()
+                .expect("a base has feet")
         };
         touches.sort_by_key(near);
         let (mut sunk, mut load) = (0., 0.);

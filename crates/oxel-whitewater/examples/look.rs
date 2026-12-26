@@ -8,7 +8,7 @@ use std::{f64::consts::TAU, time::Instant};
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let word = |k: &str| args.iter().find_map(|a| a.strip_prefix(&format!("{k}=")));
-    let num = |k: &str, d: f64| word(k).map_or(d, |v| v.parse().unwrap());
+    let num = |k: &str, d: f64| word(k).map_or(d, |v| v.parse().expect("a number after the ="));
     let (speed, rate, time, gas) = (
         num("speed", 14.),
         num("rate", 44.),
@@ -16,7 +16,7 @@ fn main() {
         num("gas", 0.12),
     );
     let folder = word("out").unwrap_or("captures/race").to_string();
-    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::create_dir_all(&folder).expect("make the folder");
     let cell = num("cell", 0.07);
     let depth = num("depth", 0.4);
     let mut b = Race::new(cell);
@@ -162,7 +162,8 @@ fn main() {
                     * 255.) as u8
             }));
         }
-        out.save(format!("{folder}/top.png")).unwrap();
+        out.save(format!("{folder}/top.png"))
+            .expect("write top.png");
     }
     // Cut through one shaft: air, and speed along the way.
     let b = &b.water;
@@ -184,5 +185,6 @@ fn main() {
             *out = image::Rgb(v.map(|v| (v.clamp(0., 1.).sqrt() * 255.) as u8));
         }
     }
-    side.save(format!("{folder}/side.png")).unwrap();
+    side.save(format!("{folder}/side.png"))
+        .expect("write side.png");
 }

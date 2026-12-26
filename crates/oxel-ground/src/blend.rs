@@ -102,8 +102,8 @@ pub fn between(a: &TruckPose, b: &TruckPose, dt: f64, t: f64) -> TruckPose {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::divide::Scenario;
     use crate::Controls;
+    use crate::divide::Scenario;
     use oxel_systems::TICK;
 
     #[test]

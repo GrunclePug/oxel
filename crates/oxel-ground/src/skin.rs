@@ -14,19 +14,20 @@
 //! - **What stands.** Soil does not flow in where a body is. Each column knows how
 //!   much of it a body takes up, see [`Patch::stands`](crate::atlas::Patch).
 use crate::{
-    atlas::{add, tile, Atlas},
+    CELL, Location,
+    atlas::{Atlas, add, tile},
     contact::Coupling,
     edit::Taken,
-    Location, CELL,
 };
 use oxel_soil::native::{
+    G, Grain, Strata, TreadRelease,
     plough::{Bearing, Grip, Hold, Reach, Touch},
     snow::Snow,
-    throw_of_dice, Grain, Strata, TreadRelease, G,
+    throw_of_dice,
 };
 use oxel_systems::{
-    skin::{meet, Answer, Face, Medium, Skin},
     Body, Push, Six, Slot,
+    skin::{Answer, Face, Medium, Skin, meet},
 };
 use oxel_vehicle::Cargo;
 use std::{collections::BTreeMap, ops::Range};
@@ -302,7 +303,9 @@ impl Bed<'_> {
             }
         }
         for k in 0..self.work.covered.len() {
-            let i = self.index(self.work.covered[k]).unwrap();
+            let i = self
+                .index(self.work.covered[k])
+                .expect("covered columns lie in the window");
             let spot = &mut self.work.spots[i];
             spot.low = if spot.cover > 0. {
                 spot.low / spot.cover
@@ -336,7 +339,9 @@ impl Bed<'_> {
         let most = 0.5;
         // Columns that lie open tell their own level.
         for k in 0..self.work.covered.len() {
-            let i = self.index(self.work.covered[k]).unwrap();
+            let i = self
+                .index(self.work.covered[k])
+                .expect("covered columns lie in the window");
             let spot = &mut self.work.spots[i];
             if spot.cover > 0. && spot.cover < most {
                 spot.level = spot.alone();
@@ -369,7 +374,9 @@ impl Bed<'_> {
             }
         }
         for k in 0..self.work.covered.len() {
-            let i = self.index(self.work.covered[k]).unwrap();
+            let i = self
+                .index(self.work.covered[k])
+                .expect("covered columns lie in the window");
             let spot = &mut self.work.spots[i];
             if spot.cover < most {
                 continue;
@@ -563,7 +570,10 @@ impl Bed<'_> {
         tile.awake = 1.;
     }
     /// What left a column comes up ahead of the body or flies off.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each one is a different part of the world, and they are lent apart"
+    )]
     fn put_down(
         &mut self,
         taken: &Taken,
@@ -620,7 +630,13 @@ impl Bed<'_> {
                 let to = at(open + k as f64);
                 let (to, place) = match self.land.map.index(self.key(to)) {
                     Some(place) => (to, place),
-                    None => (from, self.land.map.index(self.key(from)).unwrap()),
+                    None => (
+                        from,
+                        self.land
+                            .map
+                            .index(self.key(from))
+                            .expect("it was cut out of this column"),
+                    ),
                 };
                 let moved = [0, 1].map(|k| (to[k] - from[k]) as f64 * CELL);
                 self.heap(taken, part * area, place, moved);
@@ -645,7 +661,10 @@ impl Bed<'_> {
         self.wake(t, i, taken.snow_swe > 0.);
     }
     /// Let it fly. Says whether it does.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each one is a different part of the world, and they are lent apart"
+    )]
     fn throw(
         &mut self,
         taken: &Taken,
@@ -1156,7 +1175,7 @@ impl Bed<'_> {
     fn stand(&mut self, stand: &mut Stand) {
         for k in 0..self.work.covered.len() {
             let at = self.work.covered[k];
-            let spot = self.work.spots[self.index(at).unwrap()];
+            let spot = self.work.spots[self.index(at).expect("covered columns lie in the window")];
             let Some((t, i)) = spot.at else { continue };
             let height = self.land.map.patches[t as usize].data[i as usize]
                 .env
@@ -1187,10 +1206,10 @@ impl Bed<'_> {
 impl Atlas {
     fn unstand(&mut self, stand: &mut Stand) {
         for (key, up) in stand.drain(..) {
-            if let Some((t, i)) = self.index(key) {
-                if let Some(v) = self.patches[t].stands.get_mut(i) {
-                    *v = (*v - up).max(0.);
-                }
+            if let Some((t, i)) = self.index(key)
+                && let Some(v) = self.patches[t].stands.get_mut(i)
+            {
+                *v = (*v - up).max(0.);
             }
         }
     }

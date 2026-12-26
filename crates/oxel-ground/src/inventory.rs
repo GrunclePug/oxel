@@ -1,6 +1,6 @@
 //! A balance relative to the unmodified site. Subtract the initial condition
 //! *on each patch* before summation. Extending the world adds no apparent mass.
-use crate::{ground::GroundCell, Domain};
+use crate::{Domain, ground::GroundCell};
 use oxel_soil::native::BULK_DENSITY;
 
 #[derive(Clone, Copy, Debug, PartialEq, Default)]

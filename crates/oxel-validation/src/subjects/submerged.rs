@@ -587,7 +587,7 @@ fn bubbles_that_rise(bench: &mut Bench) {
     let swings = (50..300)
         .map(|i| 1e-5 * f64::from(i))
         .find(|&d| bubble::swing(d)[1] > 0.)
-        .unwrap();
+        .expect("a bubble of 3 mm swings");
     bench.within(
         "Reynolds number of the smallest that swings",
         "1",
@@ -681,7 +681,7 @@ fn holes_under_a_wheel(bench: &mut Bench) {
         (0..2000)
             .map(|i| 1e-4 * f64::from(i))
             .find(|&d| still(d))
-            .unwrap()
+            .expect("no hole is 20 cm deep")
     };
     for (rim, gap, low, high) in [
         (0.31, 0.005, 0.003, 0.007),

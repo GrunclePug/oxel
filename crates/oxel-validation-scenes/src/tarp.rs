@@ -126,7 +126,9 @@ impl Tarp {
         }
     }
     pub fn see<R>(&self, world: &Domain, with: impl FnOnce(&Cloth) -> R) -> R {
-        self.clothes.see(world, self.sheet, |c, _| with(c)).unwrap()
+        self.clothes
+            .see(world, self.sheet, |c, _| with(c))
+            .expect("nobody takes the sheet away")
     }
     pub fn torn(&self, world: &Domain) -> usize {
         self.see(world, |c| c.pins.iter().filter(|p| p.torn).count())
@@ -162,9 +164,12 @@ impl Tarp {
         let at = self
             .clothes
             .lay(world, self.sheet, &self.net, &mut places, &mut normals)
-            .unwrap();
+            .expect("nobody takes the sheet away");
         let most = |(slot, half): &(Slot, [f64; 3])| {
-            let pose = self.bodies.pose(world, *slot).unwrap();
+            let pose = self
+                .bodies
+                .pose(world, *slot)
+                .expect("nobody takes the crates away");
             let back = DQuat::from_array(pose.turn).inverse();
             let (off, turn) = (
                 (back * DVec3::from_array(at.relative_to(pose.at))).as_vec3a(),
@@ -200,7 +205,7 @@ impl Tarp {
         let at = self
             .clothes
             .lay(world, self.sheet, &self.net, &mut places, &mut normals)
-            .unwrap();
+            .expect("nobody takes the sheet away");
         let canvas = scene::Body {
             form: faces(&places, &normals, &self.net.sides),
             at,
@@ -232,8 +237,8 @@ impl Tarp {
 /// All forms of a body.
 pub fn solid(world: &Domain, bodies: &Bodies, slot: Slot) -> Vec<scene::Body> {
     let (pose, solid) = (
-        bodies.pose(world, slot).unwrap(),
-        bodies.solid(world, slot).unwrap(),
+        bodies.pose(world, slot).expect("a body that is there"),
+        bodies.solid(world, slot).expect("a body that is there"),
     );
     let turn = DQuat::from_array(pose.turn);
     let part = |p: &Part| {

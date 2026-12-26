@@ -2,8 +2,8 @@
 //! needs a prediction before braking and support. The hydraulic update owns
 //! the final impulse. Differences are reconciled about a common world point.
 use crate::{
-    atlas::{add, Atlas, Key},
-    Location, CELL,
+    CELL, Location,
+    atlas::{Atlas, Key, add},
 };
 use oxel_systems::{ground::Reaction, math::cross};
 
@@ -114,11 +114,7 @@ impl Floats {
 /// What is left of `all` without a part. The sum of both was rounded.
 pub(crate) fn rest(all: f64, part: f64) -> f64 {
     let rest = all - part;
-    if rest > 1e-12 {
-        rest
-    } else {
-        0.
-    }
+    if rest > 1e-12 { rest } else { 0. }
 }
 
 #[derive(Default)]

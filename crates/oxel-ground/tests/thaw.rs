@@ -1,7 +1,7 @@
 //! A warm day after snow, on ground that somebody drives over.
-use oxel_divide::{open, Scenario};
-use oxel_ground::sky::{Planet, Site, Sky, Spell};
+use oxel_divide::{Scenario, open};
 use oxel_ground::Controls;
+use oxel_ground::sky::{Planet, Site, Sky, Spell};
 
 /// The water in the snow was a last bit less than nothing there. The world stopped at a
 /// finer cell that got a share of it.

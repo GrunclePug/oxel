@@ -1,6 +1,6 @@
 //! Metric terrain initial conditions shared by the active grid and distant mesh.
 //! Shape parameters describe authored landscapes, not constitutive coefficients.
-use super::lattice::{mix, smooth, Point};
+use super::lattice::{Point, mix, smooth};
 use oxel_ground::CELL;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

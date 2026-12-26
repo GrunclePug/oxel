@@ -7,7 +7,7 @@
 //! linearly between fields with a smooth cubic closure above the coarsest
 //! road; clast widths use clamped log-linear count quantiles and fixed
 //! Zingg class ratios matching the reported means.
-use super::{measured::QUARTZ_DENSITY, total, weighted, BULK_DENSITY, PACKING};
+use super::{BULK_DENSITY, PACKING, measured::QUARTZ_DENSITY, total, weighted};
 use std::f64::consts::PI;
 
 const BEAR_COARSE_MASS: f64 = 1. - 0.509;
@@ -127,11 +127,7 @@ fn shape(width: f64, q: f64) -> Clast {
     let axis = |mean: f64, upper: f64, high: bool| {
         let cut = 2. / 3.;
         let rank = (mean - cut * upper) / (cut * (1. - upper) + (1. - cut) * upper);
-        if high {
-            mix(cut, 1., rank)
-        } else {
-            cut * rank
-        }
+        if high { mix(cut, 1., rank) } else { cut * rank }
     };
     Clast {
         length: width / axis(0.70, 0.636, wide),

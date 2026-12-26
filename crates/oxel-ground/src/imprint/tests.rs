@@ -747,10 +747,11 @@ fn soil_covers_a_print_there_and_digging_brings_it_back() {
         after[1] > 0.99 * before[1],
         "untouched ground keeps it: {before:?} -> {after:?}"
     );
-    assert!(d
-        .imprints()
-        .changed_since(revision)
-        .any(|k| k == crate::atlas::tile(buried.cell)));
+    assert!(
+        d.imprints()
+            .changed_since(revision)
+            .any(|k| k == crate::atlas::tile(buried.cell))
+    );
     fill(&mut d, buried, 0.4, |c| c.layer.soil[2] -= 0.12);
     settle(&mut d);
     assert!(
@@ -1101,8 +1102,14 @@ fn the_print_of_a_shape_adds_up_to_it_in_a_picture_near_and_far() {
                 }
             }
         }
-        eprintln!("PRINT {offset} m, {density} kg/m3, {:.3} m deep: near off by {:.4} m on the floor and {:.4} m around, far by {:.4} and {:.4} m",
-            level-bottom,floor[0],around[0],floor[1],around[1]);
+        eprintln!(
+            "PRINT {offset} m, {density} kg/m3, {:.3} m deep: near off by {:.4} m on the floor and {:.4} m around, far by {:.4} and {:.4} m",
+            level - bottom,
+            floor[0],
+            around[0],
+            floor[1],
+            around[1]
+        );
         found.push((floor, around));
     }
     for (floor, around) in found {

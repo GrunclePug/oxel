@@ -1,5 +1,5 @@
-use oxel_divide::{open, Scenario};
-use oxel_ground::{Location, CELL};
+use oxel_divide::{Scenario, open};
+use oxel_ground::{CELL, Location};
 #[test]
 fn quarry_faces_expose_the_foundation_and_retain_an_apron() {
     let world = open(Scenario::QuarryDig, 42);

@@ -2,11 +2,11 @@
 //! ticks, and the triangles come out of the grid beside the next one. Nothing is
 //! copied so that a picture can have it later.
 use crate::{
+    Domain, Location, Mesh, TerrainSample,
     atlas::{Atlas, StampIndex, Weathering},
     mesh::{self, Asks, Moment},
     projection::Optics,
     view::{Look, Reader, Wet},
-    Domain, Location, Mesh, TerrainSample,
 };
 use news::News;
 use std::sync::Mutex;
@@ -33,7 +33,7 @@ impl Domain {
         // Whoever draws the same world at the same time has it as well. A thread
         // that held the lock while it waits for a part might pick up one of those.
         let index = {
-            let mut index = map.stamps.lock().unwrap();
+            let mut index = map.stamps.lock().expect("no holder of the lock panicked");
             if index.serial() != map.serial {
                 index.refresh(map);
             }
@@ -76,7 +76,7 @@ impl Domain {
         out.fresh
             .as_mut()
             .expect("it is there since the start")
-            .news = news.into_inner().unwrap();
+            .news = news.into_inner().expect("no holder of the lock panicked");
     }
 }
 impl Mesh {
@@ -139,11 +139,11 @@ impl mesh::Land for Shown<'_> {
         self.index.serial()
     }
     fn news(&self, cells: [[i128; 2]; 2], since: [u64; 2]) -> News {
-        let room = std::mem::take(&mut *self.news.lock().unwrap());
+        let room = std::mem::take(&mut *self.news.lock().expect("no holder of the lock panicked"));
         self.index.news(self.look.map, cells, since, room)
     }
     fn forget(&self, news: News) {
-        *self.news.lock().unwrap() = news;
+        *self.news.lock().expect("no holder of the lock panicked") = news;
     }
     fn ask(&self, news: &News, since: u64, asks: &mut Asks) {
         news.ask(self.index, since, asks);
@@ -171,8 +171,8 @@ impl mesh::Reads for Reader<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::divide::Scenario;
     use crate::Controls;
+    use crate::divide::Scenario;
 
     fn drive(w: &mut Domain, tick: usize) {
         let steer = [0., 0.3, -0.3][tick / 20 % 3];

@@ -53,7 +53,7 @@ fn capsule() -> Vec<Patch> {
         let a = open + (stop - open) * f64::from(i) / 12.;
         (x_edge - edge * a.cos(), r_edge + edge * a.sin())
     }));
-    let &(x, r) = line.last().unwrap();
+    let &(x, r) = line.last().expect("the line begins with the nose");
     let tip = 0.75;
     line.extend((1..=12).map(|i| {
         let s = f64::from(i) / 12.;
@@ -236,7 +236,7 @@ pub const DROP: Rig = Rig::new(
     "sky/raindrop-falls",
     "Atlas and others 1973, a fit to Gunn and Kinzer 1949",
     |b| {
-        let ground = Profile::of(&Planet::earth()).unwrap().at(0.);
+        let ground = Profile::of(&Planet::earth()).expect("Earth has air").at(0.);
         air::put(b, [("b-rain-v2mm", falling(&ground, 9.80665, 2e-3, 998.))]);
     },
 );

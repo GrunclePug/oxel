@@ -84,11 +84,11 @@ fn figure(svg: &mut String, shown: &Shown, x: f64, y: f64) {
         ] {
             for (a, b) in bones {
                 let ([x, y], [u, v]) = (p(a), p(b));
-                writeln!(svg, r#"<line x1="{x:.1}" y1="{y:.1}" x2="{u:.1}" y2="{v:.1}" stroke="{colour}" stroke-width="4"/>"#).unwrap();
+                writeln!(svg, r#"<line x1="{x:.1}" y1="{y:.1}" x2="{u:.1}" y2="{v:.1}" stroke="{colour}" stroke-width="4"/>"#).expect("a string takes any text");
             }
         }
         let [x, y] = p(Head);
-        writeln!(svg, r##"<circle cx="{x:.1}" cy="{y:.1}" r="10" fill="none" stroke="#111" stroke-width="3"/>"##).unwrap();
+        writeln!(svg, r##"<circle cx="{x:.1}" cy="{y:.1}" r="10" fill="none" stroke="#111" stroke-width="3"/>"##).expect("a string takes any text");
     }
 }
 
@@ -218,7 +218,7 @@ fn main() {
             })
             .collect();
         println!("momentum left over {left:?}\n");
-        std::fs::create_dir_all("captures/walker").unwrap();
+        std::fs::create_dir_all("captures/walker").expect("make captures/walker");
         let tall = if deep { 420 } else { 260 };
         let mut lines = String::new();
         for r in 0..4 {
@@ -227,12 +227,12 @@ fn main() {
                 lines,
                 r##"<line x1="0" x2="1420" y1="{y}" y2="{y}" stroke="#48c" stroke-width="2"/>"##
             )
-            .unwrap();
+            .expect("a string takes any text");
         }
         std::fs::write(
             format!("captures/walker/pool-{scene}.svg"),
             format!(r##"<svg xmlns="http://www.w3.org/2000/svg" width="1420" height="{}"><rect width="100%" height="100%" fill="#fff"/>{lines}{svg}</svg>"##, 4 * tall + 20),
         )
-        .unwrap();
+        .expect("write the strip");
     }
 }

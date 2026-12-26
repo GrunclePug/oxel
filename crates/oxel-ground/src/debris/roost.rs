@@ -5,9 +5,9 @@
 //! where they go as long as they press on it, and leaves with their speed
 //! where the tyre lifts off the ground.
 use super::{haze::Puff, *};
-use oxel_soil::native::{throw_of_dice, BULK_DENSITY};
+use oxel_soil::native::{BULK_DENSITY, throw_of_dice};
 use oxel_systems::math::{cross, dot, norm, rotate};
-use oxel_vehicle::{rigid::RADIUS, Cargo};
+use oxel_vehicle::{Cargo, rigid::RADIUS};
 
 /// Sweeping slower than this only smears the ground, m/s.
 const DRAG_ONLY: f64 = 0.5;

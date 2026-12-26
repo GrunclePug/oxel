@@ -1,5 +1,5 @@
 //! What time does to snow that rests, and how new snow lies.
-use super::{bonds::grown, Snow, G, ICE};
+use super::{G, ICE, Snow, bonds::grown};
 
 /// Resistance to settling in Pa s: `SETTLES (density/250) exp(0.1 cold + 0.023 density)`,
 /// with cold in degrees below zero (Vionnet and others 2012, the model Crocus, eq. 7,

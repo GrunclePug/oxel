@@ -46,7 +46,9 @@ fn clamps(long: f64, thin: f64, young: f64, upto: f64) -> [f64; 2] {
                 DVec3::new(-twist / STRETCH * p.y, c, -s).normalize(),
             )
         };
-        let to = |k: usize| screw(c.weave.flat(k).unwrap()).0 - c.x[k];
+        let to = |k: usize| {
+            screw(c.weave.flat(k).expect("a rectangle has all of its points")).0 - c.x[k]
+        };
         c.held = ends.iter().map(|k| (*k, to(*k).as_vec3a())).collect();
         wade(&mut c, tick(), MOST, Vec3A::ZERO, 0.05, &mut []);
         let off = flat

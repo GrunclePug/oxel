@@ -1,4 +1,4 @@
-use oxel_hydro::{immerse, Column, Immersion, Reaction, Spray, WaterDomain, WheelMemory};
+use oxel_hydro::{Column, Immersion, Reaction, Spray, WaterDomain, WheelMemory, immerse};
 use std::f64::consts::PI;
 
 const N: usize = 24;
@@ -260,10 +260,11 @@ fn rolled_bank_and_vertical_skin_use_the_actual_wetted_extent() {
         }
         let r = p.check(q, &mut WheelMemory::default());
         assert!(r.displaced_m3 > 0.);
-        assert!(p
-            .cells
-            .iter()
-            .all(|c| c.water.depth > 0. || c.displacement == 0.));
+        assert!(
+            p.cells
+                .iter()
+                .all(|c| c.water.depth > 0. || c.displacement == 0.)
+        );
     }
     q.axle = [0., 1., 0.];
     q.up = [-1., 0., 0.];
@@ -1595,10 +1596,11 @@ fn a_measured_open_ring_has_no_phase_seam_or_spin_timestep_bias() {
         let (p, r) = grooved(q, phase, &|_, _| q.lug_height);
         assert!(r.spray_m3 > 0.);
         assert!((r.spray_m3 / baseline.spray_m3 - 1.).abs() < 1e-10);
-        assert!(p
-            .drops
-            .iter()
-            .all(|d| (d.spray_strip[0] - 0.25 * q.width).abs() < 1e-10));
+        assert!(
+            p.drops
+                .iter()
+                .all(|d| (d.spray_strip[0] - 0.25 * q.width).abs() < 1e-10)
+        );
         let (_, blocked) = grooved(q, phase, &|_, _| 0.);
         assert_eq!(blocked.spray_m3, 0.);
     }

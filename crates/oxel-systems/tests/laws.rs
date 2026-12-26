@@ -206,7 +206,7 @@ fn of_time(name: &str) -> bool {
 
 /// The code of a line in words and signs, without its comment.
 fn words(line: &str) -> Vec<&str> {
-    let line = line.split("//").next().unwrap();
+    let line = line.split("//").next().expect("a split has a first part");
     let mut all = vec![];
     let mut rest = line.trim_start();
     while let Some(first) = rest.chars().next() {
@@ -291,7 +291,7 @@ fn sources(at: &Path, all: &mut Vec<PathBuf>) {
         return;
     };
     for entry in here {
-        sources(&entry.unwrap().path(), all);
+        sources(&entry.expect("read the folder of sources").path(), all);
     }
 }
 

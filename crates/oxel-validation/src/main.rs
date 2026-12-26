@@ -71,7 +71,7 @@ fn main() -> std::process::ExitCode {
         for c in &report.curves {
             let mut table = format!("{},{}\n", c.axes[0], c.axes[1]);
             for [x, y] in &c.points {
-                writeln!(table, "{x},{y}").unwrap();
+                writeln!(table, "{x},{y}").expect("a string takes any text");
             }
             let file = folder.join(format!(
                 "{}-{}.csv",
@@ -123,7 +123,12 @@ fn at_all_steps(words: &[String], slow: bool) -> std::process::ExitCode {
 /// the stack is full.
 fn side_by_side(rigs: &[&Rig], done: impl Fn(&Report) + Sync) -> Vec<Report> {
     let queue = Mutex::new(rigs.iter().enumerate());
-    let next = || queue.lock().unwrap().next();
+    let next = || {
+        queue
+            .lock()
+            .expect("no holder of the queue panicked")
+            .next()
+    };
     let work = || {
         std::iter::from_fn(next)
             .map(|(i, rig)| {

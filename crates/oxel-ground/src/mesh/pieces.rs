@@ -1,6 +1,6 @@
 //! The pieces of the ground that a picture shows, and what their vertices hold.
-use super::{asks::Bits, pack_coverage, unit, Cache, Level, HALF_CELL};
-use crate::{Location, Mesh, Vertex, CELL};
+use super::{Cache, HALF_CELL, Level, asks::Bits, pack_coverage, unit};
+use crate::{CELL, Location, Mesh, Vertex};
 use std::ops::Range;
 
 /// Squares along a side of a piece. At a vertex per cell it is as large as a tile.

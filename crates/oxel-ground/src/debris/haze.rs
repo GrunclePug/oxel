@@ -4,8 +4,8 @@
 //! if wet, dries.
 use super::*;
 use crate::others::Flying;
-use oxel_soil::native::{throw_of_dice, BULK_DENSITY};
-use oxel_systems::math::{dot, norm, rotate, Vec3};
+use oxel_soil::native::{BULK_DENSITY, throw_of_dice};
+use oxel_systems::math::{Vec3, dot, norm, rotate};
 
 /// Drops below this size are followed as mist.
 pub(super) const FINEST_DROP_M: f64 = 0.00015;

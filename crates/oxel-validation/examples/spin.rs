@@ -7,7 +7,12 @@ use std::collections::BTreeMap;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let number = |k: usize, other: f64| args.get(k).map_or(other, |s| s.parse().unwrap());
+    let number = |k: usize, other: f64| {
+        args.get(k).map_or(other, |s| {
+            s.parse()
+                .expect("speed, slip, seconds and load are numbers")
+        })
+    };
     let (speed, slip, seconds) = (number(1, 5.), number(2, 1.), number(3, 10.));
     let load = number(4, CORNER_WEIGHT);
     let beds = [

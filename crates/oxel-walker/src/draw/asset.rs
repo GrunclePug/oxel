@@ -93,7 +93,7 @@ fn number(v: &Value) -> Result<usize> {
     Ok(v.as_u64().context("missing number in the person")? as usize)
 }
 fn word(b: &[u8]) -> usize {
-    u32::from_le_bytes(b[..4].try_into().unwrap()) as usize
+    u32::from_le_bytes(b[..4].try_into().expect("four bytes")) as usize
 }
 
 impl Asset {
@@ -190,13 +190,23 @@ impl Asset {
                     let [nx, ny, nz] = [0, 1, 2].map(|k| short(normals[i], k));
                     out.points.push(Point {
                         position: std::array::from_fn(|k| {
-                            f32::from_le_bytes(positions[i][4 * k..4 * k + 4].try_into().unwrap())
+                            f32::from_le_bytes(
+                                positions[i][4 * k..4 * k + 4]
+                                    .try_into()
+                                    .expect("four bytes"),
+                            )
                         }),
                         normal: [nx, ny, nz, layer],
                         tangent: std::array::from_fn(|k| short(tangents[i], k)),
                         uv: std::array::from_fn(|k| short(uvs[i], k) as u16),
-                        joints: [joints[i].try_into().unwrap(), [0; 4]],
-                        weights: [weights[i].try_into().unwrap(), [0; 4]],
+                        joints: [
+                            joints[i].try_into().expect("four bytes for each point"),
+                            [0; 4],
+                        ],
+                        weights: [
+                            weights[i].try_into().expect("four bytes for each point"),
+                            [0; 4],
+                        ],
                     });
                     ensure!(
                         joints[i].iter().all(|&j| usize::from(j) < JOINTS),

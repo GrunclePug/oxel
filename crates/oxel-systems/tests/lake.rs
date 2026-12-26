@@ -1,6 +1,6 @@
 //! Tiles that change their level under a body at 100 m/s.
 #[path = "common/lake.rs"]
-#[allow(dead_code)]
+#[expect(dead_code, reason = "other tests share the file and use the rest")]
 mod lake;
 use lake::*;
 use oxel_systems::Time;

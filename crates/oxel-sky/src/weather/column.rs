@@ -127,7 +127,10 @@ impl Ground {
 
     /// Balances the skin between `light`, W/m2, the air and what lies below.
     /// Implicit, because the skin is thin.
-    #[expect(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "what the skin gets from above and below"
+    )]
     fn exchange(
         &mut self,
         facts: &Facts,

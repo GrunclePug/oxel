@@ -10,8 +10,8 @@
 //! their tops 12 cm under as with 8 cm of them out (Ehrlich and Nuttall 1969,
 //! Davidson Laboratory SIT-DL-69-1419).
 use crate::{
-    spatial::{dot, V},
     VISCOSITY,
+    spatial::{V, dot},
 };
 
 /// How much more an arch lets the lower half of a tyre hold on to the water than

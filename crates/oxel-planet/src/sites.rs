@@ -84,7 +84,7 @@ fn starts(g: &Globe) -> [(&'static str, V3); 4] {
             .into_par_iter()
             .map(|k| (score(k), k))
             .max_by(|a, b| a.0.total_cmp(&b.0))
-            .unwrap()
+            .expect("a globe has cells")
             .1;
         g.sphere.centre(id_of(g.level, k))
     };

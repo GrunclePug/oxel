@@ -1,12 +1,12 @@
 //! The water of 16 x 16 cells and the ground below it.
 use super::kernel::{
-    self, own, Field, Gain, Kernel, Pair, Rows, Slit, CELLS, LANES, ROOM, SIDE, WALL, WIDE,
+    self, CELLS, Field, Gain, Kernel, LANES, Pair, ROOM, Rows, SIDE, Slit, WALL, WIDE, own,
 };
 use super::lift::{Swell, Waves};
 use super::ties::{From, Ties};
-use super::{Body, Cargo, Cells, Place, Turn, Water, LONGEST, REACH, SHORTEST};
-use crate::relief::{Relief, SPAN};
+use super::{Body, Cargo, Cells, LONGEST, Place, REACH, SHORTEST, Turn, Water};
 use crate::Standing;
+use crate::relief::{Relief, SPAN};
 use oxel_systems::Step;
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -291,9 +291,8 @@ impl Chunk {
         if let Some([volume, x, z]) = self.waiting().map(|c| c.at(i)).filter(|c| *c != [0.; 3]) {
             let now = (depth + volume).max(0.);
             let wet = now >= f64::MIN_POSITIVE;
-            speed =
-                [(speed[0], x), (speed[1], z)]
-                    .map(|(v, push)| if wet { (v * depth + push) / now } else { 0. });
+            speed = [(speed[0], x), (speed[1], z)]
+                .map(|(v, push)| if wet { (v * depth + push) / now } else { 0. });
             depth = now;
         }
         Water {

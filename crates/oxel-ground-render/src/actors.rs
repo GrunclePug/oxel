@@ -45,7 +45,10 @@ pub struct Kit<'a> {
     pub support: &'a TextureView,
 }
 
-#[allow(unused_variables)]
+#[expect(
+    unused_variables,
+    reason = "the names tell an implementer what each default leaves out"
+)]
 pub trait Actors {
     /// Build pipelines. Runs once and again for every style. On an error,
     /// for example from [`checked`](super::checked), keep the previous ones:

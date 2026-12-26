@@ -2,7 +2,7 @@
 //! along the axle are affine functions of cosine, so integrating that
 //! cosine gives the exact area even when the film crosses two axial bins.
 use super::*;
-use crate::drum::{arched, ARCH};
+use crate::drum::{ARCH, arched};
 
 /// The water that the tyre drags along closes over its top until it stands out by
 /// `out`, from 0 to 1. For the rest of its weight the patch counts as covered.

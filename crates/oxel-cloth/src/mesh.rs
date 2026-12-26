@@ -110,7 +110,10 @@ impl Net {
                                 (false, false) => [1. - u - v, u, v],
                                 (false, true) => [1. - v, u + v - 1., 1. - u],
                             };
-                            let flat = |i: usize| sheet.flat[half[i]].unwrap() * f64::from(by[i]);
+                            let flat = |i: usize| {
+                                sheet.flat[half[i]].expect("a half has all of its corners")
+                                    * f64::from(by[i])
+                            };
                             net.flat.push(flat(0) + flat(1) + flat(2));
                             net.on.push((half.map(point), by));
                             let any = point(half[0]);

@@ -1,4 +1,4 @@
-use oxel_divide::{open, Divide, Scenario};
+use oxel_divide::{Divide, Scenario, open};
 use oxel_ground::{Location, Mesh};
 #[test]
 fn host_can_reuse_mesh_on_a_scenario_change() {
@@ -20,7 +20,7 @@ fn host_can_reuse_mesh_on_a_scenario_change() {
 
 #[test]
 fn symmetric_crest_has_no_rendered_cross_slope_at_a_patch_edge() {
-    use oxel_ground::{Material, CELL};
+    use oxel_ground::{CELL, Material};
     let mut world = open(Scenario::ProvingGround, 42);
     let p = Location::at_cell(-1, 0).translated([0.5 * CELL, 0., 0.5 * CELL]);
     // The first grains split the cells there and leave the ground as it is.
@@ -72,7 +72,7 @@ fn support(n: [f64; 3]) -> f64 {
 }
 #[test]
 fn settled_ejecta_keep_their_material_orientation_through_a_millimetre_camera_snap() {
-    use oxel_ground::{Brush, Controls, Material, Tool, CELL};
+    use oxel_ground::{Brush, CELL, Controls, Material, Tool};
     let mut w = open(Scenario::QuarryDig, 42);
     let q = Location::new(2., 0., 6.);
     w.set_observer(q);

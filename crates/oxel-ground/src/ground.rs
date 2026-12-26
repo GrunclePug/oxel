@@ -805,7 +805,7 @@ impl Residual {
         let Some((r, lower)) = levels.split_last_mut() else {
             return f(parent, i);
         };
-        let (shape, prev) = shapes.split_last_mut().unwrap();
+        let (shape, prev) = shapes.split_last_mut().expect("a shape for each level");
         let mut group = r.group(i, n, parent, shape);
         let indices = children(i, n);
         let mut changed = false;

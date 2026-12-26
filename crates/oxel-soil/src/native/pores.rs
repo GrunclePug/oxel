@@ -1,6 +1,6 @@
 //! How water sits in the pores of the four minerals, how hard it pulls the
 //! grains together and how fast it moves through them.
-use super::{measured, weighted, Layer, G};
+use super::{G, Layer, measured, weighted};
 use std::sync::LazyLock;
 
 pub const WATER_DENSITY: f64 = 1000.;

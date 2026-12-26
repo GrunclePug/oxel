@@ -113,7 +113,9 @@ impl Map {
         });
         self.at[place as usize] = tile;
         self.places.insert(tile, place);
-        let at = self.order(tile).unwrap_err();
+        let at = self
+            .order(tile)
+            .expect_err("a tile without a place is not in use");
         self.live.insert(at, place);
         self.meet(tile);
         place

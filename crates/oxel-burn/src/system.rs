@@ -236,7 +236,10 @@ fn book(spent: &mut Spent, e: &Engine, kg: f64, air: f64) {
         return;
     }
     let part = |name: &str| {
-        let i = GASES.iter().position(|g| *g == name).unwrap();
+        let i = GASES
+            .iter()
+            .position(|g| *g == name)
+            .expect("one of the gases");
         if e.lit {
             e.gas.shares[i] * MASS[i] / e.gas.mass * kg
         } else {

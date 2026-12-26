@@ -518,7 +518,10 @@ pub struct Test {
 impl Test {
     pub fn read(text: &str) -> Vec<Self> {
         let line = |l: &str| {
-            let v: Vec<f64> = l.split('\t').map(|x| x.parse().unwrap()).collect();
+            let v: Vec<f64> = l
+                .split('\t')
+                .map(|x| x.parse().expect("a number in every column"))
+                .collect();
             Self {
                 speed: rpm(v[0]),
                 torque: v[1],
