@@ -132,7 +132,7 @@ fn more_power_makes_it_faster_from_where_it_is() {
 #[test]
 fn much_more_power_hangs_more_engines_of_real_size_on_it() {
     let mut last = (0, 0., 0.);
-    for (total, count) in [(220e3, 2), (900e3, 2), (1.1e6, 3), (2.2e6, 5), (12e6, 6)] {
+    for (total, count) in [(220e3, 2), (900e3, 2), (1.1e6, 3), (2.2e6, 5), (10e6, 6)] {
         let (mut world, mut boat) = (lake(4.), Boat::landing_craft(Location::ZERO, 0.));
         run(&mut world, &mut boat, 1., IDLE, |_| {});
         tune(&mut boat, "hull/burden of larger engines", 1.);

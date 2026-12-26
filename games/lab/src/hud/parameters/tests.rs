@@ -403,6 +403,24 @@ fn a_configuration_of_an_older_version_says_what_is_gone() {
     run(&mut d, vec![]);
     assert_eq!(truth(&mut d, POWER), Value::Number(1.165e6));
 }
+/// More power than the game allows now is cut to the most, not refused.
+#[test]
+fn a_value_beyond_its_range_goes_to_the_end() {
+    let folder = Folder::new("beyond");
+    std::fs::create_dir_all(&folder.0).unwrap();
+    let json = format!(r#"{{"name":"rocket","values":{{"{POWER}":12e6}}}}"#);
+    std::fs::write(folder.0.join("rocket.json"), json).unwrap();
+    let mut d = open(&folder);
+    words(&mut d, "rocket");
+    press(&mut d, "Load");
+    let said = &d.hud.menu.said.as_ref().expect("a message").text;
+    assert_eq!(
+        said,
+        "“rocket” is loaded. 1 went to the end of their range."
+    );
+    run(&mut d, vec![]);
+    assert_eq!(truth(&mut d, POWER), Value::Number(10e6));
+}
 /// A line too long for the menu ends in dots, not in the middle of a letter.
 #[test]
 fn a_long_message_ends_in_dots() {

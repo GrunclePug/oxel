@@ -35,7 +35,7 @@ params! {
     pub struct Engine {
         /// Of all engines together at their propellers, at the rated speed. 100 kW are 134
         /// hp. More power comes from larger engines, and then from more of them.
-        pub total: f64 = 2. * MADE, "total power" [10e3..=12e6, unit::KILOWATT];
+        pub total: f64 = 2. * MADE, "total power" [10e3..=10e6, unit::KILOWATT];
         /// Outboards on the transom, side by side. More hang there when so many cannot give
         /// the total power.
         pub number: usize = 2, "number" [1.0..=MOST as f64, "", 1.];
