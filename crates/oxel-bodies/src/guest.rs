@@ -48,6 +48,8 @@ pub(crate) struct Guest {
     /// How it would have gone on from the start of the last tick with nothing but
     /// what its owner had told, m/s and rad/s.
     went: Option<Six>,
+    /// It does not move at all, as one that is parked.
+    stands: bool,
 }
 struct Stand {
     body: engine::RigidBodyHandle,
@@ -71,6 +73,7 @@ impl Guest {
             lasts: [0.; 6],
             due: [0.; 6],
             went: None,
+            stands: false,
         })
     }
     /// Goes on bearing what it bore in another form, such as that of a ship that folds its
@@ -96,14 +99,19 @@ impl Guest {
     pub fn begin(&mut self, due: Six, state: Option<&Body>, dt: f64) {
         let [mean, all] = std::mem::take(&mut self.gets);
         let took = std::array::from_fn(|k| self.due[k] + mean[k]);
-        let bore = state
-            .zip(self.went)
-            .map_or([0.; 6], |(now, went)| bore(now, &went, &took, &all));
+        let goes = state.map(|b| std::array::from_fn(|k| b.twist[k] + b.free[k]));
+        // One that is parked bears all of it.
+        self.stands = goes == Some([0.; 6]);
+        let bore = match state.zip(self.went) {
+            _ if self.stands => all,
+            Some((now, went)) => bore(now, &went, &took, &all),
+            None => [0.; 6],
+        };
         // What its owner bears for a sixth of a second is part of how it goes.
         let share = -(-6. * dt).exp_m1();
         self.lasts =
             std::array::from_fn(|k| self.lasts[k] + (bore[k] / dt - self.lasts[k]) * share);
-        self.went = state.map(|b| std::array::from_fn(|k| b.twist[k] + b.free[k]));
+        self.went = goes;
         self.due = due;
     }
     /// What its owner is to get, N s and N m s: on average over the tick, and all.
@@ -128,7 +136,9 @@ impl Guest {
         };
         // Its owner takes what lasts at the start of a tick, and what bears it
         // answers over the whole tick. So at the end it is too fast by half of it.
-        let more: Six = std::array::from_fn(|i| self.due[i] + 0.5 * dt * self.lasts[i]);
+        // One that is parked bears it without a move and is not too fast.
+        let half = if self.stands { 0. } else { 0.5 };
+        let more: Six = std::array::from_fn(|i| self.due[i] + half * dt * self.lasts[i]);
         let twist: Six = std::array::from_fn(|k| {
             state.twist[k]
                 + state.free[k]

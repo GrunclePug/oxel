@@ -184,6 +184,10 @@ fn a_load_lies_on_the_bed() {
         "{:?}",
         bodies.state(&world, one).unwrap().twist
     );
+    let parked = world.pose().position;
+    run(&mut world, 1., brake);
+    assert_eq!(world.pose().position, parked);
+    assert!(bodies.rests(&world, one));
 }
 /// A load that grips well stays where it lies when the pickup brakes hard. The
 /// bodies learn of the braking a tick later than the pickup.

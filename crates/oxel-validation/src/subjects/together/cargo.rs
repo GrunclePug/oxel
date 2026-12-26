@@ -109,10 +109,9 @@ pub fn strapped_crate(bench: &mut Bench) {
         .must();
     bench
         .near("parked: way of the pickup in 5 s", "mm", creeps, 0., 1.)
-        .must()
-        .gap("the steady push of the load keeps the pickup from parking, so it creeps");
+        .must();
     bench
-        .near("parked: bodies awake after 6 s", "1", awake, 0., 0.)
+        .near("parked: bodies awake after 7 s", "1", awake, 0., 0.)
         .must();
 
     let law = RUB.atan().to_degrees();
@@ -196,7 +195,8 @@ pub fn strapped_crate(bench: &mut Bench) {
 /// that are awake.
 fn parked() -> [f64; 3] {
     let (mut world, mut cargo) = Cargo::new(|_| 0.);
-    cargo.run(&mut world, 1., brake());
+    // Its springs give way under the load for more than a second.
+    cargo.run(&mut world, 2., brake());
     let from = world.pose().position;
     cargo.run(&mut world, 5., brake());
     let pose = world.pose();
