@@ -240,20 +240,12 @@ impl Patch {
         self.fade = (0..rim as usize + 1)
             .map(|i| (-(1. - i as f64 / rim).max(0.).powi(2) * rate * dt).exp() as f32)
             .collect();
-        for i in 0..n * n {
-            let side = |k: usize| {
-                if k <= n / 2 {
-                    k as f64
-                } else {
-                    k as f64 - n as f64
-                }
-            };
-            let k = side(i % n).hypot(side(i / n)) * 2. * PI / (n as f64 * self.cell);
+        let own = self.period();
+        let one = |k: f64| {
             let speed = (G * k * (k * depth).tanh()).sqrt();
             // The hull reads on by a straight line, which misses the turn of
             // a wave by the cube of its angle. A little friction outweighs it,
             // the same in a second however long the steps are.
-            let own = self.period();
             let less = (-RUB * (speed * own).powi(3) * dt / own).exp();
             let angle = speed * dt;
             let (s, c) = angle.sin_cos();
@@ -261,8 +253,11 @@ impl Patch {
             // height' = c height + s speed/g potential; potential' = ...
             let ratio = if k > 0. { speed / G } else { 0. };
             let back = if k > 0. { s / ratio } else { G * dt };
-            self.turn[i] = [c as f32, (s * ratio) as f32, back as f32];
-        }
+            [c as f32, (s * ratio) as f32, back as f32]
+        };
+        let all = alike(n, self.cell, one);
+        self.turn.clear();
+        self.turn.extend(all);
     }
     /// A wave stirs the water down to a depth of one over its number. Of a
     /// hull that reaches further down it feels only the upper part, which is
@@ -272,17 +267,17 @@ impl Patch {
             return;
         }
         self.reached = self.sunk;
-        let n = self.n;
-        for i in 0..n * n {
-            let side = |k: usize| k.min(n - k) as f64;
-            let k = side(i % n).hypot(side(i / n)) * 2. * PI / (n as f64 * self.cell);
-            let x = k * self.sunk;
-            self.reach[i] = if x > 1e-6 {
+        let sunk = self.sunk;
+        let all = alike(self.n, self.cell, |k| {
+            let x = k * sunk;
+            if x > 1e-6 {
                 ((1. - (-x).exp()) / x) as f32
             } else {
                 1.
-            };
-        }
+            }
+        });
+        self.reach.clear();
+        self.reach.extend(all);
     }
     /// Takes the mean of the loads pressed so far.
     fn gather(&mut self, share: f64) {
@@ -521,6 +516,20 @@ impl Patch {
     pub fn surface(&self, x: f64, z: f64) -> f64 {
         self.look(|i| self.height[i], x, z)
     }
+}
+
+/// Something for each wave of a square that hangs on its number alone. Eight waves have
+/// the same, so it is asked an eighth as often.
+fn alike<T: Copy>(n: usize, cell: f64, of: impl Fn(f64) -> T) -> impl Iterator<Item = T> {
+    let place = |a: usize, b: usize| b * (b + 1) / 2 + a;
+    let known: Vec<T> = (0..=n / 2)
+        .flat_map(|b| (0..=b).map(move |a| (a as f64).hypot(b as f64)))
+        .map(|k| of(k * 2. * PI / (n as f64 * cell)))
+        .collect();
+    (0..n * n).map(move |i| {
+        let [a, b] = [i % n, i / n].map(|k| k.min(n - k));
+        known[place(a.min(b), a.max(b))]
+    })
 }
 
 /// Two real fields share one transform: apart and together again, for a wave
