@@ -10,6 +10,7 @@ repository.workspace = true
 
 [dependencies]
 rayon.workspace = true
+rustfft.workspace = true
 oxel-soil.workspace = true
 oxel-systems.workspace = true
 

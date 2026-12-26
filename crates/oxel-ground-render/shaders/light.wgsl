@@ -114,7 +114,7 @@ fn solar_disc(ray:vec3f) -> vec3f {
     let delta=length(ray-frame.solar.xyz);
     let area=3.14159265*(theta*theta+0.2*width*width);
     // Eyes used to the dusk would see more than the picture can hold.
-    return min(frame.insolation.rgb * ((1.-smoothstep(theta-width, theta+width,delta))/area),vec3f(6.5e4))*(1.-frame.cloud.w);
+    return min(frame.insolation.rgb * ((1.-smoothstep(theta-width, theta+width,delta))/area),vec3f(6.5e4));
 }
 fn transmission(d:vec3f)->vec3f {
     return exp(-frame.extinction.rgb*length(d));

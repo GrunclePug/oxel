@@ -17,7 +17,9 @@ use egui::Key;
 use glam::{DQuat, DVec3};
 use oxel_boat::Wake;
 use oxel_bodies::Bodies;
-use oxel_ground::{Controls, Domain, Location, TruckPose, systems::params::Params};
+use oxel_ground::{
+    Controls, Domain, Location, TruckPose, burn::blast::Blast, systems::params::Params,
+};
 use oxel_ground_render::{Flame, Part, SolidVertex};
 use oxel_validation_scenes::scene::Seen;
 use std::{collections::BTreeSet, sync::Arc};
@@ -233,6 +235,8 @@ pub struct Shown {
     pub flight: Option<Arc<ship::Dials>>,
     /// What burns behind its engines, and which of them each comes from.
     pub flames: Vec<(usize, Flame)>,
+    /// How its engines blow at the air behind them.
+    pub blasts: Vec<Blast>,
     /// The dry ground below them and its normal.
     pub ground: Option<(Location, [f64; 3])>,
 }
@@ -260,6 +264,7 @@ impl Shown {
             person: None,
             flight: None,
             flames: vec![],
+            blasts: vec![],
             ground: None,
         }
     }

@@ -4,7 +4,7 @@
 
 ## What it computes
 
-- **Light and sky**: Clear-sky and spherical-planet Rayleigh, aerosol, and ozone scattering (Henyey-Greenstein phase, Schueler's fit to Chapman's function), overcast attenuation (Kasten & Czeplak 1980), octahedral diffuse irradiance moments, and optional moving-sky and cloud-deck tables from `oxel_ground::sky`.
+- **Light and sky**: Clear-sky and spherical-planet Rayleigh, aerosol, and ozone scattering (Henyey-Greenstein phase, Schueler's fit to Chapman's function), overcast attenuation (Kasten & Czeplak 1980), octahedral diffuse irradiance moments, and optional moving sky tables, and clouds as volumes that a thread lets live (`oxel_ground::sky::billows`), lit through several turns of the light (Wrenninge et al. 2013).
 - **Opaque surfaces**: Reversed-Z rendering (`NEAR = 0.01` m to `FAR = 8192` m), 4-sample opaque coverage resolve or optional 1-sample G-buffer (motion, depth, world normal, albedo/roughness), 4-cascade shadow maps, optional baked SH2 ambient-occluder volumes, isotropic GGX / height-correlated Smith BRDF with pre-integrated VNDF reflectance LUT and Schlick Fresnel, relief/imprint parallax, and AgX tone mapping.
 - **Water and underwater**: Snell refraction and Fresnel reflection, screen-space reflection march, Young-Laplace meniscus, wakes, swells, churned foam, Beer-Lambert and two-stream Kubelka-Munk absorption/backscattering (Pope & Fry 1997, Morel 1974, Kirk 1984, Babin et al. 2003, Petzold), refractive sun caustics, underwater silt/bubble clouds, and split-lens above/below water compositing.
 - **Airborne matter, weather, flames, and globe**: Froxel volumetric haze with multi-scattering approximation; instanced clods, crumbs, and thrown water sheets/drops/veils (Marshall-Palmer / Villermaux drop distributions, Culick sheet retraction); precipitation streaks and flakes (frame-rate invariant from 15 to 240 steps/s, with flow interpolation tested from 30 to 250 Hz); raymarched jets (`Flame`); and cube-sphere planet patches (`Globe`, `Skin`).
@@ -37,5 +37,5 @@ Requires `oxel-ground` (mesh, vertices, particles, imprints, foam, swell, precip
 
 - Requires a `wgpu` adapter supporting `max_sampled_textures_per_shader_stage >= 24` (Vulkan, Metal, Direct3D 12; above base WebGPU's 16).
 - `Meter` requires `Features::TIMESTAMP_QUERY`; deep-print early-Z optimization uses `Features::SHADER_EARLY_DEPTH_TEST` when available.
-- Volumetric haze froxels cover 0.8 m to 140 m from the eye; cloud decks are a single base layer that fades out 600–1000 m above base.
+- Volumetric haze froxels cover 0.8 m to 140 m from the eye; clouds come from a box of 12.8 km that repeats itself, in cells of 100 m, and are drawn half as fine as the picture. Water and gloss mirror them without their small shapes. The globe from afar has none.
 - Fixed per-frame slot caps: 4 `WAKES`, 2 `CHURNS`, 5 `OCCLUDERS`; `Crowd` allows up to 256 coats and 4 detail levels per shape.

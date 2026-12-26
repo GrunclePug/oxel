@@ -4,10 +4,16 @@
 use crate::maps::Climate;
 use oxel_ground::{
     Domain, Location,
-    sky::{Outlook, Passing, Sky, outlook::Clouds, passing, pattern::OCTAVES},
-    systems::Time,
+    burn::blast::Blast,
+    sky::{
+        Outlook, Passing, Sky,
+        billows::{Blow, Habit},
+        outlook::Clouds,
+        passing,
+    },
+    systems::{Time, params, params::unit},
 };
-use oxel_ground_render::{Day, Skylight};
+use oxel_ground_render::{CloudLook, Day, Skylight};
 use std::thread::JoinHandle;
 
 const DAY: f64 = 86_400.;
@@ -78,6 +84,21 @@ impl std::fmt::Display for Outside {
     }
 }
 
+params! {
+    /// The clouds, whoever set the weather.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Tuning {
+        /// Share of the sky that they cover on a dry day by hand.
+        pub cover: f64 = 0.25, "cover by hand" [0.0..=0.95, unit::PERCENT, 0.05];
+        /// Of the weather by hand, over the lowest land.
+        pub base: f64 = 1000., "base by hand" [200.0..=4e3, "m", 50.];
+        /// How they grow.
+        pub habit: Habit = Habit::default(), "growth";
+        /// How they are drawn.
+        pub look: CloudLook = CloudLook::default(), "look";
+    }
+}
+
 /// The sky of a tick, for the frames.
 #[derive(Clone)]
 pub struct Seen {
@@ -106,7 +127,7 @@ impl Seen {
         }
     }
     /// Its light for somebody at a place.
-    pub fn light(&self, eye: Location, lag: f64) -> Skylight {
+    pub fn light(&self, eye: Location, lag: f64, tuned: &Tuning) -> Skylight {
         let t = self.at(lag);
         let now = self.sky.at(t);
         let day = Day {
@@ -116,29 +137,53 @@ impl Seen {
         Skylight {
             day: Some(day),
             clouds: self.sky.clouds(t),
-            waves: waves(self.pace),
+            pace: self.pace,
+            blows: Vec::new(),
+            habit: tuned.habit,
+            look: tuned.look,
             eye,
             time: t.seconds(),
         }
     }
 }
-/// The clouds of weather that somebody set by hand, under the sun of the map.
-pub fn by_hand(clouds: Clouds, eye: Location, time: f64) -> Skylight {
+/// What the exhaust of an engine does to the air that the clouds are in. A third of it is
+/// vapour, about as much as burnt kerosene makes.
+pub fn blow(clouds: &Clouds, blast: &Blast) -> Blow {
+    const VAPOUR: f64 = 0.33;
+    const AIR: f64 = 280.;
+    let Blast { from, way, plume } = blast;
+    let warmth = plume.gamma / (plume.gamma - 1.).max(0.1) * plume.r;
+    let heat = plume.flow * warmth * (plume.t0 - AIR).max(0.);
+    let force = way.map(|w| w * plume.force);
+    // It has slowed down and drawn in air by here.
+    let wide = 20. * plume.exit;
+    let at = from.translated(way.map(|w| w * wide));
+    clouds.blow(at, force, wide, [heat, VAPOUR * plume.flow])
+}
+/// The clouds of weather that somebody set by hand, under the sun of the map, which lies
+/// in such a `climate`.
+pub fn by_hand(
+    mut clouds: Clouds,
+    climate: &Climate,
+    tuned: &Tuning,
+    eye: Location,
+    time: f64,
+) -> Skylight {
+    clouds.base = tuned.base;
+    if clouds.cover < 1. {
+        clouds.cover = tuned.cover;
+    }
     Skylight {
         day: None,
-        clouds,
-        waves: waves(1.),
+        clouds: clouds.over_land_at(&climate.site()),
+        pace: 1.,
+        blows: Vec::new(),
+        habit: tuned.habit,
+        look: tuned.look,
         eye,
         time,
     }
 }
-/// Clouds drift by at some 10 m/s. Those that would be gone within three seconds of the
-/// game count as their mean, or the light would flicker.
-fn waves(pace: f64) -> usize {
-    let large = 64e3 / (3. * 10. * pace.max(1.));
-    (1. + large.log2()).clamp(1., (OCTAVES - 1) as f64) as usize
-}
-
 /// The sky over the world of a [`Field`](crate::field::Field).
 #[derive(Default)]
 pub struct Overhead {
@@ -255,10 +300,6 @@ mod tests {
             ..mild
         };
         assert_eq!(snowy.to_string(), "-8 °C, snow 0.4 mm/h, wind 4 m/s");
-    }
-    #[test]
-    fn small_clouds_do_not_rush_by() {
-        assert_eq!([1., 60., 1000.].map(waves), [8, 6, 2]);
     }
     #[test]
     fn days_and_hours_have_names() {

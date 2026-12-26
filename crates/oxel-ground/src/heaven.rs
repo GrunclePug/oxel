@@ -198,7 +198,15 @@ impl Domain {
         let [rain, snow] = self.set_to_fall();
         let falls = rain + snow;
         let cover = if falls > 0. { 1. } else { FAIR };
-        Clouds::by_hand(&self.bed.debris.flow, now.seconds(), cover, BY_HAND, falls)
+        let t = oxel_sky::ground::ZERO + self.forcing.air_temp_c;
+        Clouds::by_hand(
+            &self.bed.debris.flow,
+            now.seconds(),
+            cover,
+            BY_HAND,
+            falls,
+            t,
+        )
     }
     /// Rain and snow of [`Self::set_weather`], kg/(m2 s).
     fn set_to_fall(&self) -> [f64; 2] {

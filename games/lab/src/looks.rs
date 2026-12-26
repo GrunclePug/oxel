@@ -53,7 +53,7 @@ fn survey() -> Style {
             return mix(vec3f(0.36,0.58,0.76),vec3f(0.95,0.94,0.90),smoothstep(0.65,0.68,w.view.y*-w.n.y)); }"
             .into(),
         sky: "fn style_sky(ray:vec3f)->vec3f { return vec3f(0.95,0.94,0.90); }".into(),
-        clouds: "fn style_clouds(ray:vec3f,clear:vec3f,seen:vec2f,air:vec3f,through:vec3f)->vec3f { return clear; }".into(),
+        clouds: "fn style_clouds(ray:vec3f,clear:vec3f,cloud:vec4f)->vec3f { return clear; }".into(),
         air: "fn style_air(p:vec3f,c:vec3f)->vec3f {
             return mix(vec3f(0.95,0.94,0.90),c,exp(-distance(p,frame.eye.xyz)*0.0009)); }"
             .into(),

@@ -108,7 +108,7 @@ pub struct Frame {
     solar: Vec4,
     pub(super) falls: [Vec4; 12],
     pub(super) roofs: [[Vec4; 3]; 2],
-    pub(super) deck: [Vec4; 8],
+    pub(super) deck: [Vec4; super::deck::WORDS],
     pub(super) weather: [Vec4; crate::weathered::BLOCK],
     tuning: [[f32; 4]; 8],
 }

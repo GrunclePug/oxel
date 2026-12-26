@@ -272,14 +272,8 @@ fn clouds_shade_the_ground_that_they_hide_from_the_sun() {
         .renderer
         .set_style(&stage.gpu, shade, &mut ())
         .unwrap();
-    let Sun { azimuth, elevation } = Sun::default();
-    let ((s, c), (up, across)) = (
-        f64::from(azimuth).to_radians().sin_cos(),
-        f64::from(elevation).to_radians().sin_cos(),
-    );
     let clouds = stage.world.clouds();
     let mut lit = Vec::new();
-    // So near to each other that the maps have their middle elsewhere every second time.
     for i in 0..16 {
         let target = Location::new(f64::from(i) * 500. - 4000., 0.5, 6000.);
         let camera = Orbit {
@@ -294,7 +288,10 @@ fn clouds_shade_the_ground_that_they_hide_from_the_sun() {
         let sky = Skylight {
             day: None,
             clouds: clouds.clone(),
-            waves: 8,
+            pace: 1.,
+            blows: vec![],
+            habit: Default::default(),
+            look: Default::default(),
             eye: camera.eye(),
             time: 0.,
         };
@@ -310,7 +307,7 @@ fn clouds_shade_the_ground_that_they_hide_from_the_sun() {
         } else {
             ((code + 0.055) / 1.055).powf(2.4)
         };
-        let sun = 1. - clouds.hides(target, [s * across, up, c * across], 8);
+        let sun = stage.renderer.sunlit(&clouds, target);
         assert!(
             (shown - sun).abs() < 0.1,
             "{target:?}: {shown:.2} in the picture and {sun:.2}"

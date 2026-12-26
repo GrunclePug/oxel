@@ -2,6 +2,7 @@
 //! that wheels, dust, rotors, plants and the picture all ask the same thing for
 //! any place, height and time in between, and none of them waits.
 use crate::air::{Air, Profile};
+use crate::billows::{Blow, Order};
 use crate::light::Light;
 use crate::near::LEVELS;
 use crate::pattern::{OCTAVES, Pattern};
@@ -62,29 +63,80 @@ pub struct Clouds {
     spots: [Light; 2],
     /// m/s to the east and north.
     drifts: [f64; 2],
+    /// For those who let them grow.
+    order: Order,
 }
 impl Clouds {
     /// Clouds of weather that somebody set by hand: heaps of fair weather that cover a
     /// share of the sky, or one closed layer out of which `rain` falls everywhere.
     /// `flow` is the wind as it blows `age` seconds after the beginning, and they
-    /// drift with it. No sun belongs to them, see [`Self::hides`].
-    pub fn by_hand(flow: &Flow, age: f64, cover: f64, base: f64, rain: f64) -> Self {
+    /// drift with it. No sun belongs to them, see [`Self::hides`]. It is `t` K warm.
+    pub fn by_hand(flow: &Flow, age: f64, cover: f64, base: f64, rain: f64, t: f64) -> Self {
         let site = Site::default();
         let aloft = |[x, z]: [f64; 2]| {
             let [east, _, north] = site.compass([FREE * x, 0., FREE * z]);
             [east, north]
         };
         let [x, _, z] = flow.wind().mean(10.);
+        let [east, _, north] = site.compass([x, 0., z]);
+        let drifts = aloft([x, z]);
         Self {
             site,
+            order: Order {
+                t,
+                base,
+                cover,
+                rain,
+                drift: drifts,
+                ground: [east, north],
+                ..Order::default()
+            },
             pattern: Pattern::fair(aloft(flow.way()), age),
             cover,
             base,
             rain,
             showers: 0.,
             spots: Default::default(),
-            drifts: aloft([x, z]),
+            drifts,
         }
+    }
+    /// Those of another part of the Earth, so that not every land has the same ones
+    /// over it.
+    pub fn over_land_at(mut self, site: &Site) -> Self {
+        const DEGREE: f64 = 111e3;
+        let far = [site.longitude, site.latitude].map(|d| DEGREE * d);
+        self.pattern.shift(far);
+        self
+    }
+    /// The weather in which they grow, for [`Flock`](crate::billows::Flock).
+    pub fn order(&self) -> Order {
+        Order {
+            cover: self.cover,
+            base: self.base,
+            ..self.order
+        }
+    }
+    /// Whether the land around a place of [`Self::within`] has more moisture for them, 1,
+    /// or less, -1.
+    pub fn moist(&self, within: [f64; 2]) -> f64 {
+        self.pattern.favours(within, self.cover).tanh()
+    }
+    /// Something that blows at a place of the map with a force in its axes, N, and brings
+    /// heat, W, and vapour, kg/s. `wide` is how far around it works, m.
+    pub fn blow(&self, at: Location, force: [f64; 3], wide: f64, brings: [f64; 2]) -> Blow {
+        let [east, north] = self.within(at);
+        Blow {
+            at: [east, north, at.local[1]],
+            wide,
+            force: self.towards(force),
+            heat: brings[0],
+            vapour: brings[1],
+        }
+    }
+    /// The way to a light in the axes of the map as metres to the east, north and up.
+    pub fn towards(&self, way: [f64; 3]) -> [f64; 3] {
+        let [east, up, north] = self.site.compass(way);
+        [east, north, up]
     }
     /// As they were some seconds before, for a frame between two ticks.
     pub fn ago(mut self, seconds: f64) -> Self {
@@ -260,15 +312,29 @@ impl Outlook {
             f64::INFINITY
         };
         let ([x, z], [then_x, then_z]) = (from.moved(), to.moved());
+        let (base, moment) = (mix(now.base, then.base, s), self.at(t));
+        let drifts = [(then_x - x) / lasts, (then_z - z) / lasts];
         Clouds {
             site: a.site,
+            order: Order {
+                pressure: moment.pressure,
+                t: moment.t[0],
+                base,
+                cover: spell.cloud,
+                rain: spell.rain,
+                showers: spell.showers,
+                firm: spell.firm,
+                drift: spell.wind,
+                ground: moment.u[1],
+                sunlight: moment.light.level(),
+            },
             pattern: from.part(to, s),
             cover: spell.cloud,
-            base: mix(now.base, then.base, s),
+            base,
             rain: spell.rain,
             showers: spell.showers,
-            spots: self.at(t).spots,
-            drifts: [(then_x - x) / lasts, (then_z - z) / lasts],
+            spots: moment.spots,
+            drifts,
         }
     }
     /// The wind with its gusts, for whoever asks about many places at one time.

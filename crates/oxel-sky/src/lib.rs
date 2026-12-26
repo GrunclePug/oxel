@@ -3,6 +3,7 @@
 //! body. No renderer, no map, no vehicle.
 pub mod above;
 pub mod air;
+pub mod billows;
 pub mod body;
 pub mod cover;
 pub mod gas;
@@ -24,6 +25,7 @@ pub mod wind;
 
 pub use above::Above;
 pub use air::{Air, Profile};
+pub use billows::Billows;
 pub use cover::Cover;
 pub use lately::Lately;
 pub use look::{Paint, Veil};

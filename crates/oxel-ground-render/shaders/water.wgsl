@@ -28,7 +28,7 @@ fn water_reflect(p:vec3f,n:vec3f,ray:vec3f) -> vec3f {
     // excluding the submerged bed and the below-ground sky.
     let above=vec3f(ray.x,max(ray.y,0.),ray.z);
     let environment=above/max(length(above),1e-6);
-    let far_color=style_sky(environment);
+    let far_color=sky_mirrored(p,environment);
     if frame.settings.y<=1.5 || ray.y<=0. {return far_color;}
     // March close to the surface in small intervals. The near field
     // includes thin silhouettes whose apparent elevation can be much

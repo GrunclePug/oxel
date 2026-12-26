@@ -48,6 +48,8 @@ const DRIES: f64 = 0.5;
 const HAZE: f64 = 0.10;
 /// Heights in which haze and dust thin out by a factor e, m.
 const HAZY: f64 = 1500.;
+/// The levels of the near air, from 130 to 800 m, whose humidity swells it.
+const HAZE_FEELS: std::ops::Range<usize> = 5..9;
 const DUSTY: f64 = 10e3;
 /// Fog is no higher than this, m. Above it are clouds, which the weather counts.
 const FOGGY: f64 = 300.;
@@ -646,7 +648,12 @@ impl Sky {
             return Veil::new(Default::default(), false, radius, ground);
         };
         let (t, q) = (near.t(0), near.q[0]);
-        let humid = (q / saturated(t, near.p)).clamp(0., 0.98);
+        // The haze stands in all of the stirred air, not in the dew at the ground.
+        let humid = |i: usize| {
+            let lighter = (-LEVELS[i] * near.gravity * near.rho / near.p).exp();
+            near.q[i] / saturated(near.t(i), near.p * lighter)
+        };
+        let humid = (HAZE_FEELS.map(humid).sum::<f64>() / HAZE_FEELS.len() as f64).clamp(0., 0.98);
         let (water, _) = vapour_glow(q * near.p / 62.2, t);
         // Its grains swell in moist air.
         let haze = HAZE * water / HAZY * (0.5 / (1. - humid)).max(1.).sqrt();
