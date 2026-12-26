@@ -122,19 +122,25 @@ fn transmission(d:vec3f)->vec3f {
 }
 /// Only what is `away` metres and more towards the sun blocks it.
 fn cascade_sample(coord:vec3f, layer:i32, away:f32, first:i32) -> f32 {
-    let uv = coord.xy * vec2f(0.5, -0.5) + 0.5;
-    let dx = frame.settings.w * vec2f(0.39, 1.08);
-    let dz = vec2f(dx.y, -dx.x);
     // Reverse the light-space scale so the contact bias stays in metres.
     let m = frame.light[layer];
     let z = coord.z - away*length(vec3f(m[0].z,m[1].z,m[2].z));
     if z <= 0. || z >= 1. { return 1.; }
-    let at = first + layer;
-    return (textureSampleCompareLevel(shadow_map,shadow_sampler,uv+dx,at,z) +
-            textureSampleCompareLevel(shadow_map,shadow_sampler,uv-dx,at,z) +
-            textureSampleCompareLevel(shadow_map,shadow_sampler,uv+dz,at,z) +
-            textureSampleCompareLevel(shadow_map,shadow_sampler,uv-dz,at,z)) * 0.25;
+    let texel = frame.settings.w;
+    let at = (coord.xy * vec2f(0.5, -0.5) + 0.5) / texel;
+    let base = floor(at+0.5);
+    let s = at+0.5-base;
+    let i = first + layer;
+    // Weights that follow the place within a texel, so that no texel shows as a square: a tent
+    // three texels wide by four samples (Castano 2013). A wider one loses the shade of leaves.
+    let wa = 3.-2.*s;
+    let wb = 1.+2.*s;
+    let a = (base-0.5+(2.-s)/wa-1.)*texel;
+    let b = (base-0.5+s/wb+1.)*texel;
+    return (wa.x*wa.y*shadow_tap(vec2f(a.x,a.y),i,z)+wb.x*wa.y*shadow_tap(vec2f(b.x,a.y),i,z)
+           +wa.x*wb.y*shadow_tap(vec2f(a.x,b.y),i,z)+wb.x*wb.y*shadow_tap(vec2f(b.x,b.y),i,z))*(1./16.);
 }
+fn shadow_tap(uv:vec2f, layer:i32, z:f32)->f32 { return textureSampleCompareLevel(shadow_map,shadow_sampler,uv,layer,z); }
 const SHADOW_BIAS = array<f32,CASCADES>(0.014,0.075,0.32,1.5);
 // Offset along the normal, constant and slope-scaled, in metres.
 const SHADOW_LIFT = array<vec2f,CASCADES>(vec2f(0.011,0.027),vec2f(0.066,0.16),vec2f(0.3,0.75),vec2f(1.5,3.4));

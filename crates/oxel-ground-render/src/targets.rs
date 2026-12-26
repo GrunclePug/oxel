@@ -1,7 +1,8 @@
 use super::{gpu::*, meter::Meter};
 use wgpu::*;
 
-pub const SHADOW_SIZE: u32 = 2048;
+/// Texels along a side. With 2048 they show as steps in the shade of leaves. A map has 38 MB.
+pub const SHADOW_SIZE: u32 = 3072;
 pub const CASCADES: usize = 4;
 
 fn whole(texture: &Texture) -> TextureView {

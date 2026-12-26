@@ -1229,6 +1229,72 @@ fn blocks(
     }));
     solids
 }
+/// The shade of tree tops comes from a map whose texels are centimetres wide. Its edges must not
+/// show them as steps: the shade of leaves was made of squares.
+#[test]
+fn an_edge_of_shade_from_high_up_has_no_steps() {
+    let mut stage = Stage::new();
+    stage.world = Domain::new_empty(|_: [f64; 2]| Column::default());
+    let shade = Style {
+        light: "fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f { return vec3f(sun); }".into(),
+        ..matt([1.; 3], "return behind_at(uv);")
+    };
+    stage
+        .renderer
+        .set_style(&stage.gpu, shade, &mut ())
+        .unwrap();
+    // The texels lie along the way of the sun and so at an angle to the edge.
+    let (azimuth, elevation) = (27_f64, 50_f64);
+    stage.renderer.set_sun(
+        &stage.gpu,
+        Sun {
+            azimuth: azimuth as f32,
+            elevation: elevation as f32,
+        },
+    );
+    let (up, flat) = elevation.to_radians().sin_cos();
+    let (x, z) = azimuth.to_radians().sin_cos();
+    let away = 20.;
+    let board = Location::new(away * flat * x, away * up, away * flat * z);
+    let mut board = blocks(&stage, [6., 0.05, 3.], [1.; 3], [board]);
+    // Its shade ends near z = 3, in the middle of the picture.
+    let camera = Orbit {
+        target: Location::new(0., 0., 3.),
+        yaw: 0.,
+        pitch: 1.45,
+        range: 8.,
+        following: false,
+        align: false,
+        glance: 0.,
+    };
+    let image = stage.among(&camera, SIZE, &[], &mut board).unwrap();
+    // Where each column of the picture turns from light to dark, in parts of a pixel.
+    let edge: Vec<f64> = (40..SIZE[0] - 40)
+        .map(|x| {
+            let value = |y: u32| f64::from(image.get_pixel(x, y)[1]) - 127.5;
+            let y = (1..SIZE[1])
+                .find(|&y| value(y - 1) * value(y) <= 0. && value(y - 1) != value(y))
+                .expect("an edge in each column");
+            f64::from(y) - value(y) / (value(y) - value(y - 1))
+        })
+        .collect();
+    let n = edge.len() as f64;
+    let middle = edge.iter().sum::<f64>() / n;
+    let along = |i: usize| i as f64 - 0.5 * (n - 1.);
+    let slope = edge
+        .iter()
+        .enumerate()
+        .map(|(i, y)| along(i) * y)
+        .sum::<f64>()
+        / (0..edge.len()).map(|i| along(i).powi(2)).sum::<f64>();
+    let off = edge
+        .iter()
+        .enumerate()
+        .map(|(i, y)| (y - middle - slope * along(i)).powi(2));
+    let steps = (off.sum::<f64>() / n).sqrt();
+    println!("an edge of shade is {steps:.3} pixels off a line");
+    assert!(steps < 0.12, "steps of {steps:.3} pixels");
+}
 /// Mean linear green of level ground from above, by a finish that shows a quarter of the light.
 fn light_of(stage: &mut Stage, style: Style) -> f64 {
     stage
