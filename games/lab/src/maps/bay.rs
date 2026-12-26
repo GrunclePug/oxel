@@ -84,7 +84,11 @@ fn ground(at: Location) -> f64 {
     })
 }
 fn site(place: Location) -> Site {
-    Site::of(&HERE.ground.column(place.cell))
+    let land = HERE.ground.column(place.cell);
+    Site {
+        grown: Some(land.turf),
+        ..Site::of(&land)
+    }
 }
 /// Shares of the kinds in a wood, by the warmth of the year in °C and by how high it is
 /// over the sea, m.

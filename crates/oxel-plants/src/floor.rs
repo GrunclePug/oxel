@@ -35,6 +35,9 @@ pub struct Site {
     pub paved: f64,
     /// How much of it feet and wheels wore down long ago, 0 to 1.
     pub trodden: f64,
+    /// Shares under green grass, dry grass, moss and litter, where the land knows them by its
+    /// climate. Without them they follow from the rest.
+    pub grown: Option<[f64; 4]>,
 }
 impl Site {
     pub fn of(land: &Column) -> Self {
@@ -48,6 +51,7 @@ impl Site {
             slope: 0.,
             paved: land.asphalt,
             trodden: 0.,
+            grown: None,
         }
     }
 }
@@ -183,7 +187,9 @@ impl Chances {
         let holds = smooth(0.01, 0.08, depth)
             * (1. - site.paved).clamp(0., 1.)
             * smooth(0.0, 0.25, site.above)
-            * (1. - smooth(0.7, 1.1, site.slope));
+            * (1. - smooth(0.7, 1.1, site.slope))
+            // No herb stands alone where the land has nothing at all, as on a beach.
+            * site.grown.map_or(1., |g| smooth(0.05, 0.6, g.iter().sum()));
         let gravel = part(0);
         let coarse = gravel + part(1);
         // From a dry ridge to a wet hollow. Loam holds water that runs out of sand.
@@ -215,6 +221,17 @@ impl Chances {
         detail: f64,
     ) -> [f64; 4] {
         let field = |size, salt| Field::new(at, size, salt, detail);
+        if let Some([green, dry, moss, litter]) = site.grown {
+            // The same patches, with the means of the land.
+            let part = |some: f64, all: f64| if all > 1e-6 { some / all } else { 0. };
+            let bare = 1. - green - dry;
+            let grass = field(3.1, 2).share(green + dry);
+            let straw = grass * field(5.3, 3).share(part(dry, green + dry));
+            let moss_here = (1. - grass) * field(1.9, 4).share(part(moss, bare));
+            let left = 1. - grass - moss_here;
+            let litter = left * field(1.3, 5).share(part(litter, bare - moss));
+            return [grass - straw, straw, moss_here, litter];
+        }
         let [_, pine, birch, oak] = crowns.kinds;
         // Below spruce that closes over it only needles lie.
         let grass = field(3.1, 2).share(

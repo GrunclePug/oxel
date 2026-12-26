@@ -13,6 +13,7 @@ const LOAM: Site = Site {
     slope: 0.,
     paved: 0.,
     trodden: 0.,
+    grown: None,
 };
 const SHADY: Crowns = Crowns {
     shade: 0.6,
@@ -90,6 +91,35 @@ fn nothing_grows_on_roads_on_rock_or_in_the_lake() {
         let all = |f: &Floor| f.turf().iter().sum::<f64>() + f.fern + f.bilberry + f.logs;
         assert_eq!(mean(&site, &SHADY, all), 0., "{site:?}");
     }
+}
+/// A planet knows by its climate how much grows. Grass stood on a beach once that it showed
+/// bare from afar.
+#[test]
+fn the_land_says_how_much_grows() {
+    let given = [0.25, 0.10, 0.15, 0.20];
+    let site = Site {
+        grown: Some(given),
+        ..LOAM
+    };
+    for (k, share) in given.into_iter().enumerate() {
+        let near = mean(&site, &SHADY, |f| f.turf()[k]);
+        assert!((near - share).abs() < 0.04, "share {k}: {near} for {share}");
+        let far = cover(Location::ZERO, &site, &SHADY, Season::Summer, 1000.).turf()[k];
+        assert!(
+            (far - share).abs() < 0.04,
+            "from afar {k}: {far} for {share}"
+        );
+    }
+    let beach = Site {
+        grown: Some([0.; 4]),
+        soil: [0.05, 2., 0.05, 0.],
+        ..LOAM
+    };
+    let all = |f: &Floor| {
+        let stands = f.fern + f.bilberry + f.heather + f.sorrel + f.logs + f.stumps;
+        f.turf().iter().sum::<f64>() + stands + f.seedlings.iter().sum::<f64>()
+    };
+    assert_eq!(mean(&beach, &Crowns::default(), all), 0.);
 }
 /// A square kilometre has the colour of what lies on it.
 #[test]
