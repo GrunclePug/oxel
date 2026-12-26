@@ -21,7 +21,7 @@ use oxel_plants::{
     Tree,
     floor::Site,
     forest::{Drawn, Forest, Found},
-    grove::{Cover, Lush, Stem, Tile},
+    grove::{Cover, Grove, Lush, Stem, Tile},
     math::DVec3,
 };
 use std::{collections::BTreeMap, sync::Arc};
@@ -31,12 +31,25 @@ use std::{collections::BTreeMap, sync::Arc};
 pub struct Plan {
     /// By itself, the same in every game.
     pub cover: fn(Location) -> Option<Cover>,
+    /// Whether a tree finds a hold right there, where `cover` only knows the land around.
+    pub holds: Option<fn(Location) -> bool>,
     /// One by one, with the way each is turned.
     pub single: fn() -> Vec<(Tree, Location, f64)>,
     /// Elevation of the soil before anybody touched it.
     pub ground: fn(Location) -> f64,
+    /// The same within a hand's breadth, for eyes that are far away.
+    pub far: Option<fn(Location) -> f64>,
     /// What the ground is like for plants that grow on it.
     pub site: fn(Location) -> Site,
+}
+impl Plan {
+    fn grove(&self, lush: Lush) -> Grove {
+        let grove = Grove::new(SEED, self.cover).turned(lush);
+        match self.holds {
+            Some(holds) => grove.where_it_holds(holds),
+            None => grove,
+        }
+    }
 }
 const SEED: u64 = 11;
 /// A height as the world samples it, between the middles of four cells.
@@ -132,7 +145,7 @@ impl Params for Woods {
 impl Woods {
     pub fn new(world: &mut Domain, plan: &'static Plan) -> Self {
         let forest = Forest::join(world);
-        forest.grow(world, SEED, plan.cover);
+        forest.settle(world, plan.grove(Lush::default()));
         for (tree, at, yaw) in (plan.single)() {
             forest.plant(world, tree, at, yaw);
         }

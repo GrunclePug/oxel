@@ -17,8 +17,10 @@ use oxel_plants::{
 
 pub const PLAN: Plan = Plan {
     cover,
+    holds: None,
     single,
     ground,
+    far: None,
     site,
 };
 

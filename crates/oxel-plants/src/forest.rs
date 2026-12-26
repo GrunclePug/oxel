@@ -164,10 +164,11 @@ impl Forest {
         seed: u64,
         rule: impl Fn(Location) -> Option<Cover> + Send + Sync + 'static,
     ) {
-        world
-            .graph_mut()
-            .edit(&self.woods)
-            .grow(Grove::new(seed, rule));
+        self.settle(world, Grove::new(seed, rule));
+    }
+    /// The same with a grove that is there already.
+    pub fn settle(&self, world: &mut Domain, grove: Grove) {
+        world.graph_mut().edit(&self.woods).grow(grove);
     }
     /// Let more, older or fewer trees grow at the same places. Those that somebody moved or
     /// planted stay, and none comes where a body is.

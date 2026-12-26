@@ -171,7 +171,7 @@ impl Trees {
             seed: 0,
         });
         Self {
-            grove: Grove::new(SEED, plan.cover).turned(lush),
+            grove: plan.grove(lush),
             single: single.collect(),
             known: HashMap::new(),
         }

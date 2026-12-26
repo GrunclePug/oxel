@@ -2,7 +2,7 @@
 //! the world, worked out beside the frames, so far ones cost the world
 //! nothing. Those that moved come from the world piece by piece.
 use super::{
-    Line, Plan, SEED, Seen,
+    Line, Plan, Seen,
     class::{Class, Drawing, corners, pictures},
 };
 use oxel_ground::{CELL, Location, systems::Time};
@@ -12,7 +12,7 @@ use oxel_ground_render::{
 };
 use oxel_plants::{
     forest::{Canopy, Drawn, Edge, Held, looks},
-    grove::{Grove, Lush, Name, SIDE, Stem, Tile, corner, tile_of},
+    grove::{Lush, Name, SIDE, Stem, Tile, corner, tile_of},
     math::{DQuat, DVec3, dvec3},
     shape::{Detail, Part, plate, sawn, wound},
     sway::{Gusts, Sway, Swing},
@@ -27,6 +27,10 @@ use std::{
 /// From how near on trees need their finest shapes, m, unless somebody wants them finer. Those
 /// begin to show at half of that, on the finest screen.
 const FINE: f64 = 100.;
+/// Within this distance tiles are whole, m. Those beyond lack trees lower than so much, m,
+/// which are as small there as a grass blade at one's feet.
+const WHOLE: f64 = 330.;
+const LOW: f64 = 3.5;
 const HANDS: usize = 4;
 /// So many tiles and shapes at most wait for a frame, and it takes no more shapes. The hands
 /// are faster than a frame. All shapes of a wood at once are most of a gigabyte, which stays
@@ -45,6 +49,8 @@ struct One {
 }
 struct Patch {
     count: u64,
+    /// Whether it has the low ones too, or they have been asked for.
+    whole: bool,
     ones: Vec<One>,
     canopy: Canopy,
     /// Share of the sky over the ground between them.
@@ -54,7 +60,8 @@ struct Patch {
 }
 enum Job {
     Pictures,
-    Tile(Tile),
+    /// With the low trees or without them.
+    Tile(Tile, bool),
     /// Its shape, or the finest level of that.
     Class(Class, bool),
 }
@@ -76,7 +83,7 @@ struct Open {
     pictures: bool,
     shapes: VecDeque<Class>,
     finest: VecDeque<Class>,
-    tiles: VecDeque<Tile>,
+    tiles: VecDeque<(Tile, bool)>,
     over: bool,
 }
 impl Open {
@@ -87,7 +94,7 @@ impl Open {
         let shape = self.shapes.pop_front().map(|c| Job::Class(c, false));
         shape
             .or_else(|| self.finest.pop_front().map(|c| Job::Class(c, true)))
-            .or_else(|| self.tiles.pop_front().map(Job::Tile))
+            .or_else(|| self.tiles.pop_front().map(|(t, whole)| Job::Tile(t, whole)))
     }
 }
 /// Threads that work out tiles and shapes beside the frames.
@@ -105,7 +112,7 @@ impl Hands {
         let hand = |_| {
             let (open, finished, gpu) = (open.clone(), finished.clone(), gpu.clone());
             std::thread::spawn(move || {
-                let grove = Grove::new(SEED, plan.cover).turned(lush);
+                let grove = plan.grove(lush);
                 loop {
                     let (jobs, asked) = &*open;
                     let idle = |o: &mut Open| {
@@ -124,8 +131,16 @@ impl Hands {
                             let pictures = pictures.expect("the embedded pictures are whole");
                             Done::Pictures(Box::new(pictures))
                         }
-                        Some(Job::Tile(tile)) => {
-                            Done::Tile(tile, patch(plan, tile, 0, &grove.stand(tile), winter))
+                        Some(Job::Tile(tile, whole)) => {
+                            let stems = if whole {
+                                grove.stand(tile)
+                            } else {
+                                grove.stand_far(tile, LOW)
+                            };
+                            let rough = if whole { None } else { plan.far };
+                            let ground = rough.unwrap_or(plan.ground);
+                            let patch = patch(ground, tile, 0, &stems, winter);
+                            Done::Tile(tile, Patch { whole, ..patch })
                         }
                         Some(Job::Class(class, finest)) => {
                             let Drawing {
@@ -164,7 +179,7 @@ impl Hands {
         let (jobs, asked) = &*self.open;
         let mut jobs = jobs.lock().expect("no hand has failed");
         match job {
-            Job::Tile(tile) => jobs.tiles.push_back(tile),
+            Job::Tile(tile, whole) => jobs.tiles.push_back((tile, whole)),
             Job::Class(class, false) => jobs.shapes.push_back(class),
             Job::Class(class, true) => jobs.finest.push_back(class),
             Job::Pictures => jobs.pictures = true,
@@ -197,7 +212,13 @@ fn reach(far: f64) -> i128 {
 fn within([x, z]: [i128; 2], reach: i128) -> bool {
     x * x + z * z <= reach * reach
 }
-fn patch(plan: &Plan, tile: Tile, count: u64, stems: &[Stem], winter: bool) -> Patch {
+fn patch(
+    ground: fn(Location) -> f64,
+    tile: Tile,
+    count: u64,
+    stems: &[Stem],
+    winter: bool,
+) -> Patch {
     let from = corner(tile);
     let area = (SIDE as f64 * CELL).powi(2);
     let covered: f64 = stems
@@ -207,7 +228,7 @@ fn patch(plan: &Plan, tile: Tile, count: u64, stems: &[Stem], winter: bool) -> P
     let sky = 1. - 0.75 * (covered / area).min(1.) as f32;
     let one = |stem: &Stem| {
         let mut at = stem.at.relative_to(from);
-        at[1] = (plan.ground)(stem.at);
+        at[1] = ground(stem.at);
         let class = Class::of(&stem.tree, looks(stem.seed), winter);
         let copy = Copy {
             at: at.map(|v| v as f32),
@@ -226,6 +247,7 @@ fn patch(plan: &Plan, tile: Tile, count: u64, stems: &[Stem], winter: bool) -> P
     };
     Patch {
         count,
+        whole: true,
         ones: stems.iter().map(one).collect(),
         canopy: Canopy::of(stems.iter().map(|s| &s.tree), area),
         sky,
@@ -304,7 +326,9 @@ impl Grown {
         let now = Some((moment.epoch, moment.winter, seen.lush));
         if self.now != now {
             let same = self.plan.is_some_and(|plan| std::ptr::eq(plan, seen.plan))
-                && self.now.is_some_and(|n| (n.1, n.2) == (moment.winter, seen.lush));
+                && self
+                    .now
+                    .is_some_and(|n| (n.1, n.2) == (moment.winter, seen.lush));
             if same {
                 self.regrow(moment.eye, moment.picture.woods.far);
             } else {
@@ -393,7 +417,7 @@ impl Grown {
     /// The nearest tiles that are missing or out of date, a few at a time.
     fn ask_tiles(&mut self, hands: &mut Hands, seen: &Seen, eye: Location, far: f64) {
         let here = tile_of(eye);
-        let reach = reach(far);
+        let [reach, all] = [far, WHOLE].map(reach);
         let around = Some((here, reach));
         let moved = std::mem::replace(&mut self.around, around) != around;
         if moved {
@@ -405,7 +429,7 @@ impl Grown {
             if near && self.patches.get(tile).is_none_or(|p| p.count != *count) {
                 // At once: a tree that starts to move must not stand there twice.
                 let patch = patch(
-                    seen.plan,
+                    seen.plan.ground,
                     *tile,
                     *count,
                     stems,
@@ -425,23 +449,26 @@ impl Grown {
         for z in -reach..=reach {
             for x in -reach..=reach {
                 let tile = [here[0] + x, here[1] + z];
-                if within([x, z], reach) && !self.patches.contains_key(&tile) {
+                let lacks = |p: &Patch| !p.whole && within([x, z], all);
+                if within([x, z], reach) && self.patches.get(&tile).is_none_or(lacks) {
                     missing.push((x * x + z * z, tile));
                 }
             }
         }
         missing.sort_unstable();
-        for (_, tile) in missing {
-            // Holds the place until it is there.
-            let empty = Patch {
+        for (far, tile) in missing {
+            let whole = far <= all * all;
+            // Holds the place until it is there. One that was seen from afar stays until then.
+            let held = self.patches.entry(tile).or_insert(Patch {
                 count: 0,
+                whole,
                 ones: vec![],
                 canopy: Canopy::default(),
                 sky: 1.,
                 still: None,
-            };
-            self.patches.insert(tile, empty);
-            hands.ask(Job::Tile(tile));
+            });
+            held.whole = whole;
+            hands.ask(Job::Tile(tile, whole));
         }
     }
     /// Puts a tile in the place of what it was before. Whoever stands on both goes on
@@ -469,7 +496,7 @@ impl Grown {
                 if self
                     .patches
                     .get(&tile)
-                    .is_some_and(|p| p.count == patch.count)
+                    .is_some_and(|p| p.count == patch.count && p.whole == patch.whole)
                 {
                     patch
                         .ones
@@ -873,15 +900,15 @@ mod tests {
     fn shapes_are_made_before_farther_tiles() {
         let class = Class::of(&(lake().single)()[0].0, 0, false);
         let mut open = Open {
-            tiles: [[0, 0], [0, 1]].into(),
+            tiles: [([0, 0], true), ([0, 1], false)].into(),
             ..Open::default()
         };
-        assert!(matches!(open.next(), Some(Job::Tile([0, 0]))));
+        assert!(matches!(open.next(), Some(Job::Tile([0, 0], true))));
         open.finest.push_back(class);
         open.shapes.push_back(class);
         assert!(matches!(open.next(), Some(Job::Class(_, false))));
         assert!(matches!(open.next(), Some(Job::Class(_, true))));
-        assert!(matches!(open.next(), Some(Job::Tile([0, 1]))) && open.next().is_none());
+        assert!(matches!(open.next(), Some(Job::Tile([0, 1], false))) && open.next().is_none());
     }
     /// Shapes take room on the graphics card and time before a wood is whole. There were 692 of
     /// them once, most of a gigabyte.
@@ -889,7 +916,7 @@ mod tests {
     fn a_whole_wood_shares_few_shapes() {
         for map in ["lake", "snow"] {
             let plan = maps::find(map).unwrap().woods.unwrap();
-            let grove = Grove::new(SEED, plan.cover);
+            let grove = plan.grove(Lush::default());
             let far = (Picture::default().woods.far / (SIDE as f64 * CELL)).ceil() as i128;
             let tiles = (-far..=far).flat_map(|x| (-far..=far).map(move |z| [x, z]));
             let (mut stems, mut classes) = (0, HashSet::new());

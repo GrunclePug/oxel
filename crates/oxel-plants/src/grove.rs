@@ -122,8 +122,12 @@ pub type Rule = dyn Fn(Location) -> Option<Cover> + Send + Sync;
 pub struct Grove {
     seed: u64,
     rule: Box<Rule>,
+    /// Whether a tree finds a hold right there, if the rule does not know.
+    holds: Option<Box<Holds>>,
     lush: Lush,
 }
+/// Whether a tree can stand at a place.
+pub type Holds = dyn Fn(Location) -> bool + Send + Sync;
 pub fn tile_of(at: Location) -> Tile {
     at.cell.map(|c| c.div_euclid(SIDE))
 }
@@ -207,7 +211,16 @@ impl Grove {
         Self {
             seed,
             rule: Box::new(rule),
+            holds: None,
             lush: Lush::default(),
+        }
+    }
+    /// For a land that is slow to work out: then the rule may answer for the few metres around
+    /// a place, and `holds` is asked once for each tree that could stand.
+    pub fn where_it_holds(self, holds: impl Fn(Location) -> bool + Send + Sync + 'static) -> Self {
+        Self {
+            holds: Some(Box::new(holds)),
+            ..self
         }
     }
     /// The same places with more, older or fewer trees. One keeps its name as long as it stands.
@@ -216,6 +229,14 @@ impl Grove {
     }
     /// All trees of a tile.
     pub fn stand(&self, tile: Tile) -> Vec<Stem> {
+        self.taller(tile, 0.)
+    }
+    /// The same for eyes that are far away: without layers whose trees are lower than that, m.
+    /// Some few of them may turn out to have no hold when one comes near.
+    pub fn stand_far(&self, tile: Tile, least: f64) -> Vec<Stem> {
+        self.taller(tile, least.max(1e-3))
+    }
+    fn taller(&self, tile: Tile, least: f64) -> Vec<Stem> {
         let first = tile.map(|t| t * PLACES);
         const EDGE: i128 = AROUND + OFF;
         let wide = (PLACES + 2 * EDGE) as usize;
@@ -260,6 +281,14 @@ impl Grove {
                 if layer.stems <= 0. || layer.mix.is_empty() || !fields[k].stays(x, z, gaps[k]) {
                     continue;
                 }
+                if least > 0.
+                    && layer
+                        .mix
+                        .iter()
+                        .all(|(kind, _)| Tree::lit(kind, layer.years, layer.open).height < least)
+                {
+                    continue;
+                }
                 let own = fields[k].all[z * wide + x];
                 // Stems of the layers above are as thick as those are old.
                 let nearest = |j: usize| {
@@ -293,7 +322,11 @@ impl Grove {
                     }
                 }
                 // None on a road that begins within the block.
-                if shut || (self.rule)(own.at).is_none() {
+                let holds = || match &self.holds {
+                    Some(holds) => least > 0. || holds(own.at),
+                    None => (self.rule)(own.at).is_some(),
+                };
+                if shut || !holds() {
                     continue;
                 }
                 let name = Name {
@@ -423,6 +456,37 @@ mod tests {
             let [x, _, _] = stem.at.relative_to(corner([3, 5]));
             assert!(!(10. ..14.).contains(&x), "{x} is on the road");
         }
+    }
+    /// What one sees from afar is what stands there when one comes near, but for the saplings.
+    #[test]
+    fn a_wood_from_afar_is_the_same_wood() {
+        use std::sync::{Arc, atomic::*};
+        let layers = |_: Location| {
+            let layer = |stems, years| Layer::new(vec![(&SPRUCE, 1.)], stems, years);
+            Some(Cover::of([layer(300., 60.), layer(300., 8.)]))
+        };
+        let wood = Grove::new(7, layers);
+        let (all, far) = (wood.stand([3, 5]), wood.stand_far([3, 5], 3.5));
+        let names = |stems: &[Stem]| stems.iter().map(|s| s.name).collect::<Vec<_>>();
+        let tall = names(&all[..]);
+        assert!(far.len() > 20 && far.len() < all.len());
+        assert!(names(&far).iter().all(|n| tall.contains(n)));
+        // Exactly the layer of the low ones is missing.
+        let is_low = |n: &Name| n.place >= (PLACES * PLACES) as u32;
+        assert!(tall.iter().all(|n| names(&far).contains(n) != is_low(n)));
+        // Where only the place itself says whether it holds one, that is asked for near trees
+        // alone, and once for each.
+        let asked = Arc::new(AtomicUsize::new(0));
+        let count = asked.clone();
+        let wood = Grove::new(7, layers).where_it_holds(move |at| {
+            count.fetch_add(1, Ordering::Relaxed);
+            at.relative_to(corner([3, 5]))[0] < 18.
+        });
+        assert_eq!(wood.stand_far([3, 5], 3.5).len(), far.len());
+        assert_eq!(asked.load(Ordering::Relaxed), 0);
+        let near = wood.stand([3, 5]);
+        assert_eq!(asked.load(Ordering::Relaxed), all.len());
+        assert!(near.len() < all.len() && near.iter().all(|s| tall.contains(&s.name)));
     }
     #[test]
     fn a_wood_can_have_more_and_older_trees() {
