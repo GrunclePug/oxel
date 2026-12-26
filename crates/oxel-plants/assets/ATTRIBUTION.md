@@ -25,3 +25,23 @@
 | `spruce-twigs`, `pine-twigs` | needles modelled, no scan in them | this project | |
 
 The scans were cut into patches that meet along the line where they differ least, so that they tile. They were scaled to their size in nature and recoloured to the species. The height and normals of the photographs come from their light and dark. Stems, buds, catkins and the fine roots in `soil` were modelled.
+
+## Forest floor
+
+`tools/plants/floor_fetch.py` downloads the scans, `floor_cut.py` cuts the leaves apart, `floor_pictures.py` and `floor_solids.py` (in Blender 5.3) draw and thin them out, and `floor_pack.py` makes `floor-1`, `floor-2` and `floor.bin`. Every source is CC0.
+
+| What | Source | Author |
+|---|---|---|
+| tall and dry grass | blades and heads of [Foliage001](https://ambientcg.com/a/Foliage001), [Foliage002](https://ambientcg.com/a/Foliage002), [Foliage005](https://ambientcg.com/a/Foliage005) | Lennart Demes |
+| short grass | [Grass Bermuda 01](https://polyhaven.com/a/grass_bermuda_01), [Foliage007](https://ambientcg.com/a/Foliage007) | Rico Cilliers, Lennart Demes |
+| fern | fronds of [Fern 02](https://polyhaven.com/a/fern_02) as the leaflets of a lady fern | Rob Tuytel, Rico Cilliers |
+| celandine, dandelion, nettle | [Celandine 01](https://polyhaven.com/a/celandine_01), [Dandelion 01](https://polyhaven.com/a/dandelion_01), [Nettle Plant](https://polyhaven.com/a/nettle_plant) | Rob Tuytel, Rico Cilliers |
+| bilberry, young birch and oak | leaves of [LeafSet014](https://ambientcg.com/a/LeafSet014), [LeafSet016](https://ambientcg.com/a/LeafSet016) on twigs modelled here | Lennart Demes |
+| young spruce | [Fir Sapling](https://polyhaven.com/a/fir_sapling) | Rob Tuytel, Rico Cilliers |
+| moss | shoots of [Moss 01](https://polyhaven.com/a/moss_01), some thousand to a cushion | Rob Tuytel |
+| dead leaves and twigs | [LeafSet009](https://ambientcg.com/a/LeafSet009), [LeafSet012](https://ambientcg.com/a/LeafSet012), [LeafSet014](https://ambientcg.com/a/LeafSet014), [StickSet001](https://ambientcg.com/a/StickSet001) | Lennart Demes |
+| stones | [Rock Moss Set 02](https://polyhaven.com/a/rock_moss_set_02) | Kless Gyzen |
+| stump, log, branches, bark | [Tree Stump 01](https://polyhaven.com/a/tree_stump_01), [Dead Tree Trunk 02](https://polyhaven.com/a/dead_tree_trunk_02), [Dry Branches Medium 01](https://polyhaven.com/a/dry_branches_medium_01), [Bark Debris 01](https://polyhaven.com/a/bark_debris_01) | Rob Tuytel, Jenelle van Heerden, Rico Cilliers, Greg Zaal |
+| heather, wood sorrel, needles, cones | modelled, no scan in them | this project |
+
+Colours were changed to those of the species, and of leaves that have lain for a winter.
