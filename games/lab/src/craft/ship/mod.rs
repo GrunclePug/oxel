@@ -23,12 +23,16 @@ use oxel_bodies::Bodies;
 use oxel_ground::{
     Domain, Ground, Guest, Location,
     burn::{blast::Blast, plume::Plume},
-    systems::{Body, Look, Port, Push, Slot, Time, pieces::Pieces},
+    systems::{
+        Body, Look, Port, Push, Slot, Time,
+        params::{Params, Tuned},
+        pieces::Pieces,
+    },
 };
 use oxel_ground_render::{Flame, Part, SolidVertex};
 use oxel_space::{
     Auto, Bubble, CREEP, Controls, Design, Flight, Free, Instruments, Jet, Kind, News, Nose, Pose,
-    Power, Set, Ship, VACUUM, compass,
+    Power, Set, Ship, SpaceParams, VACUUM, compass,
 };
 use std::{
     collections::VecDeque,
@@ -237,6 +241,9 @@ struct Vessel {
     blasts: Vec<(Port<Look<Blast>>, Slot)>,
     blasts_active: bool,
     ground_capped: bool,
+    /// Tunable flight, autopilot and ship parameters.
+    params: Tuned<SpaceParams>,
+    fitted: u64,
     /// What is solid of it and of what fell off.
     hulls: Vec<hull::Kept>,
 }
@@ -290,7 +297,19 @@ impl Vessel {
             blasts: vec![],
             blasts_active: false,
             ground_capped: false,
+            params: Tuned::new(SpaceParams::default()),
+            fitted: 0,
             hulls: vec![],
+        }
+    }
+    fn sync_params(&mut self) {
+        let p = *self.params;
+        if let Some(f) = &mut self.flight {
+            f.pilot.params = p.pilot;
+            f.ship.params = p.ship;
+        }
+        if let Some(auto) = &mut self.auto {
+            auto.params = p.auto;
         }
     }
     fn say(&mut self, what: impl Into<String>) {
@@ -369,11 +388,15 @@ impl Vessel {
                     (self.throttle, self.climb, self.nose) = (0., 0., 0);
                 }
                 None if booster => {
-                    self.auto = Some(Auto::launch(90_f64.to_radians(), 180e3));
+                    let mut auto = Auto::launch(90_f64.to_radians(), 180e3);
+                    auto.params = self.params.auto;
+                    self.auto = Some(auto);
                     (self.throttle, self.climb, self.nose) = (0., 0., 0);
                 }
                 None if !stands => {
-                    self.auto = Some(Auto::land());
+                    let mut auto = Auto::land();
+                    auto.params = self.params.auto;
+                    self.auto = Some(auto);
                     (self.throttle, self.climb, self.nose) = (0., 0., 0);
                 }
                 None => {
@@ -758,6 +781,7 @@ impl Craft for Vessel {
         self.placed += 1;
         if self.made.aloft {
             self.flight = Some(Box::new(orbiting(self.made.design.clone())));
+            self.sync_params();
             return;
         }
         let mut f = Flight::standing(
@@ -788,6 +812,7 @@ impl Craft for Vessel {
         let height = feet.fold(f64::NEG_INFINITY, f64::max);
         f.ship.put(DVec3::ZERO, DVec3::Y * height, q);
         self.flight = Some(Box::new(f));
+        self.sync_params();
     }
     /// A new one from the works stands where the first one stood.
     fn recover(&mut self, world: &mut Domain, _: Location, _: f64) {
@@ -796,10 +821,16 @@ impl Craft for Vessel {
     }
     fn steer(&mut self, helm: Option<&Helm>, dt: f64) {
         self.elapsed += dt;
+        if self.params.news(&mut self.fitted) {
+            self.sync_params();
+        }
         if let Some(helm) = helm {
             self.press(helm);
         }
         self.pilot(helm, dt);
+    }
+    fn params(&mut self) -> Option<&mut dyn Params> {
+        Some(&mut self.params)
     }
     fn moves(&mut self) -> Moves<'_> {
         if self.is_near() {

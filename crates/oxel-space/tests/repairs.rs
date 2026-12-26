@@ -614,4 +614,11 @@ fn numbers_can_be_tuned() {
         turned.push(f.ship.at.w.length());
     }
     assert!((turned[1] / turned[0] - 0.5).abs() < 0.05, "{turned:?}");
+
+    let mut tuned = oxel_systems::params::Tuned::new(SpaceParams::default());
+    let mut board = oxel_systems::params::Board::default();
+    board.read(&mut tuned);
+    assert!(board.rows.len() >= 30, "only {} rows", board.rows.len());
+    let astray: Vec<_> = board.astray().map(|r| r.path.clone()).collect();
+    assert!(astray.is_empty(), "defaults outside range: {astray:?}");
 }

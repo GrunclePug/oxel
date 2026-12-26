@@ -1053,9 +1053,9 @@ impl Ship {
             && self.wring == DVec3::ZERO
             && (self.lies() || self.afloat);
         let still = if self.lies() {
-            self.params.still
+            [self.params.still_speed, self.params.still_spin]
         } else {
-            self.params.drifts
+            [self.params.drift_speed, self.params.drift_spin]
         };
         if !quiet || fastest[0] > still[0] || fastest[1] > still[1] {
             self.still = 0.;

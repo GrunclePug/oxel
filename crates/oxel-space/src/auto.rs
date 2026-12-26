@@ -224,7 +224,7 @@ impl Auto {
         match self.step {
             Step::Climb => {
                 f.legs(false);
-                let [height, most, bend] = p.lean;
+                let (height, most, bend) = (p.turn_height, p.turn_angle.to_degrees(), p.turn_bend);
                 let mut rise =
                     90. - most * ((i.altitude - 300.).max(0.) / height).min(1.).powf(bend);
                 if i.altitude > height {
