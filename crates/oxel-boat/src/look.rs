@@ -156,6 +156,19 @@ impl Shape {
                 self.plate(&face, paint);
             }
         }
+        if cut <= 0. {
+            return;
+        }
+        // The cut corners, where three cut edges meet.
+        for i in 0..8 {
+            let side = |k: usize| if i >> k & 1 == 0 { 1. } else { -1. };
+            let sides = DVec3::from_array(std::array::from_fn(side));
+            let mut face = axes.map(|a| place(sides * (half - DVec3::splat(cut) + a * cut)));
+            if sides.x * sides.y * sides.z < 0. {
+                face.reverse();
+            }
+            self.plate(&face, paint);
+        }
     }
     pub fn boxed(&mut self, low: DVec3, high: DVec3, cut: f64, paint: Paint) {
         self.block(
@@ -895,6 +908,26 @@ mod tests {
             assert!(
                 wrong < 0.01 * all,
                 "shape {i} is inside out over {wrong} of {all}"
+            );
+        }
+    }
+    /// Each edge of a box belongs to two triangles, which run along it in opposite ways.
+    #[test]
+    fn a_block_is_closed() {
+        let mut s = Shape::default();
+        let half = DVec3::new(0.5, 1., 2.);
+        s.block(DVec3::ONE, half, 0.25, DQuat::IDENTITY, WHITE);
+        let at = |t: u32| s.corners[t as usize].position.map(f32::to_bits);
+        let mut edges = std::collections::HashMap::new();
+        for t in s.triangles.chunks(3) {
+            for k in 0..3 {
+                *edges.entry((at(t[k]), at(t[(k + 1) % 3]))).or_insert(0) += 1;
+            }
+        }
+        for ((a, b), n) in &edges {
+            assert!(
+                *n == 1 && edges.get(&(*b, *a)) == Some(&1),
+                "{a:?} to {b:?}"
             );
         }
     }
