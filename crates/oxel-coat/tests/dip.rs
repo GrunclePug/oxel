@@ -42,7 +42,7 @@ impl Bed for Flat {
             ground: -at[1],
             water: self.water - at[1],
             flow: [0.; 3],
-            murk: 0.,
+            murk: [0.; 4],
         })
     }
     fn top(&self, at: Vec3, deep: f32) -> (Stock, f32) {

@@ -4,7 +4,9 @@
 // stands in drops until they meet.
 struct Thing {
     paint: vec4f,  // colour, linear, and roughness
-    size: vec4f,   // 1/width, 1/height of the picture in texels, metal, width of a texel in m
+    // 1/width, 1/height of the picture in texels, metal, width of a texel in m. Metal below
+    // zero means that somebody else draws the thing, and here comes only what lies on it.
+    size: vec4f,
 }
 @group(1) @binding(0) var coat_maps: texture_2d_array<f32>;
 @group(1) @binding(1) var coat_sampler: sampler;
@@ -29,7 +31,7 @@ struct CoatOut {
 }
 fn coat_place(a: CoatIn) -> vec3f {
     let deep = textureSampleLevel(coat_maps, coat_sampler, a.home * thing.size.xy, 0, 0.).x;
-    return a.position + a.lift * deep;
+    return a.position + a.lift * (deep + select(0., 2e-4, thing.size.z < 0.));
 }
 @vertex fn coat_shadow(a: CoatIn) -> @builtin(position) vec4f {
     return shadow_clip(rotate_frame(coat_place(a), a.turn) + a.offset);
@@ -82,6 +84,7 @@ fn coat_drops(q: vec2f, film: f32, wide: f32, salt: u32) -> Drops {
 }
 
 @fragment fn coat_fs(s: CoatOut, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+    let over = thing.size.z < 0.;
     let uv = s.uv * thing.size.xy;
     let range = distance(s.p, frame.eye.xyz);
     let pixel = max(length(fwidth(s.own)), 1e-5);
@@ -100,10 +103,10 @@ fn coat_drops(q: vec2f, film: f32, wide: f32, salt: u32) -> Drops {
     let hidden = coat_cover(clamp(more.y, 0., 1.), rough_n, 0.85 * mid);
     let white = coat_cover(clamp(body.w, 0., 1.), -rough_n, 0.7 * mid);
     let kinds = soil / max(1e-5, dot(soil, vec4f(1.)));
-    let firm = 1. - 0.75 * body.z;
+    let firm = 1. - 0.45 * body.z;
     var high = body.x;
     // Its face is as lumpy as it is thick, and slurry is smooth.
-    high += min(body.x, 0.02) * hidden * (0.20 * clods.w + 0.16 * lumps.w * mid) * firm;
+    high += min(body.x, 0.02) * hidden * (0.26 * clods.w + 0.22 * lumps.w * mid) * firm;
     high += min(body.x, 0.004) * hidden * 0.12 * grit.w * near * firm * (0.4 + kinds.x + kinds.y);
     // The edge of a patch stands up from the surface.
     high += min(body.x, 0.006) * (hidden - more.y);
@@ -112,7 +115,7 @@ fn coat_drops(q: vec2f, film: f32, wide: f32, salt: u32) -> Drops {
     let dark = mix(vec3f(1.), vec3f(0.41, 0.37, 0.34), clamp(body.z, 0., 1.));
     colour = mix(colour, colour * dark, hidden);
     var rough = mix(thing.paint.w, 0.93, hidden);
-    var metal = thing.size.z * (1. - hidden);
+    var metal = max(thing.size.z, 0.) * (1. - hidden);
     // Paste that is full of water has a skin of it.
     var film = hidden * smoothstep(0.55, 0.95, body.z);
     if white > 0. {
@@ -167,10 +170,16 @@ fn coat_drops(q: vec2f, film: f32, wide: f32, salt: u32) -> Drops {
     n = normalize(n - slope);
     if dot(n, view) < 0.02 { n = normalize(n + view * (0.02 - dot(n, view))); }
 
-    var m = material(clamp(colour, vec3f(0.), vec3f(0.95)), rough, metal, n);
+    // What lies on a thing that somebody else has drawn leaves holes where that is clean,
+    // and water shows it through.
+    let solid = max(hidden, white);
+    let there = select(1., max(solid, film), over);
+    if there < 0.004 { discard; }
+    var m = material(clamp(colour / there, vec3f(0.), vec3f(0.95)), rough, metal, n);
     m.outer = normalize(mix(outer, n, 0.5));
     m.owner = OCCLUDERS;
     m.open = clamp(1. + 0.18 * min(0., rough_n) * hidden * smoothstep(0., 0.004, body.x), 0.6, 1.);
     m.coat = 0.9 * film;
-    return shade_solid(m, s.p, 1.);
+    let light = shade_solid(m, s.p, 1.);
+    return select(light, vec4f(light.rgb * there, max(solid, 0.12 * film)), over);
 }

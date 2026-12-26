@@ -40,6 +40,8 @@ oxel-drift = { path = "crates/oxel-drift" }
 oxel-sky = { path = "crates/oxel-sky" }
 oxel-plants = { path = "crates/oxel-plants" }
 oxel-matter = { path = "crates/oxel-matter" }
+oxel-coat = { path = "crates/oxel-coat" }
+oxel-coat-render = { path = "crates/oxel-coat-render" }
 oxel-systems = { path = "crates/oxel-systems" }
 oxel-bodies = { path = "crates/oxel-bodies" }
 oxel-vehicle = { path = "crates/oxel-vehicle" }

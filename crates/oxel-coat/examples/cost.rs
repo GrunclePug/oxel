@@ -2,7 +2,7 @@
 //!
 //! `cargo run --release -p oxel-coat --example cost`
 use oxel_coat::{shapes::Mesh, *};
-use oxel_systems::math::{Z, turn};
+use oxel_systems::math::{X, Z, turn};
 use std::{sync::Arc, time::Instant};
 
 /// Milliseconds that this thread has had a processor, so that other programs do not
@@ -63,11 +63,74 @@ fn run(name: &str, mut coat: Coat, air: &Air, motion: impl Fn(f64) -> Motion) {
     );
 }
 
+/// Flat mud without an end.
+struct Mud;
+impl Bed for Mud {
+    fn under(&self, at: [f64; 3]) -> Option<Under> {
+        Some(Under {
+            ground: -at[1],
+            water: f64::NEG_INFINITY,
+            flow: [0.; 3],
+            murk: [0.; 4],
+        })
+    }
+    fn top(&self, _: [f64; 3], deep: f32) -> (Stock, f32) {
+        let mut lies = Stock {
+            soil: 1.,
+            set: 1.,
+            ..Stock::default()
+        };
+        lies.kg[Stuff::Mud as usize] = 1280.;
+        lies.kg[Stuff::Water as usize] = 490.;
+        (lies.scaled(deep), 15.)
+    }
+    fn take(&mut self, _: [f64; 3], kg: [f64; STUFFS]) -> [f64; STUFFS] {
+        kg
+    }
+    fn give(&mut self, _: [f64; 3], _: [f64; 3], _: [f64; STUFFS]) {}
+}
+/// A wheel that rolls through mud, with what it throws: mean and worst step, ms.
+fn roll(surface: &Arc<Surface>, speed: f64) {
+    let dt = 1. / 60.;
+    let clock = Clock(Instant::now());
+    let mut coat = Coat::new(surface.clone(), Base::RUBBER);
+    let (mut gone, mut spent) = (vec![], [vec![], vec![]]);
+    for i in 0..180 {
+        gone.clear();
+        let s = f64::from(i) * dt;
+        let motion = Motion {
+            at: [0., 0.30, speed * s],
+            velocity: [0., 0., speed],
+            spin: [speed / 0.34, 0., 0.],
+            turn: turn(X, speed * s / 0.34),
+            ..Motion::default()
+        };
+        let start = clock.ms();
+        dip(&mut coat, &motion, &mut Mud, dt);
+        let middle = clock.ms();
+        coat.step(&motion, &Air::default(), dt, &mut gone);
+        spent[0].push(middle - start);
+        spent[1].push(clock.ms() - middle);
+    }
+    let [dips, steps] = spent.map(|s| {
+        let worst = s.iter().copied().fold(0., f64::max);
+        format!("{:.2} ms, {worst:.2} worst", s.iter().sum::<f64>() / 180.)
+    });
+    println!(
+        "wheel in mud at {speed} m/s: dips {dips}; moves {steps}; {:.1} kg on it, {} lumps",
+        coat.kg(),
+        gone.len()
+    );
+}
+
 fn main() {
     let drum = lay("drum", &Mesh::drum(0.34, 0.24, 0.008), 0.01);
     let plate = lay("plate", &Mesh::block([0.7, 0.012, 0.5], 0.01), 0.005);
     // As large as the body of a pickup from all sides.
     let body = lay("body", &Mesh::block([1.8, 1., 5.], 0.05), 0.02);
+    for speed in [2., 10., 30.] {
+        roll(&drum, speed);
+    }
     let calm = Air::default();
     let spins = |w: f64| Motion {
         spin: [w, 0., 0.],

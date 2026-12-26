@@ -31,7 +31,7 @@ pub const ALL: [Stuff; STUFFS] = [
     Stuff::Water,
 ];
 
-const G: f32 = 9.80665;
+const G: f32 = oxel_systems::GRAVITY as f32;
 /// Quartz, ice and water without any voids, kg/m³.
 const GRAIN: f32 = 2650.;
 const ICE: f32 = 917.;
@@ -106,6 +106,8 @@ params! {
         pub slips: f32 = 0.6, "mud lets go at" [0.05..=20., "m/s", 0.1];
         /// Dust that no wind and no turning takes off.
         pub dust: f32 = 1., "dust clings" [0.0..=20., unit::PERCENT, 0.1];
+        /// How fast dust and mist out of the air settle on things.
+        pub settles: f32 = 1., "dust settles" [0.0..=50., unit::PERCENT, 0.1];
         /// How firmly snow holds on to things.
         pub snow: f32 = 1., "snow sticks" [0.0..=50., unit::PERCENT, 0.1];
         /// How firmly ice holds on to things.
@@ -271,6 +273,12 @@ fn bridges_pa(grain: f32, filled: f32) -> f32 {
     4. * TENSION / grain * (4. * filled * (1. - filled)).max(0.)
 }
 
+impl Habits {
+    /// Dry dust in kg/m² that clings to a thing at rest.
+    pub fn dusty(&self) -> f32 {
+        self.dust * clings(G)
+    }
+}
 impl Stock {
     pub fn mass(&self) -> f32 {
         self.kg.iter().sum()
@@ -397,7 +405,12 @@ const PEELS_M: f32 = 3e-3;
 fn clings(pull: f32) -> f32 {
     LAYER * (DUST_BEARS / pull.max(1.)).min(Stuff::Dirt.grain())
 }
-const LAYER: f32 = 0.33 * 0.667 * GRAIN;
+const LAYER: f32 = THIRD * GRAIN;
+const THIRD: f32 = 0.33 * 0.667;
+/// Crumbs of broken snow in kg/m² that freeze on to what they touch, which takes less than
+/// a second (Szabo and Schneebeli 2007): as much of one layer of a quarter of a
+/// millimetre. Nobody has measured how many there are.
+pub const POWDER: f32 = THIRD * ICE * 0.25 * 1e-3;
 const DUST_BEARS: f32 = 0.009;
 
 /// Strength in Pa of snow within itself, by its density in kg/m³, and its hold on a
@@ -441,13 +454,14 @@ impl State {
         flows * falls / (flows + falls)
     }
     /// Share of the layer that can go before the rest is thin enough to hold. Dry grains
-    /// all go.
+    /// all go, but for the dust that clings.
     pub fn moves(&self, along: f32, press: f32) -> f32 {
         let pull = along - self.rubs * press.max(0.);
         if pull <= 0. || self.mass <= 0. {
             return 0.;
         }
-        (1. - self.stays.min(self.sticks) / (pull * self.mass)).clamp(0., 1.)
+        let holds = self.stays.min(self.sticks) / pull;
+        (1. - holds.max(self.clings(along.hypot(press))) / self.mass).clamp(0., 1.)
     }
     /// What is left of a pull after strength and friction, m/s². Below zero it is how
     /// much more would be needed.

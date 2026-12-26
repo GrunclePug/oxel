@@ -41,13 +41,13 @@
 //! ```
 mod coat;
 mod dip;
-#[cfg(feature = "draw")]
-pub mod draw;
 pub mod shapes;
+mod splash;
 mod surface;
 mod touch;
 pub use coat::{Air, Cloud, Coat, Load, Motion, Piece, Stats};
 pub use dip::{Bed, Dipped, Under, dip};
 pub use oxel_matter::coating::{Base, Habits, STUFFS, Stock, Stuff};
-pub use surface::{Link, STEP, Spot, Surface, TEXELS, TILE, pitch_near};
+pub use splash::{Lump, Puff, settle, splash};
+pub use surface::{Link, STEP, Spot, Surface, TEXELS, TILE, pitch_near, way};
 pub use touch::{Patch, touch};

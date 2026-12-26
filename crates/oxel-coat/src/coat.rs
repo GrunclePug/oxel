@@ -1,11 +1,12 @@
 //! The texture of one object and what acts on it.
 use crate::{
     dip::Dip,
-    surface::{Surface, TEXELS, chance, chances},
+    surface::{Surface, TEXELS, chance, chances, way},
 };
 use oxel_matter::coating::{
     ALL, Base, EVAPORATES, Habits, STUFFS, State, Stock, Stuff, beads, dries, drips, runs, warms,
 };
+use oxel_systems::GRAVITY;
 use oxel_systems::math::{
     IDENTITY, Quat, Vec3, add, compose, cross, dot, increment, inverse, norm, rotate, scale,
 };
@@ -24,8 +25,8 @@ const SLOW: [f32; 2] = [0.25, 2.];
 const WORTH: f32 = 0.25;
 /// Fines that running water takes along, kg for each kg of it, once it rubs hard enough.
 const MURKY: f32 = 0.25;
-/// Skin friction of a surface in the air.
-const DRAG: f32 = 0.004;
+/// Skin friction of a surface in air and in water.
+pub(crate) const DRAG: f32 = 0.004;
 /// A tile has to sink by this much in m before those beside it look again.
 const LEVEL: f32 = 2e-5;
 /// Matter leaves a surface that pulls at it at least this much outwards, as a share of
@@ -69,7 +70,7 @@ impl Default for Motion {
             turn: IDENTITY,
             velocity: [0.; 3],
             spin: [0.; 3],
-            pull: [0., -9.80665, 0.],
+            pull: [0., -GRAVITY, 0.],
             twist: [0.; 3],
         }
     }
@@ -90,16 +91,23 @@ impl Cloud {
     /// Rain of so many mm an hour that falls straight down. The drops that bring
     /// most of it are wider in heavy rain (Marshall and Palmer 1948) and falls faster (Atlas and others 1973).
     pub fn rain(mm_per_hour: f64, wind: Vec3) -> Self {
+        Self::shower(mm_per_hour / HOUR, wind)
+    }
+    /// The same for so many kg on a m² in a second.
+    pub fn shower(rate: f64, wind: Vec3) -> Self {
+        let mm_per_hour = rate * HOUR;
         let wide = 1.14 * mm_per_hour.max(0.01).powf(0.21) * 1e-3;
         let falls = (9.65 - 10.3 * (-600. * wide).exp()).max(0.5);
         Self {
             stuff: Stuff::Water,
-            density: mm_per_hour / 3600. / falls,
+            density: rate / falls,
             velocity: add(wind, [0., -falls, 0.]),
             piece: 1000. * std::f64::consts::FRAC_PI_6 * wide.powi(3),
         }
     }
 }
+
+const HOUR: f64 = 3600.;
 
 /// What the air around an object is like.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -718,7 +726,8 @@ impl Coat {
             let turns = felt.swirl.sqrt() * reach;
             let slants = size(comes) * front.spread + turns;
             let into = dot3(comes, front.out);
-            if front.area <= 0. || into < -slants {
+            let bit = way(comes);
+            if front.open & bit == 0 || into < -slants {
                 continue;
             }
             let salt = 1000 + 100 * n;
@@ -735,11 +744,15 @@ impl Coat {
             let spots = &surface.spots[first..first + TEXELS];
             let mut takes = [0f32; TEXELS];
             let mut sum = 0.;
-            for (take, spot) in takes.iter_mut().zip(spots).filter(|(_, s)| s.area > 0.) {
+            for (i, spot) in spots.iter().enumerate().filter(|(_, s)| s.area > 0.) {
                 let own = felt.velocity(spot.at);
                 let into = dot3(own, spot.out) - dot3(come, spot.out);
-                *take = into.max(0.) * spot.area;
-                sum += *take;
+                let take = into.max(0.) * spot.area;
+                // What comes to a place in the shelter of another has hit that.
+                sum += take;
+                if surface.open[first + i] & bit != 0 {
+                    takes[i] = take;
+                }
             }
             if sum <= 0. {
                 continue;

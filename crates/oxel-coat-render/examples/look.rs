@@ -1,12 +1,14 @@
 //! Two coated things, as pictures.
 //!
-//! `cargo run --release -p oxel-coat --features draw --example look -- target/captures/coat drum`
+//! `cargo run --release -p oxel-coat-render --example look -- target/captures/coat drum`
 //!
 //! `drum` has mud all over, spins up, and throws it. `rain` is a dusty plate on which it
-//! starts to rain. Neither of the two has any code of its own for that: both are a mesh
-//! that carries a [`Coat`]. A third argument is the number of pictures.
+//! starts to rain. `road` is a drum that rolls out of a muddy field onto a road, and `field`
+//! the same from behind. None of them has any code of its own for that: each is a mesh that
+//! carries a [`Coat`]. A third argument is the number of pictures.
 use anyhow::{Result, bail};
-use oxel_coat::{draw::*, shapes::Mesh as Form, *};
+use oxel_coat::{shapes::Mesh as Form, *};
+use oxel_coat_render::*;
 use oxel_ground::{Column, Domain, Location, Material, Mesh, Particle};
 use oxel_ground_render::{
     Actors, Gpu, Renderer, Scene, Settings, Style, Sun, camera::Orbit, offscreen,
@@ -30,6 +32,48 @@ struct Take {
     tick: f64,
     sun: Sun,
     camera: [f64; 4],
+    /// Whether the camera goes along, and how wide the drum rolls, m.
+    rolls: Option<f64>,
+}
+
+/// Mud 25 cm deep up to z = 2, a paved road beyond, and dry dirt far off.
+fn land([x, z]: [f64; 2]) -> Column {
+    let road = z > 2.;
+    let bumps = 0.02 * (0.9 * x).sin() * (0.7 * z).cos();
+    let field = z > -6. && x.abs() < 3.;
+    Column {
+        height: if road { 0. } else { bumps },
+        soil: if field {
+            [0.01, 0.03, 0.05, 0.2]
+        } else {
+            [0.03, 0.05, 0.4, 0.]
+        },
+        moisture: if field && !road { 0.92 } else { 0.1 },
+        asphalt: f64::from(u8::from(road)),
+        ..Column::default()
+    }
+}
+fn road(yaw: f64) -> Take {
+    let form = Form::drum(0.38, 0.26, 0.008);
+    let surface = Arc::new(Surface::new(&form.corners, &form.triangles, 0.01));
+    let radius = 0.38;
+    let speed = 3.5;
+    Take {
+        form,
+        coat: Coat::new(surface, Base::RUBBER),
+        motion: Motion {
+            at: [0., radius, -4.],
+            velocity: [0., 0., speed],
+            spin: [speed / radius, 0., 0.],
+            ..Motion::default()
+        },
+        speeds_up: 0.,
+        fastest: speed / radius,
+        seconds: 4.,
+        camera: [yaw, 0.2, 2.6, 0.3],
+        rolls: Some(radius),
+        ..drum()
+    }
 }
 
 fn drum() -> Take {
@@ -63,6 +107,7 @@ fn drum() -> Take {
             elevation: 34.,
         },
         camera: [-0.8, 0.12, 1.5, 0.75],
+        rolls: None,
     }
 }
 fn rain() -> Take {
@@ -94,6 +139,7 @@ fn rain() -> Take {
             elevation: 40.,
         },
         camera: [0.5, 0.55, 1.25, 0.58],
+        rolls: None,
     }
 }
 
@@ -172,19 +218,25 @@ fn main() -> Result<()> {
     let mut take = match name.as_str() {
         "drum" => drum(),
         "rain" => rain(),
-        other => bail!("no take {other:?}, only drum and rain"),
+        "road" => road(-0.75),
+        "field" => road(2.5),
+        other => bail!("no take {other:?}, only drum, rain, road and field"),
     };
     let tick = take.tick;
     let begin = std::time::Instant::now();
     let at = |what: &str| println!("{:6.1} s: {what}", begin.elapsed().as_secs_f64());
     at("laid");
     std::fs::create_dir_all(&folder)?;
-    let world = Domain::new_empty(|[x, z]: [f64; 2]| Column {
-        height: 0.02 * (0.7 * x).sin() * (0.5 * z).cos(),
-        soil: [0.03, 0.05, 0.4, 0.],
-        moisture: 0.1,
-        ..Column::default()
-    });
+    let mut world = if take.rolls.is_some() {
+        Domain::new_empty(land)
+    } else {
+        Domain::new_empty(|[x, z]: [f64; 2]| Column {
+            height: 0.02 * (0.7 * x).sin() * (0.5 * z).cos(),
+            soil: [0.03, 0.05, 0.4, 0.],
+            moisture: 0.1,
+            ..Column::default()
+        })
+    };
     let ground = world.sample(Location::new(0., 0., 0.)).height;
     at("a world");
     let gpu = Gpu::new(&wgpu::Instance::default(), None)?;
@@ -194,13 +246,16 @@ fn main() -> Result<()> {
     coats.restyle(&renderer.kit(&gpu))?;
     let shape = coats.shape(&gpu, &take.form, take.coat.surface());
     let thing = coats.thing(&gpu, shape, take.paint);
+    // The one that rolls wears its coat over a clean thing, as one with a shader of its own.
+    let clean = Coat::new(take.coat.surface().clone(), *take.coat.base());
+    let layer = take.rolls.map(|_| coats.layer(&gpu, shape));
     at("pipelines");
     let image = offscreen(&gpu.device, SIZE);
     let view = image.create_view(&Default::default());
     let mut mesh = Mesh::default();
     let [yaw, pitch, range, height] = take.camera;
-    let camera = Orbit {
-        target: Location::new(0., ground + height, 0.),
+    let see = |z: f64| Orbit {
+        target: Location::new(0., ground + height, z),
         yaw,
         pitch,
         range,
@@ -208,11 +263,10 @@ fn main() -> Result<()> {
         align: false,
         ..Orbit::default()
     };
-    world.mesh(camera.target, 300., 3, &mut mesh);
-    let floor = world.sample(camera.eye()).height;
-    let lens = camera.lens(mesh.anchor, SIZE, floor);
-
-    take.motion.at[1] += ground;
+    let origin = Location::ZERO;
+    if take.rolls.is_none() {
+        take.motion.at[1] += ground;
+    }
     let steps = (take.seconds / tick) as usize;
     let clouds = [Cloud::rain(take.rain, [0.; 3])];
     let air = Air {
@@ -223,13 +277,19 @@ fn main() -> Result<()> {
     let (mut slowest, mut spent) = (0f64, 0.);
     for step in 0..=steps {
         if step * frames / steps != (step + 1) * frames / steps || step == 0 {
-            coats.show(
-                &gpu,
-                thing,
-                &take.coat,
-                Location::new(take.motion.at[0], take.motion.at[1], take.motion.at[2]),
-                take.motion.turn,
-            );
+            let [x, y, z] = take.motion.at;
+            let at = Location::new(x, y, z);
+            if let Some(layer) = layer {
+                coats.show(&gpu, thing, &clean, at, take.motion.turn);
+                coats.show(&gpu, layer, &take.coat, at, take.motion.turn);
+            } else {
+                coats.show(&gpu, thing, &take.coat, at, take.motion.turn);
+            }
+            let along = take.rolls.map_or(0., |_| take.motion.at[2]);
+            let camera = see(along);
+            world.mesh(camera.target, 300., 3, &mut mesh);
+            let floor = world.sample(camera.eye()).height;
+            let lens = camera.lens(mesh.anchor, SIZE, floor);
             let particles: Vec<Particle> = flying.0.iter().map(|p| p.0).collect();
             let mut commands = gpu.device.create_command_encoder(&Default::default());
             let scene = Scene {
@@ -262,6 +322,20 @@ fn main() -> Result<()> {
             );
         }
         gone.clear();
+        if let Some(radius) = take.rolls {
+            // As deep as the wheel of a pickup sinks in mud, and as flat on the road.
+            let [x, _, z] = take.motion.at;
+            let sinks = if z < 1.9 { 0.09 } else { 0.012 };
+            let top = if z < 1.9 {
+                0.
+            } else {
+                world.sample(Location::new(x, 0., z)).height
+            };
+            let height = top + radius - sinks;
+            take.motion.at[1] += (height - take.motion.at[1]) * (1. - (-tick / 0.05).exp());
+            dip(&mut take.coat, &take.motion, &mut world.bed(origin), tick);
+            world.step_empty(tick, Location::new(x, 0., z));
+        }
         let start = std::time::Instant::now();
         take.coat.step(&take.motion, &air, tick, &mut gone);
         let ms = start.elapsed().as_secs_f64() * 1e3;
@@ -269,6 +343,8 @@ fn main() -> Result<()> {
         spent += ms;
         flying.fly(tick);
         flying.throw(&gone, ground, tick, &mut seed);
+        take.motion.at =
+            std::array::from_fn(|k| take.motion.at[k] + take.motion.velocity[k] * tick);
         take.motion.turn = compose(increment(take.motion.spin, tick), take.motion.turn);
         let faster = (norm(take.motion.spin) + take.speeds_up * tick).min(take.fastest);
         take.motion.spin = [faster, 0., 0.];

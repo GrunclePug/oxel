@@ -299,6 +299,8 @@ pub struct Coupling {
     /// Whether whoever meets the ground now has water around.
     pub(crate) wet_near: bool,
     pub(crate) skins: crate::skin::Skins,
+    /// Room for what leaves a coated thing, see [`crate::Domain::act_on`].
+    pub(crate) shed: Vec<oxel_coat::Piece>,
 }
 
 impl Coupling {
@@ -328,6 +330,7 @@ impl Coupling {
             swell: Default::default(),
             wet_near: false,
             skins: Default::default(),
+            shed: Vec::new(),
         }
     }
     /// The pickup has gone somewhere else.

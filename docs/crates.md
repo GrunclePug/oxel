@@ -41,6 +41,7 @@ These crates simulate ground, water, air and the things that move on them, using
 | `oxel-plants` | Trees that bend, break, tip over and float |
 | `oxel-matter` | Measured properties of rubber, cork and wood, and of what sticks to a surface |
 | `oxel-coat` | Mud, snow, ice and water on any object, and what its motion does to them |
+| `oxel-coat-render` | Draws those coats in the picture of `oxel-ground-render` |
 | `oxel-systems` | Systems that own their state, share it through ports and run at their own steps |
 | `oxel-bodies` | Rigid bodies on Rapier that share the ground, the water and each other |
 | `oxel-vehicle` | A pickup with tyres, suspension, engine and gearbox |

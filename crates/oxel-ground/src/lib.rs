@@ -9,6 +9,7 @@ mod atlas;
 mod cargo;
 #[cfg(test)]
 mod census;
+mod coats;
 mod contact;
 mod coverage;
 #[cfg(test)]
@@ -37,6 +38,7 @@ mod domain;
 pub mod mend;
 mod shown;
 pub use blend::between;
+pub use coats::Worn;
 mod stream;
 mod surface;
 pub use stream::{Stream, View};

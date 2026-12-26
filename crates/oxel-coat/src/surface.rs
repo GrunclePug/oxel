@@ -17,6 +17,12 @@ pub const STEP: f64 = 1e-5;
 /// No texel covers less than this share of a square of the pitch, unless there is
 /// nothing beside it that could take it in.
 const SLIVER: f64 = 0.35;
+/// The ways out of a texel that are looked at: to the sides, edges and corners of a cube.
+const WAYS: usize = 27;
+/// Sine of the lowest angle over the surface under which one looks.
+const LOW: f64 = 0.1;
+/// Boxes along the longest side of a shape, to find what is in the way.
+const BOXES: usize = 48;
 
 /// One texel, in metres and in the axes of the shape.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -49,6 +55,8 @@ pub struct Front {
     pub out: [f32; 3],
     pub spread: f32,
     pub area: f32,
+    /// The ways that are open for any texel of it, see [`Surface::open`].
+    pub open: u32,
 }
 
 /// The texture of one shape. All objects of that shape share it.
@@ -65,6 +73,9 @@ pub struct Surface {
     /// Middle and radius of what each tile covers.
     pub balls: Vec<([f32; 3], f32)>,
     pub fronts: Vec<Front>,
+    /// Ways by which something can come to each texel in a straight line, one bit each,
+    /// see [`way`]. Nothing lies on a texel without any: that is inside.
+    pub open: Vec<u32>,
     /// The tiles that texels of each tile have links to, besides itself.
     pub beside: Vec<Vec<u32>>,
     /// Places in the picture that belong to no texel but lie beside one, and the
@@ -82,6 +93,30 @@ pub struct Surface {
 /// times. So weights of any two things convert without a remainder.
 pub fn pitch_near(wanted: f64) -> f64 {
     0.01 * 2f64.powi((wanted / 0.01).log2().round().clamp(-4., 6.) as i32)
+}
+
+/// The bit in [`Surface::open`] of what comes from there.
+#[inline]
+pub fn way(from: [f32; 3]) -> u32 {
+    // Halfway to the next of the 45 degrees between them.
+    const HALFWAY: f32 = std::f32::consts::SQRT_2 - 1.;
+    let most = from.iter().fold(1e-12f32, |m, v| m.max(v.abs()));
+    let step = |v: f32| {
+        if v > HALFWAY * most {
+            2
+        } else if v < -HALFWAY * most {
+            0
+        } else {
+            1
+        }
+    };
+    1 << (step(from[0]) + 3 * step(from[1]) + 9 * step(from[2]))
+}
+/// The unit vector of such a bit. The one in the middle is no way.
+fn toward(n: usize) -> Option<Vec3> {
+    let v = [n % 3, n / 3 % 3, n / 9].map(|k| k as f64 - 1.);
+    let long = norm(v);
+    (long > 0.).then(|| scale(v, 1. / long))
 }
 
 /// Place of a texel of the picture in the order by tiles.
@@ -263,6 +298,7 @@ impl Surface {
             first: vec![],
             balls: vec![],
             fronts: vec![],
+            open: vec![],
             beside: vec![],
             aliases: vec![],
             places: vec![[[0.; 2]; 3]; triangles.len()],
@@ -304,6 +340,12 @@ impl Surface {
                 area: sum.area as f32,
             };
         }
+        surface.open = Things::new(&faces).open(&surface.spots, pitch);
+        for (spot, open) in surface.spots.iter_mut().zip(&surface.open) {
+            if *open == 0 {
+                spot.area = 0.;
+            }
+        }
         for (f, &i) in kept.iter().enumerate() {
             let chart = &charts[of[f]];
             surface.places[i] = faces[f].corners.map(|p| {
@@ -329,8 +371,9 @@ impl Surface {
         pitch: f64,
     ) {
         let mut wide: HashMap<[u32; 2], f64> = HashMap::new();
+        let there = |i: u32| self.spots[i as usize].area > 0.;
         let mut touch = |a: u32, b: u32, w: f64| {
-            if a != b && w > 0. {
+            if a != b && w > 0. && there(a) && there(b) {
                 *wide.entry([a.min(b), a.max(b)]).or_default() += w;
             }
         };
@@ -491,7 +534,11 @@ impl Surface {
             .as_chunks::<TEXELS>()
             .0
             .iter()
-            .map(front)
+            .zip(self.open.as_chunks::<TEXELS>().0)
+            .map(|(tile, open)| Front {
+                open: open.iter().fold(0, |all, one| all | one),
+                ..front(tile)
+            })
             .collect();
         self.uneven = self
             .spots
@@ -506,6 +553,12 @@ impl Surface {
     }
     pub fn tiles(&self) -> usize {
         self.size[0] * self.size[1]
+    }
+    /// How far it goes from the origin of the shape, m.
+    pub fn reach(&self) -> f64 {
+        let far =
+            |(middle, reach): &([f32; 3], f32)| norm(middle.map(f64::from)) + f64::from(*reach);
+        self.balls.iter().map(far).fold(0., f64::max)
     }
     /// Side of the picture in texels.
     pub fn texels(&self) -> [usize; 2] {
@@ -600,6 +653,141 @@ fn weld(corners: &[[f32; 3]]) -> Vec<u32> {
             *seen.entry(key).or_insert(i as u32)
         })
         .collect()
+}
+
+/// All triangles of a shape in boxes, to find what is in the way of something.
+struct Things<'a> {
+    faces: &'a [Face],
+    low: Vec3,
+    size: f64,
+    count: [usize; 3],
+    first: Vec<u32>,
+    all: Vec<u32>,
+}
+impl<'a> Things<'a> {
+    fn new(faces: &'a [Face]) -> Self {
+        let corners = || faces.iter().flat_map(|f| f.corners);
+        let far = [f64::INFINITY; 3];
+        let low = corners().fold(far, |a, b| std::array::from_fn(|k| a[k].min(b[k])));
+        let high = corners().fold(far.map(|v| -v), |a, b| {
+            std::array::from_fn(|k| a[k].max(b[k]))
+        });
+        let long = (0..3).map(|k| high[k] - low[k]).fold(0., f64::max);
+        let size = (long / BOXES as f64).max(1e-6);
+        let mut new = Self {
+            faces,
+            low,
+            size,
+            count: [0, 1, 2].map(|k| ((high[k] - low[k]).max(0.) / size) as usize + 1),
+            first: vec![],
+            all: vec![],
+        };
+        // Every box that the box around a triangle meets.
+        let mut pairs = vec![];
+        for (f, face) in faces.iter().enumerate() {
+            let [a, b, c] = face.corners;
+            let least = new.cell(std::array::from_fn(|k| a[k].min(b[k]).min(c[k])));
+            let most = new.cell(std::array::from_fn(|k| a[k].max(b[k]).max(c[k])));
+            for z in least[2]..=most[2] {
+                for y in least[1]..=most[1] {
+                    pairs.extend((least[0]..=most[0]).map(|x| (new.index([x, y, z]), f as u32)));
+                }
+            }
+        }
+        pairs.sort_unstable();
+        new.first = vec![0; new.count.iter().product::<usize>() + 1];
+        pairs.iter().for_each(|(b, _)| new.first[b + 1] += 1);
+        for i in 1..new.first.len() {
+            new.first[i] += new.first[i - 1];
+        }
+        new.all = pairs.into_iter().map(|(_, f)| f).collect();
+        new
+    }
+    fn cell(&self, p: Vec3) -> [usize; 3] {
+        std::array::from_fn(|k| {
+            (((p[k] - self.low[k]) / self.size).max(0.) as usize).min(self.count[k] - 1)
+        })
+    }
+    fn index(&self, [x, y, z]: [usize; 3]) -> usize {
+        (z * self.count[1] + y) * self.count[0] + x
+    }
+    /// Whether a triangle is in the way from a place to far away (Amanatides and Woo
+    /// 1987, Möller and Trumbore 1997).
+    fn hides(&self, from: Vec3, way: Vec3) -> bool {
+        let mut cell = self.cell(from);
+        let mut next: Vec3 = std::array::from_fn(|k| {
+            let edge = self.low[k] + (cell[k] + usize::from(way[k] > 0.)) as f64 * self.size;
+            if way[k] == 0. {
+                f64::INFINITY
+            } else {
+                (edge - from[k]) / way[k]
+            }
+        });
+        loop {
+            let i = self.index(cell);
+            let there = &self.all[self.first[i] as usize..self.first[i + 1] as usize];
+            if there
+                .iter()
+                .any(|f| meets(&self.faces[*f as usize], from, way))
+            {
+                return true;
+            }
+            let k = (0..3).fold(0, |a, b| if next[b] < next[a] { b } else { a });
+            let on = cell[k] as isize + if way[k] > 0. { 1 } else { -1 };
+            if on < 0 || on as usize >= self.count[k] {
+                return false;
+            }
+            cell[k] = on as usize;
+            next[k] += self.size / way[k].abs();
+        }
+    }
+    /// The open ways of all texels.
+    fn open(&self, spots: &[Spot], pitch: f64) -> Vec<u32> {
+        let look = |spot: &Spot| {
+            if spot.area <= 0. {
+                return 0;
+            }
+            let out = spot.out.map(f64::from);
+            // From a little above it, since a texel can lie below the edge of a triangle.
+            let from = add(spot.at.map(f64::from), scale(out, 0.25 * pitch));
+            (0..WAYS).fold(0, |all, n| {
+                // One that comes in low can be nearest to a way from just below.
+                let clear = toward(n).is_some_and(|way| {
+                    let up = dot(way, out);
+                    let low = (LOW - up).max(0.);
+                    up > -0.5 && !self.hides(from, add(way, scale(out, low)))
+                });
+                all | u32::from(clear) << n
+            })
+        };
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
+        let each = spots.len().div_ceil(threads).max(4096);
+        std::thread::scope(|s| {
+            let parts: Vec<_> = spots
+                .chunks(each)
+                .map(|part| s.spawn(move || part.iter().map(look).collect::<Vec<_>>()))
+                .collect();
+            let done = parts.into_iter().flat_map(|p| match p.join() {
+                Ok(part) => part,
+                Err(panic) => std::panic::resume_unwind(panic),
+            });
+            done.collect()
+        })
+    }
+}
+fn meets(face: &Face, from: Vec3, way: Vec3) -> bool {
+    let [a, b, c] = face.corners;
+    let (ab, ac) = (sub(b, a), sub(c, a));
+    let p = cross(way, ac);
+    let volume = dot(ab, p);
+    if volume.abs() < 1e-15 {
+        return false;
+    }
+    let to = sub(from, a);
+    let u = dot(to, p) / volume;
+    let q = cross(to, ab);
+    let v = dot(way, q) / volume;
+    u >= 0. && v >= 0. && u + v <= 1. && dot(ac, q) / volume > 1e-9
 }
 
 /// The two corners that both triangles have.
@@ -777,5 +965,6 @@ fn front(tile: &[Spot; TEXELS]) -> Front {
             1.
         },
         area,
+        open: 0,
     }
 }

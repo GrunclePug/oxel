@@ -34,6 +34,7 @@ const LAWS: &[&str] = &[
     "crates/oxel-burn",
     "crates/oxel-cloth",
     "crates/oxel-coat",
+    "crates/oxel-coat-render",
     "crates/oxel-divide",
     "crates/oxel-drift",
     "crates/oxel-ground",

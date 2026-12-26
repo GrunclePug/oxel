@@ -2,7 +2,8 @@
 //!
 //! ```no_run
 //! # fn main() -> anyhow::Result<()> {
-//! # use oxel_coat::{*, draw::*, shapes::Mesh};
+//! # use oxel_coat::{*, shapes::Mesh};
+//! # use oxel_coat_render::*;
 //! # use oxel_ground_render::{Actors, Gpu, Renderer};
 //! # let (gpu, renderer, coat): (Gpu, Renderer, Coat) = unimplemented!();
 //! # let (mesh, at): (Mesh, oxel_ground::Location) = unimplemented!();
@@ -13,12 +14,15 @@
 //! let thing = coats.thing(&gpu, shape, Paint { colour: [0.3, 0.02, 0.02], rough: 0.3, metal: 0. });
 //! coats.show(&gpu, thing, &coat, at, [0., 0., 0., 1.]);
 //! // renderer.draw(&gpu, commands, view, scene, &mut coats);
+//! // Something that has a shader of its own, like the body of a car, wears its coat over that.
+//! let over = coats.layer(&gpu, shape);
 //! # Ok(()) }
 //! ```
-use crate::{Coat, STUFFS, Stuff, Surface, TEXELS, TILE, shapes::Mesh};
+
 use anyhow::Result;
 use bytemuck::{Pod, Zeroable};
 use glam::{Affine3A, Quat, Vec3};
+use oxel_coat::{Coat, STUFFS, Stuff, Surface, TEXELS, TILE, shapes::Mesh};
 use oxel_ground::Location;
 use oxel_ground_render::{
     Actors, Caster, Casters, Corners, DEPTH, Gpu, HDR, Kit, OCCLUDERS, SAMPLES, Scene, camera::FAR,
@@ -60,6 +64,8 @@ struct Shape {
     corners: Buffer,
     indices: Buffer,
     count: u32,
+    /// Those from here on lie on glass.
+    glass: u32,
     vertices: u32,
     faces: Vec<u32>,
     caster: Option<Caster>,
@@ -70,6 +76,8 @@ struct Shape {
 }
 struct Thing {
     shape: usize,
+    /// Somebody else draws the thing itself.
+    over: bool,
     maps: Texture,
     paint: Buffer,
     group: Option<BindGroup>,
@@ -80,6 +88,8 @@ struct Thing {
 }
 struct Pipelines {
     opaque: RenderPipeline,
+    layer: RenderPipeline,
+    glass: RenderPipeline,
     shadow: RenderPipeline,
     layout: BindGroupLayout,
     sampler: Sampler,
@@ -89,7 +99,8 @@ struct Pipelines {
 #[derive(Default)]
 pub struct Coats {
     shapes: Vec<Shape>,
-    things: Vec<Thing>,
+    /// Those that are forgotten leave their place to the next.
+    things: Vec<Option<Thing>>,
     places: Option<Buffer>,
     placed: Vec<Place>,
     drawn: Vec<usize>,
@@ -164,6 +175,7 @@ impl Coats {
                 bytemuck::cast_slice(&indices),
             ),
             count: indices.len() as u32,
+            glass: indices.len() as u32,
             vertices: corners.len() as u32,
             faces: indices,
             caster: None,
@@ -172,8 +184,24 @@ impl Coats {
         });
         self.shapes.len() - 1
     }
+    /// The triangles of a shape from this one on are glass. What lies on a [layer](Self::layer)
+    /// there is drawn after all glass.
+    pub fn glaze(&mut self, shape: usize, first: usize) {
+        self.shapes[shape].glass = 3 * first as u32;
+    }
+    /// Only what lies on a thing of a shape, for things that somebody else draws. It has
+    /// to be drawn after them.
+    pub fn layer(&mut self, gpu: &Gpu, shape: usize) -> usize {
+        let none = Paint {
+            colour: [0.; 3],
+            rough: 0.5,
+            metal: -1.,
+        };
+        self.thing(gpu, shape, none)
+    }
     /// One more thing of a shape, clean so far.
     pub fn thing(&mut self, gpu: &Gpu, shape: usize, paint: Paint) -> usize {
+        let over = paint.metal < 0.;
         let surface = &self.shapes[shape].surface;
         let [width, height] = surface.texels().map(|v| v as u32);
         let maps = gpu.device.create_texture(&TextureDescriptor {
@@ -206,21 +234,40 @@ impl Coats {
             usage: BufferUsages::UNIFORM,
             contents: bytemuck::cast_slice(&numbers),
         });
-        self.things.push(Thing {
+        let new = Thing {
             shape,
+            over,
             maps,
             paint,
             group: None,
             seen: 0,
             shown: vec![false; surface.tiles()],
             at: None,
-        });
-        self.things.len() - 1
+        };
+        let free = self.things.iter().position(Option::is_none);
+        let i = free.unwrap_or(self.things.len());
+        if free.is_none() {
+            self.things.push(None);
+        }
+        self.things[i] = Some(new);
+        i
+    }
+    /// It is no longer there. Its number may come back for another thing.
+    pub fn forget(&mut self, thing: usize) {
+        self.things[thing] = None;
+    }
+    /// Move a thing without a look at what sticks to it.
+    pub fn place(&mut self, thing: usize, at: Location, turn: [f64; 4]) {
+        if let Some(thing) = &mut self.things[thing] {
+            thing.at = Some((at, turn));
+        }
     }
     /// Show a thing at a place in the next frames, with what sticks to it now. Only tiles
     /// that changed since the last time go to the card.
     pub fn show(&mut self, gpu: &Gpu, thing: usize, coat: &Coat, at: Location, turn: [f64; 4]) {
-        let thing = &mut self.things[thing];
+        let Some(thing) = &mut self.things[thing] else {
+            return;
+        };
         let shape = &self.shapes[thing.shape];
         thing.at = Some((at, turn));
         if coat.revision() == thing.seen {
@@ -280,19 +327,34 @@ impl Coats {
             );
         }
     }
-    fn draw(&self, pass: &mut RenderPass<'_>, pipeline: impl Fn(&Pipelines) -> &RenderPipeline) {
+    fn draw(
+        &self,
+        pass: &mut RenderPass<'_>,
+        over: bool,
+        glass: bool,
+        pipeline: impl Fn(&Pipelines) -> &RenderPipeline,
+    ) {
         let (Some(look), Some(places)) = (&self.look, &self.places) else {
             return;
         };
         pass.set_pipeline(pipeline(look));
         pass.set_vertex_buffer(1, places.slice(..));
         for (n, i) in self.drawn.iter().enumerate() {
-            let thing = &self.things[*i];
+            let Some(thing) = self.things[*i].as_ref().filter(|t| t.over == over) else {
+                continue;
+            };
             let shape = &self.shapes[thing.shape];
             pass.set_bind_group(1, &thing.group, &[]);
             pass.set_vertex_buffer(0, shape.corners.slice(..));
             pass.set_index_buffer(shape.indices.slice(..), IndexFormat::Uint32);
-            pass.draw_indexed(0..shape.count, 0, n as u32..n as u32 + 1);
+            let part = match (over, glass) {
+                (false, _) => 0..shape.count,
+                (true, false) => 0..shape.glass,
+                (true, true) => shape.glass..shape.count,
+            };
+            if !part.is_empty() {
+                pass.draw_indexed(part, 0, n as u32..n as u32 + 1);
+            }
         }
     }
 }
@@ -378,10 +440,18 @@ impl Actors for Coats {
             min_filter: FilterMode::Linear,
             ..Default::default()
         });
-        let make = |label, group, vertex, fragment: Option<&str>, samples, compare, bias| {
+        let make = |label,
+                    group,
+                    vertex,
+                    fragment: Option<&str>,
+                    samples,
+                    compare,
+                    bias,
+                    blend: Option<_>,
+                    writes| {
             let target = [Some(ColorTargetState {
                 format: HDR,
-                blend: None,
+                blend,
                 write_mask: ColorWrites::ALL,
             })];
             device.create_render_pipeline(&RenderPipelineDescriptor {
@@ -411,7 +481,7 @@ impl Actors for Coats {
                 primitive: PrimitiveState::default(),
                 depth_stencil: Some(DepthStencilState {
                     format: DEPTH,
-                    depth_write_enabled: Some(true),
+                    depth_write_enabled: Some(writes),
                     depth_compare: Some(compare),
                     stencil: Default::default(),
                     bias,
@@ -432,7 +502,13 @@ impl Actors for Coats {
             slope_scale: 1.6,
             clamp: 0.,
         };
-        let [opaque, shadow] = checked(kit.gpu, "Coats", || {
+        // Nearer to the eye than what it lies on.
+        let above = DepthBiasState {
+            constant: 2,
+            slope_scale: 1.,
+            clamp: 0.,
+        };
+        let [opaque, layer, glass, shadow] = checked(kit.gpu, "Coats", || {
             [
                 make(
                     "Coats",
@@ -442,6 +518,30 @@ impl Actors for Coats {
                     SAMPLES,
                     CompareFunction::GreaterEqual,
                     DepthBiasState::default(),
+                    None,
+                    true,
+                ),
+                make(
+                    "Coats over other things",
+                    kit.scene,
+                    "coat_vs",
+                    Some("coat_fs"),
+                    SAMPLES,
+                    CompareFunction::GreaterEqual,
+                    above,
+                    Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    true,
+                ),
+                make(
+                    "Coats on glass",
+                    kit.scene,
+                    "coat_vs",
+                    Some("coat_fs"),
+                    1,
+                    CompareFunction::GreaterEqual,
+                    above,
+                    Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    false,
                 ),
                 make(
                     "Shadows of coats",
@@ -451,12 +551,19 @@ impl Actors for Coats {
                     1,
                     CompareFunction::LessEqual,
                     raised,
+                    None,
+                    true,
                 ),
             ]
         })?;
-        self.things.iter_mut().for_each(|t| t.group = None);
+        self.things
+            .iter_mut()
+            .flatten()
+            .for_each(|t| t.group = None);
         self.look = Some(Pipelines {
             opaque,
+            layer,
+            glass,
             shadow,
             layout,
             sampler,
@@ -470,6 +577,7 @@ impl Actors for Coats {
         self.placed.clear();
         self.drawn.clear();
         for (i, thing) in self.things.iter_mut().enumerate() {
+            let Some(thing) = thing else { continue };
             let Some((at, turn)) = thing.at else {
                 continue;
             };
@@ -525,7 +633,10 @@ impl Actors for Coats {
     }
     fn cast(&mut self, gpu: &Gpu, _: &mut CommandEncoder, _: &Scene<'_>, casters: &mut Casters) {
         for (i, place) in self.drawn.iter().zip(&self.placed) {
-            let shape = &mut self.shapes[self.things[*i].shape];
+            let Some(thing) = self.things[*i].as_ref().filter(|t| !t.over) else {
+                continue;
+            };
+            let shape = &mut self.shapes[thing.shape];
             let caster = shape.caster.get_or_insert_with(|| {
                 let corners = Corners {
                     buffer: &shape.corners,
@@ -543,9 +654,13 @@ impl Actors for Coats {
         }
     }
     fn shadow(&self, pass: &mut RenderPass<'_>, _: usize) {
-        self.draw(pass, |look| &look.shadow);
+        self.draw(pass, false, false, |look| &look.shadow);
     }
     fn opaque(&self, pass: &mut RenderPass<'_>) {
-        self.draw(pass, |look| &look.opaque);
+        self.draw(pass, false, false, |look| &look.opaque);
+        self.draw(pass, true, false, |look| &look.layer);
+    }
+    fn transparent(&self, pass: &mut RenderPass<'_>) {
+        self.draw(pass, true, true, |look| &look.glass);
     }
 }

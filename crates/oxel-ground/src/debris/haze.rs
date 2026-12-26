@@ -185,7 +185,7 @@ impl Wake {
 
 #[derive(Default)]
 pub(crate) struct Haze {
-    puffs: Vec<Puff>,
+    pub(super) puffs: Vec<Puff>,
     /// Those that still form, with the time at which they began. Nobody has seen
     /// them yet.
     forming: Vec<(f64, Puff)>,
@@ -919,7 +919,7 @@ fn interval(time: f64) -> i64 {
 }
 
 /// Whether another `period` has begun in the last `dt` of an age.
-fn due(age: f64, period: f64, dt: f64) -> bool {
+pub(super) fn due(age: f64, period: f64, dt: f64) -> bool {
     (age / period).floor() != ((age - dt) / period).floor()
 }
 

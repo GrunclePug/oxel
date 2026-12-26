@@ -1,5 +1,5 @@
 //! The texture covers all of a shape, once, and hangs together everywhere.
-use oxel_coat::{Surface, TEXELS, TILE, shapes::Mesh};
+use oxel_coat::{Spot, Surface, TEXELS, TILE, shapes::Mesh, way};
 use oxel_systems::math::{cross, dot, norm, sub};
 
 fn lay(mesh: &Mesh, pitch: f64) -> Surface {
@@ -180,4 +180,60 @@ fn the_picture_has_no_holes_beside_a_chart() {
             .sqrt();
         assert!(off < 0.04, "{off} m away");
     }
+}
+
+/// A box with an open top: rain comes to its floor but not under it, what flies along the
+/// ground meets its walls only from outside, and nothing gets into a closed one.
+#[test]
+fn walls_and_roofs_are_in_the_way() {
+    let mut mesh = Mesh::default();
+    let mut slab = |at: [f32; 3], size: [f32; 3]| {
+        let one = Mesh::block(size, 0.5);
+        let first = mesh.corners.len() as u32;
+        let moved = |p: &[f32; 3]| std::array::from_fn(|k| p[k] + at[k]);
+        mesh.corners.extend(one.corners.iter().map(moved));
+        mesh.normals.extend(one.normals);
+        mesh.triangles
+            .extend(one.triangles.iter().map(|t| t.map(|c| c + first)));
+    };
+    for side in [-0.4, 0.4] {
+        slab([side, 0., 0.], [0.02, 0.4, 0.78]);
+        slab([0., 0., side], [0.82, 0.4, 0.02]);
+    }
+    slab([0., -0.19, 0.], [0.78, 0.02, 0.78]);
+    let open = Surface::new(&mesh.corners, &mesh.triangles, 0.02);
+    slab_lid(&mut mesh);
+    let shut = Surface::new(&mesh.corners, &mesh.triangles, 0.02);
+    let area = |s: &Surface, here: &dyn Fn(&Spot, u32) -> bool| -> f32 {
+        let all = s.spots.iter().zip(&s.open);
+        all.filter(|(spot, open)| here(spot, **open))
+            .map(|(spot, _)| spot.area)
+            .sum()
+    };
+    let inside = |p: [f32; 3]| p[0].abs() < 0.385 && p[2].abs() < 0.385 && p[1].abs() < 0.185;
+    let up = way([0.05, 1., -0.1]);
+    let floor = |s: &Spot, open: u32| s.at[1] < -0.15 && open & up != 0 && s.out[1] > 0.9;
+    let wet = area(&open, &floor);
+    println!(
+        "{wet:.3} m² of floor in the rain, {:.3} under a lid",
+        area(&shut, &floor)
+    );
+    assert!((0.5..0.62).contains(&wet) && area(&shut, &floor) == 0.);
+    let level = way([1., 0., 0.]);
+    let hit = area(&open, &|s, open| inside(s.at) && open & level != 0);
+    assert!(hit < 0.01, "{hit} m² of the inside is open to the side");
+    let within = area(&shut, &|s, _| inside(s.at));
+    assert!(within < 0.01, "{within} m² inside of a closed box");
+    // The outside is all there: 0.82 m by 0.82 m by 0.4 m and more.
+    let out = area(&shut, &|s, _| !inside(s.at));
+    assert!((2.6..2.8).contains(&out), "{out} m² outside");
+}
+fn slab_lid(mesh: &mut Mesh) {
+    let lid = Mesh::block([0.82, 0.02, 0.82], 0.5);
+    let first = mesh.corners.len() as u32;
+    mesh.corners
+        .extend(lid.corners.iter().map(|p| [p[0], p[1] + 0.21, p[2]]));
+    mesh.normals.extend(lid.normals);
+    mesh.triangles
+        .extend(lid.triangles.iter().map(|t| t.map(|c| c + first)));
 }

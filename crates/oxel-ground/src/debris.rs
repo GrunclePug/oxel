@@ -27,6 +27,7 @@ mod haze;
 mod roost;
 mod sight;
 mod snow;
+mod stuck;
 #[cfg(test)]
 mod tests;
 mod water;

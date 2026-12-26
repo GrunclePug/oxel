@@ -1,10 +1,10 @@
 //! What a thing takes along from where it dips in, and what it leaves there.
 use crate::{
-    coat::{Coat, Motion},
+    coat::{Coat, DRAG, Motion},
     surface::{Surface, TEXELS, chance},
     touch::{joined, keeps, later, velocity},
 };
-use oxel_matter::coating::{ALL, Base, STUFFS, Stock, Stuff, film};
+use oxel_matter::coating::{ALL, Base, POWDER, STUFFS, Stock, Stuff, film};
 use oxel_systems::GRAVITY as G;
 use oxel_systems::math::{Vec3, add, norm, rotate, sub};
 
@@ -12,7 +12,7 @@ use oxel_systems::math::{Vec3, add, norm, rotate, sub};
 /// through the ground unseen, rad.
 const ARC: f64 = 0.25;
 /// Looks in one step at most.
-const LOOKS: f64 = 16.;
+const LOOKS: f64 = 10.;
 /// What rests looks this often, s.
 const RESTS: f64 = 0.25;
 /// Ground that comes along is at most this thick, m, and at least that.
@@ -24,8 +24,6 @@ const BITES: [f32; 2] = [0.01, 0.001];
 const CARRIES: f32 = 0.1;
 /// A texel that slides over the ground meets as much new ground as its own on this way, m.
 const SLIDES: f64 = 0.1;
-/// Skin friction of a thing in water.
-const DRAG: f32 = 0.004;
 /// Shear stress in Pa beyond which water wears fines off, and what it takes in kg/m²s for
 /// each time that it is exceeded (Partheniades 1965, whose muds have 0.1 to 5 and around
 /// a thousandth).
@@ -39,9 +37,9 @@ const SOAKS: f32 = 0.5;
 pub struct Under {
     pub ground: f64,
     pub water: f64,
-    /// How the water flows, m/s, and the fines in each kg of it, kg.
+    /// How the water flows, m/s, and the gravel, sand, dirt and mud in each kg of it, kg.
     pub flow: Vec3,
-    pub murk: f64,
+    pub murk: [f64; 4],
 }
 /// Whatever a thing can dip into. Places are in the axes that the thing moves in.
 pub trait Bed {
@@ -168,7 +166,7 @@ impl Hand<'_> {
             let at = self.place(here.at);
             // Parts of the surface that lie far apart may share a tile.
             let apart = sub(at, middle);
-            let far = norm(apart) > 6. * self.surface.pitch;
+            let far = norm(apart) > 10. * self.surface.pitch;
             let (under, down) = if far {
                 (bed.under(at).unwrap_or(under), 0.)
             } else {
@@ -222,7 +220,7 @@ impl Hand<'_> {
         let bites = deep.clamp(BITES[1], BITES[0]);
         let (ground, celsius) = bed.top(at, bites);
         // Under a thin layer lies something firm, and it holds on to it as rubber does.
-        let firm = ground.soil + ground.snow < 0.8 * bites;
+        let firm = ground.soil + ground.snow < 0.5 * bites;
         let packs = packing(&ground);
         let alone = ground.state(self.coat.base(), self.coat.habits(), celsius);
         let holds = alone.stays / (alone.mass / alone.deep.max(1e-6) * G as f32).max(1.);
@@ -268,14 +266,15 @@ impl Hand<'_> {
             } else {
                 share * (layer / thick.max(1e-9)).min(1.)
             };
-            // Dust holds on by itself where nothing else does.
+            // Dust and powder hold on by themselves where nothing else does.
             let fines = both.kg[Stuff::Dirt as usize] + both.kg[Stuff::Mud as usize];
             let dust = (here.clings(10.) / fines.max(1e-9)).min(1.);
+            let powder = self.coat.habits().snow * POWDER / both.kg[Stuff::Snow as usize].max(1e-9);
             for (k, want) in want.iter_mut().enumerate() {
-                let share = if k == Stuff::Dirt as usize || k == Stuff::Mud as usize {
-                    share.max(dust)
-                } else {
-                    share
+                let share = match ALL[k] {
+                    Stuff::Dirt | Stuff::Mud => share.max(dust),
+                    Stuff::Snow => share.max(powder.min(1.)),
+                    _ => share,
                 };
                 let more = f64::from((share * both.kg[k] - own.kg[k]) * area) / unit;
                 let dice = f64::from(chance([self.tick, spot as u32, 51, k as u32]));
@@ -321,7 +320,12 @@ impl Hand<'_> {
         let speed = norm(sub(velocity(&self.motion, at), under.flow));
         let layer = film(speed as f32);
         let unit = self.surface.unit();
-        let mut wants = [[0u64; 2]; 16];
+        // Water, and the soil in it.
+        let share: [f64; STUFFS] = std::array::from_fn(|k| match k {
+            0..4 => under.murk[k],
+            _ => f64::from(u8::from(k == Stuff::Water as usize)),
+        });
+        let mut wants = [[0u64; STUFFS]; 16];
         let mut due = [0u64; STUFFS];
         for (want, i) in wants.iter_mut().zip(texels) {
             if which >> i & 1 == 0 {
@@ -329,18 +333,17 @@ impl Hand<'_> {
             }
             let spot = first + i;
             let kg = f64::from(layer * self.surface.uneven[spot] * self.surface.spots[spot].area);
-            for (k, (want, kg)) in want.iter_mut().zip([kg, kg * under.murk]).enumerate() {
+            for (k, want) in want.iter_mut().enumerate().filter(|(k, _)| share[*k] > 0.) {
                 let dice = f64::from(chance([self.tick, spot as u32, 52, k as u32]));
-                *want = (kg / unit + dice) as u64;
-                due[STUFFS - 1 - 3 * k] += *want;
+                *want = (kg * share[k] / unit + dice) as u64;
+                due[k] += *want;
             }
         }
         let came = self.ask(bed, at, due);
         let mut left = came;
         for (want, i) in wants.iter().zip(texels) {
-            for (want, stuff) in want.iter().zip([Stuff::Water, Stuff::Mud]) {
-                let k = stuff as usize;
-                let get = (want * came[k]).div_ceil(due[k].max(1)).min(left[k]) as u32;
+            for (k, stuff) in ALL.into_iter().enumerate().filter(|(k, _)| want[*k] > 0) {
+                let get = (want[k] * came[k]).div_ceil(due[k].max(1)).min(left[k]) as u32;
                 let over = self.coat.put((first + i) as u32, stuff, get, stuff.loose());
                 left[k] -= u64::from(get - over);
             }

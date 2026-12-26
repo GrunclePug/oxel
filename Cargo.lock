@@ -2409,14 +2409,22 @@ dependencies = [
 name = "oxel-coat"
 version = "0.164.2"
 dependencies = [
+ "oxel-matter",
+ "oxel-systems",
+]
+
+[[package]]
+name = "oxel-coat-render"
+version = "0.164.2"
+dependencies = [
  "anyhow",
  "bytemuck",
  "glam 0.33.12",
  "half",
  "image",
+ "oxel-coat",
  "oxel-ground",
  "oxel-ground-render",
- "oxel-matter",
  "oxel-systems",
  "wgpu",
 ]
@@ -2508,6 +2516,7 @@ dependencies = [
  "bytemuck",
  "glam 0.33.12",
  "oxel-burn",
+ "oxel-coat",
  "oxel-divide",
  "oxel-hydro",
  "oxel-sea",
