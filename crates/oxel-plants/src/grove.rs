@@ -37,7 +37,8 @@ pub struct Stem {
 pub struct Cover {
     /// Species, each with its share.
     pub mix: Vec<(&'static Species, f64)>,
-    /// Stems on a hectare, once those that lost to their neighbours are gone.
+    /// Stems on a hectare, once those that lost to their neighbours are gone. More than
+    /// [`DENSEST`] count as that.
     pub stems: f64,
     /// Age of most trees.
     pub years: f64,
@@ -46,6 +47,9 @@ pub struct Cover {
 }
 /// Says what grows at a place. None is a meadow, a road or a lake.
 pub type Rule = dyn Fn(Location) -> Option<Cover> + Send + Sync;
+
+/// No wood has more stems on a hectare.
+pub const DENSEST: f64 = 1500.;
 
 pub struct Grove {
     seed: u64,
@@ -113,6 +117,20 @@ impl Grove {
             .map(|i| [(i % wide) as i128, (i / wide) as i128])
             .map(|p| self.seed([0, 1].map(|k| first[k] - AROUND + p[k])))
             .collect();
+        let step = SIDE as f64 * CELL / PLACES as f64;
+        // Whether a stronger one stands so near.
+        let beaten = |[x, z]: [usize; 2], apart: f64| {
+            let own = all[z * wide + x];
+            let reach = ((apart / step).ceil() as usize).min(AROUND as usize);
+            (z - reach..=z + reach).any(|b| {
+                (x - reach..=x + reach).any(|a| {
+                    let other = &all[b * wide + a];
+                    let [dx, _, dz] = other.at.relative_to(own.at);
+                    other.rank > own.rank && dx.hypot(dz) < apart
+                })
+            })
+        };
+        let least = distance(DENSEST).0;
         let mut stems = vec![];
         for place in 0..(PLACES * PLACES) as usize {
             let (x, z) = (
@@ -120,21 +138,16 @@ impl Grove {
                 place / PLACES as usize + AROUND as usize,
             );
             let own = all[z * wide + x];
+            // Most lose in any wood, and the rule may be slow.
+            if beaten([x, z], least) {
+                continue;
+            }
             let Some(cover) = (self.rule)(own.at).filter(|c| c.stems > 0. && !c.mix.is_empty())
             else {
                 continue;
             };
-            let (apart, share) = distance(cover.stems);
-            let step = SIDE as f64 * CELL / PLACES as f64;
-            let reach = ((apart / step).ceil() as usize).min(AROUND as usize);
-            let beaten = (z - reach..=z + reach).any(|b| {
-                (x - reach..=x + reach).any(|a| {
-                    let other = &all[b * wide + a];
-                    let [dx, _, dz] = other.at.relative_to(own.at);
-                    other.rank > own.rank && dx.hypot(dz) < apart
-                })
-            });
-            if beaten || Draw(!own.seed).next() > share {
+            let (apart, share) = distance(cover.stems.min(DENSEST));
+            if beaten([x, z], apart) || Draw(!own.seed).next() > share {
                 continue;
             }
             stems.push(self.grown(
@@ -209,6 +222,28 @@ mod tests {
             })
         })
     }
+    /// A rule can be slow, and a hundred thousand places wait for one view.
+    #[test]
+    fn only_places_that_can_win_are_asked() {
+        use std::sync::{Arc, atomic::*};
+        let asked = Arc::new(AtomicUsize::new(0));
+        let count = asked.clone();
+        let wood = Grove::new(7, move |_| {
+            count.fetch_add(1, Ordering::Relaxed);
+            Some(Cover {
+                mix: vec![(&SPRUCE, 1.)],
+                stems: 500.,
+                ..Cover::default()
+            })
+        });
+        let stems = wood.stand([3, 5]).len();
+        let asked = asked.load(Ordering::Relaxed);
+        assert!(
+            stems > 40 && asked < 260,
+            "{asked} places for {stems} trees"
+        );
+    }
+
     #[test]
     fn as_many_as_asked_and_never_too_close() {
         for stems in [20., 80., 400., 1200.] {
