@@ -23,7 +23,7 @@
    7 crates/oxel-bodies/src/snap.rs
    4 crates/oxel-bodies/src/solid.rs
   14 crates/oxel-bodies/src/water.rs
-  11 crates/oxel-bolts/src/assembly.rs
+  27 crates/oxel-bolts/src/assembly.rs
    1 crates/oxel-bolts/src/bed.rs
    9 crates/oxel-bolts/src/clamp.rs
    1 crates/oxel-bolts/src/cluster.rs
@@ -32,11 +32,13 @@
   14 crates/oxel-bolts/src/hex.rs
   34 crates/oxel-bolts/src/joint.rs
   30 crates/oxel-bolts/src/law.rs
-  42 crates/oxel-bolts/src/mesh.rs
- 334 crates/oxel-bolts/src/scene.rs
+  63 crates/oxel-bolts/src/mesh.rs
+   2 crates/oxel-bolts/src/reach.rs
+ 113 crates/oxel-bolts/src/scene.rs
+ 406 crates/oxel-bolts/src/shapes.rs
    1 crates/oxel-bolts/src/stand.rs
   43 crates/oxel-bolts/src/thread.rs
-  33 crates/oxel-bolts/src/tool.rs
+  46 crates/oxel-bolts/src/tool.rs
    9 crates/oxel-burn/src/blast.rs
   31 crates/oxel-burn/src/cool.rs
   28 crates/oxel-burn/src/engine.rs
@@ -385,7 +387,7 @@
    4 games/lab/src/craft/bolts.rs
    4 games/lab/src/craft/bumps.rs
   76 games/lab/src/craft/cargo.rs
-   2 games/lab/src/craft/exhibit.rs
+   1 games/lab/src/craft/exhibit.rs
    2 games/lab/src/craft/mod.rs
   25 games/lab/src/craft/person.rs
   34 games/lab/src/craft/pickup.rs
