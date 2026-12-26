@@ -34,6 +34,10 @@ pub struct Species {
     pub taper: f64,
     /// Metres a year of a palm, whose stem does not thicken. 0 for others.
     pub palm: f64,
+    /// How far a green stem folds after it broke until its last fibres part, degrees.
+    /// By eye, from the order of the grain: long straight fibres of conifers splinter far,
+    /// birch hangs on by its bark, the ring pores of oak let go soon.
+    pub folds: f64,
 }
 
 /// Fitted to the sway of 8 ash and 4 sycamore at Wytham (Jackson et al. 2019).
@@ -66,6 +70,7 @@ pub const SPRUCE: Species = Species {
     growth: [0.48, 64., 1.45],
     taper: 0.75,
     palm: 0.,
+    folds: 45.,
 };
 pub const SITKA: Species = Species {
     name: "Sitka spruce",
@@ -93,6 +98,7 @@ pub const PINE: Species = Species {
     growth: [0.55, 68.4, 1.4],
     taper: 0.75,
     palm: 0.,
+    folds: 45.,
 };
 pub const BIRCH: Species = Species {
     name: "birch",
@@ -111,6 +117,7 @@ pub const BIRCH: Species = Species {
     growth: [0.42, 62., 1.3],
     taper: 0.75,
     palm: 0.,
+    folds: 60.,
 };
 pub const OAK: Species = Species {
     name: "oak",
@@ -129,6 +136,7 @@ pub const OAK: Species = Species {
     growth: [1.3, 192., 1.25],
     taper: 0.75,
     palm: 0.,
+    folds: 30.,
 };
 
 /// Coconut. Stem after Killmann and Fink, green density after UNIDO. Drag and
@@ -150,6 +158,7 @@ pub const PALM: Species = Species {
     growth: [0.30, 4., 1.],
     taper: 0.15,
     palm: 0.45,
+    folds: 60.,
 };
 /// A hazel of some twenty stems, as one stem of the same wood section that
 /// forks at the ground. Mass after Pajtik 2025: 26 kg dry at 5 m.
@@ -170,6 +179,7 @@ pub const HAZEL: Species = Species {
     growth: [0.25, 12., 1.2],
     taper: 0.75,
     palm: 0.,
+    folds: 60.,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -264,6 +274,16 @@ impl Tree {
     /// death, if its top has not come down before.
     pub fn rests(&self) -> bool {
         self.dead > 10.5 && !self.is_broken()
+    }
+    /// How far its stem folds after it broke until both parts are free, rad. Dry wood snaps
+    /// like a carrot.
+    pub fn folds(&self) -> f64 {
+        let green = if self.dead > 0. { 0.1 } else { 1. };
+        green * self.kind.folds.to_radians()
+    }
+    /// How far a break splits a stem of a thickness along its grain, m.
+    pub fn splits(&self, thick: f64) -> f64 {
+        2.3 * self.folds() * thick
     }
     /// The same tree some years after its death.
     pub fn died(self, years: f64) -> Self {

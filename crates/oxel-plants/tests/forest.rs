@@ -553,3 +553,67 @@ fn a_crushed_front_does_not_spring_back() {
         "{far:.3} m past the axis, then {again:.3}"
     );
 }
+
+/// A hurricane over a wood that nobody has looked at yet: the first tree moves within a second,
+/// and it is one of those near by. It took three seconds, and then the world stood still.
+#[test]
+fn a_hurricane_takes_near_trees_at_once() {
+    let mut world = Domain::new_empty(loam);
+    let forest = Forest::join(&mut world);
+    let here = at(0., 0.);
+    forest.grow(&mut world, 3, |_: Location| {
+        Some(Cover::of([Layer {
+            dead: 0.05,
+            ..Layer::new(vec![(&SPRUCE, 0.4), (&PINE, 0.3), (&BIRCH, 0.3)], 800., 45.)
+        }]))
+    });
+    forest.watch(&mut world, Some(here));
+    world.set_wind(Wind {
+        speed: 40.,
+        towards: 0.5,
+        roughness: 0.1,
+    });
+    let first = (0..60 * 2).find(|_| {
+        world.step_empty(TICK, here);
+        forest.awake(&world) > 0
+    });
+    assert!(first.is_some_and(|i| i < 60), "after {first:?} ticks");
+    let far = top(&forest.moved(&world)[0]).with_y(0.).length();
+    assert!(far < 60., "{far:.0} m away");
+}
+
+/// A pickup breaks a young pine on dry sand. Whatever its stump does, the soil comes out of the
+/// ground once or not at all. How many come out: `plants/knock`.
+#[test]
+fn a_pit_opens_only_once() {
+    let sand = |_: [f64; 2]| Column {
+        soil: [0., 1.2, 0., 0.],
+        moisture: 0.1,
+        ..Column::default()
+    };
+    for (kind, thick) in [
+        (&PINE, 0.12),
+        (&PINE, 0.14),
+        (&SPRUCE, 0.14),
+        (&BIRCH, 0.14),
+    ] {
+        let mut world = Domain::new_with_pickup(sand);
+        let forest = Forest::join(&mut world);
+        world.relocate(at(0., 0.), 0.);
+        forest.plant(&mut world, Tree::thick(kind, thick), at(0., 9.), 0.);
+        (0..30).for_each(|_| world.step(TICK, Controls::default()));
+        hurl(&mut world, 50.);
+        let (mut had, mut opened) = (0., 0);
+        for _ in 0..60 * 5 {
+            world.step(TICK, Controls::default());
+            let out: f64 = forest.carried(&world).iter().sum();
+            opened += usize::from(had == 0. && out > 0.);
+            had = out;
+        }
+        assert!(
+            opened < 2,
+            "{} of {thick} m: opened {opened} times",
+            kind.name
+        );
+    }
+}

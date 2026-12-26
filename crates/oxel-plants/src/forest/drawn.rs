@@ -5,12 +5,13 @@ use crate::{
     grove::Name,
     limbs::WAYS,
     math::*,
+    roots::Path,
     shape::{
         Detail, Dress, Part, Stand, Surface, Vertex, hash, mesh, plate, sawn, stem_radius, wound,
     },
     species::Tree,
 };
-use oxel_ground::Location;
+use oxel_ground::{Clod, Location};
 use oxel_systems::Slot;
 
 /// How a stem ends.
@@ -41,6 +42,14 @@ pub struct Drawn {
     /// Radius and depth of the plate and the share of its soil that it has kept,
     /// once some of it has come out of the ground.
     pub plate: Option<[f64; 3]>,
+    /// Where the foot of its plate grew, m from the origin, also once it has left.
+    pub home: Option<DVec3>,
+    /// The soil on it, to give it the colour of its place.
+    pub clod: Option<Clod>,
+    /// Its roots at the edge of the plate, once some of it has come out of the ground.
+    pub roots: Vec<Root>,
+    /// How the lower and the upper end broke. None where it grew or was sawn.
+    pub breaks: [Option<Break>; 2],
     /// Whether roots still hold it, and the shares of them that slid out of the
     /// soil and that broke.
     pub rooted: bool,
@@ -53,6 +62,42 @@ pub struct Drawn {
     pub asleep: bool,
     /// Its turn about the vertical when it still stood.
     pub yaw: f64,
+}
+/// All roots that leave a plate at one place, as one with their section.
+#[derive(Clone, Copy, Debug)]
+pub struct Root {
+    /// Where it leaves the plate and which way it goes, m from the foot, in the axes in which it
+    /// grew. The lowest link carries it with its turn less the yaw of the tree.
+    pub at: DVec3,
+    pub out: DVec3,
+    pub thick: f64,
+    /// Whether it goes down under the stem as a taproot.
+    pub taps: bool,
+    /// How far it was drawn out at most, m, and the share of it that has parted, 0 to 1.
+    pub stretch: f64,
+    pub torn: f64,
+    /// Share of it that slides out of the soil in one piece instead.
+    pub slides: f64,
+}
+/// Where a stem broke.
+#[derive(Clone, Copy, Debug)]
+pub struct Break {
+    /// Work that the bent stem had stored as it broke, J.
+    pub energy: f64,
+    /// How far the wood is split along the stem from there, m.
+    pub long: f64,
+    /// Seconds since both parts went their own ways.
+    pub age: f64,
+}
+/// A break whose fibres still hold.
+#[derive(Clone, Copy, Debug)]
+pub struct Hinge {
+    /// How far it is open, and at what angle it parts, rad.
+    pub open: f64,
+    pub parts: f64,
+    /// The axis about which it opened, in the axes of the origin.
+    pub way: DVec3,
+    pub energy: f64,
 }
 /// One stiff piece of a stem.
 #[derive(Clone, Copy, Debug)]
@@ -70,6 +115,11 @@ pub struct Held {
     /// far they did.
     pub reach: [f64; WAYS],
     pub widest: f64,
+    /// By how much the tips of the limbs on each of these sides are pushed aside by the
+    /// ground, a body or a tree, m, in the axes of the origin.
+    pub press: [DVec3; WAYS],
+    /// The stem has broken at the lower end of this one, and still hangs on.
+    pub hinge: Option<Hinge>,
 }
 impl Held {
     /// Where a point of the mesh comes to lie if this link carries it.
@@ -137,15 +187,33 @@ impl Piece {
                 bow: [low, (high - low) / l.long],
                 reach: l.limbs.reach,
                 widest: l.limbs.widest,
+                press: l.press,
+                hinge: l.tear.map(|t| Hinge {
+                    open: t.open,
+                    parts: t.parts,
+                    way: t.way,
+                    energy: t.energy,
+                }),
             }
         });
         let out = !self.body.is_rooted() || self.body.plate_lift() > 0.03;
         let plate = self.body.plate.as_ref().filter(|p| out && p.depth > 0.);
         let plate = plate.map(|p| {
-            let grew = 0.5 * PI * p.radius * p.radius * p.depth;
-            let kept = self.clod.map_or(1., |c| c.soil.iter().sum::<f64>() / grew);
+            let kept = self
+                .clod
+                .map_or(1., |c| c.soil.iter().sum::<f64>() / self.dug.max(1e-9));
             [p.radius, p.depth, kept.min(1.)]
         });
+        let root = |s: &crate::roots::Strand| Root {
+            at: s.at,
+            out: s.out,
+            thick: s.thick,
+            taps: s.path == Path::Tap,
+            stretch: s.worst[0],
+            torn: if self.body.is_rooted() { s.torn() } else { 1. },
+            slides: s.slides,
+        };
+        let strands = self.body.strands().iter().filter(|_| plate.is_some());
         Drawn {
             slot,
             name: self.name,
@@ -155,6 +223,10 @@ impl Piece {
             links: links.collect(),
             ends: self.ends,
             plate,
+            home: self.body.plate.as_ref().map(|p| p.home),
+            clod: self.clod,
+            roots: strands.map(root).collect(),
+            breaks: self.breaks,
             rooted: self.body.is_rooted(),
             gave: self.gave,
             strain: self.body.strain()[1],

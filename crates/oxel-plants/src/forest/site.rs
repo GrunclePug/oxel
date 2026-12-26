@@ -32,7 +32,7 @@ pub fn home(land: &Land, at: Location) -> Ground {
 }
 /// What is there now. The depths count from where the surface was.
 pub fn now(land: &Land, at: Location) -> Ground {
-    let gone = soil(&land.virgin(at)) - soil(&land.sample(at));
+    let gone = soil(&land.virgin(at)) - soil(&land.glance(at));
     let now = land.soil_at(at);
     let rootable = (now.layer.depth() + gone).max(0.05);
     Ground {

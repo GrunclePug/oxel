@@ -207,6 +207,40 @@ impl Shape {
         let on = p - (far - round) * way;
         (s, g.at + turn * on, turn * way, far - round)
     }
+    /// Where a limb meets it that goes from `a` along `way`, of length 1: how far out that
+    /// is, m, and the way out of the shape there.
+    pub fn enters(&self, g: &Guest, a: DVec3, way: DVec3, reach: f64) -> Option<(f64, DVec3)> {
+        /// Closer than this it touches, m.
+        const TOUCHES: f64 = 0.005;
+        let turn = g.turn * self.turn;
+        let back = turn.conjugate();
+        let (a, way) = (back * (a - g.at), back * way);
+        let (low, high, round) = self.form.core();
+        let mut out = 0.;
+        // Nothing of it is closer than the gap, so that is a safe step.
+        for _ in 0..16 {
+            let p = a + out * way;
+            let from = p - p.clamp(low, high);
+            let far = from.length();
+            let gap = far - round;
+            if gap < TOUCHES {
+                let own = if far > 1e-9 {
+                    from / far
+                } else {
+                    let half = (0.5 * (high - low)).max(DVec3::splat(1e-6));
+                    let off = (p - 0.5 * (low + high)) / half;
+                    let side = off.abs().cmpge(DVec3::splat(off.abs().max_element()));
+                    DVec3::select(side, off.signum(), DVec3::ZERO).normalize()
+                };
+                return Some((out, turn * own));
+            }
+            out += gap;
+            if out >= reach {
+                break;
+            }
+        }
+        None
+    }
     /// How far the axis of a stem from `a` to `b` is from the core of a box, and the way
     /// out to it, in the axes of the box. That stays the same where a stem leans to the
     /// other side of a face, though the nearest place goes to the other end of it.

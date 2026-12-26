@@ -336,3 +336,91 @@ fn a_blow_breaks_it() {
     );
     assert!(pieces.iter().all(Moving::still));
 }
+
+/// A block that drives through the crown of a spruce that grew in the open bends the limbs on
+/// its way aside, and they push back. None of them is left in there.
+#[test]
+fn limbs_give_way_to_a_body() {
+    let tree = Tree::new(&SPRUCE, 0.12, 7.).in_the_open();
+    let mut t = planted(&tree);
+    let half = dvec3(1., 0.6, 0.8);
+    let start = dvec3(-3.5, 1.6, 1.3);
+    let mut guest = [block(start, half, 3.)];
+    let (mut most, mut inside) = (0f64, 0f64);
+    for _ in 0..480 {
+        t.step(DT, &still(&t), &mut guest, &mut []);
+        let mut foot = t.at;
+        for l in &t.links {
+            let mid = foot + 0.5 * l.long * l.axis();
+            for (k, way) in oxel_plants::limbs::Limbs::ways().enumerate() {
+                most = most.max(l.press[k].length());
+                let tip = mid + l.limbs.reach[k] * (l.turn * way) + l.press[k] - guest[0].at;
+                let deep = (half - tip.abs()).min_element();
+                inside = inside.max(if l.limbs.reach[k] > 0.1 { deep } else { 0. });
+            }
+            foot += l.long * l.axis();
+        }
+    }
+    let v = guest[0].speed;
+    assert!(most > 0.2, "bent by {most:.2} m at most");
+    assert!(inside < 0.3, "a tip is {inside:.2} m deep in the block");
+    assert!((1.0..2.98).contains(&v.x), "{v:.2}");
+}
+
+/// Winched over in frozen ground, a green stem breaks and folds before its parts let go of
+/// each other. Dry wood parts at once.
+#[test]
+fn green_wood_folds_and_dry_wood_snaps() {
+    let folds = |tree: Tree| {
+        let frozen = loam().frozen(0.5, -5.).strata();
+        let roots = Roots::grow(&tree, &loam(), |_| frozen, &LAW);
+        let mut t = Moving::whole(&tree, DVec3::ZERO, roots);
+        let mut ropes = [rope(0.5 * tree.height, 30., 1.)];
+        let mut open = 0f64;
+        for i in 0..240 * 30 {
+            t.step(DT, &still(&t), &mut [], &mut ropes);
+            for l in &t.links {
+                open = open.max(l.tear.map_or(0., |t| t.most));
+            }
+            if t.snap(0.5).is_some() {
+                return (open.to_degrees(), i);
+            }
+        }
+        panic!("it never parts, {open:.2} rad open");
+    };
+    let (green, _) = folds(Tree::new(&PINE, 0.14, 14.));
+    let (dry, _) = folds(Tree::new(&PINE, 0.14, 14.).died(4.));
+    assert!((30. ..60.).contains(&green), "{green:.0} degrees");
+    assert!(dry < 12., "{dry:.0} degrees");
+}
+
+/// The strength against the wind is that of a slow pull, whatever the tree and the soil. It may
+/// be less in frozen ground, which only wakes a tree too early.
+#[test]
+fn the_tightest_moment_is_the_top_of_a_slow_pull() {
+    let wet = Ground::new([0., 0.1, 0.5, 0.4], 1.2, 0.7).wet_below(0.3);
+    let shallow = Ground::new([0., 1., 0., 0.], 0.3, 0.1);
+    let frozen = loam().frozen(0.4, -5.);
+    for kind in [&SPRUCE, &PINE, &BIRCH, &OAK, &PALM] {
+        for (dbh, ground, less) in [
+            (0.08, loam(), 0.06),
+            (0.2, wet, 0.06),
+            (0.3, shallow, 0.06),
+            (0.6, loam(), 0.06),
+            (0.2, frozen, 0.5),
+        ] {
+            let tree = Tree::thick(kind, dbh);
+            let now = ground.strata();
+            let grown = || Roots::grow(&tree, &ground, |_| now, &LAW);
+            let (arm, tight) = (0.5 * tree.height, |m: &Moment| m.holds - m.leans);
+            let slow = pull_over(&tree, &mut grown(), arm, 0.7);
+            let slow = slow.iter().map(tight).fold(0., f64::max);
+            let fast = tight(&tightest(&tree, grown(), arm));
+            assert!(
+                (1. - less..1.02).contains(&(fast / slow)),
+                "{} of {dbh} m: {fast:.0} N m, slowly {slow:.0}",
+                kind.name
+            );
+        }
+    }
+}
