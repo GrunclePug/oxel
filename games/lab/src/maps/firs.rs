@@ -4,8 +4,13 @@ use super::{
     snow::{beyond, column},
 };
 use crate::woods::{Plan, between_cells};
-use oxel_ground::Location;
-use oxel_plants::{Species, floor::Site, grove::Cover, species::*};
+use oxel_ground::{Column, Location};
+use oxel_plants::{
+    Species,
+    floor::{Crowns, Season, Site, turf},
+    grove::Cover,
+    species::*,
+};
 
 pub const PLAN: Plan = Plan {
     cover,
@@ -16,6 +21,14 @@ pub const PLAN: Plan = Plan {
 
 fn ground(at: Location) -> f64 {
     between_cells(at, |at| column(at).height)
+}
+/// The ground with what covers it, where snow leaves it bare.
+pub fn grown(at: [f64; 2]) -> Column {
+    let mut land = column(at);
+    let place = Location::new(at[0], 0., at[1]);
+    let crowns = cover(place).map_or(Crowns::default(), |stand| Crowns::of(&stand));
+    land.turf = turf(place, &Site::of(&land), &crowns, Season::Winter, 0.);
+    land
 }
 fn site(place: Location) -> Site {
     let [x, _, z] = place.relative_to(Location::ZERO);

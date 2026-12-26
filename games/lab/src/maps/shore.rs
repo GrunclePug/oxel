@@ -8,7 +8,12 @@ use super::{
 };
 use crate::woods::{Plan, between_cells};
 use oxel_ground::{Column, Location};
-use oxel_plants::{Species, Tree, floor::Site, grove::Cover, species::*};
+use oxel_plants::{
+    Species, Tree,
+    floor::{Crowns, Season, Site, turf},
+    grove::Cover,
+    species::*,
+};
 
 pub const PLAN: Plan = Plan {
     cover,
@@ -58,13 +63,23 @@ fn ground(at: Location) -> f64 {
 }
 fn site(place: Location) -> Site {
     let at = metres(place);
-    let land = column(at);
+    on(at, &column(at))
+}
+/// The ground with what covers it, for eyes that see no single plants.
+pub fn grown(at: [f64; 2]) -> Column {
+    let mut land = column(at);
+    let place = Location::new(at[0], 0., at[1]);
+    let crowns = cover(place).map_or(Crowns::default(), |stand| Crowns::of(&stand));
+    land.turf = turf(place, &on(at, &land), &crowns, Season::Summer, 0.);
+    land
+}
+fn on(at: [f64; 2], land: &Column) -> Site {
     // The yard and the plots are kept clear by whoever works there.
     let [x, z] = at;
     let kept = smooth(26., 18., x.abs()) * smooth(-30., -22., z) * smooth(16., 6., z);
     Site {
         trodden: kept,
-        ..Site::of(&land)
+        ..Site::of(land)
     }
 }
 

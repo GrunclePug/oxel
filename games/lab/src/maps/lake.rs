@@ -31,7 +31,7 @@ const QUAY: f64 = 1.25;
 pub struct Lake;
 impl Geology for Lake {
     fn column(&self, cell: [i128; 2]) -> Column {
-        column(cell.map(|c| (c as f64 + 0.5) * CELL))
+        super::shore::grown(cell.map(|c| (c as f64 + 0.5) * CELL))
     }
     fn temperature(&self) -> f64 {
         super::LAKE_AIR
