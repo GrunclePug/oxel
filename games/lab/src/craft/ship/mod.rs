@@ -14,8 +14,8 @@ use super::{
 pub use aloft::Aloft;
 use egui::Key;
 use glam::{DQuat, DVec3};
-use ground::Below;
 pub use ground::Move;
+use ground::{Below, Firm};
 use home::Home;
 pub use home::prepare;
 use look::{Piece, pieces, places};
@@ -927,7 +927,11 @@ impl Craft for Vessel {
         self.ground_capped = false;
         let hands = self.hands;
         if let Some(f) = &mut self.flight {
-            let news = f.steps(&hands, dt, |f, _, dt| f.tick(&hands, None, dt));
+            // It may touch land whose world still comes.
+            let mut firm = Firm::of(f);
+            let news = f.steps(&hands, dt, |f, place, dt| {
+                f.tick(&hands, firm.as_mut().map(|g| g.at(place)), dt)
+            });
             self.hear(news);
         }
     }
