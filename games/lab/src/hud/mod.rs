@@ -458,7 +458,9 @@ impl Hud {
                 if !digs {
                     d.brush.tool = Tool::Drive;
                 }
-                let tools = Self::tools(ui, d, r, margin, compact, taken, digs);
+                // From a seat they would lie over the wheel and the hands. A key still takes one.
+                let hidden = d.looks_out().is_some() && d.brush.tool == Tool::Drive;
+                let tools = Self::tools(ui, d, r, margin, compact, taken, digs && !hidden);
                 if bench {
                     Self::hints(ui, here.card, tools);
                 }
@@ -466,7 +468,11 @@ impl Hud {
                     Self::brush(ui, d, tools, [side, margin]);
                 }
                 if (self.panel.is_none() || menu) && d.brush.tool == Tool::Drive {
-                    let y = tools.top() - if compact { 38. } else { 42. };
+                    let y = if hidden {
+                        tools.bottom() - 18.
+                    } else {
+                        tools.top() - if compact { 38. } else { 42. }
+                    };
                     let fast = g.crafts[g.helm].speed() > 3.;
                     Self::invitation(ui, d, fast, pos2(tools.center().x, y));
                 }

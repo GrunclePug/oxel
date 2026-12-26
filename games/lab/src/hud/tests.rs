@@ -716,6 +716,35 @@ fn nobody_looks_out_of_a_craft_that_they_are_not_in() {
     assert!(d.game.here().exhibit.is_some() && d.game.desk.looks_out().is_none());
 }
 #[test]
+fn from_the_seat_the_hands_are_in_the_picture_and_no_tool_before_them() {
+    use oxel_walker::skeleton::Joint;
+    let mut d = Driver::new();
+    let tools = |d: &mut Driver| d.reads(vec![], SIZE).contains(&"Grade".to_owned());
+    assert!(tools(&mut d));
+    viewed(&mut d, tap(Key::C));
+    assert_eq!(viewed(&mut d, tap(Key::C)), "Cab");
+    let view = d.game.view();
+    let driver = d.game.here().seated[0];
+    for size in [[1920, 1080], [5120, 1440]] {
+        let lens = view.lens(view.target, size, f64::MIN);
+        for joint in [Joint::HandL, Joint::HandR] {
+            let at = driver.place.translated(driver.joints[joint as usize].at);
+            let at = glam::DVec3::from_array(at.relative_to(lens.anchor));
+            let seen = lens.view_proj_f64.project_point3(at);
+            assert!(
+                seen.x.abs() < 0.9 && (-1.0..-0.3).contains(&seen.y),
+                "{seen}"
+            );
+        }
+    }
+    // One takes a tool by its key, and with it come the others.
+    assert!(!tools(&mut d));
+    viewed(&mut d, tap(Key::Num2));
+    assert!(tools(&mut d));
+    viewed(&mut d, tap(Key::Num1));
+    assert!(!tools(&mut d));
+}
+#[test]
 fn a_script_chooses_the_view() {
     let mut d = Driver::with(&["--map", "lake"]);
     let event = |d: &mut Driver, line: &str| {

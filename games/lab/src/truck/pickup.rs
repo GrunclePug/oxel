@@ -55,6 +55,18 @@ fn rides([x, y, z]: [f32; 3], part: usize) -> [f32; 2] {
     }
 }
 
+/// The model has its steering wheel as low as the hips of whoever sits there, where they
+/// cannot see it over the bonnet. It goes up and a little ahead, and its column with it.
+fn raised(at: [f32; 3], part: usize) -> [f32; 3] {
+    let [x, y, z] = at;
+    let wheel = (0.2..0.67).contains(&x) && (0.18..0.59).contains(&y) && (0.25..0.41).contains(&z);
+    if wheel && matches!(part, 9 | 32) {
+        [x, y + 0.12, z + 0.03]
+    } else {
+        at
+    }
+}
+
 /// Materials of the model that need their own treatment.
 const GRILLE: usize = 54;
 const SHELL: usize = 59;
@@ -208,6 +220,11 @@ impl Pickup {
                         i16::from_le_bytes([p[2 * j], p[2 * j + 1]]) as f32
                             * float(&node["scale"][j], 1.)
                     });
+                    let position = if wheel {
+                        position
+                    } else {
+                        raised(position, id)
+                    };
                     let normal =
                         std::array::from_fn(|j| (normals.item(i)[j] as i8 as f32 / 127.).max(-1.));
                     let uv = uv.as_ref().map_or([0.; 2], |u| {

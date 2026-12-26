@@ -40,8 +40,10 @@ pub const CARD: Card = Card {
         },
         Eye {
             name: "Cab",
-            at: [0.435, 1.06, 0.06],
-            down: 0.1,
+            // Right before the headrest, and low enough to have the wheel and both hands in
+            // the picture.
+            at: [0.435, 1.01, -0.075],
+            down: 0.25,
         },
     ],
     reach: 5.,
@@ -61,13 +63,14 @@ pub const CARD: Card = Card {
 /// Its driver, in the axes of its drawn body. The steering wheel is part of that and does
 /// not turn yet, so they hold it still and look where they steer.
 pub(super) const SEAT: Seat = Seat {
-    hips: DVec3::new(0.435, 0.37, -0.05),
-    leans: [-0.06, 0.],
-    hands: [
-        DVec3::new(0.635, 0.39, 0.325),
-        DVec3::new(0.255, 0.39, 0.325),
+    hips: DVec3::new(0.435, 0.33, -0.04),
+    leans: [-0.2, 0.],
+    // At ten to two on the rim.
+    hands: [DVec3::new(0.62, 0.603, 0.4), DVec3::new(0.262, 0.603, 0.4)],
+    palms: [
+        DVec3::new(-0.87, -0.46, -0.18),
+        DVec3::new(0.87, -0.46, -0.18),
     ],
-    palms: [DVec3::NEG_X, DVec3::X],
     feet: [DVec3::new(0.54, 0.06, 0.62), DVec3::new(0.35, 0.1, 0.66)],
     toes: [-0.6, -0.7],
     gaze: DVec3::Z,
