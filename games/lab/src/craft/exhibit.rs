@@ -3,7 +3,7 @@
 use super::{Camera, Card, Craft, Helm, Shown, bumps::Moves};
 use oxel_ground::{Domain, Location};
 use oxel_ground_render::Part;
-use oxel_validation_scenes::scene::Play;
+use oxel_validation_scenes::scene::{Play, Seen};
 use std::sync::Arc;
 
 pub static CARD: Card = Card {
@@ -15,7 +15,7 @@ pub static CARD: Card = Card {
     // The camera looks at the very middle.
     camera: Camera {
         range: 5.,
-        lift: 0.38,
+        lift: 0.,
         behind: false,
     },
     eyes: &[],
@@ -28,7 +28,17 @@ pub static CARD: Card = Card {
     bench: false,
 };
 
-pub struct Exhibit(pub Play);
+pub struct Exhibit {
+    play: Play,
+    /// What it showed last, for as long as nothing moves.
+    shown: Arc<Seen>,
+}
+impl Exhibit {
+    pub fn new(play: Play) -> Self {
+        let shown = Arc::new(play.seen.clone());
+        Self { play, shown }
+    }
+}
 
 impl Craft for Exhibit {
     fn place(&mut self, _: &mut Domain, _: Location, _: f64) {}
@@ -38,10 +48,14 @@ impl Craft for Exhibit {
         Moves::World
     }
     fn run(&mut self, world: &mut Domain, dt: f64) -> Option<bool> {
-        Some(self.0.step(world, dt))
+        let goes = self.play.step(world, dt);
+        if goes {
+            self.shown = Arc::new(self.play.seen.clone());
+        }
+        Some(goes)
     }
     fn show(&self, _: &Domain) -> Shown {
-        let seen = &self.0.seen;
+        let seen = &self.shown;
         Shown {
             // Its bodies are its shapes.
             parts: (seen.bodies.iter().enumerate())
@@ -52,7 +66,7 @@ impl Craft for Exhibit {
                     turn: body.turn,
                 })
                 .collect(),
-            exhibit: Some(Arc::new(seen.clone())),
+            exhibit: Some(seen.clone()),
             ..Shown::new(&CARD, seen.view.middle)
         }
     }

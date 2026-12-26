@@ -234,7 +234,7 @@ fn begin(map: &'static Map, site: &'static Site, seed: u32) -> (Domain, Crafts, 
         let scene = (show.begin)();
         return (
             scene.world,
-            vec![(&exhibit::CARD, Box::new(Exhibit(scene.play)))],
+            vec![(&exhibit::CARD, Box::new(Exhibit::new(scene.play)))],
             None,
         );
     }
