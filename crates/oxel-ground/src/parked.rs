@@ -1,33 +1,86 @@
-//! A pickup that stands still costs nothing. Once it has moved less than anyone
-//! could see for half a second, it stays exactly as it is until somebody
-//! drives it, pushes it or changes the ground around it. The ground goes on
-//! bearing its weight.
+//! A vehicle that stands still costs nothing. Once it has settled and moved
+//! less than anyone could see, it stays as it is until somebody drives it,
+//! pushes it, loads it or changes the ground under or beside a wheel. The
+//! ground goes on bearing its weight.
 //!
 //! One that stands in water goes on holding it back and feels its push, but only once
 //! in a tick. The ground takes that push until it changes by more than it can hide.
 use crate::{
     CELL, Location,
-    atlas::{SIDE, add, tile},
+    atlas::{Key, SIDE, add, tile},
     contact::Coupling,
-    ground::GroundCell,
 };
-use oxel_systems::{GRAVITY, math::rotate};
-use oxel_vehicle::{Build, Controls, Vehicle, build::MOST_WHEELS};
+use oxel_systems::{
+    GRAVITY,
+    math::{norm, sub},
+};
+use oxel_vehicle::{Build, Controls, Vehicle, Wheel, build::MOST_WHEELS};
 use std::sync::Arc;
 
-/// Seconds that it has to stand still.
-const WINDOW: f64 = 0.5;
-/// How far any part of it may creep in that time, in metres. Loose ground gives
-/// way ever more slowly under a load, so what is left out is a millimetre.
-const CREEP: f64 = 1e-4;
-/// What its brakes and the ground hold it against, in m/s²: a push of some 15 N.
-const NUDGE: f64 = 6e-3;
-/// By how much the push of the water may change, in N and N m, before it moves again. Its
-/// springs give way by 1 mm under so much, and its brakes hold it.
-const LAPS: f64 = 100.;
-/// Half the length of the pickup and a bit, in metres. It feels no ground
-/// further away.
-const REACH: f64 = 3.5;
+oxel_systems::params! {
+    /// Thresholds for letting a standing vehicle sleep and waking it up.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct RestLimits {
+        /// Seconds of stillness before sleeping.
+        pub window_s: f64 = 0.28, "sleep window" [0.05..=2.0, "s", 0.01];
+        /// Time constant of the equilibrium-height average, s.
+        pub ema_s: f64 = 0.2, "height average window" [0.05..=1.0, "s", 0.01];
+        /// Maximum horizontal chassis, yaw or wheel-spin drift over `window_s`, m.
+        pub drift_m: f64 = 3e-4, "sleep horizontal drift" [1e-5..=5e-3, "m", 1e-5];
+        /// Maximum horizontal sway over `window_s` while braked in standing water, m.
+        pub wet_drift_m: f64 = 1.5e-3, "wet sleep sway" [1e-4..=1e-2, "m", 1e-4];
+        /// Maximum horizontal drift over `window_s` while held by brakes under a steady push, m.
+        pub push_drift_m: f64 = 2.5e-3, "pushed sleep drift" [1e-4..=1e-2, "m", 1e-4];
+        /// Seconds after which one sleeps that hops on the spot for good.
+        pub hop_s: f64 = 1.5, "sleep window of hopping" [0.3..=10.0, "s", 0.1];
+        /// Farthest that it may hop meanwhile, m. Its mean place may move by the drift above.
+        pub hop_m: f64 = 1e-3, "sleep hop" [1e-4..=5e-3, "m", 1e-4];
+        /// Maximum vertical wheel-hub drift over `window_s`, m.
+        pub sink_m: f64 = 1.5e-3, "sleep hub sink" [1e-4..=1e-2, "m", 1e-4];
+        /// Maximum vertical chassis or suspension settling over `window_s`, m.
+        pub settle_m: f64 = 4.5e-3, "sleep bounce envelope" [1e-4..=2e-2, "m", 1e-4];
+        /// Maximum vertical chassis speed while counting stillness, m/s.
+        pub settle_mps: f64 = 0.03, "sleep vertical speed" [1e-3..=0.2, "m/s", 1e-3];
+        /// Maximum distance from the running mean height on sleep entry, m.
+        pub poise_m: f64 = 5e-4, "sleep poise height" [5e-5..=5e-3, "m", 5e-5];
+        /// Acceleration that brakes and ground hold against before waking, m/s².
+        pub nudge_mps2: f64 = 6e-3, "wake nudge acceleration" [1e-4..=0.1, "m/s²", 1e-4];
+        /// Steady external acceleration that locked brakes can hold without slipping, m/s².
+        pub hold_mps2: f64 = 1.5, "brake hold acceleration" [0.2..=5.0, "m/s²", 0.1];
+        /// Mass change that wakes a sleeping vehicle, kg.
+        pub load_kg: f64 = 0.1, "wake load mass" [0.01..=5.0, "kg", 0.01];
+        /// Change in water or external force or torque (N, N m) that wakes a sleeping vehicle.
+        pub wave_n: f64 = 100., "wake wave force" [10.0..=1e3, "N", 5.0];
+        /// Ground height or water-depth change that wakes a sleeping vehicle, m.
+        pub bed_m: f64 = 1e-4, "wake bed change" [1e-5..=5e-3, "m", 1e-5];
+        /// Ground moisture change that wakes a sleeping vehicle.
+        pub moisture: f64 = 0.01, "wake moisture change" [1e-3..=0.2, "", 1e-3];
+        /// Extra margin around each wheel footprint watched for digging, m.
+        pub margin_m: f64 = 0.45, "watched wheel margin" [0.1..=2.0, "m", 0.05];
+    }
+}
+
+fn wheel_radius(w: &Wheel) -> f64 {
+    if w.grounded {
+        norm(sub(w.position, w.point)).clamp(0.1, 2.)
+    } else {
+        oxel_vehicle::rigid::RADIUS
+    }
+}
+
+/// Horizontal reach of a vehicle from its reference point, m.
+fn reach(truck: &Vehicle, margin: f64) -> f64 {
+    let wheels = truck
+        .wheels
+        .iter()
+        .map(|w| {
+            let [dx, _, dz] = sub(w.position, truck.position);
+            dx.hypot(dz) + 0.5 * w.width.max(w.length).max(wheel_radius(w))
+        })
+        .fold(0., f64::max);
+    // Account for chassis overhang beyond the axles.
+    (wheels + 0.5 * wheels + margin).max(1.)
+}
 
 /// Where all of its parts are.
 #[derive(Clone, Copy, PartialEq)]
@@ -35,8 +88,9 @@ struct Pose {
     origin: Location,
     position: [f64; 3],
     turn: [f64; 4],
-    /// Turning, steering and travel of each wheel.
-    wheels: [[f64; 3]; MOST_WHEELS],
+    /// Turning, steering, travel and world-local hub height of each wheel.
+    wheels: [[f64; 4]; MOST_WHEELS],
+    mass: f64,
 }
 impl Pose {
     fn of(bed: &Coupling, truck: &Vehicle) -> Self {
@@ -46,20 +100,63 @@ impl Pose {
             turn: truck.orientation,
             wheels: std::array::from_fn(|i| {
                 let wheel = truck.wheels.get(i);
-                wheel.map_or([0.; 3], |w| [w.spin, w.steer, w.travel])
+                wheel.map_or([0.; 4], |w| [w.spin, w.steer, w.travel, w.position[1]])
             }),
+            mass: truck.mass(),
         }
     }
-    /// How far its parts are from there, in metres.
-    fn moved(&self, from: &Self) -> f64 {
-        if self.origin != from.origin {
-            return f64::INFINITY;
+    /// Whether geometry, wheels and origin are identical and mass has not changed materially.
+    fn same_resting(&self, other: &Self, load_kg: f64) -> bool {
+        self.origin == other.origin
+            && self.position == other.position
+            && self.turn == other.turn
+            && self.wheels == other.wheels
+            && (self.mass - other.mass).abs() < load_kg
+    }
+    /// Whether the vehicle stayed within stillness bounds from `from`.
+    fn within(
+        &self,
+        from: &Self,
+        truck: &Vehicle,
+        drift: f64,
+        reach: f64,
+        limits: &RestLimits,
+    ) -> bool {
+        if self.origin != from.origin || (self.mass - from.mass).abs() > limits.load_kg {
+            return false;
         }
-        let far = |a: &[f64], b: &[f64]| most(a.iter().zip(b).map(|(a, b)| a - b));
-        let wheels = self.wheels.iter().zip(&from.wheels).map(|(a, b)| far(a, b));
-        // Half an angle about an axis, at the bumper.
-        let turned = 2. * REACH * far(&self.turn, &from.turn);
-        wheels.fold(far(&self.position, &from.position).max(turned), f64::max)
+        let dx = (self.position[0] - from.position[0]).hypot(self.position[2] - from.position[2]);
+        let dy = (self.position[1] - from.position[1]).abs();
+        if dx > drift || dy > limits.settle_m {
+            return false;
+        }
+        // Relative rotation dq = self.turn * conj(from.turn) works at any heading.
+        let (a, b) = (self.turn, from.turn);
+        let dqx = a[0] * b[3] - a[3] * b[0] - a[1] * b[2] + a[2] * b[1];
+        let dqy = a[1] * b[3] - a[3] * b[1] - a[2] * b[0] + a[0] * b[2];
+        let dqz = a[2] * b[3] - a[3] * b[2] - a[0] * b[1] + a[1] * b[0];
+        let yaw = 2. * reach * dqy.abs();
+        let tilt = 2. * reach * dqx.hypot(dqz);
+        if yaw > drift || tilt > limits.settle_m {
+            return false;
+        }
+        for (k, (a, b)) in self
+            .wheels
+            .iter()
+            .zip(&from.wheels)
+            .take(truck.wheels.len())
+            .enumerate()
+        {
+            let r = wheel_radius(&truck.wheels[k]);
+            let arc = (a[0] - b[0]).abs() * r;
+            let steer = (a[1] - b[1]).abs() * r;
+            let travel = (a[2] - b[2]).abs();
+            let hub_y = (a[3] - b[3]).abs();
+            if arc > drift || steer > drift || travel > limits.settle_m || hub_y > limits.sink_m {
+                return false;
+            }
+        }
+        true
     }
 }
 
@@ -67,9 +164,12 @@ fn most(values: impl Iterator<Item = f64>) -> f64 {
     values.fold(0., |most, v| most.max(v.abs()))
 }
 /// The fastest of its parts, in m/s.
-fn speed(truck: &Vehicle) -> f64 {
-    let turns = truck.angular_velocity.map(|v| v * REACH);
-    let wheels = truck.wheels.iter().flat_map(|w| [w.omega, w.travel_rate]);
+fn speed(truck: &Vehicle, reach: f64) -> f64 {
+    let turns = truck.angular_velocity.map(|v| v * reach);
+    let wheels = truck
+        .wheels
+        .iter()
+        .flat_map(|w| [w.omega * wheel_radius(w), w.travel_rate]);
     most(truck.velocity.into_iter().chain(turns).chain(wheels))
 }
 /// The ground takes the last of its motion.
@@ -82,21 +182,46 @@ fn halt(bed: &mut Coupling, truck: &mut Vehicle) {
     }
 }
 
+fn momenta_six(truck: &Vehicle) -> [f64; 6] {
+    let ([a, b, c], [d, e, f]) = truck.momenta();
+    [a, b, c, d, e, f]
+}
+
+/// Whether an external wrench (N and N m) is small enough for locked brakes to hold.
+fn held_by_brakes(ext: [f64; 6], mass: f64, reach: f64, limits: &RestLimits) -> bool {
+    let cap = mass * limits.hold_mps2;
+    let horiz = ext[0].hypot(ext[2]);
+    let torque = ext[3].hypot(ext[4]).hypot(ext[5]);
+    horiz < cap && ext[1].abs() < 2. * cap && torque < cap * reach
+}
+
 struct Watch {
     /// Any change makes it move again.
     controls: Controls,
     build: Arc<Build>,
     pose: Pose,
-    /// Seconds since, and what the ground had borne by then, in N s.
+    /// Seconds since, ground and water impulses in N s,
+    /// and linear momentum at the start of the window.
     seconds: f64,
     borne: [f64; 6],
+    immersion: [f64; 3],
+    momenta: [f64; 3],
+    /// Momentum at the end of the last tick, used to measure incoming external pushes.
+    prev_momenta: [f64; 6],
+    /// External wrench measured at the start of the current tick, N and N m.
+    ext_now: [f64; 6],
+    /// Steady external push reference and time-integrated sum over the window.
+    ext_ref: [f64; 6],
+    ext_sum: [f64; 6],
+    has_ext: bool,
     parked: Option<Rest>,
 }
 struct Rest {
     /// The last tick that it took part in, by the world's count.
     tick: u64,
-    /// The ground under it, and up to which revision nobody changed that.
-    under: Vec<[f64; 3]>,
+    /// Reach used for tile-stamp checks while sleeping, m.
+    reach: f64,
+    /// Up to which revision nobody changed tiles within `reach`.
     serial: u64,
     /// What the ground bears in a second.
     load: [f64; 6],
@@ -104,6 +229,9 @@ struct Rest {
     /// In the first one it still settles after the short steps before.
     wet: bool,
     push: [f64; 6],
+    /// Steady external wrench (e.g. someone standing against it) held by the brakes.
+    held: bool,
+    ext: [f64; 6],
     ticks: u32,
 }
 
@@ -119,10 +247,21 @@ fn bear(bed: &mut Coupling, load: [f64; 6]) {
 }
 
 #[derive(Default)]
-pub(crate) struct Parked(Option<Watch>);
+pub(crate) struct Parked {
+    pub(crate) limits: RestLimits,
+    watch: Option<Watch>,
+    /// A wheel can hop for good between two places of contact, by a hair. This one watches
+    /// for longer and lets it.
+    patient: Option<(Watch, [f64; 3])>,
+    /// Running exponential average of the place of the chassis in the current origin, m.
+    ema: Option<(Location, [f64; 3])>,
+    /// Watched ground cells and their `[bed, water, moisture]` when sleep began.
+    /// Kept across wake cycles so sleeping never allocates.
+    cells: Vec<(Key, [f64; 3])>,
+}
 impl Parked {
     /// Whether it can stay as it is in this tick. The ground then bears it, and has let go
-    /// of the water that it held back before, or the pickup holds it back anew.
+    /// of the water that it held back before, or the vehicle holds it back anew.
     pub fn stays(
         &mut self,
         bed: &mut Coupling,
@@ -130,123 +269,287 @@ impl Parked {
         controls: Controls,
         dt: f64,
     ) -> bool {
-        let Some(watch) = &mut self.0 else {
+        let Some(watch) = &mut self.watch else {
             return false;
         };
         let Some(rest) = &mut watch.parked else {
+            // While awake, measure any external wrench applied before truck.step().
+            let now_m = momenta_six(truck);
+            watch.ext_now = std::array::from_fn(|k| (now_m[k] - watch.prev_momenta[k]) / dt);
             return false;
         };
         // The waves of the last tick have pushed it as well.
-        let nudge = if rest.wet { LAPS / truck.mass() } else { NUDGE };
-        let same = watch.controls == controls
+        let nudge = if rest.wet {
+            self.limits.wave_n / truck.mass()
+        } else {
+            self.limits.nudge_mps2
+        };
+        let ext = momenta_six(truck).map(|v| v / dt);
+        let push_ok = if rest.held {
+            let present = ext.iter().any(|&v| v != 0.);
+            if !present || !held_by_brakes(ext, truck.mass(), rest.reach, &self.limits) {
+                false
+            } else if rest.ticks < 2 {
+                true
+            } else {
+                ext.iter()
+                    .zip(rest.ext)
+                    .all(|(a, b)| (a - b).abs() < self.limits.wave_n)
+            }
+        } else {
+            speed(truck, rest.reach) < nudge * dt
+        };
+        let same = !bed.map.restless
+            && watch.controls == controls
             && Arc::ptr_eq(&watch.build, &truck.build)
-            && watch.pose == Pose::of(bed, truck)
-            && speed(truck) < nudge * dt
+            && watch
+                .pose
+                .same_resting(&Pose::of(bed, truck), self.limits.load_kg)
+            && push_ok
             && rest.tick + 1 == bed.trace.tick
-            && (untouched(bed, truck, rest.serial)
-                || alike(&rest.under, &under(bed, truck), rest.wet));
+            && (untouched(bed, truck, rest.reach, rest.serial)
+                || ground_intact(bed, &self.cells, rest.wet, &self.limits));
         if !same {
-            self.0 = None;
+            self.watch = None;
             return false;
         }
         rest.tick += 1;
         rest.serial = bed.map.serial;
+        rest.ticks += 1;
+        if rest.held && rest.ticks <= 2 {
+            rest.ext = ext;
+        }
         let mut calm = true;
         if rest.wet {
             halt(bed, truck);
             truck.wade(dt, bed);
-            let ([a, b, c], [d, e, f]) = truck.momenta();
-            let now = [a, b, c, d, e, f].map(|v| v / dt);
-            rest.ticks += 1;
+            let now = momenta_six(truck).map(|v| v / dt);
             if rest.ticks <= 2 {
                 rest.push = now;
             }
             calm = bed.trace.displaced_m3 > 0.
-                && now.iter().zip(rest.push).all(|(a, b)| (a - b).abs() < LAPS);
+                && now
+                    .iter()
+                    .zip(rest.push)
+                    .all(|(a, b)| (a - b).abs() < self.limits.wave_n);
         } else {
             // Somebody else may have held water back.
             bed.begin_guests();
         }
-        // The ground bears what the water leaves over. Between them they hold all of its
-        // weight, whatever small waves ran under it while it was watched.
-        let mut bears: [f64; 6] =
-            std::array::from_fn(|k| rest.load[k] - if k < 3 { rest.push[k] } else { 0. });
+        // The ground bears static weight and steady wind; live buoyancy and external
+        // pushes are booked directly into ground_impulse_ns by halt() right below.
+        // Between them ground and water hold all of its weight, whatever small waves ran
+        // under it while it was watched.
+        let mut load = rest.load;
         if rest.wet {
-            bears[1] = -GRAVITY * truck.mass();
+            load[1] = -GRAVITY * truck.mass();
         }
-        bear(bed, bears.map(|v| v * dt));
+        bear(bed, load.map(|v| v * dt));
         halt(bed, truck);
         if !calm {
-            self.0 = None;
+            self.watch = None;
         }
         true
     }
     /// It has done its tick. Park it if it has stood still for long enough.
     pub fn watch(&mut self, bed: &mut Coupling, truck: &mut Vehicle, controls: Controls, dt: f64) {
         let pose = Pose::of(bed, truck);
-        let never = truck.carriage.is_some() || bed.map.restless;
-        let still = |w: &&mut Watch| {
-            let same = w.controls == controls && Arc::ptr_eq(&w.build, &truck.build);
-            same && pose.moved(&w.pose) < CREEP
+        let tau = self.limits.ema_s.max(1e-3);
+        let alpha = 1. - (-dt / tau).exp();
+        let mean = match self.ema {
+            Some((origin, p)) if origin == bed.origin && norm(sub(pose.position, p)) < 0.25 => {
+                std::array::from_fn(|k| p[k] + alpha * (pose.position[k] - p[k]))
+            }
+            _ => pose.position,
         };
-        let Some(watch) = self.0.as_mut().filter(|_| !never).filter(still) else {
-            let borne = borne(bed);
-            self.0 = (!never).then_some(Watch {
-                controls,
-                build: truck.build.clone(),
-                pose,
-                seconds: 0.,
-                borne,
-                parked: None,
-            });
+        self.ema = Some((bed.origin, mean));
+        let never = truck.carriage.is_some() || bed.map.restless;
+        let r = reach(truck, self.limits.margin_m);
+        let horiz = truck.velocity[0].hypot(truck.velocity[2]);
+        let calm =
+            truck.velocity[1].abs() <= self.limits.settle_mps && (controls.brake || horiz < 1e-3);
+        let now_m = momenta_six(truck);
+        let ext = self.watch.as_ref().map_or([0.; 6], |w| w.ext_now);
+        let wet = bed.trace.displaced_m3 > 0.;
+        let pushed = !wet
+            && controls.brake
+            && ext
+                .iter()
+                .any(|&v| v.abs() > self.limits.nudge_mps2 * truck.mass())
+            && held_by_brakes(ext, truck.mass(), r, &self.limits);
+        let still = |w: &&mut Watch| {
+            if w.controls != controls || !Arc::ptr_eq(&w.build, &truck.build) {
+                return false;
+            }
+            let steady_push = if w.has_ext {
+                pushed
+                    && ext
+                        .iter()
+                        .zip(w.ext_ref)
+                        .all(|(a, b)| (a - b).abs() < self.limits.wave_n)
+            } else {
+                !pushed
+            };
+            if !steady_push {
+                return false;
+            }
+            let drift = if w.has_ext {
+                self.limits.push_drift_m
+            } else if wet && controls.brake {
+                self.limits.wet_drift_m
+            } else if controls.brake {
+                self.limits.drift_m
+            } else {
+                self.limits.drift_m.min(1e-4)
+            };
+            pose.within(&w.pose, truck, drift, r, &self.limits)
+        };
+        let fresh = || Watch {
+            controls,
+            build: truck.build.clone(),
+            pose,
+            seconds: 0.,
+            borne: borne(bed),
+            immersion: bed.trace.immersion_impulse_ns,
+            momenta: truck.momenta().0,
+            prev_momenta: now_m,
+            ext_now: [0.; 6],
+            ext_ref: if pushed { ext } else { [0.; 6] },
+            ext_sum: [0.; 6],
+            has_ext: pushed,
+            parked: None,
+        };
+        let hops = !never && !pushed && !wet && controls.brake;
+        let stays = |(w, _): &&mut (Watch, [f64; 3])| {
+            w.controls == controls
+                && Arc::ptr_eq(&w.build, &truck.build)
+                && pose.within(&w.pose, truck, self.limits.hop_m, r, &self.limits)
+        };
+        if let Some((slow, from)) = self.patient.as_mut().filter(|_| hops).filter(stays) {
+            slow.seconds += dt;
+            slow.prev_momenta = now_m;
+            let gone = (mean[0] - from[0]).hypot(mean[2] - from[2]);
+            if gone > self.limits.drift_m {
+                *slow = fresh();
+                *from = mean;
+            } else if slow.seconds >= self.limits.hop_s && calm {
+                self.watch = self.patient.take().map(|(slow, _)| slow);
+            }
+        } else {
+            self.patient = hops.then(|| (fresh(), mean));
+        }
+        // The patient one has just handed over what it knows, and that counts as still.
+        let slow = |w: &Watch| w.seconds >= self.limits.hop_s;
+        let ready = |w: &&mut Watch| slow(w) || still(w);
+        let Some(watch) = self.watch.as_mut().filter(|_| !never && calm).filter(ready) else {
+            self.watch = (!never && calm).then(fresh);
             return;
         };
+        watch.prev_momenta = now_m;
         watch.seconds += dt;
-        if watch.seconds < WINDOW {
+        for (s, v) in watch.ext_sum.iter_mut().zip(ext) {
+            *s += v * dt;
+        }
+        if watch.seconds < self.limits.window_s
+            || (pose.position[1] - mean[1]).abs() > self.limits.poise_m
+        {
             return;
         }
         let now = borne(bed);
-        let load = std::array::from_fn(|k| (now[k] - watch.borne[k]) / watch.seconds);
+        let now_imm = bed.trace.immersion_impulse_ns;
+        let end_p = truck.momenta().0;
+        // Remove transient momentum change, live water impulse, and any external
+        // pushes applied between ticks so rest.load holds pure static weight and wind.
+        let load = std::array::from_fn(|k| {
+            let adjust = if k < 3 {
+                let ext_imp = if k == 1 || !wet { watch.ext_sum[k] } else { 0. };
+                (end_p[k] - watch.momenta[k]) - (now_imm[k] - watch.immersion[k]) - ext_imp
+            } else {
+                0.
+            };
+            (now[k] - watch.borne[k] + adjust) / watch.seconds
+        });
+        let held = watch.has_ext;
+        let mean_ext = if held {
+            watch.ext_sum.map(|v| v / watch.seconds)
+        } else {
+            [0.; 6]
+        };
         halt(bed, truck);
         watch.pose = Pose::of(bed, truck);
+        sample_under(bed, truck, self.limits.margin_m, &mut self.cells);
         watch.parked = Some(Rest {
             tick: bed.trace.tick,
-            under: under(bed, truck),
+            reach: r,
             serial: bed.map.serial,
             load,
             wet: bed.trace.displaced_m3 > 0.,
             push: [0.; 6],
+            held,
+            ext: mean_ext,
             ticks: 0,
         });
     }
 }
 
-/// Height, water and moisture of the ground every other cell below it.
-fn under(bed: &Coupling, truck: &Vehicle) -> Vec<[f64; 3]> {
-    let step = |i: i32| f64::from(i) * 2. * CELL;
-    let points = (-12..=12).flat_map(|z| (-4..=4).map(move |x| [step(x), 0., step(z)]));
-    let centre = bed.origin.translated(truck.position);
-    points
-        .map(|p| centre.translated(rotate(truck.orientation, p)))
-        .map(|p| {
-            let read = |of: fn(&GroundCell) -> f64| bed.map.bilinear(p, of);
-            [
-                read(|c| c.env.water.bed),
-                read(|c| c.env.water.depth),
-                read(|c| c.layer.moisture),
-            ]
-        })
-        .collect()
-}
-/// Whether that would leave it standing as it stands. In water its push tells.
-fn alike(a: &[[f64; 3]], b: &[[f64; 3]], wet: bool) -> bool {
-    let near = |a: f64, b: f64, most: f64| (a - b).abs() < most;
-    a.iter().zip(b).all(|(a, b)| {
-        near(a[0], b[0], CREEP) && (wet || near(a[1], b[1], CREEP)) && near(a[2], b[2], 0.01)
+fn read_cell(bed: &Coupling, key: Key) -> [f64; 3] {
+    bed.map.read(key, |c| {
+        [c.env.water.bed, c.env.water.depth, c.layer.moisture]
     })
 }
+
+/// Record every cell under and beside each wheel (and under the chassis when
+/// grounded) into the reusable `out` buffer.
+fn sample_under(bed: &Coupling, truck: &Vehicle, margin: f64, out: &mut Vec<(Key, [f64; 3])>) {
+    out.clear();
+    let mut add_box = |min_xz: [f64; 2], max_xz: [f64; 2]| {
+        let low = bed.origin.translated([min_xz[0], 0., min_xz[1]]).cell;
+        let high = bed.origin.translated([max_xz[0], 0., max_xz[1]]).cell;
+        for z in low[1]..=high[1] {
+            for x in low[0]..=high[0] {
+                out.push(([x, z], [0.; 3]));
+            }
+        }
+    };
+    let (mut min_w, mut max_w) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+    for w in &truck.wheels {
+        let at = if w.grounded { w.point } else { w.position };
+        let half = (0.5 * w.width.max(w.length).max(2. * CELL) + margin).max(2. * CELL);
+        add_box([at[0] - half, at[2] - half], [at[0] + half, at[2] + half]);
+        min_w = [min_w[0].min(at[0]), min_w[1].min(at[2])];
+        max_w = [max_w[0].max(at[0]), max_w[1].max(at[2])];
+    }
+    if truck.chassis_grounded && min_w[0].is_finite() {
+        add_box(
+            [min_w[0] - margin, min_w[1] - margin],
+            [max_w[0] + margin, max_w[1] + margin],
+        );
+    }
+    out.sort_unstable_by_key(|c| c.0);
+    out.dedup_by_key(|c| c.0);
+    for (key, vals) in out.iter_mut() {
+        *vals = read_cell(bed, *key);
+    }
+}
+
+/// Whether the ground under and beside the wheels still supports it, without allocating.
+fn ground_intact(
+    bed: &Coupling,
+    cells: &[(Key, [f64; 3])],
+    wet: bool,
+    limits: &RestLimits,
+) -> bool {
+    let near = |a: f64, b: f64, most: f64| (a - b).abs() < most;
+    cells.iter().all(|&(key, was)| {
+        let now = read_cell(bed, key);
+        near(now[0], was[0], limits.bed_m)
+            && (wet || near(now[1], was[1], limits.bed_m))
+            && near(now[2], was[2], limits.moisture)
+    })
+}
+
 /// Whether all ground around it is as it was in that tick.
-fn untouched(bed: &Coupling, truck: &Vehicle, serial: u64) -> bool {
+fn untouched(bed: &Coupling, truck: &Vehicle, reach: f64, serial: u64) -> bool {
     let corner = |r: f64| {
         tile(
             bed.origin
@@ -255,8 +558,8 @@ fn untouched(bed: &Coupling, truck: &Vehicle, serial: u64) -> bool {
                 .cell,
         )
     };
-    let (low, high) = (corner(-REACH), corner(REACH));
-    let across = (2. * REACH / (SIDE as f64 * CELL)).ceil() as i128;
+    let (low, high) = (corner(-reach), corner(reach));
+    let across = (2. * reach / (SIDE as f64 * CELL)).ceil() as i128;
     (0..=across)
         .flat_map(|z| (0..=across).map(move |x| (x, z)))
         .all(|(x, z)| {
@@ -499,5 +802,364 @@ mod tests {
         world.relocate(Location::new(30., 0., 12.), 1.);
         run(&mut world, 1., drive(0.));
         assert!(ticks_since_a_change(&world) == 0);
+    }
+
+    #[test]
+    fn sleeps_soon_on_all_grounds_strips_and_steps() {
+        // Exact strip compositions from the grounds map.
+        let sand = [0.016, 0.956, 0.028, 0.];
+        let mud = [0.04, 0.06, 0.25, 0.65];
+        let strips: [(&str, Column); 6] = [
+            (
+                "dry dirt",
+                Column {
+                    soil: [0.06, 0.1, 0.84, 0.].map(|v| v * 0.8),
+                    moisture: 0.12,
+                    compaction: 0.4,
+                    ..Default::default()
+                },
+            ),
+            (
+                "gravel",
+                Column {
+                    soil: [0.88, 0.1, 0.02, 0.].map(|v| v * 0.8),
+                    moisture: 0.05,
+                    compaction: 0.4,
+                    ..Default::default()
+                },
+            ),
+            (
+                "dry sand",
+                Column {
+                    soil: sand.map(|v| v * 0.8),
+                    moisture: 0.02,
+                    compaction: 0.18,
+                    ..Default::default()
+                },
+            ),
+            (
+                "wet sand",
+                Column {
+                    soil: sand.map(|v| v * 0.8),
+                    moisture: 0.7,
+                    compaction: 0.18,
+                    water_level: Some(-0.25),
+                    ..Default::default()
+                },
+            ),
+            (
+                "mud",
+                Column {
+                    soil: mud.map(|v| v * 0.8),
+                    moisture: 0.85,
+                    compaction: 0.,
+                    water_level: Some(-0.1),
+                    ..Default::default()
+                },
+            ),
+            (
+                "flooded mud",
+                Column {
+                    height: -0.25,
+                    soil: mud.map(|v| v * 0.55),
+                    moisture: 1.,
+                    compaction: 0.,
+                    water_level: Some(-0.05),
+                    ..Default::default()
+                },
+            ),
+        ];
+        let mut failures = Vec::new();
+        for (name, col) in strips {
+            // At 15 ticks a second its springs swing on in mud for a second longer.
+            for (dt, limit) in [(1_f64 / 60., 1.5), (1. / 240., 1.5), (1. / 15., 3.)] {
+                let mut world = Domain::new_with_pickup(move |_: [f64; 2]| col);
+                let mut asleep_at = None;
+                let mut same_run = 0u32;
+                let limit_ticks = (limit / dt).ceil() as usize;
+                let total_ticks = ((limit + 0.7) / dt).ceil() as usize;
+                let mut prev = world.pose().position;
+                let mut prev_y = prev.local[1];
+                let mut max_wake_jump = 0_f64;
+                for tick in 1..=total_ticks {
+                    world.step(dt, drive(0.));
+                    let now = world.pose().position;
+                    if now == prev {
+                        same_run += 1;
+                        if asleep_at.is_none() && same_run >= 3 {
+                            asleep_at = Some(tick - 2);
+                        }
+                    } else {
+                        if asleep_at.is_some() {
+                            max_wake_jump = max_wake_jump.max((now.local[1] - prev_y).abs());
+                        }
+                        same_run = 0;
+                    }
+                    prev = now;
+                    prev_y = now.local[1];
+                }
+                let slept = asleep_at.unwrap_or(usize::MAX);
+                if slept > limit_ticks {
+                    failures.push(format!(
+                        "{name} at dt={dt:.4}s slept at tick {slept} ({:.2}s > {limit}s)",
+                        if slept == usize::MAX {
+                            f64::INFINITY
+                        } else {
+                            slept as f64 * dt
+                        }
+                    ));
+                }
+                if max_wake_jump >= 2e-3 {
+                    failures.push(format!("{name} at dt={dt:.4}s jumped {max_wake_jump} m"));
+                }
+                // Wake gently (release brake) and verify no jump in height.
+                let y_before = world.pose().position.local[1];
+                world.step(dt, crate::Controls::default());
+                let y_after = world.pose().position.local[1];
+                if (y_after - y_before).abs() >= 2e-3 {
+                    failures.push(format!(
+                        "{name} at dt={dt:.4}s jumped {} m on wake",
+                        y_after - y_before
+                    ));
+                }
+            }
+        }
+        assert!(failures.is_empty(), "failures:\n{}", failures.join("\n"));
+    }
+
+    #[test]
+    fn wakes_on_digging_beside_wheel_or_loading_and_does_not_creep_on_slope() {
+        // 1. Digging beside a wheel (outside the old +-1.125 m grid) wakes it.
+        let mut world = Domain::new_with_pickup(|_: [f64; 2]| Column {
+            soil: [0.06, 0.1, 0.84, 0.].map(|v| v * 0.8),
+            moisture: 0.12,
+            compaction: 0.4,
+            ..Default::default()
+        });
+        run(&mut world, 2., drive(0.));
+        let was = world.pose().position;
+        run(&mut world, 0.2, drive(0.));
+        assert_eq!(
+            world.pose().position,
+            was,
+            "should be asleep before digging"
+        );
+        let wheel = world.truck.wheels[0].position;
+        let beside = world.bed.origin.translated([wheel[0] - 0.30, 0., wheel[2]]);
+        let dig = crate::Brush {
+            tool: crate::Tool::Excavate,
+            radius: 0.25,
+            strength: 2.,
+            ..Default::default()
+        };
+        for _ in 0..30 {
+            world.brush(beside, dig, TICK);
+            world.step(TICK, drive(0.));
+        }
+        assert_ne!(
+            world.pose().position,
+            was,
+            "digging beside a wheel left the vehicle asleep"
+        );
+
+        // 1b. A tiny hole between the old 2*CELL sample points wakes it too.
+        let mut world = Domain::new_with_pickup(|_: [f64; 2]| Column {
+            soil: [0.06, 0.1, 0.84, 0.].map(|v| v * 0.8),
+            moisture: 0.12,
+            compaction: 0.4,
+            ..Default::default()
+        });
+        run(&mut world, 2., drive(0.));
+        let was = world.pose().position;
+        let wheel = world.truck.wheels[0].position;
+        let pinpoint = world
+            .bed
+            .origin
+            .translated([wheel[0] - 0.14, 0., wheel[2] - 0.06]);
+        let narrow = crate::Brush {
+            tool: crate::Tool::Excavate,
+            radius: 0.10,
+            strength: 2.,
+            ..Default::default()
+        };
+        for _ in 0..30 {
+            world.brush(pinpoint, narrow, TICK);
+            world.step(TICK, drive(0.));
+        }
+        assert_ne!(
+            world.pose().position,
+            was,
+            "a narrow pit under the tyre edge left the vehicle asleep"
+        );
+
+        // 2. Loading the vehicle (extra mass on a wheel or downward load) wakes it.
+        let mut world = Domain::new_with_pickup(|_: [f64; 2]| Column {
+            soil: [0.06, 0.1, 0.84, 0.].map(|v| v * 0.8),
+            moisture: 0.12,
+            compaction: 0.4,
+            ..Default::default()
+        });
+        run(&mut world, 2., drive(0.));
+        let was = world.pose().position;
+        world.truck.wheels[0].coating_kg += 15.;
+        world.step(TICK, drive(0.));
+        assert_ne!(
+            world.pose().position,
+            was,
+            "loading mass onto the vehicle left it asleep"
+        );
+
+        // 3. On a slope with brake off, it rolls and does not falsely freeze.
+        let mut slope = Domain::new_with_pickup(|[_, z]: [f64; 2]| Column {
+            height: -0.15 * z,
+            soil: [0.06, 0.1, 0.84, 0.].map(|v| v * 0.4),
+            moisture: 0.1,
+            compaction: 0.5,
+            ..Default::default()
+        });
+        let start = slope.pose().position;
+        run(&mut slope, 2., crate::Controls::default());
+        let moved = slope.pose().position.relative_to(start);
+        assert!(
+            moved[2] > 0.5,
+            "unbraked truck on 15% slope only moved {:?} m",
+            moved
+        );
+
+        // 4. On a slope with brake on, it holds and does not creep.
+        let mut held = Domain::new_with_pickup(|[_, z]: [f64; 2]| Column {
+            height: -0.15 * z,
+            soil: [0.06, 0.1, 0.84, 0.].map(|v| v * 0.4),
+            moisture: 0.1,
+            compaction: 0.5,
+            ..Default::default()
+        });
+        run(&mut held, 2., drive(0.));
+        let settled = held.pose().position;
+        run(&mut held, 3., drive(0.));
+        let crept = held.pose().position.relative_to(settled);
+        assert!(
+            crept[0].hypot(crept[2]) < 1e-3,
+            "braked truck on 15% slope crept {:?} m",
+            crept
+        );
+    }
+
+    #[test]
+    fn sleeping_ground_check_never_allocates_when_nearby_ground_changes() {
+        let mut world = Domain::new_with_pickup(|_: [f64; 2]| Column {
+            soil: [0.06, 0.1, 0.84, 0.].map(|v| v * 0.8),
+            moisture: 0.12,
+            compaction: 0.4,
+            ..Default::default()
+        });
+        let mut parked = Parked::default();
+        let controls: Controls = drive(0.).into();
+        for _ in 0..120 {
+            world.bed.map.serial += 1;
+            world.bed.trace.tick += 1;
+            if !parked.stays(&mut world.bed, &mut world.truck, controls, TICK) {
+                world.truck.step(TICK, controls, &mut world.bed);
+                parked.watch(&mut world.bed, &mut world.truck, controls, TICK);
+            }
+        }
+        assert!(
+            parked.watch.as_ref().is_some_and(|w| w.parked.is_some()),
+            "should be asleep"
+        );
+        let ptr = parked.cells.as_ptr();
+        let cap = parked.cells.capacity();
+        assert!(!parked.cells.is_empty());
+        // Disturb a cell outside the wheel watch zone on every tick so untouched() is false
+        // and ground_intact() runs on every sleeping tick.
+        let far = world.bed.origin.translated([
+            world.truck.position[0] + 2.5,
+            0.,
+            world.truck.position[2],
+        ]);
+        let (t, i) = world.bed.map.index(far.cell).expect("tile active");
+        for _ in 0..30 {
+            world.bed.map.serial += 1;
+            world.bed.trace.tick += 1;
+            let serial = world.bed.map.serial;
+            world.bed.map.patches[t].touch_cell(serial, i);
+            assert!(
+                parked.stays(&mut world.bed, &mut world.truck, controls, TICK),
+                "distant edit should not wake sleeping vehicle"
+            );
+            assert_eq!(parked.cells.as_ptr(), ptr);
+            assert_eq!(parked.cells.capacity(), cap);
+        }
+    }
+
+    #[test]
+    fn parks_under_steady_push_of_a_person_and_wakes_when_it_changes() {
+        use std::sync::{Arc, Mutex};
+        let mut world = Domain::new_with_pickup(|_: [f64; 2]| Column {
+            soil: [0.06, 0.1, 0.84, 0.].map(|v| v * 0.8),
+            moisture: 0.12,
+            compaction: 0.4,
+            ..Default::default()
+        });
+        let force = Arc::new(Mutex::new([0.; 6]));
+        let applied = force.clone();
+        let pushes = world.ports().pushes.clone();
+        world.graph_mut().add("lean", Step::new(0), |w| {
+            let gives = w.gives(&pushes);
+            move |io: &Io, over: Span| {
+                let f = *applied.lock().unwrap();
+                if f != [0.; 6] {
+                    io.give(&gives).give(
+                        Domain::PICKUP,
+                        0,
+                        Push {
+                            six: f.map(|v| v * over.dt()),
+                            ..Default::default()
+                        },
+                        over,
+                    );
+                }
+                Next::Again
+            }
+        });
+        // Sleep undisturbed first.
+        run(&mut world, 2., drive(0.));
+        let rested = world.pose().position;
+        run(&mut world, 0.2, drive(0.));
+        assert_eq!(world.pose().position, rested);
+
+        // A person leans against the truck with a steady ~850 N force: it wakes,
+        // settles on its springs, then sleeps with zero further creep.
+        *force.lock().unwrap() = [-300., -780., -200., 0., 0., 0.];
+        run(&mut world, 0.3, drive(0.));
+        assert_ne!(
+            world.pose().position,
+            rested,
+            "initial contact should wake the vehicle"
+        );
+        run(&mut world, 1.5, drive(0.));
+        let under_person = world.pose().position;
+        let borne0 = world.diagnostics().ground_impulse_ns;
+        run(&mut world, 1.5, drive(0.));
+        assert_eq!(
+            world.pose().position,
+            under_person,
+            "steady push of a standing person should let the vehicle sleep without creep"
+        );
+        let borne1 = world.diagnostics().ground_impulse_ns;
+        let load_y = (borne0[1] - borne1[1]) / 1.5;
+        let expected_y = oxel_systems::GRAVITY * world.truck.mass() + 780.;
+        assert!(
+            (load_y / expected_y - 1.).abs() < 0.005,
+            "ground bore {load_y} N of {expected_y} N"
+        );
+
+        // When the person steps away, the vehicle wakes and rebounds.
+        *force.lock().unwrap() = [0.; 6];
+        run(&mut world, 0.3, drive(0.));
+        assert!(
+            world.pose().position.local[1] > under_person.local[1] + 1e-3,
+            "stepping away should wake the vehicle and let its springs rebound"
+        );
     }
 }
