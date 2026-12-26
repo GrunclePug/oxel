@@ -10,6 +10,9 @@ repository.workspace = true
 
 [dependencies]
 rayon.workspace = true
+serde.workspace = true
+# To read numbers to the last bit.
+serde_json = { workspace = true, features = ["raw_value"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix.workspace = true

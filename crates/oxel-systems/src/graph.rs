@@ -3,7 +3,10 @@
 //! rank, then the name. Two systems overlap only if they share nothing that
 //! one of them changes, so neither threads nor the history of `add` matter.
 use crate::types::*;
-use crate::{Keep, Ladder, Step, TICK, Tape};
+use crate::{
+    Keep, Ladder, Step, TICK, Tape,
+    params::{Params, Walk},
+};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use std::marker::PhantomData;
@@ -277,6 +280,15 @@ impl Graph {
             port.0.name
         );
         Writing(whole(port.0.value.write()), &port.0.revision)
+    }
+    /// Leads a walk past the parameters in a port. It wakes whoever reads the port if one of
+    /// them turns, and nobody if somebody only looks.
+    pub fn params<T: Params>(&mut self, port: &Port<T>, to: &mut Walk<'_>) {
+        let was = to.turned();
+        self.edit(port).0.params(to);
+        if to.turned() != was {
+            port.0.revision.fetch_add(1, Relaxed);
+        }
     }
 
     /// Add a system under a name of its own. `build` declares what it opens.
