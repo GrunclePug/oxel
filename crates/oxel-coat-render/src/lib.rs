@@ -95,11 +95,14 @@ struct Pipelines {
     sampler: Sampler,
 }
 
+/// Whoever draws a thing keeps its shape.
+const KNOWN: &str = "a shape that nobody forgot";
+
 /// Draws any number of coated things.
 #[derive(Default)]
 pub struct Coats {
-    shapes: Vec<Shape>,
-    /// Those that are forgotten leave their place to the next.
+    /// Whatever is forgotten leaves its place to the next.
+    shapes: Vec<Option<Shape>>,
     things: Vec<Option<Thing>>,
     places: Option<Buffer>,
     placed: Vec<Place>,
@@ -162,7 +165,7 @@ impl Coats {
                 contents,
             })
         };
-        self.shapes.push(Shape {
+        let new = Shape {
             surface: surface.clone(),
             corners: make(
                 "Coated corners",
@@ -181,13 +184,25 @@ impl Coats {
             caster: None,
             shows,
             beside,
-        });
-        self.shapes.len() - 1
+        };
+        let free = self.shapes.iter().position(Option::is_none);
+        let i = free.unwrap_or(self.shapes.len());
+        if free.is_none() {
+            self.shapes.push(None);
+        }
+        self.shapes[i] = Some(new);
+        i
+    }
+    /// No thing has this shape any more.
+    pub fn forget_shape(&mut self, shape: usize) {
+        self.shapes[shape] = None;
     }
     /// The triangles of a shape from this one on are glass. What lies on a [layer](Self::layer)
     /// there is drawn after all glass.
     pub fn glaze(&mut self, shape: usize, first: usize) {
-        self.shapes[shape].glass = 3 * first as u32;
+        if let Some(shape) = &mut self.shapes[shape] {
+            shape.glass = 3 * first as u32;
+        }
     }
     /// Only what lies on a thing of a shape, for things that somebody else draws. It has
     /// to be drawn after them.
@@ -202,7 +217,7 @@ impl Coats {
     /// One more thing of a shape, clean so far.
     pub fn thing(&mut self, gpu: &Gpu, shape: usize, paint: Paint) -> usize {
         let over = paint.metal < 0.;
-        let surface = &self.shapes[shape].surface;
+        let surface = &self.shapes[shape].as_ref().expect(KNOWN).surface;
         let [width, height] = surface.texels().map(|v| v as u32);
         let maps = gpu.device.create_texture(&TextureDescriptor {
             label: Some("Coat"),
@@ -268,7 +283,7 @@ impl Coats {
         let Some(thing) = &mut self.things[thing] else {
             return;
         };
-        let shape = &self.shapes[thing.shape];
+        let shape = self.shapes[thing.shape].as_ref().expect(KNOWN);
         thing.at = Some((at, turn));
         if coat.revision() == thing.seen {
             return;
@@ -343,7 +358,7 @@ impl Coats {
             let Some(thing) = self.things[*i].as_ref().filter(|t| t.over == over) else {
                 continue;
             };
-            let shape = &self.shapes[thing.shape];
+            let shape = self.shapes[thing.shape].as_ref().expect(KNOWN);
             pass.set_bind_group(1, &thing.group, &[]);
             pass.set_vertex_buffer(0, shape.corners.slice(..));
             pass.set_index_buffer(shape.indices.slice(..), IndexFormat::Uint32);
@@ -636,7 +651,7 @@ impl Actors for Coats {
             let Some(thing) = self.things[*i].as_ref().filter(|t| !t.over) else {
                 continue;
             };
-            let shape = &mut self.shapes[thing.shape];
+            let shape = self.shapes[thing.shape].as_mut().expect(KNOWN);
             let caster = shape.caster.get_or_insert_with(|| {
                 let corners = Corners {
                     buffer: &shape.corners,

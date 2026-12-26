@@ -2,7 +2,11 @@
 pub mod hall;
 
 use crate::{
-    craft::{Card, FLEET, Shape, Shown, poles},
+    craft::{
+        Card, FLEET, Shape, Shown,
+        coats::{Coated, Cut},
+        poles,
+    },
     drive::Desk,
     field::Report,
     film::Eye,
@@ -14,6 +18,7 @@ use crate::{
 };
 use anyhow::Result;
 use glam::Mat4;
+use oxel_coat_render::Coats;
 use oxel_ground::{Location, Tread, TruckPose, sky::Lately};
 use oxel_ground_render::{
     Actors, Casters, Churn, Flame, Gpu, Kit, Light, MeshUpload, OCCLUDERS, Occluder, Part,
@@ -24,7 +29,7 @@ use oxel_whitewater::churn::ACROSS;
 use std::{
     collections::BTreeMap,
     panic::resume_unwind,
-    sync::mpsc::Receiver,
+    sync::{Arc, Weak, mpsc::Receiver},
     thread::{self, ScopedJoinHandle},
 };
 use wgpu::{CommandEncoder, RenderPass, TextureFormat, TextureView};
@@ -49,9 +54,14 @@ struct Cast {
     carpet: Carpet,
     poles: poles::Drawn,
     lights: Vec<Light>,
+    /// What sticks to the crafts, drawn over them.
+    coats: Coats,
+    /// Its shape for each cut that is still in use, and the layer of each coat.
+    cuts: Vec<(Weak<Cut>, usize)>,
+    layers: Vec<(Arc<Coated>, usize)>,
 }
 /// Those among them that have shaders of their own.
-const COMPILE: usize = 5;
+const COMPILE: usize = 6;
 impl Cast {
     fn new(gpu: &Gpu) -> Result<Self> {
         let (truck, people) = thread::scope(|s| {
@@ -76,6 +86,9 @@ impl Cast {
             carpet: Default::default(),
             poles: Default::default(),
             lights: Vec::new(),
+            coats: Default::default(),
+            cuts: vec![],
+            layers: vec![],
         }
     }
     /// The first shape of a craft of the fleet. Only what is in the world gets to the card.
@@ -95,6 +108,53 @@ impl Cast {
             // Some have none, as the pickup, and then no part asks for one.
             numbers.first().copied().unwrap_or_default()
         })
+    }
+    /// Show what sticks to them.
+    fn coat(&mut self, gpu: &Gpu, crafts: &[Shown], wait: bool) {
+        let worn = || {
+            let each = |craft: &Shown| craft.coats.clone().into_iter().flat_map(|c| c.to_vec());
+            crafts.iter().flat_map(each).flatten()
+        };
+        let coats = &mut self.coats;
+        self.layers.retain(|(old, layer)| {
+            let stays = worn().any(|new| Arc::ptr_eq(old, &new));
+            if !stays {
+                coats.forget(*layer);
+            }
+            stays
+        });
+        self.cuts.retain(|(cut, shape)| {
+            let stays = cut.strong_count() > 0;
+            if !stays {
+                coats.forget_shape(*shape);
+            }
+            stays
+        });
+        for craft in crafts {
+            for (part, coated) in craft.coats.iter().flat_map(|c| c.iter()).enumerate() {
+                let Some(coated) = coated else { continue };
+                let known = self.layers.iter().find(|(c, _)| Arc::ptr_eq(c, coated));
+                let layer = if let Some((_, layer)) = known {
+                    *layer
+                } else {
+                    let own = Arc::downgrade(&coated.cut);
+                    let known = self.cuts.iter().find(|(cut, _)| cut.ptr_eq(&own));
+                    let shape = known.map(|(_, shape)| *shape).unwrap_or_else(|| {
+                        let cut = &coated.cut;
+                        let shape = coats.shape(gpu, &cut.mesh, &cut.surface);
+                        coats.glaze(shape, cut.glass);
+                        self.cuts.push((own, shape));
+                        shape
+                    });
+                    let layer = coats.layer(gpu, shape);
+                    self.layers.push((coated.clone(), layer));
+                    layer
+                };
+                let (at, turn) = craft.place(part);
+                coats.place(layer, at, turn);
+                coated.see(wait, |coat| coats.show(gpu, layer, coat, at, turn));
+            }
+        }
     }
     fn show(&mut self, gpu: &Gpu, crafts: &[Shown], poles: &[poles::Seen], desk: &Desk) {
         let mut parts = self.poles.parts(gpu, &mut self.solids, poles);
@@ -163,6 +223,7 @@ impl Actors for Cast {
             &mut self.people,
             &mut self.solids,
             &mut self.carpet.floor,
+            &mut self.coats,
             &mut self.grown.crowd,
         ];
         let done = thread::scope(|s| {
@@ -175,6 +236,7 @@ impl Actors for Cast {
         self.truck.prepare(gpu, scene);
         self.people.prepare(gpu, scene);
         self.solids.prepare(gpu, scene);
+        self.coats.prepare(gpu, scene);
         self.grown.crowd.prepare(gpu, scene);
     }
     fn light(&mut self, gpu: &Gpu, scene: &Scene<'_>, maps: &[Mat4; 4]) {
@@ -241,6 +303,7 @@ impl Actors for Cast {
         self.truck.opaque(pass);
         self.people.opaque(pass);
         self.solids.opaque(pass);
+        self.coats.opaque(pass);
         self.grown.crowd.opaque(pass);
         self.carpet.floor.opaque(pass);
     }
@@ -255,6 +318,7 @@ impl Actors for Cast {
         self.truck.transparent(pass);
         self.solids.transparent(pass);
         self.people.transparent(pass);
+        self.coats.transparent(pass);
     }
 }
 
@@ -519,6 +583,7 @@ impl Stage {
             self.cast.poles.clear();
         }
         self.cast.show(gpu, crafts, &report.poles, desk);
+        self.cast.coat(gpu, crafts, self.patient);
         if let Some(seen) = woods {
             self.cast.hall.clear_meadow(&mut self.cast.carpet.floor);
             let cold = winter(report.map);

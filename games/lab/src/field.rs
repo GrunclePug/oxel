@@ -4,6 +4,7 @@ use crate::{
     craft::{
         Card, Craft, FLEET, Helm, Shown,
         bumps::{self, Bumps, Moves},
+        coats::Wardrobe,
         exhibit::{self, Exhibit},
         poles::{self, Poles},
         ship::{self, Move},
@@ -34,6 +35,7 @@ use std::{
     f64::consts::PI,
     mem::replace,
     sync::{Arc, mpsc::Sender},
+    time::Instant,
 };
 
 params! {
@@ -298,6 +300,10 @@ pub struct Field {
     marks: Tuned<Marks>,
     /// Which news of `nature` and `marks` the worlds have.
     weighed: [u64; 2],
+    /// What sticks to the crafts, and the time of a tick that has not acted on it yet, s.
+    wardrobe: Wardrobe,
+    due: Option<f64>,
+    coats_ms: f64,
 }
 
 impl Field {
@@ -376,6 +382,9 @@ impl Field {
             nature: Tuned::default(),
             marks: Tuned::default(),
             weighed: [0; 2],
+            wardrobe: Wardrobe::default(),
+            due: None,
+            coats_ms: 0.,
         };
         field.settle(site, craft);
         field
@@ -627,11 +636,16 @@ impl Field {
     }
     /// See what frames will see.
     fn look(&mut self) {
-        self.report.crafts = self
+        let mut crafts: Vec<Shown> = self
             .crafts
             .iter()
             .map(|(_, craft)| craft.show(&self.world))
             .collect();
+        let (due, start) = (self.due.take(), Instant::now());
+        self.wardrobe
+            .dress(&mut self.world, &mut crafts, due, self.patient);
+        self.coats_ms = start.elapsed().as_secs_f64() * 1000.;
+        self.report.crafts = crafts.into();
         self.report.poles = self.poles.see(&self.world, self.bodies.as_ref());
         self.report.helm = self.helm;
         self.report.pickup = self.world.has_pickup() && self.world.carriage().is_none();
@@ -708,6 +722,7 @@ impl Field {
         {
             *all.entry(s.name).or_default() += s.last_us / 1000.;
         }
+        all.insert("coats".into(), self.coats_ms);
         all
     }
     fn footing(&self) -> Option<Footing> {
@@ -880,6 +895,7 @@ impl Params for Field {
         to.group("getting out", |to| self.exit.params(to));
         to.group("planet", |to| self.planet.params(to));
         to.group("world", |to| self.nature.params(to));
+        to.group("dirt", |to| self.wardrobe.habits.params(to));
     }
 }
 
@@ -985,6 +1001,7 @@ impl Simulation for Field {
             drifts.show(&mut self.world, eye);
         }
         self.report.applied = Some(helm);
+        self.due = Some(dt);
         true
     }
 

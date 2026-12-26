@@ -3,17 +3,45 @@ pub mod pickup;
 mod tread;
 mod tyre;
 
+use crate::craft::Shape;
 use anyhow::Result;
 use bytemuck::{Pod, Zeroable};
 use glam::{Affine3A, Quat, Vec3};
 use oxel_ground::{Location, Tread, TruckPose};
 use oxel_ground_render::{
     Actors, Caster, Casters, Corners, DEPTH, GBUFFER_TARGETS, Gpu, HDR, Kit, OCCLUDERS, Occluder,
-    SAMPLES, Scene, camera::FAR, checked,
+    SAMPLES, Scene, SolidVertex, camera::FAR, checked,
 };
 use pickup::{Pickup, Point};
 use tread::Films;
 use wgpu::{util::DeviceExt, *};
+
+/// The body in the axes of its physics, without what moves with a wheel, for what sticks
+/// to it. Its triangles from that number on are windows.
+pub fn body() -> Result<(Shape, usize)> {
+    let model = Pickup::load()?;
+    let corners = model.points.iter().map(|p| SolidVertex {
+        position: p.position,
+        normal: p.normal,
+        ..Default::default()
+    });
+    let still = |t: &&[u32; 3]| t.iter().all(|i| model.points[*i as usize].rides == [0.; 2]);
+    let mut indices = vec![];
+    let mut windows = 0;
+    for clear in [false, true] {
+        windows = indices.len() / 3;
+        for p in model.pieces.iter().filter(|p| !p.wheel && p.clear == clear) {
+            let own = &model.indices[p.original.start as usize..p.original.end as usize];
+            indices.extend(own.as_chunks::<3>().0.iter().filter(still).flatten());
+        }
+    }
+    let shape = Shape {
+        corners: corners.collect(),
+        indices,
+        lid: false,
+    };
+    Ok((shape, windows))
+}
 
 /// Ambient light blocked by the body and by one wheel, baked from the model.
 pub const ACCESS: &[u8] = include_bytes!("../../assets/pickup-access.png");

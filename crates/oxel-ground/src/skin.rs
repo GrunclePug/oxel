@@ -43,7 +43,7 @@ const DUSTING: f64 = 0.004;
 const SNOW_RUBS: f64 = 0.1;
 /// Density to which a blade packs the snow that it pushes along, kg/m³. Ploughed
 /// banks have 400 to 500 (Abele 1990, CRREL Monograph 90-3).
-const BANK: f64 = 400.;
+pub(crate) const BANK: f64 = 400.;
 oxel_systems::params! {
     /// Thresholds that separate soil pushed aside as a bank from soil thrown into
     /// the air or stirred into water by a moving skin.

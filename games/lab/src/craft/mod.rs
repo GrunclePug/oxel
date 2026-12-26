@@ -7,6 +7,7 @@ mod boat;
 mod bolts;
 pub mod bumps;
 mod cargo;
+pub mod coats;
 pub mod exhibit;
 pub mod person;
 mod pickup;
@@ -323,6 +324,8 @@ pub struct Shown {
     pub blasts: Vec<Blast>,
     /// The dry ground below them and its normal.
     pub ground: Option<(Location, [f64; 3])>,
+    /// What sticks to each part, or to the craft where it has none.
+    pub coats: Option<Arc<[Option<Arc<coats::Coated>>]>>,
 }
 
 fn between(a: (Location, [f64; 4]), b: (Location, [f64; 4]), t: f64) -> (Location, [f64; 4]) {
@@ -356,7 +359,13 @@ impl Shown {
             lights: vec![],
             blasts: vec![],
             ground: None,
+            coats: None,
         }
+    }
+    /// Where a part is, or the craft where it has none.
+    pub fn place(&self, part: usize) -> (Location, [f64; 4]) {
+        let part = self.parts.get(part).map(|p| (p.at, p.turn));
+        part.unwrap_or((self.at, self.turn))
     }
     /// Out of sight of the ground.
     pub fn away(&self) -> bool {

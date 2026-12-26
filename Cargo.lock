@@ -2580,6 +2580,8 @@ dependencies = [
  "oxel-boat",
  "oxel-bodies",
  "oxel-bolts",
+ "oxel-coat",
+ "oxel-coat-render",
  "oxel-divide",
  "oxel-drift",
  "oxel-ground",
