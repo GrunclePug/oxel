@@ -81,6 +81,29 @@ fn water_meets(uv:vec2f,far:f32)->f32 {
     }
     return nearest;
 }
+/// The sky that water at `p` mirrors along a ray. At a flat angle the picture shows that part
+/// of it already, with every shape of its clouds.
+fn water_sky(p:vec3f,ray:vec3f,hidden:f32,spread:f32)->vec3f {
+    let h=water_project(p+ray*2e4);
+    var gusts=1.;
+    if hidden>0. { gusts=water_gusts(p); }
+    let at=water_beside(h.xy);
+    // Of the sun there is `water_glint`.
+    let sun=smoothstep(0.9990,0.9997,dot(ray,frame.solar.xyz));
+    let there=select(0.,smoothstep(0.,0.08,at.y)*(1.-sun),h.z>frame.phase.w && at.y<1. && behind_depth(at)<=0.);
+    if there<=0. { return sky_on_water(p,ray,hidden,gusts); }
+    // As in `water_smeared`.
+    let row=vec3f(frame.view_proj[0].y,frame.view_proj[1].y,frame.view_proj[2].y);
+    let tall=max(spread*sqrt(gusts)*0.5*length(row),3.*frame.viewport.w);
+    var sum=vec4f(behind_at(at),1.);
+    for(var k=-2;k<=2;k++) {
+        let q=at+vec2f(0.,0.5*tall*f32(k));
+        if k!=0 && q.y>0. && q.y<1. && behind_depth(q)<=0. { sum+=vec4f(behind_at(q),1.); }
+    }
+    let seen=sum.rgb/sum.w;
+    if there>=1. { return seen; }
+    return mix(sky_on_water(p,ray,hidden,gusts),seen,there);
+}
 // Reverse-Z crossing of the reflected ray and the opaque depth field.
 // Wide steps only locate a bracket. Never shade from a march tap. `hidden` is the slope
 // variance of ripples finer than a pixel. They smear a mirrored picture up and down.
@@ -93,9 +116,7 @@ fn water_reflect(p:vec3f,n:vec3f,toward:vec3f,hidden:f32) -> vec3f {
     // excluding the submerged bed and the below-ground sky.
     let above=vec3f(toward.x,max(toward.y,0.),toward.z);
     let environment=above/max(length(above),1e-6);
-    var gusts=1.;
-    if hidden>0. { gusts=water_gusts(p); }
-    let far_color=sky_on_water(p,environment,hidden,gusts);
+    let far_color=water_sky(p,environment,hidden,spread);
     if frame.settings.y<=1.5 || ray.y<=0. {return far_color;}
     // March close to the surface in small intervals. The near field
     // includes thin silhouettes whose apparent elevation can be much
@@ -218,13 +239,15 @@ fn ripple_wind()->f32 {
 fn ripple_height(k:i32, speed:f32)->f32 {
     return (0.011*ripple_wind()+0.05*smoothstep(0.1,2.,speed))*exp2(0.22*f32(k));
 }
+/// Gravity, m/s², until the picture knows that of the place.
+const EARTH=9.81;
 /// Slope and height of ripples of height one, as in `noise_at`, at a place in `fine`
 /// coordinates. They run in two trains that cross each other, half a radian to each side
 /// of the wind, at the speed of waves twice as long as an octave is wide.
 fn ripple_at(q:vec3f, k:i32)->vec4f {
     let l=CELL*exp2(f32(k));
     // Gravity and the tension of the surface, 0.0728 N/m.
-    let speed=sqrt(9.81*2.*l*(1./6.2831853)+0.0000728*6.2831853/(2.*l));
+    let speed=sqrt(EARTH*2.*l*(1./6.2831853)+0.0000728*6.2831853/(2.*l));
     let way=frame.falls[11].zw*speed;
     let turn=vec2f(0.87758,0.47943);
     let a=way*turn.x+vec2f(-way.y,way.x)*turn.y;
@@ -255,7 +278,7 @@ fn water_ripples(w:Water)->Ripples {
         let l=CELL*exp2(f32(k));
         // Short waves live on moving water, long ones need open depth.
         let rough=calm*ripple_height(k,speed)*smoothstep(0.,2.5*l,w.depth+0.02);
-        let seen=smoothstep(1.4,4.5,l/pixel);
+        let seen=smoothstep(2.,7.,l/pixel);
         out.hidden+=NOISE_STEEP*rough*rough*(1.-seen*seen);
         if seen<=0. { continue; }
         if copies==1 { out.slope+=seen*rough*ripple_at(fine(w.p),k).xz; continue; }
@@ -581,7 +604,7 @@ fn water_foam(w:Water)->vec4f {
     let pace=length(w.flow);
     let still=1.-smoothstep(0.02,0.06,pace);
     if still>0. { sum+=still*foam_at(w.p.xz,share,w.steps,1.,0.); }
-    let calm=1.-smoothstep(FOAM_SHOOTS.x,FOAM_SHOOTS.y,pace/sqrt(9.81*max(w.depth,0.01)));
+    let calm=1.-smoothstep(FOAM_SHOOTS.x,FOAM_SHOOTS.y,pace/sqrt(EARTH*max(w.depth,0.01)));
     // Each step halves the time, and two of them go over into each other. A copy shows
     // most within a third of its time.
     let steps=calm*clamp(log2(0.35*FOAM_PERIOD*pace/FOAM_WAY_M),0.,3.);
