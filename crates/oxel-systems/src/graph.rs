@@ -537,6 +537,7 @@ impl Graph {
             plays: true,
             ..Tape::default()
         };
+        self.ports.retain(|_, p| Arc::strong_count(p) > 1);
         let mine = (self.names(), self.ports.keys().cloned().collect::<Vec<_>>());
         let mut saved = mine.clone();
         saved.keep(&mut tape);

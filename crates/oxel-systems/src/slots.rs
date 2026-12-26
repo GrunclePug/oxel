@@ -273,18 +273,7 @@ impl<A: Default> Default for Inbox<A> {
 impl<A: Linear> Inbox<A> {
     pub fn give(&mut self, slot: Slot, place: usize, amount: A, over: Span) {
         let index = slot.index as usize;
-        if self.boxes.len() <= index {
-            self.boxes.resize_with(index + 1, Default::default)
-        }
-        if slot.born > self.boxes[index].0 {
-            // The thing before it left without its amounts.
-            let left = self.leave(Slot {
-                born: self.boxes[index].0,
-                ..slot
-            });
-            self.lost = left.fold(self.lost, |sum, (_, a, _)| sum.plus(a));
-            self.boxes[index].0 = slot.born;
-        }
+        self.enter(slot);
         let (born, lanes) = &mut self.boxes[index];
         if self.sink || slot.born < *born {
             self.lost = self.lost.plus(amount);
@@ -323,6 +312,22 @@ impl<A: Linear> Inbox<A> {
         }
         if !std::mem::replace(&mut self.told[index], true) {
             self.news.push(slot)
+        }
+    }
+    /// A place for this thing, if it is not older than the one that has it.
+    fn enter(&mut self, slot: Slot) {
+        let index = slot.index as usize;
+        if self.boxes.len() <= index {
+            self.boxes.resize_with(index + 1, Default::default)
+        }
+        if slot.born > self.boxes[index].0 {
+            // The thing before it left without its amounts.
+            let left = self.leave(Slot {
+                born: self.boxes[index].0,
+                ..slot
+            });
+            self.lost = left.fold(self.lost, |sum, (_, a, _)| sum.plus(a));
+            self.boxes[index].0 = slot.born;
         }
     }
     /// Each thing that got something since the last call, once.
@@ -371,11 +376,16 @@ impl<A: Linear> Inbox<A> {
     /// left. Give that on to its heirs, as it is or in parts.
     pub fn leave(&mut self, slot: Slot) -> std::vec::IntoIter<(usize, A, Span)> {
         let mut out = vec![];
+        self.enter(slot);
         if let Some((born, lanes)) = self
             .boxes
             .get_mut(slot.index as usize)
             .filter(|b| b.0 == slot.born)
         {
+            // Whoever comes to its place has news of its own.
+            if let Some(told) = self.told.get_mut(slot.index as usize) {
+                *told = false;
+            }
             *born += 1;
             self.lanes -= lanes.len();
             for l in std::mem::take(lanes) {

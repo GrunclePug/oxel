@@ -584,3 +584,45 @@ fn neither_threads_nor_the_order_of_add_change_a_result() {
         assert_eq!(run(false, order), [101., 102., 102.]);
     }
 }
+
+/// Something leaves and something new gets its slot, all within one tick.
+#[test]
+fn who_comes_to_the_place_of_another_has_news_and_a_box_of_its_own() {
+    let over = Span {
+        from: Time(0),
+        to: Time(0).ticks(1),
+    };
+    let (mut store, mut inbox) = (Store::default(), Inbox::<f64>::default());
+    let first = store.add("first");
+    inbox.give(first, 0, 5., over);
+    assert_eq!(inbox.leave(first).count(), 1);
+    store.remove(first);
+    let second = store.add("second");
+    assert_eq!(second.index(), first.index());
+    inbox.give(second, 0, 7., over);
+    assert!(inbox.news().contains(&second));
+
+    // This one leaves before anybody has given it anything. What comes too late for it is
+    // lost, and does not keep its taker awake.
+    let mut inbox = Inbox::<f64>::default();
+    assert_eq!(inbox.leave(first).count(), 0);
+    inbox.give(first, 0, 5., over);
+    assert_eq!((inbox.lost, inbox.waits()), (5., false));
+    inbox.give(second, 0, 7., over);
+    assert!(inbox.waits());
+}
+
+/// A port that nobody has any more is in no save, and in no graph that loads one.
+#[test]
+fn a_port_that_is_gone_does_not_spoil_a_save() {
+    let make = || {
+        let mut g = Graph::new(Time(0));
+        let kept = g.port("kept", "", 1.);
+        drop(g.port("gone", "", 2.));
+        (g, kept)
+    };
+    let ((mut a, kept), (mut b, same)) = (make(), make());
+    *a.edit(&kept) = 3.;
+    b.load(&a.save().unwrap()).unwrap();
+    assert_eq!(*b.look(&same), 3.);
+}
