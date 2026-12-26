@@ -1,6 +1,7 @@
 //! Every map, with the places on it where a game can begin and the light and
 //! weather it starts under. A new map is one more entry in [`MAPS`]: the panel,
 //! the start options and the replays read it from there.
+mod bay;
 mod firs;
 mod grounds;
 pub mod lake;
@@ -373,7 +374,7 @@ pub static MAPS: LazyLock<Vec<Map>> = LazyLock::new(|| {
                 let place = Place::find(site.key).expect("a place of the planet");
                 Domain::new_with_pickup(place.ground(&planet().expect("a planet")))
             },
-            woods: None,
+            woods: Some(&bay::PLAN),
             name: None,
             poles: Vec::new,
         },

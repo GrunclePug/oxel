@@ -5,7 +5,7 @@
 //! all its water is led to a sea or a basin ([`globe`], [`store`]). Each finer
 //! level keeps the rivers of the one above and solves the land between them,
 //! down to 19 m ([`tile`]). Below that a formula answers for each cell
-//! ([`fine`]). A place is the same bit for bit whoever comes first.
+//! ([`fine`]). What covers it follows one rule at every distance ([`cover`]). A place is the same bit for bit whoever comes first.
 #![expect(
     clippy::needless_range_loop,
     clippy::type_complexity,
@@ -13,6 +13,7 @@
 )]
 pub mod check;
 pub mod climate;
+pub mod cover;
 pub mod fine;
 pub mod globe;
 pub mod keep;

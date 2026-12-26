@@ -1,9 +1,9 @@
 //! A planet from a seed as ground to stand on. It makes what somebody comes
 //! close to, on threads of its own, and forgets what lies far behind.
-use crate::fine::{self, LAST, Patch, Sheet};
+use crate::cover;
+use crate::fine::{self, LAST, Patch, Sheet, smooth};
 use crate::globe::*;
 use crate::keep::{Keep, spread};
-use crate::noise::ramp;
 use crate::sphere::*;
 use crate::store::{self, Globe};
 use crate::tile::{SIDE, World};
@@ -194,15 +194,16 @@ impl Land {
             work(globe, patch, part[0], part[1])
         })
     }
-    /// Mean height of the cells of a level, smooth from one to the next.
-    fn smooth(&self, up: DVec3, level: u8) -> f64 {
+    /// Mean height of the cells of a level, smooth from one to the next, and rise over
+    /// run of that.
+    fn smooth(&self, up: DVec3, level: u8) -> [f64; 2] {
         let w = self.world();
         let globe = &*w.globe;
         let at = globe.sphere.locate(up.to_array(), level);
         let last: RefCell<Option<(Key, Arc<crate::tile::Tile>)>> = RefCell::new(None);
-        let [z] = blend(&globe.sphere, level, at, |k| {
+        let [z, dx, dy] = slant(&globe.sphere, level, at, |k| {
             if level == globe.level {
-                return [globe.mean(k)];
+                return globe.mean(k);
             }
             let id = id_of(level, k);
             let side = SIDE as i32;
@@ -211,10 +212,38 @@ impl Land {
             if last.as_ref().is_none_or(|l| l.0 != key) {
                 *last = Some((key, w.tile(level, key.0, key.1, key.2)));
             }
-            [last.as_ref().expect("set just above").1.mean
-                [(id.j % side * side + id.i % side) as usize]]
+            last.as_ref().expect("set just above").1.mean
+                [(id.j % side * side + id.i % side) as usize]
         });
-        f64::from(z)
+        let top = (1 << level) - 1;
+        let [i, j] = [at.1, at.2].map(|v| (v as i32).clamp(0, top));
+        let [a, b, c] = Metric::cell(level, i, j);
+        let (dx, dy, c) = (f64::from(dx), f64::from(dy), 0.5 * c);
+        let rise = (b * dx * dx - 2. * c * dx * dy + a * dy * dy) / (a * b - c * c);
+        [f64::from(z), rise.max(0.).sqrt() / pitch(level)]
+    }
+    /// Mean height of a square of `detail` metres and rise over run of that, never finer
+    /// than [`LAST`].
+    fn lies(&self, up: DVec3, detail: f64) -> [f64; 2] {
+        let coarse = self.world().globe.level;
+        let x = (pitch(coarse) / detail)
+            .log2()
+            .clamp(0., f64::from(LAST - coarse));
+        // Whoever asks for a whole level gets that one, and nobody makes the next.
+        let x = if (x - x.round()).abs() < 0.01 {
+            x.round()
+        } else {
+            x
+        };
+        let level = coarse + x as u8;
+        // The next finer level fades in, so nothing jumps where detail grows.
+        let part = x.fract();
+        let low = self.smooth(up, level);
+        if part == 0. || level == LAST {
+            return low;
+        }
+        let high = self.smooth(up, level + 1);
+        [0, 1].map(|k| low[k] + part * (high[k] - low[k]))
     }
 }
 
@@ -255,23 +284,7 @@ impl Relief for Land {
         if detail < pitch(LAST) {
             return self.column(up).height;
         }
-        let coarse = self.world().globe.level;
-        let x = (pitch(coarse) / detail).log2().max(0.);
-        // Whoever asks for a whole level gets that one, and nobody makes the next.
-        let x = if (x - x.round()).abs() < 0.01 {
-            x.round()
-        } else {
-            x
-        };
-        let level = coarse + x as u8;
-        // The next finer level fades in, so nothing jumps where detail grows.
-        let part = x.fract();
-        let low = self.smooth(up, level);
-        if part == 0. || level == LAST {
-            low
-        } else {
-            low + part * (self.smooth(up, level + 1) - low)
-        }
+        self.lies(up, detail)[0]
     }
     fn sea(&self) -> Option<f64> {
         Some(0.)
@@ -280,44 +293,59 @@ impl Relief for Land {
         self.highest
     }
     fn colour(&self, up: DVec3) -> [f32; 3] {
-        self.tint(up, self.smooth(up, self.world().globe.level))
+        self.far(up, pitch(self.world().globe.level)).colour
     }
     fn temperature(&self, up: DVec3) -> f64 {
         self.at(up, |g, p, u, v| p.air(g, u, v))
     }
 }
+/// What a square of land shows from afar.
+#[derive(Clone, Copy, Debug)]
+pub struct Far {
+    /// Of the land or of the sea bed over the sea, m.
+    pub height: f64,
+    /// Share of the light that it sends back, linear.
+    pub colour: [f32; 3],
+}
 impl Land {
-    /// The colour of land that stands `height` metres over the sea there: snow and
-    /// bare rock end where the height says so.
-    pub fn tint(&self, up: DVec3, height: f64) -> [f32; 3] {
+    /// The mean of a square `detail` metres wide, at least 19 m.
+    pub fn far(&self, up: DVec3, detail: f64) -> Far {
+        let [height, slope] = self.lies(up, detail);
+        let z = height as f32;
+        let colour = if z < 0. {
+            cover::sea(-z)
+        } else {
+            let globe = &*self.world().globe;
+            let c = globe.sample(globe.sphere.locate(up.to_array(), globe.level));
+            cover::from_afar(&c, z, slope as f32, inside(&c, slope as f32, detail))
+        };
+        Far { height, colour }
+    }
+    /// Rain in m a year, and the mean warmth of the air at the ground in °C.
+    pub fn climate(&self, up: DVec3) -> [f64; 2] {
         let globe = &*self.world().globe;
         let c = globe.sample(globe.sphere.locate(up.to_array(), globe.level));
-        let z = height as f32;
-        let mix = |a: [f32; 3], b: [f32; 3], t: f64| -> [f32; 3] {
-            std::array::from_fn(|k| a[k] + (b[k] - a[k]) * t as f32)
-        };
-        if z < 0. {
-            return mix(
-                [0.02, 0.09, 0.12],
-                [0.004, 0.017, 0.05],
-                ramp(0., -300., z.into()),
-            );
-        }
-        let (rain, warm) = (f64::from(c.rain), f64::from(c.warm - 0.0065 * z));
-        let desert = mix(
-            [0.36, 0.25, 0.14],
-            [0.23, 0.18, 0.13],
-            ramp(300., 2500., z.into()),
-        );
-        let grass = mix(desert, [0.12, 0.14, 0.045], ramp(0.12, 0.5, rain));
-        let forest = mix(
-            grass,
-            [0.03, 0.06, 0.018],
-            ramp(0.5, 1.3, rain) * ramp(-6., 3., warm),
-        );
-        let high = mix(forest, [0.17, 0.155, 0.14], ramp(1., -5., warm));
-        mix(high, [0.75, 0.78, 0.82], ramp(-6., -12., warm))
+        let height = self.smooth(up, LAST)[0].max(0.);
+        [c.rain.into(), f64::from(c.warm) - 0.0065 * height]
     }
+    /// The colour of the ground at a place, as somebody sees it who stands there.
+    pub fn near(&self, up: DVec3) -> [f32; 3] {
+        let spot = self.spot(up);
+        let c = &spot.column;
+        let depth = c.water_level.map_or(0., |l| l - c.height);
+        if depth > 0. {
+            cover::sea(depth as f32)
+        } else {
+            cover::colour(c, spot.slope)
+        }
+    }
+}
+/// How much the slope of the ground differs from that of a square around it `detail`
+/// metres wide, along each axis.
+fn inside(c: &Cause, slope: f32, detail: f64) -> f32 {
+    let levels = (detail / pitch(LAST)).log2().max(0.) as f32;
+    let steep = slope.max(0.35 * smooth(0.02, 0.6, c.lift));
+    0.12 * levels.min(6.) * steep
 }
 
 #[cfg(test)]
