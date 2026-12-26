@@ -24,6 +24,7 @@ mod gpu;
 mod ground;
 mod haze;
 mod irradiance;
+mod lights;
 mod meter;
 mod murk;
 mod noise;
@@ -58,6 +59,7 @@ pub use gpu::{
     DEPTH, GBUFFER, GBUFFER_TARGETS, Gpu, HDR, MOTION, MOTION_UNKNOWN, SAMPLES, checked,
     motion_known, texture,
 };
+pub use lights::{LIGHTS, Light};
 pub use meter::Meter;
 pub use pack::Map;
 pub use picture::Picture;
@@ -485,6 +487,7 @@ pub struct Renderer {
     sheets: sheets::Sheets,
     swells: swells::Swells,
     flames: flames::Flames,
+    lights: Vec<Light>,
     planet: globe::Planet,
     depths: depths::Depths,
     murk: murk::Murk,
@@ -719,6 +722,7 @@ impl Renderer {
             sheets,
             swells,
             flames: flames::Flames::new(device),
+            lights: vec![],
             planet: globe::Planet::new(device),
             depths,
             port: Default::default(),
@@ -1009,6 +1013,14 @@ impl Renderer {
         // Targets have one sample for each pixel, and are for whoever has a way of their own.
         let sheltered = traced && !wants_targets;
         let time = s.settings.time.rem_euclid(3600.) as f32;
+        (frame.lights_info, frame.lights) = lights::pack(
+            s.flames,
+            time,
+            &s.settings.picture.flames,
+            actors,
+            lens.anchor,
+            &mut self.lights,
+        );
         if !sheltered {
             // What it has would be of another picture.
             self.screen.shelter = None;

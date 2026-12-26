@@ -4,7 +4,7 @@ mod film;
 use oxel_divide::{Scenario, open};
 use oxel_ground::{Column, Controls, Domain, Location, Mesh, Particle};
 use oxel_ground_render::{
-    Actors, Gpu, Part, Renderer, Scene, Settings, Skylight, SolidVertex, Solids, Style, Sun,
+    Actors, Flame, Gpu, Part, Renderer, Scene, Settings, Skylight, SolidVertex, Solids, Style, Sun,
     camera::Orbit, offscreen,
 };
 use std::f64::consts::PI;
@@ -23,6 +23,8 @@ struct Stage {
     picture: oxel_ground_render::Picture,
     /// Where the ground is finest, or else where the camera looks.
     observer: Option<Location>,
+    /// Active flames drawn and lighting the scene.
+    flames: Vec<Flame>,
 }
 const NO_CARD: &str = "a graphics driver, which may be Mesa's lavapipe";
 impl Stage {
@@ -40,6 +42,7 @@ impl Stage {
             rays: false,
             picture: Default::default(),
             observer: None,
+            flames: vec![],
         }
     }
     /// With shadow maps, and with rays where the card can.
@@ -101,7 +104,7 @@ impl Stage {
                 swell: None,
                 wakes: &[],
                 churns: &[],
-                flames: &[],
+                flames: &self.flames,
                 globe: None,
                 lens: &lens,
                 settings: Settings {
@@ -3762,5 +3765,162 @@ fn dirt_stays_where_it_is_while_snow_falls_on_it() {
             pixels == 0 || lift.abs() < 0.001,
             "{depth} m of snow lift the dirt by {lift:.4} m"
         );
+    }
+}
+
+/// A white block beside a flame at dusk is warmly lit on the side facing the flame
+/// and unchanged on the opposite side, both with shadow maps and with rays.
+#[test]
+fn a_flame_lights_the_near_side_of_a_white_block_and_leaves_the_far_side_unchanged() {
+    let mut stage = Stage::new();
+    stage.world = Domain::new_empty(|_: [f64; 2]| Column {
+        height: 0.,
+        soil: [0., 0.5, 0., 0.],
+        ..Column::default()
+    });
+    // Twilight so the white block is cool and dim before the flame lights.
+    stage.renderer.set_sun(
+        &stage.gpu,
+        Sun {
+            azimuth: 0.,
+            elevation: -4.,
+        },
+    );
+
+    let quad = |n: [f32; 3], corners: [[f32; 3]; 4]| {
+        corners.map(|position| SolidVertex {
+            position,
+            normal: n,
+            colour: [0.85; 3],
+            rough: 0.85,
+            metal: 0.,
+            glow: 0.,
+            coat: 0.,
+        })
+    };
+    let mut verts = Vec::new();
+    let mut indices = Vec::new();
+    let faces = [
+        (
+            [1., 0., 0.],
+            [[1., 0., 1.], [1., 0., -1.], [1., 2., -1.], [1., 2., 1.]],
+        ),
+        (
+            [-1., 0., 0.],
+            [[-1., 0., -1.], [-1., 0., 1.], [-1., 2., 1.], [-1., 2., -1.]],
+        ),
+        (
+            [0., 1., 0.],
+            [[-1., 2., 1.], [1., 2., 1.], [1., 2., -1.], [-1., 2., -1.]],
+        ),
+        (
+            [0., 0., 1.],
+            [[-1., 0., 1.], [1., 0., 1.], [1., 2., 1.], [-1., 2., 1.]],
+        ),
+        (
+            [0., 0., -1.],
+            [[1., 0., -1.], [-1., 0., -1.], [-1., 2., -1.], [1., 2., -1.]],
+        ),
+    ];
+    for (n, corners) in faces {
+        let base = verts.len() as u32;
+        verts.extend_from_slice(&quad(n, corners));
+        indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+    let mut solids = Solids::default();
+    let shape = solids.shape(&stage.gpu, &verts, &indices);
+    solids.restyle(&stage.renderer.kit(&stage.gpu)).unwrap();
+    solids.show([Part {
+        key: 1,
+        shape,
+        at: Location::ZERO,
+        turn: [0., 0., 0., 1.],
+    }]);
+
+    // Flame stands off to (+X, -Z) with no ground sheet so no flame pixels cross
+    // either camera's sight line; the +X face receives direct warm light while the
+    // opposite -X face stays strictly unchanged by the normal clamp.
+    let flame = Flame {
+        at: Location::new(3.5, 4.5, -2.5),
+        way: [0., -1., 0.],
+        exit: 0.6,
+        width: 0.8,
+        length: 6.,
+        opens: 0.05,
+        cell: 1.5,
+        uneven: 0.2,
+        disk: 0.,
+        ground: 0.,
+        bow: 0.,
+        mouth: [40., 25., 10.],
+        body: [35., 18., 6.],
+        spots: [60., 30., 10.],
+        tail: [120., 45., 10.],
+        seed: 7,
+    };
+
+    // Orbit cameras aimed at the centre of the +X (near) and -X (far) faces from the +Z side.
+    let near_cam = Orbit {
+        target: Location::new(1.0, 1.0, 0.0),
+        yaw: -2.1,
+        pitch: 0.05,
+        range: 3.2,
+        following: false,
+        align: false,
+        ..Orbit::default()
+    };
+    let far_cam = Orbit {
+        target: Location::new(-1.0, 1.0, 0.0),
+        yaw: 2.1,
+        pitch: 0.05,
+        range: 3.2,
+        following: false,
+        align: false,
+        ..Orbit::default()
+    };
+
+    let patch_mean = |img: &image::RgbaImage| -> [f64; 3] {
+        let (cx, cy) = (img.width() / 2, img.height() / 2);
+        let (mut sum, mut n) = ([0.; 3], 0.);
+        for y in (cy - 12)..=(cy + 12) {
+            for x in (cx - 12)..=(cx + 12) {
+                let p = img.get_pixel(x, y).0;
+                for c in 0..3 {
+                    sum[c] += f64::from(p[c]);
+                }
+                n += 1.;
+            }
+        }
+        sum.map(|v| v / n)
+    };
+
+    // An eye that is used to the dusk sees a white block nearly white, with a flame or without.
+    stage.picture.finish.adapts = 0.;
+    for rays in stage.ways() {
+        stage.rays = rays;
+        if rays {
+            stage.renderer.follow_rays(&stage.gpu, &mut solids).unwrap();
+        }
+        stage.flames.clear();
+        let near_dark = patch_mean(&stage.among(&near_cam, SIZE, &[], &mut solids).unwrap());
+        let far_dark = patch_mean(&stage.among(&far_cam, SIZE, &[], &mut solids).unwrap());
+
+        stage.flames = vec![flame];
+        let near_lit = patch_mean(&stage.among(&near_cam, SIZE, &[], &mut solids).unwrap());
+        let far_lit = patch_mean(&stage.among(&far_cam, SIZE, &[], &mut solids).unwrap());
+
+        let dr = near_lit[0] - near_dark[0];
+        let dg = near_lit[1] - near_dark[1];
+        let db = near_lit[2] - near_dark[2];
+        assert!(
+            dr > 25. && dr > db * 1.4 && dg > db,
+            "near side should be warmly lit (rays={rays}): dark={near_dark:?} lit={near_lit:?}"
+        );
+        for c in 0..3 {
+            assert!(
+                (far_lit[c] - far_dark[c]).abs() < 0.5,
+                "far side channel {c} should be unchanged (rays={rays}): dark={far_dark:?} lit={far_lit:?}"
+            );
+        }
     }
 }

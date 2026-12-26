@@ -1,8 +1,14 @@
 const CASCADES = 4;
+const MAX_LIGHTS = 8u;
 // All positions used for shading share the high precision mesh anchor.
 struct Blocker {
     center: vec4f, // hub or body centre and reciprocal metric scale
     inverse: vec4f,
+}
+struct LocalLight {
+    place: vec4f, // anchor-relative position (m), reach (m)
+    light: vec4f, // radiant intensity (W/sr), source radius (m)
+    aim: vec4f,   // unit beam direction, cos(half-angle) or -2 for omnidirectional
 }
 struct Frame {
     view_proj: mat4x4f,
@@ -71,6 +77,8 @@ struct Frame {
                        // stations, rows per metre, rows less one, count of moments. Then the clock that
                        // shows, the damp of all land under weather by hand, the share of things that is wet with
                        // rain, and of land under single drops, and in the end the clock and the place of two moments each, see weathered.wgsl
+    lights_info: vec4u, // count of active local lights in x
+    lights: array<LocalLight,MAX_LIGHTS>,
     tuning: array<vec4f,8>, // free parameters of the active style
     picture: Picture,       // numbers that a player can turn, by name, see picture.rs
 }

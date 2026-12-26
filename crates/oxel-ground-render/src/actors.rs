@@ -82,6 +82,8 @@ pub trait Actors {
     fn occluders(&self) -> [Option<Occluder>; OCCLUDERS] {
         [None; OCCLUDERS]
     }
+    /// Local lights shining from this actor (headlights, lamps, beacons).
+    fn lights(&self, out: &mut Vec<crate::Light>) {}
     /// Where to rasterise the drawn ground into the support height map.
     fn support(&self) -> Option<Location> {
         None

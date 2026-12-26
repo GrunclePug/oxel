@@ -112,6 +112,8 @@ pub struct Frame {
     pub(super) roofs: [[Vec4; 3]; 2],
     pub(super) deck: [Vec4; super::deck::WORDS],
     pub(super) weather: [Vec4; crate::weathered::BLOCK],
+    pub(super) lights_info: [u32; 4],
+    pub(super) lights: [crate::lights::GpuLight; crate::lights::LIGHTS],
     tuning: [[f32; 4]; 8],
 }
 
@@ -261,6 +263,8 @@ impl Frame {
             // No clouds, and the eye in the sun.
             deck: std::array::from_fn(|i| if i == 7 { Vec4::Y } else { Vec4::ZERO }),
             weather: [Vec4::ZERO; crate::weathered::BLOCK],
+            lights_info: [0; 4],
+            lights: [crate::lights::GpuLight::default(); crate::lights::LIGHTS],
             settings: Vec4::new(
                 settings.view as f32,
                 settings.quality as f32,

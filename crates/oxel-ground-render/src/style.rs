@@ -123,6 +123,7 @@ impl Style {
             Cow::Owned(crate::picture::wgsl()),
             wgsl!("frame.wgsl"),
             wgsl!("light.wgsl"),
+            wgsl!("lights.wgsl"),
             wgsl!("deck.wgsl"),
             wgsl!("globe.wgsl"),
             wgsl!("pool.wgsl"),

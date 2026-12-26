@@ -86,6 +86,7 @@ fn light_with(raw: Material, p: vec3f, vis: f32) -> vec3f {
         let deep = normalize(mix(n, outer, 0.5) + 0.06 * frame.sun.xyz);
         light.r = min(mix(light.r, style_light(m, p, deep, vis * m.sun, env).r, 0.5), 1.5 * light.r);
     }
+    light += local_lights_surface(m, p, n);
     if any(m.through != vec3f(0.)) {
         let pass_m = material(m.through, 1., 0., frame.sun.xyz);
         light += style_light(pass_m, frame.eye.xyz - frame.sun.xyz, frame.sun.xyz, vis * m.through_sun, vec3f(0.));

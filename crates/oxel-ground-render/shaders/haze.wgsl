@@ -214,11 +214,12 @@ fn haze_fill_cs(@builtin(workgroup_id) group:vec3u, @builtin(local_invocation_id
     // it stays the same however thick the cloud is.
     let flux=frame.ambient.rgb+frame.insolation.rgb*(frame.sun.y*mix(0.4*frame.ambient.w,1.,open));
     let even=(frame.ambient.rgb+flux*ground*one)*0.1591549;
-    let white=sun*(once+more/(1.-again))+even;
+    let local_sc=local_lights_scatter(p,way,kinds,again);
+    let white=sun*(once+more/(1.-again))+even+local_sc;
     var light=vec3f(0.);
     if kinds.y<1. {
         let left=specks/(1.-again*specks);
-        let dull=sun*(specks*once+left*specks*more)+even*left*(1.-again);
+        let dull=sun*(specks*once+left*specks*more)+even*left*(1.-again)+local_sc*left*(1.-again);
         light+=style_grain(clamp(dull/max(white,vec3f(1e-9)),vec3f(0.),vec3f(1.)),white*3.14159265)*(1.-kinds.y);
     }
     if kinds.y>0. { light+=style_spray(vec3f(1.),white)*kinds.y; }
