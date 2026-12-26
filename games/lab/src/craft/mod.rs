@@ -328,22 +328,6 @@ fn between(a: (Location, [f64; 4]), b: (Location, [f64; 4]), t: f64) -> (Locatio
     let [p, q] = [a.1, b.1].map(DQuat::from_array);
     (b.0.translated(step), p.slerp(q, t).to_array())
 }
-/// Somebody on a seat on the way from one tick to the next.
-fn sway(was: &Pose, now: &Pose, t: f64) -> Pose {
-    let back = DVec3::from_array(was.place.relative_to(now.place)) * (1. - t);
-    Pose {
-        place: now.place.translated(back.to_array()),
-        joints: std::array::from_fn(|i| {
-            let (a, b) = (was.joints[i], now.joints[i]);
-            let [p, q] = [a.turn, b.turn].map(DQuat::from_array);
-            let at = DVec3::from_array(a.at).lerp(DVec3::from_array(b.at), t);
-            Placed {
-                at: at.to_array(),
-                turn: p.slerp(q, t).to_array(),
-            }
-        }),
-    }
-}
 impl Shown {
     /// Something without parts at rest.
     pub fn new(card: &'static Card, at: Location) -> Self {
@@ -396,13 +380,37 @@ impl Shown {
             out.person = Some(a.blend(b, t));
             return out;
         }
+        // Seen from the craft. Each on a way of its own, they would shift against each other
+        // while it turns, and before an eye in there that shows.
+        let turn = DQuat::from_array(out.turn);
+        let within = |s: &Self, at: Location, turn: [f64; 4]| {
+            let back = DQuat::from_array(s.turn).inverse();
+            let at = back * DVec3::from_array(at.relative_to(s.at));
+            (at, back * DQuat::from_array(turn))
+        };
         for (part, was) in out.parts.iter_mut().zip(&self.parts) {
             if part.shape == was.shape {
-                (part.at, part.turn) = between((was.at, was.turn), (part.at, part.turn), t);
+                let (p, q) = within(self, was.at, was.turn);
+                let (r, s) = within(next, part.at, part.turn);
+                part.at = out.at.translated((turn * p.lerp(r, t)).to_array());
+                part.turn = (turn * q.slerp(s, t)).normalize().to_array();
             }
         }
         for (now, was) in out.seated.iter_mut().zip(&self.seated) {
-            *now = sway(was, now, t);
+            let joints = std::array::from_fn(|i| {
+                let [(p, q), (r, s)] = [(self, &*was), (next, &*now)].map(|(craft, pose)| {
+                    let joint = pose.joints[i];
+                    within(craft, pose.place.translated(joint.at), joint.turn)
+                });
+                Placed {
+                    at: (turn * p.lerp(r, t)).to_array(),
+                    turn: (turn * q.slerp(s, t)).normalize().to_array(),
+                }
+            });
+            *now = Pose {
+                place: out.at,
+                joints,
+            };
         }
         out.flames = self.burns(next, (out.at, out.turn), t);
         out

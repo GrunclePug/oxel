@@ -276,7 +276,7 @@ mod tests {
                     });
                     for place in places {
                         let off = (place - places[0]).length();
-                        assert!(off < 5e-4, "{card:?} in tick {tick}: {off} m");
+                        assert!(off < 1e-6, "{card:?} in tick {tick}: {off} m");
                     }
                 }
             }
