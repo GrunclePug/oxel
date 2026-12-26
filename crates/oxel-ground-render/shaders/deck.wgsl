@@ -167,3 +167,31 @@ fn sky_mirrored(p:vec3f, ray:vec3f)->vec3f {
     let haze=deck_clear(here,ray,far/(1.-through));
     return style_clouds(ray,clear,vec4f(light*haze+clear*((1.-haze)*(1.-through)),through));
 }
+/// The same as water shows it. Its ripples, some 0.3 m long, are smaller than a pixel far
+/// away, and each of them mirrors another part of the sky. Together they smear it. `dice`
+/// is a number of its own for each pixel.
+fn sky_on_water(p:vec3f, ray:vec3f, dice:f32)->vec3f {
+    let leg=p-frame.eye.xyz;
+    let far=length(leg);
+    // How much water a pixel shows, m along the way there.
+    let reach=far*far*frame.viewport.w/max(-leg.y,0.1);
+    let smears=smoothstep(0.05,0.6,reach);
+    var light=vec3f(0.);
+    if smears<1. { light=(1.-smears)*sky_mirrored(p,ray); }
+    if smears<=0. { return light; }
+    let along=leg.xz/max(length(leg.xz),1e-3);
+    let sine=clamp(-leg.y/max(far,1e-3),0.,1.);
+    let view=vec3f(along.x*sqrt(1.-sine*sine),-sine,along.y*sqrt(1.-sine*sine));
+    for(var i=0;i<4;i++) {
+        // Slopes of ripples are as errors are, 0.08 in a light wind (Cox and Munk 1954).
+        let part=(f32(i)+fract(dice+0.618*f32(i)))/4.;
+        let turn=6.2831853*(dice*7.+0.382*f32(i));
+        let slope=0.08*sqrt(-2.*log(1.-0.97*part))*vec2f(cos(turn),sin(turn));
+        // A flat look meets hardly any of those that turn away.
+        let to_eye=mix(abs(slope.x),slope.x,smoothstep(0.1,0.5,sine));
+        let n=normalize(vec3f(-to_eye*along.x-slope.y*along.y,1.,-to_eye*along.y+slope.y*along.x));
+        let up=reflect(view,n);
+        light+=(0.25*smears)*sky_mirrored(p,normalize(vec3f(up.x,max(up.y,0.02),up.z)));
+    }
+    return light;
+}
