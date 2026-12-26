@@ -277,81 +277,139 @@ fn border_at(q:vec2f, size:vec2f, seed:f32)->Border {
 }
 /// Foam ends in single bubbles, so its cover comes to nothing over this much, or over
 /// a third of the holes where these are small. By assumption.
-const FOAM_ENDS_M=0.018;
-/// Width of its holes. The last ones are single bubbles, which show close by. All by
+const FOAM_ENDS_M=0.014;
+/// Width of its holes. The last ones are single bubbles, which show close by. Each size
+/// spreads by a factor of three around these, so that together they leave no gap. All by
 /// assumption: beside a swimmer holes are a centimetre to a hand wide.
-const FOAM_HOLES_M=vec3f(0.21,0.06,0.016);
+const FOAM_HOLES_M=vec3f(0.42,0.13,0.035);
 /// Metres between two pixels where they are farthest apart, or a mean of both ways.
 fn foam_pixel(apart:mat2x2f)->f32 {
     return max(sqrt(abs(determinant(apart))),0.4*sqrt(max(dot(apart[0],apart[0]),dot(apart[1],apart[1]))));
 }
-/// Share of a net of holes that foam covers at a place, when it covers `share`
-/// of the whole. `cell` is the width of the holes in metres. A thread thinner than
-/// a pixel, or than its bubbles, does not get wider by that but paler. Also how white
-/// its walls are over the clear middle of a cell, from -1 to 1.
-fn foam_net(q:vec2f, cell:f32, share:f32, apart:mat2x2f, pixel:f32, seed:f32)->vec2f {
-    let seen=smoothstep(3.,8.,cell/pixel);
-    if seen<=0. || share>0.995 { return vec2f(share,0.); }
-    let b=border_at(q/cell,vec2f(cell),seed);
-    // Holes grow from the middle of each cell, at a pace of its own.
-    let bare=clamp((1.-share)*(0.6+0.8*b.dice),0.,1.);
-    let wall=0.49*cell*(1.-sqrt(bare));
-    let blur=2.*length(vec3f(b.toward*apart,0.5*min(FOAM_ENDS_M,0.35*cell)));
-    let cover=clamp((min(b.round+0.5*blur,wall)-max(b.round-0.5*blur,-wall))/blur,0.,1.);
-    let rim=(0.62-clamp(b.round/(0.3*cell),0.,1.))*(0.5+b.dice);
-    return vec2f(mix(share,cover,seen),seen*rim);
+/// Holes as bubbles leave them: cells of a net in which some push the others aside
+/// (a power diagram), so that wide ones lie beside narrow ones.
+struct Hole {
+    away:f32,       // metres to the nearest wall, in a cell without corners
+    toward:vec2f,   // unit way into the cell
+    dice:vec2f,     // of the cell, and of those behind its nearest walls
 }
+fn foam_hole(q:vec2f, cell:f32, seed:f32)->Hole {
+    const PUSH=0.25;
+    const ROUND=12.;
+    let base=floor(q);
+    let f=q-base;
+    var best=vec3f(0.);
+    var near=9.;
+    var who=vec2f(0.);
+    for(var j=-1;j<=1;j++) { for(var i=-1;i<=1;i++) {
+        let g=vec2f(f32(i),f32(j));
+        let r=vec3f(g+0.05-f,0.)+cell_dice(base+g,seed)*vec3f(0.9,0.9,1.);
+        let d=dot(r.xy,r.xy)-PUSH*r.z*r.z;
+        if d<near { near=d; best=r; who=g; }
+    } }
+    var out=Hole(9.,vec2f(1.,0.),best.zz);
+    var all=1e-20;
+    var beside=vec2f(0.,1e-20);
+    for(var j=-1;j<=1;j++) { for(var i=-1;i<=1;i++) {
+        let g=who+vec2f(f32(i),f32(j));
+        let r=vec3f(g+0.05-f,0.)+cell_dice(base+g,seed)*vec3f(0.9,0.9,1.);
+        let across=r.xy-best.xy;
+        let wide=dot(across,across);
+        if wide<1e-5 { continue; }
+        let per=inverseSqrt(wide);
+        let away=0.5*per*(dot(best.xy+r.xy,across)+PUSH*(best.z*best.z-r.z*r.z));
+        let close=exp(-ROUND*away);
+        all+=close;
+        // Two that meet at a wall have to agree on it, so only the nearest counts.
+        let nearest=close*close*close*close*close*close;
+        beside+=nearest*vec2f(r.z,1.);
+        if away<out.away { out.away=away; out.toward=-across*per; }
+    } }
+    // Where three cells meet this would lie beyond the wall.
+    out.away=max(-log(all),0.)*(cell/ROUND);
+    out.dice.y=beside.x/beside.y;
+    return out;
+}
+/// Share of a net of holes that foam covers at a place, when it covers `share`
+/// of the whole. `cell` is the width of the holes in metres, and threads are thinner
+/// where they are `uneven` above 1. One thinner than a pixel, or than its bubbles, does
+/// not get wider by that but paler.
+fn foam_net(q:vec2f, cell:f32, share:f32, uneven:f32, apart:mat2x2f, pixel:f32, seed:f32)->f32 {
+    let seen=smoothstep(3.,8.,cell/pixel);
+    if seen<=0. || share>0.995 { return share; }
+    let hole=foam_hole(q/cell,cell,seed);
+    // Holes grow from the middle of each cell, at a pace of its own. Some stay closed for
+    // long and are the last patches.
+    let bare=clamp((1.-share)*(0.5+hole.dice),vec2f(0.),vec2f(1.));
+    let wall=0.5*cell*pow(1.-sqrt(bare),vec2f(uneven));
+    let blur=2.*length(vec3f(hole.toward*apart,0.5*min(FOAM_ENDS_M,0.35*cell)));
+    let cover=clamp((min(hole.away+0.5*blur,wall.x)-max(hole.away-0.5*blur,-wall.y))/blur,0.,1.);
+    return mix(share,mix(cover,1.,smoothstep(0.96,0.995,share)),seen);
+}
+/// How thick foam lies that covers so much, from 0 for one layer of bubbles to 1.
+fn foam_thick(share:f32, churned:f32)->f32 { return smoothstep(-1.5,1.5,2.*share-1.4+0.2*churned); }
+/// Share of the light that foam sends back, thin and thick. By eye: whitecaps of the sea
+/// send back 0.22 over their life, less than half of what dense foam does (Koepke 1984).
+const FOAM_WHITE=vec2f(0.34,0.6);
 /// Metres from one raft of foam to the next.
-const RAFTS=vec2f(0.6,2.3);
-/// Foam at a place on the water it lies on: how much of it is covered, and the
-/// slope of its rough top along x and z. At a share of 0.9 it is a closed raft
-/// with a few holes, at 0.4 a net, at 0.1 single threads that one sees through. It is
-/// `calm` at 1, and torn into streaks at 0. What was churned just now is no net yet: its
-/// white is broken, and single bubbles float all over the water between.
-fn foam_at(at:vec2f, whole:f32, apart:mat2x2f, calm:f32, churned:f32)->vec3f {
+const RAFTS=vec3f(0.23,0.7,2.3);
+/// Metres by which the rim of a wash is torn out and in, at a place that goes with it. By
+/// assumption. Much more would fold it over itself.
+fn foam_frays(at:vec2f)->vec2f {
+    let wide=textureSampleLevel(noise_volume,pack_sampler,vec3f(at/0.55,7.5)*(1./32.),0.).xz;
+    let fine=textureSampleLevel(noise_volume,pack_sampler,vec3f(at/0.17,14.5)*(1./32.),0.).xz;
+    return 0.055*wide+0.02*fine;
+}
+/// Foam at a place on the water it lies on: how much of it is covered, the slope of its
+/// rough top along x and z, and how thick it is, from 0 for one layer of bubbles to 1. At a
+/// share of 0.9 it is a closed raft with a few holes, at 0.4 lace, at 0.1 single threads
+/// that one sees through. It is `calm` at 1, and torn into streaks at 0. What was churned
+/// just now is no lace yet: its white is broken, and single bubbles float all over the
+/// water between.
+fn foam_at(at:vec2f, whole:f32, apart:mat2x2f, calm:f32, churned:f32)->vec4f {
     let pixel=foam_pixel(apart);
     // Small eddies gather it here and leave water bare there. Its odds vary, so
     // that a closed cover stays closed.
-    let seen=smoothstep(vec2f(3.),vec2f(8.),RAFTS/pixel);
-    let raft=textureSampleLevel(noise_volume,pack_sampler,vec3f(at/RAFTS.x,3.5)*(1./32.),0.);
-    let field=textureSampleLevel(noise_volume,pack_sampler,vec3f(at/RAFTS.y,21.5)*(1./32.),0.);
-    let turn=textureSampleLevel(noise_volume,pack_sampler,vec3f(at/0.09,0.5)*(1./32.),0.);
-    var clumps=raft.w*seen.x+field.w*seen.y;
-    var haze=0.;
-    if churned>0. {
-        let shred=textureSampleLevel(noise_volume,pack_sampler,vec3f(at/0.2,11.5)*(1./32.),0.).w;
-        clumps+=churned*(turn.w*smoothstep(3.,8.,0.09/pixel)+0.7*shred*smoothstep(3.,8.,0.2/pixel));
-        haze=0.35*churned*whole;
-    }
+    let seen=smoothstep(vec3f(3.),vec3f(8.),RAFTS/pixel);
+    let field=textureSampleLevel(noise_volume,pack_sampler,vec3f(at/RAFTS.z,21.5)*(1./32.),0.);
+    let raft=textureSampleLevel(noise_volume,pack_sampler,vec3f((at+0.05*field.xz)/RAFTS.y,3.5)*(1./32.),0.);
+    let shred=textureSampleLevel(noise_volume,pack_sampler,vec3f((at+0.02*raft.xz)/RAFTS.x,11.5)*(1./32.),0.);
+    let fine=textureSampleLevel(noise_volume,pack_sampler,vec3f((at+0.006*shred.xz)/0.07,0.5)*(1./32.),0.);
+    let near=smoothstep(3.,8.,0.07/pixel);
+    let clumps=0.75*(field.w*seen.z+raft.w*seen.y)+(0.45+0.3*churned)*shred.w*seen.x+0.4*churned*fine.w*near;
+    let haze=0.35*churned*whole*whole;
     let rest=(whole-haze)/(1.-haze);
-    let odds=rest/(1.-rest)*exp(0.9*clumps);
+    let odds=rest/(1.-rest)*exp(1.1*clumps);
     let share=odds/(1.+odds);
-    // Its threads are bent. More than this would draw round cells into stars.
-    let bend=mix(0.05,0.01,calm)*raft.xz+mix(0.003,0.001,calm)*turn.xz;
-    let slope=0.05*seen.x*raft.xz+0.1*smoothstep(3.,8.,0.09/pixel)*turn.xz;
+    // Its threads are bent at every size.
+    let bend=(0.028*raft.xz+0.009*shred.xz+0.002*fine.xz);
     // Little foam is one layer of bubbles, and one sees through them: it lies on more
-    // of the water and is paler for it. How much is an assumption. Over their life the
-    // whitecaps of the sea send back 22 % of the light, less than half of what dense
-    // foam does (Koepke 1984).
-    let dense=mix(0.3+0.2*churned,1.,smoothstep(0.,0.6,share));
+    // of the water and is paler for it. How much is an assumption.
+    let dense=mix(0.4+0.2*churned,1.,smoothstep(0.,0.5,share));
     // Bubbles burst and leave ever larger holes: first small ones, then those as wide as
-    // a hand, and the largest where it is thin and old. Where it runs in streaks no
-    // single bubbles show.
-    let large=mix(0.5,0.45*(1.-smoothstep(0.03,0.25,share))*(1.-churned),calm);
-    let small=mix(0.5,0.55*(1.-large)*(1.-smoothstep(0.4,0.8,share)),calm);
+    // a hand, and the largest where it is thin and old. Which of them there are differs
+    // from place to place.
+    let place=0.5+0.5*clamp(raft.w*0.6-field.w*0.5,-1.,1.);
+    let large=mix(0.5,(0.2+0.6*place)*(1.-0.8*smoothstep(0.1,0.6,share)*(1.-churned))*(1.-0.4*churned),calm);
+    let small=mix(0.5,0.6*(1.-large)*(1.-0.6*smoothstep(0.4,0.9,share)),calm);
     let part=pow(vec3f(share/dense),vec3f(large,small,1.-large-small));
     let q=at+bend;
-    let last=foam_net(q,FOAM_HOLES_M.z,part.z,apart,pixel,21.);
-    let cover=dense*foam_net(q,FOAM_HOLES_M.x,part.x,apart,pixel,3.).x*foam_net(q,FOAM_HOLES_M.y,part.y,apart,pixel,11.).x*last.x;
-    let net=clamp(cover*(1.+0.8*calm*last.y*sqrt(1.-min(cover,1.))),0.,1.);
-    return vec3f(1.-(1.-net)*(1.-haze),slope);
+    let uneven=clamp(1.+0.45*shred.w,0.4,2.);
+    var cover=dense*foam_net(q,FOAM_HOLES_M.x,part.x,uneven,apart,pixel,3.);
+    if cover>0.004 { cover*=foam_net(q,FOAM_HOLES_M.y,part.y,uneven,apart,pixel,11.); }
+    if cover>0.004 { cover*=foam_net(q,FOAM_HOLES_M.z,part.z,1.,apart,pixel,21.); }
+    // It is thick where it was gathered, and its top is rough at every size.
+    let thick=foam_thick(share+0.5*(raft.w*seen.y+shred.w*seen.x+fine.w*near),churned);
+    let slope=0.05*seen.y*raft.xz+0.08*seen.x*shred.xz+0.1*near*fine.xz;
+    return vec4f(1.-(1.-clamp(cover,0.,1.))*(1.-haze),slope,thick);
 }
 // Foam moves with the water under it. Where the flow alone is known, two
 // copies start again in turn, so that none is ever stretched far.
 const FOAM_PERIOD=2.4;
-/// Foam does not follow water that pulls it apart for long. It tears and closes again
-/// into round cells, once it was drawn out by about half of its length. By assumption.
-const FOAM_TEARS=vec2f(0.4,1.2);
+/// Water that turns draws foam out along its way, but not for ever: once it was drawn out
+/// by this much of its length it tears, and what is left lies as the water around it on
+/// average has moved it. By assumption.
+const FOAM_TEARS=vec2f(0.5,1.2);
 /// Air in deep, slow water was stirred just now, by something small, and the water a hand
 /// beside it flows another way. So its foam tears after this many metres of its way. In
 /// water that shoots over its bed foam is drawn into streaks instead, from the first to
@@ -378,26 +436,43 @@ fn water_clouds(w:Water, n:vec3f)->vec4f {
     let shift=(level.xz/level.y-ray.xz/min(ray.y,-0.2))*min(max(w.depth,0.),0.5);
     return textureSampleLevel(behind_clouds,behind_sampler,water_project(w.p+vec3f(shift.x,0.,shift.y)).xy,0.);
 }
-fn water_foam(w:Water)->vec3f {
+/// Two foams of which neither knows of the other: how much both cover, and the look of
+/// whichever has more.
+fn foam_over(a:vec4f, b:vec4f)->vec4f {
+    return vec4f(a.x+b.x-a.x*b.x,(a.x*a.yzw+b.x*b.yzw)/max(a.x+b.x,1e-6));
+}
+/// Foam that somebody keeps, who knows how far it has come. It covers `share` of the water.
+fn foam_kept(l:Lace, share:f32, w:Water)->vec4f {
+    // Some always burst, so that it never closes for good, least of all while it is churned.
+    let most=min(share,mix(0.88,0.84,l.churned));
+    if most<0.004 { return vec4f(0.); }
+    let torn=smoothstep(FOAM_TEARS.x,FOAM_TEARS.y,l.drawn);
+    var sum=vec4f(0.);
+    if torn<1. { sum+=(1.-torn)*foam_at(w.p.xz-l.come,most,l.apart,1.,l.churned); }
+    if torn>0. { sum+=torn*foam_at(w.p.xz-l.around+5.1,most,w.steps,1.,l.churned); }
+    return sum;
+}
+/// Foam on the water at a point, as `foam_at` has it.
+fn water_foam(w:Water)->vec4f {
     // Bubbles below the surface, of which a fifth has come up as foam.
     let risen=1.-exp(-0.2*1.5*w.air*max(w.depth,0.)/BUBBLE_M);
-    // Some always burst, so that it never closes for good.
-    let share=min(1.-(1.-w.foam)*(1.-risen),0.94);
-    if share<0.004 { return vec3f(0.); }
-    if RAFTS.y<3.*w.pixel { return vec3f(share,0.,0.); }
-    var sum=vec3f(0.);
-    // Whoever keeps foam in maps knows how far it has come.
-    let kept=smoothstep(0.3,0.7,w.foam/max(w.foam+risen,1e-6));
-    if kept>0. {
-        let torn=smoothstep(FOAM_TEARS.x,FOAM_TEARS.y,w.drawn);
-        if torn<1. { sum+=kept*(1.-torn)*foam_at(w.p.xz-w.come,share,w.apart,1.,w.churned); }
-        if torn>0. { sum+=kept*torn*foam_at(w.p.xz+5.1,share,w.steps,1.,w.churned); }
+    if RAFTS.z<3.*w.pixel {
+        let share=min(1.-(1.-w.foam)*(1.-risen),0.94);
+        return vec4f(share,0.,0.,foam_thick(share,w.churned));
     }
-    if kept==1. { return sum; }
-    // Of all other water the flow alone is known. Where it stands nothing starts again.
+    // Where both have some it is one foam, and looks like that of whoever has more. Two
+    // patterns on each other would close all of their holes.
+    var kept=vec4f(0.);
+    let fine=smoothstep(0.3,0.7,w.stirred.share/max(w.stirred.share+w.lies.share,1e-6));
+    if fine<1. { kept+=(1.-fine)*foam_kept(w.lies,w.foam,w); }
+    if fine>0. { kept+=fine*foam_kept(w.stirred,w.foam,w); }
+    let share=min(risen,0.94);
+    if share<0.004 { return kept; }
+    // Of this the flow alone is known. Where it stands nothing starts again.
+    var sum=vec4f(0.);
     let pace=length(w.flow);
     let still=1.-smoothstep(0.02,0.06,pace);
-    if still>0. { sum+=(1.-kept)*still*foam_at(w.p.xz,share,w.steps,1.,0.); }
+    if still>0. { sum+=still*foam_at(w.p.xz,share,w.steps,1.,0.); }
     let calm=1.-smoothstep(FOAM_SHOOTS.x,FOAM_SHOOTS.y,pace/sqrt(9.81*max(w.depth,0.01)));
     // Each step halves the time, and two of them go over into each other. A copy shows
     // most within a third of its time.
@@ -407,12 +482,12 @@ fn water_foam(w:Water)->vec3f {
         let step=floor(steps)+f32(i/2);
         let period=FOAM_PERIOD*exp2(-step);
         let phase=fract(frame.settings.z/period+0.5*f32(i%2));
-        let weight=(1.-kept)*(1.-still)*select(1.-further,further,i>1)*smoothstep(0.,1.,1.-abs(2.*phase-1.));
+        let weight=(1.-still)*select(1.-further,further,i>1)*smoothstep(0.,1.,1.-abs(2.*phase-1.));
         if weight<=0.002 { continue; }
         let gone=(phase-0.5)*period;
         sum+=weight*foam_at(w.p.xz-w.flow*gone+7.3*f32(i%2)+3.1*step,share,w.steps-gone*w.runs,calm,0.);
     }
-    return sum;
+    return foam_over(kept,sum);
 }
 // Sunlight from every facet a pixel covers, for a Gaussian slope distribution.
 fn water_glint(w:Water,n:vec3f,variance:f32)->vec3f {

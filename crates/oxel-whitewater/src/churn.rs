@@ -13,8 +13,8 @@ pub struct Churn {
     /// Its lowest cell along x and z, counted from the origin of the race.
     pub corner: [i64; 2],
     pub cell: f64,
-    /// Height over the water around in m, share under foam, and how far that
-    /// foam has come since it was born, along x and z in m. Along x first.
+    /// Height over the water around in m, share under foam, and that times how far
+    /// the foam has come since it was born, along x and z in m. Along x first.
     pub top: Vec<[f32; 4]>,
     /// Speed of the surface along x and z, m/s, age of the foam, s, and the
     /// cross section of all bubbles below, per area of the surface.
@@ -67,7 +67,8 @@ impl Race {
                     let x = (x - from[0]) as usize;
                     let (s, c) = (foam_steps.at(&foam, x), water_steps.at(&water, x));
                     let per = 1. / s[0].max(1e-6);
-                    *top = [c[0], cover(s[0]), s[1] * per, s[2] * per];
+                    let share = cover(s[0]);
+                    *top = [c[0], share, share * s[1] * per, share * s[2] * per];
                     *flow = [c[1], c[2], s[3] * per, c[3]];
                 }
             }

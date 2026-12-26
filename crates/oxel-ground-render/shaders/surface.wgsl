@@ -37,6 +37,16 @@ struct Ground {
     turf: vec4f,        // shares under grass, dry grass, moss and litter, torn where soil has moved
     crowns: f32,        // share under trees that nobody draws at this distance
 }
+/// Foam at a point of the water, of one who keeps count of where it goes.
+struct Lace {
+    share: f32,         // of the surface under it
+    churned: f32,       // the part of it which was churned up just now, from 0 to 1
+    come: vec2f,        // how far it has come since it was born
+    around: vec2f,      // the same as a mean over a metre or so
+    drawn: f32,         // by how much of its length the water has drawn it out or in since
+    apart: mat2x2f,     // way between the places where the foam of this pixel was born and
+                        // that of the next one and of the next row
+}
 /// What a style knows about one visible point of a water surface.
 struct Water {
     p: vec3f,
@@ -51,10 +61,9 @@ struct Water {
     air: f32,           // volume share of bubbles
     foam: f32,          // share of the surface under foam
     churned: f32,       // the part of that foam which was churned up just now, from 0 to 1
-    come: vec2f,        // how far that foam has come since it was born
-    drawn: f32,         // by how much of its length the water has drawn it out or in since
+    lies: Lace,         // what of it lies on the water of the world
+    stirred: Lace,      // and what of it is in the fine water of a boat or a wheel
     steps: mat2x2f,     // way along x and z to the next pixel and row
-    apart: mat2x2f,     // the same between the places where their foam was born
     runs: mat2x2f,      // how much faster the water there flows
     milk: f32,          // cross section of the bubbles that `Churn` has below, per area
     silt: vec3f,        // volume shares of suspended sand, silt and clay
@@ -228,11 +237,10 @@ fn churn_at(p:vec2f)->vec4f {
     }
     return sum;
 }
-/// How far the foam at a point has come, in the finest block there, and how
-/// milky bubbles make the water under it.
-fn churn_come(p:vec2f)->vec3f {
-    var come=vec2f(0.);
-    var milk=0.;
+/// Share of a point under the foam of fine water, that times how far it has come along x
+/// and z, and how milky bubbles make the water under it.
+fn churn_come(p:vec2f)->vec4f {
+    var sum=vec4f(0.);
     var rest=1.;
     for(var i=0;i<2;i++) {
         let block=frame.churns[2*i];
@@ -241,12 +249,11 @@ fn churn_come(p:vec2f)->vec3f {
         let q=(p-block.xy)*block.z;
         let share=rest*churn_share(q,i);
         if share>0. {
-            if rest==1. { come=churn_top(q,i).zw; }
-            milk+=share*churn_top(q,i+2).w;
+            sum+=share*vec4f(churn_top(q,i).yzw,churn_top(q,i+2).w);
         }
         rest-=share;
     }
-    return vec3f(come,milk);
+    return sum;
 }
 fn churn_top(q:vec2f, block:i32)->vec4f {
     return textureSampleLevel(churn_tops,optical_sampler,(q+0.5)*(1./512.),block,0.);
@@ -593,34 +600,106 @@ fn foam_map(p:vec2f, level:i32, smoothly:bool)->vec4f {
           +far.y*(near.x*textureSampleLevel(foam_maps,pack_sampler,vec2f(lo.x,hi.y),level,0.)
                   +far.x*textureSampleLevel(foam_maps,pack_sampler,hi,level,0.));
 }
-/// Foam on the water at a point that a pixel sees this wide: its share of the
-/// surface, how far it has come along x and z, and how milky the water is below.
-fn foam_lies(p:vec2f, pixel:f32)->vec4f {
+/// Which map of foam a pixel this wide takes at a point, counted from the first, and how
+/// much is left of it where the last one ends.
+fn foam_level(p:vec2f, pixel:f32)->vec2f {
     let maps=frame.sheets[0];
-    if maps.w==0. { return vec4f(0.); }
+    if maps.w==0. { return vec2f(0.); }
     let off=abs(p-frame.sheets[1].xy)/frame.sheets[1].z;
     let away=max(max(off.x,off.y),1e-3);
-    let last=maps.w-1.;
     // Each map holds twice the reach of the one before, and no cell gets much
     // smaller than a pixel.
-    let level=max(log2(away)+1.,log2(pixel*maps.z));
-    let ends=1.-smoothstep(0.85,1.,away*exp2(-last));
-    if ends<=0. { return vec4f(0.); }
+    return vec2f(max(log2(away)+1.,log2(pixel*maps.z)),1.-smoothstep(0.85,1.,away*exp2(1.-maps.w)));
+}
+/// Foam on the water at a point, from the map of this level: its share of the surface,
+/// that times how far it has come along x and z, and how milky the water is below.
+fn foam_lies(p:vec2f, level:f32)->vec4f {
+    let maps=frame.sheets[0];
+    let last=maps.w-1.;
     let l=clamp(level,0.,last);
     let q=maps.xy+p*maps.z;
     let near=foam_map(q,i32(l),level<0.5);
-    let sum=mix(near,foam_map(q,min(i32(l)+1,i32(last)),false),fract(l));
-    return vec4f(sum.x*ends,sum.yz,sum.w*ends);
+    return mix(near,foam_map(q,min(i32(l)+1,i32(last)),false),fract(l));
 }
-/// Share under foam that was churned just now, near the eye.
-fn foam_churned(p:vec2f, pixel:f32)->f32 {
+/// What the maps know of the time since they were written, near the eye.
+struct Since {
+    way:vec2f,      // metres that the water has carried the foam on
+    share:f32,      // by how much its share of the surface has changed
+    churned:f32,    // share under foam that was churned just now
+}
+/// Beats after which their count starts again in the maps.
+const FOAM_BEATS=1024.;
+fn foam_since(p:vec2f, level:f32)->Since {
     let maps=frame.sheets[0];
-    if maps.w==0. { return 0.; }
-    let off=abs(p-frame.sheets[1].xy)/frame.sheets[1].z;
-    let level=max(log2(max(max(off.x,off.y),1e-3))+1.,log2(pixel*maps.z));
+    let near=1.-smoothstep(1.7,2.,level);
+    if near<=0. { return Since(vec2f(0.),0.,0.); }
     let l=i32(clamp(level,0.,1.));
-    let at=(maps.xy+p*maps.z)*exp2(-f32(l))*(1./1024.);
-    return textureSampleLevel(foam_maps,pack_sampler,at,i32(maps.w)+l,0.).x*(1.-smoothstep(1.7,2.,level));
+    let q=(maps.xy+p*maps.z)*exp2(-f32(l));
+    let here=textureSampleLevel(foam_maps,pack_sampler,q*(1./1024.),i32(maps.w)+l,0.);
+    // A tile counts its own beats, so these are not mixed with those beside it.
+    let cell=vec2i(floor(q))&vec2i(1023);
+    let carried=textureLoad(foam_maps,cell,i32(maps.w)+l,0).w;
+    let aged=textureLoad(foam_maps,cell,i32(maps.w)+l+2,0);
+    // They count from 1. Where there is no tile it is 0, and nothing goes on.
+    let since=vec2f(carried,aged.w);
+    let gone=(frame.sheets[1].w+1.-since+FOAM_BEATS)%FOAM_BEATS;
+    // Nothing waits longer than 32 beats, unless the world stands still.
+    let beats=select(min(gone,vec2f(32.)),vec2f(0.),since==vec2f(0.));
+    return Since(near*beats.x*here.yz,near*beats.y*aged.x,near*here.x);
+}
+/// How foam was drawn out that has come so far here, and at a place `e` metres further
+/// along each axis, all times its share there.
+fn lace_drawn(l:ptr<function,Lace>, steps:mat2x2f, x:vec4f, z:vec4f, e:f32) {
+    let least=1e-4;
+    // Where there is none beside it, it was not drawn.
+    let dx=select(vec2f(0.),(x.yz/max(x.x,least)-(*l).come)/e,x.x>least);
+    let dz=select(vec2f(0.),(z.yz/max(z.x,least)-(*l).come)/e,z.x>least);
+    let drawn=mat2x2f(dx,dz);
+    (*l).apart=steps-drawn*steps;
+    (*l).drawn=sqrt(dot(dx,dx)+dot(dz,dz));
+}
+/// The foam that lies on the water of the world, and how milky it is there.
+fn lies_at(p:vec2f, pixel:f32, steps:mat2x2f, milk:ptr<function,f32>)->Lace {
+    var out=Lace(0.,0.,vec2f(0.),vec2f(0.),0.,steps);
+    let look=foam_level(p,pixel);
+    if look.y<=0. { return out; }
+    let since=foam_since(p,look.x);
+    // Since it was written the water has brought here what was a little upstream.
+    let q=p-since.way;
+    let here=foam_lies(q,look.x);
+    var frayed=here;
+    if here.x>0.002 && pixel<0.1 {
+        frayed=foam_lies(q+foam_frays(q-here.yz/here.x),look.x);
+    }
+    *milk=frayed.w*look.y;
+    out.share=clamp(frayed.x+since.share,0.,1.)*look.y;
+    if out.share<=0.002 || here.x<=0.002 { return out; }
+    out.churned=clamp(since.churned/max(here.x,1e-4),0.,1.);
+    out.come=here.yz/max(here.x,1e-4);
+    if pixel<0.3 {
+        let e=max(0.14,2.*pixel);
+        lace_drawn(&out,steps,foam_lies(q+vec2f(e,0.),look.x),foam_lies(q+vec2f(0.,e),look.x),e);
+        if out.drawn>FOAM_TEARS.x {
+            let wide=foam_map(frame.sheets[0].xy+q*frame.sheets[0].z,i32(frame.sheets[0].w)-1,true);
+            out.around=wide.yz/max(wide.x,1e-4)+since.way;
+        }
+    }
+    out.come+=since.way;
+    return out;
+}
+/// The foam in fine water at a point, `share` of it. All of it is new.
+fn stirred_at(p:vec2f, pixel:f32, steps:mat2x2f, here:vec4f, share:f32)->Lace {
+    var out=Lace(clamp(share,0.,1.),1.,here.yz/max(here.x,1e-4),vec2f(0.),0.,steps);
+    if out.share>0.002 && pixel<0.3 {
+        let e=max(0.14,2.*pixel);
+        lace_drawn(&out,steps,churn_come(p+vec2f(e,0.)),churn_come(p+vec2f(0.,e)),e);
+        if out.drawn>FOAM_TEARS.x {
+            let r=0.5;
+            let wide=here+churn_come(p+vec2f(r,r))+churn_come(p+vec2f(-r,r))+churn_come(p+vec2f(r,-r))+churn_come(p-vec2f(r,r));
+            out.around=wide.yz/max(wide.x,1e-4);
+        }
+    }
+    return out;
 }
 /// The water surface at a pixel, from the derivatives of its position.
 fn water_seen(s:Wet, dx:vec3f, dy:vec3f, runs:mat2x2f, edge:f32)->Water {
@@ -631,30 +710,21 @@ fn water_seen(s:Wet, dx:vec3f, dy:vec3f, runs:mat2x2f, edge:f32)->Water {
     w.n=normalize(s.normal);
     w.n=normalize(vec3f(w.n.x,w.n.y,w.n.z)-w.n.y*calm*vec3f(wake.y,0.,wake.z));
     w.pixel=max(1e-5,sqrt(length(cross(dx,dy))));
-    let fresh=clamp(wake.w,0.,1.);
-    let lies=foam_lies(w.p.xz,w.pixel);
-    w.foam=1.-(1.-fresh)*(1.-lies.x);
-    // The lace is that of whoever has more of it.
-    let stirred=churn_come(w.p.xz);
-    if w.foam>0.002 { w.churned=clamp((1.-(1.-fresh)*(1.-foam_churned(w.p.xz,w.pixel)))/w.foam,0.,1.); }
-    let young=fresh>lies.x;
-    w.come=select(lies.yz,stirred.xy,young);
     w.steps=mat2x2f(dx.xz,dy.xz);
-    w.apart=w.steps;
     w.runs=runs;
-    if w.foam>0.002 && w.pixel<0.3 {
-        // Water that turns has drawn it out.
-        let e=max(0.14,2.*w.pixel);
-        let x=w.p.xz+vec2f(e,0.);
-        let z=w.p.xz+vec2f(0.,e);
-        var drawn:mat2x2f;
-        if young { drawn=mat2x2f(churn_come(x).xy,churn_come(z).xy); }
-        else { drawn=mat2x2f(foam_lies(x,w.pixel).yz,foam_lies(z,w.pixel).yz); }
-        drawn=mat2x2f((drawn[0]-w.come)/e,(drawn[1]-w.come)/e);
-        w.apart-=drawn*w.steps;
-        w.drawn=sqrt(dot(drawn[0],drawn[0])+dot(drawn[1],drawn[1]));
+    let stirred=churn_come(w.p.xz);
+    var frayed=stirred;
+    if stirred.x>0.002 && w.pixel<0.1 {
+        // The cells of fine water are too wide for the shreds at the rim of a wash and of the
+        // bubbles below it.
+        frayed=churn_come(w.p.xz+foam_frays(w.p.xz-stirred.yz/stirred.x));
     }
-    w.milk=stirred.z+lies.w;
+    var milk=0.;
+    w.lies=lies_at(w.p.xz,w.pixel,w.steps,&milk);
+    w.stirred=stirred_at(w.p.xz,w.pixel,w.steps,stirred,frayed.x);
+    w.foam=1.-(1.-w.stirred.share)*(1.-w.lies.share);
+    if w.foam>0.002 { w.churned=clamp((1.-(1.-w.stirred.share)*(1.-w.lies.churned*w.lies.share))/w.foam,0.,1.); }
+    w.milk=frayed.w+milk;
     let away=frame.eye.xyz-w.p;
     w.range=length(away);
     w.view=away/max(w.range,1e-6);

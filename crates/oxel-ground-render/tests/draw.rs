@@ -2750,6 +2750,177 @@ fn churned_water_shows_where_it_lies_and_hands_over_at_its_rim() {
     assert!(differ(&twice, &draw(&[block(0.02, &white, 1, false)])) < 0.5);
 }
 
+/// The pond from straight above with foam on it, `range` metres away.
+fn foamy(pond: &mut Pond, foam: &oxel_ground::foam::Foam, range: f64) -> image::RgbaImage {
+    let stage = &mut pond.stage;
+    let camera = Orbit {
+        target: Location::ZERO,
+        yaw: 0.,
+        pitch: 1.5,
+        range,
+        following: false,
+        align: false,
+        glance: 0.,
+    };
+    stage.world.mesh(camera.target, 1800., 2, &mut stage.mesh);
+    let lens = camera.lens(stage.mesh.anchor, SIZE, f64::MIN);
+    let target = offscreen(&stage.gpu.device, SIZE);
+    let mut commands = stage.gpu.device.create_command_encoder(&Default::default());
+    let scene = Scene {
+        mesh: &stage.mesh,
+        particles: &[],
+        imprints: None,
+        foam: &foam.shown().collect::<Vec<_>>(),
+        swell: None,
+        wakes: &[],
+        churns: &[],
+        flames: &[],
+        globe: None,
+        lens: &lens,
+        settings: Settings::default(),
+    };
+    let view = target.create_view(&Default::default());
+    stage
+        .renderer
+        .draw(&stage.gpu, &mut commands, &view, scene, &mut ());
+    stage.gpu.queue.submit([commands.finish()]);
+    stage
+        .gpu
+        .screenshot(&target)
+        .expect("the picture comes back from the card")
+}
+/// So many layers of foam all over the middle of the pond.
+fn layers(count: f64) -> oxel_ground::foam::Foam {
+    let mut foam = oxel_ground::foam::Foam::default();
+    let radius = 40.;
+    let froth = oxel_ground::systems::Froth {
+        foam: count * PI * radius * radius,
+        ..Default::default()
+    };
+    foam.add(Location::ZERO, Location::ZERO, radius, froth);
+    foam
+}
+/// Mean brightness of squares of this many pixels in the middle of a picture.
+fn squares(image: &image::RgbaImage, side: u32) -> Vec<f64> {
+    let (across, down) = (320 / side, 200 / side);
+    (0..across * down)
+        .map(|i| {
+            let (x, y) = (80 + i % across * side, 35 + i / across * side);
+            let sum: f64 = (0..side * side)
+                .map(|k| f64::from(image.get_pixel(x + k % side, y + k / side)[1]))
+                .sum();
+            sum / f64::from(side * side)
+        })
+        .collect()
+}
+fn mean_and_spread(all: &[f64]) -> (f64, f64) {
+    let mean = all.iter().sum::<f64>() / all.len() as f64;
+    let spread = all.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / all.len() as f64;
+    (mean, spread.sqrt())
+}
+
+/// Dense foam is broken white with shade in it at the width of a finger and of an arm. It is
+/// neither a sheet of paper nor cotton wool.
+#[test]
+fn dense_foam_is_no_smooth_slab() {
+    let mut pond = Pond::new();
+    // A pixel is 2 cm wide.
+    let image = foamy(&mut pond, &layers(3.), 6.);
+    let (fine, wide) = (squares(&image, 1), squares(&image, 16));
+    let (mean, all) = mean_and_spread(&fine);
+    let (_, broad) = mean_and_spread(&wide);
+    println!("dense foam: {mean:.0} on average, spread {all:.1}, of squares {broad:.1}");
+    assert!(mean > 120., "it is no longer white: {mean}");
+    assert!(all > 14., "a slab: {all}");
+    assert!(broad > 5., "the same everywhere: {broad}");
+}
+
+/// Its pattern may not make a wash paler or whiter as one comes nearer.
+#[test]
+fn foam_is_as_white_from_near_as_from_afar() {
+    let mut pond = Pond::new();
+    for count in [0.25, 1., 3.] {
+        let foam = layers(count);
+        let bare = oxel_ground::foam::Foam::default();
+        let white: Vec<f64> = [3., 9., 30.]
+            .map(|range| {
+                let [with, without] = [&foam, &bare]
+                    .map(|f| mean_and_spread(&squares(&foamy(&mut pond, f, range), 1)).0);
+                with - without
+            })
+            .to_vec();
+        println!("{count} layers add {white:.0?} from 3, 9 and 30 m");
+        let far = white[2];
+        assert!(far > 8., "{count} layers do not show: {white:?}");
+        assert!(
+            white.iter().all(|w| (w / far - 1.).abs() < 0.3),
+            "{count} layers add {white:?} from 3, 9 and 30 m"
+        );
+    }
+}
+
+/// A tile knows how long it has waited for its next step. The bare water beside it has no tile
+/// and does not wait, or it would show what drifts a metre upstream.
+#[test]
+fn bare_water_beside_a_tile_of_foam_stays_bare() {
+    let mut pond = Pond::new();
+    let mut foam = oxel_ground::foam::Foam::default();
+    let lay = |foam: &mut oxel_ground::foam::Foam, x: f64, z: f64| {
+        let at = Location::ZERO.translated([x, 0., z]);
+        let froth = oxel_ground::systems::Froth {
+            foam: 10.,
+            ..Default::default()
+        };
+        foam.add(at, at, 0.4, froth);
+    };
+    let stream = |_: Location| [1.5, 0., 3.];
+    // Some far away, so that the count of beats goes on.
+    for _ in 0..60 {
+        lay(&mut foam, 0., 60.);
+        foam.follow(1. / 15., &stream);
+    }
+    // As far from the next tile that it does not wake it.
+    lay(&mut foam, -0.9, 0.5);
+    foam.follow(1. / 15., &stream);
+    let bare = foamy(&mut pond, &oxel_ground::foam::Foam::default(), 5.);
+    let with = foamy(&mut pond, &foam, 5.);
+    // Looking along +Z, +X lies on the left, and the tile ends in the middle.
+    let changed = |columns: std::ops::Range<u32>| {
+        columns
+            .flat_map(|x| (0..SIZE[1]).map(move |y| (x, y)))
+            .filter(|&(x, y)| bare.get_pixel(x, y)[0].abs_diff(with.get_pixel(x, y)[0]) > 12)
+            .count()
+    };
+    let [beside, on] = [changed(180..SIZE[0] / 2 - 1), changed(SIZE[0] / 2..SIZE[0])];
+    println!("{on} pixels of foam, and {beside} beside its tile");
+    assert!(on > 500 && beside == 0, "{on} of foam, {beside} beside it");
+}
+
+/// The world moves its foam 15 times a second. A picture between two steps shows it on its way.
+#[test]
+fn foam_goes_on_between_its_steps() {
+    let mut pond = Pond::new();
+    let mut foam = layers(0.7);
+    let stream = |_: Location| [0.9, 0., 3.];
+    for _ in 0..30 {
+        foam.follow(1. / 15., &stream);
+    }
+    let mut last = foamy(&mut pond, &foam, 5.);
+    let steps: Vec<f64> = (0..8)
+        .map(|_| {
+            foam.follow(1. / 60., &stream);
+            let now = foamy(&mut pond, &foam, 5.);
+            differ(&std::mem::replace(&mut last, now.clone()), &now)
+        })
+        .collect();
+    let [least, most] = [f64::min, f64::max].map(|f| steps.iter().copied().reduce(f).unwrap());
+    println!("levels from frame to frame: {steps:.2?}");
+    assert!(
+        least > 0.5 * most && most > 0.5,
+        "it stands and leaps: {steps:.2?}"
+    );
+}
+
 #[test]
 fn a_dive_leaves_nothing_on_the_water() {
     // The pool seen from below stayed in the picture that the surface lays over its bed.

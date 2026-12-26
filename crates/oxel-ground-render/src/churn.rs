@@ -24,8 +24,8 @@ pub struct Churn<'a> {
     /// Metres over which it fades into the water outside.
     pub rim: f64,
     /// Height over the water that the world simulates in metres, share of the
-    /// surface under foam, and how far the foam here has come since it was
-    /// born, along x and z in metres.
+    /// surface under foam, and that times how far the foam here has come since
+    /// it was born, along x and z in metres.
     pub top: &'a [[f32; 4]],
     /// Velocity of the surface along x and z in m/s, age of the foam in
     /// seconds, and how milky it is: the cross section of all bubbles below

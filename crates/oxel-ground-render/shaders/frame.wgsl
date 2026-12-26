@@ -31,7 +31,8 @@ struct Frame {
     churns: array<vec4f,4>, // two for each block: corner xz, cells per metre or 0 without one, rim in metres,
                        // below zero if it goes on beyond the one before. Then cells along its side
     sheets: array<vec4f,2>, // where the anchor lies in the first map of foam in cells, cells per metre, maps
-                       // or 0 without foam. Then xz of the eye, and how far the first one reaches from there
+                       // or 0 without foam. Then xz of the eye, how far the first one reaches from there,
+                       // and the beat of the foam now
     swells: array<vec4f,3>, // where the anchor lies in the fine and the wide map of waves in cells, cells per
                        // metre or 0 without any, share of the way from their last beat to the next. Then xz
                        // of the eye, and how far the fine one reaches from there
@@ -90,13 +91,15 @@ struct Frame {
 // Haze along the sun's rays: optical depth, and its first two moments of the
 // height towards the sun in radii of the cascade.
 @group(0) @binding(14) var haze_shade: texture_2d_array<f32>;
-// Fine water of boats and wheels: height, share under foam, and how far the
-// foam has come along x and z.
+// Fine water of boats and wheels: height, share under foam, and that times how far
+// the foam has come along x and z.
 @group(0) @binding(20) var churn_tops: texture_2d_array<f32>;
 // Foam that lies on the water of the world, in maps each twice as wide as the one
-// before: share under foam, how far it has come along x and z, and how milky
-// bubbles make the water. Two more hold the share under foam that was churned just
-// now, in the cells of the first two.
+// before: share under foam, that times how far it has come along x and z, and how milky
+// bubbles make the water. Two more, in the cells of the first two, hold the share under
+// foam that was churned just now, how far the water carries it along x and z in a beat,
+// in m, and at which beat it last did so. The last two hold by how much its share changes
+// in a beat, and at which one it was so.
 @group(0) @binding(23) var foam_maps: texture_2d_array<f32>;
 // Waves that run on over the water of the world: height at their last beat and at
 // the next one.

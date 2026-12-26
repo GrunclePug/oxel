@@ -138,6 +138,6 @@ fn style_water(w:Water) -> vec3f {
     let top=normalize(surface-vec3f(foam.y,0.,foam.z));
     // Light meets some 4 mm of the water in its films before it comes back, by
     // assumption, and takes the colour of the silt in there.
-    let white=0.82*0.31831*water_tint(w.silt,0.004)*(sky+sun*max(dot(top,frame.sun.xyz),0.));
-    return mix(base,mix(whole,white,0.94*foam.x),coverage);
+    let white=mix(FOAM_WHITE.x,FOAM_WHITE.y,foam.w)*0.31831*water_tint(w.silt,0.004)*(sky+sun*max(dot(top,frame.sun.xyz),0.));
+    return mix(base,mix(whole,white,foam.x),coverage);
 }
