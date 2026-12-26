@@ -2,7 +2,10 @@
 //! people who did that. The numbers and their sources stand in
 //! `crates/oxel-plants/data/expected.json`.
 use crate::{Bench, Rig, Targets, tick, ticks};
-use oxel_ground::{Column, Domain, Location, Wind, systems::pieces::Piece};
+use oxel_ground::{
+    Column, Domain, Location, Wind,
+    systems::pieces::{Gives, Piece},
+};
 use oxel_plants::{
     around::*,
     beam::Chain,
@@ -26,7 +29,7 @@ pub const RIGS: &[Rig] = &[
     ),
     Rig::new(
         "plants/winch-swiss",
-        "Lundström 2007, 66 Norway spruces, doi:10.1093/treephys/27.9.1217",
+        "Lundström 2007, 66 Norway spruces, doi:10.1093/treephys/27.8.1163",
         winch_swiss,
     ),
     Rig::new(
@@ -84,8 +87,14 @@ pub const RIGS: &[Rig] = &[
     ),
     Rig::new(
         "plants/hit",
-        "Lundström 2009, 15 Norway spruces hit by a trolley, doi:10.1093/treephys/tpn030",
+        "Lundström 2009, 15 Norway spruces hit by a trolley, doi:10.1093/treephys/tpn046",
         hit,
+    )
+    .slow(),
+    Rig::new(
+        "plants/knock",
+        "Nicoll 2006, 1292 conifers pulled down; Lundström 2009, 15 hit by a trolley",
+        knock,
     )
     .slow(),
     Rig::new("plants/mass", "Repola 2008 and 2009", mass),
@@ -101,7 +110,7 @@ const GAPS: &[(&str, &[&str])] = &[
         &["pull.scots"],
     ),
     (
-        "fixed root reach scales peak angle as d^-0.77 instead of Lundstrom's d^-1.45",
+        "the angle hardly falls with the size of the tree, and the reach of its roots does not set it",
         &["turn.peak_20", "turn.peak_60"],
     ),
     (
@@ -109,11 +118,11 @@ const GAPS: &[(&str, &[&str])] = &[
         &["pull.birch"],
     ),
     (
-        "twice as strong as the single measured oak; a smaller oak fits",
+        "twice as strong as the one tree pulled, reason unknown, a smaller oak fits",
         &["pull.oak_37"],
     ),
     (
-        "substitutes oak for tropical Leucaena on gravel, a sixth over the range",
+        "a sixth over the range, heart roots have little data, reason unknown",
         &["pull.gravel"],
     ),
     (
@@ -121,19 +130,19 @@ const GAPS: &[(&str, &[&str])] = &[
         &["share.roots"],
     ),
     (
-        "dry moisture 0.075 sits below residual saturation in oxel-soil/pores.rs, reversing suction",
+        "wet soil holds a tree as well as dry, reason unknown",
         &["wet.ratio"],
     ),
     (
-        "saturated sliding roots decay to 0.2 in oxel-plants/roots.rs instead of holding",
+        "soaked ground lets go after the peak, the measured one holds, and roots that keep their grip make it worse",
         &["wet.plateau"],
     ),
     (
-        "a trench close to the stem cuts all windward strands at once",
+        "a trench close to the stem costs a little too much, reason unknown",
         &["cut.trench_1", "cut.trench_0"],
     ),
     (
-        "pulls a live tree across all 64 strands at once, five times stronger than partly rotten stumps",
+        "five times too strong, though old stumps were partly rotten, reason unknown",
         &["lift.stump_30", "lift.stump_45"],
     ),
     (
@@ -149,8 +158,8 @@ const GAPS: &[(&str, &[&str])] = &[
         &["float.start_rootwad"],
     ),
     (
-        "flat loam and monotonic bend accumulation in oxel-plants/moving.rs break every stem before its roots give way",
-        &["hit.below", "hit.breaks"],
+        "a blow breaks nearly every stem before its roots give way, reason unknown",
+        &["hit.below", "hit.breaks", "knock.stem"],
     ),
 ];
 fn judge(bench: &mut Bench, id: &str, got: f64) {
@@ -960,6 +969,109 @@ fn hit(bench: &mut Bench) {
         .zip(&all)
         .map(|(row, fine)| most(row, 4. / tick()).0 / fine.0);
     judge(bench, "hit.rate", coarse.sum::<f64>() / n);
+}
+
+/// What gave way as a pickup ran into a tree: its stem, its roots, or both.
+struct Yields {
+    stem: bool,
+    roots: bool,
+}
+/// 2.1 t on four springs, with the front 0.41 to 1.3 m above the ground, up against a tree at a
+/// steady 1.5 m/s or let go at a speed.
+fn rammed(tree: &Tree, ground: Ground, speed: f64, pushed: bool) -> Yields {
+    const MASS: f64 = 2100.;
+    const HIGH: f64 = 0.72;
+    const SPRING: f64 = 4e4;
+    let block = |low, high| Shape::of(&Piece::block([low, high]).gives(Gives::SHEET));
+    let inertia = [700., 3600., 3600.];
+    let mut truck = [Guest {
+        name: 0,
+        at: dvec3(-2.3 - 0.5 * tree.dbh - 0.2, HIGH, 0.),
+        turn: DQuat::IDENTITY,
+        speed: speed * DVec3::X,
+        spin: DVec3::ZERO,
+        mobility: std::array::from_fn(|i| {
+            std::array::from_fn(|j| match (i == j, i) {
+                (true, 0..3) => 1. / MASS,
+                (true, _) => 1. / inertia[i - 3],
+                _ => 0.,
+            })
+        }),
+        shapes: vec![
+            block([-2.5, -0.31, -1.], [2.3, 0.59, 1.]),
+            block([-0.6, 0.58, -0.93], [0.6, 1.5, 0.93]),
+        ],
+        size: 3.4,
+        got: [DVec3::ZERO; 2],
+    }];
+    let mut parts = vec![Moving::struck(
+        tree,
+        DVec3::ZERO,
+        grown(tree, ground, ground),
+        0.7,
+    )];
+    let dt = 0.25 * tick();
+    let mut stem = false;
+    for _ in 0..(4. / dt) as usize {
+        for mut part in std::mem::take(&mut parts) {
+            let around = level(&part);
+            part.once(dt, &around, &mut truck, &mut []);
+            let top = part.snap(0.5);
+            stem |= top.is_some() || part.links.iter().any(|l| l.tear.is_some());
+            parts.extend([part].into_iter().chain(top));
+        }
+        let truck = &mut truck[0];
+        for (x, z) in [(-1.3, -0.84), (-1.3, 0.84), (1.3, -0.84), (1.3, 0.84)] {
+            let arm = truck.turn * dvec3(x, 0., z);
+            let down = HIGH + 0.25 * MASS * G / SPRING - (truck.at + arm).y;
+            let push = SPRING * down - 4e3 * truck.speed(truck.at + arm).y;
+            let push = push.max(0.) * dt * DVec3::Y;
+            truck.take([push, arm.cross(push)]);
+        }
+        truck.take([-MASS * G * dt * DVec3::Y, DVec3::ZERO]);
+        if pushed {
+            truck.speed.x = speed;
+        }
+        truck.drift(dt);
+    }
+    // A stump that sinks back into its hole has not come out.
+    let foot = parts.iter().find(|p| p.plate.is_some()).expect("a foot");
+    Yields {
+        stem,
+        roots: !foot.is_rooted() || foot.lean() > 0.35,
+    }
+}
+/// Break or tip over, over species, thickness, soil and speed.
+fn knock(bench: &mut Bench) {
+    let shallow = Ground::new([0.1, 0.35, 0.55, 0.], 0.3, 0.3);
+    let run = |kinds: &[&'static Species], soils: &[Ground], speeds: &[f64], pushed: bool| {
+        let mut all = vec![];
+        for kind in kinds {
+            for d in [0.08, 0.14, 0.2, 0.3, 0.45, 0.6] {
+                for soil in soils {
+                    for &speed in speeds {
+                        all.push(rammed(&Tree::thick(kind, d), *soil, speed, pushed));
+                    }
+                }
+            }
+        }
+        all.retain(|y| y.stem || y.roots);
+        all
+    };
+    let share = |all: &[Yields], of: fn(&Yields) -> bool| {
+        all.iter().filter(|y| of(y)).count() as f64 / all.len() as f64
+    };
+    let conifers = [&SPRUCE, &PINE];
+    let every = [&SPRUCE, &PINE, &BIRCH, &OAK];
+    let slow = run(&conifers, &[free(0.6), gley(0.6), shallow], &[1.5], true);
+    judge(bench, "knock.slow", share(&slow, |y| y.roots && !y.stem));
+    let blows = [8., 15.];
+    let firm = run(&every, &[free(1.2)], &blows, false);
+    let weak = run(&every, &[gley(1.2), shallow], &blows, false);
+    judge(bench, "knock.stem", share(&firm, |y| y.stem && !y.roots));
+    judge(bench, "knock.both", share(&firm, |y| y.stem && y.roots));
+    let tips = |all: &[Yields]| share(all, |y| y.roots && !y.stem);
+    judge(bench, "knock.weak", tips(&weak) - tips(&firm));
 }
 
 fn float(bench: &mut Bench) {
