@@ -384,8 +384,10 @@ impl Vessel {
     /// nothing around the ship jumps: on the map, or when it coasts above the air. Else
     /// it waits for one of them. The map stays where it is seen from the ship. Whoever
     /// flies by itself is on its way to a place of the rough one, and counts its time.
+    /// Who has left the map for land of the rough one has to come back to the map first.
     fn change_over(&mut self) {
-        if !self.home.rough || self.auto.is_some() || self.below.is_busy() {
+        let waits = self.auto.is_some() || self.below.is_busy() || !self.below.here.map;
+        if !self.home.rough || waits {
             return;
         }
         let (Some(real), Some(f)) = (home::real(), &self.flight) else {
@@ -398,7 +400,7 @@ impl Vessel {
         let old = &f.ship.at;
         let (next, at) = match f.bubble() {
             _ if !f.others().is_empty() => return,
-            Bubble::Ground { stand, .. } if self.below.here.map && self.is_near() => {
+            Bubble::Ground { stand, .. } if self.is_near() => {
                 let pose = f.pose();
                 // From the old axes to those of the place where it is now.
                 let turn = stand.chart.axes(pose.place).inverse() * stand.axes;
@@ -1258,6 +1260,12 @@ mod tests {
         v.auto = Some(Auto::land());
         v.change_over();
         assert!(v.home.rough);
+        // Nor when it has set down elsewhere and took off again: the map is put away, and
+        // the ship would never find it again.
+        v.settle(&home::ROUGH, world, meadow.unwrap().1, 0.);
+        v.below.here.map = false;
+        v.change_over();
+        assert!(v.home.rough && !v.below.here.map);
     }
 
     #[test]

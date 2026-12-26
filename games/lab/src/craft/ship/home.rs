@@ -7,7 +7,7 @@ use oxel_ground_render::{Look, Skin};
 use oxel_planet::{
     cover,
     land::Land,
-    places::{Place, SHAPE, kept, planet},
+    places::{Place, SHAPE, kept, planet, planet_beside},
 };
 use oxel_space::{Chart, Planet, Relief, Rough, Shape, Sky, compass, direction};
 use std::{
@@ -61,7 +61,7 @@ impl Home {
 pub fn prepare() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
-        std::thread::spawn(|| match planet() {
+        std::thread::spawn(|| match planet_beside() {
             Ok(land) => drop(REAL.get_or_init(|| Home::on(Some(land)))),
             Err(e) => eprintln!("The planet stays rough: {e}"),
         });

@@ -9,6 +9,7 @@ use oxel_ground::Location;
 use oxel_space::{Chart, ChartGround, Globe, Relief, Shape, direction};
 use std::io;
 use std::sync::{Arc, LazyLock, Mutex, Once, OnceLock, PoisonError};
+use std::thread::available_parallelism;
 
 /// The planet on which the places lie. Its coasts move whenever the laws of
 /// the globe change, and then the places have to be looked up again.
@@ -58,6 +59,27 @@ pub fn planet() -> io::Result<Arc<Land>> {
     match MADE.get() {
         Some(land) => Ok(land.clone()),
         None => Land::open_and_tell(SEED, &MAKING).map(found),
+    }
+}
+/// One of so many threads of the machine makes the planet beside a game. On 32
+/// threads a quarter takes 9.4 s instead of 6.1 s, and hardly a tick comes late.
+/// With half of them 6 to 8 of 100 ticks come too late for their frame.
+const BESIDE: usize = 4;
+
+/// The same as [`planet`] while somebody plays who does not wait for it.
+pub fn planet_beside() -> io::Result<Arc<Land>> {
+    beside(planet)
+}
+/// Runs on a few threads of its own, or on those of everybody where the system
+/// gives no more.
+fn beside<R: Send>(work: impl FnOnce() -> R + Send) -> R {
+    let few = available_parallelism().map_or(1, |all| all.get().div_ceil(BESIDE));
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(few)
+        .thread_name(|i| format!("planet-{i}"));
+    match pool.build() {
+        Ok(pool) => pool.install(work),
+        Err(_) => work(),
     }
 }
 /// The planet, if this program has it or this machine keeps it. That takes a moment and
@@ -133,6 +155,14 @@ impl Place {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// It took all threads, and the ticks of a boat came late until it was made.
+    #[test]
+    fn a_game_keeps_most_threads_while_the_planet_is_made() {
+        let all = available_parallelism().unwrap().get();
+        let few = beside(rayon::current_num_threads);
+        assert!(BESIDE * (few - 1) < all, "{few} of {all} threads");
+    }
 
     #[test]
     fn a_car_looks_along_the_heading() {
