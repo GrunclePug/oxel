@@ -300,7 +300,7 @@ fn from_above(range: f64) -> Orbit {
         range,
         following: false,
         align: false,
-        glance: 0.,
+        ..Orbit::default()
     }
 }
 /// One copy with its foot in the middle that stands, or hangs on a joint and leans.

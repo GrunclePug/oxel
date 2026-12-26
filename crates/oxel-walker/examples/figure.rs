@@ -259,7 +259,7 @@ fn camera(place: Location, s: &Shot) -> Orbit {
         range: s.range,
         following: false,
         align: false,
-        glance: 0.,
+        ..Orbit::default()
     }
 }
 

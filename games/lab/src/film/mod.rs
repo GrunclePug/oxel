@@ -671,7 +671,7 @@ fn orbit(target: Location, yaw: f64, pitch: f64, range: f64) -> Orbit {
         range,
         following: false,
         align: false,
-        glance: 0.,
+        ..Orbit::default()
     }
 }
 /// Those of `known` that were asked for, or all.
@@ -808,7 +808,11 @@ pub fn at_the_end(gpu: &Gpu, opts: &Options, field: &Field, game: &Game) -> Resu
     let from = game.view();
     let from = film.placed(
         world,
-        orbit(from.target, from.yaw, from.pitch, from.range),
+        Orbit {
+            fov: from.fov,
+            roll: from.roll,
+            ..orbit(from.target, from.yaw, from.pitch, from.range)
+        },
         game.desk.above_water,
     );
     let mut takes: Vec<_> = parts.iter().map(|_| Vec::new()).collect();

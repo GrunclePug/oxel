@@ -132,7 +132,7 @@ pub fn chase(craft: &Shown) -> Orbit {
             range,
             following: true,
             align: false,
-            glance: 0.,
+            ..Orbit::default()
         };
     }
     let super::craft::Camera { range, behind, .. } = craft.card.camera;

@@ -108,7 +108,7 @@ fn main() -> Result<()> {
         range: 11.,
         following: false,
         align: false,
-        glance: 0.,
+        ..Orbit::default()
     };
     let mut mesh = Mesh::default();
     world.mesh(camera.target, 1800., 3, &mut mesh);

@@ -266,7 +266,7 @@ mod tests {
                 range: 8.,
                 following: false,
                 align: false,
-                glance: 0.,
+                ..Orbit::default()
             };
             let lens = camera.lens(Location::ZERO, SIZE.map(|s| s as u32), -9.);
             let value: Vec<f32> = (0..SIZE[0] * SIZE[1])

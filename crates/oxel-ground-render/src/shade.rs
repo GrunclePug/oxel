@@ -205,7 +205,7 @@ mod tests {
             range: 8.,
             following: false,
             align: false,
-            glance: 0.,
+            ..Orbit::default()
         };
         orbit.lens(anchor, [1920, 1080], -10.)
     }

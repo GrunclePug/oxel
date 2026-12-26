@@ -638,7 +638,7 @@ mod tests {
             range,
             following: false,
             align: false,
-            glance: 0.,
+            ..Orbit::default()
         }
         .lens(Location::ZERO, [1600, 900], -10.)
     }

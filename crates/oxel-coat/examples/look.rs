@@ -188,7 +188,7 @@ fn main() -> Result<()> {
         range,
         following: false,
         align: false,
-        glance: 0.,
+        ..Orbit::default()
     };
     world.mesh(camera.target, 300., 3, &mut mesh);
     let floor = world.sample(camera.eye()).height;

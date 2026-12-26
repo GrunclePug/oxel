@@ -968,7 +968,7 @@ pub(super) mod tests {
             range: 8.,
             following: false,
             align: false,
-            glance: 0.,
+            ..Orbit::default()
         };
         orbit.lens(Location::ZERO, [1920, 1080], -10.)
     }

@@ -20,7 +20,8 @@ struct Frame {
     ambient: vec4f,    // sky irradiance, share of the sky without clouds and of the land in the sun
     settings: vec4f,   // diagnostic view, detail level, time (s), shadow texel
     fine: vec4f,       // mesh anchor modulo 9 m on each axis, 1 if haze can cast a shadow, 2 with haze in view
-    focus: vec4f,      // centre of the finest mesh level
+    focus: vec4f,      // centre of the finest mesh level, and how much wider a pixel is than with a view
+                       // of 48 degrees
     imprint: vec4f,    // reach of prints from the focus or zero without any, reach of distant marks, blur by snow
     brush: vec4f,      // hit xyz, radius or zero
     track: vec4f,      // snapped truck XZ, reciprocal cell size, texture width

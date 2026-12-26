@@ -261,7 +261,7 @@ impl Frame {
                 1. / SHADOW_SIZE as f32,
             ),
             fine: Vec3::from(fine).extend(0.),
-            focus: lens.focus.extend(0.),
+            focus: lens.focus.extend(lens.wider()),
             imprint: Vec4::ZERO,
             brush,
             track: Vec4::ZERO,
@@ -312,7 +312,7 @@ mod tests {
             range: 8.4,
             following: false,
             align: false,
-            glance: 0.,
+            ..Orbit::default()
         }
     }
 

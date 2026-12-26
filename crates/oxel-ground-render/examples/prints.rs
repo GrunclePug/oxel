@@ -113,7 +113,7 @@ fn main() -> Result<()> {
                 range,
                 following: false,
                 align: false,
-                glance: 0.,
+                ..Orbit::default()
             };
             world.set_observer(target);
             world.mesh(target, 600., 2, &mut mesh);

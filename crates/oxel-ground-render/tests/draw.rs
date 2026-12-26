@@ -286,7 +286,7 @@ fn clouds_shade_the_ground_that_they_hide_from_the_sun() {
             range: 30.,
             following: false,
             align: false,
-            glance: 0.,
+            ..Orbit::default()
         };
         let sky = Skylight {
             day: None,
@@ -356,7 +356,7 @@ fn mirrored_clouds_have_no_slices_and_no_grain() {
                 range: 300.,
                 following: false,
                 align: false,
-                glance: 0.,
+                ..Orbit::default()
             };
             let sky = Skylight {
                 day: None,
@@ -439,7 +439,7 @@ fn a_cloud_shows_before_water_and_not_behind_it() {
         range: 5.,
         following: false,
         align: false,
-        glance: 0.,
+        ..Orbit::default()
     };
     let cloud = |height: f64| Particle {
         position: Location::new(0., height, 0.),
@@ -738,7 +738,7 @@ fn a_print_keeps_its_relief_for_thirty_metres() {
         range: 1.5,
         following: false,
         align: false,
-        glance: 0.,
+        ..Orbit::default()
     };
     let mut shaped = |distance: f64, away: f64| {
         stage.picture.ground.prints.distance = distance;
@@ -807,7 +807,7 @@ fn waves_and_foam_show_on_the_water_and_leave_the_land_alone() {
         range: 20.,
         following: false,
         align: false,
-        glance: 0.,
+        ..Orbit::default()
     };
     world.mesh(target, 1800., 2, &mut stage.mesh);
     let lens = camera.lens(stage.mesh.anchor, SIZE, f64::MIN);
@@ -969,7 +969,7 @@ fn what_stands_in_a_deep_print_is_seen() {
             range: 1.2,
             following: false,
             align: false,
-            glance: 0.,
+            ..Orbit::default()
         };
         solids.show([Part {
             key: 1,
@@ -1090,7 +1090,7 @@ fn a_shadow_bends_where_it_meets_the_water() {
         range: 8.,
         following: false,
         align: false,
-        glance: 0.,
+        ..Orbit::default()
     };
     stage.world.mesh(target, 1800., 2, &mut stage.mesh);
     let x = at.relative_to(stage.mesh.anchor)[0];
@@ -1162,7 +1162,7 @@ fn a_bank_that_leans_away_from_the_sun_is_lit_under_water() {
         range: 5.,
         following: false,
         align: false,
-        glance: 0.,
+        ..Orbit::default()
     };
     for rays in stage.ways() {
         stage.rays = rays;
@@ -1227,7 +1227,7 @@ fn shadows_of_hills_lie_where_the_sun_puts_them() {
             range,
             following: false,
             align: false,
-            glance: 0.,
+            ..Orbit::default()
         };
         stage.world.mesh(camera.target, 1800., 2, &mut stage.mesh);
         let [x, y, z] = Location::ZERO
@@ -1290,7 +1290,7 @@ fn no_shadow_leaps_as_the_ground_gets_coarser() {
         range: 16.,
         following: false,
         align: false,
-        glance: 0.,
+        ..Orbit::default()
     };
     let [maps, rays] = [false, true].map(|rays| {
         stage.rays = rays;
@@ -1353,7 +1353,7 @@ fn no_shadow_slides_over_the_bed_below_the_picture() {
                         range: 9.,
                         following: false,
                         align: false,
-                        glance: 0.,
+                        ..Orbit::default()
                     },
                     SIZE,
                     &[],
@@ -1450,7 +1450,7 @@ fn an_edge_of_shade_from_high_up_has_no_steps() {
         range: 8.,
         following: false,
         align: false,
-        glance: 0.,
+        ..Orbit::default()
     };
     let image = stage.among(&camera, SIZE, &[], &mut board).unwrap();
     // Where each column of the picture turns from light to dark, in parts of a pixel.
@@ -1493,7 +1493,7 @@ fn light_of(stage: &mut Stage, style: Style) -> f64 {
         range: 1.6,
         following: false,
         align: false,
-        glance: 0.,
+        ..Orbit::default()
     };
     let image = stage
         .seen(&camera, SIZE, &[])
@@ -1644,7 +1644,7 @@ fn a_floor_gets_light_from_the_sky_and_from_sunlit_walls() {
             range,
             following: false,
             align: false,
-            glance: 0.,
+            ..Orbit::default()
         };
         let frames: Vec<_> = (0..40)
             .map(|_| {
@@ -1753,7 +1753,7 @@ fn a_new_look_sends_its_own_colours_back() {
         range: 3.,
         following: false,
         align: false,
-        glance: 0.,
+        ..Orbit::default()
     };
     // The floor itself is white, and shows how much red and blue gets there.
     let look = Style {
@@ -1852,7 +1852,7 @@ fn a_wall_in_the_sun_does_not_light_its_shady_side() {
             range,
             following: false,
             align: false,
-            glance: 0.,
+            ..Orbit::default()
         };
         stage.world.mesh(target, 1800., 2, &mut stage.mesh);
         let mut last = None;
@@ -1956,7 +1956,7 @@ fn poles_as_thin_as_a_pixel_have_no_dark_dots() {
         range: 5.,
         following: false,
         align: false,
-        glance: 0.,
+        ..Orbit::default()
     });
     println!("dark pixels of poles {dots:?}");
     // After a cut there are two rays for each place, and one may find another pole.
@@ -1991,7 +1991,7 @@ fn a_flat_top_far_away_has_no_dark_rows() {
         range: 0.5,
         following: false,
         align: false,
-        glance: 0.,
+        ..Orbit::default()
     });
     println!("dark pixels of a flat top {dots:?}");
     assert!(
@@ -2110,7 +2110,7 @@ fn water_sends_light_up_to_the_side_that_faces_it() {
                 range: 1.6,
                 following: false,
                 align: false,
-                glance: 0.,
+                ..Orbit::default()
             };
             let last = (0..60)
                 .map(|_| {
@@ -2207,7 +2207,7 @@ fn the_underside_of_a_plate_gets_what_the_floor_sends_back() {
                 range: 0.8,
                 following: false,
                 align: false,
-                glance: 0.,
+                ..Orbit::default()
             };
             let last = (0..60)
                 .map(|_| {
@@ -2252,7 +2252,7 @@ fn a_paused_game_stands_still() {
         range: 5.,
         following: false,
         align: false,
-        glance: 0.,
+        ..Orbit::default()
     };
     for rays in stage.ways() {
         stage.rays = rays;
@@ -2430,7 +2430,7 @@ impl Pond {
             range: 4.,
             following: false,
             align: false,
-            glance: 0.,
+            ..Orbit::default()
         };
         self.stage
             .seen(&camera, SIZE, particles)
@@ -2678,7 +2678,7 @@ fn churned_water_shows_where_it_lies_and_hands_over_at_its_rim() {
         range: 12.,
         following: false,
         align: false,
-        glance: 0.,
+        ..Orbit::default()
     };
     stage.world.mesh(camera.target, 1800., 2, &mut stage.mesh);
     let lens = camera.lens(stage.mesh.anchor, SIZE, f64::MIN);
@@ -2760,7 +2760,7 @@ fn foamy(pond: &mut Pond, foam: &oxel_ground::foam::Foam, range: f64) -> image::
         range,
         following: false,
         align: false,
-        glance: 0.,
+        ..Orbit::default()
     };
     stage.world.mesh(camera.target, 1800., 2, &mut stage.mesh);
     let lens = camera.lens(stage.mesh.anchor, SIZE, f64::MIN);
@@ -2938,7 +2938,7 @@ fn a_dive_leaves_nothing_on_the_water() {
         range: 4.,
         following: false,
         align: false,
-        glance: 0.,
+        ..Orbit::default()
     };
     let below = above.with_eye_at(1.4);
     let differs = |a: &image::RgbaImage, b: &image::RgbaImage| {
@@ -3076,7 +3076,7 @@ fn turning_camera_on_standing_ground_gives_geometric_motion() {
         range: 12.,
         following: false,
         align: false,
-        glance: 0.,
+        ..Orbit::default()
     };
     let cam1 = Orbit { yaw: 0.25, ..cam0 };
     let (_, lens0) = draw_settings(&mut stage, &cam0, SIZE, settings, &mut ());
@@ -3154,7 +3154,7 @@ fn moving_solid_and_deforming_vertices_match_geometry() {
         range: 8.,
         following: false,
         align: false,
-        glance: 0.,
+        ..Orbit::default()
     };
     let quad = |dx: f32| {
         let c = |x: f32, y: f32| SolidVertex {
@@ -3288,7 +3288,7 @@ fn unknown_motion_for_new_parts_jumps_resizes_and_off_by_default() {
         range: 8.,
         following: false,
         align: false,
-        glance: 0.,
+        ..Orbit::default()
     };
 
     // Nobody asking: targets() is None.
@@ -3415,7 +3415,7 @@ fn panes_let_light_through_and_clear_coat_mirrors() {
         range: 8.,
         following: false,
         align: false,
-        glance: 0.,
+        ..Orbit::default()
     };
     let near = camera.eye().relative_to(target)[2].signum() as f32;
     let look = |colour: [f32; 3], coat: f32| SolidVertex {
@@ -3628,7 +3628,7 @@ fn dirt_stays_where_it_is_while_snow_falls_on_it() {
         range: 1.2,
         following: false,
         align: false,
-        glance: 0.,
+        ..Orbit::default()
     };
     let mut fallen = 0.;
     let mut under = |depth: f64| {

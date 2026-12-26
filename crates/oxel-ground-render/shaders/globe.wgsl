@@ -177,7 +177,7 @@ fn globe_stars(ray:vec3f, sky:vec3f)->vec3f {
     let key=cell+vec2f(131.*f32(axis)+977.*step(0.,face.z),19.);
     let h=fract(sin(vec4f(dot(key,vec2f(127.1,311.7)),dot(key,vec2f(269.5,183.3)),dot(key,vec2f(419.2,371.9)),dot(key,vec2f(73.7,157.3))))*43758.5453);
     // One pixel wide, or what is dim on the way to it.
-    let pixel=0.89*frame.viewport.w*cells*0.5;
+    let pixel=0.89*frame.focus.w*frame.viewport.w*cells*0.5;
     let off=(at-cell-(0.15+0.7*h.xy))/pixel;
     // Three times as many for each step of 2.5 in brightness.
     let bright=0.06*pow(max(h.z,1e-3),-0.9)*step(h.w,0.8);

@@ -8,7 +8,8 @@ use std::f64::consts::TAU;
 /// this over the distance in floating point, so it costs no precision far away.
 pub const NEAR: f64 = 0.01;
 pub const FAR: f64 = 8192.0;
-const FOV: f64 = 48.0_f64.to_radians();
+/// What a camera sees from the bottom to the top of the picture, unless told otherwise.
+pub const FOV: f64 = 48.0_f64.to_radians();
 
 #[derive(Clone)]
 pub struct Orbit {
@@ -21,6 +22,16 @@ pub struct Orbit {
     pub align: bool,
     /// Seconds left of looking around by hand before `align` resumes.
     pub glance: f64,
+    /// The field of view, from the bottom to the top of the picture, rad.
+    pub fov: f64,
+    /// How far the eye leans to its right, rad.
+    pub roll: f64,
+}
+
+impl Default for Orbit {
+    fn default() -> Self {
+        Self::chase(TruckPose::default())
+    }
 }
 
 impl Orbit {
@@ -34,22 +45,30 @@ impl Orbit {
             following: true,
             align: true,
             glance: 0.,
+            fov: FOV,
+            roll: 0.,
         }
     }
 
     pub fn rotate(&mut self, dx: f64, dy: f64) {
         self.yaw -= dx * 0.005;
         // Far enough down to look up at the water from below.
-        self.pitch = (self.pitch + dy * 0.005).clamp(-1.2, 1.551);
+        // One that already looks farther goes on from there.
+        let (up, down) = (self.pitch.min(-1.2), self.pitch.max(1.551));
+        self.pitch = (self.pitch + dy * 0.005).clamp(up, down);
         self.glance = 2.5;
     }
 
+    /// How much smaller some steps of the wheel make what the picture covers.
+    pub fn nearer(steps: f64) -> f64 {
+        (-0.13 * steps).exp()
+    }
     pub fn zoom(&mut self, steps: f64) {
-        self.range = (self.range * (-0.13 * steps).exp()).clamp(0.16, 1250.);
+        self.range = (self.range * Self::nearer(steps)).clamp(0.16, 1250.);
     }
 
     pub fn pan(&mut self, dx: f64, dy: f64, pixels_high: f64) {
-        let scale = 2. * self.range * (FOV * 0.5).tan() / pixels_high.max(1.);
+        let scale = 2. * self.range * (self.fov * 0.5).tan() / pixels_high.max(1.);
         self.fly(dx * scale, dy * scale, 0.);
     }
 
@@ -124,9 +143,10 @@ impl Orbit {
         let focus = DVec3::from_array(self.target.relative_to(anchor));
         let mut eye = DVec3::from_array(self.eye().relative_to(anchor));
         eye.y = eye.y.max(floor_y - anchor.local[1] + 0.105);
-        let view = glam::dcamera::rh::view::look_at_mat4(eye, focus, DVec3::Y);
+        let level = glam::dcamera::rh::view::look_at_mat4(eye, focus, DVec3::Y);
+        let view = DMat4::from_rotation_z(self.roll) * level;
         let proj = glam::dcamera::rh::proj::directx::perspective_infinite_reverse(
-            FOV,
+            self.fov,
             f64::from(size[0].max(1)) / f64::from(size[1].max(1)),
             NEAR,
         );
@@ -140,6 +160,7 @@ impl Orbit {
             view_proj_f64: vp,
             inverse: vp.inverse(),
             size,
+            fov: self.fov,
         }
     }
 }
@@ -153,11 +174,19 @@ pub struct Lens {
     pub view_proj_f64: DMat4,
     pub inverse: DMat4,
     pub size: [u32; 2],
+    /// The field of view, from the bottom to the top of the picture, rad.
+    pub fov: f64,
 }
 impl Lens {
     /// Height of a pixel on something at a distance, in metres.
     pub fn pixel_at(&self, distance_m: f32) -> f32 {
-        2. * (FOV * 0.5).tan() as f32 * distance_m / self.size[1].max(1) as f32
+        2. * (self.fov * 0.5).tan() as f32 * distance_m / self.size[1].max(1) as f32
+    }
+
+    /// How much more one sees than with [`FOV`], as a ratio of lengths. Shaders know the
+    /// pixels of that one.
+    pub fn wider(&self) -> f32 {
+        ((self.fov * 0.5).tan() / (FOV * 0.5).tan()) as f32
     }
 
     pub fn ray(&self, pixels: [f64; 2]) -> (Location, DVec3) {
@@ -224,6 +253,58 @@ mod tests {
                 .project_point3(Vec3::from_array(left.relative_to(origin).map(|v| v as f32)));
             assert!((960. * (ndc.x + 1.) - 700.).abs() < 0.001);
         }
+    }
+    #[test]
+    fn the_edge_of_the_picture_is_where_the_lens_says_at_any_width_and_roll() {
+        let size = [1920, 1080];
+        for degrees in [48_f64, 80.] {
+            for roll in [0., 0.4, -2.] {
+                let camera = Orbit {
+                    fov: degrees.to_radians(),
+                    roll,
+                    ..Orbit::default()
+                };
+                let lens = camera.lens(camera.target, size, f64::MIN);
+                let pixels = |p: DVec3| {
+                    let ndc = lens.view_proj_f64.project_point3(p);
+                    DVec2::new(960. * (1. + ndc.x), 540. * (1. - ndc.y))
+                };
+                for px in [[0., 0.], [1920., 300.], [700., 1080.]] {
+                    let (from, way) = lens.ray(px);
+                    let far = DVec3::from_array(from.relative_to(lens.anchor)) + way * 70.;
+                    let off = (pixels(far) - DVec2::from_array(px)).length();
+                    assert!(off < 1e-3, "{off} px at {degrees} degrees, roll {roll}");
+                }
+                // Half of the picture is as high as its pixels are.
+                let turn =
+                    DQuat::from_euler(glam::EulerRot::YXZ, camera.yaw, camera.pitch, camera.roll);
+                let up = f64::from(lens.pixel_at(10.)) * 540.;
+                let top = lens.eye.as_dvec3() + turn * DVec3::new(0., up, 10.);
+                assert!((pixels(top) - DVec2::new(960., 0.)).length() < 0.01);
+            }
+        }
+    }
+    #[test]
+    fn what_the_hand_drags_stays_below_it_at_any_width() {
+        for fov in [FOV, 1.4] {
+            let mut camera = Orbit {
+                yaw: 0.,
+                pitch: 0.,
+                fov,
+                ..Orbit::default()
+            };
+            let before = camera.target;
+            camera.pan(100., 0., 1080.);
+            let lens = camera.lens(camera.target, [1920, 1080], f64::MIN);
+            let at = DVec3::from_array(before.relative_to(camera.target));
+            let x = 960. * lens.view_proj_f64.project_point3(at).x;
+            assert!((x - 100.).abs() < 0.01, "{x} px");
+        }
+    }
+    #[test]
+    fn the_usual_view_leaves_the_pixels_of_the_shaders_alone() {
+        let lens = Orbit::default().lens(Location::ZERO, [1920, 1080], f64::MIN);
+        assert_eq!(lens.wider(), 1.);
     }
     #[test]
     fn flipping_does_not_invert_camera() {

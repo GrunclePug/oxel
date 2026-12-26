@@ -694,7 +694,7 @@ mod tests {
                 range: 5.,
                 following: false,
                 align: false,
-                glance: 0.,
+                ..Orbit::default()
             };
             world.mesh(target, 500., 1, &mut mesh);
             let lens = camera.lens(mesh.anchor, [1280, 720], -10.);

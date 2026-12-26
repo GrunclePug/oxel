@@ -111,7 +111,7 @@ fn sky_irradiance(p:vec3f,n:vec3f,outer:vec3f,owner:u32)->vec3f {
 const SUN_WIDE=0.00465045;
 fn solar_disc(ray:vec3f) -> vec3f {
     let theta=SUN_WIDE;
-    let width=min(theta,0.4452287*frame.viewport.w);
+    let width=min(theta,0.4452287*frame.focus.w*frame.viewport.w);
     let delta=length(ray-frame.solar.xyz);
     let area=3.14159265*(theta*theta+0.2*width*width);
     // Eyes used to the dusk would see more than the picture can hold.

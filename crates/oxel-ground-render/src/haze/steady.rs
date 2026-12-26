@@ -155,7 +155,7 @@ fn camera(eye: DVec3, yaw: f64) -> Orbit {
         range,
         following: false,
         align: false,
-        glance: 0.,
+        ..Orbit::default()
     }
 }
 
