@@ -1,5 +1,5 @@
 //! Plate resistance, stress projection and pressure-controlled wheel loading.
-use super::{G, Layer, PACKING, dot, measured, weighted};
+use super::{G, Layer, PACKING, dot, measured, pores, weighted};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Strength {
@@ -73,12 +73,34 @@ pub const FLOWING_SAND: f64 = 0.600860619;
 /// to no limit at all the heaps come out the same at any step.
 pub(super) const SLIPS_M: f64 = 0.03;
 
+/// Slopes at which heaps of damp gravel, sand, dirt and mud lie, the tangents of 42°, 42°,
+/// 48° and 40°. Handbooks have 45° for damp sand and for dug earth.
+pub(super) const DAMP_REPOSE: [f64; 4] = [0.900404044, 0.900404044, 1.110612515, 0.839099631];
+
 /// Displacement to 63 % of the shear strength of dry sand over the depth to
 /// which the same pressure presses it. What is loose gives way in both. Fits the
 /// torque and pull of 20 tyres on Yuma sand (Turnage 1972, WES TR 3-666 report 8,
 /// tables 2 and 9). A ring on loose sand agrees, 7 to 15 mm at 14 to 26 kPa
 /// (bevameter of Seoul National University 2021).
 const SAND_GIVES: f64 = 0.55;
+
+/// How many times the pressure ground takes that is packed as densely as it gets, before it
+/// gives way as far as loose ground does. Dense LETE sand is as many times as stiff as
+/// loose dry sand (Wong, Theory of Ground Vehicles, table 2.3). In gravel, dirt and mud the
+/// pores that can close close over about one tenfold load (Larson, Gupta and Useche 1980), in
+/// gravel a little more, so that a walk leaves less than 4 mm on a path of it.
+const PACKED_BEARS: [f64; 4] = [12., 3.5, 10., 10.];
+/// The share of the pressure that sinks into ground which was packed before, as it would into
+/// loose ground. What pressed soil before holds a load up to about that one, and a heavier
+/// one sinks in nearly as far as if it were loose. So ground that is half firm still takes a
+/// print of a centimetre, and firm ground hardly any. The square is a fit to that.
+fn sinks_in(part: usize, packed: f64) -> f64 {
+    let firm = if part == 1 { packed } else { packed * packed };
+    PACKED_BEARS[part].powf(-firm)
+}
+/// Bearing capacity from cohesion over the cohesion, for the friction of loose sand, 32°
+/// (Prandtl 1920). Water between its grains holds up a sole with it.
+const COHESION_BEARS: f64 = 35.5;
 
 /// How many of the wheels that have passed were not the first one. They begin to
 /// count when half of the first patch has gone by.
@@ -144,10 +166,7 @@ impl Layer {
                 0.700207538,
             ],
         );
-        let peak = weighted(
-            self.soil,
-            [0.900404044, 0.900404044, 1.110612515, 0.839099631],
-        );
+        let peak = weighted(self.soil, DAMP_REPOSE);
         let m = self.moisture;
         if m <= 0.44 {
             (dry + (peak - dry) * smooth(m / 0.44)) / h
@@ -183,11 +202,9 @@ impl Layer {
 
     #[inline]
     fn quartz_weight(&self) -> f64 {
-        if self.soil[1] <= 0. {
-            0.
-        } else {
-            self.soil[1] / self.loose_depth() * (1. - smooth(self.moisture / 0.44))
-        }
+        // Damp grains carry each other below a load as dry ones do. The water between them
+        // takes the load only when hardly any air is left in the pores (Skempton 1954).
+        self.fractions()[1] * (1. - smooth((self.moisture - 0.95) / 0.05))
     }
 
     pub fn axial_pressure(&self, mean: f64) -> f64 {
@@ -237,6 +254,24 @@ impl Layer {
         1. + (k - 1.) * self.confinement / (self.confinement + overburden)
     }
 
+    /// How densely it was packed before anybody left a rut in it, 0 to 1. The rut itself is
+    /// measured from the ground as it was, so what loads up to this pressure have packed so
+    /// far does not count, as long as they could pack it further. So a rut in packed ground, from
+    /// which the soil went sideways, leaves it packed.
+    fn packed_before(&self, pressure: f64) -> f64 {
+        let capacity = weighted(self.soil, PACKING);
+        if self.compaction <= 0. || capacity <= 0. {
+            return 0.;
+        }
+        let drained = 1. - smooth((self.moisture - 0.44) / 0.56);
+        // What it can still pack, or the little that it takes from grains at once.
+        let [gravel, sand, ..] = self.fractions();
+        let grains = GRAINS_PACK * (pressure / 1e5).sqrt() * (gravel + sand);
+        let free = (self.packs(pressure) - self.compaction).max(grains);
+        let own = (self.rut * drained / capacity).min(free);
+        (self.compaction - own).clamp(0., 1.)
+    }
+
     /// Equal normal stress on subpatches with different bed preparations.
     /// The work done against virgin pressure is the integral of Bekker's
     /// power law over the current indentation. Rolling is work per metre
@@ -247,28 +282,44 @@ impl Layer {
             return Strength::default();
         }
         let p = pressure.max(0.);
-        let mean = self.mean_pressure(p);
         let mut result = Strength::default();
         let sat = smooth((self.moisture - 0.44) / 0.56);
         let damp = smooth(self.moisture / 0.44) * (1. - sat);
         let fractions = self.fractions();
+        let mean = self.mean_pressure(p);
+        let holds = if fractions[1] > 0. {
+            let sticks = pores::pull(fractions, self.moisture)[1] * measured::DRY_SAND_TAN;
+            1. / (1. + COHESION_BEARS * sticks / p.max(1.))
+        } else {
+            1.
+        };
+        let packed = self.packed_before(p);
         let g = crate::soil_cycles(0.054766, 0.735087, self.passes.max(1.));
         for (i, &f) in fractions.iter().enumerate() {
             if f <= 0. {
                 continue;
             }
             let [kphi, kc, n, c, mu, length] = PLATES[i];
-            let z = crate::soil_sinkage(kphi, kc, n, width, g, mean);
+            let part = sinks_in(i, packed);
+            let gentler = part * if i == 1 { holds } else { 1. };
+            let z = crate::soil_sinkage(kphi, kc, n, width, g, mean * gentler);
             let [wet_phi, wet_kc, wet_n, wet_c, wet_mu, wet_length] =
                 if i == 3 { SLURRY } else { PLATES[3] };
-            let wet_z = crate::soil_sinkage(wet_phi, wet_kc, wet_n, width, g, p);
+            // Grains of sand and stones carry each other in water as well. They only lose what
+            // the damp held together.
+            let wet_z = if i < 2 {
+                z
+            } else {
+                crate::soil_sinkage(wet_phi, wet_kc, wet_n, width, g, p * part)
+            };
             let bed_limit = h + self.rut;
             let dry = z.min(bed_limit);
             let wet = wet_z.min(bed_limit);
             let local = dry * (1. - sat) + wet * sat;
             result.sinkage += f * local;
-            result.rolling +=
-                f * (dry * (1. - sat) / (1. + n) + wet * sat / (1. + wet_n)) / width.max(0.05);
+            result.rolling += f
+                * (dry * (1. - sat) / (1. + n) + wet * sat / (1. + if i < 2 { n } else { wet_n }))
+                / width.max(0.05);
             let gives = if i == 1 { SAND_GIVES * z } else { length };
             result.shear_length += f * lerp(gives, wet_length, sat);
             let resistance = c + (p * mu);
@@ -300,7 +351,8 @@ impl Layer {
         let share = self.slurry();
         let g = crate::soil_cycles(0.054766, 0.735087, self.passes.max(1.));
         let [kphi, kc, n, ..] = SLURRY;
-        let depth = share * crate::soil_sinkage(kphi, kc, n, width, g, pressure);
+        let part = sinks_in(3, self.packed_before(pressure));
+        let depth = share * crate::soil_sinkage(kphi, kc, n, width, g, pressure * part);
         (depth - self.rut).clamp(0., h)
     }
 
