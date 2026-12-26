@@ -60,6 +60,7 @@ const fn card(
             lift,
             behind: true,
         },
+        eyes: &[],
         reach: 5.,
         only: None,
         build,

@@ -18,6 +18,7 @@ pub static CARD: Card = Card {
         lift: 0.38,
         behind: false,
     },
+    eyes: &[],
     reach: 0.,
     only: None,
     build: || unreachable!("an experiment comes with its place"),

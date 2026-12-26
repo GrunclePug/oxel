@@ -55,6 +55,9 @@ pub struct Card {
     /// Lines for the panel of controls: what, and with which key.
     pub help: &'static [(&'static str, &'static str)],
     pub camera: Camera,
+    /// Where one can look out of it, in the order of the key C. The last one is the seat of
+    /// the driver.
+    pub eyes: &'static [Eye],
     /// Metres from its middle within which one can get in.
     pub reach: f64,
     /// The only map that it can be on, if there is one.
@@ -98,6 +101,16 @@ pub struct Camera {
 /// Speed in m/s above which nobody gets out of a vehicle.
 const STEP_OUT: f64 = 3.;
 
+/// A place to look out from.
+#[derive(Debug, PartialEq)]
+pub struct Eye {
+    /// As the panel of the camera and the scripts name it.
+    pub name: &'static str,
+    /// From the centre of mass in the craft's own axes: +Z ahead, +X to the left, +Y up.
+    pub at: [f64; 3],
+    /// How far down it looks by itself, rad, to have the instruments in view.
+    pub down: f64,
+}
 /// Triangles in the craft's own axes: +Z ahead, +X to the left, +Y up.
 #[derive(Clone, Debug, Default)]
 pub struct Shape {

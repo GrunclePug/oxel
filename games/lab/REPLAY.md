@@ -56,6 +56,7 @@ A script is a list of changes. Each applies before its `tick` and holds until ch
 | `brake`, `fourWheelDrive`, `diffLock`, `lowGear` | true or false |
 | `tyre` | highway, allTerrain, offRoad, mud, chains |
 | `yaw`, `pitch`, `range` | camera angles in radians and distance in metres |
+| `camera` | where to look from, by the name in the panel: `behind`, `orbit`, which does not turn behind, or out of the craft, `bonnet` and `cab` of the pickup, `bow` and `helm` of the boat. Out of it `yaw` counts from straight ahead and `pitch` from where the eye looks by itself, and `range` says nothing. A new `craft` or `place` starts looking ahead, so turn the view in a later line |
 | `aboveWater` | hold the eye this many metres above the water, or below it when negative, on the side where `yaw` puts it. Over land it counts from the ground. `null` lets go |
 | `target`, `follow` | detach the camera to a point, or follow the truck again |
 | `brush` | tool (drive, excavate, soil, water, blast, grade) at a point, held until null, or one click of it with `"click":true` |

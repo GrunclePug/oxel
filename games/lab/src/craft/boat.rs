@@ -1,7 +1,7 @@
 //! The landing craft of `oxel-boat`: hull, engines and waves are all there.
 //! Here it only gets a helm, a place on the water and gauges.
 use super::{
-    Camera, Card, Craft, Engine, Helm, Shape, Shown,
+    Camera, Card, Craft, Engine, Eye, Helm, Shape, Shown,
     bumps::{Mover, Moves},
 };
 use egui::Key;
@@ -33,6 +33,20 @@ pub const CARD: Card = Card {
         lift: 1.6,
         behind: true,
     },
+    // Seen from the centre of mass as the boat is made.
+    eyes: &[
+        Eye {
+            name: "Bow",
+            at: [0., 1.35, 4.5],
+            down: 0.,
+        },
+        Eye {
+            name: "Helm",
+            // Right before the front pane, since nobody can look through that.
+            at: [0., 1.35, -1.1],
+            down: 0.1,
+        },
+    ],
     reach: 9.,
     only: None,
     build: || Box::new(Launch::new()),

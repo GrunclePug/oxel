@@ -1,12 +1,13 @@
 //! User controls. Interactive and recorded inputs configure the same rig.
 use crate::{
-    craft::{Card, Helm, Keys, Shown, person::CARD as PERSON},
+    craft::{Card, Eye, Helm, Keys, Shown, person::CARD as PERSON},
     field::Tunings,
     maps::{Map, Site},
     options::{Options, TOOLS, TYRES},
     tuning::{Comfort, HOUR, Time, Weather},
     weather::{Outside, Passes},
 };
+use anyhow::{Result, bail};
 use egui::{Key, PointerButton};
 use oxel_ground::{
     Brush, Controls, Tool, Wind,
@@ -16,7 +17,7 @@ use oxel_ground::{
     },
 };
 use oxel_ground_render::{Picture, camera::Orbit};
-use std::{collections::BTreeSet, sync::Arc, time::Instant};
+use std::{collections::BTreeSet, iter, sync::Arc, time::Instant};
 
 /// Seconds between two frames of a film, and in a tick of a replay that names no
 /// other.
@@ -54,6 +55,10 @@ pub struct Desk {
     pub tree: bool,
     pub control: Controls,
     pub camera: Orbit,
+    /// Where the player looks out of the craft, if they do, and how much smaller than the
+    /// field of view the wheel has made what they see there.
+    pub eye: Option<&'static Eye>,
+    closer: f64,
     /// Metres of the eye above the water, or the land, in a replay that wants it
     /// there. Below the water when negative.
     pub above_water: Option<f64>,
@@ -111,7 +116,7 @@ pub struct Desk {
     pub world: Option<Arc<Tunings>>,
 }
 /// Metres to the camera for someone's own eyes, and up to where it counts.
-const NEAREST: f64 = 0.16;
+pub const NEAREST: f64 = 0.16;
 const EYES: f64 = 0.5;
 /// Real time and slow motion, as shares of it.
 pub const SPEEDS: [(f64, &str); 3] = [(1., "Real"), (0.25, "1/4"), (0.0625, "1/16")];
@@ -249,6 +254,8 @@ impl Desk {
             tree: false,
             control: Default::default(),
             camera: chase(craft),
+            eye: None,
+            closer: 1.,
             above_water: None,
             brush: Default::default(),
             view: 0,
@@ -391,9 +398,78 @@ impl Desk {
     pub fn own_eyes(&self) -> bool {
         self.craft.is_person() && self.camera.following && self.camera.range < EYES
     }
+    /// The place in the craft that the player looks out from.
+    pub fn looks_out(&self) -> Option<&'static Eye> {
+        self.eye.filter(|_| self.camera.following)
+    }
+    /// Whether they look out of a head, their own on foot or that of whoever drives.
+    pub fn in_a_head(&self) -> bool {
+        self.own_eyes()
+            || self
+                .looks_out()
+                .is_some_and(|e| self.craft.eyes.last() == Some(e))
+    }
+    /// The views of a craft, in the order of the key C: from behind, out of it, and one that
+    /// does not turn behind.
+    fn view_of(&mut self, craft: &Card, number: usize) {
+        self.look_from(number.checked_sub(1).and_then(|i| craft.eyes.get(i)));
+        self.camera.align = craft.camera.behind && number <= craft.eyes.len();
+        self.camera.following = true;
+    }
+    /// Each eye begins with the whole field of view.
+    pub fn look_from(&mut self, eye: Option<&'static Eye>) {
+        if std::mem::replace(&mut self.eye, eye) != eye {
+            self.closer = 1.;
+        }
+    }
+    /// Look from there, by the name that the panel gives it.
+    pub fn view_from(&mut self, craft: &Card, name: &str) -> Result<()> {
+        let names = iter::once("behind")
+            .chain(craft.eyes.iter().map(|e| e.name))
+            .chain(craft.camera.behind.then_some("orbit"));
+        let Some(number) = names.clone().position(|n| n.eq_ignore_ascii_case(name)) else {
+            let known = names.collect::<Vec<_>>().join(", ").to_lowercase();
+            bail!("Nobody looks at {craft:?} from {name:?}. Choose one of {known}");
+        };
+        self.view_of(craft, number);
+        Ok(())
+    }
+    /// From the free camera first back to how it followed before.
+    fn next_view(&mut self) {
+        if !std::mem::replace(&mut self.camera.following, true) {
+            return;
+        }
+        let (eyes, behind) = (self.craft.eyes, self.craft.camera.behind);
+        let now = match self.eye {
+            Some(eye) => 1 + eyes.iter().position(|e| e == eye).unwrap_or(0),
+            None if self.camera.align || !behind => 0,
+            None => 1 + eyes.len(),
+        };
+        self.view_of(
+            self.craft,
+            (now + 1) % (1 + eyes.len() + usize::from(behind)),
+        );
+    }
+    /// From the bottom to the top of the picture, rad.
+    pub fn fov(&self) -> f64 {
+        let like = &self.comfort.camera;
+        if self.looks_out().is_some() {
+            2. * ((0.5 * like.own_wide).tan() * self.closer).atan()
+        } else if self.own_eyes() {
+            like.own_wide
+        } else {
+            like.sees_wide
+        }
+    }
     /// Come nearer by some steps of the wheel. The last one before a person's
     /// back goes into their head.
     pub fn zoom(&mut self, steps: f64) {
+        if self.looks_out().is_some() {
+            // There is no way to go, so it works as a pair of binoculars does.
+            let closer = self.closer * Orbit::nearer(steps * self.comfort.camera.zooms);
+            self.closer = closer.clamp(0.25, 1.);
+            return;
+        }
         let inside = self.own_eyes();
         self.camera.zoom(steps * self.comfort.camera.zooms);
         if self.craft.is_person() && self.camera.following {
@@ -496,12 +572,7 @@ impl Desk {
             Key::T => self.cycle_tyre(),
             Key::V => self.view = (self.view + 1) % MODES.len() as u8,
             Key::H => self.hud = !self.hud,
-            Key::C => {
-                // From the free camera first back to how it followed before.
-                let behind = self.craft.camera.behind;
-                self.camera.align = behind && (self.camera.following != self.camera.align);
-                self.camera.following = true;
-            }
+            Key::C => self.next_view(),
             Key::R => {
                 if shift {
                     self.reset = Some(self.bound());
@@ -625,13 +696,14 @@ impl Desk {
             self.pressing = false;
         }
         let delta = world.drag_delta();
-        if world.dragged_by(PointerButton::Middle) {
+        let out = self.looks_out().is_some();
+        if world.dragged_by(PointerButton::Middle) && !out {
             self.camera
                 .pan(delta.x as f64, delta.y as f64, world.rect.height() as f64);
         } else if world.dragged_by(PointerButton::Secondary)
             || (self.brush.tool == Tool::Drive && world.dragged_by(PointerButton::Primary))
         {
-            let turns = self.comfort.camera.turns;
+            let turns = self.comfort.camera.turns * if out { self.closer } else { 1. };
             self.camera
                 .rotate(turns * delta.x as f64, turns * delta.y as f64);
         }

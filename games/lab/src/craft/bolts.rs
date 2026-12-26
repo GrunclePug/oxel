@@ -25,6 +25,7 @@ pub const WHEEL: Card = Card {
         lift: 0.3,
         behind: false,
     },
+    eyes: &[],
     reach: 2.,
     only: None,
     build: || bench(Exhibit::Wheel),
@@ -42,6 +43,7 @@ pub const FLANGE: Card = Card {
         lift: 0.72,
         behind: false,
     },
+    eyes: &[],
     build: || bench(Exhibit::Flange),
     shapes: || shapes(Exhibit::Flange),
     ..WHEEL

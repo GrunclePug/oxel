@@ -105,7 +105,7 @@ fn controls(d: &Desk) -> Vec<(&'static str, &'static str)> {
         ("Orbit, pan, zoom", "Right drag, middle drag, scroll"),
         ("Free flight", "I J K ;     U / O     Shift"),
         if craft.camera.behind {
-            ("Follow, chase, orbit", "C")
+            ("Next view", "C")
         } else {
             ("Follow", "C")
         },

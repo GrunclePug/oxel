@@ -251,7 +251,7 @@ fn murk_pixel(clip:vec2f)->vec2f { return (floor(clip)*2.+0.5)*frame.viewport.zw
     else if ray.y<-1e-4 { start=rise/ray.y; }
     else { discard; }
     if end<=start { discard; }
-    var t=murk_through(s,frame.eye.xyz,ray,start,end,dot(s.at.xyz-frame.eye.xyz,ray)*2.*frame.viewport.w);
+    var t=murk_through(s,frame.eye.xyz,ray,start,end,dot(s.at.xyz-frame.eye.xyz,ray)*2.*frame.focus.w*frame.viewport.w);
     if t.x<=0. { discard; }
     t*=vec3f(mirrors,1.,mirrors);
     let height=mix(ray.y*t.y,2.*rise-ray.y*t.y,s.way.w);
@@ -357,7 +357,7 @@ const POOL_STEPS=16;
         let solid=frame.phase.w/max(behind_depth(on.xy),1e-6);
         if solid>here.z && solid<on.z && on.z-solid<0.3+0.3*t { end=min(end,t); break; }
     }
-    let t=murk_through(s,s.p,ray,0.,end,far*2.*frame.viewport.w);
+    let t=murk_through(s,s.p,ray,0.,end,far*2.*frame.focus.w*frame.viewport.w);
     if t.x<=0. { discard; }
     return murk_gathered(s,t,s.take.z-s.p.y-ray.y*t.y,1.);
 }
@@ -504,7 +504,7 @@ fn bubble_vertex(m:Murky, vertex:u32, above:bool)->Bubble {
     if far<2.*LOOSE_NEAR { return out; }
     let ray=way/far;
     out.ray=ray;
-    var pixel=far*frame.viewport.w;
+    var pixel=far*frame.focus.w*frame.viewport.w;
     if above {
         let path=length(at-shown);
         out.ray=(at-shown)/max(path,1e-6);

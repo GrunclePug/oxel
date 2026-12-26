@@ -27,6 +27,7 @@ pub const CARD: Card = Card {
         lift: 0.5,
         behind: true,
     },
+    eyes: &[],
     reach: 3.5,
     only: None,
     build: || Box::<Cargo>::default(),

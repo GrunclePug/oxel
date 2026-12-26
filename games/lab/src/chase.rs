@@ -7,6 +7,21 @@ use oxel_ground::TruckPose;
 use oxel_ground_render::camera::Orbit;
 use std::f64::consts::PI;
 
+/// How much of its speed a view has that turns by itself beside a craft this fast, m/s.
+/// With a parked one it stays as it is.
+pub fn pace(speed: f64) -> Option<f64> {
+    let pace = (speed.abs() / 6.).min(1.);
+    (pace >= 0.1).then_some(pace)
+}
+/// What is left of a way after `dt` seconds, and how fast it changes then. Quicker for a
+/// larger `w`. Exact for any step, see Lowe 2004, "Critically damped ease-in/ease-out
+/// smoothing".
+pub fn eases(way: f64, rate: f64, w: f64, dt: f64) -> (f64, f64) {
+    let b = rate + w * way;
+    let fades = (-w * dt).exp();
+    ((way + b * dt) * fades, (b - w * (way + b * dt)) * fades)
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Chase {
     /// Radians by which a slope has tilted the view.
@@ -47,26 +62,21 @@ impl Chase {
         self.leans += pitch - camera.pitch;
         camera.pitch = pitch;
 
-        // A parked craft keeps the view it has.
-        let pace = (speed.abs() / 6.).min(1.);
-        if !free || pace < 0.1 {
+        let Some(pace) = pace(speed).filter(|_| free) else {
             self.swings = 0.;
             return;
-        }
+        };
         let way = front.x.atan2(front.z) + if self.behind { PI } else { 0. };
         let off = way - camera.yaw;
         let off = off.sin().atan2(off.cos());
-        // Exact for any step, see Lowe 2004, "Critically damped ease-in/ease-out smoothing".
         let w = like.turns * pace;
         // A craft that brakes slows its view down too, or the view would swing past it.
         if self.swings * off > 0. {
             let most = w * off.abs();
             self.swings = self.swings.clamp(-most, most);
         }
-        let (a, b) = (-off, self.swings - w * off);
-        let fades = (-w * dt).exp();
-        let left = (a + b * dt) * fades;
-        self.swings = (b - w * (a + b * dt)) * fades;
+        let left;
+        (left, self.swings) = eases(-off, self.swings, w, dt);
         camera.yaw += left + off;
     }
 }

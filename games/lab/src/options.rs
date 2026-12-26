@@ -329,6 +329,8 @@ pub struct Event {
     pub pitch: Option<f64>,
     pub range: Option<f64>,
     pub follow: Option<bool>,
+    /// Where the player looks from, by the name in the panel.
+    pub camera: Option<String>,
     pub target: Option<[f64; 3]>,
     #[serde(default, deserialize_with = "optional")]
     pub above_water: Option<Option<f64>>,

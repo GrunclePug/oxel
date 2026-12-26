@@ -13,6 +13,7 @@ use oxel_ground::systems::{
     params,
     params::{Configuration, Order, Row, Unit, Value, unit},
 };
+use oxel_ground_render::camera::FOV;
 use serde::{Deserialize, Serialize};
 use std::{
     env,
@@ -55,6 +56,14 @@ params! {
         /// Up to here the land has its shape, the render distance or view distance. More of
         /// it takes more time per tick.
         pub sees: f64 = 1800., "land in sight" [200.0..=6000., "m", 50.];
+        /// The field of view (fov), up and down. Less is like a zoom.
+        pub sees_wide: f64 = FOV, "field of view" [20. * unit::DEGREE.one..=110. * unit::DEGREE.one, unit::DEGREE, unit::DEGREE.one];
+        /// The field of view (fov) out of the own eyes: from the cab, the bonnet and on foot.
+        /// The wheel can zoom in from there in a craft.
+        pub own_wide: f64 = 62. * unit::DEGREE.one, "field of view, first person" [20. * unit::DEGREE.one..=110. * unit::DEGREE.one, unit::DEGREE, unit::DEGREE.one];
+        /// Share of the tilt of a craft, its roll and pitch, that the view out of it goes
+        /// along with. All of it can make people sick, and none keeps the horizon level.
+        pub tilts: f64 = 0.7, "tilt with the craft" [0.0..=1., unit::PERCENT, 0.05];
         /// How the view behind a craft goes along with it.
         pub follow: Follow = Follow::default(), "follow";
         /// How the view keeps out of what is solid.

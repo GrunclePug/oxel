@@ -7,6 +7,7 @@ mod field;
 mod film;
 mod game;
 mod hud;
+mod lookout;
 mod looks;
 mod making;
 mod maps;

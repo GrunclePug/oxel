@@ -26,7 +26,7 @@ const NOISE_STEEP=6.7;
 /// wide that come and go, dark where they mirror what is higher up.
 fn water_gusts(p:vec3f)->f32 {
     let leg=p-frame.eye.xyz;
-    let pixel=dot(leg,leg)*frame.viewport.w/max(abs(leg.y),0.1);
+    let pixel=dot(leg,leg)*frame.focus.w*frame.viewport.w/max(abs(leg.y),0.1);
     var sum=0.;
     for(var k=5;k<=8;k++) {
         let seen=smoothstep(0.5,2.,CELL*exp2(f32(k))/pixel);
@@ -85,7 +85,7 @@ fn water_reflect(p:vec3f,n:vec3f,ray:vec3f,hidden:f32) -> vec3f {
             let miss=length(hit-ray*along);
             // Resolve to a few screen pixels and the final depth interval.
             // Suppress jumps at silhouettes and at the finite ray horizon.
-            let pixel=h.z*frame.viewport.w;
+            let pixel=h.z*frame.focus.w*frame.viewport.w;
             // Projected pixels cover a longer depth interval on a
             // receding surface. Limit perpendicular error separately.
             let width=2.*(hi-lo)+3.*pixel;

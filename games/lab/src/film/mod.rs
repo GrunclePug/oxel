@@ -135,6 +135,10 @@ trait Place {
     fn churns(&self) -> Vec<Churn<'_>> {
         vec![]
     }
+    /// How low the camera may go.
+    fn floor(&self, camera: &Orbit) -> f64 {
+        camera.floor(|p| self.world().sample(p).height)
+    }
     /// Go to `t` seconds after the first frame.
     fn pass(&mut self, t: f64) -> Settings;
 }
@@ -171,6 +175,8 @@ struct End<'a> {
     world: &'a Domain,
     crafts: &'a [Shown],
     settings: Settings,
+    /// The film begins in a craft, and what is in there stays there beside a wall too.
+    within: bool,
 }
 impl Place for End<'_> {
     fn world(&self) -> &Domain {
@@ -184,6 +190,13 @@ impl Place for End<'_> {
     }
     fn churns(&self) -> Vec<Churn<'_>> {
         stage::churns(self.crafts)
+    }
+    fn floor(&self, camera: &Orbit) -> f64 {
+        if self.within {
+            f64::MIN
+        } else {
+            camera.floor(|p| self.world.sample(p).height)
+        }
     }
     fn pass(&mut self, _: f64) -> Settings {
         self.settings
@@ -408,7 +421,7 @@ impl<'a> Studio<'a> {
         let churns = place.churns();
         let setting = (world, (&wakes[..], &churns[..]), settings);
         world.mesh(camera.target, 1800., 2, &mut self.mesh);
-        let floor = camera.floor(|p| world.sample(p).height);
+        let floor = place.floor(camera);
         let make_lens = || camera.lens(self.mesh.anchor, self.size, floor);
         let lens = make_lens();
         let size = self.size.map(|n| n as usize);
@@ -801,6 +814,7 @@ pub fn at_the_end(gpu: &Gpu, opts: &Options, field: &Field, game: &Game) -> Resu
             brush: None,
             ..game.settings()
         },
+        within: game.desk.looks_out().is_some(),
     };
     let mut studio = Studio::new(gpu, "replay", opts.size());
     let mut report = Report::new(opts, gpu)?;

@@ -1,7 +1,7 @@
 //! The reference pickup. The world steps it, so all it does here is pass the
 //! controls on. The lab draws it with its own model and shows its switches.
 use super::{
-    Camera, Card, Craft, Helm, Shown, Switch,
+    Camera, Card, Craft, Eye, Helm, Shown, Switch,
     bumps::Moves,
     wheels::{
         engine,
@@ -32,6 +32,18 @@ pub const CARD: Card = Card {
         lift: 0.38,
         behind: true,
     },
+    eyes: &[
+        Eye {
+            name: "Bonnet",
+            at: [0., 1., 0.75],
+            down: 0.,
+        },
+        Eye {
+            name: "Cab",
+            at: [0.43, 0.97, -0.14],
+            down: 0.1,
+        },
+    ],
     reach: 5.,
     only: None,
     build: || Box::new(Pickup::new()),

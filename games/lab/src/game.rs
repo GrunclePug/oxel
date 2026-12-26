@@ -4,8 +4,9 @@
 use crate::{
     chase::Chase,
     craft::{Card, Shown, ship::Aloft},
-    drive::{Desk, chase},
+    drive::{Desk, NEAREST, chase},
     field::{Command, Field, Footing, Orders, Report},
+    lookout::{Lookout, Mount},
     making::Place,
     maps::Site,
     moved::MOVED,
@@ -15,7 +16,7 @@ use crate::{
     tuning, weather, woods,
 };
 use anyhow::{Result, bail};
-use glam::DQuat;
+use glam::{DQuat, DVec3};
 use oxel_ground::{
     Diagnostics, Falling, Imprints, Location, Mesh, Particle, Tool, TruckPose,
     foam::Shown as Foam,
@@ -72,6 +73,7 @@ pub struct Game {
     glide: f64,
     chase: Chase,
     sight: Sight,
+    lookout: Lookout,
     pub diagnostics: Diagnostics,
     time: f64,
     lag_s: f64,
@@ -106,6 +108,7 @@ impl Game {
             glide: 0.,
             chase: Chase::default(),
             sight: Sight::default(),
+            lookout: Lookout::default(),
             anchor: Location::ZERO,
             probe: None,
             probes: Vec::new(),
@@ -175,6 +178,10 @@ impl Game {
             &mut d.camera,
             report.map.place(report.site),
         );
+        if self.bystander.is_some() {
+            // They stand outside, whatever the player asks for.
+            d.look_from(None);
+        }
         let now = (epoch, here.card, here.placed);
         let last = std::mem::replace(&mut self.seen, now);
         let place = std::mem::replace(&mut self.place, report.site);
@@ -184,9 +191,23 @@ impl Game {
             // Nobody glides into an orbit.
             let [x, y, z] = here.at.relative_to(d.camera.target);
             let near = x.hypot(y).hypot(z) < 100.;
+            // Whoever looks out of a head goes on doing so in the next craft. A script may
+            // have asked for an eye there already.
+            let head = d.in_a_head();
+            let asked = d.eye.filter(|e| here.card.eyes.contains(e));
+            d.look_from(asked.or(here.card.eyes.last().filter(|_| head)));
+            let walks = head && here.card.is_person();
+            let look = asked.map_or([0.; 2], |_| self.lookout.look);
+            self.lookout.leave(&mut d.camera);
+            self.lookout.look = look;
+            let near = near && d.eye.is_none() && !walks;
             if !near {
+                let yaw = d.camera.yaw;
                 d.camera = chase(here);
                 (self.chase, self.sight) = Default::default();
+                if walks {
+                    (d.camera.range, d.camera.yaw, d.camera.pitch) = (NEAREST, yaw, 0.);
+                }
             }
             (d.craft, d.camera.following) = (here.card, true);
             self.glide = if near { 0.6 } else { 0. };
@@ -201,9 +222,35 @@ impl Game {
             d.craft = here.card;
             d.camera = chase(here);
             self.glide = 0.;
-            (self.chase, self.sight) = Default::default();
+            (self.chase, self.sight, self.lookout) = Default::default();
         }
-        if self.glide > 0. && d.camera.following {
+        // A script may have asked for one of a craft that nobody could get into.
+        d.look_from(d.eye.filter(|e| here.card.eyes.contains(e)));
+        if let Some(eye) = d.looks_out() {
+            // As it is drawn, and that is how the ground stream has the pickup.
+            let (at, turn) = if here.card.is_pickup() {
+                (self.pose.position, self.pose.orientation)
+            } else {
+                (here.at, here.turn)
+            };
+            let turn = DQuat::from_array(turn).normalize();
+            let on = Mount {
+                at,
+                turn,
+                speed: DVec3::from_array(here.velocity).dot(turn * DVec3::Z),
+            };
+            self.glide = 0.;
+            let like = &d.comfort.camera;
+            self.lookout
+                .look_out(&mut d.camera, &on, eye, like, elapsed);
+        } else if d.camera.following {
+            self.lookout.leave(&mut d.camera);
+        } else {
+            self.lookout.fly_off(&mut d.camera);
+        }
+        if d.looks_out().is_some() {
+            // It is where it belongs.
+        } else if self.glide > 0. && d.camera.following {
             self.glide -= elapsed;
             let share = 1. - (-d.comfort.camera.glides * elapsed).exp();
             let to = chase(here);
@@ -243,7 +290,8 @@ impl Game {
             let way = d.camera.eye().relative_to(d.camera.target);
             d.camera.target = who.eye().translated(way.map(|w| -w));
         }
-        if d.camera.following && !d.own_eyes() && self.bystander.is_none() {
+        let out = d.own_eyes() || d.looks_out().is_some();
+        if d.camera.following && !out && self.bystander.is_none() {
             let like = &d.comfort.camera.clear;
             let place = |c: &Shown| (c.at, DQuat::from_array(c.turn));
             let along = Along {
@@ -262,6 +310,7 @@ impl Game {
         } else {
             self.sight = Sight::default();
         }
+        d.camera.fov = d.fov();
         let here = &self.crafts[self.helm];
         // Whatever is nearest of those within reach of each other.
         let open = |c: &&Shown| c.card != here.card && !c.rolls;
@@ -322,6 +371,8 @@ impl Game {
     pub fn commands(&mut self, size: [u32; 2], height: impl Fn(Location) -> f64) -> Vec<Command> {
         let mut out = Vec::new();
         let seen = self.view();
+        let stays = self.desk.looks_out().is_some();
+        let floor = || if stays { f64::MIN } else { seen.floor(&height) };
         let d = &mut self.desk;
         if d.paused && !d.single_step {
             d.clear_taps();
@@ -338,7 +389,7 @@ impl Game {
         if std::mem::take(&mut d.tree) {
             let lens = d
                 .pointer
-                .map(|px| (px, seen.lens(seen.target, size, seen.floor(&height))));
+                .map(|px| (px, seen.lens(seen.target, size, floor())));
             out.push(Command::Tree(lens.map(|(px, lens)| {
                 let (from, way) = lens.ray(px);
                 (from, way.to_array())
@@ -357,8 +408,7 @@ impl Game {
         } else if let Some(p) = self.scripted {
             Some(p)
         } else if let Some(px) = d.pointer.filter(|_| !self.aloft.away()) {
-            seen.lens(seen.target, size, seen.floor(&height))
-                .intersect(px, &height)
+            seen.lens(seen.target, size, floor()).intersect(px, &height)
         } else {
             None
         };
@@ -404,7 +454,8 @@ impl Game {
     }
     /// How low the eye may go over ground of this height.
     pub fn floor(&self, camera: &Orbit, height: impl Fn(Location) -> f64) -> f64 {
-        if self.aloft.away() {
+        // Whoever sits in a craft stays there, beside a wall too.
+        if self.aloft.away() || self.desk.looks_out().is_some() {
             f64::MIN
         } else {
             camera.floor(height)
@@ -517,6 +568,7 @@ impl Game {
             let report = field.state();
             let here = &report.crafts[report.helm];
             d.camera = chase(here);
+            self.lookout = Lookout::default();
             self.seen.2 = here.placed;
         }
         if let Some(name) = &e.configuration {
@@ -588,12 +640,36 @@ impl Game {
                 d.camera.target = chase(&report.crafts[report.helm]).target;
             }
         }
+        if let Some(name) = &e.camera {
+            // One that they get into in this line is not there yet.
+            let craft = e.craft.as_deref().map_or(Ok(d.craft), options::craft)?;
+            d.view_from(craft, name)?;
+            if self.bystander.take().is_some() {
+                // How far away the bystander stood is nothing to go back to.
+                let report = field.state();
+                let align = d.camera.align;
+                d.camera = chase(&report.crafts[report.helm]);
+                d.camera.align = align;
+            }
+        }
+        let out = d.looks_out().is_some();
         if let Some(y) = e.yaw {
-            d.camera.yaw = y;
+            // Out of a craft it counts from ahead.
+            let yaw = if out {
+                &mut self.lookout.look[0]
+            } else {
+                &mut d.camera.yaw
+            };
+            *yaw = y;
             d.camera.align = false;
         }
         if let Some(x) = e.pitch {
-            d.camera.pitch = x;
+            let pitch = if out {
+                &mut self.lookout.look[1]
+            } else {
+                &mut d.camera.pitch
+            };
+            *pitch = x;
         }
         if let Some(x) = e.range {
             d.camera.range = x;

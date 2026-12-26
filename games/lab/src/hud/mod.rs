@@ -731,6 +731,8 @@ impl Hud {
         let low = line(38.);
         let mode = if !d.camera.following {
             "Free camera"
+        } else if let Some(eye) = d.looks_out() {
+            eye.name
         } else if d.own_eyes() {
             "First person"
         } else if d.camera.align {

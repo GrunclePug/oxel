@@ -76,6 +76,7 @@ pub const LANDER: Card = Card {
         lift: 0.0,
         behind: false,
     },
+    eyes: &[],
     reach: 10.5,
     only: Some("lake"),
     build: || Box::new(Vessel::new(&LANDER_MADE)),
@@ -92,6 +93,7 @@ pub const ROCKET: Card = Card {
         lift: 0.0,
         behind: false,
     },
+    eyes: &[],
     build: || Box::new(Vessel::new(&ROCKET_MADE)),
     shapes: || shapes(&ROCKET_MADE),
     ..LANDER

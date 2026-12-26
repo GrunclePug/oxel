@@ -578,6 +578,171 @@ fn a_key_gets_out_and_into_what_is_near_and_the_pickup_stays_behind_braked() {
     assert!(d.game.here().card.is_person() && first.throttle == 0.);
     assert_eq!(d.game.desk.near.map(|c| c.key), Some("crate"));
 }
+/// A frame with this input, a tick and what the panel of the camera says then.
+fn viewed(d: &mut Driver, events: Vec<Event>) -> String {
+    d.input(events);
+    d.advance();
+    d.show();
+    let names = [
+        "Free camera",
+        "Chase camera",
+        "Orbit camera",
+        "First person",
+        "Bonnet",
+        "Cab",
+        "Helm",
+    ];
+    let read = d.reads(vec![], SIZE);
+    let mut shown = read.iter().filter(|t| names.contains(&t.as_str()));
+    let name = shown.next().expect("the panel names the view").clone();
+    assert!(shown.next().is_none());
+    name
+}
+#[test]
+fn one_key_goes_through_all_views_and_each_has_its_name() {
+    let mut d = Driver::new();
+    assert_eq!(viewed(&mut d, vec![]), "Chase camera");
+    let range = d.game.desk.camera.range;
+    for name in ["Bonnet", "Cab", "Orbit camera", "Chase camera"] {
+        assert_eq!(viewed(&mut d, tap(Key::C)), name);
+    }
+    assert_eq!(d.game.desk.camera.range, range);
+    assert_eq!(d.game.desk.camera.roll, 0.);
+    // Out of the free camera back to where it was, and there through a rescue.
+    viewed(&mut d, tap(Key::C));
+    assert_eq!(viewed(&mut d, tap(Key::C)), "Cab");
+    d.game.desk.camera.fly(1., 0., 0.);
+    assert_eq!(viewed(&mut d, vec![]), "Free camera");
+    assert_eq!(viewed(&mut d, tap(Key::C)), "Cab");
+    assert_eq!(viewed(&mut d, tap(Key::R)), "Cab");
+}
+#[test]
+fn the_eye_rides_on_the_truck_that_is_drawn_and_no_wall_lifts_it_out() {
+    let mut d = Driver::new();
+    let wall = |d: &Driver| d.game.floor(&d.game.view(), |_| 1000.);
+    assert!(wall(&d) > 900.);
+    viewed(&mut d, tap(Key::C));
+    viewed(&mut d, tap(Key::C));
+    d.input(vec![key(Key::W, Key::W, true, Modifiers::NONE)]);
+    for tick in 0..120 {
+        viewed(&mut d, vec![]);
+        let pose = d.game.pose;
+        let eye = glam::DVec3::from_array(d.game.view().eye().relative_to(pose.position));
+        let eye = glam::DQuat::from_array(pose.orientation).inverse() * eye;
+        let place = glam::DVec3::from_array(d.game.desk.eye.unwrap().at);
+        assert!((eye - place).length() < 1e-6, "{eye} in tick {tick}");
+    }
+    assert!(d.game.here().speed() > 1.);
+    assert_eq!(wall(&d), f64::MIN);
+}
+#[test]
+fn whoever_looks_out_of_a_head_goes_on_doing_so_in_the_next_craft() {
+    let mut d = Driver::new();
+    // From the bonnet they are seen from outside, as ever.
+    viewed(&mut d, tap(Key::C));
+    assert_eq!(viewed(&mut d, tap(Key::E)), "Orbit camera");
+    assert_eq!(viewed(&mut d, tap(Key::E)), "Chase camera");
+    viewed(&mut d, tap(Key::C));
+    viewed(&mut d, tap(Key::C));
+    assert_eq!(viewed(&mut d, tap(Key::E)), "First person");
+    assert_eq!(viewed(&mut d, tap(Key::E)), "Cab");
+    // And from there outside again, as far away as ever.
+    viewed(&mut d, tap(Key::C));
+    assert_eq!(viewed(&mut d, tap(Key::C)), "Chase camera");
+    assert_eq!(d.game.desk.camera.range, 8.4);
+}
+#[test]
+fn the_wheel_zooms_out_of_a_craft_and_back() {
+    let mut d = Driver::new();
+    let usual = d.game.desk.camera.fov;
+    assert_eq!(usual, oxel_ground_render::camera::FOV);
+    viewed(&mut d, tap(Key::C));
+    let own = d.game.desk.camera.fov;
+    assert_eq!(own, d.game.desk.comfort.camera.own_wide);
+    d.game.desk.zoom(5.);
+    assert_eq!(viewed(&mut d, vec![]), "Bonnet");
+    assert!(d.game.desk.camera.fov < 0.7 * own);
+    d.game.desk.zoom(-50.);
+    viewed(&mut d, vec![]);
+    assert!((d.game.desk.camera.fov - own).abs() < 1e-9);
+    d.game.desk.zoom(5.);
+    for _ in 0..3 {
+        viewed(&mut d, tap(Key::C));
+    }
+    assert_eq!(d.game.desk.camera.fov, usual);
+}
+#[test]
+fn a_zoom_out_of_one_craft_is_none_out_of_the_next() {
+    let mut d = Driver::new();
+    viewed(&mut d, tap(Key::C));
+    assert_eq!(viewed(&mut d, tap(Key::C)), "Cab");
+    let own = d.game.desk.camera.fov;
+    d.game.desk.zoom(9.);
+    viewed(&mut d, vec![]);
+    assert!(d.game.desk.camera.fov < 0.5 * own);
+    assert_eq!(viewed(&mut d, tap(Key::E)), "First person");
+    assert_eq!(viewed(&mut d, tap(Key::E)), "Cab");
+    assert_eq!(d.game.desk.camera.fov, own);
+}
+#[test]
+fn a_bystander_stands_outside_and_leaves_no_trace() {
+    let mut d = Driver::new();
+    let usual = (d.game.desk.camera.range, d.game.desk.camera.fov);
+    let event = |d: &mut Driver, line: &str| {
+        let e = serde_json::from_str(line).unwrap();
+        d.game.event(&mut d.field, &e).unwrap();
+    };
+    event(&mut d, r#"{"tick":0,"watch":{"beside":[30,3,0]}}"#);
+    for _ in 0..2 {
+        viewed(&mut d, tap(Key::C));
+        d.game.bystand(&d.field.world);
+        let camera = &d.game.desk.camera;
+        assert_eq!((camera.fov, camera.roll), (usual.1, 0.));
+        assert!(camera.range > 20., "{}", camera.range);
+    }
+    event(&mut d, r#"{"tick":1,"camera":"cab"}"#);
+    assert_eq!(viewed(&mut d, vec![]), "Cab");
+    event(&mut d, r#"{"tick":2,"camera":"behind"}"#);
+    viewed(&mut d, vec![]);
+    assert_eq!(d.game.desk.camera.range, usual.0);
+}
+#[test]
+fn nobody_looks_out_of_a_craft_that_they_are_not_in() {
+    let mut d = Driver::on("hall");
+    let e = serde_json::from_str(r#"{"tick":0,"craft":"boat","camera":"helm"}"#).unwrap();
+    d.game.event(&mut d.field, &e).unwrap();
+    d.advance();
+    d.show();
+    assert!(d.game.here().exhibit.is_some() && d.game.desk.looks_out().is_none());
+}
+#[test]
+fn a_script_chooses_the_view() {
+    let mut d = Driver::with(&["--map", "lake"]);
+    let event = |d: &mut Driver, line: &str| {
+        let e = serde_json::from_str(line).unwrap();
+        d.game.event(&mut d.field, &e)
+    };
+    event(&mut d, r#"{"tick":0,"camera":"cab","yaw":0.5}"#).unwrap();
+    assert_eq!(viewed(&mut d, vec![]), "Cab");
+    let aside = d.game.desk.camera.yaw - d.game.here().heading();
+    assert!((aside - 0.5).abs() < 0.02, "{aside}");
+    // In one line with the craft that has it.
+    event(
+        &mut d,
+        r#"{"tick":1,"craft":"boat","camera":"helm","yaw":-0.3}"#,
+    )
+    .unwrap();
+    assert_eq!(viewed(&mut d, vec![]), "Helm");
+    let aside = d.game.desk.camera.yaw - d.game.here().heading();
+    assert!((aside.sin() + 0.3_f64.sin()).abs() < 0.03, "{aside}");
+    event(&mut d, r#"{"tick":2,"camera":"behind"}"#).unwrap();
+    assert_eq!(viewed(&mut d, vec![]), "Chase camera");
+    let wrong = event(&mut d, r#"{"tick":3,"camera":"attic"}"#).unwrap_err();
+    assert!(
+        wrong.to_string().contains("behind, bow, helm, orbit"),
+        "{wrong}"
+    );
+}
 #[test]
 fn a_craft_gets_its_own_keys_and_the_lab_keeps_the_rest() {
     let mut d = Driver::new();

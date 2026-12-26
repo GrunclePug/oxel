@@ -222,7 +222,7 @@ fn water_focus(p:vec3f, n:vec3f, over:f32)->f32 {
     // Threads narrower than a pixel blend into the mean.
     let way=frame.eye.xyz-p;
     let range=length(way);
-    let pixel=range*frame.viewport.w/max(abs(dot(n,way))/max(range,1e-4),0.08);
+    let pixel=range*frame.focus.w*frame.viewport.w/max(abs(dot(n,way))/max(range,1e-4),0.08);
     let net=mix(net_at(q,over),1.,smoothstep(0.012,0.06,pixel));
     return net/gather;
 }

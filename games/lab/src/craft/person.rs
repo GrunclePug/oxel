@@ -35,6 +35,7 @@ pub const CARD: Card = Card {
         lift: 1.25,
         behind: false,
     },
+    eyes: &[],
     // They have to come close.
     reach: -1.2,
     only: None,

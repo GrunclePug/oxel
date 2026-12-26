@@ -36,7 +36,7 @@ Common controls:
 - `Space`: brake, jump/swim up, stop engines, climb/thrust, fit nut/part, or restart experiment in `hall`
 - `E`: get out on foot or enter a nearby craft (disabled in `hall` exhibits and airborne ships)
 - Mouse: right-drag (or left-drag in Drive mode) orbits, middle-drag pans, scroll zooms (scroll in on foot for first-person)
-- `I`/`J`/`K`/`;`, `U`/`O` (hold `Shift` for 5x speed): free camera flight; `C`: follow / chase / orbit camera
+- `I`/`J`/`K`/`;`, `U`/`O` (hold `Shift` for 5x speed): free camera flight; `C`: next view, from behind, over the bonnet, from the cab, and orbit. In the cab the mouse looks around and the wheel zooms in
 - `1`–`6`: brush tools (Drive, Dig, Soil, Water, Blast, Grade); left-drag applies; `[` / `]` scales radius (0.1–8 m)
 - `R` / `Shift+R`: recover craft / restart site; `P` / `.` / `M`: pause / step one tick / slow motion (Real, 1/4, 1/16)
 - `F2`, or `Ctrl+F` for its search: parameters, see below
