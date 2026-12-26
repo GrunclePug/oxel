@@ -36,14 +36,14 @@
   43 crates/oxel-bolts/src/thread.rs
   33 crates/oxel-bolts/src/tool.rs
    9 crates/oxel-burn/src/blast.rs
-  33 crates/oxel-burn/src/cool.rs
+  31 crates/oxel-burn/src/cool.rs
   28 crates/oxel-burn/src/engine.rs
-  54 crates/oxel-burn/src/flame.rs
+  51 crates/oxel-burn/src/flame.rs
   55 crates/oxel-burn/src/gas.rs
   57 crates/oxel-burn/src/gears.rs
   16 crates/oxel-burn/src/makes.rs
   13 crates/oxel-burn/src/nozzle.rs
-  82 crates/oxel-burn/src/piston.rs
+  74 crates/oxel-burn/src/piston.rs
   53 crates/oxel-burn/src/plume.rs
   25 crates/oxel-burn/src/scour.rs
    7 crates/oxel-burn/src/system.rs
