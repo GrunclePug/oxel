@@ -121,3 +121,132 @@ fn flat_snow_stays_flat() {
         assert!((a - b).abs() < 1e-9, "{a} became {b} at {x}, {z}");
     }
 }
+
+/// While a tile is ahead of its neighbour it takes what will still come. When the
+/// wind turns, that never comes, and the tile has to give it back.
+#[test]
+fn a_wind_that_turns_makes_no_snow() {
+    for turn in [std::f64::consts::PI, FRAC_PI_2] {
+        let mut sheet = Sheet::new([4, 4], [false, false], |x, z| Cell {
+            snow: 200.
+                * if (20..24).contains(&x) || (36..40).contains(&z) {
+                    0.1
+                } else {
+                    0.5
+                },
+            density: 200.,
+            ..Cell::default()
+        });
+        let mut drift = Drift::default();
+        let start = sheet.mass()[0];
+        sheet.expose(&mut drift, Time(0));
+        let mut now = Time(0);
+        let mut blow = |towards: f64, seconds: f64| {
+            let next = now.after(seconds);
+            sheet.blow(&mut drift, &Weather::steady(18., towards, -8.), [now, next]);
+            now = next;
+            let booked = drift.came[0] - drift.went[0] - drift.held()[0];
+            let lost = sheet.mass()[0] - start - booked;
+            assert!(lost.abs() < 1e-6, "{lost} kg from nowhere");
+            drift.held()[0]
+        };
+        blow(FRAC_PI_2, 90.);
+        for flip in 0..10 {
+            blow(FRAC_PI_2 + if flip % 2 == 0 { turn } else { 0. }, 15.);
+        }
+        // Tiles are ahead of each other by up to a step, some 25 kg, and again and
+        // again next to nothing is owed. What never comes would stay on top of that.
+        let held: Vec<f64> = (0..20).map(|_| blow(FRAC_PI_2 + turn, 30.)).collect();
+        let least = held[10..]
+            .iter()
+            .fold(f64::INFINITY, |a, &b| a.min(b.abs()));
+        assert!(least < 0.5, "{least} kg are always owed, {held:?}");
+    }
+}
+
+/// Snow sticks less in the cold. What a wind left alone at the melting point drifts in
+/// the same wind at -25 C.
+#[test]
+fn snow_that_cools_begins_to_drift() {
+    let mut sheet = Sheet::new([2, 1], [false, true], |_, _| Cell {
+        snow: 100.,
+        density: 320.,
+        ..Cell::default()
+    });
+    let mut drift = Drift::default();
+    sheet.expose(&mut drift, Time(0));
+    let times = [0., 60., 120.].map(|s| Time(0).after(s));
+    let wind = |celsius: f64| Weather::steady(11., FRAC_PI_2, celsius);
+    sheet.blow(&mut drift, &wind(-0.5), [times[0], times[1]]);
+    assert_eq!((drift.next(), drift.load([1, 0])), (None, [0.; 2]));
+    sheet.blow(&mut drift, &wind(-25.), [times[1], times[2]]);
+    assert!(drift.next().is_some() && drift.load([1, 0])[0] > 0.);
+}
+
+/// A tower in a wind along the diagonal, which has two equal flanks.
+#[test]
+fn a_wake_across_the_cells_is_the_same_on_both_sides() {
+    const WIDE: usize = 4 * SIDE;
+    let sheet = Sheet::new([4, 4], [false, false], |x, z| Cell {
+        floor: if (12..15).contains(&x) && (12..15).contains(&z) {
+            1.
+        } else {
+            0.
+        },
+        ..Cell::default()
+    });
+    let half = 0.5_f64.sqrt();
+    let [drag, back] = [1., -1.].map(|sign| sheet.drag([sign * half, half]));
+    let mut calm = 0;
+    for (x, z) in (0..WIDE * WIDE).map(|i| (i % WIDE, i / WIDE)) {
+        let [a, b] = [drag[z * WIDE + x], drag[x * WIDE + z]];
+        assert!(
+            (a - b).abs() < 1e-9,
+            "{a} at {x}, {z} and {b} on the other flank"
+        );
+        calm += usize::from(a < 0.5);
+    }
+    assert!(calm > 20, "{calm} calm cells behind it");
+    assert!(back.iter().all(|share| share.is_finite()));
+}
+
+/// No wind blows inside a wall. In the lee of one there is little even under a truck.
+#[test]
+fn it_is_calm_inside_what_stands() {
+    let drag = |fences: [(usize, [f64; 2]); 2]| {
+        let sheet = Sheet::new([4, 1], [false, true], |x, _| Cell {
+            fence: fences.iter().find(|f| f.0 == x).map(|f| f.1),
+            ..Cell::default()
+        });
+        let drag = sheet.drag([1., 0.]);
+        fences.map(|(x, _)| drag[x])
+    };
+    let [wall, lee] = drag([(10, [2., 0.]), (20, [1., 0.5])]);
+    let [open, far] = drag([(10, [1., 0.5]), (50, [1., 0.5])]);
+    assert!(
+        wall == 0. && lee < 0.05,
+        "{wall} in a wall and {lee} behind it"
+    );
+    assert!(
+        (0.2..0.6).contains(&open) && far <= open,
+        "{open} under a floor, {far}"
+    );
+}
+
+/// Tiles behind a fence rest and wake again for hours. None of the snow there may be
+/// lent by a neighbour that never gives it.
+#[test]
+fn a_fence_catches_only_snow_that_came() {
+    let mut sheet = Sheet::new([20, 1], [false, true], |x, _| Cell {
+        snow: 16.5,
+        fence: (x == 100).then_some([0.56, 0.]),
+        ..Cell::default()
+    });
+    let mut drift = Drift::default();
+    sheet.expose(&mut drift, Time(0));
+    let hours = Time(0).ticks(60 * 3600 * 3);
+    let weather = Weather::steady(14., FRAC_PI_2, -8.);
+    sheet.blow(&mut drift, &weather, [Time(0), hours]);
+    let held = drift.held()[0];
+    assert!(held.abs() < 20., "{held} kg on the way after 3 hours");
+}

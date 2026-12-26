@@ -13,15 +13,78 @@
 use oxel_systems::GRAVITY;
 const KARMAN: f64 = 0.4;
 
-/// Grains fly on down to this share of the wind that starts dry loose ones
-/// (Bagnold 1941, 0.8 to 0.85 in the review of Kok and others 2012).
-const ON: f64 = 0.8;
+/// The numbers behind what flies.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LawParams {
+    /// Grains fly on down to this share of the wind that starts dry loose ones
+    /// (Bagnold 1941, 0.8 to 0.85 in the review of Kok and others 2012).
+    pub on: f64,
+    /// Size of drifted snow, m. Whatever fell, what flies is broken to 0.1 to 0.36
+    /// mm (Clifton and others 2006, Nishimura and others 1998).
+    pub snow: f64,
+    /// How much of the spare drag becomes load, for snow and for sand. For snow it
+    /// fits the drift that Nishimura and others 1998 measured in a tunnel, 0.42 u³
+    /// kg/m/s from 0.23 to 0.39 m/s. For sand it is the mean of three beaches and
+    /// dunes with 5.8 to 7.3 (Martin and Kok 2017).
+    pub carry: [f64; 2],
+    /// Roughness in m of snow at rest. In a tunnel it was 0.04 to 0.13 mm (Clifton
+    /// and others 2006).
+    pub rough: f64,
+    /// Mean height in grains of sand that flies, 138 to 218 in any wind (Martin and
+    /// Kok 2017).
+    pub hop: f64,
+    /// Way in m over which snow picks up, 13 to 26 over fields (Kobayashi 1972).
+    pub pick: f64,
+    /// Size in m of the grains of snow on the ground, the density in kg/m³ at which
+    /// their bond is as strong as their weight, and the power it grows with.
+    pub lies: f64,
+    pub bonds: [f64; 2],
+    /// Friction that starts natural snow, over the root of its weight (Clifton and
+    /// others 2006), and by how much more it takes once it had been wet (Li and
+    /// Pomeroy 1997).
+    pub starts: f64,
+    pub wetted: f64,
+    /// Roughness of the air under flying grains, over u²/2g (Owen 1964).
+    pub owen: f64,
+    /// Sight in m over open snow times the fifth power of the wind (Tabler 2003).
+    pub sight: f64,
+    /// Wind 10 m up in m/s that begins to raise dust from dry ground (Gillette and
+    /// Passi 1988), and the one in which one sees no more than a kilometre. That is
+    /// where a sandstorm begins for observers, but the wind for it is a guess.
+    pub dust: [f64; 2],
+    /// Speed in m/s at which small snow and dust fall. Guesses for grains of 80 and
+    /// of 40 µm.
+    pub falls: [f64; 2],
+}
+impl LawParams {
+    pub const CALIBRATED: Self = Self {
+        on: 0.8,
+        snow: 0.36e-3,
+        carry: [8.3, 6.3],
+        rough: 1e-4,
+        hop: 178.,
+        pick: 20.,
+        lies: 0.37e-3,
+        bonds: [350., 8.],
+        starts: 0.18,
+        wetted: 9.9 / 7.7,
+        owen: 0.021,
+        sight: 1.1e8,
+        dust: [6.5, 13.],
+        falls: [0.3, 0.1],
+    };
+}
+impl Default for LawParams {
+    fn default() -> Self {
+        Self::CALIBRATED
+    }
+}
+const P: LawParams = LawParams::CALIBRATED;
 
 /// What flies.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Grain {
-    /// Snow that has drifted some way. Whatever fell, what flies is broken to
-    /// 0.1 to 0.36 mm (Clifton and others 2006, Nishimura and others 1998).
+    /// Snow that has drifted some way.
     Snow,
     /// Quartz sand of so many metres across.
     Sand(f64),
@@ -31,7 +94,7 @@ impl Grain {
     /// m.
     pub fn diameter(self) -> f64 {
         match self {
-            Grain::Snow => 0.36e-3,
+            Grain::Snow => P.snow,
             Grain::Sand(diameter) => diameter,
         }
     }
@@ -42,32 +105,27 @@ impl Grain {
             Grain::Sand(_) => 2650.,
         }
     }
-    /// How much of the spare drag becomes load. For snow it fits the drift that
-    /// Nishimura and others 1998 measured in a tunnel, 0.42 u³ kg/m/s from 0.23
-    /// to 0.39 m/s. For sand it is the mean of three beaches and dunes with 5.8
-    /// to 7.3 (Martin and Kok 2017).
+    /// How much of the spare drag becomes load.
     fn carry(self) -> f64 {
         match self {
-            Grain::Snow => 8.3,
-            Grain::Sand(_) => 6.3,
+            Grain::Snow => P.carry[0],
+            Grain::Sand(_) => P.carry[1],
         }
     }
-    /// Roughness in m of a surface at rest. Snow in a tunnel had 0.04 to 0.13 mm
-    /// (Clifton and others 2006). Flat sand has a twelfth of its grain.
+    /// Roughness in m of a surface at rest. Flat sand has a twelfth of its grain.
     pub fn rough(self) -> f64 {
         match self {
-            Grain::Snow => 1e-4,
+            Grain::Snow => P.rough,
             Grain::Sand(diameter) => diameter / 12.,
         }
     }
     /// Mean height of what flies, m. It thins out upwards by a factor of e over
     /// each such height. For snow it is u²/(0.39 g), between the 0.36 and 0.42 of
-    /// Nishimura and others 1998. For sand it is 138 to 218 grains in any wind
-    /// (Martin and Kok 2017).
+    /// Nishimura and others 1998. For sand it is so many grains in any wind.
     pub fn hop(self, friction: f64) -> f64 {
         match self {
             Grain::Snow => friction * friction / (0.39 * GRAVITY),
-            Grain::Sand(diameter) => 178. * diameter,
+            Grain::Sand(diameter) => P.hop * diameter,
         }
     }
     /// Way in m over which a load that is too much for the wind settles by a
@@ -85,7 +143,7 @@ impl Grain {
     /// over that of the air (Andreotti and others 2010).
     pub fn pick(self, air: f64) -> f64 {
         match self {
-            Grain::Snow => 20.,
+            Grain::Snow => P.pick,
             Grain::Sand(diameter) => 2. * self.density() / air * diameter,
         }
     }
@@ -129,24 +187,23 @@ impl Snow {
     /// guess between those two.
     pub fn of(density: f64, celsius: f64, wetted: bool) -> Self {
         Self {
-            grain: 0.37e-3,
-            bond: (density / 350.).powi(8),
+            grain: P.lies,
+            bond: (density / P.bonds[0]).powf(P.bonds[1]),
             celsius,
             wetted,
         }
     }
-    /// 0.18 is the fit of Clifton and others 2006 to natural snow in a tunnel.
-    /// Snow that had been wet took 9.9 m/s of wind instead of 7.7 (Li and
-    /// Pomeroy 1997).
+    /// The wind that starts it and that keeps it going. Snow that had been wet took
+    /// 9.9 m/s of wind instead of 7.7 (Li and Pomeroy 1997).
     pub fn surface(&self, air: f64) -> Surface {
         let ice = Grain::Snow.density();
         let weight = (ice - air) / air * GRAVITY * self.grain * (1. + self.bond);
-        let held = if self.wetted { 9.9 / 7.7 } else { 1. };
+        let held = if self.wetted { P.wetted } else { 1. };
         Surface {
             grain: Grain::Snow,
-            start: 0.18 * weight.sqrt() * sticky(self.celsius) * held,
+            start: P.starts * weight.sqrt() * sticky(self.celsius) * held,
             // Nishimura and others 1998 found 0.15 m/s at -18 C.
-            keep: ON * Grain::Snow.loose(air) * sticky(self.celsius) / sticky(-18.),
+            keep: P.on * Grain::Snow.loose(air) * sticky(self.celsius) / sticky(-18.),
         }
     }
 }
@@ -170,7 +227,7 @@ impl Surface {
         Self {
             grain,
             start: dry * (1. + 1.21 * water.max(0.).powf(0.68)).sqrt(),
-            keep: ON * dry,
+            keep: P.on * dry,
         }
     }
     /// What a steady wind carries over it in kg/s for each metre across, once it
@@ -191,7 +248,7 @@ impl Surface {
         }
         // Each round comes closer by a factor of ten.
         (0..4).fold(still, |u, _| {
-            over((0.021 * u * u / (2. * GRAVITY)).max(self.grain.rough()))
+            over((P.owen * u * u / (2. * GRAVITY)).max(self.grain.rough()))
         })
     }
 }
@@ -207,5 +264,22 @@ pub fn water_percent(pores: f64, heap: f64) -> f64 {
 /// sees 1.1e8/U⁵ metres far (Tabler 2003, eq. 3.5), and there a dark thing has a
 /// fiftieth of its contrast left.
 pub fn haze_of_snow(speed: f64) -> f64 {
-    50_f64.ln() * speed.powi(5) / 1.1e8
+    50_f64.ln() * speed.powi(5) / P.sight
+}
+
+/// The same for the dust that a wind raises from open dry sand. What rises grows
+/// with U⁴ (1 - Uₜ/U) (Gillette and Passi 1988), and the wind that rises with it
+/// thins it out by U.
+pub fn haze_of_sand(speed: f64) -> f64 {
+    let [starts, storm] = P.dust;
+    let raised = |speed: f64| speed.powi(2) * (speed - starts).max(0.);
+    50_f64.ln() / 1000. * raised(speed) / raised(storm)
+}
+
+/// How much of what hangs in the air hangs `high` metres up, over that at `eye`
+/// metres. It falls with a power of the height that is the speed of fall over 0.4
+/// friction speeds, for snow (Budd, Dingle and Radok 1966) as for dust.
+pub fn aloft(grain: Grain, friction: f64, [eye, high]: [f64; 2]) -> f64 {
+    let falls = P.falls[usize::from(!matches!(grain, Grain::Snow))];
+    (high / eye).powf(-falls / (KARMAN * friction))
 }

@@ -1,79 +1,329 @@
 //! What a player sees of it. Snakes of snow or sand stream over the ground, and
-//! in a strong wind a veil hangs above the snow. It is a picture of the load that
-//! the wind carries anyway, so no grain leaves the ground for it.
-use crate::law::{Grain, Snow, Surface, haze_of_snow};
+//! in a strong wind a veil of snow or dust hangs above it. It is a picture of the
+//! load that the wind carries anyway, so no grain leaves the ground for it.
+//!
+//! Nothing here changes at once. The wind that it goes by follows the real one
+//! within a second or so, and what the ground gives runs smoothly from place to
+//! place and from one look at it to the next.
+use crate::law::{Grain, Snow, Surface, aloft, haze_of_sand, haze_of_snow};
 use crate::sweep::SAND;
-use crate::{CELL, Drifts, Lies, SIDE};
+use crate::system::{State, lies};
+use crate::{CELL, Drifts, Lies, SIDE, Weather};
 use oxel_ground::{Covering, Domain, Location, Material, Particle};
-use oxel_systems::Time;
+use oxel_systems::{Air, Field, Time};
 use std::collections::HashMap;
 use std::f64::consts::{PI, TAU};
+use std::hash::{BuildHasherDefault, Hasher};
 
-/// Snakes live in squares of so many cells, and show up to so many metres away.
-///
-/// Those of sand are 0.2 m wide and a metre apart in any wind (Baas and Sherman
-/// 2005, https://doi.org/10.1029/2004JF000270), and those of snow 0.1 to 0.2 m
-/// wide. Here one is 6 m long, and so there is one to 6 m². Real ones reach further
-/// than 50 m, but here they overlap.
-const SQUARE: i128 = 24;
-const NEAR: f64 = 26.;
-/// Seconds from the birth to the end of one.
-const LASTS: f64 = 4.;
-/// Balls of haze in a snake, their deviation and the way between two, m.
-const BEADS: usize = 22;
-const BEAD: f64 = 0.1;
-const APART: f64 = 0.27;
-/// Way in m to both sides and length in m of its bends. A guess by eye.
-const BENDS: [f64; 2] = [0.2, 4.5];
-/// Grains hop on over ground that gives none, and show there when loose ground lies
-/// so many metres upwind.
-const UPWIND: [f64; 5] = [0., 4., 10., 20., 40.];
-/// The same for the veil. Its balls overlap, and it is densest at the ground.
-const FIELD: i128 = 40;
-const FAR: f64 = 50.;
-const BALL: f64 = 1.7;
-const DRIFTS: f64 = 15.;
-/// Height of a driver's eye, m.
-const EYE: f64 = 1.5;
-/// A veil that takes less than this from a ray does not show, 1/m. One sees for
-/// more than a kilometre through it.
-const THIN: f64 = 3e-3;
+/// A pattern of balls that travels with the air.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LayerParams {
+    /// There is one in each square of so many cells.
+    pub square: i128,
+    /// They show up to so many metres away.
+    pub far: f64,
+    /// Seconds from the birth to the end of one.
+    pub lasts: f64,
+}
+
+/// The numbers behind the picture of the drift. Lengths are in m, times in s.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SeenParams {
+    /// Snakes of sand are 0.2 m wide and a metre apart in any wind (Baas and Sherman
+    /// 2005, https://doi.org/10.1029/2004JF000270), and those of snow 0.1 to 0.2 m
+    /// wide. Here one is 4 to 8 m long, and so there is one to 11 m². Real ones
+    /// reach further, but here they overlap.
+    pub snakes: LayerParams,
+    /// Least and greatest deviation of a ball in a snake. In between it goes with the
+    /// height that grains hop to.
+    pub beads: [f64; 2],
+    /// Way from one ball to the next in deviations. At 2 their sum swings by 1.4 %,
+    /// at 2.7 by 13 %.
+    pub apart: f64,
+    /// Deviation at both ends of a snake over that in its middle.
+    pub tapers: f64,
+    /// Power of the way along a snake that makes its tail longer than its head.
+    pub trails: f64,
+    /// Way to both sides and length of its bends, and by how many radians they run
+    /// along it in a second at most. A guess by eye.
+    pub bends: [f64; 2],
+    pub sways: f64,
+    /// Snakes are faster or slower than the mean by up to this share.
+    pub paces: f64,
+    /// Speed of snakes over that of the wind 10 m up, some centimetres over a ground
+    /// of a millimetre.
+    pub low: f64,
+    /// The veil at the ground, where it is densest, and its softer upper part. Its
+    /// balls overlap.
+    pub veils: [LayerParams; 2],
+    /// Heights of their middles over the ground, and their deviations.
+    pub heights: [f64; 2],
+    pub balls: [f64; 2],
+    /// Height of a driver's eye.
+    pub eye: f64,
+    /// Power of height that the wind grows with (Tabler 2003, eq. 3.3).
+    pub shear: f64,
+    /// A veil that takes less than this from a ray does not show, 1/m. One sees for
+    /// more than a kilometre through it. It comes in from half of that on.
+    pub thin: f64,
+    /// Width of the dust in the veil over sand.
+    pub dust: f64,
+    /// Time in which the wind of the picture follows that at the eye.
+    pub follows: f64,
+    /// Strongest gusts over the mean wind. Loose ground gives grains when these can
+    /// lift them, and does so little by little within such a share of that wind.
+    pub gusts: f64,
+    pub ramp: f64,
+    /// Ways over which snakes and the veil thin out by a factor of e over ground
+    /// that gives nothing. A guess: what hops goes on for some tens of metres over
+    /// ice, and what hangs in the air for longer.
+    pub fetches: [f64; 2],
+    /// Ways over which loose ground fills them up again and water swallows them.
+    pub fills: f64,
+    pub drowns: f64,
+    /// It looks at the ground anew after so long, and up to twice as long.
+    pub known: f64,
+    /// Times in which it follows what it has found, in supply and in height.
+    pub eases: [f64; 2],
+    /// It forgets what nobody asked for in so long.
+    pub forgets: f64,
+    /// Share of a whole snake or ball below which it is not worth drawing.
+    pub faint: f64,
+}
+impl SeenParams {
+    pub const CALIBRATED: Self = Self {
+        snakes: LayerParams {
+            square: 24,
+            far: 23.,
+            lasts: 4.,
+        },
+        beads: [0.11, 0.24],
+        apart: 2.,
+        tapers: 0.7,
+        trails: 1.4,
+        bends: [0.2, 4.5],
+        sways: 0.7,
+        paces: 0.15,
+        low: 0.4,
+        veils: [
+            LayerParams {
+                square: 40,
+                far: 50.,
+                lasts: 15.,
+            },
+            LayerParams {
+                square: 80,
+                far: 60.,
+                lasts: 15.,
+            },
+        ],
+        heights: [0., 6.],
+        balls: [1.7, 4.5],
+        eye: 1.5,
+        shear: 1. / 7.,
+        thin: 3e-3,
+        dust: 4e-5,
+        follows: 1.2,
+        gusts: 1.2,
+        ramp: 0.05,
+        fetches: [70., 140.],
+        fills: 8.,
+        drowns: 3.,
+        known: 1.,
+        eases: [0.5, 0.3],
+        forgets: 8.,
+        faint: 3e-3,
+    };
+}
+impl Default for SeenParams {
+    fn default() -> Self {
+        Self::CALIBRATED
+    }
+}
+const P: SeenParams = SeenParams::CALIBRATED;
+
+/// Balls in a snake, and places along it where it looks at the ground.
+const BEADS: usize = 16;
+const NODES: usize = 5;
 /// Colder than this in °C snow sticks no less.
 const COLDEST: f64 = -27.;
 /// Patterns of a renderer repeat after so many metres, see [`Particle::drift`].
 const LAP: f64 = 2304.;
+/// Ways up the wind at which it looks for ground that gives grains, m. From the
+/// fourth on it looks at a coarser grid.
+const UPWIND: [f64; 7] = [0., 4.5, 10., 20., 40., 80., 160.];
+const COARSE: usize = 3;
 
-/// What gives grains is known for one cell in each square of so many, for this many
-/// seconds and up to twice as long.
-const PATCH: i128 = 16;
-const KNOWN: f64 = 1.;
-
-/// How far the air has come since the world began to show it, m: right over the
-/// ground, and at the height of the eye.
+/// How a snake lies in the wind of one tick.
+#[derive(Clone, Copy, Debug)]
+struct Stream {
+    /// Where the wind blows to, of length one.
+    way: [f64; 2],
+    /// Speed of the snakes, m/s, and the way between two balls, m.
+    low: f64,
+    apart: f64,
+}
+/// The wind that the picture goes by, and how far the air has come since the world
+/// began to show it, m: right over the ground, and in both parts of the veil.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Come {
     at: Option<Time>,
+    /// 10 m up, m/s.
+    wind: Option<[f64; 2]>,
+    streams: Option<[Stream; 2]>,
     low: [f64; 2],
-    high: [f64; 2],
+    veils: [[f64; 2]; 2],
 }
-/// What lay on the patches of ground around the eye when they were looked at last, and
-/// until when that counts. So land that gives nothing costs next to nothing.
+
+/// Places on a grid are asked for thousands of times in a tick.
 #[derive(Default)]
-pub(crate) struct Known(HashMap<[i128; 2], (Time, Lies)>);
-impl Known {
-    /// What lies about there.
-    fn lies(&mut self, at: Location, now: Time, look: impl FnOnce([i128; 2]) -> Lies) -> Lies {
-        let patch = at.cell.map(|c| c.div_euclid(PATCH));
-        let fresh = self.0.get(&patch).filter(|(until, _)| *until > now);
-        if let Some((_, lies)) = fresh {
-            return *lies;
+struct Mix(u64);
+impl Hasher for Mix {
+    fn write(&mut self, bytes: &[u8]) {
+        for part in bytes.chunks(8) {
+            let mut word = [0; 8];
+            word[..part.len()].copy_from_slice(part);
+            self.0 = (self.0 ^ u64::from_le_bytes(word)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            self.0 ^= self.0 >> 29;
         }
-        let lies = look(patch.map(|k| k * PATCH + PATCH / 2));
-        // Not all of them come up again in the same tick.
-        let until = now.after(KNOWN * (1. + dice(patch, 0, 6)));
-        self.0.insert(patch, (until, lies));
-        lies
     }
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+/// What was found at a place of a grid, and how much of it shows by now.
+#[derive(Clone, Copy)]
+struct Node<const N: usize> {
+    /// When it has to look again, and when somebody asked last.
+    until: Time,
+    asked: Time,
+    found: [f64; N],
+    shows: [f64; N],
+}
+/// Numbers that are known at one cell in each square of so many. Between these they
+/// run evenly, and in time they follow what is found.
+struct Grid<const N: usize> {
+    wide: i128,
+    eases: f64,
+    nodes: HashMap<[i64; 2], Node<N>, BuildHasherDefault<Mix>>,
+}
+impl<const N: usize> Grid<N> {
+    fn new(wide: usize, eases: f64) -> Self {
+        Self {
+            wide: wide as i128,
+            eases,
+            nodes: HashMap::default(),
+        }
+    }
+    fn at(
+        &mut self,
+        at: Location,
+        now: Time,
+        look: &mut impl FnMut([i128; 2]) -> [f64; N],
+    ) -> [f64; N] {
+        let wide = self.wide;
+        let from = at.cell.map(|c| c - wide / 2);
+        let first = from.map(|c| c.div_euclid(wide));
+        let part = [0, 1]
+            .map(|k| (from[k].rem_euclid(wide) as f64 + at.local[2 * k] / CELL) / wide as f64);
+        let mut sum = [0.; N];
+        for (i, j) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            let share = [i, j].map(|end| end as f64);
+            let share = [0, 1].map(|k| 1. - (share[k] - part[k]).abs());
+            let shows = self.node([first[0] + i, first[1] + j], now, look);
+            (0..N).for_each(|n| sum[n] += share[0] * share[1] * shows[n]);
+        }
+        sum
+    }
+    fn node(
+        &mut self,
+        key: [i128; 2],
+        now: Time,
+        look: &mut impl FnMut([i128; 2]) -> [f64; N],
+    ) -> [f64; N] {
+        let cell = key.map(|k| k * self.wide + self.wide / 2);
+        // Not all of them come up again in the same tick.
+        let until = || now.after(P.known * (1. + dice(key, 0, 6)));
+        let node = self.nodes.entry(key.map(|k| k as i64)).or_insert_with(|| {
+            let found = look(cell);
+            Node {
+                until: until(),
+                asked: now,
+                found,
+                shows: found,
+            }
+        });
+        if node.asked == now {
+            return node.shows;
+        }
+        if node.until <= now {
+            (node.found, node.until) = (look(cell), until());
+        }
+        let share = nearer(Time(now.0 - node.asked.0).seconds(), self.eases);
+        for (shows, found) in node.shows.iter_mut().zip(node.found) {
+            *shows += share * (found - *shows);
+        }
+        node.asked = now;
+        node.shows
+    }
+    fn forget(&mut self, before: Time) {
+        self.nodes.retain(|_, node| node.asked >= before);
+    }
+}
+
+/// What is known of the ground around the eye. So land that gives nothing costs next
+/// to nothing.
+pub(crate) struct Known {
+    chart: u32,
+    /// Shares of the ground that give snow and sand in this wind, and of water. The
+    /// second one is coarser.
+    gives: [Grid<3>; 2],
+    /// Snow and sand that fly there, over as much as the wind can carry: right over
+    /// the ground, then in the veil.
+    flies: Grid<4>,
+    /// Elevation, m.
+    tops: Grid<1>,
+    /// When it last forgot something.
+    tidied: Time,
+}
+impl Default for Known {
+    fn default() -> Self {
+        Self {
+            chart: 0,
+            gives: [Grid::new(SIDE, 0.), Grid::new(4 * SIDE, 0.)],
+            // The same squares as the tiles of the drift.
+            flies: Grid::new(SIDE, P.eases[0]),
+            tops: Grid::new(SIDE / 2, P.eases[1]),
+            tidied: Time(0),
+        }
+    }
+}
+impl Known {
+    /// Drop what lies behind, some of it at a time.
+    fn tidy(&mut self, now: Time) {
+        if now >= self.tidied && now < self.tidied.after(0.5 * P.forgets) {
+            return;
+        }
+        self.tidied = now;
+        let before = now.after(-P.forgets);
+        self.gives.iter_mut().for_each(|grid| grid.forget(before));
+        self.flies.forget(before);
+        self.tops.forget(before);
+    }
+}
+
+/// Share of the way to a goal that one comes in a while.
+fn nearer(dt: f64, eases: f64) -> f64 {
+    if eases > 0. {
+        1. - (-dt / eases).exp()
+    } else {
+        1.
+    }
+}
+/// From 0 to 1 without a kink.
+fn smooth(x: f64) -> f64 {
+    let x = x.clamp(0., 1.);
+    x * x * (3. - 2. * x)
 }
 
 /// Numbers from 0 to 1 that look random, and are the same whenever asked.
@@ -99,24 +349,27 @@ struct Square {
 /// Those around the eye.
 fn squares(
     eye: Location,
-    wide: i128,
-    far: f64,
+    layer: LayerParams,
     come: [f64; 2],
     now: f64,
-    lasts: f64,
-) -> Vec<Square> {
+) -> impl Iterator<Item = Square> {
+    let LayerParams {
+        square: wide,
+        far,
+        lasts,
+    } = layer;
     let whole = come.map(|m| (m / CELL).floor());
     let part = [0, 1].map(|k| come[k] - whole[k] * CELL);
     let middle = [0, 1].map(|k| (eye.cell[k] - whole[k] as i128).div_euclid(wide));
     let reach = (far / (wide as f64 * CELL)).ceil() as i128;
-    let keys = (-reach..=reach).flat_map(|z| (-reach..=reach).map(move |x| [x, z]));
-    let one = |[x, z]: [i128; 2]| {
+    let keys = (-reach..=reach).flat_map(move |z| (-reach..=reach).map(move |x| [x, z]));
+    let one = move |[x, z]: [i128; 2]| {
         let key = [middle[0] + x, middle[1] + z];
         let clock = now / lasts + dice(key, 0, 1);
         let (life, age) = (clock.floor() as i64, clock.fract());
         let place = |k: usize| dice(key, life, 2 + k as u64) * wide as f64 * CELL + part[k];
         let corner = Location {
-            chart: 0,
+            chart: eye.chart,
             cell: [0, 1].map(|k| key[k] * wide + whole[k] as i128),
             local: [0.; 3],
         };
@@ -132,41 +385,65 @@ fn squares(
             middle,
         }
     };
-    keys.map(one).filter(|s| s.shows > 0.).collect()
+    keys.map(one).filter(|s| s.shows > P.faint)
+}
+impl Square {
+    fn name(&self, k: usize) -> u32 {
+        (self.dice(10 + k as u64) * f64::from(u32::MAX)) as u32
+    }
+    fn dice(&self, which: u64) -> f64 {
+        dice(self.key, self.life, which)
+    }
+    /// How much of snow and of sand it shows, when so much of each flies there. Most
+    /// have only one of them, and the more of a kind there is the more squares have
+    /// that.
+    fn kinds(&self, [snow, sand]: [f64; 2]) -> [f64; 2] {
+        let all = snow + sand;
+        if all <= P.faint {
+            return [0.; 2];
+        }
+        let snowy = smooth((snow / all - 0.9 * self.dice(5)) / 0.1);
+        [all * snowy, all * (1. - snowy)]
+    }
+    /// Where a ball of a snake lies seen from its middle, `along` balls to the front.
+    fn bead(&self, stream: &Stream, along: f64, age: f64) -> [f64; 2] {
+        let [x, z] = stream.way;
+        let faster = P.paces * (2. * self.dice(7) - 1.) * stream.low;
+        let turn = TAU * self.dice(4) + P.sways * (2. * self.dice(8) - 1.) * age;
+        let on = along * stream.apart;
+        let off = P.bends[0] * (TAU * on / P.bends[1] + turn).sin();
+        let on = on + faster * (age - 0.5 * P.snakes.lasts);
+        [on * x - off * z, on * z + off * x]
+    }
 }
 
 /// A round ball of haze whose grains cover so many m² altogether.
 struct Ball {
     at: Location,
-    speed: [f64; 2],
+    pace: [f64; 2],
+    /// Speed of the air that it rides on, and how far that has come.
+    breeze: [f64; 2],
     come: [f64; 2],
     wide: f64,
     area: f64,
     grain: Grain,
+    /// Width in m of the grains or of what hangs with them.
+    size: f64,
     id: u32,
     age: f64,
 }
 impl Ball {
     fn picture(&self) -> Particle {
-        let size = match self.grain {
-            // Any size gives the same picture. What flies high has about this one.
-            Grain::Snow => 1e-4,
-            Grain::Sand(diameter) => diameter,
-        };
-        let pace = [self.speed[0] as f32, 0., self.speed[1] as f32];
         let snow = matches!(self.grain, Grain::Snow);
+        let flat = |[x, z]: [f64; 2]| [x as f32, 0., z as f32];
         Particle {
             position: self.at,
-            velocity: [self.speed[0], 0., self.speed[1]],
-            pace,
-            breeze: pace,
-            drift: [
-                self.come[0].rem_euclid(LAP) as f32,
-                0.,
-                self.come[1].rem_euclid(LAP) as f32,
-            ],
-            radius: (0.75 / PI * self.area * size / 1.5).cbrt() as f32,
-            drop_diameter: size as f32,
+            velocity: [self.pace[0], 0., self.pace[1]],
+            pace: flat(self.pace),
+            breeze: flat(self.breeze),
+            drift: flat(self.come.map(|m| m.rem_euclid(LAP))),
+            radius: (0.75 / PI * self.area * self.size / 1.5).cbrt() as f32,
+            drop_diameter: self.size as f32,
             scatter: self.wide as f32,
             haze: true,
             material: if snow { Material::Snow } else { Material::Sand },
@@ -177,6 +454,18 @@ impl Ball {
             ..Particle::default()
         }
     }
+}
+/// Any size gives the same picture of snow. What flies high has about this one.
+const FLAKE: f64 = 1e-4;
+
+/// One kind of grain in the wind of this tick.
+struct Kind {
+    /// Loose ground under grains that fly already.
+    on: Surface,
+    /// Friction speed of the strongest gusts over ground at rest.
+    still: f64,
+    /// Mean load of the wind that the drift goes by, kg/m/s.
+    open: f64,
 }
 
 impl Drifts {
@@ -196,178 +485,359 @@ impl Drifts {
     /// ```
     pub fn show(&self, world: &mut Domain, eye: Location) {
         let now = world.graph().now();
-        let mut known = std::mem::take(&mut world.graph_mut().edit(&self.state).known);
-        let (seen, come) = self.picture(world, eye, now, &mut known);
-        // Nobody asks again for what lies behind.
-        if known.0.len() > 20_000 || seen.is_empty() && come.at.is_none() {
-            known.0.clear();
-        }
-        {
+        let (mut come, mut known, mut seen) = {
             let mut state = world.graph_mut().edit(&self.state);
-            (state.come, state.known) = (come, known);
+            let state = &mut *state;
+            (
+                state.come,
+                std::mem::take(&mut state.known),
+                std::mem::take(&mut state.picture),
+            )
+        };
+        if known.chart != eye.chart {
+            known = Known {
+                chart: eye.chart,
+                ..Known::default()
+            };
         }
-        world.show(seen);
+        self.picture(world, eye, now, &mut come, &mut known, &mut seen);
+        known.tidy(now);
+        world.show(seen.drain(..));
+        let mut state = world.graph_mut().edit(&self.state);
+        state.eye = Some(eye);
+        (state.come, state.known, state.picture) = (come, known, seen);
     }
     fn picture(
         &self,
         world: &Domain,
         eye: Location,
         now: Time,
+        come: &mut Come,
         known: &mut Known,
-    ) -> (Vec<Particle>, Come) {
+        seen: &mut Vec<Particle>,
+    ) {
         let state = world.graph().look(&self.state);
-        let mut come = state.come;
-        let last = come.at.replace(now).unwrap_or(now);
-        let mut seen = vec![];
-        let Some(weather) = state.weather.as_ref().filter(|w| super::system::windy(w)) else {
-            return (seen, come);
-        };
-        // Most of the time the wind is too weak for the loosest ground there is, and
-        // then nobody has to look at what lies around.
-        let top = weather.speeds.iter().fold(0_f64, |a, &b| a.max(b));
-        let loosest = [
-            Snow::of(0., COLDEST, false).surface(weather.air),
-            Surface::sand(SAND, 0., weather.air),
-        ];
-        if loosest.iter().all(|s| s.friction(top, 10.) < s.start) {
-            return (seen, come);
-        }
         let air = world.ports().air;
         let air = world.graph().look(&air);
-        let dt = Time(now.0 - last.0).seconds();
-        let mean = weather.speeds.iter().sum::<f64>() / weather.speeds.len() as f64;
-        // Some centimetres up over a ground of a millimetre, and at the eye (Tabler
-        // 2003, eq. 3.3).
-        let [low, high] = [0.4, (EYE / 10_f64).powf(1. / 7.)].map(|share| share * mean);
-        for k in 0..2 {
-            come.low[k] += low * dt * weather.way[k];
-            come.high[k] += high * dt * weather.way[k];
+        let last = come.at.replace(now).unwrap_or(now);
+        let dt = Time(now.0 - last.0).seconds().max(0.);
+        let here = air.at(eye, 10., now);
+        let blows = [here.wind[0], here.wind[2]];
+        let old = come.wind.unwrap_or(blows);
+        let share = nearer(dt, P.follows);
+        let wind = [0, 1].map(|k| old[k] + share * (blows[k] - old[k]));
+        come.wind = Some(wind);
+        let before = come.streams.take();
+
+        // Most of the time the wind is too weak for the loosest ground there is, and
+        // then nobody has to look at what lies around.
+        let speed = wind[0].hypot(wind[1]);
+        let thick = here.density();
+        let sand = Surface::sand(SAND, 0., thick);
+        let snow = |celsius: f64| Snow::of(0., celsius, false).surface(thick);
+        let keeps = |s: Surface| s.friction(speed * P.gusts, 10.) >= s.keep;
+        if speed <= 0. || !keeps(snow(COLDEST)) && !keeps(sand) {
+            return;
         }
-        let gust = |at: Location| {
-            let air = air.at(at, 10., now);
-            air.wind[0].hypot(air.wind[2])
+        let celsius = here.temperature - 273.15;
+        let scene = Scene {
+            world,
+            state: &state,
+            air: &air,
+            eye,
+            now,
+            dt,
+            speed,
+            way: wind.map(|k| k / speed),
+            before,
+            fresh: speed - blows[0].hypot(blows[1]),
+            thick,
+            warm: smooth(celsius + 0.5),
+            kinds: [snow(celsius), sand]
+                .map(|loose| Kind::new(loose, speed, state.weather.as_ref())),
         };
-        let [x, z] = weather.way;
-        // The ground that gives what flies there, if this wind takes some of it.
-        // Whatever lands in water stays.
-        let mut gives = |at: Location| -> Option<Surface> {
-            let mut lies = |m: f64| {
-                let there = at.translated([-m * x, 0., -m * z]);
-                known.lies(there, now, |cell| {
-                    super::system::lies(&world.cover(cell), weather.air)
-                })
-            };
-            UPWIND
-                .iter()
-                .map(|&m| lies(m))
-                .take_while(|l| !matches!(l, Lies::Water))
-                .find_map(|l| match l {
-                    Lies::Loose { surface, .. } => {
-                        Some(surface).filter(|s| s.friction(top, 10.) >= s.start)
-                    }
-                    _ => None,
-                })
-        };
-        let up = |at: Location, height: f64| {
-            let [x, _, z] = at.local;
-            Location {
-                local: [x, height, z],
-                ..at
-            }
-        };
-        let clock = now.seconds();
-        for square in squares(eye, SQUARE, NEAR, come.low, clock, LASTS) {
-            let at = square.middle;
-            let Some(surface) = gives(at) else { continue };
-            let here = world.cover(at.cell);
-            if matches!(here.what, Covering::Water) {
-                continue;
-            }
-            let on = Surface {
-                start: surface.keep,
-                ..surface
-            };
-            let carried = |speed: f64| on.load(on.friction(speed, 10.), weather.air);
-            // Behind a wall there is less than on open ground.
-            let kind = usize::from(!matches!(surface.grain, Grain::Snow));
-            let tile = at.cell.map(|c| c.div_euclid(SIDE as i128));
-            let shelter = state.drift.holds(tile).then(|| {
-                let open = weather.speeds.iter().map(|&v| carried(v)).sum::<f64>();
-                state.drift.load(tile)[kind] * weather.speeds.len() as f64 / open
-            });
-            let load = carried(gust(at)) * shelter.unwrap_or(1.).min(2.);
-            if load.is_nan() || load <= 0. {
-                continue;
-            }
-            let wide = SQUARE as f64 * CELL;
-            let kg = load / low * wide * wide * square.shows;
-            // m² of grains, which is what stops light.
-            let area = 1.5 * kg / (surface.grain.density() * surface.grain.diameter());
-            let along = |k: usize| (k as f64 - 0.5 * (BEADS - 1) as f64) * APART;
-            // The ground at both ends, so that it follows a slope.
-            let place =
-                |way: f64, off: f64| at.translated([way * x - off * z, 0., way * z + off * x]);
-            let [back, front] =
-                [along(0), along(BEADS - 1)].map(|s| world.cover(place(s, 0.).cell).top);
-            let turn = TAU * dice(square.key, square.life, 4);
-            for k in 0..BEADS {
-                let way = along(k);
-                let off = BENDS[0] * (TAU * way / BENDS[1] + turn).sin();
-                let part = (k as f64 + 0.5) / BEADS as f64;
-                let top = if part < 0.5 {
-                    back + 2. * part * (here.top - back)
-                } else {
-                    here.top + (2. * part - 1.) * (front - here.top)
-                };
-                // Half of the ball lies below the ground.
-                let ball = Ball {
-                    at: up(place(way, off), top),
-                    speed: [low * x, low * z],
-                    come: come.low,
-                    wide: BEAD,
-                    area: 2. * area * 2. * (PI * part).sin().powi(2) / BEADS as f64,
-                    grain: surface.grain,
-                    id: name(&square, k),
-                    age: square.age,
-                };
-                seen.push(ball.picture());
-            }
-        }
-        // What hangs in the air does not follow each gust, and how far one sees was
-        // measured in mean winds.
-        let haze = haze_of_snow(mean);
-        if haze < THIN {
-            return (seen, come);
-        }
-        for square in squares(eye, FIELD, FAR, come.high, clock, DRIFTS) {
-            let at = square.middle;
-            if !gives(at).is_some_and(|s| matches!(s.grain, Grain::Snow)) {
-                continue;
-            }
-            let here = world.cover(at.cell);
-            let wide = FIELD as f64 * CELL;
-            let ball = Ball {
-                at: up(at, here.top),
-                speed: [high * x, high * z],
-                come: come.high,
-                wide: BALL,
-                // The mean over the square at the height of the eye is `haze`.
-                area: haze
-                    * wide
-                    * wide
-                    * TAU.sqrt()
-                    * BALL
-                    * (0.5 * (EYE / BALL).powi(2)).exp()
-                    * square.shows,
-                grain: Grain::Snow,
-                id: name(&square, BEADS),
-                age: square.age,
-            };
-            seen.push(ball.picture());
-        }
-        (seen, come)
+        scene.snakes(come, known, seen);
+        scene.veils(come, known, seen);
     }
 }
-fn name(square: &Square, k: usize) -> u32 {
-    (dice(square.key, square.life, 10 + k as u64) * f64::from(u32::MAX)) as u32
+
+/// What the picture of one tick goes by.
+struct Scene<'a> {
+    world: &'a Domain,
+    state: &'a State,
+    air: &'a Field<Air>,
+    eye: Location,
+    now: Time,
+    /// Seconds since the last picture.
+    dt: f64,
+    /// The wind 10 m up that the picture goes by: speed in m/s and where it blows to.
+    speed: f64,
+    way: [f64; 2],
+    /// Snakes in the last picture.
+    before: Option<[Stream; 2]>,
+    /// How much that wind is ahead of the one that blows at the eye, m/s.
+    fresh: f64,
+    /// Density of the air, kg/m³.
+    thick: f64,
+    /// 1 from half a degree above the melting point on, and 0 from half a degree
+    /// below it down.
+    warm: f64,
+    /// Snow and sand.
+    kinds: [Kind; 2],
+}
+/// Which of the kinds a grain is.
+fn kind(grain: Grain) -> usize {
+    usize::from(!matches!(grain, Grain::Snow))
+}
+impl Kind {
+    fn new(loose: Surface, speed: f64, held: Option<&Weather>) -> Self {
+        let rest = Surface {
+            start: f64::INFINITY,
+            ..loose
+        };
+        let on = Surface {
+            start: loose.keep,
+            ..loose
+        };
+        let open = held.map_or(0., |w| {
+            let loads = w
+                .speeds
+                .iter()
+                .map(|&v| on.load(on.friction(v, 10.), w.air));
+            loads.sum::<f64>() / w.speeds.len() as f64
+        });
+        Self {
+            on,
+            still: rest.friction(speed * P.gusts, 10.),
+            open,
+        }
+    }
+}
+impl Scene<'_> {
+    /// Shares of the ground at a cell that give snow and sand, and of water.
+    fn gives(&self, cell: [i128; 2]) -> [f64; 3] {
+        let cover = self.world.cover(cell);
+        let Lies::Loose { surface, .. } = lies(&cover, self.thick) else {
+            let water = matches!(cover.what, Covering::Water);
+            return [0., 0., f64::from(u8::from(water))];
+        };
+        let which = kind(surface.grain);
+        let mut gives = [0.; 3];
+        gives[which] = smooth(0.5 + 0.5 * (self.kinds[which].still / surface.start - 1.) / P.ramp);
+        if let Covering::Snow { wet, .. } = cover.what {
+            // Snow sticks together in the rain and when it thaws, whatever the wind. As
+            // with sand, none of it flies any more once drops have hit half of the land.
+            let wet = if wet { 1. } else { smooth(2. * self.state.wet) };
+            gives[which] *= 1. - self.warm * wet;
+        }
+        gives
+    }
+    /// Snow and sand that fly at a place over as much as this wind can carry: right
+    /// over the ground, and in the veil.
+    fn flies(&self, known: &mut Known, at: Location) -> [[f64; 2]; 2] {
+        let Known { gives, flies, .. } = known;
+        let mut look = |cell: [i128; 2]| {
+            let middle = Location {
+                cell,
+                local: [0.; 3],
+                ..self.eye
+            };
+            let found = std::array::from_fn(|i| {
+                let [x, z] = self.way.map(|k| -k * UPWIND[i]);
+                let grid = &mut gives[usize::from(i >= COARSE)];
+                let there = middle.translated([x, 0., z]);
+                grid.at(there, self.now, &mut |cell| self.gives(cell))
+            });
+            let [low, veil] = P.fetches.map(|fetch| arrives(&found, fetch));
+            // Behind a wall there is less than on open ground. A tile that the wind
+            // has not worked on yet says nothing.
+            let tile = cell.map(|c| c.div_euclid(SIDE as i128));
+            let shelter = |which: usize| {
+                let open = self.kinds[which].open;
+                if open > 0. && self.state.drift.stepped(tile) {
+                    (self.state.drift.load(tile)[which] / open).min(2.)
+                } else {
+                    1.
+                }
+            };
+            [low[0] * shelter(0), low[1] * shelter(1), veil[0], veil[1]]
+        };
+        let [a, b, c, d] = flies.at(at, self.now, &mut look);
+        [[a, b], [c, d]]
+    }
+    fn top(&self, known: &mut Known, at: Location) -> f64 {
+        let mut look = |cell| [self.world.cover(cell).top];
+        known.tops.at(at, self.now, &mut look)[0]
+    }
+    /// Wind 10 m over a place, m/s.
+    fn gust(&self, at: Location) -> f64 {
+        let there = self.air.at(at, 10., self.now).wind;
+        (there[0].hypot(there[2]) + self.fresh).max(0.)
+    }
+
+    fn snakes(&self, come: &mut Come, known: &mut Known, seen: &mut Vec<Particle>) {
+        let low = P.low * self.speed;
+        let breeze = self.way.map(|k| k * low);
+        (0..2).for_each(|k| come.low[k] += breeze[k] * self.dt);
+        // Half of a ball lies below the ground, and the mean height of the other half
+        // is 0.8 deviations.
+        let wides = self.kinds.each_ref().map(|kind| {
+            let hop = kind.on.grain.hop(kind.on.friction(self.speed, 10.));
+            (hop / 0.8).clamp(P.beads[0], P.beads[1])
+        });
+        let streams = wides.map(|wide| Stream {
+            way: self.way,
+            low,
+            apart: P.apart * wide,
+        });
+        come.streams = Some(streams);
+        // Along a snake from its tail, 0 to 1.
+        let part = |k: usize| (k as f64 + 0.5) / BEADS as f64;
+        let along = |part: f64| (part - 0.5) * BEADS as f64;
+        let bulge: [f64; BEADS] =
+            std::array::from_fn(|k| (PI * part(k).powf(P.trails)).sin().powi(2));
+        let whole: f64 = bulge.iter().sum();
+        let field = (P.snakes.square as f64 * CELL).powi(2);
+        for square in squares(self.eye, P.snakes, come.low, self.now.seconds()) {
+            let gust = self.gust(square.middle);
+            for (which, stream) in streams.iter().enumerate() {
+                let on = &self.kinds[which].on;
+                let load = on.load(on.friction(gust, 10.), self.thick);
+                if load <= 0. {
+                    continue;
+                }
+                let place = |along: f64| {
+                    let [x, z] = square.bead(stream, along, square.age);
+                    square.middle.translated([x, 0., z])
+                };
+                let nodes: [Location; NODES] =
+                    std::array::from_fn(|n| place(along(n as f64 / (NODES - 1) as f64)));
+                let flies = nodes.map(|at| square.kinds(self.flies(known, at)[0])[which]);
+                if flies.iter().all(|&share| share <= 0.) {
+                    continue;
+                }
+                let tops = nodes.map(|at| self.top(known, at));
+                // m² of grains, which is what stops light.
+                let kg = load / low * field * square.shows;
+                let area = 1.5 * kg / (on.grain.density() * on.grain.diameter());
+                for (k, bulge) in bulge.into_iter().enumerate() {
+                    let fly = between(&flies, part(k));
+                    if fly * square.shows * bulge < P.faint {
+                        continue;
+                    }
+                    let at = place(along(part(k)));
+                    let now = square.bead(stream, along(part(k)), square.age);
+                    let then = self.before.filter(|_| self.dt > 0.).map(|streams| {
+                        square.bead(&streams[which], along(part(k)), square.age - self.dt)
+                    });
+                    let moved =
+                        then.map_or([0.; 2], |then| [0, 1].map(|k| (now[k] - then[k]) / self.dt));
+                    let ball = Ball {
+                        at: raised(at, between(&tops, part(k))),
+                        pace: [0, 1].map(|k| breeze[k] + moved[k]),
+                        breeze,
+                        come: come.low,
+                        wide: wides[which] * (P.tapers + (1. - P.tapers) * bulge),
+                        area: 2. * area * fly * bulge / whole,
+                        grain: on.grain,
+                        size: if which == 0 { FLAKE } else { SAND },
+                        id: square.name(which * BEADS + k),
+                        age: square.age,
+                    };
+                    seen.push(ball.picture());
+                }
+            }
+        }
+    }
+
+    /// Haze that hangs in the air, thinner and slower to change the higher it is.
+    fn veils(&self, come: &mut Come, known: &mut Known, seen: &mut Vec<Particle>) {
+        // In 1/m at the eye, over open loose ground.
+        let hazes = [haze_of_snow(self.speed), haze_of_sand(self.speed)]
+            .map(|haze| haze * smooth(2. * haze / P.thin - 1.));
+        // What the balls of each part take in their middles, so that both together
+        // take that at the eye.
+        let bell = |part: usize| {
+            let off: f64 = (P.eye - P.heights[part]) / P.balls[part];
+            (-0.5 * off * off).exp()
+        };
+        let middles: [[f64; 2]; 2] = std::array::from_fn(|which| {
+            let on = &self.kinds[which].on;
+            let friction = on.friction(self.speed, 10.);
+            let high = aloft(on.grain, friction, [P.eye, P.heights[1]]);
+            [(1. - high * bell(1)) / bell(0), high].map(|share| share * hazes[which])
+        });
+        for (part, layer) in P.veils.into_iter().enumerate() {
+            let speed = self.speed * (P.heights[part].max(P.eye) / 10.).powf(P.shear);
+            let breeze = self.way.map(|k| k * speed);
+            (0..2).for_each(|k| come.veils[part][k] += breeze[k] * self.dt);
+            if hazes.iter().all(|&haze| haze <= 0.) {
+                continue;
+            }
+            let (wide, come) = (P.balls[part], come.veils[part]);
+            let field = (layer.square as f64 * CELL).powi(2);
+            for square in squares(self.eye, layer, come, self.now.seconds()) {
+                let flies = square.kinds(self.flies(known, square.middle)[1]);
+                if flies.iter().all(|&share| share * square.shows < P.faint) {
+                    continue;
+                }
+                let top = self.top(known, square.middle);
+                for (which, fly) in flies.into_iter().enumerate() {
+                    let area = middles[which][part] * fly * square.shows * field;
+                    if area <= 0. || fly * square.shows < P.faint {
+                        continue;
+                    }
+                    let ball = Ball {
+                        at: raised(square.middle, top + P.heights[part]),
+                        pace: breeze,
+                        breeze,
+                        come,
+                        wide,
+                        area: area * TAU.sqrt() * wide,
+                        grain: self.kinds[which].on.grain,
+                        size: if which == 0 { FLAKE } else { P.dust },
+                        id: square.name(2 * (BEADS + part) + which),
+                        age: square.age,
+                    };
+                    seen.push(ball.picture());
+                }
+            }
+        }
+    }
+}
+/// The same place at this elevation.
+fn raised(at: Location, top: f64) -> Location {
+    let [x, _, z] = at.local;
+    Location {
+        local: [x, top, z],
+        ..at
+    }
+}
+/// A value between those at places evenly apart, from 0 at the first to 1 at the last.
+fn between(nodes: &[f64; NODES], part: f64) -> f64 {
+    let place = part * (NODES - 1) as f64;
+    let first = (place as usize).min(NODES - 2);
+    nodes[first] + (place - first as f64) * (nodes[first + 1] - nodes[first])
+}
+/// Snow and sand that come with the wind over grounds like these at [`UPWIND`], over
+/// as much as it can carry. They thin out over ground that gives none, and water
+/// swallows them.
+fn arrives(found: &[[f64; 3]; UPWIND.len()], fetch: f64) -> [f64; 2] {
+    let last = found[found.len() - 1];
+    let mut flies = [last[0], last[1]];
+    for i in (1..found.len()).rev() {
+        let way = UPWIND[i] - UPWIND[i - 1];
+        let [snow, sand, water] = std::array::from_fn(|k| 0.5 * (found[i][k] + found[i - 1][k]));
+        let left = |over: f64| (-way / over).exp();
+        let dry = (-water * way / P.drowns).exp();
+        for (flies, gives) in flies.iter_mut().zip([snow, sand]) {
+            *flies *= dry * (gives + (1. - gives) * left(fetch));
+        }
+        let room = (1. - flies[0] - flies[1]).max(0.);
+        for (flies, gives) in flies.iter_mut().zip([snow, sand]) {
+            *flies += room * gives * (1. - left(P.fills));
+        }
+    }
+    // Over water itself nothing hops on.
+    flies.map(|share| share * (1. - found[0][2]))
 }

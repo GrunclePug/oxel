@@ -211,3 +211,87 @@ fn a_hole_fills_alike_whoever_looks() {
         "{near} m and {far} m"
     );
 }
+
+/// Trees far away sway in the wind and stir the snow under them. The wind looks after
+/// what lies around a parked body first, and after the rest when something comes there.
+#[test]
+fn what_stirs_far_away_waits() {
+    let mut world = Domain::new_empty(Winter(|_| 0.4));
+    wind(&mut world, 20.);
+    let drifts = Drifts::join(&mut world);
+    let (ports, graph) = (world.ports(), world.graph_mut());
+    let parked = |x: f64| {
+        vec![Body {
+            at: Location::new(x, 1., 4.),
+            ..Body::default()
+        }]
+    };
+    let slot = graph.edit(&ports.bodies).enter(parked(0.));
+    let solid = Pieces::new([Piece::block([[-0.5; 3], [0.5; 3]])]);
+    graph.edit(&ports.pieces).set(slot, solid);
+    let brush = Brush {
+        tool: Tool::Excavate,
+        radius: 0.5,
+        ..Brush::default()
+    };
+    for x in [2., 100., 110., 120.] {
+        let at = Location::new(x, 0., 1.);
+        for _ in 0..20 {
+            world.brush(at, brush, 1. / 60.);
+            world.step_empty(1. / 60., at);
+        }
+    }
+    let ways = |world: &Domain| -> Vec<f64> {
+        let loads = drifts.loads(world).into_iter();
+        loads.map(|(tile, _)| tile[0] as f64 * 16. * CELL).collect()
+    };
+    wait(&mut world, 10, Location::ZERO);
+    let near = ways(&world);
+    assert!(!near.is_empty(), "nothing drifts at the body");
+    assert!(near.iter().all(|&x| x < 80.), "drift at {near:?} m");
+    world
+        .graph_mut()
+        .edit(&ports.bodies)
+        .set(slot, parked(105.));
+    wait(&mut world, 10, Location::ZERO);
+    assert!(
+        ways(&world).iter().any(|&x| x > 90.),
+        "nothing drifts there"
+    );
+}
+
+/// Distant fallen trees are bodies too. Once the camera shows where the player looks,
+/// bodies far away wait until the player comes near.
+#[test]
+fn distant_bodies_wait_for_the_eye() {
+    let mut world = Domain::new_empty(Winter(|_| 0.4));
+    wind(&mut world, 20.);
+    let drifts = Drifts::join(&mut world);
+    let (ports, graph) = (world.ports(), world.graph_mut());
+    let solid = Pieces::new([Piece::block([[-0.5; 3], [0.5; 3]])]);
+    for x in [0., 120., 140.] {
+        let slot = graph.edit(&ports.bodies).enter(vec![Body {
+            at: Location::new(x, 1., 4.),
+            ..Body::default()
+        }]);
+        graph.edit(&ports.pieces).set(slot, solid.clone());
+    }
+    drifts.show(&mut world, Location::ZERO);
+    wait(&mut world, 10, Location::ZERO);
+    let ways = |world: &Domain| -> Vec<f64> {
+        drifts
+            .loads(world)
+            .into_iter()
+            .map(|(tile, _)| tile[0] as f64 * 16. * CELL)
+            .collect()
+    };
+    let near = ways(&world);
+    assert!(!near.is_empty(), "nothing drifts at the eye");
+    assert!(near.iter().all(|&x| x < 80.), "far body woke {near:?} m");
+    drifts.show(&mut world, Location::new(125., 0., 4.));
+    wait(&mut world, 10, Location::new(125., 0., 4.));
+    assert!(
+        ways(&world).iter().any(|&x| x > 100.),
+        "far body never woke after eye arrived"
+    );
+}

@@ -32,8 +32,10 @@ pub mod sheet;
 mod sweep;
 mod system;
 mod things;
-pub use shape::Stands;
-pub use sweep::{Drift, Ground, Lies, Spot, Weather};
+pub use law::LawParams;
+pub use seen::{LayerParams, SeenParams};
+pub use shape::{ShapeParams, Stands};
+pub use sweep::{Drift, Ground, Lies, Spot, SweepParams, Weather};
 pub use system::Drifts;
 pub use things::Block;
 

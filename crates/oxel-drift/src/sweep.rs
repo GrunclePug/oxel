@@ -7,27 +7,60 @@ use crate::{CELL, CELLS, Key, SIDE};
 use oxel_systems::{Span, Time};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Size of the sand that flies, m. Beaches and dunes have 0.18 to 0.5 mm.
-pub(crate) const SAND: f64 = 0.25e-3;
-/// Most that a cell should grow or shrink in one step, m. The wind follows the
-/// shape, and with three times as much bumps begin to swing.
-const GROWTH: f64 = 0.01;
-/// A tile brings in the next one when its edge changes faster than this, and
-/// rests below a fifth of it, in m/s. That is 5 mm in an hour.
-const MATTERS: f64 = 0.005 / 3600.;
-/// Drag over that on flat ground from which on a place counts as open.
-const OPEN: f64 = 0.8;
-/// A load of no account, kg/m/s. That is 0.1 g for each metre in a day.
-const NOTHING: f64 = 1e-9;
-/// Steps in s. A new tile begins with the first. The shortest is for a hurricane,
-/// which lays down 1 cm in 0.3 s. A rut and a trench fill alike at steps of up to
-/// 4 s and of up to 60 s (`tests/drift.rs`).
-const FIRST: f64 = 1.;
-const SHORTEST: f64 = 0.1;
-const LONGEST: f64 = 60.;
-/// With more to do than it may, it runs so many s late at most. Then the steps
-/// grow longer.
-const LATE: f64 = 4.;
+/// The numbers behind the steps of the drift.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SweepParams {
+    /// Size of the sand that flies, m. Beaches and dunes have 0.18 to 0.5 mm.
+    pub sand: f64,
+    /// Most that a cell should grow or shrink in one step, m. The wind follows the
+    /// shape, and with three times as much bumps begin to swing.
+    pub growth: f64,
+    /// A tile brings in the next one when its edge changes faster than this, and
+    /// rests below a fifth of it, in m/s.
+    pub matters: f64,
+    /// Drag over that on flat ground from which on a place counts as open.
+    pub open: f64,
+    /// A load of no account, kg/m/s.
+    pub nothing: f64,
+    /// Steps in s. A new tile begins with the first. The shortest is for a
+    /// hurricane, which lays down 1 cm in 0.3 s. A rut and a trench fill alike at
+    /// steps of up to 4 s and of up to 60 s (`tests/drift.rs`).
+    pub first: f64,
+    pub shortest: f64,
+    pub longest: f64,
+    /// With more to do than it may, it runs so many s late at most. Then the steps
+    /// grow longer.
+    pub late: f64,
+    /// Most of what leaves a tile that pays for what it took and never got.
+    pub repays: f64,
+    /// Air that is so much colder in °C than when a tile went to rest may loosen its
+    /// snow.
+    pub cools: f64,
+}
+impl SweepParams {
+    pub const CALIBRATED: Self = Self {
+        sand: 0.25e-3,
+        growth: 0.01,
+        // 5 mm in an hour.
+        matters: 0.005 / 3600.,
+        open: 0.8,
+        // 0.1 g for each metre in a day.
+        nothing: 1e-9,
+        first: 1.,
+        shortest: 0.1,
+        longest: 60.,
+        late: 4.,
+        repays: 0.5,
+        cools: 0.5,
+    };
+}
+impl Default for SweepParams {
+    fn default() -> Self {
+        Self::CALIBRATED
+    }
+}
+const P: SweepParams = SweepParams::CALIBRATED;
+pub(crate) const SAND: f64 = P.sand;
 
 /// What lies on top of a cell.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -124,6 +157,7 @@ impl Weather {
 struct Gale {
     way: Way,
     drags: [Drags; 2],
+    celsius: f64,
 }
 impl Gale {
     fn new(weather: &Weather) -> Self {
@@ -132,6 +166,7 @@ impl Gale {
         Self {
             way: Way::new(weather.way),
             drags: [snow, sand].map(|loose| Drags::new(loose, weather)),
+            celsius: weather.celsius,
         }
     }
 }
@@ -145,6 +180,8 @@ struct Drags {
     keep: f64,
     still: Vec<f64>,
     flying: Vec<f64>,
+    /// Mean friction speed under flying grains.
+    pace: f64,
     /// kg/m/s for each m²/s² to spare, over the number of gusts.
     carry: f64,
     /// Speed of the strongest gust 10 m up.
@@ -176,13 +213,16 @@ impl Drags {
                 .map(move |&v| s.friction(v, 10.).powi(2))
         };
         let one = loose.load((loose.keep * loose.keep + 1.).sqrt(), weather.air);
+        let count = weather.speeds.len() as f64;
+        let flying: Vec<f64> = square(on).collect();
         Self {
             grain: loose.grain,
             air: weather.air,
             keep: loose.keep * loose.keep,
             still: square(firm).collect(),
-            flying: square(on).collect(),
-            carry: one / weather.speeds.len() as f64,
+            pace: flying.iter().map(|v| v.sqrt()).sum::<f64>() / count,
+            flying,
+            carry: one / count,
             top: weather.speeds.iter().fold(0., |a, &b| a.max(b)),
         }
     }
@@ -204,13 +244,12 @@ impl Drags {
             bears: 0.,
             digs: 0.,
             share: 0.,
-            friction: 0.,
+            friction: ratio.sqrt() * self.pace,
         };
         let one = 1. / self.still.len() as f64;
         for (still, flying) in self.still.iter().zip(&self.flying) {
             let load = self.carry * (ratio * flying - self.keep).max(0.);
             might.bears += load;
-            might.friction += (ratio * flying).sqrt() * one;
             if ratio * still >= start * start {
                 might.digs += load;
                 might.share += one;
@@ -277,6 +316,8 @@ struct Tile {
     out: [[Option<[f64; SIDE]>; 4]; 2],
     /// Wind in m/s that would move something. Zero while something moves.
     needs: f64,
+    /// Temperature of the air in °C when that was found.
+    found: f64,
     load: [f64; 2],
 }
 
@@ -290,6 +331,8 @@ pub struct Drift {
     calendar: BTreeSet<(Time, Key)>,
     /// What the last wind bore over flat ground, kg/m/s of snow and sand.
     bore: [f64; 2],
+    /// Its shares across X and Z.
+    shares: [f64; 2],
     /// kg of snow and of sand that blew in from open ground outside the tiles
     /// where something happens, and that blew out to it.
     pub came: [f64; 2],
@@ -309,7 +352,7 @@ impl Drift {
     pub fn touch(&mut self, tile: Key, now: Time) {
         if let Some(t) = self.tiles.get_mut(&tile) {
             t.needs = 0.;
-            t.step = t.step.min(FIRST);
+            t.step = t.step.min(P.first);
             let when = whole(now, t.step);
             self.plan(tile, Some(when));
             return;
@@ -327,15 +370,16 @@ impl Drift {
             due: None,
             born: now,
             last: now,
-            step: FIRST,
+            step: P.first,
             rims: None,
             hands,
             out: Default::default(),
             needs: 0.,
+            found: f64::NEG_INFINITY,
             load: [0.; 2],
         };
         self.tiles.insert(tile, fresh);
-        self.plan(tile, Some(whole(now, FIRST)));
+        self.plan(tile, Some(whole(now, P.first)));
     }
     fn plan(&mut self, tile: Key, due: Option<Time>) {
         let Some(t) = self.tiles.get_mut(&tile) else {
@@ -354,6 +398,10 @@ impl Drift {
     pub fn holds(&self, tile: Key) -> bool {
         self.tiles.contains_key(&tile)
     }
+    /// Whether the wind has worked on this tile, so that its load says something.
+    pub fn stepped(&self, tile: Key) -> bool {
+        self.tiles.get(&tile).is_some_and(|t| t.rims.is_some())
+    }
     /// Mean load over a tile in its last step, kg/m/s of snow and of sand.
     pub fn load(&self, tile: Key) -> [f64; 2] {
         self.tiles.get(&tile).map_or([0.; 2], |t| t.load)
@@ -368,19 +416,22 @@ impl Drift {
     pub fn next(&self) -> Option<Time> {
         self.calendar.first().map(|&(due, _)| due)
     }
-    /// The wind has changed. Tiles that waited for a stronger one go on. What came
-    /// last counts until something else comes, as much more or less as the wind
-    /// bears now, unless it came from another side.
+    /// The wind has changed. Tiles that waited for a stronger or a colder one go on.
+    /// What came last counts until something else comes, as much more or less as the
+    /// wind bears across that side now, unless it came from another side.
     pub fn rises(&mut self, weather: &Weather, now: Time) {
-        let Gale { way, drags } = Gale::new(weather);
+        let Gale { way, drags, .. } = Gale::new(weather);
         let bears = drags.map(|d| d.might(1., 0.).bears);
         let much = [0, 1].map(|kind| bears[kind] / self.bore[kind]);
         self.bore = bears;
+        let turns = [0, 1].map(|axis| way.share[axis] / self.shares[axis]);
+        self.shares = way.share;
         let top = weather.speeds.iter().fold(0_f64, |a, &b| a.max(b));
         for t in self.tiles.values_mut() {
             for side in SIDES {
                 let upwind = side.1 == way.back[side.0];
-                for (kind, &much) in much.iter().enumerate() {
+                for (kind, much) in much.iter().enumerate() {
+                    let much = much * turns[side.0];
                     let n = number(side);
                     let (gone, kept) = (&mut t.out[kind][n], &mut t.hands[kind][n].rate);
                     let (gone, kept) = if upwind { (gone, kept) } else { (kept, gone) };
@@ -392,14 +443,16 @@ impl Drift {
                 }
             }
         }
-        let wakes = |t: &Tile| t.needs > 0. && t.needs <= top;
+        // Snow sticks less in the cold, so a weaker wind may do.
+        let colder = |t: &Tile| t.needs.is_finite() && weather.celsius < t.found - P.cools;
+        let wakes = |t: &Tile| t.needs > 0. && (t.needs <= top || colder(t));
         let asleep = self.tiles.iter().filter(|(_, t)| wakes(t));
         let wake: Vec<Key> = asleep.map(|(&key, _)| key).collect();
         for key in wake {
             if let Some(t) = self.tiles.get_mut(&key) {
-                (t.needs, t.last, t.step) = (0., now, FIRST);
+                (t.needs, t.last, t.step) = (0., now, P.first);
             }
-            self.plan(key, Some(whole(now, FIRST)));
+            self.plan(key, Some(whole(now, P.first)));
         }
     }
     /// Move all that is due in a span of time.
@@ -413,7 +466,7 @@ impl Drift {
             let until = |t: Time| (most * t.seconds()).floor();
             (until(over.to) - until(over.from)) as usize
         });
-        let late = over.from.after(-LATE);
+        let late = over.from.after(-P.late);
         while let Some(due) = self.next().filter(|&due| due <= over.to && left > 0) {
             let now = due.max(late);
             let keys = self.calendar.iter().take_while(|e| e.0 <= now).take(left);
@@ -463,18 +516,32 @@ impl Drift {
         let mut wakes = [None; 2];
         // kg through all faces of a cell for each kg/m/s.
         let per = dt * CELL * CELL / gale.way.stride;
+        // Before a neighbour was there, open ground lay there.
+        let opens = SIDES.map(|side| {
+            let next = around[number(side)].and_then(|k| self.tiles.get(&k));
+            next.map_or(dt, |t| Time(t.born.0 - from.0).seconds().clamp(0., dt))
+        });
+        // What lies there, where something comes from it.
+        let outside = SIDES.map(|side| {
+            let n = number(side);
+            let upwind = side.1 == gale.way.back[side.0];
+            let far =
+                around[n].filter(|k| upwind && (opens[n] > 0. || !self.tiles.contains_key(k)));
+            far.map(|k| ground.open(k))
+        });
         for (kind, drags) in gale.drags.iter().enumerate() {
             let mut into = [0.; CELLS];
+            let mut owed = [[0.; SIDE]; 4];
             for side in SIDES {
                 let n = number(side);
                 let upwind = side.1 == gale.way.back[side.0];
                 let next = around[n].and_then(|k| self.tiles.get(&k));
-                // Before the neighbour was there, open ground lay there.
-                let born = next.map_or(now, |t| t.born);
-                let open = Time(born.0 - from.0).seconds().clamp(0., dt);
+                let open = opens[n];
                 let lends = upwind && next.is_some_and(|t| t.needs == 0.);
+                // The time for which a neighbour that lends has not given yet.
+                let behind = next.filter(|_| lends).map_or(now, |t| t.last);
+                let ahead = Time(now.0 - behind.0).seconds();
                 let has = next.is_some();
-                let outside = around[n].map(|k| ground.open(k));
                 // What comes from open ground, and what a neighbour lends that has
                 // not said yet: as much as the wind at this edge would carry.
                 let [mut plain, mut lent] = [[0.; SIDE]; 2];
@@ -482,19 +549,24 @@ impl Drift {
                     let much = CELL * CELL / gale.way.stride * gale.way.share[side.0];
                     for k in 0..SIDE {
                         let cell = along(side, k);
-                        let spot = outside.unwrap_or(spots[cell]);
-                        needs = needs.min(drags.needs(1., &spot));
-                        plain[k] = much * drags.full(1., &spot);
+                        // At a wall the ground goes on as it is.
+                        let wall = around[n].is_none().then_some(spots[cell]);
+                        if let Some(spot) = outside[n].or(wall) {
+                            needs = needs.min(drags.needs(1., &spot));
+                            plain[k] = much * drags.full(1., &spot);
+                        }
                         lent[k] = much * drags.full(drag[cell], &spots[cell]);
                     }
                 }
                 let hand = &mut self.tiles.get_mut(&key).expect("it is due").hands[kind][n];
-                if !has && hand.lasts < 0. {
+                if !has && (hand.lasts < 0. || hand.kg.iter().any(|&kg| kg < 0.)) {
                     self.went[kind] += hand.kg.iter().sum::<f64>();
                     *hand = Hand::default();
                 }
                 let rest = if has { dt - open } else { dt };
-                let (kg, fed) = hand.take(rest, lends.then_some(&lent));
+                let lent = lends.then_some(&lent);
+                let (kg, fed) = hand.take(rest, lent);
+                owed[n] = hand.owes(lent, ahead);
                 (0..SIDE).for_each(|k| into[along(side, k)] += kg[k]);
                 let open = if has { open } else { dt - fed };
                 for (k, plain) in plain.iter().enumerate() {
@@ -524,7 +596,7 @@ impl Drift {
                 };
                 let might = drags.might(ratio, start);
                 let load = into[cell] / per;
-                let most = 3. * GROWTH * heap * CELL * CELL / per;
+                let most = 3. * P.growth * heap * CELL * CELL / per;
                 let gain = if load > might.bears {
                     let share = drags.settles(gale.way.stride, might.friction);
                     -((load - might.bears) * share).min(most)
@@ -550,9 +622,25 @@ impl Drift {
                     }
                 }
             }
+            // What it took and will never get goes out of what it hands on.
+            let debt = owed.iter().flatten().sum::<f64>();
+            let flows = out.iter().flatten().sum::<f64>();
+            let paid = debt.min(P.repays * flows);
+            if debt > 0. {
+                let tile = self.tiles.get_mut(&key).expect("it is due");
+                for (hand, owed) in tile.hands[kind].iter_mut().zip(&owed) {
+                    let paid = owed.map(|kg| kg * paid / debt);
+                    hand.kg
+                        .iter_mut()
+                        .zip(paid)
+                        .for_each(|(kg, paid)| *kg += paid);
+                }
+            }
+            let kept = if flows > 0. { 1. - paid / flows } else { 1. };
             for (axis, out) in out.into_iter().enumerate() {
                 let high = !gale.way.back[axis];
                 let rate = Some(out.map(|kg| kg / dt));
+                let out = out.map(|kg| kg * kept);
                 let tile = self.tiles.get_mut(&key).expect("it is due");
                 tile.out[kind][number((axis, high))] = rate;
                 let next = around[number((axis, high))].and_then(|k| self.tiles.get_mut(&k));
@@ -574,24 +662,28 @@ impl Drift {
         }
         ground.change(key, &came);
         for next in wakes.into_iter().flatten() {
-            self.plan(next, Some(whole(now, FIRST)));
+            self.plan(next, Some(whole(now, P.first)));
         }
 
         let peak = rates.iter().fold(0_f64, |a, &b| a.max(b));
         let tile = self.tiles.get_mut(&key).expect("it is due");
         tile.last = now;
         tile.load = loads;
-        tile.rims = Some(Box::new(rims));
-        let longest = self.longest.unwrap_or(LONGEST);
-        let matters = self.matters.unwrap_or(MATTERS);
+        match &mut tile.rims {
+            Some(old) => **old = rims,
+            none => *none = Some(Box::new(rims)),
+        }
+        let longest = self.longest.unwrap_or(P.longest);
+        let matters = self.matters.unwrap_or(P.matters);
         let steps = tile.step >= longest;
-        tile.step = (tile.step * (GROWTH / (peak * dt)).clamp(0.25, 2.)).clamp(SHORTEST, longest);
+        tile.step =
+            (tile.step * (P.growth / (peak * dt)).clamp(0.25, 2.)).clamp(P.shortest, longest);
         // Its neighbours take what is not there for open ground, so a tile stays
         // while it keeps the wind off them.
         let shelters =
-            drag.iter().any(|&share| share < OPEN) || spots.iter().any(|s| s.stands.high > 0.);
-        if loads.iter().all(|&load| load < NOTHING) {
-            tile.needs = needs;
+            drag.iter().any(|&share| share < P.open) || spots.iter().any(|s| s.stands.high > 0.);
+        if loads.iter().all(|&load| load < P.nothing) {
+            (tile.needs, tile.found) = (needs, gale.celsius);
         } else if steps && peak < matters / 5. && !shelters {
             for (went, hands) in self.went.iter_mut().zip(&tile.hands) {
                 *went += hands.iter().flat_map(|h| h.kg).sum::<f64>();
@@ -636,6 +728,16 @@ impl Hand {
             self.kg[k] -= taken[k];
         }
         (taken, fed)
+    }
+    /// What the tile took on credit beyond what is still to come. The neighbour is
+    /// `ahead` s behind, and nothing more comes from one that does not lend, as when
+    /// the wind has turned.
+    fn owes(&mut self, lent: Option<&[f64; SIDE]>, ahead: f64) -> [f64; SIDE] {
+        self.lasts = self.lasts.max(-ahead);
+        let still = (-self.lasts).max(0.);
+        let rate = lent.map(|lent| self.rate.as_ref().unwrap_or(lent));
+        let comes = |k: usize| rate.map_or(0., |rate| still * rate[k]);
+        std::array::from_fn(|k| (-self.kg[k] - comes(k)).max(0.))
     }
 }
 

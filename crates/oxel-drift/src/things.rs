@@ -13,7 +13,8 @@ const TOUCHES: f64 = 0.03;
 const MOVED: f64 = 0.02;
 
 /// Something that the wind has to go around, in the axes of the thing that it
-/// belongs to. One that is thinner than a cell counts as wide as a cell.
+/// belongs to. One that is narrower than a cell counts as wide as a cell, and as
+/// high as it is.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Block {
     shape: Shape,
@@ -90,25 +91,36 @@ impl Block {
             own(std::array::from_fn(|k| from[k] - self.middle[k])),
             own(up),
         );
-        let (all, wide) = ([f64::NEG_INFINITY, f64::INFINITY], |half: f64| {
-            half.max(0.5 * CELL)
-        });
+        let all = [f64::NEG_INFINITY, f64::INFINITY];
+        // A line through the middle of a cell must not miss what is narrow. What
+        // stands on edge gets wider, and what lies flat stays as thin as it is.
+        let flat = |k: usize| (1. - up[k] * up[k]).max(0.).sqrt();
+        let wide = |half: f64, k: usize| half.max(0.5 * CELL * flat(k));
+        let round_wide = |radius: f64| radius.max(0.5 * CELL);
         // Across these axes.
         let across = |axes: &[usize]| {
             let sum = |a: Vec3, b: Vec3| axes.iter().map(|&k| a[k] * b[k]).sum::<f64>();
             [sum(at, at), sum(at, up), sum(up, up)]
         };
-        let way = match self.shape {
-            Shape::Cuboid { half } => {
-                (0..3).try_fold(all, |way, k| slab(at[k], up[k], wide(half[k]), way))
-            }
-            Shape::Ball { radius } => round(across(&[0, 1, 2]), wide(radius), all),
-            Shape::Cylinder { radius, half } => slab(at[1], up[1], wide(half), all)
-                .and_then(|way| round(across(&[0, 2]), wide(radius), way)),
+        // With it comes how far it really reaches up and down from its middle.
+        let (way, tall) = match self.shape {
+            Shape::Cuboid { half } => (
+                (0..3).try_fold(all, |way, k| slab(at[k], up[k], wide(half[k], k), way)),
+                f64::INFINITY,
+            ),
+            Shape::Ball { radius } => (round(across(&[0, 1, 2]), round_wide(radius), all), radius),
+            Shape::Cylinder { radius, half } => (
+                slab(at[1], up[1], wide(half, 1), all)
+                    .and_then(|way| round(across(&[0, 2]), round_wide(radius), way)),
+                half * up[1].abs() + radius * flat(1),
+            ),
             Shape::Capsule { .. } | Shape::Hull { .. } => {
                 unreachable!("one of the others stands for it")
             }
-        }?;
+        };
+        let middle = -across(&[0, 1, 2])[1];
+        let [low, high] = way?;
+        let way = [low.max(middle - tall), high.min(middle + tall)];
         (way[0] < way[1]).then_some(way)
     }
     /// Its corners in the axes of the thing.
@@ -120,6 +132,19 @@ impl Block {
         (0..8).map(move |i: usize| {
             let arm = turned(self.turn, std::array::from_fn(|k| ends[i >> k & 1][k]));
             std::array::from_fn(|k| self.middle[k] + arm[k])
+        })
+    }
+    /// The lowest and the highest cell along X and Z that it can stand on, when its
+    /// thing is there.
+    fn covers(&self, at: Location, turn: Quat) -> [[i128; 2]; 2] {
+        let cells = self
+            .corners()
+            .map(|own| at.translated(turned(turn, own)).cell);
+        cells.fold([[i128::MAX; 2], [i128::MIN; 2]], |[low, high], cell| {
+            [
+                [0, 1].map(|k| low[k].min(cell[k])),
+                [0, 1].map(|k| high[k].max(cell[k])),
+            ]
         })
     }
 }
@@ -152,33 +177,42 @@ impl Thing {
     fn tiles(&self) -> BTreeSet<Key> {
         let mut tiles = BTreeSet::new();
         for block in &self.blocks {
-            let corners = block.corners().map(|own| {
-                self.at
-                    .translated(turned(self.turn, own))
-                    .cell
-                    .map(|c| c >> 4)
-            });
-            let corners: Vec<Key> = corners.collect();
-            let ends = |k: usize| {
-                let all = || corners.iter().map(|c| c[k]);
-                all().min().unwrap_or(0)..=all().max().unwrap_or(-1)
-            };
-            for z in ends(1) {
-                tiles.extend(ends(0).map(|x| [x, z]));
+            let [low, high] = block.covers(self.at, self.turn).map(|c| c.map(|c| c >> 4));
+            for z in low[1]..=high[1] {
+                tiles.extend((low[0]..=high[0]).map(|x| [x, z]));
             }
         }
         tiles
     }
 }
 
-/// What stands on one cell, by elevation in m.
+/// A block over one cell, by elevation in m.
 #[derive(Clone, Copy, Debug)]
-struct Column {
+struct Slice {
+    cell: usize,
     low: f64,
-    roof: f64,
-    filled: f64,
-    /// Down to here it is solid.
-    foot: f64,
+    high: f64,
+    open: f64,
+}
+/// Height in m that slices of one cell close to the wind above `bare`. Where some
+/// overlap, the one that lets the least through counts.
+fn closed(slices: &[Slice], bare: f64) -> f64 {
+    let mut ends: Vec<f64> = slices
+        .iter()
+        .flat_map(|s| [s.low, s.high])
+        .map(|end| end.max(bare))
+        .collect();
+    ends.sort_by(f64::total_cmp);
+    let shut = |from: f64, to: f64| {
+        slices
+            .iter()
+            .filter(|s| s.low <= from && s.high >= to)
+            .map(|s| 1. - s.open)
+            .fold(0., f64::max)
+    };
+    ends.windows(2)
+        .map(|w| (w[1] - w[0]) * shut(w[0], w[1]))
+        .sum()
 }
 
 /// All of them, and where they stand.
@@ -293,6 +327,14 @@ impl Things {
             self.place(slot, true);
         }
     }
+    /// Where the bodies are that have something solid, and what else stands there.
+    pub fn places(&self, bodies: &Look<Body>, solids: &Solids) -> Vec<Location> {
+        let bodies = solids
+            .iter()
+            .filter_map(|(slot, _)| Some(bodies.last(slot)?.first()?.at));
+        let others = self.all.iter().filter(|(_, thing)| thing.body.is_none());
+        bodies.chain(others.map(|(_, thing)| thing.at)).collect()
+    }
     /// The tiles that something stands on.
     pub fn tiles(&self) -> impl Iterator<Item = Key> {
         self.near
@@ -307,52 +349,50 @@ impl Things {
     /// does. Where something solid stands on the ground, `true` comes with it.
     pub fn over(&self, tile: Key, tops: [f64; CELLS]) -> Option<[(Stands, bool); CELLS]> {
         let near = self.near.get(&tile).filter(|near| !near.is_empty())?;
-        let mut columns = [None::<Column>; CELLS];
+        let mut slices = vec![];
+        let first = tile.map(|k| k * SIDE as i128);
         for thing in near.iter().filter_map(|&slot| self.all.get(slot)) {
             let [x, y, z, w] = thing.turn;
             let back = [-x, -y, -z, w];
             let up = turned(back, [0., 1., 0.]);
-            for (i, column) in columns.iter_mut().enumerate() {
-                let cell = [(i % SIDE) as i128, (i / SIDE) as i128];
-                let middle = Location {
-                    chart: thing.at.chart,
-                    cell: [0, 1].map(|k| tile[k] * SIDE as i128 + cell[k]),
-                    local: [0.5 * CELL, 0., 0.5 * CELL],
+            for block in &thing.blocks {
+                let [low, high] = block.covers(thing.at, thing.turn);
+                let on = |k: usize| {
+                    let end = |cell: i128| (cell - first[k]).clamp(0, SIDE as i128) as usize;
+                    end(low[k])..end(high[k].saturating_add(1))
                 };
-                let from = turned(back, middle.relative_to(thing.at));
-                for block in &thing.blocks {
-                    let Some([low, high]) = block.cuts(from, up) else {
-                        continue;
+                for (z, x) in on(1).flat_map(|z| on(0).map(move |x| (z, x))) {
+                    let middle = Location {
+                        chart: thing.at.chart,
+                        cell: [first[0] + x as i128, first[1] + z as i128],
+                        local: [0.5 * CELL, 0., 0.5 * CELL],
                     };
-                    let old = column.unwrap_or(Column {
-                        low: f64::INFINITY,
-                        roof: f64::NEG_INFINITY,
-                        filled: 0.,
-                        foot: f64::INFINITY,
-                    });
-                    let bare = low.max(tops[i]);
-                    *column = Some(Column {
-                        low: old.low.min(low),
-                        roof: old.roof.max(high),
-                        filled: old.filled + (high - bare).max(0.) * (1. - block.open),
-                        foot: if block.open < 0.05 {
-                            old.foot.min(low)
-                        } else {
-                            old.foot
-                        },
-                    });
+                    let from = turned(back, middle.relative_to(thing.at));
+                    let cut = block.cuts(from, up);
+                    slices.extend(cut.map(|[low, high]| Slice {
+                        cell: z * SIDE + x,
+                        low,
+                        high,
+                        open: block.open,
+                    }));
                 }
             }
         }
-        Some(std::array::from_fn(|i| {
-            let none = (Stands::default(), false);
-            let Some(column) = columns[i].filter(|c| c.roof > tops[i]) else {
-                return none;
-            };
-            let high = column.roof - tops[i];
-            let open = 1. - (column.filled / high).min(1.);
-            (Stands::new(high, open), column.foot < tops[i] + TOUCHES)
-        }))
+        slices.sort_by_key(|s| s.cell);
+        let mut over = [(Stands::default(), false); CELLS];
+        for slices in slices.chunk_by(|a, b| a.cell == b.cell) {
+            let top = tops[slices[0].cell];
+            let high = slices.iter().fold(0_f64, |high, s| high.max(s.high - top));
+            if high <= 0. {
+                continue;
+            }
+            let open = 1. - closed(slices, top) / high;
+            let foot = slices
+                .iter()
+                .any(|s| s.open < 0.05 && s.low < top + TOUCHES);
+            over[slices[0].cell] = (Stands::new(high, open), foot);
+        }
+        Some(over)
     }
 }
 
@@ -398,5 +438,30 @@ mod tests {
         });
         let (stands, foot) = things.over([0, 0], [0.; CELLS]).unwrap()[0];
         assert_eq!((stands, foot), (Stands::new(1., 0.5), false));
+    }
+    /// A floor under a hull is no thicker for lying inside it, and a thin one is thin.
+    #[test]
+    fn boxes_that_overlap_close_it_once() {
+        let over = |blocks: Vec<Block>| {
+            let mut things = Things::default();
+            things.add(Thing {
+                blocks,
+                turn: [0., 0., 0., 1.],
+                stands: true,
+                ..Thing::default()
+            });
+            things.over([0, 0], [0.; CELLS]).unwrap()[0].0
+        };
+        let hull = || Block::new([0.5, 0.25, 0.5]).at([0., 0.75, 0.]);
+        let floor = || Block::new([0.5, 0.05, 0.5]).at([0., 0.6, 0.]);
+        assert_eq!(over(vec![hull(), hull(), floor()]), over(vec![hull()]));
+        assert_eq!(over(vec![hull()]), Stands::new(1., 0.5));
+        // A crown of leaves closes only what is not wood.
+        let crown = || Block::new([0.5, 0.5, 0.5]).at([0., 0.5, 0.]).open(0.5);
+        let mixed = over(vec![crown(), hull()]);
+        assert!((mixed.thin - Stands::new(1., 0.25).thin).abs() < 1e-12);
+        // A plate of 2 cm at one metre.
+        let plate = over(vec![Block::new([0.5, 0.01, 0.5]).at([0., 0.99, 0.])]);
+        assert!((plate.thin - Stands::new(1., 0.98).thin).abs() < 1e-12);
     }
 }

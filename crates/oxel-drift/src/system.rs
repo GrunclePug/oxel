@@ -5,13 +5,13 @@ use crate::seen::{Come, Known};
 use crate::shape::Side;
 use crate::sweep::SAND;
 use crate::things::{Thing, Things};
-use crate::{Block, CELLS, Drift, Ground, Key, Lies, SIDE, Spot, Weather};
-use oxel_ground::{Cover, Covering, Domain, Land};
+use crate::{Block, CELL, CELLS, Drift, Ground, Key, Lies, SIDE, Spot, Weather};
+use oxel_ground::{Cover, Covering, Domain, Land, Particle};
 use oxel_systems::{
     Air, Body, Field, Io, Keep, Location, Look, Next, Port, Quat, Slot, Span, Step, Tape, Time,
     Writing, pieces::Solids,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Tiles that it works on for each second of the world. One takes some 0.2 ms.
 const MOST: f64 = 360.;
@@ -22,6 +22,10 @@ const WIDE: f64 = 4000.;
 const LATELY: f64 = 30.;
 /// Density of the engine's sand in a heap, kg/m³.
 const HEAP: f64 = 1590.;
+/// In an open world it looks after what changed this near to a body, m. What changed
+/// further away waits until one comes there, so that a forest in the wind does not
+/// take the time that the tiles around a truck need.
+const NEAR: f64 = 64.;
 /// How often it looks whether the wind or the ground has changed: about once a
 /// second, at the same moments whatever the ticks are.
 const LOOK: i64 = Time::SECOND * 16 / 15;
@@ -45,16 +49,23 @@ pub(crate) struct State {
     seems: Option<(Time, Weather)>,
     pub come: Come,
     pub known: Known,
+    /// Room for the next picture.
+    pub picture: Vec<Particle>,
+    /// Where the camera last looked, when `show` runs. Keeps drift centred on the
+    /// player rather than on distant falling trees.
+    pub eye: Option<Location>,
     /// Tick up to which it knows what changed. 0 if it knows nothing.
     seen: u64,
-    /// The last tick in which the wind changed a tile, and heights of the ground
-    /// there before anything happened to it.
+    /// Tiles that changed too far from all bodies.
+    waits: BTreeSet<Key>,
+    /// The last tick in which the wind changed a tile since it last looked, and
+    /// heights of the ground there before anything happened to it.
     own: BTreeMap<Key, u64>,
     bare: BTreeMap<Key, [f64; CELLS]>,
     laid: [f64; 2],
     things: Things,
     /// Share of the land that was wet with rain when it last looked.
-    wet: f64,
+    pub wet: f64,
 }
 impl Default for State {
     fn default() -> Self {
@@ -66,7 +77,10 @@ impl Default for State {
             seems: None,
             come: Come::default(),
             known: Known::default(),
+            picture: vec![],
+            eye: None,
             seen: 0,
+            waits: BTreeSet::new(),
             own: BTreeMap::new(),
             bare: BTreeMap::new(),
             laid: [0.; 2],
@@ -193,7 +207,7 @@ impl Drifts {
 }
 
 /// Whether anything can move at all.
-pub(crate) fn windy(weather: &Weather) -> bool {
+fn windy(weather: &Weather) -> bool {
     let top = weather.speeds.iter().fold(0_f64, |a, &b| a.max(b));
     0.4 * top / (10_f64 / 1e-4).ln() > CALM
 }
@@ -209,9 +223,17 @@ impl State {
         now: Time,
     ) {
         self.things.follow(bodies, solids);
+        let around = self.things.places(bodies, solids);
+        let focus = self
+            .eye
+            .or_else(|| around.first().copied())
+            .unwrap_or(Location::ZERO);
+        // When `show` names the player's eye, stay around it so distant falling trees
+        // do not wake offscreen tiles and starve the ground around the player.
+        let nearby: &[Location] = if self.eye.is_some() { &[] } else { &around };
         // The gusts are chance, and only the mean over some looks says whether the
         // wind has changed.
-        let weather = match (self.seems.take(), mean(air, now)) {
+        let weather = match (self.seems.take(), mean(air, focus, now)) {
             (Some((last, old)), new) if alike(&old, &new, 0.3) => {
                 old.nearer(&new, 1. - (-Time(now.0 - last.0).seconds() / LATELY).exp())
             }
@@ -233,18 +255,20 @@ impl State {
         if (land.rained() - self.wet).abs() > 0.1 {
             (self.wet, self.seen) = (land.rained(), 0);
         }
-        for tile in tiles(land, self.seen) {
-            let stamp = land.stamped(tile);
-            if self.seen == 0 || self.own.get(&tile) != Some(&stamp) {
-                self.drift.touch(tile, now);
-            }
-        }
+        let changed = tiles(land, self.seen)
+            .into_iter()
+            .filter(|tile| self.seen == 0 || self.own.get(tile) != Some(&land.stamped(*tile)));
+        self.waits.extend(changed);
         let news = self.things.news();
         let stood = self.things.tiles().filter(|_| self.seen == 0);
-        for tile in stood.chain(news) {
+        self.waits.extend(stood.chain(news));
+        let near = |tile: &Key| land.walls().is_some() || near(*tile, focus, nearby);
+        for tile in self.waits.extract_if(.., near) {
             self.drift.touch(tile, now);
         }
         self.seen = land.serial();
+        // The ground no longer speaks of ticks before this one.
+        self.own.clear();
     }
     fn windy(&self) -> bool {
         self.weather.as_ref().is_some_and(windy)
@@ -279,22 +303,29 @@ fn tiles(land: &Land, since: u64) -> Vec<Key> {
     (first[1]..=last[1]).flat_map(row).collect()
 }
 
-/// The wind over some km around the origin, in eight parts from the weakest
+/// Whether a tile lies near a body, or near the origin where there is none.
+fn near(tile: Key, focus: Location, around: &[Location]) -> bool {
+    let within = |at: &Location| {
+        let far = |k: usize| {
+            let middle = tile[k] * SIDE as i128 + SIDE as i128 / 2;
+            (middle - at.cell[k]) as f64 * CELL
+        };
+        at.chart == focus.chart && far(0).hypot(far(1)) <= NEAR
+    };
+    within(&focus) || around.iter().any(within)
+}
+
+/// The wind over some km around a place, in eight parts from the weakest
 /// gusts to the strongest. One tile sees all of them within minutes. If each
 /// went by the gust that is over it, they would hand each other loads that do
 /// not fit, and the borders between them would show.
-fn mean(air: &Field<Air>, now: Time) -> Weather {
+fn mean(air: &Field<Air>, focus: Location, now: Time) -> Weather {
     const PLACES: usize = 32;
     const PARTS: usize = 8;
     let place = |k: usize| {
         // Spread evenly, whatever their number (Roberts 2018).
         let [x, z] = [0.754_877_666, 0.569_840_291].map(|s| (s * k as f64).fract() - 0.5);
-        Location {
-            chart: 0,
-            cell: [0; 2],
-            local: [0.; 3],
-        }
-        .translated([WIDE * x, 0., WIDE * z])
+        focus.translated([WIDE * x, 0., WIDE * z])
     };
     let all: Vec<Air> = (0..PLACES).map(|k| air.at(place(k), 10., now)).collect();
     let sum = |f: fn(&Air) -> f64| all.iter().map(f).sum::<f64>() / PLACES as f64;

@@ -12,27 +12,53 @@
 //! hardly moves, and behind the sheet it comes back to speed.
 use crate::{CELL, CELLS, SIDE};
 
-/// Slope of the sheet. A solid fence of 3 m had no wind along the ground behind
-/// it up to 5.4 times its height (Pena and others 2016), and air parts from
-/// ground that bends down by more than 10 to 12 degrees (Tabler 2003).
-const PARTS: f64 = 0.18;
-/// Slopes along which a place still looks up to an edge. Behind the fence 35, 50,
-/// 64 and 70 % of the wind was back at 7, 8, 9 and 10 heights, which is one minus
-/// the square of 5.5 heights over the distance.
-const SLOPES: [f64; 4] = [PARTS, 0.12, 0.07, 0.04];
-/// Wakes grow narrower by this on both sides. A cube shelters 1.4 of its heights,
-/// and a block four times as wide 3.5 (Hosker 1981).
-const NARROWS: f64 = 0.5;
-/// Lengths over which the ground around counts, m. Each is three times the last.
-const REACH: [f64; 5] = [0.2, 0.6, 1.8, 5.4, 16.2];
-/// The two numbers of the law for hills, from the wind over a dome of sand 30 m
-/// long and 2 m high: 3.4 +- 0.4 and 1.55 +- 0.05 (Claudin and others 2013).
-const LIFT: f64 = 3.4;
-const TILT: f64 = 1.55;
-/// Most that drag can grow by. The law is for slopes up to 0.3 or so.
-const MOST: f64 = 4.;
-/// So far under the ground a sheet is of no account.
-const DEEP: f64 = 100.;
+/// The numbers behind the wind along the ground.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShapeParams {
+    /// Slopes along which a place still looks up to an edge. The first is that of
+    /// the sheet. A solid fence of 3 m had no wind along the ground behind it up to
+    /// 5.4 times its height (Pena and others 2016), and air parts from ground that
+    /// bends down by more than 10 to 12 degrees (Tabler 2003). Behind the fence 35,
+    /// 50, 64 and 70 % of the wind was back at 7, 8, 9 and 10 heights, which is one
+    /// minus the square of 5.5 heights over the distance.
+    pub slopes: [f64; 4],
+    /// Wakes grow narrower by this on both sides. A cube shelters 1.4 of its
+    /// heights, and a block four times as wide 3.5 (Hosker 1981).
+    pub narrows: f64,
+    /// Lengths over which the ground around counts, m. Each is three times the last.
+    pub reach: [f64; 5],
+    /// The two numbers of the law for hills, from the wind over a dome of sand 30 m
+    /// long and 2 m high: 3.4 +- 0.4 and 1.55 +- 0.05 (Claudin and others 2013).
+    pub lift: f64,
+    pub tilt: f64,
+    /// Most that drag can grow by. The law is for slopes up to 0.3 or so.
+    pub most: f64,
+    /// So far under the ground a sheet is of no account, m.
+    pub deep: f64,
+    /// Power that turns the open share of a fence into the share of the speed right
+    /// behind it.
+    pub thins: f64,
+}
+impl ShapeParams {
+    pub const CALIBRATED: Self = Self {
+        slopes: [0.18, 0.12, 0.07, 0.04],
+        narrows: 0.5,
+        reach: [0.2, 0.6, 1.8, 5.4, 16.2],
+        lift: 3.4,
+        tilt: 1.55,
+        most: 4.,
+        deep: 100.,
+        thins: 1.7,
+    };
+}
+impl Default for ShapeParams {
+    fn default() -> Self {
+        Self::CALIBRATED
+    }
+}
+const P: ShapeParams = ShapeParams::CALIBRATED;
+const SLOPES: [f64; 4] = P.slopes;
+const REACH: [f64; 5] = P.reach;
 
 /// Something over a cell that lets some wind through or under it: a fence, a
 /// truck, the crown of a tree.
@@ -50,7 +76,7 @@ impl Stands {
     pub fn new(high: f64, open: f64) -> Self {
         Self {
             high,
-            thin: open.clamp(0., 1.).powf(1.7),
+            thin: open.clamp(0., 1.).powf(P.thins),
         }
     }
 }
@@ -71,7 +97,7 @@ impl Rim {
     /// Flat ground of this height without end.
     fn flat(top: f64) -> Self {
         Self {
-            sheet: [top - DEEP; SLOPES.len()],
+            sheet: [top - P.deep; SLOPES.len()],
             thin: 0.,
             before: [top; REACH.len()],
             behind: [top; REACH.len()],
@@ -169,7 +195,8 @@ pub fn over(
     let (ahead, beside) = if main == 0 { (1, WIDE) } else { (WIDE, 1) };
     let [much, less] = [way.share[main], way.share[1 - main]];
     let step = way.stride;
-    let mut sheets = [0.; CELLS];
+    let across = Across::new([much, less]);
+    let (mut sheets, mut drag) = ([0.; CELLS], [0.; CELLS]);
     // Whether the frame says something on the near side and on the far one.
     let told = [way.back[1 - main], !way.back[1 - main]]
         .map(|high| !matches!(around[number((1 - main, high))], Beyond::Alike));
@@ -190,24 +217,34 @@ pub fn over(
             let left = (near > 0 || told[0] && far > 0).then(|| &frame[i - ahead - beside]);
             let right = (!last || told[1] && far > 0).then(|| &frame[i - ahead + beside]);
             let mut rim = frame[i];
-            let much = [much, less];
-            rim.sheet = down([&a, &b], much, [left, right], step, top);
+            let falls = |beside| across.down([&a, &b], beside, step);
+            let comes = falls([left, right]);
+            rim.sheet = rise(comes, top);
             if near == 0 {
-                alone[0][far] = down([&a, &b], much, [None, right], step, top);
+                alone[0][far] = rise(falls([None, right]), top);
             }
             if last {
-                alone[1][far] = down([&a, &b], much, [left, None], step, top);
+                alone[1][far] = rise(falls([left, None]), top);
             }
             // The furthest sheet still knows what stands up the wind.
             let far_out = SLOPES.len() - 1;
-            rim.thin = if rim.sheet[far_out] <= top {
-                thin
-            } else if a.sheet[far_out] >= b.sheet[far_out] {
+            let before = if a.sheet[far_out] >= b.sheet[far_out] {
                 a.thin
             } else {
                 b.thin
             };
-            let [much, less] = much;
+            rim.thin = if rim.sheet[far_out] <= top {
+                thin
+            } else {
+                before
+            };
+            if high > 0. {
+                // The wind that gets here finds its way under it or through it. How
+                // fast it is there nobody has measured. So its drag falls with the
+                // speed that is left behind, and is none in a solid wall.
+                let calm = calm(&rise(comes, tops[cell]), tops[cell]) * (1. - before);
+                drag[cell] = (1. - calm) * (1. - calm) * thin;
+            }
             // What lets the wind through does not lift it as high.
             let sheet = tops[cell] + (rim.sheet[0] - tops[cell]) * (1. - rim.thin);
             for (k, reach) in REACH.into_iter().enumerate() {
@@ -218,7 +255,6 @@ pub fn over(
             frame[i] = rim;
         }
     }
-    let mut drag = [0.; CELLS];
     for far in (0..SIDE).rev() {
         for near in (0..SIDE).rev() {
             let place = split(far, near);
@@ -229,12 +265,9 @@ pub fn over(
                 let mean = much * a[k] + less * b[k];
                 frame[i].behind[k] = (mean * reach + sheet * step) / (reach + step);
             }
-            drag[cell] = if stands[cell].high > 0. {
-                // The wind finds its way under it. Nobody has measured how fast.
-                1.
-            } else {
-                share(&frame[i], tops[cell], sheet)
-            };
+            if stands[cell].high <= 0. {
+                drag[cell] = share(&frame[i], tops[cell], sheet);
+            }
         }
     }
     let rims = SIDES.map(|side| {
@@ -255,24 +288,53 @@ pub fn over(
     (drag, rims)
 }
 
-/// The sheets one cell further down the wind than the two cells `from`, of which
-/// it takes so much each. `beside` lie across the wind.
-fn down(
-    from: [&Rim; 2],
+/// How the wind crosses the row of cells before and the one beside.
+struct Across {
+    /// Shares that a cell takes from the cell ahead of it and from the one beside.
     much: [f64; 2],
-    beside: [Option<&Rim>; 2],
-    step: f64,
-    top: f64,
-) -> [f64; SLOPES.len()] {
-    let mut sheets = SLOPES;
-    for (k, sheet) in sheets.iter_mut().enumerate() {
-        let mean = much[0] * from[0].sheet[k] + much[1] * from[1].sheet[k];
-        let low = beside
-            .iter()
-            .flatten()
-            .fold(mean, |low, rim| low.min(rim.sheet[k]));
-        let next = mean - NARROWS * step / CELL * (mean - low) - *sheet * step;
-        *sheet = next.max(top - DEEP);
+    /// How far it blows from the line of cells to a diagonal, 0 to 1.
+    turned: f64,
+    /// Narrowing over each metre for a step down to the left and to the right, over
+    /// the way in cells between the middle of the wind and the places there.
+    narrows: [f64; 2],
+}
+impl Across {
+    fn new([much, less]: [f64; 2]) -> Self {
+        let long = much.hypot(less);
+        // Straight ahead both places lie one cell to the side, in the row before. On
+        // a diagonal they are the two cells that the wind comes from, 0.7 cells to
+        // each side. Between the two they move from one to the other, so that both
+        // flanks of a wake are alike.
+        let ways = [(much * much + less.powi(3) / much) / long, much / long];
+        Self {
+            much: [much, less],
+            turned: less / much,
+            narrows: ways.map(|way| P.narrows / CELL / way),
+        }
+    }
+    /// The sheets one cell further down the wind than the cells `ahead` and `beside`.
+    /// `corners` lie to the left and right in the row of the one ahead, where known.
+    fn down(
+        &self,
+        [ahead, beside]: [&Rim; 2],
+        corners: [Option<&Rim>; 2],
+        step: f64,
+    ) -> [f64; SLOPES.len()] {
+        let [left, right] = corners.map(|c| c.unwrap_or(ahead));
+        std::array::from_fn(|k| {
+            let [a, b] = [ahead, beside].map(|rim| rim.sheet[k]);
+            let mean = self.much[0] * a + self.much[1] * b;
+            let to = |from: f64, end: f64| from + self.turned * (end - from);
+            let lost = [to(left.sheet[k], b), to(right.sheet[k], a)];
+            let lost = (0..2).map(|i| self.narrows[i] * (mean - lost[i]));
+            mean - step * lost.fold(0., f64::max) - SLOPES[k] * step
+        })
+    }
+}
+/// The sheets over a place of this height that they come down to.
+fn rise(mut sheets: [f64; SLOPES.len()], top: f64) -> [f64; SLOPES.len()] {
+    for sheet in &mut sheets {
+        *sheet = sheet.max(top - P.deep);
     }
     let first = sheets[0];
     if first > top {
@@ -291,9 +353,9 @@ fn share(rim: &Rim, top: f64, sheet: f64) -> f64 {
         .map(|k| (2. * sheet - rim.before[k] - rim.behind[k]) / REACH[k])
         .sum();
     let slope = (rim.behind[1] - rim.before[1]) / (2. * REACH[1]);
-    let hill = 1. + LIFT / std::f64::consts::PI * 3_f64.ln() * out + TILT * slope;
+    let hill = 1. + P.lift / std::f64::consts::PI * 3_f64.ln() * out + P.tilt * slope;
     let calm = calm(&rim.sheet, top) * (1. - rim.thin);
-    hill.clamp(0., MOST) * (1. - calm) * (1. - calm)
+    hill.clamp(0., P.most) * (1. - calm) * (1. - calm)
 }
 
 /// Share of the speed that is missing behind an edge.
@@ -310,7 +372,7 @@ fn calm(sheets: &[f64; SLOPES.len()], top: f64) -> f64 {
     // and the first one no longer remembers it.
     let near = k.max(2);
     let far = (over[near] - over[near - 1]) / (SLOPES[near - 1] - SLOPES[near]);
-    let slope = (SLOPES[k] + over[k] / far).min(PARTS);
+    let slope = (SLOPES[k] + over[k] / far).min(SLOPES[0]);
     let last = SLOPES[SLOPES.len() - 1].powi(2);
-    (slope * slope - last) / (PARTS * PARTS - last)
+    (slope * slope - last) / (SLOPES[0] * SLOPES[0] - last)
 }
