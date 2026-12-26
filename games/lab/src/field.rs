@@ -18,6 +18,7 @@ use oxel_ground::{
     Brush, Domain, Falling, Guest, Location, Stream, View, Wind,
     sky::outlook::Clouds,
     systems::{
+        self,
         clock::Simulation,
         params,
         params::{Board, Configuration, Fault, Order, Params, Tuned, Walk, Why, unit},
@@ -40,6 +41,20 @@ params! {
         wades: f64 = 0.7, "deepest water" [0.05..=2., "m", 0.05];
     }
 }
+params! {
+    /// What the whole place has.
+    #[derive(Clone, Debug)]
+    struct Nature {
+        /// Of what the planet has. On the Moon it is 0.17 times that of the Earth, on Mars 0.38
+        /// and on Jupiter 2.5.
+        gravity: f64 = 1., "gravity" [0.05..=5., "×", 0.01];
+    }
+}
+/// Not in the menu yet, because not everything follows them. A script or a configuration can
+/// turn them, so that whoever works on that can look. Then the menu says so.
+const UNFINISHED: &[&str] = &["world/gravity"];
+/// What pulls at everything before anybody turned it.
+type Pull = systems::Field<[f64; 3]>;
 
 /// What holds until the next orders.
 #[derive(Clone, Copy)]
@@ -164,6 +179,7 @@ type Crafts = Vec<(&'static Card, Box<dyn Craft>)>;
 /// A map with everything on it, while the player is on other ground.
 struct Left {
     world: Domain,
+    pull: Pull,
     crafts: Crafts,
     woods: Option<Woods>,
     bumps: Bumps,
@@ -190,8 +206,13 @@ fn begin(map: &'static Map, site: &'static Site, seed: u32) -> (Domain, Crafts, 
     (world, vec![(&FLEET[0], (FLEET[0].build)())], woods)
 }
 
+fn pull(world: &Domain) -> Pull {
+    world.graph().look(&world.ports().gravity).clone()
+}
+
 pub struct Field {
     pub world: Domain,
+    pull: Pull,
     pub report: Report,
     crafts: Crafts,
     helm: usize,
@@ -224,6 +245,9 @@ pub struct Field {
     exit: Tuned<Exit>,
     /// The clouds of any world.
     heaven: Tuned<weather::Tuning>,
+    nature: Tuned<Nature>,
+    /// Which news of `nature` the worlds have.
+    weighed: u64,
 }
 
 impl Field {
@@ -236,6 +260,7 @@ impl Field {
     ) -> Self {
         let (world, crafts, woods) = begin(map, site, seed);
         let mut field = Self {
+            pull: pull(&world),
             world,
             report: Report {
                 epoch: 0,
@@ -276,6 +301,8 @@ impl Field {
             stale: true,
             exit: Tuned::default(),
             heaven: Tuned::default(),
+            nature: Tuned::default(),
+            weighed: 0,
         };
         field.settle(site, craft);
         field
@@ -286,6 +313,7 @@ impl Field {
         let craft = self.crafts[self.helm].0;
         let craft = (craft.is_person() || site.crafts().any(|(c, ..)| c == craft)).then_some(craft);
         (self.world, self.crafts, self.woods) = begin(map, site, self.seed);
+        (self.pull, self.weighed) = (pull(&self.world), 0);
         self.overhead = Overhead::default();
         self.bumps = Bumps::default();
         self.home = None;
@@ -296,6 +324,7 @@ impl Field {
     }
     /// Fill the berths of a new world.
     fn settle(&mut self, site: &'static Site, craft: Option<&'static Card>) {
+        self.weigh();
         self.drifts = site.show.is_none().then(|| Drifts::join(&mut self.world));
         self.bodies = site.show.is_none().then(|| Bodies::join(&mut self.world));
         self.helm = 0;
@@ -335,7 +364,9 @@ impl Field {
         // One boat may wait on the map while the player sits in another one elsewhere. An
         // order goes to both, so one line is enough.
         let mut seen = HashSet::new();
-        board.rows.retain(|r| seen.insert(r.path.clone()));
+        board.rows.retain(|r| {
+            (r.differs() || !UNFINISHED.contains(&&*r.path)) && seen.insert(r.path.clone())
+        });
         Tunings {
             board,
             asked: self.tuned.clone(),
@@ -381,6 +412,18 @@ impl Field {
         let _ = tuned.obey(self);
         self.stale = true;
     }
+    /// Tells the worlds how strongly they pull, if that has changed.
+    fn weigh(&mut self) {
+        // An experiment keeps the gravity that it was measured in.
+        if !self.nature.news(&mut self.weighed) || self.report.site.show.is_some() {
+            return;
+        }
+        let home = self.home.iter_mut().map(|h| (&mut h.world, &h.pull));
+        for (world, pull) in home.chain([(&mut self.world, &self.pull)]) {
+            let port = world.ports().gravity;
+            *world.graph_mut().edit(&port) = pull.times(self.nature.gravity);
+        }
+    }
     /// The ship that the player flies has come to other ground. What is on the map
     /// waits there. What they leave elsewhere is gone.
     fn travel(&mut self, to: Move) {
@@ -392,7 +435,9 @@ impl Field {
                 let bodies = Bodies::join(&mut world);
                 ship.1.launch(&mut world, &bodies);
                 let drifts = Some(Drifts::join(&mut world));
+                self.weighed = 0;
                 Left {
+                    pull: pull(&world),
                     world: *world,
                     crafts: vec![],
                     woods: None,
@@ -405,6 +450,7 @@ impl Field {
         };
         let left = Left {
             world: replace(&mut self.world, next.world),
+            pull: replace(&mut self.pull, next.pull),
             crafts: replace(&mut self.crafts, next.crafts),
             woods: replace(&mut self.woods, next.woods),
             bumps: replace(&mut self.bumps, next.bumps),
@@ -417,6 +463,7 @@ impl Field {
         }
         self.helm = self.crafts.len();
         self.crafts.push(ship);
+        self.weigh();
         self.retune();
         self.strokes.0.clear();
         self.look();
@@ -669,6 +716,7 @@ impl Params for Field {
             }
         }
         to.group("getting out", |to| self.exit.params(to));
+        to.group("world", |to| self.nature.params(to));
     }
 }
 
@@ -688,6 +736,7 @@ impl Simulation for Field {
 
     fn step(&mut self, dt: f64) -> bool {
         self.obey();
+        self.weigh();
         self.report.applied = None;
         let Some(orders) = self.orders else {
             return false;
@@ -989,6 +1038,59 @@ mod tests {
             field.world.sample(field.here().at).water
         });
         assert!(dry < 0.05 && wet > 0.7, "{dry} and {wet} m");
+    }
+    /// Each new world has it too, but an experiment has the gravity that it was measured in.
+    #[test]
+    fn whoever_turns_gravity_turns_it_everywhere() {
+        let find = |key| crate::maps::find(key).unwrap();
+        let mut field = Field::new(find("lake"), &find("lake").sites[0], 42, None);
+        let down = |field: &mut Field| {
+            field.command(vec![orders(false)]);
+            field.step(DT);
+            pull(&field.world).down(field.here().at, systems::Time(0))
+        };
+        assert_eq!(down(&mut field), systems::GRAVITY);
+        let path = "world/gravity";
+        // The menu does not have it before everything follows, unless somebody turned it.
+        let shows = |field: &mut Field| field.tunings().board.rows.iter().any(|r| r.path == path);
+        assert!(!shows(&mut field));
+        assert_eq!(
+            field.tune(&Order::Set(path.into(), Value::Number(0.17))),
+            []
+        );
+        assert!(shows(&mut field));
+        // Twice, since it must not add up.
+        for _ in 0..2 {
+            assert_eq!(down(&mut field), 0.17 * systems::GRAVITY);
+        }
+        for (map, times) in [("hall", 1.), ("lake", 0.17)] {
+            field.command(vec![Command::Reset(find(map), &find(map).sites[0])]);
+            assert_eq!(down(&mut field), times * systems::GRAVITY, "{map}");
+        }
+        assert_eq!(field.tune(&Order::Reset(path.into())), []);
+        assert_eq!(down(&mut field), systems::GRAVITY);
+        assert!(!shows(&mut field));
+    }
+    /// Where a ship lands, the first tick already has it, and so has the map meanwhile.
+    #[test]
+    fn other_ground_has_the_gravity_that_was_turned() {
+        let lake = crate::maps::find("lake").unwrap();
+        let mut field = Field::new(lake, &lake.sites[0], 42, None);
+        let turn = |field: &mut Field, by: f64| {
+            let order = Order::Set("world/gravity".into(), Value::Number(by));
+            assert_eq!(field.tune(&order), []);
+        };
+        let down = |world: &Domain| pull(world).down(Location::ZERO, systems::Time(0));
+        turn(&mut field, 0.17);
+        let other = Domain::new_empty(|_: [f64; 2]| oxel_ground::Column::default());
+        field.travel(Move::To(Box::new(other)));
+        assert_eq!(down(&field.world), 0.17 * systems::GRAVITY);
+        turn(&mut field, 2.);
+        field.weigh();
+        let home = &field.home.as_ref().unwrap().world;
+        assert_eq!([&field.world, home].map(down), [2. * systems::GRAVITY; 2]);
+        field.travel(Move::Home);
+        assert_eq!(down(&field.world), 2. * systems::GRAVITY);
     }
     #[test]
     fn nobody_gets_out_of_a_crate_into_the_next() {
