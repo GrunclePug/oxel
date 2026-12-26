@@ -19,85 +19,97 @@ use crate::{
     CELL, Location,
     atlas::{Atlas, Key, add},
     ground::GroundCell,
+    site::smooth,
 };
 use oxel_systems::ground::Underside;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const N: usize = IMPRINT_TEXELS;
-/// A load spreads over the four cells around each of its points, and a cell
-/// shows as far as the middle of the next.
-const BESIDE: i128 = 2;
+/// Whole cells around a shape in which the ground stays where it was although the cells
+/// go down. A load spreads over the four around each of its points, and a cell shows as
+/// far as the middle of the next. In the last one the prints fade into the cells.
+const BESIDE: i128 = 3;
 /// Changes of the ground or of the shape that are drawn, metres.
 const STEP: f64 = 1e-3;
 /// Half of what a texel sees of an edge, metres. A quarter more than its width: with less
 /// an edge that runs almost along the grid still waves by a millimetre.
 const SEES: f64 = 0.625 * TEXEL;
 
-/// Heights of the cells of 0.14 m around a place, metres above a level.
+/// How high the cells of 0.14 m stood when prints were last drawn on them, metres, for all
+/// that lie around a shape on the ground.
 ///
 /// A print is what a shape leaves beyond the ground that a picture shows. A
 /// picture has finer cells only near its middle, and reads them between their
 /// middles. So a print is measured from the cells that every picture has, and
-/// each shows those where one lies, see [`Atlas::shaped`].
-#[derive(Clone)]
-pub(super) struct Field {
-    corner: Key,
-    side: [usize; 2],
-    level: f64,
-    heights: Vec<f32>,
+/// each shows those where one lies, see [`Atlas::shaped`]. Heel and toes of two boots
+/// share many of them, and each cell has gone down only once for all of them.
+#[derive(Default)]
+pub(super) struct Levels {
+    heights: BTreeMap<Key, f64>,
+    /// What the steps of a texel left out as prints followed the cells, metres.
+    rest: BTreeMap<Key, [f32; N * N]>,
 }
-impl Field {
-    /// The ground as far as something that reaches `reach` metres can move it.
-    pub fn around(map: &Atlas, centre: Location, reach: f64) -> Self {
+impl Levels {
+    pub fn clear(&mut self) {
+        self.keep(|_| false);
+    }
+    /// Forget all cells but these.
+    pub fn keep(&mut self, stays: impl Fn(Key) -> bool) {
+        self.heights.retain(|&cell, _| stays(cell));
+        self.rest.retain(|&cell, _| stays(cell));
+    }
+}
+
+/// The cells that something can move, and one more on each side.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Area {
+    corner: Key,
+    side: [i128; 2],
+}
+impl Area {
+    pub fn around(centre: Location, reach: f64) -> Self {
         let ends = [-1., 1.].map(|s| centre.translated([s * reach, 0., s * reach]).cell);
         let corner = ends[0].map(|c| c - BESIDE - 1);
-        let side = [0, 1].map(|k| (ends[1][k] + BESIDE + 2 - corner[k]) as usize);
-        let level = centre.local[1];
-        let cell = |i: usize| add(corner, (i % side[0]) as i128, (i / side[0]) as i128);
-        let height = |i: usize| (map.full(cell(i)).env.water.bed - level) as f32;
         Self {
             corner,
-            side,
-            level,
-            heights: (0..side[0] * side[1]).map(height).collect(),
+            side: [0, 1].map(|k| ends[1][k] + BESIDE + 2 - corner[k]),
         }
     }
-    fn get(&self, cell: Key) -> Option<f32> {
-        let at = [0, 1].map(|k| cell[k] - self.corner[k]);
-        let inside = (0..2).all(|k| (0..self.side[k] as i128).contains(&at[k]));
-        inside.then(|| self.heights[at[1] as usize * self.side[0] + at[0] as usize])
+    pub fn has(&self, cell: Key) -> bool {
+        (0..2).all(|k| (0..self.side[k]).contains(&(cell[k] - self.corner[k])))
     }
-    /// This ground in the frame of another field, which fills in what it lacks.
-    fn within(&self, other: &Self) -> Self {
-        let shift = (self.level - other.level) as f32;
-        let cells = other.heights.iter().enumerate().map(|(i, &h)| {
-            let at = [i % other.side[0], i / other.side[0]].map(|v| v as i128);
-            self.get([other.corner[0] + at[0], other.corner[1] + at[1]])
-                .map_or(h, |h| h + shift)
-        });
-        Self {
-            heights: cells.collect(),
-            ..*other
+    fn is_rim(&self, cell: Key) -> bool {
+        (0..2).any(|k| [0, self.side[k] - 1].contains(&(cell[k] - self.corner[k])))
+    }
+    fn cells(self) -> impl Iterator<Item = Key> {
+        let ([x, z], [w, h]) = (self.corner, self.side);
+        (0..w * h).map(move |i| [x + i % w, z + i / w])
+    }
+    /// Remember how high its cells stand, unless that is known.
+    pub fn look(&self, map: &Atlas, levels: &mut Levels) {
+        for cell in self.cells() {
+            let level = levels.heights.entry(cell);
+            level.or_insert_with(|| height(map, cell));
         }
     }
-    /// What a cell and those beside it show at the middles of its texels.
-    fn texels(&self, cell: Key, out: &mut [f32; N * N]) {
-        let at = |dx, dz| {
-            self.get(add(cell, dx, dz))
-                .expect("the field reaches one cell further")
+}
+fn height(map: &Atlas, cell: Key) -> f64 {
+    map.full(cell).env.water.bed
+}
+/// What a cell and those beside it show at the middles of its texels.
+fn texels(cell: Key, at: impl Fn(Key) -> f64) -> [f32; N * N] {
+    let near: [[f32; 3]; 3] = std::array::from_fn(|z| {
+        std::array::from_fn(|x| at(add(cell, x as i128 - 1, z as i128 - 1)) as f32)
+    });
+    std::array::from_fn(|i| {
+        let split = |k: usize| {
+            let from_middle = (k as f32 + 0.5) / N as f32 + 0.5;
+            (from_middle as usize, from_middle.fract())
         };
-        let near: [[f32; 3]; 3] =
-            std::array::from_fn(|z| std::array::from_fn(|x| at(x as i128 - 1, z as i128 - 1)));
-        for (i, out) in out.iter_mut().enumerate() {
-            let split = |k: usize| {
-                let from_middle = (k as f32 + 0.5) / N as f32 + 0.5;
-                (from_middle as usize, from_middle.fract())
-            };
-            let ((x, u), (z, v)) = (split(i % N), split(i / N));
-            let row = |z: usize| near[z][x] * (1. - u) + near[z][x + 1] * u;
-            *out = row(z) * (1. - v) + row(z + 1) * v;
-        }
-    }
+        let ((x, u), (z, v)) = (split(i % N), split(i / N));
+        let row = |z: usize| near[z][x] * (1. - u) + near[z][x + 1] * u;
+        row(z) * (1. - v) + row(z + 1) * v
+    })
 }
 
 /// A shape on the ground, from one tick to the next.
@@ -107,8 +119,6 @@ pub(super) struct Pressed {
     centre: Location,
     forward: [f64; 2],
     normal: [f64; 3],
-    /// The ground that its print was last drawn on.
-    seen: Field,
     /// How high the ground stood at each texel around it before the shape came near, with
     /// the prints that were there and the rim since, metres above `base`. Beside the hole
     /// it still does.
@@ -116,10 +126,15 @@ pub(super) struct Pressed {
     base: f64,
     /// Height of the rim that was raised so far, metres.
     rim: f64,
+    /// The cells around it, how high the outermost of them stood when it came to these, and
+    /// how far most of them have gone since, as its prints know.
+    pub area: Area,
+    outer: Vec<f64>,
+    gone: f64,
 }
 impl Pressed {
-    /// A shape that has just come down on `seen`.
-    pub fn new(n: &Note, shape: &Underside, seen: Field) -> Self {
+    /// A shape that has just come down.
+    pub fn new(n: &Note, shape: &Underside) -> Self {
         Self {
             wheel: n.contact.wheel,
             shape: shape.clone(),
@@ -127,10 +142,30 @@ impl Pressed {
             forward: horizontal(n.contact.forward),
             normal: n.contact.normal,
             before: BTreeMap::new(),
-            base: seen.level,
-            seen,
+            base: n.centre.local[1],
             rim: 0.,
+            area: Area::around(n.centre, shape.reach()),
+            outer: Vec::new(),
+            gone: 0.,
         }
+    }
+    /// How far the ground around has gone, metres, since this last said so. No load reaches
+    /// the outermost cells, but where something else stands on some, most of them tell.
+    fn goes(&mut self, map: &Atlas, area: Area) -> f64 {
+        let outer = area.cells().filter(|&c| area.is_rim(c));
+        let outer = outer.map(|c| height(map, c));
+        if self.area != area || self.outer.is_empty() {
+            self.outer = outer.collect();
+            (self.area, self.gone) = (area, 0.);
+            return 0.;
+        }
+        let mut each: Vec<f64> = outer.zip(&self.outer).map(|(now, was)| now - was).collect();
+        let middle = each.len() / 2;
+        let most = *each.select_nth_unstable_by(middle, f64::total_cmp).1;
+        if (most - self.gone).abs() < 0.5 * STEP {
+            return 0.;
+        }
+        most - std::mem::replace(&mut self.gone, most)
     }
     /// It meets the ground with another side now.
     pub fn fall_on(&mut self, n: &Note) {
@@ -143,6 +178,112 @@ impl Pressed {
     pub fn way_to(&self, n: &Note) -> Option<f64> {
         let [x, y, z] = self.centre.relative_to(n.centre);
         (self.wheel == n.contact.wheel && x.hypot(z) < 0.3 && y.abs() < 0.5).then_some(x.hypot(z))
+    }
+}
+
+/// A shape in a tick, before its print is drawn.
+pub(super) struct Press<'a> {
+    pub note: &'a Note,
+    pub was: Pressed,
+    /// Whether there is anything new to draw.
+    pub due: bool,
+    pub response: Response,
+    pub area: Area,
+}
+impl Press<'_> {
+    /// Share of the ground at a place that stays although the cells there go down.
+    fn holds(&self, [x, z]: [f64; 2]) -> f64 {
+        if self.response.plastic <= 0. {
+            return 0.;
+        }
+        let end = self.was.shape.reach() + BESIDE as f64 * CELL;
+        1. - smooth(end - CELL, end, x.hypot(z))
+    }
+}
+
+/// Follow the cells that went up or down since prints were last drawn on them. Around a
+/// shape that is its own work or that of the one beside it, and the ground there stands as
+/// it did. What all of the ground does, as snow falls or settles, it does there too.
+pub(super) fn settle(
+    store: &mut Store,
+    sheet: &Sheet<'_>,
+    levels: &mut Levels,
+    all: &mut [Press<'_>],
+) {
+    let far: Vec<f64> = all
+        .iter_mut()
+        .map(|p| p.was.goes(sheet.map, p.area))
+        .collect();
+    let mut moved = BTreeMap::new();
+    for cell in all.iter().flat_map(|p| p.area.cells()) {
+        let now = height(sheet.map, cell);
+        let was = levels.heights.entry(cell).or_insert(now);
+        if (now - *was).abs() >= 0.5 * STEP {
+            moved.insert(cell, now - *was);
+            *was = now;
+        }
+    }
+    let change = |cell: Key| moved.get(&cell).copied().unwrap_or(0.);
+    let around = |&[x, z]: &Key| (0..9).map(move |i| [x + i % 3 - 1, z + i / 3 - 1]);
+    let mut cells: BTreeSet<Key> = moved.keys().flat_map(around).collect();
+    for (p, far) in all.iter_mut().zip(&far) {
+        if *far != 0. {
+            cells.extend(p.area.cells());
+        }
+        p.due |= *far != 0. || moved.keys().any(|&c| p.area.has(c));
+    }
+    for cell in cells {
+        let down = texels(cell, change);
+        // How far the ground goes up there, as it shows.
+        let mut goes = down;
+        let near: Vec<_> = all
+            .iter()
+            .zip(&far)
+            .filter(|(p, _)| p.area.has(cell))
+            .map(|(p, &far)| {
+                let [x, _, z] = Location::at_cell(cell[0], cell[1]).relative_to(p.note.centre);
+                (p, [x, z], far)
+            })
+            .collect();
+        for (t, goes) in goes.iter_mut().enumerate() {
+            let (mut most, mut sum, mut shares) = (0_f64, 0., 0.);
+            let at = [t % N, t / N].map(|v| (v as f64 + 0.5) * TEXEL);
+            for (p, corner, far) in &near {
+                let share = p.holds([corner[0] + at[0], corner[1] + at[1]]);
+                most = most.max(share);
+                sum += share * far;
+                shares += share;
+            }
+            if shares > 0. {
+                *goes += (most * (sum / shares - f64::from(*goes))) as f32;
+            }
+        }
+        for p in &mut *all {
+            if let Some(before) = p.was.before.get_mut(&cell) {
+                before.iter_mut().zip(&goes).for_each(|(b, g)| *b += g);
+            }
+        }
+        if goes == down {
+            continue;
+        }
+        let ground = sheet.map.full(cell);
+        let (old, [height, mark]) = store
+            .below(cell, &ground)
+            .map_or(([Texel::default(); N * N], [1.; 2]), |(t, s)| (*t, s));
+        let rest = levels.rest.entry(cell).or_insert([0.; N * N]);
+        let new: [Texel; N * N] = std::array::from_fn(|t| {
+            let up = old[t].height() * height + goes[t] - down[t] + rest[t];
+            let new = Texel::new(up, old[t].mark() * mark);
+            // More than half a step is beyond what a texel can hold.
+            rest[t] = (up - new.height()).clamp(-0.5 * Texel::STEP, 0.5 * Texel::STEP);
+            new
+        });
+        if new != old {
+            store.press(cell, &ground, sheet.time, sheet.next, |print| {
+                (print.texels, print.shape) = (new, true);
+                true
+            });
+        }
     }
 }
 
@@ -207,28 +348,26 @@ struct Draft {
     outside: [f32; N * N],
 }
 
-/// Draw the print of a shape that has moved from `was` to where `n` says.
+/// Draw the print of a shape that has moved, on cells that [`settle`] has followed.
 pub(super) fn draw(
     store: &mut Store,
     sheet: &Sheet<'_>,
-    n: &Note,
-    was: Pressed,
-    fresh: bool,
-    r: Response,
+    levels: &Levels,
+    press: Press<'_>,
 ) -> Pressed {
+    let Press {
+        note: n,
+        was,
+        due,
+        response: r,
+        area,
+    } = press;
     let reach = was.shape.reach();
-    let field = Field::around(sheet.map, n.centre, reach);
-    let seen = was.seen.within(&field);
     let moved = was.centre.relative_to(n.centre);
     let way = moved[0].hypot(moved[2]);
     let forward = horizontal(n.contact.forward);
     let turned = (forward[0] - was.forward[0]).hypot(forward[1] - was.forward[1]) * reach;
-    let settled = seen
-        .heights
-        .iter()
-        .zip(&field.heights)
-        .fold(0_f32, |m, (a, b)| m.max((a - b).abs()));
-    if !fresh && way.max(moved[1].abs()).max(turned) < STEP && f64::from(settled) < STEP {
+    if !due && way.max(moved[1].abs()).max(turned) < STEP {
         return was;
     }
     let from = was.centre;
@@ -236,45 +375,31 @@ pub(super) fn draw(
         centre: n.centre,
         forward,
         normal: n.contact.normal,
-        seen: field,
         ..was
     };
     if r.plastic <= 0. {
         return now;
     }
     let mut before = std::mem::take(&mut now.before);
-    before.retain(|&cell, _| now.seen.get(cell).is_some());
+    before.retain(|&cell, _| area.has(cell));
     let on = Way {
         from,
         now: &now,
         parts: ((way / TEXEL).ceil() as usize).clamp(1, 12),
     };
     let (mark, flank) = (0.3 + 0.4 * r.plastic.min(1.), 1. / r.wall);
-    let lift = now.base - now.seen.level;
+    let lift = now.base - n.centre.local[1];
 
     let mut drafts: Vec<Draft> = Vec::new();
     // Sum of the heights that the print adds to the cells.
     let (mut over, mut deepest, mut rim) = (0., 0_f64, now.rim);
-    let [w, h] = now.seen.side;
-    for i in 0..(w - 2) * (h - 2) {
-        let cell = add(
-            now.seen.corner,
-            (i % (w - 2)) as i128 + 1,
-            (i / (w - 2)) as i128 + 1,
-        );
+    for cell in area.cells().filter(|&c| !area.is_rim(c)) {
         let corner = Location::at_cell(cell[0], cell[1]).relative_to(n.centre);
         let gap = |from: f64| (-from - CELL).max(from).max(0.);
-        let near = gap(corner[0]).hypot(gap(corner[2])) < reach + way + Underside::AROUND;
-        let [mut a, mut b] = [[0.; N * N]; 2];
-        seen.texels(cell, &mut a);
-        now.seen.texels(cell, &mut b);
-        if !near
-            && a.iter()
-                .zip(&b)
-                .all(|(a, b)| (a - b).abs() < 0.5 * STEP as f32)
-        {
+        if gap(corner[0]).hypot(gap(corner[2])) >= reach + way + Underside::AROUND {
             continue;
         }
+        let shown = texels(cell, |c| levels.heights[&c] - n.centre.local[1]);
         let ground = sheet.map.full(cell);
         let below = store.below(cell, &ground);
         let [none, far] = [[0.; N * N], [f32::INFINITY; N * N]];
@@ -297,7 +422,7 @@ pub(super) fn draw(
                     texels[t].mark() * mark,
                 );
             }
-            let top = f64::from(a[t] + top);
+            let top = f64::from(shown[t] + top);
             if !known {
                 before[t] = (top - lift) as f32;
             }
@@ -317,7 +442,7 @@ pub(super) fn draw(
                 }
             }
             d.outside[t] = outside as f32;
-            d.height[t] = low as f32 - b[t];
+            d.height[t] = low as f32 - shown[t];
             d.mark[t] = worked;
             over += f64::from(d.height[t]);
         }

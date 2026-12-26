@@ -24,7 +24,7 @@ use crate::{
 use oxel_systems::ground::{Contact, Underside};
 use oxel_vehicle::{self as rig, Rolling, Tread};
 use pattern::Pattern;
-use stamp::{Field, Pressed};
+use stamp::{Area, Levels, Press, Pressed};
 use std::collections::BTreeMap;
 use std::f64::consts::{PI, TAU};
 use store::{CAPACITY, Store};
@@ -56,8 +56,8 @@ struct Note {
     at: f64,
     /// Hub to contact distance: the radius the rigid wheel rolls on.
     radius: f64,
-    /// What presses, unless it is a wheel, and the ground just before it came.
-    shape: Option<(Underside, Option<Field>)>,
+    /// What presses, unless it is a wheel, and whether it has just come.
+    shape: Option<(Underside, bool)>,
 }
 
 /// What a tyre does to the ground at one moment. On the way to the next one
@@ -248,6 +248,8 @@ pub struct Imprints {
     tracks: BTreeMap<usize, Track>,
     /// Shapes that touch the ground.
     pressed: Vec<Pressed>,
+    /// The cells around them.
+    levels: Levels,
     /// Room for what the box of a hull leaves.
     box_print: Painting,
     #[cfg(test)]
@@ -269,6 +271,7 @@ impl Default for Imprints {
             notes: Vec::new(),
             tracks: BTreeMap::new(),
             pressed: Vec::new(),
+            levels: Levels::default(),
             box_print: Painting::default(),
             #[cfg(test)]
             spent: Default::default(),
@@ -382,6 +385,7 @@ impl Imprints {
         self.notes.clear();
         self.tracks.clear();
         self.pressed.clear();
+        self.levels.clear();
     }
     /// Most cells with prints that are kept.
     #[cfg(test)]
@@ -393,6 +397,7 @@ impl Imprints {
         self.notes.clear();
         self.tracks.clear();
         self.pressed.clear();
+        self.levels.clear();
         if self.store.tiles.is_empty() {
             return;
         }
@@ -490,9 +495,13 @@ impl Imprints {
             radius: 0.,
             shape: None,
         };
-        let known = mine.pressed.iter().any(|p| p.way_to(&note).is_some());
-        let seen = (!known).then(|| Field::around(map, centre, shape.reach()));
-        note.shape = Some((shape.clone(), seen));
+        let fresh = !mine.pressed.iter().any(|p| p.way_to(&note).is_some());
+        if fresh {
+            let mut levels = std::mem::take(&mut map.imprints.levels);
+            Area::around(centre, shape.reach()).look(map, &mut levels);
+            map.imprints.levels = levels;
+        }
+        note.shape = Some((shape.clone(), fresh));
         map.imprints.keep(note);
         true
     }
@@ -645,8 +654,9 @@ impl Imprints {
         }
         // What is no longer in contact has left its print.
         let mut before = std::mem::take(&mut self.pressed);
+        let mut presses = Vec::with_capacity(shapes.len());
         for n in &shapes {
-            let Some((shape, seen)) = &n.shape else {
+            let Some((shape, comes)) = &n.shape else {
                 continue;
             };
             let near = before
@@ -657,9 +667,7 @@ impl Imprints {
                 .min_by(|a, b| a.0.total_cmp(&b.0))
                 .map(|(_, i)| before.swap_remove(i));
             let fresh = was.is_none();
-            let Some(mut was) =
-                was.or_else(|| seen.clone().map(|seen| Pressed::new(n, shape, seen)))
-            else {
+            let Some(mut was) = was.or_else(|| comes.then(|| Pressed::new(n, shape))) else {
                 continue;
             };
             // It has not slid from the middle of one side to that of another.
@@ -667,15 +675,27 @@ impl Imprints {
                 was.fall_on(n);
             }
             was.shape = shape.clone();
-            self.pressed.push(stamp::draw(
-                &mut self.store,
-                &sheet,
-                n,
+            presses.push(Press {
+                note: n,
                 was,
-                fresh,
-                respond(n.centre),
-            ));
+                due: fresh,
+                response: respond(n.centre),
+                area: Area::around(n.centre, shape.reach()),
+            });
         }
+        let levels = &mut self.levels;
+        // Something came, left or went on to other cells.
+        if !before.is_empty()
+            || shapes.iter().any(|n| matches!(n.shape, Some((_, true))))
+            || presses.iter().any(|p| p.area != p.was.area)
+        {
+            levels.keep(|cell| presses.iter().any(|p| p.area.has(cell)));
+        }
+        stamp::settle(&mut self.store, &sheet, levels, &mut presses);
+        let drawn = presses
+            .into_iter()
+            .map(|p| stamp::draw(&mut self.store, &sheet, levels, p));
+        self.pressed.extend(drawn);
         self.store.evict(self.capacity, next);
         self.revision = self.revision.max(self.store.last);
         notes.clear();

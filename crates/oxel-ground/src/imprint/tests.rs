@@ -1231,6 +1231,114 @@ impl crate::Guest for Weight {
     }
 }
 
+/// Both boots of somebody who stands: heel and toes of each press on their own.
+struct Stands {
+    at: Location,
+    sunk: [f64; 4],
+}
+impl crate::Guest for Stands {
+    fn at(&self) -> Location {
+        self.at
+    }
+    fn meet(&mut self, ground: &mut dyn Ground, origin: Location, dt: f64) {
+        let half = Underside::block(0.15, 0.09);
+        let [x, _, z] = self.at.relative_to(origin);
+        for (k, sunk) in self.sunk.iter_mut().enumerate() {
+            let x = x + if k < 2 { -0.09 } else { 0.09 };
+            let z = z + if k % 2 == 0 { -0.074 } else { 0.074 };
+            let load = 200.;
+            *sunk = sunk.min(ground.height(x, z));
+            let contact = Contact {
+                wheel: Some(4 + k),
+                point: [x, *sunk, z],
+                normal: [0., 1., 0.],
+                forward: [0., 0., 1.],
+                impulse: [0., -load * dt, 0.],
+                normal_load: load,
+                pressure: load / (0.15 * 0.09),
+                length: 0.15,
+                width: 0.09,
+                dt,
+                ..Contact::default()
+            };
+            ground.apply_shape(contact, &half);
+        }
+    }
+}
+/// Heel and toes of two boots touch some cells together. Each of the four once added all
+/// that those had gone down to its print, so a block with straight edges stood up around
+/// whoever stood in snow. Snow that falls on all of it does not leave a pit there either.
+#[test]
+fn the_ground_beside_two_boots_stays_where_it_was() {
+    for (name, density, bond) in [("powder", 100., 0.), ("settled", 200., 0.6)] {
+        let mut w = Domain::new_empty(move |_: [f64; 2]| crate::Column {
+            snow_depth: 0.3,
+            snow_density: density,
+            snow_bond: bond,
+            snow_grain_mm: 0.3,
+            ..Default::default()
+        });
+        let at = Location::new(0.05, 0., 0.03);
+        let level = w.sample(at).height;
+        let mut who = Stands {
+            at,
+            sunk: [level; 4],
+        };
+        for _ in 0..60 {
+            w.step_among(1. / 60., Controls::default(), None, &mut [&mut who]);
+        }
+        let deep = level - who.sunk.into_iter().fold(level, f64::min);
+        let look = |w: &Domain| {
+            let im = w.imprints();
+            // The middle of a texel, and how high the ground shows there.
+            let place = |k: [i128; 2]| {
+                let [x, z] = k.map(|k| (k as f64 + 0.5) * TEXEL);
+                Location::at_cell(0, 0).translated([x, 0., z])
+            };
+            let shows = |k: [i128; 2]| {
+                w.sample(place(k)).height - level + f64::from(texel(im, k[0], k[1]).height())
+            };
+            // The lowest and the highest ground beside the holes, and the largest step.
+            let (mut low, mut high, mut step) = (f64::INFINITY, f64::NEG_INFINITY, 0_f64);
+            for (x, z) in (-80..80).flat_map(|z| (-80..80).map(move |x| (x, z))) {
+                let [dx, _, dz] = place([x, z]).relative_to(at);
+                if (dx.abs() - 0.135).max(dz.abs() - 0.15) < 0.03 {
+                    continue;
+                }
+                let here = shows([x, z]);
+                (low, high) = (low.min(here), high.max(here));
+                for beside in [[x + 1, z], [x, z + 1]] {
+                    step = step.max((shows(beside) - here).abs());
+                }
+            }
+            [low, high, step]
+        };
+        let [low, high, step] = look(&w);
+        println!("{name}: soles {deep} m deep, ground from {low} to {high} m, steps of {step} m");
+        assert!(deep > 0.01, "{name}: nobody stood there");
+        assert!(
+            low > -0.0015 && high < 0.0015 && step < 0.0015,
+            "{name}: the ground beside soles {deep} m deep stands {low} to {high} m high, with edges of {step} m"
+        );
+        // It comes down little by little, and here a tenth more than there.
+        for _ in 0..100 {
+            let falls = std::cell::Cell::new(0_u32);
+            fill(&mut w, at, 2., |c| {
+                falls.set(falls.get() + 1);
+                let more = 2e-4 * (1. + 0.1 * (f64::from(falls.get() % 7) / 3. - 1.));
+                c.env.snow_swe += more * c.env.snow_swe / c.env.snow_depth;
+                c.env.snow_depth += more;
+            });
+            w.step_among(1. / 60., Controls::default(), None, &mut [&mut who]);
+        }
+        let [low, high, step] = look(&w);
+        println!("{name}: with 20 mm of snow on it from {low} to {high} m, steps of {step} m");
+        assert!(
+            low > 0.017 && high < 0.023 && step < 0.0015,
+            "{name}: under 20 mm of new snow it stands {low} to {high} m high, with edges of {step} m"
+        );
+    }
+}
 /// Height of the triangle of a mesh below a place, metres.
 fn drawn(mesh: &Mesh, at: Location) -> f64 {
     let [x, _, z] = at.relative_to(mesh.anchor);

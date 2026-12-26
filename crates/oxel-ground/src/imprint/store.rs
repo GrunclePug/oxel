@@ -37,7 +37,7 @@ pub struct Texel(u16);
 impl Texel {
     /// Metres per step, and how many steps deep a print can be. It can rise by
     /// 64 mm and is up to 448 mm deep, as a boot goes into snow.
-    const STEP: f32 = 0.25e-3;
+    pub const STEP: f32 = 0.25e-3;
     const DEEP: i32 = 1792;
     const MARKS: f32 = 31.;
 
