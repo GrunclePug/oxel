@@ -9,7 +9,7 @@ use oxel_planet::{
     land::Land,
     places::{Place, SHAPE, kept, planet},
 };
-use oxel_space::{Chart, Relief, Rough, Shape, Sky, compass, direction};
+use oxel_space::{Chart, Planet, Relief, Rough, Shape, Sky, compass, direction};
 use std::{
     fmt,
     sync::{Arc, LazyLock, Once, OnceLock},
@@ -33,7 +33,8 @@ pub struct Home {
     pub chart: Chart,
     /// When the sun stands over the lake as it does on the map.
     pub morning: Time,
-    pub skin: Arc<dyn Skin>,
+    /// What each planet looks like, in the order of the sky.
+    skins: Vec<Arc<dyn Skin>>,
     /// The planet, once it is made.
     pub land: Option<Arc<Land>>,
     /// The planet was not made yet, and this is a stand-in for it.
@@ -48,6 +49,12 @@ impl fmt::Debug for Home {
 
 static REAL: OnceLock<Home> = OnceLock::new();
 pub(super) static ROUGH: LazyLock<Home> = LazyLock::new(|| Home::on(None));
+impl Home {
+    /// The face of a planet.
+    pub fn skin(&self, planet: usize) -> &Arc<dyn Skin> {
+        &self.skins[planet]
+    }
+}
 
 /// Makes the planet or reads it from disk, beside the game and long before
 /// somebody flies.
@@ -127,17 +134,21 @@ impl Home {
         );
         let planet = sky.planet(earth);
         let chart = planet.globe.chart(id);
-        let skin = Arc::new(Face {
-            relief: planet.relief.clone().expect("it has land"),
-            made: made.clone(),
-            shape: planet.shape(),
-            map: Some(chart),
-        });
+        let face = |(k, planet): (usize, &Planet)| -> Arc<dyn Skin> {
+            let home = k == earth;
+            Arc::new(Face {
+                relief: planet.relief.clone(),
+                made: made.clone().filter(|_| home),
+                shape: planet.shape(),
+                map: home.then_some(chart),
+            })
+        };
+        let skins = sky.planets().iter().enumerate().map(face).collect();
         Home {
             sky: Arc::new(sky),
             chart,
             morning,
-            skin,
+            skins,
             land: made,
             rough,
         }
@@ -161,7 +172,7 @@ impl Around {
     pub fn of(place: &'static Place) -> Option<Self> {
         let land = planet().ok()?;
         let skin = Arc::new(Face {
-            relief: land.clone(),
+            relief: Some(land.clone()),
             made: Some(land),
             shape: SHAPE,
             map: None,
@@ -178,9 +189,13 @@ impl Around {
 /// whole level of the planet, so that nobody makes two and mixes them.
 const FINE: f64 = oxel_planet::sphere::pitch(oxel_planet::fine::LAST);
 
+/// Share of the light that a planet without any land sends back, grey.
+const BARE: [f32; 3] = [0.3; 3];
+
 /// The planet as the renderer asks for it.
 struct Face {
-    relief: Arc<dyn Relief>,
+    /// `None` is a smooth ball.
+    relief: Option<Arc<dyn Relief>>,
     /// The land around the map, where it has colours of its own.
     made: Option<Arc<Land>>,
     shape: Shape,
@@ -195,6 +210,13 @@ impl Skin for Face {
         self.shape.point(up, height)
     }
     fn look(&self, up: DVec3, detail: f64) -> Look {
+        let Some(relief) = &self.relief else {
+            return Look {
+                height: 0.,
+                colour: BARE,
+                depth: -1.,
+            };
+        };
         let map = self
             .map
             .as_ref()
@@ -206,7 +228,7 @@ impl Skin for Face {
         } else {
             (2. * detail).max(FINE)
         };
-        let sea = self.relief.sea().unwrap_or(f64::MIN);
+        let sea = relief.sea().unwrap_or(f64::MIN);
         let far = self
             .made
             .as_ref()
@@ -214,8 +236,8 @@ impl Skin for Face {
         // The land of the map is in the relief alone.
         let height = far
             .filter(|_| map.is_none())
-            .map_or_else(|| self.relief.height(up, detail), |f| f.height);
-        let mut colour = far.map_or_else(|| self.relief.colour(up), |f| f.colour);
+            .map_or_else(|| relief.height(up, detail), |f| f.height);
+        let mut colour = far.map_or_else(|| relief.colour(up), |f| f.colour);
         if let Some(map) = map {
             let at = map.find(up);
             let share = ((REACH - at.length()) / (REACH / 3.)).clamp(0., 1.) as f32;
@@ -275,11 +297,28 @@ mod tests {
         }
     }
 
+    /// The Moon had the seas and the woods of the Earth.
+    #[test]
+    fn every_planet_has_a_face_of_its_own() {
+        let sky = &home().sky;
+        let [earth, moon, mars] = ["Earth", "Moon", "Mars"].map(|n| sky.find(n).unwrap());
+        let colour = |k: usize| home().skin(k).look(DVec3::X, 1e4).colour;
+        assert!(home().skin(moon).radius() < 1.8e6 && home().skin(mars).radius() < 3.5e6);
+        assert!(home().skin(earth).radius() > 6.3e6);
+        // Grey, and red.
+        let [r, _, b] = colour(moon);
+        assert!((r / b - 1.).abs() < 0.3, "{:?}", colour(moon));
+        let [r, _, b] = colour(mars);
+        assert!(r > 3. * b, "{:?}", colour(mars));
+        let depth = home().skin(moon).look(DVec3::X, 1e4).depth;
+        assert!(depth < 0., "a sea on the Moon, {depth} m deep");
+    }
+
     #[test]
     fn the_map_goes_over_into_the_land_around_it() {
         let height = |x: f64| {
-            home()
-                .skin
+            let home = home();
+            home.skin(home.sky.find("Earth").unwrap())
                 .look(
                     home()
                         .chart

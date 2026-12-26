@@ -67,7 +67,9 @@ impl Aloft {
         place: Option<&'static Place>,
     ) {
         let last = self.around.take();
-        let Some(any) = crafts.iter().find_map(|c| c.flight.as_ref()) else {
+        // Each ship has a clock, and the sky is that of the one that somebody flies.
+        let flight = crafts[helm].flight.as_ref();
+        let Some(any) = flight.or_else(|| crafts.iter().find_map(|c| c.flight.as_ref())) else {
             let around = place.and_then(|p| {
                 last.filter(|a| std::ptr::eq(a.place, p))
                     .or_else(|| Around::of(p))
@@ -79,7 +81,6 @@ impl Aloft {
             };
             return;
         };
-        let flight = crafts[helm].flight.as_ref();
         let id = flight.map_or(any.ground, |f| f.chart);
         let home = flight.unwrap_or(any).home;
         self.ground = any.ground;
@@ -152,7 +153,7 @@ impl Aloft {
                 let planet = sky.planet(about);
                 let turn = planet.turn(time, 0.);
                 (
-                    &home.skin,
+                    home.skin(about),
                     planet.shape(),
                     Some(axes.inverse() * (turn.inverse() * sky.sun(about, turn * point, time))),
                     turn * axes,
