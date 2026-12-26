@@ -4,13 +4,13 @@ use crate::Bench;
 use oxel_drift::law::{Snow, Surface};
 use oxel_drift::sheet::{Cell, Sheet};
 use oxel_drift::{CELL, Drift, SIDE, Weather};
-use oxel_systems::Time;
+use oxel_systems::{GRAVITY, Time};
 use std::f64::consts::FRAC_PI_2;
 
 const CELSIUS: f64 = -7.;
 
 fn loose(weather: &Weather) -> Surface {
-    Snow::of(200., weather.celsius, false).surface(weather.air)
+    Snow::of(200., weather.celsius, false).surface(weather.air, GRAVITY)
 }
 /// A wind along X that blows so fast 1 m up over drifting snow, and the drift in
 /// kg/m/s that comes with it from afar.
@@ -21,14 +21,14 @@ fn breeze(speed: f64) -> (Weather, f64) {
         start: snow.keep,
         ..snow
     };
-    let friction = on.friction(speed, 1.);
+    let friction = on.friction(speed, 1., GRAVITY);
     let aloft = (0..5000).map(|k| 0.01 * f64::from(k));
     let aloft = aloft.min_by(|&a, &b| {
-        let off = |v: f64| (on.friction(v, 10.) - friction).abs();
+        let off = |v: f64| (on.friction(v, 10., GRAVITY) - friction).abs();
         off(a).total_cmp(&off(b))
     });
     weather.speeds = aloft.into_iter().collect();
-    let comes = on.load(friction, weather.air);
+    let comes = on.load(friction, weather.air, GRAVITY);
     (weather, comes)
 }
 /// So many tiles along X with 10 cm of snow, `cut` metres lower at some cells.
@@ -75,7 +75,7 @@ pub fn trench_in_wind(bench: &mut Bench) {
 pub fn ruts_in_wind(bench: &mut Bench) {
     let starts = (0..200).map(|k| 0.1 * f64::from(k)).find(|&speed| {
         let snow = loose(&Weather::steady(0., 0., CELSIUS));
-        snow.friction(speed, 1.) >= snow.start
+        snow.friction(speed, 1., GRAVITY) >= snow.start
     });
     let starts = starts.unwrap_or(f64::INFINITY);
     bench

@@ -8,8 +8,8 @@ use crate::things::{Thing, Things};
 use crate::{Block, CELL, CELLS, Drift, Ground, Key, Lies, SIDE, Spot, Weather};
 use oxel_ground::{Cover, Covering, Domain, Land, Particle};
 use oxel_systems::{
-    Air, Body, Field, Io, Keep, Location, Look, Next, Port, Quat, Slot, Span, Step, Tape, Time,
-    Writing,
+    Air, Body, Field, Io, Keep, Location, Look, Next, Port, Quat, STANDARD_GRAVITY, Slot, Span,
+    Step, Tape, Time, Writing,
     params::{Params, Tuned, Walk},
     pieces::Solids,
 };
@@ -34,7 +34,8 @@ const LOOK: i64 = Time::SECOND * 16 / 15;
 fn looks(from: Time) -> Time {
     Time(from.0 + (-from.0).rem_euclid(LOOK))
 }
-/// Friction speed below which neither snow nor sand moves, m/s.
+/// Friction speed on Earth below which neither snow nor sand moves, m/s.
+/// Scaled by `(g / STANDARD_GRAVITY).sqrt()` for other gravities.
 const CALM: f64 = 0.15;
 
 /// Snow and sand that the wind carries through one [`Domain`]. Clones speak of
@@ -71,6 +72,8 @@ pub(crate) struct State {
     pub(crate) things: Things,
     /// Share of the land that was wet with rain when it last looked.
     pub wet: f64,
+    /// Gravity last seen from `ports.gravity`, m/s².
+    pub g: f64,
 }
 impl Default for State {
     fn default() -> Self {
@@ -94,6 +97,8 @@ impl Default for State {
             laid: [0.; 2],
             things: Things::default(),
             wet: 0.,
+            // One Earth g until the first tick reads `ports.gravity`.
+            g: STANDARD_GRAVITY,
         }
     }
 }
@@ -151,19 +156,30 @@ impl Drifts {
         let own = state.clone();
         graph.add("drift", Step::new(0), |w| {
             w.rank(Domain::MEET);
-            let (state, air) = (w.writes(&own), w.reads(&ports.air));
+            let (state, air, gravity) =
+                (w.writes(&own), w.reads(&ports.air), w.reads(&ports.gravity));
             let (bodies, solids) = (w.reads(&ports.bodies), w.reads(&ports.pieces));
             let land = w.writes(&ground);
             move |io: &Io, over: Span| {
                 let state = &mut *io.write(&state);
                 let mut land = io.write(&land);
-                if state.lifts.news(&mut state.lifts_seen) {
+                let g = io.read(&gravity).down(Location::default(), over.from);
+                let mut changed = state.lifts.news(&mut state.lifts_seen);
+                if changed {
                     state.drift.lifts = *state.lifts;
-                    state.drift.wake_all(state.weather.as_ref(), over.from);
+                }
+                if (g - state.g).abs() > 1e-9 {
+                    state.g = g;
+                    changed = true;
+                }
+                if changed {
+                    state
+                        .drift
+                        .wake_all(state.weather.as_ref(), state.g, over.from);
                     state.known = Known::default();
                     state.seen = 0;
                 }
-                let look = if state.weather.is_none() {
+                let look = if state.weather.is_none() || changed {
                     over.from
                 } else {
                     looks(over.from)
@@ -226,6 +242,9 @@ impl Drifts {
     /// Mean load over the tiles where something drifts, kg/m/s of snow and sand.
     pub fn loads(&self, world: &Domain) -> Vec<(Key, [f64; 2])> {
         let state = world.graph().look(&self.state);
+        if !state.windy() {
+            return Vec::new();
+        }
         let loads = state
             .drift
             .tiles()
@@ -244,9 +263,11 @@ impl Drifts {
 }
 
 /// Whether anything can move at all.
-fn windy(weather: &Weather) -> bool {
+fn windy(weather: &Weather, g: f64) -> bool {
     let top = weather.speeds.iter().fold(0_f64, |a, &b| a.max(b));
-    0.4 * top / (10_f64 / 1e-4).ln() > CALM
+    // Earth dry-drift sleep floor scales with sqrt(g).
+    let calm = CALM * (g / STANDARD_GRAVITY).sqrt();
+    0.4 * top / (10_f64 / 1e-4).ln() > calm
 }
 
 impl State {
@@ -277,15 +298,15 @@ impl State {
             (_, new) => new,
         };
         self.seems = Some((now, weather.clone()));
-        let known = self.weather.take().filter(windy);
-        if !windy(&weather) {
+        let known = self.weather.take().filter(|w| windy(w, self.g));
+        if !windy(&weather, self.g) {
             // It has to find out anew what changed until the wind is back.
             (self.weather, self.seen) = (Some(weather), 0);
             return;
         }
         let same = known.filter(|old| alike(old, &weather, 0.05));
         if same.is_none() {
-            self.drift.rises(&weather, now);
+            self.drift.rises(&weather, self.g, now);
         }
         self.weather = Some(same.unwrap_or(weather));
         // Rain sticks sand together, and it dries again. Nothing else says so.
@@ -308,10 +329,10 @@ impl State {
         self.own.clear();
     }
     fn windy(&self) -> bool {
-        self.weather.as_ref().is_some_and(windy)
+        self.weather.as_ref().is_some_and(|w| windy(w, self.g))
     }
     fn blow(&mut self, land: &mut Writing<Land>, over: Span) {
-        let Some(weather) = self.weather.as_ref().filter(|w| windy(w)) else {
+        let Some(weather) = self.weather.as_ref().filter(|w| windy(w, self.g)) else {
             return;
         };
         let mut place = Place {
@@ -326,6 +347,7 @@ impl State {
             lifts: *self.lifts,
             air: weather.air,
             celsius: weather.celsius,
+            g: self.g,
         };
         self.drift.turn(&mut place, weather, over);
     }
@@ -403,9 +425,10 @@ struct Place<'a, 'b> {
     walls: Option<[Key; 2]>,
     air: f64,
     celsius: f64,
+    g: f64,
 }
 /// What the wind finds where this lies, in air of so many kg/m³.
-pub(crate) fn lies(cover: &Cover, air: f64, lifts: &Lifts) -> Lies {
+pub(crate) fn lies(cover: &Cover, air: f64, g: f64, lifts: &Lifts) -> Lies {
     match cover.what {
         Covering::Firm => Lies::Hard,
         Covering::Water => Lies::Water,
@@ -415,18 +438,21 @@ pub(crate) fn lies(cover: &Cover, air: f64, lifts: &Lifts) -> Lies {
             celsius,
             wet,
         } => Lies::Loose {
-            surface: Snow::of(density, celsius, wet).surface_with(air, lifts),
+            surface: Snow::of(density, celsius, wet).surface_with(air, g, lifts),
             stock: ice,
             heap: density,
         },
         Covering::Sand { dry, moisture } => Lies::Loose {
-            surface: Surface::sand(SAND, water_percent(moisture, HEAP), air),
+            surface: Surface::sand(SAND, water_percent(moisture, HEAP), air, g),
             stock: dry,
             heap: HEAP,
         },
     }
 }
 impl Ground for Place<'_, '_> {
+    fn gravity(&self) -> f64 {
+        self.g
+    }
     fn read(&mut self, tile: Key, spots: &mut [Spot; CELLS]) {
         let mut covers = [Cover::default(); CELLS];
         self.land.covers(tile, &mut covers);
@@ -443,7 +469,7 @@ impl Ground for Place<'_, '_> {
             spot.top = cover.top - *bare;
         }
         for (spot, cover) in spots.iter_mut().zip(&covers) {
-            spot.lies = lies(cover, self.air, &self.lifts);
+            spot.lies = lies(cover, self.air, self.g, &self.lifts);
         }
         let Some(over) = self.things.over(tile, covers.map(|c| c.top)) else {
             return;
@@ -460,7 +486,7 @@ impl Ground for Place<'_, '_> {
         let middle = tile.map(|k| (k * 2 + 1) * SIDE as i128 / 2);
         let cover = self.land.cover(middle);
         Spot {
-            lies: lies(&cover, self.air, &self.lifts),
+            lies: lies(&cover, self.air, self.g, &self.lifts),
             ..Spot::default()
         }
     }

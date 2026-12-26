@@ -44,7 +44,7 @@ impl ShapeParams {
         slopes: [0.18, 0.12, 0.07, 0.04],
         narrows: 0.5,
         reach: [0.2, 0.6, 1.8, 5.4, 16.2],
-        lift: 3.4,
+        lift: 3.8,
         tilt: 1.55,
         most: 4.,
         deep: 100.,
@@ -353,9 +353,12 @@ fn share(rim: &Rim, top: f64, sheet: f64) -> f64 {
         .map(|k| (2. * sheet - rim.before[k] - rim.behind[k]) / REACH[k])
         .sum();
     let slope = (rim.behind[1] - rim.before[1]) / (2. * REACH[1]);
-    let hill = 1. + P.lift / std::f64::consts::PI * 3_f64.ln() * out + P.tilt * slope;
+    // Linearise the speed-up (Jackson and Hunt 1975) and square for drag so steeper
+    // crests do not compress under a concave square root.
+    let speed = 1. + 0.5 * (P.lift / std::f64::consts::PI * 3_f64.ln() * out + P.tilt * slope);
     let calm = calm(&rim.sheet, top) * (1. - rim.thin);
-    hill.clamp(0., P.most) * (1. - calm) * (1. - calm)
+    let speed = speed.clamp(0., P.most.sqrt()) * (1. - calm);
+    speed * speed
 }
 
 /// Share of the speed that is missing behind an edge.

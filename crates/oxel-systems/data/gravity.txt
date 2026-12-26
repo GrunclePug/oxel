@@ -11,9 +11,6 @@
    2 crates/oxel-bodies/src/yard.rs
    1 crates/oxel-burn/src/nozzle.rs
    1 crates/oxel-coat/src/coat.rs
-   6 crates/oxel-drift/src/law.rs
-   1 crates/oxel-drift/src/sheet.rs
-   1 crates/oxel-drift/src/system.rs
    1 crates/oxel-ground-render/shaders/water.wgsl
    2 crates/oxel-ground/src/atlas.rs
    2 crates/oxel-ground/src/cargo.rs

@@ -4,7 +4,7 @@
 use crate::law::{Grain, Lifts, Snow, Surface};
 use crate::shape::{self, Beyond, Rim, SIDES, Side, Stands, Way, along, number};
 use crate::{CELL, CELLS, Key, SIDE};
-use oxel_systems::{Span, Time};
+use oxel_systems::{STANDARD_GRAVITY, Span, Time};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The numbers behind the steps of the drift.
@@ -99,6 +99,11 @@ impl Default for Spot {
 
 /// The ground that the wind works on.
 pub trait Ground {
+    /// How strongly the place pulls down, m/s², and at least a millimetre per second squared.
+    fn gravity(&self) -> f64 {
+        // One Earth g by definition when a custom ground does not override it.
+        STANDARD_GRAVITY
+    }
     /// The cells of a tile, a row along +X for each step along +Z.
     fn read(&mut self, tile: Key, spots: &mut [Spot; CELLS]);
     /// One cell of a tile that the wind has not changed.
@@ -160,12 +165,12 @@ struct Gale {
     celsius: f64,
 }
 impl Gale {
-    fn new(weather: &Weather, lifts: &Lifts) -> Self {
-        let snow = Snow::of(0., weather.celsius, false).surface_with(weather.air, lifts);
-        let sand = Surface::sand(SAND, 0., weather.air);
+    fn new(weather: &Weather, g: f64, lifts: &Lifts) -> Self {
+        let snow = Snow::of(0., weather.celsius, false).surface_with(weather.air, g, lifts);
+        let sand = Surface::sand(SAND, 0., weather.air, g);
         Self {
             way: Way::new(weather.way),
-            drags: [snow, sand].map(|loose| Drags::new(loose, weather, lifts)),
+            drags: [snow, sand].map(|loose| Drags::new(loose, weather, g, lifts)),
             celsius: weather.celsius,
         }
     }
@@ -198,7 +203,7 @@ struct Might {
     friction: f64,
 }
 impl Drags {
-    fn new(loose: Surface, weather: &Weather, lifts: &Lifts) -> Self {
+    fn new(loose: Surface, weather: &Weather, g: f64, lifts: &Lifts) -> Self {
         let on = Surface {
             start: loose.keep,
             ..loose
@@ -211,9 +216,9 @@ impl Drags {
             weather
                 .speeds
                 .iter()
-                .map(move |&v| s.friction(v, 10.).powi(2))
+                .map(move |&v| s.friction(v, 10., g).powi(2))
         };
-        let one = loose.load_with((loose.keep * loose.keep + 1.).sqrt(), weather.air, lifts);
+        let one = loose.load_with((loose.keep * loose.keep + 1.).sqrt(), weather.air, g, lifts);
         let count = weather.speeds.len() as f64;
         let flying: Vec<f64> = square(on).collect();
         Self {
@@ -423,13 +428,13 @@ impl Drift {
     /// The wind has changed. Tiles that waited for a stronger or a colder one go on.
     /// What came last counts until something else comes, as much more or less as the
     /// wind bears across that side now, unless it came from another side.
-    pub fn rises(&mut self, weather: &Weather, now: Time) {
-        self.rises_with(weather, now, false);
+    pub fn rises(&mut self, weather: &Weather, g: f64, now: Time) {
+        self.rises_with(weather, g, now, false);
     }
-    /// Wake every sleeping tile because a drift law parameter changed.
-    pub(crate) fn wake_all(&mut self, weather: Option<&Weather>, now: Time) {
+    /// Wake every sleeping tile because a drift law parameter or gravity changed.
+    pub(crate) fn wake_all(&mut self, weather: Option<&Weather>, g: f64, now: Time) {
         if let Some(weather) = weather {
-            self.rises_with(weather, now, true);
+            self.rises_with(weather, g, now, true);
         } else {
             let wake: Vec<Key> = self
                 .tiles
@@ -445,8 +450,8 @@ impl Drift {
             }
         }
     }
-    fn rises_with(&mut self, weather: &Weather, now: Time, all: bool) {
-        let Gale { way, drags, .. } = Gale::new(weather, &self.lifts);
+    fn rises_with(&mut self, weather: &Weather, g: f64, now: Time, all: bool) {
+        let Gale { way, drags, .. } = Gale::new(weather, g, &self.lifts);
         let bears = drags.map(|d| d.might(1., 0.).bears);
         let much = [0, 1].map(|kind| bears[kind] / self.bore[kind]);
         self.bore = bears;
@@ -472,13 +477,29 @@ impl Drift {
         // Snow sticks less in the cold, so a weaker wind may do.
         let colder = |t: &Tile| t.needs.is_finite() && weather.celsius < t.found - P.cools;
         let wakes = |t: &Tile| t.needs > 0. && (all || t.needs <= top || colder(t));
-        let asleep = self.tiles.iter().filter(|(_, t)| wakes(t));
-        let wake: Vec<Key> = asleep.map(|(&key, _)| key).collect();
-        for key in wake {
+        let soon = whole(now, P.first);
+        let resched: Vec<(Key, bool)> = self
+            .tiles
+            .iter()
+            .filter_map(|(&key, t)| {
+                if wakes(t) {
+                    Some((key, true))
+                } else if all && t.needs == 0. && t.due.is_some_and(|due| due > soon) {
+                    Some((key, false))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        for (key, asleep) in resched {
             if let Some(t) = self.tiles.get_mut(&key) {
-                (t.needs, t.last, t.step) = (0., now, P.first);
+                if asleep {
+                    (t.needs, t.last, t.step) = (0., now, P.first);
+                } else {
+                    t.step = t.step.min(P.first);
+                }
             }
-            self.plan(key, Some(whole(now, P.first)));
+            self.plan(key, Some(soon));
         }
     }
     /// Move all that is due in a span of time.
@@ -486,7 +507,7 @@ impl Drift {
         if self.next().is_none_or(|due| due > over.to) {
             return;
         }
-        let gale = Gale::new(weather, &self.lifts);
+        let gale = Gale::new(weather, ground.gravity(), &self.lifts);
         // As many in a second whatever the spans.
         let mut left = self.most.map_or(usize::MAX, |most| {
             let until = |t: Time| (most * t.seconds()).floor();
@@ -709,7 +730,7 @@ impl Drift {
         let shelters =
             drag.iter().any(|&share| share < P.open) || spots.iter().any(|s| s.stands.high > 0.);
         if loads.iter().all(|&load| load < P.nothing) {
-            (tile.needs, tile.found) = (needs, gale.celsius);
+            (tile.needs, tile.found, tile.load) = (needs, gale.celsius, [0.; 2]);
         } else if steps && peak < matters / 5. && !shelters {
             for (went, hands) in self.went.iter_mut().zip(&tile.hands) {
                 *went += hands.iter().flat_map(|h| h.kg).sum::<f64>();

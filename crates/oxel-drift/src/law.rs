@@ -10,7 +10,7 @@
 //! All `friction` here is a friction speed in m/s, the root of drag over density,
 //! and `air` the density of the air in kg/m³. [`friction`] gives it for a wind.
 
-use oxel_systems::{GRAVITY, params};
+use oxel_systems::{STANDARD_GRAVITY, params};
 const KARMAN: f64 = 0.4;
 
 params! {
@@ -63,8 +63,8 @@ pub struct LawParams {
     pub lies: f64,
     pub bonds: [f64; 2],
     /// Friction that starts natural snow, over the root of its weight (Clifton and
-    /// others 2006), and by how much more it takes once it had been wet (Li and
-    /// Pomeroy 1997).
+    /// others 2006), and by how much more it takes once it had been wet, relative
+    /// to -7 °C dry snow (Li and Pomeroy 1997).
     pub starts: f64,
     pub wetted: f64,
     /// Roughness of the air under flying grains, over u²/2g (Owen 1964).
@@ -90,7 +90,7 @@ impl LawParams {
         lies: 0.37e-3,
         bonds: [350., 8.],
         starts: 0.18,
-        wetted: 9.9 / 7.7,
+        wetted: 9.9 / 8.33,
         owen: 0.021,
         sight: 1.1e8,
         dust: [6.5, 13.],
@@ -145,9 +145,9 @@ impl Grain {
     /// Mean height of what flies, m. It thins out upwards by a factor of e over
     /// each such height. For snow it is u²/(0.39 g), between the 0.36 and 0.42 of
     /// Nishimura and others 1998. For sand it is so many grains in any wind.
-    pub fn hop(self, friction: f64) -> f64 {
+    pub fn hop(self, friction: f64, g: f64) -> f64 {
         match self {
-            Grain::Snow => friction * friction / (0.39 * GRAVITY),
+            Grain::Snow => friction * friction / (0.39 * g),
             Grain::Sand(diameter) => P.hop * diameter,
         }
     }
@@ -176,8 +176,8 @@ impl Grain {
     }
     /// Where the wind starts to move dry loose round grains (Shao and Lu 2000,
     /// with 2.9e-4 N/m from Kok and Renno 2006). It holds from 50 µm to 2 mm.
-    fn loose(self, air: f64) -> f64 {
-        let weight = (self.density() - air) / air * GRAVITY * self.diameter();
+    fn loose(self, air: f64, g: f64) -> f64 {
+        let weight = (self.density() - air) / air * g * self.diameter();
         0.111 * (weight + 2.9e-4 / (air * self.diameter())).sqrt()
     }
 }
@@ -221,20 +221,27 @@ impl Snow {
         }
     }
     /// The wind that starts it and that keeps it going. Snow that had been wet took
-    /// 9.9 m/s of wind instead of 7.7 (Li and Pomeroy 1997).
-    pub fn surface(&self, air: f64) -> Surface {
-        self.surface_with(air, &Lifts::default())
+    /// 9.9 m/s of wind instead of 7.7 in the mean, or 8.33 at -7 C (Li and Pomeroy
+    /// 1997), matching `oxel-soil`'s floor rather than multiplying temperature twice.
+    pub fn surface(&self, air: f64, g: f64) -> Surface {
+        self.surface_with(air, g, &Lifts::default())
     }
     /// Same as [`surface`](Self::surface), using tuned [`Lifts`].
-    pub fn surface_with(&self, air: f64, lifts: &Lifts) -> Surface {
+    pub fn surface_with(&self, air: f64, g: f64, lifts: &Lifts) -> Surface {
         let ice = Grain::Snow.density();
-        let weight = (ice - air) / air * GRAVITY * self.grain * (1. + self.bond);
-        let held = if self.wetted { P.wetted } else { 1. };
+        // Sintering bond is calibrated against Earth grain weight; only weight scales with g.
+        let weight = (ice - air) / air * self.grain * (g + STANDARD_GRAVITY * self.bond);
+        let warm = sticky(self.celsius);
+        let held = if self.wetted {
+            warm.max(P.wetted)
+        } else {
+            warm
+        };
         Surface {
             grain: Grain::Snow,
-            start: lifts.starts * weight.sqrt() * sticky(self.celsius) * held,
+            start: lifts.starts * weight.sqrt() * held,
             // Nishimura and others 1998 found 0.15 m/s at -18 C.
-            keep: P.on * Grain::Snow.loose(air) * sticky(self.celsius) / sticky(-18.),
+            keep: P.on * Grain::Snow.loose(air, g) * warm / sticky(-18.),
         }
     }
 }
@@ -252,30 +259,32 @@ impl Surface {
     /// Sand of so many metres across, with water in percent of its dry mass. 1.21
     /// and 0.68 come from 140 runs in five tunnels, for soil without clay (Fecan
     /// and others 1999).
-    pub fn sand(diameter: f64, water: f64, air: f64) -> Self {
+    pub fn sand(diameter: f64, water: f64, air: f64, g: f64) -> Self {
         let grain = Grain::Sand(diameter);
-        let dry = grain.loose(air);
+        let dry = grain.loose(air, g);
+        // Fecan capillary adhesion is surface-tension-driven and calibrated on Earth.
+        let dry0 = grain.loose(air, STANDARD_GRAVITY);
         Self {
             grain,
-            start: dry * (1. + 1.21 * water.max(0.).powf(0.68)).sqrt(),
+            start: (dry * dry + dry0 * dry0 * 1.21 * water.max(0.).powf(0.68)).sqrt(),
             keep: P.on * dry,
         }
     }
     /// What a steady wind carries over it in kg/s for each metre across, once it
     /// has picked up all that it can. The form is that of Martin and Kok 2017, and
     /// for sand it holds up to four times the drag that keeps grains flying.
-    pub fn load(&self, friction: f64, air: f64) -> f64 {
-        self.load_with(friction, air, &Lifts::default())
+    pub fn load(&self, friction: f64, air: f64, g: f64) -> f64 {
+        self.load_with(friction, air, g, &Lifts::default())
     }
     /// Same as [`load`](Self::load), using tuned [`Lifts`].
-    pub fn load_with(&self, friction: f64, air: f64, lifts: &Lifts) -> f64 {
+    pub fn load_with(&self, friction: f64, air: f64, g: f64, lifts: &Lifts) -> f64 {
         let spare = air * (friction * friction - self.keep * self.keep);
-        self.grain.carry_with(lifts) * self.keep / GRAVITY * spare.max(0.)
+        self.grain.carry_with(lifts) * self.keep / g * spare.max(0.)
     }
     /// Friction speed under a wind of `speed` m/s at `height` m over open flat
     /// ground. Flying grains brake the air like a rougher ground of 0.021 u²/2g
     /// (Owen 1964, and Clifton and others 2006 for snow).
-    pub fn friction(&self, speed: f64, height: f64) -> f64 {
+    pub fn friction(&self, speed: f64, height: f64, g: f64) -> f64 {
         let over = |rough: f64| KARMAN * speed / (height / rough).ln();
         let still = over(self.grain.rough());
         if still < self.start {
@@ -283,7 +292,7 @@ impl Surface {
         }
         // Each round comes closer by a factor of ten.
         (0..4).fold(still, |u, _| {
-            over((P.owen * u * u / (2. * GRAVITY)).max(self.grain.rough()))
+            over((P.owen * u * u / (2. * g)).max(self.grain.rough()))
         })
     }
 }

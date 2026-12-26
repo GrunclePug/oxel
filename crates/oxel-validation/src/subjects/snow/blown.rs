@@ -2,6 +2,7 @@
 use super::known;
 use crate::Bench;
 use oxel_drift::law::{Grain, Snow, Surface};
+use oxel_systems::GRAVITY;
 
 /// Density of dry air in kg/m³ at a temperature, near sea level.
 fn air(celsius: f64) -> f64 {
@@ -10,14 +11,14 @@ fn air(celsius: f64) -> f64 {
 
 /// Dry snow of which only the density is known.
 fn plain(density: f64, celsius: f64) -> Surface {
-    Snow::of(density, celsius, false).surface(air(celsius))
+    Snow::of(density, celsius, false).surface(air(celsius), GRAVITY)
 }
 
 /// Lowest wind in m/s, `height` m up, that moves a surface.
 fn threshold(surface: Surface, height: f64) -> f64 {
     (0..5000)
         .map(|k| 0.01 * f64::from(k))
-        .find(|&speed| surface.friction(speed, height) >= surface.start)
+        .find(|&speed| surface.friction(speed, height, GRAVITY) >= surface.start)
         .unwrap_or(f64::INFINITY)
 }
 
@@ -34,11 +35,11 @@ pub fn wind_that_lifts(bench: &mut Bench) {
         let got = threshold(plain(150., celsius), 10.);
         bench.near(&what, "m/s", got, measured, 1.97);
     }
-    let wet = Snow::of(250., -3., true).surface(air(-3.));
+    let wet = Snow::of(250., -3., true).surface(air(-3.), GRAVITY);
     let got = threshold(wet, 10.);
     bench.near("snow that had been wet", "m/s", got, 9.9, 1.97);
     let calm = plain(150., -10.);
-    let carried = calm.load(calm.friction(2., 10.), air(-10.));
+    let carried = calm.load(calm.friction(2., 10., GRAVITY), air(-10.), GRAVITY);
     bench.within("carried in 2 m/s", "kg/m/s", carried, 0. ..=0.);
 }
 
@@ -64,7 +65,7 @@ pub fn kinds_of_snow(bench: &mut Bench) {
             celsius,
             wetted: false,
         };
-        let got = snow.surface(air(celsius)).start;
+        let got = snow.surface(air(celsius), GRAVITY).start;
         let reading = bench.near(kind, "m/s", got, measured, spread).fitted();
         known(
             reading,
@@ -89,7 +90,7 @@ pub fn drift_in_wind(bench: &mut Bench) {
             start: surface.keep,
             ..surface
         };
-        1000. * on.load(on.friction(speed, 1.), air(celsius))
+        1000. * on.load(on.friction(speed, 1., GRAVITY), air(celsius), GRAVITY)
     };
     for (speed, celsius, measured) in [(6.9, -2., 8.8), (9.55, -2.9, 36.8), (12.1, -1.3, 94.)] {
         let what = format!("Takeuchi, {speed} m/s at 1 m carries");
@@ -117,13 +118,13 @@ pub fn drift_is_low(bench: &mut Bench) {
     for (friction, lambda) in [(0.3_f64, 0.36), (0.39, 0.42)] {
         let measured = friction * friction / (lambda * 9.81);
         let what = format!("mean height at {friction} m/s of friction");
-        let got = Grain::Snow.hop(friction);
+        let got = Grain::Snow.hop(friction, GRAVITY);
         bench
             .near(&what, "m", got, measured, 0.3 * measured)
             .fitted();
         let measured = 420. * friction.powi(3);
         let what = format!("carried at {friction} m/s of friction");
-        let got = 1000. * surface.load(friction, air(-18.));
+        let got = 1000. * surface.load(friction, air(-18.), GRAVITY);
         bench
             .near(&what, "g/m/s", got, measured, 0.15 * measured)
             .fitted();

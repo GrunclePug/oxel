@@ -549,6 +549,7 @@ impl Drifts {
         let picture = *state.picture;
         let air = world.ports().air;
         let air = world.graph().look(&air);
+        let g = world.graph().look(&world.ports().gravity).down(eye, now);
         let last = come.at.replace(now).unwrap_or(now);
         let dt = Time(now.0 - last.0).seconds().max(0.);
         let here = air.at(eye, 10., now);
@@ -562,9 +563,9 @@ impl Drifts {
         // then nobody has to look at what lies around.
         let speed = wind[0].hypot(wind[1]);
         let thick = here.density();
-        let sand = Surface::sand(SAND, 0., thick);
-        let snow = |celsius: f64| Snow::of(0., celsius, false).surface_with(thick, &lifts);
-        let keeps = |s: Surface| s.friction(speed * picture.gusts, 10.) >= s.keep;
+        let sand = Surface::sand(SAND, 0., thick, g);
+        let snow = |celsius: f64| Snow::of(0., celsius, false).surface_with(thick, g, &lifts);
+        let keeps = |s: Surface| s.friction(speed * picture.gusts, 10., g) >= s.keep;
         if speed <= 0. || !keeps(snow(COLDEST)) && !keeps(sand) {
             known.previous.clear();
             return;
@@ -601,9 +602,17 @@ impl Drifts {
             snowfall: smooth(world.falling().snow / (0.5 / 3600.)),
             fresh: speed - blows[0].hypot(blows[1]),
             thick,
+            g,
             warm: smooth(celsius + 0.5),
             kinds: [snow(celsius), sand].map(|loose| {
-                Kind::new(loose, speed, state.weather.as_ref(), &lifts, picture.gusts)
+                Kind::new(
+                    loose,
+                    speed,
+                    state.weather.as_ref(),
+                    g,
+                    &lifts,
+                    picture.gusts,
+                )
             }),
         };
         scene.snakes(come, known, seen);
@@ -660,6 +669,8 @@ struct Scene<'a> {
     fresh: f64,
     /// Density of the air, kg/m³.
     thick: f64,
+    /// Downward gravitational acceleration at the eye, m/s².
+    g: f64,
     /// 1 from half a degree above the melting point on, and 0 from half a degree
     /// below it down.
     warm: f64,
@@ -671,7 +682,14 @@ fn kind(grain: Grain) -> usize {
     usize::from(!matches!(grain, Grain::Snow))
 }
 impl Kind {
-    fn new(loose: Surface, speed: f64, held: Option<&Weather>, lifts: &Lifts, gusts: f64) -> Self {
+    fn new(
+        loose: Surface,
+        speed: f64,
+        held: Option<&Weather>,
+        g: f64,
+        lifts: &Lifts,
+        gusts: f64,
+    ) -> Self {
         let rest = Surface {
             start: f64::INFINITY,
             ..loose
@@ -684,12 +702,12 @@ impl Kind {
             let loads = w
                 .speeds
                 .iter()
-                .map(|&v| on.load_with(on.friction(v, 10.), w.air, lifts));
+                .map(|&v| on.load_with(on.friction(v, 10., g), w.air, g, lifts));
             loads.sum::<f64>() / w.speeds.len() as f64
         });
         Self {
             on,
-            still: rest.friction(speed * gusts, 10.),
+            still: rest.friction(speed * gusts, 10., g),
             open,
         }
     }
@@ -698,7 +716,7 @@ impl Scene<'_> {
     /// Shares of the ground at a cell that give snow and sand, and of water.
     fn gives(&self, cell: [i128; 2]) -> [f64; 3] {
         let cover = self.world.cover(cell);
-        let Lies::Loose { surface, .. } = lies(&cover, self.thick, &self.lifts) else {
+        let Lies::Loose { surface, .. } = lies(&cover, self.thick, self.g, &self.lifts) else {
             let water = matches!(cover.what, Covering::Water);
             return [0., 0., f64::from(u8::from(water))];
         };
@@ -814,7 +832,10 @@ impl Scene<'_> {
         // Half of a ball lies below the ground, and the mean height of the other half
         // is 0.8 deviations.
         let wides = self.kinds.each_ref().map(|kind| {
-            let hop = kind.on.grain.hop(kind.on.friction(self.speed, 10.));
+            let hop = kind
+                .on
+                .grain
+                .hop(kind.on.friction(self.speed, 10., self.g), self.g);
             (hop / 0.8).clamp(P.beads[0], P.beads[1])
         });
         let streams = wides.map(|wide| Stream {
@@ -841,7 +862,12 @@ impl Scene<'_> {
             let gust = self.gust(square.middle);
             for (which, stream) in streams.iter().enumerate() {
                 let on = &self.kinds[which].on;
-                let load = on.load_with(on.friction(gust, 10.), self.thick, &self.lifts);
+                let load = on.load_with(
+                    on.friction(gust, 10., self.g),
+                    self.thick,
+                    self.g,
+                    &self.lifts,
+                );
                 if load <= 0. {
                     continue;
                 }
@@ -924,7 +950,7 @@ impl Scene<'_> {
                 (-0.5 * off * off).exp()
             };
             let on = &self.kinds[which].on;
-            let friction = on.friction(self.speed, 10.);
+            let friction = on.friction(self.speed, 10., self.g);
             let high = aloft_with(on.grain, friction, [P.eye, heights[which][1]], &self.lifts)
                 * if which == 0 { self.snowfall } else { 1. };
             [(1. - high * bell(1)) / bell(0), high].map(|share| share * hazes[which])

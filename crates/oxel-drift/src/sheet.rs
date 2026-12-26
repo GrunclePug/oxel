@@ -3,7 +3,7 @@
 use crate::law::{Snow, Surface};
 use crate::shape::{self, Beyond, Rim, SIDES, Side, Stands, Way, number};
 use crate::{CELL, CELLS, Drift, Ground, Key, Lies, SIDE, Spot, Weather, sweep};
-use oxel_systems::{Span, Time};
+use oxel_systems::{STANDARD_GRAVITY, Span, Time};
 use std::collections::BTreeMap;
 
 /// Density of loose sand and of snow that the wind laid down, kg/m³. Nothing
@@ -55,6 +55,8 @@ pub struct Sheet {
     celsius: f64,
     /// Slope at which sand and snow slide.
     slides: [f64; 2],
+    /// Downward gravitational acceleration, m/s².
+    pub gravity: f64,
 }
 
 impl Sheet {
@@ -69,6 +71,8 @@ impl Sheet {
             celsius: -8.,
             // Dry sand, and fresh drift that already sticks.
             slides: [32_f64.to_radians().tan(), 1.],
+            // One Earth g by default for standalone sheets.
+            gravity: STANDARD_GRAVITY,
         }
     }
     pub fn cell(&self, x: usize, z: usize) -> &Cell {
@@ -92,7 +96,7 @@ impl Sheet {
     /// Let the wind blow from one time to another.
     pub fn blow(&mut self, drift: &mut Drift, weather: &Weather, [from, to]: [Time; 2]) {
         self.celsius = weather.celsius;
-        drift.rises(weather, from);
+        drift.rises(weather, self.gravity(), from);
         drift.turn(self, weather, Span { from, to });
     }
     /// Drag on each cell over that on flat ground, in a wind of this way.
@@ -130,15 +134,16 @@ impl Sheet {
         z * self.size[0] + x
     }
     fn spot(&self, cell: &Cell, air: f64) -> Spot {
+        let g = self.gravity();
         let lies = if cell.snow > 0. {
-            let surface = Snow::of(cell.density, self.celsius, false).surface(air);
+            let surface = Snow::of(cell.density, self.celsius, false).surface(air, g);
             Lies::Loose {
                 surface,
                 stock: cell.snow,
                 heap: cell.density,
             }
         } else if cell.sand > 0. {
-            let surface = Surface::sand(sweep::SAND, 0., air);
+            let surface = Surface::sand(sweep::SAND, 0., air, g);
             Lies::Loose {
                 surface,
                 stock: cell.sand,
@@ -213,6 +218,9 @@ impl Sheet {
 }
 
 impl Ground for Sheet {
+    fn gravity(&self) -> f64 {
+        self.gravity.max(1e-3)
+    }
     fn read(&mut self, tile: Key, spots: &mut [Spot; CELLS]) {
         let air = Weather::steady(0., 0., self.celsius).air;
         for (i, spot) in spots.iter_mut().enumerate() {

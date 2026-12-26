@@ -4,6 +4,7 @@
 use crate::{Bench, Rig, tick, ticks};
 use oxel_drift::law::Surface;
 use oxel_ground::{Column, Domain, Geology, Location, ROAD_DUST, Wind, road_dust};
+use oxel_systems::GRAVITY;
 use std::f64::consts::PI;
 
 pub const RIGS: &[Rig] = &[
@@ -271,7 +272,7 @@ fn light_it_takes(bench: &mut Bench) {
 /// 0.31 m/s of friction, some 7 to 10 m/s of wind at 10 m over a flat beach. One
 /// percent of water in sand of 0.27 mm raised that 1.5 times.
 fn wind_that_moves_sand(bench: &mut Bench) {
-    let start = |percent: f64| Surface::sand(0.25e-3, percent, AIR).start;
+    let start = |percent: f64| Surface::sand(0.25e-3, percent, AIR, GRAVITY).start;
     bench.near("dry sand moves at", "m/s", start(0.), 0.27, 0.05);
     bench.near("damp over dry", "", start(1.) / start(0.), 1.49, 0.2);
 }
@@ -281,9 +282,9 @@ fn wind_that_moves_sand(bench: &mut Bench) {
 /// m/s of friction, with a scatter of a fifth. It thinned by a factor of e every
 /// 5.5 to 11 cm up, whatever the wind.
 fn sand_in_wind(bench: &mut Bench) {
-    let sand = Surface::sand(0.47e-3, 0., AIR);
-    let got = 1000. * sand.load(0.45, AIR);
+    let sand = Surface::sand(0.47e-3, 0., AIR, GRAVITY);
+    let got = 1000. * sand.load(0.45, AIR, GRAVITY);
     bench.near("sand carried", "g/m/s", got, 25., 6.);
-    let height = sand.grain.hop(0.45);
+    let height = sand.grain.hop(0.45, GRAVITY);
     bench.within("mean height", "m", height, 0.05..=0.11);
 }

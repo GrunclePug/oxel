@@ -382,3 +382,74 @@ fn no_parameter_breaks_it() {
         }
     }
 }
+
+/// Sleeping tiles wake immediately when gravity drops from Earth to the Moon, even in a
+/// light wind below Earth's calm floor, and stay stable when gravity returns or hits slider ends.
+#[test]
+fn sleeping_tiles_wake_when_gravity_drops() {
+    use oxel_systems::{Field, GRAVITY, STANDARD_GRAVITY};
+
+    // Case 1: u* ≈ 0.123 m/s (below Earth CALM = 0.15 m/s and Earth snow onset,
+    // above Moon snow onset ~0.118 m/s).
+    // Case 2: u* ≈ 0.16 m/s (above Earth CALM so tiles are touched and go to sleep on Earth,
+    // then must wake via wake_all when gravity drops).
+    for speed in [3.55, 4.6] {
+        let mut world = Domain::new_box(Winter(rut), [[0., 0.], [6.75, 2.25]]);
+        wind(&mut world, speed);
+        let drifts = Drifts::join(&mut world);
+        wait(&mut world, 20, Location::ZERO);
+        assert_eq!(drifts.laid(&world), [0.; 2], "moved on Earth at {speed}");
+        assert!(drifts.loads(&world).is_empty(), "load on Earth at {speed}");
+
+        let port = world.ports().gravity;
+        *world.graph_mut().edit(&port) = Field::new(|_, _, _| [0., -1.62, 0.]);
+        let deep = height(&world, 3.07);
+        // Tiles wake on the very next drift step (~1.07 s) rather than staying asleep.
+        wait(&mut world, 3, Location::ZERO);
+        assert!(
+            !drifts.loads(&world).is_empty(),
+            "tiles stayed asleep on the Moon at {speed} m/s"
+        );
+        wait(&mut world, 30, Location::ZERO);
+        assert!(
+            drifts.laid(&world)[0] > 0.,
+            "no snow laid on the Moon at {speed} m/s"
+        );
+        let gain = height(&world, 3.07) - deep;
+        assert!(
+            gain > 0.,
+            "rut did not fill on the Moon at {speed} m/s (gain {gain} m)"
+        );
+
+        // Return to Earth gravity: any in-flight Moon hand (up to 60 s) settles cleanly
+        // without exploding, and drift stops.
+        *world.graph_mut().edit(&port) = Field::new(|_, _, _| [0., -GRAVITY, 0.]);
+        wait(&mut world, 75, Location::ZERO);
+        let residual = drifts.loads(&world);
+        assert!(
+            residual.is_empty(),
+            "drift kept running back on Earth at {speed} m/s: {residual:?}"
+        );
+        assert!(drifts.laid(&world).iter().all(|v| v.is_finite()));
+    }
+
+    // Slider extremes (0.05g and 5g) in a full world with `show`.
+    for scale in [0.05, 5.] {
+        let mut world = Domain::new_box(Winter(rut), [[0., 0.], [6.75, 2.25]]);
+        wind(&mut world, 14.);
+        let drifts = Drifts::join(&mut world);
+        let port = world.ports().gravity;
+        let g = scale * STANDARD_GRAVITY;
+        *world.graph_mut().edit(&port) = Field::new(move |_, _, _| [0., -g, 0.]);
+        wait(&mut world, 5, Location::ZERO);
+        drifts.show(&mut world, Location::ZERO);
+        assert!(drifts.laid(&world).iter().all(|v| v.is_finite()));
+        assert!(
+            world
+                .particles()
+                .iter()
+                .all(|p| p.radius.is_finite() && p.scatter.is_finite()),
+            "non-finite particles at {scale}g"
+        );
+    }
+}

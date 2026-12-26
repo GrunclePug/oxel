@@ -3,7 +3,7 @@ use crate::Bench;
 use oxel_drift::law::{Grain, Surface};
 use oxel_drift::sheet::{Cell, Sheet};
 use oxel_drift::{CELL, Drift, SIDE, Weather};
-use oxel_systems::Time;
+use oxel_systems::{GRAVITY, Time};
 use std::f64::consts::{FRAC_PI_2, TAU};
 
 /// Speed along the ground over that on flat land, by cells along a row of tiles.
@@ -169,8 +169,8 @@ pub fn dune_creeps(bench: &mut Bench) {
     sheet.blow(&mut drift, &weather, [Time(0), begins]);
     let before = middle(&sheet);
     sheet.blow(&mut drift, &weather, [begins, ends]);
-    let flat = Surface::sand(0.25e-3, 0., weather.air);
-    let flux = flat.load(flat.friction(WIND, 10.), weather.air) / 1600.;
+    let flat = Surface::sand(0.25e-3, 0., weather.air, GRAVITY);
+    let flux = flat.load(flat.friction(WIND, 10., GRAVITY), weather.air, GRAVITY) / 1600.;
     let way = 45. * flux / (WIDE + 16.6) * 6. * 3600.;
     bench.near(
         "way in 6 hours",
