@@ -390,7 +390,7 @@ fn no_shadow_leaps_as_a_level_ends() {
                 .map(|frame| stage.seen(from_above(8. * 1.01_f64.powi(frame))).0)
                 .collect::<Vec<_>>()
         });
-        film::as_steady([&maps, &rays], 500);
+        film::as_steady([&maps, &rays], 500, 2100);
     }
 }
 
