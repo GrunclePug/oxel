@@ -17,7 +17,7 @@ use egui::Key;
 use glam::{DQuat, DVec3};
 use oxel_boat::Wake;
 use oxel_bodies::Bodies;
-use oxel_ground::{Controls, Domain, Location, TruckPose};
+use oxel_ground::{Controls, Domain, Location, TruckPose, systems::params::Params};
 use oxel_ground_render::{Flame, Part, SolidVertex};
 use oxel_validation_scenes::scene::Seen;
 use std::{collections::BTreeSet, sync::Arc};
@@ -156,6 +156,10 @@ pub trait Craft: Send {
     }
     /// What the pickup is told to do.
     fn drive(&self) -> Option<Controls> {
+        None
+    }
+    /// What can be tuned on it, between two ticks.
+    fn params(&mut self) -> Option<&mut dyn Params> {
         None
     }
     /// After the tick.

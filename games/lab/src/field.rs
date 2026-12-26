@@ -15,8 +15,12 @@ use crate::{
 use oxel_bodies::Bodies;
 use oxel_drift::Drifts;
 use oxel_ground::{
-    Brush, Domain, Falling, Guest, Location, Stream, View, Wind, sky::outlook::Clouds,
-    systems::clock::Simulation,
+    Brush, Domain, Falling, Guest, Location, Stream, View, Wind,
+    sky::outlook::Clouds,
+    systems::{
+        clock::Simulation,
+        params::{Configuration, Fault, Order, Params, Walk, Why},
+    },
 };
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -91,6 +95,8 @@ pub enum Command {
     /// Tie a cable from the craft to the tree on this line of sight, or to the
     /// nearest one, or let go of it. On foot, saw it through.
     Tree(Option<(Location, [f64; 3])>),
+    /// Turn a parameter of something in the world.
+    Tune(Order),
 }
 
 /// What a frame needs to know of a tick besides the world.
@@ -186,6 +192,8 @@ pub struct Field {
     home: Option<Left>,
     /// Where somebody last saw the ground.
     seen: Location,
+    /// Everything that was tuned, for crafts that come later.
+    tuned: Configuration,
 }
 
 impl Field {
@@ -231,6 +239,7 @@ impl Field {
             bodies: None,
             home: None,
             seen: Location::ZERO,
+            tuned: Configuration::default(),
         };
         field.settle(site, craft);
         field
@@ -257,6 +266,7 @@ impl Field {
         for (card, at, heading) in site.crafts() {
             self.put(card, at, heading);
         }
+        self.retune();
         // An experiment is for the eyes only.
         if let Some(card) = craft.or(site.helm.and_then(Card::find))
             && site.show.is_none()
@@ -279,7 +289,24 @@ impl Field {
                 self.crafts.len() - 1
             });
         self.crafts[i].1.place(&mut self.world, at, heading);
+        self.retune();
         i
+    }
+    /// Turn parameters now, and on whatever comes into the world later.
+    fn tune(&mut self, order: &Order) -> Vec<Fault> {
+        let faults = order.obey(self);
+        // A value that it cannot hold leaves it as it was.
+        let refused = |f: &Fault| f.why == Why::Unfit && matches!(order, Order::Set(..));
+        if !faults.iter().any(refused) {
+            self.tuned.note(order);
+        }
+        faults
+    }
+    /// Whatever has just come gets what was tuned before.
+    fn retune(&mut self) {
+        let tuned = Order::Load(self.tuned.clone());
+        // The rest is for things that are not here.
+        let _ = tuned.obey(self);
     }
     /// The ship that the player flies has come to other ground. What is on the map
     /// waits there. What they leave elsewhere is gone.
@@ -317,6 +344,7 @@ impl Field {
         }
         self.helm = self.crafts.len();
         self.crafts.push(ship);
+        self.retune();
         self.strokes.0.clear();
         self.look();
     }
@@ -456,7 +484,8 @@ impl Field {
     fn here(&self) -> &Shown {
         &self.report.crafts[self.report.helm]
     }
-    fn take(&mut self, command: Command) {
+    /// Do it at once. Only an order that turns parameters has faults.
+    pub fn take(&mut self, command: Command) -> Vec<Fault> {
         match command {
             Command::Orders(orders) => self.orders = Some(orders),
             Command::Tap(helm) => self.taps.push(helm),
@@ -482,11 +511,13 @@ impl Field {
                 }
             }
             Command::Reset(map, site) => self.reset(map, site),
+            Command::Tune(order) => return self.tune(&order),
             Command::Tree(aim) => {
                 let card = self.crafts[self.helm].0;
                 if let (Some(woods), true) = (&self.woods, card.is_person()) {
                     let here = &self.report.crafts[self.helm];
-                    return woods.saw(&mut self.world, here.at, here.heading(), aim);
+                    woods.saw(&mut self.world, here.at, here.heading(), aim);
+                    return vec![];
                 }
                 let slot = if card.is_pickup() {
                     Some(Domain::PICKUP)
@@ -498,6 +529,7 @@ impl Field {
                 }
             }
         }
+        vec![]
     }
     /// Pass the held orders on to the world.
     pub fn obey(&mut self) {
@@ -525,6 +557,17 @@ impl Field {
     }
 }
 
+/// Each craft under the name of its card.
+impl Params for Field {
+    fn params(&mut self, to: &mut Walk<'_>) {
+        for (card, craft) in &mut self.crafts {
+            if let Some(craft) = craft.params() {
+                to.group(card.key, |to| craft.params(to));
+            }
+        }
+    }
+}
+
 impl Simulation for Field {
     /// All that one frame asks for. No tick starts between two parts of it.
     type Command = Vec<Command>;
@@ -532,7 +575,11 @@ impl Simulation for Field {
     type Picture = Stream;
 
     fn command(&mut self, frame: Vec<Command>) {
-        frame.into_iter().for_each(|c| self.take(c));
+        for command in frame {
+            for fault in self.take(command) {
+                eprintln!("{fault}");
+            }
+        }
     }
 
     fn step(&mut self, dt: f64) -> bool {
@@ -647,7 +694,7 @@ impl Simulation for Field {
 mod tests {
     use super::*;
     use crate::craft::Keys;
-    use oxel_ground::{Controls, Tool};
+    use oxel_ground::{Controls, Tool, systems::params::Value};
     use oxel_plants::forest::Drawn;
 
     const DT: f64 = 1. / 60.;
@@ -754,6 +801,30 @@ mod tests {
             assert!((push - BRIEF_S).abs() < 1e-9 && hole > 1e-4, "{done:?}");
             assert!((hole / done[1][1] - 1.).abs() < 0.03, "{done:?}");
         }
+    }
+
+    /// Also in a boat that is built after the order, on another map.
+    #[test]
+    fn what_was_tuned_holds_for_crafts_that_come_later() {
+        let mut field = grounds();
+        let power = |f: &mut Field| {
+            let all = Configuration::of("", f).values;
+            all.get("boat/engine/power").cloned()
+        };
+        let order = Order::Set("boat/engine/power".into(), Value::Number(4e5));
+        // There is no boat on land.
+        assert_eq!(field.tune(&order).len(), 1);
+        let lake = crate::maps::find("lake").unwrap();
+        field.command(vec![Command::Reset(lake, &lake.sites[0])]);
+        field.command(vec![Command::Enter(Card::find("boat").unwrap())]);
+        assert_eq!(power(&mut field), Some(Value::Number(4e5)));
+        // What it cannot hold is not remembered either.
+        let wrong = Order::Set("boat/engine/power".into(), Value::Switch(true));
+        assert_eq!(field.tune(&wrong).len(), 1);
+        field.retune();
+        assert_eq!(power(&mut field), Some(Value::Number(4e5)));
+        field.command(vec![Command::Tune(Order::Reset("boat".into()))]);
+        assert_eq!(power(&mut field), None);
     }
 
     #[test]

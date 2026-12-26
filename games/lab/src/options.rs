@@ -9,9 +9,10 @@ use crate::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use clap::Parser;
-use oxel_ground::{Location, Material, Tool, TyreKind};
+use oxel_ground::{Location, Material, Tool, TyreKind, systems::params::Value};
 use serde::{Deserialize, Deserializer};
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
 };
@@ -298,6 +299,8 @@ pub struct Event {
     pub watch: Option<Option<WatchInput>>,
     #[serde(default, deserialize_with = "optional")]
     pub tree: Option<Option<[[f64; 3]; 2]>>,
+    /// Parameters by their path, in SI. Null puts one back.
+    pub set: Option<BTreeMap<String, Option<Value<String>>>>,
     pub pause: Option<bool>,
     pub rescue: Option<bool>,
     pub relocate: Option<[f64; 3]>,

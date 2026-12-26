@@ -10,6 +10,9 @@ repository.workspace = true
 
 [dependencies]
 rayon.workspace = true
+serde.workspace = true
+# To read numbers to the last bit.
+serde_json = { workspace = true, features = ["raw_value"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix.workspace = true
@@ -17,6 +20,8 @@ rustix.workspace = true
 # The lake of the tests moves water with the face law of the engine.
 [dev-dependencies]
 oxel-hydro.workspace = true
+# Reads the sources in search of bare numbers.
+proc-macro2 = { version = "1.0.107", features = ["span-locations"] }
 
 # The simulation uses the platform's math and reads the clock, so it drops the
 # two determinism bans. Cargo cannot inherit the rest of the workspace's table.

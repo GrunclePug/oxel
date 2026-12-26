@@ -5,11 +5,20 @@ use crate::{
     designs,
     foil::G,
     limbs,
+    tuning::Tuning,
     vessel::Vessel,
     waves::Patch,
 };
 use glam::{DQuat, DVec2, DVec3};
-use oxel_ground::{CELL, Ground, Guest, Jet, Location, foam::broken, swell, systems::skin::Skin};
+use oxel_ground::{
+    CELL, Ground, Guest, Jet, Location,
+    foam::broken,
+    swell,
+    systems::{
+        params::{Params, Tuned, Walk},
+        skin::Skin,
+    },
+};
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering::Relaxed},
@@ -181,6 +190,9 @@ const RATE: f64 = 120.;
 pub struct Boat {
     pub controls: Controls,
     pub vessel: Vessel,
+    tuning: Tuned<Tuning>,
+    /// What of it is built into the vessel.
+    fitted: u64,
     /// Its coordinates count from here.
     origin: Location,
     shafts: [f64; 2],
@@ -235,6 +247,8 @@ impl Boat {
         let mut boat = Self {
             controls: Controls::default(),
             vessel,
+            tuning: Tuned::default(),
+            fitted: 0,
             origin: at,
             shafts: [0.; 2],
             clearance: 0.,
@@ -266,8 +280,8 @@ impl Boat {
     /// Puts it somewhere else, afloat, at rest and dry.
     pub fn place(&mut self, at: Location, heading: f64) {
         let v = &mut self.vessel;
-        let mut fresh = designs::first(false);
-        std::mem::swap(v, &mut fresh);
+        *v = designs::first(false);
+        v.drives = designs::first_drives(&self.tuning);
         self.origin = Location {
             chart: 0,
             cell: at.cell.map(|c| c.div_euclid(LATTICE) * LATTICE),
@@ -289,6 +303,22 @@ impl Boat {
         (self.still, self.left, self.pushed) = (0., false, [0.; 6]);
         self.calm = [f64::NAN; 3];
         self.draw();
+    }
+    /// Puts other engines and propellers in while it runs, if somebody turned them.
+    fn refit(&mut self) {
+        if !self.tuning.news(&mut self.fitted) {
+            return;
+        }
+        let new = designs::first_drives(&self.tuning);
+        let drives = &mut self.vessel.drives;
+        *drives = std::iter::zip(new, drives.drain(..))
+            .map(|(new, old)| new.instead(old))
+            .collect();
+        self.skins = limbs::skins(&self.vessel);
+        self.still = 0.;
+    }
+    pub fn tuning(&self) -> &Tuning {
+        &self.tuning
     }
     pub fn pose(&self) -> Pose {
         let v = &self.vessel;
@@ -409,13 +439,13 @@ impl Boat {
             wheel,
             tilt,
         } = self.controls;
-        let v = &mut self.vessel;
-        // Hydraulic steering: from stop to stop in 1.5 s.
-        v.wheel += (0.6 * wheel.clamp(-1., 1.) - v.wheel).clamp(-0.8 * dt, 0.8 * dt);
+        let (v, helm) = (&mut self.vessel, &self.tuning.helm);
+        let most = helm.steers * dt;
+        v.wheel += (helm.stop * wheel.clamp(-1., 1.) - v.wheel).clamp(-most, most);
         for d in &mut v.drives {
             d.lever(throttle, dt);
             let wanted = RAISED * tilt.clamp(0., 1.);
-            d.tilt += (wanted - d.tilt).clamp(-0.35 * dt, 0.35 * dt);
+            d.tilt += (wanted - d.tilt).clamp(-helm.tilts * dt, helm.tilts * dt);
         }
     }
 
@@ -787,7 +817,11 @@ impl Boat {
             && near(now[1], self.calm[1], 0.03)
             && near(now[2], self.calm[2], 0.03);
         let idle = self.controls.throttle.abs() < 0.05
-            && near(v.wheel, 0.6 * self.controls.wheel.clamp(-1., 1.), 1e-3)
+            && near(
+                v.wheel,
+                self.tuning.helm.stop * self.controls.wheel.clamp(-1., 1.),
+                1e-3,
+            )
             && v.drives.iter().all(|d| {
                 d.motor.fires
                     && d.spin.abs() < 1.
@@ -805,11 +839,17 @@ impl Boat {
     }
 }
 
+impl Params for Boat {
+    fn params(&mut self, to: &mut Walk<'_>) {
+        self.tuning.params(to);
+    }
+}
 impl Guest for Boat {
     fn at(&self) -> Location {
         self.pose().at
     }
     fn meet(&mut self, ground: &mut dyn Ground, origin: Location, dt: f64) {
+        self.refit();
         let shift = DVec3::from(self.origin.relative_to(origin));
         self.followed = self.span > 0. && self.race.is_empty();
         for (at, impulse) in self.take_race() {

@@ -11,6 +11,7 @@ use oxel_ground::{
     Domain, Ground, Guest, Location,
     systems::{
         Body, Push,
+        params::Params,
         pieces::{Meets, Piece, Pieces, Shape as Form},
     },
 };
@@ -80,6 +81,9 @@ impl Craft for Launch {
     }
     fn moves(&mut self) -> Moves<'_> {
         Moves::Itself(self)
+    }
+    fn params(&mut self) -> Option<&mut dyn Params> {
+        Some(&mut self.with.boat)
     }
     fn show(&self, _: &Domain) -> Shown {
         let (pose, g) = (self.with.boat.pose(), self.with.boat.gauges());

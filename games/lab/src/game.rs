@@ -16,7 +16,10 @@ use oxel_ground::{
     foam::Shown as Foam,
     sky::{Lately, outlook::Clouds},
     swell::Picture as Swell,
-    systems::clock::{Frame, Simulation},
+    systems::{
+        clock::{Frame, Simulation},
+        params::Order,
+    },
 };
 use oxel_ground_render::{
     Scene, Settings, Skylight,
@@ -421,6 +424,15 @@ impl Game {
         }
         if let Some(key) = &e.craft {
             field.command(vec![Command::Enter(options::craft(key)?)]);
+        }
+        for (path, value) in e.set.iter().flatten() {
+            let faults = field.take(Command::Tune(match value {
+                Some(value) => Order::Set(path.clone(), value.clone()),
+                None => Order::Reset(path.clone()),
+            }));
+            if let Some(fault) = faults.into_iter().next() {
+                return Err(fault.into());
+            }
         }
         if let Some(aim) = &e.tree {
             field.command(vec![Command::Tree(aim.map(|[from, to]| {
