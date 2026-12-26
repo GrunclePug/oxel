@@ -601,6 +601,9 @@ pub enum Order {
     Reset(String),
     /// Everything to how a configuration has it.
     Load(Configuration),
+    /// Only what a configuration names, and the rest stays. `Reset("boat")` before it gives
+    /// the boat of somebody else as they have it.
+    Add(Configuration),
 }
 /// Why an order was not followed to the letter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -650,6 +653,7 @@ impl Order {
                 (!met).then(fault).into_iter().collect()
             }
             Self::Load(all) => turn(root, "", &all.values, true),
+            Self::Add(some) => turn(root, "", &some.values, false),
         }
     }
 }
@@ -742,6 +746,7 @@ impl Configuration {
             }
             Order::Reset(top) => self.values.retain(|path, _| !below(path, top)),
             Order::Load(all) => self.clone_from(all),
+            Order::Add(some) => self.values.extend(some.values.clone()),
         }
     }
     /// The same after some paths have got others, see [`moved`]. A value that is there under

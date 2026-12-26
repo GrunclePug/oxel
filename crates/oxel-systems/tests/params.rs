@@ -344,6 +344,30 @@ fn orders_are_remembered_for_later() {
     );
 }
 
+/// Somebody tries the boat of a friend and keeps their own truck.
+#[test]
+fn a_configuration_is_added_to_what_is_there() {
+    let mut friend = fleet();
+    obeyed(&set("boat/mass", number(700.)), &mut friend);
+    let theirs = Configuration::of("theirs", &mut friend);
+    let orders = [
+        set("truck/mass", number(800.)),
+        set("boat/lamps", Value::Switch(true)),
+        Order::Add(theirs),
+    ];
+    let (mut mine, mut standing) = (fleet(), Configuration::default());
+    for order in &orders {
+        obeyed(order, &mut mine);
+        standing.note(order);
+    }
+    assert_eq!(
+        (mine.boat.lamps, mine.boat.mass, mine.truck.mass),
+        (true, 700., 800.)
+    );
+    // A boat that comes later gets the same.
+    assert_eq!(standing, Configuration::of("", &mut mine));
+}
+
 #[test]
 fn a_menu_finds_and_shows_them() {
     let mut fleet = fleet();
