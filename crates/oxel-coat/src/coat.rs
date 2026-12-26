@@ -1,5 +1,8 @@
 //! The texture of one object and what acts on it.
-use crate::surface::{Surface, TEXELS, chance, chances};
+use crate::{
+    dip::Dip,
+    surface::{Surface, TEXELS, chance, chances},
+};
 use oxel_matter::coating::{
     ALL, Base, EVAPORATES, Habits, STUFFS, State, Stock, Stuff, beads, dries, drips, runs, warms,
 };
@@ -432,6 +435,10 @@ pub struct Coat {
     /// ones water has wetted, one bit each. Neighbours look here.
     deep: Vec<f32>,
     wet: Vec<u64>,
+    /// What of each tile is in the ground or in water. Empty before it first was.
+    pub(crate) dips: Vec<Dip>,
+    /// Seconds that it has rested since it last looked where it lies.
+    rests: f64,
     /// Counts steps, for the dice.
     tick: u32,
     /// Warmth of the air at last, which is that of what is new, °C.
@@ -459,6 +466,8 @@ impl Coat {
             base,
             habits: Habits::default(),
             tiles: vec![],
+            dips: vec![],
+            rests: 0.,
             tick: 0,
             celsius: 15.,
             dried: 0,
@@ -596,6 +605,23 @@ impl Coat {
         let t = self.of[spot as usize / TEXELS] as usize;
         self.tiles.get(t).map_or(self.celsius, |t| t.celsius)
     }
+    /// Thickness of what lies on a texel, m.
+    pub fn deep(&self, spot: u32) -> f32 {
+        self.deep[spot as usize]
+    }
+    pub(crate) fn is_clean(&self, place: usize) -> bool {
+        self.of[place] == NONE
+    }
+    /// Whether it has to look where it lies: always if it moves, and now and then at rest.
+    pub(crate) fn wakes(&mut self, motion: &Motion, dt: f64, often: f64) -> bool {
+        self.rests += dt;
+        let moves = norm(motion.velocity) + norm(motion.spin) > 1e-3;
+        if !moves && self.rests < often && !self.dips.is_empty() {
+            return false;
+        }
+        self.rests = 0.;
+        true
+    }
     /// Counts steps, for the dice.
     pub(crate) fn count(&mut self) -> u32 {
         self.tick = self.tick.wrapping_add(1);
@@ -631,7 +657,10 @@ impl Coat {
         self.tick = self.tick.wrapping_add(1);
         for tile in &mut self.tiles {
             tile.idle += dt as f32;
-            tile.since += dt as f32;
+            // Nothing dries under water.
+            let drowned = self.dips.get(tile.place as usize);
+            let drowned = drowned.is_some_and(|d| d.water != 0);
+            tile.since = if drowned { 0. } else { tile.since + dt as f32 };
             if tile.still.is_some_and(|s| s.rests == f32::INFINITY) {
                 // What holds still does not save up time.
                 tile.idle = tile.idle.min(span as f32);
@@ -1300,14 +1329,13 @@ impl Coat {
     fn slack(&self, surface: &Surface, felt: &Felt, tile: &Tile) -> [f32; 3] {
         let first = tile.place as usize * TEXELS;
         let [mut holds, mut tears, mut lifts] = [f32::INFINITY; 3];
-        for i in 0..TEXELS {
+        for (i, state) in tile.states.iter().enumerate() {
             let spot = first + i;
             let deep = self.deep[spot];
             if deep <= 0. {
                 continue;
             }
             let here = surface.spots[spot];
-            let state = tile.states[i];
             let firm = surface.uneven[spot];
             let pull = felt.at(here.at);
             let out = dot3(pull, here.out);

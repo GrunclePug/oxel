@@ -13,7 +13,8 @@
 //! - **Only what changes costs.** Tiles without anything on them do not exist, and one
 //!   that holds still sleeps until the pull has changed by more than it can bear.
 //! - **Anything coats anything.** Where two things come apart, [`touch`] shares out what
-//!   lies between them, by which of the two holds it better.
+//!   lies between them, by which of the two holds it better. Where a thing dips into
+//!   the ground, snow or water, [`dip`] does the same for all of it that gets there.
 //! - **Any step.** Everything takes `dt`.
 //!
 //! A drum with mud on it throws once it turns fast enough:
@@ -39,12 +40,14 @@
 //! }
 //! ```
 mod coat;
+mod dip;
 #[cfg(feature = "draw")]
 pub mod draw;
 pub mod shapes;
 mod surface;
 mod touch;
 pub use coat::{Air, Cloud, Coat, Load, Motion, Piece, Stats};
-pub use oxel_matter::coating::{Base, Habits, STUFFS, Stuff};
+pub use dip::{Bed, Dipped, Under, dip};
+pub use oxel_matter::coating::{Base, Habits, STUFFS, Stock, Stuff};
 pub use surface::{Link, STEP, Spot, Surface, TEXELS, TILE, pitch_near};
 pub use touch::{Patch, touch};

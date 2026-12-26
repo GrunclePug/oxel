@@ -275,6 +275,15 @@ impl Stock {
     pub fn mass(&self) -> f32 {
         self.kg.iter().sum()
     }
+    /// The same layer, so many times as thick.
+    pub fn scaled(&self, by: f32) -> Self {
+        Self {
+            kg: self.kg.map(|kg| kg * by),
+            soil: self.soil * by,
+            snow: self.snow * by,
+            ..*self
+        }
+    }
     /// What it is like on this surface at this temperature in °C.
     pub fn state(&self, base: &Base, habits: &Habits, celsius: f32) -> State {
         let [gravel, sand, dirt, mud, snow, ice, water] = self.kg;
@@ -493,6 +502,13 @@ pub fn runs(film: f32, along: f32) -> f32 {
     let smooth = WATER * along * h * h / (3. * VISCOSITY);
     let rough = (2. * along * h / 0.02).sqrt();
     smooth * rough / (smooth + rough)
+}
+/// Water in kg/m² that stays on a surface which comes out of it at `speed` m/s (Landau and
+/// Levich 1942). From half a millimetre on it falls back at once.
+pub fn film(speed: f32) -> f32 {
+    let slow = VISCOSITY * speed.max(0.) / TENSION;
+    let high = (TENSION / (WATER * G)).sqrt();
+    (0.94 * slow.cbrt().powi(2) * high * WATER).min(0.5)
 }
 /// Water in kg/m² that stays as drops on a surface under this pull along it. The
 /// largest drop that holds is as wide as the root of tension over weight.

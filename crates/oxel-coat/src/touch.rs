@@ -21,14 +21,14 @@ pub struct Patch {
 }
 
 /// Where a thing is some time after the start of the step.
-fn later(m: &Motion, s: f64) -> Motion {
+pub(crate) fn later(m: &Motion, s: f64) -> Motion {
     Motion {
         at: add(m.at, scale(m.velocity, s)),
         turn: compose(increment(m.spin, s), m.turn),
         ..*m
     }
 }
-fn velocity(m: &Motion, at: Vec3) -> Vec3 {
+pub(crate) fn velocity(m: &Motion, at: Vec3) -> Vec3 {
     add(m.velocity, cross(m.spin, sub(at, m.at)))
 }
 
@@ -116,11 +116,7 @@ fn exchange(
                 state.tears,
             )
         });
-        // Where it tears differs from place to place.
-        let keeps = parts(hold_x.0, hold_y.0, hold_x.1);
-        let keeps = (keeps
-            + 0.5 * (sf.uneven[spot as usize] - 1.) * (1. - (2. * keeps - 1.).abs()))
-        .clamp(0., 1.);
+        let keeps = keeps(hold_x.0, hold_y.0, hold_x.1, sf.uneven[spot as usize]);
         for (k, stuff) in ALL.into_iter().enumerate().take(STUFFS) {
             let more = keeps * both.kg[k] - x.kg[k];
             let kg = f64::from(more.abs() * here.area);
@@ -149,8 +145,15 @@ fn exchange(
     moved
 }
 
+/// The share of a layer that the first of two surfaces keeps, by the hold of both and the
+/// strength of the layer in Pa. Where it tears differs from place to place.
+pub(crate) fn keeps(first: f32, second: f32, itself: f32, uneven: f32) -> f32 {
+    let share = parts(first, second, itself);
+    let spread = 1. - (2. * share - 1.).abs();
+    (share + 0.5 * (uneven - 1.) * spread).clamp(0., 1.)
+}
 /// What lies on both, pressed into one layer, kg/m².
-fn joined(x: &Stock, y: &Stock) -> Stock {
+pub(crate) fn joined(x: &Stock, y: &Stock) -> Stock {
     let fines = |s: &Stock| s.kg[2] + s.kg[3];
     let all = fines(x) + fines(y);
     Stock {
