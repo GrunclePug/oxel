@@ -14,6 +14,7 @@ mod maps;
 mod memory;
 mod moved;
 mod options;
+mod pad;
 mod pilot;
 mod replay;
 mod sight;

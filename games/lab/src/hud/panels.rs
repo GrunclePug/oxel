@@ -1,5 +1,7 @@
 use super::*;
 use crate::{
+    craft::Switch,
+    pad,
     tuning::HOUR,
     weather::{self, PACES},
 };
@@ -100,6 +102,22 @@ fn controls(d: &Desk) -> Vec<(&'static str, &'static str)> {
     let [throttle, steer, brake] = craft.stick;
     let mut all = vec![(throttle, "W S"), (steer, "A D"), (brake, "Space")];
     all.extend(craft.help);
+    // Those that its own lines do not name.
+    let named = |key: Key| {
+        let mut keys = craft.help.iter().flat_map(|line| line.1.split("    "));
+        keys.any(|k| k == key.name())
+    };
+    for switch in craft.switches.iter().filter(|s| !named(s.key())) {
+        all.push(match switch {
+            Switch::FourWheels => ("Drive all wheels", "F"),
+            Switch::LowRange => ("Low range", "L"),
+            Switch::Lock => ("Lock the differentials", "X"),
+            Switch::Tyres => ("Cycle tyres", "T"),
+        });
+    }
+    if !craft.hooks.is_empty() && !named(Key::G) {
+        all.push(("Cable to a tree, let go", "G"));
+    }
     all.extend([
         ("Get out, get in", "E"),
         ("Orbit, pan, zoom", "Right drag, middle drag, scroll"),
@@ -123,6 +141,23 @@ fn controls(d: &Desk) -> Vec<(&'static str, &'static str)> {
     // Nor is there a cable or a saw for a tree where none grows.
     if d.map.woods.is_none() {
         all.retain(|line| !line.0.to_lowercase().contains("tree") && !line.0.contains("cable"));
+    }
+    all
+}
+/// How wide a column of the controls is.
+const COLUMN: f32 = 338.;
+/// The help for the keys and that for a gamepad, if there is one. A screen without room for both
+/// has the one for what the player used last.
+pub(super) fn guides(d: &Desk, room: f32) -> Vec<(&'static str, Vec<(String, String)>)> {
+    let keys = controls(d);
+    let mut all = vec![];
+    let both = room >= 2. * COLUMN;
+    if d.pads.here() && (both || d.pads.leads()) {
+        all.push(("Gamepad", pad::help(d.craft, &keys)));
+    }
+    if all.is_empty() || both {
+        let own = |(what, key): (&str, &str)| (what.to_owned(), key.to_owned());
+        all.insert(0, ("Controls", keys.into_iter().map(own).collect()));
     }
     all
 }
@@ -319,9 +354,13 @@ impl Hud {
         [side, margin]: [f32; 2],
     ) {
         let screen = ui.max_rect();
+        let guides = match tab {
+            Panel::Help => guides(d, screen.width() - 2. * side),
+            _ => vec![],
+        };
         // Lines of the controls move together on a low screen.
-        let pitch =
-            ((screen.height() - 2. * margin - 66.) / controls(d).len() as f32).clamp(17., 23.);
+        let lines = guides.iter().map(|g| g.1.len()).max().unwrap_or(1) as f32;
+        let pitch = ((screen.height() - 2. * margin - 66.) / lines).clamp(17., 23.);
         let rows = ((screen.height() - 2. * margin - 48.) / 9.).clamp(27., 32.);
         let (title, h) = match tab {
             // Below the name of the place, and over it on a low screen. What does not
@@ -335,7 +374,7 @@ impl Hud {
                         .min(room),
                 )
             }
-            Panel::Help => ("Controls", 66. + pitch * controls(d).len() as f32),
+            Panel::Help => (guides[0].0, 66. + pitch * lines),
             Panel::Setup => ("Conditions and look", 48. + 10. * rows),
             Panel::Telemetry if d.craft.is_pickup() => ("Telemetry", 340.),
             Panel::Telemetry => ("Telemetry", 218.),
@@ -358,7 +397,8 @@ impl Hud {
         let width = match tab {
             Panel::Telemetry => 373.,
             Panel::Parameters => 500_f32.min(screen.width() - 2. * side),
-            _ => 338.,
+            Panel::Help => COLUMN * guides.len() as f32,
+            _ => COLUMN,
         };
         let left = if matches!(tab, Panel::Sites | Panel::Tyres) {
             side
@@ -538,8 +578,16 @@ impl Hud {
                 }
             }
             Panel::Help => {
-                for (i, (name, k)) in controls(d).iter().enumerate() {
-                    row(ui, line(i as f32 * pitch), name, k);
+                let wide = w - (guides.len() - 1) as f32 * COLUMN;
+                for (column, (title, lines)) in guides.iter().enumerate() {
+                    let aside = vec2(column as f32 * COLUMN, 0.);
+                    if column > 0 {
+                        bold(p, pos2(x, top) + aside, A::LEFT_CENTER, title, 16., PAPER);
+                    }
+                    for (i, (name, k)) in lines.iter().enumerate() {
+                        let line = line(i as f32 * pitch).with_max_x(x + wide);
+                        row(ui, line.translate(aside), name, k);
+                    }
                 }
             }
             Panel::Tyres => {

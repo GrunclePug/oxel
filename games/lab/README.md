@@ -43,6 +43,22 @@ Common controls:
 - `V` / `Tab` / `H` / `F1` / `Esc`: view mode / telemetry / toggle HUD / controls help / close panel and return to Drive
 - `F11` / `Ctrl+Q`: borderless fullscreen / quit
 
+Gamepad, beside keyboard and mouse. The names are those of an Xbox pad. `F1` shows what fits the craft you are in, and `src/pad.rs` holds the table:
+
+| | Vehicles, boat | On foot, crates | Benches | Ships |
+| --- | --- | --- | --- | --- |
+| Right / left trigger | ahead / back | | tighten / loosen | up / down |
+| Left stick | steer | walk, push | next nut | lean |
+| Right stick | look around | look around | look around | look around |
+| `A` | brake | jump | fit nut or part | legs |
+| `B` | held: right stick zooms | crouch or dive | next tool | drop a stage |
+| `X` | cable to a tree | saw a tree, bob | pull it off | autopilot |
+| `RB` / `LB` | winch or engines, `Q` / `Z` | run, push harder / | both arms / | spin right / left |
+| D-pad up / down | 4WD / low range where there is one, else nearer / farther | nearer / farther | nearer / farther | hover or rocket / hold a marker |
+| D-pad left / right | lock / tyres | | | slower / faster time |
+
+Everywhere: `Y` gets in and out, right stick pressed changes the view, left stick pressed is slow motion, `Back` recovers, `Start` pauses. In the hall D-pad left and right change the experiment and `A` starts it again. Dead zones, curves and look speed are in the parameters under `gamepad`.
+
 Craft-specific controls:
 
 - Pickup: `F` 4WD, `L` low range, `X` diff lock, `T` cycle tyres, `G` attach/release tree winch, `Q`/`Z` winch in/out

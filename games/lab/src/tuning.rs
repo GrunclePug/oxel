@@ -40,6 +40,40 @@ params! {
         pub camera: Camera = Camera::default(), "camera";
         /// The panels over the picture.
         pub interface: Interface = Interface::default(), "interface";
+        /// Sticks and triggers of a gamepad, a controller or joypad.
+        pub gamepad: Gamepad = Gamepad::default(), "gamepad";
+    }
+}
+params! {
+    #[derive(Clone, Debug)]
+    pub struct Gamepad {
+        /// So far both sticks may stand from their middle and still do nothing. More of it for
+        /// a worn stick that drifts.
+        pub dead: f64 = 0.12, "dead zone" [0.0..=0.5, unit::PERCENT, 0.01];
+        /// So far out a stick does all it can.
+        pub full: f64 = 0.95, "full at" [0.6..=1., unit::PERCENT, 0.01];
+        /// The same as the dead zone, for the triggers.
+        pub slack: f64 = 0.04, "dead zone of the triggers" [0.0..=0.5, unit::PERCENT, 0.01];
+        /// Of the left stick. 1 is even, and more is finer near the middle.
+        pub steers: f64 = 1.5, "steering curve" [0.5..=4., "", 0.1];
+        /// Of the throttle. 1 is even, and more is finer at the beginning.
+        pub pulls: f64 = 1.2, "trigger curve" [0.5..=4., "", 0.1];
+        /// Of the right stick. 1 is even, and more is finer near the middle.
+        pub looks: f64 = 1.8, "look curve" [0.5..=4., "", 0.1];
+        /// How fast the right stick turns the view, its sensitivity.
+        pub turns: f64 = 170. * unit::DEGREE.one, "look speed" [10. * unit::DEGREE.one..=720. * unit::DEGREE.one, unit::DEGREE_PER_SECOND, 10. * unit::DEGREE.one];
+        /// The same up and down.
+        pub tilts: f64 = 100. * unit::DEGREE.one, "look speed up and down" [10. * unit::DEGREE.one..=720. * unit::DEGREE.one, unit::DEGREE_PER_SECOND, 10. * unit::DEGREE.one];
+        /// The right stick up looks down, inverted as in an aeroplane.
+        pub inverted: bool = false, "look upside down";
+        /// Notches of the wheel for each second that the button is down.
+        pub zooms: f64 = 10., "zoom speed" [1.0..=60., "1/s", 1.];
+        /// So far a trigger is pulled when it does what a button does.
+        pub press: f64 = 0.5, "trigger as a button" [0.1..=0.9, unit::PERCENT, 0.05];
+        /// So far a stick has to move to take over from a key that is down.
+        pub takes: f64 = 0.1, "takes over after" [0.02..=0.5, unit::PERCENT, 0.01];
+        /// How long throttle and steering take to go over between keys and pad.
+        pub hands: f64 = 0.1, "change of hands" [0.01..=1., "s", 0.01];
     }
 }
 params! {
@@ -166,7 +200,7 @@ params! {
 /// Whether it is about the hand and the eyes of the player, whatever they play. Such a one
 /// stays as it is when a configuration does not name it.
 pub fn personal(path: &str) -> bool {
-    ["camera/", "interface/"]
+    ["camera/", "interface/", "gamepad/"]
         .iter()
         .any(|group| path.starts_with(group))
 }

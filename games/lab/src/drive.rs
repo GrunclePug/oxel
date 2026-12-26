@@ -4,6 +4,7 @@ use crate::{
     field::Tunings,
     maps::{Map, Site},
     options::{Options, TOOLS, TYRES},
+    pad::Pads,
     stage::hall,
     tuning::{Comfort, HOUR, Time, Weather},
     weather::{Outside, Passes},
@@ -97,6 +98,7 @@ pub struct Desk {
     // Rising edges since the last frame. A complete press and release can
     // arrive within one, and a tick has to see it all the same.
     unsampled: BTreeSet<Key>,
+    pub pads: Pads,
     /// Controls were let go for the player, with any tap still under way.
     pub released: bool,
     pub fps: f32,
@@ -284,6 +286,7 @@ impl Desk {
             physical_down: BTreeSet::new(),
             held: BTreeSet::new(),
             unsampled: BTreeSet::new(),
+            pads: Pads::default(),
             released: false,
             fps: 0.,
             debt: 0,
@@ -300,6 +303,7 @@ impl Desk {
     }
     pub fn lose_focus(&mut self) {
         self.physical_down.clear();
+        self.pads.overlook(&self.comfort.gamepad);
         self.release();
     }
     pub fn release(&mut self) {
@@ -310,6 +314,7 @@ impl Desk {
         self.begin_stroke = false;
         self.held.clear();
         self.unsampled.clear();
+        self.pads.release(&self.comfort.gamepad);
         self.released = true;
         self.pointer = None;
     }
@@ -466,6 +471,10 @@ impl Desk {
             like.sees_wide
         }
     }
+    /// How much slower the view turns under the hand when it is zoomed in.
+    pub fn fine(&self) -> f64 {
+        self.looks_out().map_or(1., |_| self.closer)
+    }
     /// Come nearer by some steps of the wheel. The last one before a person's
     /// back goes into their head.
     pub fn zoom(&mut self, steps: f64) {
@@ -494,9 +503,15 @@ impl Desk {
     }
     pub fn clear_taps(&mut self) {
         self.unsampled.clear();
+        self.pads.clear_flicks();
     }
-    fn axes(&self, include_taps: bool) -> Controls {
-        let down = |k| self.held.contains(&k) || (include_taps && self.unsampled.contains(&k));
+    /// What the keys say, and those under the buttons of a pad.
+    pub fn axes(&self, include_taps: bool) -> Controls {
+        let down = |k| {
+            self.held.contains(&k)
+                || self.pads.held().any(|p| p == k)
+                || (include_taps && self.unsampled.contains(&k))
+        };
         let axis = |a, b, c, d| f64::from(down(a) || down(b)) - f64::from(down(c) || down(d));
         Controls {
             throttle: axis(Key::W, Key::ArrowUp, Key::S, Key::ArrowDown),
@@ -508,24 +523,30 @@ impl Desk {
     }
     /// What the hands do now.
     pub fn helm(&self) -> Helm {
-        let mine = |key: &&Key| self.craft.keys.contains(key);
+        let held = self.held.iter().copied().chain(self.pads.held());
         Helm {
             controls: self.control,
             look: [self.camera.yaw, self.camera.pitch],
             own_eyes: self.own_eyes(),
-            held: self.held.iter().filter(mine).copied().collect(),
+            held: held.filter(|key| self.craft.keys.contains(key)).collect(),
             tapped: Keys::default(),
         }
     }
     /// The same with every key pressed since the last call held down.
     pub fn take_taps(&mut self) -> Option<Helm> {
-        if self.unsampled.is_empty() {
+        if self.unsampled.is_empty() && !self.pads.flicked() {
             return None;
         }
         let mine = |key: &&Key| self.craft.keys.contains(key);
         let tapped = self.unsampled.iter().filter(mine).copied().collect();
+        let keys = self.axes(true);
+        let [throttle, steer] = self.pads.flicks([keys.throttle, keys.steer]);
         let input = Helm {
-            controls: self.axes(true),
+            controls: Controls {
+                throttle,
+                steer,
+                ..keys
+            },
             tapped,
             ..self.helm()
         };
@@ -590,6 +611,33 @@ impl Desk {
             _ => {}
         }
     }
+    /// A key of the game goes down, on the keyboard or under a button of a pad.
+    pub fn press(&mut self, code: Key, shift: bool) {
+        let own = self.craft.keys.contains(&code);
+        if (!self.paused || self.single_step)
+            && (own
+                || matches!(
+                    code,
+                    Key::W
+                        | Key::A
+                        | Key::S
+                        | Key::D
+                        | Key::ArrowUp
+                        | Key::ArrowDown
+                        | Key::ArrowLeft
+                        | Key::ArrowRight
+                        | Key::Space
+                ))
+        {
+            self.unsampled.insert(code);
+        }
+        match code {
+            // In a ship this key warps time, but not while it stands still.
+            Key::Period if self.paused => self.key(code, false),
+            _ if own => {}
+            _ => self.key(code, shift),
+        }
+    }
     /// `taken` says which keys belong to a panel now.
     pub fn keyboard(
         &mut self,
@@ -630,37 +678,21 @@ impl Desk {
                     && !taken(code, *modifiers)
                 {
                     self.held.insert(code);
-                    let own = self.craft.keys.contains(&code);
-                    if (!self.paused || self.single_step)
-                        && (own
-                            || matches!(
-                                code,
-                                Key::W
-                                    | Key::A
-                                    | Key::S
-                                    | Key::D
-                                    | Key::ArrowUp
-                                    | Key::ArrowDown
-                                    | Key::ArrowLeft
-                                    | Key::ArrowRight
-                                    | Key::Space
-                            ))
-                    {
-                        self.unsampled.insert(code);
-                    }
                     match code {
                         Key::Escape | Key::F1 | Key::F2 | Key::Backtick => shortcut(code),
                         Key::Tab if !modifiers.shift => shortcut(code),
-                        // In a ship this key warps time, but not while it stands still.
-                        Key::Period if self.paused => self.key(code, false),
-                        _ if own => {}
-                        _ => self.key(code, modifiers.shift),
+                        _ => {
+                            self.pads.follows();
+                            self.press(code, modifiers.shift);
+                        }
                     }
                 }
             }
         }
-        let down = |k| f64::from(self.held.contains(&k) && !self.craft.keys.contains(&k));
+        self.feel();
         self.control = self.axes(false);
+        self.sticks(elapsed);
+        let down = |k| f64::from(self.held.contains(&k) && !self.craft.keys.contains(&k));
         let x = down(Key::J) - down(Key::Semicolon);
         let z = down(Key::I) - down(Key::K);
         let vertical = down(Key::U) - down(Key::O);
@@ -708,7 +740,7 @@ impl Desk {
         } else if world.dragged_by(PointerButton::Secondary)
             || (self.brush.tool == Tool::Drive && world.dragged_by(PointerButton::Primary))
         {
-            let turns = self.comfort.camera.turns * if out { self.closer } else { 1. };
+            let turns = self.comfort.camera.turns * self.fine();
             self.camera
                 .rotate(turns * delta.x as f64, turns * delta.y as f64);
         }

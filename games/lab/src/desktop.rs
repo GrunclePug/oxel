@@ -6,6 +6,7 @@ use crate::{
     game::Game,
     making::{Making, Place, Step, Steps, Travels},
     options::Options,
+    pad::Reader,
     stage::{Picture, Stage},
     tuning::Habits,
 };
@@ -138,6 +139,7 @@ impl ApplicationHandler for Application {
         let _ = s.input.on_window_event(&s.window, &event);
         match event {
             WindowEvent::CloseRequested => self.leave(),
+            WindowEvent::Focused(true) => s.pads.forget(),
             WindowEvent::Focused(false) => {
                 if let Phase::Playing(play) = &mut s.phase {
                     play.game.desk.lose_focus();
@@ -174,6 +176,7 @@ impl ApplicationHandler for Application {
             }
             WindowEvent::Occluded(hidden) => {
                 s.hidden = hidden;
+                s.pads.forget();
                 s.last = Instant::now();
                 if !hidden {
                     s.window.request_redraw();
@@ -234,6 +237,7 @@ struct Session {
     hidden: bool,
     dirty: bool,
     ctrl: bool,
+    pads: Reader,
     retry: Option<Instant>,
     phase: Phase,
 }
@@ -328,6 +332,7 @@ impl Session {
             hidden: false,
             dirty: false,
             ctrl: false,
+            pads: Reader::open(),
             retry: None,
             phase: Phase::Opening(Opening {
                 place: (opts.map, opts.site()?),
@@ -394,6 +399,7 @@ impl Session {
             }
             Phase::Playing(play) => play,
         };
+        self.pads.pass(&mut play.game.desk, self.window.has_focus());
         play.resize(&self.display.ctx);
         if play.frames == 0 {
             play.remember(&self.display.ctx);

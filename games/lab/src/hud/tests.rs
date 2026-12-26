@@ -1074,3 +1074,58 @@ fn getting_out_the_view_neither_dives_nor_leaps() {
     }
     assert!(d.game.desk.craft.is_person());
 }
+/// What each key does and what each button does, side by side where there is room.
+#[test]
+fn the_controls_can_be_read_in_every_craft_with_a_gamepad_too() {
+    for (map, craft) in [
+        ("divide", "pickup"),
+        ("divide", "sixwheeler"),
+        ("lake", "lander"),
+        ("grounds", "person"),
+    ] {
+        let mut d = Driver::with(&["--map", map, "--craft", craft]);
+        let (pad, what) = (0, crate::pad::What::Comes);
+        d.game.desk.pads.queue(crate::pad::Event { pad, what });
+        d.input(tap(Key::F1));
+        let pixels = Easel::new(&mut d).draw(&mut d);
+        keep(&format!("controls-{craft}"), pixels);
+        for (size, used) in [
+            ([1440, 900], false),
+            ([800, 480], false),
+            ([640, 480], false),
+            ([640, 480], true),
+        ] {
+            if used {
+                // It takes the place of the keys only once somebody plays with it.
+                let what = crate::pad::What::Moves(crate::pad::Axis::RightX, 0.5);
+                d.game.desk.pads.queue(crate::pad::Event { pad, what });
+                texts(&mut d, size);
+            }
+            let guides = panels::guides(&d.game.desk, size[0] as f32 - 40.);
+            let both = size[0] > 700;
+            assert_eq!(
+                guides.len(),
+                if both { 2 } else { 1 },
+                "{craft} at {size:?}"
+            );
+            assert_eq!(guides[0].0, if used { "Gamepad" } else { "Controls" });
+            texts(&mut d, size);
+            let all = texts(&mut d, size);
+            let lines = guides.iter().flat_map(|g| &g.1);
+            for (what, with) in lines {
+                let under = |t: &Rect| all.iter().any(|(s, r)| s == what && r.intersects(*t));
+                let free = all.iter().filter(|t| t.0 == *with).all(|t| !under(&t.1));
+                assert!(free, "{with:?} lies on {what:?} in {craft} at {size:?}");
+                let row = all.iter().filter(|t| t.0 == *what).any(|name| {
+                    all.iter().any(|t| {
+                        // Of its own column, and not under the name.
+                        let gap = t.1.left() - name.1.right();
+                        let level = (t.1.center().y - name.1.center().y).abs() < 5.;
+                        t.0 == *with && level && gap > 4. && gap < 300.
+                    })
+                });
+                assert!(row, "{what:?} with {with:?} in {craft} at {size:?}");
+            }
+        }
+    }
+}

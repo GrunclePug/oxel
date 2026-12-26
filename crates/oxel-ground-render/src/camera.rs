@@ -51,11 +51,15 @@ impl Orbit {
     }
 
     pub fn rotate(&mut self, dx: f64, dy: f64) {
-        self.yaw -= dx * 0.005;
+        self.turn(-dx * 0.005, dy * 0.005);
+    }
+    /// By hand, in radians.
+    pub fn turn(&mut self, yaw: f64, pitch: f64) {
+        self.yaw += yaw;
         // Far enough down to look up at the water from below.
         // One that already looks farther goes on from there.
         let (up, down) = (self.pitch.min(-1.2), self.pitch.max(1.551));
-        self.pitch = (self.pitch + dy * 0.005).clamp(up, down);
+        self.pitch = (self.pitch + pitch).clamp(up, down);
         self.glance = 2.5;
     }
 
