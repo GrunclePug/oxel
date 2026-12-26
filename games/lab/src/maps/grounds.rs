@@ -25,7 +25,8 @@ const STRIPS: [Kind; 6] = [
     Kind {
         label: "Dry dirt",
         soil: [0.06, 0.1, 0.84, 0.],
-        moisture: 0.12,
+        // 1 % of its weight. At 4 % it would stick to tyres and give next to no dust.
+        moisture: 0.03,
         packed: 0.4,
         top: 0.,
         water: None,
