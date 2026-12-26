@@ -149,6 +149,10 @@ pub struct Options {
     /// tick. For long films on a machine without a graphics card.
     #[arg(long, requires = "capture", conflicts_with_all = ["metrics", "timings", "film"])]
     pub sparse: bool,
+    /// Wait for nothing that loads beside the frames, and take a step's time for each, so that
+    /// the pictures show what a player sees after the start.
+    #[arg(long, requires = "headless", conflicts_with_all = ["film", "blind", "sparse"])]
+    pub impatient: bool,
     /// Per-frame wall times and geometry transfers, separate from deterministic state.
     #[arg(long, requires = "headless")]
     pub timings: Option<PathBuf>,

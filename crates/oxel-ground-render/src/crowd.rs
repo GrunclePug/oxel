@@ -99,10 +99,61 @@ pub struct Level {
     pub whole: f32,
     pub least: f32,
 }
+/// A level as the graphics card takes it.
+struct Ready {
+    corners: Vec<Packed>,
+    /// By rank.
+    triangles: Vec<[u32; 3]>,
+    cuts: [u32; CUTS + 1],
+    until: f32,
+    whole: f32,
+    least: f32,
+    sheet: f32,
+    faces: [Vec<u32>; 2],
+    crowned: bool,
+}
+/// A shape that waits for [`Crowd::add`]. To make one of a large tree takes over a
+/// millisecond, so other threads than the one that draws may do that.
+pub struct Model {
+    levels: Vec<Ready>,
+    middle: f32,
+    radius: f32,
+    high: f32,
+}
+impl Model {
+    /// Of its levels, finest first. With `rays` for a card that follows them, see [`Gpu::rays`].
+    pub fn new(levels: &[Level], rays: bool) -> Self {
+        assert!(
+            (1..=LEVELS).contains(&levels.len()),
+            "a shape has at most {LEVELS} levels of detail"
+        );
+        let all = || {
+            levels
+                .iter()
+                .flat_map(|l| &l.corners)
+                .map(|c| Vec3::from(c.position))
+        };
+        let high = all().map(|p| p.y).fold(0.1, f32::max);
+        let middle = 0.5 * high;
+        let radius = all()
+            .map(|p| (p - middle * Vec3::Y).length())
+            .fold(0., f32::max);
+        let plant = levels
+            .iter()
+            .flat_map(|l| &l.corners)
+            .any(|c| c.core || c.grows);
+        Self {
+            levels: levels.iter().map(|l| ready(l, plant, rays)).collect(),
+            middle,
+            radius,
+            high,
+        }
+    }
+}
 /// One of them.
 #[derive(Clone, Debug)]
 pub struct Copy {
-    /// What [`Crowd::shape`] returned.
+    /// What [`Crowd::shape`] or [`Crowd::add`] returned.
     pub shape: usize,
     /// Its foot, in metres from its [`Plot`].
     pub at: [f32; 3],
@@ -538,28 +589,26 @@ impl Crowd {
     /// Keeps the triangles on the graphics card, finest level first. Both sides
     /// of them show.
     pub fn shape(&mut self, gpu: &Gpu, levels: &[Level]) -> usize {
-        assert!(
-            (1..=LEVELS).contains(&levels.len()),
-            "a shape has at most {LEVELS} levels of detail"
-        );
-        let all = || {
-            levels
-                .iter()
-                .flat_map(|l| &l.corners)
-                .map(|c| Vec3::from(c.position))
-        };
-        let high = all().map(|p| p.y).fold(0.1, f32::max);
-        let middle = 0.5 * high;
-        let radius = all()
-            .map(|p| (p - middle * Vec3::Y).length())
-            .fold(0., f32::max);
-        let plant = levels
-            .iter()
-            .flat_map(|l| &l.corners)
-            .any(|c| c.core || c.grows);
+        self.keep(gpu, Model::new(levels, gpu.rays))
+    }
+    /// The same with a shape that is made, whose corners count through these coats.
+    pub fn add(&mut self, gpu: &Gpu, mut model: Model, coats: &[Coat]) -> usize {
+        let numbers: Vec<u32> = coats.iter().map(|c| self.coat(c).into()).collect();
+        for corner in model.levels.iter_mut().flat_map(|l| &mut l.corners) {
+            corner.kind = corner.kind & !255 | numbers[(corner.kind & 255) as usize];
+        }
+        self.keep(gpu, model)
+    }
+    fn keep(&mut self, gpu: &Gpu, model: Model) -> usize {
+        let Model {
+            levels,
+            middle,
+            radius,
+            high,
+        } = model;
         let levels = levels
-            .iter()
-            .map(|l| layer(gpu, &mut self.pages, l, plant))
+            .into_iter()
+            .map(|l| layer(gpu, &mut self.pages, l))
             .collect();
         self.shapes.push(Shape {
             levels,
@@ -939,7 +988,7 @@ fn put(
     }
 }
 
-fn layer(gpu: &Gpu, pages: &mut Vec<Page>, level: &Level, plant: bool) -> Layer {
+fn ready(level: &Level, plant: bool, rays: bool) -> Ready {
     // What rays towards the sun find. The maps of crowns have the rest.
     let solid = |c: &Corner| c.core || !plant && !c.lies;
     let part = |v: f32| (v.clamp(0., 1.) * 255.).round() as u8;
@@ -975,8 +1024,43 @@ fn layer(gpu: &Gpu, pages: &mut Vec<Page>, level: &Level, plant: bool) -> Layer 
     let rank = |f: &[u32; 3]| level.corners[f[0] as usize].rank;
     faces.sort_by(|a, b| rank(a).total_cmp(&rank(b)));
     let below = |i: usize| 3 * faces.partition_point(|f| rank(f) <= i as f32 / CUTS as f32) as u32;
-    let cuts = std::array::from_fn(below);
-    let more = [corners.len() as u64, 3 * faces.len() as u64];
+    let part = |sunny| {
+        let part = |f: &&[u32; 3]| {
+            let c = &level.corners[f[0] as usize];
+            rays && !c.lies && solid(c) == sunny
+        };
+        faces.iter().filter(part).flatten().copied().collect()
+    };
+    Ready {
+        cuts: std::array::from_fn(below),
+        until: level.until,
+        whole: level.whole,
+        least: level.least,
+        sheet: level
+            .corners
+            .iter()
+            .filter_map(|c| c.sheet)
+            .map(|s| s.size[0])
+            .fold(0., f32::max),
+        faces: [true, false].map(part),
+        crowned: level.corners.iter().any(|c| !solid(c)),
+        corners,
+        triangles: faces,
+    }
+}
+fn layer(gpu: &Gpu, pages: &mut Vec<Page>, level: Ready) -> Layer {
+    let Ready {
+        corners,
+        triangles,
+        cuts,
+        until,
+        whole,
+        least,
+        sheet,
+        faces,
+        crowned,
+    } = level;
+    let more = [corners.len() as u64, 3 * triangles.len() as u64];
     let page = pages.iter().position(|p| p.holds(more)).unwrap_or_else(|| {
         let room = Page::ROOM >> 4_usize.saturating_sub(pages.len());
         pages.push(Page::new(gpu, [more[0].max(room), more[1].max(3 * room)]));
@@ -990,30 +1074,19 @@ fn layer(gpu: &Gpu, pages: &mut Vec<Page>, level: &Level, plant: bool) -> Layer 
         bytemuck::cast_slice(&corners),
     );
     gpu.queue
-        .write_buffer(&place.indices, index * 4, bytemuck::cast_slice(&faces));
+        .write_buffer(&place.indices, index * 4, bytemuck::cast_slice(&triangles));
     place.taken = [corner + more[0], index + more[1]];
     Layer {
         page,
         first: [corner as u32, index as u32],
         cuts,
-        until: level.until,
-        whole: level.whole,
-        least: level.least,
-        sheet: level
-            .corners
-            .iter()
-            .filter_map(|c| c.sheet)
-            .map(|s| s.size[0])
-            .fold(0., f32::max),
+        until,
+        whole,
+        least,
+        sheet,
         corners: corners.len() as u32,
-        faces: [true, false].map(|sunny| {
-            let part = |f: &&[u32; 3]| {
-                let c = &level.corners[f[0] as usize];
-                gpu.rays && !c.lies && solid(c) == sunny
-            };
-            faces.iter().filter(part).flatten().copied().collect()
-        }),
-        crowned: level.corners.iter().any(|c| !solid(c)),
+        faces,
+        crowned,
         casters: None,
     }
 }

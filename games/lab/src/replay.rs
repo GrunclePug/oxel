@@ -183,7 +183,7 @@ pub fn run(opts: &Options) -> Result<()> {
     let mut game = Game::new(opts, site, &mut field);
     game.desk.traces = gpu.rays;
     let mut stage = Stage::new(&gpu, size, target.format(), &game.desk)?;
-    stage.patient = true;
+    stage.patient = !opts.impatient;
     if let Some(path) = &opts.capture {
         fs::create_dir_all(path)?;
     }
@@ -254,7 +254,7 @@ pub fn run(opts: &Options) -> Result<()> {
                 .all(f64::is_finite),
             "invalid body at tick {tick}"
         );
-        game.patient = saved;
+        game.patient = saved && !opts.impatient;
         let mut commands = gpu.device.create_command_encoder(&Default::default());
         let foam: Vec<_> = field.world.foam().shown().collect();
         swell.take(field.world.swell());
@@ -304,6 +304,9 @@ pub fn run(opts: &Options) -> Result<()> {
         );
         let draw = total - physics - geometry;
         costs.push([physics, geometry, draw, total]);
+        if opts.impatient {
+            thread::sleep(Duration::from_secs_f64(step).saturating_sub(frame.elapsed()));
+        }
         if tick >= opts.warmup && total > 1000. * step {
             missed += 1;
         }
