@@ -25,6 +25,8 @@ SECTIONS = [
     ("World", "mountain", "#adda7b"),
     ("Characters", "head", "#91c5ff"),
     ("Gameplay", "sword", "#ffbd7a"),
+    ("Simulated nature", "wave", "#6fc3df"),
+    ("Simulated things", "wheel", "#e5b46a"),
     ("Presentation", "screen", "#c6a9ff"),
     ("Tools & demo", "wrench", "#ff958e"),
 ]
@@ -34,8 +36,7 @@ def workspace(metadata, groups):
     root = Path(metadata["workspace_root"])
     with (root / "Cargo.toml").open("rb") as manifest:
         version = tomllib.load(manifest)["workspace"]["package"]["version"]
-    # The crates of `terrain` stand beside the engine, docs/crates.md lists them.
-    packages = {p["name"]: p for p in metadata["packages"] if not p["name"].startswith("terrain")}
+    packages = {p["name"]: p for p in metadata["packages"]}
     names = Counter(name for group in groups.values() for name in group)
     if set(groups) != {title for title, _, _ in SECTIONS}:
         sys.exit("crates.toml sections must match SECTIONS in render.py")
@@ -63,7 +64,7 @@ def workspace(metadata, groups):
     counts = (
         f"{libs} engine {'library' if libs == 1 else 'libraries'} / "
         f"{tools} CLI{'s' if tools != 1 else ''} / "
-        f"{games} demo game{'s' if games != 1 else ''}"
+        f"{games} game{'s' if games != 1 else ''}"
     )
     return version, counts, standalone
 

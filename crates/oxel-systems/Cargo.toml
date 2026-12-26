@@ -1,0 +1,31 @@
+[package]
+name = "oxel-systems"
+description = "Systems for Oxel that own their state and share it through ports, each at its own step"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+rayon.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix.workspace = true
+
+# The lake of the tests moves water with the face law of the engine.
+[dev-dependencies]
+oxel-hydro.workspace = true
+
+# The simulation uses the platform's math and reads the clock, so it drops the
+# two determinism bans. Cargo cannot inherit the rest of the workspace's table.
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+disallowed_methods = "allow"
+disallowed_types = "allow"
+unwrap_used = "warn"

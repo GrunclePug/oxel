@@ -1,0 +1,36 @@
+[package]
+name = "oxel-ground-render"
+description = "A wgpu renderer for Oxel's simulation crates, with replaceable styles"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+bytemuck.workspace = true
+glam = { version = "0.33.12", features = ["bytemuck"] }
+half.workspace = true
+image.workspace = true
+pollster.workspace = true
+oxel-experimental.workspace = true
+oxel-ground.workspace = true
+oxel-hydro.workspace = true
+wgpu = { workspace = true, features = ["metal", "dx12", "noop"] }
+
+[dev-dependencies]
+oxel-divide.workspace = true
+
+# The simulation uses the platform's math and reads the clock, so it drops the
+# two determinism bans. Cargo cannot inherit the rest of the workspace's table.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+disallowed_methods = "allow"
+disallowed_types = "allow"
+unwrap_used = "warn"

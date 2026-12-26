@@ -1,0 +1,556 @@
+//! Coloured rigid shapes: hulls, crates, props, and whatever else needs no
+//! texture. They stand in the light and the shadows of the active style.
+use crate::{
+    Actors, Caster, Casters, Corners, DEPTH, GBUFFER, Gpu, HDR, Kit, MOTION, SAMPLES, Scene,
+    camera::FAR, checked,
+};
+use anyhow::Result;
+use bytemuck::{Pod, Zeroable};
+use glam::{Affine3A, Quat, Vec3};
+use oxel_ground::Location;
+use std::{collections::HashMap, ops::Range};
+use wgpu::{util::DeviceExt, *};
+
+/// A corner of a shape, in metres in the shape's own axes.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct SolidVertex {
+    pub position: [f32; 3],
+    pub normal: [f32; 3],
+    /// Linear.
+    pub colour: [f32; 3],
+    /// From 0.06 for polished to 1 for dull.
+    pub rough: f32,
+    pub metal: f32,
+    /// Light of its own, as a multiple of its colour.
+    pub glow: f32,
+}
+
+/// One shape at one place. Several parts may share a shape.
+#[derive(Clone, Copy, Debug)]
+pub struct Part {
+    /// Stable identity across frames for motion vectors, or 0 for unknown.
+    pub key: u64,
+    /// What [`Solids::shape`] returned.
+    pub shape: usize,
+    pub at: Location,
+    /// Local to world, [x, y, z, w].
+    pub turn: [f64; 4],
+}
+
+struct Shape {
+    vertices: Buffer,
+    prev_positions: Buffer,
+    curr_positions: Vec<[f32; 3]>,
+    prev_vert_valid: bool,
+    reshaped: bool,
+    dirty_prev: bool,
+    indices: Buffer,
+    count: u32,
+    lid: bool,
+    /// Its triangles until rays need them, and what they find then.
+    faces: Vec<u32>,
+    caster: Option<Caster>,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Instance {
+    turn: [f32; 4],
+    offset: [f32; 3],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct PrevInstance {
+    turn: [f32; 4],
+    /// xyz in current anchor, w = 1 if known in last frame else 0.
+    offset: [f32; 4],
+}
+
+struct Pipelines {
+    opaque: RenderPipeline,
+    opaque_gbuf: RenderPipeline,
+    lid: RenderPipeline,
+    lid_gbuf: RenderPipeline,
+    shadow: RenderPipeline,
+}
+
+/// Upload shapes once, then say before each frame where they are. As
+/// [`Actors`], or from inside an `Actors` of your own that draws more than this.
+#[derive(Default)]
+pub struct Solids {
+    shapes: Vec<Shape>,
+    parts: Vec<Part>,
+    prev_parts: HashMap<u64, (usize, Location, [f64; 4])>,
+    /// What of them is near enough, in the order of `draws`.
+    placed: Vec<Instance>,
+    instances: Option<Buffer>,
+    prev_instances: Option<Buffer>,
+    /// Shapes in view and their instances.
+    draws: Vec<(usize, Range<u32>)>,
+    look: Option<Pipelines>,
+}
+
+impl Solids {
+    /// Keeps the triangles on the graphics card. Both sides of them show.
+    pub fn shape(&mut self, gpu: &Gpu, vertices: &[SolidVertex], indices: &[u32]) -> usize {
+        self.shapes
+            .push(upload(gpu, vertices, indices, false, None));
+        self.shapes.len() - 1
+    }
+    /// A shape that is not seen itself but hides the ground and the water behind
+    /// it, though no solid. Laid over an open hull, it keeps the lake out.
+    pub fn lid(&mut self, gpu: &Gpu, vertices: &[SolidVertex], indices: &[u32]) -> usize {
+        self.shapes.push(upload(gpu, vertices, indices, true, None));
+        self.shapes.len() - 1
+    }
+    /// Gives a shape other triangles, for one that changes now and then.
+    pub fn reshape(&mut self, gpu: &Gpu, shape: usize, vertices: &[SolidVertex], indices: &[u32]) {
+        let old = &self.shapes[shape];
+        let same_topology = !vertices.is_empty() && vertices.len() == old.curr_positions.len();
+        let prev = if same_topology {
+            Some(old.curr_positions.as_slice())
+        } else {
+            None
+        };
+        let mut next = upload(gpu, vertices, indices, old.lid, prev);
+        next.prev_vert_valid = same_topology;
+        next.reshaped = true;
+        next.dirty_prev = true;
+        self.shapes[shape] = next;
+    }
+    /// Forget previous-frame transforms after a world reset.
+    pub fn reset(&mut self) {
+        self.prev_parts.clear();
+    }
+    /// What the next frames show, instead of what they showed before.
+    pub fn show(&mut self, parts: impl IntoIterator<Item = Part>) {
+        self.parts.clear();
+        self.parts.extend(parts);
+        // One draw per shape.
+        self.parts.sort_by_key(|p| p.shape);
+    }
+    fn draw(
+        &self,
+        pass: &mut RenderPass<'_>,
+        lids: bool,
+        gbuf: bool,
+        pipeline: impl Fn(&Pipelines) -> &RenderPipeline,
+    ) {
+        let (Some(look), Some(instances)) = (&self.look, &self.instances) else {
+            return;
+        };
+        if gbuf && self.prev_instances.is_none() {
+            return;
+        }
+        let mut wanted = self
+            .draws
+            .iter()
+            .filter(|d| self.shapes[d.0].lid == lids)
+            .peekable();
+        if wanted.peek().is_none() {
+            return;
+        }
+        pass.set_pipeline(pipeline(look));
+        pass.set_vertex_buffer(1, instances.slice(..));
+        if gbuf && let Some(prev) = &self.prev_instances {
+            pass.set_vertex_buffer(3, prev.slice(..));
+        }
+        for (shape, range) in wanted {
+            let shape = &self.shapes[*shape];
+            pass.set_vertex_buffer(0, shape.vertices.slice(..));
+            if gbuf {
+                pass.set_vertex_buffer(2, shape.prev_positions.slice(..));
+            }
+            pass.set_index_buffer(shape.indices.slice(..), IndexFormat::Uint32);
+            pass.draw_indexed(0..shape.count, 0, range.clone());
+        }
+    }
+}
+
+fn upload(
+    gpu: &Gpu,
+    vertices: &[SolidVertex],
+    indices: &[u32],
+    lid: bool,
+    prev: Option<&[[f32; 3]]>,
+) -> Shape {
+    let make = |label, usage, contents: &[u8]| {
+        gpu.device.create_buffer_init(&util::BufferInitDescriptor {
+            label: Some(label),
+            usage,
+            contents,
+        })
+    };
+    let curr_positions: Vec<[f32; 3]> = vertices.iter().map(|v| v.position).collect();
+    let prev_positions = make(
+        "Previous solid corners",
+        BufferUsages::VERTEX | BufferUsages::COPY_DST,
+        match prev.unwrap_or(&curr_positions) {
+            [] => &[0; 12],
+            some => bytemuck::cast_slice(some),
+        },
+    );
+    Shape {
+        // An empty shape draws nothing, but a buffer has to hold something.
+        vertices: make(
+            "Solid corners",
+            BufferUsages::VERTEX | gpu.traced(),
+            match vertices {
+                [] => &[0; size_of::<SolidVertex>()],
+                some => bytemuck::cast_slice(some),
+            },
+        ),
+        prev_positions,
+        curr_positions,
+        prev_vert_valid: true,
+        reshaped: false,
+        dirty_prev: false,
+        indices: make(
+            "Solid triangles",
+            BufferUsages::INDEX,
+            match indices {
+                [] => &[0; 4],
+                some => bytemuck::cast_slice(some),
+            },
+        ),
+        count: indices.len() as u32,
+        lid,
+        faces: if gpu.rays && !lid {
+            indices.to_vec()
+        } else {
+            Vec::new()
+        },
+        caster: None,
+    }
+}
+
+impl Actors for Solids {
+    fn restyle(&mut self, kit: &Kit<'_>) -> Result<()> {
+        let device = &kit.gpu.device;
+        let occluders = format!("const OCCLUDERS={}u;", crate::OCCLUDERS);
+        let code = [
+            kit.prelude,
+            &occluders,
+            include_str!("../shaders/solids.wgsl"),
+        ]
+        .join("\n");
+        let module = checked(kit.gpu, "Solids", || {
+            device.create_shader_module(ShaderModuleDescriptor {
+                label: Some("Solids"),
+                source: ShaderSource::Wgsl(code.into()),
+            })
+        })?;
+        let make = |label,
+                    group,
+                    vertex,
+                    fragment: Option<&str>,
+                    mask,
+                    samples,
+                    compare,
+                    bias,
+                    gbuf: bool| {
+            let one = [Some(ColorTargetState {
+                format: HDR,
+                blend: None,
+                write_mask: mask,
+            })];
+            let four = [
+                Some(ColorTargetState {
+                    format: HDR,
+                    blend: None,
+                    write_mask: mask,
+                }),
+                Some(ColorTargetState {
+                    format: MOTION,
+                    blend: None,
+                    write_mask: mask,
+                }),
+                Some(ColorTargetState {
+                    format: GBUFFER,
+                    blend: None,
+                    write_mask: mask,
+                }),
+                Some(ColorTargetState {
+                    format: GBUFFER,
+                    blend: None,
+                    write_mask: mask,
+                }),
+            ];
+            let base_buffers = [
+                Some(VertexBufferLayout {
+                    array_stride: size_of::<SolidVertex>() as u64,
+                    step_mode: VertexStepMode::Vertex,
+                    attributes: &vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x3,3=>Float32x3],
+                }),
+                Some(VertexBufferLayout {
+                    array_stride: size_of::<Instance>() as u64,
+                    step_mode: VertexStepMode::Instance,
+                    attributes: &vertex_attr_array![4=>Float32x4,5=>Float32x3],
+                }),
+            ];
+            let gbuf_buffers = [
+                base_buffers[0].clone(),
+                base_buffers[1].clone(),
+                Some(VertexBufferLayout {
+                    array_stride: 12,
+                    step_mode: VertexStepMode::Vertex,
+                    attributes: &vertex_attr_array![6=>Float32x3],
+                }),
+                Some(VertexBufferLayout {
+                    array_stride: size_of::<PrevInstance>() as u64,
+                    step_mode: VertexStepMode::Instance,
+                    attributes: &vertex_attr_array![7=>Float32x4,8=>Float32x4],
+                }),
+            ];
+            device.create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&device.create_pipeline_layout(&PipelineLayoutDescriptor {
+                    label: Some(label),
+                    bind_group_layouts: &[Some(group)],
+                    immediate_size: 0,
+                })),
+                vertex: VertexState {
+                    module: &module,
+                    entry_point: Some(vertex),
+                    buffers: if gbuf { &gbuf_buffers } else { &base_buffers },
+                    compilation_options: Default::default(),
+                },
+                primitive: PrimitiveState::default(),
+                depth_stencil: Some(DepthStencilState {
+                    format: DEPTH,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(compare),
+                    stencil: Default::default(),
+                    bias,
+                }),
+                multisample: MultisampleState {
+                    count: samples,
+                    ..Default::default()
+                },
+                fragment: fragment.map(|entry| FragmentState {
+                    module: &module,
+                    entry_point: Some(entry),
+                    targets: if gbuf { &four } else { &one },
+                    compilation_options: Default::default(),
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let raised = DepthBiasState {
+            constant: 2,
+            slope_scale: 1.6,
+            clamp: 0.,
+        };
+        let level = DepthBiasState::default();
+        let shade = Some("solid_fs");
+        let shade_gbuf = Some("solid_gbuf_fs");
+        use CompareFunction::{GreaterEqual, LessEqual};
+        self.look = Some(checked(kit.gpu, "Solids", || Pipelines {
+            opaque: make(
+                "Solids",
+                kit.scene,
+                "solid_vs",
+                shade,
+                ColorWrites::ALL,
+                SAMPLES,
+                GreaterEqual,
+                level,
+                false,
+            ),
+            opaque_gbuf: make(
+                "Solids (G-buffer)",
+                kit.scene,
+                "solid_gbuf_vs",
+                shade_gbuf,
+                ColorWrites::ALL,
+                1,
+                GreaterEqual,
+                level,
+                true,
+            ),
+            lid: make(
+                "Lids",
+                kit.scene,
+                "solid_vs",
+                shade,
+                ColorWrites::empty(),
+                SAMPLES,
+                GreaterEqual,
+                level,
+                false,
+            ),
+            lid_gbuf: make(
+                "Lids (G-buffer)",
+                kit.scene,
+                "solid_gbuf_vs",
+                shade_gbuf,
+                ColorWrites::empty(),
+                1,
+                GreaterEqual,
+                level,
+                true,
+            ),
+            shadow: make(
+                "Shadows of solids",
+                kit.cascade,
+                "solid_shadow",
+                None,
+                ColorWrites::empty(),
+                1,
+                LessEqual,
+                raised,
+                false,
+            ),
+        })?);
+        Ok(())
+    }
+
+    fn prepare(&mut self, gpu: &Gpu, scene: &Scene<'_>) {
+        for shape in &mut self.shapes {
+            if shape.reshaped {
+                shape.reshaped = false;
+            } else if shape.dirty_prev {
+                if !shape.curr_positions.is_empty() {
+                    gpu.queue.write_buffer(
+                        &shape.prev_positions,
+                        0,
+                        bytemuck::cast_slice(&shape.curr_positions),
+                    );
+                }
+                shape.prev_vert_valid = true;
+                shape.dirty_prev = false;
+            }
+        }
+        let wants_targets = scene.settings.wants_targets();
+        let mut instances = std::mem::take(&mut self.placed);
+        instances.clear();
+        let mut prev_out = if wants_targets {
+            Vec::with_capacity(self.parts.len())
+        } else {
+            Vec::new()
+        };
+        let mut next_prev = HashMap::with_capacity(self.parts.len());
+        self.draws.clear();
+        for part in &self.parts {
+            let at = part.at.relative_to(scene.mesh.anchor);
+            if !at.into_iter().all(|v| v.abs() < FAR) {
+                continue;
+            }
+            let i = instances.len() as u32;
+            match self.draws.last_mut() {
+                Some((shape, range)) if *shape == part.shape => range.end = i + 1,
+                _ => self.draws.push((part.shape, i..i + 1)),
+            }
+            instances.push(Instance {
+                turn: Quat::from_array(part.turn.map(|v| v as f32))
+                    .normalize()
+                    .to_array(),
+                offset: at.map(|v| v as f32),
+            });
+            if wants_targets {
+                let prev = if part.key != 0
+                    && self.shapes[part.shape].prev_vert_valid
+                    && let Some(&(prev_shape, prev_at, prev_turn)) = self.prev_parts.get(&part.key)
+                    && prev_shape == part.shape
+                {
+                    let p = prev_at.relative_to(scene.mesh.anchor);
+                    PrevInstance {
+                        turn: Quat::from_array(prev_turn.map(|v| v as f32))
+                            .normalize()
+                            .to_array(),
+                        offset: [p[0] as f32, p[1] as f32, p[2] as f32, 1.],
+                    }
+                } else {
+                    PrevInstance {
+                        turn: [0., 0., 0., 1.],
+                        offset: [0., 0., 0., 0.],
+                    }
+                };
+                prev_out.push(prev);
+            }
+            if part.key != 0 {
+                next_prev.insert(part.key, (part.shape, part.at, part.turn));
+            }
+        }
+        self.prev_parts = next_prev;
+        let bytes: &[u8] = bytemuck::cast_slice(&instances);
+        if self
+            .instances
+            .as_ref()
+            .is_none_or(|b| b.size() < bytes.len() as u64)
+        {
+            self.instances = Some(gpu.device.create_buffer(&BufferDescriptor {
+                label: Some("Places of solids"),
+                size: (bytes.len() as u64).next_power_of_two().max(1024),
+                usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+        }
+        if let Some(buffer) = &self.instances {
+            gpu.queue.write_buffer(buffer, 0, bytes);
+        }
+        self.placed = instances;
+        if wants_targets {
+            let pbytes: &[u8] = bytemuck::cast_slice(&prev_out);
+            if self
+                .prev_instances
+                .as_ref()
+                .is_none_or(|b| b.size() < pbytes.len() as u64)
+            {
+                self.prev_instances = Some(gpu.device.create_buffer(&BufferDescriptor {
+                    label: Some("Previous places of solids"),
+                    size: (pbytes.len() as u64).next_power_of_two().max(1024),
+                    usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                }));
+            }
+            if let Some(buffer) = &self.prev_instances {
+                gpu.queue.write_buffer(buffer, 0, pbytes);
+            }
+        }
+    }
+
+    fn cast(&mut self, gpu: &Gpu, _: &mut CommandEncoder, _: &Scene<'_>, casters: &mut Casters) {
+        for (shape, range) in &self.draws {
+            let shape = &mut self.shapes[*shape];
+            if shape.lid || shape.count == 0 {
+                continue;
+            }
+            let caster = shape.caster.get_or_insert_with(|| {
+                let corners = Corners {
+                    buffer: &shape.vertices,
+                    stride: size_of::<SolidVertex>(),
+                    first: 0,
+                    count: shape.curr_positions.len() as u32,
+                };
+                casters.shape(gpu, "Solid", corners, &std::mem::take(&mut shape.faces))
+            });
+            for part in &self.placed[range.start as usize..range.end as usize] {
+                casters.place(
+                    caster,
+                    &Affine3A::from_rotation_translation(
+                        Quat::from_array(part.turn),
+                        Vec3::from(part.offset),
+                    ),
+                );
+            }
+        }
+    }
+
+    fn shadow(&self, pass: &mut RenderPass<'_>, _: usize) {
+        self.draw(pass, false, false, |look| &look.shadow);
+    }
+
+    fn opaque(&self, pass: &mut RenderPass<'_>) {
+        self.draw(pass, false, false, |look| &look.opaque);
+        self.draw(pass, true, false, |look| &look.lid);
+    }
+
+    fn opaque_gbuffer(&self, pass: &mut RenderPass<'_>) {
+        self.draw(pass, false, true, |look| &look.opaque_gbuf);
+        self.draw(pass, true, true, |look| &look.lid_gbuf);
+    }
+}

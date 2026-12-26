@@ -1,5 +1,0 @@
-# Cauchon NASA TM X-1402 text (section Vacuum-Ultraviolet Radiation), https://ntrs.nasa.gov/api/citations/19720063676/downloads/19720063676_Redacted.pdf, 1967, W/cm2
-quantity,t_s,value_W_cm2,kind
-stagnation radiometer, lambda>0.2 um (measured heating rate),1642.65,330,measured (approximate, quoted in text)
-stagnation radiative heating from lambda<0.2 um sources (vacuum ultraviolet),1642.65,157,inferred from calorimeter minus radiometer and calculated convective; absorptance 0.89
-absorbed VUV before absorptance correction,1642.65,140,inferred

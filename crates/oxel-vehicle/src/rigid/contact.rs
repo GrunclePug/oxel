@@ -1,0 +1,748 @@
+//! A wheel is a toroidal tread with a rounded shoulder. Hull witnesses are
+//! sampled on the measured paint, sills, bumpers and rollbar of the pickup.
+use super::dynamics::*;
+use super::geometry::*;
+use super::step::Guide;
+use super::*;
+
+// [half width, local Y, local Z]. Symmetric samples also work on either side
+// or upside down. The centre keel and the roof bar complete the manifold.
+const HULL: &[[f64; 3]] = &[
+    [0.95, -0.17, -2.49],
+    [0.94, -0.25, -2.24],
+    [0.98, 0.59, -2.25],
+    [1.0, 0.59, -1.25],
+    [0.95, -0.31, -0.78],
+    [0.95, -0.31, 0.78],
+    [0., -0.31, 0.],
+    [1., 0.59, -0.60],
+    [0.936, 0.65, 0.59],
+    [0.836, 1.25, -0.598],
+    [0.836, 1.25, 0.384],
+    [0.808, 1.31, -0.595],
+    [0.808, 1.31, 0.370],
+    [0.725, 1.515, -0.572],
+    [0.725, 1.515, 0.130],
+    [0.73, 1.40, 0.319],
+    [0.95, 0.58, 1.60],
+    [0.94, 0.58, 2.065],
+    [0.95, -0.20, 2.28],
+    [0., -0.17, -2.49],
+    [0., -0.20, 2.28],
+];
+fn constraint(v: &Vehicle, h: &Hit, dir: Vec3, at_hub: bool) -> Row {
+    let force = inverse(v.orientation, dir);
+    if let Some(i) = h.wheel {
+        let w = &v.wheels[i];
+        let arm = inverse(v.orientation, sub(h.point, w.position));
+        let moment = if at_hub { [0.; 3] } else { cross(arm, force) };
+        hub_row(i, w, force, moment)
+    } else {
+        let arm = inverse(v.orientation, sub(h.point, v.position));
+        body_row(force, cross(arm, force))
+    }
+}
+
+/// Rolling resistance of the flexing tyre itself, on any ground, with that of the
+/// shafts. Five pickups lose 0.007 to 0.010 of their weight at 22 mph (EPA, see
+/// `drag`).
+const TYRE_LOSS: f64 = 0.01;
+
+/// Grip relative to the off-road tyre on the same ground. A smooth highway
+/// tread holds best on a hard road, where tall blocks squirm, and worst in
+/// mud, where only open lugs reach through the film. Phenomenological: the
+/// order and rough size follow tyre tests, not one measured set.
+fn bite(tyre: TyreKind, bed: &Surface) -> f64 {
+    let [road, dry, wet, snow] = match tyre {
+        TyreKind::Highway => [1.06, 0.88, 0.65, 0.75],
+        TyreKind::AllTerrain => [1.03, 0.96, 0.85, 1.],
+        TyreKind::OffRoad => [1.; 4],
+        TyreKind::Mud => [0.92, 1.04, 1.2, 0.95],
+        TyreKind::Chains => [0.75, 1.04, 1.15, 1.],
+    };
+    if bed.snow_depth > 0.001 || bed.material == 5 {
+        return snow;
+    }
+    if bed.material == 0 {
+        return road;
+    }
+    let t = ((bed.moisture - 0.44) / 0.56).clamp(0., 1.);
+    dry + (wet - dry) * t * t * (3. - 2. * t)
+}
+
+struct Patch {
+    hit: Hit,
+    lat: Vec3,
+    normal: Constraint,
+    track: Option<bed::Track>,
+    long: Constraint,
+    side: Constraint,
+    hub: Constraint,
+    compliance: f64,
+    rim_limit: f64,
+    rolling_normal: Vec3,
+    target: f64,
+    cross_term: f64,
+    /// Speed of the hub along the bed per N s of shear there.
+    hub_term: f64,
+    grip: f64,
+    rolling: f64,
+    /// Grip of this tyre on this kind of ground, 1 for the off-road tyre.
+    tread: f64,
+    /// Rolling resistance in N and depth in m of cover pressed down ahead.
+    compaction_n: f64,
+    sunk: f64,
+    soil: Option<Strength>,
+    footing: bed::Footing,
+    /// Drag of the bed that the leaning normal of a rut has already charged.
+    paid: f64,
+    /// Share of that push that goes into the ground, since the hub does not rise.
+    /// What it takes beyond the drag, as a share of the load, comes from the size
+    /// of the cells and goes back.
+    level: f64,
+    spared: f64,
+    /// How much deeper the rut is under the wheel than ahead of it, m.
+    hole: f64,
+    reference_pressure: f64,
+    /// Share of the load with grip, the rest being afloat.
+    dry: f64,
+    /// Normal impulse of the same wheel where else it stands, N s. In a rut a tyre
+    /// stands on both shoulders, and the bed under it bears the whole wheel.
+    beside: f64,
+    initial: [f64; 3],
+    length: f64,
+    width: f64,
+    /// Middle of the rubber that bears, from the middle of the tyre, m.
+    across: f64,
+    /// Part of the normal along the axle.
+    lean: f64,
+    /// Whether the wheel stands on the other side of a rut as well.
+    halved: bool,
+}
+
+impl Patch {
+    fn new(
+        v: &Vehicle,
+        hit: Hit,
+        h: f64,
+        m: &Motion,
+        incoming: &Row,
+        g: &impl Road,
+    ) -> Option<Self> {
+        let lat = cross(hit.n, hit.f);
+        let normal = Constraint::new(m, constraint(v, &hit, hit.n, false));
+        if hit.gap > 0. && hit.gap + h * normal.speed(m) > 0. {
+            return None;
+        }
+        let rolling_hub = Constraint::new(m, constraint(v, &hit, hit.f, true));
+        let long = Constraint::new(m, constraint(v, &hit, hit.f, false));
+        let side = Constraint::new(m, constraint(v, &hit, lat, false));
+        let cross_term = product(&long.row, &side.delta);
+        let wheel = hit.wheel.is_some();
+        // The unforced interval up to the next contact evaluation
+        // includes the suspension force. Project its average velocity
+        // along the contact normal when predicting rim closure.
+        let rim_limit = hit.wheel.map_or(f64::NEG_INFINITY, |i| {
+            let w = &v.wheels[i];
+            let a = if w.grounded || v.carriage.is_some() {
+                0.
+            } else {
+                super::step::spring_force(w.travel) * normal.row[6 + i] / w.mass()
+            };
+            -hit.rim_gap.max(0.) / h - 0.5 * h * a.min(0.)
+        });
+        // Backward Euler spring and damper. Positive advance is speculative
+        // and cannot push the body before it reaches the surface.
+        let depth = (-hit.gap).max(0.);
+        let (target, compliance) = if !wheel {
+            (-hit.gap.max(0.) / h, 0.)
+        } else {
+            let k = TYRE_STIFFNESS;
+            let damping = 2. * (k * HUB_MASS).sqrt() * 0.35;
+            let d = damping + h * k;
+            // Free travel consumes part of the closure before the
+            // dashpot touches. The tyre retains its finite stiffness
+            // when the midpoint lies just above the surface.
+            (k * depth / d - hit.gap.max(0.) / h, 1. / (h * d))
+        };
+        let width = if wheel { WIDTH } else { 0.16 };
+        let lean = hit.wheel.map_or(0., |i| {
+            dot(hit.n, rotate(v.orientation, v.wheels[i].local_axle()))
+        });
+        let length = if wheel { 0. } else { 0.16 };
+        let on_snow = hit.bed.snow_depth > 0.001 || hit.bed.material == 5;
+        // Collapsible cover is pressed down ahead of the tyre, where its
+        // front meets the surface. The work done there is the resistance.
+        let mut sunk = 0.;
+        let mut compaction_n = 0.;
+        // A wheel at rest looks ahead of the truck, or the last bit of its speed would
+        // choose between two places in every step.
+        let speed = rolling_hub.speed(m);
+        let going = (product(&rolling_hub.row, incoming).abs() / REST).min(1.);
+        let ahead = if going < 1. {
+            RADIUS
+        } else {
+            RADIUS.copysign(speed)
+        };
+        let ahead = add(hit.point, scale(hit.f, ahead));
+        if wheel && on_snow {
+            sunk =
+                g.height(ahead[0], ahead[2]) - g.loaded(ahead[0], ahead[2], TYRE_PRESSURE, WIDTH);
+            compaction_n = g.loading(ahead[0], ahead[2], TYRE_PRESSURE, WIDTH) * WIDTH;
+        }
+        let tread = if wheel { bite(v.tyre, &hit.bed) } else { 1. };
+        let (grip, rolling) = if !wheel {
+            // Painted steel slides far more easily over snow than over soil.
+            (if on_snow { 0.15 } else { 0.58 }, 0.)
+        } else if on_snow {
+            let frozen = ((hit.bed.snow_density - 550.) / 367.).clamp(0., 1.);
+            let mu = if v.tyre == TyreKind::Chains {
+                0.53
+            } else {
+                (0.38 - 0.25 * frozen) * tread
+            };
+            (mu, 0.04)
+        } else {
+            let (mu, rolling) = match hit.bed.material {
+                0 => (0.92 - 0.2 * hit.bed.moisture, TYRE_LOSS),
+                1 => (0.65, 0.04),
+                2 => (0.58, 0.11),
+                4 => (0.36, 0.13),
+                _ => (0.67, 0.045),
+            };
+            (mu * tread, rolling)
+        };
+        let (mut paid, mut hole, mut level) = (0., 0., 0.);
+        let soft = wheel && !on_snow && hit.bed.material != 0;
+        if soft {
+            // Without a way to go there is no edge ahead of it.
+            paid = resting_on_lip(&hit, g, speed) * going;
+            let lost = (paid * hit.n[1] * product(&rolling_hub.row, incoming)).abs();
+            if lost > 0. {
+                level = (-product(&normal.row, incoming) / lost).clamp(0., 1.);
+            }
+        }
+        let track = soft
+            .then(|| {
+                // The ground that the wheel comes to, not yet pressed by it, or at
+                // the end of the bed what is under it.
+                let bed = [ahead, hit.point]
+                    .into_iter()
+                    .find_map(|p| g.bed(p[0], p[2], WIDTH))?;
+                hole = g.rut(hit.point[0], hit.point[2]) - bed.rut;
+                Some(bed::Track::new(bed, speed))
+            })
+            .flatten();
+        let initial = [
+            product(&long.row, incoming),
+            product(&side.row, incoming),
+            product(&rolling_hub.row, incoming),
+        ];
+        let hub_term = product(&rolling_hub.row, &long.delta);
+        Some(Self {
+            initial,
+            reference_pressure: -1.,
+            beside: 0.,
+            dry: 1. - hit.wheel.map_or(0., |i| v.wheels[i].afloat),
+            hit,
+            track,
+            footing: bed::Footing::default(),
+            paid,
+            level,
+            spared: 0.,
+            hole,
+            hub_term,
+            lat,
+            normal,
+            long,
+            side,
+            hub: rolling_hub,
+            compliance,
+            rim_limit,
+            rolling_normal: inverse(v.orientation, hit.n),
+            target,
+            cross_term,
+            grip,
+            rolling,
+            tread,
+            compaction_n,
+            sunk,
+            soil: None,
+            length,
+            width,
+            across: 0.,
+            lean,
+            halved: false,
+        })
+    }
+    fn solve(&mut self, m: &mut Motion, guides: &mut [Guide; 4], g: &impl Road, h: f64) {
+        if let Some(i) = self.hit.wheel {
+            // Advancing the slider while the chassis rotates sweeps
+            // the rim through the road by 2 ω × d × s' in acceleration.
+            // Use the current iterate of the post-impact slider speed.
+            let omega = [m.q[3], m.q[4], m.q[5]];
+            let transverse = dot(self.rolling_normal, cross(omega, DOWN)) * guides[i].rate(m);
+            guides[i].contact(
+                m,
+                &mut self.normal,
+                self.target,
+                self.compliance,
+                self.rim_limit - h * transverse.min(0.),
+            );
+        } else {
+            self.normal
+                .project(m, self.target, self.compliance, 0., f64::INFINITY);
+        }
+        let j = self.normal.impulse;
+        if self.hit.wheel.is_some() && j > 0. {
+            // Normal load changes during coupling to the suspension. Use the
+            // solved reaction in both the footprint and the shear bound.
+            let load = j / h;
+            let deflection = (-self.hit.gap).max(load / TYRE_STIFFNESS).min(0.22);
+            self.length = 2. * (deflection * (2. * RADIUS - deflection)).sqrt();
+            // Soft ground closes around the tyre as far as it gives way.
+            let gives = match self.track {
+                Some(_) => self.footing.sinkage + self.footing.dragged,
+                None => self.soil.map_or(self.sunk, |s| s.sinkage),
+            };
+            [self.across, self.width] = strip(self.lean, deflection + gives);
+            if self.halved {
+                // Each side of a rut has its half of the tread.
+                let end = self.across.abs() + 0.5 * self.width;
+                let start = (self.across.abs() - 0.5 * self.width).max(0.);
+                self.across = 0.5 * (start + end) * -self.lean.signum();
+                self.width = end - start;
+            }
+            let pressure = load / (self.length * self.width).max(f64::MIN_POSITIVE);
+            if self.hit.bed.material != 0
+                && self.hit.bed.snow_depth <= 0.001
+                && self.hit.bed.material != 5
+                && self.track.is_none()
+                && (self.reference_pressure - pressure).abs() > 1e-6 * pressure
+            {
+                self.reference_pressure = pressure;
+                self.soil = g.strength(self.hit.point[0], self.hit.point[2], pressure, self.width);
+                if let Some(s) = self.soil {
+                    self.grip = (s.shear_pa / pressure.max(1.)).clamp(0., 1.5) * self.tread;
+                    // The law divides by the width for the length of the
+                    // patch, and that does not shrink with the strip.
+                    self.resist(s.rolling * self.width / WIDTH);
+                }
+            }
+        }
+        let hub = self.hub.speed(m);
+        if let Some(track) = &mut self.track {
+            let slip = [self.long.speed(m), self.side.speed(m)];
+            let [digs, _] = slipping(hub, slip);
+            self.footing = track.footing((j + self.beside) * self.dry / h, digs);
+            let drives = hub.abs() < (hub - slip[0]).abs();
+            let drag = self.footing.resistance(self.hole, drives);
+            self.resist(drag * self.dry);
+        }
+        // Coupled maximum-dissipation disc at the current normal load.
+        let a = self.long.k;
+        let b = self.cross_term;
+        let d = self.side.k;
+        let u = self.long.speed(m) - a * self.long.impulse - b * self.side.impulse;
+        let v = self.side.speed(m) - d * self.side.impulse - b * self.long.impulse;
+        // Shear that the bed gives at this speed of the tread over it. Firm ground
+        // gives all of it at any speed. Soil gives it by and by, as it is moved
+        // along, and a wheel that leaves it soon moves it less.
+        let hub = self.hub.speed(m) - self.hub_term * self.long.impulse;
+        let (grip, tread, hub_term) = (self.grip, self.tread, self.hub_term);
+        let borne = j * self.dry;
+        let whole = (j + self.beside) * self.dry / h;
+        let track = &mut self.track;
+        let mut cap = |impulse: [f64; 2], slip: [f64; 2]| match track {
+            Some(track) => {
+                let slip = slipping(hub + hub_term * impulse[0], slip)[1];
+                track.footing(whole, slip).grip * tread * borne
+            }
+            None => grip * borne,
+        };
+        let brake = self
+            .hit
+            .wheel
+            .map(|i| &mut guides[i])
+            .filter(|g| g.brake > 0.);
+        let result = if let Some(g) = brake {
+            // Eliminate the static brake in the same two-dimensional
+            // projection. Iterating tyre then brake separately converges
+            // at the reflected body-to-rotor mass ratio on a steep hill.
+            let [lo, hi] = g.brake_range();
+            let hold = g.hold;
+            let shaft = &mut g.shaft;
+            let e = product(&self.long.row, &shaft.delta);
+            let f = product(&self.side.row, &shaft.delta);
+            let k = shaft.k;
+            let u = u - e * shaft.impulse;
+            let v = v - f * shaft.impulse;
+            let z = shaft.speed(m)
+                - hold
+                - k * shaft.impulse
+                - e * self.long.impulse
+                - f * self.side.impulse;
+            let stick = friction(
+                [a - e * e / k, b - e * f / k, d - f * f / k],
+                [u - e * z / k, v - f * z / k],
+                &mut cap,
+            );
+            let full = -(z + e * stick[0] + f * stick[1]) / k;
+            let limited = full.clamp(lo, hi);
+            shaft.set(m, limited);
+            if full == limited {
+                stick
+            } else {
+                friction([a, b, d], [u + e * limited, v + f * limited], &mut cap)
+            }
+        } else {
+            friction([a, b, d], [u, v], &mut cap)
+        };
+        self.long.set(m, result[0]);
+        self.side.set(m, result[1]);
+        // The drag comes last. A wheel at rest is then held by its grip, and the two
+        // do not push against each other.
+        if self.rolling > 0. || self.compaction_n > 0. || self.hub.impulse != 0. {
+            // An unloaded tyre does not press the cover down.
+            let limit = self.rolling * j + (self.compaction_n * h).min(j);
+            let back = self.spared * j * hub.signum();
+            self.hub.project(m, 0., 0., back - limit, back + limit);
+        }
+    }
+    /// Take this drag of the ground over the load, less what the wall of the wheel's
+    /// own rut already holds it back with.
+    fn resist(&mut self, drag: f64) {
+        self.rolling = (drag - self.paid).max(0.) + TYRE_LOSS;
+        self.spared = (self.paid * self.level - drag).max(0.);
+    }
+    fn send(
+        &self,
+        m: &Motion,
+        v: &mut Vehicle,
+        g: &mut impl Road,
+        h: f64,
+        reports: &mut [WheelReport; 4],
+    ) {
+        let load = self.normal.impulse / h;
+        if load <= 0. {
+            return;
+        }
+        let hit = &self.hit;
+        let hub = self.hub.speed(m);
+        let side = self.side.speed(m);
+        let tread = hub - self.long.speed(m);
+        let slip_speed = tread - hub;
+        let slip = slip_speed / hub.abs().max(tread.abs()).max(0.01);
+        let hub_ns = self.hub.impulse;
+        let long = self.long.impulse + hub_ns;
+        let lateral = self.side.impulse;
+        let impulse = add(
+            add(scale(hit.n, -self.normal.impulse), scale(hit.f, -long)),
+            scale(self.lat, -lateral),
+        );
+        let mut moment = [0.; 3];
+        let target_sinkage = self.track.map(|_| self.footing.first);
+        let sinkage = match self.track {
+            Some(_) => self.footing.sinkage + self.footing.dragged,
+            None => self.soil.map_or(self.sunk, |s| s.sinkage),
+        };
+        let length = self.length.max(1e-5);
+        let pressure = load / (length * self.width);
+        if let Some(i) = hit.wheel {
+            let w = &mut v.wheels[i];
+            w.grounded = true;
+            w.normal_load += load;
+            let report = &mut reports[i];
+            report.shear = add(
+                report.shear,
+                add(scale(hit.f, long), scale(self.lat, lateral)),
+            );
+            let plane = PatchPlane {
+                point: hit.point,
+                normal: hit.n,
+                forward: hit.f,
+                length,
+                width: self.width,
+                centre_offset: 0.,
+                compression: (-hit.gap).clamp(0., 0.22),
+                load,
+            };
+            if load > report.load {
+                w.patches = [plane, w.patches[0]];
+                report.load = load;
+                report.forward = hit.f;
+                w.deflection = plane.compression;
+                w.normal = hit.n;
+                w.point = hit.point;
+                w.slip = slip;
+                w.sinkage = sinkage;
+                w.length = length;
+                w.width = WIDTH;
+                w.pressure = pressure;
+                w.material = hit.bed.material;
+            } else {
+                w.patches[1] = plane;
+            }
+            let arm = sub(hit.point, w.position);
+            let axle = rotate(v.orientation, w.local_axle());
+            // The circumferential row is hub minus tread. Its force
+            // pair has zero resultant and this residual bed moment.
+            moment = cross(arm, scale(hit.f, hub_ns));
+            w.torque += dot(axle, add(cross(arm, impulse), moment)) / h;
+        } else {
+            v.chassis_grounded = true;
+        }
+        // The impulse acts over a velocity change. Midpoint work
+        // includes a stop, where the terminal velocity alone is zero.
+        let [u0, v0, hub0] = self.initial;
+        let work = (-0.5
+            * (self.long.impulse * (u0 + self.long.speed(m))
+                + lateral * (v0 + side)
+                + hub_ns * (hub0 + hub)))
+            .max(0.);
+        // Keep the residual couple, so that the wrench about the hub is unchanged.
+        let mut point = hit.point;
+        if let Some(i) = hit.wheel {
+            // Across, it goes from where the shapes touch to the middle of the
+            // strip that bears.
+            let axle = rotate(v.orientation, v.wheels[i].local_axle());
+            let witness = dot(axle, sub(hit.point, v.wheels[i].position));
+            let radial = (1. - self.lean * self.lean).max(1e-6).sqrt();
+            point = add(point, scale(self.lat, (self.across - witness) / radial));
+        }
+        moment = sub(moment, cross(sub(point, hit.point), impulse));
+        let contact = Contact {
+            wheel: hit.wheel,
+            point,
+            normal: hit.n,
+            forward: hit.f,
+            impulse,
+            moment,
+            normal_load: load,
+            pressure,
+            slip_speed,
+            lateral_speed: side,
+            length,
+            width: self.width,
+            dt: h,
+            sinkage,
+            target_sinkage,
+            work,
+            hub_speed: hub,
+        };
+        let Some(i) = hit.wheel else {
+            return g.apply(contact);
+        };
+        let w = &v.wheels[i];
+        let down = inverse(w.orientation, sub(point, w.position));
+        let rolling = Rolling {
+            tyre: v.tyre,
+            hub: w.position,
+            axle: rotate(v.orientation, w.local_axle()),
+            across: self.across,
+            slip,
+            tread_speed: tread,
+            rut: self.track.map_or(0., |track| track.bed().rut),
+            dragged: self.footing.dragged,
+            coverage: w.coverage,
+            patch_angle: (-down[2]).atan2(-down[1]),
+        };
+        g.roll(contact, rolling, v.treads[i].as_deref());
+    }
+}
+
+/// A kerb and the road can share the load. Sum shear in world space
+/// before expressing it in the tangent frame of the dominant patch.
+#[derive(Clone, Copy, Default)]
+struct WheelReport {
+    load: f64,
+    forward: Vec3,
+    shear: Vec3,
+}
+
+pub(super) struct Contacts(Vec<Patch>);
+impl Contacts {
+    pub fn build(v: &Vehicle, m: &Motion, incoming: &Row, g: &impl Road, h: f64) -> Self {
+        let mut patches = Vec::with_capacity(8);
+        let bench = v.carriage.is_some();
+        let wheels = g.wheels(|g, i| {
+            let hits = if bench && i > 0 {
+                [None; 2]
+            } else {
+                wheel_hits(v, i, g)
+            };
+            hits.map(|hit| Patch::new(v, hit?, h, m, incoming, g))
+        });
+        patches.extend(wheels.into_iter().flatten().flatten());
+        for k in 1..patches.len() {
+            let [a, b] = [k - 1, k].map(|i| &patches[i]);
+            if a.hit.wheel == b.hit.wheel && a.lean * b.lean < 0. {
+                patches[k - 1].halved = true;
+                patches[k].halved = true;
+            }
+        }
+        if bench {
+            return Self(patches);
+        }
+        for &[x, y, z] in HULL {
+            for sign in [-1., 1.] {
+                let mut p = add(v.position, rotate(v.orientation, [sign * x, y, z]));
+                let bed = g.sample(p[0], p[2]);
+                let n = normal(bed);
+                let gap = (p[1] - bed.height) * n[1];
+                p = sub(p, scale(n, gap));
+                let hit = Hit {
+                    wheel: None,
+                    rim_gap: f64::INFINITY,
+                    bed,
+                    point: p,
+                    n,
+                    f: flat_forward(n),
+                    gap,
+                };
+                if let Some(patch) = Patch::new(v, hit, h, m, incoming, g) {
+                    patches.push(patch);
+                }
+                if x == 0. {
+                    break;
+                }
+            }
+        }
+        Self(patches)
+    }
+    pub fn bottoming(&self, h: f64, m: &Motion) -> bool {
+        self.0
+            .iter()
+            .any(|p| p.hit.rim_gap <= h * p.normal.speed(m).abs() + 0.005)
+    }
+    /// Whether wheels stand in ground that gives way, and lean on what is left of it.
+    pub fn in_ruts(&self) -> bool {
+        self.0.iter().any(|p| p.track.is_some())
+    }
+    pub fn supported(&self, i: usize) -> bool {
+        self.0.iter().any(|p| p.hit.wheel == Some(i))
+    }
+    pub fn solve(
+        &mut self,
+        m: &mut Motion,
+        guides: &mut [Guide; 4],
+        reverse: bool,
+        g: &impl Road,
+        h: f64,
+    ) {
+        let patches = self.0.len();
+        for k in 0..patches {
+            let k = if reverse { patches - 1 - k } else { k };
+            let wheel = self.0[k].hit.wheel;
+            let load = |i: usize, p: &Patch| {
+                let same = i != k && wheel.is_some() && p.hit.wheel == wheel;
+                if same { p.normal.impulse } else { 0. }
+            };
+            let beside = self.0.iter().enumerate().map(|(i, p)| load(i, p)).sum();
+            self.0[k].beside = beside;
+            self.0[k].solve(m, guides, g, h);
+        }
+    }
+    pub fn send(&self, m: &Motion, v: &mut Vehicle, g: &mut impl Road, h: f64) {
+        v.chassis_grounded = false;
+        for w in &mut v.wheels {
+            w.patches = [PatchPlane::default(); 2];
+            w.grounded = false;
+            w.normal_load = 0.;
+            w.deflection = 0.;
+            w.tractive_force = 0.;
+            w.lateral_force = 0.;
+            w.slip = 0.;
+            w.sinkage = 0.;
+            w.length = 0.;
+            w.pressure = 0.;
+            w.torque = 0.;
+        }
+        let mut reports = [WheelReport::default(); 4];
+        for p in &self.0 {
+            p.send(m, v, g, h, &mut reports);
+        }
+        for (w, report) in v.wheels.iter_mut().zip(reports) {
+            w.tractive_force = dot(report.shear, report.forward) / h;
+            w.lateral_force = dot(report.shear, cross(w.normal, report.forward)) / h;
+        }
+    }
+}
+
+/// Speed in m/s below which a wheel is at rest, all but the noise of the solver.
+pub(super) const REST: f64 = 0.01;
+
+/// Slip of a wheel whose hub moves along the bed at this speed and its tread over
+/// the bed at `over`, in m/s: what digs and holds the wheel back, and what the bed
+/// grips it with. Below `REST` the ratio of the two speeds turns into the noise of
+/// a wheel at rest. That one digs no more and has the full strength of the bed.
+fn slipping(hub: f64, over: [f64; 2]) -> [f64; 2] {
+    let pace = hub.abs().max((hub - over[0]).abs());
+    let slip = over[0].hypot(over[1]) / pace.max(f64::MIN_POSITIVE);
+    let moving = (pace / REST).min(1.);
+    let going = (pace.max(over[1].abs()) / REST).min(1.);
+    // It is a share of the way: sideways too, a wheel digs no more than one that
+    // spins on the spot.
+    [slip.min(1.) * going * going, slip.max(1. - moving)]
+}
+
+/// Share of the load that already pushes the hub back because the tyre leans on
+/// the edge of the rut it makes. The drag of the bed has that push in it. A
+/// slope that was there before the wheel counts in full.
+fn resting_on_lip(hit: &Hit, g: &impl Road, speed: f64) -> f64 {
+    let rise = hit.f[1] * speed.signum();
+    if rise <= 0. || hit.n[1] <= 0. {
+        return 0.;
+    }
+    // Measure height and rut over the same chord. At a crease it can span a flat
+    // cell while the contact is entirely on the lip, or the reverse.
+    let half = scale(hit.f, 0.5 * RADIUS.copysign(speed));
+    let (front, back) = (add(hit.point, half), sub(hit.point, half));
+    let cut = g.rut(back[0], back[2]) - g.rut(front[0], front[2]);
+    let step = g.height(front[0], front[2]) - g.height(back[0], back[2]);
+    if cut <= 0. || step <= 0. {
+        return 0.;
+    }
+    rise * (cut / step).min(1.) / hit.n[1]
+}
+
+/// Minimise contact kinetic energy on the bounded 2D friction disc. The bound
+/// is asked for with the impulse in N s and the speed of the slip in m/s that is
+/// left after it, and it must not fall when the slip grows.
+fn friction(
+    [a, b, d]: [f64; 3],
+    [u, v]: [f64; 2],
+    cap: &mut impl FnMut([f64; 2], [f64; 2]) -> f64,
+) -> [f64; 2] {
+    let project = |r: f64| {
+        let det = (a + r) * (d + r) - b * b;
+        [(b * v - (d + r) * u) / det, (b * u - (a + r) * v) / det]
+    };
+    // An impulse p that leaves the slip -r p behind.
+    let mut within = |r: f64, p: [f64; 2]| {
+        let bound = cap(p, p.map(|p| -r * p));
+        p[0] * p[0] + p[1] * p[1] <= bound * bound
+    };
+    let mut result = project(0.);
+    if within(0., result) {
+        return result;
+    }
+    let (mut lo, mut hi) = (0., a.max(d));
+    for _ in 0..40 {
+        result = project(hi);
+        if within(hi, result) {
+            break;
+        }
+        (lo, hi) = (hi, 4. * hi);
+    }
+    for _ in 0..14 {
+        let mid = 0.5 * (lo + hi);
+        let p = project(mid);
+        if within(mid, p) {
+            (hi, result) = (mid, p);
+        } else {
+            lo = mid;
+        }
+    }
+    result
+}

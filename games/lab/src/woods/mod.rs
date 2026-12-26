@@ -1,0 +1,201 @@
+//! Trees in the lab: what grows on a map, what a frame has to know of it, and
+//! how it is drawn. Roots, wood and wind are in `oxel-plants`.
+mod class;
+mod show;
+mod winch;
+
+pub use show::{Grown, Moment};
+pub use winch::Line;
+use winch::Winch;
+
+use oxel_ground::{
+    CELL, Domain, Location,
+    systems::{Air, Field as Everywhere, Slot, Time},
+};
+use oxel_plants::{
+    Tree,
+    forest::{Drawn, Forest, Found},
+    grove::{Cover, Stem, Tile},
+    math::DVec3,
+};
+use std::{collections::BTreeMap, sync::Arc};
+
+/// What grows on a map.
+#[derive(Clone, Copy)]
+pub struct Plan {
+    /// By itself, the same in every game.
+    pub cover: fn(Location) -> Option<Cover>,
+    /// One by one, with the way each is turned.
+    pub single: fn() -> Vec<(Tree, Location, f64)>,
+    /// Elevation of the soil before anybody touched it.
+    pub ground: fn(Location) -> f64,
+}
+const SEED: u64 = 11;
+/// A height as the world samples it, between the middles of four cells.
+pub fn between_cells(at: Location, height: impl Fn([f64; 2]) -> f64) -> f64 {
+    let from = at.translated([-0.5 * CELL, 0., -0.5 * CELL]);
+    let [x, _, z] = from.local.map(|v| v / CELL);
+    let high = |i: i128, k: i128| {
+        height([from.cell[0] + i, from.cell[1] + k].map(|c| (c as f64 + 0.5) * CELL))
+    };
+    let row = |k| high(0, k) * (1. - x) + high(1, k) * x;
+    row(0) * (1. - z) + row(1) * z
+}
+
+/// Standing stems on tiles that have changed, tagged with their revision count.
+pub type Known = Arc<BTreeMap<Tile, (u64, Arc<[Stem]>)>>;
+
+/// The trees of a world, on its thread.
+pub struct Woods {
+    plan: &'static Plan,
+    pub forest: Forest,
+    /// Tiles whose trees are not all as they grew, at which count of changes.
+    known: Known,
+    winch: Option<Winch>,
+}
+/// What frames see of them at a tick.
+#[derive(Clone)]
+pub struct Seen {
+    pub plan: &'static Plan,
+    /// Who stands on the tiles that somebody planted or changed.
+    pub known: Known,
+    /// Whatever moved, one by one.
+    pub pieces: Arc<[Drawn]>,
+    /// The cable, while it is tied to one.
+    pub line: Option<Line>,
+    pub air: Everywhere<Air>,
+    pub time: Time,
+}
+
+impl Seen {
+    /// The moment at `t` from the tick `self` to the tick `next`.
+    pub fn towards(&self, next: &Self, t: f64) -> Self {
+        let mut pieces = next.pieces.to_vec();
+        let mut before = self.pieces.iter().peekable();
+        for piece in &mut pieces {
+            // Both go by their slots.
+            while before.next_if(|b| b.slot < piece.slot).is_some() {}
+            let Some(was) = before.next_if(|b| b.slot == piece.slot) else {
+                continue;
+            };
+            // One that sleeps lies as it lay, and one that broke has other links.
+            if (piece.asleep && was.asleep)
+                || was.links.len() != piece.links.len()
+                || was.links[0].span != piece.links[0].span
+            {
+                continue;
+            }
+            let shift = DVec3::from_array(was.origin.relative_to(piece.origin));
+            for (now, old) in piece.links.iter_mut().zip(&was.links) {
+                now.at = (old.at + shift).lerp(now.at, t);
+                now.turn = old.turn.slerp(now.turn, t);
+            }
+            piece.sways = was.sways + t * (piece.sways - was.sways);
+        }
+        let mut line = next.line.clone();
+        if let (Some(now), Some(was)) = (&mut line, &self.line) {
+            for (end, old) in now.ends.iter_mut().zip(was.ends) {
+                *end = end.translated(old.relative_to(*end).map(|v| v * (1. - t)));
+            }
+        }
+        Self {
+            pieces: pieces.into(),
+            line,
+            time: self
+                .time
+                .after(t * Time(next.time.0 - self.time.0).seconds()),
+            ..next.clone()
+        }
+    }
+}
+impl Woods {
+    pub fn new(world: &mut Domain, plan: &'static Plan) -> Self {
+        let forest = Forest::join(world);
+        forest.grow(world, SEED, plan.cover);
+        for (tree, at, yaw) in (plan.single)() {
+            forest.plant(world, tree, at, yaw);
+        }
+        Self {
+            plan,
+            forest,
+            known: Default::default(),
+            winch: None,
+        }
+    }
+    /// Tie a cable from one of these hooks of a body, or let go of the one that
+    /// is tied.
+    pub fn cable(
+        &mut self,
+        world: &mut Domain,
+        body: Slot,
+        hooks: &[[f64; 3]],
+        aim: Option<(Location, [f64; 3])>,
+    ) {
+        match self.winch.take() {
+            Some(winch) => winch.untie(world, &self.forest),
+            None => self.winch = Winch::tie(world, &self.forest, (body, hooks), aim),
+        }
+    }
+    /// Whoever stands here saws a tree through that is a step away at most. It
+    /// falls away from them.
+    pub fn saw(
+        &self,
+        world: &mut Domain,
+        from: Location,
+        heading: f64,
+        aim: Option<(Location, [f64; 3])>,
+    ) {
+        const ARMS: f64 = 2.8;
+        let near = |at: Location| {
+            let [x, y, z] = at.relative_to(from);
+            (x.hypot(z) < ARMS && (-0.5..2.2).contains(&y)).then_some(())
+        };
+        let seen = aim
+            .and_then(|(eye, way)| winch::pointed(world, &self.forest, eye, way))
+            .filter(|(at, _)| near(*at).is_some());
+        let found = seen.map(|s| s.1).or_else(|| {
+            let mut knee = from;
+            knee.local[1] = world.sample(from).height + 0.6;
+            self.forest.find(world, knee, ARMS)
+        });
+        if let Some(Found { which, height, .. }) = found {
+            let away = [heading.sin(), 0., heading.cos()];
+            self.forest.saw(world, which, height.max(0.15), away);
+        }
+    }
+    /// Wind the cable in or let it out, before a tick. It is gone when somebody
+    /// has put the craft elsewhere.
+    pub fn wind(&mut self, world: &mut Domain, way: f64) {
+        if let Some(winch) = self.winch.take_if(|w| w.is_too_far(world, &self.forest)) {
+            winch.untie(world, &self.forest);
+        }
+        if let Some(winch) = &self.winch {
+            winch.wind(world, &self.forest, way);
+        }
+    }
+    /// After each tick.
+    pub fn see(&mut self, world: &Domain) -> Seen {
+        for (tile, count) in self.forest.touched(world) {
+            if self.known.get(&tile).is_none_or(|k| k.0 != count) {
+                let stems = self.forest.standing(world, tile).into();
+                Arc::make_mut(&mut self.known).insert(tile, (count, stems));
+            }
+        }
+        let pieces = self.forest.moved(world);
+        let line = self
+            .winch
+            .as_ref()
+            .and_then(|w| w.see(world, &self.forest, &pieces));
+        if line.is_none() {
+            self.winch = None;
+        }
+        Seen {
+            plan: self.plan,
+            known: self.known.clone(),
+            pieces: pieces.into(),
+            line,
+            air: world.graph().look(&world.ports().air).clone(),
+            time: world.graph().now(),
+        }
+    }
+}

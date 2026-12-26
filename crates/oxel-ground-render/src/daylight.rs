@@ -1,0 +1,235 @@
+//! Clear daylight reduced from spectral scans. The same angular radiance
+//! feeds the background, reflections, atmospheric perspective and diffuse
+//! lighting.
+use super::{column::Column, deck::Over, gpu::Gpu, irradiance::LUMA, skylight::ease};
+use glam::{DVec3, Vec3};
+use half::f16;
+use std::f64::consts::TAU;
+use wgpu::*;
+
+const WIDTH: u32 = 160;
+const HEIGHT: u32 = 96;
+
+/// Where the sun stands, in degrees. Azimuth runs from +Z towards +X.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sun {
+    pub azimuth: f32,
+    pub elevation: f32,
+}
+impl Default for Sun {
+    fn default() -> Self {
+        Self {
+            azimuth: 58.,
+            elevation: 33.,
+        }
+    }
+}
+
+/// Clouds are white by day, though the light on them is that of a low sun.
+pub(super) const WHITE: DVec3 = DVec3::new(0.86, 1.02, 1.1);
+/// An eye gets used to the dark, but not all the way: light on level ground below
+/// which that begins, and the power by which it does. A clear night looks 14 times
+/// darker than a day, and not a hundred million times. Set by eye, so that one
+/// can see where one drives.
+const DIM: f64 = 0.7;
+const USED: f64 = 0.9;
+
+/// Share of the daylight above them that clouds let through where they are, if they
+/// cover so much of the sky. As Kasten and Czeplak have it for the whole sky, for the
+/// part under clouds (`oxel_ground::sky::light::clouded`). A few of them shine, many are
+/// dark.
+pub(super) fn dulls(cover: f64) -> f64 {
+    1. - 0.75 * cover.powf(2.4)
+}
+/// How much brighter a picture gets for an eye that is used to so much light on
+/// level ground.
+pub(super) fn used(light: f64) -> f64 {
+    (1. + (DIM / light).powi(2)).powf(0.5 * USED)
+}
+pub(super) fn luma(rgb: DVec3) -> f64 {
+    rgb.dot(LUMA.as_dvec3())
+}
+
+// Vertical irradiance, integrated independently for suspended particles.
+fn integrate(radiance: impl Fn(f64, f64) -> DVec3) -> DVec3 {
+    const N: usize = 48;
+    const M: usize = 96;
+    let mut h = DVec3::ZERO;
+    for i in 0..N {
+        let y = (i as f64 + 0.5) / N as f64;
+        let r = (1. - y * y).sqrt();
+        for j in 0..M {
+            let x = r * (TAU * (j as f64 + 0.5) / M as f64).cos();
+            let flux = radiance(x, y) * (TAU / (N * M) as f64);
+            h += flux * y;
+        }
+    }
+    h
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Survey {
+    pub sun: Vec3,
+    pub column: Column,
+    pub sky: DVec3,
+    /// Under clouds that hold nothing back.
+    pub cloud: DVec3,
+}
+impl Survey {
+    pub fn new(at: Sun) -> Self {
+        let (s, c) = at.azimuth.to_radians().sin_cos();
+        let (e, h) = at.elevation.clamp(3., 90.).to_radians().sin_cos();
+        let column = Column::new(f64::from(e), false);
+        let sky = integrate(|x, y| column.sky(y, x * f64::from(h) + y * f64::from(e)));
+        Self {
+            sun: Vec3::new(s * h, e, c * h),
+            column,
+            sky,
+            cloud: (sky + column.beam() * column.sine) * WHITE,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Conditions {
+    /// Where the light comes from that throws shadows, always above the horizon.
+    pub sun: Vec3,
+    /// Where the sun stands, also when it has set.
+    pub solar: Vec3,
+    /// Of the whole sun. What clouds hold back is told for each place, see `deck.wgsl`.
+    pub direct: Vec3,
+    pub diffuse: Vec3,
+    pub cloud: Vec3,
+    /// Share of the sky without clouds, and of the land in the sun.
+    pub clear: f32,
+    /// Share of the light in the table for a closed sky that comes through this one.
+    pub dulls: f32,
+    /// Gain of the picture beside that of a fair day.
+    pub used: f32,
+    pub extinction: Vec3,
+    /// How much of the sun's disc is to be seen, and the sine of the height of the
+    /// sky that near haze has its light from.
+    pub disc: f32,
+    pub near: f32,
+    /// The sun goes on from frame to frame.
+    pub moves: bool,
+}
+
+/// The light of a sun that stands still, over or under clouds.
+pub(super) fn conditions(survey: &Survey, over: Over) -> Conditions {
+    let Survey {
+        sun,
+        column,
+        sky,
+        cloud,
+    } = *survey;
+    let (direct, level) = (column.beam(), column.beam() * column.sine);
+    let cloud = cloud * dulls(over.cover);
+    let diffuse = sky.lerp(cloud, over.cover);
+    let light = luma(level * (1. - over.cover) + diffuse);
+    Conditions {
+        sun,
+        solar: sun,
+        direct: direct.as_vec3(),
+        diffuse: diffuse.as_vec3(),
+        cloud: cloud.as_vec3(),
+        clear: (1. - over.cover) as f32,
+        dulls: dulls(over.cover) as f32,
+        used: (used(light) / used(luma(level + sky))) as f32,
+        extinction: column.extinction().as_vec3(),
+        disc: disc(over.lit),
+        near: 0.,
+        moves: false,
+    }
+}
+
+/// How much of the sun's disc shows past clouds that let so much of its light
+/// through. It is so bright that a tenth of it would still blind.
+pub(super) fn disc(lit: f64) -> f32 {
+    ease(lit, [0.3, 0.8]) as f32
+}
+
+// Sample square-root elevation sine and half-angle sine. The coordinates
+// provide precision where the directional field changes most rapidly.
+fn value(model: Column, x: u32, y: u32) -> DVec3 {
+    let u = f64::from(x) / f64::from(WIDTH - 1);
+    let v = f64::from(y) / f64::from(HEIGHT - 1);
+    model.sky(v * v, 1. - 2. * u * u)
+}
+
+pub(super) fn table(gpu: &Gpu, survey: &Survey) -> TextureView {
+    let size = Extent3d {
+        width: WIDTH,
+        height: HEIGHT,
+        depth_or_array_layers: 1,
+    };
+    let tex = gpu.device.create_texture(&TextureDescriptor {
+        label: Some("Daylight angular radiance"),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format: TextureFormat::Rgba16Float,
+        usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let mut buffer = Vec::with_capacity((WIDTH * HEIGHT) as usize);
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            let rgb = value(survey.column, x, y);
+            buffer.push(
+                rgb.extend(1.)
+                    .to_array()
+                    .map(|a| f16::from_f64(a).to_bits()),
+            );
+        }
+    }
+    gpu.queue.write_texture(
+        tex.as_image_copy(),
+        bytemuck::cast_slice(&buffer),
+        TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(WIDTH * 8),
+            rows_per_image: Some(HEIGHT),
+        },
+        size,
+    );
+    tex.create_view(&TextureViewDescriptor {
+        dimension: Some(TextureViewDimension::D2Array),
+        ..Default::default()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Without a cloud the light is that of a clear day. A few heaps take little of it
+    /// and a closed layer three quarters, of which the eye gets half back.
+    #[test]
+    fn clouds_take_as_much_light_as_they_should() {
+        let survey = Survey::new(Sun::default());
+        let all = |cover: f64| {
+            let c = conditions(
+                &survey,
+                Over {
+                    cover,
+                    lit: 1. - cover,
+                },
+            );
+            let level = c.direct * (c.clear * c.sun.y) + c.diffuse;
+            (luma(level.as_dvec3()), f64::from(c.used))
+        };
+        let clear = survey.sky + survey.column.beam() * survey.column.sine;
+        assert!((all(0.).0 / luma(clear) - 1.).abs() < 1e-5 && all(0.).1 == 1.);
+        // Kasten and Czeplak 1980: 1 - 0.75 n^3.4. White takes a little of the red.
+        for cover in [0.25_f64, 0.5, 1.] {
+            let (light, used) = all(cover);
+            assert!(
+                (light / all(0.).0 / (1. - 0.75 * cover.powf(3.4)) - 1.).abs() < 0.03,
+                "{cover}: {light}"
+            );
+            assert!((1. ..2.).contains(&used), "{cover}: {used}");
+        }
+    }
+}

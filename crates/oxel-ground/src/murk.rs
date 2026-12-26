@@ -1,0 +1,1594 @@
+//! What is in the water and not of it: air that was carried under, and the silt
+//! and sand that wheels stir up.
+//!
+//! Both travel in parcels, round clouds that move with the water around them. Air
+//! rises, lifts the water along and leaves at the surface. Grains sink back to the
+//! bed, and a cloud that has grown as wide as the water is deep goes into the
+//! suspended load of the pool. A parcel belongs to nobody else meanwhile, so no
+//! grain counts twice.
+//!
+//! Nothing here depends on the length of a step, and without parcels and wheels in
+//! the water nothing is done.
+use crate::{
+    CELL, Location, Medium, Particle,
+    atlas::{Atlas, Key},
+    debris::receiver,
+    ground::mineral,
+};
+use oxel_hydro::{DIAMETER, GRAIN_KG_M3, bubble, grading, picked_up, sinks, speed_on_bed};
+use oxel_soil::{BULK_DENSITY, throw_of_dice};
+use oxel_systems::ground::Immersion;
+use oxel_systems::math::{Vec3, add, cross, norm, scale, sub};
+use std::f64::consts::{PI, TAU};
+
+use oxel_systems::GRAVITY as G;
+/// Growth of the deviation of a plume per metre of its way (Fischer and others 1979,
+/// table 9.2: its speed falls to 1/e within 0.107 of the height).
+const WIDENS: f64 = 0.076;
+/// Growth in m/s of a cloud in water that nobody stirs, by assumption.
+const SPREADS: f64 = 0.01;
+/// Time in s between two parcels of one wheel.
+const BEAT_S: f64 = 0.05;
+/// Bubbles from this size on are drawn one by one, m.
+const APART_M: f64 = 0.003;
+/// Share of the air in the largest bubbles, and their size over that of the others.
+/// By assumption: small ones make the cloud, and a few large ones break away.
+const COARSE: (f64, f64) = (0.3, 2.2);
+/// Air in a wheel arch and in the wheel when they go under, m³, and the time in
+/// which most of it finds its way out, s. By assumption, nobody measured it.
+const POCKET: (f64, f64) = (0.01, 1.2);
+/// The narrowest cloud that air under water makes, one deviation, m.
+const NARROW: f64 = 0.06;
+/// Share of the speed of the rim that the water behind it gets, by assumption.
+const DRAGGED: f64 = 0.35;
+/// A cloud ends in the pool once its deviation is this share of the depth, or this
+/// long in m, or this old in s.
+const MIXED: (f64, f64, f64) = (0.4, 1.2, 40.);
+/// Seconds between two deposits of one cloud on the bed, and between two times that it
+/// hands over the air that has come up from it, as foam.
+const DEPOSIT_S: f64 = 0.75;
+const FOAMS_S: f64 = 0.1;
+/// What takes less of the light than this is not seen, as `clouds` in the renderer has
+/// it.
+const SEEN: f64 = 0.01;
+/// Seconds in which a cloud gives all it has to the one it joins, by assumption: at
+/// once, one would see it jump.
+const JOINS_S: f64 = 0.5;
+/// Seconds between two times that a cloud past [`MIXED`] gives to the pool, and the
+/// share of it that goes each time, by assumption for the same reason.
+const POOLS: (f64, f64) = (0.1, 0.3);
+/// Water deeper than this over a contact holds what the lugs cut, m.
+pub(crate) const COVERS_M: f64 = 0.15;
+/// The most parcels at a time. The largest clouds go into the pool before that.
+const MOST: usize = 500;
+
+/// A round cloud. All plain numbers, so that it can run elsewhere one day.
+#[derive(Clone, Copy)]
+struct Parcel {
+    origin: Location,
+    at: Vec3,
+    /// Speed of its water against the current, m/s.
+    stir: Vec3,
+    sigma: f64,
+    /// Air in m³, the mean diameter of its bubbles in m and how fast they rise.
+    air: f64,
+    bubble: f64,
+    rise: f64,
+    /// Loose volumes in m³ by mineral and size, as [`oxel_hydro::Column`] has them.
+    grains: [f64; 12],
+    fall: f64,
+    /// Share of them that lies on the bed and has not been booked there.
+    down: f64,
+    /// Air that has come up and is no foam yet, m³.
+    risen: f64,
+    id: u32,
+    age: f64,
+    pace: Vec3,
+    widens: f64,
+    /// How far its water has come.
+    way: Vec3,
+    /// How far the middle of what is left lies below `at`, once some has come up, m.
+    dips: f64,
+    /// Water over that middle, m.
+    over: f64,
+    /// The cloud that takes over what this one has, and the seconds until that has all.
+    into: Option<(u32, f64)>,
+}
+
+/// What one wheel has done since its last parcel.
+#[derive(Clone, Copy)]
+struct Wheel {
+    origin: Location,
+    at: Vec3,
+    velocity: Vec3,
+    axle: Vec3,
+    spin: f64,
+    radius: f64,
+    width: f64,
+    /// Time that it has been in the water in this tick, and since its last parcel, s.
+    now: f64,
+    since: f64,
+    air: f64,
+    /// Air that the roll of water in front of it has folded in, m³, and the side on
+    /// which the next of it stays behind, -1 or 1 along the axle.
+    rolled: f64,
+    side: f64,
+    /// Ground its lugs have cut loose, m³ of each mineral.
+    cut: [f64; 4],
+    /// Air left in the arch, and air that has left it since the last parcel, m³.
+    pocket: f64,
+    loose: f64,
+}
+impl Default for Wheel {
+    fn default() -> Self {
+        Self {
+            origin: Location::ZERO,
+            at: [0.; 3],
+            velocity: [0.; 3],
+            axle: [1., 0., 0.],
+            spin: 0.,
+            radius: 0.,
+            width: 0.,
+            now: 0.,
+            since: 0.,
+            air: 0.,
+            rolled: 0.,
+            side: 1.,
+            cut: [0.; 4],
+            pocket: 0.,
+            loose: 0.,
+        }
+    }
+}
+
+/// Something that lets go of air under water, and what it has let go of since its
+/// last parcel.
+#[derive(Clone, Copy)]
+struct Vent {
+    origin: Location,
+    at: Vec3,
+    velocity: Vec3,
+    largest: f64,
+    air: f64,
+    since: f64,
+}
+
+#[derive(Default)]
+pub(crate) struct Murk {
+    parcels: Vec<Parcel>,
+    wheels: Vec<Wheel>,
+    vents: Vec<Vent>,
+    serial: u32,
+    /// Air let go and air that came up, m³. What lies between them is in parcels.
+    breathed: f64,
+    surfaced: f64,
+    /// Work space of [`Murk::meet`].
+    rows: Vec<Row>,
+    meets: Vec<(f64, f64)>,
+}
+
+/// Water over a place: elevation of the bed and of the surface, and its flow.
+struct Pool {
+    bed: f64,
+    head: f64,
+    flow: Vec3,
+}
+impl Pool {
+    fn at(map: &Atlas, p: Location) -> Self {
+        let s = map.sample(p);
+        Self {
+            bed: s.height,
+            head: s.height + s.water,
+            flow: [s.flow[0], 0., s.flow[1]],
+        }
+    }
+}
+
+impl Parcel {
+    fn new(origin: Location, at: Vec3, stir: Vec3, sigma: f64, id: u32) -> Self {
+        Self {
+            origin,
+            at,
+            stir,
+            sigma,
+            air: 0.,
+            bubble: 0.,
+            rise: 0.,
+            grains: [0.; 12],
+            fall: 0.,
+            down: 0.,
+            risen: 0.,
+            id,
+            age: 0.,
+            pace: [0.; 3],
+            widens: 0.,
+            way: [0.; 3],
+            dips: 0.,
+            over: 0.,
+            into: None,
+        }
+    }
+    fn blow(mut self, air: f64, bubble: f64) -> Self {
+        (self.air, self.bubble, self.rise) = (air, bubble, bubble::rise(bubble));
+        self
+    }
+    /// Grains of a kind, which sink at the mean speed of what they are.
+    fn load(mut self, grains: [f64; 12]) -> Self {
+        self.grains = grains;
+        self.fall = sinks(self.solid());
+        self
+    }
+    fn murky(&self) -> bool {
+        self.air <= 0.
+    }
+    /// Volume of solid matter by size, m³.
+    fn solid(&self) -> [f64; 3] {
+        let mut out = [0.; 3];
+        for (i, v) in self.grains.iter().enumerate() {
+            out[i % 3] += v * BULK_DENSITY[i / 3] / GRAIN_KG_M3;
+        }
+        out
+    }
+    /// Too thin to be seen. Large bubbles are, down to the last one.
+    fn unseen(&self) -> bool {
+        let section = if self.murky() {
+            self.solid()
+                .iter()
+                .zip(DIAMETER)
+                .map(|(v, d)| 1.5 * v / d)
+                .sum()
+        } else {
+            1.5 * self.air / self.bubble
+        };
+        let single = self.bubble >= APART_M && self.air > 0.5 * PI / 6. * self.bubble.powi(3);
+        !single && section * self.middle() * 2.5 * self.sigma < SEEN
+    }
+    /// Whether a time that comes every `beat` seconds has come in the last `dt`.
+    fn due(&self, beat: f64, dt: f64) -> bool {
+        (self.age / beat).floor() > ((self.age - dt) / beat).floor()
+    }
+    /// Amount per volume in the middle for one unit in the whole cloud, 1/m³.
+    fn middle(&self) -> f64 {
+        TAU.powf(-1.5) * self.sigma.powi(-3)
+    }
+    fn gap(&self, other: &Self) -> Vec3 {
+        let apart = sub(other.at, self.at);
+        if self.origin == other.origin {
+            return apart;
+        }
+        add(other.origin.relative_to(self.origin), apart)
+    }
+    /// What there is of it, m³ of grains or of air.
+    fn holds(&self) -> f64 {
+        if self.murky() {
+            self.grains.iter().sum()
+        } else {
+            self.air
+        }
+    }
+    /// Take a share out of it, which is at the same place.
+    fn part(&mut self, share: f64) -> Self {
+        let mut part = *self;
+        let split = |of: &mut f64, to: &mut f64| {
+            *to = *of * share;
+            *of -= *to;
+        };
+        self.grains
+            .iter_mut()
+            .zip(&mut part.grains)
+            .for_each(|(of, to)| split(of, to));
+        split(&mut self.air, &mut part.air);
+        split(&mut self.risen, &mut part.risen);
+        part
+    }
+    /// Pool with a part of a neighbour of the same kind. Amounts, momentum and the
+    /// second moment are those of the two. Its eddies stay its own.
+    fn absorb(&mut self, other: &Self) {
+        let (a, b) = (self.holds(), other.holds());
+        let share = b / (a + b).max(f64::MIN_POSITIVE);
+        let shift = self.gap(other);
+        let mix = |a: Vec3, b: Vec3| add(a, scale(sub(b, a), share));
+        let far: f64 = shift.iter().map(|v| v * v).sum();
+        self.at = add(self.at, scale(shift, share));
+        self.sigma = (self.sigma.powi(2) * (1. - share)
+            + other.sigma.powi(2) * share
+            + share * (1. - share) * far / 3.)
+            .sqrt();
+        self.stir = mix(self.stir, other.stir);
+        self.pace = mix(self.pace, other.pace);
+        self.age += (other.age - self.age) * share;
+        self.down += (other.down - self.down) * share;
+        self.fall += (other.fall - self.fall) * share;
+        self.dips += (other.dips - self.dips) * share;
+        self.over += (other.over - self.over) * share;
+        self.air += other.air;
+        self.risen += other.risen;
+        if self.air > 0. {
+            // The bubbles keep their surface.
+            let bubble = 1. / ((1. - share) / self.bubble + share / other.bubble);
+            (self.bubble, self.rise) = (bubble, bubble::rise(bubble));
+        }
+        for (x, y) in self.grains.iter_mut().zip(other.grains) {
+            *x += y;
+        }
+    }
+    /// The same kind of thing, close enough to look like one.
+    fn joins(&self, other: &Self, reach: f64) -> bool {
+        let alike = if self.murky() {
+            other.murky() && (0.4..2.5).contains(&(self.fall / other.fall.max(1e-9)))
+        } else {
+            !other.murky()
+                && (self.bubble < APART_M) == (other.bubble < APART_M)
+                && (0.6..1.7).contains(&(self.bubble / other.bubble))
+        };
+        alike && norm(self.gap(other)) < reach * self.sigma.min(other.sigma)
+    }
+    /// A place in its shadow, by a number.
+    fn under(&self, part: u32) -> Location {
+        let key =
+            (self.id ^ self.age.to_bits() as u32).wrapping_add(part.wrapping_mul(0x9e37_79b9));
+        let [x, z] =
+            [0, 1].map(|k| 0.6 * self.sigma * (throw_of_dice(key, k) + throw_of_dice(key, k + 2)));
+        self.origin.translated(add(self.at, [x, 0., z]))
+    }
+    /// Give a share of the grains to the bed, or to the pool above it.
+    fn settle(&mut self, share: f64, map: &mut Atlas, pool: bool) {
+        let given = self.grains.map(|v| v * share.clamp(0., 1.));
+        for (left, v) in self.grains.iter_mut().zip(given) {
+            *left -= v;
+        }
+        if given.iter().sum::<f64>() <= 0. {
+            return;
+        }
+        let parts = (2. * (self.sigma / CELL).powi(2)).ceil().clamp(1., 24.);
+        for part in 0..parts as u32 {
+            let bit = given.map(|v| v / parts);
+            let (t, i) = match map.index(self.under(part).cell) {
+                Some(place) => place,
+                None => receiver(map, self.origin.translated(self.at)),
+            };
+            let tile = &mut map.patches[t];
+            let area = tile.area();
+            let cell = &mut tile.data[i];
+            if pool && cell.env.water.depth > 0.02 {
+                cell.env.stir_in(bit.map(|v| v / area));
+            } else {
+                let soil = std::array::from_fn(|j| bit[3 * j..3 * j + 3].iter().sum());
+                cell.layer.deposit_moist(soil, area, [0.; 2], [0.; 3], 1.);
+                cell.sync();
+            }
+            tile.touch_cell(map.serial, i);
+        }
+    }
+    fn picture(&self) -> Particle {
+        let ball = |volume: f64| (0.75 * volume / PI).cbrt() as f32;
+        let single = |v: Vec3| v.map(|x| x as f32);
+        let slip = [0., self.rise - self.fall, 0.];
+        let shown = Particle {
+            position: self.origin.translated(sub(self.at, [0., self.dips, 0.])),
+            velocity: add(self.pace, slip),
+            pace: single(self.pace),
+            scatter: self.sigma as f32,
+            widens: self.widens as f32,
+            drift: single(self.way),
+            within: Medium::Water {
+                over: self.over as f32,
+                dips: self.dips as f32,
+            },
+            orientation: [0., 0., 0., 1.],
+            id: self.id,
+            age_s: self.age as f32,
+            ..Default::default()
+        };
+        if !self.murky() {
+            return Particle {
+                water: true,
+                haze: self.bubble < APART_M,
+                radius: ball(self.air),
+                drop_diameter: self.bubble as f32,
+                ..shown
+            };
+        }
+        let solid = self.solid().map(|v| v * (1. - self.down));
+        let sum: f64 = solid.iter().sum();
+        let minerals: [f64; 4] =
+            std::array::from_fn(|j| self.grains[3 * j..3 * j + 3].iter().sum());
+        let all: f64 = minerals.iter().sum();
+        // The mean over the surface of the grains, which is what one sees.
+        let surface: f64 = solid.iter().zip(DIAMETER).map(|(v, d)| v / d).sum();
+        Particle {
+            haze: true,
+            radius: ball(sum),
+            drop_diameter: (sum / surface.max(f64::MIN_POSITIVE)) as f32,
+            suspension: solid.map(|v| (v * self.middle()) as f32),
+            mineral_area: minerals.map(|v| (v / all.max(f64::MIN_POSITIVE)) as f32),
+            material: mineral(minerals),
+            ..shown
+        }
+    }
+}
+
+/// One parcel of a kind among its neighbours, see [`Murk::meet`].
+struct Row {
+    at: Vec3,
+    /// Square of its deviation, m².
+    wide: f64,
+    /// Its air or its solid matter, m³, and the share of that where it is.
+    holds: f64,
+    met: f64,
+    i: usize,
+}
+/// Clouds farther apart than this many of their squared widths do not meet.
+const REACH: f64 = 16.;
+/// Mean over one round cloud of one unit in another, 1/m³, by the squares of their
+/// distance and of both deviations together.
+fn mean_of(far: f64, both: f64) -> f64 {
+    (-0.5 * far / both).exp() / (TAU * both * (TAU * both).sqrt())
+}
+
+/// Share of a round cloud on this side of a plane that crosses it for each metre it
+/// moves, with its middle `gap` metres before the plane. What has crossed is gone.
+fn passing(gap: f64, sigma: f64) -> f64 {
+    let x = gap / sigma;
+    if x < -4. {
+        return -x / sigma;
+    }
+    let bell = (-0.5 * x * x).exp() / TAU.sqrt();
+    // The share that is left (Abramowitz and Stegun 26.2.17).
+    let t = 1. / (1. + 0.231_641_9 * x.abs());
+    let tail = bell
+        * t
+        * (0.319_381_53
+            + t * (-0.356_563_782
+                + t * (1.781_477_937 + t * (-1.821_255_978 + t * 1.330_274_429))));
+    let left = if x < 0. { tail } else { 1. - tail };
+    bell / left / sigma
+}
+
+/// Mean diameter in m of the bubbles that stirred fresh water holds, by the power in
+/// W/kg that stirs it and the share of air in it (Calderbank 1958). They join again
+/// after the lugs have cut them, so they never get finer than about a millimetre.
+fn stirred(power: f64, share: f64) -> f64 {
+    let cut =
+        4.15 * 0.0728_f64.powf(0.6) / ((1000. * power).max(1e-9).powf(0.4) * 1000_f64.powf(0.2));
+    (cut * share.sqrt() + 0.0009).min(0.02)
+}
+
+impl Murk {
+    fn number(&mut self) -> u32 {
+        self.serial = self.serial.wrapping_add(1);
+        self.serial
+    }
+    fn wheel(&mut self, i: usize) -> &mut Wheel {
+        if self.wheels.len() <= i {
+            self.wheels.resize(i + 1, Wheel::default());
+        }
+        &mut self.wheels[i]
+    }
+    /// A wheel has turned in the water for a while and has taken this much air under.
+    pub fn turned(&mut self, i: usize, origin: Location, r: &Immersion, air: f64) {
+        let w = self.wheel(i);
+        (w.origin, w.at, w.velocity, w.axle) = (origin, r.position, r.velocity, r.axle);
+        (w.spin, w.radius, w.width) = (r.omega, r.radius, r.width);
+        w.now += r.dt;
+        w.air += air;
+    }
+    /// The water in front of it has rolled over and taken this much air under, m³.
+    pub fn rolled(&mut self, i: usize, air: f64) {
+        self.wheel(i).rolled += air;
+    }
+    /// Lugs have cut this out of a bed under water, m³ of each mineral. Returns what
+    /// is too coarse to float off.
+    pub fn cut(&mut self, i: usize, soil: [f64; 4]) -> [f64; 4] {
+        for (sum, v) in self.wheel(i).cut.iter_mut().zip(soil).skip(1) {
+            *sum += v;
+        }
+        [soil[0], 0., 0., 0.]
+    }
+    /// Let go of air, m³. Its largest bubbles have this diameter in m, or 0 for a
+    /// plume as breaking water makes it. However short the steps are in which it
+    /// comes, it leaves in parcels.
+    pub fn breathe(&mut self, origin: Location, at: Vec3, velocity: Vec3, air: f64, largest: f64) {
+        if air.is_nan() || air <= 0. {
+            return;
+        }
+        let same = |v: &&mut Vent| {
+            v.largest == largest && norm(sub(add(origin.relative_to(v.origin), at), v.at)) < 0.5
+        };
+        if let Some(v) = self.vents.iter_mut().find(same) {
+            (v.origin, v.at, v.velocity) = (origin, at, velocity);
+            v.air += air;
+        } else {
+            self.vents.push(Vent {
+                origin,
+                at,
+                velocity,
+                largest,
+                air,
+                since: 0.,
+            });
+        }
+    }
+    /// One parcel of it for fine bubbles, one for large ones, at least `wide` metres
+    /// from their middle to one deviation.
+    fn blow(
+        &mut self,
+        mut origin: Location,
+        mut at: Vec3,
+        velocity: Vec3,
+        air: f64,
+        largest: f64,
+        wide: f64,
+    ) {
+        if air.is_nan() || air <= 0. {
+            return;
+        }
+        at[1] += std::mem::take(&mut origin.local[1]);
+        self.breathed += air;
+        // Half air in the middle is as dense as it gets.
+        let sigma = (0.5 * air.cbrt()).max(wide);
+        let parts = if largest > 0. {
+            let (share, larger) = COARSE;
+            [(1. - share, largest / larger), (share, largest)]
+        } else {
+            let fine = bubble::share_below(APART_M);
+            [
+                (fine, bubble::broken(0.5 * fine)),
+                (1. - fine, bubble::broken(0.5 + 0.5 * fine)),
+            ]
+        };
+        for (part, size) in parts {
+            let id = self.number();
+            let size = size.min(bubble::LARGEST);
+            self.parcels
+                .push(Parcel::new(origin, at, velocity, sigma, id).blow(part * air, size));
+        }
+    }
+    /// Clouds of air and silt.
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.parcels.len()
+    }
+    /// All loose minerals in the parcels, m³.
+    pub fn minerals(&self) -> [f64; 4] {
+        let mut sum = [0.; 4];
+        let lanes = self
+            .parcels
+            .iter()
+            .flat_map(|p| p.grains.into_iter().enumerate());
+        for (i, v) in lanes {
+            sum[i / 3] += v;
+        }
+        for w in &self.wheels {
+            for (s, v) in sum.iter_mut().zip(w.cut) {
+                *s += v;
+            }
+        }
+        sum
+    }
+    #[cfg(test)]
+    fn air(&self) -> f64 {
+        self.parcels.iter().map(|p| p.air).sum()
+    }
+
+    pub fn step(&mut self, map: &mut Atlas, dt: f64, out: &mut Vec<Particle>) {
+        let still = self.parcels.is_empty() && self.vents.is_empty();
+        if still && self.wheels.iter().all(|w| w.now == 0.) {
+            return;
+        }
+        for i in 0..self.wheels.len() {
+            if self.wheels[i].now > 0. {
+                self.stir(i, map);
+            }
+        }
+        self.vent(map, dt);
+        self.drift(map, dt);
+        self.join(dt);
+        self.thin(map);
+        out.extend(self.parcels.iter().map(Parcel::picture));
+    }
+
+    fn vent(&mut self, map: &Atlas, dt: f64) {
+        let mut vents = std::mem::take(&mut self.vents);
+        vents.retain_mut(|v| {
+            v.since += dt;
+            if v.since < BEAT_S {
+                return true;
+            }
+            let air = std::mem::take(&mut v.air);
+            v.since = 0.;
+            let place = v.origin.translated(v.at);
+            let pool = Pool::at(map, place);
+            // In the open it is gone at once.
+            if pool.head - pool.bed > COVERS_M && place.local[1] < pool.head {
+                self.blow(
+                    v.origin,
+                    v.at,
+                    sub(v.velocity, pool.flow),
+                    air,
+                    v.largest,
+                    NARROW,
+                );
+            }
+            air > 0.
+        });
+        self.vents = vents;
+    }
+
+    /// What a wheel does to the water around it and to the bed below.
+    fn stir(&mut self, i: usize, map: &mut Atlas) {
+        let mut w = self.wheels[i];
+        let dt = std::mem::take(&mut w.now);
+        let place = w.origin.translated(w.at);
+        let pool = Pool::at(map, place);
+        let hub = place.local[1];
+        let under = pool.head - hub;
+        if under <= -w.radius {
+            // What its lugs cut last has no water to float in.
+            let grains = std::array::from_fn(|k| w.cut[k / 3] * grading(k / 3)[k % 3]);
+            let id = self.number();
+            Parcel::new(w.origin, w.at, [0.; 3], 0.3 * w.radius, id)
+                .load(grains)
+                .settle(1., map, false);
+            self.wheels[i] = Wheel::default();
+            return;
+        }
+        // The arch fills with air while its rim is out of the water.
+        let (full, slow) = POCKET;
+        if under < 0.7 * w.radius {
+            w.pocket = full;
+        } else {
+            let gone = w.pocket * -(-dt / slow).exp_m1();
+            w.pocket -= gone;
+            w.loose += gone;
+        }
+        w.since += dt;
+        let at = w.at;
+        while w.since >= BEAT_S {
+            let share = BEAT_S / w.since;
+            w.since -= BEAT_S;
+            // Where it was then, and not where the tick has left it.
+            w.at = sub(at, scale(w.velocity, w.since));
+            self.release(&mut w, share, map, &pool);
+        }
+        w.at = at;
+        self.wheels[i] = w;
+    }
+
+    /// The roll of water in front of a tyre falls down to both sides of it, in turn,
+    /// and stays behind there with its air.
+    fn roll(&mut self, w: &Wheel, air: f64, map: &mut Atlas, pool: &Pool) {
+        let run = sub(w.velocity, pool.flow);
+        let speed = run[0].hypot(run[2]);
+        let deep = pool.head - pool.bed;
+        if speed <= 0. || deep <= 0. {
+            return;
+        }
+        let ahead = [run[0] / speed, 0., run[2] / speed];
+        let seed = self.number();
+        let dice = |k| 0.5 + 0.5 * throw_of_dice(seed, k);
+        // It bends round the tyre as a quarter of an ellipse, from the front of the
+        // wetted arc to its end, as far out again as the tyre is wide.
+        let half = 0.5 * w.width;
+        let dip = (pool.head - w.origin.local[1] - w.at[1] + w.radius).clamp(0., w.radius);
+        let reach = (dip * (2. * w.radius - dip)).sqrt();
+        let out = dice(0);
+        let bend = 1. - (1. - out * out).sqrt();
+        let aside = scale(w.axle, w.side * 2. * half * out);
+        let mut at = add(
+            w.at,
+            add(aside, scale(ahead, reach * (1. - bend - dice(1)))),
+        );
+        at[1] = pool.head - w.origin.local[1] - 0.5 * deep.min(w.radius);
+        if deep < COVERS_M {
+            // It is up again at once.
+            foams(map, w.origin.translated(at), half, air);
+            return;
+        }
+        // Behind such a jump the water follows it (Bélanger), as fast as leaves room
+        // for what runs in.
+        let froude = speed / (G * deep).sqrt();
+        let higher = (0.5 * ((1. + 8. * froude * froude).sqrt() - 1.)).max(1.);
+        let stir = scale(ahead, speed * (1. - 1. / higher));
+        // It is about as thick as the water is deep. That a cloud of it is narrower
+        // than half the tyre is an assumption.
+        self.blow(
+            w.origin,
+            at,
+            stir,
+            air,
+            0.,
+            (0.3 * deep).clamp(NARROW, half.max(NARROW)),
+        );
+    }
+
+    /// One parcel each of the air and the grains that a wheel has moved.
+    fn release(&mut self, w: &mut Wheel, share: f64, map: &mut Atlas, pool: &Pool) {
+        let rim = w.spin.abs() * w.radius;
+        let up = [0., 1., 0.];
+        let ahead = cross(w.axle, up);
+        let seed = self.number();
+        let dice = |k| throw_of_dice(seed, k);
+        // Way around the tyre from its lowest point toward the side that rises.
+        let round = |angle: f64| {
+            let (s, c) = angle.sin_cos();
+            let arm = add(
+                scale(up, -c * w.radius),
+                scale(ahead, -w.spin.signum() * s * w.radius),
+            );
+            let speed = scale(cross(scale(w.axle, w.spin), arm), DRAGGED);
+            (
+                add(w.at, scale(arm, 1.1)),
+                add(sub(w.velocity, pool.flow), speed),
+            )
+        };
+        let rolled = w.rolled * share;
+        w.rolled -= rolled;
+        if rolled > 0. {
+            self.roll(w, rolled, map, pool);
+            w.side = -w.side;
+        }
+        // Air is up again at once where the water is hardly deeper than a cloud.
+        if pool.head - pool.bed < COVERS_M {
+            (w.air, w.loose) = (0., 0.);
+        }
+        let loose = w.loose * share;
+        w.loose -= loose;
+        if loose > 1e-7 {
+            let top = add(w.at, [0., 0.9 * w.radius, 0.]);
+            self.blow(w.origin, top, w.velocity, loose, 0.045, NARROW);
+        }
+        let air = w.air * share;
+        w.air -= air;
+        if air > 0. {
+            // It leaves the grooves on the way down, below and behind.
+            let (at, stir) = round(0.6 + 1.2 * dice(0));
+            // Eddies as large as a quarter of the wheel, with a tenth of its speed.
+            let power = (0.1 * rim).powi(3) / (0.25 * w.radius);
+            let filled = air / BEAT_S / (0.5 * rim.max(0.1) * w.radius * w.width);
+            let side = scale(w.axle, 0.4 * w.width * dice(1));
+            self.blow(
+                w.origin,
+                add(at, side),
+                stir,
+                air,
+                COARSE.1 * stirred(power, filled.min(0.5)),
+                NARROW,
+            );
+        }
+        let floor = w.at[1] + w.origin.local[1] - w.radius - pool.bed;
+        let mut soil = w.cut.map(|v| v * share);
+        for (left, v) in w.cut.iter_mut().zip(soil) {
+            *left -= v;
+        }
+        // A wheel that rolls without slip still pushes water aside.
+        let along: f64 = w.velocity.iter().zip(ahead).map(|(v, a)| v * a).sum();
+        let speed = (w.spin * w.radius - along)
+            .abs()
+            .max(0.5 * norm(w.velocity));
+        // Films have no room for a cloud.
+        let room = ((pool.head - pool.bed - 0.1) / 0.2).clamp(0., 1.);
+        let [sand, mud] = picked_up(speed_on_bed(speed, floor, w.radius));
+        if room > 0. && sand + mud > 0. {
+            // The holes in that sand are 4.8 radii long and 1.2 wheels wide, and
+            // half as deep on average as in the middle.
+            const SPOTS: u32 = 4;
+            let area = 0.5 * 4.8 * w.radius * 1.2 * w.width / f64::from(SPOTS);
+            let back = -w.spin.signum();
+            for k in 0..SPOTS {
+                let across = scale(w.axle, 0.6 * w.width * dice(10 + 2 * k));
+                let along = scale(ahead, back * w.radius * (0.8 + 2.4 * dice(11 + 2 * k)));
+                let spot = w.origin.translated(add(w.at, add(across, along)));
+                let taken = dig(map, spot, [sand, mud].map(|e| room * e * area * BEAT_S));
+                for (sum, v) in soil.iter_mut().zip(taken) {
+                    *sum += v;
+                }
+            }
+        }
+        let lanes: [f64; 12] = std::array::from_fn(|k| soil[k / 3] * grading(k / 3)[k % 3]);
+        for fine in [false, true] {
+            let grains: [f64; 12] =
+                std::array::from_fn(|k| if (k % 3 > 0) == fine { lanes[k] } else { 0. });
+            if grains.iter().sum::<f64>() <= 1e-9 {
+                // Too little for a cloud goes with the next one.
+                for (k, v) in grains.into_iter().enumerate() {
+                    w.cut[k / 3] += v;
+                }
+                continue;
+            }
+            let (mut at, stir) = round(0.3 + 0.5 * dice(2));
+            let sigma = 0.3 * w.radius;
+            at[1] = at[1].max(pool.bed - w.origin.local[1] + 0.8 * sigma);
+            let id = self.number();
+            let mut origin = w.origin;
+            at[1] += std::mem::take(&mut origin.local[1]);
+            let cloud = Parcel::new(origin, at, scale(stir, 0.6), sigma, id);
+            self.parcels.push(cloud.load(grains));
+        }
+    }
+
+    /// Move everything on by `dt`.
+    fn drift(&mut self, map: &mut Atlas, dt: f64) {
+        let mut meets = std::mem::take(&mut self.meets);
+        self.meet(&mut meets);
+        let mut surfaced = 0.;
+        let mut met = meets.iter();
+        self.parcels.retain_mut(|p| {
+            let &(lift, alone) = met.next().unwrap_or(&(0., 1.));
+            p.age += dt;
+            let start = sub(p.at, [0., p.dips, 0.]);
+            let place = p.origin.translated(p.at);
+            let pool = Pool::at(map, place);
+            let deep = pool.head - pool.bed;
+            // The water it takes in slows it down as much as it widens it.
+            let speed = norm(p.stir);
+            let slows = alone * WIDENS * speed / p.sigma;
+            p.stir[1] += lift * dt;
+            p.stir = scale(p.stir, 1. / (1. + slows * dt));
+            p.widens = WIDENS * speed + SPREADS;
+            p.sigma += p.widens * dt;
+            let water = add(pool.flow, p.stir);
+            p.way = add(p.way, scale(water, dt));
+            p.at = add(p.at, scale(add(water, [0., p.rise - p.fall, 0.]), dt));
+            if let Some(corners) = map.site.walls() {
+                let [low, high] =
+                    corners.map(|c| Location::at_cell(c[0], c[1]).relative_to(p.origin));
+                for k in [0, 2] {
+                    let held = p.at[k].clamp(low[k] + 0.5 * CELL, high[k] - 0.5 * CELL);
+                    if held != p.at[k] {
+                        (p.at[k], p.stir[k]) = (held, 0.);
+                    }
+                }
+            }
+            if deep <= 0.02 {
+                surfaced += p.air;
+                foams(map, place, p.sigma, p.risen + p.air);
+                p.settle(1., map, true);
+                return false;
+            }
+            // Water turns aside below the surface and above the bed.
+            let gap = pool.head - p.at[1];
+            let low = p.at[1] - pool.bed;
+            let ahead = if p.stir[1] > 0. { gap } else { low };
+            if ahead < p.sigma {
+                let hits = p.stir[1] * (1. - (ahead / p.sigma).max(0.));
+                p.stir[1] -= hits * -(-hits.abs() * dt / p.sigma).exp_m1();
+                p.sigma += 0.5 * hits.abs() * dt;
+            }
+            if p.air > 0. {
+                let up = p.rise + p.stir[1].max(0.);
+                let passes = passing(gap, p.sigma);
+                let gone = p.air * -(-up * passes * dt).exp_m1();
+                p.air -= gone;
+                surfaced += gone;
+                p.risen += gone;
+                p.at[1] = p.at[1].max(pool.bed + 0.01);
+                p.dips = p.sigma * p.sigma * passes;
+                p.over = pool.head - p.at[1] + p.dips;
+                p.pace = scale(sub(sub(p.at, [0., p.dips, 0.]), start), 1. / dt);
+                let ends = p.unseen();
+                if ends {
+                    surfaced += p.air;
+                    p.risen += p.air;
+                }
+                if ends || p.due(FOAMS_S, dt) {
+                    foams(map, place, p.sigma, std::mem::take(&mut p.risen));
+                }
+                return !ends;
+            }
+            // A heavy cloud does not stay as tall as it is wide. On the bed it runs out at the
+            // speed of a front, and what sinks faster than eddies lift it goes down along
+            // with that. Its middle then lies as low as those leave it.
+            let eddies = WIDENS * speed + SPREADS;
+            let front = (-lift * p.sigma).max(0.).sqrt() * p.fall / (p.fall + eddies);
+            let near = (1. - low / p.sigma).clamp(0., 1.);
+            p.at[1] -= front * near * dt;
+            let sinks = p.fall + front;
+            let flat = eddies / (eddies + sinks);
+            let tall = p.sigma * (1. - near * (1. - flat));
+            let gone = -(-sinks * passing(low, tall) * dt).exp_m1();
+            p.down += (1. - p.down) * gone;
+            // What would be below the bed or above the water is in the water.
+            p.at[1] = p.at[1]
+                .min(pool.head - 0.5 * p.sigma)
+                .max(pool.bed + 0.8 * flat * p.sigma.min(0.5 * deep));
+            p.over = pool.head - p.at[1];
+            p.pace = scale(sub(p.at, start), 1. / dt);
+            if p.due(DEPOSIT_S, dt) || p.down > 0.99 {
+                p.settle(p.down, map, false);
+                p.down = 0.;
+            }
+            let (share, wide, old) = MIXED;
+            // Sand would hang in the pool as if something stirred all of it. It lies down here.
+            let coarse = p.solid()[0] > 0.;
+            if (!coarse && p.sigma > (share * deep).min(wide) || p.age > old) && p.due(POOLS.0, dt)
+            {
+                p.settle(POOLS.1, map, true);
+            }
+            // Its sand lies down, and the rest goes into the pool.
+            if p.unseen() {
+                p.settle(1., map, !coarse);
+                return false;
+            }
+            true
+        });
+        self.surfaced += surfaced;
+        self.meets = meets;
+    }
+
+    /// For each parcel how fast its water speeds up, m/s², and how much faster than in
+    /// a stream it slows down.
+    ///
+    /// Both follow from the share of air or of solid matter that it meets, from all the
+    /// clouds of its kind around it: the mean of a round cloud over another one, which
+    /// is that of their widths together. Air carries the water up, and grains drag it
+    /// down: of what a machine stirs up from the bed of the sea, 2 to 8 % stay more than
+    /// 2 m above it, and the rest runs along it as a heavy cloud (Munoz-Royo and others
+    /// 2022, Science Advances 8). A stream of clouds takes in water at its sides, one
+    /// alone from all around, so its speed falls with the cube of its width. The square
+    /// goes from one to the other, by assumption.
+    fn meet(&mut self, out: &mut Vec<(f64, f64)>) {
+        out.clear();
+        out.resize(self.parcels.len(), (0., 1.));
+        let Some(base) = self.parcels.first().map(|p| p.origin) else {
+            return;
+        };
+        let mut rows = std::mem::take(&mut self.rows);
+        for (airy, lift) in [(true, G), (false, G * (1. - GRAIN_KG_M3 / 1000.))] {
+            rows.clear();
+            rows.extend(
+                self.parcels
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, p)| p.murky() != airy)
+                    .map(|(i, p)| {
+                        let at = if p.origin == base {
+                            p.at
+                        } else {
+                            add(p.origin.relative_to(base), p.at)
+                        };
+                        let holds = if airy { p.air } else { p.solid().iter().sum() };
+                        Row {
+                            at,
+                            wide: p.sigma * p.sigma,
+                            holds,
+                            met: 0.,
+                            i,
+                        }
+                    }),
+            );
+            // Along the way that they are strewn, so that each finds its neighbours next to
+            // it. Those out of reach of each other are never compared.
+            let long = [0, 2].map(|k| {
+                let ends = rows.iter().fold([f64::MAX, f64::MIN], |[a, b], r| {
+                    [a.min(r.at[k]), b.max(r.at[k])]
+                });
+                ends[1] - ends[0]
+            });
+            let k = if long[0] > long[1] { 0 } else { 2 };
+            rows.sort_unstable_by(|a, b| a.at[k].total_cmp(&b.at[k]).then(a.i.cmp(&b.i)));
+            let widest = rows.iter().map(|r| r.wide).fold(0., f64::max);
+            for a in 0..rows.len() {
+                let (left, right) = rows.split_at_mut(a + 1);
+                let p = &mut left[a];
+                p.met += p.holds * mean_of(0., 2. * p.wide);
+                let reach = REACH * (p.wide + widest);
+                for q in right {
+                    let along = q.at[k] - p.at[k];
+                    if along * along > reach {
+                        break;
+                    }
+                    let far: f64 = sub(q.at, p.at).iter().map(|v| v * v).sum();
+                    let both = p.wide + q.wide;
+                    if far < REACH * both {
+                        let share = mean_of(far, both);
+                        p.met += q.holds * share;
+                        q.met += p.holds * share;
+                    }
+                }
+            }
+            for r in &rows {
+                let own = r.holds * mean_of(0., 2. * r.wide) / r.met.max(f64::MIN_POSITIVE);
+                out[r.i] = (lift * r.met.min(0.5), 1. + 2. * own * own);
+            }
+        }
+        self.rows = rows;
+    }
+
+    /// Neighbours that have grown into each other go on as one: the lighter gives all it
+    /// has to the other, bit by bit. Each looks around eight times a second.
+    fn join(&mut self, dt: f64) {
+        const LOOKS_S: f64 = 0.125;
+        let mut i = 0;
+        while i < self.parcels.len() {
+            let gives = self.parcels[i]
+                .into
+                .map(|(id, left)| (self.parcels.iter().position(|q| q.id == id), id, left));
+            match gives {
+                Some((Some(k), id, left)) => {
+                    let share = (dt / left).min(1.);
+                    let part = self.parcels[i].part(share);
+                    self.parcels[k].absorb(&part);
+                    if share >= 1. {
+                        self.parcels.remove(i);
+                        continue;
+                    }
+                    self.parcels[i].into = Some((id, left - dt));
+                }
+                // The other has ended, and this one goes on by itself.
+                Some((None, ..)) => self.parcels[i].into = None,
+                None => {}
+            }
+            i += 1;
+        }
+        for i in 0..self.parcels.len() {
+            let p = self.parcels[i];
+            if p.into.is_some() || !p.due(LOOKS_S, dt) {
+                continue;
+            }
+            let reach = (0.5 + 0.1 * p.age).min(1.2);
+            let Some(k) = (0..i)
+                .rev()
+                .find(|&k| self.parcels[k].into.is_none() && self.parcels[k].joins(&p, reach))
+            else {
+                continue;
+            };
+            let [gives, takes] = if p.holds() > self.parcels[k].holds() {
+                [k, i]
+            } else {
+                [i, k]
+            };
+            self.parcels[gives].into = Some((self.parcels[takes].id, JOINS_S));
+        }
+    }
+
+    /// Keep the number of parcels in bounds: the widest clouds are the ones that
+    /// nobody misses.
+    fn thin(&mut self, map: &mut Atlas) {
+        let Some(over) = self.parcels.len().checked_sub(MOST).filter(|&n| n > 0) else {
+            return;
+        };
+        let mut wide: Vec<_> = (0..self.parcels.len()).collect();
+        wide.sort_by(|&a, &b| {
+            self.parcels[b]
+                .sigma
+                .total_cmp(&self.parcels[a].sigma)
+                .then(a.cmp(&b))
+        });
+        wide.truncate(over);
+        wide.sort_unstable();
+        for i in wide.into_iter().rev() {
+            let mut p = self.parcels.remove(i);
+            self.surfaced += p.air;
+            foams(map, p.origin.translated(p.at), p.sigma, p.risen + p.air);
+            p.settle(1., map, true);
+        }
+    }
+}
+
+/// Air has come up here, m³, from a cloud so many metres wide in one deviation. It
+/// lies on the water as foam and leaves the books of the clouds. What the deep only
+/// lends to those who throw it (see [`crate::jet::LENDS`]) gets none, which would
+/// keep a street of tiles awake behind a boat.
+fn foams(map: &mut Atlas, at: Location, sigma: f64, air: f64) {
+    if air <= 0. {
+        return;
+    }
+    // A bell curve on five points along each side.
+    const BELL: [f64; 5] = [0.065, 0.244, 0.382, 0.244, 0.065];
+    for (i, x) in BELL.into_iter().enumerate() {
+        for (k, z) in BELL.into_iter().enumerate() {
+            let [dx, dz] = [i, k].map(|n| (n as f64 - 2.) * 0.9 * sigma);
+            let Some((t, c)) = map.index(at.translated([dx, 0., dz]).cell) else {
+                continue;
+            };
+            let tile = &mut map.patches[t];
+            let more = air * x * z / tile.area();
+            let water = &mut tile.data[c].env.water;
+            if water.depth <= 0. || water.depth >= crate::jet::LENDS {
+                continue;
+            }
+            water.cargo[0] = (water.cargo[0] + more).min(water.depth);
+            map.replan |= tile.wake_water();
+            tile.touch_cell(map.serial, c);
+        }
+    }
+}
+
+/// Take these masses in kg of sand and of dirt with mud out of the bed under a place.
+/// Returns loose volumes in m³ of each mineral.
+fn dig(map: &mut Atlas, at: Location, [sand, mud]: [f64; 2]) -> [f64; 4] {
+    let key: Key = at.cell;
+    let Some((t, i)) = map.index(key) else {
+        return [0.; 4];
+    };
+    let tile = &mut map.patches[t];
+    let area = tile.area();
+    let cell = &mut tile.data[i];
+    let depth = cell.layer.depth();
+    if depth <= 0. || cell.env.snow_depth > 0. || cell.asphalt > 0.5 || cell.env.water.depth <= 0. {
+        return [0.; 4];
+    }
+    let soil = cell.layer.soil;
+    let part = |j: usize| soil[j] / soil.iter().sum::<f64>().max(f64::MIN_POSITIVE);
+    let want = [0., sand, mud, mud];
+    let taken: [f64; 4] =
+        std::array::from_fn(|j| (part(j) * want[j] / BULK_DENSITY[j]).min(0.25 * soil[j] * area));
+    if taken.iter().sum::<f64>() <= 0. {
+        return taken;
+    }
+    cell.layer.lose(taken.map(|v| v / area));
+    cell.sync();
+    tile.touch_cell(map.serial, i);
+    tile.disturb(i);
+    map.replan |= tile.awake <= 0.;
+    tile.awake = tile.awake.max(1.);
+    taken
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Column, Domain};
+
+    /// A pool 3 m deep over half a metre of mud and sand, 5 m wide.
+    fn pool() -> Domain {
+        let bed = |_: [f64; 2]| Column {
+            soil: [0., 0.2, 0.1, 0.2],
+            moisture: 1.,
+            water_level: Some(3.5),
+            ..Column::default()
+        };
+        Domain::new_box(bed, [[-2.5, -2.5], [2.5, 2.5]])
+    }
+    fn turning(at: f64, spin: f64, dt: f64) -> Immersion {
+        Immersion {
+            wheel: Some(0),
+            position: [0., at, 0.],
+            axle: [1., 0., 0.],
+            omega: spin,
+            radius: 0.44,
+            width: 0.34,
+            dt,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn all_air_comes_up_and_all_silt_comes_down() {
+        let mut world = pool();
+        let start = world.inventory().minerals_m3;
+        let dt = 1. / 60.;
+        let mut murkiest = 0_f64;
+        for tick in 0..2700 {
+            if tick < 60 {
+                let r = turning(1.0, 20., dt);
+                let origin = world.bed.origin;
+                world.bed.murk.turned(0, origin, &r, 0.01 * dt);
+            }
+            world.step_empty(dt, Location::ZERO);
+            let murk = &world.bed.murk;
+            assert!((murk.breathed - murk.surfaced - murk.air()).abs() < 1e-12);
+            murkiest = murkiest.max(murk.minerals().iter().sum());
+        }
+        let murk = &world.bed.murk;
+        assert!(
+            (0.0099..0.021).contains(&murk.breathed),
+            "{}",
+            murk.breathed
+        );
+        assert!(
+            murk.air() < 1e-3 * murk.breathed,
+            "{} m³ still under",
+            murk.air()
+        );
+        assert!(murkiest > 1e-4, "{murkiest} m³ stirred up");
+        let end = world.inventory().minerals_m3;
+        for (a, b) in start.iter().zip(end) {
+            assert!((a - b).abs() < 1e-9, "{start:?} {end:?}");
+        }
+    }
+
+    /// A tyre rolls through a ford with the same air in its roll at every rate. The air
+    /// is beside the tyre and behind it, never before it, and all of it ends as foam.
+    #[test]
+    fn the_air_of_the_roll_trails_behind_the_tyre_at_every_rate() {
+        let (speed, seconds) = (3., 1.);
+        let mut under = Vec::new();
+        for rate in [15., 60., 240.] {
+            let ford = |_: [f64; 2]| Column {
+                soil: [0., 0.5, 0., 0.],
+                moisture: 1.,
+                water_level: Some(1.),
+                ..Column::default()
+            };
+            let mut world = Domain::new_box(ford, [[-2.5, -2.5], [2.5, 2.5]]);
+            let dt = 1. / rate;
+            let mut front = 0.;
+            for tick in 1..=(seconds * rate) as usize {
+                front = -1.5 + speed * dt * tick as f64;
+                let r = Immersion {
+                    position: [0., 0.94, front],
+                    velocity: [0., 0., speed],
+                    ..turning(0.94, speed / 0.44, dt)
+                };
+                let origin = world.bed.origin;
+                world.bed.murk.turned(0, origin, &r, 0.);
+                world.bed.murk.rolled(0, 0.01 * dt);
+                world.step_empty(dt, Location::ZERO);
+            }
+            let murk = &world.bed.murk;
+            let air: Vec<(Vec3, &Parcel)> = murk
+                .parcels
+                .iter()
+                .filter(|p| p.air > 0.)
+                .map(|p| {
+                    (
+                        p.origin
+                            .translated(sub(p.at, [0., p.dips, 0.]))
+                            .relative_to(Location::ZERO),
+                        p,
+                    )
+                })
+                .collect();
+            assert!(!air.is_empty());
+            for (at, p) in &air {
+                assert!(
+                    at[2] < front + 0.44 + 0.05,
+                    "air {} m before the hub",
+                    at[2] - front
+                );
+                assert!(at[1] < 1. && at[1] > 0.5, "air at {} m", at[1]);
+                assert!(p.sigma < 0.4, "a cloud of {} m", p.sigma);
+            }
+            assert!(
+                (0.0085..0.0101).contains(&murk.breathed),
+                "{} m³ of a hundredth",
+                murk.breathed
+            );
+            under.push(murk.air());
+            for _ in 0..(6. * rate) as usize {
+                world.step_empty(dt, Location::ZERO);
+            }
+            assert!(
+                world.bed.murk.air() < 1e-6,
+                "{} m³ still under",
+                world.bed.murk.air()
+            );
+        }
+        let most = under.iter().copied().fold(0., f64::max);
+        assert!(
+            under.iter().all(|a| *a > 0.75 * most),
+            "air under water after the drive, at 15, 60 and 240 steps: {under:?} m³"
+        );
+    }
+
+    #[test]
+    fn a_pipe_bubbles_only_under_water_and_the_same_in_short_steps() {
+        let mut parcels = 0;
+        for steps in [1, 8] {
+            let mut world = pool();
+            for _ in 0..60 {
+                let origin = world.bed.origin;
+                for _ in 0..steps {
+                    let air = 1e-4 / f64::from(steps);
+                    world
+                        .bed
+                        .murk
+                        .breathe(origin, [0., 1., 0.], [0.; 3], air, 0.);
+                    world
+                        .bed
+                        .murk
+                        .breathe(origin, [1., 4., 0.], [0.; 3], air, 0.);
+                }
+                world.step_empty(1. / 60., Location::ZERO);
+            }
+            let murk = &world.bed.murk;
+            assert!((murk.breathed - 6e-3).abs() < 1e-9, "{} m³", murk.breathed);
+            assert!(steps == 1 || murk.serial == parcels);
+            parcels = murk.serial;
+        }
+    }
+
+    #[test]
+    fn a_wheel_leaves_what_it_cut_where_it_leaves_the_water() {
+        let mut world = pool();
+        let origin = world.bed.origin;
+        let dt = 1. / 60.;
+        let cut = [0., 1e-5, 2e-5, 3e-5];
+        world.bed.murk.turned(0, origin, &turning(1.0, 5., dt), 0.);
+        world.bed.murk.cut(0, cut);
+        let start = world.inventory().minerals_m3;
+        world.bed.murk.turned(0, origin, &turning(5.0, 5., dt), 0.);
+        world.step_empty(dt, Location::ZERO);
+        assert_eq!(world.bed.murk.minerals(), [0.; 4]);
+        for (a, b) in start.iter().zip(world.inventory().minerals_m3) {
+            assert!((a - b).abs() < 1e-12, "{start:?} {b}");
+        }
+    }
+
+    #[test]
+    fn still_water_costs_nothing() {
+        let mut world = pool();
+        world.step_empty(1. / 60., Location::ZERO);
+        assert!(world.bed.murk.wheels.is_empty() && world.particles().is_empty());
+    }
+
+    #[test]
+    fn each_cloud_meets_all_that_reach_it() {
+        let mut murk = Murk::default();
+        for id in 0..200 {
+            let dice = |k| throw_of_dice(id, k);
+            let at = [4. * dice(0), 0.5 * dice(1), 3. * dice(2)];
+            // Some count from another place, as after a long drive.
+            let origin = if id % 3 == 0 {
+                Location::new(700., 0.25, -300.)
+            } else {
+                Location::new(698., 0., -300.)
+            };
+            let cloud = Parcel::new(origin, at, [0.; 3], 0.2 + 0.15 * dice(3), id);
+            murk.parcels.push(cloud.blow(1e-3 * (1.1 + dice(4)), 0.003));
+        }
+        let mut met = Vec::new();
+        murk.meet(&mut met);
+        for (p, (lift, alone)) in murk.parcels.iter().zip(met) {
+            let both = |q: &Parcel| p.sigma * p.sigma + q.sigma * q.sigma;
+            let share = |q: &Parcel| {
+                let t = 0.5 * p.gap(q).iter().map(|v| v * v).sum::<f64>() / both(q);
+                if t < 8. {
+                    q.air * (TAU * both(q)).powf(-1.5) * (-t).exp()
+                } else {
+                    0.
+                }
+            };
+            let all: f64 = murk.parcels.iter().map(share).sum();
+            assert!(
+                (lift / (G * all) - 1.).abs() < 1e-9,
+                "{lift} and not {}",
+                G * all
+            );
+            let own = share(p) / all;
+            assert!((alone - 1. - 2. * own * own).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn a_cloud_of_air_ends_once_nobody_sees_it_and_becomes_foam() {
+        // Water that is deep enough to be lent gets no foam, see `foams`.
+        let bed = |_: [f64; 2]| Column {
+            soil: [0., 0.5, 0., 0.],
+            moisture: 1.,
+            water_level: Some(1.5),
+            ..Column::default()
+        };
+        let mut world = Domain::new_box(bed, [[-2.5, -2.5], [2.5, 2.5]]);
+        let foam = |world: &Domain| -> f64 {
+            let tiles = world.bed.map.patches.iter();
+            tiles
+                .map(|t| t.data.iter().map(|c| c.env.water.cargo[0]).sum::<f64>() * t.area())
+                .sum()
+        };
+        world
+            .bed
+            .murk
+            .breathe(Location::ZERO, [0., 1., 0.], [0.; 3], 2e-3, 0.);
+        let mut most: f64 = 0.;
+        for _ in 0..600 {
+            world.step_empty(1. / 60., Location::ZERO);
+            most = most.max(foam(&world));
+        }
+        let murk = &world.bed.murk;
+        assert!(
+            murk.parcels.is_empty(),
+            "{} clouds with {} m³ of air",
+            murk.parcels.len(),
+            murk.air()
+        );
+        assert!(
+            (murk.breathed - murk.surfaced).abs() < 1e-12,
+            "{} of {} m³",
+            murk.surfaced,
+            murk.breathed
+        );
+        assert!(most > 0.2 * murk.breathed, "{most} m³ of foam");
+    }
+
+    /// What wheels cut out of a beach runs along the bed within seconds and is ground
+    /// again soon after, and what is fine hangs on.
+    #[test]
+    fn sand_lies_down_soon_and_clay_stays_up() {
+        let after =
+            |part: usize, seconds: usize| {
+                let bed = |_: [f64; 2]| Column {
+                    soil: [0., 0.5, 0., 0.],
+                    moisture: 1.,
+                    water_level: Some(1.2),
+                    ..Column::default()
+                };
+                let mut world = Domain::new_box(bed, [[-2.5, -2.5], [2.5, 2.5]]);
+                // 2.4 kg in each of six clouds behind a wheel, as they come out from under it.
+                let mut grains = [0.; 12];
+                grains[3 + part] = 2.4 / BULK_DENSITY[1];
+                for id in 0..6 {
+                    let at = [0., 0.3, -0.6 + 0.2 * f64::from(id)];
+                    world.bed.murk.parcels.push(
+                        Parcel::new(Location::ZERO, at, [0., 0.4, -1.], 0.14, id).load(grains),
+                    );
+                }
+                let start = world.inventory().minerals_m3;
+                let all: f64 = world.bed.murk.minerals().iter().sum();
+                (0..60 * seconds).for_each(|_| world.step_empty(1. / 60., Location::ZERO));
+                for (a, b) in start.iter().zip(world.inventory().minerals_m3) {
+                    assert!((a - b).abs() < 1e-9, "{a} m³ and then {b}");
+                }
+                let murk = &world.bed.murk;
+                let left: f64 = murk.minerals().iter().sum();
+                let height =
+                    |p: &Parcel| p.grains.iter().sum::<f64>() * p.origin.translated(p.at).local[1];
+                (
+                    left / all,
+                    murk.parcels.iter().map(height).sum::<f64>() / left,
+                )
+            };
+        let (left, height) = after(0, 6);
+        assert!(
+            height < 0.25,
+            "{left} of the sand {height} m over the bed after 6 s"
+        );
+        let (left, _) = after(0, 12);
+        assert!(left < 0.35, "{left} of the sand is still up after 12 s");
+        let (left, height) = after(2, 6);
+        assert!(
+            left > 0.95 && height > 0.3,
+            "{left} of the clay {height} m over the bed after 6 s"
+        );
+    }
+
+    /// Clouds become one in front of the eye, so nothing of them may jump: neither how
+    /// much there is at a place nor where its eddies are drawn.
+    #[test]
+    fn clouds_join_without_a_jump() {
+        let bed = |_: [f64; 2]| Column {
+            soil: [0., 0.5, 0., 0.],
+            moisture: 1.,
+            water_level: Some(3.),
+            ..Column::default()
+        };
+        let mut world = Domain::new_box(bed, [[-2.5, -2.5], [2.5, 2.5]]);
+        let mut grains = [0.; 12];
+        grains[5] = 1e-4;
+        for id in 0..6 {
+            let mut p = Parcel::new(
+                Location::ZERO,
+                [0.1 * f64::from(id), 1.5, 0.],
+                [0.; 3],
+                0.3,
+                id,
+            )
+            .load(grains.map(|v| v * f64::from(1 + id % 3)));
+            p.way = [f64::from(id), 0., 0.];
+            world.bed.murk.parcels.push(p);
+        }
+        let there = |world: &Domain| {
+            let of = |x: f64| {
+                let far = |p: &Parcel| {
+                    norm(sub(
+                        p.origin.translated(p.at).relative_to(Location::ZERO),
+                        [x, 1.5, 0.],
+                    ))
+                };
+                world
+                    .bed
+                    .murk
+                    .parcels
+                    .iter()
+                    .map(|p| p.holds() * p.middle() * (-0.5 * (far(p) / p.sigma).powi(2)).exp())
+                    .sum::<f64>()
+            };
+            [-0.4, 0., 0.25, 0.5, 0.9].map(of)
+        };
+        let ways = |world: &Domain| {
+            world
+                .bed
+                .murk
+                .parcels
+                .iter()
+                .map(|p| (p.id, p.way))
+                .collect::<Vec<_>>()
+        };
+        let first = world.bed.murk.minerals()[1];
+        for tick in 0..180 {
+            let (was, came) = (there(&world), ways(&world));
+            world.step_empty(1. / 60., Location::ZERO);
+            let most = was.iter().fold(0., |a: f64, b| a.max(*b));
+            for (a, b) in was.iter().zip(there(&world)) {
+                assert!(
+                    (b - a).abs() < 0.03 * most,
+                    "{a} and then {b} of {most} in tick {tick}"
+                );
+            }
+            for (id, way) in ways(&world) {
+                let last = came.iter().find(|w| w.0 == id).expect("no new cloud").1;
+                assert!(
+                    norm(sub(way, last)) < 0.05,
+                    "the eddies of {id} jump from {last:?} to {way:?}"
+                );
+            }
+        }
+        let murk = &world.bed.murk;
+        assert!(
+            murk.parcels.len() < 3,
+            "{} clouds are left",
+            murk.parcels.len()
+        );
+        assert!((murk.minerals()[1] / first - 1.).abs() < 0.02);
+    }
+    #[test]
+    fn clouds_that_join_lose_nothing_at_any_rate() {
+        for rate in [15., 60., 240.] {
+            let mut murk = Murk::default();
+            for id in 0..14 {
+                let p = Parcel::new(
+                    Location::ZERO,
+                    [0.05 * f64::from(id / 2), 1.5, 0.],
+                    [0.; 3],
+                    0.3,
+                    id,
+                );
+                let much = 1e-4 * f64::from(1 + id * 5 % 14);
+                murk.parcels.push(if id % 2 == 0 {
+                    p.load([0., 0., 0., much, 0., much, 0., 0., 0., 0., 2. * much, 0.])
+                } else {
+                    Parcel {
+                        risen: 0.2 * much,
+                        ..p.blow(much, 2e-3)
+                    }
+                });
+            }
+            let holds = |murk: &Murk| {
+                let sum = |of: &dyn Fn(&Parcel) -> f64| murk.parcels.iter().map(of).sum::<f64>();
+                [
+                    sum(&|p| p.air),
+                    sum(&|p| p.risen),
+                    sum(&|p| p.grains[3]),
+                    sum(&|p| p.grains[5]),
+                    sum(&|p| p.grains[10]),
+                ]
+            };
+            let (mut had, mut ended, mut chains) = (holds(&murk), false, 0);
+            for tick in 0..(4. * rate) as u32 {
+                murk.parcels.iter_mut().for_each(|p| p.age += 1. / rate);
+                murk.join(1. / rate);
+                for (a, b) in had.iter().zip(holds(&murk)) {
+                    assert!(
+                        (b / a - 1.).abs() < 1e-12,
+                        "{a} and then {b} in tick {tick} at {rate} a second"
+                    );
+                }
+                let into = |id: u32| {
+                    murk.parcels
+                        .iter()
+                        .find(|p| p.id == id)
+                        .and_then(|p| p.into)
+                };
+                chains += murk
+                    .parcels
+                    .iter()
+                    .filter(|p| p.into.is_some_and(|(id, _)| into(id).is_some()))
+                    .count();
+                // One that takes ends by itself. What was on its way stays where it is.
+                if let Some((id, _)) = murk.parcels.iter().find_map(|p| p.into).filter(|_| !ended) {
+                    ended = true;
+                    murk.parcels.retain(|p| p.id != id);
+                    had = holds(&murk);
+                }
+            }
+            assert!(ended && chains > 0, "{chains} chains");
+            assert_eq!(
+                murk.parcels.len(),
+                2,
+                "one of silt and one of air at {rate} a second"
+            );
+        }
+    }
+}

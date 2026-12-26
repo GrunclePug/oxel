@@ -1,0 +1,731 @@
+// The land and water passes. They decode the simulated surface into `Ground`
+// and `Water` and hand those to the active style. Lengths are in metres,
+// speeds in metres per second, shares between 0 and 1.
+
+/// What a style knows about one visible point of land.
+struct Ground {
+    p: vec3f,           // position relative to the mesh anchor
+    n: vec3f,           // unit normal of the simulated surface
+    view: vec3f,        // unit vector towards the eye
+    range: f32,         // distance to the eye
+    pixel: f32,         // width of one pixel projected on the surface
+    spacing: f32,       // distance between simulated samples drawn here
+    dx: vec3f,          // change of p to the next pixel right
+    dy: vec3f,          // and to the next pixel down
+    // Texture coordinates relative to the anchor, like `p`, which is fixed to
+    // the bedrock. `coarse` and `fine` turn any of them into seamless world
+    // coordinates.
+    label: vec3f,       // fixed to the loose soil, which slides and piles up
+    label_fit: f32,     // 1 while that soil keeps its shape, 0 when sheared
+    snow_label: vec3f,  // fixed to the snow
+    snow_fit: f32,
+    mineral: vec4f,     // gravel, sand, dirt and mud, adding up to one
+    soil: f32,          // share of the snow-free ground under loose soil
+    loose: f32,         // depth of that soil
+    paved: f32,         // share of asphalt in the solid bed
+    hardness: f32,      // strength of the exposed rock
+    joints: f32,        // fractured share of the exposed rock
+    snow: f32,          // share of the point under snow
+    snow_depth: f32,    // its mean thickness
+    snow_density: f32,  // kg per cubic metre, 100 fresh to 917 ice
+    wet: f32,           // water in the pores
+    rained: f32,        // share that rain has just wetted
+    fills: f32,         // water in the pores on top of that share
+    water: f32,         // depth of standing water, negative beside it
+    packed: f32,        // compaction by traffic
+    rut: f32,           // height moved by traffic, below zero in a rut
+}
+/// What a style knows about one visible point of a water surface.
+struct Water {
+    p: vec3f,
+    n: vec3f,           // unit normal of the water surface
+    view: vec3f,
+    range: f32,
+    pixel: f32,
+    bed: vec3f,         // unit normal of the ground below
+    depth: f32,
+    edge: f32,          // change of depth over one pixel
+    flow: vec2f,        // horizontal velocity along x and z
+    air: f32,           // volume share of bubbles
+    foam: f32,          // share of the surface under foam
+    churned: f32,       // the part of that foam which was churned up just now, from 0 to 1
+    come: vec2f,        // how far that foam has come since it was born
+    drawn: f32,         // by how much of its length the water has drawn it out or in since
+    steps: mat2x2f,     // way along x and z to the next pixel and row
+    apart: mat2x2f,     // the same between the places where their foam was born
+    runs: mat2x2f,      // how much faster the water there flows
+    milk: f32,          // cross section of the bubbles that `Churn` has below, per area
+    silt: vec3f,        // volume shares of suspended sand, silt and clay
+    sun: f32,
+    uv: vec2f,          // position in `behind`
+    z: f32,             // reversed depth, as stored in `behind_z`
+}
+// The image behind a transparent surface, and the whole image when finishing.
+@group(1) @binding(0) var behind: texture_2d<f32>;
+@group(1) @binding(1) var behind_z: texture_depth_2d;
+@group(1) @binding(2) var behind_sampler: sampler;
+// Clouds of air and silt in the water, and how much they let through of what lies
+// below them. Only the pass that draws the water has them.
+@group(1) @binding(3) var behind_clouds: texture_2d<f32>;
+
+/// Width of a simulation cell.
+const CELL=0.140625;
+/// Slope and value of unit-variance noise with features CELL*2^k metres wide.
+/// The slope is for a height of one feature width. Seamless for k from -6 to
+/// 9, and `shift` picks an independent pattern.
+fn noise_at(q:vec3f, k:i32, shift:vec3f)->vec4f {
+    let l=CELL*exp2(f32(k));
+    let at=select(coarse(q),fine(q),k<=1);
+    return textureSampleLevel(noise_volume,pack_sampler,(at/l+shift)*(1./32.),0.);
+}
+
+/// How the prints around a point show today.
+struct Veil {
+    relief: f32, // share of their height that is left
+    blur: f32,   // width in metres over which more of their own material smears them
+    mark: f32,   // share of their darker face that shows
+    snow: f32,   // 1 where they lie in the snow, 0 in the ground below
+    span: vec2f, // how far they go below and above the smooth surface, metres
+}
+/// Share of the prints with a shape. Further out only their dark band goes on.
+fn print_near(p:vec2f)->f32 {
+    let reach=frame.imprint.x;
+    if reach==0. { return 0.; }
+    return 1.-smoothstep(0.76*reach,0.97*reach,distance(p,frame.focus.xz));
+}
+/// What a coarse look at the prints tells: their darker face beyond those with a
+/// shape, and everywhere the deviation of their height in metres. Both on the
+/// ground, or on snow.
+fn print_afar(p:vec2f, dx:vec2f, dy:vec2f, snow:bool)->vec2f {
+    let reach=frame.imprint.y;
+    let off=distance(p,frame.focus.xz);
+    if off>=0.97*reach { return vec2f(0.); }
+    const WIDE=1./144.;
+    let t=textureSampleGrad(tracks,pack_sampler,(frame.phase.xy+p)*WIDE,dx*WIDE,dy*WIDE).rg;
+    return max(select(t,-t,snow),vec2f(0.))*vec2f(1.-print_near(p),0.008)*(1.-smoothstep(0.75*reach,0.97*reach,off));
+}
+/// Share of the snow at a point that something pressed, as far as `print_afar` sees.
+fn print_floor(p:vec2f, dx:vec2f, dy:vec2f)->f32 {
+    let reach=frame.imprint.y;
+    let off=distance(p,frame.focus.xz);
+    if off>=0.97*reach { return 0.; }
+    const WIDE=1./144.;
+    let t=textureSampleGrad(tracks,pack_sampler,(frame.phase.xy+p)*WIDE,dx*WIDE,dy*WIDE).r;
+    return smoothstep(0.05,0.35,-t)*(1.-smoothstep(0.75*reach,0.97*reach,off));
+}
+/// Share of direct sun that lugs of some deviation keep from their own grooves,
+/// for whoever does not trace them: walls twice as high, 6 cm apart.
+fn print_shade(rough:f32, nl:f32)->f32 {
+    return min(0.5,rough*(2./0.06)*sqrt(max(0.,1.-nl*nl))/max(nl,0.05));
+}
+fn print_veil(p:vec2f)->Veil {
+    let inside=print_near(p);
+    if inside==0. { return Veil(0.,0.,0.,0.,vec2f(0.)); }
+    let at=(frame.phase.xy+p)*(1./36.);
+    let v=textureSampleLevel(veils,pack_sampler,at,0,0.);
+    if v.x+v.z==0. { return Veil(0.,0.,0.,0.,vec2f(0.)); }
+    let span=textureSampleLevel(veils,pack_sampler,at,1,0.).xy;
+    return Veil(v.x*inside,v.y*0.1275,v.z*inside,v.w,span*(0.51*inside));
+}
+/// The prints that show on the bare ground, wherever snow leaves some open.
+fn print_in_ground(v:Veil)->Veil {
+    return Veil(v.relief*(1.-v.snow),v.blur,v.mark*(1.-v.snow),v.snow,v.span*(1.-v.snow));
+}
+/// The prints that show on snow of some depth: its own, and those of the ground
+/// below it, which it evens out and whose face it hides.
+fn print_in_snow(v:Veil, depth:f32)->Veil {
+    let over=frame.imprint.z*depth*(1.-v.snow);
+    return Veil(v.relief,sqrt(v.blur*v.blur+over),v.mark*v.snow,v.snow,v.span);
+}
+/// Height in metres and darker face of the prints at a point.
+fn print_under(veil:Veil, p:vec2f, dx:vec2f, dy:vec2f)->vec2f {
+    if veil.relief+veil.mark==0. { return vec2f(0.); }
+    // A wider footprint in the mips is that blur.
+    let wide=vec2f(veil.blur*veil.blur);
+    let across=vec2f(dot(dx,dx),dot(dy,dy))+1e-12;
+    let grow=sqrt(1.+wide/across)*(1./36.);
+    let t=textureSampleGrad(imprints,pack_sampler,(frame.phase.xy+p)*(1./36.),dx*grow.x,dy*grow.y).rg;
+    return t*vec2f(veil.relief,veil.mark);
+}
+/// The same for a style that draws ground and snow as one surface.
+fn print_at(g:Ground)->vec2f {
+    let v=print_veil(g.p.xz);
+    let open=print_under(print_in_ground(v),g.p.xz,g.dx.xz,g.dy.xz)+vec2f(0.,print_afar(g.p.xz,g.dx.xz,g.dy.xz,false).x);
+    if g.snow==0. { return open; }
+    return mix(open,print_under(print_in_snow(v,g.snow_depth),g.p.xz,g.dx.xz,g.dy.xz)+
+        vec2f(0.,print_afar(g.p.xz,g.dx.xz,g.dy.xz,true).x),g.snow);
+}
+
+/// How much of a block shows at a cell: it fades towards its rim.
+fn churn_share(q:vec2f, i:i32)->f32 {
+    let block=frame.churns[2*i];
+    let side=frame.churns[2*i+1].x;
+    return smoothstep(0.,abs(block.w),min(min(q.x,q.y),side-1.-max(q.x,q.y))/block.z);
+}
+/// Fine water at a point, as `wake_at`.
+fn churn_at(p:vec2f)->vec4f {
+    var sum=vec4f(0.);
+    var rest=1.;
+    for(var i=0;i<2;i++) {
+        let block=frame.churns[2*i];
+        if block.z==0. { break; }
+        if block.w>0. { rest=1.; }
+        let q=(p-block.xy)*block.z;
+        let share=rest*churn_share(q,i);
+        if share>0. {
+            let here=churn_top(q,i);
+            let e=1.;
+            let x=churn_top(q+vec2f(e,0.),i).x-churn_top(q-vec2f(e,0.),i).x;
+            let z=churn_top(q+vec2f(0.,e),i).x-churn_top(q-vec2f(0.,e),i).x;
+            sum+=share*vec4f(here.x,vec2f(x,z)*(0.5*block.z/e),here.y);
+        }
+        rest-=share;
+    }
+    return sum;
+}
+/// How far the foam at a point has come, in the finest block there, and how
+/// milky bubbles make the water under it.
+fn churn_come(p:vec2f)->vec3f {
+    var come=vec2f(0.);
+    var milk=0.;
+    var rest=1.;
+    for(var i=0;i<2;i++) {
+        let block=frame.churns[2*i];
+        if block.z==0. { break; }
+        if block.w>0. { rest=1.; }
+        let q=(p-block.xy)*block.z;
+        let share=rest*churn_share(q,i);
+        if share>0. {
+            if rest==1. { come=churn_top(q,i).zw; }
+            milk+=share*churn_top(q,i+2).w;
+        }
+        rest-=share;
+    }
+    return vec3f(come,milk);
+}
+fn churn_top(q:vec2f, block:i32)->vec4f {
+    return textureSampleLevel(churn_tops,optical_sampler,(q+0.5)*(1./512.),block,0.);
+}
+/// One square of waves at a place in its cells: a cubic spline, whose corners do not
+/// show, with four samples.
+fn wake_cells(q:vec2f, layer:i32)->vec4f {
+    let i=floor(q);
+    let t=q-i;
+    let u=1.-t;
+    let a=u*u*u*(1./6.);
+    let b=2./3.-0.5*t*t*(2.-t);
+    let c=2./3.-0.5*u*u*(2.-u);
+    let d=t*t*t*(1./6.);
+    let near=a+b;
+    let far=c+d;
+    let lo=(i-0.5+b/near)*(1./128.);
+    let hi=(i+1.5+d/far)*(1./128.);
+    return near.y*(near.x*textureSampleLevel(wakes,optical_sampler,lo,layer,0.)
+                  +far.x*textureSampleLevel(wakes,optical_sampler,vec2f(hi.x,lo.y),layer,0.))
+          +far.y*(near.x*textureSampleLevel(wakes,optical_sampler,vec2f(lo.x,hi.y),layer,0.)
+                  +far.x*textureSampleLevel(wakes,optical_sampler,hi,layer,0.));
+}
+/// Waves that run on over the water: height, and slope along x and z.
+fn swell_at(p:vec2f, smoothly:bool)->vec4f {
+    var sum=vec4f(0.);
+    let off=abs(p-frame.swells[2].xy);
+    for(var i=0;i<2;i++) {
+        let map=frame.swells[i];
+        if map.z==0. { break; }
+        // The wide cells reach four times as far.
+        let share=1.-smoothstep(0.75,1.,max(off.x,off.y)*map.z/(frame.swells[2].z*frame.swells[0].z));
+        if share>0. { sum+=share*swell_cells(map.xy+p*map.z,i,map.w,map.z,smoothly); }
+    }
+    return sum;
+}
+fn swell_cells(q:vec2f, layer:i32, on:f32, per:f32, smoothly:bool)->vec4f {
+    let wide=1./vec2f(textureDimensions(swell_maps));
+    if !smoothly {
+        let two=textureSampleLevel(swell_maps,pack_sampler,q*wide,layer,0.).xy;
+        return vec4f(mix(two.x,two.y,on),0.,0.,0.);
+    }
+    let i=floor(q-0.5);
+    let t=q-0.5-i;
+    let u=1.-t;
+    // Weights of four cells along each axis, and how they change: the cubic of Keys
+    // (1981), as `oxel_ground::swell` has it. A spline would flatten the shorter waves.
+    let wx=vec4f(-0.5*t.x*u.x*u.x,1.+t.x*t.x*(1.5*t.x-2.5),1.+u.x*u.x*(1.5*u.x-2.5),-0.5*u.x*t.x*t.x);
+    let wz=vec4f(-0.5*t.y*u.y*u.y,1.+t.y*t.y*(1.5*t.y-2.5),1.+u.y*u.y*(1.5*u.y-2.5),-0.5*u.y*t.y*t.y);
+    let dx=vec4f(-0.5*u.x*(1.-3.*t.x),t.x*(4.5*t.x-5.),-u.x*(4.5*u.x-5.),0.5*t.x*(1.-3.*u.x));
+    let dz=vec4f(-0.5*u.y*(1.-3.*t.y),t.y*(4.5*t.y-5.),-u.y*(4.5*u.y-5.),0.5*t.y*(1.-3.*u.y));
+    // The map is a torus.
+    let n=i32(textureDimensions(swell_maps).x);
+    let first=((vec2i(i)-1)%n+n)%n;
+    var out=vec3f(0.);
+    for(var z=0;z<4;z++) {
+        var row=vec4f(0.);
+        for(var x=0;x<4;x++) {
+            let two=textureLoad(swell_maps,(first+vec2i(x,z))%n,layer,0).xy;
+            row[x]=mix(two.x,two.y,on);
+        }
+        out+=vec3f(dot(row,wx)*wz[z],dot(row,dx)*wz[z],dot(row,wx)*dz[z]);
+    }
+    return vec4f(out.x,out.yz*per,0.);
+}
+/// Waves that boats add to the water at a point, and those that run on alone: height,
+/// slope along x and z, and the share under foam.
+fn wake_at(p:vec2f, smoothly:bool)->vec4f {
+    var sum=churn_at(p)+swell_at(p,smoothly);
+    for(var i=0;i<4;i++) {
+        let w=frame.wakes[i];
+        if w.z==0. { break; }
+        let q=(p-w.xy)*w.z;
+        // Where a square ends, its waves go on in the world.
+        if all(q>vec2f(0.)) && all(q<vec2f(127.)) { sum+=wake_cells(q,i); }
+    }
+    return sum;
+}
+/// How far such a wave lifts water of this depth. It breaks where it gets too
+/// high for the shallows, and wets a hand's breadth of the bank.
+fn wake_lift(height:f32, depth:f32)->f32 {
+    let room=max(depth,0.);
+    return select(clamp(height,-0.7*room,0.4*room+0.04),0.,depth==0.);
+}
+
+struct Land {
+    @builtin(position) clip:vec4f,
+    @location(0) p:vec4f,          // position, loose soil depth
+    @location(1) normal:vec4f,     // normal, asphalt share
+    @location(2) mineral:vec4f,    // visible areas
+    @location(3) label:vec4f,      // soil label, moisture
+    @location(4) rest:vec4f,       // soil label normal, water margin
+    @location(5) snow:vec4f,       // label x and z, density, height
+    @location(6) state:vec4f,      // hardness, joints, compaction, rut
+    @location(7) snow_cover:f32,
+}
+@vertex fn land_vs(c:PostCorner) -> Land { return land_of(weathered(post_of(c))); }
+fn land_of(a:Post) -> Land {
+    let p=a.point.xyz;
+    let density=select(150.,1000.*a.snow.z/max(a.snow.x,1e-8),a.snow.x>1e-8);
+    return Land(
+        frame.view_proj*vec4f(p,1.),
+        vec4f(p,dot(max(a.soil,vec4f(0.)),vec4f(1.))),
+        a.solid,
+        a.mineral,
+        vec4f(vec3f(p.x,a.water.w+a.travel.w,p.z)-a.travel.xyz,a.snow.w),
+        vec4f(a.label,a.point.w),
+        vec4f(p.xz-a.substrate_snow.zw,density,a.snow.x),
+        vec4f(a.substrate_snow.xy,a.flow.zw),
+        a.coverage.y);
+}
+// How closely a transported chart still follows the surface it is drawn on.
+// A mirrored, collapsed or stretched chart has no usable texture left.
+fn chart_fit(a:vec3f, b:vec3f, dx:vec3f, dy:vec3f, axis:vec3f, facing:f32)->f32 {
+    let area=cross(dx,dy);
+    let inv=1./max(1e-26,dot(area,area));
+    let dual_x=cross(dy,area)*inv;
+    let dual_y=cross(area,dx)*inv;
+    let c=cross(a,b);
+    let signed_area=dot(c,axis)*facing*sqrt(inv);
+    let trace=dot(a,a)*dot(dual_x,dual_x)+dot(b,b)*dot(dual_y,dual_y)+2.*dot(a,b)*dot(dual_x,dual_y);
+    let det=dot(c,c)*inv;
+    let large=max(1e-6,0.5*trace+sqrt(max(0.,0.25*trace*trace-det)));
+    return smoothstep(0.1,0.5,signed_area)*smoothstep(0.08,0.4,det/large)*(1.-smoothstep(2.5,8.,large));
+}
+/// What the style makes of the ground, told from all else by its kind.
+fn ground_material(g:Ground)->Material {
+    var m=style_ground(g);
+    m.kind=SURFACE_GROUND;
+    return m;
+}
+/// All of the ground at a point but what depends on its neighbours in the
+/// picture: `dx`, `dy`, `pixel`, `label_fit` and `snow_fit`.
+fn ground_of(s:Land)->Ground {
+    var g:Ground;
+    g.p=s.p.xyz;
+    g.n=normalize(s.normal.xyz);
+    let away=frame.eye.xyz-g.p;
+    g.range=length(away);
+    g.view=away/max(g.range,1e-6);
+    g.spacing=spacing_at(g.p);
+    g.label=s.label.xyz;
+    g.snow_label=vec3f(s.snow.x,g.p.y,s.snow.y);
+    g.snow=clamp(s.snow_cover,0.,1.);
+    // Areas already exclude snow. Recover the shares of the open ground.
+    let areas=max(s.mineral,vec4f(0.));
+    let total=dot(areas,vec4f(1.));
+    g.mineral=select(vec4f(0.,1.,0.,0.),areas/max(total,1e-12),total>1e-12);
+    g.soil=clamp(total/max(1.-g.snow,1e-4),0.,1.);
+    g.loose=max(0.,s.p.w);
+    g.paved=clamp(s.normal.w,0.,1.);
+    g.hardness=clamp(s.state.x,0.,1.);
+    g.joints=clamp(s.state.y,0.,1.);
+    g.snow_depth=max(0.,s.snow.w);
+    g.snow_density=clamp(s.snow.z,60.,917.);
+    g.water=s.rest.w;
+    // Water wets its edge at once. Between vertices that are metres apart it gets deep so
+    // slowly that this would be a wide band.
+    g.wet=clamp(mix(s.label.w,1.,smoothstep(0.,max(0.006,0.02*g.spacing),s.rest.w)),0.,1.);
+    g.packed=clamp(s.state.z,0.,1.);
+    g.rut=s.state.w;
+    return g;
+}
+/// Share of the soil's own texture that is left at a point.
+fn label_left(rest:vec3f)->f32 { return smoothstep(0.,0.0625,dot(rest,rest)); }
+fn ground_at(s:Land)->Ground {
+    var g=ground_of(s);
+    g.dx=dpdx(g.p);
+    g.dy=dpdy(g.p);
+    g.pixel=max(1e-5,sqrt(length(cross(g.dx,g.dy))));
+    let facing=sign(cross(g.dx,g.dy).y);
+    let rest2=dot(s.rest.xyz,s.rest.xyz);
+    g.label_fit=chart_fit(dpdx(g.label),dpdy(g.label),g.dx,g.dy,
+        s.rest.xyz*inverseSqrt(max(1e-12,rest2)),facing)*label_left(s.rest.xyz);
+    let flat_x=vec3f(g.dx.x,0.,g.dx.z);
+    let flat_y=vec3f(g.dy.x,0.,g.dy.z);
+    let sx=dpdx(s.snow.xy);
+    let sy=dpdy(s.snow.xy);
+    g.snow_fit=chart_fit(vec3f(sx.x,0.,sx.y),vec3f(sy.x,0.,sy.y),flat_x,flat_y,vec3f(0.,1.,0.),facing);
+    g.rained=drops_spot(g.p,g.pixel);
+    if g.rained>0. {
+        g.fills=max(g.wet,mix(1.,rain_fills(g.mineral,g.packed),g.soil));
+        // Water on the grains alone makes sand half as bright (Angstrom 1925).
+        g.wet=mix(g.wet,max(g.fills,0.8),g.rained);
+    }
+    return g;
+}
+fn inspect_ground(g:Ground)->vec3f {
+    let bare=(1.-g.soil)*mix(vec3f(0.22),vec3f(0.035),g.paved);
+    let soil=g.mineral.x*vec3f(0.36,0.31,0.24)+g.mineral.y*vec3f(0.92,0.69,0.32)+
+             g.mineral.z*vec3f(0.28,0.12,0.055)+g.mineral.w*vec3f(0.18,0.08,0.05);
+    let lit=0.46+0.54*max(0.,dot(g.n,frame.sun.xyz));
+    if frame.settings.x==1. { return mix(bare+g.soil*soil,vec3f(0.94),g.snow)*lit; }
+    return (vec3f(0.027,0.051,0.065)+clamp(g.wet+2.*max(0.,g.water),0.,1.)*vec3f(0.018,0.3,0.61)+
+        clamp(g.packed+abs(g.rut)*6.,0.,1.)*vec3f(0.95,0.31,0.03)+g.snow*vec3f(0.5,0.72,0.8))*lit;
+}
+/// Ground and water carry the edit brush above 1 in alpha, so that nothing
+/// standing on them is painted. `developed` draws it over any style. Water that flies
+/// before things takes its share from alpha, see `behind_shows`.
+fn brush_at(p:vec3f)->f32 {
+    let r=distance(p.xz,frame.brush.xz);
+    let w=max(0.006,fwidth(r));
+    let edge=1.-smoothstep(0.5*w,1.8*w,abs(r-frame.brush.w));
+    return 1.+select(0.,max(edge,0.072*step(r,frame.brush.w)),frame.brush.w>0.);
+}
+/// How far beyond the drawn triangles the ground shows that `style_ground` has
+/// coloured, along the line of sight, in metres: down to the floor of a print.
+var<private> ground_beyond:f32;
+fn land_colour(s:Land)->vec4f {
+    let g=ground_at(s);
+    let brush=brush_at(g.p);
+    if inspect_material() { return vec4f(inspect_ground(g),brush); }
+    return shade_solid(ground_material(g),g.p,brush);
+}
+@fragment fn land_fs(s:Land) -> @location(0) vec4f { return land_colour(s); }
+// Ground that sank since the last picture counts as standing still.
+@fragment fn land_gbuf_fs(s:Land) -> GbufferOut {
+    let g=ground_at(s);
+    let brush=brush_at(g.p);
+    return gbuffer_out(ground_material(g),g.p,g.p,s.clip.xy,true,brush);
+}
+struct Printed {
+    @location(0) colour:vec4f,
+    @builtin(frag_depth) depth:f32,
+}
+struct PrintedGbuf {
+    @location(0) colour:vec4f,
+    @location(1) motion:vec2f,
+    @location(2) normal:vec4f,
+    @location(3) albedo:vec4f,
+    @builtin(frag_depth) depth:f32,
+}
+/// The same where prints go deep. The ground has the depth of what it shows, so a
+/// boot stands in its print and the near rim hides it, not the triangles over it.
+/// All samples of a pixel share that depth, which is why the rest goes without.
+@fragment fn land_printed_fs(s:Land) -> Printed {
+    let colour=land_colour(s);
+    var depth=s.clip.z;
+    if ground_beyond>0. {
+        let way=normalize(s.p.xyz-frame.eye.xyz);
+        let shown=frame.view_proj*vec4f(s.p.xyz+way*ground_beyond,1.);
+        depth=min(depth,shown.z/shown.w);
+    }
+    return Printed(colour,depth);
+}
+@fragment fn land_printed_gbuf_fs(s:Land) -> PrintedGbuf {
+    let g=ground_at(s);
+    let brush=brush_at(g.p);
+    let m=ground_material(g);
+    var depth=s.clip.z;
+    var shown_p=g.p;
+    if ground_beyond>0. {
+        let way=normalize(g.p-frame.eye.xyz);
+        shown_p=g.p+way*ground_beyond;
+        let shown=frame.view_proj*vec4f(shown_p,1.);
+        depth=min(depth,shown.z/shown.w);
+    }
+    let out=gbuffer_out(m,g.p,shown_p,s.clip.xy,true,brush);
+    return PrintedGbuf(out.colour,out.motion,out.normal,out.albedo,depth);
+}
+@vertex fn ground_shadow(c:PostCorner) -> @builtin(position) vec4f {
+    return shadow_clip(weathered(post_of(c)).point.xyz);
+}
+
+/// Pieces of the ground that rays need anew, as the vertex buffer has them, and with them where
+/// they go in `laid_places`.
+struct LaidPiece { place:vec4f, away:vec4f, ids:vec4u }
+@group(1) @binding(4) var<storage,read> laid_pieces:array<LaidPiece>;
+/// Where each vertex of each piece shows. Those of a piece that lies in its own place are from
+/// its corner, all others from the anchor.
+@group(1) @binding(5) var<storage,read_write> laid_places:array<vec4f>;
+@compute @workgroup_size(17) fn laid_cs(@builtin(global_invocation_id) id:vec3u) {
+    let c=laid_pieces[id.y];
+    let goes=u32(c.place.w);
+    let p=weathered(post_of(PostCorner(id.x,c.place,c.away,c.ids))).point.xyz;
+    let corner=select(vec3f(0.),vec3f(c.place.x,0.,c.place.y),goes==c.ids.x);
+    laid_places[goes*289u+id.x]=vec4f(p-corner,1.);
+}
+
+struct Wet {
+    @builtin(position) clip:vec4f,
+    @location(0) p:vec4f,        // position, depth
+    @location(1) bed:vec4f,      // ground normal, liquid volume per area
+    @location(2) normal:vec3f,
+    @location(3) sediment:vec4f, // concentration times liquid
+    @location(4) flow:vec2f,
+    // The ground straight below, as in `Land`.
+    @location(5) mineral:vec4f,
+    @location(6) label:vec4f,
+    @location(7) snow:vec4f,
+    @location(8) state:vec4f,
+    @location(9) cover:vec4f,    // loose soil, asphalt, snow, share of the label left
+}
+@vertex fn wet_vs(c:PostCorner)->Wet {
+    let a=weathered(post_of(c));
+    let depth=a.point.w+wake_lift(wake_at(a.point.xz,false).x,a.point.w);
+    let p=a.point.xyz+vec3f(0.,depth,0.);
+    let liquid=max(0.,a.last.x);
+    let land=land_of(a);
+    return Wet(frame.view_proj*vec4f(p,1.),vec4f(p,depth),vec4f(a.solid.xyz,liquid),
+        a.water.xyz,a.sediment*liquid,a.flow.xy,
+        land.mineral,land.label,land.snow,land.state,
+        vec4f(land.p.w,land.normal.w,land.snow_cover,label_left(land.rest.xyz)));
+}
+// The pixel at hand, for `bed_at`, and how far its neighbours are.
+var<private> wet_here:Wet;
+var<private> wet_steps:array<vec3f,2>;
+/// Light that leaves the bed at a point near the one below this pixel, also
+/// where the picture does not reach. What the ground is made of comes from
+/// straight below, the patterns on it from the point itself.
+fn bed_at(p:vec3f)->vec3f {
+    let s=wet_here;
+    let shift=p-vec3f(s.p.x,s.p.y-s.p.w,s.p.z);
+    var g=ground_of(Land(s.clip,vec4f(p,s.cover.x),vec4f(s.bed.xyz,s.cover.y),s.mineral,s.label+vec4f(shift,0.),
+        vec4f(0.,1.,0.,s.p.w),s.snow+vec4f(shift.xz,0.,0.),s.state,s.cover.z));
+    g.dx=wet_steps[0];
+    g.dy=wet_steps[1];
+    g.pixel=max(1e-5,sqrt(length(cross(g.dx,g.dy))));
+    g.label_fit=s.cover.w;
+    g.snow_fit=1.;
+    // The caller only estimates the point. It may lie a little under the ground, where a ray would
+    // meet the other side of that, so the shadow maps say what the sun does.
+    let m=ground_material(g);
+    return light_with(m,p,visibility_at(p,m.outer));
+}
+/// One map of the foam that lies on the water, at a place in cells of the first.
+/// `smoothly` takes a cubic spline through its cells.
+fn foam_map(p:vec2f, level:i32, smoothly:bool)->vec4f {
+    let wide=1./1024.;
+    let q=p*exp2(-f32(level));
+    if !smoothly { return textureSampleLevel(foam_maps,pack_sampler,q*wide,level,0.); }
+    let i=floor(q-0.5);
+    let t=q-0.5-i;
+    let u=1.-t;
+    let a=u*u*u*(1./6.);
+    let b=2./3.-0.5*t*t*(2.-t);
+    let c=2./3.-0.5*u*u*(2.-u);
+    let d=t*t*t*(1./6.);
+    let near=a+b;
+    let far=c+d;
+    let lo=(i-0.5+b/near)*wide;
+    let hi=(i+1.5+d/far)*wide;
+    return near.y*(near.x*textureSampleLevel(foam_maps,pack_sampler,lo,level,0.)
+                  +far.x*textureSampleLevel(foam_maps,pack_sampler,vec2f(hi.x,lo.y),level,0.))
+          +far.y*(near.x*textureSampleLevel(foam_maps,pack_sampler,vec2f(lo.x,hi.y),level,0.)
+                  +far.x*textureSampleLevel(foam_maps,pack_sampler,hi,level,0.));
+}
+/// Foam on the water at a point that a pixel sees this wide: its share of the
+/// surface, how far it has come along x and z, and how milky the water is below.
+fn foam_lies(p:vec2f, pixel:f32)->vec4f {
+    let maps=frame.sheets[0];
+    if maps.w==0. { return vec4f(0.); }
+    let off=abs(p-frame.sheets[1].xy)/frame.sheets[1].z;
+    let away=max(max(off.x,off.y),1e-3);
+    let last=maps.w-1.;
+    // Each map holds twice the reach of the one before, and no cell gets much
+    // smaller than a pixel.
+    let level=max(log2(away)+1.,log2(pixel*maps.z));
+    let ends=1.-smoothstep(0.85,1.,away*exp2(-last));
+    if ends<=0. { return vec4f(0.); }
+    let l=clamp(level,0.,last);
+    let q=maps.xy+p*maps.z;
+    let near=foam_map(q,i32(l),level<0.5);
+    let sum=mix(near,foam_map(q,min(i32(l)+1,i32(last)),false),fract(l));
+    return vec4f(sum.x*ends,sum.yz,sum.w*ends);
+}
+/// Share under foam that was churned just now, near the eye.
+fn foam_churned(p:vec2f, pixel:f32)->f32 {
+    let maps=frame.sheets[0];
+    if maps.w==0. { return 0.; }
+    let off=abs(p-frame.sheets[1].xy)/frame.sheets[1].z;
+    let level=max(log2(max(max(off.x,off.y),1e-3))+1.,log2(pixel*maps.z));
+    let l=i32(clamp(level,0.,1.));
+    let at=(maps.xy+p*maps.z)*exp2(-f32(l))*(1./1024.);
+    return textureSampleLevel(foam_maps,pack_sampler,at,i32(maps.w)+l,0.).x*(1.-smoothstep(1.7,2.,level));
+}
+/// The water surface at a pixel, from the derivatives of its position.
+fn water_seen(s:Wet, dx:vec3f, dy:vec3f, runs:mat2x2f, edge:f32)->Water {
+    var w:Water;
+    w.p=s.p.xyz;
+    let wake=wake_at(w.p.xz,true);
+    let calm=smoothstep(0.02,0.5,s.p.w);
+    w.n=normalize(s.normal);
+    w.n=normalize(vec3f(w.n.x,w.n.y,w.n.z)-w.n.y*calm*vec3f(wake.y,0.,wake.z));
+    w.pixel=max(1e-5,sqrt(length(cross(dx,dy))));
+    let fresh=clamp(wake.w,0.,1.);
+    let lies=foam_lies(w.p.xz,w.pixel);
+    w.foam=1.-(1.-fresh)*(1.-lies.x);
+    // The lace is that of whoever has more of it.
+    let stirred=churn_come(w.p.xz);
+    if w.foam>0.002 { w.churned=clamp((1.-(1.-fresh)*(1.-foam_churned(w.p.xz,w.pixel)))/w.foam,0.,1.); }
+    let young=fresh>lies.x;
+    w.come=select(lies.yz,stirred.xy,young);
+    w.steps=mat2x2f(dx.xz,dy.xz);
+    w.apart=w.steps;
+    w.runs=runs;
+    if w.foam>0.002 && w.pixel<0.3 {
+        // Water that turns has drawn it out.
+        let e=max(0.14,2.*w.pixel);
+        let x=w.p.xz+vec2f(e,0.);
+        let z=w.p.xz+vec2f(0.,e);
+        var drawn:mat2x2f;
+        if young { drawn=mat2x2f(churn_come(x).xy,churn_come(z).xy); }
+        else { drawn=mat2x2f(foam_lies(x,w.pixel).yz,foam_lies(z,w.pixel).yz); }
+        drawn=mat2x2f((drawn[0]-w.come)/e,(drawn[1]-w.come)/e);
+        w.apart-=drawn*w.steps;
+        w.drawn=sqrt(dot(drawn[0],drawn[0])+dot(drawn[1],drawn[1]));
+    }
+    w.milk=stirred.z+lies.w;
+    let away=frame.eye.xyz-w.p;
+    w.range=length(away);
+    w.view=away/max(w.range,1e-6);
+    w.bed=normalize(s.bed.xyz);
+    w.depth=s.p.w;
+    w.edge=edge;
+    w.flow=s.flow;
+    let load=max(s.sediment,vec4f(0.))/max(s.bed.w,1e-6);
+    w.air=clamp(load.x,0.,1.);
+    w.silt=clamp(load.yzw,vec3f(0.),vec3f(1.));
+    w.sun=visibility_at(w.p,w.n);
+    w.uv=s.clip.xy*frame.viewport.zw;
+    w.z=s.clip.z;
+    return w;
+}
+@fragment fn wet_fs(s:Wet) -> @location(0) vec4f {
+    let dx=dpdx(s.p.xyz);
+    let dy=dpdy(s.p.xyz);
+    let edge=fwidth(s.p.w);
+    let runs=mat2x2f(dpdx(s.flow),dpdy(s.flow));
+    let brush=brush_at(s.p.xyz);
+    // Dry land. A `discard` would switch off the early depth test and shade
+    // the whole screen, so show what lies behind instead.
+    let cloud=haze_until(s.clip.xy*frame.viewport.zw,frame.phase.w/s.clip.z);
+    if s.p.w<=0.00001 {
+        let dry=textureLoad(behind,vec2i(s.clip.xy),0);
+        return vec4f(dry.rgb*cloud.a+cloud.rgb,dry.a);
+    }
+    let w=water_seen(s,dx,dy,runs,edge);
+    wet_here=s;
+    wet_steps=array<vec3f,2>(dx,dy);
+    if inspect_material() {
+        let under=textureSampleLevel(behind,behind_sampler,w.uv,0.).rgb;
+        let look=mix(under,vec3f(0.045,0.54,0.96)+w.silt,0.32);
+        return vec4f(look*cloud.a+cloud.rgb,brush);
+    }
+    // Clouds in front of the water, and not those behind it.
+    return vec4f(style_air(w.p,style_water(w))*cloud.a+cloud.rgb,brush);
+}
+
+// Terrain is a single-valued height field. Rasterize the same triangles used
+// for land_vs, including their LOD morph and the physical snow surface.
+// The mesh anchor is integral and the grid centres are at i + 1/2 on both axes.
+struct TrackVertex {
+    @builtin(position) clip:vec4f,
+    @location(0) height:f32
+}
+@vertex fn track_vs(c:PostCorner)->TrackVertex {
+    let a=post_of(c);
+    let xy=(a.point.xz-frame.track.xy)*(frame.track.z/frame.track.w)*vec2f(2.,-2.);
+    return TrackVertex(vec4f(xy,0.5,1.),weathered(a).point.y);
+}
+@fragment fn track_fs(t:TrackVertex)->@location(0) vec2f {
+    // Explicit validity distinguishes missing geometry from land at sea level.
+    return vec2f(t.height,1.);
+}
+
+struct Fullscreen {
+    @builtin(position) clip:vec4f,
+    @location(0) uv:vec2f,
+}
+@vertex fn full_vs(@builtin(vertex_index) i:u32) -> Fullscreen {
+    let uv = vec2f(f32((i<<1u)&2u),f32(i&2u));
+    return Fullscreen(vec4f(uv*vec2f(2.,-2.)+vec2f(-1.,1.),0.,1.),uv);
+}
+/// The sky as `style_sky` has it without a cloud, and the clouds before it. The air
+/// below them shines as the whole sky does, and as the haze before far land.
+fn deck_over(ray:vec3f)->vec3f {
+    let air=style_sky(ray);
+    sky_clear=1.;
+    let clear=style_sky(ray);
+    let base=frame.deck[6].x;
+    let up=max(ray.y,0.);
+    // The layer bends around the planet, or it would never reach the horizon.
+    const RADIUS=6.371e6;
+    let far=base/(up*0.5+sqrt(up*up*0.25+base/(2.*RADIUS)));
+    // Haze thins out over 1500 m, and hides what is far.
+    let through=exp(-frame.extinction.rgb*far*(1.-exp(-base/1500.))*1500./base);
+    let shows=frame.deck[7].x*smoothstep(-0.01,0.01,ray.y);
+    return mix(air,style_clouds(ray,clear,deck_seen(ray.xz*far),air,through),shows);
+}
+@fragment fn sky_fs(f:Fullscreen) -> @location(0) vec4f {
+    let ray = normalize(unproject(f.uv,0.001)-frame.eye.xyz);
+    var sky=vec3f(0.);
+    if frame.deck[7].x>0. { sky=deck_over(ray); } else { sky=style_sky(ray); }
+    return vec4f(sky+solar_disc(ray)+globe_stars(ray,sky),1.);
+}
+@fragment fn sky_gbuf_fs(f:Fullscreen) -> GbufferOut {
+    let ray = normalize(unproject(f.uv,0.001)-frame.eye.xyz);
+    var sky=vec3f(0.);
+    if frame.deck[7].x>0. { sky=deck_over(ray); } else { sky=style_sky(ray); }
+    return GbufferOut(vec4f(sky+solar_disc(ray)+globe_stars(ray,sky),1.),motion_sky_px(f.clip.xy,ray),vec4f(0.),vec4f(0.));
+}
+
+fn behind_at(uv:vec2f)->vec3f { return textureSampleLevel(behind,behind_sampler,uv,0.).rgb; }
+fn behind_depth(uv:vec2f)->f32 {
+    return textureLoad(behind_z,vec2i(clamp(uv*frame.viewport.xy,vec2f(0.),frame.viewport.xy-1.)),0);
+}
+/// Share of the light of things that thrown water before them lets through, or none where
+/// `shelter.wgsl` has found their shade.
+fn behind_shows(uv:vec2f)->f32 { return saturate(textureSampleLevel(behind,behind_sampler,uv,0.).a); }
+/// The style's display colour with the edit brush drawn over it.
+fn developed(uv:vec2f)->vec3f {
+    let brush=saturate(textureSampleLevel(behind,behind_sampler,uv,0.).a-1.);
+    return mix(saturate(style_finish(uv)),vec3f(1.,0.696,0.215),brush);
+}
+@fragment fn linear_fs(f:Fullscreen)->@location(0) vec4f {return vec4f(developed(f.uv),1.);}
+@fragment fn gamma_fs(f:Fullscreen)->@location(0) vec4f {
+    return vec4f(displayed(developed(f.uv),f.clip.xy),1.);
+}
+/// A number from 0 to 1 for each pixel, even among its neighbours (Jimenez 2014).
+fn pixel_dice(at:vec2f)->f32 { return fract(52.9829189*fract(dot(floor(at),vec2f(0.06711056,0.00583715)))); }
+/// Display codes of a linear colour for a target that does not convert.
+fn displayed(c:vec3f, at:vec2f)->vec3f {
+    // One code of triangular dither hides banding in the sky.
+    let h=pixel_dice(at);
+    return select(1.055*pow(c,vec3f(1./2.4))-0.055,12.92*c,c<=vec3f(0.0031308))+(h-0.5)/255.;
+}

@@ -1,0 +1,43 @@
+[package]
+name = "oxel-validation-scenes"
+description = "Small worlds for Oxel that rebuild published experiments"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+glam = { version = "0.33.12", features = ["bytemuck"] }
+rayon.workspace = true
+oxel-ground.workspace = true
+oxel-boat.workspace = true
+oxel-bodies.workspace = true
+oxel-bolts.workspace = true
+oxel-cloth.workspace = true
+oxel-hydro.workspace = true
+oxel-matter.workspace = true
+oxel-plants.workspace = true
+oxel-sea.workspace = true
+oxel-soil.workspace = true
+oxel-vehicle.workspace = true
+
+[dev-dependencies]
+libtest-mimic.workspace = true
+
+[[test]]
+name = "scenes"
+harness = false
+
+# The simulation uses the platform's math and reads the clock, so it drops the
+# two determinism bans. Cargo cannot inherit the rest of the workspace's table.
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+disallowed_methods = "allow"
+disallowed_types = "allow"
+unwrap_used = "warn"
