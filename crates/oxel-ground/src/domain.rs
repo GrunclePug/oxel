@@ -789,6 +789,14 @@ impl Domain {
     pub fn foam(&self) -> &oxel_sea::foam::Foam {
         &self.bed.foam
     }
+    /// How tyres, boots and hulls shape the ground.
+    pub fn marks(&self) -> &crate::Marks {
+        &self.bed.marks
+    }
+    /// They do so from now on.
+    pub fn set_marks(&mut self, marks: crate::Marks) {
+        self.bed.marks = marks;
+    }
     /// Waves that run on over the water when whoever made them has gone. Its
     /// [`wave`](Self::wave) lifts the water of a place over what the cells tell.
     pub fn swell(&self) -> &oxel_sea::swell::Swell {

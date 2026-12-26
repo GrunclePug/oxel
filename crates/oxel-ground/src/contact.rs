@@ -19,6 +19,7 @@ use oxel_soil::{
 use oxel_systems::{
     Body, Froth, GRAVITY, Push,
     ground::{self, Contact, Ground, Immersion, Reaction},
+    params::unit,
     skin::Skin,
 };
 use oxel_vehicle::{self as rig, Road, Rolling, Tread};
@@ -60,48 +61,40 @@ struct Bearing {
     area: f64,
 }
 
-/// How wheels, boots and hulls shape the ground that they press on.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Marks {
-    /// Thickness in m of the sheet of soil that slips along under a tread: 0.11 of the
-    /// radius, from the depth of a wheel of 13 cm in sand after each part of half a turn
-    /// on the spot (Sullivan and others 2011).
-    pub sheet: f64,
-    /// Share of the lug height that slipping rubber strips off clean dry sand.
-    /// It puts a stalled truck on its sills in about ten seconds of full
-    /// wheelspin, as drivers on dunes find.
-    pub lug_bite: f64,
-    /// How far out the soil that a load presses aside swells the ground, in half widths
-    /// of the load. The ridges beside a tyre in loose sand stand 0.3 times as high as the
-    /// rut is deep, with as much sand in them as the rut has lost (Ravichandran 2024).
-    pub spread: f64,
-    /// Farthest that soil gets from the edge of a load in m, where the ground beside it
-    /// has no room. What has found none by then stays there.
-    pub shoulder: f64,
-    /// Thickness of the soil over rock, in widths of the load, up to which the rock helps
-    /// to carry it. A thinner layer is held between the two and hardly gets out. The tilled
-    /// loam of a soil bin, 0.56 widths deep, still gives way as if it had no floor
-    /// (Naranjo 2013).
-    pub thin: f64,
-    /// Share of the soil under a braked tread that gets round the tyre to its sides. The
-    /// rest goes ahead of it, where the tyre comes over it again. Fitted to how deep a tyre
-    /// lies in dry sand at 71 and at 94 % of skid (Smith and Turnage 1975).
-    pub plough: f64,
-    /// Speed of tread and hub in m/s below which a wheel is at rest and digs no more. What
-    /// it still creeps is the noise of the solver, as in the laws of the wheel itself.
-    pub rests: f64,
-}
-impl Default for Marks {
-    fn default() -> Self {
-        Self {
-            sheet: 0.05,
-            lug_bite: 0.35,
-            spread: 5.,
-            shoulder: 1.,
-            thin: 0.5,
-            plough: 0.5,
-            rests: 0.01,
-        }
+oxel_systems::params! {
+    /// How wheels, boots and hulls shape the ground that they press on.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Marks {
+        /// How far out the soil beside a rut swells, in half widths of the tyre or boot.
+        /// Small makes steep walls, large a low and broad swell.
+        // The ridges beside a tyre in loose sand stand 0.3 times as high as the rut is deep,
+        // with as much sand in them as the rut has lost (Ravichandran 2024).
+        pub spread: f64 = 5., "width of the sides" [0.5..=12., "×", 0.5];
+        /// Farthest that soil gets from the edge of a tyre, boot or hull. What has found no
+        /// room by then stays there.
+        pub shoulder: f64 = 1., "reach of the sides" [0.2..=3., "m", 0.1];
+        /// How deep spinning wheels dig: the height of the lugs that they strip off with each
+        /// turn on clean dry sand.
+        // It puts a stalled truck on its sills in about ten seconds of full wheelspin, as
+        // drivers on dunes find.
+        pub lug_bite: f64 = 0.35, "digging of spinning wheels" [0.0..=1., unit::PERCENT, 0.05];
+        /// Thickness of the soil that slips along under a tread. More digs faster.
+        // 0.11 of the radius, from the depth of a wheel of 13 cm in sand after each part of
+        // half a turn on the spot (Sullivan and others 2011).
+        pub sheet: f64 = 0.05, "soil dragged along" [0.0..=0.2, "m", 0.01];
+        /// Share of the soil under a braked wheel that gets out to its sides. The rest piles up
+        /// ahead of it.
+        // Fitted to how deep a tyre lies in dry sand at 71 and at 94 % of skid (Smith and
+        // Turnage 1975).
+        pub plough: f64 = 0.5, "soil beside braked wheels" [0.0..=1., unit::PERCENT, 0.05];
+        /// Soil over rock or a road that is thinner than this hardly gives way, in widths of
+        /// the tyre or boot.
+        // It is held between the two and hardly gets out. The tilled loam of a soil bin, 0.56
+        // widths deep, still gives way as if it had no floor (Naranjo 2013).
+        pub thin: f64 = 0.5, "firm above rock" [0.05..=2., "×", 0.05];
+        /// Speed of tread and hub in m/s below which a wheel is at rest and digs no more. What
+        /// it still creeps is the noise of the solver, as in the laws of the wheel itself.
+        pub rests: f64 = 0.01;
     }
 }
 impl Marks {
@@ -1684,7 +1677,7 @@ impl SplashDomain for Coupling {
 }
 
 #[cfg(test)]
-mod ruts;
+mod rut_tests;
 #[cfg(test)]
 mod tests {
     use super::*;

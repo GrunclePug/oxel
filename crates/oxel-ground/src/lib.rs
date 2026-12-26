@@ -65,6 +65,7 @@ mod sunk;
 mod wade;
 pub use api::*;
 pub use blown::{Cover, Covering};
+pub use contact::Marks;
 pub(crate) use domain::Sea;
 pub use domain::{Cells, Domain, LONGEST_TICK};
 pub use mesh::{MeshPatch, POSTS, Piece, QUADS};

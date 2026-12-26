@@ -18,7 +18,7 @@ use glam::{DMat3, DQuat, DVec3};
 use oxel_bodies::Bodies;
 use oxel_drift::Drifts;
 use oxel_ground::{
-    Brush, Domain, Falling, Guest, Location, Stream, View, Wind,
+    Brush, Domain, Falling, Guest, Location, Marks, Stream, View, Wind,
     sky::outlook::Clouds,
     systems::{
         self, Body,
@@ -292,8 +292,9 @@ pub struct Field {
     planet: Tuned<Covering>,
     covered: u64,
     nature: Tuned<Nature>,
-    /// Which news of `nature` the worlds have.
-    weighed: u64,
+    marks: Tuned<Marks>,
+    /// Which news of `nature` and `marks` the worlds have.
+    weighed: [u64; 2],
 }
 
 impl Field {
@@ -368,7 +369,8 @@ impl Field {
             planet: planet.0,
             covered: 0,
             nature: Tuned::default(),
-            weighed: 0,
+            marks: Tuned::default(),
+            weighed: [0; 2],
         };
         field.settle(site, craft);
         field
@@ -377,7 +379,7 @@ impl Field {
     fn reset(&mut self, map: &'static Map, site: &'static Site) {
         let craft = stays(self.crafts[self.helm].0, site);
         (self.world, self.crafts, self.woods) = begin(map, site, self.seed);
-        (self.pull, self.weighed) = (pull(&self.world), 0);
+        (self.pull, self.weighed) = (pull(&self.world), [0; 2]);
         self.overhead = Overhead::default();
         self.bumps = Bumps::default();
         self.home = None;
@@ -491,16 +493,19 @@ impl Field {
         self.stale = true;
         self.cover();
     }
-    /// Tells the worlds how strongly they pull, if that has changed.
+    /// Tells the worlds how strongly they pull and how their ground gives way, if that has
+    /// changed.
     fn weigh(&mut self) {
-        // An experiment keeps the gravity that it was measured in.
-        if !self.nature.news(&mut self.weighed) || self.report.site.show.is_some() {
+        let pulls = self.nature.news(&mut self.weighed[0]);
+        // An experiment keeps the gravity and the ground that it was measured with.
+        if !(self.marks.news(&mut self.weighed[1]) || pulls) || self.report.site.show.is_some() {
             return;
         }
         let home = self.home.iter_mut().map(|h| (&mut h.world, &h.pull));
         for (world, pull) in home.chain([(&mut self.world, &self.pull)]) {
             let port = world.ports().gravity;
             *world.graph_mut().edit(&port) = pull.times(self.nature.gravity);
+            world.set_marks(*self.marks);
         }
     }
     /// The ship that the player flies has come to other ground. What is on the map
@@ -514,7 +519,7 @@ impl Field {
                 let bodies = Bodies::join(&mut world);
                 ship.1.launch(&mut world, &bodies);
                 let drifts = Some(Drifts::join(&mut world));
-                self.weighed = 0;
+                self.weighed = [0; 2];
                 Left {
                     pull: pull(&world),
                     world: *world,
@@ -842,6 +847,9 @@ impl Params for Planet {
 impl Params for Field {
     fn params(&mut self, to: &mut Walk<'_>) {
         to.group("clouds", |to| self.heaven.params(to));
+        to.group("ground", |to| {
+            to.group("ruts", |to| self.marks.params(to));
+        });
         for card in FLEET {
             let away = self.home.iter_mut().flat_map(|h| &mut h.crafts);
             let here = self.crafts.iter_mut().chain(away).chain(&mut self.yard);
@@ -1268,6 +1276,21 @@ mod tests {
         assert_eq!([&field.world, home].map(down), [2. * systems::GRAVITY; 2]);
         field.travel(Move::Home);
         assert_eq!(down(&field.world), 2. * systems::GRAVITY);
+    }
+    /// Each new world gives way as it was turned, but an experiment as it was measured.
+    #[test]
+    fn ruts_that_were_turned_are_turned_in_each_world() {
+        let find = |key| crate::maps::find(key).unwrap();
+        let mut field = Field::new(find("lake"), &find("lake").sites[0], 42, None);
+        let path = "ground/ruts/width of the sides";
+        let order = Order::Set(path.into(), Value::Number(2.));
+        assert_eq!(field.tune(&order), []);
+        for (map, wide) in [("lake", 2.), ("hall", 5.), ("grounds", 2.)] {
+            field.command(vec![Command::Reset(find(map), &find(map).sites[0])]);
+            field.command(vec![orders(false)]);
+            field.step(DT);
+            assert_eq!(field.world.marks().spread, wide, "{map}");
+        }
     }
     #[test]
     fn nobody_gets_out_of_a_crate_into_the_next() {

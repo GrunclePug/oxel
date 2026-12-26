@@ -1,5 +1,6 @@
 //! What one wheel or one boot leaves behind on each kind of ground.
-use crate::{CELL, Column, Contact, Controls, Domain, Location};
+use crate::{CELL, Column, Contact, Controls, Domain, Location, Marks};
+use oxel_systems::params::{Board, Order, Tuned, Value};
 use oxel_vehicle::rigid::{CORNER_WEIGHT, Carriage, Drive, GRAVITY, RADIUS};
 
 /// Width in m of the finer cells under a load.
@@ -77,7 +78,10 @@ fn heights(w: &Domain, along: [f64; 2]) -> Vec<[f64; 2]> {
 
 /// One wheel of the pickup rolls over a bed at this speed and slip, there and back as
 /// often as it passes.
-fn drive(bed: Column, dt: f64, [speed, slip]: [f64; 2], passes: usize) -> Track {
+fn drive(bed: Column, dt: f64, how: [f64; 2], passes: usize) -> Track {
+    drive_with(Marks::default(), bed, dt, how, passes)
+}
+fn drive_with(marks: Marks, bed: Column, dt: f64, [speed, slip]: [f64; 2], passes: usize) -> Track {
     // It starts at zero and goes the other way at a speed below that.
     let ahead = speed.signum();
     let ends = [-1.1 * ahead, 5. * ahead];
@@ -88,6 +92,7 @@ fn drive(bed: Column, dt: f64, [speed, slip]: [f64; 2], passes: usize) -> Track 
         Carriage::held(CORNER_WEIGHT, 0., 0.),
     );
     w.set_imprints_enabled(false);
+    w.set_marks(marks);
     let run = |w: &mut Domain, carriage: Carriage, seconds: f64| {
         *w.carriage_mut().unwrap() = carriage;
         for _ in 0..(seconds / dt).round() as usize {
@@ -318,4 +323,38 @@ fn a_locked_wheel_at_rest_does_not_dig() {
     *w.carriage_mut().unwrap() = Carriage::held(CORNER_WEIGHT, 1e-3, 0.);
     (0..300).for_each(|_| w.step(1. / 60., Controls::default()));
     assert_eq!(w.diagnostics().dug_m3, dug);
+}
+
+/// Somebody turns each number of the menu to both of its ends.
+#[test]
+fn no_end_of_a_parameter_breaks_a_rut() {
+    let mut board = Board::default();
+    board.read(&mut Tuned::new(Marks::default()));
+    assert!(board.rows.len() == 6 && board.astray().next().is_none());
+    let usual = drive(sand(), 1. / 60., [2., 0.4], 1);
+    std::thread::scope(|s| {
+        for row in &board.rows {
+            let usual = &usual;
+            s.spawn(move || {
+                for end in row.spec.range {
+                    let mut marks = Tuned::new(Marks::default());
+                    let turn = Order::Set(row.path.clone(), Value::Number(end));
+                    assert_eq!(turn.obey(&mut marks), []);
+                    for slip in [0.4, -0.7] {
+                        let t = drive_with(*marks, sand(), 1. / 60., [2., slip], 1);
+                        let (path, depth, gained) = (&row.path, t.depth(), t.gained);
+                        assert!(
+                            depth < 0.3 && t.shoulder() < 0.3 && gained.abs() < 0.02,
+                            "{path} at {end}, slip {slip}: {depth} m, {gained} m³"
+                        );
+                    }
+                    if row.path == "width of the sides" {
+                        let turned = drive_with(*marks, sand(), 1. / 60., [2., 0.4], 1);
+                        let more = turned.shoulder() > usual.shoulder();
+                        assert_eq!(more, end < 5., "{} m", turned.shoulder());
+                    }
+                }
+            });
+        }
+    });
 }
