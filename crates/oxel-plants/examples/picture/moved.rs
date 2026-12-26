@@ -64,7 +64,7 @@ fn frame(world: &Domain, forest: &Forest) -> RgbImage {
         });
     }
     let sides = [SIDES[0], SIDES[1], 0.3 * SIDES[2]].map(|v| v as f32);
-    look(&things, sides, 16., 0.3, None)
+    look(&things, &Eye::afar(sides, 16., 0.3, false), GRASS)
 }
 
 /// A tree in a meadow of loam, what is done to it, and when it is looked at, s.

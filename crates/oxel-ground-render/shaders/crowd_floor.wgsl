@@ -1,0 +1,433 @@
+// Plants, litter and stones by the ten thousand. They lie on the card tile by tile. Each frame
+// it picks those that show by itself, how fine, and how large each of them still is.
+struct FloorMaps { fine: vec4f, wide: vec4f, pressed: array<vec4f,2>, under: vec4f, moved: vec4i }
+struct FloorView {
+    sides: array<vec4f,4>, // of the picture, their normals inwards
+    base: vec4f,   // xz of the corner of tile 0, width of a tile, metres of a pixel a metre away
+    wind: vec4f,   // m/s along x and z, and how far it has come
+    more: vec4f,   // seconds, share of all plants that is wanted, metres of detail that count
+                   // as one, count of chunks
+}
+struct FloorKind {
+    size: vec4f,   // radius, height, 0 for plants 1 for cloths 2 for stiff things, its first cut
+    reach: vec4f,  // whole up to this distance, gone at this one, m, and the same for its pieces
+    look: vec4f,   // roughness, light let through over light sent back, 1 if it throws shadows,
+                   // how much wider it may grow for those that went
+    dyes: array<vec4f,2>, // colours that its picture is multiplied with, by dice
+    lush: vec4f,   // another one where it is always damp, and how much its cuts are
+}
+struct FloorCut { first:u32, count:u32, base:i32, until:f32 }
+struct Picked {
+    at: vec4f,     // its foot and its size across
+    more: vec4f,   // turn, size along Y, share of its pieces that is left, how much wider those are
+    tilt: vec2f,   // rise of the ground along x and z
+    bits: u32,     // kind, dice of its colour, open sky, damp
+    bin: u32,
+}
+const FLOOR_BINS=256u; // for each view: kinds times four cuts
+const FLOOR_VIEW=128u;
+const FLOOR_ROOM=262144u;
+struct FloorCounts {
+    all: atomic<u32>,
+    spare: array<u32,7>,
+    many: array<atomic<u32>,FLOOR_BINS>,
+    first: array<u32,FLOOR_BINS>,
+    done: array<atomic<u32>,FLOOR_BINS>,
+}
+struct FloorDraw { count:u32, copies:u32, first:u32, base:i32, begin:u32 }
+
+@group(1) @binding(0) var<uniform> floor_maps: FloorMaps;
+@group(1) @binding(1) var<uniform> floor_view: FloorView;
+@group(1) @binding(2) var<storage,read> floor_kinds: array<FloorKind>;
+@group(1) @binding(3) var floor_ground: texture_2d_array<f32>;
+@group(1) @binding(4) var floor_pressed: texture_2d_array<f32>;
+
+@group(2) @binding(0) var<storage,read> floor_plants: array<u32>;
+@group(2) @binding(1) var<storage,read> floor_chunks: array<vec4i>;
+@group(2) @binding(2) var<storage,read> floor_cuts: array<FloorCut>;
+@group(2) @binding(3) var<storage,read_write> floor_picked: array<Picked>;
+@group(2) @binding(4) var<storage,read_write> floor_order: array<u32>;
+@group(2) @binding(5) var<storage,read_write> floor_counts: FloorCounts;
+@group(2) @binding(6) var<storage,read_write> floor_draws: array<FloorDraw>;
+
+/// The drawn ground, as `floor_under_fs` has it, between the middles of four texels.
+fn floor_lies(p:vec2f)->vec4f {
+    var map=floor_maps.fine;
+    var layer=0;
+    let away=abs(p-map.xy)*map.z;
+    if max(away.x,away.y)>0.5*map.w-2. { map=floor_maps.wide; layer=1; }
+    let at=(p-map.xy)*map.z+0.5*map.w-0.5;
+    let low=floor(at);
+    let t=at-low;
+    let last=vec2i(i32(map.w)-1);
+    if any(low<vec2f(0.)) || any(low>=vec2f(last)) { return vec4f(0.); }
+    let i=vec2i(low);
+    let a=textureLoad(floor_ground,i,layer,0);
+    let b=textureLoad(floor_ground,i+vec2i(1,0),layer,0);
+    let c=textureLoad(floor_ground,i+vec2i(0,1),layer,0);
+    let d=textureLoad(floor_ground,i+vec2i(1,1),layer,0);
+    if max(max(a.w,b.w),max(c.w,d.w))>=0. { return vec4f(0.); }
+    return mix(mix(a,b,t.x),mix(c,d,t.x),t.y);
+}
+fn floor_press_in(at:vec2f, layer:i32)->vec4f {
+    let low=floor(at);
+    let t=at-low;
+    let i=vec2i(low);
+    let a=textureLoad(floor_pressed,i,layer,0);
+    let b=textureLoad(floor_pressed,i+vec2i(1,0),layer,0);
+    let c=textureLoad(floor_pressed,i+vec2i(0,1),layer,0);
+    let d=textureLoad(floor_pressed,i+vec2i(1,1),layer,0);
+    return mix(mix(a,b,t.x),mix(c,d,t.x),t.y);
+}
+/// What presses there: how high something may stand, which way it lies, how much is crushed.
+fn floor_press_at(p:vec2f)->vec4f {
+    var s=vec4f(1.,0.,0.,0.);
+    let wide=floor_maps.pressed[1];
+    let last=0.5*wide.w-1.;
+    let q=(p-wide.xy)*wide.z;
+    let fine=floor_maps.pressed[0];
+    let r=(p-fine.xy)*fine.z;
+    // The fine map passes into the wide one on its last metres.
+    let near=saturate((0.5*fine.w-2.-max(abs(r.x),abs(r.y)))/48.);
+    if near<1. && max(abs(q.x),abs(q.y))<last { s=floor_press_in(q+last+0.5,1); }
+    if near>0. { s=mix(s,floor_press_in(r+0.5*fine.w-0.5,0),near); }
+    return s;
+}
+/// Ranks near the edge are on their way out, over so much of those that are left.
+const FLOOR_SOFT=0.2;
+fn floor_left(keep:f32, rank:f32)->f32 {
+    let soft=max(FLOOR_SOFT*keep,1e-4);
+    return saturate((keep+soft-rank)/soft);
+}
+/// The same for the pieces of one. The first ones stay as long as it is there at all.
+fn floor_piece(keep:f32, rank:f32)->f32 {
+    return select(floor_left(keep,rank),1.,rank<0.005);
+}
+/// The maps of the ground end there, so everything has to be gone by then.
+fn floor_end(far:f32)->f32 { return 1.-smoothstep(165.,205.,far); }
+/// Share of all that is left at a distance. What stays grows, so that it covers as much.
+fn floor_keeps(reach:vec4f, far:f32)->f32 {
+    return pow(min(1.,reach.x/max(far,1e-3)),1.6)*(1.-smoothstep(0.6*reach.y,reach.y,far));
+}
+fn floor_put(p:Picked) {
+    let i=atomicAdd(&floor_counts.all,1u);
+    if i>=FLOOR_ROOM { return; }
+    floor_picked[i]=p;
+    atomicAdd(&floor_counts.many[p.bin],1u);
+}
+@compute @workgroup_size(64) fn floor_pick(@builtin(workgroup_id) line_at:vec3u, @builtin(local_invocation_index) own:u32) {
+    let line=line_at.x+line_at.y*32768u;
+    if line>=u32(floor_view.more.w) { return; }
+    let chunk=floor_chunks[line];
+    if own>=u32(chunk.w) { return; }
+    let wide=floor_view.base.z;
+    let corner=floor_view.base.xy+vec2f(chunk.xy)*wide;
+    let eye=frame.eye.xyz;
+    let place=3u*(u32(chunk.z)+own);
+    let a=floor_plants[place];
+    let b=floor_plants[place+1u];
+    let c=floor_plants[place+2u];
+    let at=corner+vec2f(f32(a&0xffffu),f32(a>>16u))*(wide/65536.);
+    let number=b&255u;
+    let kind=floor_kinds[number];
+    let rank=f32(c&0xffffu)/65535./max(floor_view.more.y,1e-3);
+    // On a finer screen or in a longer lens as much is lost in a pixel farther away.
+    let zoom=floor_view.more.z;
+    let flat=distance(at,eye.xz);
+    let away=flat*zoom;
+    let ends=floor_end(flat);
+    if away>=kind.reach.y || rank>=floor_keeps(kind.reach,away)*ends*(1.+FLOOR_SOFT) { return; }
+    let lies=floor_lies(at);
+    if lies.w>=0. { return; }
+    let foot=vec3f(at.x,lies.x,at.y);
+    let far=distance(foot,eye);
+    let keep=floor_keeps(kind.reach,far*zoom)*ends;
+    let dice=f32(b>>24u)/255.;
+    let grown=f32((b>>16u)&255u)*0.01;
+    // Where the ground was torn there is nothing left, but stones.
+    let torn=select(1.-smoothstep(0.15,0.45,-1.-lies.w+0.2*dice),1.,kind.size.z>1.5);
+    // What lies there floats away, and what stands drowns as the water closes over it.
+    let deep=lies.z/select(max(kind.size.y*grown,0.05),0.08,kind.size.z>0.5);
+    let dry=select(1.-smoothstep(0.4,1.2,deep),1.,kind.size.z>1.5);
+    let stays=grown*torn*dry;
+    let left=stays*floor_left(keep,rank);
+    // Those that stay cover for the others: a cloth for whoever looks down, and what stands also
+    // for whoever looks at it from the side.
+    let stands=kind.size.z<0.5;
+    let gone=1./max(keep,0.01);
+    let across=left*min(pow(gone,select(0.5,0.6,stands)),kind.look.w);
+    let high=left*select(1.,min(pow(gone,0.2),1.5),stands);
+    if stays<=0.01 || lies.y>kind.size.y*grown { return; }
+    var p:Picked;
+    p.bits=number|((b>>24u)<<8u)|(c&0xffff0000u);
+    p.tilt=vec2f(0.);
+    if kind.size.z>0.5 && far<60. {
+        let e=clamp(0.5*kind.size.x*grown,0.15,0.8);
+        let x=floor_lies(at+vec2f(e,0.));
+        let z=floor_lies(at+vec2f(0.,e));
+        if x.w<0. && z.w<0. { p.tilt=clamp((vec2f(x.x,z.x)-lies.x)/e,vec2f(-1.5),vec2f(1.5)); }
+    }
+    let turn=f32((b>>8u)&255u)*(6.2831853/256.);
+    let pixel=floor_view.base.w*far;
+    // How many of its pieces show there, or how fine a stiff thing is.
+    var pieces=1.-saturate((far*zoom-kind.reach.z)/max(kind.reach.w-kind.reach.z,1.));
+    let first=u32(kind.size.w);
+    let last=u32(kind.lush.w)-1u;
+    var cut=0u;
+    for(var i=0u;i<last;i++) {
+        let until=floor_cuts[first+i+1u].until;
+        if kind.size.z>1.5 { cut+=u32(pixel>floor_cuts[first+i].until*grown); }
+        else { cut+=u32(pieces*(1.+FLOOR_SOFT)<=until); }
+    }
+    let middle=foot+vec3f(0.,0.5*kind.size.y*high,0.);
+    let radius=max(kind.size.x*across,0.5*kind.size.y*high)*1.2+0.2;
+    var seen=left>0.01;
+    for(var i=0;i<4;i++) {
+        seen=seen && dot(floor_view.sides[i],vec4f(middle,1.))>-radius;
+    }
+    if seen {
+        p.at=vec4f(foot,across);
+        p.more=vec4f(turn,high,pieces,mix(1.7,1.,pieces));
+        p.bin=number*4u+min(cut,last);
+        floor_put(p);
+    }
+    // Shadows, near by and coarser. They fade in with the size of what throws them.
+    if kind.look.z>0. && flat<30. {
+        let dark=stays*floor_left(1.-smoothstep(10.,30.,flat),rank);
+        if dark>0.01 {
+            p.at=vec4f(foot,dark);
+            p.more=vec4f(turn,dark,pieces,mix(1.7,1.,pieces));
+            p.bin=FLOOR_VIEW+number*4u+min(cut+1u+u32(flat>8.),last);
+            floor_put(p);
+        }
+    }
+}
+/// Where each bin begins, and what the card shall draw of it.
+@compute @workgroup_size(1) fn floor_count() {
+    var sum=0u;
+    for(var i=0u;i<FLOOR_BINS;i++) {
+        floor_counts.first[i]=sum;
+        let kind=floor_kinds[(i&(FLOOR_VIEW-1u))/4u];
+        let many=atomicLoad(&floor_counts.many[i]);
+        var draw:FloorDraw;
+        if many>0u {
+            let cut=floor_cuts[u32(kind.size.w)+(i&3u)];
+            draw=FloorDraw(cut.count,many,cut.first,cut.base,0u);
+        }
+        floor_draws[i]=draw;
+        sum+=many;
+    }
+}
+@compute @workgroup_size(64) fn floor_sort(@builtin(global_invocation_id) id:vec3u) {
+    if id.x>=min(atomicLoad(&floor_counts.all),FLOOR_ROOM) { return; }
+    let bin=floor_picked[id.x].bin;
+    floor_order[floor_counts.first[bin]+atomicAdd(&floor_counts.done[bin],1u)]=id.x;
+}
+
+@group(2) @binding(0) var<storage,read> floor_shown: array<Picked>;
+@group(2) @binding(1) var<storage,read> floor_sorted: array<u32>;
+@group(2) @binding(2) var<storage,read> floor_firsts: array<u32>; // `FloorCounts` in words
+@group(2) @binding(3) var<uniform> floor_bin: vec4u;
+@group(2) @binding(4) var floor_pages: texture_2d_array<f32>;
+@group(2) @binding(5) var floor_slopes: texture_2d_array<f32>;
+@group(2) @binding(6) var floor_sampler: sampler;
+struct FloorIn {
+    @location(0) place:vec4i,  // in 1/8192 m, and the rank of its piece
+    @location(1) foot:vec2i,   // of the piece
+    @location(2) uv:vec2f,
+    @location(3) normal:vec4f,
+    @location(4) dice:vec4u,   // how far it bends, open to the sky, dice of the piece, page
+}
+struct FloorOut {
+    @builtin(position) @invariant clip:vec4f,
+    @location(0) p:vec3f,
+    @location(1) @interpolate(perspective,centroid) normal:vec3f,
+    @location(2) @interpolate(perspective,centroid) uv:vec2f,
+    @location(3) @interpolate(perspective,centroid) open:f32,
+    @location(4) @interpolate(flat) bits:u32,
+    @location(5) @interpolate(flat) page:u32, // and dice of the piece
+}
+fn floor_dice(i:vec2i)->f32 {
+    var h=bitcast<u32>(i.x)*0x9e3779b1u^bitcast<u32>(i.y)*0x85ebca77u;
+    h=(h^(h>>15u))*0x2c1b3c6du;
+    h=(h^(h>>12u))*0x297a2d39u;
+    return f32((h^(h>>15u))>>8u)*(1./16777216.);
+}
+/// Even waves from 0 to 1, about so wide.
+fn floor_waves(p:vec2f)->f32 {
+    let low=floor(p);
+    let t=p-low;
+    let s=t*t*(3.-2.*t);
+    let i=vec2i(low);
+    return mix(mix(floor_dice(i),floor_dice(i+vec2i(1,0)),s.x),
+               mix(floor_dice(i+vec2i(0,1)),floor_dice(i+vec2i(1,1)),s.x),s.y);
+}
+struct FloorPlace { p:vec3f, n:vec3f }
+fn floor_place(a:FloorIn, own:Picked)->FloorPlace {
+    let kind=floor_kinds[own.bits&255u];
+    let turn=vec2f(cos(own.more.x),sin(own.more.x));
+    let raw=vec3f(a.place.xyz)*(1./8192.);
+    var root=vec2f(a.foot)*(1./8192.);
+    let rank=f32(a.place.w)*(1./32767.);
+    let plant=kind.size.z<0.5;
+    var p=raw;
+    let left=floor_piece(own.more.z,rank);
+    if plant {
+        // A piece shrinks to its foot, and those that stay get wider.
+        let arm=raw-vec3f(root.x,0.,root.y);
+        p=vec3f(root.x,0.,root.y)+arm*vec3f(own.more.w,1.,own.more.w)*left;
+    } else {
+        p.y*=select(1.,left,rank>0.);
+        if rank>0. && left<=0. { return FloorPlace(own.at.xyz,vec3f(0.,1.,0.)); }
+        root=p.xz;
+    }
+    let size=vec3f(own.at.w,own.more.y,own.at.w);
+    p*=size;
+    root*=own.at.w;
+    var flat=vec2f(turn.x*p.x-turn.y*p.z,turn.y*p.x+turn.x*p.z);
+    let foot=vec2f(turn.x*root.x-turn.y*root.y,turn.y*root.x+turn.x*root.y);
+    var n=vec3f(turn.x*a.normal.x-turn.y*a.normal.z,a.normal.y,turn.y*a.normal.x+turn.x*a.normal.z);
+    var ground=own.at.y;
+    var up=p.y;
+    if kind.size.z>1.5 {
+        ground+=dot(own.tilt,flat);
+        // As far as it leans, its corners go to the side.
+        flat-=own.tilt*up*0.7;
+        n=normalize(vec3f(n.xz-own.tilt*n.y,n.y+dot(own.tilt,n.xz)).xzy);
+        return FloorPlace(vec3f(own.at.x+flat.x,ground+up,own.at.z+flat.y),n);
+    }
+    let lies=floor_lies(own.at.xz+foot);
+    if lies.w<0. { ground=lies.x; }
+    n=normalize(vec3f(n.x-own.tilt.x*n.y,n.y,n.z-own.tilt.y*n.y));
+    // What touches it lays it over: its stems keep their length.
+    let press=floor_press_at(own.at.xz+foot);
+    let tall=max(kind.size.y*own.more.y,0.01);
+    let stands=clamp(press.x/tall,0.03,1.);
+    if plant {
+        let laid=sqrt(1.-stands*stands);
+        flat+=press.yz*(up*0.85*laid);
+        // Without a way to go it is spread to all sides.
+        flat+=(flat-foot)*(0.35*laid);
+        n=normalize(n+vec3f(press.y,0.,press.z)*(0.5*laid));
+        // Gusts run across it with the wind, and each piece trembles in them.
+        let wind=length(floor_view.wind.xy);
+        let bends=f32(a.dice.x)*(1./255.)*left;
+        if wind>0.05 && bends>0. {
+            let way=floor_view.wind.xy/wind;
+            let q=own.at.xz-floor_view.base.xy-floor_view.wind.zw;
+            let gust=0.6*floor_waves(q*0.16)+0.4*floor_waves(q*0.47+17.);
+            let blows=wind*(0.35+1.5*gust);
+            let pushed=blows*blows/(blows*blows+45.);
+            let own_beat=6.2832*(f32(a.dice.z)*(1./255.)+f32((own.bits>>8u)&255u)*0.37);
+            let time=floor_view.more.x;
+            let shakes=0.10*pushed*sin(time*(7.+0.02*f32(a.dice.z))+own_beat)+0.05*min(blows,3.)*0.3*sin(time*2.3+own_beat);
+            let out=bends*tall*stands*(0.75*pushed+shakes);
+            flat+=way*out;
+            flat+=vec2f(-way.y,way.x)*bends*tall*stands*0.06*pushed*sin(time*5.1+1.7*own_beat);
+            up-=0.5*out*out/tall;
+        }
+        up*=stands;
+    } else {
+        up*=mix(1.,stands,step(0.03,tall));
+        // Far away the ground and a cloth on it would flicker through each other.
+        up+=0.004+0.0012*distance(own.at.xyz,frame.eye.xyz);
+    }
+    return FloorPlace(vec3f(own.at.x+flat.x,ground+up,own.at.z+flat.y),n);
+}
+fn floor_own(i:u32)->Picked { return floor_shown[floor_sorted[floor_firsts[8u+FLOOR_BINS+floor_bin.x]+i]]; }
+fn floor_corner(a:FloorIn, i:u32)->FloorOut {
+    let own=floor_own(i);
+    let at=floor_place(a,own);
+    var o:FloorOut;
+    o.p=at.p;
+    o.normal=at.n;
+    o.clip=frame.view_proj*vec4f(at.p,1.);
+    o.uv=a.uv;
+    o.open=f32(a.dice.y)*(1./255.);
+    o.bits=own.bits;
+    o.page=(a.dice.w&127u)|(a.dice.z<<8u);
+    return o;
+}
+@vertex fn floor_vs(a:FloorIn, @builtin(instance_index) i:u32)->FloorOut { return floor_corner(a,i); }
+
+struct FloorShade {
+    @builtin(position) clip:vec4f,
+    @location(0) uv:vec2f,
+    @location(1) @interpolate(flat) page:u32,
+}
+@vertex fn floor_shadow_vs(a:FloorIn, @builtin(instance_index) i:u32)->FloorShade {
+    return FloorShade(shadow_clip(floor_place(a,floor_own(i)).p),a.uv,a.dice.w&127u);
+}
+@fragment fn floor_shadow_fs(s:FloorShade) {
+    if textureSample(floor_pages,floor_sampler,s.uv,i32(s.page)).a<0.5 { discard; }
+}
+/// How much of a pixel it covers. An edge is as sharp as the pixels, wherever the eye is.
+fn floor_covers(s:FloorOut)->f32 {
+    let a=textureSample(floor_pages,floor_sampler,s.uv,i32(s.page&255u)).a;
+    return saturate((a-0.5)/max(fwidth(a),0.05)+0.5);
+}
+/// Only the depth. What is hidden behind other blades is never lit after that.
+@fragment fn floor_cover_fs(s:FloorOut)->@builtin(sample_mask) u32 {
+    let few=(1u<<u32(round(floor_covers(s)*4.)))-1u;
+    let turn=(s.page>>10u)&3u;
+    let mask=((few<<turn)|(few>>(4u-turn)))&15u;
+    if mask==0u { discard; }
+    return mask;
+}
+fn floor_material(s:FloorOut)->Material {
+    let kind=floor_kinds[s.bits&255u];
+    let page=i32(s.page&255u);
+    let eye=frame.eye.xyz-s.p;
+    let far=length(eye);
+    let dx=dpdx(s.p); let dy=dpdy(s.p);
+    let du=dpdx(s.uv); let dv=dpdy(s.uv);
+    var n=normalize(s.normal);
+    let outer=n;
+    // Schüler 2006, for either side of a sheet.
+    let across=cross(dy,n); let along=cross(n,dx);
+    let right=across*du.x+along*dv.x;
+    let down=across*du.y+along*dv.y;
+    let side=select(-1.,1.,dot(cross(dx,dy),n)>0.);
+    let scale=side*inverseSqrt(max(max(dot(right,right),dot(down,down)),1e-20));
+    let slope=2.*textureSample(floor_slopes,floor_sampler,s.uv,page).xy-1.;
+    let relief=mix(1.,0.35,smoothstep(8.,40.,far));
+    n=normalize(n+relief*scale*(slope.x*right-slope.y*down));
+    let tint=f32((s.bits>>8u)&255u)*(1./255.);
+    let sky=f32((s.bits>>16u)&255u)*(1./255.);
+    let damp=f32(s.bits>>24u)*(1./255.);
+    let piece=f32(s.page>>8u)*(1./255.);
+    var colour=textureSample(floor_pages,floor_sampler,s.uv,page).rgb;
+    colour*=mix(kind.dyes[0].rgb,kind.dyes[1].rgb,saturate(tint+0.35*(piece-0.5)));
+    colour*=mix(vec3f(1.),kind.lush.rgb,damp);
+    var m=material(colour,kind.look.x,0.,n);
+    m.owner=OCCLUDERS;
+    m.kind=SURFACE_TREE;
+    m.outer=outer;
+    // Between the blades it is dark.
+    m.open=mix(0.45,1.,sky)*mix(0.35,1.,s.open);
+    m.wet=rain_on(n.y);
+    let through=kind.look.y;
+    if through>0. {
+        m.kind=SURFACE_CROWN;
+        m.albedo*=mix(0.55,1.,s.open);
+        let near=1.-smoothstep(12.,40.,far);
+        let face=cross(dy,dx);
+        let shows=dot(face,eye)*dot(face,frame.sun.xyz);
+        let size=length(face)*far*length(face)+1e-20;
+        let behind=near*(1.-smoothstep(-0.25,0.1,shows/size));
+        m.sun=1.-0.7*behind;
+        let past=saturate(dot(-n,frame.sun.xyz))*(1.-behind)+behind;
+        m.through=m.albedo*vec3f(1.15,1.1,0.5)*through;
+        m.through_sun=past*0.6*s.open;
+    }
+    return m;
+}
+@fragment fn floor_fs(s:FloorOut)->@location(0) vec4f {
+    return shade_solid(floor_material(s),s.p,1.);
+}
+@fragment fn floor_gbuf_fs(s:FloorOut)->GbufferOut {
+    let m=floor_material(s);
+    if floor_covers(s)<0.5 { discard; }
+    // It stands still but for the wind.
+    return gbuffer_out(m,s.p,s.p,s.clip.xy,true,1.);
+}

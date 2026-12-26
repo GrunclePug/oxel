@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     around::{Around, Guest, Shape},
-    grove::{Grove, Name, SIDE, Stem, Tile, tile_of},
+    grove::{Grove, Lush, Name, SIDE, Stem, Tile, tile_of},
     math::*,
     moving::{Cable, Moving},
     soil::Ground,
@@ -55,6 +55,9 @@ const DRY: f64 = 2.;
 const STIRS: usize = 8;
 /// A stand that nobody asked for is forgotten after this time, s.
 const FORGETS: f64 = 20.;
+/// So long after a wood has come its trees give way to bodies, s. Those that a world begins
+/// with show up within a tick or two.
+const COMES: f64 = 0.1;
 /// Spread of the strength of green wood within a species (Wood Handbook 2010,
 /// table 5-6: 16 % for the modulus of rupture).
 const WOOD: f64 = 0.16;
@@ -125,7 +128,8 @@ struct Class {
     /// Thickness, slenderness and depth of the soil in steps of a tenth, a tenth
     /// and a quarter.
     size: [i32; 3],
-    open: bool,
+    /// Halves of [`Tree::open`].
+    open: i32,
     dead: i32,
     /// Quarters of the four minerals, of moisture and of a metre down to the
     /// ground water, and tenths of a metre gone.
@@ -172,6 +176,8 @@ pub struct Woods {
     planted: BTreeMap<Tile, Vec<Stem>>,
     /// Trees that no longer stand as they grew.
     changed: BTreeSet<Name>,
+    /// So long others have just come, s, and may have done so where somebody is.
+    anew: f64,
     pub changes: BTreeMap<Tile, u64>,
     /// Fastest wind that a tree stood, where it was put to the test.
     stood: BTreeMap<Name, f64>,
@@ -208,8 +214,31 @@ impl Keep for Woods {
 impl Woods {
     pub fn grow(&mut self, grove: Grove) {
         self.grove = Some(grove);
+        self.anew = COMES;
         self.stands.clear();
         self.changes.values_mut().for_each(|c| *c += 1);
+    }
+    pub fn turn(&mut self, lush: Lush) {
+        if let Some(grove) = self.grove.take() {
+            self.grow(grove.turned(lush));
+            // The tree of that name may be another one now.
+            self.stood.clear();
+        }
+    }
+    /// None of the trees that have just come stands in a body.
+    fn give_way(&mut self, visitors: &[Visitor]) {
+        for v in visitors {
+            for tile in tiles(v.origin, v.guest.size + 1.) {
+                self.ensure(tile);
+                for kept in &self.stands[&tile].kept {
+                    let [x, _, z] = kept.stem.at.relative_to(v.origin);
+                    let near = x.hypot(z) < v.guest.size + 0.6 * kept.stem.tree.dbh + 0.2;
+                    if near && self.changed.insert(kept.stem.name) {
+                        *self.changes.entry(tile).or_default() += 1;
+                    }
+                }
+            }
+        }
     }
     pub fn plant(&mut self, tree: Tree, at: Location, yaw: f64) -> Name {
         let tile = tile_of(at);
@@ -273,6 +302,10 @@ impl Woods {
         let dt = out.over.dt();
         self.time += dt;
         let mut visitors = self.visitors(out);
+        if self.anew > 0. {
+            self.anew -= dt;
+            self.give_way(&visitors);
+        }
         self.obey(out.land);
         self.bump(&visitors, out);
         self.pull(&visitors, out.land, dt);
@@ -954,7 +987,7 @@ impl Kept {
                 step(tree.height / tree.dbh, 0.1),
                 step(home.rootable, 0.25),
             ],
-            open: tree.open,
+            open: (2. * tree.open).round() as i32,
             dead: (tree.dead / 5.).ceil() as i32,
             // Roots drink from the soil below its skin.
             soil: [
@@ -975,7 +1008,7 @@ impl Class {
         let [dbh, slim, deep] = self.size.map(f64::from);
         let dbh = (0.1 * dbh).exp();
         let mut tree = Tree::new(kind, dbh, dbh * (0.1 * slim).exp());
-        tree.open = self.open;
+        tree.open = 0.5 * f64::from(self.open);
         tree = if self.dead > 0 {
             tree.died(5. * f64::from(self.dead))
         } else {

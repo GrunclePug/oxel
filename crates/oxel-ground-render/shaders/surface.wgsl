@@ -339,9 +339,9 @@ fn ground_material(g:Ground)->Material {
     m.kind=SURFACE_GROUND;
     return m;
 }
-/// Metres from the eye between which the crowns of trees turn from things that somebody
-/// draws into a colour of the ground.
-const TREES_END=vec2f(900.,1100.);
+/// Shares of the distance to which somebody draws trees, between which their crowns turn into
+/// a colour of the ground.
+const TREES_END=vec2f(0.82,1.);
 /// All of the ground at a point but what depends on its neighbours in the
 /// picture: `dx`, `dy`, `pixel`, `label_fit` and `snow_fit`.
 fn ground_of(s:Land)->Ground {
@@ -373,7 +373,7 @@ fn ground_of(s:Land)->Ground {
     g.packed=clamp(s.state.z,0.,1.);
     g.rut=s.state.w;
     g.turf=saturate(s.turf);
-    g.crowns=saturate(s.crowns)*smoothstep(TREES_END.x,TREES_END.y,g.range);
+    g.crowns=saturate(s.crowns)*smoothstep(TREES_END.x,TREES_END.y,g.range/frame.picture.woods_trees_in_sight);
     return g;
 }
 /// Share of the soil's own texture that is left at a point.

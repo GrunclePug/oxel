@@ -1,7 +1,10 @@
-//! A shape at the size of one tree.
+//! The stem of one tree: where its middle is, how thick it is and how its foot
+//! spreads. Whoever fells a tree reads the same as whoever draws it.
 use super::array::*;
-use super::{Limb, Shape};
-use crate::{math::PI, species::Tree};
+use crate::{
+    math::{Draw, PI},
+    species::Tree,
+};
 
 /// Bits that depend on nothing but the arguments.
 pub fn hash(seed: u32, index: u32) -> u64 {
@@ -22,136 +25,199 @@ pub fn unit(a: V3) -> V3 {
     }
     scale(a, 1. / long)
 }
+/// 0 below `from` and 1 above `to`, without a kink.
+pub fn smooth(from: f64, to: f64, x: f64) -> f64 {
+    let t = ((x - from) / (to - from)).clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
 
-/// Where a tree has the limbs of its shape, in metres with the foot of the
-/// stem at the origin. The mesh and whoever breaks branches read the same.
+/// How far a stem strays from a straight line, in shares of its height.
+struct Line {
+    /// Its lean as a slope, how far it bends one way and how far it winds.
+    lean: f64,
+    bends: f64,
+    winds: f64,
+    /// So many times on its way up.
+    turns: f64,
+}
+/// Of eye and hand, after photographs of stands.
+fn line(shape: &str) -> Line {
+    let l = |lean, bends, winds, turns| Line {
+        lean,
+        bends,
+        winds,
+        turns,
+    };
+    match shape {
+        "spruce" => l(0.010, 0.006, 0.002, 1.5),
+        "pine" => l(0.022, 0.018, 0.007, 1.8),
+        "birch" => l(0.035, 0.035, 0.007, 1.7),
+        "oak" => l(0.030, 0.022, 0.009, 2.0),
+        "palm" => l(0.030, 0.090, 0., 1.),
+        _ => l(0.080, 0.090, 0.010, 1.5),
+    }
+}
+/// A root that runs out from the foot.
+#[derive(Clone, Copy, Debug)]
+pub struct Root {
+    pub way: f64,
+    /// How much it widens the foot, in radii of the stem.
+    pub swells: f64,
+    /// How far it runs, m, and the share of that after which its back is in the ground.
+    pub long: f64,
+    pub dives: f64,
+    /// Whether it comes up once more.
+    pub again: bool,
+}
+
+/// One tree in metres, with the foot of the stem at the origin.
 pub struct Stand {
     pub tree: Tree,
-    pub shape: &'static Shape,
+    pub seed: u32,
     /// Foot of the crown and its radius, m.
     pub base: f64,
     pub radius: f64,
-    turn: [f64; 2],
-    mirror: f64,
-    /// Of each limb: the limb of order 1 that carries it, 0 for the stem.
-    pub carrier: Vec<u16>,
-    /// What the stem's thickness at a carrier's foot makes of its radius.
-    thick: Vec<f64>,
+    /// The ways, X and Z, in which the stem leans, bends and winds, in shares of its height.
+    lean: [f64; 2],
+    bends: [f64; 2],
+    winds: [f64; 2],
+    turns: f64,
+    phase: f64,
+    /// So many stems of one size share the wood of a shrub.
+    pub canes: usize,
+    pub roots: Vec<Root>,
 }
 impl Stand {
     pub fn new(tree: &Tree, seed: u32) -> Self {
-        let shape = Shape::of(tree, seed);
-        let around = 2. * PI * dice(seed, 1);
-        let mut stand = Self {
-            tree: *tree,
-            shape,
-            // A shrub has leaves down to the ground.
-            base: if shape.base > 0.01 {
-                tree.height - tree.crown_length()
-            } else {
-                0.
-            },
-            radius: 0.5 * tree.crown_width(),
-            turn: [around.cos(), around.sin()],
-            mirror: if dice(seed, 2) < 0.5 { -1. } else { 1. },
-            carrier: Vec::with_capacity(shape.limbs.len()),
-            thick: Vec::with_capacity(shape.limbs.len()),
+        let shape = tree.kind.shape;
+        let mut draw = Draw(hash(seed, 1));
+        let line = line(shape);
+        let mut way = |much: f64| {
+            let (s, c) = (2. * PI * draw.next()).sin_cos();
+            let much = much * (0.35 + 0.95 * draw.next());
+            [much * c, much * s]
         };
-        let h = tree.height;
-        for (i, l) in shape.limbs.iter().enumerate() {
-            let on_stem = shape.limbs[l.parent as usize].order == 0;
-            let up = l.parent as usize;
-            stand.carrier.push(match l.order {
-                0 => 0,
-                1 if on_stem => i as u16,
-                _ => stand.carrier[up],
-            });
-            stand.thick.push(if l.order == 0 || !on_stem {
-                stand.thick.get(up).copied().unwrap_or(1.)
-            } else if l.from[1] < 0.03 {
-                1.
-            } else {
-                // Its share of the stem was stored where the shape has it. The
-                // crown of this tree may start elsewhere.
-                let stored = tree.diameter(l.from[1] as f64 * h);
-                (tree.diameter(stand.lift(l.from[1])) / stored.max(1e-6)).min(2.)
-            });
+        let (mut lean, bends, winds) = (way(line.lean), way(line.bends), way(line.winds));
+        if tree.rests() {
+            // On a neighbour that stands in the direction of X, see `grove`.
+            lean = [Tree::RESTS, 0.];
         }
-        stand
+        let shrub = shape == "hazel";
+        // Four to seven, the farther out the older the tree is.
+        let old = smooth(0.05, 0.6, tree.dbh);
+        let spreads = match shape {
+            "palm" => 0.,
+            "spruce" | "oak" => 1.,
+            _ => 0.75,
+        };
+        // Thin ones just stand in the ground.
+        let count = if shrub || spreads == 0. || tree.dbh < 0.12 {
+            0
+        } else {
+            4 + (3.99 * draw.next()) as usize
+        };
+        let first = 2. * PI * draw.next();
+        let roots = (0..count)
+            .map(|i| {
+                let way = first + 2. * PI * (i as f64 + 0.85 * (draw.next() - 0.5)) / count as f64;
+                let swells = spreads * (0.40 + 0.50 * old) * (0.40 + 0.90 * draw.next());
+                let long = tree.dbh * (1.1 + 1.1 * draw.next());
+                let dives = 0.45 + 0.25 * draw.next();
+                // Spruce has all of its roots near the surface, and some of them on it.
+                let again = shape == "spruce" && draw.next() < 0.4;
+                let long = long * if again { 1.9 + draw.next() } else { 1. };
+                Root {
+                    way,
+                    swells,
+                    long,
+                    dives,
+                    again,
+                }
+            })
+            .collect();
+        Self {
+            tree: *tree,
+            seed,
+            base: if shrub { 0. } else { tree.crown_base() },
+            radius: 0.5 * tree.crown_width(),
+            lean,
+            bends,
+            winds,
+            turns: line.turns * (0.8 + 0.4 * draw.next()),
+            phase: 2. * PI * draw.next(),
+            canes: if shrub {
+                (7. + 75. * tree.dbh).clamp(8., 25.) as usize
+            } else {
+                1
+            },
+            roots,
+        }
     }
     /// Several canes from the ground instead of one stem.
     pub fn shrub(&self) -> bool {
-        self.shape
-            .limbs
-            .iter()
-            .any(|l| l.order == 1 && l.from[1] < 0.01)
-    }
-    /// Height in metres of a height of the shape. The crown starts where the
-    /// tree's does.
-    fn lift(&self, y: f32) -> f64 {
-        let (y, base) = (y as f64, self.shape.base as f64);
-        if y < base {
-            y / base * self.base
-        } else {
-            self.base + (y - base) * self.up()
-        }
-    }
-    fn round(&self, x: f64, z: f64) -> [f64; 2] {
-        let (x, [c, s]) = (x * self.mirror, self.turn);
-        [c * x - s * z, s * x + c * z]
-    }
-    /// Metres of a place on a limb of the shape. A branch keeps its form: all
-    /// of it moves with its foot.
-    pub fn place(&self, limb: usize, p: [f32; 3]) -> V3 {
-        let [x, z] = self.round(p[0] as f64 * self.radius, p[2] as f64 * self.radius);
-        let y = match self.carrier[limb] {
-            0 => self.lift(p[1]),
-            k => {
-                let foot = self.shape.limbs[k as usize].from[1];
-                self.lift(foot) + (p[1] - foot) as f64 * self.up()
-            }
-        };
-        [x, y, z]
-    }
-    /// Metres in the crown for a height of the shape.
-    fn up(&self) -> f64 {
-        (self.tree.height - self.base) / (1. - self.shape.base as f64)
-    }
-    /// How much more the crown is stretched up than out.
-    pub fn tall(&self) -> f64 {
-        self.up() * self.shape.wide as f64 / self.radius
-    }
-    /// A direction of the shape.
-    pub fn way(&self, d: [f32; 3]) -> V3 {
-        let [x, z] = self.round(d[0] as f64, d[2] as f64);
-        unit([x, d[1] as f64 * self.tall(), z])
+        self.canes > 1
     }
     /// The middle of the stem at a height.
     pub fn stem(&self, y: f64) -> V3 {
-        let limbs = self.shape.limbs.iter().enumerate();
-        let mut ends = limbs
-            .filter(|(_, l)| l.order == 0)
-            .map(|(i, _)| self.limb(i).0)
-            .skip_while(|e| e[1][1] < y);
-        let Some([a, b]) = ends.next() else {
-            return [0., y, 0.];
+        // A top that broke off leaves the rest where it was.
+        let h = self.tree.grew();
+        let t = y.max(0.) / h;
+        let wind = (2. * PI * self.turns * t + self.phase).sin() - self.phase.sin();
+        let wind = wind * smooth(0., 0.35, t);
+        let bend = if self.tree.kind.palm > 0. {
+            // A palm bends near its foot and looks up again.
+            smooth(-0.6, 1., t) - smooth(-0.6, 1., 0.)
+        } else {
+            t * t
         };
-        let t = ((y - a[1]) / (b[1] - a[1]).max(1e-9)).clamp(0., 1.);
-        let p = add(a, scale(sub(b, a), t));
-        [p[0], y, p[2]]
+        let at = |k: usize| h * (self.lean[k] * t + self.bends[k] * bend + self.winds[k] * wind);
+        [at(0), y, at(1)]
     }
     /// Where the stem ends.
     pub fn top(&self) -> f64 {
-        let stem = self.shape.limbs.iter().filter(|l| l.order == 0);
-        self.lift(stem.map(|l| l.to[1]).fold(0., f32::max))
+        if self.tree.kind.palm > 0. {
+            // The youngest fronds stand upright on its end.
+            return self.tree.height - (0.12 * self.tree.height).min(1.);
+        }
+        self.tree.height
     }
-    /// Ends and radii of a limb, m. The stem itself follows the tree.
-    pub fn limb(&self, index: usize) -> ([V3; 2], [f64; 2]) {
-        let l: &Limb = &self.shape.limbs[index];
-        let r = self.tree.dbh * self.thick[index];
-        (
-            [self.place(index, l.from), self.place(index, l.to)],
-            l.radius.map(|x| x as f64 * r),
-        )
+    /// How round the foot still is: 1 at the ground, 0 above the roots.
+    pub fn foot(&self, y: f64) -> f64 {
+        (-y.max(0.) / (0.95 * self.tree.dbh).max(0.03)).exp()
     }
+    /// Radius of the stem over its mean one in a direction, with roots that swell its foot
+    /// and the unevenness that every stem has.
+    pub fn outline(&self, y: f64, way: f64) -> f64 {
+        let foot = self.foot(y);
+        let swells: f64 = self
+            .roots
+            .iter()
+            .map(|r| {
+                let off = (way - r.way + PI).rem_euclid(2. * PI) - PI;
+                // Narrower ridges at the ground than higher up, where they fade.
+                let wide = 0.40 + 0.35 * (1. - foot);
+                r.swells * (-(off / wide).powi(2)).exp()
+            })
+            .sum();
+        let ridge = 1. + swells * foot.powf(1.3);
+        // Three waves around that turn with the height.
+        let y = y / self.tree.dbh.max(0.05);
+        let waves = 0.018 * (2. * way + 0.21 * y + self.phase).sin()
+            + 0.012 * (3. * way - 0.33 * y + 2. * self.phase).sin()
+            + 0.008 * (5. * way + 0.47 * y + 3. * self.phase).sin();
+        ridge * (1. + waves)
+    }
+}
+
+/// Mean radius of the drawn stem, m: as the tree says at every height, wider at the foot.
+pub(crate) fn stem_radius(stand: &Stand, y: f64) -> f64 {
+    let tree = &stand.tree;
+    let share = 1. / (stand.canes as f64).sqrt();
+    let foot = 1.
+        + match tree.kind.shape {
+            // The bole of a coconut stands on a cone of roots.
+            "palm" => 0.55 * (-y.max(0.) / 0.35).exp(),
+            _ => 0.22 * stand.foot(y),
+        };
+    0.5 * (share * foot * tree.diameter(y)).max(0.006)
 }

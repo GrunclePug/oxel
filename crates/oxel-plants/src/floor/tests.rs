@@ -1,0 +1,308 @@
+use super::*;
+use crate::{
+    grove::{Cover, Grove, Layer, Stem},
+    species::{BIRCH, PINE, SPRUCE},
+};
+
+/// Loam under trees, neither dry nor wet.
+const LOAM: Site = Site {
+    height: 0.,
+    soil: [0.05, 0.05, 0.6, 0.1],
+    moisture: 0.3,
+    above: f64::INFINITY,
+    slope: 0.,
+    paved: 0.,
+    trodden: 0.,
+    grown: None,
+};
+const SHADY: Crowns = Crowns {
+    shade: 0.6,
+    kinds: [0.35, 0.25, 0.3, 0.1],
+};
+fn mean(site: &Site, crowns: &Crowns, of: impl Fn(&Floor) -> f64) -> f64 {
+    let count = 90;
+    let at = |i: i32| 1.37 * f64::from(i);
+    let all = (0..count * count).map(|i| {
+        let place = Location::new(at(i % count), 0., at(i / count));
+        of(&cover(place, site, crowns, Season::Summer, 0.))
+    });
+    all.sum::<f64>() / f64::from(count * count)
+}
+fn within(what: &str, value: f64, range: std::ops::RangeInclusive<f64>) {
+    assert!(
+        range.contains(&value),
+        "{what}: {value} is not in {range:?}"
+    );
+}
+
+/// Kuusipalo 1985, Esseen et al. 1997, Hedwall et al. 2013, Tonteri et al. 2016.
+#[test]
+fn a_wood_has_the_layers_that_foresters_count() {
+    within("moss", mean(&LOAM, &SHADY, |f| f.moss), 0.40..=0.85);
+    let shrubs = |f: &Floor| f.fern + f.bilberry + f.heather + f.sorrel + f.celandine;
+    within("shrubs and herbs", mean(&LOAM, &SHADY, shrubs), 0.15..=0.50);
+    let bare = |f: &Floor| 1. - f.turf().iter().sum::<f64>();
+    within("bare soil", mean(&LOAM, &SHADY, bare), 0. ..=0.06);
+}
+#[test]
+fn water_and_light_and_spruce_decide() {
+    let wet = Site {
+        moisture: 0.7,
+        above: 0.4,
+        ..LOAM
+    };
+    let dry = Site {
+        soil: [0.02, 0.9, 0.05, 0.],
+        moisture: 0.08,
+        ..LOAM
+    };
+    let pines = Crowns {
+        shade: 0.35,
+        kinds: [0., 1., 0., 0.],
+    };
+    let dense = Crowns {
+        shade: 0.95,
+        kinds: [1., 0., 0., 0.],
+    };
+    let open = Crowns::default();
+    let fern = |f: &Floor| f.fern;
+    assert!(mean(&wet, &SHADY, fern) > 3. * mean(&dry, &SHADY, fern));
+    assert!(mean(&dry, &pines, |f| f.heather) > 5. * mean(&wet, &pines, |f| f.heather));
+    assert!(mean(&LOAM, &dense, |f| f.needles) > 0.55);
+    assert!(mean(&LOAM, &dense, |f| f.green + f.dry) < 0.05);
+    assert!(mean(&LOAM, &open, |f| f.green + f.dry) > 0.6);
+    // Straw on sand.
+    let straw = |f: &Floor| f.dry / (f.green + f.dry).max(1e-9);
+    assert!(mean(&dry, &open, straw) > 2. * mean(&LOAM, &open, straw));
+}
+#[test]
+fn nothing_grows_on_roads_on_rock_or_in_the_lake() {
+    for site in [
+        Site { paved: 1., ..LOAM },
+        Site {
+            soil: [0.; 4],
+            ..LOAM
+        },
+        Site {
+            above: -0.5,
+            ..LOAM
+        },
+    ] {
+        let all = |f: &Floor| f.turf().iter().sum::<f64>() + f.fern + f.bilberry + f.logs;
+        assert_eq!(mean(&site, &SHADY, all), 0., "{site:?}");
+    }
+}
+/// A planet knows by its climate how much grows. Grass stood on a beach once that it showed
+/// bare from afar.
+#[test]
+fn the_land_says_how_much_grows() {
+    let given = [0.25, 0.10, 0.15, 0.20];
+    let site = Site {
+        grown: Some(given),
+        ..LOAM
+    };
+    for (k, share) in given.into_iter().enumerate() {
+        let near = mean(&site, &SHADY, |f| f.turf()[k]);
+        assert!((near - share).abs() < 0.04, "share {k}: {near} for {share}");
+        let far = cover(Location::ZERO, &site, &SHADY, Season::Summer, 1000.).turf()[k];
+        assert!(
+            (far - share).abs() < 0.04,
+            "from afar {k}: {far} for {share}"
+        );
+    }
+    let beach = Site {
+        grown: Some([0.; 4]),
+        soil: [0.05, 2., 0.05, 0.],
+        ..LOAM
+    };
+    let all = |f: &Floor| {
+        let stands = f.fern + f.bilberry + f.heather + f.sorrel + f.logs + f.stumps;
+        f.turf().iter().sum::<f64>() + stands + f.seedlings.iter().sum::<f64>()
+    };
+    assert_eq!(mean(&beach, &Crowns::default(), all), 0.);
+}
+/// A square kilometre has the colour of what lies on it.
+#[test]
+fn far_away_is_the_mean_of_near_by() {
+    let models = Models::get();
+    let far = cover(Location::ZERO, &LOAM, &SHADY, Season::Summer, 1000.);
+    for k in 0..4 {
+        let near = mean(&LOAM, &SHADY, |f| f.turf()[k]);
+        assert!(
+            (far.turf()[k] - near).abs() < 0.05,
+            "share {k}: {} for {near}",
+            far.turf()[k]
+        );
+    }
+    let (hides, colour) = far.colour(models);
+    let near = [0, 1, 2].map(|k| {
+        mean(&LOAM, &SHADY, |f| {
+            let (hides, colour) = f.colour(models);
+            hides * colour[k]
+        })
+    });
+    for k in 0..3 {
+        let far = hides * colour[k];
+        assert!((far / near[k] - 1.).abs() < 0.12, "{far} for {}", near[k]);
+    }
+}
+/// The mean of a stand is what its trees do one by one.
+#[test]
+fn a_stand_shades_like_its_trees() {
+    let stand = Cover::of([Layer::new(
+        vec![(&SPRUCE, 0.4), (&PINE, 0.3), (&BIRCH, 0.3)],
+        500.,
+        50.,
+    )]);
+    let stems = wood();
+    let places = (0..400).map(|i| {
+        let at = [i % 20, i / 20].map(|k| 6. + 0.9 * f64::from(k));
+        Crowns::over(stems.iter().map(|s| {
+            let [x, _, z] = s.at.relative_to(Location::ZERO);
+            (&s.tree, (x - at[0]).hypot(z - at[1]))
+        }))
+    });
+    let mean = places.map(|c| c.shade).sum::<f64>() / 400.;
+    assert!(
+        (Crowns::of(&stand).shade - mean).abs() < 0.15,
+        "{} for {mean}",
+        Crowns::of(&stand).shade
+    );
+}
+/// Also of what is rare, near by and from afar.
+#[test]
+fn a_share_is_what_is_there_on_average() {
+    for share in [0.01, 0.05, 0.3, 0.9] {
+        for detail in [0., 1.7, 3., 50.] {
+            let places = (0..120_000_u64).map(|i| {
+                let at = [i % 300, i / 300].map(|k| 1.31 * k as f64);
+                noise::Field::new(Location::new(at[0], 0., at[1]), 3., i % 40, detail).share(share)
+            });
+            let mean = places.sum::<f64>() / 120_000.;
+            assert!(
+                (mean / share - 1.).abs() < 0.12,
+                "{mean} for {share} at {detail} m"
+            );
+        }
+    }
+}
+#[test]
+fn flowers_are_gone_in_winter() {
+    let floor = |season| cover(Location::ZERO, &LOAM, &SHADY, season, 100.);
+    let herbs = |f: &Floor| f.sorrel + f.celandine + f.dandelion + f.nettle;
+    assert!(herbs(&floor(Season::Summer)) > 0.05);
+    assert_eq!(herbs(&floor(Season::Winter)), 0.);
+}
+#[test]
+fn it_comes_in_patches_and_gaps() {
+    let places = (0..4000).map(|i| Location::new(0.31 * f64::from(i), 0., 7.));
+    let all: Vec<f64> = places
+        .map(|at| cover(at, &LOAM, &SHADY, Season::Summer, 0.).moss)
+        .collect();
+    let share = |which: &dyn Fn(f64) -> bool| {
+        all.iter().filter(|m| which(**m)).count() as f64 / all.len() as f64
+    };
+    within("full of moss", share(&|m| m > 0.7), 0.25..=0.7);
+    within("without moss", share(&|m| m < 0.1), 0.15..=0.5);
+}
+
+fn wood() -> Vec<Stem> {
+    let grove = Grove::new(3, |_| {
+        Some(Cover::of([Layer::new(
+            vec![(&SPRUCE, 0.4), (&PINE, 0.3), (&BIRCH, 0.3)],
+            500.,
+            50.,
+        )]))
+    });
+    (0..4).flat_map(|i| grove.stand([i % 2, i / 2])).collect()
+}
+fn on(tile: Tile, stems: &[Stem], keep: f64) -> Vec<Plant> {
+    lay(
+        tile,
+        &Lay {
+            seed: 7,
+            site: &|_| LOAM,
+            stems,
+            season: Season::Summer,
+            keep: &|_| keep,
+        },
+    )
+}
+#[test]
+fn a_tile_is_the_same_whenever_somebody_asks() {
+    let stems = wood();
+    let first = on([2, 3], &stems, 1.);
+    let other = on([3, 3], &stems, 1.);
+    // In any order, and also with the trees in another one.
+    let mut turned = stems.clone();
+    turned.reverse();
+    assert_eq!(on([3, 3], &turned, 1.), other);
+    assert_eq!(on([2, 3], &stems, 1.), first);
+    assert_ne!(first, other);
+    // One tile holds what a frame can show of it.
+    assert!((800..8000).contains(&first.len()), "{} plants", first.len());
+}
+#[test]
+fn less_of_it_is_a_part_of_all() {
+    let stems = wood();
+    let all = on([1, 1], &stems, 1.);
+    let few = on([1, 1], &stems, 0.3);
+    assert!(few.iter().all(|p| all.contains(p)));
+    let share = few.len() as f64 / all.len() as f64;
+    assert!((share - 0.3).abs() < 0.05, "{share}");
+}
+/// Counted out as the rule has it: what the cloths of moss hide of a tile.
+#[test]
+fn plants_hide_as_much_as_the_rule_says() {
+    let stems = wood();
+    let models = Models::get();
+    let (mut got, mut said) = (0., 0.);
+    for tile in (1..5).flat_map(|x| (1..5).map(move |z| [x, z])) {
+        let mut hidden = 0.;
+        for plant in on(tile, &stems, 1.) {
+            let kind = Kind::ALL[usize::from(plant.looks[0])];
+            if matches!(kind, Kind::MossA | Kind::MossB) {
+                let size = f64::from(plant.looks[2]) * 0.01;
+                hidden += f64::from(models.look(kind).hides) * size * size;
+            }
+        }
+        got += hidden;
+        for i in 0..256 {
+            let at = tile_corner(tile).translated([
+                0.5625 * f64::from(i % 16),
+                0.,
+                0.5625 * f64::from(i / 16),
+            ]);
+            let trees = stems.iter().map(|s| {
+                let [x, _, z] = s.at.relative_to(at);
+                (&s.tree, x.hypot(z))
+            });
+            let moss = cover(at, &LOAM, &Crowns::over(trees), Season::Summer, 0.).moss;
+            // They lie over each other by chance.
+            said -= (1. - moss.min(0.97)).ln() * 0.5625 * 0.5625;
+        }
+    }
+    assert!((got / said - 1.).abs() < 0.15, "{got} m² of {said} m²");
+}
+#[test]
+fn every_kind_has_a_model_of_few_triangles() {
+    let models = Models::get();
+    let corners = models.corners.len() / VERTEX;
+    for (kind, look) in Kind::ALL.iter().zip(models.looks()) {
+        assert_eq!(kind.name(), look.name);
+        let most = if look.stands == Stands::Solid {
+            1500
+        } else {
+            300
+        };
+        assert!(look.cuts[0].count / 3 <= most, "{}", look.name);
+        assert!(look.cuts.windows(2).all(|c| c[1].count <= c[0].count));
+        for cut in &look.cuts {
+            let own = &models.indices[cut.first as usize..(cut.first + cut.count) as usize];
+            assert!(
+                own.iter()
+                    .all(|i| usize::from(*i) + (cut.base as usize) < corners)
+            );
+        }
+    }
+}

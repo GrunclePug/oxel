@@ -1,35 +1,25 @@
-//! What one cluster looks like: a twig of that species and small opaque
-//! triangles that grow on it. All of them take a number of triangles and stay
-//! near it. The last corner of a triangle is the point of the leaf, so that
-//! whoever cuts leaves out of them knows which way they grow.
+//! What hangs on wood: a card with a twig of that species, a frond, and the snow on them.
 use super::array::*;
 use super::{
     mesh::Skin,
+    pictures::{Card, Kind},
     stand::{dice, unit},
 };
 
 pub const UP: V3 = [0., 1., 0.];
 /// Golden angle.
 const TURN: f64 = 2.399_963;
-/// Share of the way from the point of a leafy twig to the wood that carries it that its
-/// triangle covers. Whoever cuts leaves out of it lets it go on to there.
-pub const BLADE: f64 = 0.65;
-
-/// One cluster in the tree, m.
+/// One twig in the tree, m.
 #[derive(Clone, Copy)]
 pub struct Tuft {
+    /// Its foot, on wood.
     pub at: V3,
     pub out: V3,
-    /// Level and square to `out`, and what is left of up.
-    pub side: V3,
-    pub up: V3,
+    /// Where its broad side looks.
+    pub face: V3,
     pub long: f64,
-    /// Share of its length that lies behind the place where it grew, as it is drawn
-    /// longer than it was. 0 where that does not show.
-    pub behind: f64,
-    /// The place on its limb that is nearest to where it grew. The thin wood between
-    /// them is not in the shape, and near the eye its twig stands for that too.
-    pub seat: Option<V3>,
+    /// Share of its length by which its tip hangs down.
+    pub sags: f64,
     pub seed: u32,
     pub hangs: f64,
     pub limb: u16,
@@ -37,8 +27,6 @@ pub struct Tuft {
     pub open: f64,
     /// Away from the middle of the crown.
     pub away: V3,
-    /// Breadth of a leaf over its breadth in a full cluster.
-    pub fat: f64,
     /// Which of its colours, 0 to 1.
     pub tone: f64,
 }
@@ -46,345 +34,236 @@ impl Tuft {
     fn dice(&self, i: usize) -> f64 {
         dice(self.seed, i as u32)
     }
-    /// A place on its twig, which droops by a share of its length.
-    fn axis(&self, t: f64, droop: f64) -> V3 {
+    /// A place on its twig.
+    fn axis(&self, t: f64) -> V3 {
         let along = add(self.at, scale(self.out, self.long * t));
-        sub(along, scale(UP, droop * self.long * t * t))
+        sub(along, scale(UP, self.sags * self.long * t * t))
     }
-    /// A direction from its own axes.
-    fn way(&self, out: f64, side: f64, up: f64) -> V3 {
-        let flat = add(scale(self.out, out), scale(self.side, side));
-        unit(add(flat, scale(self.up, up)))
-    }
-    /// A twig as it grew, moved so that it begins at its limb and has the same tip:
-    /// the stretch of it that carries something.
-    fn carries(&self, [from, to]: [V3; 2]) -> [V3; 2] {
-        let Some(seat) = self.seat else {
-            return [from, to];
-        };
-        let way = sub(to, seat);
-        let bare = dot(sub(from, seat), way) / dot(way, way).max(1e-12);
-        [along([seat, to], bare.clamp(-1., 1.)), to]
-    }
-    /// Where such a twig begins. Some reach across their limb.
-    fn begins(&self, [from, to]: [V3; 2]) -> V3 {
-        let far = |p: V3| norm(sub(to, p));
-        let seat = self.seat.filter(|s| far(*s) > far(from));
-        seat.unwrap_or(from)
+    /// The way across it and the way out of its broad side.
+    fn sides(&self) -> [V3; 2] {
+        let mut flat = cross(self.out, self.face);
+        if norm(flat) < 0.05 {
+            flat = cross(self.out, [0.31, 0.2, 0.93]);
+        }
+        let flat = unit(flat);
+        [flat, cross(flat, self.out)]
     }
 }
-
-/// Both ends of the twig that carries the leaves of a cluster.
-fn twig(shape: &str, t: &Tuft) -> [V3; 2] {
-    let grew = t.axis(t.behind, 0.);
-    t.carries(match shape {
-        // It hangs on both sides of the limb.
-        "spruce" => [t.at, t.axis(1., 0.15)],
-        "pine" => [grew, add(t.axis(0.15, 0.), scale(brush(t), 0.62 * t.long))],
-        "birch" => [grew, t.axis(1., 0.35)],
-        _ => [grew, t.axis(0.9, 0.05)],
-    })
+/// How finely a card is cut: pieces along it, and whether it is folded along its twig.
+#[derive(Clone, Copy)]
+pub struct Cut {
+    pub rows: usize,
+    pub folded: bool,
 }
-fn along([from, to]: [V3; 2], share: f64) -> V3 {
-    add(from, scale(sub(to, from), share))
-}
-/// The way of a shoot of pine, which turns up.
-fn brush(t: &Tuft) -> V3 {
-    unit(add(t.out, scale(UP, 0.6)))
-}
-/// That twig as one triangle from its limb on, without which its leaves would hang
-/// in the air.
-pub fn stalk(skin: &mut Skin, shape: &str, t: &Tuft) {
-    let ends = twig(shape, t);
-    let from = t.begins(ends);
-    let long = norm(sub(ends[1], from));
-    skin.blade(t, from, ends[1], (0.015 * long).max(0.008), 0)
-}
-/// A leaf from a place on the twig to a tip, across a way and on so many m², which
-/// lie on the share `blade` of that way that ends at the tip.
-fn pointed(
-    skin: &mut Skin,
-    t: &Tuft,
-    [foot, tip]: [V3; 2],
-    across: V3,
-    area: f64,
-    blade: f64,
-    i: usize,
-) {
-    let from = along([tip, foot], blade);
-    let long = norm(sub(tip, from)).max(0.05 * t.long);
-    let wide = scale(unit(across), area / long);
-    skin.leaf(t, [add(from, wide), sub(from, wide), tip], i)
-}
-
-/// Leaves of a cluster in about `count` triangles.
-pub fn leaves(skin: &mut Skin, shape: &str, t: &Tuft, count: usize) {
-    if count == 1 {
-        return sheet(skin, shape, t);
-    }
-    match shape {
-        "spruce" => spruce(skin, t, count),
-        "pine" => pine(skin, t, count),
-        "birch" => birch(skin, t, count),
-        "palm" => frond(skin, t, count),
-        "oak" => broad(skin, shape, t, count, [0.46, 0.2, 0.9]),
-        _ => broad(skin, shape, t, count, [0.42, 0.36, 0.55]),
+impl Cut {
+    pub const fn triangles(self) -> usize {
+        self.rows * if self.folded { 4 } else { 2 }
     }
 }
 
-/// A cluster from afar: one triangle that hangs or stands along its twig.
-fn sheet(skin: &mut Skin, shape: &str, t: &Tuft) {
-    let turn = if t.dice(7) < 0.5 { -1. } else { 1. };
-    let way = match shape {
-        "spruce" | "birch" => sub(scale(t.side, 0.5 * turn), UP),
-        _ => add(scale(t.side, turn), scale(UP, 0.7)),
+/// The card that a twig shows, and its breadth over its length.
+fn choose<'a>(cards: &'a [Card], kind: Kind, t: &Tuft) -> Option<(&'a Card, f64)> {
+    let some = || cards.iter().filter(|c| c.kind == kind);
+    let which = (t.dice(3) * some().count() as f64) as usize;
+    let card = some().nth(which)?;
+    let [wide, high] = card.size.map(f64::from);
+    Some((card, wide / (f64::from(card.foot[1]) * high)))
+}
+/// One of the cards of a page, as a strip along its twig that droops and hangs down on both
+/// sides. Its first two corners are its foot.
+pub fn card(skin: &mut Skin, cards: &[Card], kind: Kind, t: &Tuft, cut: Cut) {
+    let Some((card, broad)) = choose(cards, kind, t) else {
+        return;
     };
-    let middle = t.axis(0.35 + 0.3 * t.dice(8), 0.);
-    let third = add(middle, scale(unit(way), 0.6 * t.fat * t.long));
-    skin.leaf(t, [t.at, t.axis(1., 0.), third], 0)
-}
-/// A shoot with side shoots that hang from it like a fringe.
-fn spruce(skin: &mut Skin, t: &Tuft, count: usize) {
-    let l = t.long;
-    let wide = scale(t.side, 0.075 * l * t.fat);
-    let twig = twig("spruce", t);
-    skin.leaf(t, [add(twig[0], wide), sub(twig[0], wide), twig[1]], 0);
-    for i in 1..count {
-        let share = 0.8 * (i as f64 - 0.7) / (count - 1) as f64;
-        let side = if i % 2 == 0 { 1. } else { -1. };
-        let from = along(twig, share);
-        let long = l * (0.8 - 0.5 * share) * (0.8 + 0.4 * t.dice(i));
-        let way = unit(sub(t.way(0.55, 0.6 * side, 0.), scale(UP, 0.75)));
-        let tip = add(from, scale(way, long));
-        let base = scale(t.out, 0.085 * l * t.fat);
-        skin.leaf(t, [sub(from, base), add(from, base), tip], i);
-    }
-}
-/// Tufts of needles all round a shoot that turns up. Each hangs on the shoot by the
-/// point of its triangle and opens to the outside like a brush.
-fn pine(skin: &mut Skin, t: &Tuft, count: usize) {
-    let l = t.long;
-    let axis = brush(t);
-    let twig = twig("pine", t);
-    let side = unit(cross(axis, [0.31, 0.17, 0.93]));
-    let other = cross(side, axis);
-    for i in 0..count {
-        let share = (i as f64 + 0.5) / count as f64;
-        let round = i as f64 * TURN + 6. * t.dice(90);
-        let from = add(t.axis(0.15, 0.), scale(axis, 0.62 * l * share));
-        let spread = 1. - 0.6 * share;
-        let way = unit(add(
-            scale(axis, 0.45),
-            add(
-                scale(side, spread * round.cos()),
-                scale(other, spread * round.sin()),
-            ),
-        ));
-        let long = l * (0.2 + 0.08 * t.dice(i)) * t.fat.sqrt();
-        let ends = [add(from, scale(way, long)), along(twig, share)];
-        let across = cross(sub(ends[1], ends[0]), t.away);
-        pointed(skin, t, ends, across, 0.0215 * l * l * t.fat, 1., i);
-    }
-}
-/// Small pointed leaves that hang from a hanging twig.
-fn birch(skin: &mut Skin, t: &Tuft, count: usize) {
-    let l = t.long;
-    let twig = twig("birch", t);
-    for i in 0..count {
-        let share = (i as f64 + 0.3 + 0.5 * t.dice(i)) / count as f64;
-        let round = i as f64 * TURN + 6. * t.dice(90);
-        let from = add(
-            t.axis(share, 0.35),
-            scale(t.way(0., round.cos(), round.sin()), 0.16 * l),
-        );
-        let way = unit(add(
-            t.way(0.35, 0.9 * round.cos(), 0.6 * round.sin()),
-            scale(UP, -0.6),
-        ));
-        let long = 0.3 * l * t.fat * (0.8 + 0.4 * t.dice(i + 40));
-        let ends = [along(twig, share), add(from, scale(way, long))];
-        let turn = scale(t.away, t.dice(i + 80) - 0.5);
-        let across = add(unit(cross(sub(ends[1], ends[0]), t.away)), turn);
-        pointed(skin, t, ends, across, 0.4 * long * long, BLADE, i);
-    }
-}
-/// Broad leaves, `long` and `half` as wide over the cluster's length, that
-/// spread by `up` out of the level.
-fn broad(skin: &mut Skin, shape: &str, t: &Tuft, count: usize, [long, half, up]: [f64; 3]) {
-    let l = t.long;
-    let twig = twig(shape, t);
-    for i in 0..count {
-        let share = (i as f64 + 0.5) / count as f64;
-        let round = i as f64 * TURN + 6. * t.dice(90);
-        let from = add(
-            t.axis(0.85 * share, 0.05),
-            scale(t.way(0., round.cos(), up * round.sin()), 0.12 * l),
-        );
-        let way = t.way(0.25 + 0.9 * share, round.cos(), up * round.sin());
-        let long = l * long * t.fat * (0.8 + 0.4 * t.dice(i));
-        // The blade faces the light, more or less.
-        let face = unit(add(
-            add(t.away, scale(UP, 0.4)),
-            scale(t.way(0., t.dice(i + 20) - 0.5, t.dice(i + 40) - 0.5), 1.4),
-        ));
-        let ends = [along(twig, share), add(from, scale(way, long))];
-        let across = cross(sub(ends[1], ends[0]), face);
-        pointed(
-            skin,
-            t,
-            ends,
-            across,
-            0.5 * half * l * t.fat * long,
-            BLADE,
-            i,
-        );
+    let [left, top, right, bottom] = card.at.map(f64::from);
+    let foot = card.foot.map(f64::from);
+    let [flat, up] = t.sides();
+    let wide = broad * t.long;
+    let mirror = if t.dice(6) < 0.5 { -1. } else { 1. };
+    (skin.tone, skin.open) = (t.tone, t.open);
+    // A strip without a fold lies as deep as the middle of the folded one.
+    let columns: &[f64] = if cut.folded {
+        &[0., 1., f64::NAN]
+    } else {
+        &[0., 1.]
+    };
+    let mut last = [0; 3];
+    for row in 0..=cut.rows {
+        // It begins as narrow as the twig and is soon as wide as the picture. A card of one
+        // piece has no foot.
+        let share = match (row, cut.rows) {
+            (0, _) => 0.,
+            (_, 1) => 1.,
+            _ => 0.14 + 0.86 * (row - 1) as f64 / (cut.rows - 1) as f64,
+        };
+        let narrow = row == 0 && cut.rows > 1;
+        let middle = t.axis(share);
+        let mut now = [0; 3];
+        for (k, x) in columns.iter().enumerate() {
+            let x = match x {
+                x if x.is_nan() => foot[0],
+                x if narrow => foot[0] + 0.06 * (x - 0.5),
+                x => *x,
+            };
+            let aside = (x - foot[0]) * wide * mirror;
+            let down = 0.30 * aside.abs();
+            let p = sub(add(middle, scale(flat, aside)), scale(up, down));
+            // Lit as a piece of the crown and as what it is.
+            let bent = scale(flat, 0.45 * (aside / wide * 3.).clamp(-1., 1.));
+            let n = unit(add(t.away, add(scale(up, 0.6), bent)));
+            let uv = [
+                left + x * (right - left),
+                top + (1. - share) * foot[1] * (bottom - top),
+            ];
+            now[k] = skin.vertex(p, n, uv, t.hangs, t.limb, 0.35 + 0.65 * share);
+        }
+        if row > 0 {
+            if cut.folded {
+                for [a, b, c, d] in [
+                    [last[0], last[2], now[0], now[2]],
+                    [last[2], last[1], now[2], now[1]],
+                ] {
+                    skin.face(a, b, c);
+                    skin.face(b, d, c);
+                }
+            } else {
+                skin.face(last[0], last[1], now[0]);
+                skin.face(last[1], now[1], now[0]);
+            }
+        }
+        last = now;
     }
 }
 
+/// A frond of a coconut palm: a card that arches under its weight and folds its leaflets
+/// down on both sides of the rib.
+pub fn frond(skin: &mut Skin, cards: &[Card], kind: Kind, t: &Tuft, rows: usize) {
+    let some = || cards.iter().filter(|c| c.kind == kind);
+    let Some(card) = some().nth((t.dice(3) * some().count() as f64) as usize) else {
+        return;
+    };
+    let [left, top, right, bottom] = card.at.map(f64::from);
+    let foot = card.foot.map(f64::from);
+    let wide = f64::from(card.size[0] / card.size[1]) * t.long * 0.95;
+    let [side, _] = t.sides();
+    (skin.tone, skin.open) = (t.tone, t.open);
+    let mut last = [0; 3];
+    let rib = arch(t, rows);
+    for (row, (middle, way)) in rib.iter().enumerate() {
+        let share = row as f64 / rows as f64;
+        let up = cross(side, *way);
+        // Half open near its foot, a roof farther out.
+        let fold = 0.35 + 0.30 * share;
+        let now = [0., 1., foot[0]].map(|x| {
+            let aside = (x - foot[0]) * wide;
+            let p = sub(
+                add(*middle, scale(side, aside * (1. - 0.3 * fold))),
+                scale(up, fold * aside.abs()),
+            );
+            let n = unit(add(up, scale(side, 0.8 * (aside / wide * 2.))));
+            let uv = [left + x * (right - left), bottom + share * (top - bottom)];
+            skin.vertex(p, n, uv, t.hangs, t.limb, 0.5 * share)
+        });
+        if row > 0 {
+            for [a, b, c, d] in [
+                [last[0], last[2], now[0], now[2]],
+                [last[2], last[1], now[2], now[1]],
+            ] {
+                skin.face(a, b, c);
+                skin.face(b, d, c);
+            }
+        }
+        last = now;
+    }
+}
 /// Places and directions along a frond that arches under its weight.
 fn arch(t: &Tuft, steps: usize) -> Vec<(V3, V3)> {
     const FINE: usize = 24;
-    let mut at = add(t.at, scale(t.out, 0.02 * t.long));
-    let mut way = t.out;
-    let all = (0..=FINE).map(|_| {
-        let here = (at, way);
+    let (mut at, mut way) = (t.at, t.out);
+    let mut all = vec![];
+    for k in 0..=FINE {
+        if (k * steps).is_multiple_of(FINE) {
+            all.push((at, way));
+        }
         at = add(at, scale(way, t.long / FINE as f64));
-        way = unit(sub(way, scale(UP, 1.75 / FINE as f64)));
-        here
-    });
-    all.step_by(FINE / steps).collect()
-}
-/// A frond of a coconut palm: a long arched rib with a curtain of narrow
-/// leaflets on both sides.
-fn frond(skin: &mut Skin, t: &Tuft, count: usize) {
-    let l = t.long;
-    if count < 12 {
-        // Two roofs that share the rib.
-        let rib = arch(t, 2);
-        for (i, s) in [1., -1.].into_iter().enumerate() {
-            let edge = add(
-                rib[1].0,
-                sub(
-                    scale(t.side, s * 0.21 * t.fat * l),
-                    scale(UP, 0.12 * t.fat * l),
-                ),
-            );
-            skin.leaf(t, [rib[0].0, edge, rib[1].0], i);
-            skin.leaf(t, [rib[1].0, edge, rib[2].0], i);
-        }
-        return;
+        // The stalk is stiff, the end thin.
+        let share = k as f64 / FINE as f64;
+        way = unit(sub(way, scale(UP, (0.5 + 2.6 * share) / FINE as f64)));
     }
-    let fine = count > 200;
-    let rib = arch(t, 24);
-    let on = |s: f64| {
-        let i = ((s * 24.) as usize).min(23);
-        let part = s * 24. - i as f64;
-        let ((a, u), (b, v)) = (rib[i], rib[i + 1]);
-        let mix = |a: V3, b: V3| add(a, scale(sub(b, a), part));
-        (mix(a, b), unit(mix(u, v)))
-    };
-    let each = if fine { 3 } else { 1 };
-    let pairs = count / each / 2;
-    for i in 0..2 * pairs {
-        let s = if i % 2 == 0 { 1. } else { -1. };
-        let along = 0.13 + 0.87 * (i as f64 + 0.5) / (2 * pairs) as f64;
-        let (from, way) = on(along);
-        let level = 0.75 + 0.35 * t.dice(i);
-        let long = l * 0.27 * (3.4 * (along - 0.08)).min(1.) * (1.1 - 0.92 * along.powi(4));
-        let first = unit(sub(
-            add(scale(t.side, s * level), scale(way, 0.55)),
-            scale(UP, 0.25),
-        ));
-        let last = unit(sub(first, scale(UP, 0.9)));
-        let knee = add(from, scale(first, 0.5 * long));
-        let tip = add(knee, scale(last, 0.5 * long));
-        let half = scale(way, 0.0062 * l * t.fat);
-        if fine {
-            let (a, b) = (add(knee, half), sub(knee, half));
-            let foot = scale(half, 0.7);
-            skin.leaf(t, [add(from, foot), sub(from, foot), a], i);
-            skin.leaf(t, [sub(from, foot), b, a], i);
-            skin.leaf(t, [a, b, tip], i);
-        } else {
-            skin.leaf(t, [add(from, half), sub(from, half), tip], i);
-        }
-    }
-}
-/// The rib of a frond.
-pub fn rib(skin: &mut Skin, t: &Tuft, steps: usize) {
-    let rib = arch(t, steps);
-    for (i, w) in rib.windows(2).enumerate() {
-        let r = |i: usize| 0.028 * (1. - 0.88 * i as f64 / steps as f64);
-        skin.tube([w[0].0, w[1].0], [r(i), r(i + 1)], 3, t.hangs, t.limb, 0.3);
-    }
+    all
 }
 
-/// A coconut under the fronds.
-pub fn nut(skin: &mut Skin, t: &Tuft, index: usize) {
+/// Coconuts under the fronds.
+pub fn nut(skin: &mut Skin, bud: V3, index: usize, seed: u32) {
     let a = index as f64 * TURN;
-    let r = 0.11;
-    let at = add(
-        t.at,
-        [0.24 * a.cos(), -0.12 - 0.1 * t.dice(index), 0.24 * a.sin()],
-    );
-    let ring = |y: f64, r: f64| (add(at, [0., y, 0.]), r, 0., t.hangs, 0.);
+    let r = 0.10 + 0.03 * dice(seed, 900 + index as u32);
+    let low = 0.45 + 0.25 * dice(seed, 950 + index as u32);
+    let at = add(bud, [0.27 * a.cos(), -low, 0.27 * a.sin()]);
+    let ring = |y: f64, r: f64| (add(at, [0., y, 0.]), r, 0., bud[1], 0.);
     let rings = [
         ring(-1.2 * r, 0.02),
         ring(-0.6 * r, 0.85 * r),
         ring(0.5 * r, 0.9 * r),
         ring(1.2 * r, 0.02),
     ];
-    skin.rings(&rings, [[1., 0., 0.], [0., 0., -1.]], 6, t.limb)
-}
-
-/// A bare twig with side twigs, each a thin triangle.
-pub fn twigs(skin: &mut Skin, shape: &str, t: &Tuft, count: usize, thick: f64) {
-    // How far twigs spread, whether they climb or hang, and how much they bow.
-    let (spread, climb, droop) = match shape {
-        "birch" => (0.55, -0.75, 0.3),
-        "oak" => (1., 0.1, 0.),
-        "spruce" => (0.8, -0.6, 0.15),
-        "pine" => (0.7, 0.3, 0.),
-        _ => (0.5, 0.5, -0.1),
-    };
-    let l = t.long;
-    let main = t.carries([t.at, t.axis(1., droop)]);
-    skin.blade(t, t.begins(main), main[1], thick, 0);
-    for i in 1..count {
-        let share = 0.85 * (i as f64 - 0.5) / (count - 1) as f64;
-        let round = i as f64 * TURN + 6. * t.dice(90);
-        let from = along(main, share);
-        let way = add(
-            t.way(0.8, spread * round.cos(), spread * round.sin()),
-            scale(UP, climb),
-        );
-        let long = l * (0.75 - 0.45 * share) * (0.7 + 0.6 * t.dice(i));
-        skin.blade(t, from, add(from, scale(unit(way), long)), 0.7 * thick, i);
-    }
+    skin.rings(&rings, [[1., 0., 0.], [0., 0., -1.]], 6, 0)
 }
 
 /// Snow along a bare twig, one triangle on edge.
 pub fn line(skin: &mut Skin, t: &Tuft, depth: f64) {
-    let high = scale(UP, depth.min(0.12 * t.long));
-    skin.leaf(t, [t.at, add(t.at, high), t.axis(0.9, 0.1)], 0)
+    let high = scale(UP, depth.min(0.10 * t.long));
+    (skin.tone, skin.open) = (t.tone, t.open);
+    let n = unit(add(UP, scale(t.away, 0.3)));
+    let p = [t.at, add(t.axis(0.45), high), t.axis(0.92)];
+    let v = p.map(|p| skin.vertex(p, n, [0.; 2], t.hangs, t.limb, 0.35));
+    skin.face(v[0], v[1], v[2]);
 }
-/// Snow that lies on a cluster: a low roof over it of three triangles.
-pub fn pad(skin: &mut Skin, shape: &str, t: &Tuft, depth: f64) {
-    let (long, wide, foot) = match shape {
-        "spruce" => (0.92, 0.36, 0.),
-        "pine" => (0.8, 0.42, 0.1),
-        _ => (0.85, 0.3, 0.05),
+/// Triangles of a cushion with so many pieces along it.
+pub const fn cushion(rows: usize) -> usize {
+    if rows < 2 { 2 } else { 4 * rows }
+}
+/// Snow on a twig: a cushion, round on top, that hangs over its edges. A single piece is a
+/// flat sheet.
+pub fn pad(skin: &mut Skin, cards: &[Card], t: &Tuft, depth: f64, rows: usize) {
+    let Some((_, broad)) = choose(cards, Kind::Leafy, t) else {
+        return;
     };
-    let l = t.long;
-    let lift = scale(UP, 0.02 + 0.03 * l);
-    let flat = unit([t.out[0], 0.45 * t.out[1], t.out[2]]);
-    let on = |a: f64, s: f64| {
-        let p = add(t.at, scale(flat, a * l));
-        add(add(p, scale(t.side, s * l)), lift)
+    let [flat, mut up] = t.sides();
+    if up[1] < 0. {
+        up = scale(up, -1.);
+    }
+    // A flat sheet has no sides that show, so it is a little wider.
+    let half = if rows < 2 { 0.42 } else { 0.36 } * broad * t.long;
+    // No higher than it is wide, and little on what is steep.
+    let high = depth.min(0.55 * half) * (0.6 + 0.4 * up[1]);
+    (skin.tone, skin.open) = (t.tone, t.open);
+    let mut put = |along: f64, aside: f64| {
+        let round = (4. * along * (1. - along)).max(0.).sqrt();
+        let wide = half * (0.50 + 0.50 * round);
+        let over = high * (0.25 + 0.75 * round) * (1. - aside * aside);
+        let on = add(t.axis(0.10 + 0.78 * along), scale(flat, aside * wide));
+        let edge = 0.30 * (aside * wide).abs() + 0.12 * high * aside * aside;
+        let p = add(sub(on, scale(up, edge)), scale(UP, over + 0.01));
+        let slope = add(
+            scale(flat, 0.9 * aside),
+            scale(t.out, 0.9 * (2. * along - 1.)),
+        );
+        let n = unit(add(add(UP, scale(up, 0.3)), slope));
+        skin.vertex(p, n, [0.; 2], t.hangs, t.limb, 0.35 + 0.65 * along)
     };
-    let (a, b, tip) = (on(foot, wide), on(foot + 0.1, -wide), on(long, 0.));
-    let top = add(on(0.4 * long + foot, 0.), scale(UP, depth.min(0.3 * l)));
-    for (i, [p, q]) in [[a, b], [b, tip], [tip, a]].into_iter().enumerate() {
-        skin.leaf(t, [p, q, top], i);
+    if rows < 2 {
+        let v = [[0., -1.], [0., 1.], [1., -1.], [1., 1.]].map(|[s, a]| put(s, 0.8 * a));
+        skin.face(v[0], v[1], v[2]);
+        skin.face(v[1], v[3], v[2]);
+        return;
+    }
+    let all: Vec<[u32; 3]> = (0..=rows)
+        .map(|i| [-1., 0., 1.].map(|a| put(i as f64 / rows as f64, a)))
+        .collect();
+    for w in all.windows(2) {
+        for k in 0..2 {
+            skin.face(w[0][k], w[0][k + 1], w[1][k]);
+            skin.face(w[0][k + 1], w[1][k + 1], w[1][k]);
+        }
     }
 }

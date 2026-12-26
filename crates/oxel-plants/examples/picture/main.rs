@@ -3,16 +3,20 @@
 //! writes one sheet per species, `moved.png` with trees that fall, and
 //! `shapes.png`, the overview.
 mod moved;
+mod pages;
 use image::{
     Rgb, RgbImage,
     codecs::png::{CompressionType, FilterType, PngEncoder},
 };
+use oxel_ground::Location;
 use oxel_plants::{
     Species, Tree,
-    forest::Drawn,
+    forest::{Drawn, looks},
+    grove::{Cover, Grove, Layer},
     shape::{Detail, Dress, Material, Part, Surface, Vertex, mesh, plate, wound},
     species::*,
 };
+use rayon::prelude::*;
 
 type V = [f32; 3];
 fn add(a: V, b: V) -> V {
@@ -92,30 +96,98 @@ fn fill(p: [[f32; 2]; 3], w: usize, h: usize, mut put: impl FnMut(usize, V)) {
     }
 }
 
+/// A place on a page between the three of a triangle.
+fn across_face(uv: [[f32; 2]; 3], m: V) -> [f32; 2] {
+    [0, 1].map(|k| m[0] * uv[0][k] + m[1] * uv[1][k] + m[2] * uv[2][k])
+}
+
+type Seen = ([f32; 2], f32, f32);
+/// Where a picture is taken from.
+struct Eye {
+    /// Pixels across and up.
+    size: [usize; 2],
+    /// A place on the picture, one over its depth, and how near it is. None is behind the eye.
+    sees: Box<dyn Fn(V) -> Option<Seen> + Sync>,
+    /// The place of the ground at a pixel.
+    ground: Box<dyn Fn([f32; 2]) -> Option<V> + Sync>,
+    /// The middle of what is seen and how far around it things throw their shade, m.
+    middle: V,
+    reach: f32,
+}
+const FINE: usize = 3;
+impl Eye {
+    /// Level lines, `wide` by `high` metres at `scale` pixels a metre from +Z and `steep`
+    /// radians above, with `below` metres under the place where Z is 0.
+    fn afar([wide, high, below]: V, scale: f32, steep: f32, floor: bool) -> Self {
+        let size = [wide, high + below].map(|v| (v * scale) as usize);
+        let s = scale * FINE as f32;
+        let (sin, cos) = steep.sin_cos();
+        Self {
+            size,
+            sees: Box::new(move |p| {
+                let y = p[1] * cos - p[2] * sin;
+                Some(([p[0] * s, (high - y) * s], 1., p[2] * cos + p[1] * sin))
+            }),
+            ground: Box::new(move |[x, y]| {
+                let level = y / s - high;
+                (floor && level > 0.).then_some([x / s, 0., level / sin])
+            }),
+            middle: [0.5 * wide, 0.4 * high, 0.],
+            reach: wide.max(high) * 1.5 + 6.,
+        }
+    }
+    /// As a person sees it who stands at `from` and looks at `to`, `wide` over `far` across.
+    fn near(from: V, to: V, wide: f32, size: [usize; 2], reach: f32) -> Self {
+        let less = |a: V, b: V| add(a, mul(b, -1.));
+        let unit = |a: V| mul(a, 1. / dot(a, a).sqrt());
+        let on = unit(less(to, from));
+        let right = unit([-on[2], 0., on[0]]);
+        let up = [
+            right[1] * on[2] - right[2] * on[1],
+            right[2] * on[0] - right[0] * on[2],
+            right[0] * on[1] - right[1] * on[0],
+        ];
+        let half = size.map(|v| 0.5 * (v * FINE) as f32);
+        let s = 2. * half[0] / wide;
+        Self {
+            size,
+            sees: Box::new(move |p| {
+                let p = less(p, from);
+                let far = dot(p, on);
+                (far > 0.1).then(|| {
+                    let at = [
+                        half[0] + s * dot(p, right) / far,
+                        half[1] - s * dot(p, up) / far,
+                    ];
+                    (at, 1. / far, 1. / far)
+                })
+            }),
+            ground: Box::new(move |[x, y]| {
+                let way = add(
+                    on,
+                    add(mul(right, (x - half[0]) / s), mul(up, (half[1] - y) / s)),
+                );
+                (way[1] < -1e-3).then(|| add(from, mul(way, -from[1] / way[1])))
+            }),
+            middle: to,
+            reach,
+        }
+    }
+}
+
 /// A picture of `wide` by `high` metres at `scale` pixels a metre, seen level
 /// from +Z. The ground is a plane at height 0, `floor` its colour.
 fn draw(things: &[Thing], wide: f32, high: f32, scale: f32, floor: V) -> RgbImage {
     // From a little above, so that the ground is seen.
-    look(things, [wide, high, 0.06 * high], scale, 0.07, Some(floor))
+    look(
+        things,
+        &Eye::afar([wide, high, 0.06 * high], scale, 0.07, true),
+        floor,
+    )
 }
-/// The same from `steep` radians above, with `below` metres under the place where
-/// Z is 0.
-fn look(
-    things: &[Thing],
-    [wide, high, below]: V,
-    scale: f32,
-    steep: f32,
-    floor: Option<V>,
-) -> RgbImage {
-    const FINE: usize = 3;
-    let (pw, ph) = ((wide * scale) as usize, ((high + below) * scale) as usize);
+fn look(things: &[Thing], eye: &Eye, floor: V) -> RgbImage {
+    let [pw, ph] = eye.size;
     let (w, h) = (pw * FINE, ph * FINE);
-    let s = scale * FINE as f32;
-    let (sin, cos) = steep.sin_cos();
-    let seen = |p: V| {
-        let y = p[1] * cos - p[2] * sin;
-        ([p[0] * s, (high - y) * s], p[2] * cos + p[1] * sin)
-    };
     // Two directions square to the sun.
     let across = [0.731, 0., 0.682];
     let along = [
@@ -127,11 +199,10 @@ fn look(
         size: 3000,
         near: vec![f32::MIN; 3000 * 3000],
     };
-    let reach = wide.max(high) * 1.5 + 6.;
-    let cell = shade.size as f32 / reach;
+    let cell = shade.size as f32 / eye.reach;
     let from_sun = |p: V| {
-        let p = add(p, [-0.5 * wide, -0.4 * high, 0.]);
-        let half = 0.5 * reach;
+        let p = add(p, mul(eye.middle, -1.));
+        let half = 0.5 * eye.reach;
         (
             [
                 (dot(p, across) + half) * cell,
@@ -145,7 +216,11 @@ fn look(
             let put = t.put(part);
             for f in part.indices.chunks(3) {
                 let p = [0, 1, 2].map(|k| from_sun(put[f[k] as usize][0]));
+                let uv = [0, 1, 2].map(|k| part.vertices[f[k] as usize].uv);
                 fill(p.map(|p| p.0), shade.size, shade.size, |i, m| {
+                    if !pages::covers(&part.material, across_face(uv, m)) {
+                        return;
+                    }
                     let z = m[0] * p[0].1 + m[1] * p[1].1 + m[2] * p[2].1;
                     shade.near[i] = shade.near[i].max(z)
                 });
@@ -167,28 +242,27 @@ fn look(
         }
         lit
     };
-    let mut colour = vec![[0f32; 3]; w * h];
+    const AIR: V = [0.5, 0.66, 0.88];
+    let mut colour = vec![AIR; w * h];
     let mut depth = vec![f32::MIN; w * h];
     for y in 0..h {
         for x in 0..w {
-            let i = y * w + x;
-            colour[i] = [0.5, 0.66, 0.88];
-            let Some(floor) = floor else { continue };
             // Where the line of sight meets the ground.
-            let level = (y as f32 + 0.5) / s - high;
-            let z = level / sin;
-            if level > 0. {
-                let p = [(x as f32 + 0.5) / s, 0., z];
-                let lit = sunlit(p, 0.05);
-                colour[i] =
-                    [0, 1, 2].map(|k| floor[k] / 3. * (SKY[k] * 1.2 + lit * BEAM[k] * SUN[1]));
-                depth[i] = z * cos;
-            }
+            let Some(p) = (eye.ground)([x as f32 + 0.5, y as f32 + 0.5]) else {
+                continue;
+            };
+            let Some((_, _, near)) = (eye.sees)(p) else {
+                continue;
+            };
+            let i = y * w + x;
+            let lit = sunlit(p, 0.05);
+            colour[i] = [0, 1, 2].map(|k| floor[k] / 3. * (SKY[k] * 1.2 + lit * BEAM[k] * SUN[1]));
+            depth[i] = near;
         }
     }
     let light = |m: &Material, v: &Vertex, p: V, n: V| {
-        let base = m.colour(v);
-        let leaf = matches!(m.surface, Surface::Leaf | Surface::Snow);
+        let base = pages::colour(m, v);
+        let leaf = matches!(m.surface, Surface::Leaf | Surface::Twigs | Surface::Snow);
         let facing = dot(n, SUN);
         // A crown lets some light round its edge.
         let direct = if leaf {
@@ -210,10 +284,20 @@ fn look(
             for f in part.indices.chunks(3) {
                 let v = [0, 1, 2].map(|k| part.vertices[f[k] as usize]);
                 let [p, normals] = [0, 1].map(|i| [0, 1, 2].map(|k| put[f[k] as usize][i]));
-                let q = p.map(seen);
+                let [Some(a), Some(b), Some(c)] = p.map(&eye.sees) else {
+                    continue;
+                };
+                let q = [a, b, c];
                 fill(q.map(|q| q.0), w, h, |i, m| {
-                    let z = m[0] * q[0].1 + m[1] * q[1].1 + m[2] * q[2].1;
+                    let z = m[0] * q[0].2 + m[1] * q[1].2 + m[2] * q[2].2;
                     if z <= depth[i] {
+                        return;
+                    }
+                    // Shares on the face, not on the picture of it.
+                    let m = [0, 1, 2].map(|k| m[k] * q[k].1);
+                    let m = mul(m, 1. / (m[0] + m[1] + m[2]));
+                    let uv = across_face(v.map(|v| v.uv), m);
+                    if !pages::covers(&part.material, uv) {
                         return;
                     }
                     depth[i] = z;
@@ -223,8 +307,7 @@ fn look(
                     let n = mul(n, 1. / dot(n, n).sqrt().max(1e-6));
                     let at = Vertex {
                         position: mix(v.map(|v| v.position)),
-                        uv: [0, 1]
-                            .map(|k| m[0] * v[0].uv[k] + m[1] * v[1].uv[k] + m[2] * v[2].uv[k]),
+                        uv,
                         ..v[0]
                     };
                     colour[i] = light(&part.material, &at, mix(p), n)
@@ -248,6 +331,127 @@ fn look(
             (255. * c.clamp(0., 1.).powf(1. / 2.2)) as u8
         }))
     })
+}
+
+/// One tree as one sees it who walks up to it: its foot, its bark at the height of the
+/// breast, the lowest limbs, the top, and all of it.
+fn heights(tree: Tree, seed: u32, dress: Dress, floor: V) -> RgbImage {
+    let things = [stand(mesh(&tree, seed, Detail::Near, dress), 0.)];
+    let high = tree.height as f32;
+    let base = tree.crown_base().max(1.5).min(0.8 * tree.height) as f32;
+    let thick = tree.dbh as f32;
+    let views = [
+        ([1.6 + 4. * thick, 1.7, 1.2], [0., 0.3, 0.], 9.),
+        ([0.75 + 1.6 * thick, 1.6, 0.5], [0., 1.35, 0.], 9.),
+        ([4.5, base - 0.5, 3.5], [0., base + 0.8, 0.], 14.),
+        ([4., high - 1., 3.], [0., high - 1.6, 0.], 14.),
+        (
+            [0.9 * high, 1.7, 0.9 * high],
+            [0., 0.48 * high, 0.],
+            1.6 * high,
+        ),
+    ];
+    let taken: Vec<_> = views
+        .par_iter()
+        .map(|&(from, to, reach)| {
+            look(
+                &things,
+                &Eye::near(from, to, 1.05, [430, 430], reach),
+                floor,
+            )
+        })
+        .collect();
+    beside(&taken)
+}
+/// Every species, young, middle and old in a stand and one in the open, at every height.
+fn all_heights(kind: &'static Species, dress: Dress, floor: V) -> RgbImage {
+    let [young, middle, old] = years(kind);
+    let trees = [
+        Tree::lit(kind, young, 0.5),
+        Tree::lit(kind, middle, 0.),
+        Tree::lit(kind, old, 0.),
+        Tree::lit(kind, middle, 1.),
+    ];
+    let rows: Vec<_> = trees
+        .par_iter()
+        .map(|&t| heights(t, 7, dress, floor))
+        .collect();
+    above(&rows)
+}
+
+/// A wood as one sees it who walks in it: giants, the main storey, thin ones, saplings.
+fn walk(at: [f32; 3], turn: f32, dress: Dress, floor: V) -> RgbImage {
+    let mixed = |_: Location| {
+        let layer = |mix, stems, years, even, open, dead| Layer {
+            even,
+            open,
+            dead,
+            ..Layer::new(mix, stems, years)
+        };
+        let common = || vec![(&SPRUCE, 1.), (&PINE, 0.8), (&BIRCH, 0.9), (&OAK, 0.35)];
+        Some(Cover::of([
+            layer(
+                vec![(&OAK, 1.), (&PINE, 1.), (&SPRUCE, 0.5)],
+                14.,
+                170.,
+                0.7,
+                0.3,
+                0.1,
+            ),
+            layer(common(), 260., 62., 0.45, 0.1, 0.06),
+            layer(
+                vec![(&SPRUCE, 1.), (&BIRCH, 0.7), (&OAK, 0.4)],
+                130.,
+                28.,
+                0.2,
+                0.,
+                0.15,
+            ),
+            layer(vec![(&HAZEL, 1.)], 60., 14., 0.1, 0., 0.),
+            layer(
+                vec![(&SPRUCE, 1.), (&BIRCH, 0.4), (&OAK, 0.3)],
+                300.,
+                7.,
+                0.,
+                1.,
+                0.,
+            ),
+        ]))
+    };
+    let grove = Grove::new(5, mixed);
+    let from = Location::ZERO;
+    let stems: Vec<_> = (-2..3)
+        .flat_map(|x| (-2..3).map(move |z| [x, z]))
+        .flat_map(|t| grove.stand(t))
+        .collect();
+    let on = [turn.sin(), 0., -turn.cos()];
+    let things: Vec<_> = stems
+        .par_iter()
+        .filter_map(|s| {
+            let p = s.at.relative_to(from).map(|v| v as f32);
+            let off = add(p, mul(at, -1.));
+            let far = off[0].hypot(off[2]);
+            let ahead = dot(off, on);
+            if far > 85. || ahead < -14. || far < 1.2 {
+                return None;
+            }
+            let detail = if far < 28. {
+                Detail::Near
+            } else {
+                Detail::Middle
+            };
+            Some(Thing {
+                parts: mesh(&s.tree, looks(s.seed), detail, dress),
+                at: p,
+                tilt: 0.,
+                turn: s.yaw as f32,
+                moves: None,
+            })
+        })
+        .collect();
+    println!("{} trees in sight", things.len());
+    let to = add(at, mul([on[0], 0.06, on[2]], 14.));
+    look(&things, &Eye::near(at, to, 1.4, [1280, 720], 60.), floor)
 }
 
 /// A person of 1.8 m, a post with a head.
@@ -293,6 +497,8 @@ fn stand(parts: Vec<Part>, x: f32) -> Thing {
 }
 
 const GRASS: V = [0.16, 0.19, 0.09];
+/// Fallen needles.
+const LITTER: V = [0.13, 0.095, 0.055];
 const WHITE: V = [0.85, 0.88, 0.93];
 const SUMMER: Dress = Dress {
     leaves: 1.,
@@ -447,7 +653,7 @@ fn torn() -> RgbImage {
 
 fn main() {
     let folder = std::env::args().nth(1).expect("a folder to write to");
-    let only = std::env::args().nth(2);
+    let only: Vec<String> = std::env::args().skip(2).collect();
     let folder = std::path::Path::new(&folder);
     let save = |name: &str, picture: RgbImage| {
         let path = folder.join(name.to_owned() + ".png");
@@ -463,10 +669,42 @@ fn main() {
         picture.write_with_encoder(best).expect("write a picture");
         println!("{}", path.display());
     };
-    let wanted = |name: &str| only.as_ref().is_none_or(|o| o == name);
+    let wanted = |name: &str| only.is_empty() || only.iter().any(|o| o == name);
     for kind in KINDS {
         if wanted(kind.shape) {
             save(kind.shape, sheet(kind))
+        }
+    }
+    let sheets: Vec<_> = KINDS
+        .into_par_iter()
+        .map(|kind| (format!("{}-heights", kind.shape), kind))
+        .filter(|(name, _)| wanted(name))
+        .map(|(name, kind)| (name, all_heights(kind, SUMMER, GRASS)))
+        .collect();
+    sheets
+        .into_iter()
+        .for_each(|(name, picture)| save(&name, picture));
+    let snowed = Dress {
+        leaves: 1.,
+        snow: 0.12,
+    };
+    if wanted("snow-heights") {
+        let trees = [
+            Tree::lit(&SPRUCE, 45., 0.),
+            Tree::lit(&SPRUCE, 30., 1.),
+            Tree::lit(&PINE, 60., 0.),
+        ];
+        save(
+            "snow-heights",
+            above(&trees.map(|t| heights(t, 7, snowed, WHITE))),
+        );
+    }
+    for (name, at, turn) in [
+        ("walk", [3., 1.7, 3.], 0.5),
+        ("walk-far", [-12., 1.7, 20.], 2.6),
+    ] {
+        if wanted(name) {
+            save(name, walk(at, turn, SUMMER, LITTER))
         }
     }
     if wanted("moved") {

@@ -1,5 +1,5 @@
 //! Species as few numbers, and a tree of any size from them.
-use crate::math::*;
+use crate::{math::*, shape::smooth};
 
 #[derive(Debug)]
 pub struct Species {
@@ -40,9 +40,11 @@ pub struct Species {
 pub const LIMB: f64 = 1.9;
 
 /// Wood and crowns from the parameter file of ForestGALES (fgr), basic density
-/// from the Wood Handbook, heights and ages fitted to Forestry Commission
-/// Booklet 34, drag after Mayhead and Vollsinger as used in fgr. Stiffness was
-/// measured on whole live stems: Lundström 2008 (spruce), Krišāns 2022 (birch),
+/// from the Wood Handbook, heights and ages of conifers fitted to Forestry Commission
+/// Booklet 34 (Hamilton and Christie 1971), of birch to Hynynen et al. 2010 (22 cm at 50
+/// years, 35 at 100), of oak to the same booklet and to Pretzsch et al. 2015 (height over
+/// thickness of 50 to 70 in a stand, 0.45 m at 100 years, 0.85 at 200), drag after Mayhead and
+/// Vollsinger as used in fgr. Stiffness was measured on whole live stems: Lundström 2008 (spruce), Krišāns 2022 (birch),
 /// DeSalvo (pine), Dargahi 2020 (Sitka). Wind models use half of that.
 ///
 /// The rupture stress of spruce is not that of ForestGALES (32.4 and 34 MPa),
@@ -106,7 +108,7 @@ pub const BIRCH: Species = Species {
     drag: [1.963, 0.881],
     roots: [0.5, 0.5, 0.],
     height: [0.0074, 0.0316],
-    growth: [0.50, 42.4, 1.6],
+    growth: [0.42, 62., 1.3],
     taper: 0.75,
     palm: 0.,
 };
@@ -123,8 +125,8 @@ pub const OAK: Species = Species {
     limb: LIMB,
     drag: [2.658, 0.846],
     roots: [0.5, 0.4, 0.1],
-    height: [0.0071, 0.0254],
-    growth: [0.9, 139., 1.25],
+    height: [0.0098, 0.0344],
+    growth: [1.3, 192., 1.25],
     taper: 0.75,
     palm: 0.,
 };
@@ -177,17 +179,28 @@ pub struct Tree {
     pub height: f64,
     /// Years since it died. 0 is alive.
     pub dead: f64,
-    /// Grew without neighbours: its crown reaches nearly to the ground.
-    pub open: bool,
+    /// How much light its sides had while it grew: 0 in a full stand, 1 without neighbours,
+    /// where the crown is wide and reaches nearly to the ground.
+    pub open: f64,
 }
 /// Crown width of a tree in the open over one in a stand, and crown length over
 /// height. Norway spruce of 0.30 m is 6.5 m wide in the open (Hasenauer 1997,
 /// quoted from memory) and 4.3 m in a stand. Used for every species.
 const OPEN: [f64; 2] = [1.5, 0.9];
+/// Height of a tree in the open over one of its thickness in a stand (Hasenauer 1997:
+/// spruce of 45 to 60 diameters against 75 to 90).
+const SHORT: f64 = 0.7;
+/// A dead tree that has less than this share of the height that goes with its thickness has
+/// lost its top.
+const BROKEN: f64 = 0.62;
 /// Years in which dead roots and the foot of a dead stem lose half their
 /// strength. A guess: spruces stand 16 to 21 years after death (Storaunet and
 /// Rolstad 2004), and no strength against years was found.
 const ROTS: f64 = 8.;
+/// Where the thickness of a tree is measured, m: at half of its height if it is small.
+fn breast(height: f64) -> f64 {
+    1.3f64.min(0.5 * height)
+}
 impl Tree {
     pub fn new(kind: &'static Species, dbh: f64, height: f64) -> Self {
         Self {
@@ -195,12 +208,62 @@ impl Tree {
             dbh,
             height,
             dead: 0.,
-            open: false,
+            open: 0.,
         }
     }
-    /// The same tree if it had grown alone.
+    /// The same tree with a crown as if it had grown alone.
     pub fn in_the_open(self) -> Self {
-        Self { open: true, ..self }
+        Self { open: 1., ..self }
+    }
+    /// A tree of an age that had so much light, see [`Tree::open`].
+    pub fn lit(kind: &'static Species, years: f64, open: f64) -> Self {
+        let mut tree = Self::aged(kind, years);
+        if kind.palm == 0. {
+            tree.height *= 1. - (1. - SHORT) * open;
+        }
+        Self { open, ..tree }
+    }
+    /// One of a thickness that grew without neighbours, which is wide and short.
+    pub fn alone(kind: &'static Species, dbh: f64) -> Self {
+        let tree = Self::thick(kind, dbh);
+        Self {
+            height: SHORT * tree.height,
+            open: 1.,
+            ..tree
+        }
+    }
+    /// What is left of a dead tree when its top has come down.
+    pub fn snapped(self, share: f64) -> Self {
+        Self {
+            height: share.min(0.75 * BROKEN) * Self::thick(self.kind, self.dbh).height,
+            ..self
+        }
+    }
+    /// Its height before it lost its top.
+    pub fn grew(&self) -> f64 {
+        let whole = Self::thick(self.kind, self.dbh).height;
+        if self.dead > 0. && self.kind.palm == 0. && self.height < BROKEN * whole {
+            whole
+        } else {
+            self.height
+        }
+    }
+    pub fn is_broken(&self) -> bool {
+        self.grew() > self.height
+    }
+    /// The same before its top came down.
+    pub(crate) fn whole(&self) -> Self {
+        Self {
+            height: self.grew(),
+            ..*self
+        }
+    }
+    /// The slope of one that rests on a neighbour, 11 degrees.
+    pub(crate) const RESTS: f64 = 0.2;
+    /// Whether its roots have given way and it leans on another. It does years after its
+    /// death, if its top has not come down before.
+    pub fn rests(&self) -> bool {
+        self.dead > 10.5 && !self.is_broken()
     }
     /// The same tree some years after its death.
     pub fn died(self, years: f64) -> Self {
@@ -218,7 +281,12 @@ impl Tree {
         if kind.palm > 0. {
             return Self::new(kind, most, (kind.palm * years).clamp(1.5, 25.));
         }
-        Self::thick(kind, most * -(-(years / slow).powf(shape)).exp_m1())
+        let tree = Self::thick(kind, most * -(-(years / slow).powf(shape)).exp_m1());
+        // Seedlings take some years to reach the height at which one measures a trunk: 0.7 m
+        // at 4 years, 2 at 8, 4 at 12. Broadleaves are faster.
+        let fast = if kind.limb > 0. { 1.5 } else { 1. };
+        let height = tree.height.min(fast * 0.12 * years * (1. + years / 6.));
+        Self { height, ..tree }
     }
     pub fn thick(kind: &'static Species, dbh: f64) -> Self {
         let [a, b] = kind.height;
@@ -226,16 +294,29 @@ impl Tree {
     }
     /// Diameter at a height. An exponent of 0.75 gives a stem of 0.43 d² h.
     pub fn diameter(&self, z: f64) -> f64 {
-        self.dbh
-            * ((self.height - z) / (self.height - 1.3).max(0.1))
-                .max(0.)
-                .powf(self.kind.taper)
+        let h = self.grew();
+        self.dbh * ((h - z) / (h - breast(h))).max(0.).powf(self.kind.taper)
+    }
+    /// Share of the stem that a whole tree has above a height.
+    fn stem_above(&self, z: f64) -> f64 {
+        (1. - z / self.grew())
+            .max(0.)
+            .powf(2. * self.kind.taper + 1.)
+    }
+    /// Share of the crown that a whole tree has above a height. It is a cone, widest at
+    /// its base.
+    fn above(&self, z: f64) -> f64 {
+        let (base, h) = (self.crown_base(), self.grew());
+        (1. - (z - base).max(0.) / (h - base).max(1e-6))
+            .max(0.)
+            .powi(2)
     }
     pub fn stem_volume(&self) -> f64 {
         // Integral of the taper above.
-        let h = self.height;
+        let h = self.grew();
         let more = 2. * self.kind.taper;
-        PI / 4. * self.dbh.powi(2) * (h / (h - 1.3).max(0.1)).powf(more) * h / (more + 1.)
+        let whole = PI / 4. * self.dbh.powi(2) * (h / (h - breast(h))).powf(more) * h / (more + 1.);
+        whole * (1. - self.stem_above(self.height))
     }
     pub fn stem_mass(&self) -> f64 {
         // A dead stem dries to 12 % water where it stands.
@@ -247,33 +328,46 @@ impl Tree {
         density * self.stem_volume()
     }
     pub fn crown_mass(&self) -> f64 {
+        if self.is_broken() {
+            return self.whole().crown_mass() * (1. - self.above(self.height));
+        }
         // Without leaves and thin twigs (Repola 2009, dead branches apart).
         let bare = if self.dead > 0. { 0.5 } else { 1. };
         // As many twigs per area seen from the side, in the open as in a stand.
-        let more = if self.open {
-            OPEN[0] * self.crown_length()
-                / Self {
-                    open: false,
-                    ..*self
-                }
-                .crown_length()
-        } else {
-            1.
-        };
+        let shut = Self { open: 0., ..*self };
+        let more = self.wider() * self.crown_length() / shut.crown_length();
         bare * more * self.kind.crown * self.stem_mass()
     }
     pub fn mass(&self) -> f64 {
         self.stem_mass() + self.crown_mass()
     }
-    pub fn crown_length(&self) -> f64 {
+    /// Height at which the crown starts.
+    pub fn crown_base(&self) -> f64 {
+        let h = self.grew();
         let [a, b] = self.kind.length;
-        let long = a + b * self.height;
-        let least = if self.open { OPEN[1] * self.height } else { 0. };
-        long.max(least).min(0.95 * self.height)
+        let shut = a + b * h;
+        // Young trees have not lost their lower limbs yet.
+        let lit = self.open.max(self.young());
+        let long = shut + lit * (OPEN[1] * h - shut).max(0.);
+        h - long.min(0.95 * h)
+    }
+    /// 1 up to a height of 3 m, 0 from 9 m on.
+    fn young(&self) -> f64 {
+        if self.kind.palm > 0. {
+            return 0.;
+        }
+        1. - smooth(3., 9., self.grew())
+    }
+    fn wider(&self) -> f64 {
+        1. + (OPEN[0] - 1.) * self.open
+    }
+    pub fn crown_length(&self) -> f64 {
+        // Of one that lost all of its crown a little is left, stubs.
+        (self.height - self.crown_base()).max(0.1 * self.height)
     }
     pub fn crown_width(&self) -> f64 {
-        let more = if self.open { OPEN[0] } else { 1. };
-        more * (self.kind.width[0] + self.kind.width[1] * self.dbh)
+        let full = 1. + 0.35 * self.young();
+        full * self.wider() * (self.kind.width[0] + self.kind.width[1] * self.dbh)
     }
     /// Limbs that stand side by side above the first fork.
     pub fn limbs(&self) -> f64 {
@@ -286,21 +380,20 @@ impl Tree {
         let thick = self.kind.limb * least;
         (self.diameter(self.height - long) / thick).powi(2).max(1.)
     }
-    /// Stem and crown mass between two heights. The crown is a cone, widest
-    /// at its base.
+    /// Stem and crown mass between two heights.
     pub fn mass_between(&self, low: f64, high: f64) -> f64 {
-        let h = self.height;
-        let stem = |z: f64| -> f64 { (1. - z / h).max(0.).powf(2. * self.kind.taper + 1.) };
-        self.stem_mass() * (stem(low) - stem(high)) + self.crown_between(low, high)
+        let [low, high] = [low, high].map(|z| z.min(self.height));
+        let part = self.stem_above(low) - self.stem_above(high);
+        let all = 1. - self.stem_above(self.height);
+        self.stem_mass() * part / all + self.crown_between(low, high)
     }
     pub fn crown_between(&self, low: f64, high: f64) -> f64 {
-        let base = self.height - self.crown_length();
-        let crown = |z: f64| -> f64 {
-            (1. - (z - base).max(0.) / (self.height - base))
-                .max(0.)
-                .powi(2)
-        };
-        self.crown_mass() * (crown(low) - crown(high))
+        let [low, high] = [low, high].map(|z| z.min(self.height));
+        let all = 1. - self.above(self.height);
+        if all <= 0. {
+            return 0.;
+        }
+        self.crown_mass() * (self.above(low) - self.above(high)) / all
     }
     /// Height of the centre of the mass above a height.
     pub fn centre_above(&self, low: f64) -> f64 {

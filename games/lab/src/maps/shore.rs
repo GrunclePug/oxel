@@ -1,5 +1,5 @@
 //! What grows around the lake: birch and hazel along the water, oak and pine
-//! behind them, spruce on the hills, palms on the beach. Three plots beside the
+//! behind them, spruce on the hills, palms at the edge of the water. Three plots beside the
 //! road have the same trees on dry sand, on wet clay and on thin soil over
 //! rock, to try what holds them, and behind them stand three pines to run into.
 use super::{
@@ -8,12 +8,20 @@ use super::{
 };
 use crate::woods::{Plan, between_cells};
 use oxel_ground::{Column, Location};
-use oxel_plants::{Species, Tree, grove::Cover, species::*};
+use oxel_plants::{
+    Species, Tree,
+    floor::{Crowns, Season, Site, turf},
+    grove::{Cover, Layer, light},
+    species::*,
+};
 
 pub const PLAN: Plan = Plan {
     cover,
+    holds: None,
     single,
     ground,
+    far: None,
+    site,
 };
 
 /// Middle of the first plot, metres from one to the next along the road, and
@@ -54,6 +62,27 @@ fn metres(at: Location) -> [f64; 2] {
 }
 fn ground(at: Location) -> f64 {
     between_cells(at, |at| column(at).height)
+}
+fn site(place: Location) -> Site {
+    let at = metres(place);
+    on(at, &column(at))
+}
+/// The ground with what covers it, for eyes that see no single plants.
+pub fn grown(at: [f64; 2]) -> Column {
+    let mut land = column(at);
+    let place = Location::new(at[0], 0., at[1]);
+    let crowns = cover(place).map_or(Crowns::default(), |stand| Crowns::of(&stand));
+    land.turf = turf(place, &on(at, &land), &crowns, Season::Summer, 0.);
+    land
+}
+fn on(at: [f64; 2], land: &Column) -> Site {
+    // The yard and the plots are kept clear by whoever works there.
+    let [x, z] = at;
+    let kept = smooth(26., 18., x.abs()) * smooth(-30., -22., z) * smooth(16., 6., z);
+    Site {
+        trodden: kept,
+        ..Site::of(land)
+    }
 }
 
 fn cover(place: Location) -> Option<Cover> {
@@ -99,19 +128,83 @@ fn cover(place: Location) -> Option<Cover> {
     let wet = (1. - smooth(24., 60., inland)).max(1. - smooth(14., 45., stream));
     let high = smooth(90., 220., inland);
     let sandy = smooth(0., 0.5, bumps(at, 47., 62));
-    let mix: [(&'static Species, f64); 5] = [
-        (&BIRCH, 0.2 + 0.8 * wet),
-        (&HAZEL, 0.1 + 0.35 * wet),
-        (&OAK, 0.5 * (1. - wet) * (1. - high) * (1. - 0.7 * sandy)),
-        (&PINE, 0.7 * (1. - wet) * (0.25 + sandy)),
-        (&SPRUCE, 0.1 + 1.3 * high),
-    ];
-    Some(Cover {
-        mix: mix.to_vec(),
-        stems: 40. + 560. * dense,
-        years: 34. + 22. * hills(at, 120., 63) + 12. * high,
-        dead: 0.03,
-    })
+    let birch = 0.2 + 0.8 * wet;
+    let oak = 0.5 * (1. - wet) * (1. - high) * (1. - 0.7 * sandy);
+    let pine = 0.7 * (1. - wet) * (0.25 + sandy);
+    let spruce = 0.15 + 1.3 * high;
+    // Light falls in where a tree is missing and from the side at the edge, and there the
+    // young ones come up, in clumps, with hazel around them.
+    let gap = smooth(0.1, 0.6, bumps(at, 19., 64));
+    let edge = 1. - smooth(0.15, 0.7, dense);
+    let clump = smooth(0.05, 0.55, bumps(at, 6., 65));
+    let lit = edge.max(0.8 * gap);
+    let main = (40. + 290. * dense) * (1. - 0.75 * gap);
+    let layer = |mix: &[(&'static Species, f64)], stems, years, open| Layer {
+        open,
+        ..Layer::new(mix.to_vec(), stems, years)
+    };
+    Some(Cover::of([
+        // Old ones that were there before the others.
+        Layer {
+            spread: 0.18,
+            even: 0.7,
+            dead: 0.08,
+            ..layer(
+                &[(&OAK, 1.6 * oak), (&PINE, pine), (&SPRUCE, 0.4 * spruce)],
+                13. * smooth(0.1, 0.5, dense),
+                165.,
+                0.5,
+            )
+        },
+        Layer {
+            spread: 0.22,
+            even: 0.45,
+            dead: 0.05,
+            ..layer(
+                &[
+                    (&BIRCH, birch),
+                    (&OAK, oak),
+                    (&PINE, pine),
+                    (&SPRUCE, spruce),
+                ],
+                main,
+                64. + 12. * hills(at, 120., 63),
+                light(main).max(0.7 * edge),
+            )
+        },
+        // Those that were left behind and thin out.
+        Layer {
+            spread: 0.15,
+            even: 0.2,
+            dead: 0.16,
+            ..layer(
+                &[(&BIRCH, 0.7 * birch), (&SPRUCE, 0.2 + spruce)],
+                95. * dense * (1. - gap),
+                29.,
+                0.,
+            )
+        },
+        Layer {
+            spread: 0.2,
+            even: 0.1,
+            ..layer(
+                &[(&HAZEL, 1.)],
+                (15. + 110. * lit) * (0.4 + 0.6 * wet),
+                14.,
+                0.,
+            )
+        },
+        Layer {
+            spread: 0.3,
+            even: 0.,
+            ..layer(
+                &[(&SPRUCE, 0.5 + spruce), (&BIRCH, 0.6 * birch * lit)],
+                900. * clump * (0.12 + 0.88 * lit),
+                8.,
+                1.,
+            )
+        },
+    ]))
 }
 
 fn single() -> Vec<(Tree, Location, f64)> {
@@ -120,41 +213,33 @@ fn single() -> Vec<(Tree, Location, f64)> {
     for i in 0..3 {
         let z = PLOTS[1] + APART * f64::from(i);
         for (k, kind) in [&SPRUCE, &PINE, &BIRCH, &OAK].into_iter().enumerate() {
-            put(
-                Tree::thick(kind, 0.14).in_the_open(),
-                PLOTS[0] - 12. + 8. * k as f64,
-                z,
-            );
+            put(Tree::alone(kind, 0.14), PLOTS[0] - 12. + 8. * k as f64, z);
         }
     }
     // Three to run into, behind the plots.
     for (k, thick) in [0.12, 0.3, 0.5].into_iter().enumerate() {
-        put(
-            Tree::thick(&PINE, thick).in_the_open(),
-            9. + 9. * k as f64,
-            -97.,
-        );
+        put(Tree::alone(&PINE, thick), 9. + 9. * k as f64, -97.);
     }
+    // The first place on the way to the lake that is so near to it, m.
+    let beach = |x: f64, far: f64| {
+        (0..1200)
+            .map(|i| 0.1 * f64::from(i) - 20.)
+            .find(|z| shore([x, *z]) > -far)
+            .expect("the lake lies ahead")
+    };
     // Thin ones a few metres from the water, for the boat to pull out.
     for (x, thick) in [(20., 0.08), (25., 0.1), (31., 0.12)] {
-        let edge = (0..400)
-            .map(|i| 0.1 * f64::from(i))
-            .find(|z| shore([x, *z]) > -5.);
-        put(
-            Tree::thick(&BIRCH, thick),
-            x,
-            edge.expect("the lake lies ahead"),
-        );
+        put(Tree::thick(&BIRCH, thick), x, beach(x, 5.));
     }
-    // Along the beach, a little up from the water.
-    for (x, z, years) in [
-        (52., -6., 14.),
-        (57., -9., 22.),
-        (71., -5., 9.),
-        (78., -10., 26.),
-        (91., -4., 17.),
+    // Along the beach, where no other tree grows.
+    for (x, far, years) in [
+        (52., 7., 14.),
+        (57., 9., 22.),
+        (71., 6., 9.),
+        (78., 9., 26.),
+        (91., 7., 17.),
     ] {
-        put(Tree::aged(&PALM, years), x, z);
+        put(Tree::aged(&PALM, years), x, beach(x, far));
     }
     all
 }
@@ -174,6 +259,33 @@ mod tests {
             );
             assert!((column(at).height - column([at[0], at[1] + 9.]).height).abs() < 1.5);
         }
+    }
+    #[test]
+    fn palms_stand_at_the_water_and_not_in_the_wood() {
+        let all = single();
+        let palms = all.iter().filter(|(t, ..)| t.kind.palm > 0.);
+        let inland: Vec<f64> = palms.map(|(_, at, _)| -shore(metres(*at))).collect();
+        assert_eq!(inland.len(), 5);
+        assert!(inland.iter().all(|d| (3. ..13.).contains(d)), "{inland:?}");
+    }
+    /// A wood that one wants to walk through has trees of all sizes.
+    #[test]
+    fn the_wood_has_giants_and_saplings() {
+        let grove = oxel_plants::grove::Grove::new(11, cover);
+        let tiles = (-10..10).flat_map(|x| (-14..12).map(move |z| [x, z]));
+        let all: Vec<Tree> = tiles.flat_map(|t| grove.stand(t)).map(|s| s.tree).collect();
+        let share = |of: &dyn Fn(&Tree) -> bool| {
+            all.iter().filter(|t| of(t)).count() as f64 / all.len() as f64
+        };
+        let old_oaks = all
+            .iter()
+            .filter(|t| t.kind.name == OAK.name && t.dbh > 0.55)
+            .count();
+        println!("{} trees, {old_oaks} old oaks", all.len());
+        assert!(old_oaks > 10, "{old_oaks}");
+        assert!(share(&|t| t.dbh > 0.25) > 0.25);
+        assert!(share(&|t| t.height < 3.) > 0.1);
+        assert!((0.02..0.15).contains(&share(&|t| t.dead > 0.)));
     }
     #[test]
     fn nothing_grows_in_the_water_or_on_the_road() {

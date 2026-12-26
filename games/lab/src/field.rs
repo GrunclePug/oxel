@@ -806,6 +806,9 @@ impl Params for Field {
                 }
             }
         }
+        if let Some(woods) = &mut self.woods {
+            woods.params(to);
+        }
         to.group("getting out", |to| self.exit.params(to));
         to.group("world", |to| self.nature.params(to));
     }
@@ -879,6 +882,7 @@ impl Simulation for Field {
         }
         self.bumps.meet(&mut self.world, &mut self.crafts);
         if let Some(woods) = &mut self.woods {
+            woods.grow(&mut self.world);
             let held = |key| f64::from(self.helm == 0 && helm.held.has(key));
             woods.wind(&mut self.world, held(egui::Key::Q) - held(egui::Key::Z));
         }

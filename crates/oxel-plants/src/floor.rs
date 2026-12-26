@@ -1,0 +1,423 @@
+//! What covers the ground between trees: one rule for any place and any detail, from a
+//! footprint to a square kilometre. Near by [`lay`] puts single plants, leaves and stones where
+//! the rule says so, and far away its mean colour is all that is left of them.
+//!
+//! The numbers are those of boreonemoral woods: mosses hide 40 to 85 % of the ground, dwarf
+//! shrubs and herbs 15 to 45 %, litter most of the rest, and bare soil less than 5 % (Kuusipalo
+//! 1985, Esseen et al. 1997, Hedwall et al. 2013, Tonteri et al. 2016). Below dense spruce there
+//! are hardly any but needles, grass wants light, ferns and moss want water.
+mod lay;
+mod model;
+mod noise;
+#[cfg(test)]
+mod tests;
+
+pub use lay::{Lay, Plant, SIDE, Tile, lay, tile_corner, tile_of};
+pub use model::{Cut, Kind, Look, Models, Stands, VERTEX};
+
+use crate::{grove::Cover, math::*, species::Tree};
+use noise::Field;
+use oxel_ground::{Column, Location};
+
+/// What the ground is like at a place, without what grows on it.
+#[derive(Clone, Copy, Debug)]
+pub struct Site {
+    /// Elevation of the soil, m.
+    pub height: f64,
+    /// Depth of gravel, sand, dirt and mud, m.
+    pub soil: [f64; 4],
+    pub moisture: f64,
+    /// How far it lies above the water near by, m. Infinite where there is none.
+    pub above: f64,
+    /// Rise over run. [`lay`] finds it by itself.
+    pub slope: f64,
+    /// Share under asphalt.
+    pub paved: f64,
+    /// How much of it feet and wheels wore down long ago, 0 to 1.
+    pub trodden: f64,
+    /// Shares under green grass, dry grass, moss and litter, where the land knows them by its
+    /// climate. Without them they follow from the rest.
+    pub grown: Option<[f64; 4]>,
+}
+impl Site {
+    pub fn of(land: &Column) -> Self {
+        Self {
+            height: land.height,
+            soil: land.soil,
+            moisture: land.moisture,
+            above: land
+                .water_level
+                .map_or(f64::INFINITY, |level| land.height - level),
+            slope: 0.,
+            paved: land.asphalt,
+            trodden: 0.,
+            grown: None,
+        }
+    }
+}
+
+/// What trees keep from the ground below them, and drop on it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Crowns {
+    /// Share of the sky behind them, 0 to 1.
+    pub shade: f64,
+    /// How much of that is spruce, pine, birch with hazel, and oak.
+    pub kinds: [f64; 4],
+}
+/// Which of the four a species counts as, and how much of the light its crown stops.
+fn kind_of(tree: &Tree) -> Option<(usize, f64)> {
+    if tree.dead > 0. {
+        return None;
+    }
+    match tree.kind.shape {
+        "spruce" => Some((0, 0.85)),
+        "pine" => Some((1, 0.50)),
+        "birch" => Some((2, 0.55)),
+        "hazel" => Some((2, 0.75)),
+        "oak" => Some((3, 0.75)),
+        _ => None,
+    }
+}
+impl Crowns {
+    /// Of trees that stand so many metres away.
+    pub fn over<'a>(trees: impl Iterator<Item = (&'a Tree, f64)>) -> Self {
+        let mut open = 1.;
+        let mut kinds = [0.; 4];
+        for (tree, far) in trees {
+            let Some((kind, stops)) = kind_of(tree) else {
+                continue;
+            };
+            let reach = 0.5 * tree.crown_width();
+            // The sun stands low, so their shade reaches past them, and so do their leaves.
+            let here = 1. - smooth(0.55 * reach, 1.5 * reach, far);
+            open *= 1. - stops * here;
+            kinds[kind] += stops * here;
+        }
+        Self::shared(1. - open, kinds)
+    }
+    /// The mean of a stand, for a place that no single tree is asked about.
+    pub fn of(stand: &Cover) -> Self {
+        let mut kinds = [0.; 4];
+        for layer in &stand.layers {
+            let all: f64 = layer.mix.iter().map(|(_, share)| share).sum();
+            for (species, share) in &layer.mix {
+                let tree = Tree::lit(species, layer.years, layer.open);
+                if let Some((kind, stops)) = kind_of(&tree) {
+                    // As far as the shade of one reaches.
+                    let reach = 0.5 * tree.crown_width();
+                    let on_a_square_metre = layer.stems * 1e-4 * (1. - layer.dead) * share / all;
+                    kinds[kind] += stops * PI * reach * reach * 1.1 * on_a_square_metre;
+                }
+            }
+        }
+        Self::shared(1. - (-kinds.iter().sum::<f64>()).exp(), kinds)
+    }
+    fn shared(shade: f64, kinds: [f64; 4]) -> Self {
+        let all: f64 = kinds.iter().sum();
+        Self {
+            shade,
+            kinds: kinds.map(|k| if all > 0. { k / all } else { 0. }),
+        }
+    }
+}
+
+/// What covers a place. Shares of its area, each from 0 to 1.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Floor {
+    /// The layer on the soil. What they leave is bare.
+    pub green: f64,
+    pub dry: f64,
+    pub moss: f64,
+    pub needles: f64,
+    pub leaves: f64,
+    /// Share of oak among those leaves.
+    pub oak: f64,
+    /// Above that, and over each other.
+    pub fern: f64,
+    pub bilberry: f64,
+    pub heather: f64,
+    pub sorrel: f64,
+    pub celandine: f64,
+    pub dandelion: f64,
+    pub nettle: f64,
+    /// So many on a square metre: young spruce, birch and oak.
+    pub seedlings: [f64; 3],
+    pub stones: f64,
+    pub branches: f64,
+    pub logs: f64,
+    pub stumps: f64,
+    pub cones: f64,
+    pub bark: f64,
+}
+
+/// Seconds of the year do not count yet. Green trees mean summer, and bare ones winter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Season {
+    Summer,
+    Winter,
+}
+
+pub(crate) fn smooth(low: f64, high: f64, v: f64) -> f64 {
+    let t = ((v - low) / (high - low)).clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+fn mix(a: f64, b: f64, t: f64) -> f64 {
+    a + (b - a) * t
+}
+
+/// What a place offers to plants, each from 0 to 1.
+struct Chances {
+    /// Whether anything finds a hold.
+    holds: f64,
+    gravel: f64,
+    /// Gravel and sand.
+    coarse: f64,
+    wet: f64,
+    rich: f64,
+    glade: f64,
+    /// Under spruce that closes over it.
+    dark: f64,
+    grows: f64,
+}
+impl Chances {
+    fn new(at: Location, site: &Site, crowns: &Crowns, detail: f64) -> Self {
+        let depth: f64 = site.soil.iter().sum();
+        let part = |k: usize| site.soil[k] / depth.max(1e-6);
+        // Nothing takes root on rock, on roads, under water and where the waves of a lake wash.
+        let holds = smooth(0.01, 0.08, depth)
+            * (1. - site.paved).clamp(0., 1.)
+            * smooth(0.0, 0.25, site.above)
+            * (1. - smooth(0.7, 1.1, site.slope))
+            // No herb stands alone where the land has nothing at all, as on a beach.
+            * site.grown.map_or(1., |g| smooth(0.05, 0.6, g.iter().sum()));
+        let gravel = part(0);
+        let coarse = gravel + part(1);
+        // From a dry ridge to a wet hollow. Loam holds water that runs out of sand.
+        let wet = smooth(0.12, 0.62, site.moisture - 0.10 * coarse + 0.05)
+            .max(0.9 * (1. - smooth(0.25, 1.6, site.above)));
+        let wet = (wet + 0.13 * Field::new(at, 11., 1, detail).value()).clamp(0., 1.);
+        let rich = (1. - coarse) * smooth(0.02, 0.25, depth);
+        Self {
+            holds,
+            gravel,
+            coarse,
+            wet,
+            rich,
+            glade: smooth(0.35, 0.95, 1. - crowns.shade),
+            dark: smooth(0.62, 0.9, crowns.shade) * crowns.kinds[0],
+            grows: holds
+                * (1. - 0.95 * site.trodden)
+                * (1. - 0.55 * gravel)
+                * mix(0.35, 1., rich.max(wet)),
+        }
+    }
+    /// Shares under green grass, dry grass, moss and litter.
+    fn turf(
+        &self,
+        at: Location,
+        site: &Site,
+        crowns: &Crowns,
+        season: Season,
+        detail: f64,
+    ) -> [f64; 4] {
+        let field = |size, salt| Field::new(at, size, salt, detail);
+        if let Some([green, dry, moss, litter]) = site.grown {
+            // The same patches, with the means of the land.
+            let part = |some: f64, all: f64| if all > 1e-6 { some / all } else { 0. };
+            let bare = 1. - green - dry;
+            let grass = field(3.1, 2).share(green + dry);
+            let straw = grass * field(5.3, 3).share(part(dry, green + dry));
+            let moss_here = (1. - grass) * field(1.9, 4).share(part(moss, bare));
+            let left = 1. - grass - moss_here;
+            let litter = left * field(1.3, 5).share(part(litter, bare - moss));
+            return [grass - straw, straw, moss_here, litter];
+        }
+        let [_, pine, birch, oak] = crowns.kinds;
+        // Below spruce that closes over it only needles lie.
+        let grass = field(3.1, 2).share(
+            self.grows
+                * mix(0.10 + 0.18 * birch + 0.12 * pine, 0.86, self.glade)
+                * (1. - 0.9 * self.dark)
+                * (1. - 0.35 * crowns.shade * self.wet),
+        );
+        // Straw of last year and what the sun has dried, most of it on sand.
+        let straw = match season {
+            Season::Summer => mix(0.14, 0.62, self.coarse * (1. - self.wet)),
+            Season::Winter => 0.85,
+        };
+        let dry = grass * field(5.3, 3).share(straw);
+        let left = 1. - grass;
+        let shade_or_wet = (0.45 + 0.55 * crowns.shade.max(self.wet)).min(1.);
+        let moss = left
+            * field(1.9, 4).share(
+                self.grows
+                    * shade_or_wet
+                    * mix(0.80, 0.95, self.wet)
+                    * mix(1., 0.75, birch + oak)
+                    * (1. - 0.70 * self.dark)
+                    * mix(1., 0.45, self.coarse * (1. - crowns.shade)),
+            );
+        // What fell off the trees covers what is left below them.
+        let litter = (left - moss)
+            * self.holds
+            * (1. - 0.6 * site.trodden)
+            * smooth(0.02, 0.35, crowns.shade)
+            * field(1.3, 5).share(0.93);
+        [grass - dry, dry, moss, litter]
+    }
+}
+
+/// Only the layer on the soil: shares under green grass, dry grass, moss and litter, as
+/// [`cover`] has them. For ground that takes their colour.
+pub fn turf(at: Location, site: &Site, crowns: &Crowns, season: Season, detail: f64) -> [f64; 4] {
+    let chances = Chances::new(at, site, crowns, detail);
+    if chances.holds <= 0. {
+        return [0.; 4];
+    }
+    chances.turf(at, site, crowns, season, detail)
+}
+
+/// What covers the ground at a place, or on average over `detail` metres around it.
+///
+/// Every share has a mean that follows from the site. Around that it comes in patches, whose
+/// noise is left out as far as it is finer than `detail`, so the mean stays what it is.
+pub fn cover(at: Location, site: &Site, crowns: &Crowns, season: Season, detail: f64) -> Floor {
+    let chances = Chances::new(at, site, crowns, detail);
+    let Chances {
+        holds,
+        gravel,
+        coarse,
+        wet,
+        rich,
+        glade,
+        dark,
+        grows,
+    } = chances;
+    if holds <= 0. {
+        let stony = site.soil[0] / site.soil.iter().sum::<f64>().max(1e-6);
+        return Floor {
+            stones: 0.8 * stony * (1. - site.paved) * smooth(-0.1, 0.1, site.above),
+            ..Floor::default()
+        };
+    }
+    let field = |size, salt| Field::new(at, size, salt, detail);
+    let light = 1. - crowns.shade;
+    let [spruce, pine, birch, oak] = crowns.kinds;
+    let conifers = spruce + pine;
+    let worn = site.trodden;
+    // Herbs die back to the ground in autumn, and only some leaves of ferns stay.
+    let [herbs, fronds] = match season {
+        Season::Summer => [1., 1.],
+        Season::Winter => [0., 0.15],
+    };
+    let [green, dry, moss, litter] = chances.turf(at, site, crowns, season, detail);
+    let pointed = field(2.3, 6).share(conifers.clamp(0.02, 0.98));
+
+    let field_layer = grows * (1. - 0.85 * dark);
+    let half_shade = smooth(0.08, 0.35, crowns.shade);
+    Floor {
+        green,
+        dry,
+        moss,
+        needles: litter * pointed,
+        leaves: litter * (1. - pointed),
+        oak: if birch + oak > 0. {
+            oak / (birch + oak)
+        } else {
+            0.
+        },
+        fern: field(4.7, 7).share(
+            field_layer
+                * half_shade
+                * mix(0.06, 0.40, smooth(0.25, 0.8, wet))
+                * mix(0.5, 1., rich)
+                * fronds,
+        ),
+        bilberry: field(5.9, 8).share(
+            field_layer * half_shade * mix(0.10, 0.34, conifers) * (1. - smooth(0.55, 0.95, wet)),
+        ),
+        heather: field(4.1, 9).share(
+            holds
+                * (1. - worn)
+                * mix(0.02, 0.34, coarse)
+                * (1. - smooth(0.2, 0.55, wet))
+                * smooth(0.25, 0.7, light)
+                * (0.15 + 0.85 * pine)
+                * (1. - 0.7 * gravel),
+        ),
+        sorrel: field(2.7, 10)
+            .share(field_layer * half_shade * rich * mix(0.17, 0.08, wet) * herbs),
+        celandine: field(3.7, 11).share(
+            field_layer * rich * smooth(0.35, 0.75, wet) * mix(0.03, 0.2, birch + oak) * herbs,
+        ),
+        dandelion: field(2.2, 12).share(field_layer * rich * glade * 0.045 * herbs),
+        nettle: field(6.1, 13).share(
+            field_layer * rich * smooth(0.3, 0.7, wet) * 0.05 * (1. - 0.6 * conifers) * herbs,
+        ),
+        seedlings: {
+            let gaps = holds * (1. - worn) * (4. * light * crowns.shade).min(1.);
+            [
+                0.10 * gaps * (0.2 + spruce),
+                0.07 * gaps * (0.2 + birch),
+                0.05 * gaps * (0.1 + oak),
+            ]
+        },
+        stones: holds
+            * (0.05 + 1.3 * gravel + 0.10 * field(7.3, 14).share(0.25))
+            * (1. - 0.5 * worn),
+        branches: holds * (1. - worn) * 0.22 * smooth(0.05, 0.5, crowns.shade),
+        // 40 to 90 m³ lie on a hectare of old forest and 6 m³ in a managed one (Siitonen 2001,
+        // Fridman and Walheim 2000). One of these holds 0.4 m³.
+        logs: holds * (1. - worn) * 0.0035 * smooth(0.2, 0.6, crowns.shade),
+        stumps: holds * (1. - worn) * 0.006 * smooth(0.1, 0.5, crowns.shade),
+        cones: holds * 1.3 * crowns.shade * (0.9 * spruce + 0.4 * pine),
+        bark: holds * 0.10 * crowns.shade * (0.3 + pine),
+    }
+}
+
+impl Floor {
+    /// Shares of the ground under green grass, dry grass, moss and litter.
+    pub fn turf(&self) -> [f64; 4] {
+        [self.green, self.dry, self.moss, self.needles + self.leaves]
+    }
+    /// The share of the ground that something hides from above, and the mean colour of that,
+    /// linear: what is left of all this for an eye far away.
+    pub fn colour(&self, models: &Models) -> (f64, [f64; 3]) {
+        let mut seen = 1.;
+        let mut sum = [0.; 3];
+        let mut lay = |share: f64, kind: Kind| {
+            let hides = seen * share.clamp(0., 1.);
+            seen -= hides;
+            let colour = models.look(kind).colour;
+            (0..3).for_each(|k| sum[k] += hides * f64::from(colour[k]));
+        };
+        // From the top down.
+        for (share, kind) in [
+            (self.fern, Kind::Fern),
+            (self.nettle, Kind::Nettle),
+            (self.bilberry, Kind::Bilberry),
+            (self.heather, Kind::Heather),
+            (self.celandine, Kind::Celandine),
+            (self.sorrel, Kind::Sorrel),
+            (self.dandelion, Kind::Dandelion),
+        ] {
+            lay(share, kind);
+        }
+        let under = seen;
+        let rest = [
+            (self.green, Kind::GrassTall),
+            (self.dry, Kind::GrassDry),
+            (self.moss, Kind::MossA),
+            (self.needles, Kind::Needles),
+            (self.leaves * (1. - self.oak), Kind::LitterBirch),
+            (self.leaves * self.oak, Kind::LitterOak),
+        ];
+        // These lie beside each other.
+        for (share, kind) in rest {
+            let colour = models.look(kind).colour;
+            (0..3).for_each(|k| sum[k] += under * share * f64::from(colour[k]));
+        }
+        let hides = 1. - under * (1. - rest.iter().map(|r| r.0).sum::<f64>().min(1.));
+        (hides, sum.map(|v| v / hides.max(1e-9)))
+    }
+}

@@ -219,7 +219,7 @@ impl Swing {
         sway.within(way, 12) / way * self.at
     }
     /// The wind at its crown with the gusts of this moment.
-    fn feels(&self, wind: DVec3, gusts: &Gusts) -> DVec3 {
+    pub fn feels(&self, wind: DVec3, gusts: &Gusts) -> DVec3 {
         let (mut along, mut across) = (0., 0.);
         for ([sin, cos], [a, b]) in gusts.0.iter().zip(self.meets) {
             let (a, b) = (f64::from(a), f64::from(b));

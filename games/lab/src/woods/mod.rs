@@ -1,21 +1,27 @@
 //! Trees in the lab: what grows on a map, what a frame has to know of it, and
 //! how it is drawn. Roots, wood and wind are in `oxel-plants`.
 mod class;
+mod floor;
 mod show;
 mod winch;
 
+pub use floor::Carpet;
 pub use show::{Grown, Moment};
 pub use winch::Line;
 use winch::Winch;
 
 use oxel_ground::{
     CELL, Domain, Location,
-    systems::{Air, Field as Everywhere, Slot, Time},
+    systems::{
+        Air, Field as Everywhere, Slot, Time,
+        params::{Params, Tuned, Walk},
+    },
 };
 use oxel_plants::{
     Tree,
+    floor::Site,
     forest::{Drawn, Forest, Found},
-    grove::{Cover, Stem, Tile},
+    grove::{Cover, Grove, Lush, Stem, Tile},
     math::DVec3,
 };
 use std::{collections::BTreeMap, sync::Arc};
@@ -25,10 +31,25 @@ use std::{collections::BTreeMap, sync::Arc};
 pub struct Plan {
     /// By itself, the same in every game.
     pub cover: fn(Location) -> Option<Cover>,
+    /// Whether a tree finds a hold right there, where `cover` only knows the land around.
+    pub holds: Option<fn(Location) -> bool>,
     /// One by one, with the way each is turned.
     pub single: fn() -> Vec<(Tree, Location, f64)>,
     /// Elevation of the soil before anybody touched it.
     pub ground: fn(Location) -> f64,
+    /// The same within a hand's breadth, for eyes that are far away.
+    pub far: Option<fn(Location) -> f64>,
+    /// What the ground is like for plants that grow on it.
+    pub site: fn(Location) -> Site,
+}
+impl Plan {
+    fn grove(&self, lush: Lush) -> Grove {
+        let grove = Grove::new(SEED, self.cover).turned(lush);
+        match self.holds {
+            Some(holds) => grove.where_it_holds(holds),
+            None => grove,
+        }
+    }
 }
 const SEED: u64 = 11;
 /// A height as the world samples it, between the middles of four cells.
@@ -52,11 +73,18 @@ pub struct Woods {
     /// Tiles whose trees are not all as they grew, at which count of changes.
     known: Known,
     winch: Option<Winch>,
+    /// What the winch of whoever ties a cable can do.
+    tuning: Tuned<winch::Tuning>,
+    /// What somebody wants to grow, what does, and since when they want it.
+    lush: Tuned<Lush>,
+    grows: Lush,
+    turned: (Lush, Time),
 }
 /// What frames see of them at a tick.
 #[derive(Clone)]
 pub struct Seen {
     pub plan: &'static Plan,
+    pub lush: Lush,
     /// Who stands on the tiles that somebody planted or changed.
     pub known: Known,
     /// Whatever moved, one by one.
@@ -108,10 +136,16 @@ impl Seen {
         }
     }
 }
+impl Params for Woods {
+    fn params(&mut self, to: &mut Walk<'_>) {
+        to.group("woods", |to| self.lush.params(to));
+        to.group("winch", |to| self.tuning.params(to));
+    }
+}
 impl Woods {
     pub fn new(world: &mut Domain, plan: &'static Plan) -> Self {
         let forest = Forest::join(world);
-        forest.grow(world, SEED, plan.cover);
+        forest.settle(world, plan.grove(Lush::default()));
         for (tree, at, yaw) in (plan.single)() {
             forest.plant(world, tree, at, yaw);
         }
@@ -120,6 +154,24 @@ impl Woods {
             forest,
             known: Default::default(),
             winch: None,
+            tuning: Tuned::default(),
+            lush: Tuned::default(),
+            grows: Lush::default(),
+            turned: Default::default(),
+        }
+    }
+    /// Before a tick. A wood takes a while to draw, so it grows anew once nobody has turned its
+    /// numbers for a moment, and at once in a new world.
+    pub fn grow(&mut self, world: &mut Domain) {
+        const RESTS: f64 = 0.4;
+        let (want, now) = (*self.lush, world.graph().now());
+        if self.turned.0 != want {
+            self.turned = (want, now);
+        }
+        let rested = Time(now.0 - self.turned.1.0).seconds() > RESTS;
+        if want != self.grows && (rested || now.seconds() < RESTS) {
+            self.forest.turn(world, want);
+            self.grows = want;
         }
     }
     /// Tie a cable from one of these hooks of a body, or let go of the one that
@@ -133,7 +185,9 @@ impl Woods {
     ) {
         match self.winch.take() {
             Some(winch) => winch.untie(world, &self.forest),
-            None => self.winch = Winch::tie(world, &self.forest, (body, hooks), aim),
+            None => {
+                self.winch = Winch::tie(world, &self.forest, (body, hooks), aim, self.tuning.reach);
+            }
         }
     }
     /// Whoever stands here saws a tree through that is a step away at most. It
@@ -151,7 +205,7 @@ impl Woods {
             (x.hypot(z) < ARMS && (-0.5..2.2).contains(&y)).then_some(())
         };
         let seen = aim
-            .and_then(|(eye, way)| winch::pointed(world, &self.forest, eye, way))
+            .and_then(|(eye, way)| winch::pointed(world, &self.forest, eye, way, 0.))
             .filter(|(at, _)| near(*at).is_some());
         let found = seen.map(|s| s.1).or_else(|| {
             let mut knee = from;
@@ -166,11 +220,14 @@ impl Woods {
     /// Wind the cable in or let it out, before a tick. It is gone when somebody
     /// has put the craft elsewhere.
     pub fn wind(&mut self, world: &mut Domain, way: f64) {
-        if let Some(winch) = self.winch.take_if(|w| w.is_too_far(world, &self.forest)) {
+        if let Some(winch) = self
+            .winch
+            .take_if(|w| w.is_too_far(world, &self.forest, self.tuning.reach))
+        {
             winch.untie(world, &self.forest);
         }
         if let Some(winch) = &self.winch {
-            winch.wind(world, &self.forest, way);
+            winch.wind(world, &self.forest, way, &self.tuning);
         }
     }
     /// After each tick.
@@ -191,6 +248,7 @@ impl Woods {
         }
         Seen {
             plan: self.plan,
+            lush: self.grows,
             known: self.known.clone(),
             pieces: pieces.into(),
             line,

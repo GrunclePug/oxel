@@ -4,6 +4,7 @@
 //! reads a number as `frame.picture.` and its path, with `_` for whatever is no letter:
 //! `finish/contrast` is `frame.picture.finish_contrast`, in SI. The struct in WGSL is written
 //! from this one, so there is nothing else to do for a new number.
+use crate::{crowd::Woods, crowd_floor::Undergrowth};
 use oxel_ground::systems::{params, params::shader};
 
 params! {
@@ -14,6 +15,10 @@ params! {
         pub finish: Finish = Finish::default(), "finish";
         /// Soil, stones and asphalt.
         pub ground: Relief = Relief::default(), "ground";
+        /// Trees near and far.
+        pub woods: Woods = Woods::default(), "woods";
+        /// Grass, ferns, moss and litter below them.
+        pub undergrowth: Undergrowth = Undergrowth::default(), "undergrowth";
     }
 }
 params! {

@@ -110,7 +110,7 @@ pub fn poles() -> Vec<Pole> {
     strips::poles(surface)
 }
 pub fn world(_: &super::Site, _: u32) -> Domain {
-    Domain::new_with_pickup(super::Air(AIR, column))
+    Domain::new_with_pickup(super::Air(AIR, super::firs::grown))
 }
 pub(super) fn column(at: [f64; 2]) -> Column {
     let (kind, depth) = snow(at);

@@ -1,17 +1,25 @@
 //! What grows on the planet around the place where a game begins: whatever the planet
 //! says for its warmth and its rain, see `oxel_planet::cover`.
-use super::noise::hills;
+use super::noise::{bumps, hills, smooth};
 use crate::woods::{Plan, between_cells};
-use oxel_ground::{CELL, Geology, Location};
+use oxel_ground::{CELL, Column, Geology, Location};
 use oxel_planet::places::{PLACES, planet};
-use oxel_plants::{Species, grove::Cover, species::*};
+use oxel_plants::{
+    Species,
+    floor::Site,
+    grove::{Cover, Layer, light},
+    species::*,
+};
 use oxel_space::{ChartGround, Relief};
-use std::sync::LazyLock;
+use std::{cell::RefCell, sync::LazyLock};
 
 pub const PLAN: Plan = Plan {
     cover,
+    holds: Some(holds),
     single: Vec::new,
     ground,
+    far: Some(lies),
+    site,
 };
 /// Nothing stands so near to the start, m.
 const CLEAR: f64 = 14.;
@@ -37,12 +45,50 @@ static HERE: LazyLock<Here> = LazyLock::new(|| {
     }
 });
 
+/// The planet works the land out for so many cells, 1.1 m. Between them it is a curve through
+/// sixteen such nodes, and a wood that reaches for a kilometre does not need that.
+const NODE: i128 = 8;
+/// Nodes that a thread worked out last, along both axes.
+const KEPT: i128 = 32;
+type Node = Option<([i128; 2], Column)>;
+thread_local!(static NODES: RefCell<Vec<Node>> = RefCell::new(vec![None; (KEPT * KEPT) as usize]));
+fn node(at: [i128; 2]) -> Column {
+    let slot = (at[0].rem_euclid(KEPT) * KEPT + at[1].rem_euclid(KEPT)) as usize;
+    NODES.with_borrow_mut(|nodes| match nodes[slot] {
+        Some((place, column)) if place == at => column,
+        _ => {
+            let land = &HERE.ground;
+            let column = land.relief.column(land.chart.cell(at.map(|n| n * NODE)));
+            nodes[slot] = Some((at, column));
+            column
+        }
+    })
+}
+/// The height of the ground, straight from node to node.
+fn lies(at: Location) -> f64 {
+    let [x, _, z] = at.local;
+    let parts = [(at.cell[0], x), (at.cell[1], z)].map(|(cell, local)| {
+        let past = (cell.rem_euclid(NODE) as f64 + local / CELL - 0.5) / NODE as f64;
+        (cell.div_euclid(NODE), past)
+    });
+    let [(i, x), (k, z)] = parts;
+    let high = |a, b| node([i + a, k + b]).height;
+    let row = |b| high(0, b) * (1. - x) + high(1, b) * x;
+    row(0) * (1. - z) + row(1) * z
+}
 fn ground(at: Location) -> f64 {
     between_cells(at, |at| {
         HERE.ground
             .column(at.map(|m| (m / CELL).floor() as i128))
             .height
     })
+}
+fn site(place: Location) -> Site {
+    let land = HERE.ground.column(place.cell);
+    Site {
+        grown: Some(land.turf),
+        ..Site::of(&land)
+    }
 }
 /// Shares of the kinds in a wood, by the warmth of the year in °C and by how high it is
 /// over the sea, m.
@@ -66,29 +112,66 @@ fn kinds(warm: f64, height: f64, group: f64) -> Vec<(&'static Species, f64)> {
     .filter(|k| k.1 > 0.01)
     .collect()
 }
+/// A crown reaches over ground that has none, so no tree stands on the rim of a wood.
+const RIM: f64 = 0.08;
+fn holds(place: Location) -> bool {
+    let ground = &HERE.ground;
+    let here = ground.column(place.cell);
+    // None stands on a cliff.
+    let [x, z] = place.cell;
+    let rise = |cell| (ground.column(cell).height - here.height) / (REACH as f64 * CELL);
+    here.crowns >= RIM && rise([x + REACH, z]).hypot(rise([x, z + REACH])) <= STEEP
+}
 fn cover(place: Location) -> Option<Cover> {
     let [x, _, z] = place.relative_to(Location::ZERO);
     if x.hypot(z) < CLEAR {
         return None;
     }
-    let Here { ground, sea_warm } = &*HERE;
-    let here = ground.column(place.cell);
-    // A crown reaches over ground that has none, so no tree stands on the rim of a wood.
-    if here.crowns < 0.08 {
+    // A wood changes little within 4.5 m, and `holds` looks at the very place.
+    const POST: i128 = 4;
+    let wide = POST * NODE;
+    let post = place.cell.map(|c| (c + wide / 2).div_euclid(wide) * POST);
+    let here = node(post);
+    if here.crowns < RIM {
         return None;
     }
-    // Nor does any on a cliff.
-    let [x, z] = place.cell;
-    let rise = |cell| (ground.column(cell).height - here.height) / (REACH as f64 * CELL);
-    if rise([x + REACH, z]).hypot(rise([x, z + REACH])) > STEEP {
-        return None;
-    }
-    let warm = sea_warm - LAPSE * here.height.max(0.);
+    let warm = HERE.sea_warm - LAPSE * here.height.max(0.);
     let at = place.cell.map(|c| c as f64 * CELL);
-    Some(Cover {
-        mix: kinds(warm, here.height, hills(at, 120., 81)),
-        stems: 30. + 560. * here.crowns,
-        years: 45. + 25. * hills(at, 160., 82),
-        dead: 0.03,
-    })
+    let mix = kinds(warm, here.height, hills(at, 120., 81));
+    let years = 45. + 25. * hills(at, 160., 82);
+    // Light falls in where a tree is missing and where a wood gets thin, and there the young
+    // ones come up in clumps.
+    let gap = smooth(0.1, 0.6, bumps(at, 19., 83));
+    let clump = smooth(0.05, 0.55, bumps(at, 6., 84));
+    let thin = 1. - smooth(0.2, 0.75, here.crowns);
+    let main = (30. + 420. * here.crowns) * (1. - 0.7 * gap);
+    Some(Cover::of([
+        // Old ones that were there before the others.
+        Layer {
+            spread: 0.18,
+            even: 0.7,
+            dead: 0.08,
+            open: 0.5,
+            ..Layer::new(mix.clone(), 14. * here.crowns, 2.4 * years)
+        },
+        Layer {
+            spread: 0.22,
+            even: 0.45,
+            dead: 0.05,
+            open: light(main).max(0.7 * thin),
+            ..Layer::new(mix.clone(), main, years)
+        },
+        // Those that were left behind.
+        Layer {
+            spread: 0.15,
+            even: 0.2,
+            dead: 0.14,
+            ..Layer::new(mix.clone(), 110. * here.crowns * (1. - gap), 0.45 * years)
+        },
+        Layer {
+            spread: 0.35,
+            open: 1.,
+            ..Layer::new(mix, 700. * clump * thin.max(0.8 * gap), 9.)
+        },
+    ]))
 }

@@ -7,59 +7,56 @@ use crate::{
     Actors, Caster, Casters, Corners, DEPTH, GBUFFER_TARGETS, Gpu, HDR, Kit, SAMPLES, Scene,
     camera::{FAR, Lens},
     checked,
-    gpu::Stream,
+    gpu::{FLOAT, Stream, sampler_entry, texture_entry},
     rays::{BESIDE, GROUPS, REACH},
     targets::{CASCADES, SHADOW_SIZE},
 };
+mod pictures;
+pub use pictures::{Picture, Pictures};
+
 use anyhow::Result;
 use bytemuck::{Pod, Zeroable};
 use glam::{Affine3A, Mat3A, Mat4, Quat, Vec3, Vec4};
 use half::f16;
-use oxel_ground::Location;
+use oxel_ground::{Location, systems::params};
 use std::{collections::HashMap, ops::Range, sync::Arc};
 use wgpu::{util::DeviceExt, *};
 
-/// What a piece looks like. Colours are linear.
+/// What a piece looks like. Colours are linear, and with a [`Skin`] they dye its pictures.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Coat {
-    /// By the dice of the piece, the first number of its `uv`, or from the first
-    /// of the heights in `turns` to the second, in metres.
+    /// By the [`tone`](Corner::tone) of the piece, or from the first of the heights in `turns`
+    /// to the second, in metres.
     pub colours: [[f32; 3]; 2],
     pub turns: Option<[f32; 2]>,
-    /// Patches in a grid over `uv`: colour, share of the cells that have one,
-    /// and the size of a cell. Only with `turns`.
-    pub marks: Option<([f32; 3], f32, [f32; 2])>,
     pub rough: f32,
-    /// Sheets such as leaves: how bright they are deep inside, where the second
-    /// number of `uv` is 0, and the light they let through over the light that
-    /// they send back.
+    /// Sheets such as leaves: how bright they are deep inside, where [`Corner::open`] is 0,
+    /// and the light they let through over the light that they send back.
     pub sheet: Option<[f32; 2]>,
-    /// What a sheet stands for and is cut into. Only for corners with a `sheet`.
-    pub cut: Option<Cut>,
+    pub skin: Option<Skin>,
 }
-/// What a sheet stands for, drawn on it so that it never slides or changes. What
-/// would be too small to be seen shows as the plain sheet, which covers as much.
+/// Which of the [`Pictures`] that a crowd [`wears`](Crowd::wear) a coat shows.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Cut {
-    /// A twig from the short side to the point, with side twigs and leaves on both sides
-    /// that are so many metres `long`, to a whole millimetre. The sheet is made from its
-    /// point over a share below 1 of the way to the wood that carries it, and is drawn
-    /// with leaves on all of it. Let the arms of its corners start at the point.
-    Leaves { long: f32, covers: f32 },
-    /// Shoots with needles, so many metres apart on both sides of a larger one, less
-    /// than 1.
-    Shoots(f32),
-    /// The same as a round brush that begins at the point. Let the arms of its corners
-    /// start there, or it leaves its twig.
-    Brush(f32),
+pub enum Skin {
+    /// Bark. `uv` is metres around and along.
+    Bark {
+        /// Below the first of the heights in `turns` and above the second. In between the
+        /// highest places of the second show first.
+        tiles: [Tile; 2],
+        /// Share of its foot that moss covers.
+        moss: f32,
+    },
+    /// One of the tiles, once, such as the sawn end of a log.
+    Once(Tile),
+    /// Cut out of a page, on which `uv` is a place.
+    Page(u8),
 }
-/// One corner of a triangle that [`Coat::cut`] cuts.
-#[derive(Clone, Copy, Debug)]
-pub struct Sheet {
-    /// From its point to the middle of its short side, and half of that side, m.
-    pub size: [f32; 2],
-    /// 0 at the point, 1 and 2 at the ends of the short side.
-    pub corner: u8,
+/// One of the tiles, how many metres it is wide, and how deep its cracks are, m.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tile {
+    pub number: u8,
+    pub wide: f32,
+    pub deep: f32,
 }
 /// A corner of a shape, in metres in its own axes, Y up from its foot.
 #[derive(Clone, Copy, Debug, Default)]
@@ -73,7 +70,12 @@ pub struct Corner {
     pub grows: bool,
     pub normal: [f32; 3],
     pub uv: [f32; 2],
-    pub sheet: Option<Sheet>,
+    /// From 0 to 1, the same for a whole piece: which of its colours it has.
+    pub tone: f32,
+    /// How far out in a crown it hangs, 0 deep inside to 1.
+    pub open: f32,
+    /// Its coat is a [`Skin::Page`].
+    pub cut: bool,
     /// Height at which it hangs on the core. That carries it when it bends.
     pub hangs: f32,
     /// How far the wind moves it, from 0 to 1.
@@ -102,13 +104,12 @@ pub struct Level {
 /// A level as the graphics card takes it.
 struct Ready {
     corners: Vec<Packed>,
-    /// By rank.
+    /// What is whole, then what is cut out of pages, both by rank.
     triangles: Vec<[u32; 3]>,
-    cuts: [u32; CUTS + 1],
+    cuts: [[u32; CUTS + 1]; 2],
     until: f32,
     whole: f32,
     least: f32,
-    sheet: f32,
     faces: [Vec<u32>; 2],
     crowned: bool,
 }
@@ -163,6 +164,8 @@ pub struct Copy {
     pub size: [f32; 2],
     /// Metres along X and Z that its top is away from where it grew.
     pub bend: [f32; 2],
+    /// A place on it goes along by its share of the height to this power, 1 at least.
+    pub bows: f32,
     /// Wind around it along X and Z, m/s, in which its limbs thrash.
     pub breeze: [f32; 2],
     pub laden: f32,
@@ -182,6 +185,7 @@ impl Default for Copy {
             turn: [0., 0., 0., 1.],
             size: [1.; 2],
             bend: [0.; 2],
+            bows: 2.,
             breeze: [0.; 2],
             laden: 0.,
             tint: 0.5,
@@ -306,6 +310,30 @@ fn copy_key(shape: usize, level: usize, foot: Location, size: [f32; 2]) -> u64 {
 
 /// Of detail, at most.
 const LEVELS: usize = 4;
+params! {
+    /// How trees look.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Woods {
+        /// So far away single trees stand. Beyond, the land has the colour of a wood.
+        pub far: f64 = 1100., "trees in sight" [200.0..=2000., "m", 50.];
+        /// How far away limbs, twigs and leaves stay as fine as near by. More takes time.
+        pub fine: f64 = 1., "detail of trees" [0.25..=4., "×", 0.05];
+        /// Farther trees stand still in the wind. In a light wind it is nearer.
+        pub sways: f64 = 160., "swaying trees in sight" [0.0..=500., "m", 10.];
+        /// 0 is none.
+        pub moss: f64 = 1., "moss on trunks" [0.0..=4., "×", 0.05];
+        /// How deep the cracks are when you stand beside a trunk.
+        pub cracks: f64 = 1., "cracks in bark" [0.0..=3., "×", 0.05];
+        /// How bright leaves are with the sun behind them.
+        pub through: f64 = 1., "light through leaves" [0.0..=3., "×", 0.05];
+        /// How much darker leaves are inside a crown than at its edge.
+        pub dark: f64 = 1., "darkness in crowns" [0.0..=1.8, "×", 0.05];
+    }
+}
+
+/// How much larger than it is a pixel counts at each [`Settings::quality`](crate::Settings),
+/// from the lowest. Then coarser levels begin nearer, and fewer pieces are left of them.
+const COARSER: [f32; 4] = [2., 1.4, 1., 0.8];
 /// Triangles are cut off in steps of this many.
 const CUTS: usize = 16;
 /// Share of the ranks over which a piece shrinks, as in the shader.
@@ -315,8 +343,6 @@ const SOFT: f32 = 0.12;
 const UMBRA: f32 = 2. / 0.0093;
 /// Two levels share a stretch in which the distance grows by this factor.
 const BAND: f32 = 1.35;
-/// No sheet shorter than so many pixels is cut. The shader has it from here.
-const LEAF: f32 = 3.;
 /// Room for the corners and triangles of many shapes, so that one draw after
 /// another needs no other buffers.
 struct Page {
@@ -356,13 +382,12 @@ struct Layer {
     /// Which page it is on, and where its corners and indices begin there.
     page: usize,
     first: [u32; 2],
-    /// Indices of the pieces below each rank.
-    cuts: [u32; CUTS + 1],
+    /// Indices of the pieces below each rank, for what is whole and for what is cut out. The
+    /// latter begin where the others end.
+    cuts: [[u32; CUTS + 1]; 2],
     until: f32,
     whole: f32,
     least: f32,
-    /// Length of its longest sheet that is cut, m, or 0.
-    sheet: f32,
     /// How many corners it has, and its triangles for rays: those that are in the way of the sun,
     /// and those of a crown. Snow is not among them. Then what those find.
     corners: u32,
@@ -414,14 +439,14 @@ struct Shape {
 /// One draw in one number, see [`key`], and its instances.
 type Draw = (u32, Range<u32>);
 
+/// Each for what is whole and for what is cut out.
 struct Pipelines {
-    near: RenderPipeline,
-    near_gbuf: RenderPipeline,
-    opaque: RenderPipeline,
-    opaque_gbuf: RenderPipeline,
-    shadow: RenderPipeline,
-    crowns: RenderPipeline,
+    opaque: [RenderPipeline; 2],
+    gbuffer: [RenderPipeline; 2],
+    shadow: [RenderPipeline; 2],
+    crowns: [RenderPipeline; 2],
     layout: BindGroupLayout,
+    sampler: Sampler,
     bent: Option<(ComputePipeline, BindGroupLayout)>,
 }
 
@@ -429,19 +454,24 @@ struct Pipelines {
 /// inside an `Actors` of your own that draws more than this.
 #[derive(Default)]
 pub struct Crowd {
-    coats: Vec<[Vec4; 5]>,
+    coats: Vec<[Vec4; 6]>,
+    pictures: Option<Pictures>,
     pages: Vec<Page>,
     shapes: Vec<Shape>,
     /// What the next frame shows. Keep the plots that stay as they are.
     pub plots: Vec<Arc<Plot>>,
     look: Option<Pipelines>,
     group: Option<BindGroup>,
+    /// Coats, joints, and the places and joints of the picture before.
+    tables: Option<[Stream; 4]>,
     instances: Option<Stream>,
     /// Of the picture, then of each shadow map.
     draws: [Vec<Draw>; CASCADES + 1],
     joints: Vec<Held>,
     prev_joints: Vec<Held>,
     prev_copies: HashMap<u64, PrevCopy>,
+    /// Room for those of the next picture.
+    next_copies: HashMap<u64, PrevCopy>,
     ready: Vec<Instance>,
     prev_ready: Vec<PrevInstance>,
     /// Instances of one draw each while they are sorted, kept for their room.
@@ -489,22 +519,13 @@ impl Shape {
             (i, kept * share, 1. / kept.sqrt())
         })
     }
-    /// How much of the outlines of its leaves a level shows. Sheets are whole again
-    /// before a level comes in that has no leaves, or one would see where.
-    fn opens(&self, level: usize, pixel: f32) -> f32 {
-        let plain = self
-            .levels
-            .get(level + 1)
-            .is_some_and(|next| next.sheet == 0.);
-        let ends = self.levels[level].until / BAND;
-        if plain {
-            1. - smooth(ends / BAND, ends, pixel)
-        } else {
-            1.
-        }
-    }
 }
 
+fn coarser(scene: &Scene<'_>) -> f32 {
+    let settings = &scene.settings;
+    let usual = COARSER[usize::from(settings.quality).min(COARSER.len() - 1)];
+    usual / settings.picture.woods.fine as f32
+}
 /// The place on a line that is nearest to another.
 fn nearest(to: Vec3, [a, b]: [Vec3; 2]) -> Vec3 {
     let way = b - a;
@@ -554,29 +575,33 @@ impl Crowd {
     pub fn coat(&mut self, c: &Coat) -> u8 {
         let [low, high] = c.colours.map(Vec3::from);
         let [from, to] = c.turns.unwrap_or_default();
-        let (mark, share, size) = c.marks.unwrap_or(([0.; 3], 0., [1.; 2]));
         let [inside, through] = c.sheet.unwrap_or([1., 0.]);
         let flag = |on: bool| if on { 1. } else { 0. };
-        let cut = match c.cut {
-            None => 0.,
-            // Whole millimetres, and the share behind the point.
-            Some(Cut::Leaves { long, covers }) => {
-                (1000. * long).round().max(1.) + covers.clamp(0.1, 0.99)
-            }
-            Some(Cut::Shoots(apart)) => -apart.clamp(1e-3, 0.99),
-            Some(Cut::Brush(apart)) => -1. - apart.clamp(1e-3, 0.99),
+        let (tiles, moss) = match c.skin {
+            None => ([-1., 0., 0., 0.], 0.),
+            Some(Skin::Page(number)) => ([number.into(); 4], 0.),
+            Some(Skin::Once(t)) => ([t.number.into(), t.number.into(), t.wide, t.wide], 0.),
+            Some(Skin::Bark {
+                tiles: [a, b],
+                moss,
+            }) => ([a.number.into(), b.number.into(), a.wide, b.wide], moss),
+        };
+        let deep = match c.skin {
+            Some(Skin::Bark { tiles: [a, b], .. }) => Vec4::new(a.deep, b.deep, 1., 0.),
+            _ => Vec4::ZERO,
         };
         let coat = [
             low.extend(from),
             high.extend(to),
-            Vec3::from(mark).extend(share),
-            Vec4::new(size[0], size[1], inside, through),
+            Vec4::new(inside, through, moss, 0.),
             Vec4::new(
                 c.rough,
                 flag(c.turns.is_none()),
                 flag(c.sheet.is_some()),
-                cut,
+                0.,
             ),
+            tiles.into(),
+            deep,
         ];
         let known = self.coats.iter().position(|k| *k == coat);
         known.unwrap_or_else(|| {
@@ -586,6 +611,11 @@ impl Crowd {
             self.coats.len() - 1
         }) as u8
     }
+    /// The pictures that its coats show. Without any they are white.
+    pub fn wear(&mut self, pictures: Pictures) {
+        self.pictures = Some(pictures);
+        self.group = None;
+    }
     /// Keeps the triangles on the graphics card, finest level first. Both sides
     /// of them show.
     pub fn shape(&mut self, gpu: &Gpu, levels: &[Level]) -> usize {
@@ -593,11 +623,34 @@ impl Crowd {
     }
     /// The same with a shape that is made, whose corners count through these coats.
     pub fn add(&mut self, gpu: &Gpu, mut model: Model, coats: &[Coat]) -> usize {
+        self.count(&mut model, coats);
+        self.keep(gpu, model)
+    }
+    /// Puts finer levels before those that a shape has. Only what comes near needs them, and
+    /// they are most of its triangles. What shows it goes on to do so.
+    ///
+    /// # Panics
+    /// If they are too many for one shape.
+    pub fn refine(&mut self, gpu: &Gpu, shape: usize, mut model: Model, coats: &[Coat]) {
+        self.count(&mut model, coats);
+        let own = &mut self.shapes[shape];
+        assert!(
+            own.levels.len() + model.levels.len() <= LEVELS,
+            "a shape has at most {LEVELS} levels of detail"
+        );
+        let finer = model.levels.into_iter();
+        let finer: Vec<_> = finer.map(|l| layer(gpu, &mut self.pages, l)).collect();
+        own.levels.splice(..0, finer);
+        own.radius = own.radius.max(model.radius);
+        // Its levels have other numbers now.
+        self.bent.retain(|b| b.of[0] != shape);
+    }
+    /// Makes the corners of a model count through all coats instead of its own.
+    fn count(&mut self, model: &mut Model, coats: &[Coat]) {
         let numbers: Vec<u32> = coats.iter().map(|c| self.coat(c).into()).collect();
         for corner in model.levels.iter_mut().flat_map(|l| &mut l.corners) {
             corner.kind = corner.kind & !255 | numbers[(corner.kind & 255) as usize];
         }
-        self.keep(gpu, model)
     }
     fn keep(&mut self, gpu: &Gpu, model: Model) -> usize {
         let Model {
@@ -621,8 +674,9 @@ impl Crowd {
     /// Triangles of the last frame in the picture and in the shadow maps.
     pub fn triangles(&self) -> [usize; 2] {
         let count = |d: &Draw| {
-            let (level, _, shape, cut) = unkey(d.0);
-            self.shapes[shape].levels[level].cuts[cut] as usize / 3 * d.1.len()
+            let (level, shape, cut) = unkey(d.0);
+            let parts = self.shapes[shape].levels[level].cuts;
+            parts.iter().map(|p| p[cut] as usize / 3).sum::<usize>() * d.1.len()
         };
         let [view, light @ ..] = &self.draws;
         [
@@ -634,7 +688,7 @@ impl Crowd {
         &self,
         pass: &mut RenderPass<'_>,
         which: usize,
-        pipeline: impl Fn(&Pipelines, bool) -> &RenderPipeline,
+        pipelines: impl Fn(&Pipelines) -> &[RenderPipeline; 2],
     ) {
         let (Some(look), Some(instances), Some(group)) = (&self.look, &self.instances, &self.group)
         else {
@@ -645,26 +699,27 @@ impl Crowd {
         }
         pass.set_bind_group(1, group, &[]);
         pass.set_vertex_buffer(1, instances.buffer.slice(..));
-        let (mut last, mut page) = (None, None);
-        for (key, range) in &self.draws[which] {
-            let (level, leaves, shape, cut) = unkey(*key);
-            if last != Some(leaves) {
-                last = Some(leaves);
-                pass.set_pipeline(pipeline(look, leaves));
+        let mut page = None;
+        // What is whole comes first, and hides much of what costs more.
+        for (part, pipeline) in pipelines(look).iter().enumerate() {
+            pass.set_pipeline(pipeline);
+            for (key, range) in &self.draws[which] {
+                let (level, shape, cut) = unkey(*key);
+                let level = &self.shapes[shape].levels[level];
+                let count = level.cuts[part][cut];
+                if count == 0 {
+                    continue;
+                }
+                if page != Some(level.page) {
+                    page = Some(level.page);
+                    let page = &self.pages[level.page];
+                    pass.set_vertex_buffer(0, page.corners.slice(..));
+                    pass.set_index_buffer(page.indices.slice(..), IndexFormat::Uint32);
+                }
+                let [corners, indices] = level.first;
+                let from = indices + part as u32 * level.cuts[0][CUTS];
+                pass.draw_indexed(from..from + count, corners as i32, range.clone());
             }
-            let level = &self.shapes[shape].levels[level];
-            if page != Some(level.page) {
-                page = Some(level.page);
-                let page = &self.pages[level.page];
-                pass.set_vertex_buffer(0, page.corners.slice(..));
-                pass.set_index_buffer(page.indices.slice(..), IndexFormat::Uint32);
-            }
-            let [corners, indices] = level.first;
-            pass.draw_indexed(
-                indices..indices + level.cuts[cut],
-                corners as i32,
-                range.clone(),
-            );
         }
     }
     /// Put copies that hang on joints in the way of rays, each in its true shape.
@@ -795,13 +850,10 @@ impl Crowd {
     ) {
         let mut bins = std::mem::take(&mut self.bins);
         let mut prev_bins = std::mem::take(&mut self.prev_bins);
-        let record_prev = which == 0;
-        let emit_prev = record_prev && wants_targets;
-        let mut next_prev = if record_prev {
-            HashMap::with_capacity(self.prev_copies.len())
-        } else {
-            HashMap::new()
-        };
+        // Where each was before is only asked by what mixes pictures over time.
+        let emit_prev = which == 0 && wants_targets;
+        let mut next_prev = std::mem::take(&mut self.next_copies);
+        next_prev.clear();
         let mut used = vec![];
         let mut first = 0;
         // No copy of any shape goes farther from its foot, not even a fallen one.
@@ -830,11 +882,6 @@ impl Crowd {
                 let shape = &self.shapes[copy.shape];
                 let [across, up] = copy.size;
                 let foot = from + Vec3::from(copy.at);
-                let foot_world = if record_prev {
-                    plot.at.translated(copy.at.map(f64::from))
-                } else {
-                    Location::ZERO
-                };
                 let radius = shape.radius * across.max(up);
                 let ball = if copy.joints.is_empty() {
                     let [x, z] = copy.bend;
@@ -878,12 +925,7 @@ impl Crowd {
                         cut.next_multiple_of(CUTS / 2)
                     };
                     let high = shape.high * up;
-                    let opens = shape.opens(level, pixel);
-                    // Whether its leaves show, also on the side towards the eye.
-                    let sheet = shape.levels[level].sheet * grows;
-                    let leaves = which == 0 && opens > 0. && LEAF * pixel < 1.3 * sheet;
-                    let place = 2 * ((LEVELS * copy.shape + level) * (CUTS + 1) + cut)
-                        + usize::from(leaves);
+                    let place = (LEVELS * copy.shape + level) * (CUTS + 1) + cut;
                     if bins.len() <= place {
                         bins.resize_with(place + 1, Vec::new);
                     }
@@ -891,13 +933,13 @@ impl Crowd {
                         prev_bins.resize_with(place + 1, Vec::new);
                     }
                     if bins[place].is_empty() {
-                        used.push((key(level, leaves, copy.shape, cut), place));
+                        used.push((key(level, copy.shape, cut), place));
                     }
                     let inst = Instance {
                         turn: copy.turn,
                         offset: foot.extend(up).to_array(),
                         show: [across, keep, grows, copy.laden],
-                        sway: [copy.bend[0], copy.bend[1], 1. / high, opens],
+                        sway: [copy.bend[0], copy.bend[1], 1. / high, copy.bows],
                         more: [
                             (joints + copy.joints.start) as f32,
                             copy.joints.len() as f32,
@@ -906,24 +948,21 @@ impl Crowd {
                         ],
                         breeze: copy.breeze,
                     };
-                    if record_prev {
+                    if emit_prev {
+                        let foot_world = plot.at.translated(copy.at.map(f64::from));
                         let k = copy_key(copy.shape, level, foot_world, copy.size);
-                        if emit_prev {
-                            let prev = if let Some(&p) = self.prev_copies.get(&k) {
-                                let at = p.foot.relative_to(anchor);
-                                PrevInstance {
-                                    turn: p.turn,
-                                    offset: [at[0] as f32, at[1] as f32, at[2] as f32, p.up],
-                                    show: p.show,
-                                    sway: p.sway,
-                                    more: p.more,
-                                    breeze: [p.breeze[0], p.breeze[1], 1., 0.],
-                                }
-                            } else {
-                                PrevInstance::zeroed()
-                            };
-                            prev_bins[place].push(prev);
-                        }
+                        let prev = self.prev_copies.get(&k).map(|p| {
+                            let at = p.foot.relative_to(anchor);
+                            PrevInstance {
+                                turn: p.turn,
+                                offset: [at[0] as f32, at[1] as f32, at[2] as f32, p.up],
+                                show: p.show,
+                                sway: p.sway,
+                                more: p.more,
+                                breeze: [p.breeze[0], p.breeze[1], 1., 0.],
+                            }
+                        });
+                        prev_bins[place].push(prev.unwrap_or_else(PrevInstance::zeroed));
                         next_prev.insert(
                             k,
                             PrevCopy {
@@ -941,8 +980,10 @@ impl Crowd {
                 }
             }
         }
-        if record_prev {
-            self.prev_copies = next_prev;
+        if which == 0 {
+            self.next_copies = std::mem::replace(&mut self.prev_copies, next_prev);
+        } else {
+            self.next_copies = next_prev;
         }
         let draws = &mut self.draws[which];
         draws.clear();
@@ -959,15 +1000,14 @@ impl Crowd {
         self.prev_bins = prev_bins;
     }
 }
-/// Level, whether its leaves show, shape and cut.
-fn key(level: usize, leaves: bool, shape: usize, cut: usize) -> u32 {
-    (level as u32) << 28 | u32::from(leaves) << 27 | (shape as u32) << 8 | cut as u32
+/// Level, shape and cut.
+fn key(level: usize, shape: usize, cut: usize) -> u32 {
+    (level as u32) << 28 | (shape as u32) << 8 | cut as u32
 }
-fn unkey(key: u32) -> (usize, bool, usize, usize) {
+fn unkey(key: u32) -> (usize, usize, usize) {
     (
         (key >> 28) as usize,
-        key >> 27 & 1 == 1,
-        (key >> 8 & 0x7_ffff) as usize,
+        (key >> 8 & 0xf_ffff) as usize,
         (key & 255) as usize,
     )
 }
@@ -992,14 +1032,10 @@ fn ready(level: &Level, plant: bool, rays: bool) -> Ready {
     // What rays towards the sun find. The maps of crowns have the rest.
     let solid = |c: &Corner| c.core || !plant && !c.lies;
     let part = |v: f32| (v.clamp(0., 1.) * 255.).round() as u8;
-    // From 1 cm to 69 m in steps of a twentieth of a doubling.
-    let metres = |v: f32| (20. * (v.max(0.01) / 0.01).log2()).round() as u8;
     let pack = |c: &Corner| {
         let n = Vec3::from(c.normal).normalize_or(Vec3::Y);
         let snorm = |v: f32| (v * 127.).round() as i8;
         let [x, y, z] = c.arm;
-        let [long, half] = c.sheet.map_or([0.; 2], |s| s.size);
-        let corner = c.sheet.map_or(0, |s| u32::from(s.corner + 1));
         Packed {
             position: c.position,
             arm: [x, y, z, c.rank].map(f16::from_f32),
@@ -1011,37 +1047,39 @@ fn ready(level: &Level, plant: bool, rays: bool) -> Ready {
             ],
             uv: c.uv,
             hangs: c.hangs,
-            dice: [part(c.flutter), part(c.limb), metres(long), metres(half)],
+            dice: [c.flutter, c.limb, c.tone, c.open].map(part),
             kind: u32::from(c.coat)
                 | u32::from(c.core) << 8
                 | u32::from(c.lies) << 9
-                | corner << 10
+                | u32::from(c.cut) << 10
                 | u32::from(solid(c)) << 12,
         }
     };
     let corners: Vec<Packed> = level.corners.iter().map(pack).collect();
     let mut faces: Vec<[u32; 3]> = level.indices.as_chunks::<3>().0.to_vec();
     let rank = |f: &[u32; 3]| level.corners[f[0] as usize].rank;
-    faces.sort_by(|a, b| rank(a).total_cmp(&rank(b)));
-    let below = |i: usize| 3 * faces.partition_point(|f| rank(f) <= i as f32 / CUTS as f32) as u32;
+    let is_cut = |f: &[u32; 3]| level.corners[f[0] as usize].cut;
+    faces.sort_by(|a, b| is_cut(a).cmp(&is_cut(b)).then(rank(a).total_cmp(&rank(b))));
+    let (solids, cuts) = faces.split_at(faces.partition_point(|f| !is_cut(f)));
+    let below = |faces: &[[u32; 3]]| {
+        std::array::from_fn(|i| {
+            3 * faces.partition_point(|f| rank(f) <= i as f32 / CUTS as f32) as u32
+        })
+    };
     let part = |sunny| {
         let part = |f: &&[u32; 3]| {
             let c = &level.corners[f[0] as usize];
-            rays && !c.lies && solid(c) == sunny
+            // Rays do not see what is cut out of a page. Half of the cards are in the way of as
+            // much light.
+            rays && !c.lies && solid(c) == sunny && (!c.cut || c.tone < 0.5)
         };
         faces.iter().filter(part).flatten().copied().collect()
     };
     Ready {
-        cuts: std::array::from_fn(below),
+        cuts: [below(solids), below(cuts)],
         until: level.until,
         whole: level.whole,
         least: level.least,
-        sheet: level
-            .corners
-            .iter()
-            .filter_map(|c| c.sheet)
-            .map(|s| s.size[0])
-            .fold(0., f32::max),
         faces: [true, false].map(part),
         crowned: level.corners.iter().any(|c| !solid(c)),
         corners,
@@ -1056,7 +1094,6 @@ fn layer(gpu: &Gpu, pages: &mut Vec<Page>, level: Ready) -> Layer {
         until,
         whole,
         least,
-        sheet,
         faces,
         crowned,
     } = level;
@@ -1083,7 +1120,6 @@ fn layer(gpu: &Gpu, pages: &mut Vec<Page>, level: Ready) -> Layer {
         until,
         whole,
         least,
-        sheet,
         corners: corners.len() as u32,
         faces,
         crowned,
@@ -1094,10 +1130,7 @@ fn layer(gpu: &Gpu, pages: &mut Vec<Page>, level: Ready) -> Layer {
 impl Actors for Crowd {
     fn restyle(&mut self, kit: &Kit<'_>) -> Result<()> {
         let device = &kit.gpu.device;
-        let numbers = format!(
-            "const OCCLUDERS={}u;\nconst LEAF={LEAF:?};",
-            crate::OCCLUDERS
-        );
+        let numbers = format!("const OCCLUDERS={}u;", crate::OCCLUDERS);
         let code = [kit.prelude, &numbers, include_str!("../shaders/crowd.wgsl")].join("\n");
         let module = checked(kit.gpu, "Crowd", || {
             device.create_shader_module(ShaderModuleDescriptor {
@@ -1115,9 +1148,20 @@ impl Actors for Crowd {
             },
             count: None,
         };
+        let picture = |binding| texture_entry(binding, FLOAT, TextureViewDimension::D2Array);
         let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("Coats and joints"),
-            entries: &[table(0), table(1), table(2), table(3)],
+            entries: &[
+                table(0),
+                table(1),
+                table(2),
+                table(3),
+                picture(4),
+                picture(5),
+                picture(6),
+                picture(7),
+                sampler_entry(8, SamplerBindingType::Filtering),
+            ],
         });
         let make = |label,
                     group,
@@ -1168,7 +1212,11 @@ impl Actors for Crowd {
                 fragment: fragment.map(|entry| FragmentState {
                     module: &module,
                     entry_point: Some(entry),
-                    targets: if gbuf { &GBUFFER_TARGETS } else { &one },
+                    targets: match compare {
+                        LessEqual => &[],
+                        _ if gbuf => &GBUFFER_TARGETS,
+                        _ => &one,
+                    },
                     compilation_options: Default::default(),
                 }),
                 multiview_mask: None,
@@ -1181,68 +1229,59 @@ impl Actors for Crowd {
             clamp: 0.,
         };
         use CompareFunction::{GreaterEqual, LessEqual};
+        let shades = |whole, cut| {
+            [
+                ("Shadows of a crowd", whole, None),
+                ("Shade of leaves", cut, Some("crowd_shade_fs")),
+            ]
+            .map(|(label, vertex, fragment)| {
+                make(
+                    label,
+                    kit.cascade,
+                    vertex,
+                    fragment,
+                    1,
+                    LessEqual,
+                    raised,
+                    false,
+                )
+            })
+        };
         self.look = Some(checked(kit.gpu, "Crowd", || Pipelines {
-            near: make(
-                "Crowd near by",
-                kit.scene,
-                "crowd_vs",
-                Some("crowd_near_fs"),
-                SAMPLES,
-                GreaterEqual,
-                DepthBiasState::default(),
-                false,
+            opaque: [("Crowd", "crowd_fs"), ("Leaves of a crowd", "crowd_cut_fs")].map(
+                |(label, fragment)| {
+                    make(
+                        label,
+                        kit.scene,
+                        "crowd_vs",
+                        Some(fragment),
+                        SAMPLES,
+                        GreaterEqual,
+                        DepthBiasState::default(),
+                        false,
+                    )
+                },
             ),
-            near_gbuf: make(
-                "Crowd near by (G-buffer)",
-                kit.scene,
-                "crowd_gbuf_vs",
-                Some("crowd_near_gbuf_fs"),
-                1,
-                GreaterEqual,
-                DepthBiasState::default(),
-                true,
-            ),
-            opaque: make(
-                "Crowd",
-                kit.scene,
-                "crowd_vs",
-                Some("crowd_fs"),
-                SAMPLES,
-                GreaterEqual,
-                DepthBiasState::default(),
-                false,
-            ),
-            opaque_gbuf: make(
-                "Crowd (G-buffer)",
-                kit.scene,
-                "crowd_gbuf_vs",
-                Some("crowd_gbuf_fs"),
-                1,
-                GreaterEqual,
-                DepthBiasState::default(),
-                true,
-            ),
-            shadow: make(
-                "Shadows of a crowd",
-                kit.cascade,
-                "crowd_shadow",
-                None,
-                1,
-                LessEqual,
-                raised,
-                false,
-            ),
-            crowns: make(
-                "Shade of crowns",
-                kit.cascade,
-                "crowd_crown_shadow",
-                None,
-                1,
-                LessEqual,
-                raised,
-                false,
-            ),
+            gbuffer: [
+                ("Crowd (G-buffer)", "crowd_gbuf_fs"),
+                ("Leaves of a crowd (G-buffer)", "crowd_cut_gbuf_fs"),
+            ]
+            .map(|(label, fragment)| {
+                make(
+                    label,
+                    kit.scene,
+                    "crowd_gbuf_vs",
+                    Some(fragment),
+                    1,
+                    GreaterEqual,
+                    DepthBiasState::default(),
+                    true,
+                )
+            }),
+            shadow: shades("crowd_shadow", "crowd_shadow_cut"),
+            crowns: shades("crowd_crown_shadow", "crowd_crown_shadow_cut"),
             layout: layout.clone(),
+            sampler: crate::pack::sampler(device),
             bent: kit.gpu.rays.then(|| {
                 let entry = |binding, ty| BindGroupLayoutEntry {
                     binding,
@@ -1284,7 +1323,8 @@ impl Actors for Crowd {
         self.ready.clear();
         self.prev_ready.clear();
         self.draws.iter_mut().for_each(Vec::clear);
-        let prev_joints = std::mem::take(&mut self.joints);
+        std::mem::swap(&mut self.prev_joints, &mut self.joints);
+        self.joints.clear();
         let held = |j: &Joint| Held {
             at: Vec3::from(j.at).extend(j.span[0]).to_array(),
             turn: j.turn,
@@ -1294,6 +1334,7 @@ impl Actors for Crowd {
         self.joints
             .extend(self.plots.iter().flat_map(|p| &p.joints).map(held));
         let sides = sides(lens);
+        let coarser = coarser(scene);
         self.gather(0, lens.anchor, wants_targets, |middle, radius, core| {
             if sides
                 .iter()
@@ -1301,54 +1342,45 @@ impl Actors for Crowd {
             {
                 return None;
             }
-            Some(lens.pixel_at(core(lens.eye).distance(lens.eye).max(0.1)))
+            let pixel = lens.pixel_at(core(lens.eye).distance(lens.eye).max(0.1));
+            Some(coarser * pixel)
         });
         // Room for everything that `light` adds is made there.
-        let count = self.joints.len().max(1);
-        if self.group.is_none() || !self.joints.is_empty() || wants_targets {
-            let Some(look) = &self.look else { return };
-            self.joints.resize(count, Held::zeroed());
-            let none = [[Vec4::ZERO; 5]];
-            let coats: &[[Vec4; 5]] = if self.coats.is_empty() {
-                &none
-            } else {
-                &self.coats
-            };
-            let dummy_prev = [PrevInstance::zeroed()];
-            let prev_inst: &[PrevInstance] = if self.prev_ready.is_empty() {
-                &dummy_prev
-            } else {
-                &self.prev_ready
-            };
-            let dummy_joint = [Held::zeroed()];
-            let prev_j: &[Held] = if prev_joints.is_empty() {
-                &dummy_joint
-            } else {
-                &prev_joints
-            };
-            let make = |label, contents| {
-                gpu.device.create_buffer_init(&util::BufferInitDescriptor {
-                    label: Some(label),
-                    usage: BufferUsages::STORAGE,
-                    contents,
-                })
-            };
-            let coats = make("Coats", bytemuck::cast_slice(coats));
-            let joints = make("Joints", bytemuck::cast_slice(&self.joints));
-            let prev_inst = make("Previous crowd instances", bytemuck::cast_slice(prev_inst));
-            let prev_j = make("Previous crowd joints", bytemuck::cast_slice(prev_j));
-            self.group = Some(crate::gpu::group(
-                &gpu.device,
-                &look.layout,
-                &[
-                    coats.as_entire_binding(),
-                    joints.as_entire_binding(),
-                    prev_inst.as_entire_binding(),
-                    prev_j.as_entire_binding(),
-                ],
-            ));
+        let tables = self.tables.get_or_insert_with(|| {
+            [
+                "Coats",
+                "Joints",
+                "Previous crowd instances",
+                "Previous crowd joints",
+            ]
+            .map(|label| Stream::new(&gpu.device, label, BufferUsages::STORAGE))
+        });
+        let contents: [&[u8]; 4] = [
+            bytemuck::cast_slice(&self.coats),
+            bytemuck::cast_slice(&self.joints),
+            bytemuck::cast_slice(&self.prev_ready),
+            bytemuck::cast_slice(&self.prev_joints),
+        ];
+        let mut grew = false;
+        for (i, (table, bytes)) in tables.iter_mut().zip(contents).enumerate() {
+            // Coats stay as they are until a new one comes.
+            if i > 0 || self.group.is_none() {
+                grew |= table.reserve(&gpu.device, bytes.len());
+                table.write(gpu, bytes);
+            }
         }
-        self.prev_joints = prev_joints;
+        if !grew && self.group.is_some() {
+            return;
+        }
+        let Some(look) = &self.look else { return };
+        let pictures = self.pictures.get_or_insert_with(|| Pictures::blank(gpu));
+        let entries: Vec<_> = tables
+            .iter()
+            .map(|t| t.buffer.as_entire_binding())
+            .chain(pictures.views.iter().map(BindingResource::TextureView))
+            .chain([BindingResource::Sampler(&look.sampler)])
+            .collect();
+        self.group = Some(crate::gpu::group(&gpu.device, &look.layout, &entries));
     }
 
     fn light(&mut self, gpu: &Gpu, scene: &Scene<'_>, maps: &[Mat4; CASCADES]) {
@@ -1359,7 +1391,7 @@ impl Actors for Crowd {
             // Texels in one metre. A shadow close by shows larger than they are, so
             // its shapes have to be finer, and a far one may be coarser.
             let scale = map.row(0).truncate().length();
-            let texel = [0.6, 1., 2., 2.][i] * 2. / (scale * SHADOW_SIZE as f32);
+            let texel = coarser(scene) * [0.6, 1., 2., 2.][i] * 2. / (scale * SHADOW_SIZE as f32);
             let deep = map.row(2).truncate().length();
             self.gather(i + 1, scene.lens.anchor, false, |middle, radius, _| {
                 if unseen(&sides, down, middle, radius, 0.) {
@@ -1461,7 +1493,12 @@ impl Actors for Crowd {
                             turn: copy.turn,
                             offset: foot.extend(up).to_array(),
                             show: [across, 1., 1., copy.laden],
-                            sway: [copy.bend[0], copy.bend[1], 1. / (shape.high * up), 0.],
+                            sway: [
+                                copy.bend[0],
+                                copy.bend[1],
+                                1. / (shape.high * up),
+                                copy.bows,
+                            ],
                             more: [held.start as f32, held.len() as f32, copy.tint, copy.sky],
                             corners: [first[0], *corners, 0, 0],
                         };
@@ -1495,29 +1532,18 @@ impl Actors for Crowd {
     }
 
     fn shadow(&self, pass: &mut RenderPass<'_>, cascade: usize) {
-        self.draw(pass, cascade + 1, |look, _| &look.shadow);
+        self.draw(pass, cascade + 1, |look| &look.shadow);
     }
 
     fn crowns(&self, pass: &mut RenderPass<'_>, cascade: usize) {
-        self.draw(pass, cascade + 1, |look, _| &look.crowns);
+        self.draw(pass, cascade + 1, |look| &look.crowns);
     }
 
     fn opaque(&self, pass: &mut RenderPass<'_>) {
-        // Only what shows leaves is cut, since that costs the early depth test.
-        self.draw(
-            pass,
-            0,
-            |look, leaves| if leaves { &look.near } else { &look.opaque },
-        );
+        self.draw(pass, 0, |look| &look.opaque);
     }
 
     fn opaque_gbuffer(&self, pass: &mut RenderPass<'_>) {
-        self.draw(pass, 0, |look, leaves| {
-            if leaves {
-                &look.near_gbuf
-            } else {
-                &look.opaque_gbuf
-            }
-        });
+        self.draw(pass, 0, |look| &look.gbuffer);
     }
 }

@@ -15,14 +15,7 @@ fn at(x: f64, z: f64) -> Location {
     Location::new(x, 0., z)
 }
 fn spruces(stems: f64) -> impl Fn(Location) -> Option<Cover> + Send + Sync + 'static {
-    move |_| {
-        Some(Cover {
-            mix: vec![(&SPRUCE, 1.)],
-            stems,
-            years: 40.,
-            dead: 0.,
-        })
-    }
+    move |_| Some(Cover::of([Layer::new(vec![(&SPRUCE, 1.)], stems, 40.)]))
 }
 fn top(d: &Drawn) -> DVec3 {
     let l = d.links.last().expect("links");
@@ -360,6 +353,60 @@ fn a_truck_knocks_a_tree_down() {
     assert!((0.1..3.).contains(&worst), "{worst} m/s in a tick");
 }
 
+/// A world begins with a truck in the middle of a wood, and later somebody asks for many times
+/// as many trees. None comes up in the truck, and what was sawn stays.
+#[test]
+fn trees_come_up_around_what_is_there() {
+    let mut world = Domain::new_with_pickup(loam);
+    let forest = Forest::join(&mut world);
+    world.relocate(at(0., 0.), 0.);
+    forest.grow(&mut world, 5, spruces(3000.));
+    let brake = Controls {
+        brake: true,
+        ..Controls::default()
+    };
+    let wait = |world: &mut Domain, s: f64| {
+        (0..(s / TICK) as usize).for_each(|_| world.step(TICK, brake));
+    };
+    let all = |world: &Domain| -> Vec<Stem> {
+        let tiles = (-1..1).flat_map(|x| (-1..1).map(move |z| [x, z]));
+        tiles.flat_map(|t| forest.standing(world, t)).collect()
+    };
+    let near = |world: &Domain| {
+        let here = world.pose().position;
+        let far = |s: &Stem| {
+            let [x, _, z] = s.at.relative_to(here);
+            x.hypot(z)
+        };
+        all(world).iter().map(far).fold(f64::INFINITY, f64::min)
+    };
+    wait(&mut world, 1.);
+    assert!(forest.moved(&world).is_empty(), "one stood in the truck");
+    assert!((1.5..6.).contains(&near(&world)), "{}", near(&world));
+    let sawn = all(&world)[0].name;
+    forest.saw(&mut world, sawn, 0.4, [1., 0., 0.]);
+    wait(&mut world, 1.);
+    let (before, here) = (all(&world).len(), world.pose().position);
+    let pieces = forest.moved(&world).len();
+    let lush = Lush {
+        trees: 3.,
+        ..Lush::default()
+    };
+    forest.turn(&mut world, lush);
+    wait(&mut world, 1.);
+    let now = all(&world);
+    assert!(
+        now.len() as f64 > 1.5 * before as f64,
+        "{} after {before}",
+        now.len()
+    );
+    assert!(now.iter().all(|s| s.name != sawn));
+    assert_eq!(forest.moved(&world).len(), pieces, "it hit one");
+    assert!((1.5..6.).contains(&near(&world)), "{}", near(&world));
+    let [x, y, z] = world.pose().position.relative_to(here);
+    assert!(x.hypot(y).hypot(z) < 0.02, "it moved by {x} {y} {z}");
+}
+
 /// The front bumper of the pickup from its centre of mass, m.
 const FRONT: f64 = 2.28;
 /// Give the pickup so much speed along Z, km/h.
@@ -468,8 +515,9 @@ fn a_crash_is_the_same_at_any_rate() {
             "{a:.2?} {b:.2?} {c:.2?}"
         );
     }
-    // Where a stump that snaps and one that is torn out were as easy, a hair would decide.
-    for thick in [0.3, 0.4, 0.45, 0.5, 0.6] {
+    // Where a stump that snaps and one that is torn out are as easy, a hair decides. For this
+    // pickup that is from 0.55 to 0.6 m, and there up to 12 m/s hang on the tick.
+    for thick in [0.3, 0.4, 0.45, 0.5, 0.625] {
         let [a, b, c] = [15., 60., 240.].map(|rate| crash(thick, 240., rate)[1]);
         assert!(
             [a, b, c].iter().all(|v| (0.0..60.).contains(v)),
