@@ -395,3 +395,43 @@ fn a_crate_on_the_edge_of_a_pit_stays_level() {
     );
     assert!(bodies.rests(&world, one));
 }
+/// What comes to rest in deep snow leaves its flat side there and no terraces, though it
+/// shifts a little as it sinks.
+#[test]
+fn a_crate_leaves_an_even_print() {
+    const HALF: [f64; 3] = [0.2, 0.15, 0.3];
+    let snow = |_: [f64; 2]| Column {
+        hardness: 1.,
+        joints: 0.,
+        snow_depth: 0.2,
+        snow_density: 120.,
+        ..Column::default()
+    };
+    for rate in [15., 60., 240.] {
+        for turned in [0., 0.4] {
+            let mut world = Domain::new_box(snow, [[-1.; 2], [1.; 2]]);
+            let bodies = Bodies::join(&mut world);
+            let level = world.sample(Location::ZERO).height;
+            let wood = Solid::new(Shape::cuboid(HALF), 250.);
+            let start = at(0., level + HALF[1] + 0.25, 0.).turned([0., 1., 0.], turned);
+            let one = bodies.add(&mut world, wood, start);
+            for _ in 0..(2.5 * rate) as usize {
+                world.step_empty(1. / rate, Location::ZERO);
+            }
+            let stood = bodies.pose(&world, one).expect("the body is there");
+            bodies.remove(&mut world, one);
+            let spots = (-10..=10).flat_map(|i| (-6..=6).map(move |k| [k, i]));
+            let deep: Vec<f64> = spots
+                .map(|[x, z]| [f64::from(x) * 0.028, 0., f64::from(z) * 0.027])
+                .map(|own| stood.at.translated(rotate(stood.turn, own)))
+                .map(|spot| world.sample(spot).height + world.imprints().relief(spot))
+                .collect();
+            let [low, high] = [
+                deep.iter().copied().fold(f64::INFINITY, f64::min),
+                deep.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+            ];
+            let off = 1e3 * (high - low);
+            assert!(off < 4., "{off} mm at {rate} ticks/s, turned by {turned}");
+        }
+    }
+}

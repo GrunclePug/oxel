@@ -234,18 +234,14 @@ impl Seat {
     }
     /// It went down by this much, and the ground is as it is now.
     pub fn sink(&mut self, by: f64, origin: Location, land: &Land, feet: &[Rect]) {
-        self.slope[0] -= by;
+        // Where the feet are now, because there they pressed. The ground where they were would
+        // tilt it, and leave a terrace in the print of whoever shifts as it sinks.
+        let spot = middle(feet);
+        let [height, x, z] = self.slope;
+        self.slope[0] = height + x * (spot[0] - self.spot[0]) + z * (spot[2] - self.spot[2]) - by;
+        self.spot = spot;
         self.sunk += by;
-        // Where it was pressed, not where the feet have gone since. Else it would carry a
-        // body on at the same height, over pits too.
-        let gone = sub(self.spot, middle(feet));
-        let feet: Vec<Rect> = (feet.iter())
-            .map(|f| Rect {
-                middle: add(f.middle, gone),
-                ..*f
-            })
-            .collect();
-        let (ground, _) = fit(origin, land, &feet, self.spot);
+        let (ground, _) = fit(origin, land, feet, spot);
         self.rise = [0, 1, 2].map(|i| self.slope[i] - ground[i]);
     }
 }
