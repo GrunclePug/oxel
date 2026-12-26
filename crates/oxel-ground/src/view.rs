@@ -484,6 +484,31 @@ impl Around {
             (1. - x) * (h[2] - h[0]) + x * (h[3] - h[1]),
         ]
     }
+    /// The cells before the first two along X and along Z, where the place lies on a line
+    /// through the middles of cells. There the ground has a slope to each side.
+    fn behind(&self) -> [Option<[Key; 2]>; 2] {
+        let coarse = !self.finer.contains(&true);
+        let on = |axis: usize| coarse && self.along[axis] == 0.;
+        let [a, b, c, _] = self.near;
+        [
+            on(0).then(|| [a, c].map(|k| add(k, -1, 0))),
+            on(1).then(|| [a, b].map(|k| add(k, 0, -1))),
+        ]
+    }
+    /// The same as [`Self::slope`], and the mean of both sides on such a line. So a place
+    /// between two cells leans as the middles of both do.
+    fn slope_of(&self, h: [f64; 4], behind: [Option<[f64; 2]>; 2]) -> [f64; 2] {
+        let ahead = self.slope(h);
+        std::array::from_fn(|axis| {
+            let Some(low) = behind[axis] else {
+                return ahead[axis];
+            };
+            let share = self.along[1 - axis];
+            let first = [h[0], h[2 - axis]];
+            let back = (1. - share) * (first[0] - low[0]) + share * (first[1] - low[1]);
+            0.5 * (ahead[axis] + back)
+        })
+    }
     fn normal(&self, h: [f64; 4]) -> [f64; 3] {
         let [x, z] = self.slope(h);
         unit_or([-x, self.pitch, -z], [0., 1., 0.])
@@ -525,7 +550,13 @@ impl Around {
         }
         wet
     }
-    fn ground(&self, cells: [Grounds; 4], phase: [f64; 2], weather: f64) -> TerrainSample {
+    fn ground(
+        &self,
+        cells: [Grounds; 4],
+        behind: [Option<[Grounds; 2]>; 2],
+        phase: [f64; 2],
+        weather: f64,
+    ) -> TerrainSample {
         // All in one loop over plain numbers, which the processor takes several at once.
         let mut mean = [0.; LANES];
         let (mut height, mut bedrock) = (0., 0.);
@@ -551,12 +582,20 @@ impl Around {
         } else {
             150.
         };
-        s.normal = self.normal(std::array::from_fn(|k| cells[k].top + self.rise[k]));
+        let [x, z] = self.slope_of(
+            std::array::from_fn(|k| cells[k].top + self.rise[k]),
+            behind.map(|two| two.map(|two| two.map(|c| c.top))),
+        );
+        s.normal = unit_or([-x, self.pitch, -z], [0., 1., 0.]);
         let labels: [_; 4] = std::array::from_fn(|k| {
             let [x, y, z] = cells[k].label();
             [x, y + self.rise[k], z]
         });
-        let slopes: [_; 3] = std::array::from_fn(|i| self.slope(labels.map(|l| l[i])));
+        let before = behind.map(|two| two.map(|two| two.map(|c| c.label())));
+        let slopes: [_; 3] = std::array::from_fn(|i| {
+            let before = before.map(|two| two.map(|two| two.map(|l| l[i])));
+            self.slope_of(labels.map(|l| l[i]), before)
+        });
         let [mut dx, mut dz] = [0, 1].map(|k| slopes.map(|s| s[k]));
         dx[0] += self.pitch;
         dz[2] += self.pitch;
@@ -1089,6 +1128,9 @@ impl<'a> Reader<'a> {
                 self.solid(a.above[k])
             }
         });
+        let mut behind = a
+            .behind()
+            .map(|two| two.map(|two| two.map(|c| (c, self.solid(c)))));
         let mut weather = 0.;
         if self.look.weather.is_some() {
             let tiles = a.above.map(tile);
@@ -1099,10 +1141,18 @@ impl<'a> Reader<'a> {
                         .1
                         .inspect(|own| cells[k].meets(own, first));
                 }
+                for (c, ground) in behind.iter_mut().flatten().flatten() {
+                    if tile(*c) != tiles[0] {
+                        self.tile(tile(*c))
+                            .1
+                            .inspect(|own| ground.meets(own, first));
+                    }
+                }
             }
             weather = first.map_or(0., |k| k.at(local(a.above[0])));
         }
-        a.ground(cells, p.phase(), weather)
+        let behind = behind.map(|two| two.map(|two| two.map(|(_, ground)| ground)));
+        a.ground(cells, behind, p.phase(), weather)
     }
 
     /// How a square around a place looks, see [`Look::project_by`].
@@ -1335,6 +1385,83 @@ mod tests {
         }
     }
 
+    /// Whoever asks the world on a line through the middles of cells gets the slope to one
+    /// side. A picture shows the mean of both.
+    fn lean_both_ways(map: &Atlas, around: &Around, p: Location, s: &mut TerrainSample) {
+        let lines = around.behind().map(|two| two.is_some());
+        if lines == [false; 2] {
+            return;
+        }
+        // A cell to each side on such a line, and half of one across, where it is linear.
+        let across = |axis: usize| {
+            let off = if lines[axis] { CELL } else { 0.5 * CELL };
+            let at = |side: f64| {
+                let mut way = [0.; 3];
+                way[2 * axis] = side * off;
+                map.sample(p.translated(way))
+            };
+            (at(1.), at(-1.), 2. * off)
+        };
+        let [x, z] = [across(0), across(1)];
+        let fall =
+            |(a, b, wide): &(TerrainSample, TerrainSample, f64)| (b.height - a.height) / wide;
+        s.normal = unit_or([fall(&x), 1., fall(&z)], [0., 1., 0.]);
+        let label = |s: &TerrainSample| {
+            let [x, y, z] = s.transport;
+            [-x, s.height - s.snow - y, -z]
+        };
+        let [mut dx, mut dz] = [&x, &z].map(|(a, b, wide)| {
+            let (a, b) = (label(a), label(b));
+            std::array::from_fn::<_, 3, _>(|k| (a[k] - b[k]) / wide)
+        });
+        dx[0] += 1.;
+        dz[2] += 1.;
+        s.label_normal = unit_or(cross(dz, dx), s.normal);
+    }
+
+    /// Vertices stand 7 cm apart where some cell near by is finer, and so also between the
+    /// cells of a wall. Those along its edge all lean the same way, whichever way it faces.
+    #[test]
+    fn a_straight_wall_leans_the_same_way_all_along() {
+        const ROW: i128 = 40;
+        for side in [[1., 0.], [-1., 0.], [0., 1.], [0., -1.]] {
+            let wall = move |[x, z]: [f64; 2]| crate::Column {
+                height: f64::from(u8::from(x * side[0] + z * side[1] > 0.)),
+                asphalt: 1.,
+                ..Default::default()
+            };
+            let w = crate::Domain::new_empty(wall);
+            let map = &w.bed.map;
+            let mut look = Reader::new(Look { map, weather: None });
+            let along = usize::from(side[0] != 0.);
+            // Half cells along the wall, in one of the rows on both sides of it.
+            let place = |row: i128, half: i128| {
+                let mut at = [row; 2];
+                at[along] = ROW + (half >> 1);
+                let mut way = [0.5 * CELL, 0., 0.5 * CELL];
+                way[2 * along] += 0.5 * CELL * (half & 1) as f64;
+                Location::at_cell(at[0], at[1]).translated(way)
+            };
+            let uneven = |lean: &mut dyn FnMut(Location) -> [[f64; 3]; 2]| {
+                let mut most = 0_f64;
+                for row in -3..3 {
+                    let first = lean(place(row, 0));
+                    for next in (1..8).map(|half| lean(place(row, half))) {
+                        let pairs = first.as_flattened().iter().zip(next.as_flattened());
+                        most = pairs.map(|(a, b)| (a - b).abs()).fold(most, f64::max);
+                    }
+                }
+                most
+            };
+            let leans = |s: TerrainSample| [s.normal, s.label_normal];
+            let shown = uneven(&mut |p| leans(look.ground(p)));
+            let one_sided = uneven(&mut |p| leans(map.look(p)));
+            println!("towards {side:?}: {shown} apart, and {one_sided} with the slope to one side");
+            assert!(one_sided > 0.3, "the wall is too low to tell: {one_sided}");
+            assert!(shown < 1e-9, "a wall towards {side:?}: {shown} apart");
+        }
+    }
+
     /// Between the middles of cells a picture shows what somebody finds there who
     /// asks the world: among finer cells, beside them, where they were put away
     /// and where there are none.
@@ -1398,7 +1525,8 @@ mod tests {
                     };
                     let mut a = look.ground_around(&around, p);
                     look.wet_around(&around).show(&mut a);
-                    let b = map.look(p);
+                    let mut b = map.look(p);
+                    lean_both_ways(map, &around, p, &mut b);
                     let leaf = map.split.leaf(p.cell);
                     kinds[if map.leaf_ids.contains_key(&leaf) {
                         0
