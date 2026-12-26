@@ -1212,6 +1212,87 @@ fn a_shadow_bends_where_it_meets_the_water() {
     }
 }
 
+/// The shadow of a board used to lie on the water as well as on the bed, sharp in both
+/// places, as if two sheets of water lay over each other.
+#[test]
+fn a_shadow_lies_in_deep_water_and_not_on_top_of_it() {
+    let mut stage = Stage::new();
+    stage.world = Domain::new_empty(|_: [f64; 2]| Column {
+        height: -30.,
+        water_level: Some(0.),
+        ..Column::default()
+    });
+    stage.renderer.set_sun(
+        &stage.gpu,
+        Sun {
+            azimuth: 90.,
+            elevation: 40.,
+        },
+    );
+    // Nothing comes from the bed or the sky, so all light is that of the water itself.
+    let style = Style {
+        ground: "fn style_ground(g:Ground)->Material { return material(vec3f(0.),1.,0.,g.n); }"
+            .into(),
+        sky: "fn style_sky(ray:vec3f)->vec3f { return vec3f(0.); }".into(),
+        air: "fn style_air(p:vec3f,c:vec3f)->vec3f { return c; }".into(),
+        finish: "fn style_finish(uv:vec2f)->vec3f {
+            return 12.*behind_at(uv)/(water_daylight()*0.318309886);
+        }"
+        .into(),
+        ..Style::natural()
+    };
+    stage
+        .renderer
+        .set_style(&stage.gpu, style, &mut ())
+        .unwrap();
+    // The board hangs 3 m over the water, so its shadow lies 3.6 m beside it, in the middle
+    // of the picture.
+    let mut board = blocks(
+        &stage,
+        [1., 0.02, 12.],
+        [0.; 3],
+        [Location::new(3.575, 3., 0.)],
+    );
+    let camera = Orbit {
+        target: Location::new(0., 0., 0.),
+        yaw: 0.,
+        pitch: 1.5,
+        range: 8.,
+        following: false,
+        align: false,
+        ..Orbit::default()
+    };
+    let image = stage.among(&camera, SIZE, &[], &mut board).unwrap();
+    // Ripples and dice average out over the columns of the picture.
+    let columns: Vec<f64> = (80..400)
+        .map(|x| {
+            (60..210)
+                .map(|y| linear(image.get_pixel(x, y)[1]))
+                .sum::<f64>()
+                / 150.
+        })
+        .collect();
+    let smooth: Vec<f64> = columns
+        .windows(8)
+        .map(|w| w.iter().sum::<f64>() / 8.)
+        .collect();
+    let light = smooth.iter().copied().fold(0., f64::max);
+    let dark = smooth.iter().copied().fold(light, f64::min);
+    let step = smooth
+        .windows(9)
+        .map(|w| (w[8] - w[0]).abs())
+        .fold(0., f64::max);
+    println!("{light:.3} in the light, {dark:.3} in the shadow, a step of {step:.3}");
+    assert!(dark < 0.85 * light, "the board throws no shadow");
+    assert!(light > 0.05, "no light comes from the water, {light}");
+    // Within the half metre that this looks at, the edge of the shadow goes down to 0.7 m.
+    // So much water sends back a fifth of the light. On a sheet it is all of it.
+    assert!(
+        step < 0.33 * light,
+        "the shadow has an edge of {step:.3} of {light:.3} on the water"
+    );
+}
+
 /// All ripples of a lake used to get lower by a third and higher again every 0.8 s, on
 /// water that nothing had touched.
 #[test]
