@@ -64,6 +64,12 @@ struct Tag {
     rides: Ride,
     free: Vacuum,
 }
+/// Launch scatter speed (m/s) and size band (0 lone, 1 coarse, 2 fine) for a cloud parcel.
+#[derive(Clone, Copy, Default)]
+struct ParcelMeta {
+    scatter_mps: f64,
+    band: u8,
+}
 /// Seconds that something has spent on the truck. After a moment it falls through the
 /// next gap, or a ford and every drive in snow would leave more of it there for ever.
 #[derive(Clone, Copy, Default)]
@@ -180,6 +186,7 @@ struct Cloud {
     origin: Location,
     grains: Vec<Grain>,
     tags: Vec<Tag>,
+    meta: Vec<ParcelMeta>,
 }
 /// The part of a population still above the surface its centre has reached.
 /// Its mass is booked. What is left to see keeps falling and is hidden by
@@ -195,13 +202,246 @@ struct Laid {
     left: f64,
     bed: f64,
 }
+oxel_systems::params! {
+    /// Budget for soil parcels kept in flight and resting on the ground.
+    ///
+    /// Below `taper`, wheel spray shatters unchanged. Above `taper` (or above
+    /// `blast_taper` for explosions and fast impacts), new bursts pack into
+    /// lone clods plus coarse and fine scatter clouds and merge nearby same-tick
+    /// clouds while preserving full 3D velocity spread. Sustained driving holds
+    /// near `steady`, while short blasts may use up to `burst` parcels so a
+    /// one-second blast stays dense and below ~8 ms a tick.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct SoilBudget {
+        /// Flying soil parcels above which wheel spray coarsens into fewer parcels.
+        pub taper: usize = 6_000, "soil taper count" [100.0..=50_000.0, "", 100.0];
+        /// Flying soil parcels above which blasts pack into three size bands.
+        pub blast_taper: usize = 2_000, "blast taper count" [100.0..=20_000.0, "", 100.0];
+        /// Steady flying soil limit for sustained driving and wheel spray.
+        pub steady: usize = 6_500, "steady soil parcels" [200.0..=50_000.0, "", 100.0];
+        /// Transient flying soil ceiling for short blasts in their first second.
+        pub burst: usize = 12_000, "blast soil parcels" [500.0..=100_000.0, "", 500.0];
+        /// Seconds during which fresh ejecta keep priority over older tail parcels.
+        pub fresh_s: f64 = 1.0, "fresh blast window" [0.2..=5.0, "s", 0.1];
+        /// Diameter separating coarse crumb clouds from fine earth spray, m.
+        pub coarse_m: f64 = 0.004, "coarse crumb split" [0.001..=0.02, "m", 0.001];
+        /// Maximum resting clods kept visible on the ground after landing.
+        pub laid: usize = 2_000, "resting clod count" [100.0..=20_000.0, "", 100.0];
+    }
+}
+
+/// Running mass-weighted sum for combining several shattered pieces into one
+/// scatter cloud while preserving exact mass, momentum and 3D velocity spread.
+#[derive(Default)]
+struct Bundle {
+    volumes: [f64; 4],
+    mass: f64,
+    volume: f64,
+    position: [f64; 3],
+    velocity: [f64; 3],
+    vel_sq: f64,
+    travel: [f64; 3],
+    spin: [f64; 3],
+    orientation: [f64; 4],
+    moisture: f64,
+    birth: f64,
+    diameter: f64,
+    strip: [f64; 3],
+    arc: [f64; 3],
+    min_scatter: f64,
+}
+impl Bundle {
+    fn add(&mut self, g: &Grain, birth: f64, scatter_mps: f64) {
+        let m = g.mass();
+        let v = g.volume();
+        if m <= 0. || v <= 0. {
+            return;
+        }
+        if self.mass == 0. {
+            self.orientation = g.orientation;
+        }
+        for (dst, vol) in self.volumes.iter_mut().zip(g.volumes) {
+            *dst += vol;
+        }
+        for k in 0..3 {
+            self.position[k] += m * g.position[k];
+            self.velocity[k] += m * g.velocity[k];
+            self.travel[k] += m * g.travel[k];
+            self.spin[k] += m * g.spin[k];
+        }
+        let three = f64::from(3u8);
+        self.vel_sq += m * (dot(g.velocity, g.velocity) + three * scatter_mps * scatter_mps);
+        self.moisture += v * g.moisture;
+        self.birth += m * birth;
+        self.diameter += m * 2. * g.solid_radius();
+        let s = g.source_strip_m();
+        let a = g.source_arc_m();
+        if norm(s) > norm(self.strip) {
+            self.strip = s;
+        }
+        if norm(a) > norm(self.arc) {
+            self.arc = a;
+        }
+        if scatter_mps > 0. {
+            self.min_scatter = if self.min_scatter == 0. {
+                scatter_mps
+            } else {
+                self.min_scatter.min(scatter_mps)
+            };
+        }
+        self.mass += m;
+        self.volume += v;
+    }
+    fn finish(self, default_strip: [f64; 3], default_arc: [f64; 3]) -> Option<(Grain, f64, f64)> {
+        if self.mass <= 0. || self.volume <= 0. {
+            return None;
+        }
+        let inv = 1. / self.mass;
+        let vel = scale(self.velocity, inv);
+        let mut out = Grain::new(scale(self.position, inv), vel, self.volumes);
+        out.travel = scale(self.travel, inv);
+        out.spin = scale(self.spin, inv);
+        out.orientation = self.orientation;
+        out.moisture = self.moisture / self.volume;
+        let bulk = out.mass() / out.volume();
+        let d = (self.diameter * inv).max(blown::GRAIN_M);
+        let three = f64::from(3u8);
+        let var = (self.vel_sq * inv - dot(vel, vel)).max(0.) / three;
+        let scatter_mps = var.sqrt().max(self.min_scatter);
+        let strip = if norm(self.strip) > 0. {
+            self.strip
+        } else {
+            default_strip
+        };
+        let arc = if norm(self.arc) > 0. {
+            self.arc
+        } else {
+            default_arc
+        };
+        out.crumble(d, bulk);
+        out = out.over(strip, arc, scatter_mps);
+        Some((out, self.birth * inv, scatter_mps))
+    }
+}
+
+/// Extend orthogonal patch edges `(strip, arc)` so they span two merged parcels
+/// separated by `dp` without collapsing into a narrow box.
+fn span_patch(
+    strip_a: [f64; 3],
+    arc_a: [f64; 3],
+    strip_b: [f64; 3],
+    arc_b: [f64; 3],
+    dp: [f64; 3],
+) -> ([f64; 3], [f64; 3]) {
+    let mut strip = if norm(strip_b) > norm(strip_a) {
+        strip_b
+    } else {
+        strip_a
+    };
+    let mut arc = if norm(arc_b) > norm(arc_a) {
+        arc_b
+    } else {
+        arc_a
+    };
+    let dist = norm(dp);
+    if dist > norm(strip) {
+        strip = dp;
+        let s_len = dist.max(1e-9);
+        let u = scale(strip, 1. / s_len);
+        let a_len = norm(arc);
+        if a_len > 0. && dot(arc, u).abs() > 0.5 * a_len {
+            let axis = if u[1].abs() < 0.5 {
+                [0., 1., 0.]
+            } else {
+                [1., 0., 0.]
+            };
+            let ortho = cross(u, axis);
+            let o_len = norm(ortho).max(1e-9);
+            arc = scale(ortho, a_len / o_len);
+        }
+    } else if dist > norm(arc) {
+        let s_len = norm(strip).max(1e-9);
+        let u = scale(strip, 1. / s_len);
+        let perp = sub(dp, scale(u, dot(dp, u)));
+        if norm(perp) > norm(arc) {
+            arc = perp;
+        }
+    }
+    (strip, arc)
+}
+
+/// Merge same-tick parcel `src` into `dst`, keeping total mineral volumes, mass,
+/// centre of mass, linear momentum, and 3D velocity scatter exact.
+fn merge_grain(dst: &mut Grain, dst_scatter: f64, src: &Grain, src_scatter: f64) -> f64 {
+    let (ma, mb) = (dst.mass(), src.mass());
+    let (va, vb) = (dst.volume(), src.volume());
+    if mb <= 0. || vb <= 0. {
+        return dst_scatter;
+    }
+    if ma <= 0. || va <= 0. {
+        *dst = *src;
+        return src_scatter;
+    }
+    let crumbs = dst.solid_count() > 1. || src.solid_count() > 1.;
+    let (strip_a, arc_a, r_a, v_a, p_a) = (
+        dst.source_strip_m(),
+        dst.source_arc_m(),
+        dst.solid_radius(),
+        dst.velocity,
+        dst.position,
+    );
+    let m = ma + mb;
+    let inv = 1. / m;
+    let volumes = std::array::from_fn(|k| dst.volumes[k] + src.volumes[k]);
+    let pos = std::array::from_fn(|k| (ma * p_a[k] + mb * src.position[k]) * inv);
+    let vel = std::array::from_fn(|k| (ma * v_a[k] + mb * src.velocity[k]) * inv);
+    let travel = std::array::from_fn(|k| (ma * dst.travel[k] + mb * src.travel[k]) * inv);
+    let spin = std::array::from_fn(|k| (ma * dst.spin[k] + mb * src.spin[k]) * inv);
+    let moisture = (va * dst.moisture + vb * src.moisture) / (va + vb);
+    let orient = dst.orientation;
+    let mut out = Grain::new(pos, vel, volumes);
+    out.travel = travel;
+    out.spin = spin;
+    out.orientation = orient;
+    out.moisture = moisture;
+    let three = f64::from(3u8);
+    let dv_a = sub(v_a, vel);
+    let dv_b = sub(src.velocity, vel);
+    let var = (ma * (dst_scatter * dst_scatter + dot(dv_a, dv_a) / three)
+        + mb * (src_scatter * src_scatter + dot(dv_b, dv_b) / three))
+        * inv;
+    let scatter = var.sqrt().max(dst_scatter.min(src_scatter));
+    if crumbs {
+        let bulk = out.mass() / out.volume();
+        let d = (2. * (ma * r_a + mb * src.solid_radius()) * inv).max(blown::GRAIN_M);
+        let (strip, arc) = span_patch(
+            strip_a,
+            arc_a,
+            src.source_strip_m(),
+            src.source_arc_m(),
+            sub(src.position, p_a),
+        );
+        out.crumble(d, bulk);
+        out = out.over(strip, arc, scatter);
+    }
+    *dst = out;
+    scatter
+}
 #[derive(Default)]
 pub struct Debris {
+    pub budget: SoilBudget,
     flakes: Vec<Flakes>,
     pub emission_offset: f64,
     drops: Vec<DropItem>,
     falls: Vec<Fall>,
     clouds: Vec<Cloud>,
+    /// Excess soil queued to lay directly onto the ground at the start of the next tick.
+    grounding: Vec<(Location, Grain)>,
+    /// Reusable scratch buffers for `Cloud::fly` to avoid per-frame allocations.
+    flown: Vec<Flown>,
+    sums: Vec<(Reactions, [f64; 3])>,
+    /// Last known focus point (vehicle position) for retiring distant tail parcels.
+    focus: Location,
     /// Water on the truck.
     film: film::Film,
     pub(crate) haze: Haze,
@@ -424,12 +664,83 @@ impl Debris {
             d.lent = true;
         }
     }
+    /// Flying soil parcels across all clouds.
+    pub fn soil_in_flight(&self) -> usize {
+        self.clouds.iter().map(|c| c.grains.len()).sum()
+    }
+    /// Queue excess soil to be laid back onto the ground at the start of the next tick.
+    fn ground(&mut self, mut anchor: Location, mut g: Grain) {
+        if g.volume() <= 0. {
+            return;
+        }
+        g.position[1] += std::mem::take(&mut anchor.local[1]);
+        self.grounding.push((anchor, g));
+    }
+    /// Retire one aged or distant parcel to make room for fresh near-focus ejecta.
+    fn retire_aged(&mut self) -> bool {
+        let fresh = self.budget.fresh_s;
+        let far_m = 2. * 10.;
+        let mut best: Option<(usize, usize, f64)> = None;
+        for (ci, c) in self.clouds.iter().enumerate() {
+            let offset = c.origin.relative_to(self.focus);
+            for (gi, (g, tag)) in c.grains.iter().zip(&c.tags).enumerate() {
+                let d = norm(add(g.position, offset));
+                if tag.age > fresh || d > far_m {
+                    let score = tag.age + d / 10.;
+                    if best.is_none_or(|(_, _, s)| score > s) {
+                        best = Some((ci, gi, score));
+                    }
+                }
+            }
+        }
+        let Some((ci, gi, _)) = best else {
+            return false;
+        };
+        let c = &mut self.clouds[ci];
+        let origin = c.origin;
+        let g = c.grains.swap_remove(gi);
+        c.tags.swap_remove(gi);
+        c.meta.swap_remove(gi);
+        self.ground(origin, g);
+        true
+    }
     /// Put one piece or one ready population in flight.
     pub fn throw(&mut self, anchor: Location, g: Grain) {
         self.throw_at(anchor, g, self.emission_offset);
     }
     /// The same `birth` seconds into the tick.
-    fn throw_at(&mut self, mut anchor: Location, mut g: Grain, birth: f64) {
+    fn throw_at(&mut self, anchor: Location, g: Grain, birth: f64) {
+        let band = if g.solid_count() <= 1. {
+            0
+        } else if 2. * g.solid_radius() >= self.budget.coarse_m {
+            1
+        } else {
+            2
+        };
+        self.throw_with(
+            anchor,
+            g,
+            birth,
+            ParcelMeta {
+                scatter_mps: 0.,
+                band,
+            },
+            self.budget.burst.max(self.budget.steady),
+        );
+    }
+    /// Put one piece in flight with explicit scatter metadata and ceiling.
+    fn throw_with(
+        &mut self,
+        mut anchor: Location,
+        mut g: Grain,
+        birth: f64,
+        meta: ParcelMeta,
+        limit: usize,
+    ) {
+        if self.soil_in_flight() >= limit && !self.retire_aged() {
+            self.ground(anchor, g);
+            return;
+        }
         g.position[1] += std::mem::take(&mut anchor.local[1]);
         self.aloft.pieces += 1;
         let mut tag = Tag {
@@ -451,13 +762,69 @@ impl Debris {
             tag.free = Vacuum::new(g.position, g.velocity);
             c.grains.push(g);
             c.tags.push(tag);
+            c.meta.push(meta);
         } else {
             self.clouds.push(Cloud {
                 origin: anchor,
                 grains: vec![g],
                 tags: vec![tag],
+                meta: vec![meta],
             });
         }
+    }
+    /// Put a piece in flight while near budget, merging with a recent same-tick
+    /// neighbour of the same size band while preserving full 3D velocity scatter.
+    fn throw_budgeted(
+        &mut self,
+        anchor: Location,
+        g: Grain,
+        birth: f64,
+        meta: ParcelMeta,
+        pressure: f64,
+        limit: usize,
+    ) {
+        if g.volume() <= 0. {
+            return;
+        }
+        let full = self.soil_in_flight() >= limit;
+        if meta.band > 0 || full {
+            let merge_r = if full {
+                2.
+            } else {
+                0.25 + (1. - 0.25) * pressure
+            };
+            let mut probe = g;
+            let mut norm_anchor = anchor;
+            probe.position[1] += std::mem::take(&mut norm_anchor.local[1]);
+            if let Some(c) = self.clouds.iter_mut().find(|c| {
+                c.origin
+                    .cell
+                    .iter()
+                    .zip(norm_anchor.cell)
+                    .all(|(a, b)| a.abs_diff(b) < 4096)
+            }) {
+                let offset = norm_anchor.relative_to(c.origin);
+                probe.position = add(probe.position, offset);
+                let start = c.grains.len().saturating_sub(32);
+                for k in (start..c.grains.len()).rev() {
+                    if c.tags[k].age > 0. || c.meta[k].band != meta.band {
+                        continue;
+                    }
+                    if norm(sub(c.grains[k].position, probe.position)) <= merge_r {
+                        let s = merge_grain(
+                            &mut c.grains[k],
+                            c.meta[k].scatter_mps,
+                            &probe,
+                            meta.scatter_mps,
+                        );
+                        c.meta[k].scatter_mps = s;
+                        c.tags[k].free = Vacuum::new(c.grains[k].position, c.grains[k].velocity);
+                        return;
+                    }
+                }
+            }
+        }
+        self.throw_with(anchor, g, birth, meta, limit);
     }
     /// Break a lump that covered `area` m² of a tyre and throw every piece.
     /// What rode on rubber leaves with little random motion, by assumption.
@@ -465,7 +832,15 @@ impl Debris {
     /// Each loses its grip at its own moment while the wheel turns on.
     const LETS_GO: f64 = 0.15;
     pub fn tear(&mut self, anchor: Location, lump: Grain, tread: TreadRelease, area: f64) {
-        self.burst(anchor, lump, tread, area, Self::LETS_GO, Leaves::default());
+        self.burst_mode(
+            anchor,
+            lump,
+            tread,
+            area,
+            Self::LETS_GO,
+            Leaves::default(),
+            false,
+        );
     }
     fn burst(
         &mut self,
@@ -476,10 +851,79 @@ impl Debris {
         loose: f64,
         leaves: Leaves,
     ) {
+        self.burst_mode(anchor, lump, tread, area, loose, leaves, false);
+    }
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each argument describes a distinct release property"
+    )]
+    fn burst_mode(
+        &mut self,
+        anchor: Location,
+        lump: Grain,
+        tread: TreadRelease,
+        area: f64,
+        loose: f64,
+        leaves: Leaves,
+        is_blast: bool,
+    ) {
+        let in_flight = self.soil_in_flight();
+        let limit = if is_blast {
+            self.budget.burst.max(self.budget.steady)
+        } else {
+            self.budget.steady
+        };
+        let taper = if is_blast {
+            self.budget.blast_taper.min(limit)
+        } else {
+            self.budget.taper.min(limit)
+        };
+        let launch_scatter = loose * norm(lump.velocity);
         let seed = self.number();
-        for mut g in lump.shatter(tread, area, loose, seed) {
+        let pieces = lump.shatter(tread, area, loose, seed);
+        if in_flight < taper {
+            for mut g in pieces {
+                let mut birth = self.emission_offset;
+                if leaves.over > 0. && g.solid_count() <= 1. {
+                    let along = dot(sub(g.position, lump.position), tread.tangent);
+                    let spot = scale(tread.tangent, along);
+                    let (by, hub) = leaves.late(along / tread.extent[0]);
+                    g.position = add(sub(g.position, spot), hub);
+                    g.velocity = sub(g.velocity, scale(cross(tread.axle, spot), tread.omega));
+                    birth += by;
+                }
+                let crumbs = g.solid_count() > 1.;
+                let band = if !crumbs {
+                    0
+                } else if 2. * g.solid_radius() >= self.budget.coarse_m {
+                    1
+                } else {
+                    2
+                };
+                let sc = if crumbs { launch_scatter } else { 0. };
+                self.throw_with(
+                    anchor,
+                    g,
+                    birth,
+                    ParcelMeta {
+                        scatter_mps: sc,
+                        band,
+                    },
+                    limit,
+                );
+            }
+            return;
+        }
+        let span = limit.saturating_sub(taper).max(1) as f64;
+        let pressure = (in_flight.saturating_sub(taper) as f64 / span).clamp(0., 1.);
+        let default_strip = scale(tread.axle, tread.extent[1]);
+        let default_arc = scale(tread.tangent, tread.extent[0]);
+        let mut best_lone: Option<(Grain, f64)> = None;
+        let (mut coarse, mut fine) = (Bundle::default(), Bundle::default());
+        for mut g in pieces {
             let mut birth = self.emission_offset;
-            if leaves.over > 0. && g.solid_count() <= 1. {
+            let lone = g.solid_count() <= 1.;
+            if leaves.over > 0. && lone {
                 let along = dot(sub(g.position, lump.position), tread.tangent);
                 let spot = scale(tread.tangent, along);
                 let (by, hub) = leaves.late(along / tread.extent[0]);
@@ -487,7 +931,62 @@ impl Debris {
                 g.velocity = sub(g.velocity, scale(cross(tread.axle, spot), tread.omega));
                 birth += by;
             }
-            self.throw_at(anchor, g, birth);
+            if lone {
+                if in_flight < limit {
+                    match best_lone {
+                        Some((prev, prev_birth)) if g.mass() > prev.mass() => {
+                            coarse.add(&prev, prev_birth, launch_scatter);
+                            best_lone = Some((g, birth));
+                        }
+                        None => best_lone = Some((g, birth)),
+                        Some(_) => coarse.add(&g, birth, launch_scatter),
+                    }
+                } else {
+                    coarse.add(&g, birth, launch_scatter);
+                }
+            } else if 2. * g.solid_radius() >= self.budget.coarse_m {
+                coarse.add(&g, birth, launch_scatter);
+            } else {
+                fine.add(&g, birth, launch_scatter);
+            }
+        }
+        if let Some((clod, birth)) = best_lone {
+            self.throw_with(
+                anchor,
+                clod,
+                birth,
+                ParcelMeta {
+                    scatter_mps: 0.,
+                    band: 0,
+                },
+                limit,
+            );
+        }
+        if let Some((cloud, birth, sc)) = coarse.finish(default_strip, default_arc) {
+            self.throw_budgeted(
+                anchor,
+                cloud,
+                birth,
+                ParcelMeta {
+                    scatter_mps: sc,
+                    band: 1,
+                },
+                pressure,
+                limit,
+            );
+        }
+        if let Some((cloud, birth, sc)) = fine.finish(default_strip, default_arc) {
+            self.throw_budgeted(
+                anchor,
+                cloud,
+                birth,
+                ParcelMeta {
+                    scatter_mps: sc,
+                    band: 2,
+                },
+                pressure,
+                limit,
+            );
         }
     }
     /// The same for a lump that comes loose all at once.
@@ -499,7 +998,7 @@ impl Debris {
         area: f64,
         loose: f64,
     ) {
-        self.burst(anchor, lump, tread, area, loose, Leaves::default());
+        self.burst_mode(anchor, lump, tread, area, loose, Leaves::default(), true);
     }
     pub fn step(
         &mut self,
@@ -509,7 +1008,16 @@ impl Debris {
         truck: &mut oxel_vehicle::Vehicle,
         trace: &mut crate::Diagnostics,
     ) {
+        self.focus = chart.translated(truck.position);
         self.particles.begin();
+        if !self.grounding.is_empty() {
+            let mut grounding = std::mem::take(&mut self.grounding);
+            for (origin, mut g) in grounding.drain(..) {
+                let at = g.position;
+                lay(&mut g, at, origin, map);
+            }
+            self.grounding = grounding;
+        }
         let mut tails = std::mem::take(&mut self.tails);
         tails.retain_mut(|t| t.fall(dt));
         let mut laid = std::mem::take(&mut self.laid);
@@ -556,6 +1064,8 @@ impl Debris {
             {
                 reactions.give(i, blow);
             }
+            let mut flown = std::mem::take(&mut self.flown);
+            let mut sums = std::mem::take(&mut self.sums);
             for cloud in &mut self.clouds {
                 cloud.fly(
                     map,
@@ -568,9 +1078,18 @@ impl Debris {
                     &mut self.particles,
                     &mut tails,
                     &mut laid,
+                    &mut flown,
+                    &mut sums,
                 );
             }
+            self.flown = flown;
+            self.sums = sums;
             self.clouds.retain(|g| !g.grains.is_empty());
+        }
+        let keep = self.budget.laid;
+        if laid.len() > keep {
+            laid.select_nth_unstable_by(keep, |a, b| b.left.total_cmp(&a.left));
+            laid.truncate(keep);
         }
         reactions.apply(truck, trace);
         self.others.book(&sweep.others, reactions);
@@ -618,6 +1137,11 @@ impl Debris {
                 *dst += v;
             }
         }
+        for (_, g) in &self.grounding {
+            for (dst, v) in sum.iter_mut().zip(g.volumes) {
+                *dst += v;
+            }
+        }
         for group in &self.clouds {
             for g in &group.grains {
                 for (dst, v) in sum.iter_mut().zip(g.volumes) {
@@ -657,6 +1181,8 @@ impl Cloud {
         particles: &mut Vec<Particle>,
         tails: &mut Vec<Tail>,
         laid: &mut Vec<Laid>,
+        flown: &mut Vec<Flown>,
+        sums: &mut Vec<(Reactions, [f64; 3])>,
     ) {
         let origin = self.origin;
         // Old grains coexist at t=0. Newly emitted sectors are still
@@ -664,25 +1190,28 @@ impl Cloud {
         // their actual substep midpoint and meet the others at t=dt.
         let old = self.tags.iter().take_while(|t| t.age > 0.).count();
         // Where each piece was, before those that met move each other apart.
-        let mut flown: Vec<Flown> = self
-            .tags
-            .iter()
-            .zip(&self.grains)
-            .enumerate()
-            .map(|(at, (t, g))| Flown {
-                at,
-                from: g.position,
-                dt: (dt - t.birth).max(0.),
-                aloft: None,
-            })
-            .collect();
+        flown.clear();
+        flown.extend(
+            self.tags
+                .iter()
+                .zip(&self.grains)
+                .enumerate()
+                .map(|(at, (t, g))| Flown {
+                    at,
+                    from: g.position,
+                    dt: (dt - t.birth).max(0.),
+                    aloft: None,
+                }),
+        );
         collide_all(&mut self.grains[..old]);
         // Pieces still in the air afterwards touch nothing but the truck and
         // can go side by side. The others change the ground one by one.
         const BATCH: usize = 64;
-        let mut sums = vec![(Reactions::default(), [0.; 3]); flown.len().div_ceil(BATCH)];
+        let batches = flown.len().div_ceil(BATCH);
+        sums.clear();
+        sums.resize_with(batches, || (Reactions::default(), [0.; 3]));
         let (grains, ground) = (&self.grains, &*map);
-        crate::workers::ranges(&mut flown, BATCH, &mut sums, |part| {
+        crate::workers::ranges(flown, BATCH, sums, |part| {
             let mut out = (Reactions::default(), [0.; 3]);
             for f in part {
                 let mut way = Way {
@@ -702,12 +1231,12 @@ impl Cloud {
             }
             out
         });
-        for (r, drag) in sums {
+        for (r, drag) in sums.drain(..) {
             reactions.merge(r);
             trace.solid_air_ns = add(trace.solid_air_ns, drag);
         }
         let mut kept = 0;
-        for f in flown {
+        for f in flown.drain(..) {
             let (mut grain, mut tag) = (self.grains[f.at], self.tags[f.at]);
             let (tick, dt) = (dt, f.dt);
             tag.birth = 0.;
@@ -758,17 +1287,20 @@ impl Cloud {
             if landed {
                 if crumbs {
                     tails.extend(Tail::of(seen));
-                } else if map.read(position.cell, |c| c.env.snow_depth) <= 0. {
+                } else if map.read(position.cell, |c| {
+                    c.env.snow_depth <= 0. && c.env.water.depth <= 0.01
+                }) {
                     laid.push(Laid::new(seen));
                 }
                 continue;
             }
             particles.push(seen);
-            (self.grains[kept], self.tags[kept]) = (grain, tag);
+            (self.grains[kept], self.tags[kept], self.meta[kept]) = (grain, tag, self.meta[f.at]);
             kept += 1;
         }
         self.grains.truncate(kept);
         self.tags.truncate(kept);
+        self.meta.truncate(kept);
     }
 }
 
@@ -1487,5 +2019,254 @@ mod solid_tests {
         // occur across starts, and which ones they are changes with the last bit of a law.
         assert!(inside * 100_000 <= flew, "{starts:?}");
         assert!(deepest < 0.03, "{starts:?}");
+    }
+
+    #[test]
+    fn soil_budget_coarsens_with_scatter_and_conserves_mass() {
+        let mut w = crate::Domain::new_box(
+            |_: [f64; 2]| crate::Column {
+                soil: [0.06, 0.1, 0.84, 0.],
+                moisture: 0.12,
+                ..Default::default()
+            },
+            [[-6., -6.], [6., 6.]],
+        );
+        w.bed.debris.budget = SoilBudget {
+            taper: 40,
+            blast_taper: 40,
+            steady: 80,
+            burst: 80,
+            fresh_s: 1.0,
+            coarse_m: 0.004,
+            laid: 20,
+        };
+        let at = Location::new(0., 0., 0.);
+        let start = w.inventory();
+        let tread = TreadRelease {
+            omega: 10.,
+            radius: 0.4,
+            extent: [0.14; 2],
+            axle: [1., 0., 0.],
+            tangent: [0., 1., 0.],
+            stress_pa: 0.,
+        };
+        let lump_v = [0.0002, 0.0003, 0.0008, 0.];
+        let mut injected = [0.; 4];
+        // Below taper: ordinary fine shatter.
+        for k in 0..2 {
+            let mut g = Grain::new([0.3 * f64::from(k), 0.5, 0.], [0., 4., 1.], lump_v);
+            g.moisture = 0.12;
+            for (dst, v) in injected.iter_mut().zip(lump_v) {
+                *dst += v;
+            }
+            w.bed.debris.blast(at, g, tread, 0.02, 0.25);
+        }
+        let low_count = w.bed.debris.soil_in_flight();
+        assert!(
+            low_count > 4,
+            "expected normal shatter below taper: {low_count}"
+        );
+        let low_mean_vol: f64 = w
+            .bed
+            .debris
+            .clouds
+            .iter()
+            .flat_map(|c| &c.grains)
+            .map(Grain::volume)
+            .sum::<f64>()
+            / low_count as f64;
+
+        // Near budget: parcels coarsen and merge, keeping positive 3D scatter speed.
+        for k in 0..80 {
+            let mut g = Grain::new(
+                [0.05 * f64::from(k % 8), 0.5, 0.05 * f64::from(k / 8 % 8)],
+                [0., 4., 1.],
+                lump_v,
+            );
+            g.moisture = 0.12;
+            for (dst, v) in injected.iter_mut().zip(lump_v) {
+                *dst += v;
+            }
+            w.bed.debris.blast(at, g, tread, 0.02, 0.25);
+            assert!(
+                w.bed.debris.soil_in_flight() <= w.bed.debris.budget.burst,
+                "exceeded burst budget: {}",
+                w.bed.debris.soil_in_flight()
+            );
+        }
+        let high_count = w.bed.debris.soil_in_flight();
+        let high_mean_vol: f64 = w
+            .bed
+            .debris
+            .clouds
+            .iter()
+            .flat_map(|c| &c.grains)
+            .map(Grain::volume)
+            .sum::<f64>()
+            / high_count as f64;
+        assert!(
+            high_mean_vol > 2. * low_mean_vol,
+            "near budget parcels should be larger: {high_mean_vol:e} vs {low_mean_vol:e}"
+        );
+        // Every coarsened crumb cloud keeps a nonzero launch scatter speed (no rods).
+        let mut crumb_clouds = 0;
+        for c in &w.bed.debris.clouds {
+            for (g, meta) in c.grains.iter().zip(&c.meta) {
+                if g.solid_count() > 1. {
+                    crumb_clouds += 1;
+                    assert!(
+                        meta.scatter_mps > 0.5,
+                        "merged crumb cloud lost scatter speed: {}",
+                        meta.scatter_mps
+                    );
+                }
+            }
+        }
+        assert!(crumb_clouds > 0, "expected crumb clouds in flight");
+
+        // After 10 ticks of flight, every airborne crumb cloud has expanded isotropically.
+        for _ in 0..10 {
+            w.step_empty(1. / 60., at);
+        }
+        let mut expanded = 0;
+        for p in w.particles() {
+            if p.within == crate::Medium::Air && p.solid_count > 1. && !p.haze && !p.water {
+                expanded += 1;
+                assert!(
+                    p.scatter > 0.05,
+                    "crumb cloud did not expand in flight (scatter={})",
+                    p.scatter
+                );
+            }
+        }
+        assert!(
+            expanded > 0,
+            "expected airborne crumb clouds after 10 ticks"
+        );
+
+        // Now push far enough apart that excess beyond budget must ground.
+        for k in 0..120 {
+            let mut g = Grain::new(
+                [
+                    1.5 * f64::from(k % 6) - 3.,
+                    0.5,
+                    1.5 * f64::from(k / 6 % 4) - 2.,
+                ],
+                [0., 4., 1.],
+                lump_v,
+            );
+            g.moisture = 0.12;
+            for (dst, v) in injected.iter_mut().zip(lump_v) {
+                *dst += v;
+            }
+            w.bed.debris.blast(at, g, tread, 0.02, 0.25);
+            assert!(w.bed.debris.soil_in_flight() <= w.bed.debris.budget.burst);
+        }
+        for _ in 0..120 {
+            w.step_empty(1. / 60., at);
+            assert!(w.bed.debris.soil_in_flight() <= w.bed.debris.budget.burst);
+            assert!(w.bed.debris.laid.len() <= w.bed.debris.budget.laid);
+        }
+        assert!(w.bed.debris.grounding.is_empty());
+        let after = w.inventory();
+        for j in 0..4 {
+            assert!(
+                (after.minerals_m3[j] - start.minerals_m3[j] - injected[j]).abs() < 1e-10,
+                "mineral {j}: got {} expected {}",
+                after.minerals_m3[j] - start.minerals_m3[j],
+                injected[j]
+            );
+        }
+        assert!((after.water_equivalent_m3() - start.water_equivalent_m3()).abs() < 1e-10);
+    }
+
+    #[test]
+    fn heavy_blast_respects_default_budget_and_conserves_mass() {
+        let mut w = crate::Domain::new_box(
+            |_: [f64; 2]| crate::Column {
+                soil: [0.06, 0.1, 0.84, 0.],
+                moisture: 0.12,
+                ..Default::default()
+            },
+            [[-5., -5.], [5., 5.]],
+        );
+        let at = Location::new(0., 0., 0.);
+        let start = w.inventory();
+        let blast = crate::Brush {
+            tool: crate::Tool::Blast,
+            radius: 1.8,
+            strength: 3.,
+            ..Default::default()
+        };
+        let mut peak_flight = 0;
+        let mut peak_laid = 0;
+        for _ in 0..24 {
+            w.brush(at, blast, 1. / 60.);
+            w.step_empty(1. / 60., at);
+            peak_flight = peak_flight.max(w.bed.debris.soil_in_flight());
+            peak_laid = peak_laid.max(w.bed.debris.laid.len());
+        }
+        assert!(
+            peak_flight <= w.bed.debris.budget.burst,
+            "peak flight {peak_flight} > {}",
+            w.bed.debris.budget.burst
+        );
+        assert!(
+            peak_laid <= w.bed.debris.budget.laid,
+            "peak laid {peak_laid} > {}",
+            w.bed.debris.budget.laid
+        );
+        // After stepping 10 more ticks, blast clouds must have both lone clods and expanded spray.
+        for _ in 0..10 {
+            w.step_empty(1. / 60., at);
+        }
+        let mut lones = 0;
+        let mut clouds = 0;
+        let mut max_scatter = 0_f32;
+        for p in w.particles() {
+            if p.within == crate::Medium::Air && p.solid_radius > 0. && !p.haze && !p.water {
+                if p.solid_count <= 1. {
+                    lones += 1;
+                } else {
+                    clouds += 1;
+                    max_scatter = max_scatter.max(p.scatter);
+                    assert!(
+                        p.scatter > 1e-3,
+                        "blast crumb cloud stayed collapsed (scatter={})",
+                        p.scatter
+                    );
+                    if norm(p.velocity) > 2. {
+                        assert!(
+                            p.scatter > 0.08,
+                            "fast blast crumb cloud stayed narrow (scatter={}, v={:?})",
+                            p.scatter,
+                            p.velocity
+                        );
+                    }
+                }
+            }
+        }
+        assert!(lones > 50, "expected lone clods in blast: {lones}");
+        assert!(
+            clouds > 50,
+            "expected fine/coarse scatter clouds in blast: {clouds}"
+        );
+        assert!(
+            max_scatter > 0.3,
+            "expected broad blast cloud expansion, max_scatter={max_scatter}"
+        );
+        let after = w.inventory();
+        for j in 0..4 {
+            assert!(
+                (after.minerals_m3[j] - start.minerals_m3[j]).abs() < 1e-9,
+                "mineral {j} drifted by {}",
+                after.minerals_m3[j] - start.minerals_m3[j]
+            );
+        }
+        assert!(
+            (after.water_equivalent_m3() - start.water_equivalent_m3()).abs() < 1e-9,
+            "water drifted by {}",
+            after.water_equivalent_m3() - start.water_equivalent_m3()
+        );
     }
 }

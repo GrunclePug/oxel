@@ -44,12 +44,25 @@ const SNOW_RUBS: f64 = 0.1;
 /// Density to which a blade packs the snow that it pushes along, kg/m³. Ploughed
 /// banks have 400 to 500 (Abele 1990, CRREL Monograph 90-3).
 const BANK: f64 = 400.;
-/// Squares of the speed over depth and gravity between which the soil in front
-/// stops heaping up and starts to fly. An assumption: at 1 a push lifts it as high
-/// as it lay deep.
-const FLIES: [f64; 2] = [1., 4.];
-/// A lump smaller than this is not worth a flight, m³.
-const LUMP: f64 = 2e-6;
+oxel_systems::params! {
+    /// Thresholds that separate soil pushed aside as a bank from soil thrown into
+    /// the air or stirred into water by a moving skin.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct SkinThrow {
+        /// Froude number squared at which soil starts to clear the bank.
+        pub froude_start: f64 = 1., "skin throw froude start" [0.1..=10.0, "", 0.1];
+        /// Froude number squared at which all swept soil clears the bank.
+        pub froude_full: f64 = 4., "skin throw froude full" [0.5..=20.0, "", 0.1];
+        /// Ballistic lift height at which swept soil starts to fly, m.
+        pub lift_start_m: f64 = 0.05, "skin throw lift start" [0.0..=1.0, "m", 0.01];
+        /// Ballistic lift height at which all swept soil flies, m.
+        pub lift_full_m: f64 = 0.45, "skin throw lift full" [0.05..=2.0, "m", 0.05];
+        /// Water depth above which swept soil suspends as silt instead of flying, m.
+        pub water_cover_m: f64 = 0.004, "skin water cover depth" [0.001..=0.1, "m", 0.001];
+        /// Smallest lump worth throwing into the air, m³.
+        pub lump_m3: f64 = 2e-6, "skin minimum throw lump" [1e-7..=1e-4, "m³", 1e-6];
+    }
+}
 
 /// A column as the bodies around see it.
 #[derive(Clone, Copy, Default)]
@@ -149,6 +162,7 @@ struct Bed<'a> {
     work: &'a mut Work,
     from: Location,
     grips: Vec<Grip>,
+    throw: SkinThrow,
 }
 
 fn cell(x: f64) -> i64 {
@@ -586,8 +600,19 @@ impl Bed<'_> {
     ) {
         let middle = |c: i64| (c as f64 + 0.5) * CELL;
         let steep = std::f64::consts::FRAC_PI_4 - 0.5 * friction.atan();
-        let froude = speed * speed / (G * depth.max(0.01));
-        let flies = ((froude - FLIES[0]) / (FLIES[1] - FLIES[0])).clamp(0., 1.);
+        let cfg = self.throw;
+        let deep = depth.max(0.01);
+        let froude = speed * speed / (G * deep);
+        let f_hi = cfg.froude_full.max(cfg.froude_start + 1e-6);
+        let by_depth = ((froude - cfg.froude_start) / (f_hi - cfg.froude_start)).clamp(0., 1.);
+        // Ballistic lift height (v sin(steep))² / (2 g), reusing `froude`.
+        let lift = 0.5 * froude * deep * steep.sin().powi(2);
+        let l_hi = cfg.lift_full_m.max(cfg.lift_start_m + 1e-6);
+        let by_speed = ((lift - cfg.lift_start_m) / (l_hi - cfg.lift_start_m)).clamp(0., 1.);
+        let flies = by_depth.min(by_speed);
+        let from_place = self.land.map.index(self.key(from));
+        let from_wet = from_place
+            .filter(|&(t, i)| self.land.map.patches[t].data[i].env.water.depth > cfg.water_cover_m);
         // Without a side to go to it goes to all four.
         let ways: &[[f64; 2]] = if way == [0.; 2] {
             &[[1., 0.], [-1., 0.], [0., 1.], [0., -1.]]
@@ -618,29 +643,105 @@ impl Bed<'_> {
             let weight =
                 |k: usize| (1. - (k as f64 + 0.5) * CELL / far).max(if k == 0 { 0.05 } else { 0. });
             let sum: f64 = (0..n).map(weight).sum();
-            let mut heaped = share * (1. - flies);
-            if flies > 0. && !self.throw(taken, share * flies, at(open), area, *way, speed, steep) {
-                heaped = share;
+            let mut left = Taken {
+                soil: taken.soil.map(|v| v * share),
+                pore_water: taken.pore_water * share,
+                snow_swe: taken.snow_swe * share,
+                snow_liquid: taken.snow_liquid * share,
+                ..*taken
+            };
+            if flies > 0. {
+                let edge = at(open);
+                let edge_wet = self.land.map.index(self.key(edge)).filter(|&(t, i)| {
+                    self.land.map.patches[t].data[i].env.water.depth > cfg.water_cover_m
+                });
+                if let Some(wet_place) = edge_wet.or(from_wet) {
+                    // Under water, swept sand, silt and clay suspend into the water column
+                    // instead of flying into the air; gravel and snow stay in the bed heap.
+                    self.suspend_silt(&mut left, flies, area, wet_place, *way, speed);
+                } else if self.throw(taken, share * flies, edge, area, *way, speed, steep) {
+                    let keep = 1. - flies;
+                    left.soil = left.soil.map(|v| v * keep);
+                    left.pore_water *= keep;
+                    left.snow_swe *= keep;
+                    left.snow_liquid *= keep;
+                }
             }
-            for k in (0..n).filter(|_| heaped > 0.) {
-                let part = heaped * weight(k) / sum;
+            let has_heap = left.soil != [0.; 4] || left.snow_swe > 0. || left.pore_water > 0.;
+            for k in (0..n).filter(|_| has_heap) {
+                let part = weight(k) / sum;
                 if part <= 0. {
                     continue;
                 }
                 let to = at(open + k as f64);
                 let (to, place) = match self.land.map.index(self.key(to)) {
                     Some(place) => (to, place),
-                    None => (
-                        from,
-                        self.land
-                            .map
-                            .index(self.key(from))
-                            .expect("it was cut out of this column"),
-                    ),
+                    None => (from, from_place.expect("it was cut out of this column")),
                 };
                 let moved = [0, 1].map(|k| (to[k] - from[k]) as f64 * CELL);
-                self.heap(taken, part * area, place, moved);
+                self.heap(&left, part * area, place, moved);
             }
+        }
+    }
+    /// Suspend swept sand, silt and clay into covering water instead of throwing
+    /// them into the air. Gravel and snow remain in `left` to heap on the bed.
+    fn suspend_silt(
+        &mut self,
+        left: &mut Taken,
+        share: f64,
+        area: f64,
+        (t, i): (usize, usize),
+        way: [f64; 2],
+        speed: f64,
+    ) {
+        let fine_before: f64 = left.soil[1..].iter().sum();
+        if fine_before <= 0. {
+            return;
+        }
+        let tile = &mut self.land.map.patches[t];
+        let whole = tile.area();
+        let scale = share * area / whole;
+        let soil_before: f64 = left.soil.iter().sum();
+        let pore_share = if soil_before > 0. {
+            fine_before / soil_before
+        } else {
+            0.
+        };
+        let cell = &mut tile.data[i];
+        let mut suspended = 0.;
+        let mut silt = [0.; 4];
+        for k in 1..4 {
+            let depth = left.soil[k] * scale;
+            if depth <= 0. {
+                continue;
+            }
+            cell.env.suspend(k, depth);
+            silt[k] = depth;
+            suspended += depth;
+            left.soil[k] *= 1. - share;
+        }
+        let pore_moved = left.pore_water * share * pore_share;
+        if pore_moved > 0. {
+            cell.env.pore_water += pore_moved * area / whole;
+            crate::edit::expel_excess_pores(cell, &mut tile.wet);
+            left.pore_water -= pore_moved;
+        }
+        if suspended > 0. {
+            let solid_mass = (1..4)
+                .map(|k| silt[k] * whole * oxel_soil::BULK_DENSITY[k])
+                .sum::<f64>();
+            let given = cell
+                .env
+                .add_impulse(whole, way.map(|w| w * speed * solid_mass));
+            cell.sync();
+            self.land.map.replan |= tile.take_in(
+                self.land.map.serial,
+                i,
+                0.,
+                suspended * whole,
+                given[0].hypot(given[1]) / 1000.,
+            );
+            self.wake(t, i, false);
         }
     }
     /// Put down what `area` m² of a cut hold.
@@ -679,7 +780,7 @@ impl Bed<'_> {
         steep: f64,
     ) -> bool {
         let volume = taken.soil.iter().sum::<f64>() * share * area;
-        if volume < LUMP && taken.snow_swe * share * area < LUMP {
+        if volume < self.throw.lump_m3 && taken.snow_swe * share * area < self.throw.lump_m3 {
             return false;
         }
         let Some((t, i)) = self.land.map.index(self.key(to)) else {
@@ -1163,6 +1264,7 @@ impl Coupling {
             work,
             from,
             grips,
+            throw: SkinThrow::default(),
         };
         bed.work.sweeps.clear();
         let pushes = meet(&mut bed, skin, bodies, due, from, dt);
@@ -1240,5 +1342,145 @@ impl Atlas {
     fn around(at: Location, reach: f64) -> impl Iterator<Item = [i128; 2]> {
         let [low, high] = [-reach, reach].map(|r| tile(at.translated([r, 0., r]).cell));
         (low[1]..=high[1]).flat_map(move |z| (low[0]..=high[0]).map(move |x| [x, z]))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Column, Domain, Medium};
+    use oxel_systems::{
+        Body,
+        skin::{Form, Skin},
+    };
+
+    #[test]
+    fn submerged_skin_suspends_silt_and_throws_nothing_into_air() {
+        for water_depth in [0.25, 0.5] {
+            let mut w = Domain::new_box(
+                move |_: [f64; 2]| Column {
+                    soil: [0., 0.8, 0.15, 0.05],
+                    moisture: 1.,
+                    water_level: Some(water_depth),
+                    ..Default::default()
+                },
+                [[-3., -3.], [3., 3.]],
+            );
+            let start = w.inventory();
+            let blade = |k: usize| {
+                let half = 0.5 * std::f64::consts::FRAC_PI_2 * k as f64;
+                let (sin, cos) = half.sin_cos();
+                let (s, c) = (2. * sin * cos, cos * cos - sin * sin);
+                Form::block([0.18, 0.01, 0.2], 0.05)
+                    .moved([0., 0., sin, cos], [0.11 * c, 0.11 * s, 0.])
+            };
+            let fan = (1..4).map(blade).fold(blade(0), Form::plus);
+            let skin =
+                Skin::of(Form::round(&[[0.02, -0.12], [0.02, 0.12]], 0.05)).with(fan, [0., 0., 1.]);
+            let at = Location::new(0.01, 0.05, 0.02);
+            let dt = 1. / 60.;
+            let mut angle = 0_f64;
+            let spin = 80.;
+            let mut airborne = 0;
+            for _ in 0..60 {
+                w.step_with(dt, Location::ZERO, |ground, _, dt| {
+                    let blades = Body {
+                        at,
+                        turn: [0., 0., (0.5 * angle).sin(), (0.5 * angle).cos()],
+                        twist: [0., 0., 0., 0., 0., spin],
+                        ..Body::default()
+                    };
+                    let hub = Body {
+                        at,
+                        ..Body::default()
+                    };
+                    ground.press(3, &skin, &[hub, blades], &[], dt);
+                    angle += spin * dt;
+                });
+                airborne += w
+                    .particles()
+                    .iter()
+                    .filter(|p| p.within == Medium::Air && p.solid_radius > 0.)
+                    .count();
+            }
+            assert_eq!(
+                airborne, 0,
+                "water {water_depth} m threw {airborne} soil parcels into air"
+            );
+            let end = w.inventory();
+            assert!(
+                end.sediment_m3[1] > 1e-5,
+                "water {water_depth} m suspended only {} m3 of sand",
+                end.sediment_m3[1]
+            );
+            for j in 0..4 {
+                assert!(
+                    (end.minerals_m3[j] - start.minerals_m3[j]).abs() < 1e-9,
+                    "water {water_depth} m mineral {j} drifted by {}",
+                    end.minerals_m3[j] - start.minerals_m3[j]
+                );
+            }
+            assert!(
+                (end.water_equivalent_m3() - start.water_equivalent_m3()).abs() < 1e-9,
+                "water {water_depth} m drifted by {}",
+                end.water_equivalent_m3() - start.water_equivalent_m3()
+            );
+        }
+    }
+
+    #[test]
+    fn slow_hull_pushes_a_bank_and_fast_hull_throws_sand() {
+        let skin = Skin::of(Form::block([0.2, 0.5, 0.6], 0.1));
+        let run = |speed: f64| {
+            let mut w = Domain::new_box(
+                |_: [f64; 2]| Column {
+                    soil: [0., 1.0, 0., 0.],
+                    moisture: 0.05,
+                    compaction: 0.3,
+                    ..Default::default()
+                },
+                [[-4., -3.], [4., 3.]],
+            );
+            let start = w.inventory();
+            let dt = 1. / 60.;
+            let steps = (1.8 / speed / dt).round().max(1.) as usize;
+            let mut airborne = 0;
+            for k in 0..steps {
+                let x = -1.2 + speed * dt * k as f64;
+                let body = Body {
+                    at: Location::new(x, 0.15, 0.),
+                    twist: [speed, 0., 0., 0., 0., 0.],
+                    ..Body::default()
+                };
+                w.step_with(dt, Location::ZERO, |ground, _, dt| {
+                    ground.press(1, &skin, &[body], &[Push::default()], dt);
+                });
+                airborne += w
+                    .particles()
+                    .iter()
+                    .filter(|p| p.within == Medium::Air && p.solid_radius > 0.)
+                    .count();
+            }
+            let end = w.inventory();
+            for j in 0..4 {
+                assert!(
+                    (end.minerals_m3[j] - start.minerals_m3[j]).abs() < 1e-9,
+                    "speed {speed} mineral {j} drifted by {}",
+                    end.minerals_m3[j] - start.minerals_m3[j]
+                );
+            }
+            let bank = (-12..=12)
+                .map(|i| {
+                    w.sample(Location::new(0.8 + f64::from(i) * CELL, 0., 0.))
+                        .height
+                })
+                .fold(0_f64, f64::max);
+            (airborne, bank)
+        };
+        let (slow_air, slow_bank) = run(1.2);
+        let (fast_air, _) = run(5.0);
+        assert_eq!(slow_air, 0, "slow hull threw {slow_air} parcels");
+        assert!(slow_bank > 0.02, "slow hull built no bank: {slow_bank} m");
+        assert!(fast_air > 0, "fast hull threw nothing");
     }
 }
