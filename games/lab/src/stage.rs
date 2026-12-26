@@ -20,8 +20,16 @@ use oxel_ground_render::{
 };
 use oxel_walker::draw::{Figure, Look};
 use oxel_whitewater::churn::ACROSS;
-use std::thread::{self, JoinHandle};
+use std::{
+    panic::resume_unwind,
+    thread::{self, JoinHandle, ScopedJoinHandle},
+};
 use wgpu::{CommandEncoder, RenderPass, TextureFormat, TextureView};
+
+/// What a thread of a scope has made.
+fn joined<T>(thread: ScopedJoinHandle<'_, T>) -> T {
+    thread.join().unwrap_or_else(|panic| resume_unwind(panic))
+}
 
 /// All that the lab puts into the picture: the pickup with its own model, and
 /// everything else as coloured shapes.
@@ -29,10 +37,10 @@ struct Cast {
     truck: Truck,
     solids: Solids,
     people: Figure,
-    /// The first shape of each craft of the fleet.
-    first: Vec<usize>,
+    /// The first shape of each craft of the fleet that has been in the world.
+    first: [Option<usize>; FLEET.len()],
     /// Which shapes of its own each of them has on.
-    fitted: Vec<u64>,
+    fitted: [u64; FLEET.len()],
     hall: hall::Hall,
     grown: Grown,
     /// One shape for all poles of a map, and where the first of them stands if
@@ -42,30 +50,37 @@ struct Cast {
 }
 impl Cast {
     fn new(gpu: &Gpu) -> Result<Self> {
-        let mut solids = Solids::default();
-        let mut count = 0;
-        let mut first = Vec::new();
-        for card in FLEET {
-            first.push(count);
-            for shape in (card.shapes)() {
-                if shape.lid {
-                    solids.lid(gpu, &shape.corners, &shape.indices);
-                } else {
-                    solids.shape(gpu, &shape.corners, &shape.indices);
-                }
-                count += 1;
-            }
-        }
+        let (truck, people) = thread::scope(|s| {
+            let people = s.spawn(|| Figure::new(gpu));
+            (Truck::new(gpu), joined(people))
+        });
         Ok(Self {
-            truck: Truck::new(gpu)?,
-            people: Figure::new(gpu)?,
-            solids,
-            fitted: vec![0; FLEET.len()],
-            first,
+            truck: truck?,
+            people: people?,
+            solids: Solids::default(),
+            first: [None; FLEET.len()],
+            fitted: [0; FLEET.len()],
             hall: Default::default(),
             grown: Default::default(),
             poles: None,
             first_pole: None,
+        })
+    }
+    /// The first shape of a craft of the fleet. Only what is in the world gets to the card.
+    fn shapes(&mut self, gpu: &Gpu, craft: usize) -> usize {
+        *self.first[craft].get_or_insert_with(|| {
+            let numbers: Vec<_> = (FLEET[craft].shapes)()
+                .iter()
+                .map(|shape| {
+                    if shape.lid {
+                        self.solids.lid(gpu, &shape.corners, &shape.indices)
+                    } else {
+                        self.solids.shape(gpu, &shape.corners, &shape.indices)
+                    }
+                })
+                .collect();
+            // Some have none, as the pickup, and then no part asks for one.
+            numbers.first().copied().unwrap_or_default()
         })
     }
     /// Set up the poles of another map.
@@ -103,20 +118,20 @@ impl Cast {
         }));
         for (ci, craft) in crafts.iter().enumerate() {
             if let Some(i) = FLEET.iter().position(|card| card == craft.card) {
+                let first = self.shapes(gpu, i);
                 if let Some((stamp, own)) = &craft.fitted
                     && self.fitted[i] != *stamp
                 {
                     self.fitted[i] = *stamp;
                     for (k, s) in own.iter().enumerate() {
-                        self.solids
-                            .reshape(gpu, self.first[i] + k, &s.corners, &s.indices);
+                        self.solids.reshape(gpu, first + k, &s.corners, &s.indices);
                     }
                 }
                 parts.extend(craft.parts.iter().enumerate().map(|(pi, part)| Part {
                     key: ((craft.placed.wrapping_add(1)) << 32)
                         | ((ci as u64 + 1) << 16)
                         | (pi as u64 + 1),
-                    shape: self.first[i] + part.shape,
+                    shape: first + part.shape,
                     ..*part
                 }));
             } else {
@@ -142,10 +157,15 @@ impl Cast {
 }
 impl Actors for Cast {
     fn restyle(&mut self, kit: &Kit<'_>) -> Result<()> {
-        self.truck.restyle(kit)?;
-        self.people.restyle(kit)?;
-        self.solids.restyle(kit)?;
-        self.grown.crowd.restyle(kit)
+        // Each compiles shaders of its own.
+        let all: [&mut (dyn Actors + Send); 4] = [
+            &mut self.truck,
+            &mut self.people,
+            &mut self.solids,
+            &mut self.grown.crowd,
+        ];
+        let done = thread::scope(|s| all.map(|one| s.spawn(move || one.restyle(kit))).map(joined));
+        done.into_iter().collect()
     }
     fn prepare(&mut self, gpu: &Gpu, scene: &Scene<'_>) {
         self.truck.prepare(gpu, scene);
@@ -271,17 +291,22 @@ impl Stage {
         desk: &Desk,
         style: Style,
     ) -> Result<Self> {
-        let renderer = Renderer::new(gpu, size, format, style, desk.map.sun, Some(truck::ACCESS))?;
-        let mut cast = Cast::new(gpu)?;
+        let (look, map) = (desk.look, desk.map);
+        let (renderer, cast) = thread::scope(|s| {
+            let cast = s.spawn(|| Cast::new(gpu));
+            let renderer = Renderer::new(gpu, size, format, style, map.sun, Some(truck::ACCESS));
+            (renderer, joined(cast))
+        });
+        let (renderer, mut cast) = (renderer?, cast?);
         cast.restyle(&renderer.kit(gpu))?;
-        cast.mark(gpu, &(desk.map.poles)());
+        cast.mark(gpu, &(map.poles)());
         Ok(Self {
             renderer,
             cast,
-            look: desk.look,
+            look,
             format,
             learns: None,
-            place: desk.map,
+            place: map,
             epoch: 0,
             patient: false,
         })
@@ -439,6 +464,9 @@ mod tests {
         });
         let gpu = Gpu::new(&instance, None).unwrap();
         let mut cast = Cast::new(&gpu).unwrap();
+        for craft in 0..FLEET.len() {
+            cast.shapes(&gpu, craft);
+        }
         let sun = oxel_ground_render::Sun::default();
         for look in 0..looks::LOOKS.len() {
             let built = Renderer::new(
