@@ -7,6 +7,9 @@
 // out by a factor of e.
 const GLOBE_MOLECULES=vec3f(0.025622169,0.062343411,0.177148084);
 const GLOBE_SPECKS=vec3f(0.05952533,0.08340408,0.11663771);
+/// The specks of a clear day, as in `column.rs` too. From high up one looks at many days
+/// and places, and most of them are clearer than the one that somebody stands in.
+const GLOBE_CLEAR=vec3f(0.02119677,0.02969991,0.04153429);
 const GLOBE_OZONE=vec3f(0.015288539,0.009508808,0.);
 // Light that the air scatters more than once, over that which it scatters once: in the sky
 // over somebody on the ground, and in the air over ground that is black, seen from above.
@@ -21,6 +24,11 @@ const GLOBE_SUN=vec3f(4.4577179,3.9674786,3.8311790);
 /// No air above this, in metres.
 const GLOBE_TOP=9e4;
 
+/// How much the eye is above the haze, 0 to 1.
+fn globe_above()->f32 { return smoothstep(5e3,6e4,frame.globe.y); }
+fn globe_specks()->vec3f {
+    return mix(GLOBE_SPECKS,GLOBE_CLEAR,globe_above())*mix(1.,frame.picture.planet_haze,globe_above());
+}
 /// Air on a slanted way out over that straight up. `x` is the distance from the
 /// middle over the height by which the air thins, `c` the cosine to straight up
 /// (Schueler's fit to Chapman's function).
@@ -35,7 +43,7 @@ fn globe_sunlight(height:f32, c:f32)->vec3f {
     let r=frame.globe.x+height;
     let thin=exp(-max(height,0.)/GLOBE_HEIGHTS);
     let tau=GLOBE_MOLECULES*(thin.x*globe_slant(r/GLOBE_HEIGHTS.x,c))
-        +GLOBE_SPECKS*(thin.y*globe_slant(r/GLOBE_HEIGHTS.y,c))
+        +globe_specks()*(thin.y*globe_slant(r/GLOBE_HEIGHTS.y,c))
         +GLOBE_OZONE*(globe_slant(r/GLOBE_HEIGHTS.x,c)*smoothstep(4e4,1e4,height));
     // The ground is before a sun that is too low, and the planet's shade has a soft rim.
     let lowest=r*sqrt(max(1.-c*c,0.))-frame.globe.x;
@@ -51,6 +59,22 @@ fn globe_height(up:f32, t:f32)->f32 {
 /// sends back, and how much the eye looks down at it instead of along it. The light comes
 /// from kilometres around, but the ground differs little there.
 var<private> globe_below:vec4f;
+/// The light that air over black ground sends to an eye high up, in the units of
+/// `globe_air`: `up` is the sine of the sun there, `down` how steeply the eye looks at it,
+/// and `c` the cosine between the way of the light and the look. Pictures from space stations and satellites have it taken out ("dark object
+/// subtraction", Chavez 1988): it only lays a blue veil over all colours.
+fn globe_veil(up:f32, down:f32, c:f32)->vec3f {
+    let specks=globe_specks();
+    let tau=(GLOBE_MOLECULES+specks+GLOBE_OZONE)*(1./max(down,0.05)+1./max(up,0.02));
+    let sent=GLOBE_MOLECULES*(0.75*(1.+c*c)+GLOBE_DARK)+specks*(globe_ahead(c)+GLOBE_DARK);
+    return GLOBE_SUN*(0.25*0.31830989)*sent*(1.-exp(-tau))/(tau*max(down,0.05))*smoothstep(0.,0.1,up);
+}
+/// How specks send light on, by the cosine between its old and its new way, over the mean.
+fn globe_ahead(c:f32)->f32 {
+    let g=vec2f(0.8591544,0.5471887);
+    let hg=(1.-g*g)/pow(1.+g*(g-2.*c),vec2f(1.5));
+    return 0.13044922*hg.x+0.86955078*hg.y;
+}
 struct GlobeAir {
     light:vec3f,
     through:vec3f,
@@ -73,9 +97,8 @@ fn globe_air(ray:vec3f, far:f32)->GlobeAir {
     const STEPS=20;
     let ds=(ends.y-ends.x)/f32(STEPS);
     let c=dot(ray,frame.sun.xyz);
-    let hg=(1.-vec2f(0.8591544,0.5471887)*vec2f(0.8591544,0.5471887))
-        /pow(1.+vec2f(0.8591544,0.5471887)*(vec2f(0.8591544,0.5471887)-2.*c),vec2f(1.5));
-    let specks=0.13044922*hg.x+0.86955078*hg.y;
+    let specks=globe_ahead(c);
+    let haze=globe_specks();
     var out=GlobeAir(vec3f(0.),vec3f(1.));
     var before=span.x;
     for(var i=0;i<STEPS;i++) {
@@ -88,7 +111,7 @@ fn globe_air(ray:vec3f, far:f32)->GlobeAir {
         let h=max(globe_height(ray.y,t),0.);
         let thin=exp(-h/GLOBE_HEIGHTS)/GLOBE_HEIGHTS;
         let air=GLOBE_MOLECULES*thin.x;
-        let dust=GLOBE_SPECKS*thin.y;
+        let dust=haze*thin.y;
         let lost=air+dust+GLOBE_OZONE*(max(0.,1.-abs(h-2.5e4)/1.5e4)/1.5e4);
         let up=normalize(vec3f(ray.x*t,r+ray.y*t,ray.z*t));
         let sun=globe_sunlight(h,dot(up,frame.sun.xyz));
@@ -100,6 +123,14 @@ fn globe_air(ray:vec3f, far:f32)->GlobeAir {
         out.through*=passes;
     }
     out.light*=GLOBE_SUN*(0.25*0.31830989);
+    // The view down gets clear, and towards the rim the air stays blue.
+    var share=frame.picture.planet_clear_view*globe_above();
+    if share>0. && globe_below.w>0. {
+        let at=normalize(vec3f(ray.x*far,r+ray.y*far,ray.z*far));
+        let down=-dot(ray,at);
+        share*=smoothstep(0.,0.35,down);
+        out.light=max(out.light-share*globe_veil(dot(at,frame.sun.xyz),down,c),vec3f(0.));
+    }
     return out;
 }
 /// Light of the whole sky on level ground, where the sun stands at a sine of `c`.

@@ -5,7 +5,10 @@
 //! `finish/contrast` is `frame.picture.finish_contrast`, in SI. The struct in WGSL is written
 //! from this one, so there is nothing else to do for a new number.
 use crate::{crowd::Woods, crowd_floor::Undergrowth};
-use oxel_ground::systems::{params, params::shader};
+use oxel_ground::systems::{
+    params,
+    params::{shader, unit},
+};
 
 params! {
     /// What of the picture is a matter of taste. Hand it over in [`Settings`](crate::Settings).
@@ -21,6 +24,8 @@ params! {
         pub undergrowth: Undergrowth = Undergrowth::default(), "undergrowth";
         /// Rocket plumes, shock diamonds and ground fire.
         pub flames: crate::flames::Look = crate::flames::Look::default(), "flames";
+        /// The planet from high up.
+        pub planet: Planet = Planet::default(), "planet";
     }
 }
 params! {
@@ -34,6 +39,18 @@ params! {
         pub flat: f64 = 70., "depth ends at" [1.0..=600., "m", 1.];
         /// How high lumps and stones are, beside the ground that was scanned.
         pub rough: f64 = 1., "height of lumps" [0.0..=2.5, "×", 0.05];
+    }
+}
+params! {
+    /// How the land and the sea look from an orbit.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Planet {
+        /// Share of the blue veil of the air that the camera takes out, as is done with
+        /// photographs from space stations. Colours below get clear, the rim stays blue.
+        /// (atmosphere, air, orbit)
+        pub clear_view: f64 = 0.8, "clear view" [0.0..=1., unit::PERCENT, 0.05];
+        /// Dust and mist in the air over that of a clear day. (fog, smog, visibility)
+        pub haze: f64 = 1., "haze" [0.0..=20., "×", 0.1];
     }
 }
 params! {
