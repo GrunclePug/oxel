@@ -106,12 +106,12 @@ impl Level {
         let (s, water, square) = (&self.samples[i], &self.waters[i], &self.squares[i]);
         let a = &s.attrs;
         let liquid = water.liquid as f32;
-        let bank = if self.rows[tz].dry.has(tx) {
-            self.bank(tx, tz)
+        let row = &self.rows[tz];
+        let (depth, water_normal) = if row.wet.has(tx) {
+            self.shows(tx, tz)
         } else {
-            None
+            self.bank(tx, tz).unwrap_or((0., water.normal))
         };
-        let (depth, water_normal) = bank.unwrap_or((self.depth(i).max(0.) as f32, water.normal));
         Vertex {
             position: [position[0], s.height as f32, position[1]],
             water: depth,

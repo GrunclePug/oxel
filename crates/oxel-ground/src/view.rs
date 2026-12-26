@@ -21,6 +21,7 @@ use crate::{
     atlas::{Atlas, Key, Known, Lying, Patch, SIDE, Weathering, add, leaf::Relief, local, tile},
     ground::{GroundCell, distribute, packed, saturate},
     projection::{Cover, Optics},
+    surface::{Corner, falls, level_between},
 };
 use oxel_soil::Layer;
 type Water = oxel_hydro::Cell<16>;
@@ -219,6 +220,14 @@ impl Level {
     #[inline]
     fn covers(&self) -> bool {
         self.head - self.water() < self.head
+    }
+    #[inline]
+    fn corner(&self) -> Corner {
+        Corner {
+            bed: self.head - self.water(),
+            level: self.head,
+            depth: if self.covers() { self.water() } else { 0. },
+        }
     }
 }
 
@@ -486,9 +495,23 @@ impl Around {
                 ..Wet::default()
             };
         }
-        let mut wet = Wet::default();
-        for (Waters { level, now }, share) in cells.iter().zip(self.shares()) {
-            wet.water += share * level.water().max(0.);
+        // Beside a leaf the bed of a large cell goes on where it is, and its water stays level.
+        let corners = std::array::from_fn(|k| {
+            let l = &cells[k].level;
+            let own = l.corner();
+            Corner {
+                bed: own.bed + self.rise[k],
+                ..own
+            }
+        });
+        let shares = self.shares();
+        let (water, tops) = level_between(&corners, shares, self.pitch);
+        let mut wet = Wet {
+            water,
+            normal: self.normal(tops),
+            ..Wet::default()
+        };
+        for (Waters { level, now }, share) in cells.iter().zip(shares) {
             let depth = share * level.depth;
             if depth > 0. {
                 wet.liquid += depth;
@@ -500,7 +523,6 @@ impl Around {
             wet.flow = wet.flow.map(|v| v / wet.liquid);
             wet.sediment = wet.sediment.map(|v| v / wet.liquid);
         }
-        wet.normal = self.normal(std::array::from_fn(|k| cells[k].level.head + self.rise[k]));
         wet
     }
     fn ground(&self, cells: [Grounds; 4], phase: [f64; 2], weather: f64) -> TerrainSample {
@@ -1147,9 +1169,7 @@ impl<'a> Reader<'a> {
                 ..Wet::default()
             };
         }
-        // Fall of the surface over the width of a fine cell, between the middle of
-        // this cell and of those beside it. Neighbours without water measure the
-        // height of the bank and not that of the surface.
+        // Fall of the surface between the middle of this cell and of those beside it.
         let mut fall = |x: i128, z: i128| {
             let side = here.side as i128;
             let beside = |c: i128, d: i128| match d {
@@ -1160,14 +1180,10 @@ impl<'a> Reader<'a> {
             let far = |other: &Level| 0.5 * (here.side + other.side) as f64;
             let low = self.water([beside(c[0], -x), beside(c[1], -z)]).level;
             let high = self.water([beside(c[0], x), beside(c[1], z)]).level;
-            match (low.covers(), high.covers()) {
-                (true, true) => (low.head - high.head) / (far(&low) + far(&high)),
-                (true, false) => (low.head - here.head) / far(&low),
-                (false, true) => (here.head - high.head) / far(&high),
-                _ => 0.,
-            }
+            let side = |of: &Level| (of.corner(), CELL * far(of));
+            falls(&here.corner(), [side(&low), side(&high)])
         };
-        let normal = unit_or([fall(1, 0), CELL, fall(0, 1)], [0., 1., 0.]);
+        let normal = unit_or([fall(1, 0), 1., fall(0, 1)], [0., 1., 0.]);
         Wet {
             water: here.water(),
             liquid: here.depth,

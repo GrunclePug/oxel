@@ -322,7 +322,16 @@ fn the_first_metres_show_the_ground_as_it_is() {
                 let truth = rough(there);
                 assert_eq!(v.position[1], truth.height as f32);
                 assert_eq!(v.asphalt, truth.asphalt as f32);
-                assert!(truth.water == 0. || v.water == truth.water as f32);
+                // Where it runs on over dry ground it shows less, and so does a film at the
+                // top of a wall, see `Level::shows`.
+                let film = truth.water < crate::surface::FILM[1];
+                let step = CELL / f64::from(1_u32 << finer);
+                let runs = bank::RING.iter().any(|d| {
+                    let [x, z] = d.map(|v| f64::from(v) * step);
+                    let beside = rough(there.translated([x, 0., z]));
+                    beside.water == 0. && beside.height < truth.height + truth.water
+                });
+                assert!(film || runs || v.water == truth.water as f32);
                 let [a, b, c, d] = truth.turf;
                 for (shown, share) in
                     unpack_plants(v.plants)
@@ -953,6 +962,168 @@ mod banks {
         assert!(
             (thin[&[2, 0]].water + 1.8).abs() < 1e-5 && thin[&[2, 0]].water_normal == [0., 1., 0.]
         );
+    }
+
+    /// Water that runs over dry ground ends between the last wet vertex and the first dry
+    /// one, not at that one, where its edge would follow the cells.
+    #[test]
+    fn a_front_ends_half_way_to_the_dry_ground_before_it() {
+        for (bed, margin) in [
+            (0., -0.1),
+            (0.04, -0.06),
+            (0.1, 0.),
+            (0.3, -0.2),
+            (-0.5, -0.1),
+        ] {
+            let all = row(|x| match x {
+                ..=1 => (0., 0.1, 0.),
+                _ => (bed, 0., 0.),
+            });
+            let shows = f64::from(all[&[2, 0]].water);
+            assert!(
+                (shows - margin).abs() < 1e-6,
+                "beside 0.1 m of water a dry bed at {bed} m shows {shows} m, not {margin}"
+            );
+            assert_eq!(all[&[1, 0]].water, 0.1);
+        }
+    }
+
+    /// A front that comes from the left, with a depth and a height of the ground for each
+    /// column from -1 on, and with the slopes that the ground gives such water.
+    fn front(beds: [f64; 6], depths: [f64; 6]) -> f64 {
+        use crate::surface::{Corner, falls};
+        let corner = |k: usize| Corner {
+            bed: beds[k],
+            level: beds[k] + depths[k],
+            depth: depths[k],
+        };
+        let all = row(|x| {
+            let k = (x + 1).clamp(0, 5) as usize;
+            let sides = [k.saturating_sub(1), (k + 1).min(5)].map(|k| (corner(k), CELL));
+            (beds[k], depths[k], -falls(&corner(k), sides))
+        });
+        // Where a line from vertex to vertex comes to nothing.
+        let shows = |x: i128| f64::from(all[&[x, 0]].water);
+        let last = (0..4).rfind(|&x| shows(x) > 0.).expect("the water is gone");
+        let [here, next] = [shows(last), shows(last + 1)];
+        last as f64 + here / (here - next)
+    }
+
+    /// The edge of a front goes on by as much as its last cell has filled, also while a
+    /// few drops run ahead of it, from the first drop in that cell to a full one.
+    #[test]
+    fn a_front_moves_on_evenly_while_its_last_cell_fills() {
+        let fills = |ahead: &dyn Fn(f64) -> f64, slope: f64| {
+            let beds = std::array::from_fn(|k| slope * CELL * (k as f64 - 2.));
+            // Level behind it where the ground rises, and as deep where it falls.
+            let deep = 0.1;
+            let behind = |k: usize| deep - beds[k].min(0.) * f64::from(slope > 0.);
+            let edge = |film: f64| {
+                front(
+                    beds,
+                    [behind(0), behind(1), film, ahead(film).min(film), 0., 0.],
+                )
+            };
+            let films = [1e-9, 9e-6, 1.1e-5, 1e-4, 1e-3];
+            let films = films
+                .into_iter()
+                .chain((1..=40).map(|i| 0.0025 * f64::from(i)));
+            let mut before = edge(0.);
+            assert!((before - 0.5).abs() < 0.05, "a dry cell ends at {before}");
+            for film in films {
+                let now = edge(film);
+                assert!(
+                    (-0.03..0.2).contains(&(now - before)),
+                    "on a slope of {slope} the edge leaps from {before} to {now} at {film} m"
+                );
+                before = now;
+            }
+            assert!((before - 1.5).abs() < 0.1, "a full cell ends at {before}");
+        };
+        for slope in [-0.3, -0.1, 0., 0.05, 0.1] {
+            fills(&|_| 0., slope);
+            fills(&|_| 1e-6, slope);
+        }
+        // As much as a wave has before it.
+        fills(&|film| 0.04 * film, 0.);
+    }
+
+    /// A lake that rises over a slope never draws its edge back, also where it stands a
+    /// hair over a vertex that no water has reached yet.
+    #[test]
+    fn a_rising_lake_does_not_draw_its_edge_back() {
+        let bed = |x: i128| 0.08 * (x - 3) as f64 + 0.001;
+        let edge = |level: f64| {
+            let all = row(|x| {
+                (
+                    bed(x),
+                    if x < 3 { (level - bed(x)).max(0.) } else { 0. },
+                    0.,
+                )
+            });
+            let [a, b, c] = [1, 2, 3].map(|x| f64::from(all[&[x, 0]].water));
+            if b > 0. {
+                2. + b / (b - c)
+            } else {
+                1. + a / (a - b)
+            }
+        };
+        let mut before = edge(-0.02);
+        for i in -19..=20 {
+            let now = edge(1e-3 * f64::from(i));
+            assert!(
+                now > before - 0.25,
+                "at {i} mm the edge goes back from {before} to {now}"
+            );
+            before = now.max(before);
+        }
+    }
+
+    /// Rain on top of a wall does not pull the lake at its foot up the wall. As the film
+    /// grows to a sheet that runs over, it comes to show without a leap, and on a slope it
+    /// shows all the time.
+    #[test]
+    fn a_lake_does_not_climb_to_the_rain_on_a_wall() {
+        let on_top = |film: f64| {
+            let all = row(|x| match x {
+                ..=1 => (0., 0.5, 0.),
+                _ => (1., film, 0.),
+            });
+            assert_eq!(all[&[1, 0]].water, 0.5);
+            assert_eq!(
+                all[&[4, 0]].water,
+                if film > 1e-5 { film as f32 } else { 0. }
+            );
+            f64::from(all[&[2, 0]].water)
+        };
+        // Down to less than an atom, which cells that get finer can leave there.
+        for film in [1e-11, 1e-6, 2e-4] {
+            assert!((on_top(film) + 0.5).abs() < 1e-6, "{} m", on_top(film));
+        }
+        assert!((on_top(0.02) - 0.02).abs() < 1e-6, "{} m", on_top(0.02));
+        let grows: Vec<_> = (1..=35).map(|i| on_top(2e-4 * f64::from(i))).collect();
+        let leaps = grows.windows(2).any(|w| (w[1] - w[0]).abs() > 0.05);
+        assert!(!leaps, "{grows:.3?}");
+        // Half way up the wall may be a vertex that the next level leaves out, so that this
+        // one and the foot are the ends of one edge.
+        for film in [1e-11, 2e-4] {
+            let all = row(|x| match x {
+                ..=1 => (0., 0.5, 0.),
+                2 => (0.75, 0., 0.),
+                _ => (1.5, film, 0.),
+            });
+            let shows = f64::from(all[&[3, 0]].water);
+            let none = film < 1e-5 && shows == 0.;
+            assert!(
+                none || (shows + 1.).abs() < 1e-6,
+                "{film} m shows {shows} m"
+            );
+        }
+        let shore = row(|x| match x {
+            ..=1 => (0., 0.02, 0.),
+            _ => (0.05 * (x - 1) as f64, 2e-4, 0.),
+        });
+        assert_eq!(shore[&[2, 0]].water, 2e-4);
     }
 
     /// While a film beside deep water dries up, what the bank shows does not jump.

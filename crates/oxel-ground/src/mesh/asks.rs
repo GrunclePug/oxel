@@ -129,6 +129,8 @@ pub(crate) struct Row {
     /// Places with water that one sees, and those without any.
     pub wet: Bits,
     pub dry: Bits,
+    /// Those with no more than a film.
+    pub thin: Bits,
     /// Places that nobody has read yet, and those of them where nobody has ever changed
     /// anything. They wait until the world goes on.
     pub fresh: Bits,
@@ -159,6 +161,7 @@ impl Row {
             stale,
             wet,
             dry,
+            thin,
             ..
         } = *self;
         *self = Self {
@@ -166,6 +169,7 @@ impl Row {
             stale,
             wet,
             dry,
+            thin,
             ..Self::default()
         };
     }

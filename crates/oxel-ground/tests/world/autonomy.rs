@@ -593,14 +593,15 @@ fn a_thawed_cell_finishes_infiltrating_after_the_ice_disappears() {
         advance(&mut w);
         let q = w.sample(p);
         if at_thaw.is_none() && q.snow_swe == 0. {
-            at_thaw = Some((k, q.water, q.moisture));
+            // The film is too thin to show everywhere, so ask for the water itself.
+            at_thaw = Some((k, q.liquid, q.moisture));
         }
     }
     let (k, h, theta) = at_thaw.unwrap();
     let q = w.sample(p);
     eprintln!(
         "mud thaw at {k}, h {h} -> {}, surface {theta} -> {}, pitch {:?}",
-        q.water,
+        q.liquid,
         q.moisture,
         w.active_pitch(p)
     );
@@ -613,7 +614,7 @@ fn a_thawed_cell_finishes_infiltrating_after_the_ice_disappears() {
     // consume 1.39 nm each, and more where the mud still pulls.
     let loss = 0.03 / 360000. * DT * (605 - k) as f64;
     assert!(h > 0. && w.active_pitch(p).is_some());
-    assert!(h - q.water >= loss * 0.99 && q.moisture > theta);
+    assert!(h - q.liquid >= loss * 0.99 && q.moisture > theta);
     check_balance(&w);
 }
 

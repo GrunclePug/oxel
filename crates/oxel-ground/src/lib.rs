@@ -38,6 +38,7 @@ pub mod mend;
 mod shown;
 pub use blend::between;
 mod stream;
+mod surface;
 pub use stream::{Stream, View};
 mod debris;
 mod dynamics;

@@ -5,6 +5,7 @@ use crate::{
     CELL, Location, TerrainSample,
     ground::{GroundCell, Residual, compress},
     site::Site,
+    surface::{Corner, falls, level_between},
     view::Look,
 };
 use oxel_systems::GRAVITY;
@@ -1590,18 +1591,20 @@ impl Atlas {
             let inv = 1. / (x * x + y * y + z * z).sqrt();
             [x * inv, y * inv, z * inv]
         };
-        // Neighbours outside the wetted support measure bank altitude, not
-        // the free surface. Use one-sided derivatives at a wet/dry interface.
-        let slope = |l: [f64; 5], r: [f64; 5]| match (l[1] > l[0], r[1] > r[0]) {
-            (true, true) => 0.5 * (l[1] - r[1]),
-            (true, false) => l[1] - (s.height + s.water),
-            (false, true) => s.height + s.water - r[1],
-            _ => 0.,
+        let corner = |[bed, level, ..]: [f64; 5]| {
+            let depth = (level - bed).max(0.);
+            (Corner { bed, level, depth }, CELL)
         };
+        let here = Corner {
+            bed: s.height,
+            level: s.height + s.water,
+            depth: s.water,
+        };
+        let slope = |before, after| falls(&here, [before, after].map(corner));
         use oxel_systems::math::{cross, unit_or};
         let up = [0., 1., 0.];
         s.water_normal = if s.water > 0. {
-            unit_or([slope(w, e), CELL, slope(n, b)], up)
+            unit_or([slope(w, e), 1., slope(n, b)], up)
         } else {
             up
         };
@@ -1625,6 +1628,7 @@ impl Atlas {
                 Self::blend(
                     p,
                     [0, 1, SIDE, SIDE + 1].map(|j| &t.data[i + j]),
+                    [0.; 4],
                     [x, z],
                     CELL,
                 )
@@ -1637,7 +1641,7 @@ impl Atlas {
                     add(a.cell, 1, 1),
                 ]
                 .map(|c| self.full(c));
-                Self::blend(p, v.each_ref(), [x, z], CELL)
+                Self::blend(p, v.each_ref(), [0.; 4], [x, z], CELL)
             }
         }
     }
@@ -1704,6 +1708,7 @@ impl Atlas {
         if shapes.iter().all(|s| matches!(s, Shape::Coarse)) {
             return None;
         }
+        let mut rise = [0.; 4];
         let v: [GroundCell; 4] = std::array::from_fn(|i| {
             let cell = (near[i][0] & 15) as usize + SIDE * (near[i][1] & 15) as usize;
             match shapes[i] {
@@ -1713,9 +1718,9 @@ impl Atlas {
                 Shape::Coarse => {
                     // Just beside a leaf the coarse surface goes on where it is.
                     let mut c = self.full(self.split.cell(near[i]));
-                    let rise = self.height(self.split.centre(near[i])) - c.env.water.bed;
-                    c.layer.bed += rise;
-                    c.env.water.bed += rise;
+                    rise[i] = self.height(self.split.centre(near[i])) - c.env.water.bed;
+                    c.layer.bed += rise[i];
+                    c.env.water.bed += rise[i];
                     c
                 }
             }
@@ -1726,9 +1731,23 @@ impl Atlas {
                     .centre(k)
                     .translated([-pitch * 0.5, 0., -pitch * 0.5]),
             );
-        Some(Self::blend(p, v.each_ref(), [x / pitch, z / pitch], pitch))
+        Some(Self::blend(
+            p,
+            v.each_ref(),
+            rise,
+            [x / pitch, z / pitch],
+            pitch,
+        ))
     }
-    fn blend(p: Location, v: [&GroundCell; 4], [x, z]: [f64; 2], pitch: f64) -> TerrainSample {
+    /// `rise` is by how much the ground of a cell was lifted to go on beside a leaf. Its
+    /// water stays where it is.
+    fn blend(
+        p: Location,
+        v: [&GroundCell; 4],
+        rise: [f64; 4],
+        [x, z]: [f64; 2],
+        pitch: f64,
+    ) -> TerrainSample {
         let mut q = TerrainSample {
             phase: p.phase(),
             ..Default::default()
@@ -1742,7 +1761,6 @@ impl Atlas {
             let e = &s.env;
             q.height += e.water.bed * w;
             q.bedrock += l.bed * w;
-            q.water += (e.water.depth + e.displacement).max(0.) * w;
             liquid += e.water.depth * w;
             mx += e.water.depth * w * e.water.vx;
             mz += e.water.depth * w * e.water.vz;
@@ -1793,7 +1811,18 @@ impl Atlas {
             [nx * inv, inv, nz * inv]
         };
         q.normal = normal(v.map(|s| s.env.water.bed));
-        q.water_normal = normal(v.map(|s| s.env.head()));
+        let corners = std::array::from_fn(|k| {
+            let s = v[k];
+            let (depth, level) = (s.env.water.depth + s.env.displacement, s.env.head());
+            Corner {
+                bed: s.env.water.bed,
+                level: level - rise[k],
+                depth: if level - depth < level { depth } else { 0. },
+            }
+        });
+        let (water, tops) = level_between(&corners, weights, pitch);
+        q.water = water;
+        q.water_normal = normal(tops);
         use oxel_systems::math::{cross, unit_or};
         let labels = v.map(|c| {
             [
@@ -2418,7 +2447,8 @@ mod liquid_tests {
                 c.env.water.depth = if i < 0 { 0.01 } else { 0. };
                 c.env.water.cargo[2] = c.env.water.depth * 0.3;
                 c.env.displacement = if i < 0 { 0.04 } else { 0. };
-                c.layer.bed = if i < 0 { 0. } else { 0.3 };
+                // Lower than the water beside it, so that this runs on to there.
+                c.layer.bed = if i < 0 { 0. } else { 0.03 };
                 c.layer.soil = [0.; 4];
                 c.sync();
                 t.touch(map.serial);
