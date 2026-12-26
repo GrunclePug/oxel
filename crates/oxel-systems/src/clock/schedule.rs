@@ -39,6 +39,8 @@ pub(super) struct Schedule {
     /// Time between the previous tick and the coming one.
     pub gap: f64,
     load: f64,
+    /// Seconds of the clock in a real one.
+    speed: f64,
     /// Simulated and real seconds of late. The older, the less they count.
     passed: [f64; 2],
 }
@@ -53,6 +55,7 @@ impl Schedule {
             due: now,
             gap: tick,
             load: 0.,
+            speed: 1.,
             passed: [tick; 2],
         }
     }
@@ -70,6 +73,10 @@ impl Schedule {
             _ => {}
         }
         (self.rate, self.tick, self.gap) = (rate, rate.tick(), rate.tick());
+    }
+    /// The clock goes at this speed. The machine needs as long for a tick as before.
+    pub fn set_speed(&mut self, speed: f64) {
+        self.load *= speed / std::mem::replace(&mut self.speed, speed);
     }
     /// Seconds to wait before the coming tick.
     pub fn wait(&mut self, now: f64) -> f64 {
@@ -150,6 +157,12 @@ pub(super) struct Playhead {
     /// ready, and the newest of these.
     needs: [f64; SLOTS],
     slot: i64,
+    /// Seconds of the clock in a real one. All that the player sees and feels is in real ones.
+    speed: f64,
+    /// When that changed. Ticks from before say nothing about the delay that is needed now.
+    since: f64,
+    /// The picture is still on its way to the delay that belongs to the new speed.
+    turns: bool,
 }
 
 impl Playhead {
@@ -161,19 +174,38 @@ impl Playhead {
             delay: tick,
             needs: [0.; SLOTS],
             slot: 0,
+            speed: 1.,
+            since: f64::MIN,
+            turns: false,
         }
+    }
+    /// The clock goes at this speed from `now` on.
+    pub fn set_speed(&mut self, speed: f64, now: f64) {
+        if speed == self.speed {
+            return;
+        }
+        self.frame *= speed / self.speed;
+        self.needs = [0.; SLOTS];
+        (self.speed, self.since, self.turns) = (speed, now, true);
+        self.slot = self.slot_at(now);
+    }
+    fn slot_at(&self, ready: f64) -> i64 {
+        (ready / (SLOT * self.speed)) as i64
     }
     /// A tick due at `stamp`, `gap` after the one before it, was ready at
     /// `ready`. Until then only the one before it could be shown.
     pub fn arrived(&mut self, stamp: f64, gap: f64, ready: f64, tick: f64) {
-        let slot = (ready / SLOT) as i64;
+        if stamp - gap < self.since {
+            return;
+        }
+        let slot = self.slot_at(ready);
         let place = |slot: i64| slot.rem_euclid(SLOTS as i64) as usize;
         for empty in (self.slot + 1..=slot).take(SLOTS) {
             self.needs[place(empty)] = 0.;
         }
         self.slot = slot;
         let need = &mut self.needs[place(slot)];
-        *need = need.max((ready - stamp + gap + 0.001).min(PATIENCE));
+        *need = need.max((ready - stamp + gap + 0.001 * self.speed).min(PATIENCE));
         let mut needs = self.needs;
         needs.sort_unstable_by(|a, b| b.total_cmp(a));
         let sure = needs[FEW - 1] > 0.;
@@ -197,10 +229,16 @@ impl Playhead {
         self.frame += (dt.clamp(1e-4, 0.1) - self.frame) * 0.1;
         let next = self.shown + step;
         let error = now - self.delay - next;
+        let nearer = error * -(-dt / (0.3 * self.speed)).exp_m1();
+        let told = self.needs.iter().any(|need| *need > 0.);
+        self.turns &= !told || nearer.abs() > 0.1 * step;
         let next = if error.abs() > 1.5 * FORGET {
             now - self.delay
+        } else if self.turns {
+            // The world goes from one speed to the other within a second, and jumps nowhere.
+            next + nearer
         } else {
-            next + (error * (1. - (-dt / 0.3).exp())).clamp(-0.1 * step, 0.1 * step)
+            next + nearer.clamp(-0.1 * step, 0.1 * step)
         };
         self.shown = next.min(newest).max(self.shown);
         self.shown
@@ -230,16 +268,53 @@ mod tests {
         seconds: f64,
         cost: impl Fn(usize, f64) -> f64,
     ) -> (Vec<[f64; 3]>, Schedule) {
+        play_turned(rate, Turn::NONE, display, seconds, cost)
+    }
+    /// Somebody makes the clock go at another speed then.
+    #[derive(Clone, Copy)]
+    struct Turn {
+        at: f64,
+        from: f64,
+        to: f64,
+    }
+    impl Turn {
+        const NONE: Self = Self {
+            at: f64::MAX,
+            from: 1.,
+            to: 1.,
+        };
+        fn speed(&self, real: f64) -> f64 {
+            if real < self.at { self.from } else { self.to }
+        }
+        /// What the clock says, and when it says that.
+        fn watch(&self, real: f64) -> f64 {
+            self.from * real.min(self.at) + self.to * (real - self.at).max(0.)
+        }
+        fn real(&self, watch: f64) -> f64 {
+            let before = (watch / self.from).min(self.at);
+            before + (watch - self.from * before) / self.to
+        }
+    }
+    /// Costs and the first of each row are in real time, the rest is in that of the clock.
+    fn play_turned(
+        rate: Rate,
+        turn: Turn,
+        display: f64,
+        seconds: f64,
+        cost: impl Fn(usize, f64) -> f64,
+    ) -> (Vec<[f64; 3]>, Schedule) {
         let mut schedule = Schedule::new(0., rate);
         let mut ticks: Vec<[f64; 5]> = Vec::new();
         let mut world = 0.;
         let mut now = 0.;
-        while now < seconds {
-            schedule.set_rate(rate, 1. / display);
+        while turn.real(now) < seconds {
+            let speed = turn.speed(turn.real(now));
+            schedule.set_rate(rate, speed / display);
+            schedule.set_speed(speed);
             now += schedule.wait(now);
             schedule.begin(now);
             let (stamp, gap, tick) = (schedule.due, schedule.gap, schedule.tick);
-            let end = now + cost(ticks.len(), tick);
+            let end = turn.watch(turn.real(now) + cost(ticks.len(), tick));
             schedule.finish(now, end);
             world += tick;
             ticks.push([stamp, gap, end, tick, world]);
@@ -249,7 +324,9 @@ mod tests {
         let (mut at, mut seen) = (0, 0);
         let mut rows = Vec::new();
         for i in 1..(seconds * display) as usize {
-            let now = i as f64 / display;
+            let real = i as f64 / display;
+            let now = turn.watch(real);
+            head.set_speed(turn.speed(real), now);
             while ticks.get(seen).is_some_and(|t| t[2] <= now) {
                 head.arrived(
                     ticks[seen][0],
@@ -269,7 +346,7 @@ mod tests {
             let [stamp, gap, _, tick, world] = ticks[at];
             let alpha = ((shown - stamp) / gap + 1.).clamp(0., 1.);
             // One tick late, as a frame is that waits for the next one.
-            rows.push([now, shown, world - TICK - tick * (1. - alpha)]);
+            rows.push([real, shown, world - TICK - tick * (1. - alpha)]);
         }
         (rows, schedule)
     }
@@ -391,6 +468,55 @@ mod tests {
         assert!(schedule.rate() > 0.9999);
         let [lo, hi] = speeds(&rows[1400..]);
         assert!(lo > 0.96 && hi < 1.04);
+    }
+
+    /// The picture trails by as much as it does in a game that always ran like this, and
+    /// nobody sees how it gets there: the world goes on, never faster than before.
+    #[test]
+    fn a_second_after_another_speed_the_controls_are_as_quick_as_ever() {
+        let speeds = [(1., 0.25), (1., 0.0625), (0.25, 0.0625), (0.0625, 1.)];
+        for (from, to) in speeds {
+            for rate in [REAL, SIXTY] {
+                for (display, cost) in [
+                    (60., 0.004),
+                    (60., 0.012),
+                    (60., 0.025),
+                    (144., 0.004),
+                    (144., 0.012),
+                    (144., 0.025),
+                ] {
+                    let turn = Turn { at: 5., from, to };
+                    let (rows, _) = play_turned(rate, turn, display, 60., |_, _| cost);
+                    let case = format!("{from} to {to}, {display} Hz, {cost} s, {rate:?}");
+                    let trails = |at: f64| {
+                        let rows = rows.iter().filter(|r| (at..at + 1.).contains(&r[0]));
+                        let late = rows.map(|r| (turn.watch(r[0]) - r[1]) / to);
+                        late.fold(0., f64::max)
+                    };
+                    // A machine that is too slow for the game may take longer.
+                    let by = if cost > TICK { 3.5 } else { 1. };
+                    let [soon, usual] = [turn.at + by, 58.].map(trails);
+                    assert!(
+                        soon < 1.25 * usual + 0.005,
+                        "{soon:.3} s late after {by} s, and {usual:.3} in the end: {case}"
+                    );
+                    let after = rows.iter().position(|r| r[0] > turn.at).expect("a frame");
+                    let [lo, hi] = self::speeds(&rows[after..]);
+                    assert!(
+                        lo >= 0. && hi < 1.1 * from.max(to),
+                        "the world goes at {lo} to {hi}: {case}"
+                    );
+                    let still = rows[after..]
+                        .windows(2)
+                        .filter(|w| w[1][2] == w[0][2])
+                        .count();
+                    assert!(
+                        (still as f64) < 0.1 * display,
+                        "it stands still for {still} frames: {case}"
+                    );
+                }
+            }
+        }
     }
 
     /// What the player does shows as much later as the picture trails.
