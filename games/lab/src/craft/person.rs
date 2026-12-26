@@ -6,11 +6,12 @@ use super::{
     bumps::{Floor, Mover, Moves},
 };
 use egui::Key;
-use glam::DVec3;
+use glam::{DMat3, DQuat, DVec3};
 use oxel_ground::{
     Domain, Ground, Guest, Location,
     systems::{
         Body, Push, Slot,
+        params::Params,
         pieces::{Gives, Meets, Piece, Pieces, Shape},
     },
 };
@@ -27,6 +28,7 @@ pub const CARD: Card = Card {
         ("First person", "Scroll in"),
         ("Saw through a tree", "G"),
         ("Clothes by Mindfront", "CC BY 4.0"),
+        ("Walk by Ian Mason, 100STYLE", "CC BY 4.0"),
     ],
     camera: Camera {
         range: 3.6,
@@ -50,24 +52,37 @@ pub const CARD: Card = Card {
     bench: false,
 };
 
-/// A block of so much to each side, so far over the hips. A chest gives way by a metre
-/// for each 26 kN, from memory of tests on the dead by Kroell.
-fn block(half: [f64; 3], above: f64) -> Piece {
-    Piece::new(Shape::cuboid(half))
-        .at([0., above, 0.])
-        .gives(Gives {
-            stiff: 26e3,
-            springs: 0.3,
-            grip: 0.4,
-        })
+/// Part of a body, so far over the hips and to the left. A chest gives way by a metre for
+/// each 26 kN, from memory of tests on the dead by Kroell.
+fn part(shape: Shape, above: f64, left: f64) -> Piece {
+    Piece::new(shape).at([left, above, 0.]).gives(Gives {
+        stiff: 26e3,
+        springs: 0.3,
+        grip: 0.4,
+    })
 }
-/// The hips are 0.95 m over the soles. What is lower than half a metre their feet step
-/// onto, so for bodies they begin there. Nobody can stand on a trunk.
+/// Upright and round, so that nobody catches on an edge. The hips are 0.95 m over the
+/// soles. What is lower than half a metre their feet step onto, so for bodies they begin
+/// there. Nobody can stand on a trunk.
 static UPRIGHT: LazyLock<Pieces> = LazyLock::new(|| {
-    let whole = block([0.2, 0.825, 0.2], -0.025).meets(Meets::TRUNKS.and(Meets::GRAINS));
-    Pieces::new([block([0.2, 0.625, 0.2], 0.175).meets(Meets::BODIES), whole])
+    let round = |half| Shape::Capsule { radius: 0.21, half };
+    Pieces::new([
+        part(round(0.415), 0.175, 0.).meets(Meets::BODIES),
+        part(round(0.615), -0.025, 0.).meets(Meets::TRUNKS.and(Meets::GRAINS)),
+    ])
 });
-static LYING: LazyLock<Pieces> = LazyLock::new(|| Pieces::new([block([0.3, 0.15, 0.3], 0.)]));
+/// Somebody who fell: head, trunk and both legs. It turns, so it tips off what is narrow.
+static LYING: LazyLock<Pieces> = LazyLock::new(|| {
+    let long = |radius, half| Shape::Capsule { radius, half };
+    Pieces::new([
+        part(Shape::ball(0.11), 0.70, 0.),
+        part(long(0.15, 0.2), 0.27, 0.),
+        part(long(0.08, 0.38), -0.45, 0.1),
+        part(long(0.08, 0.38), -0.45, -0.1),
+    ])
+});
+/// On hands and knees, on the way up.
+static TUCKED: LazyLock<Pieces> = LazyLock::new(|| Pieces::new([part(Shape::ball(0.2), 0.1, 0.)]));
 
 struct Walk {
     who: Person,
@@ -88,16 +103,21 @@ impl Craft for Walk {
             return;
         };
         let c = &helm.controls;
+        // The camera counts its pitch downwards.
+        let [yaw, down] = helm.look;
         self.who.intent = Intent {
             run: helm.held.has(Key::ShiftLeft),
             crouch: helm.held.has(Key::Q),
             jump: c.brake,
-            face: helm.own_eyes.then_some(helm.look[0]),
-            ..Intent::from_view(c.throttle, c.steer, helm.look)
+            face: helm.own_eyes.then_some(yaw),
+            ..Intent::from_view(c.throttle, c.steer, [yaw, -down])
         };
     }
     fn moves(&mut self) -> Moves<'_> {
         Moves::Itself(self)
+    }
+    fn params(&mut self) -> Option<&mut dyn Params> {
+        Some(&mut self.who)
     }
     fn show(&self, world: &Domain) -> Shown {
         let who = &self.who;
@@ -137,27 +157,43 @@ impl Mover for Walk {
     fn solid(&mut self) -> Vec<(Body, Pieces)> {
         let who = &self.who;
         let [x, y, z] = who.velocity();
-        // Only their feet turn them.
         let mut mobility = [[0.; 6]; 6];
         (0..3).for_each(|i| mobility[i][i] = 1. / who.mass());
+        // Only their feet turn them while they stand.
+        let (mut turn, mut spin, mut pieces) = ([0., 0., 0., 1.], [0.; 3], &UPRIGHT);
+        match who.tumbles() {
+            Some((lies, turns)) if !who.rises() => {
+                (turn, spin, pieces) = (lies, turns, &LYING);
+                let own = DMat3::from_quat(DQuat::from_array(lies));
+                let light = DVec3::from_array(who.inertia()).recip();
+                let all = own * DMat3::from_diagonal(light) * own.transpose();
+                for (i, row) in mobility.iter_mut().skip(3).enumerate() {
+                    row[3..].copy_from_slice(&all.row(i).to_array());
+                }
+            }
+            Some(_) => pieces = &TUCKED,
+            // They swim as long as they are, but nothing turns them.
+            None => {
+                if let Some(floats) = who.floats() {
+                    (turn, pieces) = (floats, &LYING);
+                }
+            }
+        }
         let body = Body {
             at: who.hips(),
-            turn: [0., 0., 0., 1.],
-            twist: [x, y, z, 0., 0., 0.],
+            turn,
+            twist: [x, y, z, spin[0], spin[1], spin[2]],
             mobility,
             free: [0.; 6],
         };
-        vec![(
-            body,
-            if who.lies() {
-                LYING.clone()
-            } else {
-                UPRIGHT.clone()
-            },
-        )]
+        vec![(body, LazyLock::force(pieces).clone())]
     }
     fn shove(&mut self, _: usize, push: Push) {
-        let [x, y, z, a, _, c] = push.six;
+        let [x, y, z, a, b, c] = push.six;
+        if self.who.lies() {
+            self.who.strike([x, y, z], [a, b, c]);
+            return;
+        }
         // The height over the hips at which a push from the side has this moment.
         let height = (a * z - c * x) / (x * x + z * z).max(1e-9);
         self.who.shove([x, y, z], height.clamp(-0.9, 0.9));
@@ -196,5 +232,252 @@ impl Mover for Walk {
             }
         }
         gave
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::craft::{Helm, Keys, bumps::Bumps};
+    use oxel_bodies::{Bodies, Part, Pose, Solid};
+    use oxel_ground::{Column, Controls};
+    use std::f64::consts::{FRAC_PI_4, TAU};
+
+    /// One person on firm ground with things around the origin.
+    struct Try {
+        world: Domain,
+        bumps: Bumps,
+        crafts: Vec<(&'static Card, Box<dyn Craft>)>,
+        dt: f64,
+        /// Whether they lay at any moment.
+        fell: bool,
+    }
+    /// How they go: by foot, at a run, or with a jump again and again.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum How {
+        Walk,
+        Run,
+        Jump,
+    }
+    impl Try {
+        fn new(things: &[(Solid, Pose)], at: [f64; 3], yaw: f64, rate: f64) -> Self {
+            let firm = |_: [f64; 2]| Column {
+                hardness: 1.,
+                joints: 0.,
+                ..Column::default()
+            };
+            let mut world = Domain::new_box(firm, [[-9., -9.], [9., 9.]]);
+            let bodies = Bodies::join(&mut world);
+            for (solid, pose) in things {
+                bodies.add(&mut world, solid.clone(), *pose);
+            }
+            let card = Card::find("person").unwrap();
+            let mut who = (card.build)();
+            who.place(&mut world, Location::new(at[0], at[1], at[2]), yaw);
+            Self {
+                world,
+                bumps: Bumps::default(),
+                crafts: vec![(card, who)],
+                dt: 1. / rate,
+                fell: false,
+            }
+        }
+        fn go(&mut self, yaw: Option<f64>, how: How, seconds: f64) {
+            let ticks = (seconds / self.dt).ceil() as usize;
+            for tick in 0..ticks {
+                let hops = how == How::Jump && (tick as f64 * self.dt) % 0.8 < 0.2;
+                let run = [Key::ShiftLeft];
+                let helm = Helm {
+                    controls: Controls {
+                        throttle: f64::from(u8::from(yaw.is_some())),
+                        brake: hops,
+                        ..Controls::default()
+                    },
+                    look: [yaw.unwrap_or(0.), 0.],
+                    held: run
+                        .into_iter()
+                        .filter(|_| how != How::Walk)
+                        .collect::<Keys>(),
+                    ..Helm::default()
+                };
+                self.crafts[0].1.steer(Some(&helm), self.dt);
+                self.bumps.meet(&mut self.world, &mut self.crafts);
+                let mut met = self.bumps.guests(&mut self.crafts);
+                let focus = met[0].at();
+                let mut guests: Vec<&mut (dyn Guest + Send)> =
+                    met.iter_mut().map(|m| m as _).collect();
+                self.world
+                    .step_among(self.dt, Controls::default(), Some(focus), &mut guests);
+                drop(guests);
+                drop(met);
+                self.fell |= self.sees().1;
+            }
+        }
+        /// Where the soles are, and whether they lie.
+        fn sees(&self) -> ([f64; 3], bool) {
+            let shown = self.crafts[0].1.show(&self.world);
+            let down = shown.gauges.iter().any(|(_, text)| text == "down");
+            (shown.at.relative_to(Location::ZERO), down)
+        }
+    }
+
+    /// What there is to run into, by name.
+    fn things() -> Vec<(&'static str, Vec<(Solid, Pose)>)> {
+        let heavy = 9000.;
+        let on = |x: f64, y: f64, z: f64| Pose::at(Location::new(x, y, z));
+        let cuboid = |half: [f64; 3]| Solid::new(Shape::cuboid(half), heavy);
+        let drum = |radius: f64, half: f64| Solid::new(Shape::Cylinder { radius, half }, heavy);
+        // A plate on the floor, a pipe and the ring of a flange on it.
+        let flange = Solid::of([
+            Part::new(Shape::cuboid([0.35, 0.02, 0.35]), heavy).at([0., 0.02, 0.]),
+            Part::new(
+                Shape::Cylinder {
+                    radius: 0.09,
+                    half: 0.5,
+                },
+                heavy,
+            )
+            .at([0., 0.54, 0.]),
+            Part::new(
+                Shape::Cylinder {
+                    radius: 0.17,
+                    half: 0.04,
+                },
+                heavy,
+            )
+            .at([0., 0.95, 0.]),
+        ]);
+        vec![
+            ("flange", vec![(flange, on(0., 0., 0.))]),
+            ("box", vec![(cuboid([0.6, 0.5, 0.6]), on(0., 0.5, 0.))]),
+            (
+                "knee-high box",
+                vec![(cuboid([0.4, 0.3, 0.4]), on(0., 0.3, 0.))],
+            ),
+            ("step", vec![(cuboid([0.5, 0.15, 0.5]), on(0., 0.15, 0.))]),
+            ("pole", vec![(drum(0.06, 1.3), on(0., 1.3, 0.))]),
+            ("drum", vec![(drum(0.3, 0.45), on(0., 0.45, 0.))]),
+            (
+                "ball",
+                vec![(Solid::new(Shape::ball(0.5), heavy), on(0., 0.5, 0.))],
+            ),
+            (
+                "gap",
+                vec![
+                    (cuboid([0.5, 0.6, 0.6]), on(0.65, 0.6, 0.)),
+                    (cuboid([0.5, 0.6, 0.6]), on(-0.65, 0.6, 0.)),
+                ],
+            ),
+            (
+                "corner",
+                vec![
+                    (cuboid([1.2, 0.9, 0.2]), on(0., 0.9, 0.7)),
+                    (cuboid([0.2, 0.9, 1.2]), on(0.7, 0.9, 0.)),
+                ],
+            ),
+            ("rail", vec![(cuboid([1.5, 0.05, 0.05]), on(0., 0.9, 0.))]),
+        ]
+    }
+
+    /// They walked into a pipe, fell over it and lay on it for good.
+    #[test]
+    fn whoever_runs_into_something_gets_away_from_it() {
+        let mut all = vec![];
+        for (name, things) in things() {
+            for how in [How::Walk, How::Run, How::Jump] {
+                for side in 0..8 {
+                    // Not only against the middle.
+                    let aside = 0.12 * f64::from(side % 3) - 0.12;
+                    let rate = [60., 15., 240., 60.][side as usize % 4];
+                    all.push((
+                        name,
+                        things.clone(),
+                        how,
+                        FRAC_PI_4 * f64::from(side),
+                        aside,
+                        rate,
+                    ));
+                }
+            }
+        }
+        let faults: Vec<String> = std::thread::scope(|scope| {
+            let rows = all.chunks(all.len().div_ceil(4));
+            let jobs: Vec<_> = rows
+                .map(|row| scope.spawn(move || row.iter().filter_map(against).collect::<Vec<_>>()))
+                .collect();
+            jobs.into_iter()
+                .flat_map(|job| job.join().unwrap())
+                .collect()
+        });
+        assert!(
+            faults.is_empty(),
+            "{} of {}:\n{}",
+            faults.len(),
+            all.len(),
+            faults.join("\n")
+        );
+    }
+    type Case = (&'static str, Vec<(Solid, Pose)>, How, f64, f64, f64);
+    fn against((name, things, how, yaw, aside, rate): &Case) -> Option<String> {
+        let (sin, cos) = yaw.sin_cos();
+        let from = [-3. * sin + aside * cos, 0., -3. * cos - aside * sin];
+        let mut it = Try::new(things, from, *yaw, *rate);
+        it.go(Some(*yaw), *how, 4.);
+        let fell = it.fell;
+        it.go(None, How::Walk, 1.2);
+        // On if they are past it and back if not. If there is a wall that way, the other.
+        let (mut at, _) = it.sees();
+        let on = (at[0] * sin + at[2] * cos).signum();
+        let (mut to, mut lies, mut gone) = (at, true, 0.);
+        for way in [on, -on] {
+            if gone < 1.5 {
+                (at, _) = it.sees();
+                let away = if way > 0. { *yaw } else { yaw + 0.5 * TAU };
+                it.go(Some(away), How::Walk, if fell { 6. } else { 3. });
+                (to, lies) = it.sees();
+                gone = way * ((to[0] - at[0]) * sin + (to[2] - at[2]) * cos);
+            }
+        }
+        let what = match () {
+            () if !to.iter().all(|x| x.is_finite()) => "they are nowhere",
+            () if fell && *how != How::Jump => "they fell",
+            () if lies => "they still lie",
+            () if gone < 1.5 => "they did not get away",
+            () if to[1].abs() > 0.1 && to[0].hypot(to[2]) > 2. => "they are not on the ground",
+            () => return None,
+        };
+        Some(format!(
+            "{name}, {how:?}, {:.0} degrees at {rate} Hz: {what}, from {at:.2?} to {to:.2?}",
+            yaw.to_degrees()
+        ))
+    }
+
+    /// Whoever comes down on something narrow lies there no longer than they need to get up.
+    #[test]
+    fn nobody_stays_on_top_of_a_narrow_thing() {
+        for (name, things) in things() {
+            for (k, rate) in [15., 60., 240.].into_iter().enumerate() {
+                let aside = 0.08 * k as f64;
+                let mut it = Try::new(&things, [aside, 0., -2.2], 0., rate);
+                it.go(None, How::Walk, 0.5);
+                // Knocked over, up and onto it.
+                let Moves::Itself(who) = it.crafts[0].1.moves() else {
+                    unreachable!()
+                };
+                let six = [0., 380., 200., 180., 0., 0.];
+                who.shove(0, Push { axes: 0, six });
+                it.go(None, How::Walk, 7.);
+                let (at, lies) = it.sees();
+                assert!(!lies, "{name} at {rate} Hz: they lie at {at:.2?}");
+                // One way there may be a wall.
+                let mut ways = [1., 1. + 0.5 * TAU].into_iter().map(|yaw| {
+                    it.go(Some(yaw), How::Walk, 3.);
+                    let (to, _) = it.sees();
+                    (to[0] - at[0]).hypot(to[2] - at[2])
+                });
+                let free = ways.any(|gone| gone > 1.5);
+                assert!(free, "{name} at {rate} Hz: they stay at {at:.2?}");
+            }
+        }
     }
 }
