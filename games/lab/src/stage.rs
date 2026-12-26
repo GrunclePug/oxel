@@ -508,7 +508,10 @@ impl Stage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{field::Field, options::Options};
+    use crate::{
+        field::{Field, tests::drives},
+        options::Options,
+    };
     use clap::Parser;
     use glam::DVec3;
     use oxel_ground::systems::clock::Simulation;
@@ -518,6 +521,7 @@ mod tests {
     fn nobody_looks_at_their_own_head_from_inside() {
         let opts = Options::parse_from(["test", "--map", "lake"]);
         let mut field = Field::new(opts.map, opts.site().unwrap(), 42, opts.craft);
+        field.command(vec![drives(0.)]);
         field.step(1. / 60.);
         let crafts = field.state().crafts.clone();
         let hidden = |within| {

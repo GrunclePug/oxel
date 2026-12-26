@@ -998,7 +998,7 @@ impl Simulation for Field {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::craft::Keys;
     use oxel_ground::{
@@ -1017,6 +1017,14 @@ mod tests {
         Field::new(map, &map.sites[0], 42, None)
     }
 
+    /// A world makes no tick before somebody plays. Here they do, and step on it this much.
+    pub(crate) fn drives(throttle: f64) -> Command {
+        let Command::Orders(mut o) = orders(false) else {
+            unreachable!("they are orders")
+        };
+        o.helm.controls.throttle = throttle;
+        Command::Orders(o)
+    }
     fn orders(paused: bool) -> Command {
         Command::Orders(Orders {
             observer: None,

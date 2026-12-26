@@ -115,7 +115,7 @@ mod tests {
     use super::*;
     use crate::{
         craft::{Card, FLEET},
-        field::Field,
+        field::{Field, tests::drives},
         options::Options,
     };
     use clap::Parser;
@@ -252,10 +252,13 @@ mod tests {
         {
             let opts = Options::parse_from(["test", "--map", "lake", "--craft", card.key]);
             let mut field = Field::new(opts.map, opts.site().unwrap(), 42, opts.craft);
+            field.command(vec![drives(1.)]);
+            let begins = field.state().crafts[field.report.helm].at;
             let mut out = Lookout::default();
-            for tick in 0..40 {
+            // The longest tick that the game takes.
+            for tick in 0..80 {
                 let was = field.state().crafts[field.report.helm].clone();
-                field.step(1. / 15.);
+                field.step(1. / 30.);
                 let now = field.state().crafts[field.report.helm].clone();
                 for eye in card.eyes {
                     let places = [0., 0.3, 0.5, 0.8, 1.].map(|t| {
@@ -277,20 +280,25 @@ mod tests {
                     }
                 }
             }
+            let ends = field.state().crafts[field.report.helm].at;
+            let way = DVec3::from_array(ends.relative_to(begins)).length();
+            assert!(way > 0.5, "{card:?} went only {way} m");
         }
     }
     /// Seen from the seat the arms and the wheel are where one's own would be.
     #[test]
     fn the_seat_is_where_the_head_of_the_driver_is() {
-        let mut far = vec![];
+        let (mut far, mut seats) = (vec![], 0);
         for card in FLEET.iter().filter(|c| c.only.is_none() && !c.bench) {
             let opts = Options::parse_from(["test", "--map", "lake", "--craft", card.key]);
             let mut field = Field::new(opts.map, opts.site().unwrap(), 42, opts.craft);
+            field.command(vec![drives(0.)]);
             field.step(1. / 60.);
             let craft = field.state().crafts[field.report.helm].clone();
             let Some(driver) = craft.seated.first() else {
                 continue;
             };
+            seats += 1;
             // Between the eyes, as `oxel_walker::Shown::eye` has it.
             let head = driver.joints[Joint::Head as usize];
             let eyes = DVec3::from_array(driver.place.relative_to(craft.at))
@@ -305,6 +313,8 @@ mod tests {
             }
         }
         assert!(far.is_empty(), "{far:#?}");
+        // The pickup and four more.
+        assert!(seats >= 5, "only {seats} have a driver");
     }
     #[test]
     fn every_eye_is_in_or_on_its_craft() {
