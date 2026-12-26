@@ -99,13 +99,15 @@ fn ground(at: Location) -> f64 {
 fn site(place: Location) -> Site {
     on(metres(place), &LAND.column(place.cell))
 }
+/// Mean temperature of the year, °C.
+const WARM: f64 = 0.;
 /// Wheels keep the track bare, and little grows on the banks that a grader cuts.
 fn on(at: [f64; 2], land: &Column) -> Site {
     let off = beside(at);
     Site {
         above: over_creek(at, || land.height),
         trodden: 1. - 0.7 * smooth(1.7, 2.5, off) - 0.3 * smooth(2.5, CLEAR + 1., off),
-        ..Site::of(land)
+        ..Site::of(land, WARM)
     }
 }
 /// Metres from the middle of the track. Infinite where it has ended.

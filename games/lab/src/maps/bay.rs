@@ -87,7 +87,7 @@ fn site(place: Location) -> Site {
     let land = HERE.ground.column(place.cell);
     Site {
         grown: Some(land.turf),
-        ..Site::of(&land)
+        ..Site::of(&land, HERE.sea_warm - LAPSE * land.height.max(0.))
     }
 }
 /// Shares of the kinds in a wood, by the warmth of the year in °C and by how high it is

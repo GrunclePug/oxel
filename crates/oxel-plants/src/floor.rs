@@ -38,9 +38,11 @@ pub struct Site {
     /// Shares under green grass, dry grass, moss and litter, where the land knows them by its
     /// climate. Without them they follow from the rest.
     pub grown: Option<[f64; 4]>,
+    /// Mean temperature of the year, °C.
+    pub warm: f64,
 }
 impl Site {
-    pub fn of(land: &Column) -> Self {
+    pub fn of(land: &Column, warm: f64) -> Self {
         Self {
             height: land.height,
             soil: land.soil,
@@ -52,6 +54,7 @@ impl Site {
             paved: land.asphalt,
             trodden: 0.,
             grown: None,
+            warm,
         }
     }
 }
@@ -165,6 +168,35 @@ fn mix(a: f64, b: f64, t: f64) -> f64 {
     a + (b - a) * t
 }
 
+/// How much of each kind a year of this mean temperature leaves, from 0 to 1.
+///
+/// Counted by `tools/plants/floor_warmth.py`: the share of all squares of 0.09° in Europe with
+/// records of plants (of mosses for moss) that have some of the kind (GBIF 2026), by the mean
+/// temperature there (WorldClim 2, Fick and Hijmans 2017), over the largest such share. Grasses
+/// and ferns have kinds for any warmth.
+struct Warmth {
+    bilberry: f64,
+    heather: f64,
+    sorrel: f64,
+    /// Feather mosses, *Hylocomium* and *Pleurozium*.
+    moss: f64,
+    celandine: f64,
+    nettle: f64,
+}
+impl Warmth {
+    fn new(warm: f64) -> Self {
+        let below = |all: f64, none: f64| 1. - smooth(all, none, warm);
+        Self {
+            bilberry: below(5.5, 14.5),
+            heather: below(6.5, 20.),
+            sorrel: below(7., 15.5) * smooth(-4., 3., warm),
+            moss: below(5., 16.5),
+            celandine: below(9., 20.) * smooth(1., 9., warm),
+            nettle: below(11., 19.) * smooth(-6., 4., warm),
+        }
+    }
+}
+
 /// What a place offers to plants, each from 0 to 1.
 struct Chances {
     /// Whether anything finds a hold.
@@ -253,6 +285,7 @@ impl Chances {
                 self.grows
                     * shade_or_wet
                     * mix(0.80, 0.95, self.wet)
+                    * mix(0.12, 1., Warmth::new(site.warm).moss)
                     * mix(1., 0.75, birch + oak)
                     * (1. - 0.70 * self.dark)
                     * mix(1., 0.45, self.coarse * (1. - crowns.shade)),
@@ -314,6 +347,7 @@ pub fn cover(at: Location, site: &Site, crowns: &Crowns, season: Season, detail:
     let pointed = field(2.3, 6).share(conifers.clamp(0.02, 0.98));
 
     let field_layer = grows * (1. - 0.85 * dark);
+    let warmth = Warmth::new(site.warm);
     let half_shade = smooth(0.08, 0.35, crowns.shade);
     Floor {
         green,
@@ -334,7 +368,11 @@ pub fn cover(at: Location, site: &Site, crowns: &Crowns, season: Season, detail:
                 * fronds,
         ),
         bilberry: field(5.9, 8).share(
-            field_layer * half_shade * mix(0.10, 0.34, conifers) * (1. - smooth(0.55, 0.95, wet)),
+            field_layer
+                * half_shade
+                * mix(0.10, 0.34, conifers)
+                * (1. - smooth(0.55, 0.95, wet))
+                * warmth.bilberry,
         ),
         heather: field(4.1, 9).share(
             holds
@@ -343,16 +381,28 @@ pub fn cover(at: Location, site: &Site, crowns: &Crowns, season: Season, detail:
                 * (1. - smooth(0.2, 0.55, wet))
                 * smooth(0.25, 0.7, light)
                 * (0.15 + 0.85 * pine)
-                * (1. - 0.7 * gravel),
+                * (1. - 0.7 * gravel)
+                * warmth.heather,
         ),
         sorrel: field(2.7, 10)
-            .share(field_layer * half_shade * rich * mix(0.17, 0.08, wet) * herbs),
+            .share(field_layer * half_shade * rich * mix(0.17, 0.08, wet) * herbs * warmth.sorrel),
         celandine: field(3.7, 11).share(
-            field_layer * rich * smooth(0.35, 0.75, wet) * mix(0.03, 0.2, birch + oak) * herbs,
+            field_layer
+                * rich
+                * smooth(0.35, 0.75, wet)
+                * mix(0.03, 0.2, birch + oak)
+                * herbs
+                * warmth.celandine,
         ),
         dandelion: field(2.2, 12).share(field_layer * rich * glade * 0.045 * herbs),
         nettle: field(6.1, 13).share(
-            field_layer * rich * smooth(0.3, 0.7, wet) * 0.05 * (1. - 0.6 * conifers) * herbs,
+            field_layer
+                * rich
+                * smooth(0.3, 0.7, wet)
+                * 0.05
+                * (1. - 0.6 * conifers)
+                * herbs
+                * warmth.nettle,
         ),
         seedlings: {
             let gaps = holds * (1. - worn) * (4. * light * crowns.shade).min(1.);

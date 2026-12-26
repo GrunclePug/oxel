@@ -5,6 +5,9 @@ use oxel_ground::{CELL, Column, Domain, Geology, Location};
 use oxel_plants::floor::{Crowns, Kind, Lay, SIDE, Season, Site, lay, tile_corner, tile_of, turf};
 use std::sync::Arc;
 
+/// Mean temperature of the year at the hall, °C.
+const WARM: f64 = 8.;
+
 /// How to begin a rig for someone who watches.
 #[derive(Clone, Copy)]
 pub struct Show {
@@ -104,21 +107,22 @@ impl Meadow {
         let [x, _, z] = at.relative_to(Location::ZERO);
         let edge = self.edge([x, z]);
         if edge <= 0. {
-            return Site {
+            let paved = Column {
                 height: self.floor,
+                asphalt: 1.,
+                ..Column::default()
+            };
+            return Site {
                 soil: [0.; 4],
                 moisture: 0.,
-                above: f64::INFINITY,
-                slope: 0.,
-                paved: 1.,
                 trodden: 1.,
-                grown: None,
+                ..Site::of(&paved, WARM)
             };
         }
         let col = meadow_column([x, z], self.floor, edge, self.winter);
         Site {
             trodden: meadow_trodden([x, z], edge),
-            ..Site::of(&col)
+            ..Site::of(&col, WARM)
         }
     }
     /// Pack nearby grass, clover, moss and stone tufts within ~42 m of `around` for GPU drawing.
@@ -224,7 +228,7 @@ pub fn meadow_column(at: [f64; 2], floor: f64, edge_m: f64, winter: bool) -> Col
     };
     let site = Site {
         trodden: meadow_trodden(at, edge_m),
-        ..Site::of(&col)
+        ..Site::of(&col, WARM)
     };
     let season = if winter {
         Season::Winter

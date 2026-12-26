@@ -14,6 +14,7 @@ const LOAM: Site = Site {
     paved: 0.,
     trodden: 0.,
     grown: None,
+    warm: 5.,
 };
 const SHADY: Crowns = Crowns {
     shade: 0.6,
@@ -185,6 +186,31 @@ fn a_share_is_what_is_there_on_average() {
             );
         }
     }
+}
+/// What ends in the warm south of Europe is gone where palms grow, and the rest goes on.
+#[test]
+fn warmth_changes_the_kinds() {
+    let oaks = Crowns {
+        shade: 0.6,
+        kinds: [0., 0.3, 0., 0.7],
+    };
+    let at = |warm| {
+        let site = Site { warm, ..LOAM };
+        cover(Location::ZERO, &site, &oaks, Season::Summer, 100.)
+    };
+    let [cold, mild, south] = [2., 10., 20.].map(at);
+    for of in [
+        |f: &Floor| f.bilberry,
+        |f: &Floor| f.sorrel,
+        |f: &Floor| f.moss,
+    ] {
+        assert!(of(&cold) > 0.05 && of(&mild) < of(&cold), "{cold:?}");
+        assert!(of(&south) < 0.15 * of(&cold), "{south:?}");
+    }
+    assert!(south.heather < 0.01);
+    assert!(south.fern > 0.9 * cold.fern && south.green > 0.8 * cold.green);
+    // Leaves lie where no moss hides them.
+    assert!(south.leaves > cold.leaves + 0.2);
 }
 #[test]
 fn flowers_are_gone_in_winter() {

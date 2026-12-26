@@ -24,6 +24,8 @@ pub const PLAN: Plan = Plan {
     site,
 };
 
+/// Mean temperature of the year, °C, as around the lakes of southern Finland and Sweden.
+const WARM: f64 = 7.;
 /// Middle of the first plot, metres from one to the next along the road, and
 /// half its size.
 const PLOTS: [f64; 2] = [19., -46.];
@@ -84,7 +86,7 @@ fn on(at: [f64; 2], land: &Column) -> Site {
     let kept = smooth(26., 18., x.abs()) * smooth(-30., -22., z) * smooth(16., 6., z);
     Site {
         trodden: kept,
-        ..Site::of(land)
+        ..Site::of(land, WARM)
     }
 }
 

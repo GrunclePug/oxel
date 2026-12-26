@@ -20,6 +20,8 @@ pub const PLAN: Plan = Plan {
     far: None,
     site,
 };
+/// Mean temperature of the year, °C.
+const WARM: f64 = 0.;
 
 fn ground(at: Location) -> f64 {
     between_cells(at, |at| column(at).height)
@@ -29,12 +31,12 @@ pub fn grown(at: [f64; 2]) -> Column {
     let mut land = column(at);
     let place = Location::new(at[0], 0., at[1]);
     let crowns = cover(place).map_or(Crowns::default(), |stand| Crowns::of(&stand));
-    land.turf = turf(place, &Site::of(&land), &crowns, Season::Winter, 0.);
+    land.turf = turf(place, &Site::of(&land, WARM), &crowns, Season::Winter, 0.);
     land
 }
 fn site(place: Location) -> Site {
     let [x, _, z] = place.relative_to(Location::ZERO);
-    Site::of(&column([x, z]))
+    Site::of(&column([x, z]), WARM)
 }
 fn cover(place: Location) -> Option<Cover> {
     let [x, _, z] = place.relative_to(Location::ZERO);
