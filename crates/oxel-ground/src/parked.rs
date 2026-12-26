@@ -12,7 +12,8 @@ use crate::{
     ground::GroundCell,
 };
 use oxel_systems::math::rotate;
-use oxel_vehicle::{Controls, Vehicle};
+use oxel_vehicle::{Build, Controls, Vehicle, build::MOST_WHEELS};
+use std::sync::Arc;
 
 /// Seconds that it has to stand still.
 const WINDOW: f64 = 0.5;
@@ -35,7 +36,7 @@ struct Pose {
     position: [f64; 3],
     turn: [f64; 4],
     /// Turning, steering and travel of each wheel.
-    wheels: [[f64; 3]; 4],
+    wheels: [[f64; 3]; MOST_WHEELS],
 }
 impl Pose {
     fn of(bed: &Coupling, truck: &Vehicle) -> Self {
@@ -43,7 +44,10 @@ impl Pose {
             origin: bed.origin,
             position: truck.position,
             turn: truck.orientation,
-            wheels: truck.wheels.map(|w| [w.spin, w.steer, w.travel]),
+            wheels: std::array::from_fn(|i| {
+                let wheel = truck.wheels.get(i);
+                wheel.map_or([0.; 3], |w| [w.spin, w.steer, w.travel])
+            }),
         }
     }
     /// How far its parts are from there, in metres.
@@ -81,6 +85,7 @@ fn halt(bed: &mut Coupling, truck: &mut Vehicle) {
 struct Watch {
     /// Any change makes it move again.
     controls: Controls,
+    build: Arc<Build>,
     pose: Pose,
     /// Seconds since, and what the ground had borne by then, in N s.
     seconds: f64,
@@ -134,6 +139,7 @@ impl Parked {
         // The waves of the last tick have pushed it as well.
         let nudge = if rest.wet { LAPS / truck.mass() } else { NUDGE };
         let same = watch.controls == controls
+            && Arc::ptr_eq(&watch.build, &truck.build)
             && watch.pose == Pose::of(bed, truck)
             && speed(truck) < nudge * dt
             && rest.tick + 1 == bed.trace.tick
@@ -176,11 +182,15 @@ impl Parked {
     pub fn watch(&mut self, bed: &mut Coupling, truck: &mut Vehicle, controls: Controls, dt: f64) {
         let pose = Pose::of(bed, truck);
         let never = truck.carriage.is_some() || bed.map.restless;
-        let still = |w: &&mut Watch| w.controls == controls && pose.moved(&w.pose) < CREEP;
+        let still = |w: &&mut Watch| {
+            let same = w.controls == controls && Arc::ptr_eq(&w.build, &truck.build);
+            same && pose.moved(&w.pose) < CREEP
+        };
         let Some(watch) = self.0.as_mut().filter(|_| !never).filter(still) else {
             let borne = borne(bed);
             self.0 = (!never).then_some(Watch {
                 controls,
+                build: truck.build.clone(),
                 pose,
                 seconds: 0.,
                 borne,

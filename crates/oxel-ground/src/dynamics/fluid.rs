@@ -214,11 +214,12 @@ fn press(
         // The middle of the face.
         let mut at = [0.; 3];
         at[2 - 2 * axis] = 0.5 * crate::CELL * f64::from(1_u32 << level);
-        let arm = Location::at_cell(cell[0] << level, cell[1] << level)
-            .translated(at)
-            .relative_to(truck);
-        // What holds back water further away is not the truck.
-        if ours > 0. && arm[0].hypot(arm[2]) <= REACH {
+        let face = Location::at_cell(cell[0] << level, cell[1] << level).translated(at);
+        let arm = face.relative_to(truck);
+        // What holds back water further away is not the truck, nor is what another
+        // vehicle holds back beside it.
+        let near = arm[0].hypot(arm[2]) <= REACH;
+        if ours > 0. && near && crate::pressure::owner(&map.holders, face) == 0 {
             load.add(axis, 1., [p * ours, m * ours], arm);
         }
     }

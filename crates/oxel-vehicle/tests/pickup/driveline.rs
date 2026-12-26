@@ -1,7 +1,7 @@
 use oxel_systems::ground::{Contact, Ground, Strength, Surface};
 use oxel_systems::math::*;
 use oxel_vehicle::rigid::{MAX_STEP, RADIUS, STATIC_TRAVEL};
-use oxel_vehicle::{Controls, Road, Vehicle};
+use oxel_vehicle::{Controls, Road, Vehicle, Wheel};
 
 #[derive(Default)]
 struct Bed {
@@ -137,7 +137,8 @@ fn one_loaded_contact_stops_all_four_locked_rotors_in_one_step() {
         );
         let w = v.wheels[idx];
         let omega = inverse(v.orientation, v.angular_velocity);
-        let shafts = v.wheels.map(|w| w.omega - dot(w.local_axle(), omega));
+        let shaft = |w: &Wheel| w.omega - dot(w.local_axle(), omega);
+        let shafts: Vec<_> = v.wheels.iter().map(shaft).collect();
         assert!(
             shafts.iter().all(|x| (x - shafts[0]).abs() < 1e-6),
             "{idx}: {shafts:?}"

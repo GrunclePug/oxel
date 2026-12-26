@@ -6,7 +6,7 @@
 //! The tyre is a circle that its load has flattened. In front it meets the
 //! ground where the undeflected circle crosses the surface, behind it leaves
 //! where the flat part ends, since soil does not rise again.
-use super::{RADIUS, TYRE_STIFFNESS, WIDTH};
+use crate::build::Tyre;
 
 /// Where the greatest pressure lies between the lowest point and the front
 /// edge, at rest and per unit of slip. Wong and Reece (1967), compact sand.
@@ -159,22 +159,20 @@ type Row = [Footing; SLIPS.len()];
 #[derive(Clone, Copy, Debug)]
 pub struct Track {
     bed: Bed,
+    radius: f64,
+    width: f64,
+    stiffness: f64,
     /// Pressure at each station over that at the greatest depth.
     share: [[f64; STATIONS.len()]; SLIPS.len()],
     rows: [(i32, Row); 2],
 }
 
-/// Half the chord that a wheel cuts off at this depth.
-fn chord(depth: f64) -> f64 {
-    let y = depth.clamp(0., RADIUS);
-    (y * (2. * RADIUS - y)).sqrt()
-}
 fn peak(slip: f64) -> f64 {
     PEAK[0] + PEAK[1] * slip
 }
 
 impl Track {
-    pub fn new(mut bed: Bed, speed: f64) -> Self {
+    pub fn new(mut bed: Bed, speed: f64, tyre: &Tyre) -> Self {
         bed.pressure *= 1. + bed.sand * (hurried(speed) - 1.);
         let share = SLIPS.map(|slip| {
             let peak = peak(slip);
@@ -185,9 +183,17 @@ impl Track {
         });
         Self {
             bed,
+            radius: tyre.radius,
+            width: tyre.width,
+            stiffness: tyre.stiffness,
             share,
             rows: [(i32::MIN, Row::default()); 2],
         }
+    }
+    /// Half the chord that the wheel cuts off at this depth.
+    fn chord(&self, depth: f64) -> f64 {
+        let y = depth.clamp(0., self.radius);
+        (y * (2. * self.radius - y)).sqrt()
     }
     pub fn bed(&self) -> &Bed {
         &self.bed
@@ -217,6 +223,7 @@ impl Track {
 
     fn row(&self, octave: i32) -> Row {
         let load = f64::from(octave).exp2();
+        let Self { radius, width, .. } = *self;
         let Bed {
             pressure,
             sinkage,
@@ -227,22 +234,22 @@ impl Track {
             rut,
             ..
         } = self.bed;
-        let give = (load / TYRE_STIFFNESS).min(0.5 * RADIUS);
-        let back = chord(give);
+        let give = (load / self.stiffness).min(0.5 * radius);
+        let back = self.chord(give);
         let mean = |i: usize| -> f64 {
             let of = self.share[i].iter().zip(STATIONS);
             of.map(|(p, (_, w))| p * w).sum()
         };
         // Depth at which the arc carries the load on fresh ground. The logarithm of what it
         // carries is nearly straight over that of the depth.
-        let wanted = (load / (WIDTH * pressure * mean(0))).ln();
+        let wanted = (load / (width * pressure * mean(0))).ln();
         let mut z = sinkage;
         for _ in 0..6 {
-            let y = (z + give).min(RADIUS);
-            let front = chord(y);
+            let y = (z + give).min(radius);
+            let front = self.chord(y);
             let miss = n * (z / sinkage).ln() + (front + back).ln() - wanted;
-            let slope = n + z * (RADIUS - y) / (front * (front + back));
-            z = (z * (-miss / slope).clamp(-3., 3.).exp()).min(RADIUS);
+            let slope = n + z * (radius - y) / (front * (front + back));
+            z = (z * (-miss / slope).clamp(-3., 3.).exp()).min(radius);
         }
         let first = z;
         let give_way = (shear[0] + shear[1] * first).max(1e-4);
@@ -251,9 +258,9 @@ impl Track {
             let slip = SLIPS[i];
             // Grip and drag over the load at a depth.
             let forces = |depth: f64| {
-                let front = chord(depth + give);
+                let front = self.chord(depth + give);
                 // The peak presses with the load over the area, weighted by share.
-                let top = load / (WIDTH * (front + back) * mean(i));
+                let top = load / (width * (front + back) * mean(i));
                 let edge = peak(slip) * front;
                 let (mut grip, mut drag) = (0., 0.);
                 for (&(at, weight), &share) in STATIONS.iter().zip(&self.share[i]) {
@@ -271,9 +278,9 @@ impl Track {
                         drag += weight * span * (p * rise + lost);
                     }
                 }
-                [grip, drag].map(|f| f * WIDTH / load)
+                [grip, drag].map(|f| f * width / load)
             };
-            let depth = (z * dug(slip)).min(RADIUS);
+            let depth = (z * dug(slip)).min(radius);
             let [grip, deep] = forces(depth);
             let pressed = lerp(z, depth, ASIDE);
             let drag = forces(pressed)[1];

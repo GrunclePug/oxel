@@ -83,8 +83,9 @@ impl Vehicle {
         for (i, w) in v.wheels.iter_mut().enumerate() {
             w.travel = if i == 0 { ALOFT } else { 0. };
         }
-        let hub = ground.sample(x, z).height + RADIUS;
-        v.position = [x + HALF_TRACK, hub + ALOFT, z - HALF_WHEELBASE];
+        let first = v.wheels[0].mount;
+        let hub = ground.sample(x, z).height + first.tyre.radius;
+        v.position = [x - first.at[0], hub + ALOFT, z - first.at[2]];
         v.sync_wheels();
         v
     }
@@ -92,7 +93,7 @@ impl Vehicle {
     /// The axle, the motor and the dead weight for `h` seconds. What sticks to
     /// the tread weighs nothing here. Returns the impulses along the bed, N s,
     /// and about the axle, N m s, that the load cells read.
-    pub(super) fn carry(&mut self, h: f64, ground: &mut impl Road) -> [f64; 2] {
+    pub(super) fn carry<const W: usize>(&mut self, h: f64, ground: &mut impl Road) -> [f64; 2] {
         let c = self
             .carriage
             .expect("only a wheel on a carriage is carried");
@@ -100,14 +101,14 @@ impl Vehicle {
         ground.turns(self, h);
         let w = &self.wheels[0];
         let (along, speed) = c.travel.begin(c.mass(), self.velocity[2], h);
-        let (about, omega) = c.spin.begin(SPIN_INERTIA, w.omega, h);
-        let mut motion = Motion::on_carriage(along, 1. / c.mass(), about);
-        motion.q[2] = speed;
-        motion.q[6] = w.travel_rate;
-        motion.q[10] = omega;
+        let (about, omega) = c.spin.begin(w.mount.inertia, w.omega, h);
+        let mut motion = Motion::<W>::on_carriage(along, 1. / c.mass(), about);
+        motion.q.body[2] = speed;
+        motion.q.guide[0] = w.travel_rate;
+        motion.q.spin[0] = omega;
         super::water::exchange_wheel(self, &mut motion, ground, h);
         let initial = motion.q;
-        motion.q[6] += GRAVITY * h;
+        motion.q.guide[0] += GRAVITY * h;
         let mut contacts = Contacts::build(self, &motion, &initial, ground, h);
         let mut guides = std::array::from_fn(|i| Guide::loose(i, &self.wheels[i], &motion));
         for pass in 0..24 {
@@ -115,22 +116,20 @@ impl Vehicle {
         }
         contacts.send(&motion, self, ground, h);
         let read = [
-            (motion.q[2] - speed) / along,
-            (omega - motion.q[10]) / about,
+            (motion.q.body[2] - speed) / along,
+            (omega - motion.q.spin[0]) / about,
         ];
         if let Drive::Held(speed) = c.travel {
-            motion.q[2] = speed;
+            motion.q.body[2] = speed;
         }
         if let Drive::Held(omega) = c.spin {
-            motion.q[10] = omega;
+            motion.q.spin[0] = omega;
         }
         motion.store(self);
-        let still = (
-            self.position,
-            self.velocity,
-            self.wheels.map(|w| (w.omega, w.travel_rate)),
-        );
-        self.exchange_stock(ground, h);
+        let turns: [_; W] =
+            std::array::from_fn(|i| (self.wheels[i].omega, self.wheels[i].travel_rate));
+        let still = (self.position, self.velocity, turns);
+        self.exchange_stock::<W>(ground, h);
         (self.position, self.velocity, self.angular_velocity) = (still.0, still.1, [0.; 3]);
         for (w, (omega, rate)) in self.wheels.iter_mut().zip(still.2) {
             (w.omega, w.travel_rate) = (omega, rate);

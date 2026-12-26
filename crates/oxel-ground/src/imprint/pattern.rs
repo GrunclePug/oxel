@@ -86,6 +86,7 @@ impl Pattern {
                 least.fill(f32::INFINITY);
                 (&mut r.gap, least)
             });
+            let area = t.bin_area();
             // A cell of a tread is large, so go over them once.
             for row in s * t.around / n..(s + 1) * t.around / n {
                 let cells = &t.cells[row * each..][..each];
@@ -95,7 +96,7 @@ impl Pattern {
                 );
                 for (i, c) in cells.iter().enumerate() {
                     let snow = if c.snow_kg > 0. {
-                        c.snow_kg / (f64::from(c.snow_density) * Tread::BIN_AREA_M2)
+                        c.snow_kg / (f64::from(c.snow_density) * area)
                     } else {
                         0.
                     };

@@ -1,6 +1,6 @@
 [package]
 name = "oxel-vehicle"
-description = "An off-road pickup for Oxel: tyres, suspension, engine and gearbox"
+description = "Vehicles for Oxel as data: a pickup, a motorcycle and more, with tyres, springs, engine and gears"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

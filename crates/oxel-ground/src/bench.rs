@@ -246,7 +246,7 @@ mod settling {
         for (material, moisture, wait) in [
             (Material::Sand, 0.03, 0),
             (Material::Dirt, 0.35, 0),
-            (Material::Mud, 0.9, 600),
+            (Material::Mud, 0.9, 900),
         ] {
             let bed = TestBed {
                 material,

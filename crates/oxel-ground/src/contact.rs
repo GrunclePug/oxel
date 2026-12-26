@@ -9,6 +9,7 @@ use crate::{
     debris::Debris,
     ground::GroundCell,
     murk::Murk,
+    pressure::{self, owner},
 };
 use oxel_hydro::{self as water, Column, Sheet, SplashDomain, Spray, WaterDomain, WheelMemory};
 use oxel_soil::{
@@ -21,6 +22,7 @@ use oxel_systems::{
     skin::Skin,
 };
 use oxel_vehicle::{self as rig, Road, Rolling, Tread};
+use std::collections::BTreeMap;
 
 /// Snow that slipping lugs carry off, for a depth in m of snow too loose to carry them.
 /// They press with so many Pa on a share of the cell. They only polish what does. Melt water stays in the cell.
@@ -164,8 +166,15 @@ pub struct Coupling {
     /// Waves on their way over open water. The cells of `map` do not know of them.
     pub swell: oxel_sea::swell::Swell,
     pub pressure: crate::pressure::Prediction,
-    pub(crate) memory: [WheelMemory; 11],
+    /// Of each wheel by its number, and of each part of a hull by the number of the
+    /// first wheel of its vehicle and its own.
+    pub(crate) memory: Vec<WheelMemory>,
+    hulls: BTreeMap<[usize; 2], WheelMemory>,
+    /// Whose parts meet the water now, by its first wheel, and how many have.
+    pub(crate) party: usize,
     hull: usize,
+    /// The tile where a guest is while it moves.
+    pub(crate) guest: Option<Key>,
     /// Mechanical time elapsed within one finite-volume tick, in seconds.
     pub elapsed: f64,
     footprint: Vec<Bearing>,
@@ -187,7 +196,10 @@ impl Coupling {
             map,
             origin,
             trace: Diagnostics::default(),
-            memory: Default::default(),
+            memory: Vec::new(),
+            hulls: BTreeMap::new(),
+            party: 0,
+            guest: None,
             pressure: Default::default(),
             hull: 0,
             elapsed: 0.,
@@ -205,29 +217,12 @@ impl Coupling {
             skins: Default::default(),
         }
     }
-    pub fn clear_immersion(&mut self) {
-        self.memory = Default::default();
+    /// The pickup has gone somewhere else.
+    pub fn leave_water(&mut self) {
+        self.let_go(0);
         self.pressure = Default::default();
         self.trace.displaced_m3 = 0.;
         self.hull = 0;
-        for t in &mut self.map.patches {
-            if !t.active {
-                continue;
-            }
-            t.contacted = false;
-            let mut changed = CellMask::default();
-            for (i, c) in t.data.iter_mut().enumerate() {
-                if c.env.displacement != 0. {
-                    changed.mark_block(i, t.level);
-                }
-                c.env.displacement = 0.;
-                c.env.displacement_level_m = None;
-                c.env.previous_displacement = 0.;
-            }
-            if changed.any() {
-                t.touch_cells(self.map.serial, changed);
-            }
-        }
     }
     /// Clear the water held back by last tick's bodies before a project's
     /// own vehicles report their contacts.
@@ -248,16 +243,20 @@ impl Coupling {
             })
         })
     }
+    /// Lets go of the water that the vehicle whose turn it is held back in its last step.
     fn begin_pass(&mut self) {
         self.hull = 0;
         self.trace.displaced_m3 = 0.;
-        self.wet_near = self.wet_around(self.map.driver);
+        self.wet_near = self.wet_around(self.guest.unwrap_or(self.map.driver));
+        let party = self.party;
         let Atlas {
             patches,
             floats,
+            holders,
             serial,
             ..
         } = &mut self.map;
+        let shared = holders.iter().any(|h| h.first != party);
         for t in patches {
             if !std::mem::take(&mut t.contacted) {
                 continue;
@@ -267,6 +266,9 @@ impl Coupling {
                 let c = &t.data[i].env;
                 let held = [c.displacement, c.previous_displacement];
                 if held == [0.; 2] {
+                    continue;
+                }
+                if shared && owner(holders, t.point(i)) != party {
                     continue;
                 }
                 // What floats stays where its own turn has put it.
@@ -295,6 +297,57 @@ impl Coupling {
             if changed.any() {
                 t.touch_water(*serial, changed);
             }
+        }
+    }
+    /// The vehicle with this first wheel has gone somewhere else, or away. The water
+    /// closes behind it, and what its parts did there last does not count any more.
+    pub(crate) fn let_go(&mut self, first: usize) {
+        self.hulls.retain(|[party, _], _| *party != first);
+        let next = |h: &pressure::Holder| (h.first > first).then_some(h.first);
+        let last = self.map.holders.iter().filter_map(next).min();
+        let last = last.unwrap_or(first + rig::build::MOST_WHEELS);
+        for wheel in self.memory.iter_mut().take(last).skip(first) {
+            *wheel = WheelMemory::default();
+        }
+        let Atlas {
+            patches,
+            floats,
+            holders,
+            serial,
+            ..
+        } = &mut self.map;
+        for t in patches.iter_mut().filter(|t| t.active && t.contacted) {
+            let mut changed = CellMask::default();
+            for i in 0..t.data.len() {
+                let c = &t.data[i].env;
+                if c.displacement == 0. && c.previous_displacement == 0.
+                    || owner(holders, t.point(i)) != first
+                {
+                    continue;
+                }
+                let float = if t.level == 0 {
+                    floats.at(t.point(i).cell)
+                } else {
+                    None
+                };
+                changed.mark_block(i, t.level);
+                let c = &mut t.data[i].env;
+                c.displacement = float.map_or(0., |f| f.depth);
+                c.displacement_level_m = float.map(|f| f.level);
+                c.previous_displacement = 0.;
+            }
+            if changed.any() {
+                t.touch_cells(*serial, changed);
+            }
+        }
+        holders.retain(|h| h.first != first);
+    }
+    /// At the end of a tick, for vehicles that did not move in it. The pickup stays.
+    pub(crate) fn let_go_of_the_absent(&mut self) {
+        let now = self.trace.tick;
+        let gone = |h: &&pressure::Holder| h.first != 0 && h.tick != now;
+        while let Some(h) = self.map.holders.iter().find(gone).copied() {
+            self.let_go(h.first);
         }
     }
     /// Get finer cells for a contact with loose ground, and for as much around
@@ -576,11 +629,7 @@ impl Coupling {
         let near = -(-4. * wheel.tread_speed.abs() * c.dt / c.length.max(CELL)).exp_m1();
         // It takes a sheet of it along and no faster than that falls out of the way
         // behind the wheel.
-        let sheet = SHEET
-            * c.slip_speed
-                .abs()
-                .min((GRAVITY * rig::rigid::RADIUS).sqrt())
-            * c.dt
+        let sheet = SHEET * c.slip_speed.abs().min((GRAVITY * wheel.size.radius).sqrt()) * c.dt
             / c.length.max(CELL);
         let footprint = std::mem::take(&mut self.footprint);
         let mut spoils = std::mem::take(&mut self.spoils);
@@ -688,7 +737,8 @@ impl Coupling {
         for (k, spoil) in spoils.iter().enumerate() {
             let across = c.width * ((k as f64 + 0.5) / spoils.len() as f64 - 0.5);
             if let Some(home) = home {
-                self.heap(&c, centre, axle.map(|v| across * v), *spoil, home);
+                let radius = wheel.size.radius;
+                self.heap(&c, centre, axle.map(|v| across * v), *spoil, home, radius);
             }
         }
         self.spoils = spoils;
@@ -705,11 +755,11 @@ impl Coupling {
         across: [f64; 2],
         mut left: Spoil,
         home: (usize, usize),
+        radius: f64,
     ) {
-        use rig::rigid::RADIUS;
         let way = -c.slip_speed.signum();
-        let half = (0.5 * c.length).min(0.95 * RADIUS);
-        let hub = (RADIUS * RADIUS - half * half).sqrt();
+        let half = (0.5 * c.length).min(0.95 * radius);
+        let hub = (radius * radius - half * half).sqrt();
         let step = self.map.sheet(home.0).spacing();
         let slope = if left.snow.snow_kg > 0. {
             left.crumbs().rest_slope()
@@ -717,7 +767,7 @@ impl Coupling {
             self.map.sheet(home.0).data[home.1].layer.rest_slope()
         };
         // The rubber is as steep as that here.
-        let steep = RADIUS * slope / (1. + slope * slope).sqrt();
+        let steep = radius * slope / (1. + slope * slope).sqrt();
         // How far behind the hub a place lies, on the level.
         let level = c.forward[0].hypot(c.forward[2]).max(1e-9);
         let behind = |at: [f64; 3]| {
@@ -729,10 +779,10 @@ impl Coupling {
         let mut out = half + step;
         while left.volume() > 0. {
             let near = out.min(steep.max(half));
-            let rises = hub - (RADIUS * RADIUS - near * near).sqrt() + slope * (out - near);
+            let rises = hub - (radius * radius - near * near).sqrt() + slope * (out - near);
             let mut offset: [f64; 3] =
                 std::array::from_fn(|k| way * out * c.forward[k] + rises * c.normal[k]);
-            let last = behind(offset) >= RADIUS || out >= 2. * RADIUS;
+            let last = behind(offset) >= radius || out >= 2. * radius;
             offset[0] += across[0];
             offset[2] += across[1];
             let place = centre.translated(offset);
@@ -841,29 +891,33 @@ impl Coupling {
         self.map.replan |= asleep;
     }
     /// Before the first wheel meets the water in a step.
-    fn begin_wheels(&mut self, dt: f64) {
+    fn begin_wheels(&mut self, first: usize, dt: f64) {
+        self.party = first;
         self.debris.emission_offset = self.elapsed + 0.5 * dt;
         self.elapsed += dt;
         self.begin_pass();
     }
+    /// What a wheel, or else the part of a hull whose turn it is, did in the water last.
+    pub(crate) fn remembers(&mut self, wheel: Option<usize>) -> &mut WheelMemory {
+        let Some(i) = wheel else {
+            return self.hulls.entry([self.party, self.hull]).or_default();
+        };
+        if self.memory.len() <= i {
+            self.memory.resize_with(i + 1, Default::default);
+        }
+        &mut self.memory[i]
+    }
     fn immersion_pass(&mut self, r: Immersion, tread: Option<(&Tread, f64)>) -> Reaction {
         if r.wheel == Some(0) {
-            self.begin_wheels(r.dt);
+            self.begin_wheels(0, r.dt);
         }
-        let slot = match r.wheel {
-            Some(i) => i,
-            None => {
-                self.hull += 1;
-                self.hull + 3
-            }
-        };
+        self.hull += usize::from(r.wheel.is_none());
+        let mut memory = std::mem::take(self.remembers(r.wheel));
         if !self.wet_near {
-            self.memory[slot] = Default::default();
             return Default::default();
         }
-        let mut memory = std::mem::take(&mut self.memory[slot]);
         let done = plunge(&r, tread, &mut memory, self);
-        self.memory[slot] = memory;
+        *self.remembers(r.wheel) = memory;
         self.book(&r, &done);
         Reaction {
             impulse: done.0.impulse,
@@ -1065,6 +1119,16 @@ impl Ground for Coupling {
 }
 impl Road for Coupling {
     fn turns(&mut self, vehicle: &rig::Vehicle, dt: f64) {
+        let holder = pressure::Holder {
+            first: vehicle.first,
+            at: self.origin.translated(vehicle.position),
+            tick: self.trace.tick,
+        };
+        let holders = &mut self.map.holders;
+        match holders.iter_mut().find(|h| h.first == vehicle.first) {
+            Some(known) => *known = holder,
+            None => holders.push(holder),
+        }
         self.debris.raise(
             &mut self.map,
             vehicle,
@@ -1073,16 +1137,20 @@ impl Road for Coupling {
             &mut self.trace,
         );
     }
-    fn wheels<T: Send>(&self, find: impl Fn(&Self, usize) -> T + Sync) -> [T; 4] {
-        crate::workers::four(|i| crate::sunk::look(|| find(self, i)))
+    fn wheels<T: Send, const N: usize>(&self, find: impl Fn(&Self, usize) -> T + Sync) -> [T; N] {
+        crate::workers::few(|i| crate::sunk::look(|| find(self, i)))
     }
-    fn wade<T: Send>(
+    fn wades(&mut self, first: usize, dt: f64) {
+        self.begin_wheels(first, dt)
+    }
+    fn wade<T: Send, const N: usize>(
         &mut self,
+        first: usize,
         dt: f64,
         meet: impl Fn(&mut dyn Road, usize) -> T + Sync,
-    ) -> [T; 4] {
-        self.begin_wheels(dt);
-        crate::wade::all(self, meet)
+    ) -> [T; N] {
+        self.begin_wheels(first, dt);
+        crate::wade::all(self, first, meet)
     }
     fn gravel_d50(&self, x: f64, z: f64) -> f64 {
         let s = self.map.sample(self.origin.translated([x, 0., z]));
@@ -1319,7 +1387,7 @@ impl Road for Coupling {
             // Whichever part of a tyre bears, what it presses out goes past the
             // edge of the tyre.
             let (middle, half) = if c.wheel.is_some() {
-                (wheel.across, 0.5 * rig::rigid::WIDTH)
+                (wheel.across, 0.5 * wheel.size.width)
             } else {
                 (0., 0.5 * c.width)
             };
@@ -1358,8 +1426,8 @@ impl Road for Coupling {
         if self.trace.displaced_m3 == 0. {
             return Reaction::default();
         }
-        self.pressure
-            .predict(&self.map, self.origin, vehicle.position, dt)
+        let (at, first) = (vehicle.position, vehicle.first);
+        self.pressure.predict(&self.map, self.origin, at, first, dt)
     }
 }
 impl WaterDomain for Coupling {
@@ -1706,7 +1774,8 @@ mod tests {
             ..Default::default()
         };
         let wheel = Rolling {
-            tyre: rig::TyreKind::AllTerrain,
+            // The one that the pickup has on.
+            tyre: rig::TyreKind::OffRoad,
             ..Default::default()
         };
         let b = &mut w.bed;

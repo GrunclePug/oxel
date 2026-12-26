@@ -747,7 +747,7 @@ mod tests {
                     throw(MIN_TRAVEL, MAX_TRAVEL),
                     if i < 2 { steer } else { 0. },
                 );
-                w.position = add(v.position, rotate(v.orientation, w.local_position(i)));
+                w.position = add(v.position, rotate(v.orientation, w.local_position()));
                 w.orientation = towards(rotate(v.orientation, w.local_axle()));
                 if throw(0., 1.) < 0.5 {
                     let normal = unit_or(std::array::from_fn(|_| throw(-1., 1.)), [0., 1., 0.]);

@@ -7,7 +7,7 @@
 use super::{haze::Puff, *};
 use oxel_soil::{BULK_DENSITY, throw_of_dice};
 use oxel_systems::math::{cross, dot, norm, rotate};
-use oxel_vehicle::{Cargo, rigid::RADIUS};
+use oxel_vehicle::Cargo;
 
 /// Sweeping slower than this only smears the ground, m/s.
 const DRAG_ONLY: f64 = 0.5;
@@ -153,6 +153,8 @@ pub(super) struct Scoop {
     squeezed: Stones,
     /// What it has flung since dust was last raised under it, m³.
     dug: f64,
+    /// Share of the fines it has blown out of the ground it works on.
+    spent: f64,
 }
 
 impl Scoop {
@@ -207,7 +209,6 @@ impl Debris {
         moisture: f64,
         snow: Cargo,
     ) -> ([f64; 4], Cargo) {
-        // Only the pickup's own wheels throw so far.
         let Some((wheel, s)) = wheel
             .and_then(|w| Some((w, self.scoops.get_mut(w)?)))
             .filter(|(_, s)| s.share[3] > 0.)
@@ -259,10 +260,17 @@ impl Debris {
         let fastest = truck
             .wheels
             .iter()
-            .map(|w| norm(w.velocity).max((w.omega * RADIUS).abs()));
-        self.wake.roll(dt * fastest.fold(0., f64::max));
-        self.wake.speed = norm(truck.velocity);
-        for (i, w) in truck.wheels.iter().enumerate() {
+            .map(|w| norm(w.velocity).max((w.omega * w.mount.tyre.radius).abs()));
+        let wake = self.wakes.entry(truck.first).or_default();
+        wake.roll(dt * fastest.fold(0., f64::max));
+        wake.speed = norm(truck.velocity);
+        let wake = *wake;
+        let count = truck.first + truck.wheels.len();
+        if self.scoops.len() < count {
+            self.scoops.resize(count, Scoop::default());
+        }
+        for (i, w) in (truck.first..).zip(&truck.wheels) {
+            let radius = w.mount.tyre.radius;
             self.emission_offset = now;
             let axle = rotate(w.orientation, [1., 0., 0.]);
             let up = if w.grounded { w.normal } else { [0., 1., 0.] };
@@ -271,18 +279,18 @@ impl Debris {
             let way = -w.omega.signum();
             let rim = |angle: f64| {
                 let (s, c) = angle.sin_cos();
-                let arm = add(scale(up, -c * RADIUS), scale(ahead, way * s * RADIUS));
+                let arm = add(scale(up, -c * radius), scale(ahead, way * s * radius));
                 (arm, add(w.velocity, cross(scale(axle, w.omega), arm)))
             };
             let sweep = rim(0.).1;
             let slip = norm(sub(sweep, scale(up, dot(sweep, up))));
-            let travel = norm(w.velocity).max((w.omega * RADIUS).abs());
+            let travel = norm(w.velocity).max((w.omega * radius).abs());
             let seed = self.number();
             // A wheel that only drops or bounces raises nothing.
             let along = norm(sub(w.velocity, scale(up, dot(w.velocity, up))));
-            let rolls = along.max((w.omega * RADIUS).abs());
+            let rolls = along.max((w.omega * radius).abs());
             if w.grounded && w.normal_load > 0. && rolls > 1. {
-                let burst = self.wake.burst((i & 1) as u32);
+                let burst = wake.burst((i & 1) as u32);
                 // The air behind the tyre follows it part of the way.
                 let lee = add(w.position, rim(LEE).0);
                 let share = slip / rolls.max(slip);
@@ -292,7 +300,7 @@ impl Debris {
                 let puff = Puff {
                     velocity: add(drags, flung),
                     stir: norm(w.velocity),
-                    ride: self.wake.ride(),
+                    ride: wake.ride(),
                     ..Puff::new(chart, lee, [0.; 3], seed)
                 };
                 let fanned = puff.blown(0., share * share * LUG_M * w.width);
@@ -306,11 +314,11 @@ impl Debris {
                 self.powder_from(map, dt, there, norm(w.velocity), burst, puff);
             }
             if w.grounded {
-                let rolled = (w.omega * RADIUS).abs().min(dot(w.velocity, ahead).abs());
+                let rolled = (w.omega * radius).abs().min(dot(w.velocity, ahead).abs());
                 self.squeeze(map, chart, (i, w), [axle, up, ahead], rolled * dt, trace);
             }
             // Where the tyre clears the ground behind the contact.
-            let mut angle = (0.5 * w.length / RADIUS).clamp(0.05, 0.9).asin();
+            let mut angle = (0.5 * w.length / radius).clamp(0.05, 0.9).asin();
             for _ in 0..7 {
                 let p = chart.translated(add(w.position, rim(angle).0));
                 if p.local[1] > map.height(p) || angle > 1. {
@@ -323,7 +331,7 @@ impl Debris {
             // pushes it along its own normal, which is the way the tread goes, and
             // no faster than the lug comes at it. So a wheel that rolls lifts the
             // ground as little as it drags it.
-            let tangent = scale(cross(axle, arm), 1. / RADIUS);
+            let tangent = scale(cross(axle, arm), 1. / radius);
             let speed = scale(tangent, dot(speed, tangent));
             let clears = speed[1] > (2. * G * LUG_M).sqrt();
             let share = if clears { flung(slip) } else { [0.; 4] };
@@ -354,7 +362,7 @@ impl Debris {
                 trace.thrown_ns = add(trace.thrown_ns, scale(velocity, lump.mass()));
                 let tread = TreadRelease {
                     omega: w.omega,
-                    radius: RADIUS,
+                    radius,
                     extent,
                     axle,
                     tangent,
@@ -378,7 +386,7 @@ impl Debris {
                         snow_bond: bond / kg,
                         snow_grain: grain / kg,
                         source_omega: w.omega,
-                        source_radius: RADIUS,
+                        source_radius: radius,
                         source_extent: extent,
                         source_axle: axle,
                         source_tangent: tangent,
@@ -478,8 +486,8 @@ impl Debris {
         let worked = long * w.width * LUG_M;
         // New ground comes in as the wheel moves on and as it digs down.
         let new = norm(w.velocity) * dt / long + dug / worked;
-        let spent = self.spent[wheel];
-        self.spent[wheel] *= (-new).exp();
+        let spent = self.scoops[wheel].spent;
+        self.scoops[wheel].spent *= (-new).exp();
         let Some((t, k)) = map.index(at.cell) else {
             return;
         };
@@ -506,7 +514,7 @@ impl Debris {
         let fines_kg = (worked * bulk * stock / mass).min(stock);
         let all: f64 = DUST.iter().map(|d| d.1).sum();
         let [then, blown] = blow_out(spent, new, all * burst * road / fines_kg);
-        self.spent[wheel] = then;
+        self.scoops[wheel].spent = then;
         let kg = (blown * fines_kg).min(0.5 * stock) / all;
         if kg <= TRACE * dt {
             return;

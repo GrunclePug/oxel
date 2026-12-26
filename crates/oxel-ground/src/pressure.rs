@@ -111,6 +111,28 @@ impl Floats {
         all
     }
 }
+/// Who drives through the water, by the number of the first wheel, and where. What a cell
+/// holds back belongs to the nearest of them, for no two of them can be in one place.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Holder {
+    pub first: usize,
+    pub at: Location,
+    /// The tick in which it last moved.
+    pub tick: u64,
+}
+pub(crate) fn owner(holders: &[Holder], place: Location) -> usize {
+    if let [one] = holders {
+        return one.first;
+    }
+    let far = |h: &Holder| {
+        let [x, _, z] = place.relative_to(h.at);
+        x * x + z * z
+    };
+    holders
+        .iter()
+        .min_by(|a, b| far(a).total_cmp(&far(b)))
+        .map_or(0, |h| h.first)
+}
 /// What is left of `all` without a part. The sum of both was rounded.
 pub(crate) fn rest(all: f64, part: f64) -> f64 {
     let rest = all - part;
@@ -144,7 +166,8 @@ impl Load {
 /// Only cells actually borrowed by the immersion pass can carry exclusion.
 /// These cells and their immediate neighbours use the finest truck spacing.
 /// Visit each occupied/occupied face once, including across chart seams.
-fn footprint(map: &Atlas, centre: Location) -> Load {
+/// Only what the vehicle with this first wheel holds back counts.
+fn footprint(map: &Atlas, centre: Location, first: usize) -> Load {
     let mut load = Load::default();
     // The tiles lie in the order they were loaded in, which an observer has
     // a part in. A sum in that order would let the truck feel the camera.
@@ -154,6 +177,7 @@ fn footprint(map: &Atlas, centre: Location) -> Load {
         .filter(|t| t.contacted)
         .collect::<Vec<_>>();
     tiles.sort_unstable_by_key(|t| t.key);
+    let shared = map.holders.iter().any(|h| h.first != first);
     for t in tiles {
         for (i, c) in t.data.iter().enumerate() {
             if c.env.displacement == 0. {
@@ -161,6 +185,9 @@ fn footprint(map: &Atlas, centre: Location) -> Load {
             }
             debug_assert_eq!(t.level, 0);
             let p = t.point(i);
+            if shared && owner(&map.holders, p) != first {
+                continue;
+            }
             let arm = p.relative_to(centre);
             for (dx, dz, axis) in [(-1, 0, 0), (1, 0, 0), (0, -1, 1), (0, 1, 1)] {
                 let Some((j, k)) = map.index(add(p.cell, dx, dz)) else {
@@ -200,13 +227,24 @@ fn footprint(map: &Atlas, centre: Location) -> Load {
 #[derive(Default)]
 pub(crate) struct Prediction(Reaction);
 impl Prediction {
-    pub fn predict(&mut self, map: &Atlas, origin: Location, point: [f64; 3], dt: f64) -> Reaction {
-        let load = footprint(map, origin.translated(point));
+    /// The push of the water on a vehicle for `dt` seconds. That on the pickup, whose
+    /// first wheel is 0, is settled with what the water then really did.
+    pub fn predict(
+        &mut self,
+        map: &Atlas,
+        origin: Location,
+        point: [f64; 3],
+        first: usize,
+        dt: f64,
+    ) -> Reaction {
+        let load = footprint(map, origin.translated(point), first);
         let r = Reaction {
             impulse: load.force.map(|f| dt * f),
             moment: load.torque.map(|m| dt * m),
         };
-        self.record(point, r);
+        if first == 0 {
+            self.record(point, r);
+        }
         r
     }
     fn record(&mut self, point: [f64; 3], r: Reaction) {
@@ -249,7 +287,7 @@ mod tests {
                     c.env.displacement = 0.01 * ((7 * k + 3 * i) % 11) as f64;
                 }
             }
-            let l = footprint(&map, Location::new(0.7, 1.3, 0.9));
+            let l = footprint(&map, Location::new(0.7, 1.3, 0.9), 0);
             [l.force, l.torque].map(|v| v.map(f64::to_bits))
         };
         let first = load(&[0, 1, 2, 3, 4]);

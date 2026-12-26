@@ -32,13 +32,13 @@ impl Distribution {
         }
     }
     pub fn body(&self, w: &Wheel) -> Self {
-        let a = w.local_axle();
-        let f = cross(a, Y);
+        let (a, up) = (w.local_axle(), w.mount.turned(Y, w.steer));
+        let f = cross(a, up);
         let (s, c) = w.spin.sin_cos();
         self.oriented(
             a,
-            add(scale(Y, c), scale(f, s)),
-            sub(scale(f, c), scale(Y, s)),
+            add(scale(up, c), scale(f, s)),
+            sub(scale(f, c), scale(up, s)),
         )
     }
     pub fn world(&self, w: &Wheel) -> Self {
@@ -66,37 +66,46 @@ pub(super) struct Coupled {
     pub cross_inv: f64,
 }
 impl Coupled {
-    pub fn build(w: &Wheel, i: usize, d: Distribution, m: &mut Block, inv: &mut [f64; 8]) -> Self {
-        let axis = w.local_axle();
-        let [x, y, z] = w.local_position(i);
+    pub fn build<const W: usize>(
+        w: &Wheel,
+        i: usize,
+        d: Distribution,
+        m: &mut Block,
+        inv: &mut [[f64; W]; 2],
+    ) -> Self {
+        let (axis, way) = (w.local_axle(), w.mount.way);
+        let at = w.local_position();
         let h = d.first;
         let j = cross(axis, h);
-        let mix = dot(j, DOWN);
+        let mix = dot(j, way);
         let det = w.mass() * w.inertia() - mix * mix;
-        inv[i] = w.inertia() / det;
-        inv[i + 4] = w.mass() / det;
+        inv[0][i] = w.inertia() / det;
+        inv[1][i] = w.mass() / det;
         let off = -mix / det;
-        let axial = hub_row(i, w, [0.; 3], cross(h, DOWN));
-        let spin = hub_row(i, w, j, d.moment(axis));
+        let axial = hub_row::<W>(i, w, [0.; 3], cross(h, way)).body;
+        let spin = hub_row::<W>(i, w, j, d.moment(axis)).body;
         let k: [[_; 6]; 2] = [
-            std::array::from_fn(|c| axial[c] * inv[i] + spin[c] * off),
-            std::array::from_fn(|c| axial[c] * off + spin[c] * inv[i + 4]),
+            std::array::from_fn(|c| axial[c] * inv[0][i] + spin[c] * off),
+            std::array::from_fn(|c| axial[c] * off + spin[c] * inv[1][i]),
         ];
         // w.mass already includes the coating. Its first moment couples
         // the hub translation to rotation perpendicular to the axle.
-        for (col, (u, ang)) in [
-            (X, [0.; 3]),
-            ([0.; 3], [0.; 3]),
-            (Z, [0.; 3]),
-            ([0., 0., y], X),
-            ([z, 0., -x], Y),
-            ([-y, 0., 0.], Z),
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        const STILL: Vec3 = [0.; 3];
+        let ways = [
+            (X, STILL),
+            (Y, STILL),
+            (Z, STILL),
+            (STILL, X),
+            (STILL, Y),
+            (STILL, Z),
+        ];
+        for (col, (goes, ang)) in ways.into_iter().enumerate() {
+            // The hub goes with the body but for what its guide leaves free.
+            let u = add(goes, cross(ang, at));
+            let u = sub(u, scale(way, dot(u, way)));
             let a = sub(ang, scale(axis, dot(ang, axis)));
-            let extra = hub_row(i, w, cross(a, h), add(d.moment(a), cross(h, u)));
+            let turns = add(d.moment(a), cross(h, u));
+            let extra = hub_row::<W>(i, w, cross(a, h), turns).body;
             for row in 0..6 {
                 m[row][col] += extra[row] - k[0][row] * axial[col] - k[1][row] * spin[col];
             }
@@ -119,10 +128,15 @@ impl Vehicle {
     /// Canonical momenta per unit hub mass and spin inertia, in a frame
     /// translating with velocity origin. Rotating the spindle conserves
     /// these two generalized momenta, even when the coating is eccentric.
-    pub(in crate::rigid) fn joint_speeds(&self, origin: Vec3) -> ([f64; 4], [f64; 4]) {
-        let down = rotate(self.orientation, DOWN);
-        let mut a = self.wheels.map(|w| dot(down, sub(w.velocity, origin)));
-        let mut b = self.wheels.map(|w| w.omega);
+    pub(in crate::rigid) fn joint_speeds<const W: usize>(&self, origin: Vec3) -> [[f64; W]; 2] {
+        let mut a = std::array::from_fn(|i| {
+            let w = &self.wheels[i];
+            dot(
+                rotate(self.orientation, w.mount.way),
+                sub(w.velocity, origin),
+            )
+        });
+        let mut b = std::array::from_fn(|i| self.wheels[i].omega);
         for (i, w) in self.wheels.iter().enumerate() {
             let Some(d) = self.distribution(i) else {
                 continue;
@@ -134,11 +148,11 @@ impl Vehicle {
                 inverse(self.orientation, self.angular_velocity),
                 w.omega,
             );
-            a[i] += dot(cross(vel, d.first), DOWN) / w.mass();
-            b[i] = (SPIN_INERTIA * w.omega + dot(axis, add(d.moment(vel), cross(d.first, u))))
+            a[i] += dot(cross(vel, d.first), w.mount.way) / w.mass();
+            b[i] = (w.mount.inertia * w.omega + dot(axis, add(d.moment(vel), cross(d.first, u))))
                 / w.inertia();
         }
-        (a, b)
+        [a, b]
     }
 }
 
@@ -148,36 +162,36 @@ pub(super) struct Rates {
     pub guide_accel: f64,
     pub spin_accel: f64,
 }
-impl Motion {
+impl<const W: usize> Motion<W> {
     pub(super) fn rates(&self, i: usize, w: &Wheel, omega: Vec3) -> Rates {
-        let mut hub = add(
-            [self.q[0], self.q[1], self.q[2]],
-            cross(omega, w.local_position(i)),
-        );
+        let [x, y, z, ..] = self.q.body;
+        let way = w.mount.way;
+        let mut hub = add([x, y, z], cross(omega, w.local_position()));
         let mut r = Rates {
-            guide_speed: self.q[6 + i],
-            spin_speed: self.q[10 + i],
-            guide_accel: dot(hub, cross(omega, DOWN)),
+            guide_speed: self.q.guide[i],
+            spin_speed: self.q.spin[i],
+            guide_accel: dot(hub, cross(omega, way)),
             spin_accel: 0.,
         };
         if let Some(c) = &self.coupled {
             if c[i].coat.inertia[0][0] + c[i].coat.inertia[2][2] == 0. {
                 return r;
             }
-            hub[1] = -r.guide_speed;
+            hub = sub(hub, scale(way, dot(hub, way)));
+            hub = add(hub, scale(way, r.guide_speed));
             let axis = w.local_axle();
             let rot = rotor(axis, omega, r.spin_speed);
             let d = c[i].coat;
             let j = d.moment(rot);
             let dh = cross(rot, d.first);
             let hxa = cross(axis, d.first);
-            r.guide_speed += dot(dh, DOWN) / w.mass();
+            r.guide_speed += dot(dh, way) / w.mass();
             r.spin_speed += (dot(axis, add(j, cross(d.first, hub)))
-                - w.coating_kg * RADIUS.powi(2) * r.spin_speed)
+                - w.coating_kg * w.mount.tyre.radius.powi(2) * r.spin_speed)
                 / w.inertia();
             // Partial derivatives of kinetic energy w.r.t. travel and
             // relative spin angle at fixed generalized velocity.
-            r.guide_accel += dot(dh, cross(omega, DOWN)) / w.mass();
+            r.guide_accel += dot(dh, cross(omega, way)) / w.mass();
             r.spin_accel = (dot(hub, cross(rot, hxa)) + dot(rot, cross(axis, j))) / w.inertia();
         }
         r

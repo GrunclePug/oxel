@@ -1,7 +1,14 @@
 //! What a ground gives to a truck beyond what it gives to everybody.
 use super::{Cargo, Tread, TyreKind, Vehicle, bed};
-use oxel_systems::ground::{Contact, Ground, Immersion, Reaction, Strength};
-use oxel_systems::math::Vec3;
+use crate::build::Tyre;
+use oxel_systems::{
+    Body, Froth, Push,
+    ground::{
+        Contact, Ground, Immersion, Jet, Reaction, Strength, Surface, Underside, Wave, Waves,
+    },
+    math::Vec3,
+    skin::Skin,
+};
 
 pub(super) const DEFAULT_GRAVEL_D50: f64 = 0.0187;
 /// Pressures in Pa at which a bed is asked for its strength, around those under
@@ -12,6 +19,8 @@ pub const PLATE_PRESSURES: [f64; 2] = [5e4, 1e5];
 #[derive(Default, Clone, Copy, Debug, PartialEq)]
 pub struct Rolling {
     pub tyre: TyreKind,
+    /// How large it is.
+    pub size: Tyre,
     /// Middle of the wheel and its axle.
     pub hub: Vec3,
     pub axle: Vec3,
@@ -44,9 +53,9 @@ pub trait Road: Ground {
     fn roll(&mut self, contact: Contact, _rolling: Rolling, _tread: Option<&Tread>) {
         self.apply(contact)
     }
-    /// The answers of `find` for the four wheels. It only reads the ground,
-    /// so a ground with threads to spare can ask for all four at once.
-    fn wheels<T: Send>(&self, find: impl Fn(&Self, usize) -> T + Sync) -> [T; 4]
+    /// The answers of `find` for each wheel. It only reads the ground,
+    /// so a ground with threads to spare can ask for all of them at once.
+    fn wheels<T: Send, const W: usize>(&self, find: impl Fn(&Self, usize) -> T + Sync) -> [T; W]
     where
         Self: Sized,
     {
@@ -100,19 +109,124 @@ pub trait Road: Ground {
     fn immerse_tread(&mut self, request: Immersion, _tread: &Tread, _spin: f64) -> Reaction {
         self.immerse(request)
     }
-    /// Let the four wheels `meet` the water, each by its number. All of them find it
+    /// The wheels of the vehicle whose first one has this number are about to meet the
+    /// water for a step.
+    fn wades(&mut self, _first: usize, _dt: f64) {}
+    /// Let the wheels `meet` the water, each by its place on the vehicle. All of them find it
     /// as it is before any of them moves it, so none comes first, and a ground with
     /// threads to spare can let them meet it at once.
-    fn wade<T: Send>(&mut self, _dt: f64, meet: impl Fn(&mut dyn Road, usize) -> T + Sync) -> [T; 4]
+    fn wade<T: Send, const W: usize>(
+        &mut self,
+        first: usize,
+        dt: f64,
+        meet: impl Fn(&mut dyn Road, usize) -> T + Sync,
+    ) -> [T; W]
     where
         Self: Sized,
     {
+        self.wades(first, dt);
         std::array::from_fn(|i| meet(self, i))
     }
     /// One additional world-space impulse (N s, N m s) on the sprung
-    /// body about vehicle.position. All eleven immersion queries see this
+    /// body about vehicle.position. All other immersion queries see this
     /// same pose, before traction, braking and suspension projection.
     fn finish_immersion(&mut self, _vehicle: &Vehicle, _dt: f64) -> Reaction {
         Reaction::default()
+    }
+}
+
+/// A road that somebody lends, for a vehicle that only gets a `dyn Road`. Its wheels
+/// meet the ground one after the other.
+pub struct Lent<'a>(pub &'a mut dyn Road);
+impl Ground for Lent<'_> {
+    fn sample(&self, x: f64, z: f64) -> Surface {
+        self.0.sample(x, z)
+    }
+    fn height(&self, x: f64, z: f64) -> f64 {
+        self.0.height(x, z)
+    }
+    fn loaded(&self, x: f64, z: f64, pressure: f64, width: f64) -> f64 {
+        self.0.loaded(x, z, pressure, width)
+    }
+    fn rut(&self, x: f64, z: f64) -> f64 {
+        self.0.rut(x, z)
+    }
+    fn strength(&self, x: f64, z: f64, pressure: f64, width: f64) -> Option<Strength> {
+        self.0.strength(x, z, pressure, width)
+    }
+    fn apply(&mut self, contact: Contact) {
+        self.0.apply(contact)
+    }
+    fn apply_shape(&mut self, contact: Contact, shape: &Underside) {
+        self.0.apply_shape(contact, shape)
+    }
+    fn press(
+        &mut self,
+        who: u64,
+        skin: &Skin,
+        bodies: &[Body],
+        due: &[Push],
+        dt: f64,
+    ) -> Vec<Push> {
+        self.0.press(who, skin, bodies, due, dt)
+    }
+    fn immerse(&mut self, rod: Immersion) -> Reaction {
+        self.0.immerse(rod)
+    }
+    fn stir(&mut self, point: Vec3, impulse: Vec3) -> Vec3 {
+        self.0.stir(point, impulse)
+    }
+    fn peel(&mut self, jet: &Jet) -> Vec3 {
+        self.0.peel(jet)
+    }
+    fn breathe(&mut self, point: Vec3, velocity: Vec3, air_m3: f64, largest_m: f64) {
+        self.0.breathe(point, velocity, air_m3, largest_m)
+    }
+    fn froth(&mut self, from: Vec3, to: Vec3, radius: f64, froth: Froth) {
+        self.0.froth(from, to, radius, froth)
+    }
+    fn wave(&self, x: f64, z: f64) -> Wave {
+        self.0.wave(x, z)
+    }
+    fn waves(&mut self) -> Option<&mut dyn Waves> {
+        self.0.waves()
+    }
+}
+impl Road for Lent<'_> {
+    fn turns(&mut self, vehicle: &Vehicle, dt: f64) {
+        self.0.turns(vehicle, dt)
+    }
+    fn roll(&mut self, contact: Contact, rolling: Rolling, tread: Option<&Tread>) {
+        self.0.roll(contact, rolling, tread)
+    }
+    fn loading(&self, x: f64, z: f64, pressure: f64, width: f64) -> f64 {
+        self.0.loading(x, z, pressure, width)
+    }
+    fn bed(&self, x: f64, z: f64, width: f64) -> Option<bed::Bed> {
+        self.0.bed(x, z, width)
+    }
+    fn exchange(&mut self, request: Cargo) -> Cargo {
+        self.0.exchange(request)
+    }
+    fn mineral_density(&self) -> [f64; 4] {
+        self.0.mineral_density()
+    }
+    fn mineral_fractions(&self, x: f64, z: f64) -> Option<[f64; 4]> {
+        self.0.mineral_fractions(x, z)
+    }
+    fn gravel_d50(&self, x: f64, z: f64) -> f64 {
+        self.0.gravel_d50(x, z)
+    }
+    fn oncoming_water(&mut self, request: Immersion) -> [f64; 2] {
+        self.0.oncoming_water(request)
+    }
+    fn immerse_tread(&mut self, request: Immersion, tread: &Tread, spin: f64) -> Reaction {
+        self.0.immerse_tread(request, tread, spin)
+    }
+    fn wades(&mut self, first: usize, dt: f64) {
+        self.0.wades(first, dt)
+    }
+    fn finish_immersion(&mut self, vehicle: &Vehicle, dt: f64) -> Reaction {
+        self.0.finish_immersion(vehicle, dt)
     }
 }

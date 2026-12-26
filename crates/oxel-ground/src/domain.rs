@@ -378,19 +378,29 @@ impl Domain {
         };
         *self.tick.graph.edit(&self.tick.ports.air) = Field::new(law);
     }
+    /// Sets the pickup on its wheels, out of the water if it lies in a lake.
     pub fn rescue(&mut self) {
-        self.bed.map.serial += 1;
-        self.placements += 1;
-        self.bed.clear_immersion();
-        self.truck.rescue(&self.bed);
-        self.show_pickup();
+        let [x, z] = self.truck.dry(&self.bed);
+        let at = self.bed.origin.translated([x, 0., z]);
+        self.relocate(at, self.truck.yaw());
+    }
+    /// The vehicle whose first wheel has this number is about to be set down somewhere
+    /// else. The water closes where it was, and its wheels meet that of the new place as
+    /// if they had never been in any.
+    pub fn let_go(&mut self, first: usize) {
+        self.bed.let_go(first);
+    }
+    /// The pickup drives on with other numbers, see
+    /// [`Vehicle::rebuild`](rig::Vehicle::rebuild).
+    pub fn rebuild(&mut self, build: std::sync::Arc<rig::Build>) {
+        self.truck.rebuild(build);
     }
     /// Relocation places the tyres on the current bed. It is never called by
     /// ordinary driving, collision response or chart changes.
     pub fn relocate(&mut self, at: Location, yaw: f64) {
         self.bed.map.serial += 1;
         self.placements += 1;
-        self.bed.clear_immersion();
+        self.bed.leave_water();
         self.bed.origin = chart(at);
         self.bed.map.activate(at, self.observer.unwrap_or(at));
         let [x, _, z] = at.relative_to(self.bed.origin);
@@ -518,7 +528,7 @@ impl Domain {
         self.truck = Vehicle {
             tyre: t.tyre,
             carriage: t.carriage,
-            ..Vehicle::default()
+            ..Vehicle::new(t.build.clone())
         };
         self.relocate(at, yaw);
         Some(what)
@@ -707,46 +717,49 @@ impl Domain {
             orientation: t.orientation,
             velocity: t.velocity,
             angular_velocity: t.angular_velocity,
-            wheels: t.wheels.map(|w| WheelPose {
-                patches: w.patches.map(|p| crate::PatchPlane {
-                    point: origin.translated(p.point),
-                    normal: p.normal,
-                    forward: p.forward,
-                    length: p.length,
-                    width: p.width,
-                    centre_offset: p.centre_offset,
-                    compression: p.compression,
-                    load: p.load,
-                }),
-                position: origin.translated(w.position),
-                point: origin.translated(w.point),
-                velocity: w.velocity,
-                orientation: w.orientation,
-                normal: w.normal,
-                omega: w.omega,
-                spin: w.spin,
-                steering: w.steer,
-                travel: w.travel,
-                compression: w.deflection,
-                load: w.normal_load,
-                pressure: w.pressure,
-                slip: w.slip,
-                grounded: w.grounded,
-                radius: rig::rigid::RADIUS,
-                width: rig::rigid::WIDTH,
-                tractive_force: w.tractive_force,
-                lateral_force: w.lateral_force,
-                torque: w.torque,
-                sinkage: w.sinkage,
-                coating: w.coverage,
-                material: match w.material {
-                    0 => Material::Asphalt,
-                    1 => Material::Gravel,
-                    2 => Material::Sand,
-                    3 => Material::Dirt,
-                    5 => Material::Snow,
-                    _ => Material::Mud,
-                },
+            wheels: std::array::from_fn(|i| {
+                let w = &t.wheels[i];
+                WheelPose {
+                    patches: w.patches.map(|p| crate::PatchPlane {
+                        point: origin.translated(p.point),
+                        normal: p.normal,
+                        forward: p.forward,
+                        length: p.length,
+                        width: p.width,
+                        centre_offset: p.centre_offset,
+                        compression: p.compression,
+                        load: p.load,
+                    }),
+                    position: origin.translated(w.position),
+                    point: origin.translated(w.point),
+                    velocity: w.velocity,
+                    orientation: w.orientation,
+                    normal: w.normal,
+                    omega: w.omega,
+                    spin: w.spin,
+                    steering: w.steer,
+                    travel: w.travel,
+                    compression: w.deflection,
+                    load: w.normal_load,
+                    pressure: w.pressure,
+                    slip: w.slip,
+                    grounded: w.grounded,
+                    radius: w.mount.tyre.radius,
+                    width: w.mount.tyre.width,
+                    tractive_force: w.tractive_force,
+                    lateral_force: w.lateral_force,
+                    torque: w.torque,
+                    sinkage: w.sinkage,
+                    coating: w.coverage,
+                    material: match w.material {
+                        0 => Material::Asphalt,
+                        1 => Material::Gravel,
+                        2 => Material::Sand,
+                        3 => Material::Dirt,
+                        5 => Material::Snow,
+                        _ => Material::Mud,
+                    },
+                }
             }),
         }
     }
@@ -1059,7 +1072,7 @@ mod tread_tests {
         }
         w.truck.sync_wheels();
         let grids = w.truck.treads.clone();
-        let spins = w.truck.wheels.map(|x| x.spin);
+        let spins: Vec<_> = w.truck.wheels.iter().map(|x| x.spin).collect();
         let inventory = w.inventory();
         for at in [
             Some(Location::at_cell(-(1 << 94), 1 << 99)),

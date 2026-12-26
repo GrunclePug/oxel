@@ -3,6 +3,7 @@
 //! face. Ordinary grades are physical.
 use oxel_systems::ground::{Contact, Ground, Strength, Surface};
 use oxel_systems::math::*;
+use oxel_vehicle::fleet::pickup::TYRE;
 use oxel_vehicle::rigid::{
     CORNER_WEIGHT, HALF_WHEELBASE, PLATE_PRESSURES, RADIUS, TYRE_STIFFNESS, WIDTH,
     bed::{Bed, Track},
@@ -96,7 +97,7 @@ fn pressure_front_is_charged_once_but_external_grade_is_unchanged() {
             }
             .bed(0., 0., WIDTH)
             .unwrap();
-            let footing = Track::new(bed, plain.hub_speed).footing(plain.normal_load, s);
+            let footing = Track::new(bed, plain.hub_speed, &TYRE).footing(plain.normal_load, s);
             // A tyre alone loses 0.01 of its load.
             let drag = footing.resistance(0., s > 0.);
             let expected = d * (footing.grip.copysign(s) - drag - 0.01);

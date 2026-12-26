@@ -75,6 +75,8 @@ struct Touch {
     radius: f64,
     lug: f64,
     angle: f64,
+    /// Width of the tyre, over which its tread runs.
+    wide: f64,
     /// How far the tread slides over a point while it lies on it, across and
     /// along, and how soft the ground makes an edge. In cells of the tread.
     slide: [f64; 2],
@@ -104,6 +106,7 @@ impl Touch {
             speed: mix(self.speed, to.speed),
             amp: mix(self.amp, to.amp),
             radius: mix(self.radius, to.radius),
+            wide: near.wide,
             lug: near.lug,
             angle: mix(self.angle, to.angle),
             slide: both(self.slide, to.slide),
@@ -412,6 +415,8 @@ impl Imprints {
         contact.width = contact.width.clamp(0., REACH);
         contact.length = contact.length.clamp(0., REACH);
         let mut at = at;
+        // A vehicle that drives like the pickup keeps time as it does.
+        let rolls = wheel.axle != [0.; 3] && at > 0.;
         if let Some(w) = contact.wheel.filter(|&w| self.guest || w >= TRUCK) {
             // The pickup hands out its treads at the end of a tick. A guest's
             // is only here now.
@@ -425,20 +430,22 @@ impl Imprints {
                 .iter()
                 .rev()
                 .find(|n| n.shape.is_none() && n.contact.wheel == Some(w));
-            at = last.map_or(contact.dt, |n| {
-                if is_beside(&wheel, contact.dt, n) {
-                    n.at
-                } else {
-                    n.at + contact.dt
-                }
-            });
+            if !rolls {
+                at = last.map_or(contact.dt, |n| {
+                    if is_beside(&wheel, contact.dt, n) {
+                        n.at
+                    } else {
+                        n.at + contact.dt
+                    }
+                });
+            }
         }
         self.keep(Note {
             contact,
             wheel,
             centre,
             at,
-            radius: rig::rigid::RADIUS,
+            radius: wheel.size.radius,
             shape: None,
         });
     }
@@ -521,7 +528,8 @@ impl Imprints {
         // Where each wheel stood in this tick, one after the other.
         let mut wheels = Vec::with_capacity(tracks.len());
         for (&w, track) in &mut tracks {
-            let own = !self.guest && w < TRUCK;
+            let rolls = |n: &Note| n.contact.wheel == Some(w) && n.wheel.axle != [0.; 3];
+            let own = !self.guest && w < TRUCK || notes.iter().any(rolls);
             let moments = moments(&notes, w, own, dt);
             if !moments.is_empty()
                 && let Some(t) = tread(w)
@@ -825,7 +833,7 @@ fn roll(
             let Some(relief) = p.map(|p| if t.snow { &p.no_snow } else { &p.full }) else {
                 return [0., t.mark, share];
             };
-            let u = (0.5 + a / rig::rigid::WIDTH) * across - 0.5;
+            let u = (0.5 + a / t.wide) * across - 0.5;
             let v = (t.angle - b / t.radius) * around / TAU - 0.5;
             let g = relief.envelope(u, v, t.slide[0], t.slide[1], t.soft);
             let crest = if t.lug > 0. {
@@ -965,7 +973,7 @@ fn moments(notes: &[Note], w: usize, own: bool, dt: f64) -> Vec<Note> {
 }
 
 /// One print from the contacts of a wheel at one moment: the most loaded patch,
-/// carrying the total load, and that of the pickup anchored below the hub. Bed
+/// carrying the total load, and that of a vehicle anchored below the hub. Bed
 /// hit points can lie on either shoulder and jump fore and aft between steps;
 /// the contact angle is carried to the anchor along the rolled arc.
 fn merge(same: &[&Note], own: bool) -> Note {
@@ -976,7 +984,7 @@ fn merge(same: &[&Note], own: bool) -> Note {
     n.contact.normal_load = same.iter().map(|m| m.contact.normal_load).sum();
     let (c, wheel) = (&mut n.contact, &mut n.wheel);
     if own && wheel.axle != [0.; 3] {
-        c.width = rig::rigid::WIDTH;
+        c.width = wheel.size.width;
         let [fx, fz] = horizontal(c.forward);
         let d: [f64; 3] = std::array::from_fn(|k| c.point[k] - wheel.hub[k]);
         let a = d[0] * fz - d[2] * fx;
@@ -984,7 +992,7 @@ fn merge(same: &[&Note], own: bool) -> Note {
         let r = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2] - a * a)
             .max(0.)
             .sqrt();
-        n.radius = r.clamp(0.5 * rig::rigid::RADIUS, rig::rigid::RADIUS);
+        n.radius = r.clamp(0.5 * wheel.size.radius, wheel.size.radius);
         n.centre = n.centre.translated([-a * fz - b * fx, 0., a * fx - b * fz]);
         wheel.patch_angle += b / n.radius;
     }
@@ -1004,7 +1012,7 @@ fn touch(n: &Note, p: Option<&Pattern>, r: Response) -> Touch {
         * r.plastic
         * if h > r.deep { r.deep / h } else { 1. };
     let row = TAU * n.radius / p.map_or(256, |p| p.around) as f64;
-    let col = rig::rigid::WIDTH / p.map_or(1, |p| p.across) as f64;
+    let col = n.wheel.size.width / p.map_or(1, |p| p.across) as f64;
     // A ground point stays under the patch for length / hub speed. The
     // tread slides over it by the slip velocity during that time.
     let dwell = c.length / c.hub_speed.abs().max(0.3);
@@ -1025,6 +1033,7 @@ fn touch(n: &Note, p: Option<&Pattern>, r: Response) -> Touch {
         speed: c.hub_speed.hypot(c.lateral_speed),
         amp,
         radius: n.radius,
+        wide: n.wheel.size.width,
         lug: h,
         angle: n.wheel.patch_angle,
         slide,

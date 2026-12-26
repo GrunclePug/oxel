@@ -3,8 +3,8 @@
 mod stock;
 use super::dynamics::Distribution;
 use super::*;
+use crate::build::Tyre;
 use std::f64::consts::TAU;
-use std::sync::OnceLock;
 
 const AROUND: usize = 448;
 const ACROSS: usize = 32;
@@ -36,12 +36,15 @@ pub struct TreadCell {
 }
 
 /// Row-major ring. Bin j * across + i has centre angle (j + 0.5) TAU /
-/// around, and width coordinate ((i + 0.5) / across - 0.5) WIDTH. The
+/// around, and width coordinate ((i + 0.5) / across - 0.5) width. The
 /// negative-X wheels already include the asset's X and Z reflection.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tread {
     pub around: usize,
     pub across: usize,
+    /// Of the tyre that it runs around, m.
+    pub radius: f64,
+    pub width: f64,
     /// Zero on shared empty wheels. Changes on material edits or reset,
     /// never in response to motion, a read, or elapsed time.
     pub revision: u64,
@@ -59,14 +62,13 @@ pub struct Tread {
 }
 
 impl Tread {
+    /// Of a bin on the tyre of the pickup.
     pub const BIN_AREA_M2: f64 = TAU * RADIUS * WIDTH / (N as f64);
-
-    fn clean(tyre: TyreKind, wheel: usize) -> &'static Self {
-        static MESHES: [OnceLock<Tread>; 10] = [const { OnceLock::new() }; 10];
-        MESHES[2 * tyre as usize + wheel % 2]
-            .get_or_init(|| Self::from_asset(tyre, wheel.is_multiple_of(2)))
+    /// Of one of its bins in m².
+    pub fn bin_area(&self) -> f64 {
+        TAU * self.radius * self.width / (N as f64)
     }
-    fn from_asset(tyre: TyreKind, mirror: bool) -> Self {
+    pub(super) fn from_asset(tyre: TyreKind, mirror: bool, size: &Tyre) -> Self {
         let mut cells: Box<[_]> = RELIEF
             .as_chunks::<2>()
             .0
@@ -102,9 +104,11 @@ impl Tread {
             c.recess_m = (h * (hi - c.relief_m as f64 / max).clamp(0., 1.)) as f32;
         }
         Self {
-            front: front(&cells),
+            front: front(&cells, size.radius),
             around: AROUND,
             across: ACROSS,
+            radius: size.radius,
+            width: size.width,
             revision: 0,
             sector_revision: [0; stock::SECTORS],
             kind: tyre,
@@ -116,8 +120,8 @@ impl Tread {
     }
 }
 /// All steps up from one row to the next over the area of the tread.
-fn front(cells: &[TreadCell]) -> f64 {
-    let row = TAU * RADIUS / AROUND as f64;
+fn front(cells: &[TreadCell], radius: f64) -> f64 {
+    let row = TAU * radius / AROUND as f64;
     let steps = (0..N).map(|k| {
         let next = &cells[(k + ACROSS) % N];
         f64::from(cells[k].recess_m - next.recess_m).max(0.)
@@ -132,11 +136,14 @@ impl Tread {
     }
 }
 impl Vehicle {
+    fn clean_tread(&self, wheel: usize) -> &Tread {
+        self.moulds[wheel].clean(self.tyre, self.wheels[wheel].right())
+    }
     /// Borrow a wheel without copying a texture into the pose stream.
     pub fn tread(&self, wheel: usize) -> &Tread {
         self.treads[wheel]
             .as_deref()
-            .unwrap_or_else(|| Tread::clean(self.tyre, wheel))
+            .unwrap_or_else(|| self.clean_tread(wheel))
     }
 }
 
@@ -178,28 +185,41 @@ impl Rolling {
             }
             return;
         };
-        let clean = Tread::clean(self.tyre, wheel);
+        let Tyre {
+            radius,
+            width,
+            stiffness,
+            ..
+        } = self.size;
+        let shelf;
+        let grid = match tread {
+            Some(tread) => tread,
+            None => {
+                shelf = Mould::of(&self.size);
+                shelf.clean(self.tyre, wheel.is_multiple_of(2))
+            }
+        };
         // A compressed lug bears the full stress. A recessed part carries
         // load in proportion to the compression left after closing its gap.
         // Integrate the relief over each bin so a sparse terrain lattice
         // does not sample only the same small subset of lugs.
-        let deflection = load.normal_load.max(0.) / TYRE_STIFFNESS;
+        let deflection = load.normal_load.max(0.) / stiffness;
         let unfilled = if tread.is_some() {
             1.
         } else {
             1. - self.coverage.clamp(0., 1.)
         };
         let remaining = |k: usize| {
-            let h = clean.cells[k].recess_m as f64;
-            tread.map_or(h, |t| (h - t.cells[k].depth_m as f64).max(0.))
+            let cell = &grid.cells[k];
+            (cell.recess_m as f64 - cell.depth_m as f64).max(0.)
         };
         let mut weights = [0.; LIMIT * LIMIT];
         let mut mx = 0.;
         let mut mz = 0.;
-        let sx = (load.width / (nx as f64 * WIDTH / ACROSS as f64))
+        let sx = (load.width / (nx as f64 * width / ACROSS as f64))
             .ceil()
             .clamp(1., 8.) as usize;
-        let sz = (load.length / (nz as f64 * TAU * RADIUS / AROUND as f64))
+        let sz = (load.length / (nz as f64 * TAU * radius / AROUND as f64))
             .ceil()
             .clamp(1., 12.) as usize;
         // The axial sites repeat at every angular row. Resolve the two
@@ -208,7 +228,7 @@ impl Rolling {
         let sites = &mut sites[..nx * sx];
         for (k, site) in sites.iter_mut().enumerate() {
             let x = load.width * centre(k, nx * sx);
-            let u = ((0.5 + (x + self.across) / WIDTH) * ACROSS as f64 - 0.5)
+            let u = ((0.5 + (x + self.across) / width) * ACROSS as f64 - 0.5)
                 .clamp(0., (ACROSS - 1) as f64);
             let i = u as usize;
             *site = (i, (i + 1).min(ACROSS - 1), u.fract());
@@ -220,7 +240,7 @@ impl Rolling {
         for j in 0..nz {
             for b in 0..sz {
                 let along = load.length * centre(j * sz + b, nz * sz);
-                let angle = self.patch_angle - (along / RADIUS).clamp(-1., 1.).asin();
+                let angle = self.patch_angle - (along / radius).clamp(-1., 1.).asin();
                 let v = (angle * (AROUND as f64 / TAU) - 0.5).rem_euclid(AROUND as f64);
                 let start = v as usize % AROUND;
                 let next = (start + 1) % AROUND;
