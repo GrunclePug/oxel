@@ -61,6 +61,7 @@ pub struct Patch {
     /// Share of a load at the depth of the hull that a wave feels, and the
     /// depth it holds for.
     reach: Vec<f32>,
+    known: Vec<f32>,
     reached: f64,
     /// What is left after a step in the cells nearest to the edge.
     fade: Vec<f32>,
@@ -102,6 +103,7 @@ impl Patch {
             lines: vec![],
             turn: vec![[0.; 3]; n * n],
             reach: vec![1.; n * n],
+            known: vec![],
             reached: 0.,
             fade: vec![],
             shared: false,
@@ -271,7 +273,8 @@ impl Patch {
             let back = if k > 0. { s / ratio } else { G * dt };
             [c as f32, (s * ratio) as f32, back as f32]
         };
-        let all = alike(n, self.cell, one);
+        let mut known = vec![];
+        let all = alike(&mut known, n, self.cell, one);
         self.turn.clear();
         self.turn.extend(all);
     }
@@ -284,7 +287,7 @@ impl Patch {
         }
         self.reached = self.sunk;
         let sunk = self.sunk;
-        let all = alike(self.n, self.cell, |k| {
+        let all = alike(&mut self.known, self.n, self.cell, |k| {
             let x = k * sunk;
             if x > 1e-6 {
                 ((1. - (-x).exp()) / x) as f32
@@ -517,8 +520,12 @@ impl Patch {
             );
             *corner -= windows as i64 * self.n as i64;
         }
-        self.was = self.was.map(|p| p - by);
-        self.sum -= by * self.count as f64;
+        self.shift(-by);
+    }
+    /// The hull counts from another point of its own, further on by `by`.
+    pub(crate) fn shift(&mut self, by: DVec3) {
+        self.was = self.was.map(|p| p + by);
+        self.sum += by * self.count as f64;
     }
     /// Largest height of the surface over still water, m.
     pub fn roughest(&self) -> f64 {
@@ -545,12 +552,18 @@ impl Patch {
 
 /// Something for each wave of a square that hangs on its number alone. Eight waves have
 /// the same, so it is asked an eighth as often.
-fn alike<T: Copy>(n: usize, cell: f64, of: impl Fn(f64) -> T) -> impl Iterator<Item = T> {
+/// `known` is room for one of each kind.
+fn alike<T: Copy>(
+    known: &mut Vec<T>,
+    n: usize,
+    cell: f64,
+    of: impl Fn(f64) -> T,
+) -> impl Iterator<Item = T> {
     let place = |a: usize, b: usize| b * (b + 1) / 2 + a;
-    let known: Vec<T> = (0..=n / 2)
-        .flat_map(|b| (0..=b).map(move |a| (a as f64).hypot(b as f64)))
-        .map(|k| of(k * 2. * PI / (n as f64 * cell)))
-        .collect();
+    let all = (0..=n / 2).flat_map(|b| (0..=b).map(move |a| (a as f64).hypot(b as f64)));
+    known.clear();
+    known.extend(all.map(|k| of(k * 2. * PI / (n as f64 * cell))));
+    let known = &*known;
     (0..n * n).map(move |i| {
         let [a, b] = [i % n, i / n].map(|k| k.min(n - k));
         known[place(a.min(b), a.max(b))]

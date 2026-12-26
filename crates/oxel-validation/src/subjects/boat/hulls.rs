@@ -314,6 +314,7 @@ pub fn roll() -> Rows {
     out.push(("roll.gz".into(), worst));
     // Water that lies free in the same box, against water frozen in place.
     let water = Well {
+        drains: 0.,
         back: 0.,
         front: 8.,
         half: 1.5,

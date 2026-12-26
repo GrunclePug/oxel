@@ -5,19 +5,15 @@ use crate::fin::Fin;
 use crate::foil::{G, RHO};
 use crate::hull::{Hull, Wet};
 use crate::prop::{Inflow, Propeller, Wake};
+use crate::tuning::{Engine, Helm, Mount};
 use crate::waves::{Among, Patch};
 use glam::{DQuat, DVec3};
 use oxel_ground::burn::piston::{Made, Make, Motor, Pedal};
 use oxel_ground::systems::Air;
 use std::sync::Arc;
 
-/// Drag of the oil in the gearcase on a shaft that nothing drives, N m, by
-/// assumption. It stops one in the air within ten seconds.
-const OIL: f64 = 2.;
-/// Share of the torque that comes through the gear, by assumption.
+/// Share of the torque that comes through a gear, by assumption.
 pub(crate) const GEARS: f64 = 0.97;
-/// K of the exhaust in the hub, where cooling water has joined it, by assumption.
-const HUB: f64 = 353.;
 
 /// Engine, shaft and propeller on a leg that may turn, tilt or stay fixed.
 #[derive(Clone, Debug)]
@@ -51,11 +47,27 @@ pub struct Drive {
     /// Plate over the propeller that keeps air out: height over the hub, and
     /// how much further the air has to go round it, m.
     pub plate: [f64; 2],
+    /// How the leg hangs, with its weight and drag.
+    pub mount: Mount,
+    /// Share of the torque that comes through the gear.
+    pub gears: f64,
+    /// Drag of the oil on a shaft that nothing drives, N m.
+    pub oil: f64,
+    /// Of the exhaust in the hub, K.
+    pub hot: f64,
+    /// How fast the throttle opens and closes, full strokes a second.
+    pub rates: [f64; 2],
+    /// Speed of the engine below which the gear takes hold, rad/s.
+    pub shifts: f64,
+    /// Times the speed of blades that turn the wrong way at which the engine takes them.
+    pub revs: f64,
     /// Speed of the propeller, rad/s, positive ahead.
     pub spin: f64,
     pub throttle: f64,
     /// 1, 0 or -1.
     pub gear: f64,
+    /// Somebody asked for a gear that cannot take hold yet.
+    pub waits: bool,
     /// How far the leg swings aft and up about its pivot, rad.
     pub tilt: f64,
     /// How far the ground has kicked the leg up on its pin beyond that, and
@@ -66,6 +78,8 @@ pub struct Drive {
     /// which brakes the shaft, N m.
     pub struck: [DVec3; 2],
     pub ploughs: f64,
+    /// How much more the water resists the blades for each rad/s more, N m s.
+    pub stiff: f64,
     /// What the shaft gained in the last step beside that, rad/s2.
     pub gain: f64,
     /// Hold this speed, whatever torque it takes.
@@ -77,6 +91,8 @@ pub struct Drive {
 /// A space inside the hull that holds water.
 #[derive(Clone, Copy, Debug)]
 pub struct Well {
+    /// Area of the scuppers in its floor, m2.
+    pub drains: f64,
     pub back: f64,
     pub front: f64,
     pub half: f64,
@@ -102,7 +118,25 @@ impl Well {
         let x = lean(self.half, sx).clamp(-self.half, self.half);
         let z = lean(long, sz).clamp(-long, long);
         let y = self.floor + 0.5 * deep + 0.5 * (x * sx + z * sz);
+        // On its side the water lies against the side, not over it.
+        let y = y.clamp(self.floor, self.rim);
         DVec3::new(x, y, mid + z)
+    }
+    /// Depth of the water at its back end. It runs there when the stern lies lower.
+    fn astern(&self, body: &Body) -> f64 {
+        let up = body.turn.inverse() * DVec3::Y;
+        let long = self.front - self.back;
+        let deep = self.volume / (2. * self.half * long);
+        // How much the water rises towards the bow, over the floor.
+        let slope = -up.z / up.y.max(0.1);
+        if 0.5 * long * slope.abs() <= deep {
+            deep - 0.5 * long * slope
+        } else if slope < 0. {
+            // A wedge against the transom.
+            (2. * deep * long * -slope).sqrt()
+        } else {
+            0.
+        }
     }
 }
 
@@ -158,16 +192,6 @@ pub struct Exchange {
     /// Water that came aboard, m3, with the place it came over the side.
     pub taken: Vec<(DVec3, f64)>,
 }
-/// Of an outboard: mass, how far its centre lies aft of the pin, inertia about
-/// the pin, and what its shock absorber takes, kg, m, kg m2, N m s.
-const LEG: [f64; 4] = [230., 0.35, 60., 400.];
-
-/// Drag of a gearcase over its frontal area: a streamlined body with the blunt
-/// end that the exhaust leaves through. Spray of a strut that pierces the
-/// surface, over its thickness squared (both Hoerner 1965).
-const CASE: f64 = 0.2;
-const SPRAY: f64 = 0.24;
-
 /// The same impulse with its moment about the origin of the world.
 fn about_origin(at: DVec3, k: &Six) -> Six {
     let f = DVec3::new(k[0], k[1], k[2]);
@@ -185,6 +209,7 @@ impl Drive {
         hub: DVec3,
         pivot: DVec3,
     ) -> Self {
+        let (engine, helm) = (Engine::default(), Helm::default());
         Self {
             crank: make.idle,
             make,
@@ -202,6 +227,13 @@ impl Drive {
             fins: vec![],
             front: 0.,
             plate: [0.; 2],
+            mount: Mount::default(),
+            gears: GEARS,
+            oil: engine.oil,
+            hot: engine.exhaust,
+            rates: [helm.opens, helm.closes],
+            shifts: helm.shift,
+            revs: helm.revs,
             spin: 0.,
             throttle: 0.,
             gear: 1.,
@@ -209,6 +241,8 @@ impl Drive {
             kick: [0.; 2],
             struck: [DVec3::ZERO; 2],
             ploughs: 0.,
+            stiff: 0.,
+            waits: false,
             gain: 0.,
             fixed: None,
             thrust: 0.,
@@ -229,18 +263,22 @@ impl Drive {
             fins: self.fins,
             front: self.front,
             plate: self.plate,
+            mount: self.mount,
+            gears: self.gears,
+            oil: self.oil,
+            hot: self.hot,
+            rates: self.rates,
+            shifts: self.shifts,
+            revs: self.revs,
             // The dogs let go, so that crank and shaft find a speed for both.
             dogs: 0.,
             ..old
         }
     }
-    /// Inertia of a leg with its engine about the pin, kg m2.
-    pub(crate) const INERTIA: f64 = LEG[2];
     /// Moment about the pin that keeps the leg down: its weight, and thrust ahead.
     /// Astern a hook holds it, N m.
     pub(crate) fn holds(&self) -> f64 {
-        let [mass, lever, ..] = LEG;
-        mass * G * lever + self.thrust.max(0.) * (self.pivot - self.hub).y
+        self.mount.weight * G * self.mount.lever + self.thrust.max(0.) * (self.pivot - self.hub).y
     }
     /// It hangs on its pin alone.
     pub(crate) fn swings(&self) -> bool {
@@ -248,33 +286,46 @@ impl Drive {
     }
     /// Inertia of the engine behind its gear, at the propeller, kg m2.
     fn engine(&self) -> f64 {
-        GEARS * self.make.inertia * self.ratio.powi(2)
+        self.gears * self.make.inertia * self.ratio.powi(2)
     }
     /// Inertia of all that turns with the propeller, at the propeller, kg m2.
     pub fn turning(&self) -> f64 {
         self.shaft + if self.dogs == 0. { 0. } else { self.engine() }
     }
     /// Somebody holds the lever at `wanted`, from full astern at -1 to full ahead
-    /// at 1, for `dt` seconds. The gear waits until the engine is fast enough to
-    /// take the shaft along, and until the shaft has come down, or the water would stall it.
+    /// at 1, for `dt` seconds. The gear waits until the blades have come down, and until the
+    /// engine is fast enough to take them along, or the water would stall it.
     pub fn lever(&mut self, wanted: f64, dt: f64) {
         let way = if wanted.abs() < 0.05 {
             0.
         } else {
             wanted.signum()
         };
-        let slow = self.spin.abs() * self.ratio < 100.;
+        let blades = self.spin.abs() * self.ratio;
+        // The water may turn them the other way.
+        let against = self.spin * way < 0.;
         let engine = self.engine();
-        let along = self.crank * engine / (self.shaft + engine);
-        if way == 0. || slow && self.motor.fires && self.motor.carries(&self.make, along) {
-            self.gear = way;
+        let back = if against { blades * self.shaft } else { 0. };
+        let along = (self.crank * engine - back) / (self.shaft + engine);
+        // Then the engine has to come up to more turns first, or they would stop it.
+        let slow = !against || blades < self.shifts;
+        let ready = !against || self.crank > (self.revs * blades).min(0.6 * self.make.limit);
+        if way == 0. {
+            self.gear = 0.;
+        } else if self.gear != way {
+            let holds = self.motor.fires && self.motor.carries(&self.make, along);
+            // Out of the old one at once, whatever the water does with the blades.
+            self.gear = if slow && holds && ready { way } else { 0. };
         }
+        self.waits = self.gear != way;
         let open = if self.gear == way {
             wanted.abs().min(1.)
+        } else if self.motor.fires && slow {
+            wanted.abs().min(0.5)
         } else {
             0.
         };
-        self.throttle += (open - self.throttle).clamp(-4. * dt, 2.5 * dt);
+        self.throttle += (open - self.throttle).clamp(-self.rates[1] * dt, self.rates[0] * dt);
     }
     /// Turns crank and shaft on against the torque that the water takes.
     fn turn(&mut self, load: f64, h: f64) {
@@ -302,15 +353,22 @@ impl Drive {
             self.crank = self.spin * ratio * self.dogs;
         }
         let pedal = Pedal {
-            gas: if free { 0. } else { self.throttle },
+            gas: if free && !self.waits {
+                0.
+            } else {
+                self.throttle
+            },
             on: true,
             starter: free && !self.motor.carries(&self.make, self.crank),
         };
         let (make, was) = (&self.make, self.crank);
         self.made = self.motor.step(make, pedal, self.motor.air, was, h);
         if free {
-            let slow = self.spin - h / self.shaft * load;
-            let oil = h / self.shaft * OIL;
+            // The shaft alone is so light that the water would throw it to and fro in
+            // explicit steps, and it would push the boat with nothing to drive it.
+            let water = (load - self.ploughs) / (self.shaft / h + self.stiff);
+            let slow = self.spin - water - h / self.shaft * self.ploughs;
+            let oil = h / self.shaft * self.oil;
             self.spin = slow - slow.clamp(-oil, oil);
             self.crank = self.motor.turn(make, was, |_| 0., h);
         } else {
@@ -318,16 +376,24 @@ impl Drive {
             // Whichever side drives, the gear takes its part.
             let behind = |w: f64| {
                 let out = (self.shaft * (w - was) / (ratio * h) + load * self.dogs) / ratio;
-                if out > 0. { out / GEARS } else { out * GEARS }
+                if out > 0. {
+                    out / self.gears
+                } else {
+                    out * self.gears
+                }
             };
             self.crank = self.motor.turn(make, was, behind, h);
             self.spin = self.crank / ratio * self.dogs;
         }
     }
-    /// Exhaust in m3/s that leaves through the hub.
-    pub fn exhaust(&self) -> f64 {
+    /// Exhaust in m3/s that leaves through the hub, which lies `depth` below the water.
+    /// What the opening above the water takes at the pressure of that depth does not.
+    pub fn exhaust(&self, depth: f64) -> f64 {
         let air = &self.motor.air;
-        (self.made.air + self.made.fuel) * air.gas * HUB / air.pressure
+        let all = (self.made.air + self.made.fuel) * air.gas * self.hot / air.pressure;
+        let dense = air.pressure / (air.gas * self.hot);
+        let above = self.mount.relief * (2. * RHO * G * depth.max(0.) / dense).sqrt();
+        (all - above).max(0.)
     }
     /// The lowest point of the leg, in axes of the hull.
     pub fn lowest(&self, wheel: f64) -> DVec3 {
@@ -338,6 +404,10 @@ impl Drive {
             .min_by(|a, b| a.y.total_cmp(&b.y));
         self.pivot + self.lean(wheel) * (tip.unwrap_or(self.hub) - self.pivot)
     }
+    /// How far the leg is swung out in all, rad.
+    pub fn swung(&self) -> f64 {
+        self.mount.trim + self.tilt + self.kick[0]
+    }
     /// Turn of the leg against the hull.
     pub fn lean(&self, wheel: f64) -> DQuat {
         let steer = if self.steers {
@@ -345,7 +415,7 @@ impl Drive {
         } else {
             DQuat::IDENTITY
         };
-        steer * DQuat::from_rotation_x(self.tilt + self.kick[0])
+        steer * DQuat::from_rotation_x(self.swung())
     }
 }
 
@@ -459,7 +529,7 @@ impl Vessel {
             // The torque of the shaft turns the hull the other way.
             let m = -axis * (d.prop.hand * load.torque) - side * load.bend[1] + up * load.bend[0];
             add(&mut out, 1., &[0., 0., 0., m.x, m.y, m.z]);
-            (d.thrust, d.torque) = (load.thrust, load.torque);
+            (d.thrust, d.torque, d.stiff) = (load.thrust, load.torque, load.stiff);
             d.turn(load.torque, h);
             let mut push = force;
             for fin in &d.fins {
@@ -474,13 +544,14 @@ impl Vessel {
                 let over = depth - (fin.root - d.hub).y;
                 if over < 0. && depth > 0. {
                     let thick = fin.thick * fin.chord.length();
-                    let drag = -axis * (0.5 * RHO * SPRAY * thick * thick * along * along.abs());
+                    let drag =
+                        -axis * (0.5 * RHO * d.mount.spray * thick * thick * along * along.abs());
                     push += drag;
                     add(&mut out, 1., &wrench(arm, drag));
                 }
             }
             if depth > 0. {
-                let drag = -axis * (0.5 * RHO * CASE * d.front * along * along.abs());
+                let drag = -axis * (0.5 * RHO * d.mount.case * d.front * along * along.abs());
                 push += drag;
                 add(&mut out, 1., &wrench(arm, drag));
             }
@@ -555,10 +626,20 @@ impl Vessel {
                     self.exchange.taken.push((p, more));
                 }
             }
+            let deep = w.astern(body);
+            let foot = body.at + about(DVec3::new(0., w.floor, w.back));
+            let head = foot.y + deep - level(foot);
+            if deep > 0. && head > 0. {
+                // A sharp opening lets 0.6 of its area through.
+                let off = 0.6 * w.drains * (2. * G * head.min(deep)).sqrt() * h;
+                w.volume = (w.volume - off).max(0.);
+            }
             if w.volume > 1e-6 {
+                // A hull that leans holds less, and upside down nothing.
+                let holds = (turn * DVec3::Y).y.max(0.);
                 w.volume = w
                     .volume
-                    .min(2. * w.half * (w.front - w.back) * (w.rim - w.floor));
+                    .min(2. * w.half * (w.front - w.back) * (w.rim - w.floor) * holds);
                 let arm = about(w.centre(body));
                 add(
                     &mut weight,
@@ -572,8 +653,9 @@ impl Vessel {
         (0..self.drives.len()).for_each(|i| add(&mut struck, 1., &self.carried(i)));
         for d in self.drives.iter_mut().filter(|d| d.steers) {
             let lift = d.struck[1].dot(turn * d.lean(self.wheel) * DVec3::X);
-            let rate = (LEG[2] * d.kick[1] + h * (lift - d.holds())) / (LEG[2] + h * LEG[3]);
-            let angle = (d.kick[0] + rate * h).clamp(0., (1.2 - d.tilt).max(0.));
+            let rate = (d.mount.inertia * d.kick[1] + h * (lift - d.holds()))
+                / (d.mount.inertia + h * d.mount.damper);
+            let angle = (d.kick[0] + rate * h).clamp(0., (1.2 - d.mount.trim - d.tilt).max(0.));
             d.kick = [angle, (angle - d.kick[0]) / h];
         }
         add(&mut out, 1., &struck);

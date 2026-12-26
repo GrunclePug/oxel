@@ -4,6 +4,7 @@
 //! propeller that digs brakes its engine.
 use crate::{
     body::{Six, add, times, wrench},
+    designs,
     prop::Propeller,
     vessel::{Drive, Vessel},
 };
@@ -25,17 +26,35 @@ pub(crate) struct Wing {
     /// Over the chord.
     pub thick: f64,
 }
+/// How far behind the transom a pin at it has the middle of the leg, m.
+const MIDDLE: f64 = 0.45;
+/// Between the tips of the blades and the plate over them, m.
+pub(crate) const OVER: f64 = 0.03;
+/// Radius of the gearcase over the diameter of the propeller.
+pub(crate) const CASE: f64 = 0.15;
+/// How deep the skeg reaches below the shaft, over the diameter of the propeller.
+pub(crate) const SKEG: f64 = 0.55;
+
+/// A place along the leg, which is longer and thicker behind a larger propeller.
+pub(crate) fn along(z: f64, k: f64) -> f64 {
+    (z + MIDDLE) * k - MIDDLE
+}
 /// Skeg and leg of an outboard with a propeller of this diameter. The skeg is as
 /// thin as a hand is wide long, which is what cuts into a bed.
 pub(crate) fn wings(diameter: f64) -> [Wing; 2] {
-    let hub = -0.5 * diameter - 0.03;
+    let hub = -0.5 * diameter - OVER;
+    let k = diameter / designs::FIRST_PROPELLER;
+    let end = |y: f64, chord: f64, nose: f64| [y, chord * k, along(nose, k)];
     [
         Wing {
-            ends: [[hub - 0.55 * diameter, 0.1, -0.36], [hub, 0.24, -0.32]],
+            ends: [
+                end(hub - SKEG * diameter, 0.1, -0.36),
+                end(hub, 0.24, -0.32),
+            ],
             thick: 0.09,
         },
         Wing {
-            ends: [[hub, 0.25, -0.31], [0.03, 0.3, -0.35]],
+            ends: [end(hub, 0.25, -0.31), end(OVER, 0.3, -0.35)],
             thick: 0.2,
         },
     ]
@@ -68,21 +87,30 @@ fn closed(ribs: &[Vec<DVec3>], pitch: f64) -> Form {
 /// Skeg, leg, gearcase and the plate over the blades, about the pin.
 fn leg(drive: &Drive) -> Form {
     let d = drive.prop.diameter;
-    let base = dvec3(0., drive.pivot.y, drive.pivot.z);
-    let still = [0., 0., 0., 1.];
-    let shift = |x: f64, y: f64, z: f64| (dvec3(x, y, z) - base).to_array();
-    let r = 0.15 * d;
-    let case = [
-        [0.95 * r, -0.5],
-        [r, -0.47],
-        [r, -0.4],
-        [0.8 * r, -0.34],
-        [0.45 * r, -0.29],
-        [0., -0.27],
-    ];
+    let k = d / designs::FIRST_PROPELLER;
+    // The hub lies where a pin at the transom would have it, and deeper on a longer shaft.
     let hub = drive.hub.y;
-    let mut all = Form::round(&case, 0.05).moved(still, shift(0., hub, 0.));
-    all = all.plus(Form::block([0.19, 0.012, 0.4], 0.07).moved(still, shift(0., -0.006, -0.57)));
+    let drop = hub + 0.5 * d + OVER;
+    let base = dvec3(
+        0.,
+        drive.pivot.y - drop,
+        (drive.pivot - drive.hub).z - MIDDLE,
+    );
+    let still = [0., 0., 0., 1.];
+    let along = |z: f64| along(z, k);
+    let shift = |x: f64, y: f64, z: f64| (dvec3(x, y, z) - base).to_array();
+    let r = CASE * d;
+    let case = [
+        [0.95 * r, along(-0.5)],
+        [r, along(-0.47)],
+        [r, along(-0.4)],
+        [0.8 * r, along(-0.34)],
+        [0.45 * r, along(-0.29)],
+        [0., along(-0.27)],
+    ];
+    let mut all = Form::round(&case, 0.05).moved(still, shift(0., hub - drop, 0.));
+    let plate = Form::block([0.19 * k, 0.012, 0.4 * k], 0.07);
+    all = all.plus(plate.moved(still, shift(0., -0.006, along(-0.57))));
     for Wing { ends, thick } in wings(d) {
         let ribs = ends.map(|[y, chord, nose]| {
             (0..8)
@@ -205,7 +233,7 @@ impl Vessel {
             let gain = times(&mobility, &six);
             let turn = vector(&gain, 3)
                 + if swings {
-                    pin * (pin.dot(moment) / Drive::INERTIA)
+                    pin * (pin.dot(moment) / d.mount.inertia)
                 } else {
                     DVec3::ZERO
                 };
@@ -215,7 +243,7 @@ impl Vessel {
         let gained = self.gained(Some(i), dt);
         let [v, w] = [vector(&gained, 0), vector(&gained, 3)];
         let back = if swings {
-            -pin * (d.holds() / Drive::INERTIA * dt)
+            -pin * (d.holds() / d.mount.inertia * dt)
         } else {
             DVec3::ZERO
         };

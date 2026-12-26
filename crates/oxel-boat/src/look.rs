@@ -5,9 +5,10 @@
 use crate::{
     craft::Pose,
     designs,
-    limbs::{Wing, foil, wings},
+    limbs::{CASE, OVER, Wing, along, foil, wings},
     prop::Propeller,
     shapes::Workboat,
+    vessel::{Drive, Vessel},
 };
 use glam::{DQuat, DVec2, DVec3, dvec2, dvec3};
 use oxel_ground::Location;
@@ -57,6 +58,9 @@ const GLASS: Paint = Paint([0.012, 0.018, 0.022], 0.06, 0.);
 const COWL: Paint = Paint([0.028, 0.030, 0.034], 0.22, 0.1);
 const STEEL: Paint = Paint([0.55, 0.55, 0.56], 0.25, 1.);
 const RING: Paint = Paint([0.78, 0.16, 0.02], 0.6, 0.);
+
+/// From the transom to the pin of an engine that is clamped on it, m.
+const CLAMP: f64 = 0.15;
 
 impl Shape {
     fn corner(&mut self, p: DVec3, n: DVec3, paint: Paint) -> u32 {
@@ -256,8 +260,9 @@ fn mirror(p: DVec3, side: f64) -> DVec3 {
     dvec3(p.x * side, p.y, p.z)
 }
 
-/// The hull with everything that is welded to it.
-fn hull(lines: &Workboat) -> Shape {
+/// The hull with everything that is welded to it. Its engines stand up to `reach` from
+/// the middle and `hang` behind the transom.
+fn hull(lines: &Workboat, [reach, hang]: [f64; 2]) -> Shape {
     let mut s = Shape::default();
     const N: usize = 48;
     let at = |i: usize| lines.length * i as f64 / N as f64;
@@ -387,9 +392,10 @@ fn hull(lines: &Workboat) -> Shape {
         0.02,
         METAL,
     );
+    let wide = reach + 0.45;
     s.boxed(
-        dvec3(-1.0, 0.24, -0.16),
-        dvec3(1.0, 0.66, 0.02),
+        dvec3(-wide, 0.16, -CLAMP - hang),
+        dvec3(wide, 0.66, 0.02),
         0.03,
         METAL,
     );
@@ -632,18 +638,36 @@ fn house(s: &mut Shape) {
     }
 }
 
-/// An outboard about its pivot, without the propeller.
-fn engine() -> Shape {
+/// How much larger the engine is than the one the boat is made with, as a length.
+pub fn size(drive: &Drive) -> f64 {
+    (drive.make.size / designs::FIRST_ENGINE).cbrt()
+}
+/// An outboard about its pivot, without the propeller. What is above the water grows with
+/// the engine, the leg with its propeller.
+fn engine(drive: &Drive) -> Shape {
     let mut s = Shape::default();
-    let d = designs::FIRST_PROPELLER;
-    let plate = 0.5 * d + 0.03;
+    let d = drive.prop.diameter;
+    let plate = 0.5 * d + OVER;
+    let leg = d / designs::FIRST_PROPELLER;
+    // The plate lies deeper on a longer shaft, and a bracket reaches back to one that
+    // is set back.
+    let drop = drive.hub.y + plate;
+    let big = size(drive);
     // From the hull to the pivot.
-    let base = dvec3(0., 0.3, -0.15);
+    let base = dvec3(0., drive.pivot.y, -CLAMP);
     let p = |x: f64, y: f64, z: f64| dvec3(x, y, z) - base;
+    // About the middle of the clamp, which stays where it is.
+    let clamp = dvec2(0.6, -0.19);
+    let grown = |y: f64, z: f64| {
+        let q = clamp + (dvec2(y, z) - clamp) * big;
+        p(0., q.x, q.y)
+    };
+    // Under the water everything lies about the shaft of the propeller.
+    let below = |q: DVec3| dvec3(q.x * leg, q.y + drop, along(q.z, leg));
     // Cowling, higher at the back, with a light band.
     let aft = -0.52;
     let tone = |q: DVec3| {
-        if (0.70..0.745).contains(&(q.y + base.y)) {
+        if (0.70..0.745).contains(&(clamp.x + (q.y + base.y - clamp.x) / big)) {
             METAL
         } else {
             COWL
@@ -664,7 +688,7 @@ fn engine() -> Shape {
     ];
     let rows: Vec<_> = rows
         .iter()
-        .map(|&(y, x, z, back)| (p(0., y, aft + back), dvec2(x, z), 3.4))
+        .map(|&(y, x, z, back)| (grown(y, aft + back), dvec2(x, z) * big, 3.4))
         .collect();
     s.stack(&rows, tone);
     // Trunk down to the leg.
@@ -676,8 +700,15 @@ fn engine() -> Shape {
     ];
     let rows: Vec<_> = rows
         .iter()
+        .enumerate()
         .rev()
-        .map(|&(y, x, z, at)| (p(0., y, at), dvec2(x, z), 2.4))
+        .map(|(i, &(y, x, z, at))| {
+            // From the size of the engine at its top to that of the leg at its foot.
+            let t = i as f64 / 3.;
+            let foot = below(dvec3(0., y, at));
+            let middle = grown(y, at).lerp(foot - base, t);
+            (middle, dvec2(x, z) * (big + (leg - big) * t), 2.4)
+        })
         .collect();
     s.stack(&rows, |_| COWL);
     // Bracket.
@@ -705,7 +736,10 @@ fn engine() -> Shape {
             .iter()
             .map(|&[y, chord, nose]| {
                 (0..24)
-                    .map(|k| p(0., 0., 0.) + foil(-TAU * k as f64 / 24., y, chord, nose, thick))
+                    .map(|k| {
+                        let round = foil(-TAU * k as f64 / 24., y, chord, nose, thick);
+                        round + DVec3::Y * drop - base
+                    })
                     .collect()
             })
             .collect();
@@ -714,7 +748,7 @@ fn engine() -> Shape {
     }
     let fin: Vec<DVec3> = [(0.03, -0.36), (0.1, -0.45), (0.105, -0.72), (0.06, -0.78)]
         .iter()
-        .map(|(x, z)| p(*x, 0., *z))
+        .map(|(x, z)| below(dvec3(*x, 0., *z)) - base)
         .collect();
     let mut flat = fin.clone();
     flat.extend(fin.iter().rev().map(|q| dvec3(-q.x, q.y, q.z)));
@@ -729,17 +763,17 @@ fn engine() -> Shape {
     };
     s.plate(&over, COWL);
     s.plate(&under, COWL);
-    let r = 0.15 * d;
+    let r = CASE * d;
     s.turned(
-        p(0., hub, -0.27),
+        below(dvec3(0., hub, -0.27)) - base,
         DVec3::NEG_Z,
         &[
             [0., 0.],
-            [0.02, 0.45 * r],
-            [0.07, 0.8 * r],
-            [0.13, r],
-            [0.2, r],
-            [0.23, 0.95 * r],
+            [0.02 * leg, 0.45 * r],
+            [0.07 * leg, 0.8 * r],
+            [0.13 * leg, r],
+            [0.2 * leg, r],
+            [0.23 * leg, 0.95 * r],
         ],
         COWL,
     );
@@ -835,17 +869,26 @@ fn lid(lines: &Workboat) -> Shape {
     s
 }
 
-/// The shapes of the first boat: hull, engine, the two propellers, lid.
-pub fn shapes() -> Vec<Shape> {
-    let boat = designs::first(false);
+/// The shapes of a boat like the first one with whatever drives it: hull, engine, the
+/// propeller for each hand, lid.
+pub fn shapes_of(boat: &Vessel) -> Vec<Shape> {
     let lines = &designs::FIRST;
-    vec![
-        hull(lines),
-        engine(),
-        propeller(&boat.drives[0].prop),
-        propeller(&boat.drives[1].prop),
-        lid(lines),
-    ]
+    let drives = &boat.drives;
+    let reach = drives.iter().map(|d| d.pivot.x.abs()).fold(0., f64::max);
+    let back = -CLAMP - drives[0].pivot.z;
+    let mut all = vec![hull(lines, [reach, back.max(0.)]), engine(&drives[0])];
+    all.extend([1., -1.].map(|hand| {
+        propeller(&Propeller {
+            hand,
+            ..drives[0].prop.clone()
+        })
+    }));
+    all.push(lid(lines));
+    all
+}
+/// Those of the first boat as it is made.
+pub fn shapes() -> Vec<Shape> {
+    shapes_of(&designs::first(false))
 }
 
 /// Where each shape is when the boat is at `pose`.
@@ -856,18 +899,16 @@ pub fn parts(pose: &Pose) -> Vec<Part> {
         turn: pose.turn,
     };
     let mut out = vec![hull(0)];
-    for (i, side) in [1., -1.].into_iter().enumerate() {
-        let leg = pose.legs[i];
-        let (pivot, hub) = designs::first_engine(side);
+    for leg in pose.legs.iter().flatten() {
         let lean = DQuat::from_rotation_y(-leg.steer) * DQuat::from_rotation_x(leg.tilt);
         out.push(Part {
             shape: 1,
-            at: pose.place(pivot),
+            at: pose.place(leg.pivot),
             turn: pose.turn * lean,
         });
         out.push(Part {
-            shape: 2 + i,
-            at: pose.place(pivot + lean * (hub - pivot)),
+            shape: if leg.hand > 0. { 2 } else { 3 },
+            at: pose.place(leg.pivot + lean * (leg.hub - leg.pivot)),
             turn: pose.turn * lean * DQuat::from_rotation_z(leg.shaft % (2. * PI)),
         });
     }

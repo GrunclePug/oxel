@@ -5,7 +5,7 @@ use crate::{
     designs,
     foil::G,
     limbs,
-    tuning::Tuning,
+    tuning::{Hull, MOST, Steps, Tuning},
     vessel::Vessel,
     waves::Patch,
 };
@@ -45,7 +45,8 @@ pub struct Pose {
     pub spin: DVec3,
     /// Centre of mass in axes of the hull, from the keel at the stern.
     pub centre: DVec3,
-    pub legs: [Leg; 2],
+    /// From port to starboard.
+    pub legs: [Option<Leg>; MOST],
 }
 /// An outboard: how far its leg turns and tilts, and the angle its propeller
 /// has turned by.
@@ -54,6 +55,12 @@ pub struct Leg {
     pub steer: f64,
     pub tilt: f64,
     pub shaft: f64,
+    /// Its pin and the hub of its propeller with the leg straight down, in axes of
+    /// the hull.
+    pub pivot: DVec3,
+    pub hub: DVec3,
+    /// 1 for a propeller that turns clockwise seen from behind, -1 for the other way.
+    pub hand: f64,
 }
 impl Pose {
     /// A point of the hull in the world.
@@ -72,14 +79,16 @@ impl Pose {
             spin: mix(self.spin, next.spin),
             centre: mix(self.centre, next.centre),
             legs: std::array::from_fn(|i| {
-                let (a, b) = (self.legs[i], next.legs[i]);
+                let b = next.legs[i]?;
+                let a = self.legs[i].unwrap_or(b);
                 let mix = |a: f64, b: f64| a + (b - a) * share;
                 // Shafts turn by more than half a turn in a tick, never by less.
-                Leg {
+                Some(Leg {
                     steer: mix(a.steer, b.steer),
                     tilt: mix(a.tilt, b.tilt),
                     shaft: mix(a.shaft, b.shaft),
-                }
+                    ..b
+                })
             }),
         }
     }
@@ -90,16 +99,20 @@ impl Pose {
 pub struct Gauges {
     /// Over ground, ahead, m/s.
     pub speed: f64,
-    /// Of each engine, turns a minute.
-    pub rpm: [f64; 2],
+    /// Mean of the engines, turns a minute.
+    pub rpm: f64,
+    /// 1 ahead, -1 astern and 0 for out of gear.
+    pub gear: f64,
     /// The load stopped an engine. It starts again out of gear.
     pub stalled: bool,
     /// Bow up and port side up, degrees.
     pub trim: f64,
     pub heel: f64,
     pub draught: f64,
-    /// Under the keel at the stern, m.
+    /// Under the keel, or under an engine that hangs lower, m.
     pub clearance: f64,
+    /// How far the engines are tilted up, degrees.
+    pub tilt: f64,
     /// Share of the propellers that runs in air.
     pub air: f64,
     /// The bed bears some of the weight.
@@ -179,12 +192,8 @@ const FINE: f64 = swell::CELLS[0];
 /// takes, so that no wave moves in memory.
 const LATTICE: i128 = 5;
 const WINDOW: i128 = 1280;
-/// How far a leg swings when it is all the way up, rad.
-const RAISED: f64 = 1.1;
 /// Where the names of boats begin among all that the ground meets: "boat".
 const DOCK: u64 = 0x626f_6174 << 32;
-/// Steps of the hull in a second.
-const RATE: f64 = 120.;
 
 /// A boat in a world. Set `controls` before each tick.
 pub struct Boat {
@@ -192,10 +201,10 @@ pub struct Boat {
     pub vessel: Vessel,
     tuning: Tuned<Tuning>,
     /// What of it is built into the vessel.
-    fitted: u64,
+    seen: u64,
     /// Its coordinates count from here.
     origin: Location,
-    shafts: [f64; 2],
+    shafts: Vec<f64>,
     clearance: f64,
     fuel: f64,
     /// Seconds without anything that moves. At rest it costs a look at the
@@ -209,8 +218,12 @@ pub struct Boat {
     deep: DVec3,
     /// Sheets of spray so far.
     thrown: u32,
-    /// Ticks in which it may have thrown some.
+    /// Times at which it may have thrown some.
     step: u32,
+    /// Time since the last of them, s, and what left each station to port and to
+    /// starboard since then, m3.
+    gathers: f64,
+    gathered: Vec<[f64; 2]>,
     picture: Option<Wake>,
     /// Energy that each line across the hull has torn out of the flow since it last
     /// left foam, J, and how long ago that was, s. Then that of each drive in this
@@ -218,24 +231,27 @@ pub struct Boat {
     torn: Vec<[f64; 2]>,
     /// The same for the water from below the hull that a dry transom lays open.
     bared: [f64; 2],
-    lost: [f64; 2],
+    lost: Vec<f64>,
     /// Impulse of blades and legs on the water in the last tick.
     race: Vec<(Location, DVec3)>,
     /// Somebody takes it and shows the water behind the drives.
     followed: bool,
     /// Angle and place of each propeller before that tick, how long it took,
     /// what its rings got meanwhile, and the gas that left.
-    before: [(f64, Location); 2],
+    before: Vec<(f64, Location)>,
     span: f64,
-    swept: [Vec<[f64; 2]>; 2],
-    breath: [f64; 2],
+    swept: Vec<Vec<[f64; 2]>>,
+    breath: Vec<f64>,
     /// What the ground meets of hull and drives, and the number it knows this boat by.
     skins: (Skin, Vec<Skin>),
     name: u64,
     /// The bed comes close to the hull somewhere.
     near: bool,
+    /// Counts how often other engines or propellers came on it.
+    fit: u64,
 }
 static NAMES: AtomicU64 = AtomicU64::new(0);
+static FITS: AtomicU64 = AtomicU64::new(0);
 
 impl Boat {
     /// The first boat: an aluminium landing craft of 9.6 m with two outboards.
@@ -248,9 +264,9 @@ impl Boat {
             controls: Controls::default(),
             vessel,
             tuning: Tuned::default(),
-            fitted: 0,
+            seen: 0,
             origin: at,
-            shafts: [0.; 2],
+            shafts: vec![],
             clearance: 0.,
             fuel: 0.,
             still: 0.,
@@ -260,16 +276,19 @@ impl Boat {
             deep: DVec3::ZERO,
             thrown: 0,
             step: 0,
+            gathers: 0.,
+            gathered: vec![],
             picture: None,
             torn: vec![],
             bared: [0.; 2],
-            lost: [0.; 2],
+            lost: vec![],
             race: vec![],
             followed: false,
-            before: [(0., at); 2],
+            before: vec![],
             span: 0.,
-            swept: [vec![], vec![]],
-            breath: [0.; 2],
+            swept: vec![],
+            breath: vec![],
+            fit: 0,
             skins,
             name: NAMES.fetch_add(1, Relaxed),
             near: false,
@@ -281,6 +300,12 @@ impl Boat {
     pub fn place(&mut self, at: Location, heading: f64) {
         let v = &mut self.vessel;
         *v = designs::first(false);
+        designs::first_hull(v, &self.tuning.hull);
+        if self.tuning.hull != self.tuning.made().hull {
+            // Afloat with the weight that it has now.
+            let Hull { pitches, rolls, .. } = self.tuning.hull;
+            v.body = designs::float(&v.hull, v.body.mass, v.centre, [pitches, rolls]);
+        }
         v.drives = designs::first_drives(&self.tuning);
         self.origin = Location {
             chart: 0,
@@ -298,24 +323,55 @@ impl Boat {
         v.level = at.local[1];
         for d in &mut v.drives {
             d.gear = 0.;
-            d.tilt = RAISED * self.controls.tilt.clamp(0., 1.);
+            d.tilt = self.tuning.helm.raised * self.controls.tilt.clamp(0., 1.);
         }
         (self.still, self.left, self.pushed) = (0., false, [0.; 6]);
         self.calm = [f64::NAN; 3];
+        self.gathers = 0.;
+        self.gathered.clear();
+        self.shafts = vec![0.; self.vessel.drives.len()];
+        self.fitted();
         self.draw();
     }
     /// Puts other engines and propellers in while it runs, if somebody turned them.
     fn refit(&mut self) {
-        if !self.tuning.news(&mut self.fitted) {
+        if !self.tuning.news(&mut self.seen) {
             return;
         }
         let new = designs::first_drives(&self.tuning);
         let drives = &mut self.vessel.drives;
-        *drives = std::iter::zip(new, drives.drain(..))
-            .map(|(new, old)| new.instead(old))
+        let mut old: Vec<_> = drives.drain(..).map(Some).collect();
+        // An engine more starts at the speed of the last one.
+        let last = old.last().cloned().flatten();
+        *drives = new
+            .into_iter()
+            .enumerate()
+            .map(|(i, new)| match old.get_mut(i).and_then(Option::take) {
+                Some(old) => new.instead(old),
+                None => match &last {
+                    Some(last) => new.instead(last.clone()),
+                    None => new,
+                },
+            })
             .collect();
-        self.skins = limbs::skins(&self.vessel);
+        designs::first_hull(&mut self.vessel, &self.tuning.hull);
         self.still = 0.;
+        self.fitted();
+    }
+    /// After other parts came on it.
+    fn fitted(&mut self) {
+        self.skins = limbs::skins(&self.vessel);
+        self.fit = FITS.fetch_add(1, Relaxed) + 1;
+        let n = self.vessel.drives.len();
+        self.shafts.resize(n, 0.);
+        self.lost.resize(n, 0.);
+        self.before.clear();
+        self.swept.clear();
+        self.breath.clear();
+    }
+    /// Another number whenever [`look::shapes_of`](crate::look::shapes_of) gives others.
+    pub fn fit(&self) -> u64 {
+        self.fit
     }
     pub fn tuning(&self) -> &Tuning {
         &self.tuning
@@ -328,36 +384,46 @@ impl Boat {
             velocity: v.body.velocity,
             spin: v.body.spin,
             centre: v.centre,
-            legs: std::array::from_fn(|i| Leg {
-                steer: v.wheel,
-                tilt: v.drives[i].tilt + v.drives[i].kick[0],
-                shaft: self.shafts[i],
+            legs: std::array::from_fn(|i| {
+                let d = v.drives.get(i)?;
+                Some(Leg {
+                    steer: v.wheel,
+                    tilt: d.swung(),
+                    shaft: self.shafts[i],
+                    pivot: d.pivot,
+                    hub: d.hub,
+                    hand: d.prop.hand,
+                })
             }),
         }
     }
     pub fn gauges(&self) -> Gauges {
         let v = &self.vessel;
-        let of = |f: &dyn Fn(&crate::vessel::Drive) -> f64| [f(&v.drives[0]), f(&v.drives[1])];
+        let mean = |f: &dyn Fn(&crate::vessel::Drive) -> f64| {
+            v.drives.iter().map(f).sum::<f64>() / v.drives.len().max(1) as f64
+        };
         Gauges {
             speed: v.speed(),
-            rpm: of(&|d| d.crank.abs() / designs::RPM),
+            rpm: mean(&|d| d.crank.abs() / designs::RPM),
+            gear: v.drives.first().map_or(0., |d| d.gear),
             stalled: v.drives.iter().any(|d| !d.motor.fires),
             trim: v.trim(),
             heel: v.heel(),
             draught: v.wet.draught,
             clearance: self.clearance,
-            air: of(&|d| d.wake.air).iter().sum::<f64>() / 2.,
+            tilt: mean(&|d| d.tilt.to_degrees()),
+            air: mean(&|d| d.wake.air),
             aground: v.aground > 0.02,
             aboard: v.wells.iter().map(|w| w.volume).sum(),
             fuel: self.fuel,
         }
     }
-    /// Both propellers and what the water did to them in the last tick.
-    pub fn blades(&self) -> [Blades; 2] {
-        std::array::from_fn(|i| {
-            let d = &self.vessel.drives[i];
-            let (was, from) = self.before[i];
-            let hub = self.hub(i);
+    /// All propellers and what the water did to them in the last tick.
+    pub fn blades(&self) -> Vec<Blades> {
+        let one = |(i, d): (usize, &crate::vessel::Drive)| {
+            let now = (self.shafts[i], self.hub(i));
+            let (was, from) = self.before.get(i).copied().unwrap_or(now);
+            let hub = now.1;
             let per = 1. / self.span.max(1e-9);
             let turn = self.vessel.body.turn * d.lean(self.vessel.wheel);
             Blades {
@@ -384,15 +450,18 @@ impl Boat {
                         thick: s.thick,
                         camber: s.camber,
                         skew: d.prop.skew(s.r, s.chord),
-                        load: self.swept[i]
-                            .get(k)
+                        load: self
+                            .swept
+                            .get(i)
+                            .and_then(|s| s.get(k))
                             .map_or([0.; 2], |l| l.map(|l| l / (d.prop.blades * s.dr))),
                     })
                     .collect(),
-                exhaust: self.breath[i],
+                exhaust: self.breath.get(i).copied().unwrap_or(0.),
                 air: d.wake.air,
             }
-        })
+        };
+        self.vessel.drives.iter().enumerate().map(one).collect()
     }
     fn hub(&self, i: usize) -> Location {
         let (v, d) = (&self.vessel, &self.vessel.drives[i]);
@@ -444,7 +513,7 @@ impl Boat {
         v.wheel += (helm.stop * wheel.clamp(-1., 1.) - v.wheel).clamp(-most, most);
         for d in &mut v.drives {
             d.lever(throttle, dt);
-            let wanted = RAISED * tilt.clamp(0., 1.);
+            let wanted = helm.raised * tilt.clamp(0., 1.);
             d.tilt += (wanted - d.tilt).clamp(-helm.tilts * dt, helm.tilts * dt);
         }
     }
@@ -520,7 +589,7 @@ impl Boat {
                 );
             }
         }
-        self.lost = [0.; 2];
+        self.lost.fill(0.);
     }
     /// Makes the picture of its waves.
     fn draw(&mut self) {
@@ -554,7 +623,9 @@ impl Boat {
                 patch.share(world, origin.chart, first, centre)
             }
             self.left = rests;
-            self.draw();
+            if rests {
+                self.draw();
+            }
         }
     }
 }
@@ -562,10 +633,10 @@ impl Boat {
 /// Share of a push that the current of the engine's water takes, by depth in m.
 /// Its cells know one velocity from the bed to the surface. Above deep water a
 /// wash whirls near the surface instead and calms down there, so the boat keeps
-/// that part of the account. No measurement stands behind the two depths: they
-/// are twice and five times the depth of the propellers.
-fn shallow(depth: f64) -> f64 {
-    let t = ((2.5 - depth) / (2.5 - 1.)).clamp(0., 1.);
+/// that part of the account.
+fn shallow(depth: f64, steps: &Steps) -> f64 {
+    let (all, none) = (steps.shallow, steps.deep);
+    let t = ((none - depth) / (none - all).max(0.01)).clamp(0., 1.);
     if depth <= 0.02 {
         0.
     } else {
@@ -644,17 +715,24 @@ const ACROSS: usize = 5;
 
 impl Sheet {
     /// `shift` leads from the coordinates of the boat to those of the ground.
-    fn read(ground: &dyn Ground, shift: DVec3, v: &Vessel) -> Self {
+    fn read(ground: &dyn Ground, shift: DVec3, v: &Vessel, dt: f64) -> Self {
         let flat = |d: DVec3| DVec2::new(d.x, d.z).normalize_or(DVec2::Y);
         let ahead = flat(v.ahead());
         let port = DVec2::new(ahead.y, -ahead.x);
-        let half = 0.5 * v.hull.beam() + 0.1;
+        // It has to hold all that the hull reaches within the tick.
+        let goes = DVec2::new(v.body.velocity.x, v.body.velocity.z) * dt;
+        let way = goes.dot(ahead);
+        // The engines may stand beside and behind it.
+        let hubs = v.drives.iter().map(|d| d.hub);
+        let wide = hubs.clone().map(|p| p.x.abs()).fold(0., f64::max);
+        let back = hubs.map(|p| 0.5 - p.z).fold(1.4, f64::max);
+        let half = (0.5 * v.hull.beam()).max(wide) + 0.1 + goes.dot(port).abs();
         let step = [
-            (v.hull.length() + 1.8) / (ALONG - 1) as f64,
+            (v.hull.length() + 0.4 + back + way.abs()) / (ALONG - 1) as f64,
             2. * half / (ACROSS - 1) as f64,
         ];
         let stern = v.body.at - v.body.turn * v.centre;
-        let corner = DVec2::new(stern.x, stern.z) - ahead * 1.4 - port * half;
+        let corner = DVec2::new(stern.x, stern.z) - ahead * (back + (-way).max(0.)) - port * half;
         let keel = v.body.at.y - (v.body.turn * v.centre).y;
         let spots = (0..ALONG * ACROSS).map(|i| {
             let p = corner
@@ -726,7 +804,7 @@ impl Boat {
                 ground,
                 at + shift,
                 impulse,
-                shallow(sheet.at(at.x, at.z, |s| s.depth)),
+                shallow(sheet.at(at.x, at.z, |s| s.depth), &self.tuning.steps),
             );
         }
         self.race = exchange
@@ -761,9 +839,20 @@ impl Boat {
     }
     /// Sheets of water that the bottom throws to both sides.
     fn throw(&mut self, ground: &mut dyn Ground, shift: DVec3, dt: f64) {
+        /// Short ticks share a sheet, or fast displays would see more and thinner ones.
+        const SHEET: f64 = 1. / 60.;
         let v = &self.vessel;
         let along = v.ahead() * v.hull.spacing();
         let sprays = &v.wet.spray;
+        self.gathers += dt;
+        self.gathered.resize(v.hull.count(), [0.; 2]);
+        for s in sprays {
+            self.gathered[s.station][usize::from(s.side < 0.)] += s.flow * dt;
+        }
+        if self.gathers < SHEET - 1e-6 {
+            return;
+        }
+        let dt = std::mem::take(&mut self.gathers);
         self.step += 1;
         for s in sprays {
             // The sheets of two stations hang together.
@@ -785,7 +874,7 @@ impl Boat {
                 edge_velocity: v.body.velocity.to_array(),
                 velocity: s.velocity.to_array(),
                 change: change.to_array(),
-                volume: s.flow * dt,
+                volume: self.gathered[s.station][usize::from(s.side < 0.)],
                 thick: s.thick,
                 from: (s.from + shift).to_array(),
                 across: (2. * (s.at - s.from)).to_array(),
@@ -797,6 +886,10 @@ impl Boat {
             });
             // The air has it now, until it lands.
             self.deep -= DVec3::new(gone[0], 0., gone[2]);
+        }
+        // What a station gathered that throws nothing just now leaves with its next sheet.
+        for s in sprays {
+            self.gathered[s.station][usize::from(s.side < 0.)] = 0.;
         }
     }
     /// Whether the boat has come to rest and nothing around it stirs.
@@ -810,9 +903,10 @@ impl Boat {
             s.water_velocity[1],
         ];
         let near = |a: f64, b: f64, by: f64| (a - b).abs() <= by;
-        // Waves of somebody else lift it.
+        // Waves of somebody else lift it, but for one that lies on the ground.
+        let lies = v.aground > 0.8;
         let wave = ground.wave(c.x, c.z);
-        let same = wave.height.abs() < 0.005
+        let same = (lies || wave.height.abs() < 0.005)
             && near(now[0], self.calm[0], 0.003)
             && near(now[1], self.calm[1], 0.03)
             && near(now[2], self.calm[2], 0.03);
@@ -825,14 +919,21 @@ impl Boat {
             && v.drives.iter().all(|d| {
                 d.motor.fires
                     && d.spin.abs() < 1.
-                    && near(d.tilt, RAISED * self.controls.tilt.clamp(0., 1.), 1e-3)
+                    && near(
+                        d.tilt,
+                        self.tuning.helm.raised * self.controls.tilt.clamp(0., 1.),
+                        1e-3,
+                    )
             })
             && v.body.velocity.length() < 0.012
             && v.body.spin.length() < 0.006;
         if !same || !idle || self.pushed != [0.; 6] {
             self.still = 0.;
             self.calm = now;
-        } else if v.wet.volume == 0. || v.patch.as_ref().is_none_or(|p| p.roughest() < 0.012) {
+        } else if lies
+            || v.wet.volume == 0.
+            || v.patch.as_ref().is_none_or(|p| p.roughest() < 0.012)
+        {
             self.still += dt;
         }
         self.rests()
@@ -855,7 +956,12 @@ impl Guest for Boat {
         for (at, impulse) in self.take_race() {
             let at = DVec3::from(at.relative_to(origin));
             let s = ground.sample(at.x, at.z);
-            self.deep += stir(ground, at, impulse, shallow(s.water_depth));
+            self.deep += stir(
+                ground,
+                at,
+                impulse,
+                shallow(s.water_depth, &self.tuning.steps),
+            );
         }
         self.span = 0.;
         if self.sleep(ground, shift, dt) {
@@ -869,8 +975,8 @@ impl Guest for Boat {
             self.still = 0.;
         }
         self.share(ground, false);
-        let sheet = Sheet::read(ground, shift, &self.vessel);
-        let n = (dt * RATE).round().max(1.);
+        let sheet = Sheet::read(ground, shift, &self.vessel, dt);
+        let n = (dt * self.tuning.steps.rate).round().max(1.);
         let h = dt / n;
         let v = &mut self.vessel;
         // Steps of a tenth, so that the waves plan their speeds anew only
@@ -881,10 +987,17 @@ impl Guest for Boat {
         self.near = sheet.near;
         self.dig(ground, dt);
         self.span = dt;
-        self.before = std::array::from_fn(|i| (self.shafts[i], self.hub(i)));
-        self.swept =
-            std::array::from_fn(|i| vec![[0.; 2]; self.vessel.drives[i].prop.stations.len()]);
-        self.breath = [0.; 2];
+        self.before.clear();
+        for i in 0..self.shafts.len() {
+            self.before.push((self.shafts[i], self.hub(i)));
+        }
+        self.swept.resize(self.shafts.len(), vec![]);
+        for (sums, d) in self.swept.iter_mut().zip(&self.vessel.drives) {
+            sums.clear();
+            sums.resize(d.prop.stations.len(), [0.; 2]);
+        }
+        self.breath.clear();
+        self.breath.resize(self.shafts.len(), 0.);
         for _ in 0..n as usize {
             self.steer(h);
             self.vessel.step(&sheet, h);
@@ -897,12 +1010,27 @@ impl Guest for Boat {
                 for (sum, ring) in self.swept[i].iter_mut().zip(&d.wake.rings) {
                     *sum = [sum[0] + ring[0] * h, sum[1] + ring[1] * h];
                 }
-                self.breath[i] += d.exhaust() * h;
+                let hub = v.body.at
+                    + v.body.turn * (d.pivot + d.lean(v.wheel) * (d.hub - d.pivot) - v.centre);
+                self.breath[i] += d.exhaust(sheet.level(hub.x, hub.z) - hub.y) * h;
             }
             self.fuel += v.drives.iter().map(|d| d.made.fuel).sum::<f64>() * h;
         }
-        let stern = self.vessel.body.at - self.vessel.body.turn * self.vessel.centre;
-        self.clearance = stern.y - sheet.at(stern.x, stern.z, |s| s.bed);
+        let v = &self.vessel;
+        let above = |p: DVec3| {
+            let p = v.body.at + v.body.turn * (p - v.centre);
+            p.y - sheet.at(p.x, p.z, |s| s.bed)
+        };
+        // The keel at the stern and the middle, and the skegs of the engines.
+        let legs = v.drives.iter().map(|d| {
+            let foot = d.hub - DVec3::Y * (limbs::SKEG * d.prop.diameter);
+            d.pivot + d.lean(v.wheel) * (foot - d.pivot)
+        });
+        self.clearance = [DVec3::ZERO, DVec3::Z * v.centre.z]
+            .into_iter()
+            .chain(legs)
+            .map(above)
+            .fold(f64::MAX, f64::min);
         self.pay(ground, &sheet, shift, dt);
         self.rebase();
         self.draw();

@@ -1,8 +1,13 @@
 //! The boat drives over a lake and stirs it, without a picture of the world.
 //!
 //! `cargo run --release -p oxel-boat --example drive -- depth=2 time=6 log=0.25 out=target/captures/race`
+//!
+//! Anything that can be tuned goes by its path, in SI: `engine/power=1e6 engine/number=4`.
 use oxel_boat::{Boat, Controls, race::Racing};
-use oxel_ground::{Column, Controls as Pedals, Domain, Location};
+use oxel_ground::{
+    Column, Controls as Pedals, Domain, Location,
+    systems::params::{Order, Value},
+};
 use oxel_whitewater::{AROUND, PARTS, churn::ACROSS};
 use std::time::Instant;
 
@@ -22,6 +27,13 @@ fn main() {
     });
     // The land rises along X, so `heading=1.57 slope=0.05` runs it ashore.
     let mut boat = Racing::new(Boat::landing_craft(Location::ZERO, num("heading", 0.)));
+    for (path, value) in args.iter().filter_map(|a| a.split_once('=')) {
+        if path.contains('/') {
+            let order = Order::Set(path.into(), Value::Number(value.parse().expect("a number")));
+            let faults = order.obey(&mut boat.boat);
+            assert!(faults.is_empty(), "{faults:?}");
+        }
+    }
     let (mut spent, mut logged) = (0., 0.);
     let mut next = 0.;
     for tick in 0..(num("time", 6.) / TICK) as usize {
@@ -53,8 +65,19 @@ fn main() {
             let sample = world.sample(b.hub);
             let deep = sample.height + sample.water + boat.boat.wave(b.hub) - b.hub.local[1];
             print!(
-                "{t:5.2} s {:5.2} m/s {:4.0} rpm, hub {deep:.2} m down, air {:.2}",
-                g.speed, g.rpm[0], b.air
+                "{t:5.2} s {:5.2} m/s trim {:4.1} heel {:5.1} up {:5.2} {:4.0} rpm, hub {deep:.2} m down, air {:.2}, {:.0} N",
+                g.speed,
+                g.trim,
+                g.heel,
+                at.local[1],
+                g.rpm,
+                b.air,
+                boat.boat
+                    .vessel
+                    .drives
+                    .iter()
+                    .map(|d| d.thrust)
+                    .sum::<f64>()
             );
             let d = world.diagnostics();
             print!(
