@@ -40,7 +40,7 @@ pub const CARD: Card = Card {
         },
         Eye {
             name: "Cab",
-            at: [0.43, 0.97, -0.14],
+            at: [0.435, 1.06, 0.06],
             down: 0.1,
         },
     ],

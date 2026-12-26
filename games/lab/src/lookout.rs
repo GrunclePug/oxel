@@ -120,6 +120,7 @@ mod tests {
     };
     use clap::Parser;
     use oxel_ground::systems::clock::Simulation;
+    use oxel_walker::skeleton::Joint;
 
     const EYE: Eye = Eye {
         name: "Cab",
@@ -277,6 +278,33 @@ mod tests {
                 }
             }
         }
+    }
+    /// Seen from the seat the arms and the wheel are where one's own would be.
+    #[test]
+    fn the_seat_is_where_the_head_of_the_driver_is() {
+        let mut far = vec![];
+        for card in FLEET.iter().filter(|c| c.only.is_none() && !c.bench) {
+            let opts = Options::parse_from(["test", "--map", "lake", "--craft", card.key]);
+            let mut field = Field::new(opts.map, opts.site().unwrap(), 42, opts.craft);
+            field.step(1. / 60.);
+            let craft = field.state().crafts[field.report.helm].clone();
+            let Some(driver) = craft.seated.first() else {
+                continue;
+            };
+            // Between the eyes, as `oxel_walker::Shown::eye` has it.
+            let head = driver.joints[Joint::Head as usize];
+            let eyes = DVec3::from_array(driver.place.relative_to(craft.at))
+                + DVec3::from_array(head.at)
+                + DQuat::from_array(head.turn) * DVec3::new(0., 0.043, 0.1);
+            let eyes = DQuat::from_array(craft.turn).inverse() * eyes;
+            let seat = card.eyes.last().map(|e| DVec3::from_array(e.at));
+            if seat.is_none_or(|seat| (seat - eyes).length() > 0.12) {
+                far.push(format!(
+                    "{card:?} has {seat:?}, and the eyes are at {eyes:.3}"
+                ));
+            }
+        }
+        assert!(far.is_empty(), "{far:#?}");
     }
     #[test]
     fn every_eye_is_in_or_on_its_craft() {

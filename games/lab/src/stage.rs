@@ -2,7 +2,7 @@
 mod hall;
 
 use crate::{
-    craft::{FLEET, Shape, Shown, poles},
+    craft::{Card, FLEET, Shape, Shown, poles},
     drive::Desk,
     field::Report,
     film::Eye,
@@ -91,8 +91,8 @@ impl Cast {
             numbers.first().copied().unwrap_or_default()
         })
     }
-    /// `own_eyes` when the player looks out of a person's head.
-    fn show(&mut self, gpu: &Gpu, crafts: &[Shown], poles: &[poles::Seen], own_eyes: bool) {
+    /// `within` is the craft that the player looks out of with the eyes of whoever is there.
+    fn show(&mut self, gpu: &Gpu, crafts: &[Shown], poles: &[poles::Seen], within: Option<&Card>) {
         let mut parts = self.poles.parts(gpu, &mut self.solids, poles);
         for (ci, craft) in crafts.iter().enumerate() {
             if let Some(i) = FLEET.iter().position(|card| card == craft.card) {
@@ -117,29 +117,35 @@ impl Cast {
             }
         }
         self.solids.show(parts);
-        let looks = crafts.iter().enumerate().filter_map(|(ci, craft)| {
-            let pose = craft.person.as_ref()?.pose();
-            let ground = craft
-                .ground
-                .map(|(at, normal)| (at.relative_to(pose.place), normal));
-            let key = ((craft.placed.wrapping_add(1)) << 32) | (ci as u64 + 1);
-            Some(Look {
-                key,
-                first_person: own_eyes,
-                ground,
-                ..Look::new(pose)
-            })
-        });
-        let seats = crafts.iter().enumerate().flat_map(|(ci, craft)| {
-            craft.seated.iter().enumerate().map(move |(n, pose)| Look {
-                key: ((craft.placed.wrapping_add(1)) << 32)
-                    | ((n as u64 + 1) << 16)
-                    | (ci as u64 + 1),
-                ..Look::new(*pose)
-            })
-        });
-        self.people.show(&looks.chain(seats).collect::<Vec<_>>());
+        self.people
+            .show(&people(crafts, within).collect::<Vec<_>>());
     }
+}
+/// Everybody on foot, and then whoever sits in something. The head that the player looks out
+/// of would only be in the way.
+fn people(crafts: &[Shown], within: Option<&Card>) -> impl Iterator<Item = Look> {
+    let first_person = move |craft: &Shown| within == Some(craft.card);
+    let looks = crafts.iter().enumerate().filter_map(move |(ci, craft)| {
+        let pose = craft.person.as_ref()?.pose();
+        let ground = craft
+            .ground
+            .map(|(at, normal)| (at.relative_to(pose.place), normal));
+        let key = ((craft.placed.wrapping_add(1)) << 32) | (ci as u64 + 1);
+        Some(Look {
+            key,
+            first_person: first_person(craft),
+            ground,
+            ..Look::new(pose)
+        })
+    });
+    let seats = crafts.iter().enumerate().flat_map(move |(ci, craft)| {
+        craft.seated.iter().enumerate().map(move |(n, pose)| Look {
+            key: ((craft.placed.wrapping_add(1)) << 32) | ((n as u64 + 1) << 16) | (ci as u64 + 1),
+            first_person: first_person(craft),
+            ..Look::new(*pose)
+        })
+    });
+    looks.chain(seats)
 }
 impl Actors for Cast {
     fn restyle(&mut self, kit: &Kit<'_>) -> Result<()> {
@@ -462,7 +468,8 @@ impl Stage {
             self.renderer.set_sun(gpu, report.map.sun);
             self.cast.poles.clear();
         }
-        self.cast.show(gpu, crafts, &report.poles, desk.own_eyes());
+        let within = desk.in_a_head().then_some(desk.craft);
+        self.cast.show(gpu, crafts, &report.poles, within);
         if let Some(seen) = woods {
             let cold = report.map.temperature < 1.;
             let moment = Moment {
@@ -502,9 +509,27 @@ impl Stage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{field::Field, options::Options};
+    use clap::Parser;
     use glam::DVec3;
+    use oxel_ground::systems::clock::Simulation;
     use wgpu::{BackendOptions, Backends, Instance, InstanceDescriptor, NoopBackendOptions};
 
+    #[test]
+    fn nobody_looks_at_their_own_head_from_inside() {
+        let opts = Options::parse_from(["test", "--map", "lake"]);
+        let mut field = Field::new(opts.map, opts.site().unwrap(), 42, opts.craft);
+        field.step(1. / 60.);
+        let crafts = field.state().crafts.clone();
+        let hidden = |within| {
+            let all = people(&crafts, within).map(|look| look.first_person);
+            all.collect::<Vec<_>>()
+        };
+        assert_eq!(hidden(None), [false]);
+        assert_eq!(hidden(Some(&FLEET[0])), [true]);
+        let other = Card::find("boat").unwrap();
+        assert_eq!(hidden(Some(other)), [false]);
+    }
     /// wgpu's empty backend draws nothing, but it checks every shader and
     /// pipeline. So this catches what a compiler of Rust cannot see, on any
     /// machine, with or without a graphics card.

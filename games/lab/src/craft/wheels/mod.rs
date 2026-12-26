@@ -6,7 +6,7 @@ mod rig;
 pub mod seat;
 
 use super::{
-    Camera, Card, Craft, Engine, Helm, Shape, Shown, Switch,
+    Camera, Card, Craft, Engine, Eye, Helm, Shape, Shown, Switch,
     bumps::{Mover, Moves},
 };
 use oxel_ground::{
@@ -40,6 +40,14 @@ struct Sort {
     sits: rig::Sits,
 }
 
+/// The view of whoever drives it.
+const fn seat(name: &'static str, at: [f64; 3]) -> Eye {
+    Eye {
+        name,
+        at,
+        down: 0.1,
+    }
+}
 const fn card(
     key: &'static str,
     label: &'static str,
@@ -71,6 +79,7 @@ const fn card(
     }
 }
 pub const MOTORCYCLE: Card = Card {
+    eyes: &[seat("Rider", [0., 0.8, -0.03])],
     stick: ["Throttle, back", "Lean", "Brake"],
     ..card(
         "motorcycle",
@@ -83,6 +92,7 @@ pub const MOTORCYCLE: Card = Card {
     )
 };
 pub const BUGGY: Card = Card {
+    eyes: &[seat("Seat", [0.32, 0.865, -0.03])],
     switches: &[Switch::Lock],
     ..card(
         "buggy",
@@ -95,6 +105,7 @@ pub const BUGGY: Card = Card {
     )
 };
 pub const SIXWHEELER: Card = Card {
+    eyes: &[seat("Cab", [0.42, 0.865, 1.115])],
     switches: &[Switch::FourWheels, Switch::LowRange, Switch::Lock],
     ..card(
         "sixwheeler",
@@ -107,6 +118,14 @@ pub const SIXWHEELER: Card = Card {
     )
 };
 pub const RALLY: Card = Card {
+    eyes: &[
+        Eye {
+            name: "Bonnet",
+            at: [0., 0.65, 0.5],
+            down: 0.,
+        },
+        seat("Cab", [0.33, 0.735, -0.32]),
+    ],
     switches: &[Switch::Lock],
     ..card(
         "rally",
