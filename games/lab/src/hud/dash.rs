@@ -118,17 +118,10 @@ impl Hud {
         } else {
             (r.top() + 28., 36.)
         };
-        let bold_font = |size| FontId::new(size, FontFamily::Name("bold".into()));
-        let number = p.text(
-            pos2(x + 14., y),
-            A::LEFT_CENTER,
-            format!("{speed:02}"),
-            bold_font(size),
-            PAPER,
-        );
-        // Three digits have their room from the start.
-        let unit = if compact { 0. } else { x + 71. };
-        let unit = unit.max(number.right() + 6.);
+        // The last digit stays where it is. There is room for three.
+        let end = x + 12. + 1.9 * size;
+        bold(p, pos2(end, y), A::RIGHT_CENTER, speed, size, PAPER);
+        let unit = end + 6.;
         text(
             p,
             pos2(unit, y + 0.2 * size),

@@ -513,7 +513,7 @@ impl Hud {
                         small.center(),
                         A::CENTER_CENTER,
                         format!(
-                            "{:02.0} km/h     {}",
+                            "{:.0} km/h     {}",
                             g.crafts[g.helm].speed() * 3.6,
                             if !d.craft.is_pickup() {
                                 d.craft.label
