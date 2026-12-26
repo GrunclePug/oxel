@@ -49,15 +49,15 @@
    7 crates/oxel-burn/src/system.rs
    9 crates/oxel-burn/src/table.rs
   29 crates/oxel-burn/src/tank.rs
-   8 crates/oxel-cloth/src/air.rs
-  18 crates/oxel-cloth/src/cloth.rs
-  12 crates/oxel-cloth/src/cord.rs
-  12 crates/oxel-cloth/src/mesh.rs
-  10 crates/oxel-cloth/src/near.rs
-   6 crates/oxel-cloth/src/place.rs
+   6 crates/oxel-cloth/src/air.rs
+   2 crates/oxel-cloth/src/cloth.rs
+   2 crates/oxel-cloth/src/cord.rs
+  10 crates/oxel-cloth/src/mesh.rs
+   9 crates/oxel-cloth/src/near.rs
+   3 crates/oxel-cloth/src/place.rs
   37 crates/oxel-cloth/src/sheet.rs
    1 crates/oxel-cloth/src/touch.rs
-  25 crates/oxel-cloth/src/weave.rs
+  12 crates/oxel-cloth/src/weave.rs
   41 crates/oxel-coat/src/coat.rs
    8 crates/oxel-coat/src/draw/mod.rs
    1 crates/oxel-coat/src/shapes.rs
