@@ -117,8 +117,11 @@
 //! A save of the graph holds the parameters. What is plain data beside them, and what they
 //! were made with, has to be there already when it loads.
 //!
+//! A shader reads them by the same names, see [`shader`].
+//!
 //! Names are for good: configurations and replays hold them. They are in lower case, and a
 //! menu uses them as labels too. Values are in SI everywhere but on the screen.
+pub mod shader;
 use crate::{Keep, Tape};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::value::RawValue;
