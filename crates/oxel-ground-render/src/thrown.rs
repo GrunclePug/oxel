@@ -47,6 +47,7 @@ struct Parcel {
     lit: [f32; 4],
     sunny: [f32; 4],
     open: [f32; 4],
+    weave: [f32; 4],
     tag: [u32; 4],
 }
 /// A patch of joined water between its four corners.
@@ -100,32 +101,42 @@ impl Seen {
         Lump::new(at, [strip, arc, fan], self.area)
     }
 }
-/// Mean diameter of a parcel over the one by which the number of its drops falls e times
-/// (Marshall and Palmer 1948 on rain, Villermaux and others 2004 on threads that tear).
-/// The simulation flies each parcel as one size. This spread of them keeps its volume and
-/// its area, and most of its water is on the few large ones.
-const FALLS: f32 = 3.;
-/// How many drops a parcel has.
-fn all(volume: f32, mean: f32) -> f32 {
-    volume / (PI * (mean / FALLS).powi(3))
+/// Drops from which on a parcel holds the whole spread of sizes.
+const MANY: f32 = 30.;
+/// The diameter by which the number of drops of a parcel falls e times (Marshall and
+/// Palmer 1948 on rain, Villermaux and others 2004 on threads that tear). The simulation
+/// flies a parcel as one size, the mean of all its drops. Counted like that, most water is
+/// on the few large ones, four times as wide. A few drops alone, as they drip from
+/// a panel, are all about as large as that one size.
+fn scale(volume: f32, mean: f32) -> f32 {
+    let count = volume / (PI / 6. * mean.powi(3));
+    mean / (1. + 2. / (1. + count / MANY))
 }
-/// How many of them are at least `u` times as wide as the mean.
-fn above(all: f32, u: f32) -> f32 {
-    all * (-FALLS * u).exp()
+/// How many drops a parcel has.
+fn all(volume: f32, scale: f32) -> f32 {
+    volume / (PI * scale.powi(3))
+}
+/// How many of them are at least `x` times as wide as that scale.
+fn above(all: f32, x: f32) -> f32 {
+    all * (-x).exp()
+}
+/// Square metres that they cover. Their volume over their area is that of a drop of three
+/// times the scale.
+fn covers(volume: f32, scale: f32) -> f32 {
+    0.5 * volume / scale
 }
 /// Share of their area that is on smaller ones, and what one of those hides, each counted
-/// by what it hides, over the square of the mean diameter.
-fn below(u: f32) -> [f32; 2] {
-    let x = FALLS * u;
+/// by what it hides, over the square of the scale.
+fn below(x: f32) -> [f32; 2] {
     // For small ones the difference below is nothing but rounding.
     if x < 0.2 {
-        return [x * x * x / 6., 0.15 * PI * u * u];
+        return [x * x * x / 6., 0.15 * PI * x * x];
     }
     // Shares of the second and the fourth moment of an exponential.
     let two = 1. + x + x * x / 2.;
     let four = two + x * x * x / 6. + x * x * x * x / 24.;
     let [two, four] = [two, four].map(|sum| 1. - (-x).exp() * sum);
-    [two, 3. * PI * four / (two * FALLS * FALLS)]
+    [two, 3. * PI * four / two]
 }
 /// Share of a parcel that shows as drops: none before the sheet has worn through and only
 /// threads are left, and then more and more as they pinch.
@@ -167,11 +178,12 @@ fn project(view: &View, lens: &Lens, p: &Particle) -> Option<Seen> {
     let near = depth.hypot(0.3 * reach).max(NEAR as f32);
     let pixels = view.focal / near;
     let volume = 4. / 3. * PI * p.radius.powi(3);
-    let all = all(volume, d);
-    let least = 2. * SINGLE / (pixels * d);
+    let scale = scale(volume, d);
+    let all = all(volume, scale);
+    let least = 2. * SINGLE / (pixels * scale);
     let wants = above(all, least).min(PER_PARCEL);
     let loose = loose(joined);
-    let area = 1.5 * volume / d * loose;
+    let area = covers(volume, scale) * loose;
     let thick = (volume / strip.cross(arc).length().max(1e-6))
         .min((volume / strip.length().max(1e-3)).sqrt());
     let with = |v: [f32; 3], w: f32| [v[0], v[1], v[2], w];
@@ -198,14 +210,83 @@ fn project(view: &View, lens: &Lens, p: &Particle) -> Option<Seen> {
             strip: with(p.strip, p.scatter),
             arc: with(p.arc, (p.age_s - lag).max(0.)),
             fan: with(p.fan, p.air),
-            velocity: with(p.velocity.map(|v| v as f32), 0.),
+            velocity: with(p.velocity.map(|v| v as f32), scale),
             drift: with(p.drift, 0.),
             silt: with(p.suspension, 0.),
             crowd: [all, 0., 0., 0.],
+            weave: {
+                let [crest, foot] = woven(p.id, &seam);
+                // Each edge has a pattern of its own.
+                let own = 37. * (seam.edge % 64) as f32;
+                [crest.x + own, crest.y, foot.x + own, foot.y]
+            },
             tag: [p.id, row, if seam.edge == 0 { 0 } else { seam.place }, 0],
             ..Default::default()
         },
     })
+}
+
+/// Where the crest and the foot of a parcel lay before it left, along the edge and down.
+/// One that left alone has a place that nobody shares.
+fn woven(id: u32, seam: &oxel_ground::Seam) -> [Vec2; 2] {
+    if seam.edge > 0 {
+        return seam.weave.map(Vec2::from);
+    }
+    let along = (id.wrapping_mul(0x9e37_79b9) >> 16) as f32 / 256.;
+    [Vec2::new(along, 0.), Vec2::new(along, 0.13)]
+}
+
+/// Where each parcel is that left beside others: edge, row and place in it.
+type Places = HashMap<[u32; 3], u32>;
+/// Who left `du` rows and `dv` places after a parcel.
+fn beside(places: &Places, s: &Seen, du: i32, dv: i32) -> Option<usize> {
+    if s.seam.edge == 0 {
+        return None;
+    }
+    let row = s.seam.row.wrapping_add_signed(du);
+    let place = s.seam.place.checked_add_signed(dv)?;
+    let at = places.get(&[s.seam.edge, row, place])?;
+    Some(*at as usize)
+}
+/// Stretch every parcel to where its neighbours in the rows before and after it are. A row
+/// leaves a moment after the last one, which has flown on by then. So the edge along which
+/// they hang together is not the piece of road that each has left, and drawn along that
+/// they stand like shingles. `edges` is room for the new ones.
+fn stretch(seen: &mut [Seen], places: &mut Places, edges: &mut Vec<(Vec3, f32)>) {
+    places.clear();
+    let own = seen.iter().enumerate().filter(|(_, s)| s.seam.edge > 0);
+    places.extend(own.map(|(i, s)| ([s.seam.edge, s.seam.row, s.seam.place], i as u32)));
+    edges.clear();
+    edges.extend(seen.iter().map(|s| {
+        let [at, strip, ..] = s.edges();
+        let long = strip.length();
+        let (mut sum, mut run, mut count) = (Vec3::ZERO, 0., 0.);
+        for way in [-1, 1] {
+            let Some(other) = beside(places, s, way, 0).map(|k| &seen[k]) else {
+                continue;
+            };
+            let gap = (other.edges()[0] - at) * way as f32;
+            // Beyond that they have parted. No tyre throws its water faster than it rolls.
+            if gap.distance(strip) < 1.5 * long + 0.02 {
+                sum += gap;
+                run += (other.seam.weave[0][0] - s.seam.weave[0][0]) * way as f32;
+                count += 1.;
+            }
+        }
+        if count > 0. && run > 0. {
+            (sum / count, run / count)
+        } else {
+            (strip, long)
+        }
+    }));
+    for (s, &(strip, run)) in seen.iter_mut().zip(&*edges) {
+        let [_, was, arc, _] = s.edges();
+        // The same water over more surface.
+        let wider = strip.cross(arc).length() / was.cross(arc).length().max(1e-6);
+        s.thick /= wider.max(1.);
+        s.parcel.strip[..3].copy_from_slice(&strip.to_array());
+        s.parcel.drift[3] = run;
+    }
 }
 
 /// Seconds in which the free edge of a sheet 1 mm thick runs back by one hole
@@ -214,15 +295,12 @@ const FRAYS: f32 = 0.07;
 /// Joins the patches that left side by side. Each corner lies where the
 /// patches around it say, so that they meet without a gap, and patches that
 /// come apart let go of it bit by bit. One comes out for each that is joined.
-fn join(seen: &[Seen], places: &mut HashMap<[u32; 3], u32>, out: &mut Vec<Sheet>) {
-    places.clear();
-    for (i, s) in seen
-        .iter()
-        .enumerate()
-        .filter(|(_, s)| s.joined > 0. && s.seam.edge > 0)
-    {
-        places.insert([s.seam.edge, s.seam.row, s.seam.place], i as u32);
-    }
+fn join(seen: &[Seen], places: &Places, out: &mut Vec<Sheet>) {
+    let beside = |s: &Seen, du: f32, dv: f32| {
+        beside(places, s, du as i32, dv as i32)
+            .map(|k| &seen[k])
+            .filter(|s| s.joined > 0.)
+    };
     const SIDES: [[f32; 2]; 4] = [[-0.5, -0.5], [0.5, -0.5], [-0.5, 0.5], [0.5, 0.5]];
     let own = |s: &Seen| {
         let [at, strip, arc, _] = s.edges();
@@ -235,13 +313,8 @@ fn join(seen: &[Seen], places: &mut HashMap<[u32; 3], u32>, out: &mut Vec<Sheet>
         )
     };
     let weave = |s: &Seen, u: f32, v: f32| {
-        let [crest, foot] = if s.seam.edge > 0 {
-            s.seam.weave.map(Vec2::from)
-        } else {
-            let along = (s.parcel.tag[0].wrapping_mul(0x9e37_79b9) >> 16) as f32 / 256.;
-            [Vec2::new(along, 0.), Vec2::new(along, 0.13)]
-        };
-        crest.lerp(foot, v + 0.5) + Vec2::X * (u * s.edges()[1].length())
+        let [crest, foot] = woven(s.parcel.tag[0], &s.seam);
+        crest.lerp(foot, v + 0.5) + Vec2::X * (u * s.parcel.drift[3])
     };
     out.clear();
     out.extend(seen.iter().filter(|s| s.joined > 0.).map(|s| {
@@ -257,13 +330,8 @@ fn join(seen: &[Seen], places: &mut HashMap<[u32; 3], u32>, out: &mut Vec<Sheet>
             for (du, dv) in [(0., 0.), (2. * u, 0.), (0., 2. * v), (2. * u, 2. * v)] {
                 let other = if du == 0. && dv == 0. {
                     Some(s)
-                } else if s.seam.edge == 0 {
-                    None
                 } else {
-                    let row = s.seam.row.wrapping_add_signed(du as i32);
-                    let step = s.seam.place.checked_add_signed(dv as i32);
-                    step.and_then(|step| places.get(&[s.seam.edge, row, step]))
-                        .map(|k| &seen[*k as usize])
+                    beside(s, du, dv)
                 };
                 let Some(other) = other else { continue };
                 let (at, strip, arc, up, weight) = own(other);
@@ -296,6 +364,36 @@ fn join(seen: &[Seen], places: &mut HashMap<[u32; 3], u32>, out: &mut Vec<Sheet>
         }
         sheet
     }));
+    // The corners have moved to where patches meet, so the surface leans as they say and
+    // not as each patch alone would. That shines like water, and like crumpled foil if not.
+    let corner = |sheet: &Sheet, c: usize| Vec3::from_slice(&sheet.corners[c][..3]);
+    let level = |sheet: &Sheet| {
+        let [a, b, c, d] = [0, 1, 2, 3].map(|c| corner(sheet, c));
+        (b - a + d - c).cross(c - a + d - b)
+    };
+    for (k, s) in seen.iter().filter(|s| s.joined > 0.).enumerate() {
+        for (c, [u, v]) in SIDES.into_iter().enumerate() {
+            let own = level(&out[k]);
+            let here = corner(&out[k], c);
+            let mut sum = own;
+            for (du, dv, there) in [
+                (2. * u, 0., c ^ 1),
+                (0., 2. * v, c ^ 2),
+                (2. * u, 2. * v, c ^ 3),
+            ] {
+                let Some(other) = beside(s, du, dv).and_then(|s| s.sheet) else {
+                    continue;
+                };
+                let other = &out[other as usize];
+                // Patches that have let go of each other lean on their own.
+                if corner(other, there).distance_squared(here) < 1e-4 {
+                    sum += level(other);
+                }
+            }
+            let [x, y, z] = sum.normalize_or(Vec3::Y).to_array();
+            out[k].normals[c][..3].copy_from_slice(&[x, y, z]);
+        }
+    }
 }
 
 /// Whether nearer drops leave nothing to see of this parcel. Call with those
@@ -409,7 +507,8 @@ pub struct Thrown {
 /// What a view shows of every parcel. A picture fills it anew and keeps its room.
 struct Choice {
     seen: Vec<Seen>,
-    places: HashMap<[u32; 3], u32>,
+    places: Places,
+    edges: Vec<(Vec3, f32)>,
     joined: Vec<Sheet>,
     order: Vec<(f32, u32)>,
     nearer: Tiles,
@@ -424,7 +523,8 @@ impl Choice {
     fn new() -> Self {
         Self {
             seen: Vec::new(),
-            places: HashMap::new(),
+            places: Places::new(),
+            edges: Vec::new(),
             joined: Vec::new(),
             order: Vec::new(),
             nearer: Tiles::new([1.; 2], ROWS),
@@ -443,13 +543,15 @@ impl Choice {
         self.seen
             .extend(particles.iter().filter_map(|p| project(&view, lens, p)));
         self.veils = 0;
-        join(&self.seen, &mut self.places, &mut self.joined);
+        self.joined.clear();
         if self.seen.is_empty() {
             return;
         }
         for (k, s) in self.seen.iter_mut().filter(|s| s.joined > 0.).enumerate() {
             s.sheet = Some(k as u32);
         }
+        stretch(&mut self.seen, &mut self.places, &mut self.edges);
+        join(&self.seen, &self.places, &mut self.joined);
         self.shade.fill(lens, sun, self.seen.iter().map(Seen::lump));
         // The nearest first, which hide what lies behind them.
         self.order.clear();
@@ -483,14 +585,15 @@ impl Choice {
                 let mut parcel = s.parcel;
                 let singles = if s.loose > 1e-3 { s.wants * share } else { 0. };
                 // Drops from this size on are drawn one by one. What is finer is a veil.
-                let least = (parcel.crowd[0] / singles.max(1e-9)).ln().max(0.) / FALLS;
+                let least = (parcel.crowd[0] / singles.max(1e-9)).ln().max(0.);
                 let [finer, typical] = below(1.2 * least);
+                let scale = parcel.velocity[3];
                 let hides = s.area * finer;
                 parcel.lit = self.shade.around(&s.lump());
                 parcel.lit[3] = self.shade.passes(s.edges()[0], lens.eye);
-                parcel.crowd[1] = (least * parcel.place[3]).max(1e-6);
+                parcel.crowd[1] = (least * scale).max(1e-6);
                 parcel.crowd[2] = hides;
-                parcel.crowd[3] = typical * parcel.place[3] * parcel.place[3];
+                parcel.crowd[3] = typical * scale * scale;
                 parcel.tag[3] = singles.ceil() as u32;
                 parcel.silt[3] = s.loose;
                 batches.extend(s.sheet.map(|k| Batch {
@@ -654,8 +757,12 @@ mod tests {
     }
 
     fn sheets(particles: &[Particle]) -> Vec<Sheet> {
-        let mut out = Vec::new();
-        join(&seen(particles), &mut HashMap::new(), &mut out);
+        let (mut seen, mut places, mut out) = (seen(particles), Places::new(), Vec::new());
+        for (k, s) in seen.iter_mut().filter(|s| s.joined > 0.).enumerate() {
+            s.sheet = Some(k as u32);
+        }
+        stretch(&mut seen, &mut places, &mut Vec::new());
+        join(&seen, &places, &mut out);
         out
     }
 
@@ -693,6 +800,48 @@ mod tests {
     }
 
     #[test]
+    fn a_bent_sheet_leans_alike_on_both_sides_of_a_seam() {
+        // Each patch lies level, but the next one is higher.
+        let sheet: Vec<Particle> = (0..3)
+            .map(|i| {
+                let mut p = patch(i, 0, 2.);
+                p.position = p.position.translated([0., 0., 0.04 * f64::from(i * i)]);
+                p
+            })
+            .collect();
+        let joined = sheets(&sheet);
+        let lean = |i: usize, c: usize| Vec3::from_slice(&joined[i].normals[c][..3]);
+        for (a, b) in [(0, 1), (1, 2)] {
+            assert!(lean(a, 1).distance(lean(b, 0)) < 1e-4);
+        }
+        assert!(lean(2, 0).x.abs() > 0.1, "{}", lean(2, 0));
+    }
+
+    /// Each row of a tyre's wave has flown 0.2 m farther up than the next one. The patches
+    /// lay flat between two such heights and met only in half of their corners.
+    #[test]
+    fn rows_that_left_one_after_the_other_are_one_slope_and_no_steps() {
+        let sheet: Vec<Particle> = (0..4)
+            .map(|i| {
+                let mut p = patch(i, 0, 2.);
+                p.position = p.position.translated([0., -0.2 * f64::from(i), 0.]);
+                p.arc = [0., 0., 0.2];
+                p
+            })
+            .collect();
+        let joined = sheets(&sheet);
+        let corner = |i: usize, c: usize| Vec3::from_slice(&joined[i].corners[c][..3]);
+        for i in 0..4 {
+            let along = corner(i, 1) - corner(i, 0);
+            assert!(along.distance(Vec3::new(0.3, -0.2, 0.)) < 1e-4, "{along}");
+        }
+        assert!(corner(1, 1).distance(corner(2, 0)) < 1e-4);
+        // The pattern of its holes knows nothing of that.
+        let run = joined[1].weave[1][0] - joined[1].weave[0][0];
+        assert!((run - 0.3).abs() < 1e-5, "{run}");
+    }
+
+    #[test]
     fn a_patch_that_flew_away_lets_go_of_the_sheet() {
         let mut lost = patch(1, 0, 2.);
         lost.position = lost.position.translated([2., 0., 0.]);
@@ -704,21 +853,25 @@ mod tests {
     #[test]
     fn the_drops_of_a_parcel_hold_its_water_and_its_area() {
         let (volume, mean) = (2e-4_f32, 0.003_f32);
-        let all = all(volume, mean);
+        // Counted, their mean is the size that the simulation knows.
+        let scale = scale(volume, mean);
+        let all = all(volume, scale);
+        assert!((scale / mean - 1.).abs() < 0.01);
         let sizes: Vec<f32> = (0..all as u32)
-            .map(|i| -mean / FALLS * ((i as f32 + 0.5) / all).ln())
+            .map(|i| -scale * ((i as f32 + 0.5) / all).ln())
             .collect();
         assert!(sizes.is_sorted_by(|a, b| a >= b));
         let sum = |power: i32| sizes.iter().map(|d| d.powi(power)).sum::<f32>();
         assert!((PI / 6. * sum(3) / volume - 1.).abs() < 0.01);
-        assert!((sum(3) / sum(2) / mean - 1.).abs() < 0.01);
-        for u in [0.05, 0.3, 0.8, 1.5] {
-            let (d, [rest, typical]) = (u * mean, below(u));
+        assert!((sum(1) / all / mean - 1.).abs() < 0.01);
+        assert!((PI / 4. * sum(2) / covers(volume, scale) - 1.).abs() < 0.01);
+        for x in [0.15, 0.9, 2.4, 4.5] {
+            let (d, [rest, typical]) = (x * scale, below(x));
             let finer = |power| {
                 sizes
                     .iter()
-                    .filter(|x| **x < d)
-                    .map(|x| x.powi(power))
+                    .filter(|v| **v < d)
+                    .map(|v| v.powi(power))
                     .sum::<f32>()
             };
             assert!(
@@ -726,11 +879,19 @@ mod tests {
                 "{} {rest}",
                 finer(2) / sum(2)
             );
-            let covers = PI / 4. * finer(4) / finer(2) / (mean * mean);
+            let covers = PI / 4. * finer(4) / finer(2) / (scale * scale);
             assert!((covers / typical - 1.).abs() < 0.03, "{covers} {typical}");
-            let count = sizes.iter().filter(|x| **x >= d).count() as f32;
-            assert!((count - above(all, u)).abs() < 2.);
+            let count = sizes.iter().filter(|v| **v >= d).count() as f32;
+            assert!((count - above(all, x)).abs() < 2.);
         }
+    }
+
+    #[test]
+    fn a_drip_is_one_drop_and_not_a_sixth_of_one() {
+        let mean = 0.004_f32;
+        let one = PI / 6. * mean.powi(3);
+        assert!(all(one, scale(one, mean)) > 3.);
+        assert!((scale(1e4 * one, mean) / mean - 1.).abs() < 0.01);
     }
 
     #[test]
@@ -824,7 +985,8 @@ mod tests {
                     .extend(splash.iter().filter_map(|p| project(&view, &lens, p)));
             });
             time(2, &mut || {
-                join(&choice.seen, &mut choice.places, &mut choice.joined)
+                stretch(&mut choice.seen, &mut choice.places, &mut choice.edges);
+                join(&choice.seen, &choice.places, &mut choice.joined)
             });
             time(3, &mut || {
                 choice
