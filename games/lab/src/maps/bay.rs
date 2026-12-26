@@ -1,10 +1,15 @@
 //! What grows on the planet around the place where a game begins: whatever the planet
 //! says for its warmth and its rain, see `oxel_planet::cover`.
-use super::noise::hills;
+use super::noise::{bumps, hills, smooth};
 use crate::woods::{Plan, between_cells};
 use oxel_ground::{CELL, Geology, Location};
 use oxel_planet::places::{PLACES, planet};
-use oxel_plants::{Species, floor::Site, grove::Cover, species::*};
+use oxel_plants::{
+    Species,
+    floor::Site,
+    grove::{Cover, Layer, light},
+    species::*,
+};
 use oxel_space::{ChartGround, Relief};
 use std::sync::LazyLock;
 
@@ -89,10 +94,41 @@ fn cover(place: Location) -> Option<Cover> {
     }
     let warm = sea_warm - LAPSE * here.height.max(0.);
     let at = place.cell.map(|c| c as f64 * CELL);
-    Some(Cover {
-        mix: kinds(warm, here.height, hills(at, 120., 81)),
-        stems: 30. + 560. * here.crowns,
-        years: 45. + 25. * hills(at, 160., 82),
-        dead: 0.03,
-    })
+    let mix = kinds(warm, here.height, hills(at, 120., 81));
+    let years = 45. + 25. * hills(at, 160., 82);
+    // Light falls in where a tree is missing and where a wood gets thin, and there the young
+    // ones come up in clumps.
+    let gap = smooth(0.1, 0.6, bumps(at, 19., 83));
+    let clump = smooth(0.05, 0.55, bumps(at, 6., 84));
+    let thin = 1. - smooth(0.2, 0.75, here.crowns);
+    let main = (30. + 420. * here.crowns) * (1. - 0.7 * gap);
+    Some(Cover::of([
+        // Old ones that were there before the others.
+        Layer {
+            spread: 0.18,
+            even: 0.7,
+            dead: 0.08,
+            open: 0.5,
+            ..Layer::new(mix.clone(), 14. * here.crowns, 2.4 * years)
+        },
+        Layer {
+            spread: 0.22,
+            even: 0.45,
+            dead: 0.05,
+            open: light(main).max(0.7 * thin),
+            ..Layer::new(mix.clone(), main, years)
+        },
+        // Those that were left behind.
+        Layer {
+            spread: 0.15,
+            even: 0.2,
+            dead: 0.14,
+            ..Layer::new(mix.clone(), 110. * here.crowns * (1. - gap), 0.45 * years)
+        },
+        Layer {
+            spread: 0.35,
+            open: 1.,
+            ..Layer::new(mix, 700. * clump * thin.max(0.8 * gap), 9.)
+        },
+    ]))
 }

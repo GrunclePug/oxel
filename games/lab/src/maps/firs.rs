@@ -1,6 +1,6 @@
 //! What grows around the snowfield: spruce, and pine where it is open.
 use super::{
-    noise::{hills, smooth},
+    noise::{bumps, hills, smooth},
     snow::{beyond, column},
 };
 use crate::woods::{Plan, between_cells};
@@ -8,7 +8,7 @@ use oxel_ground::{Column, Location};
 use oxel_plants::{
     Species,
     floor::{Crowns, Season, Site, turf},
-    grove::Cover,
+    grove::{Cover, Layer, light},
     species::*,
 };
 
@@ -51,10 +51,40 @@ fn cover(place: Location) -> Option<Cover> {
     }
     let open = 1. - smooth(0.2, 0.7, dense);
     let mix: [(&'static Species, f64); 2] = [(&SPRUCE, 1.), (&PINE, 0.15 + 0.5 * open)];
-    Some(Cover {
-        mix: mix.to_vec(),
-        stems: 40. + 500. * dense,
-        years: 32. + 20. * hills(at, 90., 72),
-        dead: 0.03,
-    })
+    let gap = smooth(0.1, 0.6, bumps(at, 17., 73));
+    let clump = smooth(0., 0.5, bumps(at, 6., 74));
+    let main = (45. + 380. * dense) * (1. - 0.7 * gap);
+    let layer = |stems, years, open| Layer {
+        open,
+        ..Layer::new(mix.to_vec(), stems, years)
+    };
+    Some(Cover::of([
+        Layer {
+            spread: 0.18,
+            even: 0.7,
+            dead: 0.1,
+            ..layer(10. * dense, 150., 0.5)
+        },
+        Layer {
+            spread: 0.25,
+            even: 0.4,
+            dead: 0.05,
+            ..layer(
+                main,
+                55. + 14. * hills(at, 90., 72),
+                light(main).max(0.7 * open),
+            )
+        },
+        Layer {
+            spread: 0.18,
+            even: 0.1,
+            dead: 0.12,
+            ..layer(120. * dense * (1. - gap), 28., 0.)
+        },
+        Layer {
+            spread: 0.35,
+            even: 0.,
+            ..layer(700. * clump * (0.15 + 0.85 * gap.max(open)), 9., 1.)
+        },
+    ]))
 }

@@ -94,14 +94,16 @@ impl Crowns {
     /// The mean of a stand, for a place that no single tree is asked about.
     pub fn of(stand: &Cover) -> Self {
         let mut kinds = [0.; 4];
-        let all: f64 = stand.mix.iter().map(|(_, share)| share).sum();
-        for (species, share) in &stand.mix {
-            let tree = Tree::aged(species, stand.years);
-            if let Some((kind, stops)) = kind_of(&tree) {
-                // As far as the shade of one reaches.
-                let reach = 0.5 * tree.crown_width();
-                let on_a_square_metre = stand.stems * 1e-4 * (1. - stand.dead) * share / all;
-                kinds[kind] += stops * PI * reach * reach * 1.1 * on_a_square_metre;
+        for layer in &stand.layers {
+            let all: f64 = layer.mix.iter().map(|(_, share)| share).sum();
+            for (species, share) in &layer.mix {
+                let tree = Tree::lit(species, layer.years, layer.open);
+                if let Some((kind, stops)) = kind_of(&tree) {
+                    // As far as the shade of one reaches.
+                    let reach = 0.5 * tree.crown_width();
+                    let on_a_square_metre = layer.stems * 1e-4 * (1. - layer.dead) * share / all;
+                    kinds[kind] += stops * PI * reach * reach * 1.1 * on_a_square_metre;
+                }
             }
         }
         Self::shared(1. - (-kinds.iter().sum::<f64>()).exp(), kinds)

@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    grove::{Cover, Grove, Stem},
+    grove::{Cover, Grove, Layer, Stem},
     species::{BIRCH, PINE, SPRUCE},
 };
 
@@ -119,12 +119,11 @@ fn far_away_is_the_mean_of_near_by() {
 /// The mean of a stand is what its trees do one by one.
 #[test]
 fn a_stand_shades_like_its_trees() {
-    let stand = Cover {
-        mix: vec![(&SPRUCE, 0.4), (&PINE, 0.3), (&BIRCH, 0.3)],
-        stems: 500.,
-        years: 50.,
-        dead: 0.,
-    };
+    let stand = Cover::of([Layer::new(
+        vec![(&SPRUCE, 0.4), (&PINE, 0.3), (&BIRCH, 0.3)],
+        500.,
+        50.,
+    )]);
     let stems = wood();
     let places = (0..400).map(|i| {
         let at = [i % 20, i / 20].map(|k| 6. + 0.9 * f64::from(k));
@@ -179,12 +178,11 @@ fn it_comes_in_patches_and_gaps() {
 
 fn wood() -> Vec<Stem> {
     let grove = Grove::new(3, |_| {
-        Some(Cover {
-            mix: vec![(&SPRUCE, 0.4), (&PINE, 0.3), (&BIRCH, 0.3)],
-            stems: 500.,
-            years: 50.,
-            dead: 0.,
-        })
+        Some(Cover::of([Layer::new(
+            vec![(&SPRUCE, 0.4), (&PINE, 0.3), (&BIRCH, 0.3)],
+            500.,
+            50.,
+        )]))
     });
     (0..4).flat_map(|i| grove.stand([i % 2, i / 2])).collect()
 }

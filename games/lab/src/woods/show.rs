@@ -883,7 +883,8 @@ mod tests {
         assert!(matches!(open.next(), Some(Job::Class(_, true))));
         assert!(matches!(open.next(), Some(Job::Tile([0, 1]))) && open.next().is_none());
     }
-    /// Each takes some megabytes on the graphics card. There were 692 of them once.
+    /// Shapes take room on the graphics card and time before a wood is whole. There were 692 of
+    /// them once, most of a gigabyte.
     #[test]
     fn a_whole_wood_shares_few_shapes() {
         for map in ["lake", "snow"] {
@@ -896,12 +897,18 @@ mod tests {
                 stems += 1;
                 classes.insert(Class::of(&stem.tree, looks(stem.seed), false));
             }
-            println!("{stems} trees on {map} have {} shapes", classes.len());
-            assert!(
-                stems > 5000 && classes.len() <= 200,
-                "{} shapes",
-                classes.len()
-            );
+            let levels = classes.iter().flat_map(|c| {
+                [true, false]
+                    .into_iter()
+                    .flat_map(|finest| c.draw(finest).levels)
+            });
+            // As `Crowd` packs them.
+            let bytes: usize = levels
+                .map(|l| 44 * l.corners.len() + 4 * l.indices.len())
+                .sum();
+            let (shapes, megabytes) = (classes.len(), bytes / 1_000_000);
+            println!("{stems} trees on {map} have {shapes} shapes of {megabytes} MB");
+            assert!(stems > 5000 && shapes < 400 && megabytes < 256);
         }
     }
     /// The hands make shapes while a frame takes some. One that took all that came stood

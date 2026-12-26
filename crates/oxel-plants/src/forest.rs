@@ -28,7 +28,7 @@
 //!
 //! ```
 //! # use oxel_ground::{Column, Domain, Location};
-//! # use oxel_plants::{forest::{Forest, looks}, grove::{Cover, tile_of}, math::*};
+//! # use oxel_plants::{forest::{Forest, looks}, grove::{Cover, Layer, tile_of}, math::*};
 //! # use oxel_plants::{shape::{Detail, Dress, mesh}, species::*, sway::*};
 //! # let loam = |_: [f64; 2]| Column { soil: [0.1, 0.4, 0.7, 0.], ..Column::default() };
 //! # let mut world = Domain::new_empty(loam);
@@ -36,7 +36,7 @@
 //! let forest = Forest::join(&mut world);
 //! forest.grow(&mut world, 7, |_: Location| {
 //!     // None where there is a road, a lake or a meadow.
-//!     Some(Cover { mix: vec![(&SPRUCE, 0.8), (&BIRCH, 0.2)], stems: 700., years: 45., dead: 0.02 })
+//!     Some(Cover::of([Layer::new(vec![(&SPRUCE, 0.8), (&BIRCH, 0.2)], 700., 45.)]))
 //! });
 //! let summer = Dress { leaves: 1., snow: 0. };
 //! // Again when `forest.changes(&world, tile)` is another number.

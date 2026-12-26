@@ -2,6 +2,7 @@
 use super::{
     mesh::Vertex,
     pictures::{BARK, Card, LEAVES},
+    stand::smooth,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,7 +112,7 @@ pub(super) fn of(shape: &str, height: f64, dead: bool) -> [Material; 3] {
     if dead {
         return [
             Material {
-                moss: 0.5,
+                moss: 0.3,
                 ..wears(Bark, ["dead"; 2])
             },
             wears(Twig, ["dead"; 2]),
@@ -120,28 +121,28 @@ pub(super) fn of(shape: &str, height: f64, dead: bool) -> [Material; 3] {
     }
     let bark = match shape {
         "spruce" => Material {
-            moss: 0.5,
+            moss: 0.3,
             ..wears(Bark, ["spruce"; 2])
         },
         // Grey plates below, orange paper above.
         "pine" => Material {
             turns: [0.25 * h, 0.55 * h],
-            moss: 0.25,
+            moss: 0.15,
             ..wears(Bark, ["pine-foot", "pine-stem"])
         },
         // Dark and cracked at the foot, white above, the later the older it is.
         "birch" => Material {
-            turns: [0., (0.12 * h).min(2.5)],
-            moss: 0.45,
+            turns: [-0.02, 2.5 * smooth(7., 20., height) as f32],
+            moss: 0.22,
             ..wears(Bark, ["birch-foot", "birch-stem"])
         },
         "oak" => Material {
-            moss: 0.6,
+            moss: 0.35,
             ..wears(Bark, ["oak"; 2])
         },
         "palm" => wears(Bark, ["palm"; 2]),
         _ => Material {
-            moss: 0.35,
+            moss: 0.2,
             ..wears(Bark, ["hazel"; 2])
         },
     };
@@ -155,7 +156,7 @@ pub(super) fn of(shape: &str, height: f64, dead: bool) -> [Material; 3] {
         "spruce" => twig([0.75, 0.5, 0.38], [0.95, 0.58, 0.38]),
         "pine" => wears(Twig, ["pine-stem"; 2]),
         "birch" => twig([0.55, 0.36, 0.32], [0.55, 0.34, 0.29]),
-        "oak" => twig([0.8, 0.72, 0.62], [0.85, 0.75, 0.62]),
+        "oak" => twig([0.72, 0.72, 0.70], [0.76, 0.75, 0.70]),
         "palm" => Material::plain(Twig, [0.2, 0.2, 0.06], [0.2, 0.2, 0.06]),
         _ => twig(PLAIN, PLAIN),
     };
@@ -178,6 +179,23 @@ pub(super) fn of(shape: &str, height: f64, dead: bool) -> [Material; 3] {
     [bark, twig, leaf]
 }
 
+/// Branches that died in the shade of a live crown, grey and without bark.
+pub(super) fn dry() -> Material {
+    Material {
+        low: [0.62, 0.57, 0.52],
+        high: [0.8, 0.76, 0.7],
+        turns: [0., 12.],
+        pages: Some([page("dead"); 2]),
+        ..Material::plain(Surface::Twig, [1.; 3], [1.; 3])
+    }
+}
+/// Radius below which wood has the bark of twigs, m. The limbs of birch are white soon.
+pub(super) fn thin(shape: &str) -> f64 {
+    match shape {
+        "birch" => 0.013,
+        _ => 0.02,
+    }
+}
 /// What is cut out of the page of a shape.
 pub(super) fn cards(shape: &str) -> &'static [Card] {
     LEAVES[usize::from(leaves(shape))].1

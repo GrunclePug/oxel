@@ -125,7 +125,8 @@ struct Class {
     /// Thickness, slenderness and depth of the soil in steps of a tenth, a tenth
     /// and a quarter.
     size: [i32; 3],
-    open: bool,
+    /// Halves of [`Tree::open`].
+    open: i32,
     dead: i32,
     /// Quarters of the four minerals, of moisture and of a metre down to the
     /// ground water, and tenths of a metre gone.
@@ -954,7 +955,7 @@ impl Kept {
                 step(tree.height / tree.dbh, 0.1),
                 step(home.rootable, 0.25),
             ],
-            open: tree.open,
+            open: (2. * tree.open).round() as i32,
             dead: (tree.dead / 5.).ceil() as i32,
             // Roots drink from the soil below its skin.
             soil: [
@@ -975,7 +976,7 @@ impl Class {
         let [dbh, slim, deep] = self.size.map(f64::from);
         let dbh = (0.1 * dbh).exp();
         let mut tree = Tree::new(kind, dbh, dbh * (0.1 * slim).exp());
-        tree.open = self.open;
+        tree.open = 0.5 * f64::from(self.open);
         tree = if self.dead > 0 {
             tree.died(5. * f64::from(self.dead))
         } else {

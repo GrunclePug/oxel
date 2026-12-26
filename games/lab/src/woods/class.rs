@@ -16,8 +16,14 @@ use oxel_plants::{
 };
 use std::collections::HashMap;
 
-/// Steps of height and of slenderness, as logarithms: a sixth up or down at most.
-const STEP: f64 = 0.3;
+/// Steps of height and of slenderness, as logarithms: a sixth up or down in height at most, a
+/// fifth across. A small tree may be stretched by a fourth, for nobody has seen how it grew,
+/// and a dead one by more, for each has broken in a way of its own.
+const STEP: [[f64; 2]; 3] = [[0.3, 0.4], [0.45; 2], [0.7; 2]];
+/// Lower ones are small, m.
+const SMALL: f64 = 6.;
+/// So many of the looks of `forest::looks` are drawn for small trees.
+const FEW: u32 = 2;
 /// Years since a tree died: its needles are still on it, its twigs are gone, its limbs too.
 const DEAD: [f64; 4] = [0., 2., 7., 14.];
 
@@ -26,8 +32,9 @@ pub struct Class {
     kind: &'static Species,
     key: Key,
 }
-/// Species, steps of height and of slenderness, open, stage of `DEAD`, looks, and winter.
-type Key = (&'static str, i32, i32, bool, usize, u32, bool);
+/// Species, which of `STEP` it goes by, steps of height and of slenderness, whether it
+/// stood in the open, stage of `DEAD`, looks, and winter.
+type Key = (&'static str, usize, [i32; 2], bool, usize, u32, bool);
 impl PartialEq for Class {
     fn eq(&self, other: &Self) -> bool {
         self.key == other.key
@@ -42,7 +49,12 @@ impl std::hash::Hash for Class {
 impl Class {
     /// `looks` as in `forest::looks`. Bare in winter, if it sheds its leaves.
     pub fn of(tree: &Tree, looks: u32, winter: bool) -> Self {
-        let step = |v: f64| (v.ln() / STEP).round() as i32;
+        let size = match () {
+            () if tree.dead > 0. => 2,
+            () if tree.height < SMALL => 1,
+            () => 0,
+        };
+        let steps = STEP[size];
         let far = |years: f64| (years - tree.dead).abs();
         let dead = (0..DEAD.len())
             .filter(|&i| (i > 0) == (tree.dead > 0.))
@@ -50,12 +62,19 @@ impl Class {
             .expect("a tree is alive or dead");
         let key = (
             tree.kind.name,
-            step(tree.height),
-            step(tree.height / tree.dbh),
-            tree.open,
+            size,
+            [
+                (tree.height.ln() / steps[0]).round() as i32,
+                ((tree.height / tree.dbh).ln() / steps[1]).round() as i32,
+            ],
+            tree.open > 0.5,
             dead,
-            // Few are dead, and seldom two side by side.
-            if dead > 0 { 0 } else { looks },
+            match size {
+                0 => looks,
+                1 => looks % FEW,
+                // Few are dead, and seldom two side by side.
+                _ => 0,
+            },
             winter,
         );
         Self {
@@ -65,10 +84,10 @@ impl Class {
     }
     /// The one whose shape all of them take.
     pub fn tree(&self) -> Tree {
-        let (_, height, slender, open, dead, ..) = self.key;
-        let size = |n: i32| (f64::from(n) * STEP).exp();
-        let mut tree = Tree::new(self.kind, size(height) / size(slender), size(height));
-        (tree.open, tree.dead) = (open, DEAD[dead]);
+        let (_, size, steps, open, dead, ..) = self.key;
+        let [height, slender] = [0, 1].map(|k| (f64::from(steps[k]) * STEP[size][k]).exp());
+        let mut tree = Tree::new(self.kind, height / slender, height);
+        (tree.open, tree.dead) = (f64::from(u8::from(open)), DEAD[dead]);
         tree
     }
     /// How a tree stretches the shape, across and up.
@@ -335,8 +354,13 @@ mod tests {
             for years in 5..90 {
                 let tree = Tree::aged(kind, f64::from(years));
                 let [across, up] = Class::of(&tree, 1, false).stretch(&tree);
+                let most = if tree.height < SMALL {
+                    [0.26; 2]
+                } else {
+                    [0.17, 0.23]
+                };
                 assert!(
-                    (across / up - 1.).abs() < 0.17 && (up - 1.).abs() < 0.17,
+                    (up - 1.).abs() < most[0] && (across / up - 1.).abs() < most[1],
                     "{} of {years} years",
                     kind.name
                 );
@@ -367,9 +391,9 @@ mod tests {
                 .map(|c| c.position[1])
                 .fold(0., f32::max);
             assert!(
-                (f64::from(high) / tree.height - 1.).abs() < 0.15,
+                (f64::from(high) / class.tree().height - 1.).abs() < 0.03,
                 "{high} of {}",
-                tree.height
+                class.tree().height
             );
             for face in level.indices.as_chunks::<3>().0 {
                 let [a, b, c] = face.map(|i| level.corners[i as usize].rank);
@@ -399,7 +423,7 @@ mod tests {
                 .map(|c| c.rank)
                 .collect();
             assert!(ranks.len() > 100 && ranks.is_sorted(), "{}", kind.name);
-            // Ridges of snow on them do the same.
+            // Ridges of snow on them do the same. They have six corners, cushions more.
             let parts = mesh(
                 &Tree::aged(kind, 60.),
                 3,
@@ -414,7 +438,7 @@ mod tests {
                 .filter(|p| p.material.surface == Surface::Snow)
                 .collect();
             let of = pieces(&snow[0]);
-            let ridge = |k: usize| of.iter().filter(|&&p| p == of[k]).take(4).count() > 3;
+            let ridge = |k: usize| of.iter().filter(|&&p| p == of[k]).take(7).count() == 6;
             let (corners, _) = super::corners(&snow, &mut vec![], true);
             let ranks: Vec<f32> = (0..of.len())
                 .filter(|&k| ridge(k))

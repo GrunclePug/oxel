@@ -15,14 +15,7 @@ fn at(x: f64, z: f64) -> Location {
     Location::new(x, 0., z)
 }
 fn spruces(stems: f64) -> impl Fn(Location) -> Option<Cover> + Send + Sync + 'static {
-    move |_| {
-        Some(Cover {
-            mix: vec![(&SPRUCE, 1.)],
-            stems,
-            years: 40.,
-            dead: 0.,
-        })
-    }
+    move |_| Some(Cover::of([Layer::new(vec![(&SPRUCE, 1.)], stems, 40.)]))
 }
 fn top(d: &Drawn) -> DVec3 {
     let l = d.links.last().expect("links");
