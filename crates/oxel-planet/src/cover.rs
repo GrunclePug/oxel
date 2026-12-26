@@ -218,7 +218,11 @@ pub(crate) fn lay(g: &Ground, l: &Lie) -> (Column, f32) {
     let mut soil = mix.map(|v| v.max(0.) / sum * thick);
     let mut rock = 1. - smooth(0., 0.18, thick);
     if sand > 0. {
-        soil[1] += sand;
+        // It lies on the rest and hides it, and does not mix with it.
+        let hides = smooth(0.05, 0.4, sand);
+        let below: f32 = soil.iter().sum();
+        soil = soil.map(|v| v * (1. - hides));
+        soil[1] += below * hides + sand;
         rock *= 1. - smooth(0.05, 0.3, sand);
     }
     if let Some((gravel, deep)) = bed {
