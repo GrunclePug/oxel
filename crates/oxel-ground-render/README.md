@@ -5,7 +5,7 @@
 ## What it computes
 
 - **Light and sky**: Clear-sky and spherical-planet Rayleigh, aerosol, and ozone scattering (Henyey-Greenstein phase, Schueler's fit to Chapman's function), overcast attenuation (Kasten & Czeplak 1980), octahedral diffuse irradiance moments, and optional moving sky tables, and clouds as volumes that a thread lets live (`oxel_ground::sky::billows`), lit through several turns of the light (Wrenninge et al. 2013).
-- **Opaque surfaces**: Reversed-Z rendering (`NEAR = 0.01` m to `FAR = 8192` m), 4-sample opaque coverage resolve or optional 1-sample G-buffer (motion, depth, world normal, albedo/roughness), 4-cascade shadow maps, optional baked SH2 ambient-occluder volumes, isotropic GGX / height-correlated Smith BRDF with pre-integrated VNDF reflectance LUT and Schlick Fresnel, relief/imprint parallax, and AgX tone mapping.
+- **Opaque surfaces**: Reversed-Z rendering (`NEAR = 0.01` m to `FAR = 8192` m), 4-sample opaque coverage resolve or optional 1-sample G-buffer (motion, depth, world normal, albedo/roughness), 4-cascade shadow maps, optional baked SH2 ambient-occluder volumes, isotropic GGX / height-correlated Smith BRDF with pre-integrated VNDF reflectance LUT and Schlick Fresnel, scanned ground with relief/imprint parallax, blended by height, and AgX tone mapping.
 - **Water and underwater**: Snell refraction and Fresnel reflection, screen-space reflection march, Young-Laplace meniscus, wakes, swells, churned foam, Beer-Lambert and two-stream Kubelka-Munk absorption/backscattering (Pope & Fry 1997, Morel 1974, Kirk 1984, Babin et al. 2003, Petzold), refractive sun caustics, underwater silt/bubble clouds, and split-lens above/below water compositing.
 - **Airborne matter, weather, flames, and globe**: Froxel volumetric haze with multi-scattering approximation; instanced clods, crumbs, and thrown water sheets/drops/veils (Marshall-Palmer / Villermaux drop distributions, Culick sheet retraction); precipitation streaks and flakes (frame-rate invariant from 15 to 240 steps/s, with flow interpolation tested from 30 to 250 Hz); raymarched jets (`Flame`); and cube-sphere planet patches (`Globe`, `Skin`).
 
@@ -14,7 +14,7 @@
 - `Gpu`: requests a high-performance `wgpu` adapter/device and reads back textures (`Gpu::new`, `Gpu::screenshot`, `Gpu::read_pixels`).
 - `Renderer`: owns pipelines, shadow maps, and targets (`Renderer::new`, `Renderer::draw`, `Renderer::set_style`, `Renderer::set_sun`, `Renderer::follow`, `Renderer::targets`).
 - `Scene` and `Settings`: per-frame inputs (mesh, particles, imprints, foam, swell, wakes, churns, flames, globe, lens, quality, debug views, and G-buffer toggle).
-- `Picture`: numbers of the picture that a player can turn, in `Settings`. Shaders read them by name as `frame.picture.finish_contrast`.
+- `Picture`: numbers of the picture that a player can turn, in `Settings`. Shaders read them by name as `frame.picture.finish_contrast`. Among them is how far the ground keeps real depth.
 - `Style`: ten replaceable WGSL shader hooks, optional square power-of-two texture layers, and `tuning` parameters; start from `Style::natural()`.
 - `Actors`: trait for custom scene objects sharing the same light and shadows, with built-in `Solids` and `Crowd`.
 - `camera::Orbit` and `camera::Lens`: local-frame camera, reversed-Z projection, and terrain ray intersection.
@@ -29,9 +29,11 @@ cargo run --release -p oxel-ground-render --example prints -- target/captures/pr
 
 GPU tests in `tests/draw.rs`, `tests/crowd.rs`, and `src/haze/` draw with the fastest driver they find and fail without one. Mesa's lavapipe will do. Those about rays end early on a driver that cannot trace them.
 
+With `OXEL_SHADERS=crates/oxel-ground-render/shaders` the renderer reads the shaders of its styles from that folder at the start, so that a change shows without a build.
+
 ## Dependencies and data
 
-Requires `oxel-ground` (mesh, vertices, particles, imprints, foam, swell, precipitation, sky) and `oxel-hydro` (`bubble` geometry/oscillation helpers); `oxel-divide` is a dev-dependency for `tests/draw.rs`. All lookup tables (reflectance LUT, 3D gradient noise, relief tile, daylight and irradiance tables) are generated procedurally; there are no bundled data files.
+Requires `oxel-ground` (mesh, vertices, particles, imprints, foam, swell, precipitation, sky) and `oxel-hydro` (`bubble` geometry/oscillation helpers); `oxel-divide` is a dev-dependency for `tests/draw.rs`. `assets/ground` holds six scans of real ground (gravel, sand, loam, mud, rock, asphalt; CC0, 13 MB, sources in `ATTRIBUTION.md`), which take 200 MB on the graphics card. They hold colour over their mean colour, so `MINERALS` alone says how bright ground is. `tools/ground/scans.py` makes them. All lookup tables (reflectance LUT, 3D gradient noise, daylight and irradiance tables) are generated.
 
 ## Limits
 

@@ -343,6 +343,7 @@ struct Laid {
     shown: Option<Shown>,
 }
 
+type Tuning = ([[f32; 4]; 8], crate::picture::Relief);
 /// What [`Rays::lay`] needs to have the card put the ground where it shows.
 pub(crate) struct Layer<'a> {
     pub pipeline: &'a ComputePipeline,
@@ -354,8 +355,8 @@ pub(crate) struct Layer<'a> {
     pub mesh: &'a Mesh,
     /// See [`Weathered::ahead`](crate::weathered::Weathered::ahead).
     pub weather: f64,
-    /// Of the look, which gives the ground its colours.
-    pub tuning: [[f32; 4]; 8],
+    /// Of the look and of the picture, which give the ground its colours.
+    pub tuning: Tuning,
 }
 /// The pieces to lay, and where their vertices go.
 pub(crate) fn laid_layout(device: &Device) -> BindGroupLayout {
@@ -394,7 +395,7 @@ pub(crate) struct Rays {
     pieces: Stream,
     /// Which ground it has, and how often the vertices of each piece have changed.
     last: Last,
-    tuning: [[f32; 4]; 8],
+    tuning: Tuning,
     ages: Vec<u32>,
 }
 

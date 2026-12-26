@@ -17,10 +17,18 @@
 //! Hooks may define helper functions. Their names share one module, so prefix
 //! them. `shaders/surface.wgsl` documents every field of `Ground` and `Water`,
 //! and `shaders/water.wgsl` holds ripples, foam and reflections to build on.
-use image::RgbaImage;
-use std::{borrow::Cow, sync::Arc};
+use crate::pack::Map;
+use std::{borrow::Cow, path::PathBuf, sync::LazyLock};
 
 type Wgsl = Cow<'static, str>;
+
+/// Mean colours of dry gravel, sand, loam and mud. `frame.wgsl` has the same.
+pub const MINERALS: [[f32; 3]; 4] = [
+    [0.183, 0.166, 0.144],
+    [0.44, 0.345, 0.235],
+    [0.185, 0.125, 0.078],
+    [0.098, 0.066, 0.044],
+];
 
 #[derive(Clone)]
 pub struct Style {
@@ -62,15 +70,29 @@ pub struct Style {
     pub finish: Wgsl,
     /// Periodic RGBA8 layers, sampled as `packs` with `pack_sampler`. All are
     /// square with the same power-of-two side.
-    pub maps: Vec<Arc<RgbaImage>>,
+    pub maps: Vec<Map>,
     /// Free parameters, readable in every hook as `frame.tuning` and cheap to
     /// change between frames.
     pub tuning: [[f32; 4]; 8],
 }
 
+/// A shader of this crate, or with `OXEL_SHADERS` the file of that name in the folder it
+/// says, so that whoever works on one sees it without a build.
+fn wgsl_of(name: &str, embedded: &'static str) -> Wgsl {
+    static FOLDER: LazyLock<Option<PathBuf>> =
+        LazyLock::new(|| std::env::var_os("OXEL_SHADERS").map(PathBuf::from));
+    let Some(folder) = &*FOLDER else {
+        return Cow::Borrowed(embedded);
+    };
+    let path = folder.join(name);
+    match std::fs::read_to_string(&path) {
+        Ok(text) => Cow::Owned(text),
+        Err(why) => panic!("OXEL_SHADERS: {}: {why}", path.display()),
+    }
+}
 macro_rules! wgsl {
     ($path:literal) => {
-        Cow::Borrowed(include_str!(concat!("../shaders/", $path)))
+        wgsl_of($path, include_str!(concat!("../shaders/", $path)))
     };
 }
 
@@ -89,7 +111,7 @@ impl Style {
             grain: wgsl!("natural/grain.wgsl"),
             spray: wgsl!("natural/spray.wgsl"),
             finish: wgsl!("natural/finish.wgsl"),
-            maps: vec![crate::relief::tile()],
+            maps: crate::scans::maps(),
             tuning: [[0.; 4]; 8],
         }
     }
@@ -97,57 +119,60 @@ impl Style {
     /// Everything an app-drawn object needs to be lit like the terrain.
     pub(crate) fn prelude(&self, rays: bool) -> String {
         [
-            if rays { "enable wgpu_ray_query;" } else { "" },
-            &crate::picture::wgsl(),
-            include_str!("../shaders/frame.wgsl"),
-            include_str!("../shaders/light.wgsl"),
-            include_str!("../shaders/deck.wgsl"),
-            include_str!("../shaders/globe.wgsl"),
-            include_str!("../shaders/pool.wgsl"),
-            include_str!("../shaders/drops.wgsl"),
+            Cow::Borrowed(if rays { "enable wgpu_ray_query;" } else { "" }),
+            Cow::Owned(crate::picture::wgsl()),
+            wgsl!("frame.wgsl"),
+            wgsl!("light.wgsl"),
+            wgsl!("deck.wgsl"),
+            wgsl!("globe.wgsl"),
+            wgsl!("pool.wgsl"),
+            wgsl!("drops.wgsl"),
             if rays {
-                concat!(
-                    include_str!("../shaders/rays.wgsl"),
-                    include_str!("../shaders/sun_rays.wgsl"),
-                    include_str!("../shaders/by_rays.wgsl")
+                Cow::Owned(
+                    [
+                        wgsl!("rays.wgsl"),
+                        wgsl!("sun_rays.wgsl"),
+                        wgsl!("by_rays.wgsl"),
+                    ]
+                    .concat(),
                 )
             } else {
-                include_str!("../shaders/no_rays.wgsl")
+                wgsl!("no_rays.wgsl")
             },
-            &self.air,
-            &self.sky,
-            &self.clouds,
-            &self.light,
-            include_str!("../shaders/lit.wgsl"),
+            Cow::Borrowed(&*self.air),
+            Cow::Borrowed(&*self.sky),
+            Cow::Borrowed(&*self.clouds),
+            Cow::Borrowed(&*self.light),
+            wgsl!("lit.wgsl"),
         ]
         .join("\n")
     }
 
     pub(crate) fn source(&self, rays: bool) -> String {
         [
-            self.prelude(rays).as_str(),
-            include_str!("../shaders/ground.wgsl"),
-            include_str!("../shaders/surface.wgsl"),
-            include_str!("../shaders/billows.wgsl"),
+            Cow::Owned(self.prelude(rays)),
+            wgsl!("ground.wgsl"),
+            wgsl!("surface.wgsl"),
+            wgsl!("billows.wgsl"),
             // Without rays nobody runs it, but a look that it cannot use is refused at once.
-            include_str!("../shaders/laid.wgsl"),
-            include_str!("../shaders/weathered.wgsl"),
-            include_str!("../shaders/water.wgsl"),
-            &self.grain,
-            &self.spray,
-            &self.ground,
-            &self.water,
-            &self.depths,
-            &self.finish,
-            include_str!("../shaders/depths.wgsl"),
-            include_str!("../shaders/bodies.wgsl"),
-            include_str!("../shaders/thrown.wgsl"),
-            include_str!("../shaders/flames.wgsl"),
-            include_str!("../shaders/falls.wgsl"),
-            include_str!("../shaders/globe_land.wgsl"),
-            include_str!("../shaders/haze_light.wgsl"),
-            include_str!("../shaders/haze.wgsl"),
-            include_str!("../shaders/murk.wgsl"),
+            wgsl!("laid.wgsl"),
+            wgsl!("weathered.wgsl"),
+            wgsl!("water.wgsl"),
+            Cow::Borrowed(&*self.grain),
+            Cow::Borrowed(&*self.spray),
+            Cow::Borrowed(&*self.ground),
+            Cow::Borrowed(&*self.water),
+            Cow::Borrowed(&*self.depths),
+            Cow::Borrowed(&*self.finish),
+            wgsl!("depths.wgsl"),
+            wgsl!("bodies.wgsl"),
+            wgsl!("thrown.wgsl"),
+            wgsl!("flames.wgsl"),
+            wgsl!("falls.wgsl"),
+            wgsl!("globe_land.wgsl"),
+            wgsl!("haze_light.wgsl"),
+            wgsl!("haze.wgsl"),
+            wgsl!("murk.wgsl"),
         ]
         .join("\n")
     }
@@ -159,6 +184,15 @@ mod tests {
         fs,
         path::{Path, PathBuf},
     };
+
+    #[test]
+    fn soil_has_one_colour_in_the_shaders_and_here() {
+        let shader = include_str!("../shaders/frame.wgsl");
+        for (name, [r, g, b]) in ["STONE", "SAND", "DIRT", "MUD"].iter().zip(super::MINERALS) {
+            let line = format!("const MINERAL_{name}=vec3f({r},{g},{b});");
+            assert!(shader.contains(&line), "{line}");
+        }
+    }
 
     fn strip_comments(wgsl: &str) -> String {
         wgsl.lines()

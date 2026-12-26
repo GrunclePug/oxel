@@ -227,7 +227,10 @@ fn a_refused_look_leaves_the_whole_current_one() {
         ..Style::natural()
     };
     let odd = Style {
-        maps: vec![std::sync::Arc::new(image::RgbaImage::new(3, 3))],
+        maps: vec![oxel_ground_render::Map {
+            image: std::sync::Arc::new(image::RgbaImage::new(3, 3)),
+            roots: false,
+        }],
         ..magenta.clone()
     };
     assert!(stage.renderer.set_style(&stage.gpu, odd, &mut ()).is_err());
@@ -1119,7 +1122,7 @@ fn no_shadow_leaps_as_the_ground_gets_coarser() {
         });
         film.collect::<Vec<_>>()
     });
-    film::as_steady([&maps, &rays], 500);
+    film::as_steady([&maps, &rays], 500, 0);
 }
 
 /// Water bends the light, so at the lower edge it shows a bed that lies below the picture, at a
@@ -1225,6 +1228,164 @@ fn blocks(
         turn: [0., 0., 0., 1.],
     }));
     solids
+}
+/// The shade of tree tops comes from a map whose texels are centimetres wide. Its edges must not
+/// show them as steps: the shade of leaves was made of squares.
+#[test]
+fn an_edge_of_shade_from_high_up_has_no_steps() {
+    let mut stage = Stage::new();
+    stage.world = Domain::new_empty(|_: [f64; 2]| Column::default());
+    let shade = Style {
+        light: "fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f { return vec3f(sun); }".into(),
+        ..matt([1.; 3], "return behind_at(uv);")
+    };
+    stage
+        .renderer
+        .set_style(&stage.gpu, shade, &mut ())
+        .unwrap();
+    // The texels lie along the way of the sun and so at an angle to the edge.
+    let (azimuth, elevation) = (27_f64, 50_f64);
+    stage.renderer.set_sun(
+        &stage.gpu,
+        Sun {
+            azimuth: azimuth as f32,
+            elevation: elevation as f32,
+        },
+    );
+    let (up, flat) = elevation.to_radians().sin_cos();
+    let (x, z) = azimuth.to_radians().sin_cos();
+    let away = 20.;
+    let board = Location::new(away * flat * x, away * up, away * flat * z);
+    let mut board = blocks(&stage, [6., 0.05, 3.], [1.; 3], [board]);
+    // Its shade ends near z = 3, in the middle of the picture.
+    let camera = Orbit {
+        target: Location::new(0., 0., 3.),
+        yaw: 0.,
+        pitch: 1.45,
+        range: 8.,
+        following: false,
+        align: false,
+        glance: 0.,
+    };
+    let image = stage.among(&camera, SIZE, &[], &mut board).unwrap();
+    // Where each column of the picture turns from light to dark, in parts of a pixel.
+    let edge: Vec<f64> = (40..SIZE[0] - 40)
+        .map(|x| {
+            let value = |y: u32| f64::from(image.get_pixel(x, y)[1]) - 127.5;
+            let y = (1..SIZE[1])
+                .find(|&y| value(y - 1) * value(y) <= 0. && value(y - 1) != value(y))
+                .expect("an edge in each column");
+            f64::from(y) - value(y) / (value(y) - value(y - 1))
+        })
+        .collect();
+    let n = edge.len() as f64;
+    let middle = edge.iter().sum::<f64>() / n;
+    let along = |i: usize| i as f64 - 0.5 * (n - 1.);
+    let slope = edge
+        .iter()
+        .enumerate()
+        .map(|(i, y)| along(i) * y)
+        .sum::<f64>()
+        / (0..edge.len()).map(|i| along(i).powi(2)).sum::<f64>();
+    let off = edge
+        .iter()
+        .enumerate()
+        .map(|(i, y)| (y - middle - slope * along(i)).powi(2));
+    let steps = (off.sum::<f64>() / n).sqrt();
+    println!("an edge of shade is {steps:.3} pixels off a line");
+    assert!(steps < 0.12, "steps of {steps:.3} pixels");
+}
+/// Mean linear green of level ground from above, by a finish that shows a quarter of the light.
+fn light_of(stage: &mut Stage, style: Style) -> f64 {
+    stage
+        .renderer
+        .set_style(&stage.gpu, style, &mut ())
+        .expect("the style compiles");
+    let camera = Orbit {
+        target: Location::new(0., 0., 0.),
+        yaw: 0.6,
+        pitch: 1.2,
+        range: 1.6,
+        following: false,
+        align: false,
+        glance: 0.,
+    };
+    let image = stage
+        .seen(&camera, SIZE, &[])
+        .expect("a window with an area is drawn");
+    image.pixels().map(|p| linear(p[1])).sum::<f64>() / f64::from(SIZE[0] * SIZE[1])
+}
+const QUARTER: &str = "fn style_finish(uv:vec2f)->vec3f { return 0.25*behind_at(uv); }";
+/// Where lumps are too far to trace their shade, the ground has the mean of it. It was twice as
+/// dark there under a low sun.
+#[test]
+fn ground_is_as_bright_far_away_as_with_its_shade_traced() {
+    let mut stage = Stage::new();
+    for (name, k) in [("gravel", 0), ("sand", 1), ("dirt", 2), ("mud", 3)] {
+        let mut soil = [0.; 4];
+        soil[k] = 0.5;
+        stage.world = Domain::new_empty(move |_: [f64; 2]| Column {
+            soil,
+            ..Column::default()
+        });
+        for elevation in [20., 35.] {
+            stage.renderer.set_sun(
+                &stage.gpu,
+                Sun {
+                    azimuth: 40.,
+                    elevation,
+                },
+            );
+            let mut shown = |deep: f64| {
+                stage.picture.ground.deep = deep;
+                stage.picture.ground.flat = deep + 40.;
+                let style = Style {
+                    light: "fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f { return vec3f(4.*sun*max(0.,dot(n,frame.sun.xyz))); }".into(),
+                    air: "fn style_air(p:vec3f,c:vec3f)->vec3f { return c; }".into(),
+                    finish: QUARTER.into(),
+                    ..Style::natural()
+                };
+                light_of(&mut stage, style)
+            };
+            let (near, far) = (shown(30.), shown(-60.));
+            println!("{name}, sun at {elevation}: {near:.3} near and {far:.3} far");
+            assert!((far / near - 1.).abs() < 0.1, "{name}: {near} {far}");
+        }
+    }
+}
+/// The colours of snow and soil are measured shares of the light that they send back. Rough
+/// ground may send it elsewhere, but not lose a quarter of it.
+#[test]
+fn snow_and_dry_sand_send_back_the_light_of_their_colour() {
+    let mut stage = Stage::new();
+    stage.renderer.set_sun(
+        &stage.gpu,
+        Sun {
+            azimuth: 40.,
+            elevation: 50.,
+        },
+    );
+    for (name, snow_depth) in [("snow", 0.3), ("sand", 0.)] {
+        stage.world = Domain::new_empty(move |_: [f64; 2]| Column {
+            soil: [0., 0.5, 0., 0.],
+            snow_depth,
+            snow_density: 100.,
+            snow_grain_mm: 0.3,
+            ..Column::default()
+        });
+        let real = Style {
+            air: "fn style_air(p:vec3f,c:vec3f)->vec3f { return c; }".into(),
+            finish: QUARTER.into(),
+            ..Style::natural()
+        };
+        let plain = Style {
+            light: matt([1.; 3], "").light,
+            ..real.clone()
+        };
+        let share = light_of(&mut stage, real) / light_of(&mut stage, plain);
+        println!("{name} sends back {share:.3} of a matt surface");
+        assert!((0.85..1.15).contains(&share), "{name}: {share}");
+    }
 }
 /// Half as deep as wide, and long.
 fn trench() -> Domain {

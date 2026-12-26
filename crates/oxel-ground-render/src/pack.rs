@@ -1,42 +1,44 @@
-//! Periodic texture layers owned by the active style, with linear mips.
+//! Periodic texture layers owned by the active style, with mips of their mean.
 use super::gpu::Gpu;
 use anyhow::{Result, ensure};
-use glam::Vec4;
 use image::RgbaImage;
-use std::sync::Arc;
+use std::{borrow::Cow, sync::Arc};
 use wgpu::*;
 
-// Half-rate Lanczos-2 at pixel centres. Wrap every tap across the periodic
-// cell, bound overshoot with each source pair, then transpose for pass two.
-fn reduce(rows: &[Vec4], width: usize, height: usize) -> Vec<Vec4> {
-    let mut out = vec![Vec4::ZERO; width * height / 2];
-    for (y, row) in rows.chunks_exact(width).enumerate() {
-        for x in (0..width).step_by(2) {
-            let tap = |n: usize| row[n & (width - 1)];
-            let (a, b) = (tap(x), tap(x + 1));
-            let sum = (a + b) * 0.43430327 + (tap(x.wrapping_sub(1)) + tap(x + 2)) * 0.116500095
-                - (tap(x.wrapping_sub(2)) + tap(x + 3)) * 0.041940033
-                - (tap(x.wrapping_sub(3)) + tap(x + 4)) * 0.008863332;
-            let mut sample = sum.clamp(a.min(b), a.max(b));
-            // Negative lobes followed by clamping bias sparse coverage.
-            sample.w = (a.w + b.w) * 0.5;
-            out[(x / 2) * height + y] = sample;
-        }
+/// One periodic layer of a style.
+#[derive(Clone)]
+pub struct Map {
+    pub image: Arc<RgbaImage>,
+    /// Whether R, G and B are square roots of what they mean, so that dark tones get more
+    /// steps. What is farther away then shows the mean of the colours and not of the roots.
+    pub roots: bool,
+}
+
+/// The next level: the mean of each two by two texels.
+fn halved(texels: &[[u8; 4]], side: usize, roots: bool) -> Vec<[u8; 4]> {
+    let mut out = Vec::with_capacity(texels.len() / 4);
+    for rows in texels.chunks_exact(2 * side) {
+        let (a, b) = rows.split_at(side);
+        let (a, b) = (a.as_chunks::<2>().0, b.as_chunks::<2>().0);
+        out.extend(a.iter().zip(b).map(|(a, b)| {
+            std::array::from_fn(|k| {
+                let four = [a[0][k], a[1][k], b[0][k], b[1][k]].map(u32::from);
+                if roots && k < 3 {
+                    let squares: u32 = four.iter().map(|v| v * v).sum();
+                    (0.5 * (squares as f32).sqrt()).round() as u8
+                } else {
+                    ((four.iter().sum::<u32>() + 2) / 4) as u8
+                }
+            })
+        }));
     }
     out
 }
 
-fn upload(gpu: &Gpu, texture: &Texture, layer: u32, image: &RgbaImage) {
-    let mut pixels = image
-        .pixels()
-        .map(|p| Vec4::from_array(p.0.map(f32::from)))
-        .collect::<Vec<_>>();
+fn upload(gpu: &Gpu, texture: &Texture, layer: u32, map: &Map) {
+    let mut texels: Cow<'_, [[u8; 4]]> = Cow::Borrowed(map.image.as_raw().as_chunks().0);
     for level in 0..texture.mip_level_count() {
         let side = texture.width() >> level;
-        let bytes: Vec<[u8; 4]> = pixels
-            .iter()
-            .map(|v| v.round().to_array().map(|x| x as u8))
-            .collect();
         gpu.queue.write_texture(
             TexelCopyTextureInfo {
                 mip_level: level,
@@ -47,7 +49,7 @@ fn upload(gpu: &Gpu, texture: &Texture, layer: u32, image: &RgbaImage) {
                 },
                 ..texture.as_image_copy()
             },
-            bytemuck::cast_slice(&bytes),
+            bytemuck::cast_slice(&texels),
             TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(4 * side),
@@ -60,19 +62,21 @@ fn upload(gpu: &Gpu, texture: &Texture, layer: u32, image: &RgbaImage) {
             },
         );
         if side > 1 {
-            let s = side as usize;
-            pixels = reduce(&reduce(&pixels, s, s), s, s / 2);
+            texels = halved(&texels, side as usize, map.roots).into();
         }
     }
 }
 
 /// Upload every layer. A style without maps still gets one white texel.
-pub fn texture(gpu: &Gpu, maps: &[Arc<RgbaImage>]) -> Result<TextureView> {
-    let blank = [Arc::new(RgbaImage::from_pixel(1, 1, image::Rgba([255; 4])))];
+pub fn texture(gpu: &Gpu, maps: &[Map]) -> Result<TextureView> {
+    let blank = [Map {
+        image: Arc::new(RgbaImage::from_pixel(1, 1, image::Rgba([255; 4]))),
+        roots: false,
+    }];
     let maps = if maps.is_empty() { &blank } else { maps };
-    let side = maps[0].width();
+    let side = maps[0].image.width();
     ensure!(
-        side.is_power_of_two() && maps.iter().all(|m| m.dimensions() == (side, side)),
+        side.is_power_of_two() && maps.iter().all(|m| m.image.dimensions() == (side, side)),
         "style maps must be square, equally large, and a power of two wide"
     );
     let limits = gpu.device.limits();
@@ -97,9 +101,12 @@ pub fn texture(gpu: &Gpu, maps: &[Arc<RgbaImage>]) -> Result<TextureView> {
         usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
         view_formats: &[],
     });
-    for (layer, map) in maps.iter().enumerate() {
-        upload(gpu, &texture, layer as u32, map);
-    }
+    std::thread::scope(|threads| {
+        for (layer, map) in maps.iter().enumerate() {
+            let texture = &texture;
+            threads.spawn(move || upload(gpu, texture, layer as u32, map));
+        }
+    });
     Ok(texture.create_view(&TextureViewDescriptor {
         dimension: Some(TextureViewDimension::D2Array),
         ..Default::default()
@@ -123,35 +130,18 @@ pub fn sampler(device: &Device) -> Sampler {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// A half black and half white ground is as bright from afar as from near.
     #[test]
-    fn final_mip_wraps_both_axes_on_a_two_by_two_tile() {
-        let pixels = [Vec4::ZERO, Vec4::ONE, Vec4::splat(2.), Vec4::splat(3.)];
-        let last = reduce(&reduce(&pixels, 2, 2), 2, 1);
-        assert_eq!(last.len(), 1);
-        assert!(last[0].abs_diff_eq(Vec4::splat(1.5), 1e-6));
-    }
-    #[test]
-    fn sparse_alpha_area_is_conserved_at_every_scale() {
-        let mut row = vec![Vec4::ZERO; 8];
-        row[1].w = 1.;
-        for width in [8, 4, 2] {
-            row = reduce(&row, width, 1);
-            let mean = row.iter().map(|v| v.w).sum::<f32>() / row.len() as f32;
-            assert_eq!(mean, 0.125);
+    fn far_ground_has_the_mean_light_of_near_ground() {
+        let mut texels: Vec<[u8; 4]> = (0..64)
+            .map(|i| [255 * ((i + i / 8) % 2) as u8; 4])
+            .collect();
+        let plain = texels.clone();
+        for side in [8, 4, 2] {
+            texels = halved(&texels, side, true);
         }
-    }
-    #[test]
-    fn packing_mips_preserve_colour_at_zero_relief_and_wrap() {
-        let v = Vec4::new(127., 154., 205., 0.);
-        let flat = reduce(&[v; 16], 4, 4);
-        assert!(flat.iter().all(|f| *f == v));
-        let mut row = [Vec4::ZERO; 8];
-        row[1] = Vec4::ONE * 100.;
-        let before = reduce(&row, 8, 1)[0];
-        row[7] = Vec4::ONE * 100.;
-        let after = reduce(&row, 8, 1)[0];
-        assert!(after.x > before.x && after.x <= 100.);
-        row.rotate_left(2);
-        assert_eq!(reduce(&row, 8, 1)[3], after);
+        // Half of the light, whose root is 0.707, and half of the height.
+        assert_eq!(texels, [[180, 180, 180, 128]]);
+        assert_eq!(halved(&plain, 8, false), [[128; 4]; 16]);
     }
 }

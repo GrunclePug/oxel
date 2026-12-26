@@ -91,22 +91,21 @@
   10 crates/oxel-ground-render/src/globe/patch.rs
    1 crates/oxel-ground-render/src/gpu.rs
    2 crates/oxel-ground-render/src/ground.rs
-  24 crates/oxel-ground-render/src/haze.rs
+  12 crates/oxel-ground-render/src/haze.rs
   10 crates/oxel-ground-render/src/haze/light.rs
   22 crates/oxel-ground-render/src/haze/steady.rs
    8 crates/oxel-ground-render/src/irradiance.rs
    3 crates/oxel-ground-render/src/lib.rs
   13 crates/oxel-ground-render/src/murk.rs
    5 crates/oxel-ground-render/src/noise.rs
-   4 crates/oxel-ground-render/src/pack.rs
   10 crates/oxel-ground-render/src/prints.rs
    4 crates/oxel-ground-render/src/rays.rs
    5 crates/oxel-ground-render/src/reflectance.rs
-  41 crates/oxel-ground-render/src/relief.rs
    7 crates/oxel-ground-render/src/shade.rs
    1 crates/oxel-ground-render/src/shelter.rs
   23 crates/oxel-ground-render/src/skylight.rs
    1 crates/oxel-ground-render/src/solids.rs
+  12 crates/oxel-ground-render/src/style.rs
   29 crates/oxel-ground-render/src/thrown.rs
   11 crates/oxel-ground-render/src/wakes.rs
    3 crates/oxel-ground-render/src/weathered.rs
@@ -196,7 +195,7 @@
   43 crates/oxel-matter/src/soft.rs
   18 crates/oxel-planet/src/check.rs
   36 crates/oxel-planet/src/climate.rs
- 203 crates/oxel-planet/src/cover.rs
+ 205 crates/oxel-planet/src/cover.rs
  221 crates/oxel-planet/src/fine.rs
  297 crates/oxel-planet/src/globe.rs
    8 crates/oxel-planet/src/land.rs

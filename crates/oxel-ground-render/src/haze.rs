@@ -3,6 +3,7 @@
 //! cost anything. Their shadow falls through a map of its own on everything.
 use super::{gpu::*, meter::Meter};
 use crate::camera::{FAR, Lens};
+use crate::style::MINERALS;
 use bytemuck::{Pod, Zeroable};
 use glam::{Vec3, Vec4, Vec4Swizzles};
 use oxel_ground::{Material, Medium, Particle};
@@ -48,13 +49,6 @@ struct Puff {
     drift: [f32; 4],
 }
 
-/// Albedo of the four minerals, as `mineral_albedo` in the shader.
-const ALBEDO: [[f32; 3]; 4] = [
-    [0.183, 0.166, 0.144],
-    [0.364, 0.238, 0.123],
-    [0.157, 0.078, 0.036],
-    [0.088, 0.043, 0.022],
-];
 const SNOW: [f32; 3] = [0.86, 0.88, 0.90];
 /// Width in metres of the grains that give dry ground its colour. It gives dust
 /// of 12 µm from red ground 0.83, 0.73 and 0.62. Dust from the Sahara, which
@@ -88,10 +82,10 @@ fn puff(p: &Particle, lens: &Lens, lag: f64) -> Option<Puff> {
     let scatter = (p.scatter - p.widens * lag).max(0.5 * p.scatter);
     let area = 1.5 * (4. / 3. * PI * p.radius.powi(3)) / p.drop_diameter;
     let peak = area / ((2. * PI).powf(1.5) * scatter.powi(3));
-    let soil = std::array::from_fn(|k| (0..4).map(|m| p.mineral_area[m] * ALBEDO[m][k]).sum());
+    let soil = std::array::from_fn(|k| (0..4).map(|m| p.mineral_area[m] * MINERALS[m][k]).sum());
     let ([r, g, b], kind, ground) = if p.water {
         // Fine drops hold too little silt to colour them.
-        ([1.; 3], 1., ALBEDO[0])
+        ([1.; 3], 1., MINERALS[0])
     } else if p.material == Material::Snow {
         ([1.; 3], 2., SNOW)
     } else {
@@ -764,7 +758,7 @@ mod tests {
 
     #[test]
     fn dust_is_paler_than_its_ground_and_keeps_its_hue() {
-        let red = ALBEDO[2];
+        let red = [0.157, 0.078, 0.036];
         for width in [6e-6, 18e-6, 60e-6] {
             let [r, g, b] = speck(red, width);
             assert!(r > 2.5 * red[0] && r < 1. && r > g && g > b, "{r} {g} {b}");

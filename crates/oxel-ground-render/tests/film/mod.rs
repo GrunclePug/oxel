@@ -48,8 +48,9 @@ fn shade(image: &RgbaImage) -> f64 {
 }
 
 /// The film by rays has about as much shade as the same by shadow maps, and no frame in which more
-/// than `few` pixels change beside those that do so there.
-pub fn as_steady([maps, rays]: [&[RgbaImage]; 2], few: usize) {
+/// than `few` pixels change beside those that do so there. As many as `most` may always change,
+/// so that calmer maps do not ask more of the rays.
+pub fn as_steady([maps, rays]: [&[RgbaImage]; 2], few: usize, most: usize) {
     for (frame, both) in maps.iter().zip(rays).enumerate().step_by(maps.len() / 5) {
         let all = both.0.pixels().len() as f64;
         let [maps, rays] = [both.0, both.1].map(|image| shade(image) / all);
@@ -63,7 +64,7 @@ pub fn as_steady([maps, rays]: [&[RgbaImage]; 2], few: usize) {
     println!("maps {maps:?}\nrays {rays:?}");
     for (frame, (maps, rays)) in maps.iter().zip(&rays).enumerate() {
         assert!(
-            *rays <= maps + few,
+            *rays <= most.max(maps + few),
             "{rays} pixels change at once after frame {frame}, {maps} with shadow maps"
         );
     }
