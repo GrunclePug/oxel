@@ -2715,12 +2715,6 @@ impl Pond {
             .expect("a window with an area is drawn")
     }
 }
-/// The sky is lighter than any water on this lake.
-fn sky_rows(image: &image::RgbaImage) -> u32 {
-    (0..SIZE[1])
-        .filter(|&y| image.get_pixel(SIZE[0] / 2, y)[2] > 140)
-        .count() as u32
-}
 fn differ(a: &image::RgbaImage, b: &image::RgbaImage) -> f64 {
     let sum: u32 = a
         .as_raw()
@@ -2755,8 +2749,18 @@ fn the_water_climbs_over_the_lens_without_a_jump() {
             "a jump at {pitch}: {steps:?}"
         );
     }
+    // White sky over black water, which would mirror it too.
+    let style = flat(
+        "vec3f(0.)",
+        "return vec3f(0.);",
+        "fn style_depths(d:Depths)->vec3f { return vec3f(0.); }",
+    );
+    pond.stage
+        .renderer
+        .set_style(&pond.stage.gpu, style, &mut ())
+        .unwrap();
     let rows: Vec<_> = (-3..=3)
-        .map(|i| sky_rows(&pond.at(0.008 * f64::from(i), 0., &[])))
+        .map(|i| horizon(&pond.at(0.008 * f64::from(i), 0., &[]))[SIZE[0] as usize / 2])
         .collect();
     assert!(
         rows.windows(2).all(|w| w[1] >= w[0]) && rows[6] > rows[0] + 60,

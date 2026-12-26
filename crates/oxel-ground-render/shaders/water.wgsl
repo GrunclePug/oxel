@@ -13,10 +13,11 @@ fn water_visible(uv:vec2f) -> f32 {
 
 // Remove the eye-to-object atmosphere already present in the opaque
 // pass. The host applies atmosphere once to the composite at the surface.
-fn water_radiance(uv:vec2f,point:vec3f) -> vec3f {
+fn water_clears(seen:vec3f,point:vec3f) -> vec3f {
     let air=air_before(point-frame.eye.xyz);
-    return max(vec3f(0.),(behind_at(uv)-air.light)/max(air.through,vec3f(0.04)));
+    return max(vec3f(0.),(seen-air.light)/max(air.through,vec3f(0.04)));
 }
+fn water_radiance(uv:vec2f,point:vec3f) -> vec3f { return water_clears(behind_at(uv),point); }
 
 /// How much rougher gusts make water in some places than in others: patches some 4 to 40 m
 /// wide that come and go, dark where they mirror what is higher up.
@@ -30,14 +31,67 @@ fn water_gusts(p:vec3f)->f32 {
     }
     return exp(0.35*sum);
 }
+/// What the picture shows of a point that water mirrors, `smear` metres up and down of it.
+/// Only what is about as far away counts, and the sky.
+fn water_smeared(h:vec3f,point:vec3f,smear:f32,sky:vec3f)->vec3f {
+    // In a gap one sees the sky.
+    let solid=behind_depth(h.xy)>0.;
+    let row=vec3f(frame.view_proj[0].y,frame.view_proj[1].y,frame.view_proj[2].y);
+    var tall=smear*0.5*length(row)/h.z;
+    if h.z>30. { tall=max(tall,3.*frame.viewport.w); }
+    if tall<1.5*frame.viewport.w {
+        if solid { return water_radiance(h.xy,point); }
+        return sky;
+    }
+    var sum=vec4f(0.);
+    if solid { sum=vec4f(behind_at(h.xy),1.); }
+    var open=select(1.,0.,solid);
+    for(var k=-3;k<=3;k++) {
+        if k==0 { continue; }
+        let at=h.xy+vec2f(0.,0.4*tall*f32(k));
+        let z=behind_depth(at);
+        if z<=0. && at.y>0. { open+=1.; continue; }
+        let there=z*h.z/frame.phase.w;
+        if there>0.6 && there<1.6 && water_visible(at)>0.5 { sum+=vec4f(behind_at(at),1.); }
+    }
+    if sum.w<1. { return sky; }
+    // About as much haze lies before all of them.
+    let clear=water_clears(sum.rgb/sum.w,unproject(h.xy,frame.phase.w/h.z));
+    return (clear*sum.w+sky*open)/(sum.w+open);
+}
+/// Where the picture shows what is so far along a mirrored ray. Far land goes on beyond both
+/// sides of the picture as if folded over there, or its mirror image would end in a straight
+/// line.
+fn water_beside(uv:vec2f)->vec2f {
+    let rim=3.5*frame.viewport.z;
+    return vec2f(clamp(1.-abs(1.-abs(uv.x)),rim,1.-rim),uv.y);
+}
+/// Depth of what a mirrored ray may meet there, `far` metres on its way. Beyond the reach of
+/// single steps it is the nearest thing within two pixels, or rays would slip through every
+/// gap in a wood, but nothing closer than 30 m. What is near does not go on beside the
+/// picture.
+fn water_meets(uv:vec2f,far:f32)->f32 {
+    if far<16. { return select(0.,behind_depth(uv),water_visible(uv)>0.); }
+    let at=water_beside(uv);
+    var nearest=behind_depth(at);
+    for(var k=0;k<4;k++) {
+        let to=2.*vec2f(f32(k&1)*2.-1.,f32(k>>1)*2.-1.)*frame.viewport.zw;
+        let z=behind_depth(at+to);
+        if z*30.<frame.phase.w { nearest=max(nearest,z); }
+    }
+    return nearest;
+}
 // Reverse-Z crossing of the reflected ray and the opaque depth field.
 // Wide steps only locate a bracket. Never shade from a march tap. `hidden` is the slope
-// variance of ripples finer than a pixel.
-fn water_reflect(p:vec3f,n:vec3f,ray:vec3f,hidden:f32) -> vec3f {
+// variance of ripples finer than a pixel. They smear a mirrored picture up and down.
+fn water_reflect(p:vec3f,n:vec3f,toward:vec3f,hidden:f32) -> vec3f {
+    let smears=min(hidden,MIRROR_SMEARS);
+    let spread=2.*sqrt(smears);
+    let ray=water_leans(toward,smears);
     // On a steep facet a ray may turn back into water. There is no
     // second interface in the opaque capture. Use the visible horizon,
     // excluding the submerged bed and the below-ground sky.
-    let above=vec3f(ray.x,max(ray.y,0.),ray.z);
+    let above=vec3f(toward.x,max(toward.y,0.),toward.z);
     let environment=above/max(length(above),1e-6);
     var gusts=1.;
     if hidden>0. { gusts=water_gusts(p); }
@@ -52,10 +106,11 @@ fn water_reflect(p:vec3f,n:vec3f,ray:vec3f,hidden:f32) -> vec3f {
     var color=vec3f(0.);
     var was_front=true;
     let near=frame.phase.w;
-    for (var j=0; j<31 && start<16.; j++) {
+    // They reach 1400 m.
+    for (var j=0; j<42; j++) {
         let q=water_project(p+ray*end);
-        if q.z<=near || water_visible(q.xy)<=0. {break;}
-        let scene=behind_depth(q.xy);
+        if q.z<=near || water_visible(water_beside(q.xy))<=0. {break;}
+        let scene=water_meets(q.xy,end);
         let front=scene*q.z<near;
         // A nearer silhouette can mask the ray and then uncover a
         // different surface. Resume the search after every rejection.
@@ -65,7 +120,7 @@ fn water_reflect(p:vec3f,n:vec3f,ray:vec3f,hidden:f32) -> vec3f {
             for (var i=0; i<6; i++) {
                 let mid=(lo+hi)*0.5;
                 let v=water_project(p+ray*mid);
-                let sample_z=behind_depth(v.xy);
+                let sample_z=water_meets(v.xy,end);
                 // After an occlusion, the lower bound can still be
                 // behind the nearer object. Enforce the same segment
                 // on refinement as on the initial crossing.
@@ -76,7 +131,8 @@ fn water_reflect(p:vec3f,n:vec3f,ray:vec3f,hidden:f32) -> vec3f {
                 }
             }
             let h=water_project(p+ray*hi);
-            let z=behind_depth(h.xy);
+            let at=water_beside(h.xy);
+            let z=water_meets(h.xy,end);
             let sample_p=unproject(h.xy,max(z,1e-9));
             let hit=sample_p-p;
             let along=dot(hit,ray);
@@ -93,15 +149,28 @@ fn water_reflect(p:vec3f,n:vec3f,ray:vec3f,hidden:f32) -> vec3f {
             if z>0. && coverage>0. {
                 // Fade the observable radiance only once. A solid
                 // surface prevents all further intersections behind it.
-                let fade=water_visible(h.xy)*smoothstep(0.,0.04,ray.y)*(1.-smoothstep(9.,16.,hi));
-                color+=(1.-weight)*coverage*mix(far_color,water_radiance(h.xy,sample_p),fade);
+                let fade=water_visible(at)*smoothstep(0.,0.05,at.y)*smoothstep(0.,0.04,ray.y);
+                color+=(1.-weight)*coverage*mix(far_color,water_smeared(vec3f(at,h.z),sample_p,spread*hi,far_color),fade);
                 weight+=(1.-weight)*coverage;
                 if weight>=0.999 {break;}
             }
         }
         was_front=front;
         start=end;
-        end+=min(0.04+0.23*end,0.24+0.36*max(0.,end-3.8));
+        end+=select(min(0.04+0.23*end,0.24+0.36*max(0.,end-3.8)),0.5*end,end>16.);
+    }
+    if weight<0.999 && end>16. {
+        // Something before it hid the place where it ends. Then it shows what lies that way,
+        // if that is land far off and no sky.
+        let h=water_project(p+ray*1000.);
+        let at=water_beside(h.xy);
+        let z=water_meets(h.xy,1000.);
+        if h.z>near && water_visible(at)>0. && z>0. && z*30.<near {
+            let there=unproject(h.xy,z);
+            let fade=smoothstep(0.,0.05,at.y)*smoothstep(0.,0.04,ray.y)*smoothstep(0.,0.5,there.y-p.y);
+            let seen=water_smeared(vec3f(at,near/z),there,spread*near/z,far_color);
+            return color+(1.-weight)*mix(far_color,seen,fade);
+        }
     }
     return color+far_color*(1.-weight);
 }
@@ -115,6 +184,25 @@ fn water_fresnel(c:f32) -> f32 {
     return (rs*rs+rp*rp)*0.5;
 }
 
+
+/// The same for water with ripples finer than a pixel, whose slopes vary by `variance`
+/// along each axis. At a flat angle one sees the sides that lean to the eye, which mirror
+/// less (Bruneton, Neyret and Holzschuch 2010).
+fn water_mirrors(c:f32,variance:f32)->f32 {
+    if variance<1e-5 { return water_fresnel(c); }
+    let s=sqrt(variance);
+    let rough=0.02+0.98*pow(1.-c,5.*exp(-2.69*s))/(1.+22.7*s*sqrt(s));
+    return mix(water_fresnel(c),rough,smoothstep(1e-5,2e-3,variance));
+}
+/// Most slope variance that smears a mirrored picture. The few places of it that
+/// `water_smeared` takes would show a wider smear as many skylines over each other. So water
+/// far off in a wind mirrors more clearly than it should.
+const MIRROR_SMEARS=0.0005;
+/// Where such water looks on average: higher up, for the same reason.
+fn water_leans(ray:vec3f,variance:f32)->vec3f {
+    let up=max(ray.y,0.);
+    return normalize(vec3f(ray.x,sqrt(up*up+1.5*variance),ray.z));
+}
 
 struct Ripples {
     slope:vec2f,
