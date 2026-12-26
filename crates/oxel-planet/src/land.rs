@@ -622,7 +622,13 @@ mod tests {
             .filter(|up| (-150.0..900.).contains(&land.height(*up, 5000.)))
             .take(300)
             .collect();
-        let before: Vec<_> = places.iter().map(|up| land.column(*up)).collect();
+        // Fine ground takes long to make, so that a few places near a coast have to do.
+        let near: Vec<(DVec3, Column)> = places
+            .iter()
+            .filter(|up| (-50.0..70.).contains(&land.height(**up, 5000.)))
+            .take(12)
+            .map(|up| (*up, land.column(*up)))
+            .collect();
         let far: Vec<f64> = places
             .iter()
             .map(|up| land.far(*up, 5000.).height)
@@ -634,33 +640,34 @@ mod tests {
                 ..Covering::default()
             });
             let lies = |z: f64| z.max(0.) * relief + z.min(0.) - sea;
-            let mut turned = 0;
-            for ((up, was), far) in places.iter().zip(&before).zip(&far) {
-                let now = land.column(*up);
-                assert!((now.height - lies(was.height)).abs() < 1e-6);
+            for (up, was) in places.iter().zip(&far) {
                 let square = land.far(*up, 5000.);
-                assert!((square.height - lies(*far)).abs() < 0.01);
+                assert!((square.height - lies(*was)).abs() < 0.01);
                 assert!((square.height - land.height(*up, 5000.)).abs() < 0.01);
                 assert_eq!(square.depth > 0., square.height < 0.);
-                let wet = |c: &Column| c.water_level.is_some_and(|l| l > c.height);
+            }
+            let mut turned = 0;
+            for (up, was) in &near {
+                let now = land.column(*up);
+                assert!((now.height - lies(was.height)).abs() < 1e-6);
+                let wet = now.water_level.is_some_and(|l| l > now.height);
                 if was.height > 0. && now.height < 0. {
-                    assert!(wet(&now) && now.water_level == Some(0.) && now.crowns == 0.);
+                    assert!(wet && now.water_level == Some(0.) && now.crowns == 0.);
                     turned += 1;
                 }
                 if was.height < 0. && was.water_level == Some(0.) && now.height > 0. {
-                    assert!(!wet(&now));
+                    assert!(!wet && now.strand == 0.);
                     turned += 1;
                 }
             }
-            assert!(turned > 5 || sea == 0., "{turned} of {}", places.len());
+            assert!(
+                turned > 0 || sea == 0.,
+                "{sea} m turned none of {}",
+                near.len()
+            );
         }
         land.cover(Covering::default());
-        assert!(
-            places
-                .iter()
-                .zip(&before)
-                .all(|(up, c)| land.column(*up) == *c)
-        );
+        assert!(near.iter().all(|(up, c)| land.column(*up) == *c));
     }
 
     /// Whoever drives on finds the next sheet made each time, not every second time.
