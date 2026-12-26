@@ -296,7 +296,8 @@ fn road(track: &Track, y: f64, d: Drift, w: &Way, under: Deposit, wet: f64) -> (
         mix: blend(
             blend(blend(gravel, loose_sand(sort), sand), alluvial(sort), ditch),
             under.mix,
-            track.soiled,
+            // Wheels sweep their own paths clean, and what they drag along ends up beside.
+            track.soiled * (1. - w.wheels),
         ),
         pack: (0.27 + 0.19 * w.wheels + 0.11 * sort + 0.06 * d.fines)
             * (1. - 0.6 * ditch)

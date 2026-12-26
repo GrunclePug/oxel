@@ -16,7 +16,7 @@ params! {
         /// The middle lies this much higher than the edges, so that rain runs off.
         pub crown: f64 = 0.06, "crown" [0.0..=0.2, "m"];
         /// How far wheels have pressed their paths into it.
-        pub worn: f64 = 0.035, "wheel paths" [0.0..=0.15, "m"];
+        pub worn: f64 = 0.082, "wheel paths" [0.0..=0.15, "m"];
         /// From the edge down to the bottom of the ditch beside it, at most.
         pub ditch: f64 = 0.38, "ditch" [0.0..=0.8, "m"];
         /// Metres down for one outwards, from the edge into the ditch.
@@ -38,8 +38,8 @@ params! {
         /// Coarser gravel lies along the edge up to so far away.
         pub shoulder: f64 = 0.9, "shoulder" [0.3..=2., "m"];
         /// How much deeper the wheels have gone where nobody grades the track.
-        pub wild: f64 = 1.4, "wheel tracks in the land" [1.0..=4., ""];
-        /// Share of the soil beside it that wheels have dragged onto it.
+        pub wild: f64 = 1., "wheel tracks in the land" [1.0..=4., ""];
+        /// Share of the soil beside it that lies on it between the wheel paths.
         pub soiled: f64 = 0.3, "soil on the track" [0.0..=1., ""];
         /// Behind the edge the land has its own shape again.
         pub reach: f64 = 11., "reach" [6.0..=20., "m"];
