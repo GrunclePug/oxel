@@ -30,7 +30,7 @@ pub mod picture;
 mod prints;
 mod rays;
 mod reflectance;
-mod relief;
+mod scans;
 mod shade;
 mod sheets;
 mod shelter;
@@ -56,11 +56,12 @@ pub use gpu::{
     motion_known, texture,
 };
 pub use meter::Meter;
+pub use pack::Map;
 pub use picture::Picture;
 pub use rays::{Caster, Casters, Corners};
 pub use skylight::{Day, Skylight};
 pub use solids::{Part, SolidVertex, Solids};
-pub use style::Style;
+pub use style::{MINERALS, Style};
 pub use wakes::{WAKE_SIDE, WAKES, Wake};
 
 use anyhow::Result;
@@ -1048,9 +1049,9 @@ impl Renderer {
             .zip(self.pipelines.laid.as_ref())
             .filter(|_| traced)
         {
-            // A new group that shapes the ground or gives it colour goes into `tuning` too, so
-            // that the ground is laid anew when it turns.
-            let Picture { finish: _ } = s.settings.picture;
+            // A new group that shapes the ground or gives it colour goes in here too, so that the
+            // ground is laid anew when it turns.
+            let Picture { finish: _, ground } = s.settings.picture;
             let layer = rays::Layer {
                 pipeline,
                 layout: &self.layouts.laid,
@@ -1058,7 +1059,7 @@ impl Renderer {
                 ground: self.ground.group(),
                 mesh: s.mesh,
                 weather: self.weathered.ahead(),
-                tuning: self.style.tuning,
+                tuning: (self.style.tuning, ground),
             };
             rays.lay(
                 gpu,

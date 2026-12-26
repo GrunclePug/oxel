@@ -227,7 +227,10 @@ fn a_refused_look_leaves_the_whole_current_one() {
         ..Style::natural()
     };
     let odd = Style {
-        maps: vec![std::sync::Arc::new(image::RgbaImage::new(3, 3))],
+        maps: vec![oxel_ground_render::Map {
+            image: std::sync::Arc::new(image::RgbaImage::new(3, 3)),
+            roots: false,
+        }],
         ..magenta.clone()
     };
     assert!(stage.renderer.set_style(&stage.gpu, odd, &mut ()).is_err());
@@ -1225,6 +1228,64 @@ fn blocks(
         turn: [0., 0., 0., 1.],
     }));
     solids
+}
+/// Mean linear green of level ground from above, by a finish that shows a quarter of the light.
+fn light_of(stage: &mut Stage, style: Style) -> f64 {
+    stage
+        .renderer
+        .set_style(&stage.gpu, style, &mut ())
+        .expect("the style compiles");
+    let camera = Orbit {
+        target: Location::new(0., 0., 0.),
+        yaw: 0.6,
+        pitch: 1.2,
+        range: 1.6,
+        following: false,
+        align: false,
+        glance: 0.,
+    };
+    let image = stage
+        .seen(&camera, SIZE, &[])
+        .expect("a window with an area is drawn");
+    image.pixels().map(|p| linear(p[1])).sum::<f64>() / f64::from(SIZE[0] * SIZE[1])
+}
+const QUARTER: &str = "fn style_finish(uv:vec2f)->vec3f { return 0.25*behind_at(uv); }";
+/// Where lumps are too far to trace their shade, the ground has the mean of it. It was twice as
+/// dark there under a low sun.
+#[test]
+fn ground_is_as_bright_far_away_as_with_its_shade_traced() {
+    let mut stage = Stage::new();
+    for (name, k) in [("gravel", 0), ("sand", 1), ("dirt", 2), ("mud", 3)] {
+        let mut soil = [0.; 4];
+        soil[k] = 0.5;
+        stage.world = Domain::new_empty(move |_: [f64; 2]| Column {
+            soil,
+            ..Column::default()
+        });
+        for elevation in [20., 35.] {
+            stage.renderer.set_sun(
+                &stage.gpu,
+                Sun {
+                    azimuth: 40.,
+                    elevation,
+                },
+            );
+            let mut shown = |deep: f64| {
+                stage.picture.ground.deep = deep;
+                stage.picture.ground.flat = deep + 40.;
+                let style = Style {
+                    light: "fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f { return vec3f(4.*sun*max(0.,dot(n,frame.sun.xyz))); }".into(),
+                    air: "fn style_air(p:vec3f,c:vec3f)->vec3f { return c; }".into(),
+                    finish: QUARTER.into(),
+                    ..Style::natural()
+                };
+                light_of(&mut stage, style)
+            };
+            let (near, far) = (shown(30.), shown(-60.));
+            println!("{name}, sun at {elevation}: {near:.3} near and {far:.3} far");
+            assert!((far / near - 1.).abs() < 0.1, "{name}: {near} {far}");
+        }
+    }
 }
 /// Half as deep as wide, and long.
 fn trench() -> Domain {

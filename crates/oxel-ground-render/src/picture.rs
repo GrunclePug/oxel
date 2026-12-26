@@ -12,6 +12,21 @@ params! {
     pub struct Picture {
         /// The last step, from the light in the scene to the screen.
         pub finish: Finish = Finish::default(), "finish";
+        /// Soil, stones and asphalt.
+        pub ground: Relief = Relief::default(), "ground";
+    }
+}
+params! {
+    /// How the ground shows its lumps and stones.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Relief {
+        /// Up to here lumps and stones have real depth and throw shade on each other. From
+        /// here on they get flat bit by bit. Nearer costs less time.
+        pub deep: f64 = 30., "depth fades from" [0.0..=300., "m", 1.];
+        /// Beyond this distance the ground has colour and slopes, but no depth of its own.
+        pub flat: f64 = 70., "depth ends at" [1.0..=600., "m", 1.];
+        /// How high lumps and stones are, beside the ground that was scanned.
+        pub rough: f64 = 1., "height of lumps" [0.0..=2.5, "×", 0.05];
     }
 }
 params! {

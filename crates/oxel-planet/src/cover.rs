@@ -232,22 +232,22 @@ pub(crate) fn lay(g: &Ground, l: &Lie) -> (Column, f32) {
     )
 }
 
-/// Gravel, sand, dirt and mud, as `NAT_*` in `natural/ground.wgsl` has them.
+/// Gravel, sand, dirt and mud, as `MINERAL_*` in `frame.wgsl` has them.
 const SOIL: [[f32; 3]; 4] = [
     [0.183, 0.166, 0.144],
-    [0.364, 0.238, 0.123],
-    [0.157, 0.086, 0.045],
-    [0.088, 0.050, 0.029],
+    [0.44, 0.345, 0.235],
+    [0.185, 0.125, 0.078],
+    [0.098, 0.066, 0.044],
 ];
 /// What is left of them when their pores are full.
 const WET: [f32; 3] = [0.41, 0.37, 0.34];
 /// Friable rock, solid rock, and the cracks in both.
 const ROCK: [[f32; 3]; 3] = [
-    [0.185, 0.098, 0.056],
-    [0.36, 0.30, 0.245],
+    [0.20, 0.135, 0.09],
+    [0.36, 0.31, 0.26],
     [0.075, 0.05, 0.036],
 ];
-const PAVED: [f32; 3] = [0.047, 0.048, 0.05];
+const PAVED: [f32; 3] = [0.062, 0.062, 0.063];
 /// Grass, dry grass, moss and litter.
 const TURF: [[f32; 3]; 4] = [
     [0.060, 0.088, 0.027],
@@ -257,7 +257,7 @@ const TURF: [[f32; 3]; 4] = [
 ];
 const CROWNS: [f32; 3] = [0.040, 0.062, 0.026];
 /// Snow of 150 kg/m³, and of 550 kg/m³.
-const SNOW: [[f32; 3]; 2] = [[0.90, 0.92, 0.94], [0.60, 0.68, 0.735]];
+const SNOW: [[f32; 3]; 2] = [[0.90, 0.92, 0.94], [0.80, 0.845, 0.875]];
 /// Loose soil rests up to this slope. Steeper faces are rock.
 const RESTS: [f32; 2] = [0.45, 0.65];
 
@@ -268,7 +268,8 @@ fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
 /// water on it.
 pub fn colour(c: &Column, slope: f32) -> [f32; 3] {
     let all = c.soil.iter().sum::<f64>() as f32;
-    let wet = c.moisture as f32;
+    // The first water darkens the most (Lobell and Asner 2002).
+    let wet = (-4. * c.moisture as f32).exp_m1() / (-4_f32).exp_m1();
     let paved = c.asphalt as f32;
     let rock = mix(
         mix(ROCK[0], ROCK[1], c.hardness as f32),
@@ -386,14 +387,24 @@ mod tests {
     #[test]
     fn the_picture_of_the_ground_has_the_same_colours() {
         let shader = include_str!("../../oxel-ground-render/shaders/natural/ground.wgsl");
+        let frame = include_str!("../../oxel-ground-render/shaders/frame.wgsl");
         let named = |name: &str| -> [f32; 3] {
             let start = format!("const {name}=vec3f(");
-            let (_, rest) = shader.split_once(&start).expect(name);
+            let (_, rest) = [shader, frame]
+                .iter()
+                .find_map(|text| text.split_once(&start))
+                .expect(name);
             let (three, _) = rest.split_once(')').expect(name);
             let all: Vec<f32> = three.split(',').map(|v| v.parse().expect(name)).collect();
             all.try_into().expect(name)
         };
-        let soil = ["NAT_STONE", "NAT_SAND", "NAT_DIRT", "NAT_MUD"].map(named);
+        let soil = [
+            "MINERAL_STONE",
+            "MINERAL_SAND",
+            "MINERAL_DIRT",
+            "MINERAL_MUD",
+        ]
+        .map(named);
         assert_eq!(soil, SOIL);
         let turf = ["NAT_GREEN", "NAT_STRAW", "NAT_MOSS", "NAT_LITTER"].map(named);
         assert_eq!(turf, TURF);

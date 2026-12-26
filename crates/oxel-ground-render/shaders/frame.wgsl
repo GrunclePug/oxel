@@ -121,11 +121,16 @@ struct LaidPost { p:vec3f, colour:u32 }
 const LOOSE_NEAR=0.09;
 fn inspect_material()->bool {return frame.settings.x==1. || frame.settings.x==2.;}
 
+/// Mean colours of dry gravel, sand, loam and mud, wherever they lie or fly: pale tan sand and
+/// brown loam, not orange (USGS Spectral Library 7, Kokaly et al. 2017). `haze.rs` has the same.
+const MINERAL_STONE=vec3f(0.183,0.166,0.144);
+const MINERAL_SAND=vec3f(0.44,0.345,0.235);
+const MINERAL_DIRT=vec3f(0.185,0.125,0.078);
+const MINERAL_MUD=vec3f(0.098,0.066,0.044);
 // Projected area fractions, gravel through mud, shared by the loose
 // material on a tyre, an airborne clast and an ensemble of grains.
 fn mineral_albedo(area:vec4f, wet:f32)->vec3f {
-    let soil=area.x*vec3f(0.183,0.166,0.144)+area.y*vec3f(0.364,0.238,0.123)
-            +area.z*vec3f(0.157,0.078,0.036)+area.w*vec3f(0.088,0.043,0.022);
+    let soil=area.x*MINERAL_STONE+area.y*MINERAL_SAND+area.z*MINERAL_DIRT+area.w*MINERAL_MUD;
     return soil*mix(vec3f(1.),vec3f(0.41,0.37,0.34),clamp(wet,0.,1.));
 }
 
