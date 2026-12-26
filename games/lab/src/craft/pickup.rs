@@ -3,11 +3,13 @@
 use super::{
     Camera, Card, Craft, Eye, Helm, Shown, Switch,
     bumps::Moves,
+    coats::Coated,
     wheels::{
         engine,
         seat::{Seat, sit},
     },
 };
+use crate::truck;
 use egui::Key;
 use glam::{DQuat, DVec3};
 use oxel_ground::{
@@ -15,6 +17,7 @@ use oxel_ground::{
     systems::params::{Params, Tuned},
 };
 use oxel_vehicle::{fleet, tuning::Tuning};
+use std::sync::Arc;
 
 pub const CARD: Card = Card {
     key: "pickup",
@@ -96,6 +99,9 @@ impl Pickup {
 impl Craft for Pickup {
     fn place(&mut self, world: &mut Domain, at: Location, heading: f64) {
         world.relocate(at, heading);
+        // A soil bin has a wheel without a coat.
+        let wheels = if world.carriage().is_none() { 4 } else { 0 };
+        (0..wheels).for_each(|wheel| world.wheel_wears(wheel, 0., 0.));
     }
     fn recover(&mut self, world: &mut Domain, _: Location, _: f64) {
         world.rescue();
@@ -127,6 +133,13 @@ impl Craft for Pickup {
     fn drive(&self) -> Option<Controls> {
         Some(self.controls)
     }
+    fn wears(&mut self, world: &mut Domain, coats: &[Option<Arc<Coated>>]) {
+        for (wheel, coat) in coats.iter().skip(1).enumerate() {
+            let Some(coat) = coat else { continue };
+            let [kg, full] = coat.rides();
+            world.wheel_wears(wheel, kg, full);
+        }
+    }
     fn show(&self, world: &Domain) -> Shown {
         let pose = world.pose();
         let seat = Seat {
@@ -134,7 +147,10 @@ impl Craft for Pickup {
             ..SEAT
         };
         let driver = || sit(pose.position, DQuat::from_array(pose.orientation), &seat);
+        let hubs = pose.wheels.iter().enumerate();
+        let hubs = hubs.map(|(i, w)| (w.position, truck::wheel_turn(i, w.orientation)));
         Shown {
+            hubs: hubs.collect(),
             turn: pose.orientation,
             velocity: pose.velocity,
             placed: world.placements(),

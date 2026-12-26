@@ -8,6 +8,7 @@ pub mod seat;
 use super::{
     Camera, Card, Craft, Engine, Eye, Helm, Shape, Shown, Switch,
     bumps::{Mover, Moves},
+    coats::Coated,
 };
 use oxel_ground::{
     Controls, Domain, Ground, Guest, Location, Road,
@@ -245,6 +246,7 @@ impl Rolls {
             fitted: 0,
             with: Vehicle {
                 first: kind.sort.first,
+                coated: true,
                 ..Vehicle::new(build)
             },
             origin: Location::ZERO,
@@ -350,6 +352,19 @@ impl Craft for Rolls {
     }
     fn params(&mut self) -> Option<&mut dyn Params> {
         Some(&mut self.tuned)
+    }
+    fn wears(&mut self, _: &mut Domain, coats: &[Option<Arc<Coated>>]) {
+        let mut all = [[0f64; 2]; 8];
+        for (part, wheel) in self.kind.rig.rolling() {
+            let Some(coat) = coats.get(part).and_then(Option::as_ref) else {
+                continue;
+            };
+            let [kg, full] = coat.rides();
+            all[wheel] = [all[wheel][0] + kg, all[wheel][1].max(full)];
+        }
+        for (wheel, [kg, full]) in all.iter().enumerate().take(self.with.wheels.len()) {
+            self.with.wears(wheel, *kg, *full);
+        }
     }
     fn show(&self, _: &Domain) -> Shown {
         let v = &self.with;

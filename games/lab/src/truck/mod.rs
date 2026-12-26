@@ -43,6 +43,28 @@ pub fn body() -> Result<(Shape, usize)> {
     Ok((shape, windows))
 }
 
+/// One wheel in the axes in which it is drawn, see [`wheel_turn`].
+pub fn wheel() -> Result<Shape> {
+    let model = Pickup::load()?;
+    let corners = model.points.iter().map(|p| SolidVertex {
+        position: p.position,
+        normal: p.normal,
+        ..Default::default()
+    });
+    let own = model.pieces.iter().filter(|p| p.wheel && !p.clear);
+    let own = own.flat_map(|p| &model.indices[p.original.start as usize..p.original.end as usize]);
+    Ok(Shape {
+        corners: corners.collect(),
+        indices: own.copied().collect(),
+        rubber: true,
+        ..Shape::default()
+    })
+}
+/// How that is turned on the wheel of this number.
+pub fn wheel_turn(wheel: usize, turn: [f64; 4]) -> [f64; 4] {
+    wheel_rotation(wheel, turn).to_array().map(f64::from)
+}
+
 /// Ambient light blocked by the body and by one wheel, baked from the model.
 pub const ACCESS: &[u8] = include_bytes!("../../assets/pickup-access.png");
 

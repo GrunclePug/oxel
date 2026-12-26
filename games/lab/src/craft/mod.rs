@@ -121,6 +121,8 @@ pub struct Shape {
     pub lid: bool,
     /// Panes. The mean of their colour is the share of light that they let through.
     pub glass: bool,
+    /// A wheel with its tyre.
+    pub rubber: bool,
 }
 impl Shape {
     /// Adds a box, given by its middle and half its size.
@@ -208,6 +210,8 @@ pub trait Craft: Send {
     fn run(&mut self, _world: &mut Domain, _dt: f64) -> Option<bool> {
         None
     }
+    /// What sticks to its parts now, which it carries around.
+    fn wears(&mut self, _world: &mut Domain, _coats: &[Option<Arc<coats::Coated>>]) {}
     /// What the pickup is told to do.
     fn drive(&self) -> Option<Controls> {
         None
@@ -292,6 +296,8 @@ pub struct Shown {
     pub placed: u64,
     /// Their `shape` counts through the shapes of the card.
     pub parts: Vec<Part>,
+    /// Its wheels, if they are drawn by somebody else.
+    pub hubs: Vec<(Location, [f64; 4])>,
     /// Its own shapes in place of those of the card, as many as those, and a number that
     /// changes with them.
     pub fitted: Option<(u64, Arc<Vec<Shape>>)>,
@@ -353,6 +359,7 @@ impl Shown {
             churn: None,
             person: None,
             seated: vec![],
+            hubs: vec![],
             rolls: false,
             flight: None,
             flames: vec![],
@@ -364,8 +371,9 @@ impl Shown {
     }
     /// Where a part is, or the craft where it has none.
     pub fn place(&self, part: usize) -> (Location, [f64; 4]) {
+        let hub = part.checked_sub(1).and_then(|i| self.hubs.get(i).copied());
         let part = self.parts.get(part).map(|p| (p.at, p.turn));
-        part.unwrap_or((self.at, self.turn))
+        part.or(hub).unwrap_or((self.at, self.turn))
     }
     /// Out of sight of the ground.
     pub fn away(&self) -> bool {
@@ -407,6 +415,9 @@ impl Shown {
                 part.at = out.at.translated((turn * p.lerp(r, t)).to_array());
                 part.turn = (turn * q.slerp(s, t)).normalize().to_array();
             }
+        }
+        for (now, was) in out.hubs.iter_mut().zip(&self.hubs) {
+            *now = between(*was, *now, t);
         }
         for (now, was) in out.seated.iter_mut().zip(&self.seated) {
             let joints = std::array::from_fn(|i| {

@@ -186,6 +186,7 @@ impl Rig {
                         .collect(),
                     indices: shape.indices.clone(),
                     glass: has("glass").is_some(),
+                    rubber: matches!(link.on, On::Wheel(_)),
                     ..Default::default()
                 };
                 let dark = keep(copy(0.));
@@ -292,6 +293,19 @@ impl Rig {
             coil.bend(joint, way, turn * aside(end - link.joint), put);
         }
         parts
+    }
+    /// Which of them turn with a wheel, and with which.
+    pub fn rolling(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        let mut next = 0;
+        let drawn = self.links.iter().filter(|l| l.shape.is_some());
+        drawn.filter_map(move |link| {
+            let part = next;
+            next += link.coil.as_ref().map_or(1, |c| c.pieces);
+            match link.on {
+                On::Wheel(wheel) => Some((part, wheel)),
+                _ => None,
+            }
+        })
     }
     fn find(&self, name: &str) -> Option<&Link> {
         self.links.iter().find(|l| l.name == name)

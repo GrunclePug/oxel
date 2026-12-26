@@ -644,6 +644,11 @@ impl Field {
         let (due, start) = (self.due.take(), Instant::now());
         self.wardrobe
             .dress(&mut self.world, &mut crafts, due, self.patient);
+        for ((_, craft), shown) in self.crafts.iter_mut().zip(&crafts) {
+            if let Some(coats) = &shown.coats {
+                craft.wears(&mut self.world, coats);
+            }
+        }
         self.coats_ms = start.elapsed().as_secs_f64() * 1000.;
         self.report.crafts = crafts.into();
         self.report.poles = self.poles.see(&self.world, self.bodies.as_ref());

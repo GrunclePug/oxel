@@ -3,7 +3,7 @@
 use super::{Card, FLEET, Shape, Shown};
 use crate::truck;
 use glam::Vec3;
-use oxel_coat::{Base, Coat, Habits, Surface, shapes::Mesh};
+use oxel_coat::{Base, Coat, Habits, Spot, Surface, shapes::Mesh};
 use oxel_ground::{Domain, Worn, systems::params::Tuned};
 use std::{
     collections::HashMap,
@@ -20,6 +20,8 @@ pub struct Cut {
     /// Its triangles from here on are glass.
     pub glass: usize,
     base: Base,
+    /// The texels on the tread of a wheel.
+    tread: Vec<u32>,
     /// Tells shapes apart.
     mark: u64,
 }
@@ -31,6 +33,10 @@ const PITCH: [u32; 2] = [1, 32];
 const BODY: u32 = 2;
 /// What is smaller than this wears none, cm²: bolts, and the pieces that springs are drawn from.
 const SMALL: u32 = 100;
+/// The voids of a tread are as deep as this many mm on the mean of all of it.
+const VOIDS: u32 = 5;
+/// The tread is what lies at least so far out, as a share of the radius.
+const OUT: f32 = 0.9;
 
 fn mark(shape: &Shape) -> u64 {
     let mut hash = DefaultHasher::new();
@@ -86,13 +92,25 @@ impl Cut {
             normals: shape.corners.iter().map(|c| c.normal).collect(),
         };
         let metal: f32 = shape.corners.iter().map(|c| c.metal).sum();
+        let surface = Arc::new(Surface::new(&mesh.corners, &mesh.triangles, pitch));
+        let far = |[_, y, z]: [f32; 3]| y.hypot(z);
+        let rim = surface.spots.iter().map(|s| far(s.at)).fold(0., f32::max);
+        let on_tread = |s: &Spot| {
+            let [_, y, z] = s.out;
+            s.area > 0. && far(s.at) > OUT * rim && y.hypot(z) > OUT
+        };
+        let texels = (0..).zip(&surface.spots);
+        let tread = texels.filter(|(_, s)| shape.rubber && on_tread(s));
         Some(Self {
-            surface: Arc::new(Surface::new(&mesh.corners, &mesh.triangles, pitch)),
+            tread: tread.map(|(i, _)| i).collect(),
+            surface,
             glass: if shape.glass { 0 } else { mesh.triangles.len() },
             mesh,
             mark: mark(shape),
             base: if shape.glass {
                 Base::GLASS
+            } else if shape.rubber {
+                Base::RUBBER
             } else if metal > 0.5 * shape.corners.len() as f32 {
                 Base::STEEL
             } else {
@@ -120,7 +138,9 @@ fn cuts(craft: usize) -> &'static Cuts {
                     ..Cut::new(&body, metres(BODY))?
                 })
             });
-            return Arc::new([cut.map(Arc::new)]);
+            let wheel = truck::wheel().ok();
+            let wheel = wheel.and_then(|w| Cut::new(&w, metres(BODY)));
+            return Arc::new([cut, wheel].map(|c| c.map(Arc::new)));
         }
         recut(&(card.shapes)(), &[])
     })
@@ -162,6 +182,14 @@ impl Coated {
     /// Nobody leaves a coat half changed, also not in a panic.
     fn worn(&self) -> MutexGuard<'_, Worn> {
         self.worn.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+    /// What it weighs, kg, and which share of the voids it fills if it lies on a tread.
+    pub fn rides(&self) -> [f64; 2] {
+        let mut worn = self.worn();
+        let tread = &self.cut.tread;
+        let deep: f64 = tread.iter().map(|i| f64::from(worn.coat.deep(*i))).sum();
+        let voids = 1e-3 * f64::from(VOIDS) * tread.len() as f64;
+        [worn.coat.load().kg, (deep / voids.max(1e-9)).min(1.)]
     }
     /// Look at it, unless the world is at it just now and `wait` is false.
     pub fn see(&self, wait: bool, look: impl FnOnce(&Coat)) {
@@ -263,10 +291,12 @@ impl Wardrobe {
     /// shape stays keep theirs.
     fn fits(&mut self, craft: &Shown, cuts: &Cuts) -> usize {
         let cut = |part: usize| {
-            let shape = craft.parts.get(part).map_or(0, |p| p.shape);
+            // The body of the pickup comes first and then its wheels.
+            let hub = usize::from(part > 0);
+            let shape = craft.parts.get(part).map_or(hub, |p| p.shape);
             cuts.get(shape)?.as_ref()
         };
-        let count = craft.parts.len().max(1);
+        let count = craft.parts.len().max(1 + craft.hubs.len());
         let known = self.dresses.iter().position(|d| d.card == craft.card);
         let fits = |d: &Dress| {
             let same = |(i, c): (usize, &Option<Arc<Coated>>)| match (c, cut(i)) {
