@@ -1,7 +1,7 @@
 //! Parameters: orders, configurations and what a menu sees.
 use oxel_systems::{
     Graph, Io, Next, Port, Span, Step, Time, params,
-    params::{Board, Configuration, Fault, Order, Params, Tuned, Value, Walk, Why, unit},
+    params::{Board, Configuration, Fault, Order, Params, Row, Tuned, Value, Walk, Why, unit},
 };
 
 params! {
@@ -96,6 +96,70 @@ fn every_parameter_has_one_path_and_a_default_inside_its_range() {
     };
     let light = board(&mut Tuned::new(light));
     assert_eq!(light.astray().next().unwrap().path, "mass");
+}
+
+params! {
+    /// Numbers that are not round.
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct Odd {
+        /// Has a range that no `f32` ends on.
+        pub grip: f32 = 0.7, "grip" [0.7..=0.9, "", 0.05];
+        /// Goes by quarters.
+        pub area: f64 = 1.25, "area" [0.0..=10., "m²", 0.25];
+        /// Goes by quarters of what the menu shows.
+        pub lift: f64 = 2750., "lift" [0.0..=1e4, unit::KILONEWTON, 250.];
+        /// Nobody has half of one.
+        pub blades: u32 = 3, "blades" [1.0..=7., "", 0.5];
+    }
+}
+/// A number shows as exactly as its step.
+#[test]
+fn a_menu_shows_no_value_that_is_not_there() {
+    let all = board(&mut Tuned::<Odd>::default()).rows;
+    let shown: Vec<_> = all.iter().map(Row::to_string).collect();
+    assert_eq!(shown, ["0.70", "1.25 m²", "2.75 kN", "3"]);
+    assert_eq!(all[3].step(), 1.);
+}
+/// An `f32` of 0.7 is a little less than 0.7.
+#[test]
+fn the_end_of_a_range_can_be_saved() {
+    let mut odd = Tuned::<Odd>::default();
+    assert_eq!(board(&mut odd).astray().count(), 0);
+    for end in [0.9, 0.7] {
+        let mut other = Tuned::new(Odd {
+            grip: 0.8,
+            ..Odd::default()
+        });
+        obeyed(&set("grip", number(end)), &mut other);
+        let saved = Configuration::read(&Configuration::of("", &mut other).json()).unwrap();
+        obeyed(&Order::Load(saved), &mut other);
+        assert_eq!(other.grip, end as f32);
+    }
+    let faults = set("grip", number(0.699)).obey(&mut odd);
+    assert_eq!(faults[0].why, Why::Beyond);
+}
+/// Two things under one path may differ in what they hold. Nobody is told that all is well
+/// because the last of them could do it.
+#[test]
+fn a_fault_of_any_of_two_with_one_path_is_told() {
+    params! {
+        #[derive(Clone, Debug)]
+        pub struct Small {
+            /// Next to nothing.
+            pub mass: f64 = 1., "mass" [0.0..=5., "kg"];
+        }
+    }
+    struct Two(Tuned<Small>, Tuned<Craft>);
+    impl Params for Two {
+        fn params(&mut self, to: &mut Walk<'_>) {
+            self.0.params(to);
+            self.1.params(to);
+        }
+    }
+    let mut two = Two(Tuned::default(), Tuned::default());
+    let faults = set("mass", number(4000.)).obey(&mut two);
+    assert_eq!((faults.len(), faults[0].why), (1, Why::Beyond));
+    assert_eq!((two.0.mass, two.1.mass), (5., 4000.));
 }
 
 /// Gives an order that fits.
@@ -242,6 +306,7 @@ fn a_menu_finds_and_shows_them() {
     // By its unit, its sentence and its options.
     assert_eq!(found("truck kg"), ["truck/mass"]);
     assert_eq!(found("boat night"), ["boat/lamps"]);
+    assert_eq!(found("truck rpm 1"), ["truck/engine/1/idle speed"]);
     assert_eq!(found("diesel boat 2"), ["boat/engine/2/fuel"]);
     assert_eq!(found("").len(), 24);
     assert!(found("sail").is_empty());
