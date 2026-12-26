@@ -119,8 +119,10 @@
 //!
 //! A shader reads them by the same names, see [`shader`].
 //!
-//! Names are for good: configurations and replays hold them. They are in lower case, and a
-//! menu uses them as labels too. Values are in SI everywhere but on the screen.
+//! Names are for good: configurations and replays hold them. A game that has to change one
+//! says so in a list for [`moved`], and old files go on working. Names are in
+//! lower case, and a menu uses them as labels too. Values are in SI everywhere but on the
+//! screen.
 pub mod shader;
 use crate::{Keep, Tape};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -658,6 +660,27 @@ fn turn(
     to.keys().filter_map(fault).collect()
 }
 
+/// Where a path from an older version leads now. Each pair is an old path and the new one, with
+/// all that lies below, in the order in which they changed. `""` as the new one is for what is
+/// gone for good, and then there is none.
+///
+/// Files do not say from which version they are, so an old path must never get another
+/// meaning: what is written under it today would move as well.
+///
+/// ```
+/// # use oxel_systems::params::moved;
+/// let paths = [("ship", "boat"), ("boat/horn", "")];
+/// assert_eq!(moved("ship/engine/power", &paths).as_deref(), Some("boat/engine/power"));
+/// assert_eq!(moved("ship/horn", &paths), None);
+/// ```
+pub fn moved(path: &str, paths: &[(&str, &str)]) -> Option<String> {
+    paths.iter().try_fold(path.to_owned(), |path, (old, new)| {
+        if old.is_empty() || !below(&path, old) {
+            return Some(path);
+        }
+        (!new.is_empty()).then(|| format!("{new}{}", &path[old.len()..]))
+    })
+}
 /// A name for the values that differ from how things were made, by path.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Configuration {
@@ -687,6 +710,23 @@ impl Configuration {
             Order::Reset(top) => self.values.retain(|path, _| !below(path, top)),
             Order::Load(all) => self.clone_from(all),
         }
+    }
+    /// The same after some paths have got others, see [`moved`]. A value that is there under
+    /// the new path already goes first.
+    #[must_use]
+    pub fn moved(mut self, paths: &[(&str, &str)]) -> Self {
+        let mut led = vec![];
+        for (path, value) in std::mem::take(&mut self.values) {
+            match moved(&path, paths) {
+                Some(new) if new == path => drop(self.values.insert(path, value)),
+                Some(new) => led.push((new, value)),
+                None => {}
+            }
+        }
+        for (path, value) in led {
+            self.values.entry(path).or_insert(value);
+        }
+        self
     }
     /// The text of its file.
     pub fn json(&self) -> String {

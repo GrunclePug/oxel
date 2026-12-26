@@ -1,0 +1,22 @@
+{
+  "name": "2026-12-26",
+  "values": {
+    "boat/engine/gear ratio": 3.0,
+    "boat/engine/idle speed": 107.33774899765126,
+    "boat/engine/power": 582500.0,
+    "boat/engine/rated speed": 746.1282552275759,
+    "boat/engine/speed limit": 879.645943005142,
+    "boat/helm/steering angle": 0.75,
+    "boat/helm/steering speed": 1.85,
+    "boat/helm/tilt speed": 1.0125,
+    "boat/propeller/blade area": 0.7625000000000001,
+    "boat/propeller/blades": 4.0,
+    "boat/propeller/diameter": 0.6655125,
+    "boat/propeller/grows with the power": false,
+    "boat/propeller/pitch": 0.82385,
+    "boat/propeller/turning": "inwards",
+    "picture/finish/colour": 1.665,
+    "picture/finish/contrast": 1.71,
+    "picture/finish/exposure": 14.825
+  }
+}

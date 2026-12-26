@@ -12,6 +12,8 @@ make lab
 
 Pass options with `make lab ARGS='--map lake --site slip'`. Run tests with `cargo test -p oxel-lab`.
 
+Configurations that players saved keep loading: a parameter that changes its path is noted in `src/moved.rs`, and `data/saved` has files from earlier versions, which a test loads. `SAVE=<date> cargo test -p oxel-lab saved` adds one.
+
 ## Worlds, sites, and crafts
 
 Select a world with `--map`, a starting site with `--site` (alias `--scenario`), and a starting craft with `--craft`:

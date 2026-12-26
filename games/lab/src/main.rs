@@ -9,6 +9,7 @@ mod hud;
 mod looks;
 mod maps;
 mod memory;
+mod moved;
 mod options;
 mod pilot;
 mod replay;

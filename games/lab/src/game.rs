@@ -6,6 +6,7 @@ use crate::{
     drive::{Desk, chase},
     field::{Command, Field, Footing, Orders, Report},
     maps::Site,
+    moved::MOVED,
     options::{self, Options, WatchInput},
     pilot::{Driver, Watch},
     weather, woods,
@@ -18,7 +19,7 @@ use oxel_ground::{
     swell::Picture as Swell,
     systems::{
         clock::{Frame, Simulation},
-        params::{Fault, Order, Why},
+        params::{Fault, Order, Why, moved},
     },
 };
 use oxel_ground_render::{
@@ -436,9 +437,12 @@ impl Game {
             field.command(vec![Command::Enter(options::craft(key)?)]);
         }
         for (path, value) in e.set.iter().flatten() {
+            let Some(path) = moved(path, MOVED) else {
+                continue;
+            };
             let order = match value {
-                Some(value) => Order::Set(path.clone(), value.clone()),
-                None => Order::Reset(path.clone()),
+                Some(value) => Order::Set(path, value.clone()),
+                None => Order::Reset(path),
             };
             let faults = turn(order, d, field);
             if let Some(fault) = faults.into_iter().next() {

@@ -277,6 +277,28 @@ fn an_old_file_keeps_what_still_fits() {
     assert_eq!((fleet.boat.mass, fleet.truck.lamps), (4000., false));
 }
 
+/// Old paths lead to where their values are now, also over several versions.
+#[test]
+fn a_file_follows_what_has_moved() {
+    let old = r#"{"name":"old","values":{"ship/lights":true,"ship/lights left":true,
+        "ship/weight":4000,"ship/anchor":3,"ship/motor/1/idle speed":100}}"#;
+    let moved = Configuration::read(old).unwrap().moved(&[
+        ("ship/motor", "ship/engine"),
+        ("ship/lights left", ""),
+        ("ship/anchor", ""),
+        ("ship", "boat"),
+        ("boat/lights", "boat/lamps"),
+        ("boat/weight", "boat/mass"),
+    ]);
+    let mut fleet = fleet();
+    obeyed(&Order::Load(moved), &mut fleet);
+    let boat = &fleet.boat;
+    assert_eq!(
+        (boat.lamps, boat.mass, boat.engines[0].idle),
+        (true, 4000., 100.)
+    );
+}
+
 /// A boat that comes into the world later gets what was ordered before.
 #[test]
 fn orders_are_remembered_for_later() {
