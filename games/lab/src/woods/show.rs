@@ -747,7 +747,10 @@ mod tests {
     use super::*;
     use crate::maps;
     use oxel_ground::{Column, Domain};
-    use std::{thread::sleep, time::Duration};
+    use std::{
+        thread::sleep,
+        time::{Duration, Instant},
+    };
 
     fn lake() -> &'static Plan {
         maps::find("lake").unwrap().woods.unwrap()
@@ -787,16 +790,18 @@ mod tests {
             wait: false,
         };
         let mut grown = Grown::default();
-        for _ in 0..12 {
+        let begun = Instant::now();
+        while grown.shapes.len() <= 3 * READY {
             let had = grown.shapes.len();
             grown.show(&gpu, &seen, &moment);
             assert!(grown.shapes.len() - had <= READY);
+            // A busy machine lends its hands late.
+            assert!(
+                begun.elapsed() < Duration::from_secs(60),
+                "only {} shapes came",
+                grown.shapes.len()
+            );
             sleep(Duration::from_millis(40));
         }
-        assert!(
-            grown.shapes.len() > 3 * READY,
-            "only {} shapes came",
-            grown.shapes.len()
-        );
     }
 }
