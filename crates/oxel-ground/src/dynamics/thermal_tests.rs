@@ -476,8 +476,16 @@ fn a_column_that_exchanges_nothing_need_not_be_asked_again() {
                 beside +=
                     usize::from(s.runs && s.awake <= 0. && !s.pace.hurries && s.pace.waits > 0.);
                 assert_eq!((s.key, s.stamp, s.level), (t.key, t.stamp, t.level));
-                let clocks =
-                    |t: &crate::atlas::Patch| [t.calm, t.still, t.coasts, t.front, t.fell, t.mark];
+                let clocks = |t: &crate::atlas::Patch| {
+                    [
+                        t.calm,
+                        t.still,
+                        t.coasts,
+                        t.front,
+                        t.fell,
+                        t.mark.unwrap_or(f64::MIN),
+                    ]
+                };
                 assert_eq!(
                     clocks(s),
                     clocks(t),

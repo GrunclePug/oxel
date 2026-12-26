@@ -172,6 +172,10 @@ pub struct Patch {
     /// The immersion pass borrowed columns here. Independent of wetness:
     /// infiltration or freezing can consume all liquid before the next pass.
     pub contacted: bool,
+    /// Whether what stands in the water here has moved so far that the water has to give
+    /// way, and how much each cell held back when it last did, with the level of that [m].
+    pub jostled: bool,
+    pub moored: Vec<[f64; 2]>,
     /// A changing pack has a separate enthalpy clock. It need not be
     /// flowing or keep a mechanical halo to continue exchanging heat.
     /// The same holds of a film that soaks in.
@@ -216,8 +220,8 @@ pub struct Patch {
     pub calm: f64,
     /// Seconds since water in here ran as fast as in a wave that shows.
     pub still: f64,
-    /// Level [m] at which the water in here came to rest.
-    pub mark: f64,
+    /// Level [m] at which the water in here came to rest. None if it has not run since.
+    pub mark: Option<f64>,
     /// Height [m] of the wave that all would make which fell in here since the water
     /// last woke, if it had come at once and everywhere, and by how much frost and soil
     /// changed its level.
@@ -349,6 +353,8 @@ impl Patch {
             snow_active: false,
             snow_released: vec![false; 256],
             contacted: false,
+            jostled: false,
+            moored: Vec::new(),
             forcing_site: false,
             wake: None,
             released: vec![false; 256],
@@ -362,7 +368,7 @@ impl Patch {
             front: 0.,
             calm: 0.,
             still: f64::INFINITY,
-            mark: 0.,
+            mark: None,
             fell: 0.,
             runs: true,
             finer: Default::default(),
@@ -615,7 +621,36 @@ impl Patch {
     /// Whether the water in here has nothing left to do by itself. If none of the
     /// tiles beside it moves either, it stops.
     pub fn rests(&self) -> bool {
-        self.calm >= Self::AWAKE && self.awake <= 0. && !self.contacted && !self.draining
+        self.calm >= Self::AWAKE && self.awake <= 0. && !self.jostled && !self.draining
+    }
+    /// Whether what stands in cell `i` is another one than the water there last gave way
+    /// to, by more than a wave that anybody could see.
+    pub fn gives_way(&self, i: usize) -> bool {
+        let [held, level] = Self::holds_back(&self.data[i].env);
+        let Some(&[was, before]) = self.moored.get(i) else {
+            return held > 0.;
+        };
+        let least = crate::dynamics::STRIKES * self.far;
+        (held - was).abs() > least || held.min(was) > 0. && (level - before).abs() > least
+    }
+    fn holds_back(c: &oxel_hydro::Column) -> [f64; 2] {
+        [c.displacement, c.displacement_level_m.unwrap_or(0.)]
+    }
+    /// See whether the water has to give way to something, and take down what it is. The
+    /// pickup wades anew in every tick, which wakes the water around it anyway.
+    pub fn moor(&mut self) {
+        self.jostled = if self.contacted {
+            (0..self.data.len()).any(|i| self.gives_way(i))
+        } else {
+            !self.moored.is_empty()
+        };
+        if self.jostled {
+            self.moored.clear();
+            if self.contacted {
+                let held = self.data.iter().map(|c| Self::holds_back(&c.env));
+                self.moored.extend(held);
+            }
+        }
     }
     /// The bed takes what is left of the speed. Depth stays to the last bit.
     pub fn stop(&mut self) -> bool {

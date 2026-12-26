@@ -11,7 +11,7 @@ use crate::{
     contact::Coupling,
     ground::GroundCell,
 };
-use oxel_systems::math::rotate;
+use oxel_systems::{GRAVITY, math::rotate};
 use oxel_vehicle::{Build, Controls, Vehicle, build::MOST_WHEELS};
 use std::sync::Arc;
 
@@ -167,11 +167,14 @@ impl Parked {
             // Somebody else may have held water back.
             bed.begin_guests();
         }
-        // The ground bears what the water leaves over.
-        bear(
-            bed,
-            std::array::from_fn(|k| (rest.load[k] - if k < 3 { rest.push[k] } else { 0. }) * dt),
-        );
+        // The ground bears what the water leaves over. Between them they hold all of its
+        // weight, whatever small waves ran under it while it was watched.
+        let mut bears: [f64; 6] =
+            std::array::from_fn(|k| rest.load[k] - if k < 3 { rest.push[k] } else { 0. });
+        if rest.wet {
+            bears[1] = -GRAVITY * truck.mass();
+        }
+        bear(bed, bears.map(|v| v * dt));
         halt(bed, truck);
         if !calm {
             self.0 = None;

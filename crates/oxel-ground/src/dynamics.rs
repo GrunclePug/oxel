@@ -1103,10 +1103,18 @@ impl Dynamics {
                 row.water =
                     tile.baseline.water_m3 + tile.baseline.pore_m3 + tile.baseline.snow_liquid_m3;
                 row.snow = tile.baseline.snow_swe_m3;
+                // Water that nobody has touched comes to rest like any other, or the
+                // whole lake would be worked out for as long as somebody is near.
+                if tile.calm == 0. {
+                    tile.mark = None;
+                }
+                tile.calm += dt;
+                tile.still += dt;
+                tile.coasts += dt;
                 return;
             }
             let runs = |t: &Patch| {
-                t.awake > 0. || t.draining || t.contacted || t.received_drain || t.film.any()
+                t.awake > 0. || t.draining || t.jostled || t.received_drain || t.film.any()
             };
             let settled = steady
                 && !precipitating
@@ -1120,7 +1128,7 @@ impl Dynamics {
             } else {
                 !steady
                     || inlet
-                    || tile.contacted
+                    || tile.jostled
                     || tile.pace.hurries
                     || tile.turns(EXCHANGE, forcing.time_s, dt)
             };
@@ -1290,11 +1298,12 @@ impl Dynamics {
             if signal == 0. && wet && tile.runs {
                 let (deep, level, lean) = tilt(tile, inside);
                 if tile.calm == 0. {
-                    tile.mark = level;
+                    tile.mark = None;
                 }
+                let mark = *tile.mark.get_or_insert(level);
                 let turns = tile.still < 2. * TURN
                     && carries_wave(deep, TURN * GRAVITY * lean, tile.far, || 0.);
-                if turns || deep > 0. && (level - tile.mark).abs() > FELT[0] * tile.far {
+                if turns || deep > 0. && (level - mark).abs() > FELT[0] * tile.far {
                     stirs = if turns {
                         crate::unrest::Stirs::Turn
                     } else {

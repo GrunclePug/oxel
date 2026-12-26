@@ -29,16 +29,17 @@ pub struct Unrest {
 }
 
 impl Domain {
-    /// The tiles that have not come to rest, each with the first reason that holds.
+    /// The tiles that have not come to rest, each with the first reason that holds. The
+    /// water of those beside them runs as well, and for a second after.
     /// [`Diagnostics::dynamic_tiles`](crate::Diagnostics::dynamic_tiles) also counts
     /// those that did so in the last tick.
     pub fn unrest(&self) -> Vec<Unrest> {
         let moves = |t: &&crate::atlas::Patch| {
-            t.active && (t.awake > 0. || t.thermal || t.conducting || t.draining)
+            t.active && (t.awake > 0. || t.jostled || t.thermal || t.conducting || t.draining)
         };
         let of = |t: &crate::atlas::Patch| {
-            let why = if t.contacted {
-                "something stands in its water"
+            let why = if t.jostled {
+                "something moves in its water"
             } else if t.soil_active {
                 "soil slides"
             } else if t.snow_active {

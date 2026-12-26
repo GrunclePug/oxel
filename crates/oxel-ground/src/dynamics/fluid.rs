@@ -8,7 +8,7 @@
 use super::{Network, within};
 use crate::{
     Diagnostics, Location,
-    atlas::{Atlas, CellMask, Film, KeyMap, SIDE},
+    atlas::{Atlas, CellMask, Film, KeyMap, Patch, SIDE},
     pressure::Load,
     workers,
 };
@@ -170,6 +170,9 @@ pub(super) struct Fluid {
     short: Vec<Place>,
     /// Scratch of `settle`.
     runs: Vec<bool>,
+    /// How the water pushed on what stands in it in the last tick that it ran there, in
+    /// each second. It goes on like that while both rest.
+    pushes: Vec<Press>,
 }
 impl Default for Fluid {
     fn default() -> Self {
@@ -180,6 +183,7 @@ impl Default for Fluid {
             blocks: vec![],
             short: vec![],
             runs: vec![],
+            pushes: vec![],
         }
     }
 }
@@ -257,20 +261,62 @@ impl Fluid {
         }
         self.follow_films(map, network);
         self.take(map, dt);
-        press(self.flow.presses(), map, truck, d);
+        self.push(map, dt);
+        let whole = |p: &Press| Press {
+            push: p.push.map(|v| v * dt),
+            ..*p
+        };
+        press(self.pushes.iter().map(whole), map, truck, d);
         let done = self.flow.done;
         d.substeps += (done.steps - was.steps) as usize;
         d.water_cells += (done.cells - was.cells) as usize;
         d.transferred_m3 += done.crossed - was.crossed;
+    }
+    /// Take down how the water pushes on what stands in it. Where it does not run it
+    /// pushes as before.
+    fn push(&mut self, map: &Atlas, dt: f64) {
+        let Self {
+            flow,
+            blocks,
+            pushes,
+            ..
+        } = self;
+        pushes.retain(|p| {
+            let mut front = p.cell;
+            front[p.axis] -= 1;
+            let beside = [front, p.cell].map(|c| {
+                let tile = c.map(|v| v << p.level >> SIDE.ilog2());
+                map.ids.get(&tile).copied()
+            });
+            // One that is gone has taken what stood in it along.
+            let there = beside.iter().flatten();
+            beside.iter().all(Option::is_some)
+                && there.clone().any(|&k| map.patches[k].contacted)
+                && there.clone().any(|&k| !blocks[k].runs)
+        });
+        pushes.extend(flow.presses().map(|p| Press {
+            push: p.push.map(|v| v / dt),
+            ..p
+        }));
+        // Which of them went to sleep first must not show in the last digits of a sum.
+        pushes.sort_unstable_by(|a, b| {
+            let key = |p: &Press| (p.level, p.cell, p.axis);
+            let push = || a.push[0].total_cmp(&b.push[0]);
+            let moment = || a.push[1].total_cmp(&b.push[1]);
+            key(a).cmp(&key(b)).then_with(push).then_with(moment)
+        });
     }
     /// Find the tiles whose water runs in this tick, and stop the others. A wave
     /// must cross a resting tile before it wakes the next one, so the neighbours
     /// of what moves run too. Between two tiles at rest nothing passes.
     fn settle(&mut self, map: &mut Atlas, network: &Network) {
         self.runs.clear();
-        self.runs.resize(map.patches.len(), map.restless);
+        // The sea comes in only where the water runs.
+        let all = map.restless || map.sea.is_some();
+        self.runs.resize(map.patches.len(), all);
         self.blocks.resize_with(map.patches.len(), Block::default);
         self.blocks.iter_mut().for_each(|b| b.runs = false);
+        map.patches.iter_mut().for_each(Patch::moor);
         for s in &network.spans {
             let (a, b) = (&map.patches[s.a], &map.patches[s.b]);
             if !a.rests() || !b.rests() {

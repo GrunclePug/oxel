@@ -183,9 +183,12 @@ impl Land {
             tile.contacted = true;
             tile.touch_cell(map.serial, i);
             if wet {
+                tile.wet = true;
+            }
+            if wet && tile.gives_way(i) {
+                tile.jostled = true;
                 map.replan |= tile.awake <= 0.;
                 tile.awake = 1.;
-                tile.wet = true;
             }
         }
     }
