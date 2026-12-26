@@ -612,6 +612,7 @@ mod tests {
     #[test]
     fn the_sea_rises_and_mountains_grow_near_and_far() {
         let land = small();
+        let coarse = pitch(land.world().globe.level);
         let places: Vec<DVec3> = (0..4000)
             .map(|k| {
                 let t = f64::from(k) * 2.4;
@@ -619,14 +620,14 @@ mod tests {
                 let r = (1. - z * z).sqrt();
                 DVec3::new(r * t.cos(), r * t.sin(), z)
             })
-            .filter(|up| (-150.0..900.).contains(&land.height(*up, 5000.)))
-            .take(300)
+            // The globe knows this by itself. Finer ground takes a second for each place.
+            .filter(|up| (-100.0..150.).contains(&land.height(*up, coarse)))
+            .take(24)
             .collect();
-        // Fine ground takes long to make, so that a few places near a coast have to do.
         let near: Vec<(DVec3, Column)> = places
             .iter()
             .filter(|up| (-50.0..70.).contains(&land.height(**up, 5000.)))
-            .take(12)
+            .take(4)
             .map(|up| (*up, land.column(*up)))
             .collect();
         let far: Vec<f64> = places
