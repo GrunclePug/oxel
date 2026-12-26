@@ -48,7 +48,7 @@ params! {
         /// Share of the blue veil of the air that the camera takes out, as is done with
         /// photographs from space stations. Colours below get clear, the rim stays blue.
         /// (atmosphere, air, orbit)
-        pub clear_view: f64 = 0.8, "clear view" [0.0..=1., unit::PERCENT, 0.05];
+        pub clear_view: f64 = 0.9, "clear view" [0.0..=1., unit::PERCENT, 0.05];
         /// Dust and mist in the air over that of a clear day. (fog, smog, visibility)
         pub haze: f64 = 1., "haze" [0.0..=20., "×", 0.1];
     }
