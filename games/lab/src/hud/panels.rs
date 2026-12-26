@@ -1,8 +1,10 @@
 use super::*;
 use crate::weather::{self, PACES, Passes};
 use egui::{Align, ScrollArea, UiBuilder, style::ScrollStyle};
+use oxel_ground::systems::params::{Value, unit};
 
-fn slider(ui: &Ui, r: Rect, name: &str, x: &mut f64, lo: f64, hi: f64, unit: &str) {
+/// Whether somebody moves it.
+fn slider(ui: &Ui, r: Rect, name: &str, x: &mut f64, lo: f64, hi: f64, unit: &str) -> bool {
     let says = |x: f64| {
         if unit == "%" {
             format!("{:.0}%", x * 100.)
@@ -12,7 +14,7 @@ fn slider(ui: &Ui, r: Rect, name: &str, x: &mut f64, lo: f64, hi: f64, unit: &st
             format!("{x:.2} {unit}")
         }
     };
-    dial(ui, r, name, x, [lo, hi], says);
+    dial(ui, r, name, x, [lo, hi], says)
 }
 /// A slider with words of its own for a value. Whether somebody moves it.
 fn dial(
@@ -452,20 +454,29 @@ impl Hud {
                         now.map_or("Working out the weather…".to_owned(), |o| o.to_string());
                     text(p, row(4).right_center(), A::RIGHT_CENTER, says, 12., PAPER);
                 } else {
-                    slider(ui, row(1), "Rain", &mut d.rain, 0., 90., "mm/h");
-                    slider(ui, row(2), "Air", &mut d.temperature, -20., 40., "°C");
-                    slider(ui, row(3), "Wind", &mut d.wind.speed, 0., 40., "m/s");
+                    let mut rain = d.weather.rain * 3.6e6;
+                    let (mut air, mut wind) = (d.celsius(), d.weather.wind);
+                    if slider(ui, row(1), "Rain", &mut rain, 0., 90., "mm/h") {
+                        d.set("weather/rain", Value::Number(rain / 3.6e6));
+                    }
+                    if slider(ui, row(2), "Air", &mut air, -20., 40., "°C") {
+                        d.set("weather/air temperature", Value::Number(unit::celsius(air)));
+                    }
+                    if slider(ui, row(3), "Wind", &mut wind, 0., 40., "m/s") {
+                        d.set("weather/wind speed", Value::Number(wind));
+                    }
                 }
                 let wide = if d.passes.is_some() { 60. } else { w };
-                let tide = if d.tide { "Tide on" } else { "Tide off" };
+                let on = d.weather.tide;
+                let tide = if on { "Tide on" } else { "Tide off" };
                 if chip(
                     ui,
                     Rect::from_min_size(row(4).min, vec2(wide, 24.)),
                     "tide",
                     tide,
-                    d.tide,
+                    on,
                 ) {
-                    d.tide = !d.tide;
+                    d.set("weather/tide", Value::Switch(!on));
                 }
                 label(5, "Detail");
                 for (i, n) in DETAIL.iter().enumerate() {

@@ -23,7 +23,7 @@ use oxel_ground::{
     swell::Picture as Swell,
     systems::{
         clock::{Frame, Simulation},
-        params::{Fault, Order, moved},
+        params::{Fault, Order, Value, moved, unit},
     },
 };
 use oxel_ground_render::{
@@ -310,7 +310,7 @@ impl Game {
     pub fn arrive(&mut self, (map, site): Place) {
         let d = &mut self.desk;
         if d.map != map {
-            (d.temperature, d.wind) = (map.temperature, map.wind);
+            d.move_to(map);
             if let Some(passes) = &mut d.passes {
                 passes.turn_to(map.climate.day, passes.hour);
             }
@@ -379,11 +379,11 @@ impl Game {
         let pressing = d.pressing || self.scripted.is_some() && !self.clicks;
         out.push(Command::Orders(Orders {
             observer: (!d.camera.following && !self.aloft.away()).then_some(d.camera.target),
-            rain: d.rain / 3_600_000.,
-            temperature: d.temperature,
-            wind: d.wind,
+            rain: d.weather.rain,
+            temperature: d.celsius(),
+            wind: d.wind(),
             passes: d.passes,
-            tide: d.tide,
+            tide: d.weather.tide,
             stroke: self.cursor.filter(|_| pressing).map(|at| (at, brush)),
             helm: d.helm(),
             paused: d.paused,
@@ -610,16 +610,16 @@ impl Game {
             d.paused = x;
         }
         if let Some(x) = e.temperature {
-            d.temperature = x;
+            d.set("weather/air temperature", Value::Number(unit::celsius(x)));
         }
         if let Some(x) = e.wind {
-            d.wind.speed = x;
+            d.set("weather/wind speed", Value::Number(x));
         }
         if let Some(x) = e.wind_towards {
-            d.wind.towards = x;
+            d.set("weather/wind direction", Value::Number(x));
         }
         if let Some(x) = e.rain {
-            d.rain = x;
+            d.set("weather/rain", Value::Number(x / 3_600_000.));
         }
         if let Some(sky) = &e.sky {
             let turn = d.passes.map_or(0, |p| p.turn + 1);
@@ -634,7 +634,7 @@ impl Game {
             d.passes = d.passes.map(|p| weather::Passes { pace, ..p });
         }
         if let Some(x) = e.tide {
-            d.tide = x;
+            d.set("weather/tide", Value::Switch(x));
         }
         if let Some(x) = e.throttle {
             d.control.throttle = x;

@@ -147,7 +147,7 @@ fn figure<P>(row: &Row<P>, value: &Value) -> String {
         Value::Switch(on) => if *on { "On" } else { "Off" }.to_owned(),
         Value::Choice(name) => capital(name),
         Value::Number(x) => {
-            let shown = x / row.spec.unit.one;
+            let shown = row.spec.unit.shown(*x);
             let digits = row.decimals();
             // Something small that was typed must not look like zero.
             let tiny = shown != 0. && shown.abs() < 0.5 * 10_f64.powi(-(digits as i32));
@@ -183,17 +183,18 @@ fn at_share<P>(row: &Row<P>, t: f64) -> f64 {
 }
 /// To a whole number of steps in the unit that shows, so that people meet round numbers.
 fn round<P>(row: &Row<P>, x: f64) -> f64 {
-    let (one, step) = (row.spec.unit.one, row.step());
+    // Whole steps in what people read, or 80 °C becomes 81.85 °C.
+    let (unit, step) = (row.spec.unit, row.step() / row.spec.unit.one);
+    let shown = unit.shown(x);
     // Far above its default a step is too fine to see.
-    let size = (x / one).abs().max(1e-300).log10().floor();
-    let coarse = 10_f64.powf(size - 2.) * one;
+    let size = shown.abs().max(1e-300).log10().floor();
     let step = if row.spec.wide() {
-        step.max(coarse)
+        step.max(10_f64.powf(size - 2.))
     } else {
         step
     };
     let [low, high] = row.spec.range;
-    ((x / step).round() * step).clamp(low, high)
+    unit.si((shown / step).round() * step).clamp(low, high)
 }
 
 impl Menu {
@@ -501,13 +502,18 @@ impl Menu {
         });
         self.stale = true;
     }
-    fn load(&mut self, d: &mut Desk, what: &Configuration) {
+    /// With `add` whatever it does not name stays as it is.
+    fn load(&mut self, d: &mut Desk, what: &Configuration, add: bool) {
         let before = match self.back_here() {
             Ok(before) => before,
             Err(why) => return self.say(Err(why)),
         };
         // What does not fit is counted below, on both sides at once.
-        let _ = d.turn(Order::Load(what.clone()));
+        let _ = d.turn(if add {
+            Order::Add(what.clone())
+        } else {
+            Order::Load(what.clone())
+        });
         let find = |path: &str| self.board.rows.iter().find(|r| r.path == path);
         let (mut unknown, mut cut) = (vec![], 0);
         for (path, value) in &what.values {
@@ -519,7 +525,8 @@ impl Menu {
                 _ => {}
             }
         }
-        let mut text = format!("“{}” is loaded.", what.name);
+        let done = if add { "added to the rest" } else { "loaded" };
+        let mut text = format!("“{}” is {done}.", what.name);
         if let Some(first) = unknown.first() {
             let more = match unknown.len() {
                 1 => String::new(),
@@ -530,8 +537,12 @@ impl Menu {
         if cut > 0 {
             text += &format!(" {cut} went to the end of their range.");
         }
-        self.name.clone_from(&what.name);
-        self.current = Some(what.clone());
+        if add {
+            self.current = None;
+        } else {
+            self.name.clone_from(&what.name);
+            self.current = Some(what.clone());
+        }
         self.said = Some(Said {
             text,
             good: unknown.is_empty() && cut == 0,
@@ -608,7 +619,7 @@ impl Menu {
             Some(Line::Saved(i)) if pressed(Key::Enter) => {
                 if let Some(s) = self.shelf.as_ref().and_then(|s| s.all.get(i)) {
                     let what = s.what.clone();
-                    self.load(d, &what);
+                    self.load(d, &what, false);
                 }
             }
             _ => {}
@@ -1223,6 +1234,7 @@ impl Menu {
         let copy = button("Copy", 42., false);
         let compared = self.compared.as_ref() == Some(&saved.file) && self.tab == Tab::Saved;
         let compare = button("Compare", 60., compared);
+        let add = button("Add", 36., false);
         let load = button("Load", 42., false);
         let current = self
             .current
@@ -1253,8 +1265,8 @@ impl Menu {
             self.chosen = Some(i);
             self.name.clone_from(&saved.what.name);
         }
-        if load {
-            self.load(d, &saved.what);
+        if load || add {
+            self.load(d, &saved.what, add);
         }
         if compare {
             self.compared = (!compared).then(|| saved.file.clone());

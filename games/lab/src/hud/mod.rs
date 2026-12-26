@@ -10,7 +10,7 @@ mod panels;
 mod parameters;
 use crate::{
     craft::{Card, FLEET, Shown},
-    drive::{DETAIL, Desk, MODES, SPEEDS},
+    drive::{DETAIL, Desk, MODES},
     field::Footing,
     game::Game,
     looks::LOOKS,
@@ -413,7 +413,7 @@ impl Hud {
                 };
                 let late = self.late >= 1.;
                 // The board of an experiment says so itself.
-                let slowed = d.pace > 0 && d.site.show.is_none();
+                let slowed = d.speed() < 1. && d.site.show.is_none();
                 let mut y = if compact || width < 700. {
                     margin + 64.
                 } else {
@@ -434,9 +434,9 @@ impl Hud {
                     let note = bounds(r.center().x - 160., y, 320., 29.);
                     panel(ui, note, "slow motion");
                     let caption = if slowed {
-                        let next = SPEEDS[(d.pace + 1) % SPEEDS.len()].1.to_lowercase();
+                        let next = d.slower().1.to_lowercase();
                         let next = if next == "real" { "real time" } else { &next };
-                        format!("Slow motion {}, M for {next}", SPEEDS[d.pace].1)
+                        format!("Slow motion {}, M for {next}", d.pace())
                     } else {
                         format!("Runs at {percent} % of real time. Less detail helps")
                     };

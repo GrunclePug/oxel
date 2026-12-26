@@ -1,16 +1,24 @@
 //! Parameters outside the world: what the player likes, configurations on the disk, and
 //! numbers as people type them. The laws have theirs in the crates, see
 //! [`oxel_ground::systems::params`].
-use crate::{drive::Desk, looks::LOOKS, moved::MOVED, options::Options};
+use crate::{drive::Desk, looks::LOOKS, maps::Map, moved::MOVED, options::Options};
 use anyhow::{Context, Result, bail, ensure};
 use oxel_ground::systems::{
     params,
-    params::{Configuration, Order, Row, Value, unit},
+    params::{Configuration, Order, Row, Unit, Value, unit},
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    env, fs,
+    env,
+    f64::consts::PI,
+    fs,
     path::{Path, PathBuf},
+};
+
+/// Of rain, as people read it.
+const WET: Unit = Unit {
+    sign: "mm/h",
+    one: 1. / 3.6e6,
 };
 
 params! {
@@ -26,7 +34,7 @@ params! {
 params! {
     #[derive(Clone, Debug)]
     pub struct Camera {
-        /// How far the view turns for the same way of the mouse.
+        /// How far the view turns for the same way of the mouse, its sensitivity.
         pub turns: f64 = 1., "mouse speed" [0.1..=5., "×", 0.05];
         /// How much nearer one notch of the wheel goes.
         pub zooms: f64 = 1., "zoom step" [0.1..=5., "×", 0.05];
@@ -34,7 +42,8 @@ params! {
         pub flies: f64 = 1., "flight speed" [0.1..=20., "×", 0.1];
         /// How quickly the view goes over to another craft that you get into.
         pub glides: f64 = 7., "change of craft" [0.5..=60., "1/s", 0.5];
-        /// Up to here the land has its shape. More of it takes more time per tick.
+        /// Up to here the land has its shape, the render distance or view distance. More of
+        /// it takes more time per tick.
         pub sees: f64 = 1800., "land in sight" [200.0..=6000., "m", 50.];
         /// How the view behind a craft goes along with it.
         pub follow: Follow = Follow::default(), "follow";
@@ -73,6 +82,40 @@ params! {
         pub nears: f64 = 14., "nearer" [1.0..=60., "1/s", 0.5];
         /// How quickly it goes back once the way is free.
         pub backs: f64 = 2.5, "and back" [0.2..=60., "1/s", 0.1];
+    }
+}
+params! {
+    /// The weather by hand. Each map brings its own temperature and wind.
+    #[derive(Clone, Debug)]
+    pub struct Weather {
+        /// Where it freezes it falls as snow.
+        pub rain: f64 = 0., "rain" [0.0..=500. * WET.one, WET, WET.one];
+        /// The temperature of the air.
+        pub air: f64 = unit::celsius(15.), "air temperature" [unit::celsius(-80.)..=unit::celsius(70.), unit::CELSIUS, 1.];
+        /// Its gusts are stronger.
+        pub wind: f64 = 0., "wind speed" [0.0..=40., "m/s", 0.5];
+        /// Where the wind blows to.
+        pub towards: f64 = 0., "wind direction" [-2. * PI..=2. * PI, unit::DEGREE];
+        /// Whether the water rises and falls, where there is a sea.
+        pub tide: bool = false, "tide";
+    }
+}
+impl Weather {
+    pub fn of(map: &Map) -> Self {
+        Self {
+            air: unit::celsius(map.temperature),
+            wind: map.wind.speed,
+            towards: map.wind.towards,
+            ..Self::default()
+        }
+    }
+}
+params! {
+    #[derive(Clone, Debug)]
+    pub struct Time {
+        /// How fast everything moves. 1 is real time. The key M goes through three speeds of
+        /// the clock.
+        pub speed: f64 = 1., "slow motion" [0.0625..=1., "×", 0.01];
     }
 }
 params! {
@@ -134,11 +177,12 @@ pub fn typed(text: &str, row: &Row) -> Option<f64> {
         digits = digits.replace(',', ".");
     }
     let x = digits.parse::<f64>().ok().filter(|x| x.is_finite())? * thousand;
-    Some(if times.is_some() {
-        x * made
+    // Twice 80 °C is 160 °C, and not twice 353 K.
+    Some(unit.si(if times.is_some() {
+        x * unit.shown(made)
     } else {
-        x * unit.one
-    })
+        x
+    }))
 }
 
 /// What the window remembers of its player from one time to the next.
@@ -161,13 +205,20 @@ impl Default for Habits {
         }
     }
 }
+/// What of the desk the player likes. Weather and slow motion belong to a game.
+fn comfort(desk: &mut Desk) -> Configuration {
+    let mut all = Configuration::of("comfort", desk);
+    all.values
+        .retain(|path, _| personal(path) || path.starts_with("picture/"));
+    all
+}
 impl Habits {
     pub fn of(desk: &mut Desk) -> Self {
         Self {
             quality: desk.quality,
             look: LOOKS[desk.look].to_owned(),
             rays: desk.rays,
-            comfort: Configuration::of("comfort", desk).json(),
+            comfort: comfort(desk).json(),
         }
     }
     /// The same after some play. What only the command line asked for is no habit.
@@ -418,6 +469,20 @@ mod tests {
         }
     }
     #[test]
+    fn a_temperature_is_typed_in_degrees() {
+        let made = Weather {
+            air: unit::celsius(80.),
+            ..Weather::default()
+        };
+        let mut board = Board::default();
+        board.read(&mut Tuned::new(made));
+        let air = board.rows.iter().find(|r| r.path == "air temperature");
+        for (text, wanted) in [("20", 20.), ("-5 °C", -5.), ("*0.5", 40.)] {
+            let k = typed(text, air.unwrap()).unwrap();
+            assert!((k - unit::celsius(wanted)).abs() < 1e-9, "{text}: {k} K");
+        }
+    }
+    #[test]
     fn the_window_remembers_its_player_and_the_command_line_goes_first() {
         use clap::Parser;
         let desk = |arguments: &[&str]| {
@@ -434,6 +499,9 @@ mod tests {
             let set = Order::Set(path.into(), Value::Number(2.));
             assert_eq!(first.turn(set), []);
         }
+        // Nobody wants the storm and the slow motion of yesterday.
+        first.set("weather/rain", Value::Number(1e-5));
+        first.key(egui::Key::M, false);
         let json = serde_json::to_string(&Habits::of(&mut first)).unwrap();
         let habits: Habits = serde_json::from_str(&json).unwrap();
         let (mut next, options) = desk(&["--quality", "1"]);
@@ -441,6 +509,7 @@ mod tests {
         assert_eq!((next.quality, next.look, next.rays), (1, 1, true));
         assert_eq!(next.comfort.camera.zooms, 2.);
         assert_eq!(next.picture.finish.contrast, 2.);
+        assert_eq!((next.weather.rain, next.speed()), (0., 1.));
         // Once with less detail does not make it a habit, but a choice in the game does.
         assert_eq!(habits.next(&mut next, &options), habits);
         next.quality = 0;

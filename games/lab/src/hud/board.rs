@@ -1,6 +1,8 @@
 //! The board beside an experiment: its curve over the measured one, and what
 //! the player can do with it.
 use super::*;
+use crate::drive::SPEEDS;
+use oxel_ground::systems::params::Value;
 use oxel_validation_scenes::scene::{Graph, Seen};
 
 /// A few round numbers from one end to the other.
@@ -246,8 +248,8 @@ impl Hud {
             if chip(ui, slot(6, 7), "again", "Again", over) {
                 d.rescue = true;
             }
-            if chip(ui, slot(13, 7), "speed", SPEEDS[d.pace].1, d.pace > 0) {
-                d.pace = (d.pace + 1) % SPEEDS.len();
+            if chip(ui, slot(13, 7), "speed", &d.pace(), d.speed() < 1.) {
+                d.key(Key::M, false);
             }
             return;
         }
@@ -270,15 +272,15 @@ impl Hud {
         if chip(ui, button(2., 1.), "again", "Again", over) {
             d.rescue = true;
         }
-        for (i, (_, label)) in SPEEDS.iter().enumerate() {
+        for (i, (speed, label)) in SPEEDS.into_iter().enumerate() {
             if chip(
                 ui,
                 button(f32::from(3_u8) + i as f32, 1.),
                 ("speed", i),
                 label,
-                d.pace == i,
+                d.speed() == speed,
             ) {
-                d.pace = i;
+                d.set("time/slow motion", Value::Number(speed));
             }
         }
     }

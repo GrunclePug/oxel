@@ -615,7 +615,7 @@ fn the_hall_runs_again_goes_on_and_slows_down_by_key() {
     };
     let first = d.game.desk.site.key;
     step(&mut d, tap(Key::M));
-    assert_eq!(d.game.desk.pace, 1);
+    assert_eq!(d.game.desk.speed(), 0.25);
     let ran = (0..30).fold(0., |_, _| step(&mut d, vec![]));
     let again = step(&mut d, tap(Key::Space));
     assert!(

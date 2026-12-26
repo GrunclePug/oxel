@@ -240,7 +240,7 @@ fn every_kind_is_turned_reset_saved_and_loaded() {
     let what = folder.shelf().all[0].what.clone();
     assert_eq!(what.values.len(), 4);
     let mut d = open(&folder);
-    d.hud.menu.load(&mut d.game.desk, &what);
+    d.hud.menu.load(&mut d.game.desk, &what, false);
     assert!(d.hud.menu.said.as_ref().unwrap().good);
     run(&mut d, vec![]);
     run(&mut d, vec![]);
@@ -311,7 +311,7 @@ fn no_empty_world_is_saved_over_a_configuration() {
     d.hud.menu.save();
     assert!(!d.hud.menu.said.as_ref().unwrap().good);
     let what = folder.shelf().all[0].what.clone();
-    d.hud.menu.load(&mut d.game.desk, &what);
+    d.hud.menu.load(&mut d.game.desk, &what, false);
     assert!(d.game.desk.turns.is_empty());
     assert_eq!(what.values.len(), 1);
 }
@@ -480,4 +480,63 @@ fn a_picture_of_the_menu() {
         assert!(amber > 200 && dark > 100_000, "{name}: {amber} and {dark}");
         keep(&format!("parameters-{name}"), pixels);
     }
+}
+
+/// It rains by hand under any sky, on other maps too, and a configuration holds it.
+#[test]
+fn the_weather_is_found_turned_saved_and_added() {
+    let folder = Folder::new("weather");
+    let mut d = open(&folder);
+    d.hud.menu.search("rain");
+    run(&mut d, vec![]);
+    assert!(shows(&mut d, "Rain") && shows(&mut d, "mm/h"));
+    d.hud.menu.search("slow motion");
+    run(&mut d, vec![]);
+    assert!(shows(&mut d, "Slow motion"));
+    let Value::Number(cold) = value(&d, "weather/air temperature") else {
+        panic!("a temperature is a number")
+    };
+    assert!((cold - 273.15 - d.game.desk.map.temperature).abs() < 1e-9);
+    let boat = Order::Set(POWER.into(), Value::Number(4e5));
+    ask(&mut d, boat);
+    let desk = &mut d.game.desk;
+    desk.passes = Some(crate::weather::Passes::over(&desk.map.climate));
+    let storm = 40. / 3.6e6;
+    desk.set("weather/rain", Value::Number(storm));
+    assert!(desk.passes.is_none(), "a sky of its own takes no orders");
+    run(&mut d, vec![]);
+    run(&mut d, vec![]);
+    // Over the divide it falls as snow.
+    let falls = d.field.world.falling();
+    assert!(
+        (falls.rain + falls.snow - 1000. * storm).abs() < 1e-9,
+        "{falls:?}"
+    );
+
+    // Only the storm, on top of what else was turned.
+    let one = |path: &str, x| [(path.to_owned(), Value::Number(x))].into();
+    let what = Configuration {
+        name: "Gale".into(),
+        values: one("weather/wind speed", 30.),
+    };
+    d.hud.menu.load(&mut d.game.desk, &what, true);
+    run(&mut d, vec![]);
+    run(&mut d, vec![]);
+    let weather = &d.game.desk.weather;
+    assert_eq!((weather.wind, weather.rain), (30., storm));
+    assert_eq!(d.field.world.wind().speed, 30.);
+    assert_eq!(truth(&mut d, POWER), Value::Number(4e5));
+    // Another map has its own air, and the storm goes along.
+    let lake = crate::maps::find("lake").unwrap();
+    d.game.arrive((lake, &lake.sites[0]));
+    let desk = &d.game.desk;
+    assert_eq!(desk.celsius(), lake.temperature);
+    assert_eq!((desk.weather.wind, desk.weather.rain), (30., storm));
+    // Loaded for good it leaves nothing else.
+    d.hud.menu.load(&mut d.game.desk, &what, false);
+    run(&mut d, vec![]);
+    run(&mut d, vec![]);
+    let weather = &d.game.desk.weather;
+    assert_eq!((weather.wind, weather.rain), (30., 0.));
+    assert_ne!(truth(&mut d, POWER), Value::Number(4e5));
 }

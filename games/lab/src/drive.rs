@@ -4,7 +4,7 @@ use crate::{
     field::Tunings,
     maps::{Map, Site},
     options::{Options, TOOLS, TYRES},
-    tuning::Comfort,
+    tuning::{Comfort, Time, Weather},
     weather::{Outside, Passes},
 };
 use egui::{Key, PointerButton};
@@ -12,7 +12,7 @@ use oxel_ground::{
     Brush, Controls, Tool, Wind,
     systems::{
         clock::Rate,
-        params::{Configuration, Fault, Order, Params, Tuned, Walk, Why},
+        params::{Configuration, Fault, Order, Params, Tuned, Value, Walk, Why, unit},
     },
 };
 use oxel_ground_render::{Picture, camera::Orbit};
@@ -67,13 +67,12 @@ pub struct Desk {
     pub learns: bool,
     pub hud: bool,
     pub paused: bool,
-    pub rain: f64,
-    pub temperature: f64,
-    pub wind: Wind,
+    /// By hand, and how fast the time goes.
+    pub weather: Tuned<Weather>,
+    pub time: Tuned<Time>,
     /// Weather that passes, instead of that by hand, and what it is like.
     pub passes: Option<Passes>,
     pub outside: Option<Outside>,
-    pub tide: bool,
     pub reset: Option<(&'static Map, &'static Site)>,
     /// On the way to another place since this time of the player, while its ground is made.
     pub leaves: Option<(Instant, (&'static Map, &'static Site))>,
@@ -97,8 +96,6 @@ pub struct Desk {
     /// Simulated seconds per real second.
     pub rate: f32,
     pub sim_ms: f32,
-    /// Which of [`SPEEDS`] the clock runs at.
-    pub pace: usize,
     /// Ticks a second that the player wants, None for what the machine can do, and
     /// how many there are.
     pub ticks: Option<f64>,
@@ -149,16 +146,47 @@ pub fn chase(craft: &Shown) -> Orbit {
 impl Params for Desk {
     fn params(&mut self, to: &mut Walk<'_>) {
         to.group("picture", |to| self.picture.params(to));
+        to.group("weather", |to| self.weather.params(to));
+        to.group("time", |to| self.time.params(to));
         self.comfort.params(to);
     }
+}
+
+/// Whether it is weather that somebody makes by hand. The tide goes on under any sky.
+fn by_hand(path: &str) -> bool {
+    path.starts_with("weather/") && path != "weather/tide"
+}
+/// Leaves in `all` what the window does not know, which is for the world. Says whether there
+/// is any, and what else was wrong.
+fn parts(faults: Vec<Fault>, all: &mut Configuration) -> (bool, Vec<Fault>) {
+    let (world, faults): (Vec<_>, _) = faults.into_iter().partition(|f| f.why == Why::Unknown);
+    all.values
+        .retain(|path, _| world.iter().any(|f| f.path == *path));
+    (!all.values.is_empty(), faults)
 }
 
 impl Desk {
     /// Turns what the window has of it at once, and leaves the rest to the world. Whatever
     /// the window cannot turn as asked is in the list.
     pub fn turn(&mut self, order: Order) -> Vec<Fault> {
-        if let Order::Load(all) = order {
-            return self.load(all);
+        let names = |all: &Configuration| all.values.keys().any(|path| by_hand(path));
+        if match &order {
+            Order::Set(path, _) | Order::Reset(path) => by_hand(path),
+            Order::Load(all) | Order::Add(all) => names(all),
+        } {
+            // Under a sky of its own the weather would not listen.
+            self.passes = None;
+        }
+        match order {
+            Order::Load(all) => return self.load(all),
+            Order::Add(mut all) => {
+                let (world, faults) = parts(Order::Add(all.clone()).obey(self), &mut all);
+                if world {
+                    self.turns.push(Order::Add(all));
+                }
+                return faults;
+            }
+            _ => {}
         }
         let everything = matches!(&order, Order::Reset(path) if path.is_empty());
         let faults = order.obey(self);
@@ -174,12 +202,7 @@ impl Desk {
         for (path, value) in Configuration::of("", &mut self.comfort).values {
             own.values.entry(path).or_insert(value);
         }
-        let (world, faults): (Vec<_>, _) = Order::Load(own)
-            .obey(self)
-            .into_iter()
-            .partition(|f| f.why == Why::Unknown);
-        all.values
-            .retain(|path, _| world.iter().any(|f| f.path == *path));
+        let (_, faults) = parts(Order::Load(own).obey(self), &mut all);
         self.turns.push(Order::Load(all));
         faults
     }
@@ -204,12 +227,10 @@ impl Desk {
             learns: false,
             hud: !opts.no_hud,
             paused: false,
-            rain: 0.,
-            temperature: opts.map.temperature,
-            wind: opts.map.wind,
+            weather: Tuned::new(Weather::of(opts.map)),
+            time: Tuned::default(),
             passes: None,
             outside: None,
-            tide: false,
             reset: None,
             leaves: None,
             rescue: false,
@@ -225,7 +246,6 @@ impl Desk {
             debt: 0,
             rate: 1.,
             sim_ms: 0.,
-            pace: 0,
             ticks: opts.ticks,
             ran: opts.ticks.unwrap_or(1. / STEP),
             picture: Tuned::default(),
@@ -255,7 +275,45 @@ impl Desk {
         (self.camera.range * 3.7).max(self.comfort.camera.sees)
     }
     pub fn speed(&self) -> f64 {
-        SPEEDS[self.pace].0
+        self.time.speed
+    }
+    /// The next one of [`SPEEDS`], and from the slowest back to real time.
+    pub fn slower(&self) -> (f64, &'static str) {
+        let next = SPEEDS.into_iter().find(|s| s.0 < self.speed() - 1e-6);
+        next.unwrap_or(SPEEDS[0])
+    }
+    /// As a player reads it.
+    pub fn pace(&self) -> String {
+        let known = SPEEDS.iter().find(|s| s.0 == self.speed());
+        known.map_or_else(
+            || format!("{:.0} %", 100. * self.speed()),
+            |s| s.1.to_owned(),
+        )
+    }
+    /// Turns something of the window itself.
+    pub fn set(&mut self, path: &str, value: Value<String>) {
+        for fault in self.turn(Order::Set(path.into(), value)) {
+            eprintln!("{fault}");
+        }
+    }
+    /// °C, and without what the way over K leaves in the last digits.
+    pub fn celsius(&self) -> f64 {
+        (unit::CELSIUS.shown(self.weather.air) * 1e9).round() / 1e9
+    }
+    pub fn wind(&self) -> Wind {
+        Wind {
+            speed: self.weather.wind,
+            towards: self.weather.towards,
+            ..self.map.wind
+        }
+    }
+    /// Another map has another weather, but for what the player has turned.
+    pub fn move_to(&mut self, map: &Map) {
+        let turned = Configuration::of("", &mut self.weather);
+        self.weather = Tuned::new(Weather::of(map));
+        for fault in Order::Load(turned).obey(&mut self.weather) {
+            eprintln!("{fault}");
+        }
     }
     /// How the clock steps: by the time that has passed, unless somebody asked for
     /// fixed ticks on the command line.
@@ -377,7 +435,7 @@ impl Desk {
             }
             Key::E if self.craft.is_person() => self.enter = self.near,
             Key::E if self.site.show.is_none() && !self.sealed => self.enter = Some(&PERSON),
-            Key::M => self.pace = (self.pace + 1) % SPEEDS.len(),
+            Key::M => self.set("time/slow motion", Value::Number(self.slower().0)),
             Key::A | Key::ArrowLeft if self.site.show.is_some() => self.step_aside(-1),
             Key::D | Key::ArrowRight if self.site.show.is_some() => self.step_aside(1),
             Key::Space if self.site.show.is_some() => self.rescue = true,
