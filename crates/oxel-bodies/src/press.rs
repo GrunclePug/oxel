@@ -323,6 +323,8 @@ pub(crate) fn outline(mut points: Vec<[f64; 2]>) -> ([f64; 2], [[f64; 2]; 2]) {
 pub(crate) struct Hold {
     /// Friction, which differs from place to place.
     pub grip: f64,
+    /// The share of its speed with which the ground gives it back.
+    pub bounce: f64,
     pub seat: Option<Held>,
     pub gone: Option<Gone>,
     /// Whether nothing around the seat stands higher than it.
@@ -409,6 +411,7 @@ impl engine::PhysicsHooks for Holds<'_> {
         *manifold.friction = hold.grip.min(2. * *manifold.friction);
         *manifold.restitution = 0.;
         if part == Part::World {
+            *manifold.restitution = hold.bounce;
             let ends = |c: &engine::SolverContact| {
                 if first {
                     [c.anchor1, c.anchor2]

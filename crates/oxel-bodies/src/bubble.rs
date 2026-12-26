@@ -18,7 +18,11 @@ use oxel_systems::{
     pieces::Seen,
 };
 use rapier3d_f64::prelude as engine;
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    f64::consts::{PI, TAU},
+    sync::Arc,
+};
 
 /// How close bubbles come before they are one, and how far a new body may be
 /// from the others, in m.
@@ -416,9 +420,13 @@ impl Bubble {
                     ..Hold::default()
                 }
             } else {
-                dig(entry, &mut self.world, now, self.origin, out.land, dt);
+                let bounce = bounce(entry, now, self.origin, out.land, dt);
+                if bounce == 0. {
+                    dig(entry, &mut self.world, now, self.origin, out.land, dt);
+                }
                 let gone = gone(entry, &mut self.world, self.origin, out.land);
                 Hold {
+                    bounce,
                     gone,
                     ..stand(entry, &mut self.world, slot, self.origin, out.land, dt)
                 }
@@ -1143,6 +1151,41 @@ fn fly(entry: &Entry, now: Motion, origin: Location, out: &Outside, dt: f64) -> 
     let drag = 0.5 * density * speed * entry.drag.area(way, speed, air.viscosity / density);
     // As at the end of the tick, for what is light.
     scale(past, -drag / (1. + dt * drag / entry.weight.mass()))
+}
+/// What is lively enough to bounce, slower than this never does, m/s.
+const LIVELY: f64 = 0.3;
+/// A ball is as hard as the air in it, Pa over the air outside. Law 2 of the game allows 60 to
+/// 110 kPa for a football.
+const PUMPED: f64 = 80e3;
+/// The share of its speed with which a ball comes back from the ground under it, and 0 for
+/// all that has no life in it or is far up. What the ground swallows is gone.
+fn bounce(entry: &Entry, now: Motion, origin: Location, land: &mut Land, dt: f64) -> f64 {
+    let (round, own) = (entry.round, entry.solid.bounce);
+    let goes = [now.twist[0], now.twist[1], now.twist[2]];
+    if own < LIVELY || norm(goes) < LIVELY || round == 0. || entry.dig.is_some() {
+        return 0.;
+    }
+    let at = place(now.at, origin);
+    let above = now.at[1] - (land.bed(at.cell) - origin.local[1]);
+    if above > 2. * round + 0.5 + 2. * dt * norm(goes) {
+        return 0.;
+    }
+    // What goes along the ground does not press on it.
+    let speed = -dot(goes, land.sample(at).normal);
+    if speed < LIVELY {
+        return 0.;
+    }
+    // A shell full of air gives way by a flat round of `2 pi r d` at a depth of d, so it is a
+    // spring, and pushes at most with this.
+    let (mass, stiff) = (entry.weight.mass(), TAU * round * PUMPED);
+    let force = speed * (stiff * mass).sqrt();
+    let wide = 2. * (force / PUMPED / PI).sqrt();
+    let sinks = land.meet(at, |ground, local| {
+        let [x, _, z] = at.relative_to(local);
+        ground.strength(x, z, PUMPED, wide)
+    });
+    let work = force * sinks.map_or(0., |s| s.sinkage);
+    own * (1. - work / (0.5 * mass * speed * speed)).max(0.).sqrt()
 }
 /// Whether it is about to hit soft ground too fast to stop on it.
 fn dig(

@@ -435,3 +435,88 @@ fn a_crate_leaves_an_even_print() {
         }
     }
 }
+
+/// How high a football comes back from a drop of 2 m, the middle of its lower side.
+fn comes_back(ground: Column, rate: f64) -> f64 {
+    let mut world = Domain::new_box(move |_| ground, [[-3.; 2], [3.; 2]]);
+    let bodies = Bodies::join(&mut world);
+    let top = world.sample(Location::ZERO).height;
+    let ball = Solid::new(Shape::ball(0.11), 1.)
+        .weighing(0.43)
+        .bouncing(0.88);
+    let one = bodies.add(
+        &mut world,
+        ball,
+        Pose::at(Location::new(0., top + 2.11, 0.)),
+    );
+    let (mut low, mut high, mut met) = (f64::MAX, 0_f64, false);
+    for _ in 0..(1.6 * rate) as usize {
+        world.step_empty(1. / rate, Location::ZERO);
+        let now = height(&world, &bodies, one) - top - 0.11;
+        met |= now > low + 1e-3;
+        low = low.min(now);
+        if met {
+            high = high.max(now);
+        }
+    }
+    high
+}
+/// Law 2 of the game: 1.35 to 1.55 m on steel. Grass that is firm gives 0.6 to 1 m, loose sand
+/// next to nothing.
+#[test]
+fn a_football_bounces_on_what_is_hard() {
+    for rate in [15., 60., 240.] {
+        let rock = Column {
+            hardness: 1.,
+            joints: 0.,
+            ..Column::default()
+        };
+        let sand = Column {
+            soil: [0., 0., 0., 1.],
+            ..Column::default()
+        };
+        let [hard, soft] = [rock, sand].map(|ground| comes_back(ground, rate));
+        println!("{hard:.2} m from rock and {soft:.2} m from sand at {rate} Hz");
+        assert!(
+            (1.35..1.55).contains(&hard),
+            "{hard} m from rock at {rate} Hz"
+        );
+        assert!(soft < 0.3, "{soft} m from sand at {rate} Hz");
+    }
+}
+/// A flat throw goes into sand as one from above does, and what rolls over rock stays down.
+#[test]
+fn a_football_goes_into_sand_and_rolls_on_rock() {
+    for rate in [15., 60., 240.] {
+        let sand = [0., 0., 0., 1.];
+        for (soil, up, goes) in [(sand, 0.6, [0., -3., 9.]), ([0.; 4], 0.111, [0., 0., 3.])] {
+            let ground = Column {
+                soil,
+                hardness: 1.,
+                joints: 0.,
+                ..Column::default()
+            };
+            let mut world = Domain::new_box(move |_| ground, [[-2., -2.], [2., 14.]]);
+            let bodies = Bodies::join(&mut world);
+            let top = world.sample(Location::ZERO).height;
+            let ball = Solid::new(Shape::ball(0.11), 1.)
+                .weighing(0.43)
+                .bouncing(0.88);
+            let one = bodies.add(&mut world, ball, at(0., top + up, 0.));
+            bodies.push(
+                &mut world,
+                one,
+                Location::ZERO.translated([0., top + up, 0.]),
+                goes.map(|v| 0.43 * v),
+            );
+            let (mut low, mut hops) = (f64::MAX, 0_f64);
+            for _ in 0..(2. * rate) as usize {
+                world.step_empty(1. / rate, Location::ZERO);
+                let now = height(&world, &bodies, one);
+                low = low.min(now);
+                hops = hops.max(now - low);
+            }
+            assert!(hops < 0.05, "it hops {hops} m on {soil:?} at {rate} Hz");
+        }
+    }
+}
