@@ -157,7 +157,9 @@ def sheet(piece):
     area = np.linalg.norm(flat, axis=1)
     flat /= area[:, None] + 1e-15
     start = corners.mean(1) - flat * 1e-4
-    far = scene_of([piece]).run(start.astype("f4"), -flat.astype("f4"), query="DISTANCE")
+    far = scene_of([piece]).run(
+        start.astype("f4"), -flat.astype("f4"), query="DISTANCE"
+    )
     if area[far < 0.02].sum() < 0.5 * area.sum():
         return piece
     return piece.take((flat * (corners.mean(1) - [0, 0.6, 0])).sum(1) > 0)
@@ -313,7 +315,70 @@ def measured(piece, above, below, foot):
     return part
 
 
-def wheeled(corners, hips, floor, nearer):
+def flare(body, hub):
+    """A lip of black plastic around the arch over a wheel, as cars for gravel have it. It
+    follows the body and covers the edge, which is torn in the model."""
+    angles = np.radians(np.linspace(-17, 197, 108))
+    way = np.stack([np.zeros_like(angles), np.sin(angles), np.cos(angles)], 1)
+    side, whole = np.sign(hub[0]), scene_of(body.pieces)
+
+    def stands(r):
+        """How far out the body is around the hub, without its creases."""
+        start = hub + r * way
+        start[:, 0] = 2 * side
+        into = np.broadcast_to([-side, 0, 0], start.shape)
+        out = 2 - whole.run(start.astype("f4"), into.astype("f4"), query="DISTANCE")
+        out = np.where(out > 0.5, out, np.nan)
+        row = np.pad(out, 4, "edge")
+        row = [np.nanmedian(row[i : i + 9]) for i in range(len(out))]
+        return np.convolve(np.pad(row, 4, "edge"), np.ones(9) / 9, "valid")
+
+    edge = stands(0.475)
+    most = np.array([edge] + [stands(r) for r in np.arange(0.4, 0.475, 0.008)])
+    most = np.where(np.isnan(most), 0, most).max(0)
+    # Past its lower ends there is nothing to follow but the floor.
+    there = (most > np.median(most) - 0.12) & ~np.isnan(edge)
+    way, edge, most = way[there], edge[there], most[there]
+    edge = np.maximum(edge, most - 0.05)
+    # Radius, how far it stands out, and whether from the body at its edge or from where
+    # that is widest. From the outer edge around to the inside.
+    cut = np.array(
+        [
+            [0.476, -0.015, 0],
+            [0.474, 0.006, 0],
+            [0.458, 0.01, 1],
+            [0.415, 0.014, 1],
+            [0.39, 0.009, 1],
+            [0.385, -0.003, 1],
+            [0.385, -0.08, 1],
+        ]
+    )
+    along = np.gradient(cut, axis=0)
+    looks = np.stack([along[:, 1], -along[:, 0]], 1)
+    looks /= np.linalg.norm(looks, axis=1, keepdims=True)
+    places, normals = [], []
+    for w, low, high in zip(way, edge, most):
+        for (r, out, wide), (up, aside) in zip(cut, looks):
+            x = (high if wide else low) + out
+            places.append(hub * [0, 1, 1] + r * w + [side * x, 0, 0])
+            normals.append(up * w + [side * aside, 0, 0])
+    places, normals = np.array(places), np.array(normals)
+    n, faces = len(cut), []
+    for i in range(len(way) - 1):
+        for k in range(n - 1):
+            a, b = i * n + k, (i + 1) * n + k
+            faces += [[a, b, a + 1], [a + 1, b, b + 1]]
+    faces = np.array(faces)
+    corners = places[faces]
+    flat = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+    turned = (flat * normals[faces[:, 0]]).sum(1) < 0
+    faces[turned] = faces[turned][:, ::-1]
+    colour = np.full((len(places), 3), 0.012)
+    pbr = {"metallicFactor": 0.0, "roughnessFactor": 0.55}
+    body.pieces.append(Piece("Flare", pbr, places, normals, colour, faces))
+
+
+def wheeled(corners, hips, floor, nearer, flares=False):
     """A car from the racers of that author: hubs, wheels, arms, springs. The hips of its
     driver are here, and their feet so far below. Nobody there reaches the steering wheel,
     so it comes `nearer` by some metres, and its column with it."""
@@ -358,6 +423,9 @@ def wheeled(corners, hips, floor, nearer):
             aside = np.linalg.norm(piece.places - hub - along[:, None] * axis, axis=1)
             end = (aside < 0.03) & (abs(along) < 0.03)
             piece.places = piece.places + nearer * end[:, None] * axis
+        if flares:
+            for corner in corners:
+                flare(parts["body"], at(f"Hub_{corner}"))
         arms(source, parts, wheels)
         parts["seat_driver"] = Part(hips, on="body")
         for foot, side in (("left", 0.12), ("right", -0.1)):
@@ -392,7 +460,11 @@ def motorcycle(source):
         low = np.zeros(len(lump), bool)
         for one in np.unique(lump):
             of = own[piece.faces[lump == one]].reshape(-1, 3)
-            if of[:, 1].max() < -0.29 and piece.name != "Seal" or piece.name == "Fork_Slide":
+            if (
+                of[:, 1].max() < -0.29
+                and piece.name != "Seal"
+                or piece.name == "Fork_Slide"
+            ):
                 low |= lump == one
         # The mudguard under the headlamp and its stays go with the wheel.
         for on, chosen in ((fork, low), (steer, ~low)):
@@ -454,7 +526,7 @@ VEHICLES = {
         "Rally Car",
         f"{HOST}/rally-car.glb",
         0.01,
-        wheeled(["FR", "FL", "RR", "RL"], [0.33, 0.56, -0.29], 0.16, 0.18),
+        wheeled(["FR", "FL", "RR", "RL"], [0.33, 0.56, -0.29], 0.16, 0.18, True),
     ),
 }
 
@@ -513,11 +585,15 @@ def shaded(parts):
         for piece in part.pieces:
             open_, out = seen(scene, piece.places, piece.normals)
             corners = piece.places[piece.faces]
-            flat = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+            flat = np.cross(
+                corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0]
+            )
             flat /= np.linalg.norm(flat, axis=1, keepdims=True) + 1e-12
             live = np.zeros(len(piece.faces), bool)
             for side in (1, -1):
-                live |= seen(whole, piece.places, side * piece.normals)[1][piece.faces].any(1)
+                live |= seen(whole, piece.places, side * piece.normals)[1][
+                    piece.faces
+                ].any(1)
                 live |= seen(whole, corners.mean(1), side * flat)[1]
             # Its other side turns up as the wheel rolls.
             live |= key in wheels
@@ -654,7 +730,11 @@ def write(path, title, parts):
                     {
                         "attributes": {
                             "POSITION": put(
-                                row, 5122, "VEC3", 34962, normalized=True,
+                                row,
+                                5122,
+                                "VEC3",
+                                34962,
+                                normalized=True,
                                 min=row[:, :3].min(0).tolist(),
                                 max=row[:, :3].max(0).tolist(),
                             ),
@@ -663,7 +743,9 @@ def write(path, title, parts):
                         },
                         "indices": put(
                             faces.ravel().astype("<u4" if wide else "<u2"),
-                            5125 if wide else 5123, "SCALAR", 34963,
+                            5125 if wide else 5123,
+                            "SCALAR",
+                            34963,
                         ),
                         "material": materials[key],
                     }
@@ -713,7 +795,9 @@ def grouped(pieces):
 def main():
     asked = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     asked.add_argument("names", nargs="*", default=list(VEHICLES))
-    asked.add_argument("--from", dest="folder", type=Path, default=ROOT / "target/models")
+    asked.add_argument(
+        "--from", dest="folder", type=Path, default=ROOT / "target/models"
+    )
     asked = asked.parse_args()
     for name in asked.names:
         title, url, middle, build = VEHICLES[name]
