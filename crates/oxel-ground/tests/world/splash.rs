@@ -61,7 +61,7 @@ fn a_long_ford_keeps_its_water_and_does_not_grow() {
         most[1] < most[0] * 5 / 4,
         "{most:?} parcels in each half of the drive"
     );
-    // All drops land again.
+    // All that was thrown lands again. The pickup may still drip.
     for _ in 0..400 {
         w.step(
             DT,
@@ -71,7 +71,16 @@ fn a_long_ford_keeps_its_water_and_does_not_grow() {
             },
         );
     }
-    assert_eq!(aloft(&w), 0., "m3 that stay in the air");
+    let flies = |p: &&oxel_ground::Particle| p.water && !p.haze && p.within == Medium::Air;
+    let oldest = w
+        .particles()
+        .iter()
+        .filter(flies)
+        .map(|p| p.age_s)
+        .fold(0., f32::max);
+    assert!(oldest < 2., "a drop hangs in the air for {oldest} s");
+    let drips = aloft(&w);
+    assert!(drips < 5e-5, "{drips} m3 still fall off the pickup");
 }
 
 /// However long a step is, all water is somewhere, and what the tyres throw and what it
