@@ -7,9 +7,10 @@ use half::f16;
 use rayon::prelude::*;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 /// Count up when any change makes another globe from the same seed.
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 const MAGIC: [u8; 8] = *b"terrain\n";
 
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -25,6 +26,71 @@ struct Cell {
     to: u16,
 }
 const UNITS: [f32; 3] = [1e9, 1e9, 1e6];
+
+/// What is being done for a globe, in the order in which it is done.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Step {
+    /// Nobody has asked for it yet.
+    Idle,
+    Reading,
+    /// Another game on this machine makes the same one.
+    Waiting,
+    Plates,
+    Climate,
+    Rivers,
+    Saving,
+    Done,
+}
+impl Step {
+    const ALL: [Self; 8] = [
+        Self::Idle,
+        Self::Reading,
+        Self::Waiting,
+        Self::Plates,
+        Self::Climate,
+        Self::Rivers,
+        Self::Saving,
+        Self::Done,
+    ];
+    /// For a player who waits.
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::Idle => "Looking for the planet",
+            Self::Reading => "Reading the planet",
+            Self::Waiting => "Another game is making the planet",
+            Self::Plates => "Moving the plates",
+            Self::Climate => "Letting it rain",
+            Self::Rivers => "Leading the rivers to the sea",
+            Self::Saving => "Keeping the planet for the next time",
+            Self::Done => "The planet is there",
+        }
+    }
+}
+/// How far the work on a globe is. Others may look at it at any time.
+#[derive(Default)]
+pub struct Progress(AtomicU32);
+impl Progress {
+    /// Bits of the share, beside which the step fits into one number, so that both
+    /// always belong together.
+    const BITS: u32 = 24;
+    pub const fn new() -> Self {
+        Self(AtomicU32::new(0))
+    }
+    /// The step, and the share of all work that is done, from 0 to 1.
+    pub fn now(&self) -> (Step, f32) {
+        let v = self.0.load(Relaxed);
+        let whole = 1 << Self::BITS;
+        let share = (v % whole) as f32 / (whole - 1) as f32;
+        (Step::ALL[(v >> Self::BITS) as usize], share)
+    }
+    pub(crate) fn set(&self, step: Step, percent: f32) {
+        let most = (1 << Self::BITS) - 1;
+        let share = (f64::from(percent) / 100. * f64::from(most)) as u32;
+        self.0
+            .store((step as u32) << Self::BITS | share.min(most), Relaxed);
+    }
+}
 
 pub struct Globe {
     pub seed: u64,
@@ -55,7 +121,10 @@ impl From<Draft> for Globe {
             sphere: d.sphere,
             cells,
         };
-        let mean: Vec<f32> = (0..g.len()).into_par_iter().map(|k| g.land(k)).collect();
+        let mean: Vec<f32> = (0..g.len())
+            .into_par_iter()
+            .map(|k| g.land(k, &d.noise[k]))
+            .collect();
         g.cells
             .par_iter_mut()
             .zip(mean)
@@ -65,7 +134,7 @@ impl From<Draft> for Globe {
 }
 
 impl Globe {
-    /// Takes minutes. [`Self::open`] does it once.
+    /// Takes seconds. [`Self::open`] does it once.
     pub fn new(seed: u64, level: u8) -> Self {
         Draft::new(seed, level).into()
     }
@@ -94,20 +163,14 @@ impl Globe {
     pub fn mean(&self, k: usize) -> f32 {
         self.cells[k].mean
     }
-    fn land(&self, k: usize) -> f32 {
+    fn land(&self, k: usize, noise: &[f32; law::SLOW - CAUSES]) -> f32 {
         let f = self.flow(k);
         if f.to == DEEP {
             return f.z;
         }
         let p = self.sphere.centre(id_of(self.level, k));
         let h = pitch(self.level);
-        let g = law::ground(
-            self.seed,
-            p,
-            &law::slow(self.seed, p, &self.cause(k), 0.),
-            0.,
-            h,
-        );
+        let g = law::ground(self.seed, p, &law::with(&self.cause(k), noise), 0., h);
         f.z + law::rise(&g, &f, h)
     }
     /// Causes at fractional cell coordinates of a face.
@@ -119,9 +182,22 @@ impl Globe {
 
     /// The globe of a seed out of a folder, made and put there the first time.
     pub fn open(seed: u64, level: u8, folder: &Path) -> io::Result<Self> {
+        Self::open_and_tell(seed, level, folder, &Progress::new())
+    }
+    /// The same for somebody who shows how far it is.
+    pub fn open_and_tell(
+        seed: u64,
+        level: u8,
+        folder: &Path,
+        progress: &Progress,
+    ) -> io::Result<Self> {
+        progress.set(Step::Reading, 0.);
         let file = folder.join(name(seed, level));
         match Self::read(&file) {
-            Ok(g) if (g.seed, g.level) == (seed, level) => return Ok(g),
+            Ok(g) if (g.seed, g.level) == (seed, level) => {
+                progress.set(Step::Done, 100.);
+                return Ok(g);
+            }
             Err(e)
                 if e.kind() != io::ErrorKind::NotFound
                     && e.kind() != io::ErrorKind::InvalidData
@@ -131,12 +207,14 @@ impl Globe {
             }
             _ => {}
         }
-        let g = Self::new(seed, level);
+        let g = Self::from(Draft::tell(seed, level, progress));
+        progress.set(Step::Saving, SAVING as f32);
         std::fs::create_dir_all(folder)?;
         // Whoever looks meanwhile finds the whole file or none.
         let part = file.with_extension(format!("{}.part", std::process::id()));
         g.write(&part)?;
         std::fs::rename(&part, &file)?;
+        progress.set(Step::Done, 100.);
         Ok(g)
     }
     fn write(&self, file: &Path) -> io::Result<()> {
@@ -180,6 +258,9 @@ impl Globe {
         })
     }
 }
+
+/// Percent of the work that are done when only the file is missing. Measured.
+const SAVING: u32 = 97;
 
 fn name(seed: u64, level: u8) -> String {
     format!("globe-{seed}-{level}-{VERSION}.bin")

@@ -9,6 +9,8 @@ use std::f32::consts::{LN_2, SQRT_2};
 pub const LOW_SEA: f64 = -130.;
 /// The river network ends where the continental slope meets the deep floor.
 pub const FOOT: f64 = -3300.;
+/// Below this no swells are added to the sea floor.
+const SMOOTH: f64 = FOOT - 500.;
 /// Catchment below which slopes no longer depend on it: hillslopes, not
 /// valleys. 0.03 km² on lidar of nine American sites.
 pub const HILL: f64 = 3e4;
@@ -66,12 +68,25 @@ const NOISES: [(u64, f64, u32, f64); 7] = [
 
 /// Everything longer than `cut` metres.
 pub fn slow(seed: u64, p: V3, c: &Cause, cut: f64) -> [f32; SLOW] {
+    with(c, &noises(seed, p, cut))
+}
+/// The slow noises alone, which are most of the work.
+pub fn noises(seed: u64, p: V3, cut: f64) -> [f32; SLOW - CAUSES] {
+    NOISES.map(|(salt, wave, octaves, gain)| {
+        part(hash(seed, salt), p, wave, octaves, gain, cut..f64::MAX) as f32
+    })
+}
+/// Causes with their noises.
+pub fn with(c: &Cause, noises: &[f32; SLOW - CAUSES]) -> [f32; SLOW] {
     let mut a = [0.; SLOW];
     a[..CAUSES].copy_from_slice(&c.array());
-    for (k, &(salt, wave, octaves, gain)) in NOISES.iter().enumerate() {
-        a[CAUSES + k] = part(hash(seed, salt), p, wave, octaves, gain, cut..f64::MAX) as f32;
-    }
+    a[CAUSES..].copy_from_slice(noises);
     a
+}
+/// Whether no noise reaches the ground here: on deep sea floor only its height
+/// counts, and that has none.
+pub fn plain(c: &Cause) -> bool {
+    f64::from(c.top) < SMOOTH && c.fold <= 0.
 }
 
 /// Ground at one cell. Nothing finer than two cells is added, so that a coarse
@@ -123,7 +138,7 @@ pub fn ground(seed: u64, p: V3, slow: &[f32; SLOW], cut: f64, pitch: f64) -> Gro
         // Old land: gentle swells. The coast stays near its ramp.
         let k = ramp(-60., 400., top);
         top += (12. + 0.035 * top.max(0.)) * rough * k + 4. * n(4) * (1. - k);
-    } else if top > FOOT - 500. {
+    } else if top > SMOOTH {
         top += 45. * rough * ramp(-150., -600., top);
     }
     let celsius = c.warm as f64 - 0.0065 * 0.6 * top.max(0.);

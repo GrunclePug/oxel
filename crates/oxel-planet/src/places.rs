@@ -1,7 +1,8 @@
 //! Places on the planet of [`SEED`] that are worth a visit. They were found
 //! there and not built, so whoever leaves one drives on into the same world.
-use crate::land::Land;
+use crate::land::{GLOBE, Land};
 use crate::sphere::RADIUS;
+use crate::store::{self, Progress, Step};
 use glam::DVec3;
 use oxel_ground::Location;
 use oxel_space::{Chart, ChartGround, Globe, Relief, Shape, direction};
@@ -37,15 +38,27 @@ pub const PLACES: [Place; 1] = [Place {
     why: "A river of 60 m³/s leaves its valley between green mountains and runs over a beach into a deep bay.",
 }];
 
+static MAKING: Progress = Progress::new();
+
+/// What [`planet`] is doing now, and the share of its work that is done, from 0
+/// to 1. For whoever shows it while others wait.
+pub fn making() -> (Step, f32) {
+    MAKING.now()
+}
+/// Whether this machine keeps the planet, so that it is there in a moment.
+pub fn is_ready() -> bool {
+    store::ready(SEED, GLOBE)
+}
+
 /// The planet of all places, made or read once in a program. The first time on
-/// a machine takes minutes, see [`Land::open`]. Who asks meanwhile waits.
+/// a machine takes seconds, see [`Land::open`]. Who asks meanwhile waits.
 pub fn planet() -> io::Result<Arc<Land>> {
     static PLANET: Mutex<Option<Arc<Land>>> = Mutex::new(None);
     let mut known = PLANET.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(land) = &*known {
         return Ok(land.clone());
     }
-    let land = Arc::new(Land::open(SEED)?);
+    let land = Arc::new(Land::open_and_tell(SEED, &MAKING)?);
     Ok(known.insert(land).clone())
 }
 

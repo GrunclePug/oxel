@@ -5,12 +5,13 @@ use crate::fine::{self, LAST, Patch, Sheet, smooth};
 use crate::globe::*;
 use crate::keep::{Keep, spread};
 use crate::sphere::*;
-use crate::store::{self, Globe};
+use crate::store::{self, Globe, Progress};
 use crate::tile::{SIDE, World};
 use crate::tuning::Covering;
 use glam::DVec3;
 use oxel_ground::Column;
 use oxel_space::Relief;
+use rayon::prelude::*;
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, LazyLock, Mutex, RwLock, Weak, mpsc};
@@ -98,17 +99,25 @@ thread_local! {
 }
 
 impl Land {
-    /// The planet of a seed. The first time takes two minutes and leaves
-    /// 230 MB in the cache folder of the user, then it takes a moment.
+    /// The planet of a seed. The first time takes seconds and leaves 230 MB in
+    /// the cache folder of the user, then it takes a moment.
     pub fn open(seed: u64) -> std::io::Result<Self> {
-        Ok(Self::new(Globe::open(seed, GLOBE, &store::folder())?))
+        Self::open_and_tell(seed, &Progress::new())
+    }
+    /// The same for somebody who shows how far it is.
+    pub fn open_and_tell(seed: u64, progress: &Progress) -> std::io::Result<Self> {
+        let globe = Globe::open_and_tell(seed, GLOBE, &store::folder(), progress)?;
+        Ok(Self::new(globe))
     }
     pub fn new(globe: Globe) -> Self {
         Self::share(Arc::new(globe))
     }
     fn share(globe: Arc<Globe>) -> Self {
         static COUNT: AtomicU64 = AtomicU64::new(1);
-        let top = (0..globe.len()).map(|k| globe.mean(k)).fold(0., f32::max);
+        let top = (0..globe.len())
+            .into_par_iter()
+            .map(|k| globe.mean(k))
+            .reduce(|| 0., f32::max);
         let core = Arc::new(Core {
             world: World::new(globe),
             sheets: Keep::new(ROOM),
