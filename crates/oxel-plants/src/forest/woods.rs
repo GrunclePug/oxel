@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     around::{Around, Guest, Shape},
-    grove::{Grove, Name, SIDE, Stem, Tile, tile_of},
+    grove::{Grove, Lush, Name, SIDE, Stem, Tile, tile_of},
     math::*,
     moving::{Cable, Moving},
     soil::Ground,
@@ -173,6 +173,8 @@ pub struct Woods {
     planted: BTreeMap<Tile, Vec<Stem>>,
     /// Trees that no longer stand as they grew.
     changed: BTreeSet<Name>,
+    /// Others grow since the last tick, and may do so where somebody is.
+    anew: bool,
     pub changes: BTreeMap<Tile, u64>,
     /// Fastest wind that a tree stood, where it was put to the test.
     stood: BTreeMap<Name, f64>,
@@ -211,6 +213,29 @@ impl Woods {
         self.grove = Some(grove);
         self.stands.clear();
         self.changes.values_mut().for_each(|c| *c += 1);
+    }
+    pub fn turn(&mut self, lush: Lush) {
+        if let Some(grove) = self.grove.take() {
+            self.grow(grove.turned(lush));
+            // The tree of that name may be another one now.
+            self.stood.clear();
+            self.anew = true;
+        }
+    }
+    /// None of the trees that have just come stands in a body.
+    fn give_way(&mut self, visitors: &[Visitor]) {
+        for v in visitors {
+            for tile in tiles(v.origin, v.guest.size + 1.) {
+                self.ensure(tile);
+                for kept in &self.stands[&tile].kept {
+                    let [x, _, z] = kept.stem.at.relative_to(v.origin);
+                    let near = x.hypot(z) < v.guest.size + 0.6 * kept.stem.tree.dbh + 0.2;
+                    if near && self.changed.insert(kept.stem.name) {
+                        *self.changes.entry(tile).or_default() += 1;
+                    }
+                }
+            }
+        }
     }
     pub fn plant(&mut self, tree: Tree, at: Location, yaw: f64) -> Name {
         let tile = tile_of(at);
@@ -274,6 +299,9 @@ impl Woods {
         let dt = out.over.dt();
         self.time += dt;
         let mut visitors = self.visitors(out);
+        if std::mem::take(&mut self.anew) {
+            self.give_way(&visitors);
+        }
         self.obey(out.land);
         self.bump(&visitors, out);
         self.pull(&visitors, out.land, dt);

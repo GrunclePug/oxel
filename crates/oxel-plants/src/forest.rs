@@ -73,7 +73,7 @@ pub use piece::Canopy;
 use woods::{Order, Outside, Woods};
 
 use crate::{
-    grove::{Cover, Grove, Name, Stem, Tile},
+    grove::{Cover, Grove, Lush, Name, Stem, Tile},
     math::*,
     species::Tree,
 };
@@ -168,6 +168,11 @@ impl Forest {
             .graph_mut()
             .edit(&self.woods)
             .grow(Grove::new(seed, rule));
+    }
+    /// Let more, older or fewer trees grow at the same places. Those that somebody moved or
+    /// planted stay, and none comes where a body is.
+    pub fn turn(&self, world: &mut Domain, lush: Lush) {
+        world.graph_mut().edit(&self.woods).turn(lush);
     }
     /// Plant one tree. It stands on the ground whatever height is given.
     pub fn plant(&self, world: &mut Domain, tree: Tree, at: Location, yaw: f64) -> Name {

@@ -11,7 +11,7 @@ use oxel_ground_render::{
 };
 use oxel_plants::{
     floor::{self, Kind, Lay, Models, SIDE, Season, Tile, lay, tile_corner, tile_of},
-    grove::{self, Grove, Name, Stem},
+    grove::{self, Grove, Lush, Name, Stem},
     shape::pictures::FLOOR,
 };
 use std::{
@@ -159,7 +159,7 @@ struct Trees {
     known: HashMap<grove::Tile, Arc<[Stem]>>,
 }
 impl Trees {
-    fn new(plan: &Plan) -> Self {
+    fn new(plan: &Plan, lush: Lush) -> Self {
         let single = (plan.single)().into_iter().map(|(tree, at, yaw)| Stem {
             name: Name {
                 tile: grove::tile_of(at),
@@ -171,7 +171,7 @@ impl Trees {
             seed: 0,
         });
         Self {
-            grove: Grove::new(SEED, plan.cover),
+            grove: Grove::new(SEED, plan.cover).turned(lush),
             single: single.collect(),
             known: HashMap::new(),
         }
@@ -200,13 +200,14 @@ impl Trees {
     }
 }
 impl Hands {
-    fn new(gpu: &Gpu, plan: &'static Plan, winter: bool) -> Self {
+    fn new(gpu: &Gpu, seen: &Seen, winter: bool) -> Self {
+        let (plan, lush) = (seen.plan, seen.lush);
         let open = Arc::<(Mutex<Open>, Condvar)>::default();
         let (finished, done) = mpsc::channel();
         let hand = |_| {
             let (open, finished, gpu) = (open.clone(), finished.clone(), gpu.clone());
             std::thread::spawn(move || {
-                let mut trees = Trees::new(plan);
+                let mut trees = Trees::new(plan, lush);
                 loop {
                     let (jobs, asked) = &*open;
                     let idle = |o: &mut Open| !o.over && !o.pictures && o.tiles.is_empty();
@@ -281,7 +282,7 @@ impl Drop for Hands {
 pub struct Carpet {
     pub floor: Floor,
     hands: Option<Hands>,
-    now: Option<(u64, bool)>,
+    now: Option<(u64, bool, Lush)>,
     /// Whether the floor has its pictures.
     dressed: bool,
     /// How much each tile shall have, by its place in `FAR`.
@@ -301,7 +302,7 @@ impl Carpet {
     }
     /// What the next frame shows.
     pub fn show(&mut self, gpu: &Gpu, seen: &Seen, moment: &Moment) {
-        let now = Some((moment.epoch, moment.winter));
+        let now = Some((moment.epoch, moment.winter, seen.lush));
         if self.now != now {
             self.clear();
             self.now = now;
@@ -313,7 +314,7 @@ impl Carpet {
         let tuned = moment.picture.undergrowth;
         (self.floor.dense, self.floor.reach) = (tuned.dense as f32, tuned.reach as f32);
         let mut hands = self.hands.take().unwrap_or_else(|| {
-            let mut hands = Hands::new(gpu, seen.plan, moment.winter);
+            let mut hands = Hands::new(gpu, seen, moment.winter);
             if !self.dressed {
                 let mut open = hands.open.0.lock().expect("no hand has failed");
                 open.pictures = true;

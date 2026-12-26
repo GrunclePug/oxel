@@ -21,7 +21,7 @@ use oxel_plants::{
     Tree,
     floor::Site,
     forest::{Drawn, Forest, Found},
-    grove::{Cover, Stem, Tile},
+    grove::{Cover, Lush, Stem, Tile},
     math::DVec3,
 };
 use std::{collections::BTreeMap, sync::Arc};
@@ -62,11 +62,16 @@ pub struct Woods {
     winch: Option<Winch>,
     /// What the winch of whoever ties a cable can do.
     tuning: Tuned<winch::Tuning>,
+    /// What somebody wants to grow, what does, and since when they want it.
+    lush: Tuned<Lush>,
+    grows: Lush,
+    turned: (Lush, Time),
 }
 /// What frames see of them at a tick.
 #[derive(Clone)]
 pub struct Seen {
     pub plan: &'static Plan,
+    pub lush: Lush,
     /// Who stands on the tiles that somebody planted or changed.
     pub known: Known,
     /// Whatever moved, one by one.
@@ -120,6 +125,7 @@ impl Seen {
 }
 impl Params for Woods {
     fn params(&mut self, to: &mut Walk<'_>) {
+        to.group("woods", |to| self.lush.params(to));
         to.group("winch", |to| self.tuning.params(to));
     }
 }
@@ -136,6 +142,23 @@ impl Woods {
             known: Default::default(),
             winch: None,
             tuning: Tuned::default(),
+            lush: Tuned::default(),
+            grows: Lush::default(),
+            turned: Default::default(),
+        }
+    }
+    /// Before a tick. A wood takes a while to draw, so it grows anew once nobody has turned its
+    /// numbers for a moment, and at once in a new world.
+    pub fn grow(&mut self, world: &mut Domain) {
+        const RESTS: f64 = 0.4;
+        let (want, now) = (*self.lush, world.graph().now());
+        if self.turned.0 != want {
+            self.turned = (want, now);
+        }
+        let rested = Time(now.0 - self.turned.1.0).seconds() > RESTS;
+        if want != self.grows && (rested || now.seconds() < RESTS) {
+            self.forest.turn(world, want);
+            self.grows = want;
         }
     }
     /// Tie a cable from one of these hooks of a body, or let go of the one that
@@ -212,6 +235,7 @@ impl Woods {
         }
         Seen {
             plan: self.plan,
+            lush: self.grows,
             known: self.known.clone(),
             pieces: pieces.into(),
             line,

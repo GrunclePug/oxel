@@ -12,7 +12,7 @@ use oxel_ground_render::{
 };
 use oxel_plants::{
     forest::{Canopy, Drawn, Edge, Held, looks},
-    grove::{Grove, Name, SIDE, Stem, Tile, corner, tile_of},
+    grove::{Grove, Lush, Name, SIDE, Stem, Tile, corner, tile_of},
     math::{DQuat, DVec3, dvec3},
     shape::{Detail, Part, plate, sawn, wound},
     sway::{Gusts, Sway, Swing},
@@ -98,13 +98,14 @@ struct Hands {
     threads: Vec<JoinHandle<()>>,
 }
 impl Hands {
-    fn new(gpu: &Gpu, plan: &'static Plan, winter: bool) -> Self {
+    fn new(gpu: &Gpu, seen: &Seen, winter: bool) -> Self {
+        let (plan, lush) = (seen.plan, seen.lush);
         let open = Arc::<(Mutex<Open>, Condvar)>::default();
         let (finished, done) = mpsc::sync_channel(READY);
         let hand = |_| {
             let (open, finished, gpu) = (open.clone(), finished.clone(), gpu.clone());
             std::thread::spawn(move || {
-                let grove = Grove::new(SEED, plan.cover);
+                let grove = Grove::new(SEED, plan.cover).turned(lush);
                 loop {
                     let (jobs, asked) = &*open;
                     let idle = |o: &mut Open| {
@@ -246,7 +247,7 @@ pub struct Grown {
     /// Whether the crowd has its pictures.
     dressed: bool,
     /// Which world it shows, and what grows there.
-    now: Option<(u64, bool)>,
+    now: Option<(u64, bool, Lush)>,
     plan: Option<&'static Plan>,
     hands: Option<Hands>,
     /// In a fixed order, so that two runs give the same picture.
@@ -300,10 +301,10 @@ impl Grown {
     }
     /// What the next frame shows.
     pub fn show(&mut self, gpu: &Gpu, seen: &Seen, moment: &Moment) {
-        let now = Some((moment.epoch, moment.winter));
+        let now = Some((moment.epoch, moment.winter, seen.lush));
         if self.now != now {
             let same = self.plan.is_some_and(|plan| std::ptr::eq(plan, seen.plan))
-                && self.now.is_some_and(|n| n.1 == moment.winter);
+                && self.now.is_some_and(|n| (n.1, n.2) == (moment.winter, seen.lush));
             if same {
                 self.regrow(moment.eye, moment.picture.woods.far);
             } else {
@@ -316,7 +317,7 @@ impl Grown {
             (self.now, self.plan) = (now, Some(seen.plan));
         }
         let mut hands = self.hands.take().unwrap_or_else(|| {
-            let mut hands = Hands::new(gpu, seen.plan, moment.winter);
+            let mut hands = Hands::new(gpu, seen, moment.winter);
             if !self.dressed {
                 hands.ask(Job::Pictures);
             }
@@ -919,6 +920,7 @@ mod tests {
         let world = Domain::new_empty(|_: [f64; 2]| Column::default());
         let seen = Seen {
             plan: lake(),
+            lush: Lush::default(),
             known: Arc::default(),
             pieces: Arc::default(),
             line: None,
@@ -956,6 +958,7 @@ mod tests {
         let world = Domain::new_empty(|_: [f64; 2]| Column::default());
         let mut seen = Seen {
             plan: lake(),
+            lush: Lush::default(),
             known: Arc::default(),
             pieces: Arc::default(),
             line: None,

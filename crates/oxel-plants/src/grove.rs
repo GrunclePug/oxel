@@ -6,6 +6,7 @@ use crate::{
     species::{HAZEL, Species, Tree},
 };
 use oxel_ground::{CELL, Location};
+use oxel_systems::params;
 
 /// Trees go by tiles of this many ground cells, 36 m.
 pub const SIDE: i128 = 256;
@@ -85,6 +86,35 @@ impl Cover {
             layers: layers.into(),
         }
     }
+    /// What grows there when somebody wants more or older trees.
+    fn turned(mut self, by: &Lush) -> Self {
+        let stems = |layers: &[Layer]| layers.iter().map(|l| l.stems).sum::<f64>();
+        let before = light(stems(&self.layers));
+        for layer in &mut self.layers {
+            layer.stems *= by.trees;
+            layer.years *= by.age;
+            layer.dead = (layer.dead * by.dead).min(1.);
+        }
+        // Where more of them stand, less light comes to their sides.
+        let more = light(stems(&self.layers)) - before;
+        for layer in &mut self.layers {
+            layer.open = (layer.open + more).clamp(0., 1.);
+        }
+        self
+    }
+}
+params! {
+    /// How a forest differs from what the land lets grow. Trees that somebody cut, pushed over or
+    /// planted stay as they are.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Lush {
+        /// How many trees stand on a hectare: the density of a forest, over what the place has.
+        pub trees: f64 = 1., "trees" [0.0..=3., "×", 0.05];
+        /// How old they are, and so their height and size.
+        pub age: f64 = 1., "age" [0.2..=3., "×", 0.05];
+        /// Share of trees that died and still stand.
+        pub dead: f64 = 1., "dead trees" [0.0..=10., "×", 0.5];
+    }
 }
 /// Says what grows at a place. None is a meadow, a road or a lake.
 pub type Rule = dyn Fn(Location) -> Option<Cover> + Send + Sync;
@@ -92,6 +122,7 @@ pub type Rule = dyn Fn(Location) -> Option<Cover> + Send + Sync;
 pub struct Grove {
     seed: u64,
     rule: Box<Rule>,
+    lush: Lush,
 }
 pub fn tile_of(at: Location) -> Tile {
     at.cell.map(|c| c.div_euclid(SIDE))
@@ -176,7 +207,12 @@ impl Grove {
         Self {
             seed,
             rule: Box::new(rule),
+            lush: Lush::default(),
         }
+    }
+    /// The same places with more, older or fewer trees. One keeps its name as long as it stands.
+    pub fn turned(self, lush: Lush) -> Self {
+        Self { lush, ..self }
     }
     /// All trees of a tile.
     pub fn stand(&self, tile: Tile) -> Vec<Stem> {
@@ -194,7 +230,7 @@ impl Grove {
                 let middle = self
                     .corner([first[0] + x, first[1] + z])
                     .translated([half, 0., half]);
-                let cover = (self.rule)(middle)?;
+                let cover = (self.rule)(middle)?.turned(&self.lush);
                 let gaps: Vec<_> = cover
                     .layers
                     .iter()
@@ -387,6 +423,33 @@ mod tests {
             let [x, _, _] = stem.at.relative_to(corner([3, 5]));
             assert!(!(10. ..14.).contains(&x), "{x} is on the road");
         }
+    }
+    #[test]
+    fn a_wood_can_have_more_and_older_trees() {
+        let mean = |stems: &[Stem]| {
+            stems.iter().map(|s| s.tree.height).sum::<f64>() / stems.len().max(1) as f64
+        };
+        let turned = |trees, age, dead| {
+            let lush = Lush { trees, age, dead };
+            stands(&even(300.).turned(lush), 4).0
+        };
+        let usual = stands(&even(300.), 4).0;
+        // At 1 nothing changes at all.
+        let same = turned(1., 1., 1.);
+        assert!(same.len() == usual.len());
+        assert!(same.iter().zip(&usual).all(|(a, b)| {
+            (a.name, a.tree.height, a.tree.dbh, a.tree.open)
+                == (b.name, b.tree.height, b.tree.dbh, b.tree.open)
+        }));
+        let more = turned(2., 1., 1.);
+        let ratio = more.len() as f64 / usual.len() as f64;
+        assert!((ratio - 2.).abs() < 0.4, "{ratio}");
+        assert!(turned(0., 1., 1.).is_empty());
+        let old = turned(1., 3., 1.);
+        assert!(old.len() == usual.len() && mean(&old) > 1.3 * mean(&usual));
+        assert!(mean(&turned(1., 0.2, 1.)) < 0.6 * mean(&usual));
+        let dead = |stems: &[Stem]| stems.iter().filter(|s| s.tree.dead > 0.).count();
+        assert!(dead(&turned(1., 1., 10.)) > 4 * dead(&usual));
     }
     #[test]
     fn as_many_as_asked_and_never_too_close() {

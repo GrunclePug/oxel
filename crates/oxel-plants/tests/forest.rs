@@ -353,6 +353,56 @@ fn a_truck_knocks_a_tree_down() {
     assert!((0.1..3.).contains(&worst), "{worst} m/s in a tick");
 }
 
+/// Somebody asks for three times as many trees while a truck stands in the wood. What was
+/// sawn stays, and no tree comes up in the truck.
+#[test]
+fn other_trees_grow_around_what_is_there() {
+    let mut world = Domain::new_with_pickup(loam);
+    let forest = Forest::join(&mut world);
+    world.relocate(at(0., 0.), 0.);
+    forest.grow(&mut world, 5, |at| {
+        // Not where the truck is, or it would be in one from the start.
+        let [x, _, z] = at.relative_to(Location::ZERO);
+        let stems = if x.hypot(z) < 9. { 0.01 } else { 500. };
+        spruces(stems)(at)
+    });
+    let brake = Controls {
+        brake: true,
+        ..Controls::default()
+    };
+    let wait = |world: &mut Domain, s: f64| {
+        (0..(s / TICK) as usize).for_each(|_| world.step(TICK, brake));
+    };
+    wait(&mut world, 1.);
+    let all = |world: &Domain| -> Vec<Stem> {
+        let tiles = (-2..2).flat_map(|x| (-2..2).map(move |z| [x, z]));
+        tiles.flat_map(|t| forest.standing(world, t)).collect()
+    };
+    let sawn = all(&world)[0].name;
+    forest.saw(&mut world, sawn, 0.4, [1., 0., 0.]);
+    wait(&mut world, 1.);
+    let (before, here) = (all(&world).len(), world.pose().position);
+    let pieces = forest.moved(&world).len();
+    let lush = Lush {
+        trees: 3e4,
+        ..Lush::default()
+    };
+    forest.turn(&mut world, lush);
+    wait(&mut world, 1.);
+    let now = all(&world);
+    assert!(now.len() > 2 * before, "{} after {before}", now.len());
+    assert!(now.iter().all(|s| s.name != sawn));
+    assert_eq!(forest.moved(&world).len(), pieces, "it hit one");
+    let near = now.iter().map(|s| {
+        let [x, _, z] = s.at.relative_to(here);
+        x.hypot(z)
+    });
+    let near = near.fold(f64::INFINITY, f64::min);
+    assert!((1.5..6.).contains(&near), "{near}");
+    let [x, y, z] = world.pose().position.relative_to(here);
+    assert!(x.hypot(y).hypot(z) < 0.02, "it moved by {x} {y} {z}");
+}
+
 /// The front bumper of the pickup from its centre of mass, m.
 const FRONT: f64 = 2.28;
 /// Give the pickup so much speed along Z, km/h.
