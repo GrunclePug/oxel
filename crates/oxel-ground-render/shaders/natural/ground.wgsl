@@ -708,6 +708,8 @@ fn style_ground(g:Ground)->Material {
     let bend=layer.slope-g.n*dot(g.n,layer.slope);
     let n=normalize(g.n-bend*min(1.,1.6/max(1e-4,length(bend))));
     var m=material(clamp(layer.color,vec3f(0.),vec3f(0.95)),layer.rough,0.,n);
+    // Snow scatters light within itself, and its colour has that in it.
+    m.porous=smoothstep(0.5,0.85,layer.rough)*(1.-hides);
     m.outer=g.n;
     m.open=layer.open;
     m.sun=layer.sun;

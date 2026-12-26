@@ -1287,6 +1287,40 @@ fn ground_is_as_bright_far_away_as_with_its_shade_traced() {
         }
     }
 }
+/// The colours of snow and soil are measured shares of the light that they send back. Rough
+/// ground may send it elsewhere, but not lose a quarter of it.
+#[test]
+fn snow_and_dry_sand_send_back_the_light_of_their_colour() {
+    let mut stage = Stage::new();
+    stage.renderer.set_sun(
+        &stage.gpu,
+        Sun {
+            azimuth: 40.,
+            elevation: 50.,
+        },
+    );
+    for (name, snow_depth) in [("snow", 0.3), ("sand", 0.)] {
+        stage.world = Domain::new_empty(move |_: [f64; 2]| Column {
+            soil: [0., 0.5, 0., 0.],
+            snow_depth,
+            snow_density: 100.,
+            snow_grain_mm: 0.3,
+            ..Column::default()
+        });
+        let real = Style {
+            air: "fn style_air(p:vec3f,c:vec3f)->vec3f { return c; }".into(),
+            finish: QUARTER.into(),
+            ..Style::natural()
+        };
+        let plain = Style {
+            light: matt([1.; 3], "").light,
+            ..real.clone()
+        };
+        let share = light_of(&mut stage, real) / light_of(&mut stage, plain);
+        println!("{name} sends back {share:.3} of a matt surface");
+        assert!((0.85..1.15).contains(&share), "{name}: {share}");
+    }
+}
 /// Half as deep as wide, and long.
 fn trench() -> Domain {
     Domain::new_empty(|[x, _]: [f64; 2]| Column {

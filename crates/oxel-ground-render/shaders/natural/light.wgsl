@@ -21,8 +21,18 @@ fn style_light(m:Material, p:vec3f, n:vec3f, visibility:f32, env:vec3f) -> vec3f
     // water.
     let dull=mix(0.04,0.0035,smoothstep(0.,0.01,over));
     let f0 = mix(vec3f(dull),albedo,metal);
-    let f = fresnel_schlick(lv,f0);
-    let diffuse = albedo*(1.-metal)*(1.-f)*0.318309886;
+    // Dry soil and stone chips have no face that mirrors: what grains send forwards falls into
+    // the hollows between them (Hapke 1981). A film of water or the polish of tyres brings it back.
+    let porous = m.porous*(1.-smoothstep(0.,0.01,over));
+    let whole = 1.-0.85*porous;
+    let f = fresnel_schlick(lv,f0)*whole;
+    // They send more of it back to where it came from (Oren and Nayar 1994).
+    let toward = dot(l,v)-nl*nv;
+    let rough2 = 0.35*porous;
+    // Colours of soils are measured with that in them, so all of it together stays the same.
+    let lost = 0.5*rough2/(rough2+0.33);
+    let back = (1.-lost+0.45*rough2/(rough2+0.09)*select(toward,toward/max(max(nl,nv),0.05),toward>0.))/(1.-0.9*lost);
+    let diffuse = albedo*(1.-metal)*(1.-f)*back*0.318309886;
     let direct = (diffuse + d*smith*f) * nl * visibility * frame.sun.w * frame.insolation.xyz;
     let reflection = reflect(-v,n);
     let dims=vec2f(textureDimensions(rough_reflectance));
@@ -30,7 +40,7 @@ fn style_light(m:Material, p:vec3f, n:vec3f, visibility:f32, env:vec3f) -> vec3f
     let uv=(coords*(dims-1.)+0.5)/dims;
     let lut=textureSampleLevel(rough_reflectance,optical_sampler,uv,0.);
     let w=(lut.rb*256.+lut.ga)/257.;
-    let reflectance=f0*w.x+w.y;
+    let reflectance=(f0*w.x+w.y)*whole;
     // Only what is smooth shows clouds.
     var seen=style_sky(reflection);
     if r<0.5 { seen=mix(sky_mirrored(p,reflection),seen,smoothstep(0.3,0.5,r)); }

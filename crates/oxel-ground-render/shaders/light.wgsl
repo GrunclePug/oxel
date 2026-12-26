@@ -13,6 +13,7 @@ struct Material {
     albedo: vec3f,
     roughness: f32,
     metal: f32,
+    porous: f32,      // share of dry crumbs with hollows between them, that mirrors little
     n: vec3f,         // shading normal in world space
     outer: vec3f,     // geometric normal for shadows, occluders, clearcoat and skin
     open: f32,        // share of the sky left open by fine hollows
