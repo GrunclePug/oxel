@@ -63,6 +63,10 @@ impl Block {
                 let own = first(place) + i;
                 // Eddies at the surface throw it up as fast as they turn.
                 let up = self.lid[own] + (self.rough[own] * cell).cbrt();
+                // Out of a hole it has to climb first. What only fills one ends at rest at
+                // the level around, and if it flew off it would dig the hole that drives it.
+                let climbs = 2. * G as f32 * self.height[own].min(0.);
+                let up = (up.max(0.) * up + climbs).max(0.).sqrt();
                 if up <= slowest || usize::from(self.roof[own]) < TALL {
                     continue;
                 }
@@ -70,6 +74,9 @@ impl Block {
                 let gone = cell * (1. - (-(up - slowest) * dt as f32 / cell).exp());
                 let high = f64::from(self.height[own]);
                 self.height[own] -= gone;
+                // It takes its motion along, upward too. Otherwise the water below would
+                // have the same energy once more for what leaves next.
+                self.lid[own] -= self.lid[own] * gone / cell;
                 let mut moves = [0., f64::from(up), 0.];
                 for k in [0, 2] {
                     let speed = &mut self.q[k][own][top];
@@ -187,6 +194,40 @@ mod tests {
         let all = [30, 60, 240].map(|rate| run([0., 9., -9.], rate).0);
         for litres in all {
             assert!((litres / all[1] - 1.).abs() < 0.25, "{all:.0?} l");
+        }
+    }
+    /// Something pushes water aft and up for a second and a half, as a screw does that has dug
+    /// itself in half a metre deep.
+    #[test]
+    fn what_flies_off_has_less_energy_than_what_was_put_in() {
+        for (cell, rate) in [(0.07, 30), (0.07, 120), (0.1, 30), (0.1, 120)] {
+            let mut race = Race::new(cell);
+            let (dt, mut work, mut flies) = (1. / f64::from(rate), 0., 0.);
+            for _ in 0..3 * rate / 2 {
+                race.water.wake(0., 0., 0.5);
+                race.water.dig(&|_, _| 0.5);
+                race.advance(dt, &[[0., 0.]], |b, from, to| {
+                    for i in 0..10 {
+                        let i = f64::from(i);
+                        let deep = -0.25 + 0.1 * i.cos();
+                        let at = [0.15 * i.sin(), deep, 0.1 * (2.3 * i).sin()];
+                        let push = [0., 6., -6.].map(|p| p / 10. * (to - from) * dt);
+                        let before = b.velocity(at);
+                        b.push(&[(at, push)]);
+                        let after = b.velocity(at);
+                        work += (0..3)
+                            .map(|k| 0.5 * push[k] * (before[k] + after[k]))
+                            .sum::<f64>();
+                    }
+                });
+                for t in race.take_thrown() {
+                    flies += 0.5 * t.volume * t.velocity.iter().map(|v| v * v).sum::<f64>();
+                }
+            }
+            assert!(
+                flies > 0. && flies < work,
+                "{flies:.0} of {work:.0} kJ at {rate} steps a second and cells of {cell} m"
+            );
         }
     }
 }
