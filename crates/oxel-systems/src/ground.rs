@@ -6,7 +6,7 @@
 //! from the origin that comes with the ground, with y up. Impulses are N s for
 //! the whole step.
 use crate::{
-    Body, Froth, Push,
+    Body, Froth, GRAVITY, Push,
     math::{Vec3, Y},
     skin::Skin,
 };
@@ -16,6 +16,13 @@ pub use underside::{Under, Underside};
 
 pub trait Ground {
     fn sample(&self, x: f64, z: f64) -> Surface;
+    /// How strongly the place pulls down, m/s², and at least a millimetre per second squared.
+    /// It is the same all over the ground that you meet, and may be another in the next step.
+    /// Whoever implements this trait outside a test says it, or passes on what the ground below
+    /// says. Without that it is the Earth.
+    fn gravity(&self) -> f64 {
+        GRAVITY
+    }
     /// The height of [`Self::sample`] alone, which costs less.
     fn height(&self, x: f64, z: f64) -> f64 {
         self.sample(x, z).height
