@@ -230,15 +230,11 @@ impl Truck {
             anisotropy_clamp: 8,
             ..Default::default()
         };
-        let images = model
-            .images
-            .iter()
-            .enumerate()
-            .map(|(i, img)| {
-                let normal = model.pieces.iter().any(|p| p.coating[1] == Some(i));
-                map(gpu, img, normal)
-            })
-            .collect();
+        let images: Vec<_> = model.images.iter().enumerate().collect();
+        let images = pickup::each(&images, |&(i, img)| {
+            let normal = model.pieces.iter().any(|p| p.coating[1] == Some(i));
+            map(gpu, img, normal)
+        });
         let faces = [false, true].map(|wheel| {
             let parts = model
                 .pieces
