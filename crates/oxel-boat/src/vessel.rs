@@ -605,6 +605,8 @@ impl Vessel {
             for (at, half, load) in &self.wet.loads {
                 p.press(*at, *half, *load);
             }
+            let ahead = self.body.turn * DVec3::Z;
+            p.point([ahead, ahead + self.body.spin.cross(ahead) * h]);
             p.follow(self.body.at, self.body.velocity, h, self.depth);
         }
         self.body.drift(h);

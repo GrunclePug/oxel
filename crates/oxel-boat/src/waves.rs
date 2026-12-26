@@ -43,6 +43,10 @@ pub struct Patch {
     /// and one step before.
     was: [DVec3; 4],
     sum: DVec3,
+    /// The way that it pointed then, along X and Z, and where it points now.
+    ways: [DVec2; 4],
+    way: DVec2,
+    points: DVec2,
     /// Steps of the hull since then, over those it takes in all.
     since: f64,
     share: f64,
@@ -88,6 +92,9 @@ impl Patch {
             felt: [empty.clone(), empty.clone()],
             was: [centre; 4],
             sum: DVec3::ZERO,
+            ways: [DVec2::X; 4],
+            way: DVec2::ZERO,
+            points: DVec2::X,
             since: 0.,
             share: 1.,
             count: 0,
@@ -118,6 +125,8 @@ impl Patch {
     /// The same with cells of a given size.
     pub fn under(hull: &mut Hull, body: &Body, centre: DVec3, n: usize, cell: f64) -> Self {
         let mut patch = Self::new(n, cell, body.at);
+        patch.point([body.turn * DVec3::Z; 2]);
+        (patch.ways, patch.way) = ([patch.points; 4], DVec2::ZERO);
         let mut still = *body;
         (still.velocity, still.spin) = (DVec3::ZERO, DVec3::ZERO);
         let wet = hull.step(&still, centre, &[0.; 6], &Sea::default(), 1e-3);
@@ -200,8 +209,13 @@ impl Patch {
     /// reads with the weights that `press` writes with, so the hull loses just
     /// what its waves carry off.
     pub fn read(&mut self, lines: impl Iterator<Item = (DVec3, DVec3)>) {
-        // Where each field was made, seen from the hull.
-        let shift = [1, 0, 3, 2].map(|k| self.was[k] - self.was[1]);
+        // Where each field was made, seen from the hull, which has gone on and turned since.
+        // Else a hull in a turn would feel its own hollow beside itself.
+        let (now, way) = (self.was[1], self.ways[1]);
+        let then = [1, 0, 3, 2].map(|k| {
+            let turned = DVec2::new(way.x, -way.y).rotate(self.ways[k]);
+            (self.was[k], turned)
+        });
         let read = lines
             .map(|(centre, half)| {
                 let (mut sum, mut count) = ([0.; 4], 0.);
@@ -209,7 +223,9 @@ impl Patch {
                     for (k, sum) in sum.iter_mut().enumerate() {
                         let field = &self.felt[k / 2];
                         let part = |i: usize| if k % 2 == 0 { field[i].re } else { field[i].im };
-                        *sum += self.look(part, p.x + shift[k].x, p.z + shift[k].z);
+                        let (was, turned) = then[k];
+                        let off = turned.rotate(DVec2::new(p.x - now.x, p.z - now.z));
+                        *sum += self.look(part, was.x + off.x, was.z + off.y);
                     }
                     count += 1.;
                 }
@@ -397,6 +413,12 @@ impl Patch {
         self.step(centre + velocity * h, depth);
         true
     }
+    /// The way that the hull points at the start of a step and at its end, before `follow`.
+    pub fn point(&mut self, ends: [DVec3; 2]) {
+        let [start, end] = ends.map(|e| DVec2::new(e.x, e.z).normalize_or(self.points));
+        self.way += start;
+        self.points = end;
+    }
     /// Whether the water has just moved on.
     pub fn fresh(&self) -> bool {
         self.count == 0
@@ -434,6 +456,9 @@ impl Patch {
         }
         let kick = 0.5 * (G * dt) as f32;
         self.was = [self.sum * share, centre, self.was[0], self.was[1]];
+        let [mean, end, ..] = self.ways;
+        self.ways = [self.way.normalize_or(self.points), self.points, mean, end];
+        self.way = DVec2::ZERO;
         self.sum = DVec3::ZERO;
         (self.since, self.share) = (0., share);
         self.gather(share);
