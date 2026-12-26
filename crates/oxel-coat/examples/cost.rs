@@ -131,7 +131,7 @@ fn drive(surface: &Arc<Surface>, name: &str, speed: f64, dust: f64, rain: f64) {
     let clock = Instant::now();
     let clock = || clock.elapsed().as_secs_f64() * 1e3;
     let mut coat = Coat::new(surface.clone(), Base::PAINT);
-    let clouds = [Cloud::rain(rain, [0.; 3])];
+    let clouds = [Cloud::rain(rain, [0.; 3], 9.81)];
     let air = Air {
         clouds: if rain > 0. { &clouds } else { &[] },
         ..Air::default()
@@ -266,7 +266,7 @@ fn all() {
             ..spins(20. * t)
         },
     );
-    let clouds = [Cloud::rain(25., [0.; 3])];
+    let clouds = [Cloud::rain(25., [0.; 3], 9.81)];
     let rain = Air {
         clouds: &clouds,
         ..calm

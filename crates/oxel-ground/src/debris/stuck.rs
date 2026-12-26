@@ -1,5 +1,5 @@
 //! What a body has stopped in the air, for those that wear a coat.
-use super::{Debris, G, haze::due};
+use super::{Debris, haze::due};
 use crate::Location;
 use oxel_soil::{BULK_DENSITY, air_drag_rate, pores::WATER_DENSITY};
 use oxel_systems::math::{Vec3, norm};
@@ -25,8 +25,8 @@ pub(crate) struct Floating {
     pub at: Location,
     pub velocity: Vec3,
     pub sigma: f64,
-    /// How fast its grains fall through still air, m/s.
-    pub falls: f64,
+    /// How strongly still air holds back its grains, 1/s: they fall with the gravity over this.
+    pub drag: f64,
     /// Since somebody last looked at it, s.
     pub seconds: f64,
     /// Soils, water and snow.
@@ -53,7 +53,7 @@ impl Debris {
                 at: p.origin.translated(p.at),
                 velocity: p.velocity,
                 sigma: p.sigma,
-                falls: G / air_drag_rate(0., 0.5 * p.diameter, p.density).max(1.),
+                drag: air_drag_rate(0., 0.5 * p.diameter, p.density).max(1.),
                 seconds: LOOKS.max(dt),
                 kg,
             });

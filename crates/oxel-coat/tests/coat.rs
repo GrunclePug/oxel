@@ -388,3 +388,44 @@ fn parameters_do_what_they_say() {
     println!("{made:.3} kg stay, {weak:.3} of weak mud, {slips:.4} of mud that does not stick");
     assert!(weak < 0.5 * made && slips < 0.02 * made);
 }
+
+/// What holds and sleeps on the moon runs and falls off as soon as the pull is that of
+/// Earth, and what is left sleeps again.
+#[test]
+fn a_change_of_gravity_wakes_what_sleeps() {
+    let mut coat = Coat::new(plate(), Base::PAINT);
+    // Bears some 80 Pa, and gets 22 on the moon and 130 on Earth.
+    muddy(&mut coat, 14., 0.65, |p| p[1] > 0.004 && p[0] < 0.);
+    // Drops. A film that is joined would drain on the moon too, only slower.
+    coat.spread(Stuff::Water, 0.02, 1., |p| p[0] > 0.);
+    let laid = coat.steps().iter().sum::<u64>();
+    let mut gone = vec![];
+    let mut spend = |pull: f64, seconds: usize| {
+        let motion = Motion {
+            turn: turn(X, 1.2),
+            pull: [0., -pull, 0.],
+            ..Motion::default()
+        };
+        let mut awake = 0;
+        for i in 0..60 * seconds {
+            coat.step(&motion, &DAMP, 1. / 60., &mut gone);
+            awake += if i >= 60 * (seconds - 1) {
+                coat.stats().awake
+            } else {
+                0
+            };
+        }
+        let left = coat.steps().iter().sum::<u64>();
+        assert_eq!(left + total(&gone).iter().sum::<u64>() + coat.dried(), laid);
+        let share = awake as f64 / (60 * coat.stats().coated.max(1)) as f64;
+        println!(
+            "{pull} m/s²: {:.2} % left, {share:.3} of it awake",
+            1e2 * left as f64 / laid as f64
+        );
+        (left as f64 / laid as f64, share)
+    };
+    let moon = spend(1.62, 20);
+    assert!(moon.0 > 0.97 && moon.1 < 0.02, "{moon:?}");
+    let earth = spend(9.81, 60);
+    assert!(earth.0 < 0.9 * moon.0 && earth.1 < 0.1, "{earth:?}");
+}

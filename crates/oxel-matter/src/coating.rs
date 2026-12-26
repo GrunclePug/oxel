@@ -31,7 +31,8 @@ pub const ALL: [Stuff; STUFFS] = [
     Stuff::Water,
 ];
 
-const G: f32 = oxel_systems::GRAVITY as f32;
+/// That in which drops, films and dust were measured.
+const STANDARD: f32 = oxel_systems::STANDARD_GRAVITY as f32;
 /// Quartz, ice and water without any voids, kg/m³.
 const GRAIN: f32 = 2650.;
 const ICE: f32 = 917.;
@@ -274,9 +275,9 @@ fn bridges_pa(grain: f32, filled: f32) -> f32 {
 }
 
 impl Habits {
-    /// Dry dust in kg/m² that clings to a thing at rest.
-    pub fn dusty(&self) -> f32 {
-        self.dust * clings(G)
+    /// Dry dust in kg/m² that clings to a thing at rest under this gravity, m/s².
+    pub fn dusty(&self, gravity: f32) -> f32 {
+        self.dust * clings(gravity)
     }
 }
 impl Stock {
@@ -518,16 +519,18 @@ pub fn runs(film: f32, along: f32) -> f32 {
     smooth * rough / (smooth + rough)
 }
 /// Water in kg/m² that stays on a surface which comes out of it at `speed` m/s (Landau and
-/// Levich 1942). From half a millimetre on it falls back at once.
-pub fn film(speed: f32) -> f32 {
+/// Levich 1942) under this gravity, m/s². From half a millimetre on it falls back at once on
+/// Earth, and the thickness of all films goes with the length over which tension holds water.
+pub fn film(speed: f32, gravity: f32) -> f32 {
+    let gravity = gravity.max(1e-3);
     let slow = VISCOSITY * speed.max(0.) / TENSION;
-    let high = (TENSION / (WATER * G)).sqrt();
-    (0.94 * slow.cbrt().powi(2) * high * WATER).min(0.5)
+    let high = (TENSION / (WATER * gravity)).sqrt();
+    (0.94 * slow.cbrt().powi(2) * high * WATER).min(0.5 * (STANDARD / gravity).sqrt())
 }
 /// Water in kg/m² that stays as drops on a surface under this pull along it. The
 /// largest drop that holds is as wide as the root of tension over weight.
 pub fn beads(base: &Base, along: f32) -> f32 {
-    base.beads * (G / along.max(0.01)).sqrt()
+    base.beads * (STANDARD / along.max(0.01)).sqrt()
 }
 /// Mass in kg of a drop that this pull tears off, and how much water in kg/m² hangs
 /// on until then. Drops from a wide tip have a radius near 1.6 times the root of
@@ -615,7 +618,7 @@ mod tests {
     /// 0.13 mm (Beijer 1977), and Nusselt has 0.1 mm.
     #[test]
     fn films_run_as_on_a_wall() {
-        let flows = |kg: f32| kg * runs(kg, G) * 3600.;
+        let flows = |kg: f32| kg * runs(kg, STANDARD) * 3600.;
         assert!((flows(0.104) / 10. - 1.).abs() < 0.2, "{}", flows(0.104));
     }
     /// Blocken and Carmeliet 2015 for windows, mm/h.
@@ -631,7 +634,21 @@ mod tests {
     }
     #[test]
     fn drops_from_an_edge_are_as_large_as_measured() {
-        assert!((2e-5..5e-5).contains(&drips(G)[0]), "{} kg", drips(G)[0]);
+        let kg = drips(STANDARD)[0];
+        assert!((2e-5..5e-5).contains(&kg), "{kg} kg");
+    }
+    /// All that tension holds up against gravity goes with the root of one over the other.
+    #[test]
+    fn drops_and_films_are_larger_on_the_moon() {
+        const MOON: f32 = 1.62;
+        let longer = (STANDARD / MOON).sqrt();
+        let same = |a: f32, b: f32| assert!((a / b - 1.).abs() < 1e-3, "{a} and not {b}");
+        same(beads(&Base::GLASS, MOON), longer * Base::GLASS.beads);
+        same(drips(MOON)[0], longer.powi(3) * drips(STANDARD)[0]);
+        same(drips(MOON)[1], longer * drips(STANDARD)[1]);
+        for speed in [0.01, 10.] {
+            same(film(speed, MOON), longer * film(speed, STANDARD));
+        }
     }
     /// Stiff mud lets go of the surface before it flows, and soft mud runs.
     #[test]

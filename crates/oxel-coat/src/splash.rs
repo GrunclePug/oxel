@@ -5,7 +5,6 @@ use crate::{
     touch::velocity,
 };
 use oxel_matter::coating::{ALL, STUFFS, Stock, Stuff};
-use oxel_systems::GRAVITY as G;
 use oxel_systems::math::{Vec3, add, cross, dot, inverse, norm, scale, sub};
 
 /// A splat has to hold on this many times its weight to stay where it hits, or the blow
@@ -128,7 +127,8 @@ pub fn splash(coat: &mut Coat, motion: &Motion, lump: &Lump, within: f64) -> [f6
             continue;
         };
         let volume = share * room;
-        let done = splat(coat, &surface, near, (from, bit), reach, volume, part);
+        let hits = (from, bit, norm(motion.pull) as f32);
+        let done = splat(coat, &surface, near, hits, reach, volume, part);
         for (sum, steps) in stays.iter_mut().zip(done) {
             *sum += steps;
         }
@@ -153,13 +153,13 @@ fn across(out: Vec3) -> [Vec3; 2] {
     [first, cross(out, first)]
 }
 
-/// One piece that comes down around a texel, thickest in its middle. Returns the steps that
-/// stay.
+/// One piece that comes down around a texel, thickest in its middle: from where, and under
+/// which gravity. Returns the steps that stay.
 fn splat(
     coat: &mut Coat,
     surface: &Surface,
     near: u32,
-    (from, bit): (Vec3, u32),
+    (from, bit, gravity): (Vec3, u32, f32),
     reach: f64,
     room: f64,
     steps: [u64; STUFFS],
@@ -210,8 +210,8 @@ fn splat(
         set: f32::from(paste),
     };
     let state = layer.state(coat.base(), coat.habits(), coat.celsius(near));
-    let holds = state.sticks > HOLDS * state.mass * G as f32;
-    let dust = (state.clings(G as f32) / state.mass.max(1e-9)).min(1.);
+    let holds = state.sticks > HOLDS * state.mass * gravity;
+    let dust = (state.clings(gravity) / state.mass.max(1e-9)).min(1.);
     if !holds {
         // What clings by itself lies evenly.
         patch
@@ -240,7 +240,7 @@ fn splat(
             if !holds && stuff.is_soil() {
                 // No more clings than that, however many pieces come.
                 let has: f32 = coat.stock(*spot).kg[..4].iter().sum();
-                let more = f64::from(coat.habits().dusty() - has).max(0.) * own(spot);
+                let more = f64::from(coat.habits().dusty(gravity) - has).max(0.) * own(spot);
                 due = due.min((more / unit) as u32);
             }
             if due > 0 {

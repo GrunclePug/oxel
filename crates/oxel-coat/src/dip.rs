@@ -5,7 +5,6 @@ use crate::{
     touch::{joined, keeps, later, velocity},
 };
 use oxel_matter::coating::{ALL, Base, POWDER, STUFFS, Stock, Stuff, film};
-use oxel_systems::GRAVITY as G;
 use oxel_systems::math::{Vec3, add, norm, rotate, sub};
 
 /// A thing turns by no more than this between two looks, so that no part of it gets
@@ -296,7 +295,8 @@ impl Hand<'_> {
         let firm = ground.soil + ground.snow < 0.5 * bites;
         let packs = packing(&ground);
         let alone = ground.state(self.coat.base(), self.coat.habits(), celsius);
-        let holds = alone.stays / (alone.mass / alone.deep.max(1e-6) * G as f32).max(1.);
+        let gravity = norm(self.motion.pull) as f32;
+        let holds = alone.stays / (alone.mass / alone.deep.max(1e-6) * gravity).max(1.);
         let layer = (CARRIES * holds).clamp(BITES[1], bites);
         // Steps that each texel wants, and gives where it is below zero.
         let mut wants = [[0i64; STUFFS]; 16];
@@ -326,7 +326,7 @@ impl Hand<'_> {
             let state = |base| both.state(base, self.coat.habits(), celsius);
             let here = state(self.coat.base());
             // Weight holds on to what lies on the ground.
-            let weighs = here.mass * G as f32;
+            let weighs = here.mass * gravity;
             let other = weighs
                 + if firm {
                     state(&Base::RUBBER).sticks
@@ -391,7 +391,7 @@ impl Hand<'_> {
         bed: &mut impl Bed,
     ) {
         let speed = norm(sub(velocity(&self.motion, at), under.flow));
-        let layer = film(speed as f32);
+        let layer = film(speed as f32, norm(self.motion.pull) as f32);
         let unit = self.surface.unit();
         // Water, and the soil in it.
         let share: [f64; STUFFS] = std::array::from_fn(|k| match k {

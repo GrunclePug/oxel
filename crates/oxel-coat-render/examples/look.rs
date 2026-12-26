@@ -268,7 +268,7 @@ fn main() -> Result<()> {
         take.motion.at[1] += ground;
     }
     let steps = (take.seconds / tick) as usize;
-    let clouds = [Cloud::rain(take.rain, [0.; 3])];
+    let clouds = [Cloud::rain(take.rain, [0.; 3], 9.81)];
     let air = Air {
         clouds: if take.rain > 0. { &clouds } else { &[] },
         ..Air::default()

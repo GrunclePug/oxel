@@ -7,6 +7,7 @@ use oxel_coat::{
 use oxel_hydro::{GRAIN_KG_M3, Spray};
 use oxel_sky::ground::saturated;
 use oxel_soil::{BULK_DENSITY, Grain, pores::WATER_DENSITY};
+use oxel_systems::STANDARD_GRAVITY;
 use oxel_systems::math::{Quat, add, compose, norm, scale, sub};
 use oxel_vehicle::Cargo;
 
@@ -53,7 +54,7 @@ impl Worn {
         self.last = None;
     }
     /// How it came here from where it was `dt` seconds ago, and from where places count.
-    fn came(&mut self, at: Location, turn: Quat, dt: f64) -> (Motion, Location) {
+    fn came(&mut self, at: Location, turn: Quat, gravity: Vec3, dt: f64) -> (Motion, Location) {
         let old = self.last.unwrap_or(Last {
             at,
             turn,
@@ -80,13 +81,12 @@ impl Worn {
         // Elevations count from zero.
         let mut origin = old.at;
         let height = std::mem::take(&mut origin.local[1]);
-        let still = Motion::default();
         let motion = Motion {
             at: [0., height, 0.],
             turn: old.turn,
             velocity: moves[0],
             spin: moves[1],
-            pull: sub(still.pull, changes[0]),
+            pull: sub(gravity, changes[0]),
             twist: changes[1],
         };
         (motion, origin)
@@ -107,7 +107,11 @@ impl Domain {
     /// The same as [`Self::act_on`] for something that is here now, whoever moved it. Call
     /// it after each step. What turns by more than half a turn in one needs `act_on`.
     pub fn wear(&mut self, worn: &mut Worn, at: Location, turn: Quat, dt: f64) {
-        let (motion, origin) = worn.came(at, turn, dt);
+        let gravity = {
+            let law = self.graph().look(&self.tick.ports.gravity);
+            law.at(at, 0., self.graph().now())
+        };
+        let (motion, origin) = worn.came(at, turn, gravity, dt);
         self.act_on(&mut worn.coat, &motion, origin, dt);
     }
     /// Let this world act on a coated thing for `dt` seconds: what it dips into, rain, snow,
@@ -117,17 +121,22 @@ impl Domain {
     pub fn act_on(&mut self, coat: &mut Coat, motion: &Motion, origin: Location, dt: f64) {
         dip(coat, motion, &mut self.bed(origin), dt);
         self.bed.stick(coat, motion, origin);
-        self.bed.settle(coat, motion, origin, dt);
         let at = origin.translated(motion.at);
+        let gravity = {
+            let law = self.graph().look(&self.tick.ports.gravity);
+            law.down(at, self.graph().now())
+        };
+        self.bed.settle(coat, motion, origin, gravity, dt);
         let falls = self.falling();
         let wind = self.wind_at(at, 1.);
-        // Flakes fall with a metre in a second.
+        // Flakes fall with a metre in a second on Earth.
+        let floats = (gravity / STANDARD_GRAVITY).sqrt();
         let clouds = [
-            Cloud::shower(falls.rain, wind),
+            Cloud::shower(falls.rain, wind, gravity),
             Cloud {
                 stuff: Stuff::Snow,
-                density: falls.snow,
-                velocity: [wind[0], -1., wind[2]],
+                density: falls.snow / floats,
+                velocity: [wind[0], -floats, wind[2]],
                 piece: 0.,
             },
         ];
@@ -222,7 +231,14 @@ impl Coupling {
     }
     /// Dust, mist and powder in the air around a thing settle on it. Eddies bring them there
     /// by a tenth of the friction speed squared (Zhang and others 2014).
-    fn settle(&mut self, coat: &mut Coat, motion: &Motion, origin: Location, dt: f64) {
+    fn settle(
+        &mut self,
+        coat: &mut Coat,
+        motion: &Motion,
+        origin: Location,
+        gravity: f64,
+        dt: f64,
+    ) {
         let settles = f64::from(coat.habits().settles);
         self.debris.floating(dt, |cloud| {
             let mut at = cloud.at.relative_to(origin);
@@ -235,7 +251,7 @@ impl Coupling {
                 sigma: cloud.sigma,
                 kg: [gravel, sand, dirt, mud, snow, 0., water],
             };
-            let deep = [0.1 * friction * friction, cloud.falls].map(|v| v * time);
+            let deep = [0.1 * friction * friction, gravity / cloud.drag].map(|v| v * time);
             let [gravel, sand, dirt, mud, snow, _, water] = settle(coat, motion, &puff, deep);
             [gravel, sand, dirt, mud, water, snow]
         });

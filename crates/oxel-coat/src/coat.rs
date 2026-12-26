@@ -7,7 +7,7 @@ use crate::{
 use oxel_matter::coating::{
     ALL, Base, EVAPORATES, Habits, STUFFS, State, Stock, Stuff, beads, dries, drips, runs, warms,
 };
-use oxel_systems::GRAVITY;
+use oxel_systems::STANDARD_GRAVITY;
 use oxel_systems::math::{
     IDENTITY, Quat, Vec3, add, compose, cross, dot, increment, inverse, norm, rotate, scale,
 };
@@ -76,7 +76,7 @@ impl Default for Motion {
             turn: IDENTITY,
             velocity: [0.; 3],
             spin: [0.; 3],
-            pull: [0., -GRAVITY, 0.],
+            pull: [0., -STANDARD_GRAVITY, 0.],
             twist: [0.; 3],
         }
     }
@@ -94,16 +94,18 @@ pub struct Cloud {
     pub piece: f64,
 }
 impl Cloud {
-    /// Rain of so many mm an hour that falls straight down. The drops that bring
-    /// most of it are wider in heavy rain (Marshall and Palmer 1948) and falls faster (Atlas and others 1973).
-    pub fn rain(mm_per_hour: f64, wind: Vec3) -> Self {
-        Self::shower(mm_per_hour / HOUR, wind)
+    /// Rain of so many mm an hour that falls straight down in this gravity, m/s². The drops
+    /// that bring most of it are wider in heavy rain (Marshall and Palmer 1948) and fall
+    /// faster (Atlas and others 1973), and all of them with the root of gravity.
+    pub fn rain(mm_per_hour: f64, wind: Vec3, gravity: f64) -> Self {
+        Self::shower(mm_per_hour / HOUR, wind, gravity)
     }
     /// The same for so many kg on a m² in a second.
-    pub fn shower(rate: f64, wind: Vec3) -> Self {
+    pub fn shower(rate: f64, wind: Vec3, gravity: f64) -> Self {
         let mm_per_hour = rate * HOUR;
         let wide = 1.14 * mm_per_hour.max(0.01).powf(0.21) * 1e-3;
         let falls = (9.65 - 10.3 * (-600. * wide).exp()).max(0.5);
+        let falls = falls * (gravity / STANDARD_GRAVITY).max(1e-6).sqrt();
         Self {
             stuff: Stuff::Water,
             density: rate / falls,
@@ -729,7 +731,7 @@ impl Coat {
                 tile.idle = tile.idle.min(span as f32);
             }
         }
-        self.lay(&surface, inverse(motion.turn, [0., 1., 0.]), dt);
+        self.lay(&surface, motion, dt);
         for (n, cloud) in air.clouds.iter().enumerate() {
             self.catch(&surface, &felt, cloud, n as u32, dt);
         }
@@ -1517,7 +1519,7 @@ impl Coat {
                 } else {
                     0.2 * firm * self.habits.beads * self.base.beads
                 };
-                let bears = 9.8 * (drops / state.free).powi(2);
+                let bears = STANDARD_GRAVITY as f32 * (drops / state.free).powi(2);
                 holds = holds.min(bears - slides);
                 let hangs = (firm * drips(1.)[1] / state.free).powi(2);
                 lifts = lifts.min(hangs - out.max(0.));

@@ -232,7 +232,7 @@ fn dust_settles_on_all_sides() {
     assert!((left - all).abs() < 1e-12, "{left} kg of {all}");
     let layer = coat.by_stuff()[Stuff::Dirt as usize] / area;
     println!("{:.1} g/m² in the end", 1e3 * layer);
-    let most = f64::from(Habits::default().dusty());
+    let most = f64::from(Habits::default().dusty(9.81));
     assert!((0.9 * most..1.2 * most).contains(&layer));
     // None of that falls off a door at rest.
     gone.clear();

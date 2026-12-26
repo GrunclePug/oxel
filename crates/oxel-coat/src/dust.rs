@@ -73,7 +73,7 @@ pub fn settle(
     let all: f64 = puff.kg.iter().sum();
     let tick = coat.count();
     let salt = (puff.at[0].to_bits() ^ puff.at[2].to_bits()) as u32;
-    let most = f64::from(coat.habits().dusty()) / unit;
+    let most = clean(coat, motion);
     coat.doses.resize(surface.groups.len(), Dose::default());
     for (g, group) in surface.groups.iter().enumerate() {
         let (at, reach) = group.ball;
@@ -123,11 +123,20 @@ pub fn settle(
     stays
 }
 
+/// Steps of dust that cling to a clean m².
+fn clean(coat: &Coat, motion: &Motion) -> f64 {
+    f64::from(coat.habits().dusty(norm(motion.pull) as f32)) / coat.surface().unit()
+}
+
 impl Coat {
     /// Lay down what some of the groups have saved up. They take turns.
-    pub(crate) fn lay(&mut self, surface: &Surface, up: Vec3, dt: f64) {
+    pub(crate) fn lay(&mut self, surface: &Surface, motion: &Motion, dt: f64) {
+        if self.doses.is_empty() {
+            return;
+        }
+        let up = inverse(motion.turn, [0., 1., 0.]);
         let every = (LAYS / dt).round().max(1.) as usize;
-        let most = f64::from(self.habits().dusty()).max(STEP) / surface.unit();
+        let most = clean(self, motion).max(STEP / surface.unit());
         let tick = self.count();
         for g in (tick as usize % every..self.doses.len()).step_by(every) {
             let dose = &mut self.doses[g];
@@ -143,11 +152,18 @@ impl Coat {
                 continue;
             }
             let dose = *dose;
-            self.doses[g] = self.lay_group(surface, up, g, dose, tick);
+            self.doses[g] = self.lay_group(surface, (up, most), g, dose, tick);
         }
     }
     /// Returns what found no hold.
-    fn lay_group(&mut self, surface: &Surface, up: Vec3, g: usize, dose: Dose, tick: u32) -> Dose {
+    fn lay_group(
+        &mut self,
+        surface: &Surface,
+        (up, most): (Vec3, f64),
+        g: usize,
+        dose: Dose,
+        tick: u32,
+    ) -> Dose {
         let group = &surface.groups[g];
         let tiles = &surface.order[group.tiles.clone()];
         let narrow = |v: Vec3| v.map(|x| x as f32);
@@ -157,7 +173,6 @@ impl Coat {
             narrow(scale(dose.leans, 1. / whole.max(1e-300))),
         );
         let above = (dose.above / whole.max(1e-300)) as f32;
-        let most = f64::from(self.habits().dusty()) / surface.unit();
         // What comes to each texel, and how many steps of dust it can still hold.
         let mut shares = [[0f32; TEXELS]; GROUP];
         let mut rooms = [[0u32; TEXELS]; GROUP];

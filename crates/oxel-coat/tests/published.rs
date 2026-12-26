@@ -5,6 +5,7 @@ use oxel_systems::math::{X, turn};
 use std::{f64::consts::FRAC_PI_2, sync::Arc};
 
 const G: f64 = 9.80665;
+const MOON: f64 = 1.62;
 /// Water at 15 °C as the laws have it, m²/s.
 const THIN: f64 = 1.14e-6;
 /// A surface that water wets all over, so that no drops hold on.
@@ -45,12 +46,13 @@ fn water(stock: &Stock) -> f32 {
 /// below the top after a time `t` (Jeffreys 1930, Proc. Camb. Phil. Soc. 26, 204).
 #[test]
 fn a_film_drains_as_jeffreys_has_it() {
-    for rate in [15., 60., 240.] {
+    for (rate, gravity) in [(15., G), (60., G), (240., G), (60., MOON)] {
         // Its face looks along -Z and its long side stands upright.
         let mut c = coat(&Mesh::block([0.08, 0.02, 0.6], 0.1), 0.01, WETTED);
         c.spread(Stuff::Water, 0.4, 1., |p| p[1] > 0.009);
         let motion = Motion {
             turn: turn(X, FRAC_PI_2),
+            pull: [0., -gravity, 0.],
             ..Motion::default()
         };
         let steps = (20. * rate) as usize;
@@ -61,7 +63,7 @@ fn a_film_drains_as_jeffreys_has_it() {
                 p[1] > 0.009 && p[0].abs() < 0.02 && (f64::from(p[2]) + 0.3 - z).abs() < 0.02
             };
             let film = mean(&c, there, water) * 1e-3;
-            let exact = (THIN * z / (G * 20.)).sqrt();
+            let exact = (THIN * z / (gravity * 20.)).sqrt();
             println!(
                 "{rate} Hz, {z} m down: {:.1} µm, exact {:.1}",
                 film * 1e6,
@@ -168,9 +170,15 @@ fn mud_stops_on_a_slope_when_it_is_thin_enough() {
 /// that drives through rain gets it from the front as well.
 #[test]
 fn rain_lands_on_what_faces_it() {
-    let clouds = [Cloud::rain(20., [0.; 3])];
-    let falls = -clouds[0].velocity[1];
+    let earth = Cloud::rain(20., [0.; 3], G);
+    let falls = -earth.velocity[1];
     assert!((4.0..8.).contains(&falls), "rain falls at {falls} m/s");
+    // As much comes down on the moon, but slower.
+    let moon = Cloud::rain(20., [0.; 3], MOON);
+    let slower = (MOON / G).sqrt();
+    assert!((moon.velocity[1] / earth.velocity[1] - slower).abs() < 1e-9);
+    assert!((moon.density * slower / earth.density - 1.).abs() < 1e-9);
+    let clouds = [earth];
     let air = Air {
         clouds: &clouds,
         ..DAMP
