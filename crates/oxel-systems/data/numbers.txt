@@ -389,7 +389,7 @@
   87 games/lab/src/film/scenes.rs
   18 games/lab/src/film/sheet.rs
    4 games/lab/src/game.rs
-  50 games/lab/src/hud/board.rs
+   2 games/lab/src/hud/board.rs
   19 games/lab/src/hud/cable.rs
   99 games/lab/src/hud/dash.rs
  121 games/lab/src/hud/flight.rs
@@ -412,7 +412,7 @@
    2 games/lab/src/replay.rs
    2 games/lab/src/sight.rs
   10 games/lab/src/stage.rs
-  12 games/lab/src/stage/hall.rs
+   8 games/lab/src/stage/hall.rs
    5 games/lab/src/truck/mod.rs
   27 games/lab/src/truck/pickup.rs
   10 games/lab/src/truck/tread.rs
