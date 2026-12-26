@@ -22,6 +22,7 @@ oxel-boat.workspace = true
 oxel-bolts.workspace = true
 oxel-burn.workspace = true
 oxel-cloth.workspace = true
+oxel-divide.workspace = true
 oxel-drift.workspace = true
 oxel-hydro.workspace = true
 oxel-matter.workspace = true

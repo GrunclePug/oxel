@@ -2807,6 +2807,7 @@ dependencies = [
  "oxel-bolts",
  "oxel-burn",
  "oxel-cloth",
+ "oxel-divide",
  "oxel-drift",
  "oxel-ground",
  "oxel-hydro",

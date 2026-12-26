@@ -8,6 +8,7 @@ mod cloth;
 mod dust;
 mod engines;
 mod fenders;
+mod fleet;
 mod gravel;
 mod matter;
 mod mud;
@@ -46,6 +47,7 @@ pub(crate) const ALL: &[&[crate::Rig]] = &[
     dust::RIGS,
     engines::RIGS,
     fenders::RIGS,
+    fleet::RIGS,
     gravel::RIGS,
     matter::RIGS,
     mud::RIGS,
