@@ -68,7 +68,7 @@ mod drawn;
 mod piece;
 mod site;
 mod woods;
-pub use drawn::{Break, Drawn, Edge, Held, Hinge, Root};
+pub use drawn::{Bow, Break, Drawn, Edge, Held, Hinge, Root};
 pub use piece::Canopy;
 use woods::{Order, Outside, Woods};
 

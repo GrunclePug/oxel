@@ -6,7 +6,7 @@ use oxel_ground_render::crowd::{Coat, Copy, Joint, Level, Woods};
 use oxel_plants::{
     forest::{Break, Drawn, Edge, Hinge, Root},
     math::{DQuat, DVec3, Draw, PI},
-    shape::{Detail, Part, Plate, fibre, is_foot, plate, root, sawn, splinters, stem},
+    shape::{Detail, Part, Plate, Stand, fibre, is_foot, plate, root, sawn, splinters},
     species::Species,
 };
 
@@ -116,7 +116,7 @@ impl Kind {
         };
         let mut coats = vec![];
         let mut level = |detail, until| {
-            let (corners, indices) = corners(&plate(&of, detail), &mut coats, false);
+            let (corners, indices) = corners(&plate(&of, detail), &mut coats, None);
             whole(corners, indices, until)
         };
         let levels = vec![
@@ -140,8 +140,10 @@ impl Kind {
             sky,
             ..Copy::default()
         };
+        // It grew level, also under a tree that leans.
+        let turn = piece.links[0].body.1 * DQuat::from_rotation_y(piece.yaw);
         let joint = Joint {
-            turn: piece.links[0].turn.as_quat().to_array(),
+            turn: turn.as_quat().to_array(),
             keeps: kept as f32,
             ..Joint::default()
         };
@@ -168,7 +170,7 @@ pub const LOOKS: usize = 3;
 pub fn single(look: usize) -> (Vec<Level>, Vec<Coat>) {
     let mut coats = vec![];
     let mut level = |detail, until| {
-        let (mut corners, indices) = corners(&root(look as u32, detail), &mut coats, false);
+        let (mut corners, indices) = corners(&root(look as u32, detail), &mut coats, None);
         // Too many and too thin for rays. The maps of crowns have their shadows.
         corners.iter_mut().for_each(|c| c.lies = true);
         whole(corners, indices, until)
@@ -192,13 +194,12 @@ pub fn strands(
     let (Some(home), Some([radius, ..])) = (piece.home, piece.plate) else {
         return;
     };
-    let first = &piece.links[0];
-    // The way that it has turned since it grew.
-    let turn = first.turn * piece.stood.inverse();
+    // Where the foot is, and the way that it has turned since it grew.
+    let (foot_at, turn) = piece.links[0].body;
     let from =
         |at: DVec3| DVec3::from_array(piece.origin.translated(at.to_array()).relative_to(eye));
     let sight = SIGHT * woods.fine;
-    let [near, pit] = [first.at, home].map(|at| from(at).length() < sight + radius);
+    let [near, pit] = [foot_at, home].map(|at| from(at).length() < sight + radius);
     if !near && !pit {
         return;
     }
@@ -211,7 +212,7 @@ pub fn strands(
             if k >= count || (i % 2 == 1 && k > 1) {
                 continue;
             }
-            one.show(home, (first.at, turn), [near, pit], &mut |path, r| {
+            one.show(home, (foot_at, turn), [near, pit], &mut |path, r| {
                 string(path, r, shapes[(i + k) % LOOKS], foot, out)
             });
         }
@@ -372,7 +373,7 @@ impl End {
     pub fn draw(self, kind: &Species) -> (Vec<Level>, Vec<Coat>) {
         let mut coats = vec![];
         let mut level = |parts: Vec<Part>, until| {
-            let (corners, indices) = corners(&parts, &mut coats, false);
+            let (corners, indices) = corners(&parts, &mut coats, None);
             whole(corners, indices, until)
         };
         let levels = match self {
@@ -409,10 +410,15 @@ pub fn ends(
     }
     let own = class.tree();
     let [across, up] = class.stretch(&piece.tree).map(f64::from);
-    // Where the drawn stem is at a height, and how thick.
-    let drawn = |z: f64| {
-        let [([x, _, z_], r)] = stem(&own, class.looks(), [z / up]);
+    // Where the drawn stem is at a height, and how thick. The same of its second leader.
+    let stand = Stand::new(&own, class.looks());
+    let drawn = |second: bool, z: f64| {
+        let ([x, _, z_], r) = stand.leader_at(second, z / up);
         (DVec3::new(across * x, z, across * z_), 2. * across * r)
+    };
+    let leaders = |z: f64| {
+        let both = stand.is_forked_at(z / up);
+        [false, true].into_iter().take(1 + usize::from(both))
     };
     let dead = piece.tree.dead > 0.;
     // The law follows the split that held the stem back. The longest splinters are longer, as
@@ -446,9 +452,13 @@ pub fn ends(
     };
     let over = DQuat::from_rotation_x(PI);
     let last = piece.links.len() - 1;
-    for (i, edge) in piece.ends.into_iter().enumerate() {
+    let edges = piece.ends.into_iter().enumerate();
+    let edges = edges.flat_map(|(i, edge)| {
         let link = &piece.links[[0, last][i]];
-        let (middle, thick) = drawn(link.span[i]);
+        leaders(link.span[i]).map(move |second| (i, edge, link, second))
+    });
+    for (i, edge, link, second) in edges {
+        let (middle, thick) = drawn(second, link.span[i]);
         let (at, turn) = (link.put(middle), link.turn * [over, DQuat::IDENTITY][i]);
         match edge {
             Edge::Grown => {}
@@ -470,14 +480,18 @@ pub fn ends(
             }
         }
     }
-    for (i, w) in piece.links.windows(2).enumerate() {
-        let Some(Hinge { open, parts, .. }) = w[1].hinge else {
-            continue;
-        };
-        let (middle, thick) = drawn(w[1].span[0]);
+    let folds = piece.links.windows(2).enumerate();
+    let folds = folds.flat_map(|(i, w)| {
+        let folds = w[1].hinge.map(|hinge| (i, w, hinge));
+        folds
+            .into_iter()
+            .flat_map(|f| leaders(f.1[1].span[0]).map(move |second| (f, second)))
+    });
+    for ((i, w, Hinge { open, parts, .. }), second) in folds {
+        let (middle, thick) = drawn(second, w[1].span[0]);
         // Splinters stand up out of the fold, more the farther it is open.
         let gapes = (open / 0.5).clamp(0., 1.);
-        let long = SPLITS * thick * woods.splinters * gapes;
+        let long = (SPLITS * thick * woods.splinters * gapes).max(0.02 * thick);
         let at = [w[0].put(middle), w[1].put(middle)];
         if gapes < 0.02 {
             continue;

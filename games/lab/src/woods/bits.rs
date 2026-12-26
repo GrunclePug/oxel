@@ -70,7 +70,7 @@ impl Bits {
                 let soil = colour.map(|v| (f64::from(v) * SHADE).exp() as f32);
                 let part = bit(one.kind, one.tree, soil, look);
                 let mut coats = vec![];
-                let (mut corners, indices) = corners(&[part], &mut coats, false);
+                let (mut corners, indices) = corners(&[part], &mut coats, None);
                 // Too small for rays.
                 corners.iter_mut().for_each(|c| c.lies = true);
                 let level = whole(corners, indices, f32::INFINITY);

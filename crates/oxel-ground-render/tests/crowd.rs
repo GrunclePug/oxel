@@ -745,3 +745,57 @@ fn pressed_limbs_give_way() {
     let [all, some] = [&whole, &half].map(|p| count(&still, p));
     assert!(some > 0 && some < all, "{some} of {all} bytes differ");
 }
+
+/// What is left of a crooked stem that was cut has nothing beside it. All that was above the cut
+/// lay there as a flat strip once, as far aside as the stem went.
+#[test]
+fn a_cut_stem_leaves_nothing_aside() {
+    let mut stage = Stage::new();
+    let mut seen = |rows: u32| {
+        let mut stem = Level {
+            corners: vec![],
+            indices: vec![],
+            until: f32::INFINITY,
+            whole: f32::INFINITY,
+            least: 1.,
+        };
+        for [a, b] in [[0.08, 0.], [0., 0.08]] {
+            let first = stem.corners.len() as u32;
+            for row in 0..rows {
+                // It goes aside by half a metre for each one up.
+                let high = row as f32;
+                stem.corners.extend([-1., 1.].map(|side| Corner {
+                    position: [0.5 * high + side * a, high, side * b],
+                    arm: [side * a, 0., side * b],
+                    normal: [0., 1., 0.],
+                    hangs: high,
+                    tone: 0.5,
+                    open: 1.,
+                    coat: stage.coat,
+                    core: true,
+                    ..Corner::default()
+                }));
+            }
+            for row in 0..rows - 1 {
+                let k = first + 2 * row;
+                stem.indices.extend([k, k + 1, k + 3, k, k + 3, k + 2]);
+            }
+        }
+        let shape = stage.crowd.shape(&stage.gpu, &[stem]);
+        let joint = Joint {
+            span: [0., 1.],
+            middles: [[[0.; 2], [0.5, 0.]]; 2],
+            ..Joint::default()
+        };
+        let copy = Copy {
+            shape,
+            joints: 0..1,
+            ..Copy::default()
+        };
+        stage.crowd.plots = vec![Arc::new(Plot::new(Location::ZERO, vec![copy], vec![joint]))];
+        stage.seen(from_above(5.)).0
+    };
+    let (short, cut) = (seen(2), seen(4));
+    let differ = short.pixels().zip(cut.pixels()).filter(|(a, b)| a != b);
+    assert!(differ.count() < 4, "something lies beside the stump");
+}

@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     around::{Around, Guest, Shape},
-    grove::{Grove, Lush, Name, SIDE, Stem, Tile, tile_of},
+    grove::{Grove, Lush, Name, SIDE, Stem, Tile, leaning, tile_of},
     math::*,
     moving::{Cable, Moving},
     soil::Ground,
@@ -1282,7 +1282,7 @@ impl Woods {
                     continue;
                 }
                 let foot = dvec3(x, height(stem.at) - at.local[1], z);
-                let top = foot + stem.tree.height * DVec3::Y;
+                let top = foot + leaning(stem.leans) * (stem.tree.height * DVec3::Y);
                 let s = nearest(foot, top);
                 let z = s * stem.tree.height;
                 let gap = foot.lerp(top, s).length() - 0.5 * stem.tree.diameter(z);
@@ -1297,8 +1297,16 @@ impl Woods {
         }
         for (slot, piece) in self.pieces.iter() {
             let from = DVec3::from_array(piece.origin.relative_to(at));
-            for (w, l) in piece.body.joints().windows(2).zip(&piece.body.links) {
-                let [a, b] = [w[0] + from, w[1] + from];
+            // As it is drawn while it stands, see `Drawn::lay`.
+            let leans = match piece.body.lean() < 0.3 {
+                true => leaning(piece.leans),
+                false => DQuat::IDENTITY,
+            };
+            let joints = piece.body.joints();
+            for (w, l) in joints.windows(2).zip(&piece.body.links) {
+                let aside = |z: f64| l.turn * (leans * (z * DVec3::Y) - z * DVec3::Y);
+                let a = w[0] + from + aside(l.from);
+                let b = w[1] + from + aside(l.from + l.long);
                 let s = nearest(a, b);
                 let height = l.from + s * l.long;
                 let gap = a.lerp(b, s).length() - 0.5 * piece.body.tree.diameter(height);

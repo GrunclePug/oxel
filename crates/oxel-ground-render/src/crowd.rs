@@ -89,6 +89,11 @@ pub struct Corner {
     /// plant, its crown, by maps, see [`Actors::crowns`]. A shape without any `core` that
     /// [`grows`](Self::grows) nowhere is no plant, and rays find all of it.
     pub core: bool,
+    /// Whether it belongs to the second leader of a stem that forks. Its `arm` is the way from
+    /// the middle of its stem at that height, as with all of the core.
+    pub second: bool,
+    /// The wind does not move it, though it is no part of the core, such as roots.
+    pub firm: bool,
     /// Snow or whatever else lies on it, as much as [`Copy::laden`] says.
     pub lies: bool,
 }
@@ -207,6 +212,9 @@ pub struct Joint {
     /// Metres along X and Z that a crooked core is set back at the lower height,
     /// and how much more with each metre.
     pub bow: [[f32; 2]; 2],
+    /// Where the middle of the core is at the lower and at the upper height, m along X and Z.
+    /// All of it beyond the last joint goes there. Then the same of its second leader.
+    pub middles: [[[f32; 2]; 2]; 2],
     /// How far its limbs reach, m, and by how much their tips are pushed aside in the axes of
     /// the plot, m, on eight sides that begin at X and go on towards Z, `turned` by an angle
     /// against the axes of the shape. What is nearer to the core gives way less.
@@ -222,6 +230,7 @@ impl Default for Joint {
             turn: [0., 0., 0., 1.],
             keeps: 1.,
             bow: [[0.; 2]; 2],
+            middles: [[[0.; 2]; 2]; 2],
             reach: 0.,
             press: [[0.; 3]; 8],
             turned: 0.,
@@ -310,6 +319,7 @@ struct Held {
     turn: [f32; 4],
     more: [f32; 4],
     bow: [f32; 4],
+    middles: [[f32; 4]; 2],
     press: [[f32; 4]; 8],
 }
 
@@ -950,6 +960,9 @@ impl Crowd {
                 let Some(pixel) = sees(ball.0, ball.1, &core) else {
                     continue;
                 };
+                if across.min(up) <= 0. {
+                    continue;
+                }
                 let pixel = pixel / across.max(up);
                 for (level, keep, grows) in shape.levels(pixel) {
                     let cut = (keep * (1. + SOFT) * CUTS as f32).ceil().min(CUTS as f32) as usize;
@@ -1087,7 +1100,9 @@ fn ready(level: &Level, plant: bool, rays: bool) -> Ready {
                 | u32::from(c.core) << 8
                 | u32::from(c.lies) << 9
                 | u32::from(c.cut) << 10
-                | u32::from(solid(c)) << 12,
+                | u32::from(c.second) << 11
+                | u32::from(solid(c)) << 12
+                | u32::from(c.firm) << 13,
         }
     };
     let corners: Vec<Packed> = level.corners.iter().map(pack).collect();
@@ -1361,6 +1376,7 @@ impl Actors for Crowd {
             turn: j.turn,
             more: [j.span[1], j.keeps, j.reach, j.turned],
             bow: [j.bow[0][0], j.bow[0][1], j.bow[1][0], j.bow[1][1]],
+            middles: j.middles.map(|[[a, b], [c, d]]| [a, b, c, d]),
             press: j.press.map(|p| Vec3::from(p).extend(0.).to_array()),
         };
         self.joints

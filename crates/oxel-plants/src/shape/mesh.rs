@@ -41,6 +41,9 @@ pub struct Dress {
     pub snow: f32,
 }
 
+/// A root of the foot, and the second leader of a tree that forks. They are as firm as the stem.
+pub const ROOT: u16 = u16::MAX;
+pub const SECOND: u16 = ROOT - 1;
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Vertex {
     pub position: [f32; 3],
@@ -50,8 +53,8 @@ pub struct Vertex {
     /// Height on the stem at which it hangs, m. Bend and lean of the stem at
     /// that height carry it. On a shrub, its own height: every cane bends.
     pub hangs: f32,
-    /// The limb of order 1 that carries it, 0 for the stem. A limb that broke
-    /// takes its vertices along.
+    /// The limb of order 1 that carries it, 0 for the stem, [`SECOND`] or [`ROOT`]. A limb that
+    /// broke takes its vertices along.
     pub limb: u16,
     /// How far it moves in wind, 0 for wood to 1.
     pub flutter: f32,
@@ -261,6 +264,7 @@ struct Outline {
     reach: [f64; 12],
 }
 impl Outline {
+    /// `points` are places beside the nearer stem, see [`Stand::aside`].
     fn new(points: &[V3]) -> Self {
         let low = points.iter().map(|p| p[1]).fold(f64::MAX, f64::min);
         let high = points.iter().map(|p| p[1]).fold(f64::MIN, f64::max);
@@ -354,7 +358,10 @@ pub fn mesh(tree: &Tree, seed: u32, detail: Detail, dress: Dress) -> Vec<Part> {
     let mut white = Skin::new(surface::SNOW);
     let plan = plan(tree, detail);
 
-    stem(&mut bark, &stand, plan.stem);
+    // A bend needs more rings, or it has corners.
+    let [sides, rings] = plan.stem;
+    let rings = rings.max(if stand.has_kink() { 12 } else { 0 });
+    stem(&mut bark, &stand, [sides, rings]);
     if detail == Detail::Near {
         roots(&mut bark, &stand);
     }
@@ -372,7 +379,11 @@ pub fn mesh(tree: &Tree, seed: u32, detail: Detail, dress: Dress) -> Vec<Part> {
     let mut ridges = 0;
     for (i, sides) in shown {
         let b = &growth.boughs[i];
-        let limb = b.carrier as u16;
+        let limb = if b.order == 0 {
+            SECOND
+        } else {
+            b.carrier as u16
+        };
         let skin = match b.radii[0] {
             _ if b.dead && !dead => &mut dry,
             r if r < surface::thin(shape) => &mut twig,
@@ -589,7 +600,11 @@ fn tufts(
     if tips.is_empty() {
         return vec![];
     }
-    let outline = Outline::new(&tips);
+    let beside = |p: &V3| {
+        let [x, z] = stand.aside(*p);
+        [x, p[1], z]
+    };
+    let outline = Outline::new(&tips.iter().map(beside).collect::<Vec<_>>());
     let high = outline.high - outline.low;
     let squat = stand.radius / high.max(0.1);
     // Bent stems carry their crowns aside.
@@ -620,7 +635,7 @@ fn tufts(
             open: if palm {
                 1.
             } else {
-                bright * outline.open(*tip)
+                bright * outline.open(beside(tip))
             },
             away,
             // Fronds yellow with age. The first are the youngest.
@@ -678,10 +693,10 @@ fn enlarge(t: &mut Tuft, fewer: f64, stand: &Stand, detail: Detail) {
         // Such a card is a good part of the crown wide, so its middle stays inside.
         let inside = if stand.shrub() { 0.82 } else { 0.9 } * stand.radius;
         for along in [long, 0.] {
-            let end = add(t.at, scale(t.out, along));
-            let from = end[0].hypot(end[2]);
+            let [x, z] = stand.aside(add(t.at, scale(t.out, along)));
+            let from = x.hypot(z);
             let over = (from - inside).max(0.) / from.max(1e-3);
-            t.at = sub(t.at, [over * end[0], 0., over * end[2]]);
+            t.at = sub(t.at, [over * x, 0., over * z]);
         }
     }
 }
@@ -825,7 +840,7 @@ fn roots(skin: &mut Skin, stand: &Stand) {
             .map(|k| at(f64::from(k) / f64::from(pieces)))
             .collect();
         let sides = if thick > 0.04 { 8 } else { 5 };
-        skin.winds(&path, sides, &|_| 0., 0);
+        skin.winds(&path, sides, &|_| 0., ROOT);
         // Strong ones fork.
         if thick > 0.04 && dice(2) < 0.7 {
             let from = (0.3 + 0.3 * dice(3)) * root.dives;
@@ -842,7 +857,7 @@ fn roots(skin: &mut Skin, stand: &Stand) {
                     (on.with_y(back - r), r)
                 })
                 .collect();
-            skin.winds(&path, 6, &|_| 0., 0);
+            skin.winds(&path, 6, &|_| 0., ROOT);
         }
     }
 }

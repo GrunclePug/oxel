@@ -14,8 +14,8 @@ mod surface;
 #[cfg(test)]
 mod tests;
 pub use broken::{bit, fibre, is_foot, sawn, splinters, wound};
-pub use mesh::{Detail, Dress, Part, Vertex, mesh};
+pub use mesh::{Detail, Dress, Part, ROOT, SECOND, Vertex, mesh};
 pub use plate::{Plate, plate, root};
-pub use stand::{Stand, stem};
-pub(crate) use stand::{hash, smooth, stem_radius};
+pub use stand::Stand;
+pub(crate) use stand::{hash, smooth};
 pub use surface::{Material, Surface};

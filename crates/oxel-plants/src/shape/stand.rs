@@ -244,16 +244,33 @@ impl Stand {
         self.leader(y, 0.58)
     }
     pub fn forks(&self) -> Option<[f64; 2]> {
-        let fork = self.fork?;
-        Some([fork.from, SECOND * self.top()])
+        let (from, to) = (self.fork?.from, SECOND * self.top());
+        // One that broke off below has none.
+        (to > from + 0.1).then_some([from, to])
     }
-    /// Whether it stands nearly upright, with one stem.
-    pub fn is_plain(&self) -> bool {
-        self.fork.is_none() && self.kink.1 == [0.; 2] && !self.tree.rests()
+    pub fn has_kink(&self) -> bool {
+        self.kink.1 != [0.; 2]
     }
     /// So thick is the second one where the first has a radius.
     pub fn second_radius(&self, y: f64) -> f64 {
         0.85 * stem_radius(self, y / SECOND)
+    }
+    /// The middle and the radius of its stem or of its second leader at a height.
+    pub fn leader_at(&self, second: bool, y: f64) -> (V3, f64) {
+        match second {
+            true => (self.second(y), self.second_radius(y)),
+            false => (self.stem(y), stem_radius(self, y)),
+        }
+    }
+    pub fn is_forked_at(&self, y: f64) -> bool {
+        self.forks()
+            .is_some_and(|[from, to]| (from..to).contains(&y))
+    }
+    /// How far a place is from the nearer of its stems at that height, along X and Z.
+    pub fn aside(&self, [x, y, z]: V3) -> [f64; 2] {
+        let [one, other] = [self.stem(y), self.second(y)].map(|[a, _, b]| [x - a, z - b]);
+        let far = |[a, b]: [f64; 2]| a.hypot(b);
+        if far(other) < far(one) { other } else { one }
     }
     /// `side` is a share of how far the leaders are apart.
     fn leader(&self, y: f64, side: f64) -> V3 {
@@ -271,8 +288,8 @@ impl Stand {
         // It rises from a foot that lies aside, goes over the kink and comes half of the way
         // back.
         let rose = 1. - (-t / 0.09).exp();
-        let over = smooth(self.kink.0 - 0.03, self.kink.0 + 0.04, t)
-            - 0.5 * smooth(self.kink.0 + 0.04, 1., t);
+        let over = smooth(self.kink.0 - 0.05, self.kink.0 + 0.07, t)
+            - 0.5 * smooth(self.kink.0 + 0.07, 1., t);
         let parted = self.fork.map_or(0., |f| {
             let up = ((y - f.from) / (h - f.from)).max(0.);
             // They turn up soon and part a little more all the way.
@@ -335,9 +352,4 @@ pub(crate) fn stem_radius(stand: &Stand, y: f64) -> f64 {
             _ => 0.22 * stand.foot(y),
         };
     0.5 * (share * foot * tree.diameter(y)).max(0.006)
-}
-/// The middle and the radius of the stem that [`mesh`](super::mesh) draws, at some heights.
-pub fn stem<const N: usize>(tree: &Tree, looks: u32, heights: [f64; N]) -> [([f64; 3], f64); N] {
-    let stand = Stand::new(tree, looks);
-    heights.map(|y| (stand.stem(y), stem_radius(&stand, y)))
 }

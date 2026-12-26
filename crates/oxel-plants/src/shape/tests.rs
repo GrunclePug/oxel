@@ -318,7 +318,8 @@ fn meshes_are_sound_and_small() {
                         let leaf = part.material.surface == Surface::Leaf;
                         assert!(!leaf || tree.dead == 0., "{what}");
                         for v in &part.vertices {
-                            assert!((v.limb as usize) < limbs, "{what}");
+                            let limb = v.limb as usize;
+                            assert!(limb < limbs || v.limb >= SECOND, "{what}");
                             assert!(v.hangs >= 0. && v.hangs <= 1.01 * tree.height as f32);
                             // Or a crown stays behind when its stem falls.
                             let away = f64::from((v.position[1] - v.hangs).abs());
@@ -357,9 +358,8 @@ fn a_crown_keeps_to_its_size() {
             for v in leaves.flat_map(|p| &p.vertices) {
                 let [x, y, z] = v.position.map(|x| x as f64);
                 // It lies around its stems, wherever they lean and fork.
-                let up = y.clamp(0., stand.top());
-                let from = |[a, _, b]: V3| (x - a).hypot(z - b);
-                out = out.max(from(stand.stem(up)).min(from(stand.second(up))));
+                let [a, b] = stand.aside([x, y, z]);
+                out = out.max(a.hypot(b));
                 high = high.max(y);
                 low = low.min(y);
             }

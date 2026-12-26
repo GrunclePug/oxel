@@ -488,15 +488,10 @@ impl Growing<'_> {
         }
         far
     }
-    /// How far a place is from the middle of the crown, over its radius. That stands over the
-    /// foot, however a stem winds a little, and goes with one that leans, forks or has a kink.
+    /// How far a place is from the nearer stem, over the radius of the crown.
     fn out(&self, p: DVec3) -> f64 {
-        let from = |[x, _, z]: [f64; 3]| (p.x - x).hypot(p.z - z);
-        let aside = match () {
-            () if self.stand.is_plain() => from([0.; 3]),
-            () => from(self.stand.stem(p.y)).min(from(self.stand.second(p.y))),
-        };
-        aside / self.stand.radius
+        let [x, z] = self.stand.aside(p.to_array());
+        x.hypot(z) / self.stand.radius
     }
     /// The knots of a bough. It ends where its way leads out of the crown.
     fn run(

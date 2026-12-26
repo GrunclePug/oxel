@@ -14,6 +14,7 @@ struct Joint {
     more: vec4f,   // height at its upper end, share of the pieces on it that are left, how far they
                    // reach, and how far the sides of `press` are turned
     bow: vec4f,    // along x and z, what it is set back there, and with each metre
+    middles: array<vec4f,2>, // where the core is at its lower and at its upper end, and the second leader
     press: array<vec4f,8>, // by how much the tips on eight sides are pushed aside
 }
 struct PrevCrowdInstance {
@@ -42,7 +43,7 @@ struct CrowdIn {
     @location(4) hangs:f32,
     @location(5) dice:vec4f,    // flutter, dice of what carries it, tone, how far out in the crown it hangs
     @location(6) kind:u32,      // coat, 256 for the core, 512 for what lies on it, 1024 if it is cut out of a page,
-                                // 4096 if rays find its shadow
+                                // 2048 for a second leader, 4096 if rays find its shadow, 8192 if wind does not move it
     @location(7) turn:vec4f,
     @location(8) offset:vec4f,  // and its size along Y
     @location(9) show:vec4f,    // size across, share of pieces kept, growth of the rest, how laden
@@ -102,15 +103,21 @@ fn crowd_place_at(a:CrowdIn, time:f32, prev:bool)->CrowdPlace {
     var size=saturate((a.show.y*(1.+CROWD_SOFT)-a.arm.w)/CROWD_SOFT);
     if (a.kind&512u)!=0u { size*=saturate(a.show.w); }
     size*=mix(1.,a.show.z,a.normal.w);
+    let core=(a.kind&256u)!=0u;
+    if core { size=1.; }
     var p=(a.position-a.arm.xyz*(1.-size))*scale;
     var n=normalize(a.normal.xyz/scale);
     if count>0u {
         let ends=vec2f(crowd_joint(first,prev).at.w,crowd_joint(last,prev).more.x);
-        let core=(a.kind&256u)!=0u;
         let h=clamp(high,ends.x,ends.y);
         let own=crowd_joint(k,prev);
         if core {
-            p.y+=h-high;
+            // All of it beyond a cut lies in the end that is shown there.
+            if h!=high {
+                let ends=own.middles[(a.kind>>11u)&1u];
+                let middle=select(ends.xy,ends.zw,high>h);
+                p=vec3f(middle.x+a.arm.x*scale.x,p.y+h-high,middle.y+a.arm.z*scale.z);
+            }
         } else if h!=high || a.dice.y>own.more.y {
             // Gone, with all of its corners in one point.
             return CrowdPlace(a.offset.xyz+own.at.xyz,n);
@@ -149,7 +156,7 @@ fn crowd_place_at(a:CrowdIn, time:f32, prev:bool)->CrowdPlace {
     // way depends on nothing but the place where it grew. How far is set by eye: a
     // twig of 1.5 m and 12 mm in 20 m/s bends by about half its length.
     let wind=length(a.breeze);
-    if wind>0. && (a.kind&256u)==0u && a.show.z<4. {
+    if wind>0. && (a.kind&(256u|8192u))==0u && a.show.z<4. {
         let own=6.2832*(a.dice.y*7.+a.more.z*13.);
         let out=length((a.position-vec3f(0.,a.hangs,0.))*scale);
         let yields=0.4*wind*wind/(wind*wind+290.)*out*saturate(out/1.5);

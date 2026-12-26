@@ -13,7 +13,7 @@ use oxel_ground_render::{
     crowd::{Coat, Copy, Corner, Joint, Level, Model, Pictures, Plot},
 };
 use oxel_plants::{
-    forest::{Canopy, Drawn, Held, looks},
+    forest::{Bow, Canopy, Drawn, Held, looks},
     grove::{Lush, Name, SIDE, Stem, Tile, corner, tile_of},
     math::{DQuat, DVec3, dvec3},
     sway::{Gusts, Sway, Swing},
@@ -96,6 +96,7 @@ struct Made {
     model: Model,
     coats: Vec<Coat>,
     sway: Sway,
+    bow: Bow,
     middle: f64,
 }
 /// What outlasts a wood: the shapes that the card has, for all who make more of them.
@@ -282,12 +283,14 @@ impl Made {
             levels,
             coats,
             sway,
+            bow,
             middle,
         } = class.draw(levels);
         Self {
             model: Model::new(&levels, rays),
             coats,
             sway,
+            bow,
             middle,
         }
     }
@@ -517,6 +520,7 @@ struct Shape {
     most: bool,
     finest: bool,
     sway: Sway,
+    bow: Bow,
     middle: f64,
 }
 /// The trees of a map as a crowd.
@@ -806,6 +810,7 @@ impl Grown {
                     model,
                     coats,
                     sway,
+                    bow,
                     middle,
                 } = *made;
                 if let Some(shape) = self.shapes.get_mut(&class) {
@@ -829,6 +834,7 @@ impl Grown {
                         most: levels == Levels::Most,
                         finest: false,
                         sway,
+                        bow,
                         middle,
                     };
                     self.shapes.insert(class, shape);
@@ -991,8 +997,18 @@ impl Grown {
         piece: &Drawn,
     ) -> Option<Arc<Plot>> {
         let class = Class::of(&piece.tree, piece.looks, moment.winter);
-        let (first, last) = (piece.links.first()?, piece.links.last()?);
         let shape = *self.shapes.get(&class)?;
+        // Along the stem of the shape that all trees of its class share.
+        let stretch = class.stretch(&piece.tree);
+        let [across, up] = stretch.map(f64::from);
+        let mut laid = piece.clone();
+        laid.lay(&shape.bow, [across, up]);
+        let piece = &laid;
+        let (first, last) = (piece.links.first()?, piece.links.last()?);
+        let middle = |second: bool, z: f64| {
+            let at = across * shape.bow.at(second, z / up);
+            [at.x as f32, at.z as f32]
+        };
         let foot = piece.origin.translated(first.at.to_array());
         let joint = |h: &Held| Joint {
             span: h.span.map(|v| v as f32),
@@ -1001,6 +1017,7 @@ impl Grown {
             keeps: (h.reach.iter().sum::<f64>() / (h.reach.len() as f64 * h.widest.max(1e-3)))
                 .min(1.) as f32,
             bow: h.bow.map(|b| [b.x as f32, b.z as f32]),
+            middles: [false, true].map(|second| h.span.map(|z| middle(second, z))),
             reach: h.widest as f32,
             press: h.press.map(|p| p.as_vec3().to_array()),
             // The sides are those of the world as it grew, the shape has a yaw.
@@ -1012,7 +1029,7 @@ impl Grown {
         let (sky, canopy) = home.map_or((1., Canopy::default()), |p| (p.sky, p.canopy));
         let mut copy = Copy {
             shape: shape.number,
-            size: class.stretch(&piece.tree),
+            size: stretch,
             laden: moment.laden,
             tint: 0.5,
             sky,

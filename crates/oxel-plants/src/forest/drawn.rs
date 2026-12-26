@@ -7,7 +7,7 @@ use crate::{
     math::*,
     roots::Path,
     shape::{
-        Detail, Dress, Part, Plate, Stand, Surface, Vertex, hash, mesh, plate, sawn, stem_radius,
+        Detail, Dress, Part, Plate, ROOT, SECOND, Stand, Surface, Vertex, hash, mesh, plate, sawn,
         wound,
     },
     species::Tree,
@@ -63,14 +63,14 @@ pub struct Drawn {
     pub asleep: bool,
     /// Its turn about the vertical when it still stood.
     pub yaw: f64,
-    /// How its lowest link is turned while the body is upright.
-    pub stood: DQuat,
+    /// How far it leaned as it grew, as a slope along X and Z. Its body is upright.
+    pub leans: [f64; 2],
 }
 /// All roots that leave a plate at one place, as one with their section.
 #[derive(Clone, Copy, Debug)]
 pub struct Root {
     /// Where it leaves the plate and which way it goes, m from the foot, in the axes in which it
-    /// grew. The lowest link carries it with its turn less `stood`.
+    /// grew. The body of the lowest link carries it.
     pub at: DVec3,
     pub out: DVec3,
     pub thick: f64,
@@ -107,9 +107,14 @@ pub struct Hinge {
 pub struct Held {
     /// Heights on the tree between which it lies.
     pub span: [f64; 2],
-    /// Where its lower end is, and how it turned since it stood as in the mesh.
+    /// Where its lower end is, and how it turned since it stood as in the mesh, see
+    /// [`Drawn::lay`].
     pub at: DVec3,
     pub turn: DQuat,
+    /// The same of the body, which grew upright, straight and with one stem.
+    pub body: (DVec3, DQuat),
+    /// 0 while it stands about as it grew, 1 once it leans far.
+    pub lies: f64,
     /// How much of the bow of the drawn stem is taken out at its lower end, m, and
     /// how much more with each metre. A stem that leans far is drawn as straight
     /// as the body is, or an oak would lie half a metre deep in the ground.
@@ -138,34 +143,41 @@ impl Held {
     }
 }
 
-/// Where the middle of the drawn stem is at even heights.
+/// Where the middles of the drawn stem and of its second leader are at even heights. They are
+/// the same where it has but one.
 #[derive(Clone, Copy, Debug)]
 pub struct Bow {
     high: f64,
-    at: [DVec3; Bow::MARKS],
+    at: [[DVec3; Bow::MARKS]; 2],
 }
 impl Bow {
-    const MARKS: usize = 17;
+    const MARKS: usize = 33;
     pub fn new(tree: &Tree, looks: u32) -> Self {
         let stand = Stand::new(tree, looks);
         let mark = |i| i as f64 / (Self::MARKS - 1) as f64 * tree.height;
-        let at = std::array::from_fn(|i| DVec3::from_array(stand.stem(mark(i))).with_y(0.));
+        let line = |second: bool| {
+            let at = |y| match second {
+                true => stand.second(y),
+                false => stand.stem(y),
+            };
+            std::array::from_fn(|i| DVec3::from_array(at(mark(i))).with_y(0.))
+        };
         Self {
             high: tree.height,
-            at,
+            at: [false, true].map(line),
         }
     }
-    fn at(&self, z: f64) -> DVec3 {
+    /// How far it is aside of the foot at a height, m.
+    pub fn at(&self, second: bool, z: f64) -> DVec3 {
+        let line = &self.at[usize::from(second)];
         let mark = (z / self.high).clamp(0., 1.) * (Self::MARKS - 1) as f64;
         let low = (mark as usize).min(Self::MARKS - 2);
-        self.at[low].lerp(self.at[low + 1], mark - low as f64)
+        line[low].lerp(line[low + 1], mark - low as f64)
     }
 }
 
 impl Piece {
     pub fn drawn(&self, slot: Slot) -> Drawn {
-        let yaw = DQuat::from_rotation_y(self.yaw);
-        let mut stood = yaw;
         let (mut ends, mut turns) = (self.body.joints(), self.body.turns());
         if let Some((next, long)) = &self.next {
             let share = self.owes / long;
@@ -182,19 +194,13 @@ impl Piece {
             // Straight from 70 degrees on, as it grew up to 20.
             let lean = (turn * DVec3::Y).y.clamp(-1., 1.).acos().to_degrees();
             let lies = ((lean - 20.) / 50.).clamp(0., 1.);
-            let lies = lies * lies * (3. - 2. * lies);
-            let [low, high] = span.map(|z| lies * self.bow.at(z));
-            // Upright bodies are drawn as they leaned when they grew.
-            let leans = leaning(self.leans.map(|v| (1. - lies) * v));
-            if l.from == self.body.links[0].from {
-                stood = leans * yaw;
-            }
-            let up = l.from * DVec3::Y;
             Held {
                 span,
-                at: *at + turn * (leans * up - up),
-                turn: turn * leans * yaw,
-                bow: [low, (high - low) / l.long],
+                at: *at,
+                turn,
+                body: (*at, turn),
+                lies: lies * lies * (3. - 2. * lies),
+                bow: [DVec3::ZERO; 2],
                 reach: l.limbs.reach,
                 widest: l.limbs.widest,
                 press: l.press,
@@ -224,7 +230,7 @@ impl Piece {
             slides: s.slides,
         };
         let strands = self.body.strands().iter().filter(|_| plate.is_some());
-        Drawn {
+        let mut drawn = Drawn {
             slot,
             name: self.name,
             tree: self.body.tree,
@@ -243,12 +249,49 @@ impl Piece {
             sways: self.felt(self.owes)[1],
             asleep: self.asleep,
             yaw: self.yaw,
-            stood,
-        }
+            leans: self.leans,
+        };
+        drawn.lay(&self.bow, [1.; 2]);
+        drawn
+    }
+}
+
+fn lay(links: &mut [Held], yaw: f64, leans: [f64; 2], bow: &Bow, [across, up]: [f64; 2]) {
+    let yaw = DQuat::from_rotation_y(yaw);
+    let top = links.last().map_or(0., |l| l.span[1]);
+    let mut below: Option<DVec3> = None;
+    for l in links {
+        let ((at, turn), [from, to]) = (l.body, l.span);
+        let (long, stands) = (to - from, 1. - l.lies);
+        let bows = l.span.map(|z| across * bow.at(false, z / up));
+        l.bow = [l.lies * bows[0], l.lies / long * (bows[1] - bows[0])];
+        let leans = leaning(leans.map(|v| stands * v));
+        // By how much its middle is beside that of the body.
+        let beside = |z: f64, bow: DVec3| {
+            let up = z * DVec3::Y;
+            turn * (leans * (up + yaw * (stands * bow)) - up)
+        };
+        let [low, high] = [beside(from, bows[0]), beside(to, bows[1])];
+        // It begins where the one below ends, also in a fold between one that stands and one
+        // that lies, and comes back to its body towards the top.
+        let gap = below.map_or(DVec3::ZERO, |b| b - low);
+        let back = (to - from) / (top - from).max(1e-9);
+        let way = high - low + long * (turn * DVec3::Y);
+        let [was, is] = [way, way - back * gap].map(|w| w.normalize_or(DVec3::Y));
+        l.turn = (DQuat::from_rotation_arc(was, is) * turn * leans * yaw).normalize();
+        l.at = at + low + gap - l.turn * (stands * bows[0]);
+        let end = l.at + l.turn * (long * DVec3::Y + stands * bows[1]);
+        below = Some(end - at - long * (turn * DVec3::Y));
     }
 }
 
 impl Drawn {
+    /// Lays the stem of a mesh along the body. That stem leans and winds as the tree grew, and is
+    /// straight once it lies, as the body is. `bow` belongs to the tree of the mesh, whose corners
+    /// are drawn so many times as far across and as high.
+    pub fn lay(&mut self, bow: &Bow, stretch: [f64; 2]) {
+        lay(&mut self.links, self.yaw, self.leans, bow, stretch);
+    }
     pub fn span(&self) -> [f64; 2] {
         let [first, last] = [0, self.links.len() - 1].map(|i| self.links[i].span);
         [first[0], last[1]]
@@ -277,25 +320,32 @@ impl Drawn {
         let to = if grew[1] { f64::INFINITY } else { high };
         let mut parts = mesh(&self.tree, self.looks, detail, dress);
         let stand = Stand::new(&self.tree, self.looks);
-        let middle = |y: f64| DVec3::from_array(stand.stem(y));
-        let radius = |y: f64| stem_radius(&stand, y);
+        let of = |second: bool, y: f64| {
+            let (middle, radius) = stand.leader_at(second, y);
+            (DVec3::from_array(middle), radius)
+        };
         let yaw = DQuat::from_rotation_y(self.yaw);
         for part in &mut parts {
-            let wood = part.material.surface == Surface::Bark;
-            for v in part.vertices.iter_mut().filter(|v| wood && v.limb == 0) {
+            let bark = part.material.surface == Surface::Bark;
+            let stem = |v: &Vertex| v.limb == SECOND || bark && v.limb == 0;
+            for v in part.vertices.iter_mut().filter(|v| stem(v)) {
                 // All of the stem beyond a cut shrinks to its edge.
                 let y = f64::from(v.hangs);
                 let edge = y.clamp(from, to);
                 if edge != y {
-                    let out = DVec3::from_array(v.position.map(f64::from)) - middle(y);
-                    let p = middle(edge) + radius(edge) / radius(y) * out;
+                    let [was, is] = [y, edge].map(|y| of(v.limb == SECOND, y));
+                    let out = DVec3::from_array(v.position.map(f64::from)) - was.0;
+                    let p = is.0 + is.1 / was.1 * out;
                     (v.position, v.hangs) = (p.as_vec3().to_array(), edge as f32);
                 }
             }
             let vertices = &part.vertices;
             let left = |f: &&[u32]| {
                 let v = [0, 1, 2].map(|k| &vertices[f[k] as usize]);
-                if wood && v[0].limb == 0 {
+                if v[0].limb == ROOT {
+                    return from <= 0.;
+                }
+                if stem(v[0]) {
                     return [from, to]
                         .into_iter()
                         .all(|e| v.iter().any(|v| v.hangs != e as f32));
@@ -323,17 +373,23 @@ impl Drawn {
             parts.extend(under);
         }
         for (end, z, up) in [(self.ends[0], low, false), (self.ends[1], high, true)] {
-            let mut face = match end {
-                Edge::Grown => continue,
-                Edge::Torn => wound(2. * radius(z), self.looks ^ u32::from(up)),
-                Edge::Sawn => sawn(2. * radius(z)),
-            };
-            for v in &mut face.vertices {
-                let turn = |[x, y, z]: [f32; 3]| if up { [x, y, z] } else { [x, -y, -z] };
-                let p = middle(z).as_vec3() + glam::Vec3::from_array(turn(v.position));
-                (v.position, v.normal, v.hangs) = (p.to_array(), turn(v.normal), z as f32);
+            for second in [false, true] {
+                if second && !stand.is_forked_at(z) {
+                    continue;
+                }
+                let (middle, radius) = of(second, z);
+                let mut face = match end {
+                    Edge::Grown => continue,
+                    Edge::Torn => wound(2. * radius, self.looks ^ u32::from(up)),
+                    Edge::Sawn => sawn(2. * radius),
+                };
+                for v in &mut face.vertices {
+                    let turn = |[x, y, z]: [f32; 3]| if up { [x, y, z] } else { [x, -y, -z] };
+                    let p = middle.as_vec3() + glam::Vec3::from_array(turn(v.position));
+                    (v.position, v.normal, v.hangs) = (p.to_array(), turn(v.normal), z as f32);
+                }
+                parts.push(face);
             }
-            parts.push(face);
         }
         parts.retain(|p| !p.indices.is_empty());
         parts
@@ -378,6 +434,65 @@ impl Drawn {
             position: at.as_vec3().to_array(),
             normal: normal.normalize_or_zero().as_vec3().to_array(),
             ..*v
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::species::*;
+
+    /// A crooked tree that leans by 14 degrees broke at a third of its height. Its stump stands
+    /// and its top lies: the drawn halves were 1.5 m apart.
+    #[test]
+    fn a_leaning_tree_stays_whole_in_a_fold() {
+        let tree = Tree::aged(&PINE, 60.);
+        let looks = crate::forest::PLAIN + 1;
+        let (bow, stand) = (Bow::new(&tree, looks), Stand::new(&tree, looks));
+        let cut = tree.height / 3.;
+        let middle = |z: f64| DVec3::from_array(stand.stem(z));
+        let fallen = DQuat::from_rotation_z(1.5);
+        for (over, lies) in [(DQuat::IDENTITY, 0.), (fallen, 0.5), (fallen, 1.)] {
+            let link = |span: [f64; 2], at, turn, lies| Held {
+                span,
+                at,
+                turn,
+                body: (at, turn),
+                lies,
+                bow: [DVec3::ZERO; 2],
+                reach: [0.; WAYS],
+                widest: 0.,
+                press: [DVec3::ZERO; WAYS],
+                hinge: None,
+            };
+            let high = 0.5 * (cut + tree.height);
+            let fold = cut * DVec3::Y;
+            let mut links = [
+                link([0., cut], DVec3::ZERO, DQuat::IDENTITY, 0.),
+                link([cut, high], fold, over, lies),
+                link(
+                    [high, tree.height],
+                    fold + (high - cut) * (over * DVec3::Y),
+                    over,
+                    lies,
+                ),
+            ];
+            lay(&mut links, 0.7, [0.25, 0.], &bow, [1.; 2]);
+            for w in links.windows(2) {
+                let z = w[0].span[1];
+                let [low, high] = [&w[0], &w[1]].map(|l| l.put(middle(z)));
+                assert!(low.distance(high) < 0.05, "{lies} at {z}: {low} {high}");
+            }
+            // It stands as it grew, and once it lies its tip is on the axis of the body. It may be
+            // drawn farther along that, by as much as the stump leans.
+            let root = links[0].turn * DVec3::Y;
+            assert!((root - leaning([0.25, 0.]) * DVec3::Y).length() < 1e-9);
+            let tip = links[2].put(middle(tree.height));
+            let axis = over * DVec3::Y;
+            let off = tip - fold - (tree.height - cut) * axis;
+            let aside = off.reject_from(axis).length();
+            assert!(lies < 1. || aside < 0.1 && off.length() < 2., "{off}");
         }
     }
 }

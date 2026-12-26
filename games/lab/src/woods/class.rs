@@ -7,10 +7,10 @@ use oxel_ground_render::{
 };
 use oxel_plants::{
     Species, Tree,
-    forest::PLAIN,
+    forest::{Bow, PLAIN},
     math::AIR,
     shape::{
-        Detail, Dress, Material, Part, Surface, Vertex, mesh,
+        Detail, Dress, Material, Part, ROOT, SECOND, Surface, Vertex, mesh,
         pictures::{BARK, LEAVES, Page},
     },
     sway::Sway,
@@ -18,9 +18,10 @@ use oxel_plants::{
 use std::collections::HashMap;
 
 /// Steps of height and of slenderness, as logarithms: a sixth up or down in height at most, a
-/// fifth across. A small tree may be stretched by a fourth, for nobody has seen how it grew,
-/// and a dead one by more, for each has broken in a way of its own. So may one that is crooked.
-const STEP: [[f64; 2]; 4] = [[0.3, 0.4], [0.45; 2], [0.7; 2], [0.7, 0.8]];
+/// fourth across. A small tree may be stretched by a fourth both ways, for nobody has seen how it
+/// grew, and a dead one by more, for each has broken in a way of its own. So may one that is
+/// crooked.
+const STEP: [[f64; 2]; 4] = [[0.3, 0.45], [0.45; 2], [0.7; 2], [0.7; 2]];
 /// Lower ones are small, m.
 const SMALL: f64 = 6.;
 /// So many of the looks of `forest::looks` are drawn for small trees.
@@ -69,7 +70,8 @@ impl Class {
                 (tree.height.ln() / steps[0]).round() as i32,
                 ((tree.height / tree.dbh).ln() / steps[1]).round() as i32,
             ],
-            tree.open > 0.5,
+            // Few are crooked, and those have the crown of one in a wood wherever they stand.
+            tree.open > 0.5 && size != 3,
             dead,
             match size {
                 0 | 3 => looks,
@@ -108,6 +110,7 @@ impl Class {
     pub fn draw(&self, wanted: Levels) -> Drawing {
         let (tree, looks, winter) = (self.tree(), self.key.5, self.key.6);
         let sheds = matches!(tree.kind.shape, "birch" | "oak" | "hazel");
+        let bow = Bow::new(&tree, looks);
         let mut coats = vec![];
         let mut level = |detail, until, whole, least| {
             // As much snow as it can hold. Less of it shows less.
@@ -116,7 +119,7 @@ impl Class {
                 snow: if winter { 0.12 } else { 0. },
             };
             let parts = mesh(&tree, looks, detail, dress);
-            let (corners, indices) = corners(&parts, &mut coats, true);
+            let (corners, indices) = corners(&parts, &mut coats, Some(&bow));
             Level {
                 corners,
                 indices,
@@ -139,6 +142,7 @@ impl Class {
             levels,
             coats,
             sway: Sway::of(&tree),
+            bow,
             middle: tree.wind(10., AIR)[1],
         }
     }
@@ -158,6 +162,7 @@ pub struct Drawing {
     pub levels: Vec<Level>,
     pub coats: Vec<Coat>,
     pub sway: Sway,
+    pub bow: Bow,
     /// Height of the middle of the crown, m.
     pub middle: f64,
 }
@@ -222,8 +227,13 @@ fn dice(n: u32) -> f32 {
     h = (h ^ (h >> 15)).wrapping_mul(0x85eb_ca6b);
     (h ^ (h >> 13)) as f32 / u32::MAX as f32
 }
-/// Cuts parts into their pieces. The first piece of the bark of a `tree` is its stem.
-pub fn corners(parts: &[Part], coats: &mut Vec<Coat>, tree: bool) -> (Vec<Corner>, Vec<u32>) {
+/// Cuts parts into their pieces. Those of a tree have the bow of its stem, along which that is
+/// cut off.
+pub fn corners(
+    parts: &[Part],
+    coats: &mut Vec<Coat>,
+    tree: Option<&Bow>,
+) -> (Vec<Corner>, Vec<u32>) {
     let (mut out, mut indices) = (Vec::new(), Vec::new());
     let pieces: Vec<_> = parts.iter().map(pieces).collect();
     let count = |piece: &Vec<usize>| piece.iter().max().map_or(0, |n| n + 1);
@@ -268,25 +278,30 @@ pub fn corners(parts: &[Part], coats: &mut Vec<Coat>, tree: bool) -> (Vec<Corner
             *n += 1.;
         }
         let first = out.len() as u32;
-        let soil = !tree && surface == Surface::Soil;
+        let soil = tree.is_none() && surface == Surface::Soil;
         let corner = |v: &Vertex, k: usize| {
-            let core = tree && number == 0 && k == 0 && surface == Surface::Bark;
+            let second = v.limb == SECOND;
+            let core = tree.filter(|_| second || number == 0 && k == 0 && surface == Surface::Bark);
+            let firm = tree.is_some() && v.limb == ROOT;
             let (sum, n) = middle[k];
             // A card, or a flake, which is one triangle.
             let sheet = cut || n < 4.;
-            let still = core || !tree;
+            let still = core.is_some() || tree.is_none();
             // The soil between the roots of a plate shrinks as it is lost, snow on a leaf as it
             // melts. Single clods fall off.
             let shrinks = soil && v.limb == 0;
             let lies = surface == Surface::Snow || shrinks;
             Corner {
                 position: v.position,
-                arm: if shrinks {
-                    v.position
-                } else if still {
-                    [0.; 3]
-                } else {
-                    std::array::from_fn(|i| v.position[i] - sum[i] / n)
+                arm: match core {
+                    Some(bow) => {
+                        let [x, y, z] = v.position;
+                        let middle = bow.at(second, f64::from(y)).as_vec3();
+                        [x - middle.x, 0., z - middle.z]
+                    }
+                    _ if shrinks => v.position,
+                    _ if still => [0.; 3],
+                    _ => std::array::from_fn(|i| v.position[i] - sum[i] / n),
                 },
                 rank: match () {
                     () if still => 0.,
@@ -301,19 +316,21 @@ pub fn corners(parts: &[Part], coats: &mut Vec<Coat>, tree: bool) -> (Vec<Corner
                 cut,
                 hangs: v.hangs,
                 flutter: v.flutter,
-                limb: if still && !(soil && v.limb > 0) {
+                limb: if firm || still && !(soil && v.limb > 0) {
                     0.
                 } else {
                     dice(u32::from(v.limb) + 0x1_0000)
                 },
                 coat,
-                core,
+                core: core.is_some(),
+                second,
+                firm,
                 lies,
             }
         };
         out.extend(part.vertices.iter().zip(piece).map(|(v, &k)| corner(v, k)));
         indices.extend(part.indices.iter().map(|i| i + first));
-        if tree && number == 0 {
+        if tree.is_some() && number == 0 {
             skirt(&mut out, &mut indices, first as usize);
         }
     }
@@ -366,7 +383,7 @@ fn pieces(part: &Part) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use oxel_plants::species::*;
+    use oxel_plants::{shape::Stand, species::*};
 
     #[test]
     fn a_class_is_near_all_of_its_trees() {
@@ -377,7 +394,7 @@ mod tests {
                 let most = if tree.height < SMALL {
                     [0.26; 2]
                 } else {
-                    [0.17, 0.23]
+                    [0.17, 0.26]
                 };
                 assert!(
                     (up - 1.).abs() < most[0] && (across / up - 1.).abs() < most[1],
@@ -453,10 +470,38 @@ mod tests {
             }
         }
     }
+    /// A second top was a limb once: it waved in the wind as a twig does, and went as soon as
+    /// limbs broke. Where a stem is cut, all beyond it goes to the middle of that place.
+    #[test]
+    fn a_second_top_is_as_firm_as_the_stem() {
+        for kind in [&SPRUCE, &PINE, &BIRCH, &OAK] {
+            let tree = Tree::aged(kind, 60.);
+            let class = Class::of(&tree, PLAIN, false);
+            let stand = Stand::new(&class.tree(), PLAIN);
+            let [from, to] = stand.forks().expect("this look is forked");
+            for levels in [Levels::Finest, Levels::Most] {
+                let drawing = class.draw(levels);
+                for level in &drawing.levels {
+                    let second: Vec<_> = level.corners.iter().filter(|c| c.second).collect();
+                    let high = |c: &&&Corner| f64::from(c.position[1]) > 0.5 * (from + to);
+                    assert!(second.iter().filter(high).count() > 0, "{}", kind.name);
+                    for c in level.corners.iter().filter(|c| c.core) {
+                        assert!(c.limb == 0. && c.rank == 0., "{c:?}");
+                        // The foot is wider.
+                        let round = f64::from(c.arm[0].hypot(c.arm[2]));
+                        let thin = c.position[1] < 1. || round < 0.7 * class.tree().dbh;
+                        assert!(thin, "{}: {c:?}", kind.name);
+                    }
+                    assert!(level.corners.iter().all(|c| !c.firm || c.limb == 0.));
+                }
+            }
+        }
+    }
     /// Or the thin ones would be left with their lower ends in the air.
     #[test]
     fn thick_limbs_go_last() {
         for kind in [&SPRUCE, &PINE, &BIRCH, &OAK, &HAZEL] {
+            let bow = Bow::new(&Tree::aged(kind, 60.), 3);
             let parts = mesh(
                 &Tree::aged(kind, 60.),
                 3,
@@ -466,12 +511,12 @@ mod tests {
                     snow: 0.,
                 },
             );
-            let (corners, _) = corners(&parts, &mut vec![], true);
+            let (corners, _) = corners(&parts, &mut vec![], Some(&bow));
             // Stem, skirt, thick limbs and thin ones come in this order. What is a single
             // triangle grows.
             let ranks: Vec<f32> = corners
                 .iter()
-                .filter(|c| !c.core && !c.grows)
+                .filter(|c| !c.core && !c.grows && !c.firm)
                 .map(|c| c.rank)
                 .collect();
             assert!(ranks.len() > 100 && ranks.is_sorted(), "{}", kind.name);
@@ -491,7 +536,7 @@ mod tests {
                 .collect();
             let of = pieces(&snow[0]);
             let ridge = |k: usize| of.iter().filter(|&&p| p == of[k]).take(7).count() == 6;
-            let (corners, _) = super::corners(&snow, &mut vec![], true);
+            let (corners, _) = super::corners(&snow, &mut vec![], Some(&bow));
             let ranks: Vec<f32> = (0..of.len())
                 .filter(|&k| ridge(k))
                 .map(|k| corners[k].rank)
