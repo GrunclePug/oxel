@@ -299,7 +299,11 @@ mod tests {
                 None,
                 None,
             ),
-            ("crates/oxel-ground-render/shaders/solids.wgsl", None, None),
+            (
+                "crates/oxel-ground-render/shaders/solids.wgsl",
+                None,
+                Some("@fragment fn solid_glass_fs"),
+            ),
             ("crates/oxel-ground-render/shaders/crowd.wgsl", None, None),
             (
                 "crates/oxel-ground-render/shaders/globe_land.wgsl",
