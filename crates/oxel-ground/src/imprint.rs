@@ -701,13 +701,28 @@ impl Imprints {
             gone[1] * forward[0] - gone[0] * forward[1],
         ]);
         let mut print = std::mem::take(&mut self.box_print);
+        // Also the texels of which it covers less than their middle.
+        let wide = Rect {
+            half: half.map(|v| v + 0.5 * TEXEL),
+            ..to
+        };
         print.paint(
-            &Way::new(&[Rect { centre: from, ..to }, to], 0, 0.5 * TEXEL),
+            &Way::new(
+                &[
+                    Rect {
+                        centre: from,
+                        ..wide
+                    },
+                    wide,
+                ],
+                0,
+                0.,
+            ),
             true,
             |way, texel| {
-                Some(way.share(texel))
-                    .filter(|s| *s > 0.)
-                    .map(|s| ([s, 0., 0.], [0.; 2]))
+                let inside = swept(way.at_end(texel), half, [gone[1], gone[0]]);
+                let share = (0.5 + inside / TEXEL).clamp(0., 1.);
+                (share > 0.).then_some(([share, 0., 0.], [0.; 2]))
             },
         );
         self.press(sheet, &print, |old, ([share, ..], _)| {
@@ -855,6 +870,29 @@ fn roll(
         (lip.is_some() || tread.is_some()).then_some((tread.unwrap_or_default(), beside))
     };
     out.paint(&way, gone, print);
+}
+
+/// How far a rectangle had a point inside at most while it came by `way` to where it is
+/// now, metres, or below zero how far beside it. The point is seen from its middle there,
+/// across and along as the rest.
+fn swept([a, b]: [f64; 2], [half, long]: [f64; 2], [across, along]: [f64; 2]) -> f64 {
+    // The distances from its four sides change evenly. The least of them is greatest at
+    // an end of the way or where two of them are the same.
+    let turns = [
+        0.,
+        1.,
+        -a / across,
+        -b / along,
+        (half - a - long + b) / (across - along),
+        (half - a - long - b) / (across + along),
+        (long - b - half - a) / (across + along),
+        (long + b - half - a) / (across - along),
+    ];
+    turns
+        .into_iter()
+        .filter(|back| (0. ..=1.).contains(back))
+        .map(|back| (half - (a + back * across).abs()).min(long - (b + back * along).abs()))
+        .fold(f64::NEG_INFINITY, f64::max)
 }
 
 /// What a wheel makes of a texel: how high it is then, and how much it is marked.

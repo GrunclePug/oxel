@@ -328,6 +328,208 @@ fn a_rim_that_runs_across_the_grid_has_no_steps() {
     }
 }
 
+/// Places along an outline and the way out of it there, metres.
+type Outline = Vec<([f64; 2], [f64; 2])>;
+/// Along the sides of a box that is turned by `turn`, but for its corners.
+fn sides([length, width]: [f64; 2], turn: f64) -> Outline {
+    let (sin, cos) = turn.sin_cos();
+    let place = |ahead: f64, aside: f64| [ahead * sin + aside * cos, ahead * cos - aside * sin];
+    (-100..=100)
+        .flat_map(|k| {
+            let k = f64::from(k) / 100.;
+            let [ahead, aside] = [length, width].map(|v| k * (0.5 * v - 0.02));
+            [
+                (place(ahead, 0.5 * width), place(0., 1.)),
+                (place(0.5 * length, aside), place(1., 0.)),
+            ]
+        })
+        .collect()
+}
+/// How much a texel counts so many texels away: a quadratic spline, whose slope has no
+/// jumps. `print_texels` in `surface.wgsl` has the same.
+fn spline(away: f64) -> f64 {
+    let d = away.abs();
+    if d < 0.5 {
+        0.75 - d * d
+    } else {
+        0.5 * (1.5 - d).max(0.).powi(2)
+    }
+}
+
+/// Height of a print as a picture from close up shows it, metres.
+fn close_up(im: &Imprints, at: Location) -> f64 {
+    let [cx, cz] = texel_of(at);
+    let near = (-1..=1).flat_map(|z| (-1..=1).map(move |x| [cx + x, cz + z]));
+    near.map(|[x, z]| {
+        const N: i128 = IMPRINT_TEXELS as i128;
+        let [dx, _, dz] = Location::at_cell(x.div_euclid(N), z.div_euclid(N)).relative_to(at);
+        let weight =
+            [(dx, x), (dz, z)].map(|(d, t)| spline(d / TEXEL + t.rem_euclid(N) as f64 + 0.5));
+        weight[0] * weight[1] * f64::from(texel(im, x, z).height())
+    })
+    .sum()
+}
+/// Where the ground stands halfway from its `level` down to the middle of a print, in mm
+/// beyond where it should, from the least to the most.
+fn strays(im: &Imprints, middle: Location, level: f64, outline: &Outline, beyond: f64) -> [f64; 2] {
+    let height = |[x, z]: [f64; 2]| close_up(im, middle.translated([x, 0., z]));
+    let half = 0.5 * (level + height([0.; 2]));
+    assert!(
+        half < level - 1e-3,
+        "a print down to {} m",
+        2. * half - level
+    );
+    let off = outline.iter().map(|&([x, z], [nx, nz])| {
+        let (mut inside, mut beside) = (-0.016, 0.016);
+        for _ in 0..10 {
+            let s = 0.5 * (inside + beside);
+            if height([x + s * nx, z + s * nz]) < half {
+                inside = s;
+            } else {
+                beside = s;
+            }
+        }
+        1e3 * (inside - beyond)
+    });
+    off.fold([f64::MAX, f64::MIN], |[a, b], v| [a.min(v), b.max(v)])
+}
+fn plain() -> Domain {
+    Domain::new_empty(|_: [f64; 2]| crate::Column {
+        soil: [0., 0., 0.6, 0.],
+        ..Default::default()
+    })
+}
+
+/// Texels were cut hard where a wall ran through them, and a sole had stairs of 9 mm.
+#[test]
+fn the_edge_of_a_sole_is_as_smooth_as_the_sole() {
+    let mut d = plain();
+    let soil = Response { rim: 0., ..DIRT };
+    let (box_, round) = ([0.28, 0.1], 0.043);
+    let turned = |turn: f64| {
+        let (sin, cos) = f64::sin_cos(turn);
+        let shape = move |ahead: f64, aside: f64| {
+            let [a, b] = [cos * ahead + sin * aside, cos * aside - sin * ahead];
+            (a.abs() <= 0.5 * box_[0] && b.abs() <= 0.5 * box_[1]).then_some([0.; 2])
+        };
+        Underside::new([[-0.16, 0.16]; 2], shape)
+    };
+    let disc = Underside::new([[-round, round]; 2], |a, b| {
+        (a.hypot(b) <= round).then_some([0.; 2])
+    });
+    let circle: Outline = (0..360)
+        .map(|k| f64::from(k).to_radians().sin_cos())
+        .map(|(x, z)| ([round * x, round * z], [x, z]))
+        .collect();
+    let area = box_[0] * box_[1];
+    let mut shapes = vec![("disc".to_string(), disc, 0., circle, PI * round * round)];
+    for turn in [0.05_f64, 0.4, 0.8] {
+        let block = Underside::block(box_[0], box_[1]);
+        shapes.push((
+            format!("block at {turn}"),
+            block,
+            turn,
+            sides(box_, turn),
+            area,
+        ));
+        shapes.push((
+            format!("box at {turn}"),
+            turned(turn),
+            0.,
+            sides(box_, turn),
+            area,
+        ));
+    }
+    // Each also stands on what something wider has pressed in before.
+    let slab = Underside::block(0.6, 0.6);
+    let middle = Location::new(0.5, 0., 0.7);
+    let level = d.bed.map.full(middle.cell).env.water.bed;
+    let mut press = |im: &mut Imprints, wheel, shape: &Underside, turn: f64, deep: f64, time| {
+        let mut centre = middle;
+        centre.local[1] = level - deep;
+        let contact = Contact {
+            wheel: Some(wheel),
+            normal: [0., 1., 0.],
+            forward: [turn.sin(), 0., turn.cos()],
+            normal_load: 800.,
+            ..Default::default()
+        };
+        std::mem::swap(im, &mut d.bed.map.imprints);
+        assert!(Imprints::note_shape(&mut d.bed.map, contact, centre, shape));
+        std::mem::swap(im, &mut d.bed.map.imprints);
+        im.update(&d.bed.map, |_| None, |_| soil, [time, 1. / 60.], 0.);
+    };
+    let volume = |im: &Imprints| {
+        let all: f64 = texels(im).iter().map(|t| f64::from(t.height())).sum();
+        -all * TEXEL * TEXEL
+    };
+    for (name, shape, turn, outline, area) in shapes {
+        // Less than a millimetre in a tick is not drawn at once.
+        for (depth, ticks, older) in [
+            (0.004, 1, 0.),
+            (0.01, 1, 0.),
+            (0.01, 8, 0.),
+            (0.022, 5, 0.),
+            (0.004, 3, 0.01),
+        ] {
+            let mut im = Imprints::default();
+            if older > 0. {
+                press(&mut im, 8, &slab, 0., older, 0.);
+            }
+            let before = volume(&im);
+            for k in 1..=ticks {
+                let k = f64::from(k);
+                let deep = older + depth * k / f64::from(ticks);
+                press(&mut im, 9, &shape, turn, deep, k);
+            }
+            // The wall is steep, but not upright.
+            let foot = depth / soil.wall;
+            let [least, most] = strays(&im, middle, -older, &outline, 0.5 * foot);
+            assert!(
+                least > -1.2 && most < 1.2 && most - least < 1.5,
+                "{name}, {depth} m in {ticks} ticks, {older} m down: the edge strays from {least:.1} to {most:.1} mm"
+            );
+            let around = if name == "disc" {
+                2. * PI * round
+            } else {
+                2. * (box_[0] + box_[1])
+            };
+            let part = (volume(&im) - before) / (depth * (area + 0.5 * foot * around));
+            assert!(
+                (part - 1.).abs() < 0.03,
+                "{name}, {depth} m in {ticks} ticks, {older} m down: {part} of its volume"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_part_of_the_hull_leaves_smooth_edges_on_all_four_sides() {
+    let d = plain();
+    let size = [0.3, 0.12];
+    for turn in [0.05_f64, 0.4, 0.8] {
+        let mut im = Imprints::default();
+        let middle = Location::at_cell(1 << 60, 3).translated([0.05, 0., 0.02]);
+        let contact = Contact {
+            wheel: None,
+            normal: [0., 1., 0.],
+            forward: [turn.sin(), 0., turn.cos()],
+            normal_load: 6000.,
+            length: size[0],
+            width: size[1],
+            dt: 1. / 60.,
+            ..Default::default()
+        };
+        im.note(contact, Rolling::default(), middle, 1. / 60., None);
+        im.update(&d.bed.map, |_| None, |_| DIRT, [0., 1. / 60.], 0.);
+        let [least, most] = strays(&im, middle, 0., &sides(size, turn), 0.);
+        assert!(
+            least > -1.2 && most < 1.2,
+            "at {turn} rad the edge strays from {least:.1} to {most:.1} mm"
+        );
+    }
+}
+
 #[test]
 fn a_slide_a_turn_on_the_spot_and_a_hop_leave_the_same_at_any_step() {
     let d = crate::divide::open(Scenario::ProvingGround, 42);

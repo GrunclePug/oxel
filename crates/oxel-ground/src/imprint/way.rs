@@ -602,13 +602,23 @@ impl Over<'_> {
         }
         None
     }
+    /// Where the middle of a texel of the row lies across and along the patch at the end
+    /// of its way, metres.
+    pub fn at_end(&self, texel: usize) -> [f64; 2] {
+        let leg = self.way.legs.last().expect("a way has a leg");
+        leg.seen(self.point(texel)).map(|c| value(c, 1.))
+    }
+    /// The middle of a texel of the row, in metres from the origin of the way.
+    fn point(&self, texel: usize) -> [f64; 2] {
+        [
+            self.first[0] + texel as f64 * TEXEL,
+            self.first[1] + self.row * TEXEL,
+        ]
+    }
     /// How far the patch got into a texel of the row from its side, as a share of it. So
     /// an edge that runs across the grid has no steps.
     pub fn share(&self, texel: usize) -> f64 {
-        let point = [
-            self.first[0] + texel as f64 * TEXEL,
-            self.first[1] + self.row * TEXEL,
-        ];
+        let point = self.point(texel);
         let depth = self
             .legs
             .iter()
