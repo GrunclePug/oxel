@@ -118,14 +118,12 @@ pub fn raft_under_sail(bench: &mut Bench) {
         leans += -(it.state(&world).1 * V::Z).y * part;
     }
     // From a flat plate to half of a hollow ball that is open to the wind.
-    bench
-        .within(
-            "sail: drag over the head of the wind on its shadow",
-            "1",
-            pull / shadow,
-            1.1..=1.5,
-        )
-        .gap("each point drags by its own slope, so a deep belly catches too little");
+    bench.within(
+        "sail: drag over the head of the wind on its shadow",
+        "1",
+        pull / shadow,
+        1.1..=1.5,
+    );
     // A block six times as long as it is thick, with its image in the surface.
     let push = pull + hull / FIRST * (1. - goes / it.blows).powi(2);
     bench

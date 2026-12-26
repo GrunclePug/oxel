@@ -101,10 +101,22 @@ impl Solid {
             self.turned * self.turn.as_quat(),
         )
     }
+    /// Its way since the tick began and how it has turned, `h` seconds from now.
+    fn after(&self, h: f32) -> (Vec3A, Quat) {
+        let turn = Quat::from_scaled_axis((self.spin * h).into());
+        (self.gone + self.speed * h, (turn * self.turned).normalize())
+    }
     /// The body goes on for `h` seconds.
     pub fn go(&mut self, h: f32) {
-        self.gone += self.speed * h;
-        self.turned = (Quat::from_scaled_axis((self.spin * h).into()) * self.turned).normalize();
+        (self.gone, self.turned) = self.after(h);
+    }
+    /// Where [`Solid::pose`] will be if it goes on for `h` seconds.
+    pub fn pose_after(&self, mid: DVec3, h: f32) -> (Vec3A, Quat) {
+        let (gone, turned) = self.after(h);
+        (
+            (self.at - mid).as_vec3a() + gone,
+            turned * self.turn.as_quat(),
+        )
     }
     /// How far a push at a place on it moves that place at most, 1/kg.
     pub fn gives(&self, arm: Vec3A) -> f32 {
@@ -145,20 +157,24 @@ pub struct Relief {
     pub heights: Vec<f32>,
 }
 impl Relief {
-    /// How far a place is above it, and the way out.
+    /// How far a place is above it, and the way out. A single row of heights goes on
+    /// level to both sides. Without any there is no ground.
     pub fn gap(&self, p: Vec3A) -> (f32, Vec3A) {
-        let rows = self.heights.len() / self.wide;
+        let rows = self.heights.len().checked_div(self.wide).unwrap_or(0);
+        if rows == 0 {
+            return (f32::INFINITY, Vec3A::Y);
+        }
         let split = |x: f32, corner: f32, n: usize| {
             let x = ((x - corner) / self.cell).clamp(0., n as f32 - 1.);
-            let whole = (x as usize).min(n - 2);
-            (whole, x - whole as f32)
+            let whole = (x as usize).min(n.saturating_sub(2));
+            ([whole, (whole + 1).min(n - 1)], x - whole as f32)
         };
-        let ((i, s), (j, t)) = (
+        let (([i, k], s), ([j, l], t)) = (
             split(p.x, self.corner[0], self.wide),
             split(p.z, self.corner[1], rows),
         );
         let at = |i: usize, j: usize| self.heights[j * self.wide + i];
-        let [a, b, c, d] = [at(i, j), at(i + 1, j), at(i, j + 1), at(i + 1, j + 1)];
+        let [a, b, c, d] = [at(i, j), at(k, j), at(i, l), at(k, l)];
         let (low, high) = (a + (b - a) * s, c + (d - c) * s);
         let along = (b - a) * (1. - t) + (d - c) * t;
         let n = Vec3A::new(-along, self.cell, low - high).normalize();
@@ -167,7 +183,8 @@ impl Relief {
 }
 impl Form {
     /// How far a place is outside, and which way out is. Edges are round by
-    /// `round`, which lets cloth slip over them.
+    /// `round`, which lets cloth slip over them. A body thinner than that has rounder
+    /// edges than it has room for, so its own half thickness is the most.
     pub fn gap(&self, p: Vec3A, round: f32) -> (f32, Vec3A) {
         let from = |core: Vec3A, inside: (f32, Vec3A), radius: f32| {
             let off = p - core;
@@ -184,6 +201,7 @@ impl Form {
             Form::Relief(r) => r.gap(p),
             Form::Ball(r) => from(Vec3A::ZERO, (0., Vec3A::Y), *r),
             Form::Box(half) => {
+                let round = round.min(half.min_element().max(0.));
                 let core = *half - round;
                 let near = p.clamp(-core, core);
                 let out = p.abs() - core;
@@ -200,6 +218,7 @@ impl Form {
             }
             Form::Capsule(r, half) => from(Vec3A::Y * p.y.clamp(-half, *half), (0., Vec3A::X), *r),
             Form::Cylinder(r, half) => {
+                let round = round.min(r.min(*half).max(0.));
                 let (r, half) = (r - round, half - round);
                 let flat = Vec3A::new(p.x, 0., p.z);
                 let wide = flat.length();
@@ -213,6 +232,7 @@ impl Form {
                 };
                 from(near, inside, round)
             }
+            Form::Hull(sides, _) if sides.is_empty() => (f32::INFINITY, Vec3A::Y),
             Form::Hull(sides, _) => sides.iter().map(|(n, out)| (n.dot(p) - out, *n)).fold(
                 (f32::NEG_INFINITY, Vec3A::Y),
                 |a, b| if b.0 > a.0 { b } else { a },
@@ -362,7 +382,7 @@ impl Form {
 }
 
 /// Shares in the place of a triangle that is nearest to `p`, all from corner a.
-fn shares(p: Vec3A, ab: Vec3A, ac: Vec3A) -> Vec3A {
+pub(crate) fn shares(p: Vec3A, ab: Vec3A, ac: Vec3A) -> Vec3A {
     let (aa, bb, ab_ac) = (ab.dot(ab), ac.dot(ac), ab.dot(ac));
     let (x, y) = (ab.dot(p), ac.dot(p));
     let den = (aa * bb - ab_ac * ab_ac).max(1e-20);
@@ -389,14 +409,38 @@ const ROUNDS: usize = 2;
 /// Solves all contacts. `touches` come with the loads of the last step, in N, and
 /// leave with those of this one. `go` is moved along.
 pub fn solve(touches: &mut [Touch], go: &mut Trio, light: &[f32], solids: &mut [Solid], h: f32) {
+    solve_with(touches, go, light, solids, h, &mut vec![]);
+}
+/// The same with room to work in, for who solves in every step.
+pub fn solve_with(
+    touches: &mut [Touch],
+    go: &mut Trio,
+    light: &[f32],
+    solids: &mut [Solid],
+    h: f32,
+    gives: &mut Vec<f32>,
+) {
+    solve_with_rounds(touches, go, light, solids, h, ROUNDS, gives);
+}
+/// The same with a configurable sweep count.
+pub fn solve_with_rounds(
+    touches: &mut [Touch],
+    go: &mut Trio,
+    light: &[f32],
+    solids: &mut [Solid],
+    h: f32,
+    rounds: usize,
+    gives: &mut Vec<f32>,
+) {
     let hh = h * h;
     for t in &mut *touches {
         (t.load, t.rub) = (t.load * hh, t.rub * hh);
         t.push(t.normal * t.load + t.rub, go, light, solids);
     }
-    let gives: Vec<f32> = touches.iter().map(|t| t.gives(light, solids)).collect();
-    for _ in 0..ROUNDS {
-        for (t, give) in touches.iter_mut().zip(&gives) {
+    gives.clear();
+    gives.extend(touches.iter().map(|t| t.gives(light, solids)));
+    for _ in 0..rounds.max(1) {
+        for (t, give) in touches.iter_mut().zip(&*gives) {
             if *give <= 0. {
                 continue;
             }

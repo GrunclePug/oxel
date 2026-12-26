@@ -11,7 +11,7 @@
 //! time, however fast both moved together. A pair that gets no plane is too far
 //! apart for what the two moved against each other.
 use crate::sheet::Sheet;
-use crate::touch::{NONE as NOBODY, Touch};
+use crate::touch::{NONE as NOBODY, Touch, shares};
 use crate::wide::{Job, N, Plain, Trio, Way, Wide, each, with};
 use glam::{DVec3, Vec3A};
 
@@ -214,6 +214,8 @@ impl Pairs {
 #[derive(Clone, Debug)]
 pub struct Near {
     wide: usize,
+    /// Number of columns if wrapped along warp, or 0 for open sheets.
+    wrap_u: usize,
     cells: Vec<Cell>,
     /// Corners of the cells once more, by corner.
     corners: [Vec<u32>; 4],
@@ -260,7 +262,14 @@ pub struct Near {
     count: f32,
     list: Vec<(u32, f32)>,
     active: Vec<(u8, u32)>,
+    /// Room for the pairs that the gate finds and for loads that are kept.
+    wrongs: Vec<(u8, u32)>,
+    loaded: Vec<(u64, Load)>,
     pub tally: Tally,
+    /// Whether layers feel each other. Straps and cloth far away can do without, and
+    /// then may go through themselves. Set it between ticks, and back only while the
+    /// cloth crosses itself nowhere: the gate keeps it as it finds it.
+    pub enabled: bool,
     /// After how many turns it no longer looks for how far stopped points may go.
     pub turns: usize,
 }
@@ -284,7 +293,7 @@ pub struct Tally {
 #[inline(always)]
 fn pick<W: Wide>(from: &[f32], at: &[u32]) -> W {
     let at: &[u32; N] = at[..N].try_into().expect("one for each lane");
-    W::of(at.map(|k| from[k as usize]))
+    W::of(each!(8, i => from[at[i] as usize]))
 }
 #[inline(always)]
 fn way<W: Wide>(from: &Trio, at: &[u32]) -> Way<W> {
@@ -356,13 +365,17 @@ fn edge_edge<W: Wide>(a: Edge<W>, c: Edge<W>) -> (W, W, Way<W>) {
     let s = clamp((uv * t - ur) * a.2);
     (s, t, r + a.1 * s - c.1 * t)
 }
-#[inline(always)]
-fn shares<W: Wide>(kind: usize, [a, b, c, d]: [Way<W>; 4]) -> ([W; 4], Way<W>) {
-    if kind == 0 {
-        on_side(a, [edge(b, c), edge(b, d), edge(c, d)])
-    } else {
-        on_edge(edge(a, b), edge(c, d))
-    }
+/// The way from the second of two edges to the first where they are nearest, for one
+/// pair: `r` from where the second begins to where the first does, `u` and `v` along them.
+fn between(r: Vec3A, u: Vec3A, v: Vec3A) -> Vec3A {
+    let (uu, vv) = (u.dot(u).max(1e-20), v.dot(v).max(1e-20));
+    let (uv, ur, vr) = (u.dot(v), u.dot(r), v.dot(r));
+    // Shares of 1, whatever the lengths.
+    let den = (1. - uv * uv / (uu * vv)).max(1e-6);
+    let s = ((uv * vr / (uu * vv) - ur / uu) / den).clamp(0., 1.);
+    let t = ((uv * s + vr) / vv).clamp(0., 1.);
+    let s = ((uv * t - ur) / uu).clamp(0., 1.);
+    r + u * s - v * t
 }
 /// Shares of the four points of a pair, below 0 for the second, and the way
 /// between them.
@@ -465,7 +478,7 @@ struct Parts<W>(Way<W>, [[Edge<W>; 3]; 2], [Edge<W>; 3], Way<W>);
 #[inline(always)]
 fn parts<W: Wide>(near: &Near, ids: &[u32; N]) -> Parts<W> {
     let [a, b, c, d] =
-        each!(4, c => four::<W>(&near.was, &ids.map(|k| near.corners[c][k as usize])));
+        each!(4, c => four::<W>(&near.was, &each!(8, i => near.corners[c][ids[i] as usize])));
     let (other, zero) = (pick::<W>(&near.other, ids), W::all(0.));
     let (first, second) = (d.below(other, zero, c), b.below(other, zero, a));
     let (ab, ad) = (edge(a, b), edge(a, d));
@@ -633,7 +646,7 @@ impl Job for Wrong<'_> {
                 } else {
                     on[0].min(on[1]) - on[2].max(on[3])
                 };
-                let least = least(W::read(&p.gap, k), floor) - W::all(5e-7);
+                let least = unsure(least(W::read(&p.gap, k), floor));
                 let mut wrong = bits(apart, least);
                 while wrong != 0 {
                     let i = wrong.trailing_zeros();
@@ -654,6 +667,14 @@ const FLOOR: f32 = 0.1;
 #[inline(always)]
 fn least<W: Wide>(gap: W, floor: f32) -> W {
     W::all(floor).min((gap * W::all(0.5)).max(gap.min(W::all(0.1 * floor))))
+}
+
+/// How near a pair has to seem before it counts as nearer than `least`, for what f32
+/// may be wrong by. Never 0 or less, or layers that lie closer than that would pass
+/// through each other unseen.
+#[inline(always)]
+fn unsure<W: Wide>(least: W) -> W {
+    (least - W::all(5e-7)).max(least * W::all(0.5))
 }
 
 /// Whether each point is still as near to where it was at the last search as the
@@ -698,29 +719,80 @@ impl Near {
             cells[to(k) as usize].has |= (*m > 0.) as u8;
         }
         let mut area = 0.;
-        for t in sheet.triangles() {
-            let [a, b, c] = t.map(|k| sheet.flat[k].expect("a triangle has all of its corners"));
-            area += 0.5 * (b - a).perp_dot(c - a).abs();
-            let i = t.iter().map(|k| k % nu).min().expect("three corners");
-            let j = t.iter().map(|k| k / nu).min().expect("three corners");
-            let corner = |k: usize| [0, 1, 3, 2][k % nu - i + 2 * (k / nu - j)];
-            let has = t.map(corner);
-            let cell = &mut cells[j * wide + i];
-            for (k, c) in t.iter().zip(has) {
-                cell.at[c] = to(*k);
-            }
-            // The corner that this triangle lacks says which one it is.
-            let lacks = 6 - has.iter().sum::<usize>();
-            cell.other = lacks % 2 == 0;
-            cell.has |= if lacks > 1 { 2 } else { 4 } | 32;
-            for (p, q) in [(0, 1), (1, 2), (2, 0)] {
-                let (p, q) = (t[p].min(t[q]), t[p].max(t[q]));
-                if q == p + 1 {
-                    cells[to(p) as usize].has |= 8;
-                    cells[to(p) as usize].at[1] = to(q);
-                } else if q == p + nu {
-                    cells[to(p) as usize].has |= 16;
-                    cells[to(p) as usize].at[3] = to(q);
+        let [cu, cv] = sheet.cell_count();
+        let mut cell_size = vec![0.; n + N];
+        for j in 0..cv {
+            for i in 0..cu {
+                let (rises, halves) = sheet.halves(i, j);
+                let ids = sheet.corners(i, j);
+                let local = [
+                    (i as isize, j as isize),
+                    (i as isize + 1, j as isize),
+                    (i as isize + 1, j as isize + 1),
+                    (i as isize, j as isize + 1),
+                ];
+                let pts = local.map(|(a, b)| sheet.flat_at(a, b));
+                let ci = j * wide + i;
+                for (half_idx, half) in halves.into_iter().enumerate() {
+                    let Some(t) = half else { continue };
+                    let slots: [usize; 3] = match (rises, half_idx) {
+                        (true, 0) => [0, 1, 2],
+                        (true, _) => [0, 2, 3],
+                        (false, 0) => [0, 1, 3],
+                        (false, _) => [1, 2, 3],
+                    };
+                    let [pa, pb, pc] =
+                        slots.map(|s| pts[s].expect("a triangle has all of its corners"));
+                    area += 0.5 * (pb - pa).perp_dot(pc - pa).abs();
+                    let cell = &mut cells[ci];
+                    for (k, c) in t.iter().zip(slots) {
+                        cell.at[c] = to(*k);
+                    }
+                    let lacks = 6 - slots.iter().sum::<usize>();
+                    cell.other = lacks % 2 == 0;
+                    cell.has |= if lacks > 1 { 2 } else { 4 } | 32;
+                    for (p, q) in [(0, 1), (1, 2), (2, 0)] {
+                        let (sa, sb) = (slots[p].min(slots[q]), slots[p].max(slots[q]));
+                        let (ka, kb) = (to(t[p]), to(t[q]));
+                        let (ka, kb) = if slots[p] < slots[q] {
+                            (ka, kb)
+                        } else {
+                            (kb, ka)
+                        };
+                        match (sa, sb) {
+                            (0, 1) => {
+                                cells[ci].has |= 8;
+                                cells[ci].at[1] = kb;
+                            }
+                            (0, 3) => {
+                                cells[ci].has |= 16;
+                                cells[ci].at[3] = kb;
+                            }
+                            (1, 2) => {
+                                let ni = if sheet.wrap[0] { (i + 1) % nu } else { i + 1 };
+                                let next = j * wide + ni;
+                                cells[next].has |= 16;
+                                cells[next].at[0] = ka;
+                                cells[next].at[3] = kb;
+                            }
+                            (2, 3) => {
+                                let nj = if sheet.wrap[1] {
+                                    (j + 1) % sheet.size[1]
+                                } else {
+                                    j + 1
+                                };
+                                let next = nj * wide + i;
+                                cells[next].has |= 8;
+                                cells[next].at[0] = kb;
+                                cells[next].at[1] = ka;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                if ids.iter().all(Option::is_some) {
+                    let [a, b, c, d] = pts.map(|p| p.expect("a whole cell has all of its corners"));
+                    cell_size[ci] = (c - a).perp_dot(d - b).powi(2) as f32;
                 }
             }
         }
@@ -751,17 +823,17 @@ impl Near {
             .map(|c| if count(c) == 2 { 1. } else { 0. })
             .collect();
         whole.resize(n + N, 0.);
-        let mut size = vec![0.; n + N];
-        for (size, c) in size.iter_mut().zip(&cells).filter(|(_, c)| count(c) == 2) {
-            let [a, b, c, d] = c.at.map(|k| {
-                sheet.flat[k as usize / wide * nu + k as usize % wide]
-                    .expect("a whole cell has all of its corners")
-            });
-            *size = (c - a).perp_dot(d - b).powi(2) as f32;
-        }
+        let size = cell_size;
+        let cell_len = if sheet.count() > 0 && area > 0. {
+            (area / sheet.count() as f64).sqrt() as f32
+        } else {
+            1.
+        };
+        let wrap_u = if sheet.wrap[0] { nu } else { 0 };
         Self {
             wide,
-            cell: (area / sheet.count() as f64).sqrt() as f32,
+            wrap_u,
+            cell: cell_len,
             thick,
             grip,
             two: Default::default(),
@@ -798,6 +870,9 @@ impl Near {
             count: sheet.count() as f32,
             list: vec![],
             active: vec![],
+            wrongs: vec![],
+            loaded: vec![],
+            enabled: true,
             tally: Tally::default(),
             turns: TURNS,
         }
@@ -825,7 +900,9 @@ impl Near {
         let wide = self.wide;
         let zero = W::all(0.);
         let least = W::all(least * least);
-        for k in (0..self.room.len() - 2 * wide).step_by(N) {
+        // Up to the last row that can have cells. The one after it faces nowhere, and so
+        // it is no fold.
+        for k in (0..self.room.len() - wide).step_by(N) {
             let n = Way::<W>::read(&self.facing, k);
             let nn = n.dot(n);
             // Of each two neighbours one looks at the other. A fold shows in both.
@@ -843,6 +920,21 @@ impl Near {
             }
         }
     }
+    /// Clears cached broad-phase state and warm-start loads after a rigid teleport.
+    pub fn reset(&mut self) {
+        self.from.x.fill(1e9);
+        self.room.fill(0.);
+        self.shift = Vec3A::ZERO;
+        self.loads = Loads::default();
+        self.pairs[0].cut(0);
+        self.pairs[1].cut(0);
+        self.two[0].clear();
+        self.two[1].clear();
+        self.clear.clear();
+        self.left.clear();
+        self.valid.clear();
+        self.seen.clear();
+    }
     /// Places are now told from somewhere else.
     pub fn moved(&mut self, by: glam::DVec3) {
         self.shift -= by.as_vec3a();
@@ -853,11 +945,18 @@ impl Near {
         let all = self.will.iter().zip(&self.was);
         all.map(|(a, b)| Vec3A::from_slice(a) - Vec3A::from_slice(b))
             .sum::<Vec3A>()
-            / self.count
+            / self.count.max(1.)
     }
     /// Before the contacts of a step are solved: finds all pairs that come near on
     /// their way from `from` to `place`.
     pub fn look(&mut self, from: &Trio, place: &Trio) {
+        if !self.enabled {
+            // Nobody counts how far its points go now. So the next look searches.
+            self.from.x[0] = 1e9;
+            self.pairs.iter_mut().for_each(|p| p.cut(0));
+            self.loads.slots.clear();
+            return;
+        }
         for (to, x) in [(&mut self.was, from), (&mut self.will, place)] {
             for (k, to) in to.iter_mut().enumerate() {
                 *to = quad(x.get(k));
@@ -908,7 +1007,7 @@ impl Near {
 /// Corners of cells, their middles and the ways they face.
 #[inline(always)]
 fn slabs<W: Wide>(near: &Near, ids: &[u32; N]) -> ([Way<W>; 4], Way<W>, Way<W>) {
-    let at = each!(4, c => four::<W>(&near.was, &ids.map(|k| near.corners[c][k as usize])));
+    let at = each!(4, c => four::<W>(&near.was, &each!(8, i => near.corners[c][ids[i] as usize])));
     let n = way::<W>(&near.facing, ids);
     let mid = (at[0] + at[1] + at[2] + at[3]) * W::all(0.25);
     (
@@ -1072,15 +1171,27 @@ impl Near {
     /// point. None, if the cells are neighbours in cloth that is not folded there.
     #[inline(always)]
     fn valid(&self, a: usize, b: usize) -> u16 {
-        let (over, down) = (
-            b % self.wide + 2 - a % self.wide,
-            b / self.wide - a / self.wide,
-        );
-        if over > 4 || down > 2 {
+        let column = |k: usize| (k % self.wide) as isize;
+        let raw_diff = column(b) - column(a);
+        let mut diff = raw_diff;
+        if self.wrap_u > 0 {
+            let w = self.wrap_u as isize;
+            if diff > w / 2 {
+                diff -= w;
+            } else if diff < -w / 2 {
+                diff += w;
+            }
+        }
+        let (over, down) = (diff + 2, b / self.wide - a / self.wide);
+        if !(0..=4).contains(&over) || down > 2 {
             return self.has[a].0 & self.has[b].1;
         }
         if self.folded[a] || self.folded[b] {
-            self.local[a * 15 + down * 5 + over]
+            if diff == raw_diff {
+                self.local[a * 15 + down * 5 + over as usize]
+            } else {
+                valid(&self.cells[a], &self.cells[b])
+            }
         } else {
             0
         }
@@ -1090,6 +1201,9 @@ impl Near {
     /// were when the tick began, `gone` how far they were from there when the step
     /// began.
     pub fn touches(&mut self, start: &Trio, gone: &Trio, out: &mut Vec<Touch>) {
+        if !self.enabled {
+            return;
+        }
         with(Touching(self));
         self.tally.touching = self.active.len();
         for (kind, k) in &self.active {
@@ -1118,10 +1232,12 @@ impl Near {
     }
     /// Keeps the loads for the next step.
     pub fn keep(&mut self, touches: &[Touch]) {
-        let loaded: Vec<_> = touches.iter().filter(|t| t.load > 0.).collect();
         let key = |t: &Touch| self.pairs[t.from as usize % 2].key[t.from as usize / 2];
-        self.loads
-            .set(loaded.iter().map(|t| (key(t), Load(t.load, t.rub))));
+        let loaded = touches.iter().filter(|t| t.load > 0.);
+        self.loaded.clear();
+        self.loaded
+            .extend(loaded.map(|t| (key(t), Load(t.load, t.rub))));
+        self.loads.set(self.loaded.iter().copied());
     }
 
     /// Pairs that would cross, among all that could.
@@ -1142,10 +1258,13 @@ impl Near {
         light: &[f32],
         from: &Trio,
     ) {
+        if !self.enabled {
+            return;
+        }
         for (k, to) in self.will.iter_mut().enumerate() {
             *to = quad(place.get(k));
         }
-        let mut wrong = vec![];
+        let mut wrong = std::mem::take(&mut self.wrongs);
         for round in 0.. {
             self.wrong(from, place, &mut wrong);
             if wrong.is_empty() || round == ROUNDS {
@@ -1174,8 +1293,9 @@ impl Near {
             }
         }
         if !wrong.is_empty() {
-            self.stop(start, place, go, from, wrong);
+            self.stop(start, place, go, from, &mut wrong);
         }
+        self.wrongs = wrong;
         self.shift += self.mean();
         std::mem::swap(&mut self.clear, &mut self.left);
     }
@@ -1204,20 +1324,20 @@ impl Near {
         let from = at.map(|a| Vec3A::from_slice(&self.was[a]));
         let to = at.map(|a| Vec3A::from_slice(&self.will[a]));
         let ours = if kind == 0 { 1 } else { 2 };
-        let least = self.least(p.gap[k]) - 5e-7;
+        let least = unsure(Plain::all(self.least(p.gap[k]))).array()[0];
         let apart = |x: &[Vec3A; 4], n: Vec3A| {
             let on = x.map(|x| n.dot(x));
             let low = on[..ours].iter().fold(f32::INFINITY, |a, b| a.min(*b));
             low - on[ours..].iter().fold(f32::NEG_INFINITY, |a, b| a.max(*b))
         };
-        let nearest = |x: [Vec3A; 4]| {
-            let off = shares(
-                kind as usize,
-                x.map(|x| Way(Plain::all(x.x), Plain::all(x.y), Plain::all(x.z))),
-            )
-            .1;
-            let [x, y, z] = [off.0, off.1, off.2].map(|o| o.array()[0]);
-            Vec3A::new(x, y, z).normalize_or_zero()
+        let nearest = |[a, b, c, d]: [Vec3A; 4]| {
+            let off = if kind == 0 {
+                let by = shares(a - b, c - b, d - b);
+                a - b - (c - b) * by.y - (d - b) * by.z
+            } else {
+                between(a - c, b - a, d - c)
+            };
+            off.normalize_or_zero()
         };
         let mid = std::array::from_fn(|i| (from[i] + to[i]) * 0.5);
         ![to, mid].into_iter().any(|x| {
@@ -1240,7 +1360,7 @@ impl Near {
         place: &mut Trio,
         go: &mut Trio,
         from: &Trio,
-        mut wrong: Vec<(u8, u32)>,
+        wrong: &mut Vec<(u8, u32)>,
     ) {
         let n = self.room.len();
         let mut stopped = vec![false; n];
@@ -1254,7 +1374,7 @@ impl Near {
             };
             wrong.iter().flat_map(at).collect()
         };
-        let first = points(self, &wrong);
+        let first = points(self, wrong);
         let mean = first.iter().map(|k| before[*k]).sum::<Vec3A>() / first.len() as f32;
         for more in 0..=self.turns {
             let all = more == self.turns;
@@ -1265,7 +1385,7 @@ impl Near {
                     .flat_map(|c| c.at)
                     .for_each(|k| stopped[k as usize] = true);
             }
-            for k in points(self, &wrong) {
+            for k in points(self, wrong) {
                 stopped[k] = true;
             }
             for turn in 0..=self.turns {
@@ -1291,7 +1411,7 @@ impl Near {
             if all {
                 break;
             }
-            with(Wrong(self, &mut wrong));
+            with(Wrong(self, wrong));
             wrong.retain(|&(kind, k)| {
                 let at = &self.pairs[kind as usize].at;
                 !at.iter().all(|a| stopped[a[k as usize] as usize]) && self.crosses((kind, k))
@@ -1377,4 +1497,30 @@ pub fn crossed(sheet: &Sheet, x: &[glam::DVec3], at: impl Fn(usize) -> usize) ->
         }
     }
     count
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Fabric, Weave};
+
+    /// Cells of the last row that are crushed and face the way they did. Eight rows of points
+    /// leave no spare one after them, and none of the rows before tells.
+    #[test]
+    fn the_last_row_of_cells_can_be_crushed() {
+        let f = Fabric::canvas();
+        for rows in [7, 8, 9, 16] {
+            let w = Weave::new(Sheet::rectangle([9, rows], 0.1, &f), f);
+            let mut near = Near::new(&w.sheet, w.wide, w.rows, f.thick as f32, 0.3);
+            let mut place = Trio::new(w.len() + N);
+            for (i, j) in (0..rows).flat_map(|j| (0..9).map(move |i| (i, j))) {
+                let far = if j == rows - 1 { 0.8 } else { 0. };
+                let flat = Vec3A::new(i as f32, 0., j as f32 - far);
+                place.set(w.at(i, j), flat * 0.1);
+            }
+            near.look(&place, &place);
+            let folded = |j: usize| (0..8).filter(|i| near.folded[w.at(*i, j)]).count();
+            assert_eq!((folded(rows - 2), folded(rows - 4)), (8, 0), "{rows} rows");
+        }
+    }
 }

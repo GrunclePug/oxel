@@ -1,15 +1,13 @@
-//! What air does to cloth. Three parts, each at every point: the drag of a plate
-//! that the flow crosses, friction along both faces, and the air that the cloth
-//! pushes ahead of itself and that the stream carries along it. The last one makes
-//! a flag flap. It weighs more than thin cloth does.
+//! What air does to cloth. Four parts, each at every point: the drag of a plate
+//! that the flow crosses, friction along both faces, the lift of a thin wing, and the
+//! air that the cloth pushes ahead of itself and that the stream carries along it. The
+//! last one makes a flag flap. It weighs more than thin cloth does. Lift turns the flag
+//! back into the wind: without it a flag that is bent to one side stays there, for drag
+//! goes with the square of a small angle and is too weak.
+use crate::params::Physics;
 use crate::sheet::Sheet;
 use crate::wide::{Job, N, Trio, Way, Wide, each};
 use std::f32::consts::PI;
-
-/// Drag of a flat plate square to the flow, Hoerner 1965.
-const PLATE: f32 = 1.17;
-/// Friction of both faces together, Hoerner 1965, turbulent, 1e5 to 1e7.
-const SKIN: f32 = 0.0125;
 
 /// The air around one cloth.
 #[derive(Clone, Debug)]
@@ -30,10 +28,11 @@ pub struct Air {
     wide: usize,
     /// How far from the middle to the edge a point is, -1 to 1, both ways.
     from_mid: [Vec<f32>; 2],
-    /// Speed of the air beside the cloth across it in the last step, against the
-    /// stream, m/s. With two rows and columns of nothing all around.
+    /// Momentum of the air beside the cloth across it in the last step, against the
+    /// stream, kg/(m s). With two rows and columns of nothing all around.
     beside: Vec<f32>,
-    /// Along the cloth, cells per second, and across it, m/s.
+    /// Along the cloth, cells per second, and across it, m/s, then what that air has of
+    /// momentum.
     flow: [Vec<f32>; 2],
     across: Vec<f32>,
     /// What the air gave to the cloth in this tick, N s.
@@ -52,16 +51,20 @@ impl Air {
         for j in 0..nv {
             for i in 0..nu {
                 let (k, i, j) = (j * wide + i, i as isize, j as isize);
-                if !sheet.there(i, j) {
+                if !sheet.there_unwrapped(i, j) {
                     continue;
                 }
                 for (next, (a, b)) in next.iter_mut().zip([(1, 0), (-1, 0), (0, 1), (0, -1)]) {
-                    next[k] = sheet.there(i + a, j + b) as u8 as f32;
+                    next[k] = sheet.there_unwrapped(i + a, j + b) as u8 as f32;
                 }
-                for (to, (a, b)) in from_mid.iter_mut().zip([(1, 0), (0, 1)]) {
+                for (axis, (to, (a, b))) in from_mid.iter_mut().zip([(1, 0), (0, 1)]).enumerate() {
+                    if sheet.wrap[axis] {
+                        to[k] = 0.;
+                        continue;
+                    }
                     let run = |s: isize| {
                         (1..)
-                            .take_while(|d| sheet.there(i + a * d * s, j + b * d * s))
+                            .take_while(|d| sheet.there_unwrapped(i + a * d * s, j + b * d * s))
                             .count() as f32
                     };
                     let (forth, back) = (run(1), run(-1));
@@ -75,10 +78,14 @@ impl Air {
             let step = [1, nu][way];
             let all = (0..sheet.flat.len() - step).filter(|k| way == 1 || k % nu + 1 < nu);
             let all: Vec<f64> = all.filter_map(|k| flat(k, k + step)).collect();
-            (all.iter().sum::<f64>() / all.len().max(1) as f64) as f32
+            if all.is_empty() {
+                1.
+            } else {
+                (all.iter().sum::<f64>() / all.len() as f64) as f32
+            }
         };
         Self {
-            density: 1.2,
+            density: Physics::default().air_density,
             wind: Trio::new(n),
             normal: Trio::new(n),
             next,
@@ -94,8 +101,18 @@ impl Air {
             open: 1.,
         }
     }
+    /// Clears carried-air momentum history after a teleport or motion reset.
+    pub fn reset(&mut self) {
+        self.beside.fill(0.);
+        self.across.fill(0.);
+        self.flow[0].fill(0.);
+        self.flow[1].fill(0.);
+        self.push = glam::Vec3A::ZERO;
+    }
     /// What went beside the cloth `back` cells from here, third order along each
-    /// thread: less damps what flutters.
+    /// thread: less damps what flutters. Inlined into the loop over points, or each of
+    /// them would leave the code that is made for AVX.
+    #[inline(always)]
     fn was(&self, i: usize, j: usize, back: [f32; 2]) -> f32 {
         let across = self.count[0] + 2 * RIM;
         let place = |i: usize, back: f32, n: usize| {
@@ -132,6 +149,7 @@ impl Air {
 /// speed, so no step is too long for it.
 pub struct Blow<'a> {
     pub air: &'a mut Air,
+    pub physics: &'a Physics,
     pub place: &'a Trio,
     pub speed: &'a Trio,
     pub light: &'a [f32],
@@ -146,6 +164,7 @@ impl Job for Blow<'_> {
     fn run<W: Wide>(self) {
         let Self {
             air,
+            physics,
             place,
             speed,
             light,
@@ -153,10 +172,13 @@ impl Job for Blow<'_> {
             go,
             h,
         } = self;
+        let stall = physics.stall();
         let n = go.len() - N;
+        // Rows past the last one of the cloth only fill up the last eight.
+        let there = air.wide * air.count[1];
         let (wide, zero, one, tiny) = (air.wide, W::all(0.), W::all(1.), W::all(1e-12));
         let (mut sum, mut all) = (Way::<W>::zero(), zero);
-        for k in (0..n).step_by(N) {
+        for k in (0..there).step_by(N) {
             let x = Way::<W>::read(place, k);
             let next = each!(4, i => W::read(&air.next[i], k));
             // Before the first and after the last there is nothing to read.
@@ -186,16 +208,13 @@ impl Job for Blow<'_> {
         }
         let total = |w: W| w.array().iter().sum::<f32>();
         let sum = glam::Vec3A::new(total(sum.0), total(sum.1), total(sum.2)).length();
-        air.open = (sum / total(all).max(1e-9)).max(0.05);
+        air.open = (sum / total(all).max(1e-9)).max(physics.min_open);
         let size = each!(2, i => air.cell[i] * air.count[i] as f32);
         let mut push = Way::<W>::zero();
         let (hw, half) = (W::all(h), W::all(0.5 * air.density));
-        for k in (0..n).step_by(N) {
+        for k in (0..there).step_by(N) {
             let mut was = [0.; N];
             let (i, j) = (k % wide, k / wide);
-            if j >= air.count[1] {
-                break;
-            }
             for l in 0..N.min(air.count[0].saturating_sub(i)) {
                 was[l] = air.was(i + l, j, [air.flow[0][k + l] * h, air.flow[1][k + l] * h]);
             }
@@ -211,36 +230,53 @@ impl Job for Blow<'_> {
             let chord = part[0] * W::all(size[0]) + part[1] * W::all(size[1]);
             let span = part[1] * W::all(size[0]) + part[0] * W::all(size[1]);
             let layer = one / (W::all(4. / PI) / span + W::all(PI) / chord);
-            // At a free edge both faces meet, and at the one where the stream
-            // leaves it does so without a jump of pressure.
+            // Towards an edge it gets less, as around an ellipse.
             let mid = each!(2, i => W::read(&air.from_mid[i], k));
-            let side = each!(2, i => (one - mid[i] * mid[i]).max(zero).root() * W::all(4. / PI));
-            let lee = each!(2, i => {
-                let left = one - mid[i] * to[i].below(zero, -one, one);
-                left.min(one).max(zero).root()
+            let side = each!(2, i => (one - mid[i] * mid[i]).root() * W::all(4. / PI));
+            let dense = W::all(air.density * air.open);
+            let layer = dense * layer * side[0] * side[1];
+            let carried = layer * area;
+            // Lift by the angle to the flow, of a wing as short as this, Helmbold 1942. Along
+            // the chord it is as Glauert 1926 has it, less what the air that is carried gives
+            // up on its way: together they end without a jump of pressure behind.
+            let slim = span / chord;
+            let slope = W::all(2. * PI) * slim / (W::all(2.) + (slim * slim + W::all(4.)).root());
+            let along = (part[0] * side[1] / side[0] + part[1] * side[0] / side[1])
+                * W::all(4. / (PI * PI));
+            let fast = (across * across + swift * swift).root().max(W::all(1e-6));
+            let steep = across.max(zero - across) / fast;
+            let clings = (W::all(stall[1]) - steep) * W::all(1. / (stall[1] - stall[0]));
+            let clings = clings.max(zero).min(one);
+            let lift = dense * slope * along * clings * swift * area * hw;
+            // By how much the cloth carries less air a second further along the stream. Lift
+            // outweighs that push while there is any.
+            let thins = each!(2, i => {
+                flow[i] * mid[i] / (one - mid[i] * mid[i]) * W::all(2. / size[i])
             });
-            let edge = part[0] * side[1] * lee[0] + part[1] * side[0] * lee[1];
-            let carried = W::all(air.density * air.open) * layer * area * edge;
-            let plate = half * W::all(PLATE) * across.max(zero - across) * area * hw;
-            let rub = half * W::all(SKIN) * swift * area * hw;
+            let thins = (thins[0] + thins[1]).max(zero);
+            let lost = carried * thins * (one - clings) * W::all(physics.wake_loss) * hw;
+            let plate = half * W::all(physics.plate_drag) * across.max(zero - across) * area * hw;
+            let rub = half * W::all(physics.skin_friction) * swift * area * hw;
             let light = W::read(light, k);
             let face = Way::<W>::read(&air.normal, k);
             let (start, wind) = (Way::<W>::read(gone, k), Way::<W>::read(&air.wind, k));
             let way = Way::read(go, k) - start - wind * hw;
             let on = way.dot(face);
-            let across =
-                (on + (carried * W::of(was) * hw) * light) / (one + (plate + carried) * light);
+            // What the stream brings along is momentum. Where less air goes with the cloth
+            // than did upstream, it leaves the rest there, Lighthill 1971.
+            let across = (on + (area * W::of(was) * hw) * light)
+                / (one + (plate + lift + lost + carried) * light);
             let rest = (way - face * on) * (one / (one + rub * light));
-            let there = zero.below(light, one, zero);
+            let free = zero.below(light, one, zero);
             // The air goes at the speed that it and the cloth agree on here. What
             // threads change after this they change without it, and it takes part
             // in that in the next step. Were its speed that at the end of the step,
             // it would get the difference for nothing.
-            (across / hw).write(&mut air.across, k);
+            (layer * across / hw).write(&mut air.across, k);
             let to = face * across + rest + wind * hw - Way::read(go, k) + start;
-            let to = to * there;
+            let to = to * free;
             // Held points take their share, too, but someone else moves them.
-            let heavy = there / light.max(W::all(1e-9)) / hw;
+            let heavy = free / light.max(W::all(1e-9)) / hw;
             push = push + to * heavy;
             (Way::read(go, k) + to).write(go, k);
         }

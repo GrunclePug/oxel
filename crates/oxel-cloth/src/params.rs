@@ -1,0 +1,429 @@
+//! Live parameters for cloth, strands, cords and their world, declared through
+//! [`oxel_systems::params!`] so a menu or configuration can inspect and adjust them while
+//! the simulation runs. All values are in SI units.
+use oxel_systems::{params, params::unit};
+
+params! {
+    /// Player-facing cloth parameters shown in the debug menu.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Tuning {
+        /// How cloth meets the air, folds and tears.
+        pub fabric: Physics = Physics::default(), "fabric";
+        /// Ropes and pegs left behind when a tie-down tears.
+        pub cords: CordSpec = CordSpec::default(), "cords";
+        /// Coulomb friction of cloth sliding on the ground.
+        pub ground_grip: f32 = 0.4, "grip on the ground" [0.0..=10., "", 0.05];
+        /// Whether cloth layers collide with each other.
+        pub self_collide: bool = true, "meets itself";
+    }
+}
+
+params! {
+    /// All cloth, strand, cord and world parameters grouped under one root.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct ClothParams {
+        /// Aerodynamics, material nonlinearities, tearing and surface rendering.
+        pub physics: Physics = Physics::default(), "physics";
+        /// Substepping, thread solver, contacts, self-collision and sleeping.
+        pub solver: Solver = Solver::default(), "solver";
+        /// World queries, wind cadence, ground friction and floating origin.
+        pub world: WorldParams = WorldParams::default(), "world";
+        /// Torn cord rope links and tent pegs.
+        pub cord: CordSpec = CordSpec::default(), "cord";
+        /// Articulated rigs and dangling strands.
+        pub strand: StrandParams = StrandParams::default(), "strand";
+    }
+}
+
+params! {
+    /// How cloth meets air, gives way when pushed, tears and is drawn.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Physics {
+        /// Air density for standalone cloths without a world field, kg/m³.
+        pub air_density: f32 = 1.2, "air density" [0.0..=10., "kg/m³", 0.1];
+        /// Drag coefficient of a flat piece square to the wind, Hoerner 1965.
+        pub plate_drag: f32 = 1.17, "drag of a flat piece" [0.0..=5., "", 0.05];
+        /// Turbulent skin friction of both cloth faces together, Hoerner 1965.
+        pub skin_friction: f32 = 0.0125, "friction of the air" [0.0..=1., "", 0.005];
+        /// Sine of the angle of attack where thin-plate stall begins (~10 deg, Hoerner 1965).
+        pub stall_start: f32 = 0.17, "stall begins" [0.01..=0.5, "", 0.01];
+        /// Sine of the angle of attack where thin-plate lift finishes falling off (~25 deg, Hoerner 1965).
+        pub stall_end: f32 = 0.42, "stall ends" [0.2..=1., "", 0.01];
+        /// Share of carried-air momentum lost past a stalled trailing edge.
+        pub wake_loss: f32 = 1. / 3., "wake loss" [0.0..=1., "", 0.05];
+        /// Least fraction of cloth area counted as exposed to the same airflow.
+        pub min_open: f32 = 0.05, "least open area" [1e-3..=1., unit::PERCENT, 0.01];
+        /// Compressive strain at which a cell-length thread segment has buckled.
+        pub buckle_strain: f32 = 0.05, "buckles at" [1e-3..=0.5, unit::PERCENT, 0.005];
+        /// Cubic stiffening factor for compressed links past buckling.
+        pub crush_cubic: f32 = 3., "folds stiffen" [0.0..=100., ""];
+        /// Stiffness of a pinned eyelet before compliance of the body, N/m.
+        pub eyelet_firm: f32 = 2e5, "eyelets hold" [1.0..=1e7, "N/m"];
+        /// Averaging window over which load must persist to tear an eyelet, s.
+        pub tear_window: f32 = 0.02, "tears after" [0.0..=1., "s", 0.01];
+        /// Fraction of the vertex mass carried away by a torn eyelet scrap.
+        pub scrap_share: f32 = 0.25, "torn scrap share" [0.01..=1., unit::PERCENT, 0.01];
+        /// Maximum bicubic bulge beyond flat triangles, in multiples of cell size.
+        pub mesh_bulge: f32 = 0.15, "surface bulge" [0.0..=1., "", 0.01];
+    }
+}
+
+impl Physics {
+    /// Ordered stall interval `[start, end]` with a positive ramp width.
+    pub fn stall(&self) -> [f32; 2] {
+        let low = self.stall_start.clamp(0.01, 1.);
+        let high = self.stall_end.max(low + 0.01);
+        [low, high]
+    }
+}
+
+params! {
+    /// How the cloth solver advances through time.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Solver {
+        /// Default longest substep, s.
+        pub max_step: f32 = 1. / 240., "max step" [1e-4..=1. / 60., "s"];
+        /// Shortest substep allowed under adaptive splitting, s.
+        pub min_step: f32 = 1.5 / 960., "min step" [1e-5..=1. / 60., "s"];
+        /// Maximum adaptive substep multiplier for sudden loads.
+        pub max_substeps: usize = 16, "max substeps" [1.0..=64., "", 1.];
+        /// Maximum step-size ratio for scaling warm-start displacements instead of resetting.
+        pub max_step_jump: f32 = 4., "max step jump" [1.0..=10., ""];
+        /// Period between broad-phase body contact searches, s.
+        pub meet_period: f32 = 1. / 120., "meet period" [0.0..=0.1, "s"];
+        /// Excess link strain that doubles the adaptive substep count.
+        pub split_strain: f32 = 0.003, "split strain" [1e-5..=0.1, ""];
+        /// Excess link strain below which calm time accumulates to step back down.
+        pub calm_strain: f32 = 0.0015, "calm strain" [0.0..=0.1, ""];
+        /// Calm duration required before halving the adaptive substep count, s.
+        pub calm_hold: f32 = 0.5, "calm hold" [0.0..=60., "s"];
+        /// Maximum Newton iterations per thread solve.
+        pub thread_turns: usize = 8, "thread turns" [1.0..=64., "", 1.];
+        /// Relative link error below which a thread solve stops early.
+        pub thread_tol: f32 = 2e-3, "thread tolerance" [1e-6..=0.1, ""];
+        /// Maximum link stiffness relative to endpoint inertia divided by step squared.
+        pub stiff_cap: f32 = 2e4, "stiffness cap" [1.0..=1e5, ""];
+        /// Warm-start retention factor for cell shear and twist forces.
+        pub shear_kept: f32 = 0.6, "shear memory" [0.0..=0.75, ""];
+        /// Slip length below which tie friction ramps linearly from stick, m.
+        pub tie_sticks: f32 = 1e-5, "tie stick distance" [1e-7..=1e-2, "m"];
+        /// Tangent relaxation factor for sliding tie friction in Newton steps.
+        pub tie_slides: f32 = 0.7, "tie slide factor" [0.0..=0.95, ""];
+        /// Exponential decay of force-change memory for warm-start trust.
+        pub trust_decay: f32 = 0.8, "trust decay" [0.0..=0.99, ""];
+        /// Sensitivity of warm-start trust drop to force changes.
+        pub trust_gain: f32 = 1.5, "trust gain" [0.0..=100., ""];
+        /// Gauss-Seidel sweeps over all body and self contacts per substep.
+        pub contact_rounds: usize = 2, "contact rounds" [1.0..=16., "", 1.];
+        /// Proximity margin for converting body contacts to leaning ties, in cell widths.
+        pub body_near: f32 = 0.2, "body near" [0.0..=2., ""];
+        /// Fraction of body penetration recovered in one substep.
+        pub body_ease: f32 = 0.2, "body ease" [0.0..=1., ""];
+        /// Displacement threshold below which a load uses contacts instead of a lean tie.
+        pub body_light: f32 = 0.2, "body light" [0.0..=10., ""];
+        /// Warm-start retention factor for body contact loads.
+        pub body_kept: f32 = 0.5, "body memory" [0.0..=0.95, ""];
+        /// Virtual cord length representing a solid surface for leaning ties, m.
+        pub lean_far: f32 = 1., "lean cord" [0.1..=100., "m"];
+        /// Maximum depenetration speed from deep body overlap, m/s.
+        pub max_push_speed: f32 = 1., "max push speed" [0.0..=100., "m/s"];
+        /// Whether cloth layers collide with each other.
+        pub self_collide: bool = true, "self collide";
+        /// Minimum cloth thickness fraction kept between contacting layers.
+        pub self_floor: f32 = 0.1, "self floor" [1e-3..=0.5, ""];
+        /// Fraction of self-contact overlap recovered in one substep.
+        pub self_ease: f32 = 0.2, "self ease" [0.0..=1., ""];
+        /// Warm-start retention factor for self-contact loads.
+        pub self_kept: f32 = 0.8, "self memory" [0.0..=0.95, ""];
+        /// Maximum continuous collision gate passes per substep.
+        pub gate_rounds: usize = 12, "gate rounds" [1.0..=64., "", 1.];
+        /// Maximum search iterations for stopped pairs in the collision gate.
+        pub stop_turns: usize = 16, "stop turns" [1.0..=64., "", 1.];
+        /// Broad-phase self-collision lookahead in substeps of current speed.
+        pub broad_ahead: f32 = 8., "broad ahead" [1.0..=64., ""];
+        /// Extra broad-phase self-collision margin, in cell widths.
+        pub broad_slack: f32 = 0.1, "broad slack" [0.0..=2., ""];
+        /// Maximum fraction of gap closed per side for stopped self-contact pairs.
+        pub stop_approach: f32 = 0.45, "stop approach" [0.0..=0.49, ""];
+        /// Relative speed below which contact-settling damping acts, m/s.
+        pub calm_speed: f32 = 0.1, "calm speed" [1e-4..=10., "m/s"];
+        /// Decay time constant for contact-settling damping, s.
+        pub calm_time: f32 = 0.1, "calm time" [1e-3..=60., "s"];
+        /// Interval between sleep motion checks, s.
+        pub sleep_period: f32 = 0.5, "sleep period" [1. / 60. ..= 60., "s"];
+        /// Consecutive still checks required before putting cloth to sleep.
+        pub sleep_looks: usize = 2, "sleep looks" [1.0..=100., "", 1.];
+    }
+}
+
+impl Solver {
+    /// Ordered `(min_step, max_step)` with `min_step <= max_step`.
+    pub fn step_bounds(&self) -> (f32, f32) {
+        let high = self.max_step.max(1e-5);
+        let low = self.min_step.clamp(1e-5, high);
+        (low, high)
+    }
+    /// Ordered `(calm_strain, split_strain)` with `calm_strain <= split_strain`.
+    pub fn strain_bounds(&self) -> (f32, f32) {
+        let high = self.split_strain.max(1e-5);
+        let low = self.calm_strain.clamp(0., high);
+        (low, high)
+    }
+}
+
+params! {
+    /// How cloth interacts with the surrounding world.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct WorldParams {
+        /// Margin around cloth bounds for ground and body queries, m.
+        pub query_room: f64 = 0.5, "query room" [0.01..=100., "m"];
+        /// Wind polling interval for sleeping cloths, s.
+        pub gust_poll: f64 = 0.25, "gust poll" [0.01..=60., "s"];
+        /// Coulomb friction coefficient of cloth on ground relief.
+        pub ground_grip: f32 = 0.4, "ground grip" [0.0..=10., ""];
+        /// Distance from local origin before rebasing cloth coordinates, m.
+        pub rebase_dist: f64 = 64., "rebase distance" [1.0..=1e6, "m"];
+        /// Body speed above which motion is treated as a teleport, m/s.
+        pub teleport_speed: f64 = 100., "teleport speed" [1.0..=1e6, "m/s"];
+        /// Subdivisions along the longer cloth axis for world wind sampling.
+        pub wind_grid_div: usize = 8, "wind grid divisions" [1.0..=64., "", 1.];
+        /// Relative upward push share identifying a body hanging in a sleeping sheet.
+        pub hang_share: f64 = 0.03, "hang share" [0.0..=0.5, ""];
+        /// Speed threshold below which a body under sleeping cloth counts as still, m/s.
+        pub slow_body: f32 = 0.01, "slow body" [0.0..=1., "m/s"];
+    }
+}
+
+params! {
+    /// Rope links and tent pegs left behind when a cord tears.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct CordSpec {
+        /// Rope cross-section radius, m.
+        pub rope_radius: f64 = 0.004, "rope thickness" [1e-4..=0.1, unit::MILLIMETRE];
+        /// Bulk rope density, kg/m³.
+        pub rope_density: f64 = 950., "rope density" [1.0..=2e4, "kg/m³"];
+        /// Maximum rigid link length along a torn cord, m.
+        pub link_len: f64 = 0.08, "length of a link" [0.01..=10., unit::CENTIMETRE];
+        /// Self-supporting cantilever length that sets joint friction, m.
+        pub cantilever_stand: f64 = 0.05, "stiffness length" [0.0..=10., unit::CENTIMETRE];
+        /// Visual radius of the cloth scrap crumpled at the torn cord tip, m.
+        pub scrap_radius: f64 = 0.01, "scrap size" [1e-4..=1., unit::MILLIMETRE];
+        /// Tent peg cylinder radius, m.
+        pub peg_radius: f64 = 0.008, "peg thickness" [1e-3..=1., unit::MILLIMETRE];
+        /// Tent peg cylinder half-length, m.
+        pub peg_half_len: f64 = 0.15, "peg half length" [0.01..=10., unit::CENTIMETRE];
+        /// Peg protrusion above the ground surface, m.
+        pub peg_out: f64 = 0.06, "peg above ground" [0.0..=20., unit::CENTIMETRE];
+        /// Height above ground where the cord is tied around the peg, m.
+        pub tied_height: f64 = 0.03, "cord tied at" [0.0..=20., unit::CENTIMETRE];
+        /// Tent peg material density, kg/m³.
+        pub peg_density: f64 = 7850., "peg density" [1.0..=3e4, "kg/m³"];
+    }
+}
+
+impl CordSpec {
+    /// Effective link length, at least four rope radii so capsules stay well-formed.
+    pub fn effective_link_len(&self) -> f64 {
+        self.link_len.max(2. * 2. * self.rope_radius)
+    }
+    /// Ordered `(peg_out, tied_height)` clamped within the peg length.
+    pub fn peg_heights(&self) -> (f64, f64) {
+        let out = self.peg_out.clamp(0., 2. * self.peg_half_len);
+        (out, self.tied_height.clamp(0., out))
+    }
+}
+
+params! {
+    /// Defaults for articulated rigs, dangling strands and garment fabric presets.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct StrandParams {
+        /// Bone speed above which a rig treats motion as a snap teleport, m/s.
+        pub rig_max_speed: f64 = 50., "rig max speed" [1.0..=1e4, "m/s"];
+        /// Default longest substep for strands, s.
+        pub strand_max_step: f32 = 1. / 240., "strand max step" [1e-4..=1. / 60., "s"];
+        /// Minimum backtracking fraction in strand Newton line search.
+        pub strand_backtrack_min: f64 = 0.02, "strand backtrack min" [1e-3..=0.5, ""];
+        /// Rounding slack for substep count ceiling.
+        pub step_slack: f32 = 0.9999, "step slack" [0.9..=1., ""];
+        /// Strap linear mass density, kg/m.
+        pub strap_mass_per_m: f32 = 0.03, "strap mass" [1e-4..=10., "kg/m"];
+        /// Strap axial stiffness, N.
+        pub strap_stretch: f32 = 6e4, "strap stretch" [1.0..=1e7, "N"];
+        /// Strap bending rigidity, N m².
+        pub strap_bend: f32 = 2e-4, "strap bend" [0.0..=1., "N m²"];
+        /// Strap contact and drag radius, m.
+        pub strap_radius: f32 = 0.004, "strap radius" [1e-4..=0.1, unit::MILLIMETRE];
+        /// Cylinder cross-flow drag coefficient for straps and laces.
+        pub strand_drag: f32 = 1.2, "strand drag" [0.0..=5., ""];
+        /// Coulomb friction coefficient for straps and laces.
+        pub strand_grip: f32 = 0.35, "strand grip" [0.0..=5., ""];
+        /// Axial damping time for straps and laces, s.
+        pub strand_stretch_loss: f32 = 0.005, "strand stretch loss" [0.0..=1., "s"];
+        /// Lace linear mass density, kg/m.
+        pub lace_mass_per_m: f32 = 0.008, "lace mass" [1e-4..=10., "kg/m"];
+        /// Lace axial stiffness, N.
+        pub lace_stretch: f32 = 4e3, "lace stretch" [1.0..=1e7, "N"];
+        /// Lace bending rigidity, N m².
+        pub lace_bend: f32 = 2e-5, "lace bend" [0.0..=1., "N m²"];
+        /// Lace contact and drag radius, m.
+        pub lace_radius: f32 = 0.002, "lace radius" [1e-4..=0.1, unit::MILLIMETRE];
+        /// Waterproof outdoor jacket shell presets.
+        pub shell: ShellFabric = ShellFabric::default(), "shell fabric";
+        /// Jersey and fleece knit presets.
+        pub knit: KnitFabric = KnitFabric::default(), "knit fabric";
+        /// Woven Dacron sailcloth presets.
+        pub sailcloth: SailclothFabric = SailclothFabric::default(), "sailcloth fabric";
+    }
+}
+
+params! {
+    /// Waterproof outdoor jacket shell, ~180 g/m².
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct ShellFabric {
+        /// Areal mass, kg/m².
+        pub weight: f64 = 0.18, "weight" [0.01..=2., "kg/m²"];
+        /// Thickness, m.
+        pub thick: f64 = 0.7e-3, "thickness" [1e-4..=0.02, unit::MILLIMETRE];
+        /// Warp tensile stiffness, N/m.
+        pub stretch_warp: f64 = 4.5e4, "warp stretch" [100.0..=1e6, "N/m"];
+        /// Weft tensile stiffness, N/m.
+        pub stretch_weft: f64 = 4e4, "weft stretch" [100.0..=1e6, "N/m"];
+        /// Warp bending rigidity, N m.
+        pub bend_warp: f64 = 35e-6, "warp bend" [1e-7..=1e-2, "N m"];
+        /// Weft bending rigidity, N m.
+        pub bend_weft: f64 = 30e-6, "weft bend" [1e-7..=1e-2, "N m"];
+        /// Bias bending rigidity, N m.
+        pub bend_bias: f64 = 28e-6, "bias bend" [1e-7..=1e-2, "N m"];
+        /// In-plane shear stiffness, N/m.
+        pub shear: f64 = 220., "shear" [1.0..=1e4, "N/m"];
+        /// Tear strength, N/m.
+        pub strength: f64 = 1.5e4, "strength" [100.0..=1e6, "N/m"];
+        /// Cloth-on-cloth friction.
+        pub grip_self: f64 = 0.35, "self grip" [0.0..=2., ""];
+        /// Cloth-on-body friction.
+        pub grip_body: f64 = 0.25, "body grip" [0.0..=2., ""];
+    }
+}
+
+params! {
+    /// Midweight jersey or fleece knit, lower stretch and shear stiffness.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct KnitFabric {
+        /// Areal mass, kg/m².
+        pub weight: f64 = 0.22, "weight" [0.01..=2., "kg/m²"];
+        /// Thickness, m.
+        pub thick: f64 = 1.5e-3, "thickness" [1e-4..=0.02, unit::MILLIMETRE];
+        /// Warp tensile stiffness, N/m.
+        pub stretch_warp: f64 = 2.5e3, "warp stretch" [100.0..=1e6, "N/m"];
+        /// Weft tensile stiffness, N/m.
+        pub stretch_weft: f64 = 1.8e3, "weft stretch" [100.0..=1e6, "N/m"];
+        /// Crimp strain before yarns pull straight.
+        pub crimp: f64 = 0.03, "crimp" [0.0..=0.2, ""];
+        /// Warp bending rigidity, N m.
+        pub bend_warp: f64 = 12e-6, "warp bend" [1e-7..=1e-2, "N m"];
+        /// Weft bending rigidity, N m.
+        pub bend_weft: f64 = 9e-6, "weft bend" [1e-7..=1e-2, "N m"];
+        /// Bias bending rigidity, N m.
+        pub bend_bias: f64 = 10e-6, "bias bend" [1e-7..=1e-2, "N m"];
+        /// In-plane shear stiffness, N/m.
+        pub shear: f64 = 35., "shear" [1.0..=1e4, "N/m"];
+        /// Tear strength, N/m.
+        pub strength: f64 = 6e3, "strength" [100.0..=1e6, "N/m"];
+        /// Cloth-on-cloth friction.
+        pub grip_self: f64 = 0.5, "self grip" [0.0..=2., ""];
+        /// Cloth-on-body friction.
+        pub grip_body: f64 = 0.4, "body grip" [0.0..=2., ""];
+    }
+}
+
+params! {
+    /// Woven Dacron sailcloth, ~240 g/m², stiff warp, weft and shear.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct SailclothFabric {
+        /// Areal mass, kg/m².
+        pub weight: f64 = 0.24, "weight" [0.01..=2., "kg/m²"];
+        /// Thickness, m.
+        pub thick: f64 = 0.5e-3, "thickness" [1e-4..=0.02, unit::MILLIMETRE];
+        /// Warp tensile stiffness, N/m.
+        pub stretch_warp: f64 = 2.5e5, "warp stretch" [100.0..=1e7, "N/m"];
+        /// Weft tensile stiffness, N/m.
+        pub stretch_weft: f64 = 2e5, "weft stretch" [100.0..=1e7, "N/m"];
+        /// Crimp strain before yarns pull straight.
+        pub crimp: f64 = 0.004, "crimp" [0.0..=0.2, ""];
+        /// Warp bending rigidity, N m.
+        pub bend_warp: f64 = 80e-6, "warp bend" [1e-7..=1e-2, "N m"];
+        /// Weft bending rigidity, N m.
+        pub bend_weft: f64 = 65e-6, "weft bend" [1e-7..=1e-2, "N m"];
+        /// Bias bending rigidity, N m.
+        pub bend_bias: f64 = 60e-6, "bias bend" [1e-7..=1e-2, "N m"];
+        /// In-plane shear stiffness, N/m.
+        pub shear: f64 = 1.5e3, "shear" [1.0..=1e5, "N/m"];
+        /// Tear strength, N/m.
+        pub strength: f64 = 4e4, "strength" [100.0..=1e6, "N/m"];
+        /// Cloth-on-cloth friction.
+        pub grip_self: f64 = 0.3, "self grip" [0.0..=2., ""];
+        /// Cloth-on-body friction.
+        pub grip_body: f64 = 0.25, "body grip" [0.0..=2., ""];
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oxel_systems::params::{Board, Tuned};
+
+    #[test]
+    fn defaults_are_todays_values_and_within_bounds() {
+        let mut tuned = Tuned::new(ClothParams::default());
+        let mut board = Board::default();
+        board.read(&mut tuned);
+        let astray: Vec<_> = board.astray().map(|r| r.path.clone()).collect();
+        assert!(astray.is_empty(), "defaults outside range: {astray:?}");
+        assert_eq!(
+            (tuned.physics.air_density, tuned.physics.plate_drag),
+            (1.2, 1.17)
+        );
+        assert_eq!(
+            (tuned.solver.max_step, tuned.solver.thread_turns),
+            (1. / 240., 8)
+        );
+        assert_eq!(
+            (tuned.world.rebase_dist, tuned.cord.rope_radius),
+            (64., 0.004)
+        );
+        assert_eq!(tuned.cord.tied_height, 0.03);
+    }
+
+    #[test]
+    fn ordering_helpers_keep_pairs_consistent() {
+        let s = Solver {
+            max_step: 1e-3,
+            min_step: 5e-3,
+            split_strain: 1e-3,
+            calm_strain: 5e-3,
+            ..Default::default()
+        };
+        let (min_s, max_s) = s.step_bounds();
+        assert!(min_s <= max_s && min_s > 0.);
+        let (calm, split) = s.strain_bounds();
+        assert!(calm <= split);
+        let p = Physics {
+            stall_start: 0.4,
+            stall_end: 0.2,
+            ..Default::default()
+        };
+        let [a, b] = p.stall();
+        assert!(b > a);
+        let c = CordSpec {
+            peg_half_len: 0.05,
+            peg_out: 0.5,
+            tied_height: 0.4,
+            rope_radius: 0.01,
+            link_len: 0.01,
+            ..Default::default()
+        };
+        let (out, tied) = c.peg_heights();
+        assert!(tied <= out && out <= 2. * c.peg_half_len);
+        assert!(c.effective_link_len() >= 4. * c.rope_radius);
+    }
+}
