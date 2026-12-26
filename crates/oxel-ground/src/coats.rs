@@ -151,7 +151,11 @@ impl Domain {
             clouds,
         };
         let mut gone = std::mem::take(&mut self.bed.shed);
-        coat.step(motion, &air, dt, &mut gone);
+        if clouds.is_empty() && coat.stats().coated == 0 {
+            coat.step(motion, &air, dt, &mut gone);
+        } else {
+            crate::workers::inside(|| coat.step(motion, &air, dt, &mut gone));
+        }
         self.bed.scatter(origin, &gone);
         gone.clear();
         self.bed.shed = gone;
@@ -191,7 +195,7 @@ impl Coupling {
     /// Keep of the soil and snow that has flown against a thing in the last step what holds
     /// on to it.
     fn stick(&mut self, coat: &mut Coat, motion: &Motion, origin: Location) {
-        let reach = coat.surface().reach() + PANELS;
+        let reach = coat.surface().reach + PANELS;
         self.debris.stopped(|piece| {
             let mut at = piece.at.relative_to(origin);
             at[1] = piece.at.local[1];

@@ -75,6 +75,33 @@ fn a_film_drains_as_jeffreys_has_it() {
     }
 }
 
+/// Tiles take turns with what flies through the air. A thing with fewer tiles than there
+/// are turns gets as much for its size as a large one.
+#[test]
+fn rain_finds_the_smallest_thing() {
+    let clouds = [Cloud {
+        piece: 0.,
+        ..Cloud::rain(20., [0.; 3], G)
+    }];
+    let air = Air {
+        clouds: &clouds,
+        ..DAMP
+    };
+    for rate in [15., 60., 240.] {
+        let mut c = coat(&Mesh::block([0.04, 0.01, 0.04], 0.1), 0.01, Base::PAINT);
+        let mut gone = vec![];
+        let steps = (20. * rate) as usize;
+        (0..steps).for_each(|_| c.step(&Motion::default(), &air, 1. / rate, &mut gone));
+        let all = c.kg() + gone.iter().map(Piece::kg).sum::<f64>();
+        let due = 20. / 3600. * 20. * 0.04 * 0.04;
+        println!("{rate} Hz: {:.1} mg came, {:.1} due", 1e6 * all, 1e6 * due);
+        assert!(
+            (all / due - 1.).abs() < 0.1,
+            "{all} and not {due} kg at {rate} Hz"
+        );
+    }
+}
+
 /// An even film on a turning disc stays even and thins as
 /// `h0 / sqrt(1 + 4 w² h0² t / (3 v))` (Emslie, Bonner and Peck 1958, J. Appl. Phys.
 /// 29, 858). The disc is the end of a drum, so nothing here knows about discs.

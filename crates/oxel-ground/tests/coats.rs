@@ -10,17 +10,21 @@ const DT: f64 = 1. / 60.;
 /// A steel block of 30 cm that goes down to `deep` m below the surface within a second and
 /// comes out again within another, and what it lost on the way.
 fn press(world: &mut Domain, deep: f64) -> (Coat, [f64; STUFFS]) {
+    press_in(world, deep, 1.)
+}
+/// The same within so many seconds each.
+fn press_in(world: &mut Domain, deep: f64, takes: f64) -> (Coat, [f64; STUFFS]) {
     let mesh = Mesh::block([0.3; 3], 0.1);
     let surface = Arc::new(Surface::new(&mesh.corners, &mesh.triangles, 0.01));
     let mut coat = Coat::new(surface, Base::STEEL);
     let sample = world.sample(Location::ZERO);
     let top = sample.height + sample.water;
     let (mut gone, mut lost) = (vec![], [0.; STUFFS]);
-    for i in 0..150 {
-        let s = f64::from(i) * DT;
+    for i in 0..(2.5 * takes / DT) as u32 {
+        let s = f64::from(i) * DT / takes;
         let motion = Motion {
             at: [0., top + 0.15 - deep * (1. - (s - 1.).abs()), 0.],
-            velocity: [0., if s < 1. { -deep } else { deep }, 0.],
+            velocity: [0., if s < 1. { -deep } else { deep } / takes, 0.],
             ..Motion::default()
         };
         dip(&mut coat, &motion, &mut world.bed(Location::ZERO), DT);
@@ -60,6 +64,19 @@ fn mud_leaves_the_field_with_the_block() {
     // Some 2 to 15 kg/m² on 0.23 m².
     let soil = on[1] + on[3];
     assert!((0.4..3.5).contains(&soil), "{soil} kg");
+    // The face below is as muddy as the sides, however fast it comes out.
+    let below = |coat: &Coat| -> f64 {
+        let surface = coat.surface();
+        let there = surface.spots.iter().enumerate();
+        let there = there.filter(|(_, s)| s.out[1] < -0.9 && s.area > 0.);
+        there
+            .map(|(i, s)| f64::from(coat.stock(i as u32).kg[..4].iter().sum::<f32>() * s.area))
+            .sum()
+    };
+    let (quick, _) = press_in(&mut world, 0.12, 0.1);
+    let [slow, quick] = [&coat, &quick].map(|c| below(c) / 0.09);
+    println!("{slow:.2} kg/m² below, {quick:.2} when it comes out at 1.2 m/s");
+    assert!(slow > 2. && (quick / slow - 1.).abs() < 0.3);
 }
 
 #[test]

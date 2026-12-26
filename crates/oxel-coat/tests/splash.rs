@@ -1,6 +1,6 @@
 //! What flies against a thing stays there if it holds, and nothing of it gets lost.
 use oxel_coat::{shapes::Mesh, *};
-use oxel_systems::math::turn;
+use oxel_systems::math::{dot, inverse, norm, scale, sub, turn};
 use std::sync::Arc;
 
 fn door() -> Coat {
@@ -50,12 +50,20 @@ fn wet_mud_stays_where_it_hits_and_dry_sand_does_not() {
         let share = has[stuff as usize] / one.kg[stuff as usize];
         println!("{stuff:?}: {:.2} % stays", 100. * share);
         assert!(stays.contains(&share), "{share} of the {stuff:?}");
-        // Only on the side that it hit, and near that place.
+        // Only on the side that it hit, and no farther from its way than it was wide.
+        let own = |v| inverse(motion.turn, v);
+        let way = own(sub(one.velocity, motion.velocity));
+        let way = scale(way, 1. / norm(way));
+        let hit = own(sub(one.at, motion.at));
         let surface = coat.surface().clone();
         for (i, spot) in surface.spots.iter().enumerate() {
             if coat.stock(i as u32).mass() > 0. {
-                let off = (spot.at[1] - 0.1).hypot(spot.at[2] - 0.2);
-                assert!(spot.out[0] > 0.9 && off < 0.2, "{spot:?}");
+                let off = sub(spot.at.map(f64::from), hit);
+                let off = norm(sub(off, scale(way, dot(off, way))));
+                assert!(
+                    spot.out[0] > 0.9 && off < one.wide + surface.pitch,
+                    "{spot:?}"
+                );
             }
         }
         // And there it holds, but for a few crumbs.
@@ -107,6 +115,48 @@ fn crumbs_leave_spatter() {
     assert!((0.01..0.12).contains(&covers) && thick < 0.004);
 }
 
+/// What comes in low leaves long marks along its way, in a long patch, and what comes
+/// straight round ones.
+#[test]
+fn spatter_shows_where_it_came_from() {
+    let mesh = Mesh::block([0.04, 1.6, 2.4], 0.4);
+    let surface = Arc::new(Surface::new(&mesh.corners, &mesh.triangles, 0.01));
+    for (velocity, long) in [([-6., 0., 0.], 0.8..1.25), ([-2., 0., 5.7], 1.8..4.)] {
+        // How far the mud lies from its middle along the way and across, over many throws.
+        let mut far = [0f64; 2];
+        for n in 0..40 {
+            let mut coat = Coat::new(surface.clone(), Base::PAINT);
+            let one = Lump {
+                at: [0.02, 0.01 * f64::from(n % 7), 0.013 * f64::from(n)],
+                velocity,
+                wide: 0.2,
+                ..lump(Stuff::Mud, 0.45)
+            };
+            splash(&mut coat, &Motion::default(), &one, 0.1);
+            let kg: Vec<_> = surface
+                .spots
+                .iter()
+                .enumerate()
+                .map(|(i, s)| (s, f64::from(coat.stock(i as u32).mass() * s.area)))
+                .filter(|(_, kg)| *kg > 0.)
+                .collect();
+            let all: f64 = kg.iter().map(|(_, kg)| kg).sum();
+            for (k, far) in far.iter_mut().enumerate() {
+                let at = |s: &Spot| f64::from(s.at[2 - k]);
+                let middle = kg.iter().map(|(s, kg)| kg * at(s)).sum::<f64>() / all;
+                *far += kg
+                    .iter()
+                    .map(|(s, kg)| kg * (at(s) - middle).powi(2))
+                    .sum::<f64>()
+                    / all;
+            }
+        }
+        let share = (far[0] / far[1]).sqrt();
+        println!("{velocity:?} m/s: {share:.2} times as long as wide");
+        assert!(long.contains(&share), "{share}");
+    }
+}
+
 /// A piece that a coarse box has stopped behind the back of the door does not come through.
 #[test]
 fn nothing_goes_through() {
@@ -154,32 +204,38 @@ fn dust_settles_on_all_sides() {
         1e6 * due
     );
     assert!((0.75..1.).contains(&(got / due)) && (got - had[Stuff::Dirt as usize]).abs() < 1e-15);
-    let surface = coat.surface().clone();
-    for side in [1., -1.] {
-        let there = surface.spots.iter().enumerate();
-        let there = there.filter(|(_, s)| s.out[0] * side > 0.9);
-        let on: f32 = there
-            .map(|(i, s)| coat.stock(i as u32).kg[2] * s.area)
-            .sum();
-        assert!(f64::from(on) > 0.4 * got, "{on} kg on side {side}");
+    // It is there at once and shows a little later, on both sides.
+    let mut gone = vec![];
+    let thick = Puff {
+        kg: kg.map(|v| 100. * v),
+        ..puff
+    };
+    let mut all = got;
+    for i in 0..3000 {
+        if !(30..60).contains(&i) {
+            all += settle(&mut coat, &still, &thick, [0.1, 0.])[Stuff::Dirt as usize];
+        }
+        coat.step(&still, &Air::default(), 1. / 60., &mut gone);
+        if i == 59 {
+            let surface = coat.surface().clone();
+            for side in [1., -1.] {
+                let there = surface.spots.iter().enumerate();
+                let there = there.filter(|(_, s)| s.out[0] * side > 0.9);
+                let on: f32 = there
+                    .map(|(i, s)| coat.stock(i as u32).kg[2] * s.area)
+                    .sum();
+                assert!(f64::from(on) > 0.4 * all, "{on} kg of {all} on side {side}");
+            }
+        }
     }
-    for _ in 0..3000 {
-        settle(
-            &mut coat,
-            &still,
-            &Puff {
-                kg: kg.map(|v| 100. * v),
-                ..puff
-            },
-            [0.1, 0.],
-        );
-    }
+    let left = coat.by_stuff()[Stuff::Dirt as usize] + gone.iter().map(Piece::kg).sum::<f64>();
+    assert!((left - all).abs() < 1e-12, "{left} kg of {all}");
     let layer = coat.by_stuff()[Stuff::Dirt as usize] / area;
     println!("{:.1} g/m² in the end", 1e3 * layer);
     let most = f64::from(Habits::default().dusty());
     assert!((0.9 * most..1.2 * most).contains(&layer));
     // None of that falls off a door at rest.
-    let mut gone = vec![];
+    gone.clear();
     (0..60).for_each(|_| coat.step(&still, &Air::default(), 1. / 60., &mut gone));
     assert!(gone.iter().map(Piece::kg).sum::<f64>() < 0.1 * layer * area);
 }

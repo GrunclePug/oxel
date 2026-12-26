@@ -237,3 +237,42 @@ fn slab_lid(mesh: &mut Mesh) {
     mesh.triangles
         .extend(lid.triangles.iter().map(|t| t.map(|c| c + first)));
 }
+
+/// Bolts all over a plate share tiles, but only those that sit close together, so that a
+/// tile and a group of them can be passed by at once. And the picture is the same each time.
+#[test]
+fn a_tile_covers_one_place() {
+    let mut mesh = Mesh::block([2., 0.02, 4.], 0.5);
+    for x in -4..=4 {
+        for z in -9..=9 {
+            let bolt = Mesh::block([0.03, 0.02, 0.03], 0.1);
+            let first = mesh.corners.len() as u32;
+            let at = [0.22 * x as f32, 0.03, 0.21 * z as f32];
+            let moved = bolt.corners.iter();
+            mesh.corners
+                .extend(moved.map(|p| std::array::from_fn::<f32, 3, _>(|k| p[k] + at[k])));
+            let moved = bolt.triangles.iter();
+            mesh.triangles.extend(moved.map(|t| t.map(|i| first + i)));
+        }
+    }
+    let s = lay(&mesh, 0.02);
+    let most = s.order.iter().map(|t| s.balls[*t as usize].1);
+    let most = most.fold(0., f32::max);
+    println!("{} of {} tiles, {most} m at most", s.order.len(), s.tiles());
+    // A box around the bolts of a tile has sides of two tiles.
+    assert!(most < 0.32, "a tile reaches {most} m far");
+    for group in &s.groups {
+        let (middle, reach) = group.ball;
+        assert!(reach < 1.2, "a group reaches {reach} m far");
+        for tile in &s.order[group.tiles.clone()] {
+            let (at, own) = s.balls[*tile as usize];
+            let off = norm(sub(at.map(f64::from), middle.map(f64::from))) as f32;
+            assert!(off + own < reach + 1e-5);
+        }
+    }
+    let count: usize = s.groups.iter().map(|g| g.tiles.len()).sum();
+    let full = s.fronts.iter().filter(|f| f.area > 0.).count();
+    assert_eq!([count, s.order.len()], [full; 2]);
+    let again = lay(&mesh, 0.02);
+    assert!(again.spots == s.spots && again.places == s.places && again.aliases == s.aliases);
+}

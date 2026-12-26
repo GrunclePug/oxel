@@ -123,7 +123,110 @@ fn roll(surface: &Arc<Surface>, speed: f64) {
     );
 }
 
+/// A car that shakes a little on its way over mud or through dust, or stands in the rain:
+/// what each part of a step takes in the middle and at 90 %, ms.
+fn drive(surface: &Arc<Surface>, name: &str, speed: f64, dust: f64, rain: f64) {
+    let dt = 1. / 60.;
+    // The time that passed, since the clock of a thread is too coarse for parts of a step.
+    let clock = Instant::now();
+    let clock = || clock.elapsed().as_secs_f64() * 1e3;
+    let mut coat = Coat::new(surface.clone(), Base::PAINT);
+    let clouds = [Cloud::rain(rain, [0.; 3])];
+    let air = Air {
+        clouds: if rain > 0. { &clouds } else { &[] },
+        ..Air::default()
+    };
+    let (mut gone, mut spent) = (vec![], [vec![], vec![], vec![]]);
+    let (mut awake, mut kg) = (0, [0.; STUFFS]);
+    kg[Stuff::Dirt as usize] = dust;
+    for i in 0..600 {
+        gone.clear();
+        let s = f64::from(i) * dt;
+        let shakes = |k: f64| if speed > 0. { (k * s).sin() } else { 0. };
+        let motion = Motion {
+            at: [0., 0.62 + 0.02 * shakes(9.), speed * s],
+            velocity: [0., 0.18 * (9. * s).cos() * f64::from(speed > 0.), speed],
+            pull: [1.5 * shakes(3.), -9.81 + 3. * shakes(40.), 2. * shakes(5.)],
+            ..Motion::default()
+        };
+        let start = clock();
+        dip(&mut coat, &motion, &mut Mud, dt);
+        let dipped = clock();
+        // Each puff is asked four times a second.
+        for k in 0..if dust > 0. { 6 } else { 0 } {
+            let f = f64::from(i * 6 + k) * 0.618;
+            let puff = Puff {
+                at: [
+                    3. * (f.fract() - 0.5),
+                    0.5,
+                    motion.at[2] - 3. + 4. * (7. * f).fract(),
+                ],
+                sigma: 0.4 + 1.2 * (3. * f).fract(),
+                kg,
+            };
+            settle(&mut coat, &motion, &puff, [0.01, 0.002]);
+        }
+        let dusty = clock();
+        coat.step(&motion, &air, dt, &mut gone);
+        let end = clock();
+        awake += coat.stats().awake;
+        for (sum, t) in spent
+            .iter_mut()
+            .zip([dipped - start, dusty - dipped, end - dusty])
+        {
+            sum.push(t);
+        }
+    }
+    let [dips, settles, steps] = spent.map(|mut s| {
+        s.sort_by(f64::total_cmp);
+        format!("{:.3} ({:.2})", s[300], s[540])
+    });
+    println!(
+        "{name}: ground {dips}, dust {settles}, step {steps} ms; {} of {} tiles awake, {:.3} kg",
+        awake / 600,
+        coat.stats().coated,
+        coat.kg()
+    );
+}
+/// A mesh from a file: two counts, corners and triangles, in 32 bits each.
+fn read(path: &str) -> Mesh {
+    let bytes = std::fs::read(path).expect("a mesh");
+    let words: Vec<[u8; 4]> = bytes.as_chunks::<4>().0.to_vec();
+    let count = |i: usize| u32::from_le_bytes(words[i]) as usize;
+    let (corners, triangles) = words[2..].split_at(3 * count(0));
+    Mesh {
+        corners: corners
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|c| c.map(f32::from_le_bytes))
+            .collect(),
+        triangles: triangles
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|t| t.map(u32::from_le_bytes))
+            .collect(),
+        ..Mesh::default()
+    }
+}
+
 fn main() {
+    // As many workers as a game has for its world.
+    let workers = rayon::ThreadPoolBuilder::new().num_threads(8).build();
+    workers.expect("workers").install(all);
+}
+fn all() {
+    // `CAR=<file>` for a real one.
+    let car = std::env::var("CAR").map_or(Mesh::block([1.8, 1., 4.6], 0.05), |path| read(&path));
+    let car = lay("car", &car, 0.02);
+    drive(&car, "car, clean and dry", 15., 0., 0.);
+    drive(&car, "car in dust", 15., 0.02, 0.);
+    drive(&car, "car stands in rain", 0., 0., 20.);
+    drive(&car, "car drives in rain", 15., 0., 20.);
+    if std::env::args().any(|a| a == "car") {
+        return;
+    }
     let drum = lay("drum", &Mesh::drum(0.34, 0.24, 0.008), 0.01);
     let plate = lay("plate", &Mesh::block([0.7, 0.012, 0.5], 0.01), 0.005);
     // As large as the body of a pickup from all sides.

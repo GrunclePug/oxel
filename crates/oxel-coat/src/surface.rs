@@ -7,7 +7,7 @@
 //! widely, also where the surface goes on in another chart. So what moves over the
 //! surface never meets a seam.
 use oxel_systems::math::{Vec3, add, cross, dot, norm, scale, sub};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// Texels along a side of a tile, and in a tile.
 pub const TILE: usize = 8;
@@ -23,6 +23,10 @@ const WAYS: usize = 27;
 const LOW: f64 = 0.1;
 /// Boxes along the longest side of a shape, to find what is in the way.
 const BOXES: usize = 48;
+/// Small charts share tiles with others in the same box, whose sides are this many tiles long.
+const CLOSE: f64 = 2.;
+/// Tiles in a group at most.
+pub(crate) const GROUP: usize = 16;
 
 /// One texel, in metres and in the axes of the shape.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -59,6 +63,16 @@ pub struct Front {
     pub open: u32,
 }
 
+/// Tiles that lie close together, so that what is far from all of them asks only once.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Group {
+    /// Middle and radius of what they cover, m, and how much that is, m².
+    pub ball: ([f32; 3], f32),
+    pub area: f32,
+    /// Its tiles in [`Surface::order`].
+    pub tiles: std::ops::Range<usize>,
+}
+
 /// The texture of one shape. All objects of that shape share it.
 #[derive(Clone, Debug)]
 pub struct Surface {
@@ -78,6 +92,13 @@ pub struct Surface {
     pub open: Vec<u32>,
     /// The tiles that texels of each tile have links to, besides itself.
     pub beside: Vec<Vec<u32>>,
+    /// All tiles that cover something, group by group.
+    pub groups: Vec<Group>,
+    pub order: Vec<u32>,
+    /// The box around it, and how far it goes from the origin of the shape, m.
+    pub low: [f32; 3],
+    pub high: [f32; 3],
+    pub reach: f64,
     /// Places in the picture that belong to no texel but lie beside one, and the
     /// texel that shows there. So a picture that is smoothed has no seams.
     pub aliases: Vec<(u32, u32)>,
@@ -127,8 +148,11 @@ fn index(size: [usize; 2], [x, y]: [usize; 2]) -> u32 {
 
 #[derive(Default)]
 struct Chart {
-    /// The axis that it faces, and the lowest cell that it reaches.
+    /// The side of a cube that it faces and the axis of that, how far along it the first
+    /// triangle lies, m, and the lowest and the highest cell that it reaches.
+    side: usize,
     axis: usize,
+    deep: f64,
     low: [i64; 2],
     high: [i64; 2],
     cells: HashMap<[i64; 2], Cell>,
@@ -289,7 +313,7 @@ impl Surface {
         }
         beside.iter_mut().for_each(|b| b.sort_unstable());
         let (mut charts, of) = charts(&faces, &beside, pitch);
-        let size = pack(&mut charts);
+        let size = pack(&mut charts, pitch);
         let mut surface = Self {
             pitch,
             size,
@@ -300,6 +324,11 @@ impl Surface {
             fronts: vec![],
             open: vec![],
             beside: vec![],
+            groups: vec![],
+            order: vec![],
+            low: [f32::INFINITY; 3],
+            high: [f32::NEG_INFINITY; 3],
+            reach: 0.,
             aliases: vec![],
             places: vec![[[0.; 2]; 3]; triangles.len()],
             grid: HashMap::new(),
@@ -545,6 +574,50 @@ impl Surface {
             .iter()
             .map(|s| patchy(s.at, self.pitch as f32))
             .collect();
+        for spot in self.spots.iter().filter(|s| s.area > 0.) {
+            self.low = std::array::from_fn(|k| self.low[k].min(spot.at[k]));
+            self.high = std::array::from_fn(|k| self.high[k].max(spot.at[k]));
+            self.reach = self.reach.max(norm(spot.at.map(f64::from)));
+        }
+        let mut order: Vec<u32> = (0..self.tiles() as u32)
+            .filter(|t| self.fronts[*t as usize].area > 0.)
+            .collect();
+        self.gather(&mut order, 0);
+        self.order = order;
+    }
+    /// Part tiles in halves along the longest side of the box around them until they are
+    /// few enough for a group.
+    fn gather(&mut self, tiles: &mut [u32], start: usize) {
+        let ball = |t: &u32| self.balls[*t as usize];
+        let far = [f32::INFINITY; 3];
+        let low = tiles
+            .iter()
+            .fold(far, |a, t| std::array::from_fn(|k| a[k].min(ball(t).0[k])));
+        let high = tiles.iter().fold(far.map(|v| -v), |a, t| {
+            std::array::from_fn(|k| a[k].max(ball(t).0[k]))
+        });
+        if tiles.len() > GROUP {
+            let long = |k: usize| high[k] - low[k];
+            let k = (0..3).fold(0, |a, b| if long(b) > long(a) { b } else { a });
+            tiles.sort_by(|a, b| ball(a).0[k].total_cmp(&ball(b).0[k]).then(a.cmp(b)));
+            // Whole groups on one side.
+            let half = (tiles.len() / 2).next_multiple_of(GROUP);
+            let (left, right) = tiles.split_at_mut(half);
+            self.gather(left, start);
+            self.gather(right, start + half);
+        } else if !tiles.is_empty() {
+            let middle: [f32; 3] = std::array::from_fn(|k| 0.5 * (low[k] + high[k]));
+            let off = |t: &u32| {
+                let (at, reach) = ball(t);
+                let off: f32 = (0..3).map(|k| (at[k] - middle[k]).powi(2)).sum();
+                off.sqrt() + reach
+            };
+            self.groups.push(Group {
+                ball: (middle, tiles.iter().map(off).fold(0., f32::max)),
+                area: tiles.iter().map(|t| self.fronts[*t as usize].area).sum(),
+                tiles: start..start + tiles.len(),
+            });
+        }
     }
 
     /// Weight of the smallest step in kg on any texel of this surface.
@@ -553,12 +626,6 @@ impl Surface {
     }
     pub fn tiles(&self) -> usize {
         self.size[0] * self.size[1]
-    }
-    /// How far it goes from the origin of the shape, m.
-    pub fn reach(&self) -> f64 {
-        let far =
-            |(middle, reach): &([f32; 3], f32)| norm(middle.map(f64::from)) + f64::from(*reach);
-        self.balls.iter().map(far).fold(0., f64::max)
     }
     /// Side of the picture in texels.
     pub fn texels(&self) -> [usize; 2] {
@@ -808,7 +875,9 @@ fn charts(faces: &[Face], beside: &[Vec<usize>], pitch: f64) -> (Vec<Chart>, Vec
         }
         let axis = faces[seed].side % 3;
         let mut chart = Chart {
+            side: faces[seed].side,
             axis,
+            deep: faces[seed].corners[0][axis],
             low: [i64::MAX; 2],
             high: [i64::MIN; 2],
             ..Chart::default()
@@ -851,53 +920,86 @@ fn charts(faces: &[Face], beside: &[Vec<usize>], pitch: f64) -> (Vec<Chart>, Vec
     (charts, of)
 }
 
-/// Lay the charts beside each other with a free texel around each, in the smallest of
-/// some pictures. Returns the tiles along both sides.
-fn pack(charts: &mut [Chart]) -> [usize; 2] {
+/// Give every chart its place in one picture, and return how many tiles that has along both
+/// sides. Large charts have tiles of their own. Small ones share theirs with others that lie
+/// close by and look the same way, so what a tile covers is in one place.
+fn pack(charts: &mut [Chart], pitch: f64) -> [usize; 2] {
     let sizes: Vec<[usize; 2]> = charts
         .iter()
         .map(|c| [0, 1].map(|k| (c.high[k] - c.low[k]) as usize + 3))
         .collect();
-    let mut order: Vec<usize> = (0..charts.len()).collect();
-    order.sort_by_key(|&i| (std::cmp::Reverse(sizes[i][1]), i));
-    let all: usize = sizes.iter().map(|s| s[0] * s[1]).sum();
-    let widest = sizes.iter().map(|s| s[0]).max().unwrap_or(1);
-    let least = widest
-        .max((0.7 * (all as f64).sqrt()) as usize)
-        .div_ceil(TILE);
+    let mut near: BTreeMap<([i64; 3], usize), Vec<usize>> = BTreeMap::new();
+    let mut blocks: Vec<Vec<usize>> = vec![];
+    for (i, chart) in charts.iter().enumerate() {
+        if sizes[i][0].max(sizes[i][1]) >= 2 * TILE {
+            blocks.push(vec![i]);
+            continue;
+        }
+        // By the middle of its box. Many things are the same on both sides of zero, so no
+        // box ends there.
+        let side = CLOSE * TILE as f64 * pitch;
+        let mut middle = [0.; 3];
+        for k in 0..2 {
+            let cells = 0.5 * (chart.low[k] + chart.high[k] + 1) as f64;
+            middle[(chart.axis + 1 + k) % 3] = cells * pitch / side;
+        }
+        middle[chart.axis] = chart.deep / side;
+        let key = (middle.map(|v| (v + 0.5).floor() as i64), chart.side);
+        near.entry(key).or_default().push(i);
+    }
+    blocks.extend(near.into_values());
+    // Each block by itself, in texels, and then all of them, in tiles.
+    let mut within = vec![[0; 2]; charts.len()];
+    let mut tiles = vec![];
+    for block in &blocks {
+        let own: Vec<_> = block.iter().map(|i| sizes[*i]).collect();
+        let all: usize = own.iter().map(|s| s[0] * s[1]).sum();
+        let widest = own.iter().map(|s| s[0]).max().unwrap_or(1);
+        let least = widest.max(all.isqrt()).next_multiple_of(TILE);
+        let (corners, [w, h]) = (least..=2 * least)
+            .step_by(TILE)
+            .map(|wide| rows(&own, wide))
+            .min_by_key(|(_, [w, h])| (w.div_ceil(TILE) * h.div_ceil(TILE), *w))
+            .expect("there is always a width to try");
+        for (i, corner) in block.iter().zip(corners) {
+            within[*i] = corner;
+        }
+        tiles.push([w.div_ceil(TILE), h.div_ceil(TILE)]);
+    }
+    let all: usize = tiles.iter().map(|s| s[0] * s[1]).sum();
+    let widest = tiles.iter().map(|s| s[0]).max().unwrap_or(1);
+    let least = widest.max((0.7 * (all as f64).sqrt()) as usize).max(1);
     let (corners, size) = (least..=2 * least + 2)
-        .map(|wide| rows(&sizes, &order, wide))
+        .map(|wide| rows(&tiles, wide))
         // No long strips: a picture has to fit on a card.
         .min_by_key(|(_, [w, h])| (w * h, w.max(h) - w.min(h)))
         .expect("there is always a width to try");
-    for (chart, corner) in charts.iter_mut().zip(corners) {
-        chart.corner = corner;
-    }
-    size
-}
-/// The same in rows of a picture that is so many tiles wide.
-fn rows(sizes: &[[usize; 2]], order: &[usize], wide: usize) -> (Vec<[usize; 2]>, [usize; 2]) {
-    let mut corners = vec![[0; 2]; sizes.len()];
-    let (mut at, mut row) = ([0usize; 2], 0);
-    for &i in order {
-        let [w, h] = sizes[i];
-        // Large ones begin with a tile, so that few tiles have parts of two.
-        let large = w.min(h) >= 2 * TILE;
-        if large {
-            at[0] = at[0].next_multiple_of(TILE);
+    for (block, corner) in blocks.iter().zip(corners) {
+        for i in block {
+            charts[*i].corner = [0, 1].map(|k| corner[k] * TILE + within[*i][k] + 1);
         }
-        if at[0] + w > wide * TILE {
+    }
+    size.map(|v| v.max(1))
+}
+/// Lay boxes side by side in rows of this width, the highest first. Returns where each one
+/// begins, and the size of all.
+fn rows(sizes: &[[usize; 2]], wide: usize) -> (Vec<[usize; 2]>, [usize; 2]) {
+    let mut order: Vec<usize> = (0..sizes.len()).collect();
+    order.sort_by_key(|&i| (std::cmp::Reverse(sizes[i][1]), i));
+    let mut corners = vec![[0; 2]; sizes.len()];
+    let (mut at, mut row, mut most) = ([0usize; 2], 0, 0);
+    for i in order {
+        let [w, h] = sizes[i];
+        if at[0] > 0 && at[0] + w > wide {
             at = [0, at[1] + row];
-            if large {
-                at[1] = at[1].next_multiple_of(TILE);
-            }
             row = 0;
         }
-        corners[i] = [at[0] + 1, at[1] + 1];
+        corners[i] = at;
         at[0] += w;
         row = row.max(h);
+        most = most.max(at[0]);
     }
-    (corners, [wide, (at[1] + row).div_ceil(TILE).max(1)])
+    (corners, [most, at[1] + row])
 }
 
 /// Noise of a few texels, between 0.6 and 1.4 with a mean of one.

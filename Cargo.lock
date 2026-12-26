@@ -2411,6 +2411,7 @@ version = "0.164.2"
 dependencies = [
  "oxel-matter",
  "oxel-systems",
+ "rayon",
 ]
 
 [[package]]

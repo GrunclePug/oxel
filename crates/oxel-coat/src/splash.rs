@@ -1,7 +1,7 @@
 //! Lumps and splashes that hit a thing in one place.
 use crate::{
     coat::{Coat, Motion},
-    surface::{Surface, TEXELS, chances, way},
+    surface::{Surface, chances, way},
     touch::velocity,
 };
 use oxel_matter::coating::{ALL, STUFFS, Stock, Stuff};
@@ -17,6 +17,12 @@ const LIES: f64 = 0.5;
 /// for mud, only for smoother pastes, which spread to two to five times (Luu and Forterre
 /// 2009).
 const FLATTENS: i32 = 3;
+/// Places all over a square have a variance of its side squared over this.
+const EVEN: u8 = 12;
+/// One piece of so many flies the farthest from the middle, 2.8 deviations.
+const LAST: u8 = 50;
+/// What comes in lower than this (sine) skids no further.
+const LOW: f64 = 0.25;
 /// More pieces than this come down as larger ones.
 const SPLATS: usize = 32;
 
@@ -71,7 +77,7 @@ pub fn splash(coat: &mut Coat, motion: &Motion, lump: &Lump, within: f64) -> [f6
     let Some(hit) = hit else { return lump.kg };
     let middle = surface.spots[hit as usize];
     let (tick, salt) = (coat.count(), lump.at[0].to_bits() as u32);
-    let ball = std::f64::consts::PI / 6. * lump.piece.max(1e-3).powi(3);
+    let ball = std::f64::consts::FRAC_PI_6 * lump.piece.max(1e-3).powi(3);
     let count = ((room / ball).ceil() as usize).clamp(1, SPLATS);
     let dice: [[f32; 4]; SPLATS] = std::array::from_fn(|i| chances([tick, i as u32, salt, 61]));
     // Many are small and a few are large.
@@ -82,15 +88,23 @@ pub fn splash(coat: &mut Coat, motion: &Motion, lump: &Lump, within: f64) -> [f6
     let given = left;
     let mut due = [0.; STUFFS];
     let mut stays = [0u64; STUFFS];
-    let across = across(middle.out.map(f64::from));
+    // The crowd is round around its way, so it lies in a long patch where it comes in low.
+    let out = middle.out.map(f64::from);
+    let across = across(if speed > LIES { from } else { out });
+    let slants = dot(from, out).max(LOW);
     for (i, dice) in dice.iter().enumerate().take(count) {
         let share = weigh(i) / sum;
-        let off = |k: usize| f64::from(dice[1 + k] - 0.5) * lump.wide;
         let at = if count == 1 {
             middle.at.map(f64::from)
         } else {
-            let along = add(scale(across[0], off(0)), scale(across[1], off(1)));
-            add(middle.at.map(f64::from), along)
+            // As wide as an even crowd, but without an edge (Box and Muller 1958).
+            let [far, turn] = [1, 2].map(|k| f64::from(dice[k]));
+            let far = far.max(1. / f64::from(LAST));
+            let far = lump.wide * (-2. * far.ln() / f64::from(EVEN)).sqrt();
+            let (sin, cos) = (std::f64::consts::TAU * turn).sin_cos();
+            let off = add(scale(across[0], far * cos), scale(across[1], far * sin));
+            let off = sub(off, scale(from, dot(off, out) / slants));
+            add(middle.at.map(f64::from), off)
         };
         let part: [u64; STUFFS] = std::array::from_fn(|k| {
             due[k] += share * given[k] as f64;
@@ -151,14 +165,25 @@ fn splat(
     steps: [u64; STUFFS],
 ) -> [u64; STUFFS] {
     let middle = surface.spots[near as usize].at.map(f64::from);
+    // A drop leaves a mark as long, against its width, as one over the sine of the angle at
+    // which it comes in (Balthazard and others 1939), and of the same area.
+    let out = surface.spots[near as usize].out.map(f64::from);
+    let sine = dot(from, out).clamp(LOW, 1.);
+    let slides = sub(from, scale(out, dot(from, out)));
+    let slides = scale(slides, 1. / norm(slides).max(1e-9));
+    let round = |off: Vec3| {
+        let along = dot(off, slides);
+        let across = (dot(off, off) - along * along).max(0.).sqrt();
+        (across / sine.sqrt()).hypot(along * sine.sqrt())
+    };
     let reach = reach.max(0.5 * surface.pitch);
     let mut patch: Vec<(u32, f64)> = surface
-        .within(middle, reach)
+        .within(middle, reach / sine.sqrt())
         .filter(|spot| looks(surface, *spot, from, bit))
-        .map(|spot| {
+        .filter_map(|spot| {
             let here = surface.spots[spot as usize];
-            let off = norm(sub(here.at.map(f64::from), middle)) / reach;
-            (spot, f64::from(here.area) * (1.1 - off * off))
+            let off = round(sub(here.at.map(f64::from), middle)) / reach;
+            (off <= 1.).then(|| (spot, f64::from(here.area) * (1. - off * off + 0.1)))
         })
         .collect();
     if patch.is_empty() {
@@ -227,81 +252,6 @@ fn splat(
     if paste {
         for (spot, _) in &patch {
             coat.set(*spot, 1.);
-        }
-    }
-    stays
-}
-
-/// A round cloud of matter as fine as dust, denser in the middle.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Puff {
-    /// Its middle in the axes of the place, m.
-    pub at: Vec3,
-    /// How far from there it has thinned to 0.61 of that, m.
-    pub sigma: f64,
-    /// All that is in it, by [`Stuff`].
-    pub kg: [f64; STUFFS],
-}
-
-/// Let a cloud leave some of itself on all of a thing that it touches: what floats in the
-/// nearest `beside` m of its air on every side, since grains so fine follow the air around,
-/// and in the nearest `above` m over it. Dry dust adds up until no more clings. Returns the
-/// kg that stay, by [`Stuff`].
-pub fn settle(
-    coat: &mut Coat,
-    motion: &Motion,
-    puff: &Puff,
-    [beside, above]: [f64; 2],
-) -> [f64; STUFFS] {
-    /// Beyond so many deviations nothing is left to speak of.
-    const ENDS: u8 = 3;
-    let mut stays = [0.; STUFFS];
-    let surface = coat.surface().clone();
-    let own = inverse(motion.turn, sub(puff.at, motion.at));
-    let far = f64::from(ENDS) * puff.sigma;
-    if puff.sigma <= 0. || beside + above <= 0. || norm(own) > far + surface.reach() {
-        return stays;
-    }
-    let unit = surface.unit();
-    let middle = 1. / (std::f64::consts::TAU.sqrt() * puff.sigma).powi(3);
-    let up = inverse(motion.turn, [0., 1., 0.]);
-    let mut left = puff.kg.map(|kg| (kg / unit) as u32);
-    let tick = coat.count();
-    let salt = (puff.at[0].to_bits() ^ puff.at[2].to_bits()) as u32;
-    let most = coat.habits().dusty();
-    for (place, (at, reach)) in surface.balls.iter().enumerate() {
-        let off = norm(sub(at.map(f64::from), own));
-        if surface.fronts[place].area <= 0. || off > far + f64::from(*reach) {
-            continue;
-        }
-        let share = middle * (-0.5 * (off / puff.sigma).powi(2)).exp() / unit;
-        let first = place * TEXELS;
-        for (i, here) in surface.spots[first..first + TEXELS].iter().enumerate() {
-            let (spot, area) = (first + i, f64::from(here.area));
-            if area <= 0. {
-                continue;
-            }
-            let high = dot(here.out.map(f64::from), up).max(0.);
-            let share = share * area * (beside + above * high);
-            let has = coat.stock(spot as u32);
-            let dry = has.kg[Stuff::Water as usize] <= 0. && has.kg[Stuff::Snow as usize] <= 0.;
-            if dry && has.kg[..4].iter().sum::<f32>() >= most {
-                continue;
-            }
-            let dice = chances([tick, spot as u32, salt, 60]);
-            for (k, stuff) in ALL
-                .into_iter()
-                .enumerate()
-                .filter(|(k, _)| puff.kg[*k] > 0.)
-            {
-                let steps = (puff.kg[k] * share + f64::from(dice[k % 4])) as u32;
-                let steps = steps.min(left[k]);
-                if steps > 0 {
-                    left[k] -= steps;
-                    let over = coat.put(spot as u32, stuff, steps, stuff.loose());
-                    stays[k] += f64::from(steps - over) * unit;
-                }
-            }
         }
     }
     stays

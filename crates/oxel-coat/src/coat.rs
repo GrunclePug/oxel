@@ -1,6 +1,7 @@
 //! The texture of one object and what acts on it.
 use crate::{
-    dip::Dip,
+    dip::{Dip, Floor},
+    dust::Dose,
     surface::{Surface, TEXELS, chance, chances, way},
 };
 use oxel_matter::coating::{
@@ -10,6 +11,7 @@ use oxel_systems::GRAVITY;
 use oxel_systems::math::{
     IDENTITY, Quat, Vec3, add, compose, cross, dot, increment, inverse, norm, rotate, scale,
 };
+use rayon::prelude::*;
 use std::sync::Arc;
 
 type V3 = [f32; 3];
@@ -21,6 +23,10 @@ const ROUNDS: u32 = 8;
 /// Drying, frost and warmth look at a tile after so many seconds, the first number where
 /// something changes and the second where nothing does.
 const SLOW: [f32; 2] = [0.25, 2.];
+/// What falls comes to each tile this often, s, all of it since the last time at once.
+/// Things that turn look more often: before they are this much further, rad.
+const FALLS: f64 = 0.1;
+const ARC: f64 = 0.25;
 /// Share of a texel that has to move before it is worth a look, for what creeps.
 const WORTH: f32 = 0.25;
 /// Fines that running water takes along, kg for each kg of it, once it rubs hard enough.
@@ -243,13 +249,17 @@ struct Tile {
     /// How far it has sunk since those beside it last heard of that, m.
     sunk: f32,
     still: Option<Still>,
+    /// The texels that got something since it fell asleep, one bit each.
+    doubts: u64,
     load: Load,
     /// The texels where what follows from the weights is out of date, one bit each, and
     /// whether what follows from the warmth is.
     stale: u64,
     warmer: bool,
-    /// Whether its weight has changed since that was last added up.
+    /// Whether its weight has changed since that was last added up, and whether it may
+    /// have nothing on it any more.
     lighter: bool,
+    emptier: bool,
     revision: u64,
 }
 
@@ -278,10 +288,12 @@ impl Tile {
             pace: -1.,
             sunk: 0.,
             still: None,
+            doubts: 0,
             load: Load::default(),
             stale: 0,
             warmer: false,
             lighter: false,
+            emptier: true,
             revision: 0,
         }
     }
@@ -341,6 +353,7 @@ impl Tile {
         let gone = steps.min(weight(heap));
         if gone > 0 {
             let left = weight(heap) - gone;
+            self.emptier |= left == 0;
             self.heaps[k][i] = if left == 0 { 0 } else { heap - gone };
             self.stale |= 1 << i;
         }
@@ -356,7 +369,14 @@ struct Going {
     rounds: u32,
     part: f32,
     span: f32,
+    /// What the latest look found: the largest share of a texel that wants to go in a
+    /// second, and how the tile may sleep.
+    pace: f32,
+    still: Option<Still>,
 }
+/// So many tiles go to one worker at once, always the same ones, so that nothing depends on
+/// how many workers there are.
+const BATCH: usize = 32;
 
 /// Matter on its way from one texel to another.
 #[derive(Clone, Copy, Debug)]
@@ -445,6 +465,11 @@ pub struct Coat {
     wet: Vec<u64>,
     /// What of each tile is in the ground or in water. Empty before it first was.
     pub(crate) dips: Vec<Dip>,
+    pub(crate) floor: Floor,
+    /// Groups of tiles of which any is there.
+    pub(crate) dipped: Vec<bool>,
+    /// What groups of tiles have saved up from the air. Empty before anything came.
+    pub(crate) doses: Vec<Dose>,
     /// Seconds that it has rested since it last looked where it lies.
     rests: f64,
     /// Counts steps, for the dice.
@@ -454,7 +479,8 @@ pub struct Coat {
     /// Water that the air took, in steps.
     dried: u64,
     revision: u64,
-    moves: Vec<Move>,
+    /// By batch of tiles.
+    moves: Vec<Vec<Move>>,
     /// Steps so far, by which the tiles take turns.
     turns: u32,
     going: Vec<Going>,
@@ -475,6 +501,9 @@ impl Coat {
             habits: Habits::default(),
             tiles: vec![],
             dips: vec![],
+            floor: Floor::default(),
+            dipped: vec![],
+            doses: vec![],
             rests: 0.,
             tick: 0,
             celsius: 15.,
@@ -523,7 +552,8 @@ impl Coat {
     pub fn steps(&self) -> [u64; STUFFS] {
         std::array::from_fn(|k| {
             let all = self.tiles.iter().flat_map(|t| &t.heaps[k]);
-            all.map(|h| u64::from(weight(*h))).sum()
+            let saved = self.doses.iter().map(|d| u64::from(d.steps[k]));
+            all.map(|h| u64::from(weight(*h))).sum::<u64>() + saved.sum::<u64>()
         })
     }
     /// Water that has dried off it since it was made, in steps of [`Surface::unit`].
@@ -531,9 +561,24 @@ impl Coat {
         self.dried
     }
     /// What it adds to the mass and the inertia of its object.
-    pub fn load(&self) -> Load {
+    pub fn load(&mut self) -> Load {
+        let unit = self.surface.unit();
         let mut all = Load::default();
-        self.tiles.iter().for_each(|t| all.plus(&t.load));
+        for tile in &mut self.tiles {
+            if std::mem::take(&mut tile.lighter) {
+                tile.load = Load::default();
+                let first = tile.place as usize * TEXELS;
+                let spots = &self.surface.spots[first..first + TEXELS];
+                for (i, spot) in spots.iter().enumerate() {
+                    let steps: u32 = tile.heaps.iter().map(|h| weight(h[i])).sum();
+                    if steps > 0 {
+                        let kg = f64::from(steps) * unit;
+                        tile.load.put(kg, spot.at.map(f64::from));
+                    }
+                }
+            }
+            all.plus(&tile.load);
+        }
         all
     }
     /// What lies on a texel.
@@ -599,6 +644,16 @@ impl Coat {
             t => packs(self.tiles[t as usize].heaps[stuff as usize][i]),
         };
         (self.take(spot, stuff, steps), share)
+    }
+    /// Steps of soil on a texel, and whether water or snow lies there too.
+    pub(crate) fn grime(&self, spot: u32) -> (u32, bool) {
+        let (place, i) = (spot as usize / TEXELS, spot as usize % TEXELS);
+        let Some(tile) = self.tiles.get(self.of[place] as usize) else {
+            return (0, false);
+        };
+        let has = |stuff: Stuff| weight(tile.heaps[stuff as usize][i]) > 0;
+        let soil = tile.heaps[..4].iter().map(|h| weight(h[i])).sum();
+        (soil, has(Stuff::Water) || has(Stuff::Snow))
     }
     /// Say which share of the fines on a texel is one paste.
     pub(crate) fn set(&mut self, spot: u32, share: f32) {
@@ -674,8 +729,9 @@ impl Coat {
                 tile.idle = tile.idle.min(span as f32);
             }
         }
+        self.lay(&surface, inverse(motion.turn, [0., 1., 0.]), dt);
         for (n, cloud) in air.clouds.iter().enumerate() {
-            self.catch(&surface, &felt, cloud, n as u32, air.celsius, dt);
+            self.catch(&surface, &felt, cloud, n as u32, dt);
         }
         self.stats = Stats {
             coated: self.tiles.len(),
@@ -694,7 +750,7 @@ impl Coat {
         self.shed(&surface, &felt, motion, dt, &going, gone);
         self.refresh();
         self.flow(&surface, &felt, &mut going);
-        self.settle(&surface, &felt, span as f32, &going);
+        self.settle(&surface, &felt, span as f32, &mut going);
         self.sweep();
         self.going = going;
     }
@@ -705,20 +761,18 @@ impl Coat {
     }
 
     /// What flies through the air stays on the faces that come towards it.
-    fn catch(
-        &mut self,
-        surface: &Surface,
-        felt: &Felt,
-        cloud: &Cloud,
-        n: u32,
-        celsius: f32,
-        dt: f64,
-    ) {
+    fn catch(&mut self, surface: &Surface, felt: &Felt, cloud: &Cloud, n: u32, dt: f64) {
         let come = inverse(felt.turn, cloud.velocity).map(|x| x as f32);
         let unit = surface.unit();
-        let steps = cloud.density * dt / unit;
-        let share = cloud.stuff.loose();
-        for place in 0..surface.tiles() {
+        let spin = f64::from(felt.swirl).sqrt();
+        let every = (FALLS.min(ARC / spin.max(1e-9)) / dt).floor().max(1.);
+        let steps = cloud.density * every * dt / unit;
+        let share = code(cloud.stuff.loose());
+        let every = every as usize;
+        // A small thing has fewer tiles than there are turns.
+        let mine = surface.order.iter().skip(self.turns as usize % every);
+        for place in mine.step_by(every) {
+            let place = *place as usize;
             // Most tiles look away from it, or no drop comes to them in this step.
             let front = &surface.fronts[place];
             let (middle, reach) = surface.balls[place];
@@ -768,12 +822,7 @@ impl Coat {
                         *t > 0. && left <= 0.
                     });
                     if let Some(i) = hit {
-                        self.tile(place, celsius).put(
-                            i,
-                            cloud.stuff as usize,
-                            each as u32,
-                            code(share),
-                        );
+                        self.land(place, i, cloud.stuff, each as u32, share);
                     }
                 }
             } else {
@@ -781,16 +830,20 @@ impl Coat {
                     let due = f64::from(*take) * steps
                         + f64::from(self.dice((first + i) as u32, salt, 2));
                     if due >= 1. {
-                        self.tile(place, celsius).put(
-                            i,
-                            cloud.stuff as usize,
-                            due as u32,
-                            code(share),
-                        );
+                        self.land(place, i, cloud.stuff, due as u32, share);
                     }
                 }
             }
         }
+    }
+
+    /// Put something on a tile that sleeps on if all still holds there.
+    fn land(&mut self, place: usize, i: usize, stuff: Stuff, steps: u32, pack: u32) {
+        let tile = self.tile(place, self.celsius);
+        let still = tile.still;
+        tile.put(i, stuff as usize, steps, pack);
+        tile.still = still;
+        tile.doubts |= 1 << i;
     }
 
     /// Warmth, drying, frost and thaw of a tile since it was last looked at.
@@ -912,16 +965,54 @@ impl Coat {
             && dot3(new, front.out) + much * front.spread + turns < still.lifts
     }
 
+    /// How a tile sleeps on after something came to a few of its texels, if it does.
+    fn bears(&self, surface: &Surface, felt: &Felt, tile: &Tile) -> Option<Still> {
+        let still = tile.still?;
+        let (middle, reach) = surface.balls[tile.place as usize];
+        let pull = felt.at(middle);
+        // What the others have left, seen from the pull of now.
+        let far = size(along(pull, still.pull, -1.));
+        let spent = far + (felt.swirl - still.swirl).abs() * reach;
+        let [holds, tears, lifts] = self.slack(surface, felt, tile, tile.doubts);
+        let holds = if still.rests < f32::INFINITY {
+            tears
+        } else {
+            holds.min(tears)
+        };
+        let new = Still {
+            pull,
+            swirl: felt.swirl,
+            slack: holds.min(still.slack - spent),
+            lifts: lifts.min(still.lifts - spent),
+            rests: still.rests,
+        };
+        (new.slack > 0. && new.lifts > 0.).then_some(new)
+    }
+
     /// The tiles that have their turn and do not sleep. Each goes at its own pace: fast
     /// ones take several rounds, and slow ones wait until enough has come together.
     fn awake(&mut self, surface: &Surface, felt: &Felt, every: u32, going: &mut Vec<Going>) {
         going.clear();
         self.turns = self.turns.wrapping_add(1);
-        for (t, tile) in self.tiles.iter().enumerate() {
+        for t in 0..self.tiles.len() {
+            let tile = &self.tiles[t];
             let turn = (self.turns.wrapping_add(tile.place)).is_multiple_of(every);
-            if !turn || tile.idle <= 0. || self.sleeps(surface, felt, tile) {
+            if !turn || tile.idle <= 0. {
                 continue;
             }
+            if self.sleeps(surface, felt, tile) {
+                if tile.doubts == 0 {
+                    continue;
+                }
+                let still = self.bears(surface, felt, tile);
+                let tile = &mut self.tiles[t];
+                (tile.still, tile.doubts) = (still, 0);
+                if still.is_some() {
+                    continue;
+                }
+            }
+            let tile = &mut self.tiles[t];
+            tile.doubts = 0;
             let span = tile.idle;
             let rounds = ((2. * tile.pace.max(0.) * span).ceil() as u32).clamp(1, ROUNDS);
             going.push(Going {
@@ -929,6 +1020,8 @@ impl Coat {
                 rounds,
                 part: span / rounds as f32,
                 span,
+                pace: 0.,
+                still: None,
             });
         }
         self.stats.awake = going.len();
@@ -937,23 +1030,34 @@ impl Coat {
     /// Everything that creeps and runs along the surface.
     fn flow(&mut self, surface: &Surface, felt: &Felt, going: &mut [Going]) {
         let mut moves = std::mem::take(&mut self.moves);
+        moves.resize(moves.len().max(going.len().div_ceil(BATCH)), vec![]);
         let mut round = 0;
         while going.iter().any(|g| g.rounds > round) {
-            for go in going.iter_mut().filter(|g| g.rounds > round) {
-                let before = moves.len();
-                let t = go.tile as usize;
-                let mut pace = self.flow_tile(surface, felt, t, go.part, &mut moves);
-                self.stats.rounds += 1;
-                if round == 0 && pace * go.part > 2. * MOST && go.rounds < ROUNDS {
-                    // Faster than last time, so once more with shorter rounds.
-                    moves.truncate(before);
-                    go.rounds = ((2. * pace * go.span).ceil() as u32).min(ROUNDS);
-                    go.part = go.span / go.rounds as f32;
-                    pace = self.flow_tile(surface, felt, t, go.part, &mut moves);
-                    self.stats.rounds += 1;
+            let coat = &*self;
+            let work = |(batch, moves): (&mut [Going], &mut Vec<Move>)| {
+                for go in batch.iter_mut().filter(|g| g.rounds > round) {
+                    let before = moves.len();
+                    let t = go.tile as usize;
+                    go.pace = coat.flow_tile(surface, felt, t, go.part, moves);
+                    if round == 0 && go.pace * go.part > 2. * MOST && go.rounds < ROUNDS {
+                        // Faster than last time, so once more with shorter rounds.
+                        moves.truncate(before);
+                        go.rounds = ((2. * go.pace * go.span).ceil() as u32).min(ROUNDS);
+                        go.part = go.span / go.rounds as f32;
+                        go.pace = coat.flow_tile(surface, felt, t, go.part, moves);
+                    }
                 }
-                self.tiles[t].pace = pace;
-                self.tiles[t].idle = 0.;
+            };
+            if going.len() > 2 * BATCH {
+                let batches = going.par_chunks_mut(BATCH).zip(&mut moves);
+                batches.for_each(work);
+            } else {
+                going.chunks_mut(BATCH).zip(&mut moves).for_each(work);
+            }
+            for go in going.iter().filter(|g| g.rounds > round) {
+                let tile = &mut self.tiles[go.tile as usize];
+                (tile.pace, tile.idle) = (go.pace, 0.);
+                self.stats.rounds += 1;
             }
             self.apply(&mut moves);
             round += 1;
@@ -997,6 +1101,14 @@ impl Coat {
                 let skims = along(blows, here.out, -dot3(blows, here.out));
                 let rubs = 0.5 * AIR * DRAG * size(skims) / state.free.max(0.02);
                 drag = skims.map(|v| v * rubs);
+            }
+            // Most water only stands there. No slope of its own surface pulls at it with
+            // more than this.
+            let level = press * deep / surface.pitch as f32;
+            let most = 2. * (size(slope) + size(drag) + 2. * level);
+            let stands = 0.2 * firm * self.habits.beads * beads(&self.base, most);
+            if state.mass <= 0. && state.free < stands {
+                continue;
             }
             let mut drives = [[0f32; 2]; 12];
             let mut sums = [0f32; 2];
@@ -1127,12 +1239,12 @@ impl Coat {
     fn wet(&self, spot: u32) -> bool {
         self.wet[spot as usize / TEXELS] >> (spot as usize % TEXELS) & 1 == 1
     }
-    fn apply(&mut self, moves: &mut Vec<Move>) {
-        for m in moves.iter() {
+    fn apply(&mut self, moves: &mut [Vec<Move>]) {
+        for m in moves.iter().flatten() {
             let t = self.of[m.from as usize / TEXELS] as usize;
             self.tiles[t].take(m.from as usize % TEXELS, m.kind as usize, m.steps);
         }
-        for m in moves.drain(..) {
+        for m in moves.iter_mut().flat_map(|m| m.drain(..)) {
             let (place, i, k) = (
                 m.to as usize / TEXELS,
                 m.to as usize % TEXELS,
@@ -1165,7 +1277,11 @@ impl Coat {
     ) {
         for go in going {
             let t = go.tile as usize;
-            let first = self.tiles[t].place as usize * TEXELS;
+            let place = self.tiles[t].place as usize;
+            if !self.lets_go(surface, felt, place) {
+                continue;
+            }
+            let first = place * TEXELS;
             // Lumps of up to four by four texels, and the water from each. A tile may have
             // parts of the surface that lie far from each other.
             for quarter in 0..4 {
@@ -1187,6 +1303,17 @@ impl Coat {
                 self.let_go(motion, dt, first + quarter, &mut lumps, gone);
             }
         }
+    }
+    /// Whether the pull goes away from any part of a tile, or hardly towards it.
+    fn lets_go(&self, surface: &Surface, felt: &Felt, place: usize) -> bool {
+        let (middle, reach) = surface.balls[place];
+        let front = &surface.fronts[place];
+        let pull = felt.at(middle);
+        let differs = 2. * (felt.swirl + size(felt.twist)) * reach;
+        let much = size(pull) + differs;
+        let (sine, out) = (front.spread.min(1.), dot3(pull, front.out));
+        let straight = (1. - sine * sine).sqrt();
+        out.max(out * straight) + much * sine + differs >= -ALONG * much
     }
     /// Send lumps on their way with the velocity of the place where they were.
     fn let_go(
@@ -1311,41 +1438,51 @@ impl Coat {
     }
 
     /// Find how much more each awake tile can bear, and let it sleep if it can.
-    fn settle(&mut self, surface: &Surface, felt: &Felt, span: f32, going: &[Going]) {
-        for go in going {
-            let t = go.tile as usize;
-            let tile = &self.tiles[t];
-            let (middle, _) = surface.balls[tile.place as usize];
-            let pull = felt.at(middle);
-            let [holds, tears, lifts] = self.slack(surface, felt, tile);
-            // What creeps slowly does so for a while in the same way, unless the pull
-            // changes by more than a little.
-            let rests = (WORTH / tile.pace.max(1e-9)).min(SLOW[0]);
-            let (slack, rests) = if holds > 0. {
-                (holds.min(tears), f32::INFINITY)
-            } else if rests > 1.5 * span {
-                (tears.min(0.05 * size(pull) + 0.5), rests)
-            } else {
-                (0., 0.)
-            };
-            self.tiles[t].still = (slack > 0.).then_some(Still {
-                pull,
-                swirl: felt.swirl,
-                slack,
-                lifts,
-                rests,
-            });
+    fn settle(&mut self, surface: &Surface, felt: &Felt, span: f32, going: &mut [Going]) {
+        let coat = &*self;
+        let work = |go: &mut Going| go.still = coat.rests(surface, felt, span, go);
+        if going.len() > 2 * BATCH {
+            going.par_iter_mut().with_min_len(BATCH).for_each(work);
+        } else {
+            going.iter_mut().for_each(work);
         }
+        for go in going {
+            self.tiles[go.tile as usize].still = go.still;
+        }
+    }
+    fn rests(&self, surface: &Surface, felt: &Felt, span: f32, go: &Going) -> Option<Still> {
+        // What creeps slowly does so for a while in the same way, unless the pull changes by
+        // more than a little.
+        let rests = (WORTH / go.pace.max(1e-9)).min(SLOW[0]);
+        if rests <= 1.5 * span {
+            return None;
+        }
+        let tile = &self.tiles[go.tile as usize];
+        let pull = felt.at(surface.balls[tile.place as usize].0);
+        let [holds, tears, lifts] = self.slack(surface, felt, tile, u64::MAX);
+        let (slack, rests) = if holds > 0. {
+            (holds.min(tears), f32::INFINITY)
+        } else {
+            (tears.min(0.05 * size(pull) + 0.5), rests)
+        };
+        (slack > 0.).then_some(Still {
+            pull,
+            swirl: felt.swirl,
+            slack,
+            lifts,
+            rests,
+        })
     }
     /// By how much the pull on a tile may change before anything creeps or runs there,
     /// before anything tears off it, and the same for a pull away from the surface, m/s².
-    fn slack(&self, surface: &Surface, felt: &Felt, tile: &Tile) -> [f32; 3] {
+    /// Looks only at `which` texels, one bit each.
+    fn slack(&self, surface: &Surface, felt: &Felt, tile: &Tile, which: u64) -> [f32; 3] {
         let first = tile.place as usize * TEXELS;
         let [mut holds, mut tears, mut lifts] = [f32::INFINITY; 3];
         for (i, state) in tile.states.iter().enumerate() {
             let spot = first + i;
             let deep = self.deep[spot];
-            if deep <= 0. {
+            if deep <= 0. || which >> i & 1 == 0 {
                 continue;
             }
             let here = surface.spots[spot];
@@ -1450,24 +1587,11 @@ impl Coat {
         }
         self.sank = sank;
     }
-    /// Add up what changed, and forget tiles that have nothing on them any more.
+    /// Forget tiles that have nothing on them any more.
     fn sweep(&mut self) {
-        let unit = self.surface.unit();
-        for tile in self.tiles.iter_mut().filter(|t| t.lighter) {
-            tile.lighter = false;
-            tile.load = Load::default();
-            let first = tile.place as usize * TEXELS;
-            for (i, spot) in self.surface.spots[first..first + TEXELS].iter().enumerate() {
-                let steps: u32 = tile.heaps.iter().map(|h| weight(h[i])).sum();
-                if steps > 0 {
-                    let kg = f64::from(steps) * unit;
-                    tile.load.put(kg, spot.at.map(f64::from));
-                }
-            }
-        }
         let mut t = 0;
-        while t < self.tiles.len() {
-            if self.tiles[t].load.kg > 0. || !self.tiles[t].is_bare() {
+        while let Some(tile) = self.tiles.get_mut(t) {
+            if !std::mem::take(&mut tile.emptier) || !tile.is_bare() {
                 t += 1;
                 continue;
             }
