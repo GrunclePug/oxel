@@ -70,6 +70,7 @@ pub struct Piece {
     pub coating: [Option<usize>; 2],
 }
 
+#[derive(Default)]
 pub struct Pickup {
     pub wheel: tyre::Wheel,
     pub points: Vec<Point>,

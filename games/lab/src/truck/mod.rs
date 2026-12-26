@@ -164,8 +164,14 @@ fn map(gpu: &Gpu, img: &image::RgbaImage, normal: bool) -> TextureView {
 
 impl Truck {
     pub fn new(gpu: &Gpu) -> Result<Self> {
+        Ok(Self::of(gpu, Pickup::load()?))
+    }
+    /// One with nothing to draw, for somebody who only wants its shaders.
+    pub fn bare(gpu: &Gpu) -> Self {
+        Self::of(gpu, Pickup::default())
+    }
+    fn of(gpu: &Gpu, model: Pickup) -> Self {
         let d = &gpu.device;
-        let model = Pickup::load()?;
         let image = |binding, view_dimension, filterable, visibility| BindGroupLayoutEntry {
             binding,
             visibility,
@@ -246,7 +252,7 @@ impl Truck {
                 .collect()
         });
         let pure = |v| image::RgbaImage::from_pixel(1, 1, image::Rgba(v));
-        Ok(Self {
+        Self {
             pose: TruckPose::default(),
             prev_pose: None,
             paint: [0.5; 3],
@@ -307,7 +313,7 @@ impl Truck {
             prev_group,
             look: None,
             visible: true,
-        })
+        }
     }
 
     pub fn update(&mut self, gpu: &Gpu, state: State<'_>) {

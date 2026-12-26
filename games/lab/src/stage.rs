@@ -7,7 +7,7 @@ use crate::{
     field::Report,
     film::Eye,
     looks,
-    making::{Step, Steps},
+    making::{Making, Step, Steps},
     maps::{Map, Pole},
     truck::{self, Truck},
     woods::{self, Grown, Moment},
@@ -22,8 +22,9 @@ use oxel_ground_render::{
 use oxel_walker::draw::{Figure, Look};
 use oxel_whitewater::churn::ACROSS;
 use std::{
+    collections::BTreeMap,
     panic::resume_unwind,
-    thread::{self, JoinHandle, ScopedJoinHandle},
+    thread::{self, ScopedJoinHandle},
 };
 use wgpu::{CommandEncoder, RenderPass, TextureFormat, TextureView};
 
@@ -55,9 +56,16 @@ impl Cast {
             let people = s.spawn(|| Figure::new(gpu));
             (Truck::new(gpu), joined(people))
         });
-        Ok(Self {
-            truck: truck?,
-            people: people?,
+        Ok(Self::of(truck?, people?))
+    }
+    /// One that has the shaders of all and nothing to draw with them.
+    fn bare(gpu: &Gpu) -> Result<Self> {
+        Ok(Self::of(Truck::bare(gpu), Figure::from_glb(gpu, &[])?))
+    }
+    fn of(truck: Truck, people: Figure) -> Self {
+        Self {
+            truck,
+            people,
             solids: Solids::default(),
             first: [None; FLEET.len()],
             fitted: [0; FLEET.len()],
@@ -65,7 +73,7 @@ impl Cast {
             grown: Default::default(),
             poles: None,
             first_pole: None,
-        })
+        }
     }
     /// The first shape of a craft of the fleet. Only what is in the world gets to the card.
     fn shapes(&mut self, gpu: &Gpu, craft: usize) -> usize {
@@ -227,13 +235,24 @@ pub struct Stage {
     cast: Cast,
     look: usize,
     format: TextureFormat,
-    /// Has the driver compile what rays need.
-    learns: Option<JoinHandle<()>>,
+    /// What the driver compiles or has compiled beside the frames: looks, with and without rays.
+    learnt: BTreeMap<(usize, bool), Making<()>>,
     place: &'static Map,
     epoch: u64,
     /// Wait for whatever is made beside the frames, so that each run gives the
     /// same pictures.
     pub patient: bool,
+}
+/// Has the driver compile a look once, for nobody to see.
+fn learn(gpu: &Gpu, format: TextureFormat, look: usize, rays: bool) -> Result<()> {
+    let (style, sun) = (looks::style(look), Sun::default());
+    let mut renderer = Renderer::new(gpu, [64; 2], format, style, sun, Some(truck::ACCESS))?;
+    let mut cast = Cast::bare(gpu)?;
+    if rays {
+        renderer.follow_rays(gpu, &mut cast)
+    } else {
+        cast.restyle(&renderer.kit(gpu))
+    }
 }
 /// The waves around each boat.
 pub fn wakes(crafts: &[Shown]) -> Vec<Wake<'_>> {
@@ -328,7 +347,7 @@ impl Stage {
             cast,
             look,
             format,
-            learns: None,
+            learnt: BTreeMap::new(),
             place: map,
             epoch: 0,
             patient: false,
@@ -352,13 +371,14 @@ impl Stage {
             sky,
             lately,
         } = picture;
-        if self.look != desk.look {
+        // Until the driver has the shaders at hand, the old look stays.
+        if self.look != desk.look && self.knows(gpu, desk.look, self.renderer.follows_rays()) {
             self.renderer
                 .set_style(gpu, looks::style(desk.look), &mut self.cast)?;
             self.look = desk.look;
-            self.learns = None;
         }
-        let rays = scene.settings.rays && self.knows_rays(gpu);
+        let rays = scene.settings.rays
+            && (!gpu.rays || self.renderer.follows_rays() || self.knows(gpu, self.look, true));
         self.dress(gpu, desk, report, (crafts, woods), pose, treads);
         self.renderer.follow(gpu, Some(&sky), self.patient);
         self.renderer.weather(gpu, lately);
@@ -378,36 +398,28 @@ impl Stage {
             .renderer
             .draw(gpu, commands, view, scene, &mut self.cast))
     }
-    /// Whether the next frame can have rays without a stop. The driver takes some 20 s for
-    /// their shaders, and does that on a thread, once for each build and look.
-    fn knows_rays(&mut self, gpu: &Gpu) -> bool {
-        if self.patient || !gpu.rays || self.renderer.follows_rays() {
+    /// Whether the next frame can have this look, with or without rays, without a long stop.
+    /// The driver takes some 20 s for the shaders with rays, and does that once for each build
+    /// on a thread. From then on it has them at hand.
+    fn knows(&mut self, gpu: &Gpu, look: usize, rays: bool) -> bool {
+        if self.patient {
             return true;
         }
-        let (look, format) = (self.look, self.format);
-        let learns = self.learns.get_or_insert_with(|| {
+        let format = self.format;
+        let learns = self.learnt.entry((look, rays)).or_insert_with(|| {
             let gpu = gpu.clone();
-            thread::spawn(move || {
-                let learnt = Renderer::new(
-                    &gpu,
-                    [64; 2],
-                    format,
-                    looks::style(look),
-                    Sun::default(),
-                    Some(truck::ACCESS),
-                )
-                .and_then(|mut renderer| renderer.follow_rays(&gpu, &mut Cast::new(&gpu)?));
-                if let Err(error) = learnt {
-                    eprintln!("No shaders for rays: {error:#}");
+            Making::start("lab-shaders", move || {
+                if let Err(error) = learn(&gpu, format, look, rays) {
+                    eprintln!("No shaders for {}: {error:#}", looks::LOOKS[look]);
                 }
             })
         });
-        // From then on it has them at hand.
-        learns.is_finished()
+        learns.is_there()
     }
-    /// Whether that goes on.
+    /// Whether that goes on for rays.
     pub fn learns(&self) -> bool {
-        self.learns.as_ref().is_some_and(|l| !l.is_finished())
+        let mut open = self.learnt.iter().filter(|(_, l)| !l.is_there());
+        open.any(|((_, rays), _)| *rays)
     }
     /// Put the map's light and all crafts where they are.
     pub fn dress(
@@ -504,7 +516,9 @@ mod tests {
                 cast.restyle(&renderer.kit(&gpu))?;
                 renderer.follow_rays(&gpu, &mut cast)
             });
-            if let Err(error) = built {
+            let format = TextureFormat::Rgba8UnormSrgb;
+            let built = built.and_then(|()| learn(&gpu, format, look, false));
+            if let Err(error) = built.and_then(|()| learn(&gpu, format, look, true)) {
                 panic!("{}: {error:?}", looks::LOOKS[look]);
             }
         }
