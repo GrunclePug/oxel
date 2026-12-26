@@ -8,7 +8,14 @@
 const GLOBE_MOLECULES=vec3f(0.025622169,0.062343411,0.177148084);
 const GLOBE_SPECKS=vec3f(0.05952533,0.08340408,0.11663771);
 const GLOBE_OZONE=vec3f(0.015288539,0.009508808,0.);
+// Light that the air scatters more than once, over that which it scatters once: in the sky
+// over somebody on the ground, and in the air over ground that is black, seen from above.
+// Bright ground sends light back up into the air, and that adds `GLOBE_RETURNED` for each
+// part of the light that it returns. Both numbers for the way down come from photons
+// followed through this air, with the sun at 15 to 58 degrees and land from black to 0.3.
 const GLOBE_BOUNCED=vec3f(0.236619976,0.320185077,0.458007077);
+const GLOBE_DARK=vec3f(0.09,0.16,0.34);
+const GLOBE_RETURNED=3.;
 const GLOBE_HEIGHTS=vec2f(8000.,1200.);
 const GLOBE_SUN=vec3f(4.4577179,3.9674786,3.8311790);
 /// No air above this, in metres.
@@ -40,6 +47,10 @@ fn globe_height(up:f32, t:f32)->f32 {
     let a=t*(2.*r*up+t);
     return frame.globe.y+a/(sqrt(max(r*r+a,0.))+r);
 }
+/// What the air on the way to this pixel lies over: the share of light that the ground
+/// sends back, and how much the eye looks down at it instead of along it. The light comes
+/// from kilometres around, but the ground differs little there.
+var<private> globe_below:vec4f;
 struct GlobeAir {
     light:vec3f,
     through:vec3f,
@@ -81,7 +92,9 @@ fn globe_air(ray:vec3f, far:f32)->GlobeAir {
         let lost=air+dust+GLOBE_OZONE*(max(0.,1.-abs(h-2.5e4)/1.5e4)/1.5e4);
         let up=normalize(vec3f(ray.x*t,r+ray.y*t,ray.z*t));
         let sun=globe_sunlight(h,dot(up,frame.sun.xyz));
-        let sent=sun*(air*(0.75*(1.+c*c))+dust*specks+(air+dust)*max(GLOBE_BOUNCED-(1.-sun)*0.12355905,vec3f(0.)));
+        let overhead=max(GLOBE_BOUNCED-(1.-sun)*0.12355905,vec3f(0.));
+        let returned=GLOBE_DARK+GLOBE_RETURNED*max(dot(up,frame.sun.xyz),0.)*globe_below.rgb;
+        let sent=sun*(air*(0.75*(1.+c*c))+dust*specks+(air+dust)*mix(overhead,returned,globe_below.w));
         let passes=exp(-lost*dt);
         out.light+=out.through*sent*((1.-passes)/max(lost,vec3f(1e-12)));
         out.through*=passes;
