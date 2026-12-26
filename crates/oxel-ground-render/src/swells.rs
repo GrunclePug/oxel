@@ -72,6 +72,7 @@ impl Swells {
             return [Vec4::ZERO; 3];
         }
         self.frames += 1;
+        let (past, on) = waves.on(lag_s);
         let count = SQUARES as i128;
         // The eye, and the anchor, in squares of each map.
         let whole = |at: Location, layer: usize| -> [(i128, f64); 2] {
@@ -95,13 +96,13 @@ impl Swells {
             let place = square.map(|t| t.rem_euclid(count) as usize);
             let old = self
                 .held
-                .insert((layer, place), (square, shown.stamp, self.frames));
-            if old.is_some_and(|(s, stamp, _)| (s, stamp) == (square, shown.stamp)) {
+                .insert((layer, place), (square, shown.stamp(past), self.frames));
+            if old.is_some_and(|(s, stamp, _)| (s, stamp) == (square, shown.stamp(past))) {
                 continue;
             }
             self.texels.clear();
             self.texels
-                .extend((0..HOP * HOP).map(|i| shown.heights(i).map(f16::from_f32)));
+                .extend((0..HOP * HOP).map(|i| shown.heights(i, past).map(f16::from_f32)));
             self.load(gpu, layer, place);
         }
         let frames = self.frames;
@@ -117,16 +118,10 @@ impl Swells {
             self.texels.resize(HOP * HOP, [f16::ZERO; 2]);
             self.load(gpu, key.0, key.1);
         }
-        let on = (waves.between[0] - lag_s) / waves.between[1].max(1e-6);
         let map = |layer: usize| {
             let [x, z] = whole(anchor, layer)
                 .map(|(square, within)| (square.rem_euclid(count) * HOP as i128) as f64 + within);
-            Vec4::new(
-                x as f32,
-                z as f32,
-                1. / CELLS[layer] as f32,
-                on.clamp(0., 1.) as f32,
-            )
+            Vec4::new(x as f32, z as f32, 1. / CELLS[layer] as f32, on as f32)
         };
         let [cx, _, cz] = eye.relative_to(anchor).map(|v| v as f32);
         // The eye is anywhere in the middle square.

@@ -20,40 +20,21 @@ const FEW: usize = 6;
 const MEMORY: f64 = 1.;
 /// The same for what a tick costs.
 const USUAL: f64 = 0.2;
-/// Share of a tick above which its cost is too much to go on like that, and the
-/// one below which half of the tick would do as well.
-const STRAIN: f64 = 0.95;
-const EASE: f64 = 0.8;
-/// Seconds that it has to be so.
-const HOLDS: [f64; 2] = [0.5, 1.];
-/// Seconds from one trial to the next, and where the last one says that short ticks
-/// would not fit at all. Depending on the scene, half a tick can cost around 0.46 of
-/// a whole one on dry land or 0.96 in water, so nothing but trying it tells.
-const TRIES: [f64; 2] = [1., 5.];
-/// A short tick that is too much within so many seconds was a mistake. For the next
-/// ones after that it takes clearly less work than there was then to try again.
-const HASTY: f64 = 10.;
-const WARY: f64 = 60.;
-const LESS: f64 = 0.85;
+/// Share of a frame after which the next real tick may start. A thread wakes up a little
+/// late, and laws that take 1/60 or 1/240 s would need one step more for a hair more.
+const EARLY: f64 = 0.98;
+/// Ticks come in lengths that a graph can count, or the world would drift from its clock.
+const PARTS: f64 = (crate::Time::SECOND / crate::ladder::PARTS) as f64;
 
-/// Starts ticks at a steady rate. While they cost more than a tick lasts, the
-/// rate itself goes down smoothly, so that slow motion runs evenly.
+/// Says when ticks start and how much of the world is in each. While a machine is too
+/// slow for them, the rate itself goes down smoothly, so that slow motion runs evenly.
 pub(super) struct Schedule {
-    /// Seconds of the world in the coming tick.
+    /// Seconds of the world in the coming tick, or in the one that runs.
     pub tick: f64,
     rate: Rate,
-    trial: Trial,
-    /// Real seconds for which the cost has been out of bounds, too much or little.
-    strained: f64,
-    eased: f64,
-    /// Seconds since the tick is what it is, and the share of the one before that
-    /// was used when it was cut in half, or None if it was not.
-    since: f64,
-    tried: Option<f64>,
-    /// Share that may be used to try half of the tick, and how long that holds.
-    enough: f64,
-    wary: f64,
-    /// When the coming tick should start.
+    /// Usual seconds between two frames. Nobody sees more ticks than that.
+    frame: f64,
+    /// When the coming tick should start. For [`Rate::Real`] when the last one did.
     pub due: f64,
     /// Time between the previous tick and the coming one.
     pub gap: f64,
@@ -62,117 +43,73 @@ pub(super) struct Schedule {
     passed: [f64; 2],
 }
 
-/// While ticks are long, two of half the length now and then take the place of one.
-/// That covers the same time of the world at the same place, so against the long ones
-/// right before and after them they say what short ticks would cost here, whatever a
-/// tick consists of.
-#[derive(Default)]
-struct Trial {
-    /// What is still to come of it: two short ticks and a long one.
-    left: u8,
-    /// Cost of the short ones, of the long one before them, and seconds since then.
-    short: f64,
-    long: f64,
-    since: f64,
-    /// Cost of half a tick as a share of that of a whole one, once it is known.
-    half: Option<f64>,
-}
-
 impl Schedule {
     pub fn new(now: f64, rate: Rate) -> Self {
         let tick = rate.tick();
         Self {
             tick,
             rate,
-            trial: Trial::default(),
-            strained: 0.,
-            eased: 0.,
-            since: 0.,
-            tried: None,
-            enough: EASE,
-            wary: 0.,
+            frame: 0.,
             due: now,
             gap: tick,
             load: 0.,
             passed: [tick; 2],
         }
     }
-    /// Another rate, from the coming tick on.
-    pub fn set_rate(&mut self, rate: Rate) {
-        if self.rate != rate {
-            self.rate = rate;
-            self.turn(rate.tick());
-            (self.tried, self.wary) = (None, 0.);
-        }
-    }
-    /// The coming tick is so long. It still comes as long after the last one as it
-    /// covers itself, so that motion stays even.
-    fn turn(&mut self, tick: f64) {
-        self.cover(tick);
-        (self.strained, self.eased, self.since) = (0., 0., 0.);
-        self.trial = Trial::default();
-    }
-    fn cover(&mut self, tick: f64) {
-        let change = tick - self.tick;
-        (self.tick, self.gap, self.due) = (tick, self.gap + change, self.due + change);
-    }
-    /// Longer ticks before the game slows down, and back again. The last one cost so much.
-    fn choose(&mut self, cost: f64) {
-        let Rate::Free { usual, least } = self.rate else {
+    /// Another rate, from the coming tick on, and the usual time between two frames.
+    pub fn set_rate(&mut self, rate: Rate, frame: f64) {
+        self.frame = frame;
+        if self.rate == rate {
             return;
-        };
-        self.wary -= self.gap;
-        if self.wary <= 0. {
-            self.enough = EASE;
         }
-        let used = self.load / self.tick;
-        // What short ticks would use here.
-        let short = self
-            .trial
-            .half
-            .map_or(f64::INFINITY, |half| 2. * half * used);
-        let count = |now: bool, so_far: f64| if now { so_far + self.gap } else { 0. };
-        (self.strained, self.eased) = (
-            count(used > STRAIN, self.strained),
-            count(short < self.enough, self.eased),
-        );
-        self.since += self.gap;
-        self.trial.since += self.gap;
-        if self.strained > HOLDS[0] && 0.5 / self.tick > least * (1. - 1e-9) {
-            if let Some(used) = self.tried.take().filter(|_| self.since < HASTY) {
-                (self.enough, self.wary) = (LESS * used, WARY);
-            }
-            self.turn(2. * self.tick);
-        } else if self.eased > HOLDS[1] && 2. / self.tick < usual * (1. + 1e-9) {
-            self.tried = Some(short);
-            self.turn(0.5 * self.tick);
-        } else if self.trial.since > TRIES[usize::from(self.trial.half.is_some() && short > 1.)]
-            && 2. / self.tick < usual * (1. + 1e-9)
-            && used < self.enough
-        {
-            // Two halves never cost less than the whole, so above that there is no need.
-            self.trial = Trial {
-                left: 3,
-                long: cost,
-                half: self.trial.half,
-                ..Trial::default()
-            };
-            self.cover(0.5 * self.tick);
+        // `due` is the start of the last tick for one kind and of the coming one for the other.
+        match (self.rate, rate) {
+            (Rate::Fixed(_), Rate::Real { .. }) => self.due -= self.gap,
+            (Rate::Real { .. }, Rate::Fixed(_)) => self.due += rate.tick(),
+            (Rate::Fixed(_), Rate::Fixed(_)) => self.due += rate.tick() - self.tick,
+            _ => {}
         }
+        (self.rate, self.tick, self.gap) = (rate, rate.tick(), rate.tick());
     }
     /// Seconds to wait before the coming tick.
     pub fn wait(&mut self, now: f64) -> f64 {
-        if now - self.due > FORGET {
-            self.passed[1] += now - self.due;
-            (self.due, self.gap) = (now, self.tick);
+        let next = match self.rate {
+            Rate::Fixed(_) => self.due,
+            Rate::Real { shortest, longest } => {
+                self.due + (EARLY * self.frame).clamp(shortest, longest)
+            }
+        };
+        if now - next > FORGET {
+            self.passed[1] += now - next;
+            self.due += now - next;
+            self.gap = self.tick;
+            return 0.;
         }
-        (self.due - now).max(0.)
+        (next - now).max(0.)
+    }
+    /// The tick starts now. A real one covers the time since the start of the last one.
+    /// After a hitch the next ones make up for what does not fit into it, but a machine
+    /// that always needs longer than that shows slow motion.
+    pub fn begin(&mut self, now: f64) {
+        if let Rate::Real { shortest, longest } = self.rate {
+            let since = now - self.due;
+            self.tick = (since.clamp(shortest, longest) * PARTS).floor() / PARTS;
+            let paced = (self.load + 0.15 * (since - self.load).max(0.)).min(since);
+            self.gap = if since > longest {
+                paced.max(self.tick)
+            } else {
+                self.tick
+            };
+            self.due += self.gap;
+        }
     }
     /// Nobody had room for the coming tick until `now`. It is not late for
     /// that, or the delay would stay in the picture.
     pub fn resume(&mut self, now: f64) {
-        if now > self.due {
-            (self.due, self.gap) = (now, self.tick);
+        match self.rate {
+            Rate::Fixed(_) if now > self.due => (self.due, self.gap) = (now, self.tick),
+            Rate::Real { shortest, .. } => self.due = self.due.max(now - self.frame.max(shortest)),
+            Rate::Fixed(_) => {}
         }
     }
     /// Things were put somewhere else, and nobody saw the way there. The time
@@ -182,31 +119,13 @@ impl Schedule {
     }
     /// Plan the next tick after one that ran from `start` to `end`.
     pub fn finish(&mut self, start: f64, end: f64) {
-        let cost = end - start;
-        if self.trial.left > 1 {
-            self.trial.short += cost;
-            self.gap = self.tick;
-            self.due += self.gap;
-        } else {
-            // One hitch says little about the ticks after it.
-            let usual = cost.min(2.5 * self.load.max(self.tick));
-            self.load += (usual - self.load) * -(-self.gap / USUAL).exp_m1();
+        // One hitch says little about the ticks after it.
+        let usual = (end - start).min(2.5 * self.load.max(self.tick));
+        self.load += (usual - self.load) * -(-self.gap / USUAL).exp_m1();
+        if let Rate::Fixed(_) = self.rate {
             let late = (end - self.due - self.tick).max(0.);
             self.gap = (self.load + 0.15 * late).max(self.tick);
             self.due += self.gap;
-        }
-        match self.trial.left {
-            0 => self.choose(cost),
-            left => {
-                self.trial.left -= 1;
-                if left == 2 {
-                    self.cover(2. * self.tick);
-                } else if left == 1 {
-                    let half = self.trial.short / (self.trial.long + cost);
-                    self.trial.half =
-                        Some(self.trial.half.map_or(half, |known| 0.5 * (known + half)));
-                }
-            }
         }
         let fade = (-self.gap / MEMORY).exp();
         let [simulated, real] = self.passed.map(|t| t * fade);
@@ -225,7 +144,7 @@ pub(super) struct Playhead {
     shown: f64,
     now: f64,
     /// Usual time between two frames.
-    frame: f64,
+    pub frame: f64,
     delay: f64,
     /// Longest delay that a tick needed, by the slot of time in which it was
     /// ready, and the newest of these.
@@ -294,6 +213,10 @@ mod tests {
     use crate::TICK;
 
     const SIXTY: Rate = Rate::Fixed(60.);
+    const REAL: Rate = Rate::Real {
+        shortest: 1. / 250.,
+        longest: 1. / 30.,
+    };
 
     /// Play `cost(k)` for each tick against a display, one row per frame:
     /// wall time, shown moment and simulated time at that moment.
@@ -312,7 +235,9 @@ mod tests {
         let mut world = 0.;
         let mut now = 0.;
         while now < seconds {
+            schedule.set_rate(rate, 1. / display);
             now += schedule.wait(now);
+            schedule.begin(now);
             let (stamp, gap, tick) = (schedule.due, schedule.gap, schedule.tick);
             let end = now + cost(ticks.len(), tick);
             schedule.finish(now, end);
@@ -364,148 +289,75 @@ mod tests {
         }
     }
 
-    /// A tick costs 9 ms and 0.3 ms more for each ms that it covers.
+    /// A tick costs 3 ms and 0.3 ms more for each ms that it covers, more or less.
     #[test]
-    fn a_slow_machine_takes_longer_ticks_before_it_slows_the_game() {
-        let free = Rate::Free {
-            usual: 60.,
-            least: 15.,
-        };
-        for (slower, tick) in [(1., 1.), (1.4, 2.), (2., 4.)] {
-            let cost = |_: usize, tick: f64| slower * (0.009 + 0.3 * tick);
-            let (rows, schedule) = play_at(free, 120., 40., cost);
-            assert!(
-                (schedule.tick * 60. - tick).abs() < 1e-9,
-                "{} s at {slower}",
-                schedule.tick
-            );
-            assert!(schedule.rate() > 0.97, "{} at {slower}", schedule.rate());
-            let [lo, hi] = speeds(&rows[(20. * 120.) as usize..]);
-            assert!(lo > 0.9 && hi < 1.1, "{lo} to {hi} at {slower}");
+    fn a_real_tick_covers_the_time_since_the_last_one() {
+        for slower in [0.5, 1., 2.] {
+            let cost = |k: usize, tick: f64| {
+                slower * (0.7 + 0.6 * ((k * 7919) % 100) as f64 / 100.) * (0.003 + 0.3 * tick)
+            };
+            for display in [60., 144., 240.] {
+                let (rows, schedule) = play_at(REAL, display, 20., cost);
+                assert!(
+                    (schedule.rate() - 1.).abs() < 1e-9,
+                    "{} at {slower}",
+                    schedule.rate()
+                );
+                let [lo, hi] = speeds(&rows[(8. * display) as usize..]);
+                assert!(
+                    lo > 0.9 && hi < 1.1,
+                    "{lo} to {hi} on {display} Hz at {slower}"
+                );
+                let [now, _, world] = rows[rows.len() - 1];
+                assert!((now - world - TICK) < 0.05, "{} s behind", now - world);
+            }
         }
-        // Whoever wants the same game on any machine gets slow motion.
-        let (_, fixed) = play_at(SIXTY, 120., 20., |_, tick| 1.4 * (0.009 + 0.3 * tick));
-        assert!(fixed.tick == TICK && fixed.rate() < 0.9);
     }
 
+    /// A hitch is over once the ticks after it have made up for it.
     #[test]
-    fn a_hard_minute_ends_and_the_short_ticks_come_back() {
-        let free = Rate::Free {
-            usual: 60.,
-            least: 15.,
-        };
-        // Hard for the first ten seconds of ticks.
-        let (_, schedule) = play_at(free, 60., 40., |k, tick| {
-            if k < 400 {
-                0.012 + 0.4 * tick
-            } else {
-                0.003 + 0.1 * tick
-            }
-        });
-        assert_eq!(schedule.tick, TICK);
-        // At the edge it does not go to and fro. Once a minute is not seen.
-        let mut turns = 0;
-        let mut at = Schedule::new(0., free);
-        let mut now = 0.;
-        while now < 600. {
-            now += at.wait(now);
-            let begin = now;
-            now += if at.tick > 1.5 * TICK { 0.012 } else { 0.0175 };
-            let before = at.usual();
-            at.finish(begin, now);
-            turns += usize::from(at.usual() != before);
-        }
-        assert!(turns < 40, "{turns} changes in ten minutes");
-    }
-
-    /// Seconds at which the length of the tick changed, and the new one in sixtieths.
-    fn turns(seconds: f64, cost: impl Fn(f64, f64) -> f64) -> Vec<(f64, f64)> {
-        let mut schedule = Schedule::new(
-            0.,
-            Rate::Free {
-                usual: 60.,
-                least: 30.,
-            },
-        );
-        let (mut now, mut turns) = (0., Vec::new());
-        while now < seconds {
-            now += schedule.wait(now);
-            let (begin, before) = (now, schedule.usual());
-            now += cost(now, schedule.tick);
-            schedule.finish(begin, now);
-            if schedule.usual() != before {
-                turns.push((now, 60. * schedule.usual()));
-            }
-        }
-        turns
-    }
-    impl Schedule {
-        /// The length of a tick outside a trial.
-        fn usual(&self) -> f64 {
-            if self.trial.left > 1 {
-                2. * self.tick
-            } else {
-                self.tick
-            }
-        }
-    }
-    /// Representative tick times in seconds on dry land and in water, linear in the
-    /// tick length, as measured at 60 and 30 ticks per second.
-    fn dry(tick: f64) -> f64 {
-        0.0013 + 0.37 * tick
-    }
-    fn pond(tick: f64) -> f64 {
-        0.0102 + 0.55 * tick
-    }
-
-    #[test]
-    fn the_short_ticks_are_back_a_second_after_a_hard_spot() {
-        let turns = turns(60., |now, tick| {
-            if (10. ..25.).contains(&now) {
-                pond(tick)
-            } else {
-                dry(tick)
-            }
-        });
-        assert!(turns.len() == 2, "{turns:?}");
-        let [into, out] = [turns[0].0 - 10., turns[1].0 - 25.];
+    fn real_ticks_catch_up_after_a_hitch() {
+        let (rows, schedule) = play_at(REAL, 144., 12., |k, _| if k == 400 { 0.1 } else { 0.006 });
+        assert!(schedule.rate() > 0.9999, "{}", schedule.rate());
+        let behind = |r: &[f64; 3]| r[0] - r[2];
+        let hitch = rows
+            .iter()
+            .position(|r| behind(r) > 2. * behind(&rows[300]))
+            .expect("it is seen");
+        let calm = rows[hitch..]
+            .iter()
+            .find(|r| behind(r) < 1.3 * behind(&rows[300]))
+            .expect("it ends");
+        // The picture makes up a tenth of the time that passes, so 0.1 s take a second.
         assert!(
-            into < 1. && turns[0].1 == 2. && out < 1.6 && turns[1].1 == 1.,
-            "{turns:?}"
+            calm[0] - rows[hitch][0] < 1.2,
+            "{} s",
+            calm[0] - rows[hitch][0]
         );
     }
 
-    /// The same long tick, 71 % of its time. What half of it costs decides.
+    /// Nobody sees more ticks than frames, and no law is asked for more than it can.
     #[test]
-    fn short_ticks_come_back_where_they_fit_and_only_there() {
-        for (half, back) in [(0.5, true), (0.55, true), (0.6, false), (0.9, false)] {
-            let turns = turns(100., |now, tick| match (now < 10., tick > 0.02) {
-                (true, _) => 1.05 * tick,
-                (false, true) => 0.0237,
-                (false, false) => half * 0.0237,
-            });
-            let ticks: Vec<_> = turns.iter().map(|t| t.1).collect();
-            assert_eq!(
-                ticks,
-                if back { vec![2., 1.] } else { vec![2.] },
-                "half a tick costs {half} of it: {turns:?}"
+    fn real_ticks_are_as_short_as_frames_and_as_long_as_the_laws_allow() {
+        let mean = |display: f64, cost: f64| {
+            let (_, schedule) = play_at(REAL, display, 10., |_, _| cost);
+            (schedule.tick, schedule.rate())
+        };
+        for display in [60., 120., 144., 240.] {
+            let part = mean(display, 0.002).0 * display;
+            assert!(
+                part <= 1. && part > 0.95,
+                "{part} of a frame at {display} Hz"
             );
-            assert!(!back || turns[1].0 < 13., "{turns:?}");
         }
-    }
-
-    /// In the pond the cost goes up and down, and in between a short tick seems to do.
-    #[test]
-    fn a_hard_spot_with_easy_moments_does_not_make_the_tick_flap() {
-        let easy = |now: f64| (now / 4.).fract() < 0.4;
-        let turns = turns(150., |now, tick| match now {
-            10. ..110. if easy(now) => 0.6 * pond(tick),
-            10. ..110. => 1.1 * pond(tick),
-            _ => dry(tick),
-        });
-        assert!(turns.len() <= 8, "{} changes: {turns:?}", turns.len());
-        let &(last, tick) = turns.last().unwrap();
-        assert!(tick == 1. && last < 112., "{turns:?}");
+        assert!((mean(500., 0.001).0 - 1. / 250.).abs() < 1e-4);
+        assert!((mean(144., 0.012).0 - 0.012).abs() < 1e-4);
+        // Then the game slows down, evenly.
+        let (tick, rate) = mean(60., 0.05);
+        assert!(
+            (tick - 1. / 30.).abs() < 1e-4 && (rate - 2. / 3.).abs() < 0.01,
+            "{tick} s, {rate}"
+        );
     }
 
     /// Smallest and largest speed of simulated time between frames.

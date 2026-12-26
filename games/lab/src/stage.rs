@@ -168,6 +168,9 @@ impl Actors for Cast {
         self.solids.shadow(pass, cascade);
         self.grown.crowd.shadow(pass, cascade);
     }
+    fn crowns(&self, pass: &mut RenderPass<'_>, cascade: usize) {
+        self.grown.crowd.crowns(pass, cascade);
+    }
     fn opaque(&self, pass: &mut RenderPass<'_>) {
         self.truck.opaque(pass);
         self.people.opaque(pass);
@@ -451,9 +454,8 @@ mod tests {
         use oxel_ground::{Column, Domain, Mesh};
         use oxel_ground_render::{Settings, camera::Orbit, motion_known, offscreen};
 
-        let Ok(gpu) = Gpu::new(&Instance::default(), None) else {
-            return;
-        };
+        let gpu = Gpu::new(&Instance::default(), None)
+            .expect("a graphics driver, which may be Mesa's lavapipe");
         let size = [480, 270];
         let mut renderer = Renderer::new(
             &gpu,

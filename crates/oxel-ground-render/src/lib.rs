@@ -702,6 +702,9 @@ impl Renderer {
         })?;
         self.pipelines = pipelines;
         self.screen.shelter = None;
+        if let Some(rays) = &mut self.rays {
+            rays.forget();
+        }
         if rays && self.shelter.is_none() {
             self.shelter = Some(shelter::Shelter::new(gpu, &self.layouts.scene));
         }
@@ -968,8 +971,6 @@ impl Renderer {
         let [drops, _] = self.thrown.buffers();
         let [dark, dim] = [parcels, drops]
             .map(|b| group(&gpu.device, &self.layouts.dark, &[b.as_entire_binding()]));
-        gpu.queue
-            .write_buffer(&self.uniform, 0, bytemuck::bytes_of(&frame));
         let upload = self.ground.upload(gpu, &self.layouts.ground, s.mesh);
         self.meter.begin_frame();
         if let Some((rays, pipeline)) = self
@@ -984,7 +985,8 @@ impl Renderer {
                 scene: &self.plain,
                 ground: self.ground.group(),
                 mesh: s.mesh,
-                clock: self.weathered.ahead(),
+                weather: self.weathered.ahead(),
+                tuning: self.style.tuning,
             };
             rays.lay(
                 gpu,
@@ -1034,10 +1036,14 @@ impl Renderer {
                 };
                 finds = kept.finds(paused, rests);
                 if finds {
-                    shelter.follow(gpu, kept, rays.moves(), &moment);
+                    shelter.follow(gpu, kept, rays.moves(), rays.laid(), &moment);
                 }
             }
         }
+        let crowned = traced && self.rays.as_ref().is_some_and(rays::Rays::crowned);
+        frame.globe.z = f32::from(u8::from(crowned));
+        gpu.queue
+            .write_buffer(&self.uniform, 0, bytemuck::bytes_of(&frame));
         let deep = self.prints.deep_tiles(eye);
         let ground = &mut self.ground;
         ground.begin();
@@ -1099,6 +1105,26 @@ impl Renderer {
             ground.draw(&mut p, &shades[cascade]);
             self.bodies.shadow(&mut p, cascade, &look.bodies, &air);
             actors.shadow(&mut p, cascade);
+        }
+        if crowned {
+            const CROWNS: [&str; CASCADES] = [
+                "Shade of crowns 0",
+                "Shade of crowns 1",
+                "Shade of crowns 2",
+                "Shade of crowns 3",
+            ];
+            for (cascade, ((view, group), label)) in self
+                .shadows
+                .crowns
+                .iter()
+                .zip(&self.shadows.groups)
+                .zip(CROWNS)
+                .enumerate()
+            {
+                let mut p = pass(cmd, &mut self.meter, label, None, Some(view), true);
+                p.set_bind_group(0, group, &[]);
+                actors.crowns(&mut p, cascade);
+            }
         }
         self.bodies
             .look_up(cmd, &mut self.meter, &look.bodies, plain_light, &dark);

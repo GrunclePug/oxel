@@ -1,4 +1,4 @@
-//! Draws crowds offscreen. Skips quietly on a machine without a GPU.
+//! Draws crowds offscreen, on a graphics card or on Mesa's lavapipe.
 mod film;
 
 use oxel_ground::{Column, Domain, Location, Mesh};
@@ -117,9 +117,10 @@ struct Stage {
     /// Shadows of the sun by rays.
     rays: bool,
 }
+const NO_CARD: &str = "a graphics driver, which may be Mesa's lavapipe";
 impl Stage {
-    fn new() -> Option<Self> {
-        let gpu = Gpu::new(&wgpu::Instance::default(), None).ok()?;
+    fn new() -> Self {
+        let gpu = Gpu::new(&wgpu::Instance::default(), None).expect(NO_CARD);
         let format = wgpu::TextureFormat::Rgba8Unorm;
         // Nothing but the crowd has a colour, and it is the same in shade and sun.
         let style = Style {
@@ -151,7 +152,7 @@ impl Stage {
         crowd
             .restyle(&renderer.kit(&gpu))
             .expect("the crowd compiles with the style");
-        Some(Self {
+        Self {
             gpu,
             renderer,
             world,
@@ -159,7 +160,7 @@ impl Stage {
             crowd,
             coat,
             rays: false,
-        })
+        }
     }
     /// Square metres that show, and the way from the eye to where it looks.
     fn covers(&mut self, range: f64) -> (f64, [f64; 3]) {
@@ -274,9 +275,7 @@ impl Stage {
 /// near to far, although the shape changes from many small sheets to a few.
 #[test]
 fn levels_of_detail_change_without_a_jump() {
-    let Some(mut stage) = Stage::new() else {
-        return;
-    };
+    let mut stage = Stage::new();
     let levels = [
         bush(stage.coat, 900, 0.12, 0.03),
         bush(stage.coat, 100, 0.36, f32::INFINITY),
@@ -303,20 +302,12 @@ fn levels_of_detail_change_without_a_jump() {
     );
 }
 
-/// The shadow of a bush, as the eye goes away from it and one level turns into the next, is
-/// never replaced all at once.
-#[test]
-fn no_shadow_leaps_as_a_level_ends() {
-    let Some(mut stage) = Stage::new() else {
-        return;
-    };
-    if !stage.gpu.rays {
-        return;
-    }
-    // As light and as dark as the grass below a tree in the picture.
+/// A crowd in green on ground that shows so much light, on a card that follows rays.
+fn on_ground(light: &str) -> Option<Stage> {
+    let mut stage = Some(Stage::new()).filter(|stage| stage.gpu.rays)?;
     let style = Style {
         name: "Shade".into(),
-        light: "fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f { return select(m.albedo,vec3f(0.03+0.28*sun),m.albedo.g<0.5); }".into(),
+        light: format!("fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f {{ return select(m.albedo,vec3f({light}),m.albedo.g<0.5); }}").into(),
         ground: "fn style_ground(g:Ground)->Material { return material(vec3f(0.),1.,0.,g.n); }".into(),
         sky: "fn style_sky(ray:vec3f)->vec3f { return vec3f(0.); }".into(),
         air: "fn style_air(p:vec3f,c:vec3f)->vec3f { return c; }".into(),
@@ -326,7 +317,7 @@ fn no_shadow_leaps_as_a_level_ends() {
     stage
         .renderer
         .set_style(&stage.gpu, style, &mut stage.crowd)
-        .unwrap();
+        .expect("this style compiles");
     stage.renderer.set_sun(
         &stage.gpu,
         Sun {
@@ -334,39 +325,232 @@ fn no_shadow_leaps_as_a_level_ends() {
             elevation: 30.,
         },
     );
-    let levels = [
-        bush(stage.coat, 400, 0.18, 0.03),
-        bush(stage.coat, 100, 0.36, f32::INFINITY),
-    ];
-    let shape = stage.crowd.shape(&stage.gpu, &levels);
-    stage.crowd.plots = vec![Arc::new(Plot::new(
-        Location::ZERO,
-        vec![Copy {
-            shape,
-            ..Copy::default()
-        }],
-        vec![],
-    ))];
-    let [maps, rays] = [false, true].map(|rays| {
-        stage.rays = rays;
-        // From the first sheet of the second level to the last of the first.
-        let film = (0..160).map(|frame| {
-            let range = 8. * 1.01_f64.powi(frame);
-            stage
-                .seen(Orbit {
-                    target: Location::new(0., 0., 0.),
-                    yaw: 0.3,
-                    pitch: 1.,
-                    range,
-                    following: false,
-                    align: false,
-                    glance: 0.,
-                })
-                .0
+    Some(stage)
+}
+/// As light and as dark as the grass below a tree in the picture.
+const SUNLIT: &str = "0.03+0.28*sun";
+/// It has as much red as green.
+fn is_ground(p: &image::Rgba<u8>) -> bool {
+    p.0[1].abs_diff(p.0[0]) < 8
+}
+fn from_above(range: f64) -> Orbit {
+    Orbit {
+        target: Location::new(0., 0., 0.),
+        yaw: 0.3,
+        pitch: 1.,
+        range,
+        following: false,
+        align: false,
+        glance: 0.,
+    }
+}
+/// One copy with its foot in the middle that stands, or hangs on a joint and leans.
+fn one(shape: usize, leans: Option<f32>) -> Vec<Arc<Plot>> {
+    let turn = |by: f32| [(0.5 * by).sin(), 0., 0., (0.5 * by).cos()];
+    let joints: Vec<_> = leans
+        .iter()
+        .map(|by| Joint {
+            span: [0., 4.],
+            at: [0.; 3],
+            turn: turn(*by),
+            keeps: 1.,
+            bow: [[0.; 2]; 2],
+        })
+        .collect();
+    let copy = Copy {
+        shape,
+        joints: 0..joints.len() as u32,
+        ..Copy::default()
+    };
+    vec![Arc::new(Plot::new(Location::ZERO, vec![copy], joints))]
+}
+
+/// The shadow of a bush, as the eye goes away from it and one level turns into the next, is
+/// never replaced all at once, whether maps or rays have it.
+#[test]
+fn no_shadow_leaps_as_a_level_ends() {
+    let Some(mut stage) = on_ground(SUNLIT) else {
+        return;
+    };
+    for core in [false, true] {
+        let mut levels = [
+            bush(stage.coat, 400, 0.18, 0.03),
+            bush(stage.coat, 100, 0.36, f32::INFINITY),
+        ];
+        levels
+            .iter_mut()
+            .flat_map(|l| &mut l.corners)
+            .for_each(|c| c.core = core);
+        let shape = stage.crowd.shape(&stage.gpu, &levels);
+        stage.crowd.plots = one(shape, None);
+        let [maps, rays] = [false, true].map(|rays| {
+            stage.rays = rays;
+            // From the first sheet of the second level to the last of the first.
+            (0..160)
+                .map(|frame| stage.seen(from_above(8. * 1.01_f64.powi(frame))).0)
+                .collect::<Vec<_>>()
         });
-        film.collect::<Vec<_>>()
+        film::as_steady([&maps, &rays], 500);
+    }
+}
+
+/// A few rays would show the shade of leaves as grain that sparkles, so with rays it is that of
+/// the shadow maps, once.
+#[test]
+fn leaves_shade_the_ground_as_with_maps() {
+    let Some(mut stage) = on_ground(SUNLIT) else {
+        return;
+    };
+    for leans in [None, Some(0.6)] {
+        let shape = stage
+            .crowd
+            .shape(&stage.gpu, &[bush(0, 3000, 0.06, f32::INFINITY)]);
+        stage.crowd.plots = one(shape, leans);
+        let [maps, rays] = [false, true].map(|rays| {
+            stage.rays = rays;
+            stage.seen(from_above(9.)).0
+        });
+        let pairs: Vec<_> = maps
+            .pixels()
+            .zip(rays.pixels())
+            .filter(|(a, b)| is_ground(a) && is_ground(b))
+            .collect();
+        let light = pairs.iter().map(|(a, _)| a.0[1]).max().unwrap();
+        let shady = pairs.iter().filter(|(a, _)| a.0[1] < light / 4 * 3).count();
+        let other = pairs
+            .iter()
+            .filter(|(a, b)| a.0[1].abs_diff(b.0[1]) > 6)
+            .count();
+        println!(
+            "{shady} pixels in the shade of leaves, {other} are not as with maps, leans {leans:?}"
+        );
+        assert!(
+            shady > 1000 && other < shady / 50,
+            "{other} of {shady} pixels are not as with maps, leans {leans:?}"
+        );
+    }
+}
+
+/// In a map a shadow begins a little beside what throws it. That of a stem begins at its foot
+/// with rays, and so does that of a cable or a root plate, which is no plant.
+#[test]
+fn the_shadow_of_a_stem_begins_at_its_foot() {
+    let Some(mut stage) = on_ground(SUNLIT) else {
+        return;
+    };
+    let camera = || from_above(1.5);
+    // The darkest ground so many centimetres around the foot.
+    let around = |stage: &mut Stage, cm: i32| {
+        let (image, _) = stage.seen(camera());
+        let lens = camera().lens(stage.mesh.anchor, SIZE, f64::MIN);
+        let foot = Location::ZERO
+            .relative_to(stage.mesh.anchor)
+            .map(|v| v as f32);
+        let ring = (0..360).map(|k| {
+            let (s, c) = (k as f32).to_radians().sin_cos();
+            let out = 0.01 * cm as f32;
+            let at = lens.view_proj.project_point3(glam::vec3(
+                foot[0] + out * c,
+                foot[1],
+                foot[2] + out * s,
+            ));
+            let [x, y] = [0.5 + 0.5 * at.x, 0.5 - 0.5 * at.y];
+            image
+                .get_pixel((x * SIZE[0] as f32) as u32, (y * SIZE[1] as f32) as u32)
+                .to_owned()
+        });
+        ring.filter(is_ground).map(|p| p.0[1]).min().unwrap()
+    };
+    for (core, leans) in [
+        (true, None),
+        (true, Some(0.2)),
+        (false, None),
+        (false, Some(0.2)),
+    ] {
+        // Two crossed boards, 6 cm wide and 3 m high.
+        let mut stem = Level {
+            corners: vec![],
+            indices: vec![],
+            until: f32::INFINITY,
+            whole: f32::INFINITY,
+            least: 1.,
+        };
+        for side in [[0.03, 0.], [0., 0.03]] {
+            let first = stem.corners.len() as u32;
+            for (out, high) in [(-1., -0.1), (1., -0.1), (1., 3.), (-1., 3.)] {
+                let position = [out * side[0], high, out * side[1]];
+                stem.corners.push(Corner {
+                    position,
+                    normal: [0., 0., -1.],
+                    uv: [0.5, 1.],
+                    core,
+                    ..Corner::default()
+                });
+            }
+            stem.indices.extend([0, 1, 2, 0, 2, 3].map(|k| first + k));
+        }
+        let shape = stage.crowd.shape(&stage.gpu, &[stem]);
+        stage.crowd.plots = one(shape, leans);
+        let [maps, rays] = [false, true].map(|rays| {
+            stage.rays = rays;
+            [1, 2, 3, 4, 5, 6, 8, 10, 12].map(|cm| around(&mut stage, cm))
+        });
+        println!("core {core}, leans {leans:?}: maps {maps:?}, rays {rays:?}");
+        // The light is 151 there and the shade 48. The first one says that this can see a gap.
+        assert!(
+            maps[0] > 100 && rays.iter().all(|dark| *dark < 60),
+            "core {core}, leans {leans:?}: maps {maps:?}, rays {rays:?}"
+        );
+    }
+}
+
+/// Rays that look for the sky meet the leaves over a place.
+#[test]
+fn a_crown_keeps_the_light_of_the_sky_off() {
+    let Some(mut stage) = on_ground("0.2*(env.r+env.g+env.b)") else {
+        return;
+    };
+    let shape = stage
+        .crowd
+        .shape(&stage.gpu, &[bush(0, 3000, 0.2, f32::INFINITY)]);
+    // Leaves in the sun would send back as much as they keep off.
+    stage.renderer.set_sun(
+        &stage.gpu,
+        Sun {
+            azimuth: 80.,
+            elevation: 1.,
+        },
+    );
+    // Its lowest leaves hang half a metre over the ground.
+    let copy = Copy {
+        shape,
+        at: [0., 0.4, 0.],
+        ..Copy::default()
+    };
+    let [bare, below] = [vec![], vec![copy]].map(|copies| {
+        stage.crowd.plots = vec![Arc::new(Plot::new(Location::ZERO, copies, vec![]))];
+        // What was found for another picture goes. Then so many frames count together.
+        stage.rays = false;
+        stage.seen(from_above(4.));
+        stage.rays = true;
+        let image = (0..24)
+            .map(|_| {
+                stage
+                    .seen(Orbit {
+                        pitch: 0.1,
+                        ..from_above(4.)
+                    })
+                    .0
+            })
+            .last()
+            .unwrap();
+        // The middle of the picture is the ground below the middle of the bush.
+        let near = (0..40 * 20).map(|i| image.get_pixel(300 + i % 40, 190 + i / 40));
+        assert!(near.clone().all(is_ground));
+        near.map(|p| f64::from(p.0[1])).sum::<f64>() / 800.
     });
-    film::as_steady([&maps, &rays], 500);
+    println!("{below:.0} of {bare:.0} below a crown");
+    assert!(below < 0.9 * bare, "{below:.0} of {bare:.0} below a crown");
 }
 
 /// What sheets stand for, and how long they are and half as wide, m: oak- and
@@ -401,9 +585,7 @@ const CUTS: [(Cut, [f32; 2]); 5] = [
 /// small so that no holes flicker, and nothing changes at once on the way.
 #[test]
 fn leaves_cover_as_much_as_their_sheets() {
-    let Some(mut stage) = Stage::new() else {
-        return;
-    };
+    let mut stage = Stage::new();
     // The least and most of it, and how much edge it has over that of its sheets.
     let bounds = [
         [0.75, 1.4, 1.1],
@@ -452,9 +634,7 @@ fn leaves_cover_as_much_as_their_sheets() {
 /// Outlines flicker little more than the edges of plain sheets as the eye moves.
 #[test]
 fn leaves_do_not_flicker_as_the_eye_moves() {
-    let Some(mut stage) = Stage::new() else {
-        return;
-    };
+    let mut stage = Stage::new();
     for cut in CUTS {
         let sets = stage.plain_and_cut(cut, f32::INFINITY);
         for (range, most) in [(15., 1.8), (40., 1.3)] {
@@ -477,9 +657,7 @@ fn leaves_do_not_flicker_as_the_eye_moves() {
 /// see a line across the forest. A pixel is 4.4 cm wide where that happens here.
 #[test]
 fn outlines_are_gone_where_a_plain_level_begins() {
-    let Some(mut stage) = Stage::new() else {
-        return;
-    };
+    let mut stage = Stage::new();
     for cut in CUTS {
         let sets = stage.plain_and_cut(cut, 0.06);
         let mut same = |range| {
@@ -500,9 +678,7 @@ fn outlines_are_gone_where_a_plain_level_begins() {
 /// away its foot is.
 #[test]
 fn what_fell_shows_as_fine_as_what_stands_there() {
-    let Some(mut stage) = Stage::new() else {
-        return;
-    };
+    let mut stage = Stage::new();
     let levels = [
         bush(stage.coat, 900, 0.12, 0.019),
         bush(stage.coat, 100, 0.36, f32::INFINITY),

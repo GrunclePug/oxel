@@ -1,6 +1,6 @@
 # Development
 
-Run Make from the repository root. Use stable Rust with rustfmt and Clippy. Graphical tests use Mesa lavapipe even on a machine with a discrete GPU.
+Run Make from the repository root. Use stable Rust with rustfmt and Clippy. The engine's graphical tests use Mesa lavapipe even on a machine with a discrete GPU.
 
 Install [cargo-nextest](https://nexte.st/docs/installation/pre-built-binaries/) for tests and `cargo-audit` for dependency checks. Both are available as Arch packages. To build them from source, run `cargo install --locked cargo-nextest cargo-audit`.
 
@@ -16,7 +16,7 @@ Install [cargo-nextest](https://nexte.st/docs/installation/pre-built-binaries/) 
 | `make test` | Engine tests and doctests, saves, exact replays and `make test-demo` |
 | `make test-render` | Compare the boxes scene to its golden and a resumed renderer to a continuous run |
 | `make test-full` | Module checks, every unignored engine and demo test and all doctests |
-| `make test-sim` | The simulation crates and the lab, built with optimization |
+| `make test-sim` | The simulation crates and the lab, built with optimization. Takes the fastest graphics driver it finds and needs one |
 | `make test-sim-doc` | The doctests of the simulation crates |
 | `make test-sim-full` | Both, with the tests that drive for minutes |
 | `make example-inventory` | Inventory and stack limits |

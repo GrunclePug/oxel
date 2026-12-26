@@ -90,13 +90,15 @@ impl<K: Copy + Ord> Agenda<K> {
         }
     }
     /// Take the steps of this ladder, [`Io::ladder`](crate::Io::ladder). Do it first
-    /// in each step of the system. When the tick has changed, everyone who is awake
-    /// ends the step it is in at the next turn, so that all borders meet there.
+    /// in each step of the system. When the tick has changed, whoever is awake and
+    /// would be done in the middle of the coming one ends its step before it. Longer
+    /// steps go on, so ticks of any lengths cost those nothing.
     pub fn follow(&mut self, ladder: Ladder) {
         if self.ladder == ladder {
             return;
         }
         self.ladder = ladder;
+        let (now, ends) = (ladder.from(), ladder.from() + ladder.length(0));
         for i in 0..self.parts.len() {
             let finest = ladder.rung(self.finest);
             let part = &mut self.parts[i];
@@ -109,7 +111,12 @@ impl<K: Copy + Ord> Agenda<K> {
                     },
                     part.last,
                 );
-                self.plan(slot, last);
+                if last >= now {
+                    let end = part.end(ladder);
+                    self.plan(slot, end);
+                } else if part.due < ends {
+                    self.plan(slot, last);
+                }
             }
         }
     }
@@ -290,8 +297,9 @@ impl<K: Copy + Ord> Agenda<K> {
     /// What the system wants after its step to `now`.
     pub fn next(&mut self, now: Time) -> Next {
         // It is called for the time that ends when the next one is due.
+        let rung = self.ladder.rung(self.finest);
         let begins = self.soonest().map_or(NEVER, |t| {
-            t.0 - self.ladder.reach(self.ladder.rung(self.finest))
+            self.ladder.grid(rung, t.0 - self.ladder.reach(rung))
         });
         if begins <= now.0 {
             Next::Again

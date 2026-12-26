@@ -1,5 +1,6 @@
-// How much of the light of the sky gets to each place that shows, found by rays into the
-// scene. It is a factor on that light: one in the open, less under a truck or below a wall.
+// How much of the light of the sky gets to each place that shows, and what comes back from the
+// ground and from things instead, found by rays into the scene. It is a factor on that light: one
+// in the open, less under a truck or below a wall, more beside snow in the sun.
 // A few rays go out from every other pixel along each side. What they find is kept from
 // frame to frame where the same place shows again, and smoothed over neighbours that lie in
 // one plane. The last pass brings it back to all pixels, where the samples become one.
@@ -18,6 +19,7 @@ struct Shelter {
 @group(1) @binding(4) var<uniform> shelter:Shelter;
 /// How each thing moved since the last frame, from here to there.
 @group(1) @binding(5) var<storage,read> moves:array<mat4x4f>;
+@group(2) @binding(0) var<storage,read> laid:array<LaidPost>;
 
 struct ShelterAt { @builtin(position) clip:vec4f }
 @vertex fn shelter_vs(@builtin(vertex_index) i:u32)->ShelterAt {
@@ -68,6 +70,25 @@ fn along_surface(p:vec3f, pixel:vec2i, deep:f32, step:vec2i)->vec3f {
     if on==0. || (back>0. && abs(1./back-1./deep)<abs(1./on-1./deep)) { return p-pixel_place(pixel-step,back); }
     return pixel_place(pixel+step,on)-p;
 }
+/// Whether the pixels on both sides show something else than this one: the thing here is no
+/// wider than the pixel. A neighbour belongs to it if it lies at the same depth, but for a
+/// slope of four, or if three pixels in a row lie in one plane.
+fn thin(pixel:vec2i, deep:f32, step:vec2i)->bool {
+    let own=1./deep;
+    // By the reciprocal of the depth, which changes evenly along a plane. The sky has none.
+    var off:array<f32,2>;
+    for(var i=0;i<2;i++) {
+        let way=step*(2*i-1);
+        let next=deep_at(pixel+way);
+        off[i]=1e9;
+        if next>0. {
+            off[i]=1./next-own;
+            let beyond=deep_at(pixel+2*way);
+            if abs(off[i])<4.*shelter.pixel*own || (beyond>0. && abs(1./beyond-1./next-off[i])<shelter.pixel*own) { return false; }
+        }
+    }
+    return abs(off[0]+off[1])>=shelter.pixel*own;
+}
 fn pixel_place(pixel:vec2i, deep:f32)->vec3f { return place_from(frame.inv_view_proj,pixel,deep); }
 
 /// Two numbers from 0 to 1 that share out a square evenly, over neighbours as over frames:
@@ -98,9 +119,12 @@ fn open_from(way:vec3f)->vec3f {
 /// Rays go so far. Hills beyond hide little of the sky.
 const SHELTER_FAR=60.;
 const SHELTER_RAYS=2u;
-/// Share of the light of the sky that something in the way sends back instead, as matt soil
-/// or paint does.
+/// Share of the light that a thing sends back which does not show, as matt paint does.
 const SENT_BACK=0.16;
+/// What a ray wants to know.
+const ASKS_AROUND=0u;
+const ASKS_SUN=1u;
+const ASKS_MIRROR=2u;
 /// What each shape has with it, see `Casters::put` in `rays.rs`.
 const RAY_MOVES=1023u;
 struct Sheltered { @location(0) light:vec4f, @location(1) place:vec2u }
@@ -125,13 +149,25 @@ struct Sheltered { @location(0) light:vec4f, @location(1) place:vec2u }
     if far>frame.lens.w { return nothing; }
     let across=along_surface(p,pixel,spot.deep,vec2i(1,0));
     let along=along_surface(p,pixel,spot.deep,vec2i(0,1));
-    // A ray without a way never ends on some cards, and takes the whole computer with it.
     let sizes=vec2f(dot(across,across),dot(along,along));
-    if min(sizes.x,sizes.y)<1e-16 { return nothing; }
-    let level=cross(along*inverseSqrt(sizes.y),across*inverseSqrt(sizes.x));
-    if dot(level,level)<1e-8 { return nothing; }
     let away=(frame.eye.xyz-p)/max(far,1e-6);
-    var n=normalize(level);
+    // The thing that shows here, if it is one.
+    let near=0.01+1e-3*far;
+    let own=ray_hit(p+away*near,-away,2.*near,RAY_THINGS);
+    let thing=own.kind!=RAY_QUERY_INTERSECTION_NONE;
+    let slim=vec2<bool>(thing && thin(pixel,spot.deep,vec2i(1,0)),thing && thin(pixel,spot.deep,vec2i(0,1)));
+    // A ray without a way never ends on some cards, and takes the whole computer with it.
+    if (sizes.x<1e-16 && !slim.x) || (sizes.y<1e-16 && !slim.y) { return nothing; }
+    let right=across*inverseSqrt(max(sizes.x,1e-16));
+    let up=along*inverseSqrt(max(sizes.y,1e-16));
+    // What is as thin as a pixel shows no slope from one side to the other. On the mean it faces
+    // the eye. The way to what is behind it would send the rays into the thing itself.
+    var n=away;
+    if !any(slim) { n=cross(up,right); }
+    if slim.x && !slim.y { n=away-up*dot(up,away); }
+    if slim.y && !slim.x { n=away-right*dot(right,away); }
+    if dot(n,n)<1e-8 { return nothing; }
+    n=normalize(n);
     if dot(n,away)<0. { n=-n; }
     spot.n=n;
 
@@ -141,14 +177,62 @@ struct Sheltered { @location(0) light:vec4f, @location(1) place:vec2u }
     let sides=ray_sides(n);
     let whole=max(irradiance_term(incident_uv(n),0).rgb*0.318309886,vec3f(1e-9));
     var lost=vec3f(0.);
-    for(var i=0u;i<SHELTER_RAYS;i++) {
-        let dice=shelter_dice(cell,(shelter.beat%4096u)*SHELTER_RAYS+i);
-        let turn=6.2831853*dice.x;
-        let wide=sqrt(dice.y);
-        let way=normalize(sides[0]*(wide*cos(turn))+sides[1]*(wide*sin(turn))+n*sqrt(max(1.-dice.y,1e-4)));
-        // The table of the sky holds the light of level ground already.
-        let what=ray_group(i32(shelter.beat+i))|select(RAY_GROUND,0u,way.y<=0.);
-        if ray_meets(from_p,way,0.,SHELTER_FAR,what,RAY_OUT)!=0u { lost+=(1.-SENT_BACK)*open_from(way); }
+    // Each goes out, and where it meets something a second one asks from there whether the sun
+    // gets to it. Where it went through the top of water a third one asks whether what the
+    // water mirrors is the sky. All in one loop, since each place in a shader that sends rays
+    // makes all of it slower.
+    var i=0u;
+    var way=vec3f(0.);
+    var met=vec3f(0.);
+    var sends=SentBack(vec3f(0.),vec3f(0.));
+    // Where the way went through the top of water, and whether the sun gets there.
+    var top=Top(vec3f(0.),0.,vec3f(0.));
+    var sunny=false;
+    var asks=ASKS_AROUND;
+    for(var sent=0u;sent<3u*SHELTER_RAYS && i<SHELTER_RAYS;sent++) {
+        if asks==ASKS_AROUND {
+            let dice=shelter_dice(cell,(shelter.beat%4096u)*SHELTER_RAYS+i);
+            let turn=6.2831853*dice.x;
+            let wide=sqrt(dice.y);
+            way=normalize(sides[0]*(wide*cos(turn))+sides[1]*(wide*sin(turn))+n*sqrt(max(1.-dice.y,1e-4)));
+        }
+        var from_here=from_p;
+        var goes=way;
+        var what=RAY_CROWNS|ray_group(i32(shelter.beat+i));
+        if asks==ASKS_SUN { from_here=met; goes=frame.sun.xyz; what=RAY_CROWNS|RAY_THINGS; }
+        if asks==ASKS_MIRROR { from_here=top.at; goes=vec3f(way.x,-way.y,way.z); }
+        let hit=ray_hit(from_here,goes,select(SHELTER_FAR,4e4,asks==ASKS_SUN),RAY_GROUND|what);
+        let meets=hit.kind!=RAY_QUERY_INTERSECTION_NONE;
+        if asks==ASKS_MIRROR {
+            if !meets { lost-=top.mirrors*(sky_above(goes)+select(vec3f(0.),sun_mirrored(goes),sunny)); }
+            asks=ASKS_AROUND;
+        } else if asks==ASKS_SUN {
+            sunny=!meets;
+            lost+=open_from(way)-(1.-top.mirrors)*(sends.sky+select(vec3f(0.),sends.sun,sunny));
+            asks=select(ASKS_AROUND,ASKS_MIRROR,top.mirrors>0.);
+        } else {
+            met=from_p+way*hit.t;
+            // A flat way through deep water ends nowhere, but it is mirrored the most.
+            top=water_on(from_p,way,select(from_p-vec3f(0.,1e4,0.),met,meets),select(400.,hit.t,meets));
+            let wet=top.mirrors>0.;
+            // The picture has the colours of things, but only while they show. The ground has
+            // its own.
+            var shown=vec4f(0.);
+            if meets && !wet && (hit.instance_custom_data&RAY_IS_GROUND)==0u { shown=shows_at(met,way); }
+            if shown.a>0. {
+                lost+=open_from(way)-shown.rgb;
+            } else if meets || wet {
+                sends=SentBack(vec3f(0.),vec3f(0.));
+                if meets { sends=sent_back(hit); }
+                if wet {
+                    sends.sky+=top.sends*frame.ambient.rgb;
+                    sends.sun+=top.sends*max(frame.sun.y,0.)*frame.insolation.rgb*frame.ambient.w;
+                }
+                met=select(met-way*(0.01+1e-3*hit.t),top.at,wet);
+                asks=ASKS_SUN;
+            }
+        }
+        if asks==ASKS_AROUND { i++; }
     }
     let now=1.-lost/(f32(SHELTER_RAYS)*whole);
 
@@ -157,9 +241,7 @@ struct Sheltered { @location(0) light:vec4f, @location(1) place:vec2u }
     var before=vec3f(0.);
     if shelter.known>0. {
         var way=mat4x4f(vec4f(1.,0.,0.,0.),vec4f(0.,1.,0.,0.),vec4f(0.,0.,1.,0.),vec4f(0.,0.,0.,1.));
-        let near=0.01+1e-3*far;
-        let own=ray_hit(p+away*near,-away,2.*near,RAY_THINGS);
-        if own.kind!=RAY_QUERY_INTERSECTION_NONE {
+        if thing {
             way=moves[own.instance_custom_data&RAY_MOVES];
         } else if carried_by_first(p) {
             way=shelter.carried;
@@ -196,6 +278,80 @@ struct Sheltered { @location(0) light:vec4f, @location(1) place:vec2u }
     }
     count=min(count,shelter.keep-1.)+1.;
     return Sheltered(vec4f(mix(before,now,1./count),count),packed(spot));
+}
+/// The most light that something matt and white sends back.
+fn white()->vec3f { return 0.318309886*(frame.ambient.rgb+frame.insolation.rgb*(frame.sun.w*frame.ambient.w)); }
+/// What a place sends back that does not show, by whether the sun gets there: a thing that turns
+/// any side to the sky and to the sun, or the ground with its slope and mean colour.
+struct SentBack { sky:vec3f, sun:vec3f }
+fn sent_back(hit:RayIntersection)->SentBack {
+    let sun=frame.insolation.rgb*frame.ambient.w;
+    let what=hit.instance_custom_data;
+    if (what&RAY_IS_GROUND)==0u { return SentBack(0.318309886*SENT_BACK*0.5*frame.ambient.rgb,0.318309886*SENT_BACK*0.25*sun); }
+    // Two triangles for each of 16 by 16 squares, and 17 by 17 vertices.
+    let square=(hit.primitive_index>>1u)&255u;
+    let at=((what&RAY_PIECE)+(hit.primitive_index>>9u))*289u+(square>>4u)*17u+(square&15u);
+    let first=laid[at];
+    let across=laid[at+18u].p-first.p;
+    let beside=laid[at+select(17u,1u,(hit.primitive_index&1u)==1u)].p-first.p;
+    var n=cross(across,beside);
+    n*=select(-1.,1.,n.y>0.)*inverseSqrt(max(dot(n,n),1e-20));
+    let root=unpack4x8unorm(first.colour).rgb;
+    let matt=0.318309886*root*root;
+    return SentBack(matt*(0.5+0.5*n.y)*frame.ambient.rgb,matt*max(dot(n,frame.sun.xyz),0.)*sun);
+}
+/// The share of light that water mirrors, by the cosine to its normal.
+fn water_mirrors(c:f32)->f32 { return fresnel_schlick(c,vec3f(0.02)).x; }
+/// Where a way goes down through the top of the water.
+struct Top {
+    at:vec3f,      // a little above that
+    mirrors:f32,   // share of the light that is mirrored there, 0 if there is no water
+    sends:vec3f,   // what the water itself sends up of the daylight, but for what is mirrored back
+}
+/// The water stands as high as at the place `by`, where the way ends in it. Nothing if the way
+/// begins in the water, is not `long` enough or leaves the chart of the water.
+fn water_on(p:vec3f, way:vec3f, by:vec3f, long:f32)->Top {
+    let none=Top(vec3f(0.),0.,vec3f(0.));
+    if way.y>=0. { return none; }
+    let known=pool_known(by.xz);
+    if known<=0. { return none; }
+    let pool=pool_at(by.xz);
+    let down=(pool.x+frame.eye.y-p.y)/way.y;
+    if down<=0. || down>=long { return none; }
+    // Silt and bubbles make it pale. Foam that floats is not among them. The bed has the way
+    // through the water in its colour already, see `mean_colour`.
+    let m=water_medium(pool.y,pool.z/max(pool.y,1e-6),0.);
+    let deep=max(pool.x+frame.eye.y-by.y,0.);
+    let below=pool_lit(m,pool,0.).upward*(1.-exp(-2.*deep*m.absorb));
+    // As in `water_out`: light that leaves the water spreads over 1.777 times the angle.
+    let sends=0.318309886*0.95/1.777*below/(1.-0.48*below);
+    let share=known*clamp(1.+pool.w,0.,1.);
+    return Top(p+way*down+vec3f(0.,0.01,0.),share*water_mirrors(-way.y),share*sends);
+}
+/// The sun in small waves on the water, as wide as they spread it, seen in the mirror this way:
+/// so much more than the share that the water mirrors of the sky there. By Cox and Munk (1954) the squares of their slopes are 0.034 on the mean in a wind of
+/// 6 m/s, half of it along each axis, and light turns by twice the slope.
+fn sun_mirrored(way:vec3f)->vec3f {
+    const SPREAD=4.*0.017;
+    let sun=frame.sun.xyz;
+    // It meets the side of a wave that lies half way between both.
+    let share=water_mirrors(sqrt(max(0.5+0.5*dot(vec3f(-way.x,way.y,-way.z),sun),0.)));
+    return frame.insolation.rgb*(frame.ambient.w*share/water_mirrors(way.y)*exp((dot(way,sun)-1.)/SPREAD)/(6.2831853*SPREAD));
+}
+/// The light of a place in the picture that is just being drawn, where that place shows, and
+/// from the side that the ray came `way` to. A thin wall is bright on one side alone.
+fn shows_at(p:vec3f, way:vec3f)->vec4f {
+    let c=frame.view_proj*vec4f(p,1.);
+    if c.w<=0. { return vec4f(0.); }
+    let uv=c.xy/c.w*vec2f(0.5,-0.5)+0.5;
+    if any(uv<=vec2f(0.)) || any(uv>=vec2f(1.)) { return vec4f(0.); }
+    let pixel=vec2i(uv*frame.viewport.xy);
+    let deep=deep_at(pixel);
+    if abs(deep-c.w)>0.03+0.02*c.w { return vec4f(0.); }
+    let there=pixel_place(pixel,deep);
+    let level=cross(along_surface(there,pixel,deep,vec2i(0,1)),along_surface(there,pixel,deep,vec2i(1,0)));
+    if dot(level,way)*dot(level,frame.eye.xyz-there)>0. { return vec4f(0.); }
+    return vec4f(min(textureLoad(many,pixel,0).rgb,white()),1.);
 }
 /// Whether a place on the ground is so close to the first occluder that its shade moves along.
 fn carried_by_first(p:vec3f)->bool {

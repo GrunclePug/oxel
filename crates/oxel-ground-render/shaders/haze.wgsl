@@ -70,7 +70,7 @@ fn haze_shade_cs(@builtin(global_invocation_id) at:vec3u, @builtin(workgroup_id)
     var sum=vec3f(0.);
     for(var word=0u;word*32u<sorted;word++) {
         var bits=atomicLoad(&cast_bits[word]);
-        while bits!=0u {
+        for(var n=0;n<32 && bits!=0u;n++) {
             sum+=haze_cast_by(word*32u+firstTrailingBit(bits),m,c,reach,texel);
             bits&=bits-1u;
         }

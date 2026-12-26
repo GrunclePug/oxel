@@ -6,8 +6,8 @@
 
 - **Multi-rate scheduler** (`Graph`, `Ladder`, `Step`): runs systems on a shared integer clock (`Time::SECOND = 40_550_400`, exact over 7000 years for standard rates). Steps are power-of-two multiples of the tick (`Step::new(-6..=6)` or `Step::within`, down to `TICK / 64`). Non-conflicting systems run in parallel via `rayon` while preserving a fixed order (longest step, then rank, then name) so thread count and registration order do not change results.
 - **Conservative exchanges** (`Inbox`, `Look`, `settle`, `draw`, `Agenda`): transfers amounts (N s, J, kg) across differing step rates without loss, settles stiff exchanges without overshoot, tracks per-item rates and sleeping for large collections in `Agenda`, and saves/loads bit-identically via `Keep` and `Tape`.
-- **Clock, rotation, and skins** (`clock`, `cores`, `spin`, `skin`): `clock::Live` runs a `Simulation` and `Picture` pipeline on background threads with smooth interpolation and fixed or adaptive `Rate`; `cores::near_the_cache` pins threads to the largest L3 cache group on Linux; `tumble` integrates torque-free rigid-body spin; `skin::meet` solves coupled body-medium impulses with Kačanov iteration.
-- **Step range**: tests verify rate invariance and conservation across 15 to 240+ ticks/s (`tests/ladder.rs`, `tests/places.rs`, `tests/laws.rs`).
+- **Clock, rotation, and skins** (`clock`, `cores`, `spin`, `skin`): `clock::Live` runs a `Simulation` and `Picture` pipeline on background threads with smooth interpolation, in ticks of the time that has passed or of a fixed `Rate`; `cores::near_the_cache` pins threads to the largest L3 cache group on Linux; `tumble` integrates torque-free rigid-body spin; `skin::meet` solves coupled body-medium impulses with Kačanov iteration.
+- **Step range**: tests verify rate invariance and conservation across 15 to 240+ ticks/s and for ticks of uneven lengths (`tests/ladder.rs`, `tests/places.rs`, `tests/laws.rs`).
 
 ## Starting points
 

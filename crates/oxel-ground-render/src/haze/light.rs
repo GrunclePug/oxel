@@ -78,9 +78,8 @@ fn traced(Speck(g, even, left): Speck, peak: f32, sun: Vec3, eyes: &[Vec3]) -> V
 #[test]
 fn light_in_a_trail_follows_traced_light() {
     // The shader's own closed form, summed over the same trails.
-    let Ok(gpu) = Gpu::new(&Instance::default(), None) else {
-        return;
-    };
+    let gpu = Gpu::new(&Instance::default(), None)
+        .expect("a graphics driver, which may be Mesa's lavapipe");
     let eyes = [
         (5., 90.),
         (5., -90.),

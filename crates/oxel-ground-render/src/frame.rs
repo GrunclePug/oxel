@@ -25,8 +25,8 @@ pub struct Settings {
     /// Write motion, depth, normal and base colour + roughness targets for this frame.
     pub targets: bool,
     /// Let rays find the shadows of the sun on all that is solid, where the graphics card can.
-    /// Everything else still asks the shadow maps. Without `targets` they also find how much
-    /// of the sky each place sees.
+    /// Everything else still asks the shadow maps, and the shade of crowns comes from maps of
+    /// their own. Without `targets` rays also find how much of the sky each place sees.
     pub rays: bool,
     /// Signal a camera jump so motion vectors read as unknown on this frame.
     pub cut: bool,

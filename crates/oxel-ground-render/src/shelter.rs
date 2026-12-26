@@ -1,5 +1,6 @@
-//! How much of the light of the sky gets to each place that shows, found by rays. It dims
-//! what the solid things have from the sky as their samples become one, see `shelter.wgsl`.
+//! How much of the light of the sky gets to each place that shows, and what comes back from the
+//! ground and from things, found by rays. What the solid things have from the sky changes by that
+//! as their samples become one, see `shelter.wgsl`.
 use super::{gpu::*, meter::Meter, rays::MOVES, style::Style, targets::Coverage};
 use bytemuck::{Pod, Zeroable};
 use glam::Mat4;
@@ -39,6 +40,9 @@ pub struct Moment {
 
 pub struct Shelter {
     layout: BindGroupLayout,
+    ground: BindGroupLayout,
+    /// The vertices of the ground, and the group that has them.
+    laid: Option<(Buffer, BindGroup)>,
     find: RenderPipeline,
     soft: [RenderPipeline; SOFT.len()],
     resolve: RenderPipeline,
@@ -75,6 +79,16 @@ impl Shelter {
             },
             count: None,
         };
+        let list = |binding| BindGroupLayoutEntry {
+            binding,
+            visibility: ShaderStages::FRAGMENT,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
         let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("Shelter from the sky"),
             entries: &[
@@ -86,17 +100,12 @@ impl Shelter {
                     visibility: ShaderStages::FRAGMENT,
                     ..uniform_entry(4)
                 },
-                BindGroupLayoutEntry {
-                    binding: 5,
-                    visibility: ShaderStages::FRAGMENT,
-                    ty: BindingType::Buffer {
-                        ty: BufferBindingType::Storage { read_only: true },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
+                list(5),
             ],
+        });
+        let ground = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("Ground that rays meet"),
+            entries: &[list(0)],
         });
         let module = shader(
             device,
@@ -128,7 +137,11 @@ impl Shelter {
             })
         };
         Self {
-            find: spec.create_for(device, &[(LIGHT, None), (PLACE, None)]),
+            find: Pipeline {
+                layouts: &[Some(scene), Some(&layout), Some(&ground)],
+                ..spec
+            }
+            .create_for(device, &[(LIGHT, None), (PLACE, None)]),
             soft: SOFT.map(|entry| {
                 Pipeline {
                     label: "Smooth shelter",
@@ -146,6 +159,8 @@ impl Shelter {
             }
             .create(device),
             layout,
+            ground,
+            laid: None,
             block: buffer(
                 "Shelter from the sky",
                 size_of::<Block>() as u64,
@@ -199,8 +214,21 @@ impl Shelter {
             wants: KEEP as u32,
         }
     }
-    /// Hand it what moved and where the last picture was.
-    pub fn follow(&mut self, gpu: &Gpu, kept: &mut Kept, moves: &[Mat4], moment: &Moment) {
+    /// Hand it what moved, the ground as rays meet it, and where the last picture was.
+    pub fn follow(
+        &mut self,
+        gpu: &Gpu,
+        kept: &mut Kept,
+        moves: &[Mat4],
+        ground: &Buffer,
+        moment: &Moment,
+    ) {
+        if self.laid.as_ref().is_none_or(|(had, _)| had != ground) {
+            self.laid = Some((
+                ground.clone(),
+                group(&gpu.device, &self.ground, &[ground.as_entire_binding()]),
+            ));
+        }
         let known = moment.back.filter(|_| kept.beat == Some(self.beat));
         self.beat = self.beat.wrapping_add(1);
         kept.beat = Some(self.beat);
@@ -227,6 +255,7 @@ impl Shelter {
         plain: &BindGroup,
     ) {
         let now = kept.now();
+        let (_, laid) = self.laid.as_ref().expect("followed before");
         let mut run = |label, pipeline, targets: &[&TextureView], scene, own| {
             let colors: Vec<_> = targets
                 .iter()
@@ -252,6 +281,7 @@ impl Shelter {
             p.set_pipeline(pipeline);
             p.set_bind_group(0, scene, &[]);
             p.set_bind_group(1, own, &[]);
+            p.set_bind_group(2, laid, &[]);
             p.draw(0..3, 0..1);
         };
         let groups = &kept.groups[now];

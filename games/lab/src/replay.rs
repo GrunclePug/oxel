@@ -130,6 +130,15 @@ fn effort(field: &Field, tick: u32, physics: f64) -> Value {
         "substeps":d.substeps,"water_cells":d.water_cells,"systems_ms":field.took(),
     })
 }
+/// Lengths without any order from 1/240 to 1/30 s, as many short ones as long ones.
+fn uneven(tick: u32) -> f64 {
+    let share = f64::from(
+        tick.wrapping_mul(0x9e37_79b9)
+            .rotate_left(15)
+            .wrapping_mul(0x85eb_ca6b),
+    ) / f64::from(u32::MAX);
+    8_f64.powf(share) / 240.
+}
 /// The same drive without a picture, for a machine whose graphics card is missing
 /// or busy. So a script can be tried before anybody films it.
 fn blind(opts: &Options, events: &[Event]) -> Result<()> {
@@ -143,10 +152,20 @@ fn blind(opts: &Options, events: &[Event]) -> Result<()> {
     let mut log = opts.trace.as_deref().map(output).transpose()?;
     let mut timings = opts.timings.as_deref().map(output).transpose()?;
     let mesh = Mesh::default();
-    let step = opts.ticks.map_or(STEP, |n| 1. / n);
+    let even = opts.ticks.map_or(STEP, |n| 1. / n);
     let mut events = events.iter().peekable();
-    for tick in 0..opts.frames {
-        let now = (f64::from(tick) + 0.5) * step;
+    let mut passed = 0.;
+    for tick in 0.. {
+        let step = if opts.uneven { uneven(tick) } else { even };
+        let now = if opts.uneven {
+            passed + 0.5 * step
+        } else {
+            (f64::from(tick) + 0.5) * step
+        };
+        if now > f64::from(opts.frames) * even {
+            break;
+        }
+        passed += step;
         while let Some(e) = events.next_if(|e| f64::from(e.tick) * STEP < now) {
             game.event(&mut field, e)?;
         }
@@ -183,7 +202,7 @@ pub fn run(opts: &Options) -> Result<()> {
     let mut game = Game::new(opts, site, &mut field);
     game.desk.traces = gpu.rays;
     let mut stage = Stage::new(&gpu, size, target.format(), &game.desk)?;
-    stage.patient = true;
+    stage.patient = !opts.impatient;
     if let Some(path) = &opts.capture {
         fs::create_dir_all(path)?;
     }
@@ -254,7 +273,7 @@ pub fn run(opts: &Options) -> Result<()> {
                 .all(f64::is_finite),
             "invalid body at tick {tick}"
         );
-        game.patient = saved;
+        game.patient = saved && !opts.impatient;
         let mut commands = gpu.device.create_command_encoder(&Default::default());
         let foam: Vec<_> = field.world.foam().shown().collect();
         swell.take(field.world.swell());
@@ -304,6 +323,9 @@ pub fn run(opts: &Options) -> Result<()> {
         );
         let draw = total - physics - geometry;
         costs.push([physics, geometry, draw, total]);
+        if opts.impatient {
+            thread::sleep(Duration::from_secs_f64(step).saturating_sub(frame.elapsed()));
+        }
         if tick >= opts.warmup && total > 1000. * step {
             missed += 1;
         }

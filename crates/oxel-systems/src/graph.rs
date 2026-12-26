@@ -226,7 +226,10 @@ impl Graph {
         let ladder = Ladder::new(seconds, self.now);
         if ladder.tick() != self.ladder.tick() {
             self.ladder = ladder;
-            self.sort();
+            // Ticks of any lengths leave most systems in their places.
+            if self.entries.iter().any(|e| e.rung != ladder.rung(e.step)) {
+                self.sort();
+            }
         }
     }
     /// The next moment, or this one, at which every step of the ladder has ended.
@@ -403,8 +406,13 @@ impl Graph {
                 self.now = Time(alarms.min().unwrap_or(end.0)).max(self.now).min(end);
                 for e in &mut self.entries {
                     let r = whole(e.running.get_mut());
-                    if r.next < self.now.0 {
-                        r.next = self.ladder.grid(e.rung, self.now.0);
+                    if r.next < self.now.0 || r.alarm.is_some_and(|at| at <= self.now.0) {
+                        let rings = r.alarm.is_some_and(|at| at <= self.now.0);
+                        r.next = if rings {
+                            self.now.0
+                        } else {
+                            self.ladder.grid(e.rung, self.now.0)
+                        };
                     }
                 }
                 if self.now == end {
@@ -743,7 +751,7 @@ impl Entry {
             && guest.is_none()
             && !r.senses.iter_mut().any(Sensed::woken)
         {
-            r.next = over.to.0;
+            r.next = r.alarm.map_or(over.to.0, |at| at.min(over.to.0));
             return;
         }
         r.alarm = None;
@@ -791,7 +799,16 @@ impl Entry {
         };
         if let (true, Next::At(when)) = (sleeps, next) {
             let never = i64::MAX - 2 * ladder.reach(self.rung);
-            r.alarm = (when.0 < never).then(|| ladder.grid(self.rung, when.0));
+            // One with steps of several ticks right then. Its grid begins anew with every
+            // change of the tick, so on that it would come much too late.
+            let long = self.rung > ladder.rung(Step::new(0));
+            r.alarm = (when.0 < never).then(|| {
+                if long {
+                    when.0
+                } else {
+                    ladder.grid(self.rung, when.0)
+                }
+            });
         }
         if sleeps {
             r.asleep = Some(over.to.0);

@@ -164,12 +164,16 @@ fn pool_lit(m:Medium, pool:vec4f, over:f32)->Lit {
 const CLOUD_SHADE=0.3;
 /// Metres of water over a point, below zero in the air.
 fn water_over(p:vec3f)->f32 { return pool_at(p.xz).x-(p.y-frame.eye.y); }
+/// How much the chart says about a place: all within it, and nothing at its rim or without one.
+fn pool_known(at:vec2f)->f32 {
+    if frame.pools[0].z==0. { return 0.; }
+    let off=abs((at-frame.pools[1].xy)*frame.pools[1].z-0.5);
+    return 1.-smoothstep(0.40,0.48,max(off.x,off.y));
+}
 /// Metres of water that the sun comes through to a point: none in the air and on dry
 /// land, whose bumps are finer than the chart, and none any more at the chart's rim.
 fn water_down(p:vec3f)->f32 {
-    if frame.pools[0].z==0. { return 0.; }
-    let off=abs((p.xz-frame.pools[1].xy)*frame.pools[1].z-0.5);
-    let known=1.-smoothstep(0.40,0.48,max(off.x,off.y));
+    let known=pool_known(p.xz);
     if known<=0. { return 0.; }
     let pool=pool_at(p.xz);
     return max(pool.x-(p.y-frame.eye.y),0.)*clamp(1.+pool.w,0.,1.)*known;

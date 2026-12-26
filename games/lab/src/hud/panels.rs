@@ -1,8 +1,5 @@
 use super::*;
-use crate::{
-    drive::TICKS,
-    weather::{self, PACES, Passes},
-};
+use crate::weather::{self, PACES, Passes};
 use egui::{Align, ScrollArea, UiBuilder, style::ScrollStyle};
 
 fn slider(ui: &Ui, r: Rect, name: &str, x: &mut f64, lo: f64, hi: f64, unit: &str) {
@@ -273,7 +270,7 @@ impl Hud {
         // Lines of the controls move together on a low screen.
         let pitch = ((screen.height() - 2. * margin - 66.) / controls(d.craft).len() as f32)
             .clamp(17., 23.);
-        let rows = ((screen.height() - 2. * margin - 48.) / 10.).clamp(27., 32.);
+        let rows = ((screen.height() - 2. * margin - 48.) / 9.).clamp(27., 32.);
         let (title, h) = match tab {
             // Below the name of the place, and over it on a low screen. What does not
             // fit there scrolls.
@@ -286,7 +283,7 @@ impl Hud {
                 )
             }
             Panel::Help => ("Controls", 66. + pitch * controls(d.craft).len() as f32),
-            Panel::Setup => ("Conditions and look", 48. + 11. * rows),
+            Panel::Setup => ("Conditions and look", 48. + 10. * rows),
             Panel::Telemetry => ("Telemetry", 340.),
             Panel::Tyres => ("Tyre selection", 221.),
         };
@@ -432,22 +429,9 @@ impl Hud {
                         d.look = i;
                     }
                 }
-                label(9, "Ticks");
-                for (i, ticks) in TICKS.iter().enumerate() {
-                    let label = ticks.map_or("Auto".to_owned(), |n| format!("{n:.0}"));
-                    if chip(
-                        ui,
-                        beside(9, i, 44.),
-                        ("ticks", i),
-                        &label,
-                        d.ticks == *ticks,
-                    ) {
-                        d.ticks = *ticks;
-                    }
-                }
                 // Only a card that follows rays has the switch.
                 let half = 0.5 * (w - 4.);
-                let mut last = row(10);
+                let mut last = row(9);
                 if d.traces {
                     let label = if d.rays && d.learns {
                         "Rays in a moment"
@@ -495,8 +479,10 @@ impl Hud {
                     line(0.),
                     "Simulated",
                     format!(
-                        "{:.2} s    /    {} ticks, {:.0} a second",
-                        diag.time, diag.tick, d.ran
+                        "{:.2} s    /    {} steps, now {:.1} ms",
+                        diag.time,
+                        diag.tick,
+                        1000. / d.ran
                     ),
                 );
                 let rate = if d.fps > 0. {
@@ -507,7 +493,7 @@ impl Hud {
                         100. * d.rate
                     )
                 } else {
-                    "Fixed ticks".to_owned()
+                    "Fixed steps".to_owned()
                 };
                 row(ui, line(23.), "Timing", rate);
                 row(

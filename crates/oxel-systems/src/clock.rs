@@ -3,7 +3,7 @@
 //!
 //! A slow tick then never delays a frame, and motion is even on any display.
 //! You describe your game as a [`Simulation`], [`Live`] steps it 60 times per
-//! second or at another [`Rate`], and each frame asks [`Live::frame`] for what to draw:
+//! second or by the time that has passed, see [`Rate`], and each frame asks [`Live::frame`] for what to draw:
 //!
 //! ```no_run
 //! use oxel_systems::{Graph, Io, Next, Port, Span, Step, TICK, Time};
@@ -63,18 +63,20 @@ use std::{
 /// Seconds of ticks that may wait for a frame before the simulation does.
 const AHEAD: f64 = 0.1;
 
-/// How many ticks a second of the world has.
+/// How much of the world is in a tick.
 ///
-/// The laws give the same at any of them, up to what a rig can tell. The last
+/// The laws give the same with any, up to what a rig can tell. The last
 /// digits differ, so two runs only end alike if they had the same ticks.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Rate {
-    /// So many on any machine. One that is too slow for them shows slow motion.
-    /// For replays, and for players who share a world.
+    /// So many a second on any machine. One that is too slow for them shows slow motion.
+    /// For tests and replays, and for players who share a world.
     Fixed(f64),
-    /// `usual`, but a half or a quarter of it while the machine is too slow, down
-    /// to `least`. Only then the game slows down.
-    Free { usual: f64, least: f64 },
+    /// Each covers the real time since the one before began. They follow each other
+    /// as fast as the machine can and the display shows them, but none is shorter
+    /// or longer than this many seconds. Only a machine that needs more than the
+    /// longest one for it shows slow motion.
+    Real { shortest: f64, longest: f64 },
 }
 impl Default for Rate {
     fn default() -> Self {
@@ -84,8 +86,10 @@ impl Default for Rate {
 impl Rate {
     /// Seconds in the first tick.
     fn tick(self) -> f64 {
-        let (Self::Fixed(rate) | Self::Free { usual: rate, .. }) = self;
-        1. / rate
+        match self {
+            Self::Fixed(rate) => 1. / rate,
+            Self::Real { longest, .. } => longest,
+        }
     }
 }
 
@@ -285,7 +289,8 @@ pub struct Live<S: Simulation> {
     ticks: Option<Receiver<Parcel<S>>>,
     /// Lets the simulation go on by the length of each tick that arrived here.
     room: Option<Sender<f64>>,
-    rate: Arc<Mutex<Rate>>,
+    /// And the usual seconds between two frames.
+    rate: Arc<Mutex<(Rate, f64)>>,
     spare: Sender<Patch<S>>,
     thread: Option<JoinHandle<()>>,
     watch: Arc<Watch>,
@@ -332,7 +337,7 @@ impl<S: Simulation> Live<S> {
             .spawn(move || finish::<S>(&clock, &taken, &done, &outbox))
             .expect("the system refused a thread for the picture");
         let clock = watch.clone();
-        let rate = Arc::new(Mutex::new(Rate::default()));
+        let rate = Arc::new(Mutex::new((Rate::default(), 0.)));
         let wanted = rate.clone();
         let thread = thread::Builder::new()
             .name("ground-tick".into())
@@ -381,8 +386,8 @@ impl<S: Simulation> Live<S> {
         self.commands.clone()
     }
 
-    /// Show the game in slow motion, at this share of real time. The ticks stay
-    /// the same and only come later, so the same things happen. What
+    /// Show the game in slow motion, at this share of real time. Ticks of
+    /// a [`Rate::Fixed`] stay the same and only come later, so the same things happen. What
     /// [`Pace`] says is in the time of this clock too.
     ///
     /// # Panics
@@ -397,14 +402,18 @@ impl<S: Simulation> Live<S> {
     /// From the next tick on. It is [`Rate::Fixed`] at 60 unless you change it.
     ///
     /// # Panics
-    /// If a rate is not a number of ticks above zero.
+    /// If a tick would have no length, or the shortest one is longer than the longest.
     pub fn set_rate(&self, rate: Rate) {
-        let (Rate::Fixed(least) | Rate::Free { least, .. }) = rate;
+        let shortest = if let Rate::Real { shortest, .. } = rate {
+            shortest
+        } else {
+            rate.tick()
+        };
         assert!(
-            least > 0. && rate.tick() > 0. && rate.tick().is_finite(),
+            shortest > 0. && shortest <= rate.tick() && rate.tick().is_finite(),
             "no world has {rate:?}"
         );
-        *self.rate.lock().expect("nobody panics with it") = rate;
+        self.rate.lock().expect("nobody panics with it").0 = rate;
     }
 
     /// The moment to draw now. Call it once per frame. It never waits for a
@@ -448,6 +457,7 @@ impl<S: Simulation> Live<S> {
     fn show(&mut self, now: f64) -> Frame<'_, S> {
         let newest = self.ahead.back().map_or(&self.latest, |p| &p.0).stamp;
         let shown = self.playhead.advance(now, newest);
+        self.rate.lock().expect("nobody panics with it").1 = self.playhead.frame;
         self.passed.clear();
         let run = self.latest.mark.run;
         let due = self
@@ -522,12 +532,12 @@ fn run<S: Simulation>(
     mut simulation: S,
     mut sent: Sent<S>,
     watch: &Watch,
-    rate: &Mutex<Rate>,
+    rate: &Mutex<(Rate, f64)>,
     doors: Doors<S>,
 ) {
     let clock = || watch.now();
     let wanted = || *rate.lock().expect("nobody panics with it");
-    let mut schedule = Schedule::new(clock(), wanted());
+    let mut schedule = Schedule::new(clock(), wanted().0);
     // Seconds of ticks that no frame has asked for yet.
     let mut ahead = 0.;
     // Where the last tick was, and how many still wait for the first picture there.
@@ -549,7 +559,8 @@ fn run<S: Simulation>(
         {
             return;
         }
-        schedule.set_rate(wanted());
+        let (rate, frame) = wanted();
+        schedule.set_rate(rate, frame);
         let wait = schedule.wait(clock());
         if arriving > 0 {
             schedule.restart();
@@ -562,6 +573,7 @@ fn run<S: Simulation>(
             simulation.command(command);
         }
         let begin = clock();
+        schedule.begin(begin);
         let length = schedule.tick;
         let moved = simulation.step(length);
         ahead += length;

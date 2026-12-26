@@ -62,7 +62,7 @@ pub(crate) struct Placed {
     ids: [u32; 4],
 }
 impl Placed {
-    /// The same with where it goes in `laid_places`.
+    /// The same with where it goes in `laid_posts`.
     pub fn to(p: &Piece, place: usize) -> Self {
         let mut own = Self::of(p);
         own.place[3] = place as f32;

@@ -120,7 +120,7 @@ fn transmission(d:vec3f)->vec3f {
     return exp(-frame.extinction.rgb*length(d));
 }
 /// Only what is `away` metres and more towards the sun blocks it.
-fn cascade_sample(coord:vec3f, layer:i32, away:f32) -> f32 {
+fn cascade_sample(coord:vec3f, layer:i32, away:f32, first:i32) -> f32 {
     let uv = coord.xy * vec2f(0.5, -0.5) + 0.5;
     let dx = frame.settings.w * vec2f(0.39, 1.08);
     let dz = vec2f(dx.y, -dx.x);
@@ -128,10 +128,11 @@ fn cascade_sample(coord:vec3f, layer:i32, away:f32) -> f32 {
     let m = frame.light[layer];
     let z = coord.z - away*length(vec3f(m[0].z,m[1].z,m[2].z));
     if z <= 0. || z >= 1. { return 1.; }
-    return (textureSampleCompareLevel(shadow_map,shadow_sampler,uv+dx,layer,z) +
-            textureSampleCompareLevel(shadow_map,shadow_sampler,uv-dx,layer,z) +
-            textureSampleCompareLevel(shadow_map,shadow_sampler,uv+dz,layer,z) +
-            textureSampleCompareLevel(shadow_map,shadow_sampler,uv-dz,layer,z)) * 0.25;
+    let at = first + layer;
+    return (textureSampleCompareLevel(shadow_map,shadow_sampler,uv+dx,at,z) +
+            textureSampleCompareLevel(shadow_map,shadow_sampler,uv-dx,at,z) +
+            textureSampleCompareLevel(shadow_map,shadow_sampler,uv+dz,at,z) +
+            textureSampleCompareLevel(shadow_map,shadow_sampler,uv-dz,at,z)) * 0.25;
 }
 const SHADOW_BIAS = array<f32,CASCADES>(0.014,0.075,0.32,1.5);
 // Offset along the normal, constant and slope-scaled, in metres.
@@ -190,7 +191,9 @@ fn sunlit_under(p:vec3f, n:vec3f, over:f32) -> f32 {
 /// over to the next, and the last reaches the horizon. The sun is half a degree wide,
 /// so what is far away throws a soft shadow: it comes from a wider map, whose texels
 /// blur its edges as much, and the finer ones leave it out (`frame.rs`).
-fn unblocked_at(p:vec3f, n:vec3f, over:f32) -> f32 {
+fn unblocked_at(p:vec3f, n:vec3f, over:f32) -> f32 { return unblocked_in(p,n,over,0); }
+/// The same by the maps from the `first` one on.
+fn unblocked_in(p:vec3f, n:vec3f, over:f32, first:i32) -> f32 {
     let slope = 1. - clamp(dot(n,frame.sun.xyz),0.,1.);
     var result = 0.;
     var rest = 1.;
@@ -205,8 +208,8 @@ fn unblocked_at(p:vec3f, n:vec3f, over:f32) -> f32 {
         // It reaches as far to both sides along the light as across it.
         if i<CASCADES-1 { edge=max(edge,abs(c.z/length(vec3f(m[0].z,m[1].z,m[2].z))-(1.+NEAR_BY)*half)/half); }
         let leave = smoothstep(0.78,0.96,edge);
-        if result>0. && leave<1. { result *= mix(cascade_sample(c,i,far),1.,leave); }
-        if rest>0. && leave<1. { result += rest*(1.-leave)*cascade_sample(c,i,SHADOW_BIAS[i]); }
+        if result>0. && leave<1. { result *= mix(cascade_sample(c,i,far,first),1.,leave); }
+        if rest>0. && leave<1. { result += rest*(1.-leave)*cascade_sample(c,i,SHADOW_BIAS[i],first); }
         rest *= leave;
         if result+rest<=0. { return 0.; }
         far = NEAR_BY*half;

@@ -23,8 +23,11 @@ const LATELY: f64 = 30.;
 /// Density of the engine's sand in a heap, kg/m³.
 const HEAP: f64 = 1590.;
 /// How often it looks whether the wind or the ground has changed: about once a
-/// second.
-const LOOK: Step = Step::within(1.1);
+/// second, at the same moments whatever the ticks are.
+const LOOK: i64 = Time::SECOND * 16 / 15;
+fn looks(from: Time) -> Time {
+    Time(from.0 + (-from.0).rem_euclid(LOOK))
+}
 /// Friction speed below which neither snow nor sand moves, m/s.
 const CALM: f64 = 0.15;
 
@@ -116,7 +119,7 @@ impl Drifts {
                 let look = if state.weather.is_none() {
                     over.from
                 } else {
-                    io.ladder.next(LOOK, over.from)
+                    looks(over.from)
                 };
                 if look < over.to {
                     state.blow(&mut land, Span { to: look, ..over });
@@ -131,7 +134,7 @@ impl Drifts {
                 } else {
                     state.blow(&mut land, over);
                 }
-                let look = io.ladder.next(LOOK, Time(over.to.0.max(look.0 + 1)));
+                let look = looks(Time(over.to.0.max(look.0 + 1)));
                 match state.drift.next().filter(|_| state.windy()) {
                     Some(due) if due <= over.to => Next::Again,
                     Some(due) => Next::At(due.min(look)),

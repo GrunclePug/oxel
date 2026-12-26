@@ -1,4 +1,4 @@
-//! Draws real frames offscreen. Skips quietly on a machine without a GPU.
+//! Draws real frames offscreen, on a graphics card or on Mesa's lavapipe.
 mod film;
 
 use oxel_divide::{Scenario, open};
@@ -23,13 +23,14 @@ struct Stage {
     /// Where the ground is finest, or else where the camera looks.
     observer: Option<Location>,
 }
+const NO_CARD: &str = "a graphics driver, which may be Mesa's lavapipe";
 impl Stage {
-    fn new() -> Option<Self> {
-        let gpu = Gpu::new(&wgpu::Instance::default(), None).ok()?;
+    fn new() -> Self {
+        let gpu = Gpu::new(&wgpu::Instance::default(), None).expect(NO_CARD);
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let renderer = Renderer::new(&gpu, SIZE, format, Style::natural(), Sun::default(), None)
             .expect("the natural style compiles");
-        Some(Self {
+        Self {
             gpu,
             renderer,
             world: open(Scenario::ProvingGround, 42),
@@ -37,7 +38,7 @@ impl Stage {
             time: 0.,
             rays: false,
             observer: None,
-        })
+        }
     }
     /// With shadow maps, and with rays where the card can.
     fn ways(&self) -> Vec<bool> {
@@ -133,18 +134,14 @@ fn detail(image: &image::RgbaImage) -> f64 {
 
 #[test]
 fn ground_without_any_actor_has_detail_down_to_the_pixel() {
-    let Some(mut stage) = Stage::new() else {
-        return;
-    };
+    let mut stage = Stage::new();
     let image = stage.image();
     assert!(detail(&image) > 3., "flat ground, {:.2}", detail(&image));
 }
 
 #[test]
 fn a_style_replaces_colours_and_a_broken_one_changes_nothing() {
-    let Some(mut stage) = Stage::new() else {
-        return;
-    };
+    let mut stage = Stage::new();
     let natural = stage.image();
     let flat = Style {
         name: "Flat".into(),
@@ -182,9 +179,7 @@ fn a_style_replaces_colours_and_a_broken_one_changes_nothing() {
 
 #[test]
 fn a_refused_look_leaves_the_whole_current_one() {
-    let Some(mut stage) = Stage::new() else {
-        return;
-    };
+    let mut stage = Stage::new();
     let before = stage.image();
     let magenta = Style {
         name: "Magenta".into(),
@@ -219,9 +214,7 @@ fn a_refused_look_leaves_the_whole_current_one() {
 /// stays there when the eye goes elsewhere.
 #[test]
 fn clouds_shade_the_ground_that_they_hide_from_the_sun() {
-    let Some(mut stage) = Stage::new() else {
-        return;
-    };
+    let mut stage = Stage::new();
     stage.world = Domain::new_empty(|_: [f64; 2]| Column {
         soil: [0., 0.5, 0., 0.],
         ..Default::default()
@@ -293,9 +286,7 @@ fn clouds_shade_the_ground_that_they_hide_from_the_sun() {
 #[test]
 fn a_cloud_shows_before_water_and_not_behind_it() {
     // Haze ended at the bed and shone through whatever water lay before it.
-    let Some(mut stage) = Stage::new() else {
-        return;
-    };
+    let mut stage = Stage::new();
     let pool = |_: [f64; 2]| Column {
         soil: [0., 0.3, 0., 0.],
         water_level: Some(1.3),
@@ -382,9 +373,7 @@ fn cloud(camera: &Orbit, way: f64, through: f64) -> Particle {
 #[test]
 fn haze_hides_as_much_as_its_specks_cover() {
     // It used to count every metre of depth as 22, one over the near plane.
-    let Some(mut stage) = Stage::new() else {
-        return;
-    };
+    let mut stage = Stage::new();
     stage
         .renderer
         .set_style(&stage.gpu, black_dust_on_white(), &mut ())
@@ -410,9 +399,7 @@ fn haze_hides_as_much_as_its_specks_cover() {
 
 #[test]
 fn haze_lies_once_over_stones_and_drops() {
-    let Some(mut stage) = Stage::new() else {
-        return;
-    };
+    let mut stage = Stage::new();
     stage
         .renderer
         .set_style(&stage.gpu, black_dust_on_white(), &mut ())
@@ -455,9 +442,7 @@ fn haze_lies_once_over_stones_and_drops() {
 
 #[test]
 fn a_window_without_area_draws_nothing_and_recovers() {
-    let Some(mut stage) = Stage::new() else {
-        return;
-    };
+    let mut stage = Stage::new();
     let before = stage.image();
     for size in [[0, 0], [0, 200], [300, 0]] {
         assert!(stage.sized(size).is_none());
@@ -467,9 +452,7 @@ fn a_window_without_area_draws_nothing_and_recovers() {
 
 #[test]
 fn another_world_replaces_ground_and_prints_without_being_asked() {
-    let Some(mut stage) = Stage::new() else {
-        return;
-    };
+    let mut stage = Stage::new();
     let drive = |world: &mut Domain, throttle| {
         for _ in 0..60 {
             world.step(
@@ -508,9 +491,7 @@ fn marks() -> Style {
 
 #[test]
 fn prints_reach_the_image_behind_a_driven_truck() {
-    let Some(mut stage) = Stage::new() else {
-        return;
-    };
+    let mut stage = Stage::new();
     stage
         .renderer
         .set_style(&stage.gpu, marks(), &mut ())
@@ -533,9 +514,7 @@ fn prints_reach_the_image_behind_a_driven_truck() {
 
 #[test]
 fn tracks_go_on_where_their_lugs_are_too_far_to_see() {
-    let Some(mut stage) = Stage::new() else {
-        return;
-    };
+    let mut stage = Stage::new();
     stage
         .renderer
         .set_style(&stage.gpu, marks(), &mut ())
@@ -587,9 +566,7 @@ fn waves_and_foam_show_on_the_water_and_leave_the_land_alone() {
         swell::{self, Waves},
     };
     use oxel_ground_render::{WAKE_SIDE, Wake};
-    let Some(mut stage) = Stage::new() else {
-        return;
-    };
+    let mut stage = Stage::new();
     // Water on the left of the picture, a beach on the right.
     let world = Domain::new_empty(|[x, _]: [f64; 2]| Column {
         height: if x > 0. { -1.5 } else { 0.4 },
@@ -704,9 +681,7 @@ fn greens(i: &image::RgbaImage) -> usize {
 #[test]
 fn what_stands_in_a_deep_print_is_seen() {
     use oxel_ground::{Contact, Ground, Underside};
-    let Some(mut stage) = Stage::new() else {
-        return;
-    };
+    let mut stage = Stage::new();
     let snow = Column {
         snow_depth: 0.4,
         snow_density: 100.,
@@ -804,9 +779,7 @@ fn what_stands_in_a_deep_print_is_seen() {
 /// surface its shadow used to go on as if there were no water.
 #[test]
 fn a_shadow_bends_where_it_meets_the_water() {
-    let Some(mut stage) = Stage::new() else {
-        return;
-    };
+    let mut stage = Stage::new();
     stage.world = Domain::new_empty(|[_, z]: [f64; 2]| Column {
         height: (0.25 * z).clamp(-1., 0.3),
         soil: [0., 0.5, 0., 0.],
@@ -919,9 +892,7 @@ fn a_shadow_bends_where_it_meets_the_water() {
 /// water the light comes down at 45 degrees and reaches it.
 #[test]
 fn a_bank_that_leans_away_from_the_sun_is_lit_under_water() {
-    let Some(mut stage) = Stage::new() else {
-        return;
-    };
+    let mut stage = Stage::new();
     stage.world = Domain::new_empty(|[x, _]: [f64; 2]| Column {
         height: (25_f64.to_radians().tan() * x).clamp(-2., 2.),
         soil: [0., 0.5, 0., 0.],
@@ -984,9 +955,7 @@ fn a_bank_that_leans_away_from_the_sun_is_lit_under_water() {
 /// the sun over them in small steps, and says where a shadow is wrong.
 #[test]
 fn shadows_of_hills_lie_where_the_sun_puts_them() {
-    let Some(mut stage) = Stage::new() else {
-        return;
-    };
+    let mut stage = Stage::new();
     stage.world = Domain::new_empty(|[x, z]: [f64; 2]| Column {
         height: 1.5 * (0.35 * x).sin() * (0.27 * z).cos() + 6. * (0.03 * x).sin(),
         soil: [0., 0.5, 0., 0.],
@@ -1062,9 +1031,7 @@ fn shadows_of_hills_lie_where_the_sun_puts_them() {
 /// still looks at. The shadows on it must turn as slowly as the ground does.
 #[test]
 fn no_shadow_leaps_as_the_ground_gets_coarser() {
-    let Some(mut stage) = Stage::new() else {
-        return;
-    };
+    let mut stage = Stage::new();
     let [false, true] = stage.ways()[..] else {
         return;
     };
@@ -1122,9 +1089,7 @@ fn no_shadow_leaps_as_the_ground_gets_coarser() {
 /// place that it only estimates. The bed has no shade there either.
 #[test]
 fn no_shadow_slides_over_the_bed_below_the_picture() {
-    let Some(mut stage) = Stage::new() else {
-        return;
-    };
+    let mut stage = Stage::new();
     let [false, true] = stage.ways()[..] else {
         return;
     };
@@ -1185,6 +1150,45 @@ fn no_shadow_slides_over_the_bed_below_the_picture() {
     }
 }
 
+/// Blocks of one colour, so many metres from their middles to each side.
+fn blocks(
+    stage: &Stage,
+    half: [f32; 3],
+    colour: [f32; 3],
+    at: impl IntoIterator<Item = Location>,
+) -> Solids {
+    let mut corners = Vec::new();
+    let mut faces = Vec::new();
+    for (axis, side) in (0..3).flat_map(|axis| [(axis, -1.), (axis, 1.)]) {
+        let first = corners.len() as u32;
+        for [a, b] in [[-1., -1.], [1., -1.], [1., 1.], [-1., 1.]] {
+            let mut at = [0.; 3];
+            [at[axis], at[(axis + 1) % 3], at[(axis + 2) % 3]] = [side, a, b];
+            let mut normal = [0.; 3];
+            normal[axis] = side;
+            corners.push(SolidVertex {
+                position: std::array::from_fn(|k| half[k] * at[k]),
+                normal,
+                colour,
+                rough: 1.,
+                ..Default::default()
+            });
+        }
+        faces.extend([0, 1, 2, 0, 2, 3].map(|i| first + i));
+    }
+    let mut solids = Solids::default();
+    let shape = solids.shape(&stage.gpu, &corners, &faces);
+    solids
+        .restyle(&stage.renderer.kit(&stage.gpu))
+        .expect("this style compiles");
+    solids.show((1..).zip(at).map(|(key, at)| Part {
+        key,
+        shape,
+        at,
+        turn: [0., 0., 0., 1.],
+    }));
+    solids
+}
 /// Half as deep as wide, and long.
 fn trench() -> Domain {
     Domain::new_empty(|[x, _]: [f64; 2]| Column {
@@ -1193,40 +1197,68 @@ fn trench() -> Domain {
         ..Column::default()
     })
 }
-/// The floor of such a trench sees sin 45 degrees of an even sky, and its walls send some
-/// light back.
+/// Linear light of a colour in a picture.
+fn linear(c: u8) -> f64 {
+    ((f64::from(c) / 255. + 0.055) / 1.055).powf(2.4)
+}
+/// Matt ground in the light that gets there, and what `finish` makes of the picture.
+fn matt(colour: [f64; 3], finish: &str) -> Style {
+    let [r, g, b] = colour;
+    Style {
+        name: "Matt".into(),
+        light: "fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f { return 0.318309886*m.albedo*(env+sun*max(dot(n,frame.sun.xyz),0.)*frame.insolation.rgb); }".into(),
+        ground: format!("fn style_ground(g:Ground)->Material {{ return material(vec3f({r},{g},{b}),1.,0.,g.n); }}").into(),
+        air: "fn style_air(p:vec3f,c:vec3f)->vec3f { return c; }".into(),
+        finish: format!("fn style_finish(uv:vec2f)->vec3f {{ {finish} }}").into(),
+        ..Style::natural()
+    }
+}
+/// The floor of a red trench sees some of the sky. The sun shines on one of the walls, on all of
+/// it or only high up, and both walls send light back. That comes out the same whether they are
+/// in the picture or beside it.
 #[test]
-fn the_sky_reaches_a_floor_by_as_much_as_it_sees() {
-    let Some(mut stage) = Stage::new() else {
-        return;
-    };
+fn a_floor_gets_light_from_the_sky_and_from_sunlit_walls() {
+    let mut stage = Stage::new();
     let [false, true] = stage.ways()[..] else {
         return;
     };
-    stage.world = trench();
-    let sky = Style {
-        name: "Light of the sky".into(),
-        light: "fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f { return 0.5*env/irradiance_term(incident_uv(vec3f(0.,1.,0.)),0).rgb; }".into(),
-        ground: "fn style_ground(g:Ground)->Material { return material(vec3f(0.5),1.,0.,g.n); }".into(),
-        air: "fn style_air(p:vec3f,c:vec3f)->vec3f { return c; }".into(),
-        finish: "fn style_finish(uv:vec2f)->vec3f { return behind_at(uv); }".into(),
-        ..Style::natural()
-    };
-    stage.renderer.set_style(&stage.gpu, sky, &mut ()).unwrap();
-    stage.renderer.set_sun(
-        &stage.gpu,
-        Sun {
-            azimuth: 0.,
-            elevation: 60.,
-        },
-    );
+    stage.world = Domain::new_empty(|[x, _]: [f64; 2]| Column {
+        height: 4. * ((x.abs() - 3.8) / 0.4).clamp(0., 1.),
+        ..Column::default()
+    });
     stage.rays = true;
-    let mut seen = |x: f64| {
+    let red = [0.5, 0.2, 0.1];
+    // Of the middle of the picture: the mean of each colour, and how far the worst pixel is from it.
+    let of = |image: &image::RgbaImage| {
+        let all: Vec<_> = (0..40 * 40)
+            .map(|i| image.get_pixel(220 + i % 40, 115 + i / 40).0.map(linear))
+            .collect();
+        let mean: [f64; 3] =
+            std::array::from_fn(|k| all.iter().map(|v| v[k]).sum::<f64>() / all.len() as f64);
+        (
+            mean,
+            all.iter()
+                .map(|v| (v[1] / mean[1] - 1.).abs())
+                .fold(0., f64::max),
+        )
+    };
+    let mut seen = |elevation: f32, finish: &str, [x, high]: [f64; 2], range: f64| {
+        stage.renderer.set_sun(
+            &stage.gpu,
+            Sun {
+                azimuth: 90.,
+                elevation,
+            },
+        );
+        stage
+            .renderer
+            .set_style(&stage.gpu, matt(red, finish), &mut ())
+            .unwrap();
         let camera = Orbit {
-            target: Location::new(x, if x == 0. { 1. } else { 5. }, 0.),
+            target: Location::new(x, high, 0.),
             yaw: 0.,
             pitch: 1.5,
-            range: 3.,
+            range,
             following: false,
             align: false,
             glance: 0.,
@@ -1237,55 +1269,598 @@ fn the_sky_reaches_a_floor_by_as_much_as_it_sees() {
                 stage.seen(&camera, SIZE, &[]).unwrap()
             })
             .collect();
-        let light = |c: u8| ((f64::from(c) / 255. + 0.055) / 1.055).powf(2.4);
-        // Of the middle: the mean, and how far the worst pixel is from it.
-        let of = |image: &image::RgbaImage| {
-            let all: Vec<_> = (0..40 * 40)
-                .map(|i| light(image.get_pixel(220 + i % 40, 115 + i / 40).0[1]))
-                .collect();
-            let mean = all.iter().sum::<f64>() / all.len() as f64;
-            (
-                mean,
-                all.iter().map(|v| (v / mean - 1.).abs()).fold(0., f64::max),
-            )
-        };
         [of(&frames[39]), of(&frames[0])]
     };
-    let [[(open, _), _], [(floor, worst), (_, first)]] = [30., 0.].map(&mut seen);
-    let expected = 0.5_f64.sqrt();
-    let expected = expected + 0.16 * (1. - expected);
-    println!(
-        "{:.3} of the light in the open reaches the floor, expected {expected:.3}, the worst pixel is {:.1} % beside, {:.1} % in the first frame",
-        floor / open,
-        100. * worst,
-        100. * first
+    let shares = "return 0.5*behind_at(uv)/(0.318309886*vec3f(0.5,0.2,0.1)*frame.ambient.rgb);";
+    // What a wall hides of the sky below so many metres. It leans back and begins 3.8 m away.
+    let below = |high: f64| 0.5 * (1. - (3.8 + 0.1 * high) / high.hypot(3.8 + 0.1 * high));
+    let edge = 1. - 2. * below(4.);
+    let lean = 0.1_f64.atan();
+    for elevation in [35_f32, 15.] {
+        // How much more comes from the sun than from the sky, and how much sky is between the walls.
+        let [(sunlight, _), _] = seen(
+            elevation,
+            "return frame.insolation.rgb*frame.ambient.w/(16.*frame.ambient.rgb);",
+            [0., 1.],
+            3.,
+        );
+        let [(sky, _), _] = seen(
+            elevation,
+            &format!(
+                "var sum=vec3f(0.);
+                for(var i=0;i<1024;i++) {{
+                    let along=(f32(i/32)+0.5)/16.-1.;
+                    let wide=sqrt(1.-along*along);
+                    let across={edge}*wide*((f32(i%32)+0.5)/16.-1.);
+                    sum+=sky_above(vec3f(across,sqrt(max(wide*wide-across*across,0.)),along))*wide;
+                }}
+                return 0.5*sum*{edge}*4./(1024.*frame.ambient.rgb);"
+            ),
+            [0., 1.],
+            3.,
+        );
+        // The wall towards the sun throws a shadow so high up on the other one.
+        let sun = f64::from(elevation).to_radians();
+        let dark = ((4. - 8. * sun.tan()) / (1. + 0.1 * sun.tan())).max(0.);
+        let expected: [f64; 3] = std::array::from_fn(|k| {
+            2. * sky[k]
+                + red[k]
+                    * (below(4.) * (1. + lean.sin())
+                        + (below(4.) - below(dark)) * 16. * sunlight[k] * (sun - lean).cos())
+        });
+        println!(
+            "sun {elevation} degrees up with {:.2} times the light of the sky, shade {dark:.2} m up the wall",
+            16. * sunlight[1]
+        );
+        for range in [3., 12.] {
+            let [(floor, worst), (_, first)] = seen(elevation, shares, [0., 1.], range);
+            let floor = floor.map(|v| 2. * v);
+            println!(
+                "{floor:.3?} of the light in the open reaches the floor, expected {expected:.3?}, the worst pixel is {:.1} % beside, {:.1} % in the first frame",
+                100. * worst,
+                100. * first
+            );
+            for (floor, expected) in floor.iter().zip(expected) {
+                assert!(
+                    (floor / expected - 1.).abs() < 0.03,
+                    "{floor:.3} of the light reaches the floor, not {expected:.3}"
+                );
+            }
+            // From farther up the patch is so wide that its light changes across it.
+            if range > 3. {
+                continue;
+            }
+            assert!(
+                worst < 0.1,
+                "a pixel is {:.0} % beside the others",
+                100. * worst
+            );
+            // After a cut there are two rays for each. Chance may not show as dots, but where a wall
+            // is part bright and part dark more of it is left for one frame.
+            assert!(
+                first < if dark > 0. { 0.25 } else { 0.12 },
+                "a pixel is {:.0} % beside the others in the first frame",
+                100. * first
+            );
+        }
+    }
+}
+
+/// What comes back from the ground has the colours of the look that is on, also right after
+/// another one, and after a change of its free numbers.
+#[test]
+fn a_new_look_sends_its_own_colours_back() {
+    let mut stage = Stage::new();
+    let [false, true] = stage.ways()[..] else {
+        return;
+    };
+    stage.world = trench();
+    stage.rays = true;
+    stage.renderer.set_sun(
+        &stage.gpu,
+        Sun {
+            azimuth: 90.,
+            elevation: 35.,
+        },
     );
-    assert!((open - 0.5).abs() < 0.02, "{open:.3} in the open");
+    let camera = Orbit {
+        target: Location::new(0., 1., 0.),
+        yaw: 0.,
+        pitch: 1.5,
+        range: 3.,
+        following: false,
+        align: false,
+        glance: 0.,
+    };
+    // The floor itself is white, and shows how much red and blue gets there.
+    let look = Style {
+        ground: "fn style_ground(g:Ground)->Material { return material(select(frame.tuning[0].xyz,vec3f(0.8),g.p.y+frame.phase.z<0.1),1.,0.,g.n); }".into(),
+        ..matt([0.; 3], "return 0.2*behind_at(uv)/(0.318309886*0.8*frame.ambient.rgb);")
+    };
+    let red = Style {
+        tuning: [[0.8, 0.05, 0.05, 0.]; 8],
+        ..look.clone()
+    };
+    stage
+        .renderer
+        .set_style(&stage.gpu, red.clone(), &mut ())
+        .unwrap();
+    let seen = |stage: &mut Stage| {
+        let last = (0..40)
+            .map(|_| {
+                stage.time += 1. / 60.;
+                stage.seen(&camera, SIZE, &[]).unwrap()
+            })
+            .last()
+            .unwrap();
+        last.get_pixel(240, 135).0.map(linear)
+    };
+    let warm = seen(&mut stage);
+    stage.renderer.tuning()[0] = [0.05, 0.05, 0.8, 0.];
+    let cold = seen(&mut stage);
+    stage.renderer.set_style(&stage.gpu, red, &mut ()).unwrap();
+    let again = seen(&mut stage);
+    // Another look with the same numbers.
+    let other = Style {
+        ground: look
+            .ground
+            .replace("frame.tuning[0].xyz", "frame.tuning[0].zyx")
+            .into(),
+        tuning: [[0.8, 0.05, 0.05, 0.]; 8],
+        ..look
+    };
+    stage
+        .renderer
+        .set_style(&stage.gpu, other, &mut ())
+        .unwrap();
+    let turned = seen(&mut stage);
+    println!("{warm:.3?} {cold:.3?} {again:.3?} {turned:.3?}");
+    for (red, blue) in [(warm, cold), (again, turned)] {
+        assert!(
+            red[0] > 1.5 * blue[0] && blue[2] > 1.3 * red[2],
+            "{red:.3?} between red walls and {blue:.3?} between blue ones"
+        );
+    }
+}
+
+/// The sun shines on one side of a thin red wall. On the ground behind it nobody may see that,
+/// from whichever side and however far off.
+#[test]
+fn a_wall_in_the_sun_does_not_light_its_shady_side() {
+    let mut stage = Stage::new();
+    let [false, true] = stage.ways()[..] else {
+        return;
+    };
+    stage.world = Domain::new_empty(|_: [f64; 2]| Column::default());
+    stage.rays = true;
+    stage.renderer.set_sun(
+        &stage.gpu,
+        Sun {
+            azimuth: 90.,
+            elevation: 30.,
+        },
+    );
+    let grey = [0.2; 3];
+    stage
+        .renderer
+        .set_style(
+            &stage.gpu,
+            matt(
+                grey,
+                "return 0.5*behind_at(uv)/(0.318309886*0.2*frame.ambient.rgb);",
+            ),
+            &mut (),
+        )
+        .unwrap();
+    // 10 cm thick, 0.8 m high and 6 m long.
+    let mut solids = blocks(
+        &stage,
+        [0.05, 0.4, 3.],
+        [0.8, 0.05, 0.05],
+        [Location::new(0., 0.4, 0.)],
+    );
+    // On the ground a metre behind it.
+    let target = Location::new(-1., 0., 0.);
+    let mut seen = |yaw: f64, range: f64| {
+        let camera = Orbit {
+            target,
+            yaw,
+            pitch: 0.95,
+            range,
+            following: false,
+            align: false,
+            glance: 0.,
+        };
+        stage.world.mesh(target, 1800., 2, &mut stage.mesh);
+        let mut last = None;
+        for _ in 0..40 {
+            stage.time += 1. / 60.;
+            last = Some(stage.among(&camera, SIZE, &[], &mut solids).unwrap());
+        }
+        let last = last.unwrap();
+        let all: Vec<_> = (0..100)
+            .map(|i| last.get_pixel(235 + i % 10, 130 + i / 10).0.map(linear))
+            .collect();
+        std::array::from_fn::<f64, 3, _>(|k| {
+            2. * all.iter().map(|v| v[k]).sum::<f64>() / all.len() as f64
+        })
+    };
+    // From the shady side one sees red paint in the light of the sky, and from the other nothing
+    // of what the ground sees. The sunny side would send three times as much.
+    for way in [0.5, 1.5] {
+        let all = [5., 8., 12.].map(|range| seen(way * std::f64::consts::PI, range));
+        println!("{all:.3?} of the light in the open");
+        for light in all {
+            assert!(
+                light.iter().all(|v| (0.55..0.78).contains(v)),
+                "{light:.3?} of the light in the open"
+            );
+            assert!(
+                light.iter().zip(all[0]).all(|(a, b)| (a - b).abs() < 0.08),
+                "{light:.3?} from farther off, {:.3?} from close by",
+                all[0]
+            );
+        }
+    }
+}
+
+/// Light of the sky alone, in the shares of what comes to level ground in the open.
+fn skylit() -> Style {
+    let light = "fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f { return 0.318309886*m.albedo*env; }";
+    Style {
+        light: light.into(),
+        ..matt([0.17; 3], "return behind_at(uv)/frame.ambient.rgb;")
+    }
+}
+/// How many pixels of white things are much darker with rays than with maps, in each frame.
+fn dark_dots(
+    stage: &mut Stage,
+    solids: &mut Solids,
+    frames: u32,
+    camera: impl Fn(f64) -> Orbit,
+) -> Vec<usize> {
+    let [maps, rays] = [false, true].map(|rays| {
+        stage.rays = rays;
+        let film = (0..frames).map(|frame| {
+            stage.time += 1. / 60.;
+            stage
+                .among(&camera(f64::from(frame)), SIZE, &[], solids)
+                .expect("something is drawn")
+        });
+        film.collect::<Vec<_>>()
+    });
+    // Below the horizon they are three times as light as the ground.
+    let white = |(y, p): (u32, f64)| y > 125 && p > 0.1;
+    let green = |image: &image::RgbaImage| {
+        image
+            .enumerate_pixels()
+            .map(|(_, y, p)| (y, linear(p.0[1])))
+            .collect::<Vec<_>>()
+    };
+    let count = green(&maps[0]).into_iter().filter(|&p| white(p)).count();
+    assert!(count > 300, "{count} white pixels");
+    maps.iter()
+        .zip(&rays)
+        .map(|(maps, rays)| {
+            green(maps)
+                .into_iter()
+                .zip(green(rays))
+                .filter(|&(a, b)| white(a) && b.1 < 0.7 * a.1)
+                .count()
+        })
+        .collect()
+}
+/// A pole as wide as a pixel has no slope that the picture shows. White ones in the open are
+/// white all over, in each frame of an eye that passes them.
+#[test]
+fn poles_as_thin_as_a_pixel_have_no_dark_dots() {
+    let mut stage = Stage::new();
+    let [false, true] = stage.ways()[..] else {
+        return;
+    };
+    stage.world = Domain::new_empty(|_: [f64; 2]| Column::default());
+    stage
+        .renderer
+        .set_style(&stage.gpu, skylit(), &mut ())
+        .unwrap();
+    // From 5 to 28 m away, and so far apart that hardly a ray finds the next one.
+    let places = (0..24).map(|i| Location::new(1.3 * f64::from(i % 5), 0.75, f64::from(i)));
+    let mut poles = blocks(&stage, [0.012, 0.75, 0.012], [0.8; 3], places);
+    let dots = dark_dots(&mut stage, &mut poles, 12, |frame| Orbit {
+        target: Location::new(2. + 0.08 * frame, 0.8, 0.),
+        yaw: 0.,
+        pitch: 0.05,
+        range: 5.,
+        following: false,
+        align: false,
+        glance: 0.,
+    });
+    println!("dark pixels of poles {dots:?}");
+    // After a cut there are two rays for each place, and one may find another pole.
     assert!(
-        (floor / open - expected).abs() < 0.08,
-        "{:.3} of the light reaches the floor",
-        floor / open
+        dots[0] < 40 && dots[1..].iter().all(|&n| n < 10),
+        "dark pixels in each frame: {dots:?}"
     );
+}
+/// The top of a wide thing that shows as a few rows of pixels is not thin: it faces the sky, and
+/// not the eye.
+#[test]
+fn a_flat_top_far_away_has_no_dark_rows() {
+    let mut stage = Stage::new();
+    let [false, true] = stage.ways()[..] else {
+        return;
+    };
+    stage.world = Domain::new_empty(|_: [f64; 2]| Column::default());
+    stage
+        .renderer
+        .set_style(&stage.gpu, skylit(), &mut ())
+        .unwrap();
+    let mut hood = blocks(
+        &stage,
+        [3., 0.01, 0.6],
+        [0.8; 3],
+        [Location::new(0., 1., 0.)],
+    );
+    let dots = dark_dots(&mut stage, &mut hood, 24, |frame| Orbit {
+        target: Location::new(0., 1.5, -4. - 0.25 * frame),
+        yaw: 0.,
+        pitch: 0.,
+        range: 0.5,
+        following: false,
+        align: false,
+        glance: 0.,
+    });
+    println!("dark pixels of a flat top {dots:?}");
     assert!(
-        worst < 0.1,
-        "a pixel is {:.0} % beside the others",
-        100. * worst
+        dots.iter().all(|&n| n < 20),
+        "dark pixels in each frame: {dots:?}"
     );
-    // After a cut there are two rays for each. Chance may not show as dots.
-    assert!(
-        first < 0.08,
-        "a pixel is {:.0} % beside the others in the first frame",
-        100. * first
-    );
+}
+
+/// Water sends up what it mirrors of the sky, as Fresnel says, and of the sun if that gets there,
+/// and what comes out of it: its own colour where it is deep, or its bed. To a level lid, and to
+/// an upright side, which sees most of it where the way through the water ends nowhere.
+#[test]
+fn water_sends_light_up_to_the_side_that_faces_it() {
+    let mut stage = Stage::new();
+    let [false, true] = stage.ways()[..] else {
+        return;
+    };
+    stage.rays = true;
+    let light = "return SCALE*behind_at(uv)/(0.318309886*0.8*frame.ambient.rgb);";
+    // The sum over all ways that a side facing `AXES` sees, by the cosine to it. What leaves the
+    // water comes evenly from all ways but for what is mirrored back down.
+    let expected = "let water=water_medium(0.,0.,0.);
+        // The bed has the colour that the picture shows, dimmed on the way down and up.
+        let through=exp(-2.*water.absorb*DEEP);
+        let out=0.95*water_out(water.shine*(1.-through))+0.934*BED*through;
+        let day=out*(frame.ambient.rgb+SUN*frame.sun.y*frame.insolation.rgb*frame.ambient.w);
+        var sum=vec3f(0.);
+        for(var i=0;i<1024;i++) {
+            let high=sqrt((f32(i/32)+0.5)/32.);
+            let turn=6.2831853*(f32(i%32)+0.5)/32.;
+            let wide=sqrt(1.-high*high);
+            let a=vec3f(wide*cos(turn),wide*sin(turn),high);
+            let way=AXES;
+            let mirrored=0.02+0.98*pow(1.-abs(way.y),5.);
+            sum+=select(1.,mirrored,way.y<0.)*sky_above(vec3f(way.x,abs(way.y),way.z));
+            if way.y<0. { sum+=0.318309886*day*(1.-mirrored)/0.934; }
+        }
+        let up=frame.sun.y;
+        let sun=(0.02+0.98*pow(1.-up,5.))*up*frame.insolation.rgb*frame.ambient.w;
+        return SCALE*(sum*3.14159265/1024.+SUN*sun)/frame.ambient.rgb;";
+    for (name, half, elevation, pitch, axes, sun, scale, [deep, bed]) in [
+        (
+            "lid over deep water",
+            [0.5, 0.02, 0.5],
+            40.,
+            -0.5,
+            "vec3f(a.x,-a.z,a.y)",
+            "1.",
+            "2.",
+            [60., 0.],
+        ),
+        (
+            "lid over a bed",
+            [0.5, 0.02, 0.5],
+            40.,
+            -0.5,
+            "vec3f(a.x,-a.z,a.y)",
+            "1.",
+            "0.3",
+            [2., 0.4],
+        ),
+        (
+            "lid in the shade of a hill",
+            [0.5, 0.02, 0.5],
+            9.,
+            -0.5,
+            "vec3f(a.x,-a.z,a.y)",
+            "0.",
+            "2.",
+            [60., 0.],
+        ),
+        (
+            "upright side in the shade of a hill",
+            [0.5, 0.5, 0.02],
+            9.,
+            0.,
+            "vec3f(a.x,a.y,-a.z)",
+            "0.",
+            "0.7",
+            [60., 0.],
+        ),
+    ] {
+        // Both sides of the lake have a hill 80 m away. It hides a low sun, but a high one shines over it.
+        stage.world = Domain::new_empty(move |[x, _]: [f64; 2]| Column {
+            height: if x.abs() > 80. { 25. } else { -deep },
+            water_level: Some(0.),
+            ..Column::default()
+        });
+        stage.renderer.set_sun(
+            &stage.gpu,
+            Sun {
+                azimuth: 90.,
+                elevation,
+            },
+        );
+        let mut block = blocks(&stage, half, [0.8; 3], [Location::new(0., 1.5, 0.)]);
+        let mut seen = |finish: &str| {
+            let finish = [
+                ("SCALE", scale),
+                ("AXES", axes),
+                ("SUN", sun),
+                ("BED", &format!("{bed:.1}")),
+                ("DEEP", &format!("{deep:.1}")),
+            ]
+            .iter()
+            .fold(finish.to_owned(), |f, (a, b)| f.replace(a, b));
+            stage
+                .renderer
+                .set_style(&stage.gpu, matt([bed; 3], &finish), &mut ())
+                .unwrap();
+            block.restyle(&stage.renderer.kit(&stage.gpu)).unwrap();
+            let camera = Orbit {
+                target: Location::new(0., 1.5, 0.),
+                yaw: 0.,
+                pitch,
+                range: 1.6,
+                following: false,
+                align: false,
+                glance: 0.,
+            };
+            let last = (0..60)
+                .map(|_| {
+                    stage.time += 1. / 60.;
+                    stage.among(&camera, SIZE, &[], &mut block).unwrap()
+                })
+                .last()
+                .unwrap();
+            let all: Vec<_> = (0..400)
+                .map(|i| last.get_pixel(230 + i % 20, 125 + i / 20).0.map(linear))
+                .collect();
+            std::array::from_fn::<f64, 3, _>(|k| {
+                all.iter().map(|v| v[k]).sum::<f64>() / all.len() as f64
+            })
+        };
+        let [light, expected] = [light, expected].map(&mut seen);
+        println!("{name}: {light:.3?}, expected {expected:.3?}");
+        for (light, expected) in light.iter().zip(expected) {
+            assert!(
+                (light / expected - 1.).abs() < 0.07,
+                "the {name} gets {light:.3} and not {expected:.3}"
+            );
+        }
+    }
+}
+
+/// Asphalt sends little back, and most of what a car has below it lies in its shade. Half a metre
+/// over a floor that the sun reaches beside its shadow, the underside of a plate gets no less than
+/// the sum over that floor, and no more than if all of the floor saw all of the sky: a ray does not
+/// ask how much of that is hidden from where it ends.
+#[test]
+fn the_underside_of_a_plate_gets_what_the_floor_sends_back() {
+    let mut stage = Stage::new();
+    let [false, true] = stage.ways()[..] else {
+        return;
+    };
+    stage.world = Domain::new_empty(|_: [f64; 2]| Column::default());
+    stage.rays = true;
+    let shown = "return SCALE*behind_at(uv)/(0.318309886*0.8*frame.ambient.rgb);";
+    // Ways down by the cosine to them. The floor there has the sun if the plate is not in its way,
+    // and the sky that this does not hide: the share of a rectangle is the sum over its corners.
+    let sum = "var sum=vec3f(0.);
+        for(var i=0;i<4096;i++) {
+            let high=sqrt((f32(i/64)+0.5)/64.);
+            let turn=6.2831853*(f32(i%64)+0.5)/64.;
+            let q=UP*sqrt(1.-high*high)/high*vec2f(cos(turn),sin(turn));
+            let s=q+UP/frame.sun.y*frame.sun.xz;
+            var hidden=0.;
+            for(var k=0;k<4;k++) {
+                let side=vec2f(f32(k&1),f32(k>>1))*2.-1.;
+                let c=(vec2f(WIDE,LONG)-side*q)/UP;
+                let r=sqrt(1.+c*c);
+                hidden+=(c.x/r.x*atan(c.y/r.x)+c.y/r.y*atan(c.x/r.y))/6.2831853;
+            }
+            let lit=select(0.,1.,abs(s.x)>WIDE || abs(s.y)>LONG);
+            sum+=FLOOR*((1.-HIDES*hidden)*frame.ambient.rgb+lit*frame.sun.y*frame.insolation.rgb*frame.ambient.w);
+        }
+        return SCALE*sum/(4096.*frame.ambient.rgb);";
+    for (elevation, floor) in [(25., 0.05), (50., 0.05), (25., 0.4)] {
+        stage.renderer.set_sun(
+            &stage.gpu,
+            Sun {
+                azimuth: 90.,
+                elevation,
+            },
+        );
+        let mut plate = blocks(
+            &stage,
+            [1., 0.02, 2.5],
+            [0.8; 3],
+            [Location::new(0., 0.52, 0.)],
+        );
+        let mut seen = |finish: &str| {
+            let finish = [
+                ("SCALE", 0.1 / floor),
+                ("UP", 0.5),
+                ("WIDE", 1.),
+                ("LONG", 2.5),
+                ("FLOOR", floor),
+            ]
+            .iter()
+            .fold(finish.to_owned(), |f, (a, b)| {
+                f.replace(a, &format!("{b:.3}"))
+            });
+            stage
+                .renderer
+                .set_style(&stage.gpu, matt([floor; 3], &finish), &mut ())
+                .unwrap();
+            plate.restyle(&stage.renderer.kit(&stage.gpu)).unwrap();
+            let camera = Orbit {
+                target: Location::new(0., 0.5, 0.),
+                yaw: 0.,
+                pitch: -0.4,
+                range: 0.8,
+                following: false,
+                align: false,
+                glance: 0.,
+            };
+            let last = (0..60)
+                .map(|_| {
+                    stage.time += 1. / 60.;
+                    stage.among(&camera, SIZE, &[], &mut plate).unwrap()
+                })
+                .last()
+                .unwrap();
+            let all: Vec<_> = (0..400)
+                .map(|i| last.get_pixel(230 + i % 20, 125 + i / 20).0.map(linear))
+                .collect();
+            std::array::from_fn::<f64, 3, _>(|k| {
+                floor / 0.1 * all.iter().map(|v| v[k]).sum::<f64>() / all.len() as f64
+            })
+        };
+        let [light, least, most] = [
+            shown,
+            &sum.replace("HIDES", "1."),
+            &sum.replace("HIDES", "0."),
+        ]
+        .map(&mut seen);
+        println!("sun {elevation}, floor {floor}: {light:.4?}, expected {least:.4?} to {most:.4?}");
+        for k in 0..3 {
+            assert!(
+                (0.95 * least[k]..1.05 * most[k]).contains(&light[k]),
+                "sun {elevation}, floor {floor}: {light:.4?}, expected {least:.4?} to {most:.4?}"
+            );
+        }
+    }
 }
 
 /// Rays into the sky go another way in each frame. While the game is paused nobody may see
 /// that, whatever one does with the camera and the switch.
 #[test]
 fn a_paused_game_stands_still() {
-    let Some(mut stage) = Stage::new() else {
-        return;
-    };
+    let mut stage = Stage::new();
     stage.world = trench();
     let from = |yaw| Orbit {
         target: Location::new(0., 1., 0.),
@@ -1337,9 +1912,7 @@ fn a_paused_game_stands_still() {
 /// one with the switch off.
 #[test]
 fn a_card_without_rays_draws_the_same() {
-    let Some(mut stage) = Stage::new() else {
-        return;
-    };
+    let mut stage = Stage::new();
     stage.renderer.follow_rays(&stage.gpu, &mut ()).unwrap();
     let image = stage.image();
     stage.gpu.rays = false;
@@ -1363,9 +1936,7 @@ fn a_card_without_rays_draws_the_same() {
 
 #[test]
 fn a_solid_shows_and_a_lid_hides_only_what_lies_behind_it() {
-    let Some(mut stage) = Stage::new() else {
-        return;
-    };
+    let mut stage = Stage::new();
     let camera = Orbit::chase(stage.world.pose());
     // A square that faces the camera, a metre wide, shining in one colour.
     let square = |colour| {
@@ -1453,15 +2024,15 @@ struct Pond {
     stage: Stage,
 }
 impl Pond {
-    fn new() -> Option<Self> {
-        let mut stage = Stage::new()?;
+    fn new() -> Self {
+        let mut stage = Stage::new();
         stage.world = Domain::new_empty(|_: [f64; 2]| Column {
             height: -3.,
             soil: [0., 0.5, 0., 0.],
             water_level: Some(0.),
             ..Column::default()
         });
-        Some(Self { stage })
+        Self { stage }
     }
     /// The picture with the middle of the lens at a height over the water.
     fn at(&mut self, height: f64, pitch: f64, particles: &[Particle]) -> image::RgbaImage {
@@ -1501,7 +2072,7 @@ fn differ(a: &image::RgbaImage, b: &image::RgbaImage) -> f64 {
 
 #[test]
 fn the_water_climbs_over_the_lens_without_a_jump() {
-    let Some(mut pond) = Pond::new() else { return };
+    let mut pond = Pond::new();
     // The lens is 62 mm high. Sink through it in steps of 2 mm.
     for pitch in [0., 0.5, -0.2] {
         let film: Vec<_> = (-25..=25)
@@ -1551,7 +2122,7 @@ fn flat(ground: &str, water: &str, depths: &str) -> Style {
 /// water, or a bank in the air as if it stood in the lake.
 #[test]
 fn nothing_shows_without_the_water_before_it() {
-    let Some(mut pond) = Pond::new() else { return };
+    let mut pond = Pond::new();
     // A bank rises out of the water 3 m ahead.
     pond.stage.world = Domain::new_empty(|[_, z]: [f64; 2]| Column {
         height: (1.5 * z - 4.5).clamp(-1., 1.5),
@@ -1606,9 +2177,7 @@ fn horizon(image: &image::RgbaImage) -> Vec<u32> {
 
 #[test]
 fn a_lens_that_has_come_up_shows_the_world_as_it_is() {
-    let (Some(mut wet), Some(mut dry)) = (Pond::new(), Pond::new()) else {
-        return;
-    };
+    let [mut wet, mut dry] = [Pond::new(), Pond::new()];
     // White sky over black water: ripples on it are no horizon.
     let black = "vec3f(0.)";
     for Pond { stage } in [&mut wet, &mut dry] {
@@ -1647,7 +2216,7 @@ fn a_lens_that_has_come_up_shows_the_world_as_it_is() {
 /// in for it there.
 #[test]
 fn the_surface_mirrors_one_bed_from_near_to_far() {
-    let Some(mut pond) = Pond::new() else { return };
+    let mut pond = Pond::new();
     pond.stage.world = Domain::new_empty(|_: [f64; 2]| Column {
         height: -0.8,
         soil: [0., 0.5, 0., 0.],
@@ -1686,7 +2255,7 @@ fn the_surface_mirrors_one_bed_from_near_to_far() {
 
 #[test]
 fn red_goes_first_and_what_is_thrown_stays_in_the_air() {
-    let Some(mut pond) = Pond::new() else { return };
+    let mut pond = Pond::new();
     let under = pond.at(-1.2, 0.35, &[]);
     let mean = |image: &image::RgbaImage| {
         let mut sum = [0.; 3];
@@ -1717,7 +2286,7 @@ fn red_goes_first_and_what_is_thrown_stays_in_the_air() {
 #[test]
 fn churned_water_shows_where_it_lies_and_hands_over_at_its_rim() {
     use oxel_ground_render::Churn;
-    let Some(mut pond) = Pond::new() else { return };
+    let mut pond = Pond::new();
     let stage = &mut pond.stage;
     let camera = Orbit {
         target: Location::ZERO,
@@ -1801,9 +2370,7 @@ fn churned_water_shows_where_it_lies_and_hands_over_at_its_rim() {
 #[test]
 fn a_dive_leaves_nothing_on_the_water() {
     // The pool seen from below stayed in the picture that the surface lays over its bed.
-    let (Some(mut wet), Some(mut dry)) = (Stage::new(), Stage::new()) else {
-        return;
-    };
+    let [mut wet, mut dry] = [Stage::new(), Stage::new()];
     let pool = |_: [f64; 2]| Column {
         soil: [0., 0.3, 0., 0.],
         water_level: Some(2.3),
@@ -1938,9 +2505,7 @@ fn unproject_px(inv_vp: glam::DMat4, x: u32, y: u32, z: f32, size: [u32; 2]) -> 
 #[test]
 fn turning_camera_on_standing_ground_gives_geometric_motion() {
     use oxel_ground_render::motion_known;
-    let Some(mut stage) = Stage::new() else {
-        return;
-    };
+    let mut stage = Stage::new();
     stage.world = Domain::new_empty(|_: [f64; 2]| Column {
         height: 0.,
         soil: [0., 0.5, 0., 0.],
@@ -2022,9 +2587,7 @@ fn turning_camera_on_standing_ground_gives_geometric_motion() {
 #[test]
 fn moving_solid_and_deforming_vertices_match_geometry() {
     use oxel_ground_render::motion_known;
-    let Some(mut stage) = Stage::new() else {
-        return;
-    };
+    let mut stage = Stage::new();
     stage.world = Domain::new_empty(|_: [f64; 2]| Column {
         height: 0.,
         soil: [0., 0.5, 0., 0.],
@@ -2158,9 +2721,7 @@ fn moving_solid_and_deforming_vertices_match_geometry() {
 #[test]
 fn unknown_motion_for_new_parts_jumps_resizes_and_off_by_default() {
     use oxel_ground_render::motion_known;
-    let Some(mut stage) = Stage::new() else {
-        return;
-    };
+    let mut stage = Stage::new();
     stage.world = Domain::new_empty(|_: [f64; 2]| Column {
         height: 0.,
         soil: [0., 0.5, 0., 0.],
@@ -2284,9 +2845,7 @@ fn unknown_motion_for_new_parts_jumps_resizes_and_off_by_default() {
 
 #[test]
 fn debug_views_show_each_gbuffer_target() {
-    let Some(mut stage) = Stage::new() else {
-        return;
-    };
+    let mut stage = Stage::new();
     let cam0 = Orbit::chase(stage.world.pose());
     let cam1 = Orbit {
         yaw: cam0.yaw + 0.04,
@@ -2389,9 +2948,7 @@ fn heights() -> Style {
 fn dirt_stays_where_it_is_while_snow_falls_on_it() {
     use oxel_ground::Material;
     const LARGE: [u32; 2] = [1280, 720];
-    let Some(mut stage) = Stage::new() else {
-        return;
-    };
+    let mut stage = Stage::new();
     stage
         .renderer
         .set_style(&stage.gpu, heights(), &mut ())

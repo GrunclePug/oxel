@@ -40,7 +40,8 @@ struct Frame {
                        // the shadows of the sun, m, or 0
     film: array<vec4f,4>,   // seconds since water covered it at 16 heights, 12.5 mm apart around the eye's
     pools: array<vec4f,2>,  // corner xz of a chart of the water near the lens, 1/width, height from which it counts
-    globe: vec4f,      // radius of the planet, height of the eye over its sea, 0, share of the light high up
+    globe: vec4f,      // radius of the planet, height of the eye over its sea, 1 if crowns have shadow maps
+                       // of their own that are not empty, share of the light high up
     planet: vec4f,     // turns axes of the planet into those here
     stars: vec4f,      // turns axes here into those of the stars
     hole: vec4f,       // middle xz and half the width of the ground mesh, share of the planet over it
@@ -109,6 +110,8 @@ fn rotate_frame(v:vec3f, q:vec4f)->vec3f {
     let t=2.*cross(q.xyz,v);
     return v + q.w*t + cross(q.xyz,t);
 }
+/// A vertex of the ground as rays meet it: where, and its mean colour, see `laid_cs`.
+struct LaidPost { p:vec3f, colour:u32 }
 /// Loose bodies and drops end this many metres ahead of the eye. One of them would
 /// fill the picture.
 const LOOSE_NEAR=0.09;

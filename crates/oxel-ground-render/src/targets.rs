@@ -15,6 +15,11 @@ pub fn scene_layout(gpu: &Gpu) -> BindGroupLayout {
         visibility: ShaderStages::VERTEX_FRAGMENT | ShaderStages::COMPUTE,
         ..entry
     };
+    // So is the ground once for each vertex, for rays that meet it.
+    let coloured = |entry| BindGroupLayoutEntry {
+        visibility: ShaderStages::FRAGMENT | ShaderStages::COMPUTE,
+        ..entry
+    };
     let rays = BindGroupLayoutEntry {
         binding: 25,
         visibility: ShaderStages::FRAGMENT,
@@ -31,25 +36,25 @@ pub fn scene_layout(gpu: &Gpu) -> BindGroupLayout {
             TextureViewDimension::D2Array,
         )),
         everywhere(sampler_entry(2, SamplerBindingType::Comparison)),
-        texture_entry(3, FLOAT, TextureViewDimension::D2Array),
+        coloured(texture_entry(3, FLOAT, TextureViewDimension::D2Array)),
         everywhere(sampler_entry(4, SamplerBindingType::Filtering)),
-        texture_entry(5, FLOAT, TextureViewDimension::D2),
+        coloured(texture_entry(5, FLOAT, TextureViewDimension::D2)),
         everywhere(sampler_entry(6, SamplerBindingType::Filtering)),
         everywhere(texture_entry(8, FLOAT, TextureViewDimension::D2Array)),
         everywhere(texture_entry(9, FLOAT, TextureViewDimension::D3)),
         everywhere(texture_entry(10, FLOAT, TextureViewDimension::D2Array)),
         everywhere(texture_entry(11, FLOAT, TextureViewDimension::D3)),
-        texture_entry(13, FLOAT, TextureViewDimension::D2),
+        coloured(texture_entry(13, FLOAT, TextureViewDimension::D2)),
         everywhere(texture_entry(14, FLOAT, TextureViewDimension::D2Array)),
         everywhere(texture_entry(15, FLOAT, TextureViewDimension::D2Array)),
-        texture_entry(16, FLOAT, TextureViewDimension::D2Array),
-        texture_entry(17, FLOAT, TextureViewDimension::D2),
+        coloured(texture_entry(16, FLOAT, TextureViewDimension::D2Array)),
+        coloured(texture_entry(17, FLOAT, TextureViewDimension::D2)),
         everywhere(texture_entry(18, FLOAT, TextureViewDimension::D2Array)),
         everywhere(texture_entry(19, FLOAT, TextureViewDimension::D2Array)),
         everywhere(texture_entry(20, FLOAT, TextureViewDimension::D2Array)),
         everywhere(texture_entry(21, FLOAT, TextureViewDimension::D2Array)),
         super::weathered::entry(22),
-        texture_entry(23, FLOAT, TextureViewDimension::D2Array),
+        coloured(texture_entry(23, FLOAT, TextureViewDimension::D2Array)),
         everywhere(texture_entry(24, FLOAT, TextureViewDimension::D2Array)),
         rays,
     ];
@@ -113,6 +118,8 @@ pub struct Tables {
 
 pub struct Shadows {
     pub views: [TextureView; CASCADES],
+    /// The same with crowns alone, on a card that follows rays, see [`Actors::crowns`](crate::Actors::crowns).
+    pub crowns: Vec<TextureView>,
     pub groups: [BindGroup; CASCADES],
 }
 
@@ -145,7 +152,7 @@ impl Tables {
             size: Extent3d {
                 width: SHADOW_SIZE,
                 height: SHADOW_SIZE,
-                depth_or_array_layers: CASCADES as u32,
+                depth_or_array_layers: (CASCADES * if gpu.rays { 2 } else { 1 }) as u32,
             },
             mip_level_count: 1,
             sample_count: 1,
@@ -154,14 +161,18 @@ impl Tables {
             usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
-        let views = std::array::from_fn(|layer| {
+        let view = |layer| {
             map.create_view(&TextureViewDescriptor {
                 dimension: Some(TextureViewDimension::D2),
                 base_array_layer: layer as u32,
                 array_layer_count: Some(1),
                 ..Default::default()
             })
-        });
+        };
+        let views = std::array::from_fn(view);
+        let crowns = (CASCADES..map.depth_or_array_layers() as usize)
+            .map(view)
+            .collect();
         let linear = SamplerDescriptor {
             mag_filter: FilterMode::Linear,
             min_filter: FilterMode::Linear,
@@ -232,7 +243,14 @@ impl Tables {
             clouds: super::deck::nothing(device),
             weather,
         };
-        Ok((tables, Shadows { views, groups }))
+        Ok((
+            tables,
+            Shadows {
+                views,
+                crowns,
+                groups,
+            },
+        ))
     }
 
     /// `casters` is what rays may meet, on a card that has them.
