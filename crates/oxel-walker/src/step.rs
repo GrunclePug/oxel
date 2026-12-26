@@ -751,6 +751,8 @@ impl Person {
     }
 
     pub(crate) fn leave(&mut self, i: usize) {
+        // It leaves the ground as far tipped as the leg pulled it.
+        let pitch = self.tips(i);
         let f = &mut self.feet[i];
         if !f.down {
             return;
@@ -766,7 +768,8 @@ impl Person {
             from: f.at,
             trail: sub(f.at, self.hip),
             from_yaw: f.yaw,
-            from_pitch: f.pitch,
+            pitch,
+            from_pitch: pitch,
             gone: 0.,
             given: f.given,
             pressed: f.pressed,
@@ -1090,7 +1093,7 @@ impl Person {
             let aside = (aim[0] - self.hip[0]).hypot(aim[1] - self.hip[2]);
             let hang = self.hip[1] - reach(aside);
             let there = (off < 0.03 || late && bed.floor() <= base + self.habit.step_up)
-                && f.at[1] < floor + 0.05;
+                && f.at[1] < floor + 0.03;
             if lands && there && !early && !second && floor >= hang - 0.008 {
                 f.at = [aim[0], floor, aim[1]];
                 f.down = true;
