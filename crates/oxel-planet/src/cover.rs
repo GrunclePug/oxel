@@ -25,6 +25,8 @@ pub(crate) struct Lie {
     pub sand: f32,
     /// Open to the waves of the sea, 0 to 1.
     pub open: f32,
+    /// How far waves come up here, see [`Column::strand`].
+    pub strand: f32,
     /// Share of pebbles on a beach, and of the sand that a river has brought to its mouth.
     pub stones: f32,
     pub silt: f32,
@@ -210,6 +212,7 @@ pub(crate) fn lay(g: &Ground, l: &Lie) -> (Column, f32) {
         rib,
         sand,
         open,
+        strand,
         stones,
         silt,
         bed,
@@ -220,7 +223,7 @@ pub(crate) fn lay(g: &Ground, l: &Lie) -> (Column, f32) {
         n,
         rule,
     } = *l;
-    let year = Year::at(g.warm, g.inland, z);
+    let year = Year::at(g.warm, g.inland, rule.lies(z));
     let warm = year.mean;
     let dry = 1. - smooth(0.15, 0.5, g.rain);
     // Soil of dry land is pale and full of sand: nothing darkens it, and wind takes the
@@ -309,6 +312,8 @@ pub(crate) fn lay(g: &Ground, l: &Lie) -> (Column, f32) {
         * holds;
     let moisture = (0.04 + 0.45 * (g.runoff / 0.6).min(1.) + 0.12 * smooth(0.1, 0.6, g.rain))
         .max(damp)
+        // Waves have wet it, and the line of the last high water is still damp.
+        .max(0.95 * smooth(0.5, 1.8, strand))
         .min(1.);
     // Snow that lasts through the summer, longest in gullies, thinner on steep ground.
     let cold = Year {
@@ -361,6 +366,7 @@ pub(crate) fn lay(g: &Ground, l: &Lie) -> (Column, f32) {
             asphalt: 0.,
             turf: turf.map(|t| (t * clear).into()),
             crowns: (crowns * clear * stays).into(),
+            strand: strand.into(),
             steepest: f64::INFINITY,
             hardness: hard.into(),
             joints: (0.2 + 0.3 * smooth(0.02, 0.5, g.lift)).into(),

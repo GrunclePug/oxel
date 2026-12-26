@@ -232,6 +232,13 @@ impl Land {
             (m.land, m.turned) = (self.number, turned);
         }
     }
+    /// The same as [`Self::covering`] for those who ask for one place after the other.
+    fn rule(&self) -> Covering {
+        MEMORY.with_borrow_mut(|m| {
+            self.remember(m);
+            m.rule
+        })
+    }
     /// What covers the land now.
     pub fn covering(&self) -> Covering {
         *self.rule.read().expect("no holder of the lock panicked")
@@ -362,13 +369,13 @@ impl Relief for Land {
         if detail < pitch(LAST) {
             return self.column(up).height;
         }
-        self.lies(up, detail)[0]
+        f64::from(self.rule().lies(self.lies(up, detail)[0] as f32))
     }
     fn sea(&self) -> Option<f64> {
         Some(0.)
     }
     fn highest(&self) -> f64 {
-        self.highest
+        f64::from(self.covering().lies(self.highest as f32)).max(0.)
     }
     fn colour(&self, up: DVec3) -> [f32; 3] {
         self.far(up, pitch(self.world().globe.level)).colour
@@ -401,14 +408,18 @@ impl Land {
             z += part * (high - z);
             open += part * (near - open);
         }
-        let height = f64::from(z);
-        if z < 0. {
+        let rule = self.rule();
+        let lies = rule.lies(z);
+        let height = f64::from(lies);
+        if lies < 0. {
             return Far {
                 height,
-                colour: cover::sea(-z),
+                colour: cover::sea(-lies),
                 depth: -height,
             };
         }
+        // The bed of a sea that has gone is a wide beach.
+        z = z.max(0.);
         let globe = &*self.world().globe;
         let c = globe.sample(globe.sphere.locate(up.to_array(), globe.level));
         let river = cover::sea(water.deep);
@@ -421,11 +432,7 @@ impl Land {
             } else {
                 open = 0.;
             }
-            let rule = MEMORY.with_borrow_mut(|m| {
-                self.remember(m);
-                m.rule
-            });
-            let slope = slope as f32;
+            let slope = (slope * rule.relief) as f32;
             let square = cover::Square {
                 z,
                 slope,
@@ -440,14 +447,14 @@ impl Land {
         Far {
             height,
             colour,
-            depth: f64::from(water.within.max(-z)),
+            depth: f64::from(water.within.max(-lies)),
         }
     }
     /// Rain in m a year, and the mean warmth of the air at the ground in °C.
     pub fn climate(&self, up: DVec3) -> [f64; 2] {
         let globe = &*self.world().globe;
         let c = globe.sample(globe.sphere.locate(up.to_array(), globe.level));
-        let height = self.smooth(up, LAST)[0] as f32;
+        let height = self.rule().lies(self.smooth(up, LAST)[0] as f32);
         [c.rain, cover::Year::at(c.warm, c.inland, height).mean].map(f64::from)
     }
     /// The colour of the ground at a place, as somebody sees it who stands there.
@@ -559,6 +566,62 @@ mod tests {
         assert!(seen().0.iter().all(|&t| t < 0.02) && seen().1 < 0.01);
         land.cover(Covering::default());
         assert_eq!(seen(), before);
+    }
+
+    /// Near, far and whoever asks for a height only have to agree on it, or coasts and
+    /// mountains would jump where the mesh ends.
+    #[test]
+    fn the_sea_rises_and_mountains_grow_near_and_far() {
+        let land = small();
+        let places: Vec<DVec3> = (0..4000)
+            .map(|k| {
+                let t = f64::from(k) * 2.4;
+                let z = 1. - f64::from(k) / 2000.;
+                let r = (1. - z * z).sqrt();
+                DVec3::new(r * t.cos(), r * t.sin(), z)
+            })
+            .filter(|up| (-150.0..900.).contains(&land.height(*up, 5000.)))
+            .take(300)
+            .collect();
+        let before: Vec<_> = places.iter().map(|up| land.column(*up)).collect();
+        let far: Vec<f64> = places
+            .iter()
+            .map(|up| land.far(*up, 5000.).height)
+            .collect();
+        for (sea, relief) in [(80., 1.), (-60., 1.), (0., 2.)] {
+            land.cover(Covering {
+                sea,
+                relief,
+                ..Covering::default()
+            });
+            let lies = |z: f64| z.max(0.) * relief + z.min(0.) - sea;
+            let mut turned = 0;
+            for ((up, was), far) in places.iter().zip(&before).zip(&far) {
+                let now = land.column(*up);
+                assert!((now.height - lies(was.height)).abs() < 1e-6);
+                let square = land.far(*up, 5000.);
+                assert!((square.height - lies(*far)).abs() < 0.01);
+                assert!((square.height - land.height(*up, 5000.)).abs() < 0.01);
+                assert_eq!(square.depth > 0., square.height < 0.);
+                let wet = |c: &Column| c.water_level.is_some_and(|l| l > c.height);
+                if was.height > 0. && now.height < 0. {
+                    assert!(wet(&now) && now.water_level == Some(0.) && now.crowns == 0.);
+                    turned += 1;
+                }
+                if was.height < 0. && was.water_level == Some(0.) && now.height > 0. {
+                    assert!(!wet(&now));
+                    turned += 1;
+                }
+            }
+            assert!(turned > 5 || sea == 0., "{turned} of {}", places.len());
+        }
+        land.cover(Covering::default());
+        assert!(
+            places
+                .iter()
+                .zip(&before)
+                .all(|(up, c)| land.column(*up) == *c)
+        );
     }
 
     /// Whoever drives on finds the next sheet made each time, not every second time.

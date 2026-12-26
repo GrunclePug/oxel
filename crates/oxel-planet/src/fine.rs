@@ -672,7 +672,10 @@ impl Patch {
         } else {
             0.
         };
-        let mut strand = Strand::default();
+        let mut strand = Strand {
+            beach: BEACH[0],
+            ..Strand::default()
+        };
         if open > 0. {
             let far = s.blend(&s.coast, q[0], q[1]);
             strand = shore(z, slope, far, open, g, [n[0], n[1], n[3]]);
@@ -832,6 +835,12 @@ impl Patch {
             level = Some(pool.max(level.unwrap_or(f32::MIN)));
         }
         let under = level.map_or(0., |l| (l - z).max(0.));
+        let waves = if washed > 0. && pool == 0. && bed[0] == 0. {
+            // Every wave comes up a little farther in one place than in the next.
+            reached(z + 0.05 * (n[0] + n[1]), strand.beach, washed)
+        } else {
+            0.
+        };
         let bed = (bed[0] > 0.).then(|| {
             let [gravel, deep, bar] = [1, 2, 3].map(|k| bed[k] / bed[0]);
             Bed {
@@ -841,15 +850,29 @@ impl Patch {
                 over: level.map_or(deep, |l| z - l),
             }
         });
+        let rule = self.rule;
+        let steeper = rule.relief as f32;
+        let bare = if steeper == 1. {
+            bare
+        } else {
+            cover::bare(
+                g,
+                slope * steeper,
+                rib,
+                [n[0], n[1]],
+                (g.bed(base) - 1.).max(0.),
+            )
+        };
         let (mut column, rock) = cover::lay(
             g,
             &Lie {
                 z,
-                slope,
+                slope: slope * steeper,
                 bare,
                 rib,
                 sand,
                 open: washed,
+                strand: waves,
                 stones: strand.stones,
                 silt,
                 bed,
@@ -858,16 +881,17 @@ impl Patch {
                 under,
                 pool,
                 n: [n[0], n[1], n[2]],
-                rule: self.rule,
+                rule,
             },
         );
         if near == 0. {
-            column.steepest = f64::from(steepest);
+            column.steepest = f64::from(steepest * steeper);
         }
+        rule.shift(&mut column);
         Spot {
             column,
             rock,
-            slope,
+            slope: slope * steeper,
         }
     }
 }
@@ -878,12 +902,33 @@ struct Strand {
     z: f32,
     /// Share of pebbles and cobbles, else sand.
     stones: f32,
+    /// Rise over run of the beach.
+    beach: f32,
 }
 /// Slope of a beach of fine sand, and of one of pebbles (Bascom 1951).
 const BEACH: [f32; 2] = [0.02, 0.143];
 /// Height of the berm where the highest swash ends, on sand and on pebbles, m. Water runs
 /// up a steep beach farther.
 const BERM: [f32; 2] = [1.5, 2.6];
+
+/// Height and length of the usual swell in deep water, m, which is 8 s from one wave to the
+/// next, and how much higher the last high water stood.
+const SWELL: [f32; 3] = [1., 100., 0.4];
+
+/// How far waves come up a beach at a height over the sea, see [`Column::strand`]. One wave
+/// in fifty runs higher than this (Stockdon and others 2006).
+fn reached(z: f32, beach: f32, open: f32) -> f32 {
+    let [high, long, tide] = SWELL;
+    let steep = 0.35 * beach * (high * long).sqrt();
+    let swash = 0.5 * (high * long * (0.563 * beach * beach + 0.004)).sqrt();
+    let now = open * 1.1 * (steep + swash);
+    let last = now + open * tide;
+    if z > last {
+        (1. - (z - last) / beach).max(0.)
+    } else {
+        1. + ((last - z) / (last - now)).min(1.)
+    }
+}
 
 /// Metres from the water within which nodes of 19 m do not say how far it is.
 const LINE: f32 = 14.;
@@ -905,6 +950,7 @@ fn shore(z: f32, slope: f32, far: f32, open: f32, g: &Ground, n: [f32; 3]) -> St
         return Strand {
             z: z + cut * (1. - smooth(40., 100., x)) * (platform - z),
             stones,
+            beach,
         };
     }
     let crest = berm / beach;
@@ -927,6 +973,7 @@ fn shore(z: f32, slope: f32, far: f32, open: f32, g: &Ground, n: [f32; 3]) -> St
     Strand {
         z: z + cut * (1. - smooth(end, 1.6 * end, x)) * (flat - z) + fallen + ridge,
         stones: stones.max(foot * open),
+        beach,
     }
 }
 
@@ -1023,6 +1070,24 @@ pub fn colour(s: &Spot) -> [f64; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_last_high_water_leaves_one_line_on_a_beach() {
+        for (beach, open) in [(BEACH[0], 1.), (BEACH[1], 1.), (0.05, 0.3)] {
+            // From the water up, 1 cm of height at a time.
+            let all: Vec<f32> = (0..300)
+                .map(|k| reached(0.01 * k as f32, beach, open))
+                .collect();
+            assert_eq!((all[0], all[299]), (2., 0.));
+            assert!(all.windows(2).all(|w| w[1] <= w[0]), "{all:?}");
+            let line = all.iter().position(|&s| s <= 1.).unwrap() as f32 * 0.01;
+            assert!((0.1..1.8).contains(&line), "the line lies at {line} m");
+            // It ends a metre up the beach.
+            assert_eq!(reached(line + 1.05 * beach, beach, open), 0.);
+        }
+        // Pebbles are steep, and waves run up farther.
+        assert!(reached(1., BEACH[1], 1.) > reached(1., BEACH[0], 1.));
+    }
 
     /// Deserts looked like salt and pepper from orbit: each square was all sand or none.
     #[test]

@@ -53,6 +53,10 @@ pub struct Column {
     /// Share under the crowns of trees. The ground shows them only so far away that
     /// nobody draws trees.
     pub crowns: f64,
+    /// How far the waves of a sea come up here: 0 on dry land, 1 on the line that the last
+    /// high water left, falling off within a metre above it, and up to 2 where waves reach
+    /// now. 0 on lakes and rivers.
+    pub strand: f64,
     /// Strength of the bedrock, 0 friable to 1 solid.
     pub hardness: f64,
     /// Fractured share of the bedrock. Without any, water finds it as smooth
@@ -81,6 +85,7 @@ impl Default for Column {
             asphalt: 0.,
             turf: [0.; 4],
             crowns: 0.,
+            strand: 0.,
             hardness: 0.7,
             joints: 0.2,
             steepest: f64::INFINITY,
@@ -104,6 +109,7 @@ impl Column {
             asphalt,
             turf,
             crowns,
+            strand,
             hardness,
             joints,
             steepest,
@@ -121,6 +127,7 @@ impl Column {
             hardness,
             joints,
             crowns,
+            strand,
         ]
         .into_iter()
         .chain(soil)
