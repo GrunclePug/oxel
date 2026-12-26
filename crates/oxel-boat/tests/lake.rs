@@ -209,50 +209,55 @@ fn ten_times_the_power_does_not_capsize_it_in_a_turn() {
     assert!(turned > 60., "turned by {turned} degrees only");
 }
 
-/// In the waves that it makes itself, with the wheel hard over from full speed. It leans into
-/// the turn, never over its outer side, and it gets round.
-fn turns_in_its_own_waves(total: f64) {
+/// Runs straight ahead at full throttle, in the waves that it makes itself, and then turns.
+/// How far it leans into the turn and over its outer side, and how far it gets round, degrees.
+fn turns(total: f64, [straight, turning]: [f64; 2], wheel: f64) -> [f64; 3] {
     let mut world = lake(6.);
     let mut boat = Racing::new(Boat::landing_craft(Location::ZERO, 0.));
     tune(&mut boat.boat, "engine/total power", total);
-    let mut go = |boat: &mut Racing, seconds: f64, controls: Controls| {
-        boat.boat.controls = controls;
-        let (mut most, mut turned) = ([0f64; 2], 0.);
+    let mut all = [0f64; 3];
+    for (seconds, wheel) in [(straight, 0.), (turning, wheel)] {
+        boat.boat.controls = Controls { wheel, ..AHEAD };
         for _ in 0..(seconds / TICK).round() as usize {
             let at = boat.boat.pose().at;
-            world.step_among(TICK, Pedals::default(), Some(at), &mut [boat]);
+            world.step_among(TICK, Pedals::default(), Some(at), &mut [&mut boat]);
             let heel = boat.boat.gauges().heel;
-            most = [most[0].max(-heel), most[1].max(heel)];
-            turned += boat.boat.vessel.body.spin.y * TICK;
+            let turned = (boat.boat.vessel.body.spin.y * TICK).to_degrees();
+            all = [all[0].max(-heel), all[1].max(heel), all[2] + turned.abs()];
         }
-        (most, turned.abs().to_degrees())
-    };
-    go(&mut boat, 7., AHEAD);
-    say("straight", &boat.boat);
-    let hard = Controls { wheel: 1., ..AHEAD };
-    let ([inwards, outwards], turned) = go(&mut boat, 20., hard);
-    say("turns", &boat.boat);
-    println!("{inwards:.1} degrees inwards, {outwards:.1} outwards, turned by {turned:.0}");
-    assert!(outwards < 5., "leans {outwards} degrees outwards");
-    assert!(inwards < 30., "leans {inwards} degrees inwards");
-    assert!(turned > 180., "turned by {turned} degrees only");
+    }
+    println!("{straight} s ahead at {total} W: in, out, round {all:.1?}");
+    all
+}
+fn turns_upright(total: f64) {
+    let [inwards, outwards, round] = turns(total, [7., 20.], 1.);
+    assert!(outwards < 5. && inwards < 30. && round > 180.);
 }
 #[test]
 fn it_turns_upright_as_made() {
-    turns_in_its_own_waves(220e3);
-}
-#[test]
-fn it_turns_upright_with_five_times_the_power() {
-    turns_in_its_own_waves(1.1e6);
+    turns_upright(220e3);
 }
 /// Three engines, as somebody saved them.
 #[test]
 fn it_turns_upright_with_a_saved_power() {
-    turns_in_its_own_waves(1.165e6);
+    turns_upright(1.165e6);
 }
 #[test]
 fn it_turns_upright_with_ten_times_the_power() {
-    turns_in_its_own_waves(2.2e6);
+    turns_upright(2.2e6);
+}
+/// With all the weight of its engines it bounces along, and a turn after 5.7, 5.9 or 6.9 s
+/// threw it over its outer side by 25 to 46 degrees, one after 5.5 s did not.
+#[test]
+fn it_turns_upright_from_several_moments_of_a_bounce() {
+    std::thread::scope(|s| {
+        for straight in [5.5, 5.7, 5.9, 6.9] {
+            s.spawn(move || {
+                let [inwards, outwards, _] = turns(1.1e6, [straight, 4.], 0.7);
+                assert!(outwards < 5. && inwards < 30.);
+            });
+        }
+    });
 }
 
 /// Whatever somebody turns to either end of its range and back, the boat stays a boat.

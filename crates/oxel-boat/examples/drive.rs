@@ -6,6 +6,7 @@
 //! of the lever after 6 s and backs off after 12.
 //!
 //! Anything that can be tuned goes by its path, in SI: `"engine/total power=1e6" engine/number=4`.
+//! `wet=1` tells how deep the hull is, what the water bears of it and what it throws aside.
 use oxel_boat::{Boat, Controls, race::Racing};
 use oxel_ground::{
     Column, Controls as Pedals, Domain, Location,
@@ -96,6 +97,22 @@ fn main() {
                     d.struck[0].x,
                     d.struck[0].y,
                     d.ploughs
+                );
+            }
+            if word("wet").is_some() {
+                let v = &boat.boat.vessel;
+                let sum = |k: usize| v.wet.loads.iter().map(|(_, _, n)| n[k]).sum::<f64>();
+                let [all, floats] = [0, 1].map(|k| sum(k) / (v.mass() * 9.81));
+                let of = |side: f64| {
+                    let jets = || v.wet.spray.iter().filter(move |s| s.side == side);
+                    let flow = jets().map(|s| s.flow).sum::<f64>();
+                    let thick = jets().map(|s| s.thick).fold(0., f64::max);
+                    (jets().count(), flow, 1e3 * thick)
+                };
+                let (port, starboard) = (of(1.), of(-1.));
+                print!(
+                    " | {:.3} m deep over {:.1} m, water bears {all:.2} and {floats:.2} by floating, jets (number, m³/s, mm) {port:.3?} {starboard:.3?}",
+                    v.wet.draught, v.wet.length
                 );
             }
             let d = world.diagnostics();
