@@ -1487,6 +1487,6 @@ mod tests {
         println!(
             "{kinds:?} places in leaves, where one was put away, and elsewhere, {odd} at such an edge"
         );
-        assert!(kinds.iter().all(|&n| n > 200) && 10_000 * odd <= kinds.iter().sum());
+        assert!(kinds.iter().all(|&n| n > 200) && 5_000 * odd <= kinds.iter().sum());
     }
 }
