@@ -143,9 +143,36 @@ fn print_in_snow(v:Veil, depth:f32)->Veil {
     let over=frame.imprint.z*depth*(1.-v.snow);
     return Veil(v.relief,sqrt(v.blur*v.blur+over),v.mark*v.snow,v.snow,v.span,v.fine);
 }
-/// One of the two maps of prints at a place, in shares of its width.
+/// One of the two maps of prints at a place, in shares of its width. Close up, where a
+/// texel is wider than a pixel, a quadratic spline blends the texels, with four samples.
+/// The straight lines of one sample give every edge stairs and every slope a crease.
 fn print_texels(at:vec2f, dx:vec2f, dy:vec2f, layer:i32)->vec2f {
-    return textureSampleGrad(imprints,pack_sampler,at,layer,dx,dy).rg;
+    const WIDE=4096.;
+    // Texels along the narrow side of what the pixel sees. A sampler goes up to eight
+    // times as far along the other one.
+    let long=max(max(dot(dx,dx),dot(dy,dy)),1e-20);
+    let narrow=WIDE*max(abs(dx.x*dy.y-dx.y*dy.x)/sqrt(long),0.125*sqrt(long));
+    let spline=1.-smoothstep(0.4,0.8,narrow);
+    if spline==0. { return textureSampleGrad(imprints,pack_sampler,at,layer,dx,dy).rg; }
+    let q=at*WIDE;
+    let t=fract(q)-0.5;
+    // Two samples along each axis: the texel before with a part of this one, and the rest
+    // of it with the one after. From further away they move together into one.
+    let far=0.5+0.5*t;
+    let near=1.-far;
+    let lo=at-(t+(0.5-t)*(0.5-t)/(1.-t))*(spline/WIDE);
+    let hi=at-(t-(0.5+t)*(0.5+t)/(1.+t))*(spline/WIDE);
+    // Where a pixel sees less than a texel along both sides this is the same, and cheaper.
+    if long*(WIDE*WIDE)<1. {
+        return near.y*(near.x*textureSampleLevel(imprints,pack_sampler,lo,layer,0.).rg
+                      +far.x*textureSampleLevel(imprints,pack_sampler,vec2f(hi.x,lo.y),layer,0.).rg)
+              +far.y*(near.x*textureSampleLevel(imprints,pack_sampler,vec2f(lo.x,hi.y),layer,0.).rg
+                     +far.x*textureSampleLevel(imprints,pack_sampler,hi,layer,0.).rg);
+    }
+    return near.y*(near.x*textureSampleGrad(imprints,pack_sampler,lo,layer,dx,dy).rg
+                  +far.x*textureSampleGrad(imprints,pack_sampler,vec2f(hi.x,lo.y),layer,dx,dy).rg)
+          +far.y*(near.x*textureSampleGrad(imprints,pack_sampler,vec2f(lo.x,hi.y),layer,dx,dy).rg
+                 +far.x*textureSampleGrad(imprints,pack_sampler,hi,layer,dx,dy).rg);
 }
 /// Height in metres and darker face of the prints at a point.
 fn print_under(veil:Veil, p:vec2f, dx:vec2f, dy:vec2f)->vec2f {
