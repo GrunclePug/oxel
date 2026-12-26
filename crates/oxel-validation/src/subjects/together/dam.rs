@@ -76,9 +76,10 @@ pub fn breached_dam(bench: &mut Bench) {
     let (mut over, mut time) = (None, 0.);
     let (mut most, mut head, mut poured) = (0f64, 0f64, 0.);
     let (mut curve, mut pools) = (vec![], vec![]);
-    // The raft: its speed over that of the water on the crest, the energy that it has
-    // for its fall, J/kg, and how much of motion it has over that at the foot.
-    let (mut goes, mut has, mut gained) = (None, None, None);
+    // The raft: the way that it and the water under it make while it crosses the crest, the
+    // energy that it has for its fall, J/kg, and how much of motion it has over that at the
+    // foot.
+    let (mut goes, mut has, mut gained) = ([0.; 2], None, None);
     let (mut at_ten, mut at_twenty) = (f64::NAN, f64::NAN);
     while time < 32. {
         tap(&mut world, flow(), tick());
@@ -108,8 +109,12 @@ pub fn breached_dam(bench: &mut Bench) {
             .expect("a raft")
             .twist;
         let moves = 0.5 * (u * u + v * v + w * w);
-        if z > 0. && goes.is_none() {
-            goes = Some(w / world.sample(Location::new(0.5 * CELL, 0., z)).flow[1]);
+        // Their speeds change while it crosses, and the share of one tick lies anywhere within
+        // 0.2 of another. So take all of its way over the level crest.
+        if z.abs() < CREST {
+            let water = world.sample(Location::new(0.5 * CELL, 0., z)).flow[1];
+            goes[0] += w * tick();
+            goes[1] += water * tick();
         }
         if z > -1. {
             let all = *has.get_or_insert(moves + G * y);
@@ -143,7 +148,7 @@ pub fn breached_dam(bench: &mut Bench) {
         .near(
             "raft on the crest: speed over that of the water",
             "1",
-            goes.unwrap_or(f64::NAN),
+            goes[0] / goes[1],
             1.,
             0.25,
         )
