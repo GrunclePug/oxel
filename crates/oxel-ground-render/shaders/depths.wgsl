@@ -190,9 +190,12 @@ fn lens_over(uv:vec2f)->vec2f {
     let t=frame.settings.z;
     let chop=0.0020*sin(dot(at,vec2f(31.,25.))-16.6*t)+0.0011*sin(dot(at,vec2f(-22.,66.))-22.*t)
         +0.0005*sin(dot(at,vec2f(-100.,-66.))-29.4*t);
+    // An eye that goes fast meets another wave in each picture, and sees none of them.
+    let pace=length(vec3f(frame.falls[7].w,0.,frame.falls[8].w)-frame.falls[6].xyz);
+    let lap=chop/(1.+0.1*pace*pace);
     // They end at the upper and the lower border, beyond which neither picture has
     // anything to bend in.
-    let laps=chop*smoothstep(0.,0.12,min(uv.y,1.-uv.y));
+    let laps=lap*smoothstep(0.,0.12,min(uv.y,1.-uv.y));
     return vec2f(pool_at(p.xz).x-q.y+laps,laps);
 }
 /// Metres from the line over which it draws both pictures along.
@@ -311,7 +314,7 @@ fn lens_seen(uv:vec2f)->vec3f {
     if wet>0. {
         let below=textureSampleLevel(print_below,print_sampler,at,0.).rgb;
         // The foot of the water on the glass is a thin prism that gathers the sky.
-        let sky=mix(above_at(uv-vec2f(0.,0.3)),vec3f(1.),0.35);
+        let sky=min(1.4*above_at(uv-vec2f(0.,0.3)),vec3f(1.));
         let line=mix(below,sky,0.85*smoothstep(0.35,0.75,-over/LENS_LINE));
         color=mix(color,mix(line,below,under),wet);
     }
