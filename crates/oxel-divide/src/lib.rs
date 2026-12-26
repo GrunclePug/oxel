@@ -317,8 +317,7 @@ impl Divide {
 
 impl Geology for Divide {
     /// What a column can say of [`Self::ground`], which the engine asks for unless a box
-    /// has finer cells. Under open water its pores are always full, and here the
-    /// crown of the ford has room in them.
+    /// has finer cells.
     fn column(&self, cell: [i128; 2]) -> Column {
         let g = self.flood(cell, self.ground(cell, self.air_c).0);
         let (l, e) = (g.layer, g.env);
@@ -369,14 +368,7 @@ impl Geology for Divide {
         let table = self.stage(c);
         let soil = s.layer.depth();
         if soil > 0. {
-            let mut filled = ((table - s.layer.bed) / soil).clamp(0., 1.);
-            // The freshly inundated crown of the gravel bar has open
-            // pore space. The older channel beyond it is in equilibrium.
-            if route && c[0].unsigned_abs() < 24 && (95..136).contains(&c[1]) {
-                let [x, z] = metres(c);
-                let lens = 1. - smooth(0.54, 1.54, (x * 0.79).hypot(z - 16.2));
-                filled *= 1. - 0.34 * lens;
-            }
+            let filled = ((table - s.layer.bed) / soil).clamp(0., 1.);
             s.env.pore_water = s.env.pore_capacity() * filled;
             s.layer.moisture = s.surface_moisture(&Default::default());
         }
@@ -407,13 +399,6 @@ impl Geology for Divide {
             _ => true,
         }
     }
-    fn works(&self, tile: [i128; 2]) -> bool {
-        // The gravel at the ford has been wetted anew and still drains.
-        let crown = self.scenario == Scenario::ProvingGround
-            && tile[0].unsigned_abs() <= 1
-            && (6..=8).contains(&tile[1]);
-        crown || !self.still_water(tile)
-    }
     fn awake(&self) -> Vec<([i128; 2], usize)> {
         let around = |low: [i128; 2], high: [i128; 2], middle: [i128; 2], rings: [i128; 3]| {
             let tiles =
@@ -429,7 +414,6 @@ impl Geology for Divide {
             // The head at z = 4 m drives the flow from time zero. The pool above it and
             // the whole reach go on discharging.
             Scenario::DamBreak => around([-6, -24], [6, 34], [0, 2], [3, 6, 10]),
-            Scenario::ProvingGround => around([-5, 2], [5, 12], [0, 7], [1, 3, 5]),
             _ => vec![],
         }
     }

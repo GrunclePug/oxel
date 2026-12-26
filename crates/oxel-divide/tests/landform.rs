@@ -405,3 +405,39 @@ fn a_column_holds_the_height_and_the_open_water() {
         }
     }
 }
+
+/// A valley that nobody has touched lies still, once the pickup has sunk into the track
+/// by a hair. The ford wakes when a wheel gets there.
+#[test]
+fn the_map_begins_at_rest() {
+    let mut w = open(Scenario::ProvingGround, 42);
+    let shore = |w: &oxel_ground::Domain| -> Vec<_> {
+        let cells = (-200..200)
+            .step_by(3)
+            .flat_map(|x| (70..160).map(move |z| [x, z]));
+        cells
+            .map(|[x, z]| {
+                let s = w.sample(Location::at_cell(x, z).translated([CELL * 0.5, 0., CELL * 0.5]));
+                (s.water, s.moisture, s.height)
+            })
+            .collect()
+    };
+    let before = shore(&w);
+    let mut last = 0;
+    for tick in 1..=600 {
+        w.step(
+            1. / 60.,
+            oxel_ground::Controls {
+                brake: true,
+                ..Default::default()
+            },
+        );
+        let d = w.diagnostics();
+        if d.water_cells > 0 || d.dynamic_tiles > 0 {
+            last = tick;
+        }
+    }
+    eprintln!("the last tile came to rest after {last} ticks");
+    assert!(last < 300, "something still moves at tick {last}");
+    assert!(shore(&w) == before, "the creek or its shore has moved");
+}
