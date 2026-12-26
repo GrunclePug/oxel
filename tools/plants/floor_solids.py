@@ -11,6 +11,7 @@ import math
 import pathlib
 import sys
 
+import bmesh
 import bpy
 from mathutils import Matrix, Vector
 
@@ -20,7 +21,7 @@ SCANS, OUT = map(pathlib.Path, sys.argv[sys.argv.index("--") + 1:][:2])
 # height below the ground, triangles of each level.
 THINGS = {
     "stump": ("tree_stump_01", 0, None, 0.06, (1200, 320, 80)),
-    "log": ("dead_tree_trunk_02", 0, None, 0.10, (1300, 320, 70)),
+    "log": ("dead_tree_trunk_02", 0, None, 0.18, (1300, 320, 70)),
     "stone-a": ("rock_moss_set_02", 0, 0.3, 0.3, (360, 100, 24)),
     "stone-b": ("rock_moss_set_02", 3, 0.3, 0.3, (360, 100, 24)),
     "stone-c": ("rock_moss_set_02", 5, 0.3, 0.3, (360, 100, 24)),
@@ -35,10 +36,44 @@ THINGS = {
 }
 
 
+def settle(me):
+    """Turns a thing as it comes to rest on flat ground: on the side of its hull that has the
+    middle of its mass above it, and that the lowest. A scan may stand on its stubs."""
+    whole = sum(f.area for f in me.polygons)
+    middle = sum((f.center * f.area for f in me.polygons), Vector()) / whole
+    hull = bmesh.new()
+    hull.from_mesh(me)
+    kept = {v for v in bmesh.ops.convex_hull(hull, input=hull.verts)["geom"] if isinstance(v, bmesh.types.BMFace)}
+    best = None
+    for f in kept:
+        a, b, c = (v.co for v in f.verts)
+        n = (b - a).cross(c - a)
+        if n.length < 1e-9:
+            continue
+        n.normalize()
+        up = (a - middle).dot(n)
+        if up < 0:
+            n, up = -n, -up
+        foot = middle + up * n
+        inside = {(q - p).cross(foot - p).dot((b - a).cross(c - a)) >= 0 for p, q in ((a, b), (b, c), (c, a))}
+        if len(inside) == 1 and (best is None or up < best[0]):
+            best = (up, n.copy())
+    hull.free()
+    me.transform(best[1].rotation_difference(Vector((0, 0, -1))).to_matrix().to_4x4())
+    # And its long way along X.
+    xs, ys = ([v.co[k] for v in me.vertices] for k in (0, 1))
+    mx, my = sum(xs) / len(xs), sum(ys) / len(ys)
+    xx, yy, xy = (sum((a - u) * (b - v) for a, b in zip(p, q)) for p, q, u, v in
+                  ((xs, xs, mx, mx), (ys, ys, my, my), (xs, ys, mx, my)))
+    me.transform(Matrix.Rotation(-0.5 * math.atan2(2 * xy, xx - yy), 4, "Z"))
+
+
 def lay_down(me, name):
-    """Logs and branches lie along X, on their broad side."""
+    """Wood lies as it falls, along X, and bark on its broad side."""
+    if name.split("-")[0] in ("branch", "log", "drift"):
+        return settle(me)
     size = [max(v.co[k] for v in me.vertices) - min(v.co[k] for v in me.vertices) for k in range(3)]
-    if name.split("-")[0] in ("branch", "bark", "log", "drift"):
+    if name.split("-")[0] == "bark":
         longest = size.index(max(size))
         if longest == 2:
             me.transform(Matrix.Rotation(math.pi / 2, 4, "Y"))

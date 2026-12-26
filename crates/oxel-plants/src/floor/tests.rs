@@ -345,6 +345,36 @@ fn every_kind_has_a_model_of_few_triangles() {
         }
     }
 }
+/// A trunk stood on one of its stubs once, and all the rest of its 4 m hung in the air.
+#[test]
+fn whatever_lies_rests_on_both_sides_of_its_middle() {
+    let models = Models::get();
+    let solid = models
+        .looks()
+        .iter()
+        .filter(|l| l.stands == Stands::Solid && l.radius > 0.4);
+    for look in solid {
+        let cut = &look.cuts[0];
+        let own = &models.indices[cut.first as usize..(cut.first + cut.count) as usize];
+        let corners: Vec<[f64; 2]> = own
+            .iter()
+            .map(|i| {
+                let corner = &models.corners[VERTEX * (usize::from(*i) + cut.base as usize)..];
+                [0, 1].map(|k| {
+                    f64::from(i16::from_le_bytes([corner[2 * k], corner[2 * k + 1]])) / 8192.
+                })
+            })
+            .collect();
+        let middle = corners.iter().map(|c| c[0]).sum::<f64>() / corners.len() as f64;
+        let rests = |side: f64| {
+            let far = |c: &&[f64; 2]| side * (c[0] - middle) > 0.2 * f64::from(look.radius);
+            let low = corners.iter().filter(far).map(|c| c[1]);
+            low.fold(f64::INFINITY, f64::min)
+        };
+        println!("{}: {:.2} and {:.2} m", look.name, rests(-1.), rests(1.));
+        assert!(rests(-1.) < 0.04 && rests(1.) < 0.04, "{}", look.name);
+    }
+}
 /// Planet says how far waves come up. Weed lies where the last high water turned.
 #[test]
 fn weed_marks_the_last_high_water() {
