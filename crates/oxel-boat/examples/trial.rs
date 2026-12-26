@@ -1,7 +1,7 @@
 //! Sea trials on still, deep water without a world: how the boat gets going, runs, turns and
 //! stops. Anything that can be tuned goes by its path, in SI.
 //!
-//! `cargo run --release -p oxel-boat --example trial -- engine/power=1.1e6 hull/mass=4000`
+//! `cargo run --release -p oxel-boat --example trial -- "engine/total power=2.2e6" "hull/mass without engines=4000"`
 //!
 //! `rate=480` takes that many steps a second, and `turn=60` only turns, for 60 s.
 use glam::DVec3;

@@ -1161,9 +1161,9 @@ pub(crate) mod tests {
         let mut field = grounds();
         let power = |f: &mut Field| {
             let all = Configuration::of("", f).values;
-            all.get("boat/engine/power").cloned()
+            all.get("boat/engine/total power").cloned()
         };
-        let order = Order::Set("boat/engine/power".into(), Value::Number(4e5));
+        let order = Order::Set("boat/engine/total power".into(), Value::Number(4e5));
         // There is no boat on land, but one waits in the yard.
         assert_eq!(field.tune(&order), []);
         assert_eq!(field.tune(&Order::Reset("bicycle".into())).len(), 1);
@@ -1172,7 +1172,7 @@ pub(crate) mod tests {
         field.command(vec![Command::Enter(Card::find("boat").unwrap())]);
         assert_eq!(power(&mut field), Some(Value::Number(4e5)));
         // What it cannot hold is not remembered either.
-        let wrong = Order::Set("boat/engine/power".into(), Value::Switch(true));
+        let wrong = Order::Set("boat/engine/total power".into(), Value::Switch(true));
         assert_eq!(field.tune(&wrong).len(), 1);
         field.retune();
         assert_eq!(power(&mut field), Some(Value::Number(4e5)));
@@ -1187,7 +1187,7 @@ pub(crate) mod tests {
         let mut field = Field::new(lake, lake.site(Some("slip")).unwrap(), 42, None);
         let boat = Card::find("boat").unwrap();
         field.yard.push((boat, (boat.build)()));
-        let path = "boat/engine/power";
+        let path = "boat/engine/total power";
         assert_eq!(field.tune(&Order::Set(path.into(), Value::Number(3e5))), []);
         let lines = field.tunings().board.rows;
         assert_eq!(lines.iter().filter(|r| r.path == path).count(), 1);

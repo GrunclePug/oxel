@@ -302,11 +302,13 @@ impl Boat {
     pub fn place(&mut self, at: Location, heading: f64) {
         let v = &mut self.vessel;
         *v = designs::first(false);
-        designs::first_hull(v, &self.tuning.hull);
-        if self.tuning.hull != self.tuning.made().hull {
+        let made = (v.body.mass, v.centre);
+        designs::first_hull(v, &self.tuning);
+        if (v.body.mass, v.centre) != made {
             // Afloat with the weight that it has now.
             let Hull { pitches, rolls, .. } = self.tuning.hull;
-            v.body = designs::float(&v.hull, v.body.mass, v.centre, [pitches, rolls]);
+            let rest = designs::float(&v.hull, v.body.mass, v.centre, [pitches, rolls]);
+            (v.body.at, v.body.turn) = (rest.at, rest.turn);
         }
         v.drives = designs::first_drives(&self.tuning);
         self.origin = Location {
@@ -356,7 +358,7 @@ impl Boat {
                 },
             })
             .collect();
-        designs::first_hull(&mut self.vessel, &self.tuning.hull);
+        designs::first_hull(&mut self.vessel, &self.tuning);
         self.still = 0.;
         self.fitted();
     }
@@ -513,7 +515,8 @@ impl Boat {
         } = self.controls;
         let (v, helm) = (&mut self.vessel, &self.tuning.helm);
         let most = helm.steers * dt;
-        v.wheel += (helm.stop * wheel.clamp(-1., 1.) - v.wheel).clamp(-most, most);
+        let wanted = helm.stop * wheel.clamp(-1., 1.);
+        v.wheel += (wanted - v.wheel).clamp(-most, most);
         for d in &mut v.drives {
             d.lever(throttle, dt);
             let wanted = helm.raised * tilt.clamp(0., 1.);

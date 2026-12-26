@@ -82,7 +82,7 @@ fn press(d: &mut Driver, caption: &str) {
     click(d, at.center());
 }
 
-const POWER: &str = "boat/engine/power";
+const POWER: &str = "boat/engine/total power";
 
 /// The player opens the menu, types what they look for and ten times the power, without
 /// a mouse, while they sit in the pickup. The engine in the world has it a tick later.
@@ -366,7 +366,7 @@ fn what_the_player_likes_is_shown_as_it_is() {
 #[test]
 fn a_configuration_of_another_game_says_what_is_missing() {
     let folder = Folder::new("missing");
-    let json = r#"{"name":"last summer","values":{"boat/sail/area":12.0,"boat/engine/power":1e9}}"#;
+    let json = r#"{"name":"last summer","values":{"boat/sail/area":12.0,"boat/engine/total power":1e9}}"#;
     std::fs::create_dir_all(&folder.0).unwrap();
     std::fs::write(folder.0.join("last summer.json"), json).unwrap();
     let mut d = open(&folder);

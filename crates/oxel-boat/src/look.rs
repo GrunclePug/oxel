@@ -638,10 +638,6 @@ fn house(s: &mut Shape) {
     }
 }
 
-/// How much larger the engine is than the one the boat is made with, as a length.
-pub fn size(drive: &Drive) -> f64 {
-    (drive.make.size / designs::FIRST_ENGINE).cbrt()
-}
 /// An outboard about its pivot, without the propeller. What is above the water grows with
 /// the engine, the leg with its propeller.
 fn engine(drive: &Drive) -> Shape {
@@ -652,7 +648,7 @@ fn engine(drive: &Drive) -> Shape {
     // The plate lies deeper on a longer shaft, and a bracket reaches back to one that
     // is set back.
     let drop = drive.hub.y + plate;
-    let big = size(drive);
+    let big = drive.size;
     // From the hull to the pivot.
     let base = dvec3(0., drive.pivot.y, -CLAMP);
     let p = |x: f64, y: f64, z: f64| dvec3(x, y, z) - base;

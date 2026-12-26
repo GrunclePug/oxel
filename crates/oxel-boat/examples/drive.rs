@@ -2,7 +2,10 @@
 //!
 //! `cargo run --release -p oxel-boat --example drive -- depth=2 time=6 log=0.25 out=target/captures/race`
 //!
-//! Anything that can be tuned goes by its path, in SI: `engine/power=1e6 engine/number=4`.
+//! `heading=1.5708 slope=0.1 way=7 stop=6 astern=12 back=1` runs it ashore at 7 m/s, lets go
+//! of the lever after 6 s and backs off after 12.
+//!
+//! Anything that can be tuned goes by its path, in SI: `"engine/total power=1e6" engine/number=4`.
 use oxel_boat::{Boat, Controls, race::Racing};
 use oxel_ground::{
     Column, Controls as Pedals, Domain, Location,

@@ -107,11 +107,11 @@ fn tune(boat: &mut Boat, path: &str, value: f64) {
 /// more power it has, the harder it pulls and the faster it gets.
 #[test]
 fn more_power_makes_it_faster_from_where_it_is() {
-    let speeds = [110e3, 220e3, 440e3].map(|power| {
+    let speeds = [220e3, 440e3, 880e3].map(|power| {
         let (mut world, mut boat) = (lake(4.), Boat::landing_craft(Location::ZERO, 0.));
         run(&mut world, &mut boat, 3., AHEAD, |_| {});
         let before = (boat.pose(), boat.gauges());
-        tune(&mut boat, "engine/power", power);
+        tune(&mut boat, "engine/total power", power);
         run(&mut world, &mut boat, TICK, AHEAD, |_| {});
         let jump = boat.pose().at.relative_to(before.0.at);
         let way = DVec3::from(jump).length() - before.1.speed * TICK;
@@ -125,6 +125,65 @@ fn more_power_makes_it_faster_from_where_it_is() {
         speeds[1] > 1.15 * speeds[0] && speeds[2] > 1.15 * speeds[1],
         "{speeds:?}"
     );
+}
+
+/// Two engines grow up to those that are sold. Then more of them hang there, each with its
+/// weight, and the boat floats with them at any power.
+#[test]
+fn much_more_power_hangs_more_engines_of_real_size_on_it() {
+    let mut last = (0, 0., 0.);
+    for (total, count) in [(220e3, 2), (900e3, 2), (1.1e6, 3), (2.2e6, 5), (12e6, 6)] {
+        let (mut world, mut boat) = (lake(4.), Boat::landing_craft(Location::ZERO, 0.));
+        run(&mut world, &mut boat, 1., IDLE, |_| {});
+        tune(&mut boat, "engine/total power", total);
+        run(&mut world, &mut boat, 8., IDLE, |_| {});
+        say(&format!("{:.0} kW", total / 1e3), &boat);
+        let (v, g) = (&boat.vessel, boat.gauges());
+        assert_eq!(v.drives.len(), count);
+        // As a length, the largest one is a third more than the F150.
+        assert!(v.drives.iter().all(|d| (1. ..1.4).contains(&d.size)));
+        for pair in v.drives.windows(2) {
+            let (apart, size) = (pair[0].pivot.x - pair[1].pivot.x, pair[0].size);
+            assert!(apart > (0.486 * size).max(pair[0].prop.diameter));
+        }
+        let weight = v.drives.iter().map(|d| d.mount.weight).sum::<f64>();
+        assert!(v.body.mass > 3239. + weight, "{} kg", v.body.mass);
+        assert!(count >= last.0 && weight >= last.1 && g.draught > last.2 - 0.005);
+        assert!(g.aboard < 0.02 && (0. ..5.).contains(&g.trim), "{g:?}");
+        last = (count, weight, g.draught);
+    }
+}
+
+/// Whatever somebody turns to its ends at once, no weight comes out of nothing, and the boat
+/// lies on the water like one.
+#[test]
+fn engines_and_ballast_weigh_what_they_can() {
+    let ends = [
+        ("hull/mass without engines", [500., 20e3]),
+        ("hull/ballast, ahead", [4., 9.5]),
+        ("hull/centre without engines, ahead", [1., 8.]),
+        ("mount/weight", [20., 2000.]),
+    ];
+    for total in [10e3, 2.2e6] {
+        for which in 0..1usize << ends.len() {
+            let mut boat = Boat::landing_craft(Location::ZERO, 0.);
+            tune(&mut boat, "engine/total power", total);
+            let value = |i: usize| ends[i].1[(which >> i) & 1];
+            (0..ends.len()).for_each(|i| tune(&mut boat, ends[i].0, value(i)));
+            boat.place(Location::ZERO, 0.);
+            let v = &boat.vessel;
+            let engines = v.drives.iter().map(|d| d.mount.weight).sum::<f64>();
+            let ballast = v.body.mass - value(0) - engines;
+            assert!(
+                (-1e-6..=engines).contains(&ballast),
+                "{ballast} kg of ballast"
+            );
+            assert!((-1. ..9.5).contains(&v.centre.z), "centre at {}", v.centre);
+            // No body turns harder about one axis than its mass near the others allows.
+            let i = v.body.inertia;
+            assert!(i.min_element() > 0. && i.y < i.x + i.z, "{i}");
+        }
+    }
 }
 
 /// Whatever somebody turns to either end of its range and back, the boat stays a boat.
@@ -267,7 +326,7 @@ fn a_shifted_load_jolts_nothing() {
         p.velocity + p.spin.cross(p.turn * -p.centre)
     };
     let (before, spin) = (stern(&boat), boat.pose().spin.length());
-    tune(&mut boat, "hull/centre of mass, ahead", 5.);
+    tune(&mut boat, "hull/centre without engines, ahead", 5.85);
     run(&mut world, &mut boat, TICK, hard, |_| {});
     let jump = (stern(&boat) - before).length();
     assert!(spin > 0.3 && jump < 0.3, "{jump} m/s at {spin} rad/s");

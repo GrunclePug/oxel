@@ -248,7 +248,7 @@ mod tests {
     use oxel_ground::systems::params::Value;
     use std::time::Duration;
 
-    const POWER: &str = "boat/engine/power";
+    const POWER: &str = "boat/engine/total power";
     fn place(map: &str, site: &str) -> Place {
         let map = maps::find(map).unwrap();
         (map, map.site(Some(site)).unwrap())

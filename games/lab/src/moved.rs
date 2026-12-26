@@ -6,7 +6,16 @@
 /// Old paths of parameters with the new ones, the oldest first. `""` in the place of the new
 /// one is for what is gone for good, and nobody is told. An old path never comes back with
 /// another meaning.
-pub const MOVED: &[(&str, &str)] = &[];
+pub const MOVED: &[(&str, &str)] = &[
+    // It was that of one engine. "total power" is that of all.
+    ("boat/engine/power", ""),
+    // These were those of the whole boat, and are now those of the hull without engines.
+    ("boat/hull/mass", ""),
+    ("boat/hull/centre of mass, height", ""),
+    ("boat/hull/centre of mass, ahead", ""),
+    ("boat/hull/gyration, pitch", ""),
+    ("boat/hull/gyration, roll", ""),
+];
 
 #[cfg(test)]
 mod tests {

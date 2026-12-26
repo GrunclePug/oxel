@@ -1,10 +1,11 @@
 //! What can be tuned on the landing craft while it runs.
 use crate::{
-    designs::{FIRST, INCH, RPM},
+    designs::{INCH, PIN, RPM},
     hull,
     prop::Law,
     vessel::GEARS,
 };
+use glam::{DVec3, dvec3};
 use oxel_ground::{
     burn::piston::Make,
     systems::{params, params::unit},
@@ -14,9 +15,9 @@ params! {
     /// Everything on the boat that has a name in the menu.
     #[derive(Clone, Debug, PartialEq)]
     pub struct Tuning {
-        /// Both outboards are alike.
+        /// All outboards are alike.
         pub engine: Engine = Engine::default(), "engine";
-        /// Both propellers are alike.
+        /// All propellers are alike.
         pub propeller: Propeller = Propeller::default(), "propeller";
         /// How the outboards hang on the transom.
         pub mount: Mount = Mount::default(), "mount";
@@ -29,14 +30,19 @@ params! {
     }
 }
 params! {
-    /// An outboard. As it is made it is the F150 of Yamaha.
+    /// The outboards. As they are made they are two F150 of Yamaha.
     #[derive(Clone, Debug, PartialEq)]
     pub struct Engine {
-        /// How many outboards hang on the transom, side by side.
+        /// Of all engines together at their propellers, at the rated speed. 100 kW are 134
+        /// hp. More power comes from larger engines, and then from more of them.
+        pub total: f64 = 2. * MADE, "total power" [10e3..=12e6, unit::KILOWATT];
+        /// Outboards on the transom, side by side. More hang there when so many cannot give
+        /// the total power.
         pub number: usize = 2, "number" [1.0..=MOST as f64, "", 1.];
-        /// Of each engine at its propeller, at the rated speed. More power comes from
-        /// a larger engine, which is heavier to turn.
-        pub power: f64 = MADE, "power" [5e3..=2e6, unit::KILOWATT];
+        /// The most that one engine gives. 450 kW, 600 hp, are those of the strongest
+        /// outboard that is sold. Only once six hang there do they give more, and then
+        /// they look no larger.
+        pub most: f64 = 450e3, "largest engine" [20e3..=2e6, unit::KILOWATT];
         /// Turns of the engine at which it gives that power.
         pub rated: f64 = 5500. * RPM, "rated speed" [1000. * RPM..=12e3 * RPM, unit::RPM, 100. * RPM];
         /// The engine never turns faster than this.
@@ -109,16 +115,20 @@ params! {
         pub apart: f64 = 1.1, "apart" [0.0..=6., unit::CENTIMETRE, 0.05];
         /// Free at least between two propellers or two cowlings.
         pub gap: f64 = 0.02, "gap" [0.0..=1., unit::CENTIMETRE, 0.01];
-        /// Of one outboard, which keeps its leg down when the ground kicks it up.
+        /// Of one outboard of 110 kW. It keeps the leg down when the ground kicks it up.
         pub weight: f64 = 230., "weight" [20.0..=2000., "kg", 5.];
+        /// How much the weight grows with the power, as an exponent, and with it the size of
+        /// the cowling. So 450 kW weigh 570 kg, as the V12 of Mercury does (2021), and
+        /// 37 kW weigh 113 kg, as the F50 of Yamaha does.
+        pub heavier: f64 = 0.65, "growth of the weight" [0.0..=1., "", 0.01];
         /// From the pin that the leg swings on, aft to its centre of mass.
         pub lever: f64 = 0.35, "lever" [0.05..=1., unit::CENTIMETRE, 0.01];
-        /// About that pin.
+        /// About that pin, for 110 kW like the lever.
         pub inertia: f64 = 60., "inertia" [5.0..=2000., "kg m²", 1.];
         /// Of the shock absorber that lets a kicked leg down.
         pub damper: f64 = 400., "damper" [0.0..=10e3, "N m s", 10.];
         /// Opening above the water through which exhaust leaves while it is less than the
-        /// water holds back in the hub. An idling engine leaves the water clear.
+        /// water holds back in the hub, for 110 kW. An idling engine leaves the water clear.
         pub relief: f64 = 2e-4, "idle exhaust" [0.0..=0.02, "m²", 1e-5];
         /// Of a gearcase over its frontal area: a streamlined body with the blunt end that
         /// the exhaust leaves through (Hoerner 1965).
@@ -131,16 +141,24 @@ params! {
     /// The hull without what stands on it.
     #[derive(Clone, Debug, PartialEq)]
     pub struct Hull {
-        /// Of the whole boat, engines and all.
-        pub mass: f64 = 3700., "mass" [500.0..=20e3, "kg", 50.];
-        /// Of its centre of mass over the keel.
-        pub height: f64 = 0.65, "centre of mass, height" [0.0..=3., unit::CENTIMETRE, 0.01];
-        /// Of its centre of mass before the transom.
-        pub ahead: f64 = 3.1, "centre of mass, ahead" [1.0..=8., unit::CENTIMETRE, 0.05];
+        /// Of the boat without its engines.
+        pub mass: f64 = 3240., "mass without engines" [500.0..=20e3, "kg", 50.];
+        /// Of the centre of that mass over the keel.
+        pub height: f64 = 0.66, "centre without engines, height" [0.0..=3., unit::CENTIMETRE, 0.01];
+        /// Of the centre of that mass before the transom.
+        pub ahead: f64 = 3.68, "centre without engines, ahead" [1.0..=8., unit::CENTIMETRE, 0.05];
+        /// Ballast in the bow holds this share of what larger engines weigh aft of the centre.
+        /// It never weighs more than they do beyond the two that the boat is made with.
+        /// Without it five of 440 kW press the stern under.
+        pub ballast: f64 = 1., "ballast against the engines" [0.0..=1.5, unit::PERCENT, 0.05];
+        /// Of that ballast before the transom.
+        pub bow: f64 = 9.2, "ballast, ahead" [4.0..=9.5, unit::CENTIMETRE, 0.05];
+        /// Of that ballast over the keel. High up it would throw a fast boat over in a turn.
+        pub low: f64 = 0.35, "ballast, height" [0.0..=2., unit::CENTIMETRE, 0.05];
         /// Radius of gyration for pitch and yaw. More makes the bow slower to rise.
-        pub pitches: f64 = 0.27 * FIRST.length, "gyration, pitch" [0.5..=8., unit::CENTIMETRE, 0.05];
+        pub pitches: f64 = 2.22, "gyration without engines, pitch" [0.5..=8., unit::CENTIMETRE, 0.05];
         /// Radius of gyration for roll.
-        pub rolls: f64 = 0.36 * FIRST.beam, "gyration, roll" [0.2..=4., unit::CENTIMETRE, 0.05];
+        pub rolls: f64 = 1.06, "gyration without engines, roll" [0.2..=4., unit::CENTIMETRE, 0.05];
         /// Area of the scuppers, through which water on deck runs off while it stands higher
         /// than the lake.
         pub scuppers: f64 = 0.02, "scuppers" [0.0..=0.5, "m²", 0.005];
@@ -201,13 +219,19 @@ pub const MOST: usize = 6;
 const MADE: f64 = 110e3;
 
 impl Engine {
-    /// How many times as strong it is as the one it is scaled from.
-    fn strength(&self) -> f64 {
-        self.power / MADE
+    /// Those that hang on the transom.
+    pub fn count(&self) -> usize {
+        // A little more than the largest engines have is no reason for another.
+        let need = (self.total / self.most - 1e-6).ceil() as usize;
+        self.number.max(need).clamp(1, MOST)
     }
-    /// How much longer, wider and higher its cowling is.
-    pub(crate) fn size(&self) -> f64 {
-        self.strength().cbrt()
+    /// Power of one of them at its propeller, W.
+    pub fn each(&self) -> f64 {
+        self.total / self.count() as f64
+    }
+    /// How many times as strong one is as the one it is scaled from.
+    fn strength(&self) -> f64 {
+        self.each() / MADE
     }
     /// `like` is the engine that has 110 kW.
     pub(crate) fn make(&self, like: &Make) -> Make {
@@ -224,10 +248,69 @@ impl Engine {
             limit: self.limit,
             ..like.clone()
         }
-        .rated(self.power / GEARS, self.rated)
+        .rated(self.each() / GEARS, self.rated)
     }
 }
 impl Tuning {
+    /// How many times as heavy an engine is as the one it is scaled from. Nobody builds one
+    /// that is heavier than the largest.
+    fn heavy(&self) -> f64 {
+        let most = self.engine.each().min(self.engine.most);
+        (most / MADE).powf(self.mount.heavier)
+    }
+    /// How much longer, wider and higher its cowling is.
+    pub(crate) fn size(&self) -> f64 {
+        self.heavy().cbrt()
+    }
+    /// How one of them hangs.
+    pub(crate) fn hangs(&self) -> Mount {
+        let own = &self.mount;
+        let (heavy, size) = (self.heavy(), self.size());
+        Mount {
+            weight: own.weight * heavy,
+            lever: own.lever * size,
+            inertia: own.inertia * heavy * size * size,
+            relief: own.relief * self.engine.strength(),
+            ..own.clone()
+        }
+    }
+    /// Mass of the engines, their centre in axes of the hull, and what their distance from
+    /// the middle adds to the inertia. They hang at the height of their pins, by assumption.
+    fn engines(&self) -> (f64, DVec3, f64) {
+        let (n, mount) = (self.engine.count(), self.hangs());
+        let wide = (0..n).map(|i| self.place(i).powi(2)).sum::<f64>();
+        let at = dvec3(0., mount.pin, -PIN - mount.back - mount.lever);
+        (n as f64 * mount.weight, at, wide * mount.weight)
+    }
+    /// Mass of the boat with engines and ballast, its centre and the inertia about that.
+    pub(crate) fn weighs(&self) -> (f64, DVec3, DVec3) {
+        let hull = &self.hull;
+        let own = dvec3(0., hull.height, hull.ahead);
+        let ((new, at, wide), (made, was, _)) = (self.engines(), Self::default().engines());
+        // Of the whole as it would be with the two engines alone.
+        let middle = (hull.mass * own + made * was) / (hull.mass + made);
+        let lever = hull.bow - middle.z;
+        let more = (new * (middle.z - at.z) - made * (middle.z - was.z)).max(0.);
+        let ballast = if lever > 0. {
+            (hull.ballast * more / lever).min((new - made).max(0.))
+        } else {
+            0.
+        };
+        let parts = [
+            (hull.mass, own),
+            (new, at),
+            (ballast, dvec3(0., hull.low, hull.bow)),
+        ];
+        let mass = parts.iter().map(|p| p.0).sum::<f64>();
+        let centre = parts.iter().map(|(m, at)| *m * *at).sum::<DVec3>() / mass;
+        let [pitch, roll] = [hull.pitches, hull.rolls].map(|r| hull.mass * r * r);
+        let mut inertia = dvec3(pitch, pitch + wide, roll + wide);
+        for (m, at) in parts {
+            let arm = (at - centre) * (at - centre);
+            inertia += m * dvec3(arm.y + arm.z, arm.z, arm.y);
+        }
+        (mass, centre, inertia)
+    }
     /// Diameter and pitch as they turn in the water.
     pub fn screw(&self) -> [f64; 2] {
         let own = &self.propeller;
@@ -243,11 +326,11 @@ impl Tuning {
     /// How far to port of the middle an engine stands, counted from the outermost one to
     /// port.
     pub(crate) fn place(&self, i: usize) -> f64 {
-        let n = self.engine.number;
+        let n = self.engine.count();
         if n < 2 {
             return 0.;
         }
-        let need = self.screw()[0].max(COWLING * self.engine.size()) + self.mount.gap;
+        let need = self.screw()[0].max(COWLING * self.size()) + self.mount.gap;
         let step = (self.mount.apart / (n - 1) as f64).max(need);
         step * ((n - 1) as f64 / 2. - i as f64)
     }

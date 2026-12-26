@@ -5,7 +5,7 @@ use crate::fin::Fin;
 use crate::hull::Hull;
 use crate::prop::*;
 use crate::shapes::*;
-use crate::tuning::{self, Tuning, Turning};
+use crate::tuning::{Tuning, Turning};
 use crate::vessel::*;
 use glam::{DQuat, DVec3};
 use oxel_ground::burn::{gas::Gas, piston::Make};
@@ -32,6 +32,9 @@ pub fn float(hull: &Hull, mass: f64, centre: DVec3, gyration: [f64; 2]) -> Body 
     body
 }
 
+/// From the transom to the pin of an engine that is not set back, m.
+pub(crate) const PIN: f64 = 0.15;
+
 /// An outboard on the transom, `x` to port of the middle. `below` is how far
 /// its plate lies under the keel line.
 pub fn outboard((make, ratio): (Arc<Make>, f64), prop: Propeller, x: f64, below: f64) -> Drive {
@@ -39,7 +42,7 @@ pub fn outboard((make, ratio): (Arc<Make>, f64), prop: Propeller, x: f64, below:
     // The plate sits a finger's width over the blades.
     let plate = 0.5 * d + 0.03;
     let hub = DVec3::new(x, -below - plate, -0.45);
-    let pivot = DVec3::new(x, 0.3, -0.15);
+    let pivot = DVec3::new(x, 0.3, -PIN);
     let chord = 0.65 * d;
     // From the plate down to the end of the skeg, with a gearcase as thick as
     // its bevel gear.
@@ -162,7 +165,8 @@ pub fn first_drives(tuning: &Tuning) -> Vec<Drive> {
     } = tuning;
     let make = Arc::new(engine.make(&F150));
     let [diameter, pitch] = tuning.screw();
-    let n = engine.number;
+    let n = engine.count();
+    let hangs = tuning.hangs();
     let drive = |i: usize| {
         let mut prop = wageningen(diameter, propeller.blades, propeller.area, pitch / diameter);
         prop.law = propeller.law;
@@ -181,7 +185,8 @@ pub fn first_drives(tuning: &Tuning) -> Vec<Drive> {
         drive.pivot.y = mount.pin;
         // As heavy as one of the same shape.
         drive.shaft *= (diameter / FIRST_PROPELLER).powi(5);
-        drive.mount = mount.clone();
+        drive.mount = hangs.clone();
+        drive.size = tuning.size();
         (drive.gears, drive.oil, drive.hot) = (engine.gears, engine.oil, engine.exhaust);
         drive.rates = [helm.opens, helm.closes];
         drive.shifts = helm.shift;
@@ -191,8 +196,9 @@ pub fn first_drives(tuning: &Tuning) -> Vec<Drive> {
     (0..n).map(drive).collect()
 }
 /// Puts weight, size and drag of the hull in, wherever the boat is.
-pub fn first_hull(boat: &mut Vessel, tuning: &tuning::Hull) {
-    let centre = DVec3::new(0., tuning.height, tuning.ahead);
+pub fn first_hull(boat: &mut Vessel, tuning: &Tuning) {
+    let (mass, centre, inertia) = tuning.weighs();
+    let tuning = &tuning.hull;
     let by = boat.body.turn * (centre - boat.centre);
     boat.body.at += by;
     // Every other point goes on as it did, and so do its waves.
@@ -201,9 +207,7 @@ pub fn first_hull(boat: &mut Vessel, tuning: &tuning::Hull) {
         p.shift(by);
     }
     boat.centre = centre;
-    boat.body.mass = tuning.mass;
-    let [pitch, roll] = [tuning.pitches, tuning.rolls].map(|r| tuning.mass * r * r);
-    boat.body.inertia = DVec3::new(pitch, pitch, roll);
+    (boat.body.mass, boat.body.inertia) = (mass, inertia);
     (boat.hull.rough, boat.hull.law) = (tuning.rough, tuning.law);
     boat.wind = [tuning.air, tuning.abeam];
     boat.wells
@@ -212,17 +216,22 @@ pub fn first_hull(boat: &mut Vessel, tuning: &tuning::Hull) {
 }
 pub fn first(loaded: bool) -> Vessel {
     let hull = FIRST.hull(24).painted();
-    let own = tuning::Hull::default();
-    let (light, truck) = (own.mass, 1650.);
+    let tuning = Tuning::default();
+    let ((light, own, inertia), truck) = (tuning.weighs(), 1650.);
     // Empty, the engines and the wheelhouse aft draw the centre back. The
     // truck stands with its own centre 5 m from the transom.
     let mass = light + if loaded { truck } else { 0. };
     let mix = |own: f64, cargo: f64| (own * light + cargo * (mass - light)) / mass;
-    let centre = DVec3::new(0., mix(own.height, 1.15), mix(own.ahead, 4.7));
-    let body = float(&hull, mass, centre, [own.pitches, own.rolls]);
+    let centre = DVec3::new(0., mix(own.y, 1.15), mix(own.z, 4.7));
+    let body = float(
+        &hull,
+        mass,
+        centre,
+        [inertia.x, inertia.z].map(|i| (i / light).sqrt()),
+    );
     let mut boat = Vessel::new(body, hull, centre);
-    boat.drives = first_drives(&Tuning::default());
-    boat.wind = [own.air, own.abeam];
+    boat.drives = first_drives(&tuning);
+    boat.wind = [tuning.hull.air, tuning.hull.abeam];
     boat.wells = vec![Well {
         back: 0.3,
         front: 8.6,
@@ -230,7 +239,7 @@ pub fn first(loaded: bool) -> Vessel {
         floor: 0.45,
         rim: 1.15,
         volume: 0.,
-        drains: own.scuppers,
+        drains: tuning.hull.scuppers,
     }];
     boat
 }

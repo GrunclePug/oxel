@@ -49,6 +49,8 @@ pub struct Drive {
     pub plate: [f64; 2],
     /// How the leg hangs, with its weight and drag.
     pub mount: Mount,
+    /// How many times as long, wide and high its cowling is as that of 110 kW.
+    pub size: f64,
     /// Share of the torque that comes through the gear.
     pub gears: f64,
     /// Drag of the oil on a shaft that nothing drives, N m.
@@ -228,6 +230,7 @@ impl Drive {
             front: 0.,
             plate: [0.; 2],
             mount: Mount::default(),
+            size: 1.,
             gears: GEARS,
             oil: engine.oil,
             hot: engine.exhaust,
@@ -264,6 +267,7 @@ impl Drive {
             front: self.front,
             plate: self.plate,
             mount: self.mount,
+            size: self.size,
             gears: self.gears,
             oil: self.oil,
             hot: self.hot,

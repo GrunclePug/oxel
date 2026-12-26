@@ -240,7 +240,7 @@ fn solid(boat: &Vessel) -> Pieces {
     for d in &boat.drives {
         let pin = d.pivot - centre;
         let (low, high) = (place([-24, 5, -55]), place([24, 80, 0]));
-        open.push([low, high].map(|end| pin + (end + centre) * look::size(d)));
+        open.push([low, high].map(|end| pin + (end + centre) * d.size));
         let mut arm = [place([-30, 16, 0]), place([30, 66, 0])];
         arm.iter_mut().for_each(|end| end.x += d.pivot.x);
         arm[0].z = pin.z;

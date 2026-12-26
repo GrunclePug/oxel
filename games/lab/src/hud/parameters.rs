@@ -134,7 +134,7 @@ fn capital(name: &str) -> String {
         .map(|c| c.to_uppercase().chain(letters).collect())
         .unwrap_or_default()
 }
-/// `boat/engine/power` as people read it.
+/// `boat/engine/total power` as people read it.
 fn crumbs(path: &str) -> String {
     path.split('/')
         .map(capital)

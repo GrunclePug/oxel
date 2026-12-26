@@ -33,6 +33,7 @@ Read by: **full**, **part**, **abstract** (or a search result only), or **not re
 | Lotovskyi, Moreira and Teixeira, Ocean Engineering 342, 123111, CC BY | 2025 | KVLCC2 and its turning circle by MARIN | part |
 | Yamaha, performance bulletins (Warrior V198 DC with F225, 2019, and three others) | 2011–2025 | Speed and fuel against engine speed. Yamaha calls them approximate | full |
 | Yamaha, [V MAX SHO](https://yamahaoutboards.com/outboards/v-max-sho/v-max-4-2l), fact sheets of the F150 (2023) and F225 (2026), [115 to 30 hp](https://yamahaoutboards.com/outboards/115-30-hp/70-30-hp) | 2023–2026 | Size, cylinders, compression, gear and power of four outboards. The engine itself is that of `oxel-burn` | part |
+| Mercury Marine, [V12 Verado 600 hp](https://www.mercurymarine.com/en/us/v12/), and [its weight of 1260 lb](https://www.thefisherman.com/article/product-spotlight-mercury-600-verado-v12-outboard/) | 2021 | Power and weight of the strongest outboard that is sold: 447 kW and 572 kg | part |
 
 ## Hull
 
