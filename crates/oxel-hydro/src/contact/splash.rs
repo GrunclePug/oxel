@@ -72,7 +72,7 @@ const TONGUE_M: f64 = 0.05;
 /// Share of the soil that a tyre has just stirred up which the splash takes along, by
 /// assumption. Water piles up and leaves before the tread reaches the bed, so spray
 /// from clear water over sand is white.
-const SOILED: f64 = 0.1;
+const SOILED: f64 = 0.18;
 /// Width in m of the parts of that wave that go their own way, by assumption.
 const TORN_M: f64 = 0.3;
 /// Longest patch in m that leaves in one piece. The foot of a wave that runs far
