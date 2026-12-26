@@ -248,6 +248,7 @@ impl Bubble {
             self.world.remove_collider(part);
         }
         self.members.retain(|m| *m != slot);
+        self.strangers.retain(|m| *m != slot);
         self.forget(slot);
     }
     pub fn wake(&mut self) {
@@ -538,6 +539,12 @@ impl Bubble {
             }
         }
         self.awake = awake;
+    }
+    /// Those whose ground and water it listens to.
+    #[cfg(test)]
+    pub fn watches(&self) -> impl Iterator<Item = Slot> {
+        let sleepers = self.watch.values().flat_map(|w| w.sleepers.iter().copied());
+        self.beds.keys().copied().chain(sleepers)
     }
     fn body(&self, entries: &Entries, slot: Slot) -> &engine::RigidBody {
         &self.world.bodies[entries.get(slot).expect("every member has an entry").handle]

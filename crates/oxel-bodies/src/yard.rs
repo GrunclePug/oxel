@@ -733,3 +733,58 @@ fn joint_load(joint: &engine::ImpulseJoint, dt: f64) -> (f64, f64) {
 pub(crate) fn place(at: Vec3, origin: Location) -> Location {
     origin.translated(at)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Bodies, Shape};
+    use oxel_ground::{Brush, Column, Domain, Tool};
+    use oxel_systems::Slot;
+
+    /// Two pairs 80 m apart are one bubble for as long as a joint ties them, and two again
+    /// before the next tick. The one that sleeps through all of it belongs to one of them
+    /// only, or the other one goes on asking for it when it has long left.
+    #[test]
+    fn a_sleeper_that_moves_on_at_once_is_forgotten() {
+        let soil = |_: [f64; 2]| Column {
+            soil: [0., 0.4, 0., 0.],
+            ..Column::default()
+        };
+        let mut world = Domain::new_box(soil, [[-3., -3.], [90., 3.]]);
+        let bodies = Bodies::join(&mut world);
+        let start = world.sample(Location::ZERO).height;
+        let wood = Solid::new(Shape::cuboid([0.3; 3]), 400.);
+        let [a, sleeper, b, _, _]: [Slot; 5] = [0., 2., 80., 82., 84.].map(|x| {
+            let at = Location::new(x, start + 0.301, 0.);
+            bodies.add(&mut world, wood.clone(), Pose::at(at))
+        });
+        let run = |world: &mut Domain, ticks: usize| {
+            (0..ticks).for_each(|_| {
+                world.step_empty(1. / 60., Location::ZERO);
+            });
+        };
+        run(&mut world, 300);
+        assert!(bodies.rests(&world, sleeper));
+        let link = bodies.link(&mut world, a, b, Joint::ball([0.; 3], [-80., 0., 0.]));
+        bodies.unlink(&mut world, link);
+        world.graph_mut().edit(&bodies.yard).since = 3.;
+        run(&mut world, 1);
+        let yard = world.graph().look(&bodies.yard);
+        assert_eq!(yard.bubbles.len(), 2);
+        for bubble in yard.bubbles.values() {
+            assert!(bubble.watches().all(|slot| bubble.members.contains(&slot)));
+        }
+        drop(yard);
+        bodies.remove(&mut world, sleeper);
+        for x in [80., 82., 84.] {
+            let brush = Brush {
+                tool: Tool::Excavate,
+                radius: 0.8,
+                strength: 1.,
+                ..Brush::default()
+            };
+            world.brush(Location::new(x, start, 0.), brush, 0.5);
+        }
+        run(&mut world, 5);
+    }
+}
