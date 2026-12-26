@@ -226,7 +226,7 @@ impl Casters {
         self.moves.clear();
         self.moves.push(Mat4::IDENTITY);
     }
-    /// See `RAY_MOVES` in `shelter.wgsl` for `with`, and `RAY_PLANT` in `sun_rays.wgsl`.
+    /// See `RAY_MOVES` in `shelter.wgsl` for `with`, and `RAY_IS_GROUND` in `sun_rays.wgsl`.
     fn put(&mut self, shape: &Caster, at: &Affine3A, with: u32, mask: u8) {
         let [x, y, z] = [0, 1, 2].map(|k| Mat4::from(*at).row(k).to_array());
         let rows = std::array::from_fn(|i| [x, y, z][i / 4][i % 4]);
@@ -238,6 +238,9 @@ impl Casters {
 /// What a ray may ask for, as in `rays.wgsl`.
 const GROUND: u8 = 1;
 const THINGS: u8 = 254;
+/// What a shape is. The bits below are for its moves, or for the number of the piece of the
+/// ground where its vertices begin.
+const IS_GROUND: u32 = 1 << 23;
 const IS_PLANT: u32 = 1 << 22;
 /// Things that move, at most. More of them count as if they stood still.
 pub(crate) const MOVES: usize = 1024;
@@ -262,15 +265,11 @@ struct Shown {
     /// How far it is from the observer, where that says how far it has turned, in steps too
     /// small to see.
     away: Option<[i32; 2]>,
-    /// Which bit of the weather it has got, while land takes that in turns and the picture is
-    /// ahead of them.
-    weather: Option<i64>,
+    /// Which step of the weather it has got, while the picture is ahead of the land.
+    weather: i64,
 }
-/// Seconds of the sky in such a bit. The most snow that falls, 10 cm in an hour, is
-/// 2 mm in one.
-const BIT: f64 = 60.;
 impl Shown {
-    fn of(p: &Piece, ages: &[u32], clock: Option<f64>) -> Self {
+    fn of(p: &Piece, ages: &[u32], weather: f64) -> Self {
         let long = QUADS as f32;
         let nearest = p
             .away
@@ -297,7 +296,7 @@ impl Shown {
             away: (begun && nearest < start + band)
                 .then(|| p.away.map(|a| (32. * a / band).round() as i32)),
             // Each piece at another moment, or all would take a new shape in one frame.
-            weather: clock.map(|t| (t / BIT + 0.618 * f64::from(p.slot)).floor() as i64),
+            weather: (weather + 0.618 * f64::from(p.slot)).floor() as i64,
         }
     }
 }
@@ -342,7 +341,9 @@ pub(crate) struct Layer<'a> {
     pub ground: &'a BindGroup,
     pub mesh: &'a Mesh,
     /// See [`Weathered::ahead`](crate::weathered::Weathered::ahead).
-    pub clock: Option<f64>,
+    pub weather: f64,
+    /// Of the look, which gives the ground its colours.
+    pub tuning: [[f32; 4]; 8],
 }
 /// The pieces to lay, and where their vertices go.
 pub(crate) fn laid_layout(device: &Device) -> BindGroupLayout {
@@ -371,7 +372,7 @@ pub(crate) struct Rays {
     filled: usize,
     ground: Vec<Laid>,
     faces: Buffer,
-    /// Where each vertex of the ground shows, from the corner of its piece.
+    /// Where each vertex of the ground shows, from the corner of its piece, and its mean colour.
     places: Option<Buffer>,
     turning: Option<Turning>,
     /// Triangles of so many pieces in a row as those have room for.
@@ -381,6 +382,7 @@ pub(crate) struct Rays {
     pieces: Stream,
     /// Which ground it has, and how often the vertices of each piece have changed.
     last: Last,
+    tuning: [[f32; 4]; 8],
     ages: Vec<u32>,
 }
 
@@ -428,6 +430,7 @@ impl Rays {
             anew: Vec::new(),
             pieces: Stream::new(&gpu.device, "Pieces for rays", BufferUsages::STORAGE),
             last: Last::default(),
+            tuning: Default::default(),
             ages: Vec::new(),
         };
         // A shader may not even look at one that was never built.
@@ -457,9 +460,17 @@ impl Rays {
     pub fn tlas(&self) -> &Tlas {
         &self.tlas
     }
+    /// The vertices of the ground as `LaidPost` in `frame.wgsl` has them, after [`Self::lay`].
+    pub fn laid(&self) -> &Buffer {
+        self.places.as_ref().expect("laid before")
+    }
     /// The same without anything in it.
     pub fn nothing(&self) -> &Tlas {
         &self.nothing
+    }
+    /// Lay all of the ground again: it has other colours.
+    pub fn forget(&mut self) {
+        self.last = Last::default();
     }
     /// The ground as it is drawn, also where a piece turns into a coarser one: a shape that
     /// goes over to the next at once would throw another shadow from one frame to the next.
@@ -476,6 +487,9 @@ impl Rays {
     ) {
         let mesh = layer.mesh;
         let count = mesh.vertices.len() / POSTS;
+        if std::mem::replace(&mut self.tuning, layer.tuning) != layer.tuning {
+            self.forget();
+        }
         let changes = self.last.step(mesh);
         if self.ground.len() != count {
             let places = gpu.device.create_buffer(&BufferDescriptor {
@@ -553,7 +567,7 @@ impl Rays {
             .iter()
             .filter(|p| p.quarters != 0 && (eyes.shows(p, BESIDE) || eyes.shaded_by(p, down, low)))
         {
-            let shown = Shown::of(piece, &self.ages, layer.clock);
+            let shown = Shown::of(piece, &self.ages, layer.weather);
             if shown.away.is_some() && shown.quarters == 0b1111 && turning.pieces.len() < TURNING {
                 self.anew
                     .push(Placed::to(piece, count + turning.pieces.len()));
@@ -572,7 +586,7 @@ impl Rays {
             self.casters.put(
                 &laid.caster,
                 &Affine3A::from_translation(Vec3::new(x, 0., z)),
-                0,
+                IS_GROUND | piece.slot,
                 GROUND,
             );
         }
@@ -589,7 +603,12 @@ impl Rays {
                 caster.size.index_count = Some((pieces.len() * FACES) as u32);
                 self.casters.builds.push((caster.clone(), 0));
             }
-            self.casters.put(caster, &Affine3A::IDENTITY, 0, GROUND);
+            self.casters.put(
+                caster,
+                &Affine3A::IDENTITY,
+                IS_GROUND | count as u32,
+                GROUND,
+            );
         }
         let Some(places) = self.places.as_ref().filter(|_| !self.anew.is_empty()) else {
             return;

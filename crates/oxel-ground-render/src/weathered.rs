@@ -63,10 +63,17 @@ impl Weathered {
     pub fn block(&self) -> [Vec4; BLOCK] {
         self.block
     }
-    /// The moment of the sky that the picture shows, where that moves the ground on from what
-    /// its vertices say.
-    pub fn ahead(&self) -> Option<f64> {
-        (self.block[0].w > 1.).then(|| f64::from(self.block[2].x))
+    /// How far the weather moves the ground on from what its vertices say, in steps that are too
+    /// small to see. Under the sky one is a minute: the most snow that falls, 10 cm in an hour, is
+    /// 2 mm in that. In rain by hand, and while single drops
+    /// wet it, one is a small part of the way from dry to wet.
+    pub fn ahead(&self) -> f64 {
+        let sky = if self.block[0].w > 1. {
+            f64::from(self.block[2].x) / 60.
+        } else {
+            0.
+        };
+        sky + 32. * f64::from(self.block[2].y + self.block[2].w)
     }
     pub fn follow(&mut self, gpu: &Gpu, lately: &Lately) {
         let mut block = [Vec4::ZERO; BLOCK];

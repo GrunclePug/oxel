@@ -1,5 +1,6 @@
-// How much of the light of the sky gets to each place that shows, found by rays into the
-// scene. It is a factor on that light: one in the open, less under a truck or below a wall.
+// How much of the light of the sky gets to each place that shows, and what comes back from the
+// ground and from things instead, found by rays into the scene. It is a factor on that light: one
+// in the open, less under a truck or below a wall, more beside snow in the sun.
 // A few rays go out from every other pixel along each side. What they find is kept from
 // frame to frame where the same place shows again, and smoothed over neighbours that lie in
 // one plane. The last pass brings it back to all pixels, where the samples become one.
@@ -18,6 +19,7 @@ struct Shelter {
 @group(1) @binding(4) var<uniform> shelter:Shelter;
 /// How each thing moved since the last frame, from here to there.
 @group(1) @binding(5) var<storage,read> moves:array<mat4x4f>;
+@group(2) @binding(0) var<storage,read> laid:array<LaidPost>;
 
 struct ShelterAt { @builtin(position) clip:vec4f }
 @vertex fn shelter_vs(@builtin(vertex_index) i:u32)->ShelterAt {
@@ -98,8 +100,7 @@ fn open_from(way:vec3f)->vec3f {
 /// Rays go so far. Hills beyond hide little of the sky.
 const SHELTER_FAR=60.;
 const SHELTER_RAYS=2u;
-/// Share of the light of the sky that something in the way sends back instead, as matt soil
-/// or paint does.
+/// Share of the light that a thing sends back which does not show, as matt paint does.
 const SENT_BACK=0.16;
 /// What each shape has with it, see `Casters::put` in `rays.rs`.
 const RAY_MOVES=1023u;
@@ -141,14 +142,44 @@ struct Sheltered { @location(0) light:vec4f, @location(1) place:vec2u }
     let sides=ray_sides(n);
     let whole=max(irradiance_term(incident_uv(n),0).rgb*0.318309886,vec3f(1e-9));
     var lost=vec3f(0.);
-    for(var i=0u;i<SHELTER_RAYS;i++) {
-        let dice=shelter_dice(cell,(shelter.beat%4096u)*SHELTER_RAYS+i);
-        let turn=6.2831853*dice.x;
-        let wide=sqrt(dice.y);
-        let way=normalize(sides[0]*(wide*cos(turn))+sides[1]*(wide*sin(turn))+n*sqrt(max(1.-dice.y,1e-4)));
-        // The table of the sky holds the light of level ground already.
-        let what=ray_group(i32(shelter.beat+i))|select(RAY_GROUND,0u,way.y<=0.);
-        if ray_meets(from_p,way,0.,SHELTER_FAR,what,RAY_OUT)!=0u { lost+=(1.-SENT_BACK)*open_from(way); }
+    // Each goes out, and where it meets something a second one asks from there whether the sun
+    // gets to it. All in one loop, since each place in a shader that sends rays makes all of
+    // it slower.
+    var i=0u;
+    var way=vec3f(0.);
+    var met=vec3f(0.);
+    var sends=SentBack(vec3f(0.),vec3f(0.));
+    var asks_sun=false;
+    for(var sent=0u;sent<2u*SHELTER_RAYS && i<SHELTER_RAYS;sent++) {
+        if !asks_sun {
+            let dice=shelter_dice(cell,(shelter.beat%4096u)*SHELTER_RAYS+i);
+            let turn=6.2831853*dice.x;
+            let wide=sqrt(dice.y);
+            way=normalize(sides[0]*(wide*cos(turn))+sides[1]*(wide*sin(turn))+n*sqrt(max(1.-dice.y,1e-4)));
+        }
+        let hit=ray_hit(select(from_p,met,asks_sun),select(way,frame.sun.xyz,asks_sun),select(SHELTER_FAR,4e4,asks_sun),
+            RAY_GROUND|select(ray_group(i32(shelter.beat+i)),RAY_THINGS,asks_sun));
+        let meets=hit.kind!=RAY_QUERY_INTERSECTION_NONE;
+        var done=true;
+        if asks_sun {
+            lost+=open_from(way)-sends.sky-select(sends.sun,vec3f(0.),meets);
+            asks_sun=false;
+        } else if meets {
+            met=from_p+way*hit.t;
+            // The picture has the colours of things, but only while they show. The ground has
+            // its own.
+            var shown=vec4f(0.);
+            if (hit.instance_custom_data&RAY_IS_GROUND)==0u { shown=shows_at(met,way); }
+            if shown.a>0. {
+                lost+=open_from(way)-shown.rgb;
+            } else {
+                sends=sent_back(hit);
+                met-=way*(0.01+1e-3*hit.t);
+                asks_sun=true;
+                done=false;
+            }
+        }
+        if done { i++; }
     }
     let now=1.-lost/(f32(SHELTER_RAYS)*whole);
 
@@ -196,6 +227,42 @@ struct Sheltered { @location(0) light:vec4f, @location(1) place:vec2u }
     }
     count=min(count,shelter.keep-1.)+1.;
     return Sheltered(vec4f(mix(before,now,1./count),count),packed(spot));
+}
+/// The most light that something matt and white sends back.
+fn white()->vec3f { return 0.318309886*(frame.ambient.rgb+frame.insolation.rgb*(frame.sun.w*frame.ambient.w)); }
+/// What a place sends back that does not show, by whether the sun gets there: a thing that turns
+/// any side to the sky and to the sun, or the ground with its slope and mean colour.
+struct SentBack { sky:vec3f, sun:vec3f }
+fn sent_back(hit:RayIntersection)->SentBack {
+    let sun=frame.insolation.rgb*frame.ambient.w;
+    let what=hit.instance_custom_data;
+    if (what&RAY_IS_GROUND)==0u { return SentBack(0.318309886*SENT_BACK*0.5*frame.ambient.rgb,0.318309886*SENT_BACK*0.25*sun); }
+    // Two triangles for each of 16 by 16 squares, and 17 by 17 vertices.
+    let square=(hit.primitive_index>>1u)&255u;
+    let at=((what&RAY_PIECE)+(hit.primitive_index>>9u))*289u+(square>>4u)*17u+(square&15u);
+    let first=laid[at];
+    let across=laid[at+18u].p-first.p;
+    let beside=laid[at+select(17u,1u,(hit.primitive_index&1u)==1u)].p-first.p;
+    var n=cross(across,beside);
+    n*=select(-1.,1.,n.y>0.)*inverseSqrt(max(dot(n,n),1e-20));
+    let root=unpack4x8unorm(first.colour).rgb;
+    let matt=0.318309886*root*root;
+    return SentBack(matt*(0.5+0.5*n.y)*frame.ambient.rgb,matt*max(dot(n,frame.sun.xyz),0.)*sun);
+}
+/// The light of a place in the picture that is just being drawn, where that place shows, and
+/// from the side that the ray came `way` to. A thin wall is bright on one side alone.
+fn shows_at(p:vec3f, way:vec3f)->vec4f {
+    let c=frame.view_proj*vec4f(p,1.);
+    if c.w<=0. { return vec4f(0.); }
+    let uv=c.xy/c.w*vec2f(0.5,-0.5)+0.5;
+    if any(uv<=vec2f(0.)) || any(uv>=vec2f(1.)) { return vec4f(0.); }
+    let pixel=vec2i(uv*frame.viewport.xy);
+    let deep=deep_at(pixel);
+    if abs(deep-c.w)>0.03+0.02*c.w { return vec4f(0.); }
+    let there=pixel_place(pixel,deep);
+    let level=cross(along_surface(there,pixel,deep,vec2i(0,1)),along_surface(there,pixel,deep,vec2i(1,0)));
+    if dot(level,way)*dot(level,frame.eye.xyz-there)>0. { return vec4f(0.); }
+    return vec4f(min(textureLoad(many,pixel,0).rgb,white()),1.);
 }
 /// Whether a place on the ground is so close to the first occluder that its shade moves along.
 fn carried_by_first(p:vec3f)->bool {

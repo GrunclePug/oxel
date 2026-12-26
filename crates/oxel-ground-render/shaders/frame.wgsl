@@ -109,6 +109,8 @@ fn rotate_frame(v:vec3f, q:vec4f)->vec3f {
     let t=2.*cross(q.xyz,v);
     return v + q.w*t + cross(q.xyz,t);
 }
+/// A vertex of the ground as rays meet it: where, and its mean colour, see `laid_cs`.
+struct LaidPost { p:vec3f, colour:u32 }
 /// Loose bodies and drops end this many metres ahead of the eye. One of them would
 /// fill the picture.
 const LOOSE_NEAR=0.09;

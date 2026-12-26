@@ -702,6 +702,9 @@ impl Renderer {
         })?;
         self.pipelines = pipelines;
         self.screen.shelter = None;
+        if let Some(rays) = &mut self.rays {
+            rays.forget();
+        }
         if rays && self.shelter.is_none() {
             self.shelter = Some(shelter::Shelter::new(gpu, &self.layouts.scene));
         }
@@ -984,7 +987,8 @@ impl Renderer {
                 scene: &self.plain,
                 ground: self.ground.group(),
                 mesh: s.mesh,
-                clock: self.weathered.ahead(),
+                weather: self.weathered.ahead(),
+                tuning: self.style.tuning,
             };
             rays.lay(
                 gpu,
@@ -1034,7 +1038,7 @@ impl Renderer {
                 };
                 finds = kept.finds(paused, rests);
                 if finds {
-                    shelter.follow(gpu, kept, rays.moves(), &moment);
+                    shelter.follow(gpu, kept, rays.moves(), rays.laid(), &moment);
                 }
             }
         }

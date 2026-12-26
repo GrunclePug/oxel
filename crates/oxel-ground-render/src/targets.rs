@@ -15,6 +15,11 @@ pub fn scene_layout(gpu: &Gpu) -> BindGroupLayout {
         visibility: ShaderStages::VERTEX_FRAGMENT | ShaderStages::COMPUTE,
         ..entry
     };
+    // So is the ground once for each vertex, for rays that meet it.
+    let coloured = |entry| BindGroupLayoutEntry {
+        visibility: ShaderStages::FRAGMENT | ShaderStages::COMPUTE,
+        ..entry
+    };
     let rays = BindGroupLayoutEntry {
         binding: 25,
         visibility: ShaderStages::FRAGMENT,
@@ -31,25 +36,25 @@ pub fn scene_layout(gpu: &Gpu) -> BindGroupLayout {
             TextureViewDimension::D2Array,
         )),
         everywhere(sampler_entry(2, SamplerBindingType::Comparison)),
-        texture_entry(3, FLOAT, TextureViewDimension::D2Array),
+        coloured(texture_entry(3, FLOAT, TextureViewDimension::D2Array)),
         everywhere(sampler_entry(4, SamplerBindingType::Filtering)),
-        texture_entry(5, FLOAT, TextureViewDimension::D2),
+        coloured(texture_entry(5, FLOAT, TextureViewDimension::D2)),
         everywhere(sampler_entry(6, SamplerBindingType::Filtering)),
         everywhere(texture_entry(8, FLOAT, TextureViewDimension::D2Array)),
         everywhere(texture_entry(9, FLOAT, TextureViewDimension::D3)),
         everywhere(texture_entry(10, FLOAT, TextureViewDimension::D2Array)),
         everywhere(texture_entry(11, FLOAT, TextureViewDimension::D3)),
-        texture_entry(13, FLOAT, TextureViewDimension::D2),
+        coloured(texture_entry(13, FLOAT, TextureViewDimension::D2)),
         everywhere(texture_entry(14, FLOAT, TextureViewDimension::D2Array)),
         everywhere(texture_entry(15, FLOAT, TextureViewDimension::D2Array)),
-        texture_entry(16, FLOAT, TextureViewDimension::D2Array),
-        texture_entry(17, FLOAT, TextureViewDimension::D2),
+        coloured(texture_entry(16, FLOAT, TextureViewDimension::D2Array)),
+        coloured(texture_entry(17, FLOAT, TextureViewDimension::D2)),
         everywhere(texture_entry(18, FLOAT, TextureViewDimension::D2Array)),
         everywhere(texture_entry(19, FLOAT, TextureViewDimension::D2Array)),
         everywhere(texture_entry(20, FLOAT, TextureViewDimension::D2Array)),
         everywhere(texture_entry(21, FLOAT, TextureViewDimension::D2Array)),
         super::weathered::entry(22),
-        texture_entry(23, FLOAT, TextureViewDimension::D2Array),
+        coloured(texture_entry(23, FLOAT, TextureViewDimension::D2Array)),
         everywhere(texture_entry(24, FLOAT, TextureViewDimension::D2Array)),
         rays,
     ];

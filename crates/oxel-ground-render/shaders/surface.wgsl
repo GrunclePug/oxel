@@ -381,6 +381,11 @@ fn ground_at(s:Land)->Ground {
     let sx=dpdx(s.snow.xy);
     let sy=dpdy(s.snow.xy);
     g.snow_fit=chart_fit(vec3f(sx.x,0.,sx.y),vec3f(sy.x,0.,sy.y),flat_x,flat_y,vec3f(0.,1.,0.),facing);
+    return rained_on(g);
+}
+/// The same with the drops of rain that have just fallen there.
+fn rained_on(dry:Ground)->Ground {
+    var g=dry;
     g.rained=drops_spot(g.p,g.pixel);
     if g.rained>0. {
         g.fills=max(g.wet,mix(1.,rain_fills(g.mineral,g.packed),g.soil));
@@ -464,21 +469,6 @@ struct PrintedGbuf {
 }
 @vertex fn ground_shadow(c:PostCorner) -> @builtin(position) vec4f {
     return shadow_clip(weathered(post_of(c)).point.xyz);
-}
-
-/// Pieces of the ground that rays need anew, as the vertex buffer has them, and with them where
-/// they go in `laid_places`.
-struct LaidPiece { place:vec4f, away:vec4f, ids:vec4u }
-@group(1) @binding(4) var<storage,read> laid_pieces:array<LaidPiece>;
-/// Where each vertex of each piece shows. Those of a piece that lies in its own place are from
-/// its corner, all others from the anchor.
-@group(1) @binding(5) var<storage,read_write> laid_places:array<vec4f>;
-@compute @workgroup_size(17) fn laid_cs(@builtin(global_invocation_id) id:vec3u) {
-    let c=laid_pieces[id.y];
-    let goes=u32(c.place.w);
-    let p=weathered(post_of(PostCorner(id.x,c.place,c.away,c.ids))).point.xyz;
-    let corner=select(vec3f(0.),vec3f(c.place.x,0.,c.place.y),goes==c.ids.x);
-    laid_places[goes*289u+id.x]=vec4f(p-corner,1.);
 }
 
 struct Wet {

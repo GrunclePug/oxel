@@ -1193,40 +1193,70 @@ fn trench() -> Domain {
         ..Column::default()
     })
 }
-/// The floor of such a trench sees sin 45 degrees of an even sky, and its walls send some
-/// light back.
+/// Linear light of a colour in a picture.
+fn linear(c: u8) -> f64 {
+    ((f64::from(c) / 255. + 0.055) / 1.055).powf(2.4)
+}
+/// Matt ground in the light that gets there, and what `finish` makes of the picture.
+fn matt(colour: [f64; 3], finish: &str) -> Style {
+    let [r, g, b] = colour;
+    Style {
+        name: "Matt".into(),
+        light: "fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f { return 0.318309886*m.albedo*(env+sun*max(dot(n,frame.sun.xyz),0.)*frame.insolation.rgb); }".into(),
+        ground: format!("fn style_ground(g:Ground)->Material {{ return material(vec3f({r},{g},{b}),1.,0.,g.n); }}").into(),
+        air: "fn style_air(p:vec3f,c:vec3f)->vec3f { return c; }".into(),
+        finish: format!("fn style_finish(uv:vec2f)->vec3f {{ {finish} }}").into(),
+        ..Style::natural()
+    }
+}
+/// The floor of a red trench sees some of the sky. The sun shines on one of the walls, on all of
+/// it or only high up, and both walls send light back. That comes out the same whether they are
+/// in the picture or beside it.
 #[test]
-fn the_sky_reaches_a_floor_by_as_much_as_it_sees() {
+fn a_floor_gets_light_from_the_sky_and_from_sunlit_walls() {
     let Some(mut stage) = Stage::new() else {
         return;
     };
     let [false, true] = stage.ways()[..] else {
         return;
     };
-    stage.world = trench();
-    let sky = Style {
-        name: "Light of the sky".into(),
-        light: "fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f { return 0.5*env/irradiance_term(incident_uv(vec3f(0.,1.,0.)),0).rgb; }".into(),
-        ground: "fn style_ground(g:Ground)->Material { return material(vec3f(0.5),1.,0.,g.n); }".into(),
-        air: "fn style_air(p:vec3f,c:vec3f)->vec3f { return c; }".into(),
-        finish: "fn style_finish(uv:vec2f)->vec3f { return behind_at(uv); }".into(),
-        ..Style::natural()
-    };
-    stage.renderer.set_style(&stage.gpu, sky, &mut ()).unwrap();
-    stage.renderer.set_sun(
-        &stage.gpu,
-        Sun {
-            azimuth: 0.,
-            elevation: 60.,
-        },
-    );
+    stage.world = Domain::new_empty(|[x, _]: [f64; 2]| Column {
+        height: 4. * ((x.abs() - 3.8) / 0.4).clamp(0., 1.),
+        ..Column::default()
+    });
     stage.rays = true;
-    let mut seen = |x: f64| {
+    let red = [0.5, 0.2, 0.1];
+    // Of the middle of the picture: the mean of each colour, and how far the worst pixel is from it.
+    let of = |image: &image::RgbaImage| {
+        let all: Vec<_> = (0..40 * 40)
+            .map(|i| image.get_pixel(220 + i % 40, 115 + i / 40).0.map(linear))
+            .collect();
+        let mean: [f64; 3] =
+            std::array::from_fn(|k| all.iter().map(|v| v[k]).sum::<f64>() / all.len() as f64);
+        (
+            mean,
+            all.iter()
+                .map(|v| (v[1] / mean[1] - 1.).abs())
+                .fold(0., f64::max),
+        )
+    };
+    let mut seen = |elevation: f32, finish: &str, [x, high]: [f64; 2], range: f64| {
+        stage.renderer.set_sun(
+            &stage.gpu,
+            Sun {
+                azimuth: 90.,
+                elevation,
+            },
+        );
+        stage
+            .renderer
+            .set_style(&stage.gpu, matt(red, finish), &mut ())
+            .unwrap();
         let camera = Orbit {
-            target: Location::new(x, if x == 0. { 1. } else { 5. }, 0.),
+            target: Location::new(x, high, 0.),
             yaw: 0.,
             pitch: 1.5,
-            range: 3.,
+            range,
             following: false,
             align: false,
             glance: 0.,
@@ -1237,46 +1267,265 @@ fn the_sky_reaches_a_floor_by_as_much_as_it_sees() {
                 stage.seen(&camera, SIZE, &[]).unwrap()
             })
             .collect();
-        let light = |c: u8| ((f64::from(c) / 255. + 0.055) / 1.055).powf(2.4);
-        // Of the middle: the mean, and how far the worst pixel is from it.
-        let of = |image: &image::RgbaImage| {
-            let all: Vec<_> = (0..40 * 40)
-                .map(|i| light(image.get_pixel(220 + i % 40, 115 + i / 40).0[1]))
-                .collect();
-            let mean = all.iter().sum::<f64>() / all.len() as f64;
-            (
-                mean,
-                all.iter().map(|v| (v / mean - 1.).abs()).fold(0., f64::max),
-            )
-        };
         [of(&frames[39]), of(&frames[0])]
     };
-    let [[(open, _), _], [(floor, worst), (_, first)]] = [30., 0.].map(&mut seen);
-    let expected = 0.5_f64.sqrt();
-    let expected = expected + 0.16 * (1. - expected);
-    println!(
-        "{:.3} of the light in the open reaches the floor, expected {expected:.3}, the worst pixel is {:.1} % beside, {:.1} % in the first frame",
-        floor / open,
-        100. * worst,
-        100. * first
+    let shares = "return 0.5*behind_at(uv)/(0.318309886*vec3f(0.5,0.2,0.1)*frame.ambient.rgb);";
+    // What a wall hides of the sky below so many metres. It leans back and begins 3.8 m away.
+    let below = |high: f64| 0.5 * (1. - (3.8 + 0.1 * high) / high.hypot(3.8 + 0.1 * high));
+    let edge = 1. - 2. * below(4.);
+    let lean = 0.1_f64.atan();
+    for elevation in [35_f32, 15.] {
+        // How much more comes from the sun than from the sky, and how much sky is between the walls.
+        let [(sunlight, _), _] = seen(
+            elevation,
+            "return frame.insolation.rgb*frame.ambient.w/(16.*frame.ambient.rgb);",
+            [0., 1.],
+            3.,
+        );
+        let [(sky, _), _] = seen(
+            elevation,
+            &format!(
+                "var sum=vec3f(0.);
+                for(var i=0;i<1024;i++) {{
+                    let along=(f32(i/32)+0.5)/16.-1.;
+                    let wide=sqrt(1.-along*along);
+                    let across={edge}*wide*((f32(i%32)+0.5)/16.-1.);
+                    sum+=sky_above(vec3f(across,sqrt(max(wide*wide-across*across,0.)),along))*wide;
+                }}
+                return 0.5*sum*{edge}*4./(1024.*frame.ambient.rgb);"
+            ),
+            [0., 1.],
+            3.,
+        );
+        // The wall towards the sun throws a shadow so high up on the other one.
+        let sun = f64::from(elevation).to_radians();
+        let dark = ((4. - 8. * sun.tan()) / (1. + 0.1 * sun.tan())).max(0.);
+        let expected: [f64; 3] = std::array::from_fn(|k| {
+            2. * sky[k]
+                + red[k]
+                    * (below(4.) * (1. + lean.sin())
+                        + (below(4.) - below(dark)) * 16. * sunlight[k] * (sun - lean).cos())
+        });
+        println!(
+            "sun {elevation} degrees up with {:.2} times the light of the sky, shade {dark:.2} m up the wall",
+            16. * sunlight[1]
+        );
+        for range in [3., 12.] {
+            let [(floor, worst), (_, first)] = seen(elevation, shares, [0., 1.], range);
+            let floor = floor.map(|v| 2. * v);
+            println!(
+                "{floor:.3?} of the light in the open reaches the floor, expected {expected:.3?}, the worst pixel is {:.1} % beside, {:.1} % in the first frame",
+                100. * worst,
+                100. * first
+            );
+            for (floor, expected) in floor.iter().zip(expected) {
+                assert!(
+                    (floor / expected - 1.).abs() < 0.03,
+                    "{floor:.3} of the light reaches the floor, not {expected:.3}"
+                );
+            }
+            // From farther up the patch is so wide that its light changes across it.
+            if range > 3. {
+                continue;
+            }
+            assert!(
+                worst < 0.1,
+                "a pixel is {:.0} % beside the others",
+                100. * worst
+            );
+            // After a cut there are two rays for each. Chance may not show as dots, but where a wall
+            // is part bright and part dark more of it is left for one frame.
+            assert!(
+                first < if dark > 0. { 0.25 } else { 0.12 },
+                "a pixel is {:.0} % beside the others in the first frame",
+                100. * first
+            );
+        }
+    }
+}
+
+/// What comes back from the ground has the colours of the look that is on, also right after
+/// another one, and after a change of its free numbers.
+#[test]
+fn a_new_look_sends_its_own_colours_back() {
+    let Some(mut stage) = Stage::new() else {
+        return;
+    };
+    let [false, true] = stage.ways()[..] else {
+        return;
+    };
+    stage.world = trench();
+    stage.rays = true;
+    stage.renderer.set_sun(
+        &stage.gpu,
+        Sun {
+            azimuth: 90.,
+            elevation: 35.,
+        },
     );
-    assert!((open - 0.5).abs() < 0.02, "{open:.3} in the open");
-    assert!(
-        (floor / open - expected).abs() < 0.08,
-        "{:.3} of the light reaches the floor",
-        floor / open
+    let camera = Orbit {
+        target: Location::new(0., 1., 0.),
+        yaw: 0.,
+        pitch: 1.5,
+        range: 3.,
+        following: false,
+        align: false,
+        glance: 0.,
+    };
+    // The floor itself is white, and shows how much red and blue gets there.
+    let look = Style {
+        ground: "fn style_ground(g:Ground)->Material { return material(select(frame.tuning[0].xyz,vec3f(0.8),g.p.y+frame.phase.z<0.1),1.,0.,g.n); }".into(),
+        ..matt([0.; 3], "return 0.2*behind_at(uv)/(0.318309886*0.8*frame.ambient.rgb);")
+    };
+    let red = Style {
+        tuning: [[0.8, 0.05, 0.05, 0.]; 8],
+        ..look.clone()
+    };
+    stage
+        .renderer
+        .set_style(&stage.gpu, red.clone(), &mut ())
+        .unwrap();
+    let seen = |stage: &mut Stage| {
+        let last = (0..40)
+            .map(|_| {
+                stage.time += 1. / 60.;
+                stage.seen(&camera, SIZE, &[]).unwrap()
+            })
+            .last()
+            .unwrap();
+        last.get_pixel(240, 135).0.map(linear)
+    };
+    let warm = seen(&mut stage);
+    stage.renderer.tuning()[0] = [0.05, 0.05, 0.8, 0.];
+    let cold = seen(&mut stage);
+    stage.renderer.set_style(&stage.gpu, red, &mut ()).unwrap();
+    let again = seen(&mut stage);
+    // Another look with the same numbers.
+    let other = Style {
+        ground: look
+            .ground
+            .replace("frame.tuning[0].xyz", "frame.tuning[0].zyx")
+            .into(),
+        tuning: [[0.8, 0.05, 0.05, 0.]; 8],
+        ..look
+    };
+    stage
+        .renderer
+        .set_style(&stage.gpu, other, &mut ())
+        .unwrap();
+    let turned = seen(&mut stage);
+    println!("{warm:.3?} {cold:.3?} {again:.3?} {turned:.3?}");
+    for (red, blue) in [(warm, cold), (again, turned)] {
+        assert!(
+            red[0] > 1.5 * blue[0] && blue[2] > 1.3 * red[2],
+            "{red:.3?} between red walls and {blue:.3?} between blue ones"
+        );
+    }
+}
+
+/// The sun shines on one side of a thin red wall. On the ground behind it nobody may see that,
+/// from whichever side and however far off.
+#[test]
+fn a_wall_in_the_sun_does_not_light_its_shady_side() {
+    let Some(mut stage) = Stage::new() else {
+        return;
+    };
+    let [false, true] = stage.ways()[..] else {
+        return;
+    };
+    stage.world = Domain::new_empty(|_: [f64; 2]| Column::default());
+    stage.rays = true;
+    stage.renderer.set_sun(
+        &stage.gpu,
+        Sun {
+            azimuth: 90.,
+            elevation: 30.,
+        },
     );
-    assert!(
-        worst < 0.1,
-        "a pixel is {:.0} % beside the others",
-        100. * worst
-    );
-    // After a cut there are two rays for each. Chance may not show as dots.
-    assert!(
-        first < 0.08,
-        "a pixel is {:.0} % beside the others in the first frame",
-        100. * first
-    );
+    let grey = [0.2; 3];
+    stage
+        .renderer
+        .set_style(
+            &stage.gpu,
+            matt(
+                grey,
+                "return 0.5*behind_at(uv)/(0.318309886*0.2*frame.ambient.rgb);",
+            ),
+            &mut (),
+        )
+        .unwrap();
+    // 10 cm thick, 0.8 m high and 6 m long.
+    let mut corners = Vec::new();
+    let mut faces = Vec::new();
+    for (axis, side) in (0..3).flat_map(|axis| [(axis, -1.), (axis, 1.)]) {
+        let first = corners.len() as u32;
+        for [a, b] in [[-1., -1.], [1., -1.], [1., 1.], [-1., 1.]] {
+            let mut at = [0.; 3];
+            [at[axis], at[(axis + 1) % 3], at[(axis + 2) % 3]] = [side, a, b];
+            let mut normal = [0.; 3];
+            normal[axis] = side;
+            corners.push(SolidVertex {
+                position: [0.05 * at[0], 0.4 * at[1], 3. * at[2]],
+                normal,
+                colour: [0.8, 0.05, 0.05],
+                rough: 1.,
+                ..Default::default()
+            });
+        }
+        faces.extend([0, 1, 2, 0, 2, 3].map(|i| first + i));
+    }
+    let mut solids = Solids::default();
+    let shape = solids.shape(&stage.gpu, &corners, &faces);
+    solids.restyle(&stage.renderer.kit(&stage.gpu)).unwrap();
+    solids.show([Part {
+        key: 1,
+        shape,
+        at: Location::new(0., 0.4, 0.),
+        turn: [0., 0., 0., 1.],
+    }]);
+    // On the ground a metre behind it.
+    let target = Location::new(-1., 0., 0.);
+    let mut seen = |yaw: f64, range: f64| {
+        let camera = Orbit {
+            target,
+            yaw,
+            pitch: 0.95,
+            range,
+            following: false,
+            align: false,
+            glance: 0.,
+        };
+        stage.world.mesh(target, 1800., 2, &mut stage.mesh);
+        let mut last = None;
+        for _ in 0..40 {
+            stage.time += 1. / 60.;
+            last = Some(stage.among(&camera, SIZE, &[], &mut solids).unwrap());
+        }
+        let last = last.unwrap();
+        let all: Vec<_> = (0..100)
+            .map(|i| last.get_pixel(235 + i % 10, 130 + i / 10).0.map(linear))
+            .collect();
+        std::array::from_fn::<f64, 3, _>(|k| {
+            2. * all.iter().map(|v| v[k]).sum::<f64>() / all.len() as f64
+        })
+    };
+    // From the shady side one sees red paint in the light of the sky, and from the other nothing
+    // of what the ground sees. The sunny side would send three times as much.
+    for way in [0.5, 1.5] {
+        let all = [5., 8., 12.].map(|range| seen(way * std::f64::consts::PI, range));
+        println!("{all:.3?} of the light in the open");
+        for light in all {
+            assert!(
+                light.iter().all(|v| (0.55..0.78).contains(v)),
+                "{light:.3?} of the light in the open"
+            );
+            assert!(
+                light.iter().zip(all[0]).all(|(a, b)| (a - b).abs() < 0.08),
+                "{light:.3?} from farther off, {:.3?} from close by",
+                all[0]
+            );
+        }
+    }
 }
 
 /// Rays into the sky go another way in each frame. While the game is paused nobody may see

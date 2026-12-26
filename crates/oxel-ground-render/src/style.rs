@@ -31,7 +31,8 @@ pub struct Style {
     /// `fn style_ground(g:Ground) -> Material`. Soil, rock, pavement and snow. One
     /// that shows prints with real depth sets `ground_beyond` to the metres along
     /// the line of sight from the triangle to the point it shows, so that what
-    /// stands in them is seen.
+    /// stands in them is seen. It also runs for each vertex that rays may meet, so it
+    /// takes `g.dx` and `g.dy` and asks for no derivatives.
     pub ground: Wgsl,
     /// `fn style_water(w:Water) -> vec3f`. The composited water surface.
     pub water: Wgsl,
@@ -105,11 +106,14 @@ impl Style {
             include_str!("../shaders/pool.wgsl"),
             include_str!("../shaders/drops.wgsl"),
             if rays {
-                include_str!("../shaders/rays.wgsl")
+                concat!(
+                    include_str!("../shaders/rays.wgsl"),
+                    include_str!("../shaders/sun_rays.wgsl"),
+                    include_str!("../shaders/by_rays.wgsl")
+                )
             } else {
                 include_str!("../shaders/no_rays.wgsl")
             },
-            include_str!("../shaders/sun_rays.wgsl"),
             &self.air,
             &self.sky,
             &self.light,
@@ -124,6 +128,8 @@ impl Style {
             &self.clouds,
             include_str!("../shaders/ground.wgsl"),
             include_str!("../shaders/surface.wgsl"),
+            // Without rays nobody runs it, but a look that it cannot use is refused at once.
+            include_str!("../shaders/laid.wgsl"),
             include_str!("../shaders/weathered.wgsl"),
             include_str!("../shaders/water.wgsl"),
             &self.grain,
@@ -187,7 +193,7 @@ mod tests {
         walk_wgsl(&root.join("games/lab"), &mut wgsl_files);
         assert!(!wgsl_files.is_empty());
 
-        // 1. Only `lit.wgsl` may call `style_light(`, and every `style_ground` returns `Material`.
+        // 1. Only `lit.wgsl` and its part `by_rays.wgsl` may call `style_light(`, and every `style_ground` returns `Material`.
         for path in &wgsl_files {
             let rel = path
                 .strip_prefix(root)
@@ -195,7 +201,10 @@ mod tests {
                 .to_string_lossy()
                 .replace('\\', "/");
             let code = strip_comments(&fs::read_to_string(path).unwrap());
-            if rel != "crates/oxel-ground-render/shaders/lit.wgsl" {
+            if !["lit.wgsl", "by_rays.wgsl"]
+                .iter()
+                .any(|name| rel == format!("crates/oxel-ground-render/shaders/{name}"))
+            {
                 for (i, line) in code.lines().enumerate() {
                     if line.contains("style_light(") && !line.contains("fn style_light(") {
                         panic!(

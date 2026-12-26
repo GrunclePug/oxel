@@ -1,6 +1,5 @@
 // What rays meet. The graphics card follows them through all that `rays.rs` puts in their way.
 @group(0) @binding(25) var casters: acceleration_structure;
-const RAYS=true;
 
 /// Zero, or `RAY_MET` and what the shape has with it.
 fn ray_meets(p:vec3f, way:vec3f, near:f32, far:f32, what:u32, how:u32)->u32 {
