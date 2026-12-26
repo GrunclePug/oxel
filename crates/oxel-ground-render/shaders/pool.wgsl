@@ -24,8 +24,8 @@ const GRAINS_PALE=vec3f(0.90,0.80,0.70);
 /// of water with the eye's three curves. Pure water after Pope and Fry 1997
 /// then takes 0.268, 0.049 and 0.002 per metre of red, green and blue, and
 /// sends back half of what it scatters, 0.0045 at 450 nm with the power 4.3 (Morel 1974).
-/// The rest is a clear lake over sand at rest. Its dissolved matter takes 0.05
-/// per metre at 440 nm, a little more than Crater Lake (0.03, Boss and others 2007) and a
+/// The rest can be turned, and is a clear lake over sand at rest. Its dissolved matter takes
+/// 0.05 per metre at 440 nm, a little more than Crater Lake (0.03, Boss and others 2007) and a
 /// quarter of the clearest of the Pomeranian lakes (0.20, Ocean Science 12, 1013, 2016),
 /// and falls by 0.017 per nm. A third of a gram of dust hangs in each cubic metre.
 /// Dust scatters 0.5 m² per gram, 6.6 of its cross sections (Babin and others
@@ -44,8 +44,8 @@ const GRAINS_PALE=vec3f(0.90,0.80,0.70);
 fn water_medium(silt:f32, pale:f32, air:f32)->Medium {
     var m:Medium;
     // The dust that never settles is as pale as the hills.
-    let dust=0.02;
-    m.absorb=vec3f(0.268,0.049,0.002)+vec3f(0.0001,0.007,0.042)+dust*vec3f(0.010,0.077,0.28)
+    let dust=frame.picture.water_dust;
+    m.absorb=vec3f(0.268,0.049,0.002)+frame.picture.water_dissolved_matter*vec3f(0.002,0.14,0.84)+dust*vec3f(0.010,0.077,0.28)
         +silt*5.*(1.-pale)*vec3f(0.165,0.291,0.684);
     let clear=vec3f(0.0005,0.0010,0.0021);
     // Four thirds of what goes back of a straight ray, so that a thin cloud agrees
@@ -172,9 +172,6 @@ fn pool_lit(m:Medium, pool:vec4f, over:f32)->Lit {
 /// Light finds its way into the shade of a cloud from the parts beside it. Share of
 /// the sun that is left in full shade, by assumption.
 const CLOUD_SHADE=0.3;
-/// Share of the daylight that is left in the middle of a thick one, most of it from the
-/// sides, by assumption.
-const CLOUD_DARK=0.2;
 /// Metres of water over a point, below zero in the air.
 fn water_over(p:vec3f)->f32 { return pool_at(p.xz).x-(p.y-frame.eye.y); }
 /// How much the chart says about a place: all within it, and nothing at its rim or without one.

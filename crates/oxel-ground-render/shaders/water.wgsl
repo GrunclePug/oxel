@@ -108,7 +108,7 @@ fn water_sky(p:vec3f,ray:vec3f,hidden:f32,spread:f32)->vec3f {
 // Wide steps only locate a bracket. Never shade from a march tap. `hidden` is the slope
 // variance of ripples finer than a pixel. They smear a mirrored picture up and down.
 fn water_reflect(p:vec3f,n:vec3f,toward:vec3f,hidden:f32) -> vec3f {
-    let smears=min(hidden,MIRROR_SMEARS);
+    let smears=min(hidden,MIRROR_SMEARS*frame.picture.water_blur_of_mirrors);
     let spread=2.*sqrt(smears);
     let ray=water_leans(toward,smears);
     // On a steep facet a ray may turn back into water. There is no
@@ -237,7 +237,7 @@ fn ripple_wind()->f32 {
 /// Height of the ripples of octave `k` on water of this speed, as a share of
 /// their width, CELL*2^k.
 fn ripple_height(k:i32, speed:f32)->f32 {
-    return (0.011*ripple_wind()+0.05*smoothstep(0.1,2.,speed))*exp2(0.22*f32(k));
+    return (0.011*frame.picture.water_ripples*ripple_wind()+0.05*smoothstep(0.1,2.,speed))*exp2(0.22*f32(k));
 }
 /// Gravity, m/s², until the picture knows that of the place.
 const EARTH=9.81;

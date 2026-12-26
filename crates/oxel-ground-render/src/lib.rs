@@ -46,6 +46,7 @@ mod swells;
 mod targets;
 mod thrown;
 mod wakes;
+mod water;
 mod weathered;
 
 pub use actors::{Actors, Kit, OCCLUDERS, Occluder};
@@ -71,6 +72,7 @@ pub use skylight::{Day, Skylight};
 pub use solids::{Part, SolidVertex, Solids};
 pub use style::{MINERALS, Style};
 pub use wakes::{WAKE_SIDE, WAKES, Wake};
+pub use water::Water;
 
 use anyhow::Result;
 use camera::Lens;
@@ -1143,6 +1145,7 @@ impl Renderer {
                 undergrowth: _,
                 flames: _,
                 planet: _,
+                water: _,
             } = s.settings.picture;
             let layer = rays::Layer {
                 pipeline,

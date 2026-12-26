@@ -438,7 +438,7 @@ struct MurkLid {
     // Into the shade of a thing light comes from its sides. Under a cloud that comes
     // through as much of the same cloud, so there it gets dark.
     let day=water_shaded(mix(CLOUD_SHADE,1.,body.sunlit))*exp(-clear.fade*abs(water_over(p)))
-        *mix(CLOUD_DARK,1.,saturate(front.z/front.a));
+        *mix(frame.picture.water_light_in_clouds,1.,saturate(front.z/front.a));
     let light=day*0.31831*water_around(sent,ray.y);
     return vec4f(murk_seen(p,light),1.)*front.a;
 }

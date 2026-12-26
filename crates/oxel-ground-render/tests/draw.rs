@@ -1293,6 +1293,58 @@ fn a_shadow_lies_in_deep_water_and_not_on_top_of_it() {
     );
 }
 
+/// Each number of the water that a player can turn shows in the picture, at both ends of
+/// its range, and leaves a picture.
+#[test]
+fn the_look_of_water_can_be_turned_to_both_ends() {
+    use oxel_ground_render::{Picture, Water};
+    let mut pond = Pond::new();
+    pond.stage.wind = [3., 0.];
+    let silt = Particle {
+        position: Location::new(0., -0.7, 1.6),
+        radius: 0.062,
+        scatter: 0.4,
+        drop_diameter: 2e-5,
+        suspension: [0., 3e-4, 3e-4],
+        haze: true,
+        id: 7,
+        within: oxel_ground::Medium::Water {
+            over: 0.7,
+            dips: 0.,
+        },
+        ..Default::default()
+    };
+    let mut draw = |water: Water, height: f64, pitch: f64| {
+        pond.stage.picture = Picture {
+            water,
+            ..Picture::default()
+        };
+        pond.at(height, pitch, &[silt])
+    };
+    let plain = Water::default();
+    type Turn = fn(&mut Water, f64);
+    let turns: [(&str, [f64; 2], f64, Turn); 4] = [
+        ("dissolved matter", [0., 10.], 1.5, |w, v| w.dissolved = v),
+        ("dust", [0., 2.], 1.5, |w, v| w.dust = v),
+        ("ripples", [0., 4.], 1.5, |w, v| w.ripples = v),
+        ("light in clouds", [0., 1.], -0.7, |w, v| w.clouds = v),
+    ];
+    for (name, ends, height, turn) in turns {
+        let pitch = if height > 0. { 0.6 } else { 0. };
+        let usual = draw(plain, height, pitch);
+        for end in ends {
+            let mut water = plain;
+            turn(&mut water, end);
+            let image = draw(water, height, pitch);
+            let shows = differ(&usual, &image);
+            println!("{name} at {end}: {shows:.2}");
+            assert!(shows > 0.05, "{name} at {end} changes nothing, {shows}");
+            let light = image.pixels().map(|p| u64::from(p[1])).sum::<u64>();
+            assert!(light > 0, "{name} at {end} leaves no picture");
+        }
+    }
+}
+
 /// All ripples of a lake used to get lower by a third and higher again every 0.8 s, on
 /// water that nothing had touched.
 #[test]
