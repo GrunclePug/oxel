@@ -51,7 +51,7 @@ pub(crate) struct Holds {
     /// Air, snow, water and soil exchange nothing more by themselves, see
     /// `Dynamics::sources`.
     pub settled: bool,
-    /// No wave was in it.
+    /// No wave was in it while its water ran. Where it did not, nobody looked at its level.
     pub quiet: bool,
 }
 impl Holds {

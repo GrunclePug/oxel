@@ -1402,7 +1402,7 @@ impl Dynamics {
             tile.pace.holds = Some(Holds {
                 sums: [row.water, row.snow, row.sediment],
                 settled,
-                quiet: signal == 0. && !creeps,
+                quiet: signal == 0. && !creeps && tile.runs,
             });
         });
         for &k in &self.network.tiles {
