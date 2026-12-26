@@ -328,8 +328,8 @@ fn flame_sheet(f:FlameOut, g:FlameGround, flow:FlameFlow, ray:vec3f, uv:vec2f, s
     t1=leaves;
     if t1<=t0 { return vec3f(0.); }
     // More of them where a ray crosses more tongues.
-    let steps=clamp((t1-t0)*sqrt(a)/(0.055*(g.spreads+g.half)),18.,44.);
-    let dt=(t1-t0)/steps;
+    let steps=i32(clamp((t1-t0)*sqrt(a)/(0.055*(g.spreads+g.half)),18.,44.));
+    let dt=(t1-t0)/f32(steps);
     let strides=dt*sqrt(a);
     let sides=flame_sides(-g.up);
     let w0=(frame.view_proj*vec4f(frame.eye.xyz,1.)).w;
@@ -343,7 +343,7 @@ fn flame_sheet(f:FlameOut, g:FlameGround, flow:FlameFlow, ray:vec3f, uv:vec2f, s
     var clear=1.;
     // Soot hides the tongues behind those in front.
     var through=1.;
-    for(var i=0;f32(i)<steps;i++) {
+    for(var i=0;i<steps;i++) {
         let t=t0+dt*(f32(i)+0.15+0.7*jitter);
         if i%4==0 { clear=haze_until(uv,w0+dw*t).a; }
         if clear*through<1e-3 { break; }

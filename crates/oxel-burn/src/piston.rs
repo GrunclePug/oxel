@@ -44,7 +44,6 @@ impl Cycle {
             left: [0.; N],
             cp: [0.; N],
         };
-        let mut prev = None;
         for i in 0..N {
             let air = RICHEST + (LEANEST - RICHEST) * i as f64 / (N - 1) as f64;
             let m = mix(&[(PETROL, 1.), (AIR, air * FULL)]);
@@ -54,19 +53,14 @@ impl Cycle {
             let u1 = m.enthalpy - r * ROOM + cv * (t1 - ROOM);
             let u2 = u1 + cv * t1 * (ratio.powf(SQUEEZE) - 1.);
             let v1 = r * t1 / p1;
-            let burnt = gas.solve(&m, Hold::Uv(ratio / v1, u2), prev.as_ref());
+            let burnt = gas.solve(&m, Hold::Uv(ratio / v1, u2), None);
             // Expands in equilibrium back to the first volume.
             let mut p = burnt.p / ratio.powf(1.22);
             let mut end = gas.solve(&m, Hold::Sp(p, burnt.s), Some(&burnt));
             for _ in 0..20 {
-                let off = 1. / v1 / end.density();
-                if (off - 1.).abs() < 1e-6 {
-                    break;
-                }
-                p *= off.powf(1.2);
+                p *= (1. / v1 / end.density()).powf(1.2);
                 end = gas.solve(&m, Hold::Sp(p, burnt.s), Some(&end));
             }
-            prev = Some(burnt);
             c.work[i] = (u1 - end.u()) * (1. + air * FULL) / HEAT;
             let cold = gas.frozen(&end, ROOM, 1e5);
             c.left[i] = end.u() + p1 * v1 - cold.h;
@@ -438,11 +432,12 @@ impl Motor {
         let t = self.warmed();
         // kg/s that the cylinders draw: `gains * p - keeps`.
         let turns = turned / (2. * PI);
+        let probe = if outside > 2. * 1e5 { outside } else { 1e5 };
         let gains = turns
-            * (make.breath(2. * outside, t, outside, turned)
-                - make.breath(outside, t, outside, turned))
-            / outside;
-        let keeps = gains * outside - turns * make.breath(outside, t, outside, turned);
+            * (make.breath(2. * probe, t, outside, turned)
+                - make.breath(probe, t, outside, turned))
+            / probe;
+        let keeps = gains * probe - turns * make.breath(probe, t, outside, turned);
         let k = AIR_R * t / make.manifold * dt;
         let lets = k * open * outside / (AIR_R * t).sqrt();
         self.p = settle(self.p, outside, lets, k * gains, k * keeps);
