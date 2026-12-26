@@ -10,8 +10,31 @@
 //! All `friction` here is a friction speed in m/s, the root of drag over density,
 //! and `air` the density of the air in kg/m³. [`friction`] gives it for a wind.
 
-use oxel_systems::GRAVITY;
+use oxel_systems::{GRAVITY, params};
 const KARMAN: f64 = 0.4;
+
+params! {
+    /// How the wind picks up loose snow and sand.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Lifts {
+        /// How much snow the wind carries for the same drag.
+        pub snow: f64 = 8.3, "snow carried" [0.0..=40., "", 0.1];
+        /// How much sand the wind carries for the same drag.
+        pub sand: f64 = 6.3, "sand carried" [0.0..=40., "", 0.1];
+        /// Drag over weight at which loose snow starts to drift.
+        pub starts: f64 = 0.18, "snow lets go at" [0.05..=0.6, "", 0.01];
+        /// Distance over which snow picks up to a full load.
+        pub pick: f64 = 20., "way to pick up" [1.0..=200., "m", 1.];
+        /// Wind 10 m up that begins to raise dust from dry sand.
+        pub dust: f64 = 6.5, "dust rises at" [1.0..=40., "m/s", 0.5];
+        /// Wind 10 m up in which sandstorm dust cuts sight to a kilometre.
+        pub storm: f64 = 13., "sandstorm at" [2.0..=60., "m/s", 0.5];
+        /// Fall speed of fine blowing snow grains.
+        pub snow_falls: f64 = 0.3, "snow falls" [0.02..=2., "m/s", 0.02];
+        /// Fall speed of fine dust suspended in a sandstorm.
+        pub dust_falls: f64 = 0.1, "dust falls" [0.01..=2., "m/s", 0.01];
+    }
+}
 
 /// The numbers behind what flies.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -106,10 +129,10 @@ impl Grain {
         }
     }
     /// How much of the spare drag becomes load.
-    fn carry(self) -> f64 {
+    fn carry_with(self, lifts: &Lifts) -> f64 {
         match self {
-            Grain::Snow => P.carry[0],
-            Grain::Sand(_) => P.carry[1],
+            Grain::Snow => lifts.snow,
+            Grain::Sand(_) => lifts.sand,
         }
     }
     /// Roughness in m of a surface at rest. Flat sand has a twelfth of its grain.
@@ -142,8 +165,12 @@ impl Grain {
     /// 1972). Over loose sand it is 1.4 to 2.5 grains times the density of a grain
     /// over that of the air (Andreotti and others 2010).
     pub fn pick(self, air: f64) -> f64 {
+        self.pick_with(air, &Lifts::default())
+    }
+    /// Same as [`pick`](Self::pick), using tuned [`Lifts`].
+    pub fn pick_with(self, air: f64, lifts: &Lifts) -> f64 {
         match self {
-            Grain::Snow => P.pick,
+            Grain::Snow => lifts.pick,
             Grain::Sand(diameter) => 2. * self.density() / air * diameter,
         }
     }
@@ -196,12 +223,16 @@ impl Snow {
     /// The wind that starts it and that keeps it going. Snow that had been wet took
     /// 9.9 m/s of wind instead of 7.7 (Li and Pomeroy 1997).
     pub fn surface(&self, air: f64) -> Surface {
+        self.surface_with(air, &Lifts::default())
+    }
+    /// Same as [`surface`](Self::surface), using tuned [`Lifts`].
+    pub fn surface_with(&self, air: f64, lifts: &Lifts) -> Surface {
         let ice = Grain::Snow.density();
         let weight = (ice - air) / air * GRAVITY * self.grain * (1. + self.bond);
         let held = if self.wetted { P.wetted } else { 1. };
         Surface {
             grain: Grain::Snow,
-            start: P.starts * weight.sqrt() * sticky(self.celsius) * held,
+            start: lifts.starts * weight.sqrt() * sticky(self.celsius) * held,
             // Nishimura and others 1998 found 0.15 m/s at -18 C.
             keep: P.on * Grain::Snow.loose(air) * sticky(self.celsius) / sticky(-18.),
         }
@@ -234,8 +265,12 @@ impl Surface {
     /// has picked up all that it can. The form is that of Martin and Kok 2017, and
     /// for sand it holds up to four times the drag that keeps grains flying.
     pub fn load(&self, friction: f64, air: f64) -> f64 {
+        self.load_with(friction, air, &Lifts::default())
+    }
+    /// Same as [`load`](Self::load), using tuned [`Lifts`].
+    pub fn load_with(&self, friction: f64, air: f64, lifts: &Lifts) -> f64 {
         let spare = air * (friction * friction - self.keep * self.keep);
-        self.grain.carry() * self.keep / GRAVITY * spare.max(0.)
+        self.grain.carry_with(lifts) * self.keep / GRAVITY * spare.max(0.)
     }
     /// Friction speed under a wind of `speed` m/s at `height` m over open flat
     /// ground. Flying grains brake the air like a rougher ground of 0.021 u²/2g
@@ -271,7 +306,12 @@ pub fn haze_of_snow(speed: f64) -> f64 {
 /// with U⁴ (1 - Uₜ/U) (Gillette and Passi 1988), and the wind that rises with it
 /// thins it out by U.
 pub fn haze_of_sand(speed: f64) -> f64 {
-    let [starts, storm] = P.dust;
+    haze_of_sand_with(speed, &Lifts::default())
+}
+/// Same as [`haze_of_sand`], using tuned [`Lifts`].
+pub fn haze_of_sand_with(speed: f64, lifts: &Lifts) -> f64 {
+    let starts = lifts.dust;
+    let storm = lifts.storm.max(starts + 1.);
     let raised = |speed: f64| speed.powi(2) * (speed - starts).max(0.);
     50_f64.ln() / 1000. * raised(speed) / raised(storm)
 }
@@ -280,6 +320,13 @@ pub fn haze_of_sand(speed: f64) -> f64 {
 /// metres. It falls with a power of the height that is the speed of fall over 0.4
 /// friction speeds, for snow (Budd, Dingle and Radok 1966) as for dust.
 pub fn aloft(grain: Grain, friction: f64, [eye, high]: [f64; 2]) -> f64 {
-    let falls = P.falls[usize::from(!matches!(grain, Grain::Snow))];
+    aloft_with(grain, friction, [eye, high], &Lifts::default())
+}
+/// Same as [`aloft`], using tuned [`Lifts`].
+pub fn aloft_with(grain: Grain, friction: f64, [eye, high]: [f64; 2], lifts: &Lifts) -> f64 {
+    let falls = match grain {
+        Grain::Snow => lifts.snow_falls,
+        Grain::Sand(_) => lifts.dust_falls,
+    };
     (high / eye).powf(-falls / (KARMAN * friction))
 }

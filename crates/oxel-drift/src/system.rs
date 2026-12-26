@@ -1,7 +1,7 @@
 //! Drift in a [`Domain`]. The wind of its air blows over the ground wherever
 //! something changed it.
-use crate::law::{Snow, Surface, water_percent};
-use crate::seen::{Come, Known};
+use crate::law::{Lifts, Snow, Surface, water_percent};
+use crate::seen::{Come, Known, Picture};
 use crate::shape::Side;
 use crate::sweep::SAND;
 use crate::things::{Thing, Things};
@@ -9,7 +9,9 @@ use crate::{Block, CELL, CELLS, Drift, Ground, Key, Lies, SIDE, Spot, Weather};
 use oxel_ground::{Cover, Covering, Domain, Land, Particle};
 use oxel_systems::{
     Air, Body, Field, Io, Keep, Location, Look, Next, Port, Quat, Slot, Span, Step, Tape, Time,
-    Writing, pieces::Solids,
+    Writing,
+    params::{Params, Tuned, Walk},
+    pieces::Solids,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -44,13 +46,16 @@ pub struct Drifts {
 
 pub(crate) struct State {
     pub drift: Drift,
+    pub lifts: Tuned<Lifts>,
+    pub picture: Tuned<Picture>,
+    lifts_seen: u64,
     pub weather: Option<Weather>,
     /// What it saw of the wind lately, and when.
     seems: Option<(Time, Weather)>,
     pub come: Come,
     pub known: Known,
     /// Room for the next picture.
-    pub picture: Vec<Particle>,
+    pub picture_buf: Vec<Particle>,
     /// Where the camera last looked, when `show` runs. Keeps drift centred on the
     /// player rather than on distant falling trees.
     pub eye: Option<Location>,
@@ -73,11 +78,14 @@ impl Default for State {
         drift.most = Some(MOST);
         Self {
             drift,
+            lifts: Tuned::default(),
+            picture: Tuned::default(),
+            lifts_seen: 0,
             weather: None,
             seems: None,
             come: Come::default(),
             known: Known::default(),
-            picture: vec![],
+            picture_buf: vec![],
             eye: None,
             seen: 0,
             waits: BTreeSet::new(),
@@ -89,14 +97,33 @@ impl Default for State {
         }
     }
 }
+impl Params for State {
+    fn params(&mut self, to: &mut Walk<'_>) {
+        to.group("ground", |to| self.lifts.params(to));
+        to.group("picture", |to| self.picture.params(to));
+    }
+}
 /// A save loses which tiles were due. They are found again.
 impl Keep for State {
     fn keep(&mut self, tape: &mut Tape) {
+        self.lifts.keep(tape);
+        self.picture.keep(tape);
         self.laid.keep(tape);
         self.things.keep(tape);
         if tape.plays() {
-            let (laid, things) = (self.laid, std::mem::take(&mut self.things));
+            let (lifts, picture, laid, things) = (
+                std::mem::take(&mut self.lifts),
+                std::mem::take(&mut self.picture),
+                self.laid,
+                std::mem::take(&mut self.things),
+            );
+            let mut drift = Drift::default();
+            drift.most = Some(MOST);
+            drift.lifts = *lifts;
             *self = Self {
+                drift,
+                lifts,
+                picture,
                 laid,
                 things,
                 ..Self::default()
@@ -130,6 +157,12 @@ impl Drifts {
             move |io: &Io, over: Span| {
                 let state = &mut *io.write(&state);
                 let mut land = io.write(&land);
+                if state.lifts.news(&mut state.lifts_seen) {
+                    state.drift.lifts = *state.lifts;
+                    state.drift.wake_all(state.weather.as_ref(), over.from);
+                    state.known = Known::default();
+                    state.seen = 0;
+                }
                 let look = if state.weather.is_none() {
                     over.from
                 } else {
@@ -203,6 +236,10 @@ impl Drifts {
     /// what it took. Open land around the changed tiles gave them.
     pub fn laid(&self, world: &Domain) -> [f64; 2] {
         world.graph().look(&self.state).laid
+    }
+    /// Show the drift parameters in a menu or apply a saved configuration.
+    pub fn params(&self, world: &mut Domain, to: &mut Walk<'_>) {
+        world.graph_mut().params(&self.state, to);
     }
 }
 
@@ -286,6 +323,7 @@ impl State {
             bare: &mut self.bare,
             laid: &mut self.laid,
             things: &self.things,
+            lifts: *self.lifts,
             air: weather.air,
             celsius: weather.celsius,
         };
@@ -361,12 +399,13 @@ struct Place<'a, 'b> {
     bare: &'a mut BTreeMap<Key, [f64; CELLS]>,
     laid: &'a mut [f64; 2],
     things: &'a Things,
+    lifts: Lifts,
     walls: Option<[Key; 2]>,
     air: f64,
     celsius: f64,
 }
 /// What the wind finds where this lies, in air of so many kg/m³.
-pub(crate) fn lies(cover: &Cover, air: f64) -> Lies {
+pub(crate) fn lies(cover: &Cover, air: f64, lifts: &Lifts) -> Lies {
     match cover.what {
         Covering::Firm => Lies::Hard,
         Covering::Water => Lies::Water,
@@ -376,7 +415,7 @@ pub(crate) fn lies(cover: &Cover, air: f64) -> Lies {
             celsius,
             wet,
         } => Lies::Loose {
-            surface: Snow::of(density, celsius, wet).surface(air),
+            surface: Snow::of(density, celsius, wet).surface_with(air, lifts),
             stock: ice,
             heap: density,
         },
@@ -404,7 +443,7 @@ impl Ground for Place<'_, '_> {
             spot.top = cover.top - *bare;
         }
         for (spot, cover) in spots.iter_mut().zip(&covers) {
-            spot.lies = lies(cover, self.air);
+            spot.lies = lies(cover, self.air, &self.lifts);
         }
         let Some(over) = self.things.over(tile, covers.map(|c| c.top)) else {
             return;
@@ -421,7 +460,7 @@ impl Ground for Place<'_, '_> {
         let middle = tile.map(|k| (k * 2 + 1) * SIDE as i128 / 2);
         let cover = self.land.cover(middle);
         Spot {
-            lies: lies(&cover, self.air),
+            lies: lies(&cover, self.air, &self.lifts),
             ..Spot::default()
         }
     }

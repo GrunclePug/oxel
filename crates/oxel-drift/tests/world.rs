@@ -295,3 +295,90 @@ fn distant_bodies_wait_for_the_eye() {
         "far body never woke after eye arrived"
     );
 }
+
+/// Turning every player parameter to both ends of its range and back keeps snow and
+/// sand drifting and showing finite particles without panicking.
+#[test]
+fn no_parameter_breaks_it() {
+    use oxel_systems::params::{Board, Kind, Order, Params, Value, Walk};
+
+    struct Rig {
+        world: Domain,
+        drifts: Drifts,
+    }
+    impl Params for Rig {
+        fn params(&mut self, to: &mut Walk<'_>) {
+            to.group("drift", |to| self.drifts.params(&mut self.world, to));
+        }
+    }
+    let make = |sand: bool| {
+        let mut world = if sand {
+            Domain::new_empty(|_: [f64; 2]| Column {
+                soil: [0., 0., 1., 0.],
+                ..Column::default()
+            })
+        } else {
+            Domain::new_empty(Winter(|_| 0.4))
+        };
+        world.set_weather(0., if sand { 20. } else { -8. }, false);
+        world.set_wind(Wind {
+            speed: 22.,
+            towards: std::f64::consts::FRAC_PI_2,
+            ..Wind::default()
+        });
+        let drifts = Drifts::join(&mut world);
+        drifts.stand(
+            &mut world,
+            [Block::new([0.1, 0.6, 2.])],
+            Location::new(3., 0.6, 0.),
+            [0., 0., 0., 1.],
+        );
+        Rig { world, drifts }
+    };
+
+    let mut board = Board::default();
+    board.read(&mut make(false));
+    assert!(
+        board.rows.len() >= 13 && board.astray().next().is_none(),
+        "rows={} astray={:?}",
+        board.rows.len(),
+        board.astray().collect::<Vec<_>>()
+    );
+    for row in &board.rows {
+        let values: Vec<Value<String>> = match (row.now, row.kind) {
+            (_, Kind::Choice(names)) => {
+                names.iter().map(|n| Value::Choice(n.to_string())).collect()
+            }
+            (Value::Switch(on), _) => vec![Value::Switch(!on)],
+            _ => row.spec.range.map(Value::Number).into(),
+        };
+        for end in values {
+            for sand in [false, true] {
+                let mut rig = make(sand);
+                let set = Order::Set(row.path.clone(), end.clone());
+                for order in [set, Order::Reset(row.path.clone())] {
+                    assert!(
+                        order.obey(&mut rig).is_empty(),
+                        "{order:?} failed on sand={sand}"
+                    );
+                    for _ in 0..8 {
+                        rig.world.step_empty(1. / 60., Location::ZERO);
+                        rig.drifts.show(&mut rig.world, Location::ZERO);
+                    }
+                    let laid = rig.drifts.laid(&rig.world);
+                    assert!(
+                        laid.iter().all(|v| v.is_finite()),
+                        "{order:?} non-finite laid {laid:?}"
+                    );
+                    assert!(
+                        rig.world
+                            .particles()
+                            .iter()
+                            .all(|p| p.radius.is_finite() && p.scatter.is_finite()),
+                        "{order:?} non-finite particle"
+                    );
+                }
+            }
+        }
+    }
+}

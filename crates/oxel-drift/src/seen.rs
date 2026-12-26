@@ -5,15 +5,34 @@
 //! Nothing here changes at once. The wind that it goes by follows the real one
 //! within a second or so, and what the ground gives runs smoothly from place to
 //! place and from one look at it to the next.
-use crate::law::{Grain, Snow, Surface, aloft, haze_of_sand, haze_of_snow};
+use crate::law::{Grain, Lifts, Snow, Surface, aloft_with, haze_of_sand_with, haze_of_snow};
 use crate::sweep::SAND;
 use crate::system::{State, lies};
 use crate::{CELL, Drifts, Lies, SIDE, Weather};
 use oxel_ground::{Covering, Domain, Location, Material, Particle};
-use oxel_systems::{Air, Field, Time};
+use oxel_systems::{Air, Field, Time, params};
 use std::collections::HashMap;
 use std::f64::consts::{PI, TAU};
 use std::hash::{BuildHasherDefault, Hasher};
+
+params! {
+    /// Blowing snow and sand streamers and storm haze around the camera.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Picture {
+        /// How long each ground streamer lasts.
+        pub lasts: f64 = 4., "snakes last" [0.5..=20., "s", 0.5];
+        /// Distance out to which ground streamers are shown.
+        pub far: f64 = 23., "snakes seen up to" [5.0..=60., "m", 1.];
+        /// How fast the bends travel along each streamer.
+        pub sways: f64 = 0.7, "bends sway" [0.0..=3., "rad/s", 0.1];
+        /// Strongest wind gusts over the mean wind.
+        pub gusts: f64 = 1.2, "gusts" [1.0..=3., "", 0.05];
+        /// Time over which the visible wind catches up with the air.
+        pub follows: f64 = 1.2, "wind follows in" [0.1..=10., "s", 0.1];
+        /// Limit on storm haze thickness so nearby craft stay readable in a blizzard.
+        pub veil_cap: f64 = 0.07, "thickest haze" [0.01..=0.5, "1/m", 0.005];
+    }
+}
 
 /// A pattern of balls that travels with the air.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -125,7 +144,7 @@ impl SeenParams {
         eye: 1.5,
         shear: 1. / 7.,
         thin: 3e-3,
-        veil_cap: 0.11,
+        veil_cap: 0.07,
         dust: 4e-5,
         follows: 1.2,
         gusts: 1.2,
@@ -410,13 +429,13 @@ impl Square {
         [all * snowy, all * (1. - snowy)]
     }
     /// Where a ball of a snake lies seen from its middle, `along` balls to the front.
-    fn bead(&self, stream: &Stream, along: f64, age: f64) -> [f64; 2] {
+    fn bead(&self, stream: &Stream, along: f64, age: f64, picture: &Picture) -> [f64; 2] {
         let [x, z] = stream.way;
         let faster = P.paces * (2. * self.dice(7) - 1.) * stream.low;
-        let turn = TAU * self.dice(4) + P.sways * (2. * self.dice(8) - 1.) * age;
+        let turn = TAU * self.dice(4) + picture.sways * (2. * self.dice(8) - 1.) * age;
         let on = along * stream.apart;
         let off = P.bends[0] * (TAU * on / P.bends[1] + turn).sin();
-        let on = on + faster * (age - 0.5 * P.snakes.lasts);
+        let on = on + faster * (age - 0.5 * picture.lasts);
         [on * x - off * z, on * z + off * x]
     }
 }
@@ -495,7 +514,7 @@ impl Drifts {
             (
                 state.come,
                 std::mem::take(&mut state.known),
-                std::mem::take(&mut state.picture),
+                std::mem::take(&mut state.picture_buf),
             )
         };
         if known.chart != eye.chart {
@@ -509,7 +528,7 @@ impl Drifts {
         world.show(seen.drain(..));
         let mut state = world.graph_mut().edit(&self.state);
         state.eye = Some(eye);
-        (state.come, state.known, state.picture) = (come, known, seen);
+        (state.come, state.known, state.picture_buf) = (come, known, seen);
     }
     fn picture(
         &self,
@@ -521,6 +540,8 @@ impl Drifts {
         seen: &mut Vec<Particle>,
     ) {
         let state = world.graph().look(&self.state);
+        let lifts = *state.lifts;
+        let picture = *state.picture;
         let air = world.ports().air;
         let air = world.graph().look(&air);
         let last = come.at.replace(now).unwrap_or(now);
@@ -528,7 +549,7 @@ impl Drifts {
         let here = air.at(eye, 10., now);
         let blows = [here.wind[0], here.wind[2]];
         let old = come.wind.unwrap_or(blows);
-        let share = nearer(dt, P.follows);
+        let share = nearer(dt, picture.follows);
         let wind = [0, 1].map(|k| old[k] + share * (blows[k] - old[k]));
         come.wind = Some(wind);
         let before = come.streams.take();
@@ -538,8 +559,8 @@ impl Drifts {
         let speed = wind[0].hypot(wind[1]);
         let thick = here.density();
         let sand = Surface::sand(SAND, 0., thick);
-        let snow = |celsius: f64| Snow::of(0., celsius, false).surface(thick);
-        let keeps = |s: Surface| s.friction(speed * P.gusts, 10.) >= s.keep;
+        let snow = |celsius: f64| Snow::of(0., celsius, false).surface_with(thick, &lifts);
+        let keeps = |s: Surface| s.friction(speed * picture.gusts, 10.) >= s.keep;
         if speed <= 0. || !keeps(snow(COLDEST)) && !keeps(sand) {
             return;
         }
@@ -547,6 +568,8 @@ impl Drifts {
         let scene = Scene {
             world,
             state: &state,
+            lifts,
+            picture,
             air: &air,
             eye,
             now,
@@ -557,8 +580,9 @@ impl Drifts {
             fresh: speed - blows[0].hypot(blows[1]),
             thick,
             warm: smooth(celsius + 0.5),
-            kinds: [snow(celsius), sand]
-                .map(|loose| Kind::new(loose, speed, state.weather.as_ref())),
+            kinds: [snow(celsius), sand].map(|loose| {
+                Kind::new(loose, speed, state.weather.as_ref(), &lifts, picture.gusts)
+            }),
         };
         scene.snakes(come, known, seen);
         scene.veils(come, known, seen);
@@ -569,6 +593,8 @@ impl Drifts {
 struct Scene<'a> {
     world: &'a Domain,
     state: &'a State,
+    lifts: Lifts,
+    picture: Picture,
     air: &'a Field<Air>,
     eye: Location,
     now: Time,
@@ -594,7 +620,7 @@ fn kind(grain: Grain) -> usize {
     usize::from(!matches!(grain, Grain::Snow))
 }
 impl Kind {
-    fn new(loose: Surface, speed: f64, held: Option<&Weather>) -> Self {
+    fn new(loose: Surface, speed: f64, held: Option<&Weather>, lifts: &Lifts, gusts: f64) -> Self {
         let rest = Surface {
             start: f64::INFINITY,
             ..loose
@@ -607,12 +633,12 @@ impl Kind {
             let loads = w
                 .speeds
                 .iter()
-                .map(|&v| on.load(on.friction(v, 10.), w.air));
+                .map(|&v| on.load_with(on.friction(v, 10.), w.air, lifts));
             loads.sum::<f64>() / w.speeds.len() as f64
         });
         Self {
             on,
-            still: rest.friction(speed * P.gusts, 10.),
+            still: rest.friction(speed * gusts, 10.),
             open,
         }
     }
@@ -621,7 +647,7 @@ impl Scene<'_> {
     /// Shares of the ground at a cell that give snow and sand, and of water.
     fn gives(&self, cell: [i128; 2]) -> [f64; 3] {
         let cover = self.world.cover(cell);
-        let Lies::Loose { surface, .. } = lies(&cover, self.thick) else {
+        let Lies::Loose { surface, .. } = lies(&cover, self.thick, &self.lifts) else {
             let water = matches!(cover.what, Covering::Water);
             return [0., 0., f64::from(u8::from(water))];
         };
@@ -701,17 +727,22 @@ impl Scene<'_> {
         let bulge: [f64; BEADS] =
             std::array::from_fn(|k| (PI * part(k).powf(P.trails)).sin().powi(2));
         let whole: f64 = bulge.iter().sum();
-        let field = (P.snakes.square as f64 * CELL).powi(2);
-        for square in squares(self.eye, P.snakes, come.low, self.now.seconds()) {
+        let layer = LayerParams {
+            far: self.picture.far,
+            lasts: self.picture.lasts,
+            ..P.snakes
+        };
+        let field = (layer.square as f64 * CELL).powi(2);
+        for square in squares(self.eye, layer, come.low, self.now.seconds()) {
             let gust = self.gust(square.middle);
             for (which, stream) in streams.iter().enumerate() {
                 let on = &self.kinds[which].on;
-                let load = on.load(on.friction(gust, 10.), self.thick);
+                let load = on.load_with(on.friction(gust, 10.), self.thick, &self.lifts);
                 if load <= 0. {
                     continue;
                 }
                 let place = |along: f64| {
-                    let [x, z] = square.bead(stream, along, square.age);
+                    let [x, z] = square.bead(stream, along, square.age, &self.picture);
                     square.middle.translated([x, 0., z])
                 };
                 let nodes: [Location; NODES] =
@@ -730,9 +761,14 @@ impl Scene<'_> {
                         continue;
                     }
                     let at = place(along(part(k)));
-                    let now = square.bead(stream, along(part(k)), square.age);
+                    let now = square.bead(stream, along(part(k)), square.age, &self.picture);
                     let then = self.before.filter(|_| self.dt > 0.).map(|streams| {
-                        square.bead(&streams[which], along(part(k)), square.age - self.dt)
+                        square.bead(
+                            &streams[which],
+                            along(part(k)),
+                            square.age - self.dt,
+                            &self.picture,
+                        )
                     });
                     let moved =
                         then.map_or([0.; 2], |then| [0, 1].map(|k| (now[k] - then[k]) / self.dt));
@@ -756,11 +792,17 @@ impl Scene<'_> {
 
     /// Haze that hangs in the air, thinner and slower to change the higher it is.
     fn veils(&self, come: &mut Come, known: &mut Known, seen: &mut Vec<Particle>) {
-        // In 1/m at the eye, over open loose ground. Softly capped so extreme
-        // blizzards keep nearby ground and craft readable between gust bands.
-        let hazes = [haze_of_snow(self.speed), haze_of_sand(self.speed)].map(|haze| {
+        // In 1/m at the eye, over open loose ground. The peak gust band is 1.25x the
+        // mean, so capping the mean at 0.8 * veil_cap bounds the final extinction at
+        // veil_cap and keeps nearby craft readable through gusts.
+        let mean_cap = 0.8 * self.picture.veil_cap;
+        let hazes = [
+            haze_of_snow(self.speed),
+            haze_of_sand_with(self.speed, &self.lifts),
+        ]
+        .map(|haze| {
             let shown = haze * smooth(2. * haze / P.thin - 1.);
-            shown / (1. + shown / P.veil_cap)
+            shown / (1. + shown / mean_cap)
         });
         // What the balls of each part take in their middles, so that both together
         // take that at the eye.
@@ -771,7 +813,7 @@ impl Scene<'_> {
         let middles: [[f64; 2]; 2] = std::array::from_fn(|which| {
             let on = &self.kinds[which].on;
             let friction = on.friction(self.speed, 10.);
-            let high = aloft(on.grain, friction, [P.eye, P.heights[1]]);
+            let high = aloft_with(on.grain, friction, [P.eye, P.heights[1]], &self.lifts);
             [(1. - high * bell(1)) / bell(0), high].map(|share| share * hazes[which])
         });
         for (part, layer) in P.veils.into_iter().enumerate() {
@@ -792,7 +834,7 @@ impl Scene<'_> {
                 // Gust bands open clearer gaps between denser sheets of blowing snow.
                 let band = (self.gust(square.middle) / self.speed.max(1.))
                     .powi(2)
-                    .clamp(0.35, 1.85);
+                    .clamp(0.55, 1.25);
                 for (which, fly) in flies.into_iter().enumerate() {
                     let area = middles[which][part] * band * fly * square.shows * field;
                     if area <= 0. || fly * square.shows < P.faint {
