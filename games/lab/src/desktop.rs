@@ -546,7 +546,11 @@ impl Play {
         let picture = Picture {
             report: frame.states[1],
             crafts: self.game.in_sight(),
-            woods: self.game.woods.as_ref().filter(|_| !self.game.aloft.away()),
+            woods: self
+                .game
+                .woods
+                .as_ref()
+                .filter(|_| !self.game.aloft.abroad()),
             pose: self.game.pose,
             treads: shown.treads.each_ref().map(|t| &**t),
             scene: self.game.scene(
