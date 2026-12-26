@@ -103,7 +103,8 @@ fn frost_keeps_the_weight() {
     }
 }
 
-/// Each piece leaves with the velocity of the place where it was.
+/// Each piece leaves with the velocity of the place where it was: from the rim, and from
+/// the sides, where mud slides off before it gets there.
 #[test]
 fn what_leaves_goes_on_as_it_went() {
     let mut coat = Coat::new(drum(), Base::RUBBER);
@@ -120,7 +121,9 @@ fn what_leaves_goes_on_as_it_went() {
     for p in &gone {
         let arm: [f64; 3] =
             std::array::from_fn(|k| p.at[k] - motion.at[k] - motion.velocity[k] * p.when);
-        assert!((arm[1].hypot(arm[2]) - 0.33).abs() < 0.03, "{arm:?}");
+        let far = arm[1].hypot(arm[2]);
+        let from_side = arm[0].abs() > 0.09;
+        assert!(far < 0.34 && (from_side || far > 0.3), "{arm:?}");
         assert!((p.velocity[1] + 70. * arm[2]).abs() < 1e-6);
         assert!((p.velocity[2] - 7. - 70. * arm[1]).abs() < 1e-6);
     }

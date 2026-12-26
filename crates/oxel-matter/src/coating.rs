@@ -164,22 +164,29 @@ fn smooth(from: f32, to: f32, x: f32) -> f32 {
 /// `781 i^-2.77` (Hotta and others 2024, six marine clays). The two meet between 1
 /// and 1.5.
 pub fn paste_pa(index: f32) -> f32 {
-    let firm = 1.7e3 * 34.3f32.powf(1. - index.max(0.));
+    // 2 to the power of 5.1 is 34.
+    let firm = 1.7e3 * (5.1 * (1. - index.max(0.))).exp2();
     if index <= 1. {
         return firm;
     }
-    let slurry = 781. * index.powf(-2.77);
+    let slurry = 781. * (-2.77 * index.log2()).exp2();
     let share = smooth(1., 1.5, index);
+    if share >= 1. {
+        return slurry;
+    }
     firm.powf(1. - share) * slurry.powf(share)
 }
 /// Viscosity of wet fines, Pa s (Hotta and others 2024).
 pub fn paste_viscosity(index: f32) -> f32 {
-    (0.82 * index.max(0.3).powf(-2.35)).max(VISCOSITY)
+    (0.82 * (-2.35 * index.max(0.3).log2()).exp2()).max(VISCOSITY)
 }
 /// How much stronger a paste gets by the share of its volume that is coarse grains
 /// (Mahaut, Chateau, Coussot and Ovarlez 2008).
 fn stiffened(coarse: f32) -> f32 {
-    let c = coarse.clamp(0., 0.5);
+    if coarse <= 0. {
+        return 1.;
+    }
+    let c = coarse.min(0.5);
     ((1. - c) * (1. - c / 0.57).powf(-1.425)).sqrt()
 }
 

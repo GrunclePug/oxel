@@ -39,6 +39,18 @@ pub struct Link {
     pub way: [f32; 3],
 }
 
+/// Where all that a tile covers looks.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Front {
+    /// Sum of its normals by area, m².
+    pub sum: [f32; 3],
+    /// The same with a length of one, and the sine of the widest angle to it. One where
+    /// it looks to more than one side.
+    pub out: [f32; 3],
+    pub spread: f32,
+    pub area: f32,
+}
+
 /// The texture of one shape. All objects of that shape share it.
 #[derive(Clone, Debug)]
 pub struct Surface {
@@ -52,6 +64,7 @@ pub struct Surface {
     first: Vec<u32>,
     /// Middle and radius of what each tile covers.
     pub balls: Vec<([f32; 3], f32)>,
+    pub fronts: Vec<Front>,
     /// The tiles that texels of each tile have links to, besides itself.
     pub beside: Vec<Vec<u32>>,
     /// Places in the picture that belong to no texel but lie beside one, and the
@@ -249,6 +262,7 @@ impl Surface {
             links: vec![],
             first: vec![],
             balls: vec![],
+            fronts: vec![],
             beside: vec![],
             aliases: vec![],
             places: vec![[[0.; 2]; 3]; triangles.len()],
@@ -471,6 +485,13 @@ impl Surface {
                     .fold(0., f64::max);
                 (middle.map(|v| v as f32), reach as f32)
             })
+            .collect();
+        self.fronts = self
+            .spots
+            .as_chunks::<TEXELS>()
+            .0
+            .iter()
+            .map(front)
             .collect();
         self.uneven = self
             .spots
@@ -715,10 +736,10 @@ fn patchy(at: [f32; 3], pitch: f32) -> f32 {
     1. + (1.1 * octave(0.045_f32.max(3. * pitch), 1) + 0.6 * octave(2. * pitch, 2)).clamp(-0.4, 0.4)
 }
 
-/// A number from 0 to 1 that depends on nothing but these (PCG4D, Jarzynski and
+/// Four numbers from 0 to 1 that depend on nothing but these (PCG4D, Jarzynski and
 /// Olano 2020). A graphics card gets the same.
 #[inline]
-pub(crate) fn chance(seed: [u32; 4]) -> f32 {
+pub(crate) fn chances(seed: [u32; 4]) -> [f32; 4] {
     let mut v = seed.map(|s| s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223));
     for _ in 0..2 {
         v[0] = v[0].wrapping_add(v[1].wrapping_mul(v[3]));
@@ -727,5 +748,34 @@ pub(crate) fn chance(seed: [u32; 4]) -> f32 {
         v[3] = v[3].wrapping_add(v[1].wrapping_mul(v[2]));
         v = v.map(|x| x ^ (x >> 16));
     }
-    (v[0] >> 8) as f32 * (1. / 16_777_216.)
+    v.map(|x| (x >> 8) as f32 * (1. / 16_777_216.))
+}
+/// The first of them.
+#[inline]
+pub(crate) fn chance(seed: [u32; 4]) -> f32 {
+    chances(seed)[0]
+}
+
+fn front(tile: &[Spot; TEXELS]) -> Front {
+    let area: f32 = tile.iter().map(|s| s.area).sum();
+    let sum = tile.iter().fold([0f32; 3], |sum, s| {
+        std::array::from_fn(|k| sum[k] + s.area * s.out[k])
+    });
+    let long = sum.iter().map(|v| v * v).sum::<f32>().sqrt();
+    let out = sum.map(|v| v / long.max(1e-12));
+    let there = tile.iter().filter(|s| s.area > 0.);
+    let least = there
+        .map(|s| (0..3).map(|k| s.out[k] * out[k]).sum())
+        .fold(1f32, f32::min);
+    Front {
+        sum,
+        out,
+        // A little more than it is, for what gets rounded.
+        spread: if least > 0. {
+            (1. - least * least).max(0.).sqrt() + 1e-3
+        } else {
+            1.
+        },
+        area,
+    }
 }

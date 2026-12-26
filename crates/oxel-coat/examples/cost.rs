@@ -5,14 +5,26 @@ use oxel_coat::{shapes::Mesh, *};
 use oxel_systems::math::{Z, turn};
 use std::{sync::Arc, time::Instant};
 
+/// Milliseconds that this thread has had a processor, so that other programs do not
+/// count. Where the system does not say, the time that passed.
+struct Clock(Instant);
+impl Clock {
+    fn ms(&self) -> f64 {
+        let ran = std::fs::read_to_string("/proc/thread-self/schedstat").ok();
+        let ran = ran.and_then(|s| s.split(' ').next()?.parse::<f64>().ok());
+        ran.map_or_else(|| self.0.elapsed().as_secs_f64() * 1e3, |ns| ns * 1e-6)
+    }
+}
+
 fn lay(name: &str, mesh: &Mesh, pitch: f64) -> Arc<Surface> {
-    let start = Instant::now();
+    let clock = Clock(Instant::now());
+    let start = clock.ms();
     let surface = Surface::new(&mesh.corners, &mesh.triangles, pitch);
     println!(
         "{name}: {} triangles, {} tiles, laid in {:.0} ms",
         mesh.triangles.len(),
         surface.tiles(),
-        start.elapsed().as_secs_f64() * 1e3
+        clock.ms() - start
     );
     Arc::new(surface)
 }
@@ -23,26 +35,31 @@ fn muddy(surface: &Arc<Surface>, base: Base) -> Coat {
     coat.spread(Stuff::Water, 4.5, 1., |_| true);
     coat
 }
-/// Middle, 99th of a hundred and worst of the steps of three seconds, ms.
+/// Mean, middle, 99th of a hundred and worst of the steps of three seconds, ms.
 fn run(name: &str, mut coat: Coat, air: &Air, motion: impl Fn(f64) -> Motion) {
     let dt = 1. / 60.;
-    let (mut gone, mut awake, mut spent) = (vec![], 0, vec![]);
+    let clock = Clock(Instant::now());
+    let (mut gone, mut awake, mut rounds, mut spent) = (vec![], 0, 0, vec![]);
     for i in 0..180 {
         gone.clear();
         let motion = motion(f64::from(i) * dt);
-        let start = Instant::now();
+        let start = clock.ms();
         coat.step(&motion, air, dt, &mut gone);
-        spent.push(start.elapsed().as_secs_f64() * 1e3);
+        spent.push(clock.ms() - start);
         awake += coat.stats().awake;
+        rounds += coat.stats().rounds;
     }
+    let mean = spent.iter().sum::<f64>() / 180.;
     spent.sort_by(f64::total_cmp);
     println!(
-        "{name}: {:.2} ms, {:.2} at 99 %, {:.2} worst, {} of {} tiles awake",
+        "{name}: {mean:.2} ms, {:.2} in the middle, {:.2} at 99 %, {:.2} worst, {} of {} tiles \
+         awake in {} rounds",
         spent[90],
         spent[178],
         spent[179],
         awake / 180,
-        coat.stats().coated
+        coat.stats().coated,
+        rounds / 180
     );
 }
 
