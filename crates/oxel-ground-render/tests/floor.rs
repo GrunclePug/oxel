@@ -656,3 +656,27 @@ fn walks_add_up_to_a_path() {
     assert!((0.01..0.08).contains(&one), "{told}");
     assert!(six > 0.12 && six > 2.5 * one, "{told}");
 }
+/// The path is still there for whoever goes some steps on and looks back.
+#[test]
+fn a_path_stays_as_the_eye_goes_on() {
+    let mut stage = tall_grass();
+    stage.go(0.1, vec![]);
+    let line = [(4.5, 0.16)];
+    let was = stage.bright(&line)[0];
+    stage.walk();
+    stage.walk();
+    stage.rest();
+    let before = stage.bright(&line)[0] / was - 1.;
+    for step in [1., 2., 3., 4., 3., 2., 1.] {
+        stage.time += 1. / 15.;
+        stage.draw(&Orbit {
+            target: behind().target.translated([0.4 * step, 0., 1.9 * step]),
+            ..behind()
+        });
+    }
+    let after = stage.bright(&line)[0] / was - 1.;
+    assert!(
+        before > 0.03 && (after / before - 1.).abs() < 0.1,
+        "{before:.3} became {after:.3}"
+    );
+}
