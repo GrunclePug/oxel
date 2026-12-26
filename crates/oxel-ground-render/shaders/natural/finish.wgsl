@@ -12,9 +12,9 @@ fn nat_tonemap(c:vec3f)->vec3f {
     let x4=x2*x2;
     var y=15.5*x4*x2-40.14*x4*x+31.96*x4-6.868*x2*x+0.4298*x2+0.1191*x-0.00232;
     // A little contrast and colour, as a camera profile would add.
-    y=pow(max(y,vec3f(0.)),vec3f(1.28));
+    y=pow(max(y,vec3f(0.)),vec3f(frame.picture.finish_contrast));
     let luma=dot(y,vec3f(0.2126,0.7152,0.0722));
-    y=vec3f(luma)+1.22*(y-luma);
+    y=vec3f(luma)+frame.picture.finish_colour*(y-luma);
     return pow(max(back*y,vec3f(0.)),vec3f(2.2));
 }
 fn nat_exposed(uv:vec2f)->vec3f { return nat_tonemap(behind_at(uv)*frame.insolation.w); }

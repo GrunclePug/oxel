@@ -6,8 +6,14 @@ use crate::{
     weather::{Outside, Passes},
 };
 use egui::{Key, PointerButton};
-use oxel_ground::{Brush, Controls, Tool, Wind, systems::clock::Rate};
-use oxel_ground_render::camera::Orbit;
+use oxel_ground::{
+    Brush, Controls, Tool, Wind,
+    systems::{
+        clock::Rate,
+        params::{Params, Tuned, Walk},
+    },
+};
+use oxel_ground_render::{Picture, camera::Orbit};
 use std::collections::BTreeSet;
 
 /// Seconds between two frames of a film, and in a tick of a replay that names no
@@ -93,6 +99,7 @@ pub struct Desk {
     /// how many there are.
     pub ticks: Option<f64>,
     pub ran: f64,
+    pub picture: Tuned<Picture>,
 }
 /// Metres to the camera for someone's own eyes, and up to where it counts.
 const NEAREST: f64 = 0.16;
@@ -124,6 +131,13 @@ pub fn chase(craft: &Shown) -> Orbit {
         range,
         align: behind,
         ..Orbit::chase(craft.subject())
+    }
+}
+
+/// What the player turns that is not of the world.
+impl Params for Desk {
+    fn params(&mut self, to: &mut Walk<'_>) {
+        to.group("picture", |to| self.picture.params(to));
     }
 }
 
@@ -172,6 +186,7 @@ impl Desk {
             pace: 0,
             ticks: opts.ticks,
             ran: opts.ticks.unwrap_or(1. / STEP),
+            picture: Tuned::default(),
         }
     }
     pub fn lose_focus(&mut self) {

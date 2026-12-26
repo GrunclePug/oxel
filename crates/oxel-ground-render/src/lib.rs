@@ -26,6 +26,7 @@ mod meter;
 mod murk;
 mod noise;
 mod pack;
+pub mod picture;
 mod prints;
 mod rays;
 mod reflectance;
@@ -54,6 +55,7 @@ pub use gpu::{
     motion_known, texture,
 };
 pub use meter::Meter;
+pub use picture::Picture;
 pub use rays::{Caster, Casters, Corners};
 pub use skylight::{Day, Skylight};
 pub use solids::{Part, SolidVertex, Solids};
@@ -387,7 +389,9 @@ impl Screen {
 
 pub struct Renderer {
     format: TextureFormat,
+    /// The frame, and behind it the [`Picture`].
     uniform: Buffer,
+    shown: picture::Shown,
     layouts: Layouts,
     tables: Tables,
     shadows: Shadows,
@@ -490,12 +494,15 @@ impl Renderer {
         detail: haze::Detail,
     ) -> Result<Self> {
         let device = &gpu.device;
+        let shown = picture::Shown::new();
         let uniform = device.create_buffer(&BufferDescriptor {
             label: Some("Frame parameters"),
-            size: size_of::<Frame>() as u64,
+            size: (size_of::<Frame>() + shown.bytes().len()) as u64,
             usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        gpu.queue
+            .write_buffer(&uniform, size_of::<Frame>() as u64, shown.bytes());
         let layouts = Layouts {
             scene: scene_layout(gpu),
             cascade: cascade_layout(device),
@@ -626,6 +633,7 @@ impl Renderer {
             follows: false,
             screen: Screen::new(device, &layouts, size.map(|s| s.max(1))),
             uniform,
+            shown,
             tables,
             shadows,
             style,
@@ -979,6 +987,9 @@ impl Renderer {
             .zip(self.pipelines.laid.as_ref())
             .filter(|_| traced)
         {
+            // A new group that shapes the ground or gives it colour goes into `tuning` too, so
+            // that the ground is laid anew when it turns.
+            let Picture { finish: _ } = s.settings.picture;
             let layer = rays::Layer {
                 pipeline,
                 layout: &self.layouts.laid,
@@ -1044,6 +1055,10 @@ impl Renderer {
         frame.globe.z = f32::from(u8::from(crowned));
         gpu.queue
             .write_buffer(&self.uniform, 0, bytemuck::bytes_of(&frame));
+        if let Some(bytes) = self.shown.turn(s.settings.picture) {
+            gpu.queue
+                .write_buffer(&self.uniform, size_of::<Frame>() as u64, bytes);
+        }
         let deep = self.prints.deep_tiles(eye);
         let ground = &mut self.ground;
         ground.begin();

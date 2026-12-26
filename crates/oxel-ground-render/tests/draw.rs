@@ -20,6 +20,7 @@ struct Stage {
     time: f64,
     /// Shadows of the sun by rays.
     rays: bool,
+    picture: oxel_ground_render::Picture,
     /// Where the ground is finest, or else where the camera looks.
     observer: Option<Location>,
 }
@@ -37,6 +38,7 @@ impl Stage {
             mesh: Mesh::default(),
             time: 0.,
             rays: false,
+            picture: Default::default(),
             observer: None,
         }
     }
@@ -105,6 +107,7 @@ impl Stage {
                 settings: Settings {
                     time: self.time,
                     rays: self.rays,
+                    picture: self.picture,
                     ..Settings::default()
                 },
             },
@@ -137,6 +140,43 @@ fn ground_without_any_actor_has_detail_down_to_the_pixel() {
     let mut stage = Stage::new();
     let image = stage.image();
     assert!(detail(&image) > 3., "flat ground, {:.2}", detail(&image));
+}
+
+/// A number that a player turns reaches the shader that reads it by name, and Rust.
+#[test]
+fn a_parameter_of_the_picture_shows() {
+    use oxel_ground_render::Picture;
+    let mut stage = Stage::new();
+    let before = stage.image();
+    let mut with = |turn: fn(&mut Picture)| {
+        stage.picture = Picture::default();
+        turn(&mut stage.picture);
+        stage.image()
+    };
+    let level = |i: &image::RgbaImage| {
+        let all = i.pixels().map(|p| f64::from(p.0[1]));
+        all.sum::<f64>() / f64::from(i.width() * i.height())
+    };
+    let colour = |i: &image::RgbaImage| {
+        let far = |p: &image::Rgba<u8>| p.0[0].abs_diff(p.0[1]).max(p.0[1].abs_diff(p.0[2]));
+        i.pixels().map(far).max().unwrap()
+    };
+    assert!(colour(&before) > 20);
+    // The curve mixes the channels once more after that, so a trace is left.
+    let grey = with(|p| p.finish.colour = 0.);
+    assert!(colour(&grey) < 12, "{} of colour is left", colour(&grey));
+    let levels = [
+        level(&with(|p| p.finish.contrast = 2.)),
+        level(&with(|p| p.finish.exposure *= 0.5)),
+        level(&before),
+        level(&with(|p| p.finish.exposure *= 2.)),
+    ];
+    let [hard, dark, usual, bright] = levels;
+    assert!(
+        hard < 0.9 * usual && dark < 0.9 * usual && bright > 1.1 * usual,
+        "{levels:?}"
+    );
+    assert!(with(|_| ()) == before, "back to how it was");
 }
 
 #[test]

@@ -1,0 +1,60 @@
+//! The numbers of the picture that can be turned while it shows, for Rust and for shaders.
+//!
+//! Each part of the picture has a group here, declared where that part is written. A shader
+//! reads a number as `frame.picture.` and its path, with `_` for whatever is no letter:
+//! `finish/contrast` is `frame.picture.finish_contrast`, in SI. The struct in WGSL is written
+//! from this one, so there is nothing else to do for a new number.
+use oxel_ground::systems::{params, params::shader};
+
+params! {
+    /// What of the picture is a matter of taste. Hand it over in [`Settings`](crate::Settings).
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Picture {
+        /// The last step, from the light in the scene to the screen.
+        pub finish: Finish = Finish::default(), "finish";
+    }
+}
+params! {
+    /// As a camera and its film make them.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Finish {
+        /// How bright everything is. The eye gets used to dark and light by itself.
+        pub exposure: f64 = 3.1, "exposure" [0.2..=50., "×", 0.1];
+        /// Darker shade beside brighter light. 1 is what the film curve gives.
+        pub contrast: f64 = 1.28, "contrast" [0.4..=3., "×", 0.01];
+        /// How strong colours are. 0 is black and white.
+        pub colour: f64 = 1.22, "colour" [0.0..=3., "×", 0.01];
+    }
+}
+
+/// `struct Picture` for the shaders. It ends the block of the frame.
+pub(crate) fn wgsl() -> String {
+    shader::wgsl::<Picture>("Picture")
+}
+/// What the shaders have of it.
+pub(crate) struct Shown {
+    last: Picture,
+    words: Vec<u32>,
+}
+impl Shown {
+    /// Nothing yet.
+    pub fn new() -> Self {
+        let mut words = vec![];
+        shader::words(&Picture::default(), &mut words);
+        Self {
+            last: Picture::default(),
+            words,
+        }
+    }
+    pub fn bytes(&self) -> &[u8] {
+        bytemuck::cast_slice(&self.words)
+    }
+    /// The new bytes, if it is another one.
+    pub fn turn(&mut self, to: Picture) -> Option<&[u8]> {
+        if std::mem::replace(&mut self.last, to) == to {
+            return None;
+        }
+        shader::words(&to, &mut self.words);
+        Some(self.bytes())
+    }
+}

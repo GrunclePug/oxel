@@ -18,7 +18,7 @@ use oxel_ground::{
     swell::Picture as Swell,
     systems::{
         clock::{Frame, Simulation},
-        params::Order,
+        params::{Fault, Order, Why},
     },
 };
 use oxel_ground_render::{
@@ -66,6 +66,15 @@ pub struct Game {
     pub diagnostics: Diagnostics,
     time: f64,
     lag_s: f64,
+}
+/// Turns parameters now, those of the picture or those of the world.
+fn turn(order: Order, desk: &mut Desk, field: &mut Field) -> Vec<Fault> {
+    let everything = matches!(&order, Order::Reset(path) if path.is_empty());
+    let faults = order.obey(desk);
+    if everything || faults.iter().any(|f| f.why == Why::Unknown) {
+        return field.take(Command::Tune(order));
+    }
+    faults
 }
 impl Game {
     pub fn new(args: &Options, site: &'static Site, field: &mut Field) -> Self {
@@ -380,6 +389,7 @@ impl Game {
             },
             time: self.time,
             lag_s: self.lag_s,
+            picture: *d.picture,
             ..Settings::default()
         }
     }
@@ -426,10 +436,11 @@ impl Game {
             field.command(vec![Command::Enter(options::craft(key)?)]);
         }
         for (path, value) in e.set.iter().flatten() {
-            let faults = field.take(Command::Tune(match value {
+            let order = match value {
                 Some(value) => Order::Set(path.clone(), value.clone()),
                 None => Order::Reset(path.clone()),
-            }));
+            };
+            let faults = turn(order, d, field);
             if let Some(fault) = faults.into_iter().next() {
                 return Err(fault.into());
             }
