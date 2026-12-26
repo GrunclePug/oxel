@@ -34,6 +34,9 @@ const HOOKS: f64 = 0.7;
 /// Damping over stiffness of the limbs that a tree lies on, s. A guess: a felled
 /// spruce bounces once or twice on its crown.
 const TWIGS: f64 = 0.1;
+/// Share of their push that they lose while they let go, and take more while they are bent,
+/// however slowly: without it a crown rocks on its limbs for half a minute. A guess.
+const CREAKS: f64 = 0.3;
 /// Share of its strength that a broken stem keeps in the fibres that still hold, while it
 /// begins to fold. They part one after another. By eye, from films of green trunks.
 const FIBRES: f64 = 0.3;
@@ -86,6 +89,8 @@ pub struct Link {
     /// Contacts of the stem at its lower end and its middle, and of its limbs.
     touch: [Touch; 2],
     brush: Touch,
+    /// How far the limbs of each side are pulled along the ground where they hook into it, m.
+    hooks: [DVec3; WAYS],
     /// Impulse of the water on it since the last `begin`, N s.
     pub wet: DVec3,
 }
@@ -270,6 +275,7 @@ impl Link {
             tear: None,
             touch: Default::default(),
             brush: Touch::default(),
+            hooks: [DVec3::ZERO; WAYS],
             wet: DVec3::ZERO,
         }
     }
@@ -1299,6 +1305,8 @@ impl Moving {
         i: usize,
         put: &mut impl FnMut(Force, From),
     ) {
+        /// Slower than this what creaks has no way to go, m/s.
+        const SLOW: f64 = 0.05;
         let l = &self.links[i];
         if l.limbs.count == 0. {
             return;
@@ -1326,8 +1334,17 @@ impl Moving {
             let lag = lag(TWIGS, dt);
             let felt = (deep - lag * v.dot(bed.normal)).max(0.);
             let [push, hard] = l.limbs.holds(k, felt, way.cross(bed.normal).length());
-            let (f, falls) = rub(dt, bed.normal, push, HOOKS, hard, DVec3::ZERO, v);
+            let into = -v.dot(bed.normal);
+            let slow = into.abs() + SLOW;
+            let (push, creaks) = (
+                push * (1. + CREAKS * into / slow),
+                push * CREAKS * SLOW / (slow * slow),
+            );
+            // What hooks in stays where it is until it is torn out. Without that memory a crown
+            // would creep down every slope.
+            let (f, falls) = rub(dt + lag, bed.normal, push, HOOKS, hard, l.hooks[k], v);
             let hard = if felt > 0. { (dt + lag) * hard } else { 0. };
+            let hard = hard + creaks;
             put(
                 Force {
                     link: i,
@@ -1856,6 +1873,7 @@ impl Moving {
         }
         self.bumps = bumps;
         let mut press = [[DVec3::ZERO; WAYS]; MOST];
+        let mut hooks = [[DVec3::ZERO; WAYS]; MOST];
         let mut aside = |link: usize, way: usize, by: DVec3| {
             let old: &mut DVec3 = &mut press[link][way];
             if by.length_squared() > old.length_squared() {
@@ -1943,7 +1961,13 @@ impl Moving {
                     let (mid, _) = p.point(i, 0.5 * p.reach[i]);
                     let high = (mid - bed.at).dot(bed.normal);
                     let deep = -(high + l.limbs.reach[k] * way.dot(bed.normal));
-                    l.limbs.keep(k, deep, way.cross(bed.normal).length());
+                    let across = way.cross(bed.normal).length();
+                    let hard = l.limbs.holds(k, deep, across)[1];
+                    if hard > 0. {
+                        let far = (l.hooks[k] + dt * v).reject_from_normalized(bed.normal);
+                        hooks[i][k] = far.clamp_length_max(HOOKS * push / hard);
+                    }
+                    l.limbs.keep(k, deep, across);
                     aside(i, k, deep.max(0.) * bed.normal);
                     let wide = l.limbs.widest;
                     l.brush.size = [l.long, wide];
@@ -1961,7 +1985,8 @@ impl Moving {
             }
             touch.grip = -(j / dt - push * bed.normal);
         }
-        for (l, press) in self.links.iter_mut().zip(press) {
+        for ((l, press), hooks) in self.links.iter_mut().zip(press).zip(hooks) {
+            l.hooks = hooks;
             for (way, (is, to)) in l.press.iter_mut().zip(press).enumerate() {
                 let back = *is * (-dt / SPRINGS).exp();
                 let rests = back.length().max(l.limbs.stays(way).min(is.length()));

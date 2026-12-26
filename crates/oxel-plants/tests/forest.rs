@@ -629,6 +629,40 @@ fn a_pit_opens_only_once() {
     }
 }
 
+/// What was felled on a slope lies still after a few seconds, and nothing creeps downhill. The
+/// stump that nothing touched is left alone at once.
+#[test]
+fn what_lies_on_a_slope_comes_to_rest() {
+    let slope = |[x, z]: [f64; 2]| Column {
+        height: 3. + 0.15 * z + 0.12 * (0.9 * x + 0.4 * z).sin(),
+        ..loam([x, z])
+    };
+    let mut world = Domain::new_empty(slope);
+    let forest = Forest::join(&mut world);
+    let here = at(4., 0.);
+    for (i, kind) in [&SPRUCE, &BIRCH, &PINE, &SPRUCE].into_iter().enumerate() {
+        let tree = Tree::thick(kind, if i < 3 { 0.2 } else { 0.4 });
+        let name = forest.plant(&mut world, tree, at(4., 40. * i as f64), 0.);
+        forest.saw(&mut world, name, 0.4, [1., 0., 0.]);
+    }
+    let go = |world: &mut Domain, s: usize| {
+        (0..60 * s).for_each(|_| world.step_empty(TICK, here));
+    };
+    go(&mut world, 4);
+    let stumps = forest.moved(&world);
+    let up = stumps.iter().filter(|d| d.rooted && !d.asleep).count();
+    assert_eq!(up, 0, "stumps are up still");
+    go(&mut world, 10);
+    let lay: Vec<_> = forest.moved(&world).iter().map(top).collect();
+    assert_eq!(forest.awake(&world), 0, "are up after 14 s");
+    go(&mut world, 10);
+    let now: Vec<_> = forest.moved(&world).iter().map(top).collect();
+    assert!(
+        lay == now && forest.awake(&world) == 0,
+        "{lay:.2?} {now:.2?}"
+    );
+}
+
 /// Whatever sleeps has to look again when the place pulls otherwise, and it comes to rest
 /// again: nothing is thrown about, and nothing goes on with the weight that it had.
 #[test]

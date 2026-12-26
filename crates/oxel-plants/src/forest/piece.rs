@@ -8,7 +8,7 @@ use crate::{
     around::{Around, Bed},
     grove::{Name, Stem},
     math::*,
-    moving::{Books, Moving, Touch},
+    moving::{Books, Link, Moving, Touch},
     species::Tree,
 };
 use oxel_ground::{CELL, Clod, Contact, Land, Location, Plate};
@@ -575,6 +575,11 @@ impl Piece {
     fn is_calm(&self) -> bool {
         self.stands() && self.alone > HOLDS
     }
+    /// Whether it has nothing left on it that the wind could seize.
+    fn is_stump(&self) -> bool {
+        let bare = |l: &Link| l.limbs.count == 0.;
+        self.body.span()[1] < self.body.tree.height && self.body.links.iter().all(bare)
+    }
     /// What `gust` and `sways` are after a time.
     pub(super) fn felt(&self, dt: f64) -> [f64; 2] {
         let to = if self.is_calm() { 0. } else { 1. };
@@ -618,7 +623,8 @@ impl Piece {
             *stays += dt;
         }
         let trembles = lies && *stays > slower * DRIFTS[1];
-        trembles || (self.still > long && (!self.stands() || self.gust == 0.))
+        let bare = self.is_stump();
+        trembles || (self.still > long && (!self.stands() || bare || self.gust == 0.))
     }
     /// From now on only what changes around it wakes it.
     pub fn sleep(&mut self, land: &Land) {
