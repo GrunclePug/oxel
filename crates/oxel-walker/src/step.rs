@@ -8,9 +8,10 @@ use crate::{
     swim::{Breaks, Swim},
     water,
 };
-use oxel_ground::{Contact, Ground, Jet, Location};
+use oxel_ground::{Contact, Ground, Jet, Location, Underside};
 use oxel_systems::{GRAVITY, math::*};
 use std::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
+use std::sync::LazyLock;
 
 /// The highest step taken without hands, m.
 const STEP_UP: f64 = 0.5;
@@ -39,6 +40,17 @@ const FLAT: f64 = 0.16;
 /// Area of somebody who lies, seen from above, m²: 1.78 m by the breadth of a body
 /// with its arms, 0.4 m.
 const LYING: f64 = 0.7;
+/// Length and width of the part of them that bears on the ground, m, and how much higher
+/// than its middle its edge is.
+const BACK: [f64; 2] = [0.5, 0.4];
+const ROUND: f64 = 0.05;
+/// The lower side of that part. Without it they would leave a print with four corners.
+static BACK_SIDE: LazyLock<Underside> = LazyLock::new(|| {
+    Underside::new(BACK.map(|s| [-0.5 * s, 0.5 * s]), |ahead, aside| {
+        let far = (2. * ahead / BACK[0]).powi(2) + (2. * aside / BACK[1]).powi(2);
+        (far <= 1.).then_some([ROUND * far, 0.])
+    })
+});
 
 fn smooth(t: f64) -> f64 {
     let t = t.clamp(0., 1.);
@@ -1229,18 +1241,24 @@ impl Person {
         }
         for (at, normal, force) in std::mem::take(&mut self.laid) {
             let load = dot(force, normal).abs() / dt;
-            ground.apply(Contact {
+            let contact = Contact {
                 point: at,
                 normal,
                 forward: [normal[1], -normal[0], 0.],
                 impulse: force,
                 normal_load: load,
-                pressure: load / 0.2,
-                length: 0.5,
-                width: 0.4,
+                pressure: load / (BACK[0] * BACK[1]),
+                length: BACK[0],
+                width: BACK[1],
                 dt,
                 ..Contact::default()
-            });
+            };
+            // Whoever leans on a wall touches it with their side.
+            if normal[1] > 0.5 {
+                ground.apply_shape(contact, &BACK_SIDE);
+            } else {
+                ground.apply(contact);
+            }
         }
     }
 

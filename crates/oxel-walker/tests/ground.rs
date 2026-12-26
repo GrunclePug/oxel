@@ -1,5 +1,5 @@
 //! One person in a small box of ground.
-use oxel_ground::{Column, Domain, Location};
+use oxel_ground::{CELL, Column, Domain, IMPRINT_TEXELS, Location, Texel};
 use oxel_systems::math::{rotate, sub};
 use oxel_walker::{
     Deck, Intent, Person,
@@ -332,6 +332,72 @@ fn whoever_loses_the_deck_from_under_them_falls() {
     who.decks[0].boxes.clear();
     (0..300).for_each(|_| step(&mut world, &mut who));
     assert!(who.at().local[1].abs() < 0.1, "stands at {:?}", who.at());
+}
+
+/// Whoever fell over in snow once left a flat plate of 0.5 by 0.4 m there, with four
+/// straight edges along the axes of the world.
+#[test]
+fn who_lies_in_snow_leaves_a_round_print() {
+    let snow = |_: [f64; 2]| Column {
+        snow_depth: 0.3,
+        snow_density: 100.,
+        ..Column::default()
+    };
+    let mut world = Domain::new_empty(snow);
+    let mut who = Person::new(Location::new(0., 0.3, 0.), 0.);
+    let mut lay = 0;
+    for tick in 0..200 {
+        if tick == 10 {
+            who.shove([250., 0., 0.], 0.5);
+        }
+        step(&mut world, &mut who);
+        lay += u32::from(who.lies());
+        if lay == 40 {
+            break;
+        }
+    }
+    assert_eq!(lay, 40, "they never lay down");
+    // Texels around the hips that something pressed, and the box around them.
+    const N: i128 = IMPRINT_TEXELS as i128;
+    let wide = CELL / N as f64;
+    let [x, _, z] = who.hips().relative_to(Location::ZERO);
+    let middle = [x, z].map(|v| (v / wide).floor() as i128);
+    let mut tiles = std::collections::BTreeMap::new();
+    let (mut count, mut low, mut high) = (0, [i128::MAX; 2], [i128::MIN; 2]);
+    let mut deepest = 0_f32;
+    for (i, j) in (-45..=45).flat_map(|j| (-45..=45).map(move |i| (i, j))) {
+        let at = [middle[0] + i, middle[1] + j];
+        let edge = 16 * N;
+        let texels = tiles
+            .entry(at.map(|v| v.div_euclid(edge)))
+            .or_insert_with_key(|&key| {
+                let mut all = vec![Texel::default(); (edge * edge) as usize];
+                world.imprints().read(key, &mut all);
+                all
+            });
+        let [x, z] = at.map(|v| v.rem_euclid(edge));
+        let texel = texels[(z * edge + x) as usize];
+        if texel.mark() > 0.1 {
+            count += 1;
+            (low, high) = (
+                [low[0].min(i), low[1].min(j)],
+                [high[0].max(i), high[1].max(j)],
+            );
+            deepest = deepest.min(texel.height());
+        }
+    }
+    let size = [0, 1].map(|k| (high[k] - low[k] + 1) as f64 * wide);
+    let share = f64::from(count) * wide * wide / (size[0] * size[1]);
+    println!("pressed {size:.2?} m, {share:.3} of that box, {deepest} m");
+    assert!(
+        size.iter().all(|s| *s > 0.15),
+        "nothing of {size:?} m to speak of"
+    );
+    // An ellipse fills 0.785 of the box around it.
+    assert!(
+        share < 0.9,
+        "it fills {share} of the box of {size:?} m around it"
+    );
 }
 
 /// Somebody who fell over on a deck lies on it and goes with it.
