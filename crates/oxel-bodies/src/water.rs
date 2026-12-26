@@ -28,7 +28,7 @@ const AREA: f64 = CELL * CELL;
 const RING: i64 = 3;
 /// Water thinner than this, in m, is squeezed out from under a body. Then the
 /// level around it presses there.
-const FILM: f64 = 2e-3;
+pub(crate) const FILM: f64 = 2e-3;
 /// That close to the bottom of a body the bed has to be for this, m.
 const CLOSE: f64 = 0.05;
 

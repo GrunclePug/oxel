@@ -7,7 +7,7 @@ use crate::{
     press::{self, Bed, Gone, Hold, Patch, Touch, alike},
     seat::{Cell, Held, Rect, Seat, middle, up},
     solid::{self, Forms},
-    water::{Basin, Cuts, Motion, Raft},
+    water::{Basin, Cuts, FILM, Motion, Raft},
     yard::{Entries, Entry, place},
 };
 use oxel_ground::{Land, Location, Waves};
@@ -60,6 +60,9 @@ pub(crate) struct Outside<'a, 'p> {
 struct Under {
     bed: [f64; 5],
     water: Option<(Cell, f64)>,
+    /// Of one that is dry: the cells under its middle and its corners, and how high the
+    /// water has to rise in each to wake it.
+    dry: Option<[(Cell, f64); 5]>,
 }
 /// Sleepers over one tile, and the last change of it that they know.
 #[derive(Default)]
@@ -797,11 +800,22 @@ impl Bubble {
         } else {
             None
         };
+        let low_at = |[x, z]: [f64; 2]| place([x, low.y, z], self.origin);
+        let spots = spots(low, high);
+        let dry = (!swims).then(|| {
+            spots.map(|spot| {
+                let at = low_at(spot);
+                // A puddle beside it is there already.
+                let now = flood(land, at.cell).unwrap_or(f64::NEG_INFINITY);
+                (at.cell, SWELL + at.local[1].max(now))
+            })
+        });
         self.beds.insert(
             slot,
             Under {
                 bed: bed(self.origin, land, low, high),
                 water,
+                dry,
             },
         );
         let edge = 0.2;
@@ -824,12 +838,19 @@ impl Bubble {
             }
             if land.flows(*tile) || land.swells() {
                 swept.extend(watch.sleepers.iter().filter(|s| {
-                    self.beds[s].water.is_some_and(|(cell, was)| {
-                        let fast = land
-                            .pool(cell)
-                            .is_none_or(|p| p.flow[0].hypot(p.flow[1]) > DRIFT);
-                        fast || surface(land, cell).is_none_or(|now| (now - was).abs() > SWELL)
-                    })
+                    let under = &self.beds[s];
+                    // Water that rises to it lifts it, or takes hold of it at least.
+                    let floods = under.dry.is_some_and(|spots| {
+                        let rises = |(cell, most)| flood(land, cell).is_some_and(|now| now > most);
+                        spots.into_iter().any(rises)
+                    });
+                    floods
+                        || under.water.is_some_and(|(cell, was)| {
+                            let fast = land
+                                .pool(cell)
+                                .is_none_or(|p| p.flow[0].hypot(p.flow[1]) > DRIFT);
+                            fast || surface(land, cell).is_none_or(|now| (now - was).abs() > SWELL)
+                        })
                 }));
             }
             !watch.sleepers.is_empty()
@@ -1070,20 +1091,27 @@ fn surface(land: &Land, cell: Cell) -> Option<f64> {
     land.pool(cell)
         .map(|p| p.bed + p.depth + land.wave(cell).height)
 }
+/// The same where there is more than a film of it.
+fn flood(land: &Land, cell: Cell) -> Option<f64> {
+    surface(land, cell).filter(|_| land.pool(cell).is_some_and(|p| p.depth > FILM))
+}
 /// The ground under the middle and the corners of a box.
 fn bed(origin: Location, land: &mut Land, low: engine::Vector, high: engine::Vector) -> [f64; 5] {
     land.meet(origin.translated(low.to_array()), |ground, local| {
         let [x, _, z] = origin.relative_to(local);
-        let middle = 0.5 * (low + high);
-        [
-            [middle.x, middle.z],
-            [low.x, low.z],
-            [low.x, high.z],
-            [high.x, low.z],
-            [high.x, high.z],
-        ]
-        .map(|[a, b]| ground.height(x + a, z + b))
+        spots(low, high).map(|[a, b]| ground.height(x + a, z + b))
     })
+}
+/// The middle and the corners of a box along X and Z.
+fn spots(low: engine::Vector, high: engine::Vector) -> [[f64; 2]; 5] {
+    let middle = 0.5 * (low + high);
+    [
+        [middle.x, middle.z],
+        [low.x, low.z],
+        [low.x, high.z],
+        [high.x, low.z],
+        [high.x, high.z],
+    ]
 }
 fn both([a, b]: [[f64; 2]; 2], [c, d]: [[f64; 2]; 2]) -> [[f64; 2]; 2] {
     [
