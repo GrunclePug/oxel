@@ -172,6 +172,7 @@ oxel-drift.opt-level = 1
 oxel-sky.opt-level = 1
 oxel-plants.opt-level = 1
 oxel-systems.opt-level = 1
+oxel-coat.opt-level = 1
 oxel-bodies.opt-level = 1
 oxel-vehicle.opt-level = 1
 oxel-boat.opt-level = 1

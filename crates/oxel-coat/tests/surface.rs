@@ -1,0 +1,183 @@
+//! The texture covers all of a shape, once, and hangs together everywhere.
+use oxel_coat::{Surface, TEXELS, TILE, shapes::Mesh};
+use oxel_systems::math::{cross, dot, norm, sub};
+
+fn lay(mesh: &Mesh, pitch: f64) -> Surface {
+    Surface::new(&mesh.corners, &mesh.triangles, pitch)
+}
+fn area(mesh: &Mesh) -> f64 {
+    let p = |i: u32| mesh.corners[i as usize].map(f64::from);
+    let one = |t: &[u32; 3]| 0.5 * norm(cross(sub(p(t[1]), p(t[0])), sub(p(t[2]), p(t[0]))));
+    mesh.triangles.iter().map(one).sum()
+}
+fn shapes() -> [(&'static str, Mesh); 4] {
+    // A spiral ramp comes to lie over itself, seen from above.
+    let mut ramp = Mesh::default();
+    for i in 0..=72 {
+        let (s, c) = (i as f32 * 10f32.to_radians()).sin_cos();
+        let y = 0.004 * i as f32;
+        ramp.corners
+            .extend([[0.1 * c, y, 0.1 * s], [0.2 * c, y, 0.2 * s]]);
+        if i > 0 {
+            let a = 2 * (i - 1);
+            ramp.triangles
+                .extend([[a, a + 2, a + 3], [a, a + 3, a + 1]]);
+        }
+    }
+    [
+        ("block", Mesh::block([0.5, 0.013, 0.3], 0.1)),
+        ("drum", Mesh::drum(0.33, 0.24, 0.02)),
+        ("coarse drum", Mesh::drum(0.33, 0.24, 0.2)),
+        ("ramp", ramp),
+    ]
+}
+
+#[test]
+fn triangles_face_out() {
+    for (name, mesh) in &shapes()[..3] {
+        for t in &mesh.triangles {
+            let [a, b, c] = t.map(|i| mesh.corners[i as usize].map(f64::from));
+            let normal = mesh.normals[t[0] as usize].map(f64::from);
+            assert!(dot(cross(sub(b, a), sub(c, a)), normal) > 0., "{name}");
+        }
+    }
+}
+
+#[test]
+fn every_bit_of_a_surface_has_one_place() {
+    for (name, mesh) in shapes() {
+        for pitch in [0.01, 0.02] {
+            let s = lay(&mesh, pitch);
+            let (all, laid) = (area(&mesh), s.area());
+            assert!((laid / all - 1.).abs() < 1e-5, "{name}: {laid} of {all} m²");
+            // Not one texel is a sliver that a drop would fill to the brim.
+            let least = s.spots.iter().map(|t| t.area).filter(|a| *a > 0.);
+            let least = f64::from(least.fold(f32::MAX, f32::min)) / (pitch * pitch);
+            assert!(least > 0.3, "{name}: a texel with {least} of a square");
+            // Nor is the picture mostly empty.
+            let texels = s.tiles() * TEXELS;
+            let used = laid / (pitch * pitch) / texels as f64;
+            assert!(used > 0.3, "{name}: {used} of {texels} texels");
+        }
+    }
+}
+
+#[test]
+fn all_texels_hang_together() {
+    for (name, mesh) in shapes() {
+        let s = lay(&mesh, 0.01);
+        let there: Vec<usize> = (0..s.spots.len())
+            .filter(|i| s.spots[*i].area > 0.)
+            .collect();
+        let mut seen = vec![false; s.spots.len()];
+        let mut next = vec![there[0]];
+        seen[there[0]] = true;
+        while let Some(a) = next.pop() {
+            for link in s.links(a) {
+                let back = s
+                    .links(link.to as usize)
+                    .iter()
+                    .find(|l| l.to as usize == a);
+                let back = back.expect("a border has two sides");
+                assert_eq!((back.wide, back.apart), (link.wide, link.apart), "{name}");
+                assert!(link.apart < 0.035, "{name}: {} m apart", link.apart);
+                if !seen[link.to as usize] {
+                    seen[link.to as usize] = true;
+                    next.push(link.to as usize);
+                }
+            }
+        }
+        let lost = there.iter().filter(|i| !seen[**i]).count();
+        assert_eq!(
+            lost,
+            0,
+            "{name}: {lost} of {} texels are cut off",
+            there.len()
+        );
+    }
+}
+
+/// Around each texel the borders close, so an even flow over a flat or round surface
+/// neither piles up nor thins out anywhere, seams included.
+#[test]
+fn borders_close_around_texels() {
+    for (name, mesh) in &shapes()[..2] {
+        let s = lay(mesh, 0.01);
+        let mut worst = 0f32;
+        let mut sum = 0f32;
+        let mut n = 0;
+        for (i, spot) in s.spots.iter().enumerate().filter(|(_, t)| t.area > 0.) {
+            let mut leak = [0f32; 3];
+            let mut around = 0.;
+            for l in s.links(i) {
+                around += l.wide;
+                for (sum, way) in leak.iter_mut().zip(l.way) {
+                    *sum += l.wide * way;
+                }
+            }
+            // A bend leans all ways a little inwards. Only what lies along the surface counts.
+            let up: f32 = (0..3).map(|k| leak[k] * spot.out[k]).sum();
+            let flat: f32 = (0..3).map(|k| (leak[k] - up * spot.out[k]).powi(2)).sum();
+            let off = flat.sqrt() / around;
+            worst = worst.max(off);
+            sum += off;
+            n += 1;
+        }
+        let mean = sum / n as f32;
+        println!("{name}: open by {mean} on average, {worst} at worst");
+        assert!(mean < 0.06, "{name}: open by {mean} on average");
+    }
+}
+
+#[test]
+fn the_picture_has_no_holes_beside_a_chart() {
+    let s = lay(&Mesh::drum(0.33, 0.24, 0.02), 0.01);
+    let [w, h] = s.texels();
+    let place = |x: usize, y: usize| {
+        (y / TILE * s.size[0] + x / TILE) * TEXELS + y % TILE * TILE + x % TILE
+    };
+    let shown = |i: usize| {
+        s.spots[i].area > 0. || s.aliases.binary_search_by_key(&(i as u32), |a| a.0).is_ok()
+    };
+    for y in 1..h - 1 {
+        for x in 1..w - 1 {
+            if s.spots[place(x, y)].area > 0. {
+                for (dx, dy) in [
+                    (0, 1),
+                    (2, 1),
+                    (1, 0),
+                    (1, 2),
+                    (0, 0),
+                    (2, 2),
+                    (0, 2),
+                    (2, 0),
+                ] {
+                    let beside = place(x + dx - 1, y + dy - 1);
+                    assert!(shown(beside), "nothing at {x} {y} by {dx} {dy}");
+                }
+            }
+        }
+    }
+    // The places of a triangle's corners lead to where it is.
+    let mesh = Mesh::drum(0.33, 0.24, 0.02);
+    for (t, places) in mesh.triangles.iter().zip(&s.places) {
+        let middle = [0, 1].map(|k| (places[0][k] + places[1][k] + places[2][k]) / 3.);
+        let i = place(middle[0] as usize, middle[1] as usize);
+        let i = match s.spots[i].area > 0. {
+            true => i,
+            false => {
+                s.aliases[s
+                    .aliases
+                    .binary_search_by_key(&(i as u32), |a| a.0)
+                    .expect("shown")]
+                .1 as usize
+            }
+        };
+        let corner = mesh.corners[t[0] as usize];
+        let off: f32 = (0..3)
+            .map(|k| (corner[k] - s.spots[i].at[k]).powi(2))
+            .sum::<f32>()
+            .sqrt();
+        assert!(off < 0.04, "{off} m away");
+    }
+}

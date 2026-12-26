@@ -1,0 +1,43 @@
+[package]
+name = "oxel-coat"
+description = "What sticks to things for Oxel: a texture of weights over any surface that its motion acts on"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[features]
+# The picture of coated things, for the renderer of `oxel-ground-render`.
+draw = ["dep:anyhow", "dep:bytemuck", "dep:glam", "dep:half", "dep:oxel-ground", "dep:oxel-ground-render", "dep:wgpu"]
+
+[dependencies]
+anyhow = { workspace = true, optional = true }
+bytemuck = { workspace = true, optional = true }
+glam = { workspace = true, optional = true }
+half = { workspace = true, optional = true }
+oxel-ground = { workspace = true, optional = true }
+oxel-ground-render = { workspace = true, optional = true }
+oxel-matter.workspace = true
+oxel-systems.workspace = true
+wgpu = { workspace = true, features = ["metal", "dx12", "noop"], optional = true }
+
+[dev-dependencies]
+image.workspace = true
+
+[[example]]
+name = "look"
+required-features = ["draw"]
+
+# The simulation uses the platform's math and reads the clock, so it drops the
+# two determinism bans. Cargo cannot inherit the rest of the workspace's table.
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+disallowed_methods = "allow"
+disallowed_types = "allow"
+unwrap_used = "warn"

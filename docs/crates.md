@@ -39,7 +39,8 @@ These crates simulate ground, water, air and the things that move on them, using
 | `oxel-drift` | Snow and dry sand carried by the wind |
 | `oxel-sky` | Air, light, weather and ground heat on any planet |
 | `oxel-plants` | Trees that bend, break, tip over and float |
-| `oxel-matter` | Measured properties of rubber, cork and wood |
+| `oxel-matter` | Measured properties of rubber, cork and wood, and of what sticks to a surface |
+| `oxel-coat` | Mud, snow, ice and water on any object, and what its motion does to them |
 | `oxel-systems` | Systems that own their state, share it through ports and run at their own steps |
 | `oxel-bodies` | Rigid bodies on Rapier that share the ground, the water and each other |
 | `oxel-vehicle` | A pickup with tyres, suspension, engine and gearbox |

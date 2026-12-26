@@ -2312,6 +2312,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxel-coat"
+version = "0.164.2"
+dependencies = [
+ "anyhow",
+ "bytemuck",
+ "glam 0.33.12",
+ "half",
+ "image",
+ "oxel-ground",
+ "oxel-ground-render",
+ "oxel-matter",
+ "oxel-systems",
+ "wgpu",
+]
+
+[[package]]
 name = "oxel-combat"
 version = "0.164.2"
 dependencies = [

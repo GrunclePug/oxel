@@ -1,6 +1,6 @@
 # oxel-matter
 
-Empirical compression, tension, shear, friction, and stress-relaxation models for soft solid materials (rubber, cork, spruce across the grain, and compressed fibre sheet), with no geometry, world, or solver.
+Empirical compression, tension, shear, friction, and stress-relaxation models for soft solid materials (rubber, cork, spruce across the grain, and compressed fibre sheet), and the laws of what sticks to a surface (soil, snow, ice and water), with no geometry, world, or solver.
 
 ## What it computes
 
@@ -11,7 +11,11 @@ Empirical compression, tension, shear, friction, and stress-relaxation models fo
 - **Tension, shear, bulge, friction**: uniaxial stretch (`Soft::pull`), shear modulus (`Soft::shears`), free-edge bulge (`Soft::bulge`), and pressure-dependent friction against steel (`Grip::under`).
 - **Stress relaxation (`Memory`, `Ahead`)**: 8-decade relaxation spectrum spanning 1 s to 10^7 s (~115 days). Exact for any step duration `dt` while strain stays constant (`steps_do_not_matter` checks 1 step against 1000 steps over 10 s).
 
+- **What sticks (`coating`)**: strength and viscosity of mud over its water (Wroth & Wood 1978; Vardanega & Haigh 2014; Hotta et al. 2024; Mahaut et al. 2008), its hold on rubber (Yuan et al. 2025) and steel, dust that clings (Perko 2002), snow and ice on steel (Cao et al. 2022, 2024), films and drops of water, drying (Blocken & Carmeliet 2015), and how a layer splits between two surfaces that part.
+
 ## Starting points
+
+- `coating::Stock` (what lies on a piece of surface) and `Base` (what that is made of) give a `State`, whose `creeps` and `keeps` say what a pull does to it.
 
 - `Soft`: material record with constants `Soft::RUBBER`, `Soft::CORK`, `Soft::SPRUCE`, `Soft::FIBRE`, and methods `press`, `pull`, `shears`, `bulge`.
 - `Curve`: constitutive law (`Rubber`, `Cells`, `Fibre`).
@@ -26,6 +30,8 @@ Empirical compression, tension, shear, friction, and stress-relaxation models fo
 - `Soft::FIBRE`: time relaxation is not modelled (`eases = 0.0`).
 - `Soft::pull`: nonlinear tension is only modelled for `Curve::Rubber`; `Cells` and `Fibre` use initial linear stiffness.
 
+- `coating`: no measurement exists for mud on car paint, for the hold of dried mud on metal or rubber, or for snow on rubber or paint. Those numbers are estimates and say so.
+
 ## Dependencies and data
 
 - Depends only on the Rust standard library (no other workspace crates).
@@ -37,4 +43,4 @@ Empirical compression, tension, shear, friction, and stress-relaxation models fo
 cargo test -p oxel-matter
 ```
 
-Runs the unit tests in `src/soft.rs` (`pressing_further_takes_more`, `slopes_belong_to_their_curves`) and `src/relax.rs` (`steps_do_not_matter`).
+Runs the unit tests in `src/coating.rs`, `src/soft.rs` (`pressing_further_takes_more`, `slopes_belong_to_their_curves`) and `src/relax.rs` (`steps_do_not_matter`).

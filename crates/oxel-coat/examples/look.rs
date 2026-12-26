@@ -1,0 +1,272 @@
+//! Two coated things, as pictures.
+//!
+//! `cargo run --release -p oxel-coat --features draw --example look -- target/captures/coat drum`
+//!
+//! `drum` has mud all over, spins up, and throws it. `rain` is a dusty plate on which it
+//! starts to rain. Neither of the two has any code of its own for that: both are a mesh
+//! that carries a [`Coat`]. A third argument is the number of pictures.
+use anyhow::{Result, bail};
+use oxel_coat::{draw::*, shapes::Mesh as Form, *};
+use oxel_ground::{Column, Domain, Location, Material, Mesh, Particle};
+use oxel_ground_render::{Gpu, Renderer, Scene, Settings, Style, Sun, camera::Orbit, offscreen};
+use oxel_systems::math::{X, Y, Z, compose, increment, norm, turn};
+use std::{path::PathBuf, sync::Arc};
+
+const SIZE: [u32; 2] = [1600, 900];
+const TICK: f64 = 1. / 60.;
+
+struct Take {
+    form: Form,
+    coat: Coat,
+    paint: Paint,
+    motion: Motion,
+    /// rad/s² about the spin that it has.
+    speeds_up: f64,
+    fastest: f64,
+    rain: f64,
+    seconds: f64,
+    camera: [f64; 4],
+}
+
+fn drum() -> Take {
+    let form = Form::drum(0.34, 0.24, 0.008);
+    let surface = Arc::new(Surface::new(&form.corners, &form.triangles, 0.01));
+    let mut coat = Coat::new(surface, Base::RUBBER);
+    coat.spread(Stuff::Mud, 9., 0.55, |p| p[0] > -0.08);
+    coat.spread(Stuff::Dirt, 5., 0.55, |p| p[0] < 0.03);
+    coat.spread(Stuff::Gravel, 2.5, 0.6, |p| p[0].abs() < 0.05);
+    coat.spread(Stuff::Water, 3.6, 1., |_| true);
+    Take {
+        form,
+        coat,
+        paint: Paint {
+            colour: [0.028, 0.028, 0.03],
+            rough: 0.75,
+            metal: 0.,
+        },
+        motion: Motion {
+            at: [0., 0.75, 0.],
+            spin: [0.5, 0., 0.],
+            ..Motion::default()
+        },
+        speeds_up: 9.,
+        fastest: 55.,
+        rain: 0.,
+        seconds: 7.,
+        camera: [-0.95, 0.12, 1.9, 0.75],
+    }
+}
+fn rain() -> Take {
+    let form = Form::block([0.7, 0.012, 0.5], 0.01);
+    let surface = Arc::new(Surface::new(&form.corners, &form.triangles, 0.005));
+    let mut coat = Coat::new(surface, Base::PAINT);
+    coat.spread(Stuff::Dirt, 0.05, 0.5, |p| p[1] > 0.004);
+    let lean = compose(turn(Y, 0.35), turn(Z, 0.55));
+    Take {
+        form,
+        coat,
+        paint: Paint {
+            colour: [0.32, 0.018, 0.014],
+            rough: 0.28,
+            metal: 0.,
+        },
+        motion: Motion {
+            at: [0., 0.6, 0.],
+            turn: lean,
+            ..Motion::default()
+        },
+        speeds_up: 0.,
+        fastest: 0.,
+        rain: 25.,
+        seconds: 90.,
+        camera: [0.5, 0.55, 1.25, 0.58],
+    }
+}
+
+/// Pieces on their way to the ground.
+#[derive(Default)]
+struct Flying(Vec<(Particle, f64)>);
+impl Flying {
+    fn throw(&mut self, pieces: &[Piece], ground: f64, seed: &mut u32) {
+        for p in pieces {
+            *seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let water = p.of(Stuff::Water);
+            let soil: [f64; 4] =
+                [Stuff::Gravel, Stuff::Sand, Stuff::Dirt, Stuff::Mud].map(|s| p.of(s));
+            let solid: f64 = soil.iter().sum();
+            let wet = water > solid;
+            let ball = |m3: f64| (m3 / 4.19).cbrt() as f32;
+            let volume = if wet { water / 1000. } else { solid / 1500. };
+            // A lump is about as high as it was thick.
+            let lump = f64::from(p.wide.max(0.003)) * 0.8;
+            let flight = |v: Vec3| {
+                std::array::from_fn(|k| v[k] - if k == 1 { 9.81 * (TICK - p.when) } else { 0. })
+            };
+            let v = flight(p.velocity);
+            let rest = TICK - p.when;
+            let at = Location::new(
+                p.at[0] + v[0] * rest,
+                p.at[1] + v[1] * rest,
+                p.at[2] + v[2] * rest,
+            );
+            let mut particle = Particle {
+                position: at,
+                velocity: v,
+                pace: v.map(|v| v as f32),
+                id: *seed,
+                radius: ball(volume),
+                orientation: turn(X, f64::from(*seed % 628) * 0.01),
+                angular_velocity: [f64::from(*seed % 31) - 15., 4., 3.],
+                water: wet,
+                material: Material::Mud,
+                moisture: 0.7,
+                ..Particle::default()
+            };
+            if wet {
+                particle.drop_diameter = p.wide;
+                particle.scatter = 0.004;
+            } else {
+                particle.solid_radius = (0.5 * lump) as f32;
+                particle.solid_count = (volume / (4.19 * (0.5 * lump).powi(3))) as f32;
+                particle.mineral_area = soil.map(|kg| (kg / solid.max(1e-12)) as f32);
+                particle.scatter = 0.012;
+            }
+            if volume > 1e-9 {
+                self.0.push((particle, ground));
+            }
+        }
+    }
+    fn fly(&mut self) {
+        for (p, _) in &mut self.0 {
+            p.velocity[1] -= 9.81 * TICK;
+            p.position = p.position.translated(p.velocity.map(|v| v * TICK));
+            p.pace = p.velocity.map(|v| v as f32);
+            p.age_s += TICK as f32;
+            p.orientation = compose(increment(p.angular_velocity, TICK), p.orientation);
+        }
+        self.0.retain(|(p, ground)| p.position.local[1] > *ground);
+    }
+}
+type Vec3 = [f64; 3];
+
+fn main() -> Result<()> {
+    let mut args = std::env::args().skip(1);
+    let folder = PathBuf::from(args.next().unwrap_or_else(|| "target/captures/coat".into()));
+    let name = args.next().unwrap_or_else(|| "drum".into());
+    let frames: usize = args.next().map_or(Ok(8), |n| n.parse())?;
+    let mut take = match name.as_str() {
+        "drum" => drum(),
+        "rain" => rain(),
+        other => bail!("no take {other:?}, only drum and rain"),
+    };
+    std::fs::create_dir_all(&folder)?;
+    let world = Domain::new_empty(|[x, z]: [f64; 2]| Column {
+        height: 0.02 * (0.7 * x).sin() * (0.5 * z).cos(),
+        soil: [0.03, 0.05, 0.4, 0.],
+        moisture: 0.1,
+        ..Column::default()
+    });
+    let ground = world.sample(Location::new(0., 0., 0.)).height;
+    let gpu = Gpu::new(&wgpu::Instance::default(), None)?;
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let sun = Sun {
+        azimuth: 235.,
+        elevation: 38.,
+    };
+    let mut renderer = Renderer::new(&gpu, SIZE, format, Style::natural(), sun, None)?;
+    let mut coats = Coats::default();
+    let shape = coats.shape(&gpu, &take.form, take.coat.surface());
+    let thing = coats.thing(&gpu, shape, take.paint);
+    let image = offscreen(&gpu.device, SIZE);
+    let view = image.create_view(&Default::default());
+    let mut mesh = Mesh::default();
+    let [yaw, pitch, range, height] = take.camera;
+    let camera = Orbit {
+        target: Location::new(0., ground + height, 0.),
+        yaw,
+        pitch,
+        range,
+        following: false,
+        align: false,
+        glance: 0.,
+    };
+    world.mesh(camera.target, 300., 3, &mut mesh);
+    let floor = world.sample(camera.eye()).height;
+    let lens = camera.lens(mesh.anchor, SIZE, floor);
+
+    take.motion.at[1] += ground;
+    let steps = (take.seconds / TICK) as usize;
+    let clouds = [Cloud::rain(take.rain, [0.; 3])];
+    let air = Air {
+        clouds: if take.rain > 0. { &clouds } else { &[] },
+        ..Air::default()
+    };
+    let (mut flying, mut gone, mut seed) = (Flying::default(), vec![], 1);
+    let (mut slowest, mut spent) = (0f64, 0.);
+    for step in 0..=steps {
+        if step * frames / steps != (step + 1) * frames / steps || step == 0 {
+            coats.show(
+                &gpu,
+                thing,
+                &take.coat,
+                Location::new(take.motion.at[0], take.motion.at[1], take.motion.at[2]),
+                take.motion.turn,
+            );
+            let particles: Vec<Particle> = flying.0.iter().map(|p| p.0).collect();
+            let mut commands = gpu.device.create_command_encoder(&Default::default());
+            let scene = Scene {
+                mesh: &mesh,
+                particles: &particles,
+                imprints: None,
+                foam: &[],
+                swell: None,
+                wakes: &[],
+                churns: &[],
+                flames: &[],
+                globe: None,
+                lens: &lens,
+                settings: Settings {
+                    time: step as f64 * TICK,
+                    ..Settings::default()
+                },
+            };
+            renderer.draw(&gpu, &mut commands, &view, scene, &mut coats);
+            gpu.queue.submit([commands.finish()]);
+            gpu.screenshot(&image)?
+                .save(folder.join(format!("{name}-{step:05}.png")))?;
+            let kg = take.coat.by_stuff().map(|v| (v * 1e4).round() * 0.1);
+            println!(
+                "{:5.1} s, {:4.1} rad/s: {kg:?} g, {} pieces in the air, {:?}",
+                step as f64 * TICK,
+                norm(take.motion.spin),
+                particles.len(),
+                take.coat.stats(),
+            );
+        }
+        gone.clear();
+        let begin = std::time::Instant::now();
+        take.coat.step(&take.motion, &air, TICK, &mut gone);
+        let ms = begin.elapsed().as_secs_f64() * 1e3;
+        slowest = slowest.max(ms);
+        spent += ms;
+        flying.fly();
+        flying.throw(&gone, ground, &mut seed);
+        take.motion.turn = compose(increment(take.motion.spin, TICK), take.motion.turn);
+        let faster = (norm(take.motion.spin) + take.speeds_up * TICK).min(take.fastest);
+        take.motion.spin = [faster, 0., 0.];
+        take.motion.twist = [
+            if faster < take.fastest {
+                take.speeds_up
+            } else {
+                0.
+            },
+            0.,
+            0.,
+        ];
+    }
+    println!(
+        "{:.3} ms a step, {slowest:.2} at worst",
+        spent / (steps + 1) as f64
+    );
+    Ok(())
+}
