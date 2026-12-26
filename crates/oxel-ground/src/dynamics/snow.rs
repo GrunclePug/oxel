@@ -1,7 +1,7 @@
 //! Gravity-driven snow sheet. A face donates one fraction of its geometrical
 //! volume. That same fraction carries ice, retained liquid, sensible heat,
 //! material reference point, loading history and both horizontal momenta.
-use super::{Alert, Atlas, Diagnostics, Dynamics, Edge, GRAVITY, Network, Patch, Pick};
+use super::{Alert, Atlas, Diagnostics, Dynamics, Edge, Network, Patch, Pick};
 use crate::{atlas::CellMask, ground::GroundCell};
 use oxel_soil::Flux;
 use oxel_soil::snow::{self, GRAIN_M, Snow, broken, grown};
@@ -35,19 +35,20 @@ fn lying(map: &Atlas, sheet: usize, cell: usize, dt: f64) -> Snow {
     snow
 }
 
-/// Friction on a column over its weight, at the speed that it has. Snow that slides freely
-/// has about half of what holds it at rest, so ask the law that slows it down for a moment
-/// too short to stop it.
-fn friction(s: &Snow) -> f64 {
-    let (rest, speed) = (s.rest_slope(), s.velocity[0].hypot(s.velocity[1]));
-    if rest <= 0. || speed <= 0. {
-        return rest;
+/// Deceleration on a sliding column from its friction law, m/s². Asked over a
+/// tiny fraction of `dt` so it does not depend on a hardcoded gravity constant.
+fn brake(s: &Snow, speed: f64, dt: f64) -> f64 {
+    let moment = 1e-4 * dt;
+    if moment <= 0. || speed <= 0. {
+        return 0.;
     }
-    let moment = 1e-3 * speed / (GRAVITY * rest);
     let mut later = *s;
     snow::advance(&mut later, 1., moment, [0.; 2]);
-    let slower = 1. - later.velocity[0].hypot(later.velocity[1]) / speed;
-    1e3 * slower * rest
+    let after = later.velocity[0].hypot(later.velocity[1]);
+    if after == 0. {
+        return f64::INFINITY;
+    }
+    (speed - after) / moment
 }
 /// Mean speed of a column over a step as a share of its speed at the start. It is less than
 /// that only where all that pushes and holds it brings it to rest before the step ends.
@@ -66,7 +67,7 @@ fn glide(old: &Snow, stress: oxel_soil::Change, area: f64, dt: f64) -> f64 {
     if end.velocity != [0.; 2] {
         return 1.;
     }
-    0.5 * speed / speed.max(GRAVITY * friction(old) * dt)
+    0.5 * speed / speed.max(brake(old, speed, dt) * dt)
 }
 
 /// Incoming amounts normalized by destination area. Densities cancel in
