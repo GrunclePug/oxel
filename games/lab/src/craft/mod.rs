@@ -95,6 +95,8 @@ pub struct Shape {
     pub indices: Vec<u32>,
     /// Unseen, but the water behind it is not drawn. For an open hull.
     pub lid: bool,
+    /// Panes, whose colour is the light that they let through.
+    pub glass: bool,
 }
 impl Shape {
     /// Adds a box, given by its middle and half its size.

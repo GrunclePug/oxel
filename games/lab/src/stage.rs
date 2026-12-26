@@ -81,10 +81,11 @@ impl Cast {
             let numbers: Vec<_> = (FLEET[craft].shapes)()
                 .iter()
                 .map(|shape| {
-                    if shape.lid {
-                        self.solids.lid(gpu, &shape.corners, &shape.indices)
-                    } else {
-                        self.solids.shape(gpu, &shape.corners, &shape.indices)
+                    let (corners, indices) = (&shape.corners, &shape.indices);
+                    match shape {
+                        Shape { lid: true, .. } => self.solids.lid(gpu, corners, indices),
+                        Shape { glass: true, .. } => self.solids.glass(gpu, corners, indices),
+                        _ => self.solids.shape(gpu, corners, indices),
                     }
                 })
                 .collect();
@@ -226,6 +227,7 @@ impl Actors for Cast {
     }
     fn transparent(&self, pass: &mut RenderPass<'_>) {
         self.truck.transparent(pass);
+        self.solids.transparent(pass);
         self.people.transparent(pass);
     }
 }

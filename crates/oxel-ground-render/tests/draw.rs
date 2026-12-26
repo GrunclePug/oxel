@@ -3105,6 +3105,101 @@ fn unknown_motion_for_new_parts_jumps_resizes_and_off_by_default() {
     );
 }
 
+/// Half of the light behind a grey pane comes through, nearly all of it behind a clear one, and
+/// black paint shows the sky once a clear coat lies over it.
+#[test]
+fn panes_let_light_through_and_clear_coat_mirrors() {
+    let mut stage = Stage::new();
+    stage.world = Domain::new_empty(|_: [f64; 2]| Column {
+        height: 0.,
+        soil: [0., 0.5, 0., 0.],
+        ..Column::default()
+    });
+    let target = Location::new(0., 1., 0.);
+    let camera = Orbit {
+        target,
+        yaw: 0.,
+        pitch: 0.25,
+        range: 8.,
+        following: false,
+        align: false,
+        glance: 0.,
+    };
+    let near = camera.eye().relative_to(target)[2].signum() as f32;
+    let look = |colour: [f32; 3], coat: f32| SolidVertex {
+        colour,
+        coat,
+        rough: 0.6,
+        ..Default::default()
+    };
+    // From x to x, standing upright at z.
+    let upright = |[from, to]: [f32; 2], z: f32, look: SolidVertex| {
+        [(from, 0.6), (to, 0.6), (to, 2.), (from, 2.)].map(|(x, y)| SolidVertex {
+            position: [x, y, near * z],
+            normal: [0., 0., near],
+            ..look
+        })
+    };
+    let level = |[from, to]: [f32; 2], look: SolidVertex| {
+        [(from, 1.), (to, 1.), (to, 2.), (from, 2.)].map(|(x, z)| SolidVertex {
+            position: [x, 0.4, near * z],
+            normal: [0., 1., 0.],
+            ..look
+        })
+    };
+    let two = [0, 1, 2, 0, 2, 3];
+    let mut solids = Solids::default();
+    let gpu = &stage.gpu;
+    let shapes = [
+        solids.shape(
+            gpu,
+            &upright([-2., 2.], 0., look([0.5, 0.06, 0.03], 0.)),
+            &two,
+        ),
+        solids.glass(gpu, &upright([-2., -0.7], 0.5, look([0.5; 3], 0.)), &two),
+        solids.glass(gpu, &upright([0.7, 2.], 0.5, look([1.; 3], 0.)), &two),
+        solids.shape(gpu, &level([-1.4, -0.2], look([0.; 3], 0.)), &two),
+        solids.shape(gpu, &level([0.2, 1.4], look([0.; 3], 1.)), &two),
+    ];
+    solids.restyle(&stage.renderer.kit(&stage.gpu)).unwrap();
+    solids.show(shapes.map(|shape| Part {
+        key: 0,
+        shape,
+        at: Location::ZERO,
+        turn: [0., 0., 0., 1.],
+    }));
+    let (image, lens) = draw_settings(&mut stage, &camera, SIZE, Settings::default(), &mut solids);
+    let shown = |x: f64, y: f64, z: f64| {
+        let at = Location::new(x, y, f64::from(near) * z).relative_to(stage.mesh.anchor);
+        let px = project_px(lens.view_proj_f64, at.into(), SIZE).unwrap();
+        let mut sum = [0_u32; 3];
+        for (dx, dy) in (0..5).flat_map(|i| (0..5).map(move |k| (i, k))) {
+            let p = image.get_pixel(px.x as u32 + dx - 2, px.y as u32 + dy - 2);
+            sum = std::array::from_fn(|k| sum[k] + u32::from(p[k]));
+        }
+        sum.map(|s| s / 25)
+    };
+    let (open, grey, clear) = (
+        shown(0., 1.4, 0.),
+        shown(-1.3, 1.4, 0.),
+        shown(1.3, 1.4, 0.),
+    );
+    assert!(open[0] > 2 * open[2], "the wall is red: {open:?}");
+    assert!(
+        grey[0] + 15 < open[0] && 3 * grey[0] > open[0] && grey[0] > grey[2] + 15,
+        "{grey:?} behind a grey pane and {open:?} beside it"
+    );
+    assert!(
+        (0..3).all(|k| clear[k].abs_diff(open[k]) < 25),
+        "{clear:?} behind a clear pane and {open:?} beside it"
+    );
+    let (dull, coated) = (shown(-0.8, 0.4, 1.5), shown(0.8, 0.4, 1.5));
+    assert!(
+        coated[2] > dull[2] + 30,
+        "coated black shows the sky: {coated:?}, dull {dull:?}"
+    );
+}
+
 #[test]
 fn debug_views_show_each_gbuffer_target() {
     let mut stage = Stage::new();

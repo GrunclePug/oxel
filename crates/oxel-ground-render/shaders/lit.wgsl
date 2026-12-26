@@ -43,6 +43,27 @@ fn globe_light(m: Material, p: vec3f) -> vec3f {
     return light;
 }
 
+/// The sun in a smooth film, clear coat or glass, where `vis` of it arrives. `waves` is how far
+/// its skin leans to and fro, as a slope: that makes the disc of the sun larger and less bright.
+fn film_sun(n: vec3f, p: vec3f, vis: f32, waves: f32) -> vec3f {
+    let nl = max(dot(n, frame.sun.xyz), 0.);
+    if nl <= 0. || vis <= 0. { return vec3f(0.); }
+    let v = normalize(frame.eye.xyz - p);
+    let middle = v + frame.sun.xyz;
+    let h = middle * inverseSqrt(max(1e-10, dot(middle, middle)));
+    let nh = clamp(dot(n, h), 1e-3, 1.);
+    // Slopes spread evenly about none (Cox and Munk 1954), without the wide halo of GGX, which
+    // is made for rough things.
+    let a2 = waves * waves;
+    let leans = dot(n - h, n - h) / (nh * nh);
+    let d = exp(-leans / a2) / (3.14159265 * a2 * nh * nh * nh * nh);
+    let f = fresnel_schlick(max(dot(h, v), 0.), vec3f(0.04));
+    return f * (d * vis * frame.sun.w / (4. * max(dot(n, v), 0.05))) * frame.insolation.rgb;
+}
+/// Of sprayed paint, and of float glass that was bent.
+const PAINT_WAVES: f32 = 0.009;
+const GLASS_WAVES: f32 = 0.004;
+
 /// Radiance leaving an opaque surface at `p`, before air haze.
 fn light_material(raw: Material, p: vec3f) -> vec3f {
     return light_with(raw, p, sun_on(raw, p));
@@ -81,6 +102,7 @@ fn light_with(raw: Material, p: vec3f, vis: f32) -> vec3f {
         let mirrored = sky_mirrored(p, reflect(-view, outer));
         light = mix(light, mirrored, clearcoat * m.coat);
         keep_mirror(mirrored, clearcoat * m.coat);
+        light += m.coat * film_sun(outer, p, vis * m.sun, PAINT_WAVES);
     }
     return light;
 }
