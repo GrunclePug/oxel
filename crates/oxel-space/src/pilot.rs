@@ -1,6 +1,6 @@
 //! What makes orders for engines, jets and wheels out of the wishes of a
 //! person. It moves nothing by itself: all it has is what the ship has.
-use crate::{Kind, Set, Ship, ship::Running};
+use crate::{Kind, PilotParams, Set, Ship, ship::Running};
 use glam::{DQuat, DVec3};
 
 /// What hands do in this moment, each from -1 to 1.
@@ -45,19 +45,20 @@ pub struct Sense {
     pub outside: f64,
     /// It stands on its feet, or floats.
     pub stands: bool,
+    /// m from its lowest end to the ground.
+    pub clear: f64,
 }
 
-/// Fastest turn that the stick gives, and the slowest that counts as one.
-/// Flown on six landings of Apollo.
+/// Fastest turn that the stick gives, rad/s. Flown on six landings of Apollo.
 pub const FASTEST: f64 = 20. * std::f64::consts::PI / 180.;
-const DEAD: f64 = 0.3 * std::f64::consts::PI / 180.;
-/// Sideways, a ship that hovers near the ground goes no faster, m/s, and leans
-/// no further, rad.
+/// Sideways, a ship that hovers near the ground goes no faster, m/s.
 pub const CREEP: f64 = 1.5;
-const LEAN: f64 = 15. * std::f64::consts::PI / 180.;
+/// Share of the thrust it should give at which an engine counts as started.
+const STARTED: f64 = 0.95;
 
 #[derive(Clone, Debug)]
 pub struct Pilot {
+    pub params: PilotParams,
     pub point: Point,
     pub power: Power,
     /// m/s sideways that the stick asks for at most in a hover.
@@ -69,9 +70,11 @@ pub struct Pilot {
     aside: DVec3,
     /// What a set gives of what it should, learnt while it runs.
     worth: f64,
-    /// Orders of the jets a step ago, and the seconds of full thrust they are owed.
+    /// Orders of the jets a step ago. The seconds of full thrust that each motor is
+    /// owed, and those that a push it has begun still lasts.
     jets: Vec<f64>,
     owed: Vec<f64>,
+    fires: Vec<f64>,
     swing: Vec<f64>,
     /// Which way its engines push, in the axes of the ship. This is what points
     /// along a marker.
@@ -79,21 +82,27 @@ pub struct Pilot {
     /// Only these two engines run, across from each other: all of them would
     /// push too much even at their least.
     pair: Option<[usize; 2]>,
+    /// These two ran alone, and carry the ship until the others have started.
+    leads: Option<[usize; 2]>,
 }
 impl Default for Pilot {
     fn default() -> Self {
+        let params = PilotParams::default();
         Self {
+            params,
             point: Point::Free,
             power: Power::Off,
-            creep: CREEP,
+            creep: params.creep,
             hold: None,
             aside: DVec3::ZERO,
             worth: 1.,
             jets: vec![],
             owed: vec![],
+            fires: vec![],
             swing: vec![],
             line: DVec3::Y,
             pair: None,
+            leads: None,
         }
     }
 }
@@ -175,8 +184,9 @@ impl Pilot {
         } else {
             ship.line(large)
         };
-        // On the ground the feet hold it, unless it is about to leave.
-        let rests = sense.stands && set.is_none();
+        // On the ground the feet hold it until it has left. Who steers before that
+        // leans against them, and then it slides off sideways.
+        let rests = sense.stands && (set.is_none() || sense.v.dot(sense.up) < self.params.lifted);
         let want = if rests {
             DVec3::ZERO
         } else {
@@ -185,8 +195,7 @@ impl Pilot {
         let (mass, inertia) = (ship.weighed.mass, ship.weighed.inertia);
         let strong = self.grip(ship);
         let w = back * ship.at.w;
-        // Two and a half times a second it corrects what is wrong of its spin.
-        let faster = ((want - w) * 2.5).clamp(-strong, strong);
+        let faster = ((want - w) * self.params.correct).clamp(-strong, strong);
         let mut moment = if rests {
             DVec3::ZERO
         } else {
@@ -201,6 +210,12 @@ impl Pilot {
         });
         if let Some(set) = set {
             moment -= self.drive(ship, set, thrust, moment, weigh, dt);
+        }
+        if rests {
+            moment = DVec3::ZERO;
+            for m in &mut ship.motors {
+                m.aim = [0.; 2];
+            }
         }
         // Small corrections cost no fuel.
         let wheels = ship
@@ -237,10 +252,11 @@ impl Pilot {
     /// The turn rate that it should have, in the axes of the ship.
     fn spin(&mut self, ship: &Ship, controls: &Controls, sense: &Sense, dt: f64) -> DVec3 {
         let q = ship.at.q;
-        let stick = controls.turn.clamp(DVec3::splat(-1.), DVec3::splat(1.)) * FASTEST;
+        let dead = self.params.dead;
+        let stick = controls.turn.clamp(DVec3::splat(-1.), DVec3::splat(1.)) * self.params.fastest;
         let stick = stick
             * DVec3::select(
-                stick.abs().cmpge(DVec3::splat(DEAD)),
+                stick.abs().cmpge(DVec3::splat(dead)),
                 DVec3::ONE,
                 DVec3::ZERO,
             );
@@ -254,7 +270,7 @@ impl Pilot {
         let (miss, stick) = match self.point {
             Point::Free => {
                 let hold = self.hold.get_or_insert(q);
-                let turning = (q.inverse() * ship.at.w).length() > 2. * DEAD;
+                let turning = (q.inverse() * ship.at.w).length() > 2. * dead;
                 if stick != DVec3::ZERO || (turning && hold.angle_between(q) < 1e-3) {
                     *hold = q;
                 } else if turning && hold.angle_between(q) > 0.5 {
@@ -276,14 +292,32 @@ impl Pilot {
                 let left = sense.up.cross(ahead);
                 let wish = (ahead * controls.turn.x - left * controls.turn.z).clamp_length_max(1.)
                     * self.creep;
+                let p = self.params;
                 let miss = wish - flat(sense.v);
-                if miss.length() < 0.2 * CREEP {
-                    self.aside =
-                        flat(self.aside + miss * (0.1 * dt)).clamp_length_max(0.1 * sense.weight);
+                // From 0 at the first height to 1 at the second.
+                let above =
+                    |[low, high]: [f64; 2]| ((sense.clear - low) / (high - low)).clamp(0., 1.);
+                let mix = |[near, far]: [f64; 2], share: f64| near + (far - near) * share;
+                let high = above(p.near);
+                if miss.length() < mix(p.trim, high) {
+                    self.aside = flat(self.aside + miss * (p.learn * dt))
+                        .clamp_length_max(0.1 * sense.weight);
                 }
-                // Four seconds for what is missing. A ship with full tanks takes 3 s to lean
-                // over, and with two it rocked by 15 degrees for ever.
-                let pull = (miss * 0.25 + self.aside).clamp_length_max(sense.weight * LEAN.tan());
+                let most = sense.weight * mix(p.lean, above(p.clear)).tan();
+                // What its lean gives now counts as if it went on for a while.
+                let pushes = q * line;
+                let gives = (flat(pushes) * sense.weight / pushes.dot(sense.up).max(0.5)
+                    - self.aside)
+                    .clamp_length_max(most);
+                let least = |turns: DVec3| turns.x.min(turns.z).max(1e-3);
+                // Seconds in which this ship leans over half of the way.
+                let takes = (most / sense.weight / least(self.grip(ship))).sqrt();
+                // Engines swing too slowly to count so low.
+                let calm =
+                    (p.agile * least(self.jet_grip(ship))).clamp(p.calm.min(p.hurry), p.hurry);
+                let hurry = mix([calm, p.hurry], high);
+                let pull = ((miss - gives * (p.foresee * takes * high)) * hurry + self.aside)
+                    .clamp_length_max(most);
                 (toward(sense.up * sense.weight + pull), DVec3::Y * stick.y)
             }
         };
@@ -295,40 +329,61 @@ impl Pilot {
         let axis = miss / angle;
         // As fast as it can still stop, with half of what it has.
         let brake = (axis.abs().dot(strong) / axis.abs().element_sum()).max(1e-9);
-        let fast = (angle * 0.8).min((brake * angle).sqrt()).min(FASTEST);
+        let fast = (angle * 0.8)
+            .min((brake * angle).sqrt())
+            .min(self.params.fastest);
         axis * fast + stick
     }
-    /// rad/s² that jets and engines can give about each axis.
+    /// rad/s² that jets, engines and wheels can give about each axis.
     fn grip(&self, ship: &Ship) -> DVec3 {
         let mut sum = DVec3::ZERO;
         for m in ship.motors.iter().filter(|m| ship.has[m.part]) {
             let p = &ship.design.parts[m.part];
             let Kind::Motor(k) = p.kind else { continue };
             let arm = p.at - ship.weighed.centre;
-            if m.set == Set::Jets {
-                // Half of them push the other way.
-                sum += arm.cross(k.way).abs() * k.thrust / 2.;
-            } else if k.swing > 0. {
+            if k.swing > 0. {
                 sum += DVec3::new(arm.y.abs(), arm.x.hypot(arm.z), arm.y.abs())
                     * m.engine.jet.thrust
                     * k.swing.sin();
             }
         }
-        sum / DVec3::new(
-            ship.weighed.inertia.x_axis.x,
-            ship.weighed.inertia.y_axis.y,
-            ship.weighed.inertia.z_axis.z,
-        )
+        sum / swings(ship) + self.jet_grip(ship)
+    }
+    /// The same of jets and wheels alone.
+    fn jet_grip(&self, ship: &Ship) -> DVec3 {
+        let mut sum = DVec3::ZERO;
+        for (p, _) in ship
+            .design
+            .parts
+            .iter()
+            .zip(&ship.has)
+            .filter(|(_, has)| **has)
+        {
+            match p.kind {
+                // Half of them push the other way.
+                Kind::Motor(k) if k.set == Set::Jets => {
+                    let arm = p.at - ship.weighed.centre;
+                    sum += arm.cross(k.way).abs() * k.thrust / 2.;
+                }
+                // Slow as they are, they are all it has once the jets are gone.
+                Kind::Wheels { torque, .. } => sum += DVec3::splat(torque),
+                _ => {}
+            }
+        }
+        sum / swings(ship)
     }
 
     /// N that are wanted, and from whom.
     fn thrust(&mut self, ship: &Ship, sense: &Sense) -> (Option<Set>, f64) {
         let mass = ship.weighed.mass;
         match self.power {
-            Power::Off => (None, 0.),
+            Power::Off => {
+                self.leads = None;
+                (None, 0.)
+            }
             Power::Share(set, share) => {
                 let on = share > 0. && ship.motors.iter().any(|m| m.set == set && ship.has[m.part]);
-                self.pair = None;
+                (self.pair, self.leads) = (None, None);
                 self.settle(ship, on.then_some(set), share * ship.strength(set, 0.)[0])
             }
             Power::Climb(rate) => {
@@ -341,7 +396,13 @@ impl Pilot {
                         .any(|m| m.set == s && m.engine.jet.thrust > 0.)
                 };
                 let slow = rate - sense.v.dot(sense.up);
-                let lean = (ship.at.q * self.line).dot(sense.up).max(0.5);
+                let lean = (ship.at.q * self.line).dot(sense.up);
+                // Tilted by more than 60 degrees, it would mostly throw itself sideways.
+                // The jets turn it upright first.
+                if lean < 0.5 {
+                    self.leads = None;
+                    return (None, 0.);
+                }
                 let faster = slow.clamp(-0.5 * sense.weight, sense.weight.max(2.));
                 let (hang, need) = (
                     mass * sense.weight / lean,
@@ -349,17 +410,29 @@ impl Pilot {
                 );
                 // The small engines are the ones to hover with, where they carry
                 // the ship. They are no help against a fast fall.
-                let small = ship.strength(Set::Landing, sense.outside)[0];
-                let main = ship.strength(Set::Main, sense.outside)[0];
+                let gives = |set: Set| {
+                    if ship.ready(set) {
+                        ship.strength(set, sense.outside)[0]
+                    } else {
+                        0.
+                    }
+                };
+                let (small, main) = (gives(Set::Landing), gives(Set::Main));
                 let carries = small > hang * if runs(Set::Landing) { 1.05 } else { 1.3 };
-                let falls = slow > if runs(Set::Main) { 3. } else { 10. };
+                // Small ones that have hardly anything to spare are none either.
+                let spares = small > 1.2 * hang;
+                let falls = slow > if runs(Set::Main) || !spares { 3. } else { 10. };
                 if main <= 0. || carries && !falls {
+                    self.leads = None;
                     return ((small > 0.).then_some(Set::Landing), need);
                 }
                 let across = Self::across(ship);
                 let two = main / 2.;
-                self.pair =
-                    across.filter(|_| need < two * if self.pair.is_some() { 1. } else { 0.8 });
+                let was = self.pair;
+                self.pair = across.filter(|_| need < two * if was.is_some() { 1. } else { 0.8 });
+                if was.is_some() || self.pair.is_some() {
+                    self.leads = was.filter(|_| self.pair.is_none());
+                }
                 // Where even the least is too much, they go on and off.
                 let least = ship
                     .motors
@@ -419,6 +492,9 @@ impl Pilot {
             .filter(|(i, m)| runs(*i, m))
             .map(|(i, _)| i)
             .collect();
+        // While two of them carry the ship, the others only start.
+        let leads = self.leads.filter(|_| set == Set::Main && exact);
+        let starts = |i: usize| leads.is_some_and(|l| !l.contains(&i));
         let mut levers = vec![];
         let mut base = DVec3::ZERO;
         // Thrust that is there, and that this pressure takes from it.
@@ -427,7 +503,7 @@ impl Pilot {
             let p = &ship.design.parts[m.part];
             let Kind::Motor(k) = p.kind else { continue };
             let arm = p.at - middle;
-            if m.engine.lit && m.engine.throttle > 0. {
+            if m.engine.lit && m.engine.throttle > 0. && !starts(i) {
                 let nozzle = m.plan().nozzle;
                 had += m.engine.jet.thrust + lost(nozzle.throat * nozzle.area, ship.outside);
                 told += k.thrust * m.engine.throttle;
@@ -467,6 +543,17 @@ impl Pilot {
             thrust / count / full
         };
         let mean = mean.clamp(0.001, 1.);
+        // What those that start do not give yet, the two have to.
+        let each = mean * full * self.worth;
+        let short: f64 = running
+            .iter()
+            .filter(|&&i| starts(i))
+            .map(|&i| (each - ship.motors[i].engine.jet.thrust - lost(area, ship.outside)).max(0.))
+            .sum();
+        if short < (1. - STARTED) * each * count {
+            self.leads = None;
+        }
+        let lead = (mean + short / 2. / (full * self.worth)).min(1.);
         let mut given = base;
         if levers.is_empty() {
             // Fixed engines make up for a middle that is not between them.
@@ -508,7 +595,11 @@ impl Pilot {
         share(&levers, six(DVec3::ZERO, moment - base), weigh, &mut u);
         for (n, (l, u)) in levers.iter().zip(&u).enumerate() {
             let m = &mut ship.motors[l.motor];
-            m.order = mean;
+            m.order = if leads.is_some_and(|two| two.contains(&l.motor)) {
+                lead
+            } else {
+                mean
+            };
             m.aim[n % 2] = *u;
             // What it gives now, not what it will once it has swung there.
             for k in 0..3 {
@@ -518,12 +609,18 @@ impl Pilot {
         self.swing = u;
         given
     }
-    /// Short pushes of the jets. The smallest one is a tenth of the full thrust
-    /// for a step, and what is less than that adds up until it is one.
+    /// Short pushes of the jets. The smallest one is a tenth of the full thrust for as
+    /// long as valves need, whatever the step is. What is less than that adds up until it
+    /// is one, and a push that has begun goes on to its end.
     fn puff(&mut self, ship: &mut Ship, shift: DVec3, moment: DVec3, weigh: [f64; 6], dt: f64) {
         let shift = shift.clamp(DVec3::splat(-1.), DVec3::splat(1.));
+        self.owed.resize(ship.motors.len(), 0.);
+        self.fires.resize(ship.motors.len(), 0.);
         if shift == DVec3::ZERO && moment == DVec3::ZERO {
             self.jets.fill(0.);
+            for (i, m) in ship.motors.iter_mut().enumerate() {
+                self.fire(i, m, dt);
+            }
             return;
         }
         let middle = ship.weighed.centre;
@@ -549,21 +646,38 @@ impl Pilot {
         }
         let mut u = std::mem::take(&mut self.jets);
         share(&levers, six(shift * most, moment), weigh, &mut u);
-        self.owed.resize(u.len(), 0.);
-        for ((l, u), owed) in levers.iter().zip(&u).zip(&mut self.owed) {
-            let floor = ship.motors[l.motor].plan().floor;
-            *owed = if *u >= floor { 0. } else { *owed + *u * dt };
-            ship.motors[l.motor].order = if *u >= floor {
-                *u
-            } else if *owed >= floor * dt {
-                *owed -= floor * dt;
-                floor
-            } else {
-                0.
-            };
+        for (l, u) in levers.iter().zip(&u) {
+            let (i, m) = (l.motor, &mut ship.motors[l.motor]);
+            let floor = m.plan().floor;
+            if *u >= floor {
+                (m.order, self.owed[i], self.fires[i]) = (*u, 0., 0.);
+                continue;
+            }
+            self.owed[i] += *u * dt;
+            if self.fires[i] <= 0. && self.owed[i] >= floor * self.params.pulse {
+                self.fires[i] = self.params.pulse.max(dt);
+            }
+            self.fire(i, m, dt);
         }
         self.jets = u;
     }
+    /// Goes on with a short push that a jet has begun, to the nearest step. The account
+    /// of what it is owed takes the rest.
+    fn fire(&mut self, i: usize, m: &mut Running, dt: f64) {
+        if self.fires[i] > 0.5 * dt {
+            m.order = m.plan().floor;
+            self.owed[i] -= m.order * dt;
+            self.fires[i] -= dt;
+        } else {
+            self.fires[i] = 0.;
+        }
+    }
+}
+
+/// kg m² about each axis.
+fn swings(ship: &Ship) -> DVec3 {
+    let i = ship.weighed.inertia;
+    DVec3::new(i.x_axis.x, i.y_axis.y, i.z_axis.z)
 }
 
 /// N that air of a pressure takes from an engine with an exit of so many m².

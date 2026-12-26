@@ -7,7 +7,7 @@
 - **Planets and charts** (`globe`, `planet`): ellipsoidal surfaces with Bowring normal projection, conformal stereographic cube-face charts (`Globe`, `Chart`), `J2` zonal gravity, and centrifugal weight.
 - **Orbits and warp** (`sky`, `course`, `ode`): N-body ephemerides integrated with Dormand-Prince 8(5,3) into 4-day 13-term Chebyshev records (`Sky`) and precomputed coast trajectories (`Course`) that evaluate identically at 1x and 1,000,000x time warp.
 - **Spacecraft** (`ship`, `parts`, `pilot`, `skin`, `swim`, `touch`, `flight`): a rigid body whose mass, centre of mass, and inertia track propellant burn (`oxel-burn`) and structural separation; atmospheric drag and radiative heating (`oxel-sky`, Sutton-Graves nose heating); crushable landing struts and soil contact (`oxel-vehicle`, `oxel-ground`); and buoyancy, added mass, and wave damping in water (von Karman, Lamb, Haskind, Hoerner).
-- **Step range**: powered, atmospheric, and ground steps split any caller interval to at most 1/60 s (`LONGEST`) and 1/240 s near ground; tests check invariance at 30, 60, and 144 steps/s (`tests/flight.rs`, `tests/ship.rs`).
+- **Step range**: powered, atmospheric, and ground steps split any caller interval to at most 1/60 s (`LONGEST`) and 1/240 s near ground; tests check invariance at 30, 60, and 144 steps/s (`tests/flight.rs`, `tests/ship.rs`), and for blows on the frame and short jet pushes from 15 to 240 steps/s (`src/ship.rs`, `tests/repairs.rs`).
 
 ## Starting points
 
@@ -15,6 +15,7 @@
 - `Flight` (`Flight::standing`, `Flight::flying`, `Flight::advance`, `Flight::instruments`): one spacecraft switching seamlessly between ground-stand and inertial frames.
 - `Design` (`Design::lander`, `Design::on_booster`): tree of parts, tanks, engines, legs, and thermal skin.
 - `Auto` (`Auto::launch`, `Auto::land`): closed-loop guidance using only `Flight::instruments` and `Controls`.
+- `SpaceParams` (`PilotParams`, `AutoParams`, `ShipParams`): the numbers behind handling, autopilot, and ship machinery, as plain values in `Pilot::params`, `Auto::params`, and `Ship::params`.
 - `Worlds` and `Relief` / `Rough`: on-demand `oxel_ground::Domain` grounds per chart and planetary relief trait.
 
 ## Running tests and examples
@@ -23,9 +24,12 @@
 cargo test -p oxel-space
 cargo run --release -p oxel-space --example fly -- land Moon 60
 cargo run --release -p oxel-space --example fly -- launch Earth 60
+cargo run --release -p oxel-space --example cost
 ```
 
-Integration tests: `flight`, `map`, `ship` (plus unit tests in `parts` and `skin`).
+`cost` prints how long a read of a planet's place takes and how long a year in low orbit takes to plan.
+
+Integration tests: `flight`, `map`, `repairs`, `ship` (plus unit tests in `brake`, `course`, `globe`, `parts`, `ship`, and `skin`).
 
 ## Workspace dependencies
 
@@ -39,4 +43,5 @@ Initial solar-system states (2026-01-01 00:00) and `GM` constants in `src/sky.rs
 
 - `Sky` holds at most `MANY` (10) bodies and covers 359 years from its start.
 - `AirColumn::earth` cuts off at 200 km to avoid orbital decay on long flights.
-- Lee-side heating (5 %), thermal scorch rate, and lander water hydrodynamics are approximate models without measurements for this hull shape, as noted in source comments.
+- The cover on the roof is pushed off straight ahead in one piece. Under thrust the ship catches up with it, and pieces do not collide with each other away from the ground.
+- Lee-side heating (5 %), how thin air lets the cold of space through, thermal scorch rate, and lander water hydrodynamics are approximate models without measurements for this hull shape, as noted in source comments.

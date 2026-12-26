@@ -3,7 +3,7 @@
 //! what it burns. After each tick every link knows what it had to bear, and
 //! tears off when that was too much.
 use crate::{
-    Design, Form, Kind, Lump, Set, Weighed,
+    Design, Form, Kind, Lump, Set, ShipParams, Weighed,
     skin::{self, Stream},
     touch::{Answers, Footing, Sole, Touch, solve},
 };
@@ -22,20 +22,6 @@ static FLAME: LazyLock<Arc<Table>> =
     LazyLock::new(|| Arc::new(Table::pair(&Gas::nasa(), METHANE, OXYGEN)));
 /// kg of oxygen for each kg of methane.
 const RATIO: f64 = 3.5;
-/// Longest step of a contact, s. A step near the ground is split into these.
-const FINE: f64 = 1. / 240.;
-/// Seconds until a link feels a load. A frame of some metres rings 10 to 30
-/// times a second, and a blow much shorter than that does not reach its joints.
-const BENDS: f64 = 0.01;
-/// kg/s that pumps move from the main tanks to the small ones.
-const REFILL: f64 = 40.;
-/// Slower than this for a second, a ship on the ground falls asleep.
-const STILL: [f64; 2] = [0.004, 0.0015];
-/// The same in water, where it goes on drifting for long, and how much a level
-/// has to change to wake it, m.
-const DRIFTS: [f64; 2] = [0.03, 0.01];
-const RIPPLE: f64 = 0.02;
-
 /// Nothing here holds together when it turns faster, rad/s.
 const WHIRL: f64 = 100.;
 
@@ -121,6 +107,7 @@ pub enum Event {
 #[derive(Clone)]
 pub struct Ship {
     pub design: Arc<Design>,
+    pub params: ShipParams,
     /// Which parts are still joined to it.
     pub has: Vec<bool>,
     pub stores: Vec<Tank>,
@@ -142,6 +129,13 @@ pub struct Ship {
     pub weighed: Weighed,
     /// The same without what flows.
     dry: Weighed,
+    /// The share of each store whose tanks are still there, and which parts were
+    /// when that was counted.
+    shares: Vec<f64>,
+    counted: Vec<bool>,
+    /// All that flows as it was weighed last: liquid, gas and warmth of each store,
+    /// and what the pipes hold.
+    flowed: Vec<f64>,
     /// m/s² that somebody on board feels, in the axes of the ship.
     pub felt: DVec3,
     /// N and N m that the air gave in the last tick, in the axes of the ship, and
@@ -167,6 +161,23 @@ pub struct Ship {
     pub push: [DVec3; 2],
     /// kg that have left it through engines and vents since it was built.
     pub gone: f64,
+}
+
+/// How a ship was shaken for a moment: N that pushed on all of it and rad/s² by which
+/// it was turned, in the axes of simulation.
+#[derive(Clone, Copy)]
+struct Shaken {
+    push: DVec3,
+    turn: DVec3,
+}
+
+/// How far a leg is out after this share of its time, both from 0 to 1.
+fn ease(t: f64) -> f64 {
+    t * t * (3. - 2. * t)
+}
+/// The share of its time after which it is out so far.
+fn when(out: f64) -> f64 {
+    0.5 - ((1. - 2. * out.clamp(0., 1.)).asin() / 3.).sin()
 }
 
 fn plan(motor: &crate::Motor) -> Plan {
@@ -284,6 +295,9 @@ impl Ship {
             at: Motion::default(),
             weighed: nothing,
             dry: nothing,
+            shares: vec![],
+            counted: vec![],
+            flowed: vec![],
             felt: DVec3::ZERO,
             blown: [DVec3::ZERO; 2],
             outside: 0.,
@@ -298,6 +312,7 @@ impl Ship {
             look: 0,
             push: [DVec3::ZERO; 2],
             gone: 0.,
+            params: ShipParams::default(),
             design,
         };
         ship.weigh();
@@ -307,6 +322,7 @@ impl Ship {
 
     /// Weighs all parts anew, after something was joined or lost.
     fn weigh(&mut self) {
+        self.count();
         let parts = self
             .design
             .parts
@@ -315,6 +331,7 @@ impl Ship {
             .filter(|(_, has)| **has);
         self.dry = Weighed::sum(parts.map(|(p, _)| Lump::new(p.form, p.turn, p.at, p.mass)));
         self.weighed = self.sum();
+        self.remember();
         self.hard = self.design.hard(&self.has);
     }
     /// What each tank holds: its part, its share of the store, and how full it is.
@@ -335,7 +352,14 @@ impl Ship {
             })
     }
     /// The share of a store whose tanks are still there.
-    fn shares(&self, store: usize) -> f64 {
+    pub(crate) fn shares(&self, store: usize) -> f64 {
+        self.shares[store]
+    }
+    fn count(&mut self) {
+        self.shares = (0..self.stores.len()).map(|s| self.share_of(s)).collect();
+        self.counted.clone_from(&self.has);
+    }
+    fn share_of(&self, store: usize) -> f64 {
         let one = |(i, p): (usize, &crate::Part)| match p.kind {
             Kind::Tank { store: s, share } if s == store && self.has[i] => share,
             _ => 0.,
@@ -386,9 +410,26 @@ impl Ship {
         let dry = Lump::from(&self.dry);
         Weighed::sum(std::iter::once(dry).chain(self.liquids().map(|(_, l)| l)))
     }
+    /// All that decides what [`Self::liquids`] weigh and where they lie.
+    fn flows(&self) -> impl Iterator<Item = f64> + '_ {
+        let stores = self.stores.iter().flat_map(|k| [k.liquid, k.gas, k.t]);
+        stores.chain(self.motors.iter().map(|m| m.engine.held(&m.plan)))
+    }
+    fn remember(&mut self) {
+        let mut flowed = std::mem::take(&mut self.flowed);
+        flowed.clear();
+        flowed.extend(self.flows());
+        self.flowed = flowed;
+    }
     /// Weighs again after something flowed. The hull goes on as it moved, and
     /// its new middle with it.
     fn reweigh(&mut self) {
+        if self.counted != self.has {
+            self.count();
+        } else if self.flows().eq(self.flowed.iter().copied()) {
+            return;
+        }
+        self.remember();
         let old = self.weighed.centre;
         self.weighed = self.sum();
         let step = self.at.q * (self.weighed.centre - old);
@@ -495,6 +536,82 @@ impl Ship {
     pub fn fuel(&self, stores: impl IntoIterator<Item = usize>) -> f64 {
         stores.into_iter().map(|i| self.stores[i].liquid).sum()
     }
+    /// kg that a set of engines can burn: as long as it has both liquids.
+    pub fn burnable(&self, set: Set) -> f64 {
+        let from: Vec<usize> = self.drinks(set).collect();
+        let flow = self
+            .motors
+            .iter()
+            .find(|m| m.set == set && self.has[m.part])
+            .map(|m| m.plan.flow);
+        let (&[a, b], Some(flow)) = (&from[..], flow) else {
+            return 0.;
+        };
+        (self.stores[a].liquid / flow[0]).min(self.stores[b].liquid / flow[1]) * (flow[0] + flow[1])
+    }
+    /// The engines of a set are there and have something to burn. What the last
+    /// thousandth of a store gives is mostly gas.
+    pub fn ready(&self, set: Set) -> bool {
+        let full = |i: usize| self.design.stores[i].full * self.shares(i);
+        self.strength(set, 0.)[0] > 0.
+            && self
+                .drinks(set)
+                .all(|i| self.stores[i].liquid > 1e-3 * full(i))
+    }
+    /// The engines that slow it down for a landing: the large ones, or the small
+    /// ones once those have nothing to burn.
+    pub fn brakes(&self) -> Set {
+        if self.ready(Set::Main) {
+            Set::Main
+        } else {
+            Set::Landing
+        }
+    }
+    /// m/s that all stages together still give in a vacuum, one after the other: the
+    /// booster, the large engines and the small ones (Tsiolkovsky 1903). 2 % of what
+    /// a set drinks stays in tanks and pipes.
+    pub fn reserve(&self) -> f64 {
+        const STUCK: f64 = 0.02;
+        let (mut mass, mut sum) = (self.weighed.mass, 0.);
+        let mut burn = |mass: &mut f64, set: Set, kg: f64| {
+            let [thrust, flow] = self.strength(set, 0.);
+            if flow > 0. && kg > 0. {
+                let left = *mass - (1. - STUCK) * kg;
+                sum += thrust / flow * (*mass / left).ln();
+                *mass = left;
+            }
+        };
+        let booster = self.burnable(Set::Booster);
+        burn(&mut mass, Set::Booster, booster);
+        let link = (0..self.has.len()).find(|&i| self.has[i] && self.design.parts[i].stage);
+        if let Some(link) = link.filter(|&i| !self.sits_on_top(i)) {
+            // All of that stage stays behind, with what is left in it.
+            let behind = self.design.behind(link);
+            let gone = |i: usize| behind[i] && self.has[i];
+            let dry: f64 = (0..self.has.len())
+                .filter(|&i| gone(i))
+                .map(|i| self.design.parts[i].mass)
+                .sum();
+            let wet: f64 = self
+                .liquids()
+                .filter(|(i, _)| gone(*i))
+                .map(|(_, l)| l.mass)
+                .sum();
+            mass -= dry + wet - (1. - STUCK) * booster;
+        }
+        let main = self.burnable(Set::Main);
+        burn(&mut mass, Set::Main, main);
+        // Without large engines their stores fill the small ones up.
+        let mut small = self.burnable(Set::Landing);
+        if self.strength(Set::Main, 0.)[0] <= 0. && small > 0. {
+            small += self.fuel(
+                self.drinks(Set::Landing)
+                    .filter_map(|i| self.design.stores[i].from),
+            );
+        }
+        burn(&mut mass, Set::Landing, small);
+        sum
+    }
     /// N that a set of engines gives at full thrust into air of this pressure,
     /// and kg/s that it burns.
     pub fn strength(&self, set: Set, outside: f64) -> [f64; 2] {
@@ -563,13 +680,14 @@ impl Ship {
             moment += arm.cross(push) + drag;
         }
         let pull = self.felt.y;
+        let refill = self.params.refill;
         for i in 0..self.stores.len() {
             let store = self.design.stores[i];
             let wet = store.from.map_or(0., |f| self.stores[f].wet());
             if let Some(from) = store.from {
                 // Pumps fill the small tanks up while the large ones give liquid.
-                let short = store.full - self.stores[i].liquid;
-                let come = short.min(REFILL * dt).min(self.stores[from].liquid)
+                let short = store.full * self.shares(i) - self.stores[i].liquid;
+                let come = short.min(refill * dt).min(self.stores[from].liquid)
                     * f64::from(u8::from(wet > 0.99));
                 if come > 0. {
                     self.stores[i].liquid += come;
@@ -660,7 +778,7 @@ impl Ship {
             self.touches.clear();
         }
         let n = if near {
-            (dt / FINE - 1e-6).ceil().max(1.) as usize
+            (dt / self.params.fine - 1e-6).ceil().max(1.) as usize
         } else {
             1
         };
@@ -671,12 +789,19 @@ impl Ship {
         }
         let push = std::mem::take(&mut self.push);
         self.at.v += push[0] / self.weighed.mass;
-        self.at.w += self.answers().inverse * push[1];
+        let knock = self.answers().inverse * push[1];
+        self.at.w += knock;
+        // Links feel each substep of a contact by itself. Over a longer step a short
+        // blow would come out weaker.
+        let bundle = self.held();
+        let mut worst = None;
         // The turning ground bends every path the same way.
         let bend = DQuat::from_scaled_axis(around.spin * -h);
         let mut fastest = [0_f64; 2];
         for i in 0..n {
             let accel = self.at.q * force / self.weighed.mass;
+            let mut hit = DVec3::ZERO;
+            let spun = self.at.w;
             let mut v = bend * (self.at.v + (pull + accel) * (h / 2.));
             let mut w = self.turn(moment, around.spin, h);
             if near {
@@ -687,15 +812,15 @@ impl Ship {
                 let answers = self.answers();
                 let v0 = v;
                 solve(&mut self.touches, &answers, &mut v, &mut w, h);
-                hits += (v - v0) * self.weighed.mass;
+                hit = (v - v0) * self.weighed.mass;
+                hits += hit;
                 self.crush(v, w, h);
             }
             fastest = [fastest[0].max(v.length()), fastest[1].max(w.length())];
             // What it holds of spin stays, and its wheels carry some of that.
             let w = w.clamp_length_max(WHIRL);
             let held = self.inertia(self.at.q) * (w + around.spin) + self.at.q * self.wheels;
-            let spin =
-                |q: DQuat| self.inertia(q).inverse() * (held - q * self.wheels) - around.spin;
+            let spin = |q: DQuat| self.eased(q) * (held - q * self.wheels) - around.spin;
             let (q, w) = tumble(self.at.q.to_array(), w.to_array(), h, |q| {
                 spin(DQuat::from_array(q)).to_array()
             });
@@ -703,14 +828,31 @@ impl Ship {
             self.at.p += v * h;
             pull = (around.pull)(self.at.p);
             self.at.v = bend * v + (pull + accel) * (h / 2.);
+            if !self.touches.is_empty() {
+                let shaken = Shaken {
+                    push: self.at.q * force + (hit + push[0] / n as f64) / h,
+                    turn: (self.at.w - spun) / h + knock / dt,
+                };
+                self.judge(&bundle, &loads, shaken, h, &mut worst);
+            }
         }
         let outer = self.at.q * force * dt + hits + push[0];
         self.felt = self.at.q.inverse() * outer / (self.weighed.mass * dt);
         if let Some(feet) = feet.filter(|_| near || self.afloat) {
-            self.report(&mut events, feet, &mut loads, before, dt);
+            self.report(&mut events, feet, before);
             self.doze(fastest, &mut events, feet, dt);
         }
-        self.judge(&loads, before, dt, &mut events);
+        if self.touches.is_empty() {
+            let shaken = Shaken {
+                push: outer / dt,
+                turn: (self.at.w - before.w) / dt,
+            };
+            self.judge(&bundle, &loads, shaken, dt, &mut worst);
+        }
+        // One at a time: once it is off, the others bear less.
+        if let Some((part, load)) = worst {
+            events.push(Event::Torn { part, load });
+        }
         self.scorch(dt, &mut events);
         events
     }
@@ -719,11 +861,15 @@ impl Ship {
         let r = DMat3::from_quat(q);
         r * self.weighed.inertia * r.transpose()
     }
+    /// The inverse of that.
+    fn eased(&self, q: DQuat) -> DMat3 {
+        let r = DMat3::from_quat(q);
+        r * self.weighed.inverse * r.transpose()
+    }
     fn answers(&self) -> Answers {
-        let r = DMat3::from_quat(self.at.q);
         Answers {
             light: 1. / self.weighed.mass,
-            inverse: r * self.weighed.inverse * r.transpose(),
+            inverse: self.eased(self.at.q),
         }
     }
     /// Its spin after a moment has acted for `h`. The wheels take the opposite of
@@ -750,15 +896,22 @@ impl Ship {
         }
         given
     }
-    /// Legs and the ramp move by motors, in three and eight seconds.
+    /// Legs and the ramp move by motors. A leg starts and ends gently.
     fn unfold(&mut self, dt: f64) {
+        let (leg_step, ramp_step) = (dt / self.params.legs, dt / self.params.ramp);
         for leg in &mut self.legs {
             // A leg that stands on something stays as it is.
-            if leg.load == 0. {
-                leg.out += (leg.want - leg.out).clamp(-dt / 3., dt / 3.);
+            if leg.load == 0. && leg.out != leg.want {
+                // How far through its time it is says all, so any step does the same.
+                let (now, end) = (when(leg.out), when(leg.want));
+                leg.out = if (end - now).abs() <= leg_step {
+                    leg.want
+                } else {
+                    ease(now + leg_step * (end - now).signum())
+                };
             }
         }
-        self.ramp[0] += (self.ramp[1] - self.ramp[0]).clamp(-dt / 8., dt / 8.);
+        self.ramp[0] += (self.ramp[1] - self.ramp[0]).clamp(-ramp_step, ramp_step);
     }
 
     fn soles(&self) -> impl Iterator<Item = Sole> + '_ {
@@ -776,7 +929,9 @@ impl Ship {
                 // It gives 1 cm before it yields, and hardly springs back: a crushed
                 // honeycomb does not. Neither has a source for this leg.
                 let stiff = s.force / 0.01;
-                let free = l.out > 0.99 && l.spent < s.stroke;
+                // A folded one gives way in its hinges as well. Only a strut that has no
+                // stroke left stands like a pole.
+                let free = l.spent < s.stroke;
                 Sole {
                     part: l.part,
                     leg: Some(k),
@@ -813,8 +968,10 @@ impl Ship {
                     at: s.at + ahead.min(DVec3::ZERO),
                     ..s
                 };
-                let mut t = Touch::new(sole, self.at.p, feet)?;
-                t.follow(s, self.at.p, feet);
+                let mut t = Touch::new(sole, self.at.p, feet, dt)?;
+                if sole.at != s.at {
+                    t.follow(s, self.at.p, feet);
+                }
                 Some(t)
             })
             .collect();
@@ -825,7 +982,7 @@ impl Ship {
                 .iter()
                 .find(|o| o.part == t.part && o.leg == t.leg && o.leg.is_some());
             let down = t.closing(self.at.v, self.at.w).max(0.) * dt;
-            t.ask(last.map_or(load, |o| o.load() / dt), down, feet);
+            t.ask(last.map_or(load, Touch::load), down, feet, last);
             if let Some(o) = last {
                 t.remember(o);
             }
@@ -853,6 +1010,10 @@ impl Ship {
         for t in &self.touches {
             if let Some(k) = t.leg.filter(|_| t.gives_way(h)) {
                 let leg = &mut self.legs[k];
+                // What a folded one gives way by is not its stroke.
+                if leg.out < 0.99 {
+                    continue;
+                }
                 let Kind::Leg(s) = self.design.parts[leg.part].kind else {
                     unreachable!("a leg is a leg")
                 };
@@ -860,25 +1021,12 @@ impl Ship {
             }
         }
     }
-    fn report(
-        &mut self,
-        events: &mut Vec<Event>,
-        feet: &mut Footing,
-        loads: &mut Vec<(usize, DVec3, DVec3)>,
-        before: Motion,
-        dt: f64,
-    ) {
-        let back = self.at.q.inverse();
+    fn report(&mut self, events: &mut Vec<Event>, feet: &mut Footing, before: Motion) {
         let mut now = vec![0.; self.legs.len()];
         for t in &self.touches {
-            t.book(feet, dt);
-            loads.push((
-                t.part,
-                self.weighed.centre + back * t.arm(),
-                back * t.sum / dt,
-            ));
+            t.book(feet);
             if let Some(k) = t.leg {
-                now[k] = t.load() / dt;
+                now[k] = t.load();
                 let v = before.v + before.w.cross(t.arm());
                 if self.legs[k].load == 0. && now[k] > 0. && v.y < -0.1 {
                     events.push(Event::Touched {
@@ -904,7 +1052,11 @@ impl Ship {
             && self.ramp[0] == self.ramp[1]
             && self.wring == DVec3::ZERO
             && (self.lies() || self.afloat);
-        let still = if self.lies() { STILL } else { DRIFTS };
+        let still = if self.lies() {
+            self.params.still
+        } else {
+            self.params.drifts
+        };
         if !quiet || fastest[0] > still[0] || fastest[1] > still[1] {
             self.still = 0.;
             return;
@@ -936,39 +1088,57 @@ impl Ship {
     }
     /// Whether an order, a push or the ground under it wakes it. Each tick looks
     /// at one point.
-    fn disturbed(&mut self, feet: Option<&Footing>) -> bool {
+    pub(crate) fn disturbed(&mut self, feet: Option<&Footing>) -> bool {
+        // A leg that something stands on cannot follow, and one that would fold under a
+        // ship on the ground waits until that has left it.
+        let lies = self.lies();
+        let moves = |l: &Leg| {
+            self.has[l.part] && l.want != l.out && l.load == 0. && !(lies && l.want < l.out)
+        };
         let told = self.motors.iter().any(|m| m.order > 0. && self.has[m.part])
             || self.push != [DVec3::ZERO; 2]
             || self.ramp[0] != self.ramp[1]
             || self.wring != DVec3::ZERO
-            || self.legs.iter().any(|l| l.want != l.out);
+            || self.legs.iter().any(moves);
         let Some(feet) = feet else { return true };
         if told || self.bed.is_empty() {
             return told;
         }
         self.look = (self.look + 1) % self.bed.len();
         let (at, height) = self.bed[self.look];
-        if !self.lies() {
-            return (feet.over(at) - height).abs() > RIPPLE;
+        if !lies {
+            return (feet.over(at) - height).abs() > self.params.ripple;
         }
         (feet.below(at).height - height).abs() > 1e-3
     }
 
-    /// What every link had to bear in this tick: what it takes to move all behind
-    /// it as they moved, less what pushed them there.
+    /// All that its links hold: each part and what is in it, where, and its kg.
+    fn held(&self) -> Vec<(usize, DVec3, f64)> {
+        let parts = self.design.parts.iter().enumerate();
+        parts
+            .filter(|(i, _)| self.has[*i])
+            .map(|(i, p)| (i, p.at, p.mass))
+            .chain(self.liquids().map(|(i, l)| (i, l.at, l.mass)))
+            .collect()
+    }
+    /// What every link had to bear in the last `dt` seconds: what it takes to move all
+    /// behind it as they moved, less what pushed them there. `worst` is the link that
+    /// was closest to its end, and how much it bore over what it can.
     fn judge(
         &mut self,
+        held: &[(usize, DVec3, f64)],
         loads: &[(usize, DVec3, DVec3)],
-        before: Motion,
+        shaken: Shaken,
         dt: f64,
-        events: &mut Vec<Event>,
+        worst: &mut Option<(usize, f64)>,
     ) {
         let back = self.at.q.inverse();
-        let turning = back * (self.at.w - before.w) / dt;
+        let felt = back * shaken.push / self.weighed.mass;
+        let turning = back * shaken.turn;
         let spin = back * self.at.w;
         let needs = |at: DVec3| {
             let r = at - self.weighed.centre;
-            self.felt + turning.cross(r) + spin.cross(spin.cross(r))
+            felt + turning.cross(r) + spin.cross(spin.cross(r))
         };
         let parts = &self.design.parts;
         let mut bears = vec![[DVec3::ZERO; 2]; parts.len()];
@@ -976,17 +1146,18 @@ impl Ship {
             bears[i][0] += f;
             bears[i][1] += (at - parts[i].at).cross(f);
         };
-        for (i, p) in parts.iter().enumerate().filter(|(i, _)| self.has[*i]) {
-            add(i, p.at, needs(p.at) * p.mass);
-        }
-        for (i, l) in self.liquids() {
-            add(i, l.at, needs(l.at) * l.mass);
+        for &(i, at, mass) in held {
+            add(i, at, needs(at) * mass);
         }
         for &(i, at, push) in loads {
             add(i, at, -push);
         }
+        for t in &self.touches {
+            let at = self.weighed.centre + back * t.arm();
+            add(t.part, at, -(back * t.impulse()) / dt);
+        }
         // From the tips to the trunk.
-        let mut worst: Option<(usize, f64)> = None;
+        let follows = 1. - (-dt / self.params.bends).exp();
         for i in (1..parts.len()).rev().filter(|i| self.has[*i]) {
             // What a piece itself hung on is gone.
             let Some(on) = parts[i].on.filter(|on| self.has[*on]) else {
@@ -995,17 +1166,13 @@ impl Ship {
             let [f, m] = bears[i];
             let [most, twist] = parts[i].bears;
             let now = (f.length() / most).max(m.length() / twist);
-            self.strain[i] += (now - self.strain[i]) * (1. - (-dt / BENDS).exp());
+            self.strain[i] += (now - self.strain[i]) * follows;
             let over = self.strain[i];
             if over > 1. && worst.is_none_or(|w| over > w.1) {
-                worst = Some((i, over));
+                *worst = Some((i, over));
             }
             bears[on][0] += f;
             bears[on][1] += m + (parts[i].at - parts[on].at).cross(f);
-        }
-        // One at a time: once it is off, the others bear less.
-        if let Some((part, over)) = worst {
-            events.push(Event::Torn { part, load: over });
         }
     }
     /// Skin above its limit is gone in some seconds, twice as fast 100 K hotter.
@@ -1038,6 +1205,8 @@ impl Ship {
         if self.has.iter().zip(&behind).all(|(has, off)| !has || *off) {
             return None;
         }
+        // Somebody may have taken parts off since.
+        self.count();
         let mut other = self.clone();
         let before: Vec<f64> = (0..self.stores.len()).map(|s| self.shares(s)).collect();
         for i in 0..self.has.len() {
@@ -1045,6 +1214,7 @@ impl Ship {
             self.has[i] &= !behind[i];
         }
         for ship in [&mut *self, &mut other] {
+            ship.count();
             for s in 0..ship.stores.len() {
                 let share = ship.shares(s) / before[s];
                 let k = &mut ship.stores[s];
@@ -1088,20 +1258,179 @@ impl Ship {
             .filter(|(has, p)| **has && p.stage)
             .count()
     }
-    /// Lets go of the next stage. Springs push the two apart with 1 m/s.
+    /// Lets go of the next stage. Its engines are shut first, or what is left of their
+    /// thrust would drive an empty booster into the ship. Springs then push the two
+    /// apart: what hung below goes back, and what sat on top goes ahead.
     pub fn drop_stage(&mut self) -> Option<Self> {
         let link = (0..self.has.len()).find(|&i| self.has[i] && self.design.parts[i].stage)?;
         let mut other = self.cut(link)?;
+        other.shut();
         let at = self.place(self.design.parts[link].at);
         let (a, b) = (self.weighed.mass, other.weighed.mass);
-        let push = self.at.q * DVec3::Y * (a * b / (a + b));
+        let way = if self.sits_on_top(link) {
+            DVec3::NEG_Y
+        } else {
+            DVec3::Y
+        };
+        let push = self.at.q * way * (self.params.apart * a * b / (a + b));
         self.hit(at, push);
         other.hit(at, -push);
         Some(other)
+    }
+    /// A part lies ahead of what it hangs on, not below it.
+    fn sits_on_top(&self, part: usize) -> bool {
+        let parts = &self.design.parts;
+        parts[part]
+            .on
+            .is_some_and(|on| parts[part].at.y > parts[on].at.y)
+    }
+    /// Closes the valves at the tanks. What the pipes held runs back.
+    fn shut(&mut self) {
+        for m in self.motors.iter_mut().filter(|m| self.has[m.part]) {
+            let Kind::Motor(k) = self.design.parts[m.part].kind else {
+                unreachable!("a motor is a motor")
+            };
+            let (held, flow) = (m.engine.held(&m.plan), m.plan.flow);
+            for (store, flow_of) in k.from.into_iter().zip(flow) {
+                self.stores[store].liquid += held * flow_of / (flow[0] + flow[1]);
+            }
+            (m.order, m.engine) = (0., Engine::default());
+        }
+        self.reweigh();
     }
     /// An impulse in N s at a point, all in the axes of simulation.
     pub fn hit(&mut self, at: DVec3, push: DVec3) {
         self.at.v += push / self.weighed.mass;
         self.at.w += self.answers().inverse * (at - self.at.p).cross(push);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Globe, Shape, Stand, VACUUM};
+    use oxel_systems::ground::{Contact, Ground, Surface};
+
+    /// Flat rock.
+    struct Rock;
+    impl Ground for Rock {
+        fn sample(&self, _: f64, _: f64) -> Surface {
+            Surface::default()
+        }
+        fn height(&self, _: f64, _: f64) -> f64 {
+            0.
+        }
+        fn apply(&mut self, _: Contact) {}
+    }
+    /// A light lander with its legs out or folded, on its way down to that, m/s.
+    fn falls(down: f64, legs: f64) -> (Ship, Stand) {
+        let globe = Globe::new(
+            0,
+            Shape {
+                radius: 6.4e9,
+                flat: 0.,
+            },
+        );
+        let mut pad = globe.place(DVec3::new(0.6, 0.5, 0.62).normalize() * 6.4e9);
+        pad.local[1] = 0.;
+        let mut s = Ship::new(Arc::new(Design::lander()));
+        for k in &mut s.stores {
+            k.liquid *= 0.1;
+        }
+        s.weigh();
+        for leg in &mut s.legs {
+            (leg.out, leg.want) = (legs, legs);
+        }
+        let low = s.legs.iter().map(|l| s.foot(l).y).fold(1., f64::min);
+        s.put(DVec3::Y * low, DVec3::Y * 0.05, DQuat::IDENTITY);
+        s.at.v = DVec3::NEG_Y * down;
+        (s, Stand::new(globe.chart(pad.chart), pad))
+    }
+    fn tick(s: &mut Ship, stand: Stand, dt: f64) -> Vec<Event> {
+        let around = Around {
+            pull: &|_| DVec3::NEG_Y * 1.62,
+            spin: DVec3::ZERO,
+            air: VACUUM,
+            nose: 0.,
+            wind: DVec3::ZERO,
+        };
+        let mut feet = Footing {
+            ground: &mut Rock,
+            stand,
+            origin: stand.anchor.on(0),
+        };
+        s.tick(&around, Some(&mut feet), dt)
+    }
+
+    /// A blow lasts some milliseconds. Averaged over a frame it came out weaker the
+    /// longer the frame was.
+    #[test]
+    fn a_blow_strains_a_ship_as_much_at_any_step() {
+        let all = [15., 30., 60., 144., 240.].map(|rate: f64| {
+            let (mut s, stand) = falls(6.5, 1.);
+            let mut worst = 0_f64;
+            for _ in 0..(1.5 * rate) as usize {
+                // What tears is not cut, so that all of them bear the same.
+                for e in tick(&mut s, stand, 1. / rate) {
+                    if let Event::Torn { load, .. } = e {
+                        worst = worst.max(load);
+                    }
+                }
+                worst = s.strain.iter().copied().fold(worst, f64::max);
+            }
+            worst
+        });
+        let (low, high) = (
+            all.iter().copied().fold(f64::MAX, f64::min),
+            all.iter().copied().fold(0., f64::max),
+        );
+        assert!(low > 0.3 && high / low < 1.1, "{all:?}");
+    }
+    /// A frame that takes twice as long does not make a foot twice as light.
+    #[test]
+    fn a_foot_bears_the_same_when_frames_are_uneven() {
+        let (mut s, stand) = falls(0.3, 1.);
+        for _ in 0..60 {
+            tick(&mut s, stand, 1. / 60.);
+        }
+        let weight = s.weighed.mass * 1.62;
+        for i in 0..40 {
+            tick(&mut s, stand, if i % 2 == 0 { 1. / 60. } else { 1. / 240. });
+            let load: f64 = s.touches.iter().map(Touch::load).sum();
+            assert!((load / weight - 1.).abs() < 0.1, "{load} N of {weight}");
+        }
+    }
+    /// Folded legs give way at their force. They stood like poles that nothing bends.
+    #[test]
+    fn folded_legs_are_no_poles() {
+        let (mut s, stand) = falls(3., 0.);
+        let Kind::Leg(strut) = s.design.parts[s.legs[0].part].kind else {
+            panic!("a leg is a leg")
+        };
+        let mut most = 0_f64;
+        for _ in 0..60 {
+            tick(&mut s, stand, 1. / 60.);
+            most = s.legs.iter().map(|l| l.load).fold(most, f64::max);
+        }
+        assert!(most > 0. && most <= strut.force * 1.001, "{most} N");
+        assert!(s.legs.iter().all(|l| l.spent == 0.));
+    }
+    /// It is weighed again only when something flowed, and then as before.
+    #[test]
+    fn a_ship_knows_when_to_weigh_itself() {
+        let (mut s, stand) = falls(0., 1.);
+        s.stores[0].liquid *= 0.5;
+        tick(&mut s, stand, 1. / 60.);
+        assert!((s.sum().mass - s.weighed.mass).abs() < 1e-9);
+        s.motors.iter_mut().for_each(|m| m.order = 0.5);
+        for _ in 0..30 {
+            tick(&mut s, stand, 1. / 60.);
+            assert_eq!(s.sum().mass, s.weighed.mass);
+        }
+        let tank = s.design.parts.iter().position(|p| p.name == "oxygen tank");
+        s.has[tank.expect("it has one")] = false;
+        tick(&mut s, stand, 1. / 60.);
+        assert!((s.shares(0) - 0.75).abs() < 1e-12);
+        assert_eq!(s.sum().mass, s.weighed.mass);
     }
 }

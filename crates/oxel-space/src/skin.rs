@@ -9,6 +9,11 @@ use oxel_sky::{
 use oxel_systems::Air;
 use std::f64::consts::PI;
 
+/// K of the sky without air, 2.7 rounded up.
+const SPACE: f64 = 3.;
+/// Pa of air that hides half of that.
+const CLEAR: f64 = 1e3;
+
 /// The air that a ship flies through at one moment.
 #[derive(Clone, Copy, Debug)]
 pub struct Stream {
@@ -19,6 +24,8 @@ pub struct Stream {
     nose: f64,
     /// K of the stream once it has stopped.
     stop: f64,
+    /// K of what shines back on a skin that glows.
+    around: f64,
 }
 
 impl Stream {
@@ -47,6 +54,11 @@ impl Stream {
             stopped: stopped(meets.mach, air.gamma),
             nose,
             stop: air.temperature + speed * speed / 2. / capacity,
+            // Air as thin as that over 30 km lets the cold of space through, though a
+            // thermometer up there would show 800 K. Where it does so is a guess.
+            around: (air.temperature.powi(4) * air.pressure / (air.pressure + CLEAR)
+                + SPACE.powi(4))
+            .powf(0.25),
         })
     }
     /// Force in N on a piece past which the air moves with `wind`, and how
@@ -86,26 +98,28 @@ impl Stream {
             dt,
             rate + 3.9 * (self.air.density() / 1.2).powf(0.8),
             self.stop,
+            self.around,
         )
     }
 }
 
-/// A skin that takes `rate` W/(m² K) from gas of temperature `from`, and glows.
-fn relax(piece: &Skin, t: f64, dt: f64, rate: f64, from: f64) -> f64 {
+/// A skin that takes `rate` W/(m² K) from gas of temperature `from`, and glows at
+/// surroundings of temperature `around`.
+fn relax(piece: &Skin, t: f64, dt: f64, rate: f64, from: f64, around: f64) -> f64 {
     let c = piece.cover;
     let glow = c.dark * SIGMA;
     // Newton's steps for the end of the time step. They cannot overshoot.
     let mut x = t;
     for _ in 0..4 {
-        let f = c.holds * (x - t) / dt - rate * (from - x) + glow * (x.powi(4) - 250_f64.powi(4));
+        let f = c.holds * (x - t) / dt - rate * (from - x) + glow * (x.powi(4) - around.powi(4));
         let slope = c.holds / dt + rate + 4. * glow * x.powi(3);
-        x = (x - f / slope).max(3.);
+        x = (x - f / slope).max(SPACE);
     }
     x
 }
 /// The same without air.
 pub fn cool(piece: &Skin, t: f64, dt: f64) -> f64 {
-    relax(piece, t, dt, 0., 0.)
+    relax(piece, t, dt, 0., 0., SPACE)
 }
 
 #[cfg(test)]
@@ -126,9 +140,47 @@ mod tests {
         };
         let (mut t, from) = (300., 1e5);
         for _ in 0..40_000 {
-            t = relax(&piece, t, 1. / 60., 1., from);
+            t = relax(&piece, t, 1. / 60., 1., from, 250.);
         }
         assert!((t - 1200.).abs() < 25., "{t} K");
+    }
+    /// It takes on the warmth of the air it stands in, and loses all of it without any.
+    #[test]
+    fn a_skin_gets_as_cold_as_what_is_around_it() {
+        let piece = Skin {
+            part: 0,
+            at: DVec3::ZERO,
+            normal: DVec3::Y,
+            area: 1.,
+            under: None,
+            cover: Cover::BLANKET,
+        };
+        let column = AirColumn::earth();
+        for height in [0., 5e3, 11e3] {
+            let air = column.at(height);
+            let still = Stream::new(air, 0.01, 8., column.nose).unwrap();
+            let mut t = 290.;
+            for _ in 0..60 * 7200 {
+                t = still.warm(&piece, 0., t, 1. / 60.);
+            }
+            assert!(
+                (t - air.temperature).abs() < 6.,
+                "{t} K in {}",
+                air.temperature
+            );
+        }
+        let mut t = 290.;
+        for _ in 0..1000 {
+            t = cool(&piece, t, 86400.);
+        }
+        assert!(t < 10., "{t} K in space");
+        // Hot as the thin air up there is, it warms nothing.
+        let (air, mut t) = (column.at(190e3), 290.);
+        let still = Stream::new(air, 0.01, 8., column.nose).unwrap();
+        for _ in 0..60 * 3600 {
+            t = still.warm(&piece, 0., t, 1. / 60.);
+        }
+        assert!(t < 200., "{t} K at 190 km");
     }
     #[test]
     fn a_plate_across_the_wind_feels_its_drag() {

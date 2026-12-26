@@ -4,7 +4,7 @@
 //! counted in integers is as exact on the far side as below the feet.
 use glam::{DMat3, DQuat, DVec2, DVec3, EulerRot};
 use oxel_systems::{CELL, Location};
-use std::f64::consts::FRAC_PI_4;
+use std::f64::consts::{FRAC_PI_4, PI};
 
 /// Room for the charts of one planet in the number of a chart. The first
 /// 24,576 are its cube, the rest its sites.
@@ -37,6 +37,9 @@ impl Shape {
     }
     /// Normal and height of a point, after Bowring.
     pub fn normal(&self, p: DVec3) -> (DVec3, f64) {
+        if self.flat == 0. {
+            return (p.normalize_or(DVec3::X), p.length() - self.radius);
+        }
         let across = p.truncate().length();
         let (b, e2) = (self.radius * (1. - self.flat), self.e2());
         let mut beta = DVec2::new(across * (1. - self.flat), p.z).normalize();
@@ -106,9 +109,14 @@ pub fn degrees(up: DVec3) -> [f64; 2] {
     ]
 }
 /// The shortest turn from one direction to another. The one in `glam` gives
-/// none at all below 2e-8 rad, and then two charts disagree.
+/// none at all below 2e-8 rad, and then two charts disagree. Between opposite
+/// directions every way around is as short, and it takes one of them.
 pub(crate) fn arc(from: DVec3, to: DVec3) -> DQuat {
-    DQuat::from_vec4(from.cross(to).extend(1. + from.dot(to))).normalize()
+    let along = 1. + from.dot(to);
+    if along < 1e-12 {
+        return DQuat::from_axis_angle(from.any_orthonormal_vector(), PI);
+    }
+    DQuat::from_vec4(from.cross(to).extend(along)).normalize()
 }
 /// The turn whose columns are three axes of a right-handed frame.
 pub(crate) fn frame(x: DVec3, y: DVec3, z: DVec3) -> DQuat {
@@ -372,5 +380,44 @@ impl Globe {
     }
     pub fn first(&self) -> u32 {
         self.first
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_turn_to_the_opposite_direction_is_half_a_turn() {
+        for from in [
+            DVec3::X,
+            DVec3::NEG_Y,
+            DVec3::new(0.3, -0.5, 0.8).normalize(),
+        ] {
+            for off in [0., 1e-9, 1e-7, 1e-5, 0.1] {
+                let to = DQuat::from_axis_angle(from.any_orthonormal_vector(), off) * -from;
+                let turn = arc(from, to);
+                assert!(turn.is_finite() && turn.is_normalized(), "{turn}");
+                assert!((turn * from).distance(to) < 3e-6, "{off} rad off {from}");
+            }
+        }
+    }
+    /// The short way for a ball gives what the long way gives for one that is flatter by
+    /// less than a number can tell.
+    #[test]
+    fn a_ball_has_the_normals_of_an_ellipsoid() {
+        let shape = |flat| Shape {
+            radius: 1737.4e3,
+            flat,
+        };
+        let (ball, nearly) = (shape(0.), shape(1e-18));
+        for k in 0..200 {
+            let k = f64::from(k);
+            let up = direction((k * 7.3).sin() * 90., k * 37.);
+            let p = up * (1737.4e3 + (k * 1.7).sin() * 9e3);
+            let ((a, high), (b, tall)) = (ball.normal(p), nearly.normal(p));
+            assert!(a.distance(b) < 1e-14 && (high - tall).abs() < 1e-8);
+        }
+        assert!(ball.normal(DVec3::ZERO).0.is_normalized());
     }
 }
