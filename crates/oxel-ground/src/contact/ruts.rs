@@ -221,6 +221,24 @@ fn what_a_boot_presses_out_lies_beside_the_boot() {
     assert!(t.shoulder() < 0.5 * t.depth(), "{t:?}");
 }
 #[test]
+fn a_thin_cover_of_gravel_on_rock_stays_level() {
+    // At a steady pace, when the wheels spin and when they are locked.
+    for motion in [[3.5, 0.02], [8., 0.6], [3.5, -0.94]] {
+        let wheel = drive(rolled(), 1. / 60., motion, 2);
+        let most = wheel.depth().max(wheel.shoulder());
+        assert!(most < 0.005, "{motion:?}: {most} m");
+    }
+    let boot = step(rolled(), 1. / 60.);
+    let most = boot.depth().max(boot.shoulder());
+    assert!(most < 0.002, "a boot: {most} m");
+    // Where the same gravel is deep, both leave a mark.
+    let deep = [
+        drive(gravel(), 1. / 60., [3.5, 0.02], 2).depth(),
+        step(gravel(), 1. / 60.).depth(),
+    ];
+    assert!(deep[0] > 0.005 && deep[1] > 0.002, "{deep:?}");
+}
+#[test]
 fn a_rut_is_as_deep_at_any_tick() {
     for (name, bed, motion) in [
         ("mud", mud(), [3.5, 0.02]),

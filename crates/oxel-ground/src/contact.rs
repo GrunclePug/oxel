@@ -78,6 +78,11 @@ pub struct Marks {
     /// Farthest that soil gets from the edge of a load in m, where the ground beside it
     /// has no room. What has found none by then stays there.
     pub shoulder: f64,
+    /// Thickness of the soil over rock, in widths of the load, up to which the rock helps
+    /// to carry it. A thinner layer is held between the two and hardly gets out. The tilled
+    /// loam of a soil bin, 0.56 widths deep, still gives way as if it had no floor
+    /// (Naranjo 2013).
+    pub thin: f64,
 }
 impl Default for Marks {
     fn default() -> Self {
@@ -86,9 +91,45 @@ impl Default for Marks {
             lug_bite: 0.35,
             spread: 5.,
             shoulder: 1.,
+            thin: 0.5,
         }
     }
 }
+impl Marks {
+    /// How much of a pressure is left to press a layer of soil on rock out from under a
+    /// load of this width in m. Rubbing on both faces holds it back, and the pressure that
+    /// it takes grows from the edge to the middle as exp(2 mu x / h). That is the friction
+    /// hill of a flat piece of metal under a press (Siebel 1925), averaged over the width and
+    /// counted from the thickness at which it begins.
+    fn squeezes(&self, layer: &Layer, width: f64) -> f64 {
+        let h = layer.depth();
+        if h <= 0. || h >= self.thin * width {
+            return 1.;
+        }
+        let hill = layer.rest_slope() * (width / h - 1. / self.thin);
+        if hill < 1e-6 {
+            1.
+        } else {
+            hill / hill.min(500.).exp_m1()
+        }
+    }
+    /// What a load meets, on a layer that may be too thin to give way as deep soil does.
+    fn strength(&self, layer: &Layer, pressure: f64, width: f64, substrate: [f64; 2]) -> Strength {
+        let whole = layer.strength_with_bed(pressure, width, substrate);
+        let share = self.squeezes(layer, width);
+        if share == 1. {
+            return whole;
+        }
+        let held = layer.strength(share * pressure, width);
+        let less = held.sinkage / whole.sinkage.max(f64::MIN_POSITIVE);
+        Strength {
+            sinkage: held.sinkage,
+            rolling: whole.rolling * less,
+            ..whole
+        }
+    }
+}
+
 /// Share of its voids that a tread has thrown empty. It has `void` m of them per m of its
 /// way, and they fill again with the snow that the wheel comes over, `packed` m high under
 /// the tyre. A wheel that moves off keeps its tread full, and one on the spot throws itself
@@ -1133,7 +1174,7 @@ impl Ground for Coupling {
     }
     fn strength(&self, x: f64, z: f64, pressure: f64, width: f64) -> Option<ground::Strength> {
         let (l, substrate) = self.soil(x, z)?;
-        Some(plate(l.strength_with_bed(pressure, width, substrate)))
+        Some(plate(self.marks.strength(&l, pressure, width, substrate)))
     }
     fn apply(&mut self, c: Contact) {
         // What a guest rolls is smooth, unless it says more.
@@ -1287,7 +1328,8 @@ impl Road for Coupling {
         }
         // The wheel takes the rut into account itself.
         let first = Layer { passes: 0., ..soil };
-        let plates = PLATE_PRESSURES.map(|p| plate(first.strength_with_bed(p, width, substrate)));
+        let plates =
+            PLATE_PRESSURES.map(|p| plate(self.marks.strength(&first, p, width, substrate)));
         Some(Bed {
             rut: soil.rut,
             sand: soil.dry_sand(),
@@ -1359,6 +1401,7 @@ impl Road for Coupling {
         let centre = self.origin.translated(c.point);
         self.open_ground();
         let (serial, now) = (self.map.serial, self.map.now + self.elapsed);
+        let marks = self.marks;
         let mut shoves = std::mem::take(&mut self.shoves);
         let footprint = std::mem::take(&mut self.footprint);
         for &Bearing {
@@ -1434,7 +1477,16 @@ impl Road for Coupling {
                     exposure,
                     dt: c.dt,
                     impulse: tangent.map(|v| v * w * thin),
-                    target_sinkage: c.target_sinkage,
+                    target_sinkage: c.target_sinkage.or_else(|| {
+                        let share = marks.squeezes(&s.layer, c.width);
+                        // How deep on fresh ground: the rut counts the wheels by itself.
+                        let fresh = Layer {
+                            passes: 0.,
+                            ..s.layer
+                        };
+                        let held = || fresh.strength(share * pressure, c.width).sinkage;
+                        (share < 1.).then(held)
+                    }),
                 };
                 let rut = s.layer.press_covered(
                     load,
