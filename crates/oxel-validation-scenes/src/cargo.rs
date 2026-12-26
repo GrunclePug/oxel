@@ -2,10 +2,10 @@
 //! tyres, the springs, the friction on the bed and the webbing all have to be
 //! right before it stays where it is.
 use crate::{
+    Lengths,
+    pace::cut,
     scene::{Body, Form, Graph, Scene, View},
-    skin,
-    tarp::{Lengths, cut},
-    tick, ticks,
+    skin, tick, ticks,
 };
 use glam::{DQuat, DVec3 as V};
 use oxel_bodies::{Bodies, Pose, Shape, Solid};
@@ -78,13 +78,52 @@ pub fn span(ends: &[[Location; 2]; 2]) -> f64 {
 impl Cargo {
     /// Parked for two seconds on asphalt with this height, with the crate put on.
     pub fn new(height: impl Fn([f64; 2]) -> f64 + Send + Sync + 'static) -> (Domain, Self) {
-        let mut world = Domain::new_with_pickup(move |at: [f64; 2]| Column {
+        Self::on(move |at: [f64; 2]| Column {
             height: height(at),
             hardness: 1.,
             joints: 0.,
             asphalt: 1.,
             ..Column::default()
-        });
+        })
+    }
+    /// Parked for two seconds on a proving-ground runway, with the crate put on.
+    fn on_runway() -> (Domain, Self) {
+        Self::on(|[x, _]: [f64; 2]| {
+            let ax = x.abs();
+            if ax <= 4.5 {
+                Column {
+                    hardness: 1.,
+                    joints: 0.,
+                    asphalt: 1.,
+                    steepest: 0.,
+                    ..Column::default()
+                }
+            } else if ax <= 5.8 {
+                Column {
+                    soil: [0.25, 0., 0., 0.],
+                    compaction: 0.9,
+                    hardness: 0.9,
+                    joints: 0.,
+                    moisture: 0.,
+                    steepest: 0.,
+                    ..Column::default()
+                }
+            } else {
+                Column {
+                    soil: [0.05, 0.05, 0.3, 0.],
+                    turf: [0.68, 0.24, 0.08, 0.],
+                    compaction: 0.5,
+                    moisture: 0.2,
+                    hardness: 0.7,
+                    joints: 0.2,
+                    steepest: 0.,
+                    ..Column::default()
+                }
+            }
+        })
+    }
+    fn on(ground: impl Fn([f64; 2]) -> Column + Send + Sync + 'static) -> (Domain, Self) {
+        let mut world = Domain::new_with_pickup(ground);
         let bodies = Bodies::join(&mut world);
         (0..ticks(2.)).for_each(|_| world.step(tick(), brake()));
         // Two bodies rub with the mean of both, and the pickup has 0.45.
@@ -190,7 +229,7 @@ pub fn asked(g: f64) -> f64 {
 }
 /// Twice from 12 m/s to rest: with the strap, and after somebody took it off.
 pub fn hard_brakes() -> Scene {
-    let (world, mut cargo) = Cargo::new(|_| 0.);
+    let (world, mut cargo) = Cargo::on_runway();
     cargo.tie(&world, asked(1.1));
     let mut wood = mesh::Shape::default();
     wood.block(

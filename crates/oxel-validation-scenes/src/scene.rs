@@ -191,13 +191,55 @@ impl<G: Geology> Geology for Stand<G> {
             0 => None,
             o => self.rims[usize::from(o > 0)][k],
         };
-        let rim = if next { rim(0).or(rim(1)) } else { None };
+        if let Some(height) = if next { rim(0).or(rim(1)) } else { None } {
+            // Pale bare stone tank walls contrast against both water and the dark testing apron.
+            return Column {
+                height,
+                asphalt: 0.,
+                hardness: 1.,
+                joints: 0.,
+                moisture: 0.,
+                ..Column::default()
+            };
+        }
+        let dist = out[0].abs().max(out[1].abs());
+        // Beyond the immediate wall/plinth edge the yard is dead flat; steepest=0 speeds far mesh.
+        let steepest = if dist > 4 { 0. } else { f64::INFINITY };
+        if dist <= 16 {
+            // Paved asphalt testing apron (~2.2 m) framing each exhibit.
+            return Column {
+                height: self.floor,
+                asphalt: 1.,
+                hardness: 1.,
+                joints: 0.,
+                moisture: 0.,
+                steepest,
+                ..Column::default()
+            };
+        }
+        if dist <= 19 {
+            // Compacted gravel curb transitioning from the testing pad to the meadow.
+            return Column {
+                height: self.floor,
+                soil: [0.25, 0., 0., 0.],
+                compaction: 0.9,
+                hardness: 0.9,
+                joints: 0.,
+                moisture: 0.,
+                steepest: 0.,
+                ..Column::default()
+            };
+        }
+        // Sunlit outdoor proving-ground meadow beyond the yard.
         Column {
-            height: rim.unwrap_or(self.floor),
-            asphalt: 1.,
-            hardness: 1.,
-            joints: 0.,
-            moisture: 0.,
+            height: self.floor,
+            soil: [0.05, 0.05, 0.3, 0.],
+            turf: [0.68, 0.24, 0.08, 0.],
+            compaction: 0.5,
+            moisture: 0.2,
+            hardness: 0.7,
+            joints: 0.2,
+            steepest: 0.,
             ..Column::default()
         }
     }

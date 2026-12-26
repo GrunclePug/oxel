@@ -104,15 +104,16 @@ fn readout(v: f64) -> String {
 impl Hud {
     pub(super) fn board(ui: &Ui, d: &mut Desk, seen: &Seen, x: f32, bottom: f32, compact: bool) {
         let screen = ui.max_rect();
-        // Keep clear of the centered bottom tool bar (450 px wide when !compact)
-        // and the top-left Fixture Hall header (~68 px tall).
+        // Keep clear of the bottom-right camera card (180 px wide) and the
+        // top-left Fixture Hall header (~68 px tall); the brush bar is hidden
+        // at exhibits.
         let (mut w, mut h) = if compact {
             (f32::from(208_u16), f32::from(196_u16))
         } else {
             (f32::from(372_u16), f32::from(344_u16))
         };
         if !compact {
-            let clear = (0.5 * screen.width() - f32::from(233_u16) - x).floor();
+            let clear = (screen.width() - f32::from(216_u16) - x).floor();
             if clear < w {
                 w = clear.max(f32::from(240_u16));
             }
