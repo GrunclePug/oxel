@@ -32,6 +32,12 @@ pub trait Mover: Guest {
     /// one of them knows it by its place in this list. As long as the pieces are the very
     /// same ones, nobody looks at them again.
     fn solid(&mut self) -> Vec<(Body, Pieces)>;
+    /// Under which slot the world knows one of them, in every tick.
+    fn known(&mut self, _which: usize, _slot: Slot) {}
+    /// What it carries in its hands. Nobody steps onto that while they hold it.
+    fn holds(&self) -> Option<Slot> {
+        None
+    }
     /// What others gave one of its bodies in this tick, about its centre of mass. It moves
     /// on from there in its [`Guest::meet`], which comes right after.
     fn shove(&mut self, which: usize, push: Push);
@@ -75,7 +81,9 @@ impl Bumps {
                 continue;
             };
             for (which, (body, pieces)) in mover.solid().into_iter().enumerate() {
-                here.push(self.show(world, (*card, which), body, pieces));
+                let slot = self.show(world, (*card, which), body, pieces);
+                mover.known(which, slot);
+                here.push(slot);
             }
         }
         // Somebody got into another craft, or a ship left this ground.
@@ -94,7 +102,8 @@ impl Bumps {
             let Moves::Itself(mover) = craft.moves() else {
                 continue;
             };
-            let gave = mover.stand(&|at| self.floors(world, card, at));
+            let held = mover.holds();
+            let gave = mover.stand(&|at| self.floors(world, (card, held), at));
             let graph = world.graph_mut();
             let from = graph.now();
             for (slot, push) in gave {
@@ -111,7 +120,12 @@ impl Bumps {
         }
     }
     /// What somebody at a place can stand on or walk against, but for themselves.
-    fn floors(&self, world: &Domain, own: &Card, at: Location) -> Vec<Floor> {
+    fn floors(
+        &self,
+        world: &Domain,
+        (own, held): (&Card, Option<Slot>),
+        at: Location,
+    ) -> Vec<Floor> {
         let ports = world.ports();
         let (bodies, solids) = (
             world.graph().look(&ports.bodies),
@@ -122,6 +136,7 @@ impl Bumps {
             .iter()
             .filter(|k| k.card == own)
             .map(|k| k.slot)
+            .chain(held)
             .collect();
         let others = solids.iter().filter(|(slot, _)| !own.contains(slot));
         let mut all = vec![];

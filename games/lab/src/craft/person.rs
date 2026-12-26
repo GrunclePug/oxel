@@ -4,14 +4,16 @@
 use super::{
     Camera, Card, Craft, Helm, Shown,
     bumps::{Floor, Mover, Moves},
+    hands::Hands,
 };
 use egui::Key;
 use glam::{DMat3, DQuat, DVec3};
+use oxel_bodies::Bodies;
 use oxel_ground::{
     Domain, Ground, Guest, Location,
     systems::{
         Body, Push, Slot,
-        params::Params,
+        params::{Params, Walk as Tour},
         pieces::{Gives, Meets, Piece, Pieces, Shape},
     },
 };
@@ -22,9 +24,11 @@ pub const CARD: Card = Card {
     key: "person",
     label: "On foot",
     stick: ["Walk", "Aside", "Jump, swim up"],
-    keys: &[Key::ShiftLeft, Key::Q],
+    keys: &[Key::ShiftLeft, Key::Q, Key::F, Key::T],
     help: &[
         ("Run, crouch or dive", "Shift    Q"),
+        ("Take hold or let go", "F"),
+        ("Throw, longer is harder", "T"),
         ("First person", "Scroll in"),
         ("Saw through a tree", "G"),
         ("Clothes by Mindfront", "CC BY 4.0"),
@@ -42,6 +46,7 @@ pub const CARD: Card = Card {
     build: || {
         Box::new(Walk {
             who: Person::new(Location::ZERO, 0.),
+            hands: Hands::default(),
             floors: vec![],
             placed: 0,
         })
@@ -85,40 +90,49 @@ static LYING: LazyLock<Pieces> = LazyLock::new(|| {
 /// On hands and knees, on the way up.
 static TUCKED: LazyLock<Pieces> = LazyLock::new(|| Pieces::new([part(Shape::ball(0.2), 0.1, 0.)]));
 
+/// The soles from the hips, m.
+const SOLES: f64 = -0.95;
+
 struct Walk {
     who: Person,
+    hands: Hands,
     /// Whose each of their decks is. One stays at its place in the list, because a
     /// foot on it goes by that.
     floors: Vec<Floor>,
     placed: u64,
 }
 impl Craft for Walk {
+    fn launch(&mut self, _: &mut Domain, bodies: &Bodies) {
+        self.hands.launch(bodies);
+    }
     fn place(&mut self, world: &mut Domain, mut at: Location, heading: f64) {
         at.local[1] = world.sample(at).height;
         self.who.relocate(at, heading);
         self.placed += 1;
     }
-    fn steer(&mut self, helm: Option<&Helm>, _: f64) {
-        let Some(helm) = helm else {
-            self.who.intent = Intent::default();
-            return;
-        };
-        let c = &helm.controls;
-        // The camera counts its pitch downwards.
-        let [yaw, down] = helm.look;
-        self.who.intent = Intent {
-            run: helm.held.has(Key::ShiftLeft),
-            crouch: helm.held.has(Key::Q),
-            jump: c.brake,
-            face: helm.own_eyes.then_some(yaw),
-            ..Intent::from_view(c.throttle, c.steer, [yaw, -down])
-        };
+    fn steer(&mut self, helm: Option<&Helm>, dt: f64) {
+        let wants = helm.map_or_else(Intent::default, |helm| {
+            let c = &helm.controls;
+            // The camera counts its pitch downwards.
+            let [yaw, down] = helm.look;
+            Intent {
+                run: helm.held.has(Key::ShiftLeft),
+                crouch: helm.held.has(Key::Q),
+                jump: c.brake,
+                face: helm.own_eyes.then_some(yaw),
+                ..Intent::from_view(c.throttle, c.steer, [yaw, -down])
+            }
+        });
+        self.who.intent = self.hands.steer(helm, &self.who, wants, dt);
+    }
+    fn act(&mut self, world: &mut Domain, dt: f64) {
+        self.hands.act(world, &mut self.who, dt);
+    }
+    fn params(&mut self) -> Option<&mut dyn Params> {
+        Some(self)
     }
     fn moves(&mut self) -> Moves<'_> {
         Moves::Itself(self)
-    }
-    fn params(&mut self) -> Option<&mut dyn Params> {
-        Some(&mut self.who)
     }
     fn show(&self, world: &Domain) -> Shown {
         let who = &self.who;
@@ -132,7 +146,7 @@ impl Craft for Walk {
         let ground = world.sample(who.at());
         let mut below = who.at();
         below.local[1] = ground.height;
-        Shown {
+        let mut shown = Shown {
             turn: [0., sin, 0., cos],
             velocity: who.velocity(),
             placed: self.placed,
@@ -143,7 +157,15 @@ impl Craft for Walk {
             person: Some(who.shown()),
             ground: (ground.water <= 0.).then_some((below, ground.normal)),
             ..Shown::new(&super::FLEET[1], who.at())
-        }
+        };
+        self.hands.show(&mut shown);
+        shown
+    }
+}
+impl Params for Walk {
+    fn params(&mut self, to: &mut Tour<'_>) {
+        self.who.params(to);
+        to.group("arms", |to| self.hands.params(to));
     }
 }
 impl Guest for Walk {
@@ -155,6 +177,12 @@ impl Guest for Walk {
     }
 }
 impl Mover for Walk {
+    fn known(&mut self, _: usize, slot: Slot) {
+        self.hands.own = Some(slot);
+    }
+    fn holds(&self) -> Option<Slot> {
+        self.hands.holds()
+    }
     fn solid(&mut self) -> Vec<(Body, Pieces)> {
         let who = &self.who;
         let [x, y, z] = who.velocity();
@@ -197,7 +225,17 @@ impl Mover for Walk {
         }
         // The height over the hips at which a push from the side has this moment.
         let height = (a * z - c * x) / (x * x + z * z).max(1e-9);
-        self.who.shove([x, y, z], height.clamp(-0.9, 0.9));
+        let push = DVec3::new(x, y, z);
+        // They lean against what they pull at. Where their feet slip they do not topple.
+        let pull = self.hands.pulls(push);
+        if pull != DVec3::ZERO {
+            let left = self.who.brace(pull.to_array(), self.hands.span);
+            self.who.shove(left, SOLES);
+        }
+        if pull != push {
+            let blow = (push - pull).to_array();
+            self.who.shove(blow, height.clamp(-0.9, 0.9));
+        }
     }
     fn stand(&mut self, around: &dyn Fn(Location) -> Vec<Floor>) -> Vec<(Slot, Push)> {
         let mut gave = vec![];

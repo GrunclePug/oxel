@@ -9,6 +9,7 @@ pub mod bumps;
 mod cargo;
 pub mod coats;
 pub mod exhibit;
+mod hands;
 pub mod person;
 mod pickup;
 pub mod poles;
