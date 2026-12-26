@@ -11,6 +11,10 @@ use oxel_space::{Chart, degrees};
 /// Metres between the places that the frame rests at. Far from it a number for
 /// the graphics card is too coarse for a ship.
 const REST: f64 = 512.;
+/// Waves of the land below the eye that count for how high that is, m, and by which
+/// share of its height it moves before somebody asks again.
+const COARSE: f64 = 50.;
+const NEAR: f64 = 0.02;
 
 #[derive(Default)]
 pub struct Aloft {
@@ -22,7 +26,11 @@ pub struct Aloft {
     /// The chart of the ground, and how high the land lies there, m.
     ground: u32,
     land: f64,
+    /// Where that was asked for on such a map: the way up, and the height of the eye.
+    asked: Option<(DVec3, f64)>,
     away: bool,
+    /// Seconds of whoever looks on.
+    now: f64,
     /// Without any ground.
     void: Mesh,
 }
@@ -38,6 +46,10 @@ impl Aloft {
     /// Whether the ground of the map is out of sight.
     pub fn away(&self) -> bool {
         self.away
+    }
+    /// Whether it is, and a ship may have gone on to where the map has no weather.
+    pub fn abroad(&self) -> bool {
+        self.away && self.here.is_some()
     }
     /// The planet and the latitude and longitude, for a player who has left the map.
     pub fn whereabouts(&self, at: Location) -> Option<[String; 2]> {
@@ -76,14 +88,17 @@ impl Aloft {
             });
             *self = Self {
                 around,
-                land: crafts[helm].at.local[1],
+                land: self.land,
+                asked: self.asked,
+                now: self.now,
+                void: std::mem::take(&mut self.void),
                 ..Self::default()
             };
             return;
         };
         let id = flight.map_or(any.ground, |f| f.chart);
         let home = flight.unwrap_or(any).home;
-        self.ground = any.ground;
+        (self.ground, self.asked) = (any.ground, None);
         self.land = flight.map_or(crafts[helm].at.local[1], |f| f.i.altitude - f.i.height);
         let now = match self.here {
             Some((c, _, h)) if c.id == id && std::ptr::eq(h, home) => c,
@@ -103,11 +118,30 @@ impl Aloft {
         };
         self.here = Some((now, flight.unwrap_or(any).time, home));
     }
-    /// After it did.
-    pub fn settle(&mut self, camera: &Orbit) {
-        let Some((chart, ..)) = self.here else { return };
-        let height = camera.eye().local[1];
-        self.away = chart.id != self.ground || height - self.land > MESH_ENDS;
+    /// After it did, `elapsed` seconds after the last time.
+    pub fn settle(&mut self, camera: &Orbit, elapsed: f64) {
+        self.now += elapsed;
+        self.away = match (&self.here, &self.around) {
+            (Some((chart, ..)), _) => {
+                let height = camera.eye().local[1];
+                chart.id != self.ground || height - self.land > MESH_ENDS
+            }
+            (None, Some(around)) => {
+                let chart = &around.chart;
+                let (up, height) = SHAPE.normal(chart.point(camera.eye().on(chart.id)));
+                // The land takes a while to say, and high up a small way changes nothing.
+                let near = |&(last, from): &(DVec3, f64)| {
+                    let moved = (up - last).length() * SHAPE.radius;
+                    moved.max((height - from).abs()) < NEAR * (height - self.land).max(100.)
+                };
+                if !self.asked.as_ref().is_some_and(near) {
+                    self.land = around.skin.look(up, COARSE).height;
+                    self.asked = Some((up, height));
+                }
+                height - self.land > MESH_ENDS
+            }
+            (None, None) => false,
+        };
         if self.away {
             let step = (REST / oxel_ground::CELL) as i128;
             let [x, z] = camera.target.cell.map(|c| c.div_euclid(step) * step);
@@ -138,14 +172,8 @@ impl Aloft {
         // Up there it is that far from the plane around the target to the ball.
         let seen = point + axes * (eye - to_target);
         // A map without a ship has a sun of its own.
-        let (skin, shape, sun, stars, land) = match (&self.here, &self.around) {
-            (None, Some(around)) => (
-                &around.skin,
-                SHAPE,
-                None,
-                axes,
-                around.skin.look(seen.normalize(), 50.).height,
-            ),
+        let (skin, shape, sun, stars) = match (&self.here, &self.around) {
+            (None, Some(around)) => (&around.skin, SHAPE, None, axes),
             _ => {
                 let (_, time, home) = self.here.expect("a ship is here");
                 let sky = &home.sky;
@@ -157,7 +185,6 @@ impl Aloft {
                     planet.shape(),
                     Some(axes.inverse() * (turn.inverse() * sky.sun(about, turn * point, time))),
                     turn * axes,
-                    self.land,
                 )
             }
         };
@@ -171,10 +198,11 @@ impl Aloft {
             // Of the ball that fits best below the eye.
             radius: shape.radius * (1. - e2).sqrt() / (w * w),
             height,
-            over: height - land,
+            over: height - self.land,
             sun,
             stars: stars.normalize(),
             wait,
+            now: self.now,
         };
         let scene = Scene {
             globe: Some(globe),

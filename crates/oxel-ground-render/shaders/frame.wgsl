@@ -44,7 +44,7 @@ struct Frame {
                        // of their own that are not empty, share of the light high up
     planet: vec4f,     // turns axes of the planet into those here
     stars: vec4f,      // turns axes here into those of the stars
-    hole: vec4f,       // middle xz and half the width of the ground mesh, share of the planet over it
+    hole: vec4f,       // middle xz and half the width of the ground mesh, 0
     solar: vec4f,      // where the sun stands, also when it has set, while sun is where shadows come from.
                        // Sine of the height in the sky that near haze has its light from after sunset
     falls: array<vec4f,12>, // three sizes of drops and three of flakes: how far they came from the eye in m, and

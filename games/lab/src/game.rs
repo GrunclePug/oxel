@@ -234,7 +234,7 @@ impl Game {
             }
             self.chase.go(&mut d.camera, &subject, like, elapsed);
         }
-        self.aloft.settle(&d.camera);
+        self.aloft.settle(&d.camera, elapsed);
         if d.own_eyes()
             && let Some(who) = &here.person
         {
@@ -453,7 +453,7 @@ impl Game {
             .filter(|b| b.plume.force > 0.)
             .map(|b| weather::blow(&light.clouds, b))
             .collect();
-        if self.aloft.away() {
+        if self.aloft.abroad() {
             // The clouds are those of the map.
             light.clouds.cover = 0.;
         }

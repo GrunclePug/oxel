@@ -5,12 +5,13 @@
 mod patch;
 
 use crate::{Gpu, camera::Lens, daylight::Conditions, frame::Frame, gpu::*};
+use bytemuck::{Pod, Zeroable};
 use glam::{DQuat, DVec3, Vec4};
 use oxel_ground::Location;
 use patch::{INDICES, Key, Patch, VERTICES, Vertex};
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, Condvar, Mutex, Weak, mpsc},
+    sync::{Arc, Condvar, Mutex, mpsc},
 };
 use wgpu::*;
 
@@ -56,14 +57,32 @@ pub struct Globe<'a> {
     /// Draw nothing before every patch is as fine as it should be. For pictures
     /// that have to be the same each time.
     pub wait: bool,
+    /// Seconds of whoever looks on, also while the world stands still.
+    pub now: f64,
 }
 
 /// Metres of the eye over the land between which this takes over from the flat
 /// daylight of the ground, and between which it covers the mesh. Above the last
 /// one nobody has to draw a mesh.
 const RISES: [f64; 2] = [800., 6000.];
-const COVERS: [f64; 2] = [2500., 4500.];
-pub const MESH_ENDS: f64 = COVERS[1];
+const COVERS: [f64; 2] = [2500., 4200.];
+pub const MESH_ENDS: f64 = 4500.;
+/// Between these it takes the rim of the mesh, whose grain would end in a line.
+const RIMS: [f64; 2] = [800., 1600.];
+/// Share of the half width of the mesh beyond which that begins, see `globe_over_vs`.
+const RIM: f64 = 0.7;
+
+/// Seconds in which a patch goes from what its parent shows to what it knows itself.
+const SHARPENS: f64 = 0.4;
+/// So many times faster at most, where many levels are to come.
+const HURRIES: f64 = 4.;
+/// Longest step of all this, s, so that also a slow picture shows some of the way.
+const LONGEST: f64 = 0.05;
+/// Seconds in which a mesh that comes late takes the place of the planet.
+const ARRIVES: f64 = 0.8;
+/// An eye that moved by this share of its height between two pictures is somewhere else,
+/// and nothing has to go over into anything.
+const LEAPS: f64 = 0.3;
 
 /// Pixels that one square of a patch is wide where it is finest. A large screen gets
 /// wider ones, as wide as it takes for all patches to find room.
@@ -117,7 +136,7 @@ impl Globe<'_> {
         frame.planet = Vec4::from_array(self.turn.as_quat().to_array());
         frame.stars = Vec4::from_array(self.stars.as_quat().to_array());
         let [x, z, half] = mesh.0;
-        frame.hole = Vec4::new(x, z, half, ease(self.over, COVERS) as f32);
+        frame.hole = Vec4::new(x, z, half, 0.);
     }
 }
 
@@ -126,17 +145,32 @@ impl Globe<'_> {
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Hole(pub [f32; 3]);
 
+/// Where a patch lies in the picture.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+struct Place {
+    /// Its middle, and how far away it is the coarser one.
+    at: [f32; 4],
+    /// Share of its own detail that it shows, and what it covers of the mesh: of all, and
+    /// of its rim.
+    fade: [f32; 3],
+}
+
 pub(crate) struct Pipelines {
     land: RenderPipeline,
     land_gbuf: RenderPipeline,
+    /// The same with a hole where the mesh is.
+    cut: RenderPipeline,
+    cut_gbuf: RenderPipeline,
     over: RenderPipeline,
+    over_depth: RenderPipeline,
 }
 impl Pipelines {
     pub fn new(device: &Device, module: &ShaderModule, scene: &BindGroupLayout) -> Self {
         const POST: [VertexAttribute; 5] =
             vertex_attr_array![0=>Float32x4,1=>Snorm8x4,2=>Snorm8x4,3=>Unorm8x4,4=>Unorm8x4];
-        const PLACE: [VertexAttribute; 1] = vertex_attr_array![5=>Float32x4];
-        const PREV_PLACE: [VertexAttribute; 1] = vertex_attr_array![6=>Float32x4];
+        const PLACE: [VertexAttribute; 2] = vertex_attr_array![5=>Float32x4,7=>Float32x3];
+        const PREV_PLACE: [VertexAttribute; 2] = vertex_attr_array![6=>Float32x4,8=>Float32x3];
         let buffers = [
             Some(VertexBufferLayout {
                 array_stride: size_of::<Vertex>() as u64,
@@ -144,7 +178,7 @@ impl Pipelines {
                 attributes: &POST,
             }),
             Some(VertexBufferLayout {
-                array_stride: 16,
+                array_stride: size_of::<Place>() as u64,
                 step_mode: VertexStepMode::Instance,
                 attributes: &PLACE,
             }),
@@ -153,7 +187,7 @@ impl Pipelines {
             buffers[0].clone(),
             buffers[1].clone(),
             Some(VertexBufferLayout {
-                array_stride: 16,
+                array_stride: size_of::<Place>() as u64,
                 step_mode: VertexStepMode::Instance,
                 attributes: &PREV_PLACE,
             }),
@@ -199,18 +233,45 @@ impl Pipelines {
             samples: 1,
             ..land
         };
+        // Leaves the picture as it is, and only says what is nearest.
+        let over_depth = Pipeline {
+            label: "Planet over the mesh (depth)",
+            fragment: Some("globe_over_depth_fs"),
+            blend: None,
+            ..over
+        };
+        let targets = [
+            (HDR, None),
+            (MOTION, None),
+            (GBUFFER, None),
+            (GBUFFER, None),
+        ];
+        let cut = Pipeline {
+            label: "Planet around the mesh",
+            fragment: Some("globe_cut_fs"),
+            ..land
+        };
+        let cut_gbuf = Pipeline {
+            label: "Planet around the mesh (G-buffer)",
+            fragment: Some("globe_cut_gbuf_fs"),
+            ..land_gbuf
+        };
         Self {
             land: land.create(device),
-            land_gbuf: land_gbuf.create_for(
-                device,
-                &[
-                    (HDR, None),
-                    (MOTION, None),
-                    (GBUFFER, None),
-                    (GBUFFER, None),
-                ],
-            ),
+            land_gbuf: land_gbuf.create_for(device, &targets),
+            cut: cut.create(device),
+            cut_gbuf: cut_gbuf.create_for(device, &targets),
             over: over.create(device),
+            over_depth: over_depth.create_for(
+                device,
+                &[(
+                    HDR,
+                    Some(BlendState {
+                        color: keep,
+                        alpha: keep,
+                    }),
+                )],
+            ),
         }
     }
 }
@@ -219,33 +280,34 @@ impl Pipelines {
 /// urgent one last.
 #[derive(Default)]
 struct Wishes {
-    skin: Option<Arc<dyn Skin>>,
+    /// Of which planet, and where its patches go. Each planet has a way of its own, so
+    /// that a late patch of the last one does not come to the next.
+    from: Option<(Arc<dyn Skin>, mpsc::Sender<Made>)>,
     keys: Vec<Key>,
+    /// The renderer is gone.
+    over: bool,
 }
 type Desk = (Mutex<Wishes>, Condvar);
+type Made = (Key, Patch);
 
-fn work(desk: &Weak<Desk>, out: &mpsc::Sender<(Key, Patch)>) {
+fn work(desk: &Desk) {
     loop {
-        // It ends with the renderer.
-        let Some(desk) = desk.upgrade() else { return };
-        let (skin, key) = {
+        let ((skin, out), key) = {
             let mut wishes = desk.0.lock().expect("no thread fails with the list");
-            if wishes.keys.is_empty() {
-                let wait = std::time::Duration::from_millis(200);
-                wishes = desk
-                    .1
-                    .wait_timeout(wishes, wait)
-                    .expect("no thread fails with the list")
-                    .0;
+            loop {
+                if wishes.over {
+                    return;
+                }
+                if let Some(from) = wishes.from.clone()
+                    && let Some(key) = wishes.keys.pop()
+                {
+                    break (from, key);
+                }
+                wishes = desk.1.wait(wishes).expect("no thread fails with the list");
             }
-            let (Some(key), Some(skin)) = (wishes.keys.pop(), wishes.skin.clone()) else {
-                continue;
-            };
-            (skin, key)
         };
-        if out.send((key, Patch::new(&*skin, key))).is_err() {
-            return;
-        }
+        // Nobody waits for it any more if there is another planet by now.
+        let _ = out.send((key, Patch::new(&*skin, key)));
     }
 }
 
@@ -257,11 +319,30 @@ struct Loaded {
     reach: f64,
     /// The last look that wanted it.
     seen: u64,
+    /// The last look that had it or its children in the picture.
+    shown: u64,
+    /// How far its children have come from what it shows to what they know, 0 to 1.
+    /// Above 0 they are drawn in its place.
+    open: f64,
+    /// They were so far away that they showed no more than it does.
+    same: bool,
+    /// Where it was drawn last, and in which picture.
+    place: Place,
+    placed: u64,
+}
+
+/// What [`Planet::choose`] has yet to look at.
+#[derive(Clone, Copy)]
+struct Open {
+    key: Key,
+    /// Share of its own detail that it may show. `None` is not in the picture, but
+    /// will be soon.
+    own: Option<f64>,
 }
 
 pub(crate) struct Planet {
     desk: Arc<Desk>,
-    ready: mpsc::Receiver<(Key, Patch)>,
+    ready: mpsc::Receiver<Made>,
     skin: Option<Arc<dyn Skin>>,
     loaded: HashMap<Key, Loaded>,
     /// Asked for, and not back yet.
@@ -271,15 +352,47 @@ pub(crate) struct Planet {
     indices: Stream,
     places: Stream,
     prev_places: Stream,
-    /// Previous frame's planet pose (anchor, middle, turn, fine) and drawn patch keys.
-    prev_pose: Option<(Location, DVec3, DQuat, f64)>,
-    prev_seen: HashSet<Key>,
-    /// Slots to draw, and those of them that lie over the mesh.
+    /// What stands in those two, and what goes there next.
+    written: [Vec<Place>; 2],
+    next: Vec<Place>,
+    /// The planet of the last picture, if there was one.
+    last: Option<Last>,
+    /// Pictures so far.
+    pictures: u64,
+    /// Slots to draw, those of them that reach under the mesh, and those that lie over it.
     draws: Vec<u32>,
+    cuts: Vec<u32>,
     over: Vec<u32>,
+    /// Patches in the picture, with the share of their own detail.
+    drawn: Vec<(Key, f64)>,
+    open: Vec<Open>,
+    /// Those that are not there, and how far away they are, m.
+    missing: Vec<(Key, f64)>,
     /// How often [`Self::choose`] has looked, and how fine it wants the patches.
     looks: u64,
     fine: f64,
+    /// How far the mesh has come, 0 to 1, and its middle, for one that comes late.
+    laid: f64,
+    mesh: Option<Location>,
+}
+/// How the planet lay in the last picture.
+#[derive(Clone, Copy)]
+struct Last {
+    anchor: Location,
+    middle: DVec3,
+    turn: DQuat,
+    /// The eye in axes of the planet, m from its middle.
+    eye: DVec3,
+    now: f64,
+}
+
+impl Drop for Planet {
+    fn drop(&mut self) {
+        if let Ok(mut wishes) = self.desk.0.lock() {
+            wishes.over = true;
+        }
+        self.desk.1.notify_all();
+    }
 }
 
 /// Planes of the view, pointing inwards, in metres from the anchor.
@@ -292,14 +405,14 @@ fn planes(lens: &Lens) -> [Vec4; 5] {
 impl Planet {
     pub fn new(device: &Device) -> Self {
         let desk = Arc::<Desk>::default();
-        let (send, ready) = mpsc::channel();
+        let (_, ready) = mpsc::channel();
         // A quarter of the machine, so that the world goes on.
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get().div_ceil(4));
         for i in 0..threads {
-            let (desk, send) = (Arc::downgrade(&desk), send.clone());
+            let desk = desk.clone();
             std::thread::Builder::new()
                 .name(format!("planet {i}"))
-                .spawn(move || work(&desk, &send))
+                .spawn(move || work(&desk))
                 .expect("a thread");
         }
         Self {
@@ -313,17 +426,24 @@ impl Planet {
             indices: Stream::new(device, "Planet squares", BufferUsages::INDEX),
             places: Stream::new(device, "Planet patches", BufferUsages::VERTEX),
             prev_places: Stream::new(device, "Previous planet patches", BufferUsages::VERTEX),
-            prev_pose: None,
-            prev_seen: HashSet::new(),
+            written: [vec![], vec![]],
+            next: vec![],
+            last: None,
+            pictures: 0,
             draws: vec![],
+            cuts: vec![],
             over: vec![],
+            drawn: vec![],
+            open: vec![],
+            missing: vec![],
             looks: 0,
             fine: 1.,
+            laid: 0.,
+            mesh: None,
         }
     }
     pub fn reset(&mut self) {
-        self.prev_pose = None;
-        self.prev_seen.clear();
+        self.last = None;
     }
 
     fn load(&mut self, gpu: &Gpu, key: Key, patch: Patch) {
@@ -367,6 +487,11 @@ impl Planet {
                 middle: patch.middle,
                 reach: patch.reach,
                 seen: self.looks,
+                shown: 0,
+                open: 0.,
+                same: false,
+                place: Place::default(),
+                placed: 0,
             },
         );
     }
@@ -381,10 +506,10 @@ impl Planet {
         wants_targets: bool,
     ) {
         self.draws.clear();
+        self.cuts.clear();
         self.over.clear();
         let Some(globe) = globe else {
-            self.prev_pose = None;
-            self.prev_seen.clear();
+            self.last = None;
             return;
         };
         if self
@@ -392,25 +517,26 @@ impl Planet {
             .as_ref()
             .is_none_or(|s| !Arc::ptr_eq(s, globe.skin))
         {
-            // Another planet, or the same one with another face. Late patches of the
-            // last one are thrown away.
+            // Another planet, or the same one with another face.
             self.skin = Some(globe.skin.clone());
             self.free = (0..ROOM).rev().collect();
             self.loaded.clear();
-            self.prev_pose = None;
-            self.prev_seen.clear();
+            self.last = None;
+            let (send, ready) = mpsc::channel();
+            self.ready = ready;
             *self.desk.0.lock().expect("no thread fails with the list") = Wishes {
-                skin: self.skin.clone(),
-                keys: vec![],
+                from: Some((globe.skin.clone(), send)),
+                ..Wishes::default()
             };
-            while !self.asked.is_empty()
-                && self
-                    .ready
-                    .recv_timeout(std::time::Duration::from_millis(1))
-                    .is_ok()
-            {}
             self.asked.clear();
         }
+        let eye = globe.turn.inverse() * (lens.eye.as_dvec3() - globe.middle);
+        // Seconds since the last picture, unless that was of somewhere else.
+        let passed = self
+            .last
+            .filter(|l| !globe.wait && l.eye.distance(eye) < LEAPS * globe.over.max(100.))
+            .map(|l| (globe.now - l.now).clamp(0., LONGEST));
+        let covers = self.covers(globe, lens, mesh, passed);
         let wanted = loop {
             for _ in 0..if globe.wait { usize::MAX } else { LOADS } {
                 let Ok((key, patch)) = self.ready.try_recv() else {
@@ -418,8 +544,8 @@ impl Planet {
                 };
                 self.load(gpu, key, patch);
             }
-            let missing = self.choose(globe, lens, mesh);
-            let wanted = missing.len()
+            self.choose(globe, lens, mesh, covers, passed);
+            let wanted = self.missing.len()
                 + self
                     .loaded
                     .values()
@@ -429,24 +555,8 @@ impl Planet {
                 self.fine = finer(self.fine, wanted);
                 continue;
             }
-            let done = missing.is_empty();
-            let asks = {
-                let mut wishes = self.desk.0.lock().expect("no thread fails with the list");
-                // Those that a thread works on now stay asked for.
-                for key in wishes.keys.drain(..) {
-                    self.asked.remove(&key);
-                }
-                wishes.keys = missing
-                    .into_iter()
-                    .filter(|k| !self.asked.contains(k))
-                    .rev()
-                    .collect();
-                self.asked.extend(&wishes.keys);
-                !wishes.keys.is_empty()
-            };
-            if asks {
-                self.desk.1.notify_all();
-            }
+            let done = self.missing.is_empty();
+            self.ask();
             if done || !globe.wait {
                 break wanted;
             }
@@ -454,51 +564,136 @@ impl Planet {
                 self.load(gpu, key, patch);
             }
         };
-        let turn = globe.turn;
-        let mut places: Vec<[f32; 4]> = vec![[0.; 4]; ROOM];
-        let mut prev_places: Vec<[f32; 4]> = if wants_targets {
-            vec![[0.; 4]; ROOM]
-        } else {
-            vec![]
-        };
-        let mut seen_now = HashSet::new();
-        for (key, l) in self.loaded.iter().filter(|(_, l)| l.seen == self.looks) {
-            let at = (globe.middle + turn * l.middle).as_vec3();
-            // The coarser patch takes over at twice the distance of the finer one.
-            places[l.slot] = [
-                at.x,
-                at.y,
-                at.z,
-                (2. * self.fine * reach(globe, lens, *key)) as f32,
-            ];
-            if wants_targets
-                && let Some((prev_anchor, prev_middle, prev_turn, prev_fine)) = self.prev_pose
-                && self.prev_seen.contains(key)
-            {
-                let shift = DVec3::from_array(prev_anchor.relative_to(lens.anchor));
-                let prev_at = (prev_middle + shift + prev_turn * l.middle).as_vec3();
-                prev_places[l.slot] = [
-                    prev_at.x,
-                    prev_at.y,
-                    prev_at.z,
-                    (2. * prev_fine * reach(globe, lens, *key)) as f32,
-                ];
-            }
-            seen_now.insert(*key);
-        }
-        self.places.write(gpu, bytemuck::cast_slice(&places));
-        if wants_targets {
-            self.prev_places
-                .write(gpu, bytemuck::cast_slice(&prev_places));
-        }
-        self.prev_pose = Some((lens.anchor, globe.middle, globe.turn, self.fine));
-        self.prev_seen = seen_now;
+        self.put(gpu, globe, lens, covers, wants_targets);
+        self.last = Some(Last {
+            anchor: lens.anchor,
+            middle: globe.middle,
+            turn: globe.turn,
+            eye,
+            now: globe.now,
+        });
         self.fine = finer(self.fine, wanted);
     }
-    /// Walks down from the six faces. Returns what it missed, coarse ones first.
-    fn choose(&mut self, globe: &Globe<'_>, lens: &Lens, mesh: Hole) -> Vec<Key> {
+    /// How much of the mesh the planet covers now: of all of it, and of its rim.
+    /// `passed` is as in [`Self::choose`].
+    fn covers(
+        &mut self,
+        globe: &Globe<'_>,
+        lens: &Lens,
+        mesh: Hole,
+        passed: Option<f64>,
+    ) -> [f64; 2] {
+        let [x, z, half] = mesh.0.map(f64::from);
+        if half <= 0. {
+            (self.laid, self.mesh) = (0., None);
+            return [0.; 2];
+        }
+        let middle = lens.anchor.translated([x, 0., z]);
+        let other = self.mesh.replace(middle).is_none_or(|last| {
+            let [x, _, z] = middle.relative_to(last);
+            x.hypot(z) > half
+        });
+        self.laid = match passed {
+            None => 1.,
+            Some(_) if other => 0.,
+            Some(dt) => (self.laid + dt / ARRIVES).min(1.),
+        };
+        [
+            ease(globe.over, COVERS).max(1. - ease(self.laid, [0., 1.])),
+            ease(globe.over, RIMS),
+        ]
+    }
+    /// Tells the threads what is missing.
+    fn ask(&mut self) {
+        if self.missing.is_empty() && self.asked.is_empty() {
+            return;
+        }
+        // Coarse ones first, and of those the near ones.
+        self.missing
+            .sort_unstable_by(|a, b| b.0.level.cmp(&a.0.level).then(b.1.total_cmp(&a.1)));
+        let mut wishes = self.desk.0.lock().expect("no thread fails with the list");
+        // Those that a thread works on now stay asked for.
+        for key in wishes.keys.drain(..) {
+            self.asked.remove(&key);
+        }
+        for &(key, _) in &self.missing {
+            if self.asked.insert(key) {
+                wishes.keys.push(key);
+            }
+        }
+        if !wishes.keys.is_empty() {
+            self.desk.1.notify_all();
+        }
+    }
+    /// Tells the graphics card where the patches lie.
+    fn put(
+        &mut self,
+        gpu: &Gpu,
+        globe: &Globe<'_>,
+        lens: &Lens,
+        covers: [f64; 2],
+        wants_targets: bool,
+    ) {
+        self.pictures += 1;
+        let last = self.last.filter(|_| wants_targets);
+        let [cover, rim] = covers.map(|c| c as f32);
+        self.next.clear();
+        self.next.resize(ROOM, Place::default());
+        // The same for where they were in the last picture. One that was not there has no
+        // place.
+        let mut before = std::mem::take(&mut self.written[1]);
+        if wants_targets {
+            before.clear();
+            before.resize(ROOM, Place::default());
+        }
+        for (key, own) in &self.drawn {
+            let l = self.loaded.get_mut(key).expect("it is drawn");
+            let at = (globe.middle + globe.turn * l.middle).as_vec3();
+            // The coarser patch takes over at twice the distance of the finer one.
+            let end = (2. * self.fine * reach(globe, lens, *key)) as f32;
+            if let Some(last) = last
+                && l.placed + 1 == self.pictures
+            {
+                let shift = DVec3::from_array(last.anchor.relative_to(lens.anchor));
+                let at = (last.middle + shift + last.turn * l.middle).as_vec3();
+                before[l.slot] = Place {
+                    at: at.extend(l.place.at[3]).to_array(),
+                    ..l.place
+                };
+            }
+            l.place = Place {
+                at: at.extend(end).to_array(),
+                fade: [*own as f32, cover, rim],
+            };
+            l.placed = self.pictures;
+            self.next[l.slot] = l.place;
+        }
+        if self.next != self.written[0] {
+            self.places.write(gpu, bytemuck::cast_slice(&self.next));
+            std::mem::swap(&mut self.next, &mut self.written[0]);
+        }
+        if wants_targets {
+            self.prev_places.write(gpu, bytemuck::cast_slice(&before));
+        }
+        self.written[1] = before;
+    }
+    /// Walks down from the six faces, and leaves in `missing` what is not there. That is
+    /// the whole way down to the finest patch, so that all of it comes at once.
+    /// `passed` are the seconds since the last picture, or `None` if this one has nothing
+    /// to do with that.
+    fn choose(
+        &mut self,
+        globe: &Globe<'_>,
+        lens: &Lens,
+        mesh: Hole,
+        [cover, rim]: [f64; 2],
+        passed: Option<f64>,
+    ) {
         self.draws.clear();
+        self.cuts.clear();
         self.over.clear();
+        self.drawn.clear();
+        self.missing.clear();
         self.looks += 1;
         let planes = planes(lens);
         let eye = lens.eye.as_dvec3();
@@ -507,52 +702,94 @@ impl Planet {
         // How far one can see over the edge of the ball, to mountains of 9 km.
         let sees =
             (radius / (radius + globe.height.max(10.))).acos() + (radius / (radius + 9000.)).acos();
-        let covering = globe.over > COVERS[0] && mesh.0[2] > 0.;
-        let (mut missing, mut open): (Vec<Key>, Vec<Key>) = (vec![], Key::faces().to_vec());
-        while let Some(key) = open.pop() {
-            let Some(here) = self.loaded.get_mut(&key) else {
-                missing.push(key);
-                continue;
-            };
-            here.seen = self.looks;
-            let at = globe.middle + globe.turn * here.middle;
+        let [x, z, half] = mesh.0.map(f64::from);
+        // Of a patch that nobody has seen: it lies as high as the land below the eye.
+        let land = globe.height - globe.over;
+        self.open
+            .extend(Key::faces().map(|key| Open { key, own: Some(1.) }));
+        while let Some(Open { key, own }) = self.open.pop() {
+            let here = self.loaded.get(&key);
+            let (middle, size) = here.map_or_else(
+                || (globe.skin.point(key.middle(), land), key.half(radius)),
+                |l| (l.middle, l.reach),
+            );
+            let at = globe.middle + globe.turn * middle;
+            let distance = (at.distance(eye) - size).max(0.);
+            if here.is_none() {
+                self.missing.push((key, distance));
+            }
             let out = planes
                 .iter()
-                .any(|p| p.truncate().dot(at.as_vec3()) + p.w < -(here.reach as f32));
-            let angle = up.angle_between(at - globe.middle) - (here.reach / radius).min(1.6);
-            if out || angle > sees {
-                continue;
-            }
-            let (slot, reach_here) = (here.slot as u32, here.reach);
-            let [x, z, half] = mesh.0.map(f64::from);
+                .any(|p| p.truncate().dot(at.as_vec3()) + p.w < -(size as f32));
+            let angle = up.angle_between(at - globe.middle) - (size / radius).min(1.6);
+            let near = half > 0. && at.y.abs() < 1e5;
             // The mesh hides it, or lies over a part of it.
             let away = (at.x - x).abs().max((at.z - z).abs());
-            let near = half > 0. && at.y.abs() < 1e5;
-            if near && !covering && away + reach_here < 0.85 * half {
-                continue;
-            }
-            let distance = (at.distance(eye) - reach_here).max(0.);
-            if key.level < patch::FINEST && distance < self.fine * reach(globe, lens, key) {
-                let children = key.children();
-                let all = children.iter().all(|k| self.loaded.contains_key(k));
-                if all {
-                    open.extend(children);
+            let hidden = near && away + size < 0.85 * half;
+            let covered = cover > 0. || rim > 0. && away + size > RIM * half;
+            let skip = out || angle > sees || hidden && !covered;
+            let wants = !skip
+                && key.level < patch::FINEST
+                && distance < self.fine * reach(globe, lens, key);
+            let children = key.children();
+            let all = here.is_some() && children.iter().all(|k| self.loaded.contains_key(k));
+            let looks = self.looks;
+            let shut = |l: &Loaded| l.open == 0. || l.shown + 1 != looks;
+            let closed = children.iter().all(|k| self.loaded.get(k).is_none_or(shut));
+            let mut opens = None;
+            if let Some(here) = self.loaded.get_mut(&key) {
+                here.seen = looks;
+                if skip {
                     continue;
                 }
-                for k in children {
-                    match self.loaded.get_mut(&k) {
-                        Some(l) => l.seen = self.looks,
-                        None => missing.push(k),
+                if let Some(own) = own {
+                    let was = here.shown + 1 == looks;
+                    let far = distance >= 0.95 * self.fine * reach(globe, lens, key);
+                    here.open = match passed {
+                        // It must be all there before its children take its place.
+                        _ if own < 1. || !all => 0.,
+                        Some(dt) if was => {
+                            let levels = (self.fine * reach(globe, lens, key) / distance.max(1e-3))
+                                .log2()
+                                .clamp(1., HURRIES);
+                            if wants {
+                                (here.open + dt.max(1e-3) * levels / SHARPENS).min(1.)
+                            } else if here.same && far || !closed {
+                                // Nobody can tell them from it, or they go first.
+                                if closed { 0. } else { here.open }
+                            } else {
+                                (here.open - dt / SHARPENS).max(0.)
+                            }
+                        }
+                        // It was not in the picture, so nobody sees it change.
+                        _ => f64::from(u8::from(wants)),
+                    };
+                    (here.shown, here.same) = (looks, far);
+                    if here.open > 0. {
+                        opens = Some(ease(here.open, [0., 1.]));
+                    } else {
+                        let slot = here.slot as u32;
+                        self.drawn.push((key, own));
+                        if near && away < half + size {
+                            if !hidden {
+                                self.cuts.push(slot);
+                            }
+                            if covered {
+                                self.over.push(slot);
+                            }
+                        } else {
+                            self.draws.push(slot);
+                        }
                     }
                 }
+            } else if skip {
+                continue;
             }
-            self.draws.push(slot);
-            if near && covering && away < half + reach_here {
-                self.over.push(slot);
+            if wants || opens.is_some() {
+                self.open
+                    .extend(children.map(|key| Open { key, own: opens }));
             }
         }
-        missing.sort_unstable_by_key(|k| k.level);
-        missing
     }
 
     fn draw(&self, pass: &mut RenderPass<'_>, look: &RenderPipeline, slots: &[u32], gbuf: bool) {
@@ -575,13 +812,17 @@ impl Planet {
         }
     }
     pub fn land(&self, pass: &mut RenderPass<'_>, look: &Pipelines) {
+        self.draw(pass, &look.cut, &self.cuts, false);
         self.draw(pass, &look.land, &self.draws, false);
     }
     pub fn land_gbuffer(&self, pass: &mut RenderPass<'_>, look: &Pipelines) {
+        self.draw(pass, &look.cut_gbuf, &self.cuts, true);
         self.draw(pass, &look.land_gbuf, &self.draws, true);
     }
     /// Over the mesh and its water, while the eye rises.
     pub fn over(&self, pass: &mut RenderPass<'_>, look: &Pipelines) {
+        // Its depth first, or a slope behind a ridge would shine through that.
+        self.draw(pass, &look.over_depth, &self.over, false);
         self.draw(pass, &look.over, &self.over, false);
     }
 }
@@ -612,6 +853,188 @@ mod tests {
                 colour: [0.5; 3],
                 depth: -1.,
             }
+        }
+    }
+
+    /// A planet without a picture, and somebody who looks at it from above.
+    struct Rig {
+        gpu: Gpu,
+        planet: Planet,
+        skin: Arc<dyn Skin>,
+        now: f64,
+    }
+    impl Rig {
+        fn new() -> Self {
+            let instance = Instance::new(InstanceDescriptor {
+                backends: Backends::NOOP,
+                backend_options: BackendOptions {
+                    noop: NoopBackendOptions::enabled(),
+                    ..Default::default()
+                },
+                ..InstanceDescriptor::new_without_display_handle()
+            });
+            let gpu = Gpu::new(&instance, None).unwrap();
+            Self {
+                planet: Planet::new(&gpu.device),
+                gpu,
+                skin: Arc::new(Ball),
+                now: 0.,
+            }
+        }
+        /// A picture from so high, 1/60 s after the last one.
+        fn look(&mut self, height: f64, mesh: Hole, wait: bool) {
+            self.now += 1. / 60.;
+            let camera = crate::camera::Orbit {
+                yaw: 0.,
+                pitch: 0.6,
+                range: height / 0.6f64.sin(),
+                ..crate::camera::Orbit::chase(Default::default())
+            };
+            let globe = Globe {
+                skin: &self.skin,
+                middle: DVec3::NEG_Y * 6.4e6,
+                turn: DQuat::IDENTITY,
+                radius: 6.4e6,
+                height,
+                over: height,
+                sun: None,
+                stars: DQuat::IDENTITY,
+                wait,
+                now: self.now,
+            };
+            let lens = camera.lens(Location::ZERO, [1280, 720], f64::NEG_INFINITY);
+            self.planet
+                .prepare(&self.gpu, Some(&globe), &lens, mesh, false);
+        }
+        fn drawn(&self) -> HashMap<Key, f64> {
+            self.planet.drawn.iter().copied().collect()
+        }
+    }
+
+    /// The threads learnt of a patch only when its parent was there, one level a round.
+    #[test]
+    fn the_whole_way_down_is_asked_for_at_once() {
+        let mut rig = Rig::new();
+        rig.look(3e5, Hole::default(), false);
+        let missing = &rig.planet.missing;
+        let finest = missing.iter().map(|m| m.0.level).max();
+        rig.look(3e5, Hole::default(), true);
+        let needs = rig.planet.drawn.iter().map(|d| d.0.level).max();
+        assert!(
+            needs >= Some(5) && finest >= needs,
+            "{finest:?} of {needs:?}"
+        );
+    }
+
+    /// Patches that came late showed all that they know at once, on the way down and on
+    /// the way up.
+    #[test]
+    fn no_patch_takes_the_place_of_another_at_once() {
+        let mut rig = Rig::new();
+        // Coarse ones only, and then all others come late.
+        rig.look(8e6, Hole::default(), true);
+        let first = rig.drawn();
+        let mut last = first.clone();
+        let (mut came, mut went) = (0, 0);
+        for k in 0..720 {
+            // Down in a second, wait there, up again, and wait for the last ones to go.
+            let way = (f64::from(k) / 60.).min((8. - f64::from(k) / 60.).clamp(0., 1.));
+            let height = 8e6 * 1e-3_f64.powf(way.min(1.));
+            rig.look(height, Hole::default(), false);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            let now = rig.drawn();
+            for (key, own) in &now {
+                for child in key.children() {
+                    if let Some(own) = now.get(&child) {
+                        panic!("{child:?} with {own} over its parent");
+                    }
+                    if let Some(own) = last.get(&child) {
+                        let l = &rig.planet.loaded[key];
+                        assert!(*own < 0.6 || l.same, "{child:?} went with {own}");
+                        went += 1;
+                    }
+                }
+                if last.contains_key(key) {
+                    continue;
+                }
+                let parent = last.keys().find(|p| p.children().contains(key));
+                if let Some(parent) = parent {
+                    assert!(
+                        *own < 0.6,
+                        "{key:?} took the place of {parent:?} with {own}"
+                    );
+                    came += 1;
+                }
+            }
+            last = now;
+        }
+        assert!(came > 100 && went > 20, "{came} came and {went} went");
+        assert_eq!(last, first, "it is as it was");
+    }
+
+    /// The mesh ended in one picture. By then the planet has to cover all of it. One that
+    /// comes late begins under the planet too.
+    #[test]
+    fn the_mesh_comes_and_goes_under_the_planet() {
+        let mut rig = Rig::new();
+        let mesh = Hole([0., 0., 2000.]);
+        let cover = |rig: &Rig| {
+            let place = |k: &Key| rig.planet.loaded[k].place.fade[1];
+            rig.planet
+                .drawn
+                .iter()
+                .map(|d| place(&d.0))
+                .fold(0., f32::max)
+        };
+        rig.look(MESH_ENDS - 200., mesh, true);
+        assert_eq!(cover(&rig), 1.);
+        assert!(!rig.planet.over.is_empty());
+        rig.look(1000., mesh, true);
+        assert_eq!(cover(&rig), 0.);
+        rig.look(1000., Hole::default(), false);
+        let mut last = 1.;
+        for k in 0..60 {
+            rig.look(1000., mesh, false);
+            let now = cover(&rig);
+            assert!(k > 0 || now == 1., "it was there at once");
+            assert!(last - now < 0.05, "from {last} to {now}");
+            last = now;
+        }
+        assert_eq!(last, 0.);
+        // Nothing of the planet is drawn where the mesh is, and something around it.
+        assert!(!rig.planet.cuts.is_empty());
+    }
+
+    /// A patch that a thread still worked on came to the next planet, and stayed there.
+    #[test]
+    fn a_late_patch_does_not_come_to_another_planet() {
+        /// Waits before it answers, and lies at a radius of its own.
+        struct Slow(f64);
+        impl Skin for Slow {
+            fn radius(&self) -> f64 {
+                self.0
+            }
+            fn point(&self, up: DVec3, height: f64) -> DVec3 {
+                up * (self.0 + height)
+            }
+            fn look(&self, up: DVec3, detail: f64) -> Look {
+                std::thread::sleep(std::time::Duration::from_micros(20));
+                Ball.look(up, detail)
+            }
+        }
+        let mut rig = Rig::new();
+        rig.skin = Arc::new(Slow(6.4e6));
+        rig.look(3e5, Hole::default(), false);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        rig.skin = Arc::new(Slow(6.3e6));
+        for _ in 0..100 {
+            rig.look(3e5, Hole::default(), false);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(!rig.planet.loaded.is_empty());
+        for (key, l) in &rig.planet.loaded {
+            let radius = l.middle.length();
+            assert!((radius - 6.3e6).abs() < 1., "{key:?} at {radius} m");
         }
     }
 
@@ -647,6 +1070,7 @@ mod tests {
             sun: None,
             stars: DQuat::IDENTITY,
             wait: true,
+            now: 0.,
         };
         let mut look = |size| {
             let lens = camera.lens(Location::ZERO, size, f64::NEG_INFINITY);
