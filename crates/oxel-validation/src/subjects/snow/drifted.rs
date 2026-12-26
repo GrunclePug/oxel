@@ -212,17 +212,19 @@ pub fn drifts_at_a_fence(bench: &mut Bench) {
     for (heights, measured) in [(1, 0.64), (3, 0.36), (5, 0.19)] {
         let what = format!("depth {heights} heights before it");
         let reading = bench.near(&what, "heights", solid[FENCE - 4 * heights], measured, 0.15);
-        known(
-            reading,
-            (heights == 1).then_some("the wind slows too little right before a wall"),
-        );
+        let gap = match heights {
+            1 => Some("the wind slows too little right before a wall"),
+            3 => Some("in steps of 60 s it piles up 1 % too little, in steps of 20 s enough"),
+            _ => None,
+        };
+        known(reading, gap);
     }
     for (heights, measured) in [(2, 0.75), (5, 0.32), (8, 0.1), (11, 0.05)] {
         let what = format!("depth {heights} heights behind it");
         let reading = bench.near(&what, "heights", solid[FENCE + 4 * heights], measured, 0.15);
         known(
             reading,
-            (heights > 2).then_some(
+            (heights == 8).then_some(
                 "behind an edge wind returns along a slope of 0.04, so drifts never end",
             ),
         );

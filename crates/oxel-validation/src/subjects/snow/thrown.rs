@@ -124,10 +124,10 @@ pub fn thrown_far(bench: &mut Bench) {
 /// through a tube. Over all shapes they fell with 0.44 D^0.19 m/s, D in mm, and
 /// the middle speeds of most shapes lie within 0.08 of 0.43. Only round graupel
 /// was faster, with 1.07 D. The rig drops loose snow of 100 kg/m³ and reads the
-/// two sizes of powder and the smallest flakes.
+/// powder, whose two sizes hang in one cloud, and the smallest flakes.
 ///
-/// Powder is made of ice spheres here and flakes of snowballs, so both fall
-/// faster than crystals, which catch more air.
+/// Powder is as light here as crystals with the air between their branches. Flakes are
+/// snowballs, so they fall faster than crystals, which catch more air.
 pub fn flakes_fall(bench: &mut Bench) {
     let snow = Snow {
         depth: 0.1,
@@ -139,18 +139,21 @@ pub fn flakes_fall(bench: &mut Bench) {
     // Snow that only drops does not come apart.
     throw(&mut world, [0., 6., 0.], [0., 0., 8.], 0.05, snow);
     rest(&mut world, 1.);
-    let falls = |size: f64| {
+    let falls = |size: f64, near: std::ops::Range<f64>| {
         let bits = world.particles().iter().filter(|p| {
             let mm = 1e3 * f64::from(p.drop_diameter.max(2. * p.solid_radius));
-            (0.7..1.4).contains(&(mm / size))
+            near.contains(&(mm / size))
         });
         let speeds: Vec<f64> = bits.map(|p| -p.velocity[1]).collect();
         speeds.iter().sum::<f64>() / speeds.len() as f64
     };
     let balls = Some("flakes are balls here, and real crystals catch more air");
-    for (size, gap) in [(0.1, None), (0.2, balls), (2., balls)] {
+    for (size, near, gap) in [(0.16, 0.8..1.2, None), (2., 0.7..1.4, balls)] {
         let measured = 0.44 * f64::powf(size, 0.19);
         let what = format!("{size} mm falls");
-        known(bench.near(&what, "m/s", falls(size), measured, 0.12), gap);
+        known(
+            bench.near(&what, "m/s", falls(size, near), measured, 0.12),
+            gap,
+        );
     }
 }

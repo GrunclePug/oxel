@@ -208,9 +208,6 @@ fn drive(bench: &mut Bench, ground: Column) {
                 (false, true, "way", "15") => {
                     Some("at 15 steps a second the pickup gets 10 % less far in snow than at 240")
                 }
-                (false, true, "snow flung", "15") => {
-                    Some("at 15 steps a second wheels fling 17 % more snow than at 240")
-                }
                 (false, true, "pieces", "144") => {
                     Some("at 144 steps a second wheels throw 6 % more snow pieces than at 240")
                 }
