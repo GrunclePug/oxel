@@ -303,36 +303,10 @@ fn rib(s: &mut Shape, angle: f64, wall: &[[f64; 2]], half: f64, proud: f64, pain
     s.plate(&[a - side, a + side, b + side, b - side], paint);
     s.plate(&[d - side, d + side, c + side, c - side], paint);
 }
-/// The eight corners that a block with cut edges leaves open.
-fn cap_block_corners(s: &mut Shape, low: DVec3, high: DVec3, cut: f64, paint: Paint) {
-    let (middle, half) = (0.5 * (low + high), 0.5 * (high - low));
-    let cut = cut.min(half.min_element() * 0.9);
-    for i in 0..8 {
-        let sign = |bit: i32| if i & bit == 0 { 1. } else { -1. };
-        let way = dvec3(sign(1), sign(2), sign(4));
-        let tip = |keeps: DVec3| middle + way * (half - cut * (DVec3::ONE - keeps));
-        let mut face = [tip(DVec3::X), tip(DVec3::Y), tip(DVec3::Z)];
-        if way.x * way.y * way.z < 0. {
-            face.reverse();
-        }
-        s.plate(&face, paint);
-    }
-}
-/// A box with cut edges and corners, closed all around.
-fn slab(s: &mut Shape, low: DVec3, high: DVec3, cut: f64, paint: Paint) {
-    s.boxed(low, high, cut, paint);
-    cap_block_corners(s, low, high, cut, paint);
-}
 /// Tiles below a plate that carries them, between two corners in X and Z.
 fn tiles(s: &mut Shape, y: f64, [x0, z0]: [f64; 2], [x1, z1]: [f64; 2], size: f64) {
     const GAP: f64 = 0.012;
-    slab(
-        s,
-        dvec3(x0, y + 0.01, z0),
-        dvec3(x1, y + 0.1, z1),
-        0.02,
-        BLACK,
-    );
+    s.boxed(dvec3(x0, y + 0.01, z0), dvec3(x1, y + 0.1, z1), 0.02, BLACK);
     let count = |long: f64| (long / size).round().max(1.) as usize;
     let (n, m) = (count(x1 - x0), count(z1 - z0));
     let x = |i: usize| x0 + (x1 - x0) * i as f64 / n as f64;
@@ -356,8 +330,7 @@ fn tiles(s: &mut Shape, y: f64, [x0, z0]: [f64; 2], [x1, z1]: [f64; 2], size: f6
 /// below against the heat.
 fn frame(s: &mut Shape) {
     for x in [-3.72, -1.55, 1.55, 3.72] {
-        slab(
-            s,
+        s.boxed(
             dvec3(x - 0.13, 1.28, -3.85),
             dvec3(x + 0.13, 1.68, 3.85),
             0.03,
@@ -365,40 +338,31 @@ fn frame(s: &mut Shape) {
         );
     }
     for z in [-3.72, -2.05, 0., 2.05, 3.72] {
-        slab(
-            s,
+        s.boxed(
             dvec3(-3.85, 1.30, z - 0.11),
             dvec3(3.85, 1.66, z + 0.11),
             0.03,
             DARK,
         );
     }
-    slab(
-        s,
+    s.boxed(
         dvec3(-3.85, 1.62, -3.85),
         dvec3(3.85, 1.72, 3.85),
         0.02,
         PANEL,
     );
     // The floor of the garage, wrapped in foil.
-    slab(
-        s,
-        dvec3(-1.5, 1.08, -3.7),
-        dvec3(1.5, 1.32, 3.86),
-        0.05,
-        FOIL,
-    );
+    s.boxed(dvec3(-1.5, 1.08, -3.7), dvec3(1.5, 1.32, 3.86), 0.05, FOIL);
     tiles(s, 1., [-1.48, -3.68], [1.48, 3.84], 0.5);
     for side in [1., -1.] {
         // From here to there on this side, whichever of the two is the lower.
         let across = |a: f64, b: f64| if side > 0. { [a, b] } else { [-b, -a] };
         // The ceiling of the bays that the engines hang in.
         let [x0, x1] = across(1.6, 3.62);
-        slab(s, dvec3(x0, 1.59, -3.7), dvec3(x1, 1.64, 3.7), 0.01, FOIL);
+        s.boxed(dvec3(x0, 1.59, -3.7), dvec3(x1, 1.64, 3.7), 0.01, FOIL);
         for (z0, z1) in [(-3.82, -1.86), (-0.64, 0.64), (1.86, 3.82)] {
             let [x0, x1] = across(1.62, 3.82);
-            slab(
-                s,
+            s.boxed(
                 dvec3(x0 + 0.03, 1.17, z0 + 0.03),
                 dvec3(x1 - 0.03, 1.32, z1 - 0.03),
                 0.04,
@@ -421,39 +385,25 @@ fn roof(s: &mut Shape) {
         clippy::approx_constant,
         reason = "roof underside height in metres, not tau"
     )]
-    slab(
-        s,
+    s.boxed(
         dvec3(-3.95, 6.28, -3.95),
         dvec3(3.95, 6.78, 3.95),
         0.16,
         WHITE,
     );
-    slab(
-        s,
-        dvec3(-3.3, 6.72, -3.3),
-        dvec3(3.3, 6.84, 3.3),
-        0.05,
-        PANEL,
-    );
+    s.boxed(dvec3(-3.3, 6.72, -3.3), dvec3(3.3, 6.84, 3.3), 0.05, PANEL);
 }
 /// The garage between the tanks, the roof and what stands on it.
 fn walls(s: &mut Shape) {
     for x in [1.42, -1.42] {
-        slab(
-            s,
+        s.boxed(
             dvec3(x - 0.05, 1.7, -3.7),
             dvec3(x + 0.05, 6.4, 3.5),
             0.02,
             PANEL,
         );
     }
-    slab(
-        s,
-        dvec3(-1.5, 1.7, -3.78),
-        dvec3(1.5, 6.4, -3.62),
-        0.04,
-        WHITE,
-    );
+    s.boxed(dvec3(-1.5, 1.7, -3.78), dvec3(1.5, 6.4, -3.62), 0.04, WHITE);
     // A radiator on the back, with its fins.
     for i in 0..9 {
         let y = 2.15 + 0.42 * f64::from(i);
@@ -484,7 +434,7 @@ fn walls(s: &mut Shape) {
         for (x, y) in [(3.84, 1.84), (1.44, 4.02), (3.84, 6.16)] {
             let half = dvec3(0.1, 0.13, 0.13);
             let at = dvec3(x * side, y, z + 0.11);
-            slab(s, at - half, at + half, 0.03, STEEL);
+            s.boxed(at - half, at + half, 0.03, STEEL);
         }
     }
     // The ring to dock at, and hatches.
@@ -511,7 +461,7 @@ fn walls(s: &mut Shape) {
         &[[0., 0.86], [0.05, 0.84], [0.05, 0.72]],
         ORANGE,
     );
-    slab(s, dvec3(1.7, 6.8, -2.9), dvec3(2.9, 6.96, -1.7), 0.04, DARK);
+    s.boxed(dvec3(1.7, 6.8, -2.9), dvec3(2.9, 6.96, -1.7), 0.04, DARK);
     // A dish that looks up and back, and two whips.
     let (foot, look) = (dvec3(-2.5, 6.8, -2.4), dvec3(-0.35, 0.8, -0.5).normalize());
     s.tube(&[foot, foot + DVec3::Y * 0.55], 0.05, STEEL);
@@ -591,13 +541,7 @@ fn posts(s: &mut Shape, x: f64, z: f64) {
 fn outrigger(s: &mut Shape, side: f64) {
     let across = |a: f64, b: f64| if side > 0. { [a, b] } else { [-b, -a] };
     let [x0, x1] = across(3.84, 3.96);
-    slab(
-        s,
-        dvec3(x0, 5.78, -3.84),
-        dvec3(x1, 5.95, 3.84),
-        0.025,
-        DARK,
-    );
+    s.boxed(dvec3(x0, 5.78, -3.84), dvec3(x1, 5.95, 3.84), 0.025, DARK);
     let zigzag: Vec<DVec3> = (0..=8)
         .map(|i| {
             let y = if i % 2 == 0 { 6.27 } else { 5.93 };
@@ -613,13 +557,13 @@ fn pod(s: &mut Shape, at: DVec3) {
     spin(s, 16, post, DVec3::Y, &collar, DARK);
     s.tube(&[post, at], 0.07, STEEL);
     let half = DVec3::splat(0.17);
-    slab(s, at - half, at + half, 0.05, PANEL);
+    s.boxed(at - half, at + half, 0.05, PANEL);
 }
 fn cabin(s: &mut Shape) {
     // Upright below, leaning back above, where the windows are.
     let (low, mid, high) = (3.62, 4.72, 5.82);
     let (z0, z1, z2) = (3.86, 3.98, 3.42);
-    slab(s, dvec3(-1.4, low, 1.4), dvec3(1.4, mid, z0), 0.05, WHITE);
+    s.boxed(dvec3(-1.4, low, 1.4), dvec3(1.4, mid, z0), 0.05, WHITE);
     let side = |x: f64| {
         [
             dvec3(x, mid, 1.4),
@@ -707,12 +651,12 @@ fn cabin(s: &mut Shape) {
         for y in [-1., 1.] {
             let bar = dvec3(0.34, 0.03, 0.035);
             let at = at + DVec3::Y * y * (half.y - bar.y);
-            slab(s, at - bar, at + bar, 0.01, DARK);
+            s.boxed(at - bar, at + bar, 0.01, DARK);
         }
         for side in [-1., 1.] {
             let bar = dvec3(0.03, half.y - 0.03, 0.035);
             let at = at + DVec3::X * side * (half.x - bar.x);
-            slab(s, at - bar, at + bar, 0.01, DARK);
+            s.boxed(at - bar, at + bar, 0.01, DARK);
         }
         let front = at + DVec3::Z * 0.008;
         s.plate(
@@ -726,8 +670,7 @@ fn cabin(s: &mut Shape) {
         );
     }
     // The door above the ladder, with a grip.
-    slab(
-        s,
+    s.boxed(
         dvec3(-1.37, 3.72, z0 - 0.02),
         dvec3(-0.99, 4.64, z0 + 0.03),
         0.02,
@@ -746,7 +689,7 @@ fn cabin(s: &mut Shape) {
     ] {
         let since = s.corners.len();
         let half = dvec3(0.05, 0.02, 0.022);
-        slab(s, at - half, at + half, 0.008, paint);
+        s.boxed(at - half, at + half, 0.008, paint);
         lit(s, since, 1.5);
     }
     // Lamps that look down at the ground, clear of the sill of the ladder.
@@ -769,7 +712,7 @@ fn cabin(s: &mut Shape) {
 }
 fn ramp(s: &mut Shape, at: DVec3) {
     let half = dvec3(1.42, 1.25, 0.05);
-    slab(s, at - half, at + half, 0.02, WHITE);
+    s.boxed(at - half, at + half, 0.02, WHITE);
     for i in 0..6 {
         let y = at.y - 1. + 0.4 * f64::from(i);
         s.boxed(
@@ -1083,7 +1026,7 @@ fn bell(s: &mut Shape, form: Form, at: DVec3, m: &Motor) {
             let side = at.x.signum();
             let plate = dvec3(3.965 * side, 5.865, at.z);
             let half = dvec3(0.025, 0.14, 0.2);
-            slab(s, plate - half, plate + half, 0.015, PANEL);
+            s.boxed(plate - half, plate + half, 0.015, PANEL);
             let head = start - way * 0.12;
             for z in [-0.14, 0.14] {
                 s.tube(&[head, plate + DVec3::Z * z], 0.035, STEEL);
