@@ -21,9 +21,9 @@ params! {
         /// How bright everything is. The eye gets used to dark and light by itself.
         pub exposure: f64 = 3.1, "exposure" [0.2..=50., "×", 0.1];
         /// Darker shade beside brighter light. 1 is what the film curve gives.
-        pub contrast: f64 = 1.28, "contrast" [0.4..=3., "×", 0.01];
+        pub contrast: f64 = 1.2, "contrast" [0.4..=3., "×", 0.01];
         /// How strong colours are. 0 is black and white.
-        pub colour: f64 = 1.22, "colour" [0.0..=3., "×", 0.01];
+        pub colour: f64 = 1.2, "colour" [0.0..=3., "×", 0.01];
     }
 }
 

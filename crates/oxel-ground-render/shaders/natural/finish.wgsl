@@ -11,7 +11,8 @@ fn nat_tonemap(c:vec3f)->vec3f {
     let x2=x*x;
     let x4=x2*x2;
     var y=15.5*x4*x2-40.14*x4*x+31.96*x4-6.868*x2*x+0.4298*x2+0.1191*x-0.00232;
-    // A little contrast and colour, as a camera profile would add.
+    // A little contrast and colour, as a camera profile would add. Too much of it makes the
+    // middle tones dark and the shade orange.
     y=pow(max(y,vec3f(0.)),vec3f(frame.picture.finish_contrast));
     let luma=dot(y,vec3f(0.2126,0.7152,0.0722));
     y=vec3f(luma)+frame.picture.finish_colour*(y-luma);
