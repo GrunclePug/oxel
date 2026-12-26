@@ -1,6 +1,6 @@
 //! What one wheel or one boot leaves behind on each kind of ground.
 use crate::{CELL, Column, Contact, Controls, Domain, Location};
-use oxel_vehicle::rigid::{CORNER_WEIGHT, Carriage, Drive, GRAVITY};
+use oxel_vehicle::rigid::{CORNER_WEIGHT, Carriage, Drive, GRAVITY, RADIUS};
 
 /// Width in m of the finer cells under a load.
 const FINE: f64 = CELL / 2.;
@@ -163,6 +163,30 @@ fn step(bed: Column, dt: f64) -> Track {
     }
 }
 
+/// How deep a road tyre sits at last that rolls with this slip under a load in N, m.
+fn sits(bed: Column, dt: f64, [speed, slip]: [f64; 2], load: f64) -> f64 {
+    let still = Carriage::held(load, 0., 0.);
+    let mut w = Domain::new_box_with_wheel(move |_: [f64; 2]| bed, [[-1., -1.], [1., 3.]], still);
+    w.set_imprints_enabled(false);
+    let hub = w.pose().wheels[0].position.local[1];
+    let controls = Controls {
+        tyre: crate::TyreKind::Highway,
+        ..Controls::default()
+    };
+    (0..(0.5 / dt).round() as usize).for_each(|_| w.step(dt, controls));
+    *w.carriage_mut().unwrap() = Carriage::slipping(load, speed, slip);
+    let (mut sum, mut count) = (0., 0.);
+    for tick in 0..(1.2 / dt).round() as usize {
+        w.step(dt, controls);
+        if tick as f64 * dt > 0.8 {
+            let wheel = &w.pose().wheels[0];
+            sum += hub - wheel.position.local[1] - wheel.compression;
+            count += 1.;
+        }
+    }
+    sum / count
+}
+
 /// All of it in one table, for a change of the laws: `RUTS_HZ` ticks a second.
 #[test]
 #[ignore = "prints what a wheel and a boot leave on each ground"]
@@ -239,6 +263,19 @@ fn a_thin_cover_of_gravel_on_rock_stays_level() {
     assert!(deep[0] > 0.005 && deep[1] > 0.002, "{deep:?}");
 }
 #[test]
+fn a_nearly_locked_wheel_digs_itself_into_sand() {
+    // Smith and Turnage 1975, as in the rig `tyre/braked-to-a-stop-on-dry-sand`: 0.117 of
+    // the diameter, and another run a tenth more.
+    let bed = Column {
+        soil: [0., 0.6, 0., 0.],
+        compaction: 0.2,
+        moisture: 0.01,
+        ..Column::default()
+    };
+    let depth = sits(bed, 1. / 60., [1.5, -0.94], 9205.) / (2. * RADIUS);
+    assert!((0.0975..0.134).contains(&depth), "{depth} of the diameter");
+}
+#[test]
 fn a_rut_is_as_deep_at_any_tick() {
     for (name, bed, motion) in [
         ("mud", mud(), [3.5, 0.02]),
@@ -250,4 +287,35 @@ fn a_rut_is_as_deep_at_any_tick() {
         let [low, high] = [f64::min, f64::max].map(|f| ruts.into_iter().reduce(f).unwrap());
         assert!(high < 1.1 * low, "{name}: {ruts:?}");
     }
+}
+#[test]
+fn a_wheel_leaves_the_same_backwards_as_forwards() {
+    // Spinning, and nearly locked. The cells lie the same way in both, so little differs.
+    for [speed, slip] in [[8., 0.6], [1.5, -0.94]] {
+        let [ahead, back] = [speed, -speed].map(|v| drive(sand(), 1. / 60., [v, slip], 1));
+        for [a, b] in [
+            [ahead.depth(), back.depth()],
+            [ahead.shoulder(), back.shoulder()],
+        ] {
+            assert!(
+                (a / b - 1.).abs() < 0.1,
+                "slip {slip}: {a} m ahead and {b} m back"
+            );
+        }
+    }
+}
+#[test]
+fn a_locked_wheel_at_rest_does_not_dig() {
+    // A parked pickup creeps by hairs. It would sink for ever if each of them dug.
+    let mut w = Domain::new_box_with_wheel(
+        |_: [f64; 2]| sand(),
+        [[-HALF, -1.1], [HALF, 1.1]],
+        Carriage::held(CORNER_WEIGHT, 0., 0.),
+    );
+    w.set_imprints_enabled(false);
+    (0..60).for_each(|_| w.step(1. / 60., Controls::default()));
+    let dug = w.diagnostics().dug_m3;
+    *w.carriage_mut().unwrap() = Carriage::held(CORNER_WEIGHT, 1e-3, 0.);
+    (0..300).for_each(|_| w.step(1. / 60., Controls::default()));
+    assert_eq!(w.diagnostics().dug_m3, dug);
 }

@@ -83,6 +83,13 @@ pub struct Marks {
     /// loam of a soil bin, 0.56 widths deep, still gives way as if it had no floor
     /// (Naranjo 2013).
     pub thin: f64,
+    /// Share of the soil under a braked tread that gets round the tyre to its sides. The
+    /// rest goes ahead of it, where the tyre comes over it again. Fitted to how deep a tyre
+    /// lies in dry sand at 71 and at 94 % of skid (Smith and Turnage 1975).
+    pub plough: f64,
+    /// Speed of tread and hub in m/s below which a wheel is at rest and digs no more. What
+    /// it still creeps is the noise of the solver, as in the laws of the wheel itself.
+    pub rests: f64,
 }
 impl Default for Marks {
     fn default() -> Self {
@@ -92,6 +99,8 @@ impl Default for Marks {
             spread: 5.,
             shoulder: 1.,
             thin: 0.5,
+            plough: 0.5,
+            rests: 0.01,
         }
     }
 }
@@ -706,7 +715,10 @@ impl Coupling {
     /// Fast ones fling part of it through the air. The rest slides off them
     /// where the tyre lifts off the ground, and the wheel sinks into the hole.
     fn dig(&mut self, c: Contact, wheel: Rolling, axle: [f64; 2]) {
-        if c.wheel.is_none() || c.slip_speed == 0. && wheel.dragged == 0. {
+        // How fast it goes over the ground, whether it turns or slides.
+        let pace = wheel.tread_speed.abs().max(c.hub_speed.abs());
+        let idle = c.slip_speed == 0. && wheel.dragged == 0.;
+        if c.wheel.is_none() || idle || pace < self.marks.rests {
             return;
         }
         let (lug, open) = wheel.tyre.tread();
@@ -728,9 +740,10 @@ impl Coupling {
         let mut home = None;
         // The tread drags soil along that the load has pressed down, until the wheel
         // sits as deep as it does at this slip. A quarter of the patch is enough, so
-        // it gets there under the front half while it rolls.
+        // it gets there under the front half while it rolls. A locked wheel ploughs as fast
+        // as it slides.
         let pressed = wheel.rut + c.sinkage - wheel.dragged;
-        let near = -(-4. * wheel.tread_speed.abs() * c.dt / c.length.max(CELL)).exp_m1();
+        let near = -(-4. * pace * c.dt / c.length.max(CELL)).exp_m1();
         // It takes a sheet of it along and no faster than that falls out of the way
         // behind the wheel.
         let sheet = self.marks.sheet
@@ -840,14 +853,68 @@ impl Coupling {
             spoil.add_snow(&snow);
         }
         self.footprint = footprint;
-        for (k, spoil) in spoils.iter().enumerate() {
-            let across = c.width * ((k as f64 + 0.5) / spoils.len() as f64 - 0.5);
-            if let Some(home) = home {
-                let radius = wheel.size.radius;
-                self.heap(&c, centre, axle.map(|v| across * v), *spoil, home, radius);
+        let Some(home) = home else {
+            self.spoils = spoils;
+            return;
+        };
+        let strips = spoils.len() as f64;
+        for (k, spoil) in spoils.iter_mut().enumerate() {
+            let across = c.width * ((k as f64 + 0.5) / strips - 0.5);
+            // A braked tread, which is slower than its hub whichever way it rolls, shoves the
+            // soil ahead of itself, into its own way. Of the snow all goes there.
+            if wheel.tread_speed.abs() < c.hub_speed.abs() {
+                let (snow, drift) = (std::mem::take(&mut spoil.snow), spoil.drift);
+                let aside = spoil.part(self.marks.plough);
+                (spoil.snow, spoil.drift) = (snow, drift);
+                let [off, half] = sides(&c, &wheel);
+                let right = (0.5 + (off + across) * strips / c.width).clamp(0., 1.);
+                self.spill([off, half], centre, axle, [1. - right, right], aside, home);
             }
+            let radius = wheel.size.radius;
+            self.heap(&c, centre, axle.map(|v| across * v), *spoil, home, radius);
         }
         self.spoils = spoils;
+    }
+    /// Lay down beside the tyre the soil that escapes to its left and right, in these
+    /// `shares`.
+    fn spill(
+        &mut self,
+        [off, half]: [f64; 2],
+        centre: Location,
+        axle: [f64; 2],
+        shares: [f64; 2],
+        spoil: Spoil,
+        home: (usize, usize),
+    ) {
+        let volume = spoil.soil.iter().sum::<f64>();
+        if volume <= 0. {
+            return;
+        }
+        let moisture = spoil.wet / volume;
+        let loose = Layer {
+            soil: spoil.soil,
+            moisture,
+            ..Default::default()
+        };
+        for (share, side) in shares.into_iter().zip([-1., 1.]) {
+            self.shoulder(Shove {
+                soil: spoil.soil.map(|v| v * share),
+                moisture,
+                from: spoil.from.map(|v| v / volume),
+                point: centre,
+                middle: centre.translated([-off * axle[0], 0., -off * axle[1]]),
+                half,
+                away: axle.map(|v| v * side),
+                slope: loose.rest_slope(),
+                part: false,
+                home: Spot {
+                    sheet: home.0,
+                    cell: home.1,
+                },
+                out: 0.,
+                row: (0, side > 0.),
+            });
+        }
     }
     /// Lay down what came out from under a strip of the tyre. From the patch
     /// outwards it fills the wedge between the ground and the rubber that turns

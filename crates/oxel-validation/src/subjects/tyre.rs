@@ -287,7 +287,6 @@ fn braked_on_dry_sand(bench: &mut Bench) {
             )
             .gap = match skid {
             ..0.5 => Some(SOFT_SAND),
-            0.9.. => Some("digging follows the speed of the tread, and a locked one hardly turns"),
             _ => None,
         };
     }
