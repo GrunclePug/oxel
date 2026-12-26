@@ -10,6 +10,8 @@
 //! ```sh
 //! NUMBERS=shorten cargo test -p oxel-systems --test numbers
 //! ```
+//! `NUMBERS=count` also lets in what is new. That is for the points of a shape and tables of
+//! measured values, and for nobody but who brings the work of several crates together.
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use std::{
     collections::BTreeMap,
@@ -26,6 +28,7 @@ const LAWS: &[&str] = &[
     "crates/oxel-bolts",
     "crates/oxel-burn",
     "crates/oxel-cloth",
+    "crates/oxel-coat",
     "crates/oxel-divide",
     "crates/oxel-drift",
     "crates/oxel-ground",
@@ -148,6 +151,8 @@ fn no_new_number_is_bare() {
     LAWS.iter()
         .for_each(|part| sources(&root.join(part).join("src"), &mut all));
     all.sort();
+    let wish = std::env::var("NUMBERS").unwrap_or_default();
+    let count = wish == "count";
     let (mut now, mut more) = (BTreeMap::new(), String::new());
     for path in &all {
         let file = path
@@ -176,17 +181,24 @@ fn no_new_number_is_bare() {
                 writeln!(more, "  {}: {}", line[0].0, of.join(" ")).unwrap();
             }
         }
-        now.insert(file, found.len().min(may));
+        now.insert(
+            file,
+            if count {
+                found.len()
+            } else {
+                found.len().min(may)
+            },
+        );
     }
     let (sum, was) = (now.values().sum::<usize>(), listed.values().sum::<usize>());
     println!("{sum} bare numbers in {} files, {was} listed", now.len());
-    if std::env::var("NUMBERS").is_ok_and(|v| v == "shorten") {
+    if count || wish == "shorten" {
         let lines = now.iter().filter(|(_, n)| **n > 0);
         let text: String = lines.map(|(file, n)| format!("{n:4} {file}\n")).collect();
         fs::write(&list, text).unwrap();
     }
     assert!(
-        more.is_empty(),
+        count || more.is_empty(),
         "Make new numbers parameters, see `oxel_systems::params`. `git diff` shows which are new. Numbers \
          that moved here from another file may take their share of its line in {} along.\n{more}",
         list.display()
