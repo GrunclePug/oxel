@@ -53,9 +53,9 @@ params! {
         pub margin: f64 = 0.93, "trusts the ground" [0.3..=1., unit::PERCENT, 0.01];
         /// Hardest stop out of a slow walk. The faster, the less of it is left (J Hum Kinet
         /// 2025, PMC11812162: on average 4.7 from 5.3 m/s and 4.2 from 7.7 m/s).
-        pub brake: f64 = 6.6, "hardest stop" [2.0..=15., "m/s²", 0.1];
+        pub brake: f64 = 5.8, "hardest stop" [2.0..=15., "m/s²", 0.1];
         /// How much of that is lost for each m/s.
-        pub fades: f64 = 0.44, "stop lost with speed" [0.0..=1., "1/s", 0.02];
+        pub fades: f64 = 0.3, "stop lost with speed" [0.0..=1., "1/s", 0.02];
         /// A jump that is asked for in the air waits so long for the ground.
         pub waits: f64 = 0.15, "jump waits" [0.0..=0.5, "s", 0.01];
         /// From lying to standing. Adults need 2.6 s from their back (Cattuzzo et al. 2020).
