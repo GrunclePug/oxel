@@ -1,11 +1,14 @@
 //! Water that a hull throws, from the columns it lies in into the air.
 use crate::contact::Coupling;
-use oxel_hydro::{Seam, Sheet, SplashDomain, Spray, WATER_DENSITY, WaterDomain};
+use oxel_hydro::{Seam, Sheet, SplashDomain, Spray, VISCOSITY, WATER_DENSITY, WaterDomain};
 use oxel_systems::{ground::Jet, math::*};
 
 /// Random speed in the jet over its own. It comes smoothly out of the pressure
 /// under a hull and is calmer than what a tyre throws, by assumption.
 const UNREST: f64 = 0.04;
+/// Thickness of the layer that friction holds back on a smooth surface, over the root of
+/// viscosity times the way along it over the speed (Blasius 1908).
+const HOLDS: f64 = 1.72;
 /// Water left in a column that a jet drinks from, m.
 const KEEP: f64 = 0.02;
 /// Water that deep only lends what is thrown. A boat throws a hundred litres a
@@ -27,6 +30,13 @@ pub struct Loan {
 /// momentum it gained, N s. What the deep lends keeps its momentum in the
 /// books of the deep as well, so that is none.
 pub fn peel(bed: &mut Coupling, jet: &Jet) -> Vec3 {
+    let jet = &Jet {
+        volume: jet.volume * leaves(jet),
+        ..*jet
+    };
+    if jet.volume <= 0. {
+        return [0.; 3];
+    }
     const SPOTS: [(f64, f64); 6] = [
         (-0.33, -0.25),
         (0., -0.25),
@@ -124,4 +134,62 @@ pub fn peel(bed: &mut Coupling, jet: &Jet) -> Vec3 {
         add(scale(water.velocity, water.volume), scale(brought, -1.)),
         WATER_DENSITY,
     )
+}
+
+/// Share of a jet that leaves its edge. On its way there along the body friction holds a
+/// layer of it back. A hull that only bobs drives a film up its bottom that is thinner than
+/// that, which runs down again.
+fn leaves(jet: &Jet) -> f64 {
+    let fast = norm(add(jet.velocity, scale(jet.edge_velocity, -1.)));
+    let area = norm(jet.edge) * fast * jet.dt;
+    if area <= 0. {
+        return 0.;
+    }
+    let held = HOLDS * (VISCOSITY * 0.5 * norm(jet.across) / fast).sqrt();
+    (1. - held * area / jet.volume.max(1e-12)).max(0.)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The jet of a bottom 0.7 m wide that rises by 0.3 and comes down this fast, as
+    /// `oxel-boat` has it: Wagner's speed and thickness, and less of it where waves can run
+    /// away.
+    fn slam(falls: f64) -> Jet {
+        let (wide, rise, deep) = (0.7, 0.3, 0.4);
+        let run = 0.5 * std::f64::consts::PI * falls / rise;
+        let part = falls * falls / (falls * falls + 0.1 * 9.81 * deep);
+        let thick = std::f64::consts::PI * wide * (falls / run).powi(2) / 8.;
+        let (long, dt) = (0.4, 1. / 60.);
+        Jet {
+            edge: [0., 0., long],
+            velocity: [2. * run, 0., 0.],
+            across: [2. * wide, 0., 0.],
+            volume: part * thick * run * long * dt,
+            thick,
+            dt,
+            ..Jet::default()
+        }
+    }
+
+    #[test]
+    fn a_hull_that_bobs_throws_nothing_and_one_that_slams_does() {
+        for falls in [0.05, 0.1, 0.2] {
+            assert_eq!(leaves(&slam(falls)), 0., "{falls} m/s");
+        }
+        assert!(leaves(&slam(0.8)) > 0.7);
+        assert!(leaves(&slam(3.)) > leaves(&slam(0.8)));
+    }
+
+    #[test]
+    fn what_leaves_does_not_depend_on_the_step() {
+        let one = slam(0.6);
+        let long = Jet {
+            dt: 4. * one.dt,
+            volume: 4. * one.volume,
+            ..one
+        };
+        assert!((leaves(&one) - leaves(&long)).abs() < 1e-12);
+    }
 }
