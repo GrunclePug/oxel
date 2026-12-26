@@ -5,6 +5,7 @@ use crate::{
         Card, Craft, FLEET, Helm, Shown,
         bumps::{Bumps, Moves},
         exhibit::{self, Exhibit},
+        poles::{self, Poles},
         ship::{self, Move},
     },
     drive::STEP,
@@ -168,6 +169,7 @@ pub struct Report {
     /// The driving input of this tick, unless it was paused.
     pub applied: Option<Helm>,
     pub crafts: Arc<[Shown]>,
+    pub poles: Arc<[poles::Seen]>,
     /// Which of them the player is in.
     pub helm: usize,
     /// All of the pickup is there, and not only a wheel in a soil bin.
@@ -219,6 +221,7 @@ struct Left {
     drifts: Option<Drifts>,
     overhead: Overhead,
     bodies: Option<Bodies>,
+    poles: Poles,
 }
 /// The craft that somebody in this one starts in elsewhere, if that place has it.
 pub fn stays(craft: &'static Card, site: &Site) -> Option<&'static Card> {
@@ -271,6 +274,7 @@ pub struct Field {
     pub sees: (f64, u8),
     /// The rigid bodies of this world. An experiment has its own.
     bodies: Option<Bodies>,
+    poles: Poles,
     /// The map, while a ship has the player elsewhere on the planet.
     home: Option<Left>,
     /// Where somebody last saw the ground.
@@ -324,6 +328,7 @@ impl Field {
                 site,
                 applied: None,
                 crafts: Arc::new([]),
+                poles: Arc::new([]),
                 helm: 0,
                 pickup: false,
                 woods: None,
@@ -352,6 +357,7 @@ impl Field {
             measured: false,
             sees: (1800., 2),
             bodies: None,
+            poles: Poles::default(),
             home: None,
             seen: Location::ZERO,
             tuned,
@@ -385,6 +391,9 @@ impl Field {
         self.weigh();
         self.drifts = site.show.is_none().then(|| Drifts::join(&mut self.world));
         self.bodies = site.show.is_none().then(|| Bodies::join(&mut self.world));
+        self.poles = (self.bodies.as_ref()).map_or_else(Poles::default, |bodies| {
+            Poles::plant(&mut self.world, bodies, &(self.report.map.poles)())
+        });
         self.helm = 0;
         for (card, at, heading) in site.crafts() {
             self.put(card, at, heading);
@@ -429,6 +438,10 @@ impl Field {
             board,
             asked: self.tuned.clone(),
         }
+    }
+    #[cfg(test)]
+    pub fn bodies(&self) -> Option<&Bodies> {
+        self.bodies.as_ref()
     }
     fn put(&mut self, card: &'static Card, at: Location, heading: f64) -> usize {
         let i = self
@@ -511,6 +524,7 @@ impl Field {
                     drifts,
                     overhead: Overhead::default(),
                     bodies: Some(bodies),
+                    poles: Poles::default(),
                 }
             }
         };
@@ -523,6 +537,7 @@ impl Field {
             drifts: replace(&mut self.drifts, next.drifts),
             overhead: replace(&mut self.overhead, next.overhead),
             bodies: replace(&mut self.bodies, next.bodies),
+            poles: replace(&mut self.poles, next.poles),
         };
         if on_map {
             self.home = Some(left);
@@ -597,6 +612,7 @@ impl Field {
             .iter()
             .map(|(_, craft)| craft.show(&self.world))
             .collect();
+        self.report.poles = self.poles.see(&self.world, self.bodies.as_ref());
         self.report.helm = self.helm;
         self.report.pickup = self.world.has_pickup() && self.world.carriage().is_none();
         self.report.woods = self.woods.as_mut().map(|w| w.see(&self.world));

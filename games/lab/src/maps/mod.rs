@@ -10,6 +10,7 @@ mod shore;
 mod snow;
 mod strips;
 
+pub use crate::craft::poles::Pole;
 use crate::{craft::Card, woods::Plan};
 use anyhow::{Result, bail};
 use egui::Color32;
@@ -67,15 +68,6 @@ impl Climate {
         }
     }
 }
-/// A mark in the land that nothing runs into.
-#[derive(Clone, Copy, Debug)]
-pub struct Pole {
-    /// Where it comes out of the ground.
-    pub at: Location,
-    /// Linear.
-    pub colour: [f32; 3],
-}
-
 /// Land that is a function of metres along +X and +Z, under air of so many °C.
 struct Air(f64, fn([f64; 2]) -> Column);
 impl Geology for Air {

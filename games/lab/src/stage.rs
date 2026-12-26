@@ -2,18 +2,18 @@
 mod hall;
 
 use crate::{
-    craft::{FLEET, Shape, Shown},
+    craft::{FLEET, Shape, Shown, poles},
     drive::Desk,
     field::Report,
     film::Eye,
     looks,
     making::{Making, Step, Steps},
-    maps::{Map, Pole},
+    maps::Map,
     truck::{self, Truck},
     woods::{self, Carpet, Grown, Moment},
 };
 use anyhow::Result;
-use glam::{DVec3, Mat4};
+use glam::Mat4;
 use oxel_ground::{Location, Tread, TruckPose, sky::Lately};
 use oxel_ground_render::{
     Actors, Casters, Churn, Flame, Gpu, Kit, MeshUpload, OCCLUDERS, Occluder, Part, Renderer,
@@ -46,10 +46,7 @@ struct Cast {
     hall: hall::Hall,
     grown: Grown,
     carpet: Carpet,
-    /// One shape for all poles of a map, and where the first of them stands if
-    /// this map has some.
-    poles: Option<usize>,
-    first_pole: Option<Location>,
+    poles: poles::Drawn,
 }
 impl Cast {
     fn new(gpu: &Gpu) -> Result<Self> {
@@ -73,8 +70,7 @@ impl Cast {
             hall: Default::default(),
             grown: Default::default(),
             carpet: Default::default(),
-            poles: None,
-            first_pole: None,
+            poles: Default::default(),
         }
     }
     /// The first shape of a craft of the fleet. Only what is in the world gets to the card.
@@ -95,39 +91,9 @@ impl Cast {
             numbers.first().copied().unwrap_or_default()
         })
     }
-    /// Set up the poles of another map.
-    fn mark(&mut self, gpu: &Gpu, poles: &[Pole]) {
-        self.first_pole = poles.first().map(|p| p.at);
-        let Some(first) = self.first_pole else { return };
-        let mut all = Shape::default();
-        for pole in poles {
-            let foot = DVec3::from_array(pole.at.relative_to(first));
-            // So thin that one could drive over it, with a band that shows in the dark and in fog.
-            for (up, half, colour) in [(0.65, 0.95, pole.colour), (1.35, 0.12, [0.9, 0.9, 0.86])] {
-                let thick = if half < 0.5 { 0.028 } else { 0.022 };
-                all.block(
-                    foot + DVec3::Y * up,
-                    DVec3::new(thick, half, thick),
-                    colour,
-                    0.5,
-                );
-            }
-        }
-        let shape = *self
-            .poles
-            .get_or_insert_with(|| self.solids.shape(gpu, &[], &[]));
-        self.solids.reshape(gpu, shape, &all.corners, &all.indices);
-    }
     /// `own_eyes` when the player looks out of a person's head.
-    fn show(&mut self, gpu: &Gpu, crafts: &[Shown], own_eyes: bool) {
-        let mut parts = Vec::new();
-        let poles = self.poles.zip(self.first_pole);
-        parts.extend(poles.map(|(shape, at)| Part {
-            key: 1,
-            shape,
-            at,
-            turn: [0., 0., 0., 1.],
-        }));
+    fn show(&mut self, gpu: &Gpu, crafts: &[Shown], poles: &[poles::Seen], own_eyes: bool) {
+        let mut parts = self.poles.parts(gpu, &mut self.solids, poles);
         for (ci, craft) in crafts.iter().enumerate() {
             if let Some(i) = FLEET.iter().position(|card| card == craft.card) {
                 let first = self.shapes(gpu, i);
@@ -381,7 +347,6 @@ impl Stage {
         });
         let (renderer, mut cast) = (renderer?, cast?);
         cast.restyle(&renderer.kit(gpu))?;
-        cast.mark(gpu, &(map.poles)());
         steps.done(Step::Crafts);
         Ok(Self {
             renderer,
@@ -495,9 +460,9 @@ impl Stage {
         if self.place != report.map {
             self.place = report.map;
             self.renderer.set_sun(gpu, report.map.sun);
-            self.cast.mark(gpu, &(report.map.poles)());
+            self.cast.poles.clear();
         }
-        self.cast.show(gpu, crafts, desk.own_eyes());
+        self.cast.show(gpu, crafts, &report.poles, desk.own_eyes());
         if let Some(seen) = woods {
             let cold = report.map.temperature < 1.;
             let moment = Moment {
@@ -537,6 +502,7 @@ impl Stage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use glam::DVec3;
     use wgpu::{BackendOptions, Backends, Instance, InstanceDescriptor, NoopBackendOptions};
 
     /// wgpu's empty backend draws nothing, but it checks every shader and
