@@ -47,6 +47,10 @@ impl Below {
             coming: None,
         }
     }
+    /// Whether it makes another ground.
+    pub fn is_busy(&self) -> bool {
+        self.coming.is_some()
+    }
     /// Whether this ship can touch what this world has.
     pub fn holds(&self, f: &Flight) -> bool {
         matches!(f.bubble(), Bubble::Ground { stand, .. } if stand.chart.id == self.here.chart)

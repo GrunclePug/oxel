@@ -31,8 +31,8 @@ use oxel_ground::{
 };
 use oxel_ground_render::{Flame, Part, SolidVertex};
 use oxel_space::{
-    Auto, Bubble, CREEP, Controls, Design, Flight, Free, Instruments, Jet, Kind, News, Nose, Pose,
-    Power, Set, Ship, SpaceParams, VACUUM, compass,
+    Auto, Bubble, CREEP, Controls, Design, Flight, Free, Instruments, Jet, Kind, Motion, News,
+    Nose, Pose, Power, Set, Ship, SpaceParams, VACUUM, compass,
 };
 use std::{
     collections::VecDeque,
@@ -382,9 +382,10 @@ impl Vessel {
     }
     /// The real planet takes the place of the rough one as soon as it is made and
     /// nothing around the ship jumps: on the map, or when it coasts above the air. Else
-    /// it waits for one of them. The map stays where it is seen from the ship.
+    /// it waits for one of them. The map stays where it is seen from the ship. Whoever
+    /// flies by itself is on its way to a place of the rough one, and counts its time.
     fn change_over(&mut self) {
-        if !self.home.rough {
+        if !self.home.rough || self.auto.is_some() || self.below.is_busy() {
             return;
         }
         let (Some(real), Some(f)) = (home::real(), &self.flight) else {
@@ -395,43 +396,43 @@ impl Vessel {
         let time = later(f.time);
         let design = self.made.design.clone();
         let old = &f.ship.at;
-        let mut next = match f.bubble() {
+        let (next, at) = match f.bubble() {
             _ if !f.others().is_empty() => return,
             Bubble::Ground { stand, .. } if self.below.here.map && self.is_near() => {
                 let pose = f.pose();
-                let mut next = Flight::standing(real.sky.clone(), design, time, pose.place, 0.);
-                next.ship = f.ship.clone();
-                next.ship
-                    .put(DVec3::ZERO, DVec3::Y * pose.place.local[1], pose.turn);
-                // The same speeds in the axes of the place where it is now.
+                // From the old axes to those of the place where it is now.
                 let turn = stand.chart.axes(pose.place).inverse() * stand.axes;
-                (next.ship.at.v, next.ship.at.w) = (turn * old.v, turn * old.w);
-                next
+                let origin = DVec3::Y * pose.place.local[1];
+                let at = Motion {
+                    p: origin + turn * (old.p - f.ship.place(DVec3::ZERO)),
+                    v: turn * old.v,
+                    q: pose.turn,
+                    w: turn * old.w,
+                };
+                let next = Flight::standing(real.sky.clone(), design, time, pose.place, 0.);
+                (next, at)
             }
             Bubble::Free { about }
                 if Some(about) == before.sky.owner(before.chart.id)
-                    && self.auto.is_none()
                     && f.instruments().altitude > ABOVE =>
             {
                 let [then, now] = [(before, f.time), (real, time)]
                     .map(|(home, t)| home.sky.planet(about).turn(t, 0.));
                 let turn = now * over * then.inverse();
-                let free = Free {
-                    about,
+                let at = Motion {
                     p: turn * old.p,
                     v: turn * old.v,
+                    q: (turn * old.q).normalize(),
+                    w: turn * old.w,
                 };
-                let mut next = Flight::flying(real.sky.clone(), design, time, free);
-                next.ship = f.ship.clone();
-                let at = &mut next.ship.at;
-                (at.p, at.v) = (free.p, free.v);
-                (at.q, at.w) = ((turn * old.q).normalize(), turn * old.w);
-                next
+                let (p, v) = (at.p, at.v);
+                let next = Flight::flying(real.sky.clone(), design, time, Free { about, p, v });
+                (next, at)
             }
             _ => return,
         };
-        (next.pilot, next.controls, next.nose) = (f.pilot.clone(), f.controls, f.nose);
-        (next.against, next.warp) = (f.against, f.warp);
+        let mut next = next;
+        next.go_on(f, at);
         self.flight = Some(Box::new(next));
         (self.home, self.below) = (real, Below::home(real));
         self.sync_params();
@@ -1159,6 +1160,8 @@ mod tests {
     fn a_ship_finds_the_real_planet_as_soon_as_it_is_made() {
         let hands = Hands::on("meadow", "lander");
         let (world, meadow) = (&hands.field.world, hands.field.report.site.crafts().nth(1));
+        // The first time on a machine makes it.
+        oxel_planet::places::planet().unwrap();
         let real = home::home();
         assert!(!real.rough);
         let sun = |v: &Vessel| {
@@ -1172,15 +1175,32 @@ mod tests {
                 .inverse()
                 * ray
         };
-        for (made, up) in [
-            (&LANDER_MADE, DVec3::ZERO),
-            (&LANDER_MADE, DVec3::new(3., 5., -2.)),
-            (&ORBITER_MADE, DVec3::ZERO),
+        // Neither the ground nor the menu is asked meanwhile.
+        let fly = |v: &mut Vessel| (0..90).for_each(|_| v.alone(TICK));
+        for (made, high, up) in [
+            (&LANDER_MADE, 0., DVec3::ZERO),
+            (&LANDER_MADE, 500., DVec3::new(3., 0.5, -2.)),
+            (&ORBITER_MADE, 0., DVec3::ZERO),
         ] {
-            let mut v = Vessel::new(made);
-            v.settle(&home::ROUGH, world, meadow.unwrap().1, 0.7);
-            v.flight.as_mut().unwrap().ship.at.v += up;
-            v.flight.as_mut().unwrap().ship.stores[0].liquid *= 0.5;
+            let sleeps = high == 0. && !made.aloft;
+            let start = || {
+                let mut v = Vessel::new(made);
+                v.settle(&home::ROUGH, world, meadow.unwrap().1, 0.7);
+                let f = v.flight.as_mut().unwrap();
+                f.ship.at.p.y += high;
+                f.ship.at.v += up;
+                f.ship.stores[0].liquid *= 0.5;
+                if sleeps {
+                    f.ship.sleep();
+                } else {
+                    if high > 0. {
+                        f.pilot.power = Power::Climb(0.);
+                    }
+                    fly(&mut v);
+                }
+                v
+            };
+            let (mut v, mut stays) = (start(), start());
             let see = |v: &Vessel| {
                 let f = v.flight.as_ref().unwrap();
                 let home = v.home;
@@ -1200,7 +1220,34 @@ mod tests {
             assert!((after.0.altitude - before.0.altitude).abs() < near);
             assert_eq!(after.0.fuel, before.0.fuel);
             assert!(after.3.angle_between(before.3) < 0.02, "the sun jumps");
+            // It goes on as if nothing had happened.
+            let ship = |v: &Vessel| v.flight.as_ref().unwrap().ship.clone();
+            assert_eq!(ship(&v).asleep, sleeps);
+            if sleeps {
+                continue;
+            }
+            fly(&mut v);
+            fly(&mut stays);
+            let (there, here) = (ship(&v), ship(&stays));
+            assert!(
+                (there.at.w - here.at.w).length() < 1e-3,
+                "it turns with {:?} instead of {:?}",
+                there.at.w,
+                here.at.w
+            );
+            for (a, b) in there.stores.iter().zip(&here.stores) {
+                assert!((a.liquid - b.liquid).abs() < 1e-3 * b.liquid.max(1.));
+            }
+            let [a, b] = [&v, &stays].map(|v| see(v).0);
+            assert!((a.climb - b.climb).abs() < if made.aloft { 2. } else { 0.01 });
+            assert!((a.altitude - b.altitude).abs() < near.max(0.05));
         }
+        // On the ground it asks for the same.
+        let mut v = Vessel::new(&LANDER_MADE);
+        v.settle(&home::ROUGH, world, meadow.unwrap().1, 0.);
+        v.auto = Some(Auto::land());
+        v.change_over();
+        assert!(v.home.rough);
         // Not while it flies itself, because it is on its way to a place of the rough one.
         let mut v = Vessel::new(&ORBITER_MADE);
         v.settle(&home::ROUGH, world, meadow.unwrap().1, 0.);

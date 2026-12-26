@@ -529,6 +529,14 @@ impl Ship {
             });
         from.into_iter().flatten()
     }
+    /// Moves it to other axes in which all around it lies as before. Asleep it sleeps on.
+    pub(crate) fn carry(&mut self, to: Motion) {
+        let turn = (to.q * self.at.q.inverse()).normalize();
+        for (p, _) in &mut self.bed {
+            *p = to.p + turn * (*p - self.at.p);
+        }
+        self.at = to;
+    }
     pub fn wake(&mut self) {
         (self.asleep, self.still) = (false, 0.);
     }

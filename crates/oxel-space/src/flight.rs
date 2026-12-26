@@ -334,6 +334,19 @@ impl Flight {
         flight
     }
 
+    /// Goes on with the ship, the pilot and the orders of another flight. For another
+    /// sky in which all around the ship lies as before: `at` says where that is here.
+    pub fn go_on(&mut self, from: &Self, at: Motion) {
+        self.ship = from.ship.clone();
+        self.ship.carry(at);
+        self.pilot = from.pilot.clone();
+        // What it held counts in the old axes.
+        self.pilot.freeze();
+        (self.controls, self.nose) = (from.controls, from.nose);
+        (self.against, self.warp) = (from.against, from.warp);
+        self.clear = self.above(6.);
+    }
+
     pub fn bubble(&self) -> Bubble {
         self.bubble
     }

@@ -100,6 +100,30 @@ fn a_ship_that_sleeps_costs_nothing_and_its_prints_stay() {
     }
 }
 
+/// It woke up, and it was reported as landed again.
+#[test]
+fn a_ship_that_goes_on_in_another_sky_sleeps_on() {
+    let mut worlds = Worlds::new(sky());
+    let mut f = standing(&sky());
+    wait(&mut f, &mut worlds, 20., 1. / 60.);
+    let Bubble::Ground { stand, .. } = f.bubble() else {
+        panic!("it left the ground")
+    };
+    // Its axes lie elsewhere there and look another way.
+    let place = stand.anchor.translated([400., 0., -300.]);
+    let mut next = Flight::standing(sky(), Arc::new(Design::lander()), f.time, place, 1.);
+    let Bubble::Ground { stand: to, .. } = next.bubble() else {
+        panic!("it stands on the ground")
+    };
+    let (p, v, q, w) = stand.hand_over(&to, f.ship.at.p, f.ship.at.v, f.ship.at.q, f.ship.at.w);
+    next.go_on(&f, Motion { p, v, q, w });
+    assert!((next.instruments().height - f.instruments().height).abs() < 0.01);
+    let at = next.ship.at;
+    let news = wait(&mut next, &mut worlds, 5., 1. / 60.);
+    assert!(next.ship.asleep && news.is_empty(), "{news:?}");
+    assert_eq!(next.ship.at, at);
+}
+
 /// Up from the ground into the axes of the sky and down again. Place and speed
 /// go on as if there was one kind of axes.
 #[test]
