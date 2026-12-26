@@ -938,6 +938,94 @@ impl Near {
         self.valid.clear();
         self.seen.clear();
     }
+    /// Updates self-collision cell topology after tearing link `(i, j)` along `axis`
+    /// (`0` = warp, `1` = weft), keeping opposing torn flaps self-colliding with zero crossings.
+    pub(crate) fn tear_link(&mut self, i: usize, j: usize, axis: usize, nu: usize, nv: usize) {
+        let wide = self.wide;
+        let n = self.cells.len();
+        let mut clear_cell = |ci: usize, cj: usize, drop_edge_bit: u8| {
+            let idx = cj * wide + ci;
+            if idx >= n {
+                return;
+            }
+            let c = &mut self.cells[idx];
+            c.has &= !(2 | 4 | 32 | drop_edge_bit);
+            // Collapse unused corner slots onto `at[0]` so AABBs and slabs never span a rip.
+            if c.has & 8 == 0 {
+                c.at[1] = c.at[0];
+            }
+            if c.has & 16 == 0 {
+                c.at[3] = c.at[0];
+            }
+            c.at[2] = c.at[0];
+            for corner in 0..4 {
+                self.corners[corner][idx] = c.at[corner];
+            }
+            self.whole[idx] = 0.;
+            self.size[idx] = 0.;
+            self.has[idx] = (first(c), second(c));
+            // Mark the 1-ring ragged so opposing torn flaps enable `Near::valid` checks.
+            for dv in -1isize..=1 {
+                let rj = cj as isize + dv;
+                if !(0..nv as isize).contains(&rj) {
+                    continue;
+                }
+                for du in -1isize..=1 {
+                    let ri = ci as isize + du;
+                    let ri = if self.wrap_u > 0 {
+                        ri.rem_euclid(self.wrap_u as isize) as usize
+                    } else if (0..nu as isize).contains(&ri) {
+                        ri as usize
+                    } else {
+                        continue;
+                    };
+                    let nb = rj as usize * wide + ri;
+                    if nb < self.ragged.len() {
+                        self.ragged[nb] = true;
+                    }
+                }
+            }
+        };
+        if axis == 0 {
+            clear_cell(i, j, 8);
+            if j > 0 {
+                clear_cell(i, j - 1, 0);
+            }
+        } else {
+            clear_cell(i, j, 16);
+            if i > 0 {
+                clear_cell(i - 1, j, 0);
+            } else if self.wrap_u > 0 {
+                clear_cell(self.wrap_u - 1, j, 0);
+            }
+        }
+        // Recompute `local` validity entries touching the modified neighborhood.
+        let min_j = j.saturating_sub(3);
+        let max_j = (j + 2).min(nv.saturating_sub(1));
+        for aj in min_j..=max_j {
+            for ai in 0..nu {
+                let a = aj * wide + ai;
+                for down in 0..3 {
+                    for over in 0..5 {
+                        let k = a * 15 + down * 5 + over;
+                        let b = a + down * wide + over;
+                        if a % wide + over >= 2
+                            && a % wide + over < wide + 2
+                            && b < n + 2
+                            && b >= a + 2
+                        {
+                            self.local[k] = if b - 2 == a {
+                                0
+                            } else {
+                                valid(&self.cells[a], &self.cells[b - 2])
+                            };
+                        }
+                    }
+                }
+            }
+        }
+        self.reset();
+    }
     /// Places are now told from somewhere else.
     pub fn moved(&mut self, by: glam::DVec3) {
         self.shift -= by.as_vec3a();
@@ -1048,8 +1136,8 @@ impl Job for Search<'_> {
             let way = (to.get(k) - from.get(k) - shift).length();
             // Cap velocity lookahead so fast whipping flaps do not inflate cell boxes
             // across the entire crumpled cloth and explode broad-phase candidate counts.
-            let extra = (way * AHEAD).min(way * 2.5 + 0.5 * near.cell);
-            near.room[k] = extra.max(way * 1.5) + SLACK * near.cell;
+            let extra = (way * AHEAD).min(way * (2. + 0.5) + 0.5 * near.cell);
+            near.room[k] = extra.max(way * (1. + 0.5)) + SLACK * near.cell;
         }
         let mut folded = std::mem::take(&mut near.folded);
         folded.copy_from_slice(&near.ragged);

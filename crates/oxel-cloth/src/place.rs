@@ -385,14 +385,17 @@ impl Laid {
             (self.low, self.high) = (self.low.min(x), self.high.max(x));
         }
     }
-    /// Height of a cloth point above the ground or standing water surface, m.
+    /// Height of a cloth point above the ground or standing water surface (including waves), m.
     fn above_surface(&self, land: &Land, x: DVec3) -> f64 {
         let loc = self.home.translated(x.to_array());
         let above_bed = f64::from(self.relief.gap(x.as_vec3a()).0.max(0.));
         if let Some(pool) = land.pool(loc.cell)
             && pool.depth > 0.
         {
-            let water_y = pool.bed + pool.depth + pool.others - self.home.local[1];
+            let mut water_y = pool.bed + pool.depth + pool.others - self.home.local[1];
+            if land.swells() {
+                water_y += land.wave(loc.cell).height;
+            }
             return above_bed.min((x.y - water_y).max(0.));
         }
         above_bed
@@ -407,7 +410,7 @@ impl Laid {
         }
         self.cloth.clear_submersion();
         let swells = land.swells();
-        let thick = self.cloth.weave.fabric.thick.max(0.02);
+        let thick = self.cloth.weave.fabric.thick.max(2. * 0.01);
         let n = self.cloth.x.len();
         let mut any_sub = false;
         for k in 0..n {
@@ -657,9 +660,15 @@ impl Laid {
         for (pin, tied) in self.cloth.pins.iter_mut().zip(&self.tied) {
             let Some(k) = self.near.iter().position(|n| n == tied) else {
                 (pin.solid, pin.torn) = (0, true);
+                pin.blend = None;
                 continue;
             };
             pin.solid = k;
+            // World-managed pins track one parent (`tied`); clear any raw rig secondary
+            // solid index that is out of range for this world's gathered solids list.
+            if pin.blend.is_some_and(|(sb, _, _)| sb >= solids.len()) {
+                pin.blend = None;
+            }
         }
         (solids, whose)
     }
@@ -861,7 +870,7 @@ fn system(
             if laid.cloth.rests() {
                 let (wind_changed, throttled) =
                     laid.poll_center_wind(&air, &land, over, &world_params);
-                poll_pending |= throttled;
+                poll_pending |= throttled || laid.cloth.wet.is_active();
                 if wind_changed {
                     laid.blow(&air, &land, over, &world_params);
                 }
@@ -875,6 +884,9 @@ fn system(
                     && !laid.holding
                     && laid.cloth.held.is_empty()
                 {
+                    if laid.cloth.wet.is_active() {
+                        laid.cloth.tick(over.dt() as f32, MOST, g, &mut []);
+                    }
                     continue;
                 }
             } else {

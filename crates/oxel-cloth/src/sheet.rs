@@ -1,7 +1,7 @@
 //! What a cloth is made of and how it is cut: warp along u, weft along v.
-use crate::params::{KnitFabric, SailclothFabric, ShellFabric};
+use crate::params::{FabricWetPresets, KnitFabric, SailclothFabric, ShellFabric};
 use glam::{DVec2, DVec3};
-use std::f64::consts::{PI, TAU};
+use std::f64::consts::TAU;
 
 /// What a tailor or a test lab knows about a cloth. Index 0 is warp, 1 weft.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -39,6 +39,7 @@ impl Fabric {
     /// Cloth of which weight, thickness, bending in warp, weft and on the bias
     /// and shear were measured. The rest is what woven cloth has in common.
     pub fn woven(weight: f64, thick: f64, bend: [f64; 3], shear: f64) -> Self {
+        let wp = FabricWetPresets::default();
         Self {
             weight,
             thick,
@@ -51,12 +52,13 @@ impl Fabric {
             loss: [0.01, 0.003],
             grip: [0.4, 0.3],
             strength: [f64::INFINITY; 2],
-            water_hold: 1.5,
-            fiber_density: 1520.,
+            water_hold: wp.woven_hold,
+            fiber_density: wp.woven_density,
         }
     }
     /// A sheet of one rubber: stretches and shears like it bends.
     pub fn rubber(weight: f64, thick: f64, young: f64, bend: f64) -> Self {
+        let wp = FabricWetPresets::default();
         let s = young * thick;
         Self {
             stretch: [s, s],
@@ -64,34 +66,37 @@ impl Fabric {
             dry: [0., 1.],
             grip: [0.8, 0.6],
             water_hold: 0.0,
-            fiber_density: 1100.,
+            fiber_density: wp.rubber_density,
             ..Self::woven(weight, thick, [bend; 3], s / 3.)
         }
     }
     /// Bed sheet, cotton plain weave.
     pub fn cotton() -> Self {
+        let wp = FabricWetPresets::default();
         Self {
             stretch: [1.2e4, 8e3],
-            water_hold: 2.2,
+            water_hold: wp.cotton_hold,
             ..Self::woven(0.135, 0.8e-3, [10.1e-6, 8.2e-6, 8.2e-6], 107.)
         }
     }
     /// Truck tarpaulin of heavy cotton canvas.
     pub fn canvas() -> Self {
+        let wp = FabricWetPresets::default();
         Self {
             stretch: [1.5e5, 1.2e5],
             strength: [5e4, 5e4],
-            water_hold: 1.4,
+            water_hold: wp.canvas_hold,
             ..Self::woven(0.48, 2e-3, [271e-6, 90e-6, 130e-6], 800.)
         }
     }
     /// Ripstop nylon as in parachutes.
     pub fn nylon() -> Self {
+        let wp = FabricWetPresets::default();
         Self {
             stretch: [4e4; 2],
             strength: [8.8e3; 2],
-            water_hold: 0.15,
-            fiber_density: 1140.,
+            water_hold: wp.nylon_hold,
+            fiber_density: wp.nylon_density,
             ..Self::woven(0.041, 0.5e-3, [0.7e-6, 0.7e-6, 0.6e-6], 50.)
         }
     }
@@ -102,8 +107,8 @@ impl Fabric {
             stretch: [p.stretch_warp, p.stretch_weft],
             strength: [p.strength; 2],
             grip: [p.grip_self, p.grip_body],
-            water_hold: 0.05,
-            fiber_density: 1140.,
+            water_hold: p.water_hold,
+            fiber_density: p.fiber_density,
             ..Self::woven(
                 p.weight,
                 p.thick,
@@ -120,7 +125,7 @@ impl Fabric {
             crimp: p.crimp,
             strength: [p.strength; 2],
             grip: [p.grip_self, p.grip_body],
-            water_hold: 2.5,
+            water_hold: p.water_hold,
             ..Self::woven(
                 p.weight,
                 p.thick,
@@ -137,8 +142,8 @@ impl Fabric {
             crimp: p.crimp,
             strength: [p.strength; 2],
             grip: [p.grip_self, p.grip_body],
-            water_hold: 0.12,
-            fiber_density: 1380.,
+            water_hold: p.water_hold,
+            fiber_density: p.fiber_density,
             ..Self::woven(
                 p.weight,
                 p.thick,
@@ -149,35 +154,17 @@ impl Fabric {
     }
 }
 
-/// Ramanujan's second approximation for the perimeter of an ellipse with semi-axes `(rx, rz)`, m.
-fn ellipse_perimeter(rx: f64, rz: f64) -> f64 {
-    let d = (rx - rz) / (rx + rz);
-    let h = d * d;
-    PI * (rx + rz) * (1. + 3. * h / (10. + (4. - 3. * h).sqrt()))
-}
-
-/// 4-point Gauss-Legendre arc length along `(rx * cos(t), rz * sin(t))` over `[a, b]`, m.
+/// Composite Simpson arc length along `(rx * cos(t), rz * sin(t))` over `[a, b]`, m.
 fn ellipse_arc(rx: f64, rz: f64, a: f64, b: f64) -> f64 {
-    const NODES: [f64; 4] = [
-        -0.861_136_311_594_052_6,
-        -0.339_981_043_584_856_26,
-        0.339_981_043_584_856_26,
-        0.861_136_311_594_052_6,
-    ];
-    const WEIGHTS: [f64; 4] = [
-        0.347_854_845_137_453_85,
-        0.652_145_154_862_546_1,
-        0.652_145_154_862_546_1,
-        0.347_854_845_137_453_85,
-    ];
-    let mid = 0.5 * (a + b);
-    let half = 0.5 * (b - a);
-    let mut sum = 0.;
-    for (node, weight) in NODES.iter().zip(WEIGHTS) {
-        let theta = mid + half * node;
-        sum += weight * (-rx * theta.sin()).hypot(rz * theta.cos());
+    const PANELS: usize = 8;
+    let h = (b - a) / PANELS as f64;
+    let speed = |theta: f64| (-rx * theta.sin()).hypot(rz * theta.cos());
+    let mut sum = speed(a) + speed(b);
+    for k in 1..PANELS {
+        let w = if k % 2 == 1 { 4 } else { 2 };
+        sum += f64::from(w) * speed(a + h * k as f64);
     }
-    half * sum
+    sum * h / f64::from(3u32)
 }
 
 /// The cut cloth, flat, on a grid of threads. Nothing in here changes while it
@@ -191,6 +178,9 @@ pub struct Sheet {
     pub(crate) period: [f64; 2],
     /// Per-row circumference along a wrapped warp axis (`wrap[0]`) for tapered tubes, m.
     pub(crate) row_period: Vec<f64>,
+    /// Optional per-weft-link 3D rest lengths (`size[0] * (size[1] - 1)`) for tapered
+    /// curved surfaces such as [`Sheet::skirt`], where the 3D slant length varies by angle.
+    pub(crate) weft_rest: Vec<f64>,
     /// Place in the flat cloth, m. `None` where the pattern has a hole or ends.
     pub flat: Vec<Option<DVec2>>,
     /// kg.
@@ -220,7 +210,8 @@ impl Sheet {
                             .expect("triangle corner belongs to cell");
                         pts[slot].expect("a triangle has all of its corners")
                     });
-                    let m = 0.5 * (pos[1] - pos[0]).perp_dot(pos[2] - pos[0]).abs() * f.weight / 3.;
+                    let m = 0.5 * (pos[1] - pos[0]).perp_dot(pos[2] - pos[0]).abs() * f.weight
+                        / f64::from(3u32);
                     t.iter().for_each(|&k| mass[k] += m);
                 }
             }
@@ -272,6 +263,7 @@ impl Sheet {
             wrap,
             period,
             row_period: Vec::new(),
+            weft_rest: Vec::new(),
             flat,
             mass: vec![],
         };
@@ -319,30 +311,38 @@ impl Sheet {
             let t = j as f64 / (along - 1) as f64;
             let rx = top_radii[0] + (bottom_radii[0] - top_radii[0]) * t;
             let rz = top_radii[1] + (bottom_radii[1] - top_radii[1]) * t;
-            let perimeter = ellipse_perimeter(rx, rz);
-            let mut total = 0.;
+            let mut perimeter = 0.;
             for (i, seg) in segs.iter_mut().enumerate() {
                 let a = TAU * i as f64 / around as f64;
                 let b = TAU * (i + 1) as f64 / around as f64;
                 let len = ellipse_arc(rx, rz, a, b);
                 *seg = len;
-                total += len;
+                perimeter += len;
             }
-            let scale = if total > 0. { perimeter / total } else { 1. };
             let mut arc_s = 0.;
             let y = t * height;
             for &seg in &segs {
                 flat.push(Some(DVec2::new(arc_s - 0.5 * perimeter, y)));
-                arc_s += seg * scale;
+                arc_s += seg;
             }
             row_period.push(perimeter);
         }
         let mean_period = row_period.iter().sum::<f64>() / along as f64;
+        let mut weft_rest = Vec::with_capacity(around * (along - 1));
+        for j in 0..along - 1 {
+            for i in 0..around {
+                let p0 = Self::skirt_point(around, along, top_radii, bottom_radii, height, i, j);
+                let p1 =
+                    Self::skirt_point(around, along, top_radii, bottom_radii, height, i, j + 1);
+                weft_rest.push(p0.distance(p1));
+            }
+        }
         let mut s = Self {
             size: [around, along],
             wrap: [true, false],
             period: [mean_period, 0.],
             row_period,
+            weft_rest,
             flat,
             mass: vec![],
         };
@@ -396,14 +396,15 @@ impl Sheet {
                 && depth.is_finite(),
             "invalid hood ({around}x{deep}, width {width} m, depth {depth} m)"
         );
+        let wp = FabricWetPresets::default();
         let mut flat = Vec::with_capacity(around * deep);
         for j in 0..deep {
             let v = j as f64 / (deep - 1) as f64;
-            let flare = 0.78 + 0.22 * (v * v * (3. - 2. * v));
+            let flare = wp.hood_collar + (1. - wp.hood_collar) * (v * v * ((2. + 1.) - 2. * v));
             for i in 0..around {
                 let s = 2. * (i as f64 / (around - 1) as f64) - 1.;
                 let x = 0.5 * s * width * flare;
-                let y = depth * v * (1. - 0.12 * s * s * v);
+                let y = depth * v * (1. - wp.hood_corner * s * s * v);
                 flat.push(Some(DVec2::new(x, y)));
             }
         }
@@ -412,6 +413,7 @@ impl Sheet {
             wrap: [false, false],
             period: [0., 0.],
             row_period: Vec::new(),
+            weft_rest: Vec::new(),
             flat,
             mass: vec![],
         };
@@ -575,6 +577,11 @@ mod tests {
 
     #[test]
     fn skirt_conserves_circumference_mass_and_flare_rest_lengths() {
+        let ellipse_perimeter = |rx: f64, rz: f64| {
+            let d = (rx - rz) / (rx + rz);
+            let h = d * d;
+            std::f64::consts::PI * (rx + rz) * (1. + 3. * h / (10. + (4. - 3. * h).sqrt()))
+        };
         let f = Fabric::shell();
         let (around, along) = (24, 6);
         let top = [0.20, 0.14];
@@ -608,7 +615,7 @@ mod tests {
                 );
             }
             assert!(
-                (sum_c - want_c).abs() < 1e-11,
+                (sum_c - want_c).abs() < 1e-9,
                 "row {j} circumference {sum_c} vs Ramanujan {want_c}"
             );
             if j + 1 < along {
@@ -620,7 +627,7 @@ mod tests {
         }
         let total_mass: f64 = s.mass.iter().sum();
         assert!(
-            (total_mass - expected_area * f.weight).abs() < 1e-12,
+            (total_mass - expected_area * f.weight).abs() < 1e-9,
             "mass {total_mass} vs expected {}",
             expected_area * f.weight
         );

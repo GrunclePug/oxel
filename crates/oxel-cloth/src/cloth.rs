@@ -60,6 +60,8 @@ pub struct Cloth {
     old_rests: Vec<Rest>,
     contact_mask: Vec<f32>,
     contact_vel: Trio,
+    rain_normals: Vec<Vec3A>,
+    pending_tears: Vec<(usize, usize, usize)>,
     first: bool,
     odd: bool,
     /// Into how many its steps are split for a load that comes quickly, and how long
@@ -423,6 +425,8 @@ impl Cloth {
             old_rests: vec![],
             contact_mask: vec![0.; n],
             contact_vel: Trio::new(n),
+            rain_normals: Vec::with_capacity(x_len),
+            pending_tears: vec![],
             held: vec![],
             pins: vec![],
             first: true,
@@ -430,8 +434,8 @@ impl Cloth {
             revision: 0,
             topology_revision: 0,
             wet_dirty: false,
-            env_humidity: 0.006,
-            env_temp_k: 288.15,
+            env_humidity: WetParams::default().ambient_humidity,
+            env_temp_k: WetParams::default().ambient_temp_k,
             rest: Rests::default(),
             odd: false,
             split: 1,
@@ -447,7 +451,193 @@ impl Cloth {
     pub fn topology_revision(&self) -> u64 {
         self.topology_revision
     }
-    /// Per-vertex wetness saturation `[0, 1]` indexed by `Weave` layout.
+    /// Total number of torn fabric links.
+    pub fn torn_link_count(&self) -> usize {
+        self.weave.torn_link_count()
+    }
+    /// Intact cloth triangles as indices into `Cloth::x`.
+    pub fn intact_triangles(&self) -> &[[u32; 3]] {
+        &self.sides
+    }
+    /// Severs the intact link from `(i, j)` along `axis` (`0` = warp `+i`, `1` = weft `+j`),
+    /// updating weave, air, self-collision, body contacts and `topology_revision`.
+    pub fn tear_link(&mut self, i: usize, j: usize, axis: usize) -> bool {
+        let notch = self.tear_params.notch_factor;
+        if !self.weave.tear_link(i, j, axis, notch) {
+            return false;
+        }
+        self.sync_after_link_tear(i, j, axis);
+        true
+    }
+    /// Tears every intact link whose midpoint lies within `radius` (m) of `world_point`.
+    /// Returns the number of links broken.
+    pub fn tear_at(&mut self, world_point: DVec3, radius: f64) -> usize {
+        if !(radius > 0. && radius.is_finite()) {
+            return 0;
+        }
+        let r2 = radius * radius;
+        let [nu, nv] = self.weave.sheet.size;
+        let [cu, cv] = self.weave.sheet.cell_count();
+        let mut hits = vec![];
+        for j in 0..nv {
+            for i in 0..cu {
+                let ni = (i + 1) % nu;
+                let (a, b) = (self.weave.at(i, j), self.weave.at(ni, j));
+                if self.weave.area[a] > 0.
+                    && self.weave.area[b] > 0.
+                    && (0.5 * (self.x[a] + self.x[b])).distance_squared(world_point) <= r2
+                {
+                    hits.push((i, j, 0));
+                }
+            }
+        }
+        for j in 0..cv {
+            for i in 0..nu {
+                let nj = (j + 1) % nv;
+                let (a, b) = (self.weave.at(i, j), self.weave.at(i, nj));
+                if self.weave.area[a] > 0.
+                    && self.weave.area[b] > 0.
+                    && (0.5 * (self.x[a] + self.x[b])).distance_squared(world_point) <= r2
+                {
+                    hits.push((i, j, 1));
+                }
+            }
+        }
+        let mut count = 0;
+        for (i, j, axis) in hits {
+            if self.tear_link(i, j, axis) {
+                count += 1;
+            }
+        }
+        count
+    }
+    /// Cuts every intact link whose midpoint comes within half a cell of the 3D line
+    /// segment `[from, to]`, creating a clean slit across the fabric. Returns links broken.
+    pub fn cut_segment(&mut self, from: DVec3, to: DVec3) -> usize {
+        let ab = to - from;
+        let ab_len2 = ab.length_squared();
+        let reach = 0.5 * f64::from(self.near.cell) + 1e-3;
+        let reach2 = reach * reach;
+        let dist2 = |p: DVec3| {
+            let t = if ab_len2 > 1e-12 {
+                ((p - from).dot(ab) / ab_len2).clamp(0., 1.)
+            } else {
+                0.
+            };
+            p.distance_squared(from + ab * t)
+        };
+        let [nu, nv] = self.weave.sheet.size;
+        let [cu, cv] = self.weave.sheet.cell_count();
+        let mut hits = vec![];
+        for j in 0..nv {
+            for i in 0..cu {
+                let ni = (i + 1) % nu;
+                let (a, b) = (self.weave.at(i, j), self.weave.at(ni, j));
+                if self.weave.area[a] > 0.
+                    && self.weave.area[b] > 0.
+                    && dist2(0.5 * (self.x[a] + self.x[b])) <= reach2
+                {
+                    hits.push((i, j, 0));
+                }
+            }
+        }
+        for j in 0..cv {
+            for i in 0..nu {
+                let nj = (j + 1) % nv;
+                let (a, b) = (self.weave.at(i, j), self.weave.at(i, nj));
+                if self.weave.area[a] > 0.
+                    && self.weave.area[b] > 0.
+                    && dist2(0.5 * (self.x[a] + self.x[b])) <= reach2
+                {
+                    hits.push((i, j, 1));
+                }
+            }
+        }
+        let mut count = 0;
+        for (i, j, axis) in hits {
+            if self.tear_link(i, j, axis) {
+                count += 1;
+            }
+        }
+        count
+    }
+    /// Synchronizes `Air`, `Near`, `sides`, `edges`, and body contact caches after a link
+    /// `(i, j, axis)` has already been broken in `self.weave`.
+    fn sync_after_link_tear(&mut self, i: usize, j: usize, axis: usize) {
+        self.sync_after_link_tears(&[(i, j, axis)]);
+    }
+    /// Batch-synchronizes `Air`, `Near`, `sides`, `edges`, and body contact caches after
+    /// one or more links have already been broken in `self.weave`.
+    fn sync_after_link_tears(&mut self, torn: &[(usize, usize, usize)]) {
+        if torn.is_empty() {
+            return;
+        }
+        let [nu, nv] = self.weave.sheet.size;
+        for &(i, j, axis) in torn {
+            self.air.tear_link(i, j, axis);
+            self.near.tear_link(i, j, axis, nu, nv);
+        }
+        self.rebuild_topology_lists();
+        self.rests.retain(|r| r.part == Part::Point);
+        self.pushed.fill(0.);
+        self.wake();
+        self.topology_revision = self.topology_revision.wrapping_add(1);
+        self.revision = self.revision.wrapping_add(1);
+    }
+    /// Rebuilds intact triangle list `sides` and intact link list `edges` after tearing.
+    fn rebuild_topology_lists(&mut self) {
+        let [nu, nv] = self.weave.sheet.size;
+        let [cu, cv] = self.weave.sheet.cell_count();
+        self.sides.clear();
+        for cj in 0..cv {
+            for ci in 0..cu {
+                if self.weave.cell_tear_mask(ci, cj) != 0 {
+                    continue;
+                }
+                let (_, halves) = self.weave.sheet.halves(ci, cj);
+                for half in halves.into_iter().flatten() {
+                    self.sides
+                        .push(half.map(|k| self.weave.at(k % nu, k / nu) as u32));
+                }
+            }
+        }
+        self.edges.clear();
+        for t in &self.sides {
+            for e in 0..3 {
+                let (a, b) = (t[e], t[(e + 1) % 3]);
+                self.edges.push([a.min(b), a.max(b)]);
+            }
+        }
+        // Keep intact 1D fringe links so edges on torn borders still collide cleanly with solids.
+        for j in 0..nv {
+            for i in 0..cu {
+                if !self.weave.link_torn(i, j, 0)
+                    && self.weave.warp.stiff[i * self.weave.warp.wide + j] > 0.
+                {
+                    let (a, b) = (
+                        self.weave.at(i, j) as u32,
+                        self.weave.at((i + 1) % nu, j) as u32,
+                    );
+                    self.edges.push([a.min(b), a.max(b)]);
+                }
+            }
+        }
+        for j in 0..cv {
+            for i in 0..nu {
+                if !self.weave.link_torn(i, j, 1)
+                    && self.weave.weft.stiff[j * self.weave.weft.wide + i] > 0.
+                {
+                    let (a, b) = (
+                        self.weave.at(i, j) as u32,
+                        self.weave.at(i, (j + 1) % nv) as u32,
+                    );
+                    self.edges.push([a.min(b), a.max(b)]);
+                }
+            }
+        }
+        self.edges.sort_unstable();
+        self.edges.dedup();
+    }
     pub fn wetness(&self) -> &[f32] {
         &self.wet.level
     }
@@ -467,14 +657,14 @@ impl Cloth {
     }
     /// Absorbs rainfall (`rate_mm_s`, mm/s) on upward-facing cloth vertices over `dt` (s).
     pub fn rain(&mut self, rate_mm_s: f32, dt: f32) {
-        let mut normals = Vec::with_capacity(self.x.len());
+        self.rain_normals.clear();
         for k in 0..self.x.len() {
-            normals.push(self.weave.normal.get(k));
+            self.rain_normals.push(self.weave.normal.get(k));
         }
         let was_active = self.wet.is_active();
         self.wet.rain(
             &self.weave.area,
-            &normals,
+            &self.rain_normals,
             rate_mm_s,
             dt,
             &self.weave.fabric,
@@ -568,6 +758,25 @@ impl Cloth {
         self.near.enabled = self.solver.self_collide;
         if self.rest.asleep {
             if !self.disturbed(dt, g, solids) {
+                if self.wet.is_active() {
+                    let wind_speed = self.gust().length();
+                    let changed = self.wet.step(
+                        dt,
+                        &self.edges,
+                        self.near.cell,
+                        &self.weave.fabric,
+                        &self.wet_params,
+                        wind_speed,
+                        self.env_humidity,
+                        self.env_temp_k,
+                    );
+                    if changed {
+                        self.weave
+                            .apply_wet(&self.wet, &self.wet_params, &self.fixed_locked);
+                        self.wet.mark_applied();
+                        self.revision = self.revision.wrapping_add(1);
+                    }
+                }
                 for (s, (push, twist)) in solids.iter_mut().zip(&self.rest.gave) {
                     let turn = s.turn.as_quat();
                     (s.push, s.twist) = (turn * *push * dt, turn * *twist * dt);
@@ -622,7 +831,9 @@ impl Cloth {
                     .gave
                     .get(old_b)
                     .is_some_and(|g| g.0 != Vec3A::ZERO || g.1 != Vec3A::ZERO);
-                let pinned = self.pins.iter().any(|p| !p.torn && p.solid == old_b);
+                let pinned = self.pins.iter().any(|p| {
+                    !p.torn && (p.solid == old_b || p.blend.is_some_and(|(sb, _, _)| sb == old_b))
+                });
                 touched || pushed || pinned
             });
             if lost_active {
@@ -741,7 +952,9 @@ impl Cloth {
             .zip(&self.rest.poses)
             .enumerate()
             .any(|(b, (s, (at, turn)))| {
-                let pinned = self.pins.iter().any(|p| !p.torn && p.solid == b);
+                let pinned = self.pins.iter().any(|p| {
+                    !p.torn && (p.solid == b || p.blend.is_some_and(|(sb, _, _)| sb == b))
+                });
                 let round = s.form.reach().min(wide);
                 let away = (s.at - mid).length() as f32
                     - s.form.reach()
@@ -757,7 +970,7 @@ impl Cloth {
         // so a slowly swinging drape does not sleep prematurely near a turning point.
         let g_scale = (STANDARD_GRAVITY as f32 / g.length().max(1e-3))
             .sqrt()
-            .clamp(0.5, 4.);
+            .clamp(0.5, 2. * 2.);
         let period = self.solver.sleep_period.max(1e-3) * g_scale;
         let looks_needed = self.solver.sleep_looks.max(1);
         let r = &mut self.rest;
@@ -841,6 +1054,7 @@ impl Cloth {
             if changed || self.wet_dirty {
                 self.weave
                     .apply_wet(&self.wet, &self.wet_params, &self.fixed_locked);
+                self.wet.mark_applied();
                 self.wet_dirty = false;
             }
         }
@@ -930,8 +1144,11 @@ impl Cloth {
                         continue;
                     }
                     let g_eff = self.wet.effective_gravity(k, g, &fabric, &self.wet_params);
+                    let accel_scale =
+                        self.wet
+                            .submerged_accel_scale(k, w.area[k], light, &self.wet_params);
                     let gone = w.gone.get(k);
-                    let pred = w.go.get(k) + (g_eff - g) * (h * h);
+                    let pred = w.go.get(k) + (g_eff * accel_scale - g) * (h * h);
                     let v = (pred - gone) / h;
                     let normal = w.normal.get(k);
                     let v_new = self.wet.water_drag_step(
@@ -950,12 +1167,16 @@ impl Cloth {
                 self.weave.go.set(k, to * ((s + 1) as f32 / steps as f32));
             }
             for p in &self.pins {
-                if !p.torn && p.fixed {
+                if !p.torn && p.fixed && p.solid < solids.len() {
                     let (at_a, turn_a) = solids[p.solid].pose_after(mid, h);
                     let target = if let Some((solid_b, arm_b, wb)) = p.blend {
-                        let (at_b, turn_b) = solids[solid_b].pose_after(mid, h);
-                        let wb = wb.clamp(0., 1.);
-                        (at_a + turn_a * p.arm) * (1. - wb) + (at_b + turn_b * arm_b) * wb
+                        if solid_b < solids.len() {
+                            let (at_b, turn_b) = solids[solid_b].pose_after(mid, h);
+                            let wb = wb.clamp(0., 1.);
+                            (at_a + turn_a * p.arm) * (1. - wb) + (at_b + turn_b * arm_b) * wb
+                        } else {
+                            at_a + turn_a * p.arm
+                        }
                     } else {
                         at_a + turn_a * p.arm
                     };
@@ -967,7 +1188,14 @@ impl Cloth {
             let count = self.reach(solids, mid, h);
             self.tie(solids, mid, h);
             with(Relax(&mut self.weave, h, self.odd));
+            self.pending_tears.clear();
             self.pull(solids, h);
+            if self.tear_params.enabled && self.weave.can_tear {
+                let newly_torn =
+                    self.weave
+                        .check_tears(h, self.physics.tear_window, &self.tear_params);
+                self.pending_tears.extend(newly_torn);
+            }
             self.press(solids, count, h);
             solids.iter_mut().for_each(|s| s.go(h));
             let w = &mut self.weave;
@@ -1077,6 +1305,44 @@ impl Cloth {
                 self.solver.calm_time,
                 settling,
             ));
+            if self.wet.is_active() && self.wet_params.wet_damping > 0. {
+                let wd = self.wet_params.wet_damping;
+                let n_wet = self.x.len().min(self.wet.level.len());
+                let (mut v_sum, mut v_cnt) = (Vec3A::ZERO, 0.0f32);
+                for k in 0..n_wet {
+                    if self.weave.area[k] > 0. {
+                        v_sum += self.weave.speed.get(k);
+                        v_cnt += 1.;
+                    }
+                }
+                let v_mean = if v_cnt > 0. {
+                    v_sum / v_cnt
+                } else {
+                    Vec3A::ZERO
+                };
+                for k in 0..n_wet {
+                    let w_lvl = self.wet.level[k];
+                    if w_lvl > 0. && self.weave.light[k] > 0. {
+                        let v_ref = if self.contact_mask[k] > 0.5 {
+                            self.contact_vel.get(k)
+                        } else {
+                            v_mean
+                        };
+                        let v = self.weave.speed.get(k);
+                        let damp = 1. / (1. + wd * w_lvl * h);
+                        self.weave.speed.set(k, v_ref + (v - v_ref) * damp);
+                    }
+                }
+            }
+            if !self.pending_tears.is_empty() {
+                let torn = std::mem::take(&mut self.pending_tears);
+                self.sync_after_link_tears(&torn);
+                self.pending_tears = torn;
+                self.pending_tears.clear();
+                if s + 1 < steps {
+                    self.meet(solids, mid, h * often.min(steps - (s + 1)) as f32);
+                }
+            }
         }
         // Evaluate excess link strain against the base substep `dt / base` so adaptive
         // splitting does not blind the loaded-link filter when `h` halves, while decaying
@@ -1258,6 +1524,7 @@ impl Cloth {
         let w = &mut self.weave;
         let tear_window = self.physics.tear_window;
         let scrap_share = self.physics.scrap_share;
+        let mut eyelet_notches: Vec<(usize, Vec3A)> = vec![];
         for (i, p) in self
             .pins
             .iter_mut()
@@ -1267,13 +1534,18 @@ impl Cloth {
             let tie = w.ties[i];
             p.load += (tie.pull - p.load) * (h / (h + tear_window));
             p.torn = p.load.length() > p.strength;
-            if p.torn && p.cord > 0. {
-                let (k, go) = (p.point, w.go.get(p.point));
-                // It leaves with the speed of its point, and that keeps its own.
-                let mass = w.tear(k, scrap_share);
-                let speed = (go - w.gone.get(k)) / h;
-                let at = go - tie.to;
-                p.scrap = Some(Scrap { mass, at, speed });
+            if p.torn {
+                if p.cord > 0. {
+                    let (k, go) = (p.point, w.go.get(p.point));
+                    // It leaves with the speed of its point, and that keeps its own.
+                    let mass = w.tear(k, scrap_share);
+                    let speed = (go - w.gone.get(k)) / h;
+                    let at = go - tie.to;
+                    p.scrap = Some(Scrap { mass, at, speed });
+                }
+                if self.tear_params.eyelet_notch {
+                    eyelet_notches.push((p.point, p.load));
+                }
             }
             let s = &mut solids[p.solid];
             let (arm, push) = (s.turned * (s.turn.as_quat() * p.arm), tie.pull * -h);
@@ -1290,6 +1562,54 @@ impl Cloth {
             s.twist += l.arm.cross(push);
             s.speed += push * s.light;
             s.spin += s.loose * l.arm.cross(push);
+        }
+        for (pt, load) in eyelet_notches {
+            self.queue_eyelet_notch(pt, load);
+        }
+    }
+    /// Breaks the intact link incident to a ripped eyelet most aligned with the tearing pull
+    /// in `self.weave` and queues its topology synchronization for after `Settle`, keeping
+    /// current-substep `rests` indices valid during `press` and `Settle`.
+    fn queue_eyelet_notch(&mut self, point: usize, load: Vec3A) {
+        let [nu, nv] = self.weave.sheet.size;
+        let (pi, pj) = (point % self.weave.wide, point / self.weave.wide);
+        if pi >= nu || pj >= nv {
+            return;
+        }
+        let pull_dir = load.try_normalize().unwrap_or(Vec3A::ZERO);
+        let p0 = self.x[point];
+        let mut best: Option<(f32, usize, usize, usize)> = None;
+        let mut consider = |li: usize, lj: usize, axis: usize, other: usize| {
+            if self.weave.link_torn(li, lj, axis) || self.weave.area[other] <= 0. {
+                return;
+            }
+            let dir = (self.x[other] - p0).as_vec3a().normalize_or_zero();
+            let score = dir.dot(pull_dir).abs();
+            if best.is_none_or(|b| score > b.0) {
+                best = Some((score, li, lj, axis));
+            }
+        };
+        if pi + 1 < nu {
+            consider(pi, pj, 0, self.weave.at(pi + 1, pj));
+        } else if self.weave.sheet.wrap[0] {
+            consider(pi, pj, 0, self.weave.at(0, pj));
+        }
+        if pi > 0 {
+            consider(pi - 1, pj, 0, self.weave.at(pi - 1, pj));
+        } else if self.weave.sheet.wrap[0] {
+            consider(nu - 1, pj, 0, self.weave.at(nu - 1, pj));
+        }
+        if pj + 1 < nv {
+            consider(pi, pj, 1, self.weave.at(pi, pj + 1));
+        }
+        if pj > 0 {
+            consider(pi, pj - 1, 1, self.weave.at(pi, pj - 1));
+        }
+        if let Some((_, li, lj, axis)) = best {
+            let notch = self.tear_params.notch_factor;
+            if self.weave.tear_link(li, lj, axis, notch) {
+                self.pending_tears.push((li, lj, axis));
+            }
         }
     }
     /// All contacts with bodies in a step, from where each point is when it begins.
@@ -1373,8 +1693,13 @@ impl Cloth {
                 r.load += std::mem::take(&mut held);
             }
             let body = r.body as usize;
-            // Capillary meniscus cling pulls wet contacting cloth snugly onto solids in air.
-            if r.part == Part::Point && self.wet.is_active() && gap < 2. * thick + near {
+            // Capillary meniscus cling pulls wet cloth snugly toward contacting solids in air,
+            // strictly capped by remaining positive clearance so it never drives penetration.
+            if r.part == Part::Point
+                && self.wet.is_active()
+                && gap > thick
+                && gap < 2. * thick + near
+            {
                 let k = ks[0];
                 let light = w.light[k];
                 if light > 0. {
@@ -1382,7 +1707,8 @@ impl Cloth {
                         .wet
                         .cling_force(k, w.area[k], &w.fabric, &self.wet_params);
                     if cling > 0. {
-                        let pull = (cling * light * h * h).min(0.25 * thick);
+                        let room = (gap - thick).max(0.);
+                        let pull = (cling * light * h * h).min(0.25 * thick).min(room);
                         w.go.set(k, w.go.get(k) - normal * pull);
                     }
                 }

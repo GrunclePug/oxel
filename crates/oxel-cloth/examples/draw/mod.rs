@@ -17,20 +17,22 @@ struct Mesh {
 
 fn cloth(c: &Cloth, m: &mut Mesh) {
     let net = Net::new(c, 4);
-    let (mut at, mut normals) = (vec![], vec![]);
+    let (mut at, mut normals, mut wet) = (vec![], vec![], vec![]);
     let mid = net.lay(c, 0., &mut at, &mut normals);
+    net.lay_wet(c, &mut wet);
     for side in [1., -1.] {
         let start = m.spots.len() as u32;
-        for ((p, n), q) in at.iter().zip(&normals).zip(&net.flat) {
+        for (((p, n), q), &w) in at.iter().zip(&normals).zip(&net.flat).zip(&wet) {
             let n = n.as_dvec3() * side;
-            // Stripes show how it turns, a lighter back which face it is.
+            // Stripes show how it turns, a lighter back which face it is, wet cloth darkens.
             let line = (q.x / 0.12).rem_euclid(1.) < 0.16 || (q.y / 0.12).rem_euclid(1.) < 0.16;
             let tint = if line {
                 DVec3::new(0.16, 0.27, 0.45)
             } else {
                 DVec3::new(0.83, 0.80, 0.72)
             };
-            let tint = tint * if side > 0. { 1. } else { 0.92 };
+            let damp = 1. - 0.45 * f64::from(w.clamp(0., 1.));
+            let tint = tint * damp * if side > 0. { 1. } else { 0.92 };
             m.spots.push(Spot {
                 at: mid + p.as_dvec3() + n * (0.45 * c.weave.fabric.thick),
                 n,

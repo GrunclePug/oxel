@@ -63,6 +63,70 @@ params! {
         pub cling_pa: f32 = 18.0, "wet cling" [0.0..=200., "Pa", 1.];
         /// Normal drag coefficient when submerged in water.
         pub water_drag: f32 = 1.4, "water drag" [0.0..=5., "", 0.1];
+        /// Tangential skin-friction coefficient when submerged in water.
+        pub water_skin_drag: f32 = 0.03, "water skin drag" [0.0..=1., "", 0.005];
+        /// Added-water boundary-layer thickness for underwater inertia, m.
+        pub water_added_thick: f32 = 0.04, "added water depth" [0.0..=0.5, unit::CENTIMETRE, 0.005];
+        /// Evaporation fraction remaining in still air versus 1 m/s wind.
+        pub still_air_dry: f32 = 0.35, "still air drying" [0.0..=1., unit::PERCENT, 0.05];
+        /// Ambient specific humidity used by standalone wet cloth, kg/kg.
+        pub ambient_humidity: f32 = 0.006, "air humidity" [0.0..=0.05, "kg/kg", 0.001];
+        /// Ambient air temperature used by standalone wet cloth, K.
+        pub ambient_temp_k: f32 = 288.15, "air temperature" [220.0..=340., "K", 1.];
+    }
+}
+
+params! {
+    /// Psychrometric and saturation constants for wet-cloth evaporation (Alduchov & Eskridge 1996).
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub(crate) struct WetAtmosphere {
+        /// Freezing point of water, K.
+        pub zero_c: f32 = 273.15, "zero celsius" [270.0..=280., "K"];
+        /// Reference temperature above freezing for base evaporation rate, °C.
+        pub ref_c: f32 = 15.0, "reference temp" [1.0..=50., "°C"];
+        /// Temperature clamp range around freezing, °C.
+        pub max_temp_c: f32 = 80.0, "temp clamp" [10.0..=120., "°C"];
+        /// Saturation vapour pressure at 0 °C, Pa.
+        pub sat_pa: f32 = 610.94, "sat pressure" [100.0..=2000., "Pa"];
+        /// Magnus-Tetens exponent numerator.
+        pub magnus_a: f32 = 17.625, "magnus a" [1.0..=40., ""];
+        /// Magnus-Tetens temperature offset, °C.
+        pub magnus_b: f32 = 243.04, "magnus b" [100.0..=400., "°C"];
+        /// Ratio of water-vapour to dry-air molar masses.
+        pub vapor_ratio: f32 = 0.622, "vapor ratio" [0.1..=1., ""];
+        /// Standard sea-level atmospheric pressure, Pa.
+        pub std_pressure: f32 = 101_325.0, "sea level pressure" [5e4..=2e5, "Pa"];
+        /// Minimum evaporation temperature multiplier in cold air.
+        pub min_temp_factor: f32 = 0.15, "cold dry floor" [0.01..=1., ""];
+        /// Maximum evaporation temperature multiplier in hot air.
+        pub max_temp_factor: f32 = 3.0, "hot dry cap" [1.0..=10., ""];
+        /// Residual dry-driving fraction at 100% relative humidity.
+        pub min_rh_gap: f32 = 0.05, "humid dry floor" [0.0..=0.5, ""];
+    }
+}
+
+params! {
+    /// Material absorption, fiber density and garment pattern defaults.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub(crate) struct FabricWetPresets {
+        /// Default woven water hold, kg/kg.
+        pub woven_hold: f64 = 1.5, "woven water hold" [0.0..=5., ""];
+        /// Cellulose fiber solid density, kg/m³.
+        pub woven_density: f64 = 1520., "cellulose density" [500.0..=3000., "kg/m³"];
+        /// Rubber elastomer solid density, kg/m³.
+        pub rubber_density: f64 = 1100., "rubber density" [500.0..=3000., "kg/m³"];
+        /// Cotton plain-weave water hold, kg/kg.
+        pub cotton_hold: f64 = 2.2, "cotton water hold" [0.0..=5., ""];
+        /// Heavy cotton canvas water hold, kg/kg.
+        pub canvas_hold: f64 = 1.4, "canvas water hold" [0.0..=5., ""];
+        /// Ripstop nylon water hold, kg/kg.
+        pub nylon_hold: f64 = 0.15, "nylon water hold" [0.0..=5., ""];
+        /// Polyamide (nylon) fiber solid density, kg/m³.
+        pub nylon_density: f64 = 1140., "nylon density" [500.0..=3000., "kg/m³"];
+        /// Hood collar-to-crown width ratio.
+        pub hood_collar: f64 = 0.78, "hood collar ratio" [0.2..=1., ""];
+        /// Hood front corner depth rounding fraction.
+        pub hood_corner: f64 = 0.12, "hood corner taper" [0.0..=0.5, ""];
     }
 }
 
@@ -315,6 +379,18 @@ params! {
         pub lace_bend: f32 = 2e-5, "lace bend" [0.0..=1., "N m²"];
         /// Lace contact and drag radius, m.
         pub lace_radius: f32 = 0.002, "lace radius" [1e-4..=0.1, unit::MILLIMETRE];
+        /// Strap water absorption at full soak, kg/kg.
+        pub strap_water_hold: f32 = 0.15, "strap water hold" [0.0..=5., ""];
+        /// Lace water absorption at full soak, kg/kg.
+        pub lace_water_hold: f32 = 1.8, "lace water hold" [0.0..=5., ""];
+        /// Wet bending stiffness reduction on absorbent strands.
+        pub strand_wet_soften: f32 = 0.35, "strand wet soften" [0.0..=0.9, unit::PERCENT];
+        /// Minimum water hold for a strand to soften when wet, kg/kg.
+        pub strand_wet_threshold: f32 = 0.3, "strand soften hold" [0.0..=5., ""];
+        /// Relative speed below which strand contact settling damps micro-jitter, m/s.
+        pub contact_calm_speed: f32 = 0.15, "strand contact calm" [1e-3..=5., "m/s"];
+        /// Relative speed below which anchor-relative strand swing settling acts, m/s.
+        pub swing_calm_speed: f32 = 0.6, "strand swing calm" [1e-3..=10., "m/s"];
         /// Waterproof outdoor jacket shell presets.
         pub shell: ShellFabric = ShellFabric::default(), "shell fabric";
         /// Jersey and fleece knit presets.
@@ -350,6 +426,10 @@ params! {
         pub grip_self: f64 = 0.35, "self grip" [0.0..=2., ""];
         /// Cloth-on-body friction.
         pub grip_body: f64 = 0.25, "body grip" [0.0..=2., ""];
+        /// Water absorbed at full soak, kg/kg.
+        pub water_hold: f64 = 0.05, "water hold" [0.0..=5., ""];
+        /// Fiber solid density, kg/m³.
+        pub fiber_density: f64 = 1140., "fiber density" [500.0..=3000., "kg/m³"];
     }
 }
 
@@ -381,6 +461,8 @@ params! {
         pub grip_self: f64 = 0.5, "self grip" [0.0..=2., ""];
         /// Cloth-on-body friction.
         pub grip_body: f64 = 0.4, "body grip" [0.0..=2., ""];
+        /// Water absorbed at full soak, kg/kg.
+        pub water_hold: f64 = 2.5, "water hold" [0.0..=5., ""];
     }
 }
 
@@ -412,6 +494,10 @@ params! {
         pub grip_self: f64 = 0.3, "self grip" [0.0..=2., ""];
         /// Cloth-on-body friction.
         pub grip_body: f64 = 0.25, "body grip" [0.0..=2., ""];
+        /// Water absorbed at full soak, kg/kg.
+        pub water_hold: f64 = 0.12, "water hold" [0.0..=5., ""];
+        /// Dacron (polyester) fiber solid density, kg/m³.
+        pub fiber_density: f64 = 1380., "fiber density" [500.0..=3000., "kg/m³"];
     }
 }
 
@@ -477,6 +563,23 @@ mod tests {
         );
         assert_eq!(tuned.wet, WetParams::default());
         assert_eq!(tuned.tear, TearParams::default());
+        for b in [
+            {
+                let mut t = Tuned::new(WetAtmosphere::default());
+                let mut bd = Board::default();
+                bd.read(&mut t);
+                bd
+            },
+            {
+                let mut t = Tuned::new(FabricWetPresets::default());
+                let mut bd = Board::default();
+                bd.read(&mut t);
+                bd
+            },
+        ] {
+            let bad: Vec<_> = b.astray().map(|r| r.path.clone()).collect();
+            assert!(bad.is_empty(), "preset defaults outside range: {bad:?}");
+        }
     }
 
     #[test]

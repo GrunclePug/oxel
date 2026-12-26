@@ -1,6 +1,6 @@
 //! Per-vertex wet-cloth state: soaking, evaporation, capillary wicking, bending
 //! softening, Archimedes buoyancy, capillary cling and semi-implicit underwater drag.
-use crate::params::WetParams;
+use crate::params::{WetAtmosphere, WetParams};
 use crate::sheet::Fabric;
 use glam::Vec3A;
 
@@ -10,9 +10,10 @@ fn relative_humidity(specific_humidity: f32, temp_k: f32) -> f32 {
     if !specific_humidity.is_finite() || !temp_k.is_finite() || specific_humidity <= 0. {
         return 0.;
     }
-    let tc = (temp_k - 273.15).clamp(-80., 80.);
-    let es = 610.94 * (17.625 * tc / (tc + 243.04)).exp();
-    let qs = 0.622 * es / (101_325.0 - 0.378 * es).max(1.);
+    let a = WetAtmosphere::default();
+    let tc = (temp_k - a.zero_c).clamp(-a.max_temp_c, a.max_temp_c);
+    let es = a.sat_pa * (a.magnus_a * tc / (tc + a.magnus_b)).exp();
+    let qs = a.vapor_ratio * es / (a.std_pressure - (1. - a.vapor_ratio) * es).max(1.);
     (specific_humidity / qs.max(1e-6)).clamp(0., 1.)
 }
 
@@ -27,6 +28,9 @@ pub struct Wet {
     pub flow: Vec<Vec3A>,
     /// Reusable buffer for capillary wicking diffusion (zero per-step allocations).
     scratch: Vec<f32>,
+    /// Last wetness values pushed into `Weave::apply_wet`, so slow gradual drying always
+    /// triggers mass/bending updates and exact dry restoration.
+    applied: Vec<f32>,
     /// Fast-path flag: `false` while all `level == 0` and all `submerged == 0`.
     pub active: bool,
 }
@@ -39,8 +43,16 @@ impl Wet {
             submerged: vec![0.; n],
             flow: vec![Vec3A::ZERO; n],
             scratch: vec![0.; n],
+            applied: vec![0.; n],
             active: false,
         }
+    }
+    /// Records the current `level` as the baseline applied to `Weave`.
+    pub fn mark_applied(&mut self) {
+        if self.applied.len() != self.level.len() {
+            self.applied.resize(self.level.len(), 0.);
+        }
+        self.applied.copy_from_slice(&self.level);
     }
 
     /// Whether any vertex is wet or submerged.
@@ -72,6 +84,7 @@ impl Wet {
         self.submerged.fill(0.);
         self.flow.fill(Vec3A::ZERO);
         self.scratch.fill(0.);
+        self.applied.fill(0.);
         self.active = false;
     }
 
@@ -164,12 +177,17 @@ impl Wet {
             return false;
         }
         let n = self.level.len();
-        let hydrophilic = (fabric.water_hold as f32 / 1.5).clamp(0.05, 1.5);
+        let atm = WetAtmosphere::default();
+        let ref_hold = 1. + 0.5;
+        let min_hold = 0.5 * 0.1;
+        let hydrophilic = (fabric.water_hold as f32 / ref_hold).clamp(min_hold, ref_hold);
         let rh = relative_humidity(humidity, temp_k);
-        let temp_factor = ((temp_k - 273.15) / 15.0).clamp(0.15, 3.0);
+        let temp_factor =
+            ((temp_k - atm.zero_c) / atm.ref_c).clamp(atm.min_temp_factor, atm.max_temp_factor);
+        let still = params.still_air_dry.clamp(0., 1.);
         let evap = params.dry_rate.max(0.)
-            * (0.35 + 0.65 * wind_speed.max(0.).sqrt())
-            * (1.0 - rh).max(0.05)
+            * (still + (1. - still) * wind_speed.max(0.).sqrt())
+            * (1.0 - rh).max(atm.min_rh_gap)
             * temp_factor;
         let soak_k = params.soak_rate.max(0.) * hydrophilic;
 
@@ -188,10 +206,11 @@ impl Wet {
             self.level[k] = w;
             max_se = max_se.max((w - prev).abs());
         }
+        let _ = max_se;
 
         // Capillary wicking along cloth edges, bounded by vertex degree for strict monotonicity.
         let mut max_wick = 0.0f32;
-        if fabric.water_hold > 0.05
+        if fabric.water_hold > 0.5 * 0.1
             && params.wick_diffusivity > 0.
             && cell.is_finite()
             && cell > 1e-6
@@ -211,7 +230,7 @@ impl Wet {
                 }
             }
             if max_deg > 0. {
-                let stable_cap = (0.5 / max_deg).min(0.2);
+                let stable_cap = (0.5 / max_deg).min(0.25);
                 let alpha = (params.wick_diffusivity * dt / (cell * cell)).min(stable_cap);
                 self.scratch.fill(0.);
                 for &[a, b] in edges {
@@ -230,9 +249,23 @@ impl Wet {
             }
         }
 
+        let _ = max_wick;
         self.active =
             self.level.iter().any(|&w| w > 1e-4) || self.submerged.iter().any(|&s| s > 0.);
-        max_se + max_wick > 1e-4
+        if !self.active {
+            self.level.fill(0.);
+        }
+        if self.applied.len() != n {
+            self.applied.resize(n, 0.);
+        }
+        let max_drift = self
+            .level
+            .iter()
+            .zip(&self.applied)
+            .map(|(&a, &b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        let needs_dry_restore = !self.active && self.applied.iter().any(|&a| a > 0.);
+        max_drift > 1e-3 || needs_dry_restore
     }
 
     /// Wet-to-dry mass multiplier at vertex `k` (`1 + water_hold * level`), dimensionless
@@ -270,8 +303,26 @@ impl Wet {
         g * scale
     }
 
-    /// Semi-implicit, unconditionally stable underwater drag velocity update at vertex `k` (m/s).
-    /// Combines quadratic normal/tangential water drag and added-water inertia over substep `h` (s).
+    /// Added-water inertia factor `1 / (1 + m_added / m_cloth)` for submerged external
+    /// accelerations at vertex `k` (step-size invariant).
+    pub fn submerged_accel_scale(
+        &self,
+        k: usize,
+        area: f32,
+        light: f32,
+        params: &WetParams,
+    ) -> f32 {
+        let sub = self.submerged.get(k).copied().unwrap_or(0.);
+        if sub <= 0. || light <= 0. || area <= 0. {
+            return 1.0;
+        }
+        let m_ratio =
+            params.water_added_thick.max(0.) * params.water_density.max(0.) * area * sub * light;
+        1.0 / (1.0 + m_ratio)
+    }
+
+    /// Semi-implicit, step-size-invariant underwater drag velocity update at vertex `k` (m/s).
+    /// Applies quadratic normal/tangential water drag over substep `h` (s).
     #[expect(
         clippy::too_many_arguments,
         reason = "per-vertex drag kernel takes explicit kinematics and fabric area without borrowing Cloth"
@@ -300,12 +351,10 @@ impl Wet {
         };
         let rel_n = n * rel.dot(n);
         let rel_t = rel - rel_n;
-        let scale = params.water_density.max(0.) * area * sub * light;
-        let c_n = 0.5 * params.water_drag.max(0.) * rel_n.length() * scale * h;
-        let c_t = 0.5 * 0.03 * rel_t.length() * scale * h;
-        // Added-water inertia (0.04 m boundary layer) damps sudden underwater motion smoothly.
-        let c_m = 0.04 * scale;
-        flow + rel_n / (1.0 + c_n + c_m) + rel_t / (1.0 + c_t)
+        let scale = params.water_density.max(0.) * area * sub * light * h;
+        let c_n = 0.5 * params.water_drag.max(0.) * rel_n.length() * scale;
+        let c_t = 0.5 * params.water_skin_drag.max(0.) * rel_t.length() * scale;
+        flow + rel_n / (1.0 + c_n) + rel_t / (1.0 + c_t)
     }
 
     /// Laplace capillary cling force (N) on a contacting surface at vertex `k`.

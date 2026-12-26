@@ -1,7 +1,7 @@
 //! One cloth and the forces inside it. Each thread is solved as a whole and
 //! exactly, eight threads at once, so that cloth hardly stretches whatever its
 //! mesh. Shear and bending are soft and need no more than one look a step.
-use crate::params::{Physics, Solver, WetParams};
+use crate::params::{Physics, Solver, TearParams, WetParams};
 use crate::sheet::{Fabric, Sheet};
 use crate::wet::Wet;
 use crate::wide::{N, Trio, Way, Wide, each, flip};
@@ -82,6 +82,12 @@ pub struct Threads {
     closed: bool,
     /// Scratch columns for cyclic Woodbury solve when `closed` is true.
     ring: [Trio; 3],
+    /// Baseline link breaking load (N) from `Fabric::strength`, `INFINITY` if unbreakable.
+    base_limit: Vec<f32>,
+    /// Effective breaking load (N) after notch stress concentration.
+    eff_limit: Vec<f32>,
+    /// Sparse `(link_index, impulse_excess)` tracker for links currently past their limit.
+    overstress: Vec<(usize, f32)>,
 }
 
 /// One tie a point at most.
@@ -279,6 +285,13 @@ pub struct Weave {
     sums: Vec<Vec3A>,
     /// Square metres of cloth that a point stands for.
     pub area: Vec<f32>,
+    /// Per-vertex broken-link bitmask (`nu * nv`): bit 0 = warp `(i,j)->(i+1,j)`,
+    /// bit 1 = weft `(i,j)->(i,j+1)`.
+    pub(crate) torn: Vec<u8>,
+    /// Whether `fabric.strength` has any finite breaking load.
+    pub(crate) can_tear: bool,
+    /// Whether at least one link has torn.
+    pub(crate) has_tears: bool,
 }
 /// How short a link is at least, and how small a cell to count as none, by the mean one.
 const SHORTEST: f64 = 0.01;
@@ -514,6 +527,9 @@ impl Threads {
             ties: vec![Ties::new(n)],
             closed,
             ring,
+            base_limit: vec![f32::INFINITY; n],
+            eff_limit: vec![f32::INFINITY; n],
+            overstress: vec![],
         };
         // Along a thread and across it, whichever way it runs.
         let grid = |k: isize, lane: isize| if way == 0 { (k, lane) } else { (lane, k) };
@@ -552,8 +568,11 @@ impl Threads {
                 // A cut may move two neighbours onto the same place of its edge. A link of
                 // no length has no stiffness that a number can hold, but without any the
                 // one further out would fall off.
-                let rest =
-                    flat(k as isize, lane as isize).distance(flat(k as isize + 1, lane as isize));
+                let rest = if way == 1 && !sheet.weft_rest.is_empty() {
+                    sheet.weft_rest[k * sheet.size[0] + lane]
+                } else {
+                    flat(k as isize, lane as isize).distance(flat(k as isize + 1, lane as isize))
+                };
                 let rest = rest.max(SHORTEST * cell);
                 let wide_w = width(k, lane).max(0.25 * rest);
                 t.rest[at] = rest as f32;
@@ -562,6 +581,12 @@ impl Threads {
                 t.buckle[at] =
                     (4. * std::f64::consts::PI.powi(2) * f.bend[way] * wide_w / bows) as f32;
                 t.crush[at] = (f.shear * wide_w) as f32;
+                let s = f.strength[way];
+                if s.is_finite() && s > 0. {
+                    let lim = (s * wide_w) as f32;
+                    t.base_limit[at] = lim;
+                    t.eff_limit[at] = lim;
+                }
             }
         }
         let bend_count = if closed && rows >= 3 {
@@ -600,6 +625,180 @@ impl Threads {
             }
         }
         t
+    }
+    /// Severs one link at `(row, lane)` and all bending stencils crossing it, preserving
+    /// `rest[at] > 0` so SIMD divisions in `law`/`over` never produce `NaN`.
+    fn break_link(&mut self, row: usize, lane: usize) {
+        let wide = self.wide;
+        let at = row * wide + lane;
+        if at >= self.stiff.len() {
+            return;
+        }
+        let next_row = (row + 1) % self.rows;
+        let next_at = next_row * wide + lane;
+        self.stiff[at] = 0.;
+        self.buckle[at] = 0.;
+        self.crush[at] = 0.;
+        self.firm[at] = 0.;
+        self.lossy[at] = 0.;
+        self.pull[at] = 0.;
+        self.side[at] = 0.;
+        self.along[at] = 0.;
+        self.eff_limit[at] = f32::INFINITY;
+        self.overstress.retain(|&(idx, _)| idx != at);
+        for pt in [at, next_at] {
+            self.pushed.set(pt, Vec3A::ZERO);
+            self.before.set(pt, Vec3A::ZERO);
+            self.noise[0][pt] = 0.;
+            self.noise[1][pt] = 0.;
+        }
+        // Zero both bending stencils that use this link: `row` (links `row` & `row+1`)
+        // and `prev_row` (links `row-1` & `row`).
+        let mut clear_bend = |b_row: usize| {
+            let bat = b_row * wide + lane;
+            if bat < self.bend.len() {
+                self.first[bat] = 0.;
+                self.last[bat] = 0.;
+                self.bend[bat] = 0.;
+                self.dry[bat] = 0.;
+                self.cap[bat] = 0.;
+                self.base_bend[bat] = 0.;
+                self.base_dry[bat] = 0.;
+                self.base_cap[bat] = 0.;
+                self.held[bat] = 0.;
+                self.moment.set(bat, Vec3A::ZERO);
+                self.moment_before.set(bat, Vec3A::ZERO);
+                self.angle.set(bat, Vec3A::ZERO);
+                self.unlike[0][bat] = 0.;
+                self.unlike[1][bat] = 0.;
+            }
+        };
+        if self.closed || row + 2 < self.rows {
+            clear_bend(row);
+        }
+        if row > 0 {
+            if self.closed || row - 1 + 2 < self.rows {
+                clear_bend(row - 1);
+            }
+        } else if self.closed && self.rows >= 3 {
+            clear_bend(self.rows - 1);
+        }
+        if self.closed && row + 1 == self.rows {
+            let seam_start = (self.rows - 1) * wide;
+            if self.stiff[seam_start..seam_start + wide]
+                .iter()
+                .all(|&s| s == 0.)
+            {
+                self.closed = false;
+            }
+        }
+    }
+    /// Applies notch stress concentration (ASTM D2261 tongue-vs-grab) to intact parallel
+    /// neighbors of a broken link at `(row, lane)`.
+    fn apply_notch(
+        &mut self,
+        row: usize,
+        lane: usize,
+        lane_count: usize,
+        wrap_lane: bool,
+        notch: f32,
+    ) {
+        let notch = notch.max(1.);
+        let wide = self.wide;
+        let neighbor = |l: usize, delta: isize| -> Option<usize> {
+            let n = lane_count as isize;
+            let idx = l as isize + delta;
+            if wrap_lane {
+                Some(idx.rem_euclid(n) as usize)
+            } else if (0..n).contains(&idx) {
+                Some(idx as usize)
+            } else {
+                None
+            }
+        };
+        for delta in [-1isize, 1] {
+            let Some(nb) = neighbor(lane, delta) else {
+                continue;
+            };
+            let at = row * wide + nb;
+            if self.stiff[at] <= 0. || !self.base_limit[at].is_finite() {
+                continue;
+            }
+            let mut broken_sides = 0u32;
+            for side in [-1isize, 1] {
+                if let Some(adj) = neighbor(nb, side)
+                    && self.stiff[row * wide + adj] <= 0.
+                {
+                    broken_sides += 1;
+                }
+            }
+            let factor = match broken_sides {
+                0 => 1.,
+                1 => notch,
+                _ => notch * (1. + 0.25),
+            };
+            self.eff_limit[at] = self.base_limit[at] / factor;
+        }
+    }
+    /// Scans link tensions against `eff_limit * scale`; returns up to `max_breaks`
+    /// `(row, lane)` links whose accumulated overstress exceeds `limit * window`.
+    fn check_tears(
+        &mut self,
+        lane_count: usize,
+        h: f32,
+        window: f32,
+        scale: f32,
+        max_breaks: usize,
+    ) -> Vec<(usize, usize)> {
+        let scale = scale.max(1e-3);
+        let window = window.max(h);
+        let link_rows = if self.closed {
+            self.rows
+        } else {
+            self.rows.saturating_sub(1)
+        };
+        let wide = self.wide;
+        // Decay existing overstress entries first.
+        for &mut (at, ref mut acc) in &mut self.overstress {
+            let lim = self.eff_limit[at] * scale;
+            let pull = self.pull[at];
+            if self.stiff[at] <= 0. || !lim.is_finite() {
+                *acc = 0.;
+            } else if pull <= lim {
+                *acc = (*acc - lim * h).max(0.);
+            }
+        }
+        self.overstress.retain(|&(_, acc)| acc > 0.);
+        let mut ready: Vec<(f32, usize, usize)> = vec![];
+        for row in 0..link_rows {
+            let base = row * wide;
+            for lane in 0..lane_count {
+                let at = base + lane;
+                let lim = self.eff_limit[at] * scale;
+                let pull = self.pull[at];
+                if pull <= lim || self.stiff[at] <= 0. {
+                    continue;
+                }
+                let add = (pull - lim) * h;
+                let total =
+                    if let Some((_, acc)) = self.overstress.iter_mut().find(|(i, _)| *i == at) {
+                        *acc += add;
+                        *acc
+                    } else {
+                        self.overstress.push((at, add));
+                        add
+                    };
+                if total >= lim * window * 0.25 || pull > lim * (2. + 0.5) {
+                    ready.push((pull / lim, row, lane));
+                }
+            }
+        }
+        if ready.is_empty() {
+            return vec![];
+        }
+        ready.sort_by(|a, b| b.0.total_cmp(&a.0));
+        ready.truncate(max_breaks);
+        ready.into_iter().map(|(_, r, l)| (r, l)).collect()
     }
     /// How hard the links of a thread together pulled at a point in the last step, N.
     fn pulls(&self, at: usize) -> f32 {
@@ -1304,6 +1503,44 @@ impl Cells {
         }
         c
     }
+    /// Clears shear and twist stiffness and warm-start forces for a torn cell `(ci, cj)`.
+    fn tear_cell(&mut self, ci: usize, cj: usize, wide: usize, nu: usize) {
+        if ci + 1 < nu {
+            let at = cj * wide + ci;
+            if at < self.scale.len() {
+                self.scale[at] = 0.;
+                self.stiff[at] = 0.;
+                self.twist[at] = 0.;
+                self.rest[at] = 0.;
+                self.lean[at] = 0.;
+                self.force[at] = 0.;
+                self.screw.set(at, Vec3A::ZERO);
+                self.turned.set(at, Vec3A::ZERO);
+                for c in [at, at + 1, at + wide + 1, at + wide] {
+                    if c < self.pushed.len() {
+                        self.pushed.set(c, Vec3A::ZERO);
+                    }
+                }
+            }
+        } else if let Some(seam) = &mut self.seam
+            && cj < seam.scale.len()
+        {
+            seam.scale[cj] = 0.;
+            seam.stiff[cj] = 0.;
+            seam.twist[cj] = 0.;
+            seam.rest[cj] = 0.;
+            seam.lean[cj] = 0.;
+            seam.force[cj] = 0.;
+            seam.screw[cj] = Vec3A::ZERO;
+            seam.turned[cj] = Vec3A::ZERO;
+            let row = cj * wide;
+            for c in [row + seam.nu - 1, row, row + wide, row + wide + seam.nu - 1] {
+                if c < self.pushed.len() {
+                    self.pushed.set(c, Vec3A::ZERO);
+                }
+            }
+        }
+    }
     /// Shear and twist of `rows` rows of cells, one after the other. Two neighbours in a
     /// row share two points and move at once, so each counts on twice the give.
     #[inline(always)]
@@ -1517,7 +1754,150 @@ impl Weave {
             dry_light: light.clone(),
             light,
             area,
+            torn: vec![0; nu * nv],
+            can_tear: fabric.strength.iter().any(|s| s.is_finite() && *s > 0.),
+            has_tears: false,
         }
+    }
+    /// Whether the link from `(i, j)` along `axis` (`0` = warp `+i`, `1` = weft `+j`) is torn.
+    pub fn link_torn(&self, i: usize, j: usize, axis: usize) -> bool {
+        let [nu, nv] = self.sheet.size;
+        if i >= nu || j >= nv || axis > 1 {
+            return false;
+        }
+        (self.torn[j * nu + i] >> axis) & 1 != 0
+    }
+    /// 4-bit edge tear mask for cell `(ci, cj)`:
+    /// bit 0 = bottom warp `(ci, cj)`, bit 1 = right weft `(ci+1, cj)`,
+    /// bit 2 = top warp `(ci, cj+1)`, bit 3 = left weft `(ci, cj)`.
+    pub fn cell_tear_mask(&self, ci: usize, cj: usize) -> u8 {
+        if !self.has_tears {
+            return 0;
+        }
+        let [nu, nv] = self.sheet.size;
+        let next_i = if self.sheet.wrap[0] {
+            (ci + 1) % nu
+        } else {
+            ci + 1
+        };
+        let next_j = if self.sheet.wrap[1] {
+            (cj + 1) % nv
+        } else {
+            cj + 1
+        };
+        let mut m = 0u8;
+        if self.link_torn(ci, cj, 0) {
+            m |= 1;
+        }
+        if next_i < nu && self.link_torn(next_i, cj, 1) {
+            m |= 2;
+        }
+        if next_j < nv && self.link_torn(ci, next_j, 0) {
+            m |= 4;
+        }
+        if self.link_torn(ci, cj, 1) {
+            m |= 8;
+        }
+        m
+    }
+    /// Whether any fabric link has been torn.
+    pub fn has_tears(&self) -> bool {
+        self.has_tears
+    }
+    /// Total number of torn fabric links.
+    pub fn torn_link_count(&self) -> usize {
+        self.torn.iter().map(|b| b.count_ones() as usize).sum()
+    }
+    /// Severs the intact link from `(i, j)` along `axis` (`0` = warp, `1` = weft), updating
+    /// thread stiffness, crossing bends, adjacent cell shear/twist, and notch concentration.
+    /// Returns `true` if an intact link was broken.
+    pub(crate) fn tear_link(&mut self, i: usize, j: usize, axis: usize, notch: f32) -> bool {
+        let [nu, nv] = self.sheet.size;
+        if i >= nu || j >= nv || axis > 1 {
+            return false;
+        }
+        if axis == 0 && !self.sheet.wrap[0] && i + 1 >= nu {
+            return false;
+        }
+        if axis == 1 && !self.sheet.wrap[1] && j + 1 >= nv {
+            return false;
+        }
+        let bit = 1u8 << axis;
+        let idx = j * nu + i;
+        if self.torn[idx] & bit != 0 {
+            return false;
+        }
+        if axis == 0 {
+            let at = i * self.warp.wide + j;
+            if self.warp.stiff[at] <= 0. {
+                return false;
+            }
+            self.torn[idx] |= bit;
+            self.has_tears = true;
+            self.warp.break_link(i, j);
+            self.warp.apply_notch(i, j, nv, self.sheet.wrap[1], notch);
+            // Adjacent cells sharing bottom/top warp edge `(i, j)`.
+            if j + 1 < nv {
+                self.cells.tear_cell(i, j, self.wide, nu);
+            }
+            if j > 0 {
+                self.cells.tear_cell(i, j - 1, self.wide, nu);
+            }
+        } else {
+            let at = j * self.weft.wide + i;
+            if self.weft.stiff[at] <= 0. {
+                return false;
+            }
+            self.torn[idx] |= bit;
+            self.has_tears = true;
+            self.weft.break_link(j, i);
+            self.weft.apply_notch(j, i, nu, self.sheet.wrap[0], notch);
+            // Adjacent cells sharing left/right weft edge `(i, j)`.
+            let [cu, _] = self.sheet.cell_count();
+            if i < cu {
+                self.cells.tear_cell(i, j, self.wide, nu);
+            }
+            if i > 0 {
+                self.cells.tear_cell(i - 1, j, self.wide, nu);
+            } else if self.sheet.wrap[0] && cu > 0 {
+                self.cells.tear_cell(cu - 1, j, self.wide, nu);
+            }
+        }
+        true
+    }
+    /// Checks warp and weft links for dynamic tension tearing, returning newly broken
+    /// `(i, j, axis)` links (up to 2 per substep for progressive zipping).
+    pub(crate) fn check_tears(
+        &mut self,
+        h: f32,
+        window: f32,
+        params: &TearParams,
+    ) -> Vec<(usize, usize, usize)> {
+        if !params.enabled || !self.can_tear {
+            return vec![];
+        }
+        let [nu, nv] = self.sheet.size;
+        let mut out = vec![];
+        for (i, j) in self
+            .warp
+            .check_tears(nv, h, window, params.strength_scale, 2)
+        {
+            if self.tear_link(i, j, 0, params.notch_factor) {
+                out.push((i, j, 0));
+            }
+        }
+        let left = 2usize.saturating_sub(out.len());
+        if left > 0 {
+            for (j, i) in self
+                .weft
+                .check_tears(nu, h, window, params.strength_scale, left)
+            {
+                if self.tear_link(i, j, 1, params.notch_factor) {
+                    out.push((i, j, 1));
+                }
+            }
+        }
+        out
     }
     /// Place of a point in the arrays.
     pub fn at(&self, i: usize, j: usize) -> usize {
@@ -1769,7 +2149,7 @@ impl Weave {
                     self.cells.twisted.set(at, to(c[1], c[0]) + to(c[3], c[2]));
                     let n = p.cross(q);
                     c.iter().for_each(|&k| normal[k] += n);
-                } else {
+                } else if self.cell_tear_mask(i, j) == 0 {
                     // Half a cell at the edge of a pattern.
                     let there = self.sheet.corners(i, j).map(|c| c.is_some());
                     let mut gone = (0..4).filter(|&k| !there[k]);

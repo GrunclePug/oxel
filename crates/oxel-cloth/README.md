@@ -7,18 +7,19 @@ Real-time simulation of woven cloth and sheets (tarpaulins, flags, canvas, rubbe
 - **Threads and weave** (`src/weave.rs`): warp and weft threads are solved implicitly along each full thread (eight threads wide, using AVX on x86_64 or a bit-identical scalar fallback) with weave crimp, Euler buckling, shear, twist, and out-of-plane bending with yarn stick-slip friction.
 - **Air** (`src/air.rs`): flat-plate normal drag and turbulent skin friction (Hoerner), plus advected added-mass air along the sheet to capture flag flutter.
 - **Contacts and self-collision** (`src/near.rs`, `src/touch.rs`): coupled cloth-body (point, edge, box/hull corner) and cloth-cloth contacts with Coulomb friction, followed by a separating-plane gate that prevents edge-triangle crossings.
-- **Pins and torn cords** (`src/cloth.rs`, `src/cord.rs`): eyelets and cords tear when averaged load exceeds strength; `Clothes::hang` replaces a torn cord with a jointed capsule chain on its peg.
-- **Surface mesh** (`src/mesh.rs`): `Net` subdivides the cloth with a smooth bicubic patch clamped against nearby body and self-collision clearances.
+- **Pins, fabric tearing and torn cords** (`src/cloth.rs`, `src/cord.rs`, `src/weave.rs`): eyelets and cords tear when averaged load exceeds strength, seeding hem notches; fabric links tear progressively along high-tension paths with notch concentration, splitting `Net` into ragged zero-pop flaps; `Clothes::hang` replaces a torn cord with a jointed capsule chain on its peg.
+- **Wet cloth** (`src/wet.rs`): per-vertex water absorption, capillary wicking, wind/humidity evaporation, rain uptake, wet mass increase and bending softening, Laplace capillary cling, Archimedes buoyancy and semi-implicit underwater drag.
+- **Surface mesh** (`src/mesh.rs`): `Net` subdivides the cloth with a smooth bicubic patch clamped against nearby body and self-collision clearances, interpolates per-vertex wetness (`Net::lay_wet`), and splits torn cells cleanly on `Net::sync`.
 - **Time step**: tested at tick rates from 15 to 240 Hz; ticks subdivide internally into substeps of at most `place::MOST` (`1/240` s), halving adaptively down to `1.5/960` s under sudden loads.
 
 ## Starting points
 
-- `Fabric` and `Sheet` (`src/sheet.rs`): material parameters (`Fabric::canvas`, `cotton`, `nylon`, `shell`, `knit`, `sailcloth`, `woven`, `rubber`) and flat or tubular mesh patterns (`Sheet::rectangle`, `disc`, `tube`, `cut`).
+- `Fabric` and `Sheet` (`src/sheet.rs`): material parameters (`Fabric::canvas`, `cotton`, `nylon`, `shell`, `knit`, `sailcloth`, `woven`, `rubber`) and flat or tubular mesh patterns (`Sheet::rectangle`, `disc`, `tube`, `skirt`, `hood`, `cut`).
 - `Weave` (`src/weave.rs`): thread and cell solver state built from a `Sheet` and `Fabric`.
-- `Cloth` (`src/cloth.rs`): standalone solver (`Cloth::new`, `tick`, `pins`, `Pin::fixed`, `rests`, `wake`, `revision`) interacting with `Solid` / `Form`.
-- `Rig` and `Strands` (`src/rig.rs`, `src/strand.rs`): articulated body collider rigs and lightweight 1D strand chains for straps and laces.
-- `Clothes` (`src/place.rs`): `oxel_ground::Domain` system (`Clothes::join`, `params`, `add`, `lie_on`, `meet`, `tie`, `untie`, `hang`, `lay`).
-- `Net` (`src/mesh.rs`): smooth render mesh (`Net::new`, `lay`, `lay_with_tangents`, `uvs`, `hem_edges`).
+- `Cloth` (`src/cloth.rs`): standalone solver (`Cloth::new`, `tick`, `pins`, `Pin::fixed`, `Pin::fixed_blended`, `soak`, `rain`, `tear_link`, `cut_segment`, `rests`, `wake`, `revision`, `topology_revision`) interacting with `Solid` / `Form`.
+- `Rig` and `Strands` (`src/rig.rs`, `src/strand.rs`): articulated body collider rigs and lightweight 1D strand chains (with wetness, bend damping, and blended pins) for straps and laces.
+- `Clothes` (`src/place.rs`): `oxel_ground::Domain` system (`Clothes::join`, `params`, `add`, `lie_on`, `meet`, `tie`, `untie`, `hang`, `lay`, `lay_wet`).
+- `Net` (`src/mesh.rs`): smooth render mesh (`Net::new`, `sync`, `lay`, `lay_with_tangents`, `lay_wet`, `uvs`, `hem_edges`).
 
 ## Dependencies
 
@@ -27,7 +28,6 @@ Standalone simulation (`Cloth`, `Weave`, `Sheet`, `Fabric`, `Net`, `Solid`) depe
 ## Limits
 
 - Saving `Clothes` state inside a `Domain` is not implemented yet (`Keep::keep` refuses cleanly with an error).
-- Wet-cloth water absorption is not modelled yet.
 - `examples/pace.rs` reads Linux `/proc/thread-self/schedstat`.
 
 ## Running tests and examples

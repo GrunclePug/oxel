@@ -36,12 +36,8 @@ const NEAR: f32 = 0.01;
 const HARD: f64 = 1.;
 /// How far a node slides before friction holds with all it has, m.
 const STICKS: f64 = 1e-5;
-/// Relative speed below which contact settling damps micro-jitter, m/s.
-const CONTACT_CALM_SPEED: f32 = 0.15;
 /// Decay time constant for contact settling, s.
 const CONTACT_CALM_TIME: f32 = 0.1;
-/// Relative speed below which anchor-relative swing settling acts, m/s.
-const SWING_CALM_SPEED: f32 = 0.6;
 /// Decay time constant for anchor-relative swing settling, s.
 const SWING_CALM_TIME: f32 = 1.0;
 
@@ -87,7 +83,7 @@ impl StrandSpec {
             grip: p.strand_grip,
             loss: [p.strand_stretch_loss, 0.01],
             closed: false,
-            water_hold: 0.15,
+            water_hold: p.strap_water_hold,
         }
     }
     /// Braided boot lace of 4 mm, cotton or polyester, `length` m long, all around for
@@ -106,7 +102,7 @@ impl StrandSpec {
             bend: p.lace_bend,
             radius: p.lace_radius,
             closed,
-            water_hold: 1.8,
+            water_hold: p.lace_water_hold,
             ..Self::strap(nodes, length)
         }
     }
@@ -526,10 +522,11 @@ impl Strands {
         if spec.bend <= 0. || n < 3 {
             return;
         }
+        let sp = StrandParams::default();
         let long = spec.rest_len;
         let long3_over_h2 = long * long * long / (h * h);
         let lossy = spec.loss[1].max(0.) / h;
-        let softens = spec.water_hold > 0.3;
+        let softens = spec.water_hold > sp.strand_wet_threshold;
         let count = if spec.closed { n } else { n - 2 };
         for rev in [false, true] {
             for idx in 0..count {
@@ -542,7 +539,7 @@ impl Strands {
                     continue;
                 }
                 let bend = if softens {
-                    spec.bend * (1. - 0.35 * self.wet[b])
+                    spec.bend * (1. - sp.strand_wet_soften * self.wet[b])
                 } else {
                     spec.bend
                 };
@@ -848,8 +845,9 @@ impl Strands {
             }
         }
         let anchor_vel = (pin_count > 0).then(|| pin_vel_sum / pin_count as f32);
-        let contact_calm2 = CONTACT_CALM_SPEED * CONTACT_CALM_SPEED;
-        let swing_calm2 = SWING_CALM_SPEED * SWING_CALM_SPEED;
+        let sp = StrandParams::default();
+        let contact_calm2 = sp.contact_calm_speed * sp.contact_calm_speed;
+        let swing_calm2 = sp.swing_calm_speed * sp.swing_calm_speed;
         for k in nodes {
             if self.light[k] == 0. {
                 continue;

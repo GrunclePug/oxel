@@ -109,6 +109,84 @@ impl Air {
         self.flow[1].fill(0.);
         self.push = glam::Vec3A::ZERO;
     }
+    /// Updates aerodynamic neighbor masks, edge-distance profiles and upstream momentum
+    /// after tearing the link from `(i, j)` along `axis` (`0` = warp `+i`, `1` = weft `+j`).
+    pub fn tear_link(&mut self, i: usize, j: usize, axis: usize) {
+        let [nu, nv] = self.count;
+        let wide = self.wide;
+        if i >= nu || j >= nv || axis > 1 {
+            return;
+        }
+        let mut clear_beside = |px: usize, py: usize| {
+            let row = nu + 2 * RIM;
+            let cy = py + RIM;
+            let cx = px + RIM;
+            for dy in cy.saturating_sub(RIM)..=(cy + RIM).min(nv + 2 * RIM - 1) {
+                for dx in cx.saturating_sub(RIM)..=(cx + RIM).min(row - 1) {
+                    self.beside[dy * row + dx] = 0.;
+                }
+            }
+        };
+        if axis == 0 {
+            if i + 1 < nu {
+                let a = j * wide + i;
+                self.next[0][a] = 0.;
+                self.next[1][a + 1] = 0.;
+                clear_beside(i, j);
+                clear_beside(i + 1, j);
+            }
+            // Recompute `from_mid[0]` along row `j`, stopping at broken links.
+            for col in 0..nu {
+                let k = j * wide + col;
+                if self.area[k] <= 0. {
+                    self.from_mid[0][k] = 0.;
+                    continue;
+                }
+                let mut forth = 0usize;
+                let mut c = col;
+                while c + 1 < nu && self.next[0][j * wide + c] > 0. {
+                    forth += 1;
+                    c += 1;
+                }
+                let mut back = 0usize;
+                let mut c = col;
+                while c > 0 && self.next[1][j * wide + c] > 0. {
+                    back += 1;
+                    c -= 1;
+                }
+                self.from_mid[0][k] = (back as f32 - forth as f32) / (back + forth + 1) as f32;
+            }
+        } else {
+            if j + 1 < nv {
+                let a = j * wide + i;
+                self.next[2][a] = 0.;
+                self.next[3][a + wide] = 0.;
+                clear_beside(i, j);
+                clear_beside(i, j + 1);
+            }
+            // Recompute `from_mid[1]` along column `i`, stopping at broken links.
+            for row in 0..nv {
+                let k = row * wide + i;
+                if self.area[k] <= 0. {
+                    self.from_mid[1][k] = 0.;
+                    continue;
+                }
+                let mut forth = 0usize;
+                let mut r = row;
+                while r + 1 < nv && self.next[2][r * wide + i] > 0. {
+                    forth += 1;
+                    r += 1;
+                }
+                let mut back = 0usize;
+                let mut r = row;
+                while r > 0 && self.next[3][r * wide + i] > 0. {
+                    back += 1;
+                    r -= 1;
+                }
+                self.from_mid[1][k] = (back as f32 - forth as f32) / (back + forth + 1) as f32;
+            }
+        }
+    }
     /// What went beside the cloth `back` cells from here, third order along each
     /// thread: less damps what flutters. Inlined into the loop over points, or each of
     /// them would leave the code that is made for AVX.
