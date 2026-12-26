@@ -6,7 +6,7 @@
 use glam::{DQuat, DVec3};
 use oxel_bolts::mesh::Shape;
 use oxel_ground::Location;
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 pub mod beach;
 pub mod cargo;
@@ -138,6 +138,35 @@ pub fn rope(a: Location, b: Location, radius: f64) -> Body {
         },
         at: a.translated((0.5 * way).to_array()),
         turn,
+    }
+}
+/// Forms that differ only in how long they are, in steps of 2 mm for each half. What
+/// hardly gets longer keeps its form, and the graphics card its triangles.
+pub struct Lengths {
+    form: fn(f64) -> Form,
+    made: BTreeMap<u32, Form>,
+}
+impl Lengths {
+    /// `form` makes one with so many metres on each side of its middle.
+    pub fn new(form: fn(f64) -> Form) -> Self {
+        let made = BTreeMap::new();
+        Self { form, made }
+    }
+    pub fn of(&mut self, half: f64) -> Form {
+        const STEP: f64 = 0.002;
+        let (form, steps) = (self.form, (half / STEP).round().max(1.));
+        let made = self.made.entry(steps as u32);
+        made.or_insert_with(|| form(steps * STEP)).clone()
+    }
+    /// An upright one, turned so that it goes from one place to another.
+    pub fn between(&mut self, a: Location, b: Location) -> Body {
+        let way = DVec3::from_array(b.relative_to(a));
+        let turn = DQuat::from_rotation_arc(DVec3::Y, way.normalize_or(DVec3::Y));
+        Body {
+            form: self.of(0.5 * way.length()),
+            at: a.translated((0.5 * way).to_array()),
+            turn: turn.to_array(),
+        }
     }
 }
 /// Dam breaks as others measured them: the water in front of a box (Kleefsman 2005), and

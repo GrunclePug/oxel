@@ -2,10 +2,9 @@
 //! something between the plates. It is built, pushed, pulled, shaken and taken
 //! apart, and each reading names the part that it is about.
 use crate::{
+    pace::cut,
     scene::{Body, Form, Graph, Scene, Stand, View},
-    skin,
-    tarp::cut,
-    tick, ticks,
+    skin, tick, ticks,
 };
 use glam::{DQuat as Q, DVec3 as V};
 use oxel_bolts::{

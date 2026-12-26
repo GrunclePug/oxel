@@ -28,3 +28,9 @@ pub fn scaled(step: f64) -> f64 {
 pub fn set_tick(seconds: f64) {
     assert!(TICK.set(seconds).is_ok(), "the tick is chosen already");
 }
+/// Into how many equal parts a tick has to be cut so that none is longer than `most`, and
+/// how long they are, s. What is longer by a rounding is not longer.
+pub(crate) fn cut(dt: f64, most: f64) -> (usize, f64) {
+    let parts = (dt / most - 1e-4).ceil().max(1.);
+    (parts as usize, dt / parts)
+}

@@ -2,9 +2,10 @@
 //! mast the raft, and the raft the water. What the wind gave has to arrive in
 //! the water, and the raft goes as fast as both let it.
 use crate::{
+    Lengths,
     scene::{Body, Form, Graph, Scene, Stand, View},
     skin,
-    tarp::{Lengths, faces, hem, rope},
+    tarp::{faces, hem, rope},
 };
 use glam::{DQuat, DVec3 as V, Vec3A};
 use oxel_bodies::{Bodies, Pose, Shape, Solid};
@@ -203,8 +204,8 @@ pub fn across_the_pond() -> Scene {
     let (mast, yard) = (pole(MAST[0], 0.5 * YARD), pole(0.025, 0.8));
     let mut ropes = Lengths::new(|half| rope(0.008, half, [0.5, 0.4, 0.25]));
     let hem = hem(&net.sides);
-    // The sail, as long as it lies still.
-    let mut still: Option<Body> = None;
+    // The sail, keyed by `Cloth::revision` so sleeping frames keep their triangles.
+    let mut still: Option<(u64, Body)> = None;
     let [along, across] = [turn(X, FRAC_PI_2), turn(Z, FRAC_PI_2)];
     let mut show = move |it: &Sailing, world: &Domain| {
         let Pose { at, turn } = it.bodies.pose(world, it.raft).expect("a raft");
@@ -223,10 +224,15 @@ pub fn across_the_pond() -> Scene {
             let hook = at.translated(rotate(turn, pin.arm.as_dvec3().to_array()));
             all.push(ropes.between(hook, Location::new(corner.x, corner.y, corner.z)));
         }
-        let rests = it.sail.rests();
-        let sail = still.take().filter(|_| rests);
-        let sail = sail.unwrap_or_else(|| canvas(&it.sail, &net, &hem));
-        still = rests.then(|| sail.clone());
+        let rev = it.sail.revision();
+        let sail = match &still {
+            Some((kept_rev, body)) if *kept_rev == rev => body.clone(),
+            _ => {
+                let body = canvas(&it.sail, &net, &hem);
+                still = Some((rev, body.clone()));
+                body
+            }
+        };
         all.push(sail);
         all
     };

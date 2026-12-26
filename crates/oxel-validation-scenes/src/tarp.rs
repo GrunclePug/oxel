@@ -1,5 +1,7 @@
 //! A tarpaulin over a load, tied down by its eyelets, in a rising wind.
 use crate::{
+    Lengths,
+    pace::cut,
     scene::{self, Graph, Scene, Stand, View},
     skin, tick, ticks,
 };
@@ -8,10 +10,7 @@ use oxel_bodies::{Bodies, Pose, Shape, Solid};
 use oxel_bolts::mesh;
 use oxel_cloth::{Cloth, Clothes, Fabric, Form, Net, Sheet, To, Weave, cord};
 use oxel_ground::{Column, Domain, Location, Wind, systems::Slot};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-};
+use std::{collections::BTreeSet, sync::Arc};
 
 /// N at which an eyelet tears out. Set, not measured: no test of one was found.
 /// These are worn, so that a storm shows what happens.
@@ -227,22 +226,24 @@ impl Tarp {
     /// torn cord in the order in which they tore. So a cord that tears moves nothing that
     /// was there before it to another place in the list.
     pub fn show(&mut self, world: &Domain) -> Vec<scene::Body> {
-        let rests = self.see(world, Cloth::rests);
-        let canvas = self.kept.canvas.take().filter(|_| rests);
-        let canvas = canvas.unwrap_or_else(|| {
-            let (mut places, mut normals) = (vec![], vec![]);
-            let at = self
-                .clothes
-                .lay(world, self.sheet, &self.net, &mut places, &mut normals)
-                .expect("nobody takes the sheet away");
-            scene::Body {
-                form: faces(&places, &normals, &self.net.sides, &self.kept.hem, CANVAS),
-                at,
-                turn: UPRIGHT,
+        let rev = self.see(world, Cloth::revision);
+        let canvas = match &self.kept.canvas {
+            Some((kept_rev, body)) if *kept_rev == rev => body.clone(),
+            _ => {
+                let (mut places, mut normals) = (vec![], vec![]);
+                let at = self
+                    .clothes
+                    .lay(world, self.sheet, &self.net, &mut places, &mut normals)
+                    .expect("nobody takes the sheet away");
+                let body = scene::Body {
+                    form: faces(&places, &normals, &self.net.sides, &self.kept.hem, CANVAS),
+                    at,
+                    turn: UPRIGHT,
+                };
+                self.kept.canvas = Some((rev, body.clone()));
+                body
             }
-        });
-        // What was laid while it moved is a little beside where it came to rest.
-        self.kept.canvas = rests.then(|| canvas.clone());
+        };
         // Where each cord begins and ends, and how long it is.
         let pins = self.see(world, |c| {
             let pin = |p: &oxel_cloth::Pin| (p.arm.as_dvec3(), c.x[p.point], f64::from(p.cord));
@@ -290,8 +291,8 @@ impl Tarp {
 const UPRIGHT: [f64; 4] = [0., 0., 0., 1.];
 /// Forms that stay as they are, so that the graphics card keeps them too.
 struct Kept {
-    /// The sheet, as long as it lies still.
-    canvas: Option<scene::Body>,
+    /// The sheet, keyed by `Cloth::revision` so sleeping frames keep their triangles.
+    canvas: Option<(u64, scene::Body)>,
     hem: Vec<[u32; 2]>,
     crates: Vec<scene::Form>,
     pegs: Vec<scene::Form>,
@@ -317,41 +318,6 @@ fn stake(peg: &Solid) -> scene::Form {
 }
 fn ball(radius: f64, colour: [f32; 3]) -> scene::Form {
     turned(&[[0., -radius], [radius, 0.], [0., radius]], colour)
-}
-/// Forms that differ only in how long they are, in steps of 2 mm for each half. What
-/// hardly gets longer keeps its form, and the graphics card its triangles.
-pub struct Lengths {
-    form: fn(f64) -> scene::Form,
-    made: BTreeMap<u32, scene::Form>,
-}
-impl Lengths {
-    /// `form` makes one with so many metres on each side of its middle.
-    pub fn new(form: fn(f64) -> scene::Form) -> Self {
-        let made = BTreeMap::new();
-        Self { form, made }
-    }
-    pub fn of(&mut self, half: f64) -> scene::Form {
-        const STEP: f64 = 0.002;
-        let (form, steps) = (self.form, (half / STEP).round().max(1.));
-        let made = self.made.entry(steps as u32);
-        made.or_insert_with(|| form(steps * STEP)).clone()
-    }
-    /// An upright one, turned so that it goes from one place to another.
-    pub fn between(&mut self, a: Location, b: Location) -> scene::Body {
-        let way = DVec3::from_array(b.relative_to(a));
-        let turn = DQuat::from_rotation_arc(DVec3::Y, way.normalize_or(DVec3::Y));
-        scene::Body {
-            form: self.of(0.5 * way.length()),
-            at: a.translated((0.5 * way).to_array()),
-            turn: turn.to_array(),
-        }
-    }
-}
-/// Into how many equal parts a tick has to be cut so that none is longer than `most`, and
-/// how long they are, s. What is longer by a rounding is not longer.
-pub(crate) fn cut(dt: f64, most: f64) -> (usize, f64) {
-    let parts = (dt / most - 1e-4).ceil().max(1.);
-    (parts as usize, dt / parts)
 }
 /// Linear.
 pub const CANVAS: [f32; 3] = [0.16, 0.26, 0.18];

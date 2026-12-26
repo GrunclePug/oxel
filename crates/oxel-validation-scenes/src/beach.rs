@@ -35,9 +35,9 @@ pub fn bed(along: f64) -> f64 {
 }
 /// The waves run along +Z.
 pub fn beach(sand: bool) -> Domain {
-    beach_with_rims(sand, [[true; 2]; 2])
+    beach_with_rims(sand, [[true; 2]; 2], 2.)
 }
-fn beach_with_rims(sand: bool, rims: [[bool; 2]; 2]) -> Domain {
+fn beach_with_rims(sand: bool, rims: [[bool; 2]; 2], ramp_periods: f64) -> Domain {
     let half = 0.5 * (WIDE * SIDE) as f64 * CELL;
     let corners = [[-half, 0.], [half, LONG as f64 * CELL]];
     let (asphalt, sand) = if sand { (0., 0.4) } else { (1., 0.) };
@@ -70,7 +70,7 @@ fn beach_with_rims(sand: bool, rims: [[bool; 2]; 2]) -> Domain {
     }
     world.open_to_sea(move |water, dt| {
         let time = water.now().seconds();
-        let rises = (time / (2. * period())).min(1.);
+        let rises = (time / (ramp_periods * period())).min(1.);
         let outside = rim.meet(water, CELL, dt, |i| {
             let [level, speed] = wave.at(at[i], time);
             [rises * level, 0., rises * speed]
@@ -123,7 +123,8 @@ pub fn freight(world: &mut Domain) -> (Bodies, Slot) {
 /// The same for someone who watches.
 pub fn surf() -> Scene {
     // Camera sits on the +X side (yaw = -1.3), so leave out the +X rim.
-    let mut world = beach_with_rims(true, [[true, true], [false, true]]);
+    // Short ramp gets full waves to the gauges sooner without slowing startup.
+    let mut world = beach_with_rims(true, [[true, true], [false, true]], 0.5);
     let (bodies, load) = freight(&mut world);
     let mut crate_shape = mesh::Shape::default();
     crate_shape.block(
@@ -168,9 +169,16 @@ pub fn surf() -> Scene {
     let first_outlines = gauge_frames(&[0.; 4]);
     let mut ends = Ends::new();
     let mut wave = 0.;
+    let mut last_live = 0.;
+    let sample_curve = move |e: &Ends| -> Vec<[f64; 2]> {
+        (cell(0.)..cell(13.))
+            .step_by(4)
+            .map(|i| [along((i as f64 - cell(0.) as f64) * 0.05), e.high(i)])
+            .collect()
+    };
     let mut scene = Scene::new(
         world,
-        "Waves break on a beach of sand and take a crate along. The frames are as high as the waves were on the smooth beach of a tank.",
+        "Waves roll down the tank and break on sand, carrying a crate along; the first crests reach the frames after ~15 s. Frames show smooth-beach heights.",
         120.,
         View {
             middle: Location::new(0., 0.1, cell(7.5) as f64 * CELL),
@@ -186,12 +194,14 @@ pub fn surf() -> Scene {
             if (seen.time / period()).floor() > wave {
                 wave += 1.;
                 let last = std::mem::take(&mut ends);
-                seen.graph.ours = (cell(0.)..cell(13.))
-                    .step_by(4)
-                    .map(|i| [along((i as f64 - cell(0.) as f64) * 0.05), last.high(i)])
-                    .collect();
+                seen.graph.ours = sample_curve(&last);
                 let lows = GAUGES.map(|[x, _]| last.0[cell(x)][1]);
                 seen.outlines = gauge_frames(&lows);
+                last_live = seen.time;
+            } else if wave < 5. && seen.time - last_live >= 0.5 {
+                // Show the incoming wave front advancing during early periods.
+                last_live = seen.time;
+                seen.graph.ours = sample_curve(&ends);
             }
         },
     )
