@@ -1,4 +1,4 @@
-//! Draws crowds offscreen. Skips quietly on a machine without a GPU.
+//! Draws crowds offscreen, on a graphics card or on Mesa's lavapipe.
 mod film;
 
 use oxel_ground::{Column, Domain, Location, Mesh};
@@ -117,9 +117,10 @@ struct Stage {
     /// Shadows of the sun by rays.
     rays: bool,
 }
+const NO_CARD: &str = "a graphics driver, which may be Mesa's lavapipe";
 impl Stage {
-    fn new() -> Option<Self> {
-        let gpu = Gpu::new(&wgpu::Instance::default(), None).ok()?;
+    fn new() -> Self {
+        let gpu = Gpu::new(&wgpu::Instance::default(), None).expect(NO_CARD);
         let format = wgpu::TextureFormat::Rgba8Unorm;
         // Nothing but the crowd has a colour, and it is the same in shade and sun.
         let style = Style {
@@ -151,7 +152,7 @@ impl Stage {
         crowd
             .restyle(&renderer.kit(&gpu))
             .expect("the crowd compiles with the style");
-        Some(Self {
+        Self {
             gpu,
             renderer,
             world,
@@ -159,7 +160,7 @@ impl Stage {
             crowd,
             coat,
             rays: false,
-        })
+        }
     }
     /// Square metres that show, and the way from the eye to where it looks.
     fn covers(&mut self, range: f64) -> (f64, [f64; 3]) {
@@ -274,9 +275,7 @@ impl Stage {
 /// near to far, although the shape changes from many small sheets to a few.
 #[test]
 fn levels_of_detail_change_without_a_jump() {
-    let Some(mut stage) = Stage::new() else {
-        return;
-    };
+    let mut stage = Stage::new();
     let levels = [
         bush(stage.coat, 900, 0.12, 0.03),
         bush(stage.coat, 100, 0.36, f32::INFINITY),
@@ -305,7 +304,7 @@ fn levels_of_detail_change_without_a_jump() {
 
 /// A crowd in green on ground that shows so much light, on a card that follows rays.
 fn on_ground(light: &str) -> Option<Stage> {
-    let mut stage = Stage::new().filter(|stage| stage.gpu.rays)?;
+    let mut stage = Some(Stage::new()).filter(|stage| stage.gpu.rays)?;
     let style = Style {
         name: "Shade".into(),
         light: format!("fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f {{ return select(m.albedo,vec3f({light}),m.albedo.g<0.5); }}").into(),
@@ -318,7 +317,7 @@ fn on_ground(light: &str) -> Option<Stage> {
     stage
         .renderer
         .set_style(&stage.gpu, style, &mut stage.crowd)
-        .unwrap();
+        .expect("this style compiles");
     stage.renderer.set_sun(
         &stage.gpu,
         Sun {
@@ -586,9 +585,7 @@ const CUTS: [(Cut, [f32; 2]); 5] = [
 /// small so that no holes flicker, and nothing changes at once on the way.
 #[test]
 fn leaves_cover_as_much_as_their_sheets() {
-    let Some(mut stage) = Stage::new() else {
-        return;
-    };
+    let mut stage = Stage::new();
     // The least and most of it, and how much edge it has over that of its sheets.
     let bounds = [
         [0.75, 1.4, 1.1],
@@ -637,9 +634,7 @@ fn leaves_cover_as_much_as_their_sheets() {
 /// Outlines flicker little more than the edges of plain sheets as the eye moves.
 #[test]
 fn leaves_do_not_flicker_as_the_eye_moves() {
-    let Some(mut stage) = Stage::new() else {
-        return;
-    };
+    let mut stage = Stage::new();
     for cut in CUTS {
         let sets = stage.plain_and_cut(cut, f32::INFINITY);
         for (range, most) in [(15., 1.8), (40., 1.3)] {
@@ -662,9 +657,7 @@ fn leaves_do_not_flicker_as_the_eye_moves() {
 /// see a line across the forest. A pixel is 4.4 cm wide where that happens here.
 #[test]
 fn outlines_are_gone_where_a_plain_level_begins() {
-    let Some(mut stage) = Stage::new() else {
-        return;
-    };
+    let mut stage = Stage::new();
     for cut in CUTS {
         let sets = stage.plain_and_cut(cut, 0.06);
         let mut same = |range| {
@@ -685,9 +678,7 @@ fn outlines_are_gone_where_a_plain_level_begins() {
 /// away its foot is.
 #[test]
 fn what_fell_shows_as_fine_as_what_stands_there() {
-    let Some(mut stage) = Stage::new() else {
-        return;
-    };
+    let mut stage = Stage::new();
     let levels = [
         bush(stage.coat, 900, 0.12, 0.019),
         bush(stage.coat, 100, 0.36, f32::INFINITY),

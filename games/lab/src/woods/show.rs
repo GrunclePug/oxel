@@ -768,9 +768,8 @@ mod tests {
     /// still for 0.8 s.
     #[test]
     fn a_frame_takes_no_more_than_its_share_of_a_wood() {
-        let Ok(gpu) = Gpu::new(&wgpu::Instance::default(), None) else {
-            return;
-        };
+        let gpu = Gpu::new(&wgpu::Instance::default(), None)
+            .expect("a graphics driver, which may be Mesa's lavapipe");
         let world = Domain::new_empty(|_: [f64; 2]| Column::default());
         let seen = Seen {
             plan: lake(),

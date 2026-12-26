@@ -29,9 +29,10 @@ struct Stage {
     looks: [Renderer; 2],
     mesh: Mesh,
 }
+const NO_CARD: &str = "a graphics driver, which may be Mesa's lavapipe";
 impl Stage {
-    fn new() -> Option<Self> {
-        let gpu = Gpu::new(&Instance::default(), None).ok()?;
+    fn new() -> Self {
+        let gpu = Gpu::new(&Instance::default(), None).expect(NO_CARD);
         let style = Style {
             name: "Clouds on grey".into(),
             light: "fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f { return m.albedo; }".into(),
@@ -54,7 +55,7 @@ impl Stage {
         };
         let mut mesh = Mesh::default();
         Domain::new_empty(ground).mesh(Location::ZERO, 600., 2, &mut mesh);
-        Some(Self { gpu, looks, mesh })
+        Self { gpu, looks, mesh }
     }
     fn shoot(
         &mut self,
@@ -195,9 +196,7 @@ fn strip(name: &str, frames: &[[Picture; 2]]) {
 fn a_frozen_cloud_stays_put_while_the_camera_moves() {
     // Cells took one sample of the cloud each. From every camera they hit
     // other places in its billows, so it had another shape in every frame.
-    let Some(mut stage) = Stage::new() else {
-        return;
-    };
+    let mut stage = Stage::new();
     let cloud = plume(0.);
     for (name, speed, turn, rate) in [
         ("walk", 1.5, 0., 60.),
@@ -233,9 +232,7 @@ fn a_frozen_cloud_stays_put_while_the_camera_moves() {
 fn a_flowing_cloud_does_not_jump_from_tick_to_tick() {
     // Frames between two ticks show the past of the newest one. The pattern in
     // a cloud went back with its puffs and not with the air it rides on.
-    let Some(mut stage) = Stage::new() else {
-        return;
-    };
+    let mut stage = Stage::new();
     let view = camera(DVec3::new(2.5, 1.6, -11.), 0.1);
     // Whatever the step of the world.
     for tick_s in [1. / 30., 1. / 60., 1. / 250.] {
@@ -260,9 +257,7 @@ fn a_flowing_cloud_does_not_jump_from_tick_to_tick() {
 
 #[test]
 fn far_dust_looks_the_same_with_and_without_mist_nearby() {
-    let Some(mut stage) = Stage::new() else {
-        return;
-    };
+    let mut stage = Stage::new();
     let view = camera(DVec3::new(2.5, 1.6, -30.), 0.1);
     let far = plume(0.);
     // A splash in front of the camera, to the left of the plume.
