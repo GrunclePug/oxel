@@ -910,9 +910,10 @@ impl Person {
             let own = side(self.yaw, i);
             let [x, z] = [0, 1].map(|k| self.hip[2 * k] + HALF * own[k] - f.from[2 * k]);
             let short = self.halts * (1. - x.hypot(z) / 0.4).clamp(0., 1.);
-            let whole = (2. * gait.step - gait.contact).max(0.16) * (1. - 0.35 * short);
+            let whole = (2. * gait.step - gait.contact).max(0.16);
             // Late or falling over: hurry.
-            let hurry = 1. + 3. * (self.sway[0].hypot(self.sway[1]) / self.habit.lost).min(1.);
+            let falls = (self.sway[0].hypot(self.sway[1]) / self.habit.lost).min(1.);
+            let hurry = (1. + 3. * falls) * (1. + 0.55 * short);
             f.time += h * (hurry - 1.);
             let s = (f.time / whole).min(1.);
             // Of two feet in the air that which left first lands first.
