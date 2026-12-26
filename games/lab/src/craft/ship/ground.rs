@@ -1,7 +1,7 @@
 //! Ground for a ship that comes down away from the map. A world is one chart of
 //! the planet, or the map. The ship says which one it needs, and the lab moves
 //! over to it with whoever is on board.
-use super::home::HOME;
+use super::home::Home;
 use oxel_ground::{Domain, Location};
 use oxel_space::{Bubble, Flight, worlds};
 use std::thread::JoinHandle;
@@ -32,15 +32,18 @@ pub enum Move {
 /// The ground below, and the next one.
 pub(super) struct Below {
     pub here: Ground,
+    home: &'static Home,
     coming: Option<(Ground, JoinHandle<Domain>)>,
 }
 impl Below {
-    pub fn home() -> Self {
+    /// On the map of a home.
+    pub fn home(home: &'static Home) -> Self {
         Self {
             here: Ground {
-                chart: HOME.chart.id,
+                chart: home.chart.id,
                 map: true,
             },
+            home,
             coming: None,
         }
     }
@@ -58,7 +61,8 @@ impl Below {
         }
         let place = f.pose().place;
         let [x, _, z] = place.on(0).relative_to(Location::ZERO);
-        let map = place.chart == HOME.chart.id && x.hypot(z) < ENDS[usize::from(!self.here.map)];
+        let map =
+            place.chart == self.home.chart.id && x.hypot(z) < ENDS[usize::from(!self.here.map)];
         let next = Ground {
             chart: place.chart,
             map,
@@ -75,14 +79,14 @@ impl Below {
             return Some(Move::Home);
         }
         if self.coming.as_ref().is_none_or(|c| c.0 != next) {
-            let sky = f.sky.clone();
+            let (sky, home) = (f.sky.clone(), self.home);
             self.coming = Some((
                 next,
                 std::thread::spawn(move || {
                     // Else the first mesh would make it all, with everybody waiting.
                     let about = sky.owner(place.chart);
-                    if let (Some(land), Some(planet)) = (&HOME.land, about)
-                        && about == sky.owner(HOME.chart.id)
+                    if let (Some(land), Some(planet)) = (&home.land, about)
+                        && about == sky.owner(home.chart.id)
                     {
                         let chart = sky.planet(planet).globe.chart(place.chart);
                         land.prepare(chart.up(place), FIRST);

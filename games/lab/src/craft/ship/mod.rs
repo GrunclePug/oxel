@@ -3,7 +3,7 @@
 //! they get hands, a place on the map and dials.
 mod aloft;
 mod ground;
-mod home;
+pub mod home;
 mod hull;
 mod look;
 
@@ -16,7 +16,7 @@ use egui::Key;
 use glam::{DQuat, DVec3};
 use ground::Below;
 pub use ground::Move;
-use home::HOME;
+use home::Home;
 pub use home::prepare;
 use look::{Piece, pieces, places};
 use oxel_bodies::Bodies;
@@ -165,6 +165,8 @@ fn shapes(made: &Made) -> Vec<Shape> {
 #[derive(Clone, Debug)]
 pub struct Dials {
     pub i: Instruments,
+    /// The planets that it flies between.
+    pub home: &'static Home,
     /// The chart that it is shown on, and when that is.
     pub chart: u32,
     pub time: Time,
@@ -221,9 +223,12 @@ const WARPS: [f64; 9] = [1., 2., 4., 10., 50., 100., 1_000., 10_000., 100_000.];
 /// for each second that the key is down.
 const CLIMB: f64 = 60.;
 const EAGER: f64 = 8.;
+/// Height over the sea where the air no longer matters, m (Kármán's line).
+const ABOVE: f64 = 0.5 * ORBIT;
 
 struct Vessel {
     made: &'static Made,
+    home: &'static Home,
     flight: Option<Box<Flight>>,
     berth: (Location, f64),
     placed: u64,
@@ -281,8 +286,10 @@ fn combine_plume(a: Plume, b: Plume) -> Plume {
 
 impl Vessel {
     fn new(made: &'static Made) -> Self {
+        let home = home::home();
         Self {
             made,
+            home,
             flight: None,
             berth: (Location::ZERO, 0.),
             placed: 0,
@@ -296,7 +303,7 @@ impl Vessel {
             warp: 0,
             elapsed: 0.,
             said: VecDeque::new(),
-            below: Below::home(),
+            below: Below::home(home),
             blasts: vec![],
             blasts_active: false,
             ground_capped: false,
@@ -320,6 +327,116 @@ impl Vessel {
         while self.said.len() > 4 {
             self.said.pop_front();
         }
+    }
+    /// Puts it on the map of a home, or into its orbit.
+    fn settle(&mut self, home: &'static Home, world: &Domain, place: Location, heading: f64) {
+        self.berth = (place, heading);
+        (self.auto, self.assisted, self.aloft) = (None, !self.made.aloft, false);
+        (self.throttle, self.climb, self.nose, self.warp) = (0., 0., 0, 0);
+        self.elapsed = 0.;
+        self.ground_capped = false;
+        self.home = home;
+        self.below = Below::home(home);
+        self.said.clear();
+        if home.rough {
+            self.said.push_back((
+                "The planet is still being made. Its coasts and mountains come in a moment".into(),
+                self.elapsed,
+            ));
+        }
+        self.placed += 1;
+        if self.made.aloft {
+            self.flight = Some(Box::new(orbiting(home, self.made.design.clone())));
+            self.sync_params();
+            return;
+        }
+        let mut f = Flight::standing(
+            home.sky.clone(),
+            self.made.design.clone(),
+            home.morning,
+            place.on(home.chart.id),
+            heading,
+        );
+        let has_booster = has(&f.ship, Set::Booster);
+        if has_booster {
+            // Keep booster feet out and fold the upper lander's legs inside the interstage.
+            for leg in &mut f.ship.legs {
+                let is_booster_foot = f.ship.design.parts[leg.part].name == "foot";
+                let state = f64::from(u8::from(is_booster_foot));
+                (leg.out, leg.want) = (state, state);
+            }
+        } else {
+            f.nose = Nose::Hover;
+        }
+        // As the ground is now, with what somebody dug or filled there.
+        let q = DQuat::from_rotation_y(heading);
+        let feet = f.ship.legs.iter().map(|l| {
+            let foot = f.ship.foot(l);
+            let [x, _, z] = (q * foot).to_array();
+            world.sample(place.translated([x, 0., z])).height - foot.y
+        });
+        let height = feet.fold(f64::NEG_INFINITY, f64::max);
+        f.ship.put(DVec3::ZERO, DVec3::Y * height, q);
+        self.flight = Some(Box::new(f));
+        self.sync_params();
+    }
+    /// The real planet takes the place of the rough one as soon as it is made and
+    /// nothing around the ship jumps: on the map, or when it coasts above the air. Else
+    /// it waits for one of them. The map stays where it is seen from the ship.
+    fn change_over(&mut self) {
+        if !self.home.rough {
+            return;
+        }
+        let (Some(real), Some(f)) = (home::real(), &self.flight) else {
+            return;
+        };
+        let (before, over) = (self.home, real.over(self.home));
+        let later = |t: Time| Time(real.morning.0 + (t.0 - before.morning.0));
+        let time = later(f.time);
+        let design = self.made.design.clone();
+        let old = &f.ship.at;
+        let mut next = match f.bubble() {
+            _ if !f.others().is_empty() => return,
+            Bubble::Ground { stand, .. } if self.below.here.map && self.is_near() => {
+                let pose = f.pose();
+                let mut next = Flight::standing(real.sky.clone(), design, time, pose.place, 0.);
+                next.ship = f.ship.clone();
+                next.ship
+                    .put(DVec3::ZERO, DVec3::Y * pose.place.local[1], pose.turn);
+                // The same speeds in the axes of the place where it is now.
+                let turn = stand.chart.axes(pose.place).inverse() * stand.axes;
+                (next.ship.at.v, next.ship.at.w) = (turn * old.v, turn * old.w);
+                next
+            }
+            Bubble::Free { about }
+                if Some(about) == before.sky.owner(before.chart.id)
+                    && self.auto.is_none()
+                    && f.instruments().altitude > ABOVE =>
+            {
+                let [then, now] = [(before, f.time), (real, time)]
+                    .map(|(home, t)| home.sky.planet(about).turn(t, 0.));
+                let turn = now * over * then.inverse();
+                let free = Free {
+                    about,
+                    p: turn * old.p,
+                    v: turn * old.v,
+                };
+                let mut next = Flight::flying(real.sky.clone(), design, time, free);
+                next.ship = f.ship.clone();
+                let at = &mut next.ship.at;
+                (at.p, at.v) = (free.p, free.v);
+                (at.q, at.w) = ((turn * old.q).normalize(), turn * old.w);
+                next
+            }
+            _ => return,
+        };
+        (next.pilot, next.controls, next.nose) = (f.pilot.clone(), f.controls, f.nose);
+        (next.against, next.warp) = (f.against, f.warp);
+        self.flight = Some(Box::new(next));
+        (self.home, self.below) = (real, Below::home(real));
+        self.sync_params();
+        self.said.clear();
+        self.say("The planet is made. These are its coasts and mountains");
     }
     /// Whether it is in reach of the ground of this world.
     fn is_near(&self) -> bool {
@@ -638,6 +755,7 @@ impl Vessel {
         let throttle =
             (self.auto.is_none() && (!self.assisted || booster)).then_some(self.throttle);
         Dials {
+            home: self.home,
             chart,
             time: f.time,
             ground: self.below.here.chart,
@@ -674,18 +792,18 @@ impl Vessel {
 }
 
 /// On its way east towards the map.
-fn orbiting(design: Arc<Design>) -> Flight {
-    let sky = &HOME.sky;
-    let about = sky.owner(HOME.chart.id).expect("the map lies on a planet");
+fn orbiting(home: &Home, design: Arc<Design>) -> Flight {
+    let sky = &home.sky;
+    let about = sky.owner(home.chart.id).expect("the map lies on a planet");
     let planet = sky.planet(about);
-    let (up, turn) = (HOME.chart.cell([0, 0]), planet.turn(HOME.morning, 0.));
+    let (up, turn) = (home.chart.cell([0, 0]), planet.turn(home.morning, 0.));
     let p = turn * planet.shape().point(up, ORBIT);
     let v = turn * (compass(up) * DVec3::X) * (planet.gm / p.length()).sqrt();
     let back = DQuat::from_axis_angle(p.cross(v).normalize(), -BEFORE);
     Flight::flying(
         sky.clone(),
         design,
-        HOME.morning,
+        home.morning,
         Free {
             about,
             p: back * p,
@@ -773,55 +891,7 @@ impl Craft for Vessel {
         }
     }
     fn place(&mut self, world: &mut Domain, place: Location, heading: f64) {
-        self.berth = (place, heading);
-        (self.auto, self.assisted, self.aloft) = (None, !self.made.aloft, false);
-        (self.throttle, self.climb, self.nose, self.warp) = (0., 0., 0, 0);
-        self.elapsed = 0.;
-        self.ground_capped = false;
-        self.below = Below::home();
-        self.said.clear();
-        if HOME.rough {
-            self.said.push_back((
-                "The planet is still being made. Its coasts and mountains come with the next start"
-                    .into(),
-                self.elapsed,
-            ));
-        }
-        self.placed += 1;
-        if self.made.aloft {
-            self.flight = Some(Box::new(orbiting(self.made.design.clone())));
-            self.sync_params();
-            return;
-        }
-        let mut f = Flight::standing(
-            HOME.sky.clone(),
-            self.made.design.clone(),
-            HOME.morning,
-            place.on(HOME.chart.id),
-            heading,
-        );
-        let has_booster = has(&f.ship, Set::Booster);
-        if has_booster {
-            // Keep booster feet out and fold the upper lander's legs inside the interstage.
-            for leg in &mut f.ship.legs {
-                let is_booster_foot = f.ship.design.parts[leg.part].name == "foot";
-                let state = f64::from(u8::from(is_booster_foot));
-                (leg.out, leg.want) = (state, state);
-            }
-        } else {
-            f.nose = Nose::Hover;
-        }
-        // As the ground is now, with what somebody dug or filled there.
-        let q = DQuat::from_rotation_y(heading);
-        let feet = f.ship.legs.iter().map(|l| {
-            let foot = f.ship.foot(l);
-            let [x, _, z] = (q * foot).to_array();
-            world.sample(place.translated([x, 0., z])).height - foot.y
-        });
-        let height = feet.fold(f64::NEG_INFINITY, f64::max);
-        f.ship.put(DVec3::ZERO, DVec3::Y * height, q);
-        self.flight = Some(Box::new(f));
-        self.sync_params();
+        self.settle(home::home(), world, place, heading);
     }
     /// A new one from the works stands where the first one stood.
     fn recover(&mut self, world: &mut Domain, _: Location, _: f64) {
@@ -836,6 +906,7 @@ impl Craft for Vessel {
         if let Some(helm) = helm {
             self.press(helm);
         }
+        self.change_over();
         self.pilot(helm, dt);
     }
     fn params(&mut self) -> Option<&mut dyn Params> {
@@ -1083,6 +1154,61 @@ mod tests {
         assert!(report.crafts[report.helm].card.is_person());
     }
 
+    /// It stayed rough until the next start of the game.
+    #[test]
+    fn a_ship_finds_the_real_planet_as_soon_as_it_is_made() {
+        let hands = Hands::on("meadow", "lander");
+        let (world, meadow) = (&hands.field.world, hands.field.report.site.crafts().nth(1));
+        let real = home::home();
+        assert!(!real.rough);
+        let sun = |v: &Vessel| {
+            let f = v.flight.as_ref().unwrap();
+            let planet = f.sky.planet(f.about());
+            let point = planet.turn(f.time, 0.) * f.fixed().0;
+            let ray = planet.turn(f.time, 0.).inverse() * f.sky.sun(f.about(), point, f.time);
+            v.home
+                .chart
+                .axes(Location::ZERO.on(v.home.chart.id))
+                .inverse()
+                * ray
+        };
+        for (made, up) in [
+            (&LANDER_MADE, DVec3::ZERO),
+            (&LANDER_MADE, DVec3::new(3., 5., -2.)),
+            (&ORBITER_MADE, DVec3::ZERO),
+        ] {
+            let mut v = Vessel::new(made);
+            v.settle(&home::ROUGH, world, meadow.unwrap().1, 0.7);
+            v.flight.as_mut().unwrap().ship.at.v += up;
+            v.flight.as_mut().unwrap().ship.stores[0].liquid *= 0.5;
+            let see = |v: &Vessel| {
+                let f = v.flight.as_ref().unwrap();
+                let home = v.home;
+                let map = home.chart.axes(Location::ZERO.on(home.chart.id)).inverse();
+                let way = f.fixed().0 - home.chart.point(Location::ZERO.on(home.chart.id));
+                (f.instruments(), map * way, map * f.fixed().1, sun(v))
+            };
+            let before = see(&v);
+            assert!(v.home.rough);
+            v.change_over();
+            assert!(!v.home.rough && std::ptr::eq(v.home, real));
+            let after = see(&v);
+            // The Earth is a little flatter there, for an orbit it is somewhat farther.
+            let near = if made.aloft { 100. } else { 0.01 };
+            assert!((after.1 - before.1).length() < near, "{before:?} {after:?}");
+            assert!((after.2 - before.2).length() < if made.aloft { 2. } else { 0.01 });
+            assert!((after.0.altitude - before.0.altitude).abs() < near);
+            assert_eq!(after.0.fuel, before.0.fuel);
+            assert!(after.3.angle_between(before.3) < 0.02, "the sun jumps");
+        }
+        // Not while it flies itself, because it is on its way to a place of the rough one.
+        let mut v = Vessel::new(&ORBITER_MADE);
+        v.settle(&home::ROUGH, world, meadow.unwrap().1, 0.);
+        v.auto = Some(Auto::land());
+        v.change_over();
+        assert!(v.home.rough);
+    }
+
     #[test]
     fn the_rocket_flies_itself_into_an_orbit_and_the_land_stays_where_it_was() {
         let mut h = Hands::on("pad", "rocket");
@@ -1111,8 +1237,11 @@ mod tests {
         );
         // Where it comes down if it waits so many seconds, and whether that is dry
         // for some km around on the planet as it is made now.
-        let planet = HOME.sky.planet(start.i.about);
-        let (relief, up) = (planet.relief.as_ref().unwrap(), HOME.chart.cell([0, 0]));
+        let planet = home::home().sky.planet(start.i.about);
+        let (relief, up) = (
+            planet.relief.as_ref().unwrap(),
+            home::home().chart.cell([0, 0]),
+        );
         let dry = |km: f64| {
             let land = relief
                 .column((up + compass(up) * DVec3::X * (km * 1e3 / start.radius)).normalize());
@@ -1200,11 +1329,11 @@ mod tests {
     #[test]
     fn refill_caps_earth_grounded_orbiter() {
         let mut v = Vessel::new(&ORBITER_MADE);
-        let place = Location::ZERO.on(HOME.chart.id);
+        let place = Location::ZERO.on(home::home().chart.id);
         let mut f = Flight::standing(
-            HOME.sky.clone(),
+            home::home().sky.clone(),
             ORBITER_MADE.design.clone(),
-            HOME.morning,
+            home::home().morning,
             place,
             0.,
         );
@@ -1233,13 +1362,13 @@ mod tests {
 
     #[test]
     fn heading_matches_compass_strip() {
-        let place = Location::ZERO.on(HOME.chart.id);
+        let place = Location::ZERO.on(home::home().chart.id);
         for (yaw, want_deg) in [(0.0_f64, 0.0_f64), (-std::f64::consts::FRAC_PI_2, 90.0)] {
             let v = Vessel::new(&LANDER_MADE);
             let f = Flight::standing(
-                HOME.sky.clone(),
+                home::home().sky.clone(),
                 LANDER_MADE.design.clone(),
-                HOME.morning,
+                home::home().morning,
                 place,
                 yaw,
             );

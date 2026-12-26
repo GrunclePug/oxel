@@ -1,6 +1,6 @@
 //! The planet that a map lies on, beyond the ground of its mesh, and for a ship
 //! that leaves the map a frame that goes along once that ground is out of sight.
-use super::home::{Around, HOME, REACH};
+use super::home::{Around, Home, REACH};
 use crate::craft::Shown;
 use glam::DVec3;
 use oxel_ground::{Location, Mesh, systems::Time};
@@ -14,9 +14,9 @@ const REST: f64 = 512.;
 
 #[derive(Default)]
 pub struct Aloft {
-    /// The chart that the camera is in, and the time there. `None` where no ship
-    /// is.
-    here: Option<(Chart, Time)>,
+    /// The chart that the camera is in, the time there, and the home that both
+    /// belong to. `None` where no ship is.
+    here: Option<(Chart, Time, &'static Home)>,
     /// Without a ship, on a map that is a piece of the planet.
     around: Option<Around>,
     /// The chart of the ground, and how high the land lies there, m.
@@ -27,8 +27,8 @@ pub struct Aloft {
     void: Mesh,
 }
 
-fn chart(id: u32) -> Chart {
-    let sky = &HOME.sky;
+fn chart(home: &Home, id: u32) -> Chart {
+    let sky = &home.sky;
     sky.planet(sky.owner(id).expect("a ship is near a planet"))
         .globe
         .chart(id)
@@ -41,12 +41,12 @@ impl Aloft {
     }
     /// The planet and the latitude and longitude, for a player who has left the map.
     pub fn whereabouts(&self, at: Location) -> Option<[String; 2]> {
-        let (chart, _) = self.here?;
+        let (chart, _, home) = self.here?;
         let [x, _, z] = at.relative_to(Location::ZERO);
-        if chart.id == HOME.chart.id && x.hypot(z) < REACH {
+        if chart.id == home.chart.id && x.hypot(z) < REACH {
             return None;
         }
-        let planet = HOME.sky.planet(HOME.sky.owner(chart.id)?);
+        let planet = home.sky.planet(home.sky.owner(chart.id)?);
         let [north, east] = degrees(chart.up(at.on(chart.id)));
         let side = |v: f64, [plus, minus]: [&str; 2]| {
             format!("{:.2}° {}", v.abs(), if v < 0. { minus } else { plus })
@@ -81,27 +81,30 @@ impl Aloft {
         };
         let flight = crafts[helm].flight.as_ref();
         let id = flight.map_or(any.ground, |f| f.chart);
+        let home = flight.unwrap_or(any).home;
         self.ground = any.ground;
         self.land = flight.map_or(crafts[helm].at.local[1], |f| f.i.altitude - f.i.height);
         let now = match self.here {
-            Some((c, _)) if c.id == id => c,
+            Some((c, _, h)) if c.id == id && std::ptr::eq(h, home) => c,
             last => {
-                let next = chart(id);
-                if let Some((last, _)) = last {
+                let next = chart(home, id);
+                if let Some((last, _, before)) = last {
                     let from = camera.target.on(last.id);
-                    let to = next.place(last.point(from));
-                    let turn = next.axes(to).inverse() * last.axes(from);
+                    // The real planet may have taken the place of the rough one.
+                    let over = home.over(before);
+                    let to = next.place(over * last.point(from));
+                    let turn = next.axes(to).inverse() * over * last.axes(from);
                     let way = turn * DVec3::new(camera.yaw.sin(), 0., camera.yaw.cos());
                     (camera.target, camera.yaw) = (to.on(0), way.x.atan2(way.z));
                 }
                 next
             }
         };
-        self.here = Some((now, any.time));
+        self.here = Some((now, flight.unwrap_or(any).time, home));
     }
     /// After it did.
     pub fn settle(&mut self, camera: &Orbit) {
-        let Some((chart, _)) = self.here else { return };
+        let Some((chart, ..)) = self.here else { return };
         let height = camera.eye().local[1];
         self.away = chart.id != self.ground || height - self.land > MESH_ENDS;
         if self.away {
@@ -143,13 +146,13 @@ impl Aloft {
                 around.skin.look(seen.normalize(), 50.).height,
             ),
             _ => {
-                let sky = &HOME.sky;
+                let (_, time, home) = self.here.expect("a ship is here");
+                let sky = &home.sky;
                 let about = sky.owner(chart.id).expect("a ship is near a planet");
                 let planet = sky.planet(about);
-                let time = self.here.expect("a ship is here").1;
                 let turn = planet.turn(time, 0.);
                 (
-                    &HOME.skin,
+                    &home.skin,
                     planet.shape(),
                     Some(axes.inverse() * (turn.inverse() * sky.sun(about, turn * point, time))),
                     turn * axes,
