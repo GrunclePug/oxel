@@ -191,10 +191,7 @@ fn throttle(bench: &mut Bench, wall: bool) {
                 s.roof as f64 / s.all.max(1) as f64,
                 0.0..=3e-4,
             )
-            .must()
-            .gap = (wall && name == "snow").then_some(
-            "wheels that spin at a wall throw more snow above the roof than a truck should",
-        );
+            .must();
         bench
             .within(
                 &format!("{name}: share of the cloud above the trees"),
