@@ -340,9 +340,8 @@ impl Flight {
         self.ship = from.ship.clone();
         self.ship.carry(at);
         self.pilot = from.pilot.clone();
-        // What it held counts in the old axes.
-        self.pilot.freeze();
-        (self.controls, self.nose) = (from.controls, from.nose);
+        self.pilot.carry(at.q * from.ship.at.q.inverse());
+        (self.controls, self.nose, self.sunk) = (from.controls, from.nose, from.sunk);
         (self.against, self.warp) = (from.against, from.warp);
         self.clear = from.clear;
     }

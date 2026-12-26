@@ -363,6 +363,7 @@ pub(crate) struct Planet {
     /// What stands in those two, and what goes there next.
     written: [Vec<Place>; 2],
     next: Vec<Place>,
+    before: Vec<Place>,
     /// The planet of the last picture, if there was one.
     last: Option<Last>,
     /// Pictures so far.
@@ -438,6 +439,7 @@ impl Planet {
             prev_places: Stream::new(device, "Previous planet patches", BufferUsages::VERTEX),
             written: [vec![], vec![]],
             next: vec![],
+            before: vec![],
             last: None,
             pictures: 0,
             draws: vec![],
@@ -658,11 +660,8 @@ impl Planet {
         self.next.resize(ROOM, Place::default());
         // The same for where they were in the last picture. One that was not there has no
         // place.
-        let mut before = std::mem::take(&mut self.written[1]);
-        if wants_targets {
-            before.clear();
-            before.resize(ROOM, Place::default());
-        }
+        self.before.clear();
+        self.before.resize(ROOM, Place::default());
         for (key, own) in &self.drawn {
             let l = self.loaded.get_mut(key).expect("it is drawn");
             let at = (globe.middle + globe.turn * l.middle).as_vec3();
@@ -673,7 +672,7 @@ impl Planet {
             {
                 let shift = DVec3::from_array(last.anchor.relative_to(lens.anchor));
                 let at = (last.middle + shift + last.turn * l.middle).as_vec3();
-                before[l.slot] = Place {
+                self.before[l.slot] = Place {
                     at: at.extend(l.place.at[3]).to_array(),
                     ..l.place
                 };
@@ -689,10 +688,11 @@ impl Planet {
             self.places.write(gpu, bytemuck::cast_slice(&self.next));
             std::mem::swap(&mut self.next, &mut self.written[0]);
         }
-        if wants_targets {
-            self.prev_places.write(gpu, bytemuck::cast_slice(&before));
+        if wants_targets && self.before != self.written[1] {
+            self.prev_places
+                .write(gpu, bytemuck::cast_slice(&self.before));
+            std::mem::swap(&mut self.before, &mut self.written[1]);
         }
-        self.written[1] = before;
     }
     /// Walks down from the six faces, and leaves in `missing` what is not there. That is
     /// the whole way down to the finest patch, so that all of it comes at once.
@@ -739,7 +739,7 @@ impl Planet {
                 .iter()
                 .any(|p| p.truncate().dot(at.as_vec3()) + p.w < -(size as f32));
             let angle = up.angle_between(at - globe.middle) - (size / radius).min(1.6);
-            let near = half > 0. && at.y.abs() < 1e5;
+            let near = half > 0. && at.y.abs() < size + 1e5;
             // The mesh hides it, or lies over a part of it.
             let away = (at.x - x).abs().max((at.z - z).abs());
             let hidden = near && away + size < 0.85 * half;
@@ -770,7 +770,7 @@ impl Planet {
                                 .log2()
                                 .clamp(1., HURRIES);
                             if wants {
-                                (here.open + dt.max(1e-3) * levels / SHARPENS).min(1.)
+                                (here.open + dt * levels / SHARPENS).min(1.)
                             } else if here.same && far || !closed {
                                 // Nobody can tell them from it, or they go first.
                                 if closed { 0. } else { here.open }
@@ -891,6 +891,7 @@ mod tests {
         gpu: Gpu,
         planet: Planet,
         skin: Arc<dyn Skin>,
+        turn: DQuat,
         now: f64,
     }
     impl Rig {
@@ -908,6 +909,7 @@ mod tests {
                 planet: Planet::new(&gpu.device),
                 gpu,
                 skin: Arc::new(Ball::default()),
+                turn: DQuat::IDENTITY,
                 now: 0.,
             }
         }
@@ -923,7 +925,7 @@ mod tests {
             let globe = Globe {
                 skin: &self.skin,
                 middle: DVec3::NEG_Y * 6.4e6,
-                turn: DQuat::IDENTITY,
+                turn: self.turn,
                 radius: 6.4e6,
                 height,
                 over: height,
@@ -1061,6 +1063,30 @@ mod tests {
         assert_eq!(last, 0.);
         // Nothing of the planet is drawn where the mesh is, and something around it.
         assert!(!rig.planet.cuts.is_empty());
+    }
+
+    /// The first patches are so large that their middle lies far below the horizon, and
+    /// they were drawn over the ground as if they were nowhere near it.
+    #[test]
+    fn a_coarse_patch_goes_under_the_mesh() {
+        let mut rig = Rig::new();
+        rig.turn = DQuat::from_rotation_z(0.6) * DQuat::from_rotation_x(0.5);
+        rig.look(2e7, Hole::default(), true);
+        rig.look(900., Hole([0., 0., 2000.]), false);
+        let mut under = 0;
+        for (key, _) in &rig.planet.drawn {
+            let l = &rig.planet.loaded[key];
+            let at = DVec3::NEG_Y * 6.4e6 + rig.turn * l.middle;
+            if at.length() < 0.7 * l.reach {
+                let slot = l.slot as u32;
+                assert!(
+                    !rig.planet.draws.contains(&slot),
+                    "{key:?} lies over the mesh"
+                );
+                under += 1;
+            }
+        }
+        assert!(under > 0);
     }
 
     /// A patch that a thread still worked on came to the next planet, and stayed there.

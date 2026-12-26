@@ -2,7 +2,7 @@
 //! that leaves the map a frame that goes along once that ground is out of sight.
 use super::home::{Around, Home, REACH};
 use crate::craft::Shown;
-use glam::DVec3;
+use glam::{DQuat, DVec3};
 use oxel_ground::{Location, Mesh, systems::Time};
 use oxel_ground_render::{Globe, MESH_ENDS, Scene, camera::Orbit};
 use oxel_planet::places::{Place, SHAPE};
@@ -104,10 +104,21 @@ impl Aloft {
             Some((c, _, h)) if c.id == id && std::ptr::eq(h, home) => c,
             last => {
                 let next = chart(home, id);
-                if let Some((last, _, before)) = last {
+                // On the map a place stays the same place, whatever planet lies around it.
+                let low = flight.is_none_or(|f| f.i.altitude < super::ABOVE);
+                let on_map = |h: &Home, id: u32| h.chart.id == id;
+                if let Some((last, _, before)) = last
+                    && !(low && on_map(before, last.id) && on_map(home, id))
+                {
                     let from = camera.target.on(last.id);
-                    // The real planet may have taken the place of the rough one.
-                    let over = home.over(before);
+                    // The real planet may have taken the place of the rough one. The others
+                    // stay where they are.
+                    let earth = before.sky.owner(last.id) == before.sky.owner(before.chart.id);
+                    let over = if earth {
+                        home.over(before)
+                    } else {
+                        DQuat::IDENTITY
+                    };
                     let to = next.place(over * last.point(from));
                     let turn = next.axes(to).inverse() * over * last.axes(from);
                     let way = turn * DVec3::new(camera.yaw.sin(), 0., camera.yaw.cos());
@@ -222,9 +233,10 @@ impl Aloft {
 
 #[cfg(test)]
 mod tests {
-    use super::super::home::home;
-    use super::super::{ORBITER, ORBITER_MADE, Vessel, orbiting};
+    use super::super::home::{ROUGH, home};
+    use super::super::{Below, LANDER, LANDER_MADE, ORBITER, ORBITER_MADE, Vessel, orbiting};
     use super::*;
+    use oxel_space::Flight;
     use std::sync::Arc;
 
     /// Day and night went by the first ship of the world.
@@ -247,9 +259,35 @@ mod tests {
         }
     }
 
+    /// The Earth is flattened, and the map lies a little farther north on the real one.
+    /// The camera jumped by 65 m.
+    #[test]
+    fn the_camera_stays_when_the_real_planet_comes() {
+        oxel_planet::places::planet().unwrap();
+        let mut aloft = Aloft::default();
+        let mut camera = Orbit::chase(Default::default());
+        camera.target = Location::ZERO.translated([200., 5., -80.]);
+        let before = (camera.target, camera.yaw);
+        for home in [&*ROUGH, home()] {
+            let mut v = Vessel::new(&LANDER_MADE);
+            (v.home, v.below) = (home, Below::home(home));
+            let place = Location::ZERO.on(home.chart.id);
+            let design = LANDER_MADE.design.clone();
+            let f = Flight::standing(home.sky.clone(), design, home.morning, place, 0.);
+            let crafts = [Shown {
+                flight: Some(Arc::new(v.dials(&f))),
+                ..Shown::new(&LANDER, Location::ZERO)
+            }];
+            aloft.follow(&crafts, 0, &mut camera, None);
+            assert_eq!((camera.target, camera.yaw), before);
+        }
+        assert!(aloft.here.is_some_and(|h| !h.2.rough));
+    }
+
     /// Without a ship the mesh stayed for good, however high the camera went.
     #[test]
     fn the_mesh_ends_above_a_place_of_the_planet_as_well() {
+        oxel_planet::places::planet().unwrap();
         let place = Place::find("bay").expect("a place of the planet");
         let crafts = [Shown::new(&ORBITER, Location::ZERO)];
         let mut aloft = Aloft::default();
@@ -257,10 +295,6 @@ mod tests {
             let mut camera = Orbit::chase(Default::default());
             camera.target = Location::ZERO.translated([0., height, 0.]);
             aloft.follow(&crafts, 0, &mut camera, Some(place));
-            if aloft.around.is_none() {
-                eprintln!("Not tested: this machine has not made the planet");
-                return;
-            }
             aloft.settle(&camera, 0.);
             assert_eq!(aloft.away(), away, "at {height} m");
             // Its weather and its woods stay.

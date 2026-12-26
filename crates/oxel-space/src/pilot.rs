@@ -158,6 +158,11 @@ impl Pilot {
     pub fn freeze(&mut self) {
         (self.point, self.hold) = (Point::Free, None);
     }
+    /// The same in other axes, `turn` from the old ones.
+    pub(crate) fn carry(&mut self, turn: DQuat) {
+        self.freeze();
+        self.aside = turn * self.aside;
+    }
     /// Gives all orders for a step of `dt` seconds.
     pub fn steer(&mut self, ship: &mut Ship, controls: &Controls, sense: &Sense, dt: f64) {
         for m in &mut ship.motors {

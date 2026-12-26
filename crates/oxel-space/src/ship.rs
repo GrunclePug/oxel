@@ -535,6 +535,7 @@ impl Ship {
         for (p, _) in &mut self.bed {
             *p = to.p + turn * (*p - self.at.p);
         }
+        self.push = self.push.map(|j| turn * j);
         self.at = to;
     }
     pub fn wake(&mut self) {

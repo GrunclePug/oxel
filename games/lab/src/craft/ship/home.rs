@@ -7,7 +7,7 @@ use oxel_ground_render::{Look, Skin};
 use oxel_planet::{
     cover,
     land::Land,
-    places::{Place, SHAPE, kept, planet, planet_beside},
+    places::{Place, SHAPE, kept, planet_beside},
 };
 use oxel_space::{Chart, Planet, Relief, Rough, Shape, Sky, compass, direction};
 use std::{
@@ -170,7 +170,7 @@ pub struct Around {
 impl Around {
     /// Nothing without the planet, and then there is no such map either.
     pub fn of(place: &'static Place) -> Option<Self> {
-        let land = planet().ok()?;
+        let land = kept()?;
         let skin = Arc::new(Face {
             relief: Some(land.clone()),
             made: Some(land),

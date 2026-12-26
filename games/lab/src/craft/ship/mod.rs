@@ -411,7 +411,13 @@ impl Vessel {
                     q: pose.turn,
                     w: turn * old.w,
                 };
-                let next = Flight::standing(real.sky.clone(), design, time, pose.place, 0.);
+                let next = Flight::standing(
+                    real.sky.clone(),
+                    design,
+                    time,
+                    pose.place.on(real.chart.id),
+                    0.,
+                );
                 (next, at)
             }
             Bubble::Free { about }
@@ -1296,10 +1302,10 @@ mod tests {
         );
         // Where it comes down if it waits so many seconds, and whether that is dry
         // for some km around on the planet as it is made now.
-        let planet = home::home().sky.planet(start.i.about);
+        let planet = start.home.sky.planet(start.i.about);
         let (relief, up) = (
             planet.relief.as_ref().unwrap(),
-            home::home().chart.cell([0, 0]),
+            start.home.chart.cell([0, 0]),
         );
         let dry = |km: f64| {
             let land = relief
