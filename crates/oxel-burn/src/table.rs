@@ -39,7 +39,7 @@ impl Chamber {
             t,
             mass,
             gamma,
-            shares,
+            shares: shares.map(|s| s.max(0.)),
         }
     }
     /// J/(kg K)
@@ -204,7 +204,7 @@ impl Table {
         (LEAN..=RICH).contains(&x)
     }
     fn grid(&self, x: f64, pc: f64) -> [(usize, [f64; 4]); 2] {
-        let pressure = (pc / LOW).ln() / (HIGH / LOW).ln() * (PRESSURES - 1) as f64;
+        let pressure = (pc.max(1.) / LOW).ln() / (HIGH / LOW).ln() * (PRESSURES - 1) as f64;
         let mixture = (x - LEAN) / (RICH - LEAN) * (MIXES - 1) as f64;
         let mixture = if self.mixes == 1 {
             (0, [1., 0., 0., 0.])
@@ -278,8 +278,35 @@ impl Table {
     }
     fn between(area: f64) -> (usize, [f64; 4]) {
         weights(
-            (area / SMALL).ln() / (LARGE / SMALL).ln() * (AREAS - 1) as f64,
+            (area.max(1.) / SMALL).ln() / (LARGE / SMALL).ln() * (AREAS - 1) as f64,
             AREAS,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn table_guards_negative_pressure_and_clamps_shares() {
+        let table = Table::pair(&Gas::nasa(), METHANE, OXYGEN);
+        for p in [-1e5, 0., 10e5] {
+            let c = table.chamber(0.5, p);
+            assert!(c.t.is_finite() && c.cstar.is_finite());
+            assert!(c.shares.iter().all(|&s| s.is_finite() && s >= 0.));
+            let e = table.exit(0.5, p, 10.);
+            assert!(e.speed.is_finite() && e.fall.is_finite() && e.t.is_finite());
+        }
+        // Sweep mixtures to catch any cubic overshoot into negative mole fractions.
+        for i in 0..=200 {
+            let x = LEAN + (RICH - LEAN) * f64::from(i) / 200.;
+            let c = table.chamber(x, 50e5);
+            assert!(
+                c.shares.iter().all(|&s| s >= 0.),
+                "negative share at x={x}: {:?}",
+                c.shares
+            );
+        }
     }
 }

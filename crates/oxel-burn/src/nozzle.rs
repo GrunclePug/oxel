@@ -65,9 +65,40 @@ impl<'t> Feed<'t> {
         }
     }
     fn exit(&self, area: f64) -> Exit {
+        let g = Perfect(self.chamber.gamma);
         match self.fire {
-            Some((table, x)) => table.exit(x, self.p, area),
-            None => self.perfect(Perfect(self.chamber.gamma).mach(area)),
+            Some((table, x)) => {
+                let small = Table::node(0.);
+                let large = Table::node((AREAS - 1) as f64);
+                if area < small {
+                    let node = table.exit(x, self.p, small);
+                    let end = g.mach(small);
+                    let m = g.mach(area.max(1.));
+                    let share = (m - 1.) / (end - 1.).max(1e-9);
+                    let e = self.perfect(m);
+                    let at_end = self.perfect(end);
+                    Exit {
+                        speed: e.speed + share * (node.speed - at_end.speed),
+                        fall: e.fall + share * (node.fall - at_end.fall),
+                        t: e.t + share * (node.t - at_end.t),
+                        mach: e.mach + share * (node.mach - at_end.mach),
+                    }
+                } else if area > large {
+                    let e0 = table.exit(x, self.p, large);
+                    let m0 = e0.mach.max(1. + 1e-6);
+                    let m = g.mach(g.area(m0) * (area / large));
+                    let t_ratio = g.warmth(m0) / g.warmth(m);
+                    Exit {
+                        speed: e0.speed * (m / m0) * t_ratio.sqrt(),
+                        fall: e0.fall + g.fall(m) - g.fall(m0),
+                        t: e0.t * t_ratio,
+                        mach: m,
+                    }
+                } else {
+                    table.exit(x, self.p, area)
+                }
+            }
+            None => self.perfect(g.mach(area.max(1.))),
         }
     }
 }
@@ -93,6 +124,9 @@ impl Perfect {
     }
     /// The supersonic Mach number at an area ratio.
     fn mach(self, area: f64) -> f64 {
+        if area <= 1. {
+            return 1.;
+        }
         let mut m = 1. + 1.5 * (area - 1.).max(0.).sqrt().min(4.);
         for _ in 0..30 {
             let slope = (m * m - 1.) / (m * self.warmth(m));
@@ -194,7 +228,7 @@ pub fn jet(nozzle: Nozzle, feed: &Feed, outside: f64) -> Jet {
     let over = (feed.p / outside.max(1e-9)).ln();
     let g = Perfect(feed.chamber.gamma);
     let slow = over < g.fall(1.);
-    let mut full = nozzle.area;
+    let mut full = nozzle.area.max(1.);
     let mut e = if slow {
         feed.perfect(slow_mach(g, over))
     } else {
@@ -204,7 +238,7 @@ pub fn jet(nozzle: Nozzle, feed: &Feed, outside: f64) -> Jet {
     if slow {
         full = 1.;
     } else if !attached {
-        (full, e) = parting(feed, over, nozzle.area);
+        (full, e) = parting(feed, over, full);
     }
     let p = feed.p * (-e.fall).exp();
     // Beyond the place where it leaves, air fills the nozzle and pushes on both
@@ -228,16 +262,30 @@ pub fn jet(nozzle: Nozzle, feed: &Feed, outside: f64) -> Jet {
 fn parting(feed: &Feed, over: f64, area: f64) -> (f64, Exit) {
     let g = Perfect(feed.chamber.gamma);
     let first = feed.fire.map(|(table, x)| table.line(x, feed.p));
-    if let Some(line) = first
-        && let Some(low) = line[..AREAS - 1]
+    if let Some(line) = first {
+        let large = Table::node((AREAS - 1) as f64);
+        if area > large && margin(&line[AREAS - 1], over) >= 0. {
+            let (mut low, mut high) = (large, area);
+            for _ in 0..40 {
+                let m = (low * high).sqrt();
+                if margin(&feed.exit(m), over) >= 0. {
+                    low = m;
+                } else {
+                    high = m;
+                }
+            }
+            return (low, feed.exit(low));
+        }
+        if let Some(low) = line[..AREAS - 1]
             .iter()
             .rposition(|e| margin(e, over) >= 0.)
-    {
-        // Between the last node that holds and the next.
-        let (a, b) = (margin(&line[low], over), margin(&line[low + 1], over));
-        let f = (a / (a - b)).clamp(0., 1.);
-        let full = Table::node(low as f64 + f).min(area);
-        return (full, Table::at_area(&line, full));
+        {
+            // Between the last node that holds and the next.
+            let (a, b) = (margin(&line[low], over), margin(&line[low + 1], over));
+            let f = (a / (a - b)).clamp(0., 1.);
+            let full = Table::node(low as f64 + f).min(area);
+            return (full, Table::at_area(&line, full));
+        }
     }
     // A perfect gas from the throat on. A burnt one meets its table at the
     // first node.
@@ -322,5 +370,31 @@ mod tests {
                 assert!((found / m - 1.).abs() < 1e-6, "{found} for {m} at {g}");
             }
         }
+    }
+
+    #[test]
+    fn large_area_ratio_expands_physically_without_energy_creation() {
+        let gas = Gas::nasa();
+        let table = Table::pair(&gas, METHANE, OXYGEN);
+        let feed = Feed::burnt(&table, table.place(3.4, 1.), 100e5);
+        let isp = |area: f64| {
+            let j = jet(Nozzle { throat: 0.01, area }, &feed, 0.);
+            j.thrust / j.flow / G0
+        };
+        let at_300 = isp(300.);
+        let at_301 = isp(301.);
+        let at_10000 = isp(10_000.);
+        assert!(
+            (at_301 - at_300).abs() < 1.,
+            "discontinuity at 300: {at_300} vs {at_301}"
+        );
+        assert!(
+            at_10000 > at_300 && at_10000 < 450.,
+            "area=10000 Isp unphysical: {at_10000} s (at 300: {at_300} s)"
+        );
+        // Sub-table area ratio (1 < area < 2) also stays continuous.
+        let at_1_5 = isp(1.5);
+        let at_2 = isp(2.);
+        assert!(at_1_5 > 200. && at_1_5 < at_2, "{at_1_5} vs {at_2}");
     }
 }

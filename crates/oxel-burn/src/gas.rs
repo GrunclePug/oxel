@@ -352,11 +352,12 @@ impl Gas {
     }
     /// Expands or presses it without heat and without burning.
     pub fn slide(&self, from: &State, p: f64) -> State {
-        let mut t = from.t * (p / from.p).powf(from.total * R / from.cp);
+        let p = p.max(1.);
+        let mut t = from.t * (p / from.p.max(1.)).powf(from.total * R / from.cp);
         for _ in 0..30 {
             let s = self.frozen(from, t, p);
             let d = (s.s - from.s) / s.cp;
-            t *= (-d).exp();
+            t = (t * (-d).exp()).max(1.);
             if d.abs() < 1e-10 {
                 break;
             }
@@ -416,6 +417,7 @@ impl Ideal {
 }
 
 pub fn rocket(gas: &Gas, mix: &Mix, pc: f64, areas: &[f64], near: Option<&State>) -> Ideal {
+    let pc = pc.max(1.);
     let chamber = gas.solve(mix, Hold::Hp(pc, mix.enthalpy), near);
     let at = |p: f64, near: &State| gas.solve(mix, Hold::Sp(p, chamber.s), Some(near));
     // Ratio of specific heats along the path, from two states that lie close.
@@ -437,17 +439,31 @@ pub fn rocket(gas: &Gas, mix: &Mix, pc: f64, areas: &[f64], near: Option<&State>
             break;
         }
     }
-    let flux = s.density() * (2. * (chamber.h - s.h)).sqrt();
+    let throat = s;
+    let flux = throat.density() * (2. * (chamber.h - throat.h).max(0.)).sqrt();
     let mut points = vec![];
     let mut lnp = (p * 0.4).ln();
-    let mut near = s;
+    let mut near = throat.clone();
     // The slope of ln(area) against ln(p) follows from two rounds.
     let (mut before, mut slope): (Option<(f64, f64)>, f64) = (None, -0.5);
     for &area in areas {
-        loop {
+        if area <= 1. {
+            let speed = (2. * (chamber.h - throat.h).max(0.)).sqrt();
+            let g = gamma(&throat);
+            let mach = speed * (throat.density() / (g * throat.p)).sqrt();
+            points.push(Point {
+                area: 1.,
+                p: throat.p,
+                t: throat.t,
+                speed,
+                mach,
+            });
+            continue;
+        }
+        for step in 0..64 {
             let s = at(lnp.exp(), &near);
-            let speed = (2. * (chamber.h - s.h)).sqrt();
-            let here = flux / (s.density() * speed);
+            let speed = (2. * (chamber.h - s.h).max(0.)).sqrt();
+            let here = flux / (s.density() * speed).max(1e-12);
             if let Some((l, a)) = before
                 && (lnp - l).abs() > 1e-9
             {
@@ -455,7 +471,7 @@ pub fn rocket(gas: &Gas, mix: &Mix, pc: f64, areas: &[f64], near: Option<&State>
             }
             before = Some((lnp, here));
             let off = (area / here).ln();
-            if off.abs() < 1e-5 {
+            if off.abs() < 1e-5 || step == 63 {
                 let g = gamma(&s);
                 let mach = speed * (s.density() / (g * s.p)).sqrt();
                 points.push(Point {
@@ -477,5 +493,32 @@ pub fn rocket(gas: &Gas, mix: &Mix, pc: f64, areas: &[f64], near: Option<&State>
         cstar: pc / flux,
         chamber,
         points,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rocket_handles_unit_and_sub_unit_area_without_hanging() {
+        let gas = Gas::nasa();
+        let m = mix(&[(METHANE, 1.), (OXYGEN, 3.4)]);
+        let ideal = rocket(&gas, &m, 100e5, &[0.5, 1., 10.], None);
+        assert_eq!(ideal.points.len(), 3);
+        assert!((ideal.points[0].mach - 1.).abs() < 0.05);
+        assert!((ideal.points[1].mach - 1.).abs() < 0.05);
+        assert!(ideal.points[2].mach > 2. && ideal.points[2].speed.is_finite());
+    }
+
+    #[test]
+    fn slide_guards_non_positive_pressure() {
+        let gas = Gas::nasa();
+        let m = mix(&[(METHANE, 1.), (OXYGEN, 3.4)]);
+        let chamber = gas.solve(&m, Hold::Hp(50e5, m.enthalpy), None);
+        for p in [0., -100.] {
+            let s = gas.slide(&chamber, p);
+            assert!(s.t.is_finite() && s.t > 0. && s.p == 1.);
+        }
     }
 }

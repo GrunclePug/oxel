@@ -22,6 +22,10 @@ const RICHEST: f64 = 0.6;
 const LEANEST: f64 = 1.6;
 const N: usize = 21;
 
+/// Specific gas constant of dry air, J/(kg K), and reference temperature, K.
+const AIR_R: f64 = 287.;
+const ROOM: f64 = 298.15;
+
 /// What a perfect cycle makes of the fuel, for one compression ratio.
 #[derive(Clone, Debug)]
 pub struct Cycle {
@@ -40,27 +44,33 @@ impl Cycle {
             left: [0.; N],
             cp: [0.; N],
         };
+        let mut prev = None;
         for i in 0..N {
             let air = RICHEST + (LEANEST - RICHEST) * i as f64 / (N - 1) as f64;
             let m = mix(&[(PETROL, 1.), (AIR, air * FULL)]);
             // Fresh charge: compressed without heat, then burnt in no time.
             let (r, t1, p1) = (R / 29.6, 330., 0.9e5);
             let cv = r / SQUEEZE;
-            let u1 = m.enthalpy - r * 298.15 + cv * (t1 - 298.15);
+            let u1 = m.enthalpy - r * ROOM + cv * (t1 - ROOM);
             let u2 = u1 + cv * t1 * (ratio.powf(SQUEEZE) - 1.);
             let v1 = r * t1 / p1;
-            let burnt = gas.solve(&m, Hold::Uv(ratio / v1, u2), None);
+            let burnt = gas.solve(&m, Hold::Uv(ratio / v1, u2), prev.as_ref());
             // Expands in equilibrium back to the first volume.
             let mut p = burnt.p / ratio.powf(1.22);
             let mut end = gas.solve(&m, Hold::Sp(p, burnt.s), Some(&burnt));
             for _ in 0..20 {
-                p *= (1. / v1 / end.density()).powf(1.2);
+                let off = 1. / v1 / end.density();
+                if (off - 1.).abs() < 1e-6 {
+                    break;
+                }
+                p *= off.powf(1.2);
                 end = gas.solve(&m, Hold::Sp(p, burnt.s), Some(&end));
             }
+            prev = Some(burnt);
             c.work[i] = (u1 - end.u()) * (1. + air * FULL) / HEAT;
-            let cold = gas.frozen(&end, 298.15, 1e5);
+            let cold = gas.frozen(&end, ROOM, 1e5);
             c.left[i] = end.u() + p1 * v1 - cold.h;
-            c.cp[i] = (gas.frozen(&end, 1100., 1e5).h - cold.h) / (1100. - 298.15);
+            c.cp[i] = (gas.frozen(&end, 1100., 1e5).h - cold.h) / (1100. - ROOM);
         }
         c
     }
@@ -189,7 +199,7 @@ impl Make {
                 high = open.p / outside;
             }
         }
-        let full = outside / (287. * open.warmed()).sqrt() * through(open.p / outside);
+        let full = outside / (AIR_R * open.warmed()).sqrt() * through(open.p / outside);
         self.throttle = open.at(&self, speed).air / full;
         self
     }
@@ -200,7 +210,7 @@ impl Make {
         let [share, from] = self.chokes;
         let past = 1. - share * (n - from).max(0.).powi(2);
         let held = (FILL[0] + FILL[1] * n) * past.max(0.) * p - STAYS * back;
-        held.max(0.) * self.size / (2. * 287. * t)
+        held.max(0.) * self.size / (2. * AIR_R * t)
     }
     /// The whole law at one speed, with the pressures before and behind the
     /// cylinders and the temperature of the metal.
@@ -220,13 +230,23 @@ impl Make {
         let work = (KEPT[0] - KEPT[1] * slow) * perfect;
         let lost = perfect - work;
         let walls = heat * ratio.min(1.) * (WALLS[0] * slow).min(0.6);
-        let burnt = fires * Cycle::read(&self.cycle.left, ratio);
-        let left = burnt + (lost - walls + pump) / charge.max(1e-12);
+        let cp = Cycle::read(&self.cycle.cp, ratio);
+        let warm = metal.max(ROOM);
+        let trapped = STAYS * back * self.size / (2. * AIR_R * warm);
+        let cold = warm + (pump.max(0.) / charge.max(trapped) / cp).min(100.);
+        let exhaust = if fires > 0. && charge > 1e-6 {
+            let full_left = Cycle::read(&self.cycle.left, ratio);
+            let raw = ROOM + (fires * full_left + (lost - walls + pump) / charge) / cp;
+            let capped = raw.clamp(warm, ROOM + 2. * full_left / cp);
+            cold + fires * (capped - cold)
+        } else {
+            cold
+        };
         Made {
             torque: (work - rub - pump) / (2. * PI),
             fuel: fuel * turns,
             air: air * turns,
-            exhaust: 298.15 + left / Cycle::read(&self.cycle.cp, ratio),
+            exhaust,
             coolant: (walls + rub) * turns,
         }
     }
@@ -359,7 +379,8 @@ impl Motor {
         if self.pedal.gas <= 0. {
             burns *= 1. - past(1.8 * make.idle, 2.2 * make.idle);
         }
-        let burns = if self.fires { burns } else { 0. };
+        let fires = self.fires && speed > 0.;
+        let burns = if fires { burns } else { 0. };
         let air = make.breath(self.p, self.warmed(), self.air.pressure, turned);
         let mut made = make.make(
             Charge {
@@ -372,8 +393,8 @@ impl Motor {
             self.metal,
             turned,
         );
-        // At rest friction holds and does not push.
-        made.torque = if self.fires {
+        // At rest friction holds and does not push, and turning backwards resists.
+        made.torque = if fires {
             made.torque
         } else {
             made.torque * (speed / 2.).clamp(-1., 1.)
@@ -418,11 +439,12 @@ impl Motor {
         // kg/s that the cylinders draw: `gains * p - keeps`.
         let turns = turned / (2. * PI);
         let gains = turns
-            * (make.breath(2e5, t, outside, turned) - make.breath(1e5, t, outside, turned))
-            / 1e5;
-        let keeps = gains * 1e5 - turns * make.breath(1e5, t, outside, turned);
-        let k = 287. * t / make.manifold * dt;
-        let lets = k * open * outside / (287. * t).sqrt();
+            * (make.breath(2. * outside, t, outside, turned)
+                - make.breath(outside, t, outside, turned))
+            / outside;
+        let keeps = gains * outside - turns * make.breath(outside, t, outside, turned);
+        let k = AIR_R * t / make.manifold * dt;
+        let lets = k * open * outside / (AIR_R * t).sqrt();
         self.p = settle(self.p, outside, lets, k * gains, k * keeps);
         let made = self.at(make, speed);
         let open = ((self.metal - WARM + 5.) / 10.).clamp(0.02, 1.);
@@ -434,16 +456,28 @@ impl Motor {
     /// The speed after `dt` seconds of a crank that turns nothing but `load`, in
     /// N m at a speed.
     pub fn turn(&self, make: &Make, speed: f64, load: impl Fn(f64) -> f64, dt: f64) -> f64 {
+        if dt <= 0. || !dt.is_finite() {
+            return speed;
+        }
         let off = |w: f64| make.inertia * (w - speed) / dt - self.torque(make, w) + load(w);
         let (mut low, mut high) = (speed - 1., speed + 1.);
         let (mut under, mut over) = (off(low), off(high));
-        while under > 0. {
+        for _ in 0..60 {
+            if under <= 0. {
+                break;
+            }
             low -= 2. * (speed - low);
             under = off(low);
         }
-        while over < 0. {
+        for _ in 0..60 {
+            if over >= 0. {
+                break;
+            }
             high += 2. * (high - speed);
             over = off(high);
+        }
+        if !(under <= 0. && over >= 0.) {
+            return speed;
         }
         // Where a straight line between both crosses 0. The side that stays twice
         // counts half, or it would stay for good.
@@ -714,5 +748,66 @@ mod tests {
         near(fill[1], FILL[1], 1e-3);
         near(walls[0].exp(), WALLS[0], 1e-3);
         near(walls[1], WALLS[1], 1e-3);
+    }
+
+    #[test]
+    fn cold_oil_turn_never_panics_and_guards_non_positive_dt() {
+        let make = Make::v6(&Gas::nasa());
+        let cold = Air::earth(101_325., 233., 0.);
+        let mut motor = Motor::running(cold);
+        motor.metal = 233.;
+        motor.p = 0.2 * cold.pressure;
+        // Large dt with cold oil and firing motor must converge cleanly without panicking.
+        let next = motor.turn(&make, rpm(800.), |_| 200., 2.);
+        assert!(next.is_finite(), "non-finite speed: {next}");
+        assert!(motor.torque(&make, -100.) > 0.);
+        assert_eq!(motor.turn(&make, rpm(800.), |_| 0., 0.), rpm(800.));
+        assert_eq!(motor.turn(&make, rpm(800.), |_| 0., -0.1), rpm(800.));
+        assert_eq!(motor.turn(&make, rpm(800.), |_| 0., f64::NAN), rpm(800.));
+    }
+
+    #[test]
+    fn fuel_cut_and_coasting_exhaust_stays_physical() {
+        let make = Make::v6(&Gas::nasa());
+        let dry = make.burning(0., 1., 0.3e5, rpm(2000.));
+        assert!(
+            dry.exhaust.is_finite() && dry.exhaust < 600. && dry.exhaust >= 298.,
+            "unexpected fuel-cut exhaust: {}",
+            dry.exhaust
+        );
+        let day = Air::default();
+        let mut motor = Motor::running(day);
+        let coast = Pedal {
+            gas: 0.,
+            on: true,
+            starter: false,
+        };
+        let mut made = Made::default();
+        for _ in 0..120 {
+            made = motor.step(&make, coast, day, rpm(5000.), 1. / 60.);
+        }
+        assert!(
+            made.exhaust.is_finite() && made.exhaust < 600. && made.exhaust >= 298.,
+            "5000 rpm coasting exhaust exploded: {}",
+            made.exhaust
+        );
+    }
+
+    #[test]
+    fn high_ambient_pressure_manifold_draws_air() {
+        let make = Make::v6(&Gas::nasa());
+        let dense = Air::earth(20e5, 300., 0.);
+        let mut motor = Motor::running(dense);
+        let pedal = Pedal {
+            gas: 0.5,
+            on: true,
+            starter: false,
+        };
+        let mut made = Made::default();
+        for _ in 0..120 {
+            made = motor.step(&make, pedal, dense, rpm(2000.), 1. / 60.);
+        }
+        assert!(motor.p < dense.pressure && motor.p > 0.1 * dense.pressure);
+        assert!(made.air > 0. && made.torque > 0.);
     }
 }

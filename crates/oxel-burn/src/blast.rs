@@ -19,8 +19,28 @@ pub struct Blast {
 keep!(Blast { from, way, plume });
 impl Blend for Blast {
     fn blend(&self, to: &Self, s: f64) -> Self {
-        let way: Vec3 = std::array::from_fn(|i| self.way[i] + (to.way[i] - self.way[i]) * s);
-        let long = size(way).max(1e-9);
+        let mut way: Vec3 = std::array::from_fn(|i| self.way[i] + (to.way[i] - self.way[i]) * s);
+        let mut long = size(way);
+        if long < 1e-6 {
+            let pick = if self.way[0].abs() < 0.5 {
+                [1., 0., 0.]
+            } else {
+                [0., 1., 0.]
+            };
+            let perp = [
+                self.way[1] * pick[2] - self.way[2] * pick[1],
+                self.way[2] * pick[0] - self.way[0] * pick[2],
+                self.way[0] * pick[1] - self.way[1] * pick[0],
+            ];
+            let p_len = size(perp);
+            if p_len > 1e-9 {
+                way = perp;
+                long = p_len;
+            } else {
+                way = [0., 1., 0.];
+                long = 1.;
+            }
+        }
         let by = to.from.relative_to(self.from).map(|v| v * s);
         Self {
             from: self.from.translated(by),
@@ -126,6 +146,9 @@ pub struct Reach {
     rises: f64,
     /// m from the middle where it presses half as hard.
     half: f64,
+    /// Pa in the middle on level ground, and nozzle exit area in m².
+    top: f64,
+    exit_area: f64,
     fan: Fan,
 }
 /// kg/m³ of the air that whatever flies here reckons with.
@@ -142,29 +165,29 @@ impl Reach {
     /// rough, both in m. A shear below `least` in Pa counts as none.
     pub fn new(blast: &Blast, away: f64, air: &Air, grain: f64, least: f64) -> Self {
         let away = away.max(0.1);
-        let (height, fan) = if blast.plume.force > 0. {
+        let (height, half, fan) = if blast.plume.force > 0. {
             let f = blast.plume.below(away, air, grain);
-            (f.height, Fan::new(&f, least))
-        } else {
-            (away, Fan::none())
-        };
-        let press = |r: f64| fan.some(r, |t| [t.p])[0];
-        let (mut half, mut high) = (0., fan.reach);
-        for _ in 0..12 {
-            let m = 0.5 * (half + high);
-            if press(m) > 0.5 * press(0.) {
-                half = m;
+            let fan = Fan::new(&f, least);
+            let half = if fan.reach > 0. {
+                (f.height * (2.0_f64.powf(2. / f.narrow) - 1.).max(0.).sqrt()).min(fan.reach)
             } else {
-                high = m;
-            }
-        }
+                0.
+            };
+            (f.height, half, fan)
+        } else {
+            (away, 0., Fan::none())
+        };
+        let top = fan.some(0., |t| [t.p])[0];
+        let exit_area = (0.25 * PI * blast.plume.exit * blast.plume.exit).max(1e-9);
         Self {
             blast: *blast,
             away,
             height,
             up: [0., 1., 0.],
             rises: 0.,
-            half: high,
+            half,
+            top,
+            exit_area,
             fan,
         }
     }
@@ -180,7 +203,7 @@ impl Reach {
     }
     /// Pa in the middle, on the ground.
     pub fn top(&self) -> f64 {
-        self.fan.touch(0.).p
+        self.top
     }
     /// The touch by distance on level ground.
     pub fn touch(&self, r: f64) -> Touch {
@@ -217,15 +240,22 @@ impl Reach {
         let hit = place.relative_to(self.blast.from.translated(way.map(|v| v * self.away)));
         let above = (dot(hit, up) - self.rises).max(0.);
         // Down in the jet, until the ground turns it.
-        let down = self.seen(place).map_or(0., |(ray, far)| {
-            let grown = self.height / far;
-            let out = size(std::array::from_fn(|i| ray[i] - way[i] * far));
-            let fades = (-(out * grown / self.half).powi(2)).exp2();
-            let p = self.top() * fades;
-            let exit = 0.25 * PI * self.blast.plume.exit.powi(2);
-            let push = (p * grown * grown).min(self.blast.plume.force / exit.max(1e-9));
-            (2. * push / PLAIN).sqrt() * -(-above / (0.1 * self.away)).exp_m1()
-        });
+        let down = if above <= 0. || self.half <= 0. {
+            0.
+        } else {
+            self.seen(place).map_or(0., |(ray, far)| {
+                let grown = self.height / far;
+                let out = size(std::array::from_fn(|i| ray[i] - way[i] * far));
+                let span = out * grown / self.half;
+                if span > f64::from(5) {
+                    return 0.;
+                }
+                let fades = (-(span * span)).exp2();
+                let p = self.top * fades;
+                let push = (p * grown * grown).min(self.blast.plume.force / self.exit_area);
+                (2. * push / PLAIN).sqrt() * -(-above / (0.1 * self.away)).exp_m1()
+            })
+        };
         // Outwards from where it meets the ground, also beside the nozzle and over it.
         let (mut outwards, mut sinks) = (0., 0.);
         let mut slide = [0.; 3];
@@ -239,10 +269,13 @@ impl Reach {
                 let last = edge.min(0.999 * self.fan.reach);
                 let [speed, dense] = self.fan.some(last, |t| [t.speed, t.dense]);
                 let fast = speed * (dense / PLAIN).sqrt() * (last / edge);
-                let high = above.max(1e-3) / (0.09 * run + 0.01 * self.away);
-                let profile = 1.48 * high.powf(1. / 7.) * (1. - (0.77 * high).tanh());
-                outwards = fast * profile.min(1.) / run;
-                sinks = fast * TAKES_IN * -(-0.3 * high * high).exp_m1() * run / run.hypot(above);
+                if fast >= 0.01 {
+                    let high = above.max(1e-3) / (0.09 * run + 0.01 * self.away);
+                    let profile = 1.48 * high.powf(1. / 7.) * (1. - (0.77 * high).tanh());
+                    outwards = fast * profile.min(1.) / run;
+                    sinks =
+                        fast * TAKES_IN * -(-0.3 * high * high).exp_m1() * run / run.hypot(above);
+                }
             }
         }
         std::array::from_fn(|i| way[i] * down + slide[i] * outwards - up[i] * sinks)
@@ -262,7 +295,7 @@ impl Reach {
         let Some((ray, far)) = self.seen(place) else {
             return 0.;
         };
-        let grown = self.height / far;
+        let grown = (self.height / far).min(f64::from(5));
         let out = size(std::array::from_fn(|i| ray[i] - self.blast.way[i] * far));
         let [p] = self.fan.some(DENTS.sqrt() * out * grown, |t| [t.p]);
         let tilt = (-ray[1] / far).max(0.);
@@ -277,7 +310,7 @@ impl Reach {
             return Load::default();
         }
         // Far from the nozzle every section looks the same.
-        let grown = self.height / far;
+        let grown = (self.height / far).min(f64::from(5));
         let out = size(std::array::from_fn(|i| ray[i] - self.blast.way[i] * far));
         // A tilted surface catches less of it, and the gas runs down along it.
         let slide: Vec3 = std::array::from_fn(|i| ray[i] + up[i] * meets);
@@ -424,5 +457,36 @@ mod tests {
         let sum = on_plane(tilt, &Air::earth(0., 100., 0.));
         let into = -(sum[0] * tilt.sin() + sum[1] * tilt.cos());
         assert!((into / (12e3 * tilt.cos()) - 1.).abs() < 0.05, "{into}");
+    }
+
+    #[test]
+    fn blend_opposite_vectors_stays_unit_length() {
+        let a = Blast {
+            from: Location::default(),
+            way: [0., -1., 0.],
+            plume: PLUME,
+        };
+        let b = Blast {
+            way: [0., 1., 0.],
+            ..a
+        };
+        let mid = a.blend(&b, 0.5);
+        assert!((size(mid.way) - 1.).abs() < 1e-12, "way={:?}", mid.way);
+        assert!(dot(mid.way, a.way).abs() < 1e-12);
+    }
+
+    #[test]
+    fn near_nozzle_load_and_dents_are_capped() {
+        let blast = Blast {
+            from: Location::default().translated([0., 5., 0.]),
+            way: [0., -1., 0.],
+            plume: PLUME,
+        };
+        let reach = Reach::new(&blast, 5., &Air::default(), 1e-4, 0.01);
+        let close = Location::default().translated([0., 4.999, 0.]);
+        let load = reach.at(close, [0., 1., 0.]);
+        let dent = reach.dents(close);
+        assert!(load.p.is_finite() && load.p <= 25.01 * reach.top());
+        assert!(dent.is_finite() && dent <= 25.01 * DENTS * reach.top());
     }
 }

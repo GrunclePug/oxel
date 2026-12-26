@@ -146,6 +146,9 @@ impl Rings {
     /// Blows for `dt` seconds from a height above the untouched ground. Returns
     /// the kg that left and the force on the rings.
     pub fn step(&mut self, plume: &Plume, height: f64, air: &Air, dt: f64) -> [f64; 2] {
+        if self.depth.is_empty() {
+            return [0., 0.];
+        }
         let soil = self.soil;
         let f: Footprint = plume.below(height + self.depth[0], air, soil.grain);
         let [mut lifted, mut force] = [0.; 2];
@@ -174,6 +177,9 @@ impl Rings {
     }
     /// Lets slopes steeper than `steepest` (rise over run) slide.
     pub fn slide(&mut self, steepest: f64) {
+        if self.depth.len() < 2 {
+            return;
+        }
         let limit = steepest * self.width;
         for _ in 0..40 {
             let mut still = true;
@@ -201,14 +207,28 @@ const ANGULAR: f64 = 1.5;
 /// Speed of a grain of `size` m and `density` kg/m³ that starts at rest at
 /// `from` metres from the middle and is blown out to `to`.
 pub fn fling(f: &Footprint, size: f64, density: f64, from: f64, to: f64) -> f64 {
-    let (mut r, mut v) = (from, 1.);
-    while r < to {
+    if size <= 0. || density <= 0. || from >= to {
+        return 0.;
+    }
+    let (mut r, mut v) = (from.max(0.), 1.);
+    for _ in 0..100_000 {
+        if r >= to {
+            break;
+        }
         let k = f.touch(r);
         let gap = k.speed - v;
         // Drag of a ball in thin fast gas is 2 times its section.
         let push = 1.5 * ANGULAR * k.dense * gap * gap.abs() / (density * size);
-        let dt = (0.02 / v).min(0.05 * v.max(10.) / push.abs().max(1.));
-        v += push * dt;
+        let dt = (0.02 / v.max(1e-3)).min(0.05 * v.max(10.) / push.abs().max(1.));
+        v = if push >= 0. {
+            (v + push * dt).min(k.speed.max(v))
+        } else {
+            (v + push * dt).max(k.speed.max(0.))
+        };
+        if v <= 1e-3 && k.speed <= 1e-3 {
+            return k.speed.max(0.);
+        }
+        v = v.max(1e-3);
         r += v * dt;
     }
     v
@@ -248,6 +268,28 @@ mod tests {
             k.depth
                 .windows(2)
                 .all(|w| (w[0] - w[1]).abs() <= 0.6 * 0.01 * 1.01)
+        );
+    }
+
+    #[test]
+    fn empty_and_single_rings_do_not_panic() {
+        let plume = Plume::pipe(0.05, 100., 1.4, &Air::default());
+        let mut empty = Rings::new(MOON, 1.62, 0.1, 0);
+        assert_eq!(empty.step(&plume, 5., &Air::default(), 0.1), [0., 0.]);
+        empty.slide(0.6);
+        let mut one = Rings::new(MOON, 1.62, 0.1, 1);
+        let _ = one.step(&plume, 5., &Air::default(), 0.1);
+        one.slide(0.6);
+    }
+
+    #[test]
+    fn fling_handles_slow_and_zero_gas_without_exploding() {
+        let air = Air::default();
+        let gentle = Plume::pipe(0.05, 0.5, 1.4, &air).below(5., &air, MOON.grain);
+        let v = fling(&gentle, 30e-6, 3000., 0.5, 2.);
+        assert!(
+            v.is_finite() && (0.0..=2.).contains(&v),
+            "slow gas flung at {v}"
         );
     }
 }

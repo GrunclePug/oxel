@@ -206,6 +206,8 @@ pub struct Drive {
     /// Seconds since the last shift, and the gear that was in before.
     since: f64,
     left: i32,
+    /// Smooth lockup clutch engagement, 0 to 1.
+    lock: f64,
     /// Mean speed of the wheels that the last step reckoned with, and how far the
     /// crank goes along with each rad/s that they have more.
     saw: f64,
@@ -223,6 +225,7 @@ impl Drive {
             locked: false,
             since: 0.,
             left: 0,
+            lock: 0.,
             saw: 0.,
             tied: 0.,
             made: Made::default(),
@@ -303,11 +306,11 @@ impl Drive {
         // Where the wheels push, what the gears lose helps to hold.
         let kept = |torque: f64, share: f64| if torque > 0. { share } else { 1. / share };
         // What the crank gives and what comes out behind the gears.
-        let locked = self.locked;
+        let lock = self.lock;
         let bears = feel.bears / ratio.abs().max(1e-3);
         let through = |crank: f64, out: f64| {
-            let held = if locked {
-                (coupling.grip[0] * (crank - out)).clamp(-coupling.grip[1], coupling.grip[1])
+            let held = if lock > 0. {
+                lock * (coupling.grip[0] * (crank - out)).clamp(-coupling.grip[1], coupling.grip[1])
             } else {
                 0.
             };
@@ -353,7 +356,7 @@ impl Drive {
         }
     }
     fn shift(&mut self, gears: &Gears, lever: Lever, gas: f64, low: bool, wheels: f64, dt: f64) {
-        self.since += dt;
+        self.since += dt.max(0.);
         let was = self.gear;
         let up = gears.shifts[0] + (gears.shifts[1] - gears.shifts[0]) * gas.clamp(0., 1.);
         let turns = |gear: i32| wheels * gears.ratio(gear, low);
@@ -365,7 +368,13 @@ impl Drive {
             Lever::Drive if was < 1 => (1..last).find(|&g| turns(g) < up).unwrap_or(last),
             Lever::Drive if self.since < 0.5_f64.max(2. * gears.takes) => was,
             Lever::Drive if turns(was) > up => (was + 1).min(last),
-            Lever::Drive if turns(was) < gears.drops * up => (was - 1).max(1),
+            Lever::Drive if turns(was) < gears.drops * up => {
+                if gas > gears.coupling.opens {
+                    (1..was).find(|&g| turns(g) < up).unwrap_or(was)
+                } else {
+                    (was - 1).max(1)
+                }
+            }
             Lever::Drive => was,
         };
         if self.gear != was {
@@ -382,6 +391,17 @@ impl Drive {
                 gears.takes.max(0.4)
             };
         self.locked = self.gear >= from && settled && out > fast && !eager;
+        if self.gear < 1 || gears.cuts {
+            self.lock = if self.locked && self.gear >= 1 {
+                1.
+            } else {
+                0.
+            };
+        } else {
+            let aim = if self.locked { 1. } else { 0. };
+            let step = (dt / 1e-1).max(0.);
+            self.lock += (aim - self.lock).clamp(-step, step);
+        }
     }
 }
 
@@ -441,5 +461,159 @@ mod tests {
             assert!((now - last).abs() < 1.5, "{last} to {now}");
             last = now;
         }
+    }
+
+    #[test]
+    fn lockup_avoids_torque_spikes() {
+        let make = Make::v6(&crate::gas::Gas::nasa());
+        let gears = Gears::six(make.limit);
+        let air = Air::default();
+        let dt = 1. / 60.;
+        let (mass, wheel) = (2200., 0.367);
+        // Moderate-throttle lockup engagement must ramp without a sudden 2x jump.
+        let mut drive = Drive::running(&make, air);
+        let mut speed = 0.;
+        let mut was_locked = false;
+        let mut pre_lock: f64 = 0.;
+        let mut lock_ticks = 0usize;
+        let mut saw_lockup = false;
+        for _ in 0..60 * 10 {
+            let pull = drive.step(
+                &make,
+                &gears,
+                Lever::Drive,
+                0.4,
+                true,
+                false,
+                air,
+                speed / wheel,
+                dt,
+            );
+            if drive.locked && !was_locked {
+                lock_ticks = 20;
+                saw_lockup = true;
+            }
+            if lock_ticks > 0 {
+                assert!(
+                    pull.torque < 2. * pre_lock.max(500.),
+                    "lockup ramped from {pre_lock:.0} to {:.0} N m",
+                    pull.torque
+                );
+                lock_ticks -= 1;
+            } else if drive.gear > 1 {
+                pre_lock = pull.torque;
+            }
+            was_locked = drive.locked;
+            let soft = -pull.slope / (wheel * wheel) * dt / mass;
+            let push = pull.torque / wheel / (1. + soft);
+            let drag = 0.5 * 1.2 * 1.25 * speed * speed;
+            speed += (push - drag) * dt / mass;
+        }
+        assert!(saw_lockup, "expected lockup engagement");
+    }
+
+    #[test]
+    fn hard_throttle_kicks_down_multiple_gears() {
+        let make = Make::v6(&crate::gas::Gas::nasa());
+        let gears = Gears::six(make.limit);
+        let air = Air::default();
+        let mut drive = Drive::running(&make, air);
+        drive.gear = 6;
+        drive.since = 1.;
+        // 70 mph on 0.367 m wheels -> ~85 rad/s.
+        let wheels = 70. * 0.447_04 / 0.367;
+        drive.step(
+            &make,
+            &gears,
+            Lever::Drive,
+            1.,
+            true,
+            false,
+            air,
+            wheels,
+            1. / 60.,
+        );
+        assert!(
+            drive.gear <= 4,
+            "expected multi-gear kickdown from 6th, got gear {}",
+            drive.gear
+        );
+    }
+
+    #[test]
+    fn reverse_while_rolling_opens_lockup_immediately() {
+        let make = Make::v6(&crate::gas::Gas::nasa());
+        let gears = Gears::six(make.limit);
+        let air = Air::default();
+        let dt = 1. / 60.;
+        let mut drive = Drive::running(&make, air);
+        let wheels = 40.;
+        // Cruise in a locked forward gear.
+        for _ in 0..90 {
+            drive.step(
+                &make,
+                &gears,
+                Lever::Drive,
+                0.3,
+                true,
+                false,
+                air,
+                wheels,
+                dt,
+            );
+        }
+        assert!(drive.gear > 1 && drive.locked && drive.lock > 0.9);
+        let mut unlocked = drive;
+        unlocked.locked = false;
+        unlocked.lock = 0.;
+        // Selecting Reverse while rolling forward must open lockup on the same tick.
+        let first = drive.step(
+            &make,
+            &gears,
+            Lever::Reverse,
+            0.2,
+            true,
+            false,
+            air,
+            wheels,
+            dt,
+        );
+        let plain = unlocked.step(
+            &make,
+            &gears,
+            Lever::Reverse,
+            0.2,
+            true,
+            false,
+            air,
+            wheels,
+            dt,
+        );
+        assert_eq!(drive.gear, -1);
+        assert_eq!(drive.lock, 0.);
+        assert!(
+            (first.torque - plain.torque).abs() < 1e-6,
+            "locked reverse jolted: {:.1} vs {:.1} N m",
+            first.torque,
+            plain.torque
+        );
+        for _ in 0..10 {
+            drive.step(
+                &make,
+                &gears,
+                Lever::Reverse,
+                0.2,
+                true,
+                false,
+                air,
+                wheels,
+                dt,
+            );
+        }
+        assert!(
+            drive.crank > 0.9 * make.idle,
+            "engine nearly stalled at {:.0} rpm",
+            drive.crank * 30. / PI
+        );
     }
 }

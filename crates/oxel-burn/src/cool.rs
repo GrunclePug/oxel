@@ -125,13 +125,74 @@ pub fn cooling(d: &Design, e: &Engine, coolant: &Coolant) -> Cooling {
 /// K after `dt` seconds of the nozzle where its cooling ends, from `t` K. It only
 /// radiates, to both sides. Space is cold.
 pub(crate) fn skirt(d: &Design, e: &Engine, t: f64, dt: f64) -> f64 {
-    let [h, still] = if e.lit && e.jet.full >= d.cooled {
-        carries(d.nozzle, e.pc, &e.gas, d.cooled, t)
-    } else {
-        [0., 0.]
+    if dt <= 0. || t <= 0. {
+        return t;
+    }
+    if !(e.lit && e.jet.full >= d.cooled) {
+        // Exact solution of dT/dt = -(2 * DULL * RADIATES / SKIN) * T^4.
+        let cool = f64::from(6) * DULL * RADIATES * t.powi(3) * dt / SKIN;
+        return t / (1. + cool).cbrt();
+    }
+    let one = |t: f64, h: f64, still: f64, dt: f64| {
+        // Settled with the slope of what it radiates.
+        let glows = 2. * DULL * RADIATES * t.powi(3);
+        let k = dt / SKIN;
+        (t + k * (h * still + f64::from(3) * glows * t)) / (1. + k * (h + f64::from(4) * glows))
     };
-    // Settled with the slope of what it radiates.
+    let [h, still] = carries(d.nozzle, e.pc, &e.gas, d.cooled, t);
     let glows = 2. * DULL * RADIATES * t.powi(3);
-    let k = dt / SKIN;
-    (t + k * (h * still + 3. * glows * t)) / (1. + k * (h + 4. * glows))
+    let rate = dt / SKIN * (h + f64::from(4) * glows);
+    if rate <= 0.5 {
+        return one(t, h, still, dt);
+    }
+    let n = (2. * rate).ceil().min(1e4) as u32;
+    let sub = dt / f64::from(n);
+    let mut t = one(t, h, still, sub);
+    for _ in 1..n {
+        let [h, still] = carries(d.nozzle, e.pc, &e.gas, d.cooled, t);
+        t = one(t, h, still, sub);
+    }
+    t
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gas::{Gas, METHANE, OXYGEN};
+    use crate::table::Table;
+    use std::sync::Arc;
+
+    #[test]
+    fn unheated_skirt_cooling_is_step_size_invariant() {
+        let table = Arc::new(Table::pair(&Gas::nasa(), METHANE, OXYGEN));
+        let d = Design::liquid(table, 12e3, 10e5, 3., 60.);
+        let e = Engine::default();
+        let big = skirt(&d, &e, 1600., 60.);
+        let mut small = 1600.;
+        for _ in 0..60 * 60 {
+            small = skirt(&d, &e, small, 1. / 60.);
+        }
+        assert!((big - small).abs() < 1e-9, "big={big}, small={small}");
+        assert!(big < 1000., "skirt failed to cool on large dt: {big}");
+    }
+
+    #[test]
+    fn heated_skirt_large_dt_matches_small_steps() {
+        let table = Arc::new(Table::pair(&Gas::nasa(), METHANE, OXYGEN));
+        let d = Design::liquid(table.clone(), 12e3, 10e5, 3., 60.);
+        let mut e = Engine::default();
+        e.lit = true;
+        e.pc = d.pc;
+        e.gas = table.chamber(table.place(3., 1.), d.pc);
+        e.jet.full = d.nozzle.area;
+        let big = skirt(&d, &e, 700., 30.);
+        let mut small = 700.;
+        for _ in 0..30 * 60 {
+            small = skirt(&d, &e, small, 1. / 60.);
+        }
+        assert!(
+            (big - small).abs() < 10.,
+            "heated skirt large dt={big} diverged from small steps={small}"
+        );
+    }
 }
