@@ -60,9 +60,7 @@ pub fn straight(beam: f64, up: f64, water: f64, haze: f64, air: f64, level: f64)
     let m = path * air;
     let clean = (-0.0903 * m.powf(0.84) * (1. + m - m.powf(1.01))).exp();
     let gases = (-0.0127 * m.powf(0.26)).exp();
-    let x = 0.3 * path;
-    let ozone = 1. - 0.1611 * x * (1. + 139.48 * x).powf(-0.3035)
-        + 0.002715 * x / (1. + 0.044 * x + 0.0003 * x * x);
+    let ozone = ozone(0.3 * path);
     let y = water * path;
     let vapour = 1. - 2.4959 * y / ((1. + 79.034 * y).powf(0.6828) + 6.385 * y);
     let hazy = haze.powf(0.873) * (1. + haze - haze.powf(0.7088)) * path.powf(0.9108);
@@ -77,6 +75,12 @@ pub fn straight(beam: f64, up: f64, water: f64, haze: f64, air: f64, level: f64)
     // The sun sets bit by bit: it is half a degree wide.
     let seen = (up / 0.0093).min(1.);
     seen * (level * straight / (straight * up + sky)).min(beam * straight)
+}
+
+/// Share of the sunlight that gets through so much ozone, atm cm (Bird and Hulstrom 1981).
+fn ozone(x: f64) -> f64 {
+    let visible = 0.002715 * x / (1. + 0.044 * x + 0.0003 * x * x);
+    1. - 0.1611 * x * (1. + 139.48 * x).powf(-0.3035) - visible
 }
 
 /// Share of the clear sunlight that a sky lets through of which clouds cover
@@ -187,4 +191,21 @@ pub fn clean_air(mix: &Mix, p: f64, t: f64, wavelength: f64) -> f64 {
         .map(|(gas, share)| share * molecule(gas.molar, wavelength))
         .sum();
     each * p * AVOGADRO / (R * t)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Visible light and ultraviolet together, as Lacis and Hansen 1974 have them.
+    #[test]
+    fn ozone_takes_visible_light_too() {
+        for x in [1., 3., 5.] {
+            let visible = 0.02118 * x / (1. + 0.042 * x + 0.000323 * x * x);
+            let short = 1.082 * x / (1. + 138.6 * x).powf(0.805);
+            let takes = 1. - ozone(x);
+            let ratio = takes / (visible + short);
+            assert!((0.92..1.08).contains(&ratio), "{x}: {ratio}");
+        }
+    }
 }
