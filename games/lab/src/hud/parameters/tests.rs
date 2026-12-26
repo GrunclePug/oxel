@@ -1,8 +1,8 @@
 use super::{
-    super::tests::{Driver, Easel, SIZE, keep, key, tap, texts},
+    super::tests::{Driver, Easel, SIZE, frame, keep, key, tap, texts},
     *,
 };
-use egui::{Event, PointerButton};
+use egui::{Event, PointerButton, Shape};
 use std::path::PathBuf;
 
 /// A folder that is gone after the test.
@@ -397,9 +397,38 @@ fn a_configuration_of_an_older_version_says_what_is_gone() {
     let said = d.hud.menu.said.as_ref().expect("a message");
     assert_eq!(
         said.text,
-        "“last summer” is loaded. No longer there: gyration, pitch; gyration, roll; and 1 more."
+        "“last summer” is loaded. 3 settings are gone: gyration, pitch; gyration, roll; mass."
     );
     assert!(!said.good);
+    run(&mut d, vec![]);
+    assert_eq!(truth(&mut d, POWER), Value::Number(1.165e6));
+}
+/// A line too long for the menu ends in dots, not in the middle of a letter.
+#[test]
+fn a_long_message_ends_in_dots() {
+    let folder = Folder::new("dots");
+    let mut d = open(&folder);
+    for (text, dots) in [("Done.".to_owned(), false), ("Gone. ".repeat(40), true)] {
+        d.hud.menu.said = Some(Said::new(&text, true));
+        let out = frame(&mut d, vec![], SIZE);
+        let line = out.shapes.iter().find_map(|s| match &s.shape {
+            Shape::Text(line) if line.galley.text() == text => Some((
+                line.galley.elided,
+                s.clip_rect.contains_rect(line.visual_bounding_rect()),
+            )),
+            _ => None,
+        });
+        out.drop_without_applying_deltas();
+        assert_eq!(line, Some((dots, true)));
+    }
+}
+/// A script of an older version turns the boat up as far as it did.
+#[test]
+fn an_old_script_keeps_its_power() {
+    let mut d = Driver::on("lake");
+    let line = r#"{"tick":0,"set":{"boat/engine/power":582500,"boat/hull/mass":5000}}"#;
+    let event = serde_json::from_str(line).unwrap();
+    d.game.event(&mut d.field, &event).unwrap();
     run(&mut d, vec![]);
     assert_eq!(truth(&mut d, POWER), Value::Number(1.165e6));
 }

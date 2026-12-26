@@ -576,6 +576,7 @@ impl Game {
         }
         for (path, value) in e.set.iter().flatten() {
             let Some((path, times)) = moved(path, MOVED) else {
+                tuning::lost("The replay", path);
                 continue;
             };
             let order = match value {

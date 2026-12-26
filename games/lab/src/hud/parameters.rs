@@ -8,7 +8,7 @@ use crate::tuning::{self, Shelf};
 use anyhow::Context as _;
 use egui::{
     CursorIcon, EventFilter, Id, Modifiers, ScrollArea, TextEdit, UiBuilder,
-    text::{CCursor, CCursorRange},
+    text::{CCursor, CCursorRange, LayoutJob, TextWrapping},
 };
 use oxel_ground::systems::params::{Board, Configuration, Kind, Order, Row, Value};
 use std::{collections::BTreeSet, mem::take, ops::Range, path::PathBuf, sync::Arc};
@@ -141,14 +141,15 @@ fn crumbs(path: &str) -> String {
         .collect::<Vec<_>>()
         .join("  /  ")
 }
-/// The names of some parameters in few words: `mass; gyration; and 3 more`.
-fn shortly(paths: &[String]) -> String {
-    let name = |path: &String| path.rsplit('/').next().unwrap_or_default().to_owned();
-    let mut names: Vec<_> = paths.iter().take(2).map(name).collect();
-    if paths.len() > names.len() {
-        names.push(format!("and {} more", paths.len() - names.len()));
-    }
-    names.join("; ")
+/// Settings of an older version that are gone for good.
+fn lost(paths: &[String]) -> String {
+    let names: Vec<_> = paths.iter().filter_map(|p| p.rsplit('/').next()).collect();
+    let are = if names.len() == 1 {
+        "setting is"
+    } else {
+        "settings are"
+    };
+    format!("{} {are} gone: {}.", names.len(), names.join("; "))
 }
 /// A value without its unit.
 fn figure<P>(row: &Row<P>, value: &Value) -> String {
@@ -551,11 +552,12 @@ impl Menu {
             };
             text += &format!(" This game has no {first}{more}.");
         }
-        if !gone.is_empty() {
-            text += &format!(" No longer there: {}.", shortly(gone));
-        }
         if cut > 0 {
             text += &format!(" {cut} went to the end of their range.");
+        }
+        // Last, as this can be long.
+        if !gone.is_empty() {
+            text += &format!(" {}", lost(gone));
         }
         if add {
             self.current = None;
@@ -1294,16 +1296,20 @@ impl Menu {
             (self.tab, self.stale) = (Tab::Saved, true);
         }
         let Some(shelf) = &mut self.shelf else { return };
+        let less = match &saved.gone[..] {
+            [] => String::new(),
+            gone => format!(" {}", lost(gone)),
+        };
         if copy {
             let done = shelf.copy(k);
             if let Ok(name) = &done {
                 self.name.clone_from(name);
             }
             self.doomed = None;
-            self.say(done.map(|name| format!("“{name}” is a copy of it.")));
+            self.say(done.map(|name| format!("“{name}” is a copy of it.{less}")));
         } else if export {
             let done = shelf.export(k);
-            self.say(done.map(|file| format!("Written to {}", file.display())));
+            self.say(done.map(|file| format!("Written to {}.{less}", file.display())));
         } else if delete && doomed {
             let done = shelf.delete(k);
             self.doomed = None;
@@ -1338,15 +1344,17 @@ impl Menu {
         };
         let p = ui.painter();
         let room = wide - if before.is_some() { 60. } else { 0. };
-        let part = p.with_clip_rect(bounds(at.x, at.y - 10., room, 20.));
-        super::text(
-            &part,
-            at,
-            A::LEFT_CENTER,
-            text,
-            12.,
-            if *good { MINT } else { AMBER },
-        );
+        let color = if *good { MINT } else { AMBER };
+        let mut job = LayoutJob::simple_singleline(text.clone(), FontId::proportional(12.), color);
+        job.wrap = TextWrapping::truncate_at_width(room);
+        let line = p.layout_job(job);
+        let long = line.elided;
+        let r = A::LEFT_CENTER.anchor_size(at, line.size());
+        p.galley(r.min, line, color);
+        if long {
+            let id = Id::unique("message of the parameters");
+            ui.interact(r, id, Sense::hover()).on_hover_text(text);
+        }
         if let Some(before) = before {
             let b = bounds(at.x + wide - 52., at.y - 11., 52., 22.);
             if chip(ui, b, "undo", "Undo", false) {

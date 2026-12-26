@@ -488,10 +488,14 @@ pub fn open(file: &Path) -> Result<(Configuration, Vec<String>)> {
         .with_context(|| format!("{} is no configuration", file.display()))?;
     Ok(what.moved(MOVED))
 }
-/// Says on the terminal what of it is no longer there.
+/// Says on the terminal that a setting of an older version is gone for good.
+pub fn lost(whose: &str, path: &str) {
+    eprintln!("{whose}: {path}: there is no such parameter any more");
+}
+/// The same for all that a configuration lost.
 fn told(name: &str, (what, gone): (Configuration, Vec<String>)) -> Configuration {
     for path in gone {
-        eprintln!("Configuration {name:?}: {path}: there is no such parameter any more");
+        lost(&format!("Configuration {name:?}"), &path);
     }
     what
 }
