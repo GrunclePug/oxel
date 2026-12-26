@@ -17,9 +17,6 @@ pub struct Flume {
     flow: Flow,
 }
 
-/// Longest time in seconds for which the columns wait for each other, as in the game.
-const LONGEST: f64 = 1. / 60.;
-
 impl Flume {
     /// Bed and water level in metres at `[x, z]`, with the origin in one corner.
     /// The bed holds no water unless a rig gives the columns soil.
@@ -60,9 +57,10 @@ impl Flume {
             time -= self.step(time);
         }
     }
-    /// One step of at most `longest` seconds. Returns its length.
+    /// One step of at most `longest` seconds, and of no more than a tick, for which the
+    /// columns wait for each other in the game. Returns its length.
     pub fn step(&mut self, longest: f64) -> f64 {
-        let dt = longest.min(LONGEST);
+        let dt = longest.min(crate::pace::tick());
         let (flow, size) = (&mut self.flow, self.size);
         let ladder = Ladder::new(dt, flow.now());
         flow.follow(ladder);

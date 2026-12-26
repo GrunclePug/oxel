@@ -54,9 +54,13 @@ impl Row {
     fn moved(&self, i: usize) -> f64 {
         self.got[i] - self.got[USUAL]
     }
-    /// A law of bookkeeping has a bound and no value, so only the bound counts.
+    /// A law of bookkeeping has a bound and no value, so only the bound counts. What is
+    /// no finite number never holds.
     fn holds(&self, i: usize) -> bool {
-        self.hits(i) == self.hits(USUAL) && (self.must || self.moved(i).abs() <= self.slack())
+        self.got[i].is_finite()
+            && self.got[USUAL].is_finite()
+            && self.hits(i) == self.hits(USUAL)
+            && (self.must || self.moved(i).abs() <= self.slack())
     }
 }
 
@@ -68,6 +72,13 @@ pub struct Table {
     rigs: BTreeMap<String, RigRows>,
 }
 impl Table {
+    /// Every reading holds at all rates, and none misses at the usual one.
+    pub fn all_hold(&self) -> bool {
+        self.rigs
+            .values()
+            .flat_map(|(_, rows)| rows)
+            .all(|(_, row)| !row.misses && (0..RATES.len()).all(|i| row.holds(i)))
+    }
     /// Takes down the lines of the process that ran `RATES[i]`.
     pub fn add(&mut self, i: usize, lines: &str) {
         for said in lines
@@ -156,21 +167,24 @@ impl std::fmt::Display for Table {
             let [from, to] = around(|i| rows.iter().all(|r| r.1.holds(i)));
             // The reading that has gone furthest for what it may, and where.
             let far = |row: &Row, i: usize| {
-                if row.must {
+                let (moved, slack) = (row.moved(i).abs(), row.slack());
+                if moved == 0. || (row.must && row.holds(i)) {
                     0.
+                } else if row.must || slack <= 0. || !moved.is_finite() {
+                    f64::INFINITY
                 } else {
-                    row.moved(i).abs() / row.slack()
+                    moved / slack
                 }
             };
             let all = rows
                 .iter()
                 .flat_map(|r| (0..RATES.len()).map(move |i| (r, i)));
-            let odd = rows.iter().find_map(|r| {
-                (0..RATES.len())
-                    .find(|&i| r.1.must && !r.1.holds(i))
-                    .map(|i| (r, i))
+            // One that does not hold comes before all that do.
+            let rank = |(r, i): &(&(String, Row), usize)| (!r.1.holds(*i), far(&r.1, *i));
+            let worst = all.max_by(|a, b| {
+                let (a, b) = (rank(a), rank(b));
+                a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
             });
-            let worst = odd.or(all.max_by(|a, b| far(&a.0.1, a.1).total_cmp(&far(&b.0.1, b.1))));
             if let Some(((what, row), i)) = worst {
                 let [was, is] = [row.got[USUAL], row.got[i]].map(crate::short);
                 writeln!(
@@ -200,5 +214,78 @@ mod tests {
             shown.contains("| a/b | 1/240 | 1/60 | way | 1.0000 | 1.3000 at 1/30 |"),
             "{shown}"
         );
+    }
+
+    /// One rig over all rates, from the name, the range, whether it is a law, and what
+    /// was read at each rate.
+    type Said = (&'static str, [f64; 2], bool, [f64; RATES.len()]);
+    fn table(rows: &[Said]) -> Table {
+        let mut table = Table::default();
+        for i in 0..RATES.len() {
+            let readings: Vec<_> = rows
+                .iter()
+                .map(|(what, [low, high], must, got)| {
+                    let misses = !(*low..=*high).contains(&got[i]);
+                    json!([what, "m", got[i], low, high, must, misses])
+                })
+                .collect();
+            let said = json!({"rig": "a/b", "seconds": 1., "readings": readings});
+            table.add(i, &said.to_string());
+        }
+        table
+    }
+    fn same_but(usual: f64, at: usize, got: f64) -> [f64; RATES.len()] {
+        let mut all = [usual; RATES.len()];
+        all[at] = got;
+        all
+    }
+
+    #[test]
+    fn what_is_no_number_never_holds() {
+        // The law fails at the usual step too, so both are outside.
+        let bad = table(&[("lost", [0., 1.], true, same_but(2., 4, f64::NAN))]);
+        let row = &bad.rigs["a/b"].1[0].1;
+        assert!(!row.holds(4));
+        assert!(row.holds(5));
+        let bad = table(&[("lost", [0., 1.], true, same_but(2., USUAL, f64::NAN))]);
+        let row = &bad.rigs["a/b"].1[0].1;
+        assert!((0..RATES.len()).all(|i| !row.holds(i)));
+    }
+
+    #[test]
+    fn a_reading_that_stays_at_nothing_is_not_what_moves_most() {
+        let still = ("still", [0., 0.], false, [0.; RATES.len()]);
+        let way = ("way", [0.9, 1.1], false, same_but(1., 4, 1.05));
+        for rows in [[still, way], [way, still]] {
+            let table = table(&rows);
+            let shown = table.to_string();
+            assert!(
+                shown.contains("| a/b | 1/240 | 1/15 | way | 1.0000 | 1.0500 at 1/30 |"),
+                "{shown}"
+            );
+            assert!(table.all_hold());
+        }
+    }
+
+    #[test]
+    fn a_reading_that_leaves_its_range_is_blamed_before_one_that_moves_more() {
+        // It moves by a fifth of what it may, and the other by nine tenths.
+        let leaves = ("leaves", [0.9, 1.1], false, same_but(1.09, 4, 1.11));
+        let moves = ("moves", [0., 2.], false, same_but(1., 5, 1.45));
+        for rows in [[leaves, moves], [moves, leaves]] {
+            let table = table(&rows);
+            let shown = table.to_string();
+            assert!(
+                shown.contains("| a/b | 1/240 | 1/60 | leaves | 1.0900 | 1.1100 at 1/30 |"),
+                "{shown}"
+            );
+            assert!(!table.all_hold());
+        }
+    }
+
+    #[test]
+    fn a_miss_that_never_moves_does_not_hold() {
+        assert!(!table(&[("way", [0., 1.], false, [2.; RATES.len()])]).all_hold());
+        assert!(table(&[("way", [0., 1.], false, [0.5; RATES.len()])]).all_hold());
     }
 }

@@ -55,6 +55,7 @@ impl Rig {
             rig: *self,
             readings: bench.readings,
             curves: bench.curves,
+            absent: bench.absent,
             seconds: begin.elapsed().as_secs_f64(),
         }
     }
@@ -189,7 +190,11 @@ impl Reading {
     pub fn hits(&self) -> bool {
         self.range.contains(&self.got)
     }
+    /// A number that blew up is never a known gap.
     pub fn verdict(&self) -> Verdict {
+        if !self.got.is_finite() {
+            return Verdict::Miss;
+        }
         match (self.hits(), self.gap) {
             (true, None) => Verdict::Hit,
             (false, None) => Verdict::Miss,
@@ -202,7 +207,7 @@ impl Reading {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verdict {
     Hit,
-    /// Outside, and nobody has said so. Fails.
+    /// Outside and nobody has said so, or no finite number at all. Fails.
     Miss,
     /// Outside, and noted as a gap.
     Gap,
@@ -220,6 +225,8 @@ pub struct Report {
     pub rig: Rig,
     pub readings: Vec<Reading>,
     pub curves: Vec<Curve>,
+    /// What it compares with is not in this copy.
+    pub absent: bool,
     pub seconds: f64,
 }
 
@@ -272,5 +279,46 @@ impl std::fmt::Display for Report {
             )?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A reading that should lie between 1 and 2 and is noted as a gap.
+    fn noted(got: f64) -> Report {
+        let mut bench = Bench::default();
+        bench.within("way", "m", got, 1. ..=2.).gap("too long");
+        Report {
+            rig: Rig::new("a/b", "nobody", |_| ()),
+            readings: bench.readings,
+            curves: bench.curves,
+            absent: bench.absent,
+            seconds: 0.,
+        }
+    }
+
+    #[test]
+    fn a_number_that_blew_up_is_no_gap() {
+        for got in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let report = noted(got);
+            assert_eq!(report.readings[0].verdict(), Verdict::Miss, "{got}");
+            assert!(!report.passes(), "{got}");
+        }
+    }
+
+    #[test]
+    fn a_noted_gap_passes_while_it_misses() {
+        let report = noted(3.);
+        assert_eq!(report.readings[0].verdict(), Verdict::Gap);
+        assert!(report.passes());
+    }
+
+    #[test]
+    fn a_gap_that_closed_fails_until_its_note_is_gone() {
+        let report = noted(1.5);
+        assert_eq!(report.readings[0].verdict(), Verdict::Closed);
+        assert!(!report.passes());
     }
 }

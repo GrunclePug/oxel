@@ -1,23 +1,24 @@
 //! `oxel-validation [part of a name]... [--slow] [--list] [--step 1/144] [--steps]`
 //!
 //! Runs the rigs side by side and prints the scoreboard. Curves go to
-//! `target/captures/rigs/<rig>-<curve>.csv`. Ends with 1 when a rig fails.
+//! `target/captures/rigs/<rig>-<curve>.csv`. Ends with 1 when a rig fails, and with
+//! `--steps` also when a reading does not hold at one of the ticks.
 //!
 //! `--step` gives all worlds and laws another tick than 1/60 s. `--steps` runs
 //! everything at each of several ticks and prints how far each reading moves. A
 //! `!` stands where it is another result than at 1/60 s.
-use oxel_validation::{Report, Rig, steps};
+use oxel_validation::{Report, Rig, Verdict, steps};
 use std::{fmt::Write, process::Command, sync::Mutex, thread};
 
 fn main() -> std::process::ExitCode {
     let mut args: Vec<_> = std::env::args().skip(1).collect();
-    if let Some(at) = args.iter().position(|a| a == "--step") {
-        let Some(step) = args.get(at + 1).and_then(|s| seconds(s)) else {
-            eprintln!("--step takes a time in seconds, such as 1/144");
+    match take_step(&mut args) {
+        Ok(Some(step)) => oxel_validation::pace::set_tick(step),
+        Ok(None) => (),
+        Err(why) => {
+            eprintln!("{why}");
             return 2.into();
-        };
-        oxel_validation::pace::set_tick(step);
-        args.drain(at..at + 2);
+        }
     }
     let (flags, words): (Vec<_>, Vec<_>) = args.into_iter().partition(|a| a.starts_with("--"));
     let has = |flag: &str| flags.iter().any(|f| f == flag);
@@ -52,22 +53,19 @@ fn main() -> std::process::ExitCode {
     }
     if has("--lines") {
         // Whoever reads this has the ones that are done, even if the time is up.
-        side_by_side(&picked, |report| println!("{}", steps::line(report)));
-        return 0.into();
+        let reports = side_by_side(&picked, |report| println!("{}", steps::line(report)));
+        return u8::from(!reports.iter().all(Report::passes)).into();
     }
     let reports = side_by_side(&picked, |_| ());
     let folder = std::path::Path::new("target/captures/rigs");
     let (mut good, mut hits, mut gaps, mut total) = (0, 0, 0, 0);
     for report in &reports {
         print!("{report}");
-        good += usize::from(report.passes());
+        good += usize::from(report.passes() && !report.absent);
         total += report.readings.len();
-        hits += report.readings.iter().filter(|r| r.hits()).count();
-        gaps += report
-            .readings
-            .iter()
-            .filter(|r| r.verdict() == oxel_validation::Verdict::Gap)
-            .count();
+        let count = |v: Verdict| report.readings.iter().filter(|r| r.verdict() == v).count();
+        hits += count(Verdict::Hit);
+        gaps += count(Verdict::Gap);
         for c in &report.curves {
             let mut table = format!("{},{}\n", c.axes[0], c.axes[1]);
             for [x, y] in &c.points {
@@ -83,22 +81,62 @@ fn main() -> std::process::ExitCode {
                 .expect("the curves can be written");
         }
     }
+    let absent = reports.iter().filter(|r| r.absent).count();
+    let measured = reports.len() - absent;
+    let missing = if absent > 0 {
+        format!(", {absent} absent")
+    } else {
+        String::new()
+    };
     println!(
-        "\n{good} of {} rigs pass, {hits} of {total} readings hit, {gaps} known gaps",
-        reports.len()
+        "\n{good} of {measured} rigs pass{missing}, {hits} of {total} readings hit, {gaps} known gaps"
     );
-    u8::from(good < reports.len()).into()
+    u8::from(!reports.iter().all(Report::passes)).into()
+}
+
+/// Shortest and longest tick that a rig can be asked for, in seconds.
+const STEPS: std::ops::RangeInclusive<f64> = 1e-4..=1.;
+
+/// Takes `--step 1/144` or `--step=1/144` out of the arguments, and says what is wrong
+/// with it.
+fn take_step(args: &mut Vec<String>) -> Result<Option<f64>, String> {
+    let mut step = None;
+    while let Some(at) = args
+        .iter()
+        .position(|a| a == "--step" || a.starts_with("--step="))
+    {
+        if step.is_some() {
+            return Err("--step is there twice".into());
+        }
+        let flag = args.remove(at);
+        let text = match flag.split_once('=') {
+            Some((_, text)) => text.to_owned(),
+            None if at < args.len() => args.remove(at),
+            None => String::new(),
+        };
+        let time = seconds(&text).ok_or_else(|| {
+            format!("--step takes a time in seconds, such as 1/144, not {text:?}")
+        })?;
+        if !STEPS.contains(&time) {
+            return Err(format!(
+                "--step takes {} to {} s, not {text}",
+                STEPS.start(),
+                STEPS.end()
+            ));
+        }
+        step = Some(time);
+    }
+    Ok(step)
 }
 
 /// `1/144` or `0.01`.
 fn seconds(text: &str) -> Option<f64> {
     let (over, under) = text.split_once('/').unwrap_or((text, "1"));
-    let step = over.parse::<f64>().ok()? / under.parse::<f64>().ok()?;
-    (step > 0. && step.is_finite()).then_some(step)
+    Some(over.parse::<f64>().ok()? / under.parse::<f64>().ok()?)
 }
 
 fn at_all_steps(words: &[String], slow: bool) -> std::process::ExitCode {
-    let mut table = steps::Table::default();
+    let (mut table, mut failed) = (steps::Table::default(), false);
     for (i, rate) in steps::RATES.iter().enumerate() {
         let me = std::env::current_exe().expect("this program has a path");
         let step = format!("1/{rate}");
@@ -111,10 +149,11 @@ fn at_all_steps(words: &[String], slow: bool) -> std::process::ExitCode {
         let said = said.expect("this program starts again");
         eprint!("{}", String::from_utf8_lossy(&said.stderr));
         eprintln!("{step} s is done, {}", said.status);
+        failed |= !said.status.success();
         table.add(i, &String::from_utf8_lossy(&said.stdout));
     }
     print!("{table}");
-    0.into()
+    u8::from(failed || !table.all_hold()).into()
 }
 
 /// Measures rigs on threads of their own, as many as there are workers, in the order
@@ -149,4 +188,38 @@ fn side_by_side(rigs: &[&Rig], done: impl Fn(&Report) + Sync) -> Vec<Report> {
     });
     reports.sort_by_key(|&(i, _)| i);
     reports.into_iter().map(|(_, report)| report).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn take(args: &[&str]) -> (Result<Option<f64>, String>, Vec<String>) {
+        let mut args = args.iter().map(|a| (*a).to_owned()).collect();
+        (take_step(&mut args), args)
+    }
+
+    #[test]
+    fn a_step_is_taken_out_in_both_forms() {
+        for args in [
+            &["snow", "--step", "1/144", "--slow"][..],
+            &["snow", "--step=1/144", "--slow"],
+        ] {
+            let (step, rest) = take(args);
+            assert_eq!(step, Ok(Some(1. / 144.)));
+            assert_eq!(rest, ["snow", "--slow"]);
+        }
+        assert_eq!(take(&["--steps"]), (Ok(None), vec!["--steps".to_owned()]));
+    }
+
+    #[test]
+    fn a_step_that_no_rig_can_run_is_refused() {
+        for text in [
+            "1e-300", "1e300", "0", "-1", "NaN", "1/0", "0/0", "soon", "",
+        ] {
+            assert!(take(&["--step", text]).0.is_err(), "{text}");
+        }
+        assert!(take(&["--step"]).0.is_err());
+        assert!(take(&["--step", "0.01", "--step=0.01"]).0.is_err());
+    }
 }
