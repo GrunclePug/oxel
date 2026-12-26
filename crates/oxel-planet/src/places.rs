@@ -3,11 +3,12 @@
 use crate::land::{GLOBE, Land};
 use crate::sphere::RADIUS;
 use crate::store::{self, Progress, Step};
+use crate::tuning::Covering;
 use glam::DVec3;
 use oxel_ground::Location;
 use oxel_space::{Chart, ChartGround, Globe, Relief, Shape, direction};
 use std::io;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 
 /// The planet on which the places lie. Its coasts move whenever the laws of
 /// the globe change, and then the places have to be looked up again.
@@ -59,7 +60,27 @@ pub fn planet() -> io::Result<Arc<Land>> {
         return Ok(land.clone());
     }
     let land = Arc::new(Land::open_and_tell(SEED, &MAKING)?);
+    let covering = COVERING.lock().unwrap_or_else(PoisonError::into_inner);
+    land.cover(*covering);
+    MADE.get_or_init(|| land.clone());
+    drop(covering);
     Ok(known.insert(land).clone())
+}
+/// Once it is there, for whoever does not want to wait for it.
+static MADE: OnceLock<Arc<Land>> = OnceLock::new();
+static COVERING: LazyLock<Mutex<Covering>> = LazyLock::new(Mutex::default);
+/// Lets something else cover the planet of all places, also when it is not made yet. This
+/// never waits for it.
+pub fn cover(rule: Covering) {
+    let mut covering = COVERING.lock().unwrap_or_else(PoisonError::into_inner);
+    *covering = rule;
+    if let Some(land) = MADE.get() {
+        land.cover(rule);
+    }
+}
+/// What covers it now, or will once it is made.
+pub fn covering() -> Covering {
+    *COVERING.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Place {

@@ -27,6 +27,7 @@ use oxel_ground::{
         pieces::Pieces,
     },
 };
+use oxel_planet::{places, tuning::Covering};
 use std::{
     collections::{BTreeMap, HashSet, VecDeque},
     f64::consts::PI,
@@ -283,6 +284,9 @@ pub struct Field {
     exit: Tuned<Exit>,
     /// The clouds of any world.
     heaven: Tuned<weather::Tuning>,
+    /// What covers the planet, and what of that it has been told.
+    planet: Tuned<Covering>,
+    covered: u64,
     nature: Tuned<Nature>,
     /// Which news of `nature` the worlds have.
     weighed: u64,
@@ -351,6 +355,8 @@ impl Field {
             stale: true,
             exit: Tuned::default(),
             heaven: Tuned::default(),
+            planet: Tuned::default(),
+            covered: 0,
             nature: Tuned::default(),
             weighed: 0,
         };
@@ -768,6 +774,9 @@ impl Field {
     }
     /// Pass the held orders on to the world.
     pub fn obey(&mut self) {
+        if self.planet.news(&mut self.covered) {
+            places::cover(*self.planet);
+        }
         let Some(orders) = &self.orders else { return };
         // An experiment brings its own weather.
         if self.report.site.show.is_some() {
@@ -810,6 +819,7 @@ impl Params for Field {
             woods.params(to);
         }
         to.group("getting out", |to| self.exit.params(to));
+        to.group("planet", |to| self.planet.params(to));
         to.group("world", |to| self.nature.params(to));
     }
 }
@@ -1061,6 +1071,20 @@ mod tests {
             assert!((push - BRIEF_S).abs() < 1e-9 && hole > 1e-4, "{done:?}");
             assert!((hole / done[1][1] - 1.).abs() < 0.03, "{done:?}");
         }
+    }
+
+    /// Also before the planet is made, and on maps without it.
+    #[test]
+    fn the_snow_line_of_the_menu_reaches_the_planet() {
+        let mut field = grounds();
+        let line = Order::Set("planet/snow line".into(), Value::Number(-1500.));
+        assert_eq!(field.tune(&line), []);
+        field.command(vec![orders(false)]);
+        field.step(DT);
+        assert_eq!(places::covering().snow, -1500.);
+        assert_eq!(field.tune(&Order::Reset("planet".into())), []);
+        field.step(DT);
+        assert_eq!(places::covering(), Covering::default());
     }
 
     /// Also in a boat that is built after the order, on another map.
