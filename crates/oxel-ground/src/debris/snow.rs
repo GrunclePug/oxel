@@ -35,9 +35,10 @@ pub struct SnowDebrisParams {
     /// first of these depths in m up to the second. That one is an estimate too: with
     /// 25 cm a third of the powder of an 8 s drive still hung in the air after 400 s.
     pub ploughs_m: [f64; 2],
-    /// Friction speed of those gusts over the speed of the truck, or of a tread that
-    /// slips over the snow.
+    /// Friction speed of those gusts over the speed of the truck, and the share of
+    /// tyre slip speed that acts like a full-width chassis wake.
     pub gusts: f64,
+    pub slip_gust: f64,
     /// Share of the speed of such a tread that stirs the air behind the tyre.
     pub stirs: f64,
     /// Snow denser than this has bonded and stays, kg/m³.
@@ -51,13 +52,14 @@ impl SnowDebrisParams {
         crumbs_m: 0.004,
         grains_m: [1.4e-4, 1.8e-4],
         grain_density: 420.,
-        smokes: 1.,
+        smokes: 0.65,
         smokes_most: 0.55,
         lifted: 0.015,
         lifts_at: 20.,
         ploughs_m: [0.03, 0.048],
         gusts: 1. / 16.,
-        stirs: 0.15,
+        slip_gust: 0.45,
+        stirs: 0.08,
         bonded: 350.,
         gives: 0.2,
     };
@@ -69,8 +71,10 @@ impl SnowDebrisParams {
     /// `speed` m/s, its tread turns at `tread` and slips at `slip`, and the snow is
     /// `depth` m deep and drifts from a friction speed of `drifts_at` m/s.
     fn lifts(&self, [speed, tread, slip]: [f64; 3], depth: f64, drifts_at: f64) -> f64 {
-        // The air is stirred by both, which adds up as energy does.
-        let gusts = speed * speed + slip * slip;
+        // The tyre jet is narrower than the chassis wake, so slip contributes a
+        // fraction of the full-body gust energy.
+        let jet = self.slip_gust * slip;
+        let gusts = speed * speed + jet * jet;
         let above = (gusts - (drifts_at / self.gusts).powi(2)).max(0.);
         let [thin, most] = self.ploughs_m;
         let deep = (depth / thin).clamp(1., most / thin);
@@ -515,7 +519,7 @@ mod tests {
     #[test]
     fn a_tyre_that_spins_raises_powder_at_a_slow_speed() {
         let spins = lifted(0.3, -8., [4.5, 14., 9.5]);
-        assert!((0.01..1.).contains(&spins), "{spins} kg/s");
+        assert!((0.002..0.5).contains(&spins), "{spins} kg/s");
         assert_eq!(lifted(0.3, -8., [0.; 3]), 0.);
         assert_eq!(lifted(0.3, -8., [2., 2., 0.]), 0.);
         let faster = lifted(0.3, -8., [4.5, 18., 13.5]);
@@ -557,7 +561,7 @@ mod tests {
         };
         let [(dry, crystals), (wet, crumbs)] = [-10., 0.].map(thrown);
         assert!(
-            dry > 0.005 && wet == 0.,
+            dry > 0.003 && wet == 0.,
             "{dry} and {wet} kg hang in the air"
         );
         assert!(
