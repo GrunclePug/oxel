@@ -374,7 +374,8 @@ pub static MAPS: LazyLock<Vec<Map>> = LazyLock::new(|| {
             key: "hall",
             label: "Fixture hall",
             sites: fixtures(),
-            sun: sky(128., 42.),
+            // From behind the camera and beside it at nearly every experiment.
+            sun: sky(165., 32.),
             temperature: 15.,
             wind: wind(0., 0., 0.01),
             climate: climate([48.4, 2.6, 100.], 150.),
@@ -456,6 +457,21 @@ pub fn find(key: &str) -> Result<&'static Map> {
 mod tests {
     use super::*;
 
+    /// Whoever looks into the sun sees only outlines. A camera looks along `(sin, cos)` of its
+    /// yaw, and the azimuth of the sun counts the same way.
+    #[test]
+    fn hardly_an_experiment_stands_against_the_sun() {
+        let hall = find("hall").unwrap();
+        let sun = f64::from(hall.sun.azimuth).to_radians();
+        let against: Vec<_> = (hall.sites.iter().filter_map(|site| site.show))
+            .filter(|show| {
+                let look = (show.begin)().play.seen.view.yaw - sun;
+                look.cos() > 0.5
+            })
+            .map(|show| show.title)
+            .collect();
+        assert!(against.len() <= 2, "{against:?}");
+    }
     #[test]
     fn keys_are_unique_and_lead_back_to_their_entry() {
         for (i, map) in MAPS.iter().enumerate() {

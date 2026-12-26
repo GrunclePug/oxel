@@ -482,6 +482,19 @@ fn a_picture_of_the_menu() {
     }
 }
 
+#[test]
+fn the_look_of_the_hall_is_found_and_turned() {
+    let folder = Folder::new("hall");
+    let mut d = open(&folder);
+    const GLOW: &str = "hall/outline glow";
+    d.hud.menu.search("outline glow");
+    run(&mut d, vec![]);
+    assert!(shows(&mut d, "Outline glow"));
+    d.game.desk.set(GLOW, Value::Number(3.));
+    run(&mut d, vec![]);
+    assert_eq!(value(&d, GLOW), Value::Number(3.));
+    assert_eq!(d.game.desk.hall.outline_glow, 3.);
+}
 /// It rains by hand under any sky, on other maps too, and a configuration holds it.
 #[test]
 fn the_weather_is_found_turned_saved_and_added() {

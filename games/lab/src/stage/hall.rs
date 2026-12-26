@@ -43,7 +43,18 @@ pub struct Hall {
 }
 impl Hall {
     /// Everything but the experiment's own ground.
-    pub fn parts(&mut self, gpu: &Gpu, solids: &mut Solids, craft: &Shown) -> Vec<Part> {
+    pub fn parts(
+        &mut self,
+        gpu: &Gpu,
+        solids: &mut Solids,
+        craft: &Shown,
+        look: &Look,
+    ) -> Vec<Part> {
+        if self.look != *look {
+            // Every shape is made anew with it.
+            self.look.clone_from(look);
+            self.shown = None;
+        }
         let Some(seen) = &craft.exhibit else {
             return vec![];
         };

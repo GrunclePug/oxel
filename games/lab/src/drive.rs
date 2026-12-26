@@ -4,6 +4,7 @@ use crate::{
     field::Tunings,
     maps::{Map, Site},
     options::{Options, TOOLS, TYRES},
+    stage::hall,
     tuning::{Comfort, HOUR, Time, Weather},
     weather::{Outside, Passes},
 };
@@ -75,6 +76,8 @@ pub struct Desk {
     /// By hand, and how fast the time goes.
     pub weather: Tuned<Weather>,
     pub time: Tuned<Time>,
+    /// How experiments look.
+    pub hall: Tuned<hall::Look>,
     /// Goes up with each other day or hour that the player wants.
     skies: u32,
     /// What weather that passes is like.
@@ -154,6 +157,7 @@ impl Params for Desk {
         to.group("picture", |to| self.picture.params(to));
         to.group("weather", |to| self.weather.params(to));
         to.group("time", |to| self.time.params(to));
+        to.group("hall", |to| self.hall.params(to));
         self.comfort.params(to);
     }
 }
@@ -267,6 +271,7 @@ impl Desk {
             paused: false,
             weather: Tuned::new(Weather::of(opts.map)),
             time: Tuned::new(Time::of(site)),
+            hall: Tuned::default(),
             skies: 0,
             outside: None,
             reset: None,

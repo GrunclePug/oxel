@@ -88,7 +88,7 @@ pub struct Menu {
     board: Board,
     world: Option<Arc<crate::field::Tunings>>,
     /// Which state of those of the window is in it.
-    window: [u64; 4],
+    window: [u64; 5],
     lines: Vec<Line>,
     /// The lines are not those of now.
     stale: bool,
@@ -255,11 +255,12 @@ impl Menu {
             _ => true,
         };
         // The size of the panels has keys of its own.
-        let [picture, comfort, weather, time] = &mut self.window;
+        let [picture, comfort, weather, time, hall] = &mut self.window;
         let turned = d.picture.news(picture)
             | d.comfort.news(comfort)
             | d.weather.news(weather)
-            | d.time.news(time);
+            | d.time.news(time)
+            | d.hall.news(hall);
         if other || turned || self.board.rows.is_empty() {
             self.world.clone_from(&d.world);
             self.board = Board::default();

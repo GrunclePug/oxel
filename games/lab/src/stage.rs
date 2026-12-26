@@ -1,5 +1,5 @@
 //! The renderer, its look and all crafts, shared by the window and replays.
-mod hall;
+pub mod hall;
 
 use crate::{
     craft::{Card, FLEET, Shape, Shown, poles},
@@ -91,8 +91,7 @@ impl Cast {
             numbers.first().copied().unwrap_or_default()
         })
     }
-    /// `within` is the craft that the player looks out of with the eyes of whoever is there.
-    fn show(&mut self, gpu: &Gpu, crafts: &[Shown], poles: &[poles::Seen], within: Option<&Card>) {
+    fn show(&mut self, gpu: &Gpu, crafts: &[Shown], poles: &[poles::Seen], desk: &Desk) {
         let mut parts = self.poles.parts(gpu, &mut self.solids, poles);
         for (ci, craft) in crafts.iter().enumerate() {
             if let Some(i) = FLEET.iter().position(|card| card == craft.card) {
@@ -113,16 +112,17 @@ impl Cast {
                     ..*part
                 }));
             } else {
-                parts.extend(self.hall.parts(gpu, &mut self.solids, craft));
+                parts.extend(self.hall.parts(gpu, &mut self.solids, craft, &desk.hall));
             }
         }
         self.solids.show(parts);
+        let within = desk.in_a_head().then_some(desk.craft);
         self.people
             .show(&people(crafts, within).collect::<Vec<_>>());
     }
 }
-/// Everybody on foot, and then whoever sits in something. The head that the player looks out
-/// of would only be in the way.
+/// Everybody on foot, and then whoever sits in something. `within` is the craft that the
+/// player looks out of with the eyes of whoever is there. Their head would only be in the way.
 fn people(crafts: &[Shown], within: Option<&Card>) -> impl Iterator<Item = Look> {
     let first_person = move |craft: &Shown| within == Some(craft.card);
     let looks = crafts.iter().enumerate().filter_map(move |(ci, craft)| {
@@ -468,8 +468,7 @@ impl Stage {
             self.renderer.set_sun(gpu, report.map.sun);
             self.cast.poles.clear();
         }
-        let within = desk.in_a_head().then_some(desk.craft);
-        self.cast.show(gpu, crafts, &report.poles, within);
+        self.cast.show(gpu, crafts, &report.poles, desk);
         if let Some(seen) = woods {
             let cold = report.map.temperature < 1.;
             let moment = Moment {
