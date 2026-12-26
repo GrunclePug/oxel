@@ -3,9 +3,12 @@
 //! ```no_run
 //! # fn main() -> anyhow::Result<()> {
 //! # use oxel_coat::{*, draw::*, shapes::Mesh};
-//! # let (gpu, coat): (oxel_ground_render::Gpu, Coat) = unimplemented!();
+//! # use oxel_ground_render::{Actors, Gpu, Renderer};
+//! # let (gpu, renderer, coat): (Gpu, Renderer, Coat) = unimplemented!();
 //! # let (mesh, at): (Mesh, oxel_ground::Location) = unimplemented!();
 //! let mut coats = Coats::default();
+//! // Without its pipelines it draws nothing.
+//! coats.restyle(&renderer.kit(&gpu))?;
 //! let shape = coats.shape(&gpu, &mesh, coat.surface());
 //! let thing = coats.thing(&gpu, shape, Paint { colour: [0.3, 0.02, 0.02], rough: 0.3, metal: 0. });
 //! coats.show(&gpu, thing, &coat, at, [0., 0., 0., 1.]);

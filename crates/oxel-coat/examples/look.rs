@@ -8,12 +8,13 @@
 use anyhow::{Result, bail};
 use oxel_coat::{draw::*, shapes::Mesh as Form, *};
 use oxel_ground::{Column, Domain, Location, Material, Mesh, Particle};
-use oxel_ground_render::{Gpu, Renderer, Scene, Settings, Style, Sun, camera::Orbit, offscreen};
+use oxel_ground_render::{
+    Actors, Gpu, Renderer, Scene, Settings, Style, Sun, camera::Orbit, offscreen,
+};
 use oxel_systems::math::{X, Y, Z, compose, increment, norm, turn};
 use std::{path::PathBuf, sync::Arc};
 
 const SIZE: [u32; 2] = [1600, 900];
-const TICK: f64 = 1. / 60.;
 
 struct Take {
     form: Form,
@@ -25,6 +26,9 @@ struct Take {
     fastest: f64,
     rain: f64,
     seconds: f64,
+    /// Seconds of a step.
+    tick: f64,
+    sun: Sun,
     camera: [f64; 4],
 }
 
@@ -53,7 +57,12 @@ fn drum() -> Take {
         fastest: 55.,
         rain: 0.,
         seconds: 7.,
-        camera: [-0.95, 0.12, 1.9, 0.75],
+        tick: 1. / 60.,
+        sun: Sun {
+            azimuth: 75.,
+            elevation: 34.,
+        },
+        camera: [-0.8, 0.12, 1.5, 0.75],
     }
 }
 fn rain() -> Take {
@@ -77,8 +86,13 @@ fn rain() -> Take {
         },
         speeds_up: 0.,
         fastest: 0.,
-        rain: 25.,
-        seconds: 90.,
+        rain: 50.,
+        seconds: 40.,
+        tick: 1. / 30.,
+        sun: Sun {
+            azimuth: 60.,
+            elevation: 40.,
+        },
         camera: [0.5, 0.55, 1.25, 0.58],
     }
 }
@@ -87,7 +101,7 @@ fn rain() -> Take {
 #[derive(Default)]
 struct Flying(Vec<(Particle, f64)>);
 impl Flying {
-    fn throw(&mut self, pieces: &[Piece], ground: f64, seed: &mut u32) {
+    fn throw(&mut self, pieces: &[Piece], ground: f64, tick: f64, seed: &mut u32) {
         for p in pieces {
             *seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             let water = p.of(Stuff::Water);
@@ -100,10 +114,10 @@ impl Flying {
             // A lump is about as high as it was thick.
             let lump = f64::from(p.wide.max(0.003)) * 0.8;
             let flight = |v: Vec3| {
-                std::array::from_fn(|k| v[k] - if k == 1 { 9.81 * (TICK - p.when) } else { 0. })
+                std::array::from_fn(|k| v[k] - if k == 1 { 9.81 * (tick - p.when) } else { 0. })
             };
             let v = flight(p.velocity);
-            let rest = TICK - p.when;
+            let rest = tick - p.when;
             let at = Location::new(
                 p.at[0] + v[0] * rest,
                 p.at[1] + v[1] * rest,
@@ -136,13 +150,13 @@ impl Flying {
             }
         }
     }
-    fn fly(&mut self) {
+    fn fly(&mut self, tick: f64) {
         for (p, _) in &mut self.0 {
-            p.velocity[1] -= 9.81 * TICK;
-            p.position = p.position.translated(p.velocity.map(|v| v * TICK));
+            p.velocity[1] -= 9.81 * tick;
+            p.position = p.position.translated(p.velocity.map(|v| v * tick));
             p.pace = p.velocity.map(|v| v as f32);
-            p.age_s += TICK as f32;
-            p.orientation = compose(increment(p.angular_velocity, TICK), p.orientation);
+            p.age_s += tick as f32;
+            p.orientation = compose(increment(p.angular_velocity, tick), p.orientation);
         }
         self.0.retain(|(p, ground)| p.position.local[1] > *ground);
     }
@@ -154,11 +168,16 @@ fn main() -> Result<()> {
     let folder = PathBuf::from(args.next().unwrap_or_else(|| "target/captures/coat".into()));
     let name = args.next().unwrap_or_else(|| "drum".into());
     let frames: usize = args.next().map_or(Ok(8), |n| n.parse())?;
+    println!("begins");
     let mut take = match name.as_str() {
         "drum" => drum(),
         "rain" => rain(),
         other => bail!("no take {other:?}, only drum and rain"),
     };
+    let tick = take.tick;
+    let begin = std::time::Instant::now();
+    let at = |what: &str| println!("{:6.1} s: {what}", begin.elapsed().as_secs_f64());
+    at("laid");
     std::fs::create_dir_all(&folder)?;
     let world = Domain::new_empty(|[x, z]: [f64; 2]| Column {
         height: 0.02 * (0.7 * x).sin() * (0.5 * z).cos(),
@@ -167,16 +186,15 @@ fn main() -> Result<()> {
         ..Column::default()
     });
     let ground = world.sample(Location::new(0., 0., 0.)).height;
+    at("a world");
     let gpu = Gpu::new(&wgpu::Instance::default(), None)?;
     let format = wgpu::TextureFormat::Rgba8Unorm;
-    let sun = Sun {
-        azimuth: 235.,
-        elevation: 38.,
-    };
-    let mut renderer = Renderer::new(&gpu, SIZE, format, Style::natural(), sun, None)?;
+    let mut renderer = Renderer::new(&gpu, SIZE, format, Style::natural(), take.sun, None)?;
     let mut coats = Coats::default();
+    coats.restyle(&renderer.kit(&gpu))?;
     let shape = coats.shape(&gpu, &take.form, take.coat.surface());
     let thing = coats.thing(&gpu, shape, take.paint);
+    at("pipelines");
     let image = offscreen(&gpu.device, SIZE);
     let view = image.create_view(&Default::default());
     let mut mesh = Mesh::default();
@@ -195,7 +213,7 @@ fn main() -> Result<()> {
     let lens = camera.lens(mesh.anchor, SIZE, floor);
 
     take.motion.at[1] += ground;
-    let steps = (take.seconds / TICK) as usize;
+    let steps = (take.seconds / tick) as usize;
     let clouds = [Cloud::rain(take.rain, [0.; 3])];
     let air = Air {
         clouds: if take.rain > 0. { &clouds } else { &[] },
@@ -226,7 +244,7 @@ fn main() -> Result<()> {
                 globe: None,
                 lens: &lens,
                 settings: Settings {
-                    time: step as f64 * TICK,
+                    time: step as f64 * tick,
                     ..Settings::default()
                 },
             };
@@ -237,22 +255,22 @@ fn main() -> Result<()> {
             let kg = take.coat.by_stuff().map(|v| (v * 1e4).round() * 0.1);
             println!(
                 "{:5.1} s, {:4.1} rad/s: {kg:?} g, {} pieces in the air, {:?}",
-                step as f64 * TICK,
+                step as f64 * tick,
                 norm(take.motion.spin),
                 particles.len(),
                 take.coat.stats(),
             );
         }
         gone.clear();
-        let begin = std::time::Instant::now();
-        take.coat.step(&take.motion, &air, TICK, &mut gone);
-        let ms = begin.elapsed().as_secs_f64() * 1e3;
+        let start = std::time::Instant::now();
+        take.coat.step(&take.motion, &air, tick, &mut gone);
+        let ms = start.elapsed().as_secs_f64() * 1e3;
         slowest = slowest.max(ms);
         spent += ms;
-        flying.fly();
-        flying.throw(&gone, ground, &mut seed);
-        take.motion.turn = compose(increment(take.motion.spin, TICK), take.motion.turn);
-        let faster = (norm(take.motion.spin) + take.speeds_up * TICK).min(take.fastest);
+        flying.fly(tick);
+        flying.throw(&gone, ground, tick, &mut seed);
+        take.motion.turn = compose(increment(take.motion.spin, tick), take.motion.turn);
+        let faster = (norm(take.motion.spin) + take.speeds_up * tick).min(take.fastest);
         take.motion.spin = [faster, 0., 0.];
         take.motion.twist = [
             if faster < take.fastest {
