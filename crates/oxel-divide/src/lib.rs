@@ -16,11 +16,13 @@ mod lattice;
 mod ramp;
 mod surface;
 mod survey;
+mod track;
 
 use self::lattice::{mix, smooth};
 pub use self::{
     ramp::Ramp,
     surface::{Sample, Surface},
+    track::Track,
 };
 use oxel_ground::{CELL, Column, Domain, Geology, GroundCell, Inlet, Location};
 use oxel_soil::Layer;
@@ -50,6 +52,7 @@ pub struct Divide {
     scenario: Scenario,
     seed: u32,
     surface: Surface,
+    track: Track,
     ramp: Ramp,
     air_c: f64,
 }
@@ -74,6 +77,7 @@ impl Divide {
             scenario,
             seed,
             surface: Surface::new(seed, scenario as u32),
+            track: Track::default(),
             ramp: Ramp::default(),
             air_c: AIR_C,
         }
@@ -82,9 +86,18 @@ impl Divide {
     pub fn in_air(self, air_c: f64) -> Self {
         Self { air_c, ..self }
     }
+    /// The same land with a track of other measures.
+    pub fn with_track(self, track: Track) -> Self {
+        Self { track, ..self }
+    }
     /// The same land with other measures of the place around the rollover ramp.
     pub fn with_ramp(self, ramp: Ramp) -> Self {
         Self { ramp, ..self }
+    }
+    /// The middle of the track of the field route at that Z: its X and the height of its
+    /// edges. There is none where the track has ended.
+    pub fn track_at(&self, z: f64) -> Option<[f64; 2]> {
+        track::middle(&self.track, z).map(|(x, _, height)| [x, height])
     }
     /// Only the flume between the two crests receives the imposed head
     /// difference. The unconnected regional channel crossing its alignment
@@ -137,7 +150,7 @@ impl Divide {
     }
     fn profile(&self, c: [i128; 2]) -> GroundCell {
         if self.scenario == Scenario::ProvingGround {
-            let mut cell = alluvium::field(c, self.seed);
+            let mut cell = alluvium::field(c, self.seed, &self.track);
             cell.env.snow_temp_c = self.air_c.min(0.);
             return cell;
         }

@@ -84,7 +84,7 @@ pub(crate) struct Relief {
 }
 
 #[inline]
-fn cubic([a, b, c, d]: [f64; 4], t: f64) -> (f64, f64) {
+pub(crate) fn cubic([a, b, c, d]: [f64; 4], t: f64) -> (f64, f64) {
     let v = 0.5 * (c - a);
     let u = 0.5 * (d - b);
     let q = 3. * (c - b) - 2. * v - u;

@@ -6,6 +6,7 @@ use super::{
     cascades::{self, Hillslope},
     lattice::{Point, mix, smooth},
     survey,
+    track::{Track, Way, least, most},
 };
 use oxel_ground::{CELL, GroundCell};
 use oxel_soil::{Layer, grading};
@@ -36,6 +37,8 @@ const TRANSECT: [(f64, f64); 16] = [
 ];
 const WIDTH: f64 = 5.06;
 const GAUGE: f64 = 56.5 * CELL;
+/// Height of the still water at the ford.
+pub(crate) const STAGE: f64 = 0.455;
 
 /// Integrate each linear panel over the intersecting part of a control
 /// volume. Point sampling would remove up to half a cell of water at the
@@ -71,16 +74,38 @@ struct Drift {
     lens: f64,
     ripple: f64,
     fines: f64,
+    /// Where wind has laid more snow or less. Its lattices are turned against that of
+    /// the cells, so that no border runs along one.
+    laid: f64,
 }
 impl Drift {
     fn new(grid: [i128; 2], seed: u32) -> Self {
         let p = Point::new(grid[0], grid[1], 0.5, 0.5);
+        // Lengths of 7.2, 2.8 and 1.1 m.
+        let wide = p.turned([3, 4]).noise(8, seed ^ 0x51c7);
+        let middle = p.turned([5, 12]).noise(8, seed ^ 0x2d8b);
+        let small = p.turned([15, 8]).noise(7, seed ^ 0x90e5);
         Self {
             bar: p.noise(6, seed ^ 0x74ac),
             lens: p.noise(4, seed ^ 0x876b),
             ripple: p.noise(2, seed ^ 0x6148),
             fines: p.noise(1, seed ^ 0xaf13),
+            laid: 0.085 * wide + 0.045 * middle + 0.018 * small,
         }
+    }
+}
+/// Shares of the two shortest lengths in the forms of gravel.
+const ROUGH: [f64; 2] = [1.92, 1.23];
+
+/// Snow thins out towards its border and does not end in a step. `supply` is what would
+/// lie on a wide field, in m.
+fn lies(supply: f64) -> f64 {
+    const THINS: f64 = 0.07;
+    let s = supply.max(0.);
+    if s < THINS {
+        s * s / (2. * THINS)
+    } else {
+        s - 0.5 * THINS
     }
 }
 
@@ -144,213 +169,139 @@ fn blend(a: [f64; 4], b: [f64; 4], t: f64) -> [f64; 4] {
     std::array::from_fn(|i| mix(a[i], b[i], t))
 }
 
-/// The graded route has a central crown, shoulders and compressed wheel
-/// paths. Beyond the ford the track follows a changing bank elevation.
-struct Way {
-    distance: f64,
-    road: f64,
-    wheels: f64,
-    shoulder: f64,
-}
-impl Way {
-    fn new(x: f64, z: f64, d: Drift) -> Self {
-        let beyond = smooth(19., 43., z);
-        let centre = 0.27 * (0.17 * (z + 4.)).sin() + beyond * (5.5 + 4.5 * (0.11 * z - 4.7).sin())
-            - 3.5 * smooth(6., 37., -z);
-        let a = (x - centre).abs();
-        // The unbound outer lip erodes at hollows. Retain the compressed
-        // core width for the vehicle, varying only the turnout and berm.
-        let widening =
-            0.28 * d.bar + 0.08 * d.lens + 0.05 * d.fines + 0.34 * smooth(0.28, 0.85, d.lens);
-        let shoulder = a - 1.92 - 0.15 * d.lens - 0.08 * d.ripple - widening;
-        Self {
-            distance: a,
-            road: 1. - smooth(-0.34, 0.57, shoulder),
-            wheels: 1. - smooth(0.08, 0.39, (a - 0.84).abs()),
-            shoulder: 1. - smooth(0., 0.89, shoulder.abs()),
-        }
-    }
-}
-
-/// An eroded bedded rock spur. More resistant beds form overhang-free
-/// steps, support less loose sediment and expose joints at transitions.
-/// Bed dips and joint coordinates are local design parameters.
-struct Spur {
-    height: f64,
-    rock: f64,
-    joints: f64,
-}
-fn spur(x: f64, z: f64, head: f64, d: Drift) -> Spur {
-    let dip = 0.145 * x + 0.077 * z;
-    let fold = head - dip + 0.22 * d.bar + 0.045 * d.lens;
-    let bed = 0.76 * (fold * 5.75).sin() + 0.24 * (fold * 13.1 + 0.22).sin();
-    let hard = smooth(-0.71, 0.59, bed);
-    let contacts = 4. * hard * (1. - hard);
-    let joint = smooth(
-        0.60,
-        0.95,
-        (0.73 * x - 0.46 * z + d.lens * 0.38).sin().abs(),
-    );
-    let openness = 1. - (1. - contacts) * (1. - 0.65 * joint);
-    let height = 0.22 * hard - 0.066 * joint + 0.051 * d.lens + 0.012 * d.ripple;
-    Spur {
-        height,
-        rock: hard,
-        joints: openness,
-    }
-}
-
 /// Measured gravel bedform RMS is separate from unresolved grain RMS.
 /// Larger grains preferentially armour shoal crests. The stochastic field
 /// supplies the along-channel spacing and disturbance of successive forms.
 fn forms(d: Drift, coarse: f64) -> (f64, f64) {
     let relief = (1.55 * d.ripple + 0.85 * d.fines).clamp(-1., 1.);
     let g = grading::gravel(coarse, relief);
-    let rough = g.form_rms * (1.92 * d.ripple + 1.23 * d.fines);
+    let rough = g.form_rms * (ROUGH[0] * d.ripple + ROUGH[1] * d.fines);
     (rough, ((g.d84 - 0.025) / 0.064).clamp(0., 1.))
 }
 
-/// Bar crest at the road, an asymmetrical surveyed slot east of the bar,
-/// then a widening meander. The reference station remains unchanged under
-/// every seed. The wider valley, point bar and terrace are design geometry.
-fn ford(x: f64, z: f64, d: Drift, w: Way, site: Hillslope) -> Deposit {
-    const STAGE: f64 = 0.455;
-    let downstream = smooth(0., 23., -x);
-    let upstream = smooth(0., 24., x - GAUGE);
-    let datum = 1. - smooth(0.12, 5.65, (x - GAUGE).abs());
-    let bend = (upstream + downstream)
-        * (3.75 * (0.122 * x + 0.6).sin() + 1.26 * d.bar + 0.19 * d.lens)
-        + (1. - datum) * (0.59 * d.bar + 0.14 * d.lens + 0.042 * d.ripple);
-    let channel = z - 16.2 - bend;
-    let right = channel > 0.;
-    let shore = channel.abs() - 0.5 * WIDTH;
-    let distance = shore.max(0.);
-    let bar = 1. - smooth(1.3, 6.7, x.abs());
-    let crossing = 0.21 + 0.032 * d.bar + 0.021 * d.lens;
-    let thalweg = mix(0.415 + 0.043 * d.bar, crossing, bar);
-    let shore_depth = thalweg * (1. - smooth(0.7, 3.00, channel.abs()));
-    let cut_depth = section(0.5 * WIDTH - channel);
-    let bed_depth = mix(shore_depth, cut_depth, datum);
-
-    // Swale outside the cutbank and a convex alluvial shoulder on the
-    // opposite side. No vertical step in stage through the transition.
-    let bank_start = 0.5 * CELL;
-    let terrace = smooth(bank_start, 5.8 + 1.15 * d.bar, distance);
-    let side_grade = if right { 0.121 } else { 0.031 };
-    let high = side_grade * (distance - 5.4).max(0.);
-    let edge = (1. - datum) * smooth(0., 0.95, distance);
-    let shoulder = 0.22 * edge + 0.46 * terrace + high;
-    let lens = 0.105 * d.lens + 0.036 * d.ripple + 0.010 * d.fines;
-    let relief = 0.48 * d.bar + 0.48 + lens;
-    let graded = 1. - w.road;
-    let bench = if right { 1. } else { 0.68 };
-    let fold = 0.32 * x + 0.095 * z + 0.3 * d.bar;
-    let ledge = 0.45 + 0.55 * smooth(-0.88, 0.54, fold.sin() + 0.21 * d.lens);
-    let spur_height = smooth(3., 12., w.distance)
-        * smooth(1.8, 10., distance)
-        * (2.85 + 1.82 * d.bar)
-        * ledge
-        * bench;
-    // A straddling lane already has its partial width in the measured
-    // integral. Dry talus starts beyond that lane.
-    let talus = graded * smooth(bank_start, 3.1, distance) * (relief.max(0.) + 0.18 * w.shoulder);
-    let apron = 0.17 * w.shoulder + 0.082 * (1. - w.wheels) * w.road;
-    let coarse = (0.53 + 0.37 * d.lens + 0.18 * d.bar - 0.37 * w.wheels).clamp(0., 1.);
-    let (form, sort) = forms(d, coarse);
-    let bar_wash = 1. - smooth(0., 4.35, distance);
-    // The northern side drain leaves the lidar trace at the road cut.
-    // Carry its invert past the lip to the channel instead of stopping
-    // the wet streak at the edge of the graded shoulders. A tributary
-    // reaches the left bank under the opposite exposure.
-    let hollow = 1. - smooth(0.04, 0.81, site.hand);
-    let cut = if right {
-        x - 4.55 - (z - 23.) * 0.19 - 0.66 * (0.34 * z).sin()
-    } else {
-        // The upstream drain turns along the western toe of the road.
-        // A straight continuation of its mouth would cut both wheel paths.
-        x + 5.05 - 2.1 * ((13.5 - z) * 0.145).tanh() + 0.44 * (z * 0.51).sin()
-    };
-    let cross = (cut + 0.33 * d.lens + 0.090 * d.ripple).abs();
-    let gutter = smooth(1.4, 2.5, w.distance)
-        * (1. - smooth(0.15, 1.19 + 0.44 * hollow, cross))
-        * (1. - smooth(12., 22., distance))
-        * smooth(bank_start, 0.96, distance);
-    let scour_fan = (1. - smooth(0.36, 2.45, cross)) * (1. - smooth(0., 3.1, distance));
-    let apron_rill =
-        smooth(1.77, 3.6, w.distance) * terrace * hollow * smooth(-0.3, 1.1, -site.position);
-    let cut_fraction = 1. - (1. - 0.83 * gutter) * (1. - 0.55 * apron_rill);
-    let relief_m = (shoulder + talus + spur_height + apron * terrace) * (1. - cut_fraction);
-    let tooth = spur(x, z, relief_m, d);
-    let exposed = smooth(
-        0.24,
-        1.09,
-        spur_height + talus * 0.61 + 0.21 * d.lens + 0.33 * cut_fraction,
-    ) * (1. - w.road);
-    let bare = smooth(0.22, 0.79, exposed * (0.63 + 0.37 * tooth.rock));
-    let rise = (relief_m + exposed * tooth.height + graded * terrace * 0.048 * d.ripple).max(0.);
-    let y = STAGE + rise - bed_depth
-        + form * (1. - datum)
-        + (1. - datum) * bar_wash * (0.046 * d.lens + 0.037 * d.bar) * (1. - bar);
-    let hard = mix(0.5 + 0.32 * d.bar, tooth.rock, exposed);
-    let cut_face = datum * (1. - smooth(0.2, 0.65, (channel - 0.5 * WIDTH).abs()));
-    let stripped = bare.max(cut_face);
-
-    // Deposition is expressed in loose volume. Screened aggregate at the
-    // shoulders, a sand-rich wheel path, a coarser channel lag and worn fines.
-    let gravel = grading::road(0.5 + 0.42 * d.bar + 0.24 * d.lens, w.shoulder);
-    let alluvial = [
+/// What the creek makes of the land around it, and the stuff it has laid there.
+struct Bank {
+    /// Metres from the shore outwards, none in the channel.
+    distance: f64,
+    /// The bed lies so far below the shore.
+    bed: f64,
+    /// Share of the flat ground beside the channel, which floods have built.
+    flat: f64,
+    datum: f64,
+    bar: f64,
+    channel: f64,
+}
+impl Bank {
+    /// Bar crest at the road, an asymmetrical surveyed slot east of the bar, then a
+    /// widening meander. The reference station remains unchanged under every seed.
+    fn new(x: f64, z: f64, d: Drift) -> Self {
+        let downstream = smooth(0., 23., -x);
+        let upstream = smooth(0., 24., x - GAUGE);
+        let datum = 1. - smooth(0.12, 5.65, (x - GAUGE).abs());
+        let bend = (upstream + downstream)
+            * (3.75 * (0.122 * x + 0.6).sin() + 1.26 * d.bar + 0.19 * d.lens)
+            + (1. - datum) * (0.59 * d.bar + 0.14 * d.lens + 0.042 * d.ripple);
+        let channel = z - 16.2 - bend;
+        let bar = 1. - smooth(1.3, 6.7, x.abs());
+        let crossing = 0.21 + 0.032 * d.bar + 0.021 * d.lens;
+        let thalweg = mix(0.415 + 0.043 * d.bar, crossing, bar);
+        let shore_depth = thalweg * (1. - smooth(0.7, 3.00, channel.abs()));
+        let bed = mix(shore_depth, section(0.5 * WIDTH - channel), datum);
+        let near = (1. - smooth(20., 42., x.abs())) * (1. - smooth(7., 21., (z - 16.2).abs()));
+        Self {
+            distance: (channel.abs() - 0.5 * WIDTH).max(0.),
+            bed,
+            flat: near,
+            datum,
+            bar,
+            channel,
+        }
+    }
+    /// The land beside the channel, which is dry but nowhere steep.
+    fn land(&self, land: f64, d: Drift) -> f64 {
+        // A straddling lane already has its partial width in the measured integral.
+        let out = self.distance;
+        let terrace = smooth(0.5 * CELL, 5.8 + 1.15 * d.bar, out);
+        let edge = (1. - self.datum) * smooth(0., 1.6, out);
+        let low = STAGE + 0.12 * edge + 0.22 * terrace + 0.03 * terrace * (d.bar + d.lens);
+        let lifted = most(land, low, 0.12 * out.min(1.));
+        mix(land, lifted, self.flat)
+    }
+    /// The same down to the water.
+    fn shore(&self, land: f64) -> f64 {
+        // A lane that lies half in the water already has its share in the measured bed.
+        let out = (self.distance - 0.5 * CELL).max(0.);
+        let high = out * (0.22 + 0.02 * out);
+        STAGE + least(land - STAGE, high, 0.5 * high).max(0.)
+    }
+    fn deposit(&self, y: f64, d: Drift, natural: Deposit) -> Deposit {
+        let coarse = (0.53 + 0.37 * d.lens + 0.18 * d.bar).clamp(0., 1.);
+        let (form, sort) = forms(d, coarse);
+        let wash = 1. - smooth(0., 4.35, self.distance);
+        let sill = (1. - self.datum) * wash * (0.046 * d.lens + 0.037 * d.bar) * (1. - self.bar);
+        let y = y - self.bed + form * (1. - self.datum) * wash + sill;
+        let cut_face = self.datum * (1. - smooth(0.2, 0.65, (self.channel - 0.5 * WIDTH).abs()));
+        // A coarser channel lag and worn fines.
+        let alluvial = alluvial(sort);
+        let sand = loose_sand(sort);
+        let lag = blend(alluvial, sand, 0.14 + 0.49 * self.bar + 0.16 * d.lens);
+        let moisture = 0.09 + 0.17 * (1. - sort) + 0.13 * d.bar + 0.56 * wash;
+        let joints = natural.substrate[1];
+        Deposit {
+            y,
+            depth: mix(
+                0.48 + 0.15 * d.bar + 0.07 * d.lens,
+                0.0006 + 0.001 * joints,
+                cut_face,
+            ),
+            mix: blend(natural.mix, lag, wash),
+            pack: (0.08 + 0.11 * sort + 0.06 * d.fines) * (1. - 0.52 * wash),
+            moisture: mix(natural.moisture, moisture.clamp(0.025, 1.), wash),
+            // Snow melts where the water keeps the gravel warm.
+            snow: natural.snow * smooth(0.10, 0.60, y - STAGE) * smooth(0.4, 2.2, self.distance),
+            ..natural
+        }
+    }
+}
+/// Gravel, sand, dirt and mud that a creek leaves, from badly to well sorted.
+fn alluvial(sort: f64) -> [f64; 4] {
+    [
         0.51 + 0.34 * sort,
         0.39 - 0.29 * sort,
         0.067 - 0.025 * sort,
         0.033 - 0.025 * sort,
-    ];
-    let loose_sand = [0.077 + 0.12 * sort, 0.858 - 0.12 * sort, 0.053, 0.012];
+    ]
+}
+fn loose_sand(sort: f64) -> [f64; 4] {
+    [0.077 + 0.12 * sort, 0.858 - 0.12 * sort, 0.053, 0.012]
+}
+
+/// Screened aggregate at the shoulders, a sand-rich wheel path, and wet fines at the
+/// bottom of the ditches. Snow stays off what is driven on, and lies in the ditches.
+fn road(y: f64, d: Drift, w: &Way, under: Deposit, wet: f64) -> (Deposit, f64) {
+    let coarse = (0.53 + 0.37 * d.lens + 0.18 * d.bar - 0.37 * w.wheels).clamp(0., 1.);
+    let (form, sort) = forms(d, coarse);
+    let gravel = grading::road(0.5 + 0.42 * d.bar + 0.24 * d.lens, w.shoulder);
     let sand =
         (0.43 + 0.30 * w.wheels + 0.25 * d.bar - 0.24 * d.lens - 0.21 * sort).clamp(0.04, 0.96);
-    let terraced = blend(gravel, alluvial, (0.65 * exposed + 0.32 * sort).min(1.));
-    let road = blend(gravel, loose_sand, sand);
-    let deposit = blend(terraced, road, w.road);
-    let lag = blend(alluvial, loose_sand, 0.14 + 0.49 * bar + 0.16 * d.lens);
-    let wash = (0.65 * scour_fan + 0.52 * cut_fraction).min(1.);
-    let mix4 = blend(blend(deposit, lag, bar_wash), alluvial, wash);
-    let packing = (0.08 + 0.19 * w.road + 0.19 * w.wheels + 0.11 * sort + 0.06 * d.fines)
-        * (1. - 0.52 * bar_wash);
-    let moisture = (0.09 + 0.17 * (1. - sort) + 0.13 * d.bar + 0.56 * bar_wash - 0.135 * w.road
-        + 0.53 * cut_fraction
-        + 0.18 * wash)
-        .clamp(0.025, 1.);
-    let depth = mix(
-        0.48 + 0.15 * d.bar + 0.07 * d.lens,
-        0.0006 + 0.001 * tooth.joints,
-        stripped,
-    );
-
-    // Wind redistribution over the two shoulders. Sheltered hollows retain
-    // snow; exposed, jointly eroded and travelled surfaces lose accumulation.
-    let shelter = 0.046 + 0.101 * d.bar - 0.088 * d.lens - 0.025 * d.ripple - 0.012 * d.fines
-        + 0.35 * site.upwind
-        - 0.020 * site.position
-        + 0.125 * (1. - site.sun);
-    let windrow = 0.24
-        * w.shoulder
-        * smooth(-0.34, 0.61, 0.05 * z + 0.42 * x + d.lens - 0.43)
-        * smooth(-0.45, 0.36, d.bar + 0.25 * d.ripple);
-    let scour = 0.22 * w.road
-        + 0.16 * stripped
-        + 0.074 * exposed * tooth.rock
-        + 0.17 * cut_fraction
-        + 0.052 * wash;
-    let snow = (shelter + windrow - scour).max(0.) * smooth(0.10, 0.79, y - STAGE);
-    Deposit {
-        y,
-        depth,
-        mix: mix4,
-        pack: packing,
-        moisture,
-        snow,
-        snow_kind: snow_kind(site.upwind, site.sun),
-        substrate: [hard, tooth.joints],
-    }
+    let bare = w.bare();
+    let ditch = w.there * w.ditch * (1. - w.road);
+    let laid = Deposit {
+        y: y + 0.6 * form,
+        depth: 0.48 + 0.15 * d.bar + 0.07 * d.lens,
+        mix: blend(blend(gravel, loose_sand(sort), sand), alluvial(sort), ditch),
+        pack: (0.27 + 0.19 * w.wheels + 0.11 * sort + 0.06 * d.fines)
+            * (1. - 0.6 * ditch)
+            * (1. - 0.52 * wet),
+        moisture: (0.10 + 0.17 * (1. - sort) + 0.13 * d.bar - 0.08 * w.wheels
+            + 0.30 * ditch
+            + 0.56 * wet)
+            .clamp(0.025, 1.),
+        snow: under.snow * ditch,
+        substrate: [0.5 + 0.32 * d.bar, 0.3],
+        ..under
+    };
+    (laid, bare.max(0.85 * ditch))
 }
 
 // The proof reach is held behind a gravel control sill. A single horizontal
@@ -412,11 +363,12 @@ fn hillside(key: [i128; 2], d: Drift, seed: u32, site: Hillslope) -> Deposit {
     );
     let shelter = mix(-0.42 * east, site.upwind, site.weight).clamp(-0.24, 0.28);
     let lift = smooth(-45., 820., h.elevation);
-    let drift = 0.053 * d.bar - 0.045 * d.lens + 0.011 * d.ripple + 0.023 * wet + 0.33 * shelter
-        - 0.014 * position;
-    let supply = 0.128 + drift + 0.26 * lift;
-    let melt = 0.124 * sun + 0.050 * seep + 0.064 * face + 0.029 * low;
-    let snow = (supply - melt).max(0.) * (1. - smooth(0.34, 0.78, steep));
+    let drift = d.laid + 0.33 * shelter - 0.014 * position;
+    let supply = 0.172 + drift + 0.26 * lift;
+    // The rise over the channel jumps from one catchment to the next, which a drift
+    // does not. So only the gathered water counts here.
+    let melt = 0.124 * sun + 0.050 * smooth(5.1, 10.8, h.convergence) + 0.064 * face;
+    let snow = lies(supply - melt) * (1. - smooth(0.34, 0.78, steep));
     Deposit {
         y: h.elevation + (1. - face) * bedform,
         depth: cover,
@@ -429,43 +381,71 @@ fn hillside(key: [i128; 2], d: Drift, seed: u32, site: Hillslope) -> Deposit {
     }
 }
 
-pub(crate) fn field(key: [i128; 2], seed: u32) -> GroundCell {
+pub(crate) fn field(key: [i128; 2], seed: u32, track: &Track) -> GroundCell {
     let mut c = GroundCell::default();
     let d = Drift::new(key, seed);
     let site = cascades::hillslope(key);
-    if key[0].unsigned_abs() < 384 && key[1].unsigned_abs() < 512 {
-        let [x, z] = key.map(|q| (q as f64 + 0.5) * CELL);
-        let w = Way::new(x, z, d);
-        let reach = (1. - smooth(20., 42., x.abs())) * (1. - smooth(7., 21., (z - 16.2).abs()));
-        let track = (1. - smooth(3., 11., w.distance)) * (1. - smooth(23., 50., (z - 16.2).abs()));
-        let influence = 1. - (1. - track) * (1. - reach);
-        if influence < 1. {
-            hillside(key, d, seed, site).blend(&mut c, 1.);
-        }
-        if influence > 0. {
-            ford(x, z, d, w, site).blend(&mut c, influence);
-        }
-        // A broad permeable gravel berm at the spill crest closes the
-        // trial reach before the two terrain surveys diverge. It only
-        // raises depressions. Existing higher land retains its profile.
-        let r = pool_radius_sq(x, z);
-        if (0.48..1.85).contains(&r) {
-            let crest = 0.76 + 0.092 * d.bar + 0.033 * d.lens + 0.011 * d.ripple;
-            let lift = (crest - c.layer.height()).max(0.)
-                * smooth(0.48, 0.92, r)
-                * (1. - smooth(1.08, 1.85, r));
-            if lift > 0. {
-                let y = c.layer.height() + lift;
-                let blend = grading::road(0.5 + 0.38 * d.bar, 0.);
-                for (q, g) in c.layer.soil.iter_mut().zip(blend) {
-                    *q += lift * g;
-                }
-                c.layer.bed = y - c.layer.depth();
-                c.sync();
-            }
-        }
+    let natural = hillside(key, d, seed, site);
+    if key.iter().any(|q| q.unsigned_abs() > 2048) {
+        natural.blend(&mut c, 1.);
+        return c;
+    }
+    let [x, z] = key.map(|q| (q as f64 + 0.5) * CELL);
+    let creek = (x.abs() < 54. && z.abs() < 72.).then(|| Bank::new(x, z, d));
+    // The unbound outer lip erodes at hollows. The core keeps its width.
+    let lip = 0.12 * d.bar + 0.14 * d.lens + 0.05 * d.ripple;
+    let way = Way::new(track, [x, z], lip);
+    if creek.is_none() && way.is_none() {
+        natural.blend(&mut c, 1.);
+        return c;
+    }
+    let mut land = natural;
+    let mut wet = 0.;
+    if let Some(bank) = &creek {
+        land.y = bank.land(land.y, d);
+        wet = bank.flat * (1. - smooth(0., 4.35, bank.distance));
+    }
+    if let Some(w) = &way {
+        // Ditches run out onto the bank before they reach the water.
+        let high = smooth(0.25, 0.75, land.y.min(w.height()) - STAGE);
+        let dug = high * (0.8 + 0.2 * d.bar);
+        land.y = w.shape(track, land.y, dug);
+    }
+    if let Some(bank) = &creek {
+        let near = bank.flat * (1. - smooth(3., 6., bank.distance));
+        land.y = mix(land.y, bank.shore(land.y), bank.flat);
+        land.blend(&mut c, 1.);
+        let mut laid = bank.deposit(land.y, d, land);
+        laid.y = mix(land.y, laid.y, near);
+        laid.blend(&mut c, near);
+        // The bed has its height wherever it lies, also where its stuff ends.
+        land = laid;
+        land.y = c.layer.height();
     } else {
-        hillside(key, d, seed, site).blend(&mut c, 1.);
+        land.blend(&mut c, 1.);
+    }
+    if let Some(w) = &way {
+        let (laid, share) = road(land.y, d, w, land, wet);
+        laid.blend(&mut c, share);
+    }
+    // A broad permeable gravel berm at the spill crest closes the
+    // trial reach before the two terrain surveys diverge. It only
+    // raises depressions. Existing higher land retains its profile.
+    let r = pool_radius_sq(x, z);
+    if (0.48..1.85).contains(&r) {
+        let crest = 0.76 + 0.092 * d.bar + 0.033 * d.lens + 0.011 * d.ripple;
+        let lift = (crest - c.layer.height()).max(0.)
+            * smooth(0.48, 0.92, r)
+            * (1. - smooth(1.08, 1.85, r));
+        if lift > 0. {
+            let y = c.layer.height() + lift;
+            let blend = grading::road(0.5 + 0.38 * d.bar, 0.);
+            for (q, g) in c.layer.soil.iter_mut().zip(blend) {
+                *q += lift * g;
+            }
+            c.layer.bed = y - c.layer.depth();
+            c.sync();
+        }
     }
     c
 }

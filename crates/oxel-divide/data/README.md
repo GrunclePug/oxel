@@ -99,17 +99,33 @@ There are no albedos or camera-dependent terms.
 Bilinear sampling fades to the regional slope proxy over radii 220–278 m.
 The [Andrews record](https://andrewsforest.oregonstate.edu/sites/default/files/lter/pubs/pdf/pub3089.pdf#page=4)
 puts 636 m inside a transient snow zone. The game takes an initial
-late-season event there. Unobstructed supply begins at 0.128 m and
+late-season event there. Unobstructed supply begins at 0.172 m and
 the flat direct-beam melt allowance is 0.124 m of snow, both at
-150 kg/m³. This corresponds to 19.2 mm and 18.6 mm of water equivalent
-before redistribution, drainage and elevation effects. All shelter,
-position, snow resistance, and within-road deposition coefficients in
-`alluvium.rs` are explicit design assumptions. No local snow survey
+150 kg/m³. This corresponds to 25.8 mm and 18.6 mm of water equivalent
+before redistribution, drainage and elevation effects. Where less than
+0.07 m is left, the cover thins out as the square of it, so a patch has
+no edge like a step. The rise over the channel does not enter, because it
+jumps from one catchment to the next. All shelter, position and snow
+resistance coefficients in `alluvium.rs` are explicit design assumptions. No local snow survey
 calibrates those parameters. They set the initial ice mass only.
 Subsequent thaw, runoff, contact and transport follow the same
 physical columns used for the mesh. The validation checks on exposure
 contrast are sensitivity tests. Gauge and layer residuals are measured
 separately in `tests/landform.rs`.
+
+## The track
+
+`route.py` lays the track out on the smoothed metre data. In rows of 4 m
+it finds the line that climbs, tilts and bends least, from the ford up the
+valley and from the start the other way, 288 m each. The steepest grade is
+0.15, the tightest bend 15 m, as on narrow forest roads. `route.bin` holds
+X of the middle and the height of the edges for each 8 m of Z, as f32.
+The grade lies 0.10 m above the smoothed ground. Crown, ditches and banks
+are parameters in `src/track.rs`. It writes the file again, always the same:
+
+```sh
+python3 -I -B route.py
+```
 
 ## Reproduction
 
