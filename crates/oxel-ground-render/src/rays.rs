@@ -112,6 +112,7 @@ pub struct Casters {
     /// Back to where things were a frame ago, one for all that stand still and one for each
     /// that moves.
     moves: Vec<Mat4>,
+    crowned: bool,
 }
 impl Casters {
     /// Bind group 0 as passes have it that shade solids, see [`Kit::scene`](crate::Kit::scene).
@@ -189,10 +190,20 @@ impl Casters {
     pub fn place(&mut self, shape: &Caster, at: &Affine3A) {
         self.carry(shape, at, at);
     }
-    /// A plant, which never moves, for so many of all rays as `groups` has of [`GROUPS`]. While
-    /// one shape turns into another, each has its share.
+    /// Have [`Actors::crowns`](crate::Actors::crowns) draw in this frame. Without this its maps
+    /// count as empty.
+    pub fn crowned(&mut self) {
+        self.crowned = true;
+    }
+    /// What never moves, for so many of all rays as `groups` has of [`GROUPS`]. While one shape
+    /// turns into another, each has its share.
     pub(crate) fn share(&mut self, shape: &Caster, at: &Affine3A, groups: std::ops::Range<u32>) {
-        self.put(shape, at, IS_PLANT, groups.map(|group| 2 << group).sum());
+        self.put(shape, at, 0, groups.map(|group| 2 << group).sum());
+    }
+    /// The crown of a plant. Rays towards the sun pass through that, see
+    /// [`Actors::crowns`](crate::Actors::crowns).
+    pub(crate) fn crown(&mut self, shape: &Caster, at: &Affine3A) {
+        self.put(shape, at, 0, CROWNS);
     }
     /// The same for a [`moving`](Self::moving) shape that is part of something that is now
     /// at `body`.
@@ -225,6 +236,7 @@ impl Casters {
         self.count.clear();
         self.moves.clear();
         self.moves.push(Mat4::IDENTITY);
+        self.crowned = false;
     }
     /// See `RAY_MOVES` in `shelter.wgsl` for `with`, and `RAY_IS_GROUND` in `sun_rays.wgsl`.
     fn put(&mut self, shape: &Caster, at: &Affine3A, with: u32, mask: u8) {
@@ -237,16 +249,16 @@ impl Casters {
 
 /// What a ray may ask for, as in `rays.wgsl`.
 const GROUND: u8 = 1;
-const THINGS: u8 = 254;
+const THINGS: u8 = 126;
+const CROWNS: u8 = 128;
 /// What a shape is. The bits below are for its moves, or for the number of the piece of the
 /// ground where its vertices begin.
 const IS_GROUND: u32 = 1 << 23;
-const IS_PLANT: u32 = 1 << 22;
 /// Things that move, at most. More of them count as if they stood still.
 pub(crate) const MOVES: usize = 1024;
 /// Rays share themselves out over so many groups, and a thing is in the way of some of them or
 /// of all.
-pub(crate) const GROUPS: u32 = 7;
+pub(crate) const GROUPS: u32 = 6;
 /// Corners of the triangles of a piece.
 const FACES: usize = 6 * QUADS * QUADS;
 
@@ -418,6 +430,7 @@ impl Rays {
                 now: HashMap::new(),
                 count: HashMap::new(),
                 moves: Vec::new(),
+                crowned: false,
             },
             tlas: room(&gpu.device, 1024),
             nothing: room(&gpu.device, 1),
@@ -451,6 +464,10 @@ impl Rays {
         self.casters.moves.len() == 1
             && self.casters.places.len() == self.filled
             && self.anew.is_empty()
+    }
+    /// Whether an actor has something for the maps of crowns.
+    pub fn crowned(&self) -> bool {
+        self.casters.crowned
     }
     /// See `moves` in `shelter.wgsl`.
     pub fn moves(&self) -> &[Mat4] {

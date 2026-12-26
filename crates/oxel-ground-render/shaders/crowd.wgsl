@@ -35,7 +35,7 @@ struct CrowdIn {
     @location(4) hangs:f32,
     @location(5) dice:vec4f,    // flutter, dice of what carries it, how long and wide its sheet is, see `crowd_sheet`
     @location(6) kind:u32,      // coat, 256 for the core, 512 for what lies on it, 1024 for each corner of a sheet
-                                // from 1 at its point to 3
+                                // from 1 at its point to 3, 4096 if rays find its shadow
     @location(7) turn:vec4f,
     @location(8) offset:vec4f,  // and its size along Y
     @location(9) show:vec4f,    // size across, share of pieces kept, growth of the rest, how laden
@@ -91,7 +91,7 @@ fn crowd_place_at(a:CrowdIn, gaps:bool, time:f32, prev:bool)->CrowdPlace {
     let first=k;
     let last=first+max(count,1u)-1u;
     if count>0u {
-        while k<last && high>crowd_joint(k,prev).more.x { k++; }
+        for(;k<last && high>crowd_joint(k,prev).more.x;k++) {}
     }
     let scale=vec3f(a.show.x,a.offset.w,a.show.x);
     var size=saturate((a.show.y*(1.+CROWD_SOFT)-a.arm.w)/CROWD_SOFT);
@@ -202,8 +202,12 @@ struct Bent {
     a.more=bent.more;
     bent_places[id.x]=vec4f(crowd_place_at(a,false,0.,false).p,1.);
 }
-@vertex fn crowd_shadow(a:CrowdIn)->@builtin(position) vec4f {
-    return shadow_clip(crowd_place(a,false).p);
+fn crowd_shade(a:CrowdIn)->vec4f { return shadow_clip(crowd_place(a,false).p); }
+@vertex fn crowd_shadow(a:CrowdIn)->@builtin(position) vec4f { return crowd_shade(a); }
+/// Without what rays find.
+@vertex fn crowd_crown_shadow(a:CrowdIn)->@builtin(position) vec4f {
+    if (a.kind&4096u)!=0u { return vec4f(0.,0.,2.,1.); }
+    return crowd_shade(a);
 }
 fn crowd_eval(a:CrowdIn)->CrowdOut {
     var o:CrowdOut;

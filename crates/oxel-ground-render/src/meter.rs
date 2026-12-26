@@ -3,7 +3,8 @@ use super::gpu::Gpu;
 use anyhow::{Context, Result};
 use wgpu::*;
 
-const SLOTS: u32 = 32;
+/// Passes in one frame, at most.
+const SLOTS: u32 = 64;
 
 struct Queries {
     set: QuerySet,
@@ -60,9 +61,11 @@ impl Meter {
     fn slots(&mut self, label: &'static str) -> Option<(&QuerySet, [Option<u32>; 2])> {
         let queries = self.queries.as_ref()?;
         let at = 2 * self.labels.len() as u32;
-        if at >= 2 * SLOTS {
-            return None;
-        }
+        // One that is left out would make the frame look cheaper than it is.
+        assert!(
+            at < 2 * SLOTS,
+            "the meter has no room for {label}, raise SLOTS"
+        );
         self.labels.push(label);
         Some((&queries.set, [Some(at), Some(at + 1)]))
     }

@@ -81,6 +81,15 @@ pub trait Actors {
     }
     /// Depth only, [`super::DEPTH`], one sample, into one of the maps.
     fn shadow(&self, pass: &mut RenderPass<'_>, cascade: usize) {}
+    /// The same with nothing but the crowns of plants, in frames where `cast` has called
+    /// [`Casters::crowned`]. The shade of leaves is as fine as grain, and a few rays would show
+    /// it as that, so rays towards the sun leave them out. An actor with a
+    /// [`Crowd`](super::Crowd) inside passes this on to it like `shadow` and `cast`.
+    fn crowns(&self, pass: &mut RenderPass<'_>, cascade: usize) {
+        unimplemented!(
+            "`cast` said that there are crowns, so pass `Actors::crowns` on to the crowd as well"
+        )
+    }
     /// [`super::HDR`] and [`super::DEPTH`], [`super::SAMPLES`] samples.
     fn opaque(&self, pass: &mut RenderPass<'_>) {}
     /// Same opaque shapes writing [`super::GBUFFER_TARGETS`] and [`super::DEPTH`], 1 sample.

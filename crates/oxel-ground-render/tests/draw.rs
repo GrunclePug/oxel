@@ -1185,6 +1185,43 @@ fn no_shadow_slides_over_the_bed_below_the_picture() {
     }
 }
 
+/// Blocks of one colour, so many metres from their middles to each side.
+fn blocks(
+    stage: &Stage,
+    half: [f32; 3],
+    colour: [f32; 3],
+    at: impl IntoIterator<Item = Location>,
+) -> Solids {
+    let mut corners = Vec::new();
+    let mut faces = Vec::new();
+    for (axis, side) in (0..3).flat_map(|axis| [(axis, -1.), (axis, 1.)]) {
+        let first = corners.len() as u32;
+        for [a, b] in [[-1., -1.], [1., -1.], [1., 1.], [-1., 1.]] {
+            let mut at = [0.; 3];
+            [at[axis], at[(axis + 1) % 3], at[(axis + 2) % 3]] = [side, a, b];
+            let mut normal = [0.; 3];
+            normal[axis] = side;
+            corners.push(SolidVertex {
+                position: std::array::from_fn(|k| half[k] * at[k]),
+                normal,
+                colour,
+                rough: 1.,
+                ..Default::default()
+            });
+        }
+        faces.extend([0, 1, 2, 0, 2, 3].map(|i| first + i));
+    }
+    let mut solids = Solids::default();
+    let shape = solids.shape(&stage.gpu, &corners, &faces);
+    solids.restyle(&stage.renderer.kit(&stage.gpu)).unwrap();
+    solids.show((1..).zip(at).map(|(key, at)| Part {
+        key,
+        shape,
+        at,
+        turn: [0., 0., 0., 1.],
+    }));
+    solids
+}
 /// Half as deep as wide, and long.
 fn trench() -> Domain {
     Domain::new_empty(|[x, _]: [f64; 2]| Column {
@@ -1455,34 +1492,12 @@ fn a_wall_in_the_sun_does_not_light_its_shady_side() {
         )
         .unwrap();
     // 10 cm thick, 0.8 m high and 6 m long.
-    let mut corners = Vec::new();
-    let mut faces = Vec::new();
-    for (axis, side) in (0..3).flat_map(|axis| [(axis, -1.), (axis, 1.)]) {
-        let first = corners.len() as u32;
-        for [a, b] in [[-1., -1.], [1., -1.], [1., 1.], [-1., 1.]] {
-            let mut at = [0.; 3];
-            [at[axis], at[(axis + 1) % 3], at[(axis + 2) % 3]] = [side, a, b];
-            let mut normal = [0.; 3];
-            normal[axis] = side;
-            corners.push(SolidVertex {
-                position: [0.05 * at[0], 0.4 * at[1], 3. * at[2]],
-                normal,
-                colour: [0.8, 0.05, 0.05],
-                rough: 1.,
-                ..Default::default()
-            });
-        }
-        faces.extend([0, 1, 2, 0, 2, 3].map(|i| first + i));
-    }
-    let mut solids = Solids::default();
-    let shape = solids.shape(&stage.gpu, &corners, &faces);
-    solids.restyle(&stage.renderer.kit(&stage.gpu)).unwrap();
-    solids.show([Part {
-        key: 1,
-        shape,
-        at: Location::new(0., 0.4, 0.),
-        turn: [0., 0., 0., 1.],
-    }]);
+    let mut solids = blocks(
+        &stage,
+        [0.05, 0.4, 3.],
+        [0.8, 0.05, 0.05],
+        [Location::new(0., 0.4, 0.)],
+    );
     // On the ground a metre behind it.
     let target = Location::new(-1., 0., 0.);
     let mut seen = |yaw: f64, range: f64| {
@@ -1523,6 +1538,366 @@ fn a_wall_in_the_sun_does_not_light_its_shady_side() {
                 light.iter().zip(all[0]).all(|(a, b)| (a - b).abs() < 0.08),
                 "{light:.3?} from farther off, {:.3?} from close by",
                 all[0]
+            );
+        }
+    }
+}
+
+/// Light of the sky alone, in the shares of what comes to level ground in the open.
+fn skylit() -> Style {
+    let light = "fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f { return 0.318309886*m.albedo*env; }";
+    Style {
+        light: light.into(),
+        ..matt([0.17; 3], "return behind_at(uv)/frame.ambient.rgb;")
+    }
+}
+/// How many pixels of white things are much darker with rays than with maps, in each frame.
+fn dark_dots(
+    stage: &mut Stage,
+    solids: &mut Solids,
+    frames: u32,
+    camera: impl Fn(f64) -> Orbit,
+) -> Vec<usize> {
+    let [maps, rays] = [false, true].map(|rays| {
+        stage.rays = rays;
+        let film = (0..frames).map(|frame| {
+            stage.time += 1. / 60.;
+            stage
+                .among(&camera(f64::from(frame)), SIZE, &[], solids)
+                .unwrap()
+        });
+        film.collect::<Vec<_>>()
+    });
+    // Below the horizon they are three times as light as the ground.
+    let white = |(y, p): (u32, f64)| y > 125 && p > 0.1;
+    let green = |image: &image::RgbaImage| {
+        image
+            .enumerate_pixels()
+            .map(|(_, y, p)| (y, linear(p.0[1])))
+            .collect::<Vec<_>>()
+    };
+    let count = green(&maps[0]).into_iter().filter(|&p| white(p)).count();
+    assert!(count > 300, "{count} white pixels");
+    maps.iter()
+        .zip(&rays)
+        .map(|(maps, rays)| {
+            green(maps)
+                .into_iter()
+                .zip(green(rays))
+                .filter(|&(a, b)| white(a) && b.1 < 0.7 * a.1)
+                .count()
+        })
+        .collect()
+}
+/// A pole as wide as a pixel has no slope that the picture shows. White ones in the open are
+/// white all over, in each frame of an eye that passes them.
+#[test]
+fn poles_as_thin_as_a_pixel_have_no_dark_dots() {
+    let Some(mut stage) = Stage::new() else {
+        return;
+    };
+    let [false, true] = stage.ways()[..] else {
+        return;
+    };
+    stage.world = Domain::new_empty(|_: [f64; 2]| Column::default());
+    stage
+        .renderer
+        .set_style(&stage.gpu, skylit(), &mut ())
+        .unwrap();
+    // From 5 to 28 m away, and so far apart that hardly a ray finds the next one.
+    let places = (0..24).map(|i| Location::new(1.3 * f64::from(i % 5), 0.75, f64::from(i)));
+    let mut poles = blocks(&stage, [0.012, 0.75, 0.012], [0.8; 3], places);
+    let dots = dark_dots(&mut stage, &mut poles, 12, |frame| Orbit {
+        target: Location::new(2. + 0.08 * frame, 0.8, 0.),
+        yaw: 0.,
+        pitch: 0.05,
+        range: 5.,
+        following: false,
+        align: false,
+        glance: 0.,
+    });
+    println!("dark pixels of poles {dots:?}");
+    // After a cut there are two rays for each place, and one may find another pole.
+    assert!(
+        dots[0] < 40 && dots[1..].iter().all(|&n| n < 10),
+        "dark pixels in each frame: {dots:?}"
+    );
+}
+/// The top of a wide thing that shows as a few rows of pixels is not thin: it faces the sky, and
+/// not the eye.
+#[test]
+fn a_flat_top_far_away_has_no_dark_rows() {
+    let Some(mut stage) = Stage::new() else {
+        return;
+    };
+    let [false, true] = stage.ways()[..] else {
+        return;
+    };
+    stage.world = Domain::new_empty(|_: [f64; 2]| Column::default());
+    stage
+        .renderer
+        .set_style(&stage.gpu, skylit(), &mut ())
+        .unwrap();
+    let mut hood = blocks(
+        &stage,
+        [3., 0.01, 0.6],
+        [0.8; 3],
+        [Location::new(0., 1., 0.)],
+    );
+    let dots = dark_dots(&mut stage, &mut hood, 24, |frame| Orbit {
+        target: Location::new(0., 1.5, -4. - 0.25 * frame),
+        yaw: 0.,
+        pitch: 0.,
+        range: 0.5,
+        following: false,
+        align: false,
+        glance: 0.,
+    });
+    println!("dark pixels of a flat top {dots:?}");
+    assert!(
+        dots.iter().all(|&n| n < 20),
+        "dark pixels in each frame: {dots:?}"
+    );
+}
+
+/// Water sends up what it mirrors of the sky, as Fresnel says, and of the sun if that gets there,
+/// and what comes out of it: its own colour where it is deep, or its bed. To a level lid, and to
+/// an upright side, which sees most of it where the way through the water ends nowhere.
+#[test]
+fn water_sends_light_up_to_the_side_that_faces_it() {
+    let Some(mut stage) = Stage::new() else {
+        return;
+    };
+    let [false, true] = stage.ways()[..] else {
+        return;
+    };
+    stage.rays = true;
+    let light = "return SCALE*behind_at(uv)/(0.318309886*0.8*frame.ambient.rgb);";
+    // The sum over all ways that a side facing `AXES` sees, by the cosine to it. What leaves the
+    // water comes evenly from all ways but for what is mirrored back down.
+    let expected = "let water=water_medium(0.,0.,0.);
+        // The bed has the colour that the picture shows, dimmed on the way down and up.
+        let through=exp(-2.*water.absorb*DEEP);
+        let out=0.95*water_out(water.shine*(1.-through))+0.934*BED*through;
+        let day=out*(frame.ambient.rgb+SUN*frame.sun.y*frame.insolation.rgb*frame.ambient.w);
+        var sum=vec3f(0.);
+        for(var i=0;i<1024;i++) {
+            let high=sqrt((f32(i/32)+0.5)/32.);
+            let turn=6.2831853*(f32(i%32)+0.5)/32.;
+            let wide=sqrt(1.-high*high);
+            let a=vec3f(wide*cos(turn),wide*sin(turn),high);
+            let way=AXES;
+            let mirrored=0.02+0.98*pow(1.-abs(way.y),5.);
+            sum+=select(1.,mirrored,way.y<0.)*sky_above(vec3f(way.x,abs(way.y),way.z));
+            if way.y<0. { sum+=0.318309886*day*(1.-mirrored)/0.934; }
+        }
+        let up=frame.sun.y;
+        let sun=(0.02+0.98*pow(1.-up,5.))*up*frame.insolation.rgb*frame.ambient.w;
+        return SCALE*(sum*3.14159265/1024.+SUN*sun)/frame.ambient.rgb;";
+    for (name, half, elevation, pitch, axes, sun, scale, [deep, bed]) in [
+        (
+            "lid over deep water",
+            [0.5, 0.02, 0.5],
+            40.,
+            -0.5,
+            "vec3f(a.x,-a.z,a.y)",
+            "1.",
+            "2.",
+            [60., 0.],
+        ),
+        (
+            "lid over a bed",
+            [0.5, 0.02, 0.5],
+            40.,
+            -0.5,
+            "vec3f(a.x,-a.z,a.y)",
+            "1.",
+            "0.3",
+            [2., 0.4],
+        ),
+        (
+            "lid in the shade of a hill",
+            [0.5, 0.02, 0.5],
+            9.,
+            -0.5,
+            "vec3f(a.x,-a.z,a.y)",
+            "0.",
+            "2.",
+            [60., 0.],
+        ),
+        (
+            "upright side in the shade of a hill",
+            [0.5, 0.5, 0.02],
+            9.,
+            0.,
+            "vec3f(a.x,a.y,-a.z)",
+            "0.",
+            "0.7",
+            [60., 0.],
+        ),
+    ] {
+        // Both sides of the lake have a hill 80 m away. It hides a low sun, but a high one shines over it.
+        stage.world = Domain::new_empty(move |[x, _]: [f64; 2]| Column {
+            height: if x.abs() > 80. { 25. } else { -deep },
+            water_level: Some(0.),
+            ..Column::default()
+        });
+        stage.renderer.set_sun(
+            &stage.gpu,
+            Sun {
+                azimuth: 90.,
+                elevation,
+            },
+        );
+        let mut block = blocks(&stage, half, [0.8; 3], [Location::new(0., 1.5, 0.)]);
+        let mut seen = |finish: &str| {
+            let finish = [
+                ("SCALE", scale),
+                ("AXES", axes),
+                ("SUN", sun),
+                ("BED", &format!("{bed:.1}")),
+                ("DEEP", &format!("{deep:.1}")),
+            ]
+            .iter()
+            .fold(finish.to_owned(), |f, (a, b)| f.replace(a, b));
+            stage
+                .renderer
+                .set_style(&stage.gpu, matt([bed; 3], &finish), &mut ())
+                .unwrap();
+            block.restyle(&stage.renderer.kit(&stage.gpu)).unwrap();
+            let camera = Orbit {
+                target: Location::new(0., 1.5, 0.),
+                yaw: 0.,
+                pitch,
+                range: 1.6,
+                following: false,
+                align: false,
+                glance: 0.,
+            };
+            let last = (0..60)
+                .map(|_| {
+                    stage.time += 1. / 60.;
+                    stage.among(&camera, SIZE, &[], &mut block).unwrap()
+                })
+                .last()
+                .unwrap();
+            let all: Vec<_> = (0..400)
+                .map(|i| last.get_pixel(230 + i % 20, 125 + i / 20).0.map(linear))
+                .collect();
+            std::array::from_fn::<f64, 3, _>(|k| {
+                all.iter().map(|v| v[k]).sum::<f64>() / all.len() as f64
+            })
+        };
+        let [light, expected] = [light, expected].map(&mut seen);
+        println!("{name}: {light:.3?}, expected {expected:.3?}");
+        for (light, expected) in light.iter().zip(expected) {
+            assert!(
+                (light / expected - 1.).abs() < 0.07,
+                "the {name} gets {light:.3} and not {expected:.3}"
+            );
+        }
+    }
+}
+
+/// Asphalt sends little back, and most of what a car has below it lies in its shade. Half a metre
+/// over a floor that the sun reaches beside its shadow, the underside of a plate gets no less than
+/// the sum over that floor, and no more than if all of the floor saw all of the sky: a ray does not
+/// ask how much of that is hidden from where it ends.
+#[test]
+fn the_underside_of_a_plate_gets_what_the_floor_sends_back() {
+    let Some(mut stage) = Stage::new() else {
+        return;
+    };
+    let [false, true] = stage.ways()[..] else {
+        return;
+    };
+    stage.world = Domain::new_empty(|_: [f64; 2]| Column::default());
+    stage.rays = true;
+    let shown = "return SCALE*behind_at(uv)/(0.318309886*0.8*frame.ambient.rgb);";
+    // Ways down by the cosine to them. The floor there has the sun if the plate is not in its way,
+    // and the sky that this does not hide: the share of a rectangle is the sum over its corners.
+    let sum = "var sum=vec3f(0.);
+        for(var i=0;i<4096;i++) {
+            let high=sqrt((f32(i/64)+0.5)/64.);
+            let turn=6.2831853*(f32(i%64)+0.5)/64.;
+            let q=UP*sqrt(1.-high*high)/high*vec2f(cos(turn),sin(turn));
+            let s=q+UP/frame.sun.y*frame.sun.xz;
+            var hidden=0.;
+            for(var k=0;k<4;k++) {
+                let side=vec2f(f32(k&1),f32(k>>1))*2.-1.;
+                let c=(vec2f(WIDE,LONG)-side*q)/UP;
+                let r=sqrt(1.+c*c);
+                hidden+=(c.x/r.x*atan(c.y/r.x)+c.y/r.y*atan(c.x/r.y))/6.2831853;
+            }
+            let lit=select(0.,1.,abs(s.x)>WIDE || abs(s.y)>LONG);
+            sum+=FLOOR*((1.-HIDES*hidden)*frame.ambient.rgb+lit*frame.sun.y*frame.insolation.rgb*frame.ambient.w);
+        }
+        return SCALE*sum/(4096.*frame.ambient.rgb);";
+    for (elevation, floor) in [(25., 0.05), (50., 0.05), (25., 0.4)] {
+        stage.renderer.set_sun(
+            &stage.gpu,
+            Sun {
+                azimuth: 90.,
+                elevation,
+            },
+        );
+        let mut plate = blocks(
+            &stage,
+            [1., 0.02, 2.5],
+            [0.8; 3],
+            [Location::new(0., 0.52, 0.)],
+        );
+        let mut seen = |finish: &str| {
+            let finish = [
+                ("SCALE", 0.1 / floor),
+                ("UP", 0.5),
+                ("WIDE", 1.),
+                ("LONG", 2.5),
+                ("FLOOR", floor),
+            ]
+            .iter()
+            .fold(finish.to_owned(), |f, (a, b)| {
+                f.replace(a, &format!("{b:.3}"))
+            });
+            stage
+                .renderer
+                .set_style(&stage.gpu, matt([floor; 3], &finish), &mut ())
+                .unwrap();
+            plate.restyle(&stage.renderer.kit(&stage.gpu)).unwrap();
+            let camera = Orbit {
+                target: Location::new(0., 0.5, 0.),
+                yaw: 0.,
+                pitch: -0.4,
+                range: 0.8,
+                following: false,
+                align: false,
+                glance: 0.,
+            };
+            let last = (0..60)
+                .map(|_| {
+                    stage.time += 1. / 60.;
+                    stage.among(&camera, SIZE, &[], &mut plate).unwrap()
+                })
+                .last()
+                .unwrap();
+            let all: Vec<_> = (0..400)
+                .map(|i| last.get_pixel(230 + i % 20, 125 + i / 20).0.map(linear))
+                .collect();
+            std::array::from_fn::<f64, 3, _>(|k| {
+                floor / 0.1 * all.iter().map(|v| v[k]).sum::<f64>() / all.len() as f64
+            })
+        };
+        let [light, least, most] = [
+            shown,
+            &sum.replace("HIDES", "1."),
+            &sum.replace("HIDES", "0."),
+        ]
+        .map(&mut seen);
+        println!("sun {elevation}, floor {floor}: {light:.4?}, expected {least:.4?} to {most:.4?}");
+        for k in 0..3 {
+            assert!(
+                (0.95 * least[k]..1.05 * most[k]).contains(&light[k]),
+                "sun {elevation}, floor {floor}: {light:.4?}, expected {least:.4?} to {most:.4?}"
             );
         }
     }

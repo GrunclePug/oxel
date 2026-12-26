@@ -180,6 +180,21 @@ mod tests {
         }
     }
 
+    /// Every shader of the simulation. The engine's renderer has rules of its own.
+    fn shaders(root: &Path) -> Vec<PathBuf> {
+        let mut files = Vec::new();
+        for part in fs::read_dir(root.join("crates")).unwrap().flatten() {
+            // These two draw the voxel engine and have rules of their own.
+            let engine = ["oxel-render", "oxel-tool"];
+            if !engine.iter().any(|name| part.file_name() == *name) {
+                walk_wgsl(&part.path(), &mut files);
+            }
+        }
+        walk_wgsl(&root.join("games/lab"), &mut files);
+        assert!(files.len() > 40, "only {} shaders", files.len());
+        files
+    }
+
     /// Nobody mixes light outside `crates/oxel-ground-render/shaders/lit.wgsl`.
     #[test]
     fn no_opaque_surface_mixes_light_outside_lit() {
@@ -188,10 +203,7 @@ mod tests {
             .unwrap()
             .parent()
             .unwrap();
-        let mut wgsl_files = Vec::new();
-        walk_wgsl(&root.join("crates"), &mut wgsl_files);
-        walk_wgsl(&root.join("games/lab"), &mut wgsl_files);
-        assert!(!wgsl_files.is_empty());
+        let wgsl_files = shaders(root);
 
         // 1. Only `lit.wgsl` and its part `by_rays.wgsl` may call `style_light(`, and every `style_ground` returns `Material`.
         for path in &wgsl_files {
@@ -309,6 +321,144 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    fn words(code: &str) -> impl Iterator<Item = &str> {
+        code.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.'))
+            .filter(|w| w.starts_with(|c: char| c.is_alphabetic() || c == '_'))
+    }
+    /// Whether something in `code` gives `name` another value, or hands it to a function that may.
+    fn changes(code: &str, name: &str) -> bool {
+        const GIVES: [&str; 13] = [
+            "=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", "++", "--",
+        ];
+        let inside = |c: char| c.is_alphanumeric() || c == '_' || c == '.';
+        code.match_indices(name).any(|(at, _)| {
+            let (before, after) = (&code[..at], &code[at + name.len()..]);
+            if before.ends_with(inside) || after.starts_with(inside) {
+                return false;
+            }
+            let after = after.trim_start();
+            let hands = before
+                .strip_suffix('&')
+                .is_some_and(|b| b.trim_end().ends_with(['(', ',']));
+            hands || !after.starts_with("==") && GIVES.iter().any(|gives| after.starts_with(gives))
+        })
+    }
+    /// From the first bracket in `code` to the one that closes it, and where that ends.
+    fn within(code: &str, [open, close]: [char; 2]) -> Option<(&str, usize)> {
+        let start = code.find(open)?;
+        let mut deep = 0;
+        for (i, c) in code[start..].char_indices() {
+            deep += i32::from(c == open) - i32::from(c == close);
+            if deep == 0 {
+                return Some((&code[start + 1..start + i], start + i + 1));
+            }
+        }
+        None
+    }
+    /// What is wrong with the loops of a shader. Each has to count one way to a limit that nothing
+    /// in it moves. Beside rays that is a constant, and no turn is left early: NVIDIA's driver
+    /// 620.85 never got out of nine turns that skipped the middle one with `continue`, and the
+    /// whole card waited for it.
+    fn endless(code: &str) -> Vec<String> {
+        let code = strip_comments(code);
+        let mut wrong = Vec::new();
+        let rays = ["rayQuery", "ray_hit(", "ray_meets(", "sun_rays("]
+            .iter()
+            .any(|call| code.contains(call));
+        for word in words(&code) {
+            if word == "while" || word == "loop" || rays && word == "continue" {
+                wrong.push(format!("`{word}`"));
+            }
+        }
+        for (at, _) in code.match_indices("for") {
+            let rest = &code[at + 3..];
+            if code[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_')
+                || !rest.trim_start().starts_with('(')
+            {
+                continue;
+            }
+            let (head, ends) = within(rest, ['(', ')']).expect("a closed loop");
+            let body = within(&rest[ends..], ['{', '}'])
+                .expect("a loop with a body")
+                .0;
+            let [_, until, step] = head.split(';').collect::<Vec<_>>()[..] else {
+                wrong.push(format!("for({head})"));
+                continue;
+            };
+            let name = words(step).next().unwrap_or_default();
+            let step = step.trim()[name.len()..].trim();
+            let up = step == "++" || step.starts_with("+=");
+            let down = step == "--" || step.starts_with("-=") || step.starts_with(">>=");
+            let counts = until.split("&&").any(|part| {
+                let Some(at) = part.find(['<', '>']) else {
+                    return false;
+                };
+                let (left, limit) = (part[..at].trim(), part[at + 1..].trim_start_matches('='));
+                let counter = left == name
+                    || left
+                        .strip_prefix(name)
+                        .is_some_and(|by| by.starts_with('*') && words(by).next().is_none());
+                let fixed = !rays
+                    || words(limit).all(|w| {
+                        w.chars()
+                            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+                    });
+                counter
+                    && (up && part[at..].starts_with('<') || down && part[at..].starts_with('>'))
+                    && fixed
+                    && !words(limit).any(|w| w == name || changes(body, w))
+            });
+            if !counts || until.contains("||") || changes(body, name) {
+                wrong.push(format!("for({head})"));
+            }
+        }
+        wrong
+    }
+    /// A loop that a graphics card never leaves takes the whole desktop with it. So this reads all
+    /// shaders before one of them runs.
+    #[test]
+    fn every_loop_in_a_shader_ends() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap();
+        for path in shaders(root) {
+            let wrong = endless(&fs::read_to_string(&path).unwrap());
+            assert!(
+                wrong.is_empty(),
+                "{} may never end: {wrong:?}",
+                path.display()
+            );
+        }
+        // It has to find them.
+        for good in [
+            "for(var i=0;i<4;i++) { a+=i; }",
+            "for (var k = 2; k > -4; k--) { let i=k==2; b[k]=1.; }",
+            "for(var word=0u;word*32u<sorted;word++) { sum+=f(word); }",
+            "for(var side=32u;side>0u;side>>=1u) { x&=side; } ray_hit(p);",
+            "for(var n=0;n<49 && i<SUN_RAYS;n++) { i+=4; } sun_rays(p);",
+        ] {
+            assert_eq!(endless(good), [""; 0], "{good}");
+        }
+        for bad in [
+            "loop { if a { break; } }",
+            "while a<b { a++; }",
+            "for(var i=0;i<9;i++) { if i==4 { continue; } b+=i; } ray_hit(p);",
+            "for(var i=0;i<4;i++) { if a { i--; } }",
+            "for(var i=0;i<4;i++) { i = 0; }",
+            "for(var i=0;i<count;i++) { count+=1; }",
+            "for(var i=0;i<4;i++) { turn(&i); }",
+            "for(var i=0;i<4;i--) { a+=1; }",
+            "for(var i=0;i<4 || a;i++) { b+=1; }",
+            "for(var i=0;a<4;i++) { a=b; }",
+            "for(;;) { a+=1; }",
+            "for(var i=0;i<count;i++) { a+=1; } ray_meets(p);",
+        ] {
+            assert_eq!(endless(bad).len(), 1, "{bad}: {:?}", endless(bad));
         }
     }
 }

@@ -118,6 +118,8 @@ pub struct Tables {
 
 pub struct Shadows {
     pub views: [TextureView; CASCADES],
+    /// The same with crowns alone, on a card that follows rays, see [`Actors::crowns`](crate::Actors::crowns).
+    pub crowns: Vec<TextureView>,
     pub groups: [BindGroup; CASCADES],
 }
 
@@ -150,7 +152,7 @@ impl Tables {
             size: Extent3d {
                 width: SHADOW_SIZE,
                 height: SHADOW_SIZE,
-                depth_or_array_layers: CASCADES as u32,
+                depth_or_array_layers: (CASCADES * if gpu.rays { 2 } else { 1 }) as u32,
             },
             mip_level_count: 1,
             sample_count: 1,
@@ -159,14 +161,18 @@ impl Tables {
             usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
-        let views = std::array::from_fn(|layer| {
+        let view = |layer| {
             map.create_view(&TextureViewDescriptor {
                 dimension: Some(TextureViewDimension::D2),
                 base_array_layer: layer as u32,
                 array_layer_count: Some(1),
                 ..Default::default()
             })
-        });
+        };
+        let views = std::array::from_fn(view);
+        let crowns = (CASCADES..map.depth_or_array_layers() as usize)
+            .map(view)
+            .collect();
         let linear = SamplerDescriptor {
             mag_filter: FilterMode::Linear,
             min_filter: FilterMode::Linear,
@@ -237,7 +243,14 @@ impl Tables {
             clouds: super::deck::nothing(device),
             weather,
         };
-        Ok((tables, Shadows { views, groups }))
+        Ok((
+            tables,
+            Shadows {
+                views,
+                crowns,
+                groups,
+            },
+        ))
     }
 
     /// `casters` is what rays may meet, on a card that has them.

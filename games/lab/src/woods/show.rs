@@ -27,6 +27,10 @@ use std::{
 const FAR: f64 = 1100.;
 const NEAR: f64 = 160.;
 const HANDS: usize = 4;
+/// So many tiles and shapes at most wait for a frame to take them. The hands are faster than
+/// a frame. All shapes of a wood at once are most of a gigabyte, which stays with their
+/// threads, and one frame that takes them all lasts a second.
+const READY: usize = 8;
 /// The plate that all others are stretched from, m.
 const PLATE: [f64; 2] = [1., 0.5];
 
@@ -64,7 +68,7 @@ struct Hands {
 impl Hands {
     fn new(plan: &'static Plan, winter: bool) -> Self {
         let (jobs, open) = mpsc::channel::<Job>();
-        let (finished, done) = mpsc::channel();
+        let (finished, done) = mpsc::sync_channel(READY);
         let open = Arc::new(Mutex::new(open));
         for _ in 0..HANDS {
             let (open, finished) = (open.clone(), finished.clone());

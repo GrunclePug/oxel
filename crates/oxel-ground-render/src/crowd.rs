@@ -82,7 +82,10 @@ pub struct Corner {
     pub limb: f32,
     /// What [`Crowd::coat`] returned.
     pub coat: u8,
-    /// Part of the stem, which is cut where its joints end.
+    /// Part of the stem, which is cut where its joints end. With
+    /// [`Settings::rays`](crate::Settings::rays) it has its shadow by rays, and all else of a
+    /// plant, its crown, by maps, see [`Actors::crowns`]. A shape without any `core` that
+    /// [`grows`](Self::grows) nowhere is no plant, and rays find all of it.
     pub core: bool,
     /// Snow or whatever else lies on it, as much as [`Copy::laden`] says.
     pub lies: bool,
@@ -309,11 +312,13 @@ struct Layer {
     least: f32,
     /// Length of its longest sheet that is cut, m, or 0.
     sheet: f32,
-    /// How many corners it has, and its triangles for rays. Snow is not among them. Then
-    /// what those find.
+    /// How many corners it has, and its triangles for rays: those that are in the way of the sun,
+    /// and those of a crown. Snow is not among them. Then what those find.
     corners: u32,
-    faces: Vec<u32>,
-    caster: Option<Caster>,
+    faces: [Vec<u32>; 2],
+    /// Whether the maps of [`Actors::crowns`] have some of it.
+    crowned: bool,
+    casters: Option<[Option<Caster>; 2]>,
 }
 /// One copy as `crowd_bent_cs` has it.
 #[repr(C)]
@@ -332,7 +337,8 @@ struct Bent {
     of: [usize; 2],
     copy: BentCopy,
     joints: Vec<Held>,
-    caster: Caster,
+    corners: Buffer,
+    casters: [Option<Caster>; 2],
 }
 /// One that shall hang there in this frame.
 struct Hanging {
@@ -341,8 +347,9 @@ struct Hanging {
     of: [usize; 2],
     copy: BentCopy,
     held: Range<usize>,
-    /// Rays that it is in the way of, see [`Casters::share`].
+    /// Rays that its stem is in the way of, see [`Casters::share`], and whether its crown is.
     groups: Range<u32>,
+    crown: bool,
 }
 /// No more of them than this are in the way of rays, the nearest ones.
 const BENT: usize = 96;
@@ -362,6 +369,7 @@ struct Pipelines {
     opaque: RenderPipeline,
     opaque_gbuf: RenderPipeline,
     shadow: RenderPipeline,
+    crowns: RenderPipeline,
     layout: BindGroupLayout,
     bent: Option<(ComputePipeline, BindGroupLayout)>,
 }
@@ -465,7 +473,9 @@ fn unseen(sides: &[Vec4; 4], down: Vec3, middle: Vec3, radius: f32, beside: f32)
             .all(|v| p.truncate().dot(*v) + p.w < -radius - beside)
     })
 }
-/// Where a copy with its foot there stands. Its trunk leans instead of bending.
+/// Where a copy with its foot there stands. Its trunk leans instead of bending, so in wind the
+/// shadow of its stem lies up to 19 cm beside where it would for each metre that the top gives
+/// way, while its crown bends in the maps. At the foot and at the top both agree.
 fn whole(copy: &Copy, foot: Vec3, high: f32) -> Affine3A {
     let [across, up] = copy.size;
     let size = Mat3A::from_diagonal(Vec3::new(across, up, across));
@@ -543,9 +553,13 @@ impl Crowd {
         let radius = all()
             .map(|p| (p - middle * Vec3::Y).length())
             .fold(0., f32::max);
+        let plant = levels
+            .iter()
+            .flat_map(|l| &l.corners)
+            .any(|c| c.core || c.grows);
         let levels = levels
             .iter()
-            .map(|l| layer(gpu, &mut self.pages, l))
+            .map(|l| layer(gpu, &mut self.pages, l, plant))
             .collect();
         self.shapes.push(Shape {
             levels,
@@ -644,6 +658,7 @@ impl Crowd {
                 copy,
                 held,
                 groups,
+                crown,
                 ..
             },
             still,
@@ -666,11 +681,15 @@ impl Crowd {
                     first: 0,
                     count: layer.corners,
                 };
+                let casters = layer.faces.each_ref().map(|faces| {
+                    (!faces.is_empty()).then(|| Casters::moving(gpu, "Bent copy", corners, faces))
+                });
                 Bent {
                     of,
                     copy,
                     joints: Vec::new(),
-                    caster: Casters::moving(gpu, "Bent copy", corners, &layer.faces),
+                    casters,
+                    corners: places,
                 }
             });
             if moves {
@@ -687,7 +706,7 @@ impl Crowd {
                     layout,
                     &[
                         page.as_entire_binding(),
-                        bent.caster.corners().as_entire_binding(),
+                        bent.corners.as_entire_binding(),
                         table.as_entire_binding(),
                     ],
                 );
@@ -701,9 +720,12 @@ impl Crowd {
                 pass.set_bind_group(2, &own, &[]);
                 pass.dispatch_workgroups(layer.corners.div_ceil(64), 1, 1);
                 drop(pass);
-                casters.again(&bent.caster);
+                bent.casters
+                    .iter()
+                    .flatten()
+                    .for_each(|part| casters.again(part));
             }
-            casters.share(&bent.caster, &Affine3A::IDENTITY, groups);
+            put(casters, &bent.casters, &Affine3A::IDENTITY, groups, crown);
             self.bent.push(bent);
         }
     }
@@ -901,7 +923,25 @@ fn unkey(key: u32) -> (usize, bool, usize, usize) {
     )
 }
 
-fn layer(gpu: &Gpu, pages: &mut Vec<Page>, level: &Level) -> Layer {
+/// A copy in the way of rays.
+fn put(
+    casters: &mut Casters,
+    [solid, leafy]: &[Option<Caster>; 2],
+    at: &Affine3A,
+    groups: Range<u32>,
+    crown: bool,
+) {
+    if let Some(solid) = solid {
+        casters.share(solid, at, groups);
+    }
+    if let Some(leafy) = leafy.as_ref().filter(|_| crown) {
+        casters.crown(leafy, at);
+    }
+}
+
+fn layer(gpu: &Gpu, pages: &mut Vec<Page>, level: &Level, plant: bool) -> Layer {
+    // What rays towards the sun find. The maps of crowns have the rest.
+    let solid = |c: &Corner| c.core || !plant && !c.lies;
     let part = |v: f32| (v.clamp(0., 1.) * 255.).round() as u8;
     // From 1 cm to 69 m in steps of a twentieth of a doubling.
     let metres = |v: f32| (20. * (v.max(0.01) / 0.01).log2()).round() as u8;
@@ -926,7 +966,8 @@ fn layer(gpu: &Gpu, pages: &mut Vec<Page>, level: &Level) -> Layer {
             kind: u32::from(c.coat)
                 | u32::from(c.core) << 8
                 | u32::from(c.lies) << 9
-                | corner << 10,
+                | corner << 10
+                | u32::from(solid(c)) << 12,
         }
     };
     let corners: Vec<Packed> = level.corners.iter().map(pack).collect();
@@ -965,17 +1006,15 @@ fn layer(gpu: &Gpu, pages: &mut Vec<Page>, level: &Level) -> Layer {
             .map(|s| s.size[0])
             .fold(0., f32::max),
         corners: corners.len() as u32,
-        faces: if gpu.rays {
-            faces
-                .iter()
-                .filter(|f| !level.corners[f[0] as usize].lies)
-                .flatten()
-                .copied()
-                .collect()
-        } else {
-            Vec::new()
-        },
-        caster: None,
+        faces: [true, false].map(|sunny| {
+            let part = |f: &&[u32; 3]| {
+                let c = &level.corners[f[0] as usize];
+                gpu.rays && !c.lies && solid(c) == sunny
+            };
+            faces.iter().filter(part).flatten().copied().collect()
+        }),
+        crowned: level.corners.iter().any(|c| !solid(c)),
+        casters: None,
     }
 }
 
@@ -1114,6 +1153,16 @@ impl Actors for Crowd {
                 "Shadows of a crowd",
                 kit.cascade,
                 "crowd_shadow",
+                None,
+                1,
+                LessEqual,
+                raised,
+                false,
+            ),
+            crowns: make(
+                "Shade of crowns",
+                kit.cascade,
+                "crowd_crown_shadow",
                 None,
                 1,
                 LessEqual,
@@ -1300,12 +1349,20 @@ impl Actors for Crowd {
                 {
                     continue;
                 }
+                if shape.levels.iter().any(|l| l.crowned) {
+                    casters.crowned();
+                }
                 let pixel = lens.pixel_at(foot.distance(lens.eye).max(0.1)) / size;
                 // Less than a pixel.
                 if shape.radius < pixel {
                     continue;
                 }
                 let at = whole(copy, foot, shape.high);
+                // Two levels at once would hide twice as much of the sky.
+                let most = shape
+                    .shares(pixel)
+                    .max_by(|a, b| a.1.total_cmp(&b.1))
+                    .map(|s| s.0);
                 let mut begun = 0;
                 for (level, _, ends) in shape.shares(pixel) {
                     let ends = (ends * GROUPS as f32).round() as u32;
@@ -1314,12 +1371,13 @@ impl Actors for Crowd {
                     }
                     let groups = begun..ends;
                     begun = ends;
+                    let crown = most == Some(level);
                     let Layer {
                         page,
                         first,
                         corners,
                         faces,
-                        caster,
+                        casters: parts,
                         ..
                     } = &mut shape.levels[level];
                     if !copy.joints.is_empty() {
@@ -1340,19 +1398,23 @@ impl Actors for Crowd {
                             copy: bent,
                             held,
                             groups,
+                            crown,
                         });
                         continue;
                     }
-                    let caster = caster.get_or_insert_with(|| {
+                    let parts = parts.get_or_insert_with(|| {
                         let corners = Corners {
                             buffer: &self.pages[*page].corners,
                             stride: size_of::<Packed>(),
                             first: first[0],
                             count: *corners,
                         };
-                        casters.shape(gpu, "Level of a crowd", corners, faces)
+                        faces.each_ref().map(|faces| {
+                            (!faces.is_empty())
+                                .then(|| casters.shape(gpu, "Level of a crowd", corners, faces))
+                        })
                     });
-                    casters.share(caster, &at, groups);
+                    put(casters, parts, &at, groups, crown);
                 }
             }
         }
@@ -1361,6 +1423,10 @@ impl Actors for Crowd {
 
     fn shadow(&self, pass: &mut RenderPass<'_>, cascade: usize) {
         self.draw(pass, cascade + 1, |look, _| &look.shadow);
+    }
+
+    fn crowns(&self, pass: &mut RenderPass<'_>, cascade: usize) {
+        self.draw(pass, cascade + 1, |look, _| &look.crowns);
     }
 
     fn opaque(&self, pass: &mut RenderPass<'_>) {

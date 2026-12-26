@@ -6,16 +6,18 @@ const RAY_ANY=5u;
 const RAY_OUT=0x15u;
 const RAY_GROUND=1u;
 /// All rays that ask for things. A thing that turns into another shape is in the way of some
-/// of seven groups only, and that in the way of the others.
-const RAY_THINGS=254u;
+/// of six groups only, and that in the way of the others.
+const RAY_THINGS=126u;
+/// Of a plant this is only its core, and the rest is here. Between leaves some of the sun comes
+/// through, and a few rays show that as grain that sparkles. So no ray towards the sun asks for
+/// them. The shadow maps after the first `CASCADES` have the shade of crowns alone.
+const RAY_CROWNS=128u;
 /// A ray has met something. What that has with it comes beside this bit.
 const RAY_MET=0x80000000u;
 /// The ground has this with it, and the number of the piece where its vertices begin.
 const RAY_IS_GROUND=1u<<23u;
 const RAY_PIECE=(1u<<22u)-1u;
-/// Plants have this with them.
-const RAY_PLANT=1u<<22u;
-fn ray_group(i:i32)->u32 { return 2u<<u32(i%7); }
+fn ray_group(i:i32)->u32 { return 2u<<u32(i%6); }
 const SUN_RAYS=16;
 /// Rays start from all of an area with these sides around the point: what the pixel shows, or
 /// thin shadows would break into dots and sharp ones into steps.
@@ -40,9 +42,6 @@ fn ray_mean(v:f32, p:vec3f)->f32 {
     let row=v+dpdxFine(v)*side.x;
     return clamp(row+dpdyFine(row)*side.y,0.,1.);
 }
-/// Whether a plant stopped one of the rays. Between its leaves some of the light comes through,
-/// and a few rays can miss that.
-var<private> ray_leaves:bool;
 /// Two axes across a way.
 fn ray_sides(way:vec3f)->array<vec3f,2> {
     let across=normalize(cross(way,select(vec3f(0.,1.,0.),vec3f(1.,0.,0.),abs(way.y)>0.9)));
@@ -87,7 +86,6 @@ fn sun_rays(p:vec3f, outer:vec3f, lift:f32, over:f32, apart:f32, first:i32, othe
             dives=false;
         } else if met!=0u {
             if asks==(RAY_GROUND|RAY_THINGS) && apart>0. && (met&RAY_IS_GROUND)!=0u { asks=RAY_GROUND; done=false; }
-            ray_leaves|=(met&RAY_PLANT)!=0u;
         } else if asks==RAY_GROUND {
             asks=RAY_THINGS;
             done=false;

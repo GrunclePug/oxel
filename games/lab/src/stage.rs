@@ -168,6 +168,9 @@ impl Actors for Cast {
         self.solids.shadow(pass, cascade);
         self.grown.crowd.shadow(pass, cascade);
     }
+    fn crowns(&self, pass: &mut RenderPass<'_>, cascade: usize) {
+        self.grown.crowd.crowns(pass, cascade);
+    }
     fn opaque(&self, pass: &mut RenderPass<'_>) {
         self.truck.opaque(pass);
         self.people.opaque(pass);
