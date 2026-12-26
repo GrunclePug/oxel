@@ -11,8 +11,10 @@ struct Coat {
 struct Joint {
     at: vec4f,     // its lower end, and the height on the shape that is there
     turn: vec4f,
-    more: vec4f,   // height at its upper end, share of the pieces on it that are left
+    more: vec4f,   // height at its upper end, share of the pieces on it that are left, how far they
+                   // reach, and how far the sides of `press` are turned
     bow: vec4f,    // along x and z, what it is set back there, and with each metre
+    press: array<vec4f,8>, // by how much the tips on eight sides are pushed aside
 }
 struct PrevCrowdInstance {
     turn: vec4f,
@@ -68,6 +70,20 @@ fn crowd_put(j:Joint, p:vec3f)->vec3f {
     let back=j.bow.xy+up*j.bow.zw;
     return j.at.xyz+rotate_frame(vec3f(p.x-back.x,up,p.z-back.y),j.turn);
 }
+/// By how much something at a place on a limb is pushed aside: the tips most, as a rod bends
+/// that is held at the stem, and nowhere so little that it stays in what pushes them.
+fn crowd_aside(j:Joint, p:vec3f)->vec3f {
+    if j.more.z<=0. { return vec3f(0.); }
+    let up=p.y-j.at.w;
+    let out=p.xz-j.bow.xy-up*j.bow.zw;
+    let side=fract((atan2(out.y,out.x+1e-6)+j.more.w)/6.2831853+1.)*8.;
+    let k=u32(side)%8u;
+    let tip=mix(j.press[k].xyz,j.press[(k+1u)%8u].xyz,fract(side));
+    let deep=length(tip);
+    if deep<1e-4 { return vec3f(0.); }
+    let share=min(length(out)/j.more.z,1.2);
+    return tip*max(share*share,1.-(1.-share)*j.more.z/deep);
+}
 fn crowd_joint(k:u32, prev:bool)->Joint {
     if prev { return prev_crowd_joints[k]; }
     return crowd_joints[k];
@@ -108,7 +124,8 @@ fn crowd_place_at(a:CrowdIn, time:f32, prev:bool)->CrowdPlace {
         if way<0. && k>first { other=k-1u; }
         let next=crowd_joint(other,prev);
         let share=abs(way);
-        p=mix(crowd_put(own,p),crowd_put(next,p),share);
+        let aside=mix(crowd_aside(own,p),crowd_aside(next,p),share)*select(1.,0.,core);
+        p=mix(crowd_put(own,p),crowd_put(next,p),share)+aside;
         n=normalize(mix(rotate_frame(n,own.turn),rotate_frame(n,next.turn),share));
     } else {
         p=rotate_frame(p,a.turn);

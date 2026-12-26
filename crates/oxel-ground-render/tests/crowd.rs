@@ -310,10 +310,8 @@ fn one(shape: usize, leans: Option<f32>) -> Vec<Arc<Plot>> {
         .iter()
         .map(|by| Joint {
             span: [0., 4.],
-            at: [0.; 3],
             turn: turn(*by),
-            keeps: 1.,
-            bow: [[0.; 2]; 2],
+            ..Joint::default()
         })
         .collect();
     let copy = Copy {
@@ -699,9 +697,7 @@ fn what_fell_shows_as_fine_as_what_stands_there() {
     let joint = Joint {
         span: [0., 4.],
         at: far.map(|v| -v as f32),
-        turn: [0., 0., 0., 1.],
-        keeps: 1.,
-        bow: [[0.; 2]; 2],
+        ..Joint::default()
     };
     let (fell, _) = triangles(Location::ZERO.translated(far), vec![joint]);
     assert!(
@@ -709,4 +705,43 @@ fn what_fell_shows_as_fine_as_what_stands_there() {
         "{stands} near by, {behind} behind"
     );
     assert_eq!(fell, stands);
+}
+
+/// Limbs that lie on the ground or against a truck give way in the picture, those on the
+/// other side stay as they are, and so does the stem.
+#[test]
+fn pressed_limbs_give_way() {
+    let mut stage = Stage::new();
+    let mut seen = |core: bool, press: [[f32; 3]; 8]| {
+        let mut level = bush(stage.coat, 400, 0.18, f32::INFINITY);
+        level.corners.iter_mut().for_each(|c| c.core = core);
+        let shape = stage.crowd.shape(&stage.gpu, &[level]);
+        let joint = Joint {
+            span: [0., 4.],
+            reach: 1.,
+            press,
+            ..Joint::default()
+        };
+        let copy = Copy {
+            shape,
+            joints: 0..1,
+            ..Copy::default()
+        };
+        stage.crowd.plots = vec![Arc::new(Plot::new(Location::ZERO, vec![copy], vec![joint]))];
+        stage.picture(6., 0.).0
+    };
+    let free = [[0.; 3]; 8];
+    let pushed = [[0., 1.5, 0.]; 8];
+    assert!(
+        seen(false, free) != seen(false, pushed),
+        "limbs stay in what presses them"
+    );
+    assert!(seen(true, free) == seen(true, pushed), "a stem gives way");
+    let count = |a: &[u8], b: &[u8]| a.iter().zip(b).filter(|(a, b)| a != b).count();
+    let mut half = free;
+    (0..3).for_each(|k| half[k] = pushed[k]);
+    let (whole, half) = (seen(false, pushed), seen(false, half));
+    let still = seen(false, free);
+    let [all, some] = [&whole, &half].map(|p| count(&still, p));
+    assert!(some > 0 && some < all, "{some} of {all} bytes differ");
 }

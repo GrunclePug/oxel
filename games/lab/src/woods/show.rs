@@ -967,6 +967,7 @@ impl Grown {
             keeps: (h.reach.iter().sum::<f64>() / (h.reach.len() as f64 * h.widest.max(1e-3)))
                 .min(1.) as f32,
             bow: h.bow.map(|b| [b.x as f32, b.z as f32]),
+            ..Joint::default()
         };
         let mut joints: Vec<Joint> = piece.links.iter().map(joint).collect();
         let home = self.patches.get(&piece.name.tile);
@@ -1001,11 +1002,8 @@ impl Grown {
         let mut add = |copy: Copy, at: DVec3, turn: DQuat| {
             let start = joints.len() as u32;
             joints.push(Joint {
-                span: [0., 1.],
-                at: [0.; 3],
                 turn: turn.as_quat().to_array(),
-                keeps: 1.,
-                bow: [[0.; 2]; 2],
+                ..Joint::default()
             });
             copies.push(Copy {
                 at: (at - first.at).as_vec3().to_array(),

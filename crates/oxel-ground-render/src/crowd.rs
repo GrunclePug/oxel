@@ -207,6 +207,26 @@ pub struct Joint {
     /// Metres along X and Z that a crooked core is set back at the lower height,
     /// and how much more with each metre.
     pub bow: [[f32; 2]; 2],
+    /// How far its limbs reach, m, and by how much their tips are pushed aside in the axes of
+    /// the plot, m, on eight sides that begin at X and go on towards Z, `turned` by an angle
+    /// against the axes of the shape. What is nearer to the core gives way less.
+    pub reach: f32,
+    pub press: [[f32; 3]; 8],
+    pub turned: f32,
+}
+impl Default for Joint {
+    fn default() -> Self {
+        Self {
+            span: [0., 1.],
+            at: [0.; 3],
+            turn: [0., 0., 0., 1.],
+            keeps: 1.,
+            bow: [[0.; 2]; 2],
+            reach: 0.,
+            press: [[0.; 3]; 8],
+            turned: 0.,
+        }
+    }
 }
 /// Copies that stand close together. A plot out of view costs next to nothing.
 #[derive(Clone, Debug)]
@@ -219,6 +239,10 @@ pub struct Plot {
     size: f32,
 }
 impl Plot {
+    /// Its copies, to fill their room again.
+    pub fn into_copies(self) -> Vec<Copy> {
+        self.copies
+    }
     /// The copies and joints are in metres from `at`.
     pub fn new(at: Location, copies: Vec<Copy>, joints: Vec<Joint>) -> Self {
         let feet = || copies.iter().map(|c| Vec3::from(c.at));
@@ -286,6 +310,7 @@ struct Held {
     turn: [f32; 4],
     more: [f32; 4],
     bow: [f32; 4],
+    press: [[f32; 4]; 8],
 }
 
 fn copy_key(shape: usize, level: usize, foot: Location, size: [f32; 2]) -> u64 {
@@ -328,6 +353,12 @@ params! {
         pub through: f64 = 1., "light through leaves" [0.0..=3., "×", 0.05];
         /// How much darker leaves are inside a crown than at its edge.
         pub dark: f64 = 1., "darkness in crowns" [0.0..=1.8, "×", 0.05];
+        /// How much of the soil that a fallen tree tore out hangs on its roots. 0 leaves them bare.
+        pub soil: f64 = 1., "soil on torn roots" [0.0..=1., "×", 0.05];
+        /// How long the splinters are at the ends of a trunk that broke, over those of real wood.
+        pub splinters: f64 = 1., "length of splinters" [0.0..=3., "×", 0.05];
+        /// How many roots stretch, slide out and tear between a tree that tips and the hole.
+        pub roots: f64 = 1., "roots at the hole" [0.0..=1., "×", 0.25];
     }
 }
 
@@ -1328,8 +1359,9 @@ impl Actors for Crowd {
         let held = |j: &Joint| Held {
             at: Vec3::from(j.at).extend(j.span[0]).to_array(),
             turn: j.turn,
-            more: [j.span[1], j.keeps, 0., 0.],
+            more: [j.span[1], j.keeps, j.reach, j.turned],
             bow: [j.bow[0][0], j.bow[0][1], j.bow[1][0], j.bow[1][1]],
+            press: j.press.map(|p| Vec3::from(p).extend(0.).to_array()),
         };
         self.joints
             .extend(self.plots.iter().flat_map(|p| &p.joints).map(held));
@@ -1485,6 +1517,10 @@ impl Actors for Crowd {
                         casters: parts,
                         ..
                     } = &mut shape.levels[level];
+                    // Nothing of it is in the way of rays, such as roots that hang around a plate.
+                    if faces.iter().all(Vec::is_empty) {
+                        continue;
+                    }
                     if !copy.joints.is_empty() {
                         let held =
                             joints + copy.joints.start as usize..joints + copy.joints.end as usize;
