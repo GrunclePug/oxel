@@ -363,18 +363,19 @@
   29 games/lab/src/craft/ship/mod.rs
    1 games/lab/src/desktop.rs
   13 games/lab/src/drive.rs
-   3 games/lab/src/field.rs
+   4 games/lab/src/field.rs
    5 games/lab/src/film/measure.rs
   19 games/lab/src/film/mod.rs
   87 games/lab/src/film/scenes.rs
   18 games/lab/src/film/sheet.rs
-   7 games/lab/src/game.rs
+   5 games/lab/src/game.rs
   50 games/lab/src/hud/board.rs
   19 games/lab/src/hud/cable.rs
   99 games/lab/src/hud/flight.rs
- 277 games/lab/src/hud/icons.rs
- 198 games/lab/src/hud/mod.rs
- 132 games/lab/src/hud/panels.rs
+ 323 games/lab/src/hud/icons.rs
+ 214 games/lab/src/hud/mod.rs
+ 144 games/lab/src/hud/panels.rs
+ 128 games/lab/src/hud/parameters.rs
   23 games/lab/src/maps/firs.rs
   33 games/lab/src/maps/grounds.rs
  210 games/lab/src/maps/lake.rs
