@@ -1344,7 +1344,7 @@ pub(crate) mod tests {
             let crates = Card::find("crate");
             let mut field = Field::new(lake, lake.site(Some("beach")).unwrap(), 42, crates);
             let parts = field.here().parts.clone();
-            assert_eq!(parts.len(), 4);
+            assert_eq!(parts.len(), 7);
             get_out(&mut field, "distance", apart);
             for part in parts {
                 let [x, _, z] = field.here().at.relative_to(part.at);

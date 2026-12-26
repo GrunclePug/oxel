@@ -125,7 +125,10 @@ const DIVIDE: [Site; 6] = [
     site(
         "route",
         "Field route",
-        &[berth("wheel", [0., -8.5], -FRAC_PI_2)],
+        &[
+            berth("wheel", [0., -8.5], -FRAC_PI_2),
+            berth("crate", [-6.5, 4.], FRAC_PI_2),
+        ],
     ),
     survey("bog", "Mud bog", Scenario::MudBog),
     survey("coast", "Sandcastle coast", Scenario::SandcastleCoast),
@@ -275,7 +278,14 @@ const SNOW: [Site; 9] = [
 
 /// Each strip of ground from its near end, in the same way.
 const GROUNDS: [Site; 6] = [
-    site("dirt", "Dry dirt", &[berth("pickup", [37.5, 8.], 0.)]),
+    site(
+        "dirt",
+        "Dry dirt",
+        &[
+            berth("pickup", [37.5, 8.], 0.),
+            berth("crate", [43., 21.], FRAC_PI_2),
+        ],
+    ),
     site("gravel", "Gravel", &[berth("pickup", [22.5, 8.], 0.)]),
     site("sand", "Dry sand", &[berth("pickup", [7.5, 8.], 0.)]),
     site("wet-sand", "Wet sand", &[berth("pickup", [-7.5, 8.], 0.)]),

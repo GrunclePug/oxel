@@ -1,6 +1,6 @@
-//! Three wooden crates and a drum. `oxel-bodies` moves them, with the ground,
-//! the water and all that they run into. Here the player gets hands to push the
-//! first crate with.
+//! Wooden crates, small boxes, a drum and a football. `oxel-bodies` moves them, with the
+//! ground, the water and all that they run into. Here the player gets hands to push the
+//! first crate with. On foot they have [their own](super::hands).
 use super::{Camera, Card, Craft, Helm, Shape, Shown, bumps::Moves};
 use egui::Key;
 use glam::{DVec3, dvec3};
@@ -31,7 +31,7 @@ pub const CARD: Card = Card {
     reach: 3.5,
     only: None,
     build: || Box::<Cargo>::default(),
-    shapes: || vec![planks(HALF), drum(), planks(SMALL)],
+    shapes: || vec![planks(HALF), drum(), planks(SMALL), planks(BOX), ball()],
     hooks: &[],
     switches: &[],
     bench: false,
@@ -44,17 +44,26 @@ const MASS: f64 = 350.;
 /// The same of one that goes onto the bed of the pickup, between the wheels.
 const SMALL: DVec3 = dvec3(0.4, 0.25, 0.4);
 const LIGHT: f64 = 45.;
+/// A box of apples, which one person carries and throws.
+const BOX: DVec3 = dvec3(0.25, 0.14, 0.18);
+const APPLES: f64 = 12.;
+/// Radius, mass and bounce of a football: the middle of what law 2 of the game allows,
+/// 0.68 to 0.70 m round, 410 to 450 g, and back up to 1.35 to 1.55 m from 2 m on steel.
+const BALL: [f64; 3] = [0.11, 0.43, 0.88];
 /// Radius and half the height of a steel drum of 200 l, and its mass with a
 /// quarter of that in it. These are usual sizes, not from a standard.
 const DRUM: [f64; 2] = [0.29, 0.44];
 const EMPTY: f64 = 20.;
 const WATER: f64 = 50.;
 /// Which shape, how many metres to the left of the first crate, and how high on others.
-const SET: [(usize, f64, f64); 4] = [
+const SET: [(usize, f64, f64); 7] = [
     (0, 0., 0.),
     (0, 2.1, 0.),
     (1, -1.7, 0.),
     (2, 2.1, 2. * HALF.y + 0.005),
+    (3, 3.5, 0.),
+    (3, 3.52, 2. * BOX.y + 0.005),
+    (4, -2.6, 0.),
 ];
 /// A few people against it, N, enough to slide it over dry ground. Nobody pushes
 /// what runs from them this fast, m/s. And one of them jumping onto it, N s. All
@@ -82,6 +91,12 @@ fn thing(shape: usize) -> (Solid, DVec3, f64) {
     match shape {
         0 => block(HALF, MASS),
         2 => block(SMALL, LIGHT),
+        3 => block(BOX, APPLES),
+        4 => {
+            let [radius, mass, bounce] = BALL;
+            let ball = Solid::new(Form::ball(radius), 1.).weighing(mass);
+            (ball.bouncing(bounce), DVec3::splat(radius), 0.2 * radius)
+        }
         _ => {
             let [radius, half] = DRUM;
             let area = 0.5 * TAU * radius * radius;
@@ -128,7 +143,7 @@ impl Craft for Cargo {
                 f64::NEG_INFINITY
             };
             // One that lies on another goes as deep as that.
-            let deep = if on > 0. { thing(0).2 } else { deep };
+            let deep = if on > HALF.y { thing(0).2 } else { deep };
             at.local[1] = half.y + on + (floor + 0.01).max(level - deep);
             self.slots
                 .push(bodies.add(world, solid, Pose::at(at).turned([0., 1., 0.], heading)));
@@ -293,6 +308,40 @@ fn planks(size: DVec3) -> Shape {
     all
 }
 
+/// White leather with twelve dark patches, one around each corner of an icosahedron.
+fn ball() -> Shape {
+    const ROUND: usize = 48;
+    let golden = 0.5 * (1. + 5_f64.sqrt());
+    let corners: Vec<DVec3> = (0..12)
+        .map(|i| {
+            let sign = |bit: usize| if i >> bit & 1 == 1 { 1. } else { -1. };
+            let [a, b] = [sign(0), golden * sign(1)];
+            [dvec3(0., a, b), dvec3(a, b, 0.), dvec3(b, 0., a)][i / 4].normalize()
+        })
+        .collect();
+    let mut all = Shape::default();
+    for i in 0..=ROUND / 2 {
+        for k in 0..=ROUND {
+            let (up, round) = (TAU * i as f64 / ROUND as f64, TAU * k as f64 / ROUND as f64);
+            let out = dvec3(up.sin() * round.sin(), up.cos(), up.sin() * round.cos());
+            let near = corners.iter().map(|c| c.dot(out)).fold(-1., f64::max);
+            let dark = near > 0.93;
+            all.corners.push(SolidVertex {
+                position: (out * BALL[0]).as_vec3().to_array(),
+                normal: out.as_vec3().to_array(),
+                colour: if dark { [0.02; 3] } else { [0.78, 0.78, 0.76] },
+                rough: 0.45,
+                ..Default::default()
+            });
+            if i < ROUND / 2 && k < ROUND {
+                let (here, below) = ((i * (ROUND + 1) + k) as u32, (ROUND + 1) as u32);
+                all.indices
+                    .extend([0, below, 1, 1, below, below + 1].map(|c| here + c));
+            }
+        }
+    }
+    all
+}
 /// Sheet steel with two hoops to roll it on, and a rim at each end.
 fn drum() -> Shape {
     let [radius, half] = DRUM;
