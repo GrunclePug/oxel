@@ -5,13 +5,14 @@ use crate::fin::Fin;
 use crate::hull::Hull;
 use crate::prop::*;
 use crate::shapes::*;
+use crate::tuning::{Tuning, Turning};
 use crate::vessel::*;
 use glam::{DQuat, DVec3};
 use oxel_ground::burn::{gas::Gas, piston::Make};
 use std::f64::consts::PI;
 use std::sync::{Arc, LazyLock};
 
-const INCH: f64 = 0.0254;
+pub(crate) const INCH: f64 = 0.0254;
 pub const RPM: f64 = 2. * PI / 60.;
 
 /// A body that floats at rest: height and trim from its weight.
@@ -156,6 +157,27 @@ pub fn first_engine(side: f64) -> (DVec3, DVec3) {
         DVec3::new(x, -0.5 * FIRST_PROPELLER - 0.03, -0.45),
     )
 }
+/// Its two outboards, as somebody tuned them.
+pub fn first_drives(tuning: &Tuning) -> Vec<Drive> {
+    let Tuning {
+        engine, propeller, ..
+    } = tuning;
+    let make = Arc::new(engine.make(&F150, GEARS));
+    let [diameter, pitch] = tuning.screw();
+    let drive = |side: f64| {
+        let mut prop = wageningen(diameter, propeller.blades, propeller.area, pitch / diameter);
+        prop.hand = match propeller.turning {
+            Turning::Outwards => -side,
+            Turning::Inwards => side,
+            Turning::Alike => 1.,
+        };
+        let mut drive = outboard((make.clone(), engine.ratio), prop, 0.55 * side, 0.);
+        // As heavy as one of the same shape.
+        drive.shaft *= (diameter / FIRST_PROPELLER).powi(5);
+        drive
+    };
+    vec![drive(1.), drive(-1.)]
+}
 pub fn first(loaded: bool) -> Vessel {
     let hull = FIRST.hull(24).painted();
     let (light, truck) = (3200., 1650.);
@@ -171,15 +193,7 @@ pub fn first(loaded: bool) -> Vessel {
         [0.27 * FIRST.length, 0.36 * FIRST.beam],
     );
     let mut boat = Vessel::new(body, hull, centre);
-    boat.drives = [1., -1.]
-        .map(|side| {
-            // 17 inches of pitch keep the engines just under their limiter.
-            let mut prop = wageningen(FIRST_PROPELLER, 3, 0.65, 17. * INCH / FIRST_PROPELLER);
-            // They turn outwards over the top, so their torques cancel.
-            prop.hand = -side;
-            outboard((F150.clone(), 2.), prop, 0.55 * side, 0.)
-        })
-        .into();
+    boat.drives = first_drives(&Tuning::default());
     boat.wind = [4., 11.];
     boat.wells = vec![Well {
         back: 0.3,

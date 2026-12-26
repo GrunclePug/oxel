@@ -15,6 +15,7 @@ pub mod prop;
 pub mod race;
 pub mod shapes;
 pub mod tow;
+pub mod tuning;
 pub mod vessel;
 pub mod waves;
 pub use craft::{Blades, Boat, Controls, Gauges, Leg, Pose, Section, Wake};

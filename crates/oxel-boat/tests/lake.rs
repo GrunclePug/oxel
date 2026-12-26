@@ -1,7 +1,10 @@
 //! The boat on the water of a world.
 use glam::DVec3;
 use oxel_boat::{Boat, Controls};
-use oxel_ground::{Column, Controls as Pedals, Domain, Location};
+use oxel_ground::{
+    Column, Controls as Pedals, Domain, Location,
+    systems::params::{Board, Kind, Order, Value},
+};
 
 const TICK: f64 = 1. / 60.;
 
@@ -93,6 +96,66 @@ fn it_rocks_and_calms_down() {
         before.draught,
         after.draught
     );
+}
+
+/// Somebody turns the power up under way. The boat goes on from where it is and gets
+/// faster.
+#[test]
+fn more_power_makes_it_faster_from_where_it_is() {
+    let speeds = [110e3, 440e3].map(|power| {
+        let (mut world, mut boat) = (lake(4.), Boat::landing_craft(Location::ZERO, 0.));
+        run(&mut world, &mut boat, 2.5, AHEAD, |_| {});
+        let before = (boat.pose(), boat.gauges());
+        let order = Order::Set("engine/power".into(), Value::Number(power));
+        assert!(order.obey(&mut boat).is_empty());
+        run(&mut world, &mut boat, TICK, AHEAD, |_| {});
+        let jump = boat.pose().at.relative_to(before.0.at);
+        let way = DVec3::from(jump).length() - before.0.velocity.length() * TICK;
+        assert!(way.abs() < 0.02, "it jumps by {way} m at {power} W");
+        assert!(boat.gauges().rpm[0] > 0.6 * before.1.rpm[0]);
+        run(&mut world, &mut boat, 2.5, AHEAD, |_| {});
+        say(&format!("{:.0} kW", power / 1e3), &boat);
+        boat.gauges().speed
+    });
+    assert!(speeds[1] > 1.3 * speeds[0], "{speeds:?}");
+}
+
+/// Whatever somebody turns to either end of its range and back under way, the boat stays
+/// a boat.
+#[test]
+fn no_parameter_breaks_it() {
+    let (mut world, mut boat) = (lake(4.), Boat::landing_craft(Location::ZERO, 0.));
+    let mut board = Board::default();
+    board.read(&mut boat);
+    assert!(board.rows.len() > 10 && board.astray().next().is_none());
+    let hard = Controls {
+        wheel: 0.3,
+        ..AHEAD
+    };
+    run(&mut world, &mut boat, 1.5, hard, |_| {});
+    for row in &board.rows {
+        let ends: Vec<Value<String>> = match (row.now, row.kind) {
+            (_, Kind::Choice(names)) => {
+                names.iter().map(|n| Value::Choice(n.to_string())).collect()
+            }
+            (Value::Switch(on), _) => vec![Value::Switch(!on)],
+            _ => row.spec.range.map(Value::Number).into(),
+        };
+        let orders = ends
+            .into_iter()
+            .map(|end| Order::Set(row.path.clone(), end))
+            .chain([Order::Reset(row.path.clone())]);
+        for order in orders {
+            assert!(order.obey(&mut boat).is_empty());
+            run(&mut world, &mut boat, 0.25, hard, |_| {});
+            let (p, g) = (boat.pose(), boat.gauges());
+            assert!(
+                p.velocity.length() < 40. && p.at.local[1].abs() < 2. && g.fuel.is_finite(),
+                "after {order:?}: {p:?}"
+            );
+        }
+    }
+    say("after all", &boat);
 }
 
 #[test]

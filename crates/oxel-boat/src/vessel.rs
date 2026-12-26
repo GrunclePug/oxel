@@ -215,6 +215,25 @@ impl Drive {
             torque: 0.,
         }
     }
+    /// This one in the place of another, which goes on turning as it did.
+    pub(crate) fn instead(self, old: Self) -> Self {
+        Self {
+            make: self.make,
+            ratio: self.ratio,
+            shaft: self.shaft,
+            prop: self.prop,
+            hub: self.hub,
+            pivot: self.pivot,
+            steers: self.steers,
+            drag: self.drag,
+            fins: self.fins,
+            front: self.front,
+            plate: self.plate,
+            // The dogs let go, so that crank and shaft find a speed for both.
+            dogs: 0.,
+            ..old
+        }
+    }
     /// Inertia of a leg with its engine about the pin, kg m2.
     pub(crate) const INERTIA: f64 = LEG[2];
     /// Moment about the pin that keeps the leg down: its weight, and thrust ahead.
