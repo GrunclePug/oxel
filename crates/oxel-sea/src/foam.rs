@@ -89,8 +89,48 @@ const SETTLES: f64 = 3.;
 const MEETS: f64 = 3.02;
 /// Share of the meetings after which both have become a part of the next size. In the sea
 /// salt keeps bubbles apart. In a lake nobody has measured it behind a boat, so this is by
-/// eye: the white of a wash is gone in some 20 s, and its milk within a minute.
-const MERGES: f64 = 1e-3;
+/// eye: the white of a wash is gone within some 10 s, and its thin milk within a minute.
+const MERGES: f64 = 0.1;
+/// How often fine bubbles merge into larger ones, 1/s, over their share of the volume
+/// and the cube root of the power of the eddies in W/kg.
+pub fn merges(diameter: f64) -> f64 {
+    MEETS * MERGES * diameter.powf(-2. / 3.)
+}
+
+/// What time does to layers of bubbles on the water. One of them loses [`LASTS`] by
+/// itself. Those that lie on others touch them on all sides, and on fresh water two that
+/// touch soon are one: every layer above the first adds half of that rate for all of
+/// them, by assumption. So a pile of foam sinks to one layer within seconds, however
+/// thick it was, and does not lie there like snow.
+#[derive(Clone, Copy, Debug)]
+pub struct Bursting {
+    /// What stays of a single layer, and the root of 1 over that.
+    keep: f32,
+    grow: f32,
+}
+impl Bursting {
+    pub fn new(dt: f64) -> Self {
+        Self {
+            keep: (-dt / LASTS).exp() as f32,
+            grow: (0.5 * dt / LASTS).exp() as f32,
+        }
+    }
+    /// Share of so many layers that is left. This is the exact answer, so it does not
+    /// matter in how many steps the time passes.
+    #[inline(always)]
+    pub fn left(&self, layers: f32) -> f32 {
+        let n = layers.max(1.);
+        // With u = 1 / n the pile follows u' = (u + 1) / (2 LASTS), until u is 1.
+        let piled = 1. / (self.grow + n * (self.grow - 1.));
+        let single = 2. * n / (1. + n);
+        let single = self.keep * single * single / n;
+        if self.grow * (1. + n) < 2. * n {
+            piled
+        } else {
+            single
+        }
+    }
+}
 
 /// Share of the surface that lies under so many layers of bubbles that fell on it
 /// without any order.
@@ -486,7 +526,8 @@ fn age(sheet: &mut [f32], dt: f64) {
     let slows = (FADES / EDDY) as f32 * dt;
     let ends = (FADES / (SMALL[0] * SMALL[1].sqrt())) as f32 * dt;
     let keep = left(dt * bursts);
-    let apart = left(dt * (bursts + (1. / SETTLES) as f32));
+    let bursting = Bursting::new(f64::from(dt));
+    let settles = left(dt * (1. / SETTLES) as f32);
     let mut lanes = sheet.as_chunks_mut::<AREA>().0.iter_mut();
     let [foam, cx, cz, a, b, c, d, depth, fresh, ux, uz, eddies]: [&mut [f32; AREA]; LANES] =
         std::array::from_fn(|_| lanes.next().expect("all lanes"));
@@ -501,7 +542,7 @@ fn age(sheet: &mut [f32], dt: f64) {
         over[i] = if all[i] < 1e-12 { 0. } else { all[i] / deep };
     }
     // The smallest first, so that no air passes two sizes in one step.
-    let meets = Froth::SIZES.map(|d| (MEETS * MERGES / EDDY.cbrt() * d.powf(-2. / 3.)) as f32 * dt);
+    let meets = Froth::SIZES.map(|d| (merges(d) / EDDY.cbrt()) as f32 * dt);
     for i in 0..AREA {
         // What they do in water at rest is left out.
         let often = over[i] * eddies[i].max(0.).sqrt();
@@ -531,9 +572,10 @@ fn age(sheet: &mut [f32], dt: f64) {
     }
     for i in 0..AREA {
         depth[i] *= (a[i] + b[i] + c[i] + d[i]) / all[i].max(1e-20);
-        foam[i] = foam[i] * keep + up[i];
-        fresh[i] *= apart;
-        (cx[i], cz[i]) = (cx[i] * keep, cz[i] * keep);
+        let stays = bursting.left(foam[i]);
+        foam[i] = foam[i] * stays + up[i];
+        fresh[i] *= stays * settles;
+        (cx[i], cz[i]) = (cx[i] * stays, cz[i] * stays);
         let all = ux[i] * ux[i] + uz[i] * uz[i];
         let slow = 1. / (1. + slows * all.sqrt());
         (ux[i], uz[i]) = (ux[i] * slow, uz[i] * slow);
@@ -972,12 +1014,37 @@ mod tests {
     /// White water behind a boat on a lake is there for some seconds and does not stay.
     #[test]
     fn a_wash_clears_within_a_minute() {
-        // Of 80 m² that the boat has washed.
+        // Of 80 m² that the boat has washed, by eye: after five seconds it still shows as
+        // patches with water between them, after twenty as threads.
         let after = |wait: f64| trail(&[60.], wait).sums()[0];
         let [young, old, last] = [5., 20., 30.].map(after);
-        assert!(young > 70., "{young} m² after five seconds");
-        assert!(old < 15., "{old} m² after twenty");
+        assert!(
+            (25. ..60.).contains(&young),
+            "{young} m² after five seconds"
+        );
+        assert!(old < 10., "{old} m² after twenty");
         assert!(last < 5., "{last} m² after half a minute");
+    }
+    /// Sixty layers, as an engine at work leaves them, and a thin film.
+    #[test]
+    fn a_pile_of_foam_does_not_outlast_a_layer_for_long() {
+        let after = |layers: f32, time: f64, steps: usize| {
+            let bursting = Bursting::new(time / steps as f64);
+            (0..steps).fold(layers, |n, _| n * bursting.left(n))
+        };
+        assert!(after(60., 1., 1) > 3., "still closed after a second");
+        assert!(cover(after(60., 5., 1)) < 0.5);
+        for layers in [0.3, 1., 1.5, 60.] {
+            for time in [0.1, 1., 5.] {
+                let [one, many] = [1, 40].map(|steps| after(layers, time, steps));
+                assert!(
+                    (one / many - 1.).abs() < 1e-3,
+                    "{layers} layers after {time} s: {one} in one step, {many} in forty"
+                );
+            }
+        }
+        let film = after(0.3, 2.54, 1) / 0.3;
+        assert!((film - (-1f32).exp()).abs() < 1e-3, "{film}");
     }
     #[test]
     fn merging_keeps_all_of_the_air() {

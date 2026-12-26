@@ -8,7 +8,7 @@ use crate::{
     shares::{SQUARES, Shares},
 };
 pub use oxel_ground::foam::cover;
-use oxel_ground::foam::{LASTS, LAYER};
+use oxel_ground::foam::{Bursting, LAYER};
 
 pub const FINER: usize = 2;
 /// Cells along the side of a tile, and in it.
@@ -26,7 +26,7 @@ impl Block {
     /// where the tile keeps less of it stays there for whoever keeps the water around.
     pub(crate) fn drift(&mut self, dt: f64) {
         let (near, cell) = (&self.map.near, self.cell as f32);
-        let lose = (-dt / LASTS).exp() as f32;
+        let bursting = Bursting::new(dt);
         let layers = SIZE.map(|d| (1. / (LAYER * d)) as f32);
         let foam = &self.foam;
         let came = |&p: &u32| {
@@ -165,10 +165,9 @@ impl Block {
                                 }
                             }
                         }
-                        let keep = lose * (1. - spread).clamp(0.5, 1.5);
-                        for k in 0..4 {
-                            sum[k] = sum[k].clamp(least[k], most[k]) * keep;
-                        }
+                        sum = std::array::from_fn(|k| sum[k].clamp(least[k], most[k]));
+                        let keep = bursting.left(sum[0]) * (1. - spread).clamp(0.5, 1.5);
+                        sum = sum.map(|s| s * keep);
                         sum[1] += sum[0] * v[0] * dt;
                         sum[2] += sum[0] * v[1] * dt;
                         sum[3] += sum[0] * dt;

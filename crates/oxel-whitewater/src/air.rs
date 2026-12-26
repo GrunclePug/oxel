@@ -5,6 +5,7 @@ use crate::{
     carry::AIR,
     cells::*,
 };
+use oxel_ground::foam::merges;
 use rayon::prelude::*;
 
 /// Diameters of the coarse and the fine bubbles, m. Nine tenths of the air of a
@@ -50,15 +51,20 @@ fn broken(power: f64) -> [f64; 2] {
     let pull = 8.2 * (power * coarse).powf(2. / 3.) - 12. * TENSION / coarse;
     [share.clamp(0., 1.), 0.25 * pull.max(0.).sqrt() / coarse]
 }
-/// Both by the logarithm of the power, from 1/16 to 4096 W/kg.
-struct Table([[f32; 2]; 17]);
+/// Both by the logarithm of the power, from 1/16 to 4096 W/kg, and how often fine
+/// bubbles merge again, 1/s for each share of the volume that is theirs. Where an engine
+/// lets its gas out they lie so close that most of it comes up in large bubbles,
+/// however rough the water is, and only a thin milk stays.
+struct Table([[f32; 3]; 17]);
 impl Table {
     fn new() -> Self {
         Self(std::array::from_fn(|i| {
-            broken((i as f64 - 4.).exp2()).map(|v| v as f32)
+            let power = (i as f64 - 4.).exp2();
+            let [share, often] = broken(power);
+            [share, often, merges(SIZE[1]) * power.cbrt()].map(|v| v as f32)
         }))
     }
-    fn at(&self, power: f32) -> [f32; 2] {
+    fn at(&self, power: f32) -> [f32; 3] {
         let x = (power.max(1e-9).log2() + 4.).clamp(0., 15.999);
         let (i, t) = (x as usize, x.fract());
         std::array::from_fn(|k| self.0[i][k] * (1. - t) + self.0[i + 1][k] * t)
@@ -197,7 +203,10 @@ impl Block {
                     for i in 0..AREA {
                         let own = from + i;
                         let [west, east, north, south] = beside(near, place, i);
-                        let any = coarse[i].iter().any(|a| *a > 1e-6);
+                        let any = coarse[i]
+                            .iter()
+                            .zip(fine[i].iter())
+                            .any(|(a, b)| a + b > 1e-6);
                         // Without air only the highest cell matters.
                         let low = if any { lowest } else { TALL - 1 };
                         for y in low..TALL {
@@ -217,11 +226,15 @@ impl Block {
                                 2. * (xx * xx + yy * yy + zz * zz) + xy * xy + yz * yz + xz * xz;
                             let power = eddy * square * square.sqrt();
                             let (a, b) = (coarse[i][y], fine[i][y]);
-                            if a > 1e-6 {
-                                let [share, often] = table.at(power);
+                            if a + b > 1e-6 {
+                                let [share, often, meets] = table.at(power);
                                 let more =
                                     (share * (a + b) - b).max(0.) * (1. - (-often * dt32).exp());
                                 let more = more.min(a);
+                                // Two of them have to meet, so few last long.
+                                let all = b + more;
+                                let met = meets * all * dt32;
+                                let more = more - all * met / (1. + met);
                                 coarse[i][y] -= more;
                                 fine[i][y] += more;
                             }
