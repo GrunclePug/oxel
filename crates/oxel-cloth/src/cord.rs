@@ -6,7 +6,7 @@ use crate::params::CordSpec;
 use glam::{DQuat, DVec3};
 use oxel_bodies::{Bodies, Joint, Part, Pose, Shape, Solid};
 use oxel_ground::{Domain, Location};
-use oxel_systems::{Slot, Vec3};
+use oxel_systems::{STANDARD_GRAVITY, Slot, Vec3};
 use std::f64::consts::PI;
 
 /// Braided polyester of 8 mm: half of that in m. Makers give it 42 to 51 g/m
@@ -185,13 +185,11 @@ impl Clothes {
             radius: spec.rope_radius,
             half: (half - spec.rope_radius).max(0.25 * spec.rope_radius),
         };
-        let g = DVec3::from_array(world.graph().look(&self.ports.gravity).at(
-            from,
-            0.,
-            world.graph().now(),
-        ))
-        .length();
-        let sticks = weighs(&spec, spec.cantilever_stand) * g * 0.5 * spec.cantilever_stand;
+        // Internal yarn-bending friction of braided polyester rope, estimated from its
+        // Earth cantilever length (`cantilever_stand`). This is a material property, so it
+        // uses standard gravity rather than local place gravity.
+        let sticks =
+            weighs(&spec, spec.cantilever_stand) * STANDARD_GRAVITY * 0.5 * spec.cantilever_stand;
         let mut links = vec![];
         let mut last = *peg;
         for k in 0..count {

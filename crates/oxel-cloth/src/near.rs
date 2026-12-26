@@ -265,6 +265,8 @@ pub struct Near {
     /// Room for the pairs that the gate finds and for loads that are kept.
     wrongs: Vec<(u8, u32)>,
     loaded: Vec<(u64, Load)>,
+    /// Reusable broad-phase cell-box scratch buffer (zero per-search allocation).
+    all: Vec<((Vec3A, Vec3A), u32)>,
     pub tally: Tally,
     /// Whether layers feel each other. Straps and cloth far away can do without, and
     /// then may go through themselves. Set it between ticks, and back only while the
@@ -872,6 +874,7 @@ impl Near {
             active: vec![],
             wrongs: vec![],
             loaded: vec![],
+            all: vec![],
             enabled: true,
             tally: Tally::default(),
             turns: TURNS,
@@ -1043,7 +1046,10 @@ impl Job for Search<'_> {
         near.shift = Vec3A::ZERO;
         for k in 0..n {
             let way = (to.get(k) - from.get(k) - shift).length();
-            near.room[k] = way * AHEAD + SLACK * near.cell;
+            // Cap velocity lookahead so fast whipping flaps do not inflate cell boxes
+            // across the entire crumpled cloth and explode broad-phase candidate counts.
+            let extra = (way * AHEAD).min(way * 2.5 + 0.5 * near.cell);
+            near.room[k] = extra.max(way * 1.5) + SLACK * near.cell;
         }
         let mut folded = std::mem::take(&mut near.folded);
         folded.copy_from_slice(&near.ragged);
@@ -1058,7 +1064,8 @@ impl Job for Search<'_> {
         near.folded = folded;
         // Boxes of the cells that are there.
         let mut spread = (Vec3A::INFINITY, Vec3A::NEG_INFINITY);
-        let mut all = vec![];
+        let mut all = std::mem::take(&mut near.all);
+        all.clear();
         for (k, c) in near.cells.iter().enumerate().filter(|(_, c)| c.has != 0) {
             let mut size = (Vec3A::INFINITY, Vec3A::NEG_INFINITY);
             for &c in &c.at {
@@ -1127,6 +1134,7 @@ impl Job for Search<'_> {
                 b += N;
             }
         }
+        near.all = all;
         // A cell that folds along its edge across can put its point through its
         // other half.
         for (k, c) in near.cells.iter().enumerate() {

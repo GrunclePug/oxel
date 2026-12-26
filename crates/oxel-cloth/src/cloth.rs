@@ -1,11 +1,12 @@
 use crate::air::{Air, Blow};
 use crate::near::Near;
-use crate::params::{Physics, Solver};
+use crate::params::{Physics, Solver, TearParams, WetParams};
 use crate::touch::{Form, NONE, Solid, Touch, solve_with_rounds};
 use crate::weave::{Tie, Weave, scale, without};
+use crate::wet::Wet;
 use crate::wide::{Job, N, Trio, Way, Wide, with};
 use glam::{DQuat, DVec3, Quat, Vec3A};
-use oxel_systems::GRAVITY;
+use oxel_systems::STANDARD_GRAVITY;
 
 /// A cloth on its way: places in f64, all that changes within a tick in f32.
 #[derive(Clone, Debug)]
@@ -18,6 +19,12 @@ pub struct Cloth {
     pub physics: Physics,
     /// Tunable solver parameters (substepping, contacts, settling, sleeping).
     pub solver: Solver,
+    /// Tunable wet-cloth absorption, evaporation, buoyancy and drag parameters.
+    pub wet_params: WetParams,
+    /// Tunable fabric tearing thresholds, notch stress concentration and fringe geometry.
+    pub tear_params: TearParams,
+    /// Per-vertex wetness saturation, submersion and water flow state.
+    pub wet: Wet,
     /// Points that something else leads, and where they go in this tick.
     pub held: Vec<(usize, Vec3A)>,
     /// Points that are tied to a body.
@@ -65,6 +72,13 @@ pub struct Cloth {
     pub last: f32,
     /// Incremented whenever vertex positions change (not while sleeping).
     revision: u64,
+    /// Incremented whenever links or cells tear, signalling [`Net::sync`](crate::Net::sync).
+    pub(crate) topology_revision: u64,
+    /// Whether vertex wetness changed since `Weave::apply_wet` last ran.
+    wet_dirty: bool,
+    /// Ambient air specific humidity (kg/kg) and temperature (K) for evaporation.
+    pub(crate) env_humidity: f32,
+    pub(crate) env_temp_k: f32,
     rest: Rests,
 }
 /// What holds a point of a cloth to a body: a hook in an eyelet, or a cord from it.
@@ -89,6 +103,9 @@ pub struct Pin {
     pub scrap: Option<Scrap>,
     /// Locked kinematically to the exact substep arc of `solid` (zero lag).
     pub fixed: bool,
+    /// Optional secondary solid `(solid_b, arm_b, weight_b)` for dual-bone blended fixed
+    /// anchors (e.g. a garment waist ring or collar spanning two joints).
+    pub blend: Option<(usize, Vec3A, f32)>,
 }
 /// Cloth around an eyelet that tore out, at the moment when it did.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -112,6 +129,7 @@ impl Pin {
             scrap: None,
             firm: Physics::default().eyelet_firm,
             fixed: false,
+            blend: None,
         }
     }
     /// Locks a point rigidly to a solid, tracking its exact substep arc with zero lag.
@@ -119,6 +137,22 @@ impl Pin {
         Self {
             fixed: true,
             ..Self::new(point, solid, arm)
+        }
+    }
+    /// Locks a point kinematically to the weighted midpoint of two solids (`(1 - weight_b)`
+    /// on `solid_a`, `weight_b` on `solid_b`), skipping contact with both parent solids.
+    pub fn fixed_blended(
+        point: usize,
+        solid_a: usize,
+        arm_a: Vec3A,
+        solid_b: usize,
+        arm_b: Vec3A,
+        weight_b: f32,
+    ) -> Self {
+        Self {
+            fixed: true,
+            blend: Some((solid_b, arm_b, weight_b.clamp(0., 1.))),
+            ..Self::new(point, solid_a, arm_a)
         }
     }
     /// On a cord of so many metres instead of a hook.
@@ -152,6 +186,8 @@ struct Rests {
     poses: Vec<(DVec3, DQuat)>,
     gave: Vec<(Vec3A, Vec3A)>,
     wind: Vec3A,
+    /// Gravity vector under which the cloth fell asleep, m/s².
+    gravity: Vec3A,
 }
 
 /// What of the cloth is near a body.
@@ -363,6 +399,9 @@ impl Cloth {
             air,
             physics,
             solver,
+            wet_params: WetParams::default(),
+            tear_params: TearParams::default(),
+            wet: Wet::new(x_len),
             start: Trio::new(n),
             place: Trio::new(n),
             from: Trio::new(n),
@@ -389,6 +428,10 @@ impl Cloth {
             first: true,
             last: 0.,
             revision: 0,
+            topology_revision: 0,
+            wet_dirty: false,
+            env_humidity: 0.006,
+            env_temp_k: 288.15,
             rest: Rests::default(),
             odd: false,
             split: 1,
@@ -399,6 +442,59 @@ impl Cloth {
     /// Monotonic counter incremented whenever vertex positions change (unchanged while asleep).
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+    /// Monotonic counter incremented whenever fabric links or cells tear.
+    pub fn topology_revision(&self) -> u64 {
+        self.topology_revision
+    }
+    /// Per-vertex wetness saturation `[0, 1]` indexed by `Weave` layout.
+    pub fn wetness(&self) -> &[f32] {
+        &self.wet.level
+    }
+    /// Sets wetness saturation `[0, 1]` of vertex `k`, updating mass and waking the cloth.
+    pub fn set_wet(&mut self, k: usize, w: f32) {
+        self.wet.set(k, w);
+        self.wet_dirty = true;
+        self.wake();
+        self.revision = self.revision.wrapping_add(1);
+    }
+    /// Sets every vertex's wetness saturation to `w` (`[0, 1]`), updating mass and waking the cloth.
+    pub fn soak(&mut self, w: f32) {
+        self.wet.soak(w);
+        self.wet_dirty = true;
+        self.wake();
+        self.revision = self.revision.wrapping_add(1);
+    }
+    /// Absorbs rainfall (`rate_mm_s`, mm/s) on upward-facing cloth vertices over `dt` (s).
+    pub fn rain(&mut self, rate_mm_s: f32, dt: f32) {
+        let mut normals = Vec::with_capacity(self.x.len());
+        for k in 0..self.x.len() {
+            normals.push(self.weave.normal.get(k));
+        }
+        let was_active = self.wet.is_active();
+        self.wet.rain(
+            &self.weave.area,
+            &normals,
+            rate_mm_s,
+            dt,
+            &self.weave.fabric,
+        );
+        if self.wet.is_active() || was_active {
+            self.wet_dirty = true;
+            self.wake();
+            self.revision = self.revision.wrapping_add(1);
+        }
+    }
+    /// Records submersion fraction `[0, 1]` and water velocity (m/s) at vertex `k`.
+    pub fn set_submerged(&mut self, k: usize, frac: f32, flow: Vec3A) {
+        self.wet.set_submerged(k, frac, flow);
+        if frac > 0. {
+            self.wake();
+        }
+    }
+    /// Clears submersion and water flow before a fresh world water query.
+    pub fn clear_submersion(&mut self) {
+        self.wet.clear_submersion();
     }
     /// Enables or disables cloth self-collision.
     pub fn set_self_collide(&mut self, on: bool) {
@@ -471,7 +567,7 @@ impl Cloth {
         self.last = dt;
         self.near.enabled = self.solver.self_collide;
         if self.rest.asleep {
-            if !self.disturbed(dt, solids) {
+            if !self.disturbed(dt, g, solids) {
                 for (s, (push, twist)) in solids.iter_mut().zip(&self.rest.gave) {
                     let turn = s.turn.as_quat();
                     (s.push, s.twist) = (turn * *push * dt, turn * *twist * dt);
@@ -481,7 +577,7 @@ impl Cloth {
             self.wake();
         }
         self.run(dt, most, g, solids);
-        self.settle(dt, solids);
+        self.settle(dt, g, solids);
     }
     /// The same cloth with its places told from somewhere else.
     pub fn shift(&mut self, by: DVec3) {
@@ -615,14 +711,20 @@ impl Cloth {
             .sum::<Vec3A>()
             / total_area
     }
-    fn disturbed(&self, dt: f32, solids: &[Solid]) -> bool {
+    fn disturbed(&self, dt: f32, g: Vec3A, solids: &[Solid]) -> bool {
         let thick = self.weave.fabric.thick;
         let gust = self.gust();
-        // Pa, against what the cloth weighs.
+        let g_len = g.length().max(1e-3);
+        let grav_changed =
+            (g - self.rest.gravity).length() > 1e-3 * self.rest.gravity.length().max(1.);
+        // Pa, against what the cloth weighs under the place's gravity.
         let change = (gust * gust.length() - self.rest.wind * self.rest.wind.length()).length()
             * self.air.density;
         if solids.len() != self.rest.poses.len()
-            || change > 0.1 * self.weave.fabric.weight as f32 * GRAVITY as f32
+            || grav_changed
+            || self.wet_dirty
+            || (self.wet.is_active() && self.wet.submerged.iter().any(|&s| s > 0.))
+            || change > 0.1 * self.weave.fabric.weight as f32 * g_len
             || self
                 .held
                 .iter()
@@ -650,8 +752,13 @@ impl Cloth {
             })
     }
     /// Looks from time to time whether anything moved.
-    fn settle(&mut self, dt: f32, solids: &[Solid]) {
-        let period = self.solver.sleep_period.max(1e-3);
+    fn settle(&mut self, dt: f32, g: Vec3A, solids: &[Solid]) {
+        // Pendulum period scales as 1/sqrt(g); lengthen the sleep check window in low gravity
+        // so a slowly swinging drape does not sleep prematurely near a turning point.
+        let g_scale = (STANDARD_GRAVITY as f32 / g.length().max(1e-3))
+            .sqrt()
+            .clamp(0.5, 4.);
+        let period = self.solver.sleep_period.max(1e-3) * g_scale;
         let looks_needed = self.solver.sleep_looks.max(1);
         let r = &mut self.rest;
         r.since += dt;
@@ -679,6 +786,7 @@ impl Cloth {
         r.looks = if still { r.looks + 1 } else { 0 };
         if r.looks >= looks_needed {
             r.asleep = true;
+            r.gravity = g;
             r.poses.clear();
             r.poses.extend(solids.iter().map(|s| (s.at, s.turn)));
             r.gave
@@ -700,6 +808,9 @@ impl Cloth {
             if *locked && !self.pins.iter().any(|p| p.point == k && p.fixed && !p.torn) {
                 self.weave.weigh(k, self.fixed_light[k]);
                 *locked = false;
+                if self.wet.is_active() {
+                    self.wet_dirty = true;
+                }
             }
         }
         for p in &self.pins {
@@ -715,6 +826,24 @@ impl Cloth {
             return;
         }
         self.sync_fixed_pins();
+        if self.wet.is_active() || self.wet_dirty {
+            let wind_speed = self.gust().length();
+            let changed = self.wet.step(
+                dt,
+                &self.edges,
+                self.near.cell,
+                &self.weave.fabric,
+                &self.wet_params,
+                wind_speed,
+                self.env_humidity,
+                self.env_temp_k,
+            );
+            if changed || self.wet_dirty {
+                self.weave
+                    .apply_wet(&self.wet, &self.wet_params, &self.fixed_locked);
+                self.wet_dirty = false;
+            }
+        }
         for t in [&mut self.weave.warp, &mut self.weave.weft] {
             t.buckle_strain = self.physics.buckle_strain;
             t.crush_cubic = self.physics.crush_cubic;
@@ -790,15 +919,47 @@ impl Cloth {
                     h,
                 });
             }
+            if self.wet.is_active() {
+                let w = &mut self.weave;
+                let fabric = w.fabric;
+                let n_wet = self.x.len().min(self.wet.submerged.len());
+                for k in 0..n_wet {
+                    let sub = self.wet.submerged[k];
+                    let light = w.light[k];
+                    if sub <= 0. || light <= 0. {
+                        continue;
+                    }
+                    let g_eff = self.wet.effective_gravity(k, g, &fabric, &self.wet_params);
+                    let gone = w.gone.get(k);
+                    let pred = w.go.get(k) + (g_eff - g) * (h * h);
+                    let v = (pred - gone) / h;
+                    let normal = w.normal.get(k);
+                    let v_new = self.wet.water_drag_step(
+                        k,
+                        v,
+                        normal,
+                        w.area[k],
+                        light,
+                        h,
+                        &self.wet_params,
+                    );
+                    w.go.set(k, gone + v_new * h);
+                }
+            }
             for &(k, to) in &self.held {
                 self.weave.go.set(k, to * ((s + 1) as f32 / steps as f32));
             }
             for p in &self.pins {
                 if !p.torn && p.fixed {
-                    let (at, turn) = solids[p.solid].pose_after(mid, h);
-                    self.weave
-                        .go
-                        .set(p.point, at + turn * p.arm - self.start.get(p.point));
+                    let (at_a, turn_a) = solids[p.solid].pose_after(mid, h);
+                    let target = if let Some((solid_b, arm_b, wb)) = p.blend {
+                        let (at_b, turn_b) = solids[solid_b].pose_after(mid, h);
+                        let wb = wb.clamp(0., 1.);
+                        (at_a + turn_a * p.arm) * (1. - wb) + (at_b + turn_b * arm_b) * wb
+                    } else {
+                        at_a + turn_a * p.arm
+                    };
+                    self.weave.go.set(p.point, target - self.start.get(p.point));
                 }
             }
             self.odd = !self.odd;
@@ -972,9 +1133,12 @@ impl Cloth {
             let first = self.rests.len();
             // What is hooked to it lies on it as it is hooked.
             let tied = |k: usize| {
-                self.pins
-                    .iter()
-                    .any(|p| p.point == k && p.solid == b && (p.cord <= 0. || p.fixed) && !p.torn)
+                self.pins.iter().any(|p| {
+                    p.point == k
+                        && !p.torn
+                        && (p.cord <= 0. || p.fixed)
+                        && (p.solid == b || p.blend.is_some_and(|(sb, _, _)| sb == b))
+                })
             };
             for (k, far) in self.far.iter_mut().enumerate() {
                 *far = f32::INFINITY;
@@ -1209,6 +1373,20 @@ impl Cloth {
                 r.load += std::mem::take(&mut held);
             }
             let body = r.body as usize;
+            // Capillary meniscus cling pulls wet contacting cloth snugly onto solids in air.
+            if r.part == Part::Point && self.wet.is_active() && gap < 2. * thick + near {
+                let k = ks[0];
+                let light = w.light[k];
+                if light > 0. {
+                    let cling = self
+                        .wet
+                        .cling_force(k, w.area[k], &w.fabric, &self.wet_params);
+                    if cling > 0. {
+                        let pull = (cling * light * h * h).min(0.25 * thick);
+                        w.go.set(k, w.go.get(k) - normal * pull);
+                    }
+                }
+            }
             let close = held > 0. || gap + normal.dot(go - was) < 2. * thick + near;
             if r.part == Part::Point && close && self.lean[ks[0]] == NONE {
                 self.lean[ks[0]] = self.leans.len();

@@ -255,6 +255,23 @@ impl Net {
     pub fn hem_edges(&self) -> Vec<[u32; 2]> {
         self.hem.clone()
     }
+    /// Per-vertex wetness saturation `[0, 1]` interpolated smoothly from `cloth.wetness()`
+    /// onto every vertex of this net, for wet darkening and gloss in shaders.
+    pub fn lay_wet(&self, cloth: &Cloth, out: &mut Vec<f32>) {
+        out.clear();
+        let level = cloth.wetness();
+        out.reserve(self.on.len());
+        if !cloth.wet.is_active() || level.is_empty() {
+            out.resize(self.on.len(), 0.);
+            return;
+        }
+        for &(on, by) in &self.on {
+            let w0 = level.get(on[0] as usize).copied().unwrap_or(0.);
+            let w1 = level.get(on[1] as usize).copied().unwrap_or(0.);
+            let w2 = level.get(on[2] as usize).copied().unwrap_or(0.);
+            out.push((w0 * by[0] + w1 * by[1] + w2 * by[2]).clamp(0., 1.));
+        }
+    }
     /// Places and normals of all corners. `ahead` is the part of the last tick by
     /// which the picture is older than the cloth: 0 draws it where it is. Places are
     /// told from the second return, a place in the world.

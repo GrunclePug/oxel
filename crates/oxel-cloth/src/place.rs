@@ -111,6 +111,7 @@ pub(crate) struct Laid {
     holding: bool,
     last_center_wind: Vec3A,
     last_center_density: f32,
+    last_gravity: Vec3A,
     last_body_poses: Vec<(Slot, Location, [f64; 4])>,
 }
 
@@ -154,6 +155,8 @@ impl Clothes {
             if **tuned != *tuned.made() {
                 cloth.physics = tuned.fabric;
                 cloth.set_self_collide(tuned.self_collide);
+                cloth.wet_params = tuned.wet;
+                cloth.tear_params = tuned.tear;
             }
         }
         let relief = Arc::new(Relief {
@@ -178,6 +181,7 @@ impl Clothes {
             holding: false,
             last_center_wind: Vec3A::ZERO,
             last_center_density: 0.,
+            last_gravity: Vec3A::ZERO,
             last_body_poses: vec![],
         };
         laid.measure();
@@ -323,6 +327,10 @@ impl Clothes {
             home.translated(net.lay(c, 0., places, normals).to_array())
         })
     }
+    /// Per-vertex wetness saturation `[0, 1]` interpolated onto `net` for shading wet cloth.
+    pub fn lay_wet(&self, world: &Domain, cloth: Slot, net: &Net, wet: &mut Vec<f32>) -> bool {
+        self.see(world, cloth, |c, _| net.lay_wet(c, wet)).is_some()
+    }
     /// The ports of its world.
     pub fn ports(&self) -> &Ports {
         &self.ports
@@ -384,10 +392,55 @@ impl Laid {
         if let Some(pool) = land.pool(loc.cell)
             && pool.depth > 0.
         {
-            let water_y = pool.bed + pool.depth - self.home.local[1];
+            let water_y = pool.bed + pool.depth + pool.others - self.home.local[1];
             return above_bed.min((x.y - water_y).max(0.));
         }
         above_bed
+    }
+    /// Samples standing water and waves beneath the cloth, updating per-vertex submersion
+    /// and flow velocity. Returns `true` if any cloth vertex is currently submerged.
+    fn sample_water(&mut self, land: &Land) -> bool {
+        let any_wet_tile = self.read.iter().any(|(tile, _)| land.wet(*tile));
+        if !any_wet_tile {
+            self.cloth.clear_submersion();
+            return false;
+        }
+        self.cloth.clear_submersion();
+        let swells = land.swells();
+        let thick = self.cloth.weave.fabric.thick.max(0.02);
+        let n = self.cloth.x.len();
+        let mut any_sub = false;
+        for k in 0..n {
+            if self.cloth.weave.area[k] <= 0. {
+                continue;
+            }
+            let x = self.cloth.x[k];
+            let loc = self.home.translated(x.to_array());
+            let Some(pool) = land.pool(loc.cell) else {
+                continue;
+            };
+            if pool.depth <= 0. {
+                continue;
+            }
+            let mut water_y = pool.bed + pool.depth + pool.others - self.home.local[1];
+            let mut flow = Vec3A::new(pool.flow[0] as f32, 0., pool.flow[1] as f32);
+            if swells {
+                let wave = land.wave(loc.cell);
+                water_y += wave.height;
+                flow += Vec3A::new(
+                    wave.velocity[0] as f32,
+                    wave.velocity[1] as f32,
+                    wave.velocity[2] as f32,
+                );
+            }
+            let deep = water_y - (x.y - 0.5 * thick);
+            if deep > 0. {
+                let frac = (deep / thick).clamp(0., 1.) as f32;
+                self.cloth.set_submerged(k, frac, flow);
+                any_sub = true;
+            }
+        }
+        any_sub
     }
     /// Read the ground again where it changed or where the cloth has left what is
     /// known of it.
@@ -667,6 +720,8 @@ impl Laid {
         let c = &mut self.cloth;
         let density_scale = c.physics.air_density / Physics::default().air_density;
         c.air.density = center.density() as f32 * density_scale;
+        c.env_humidity = center.humidity as f32;
+        c.env_temp_k = center.temperature as f32;
         for j in 0..nv {
             for i in 0..nu {
                 let ((a, s), (b, t)) = (
@@ -763,6 +818,8 @@ fn system(
                 if let Some(laid) = yard.cloths.get_mut(slot) {
                     let old_firm = laid.cloth.physics.eyelet_firm;
                     laid.cloth.physics = tuned.fabric;
+                    laid.cloth.wet_params = tuned.wet;
+                    laid.cloth.tear_params = tuned.tear;
                     for p in &mut laid.cloth.pins {
                         if (p.firm - old_firm).abs() <= 1e-3 * old_firm.max(1.) {
                             p.firm = tuned.fabric.eyelet_firm;
@@ -796,6 +853,11 @@ fn system(
             for &(tile, _) in &laid.read {
                 tile_set.insert(tile);
             }
+            let place = laid.home.translated(laid.cloth.middle().to_array());
+            let g = DVec3::from_array(gravity.at(place, 0., over.from)).as_vec3a();
+            let grav_changed =
+                (g - laid.last_gravity).length() > 1e-3 * laid.last_gravity.length().max(1.);
+            let water_hit = laid.sample_water(&land);
             if laid.cloth.rests() {
                 let (wind_changed, throttled) =
                     laid.poll_center_wind(&air, &land, over, &world_params);
@@ -806,15 +868,20 @@ fn system(
                 windy |= laid.windy;
                 let bodies_changed =
                     laid.nearby_bodies_changed(bodies, &look, over, world_params.query_room);
-                if !wind_changed && !bodies_changed && !laid.holding && laid.cloth.held.is_empty() {
+                if !wind_changed
+                    && !bodies_changed
+                    && !grav_changed
+                    && !water_hit
+                    && !laid.holding
+                    && laid.cloth.held.is_empty()
+                {
                     continue;
                 }
             } else {
                 windy |= laid.blow(&air, &land, over, &world_params);
             }
+            laid.last_gravity = g;
             let (mut solids, whose) = laid.gather(bodies, &look, over, &world_params);
-            let place = laid.home.translated(laid.cloth.middle().to_array());
-            let g = DVec3::from_array(gravity.at(place, 0., over.from)).as_vec3a();
             laid.cloth.tick(over.dt() as f32, MOST, g, &mut solids);
             let rests = laid.cloth.rests();
             still &= rests;

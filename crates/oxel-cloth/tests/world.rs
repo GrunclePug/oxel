@@ -418,3 +418,97 @@ fn a_chest_that_slides_does_not_show_through_its_sheet() {
         assert!(worst < 0.03, "{worst} m at {rate}/s");
     }
 }
+
+#[test]
+fn moon_sag_and_hanging_load_scale_with_gravity() {
+    use oxel_systems::Field;
+    let measure = |g_down: f64| {
+        let mut y = yard();
+        let port = y.world.ports().gravity;
+        *y.world.graph_mut().edit(&port) = Field::new(move |_, _, _| [0., -g_down, 0.]);
+        let sheet = y.canvas(DVec3::new(0., 1.2, 0.));
+        y.pin(sheet);
+        y.run(6.);
+        let pull = y.see(sheet, |c| c.pins.iter().map(|p| p.load.y).sum::<f32>());
+        let mid_y = y.see(sheet, |c| c.x[c.weave.at(8, 8)].y);
+        let mass = y.see(sheet, |c| c.weave.sheet.mass.iter().sum::<f64>());
+        (f64::from(pull), 1.2 - mid_y, mass)
+    };
+    let (pull_earth, sag_earth, mass) = measure(9.81);
+    let (pull_moon, sag_moon, _) = measure(1.62);
+    assert!(
+        (pull_earth / (mass * 9.81) - 1.).abs() < 0.05,
+        "Earth pin load {pull_earth} vs {}",
+        mass * 9.81
+    );
+    assert!(
+        (pull_moon / (mass * 1.62) - 1.).abs() < 0.05,
+        "Moon pin load {pull_moon} vs {}",
+        mass * 1.62
+    );
+    assert!(
+        sag_moon < sag_earth * 0.85,
+        "Moon elastic sag ({sag_moon:.4} m) should be smaller than Earth ({sag_earth:.4} m)"
+    );
+}
+
+#[test]
+fn moon_free_fall_matches_place_gravity() {
+    use oxel_systems::Field;
+    let mut y = yard();
+    let port = y.world.ports().gravity;
+    *y.world.graph_mut().edit(&port) = Field::new(|_, _, _| [0., -1.62, 0.]);
+    let f = Fabric::canvas();
+    let cut = Weave::new(Sheet::rectangle([9, 9], 0.1, &f), f);
+    let mut cloth = Cloth::new(cut, |p| DVec3::new(p.x, 2.0, p.y));
+    cloth.air.density = 0.;
+    let sheet = y.clothes.add(&mut y.world, cloth, Location::ZERO);
+    y.clothes.edit(&mut y.world, sheet, |c| c.air.density = 0.);
+    // Force zero air density on the world field so free fall is purely gravitational.
+    let air_port = y.world.ports().air;
+    *y.world.graph_mut().edit(&air_port) = Field::new(|_, _, _| oxel_systems::Air {
+        pressure: 0.,
+        ..oxel_systems::Air::default()
+    });
+    let t = 0.5;
+    y.run(t);
+    let y_now = y.see(sheet, |c| c.middle().y);
+    let expected = 2.0 - 0.5 * 1.62 * t * t;
+    assert!(
+        (y_now - expected).abs() < 0.03,
+        "Moon drop after {t}s: y={y_now:.4} m vs expected {expected:.4} m"
+    );
+}
+
+#[test]
+fn sleeping_cloth_wakes_on_gravity_change() {
+    use oxel_systems::Field;
+    let mut y = yard();
+    let chest = y.chest(0.2, [0.1, 0.23, 0.]);
+    y.run(1.);
+    let sheet = y.canvas(DVec3::new(0.1, 0.6, 0.));
+    y.run(10.);
+    assert!(
+        y.see(sheet, Cloth::rests),
+        "sheet should sleep under Earth g"
+    );
+    let port = y.world.ports().gravity;
+    *y.world.graph_mut().edit(&port) = Field::new(|_, _, _| [0., -1.62, 0.]);
+    y.run(TICK);
+    assert!(
+        !y.see(sheet, Cloth::rests),
+        "sleeping sheet must wake immediately when gravity switches to Moon"
+    );
+    y.run(15.);
+    assert!(
+        y.see(sheet, Cloth::rests),
+        "sheet should settle back to sleep under Moon gravity"
+    );
+    *y.world.graph_mut().edit(&port) = Field::new(|_, _, _| [0., -5. * 9.81, 0.]);
+    y.run(TICK);
+    assert!(
+        !y.see(sheet, Cloth::rests),
+        "sleeping sheet must wake when gravity jumps to 5g"
+    );
+    let _ = chest;
+}

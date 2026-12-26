@@ -1,8 +1,9 @@
 //! One cloth and the forces inside it. Each thread is solved as a whole and
 //! exactly, eight threads at once, so that cloth hardly stretches whatever its
 //! mesh. Shear and bending are soft and need no more than one look a step.
-use crate::params::{Physics, Solver};
+use crate::params::{Physics, Solver, WetParams};
 use crate::sheet::{Fabric, Sheet};
+use crate::wet::Wet;
 use crate::wide::{N, Trio, Way, Wide, each, flip};
 use glam::{DVec2, DVec3, Vec3A};
 
@@ -30,6 +31,10 @@ pub struct Threads {
     bend: Vec<f32>,
     dry: Vec<f32>,
     cap: Vec<f32>,
+    /// Dry baseline bending stiffness, yarn friction and slip cap, restored as cloth dries.
+    base_bend: Vec<f32>,
+    base_dry: Vec<f32>,
+    base_cap: Vec<f32>,
     /// The angle in the last step, the friction that the yarns hold since the
     /// tick began, and the normal of the cloth along which they hold it.
     angle: Trio,
@@ -256,6 +261,8 @@ pub struct Weave {
     pub pushed: Trio,
     /// 1/kg. 0 for what a hand or a body holds and for what is not there.
     pub light: Vec<f32>,
+    /// Dry baseline inverse mass, 1/kg, preserved while wetness scales `light`.
+    pub dry_light: Vec<f32>,
     pub warp: Threads,
     pub weft: Threads,
     cells: Cells,
@@ -475,6 +482,9 @@ impl Threads {
             bend: zeros(),
             dry: zeros(),
             cap: zeros(),
+            base_bend: zeros(),
+            base_dry: zeros(),
+            base_cap: zeros(),
             angle: Trio::new(n),
             moment: Trio::new(n),
             moment_before: Trio::new(n),
@@ -580,6 +590,9 @@ impl Threads {
                 t.dry[at] = (stiff * f.dry[0]) as f32;
                 // Yarns slip at a curvature, not at an angle.
                 t.cap[at] = (stiff * f.dry[0] * f.dry[1] * 0.5 * (l + r)) as f32;
+                t.base_bend[at] = t.bend[at];
+                t.base_dry[at] = t.dry[at];
+                t.base_cap[at] = t.cap[at];
                 let mass = 1. / light[next_at] as f64;
                 t.limp = t
                     .limp
@@ -1501,6 +1514,7 @@ impl Weave {
             sheet,
             rows,
             wide,
+            dry_light: light.clone(),
             light,
             area,
         }
@@ -1531,8 +1545,65 @@ impl Weave {
         let own = &mut self.sheet.mass[at / self.wide * self.sheet.size[0] + at % self.wide];
         let mass = *own * f64::from(part);
         *own -= mass;
+        self.dry_light[at] /= 1. - part;
         self.weigh(at, self.light[at] / (1. - part));
         mass as f32
+    }
+    /// Applies per-vertex wetness to inverse mass (`light`) and thread bending rigidity,
+    /// leaving kinematically locked vertices (`locked[k] == true` or `light[k] == 0`) pinned.
+    pub fn apply_wet(&mut self, wet: &Wet, params: &WetParams, locked: &[bool]) {
+        let n = self.len().min(wet.level.len());
+        let fabric = self.fabric;
+        for k in 0..n {
+            if locked.get(k).copied().unwrap_or(false) || self.light[k] == 0. {
+                continue;
+            }
+            let dry = self.dry_light[k];
+            if dry > 0. {
+                let mf = wet.mass_factor(k, &fabric);
+                self.weigh(k, dry / mf);
+            }
+        }
+        let [nu, nv] = self.sheet.size;
+        let (wide, rows) = (self.wide, self.rows);
+        // Scale weft bends (middle vertex at `(i, j + 1)`).
+        let weft_bends = if self.weft.closed && self.weft.rows >= 3 {
+            self.weft.rows
+        } else {
+            self.weft.rows.saturating_sub(2)
+        };
+        for j in 0..weft_bends {
+            let mid_j = (j + 1) % nv;
+            for i in 0..nu {
+                let at = j * wide + i;
+                if self.weft.base_bend[at] == 0. && self.weft.base_dry[at] == 0. {
+                    continue;
+                }
+                let bf = wet.bend_factor(mid_j * wide + i, &fabric, params);
+                self.weft.bend[at] = self.weft.base_bend[at] * bf;
+                self.weft.dry[at] = self.weft.base_dry[at] * bf;
+                self.weft.cap[at] = self.weft.base_cap[at] * bf;
+            }
+        }
+        // Scale warp bends (middle vertex at `(i + 1, j)`).
+        let warp_bends = if self.warp.closed && self.warp.rows >= 3 {
+            self.warp.rows
+        } else {
+            self.warp.rows.saturating_sub(2)
+        };
+        for i in 0..warp_bends {
+            let mid_i = (i + 1) % nu;
+            for j in 0..nv {
+                let at = i * rows + j;
+                if self.warp.base_bend[at] == 0. && self.warp.base_dry[at] == 0. {
+                    continue;
+                }
+                let bf = wet.bend_factor(j * wide + mid_i, &fabric, params);
+                self.warp.bend[at] = self.warp.base_bend[at] * bf;
+                self.warp.dry[at] = self.warp.base_dry[at] * bf;
+                self.warp.cap[at] = self.warp.base_cap[at] * bf;
+            }
+        }
     }
     /// What holds points in this step in place of what held them before, reusing the
     /// caller's tie buffer to avoid heap allocation.
