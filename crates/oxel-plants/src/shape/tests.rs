@@ -1,6 +1,7 @@
 use super::array::*;
 use super::{
     grow::grow,
+    mesh::path,
     pictures::{BARK, LEAVES},
     *,
 };
@@ -44,6 +45,45 @@ fn name(t: &Tree) -> String {
 }
 fn triangles(parts: &[Part]) -> usize {
     parts.iter().map(|p| p.indices.len() / 3).sum()
+}
+
+/// Wood swells where a limb leaves the stem. On limbs that rise steeply all of that was within
+/// the stem once, and they looked stuck on.
+#[test]
+fn limbs_grow_out_of_collars() {
+    for (tree, seed) in trees() {
+        let stand = Stand::new(&tree, seed);
+        if stand.shrub() || tree.kind.palm > 0. {
+            continue;
+        }
+        let growth = grow(&stand, 0.);
+        let limbs = growth.boughs.iter().filter(|b| b.order == 1);
+        let (mut all, mut swells) = (0, 0);
+        for limb in limbs {
+            let (r, stem) = (limb.radii[0], stand::stem_radius(&stand, limb.knots[0].y));
+            // One as thick as the stem has no room for it.
+            if limb.parent != 0 || r > 0.5 * stem {
+                continue;
+            }
+            let path = path(limb, &stand, Detail::Near);
+            let axis = |y: f64| DVec3::from_array(stand.stem(y));
+            let outside = path.windows(2).any(|w| {
+                // Halfway up the first piece of it that shows.
+                let (at, wide) = (w[0].0.midpoint(w[1].0), 0.5 * (w[0].1 + w[1].1));
+                let off = (at - axis(at.y)).with_y(0.).length();
+                off > stem && wide > 1.1 * r
+            });
+            // None leaves its place while it swells.
+            let (end, last) = (limb.knots[limb.knots.len() - 1], path[path.len() - 1].0);
+            assert!(end.distance(last) < 1e-9, "{}", name(&tree));
+            (all, swells) = (all + 1, swells + usize::from(outside));
+        }
+        assert!(
+            all == 0 || swells * 10 > all * 8,
+            "{}: {swells} of {all} limbs",
+            name(&tree)
+        );
+    }
 }
 
 /// How much is there at a place on each page of leaves, 512 places wide.

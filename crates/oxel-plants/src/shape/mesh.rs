@@ -517,8 +517,9 @@ fn pick(boughs: &[Bough], detail: Detail, room: usize) -> Vec<(usize, usize)> {
         .collect()
 }
 
-/// Places and radii along a bough as it is drawn. One on the stem grows out of a collar.
-fn path(b: &Bough, stand: &Stand, detail: Detail) -> Vec<(DVec3, f64)> {
+/// Places and radii along a bough as it is drawn. One on the stem grows out of a collar, which
+/// begins under the bark and ends outside of it.
+pub(super) fn path(b: &Bough, stand: &Stand, detail: Detail) -> Vec<(DVec3, f64)> {
     let all = || b.knots.iter().copied().zip(b.radii.iter().copied());
     if detail != Detail::Near {
         let last = b.knots.len() - 1;
@@ -528,17 +529,43 @@ fn path(b: &Bough, stand: &Stand, detail: Detail) -> Vec<(DVec3, f64)> {
             .map(|(_, p)| p)
             .collect();
     }
-    let (from, r) = (b.knots[0], b.radii[0]);
-    let way = b.knots[1] - from;
-    let first = way.length();
-    let on = stem_radius(stand, from.y);
-    if b.parent > 0 || b.order != 1 || stand.shrub() || first < on + 1.6 * r {
+    if b.parent > 0 || b.order != 1 || stand.shrub() {
         return all().collect();
     }
-    let way = way / first;
-    let at = |d: f64, wide: f64| (from + d * way, wide * r);
-    let mut path = vec![at(0.5 * on, 1.7), at(0.97 * on, 1.5), at(on + 1.2 * r, 1.1)];
-    path.extend(all().skip(1));
+    let mut far = 0.;
+    let along: Vec<f64> = b
+        .knots
+        .iter()
+        .scan(b.knots[0], |last, &knot| {
+            far += knot.distance(std::mem::replace(last, knot));
+            Some(far)
+        })
+        .collect();
+    let at = |d: f64| {
+        let k = along.partition_point(|&a| a <= d).clamp(1, along.len() - 1);
+        let part = (d - along[k - 1]) / (along[k] - along[k - 1]).max(1e-6);
+        b.knots[k - 1].lerp(b.knots[k], part)
+    };
+    // One that rises steeply is in the stem for longer.
+    let way = (b.knots[1] - b.knots[0]).normalize_or(DVec3::X);
+    let level = way.with_y(0.).length().max(0.35);
+    let (r, wide) = (b.radii[0], stem_radius(stand, b.knots[0].y));
+    let (skin, out) = (wide / level, 1.8 * r / level);
+    if far < 1.5 * (skin + out) {
+        return all().collect();
+    }
+    let collar = |d: f64, swells: f64| (at(d), (swells * r).min(0.8 * wide).max(r));
+    let mut path = vec![
+        collar(skin - 0.5 * r, 1.75),
+        collar(skin + 0.35 * out, 1.35),
+        collar(skin + out, 1.),
+    ];
+    path.extend(
+        all()
+            .zip(&along)
+            .filter(|(_, d)| **d > skin + 1.2 * out)
+            .map(|k| k.0),
+    );
     path
 }
 
