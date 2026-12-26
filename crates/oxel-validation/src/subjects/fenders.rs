@@ -174,8 +174,9 @@ fn throttle(bench: &mut Bench, wall: bool) {
                 0.0..=0.,
             )
             .must();
-        let clods = (wall && name == "dirt")
-            .then_some("one clod in a thousand flies over the roof, up to 7 m");
+        let clods = (wall && name == "dirt").then_some(
+            "oxel-ground/debris/roost.rs clearance loop climbs to ~60 deg over the piled heap behind a spinning wheel and flings dirt clods past the rear arch up to 6.9 m over the roof",
+        );
         // A pebble that leaves under the bumper 29 degrees up, as fast as wheels spin
         // against a wall, does fly over a metre above the roof. Clods and heaps do not.
         bench

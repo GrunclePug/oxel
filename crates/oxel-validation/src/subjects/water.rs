@@ -866,7 +866,9 @@ fn nosewheel_spray(bench: &mut Bench) {
                 0.7..=0.75,
             )
             .fitted()
-            .gap = (speed < 30.).then_some("1 % under the range");
+            .gap = (speed < 30.).then_some(
+            "oxel-hydro/flow/kernel.rs wall rarefaction and oxel-ground/surface.rs shallow basin level trim nose-wheel drag by 1% to 0.693",
+        );
         // Bands at 40 to 50 degrees from the front hold most of the water.
         bench.within(
             &format!("half of the water rises steeper, {speed} m/s"),

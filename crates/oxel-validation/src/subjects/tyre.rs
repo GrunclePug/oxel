@@ -287,7 +287,9 @@ fn braked_on_dry_sand(bench: &mut Bench) {
             )
             .gap = match skid {
             ..0.5 => Some(SOFT_SAND),
-            0.9.. => Some("the depth of a locked wheel goes by the law of a driving one"),
+            0.9.. => Some(
+                "oxel-soil/contact.rs firmer packed-sand bearing keeps locked-wheel sinkage at 0.090 despite oxel-ground/contact.rs side spill",
+            ),
             _ => None,
         };
     }

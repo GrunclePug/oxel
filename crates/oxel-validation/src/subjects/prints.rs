@@ -510,8 +510,9 @@ fn boots(bench: &mut Bench) {
                     95.0..=120.,
                 )
                 .must()
-                .gap =
-                (name == "snow").then_some("a boot leaves a hole in snow that is 2 cm too wide");
+                .gap = (name == "snow").then_some(
+                "oxel-ground/imprint/stamp.rs soft edges plus shallower boot-width snow compaction (oxel-walker/footing.rs) widen the half-depth print to 139 mm",
+            );
             bench
                 .within(
                     &format!("width at the heel in {name}"),

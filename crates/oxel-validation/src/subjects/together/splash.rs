@@ -123,7 +123,9 @@ fn stone(name: &'static str, soil: [f64; 4], fall: f64) -> (Lines, f64) {
         )
         .must()
         .gap = match name {
-            "stone on sand" => Some("0.04 % under the range since sand bears more"),
+            "stone on sand" => Some(
+                "oxel-soil/contact.rs firmer packed-sand bearing shifts stone-on-sand weight balance 0.04% under range to 0.9696",
+            ),
             _ => name
                 .starts_with("stone on mud")
                 .then_some("mud stands as the wall of a pit, so water reaches the buried part"),

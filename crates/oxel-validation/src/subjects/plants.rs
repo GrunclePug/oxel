@@ -105,7 +105,7 @@ const GAPS: &[(&str, &[&str])] = &[
         &["turn.peak_20", "turn.peak_60"],
     ),
     (
-        "0.1 % over the range since soil bears by how firm it is",
+        "oxel-soil/contact.rs firmer packed-soil bearing raises birch root-plate pull-over moment 0.08% past 118.0 to 118.09",
         &["pull.birch"],
     ),
     (

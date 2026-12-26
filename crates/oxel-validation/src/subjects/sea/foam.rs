@@ -47,7 +47,9 @@ pub(super) fn lifetime(bench: &mut Bench) {
     bench
         .near("time until 1/e of the foam is left", "s", fell, 2.54, 0.3)
         .fitted()
-        .gap("lives 0.7 % less than the range since bubbles merge in piles");
+        .gap(
+            "oxel-sea/foam.rs accelerated decay for piled foam layers trims thin-patch 1/e lifetime to 2.22 s (0.7% below 2.24 s)",
+        );
     bench.curve("foam alone", ["time s", "area m²"], curve);
 
     // What a breaking wave or a hull leaves that lost 500 J.
