@@ -4,25 +4,9 @@
 filter = 'binary(=preview) | (package(=oxel-demo) & binary(=client)) | binary(=rt) | binary(=frames)'
 priority = 50
 
-# terrain: suite
-[profile.terrain]
-# Left out of the usual run: tests that drive for minutes, and the known failures
-# at the end of the list. `make test-terrain-full` runs all of them. The known ones:
-# - the_bench_beside_the_parked_pickup_soon_sleeps: a bench beside the pickup creeps by 1 mm a second and stays awake
-# - over_snow_with_stops_and_jumps: a dozen vertices keep where their snow came from to 0.005 mm
-# - the_ridge_sinks_into_the_snow_as_in_its_rig_and_comes_back: a ridge shows through fresh snow by 3 % more than measured
-# - what_met_the_truck_in_a_ford_is_on_it_or_has_left: at 15 steps a second some water stays on the truck after a ford
-# - a_calm_world_is_drawn_without_taking_memory: a calm frame still asks for memory now and then
-# - a_second_of_driving_asks_no_more_than_it_did: a dry drive keeps 6 % more water awake than it once did
-# - wind_does_not_keep_it_awake: stands on its limit and misses it on some processors
-# - fenders/against-a-wall: wheels that spin at a wall throw more snow above the roof than a truck should
-# - prints/ridges-under-snowfall: the same ridge under fresh snow, 3 % outside the measured range
-# - rates/drive-on-sand: at 15 steps a second 6 % more dust hangs in the air than at 240, instead of 5
-# - rates/drive-on-snow: at 15 steps a second the pickup gets 10 % less far in snow than at 240
-# - together/run-ashore: a cable frees the stranded boat at a friction of 0.51, measured are 0.30 to 0.45
-# - tyre/ruts-of-a-forwarder: ruts grow by 32 % from one forwarder to four, measured are 33 % and more
-# - water/nosewheel-spray: at 30 m/s the spray of an aircraft wheel rises 4.5 m, measured are 5.2 and more
-# - water/splash-from-afar: the crest of a wide splash arrives 5 % too early
+# `make test-sim`: the simulation crates and the lab.
+[profile.sim]
+# These drive for minutes each. `make test-sim-full` runs them too.
 default-filter = """not (
     test(=debris::tests::water_does_not_ride_along_for_ever)
     + test(=swell::tests::an_uneven_bed_neither_lifts_the_water_nor_feeds_the_waves)
@@ -47,27 +31,11 @@ default-filter = """not (
     + test(=a_wet_melt_source_restarts_inside_the_already_active_coarse_rings)
     + test(=no_spike_stands_in_the_water_at_60_steps_a_second)
     + test(=no_spike_stands_in_the_water_at_240_steps_a_second)
-    + test(/(^|::)the_bench_beside_the_parked_pickup_soon_sleeps$/)
-    + test(/(^|::)over_snow_with_stops_and_jumps$/)
-    + test(/(^|::)the_ridge_sinks_into_the_snow_as_in_its_rig_and_comes_back$/)
-    + test(/(^|::)what_met_the_truck_in_a_ford_is_on_it_or_has_left$/)
-    + test(/(^|::)a_calm_world_is_drawn_without_taking_memory$/)
-    + test(/(^|::)a_second_of_driving_asks_no_more_than_it_did$/)
-    + test(/(^|::)wind_does_not_keep_it_awake$/)
-    + test(=fenders/against-a-wall)
-    + test(=prints/ridges-under-snowfall)
-    + test(=rates/drive-on-sand)
-    + test(=rates/drive-on-snow)
-    + test(=together/run-ashore)
-    + test(=tyre/ruts-of-a-forwarder)
-    + test(=water/nosewheel-spray)
-    + test(=water/splash-from-afar)
 )"""
 
-# These hold the clock to real milliseconds. Alone, and again if another build
-# on the same machine got in the way.
-[[profile.terrain.overrides]]
-filter = "(package(terrain) & binary(stream)) | (package(terrain-systems) & binary(clock))"
+# These measure real milliseconds, so they run alone. The retries cover other
+# work on the same machine.
+[[profile.sim.overrides]]
+filter = "(package(oxel-ground) & binary(stream)) | (package(oxel-systems) & binary(clock))"
 threads-required = "num-test-threads"
 retries = 3
-# end of terrain: suite

@@ -1,0 +1,709 @@
+//! The water of the tiles runs as [`oxel_hydro::flow`].
+//!
+//! A column owns its water, and everything else in a tick works on that. The
+//! flow has a copy of the columns of every tile where water can move in this
+//! tick. Before it runs it gets what others changed, and afterwards each column
+//! gets what moved. A tile whose waves nobody can see or feel rests together with
+//! its neighbours, see `Patch::rests`, and leaves the flow until something moves.
+use super::{within, Network};
+use crate::{
+    atlas::{Atlas, CellMask, Film, KeyMap, SIDE},
+    pressure::Load,
+    workers, Diagnostics, Location,
+};
+use oxel_hydro::{
+    flow::{Body, Cargo, Crew, Flow, Place, Press, Water},
+    Relief,
+};
+use oxel_systems::{Ladder, Time, GRAVITY};
+use std::sync::Arc;
+
+/// How much the lean of a surface may change per metre [1/m] before the coarsest
+/// cells miss half a millimetre of it. An arc rises κ·dx²/8 above its chord.
+const BEND: f64 = 8. * 5e-4 / (COARSE * COARSE);
+const COARSE: f64 = 8. * crate::CELL;
+
+/// What the water of a tile does.
+#[derive(Clone, Copy)]
+pub(crate) struct Pace {
+    /// Greatest change of its lean per metre [1/m] in about the last second.
+    bend: f64,
+    /// Whether the coarsest cells show its waves as well as smaller ones.
+    pub(crate) smooth: bool,
+    /// Fine cells that somebody else touched since the water last ran.
+    stirred: CellMask,
+    /// What it holds, unless somebody touched it since that was counted.
+    pub(crate) holds: Option<Holds>,
+    /// Seconds for which air, snow, water and soil have still to exchange something.
+    pub(crate) waits: f64,
+    /// They do so in every step, because the water runs or something presses on it.
+    pub(crate) hurries: bool,
+    /// Some of the snow melted when they did so last.
+    pub(crate) melts: bool,
+    /// What woke it last.
+    pub(crate) stirs: crate::unrest::Stirs,
+}
+/// Water, snow and sediment of a tile, m³.
+#[derive(Clone, Copy)]
+pub(crate) struct Holds {
+    pub sums: [f64; 3],
+    /// Air, snow, water and soil exchange nothing more by themselves, see
+    /// `Dynamics::sources`.
+    pub settled: bool,
+    /// No wave was in it.
+    pub quiet: bool,
+}
+impl Holds {
+    /// The same with a drop of so much water and silt, m³. It may soak in now.
+    pub fn with(self, water: f64, silt: f64) -> Self {
+        let [w, snow, s] = self.sums;
+        Self {
+            sums: [w + water, snow, s + silt],
+            settled: false,
+            ..self
+        }
+    }
+}
+impl Default for Pace {
+    fn default() -> Self {
+        Self {
+            bend: 0.,
+            smooth: true,
+            stirred: CellMask::ALL,
+            holds: None,
+            waits: 0.,
+            hurries: false,
+            melts: false,
+            stirs: Default::default(),
+        }
+    }
+}
+impl Pace {
+    /// Somebody touched these cells of the tile.
+    pub fn stir(&mut self, cells: CellMask) {
+        self.stirred.extend(cells);
+        self.holds = None;
+    }
+}
+/// Least and greatest pull on the water of a tile along X and Z [m/s²]. A surface
+/// that leans by s pulls with g·s, so their spread says how much it is bent.
+struct Spread([[f64; 2]; 2]);
+impl Spread {
+    fn new() -> Self {
+        Self([[f64::INFINITY, f64::NEG_INFINITY]; 2])
+    }
+    #[inline]
+    fn add(&mut self, pull: [f64; 2]) {
+        for ([low, high], v) in self.0.iter_mut().zip(pull) {
+            (*low, *high) = (low.min(v), high.max(v));
+        }
+    }
+    /// Change of the lean per metre, over a tile `across` metres from the first
+    /// cell to the last.
+    fn bend(&self, across: f64) -> f64 {
+        let [x, z] = self.0.map(|[low, high]| (high - low).max(0.));
+        x.max(z) / (GRAVITY * across)
+    }
+}
+
+/// Where the cells of a tile lie in the flow.
+#[derive(Clone, Copy, Default)]
+struct Spot {
+    place: Place,
+    square: usize,
+    first: usize,
+}
+impl Spot {
+    fn new(key: [i128; 2], level: usize) -> Self {
+        let n = SIDE >> level;
+        let [x, z] = key.map(|k| (k & ((1 << level) - 1)) as usize);
+        let place = Place {
+            level: level as u8,
+            key: key.map(|k| k >> level),
+        };
+        Self {
+            place,
+            square: z << level | x,
+            first: z * n * SIDE + x * n,
+        }
+    }
+    /// The cell of the chunk that is cell `i` of a tile with `n` along a side.
+    fn cell(&self, i: usize, n: usize) -> usize {
+        self.first + i / n * SIDE + i % n
+    }
+}
+/// What the flow must hear of a tile, and what the tile hears of the flow.
+#[derive(Default)]
+struct Block {
+    spot: Spot,
+    /// Whether it takes part in this tick, and whether that is new.
+    runs: bool,
+    joins: bool,
+    cells: Vec<(usize, Option<Water>)>,
+    loads: Vec<(usize, Cargo)>,
+    relief: Option<Arc<Relief>>,
+    bodies: Vec<(usize, Body)>,
+    /// Cells that a film ran into.
+    incoming: Film,
+    /// Its waves ask for cells of another size.
+    refit: bool,
+}
+
+/// All threads of the solver pool. A chunk takes a few microseconds, so that a small
+/// pond is done before anybody else has woken up.
+struct Pool;
+impl Crew for Pool {
+    fn each<T: Send>(&self, items: &mut [T], work: impl Fn(&mut T) + Sync) {
+        workers::each(items, 4, |_, item| work(item));
+    }
+}
+
+pub(super) struct Fluid {
+    flow: Flow,
+    /// Its steps, from the ticks that it gets.
+    ladder: Ladder,
+    /// Tiles whose water is in it, with their levels.
+    members: KeyMap<usize>,
+    blocks: Vec<Block>,
+    /// Chunks that may not wait for longer than a tick.
+    short: Vec<Place>,
+    /// Scratch of `settle`.
+    runs: Vec<bool>,
+}
+impl Default for Fluid {
+    fn default() -> Self {
+        Self {
+            flow: Flow::new(crate::CELL, Time(0)),
+            ladder: Ladder::default(),
+            members: Default::default(),
+            blocks: vec![],
+            short: vec![],
+            runs: vec![],
+        }
+    }
+}
+
+/// The truck reaches this far from its centre, with the cells at its edges [m].
+const REACH: f64 = 4.;
+/// Book the push of the water on what stands in it: on the truck, and on what else
+/// floats by the cell in front of each face.
+fn press(
+    presses: impl Iterator<Item = Press>,
+    map: &mut Atlas,
+    truck: Location,
+    d: &mut Diagnostics,
+) {
+    let mut load = Load::default();
+    for Press {
+        level,
+        cell,
+        axis,
+        push: [p, m],
+        bodies,
+    } in presses
+    {
+        let mut front = cell;
+        front[axis] -= 1;
+        let theirs = if level == 0 {
+            map.floats.feel([front, cell], bodies, axis, p * 1000.)
+        } else {
+            0.
+        };
+        let ours = 1. - theirs;
+        // The middle of the face.
+        let mut at = [0.; 3];
+        at[2 - 2 * axis] = 0.5 * crate::CELL * f64::from(1_u32 << level);
+        let arm = Location::at_cell(cell[0] << level, cell[1] << level)
+            .translated(at)
+            .relative_to(truck);
+        // What holds back water further away is not the truck.
+        if ours > 0. && arm[0].hypot(arm[2]) <= REACH {
+            load.add(axis, 1., [p * ours, m * ours], arm);
+        }
+    }
+    for k in 0..3 {
+        d.pressure_impulse_ns[k] += load.force[k];
+        d.pressure_couple_nms[k] += load.torque[k];
+    }
+}
+
+impl Fluid {
+    /// One tick of `dt` seconds.
+    pub(super) fn advance(
+        &mut self,
+        map: &mut Atlas,
+        network: &Network,
+        truck: Location,
+        dt: f64,
+        d: &mut Diagnostics,
+    ) {
+        let now = self.flow.now();
+        let ladder = Ladder::new(dt, now);
+        if ladder.tick() != self.ladder.tick() {
+            self.ladder = ladder;
+            self.flow.follow(ladder);
+        }
+        self.flow.together = map.restless;
+        self.flow.waves = map.sea.is_some();
+        self.settle(map, network);
+        self.enter(map);
+        self.give(map, dt);
+        let was = self.flow.done;
+        self.flow.advance(self.ladder.after(now, 1), &Pool);
+        if let Some(crate::Sea(meet)) = &mut map.sea {
+            d.tide_m3 += meet(&mut self.flow, dt);
+        }
+        self.follow_films(map, network);
+        self.take(map, dt);
+        press(self.flow.presses(), map, truck, d);
+        let done = self.flow.done;
+        d.substeps += (done.steps - was.steps) as usize;
+        d.water_cells += (done.cells - was.cells) as usize;
+        d.transferred_m3 += done.crossed - was.crossed;
+    }
+    /// Find the tiles whose water runs in this tick, and stop the others. A wave
+    /// must cross a resting tile before it wakes the next one, so the neighbours
+    /// of what moves run too. Between two tiles at rest nothing passes.
+    fn settle(&mut self, map: &mut Atlas, network: &Network) {
+        self.runs.clear();
+        self.runs.resize(map.patches.len(), map.restless);
+        self.blocks.resize_with(map.patches.len(), Block::default);
+        self.blocks.iter_mut().for_each(|b| b.runs = false);
+        for s in &network.spans {
+            let (a, b) = (&map.patches[s.a], &map.patches[s.b]);
+            if !a.rests() || !b.rests() {
+                self.runs[s.a] = true;
+                self.runs[s.b] = true;
+            }
+            // Dry ground takes part where water can reach it.
+            if a.wet || b.wet || a.contacted || b.contacted {
+                self.blocks[s.a].runs = true;
+                self.blocks[s.b].runs = true;
+            }
+        }
+        for ((t, block), &runs) in map.patches.iter_mut().zip(&mut self.blocks).zip(&self.runs) {
+            if std::mem::replace(&mut t.runs, runs) && !runs && t.stop() {
+                t.touch_water(map.serial, CellMask::ALL);
+            }
+            block.runs &= runs && t.active;
+        }
+    }
+    /// Let go of the tiles that no longer take part, and find those that are new.
+    fn enter(&mut self, map: &Atlas) {
+        let Self {
+            flow,
+            members,
+            blocks,
+            ..
+        } = self;
+        for (block, t) in blocks.iter_mut().zip(&map.patches) {
+            block.joins = block.runs;
+            block.spot = Spot::new(t.key, t.level);
+        }
+        members.retain(|key, level| {
+            let stays = map
+                .ids
+                .get(key)
+                .filter(|&&k| blocks[k].runs && map.patches[k].level == *level);
+            if let Some(&k) = stays {
+                blocks[k].joins = false;
+                return true;
+            }
+            let (spot, n) = (Spot::new(*key, *level), SIDE >> *level);
+            flow.set(spot.place, (0..n * n).map(|i| (spot.cell(i, n), None)));
+            flow.lay(spot.place, spot.square, None);
+            false
+        });
+        for (t, _) in map.patches.iter().zip(blocks).filter(|(_, b)| b.joins) {
+            members.insert(t.key, t.level);
+        }
+    }
+    /// Tell the flow what others changed.
+    fn give(&mut self, map: &mut Atlas, dt: f64) {
+        let Self {
+            flow,
+            blocks,
+            short,
+            ..
+        } = self;
+        let walls = map.site.corners();
+        let water = &*flow;
+        workers::zip(&mut map.patches, blocks, |t, block| {
+            if !block.runs || !block.joins && !t.pace.stirred.any() && !t.contacted {
+                return;
+            }
+            let stirred = std::mem::take(&mut t.pace.stirred);
+            let whole = block.joins || t.level > 0 || t.contacted;
+            let (n, spot) = (t.n(), block.spot);
+            let chunk = water.chunk(spot.place);
+            let held = chunk.and_then(|c| c.relief(spot.square));
+            block.relief = t
+                .shapes
+                .last()
+                .filter(|s| held.is_none_or(|h| !Arc::ptr_eq(h, s)))
+                .cloned();
+            for (i, c) in t.data.iter().enumerate() {
+                if !whole && !stirred.contains(i) || walls.is_some_and(|walls| !within(walls, t, i))
+                {
+                    continue;
+                }
+                let (e, k) = (&c.env, spot.cell(i, n));
+                let w = &e.water;
+                let old = chunk.filter(|_| !block.joins).map(|c| c.water(k));
+                let bed = e.hydraulic_bed();
+                // The ground of a column does not change without its height.
+                let [rough, dunes] = match old {
+                    Some(o) if o.bed == bed => [o.rough, o.dunes],
+                    _ => e.bumps(),
+                };
+                let new = Water {
+                    bed,
+                    depth: w.depth,
+                    speed: [w.vx, w.vz],
+                    rough,
+                    dunes,
+                };
+                if old != Some(new) {
+                    block.cells.push((k, Some(new)));
+                }
+                let body = (e.displacement, e.displacement_level_m);
+                if chunk.map_or((0., None), |c| c.body(k)) != body {
+                    block.bodies.push((k, body));
+                }
+                let load = chunk.and_then(|c| c.cargo(k)).map_or([0.; 16], |l| *l);
+                if load != w.cargo {
+                    block.loads.push((k, w.cargo));
+                }
+            }
+        });
+        for block in blocks.iter_mut() {
+            let Spot { place, square, .. } = block.spot;
+            if !block.cells.is_empty() {
+                flow.set(place, block.cells.drain(..));
+            }
+            if let Some(relief) = block.relief.take() {
+                flow.lay(place, square, Some(relief));
+            }
+            if !block.bodies.is_empty() {
+                flow.stand(place, block.bodies.drain(..));
+            }
+            if !block.loads.is_empty() {
+                flow.load(place, block.loads.drain(..));
+            }
+        }
+        // A body in the water needs its pressure in every tick, and a film would
+        // soak in before it had run on.
+        let hurries = map
+            .patches
+            .iter()
+            .zip(&*blocks)
+            .filter(|(t, b)| b.runs && (t.contacted || t.draining || t.film.any()));
+        let mut places: Vec<_> = hurries.map(|(_, b)| b.spot.place).collect();
+        places.sort_unstable();
+        places.dedup();
+        for place in std::mem::replace(short, places) {
+            if short.binary_search(&place).is_err() {
+                flow.hurry(place, f64::INFINITY);
+            }
+        }
+        for &place in &*short {
+            flow.hurry(place, dt);
+        }
+    }
+    /// A tiny incident pulse can drain into a slightly deeper film on a falling
+    /// bed. Up to critical flow the receiver cannot wake the wave clock if its
+    /// h·√(g·h) is below that clock's discharge. Keep resolving those receivers
+    /// until their donor is empty. A deeper pool runs on its own.
+    fn follow_films(&mut self, map: &Atlas, network: &Network) {
+        let Self { flow, blocks, .. } = self;
+        for block in blocks.iter_mut() {
+            block.incoming = Film::default();
+        }
+        let least = super::least_film(map);
+        for s in &network.spans {
+            let (a, b) = (&map.patches[s.a], &map.patches[s.b]);
+            if !a.film.any() && !b.film.any() || a.level != 0 || b.level != 0 {
+                continue;
+            }
+            for e in &network.edges[s.edges.clone()] {
+                for ([from, i], [to, j]) in [([s.a, e.a], [s.b, e.b]), ([s.b, e.b], [s.a, e.a])] {
+                    let (donor, taker) = (&map.patches[from], &map.patches[to]);
+                    if !donor.film.contains(i) {
+                        continue;
+                    }
+                    let (above, h) = (donor.data[i].env.water.depth, taker.data[j].env.water.depth);
+                    let spot = blocks[to].spot;
+                    let now = flow
+                        .get(spot.place, spot.cell(j, SIDE))
+                        .map_or(h, |w| w.depth);
+                    if now > h && now > least && (h <= above || super::below_wave_scale(h)) {
+                        blocks[to].incoming.mark(j);
+                    }
+                }
+            }
+        }
+    }
+    /// Hand the columns what moved.
+    fn take(&mut self, map: &mut Atlas, dt: f64) {
+        let Self { flow, blocks, .. } = self;
+        let (serial, water) = (map.serial, &*flow);
+        let mut replan = false;
+        workers::zip(&mut map.patches, blocks, |t, block| {
+            block.refit = false;
+            if !block.runs {
+                return;
+            }
+            let (n, spot) = (t.n(), block.spot);
+            let Some(chunk) = water.chunk(spot.place).filter(|c| c.moved().any()) else {
+                return;
+            };
+            let mut changed = CellMask::default();
+            block.refit = !t.film.any() && block.incoming.any();
+            t.film.extend(block.incoming);
+            let film = t.film;
+            // How far any of it moved, for a picture.
+            let mut by = 0_f64;
+            let width = t.spacing();
+            let shape = t.shapes.last().filter(|_| t.level > 0).cloned();
+            let moved = (0..n * n)
+                .map(|i| (i, spot.cell(i, n)))
+                .filter(|(_, k)| chunk.moved().has(*k));
+            for (i, k) in moved {
+                changed.mark_block(i, t.level);
+                let now = chunk.water(k);
+                let w = &mut t.data[i].env.water;
+                let was = *w;
+                // Skin friction can arrest the velocity after this pass while a
+                // pressure gradient still moves liquid.
+                t.received_drain |= film.contains(i) && now.depth > 0. && now.depth != w.depth;
+                (w.depth, w.vx, w.vz) = (now.depth, now.speed[0], now.speed[1]);
+                if let Some(load) = chunk.cargo(k) {
+                    w.cargo = *load;
+                }
+                let part = shape
+                    .as_ref()
+                    .filter(|s| s.partially_wet(i, w.depth))
+                    .map(|s| s.range(i));
+                by = by.max(crate::view::steps(&was, w, width, part));
+                t.wet |= now.depth > 0.;
+            }
+            if !changed.any() {
+                return;
+            }
+            t.run_water(serial, changed, by);
+            t.pace.stirred = CellMask::default();
+            if t.level == 0 {
+                return;
+            }
+            let mut spread = Spread::new();
+            for i in 0..n * n {
+                spread.add(chunk.pull(spot.cell(i, n)));
+            }
+            let bend = spread.bend(t.spacing() * (n - 1) as f64);
+            t.pace.bend = bend.max(t.pace.bend * (1. - dt).max(0.));
+            // It must be twice as bent to get its finer cells back.
+            let most = BEND * if t.level > 2 { 2. } else { 1. };
+            let deep = t.data.iter().all(|c| c.env.water.depth > super::FILM);
+            let smooth = deep && !t.contacted && t.pace.bend < most;
+            block.refit |= t.level > 1 && smooth != t.pace.smooth;
+            t.pace.smooth = smooth;
+        });
+        for block in &*blocks {
+            replan |= block.refit;
+        }
+        map.replan |= replan;
+        flow.seen();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::divide::Scenario;
+    use crate::{atlas::Patch, site::Site, CELL};
+
+    #[test]
+    fn counteracting_pressures_can_still_exert_a_couple() {
+        let mut t = Patch::new([0, 0], &Site::divide(Scenario::Rollover, 42), 0);
+        for (i, z, h, d) in [(0, 0., 0.25, 0.0625), (1, 0.125, 0.125, 0.1875)] {
+            let c = &mut t.data[i].env;
+            c.water.bed = z;
+            c.water.depth = h;
+            c.displacement = d;
+            // The incident stage constrains pressure beneath the lower
+            // occupied column, including its otherwise hidden interval.
+            c.displacement_level_m = Some(0.3125);
+        }
+        // Two hydrostatic loads have equal area but different centroids.
+        let (p, my) = oxel_hydro::column_pressure_moment(&t.data[0].env, &t.data[1].env);
+        assert_eq!(p, 0.);
+        let f = 0.5 * 9.81 * 0.25 * 0.25;
+        let centre1 = 0.0625 + 0.25 / 3.;
+        let centre2 = 0.125 * (0.3125 + 2. * 0.1875) / (3. * (0.3125 + 0.1875));
+        assert!(
+            (my - f * (centre1 - centre2)).abs() < 1e-13,
+            "missing pressure moment {my}"
+        );
+    }
+
+    fn evolve(map: &mut Atlas, steps: usize) -> Diagnostics {
+        let mut flow = Fluid::default();
+        let mut graph = Network::default();
+        let mut trace = Diagnostics::default();
+        graph.build(map);
+        for t in &mut map.patches {
+            t.pace = Default::default();
+        }
+        for _ in 0..steps {
+            flow.advance(map, &graph, Location::ZERO, 1. / 60., &mut trace);
+        }
+        trace
+    }
+
+    #[test]
+    fn a_graded_dry_footprint_balances_across_an_occupied_patch() {
+        for slope in [-0.025, 0.025] {
+            let mut m = Atlas::new(Site::divide(Scenario::Rollover, 42));
+            for k in -1..=1 {
+                let id = m.ensure([k, 0], 0);
+                let t = &mut m.patches[id];
+                t.wet = k != 0;
+                t.contacted = k == 0;
+                for (i, c) in t.data.iter_mut().enumerate() {
+                    *c = Default::default();
+                    let x = (16 * k + (i % 16) as i128) as f64 - 7.5;
+                    c.layer.bed = 1. + slope * x;
+                    c.sync();
+                    let h = 2. - c.env.water.bed;
+                    if k == 0 {
+                        c.env.displacement = h + 0.08;
+                        c.env.displacement_level_m = Some(2.);
+                    } else {
+                        c.env.water.depth = h;
+                    }
+                }
+            }
+            let d = evolve(&mut m, 1);
+            assert!(
+                d.pressure_impulse_ns
+                    .into_iter()
+                    .chain(d.pressure_couple_nms)
+                    .all(|j| j.abs() < 1e-10),
+                "unbalanced pressure on a stationary bottom step {:?} {:?}",
+                d.pressure_impulse_ns,
+                d.pressure_couple_nms
+            );
+        }
+    }
+
+    #[test]
+    fn deep_parallel_gutter_respects_its_open_width() {
+        for l in 1..=3 {
+            let mut map = Atlas::new(Site::divide(Scenario::Rollover, 42));
+            let k = map.ensure([0, 0], 0);
+            let t = &mut map.patches[k];
+            t.wet = true;
+            for (i, c) in t.data.iter_mut().enumerate() {
+                *c = Default::default();
+                let x = i % 16;
+                c.layer.bed = if x == 7 || x == 8 { 0. } else { 15. };
+                c.sync();
+                c.env.water.depth = match x {
+                    7 => 8.503,
+                    8 => 8.497,
+                    _ => 0.,
+                };
+            }
+            t.adapt(l);
+            let mut graph = Network::default();
+            graph.build(&mut map);
+            for _ in 0..180 {
+                evolve(&mut map, 1);
+                for c in &map.patches[k].data {
+                    let h = c.env.water.depth * (1 << l) as f64;
+                    assert!(
+                        h == 0. || (h - 8.5).abs() < 0.004,
+                        "amplified L{l} wave to {h}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn coast_keeps_still_water_through_every_resolution() {
+        let mut map = Atlas::new(Site::divide(Scenario::SandcastleCoast, 42));
+        let spawn = map.site.spawn();
+        map.activate(spawn, spawn);
+        let mut levels = [0; 4];
+        for t in &map.patches {
+            for i in 0..256 {
+                let c = t.fine(i);
+                if c.env.water.depth > 0. {
+                    assert!((c.env.head() - 0.38).abs() < 1e-13);
+                    levels[t.level] += 1;
+                }
+            }
+        }
+        assert!(levels.iter().all(|n| *n > 0));
+        // Isolate hydrodynamics from rain, erosion and infiltration.
+        let trace = evolve(&mut map, 24);
+        let mut peak = 0_f64;
+        let mut stage = 0_f64;
+        for t in &map.patches {
+            for i in 0..256 {
+                let c = t.fine(i);
+                let w = c.env.water;
+                if w.depth > 0. {
+                    peak = peak.max(w.vx.hypot(w.vz));
+                    stage = stage.max((c.env.head() - 0.38).abs());
+                }
+            }
+        }
+        assert!(
+            peak < 1e-11 && stage < 1e-11 && trace.transferred_m3 < 1e-10,
+            "coast at rest: {peak:e} m/s, {stage:e} m stage error, {:e} m³ gross flux",
+            trace.transferred_m3
+        );
+    }
+
+    #[test]
+    fn narrow_dry_sill_separates_pools_after_restriction() {
+        for (a, b) in [(0, 1), (1, 0), (2, 2), (1, 3), (3, 1)] {
+            let mut map = Atlas::new(Site::divide(Scenario::DamBreak, 42));
+            for (side, level) in [(0, a), (1, b)] {
+                let id = map.ensure([side, 0], 0);
+                let t = &mut map.patches[id];
+                t.wet = true;
+                for (i, c) in t.data.iter_mut().enumerate() {
+                    *c = Default::default();
+                    let x = (i % 16) as i128 + 16 * side;
+                    let stage = if x < 16 { 0.45 } else { 0.19 };
+                    c.layer.bed = if x == 15 || x == 16 { 0.78 } else { 0. };
+                    c.sync();
+                    c.env.water.depth = (stage - c.env.water.bed).max(0.);
+                }
+                t.adapt(level);
+            }
+            let d = evolve(&mut map, 24);
+            assert!(
+                d.transferred_m3 < 1e-11,
+                "levels {a},{b}: lost barrier, gross flux {} m³",
+                d.transferred_m3
+            );
+            // Lower one physical cell pair. Continue on exactly the same grid.
+            for side in [0, 1] {
+                let t = &mut map.patches[side];
+                t.adapt(0);
+                t.data[128 + (1 - side) * 15].layer.bed = 0.;
+                t.data[128 + (1 - side) * 15].sync();
+                t.adapt([a, b][side]);
+            }
+            let d = evolve(&mut map, 20);
+            assert!(
+                d.transferred_m3 > 1e-5 * CELL * CELL,
+                "levels {a},{b}: blocked aperture"
+            );
+        }
+    }
+}

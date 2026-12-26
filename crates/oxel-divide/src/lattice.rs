@@ -1,0 +1,76 @@
+//! The lattice uses all four limbs of each coordinate. Conversion to f64 is
+//! limited to the remainder within a noise cell, even at interstellar offsets.
+use oxel_ground::CELL;
+
+#[derive(Clone, Copy)]
+pub(crate) struct Point {
+    pub x: i128,
+    pub z: i128,
+    pub fx: f64,
+    pub fz: f64,
+}
+
+pub(crate) fn ease(t: f64) -> f64 {
+    t * t * (3.0 - 2.0 * t)
+}
+
+pub(crate) fn smooth(low: f64, high: f64, value: f64) -> f64 {
+    ease(((value - low) / (high - low)).clamp(0.0, 1.0))
+}
+
+pub(crate) fn mix(a: f64, b: f64, factor: f64) -> f64 {
+    a + (b - a) * factor
+}
+
+impl Point {
+    pub fn new(ax: i128, az: i128, x: f64, z: f64) -> Self {
+        let ix = x.floor();
+        let iz = z.floor();
+        Self {
+            x: ax + ix as i128,
+            z: az + iz as i128,
+            fx: x - ix,
+            fz: z - iz,
+        }
+    }
+
+    /// Centre a bounded metric distance on the nearest drainage/road axis.
+    /// Warp and relief are independently keyed by the *full* address.
+    pub fn band(n: i128, f: f64, bits: u32) -> f64 {
+        let half = 1_i128 << (bits - 1);
+        let centre = ((n + half) & ((half << 1) - 1)) - half;
+        (centre as f64 + f) * CELL
+    }
+
+    pub fn noise(self, bits: u32, seed: u32) -> f64 {
+        let period = 1_i128 << bits;
+        let inv = 1.0 / period as f64;
+        let x = self.x >> bits;
+        let z = self.z >> bits;
+        let tx = ease(((self.x & (period - 1)) as f64 + self.fx) * inv);
+        let tz = ease(((self.z & (period - 1)) as f64 + self.fz) * inv);
+        // Mix the high limb independently. A direct XOR makes !i indistinguishable
+        // from i and collapses all negative lattice intervals next to zero.
+        let key = |i: i128| {
+            let mut hi = (i >> 64) as u64;
+            hi = (hi ^ (hi >> 29)).wrapping_mul(0xd134_2543_de82_ef95);
+            hi = (hi ^ (hi >> 35)).wrapping_mul(0xc6bc_2796_92b5_cc83);
+            (i as u64).wrapping_add(hi ^ (hi >> 28))
+        };
+        let a = key(x).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let b = key(x + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let c = key(z).wrapping_mul(0xd1b5_4a32_d192_ed03);
+        let d = key(z + 1).wrapping_mul(0xd1b5_4a32_d192_ed03);
+        let sample = |x: u64, z: u64| {
+            let mut h = x ^ z ^ (seed as u64).wrapping_mul(0x94d0_49bb_1331_11eb);
+            h = (h ^ (h >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            h = (h ^ (h >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            ((h ^ (h >> 31)) >> 32) as f64 / 2_147_483_648.0 - 1.0
+        };
+        mix(
+            mix(sample(a, c), sample(b, c), tx),
+            mix(sample(a, d), sample(b, d), tx),
+            tz,
+        )
+    }
+}

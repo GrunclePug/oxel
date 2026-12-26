@@ -1,0 +1,89 @@
+# Replays
+
+`oxel-lab --headless` plays scripted input at a fixed 60 ticks per second and renders each of them offscreen. So two builds can be compared frame by frame. `--ticks 144` takes another number of ticks, and the script then still counts sixtieths of a second. It steps the world in line with the frames, while the window steps the same code on a thread of its own.
+
+```sh
+cargo run --release --locked -p oxel-lab -- --headless --no-hud \
+  --map divide --scenario route --script games/lab/replays/field.json --frames 361 \
+  --capture captures/field --every 60 --metrics captures/field.json
+```
+
+`--map` takes divide, lake, grounds, snow, planet or hall. `--site`, or `--scenario`, picks where on it to begin, and `--help` lists the names. `--craft` picks what the player is in.
+
+`--map hall --site dam-break-box` shows one scene of `oxel-validation-scenes`, which begins at frame 0. `rescue` begins it again, and `--no-hud` leaves out the board with its curve.
+
+`--map grounds` has a strip each of dry dirt, gravel, dry sand, wet sand, mud and flooded mud: `--site` dirt, gravel, sand, wet-sand, mud or flooded.
+
+`--map snow` has a strip for each kind of snow: `--site` powder, settled, old, slab, wet or deep, and a slope and a bank. The script `snow.json` is one drive for all of them: a pass at full throttle, the same way back, and rear wheels that spin from a standstill. To compare two builds, or two kinds:
+
+```sh
+for site in powder settled old slab wet deep; do
+  target/release/oxel-lab --headless --map snow --site $site --script games/lab/replays/snow.json \
+    --frames 961 --every 40 --capture captures/snow/$site --trace captures/snow/$site.jsonl
+done
+```
+
+`--capture` writes a PNG every `--every` frames and always the last one. `--from` leaves out all pictures before that frame, which is quicker. `--metrics` summarises frame times and the final state. `--timings` writes one JSON line per frame with wall times, what each system of the tick took and the graphics card's time per pass, and `--trace` one with the physical state, on a map with trees also the force in the cable and what became of the tree. Leave out `--capture` when timing, and run nothing else on the machine. `--blind` with `--trace` or `--timings` draws nothing, so a script can be tried, and its ticks measured, where there is no graphics card. `--sparse` draws only the frames that `--capture` saves, which makes a film at `--every 2` nearly twice as fast. A tick that has not ended after 20 s ends the replay with an error that names it.
+
+A script is a list of changes. Each applies before its `tick` and holds until changed again.
+
+```json
+[
+  {"tick":0,"yaw":-0.52,"pitch":0.32,"range":8.5,"throttle":1.0},
+  {"tick":80,"throttle":0.0,"brake":true},
+  {"tick":100,"target":[0,1,3],"range":5.0,"brush":{"tool":"soil","material":"sand","point":[0,0,3],"radius":1.2,"strength":1.0,"moisture":0.05}},
+  {"tick":150,"brush":null},
+  {"tick":160,"follow":true,"brake":false,"steer":0.3}
+]
+```
+
+| Field | Meaning |
+| --- | --- |
+| `craft` | get into pickup, crate, boat, person, and on Lake lander, rocket or orbiter. One that is not on the map yet appears beside the last. The person looks out of their own eyes at a `range` below 0.5 |
+| `throttle`, `steer` | −1 to 1, in every craft |
+| `keys` | the keys of the craft that are held, `["ShiftLeft","B"]`. `[]` lets go |
+| `press` | taps keys of the lab once, as a finger does: `["E"]` gets out, or into what is near |
+| `place` | go to another place, as with a click in the panel of places: `{"map":"lake","site":"slip"}` |
+| `drive` | steer through places at a speed in m/s and brake at the last: `{"to":[[0,20],[12,30]],"speed":8}`. A place may name the speed on the way to it, backwards when negative: `[12,30,-2]`. On foot, walk there. `null` lets go. A drive with a fixed `throttle` and `steer` ends elsewhere after each change to the ground, this one does not |
+| `watch` | look at the craft from outside: `{"from":[20,4],"height":1.7}` stands at a place, `{"beside":[12,3,0]}` keeps to its left, above and ahead. `null` goes back behind it. The world does the same as without |
+| `brake`, `fourWheelDrive`, `diffLock`, `lowGear` | true or false |
+| `tyre` | highway, allTerrain, offRoad, mud, chains |
+| `yaw`, `pitch`, `range` | camera angles in radians and distance in metres |
+| `aboveWater` | hold the eye this many metres above the water, or below it when negative, on the side where `yaw` puts it. Over land it counts from the ground. `null` lets go |
+| `target`, `follow` | detach the camera to a point, or follow the truck again |
+| `brush` | tool (drive, excavate, soil, water, blast, grade) at a point, held until null, or one click of it with `"click":true` |
+| `tree` | tie the cable of the pickup or the boat to a tree, or let go of it when it is tied. On foot, saw a tree through. `null` takes the nearest tree, and `[[x,y,z],[x,y,z]]` the first one on the way from one point to the other. The `keys` Q and Z wind the cable of the pickup in and out |
+| `column` | release a cylinder of material once: point, radius, height, material |
+| `rain`, `temperature`, `tide` | mm/h, °C, true or false |
+| `wind`, `windTowards` | m/s at 10 m above the ground, and the way it blows in radians from +Z towards +X. Each map starts with its own |
+| `sky` | weather that passes instead of the four above, but for the tide: `{"hour":17,"pace":60}` with the hour by the sun and the seconds of the planet in one of the game, and `day` since New Year unless the season of the map will do. `null` goes back |
+| `skyPace` | another pace, without a new day |
+| `relocate`, `rescue` | place the truck, or put it back on its wheels |
+| `view` | 0 image, 1 materials, 2 moisture |
+| `panel` | open sites, setup, help, telemetry or tyres, or null to close it |
+| `probe`, `probes` | points to include in the trace |
+| `anchor`, `targetCell`, `relocateCell` | signed cell addresses, for places too far away for metres |
+
+Distances are metres, Y is up and the truck starts facing +Z.
+
+## Films
+
+A still picture hides an effect that changes its shape with every movement of the camera. `--film` shows it. It draws eight neighbouring frames of each effect, or as many as `--length` says, while the camera glides, turns, orbits and comes nearer, at the pace of someone who walks (1.4 m/s, 40° a second) and of someone who drives (15 m/s, 120° a second).
+
+```sh
+target/release/oxel-lab --film captures/film
+target/release/oxel-lab --film captures/film --effect dust,mist --moves turn,orbit --pace walk --rate 240
+target/release/oxel-lab --film captures/film --alive
+target/release/oxel-lab --film captures/film --effect ground --moves glide --length 240 --rays
+target/release/oxel-lab --film captures/film --headless --script drive.json --frames 300
+```
+
+Each effect has a place of its own: dust, mist and powder are trails behind two tyres, drops and stones thin curtains in the air, and ground, snow-cover and water are places on the maps. waterline and under-water stand in the harbour of the lake with the eye at the surface and 0.8 m below it, and add a movement, dive, straight down through it. `--above-water -0.3` puts the eye of any film at that height over the water, and `--whole` saves every frame whole besides the sheets, as it comes. These clouds are made by hand, so the number says how they are drawn, whatever the tyres throw. With `--headless` the film is of whatever is in view where the replay ends, and nothing moves in it but the camera.
+
+A sheet has three rows for each movement, cut out where most is wrong: the picture, what the effect adds to it, and what is left over between one frame and the next once the movement of the camera is taken out, four times as strong. A long film shows the six frames around its worst step, the one with most pixels that leap. Two shares of the effect stand beside them, and in `flicker.json` with a third number:
+
+- **changes** is what differs from the next frame. The world stands still unless `--alive` is given, so all of it is wrong, but for the depth inside a cloud, which moves its near side past its far side, and for reflections, which do depend on the eye.
+- **jitters** is what differs from the mean of the frames before and after. Even motion does not count. Use it with `--alive`.
+- **leap** is how many pixels are more than 12 of 255 levels lighter or darker in the next frame, where there are most, and **after** is the frame before that. A shadow that turns into another all at once is lost in the shares, and shows here. Compare two films, for example with and without `--rays`.
+
+The flicker of an effect is the worst of its movements, by the first in a still world and by the second in one that goes on. `still` must be exactly zero without `--alive`.

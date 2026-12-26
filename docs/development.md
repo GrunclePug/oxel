@@ -15,7 +15,9 @@ Install [cargo-nextest](https://nexte.st/docs/installation/pre-built-binaries/) 
 | `make test-modules` | Dependency boundaries, isolated feature combinations and `make test-demo` |
 | `make test` | Engine tests and doctests, saves, exact replays and `make test-demo` |
 | `make test-render` | Compare the boxes scene to its golden and a resumed renderer to a continuous run |
-| `make test-full` | Module checks, every unignored workspace test and all doctests |
+| `make test-full` | Module checks, every unignored engine and demo test and all doctests |
+| `make test-sim` | The simulation crates and the lab, built with optimization |
+| `make test-sim-full` | The same, with the tests that drive for minutes |
 | `make example-inventory` | Inventory and stack limits |
 | `make example-terrain` | A seeded world with no window or GPU |
 
@@ -24,6 +26,8 @@ Use `make test` during development. It enables the engine features normally sele
 Both suites use nextest with its default parallelism and no retries. CI overlaps independent checks, so a test run can start while Cargo builds another feature set. They share engine test binaries and select different tests at runtime. Cargo runs the doctests for each feature set. The three manual timing targets (`flight`, `foliage` and `island_profile`) use `test = false` so Cargo only links them when requested. The lint target names those three explicitly so Clippy still checks them.
 
 Run `make ci-full` before releases and for changes to rendering, previews, terrain, character grounding, saves or replays. It adds the remaining client tests, image comparisons, a rejected stair contact and a 12-tick demo smoke test. The smoke test saves mid-stride, resumes in a fresh process and compares the final state and rendered frame with an uninterrupted run.
+
+The simulation crates and the lab have a suite of their own, because they need optimization and take much longer to build. CI splits it over four machines. A test marked `#[ignore = "known failure: ..."]` names a gap in the simulation. Remove the mark when you close the gap.
 
 Test each behavior in the crate that owns it. Use a small scene or a saved state just before a regression. Add an integration test when the failure depends on how crates work together. Keep [longer playthroughs](demo.md#replay) and performance measurements available for manual runs.
 

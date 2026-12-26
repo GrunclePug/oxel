@@ -1,0 +1,21 @@
+[package]
+name = "oxel-sea"
+description = "Waves from the horizon to the wet sand"
+version = "0.2.0"
+edition = "2024"
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+num-complex = "0.4.6"
+rayon.workspace = true
+rustfft = "6.4"
+oxel-hydro.workspace = true
+oxel-systems.workspace = true
+
+# The laws here use the maths of the standard library and time themselves against
+# the clock. Only the crates of the engine promise equal bits on every platform.
+[lints.clippy]
+disallowed_methods = "allow"
+disallowed_types = "allow"

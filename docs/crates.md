@@ -25,6 +25,48 @@ Start with the smallest set your game uses. The [demo manifest](../games/demo/Ca
 | `oxel-audio` | Positional audio and deterministic mixing | |
 | `oxel-experimental` | The renderer’s opt-in to wgpu ray queries | |
 
+## Simulation crates
+
+These crates simulate ground, water, air and the things that move on them, using published laws checked against published measurements. [The lab](../games/lab/README.md) is the game that runs them together. Start it with `make lab`.
+
+| Crate | What you get |
+| --- | --- |
+| `oxel-ground` | Soil, snow and water that give way, keep tracks and flow, without a renderer |
+| `oxel-soil` | Laws of soil, sand, mud and snow under load |
+| `oxel-hydro` | Shallow water, tyres in water, spray and immersion |
+| `oxel-sea` | Waves from deep water to the beach |
+| `oxel-whitewater` | Water stirred in three dimensions: propeller wash, bubbles and foam |
+| `oxel-drift` | Snow and dry sand carried by the wind |
+| `oxel-sky` | Air, light, weather and ground heat on any planet |
+| `oxel-plants` | Trees that bend, break, tip over and float |
+| `oxel-matter` | Measured properties of rubber, cork and wood |
+| `oxel-systems` | Systems that own their state, share it through ports and run at their own steps |
+| `oxel-bodies` | Rigid bodies on Rapier that share the ground, the water and each other |
+| `oxel-vehicle` | A pickup with tyres, suspension, engine and gearbox |
+| `oxel-boat` | A boat driven by its propellers |
+| `oxel-walker` | A person who walks, climbs, wades, swims and digs. `draw` adds the model |
+| `oxel-cloth` | Tarpaulins, flags and sails that drape, tear and hang from eyelets |
+| `oxel-bolts` | Nuts, bolts and tools that work by contact alone |
+| `oxel-burn` | Rocket and piston engines, their exhaust and its effect on the ground |
+| `oxel-planet` | Full-size planets from a seed, with mountains, rivers, coasts and seas |
+| `oxel-space` | A solar system at full size and a ship that travels through it |
+| `oxel-divide` | A surveyed mountain valley as a map |
+| `oxel-ground-render` | A wgpu renderer for all of the above, with replaceable styles |
+| `oxel-validation-scenes` | Small worlds that rebuild published experiments |
+| `oxel-validation` | Those experiments measured and compared with the published numbers |
+
+They don't use the engine crates yet, and the engine doesn't use them. A few names sound alike:
+
+| For | Engine | Simulation |
+| --- | --- | --- |
+| Ground | `oxel-terrain` generates an island that keeps its shape | `oxel-ground` changes under load. `oxel-planet` generates whole planets for it |
+| Water | `oxel-water` answers queries about pools and rivers | `oxel-hydro` and `oxel-sea` move the water |
+| Weather | `oxel-weather` picks weather from a seed | `oxel-sky` computes it from air, sun and ground |
+| People | `oxel-character` moves a capsule by rules | `oxel-walker` moves by forces at the feet |
+| Drawing | `oxel-render` draws pixel art | `oxel-ground-render` draws the simulation at full resolution |
+
+A step may take from 1/240 to 1/15 s. The simulation crates use the platform's math and threads, so unlike the engine they don't give identical bits on every machine.
+
 ## Starting a game
 
 Run `make example-game`. The [counter](../examples/game.rs) implements `Game` with one action, `NoChunks` and a state dump. Its only dependencies are `oxel-core`, `serde` and `anyhow`. Change the score rule in `tick` and rerun it to see the result. Add `extract` when you have something to draw.
@@ -72,35 +114,3 @@ The `generated-terrain` feature provides `WorldField` for `oxel-terrain`. A cust
 The [game](../crates/oxel-core/src/game.rs) owns the order of its systems. Each tick, the runner loads the requested chunks, retires simulation chunks outside the new set and delivers an input frame. Callers that prefetch render chunks through `Chunks::want` manage their own eviction. `Game::tick` advances the simulation at 60 Hz. `Game::extract` fills a [snapshot](../crates/oxel-core/src/snapshot.rs) with instances sorted by key. The renderer can interpolate between snapshots without affecting game state.
 
 Use the same seed and recorded input to replay a run headless. If you change the shape of a game's save data, bump the version in `SaveKind` and implement `Game::migrate`. Keep serialized component names stable when moving code. Use `save.rename_state("points", "score")?` to rename a saved field in a migration, then set `save.version` to the new version.
-
-## Simulated ground
-
-The `terrain` crates simulate soil, snow, water, air and what moves on them with laws from the literature, checked against published measurements. They use nothing of the engine and the engine uses nothing of them, so take one alone or all of them. Each has a README. [Terrain lab](../games/terrain-lab/README.md) is the game that runs them together: `make play-terrain`.
-
-| Crate | What you get |
-| --- | --- |
-| `terrain` | Deformable soil, snow and water with real contact mechanics, independent of any renderer |
-| `terrain-soil` | Laws of soil, sand, mud and snow under load |
-| `terrain-hydro` | Shallow water, tyres in water, spray and immersion |
-| `terrain-race` | Water in three dimensions where something stirs it: propellers, bubbles and foam |
-| `terrain-sea` | Waves from deep water to the wet sand |
-| `terrain-sky` | Air, light, weather and heat of the ground on any planet |
-| `terrain-drift` | Snow and dry sand carried by the wind |
-| `terrain-matter` | Measured properties of rubber, cork and wood |
-| `terrain-systems` | Systems that own their state, share it through ports and run at their own steps |
-| `terrain-bodies` | Any number of rigid bodies that share the ground, the water and each other, on Rapier |
-| `terrain-vehicle` | A pickup: tyres, suspension, engine and gearbox |
-| `terrain-boat` | A boat driven by its turning blades |
-| `terrain-walker` | A person who walks, climbs, wades, swims and digs. `draw` adds the picture |
-| `terrain-cloth` | Tarpaulins, flags and sails that drape, tear and hold by their eyelets |
-| `terrain-bolts` | Nuts, bolts and tools that work by contact alone |
-| `terrain-burn` | Rocket and piston engines, their exhaust and what it does to the ground |
-| `terrain-plants` | Trees that bend, break, tip over and float |
-| `terrain-space` | Planets of real size and a ship that travels between them |
-| `terrain-world` | Real-size planets from a seed: mountains, rivers, coasts and seas |
-| `terrain-divide` | A surveyed mountain valley as ground |
-| `terrain-render` | The wgpu renderer, with replaceable styles |
-| `terrain-scenes` | Small worlds of published experiments |
-| `terrain-rigs` | The same experiments measured and compared with their published numbers |
-
-A tick may take from 1/240 to 1/15 s. The tests run with `make test-terrain`, and with the drives that last minutes with `make test-terrain-full`, which fails for as long as the known failures named in `.config/nextest.toml` are open. These crates use the maths of the platform, so unlike the engine they do not promise equal bits on every machine.

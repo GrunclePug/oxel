@@ -1,0 +1,20 @@
+//! A boat that only its turning blades push.
+//!
+//! [`Boat`] is what a game steers: a [`Guest`](oxel_ground::Guest) of a
+//! [`Domain`](oxel_ground::Domain). The laws below it know no world and run alone.
+pub mod body;
+mod craft;
+pub mod data;
+pub mod designs;
+pub mod fin;
+pub mod foil;
+pub mod hull;
+pub mod limbs;
+pub mod look;
+pub mod prop;
+pub mod race;
+pub mod shapes;
+pub mod tow;
+pub mod vessel;
+pub mod waves;
+pub use craft::{Blades, Boat, Controls, Gauges, Leg, Pose, Section, Wake};

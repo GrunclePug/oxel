@@ -1,0 +1,28 @@
+[package]
+name = "oxel-ground-render"
+description = "wgpu renderer for `oxel-ground` with replaceable visual styles"
+version = "0.2.0"
+edition = "2024"
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+bytemuck.workspace = true
+glam = { version = "0.33.12", features = ["bytemuck"] }
+half.workspace = true
+image.workspace = true
+pollster.workspace = true
+oxel-ground.workspace = true
+oxel-hydro.workspace = true
+wgpu = { workspace = true, features = ["metal", "dx12", "noop"] }
+
+[dev-dependencies]
+oxel-divide.workspace = true
+
+# The laws here use the maths of the standard library and time themselves against
+# the clock. Only the crates of the engine promise equal bits on every platform.
+[lints.clippy]
+disallowed_methods = "allow"
+disallowed_types = "allow"

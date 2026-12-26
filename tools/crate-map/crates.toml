@@ -3,12 +3,16 @@ oxel-core = "60 Hz simulation, ECS, input, saves and replay"
 oxel-asset = "Typed IDs, scenes, meshes and textures"
 oxel-app = "Windowed and headless game runners"
 oxel-physics = "Rapier collisions, casts and movement"
+oxel-systems = "Systems with their own steps and ports"
 
 ["World"]
 oxel-terrain = "Terrain generation, biomes and streaming"
 oxel-water = "Pools, rivers, currents and waves"
 oxel-weather = "Seeded weather and climate transitions"
 oxel-world = "Doors, interiors and lighting transitions"
+oxel-planet = "Full-size planets from a seed"
+oxel-space = "Solar system and a ship to cross it"
+oxel-divide = "A surveyed mountain valley"
 
 ["Characters"]
 oxel-character = "Walking, jumping, ledges and swimming"
@@ -22,12 +26,36 @@ oxel-quests = "Quests, dialogue, journals and progress"
 oxel-lifeskill = "Crafting, gathering and fishing"
 oxel-combat = "Health, damage, melee and projectiles"
 
+["Simulated nature"]
+oxel-ground = "Soil, snow and water that give way"
+oxel-soil = "Laws of soil, sand, mud and snow"
+oxel-hydro = "Shallow water, spray and immersion"
+oxel-sea = "Waves from deep water to the beach"
+oxel-whitewater = "Propeller wash, bubbles and foam"
+oxel-drift = "Snow and sand carried by the wind"
+oxel-sky = "Air, light, weather and ground heat"
+oxel-plants = "Trees that bend, break and float"
+
+["Simulated things"]
+oxel-vehicle = "A pickup, from tyres to gearbox"
+oxel-boat = "A boat driven by its propellers"
+oxel-walker = "A person who walks, swims and digs"
+oxel-bodies = "Rigid bodies in soil and water"
+oxel-cloth = "Tarpaulins, flags and sails"
+oxel-bolts = "Nuts, bolts and tools by contact"
+oxel-burn = "Rocket and piston engines"
+oxel-matter = "Measured rubber, cork and wood"
+
 ["Presentation"]
 oxel-render = "3D pixel art, lighting, shadows and effects"
 oxel-ui = "HUD, menus, widgets and draw lists"
 oxel-audio = "Positional sound, mixing and synthesis"
+oxel-ground-render = "Drawing for the simulation, with styles"
 oxel-experimental = "wgpu ray query opt-in for ray tracing"
 
 ["Tools & demo"]
 oxel-tool = "Asset previews, animation tools and image diffs"
 oxel-demo = "Playable demo and headless replay tests"
+oxel-lab = "Drive, sail, walk and fly in the simulation"
+oxel-validation = "Published experiments, measured again"
+oxel-validation-scenes = "Small worlds of those experiments"

@@ -1,0 +1,42 @@
+# oxel-cloth
+
+Real-time simulation of woven cloth and sheets (tarpaulins, flags, canvas, rubber) with self-collision, rigid-body contact, wind, tearable eyelets, and torn tie-down cords.
+
+## Physics and step range
+
+- **Threads and weave** (`src/weave.rs`): warp and weft threads are solved implicitly along each full thread (eight threads wide, using AVX on x86_64 or a bit-identical scalar fallback) with weave crimp, Euler buckling, shear, twist, and out-of-plane bending with yarn stick-slip friction.
+- **Air** (`src/air.rs`): flat-plate normal drag and turbulent skin friction (Hoerner), plus advected added-mass air along the sheet to capture flag flutter.
+- **Contacts and self-collision** (`src/near.rs`, `src/touch.rs`): coupled cloth-body (point, edge, box/hull corner) and cloth-cloth contacts with Coulomb friction, followed by a separating-plane gate that prevents edge-triangle crossings.
+- **Pins and torn cords** (`src/cloth.rs`, `src/cord.rs`): eyelets and cords tear when averaged load exceeds strength; `Clothes::hang` replaces a torn cord with a jointed capsule chain on its peg.
+- **Surface mesh** (`src/mesh.rs`): `Net` subdivides the cloth with a smooth bicubic patch clamped against nearby body and self-collision clearances.
+- **Time step**: tested at tick rates from 15 to 240 Hz; ticks subdivide internally into substeps of at most `place::MOST` (`1/240` s), halving adaptively down to `1.5/960` s under sudden loads.
+
+## Starting points
+
+- `Fabric` and `Sheet` (`src/sheet.rs`): material parameters (`Fabric::canvas`, `cotton`, `nylon`, `woven`, `rubber`) and flat mesh patterns (`Sheet::rectangle`, `disc`, `cut`).
+- `Weave` (`src/weave.rs`): thread and cell solver state built from a `Sheet` and `Fabric`.
+- `Cloth` (`src/cloth.rs`): standalone solver (`Cloth::new`, `tick`, `pins`, `rests`, `wake`) interacting with `Solid` / `Form`.
+- `Clothes` (`src/place.rs`): `oxel_ground::Domain` system (`Clothes::join`, `add`, `lie_on`, `meet`, `tie`, `hang`, `lay`).
+- `Net` (`src/mesh.rs`): smooth render mesh (`Net::new`, `lay`).
+
+## Dependencies
+
+Standalone simulation (`Cloth`, `Weave`, `Sheet`, `Fabric`, `Net`, `Solid`) depends only on `glam`. World integration (`Clothes`, `cord`) requires `oxel-ground` (`Domain`, `Land`, `Location`), `oxel-bodies` (`Bodies`, `Shape`, `Solid`, `Joint`, `rapier` convex hulls), and `oxel-systems` (`Ports`, `Field`, `Body`, `Push`, `Store`, scheduling). Examples also use `image` and `rayon`.
+
+## Limits
+
+- Saving `Clothes` state inside a `Domain` is not implemented yet (`Keep::keep` panics).
+- The smooth `Net` surface can still dip 1 to 2 mm deeper than solver triangles on curved bodies; a 25 cm ball can show 6 to 8 mm through 10 cm cells.
+- Wet-cloth water absorption is not modelled yet.
+- `examples/pace.rs` reads Linux `/proc/thread-self/schedstat`.
+
+## Running tests and examples
+
+- All unit and integration tests (`gate`, `rest`, `world`): `cargo test -p oxel-cloth`
+- Single integration suite: `cargo test -p oxel-cloth --test rest`
+- Drape timing and optional software-rendered PNGs: `cargo run --release -p oxel-cloth --example drape -- ball 32 240 4` (args: `ball|box|pile points hz seconds [image_dir]`)
+- Step-size convergence benchmark (Linux): `cargo run --release -p oxel-cloth --example pace`
+
+## Data and sources
+
+Material constants, aerodynamic laws, and reference targets (`expected.json`) come from published textile, aerodynamics, and rope data documented in [sources.md](sources.md).

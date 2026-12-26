@@ -1,0 +1,443 @@
+use super::{
+    actors::{Actors, OCCLUDERS},
+    churn::CHURNS,
+    daylight::Conditions,
+    targets::{CASCADES, SHADOW_SIZE},
+    wakes::WAKES,
+};
+use crate::camera::{FAR, Lens, NEAR};
+use bytemuck::{Pod, Zeroable};
+use glam::{Mat4, Vec3, Vec4};
+use oxel_ground::{CELL, Falling, Location};
+
+// One texel per physical lattice point, spanning 9 m around a support.
+pub(super) const TRACK_SIZE: u32 = 64;
+/// Texture coordinates finer than this repeat after it, in metres.
+const FINE_PERIOD: f64 = 9.;
+
+#[derive(Clone, Copy)]
+pub struct Settings {
+    /// 0 to 2. Lower levels drop octaves of detail and screen-space effects.
+    pub quality: u8,
+    /// 0 is the image, 1 shows materials, 2 water and traffic, 3 motion,
+    /// 4 normal, 5 base colour, 6 roughness and 7 depth.
+    pub view: u8,
+    /// Write motion, depth, normal and base colour + roughness targets for this frame.
+    pub targets: bool,
+    /// Let rays find the shadows of the sun on all that is solid, where the graphics card can.
+    /// Everything else still asks the shadow maps. Without `targets` they also find how much
+    /// of the sky each place sees.
+    pub rays: bool,
+    /// Signal a camera jump so motion vectors read as unknown on this frame.
+    pub cut: bool,
+    pub brush: Option<(Location, f32)>,
+    /// Rain and snow, which are drawn and hide what is far. The clouds that they fall out
+    /// of dim the light, see [`Renderer::follow`](crate::Renderer::follow).
+    pub falling: Falling,
+    /// Seconds, for moving patterns such as ripples. Wraps every hour.
+    pub time: f64,
+    /// Seconds by which the shown moment trails the newest simulated tick,
+    /// from zero to one tick. Everything that moves is drawn where it was
+    /// then: a particle at `position - pace * lag_s`.
+    pub lag_s: f64,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            quality: 2,
+            view: 0,
+            targets: false,
+            rays: false,
+            cut: false,
+            brush: None,
+            falling: Falling::default(),
+            time: 0.,
+            lag_s: 0.,
+        }
+    }
+}
+
+impl Settings {
+    /// Whether this frame needs the G-buffer and motion targets.
+    pub fn wants_targets(&self) -> bool {
+        self.targets || self.view >= 3
+    }
+}
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub struct Frame {
+    view_proj: Mat4,
+    inv: Mat4,
+    pub(super) prev_view_proj: Mat4,
+    pub(super) prev_info: Vec4,
+    pub(super) prev_planet: Vec4,
+    pub(super) light: [Mat4; CASCADES],
+    eye: Vec4,
+    sun: Vec4,
+    phase: Vec4,
+    viewport: Vec4,
+    insolation: Vec4,
+    ambient: Vec4,
+    settings: Vec4,
+    pub(super) fine: Vec4,
+    focus: Vec4,
+    pub(super) imprint: Vec4,
+    brush: Vec4,
+    pub(super) track: Vec4,
+    extinction: Vec4,
+    cloud: Vec4,
+    blockers: [[Vec4; 2]; OCCLUDERS],
+    pub(super) wakes: [Vec4; WAKES],
+    pub(super) churns: [[Vec4; 2]; CHURNS],
+    pub(super) sheets: [Vec4; 2],
+    pub(super) swells: [Vec4; 3],
+    pub(super) lens: Vec4,
+    pub(super) film: [Vec4; 4],
+    pub(super) pools: [Vec4; 2],
+    pub(super) globe: Vec4,
+    pub(super) planet: Vec4,
+    pub(super) stars: Vec4,
+    pub(super) hole: Vec4,
+    solar: Vec4,
+    pub(super) falls: [Vec4; 12],
+    pub(super) roofs: [[Vec4; 3]; 2],
+    pub(super) deck: [Vec4; 8],
+    pub(super) weather: [Vec4; crate::weathered::BLOCK],
+    tuning: [[f32; 4]; 8],
+}
+
+// Project the integer chart origin into a shadow texel, modulo one.
+// Keep the fractional turn in fixed point. Even a 2^105-cell offset
+// then advances by the same fraction per step as it does at the origin.
+fn snap(p: f32, axis: Vec4, anchor: Location, step: f32) -> f32 {
+    const TURN: f64 = (1u128 << 64) as f64;
+    let step = f64::from(step);
+    let offset = |cell: i128, component: f32| {
+        let turn = (CELL * f64::from(component) / step).fract();
+        (cell as u64).wrapping_mul((turn * TURN).round() as i128 as u64)
+    };
+    let world = offset(anchor.cell[0], axis.x).wrapping_add(offset(anchor.cell[1], axis.z));
+    let local = axis.truncate().as_dvec3().dot(anchor.local.into());
+    let phase = world as f64 / TURN + local / step;
+    (((f64::from(p) / step + phase).round() - phase) * step) as f32
+}
+
+/// Nothing that is drawn, and nothing that throws a shadow on it, is farther from the
+/// middle of a shadow map than this. A mountain at the horizon shades the wheels
+/// under a low sun, so the widest map reaches as far.
+const DEEP: f32 = 2. * FAR as f32;
+/// The sun is half a degree wide, so the shadow of something far away has soft edges.
+/// A map holds what is up to this many times half its width away towards the sun. The
+/// shadows of all that is farther are as soft as the texels of the next wider map are
+/// wide, and come from there, see `unblocked_at`.
+const NEAR_BY: f32 = 1.3;
+/// Cells between two places around which the shadow texels of a moving sun turn.
+const TURNS: i128 = 128;
+
+/// Shadow texels lie on a lattice that is fast to the ground. A sun that moves turns
+/// it, and far from its middle a hair of a turn moves it by many texels, so that
+/// all edges flicker. So its middle is near the camera then.
+fn lattice(light: &Conditions, anchor: Location, focus: Vec3) -> Location {
+    if !light.moves {
+        return anchor;
+    }
+    let near = anchor
+        .translated(focus.as_dvec3().to_array())
+        .cell
+        .map(|c| c.div_euclid(TURNS) * TURNS);
+    Location {
+        cell: [0, 1].map(|k| anchor.cell[k].wrapping_sub(near[k])),
+        ..anchor
+    }
+}
+
+/// `rise` is how far towards the sun it reaches from the focus.
+fn shadow_matrix(anchor: Location, focus: Vec3, direction: Vec3, radius: f32, rise: f32) -> Mat4 {
+    let axes = glam::camera::rh::view::look_at_mat4(Vec3::ZERO, -direction, Vec3::Y);
+    let p = axes.transform_point3(focus);
+    let step = 2. * radius / SHADOW_SIZE as f32;
+    let center = Vec3::new(
+        snap(p.x, axes.row(0), anchor, step),
+        snap(p.y, axes.row(1), anchor, step),
+        p.z + rise,
+    );
+    glam::camera::rh::proj::directx::orthographic(
+        -radius,
+        radius,
+        -radius,
+        radius,
+        0.1,
+        rise + DEEP,
+    ) * Mat4::from_translation(-center)
+        * axes
+}
+
+/// Half widths of the shadow cascades around the focus, finest first.
+fn cascade_radii(range: f32) -> [f32; CASCADES] {
+    // Use the zoom setting so rebasing cannot perturb the shadow spacing.
+    let first = (range * 0.95).clamp(7.5, 60.);
+    std::array::from_fn(|i| first * 4.4_f32.powi(i as i32))
+}
+
+impl Frame {
+    pub fn new(lens: &Lens, light: Conditions, settings: Settings, tuning: [[f32; 4]; 8]) -> Self {
+        let anchor = lens.anchor;
+        let phase = anchor.phase();
+        let [w, h] = lens.size.map(|x| x as f32);
+        let brush = settings.brush.map_or(Vec4::ZERO, |(p, r)| {
+            let [x, y, z] = p.relative_to(anchor);
+            if x.abs().max(z.abs()) > FAR + f64::from(r) {
+                return Vec4::ZERO;
+            }
+            Vec4::new(x as f32, y as f32, z as f32, r)
+        });
+        // Wide cascades look ahead, where the terrain in view is.
+        let ahead = (lens.focus - lens.eye) * Vec3::new(1., 0., 1.);
+        let ahead = ahead.normalize_or_zero();
+        let mut index = 0;
+        let ground = lattice(&light, anchor, lens.focus);
+        let light_view = cascade_radii(lens.range).map(|radius| {
+            let lead = if index < 2 { 0. } else { 0.6 * radius };
+            index += 1;
+            let rise = if index == CASCADES {
+                DEEP
+            } else {
+                (1. + NEAR_BY) * radius
+            };
+            shadow_matrix(ground, lens.focus + ahead * lead, light.sun, radius, rise)
+        });
+        let fine = [phase[0], anchor.local[1], phase[1]].map(|v| v.rem_euclid(FINE_PERIOD) as f32);
+        Self {
+            view_proj: lens.view_proj,
+            inv: lens.inverse.as_mat4(),
+            prev_view_proj: Mat4::ZERO,
+            prev_info: Vec4::ZERO,
+            prev_planet: Vec4::W,
+            light: light_view,
+            eye: lens.eye.extend(1.),
+            sun: light.sun.extend(1.0),
+            phase: Vec4::new(
+                phase[0] as f32,
+                phase[1] as f32,
+                anchor.local[1] as f32,
+                NEAR as f32,
+            ),
+            viewport: Vec4::new(w, h, 1. / w, 1. / h),
+            insolation: light.direct.extend(3.1 * light.used),
+            ambient: light.diffuse.extend(light.clear),
+            extinction: light.extinction.extend(light.dulls),
+            cloud: light.cloud.extend(1. - light.disc),
+            blockers: [[Vec4::ZERO; 2]; OCCLUDERS],
+            wakes: [Vec4::ZERO; WAKES],
+            churns: [[Vec4::ZERO; 2]; CHURNS],
+            sheets: [Vec4::ZERO; 2],
+            swells: [Vec4::ZERO; 3],
+            lens: Vec4::ZERO,
+            film: [Vec4::ZERO; 4],
+            pools: [Vec4::ZERO; 2],
+            globe: Vec4::ZERO,
+            planet: Vec4::W,
+            stars: Vec4::W,
+            hole: Vec4::ZERO,
+            solar: light.solar.extend(light.near),
+            falls: [Vec4::ZERO; 12],
+            roofs: [[Vec4::ZERO; 3]; 2],
+            // No clouds, and the eye in the sun.
+            deck: std::array::from_fn(|i| if i == 7 { Vec4::Y } else { Vec4::ZERO }),
+            weather: [Vec4::ZERO; crate::weathered::BLOCK],
+            settings: Vec4::new(
+                settings.view as f32,
+                settings.quality as f32,
+                settings.time.rem_euclid(3600.) as f32,
+                1. / SHADOW_SIZE as f32,
+            ),
+            fine: Vec3::from(fine).extend(0.),
+            focus: lens.focus.extend(0.),
+            imprint: Vec4::ZERO,
+            brush,
+            track: Vec4::ZERO,
+            tuning,
+        }
+    }
+
+    pub(super) fn with_actors(mut self, anchor: Location, actors: &dyn Actors) -> Self {
+        let local = |p: Location| {
+            let at = p.relative_to(anchor);
+            at.into_iter()
+                .all(|v| v.abs() < FAR + 5.)
+                .then(|| Vec3::from(at.map(|v| v as f32)))
+        };
+        for (slot, occluder) in self.blockers.iter_mut().zip(actors.occluders()) {
+            if let Some(o) = occluder
+                && let Some(at) = local(o.position)
+                && o.scale > 0.
+            {
+                *slot = [
+                    at.extend(o.scale.recip()),
+                    Vec4::from_array(o.rotation.conjugate().to_array()),
+                ];
+            }
+        }
+        if let Some([x, _, z]) = actors
+            .support()
+            .and_then(local)
+            .map(|v| v.to_array().map(f64::from))
+        {
+            let snapped = |p: f64| ((p / CELL).round() * CELL) as f32;
+            self.track = Vec4::new(snapped(x), snapped(z), 1. / CELL as f32, TRACK_SIZE as f32);
+        }
+        self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::camera::Orbit;
+
+    fn orbit(target: Location) -> Orbit {
+        Orbit {
+            target,
+            yaw: 0.72,
+            pitch: 0.28,
+            range: 8.4,
+            following: false,
+            align: false,
+            glance: 0.,
+        }
+    }
+
+    fn frame(lens: &Lens, settings: Settings) -> Frame {
+        let survey = crate::daylight::Survey::new(Default::default());
+        Frame::new(
+            lens,
+            crate::daylight::conditions(&survey, Default::default()),
+            settings,
+            [[0.; 4]; 8],
+        )
+    }
+
+    struct Prop(Location, bool);
+    impl Actors for Prop {
+        fn occluders(&self) -> [Option<crate::Occluder>; OCCLUDERS] {
+            let mut out = [None; OCCLUDERS];
+            out[0] = Some(crate::Occluder {
+                position: self.0,
+                rotation: glam::Quat::IDENTITY,
+                scale: 1.,
+            });
+            out
+        }
+        fn support(&self) -> Option<Location> {
+            self.1.then_some(self.0)
+        }
+    }
+
+    #[test]
+    fn culled_actors_cannot_shadow_the_ground() {
+        let origin = Location::ZERO;
+        for coordinate in [f64::NAN, f64::INFINITY, -FAR - 5., FAR + 5.] {
+            for axis in 0..3 {
+                let mut at = origin;
+                at.local[axis] = coordinate;
+                let frame = frame(
+                    &orbit(origin).lens(origin, [640, 360], 0.),
+                    Settings::default(),
+                )
+                .with_actors(origin, &Prop(at, true));
+                assert_eq!(frame.blockers, [[Vec4::ZERO; 2]; OCCLUDERS]);
+                assert_eq!(frame.track, Vec4::ZERO);
+            }
+        }
+    }
+
+    #[test]
+    fn contact_grid_stays_put_when_the_chart_moves() {
+        for i in [0, 1i128 << 105, -(1i128 << 105)] {
+            let base = Location::at_cell(i + 683, -i - 219);
+            let at = base.translated([1.28, 0.65, -2.13]);
+            let grid = |anchor, down| {
+                frame(
+                    &orbit(base).lens(anchor, [640, 360], 0.),
+                    Settings::default(),
+                )
+                .with_actors(anchor, &Prop(at, down))
+                .track
+            };
+            assert_eq!(grid(base, false), Vec4::ZERO);
+            for (x, z) in [(-115, 34), (82, -62), (1230, 310)] {
+                let next = Location::at_cell(base.cell[0] + x, base.cell[1] + z);
+                let shift = Vec4::new(x as f32, z as f32, 0., 0.) * CELL as f32;
+                assert_eq!(grid(next, true) + shift, grid(base, true));
+            }
+        }
+    }
+
+    #[test]
+    fn shadow_texels_stay_fixed_across_ground_chart_changes() {
+        for x in [0, 1i128 << 105, -(1i128 << 103)] {
+            let base = Location::at_cell(x + 679, -x - 278);
+            let other = Location::at_cell(base.cell[0] - 124, base.cell[1] + 75);
+            let mut camera = orbit(base.translated([1.28, 4.75, -2.13]));
+            for range in [8.4, 24.2, 550.] {
+                camera.range = range;
+                let project_at = |anchor| {
+                    let lens = camera.lens(anchor, [1440, 900], 0.);
+                    frame(&lens, Settings::default())
+                        .light
+                        .map(|m| m.transform_point3(lens.focus))
+                };
+                for (a, b) in project_at(base).into_iter().zip(project_at(other)) {
+                    let pixels = (a - b).truncate().abs() * (SHADOW_SIZE as f32 * 0.5);
+                    assert!(pixels.max_element() < 0.02, "shifted by {pixels:?} px");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn remote_brush_does_not_overflow_the_screen_distance() {
+        let origin = Location::at_cell(1i128 << 105, -895);
+        let lens = orbit(origin).lens(origin, [1920, 1080], 0.);
+        let frame = frame(
+            &lens,
+            Settings {
+                brush: Some((Location::ZERO, 2.)),
+                ..Default::default()
+            },
+        );
+        assert!(frame.brush.length_squared().is_finite());
+        assert_eq!(frame.brush.w, 0.);
+    }
+
+    #[test]
+    fn low_sun_covers_near_and_far_sides_of_the_light_frustum() {
+        let (s, c) = 20_f32.to_radians().sin_cos();
+        let light = Vec3::new(c, s, 0.);
+        for radius in [91., 364.] {
+            let m = shadow_matrix(Location::ZERO, Vec3::ZERO, light, radius, DEEP);
+            for side in [-1., 1.] {
+                let p = m.transform_point3(Vec3::new(side * 0.76 * radius / s, 0., 0.));
+                assert!(p.y.abs() < 0.77 && p.z > 0. && p.z < 1., "{p:?}");
+            }
+        }
+    }
+
+    /// The shade of a mountain at the horizon reaches the widest map, and its depths
+    /// still tell a step of a centimetre.
+    #[test]
+    fn a_far_mountain_shades_the_wheels() {
+        for sine in [0.3_f32, 0.02, 0.004, 1e-3] {
+            let light = Vec3::new((1. - sine * sine).sqrt(), sine, 0.);
+            let m = shadow_matrix(Location::ZERO, Vec3::ZERO, light, 640., DEEP);
+            let [ridge, wheel] = [8000., 0.].map(|far| m.transform_point3(light * far));
+            assert!(
+                ridge.truncate().distance(wheel.truncate()) < 1e-3,
+                "{ridge:?} {wheel:?}"
+            );
+            assert!(ridge.z > 0. && wheel.z < 1., "{ridge:?} {wheel:?}");
+            assert!(m.transform_point3(light * 0.014).z < wheel.z);
+        }
+    }
+}

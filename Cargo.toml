@@ -1,8 +1,6 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "games/*"]
-# What a bare `cargo build` means. The crates of `terrain` are built by name.
-default-members = ["crates/oxel-*", "games/demo"]
 
 [workspace.package]
 version = "0.164.2"
@@ -33,61 +31,61 @@ oxel-physics = { path = "crates/oxel-physics" }
 oxel-anim = { path = "crates/oxel-anim" }
 oxel-experimental = { path = "crates/oxel-experimental" }
 oxel-audio = { path = "crates/oxel-audio" }
+oxel-ground = { path = "crates/oxel-ground" }
+oxel-soil = { path = "crates/oxel-soil" }
+oxel-hydro = { path = "crates/oxel-hydro" }
+oxel-sea = { path = "crates/oxel-sea" }
+oxel-whitewater = { path = "crates/oxel-whitewater" }
+oxel-drift = { path = "crates/oxel-drift" }
+oxel-sky = { path = "crates/oxel-sky" }
+oxel-plants = { path = "crates/oxel-plants" }
+oxel-matter = { path = "crates/oxel-matter" }
+oxel-systems = { path = "crates/oxel-systems" }
+oxel-bodies = { path = "crates/oxel-bodies" }
+oxel-vehicle = { path = "crates/oxel-vehicle" }
+oxel-boat = { path = "crates/oxel-boat" }
+oxel-walker = { path = "crates/oxel-walker" }
+oxel-cloth = { path = "crates/oxel-cloth" }
+oxel-bolts = { path = "crates/oxel-bolts" }
+oxel-burn = { path = "crates/oxel-burn" }
+oxel-planet = { path = "crates/oxel-planet" }
+oxel-space = { path = "crates/oxel-space" }
+oxel-divide = { path = "crates/oxel-divide" }
+oxel-ground-render = { path = "crates/oxel-ground-render" }
+oxel-validation-scenes = { path = "crates/oxel-validation-scenes" }
 
 anyhow = "1.0.104"
 bytemuck = { version = "1.25.2", features = ["derive"] }
 clap = { version = "4.6.7", features = ["derive"] }
 cpal = { version = "0.18.2", default-features = false }
+egui = "0.38.1"
+egui-wgpu = { version = "0.38.1", default-features = false }
+egui-winit = { version = "0.38.1", default-features = false, features = ["x11", "wayland"] }
 env_logger = { version = "0.11.11", default-features = false, features = ["auto-color", "humantime"] }
 gltf = { version = "1.4.1", default-features = false, features = ["utils", "names"] }
 glam = { version = "0.33.12", features = ["libm", "serde"] }
+half = { version = "2.7.1", default-features = false, features = ["std", "bytemuck"] }
 hecs = "0.11.2"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 libm = "0.2.16"
+libtest-mimic = "0.8.2"
 log = "0.4.35"
+num-complex = "0.4.6"
 png = { version = "0.18.1", features = ["zlib-rs"] }
+pollster = "0.4.0"
+rapier2d-f64 = { version = "0.36.1", features = ["enhanced-determinism"] }
 rapier3d-f64 = { version = "0.36.1", features = ["enhanced-determinism"] }
+rayon = "1.12.0"
 ron = "0.12.3"
+rustfft = "6.4"
+rustix = { version = "1.1.6", default-features = false, features = ["std", "thread"] }
 # Match the alloc feature used by the asset pipeline in smaller builds too.
 serde = { version = "1.0.229", features = ["alloc", "derive"] }
+serde_json = "1.0.150"
 tempfile = "3.27.0"
 thiserror = "2.0.21"
 wgpu = { version = "30.0.1", default-features = false, features = ["std", "parking_lot", "vulkan", "wgsl"] }
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
-
-# terrain: dependencies
-terrain = { path = "crates/terrain" }
-terrain-boat = { path = "crates/terrain-boat" }
-terrain-bodies = { path = "crates/terrain-bodies" }
-terrain-bolts = { path = "crates/terrain-bolts" }
-terrain-burn = { path = "crates/terrain-burn" }
-terrain-cloth = { path = "crates/terrain-cloth" }
-terrain-divide = { path = "crates/terrain-divide" }
-terrain-drift = { path = "crates/terrain-drift" }
-terrain-hydro = { path = "crates/terrain-hydro" }
-terrain-matter = { path = "crates/terrain-matter" }
-terrain-plants = { path = "crates/terrain-plants" }
-terrain-race = { path = "crates/terrain-race" }
-terrain-render = { path = "crates/terrain-render" }
-terrain-scenes = { path = "crates/terrain-scenes" }
-terrain-sea = { path = "crates/terrain-sea" }
-terrain-sky = { path = "crates/terrain-sky" }
-terrain-soil = { path = "crates/terrain-soil" }
-terrain-space = { path = "crates/terrain-space" }
-terrain-systems = { path = "crates/terrain-systems" }
-terrain-vehicle = { path = "crates/terrain-vehicle" }
-terrain-walker = { path = "crates/terrain-walker" }
-terrain-world = { path = "crates/terrain-world" }
-egui = "0.38.1"
-egui-wgpu = { version = "0.38.1", default-features = false }
-egui-winit = { version = "0.38.1", default-features = false, features = ["x11", "wayland"] }
-half = { version = "2.7.1", default-features = false, features = ["std", "bytemuck"] }
-image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
-pollster = "0.4.0"
-rapier2d-f64 = { version = "0.36.1", features = ["enhanced-determinism"] }
-rayon = "1.12.0"
-rustix = { version = "1.1.6", default-features = false, features = ["std", "thread"] }
-serde_json = "1.0.150"
-# end of terrain: dependencies
 
 # Parry 0.31 requires rstar 0.13. Use the upstream heapless 0.9 update
 # until Parry accepts a released rstar with that fix.
@@ -148,91 +146,38 @@ opt-level = 2
 [profile.test.package.oxel-npc]
 opt-level = 2
 
-# terrain: profiles
-# What gets played and timed. In 16 parts, any commit in `terrain` can cost or
-# win a millisecond a tick, only because the compiler inlines something else.
+# Playing and timing the lab. Like release, without the minutes of link-time
+# optimization and with line numbers.
 [profile.play]
 inherits = "release"
 strip = false
 lto = false
 debug = "line-tables-only"
 
-[profile.play.package.terrain]
+# One unit each, so that their speed does not depend on how rustc splits them.
+[profile.play.package.oxel-ground]
 codegen-units = 1
 
-[profile.play.package.terrain-divide]
+[profile.play.package.oxel-divide]
 codegen-units = 1
 
-# The solvers are unusably slow without optimization.
-[profile.dev.package.terrain]
-opt-level = 1
-
-[profile.dev.package.terrain-boat]
-opt-level = 1
-
-[profile.dev.package.terrain-bodies]
-opt-level = 1
-
-[profile.dev.package.terrain-bolts]
-opt-level = 1
-
-[profile.dev.package.terrain-burn]
-opt-level = 1
-
-[profile.dev.package.terrain-cloth]
-opt-level = 1
-
-[profile.dev.package.terrain-divide]
-opt-level = 1
-
-[profile.dev.package.terrain-drift]
-opt-level = 1
-
-[profile.dev.package.terrain-hydro]
-opt-level = 1
-
-[profile.dev.package.terrain-matter]
-opt-level = 1
-
-[profile.dev.package.terrain-plants]
-opt-level = 1
-
-[profile.dev.package.terrain-race]
-opt-level = 1
-
-[profile.dev.package.terrain-render]
-opt-level = 1
-
-[profile.dev.package.terrain-rigs]
-opt-level = 1
-
-[profile.dev.package.terrain-scenes]
-opt-level = 1
-
-[profile.dev.package.terrain-sea]
-opt-level = 1
-
-[profile.dev.package.terrain-sky]
-opt-level = 1
-
-[profile.dev.package.terrain-soil]
-opt-level = 1
-
-[profile.dev.package.terrain-space]
-opt-level = 1
-
-[profile.dev.package.terrain-systems]
-opt-level = 1
-
-[profile.dev.package.terrain-vehicle]
-opt-level = 1
-
-[profile.dev.package.terrain-walker]
-opt-level = 1
-
-[profile.dev.package.terrain-world]
-opt-level = 1
-
-[profile.dev.package.terrain-lab]
-opt-level = 1
-# end of terrain: profiles
+# Their tests simulate seconds of a world and are unusable without optimization.
+[profile.dev.package]
+oxel-ground.opt-level = 1
+oxel-soil.opt-level = 1
+oxel-hydro.opt-level = 1
+oxel-sea.opt-level = 1
+oxel-whitewater.opt-level = 1
+oxel-drift.opt-level = 1
+oxel-sky.opt-level = 1
+oxel-plants.opt-level = 1
+oxel-systems.opt-level = 1
+oxel-bodies.opt-level = 1
+oxel-vehicle.opt-level = 1
+oxel-boat.opt-level = 1
+oxel-walker.opt-level = 1
+oxel-cloth.opt-level = 1
+oxel-bolts.opt-level = 1
+oxel-burn.opt-level = 1
+oxel-planet.opt-level = 1
+oxel-space.opt-level = 1

@@ -1,0 +1,633 @@
+use super::*;
+use crate::{drive::STEP, field::Field, options::Options};
+use clap::Parser;
+use egui::{Event, Modifiers, PointerButton, RawInput};
+use oxel_ground::{Controls, systems::clock::Simulation};
+
+struct Driver {
+    ctx: Context,
+    hud: Hud,
+    game: Game,
+    field: Field,
+    time: f64,
+}
+const SIZE: [u32; 2] = [1440, 900];
+fn key(logical: Key, physical: Key, pressed: bool, modifiers: Modifiers) -> Event {
+    Event::Key {
+        key: logical,
+        physical_key: Some(physical),
+        pressed,
+        repeat: false,
+        modifiers,
+    }
+}
+fn tap(k: Key) -> Vec<Event> {
+    [true, false]
+        .map(|pressed| key(k, k, pressed, Modifiers::default()))
+        .to_vec()
+}
+fn mouse(down: bool) -> Event {
+    Event::PointerButton {
+        pos: pos2(1080., 550.),
+        button: PointerButton::Primary,
+        pressed: down,
+        modifiers: Modifiers::default(),
+    }
+}
+impl Driver {
+    fn new() -> Self {
+        Self::on("divide")
+    }
+    fn on(map: &str) -> Self {
+        let ctx = Context::default();
+        let hud = Hud::new(&ctx);
+        let opts = Options::parse_from(["test", "--map", map]);
+        let site = opts.site().unwrap();
+        let mut field = Field::new(opts.map, site, opts.seed, opts.craft);
+        let game = Game::new(&opts, site, &mut field);
+        let mut test = Self {
+            ctx,
+            hud,
+            game,
+            field,
+            time: 0.,
+        };
+        test.input(vec![Event::PointerMoved(pos2(1080., 550.))]);
+        test
+    }
+    fn input(&mut self, events: Vec<Event>) {
+        self.at(events, SIZE);
+    }
+    fn at(&mut self, events: Vec<Event>, size: [u32; 2]) {
+        let raw = RawInput {
+            screen_rect: Some(bounds(0., 0., size[0] as f32, size[1] as f32)),
+            events,
+            focused: true,
+            ..Default::default()
+        };
+        self.ctx
+            .run_ui(raw, |ui| self.hud.draw(ui, &mut self.game, Some(1. / 120.)))
+            .drop_without_applying_deltas();
+        let asked = self
+            .game
+            .commands(size, |p| self.field.world.sample(p).height);
+        self.field.command(asked);
+    }
+    /// The texts that one can read now in a window of this size.
+    fn reads(&mut self, events: Vec<Event>, size: [u32; 2]) -> Vec<String> {
+        let screen = bounds(0., 0., size[0] as f32, size[1] as f32);
+        self.time += 1. / 60.;
+        let raw = RawInput {
+            screen_rect: Some(screen),
+            time: Some(self.time),
+            events,
+            focused: true,
+            ..Default::default()
+        };
+        let out = self
+            .ctx
+            .run_ui(raw, |ui| self.hud.draw(ui, &mut self.game, Some(1. / 60.)));
+        let mut all = vec![];
+        for s in &out.shapes {
+            if let egui::Shape::Text(line) = &s.shape
+                && s.clip_rect
+                    .intersect(screen)
+                    .expand(0.5)
+                    .contains_rect(line.visual_bounding_rect())
+            {
+                all.push(line.galley.text().to_owned());
+            }
+        }
+        out.drop_without_applying_deltas();
+        all
+    }
+    /// One tick, with the driving input it saw.
+    fn advance(&mut self) -> Option<Controls> {
+        self.field.step(STEP);
+        self.field.report.applied.map(|h| h.controls)
+    }
+    /// Let the panels see the last tick.
+    fn show(&mut self) {
+        self.game.watch(&mut self.field, STEP);
+    }
+    fn volume(&self) -> f64 {
+        self.field.world.inventory().minerals_m3.iter().sum::<f64>()
+    }
+}
+#[test]
+fn throttle_tap_between_ticks_matches_exactly_one_pressed_step() {
+    let mut tapped = Driver::new();
+    let mut held = Driver::new();
+    let mut idle = Driver::new();
+    let press = key(Key::W, Key::W, true, Modifiers::NONE);
+    let release = key(Key::W, Key::W, false, Modifiers::NONE);
+    tapped.input(vec![press.clone()]);
+    tapped.input(vec![release.clone()]);
+    tapped.input(vec![]);
+    held.input(vec![press]);
+    for i in 0..3 {
+        for driver in [&mut tapped, &mut held, &mut idle] {
+            driver.advance();
+        }
+        assert_ne!(
+            tapped.field.world.pose().velocity,
+            idle.field.world.pose().velocity,
+            "tap lost at tick {i}"
+        );
+        assert_eq!(
+            tapped.field.world.pose().velocity,
+            held.field.world.pose().velocity,
+            "tap repeated at tick {i}"
+        );
+        if i == 0 {
+            held.input(vec![release.clone()]);
+        }
+    }
+}
+
+#[test]
+fn steering_brake_and_reverse_taps_survive_only_until_the_next_tick() {
+    let mut d = Driver::new();
+    d.input(
+        [Key::ArrowRight, Key::S, Key::Space]
+            .into_iter()
+            .flat_map(tap)
+            .collect(),
+    );
+    let first = d.advance().unwrap();
+    assert_eq!((first.steer, first.throttle, first.brake), (-1., -1., true));
+    let second = d.advance().unwrap();
+    assert_eq!(
+        (second.steer, second.throttle, second.brake),
+        (0., 0., false)
+    );
+    d.input(
+        [Key::W, Key::ArrowDown, Key::A, Key::D]
+            .into_iter()
+            .flat_map(tap)
+            .collect(),
+    );
+    let counter = d.advance().unwrap();
+    assert_eq!((counter.steer, counter.throttle), (0., 0.));
+}
+#[test]
+fn reset_focus_loss_and_pause_drop_pending_taps() {
+    let mut d = Driver::new();
+    let epoch = d.field.report.epoch;
+    d.input(tap(Key::W));
+    d.input(
+        [true, false]
+            .map(|pressed| key(Key::R, Key::R, pressed, Modifiers::SHIFT))
+            .to_vec(),
+    );
+    assert_ne!(
+        d.field.report.epoch, epoch,
+        "Shift+R did not reset the site"
+    );
+    assert_eq!(d.advance().unwrap().throttle, 0.);
+    for stop in [Key::R, Key::P, Key::Escape] {
+        d.input(tap(Key::W));
+        match stop {
+            Key::P => {
+                d.input(tap(Key::P));
+                assert!(d.advance().is_none());
+                d.input(tap(Key::W));
+                d.input(tap(Key::P));
+            }
+            Key::R => d.input(tap(Key::R)),
+            _ => d.input(vec![
+                Event::WindowFocused(false),
+                Event::WindowFocused(true),
+            ]),
+        }
+        let first = d.advance().unwrap();
+        assert_eq!(first.throttle, 0., "{stop:?}");
+    }
+}
+#[test]
+fn small_window_can_drive_toggle_and_paint_beside_the_truck() {
+    let mut d = Driver::new();
+    let size = [640, 360];
+    let click = |d: &mut Driver, pos: egui::Pos2| {
+        d.at(vec![Event::PointerMoved(pos)], size);
+        for pressed in [true, false] {
+            d.at(
+                vec![Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                }],
+                size,
+            );
+        }
+    };
+    d.at(vec![], size);
+    let before = d.game.desk.control.low_gear;
+    click(&mut d, pos2(107., 337.));
+    assert_ne!(d.game.desk.control.low_gear, before);
+    d.at(tap(Key::Num3), size);
+    click(&mut d, pos2(480., 220.));
+    d.advance();
+    assert!(d.volume() > 0., "brush panel covered the terrain");
+}
+#[test]
+fn steering_and_braking_never_focus_the_instruments() {
+    let mut d = Driver::new();
+    for k in [Key::Tab, Key::ArrowRight, Key::ArrowDown, Key::Space] {
+        d.input(tap(k));
+        assert!(
+            d.ctx.memory(|m| m.focused()).is_none(),
+            "keyboard focus after {k:?}"
+        );
+        assert!(d.hud.panel == Some(Panel::Telemetry));
+    }
+}
+#[test]
+fn physical_steering_and_shifted_camera_release() {
+    let mut d = Driver::new();
+    d.input(vec![key(
+        Key::Semicolon,
+        Key::Semicolon,
+        true,
+        Modifiers::NONE,
+    )]);
+    d.input(vec![key(
+        Key::Colon,
+        Key::Semicolon,
+        false,
+        Modifiers::SHIFT,
+    )]);
+    let p = d.game.desk.camera.target;
+    d.input(vec![]);
+    assert_eq!(p, d.game.desk.camera.target);
+    d.input(vec![key(
+        Key::Semicolon,
+        Key::Semicolon,
+        true,
+        Modifiers::NONE,
+    )]);
+    assert_ne!(
+        p, d.game.desk.camera.target,
+        "fresh press after a shifted release"
+    );
+    d.input(vec![key(Key::Z, Key::W, true, Modifiers::NONE)]);
+    assert_eq!(d.game.desk.control.throttle, 1.);
+}
+#[test]
+fn changing_shift_during_a_hold_does_not_repeat_a_tool_shortcut() {
+    let mut d = Driver::new();
+    d.input(vec![key(
+        Key::CloseBracket,
+        Key::CloseBracket,
+        true,
+        Modifiers::NONE,
+    )]);
+    let radius = d.game.desk.brush.radius;
+    d.input(vec![key(
+        Key::CloseCurlyBracket,
+        Key::CloseBracket,
+        true,
+        Modifiers::SHIFT,
+    )]);
+    assert_eq!(radius, d.game.desk.brush.radius);
+}
+#[test]
+fn rescue_disarms_the_held_throttle_until_key_up() {
+    let mut d = Driver::new();
+    d.input(vec![key(Key::W, Key::W, true, Modifiers::NONE)]);
+    d.input(tap(Key::R));
+    d.input(vec![key(Key::W, Key::W, true, Modifiers::NONE)]);
+    assert_eq!(d.game.desk.control.throttle, 0.);
+    d.input(vec![key(Key::W, Key::W, false, Modifiers::NONE)]);
+    d.input(vec![key(Key::W, Key::W, true, Modifiers::NONE)]);
+    assert_eq!(d.game.desk.control.throttle, 1.);
+}
+#[test]
+fn losing_and_regaining_focus_between_frames_disarms_earlier_keys() {
+    let mut d = Driver::new();
+    d.input(vec![
+        key(Key::W, Key::W, true, Modifiers::NONE),
+        Event::WindowFocused(false),
+        Event::WindowFocused(true),
+        key(Key::Space, Key::Space, true, Modifiers::NONE),
+    ]);
+    assert_eq!(d.game.desk.control.throttle, 0.);
+    assert!(d.game.desk.control.brake);
+}
+#[test]
+fn modified_tab_does_not_activate_the_overlay() {
+    let mut d = Driver::new();
+    d.input(vec![key(Key::Tab, Key::Tab, true, Modifiers::SHIFT)]);
+    assert!(d.hud.panel.is_none());
+}
+#[test]
+fn dismissing_help_never_pours_soil() {
+    let mut d = Driver::new();
+    d.input(tap(Key::Num3));
+    d.input(tap(Key::F1));
+    d.input(vec![mouse(true)]);
+    assert!(!d.game.desk.pressing);
+    d.advance();
+    d.input(vec![]);
+    d.advance();
+    d.input(vec![mouse(false)]);
+    d.advance();
+    assert!(d.hud.panel.is_none());
+    assert!(d.volume().abs() < 1e-8);
+}
+#[test]
+fn a_tap_between_steps_is_retained_exactly_once() {
+    let click = || {
+        let mut d = Driver::new();
+        d.input(tap(Key::Num3));
+        d.input(vec![mouse(true), mouse(false)]);
+        assert!(d.game.cursor.is_some());
+        d
+    };
+    let mut slow = click();
+    slow.advance();
+    let one = slow.volume();
+    assert!(one > 0.);
+    slow.advance();
+    slow.advance();
+    let mut fast = click();
+    fast.input(vec![Event::PointerMoved(pos2(1090., 540.))]);
+    fast.advance();
+    assert!((fast.volume() - one).abs() < 1e-8, "fast screen lost click");
+    assert!(
+        (slow.volume() - one).abs() < 1e-8,
+        "slow screen duplicated click"
+    );
+}
+#[test]
+fn slow_motion_is_announced_only_while_it_lasts() {
+    let mut d = Driver::new();
+    let mut announced = |rate: f32, paused: bool| {
+        (d.game.desk.rate, d.game.desk.paused) = (rate, paused);
+        let raw = RawInput {
+            screen_rect: Some(bounds(0., 0., 1440., 900.)),
+            focused: true,
+            ..Default::default()
+        };
+        let out = d
+            .ctx
+            .run_ui(raw, |ui| d.hud.draw(ui, &mut d.game, Some(1. / 120.)));
+        let found = out.shapes.iter().any(|s| match &s.shape {
+            egui::Shape::Text(text) => text.galley.text().contains("Slow motion 70 %"),
+            _ => false,
+        });
+        out.drop_without_applying_deltas();
+        found
+    };
+    assert!(!announced(1., false));
+    assert!(announced(0.7, false));
+    assert!(!announced(0.7, true));
+    assert!(!announced(0.99, false));
+}
+#[test]
+fn the_wind_slider_reaches_the_world() {
+    let mut test = Driver::new();
+    test.advance();
+    assert_eq!(test.field.world.wind(), test.game.desk.map.wind);
+    test.hud.toggle(Panel::Setup);
+    test.input(vec![]);
+    // The fourth row of the panel, near the right end of its slider.
+    let at = pos2(SIZE[0] as f32 - 140., 222.);
+    let press = |down: bool| Event::PointerButton {
+        pos: at,
+        button: PointerButton::Primary,
+        pressed: down,
+        modifiers: Modifiers::default(),
+    };
+    test.input(vec![Event::PointerMoved(at)]);
+    test.input(vec![press(true)]);
+    test.input(vec![press(false)]);
+    test.advance();
+    let speed = test.field.world.wind().speed;
+    assert!((25. ..=40.).contains(&speed), "{speed} m/s");
+}
+/// The player asks for weather that passes, and for another hour, and has it by
+/// hand again afterwards.
+#[test]
+fn weather_passes_when_the_player_asks_for_it() {
+    let mut test = Driver::on("divide");
+    test.hud.toggle(Panel::Setup);
+    let click = |test: &mut Driver, x: f32, y: f32| {
+        let at = pos2(SIZE[0] as f32 - x, y);
+        let button = |pressed| Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::default(),
+        };
+        test.input(vec![Event::PointerMoved(at)]);
+        test.input(vec![button(true)]);
+        test.input(vec![button(false)]);
+        test.advance();
+        test.show();
+        test.input(vec![]);
+    };
+    test.input(vec![]);
+    // The second chip of the first row.
+    click(&mut test, 80., 126.);
+    let noon = test.game.desk.outside.expect("weather over Divide");
+    assert!(
+        (noon.hour - 12.).abs() < 0.1 && noon.day == test.game.desk.map.climate.day,
+        "{noon:?}"
+    );
+    assert!(test.field.world.sky().is_some() && test.game.light().day.unwrap().sun[1] > 0.3);
+    // Its snow does not melt on the days around.
+    assert!(noon.celsius < -2., "{noon:?}");
+    // Near the left end of the third row: after midnight.
+    click(&mut test, 254., 190.);
+    assert!(
+        test.game.desk.outside.unwrap().hour < 3.,
+        "{:?}",
+        test.game.desk.outside
+    );
+    assert!(test.game.light().day.unwrap().sun[1] < -0.3);
+    click(&mut test, 220., 126.);
+    assert!(test.game.light().day.is_none() && test.field.world.sky().is_none());
+    assert_eq!(test.field.world.wind(), test.game.desk.map.wind);
+}
+#[test]
+fn a_key_gets_out_and_into_what_is_near_and_the_pickup_stays_behind_braked() {
+    let mut d = Driver::new();
+    let step = |d: &mut Driver, event: Vec<Event>| {
+        d.input(event);
+        let applied = d.advance();
+        d.show();
+        applied
+    };
+    step(&mut d, tap(Key::E));
+    assert!(d.game.here().card.is_person() && d.game.desk.near.is_some_and(|c| c.is_pickup()));
+    step(&mut d, tap(Key::E));
+    assert!(d.game.desk.craft.is_pickup() && d.game.crafts.iter().all(|c| !c.card.is_person()));
+    // From the menu the crate comes to the player.
+    d.game.desk.enter = crate::craft::Card::find("crate");
+    step(&mut d, vec![]);
+    assert_eq!(d.game.here().card.key, "crate");
+    step(&mut d, vec![key(Key::W, Key::W, true, Modifiers::NONE)]);
+    let parked = d.field.world.pose().position;
+    for _ in 0..90 {
+        step(&mut d, vec![]);
+    }
+    let moved = d.field.world.pose().position.relative_to(parked);
+    assert!(
+        moved[0].hypot(moved[2]) < 0.1,
+        "the pickup drove off by {moved:?}"
+    );
+    assert!(d.game.here().speed() > 0.1, "the crate got no push");
+    // Out of it on foot, and the key that is still down does not make them walk.
+    step(&mut d, tap(Key::E));
+    let first = step(&mut d, vec![]).unwrap();
+    assert!(d.game.here().card.is_person() && first.throttle == 0.);
+    assert_eq!(d.game.desk.near.map(|c| c.key), Some("crate"));
+}
+#[test]
+fn a_craft_gets_its_own_keys_and_the_lab_keeps_the_rest() {
+    let mut d = Driver::new();
+    d.game.desk.enter = crate::craft::Card::find("crate");
+    d.input(vec![]);
+    d.advance();
+    d.show();
+    d.input([key(Key::ShiftLeft, Key::ShiftLeft, true, Modifiers::SHIFT)].into());
+    d.input(tap(Key::B));
+    let drive = d.game.desk.control.four_wheel_drive;
+    d.input(tap(Key::F));
+    assert_eq!(
+        d.game.desk.control.four_wheel_drive, drive,
+        "F switched the pickup from afar"
+    );
+    // Each frame with a new key gets a tick of its own.
+    d.field.step(STEP);
+    assert!(d.field.report.applied.unwrap().tapped.has(Key::ShiftLeft));
+    d.field.step(STEP);
+    let helm = d.field.report.applied.unwrap();
+    assert!(helm.held.has(Key::ShiftLeft) && helm.tapped.has(Key::B) && !helm.held.has(Key::B));
+    d.input(vec![]);
+    d.field.step(STEP);
+    assert_eq!(
+        d.field.report.applied.unwrap().tapped,
+        Default::default(),
+        "a tap lasted two ticks"
+    );
+}
+#[test]
+fn the_hall_runs_again_goes_on_and_slows_down_by_key() {
+    let mut d = Driver::on("hall");
+    let step = |d: &mut Driver, event: Vec<Event>| {
+        d.input(event);
+        d.advance();
+        d.show();
+        d.game.here().exhibit.as_ref().expect("an experiment").time
+    };
+    let first = d.game.desk.site.key;
+    step(&mut d, tap(Key::M));
+    assert_eq!(d.game.desk.pace, 1);
+    let ran = (0..30).fold(0., |_, _| step(&mut d, vec![]));
+    let again = step(&mut d, tap(Key::Space));
+    assert!(
+        ran > 20. * STEP && again < 5. * STEP,
+        "from {ran} s to {again} s"
+    );
+    // To the next one and back, by either pair of keys.
+    for (on, back) in [(Key::D, Key::A), (Key::ArrowRight, Key::ArrowLeft)] {
+        step(&mut d, tap(on));
+        assert_ne!(d.game.desk.site.key, first);
+        step(&mut d, tap(back));
+        assert_eq!(d.game.desk.site.key, first);
+    }
+}
+
+#[test]
+fn every_place_and_craft_can_be_reached_in_a_window_of_any_height() {
+    for height in [360, 720, 900, 1440] {
+        for map in MAPS.iter() {
+            let mut d = Driver::on("divide");
+            // The panel needs no more of a map than its table.
+            (d.game.desk.map, d.game.desk.site) = (map, &map.sites[0]);
+            d.hud.panel = Some(Panel::Sites);
+            let size = [1280, height];
+            let places: Vec<_> = map.sites.iter().map(|s| s.label).collect();
+            let crafts = FLEET
+                .iter()
+                .filter(|c| map.sites[0].show.is_none() && map.takes(c))
+                .map(|c| c.label);
+            let wanted: Vec<_> = MAPS
+                .iter()
+                .map(|m| m.label)
+                .chain(places)
+                .chain(crafts)
+                .collect();
+            let mut seen = d.reads(
+                vec![Event::PointerMoved(pos2(180., 0.6 * height as f32))],
+                size,
+            );
+            let missing = |seen: &[String]| {
+                wanted
+                    .iter()
+                    .filter(|w| !seen.iter().any(|s| s == *w))
+                    .copied()
+                    .collect::<Vec<_>>()
+            };
+            if height >= 720 && map.key != "hall" {
+                assert_eq!(
+                    missing(&seen),
+                    [""; 0],
+                    "{} needs scrolling at {height}",
+                    map.key
+                );
+            }
+            for _ in 0..60 {
+                let wheel = Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0., -30.),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                    modifiers: Modifiers::NONE,
+                };
+                seen.extend(d.reads(vec![wheel], size));
+            }
+            assert_eq!(missing(&seen), [""; 0], "{} at {height}", map.key);
+        }
+    }
+}
+#[test]
+fn the_panel_opens_where_the_player_is() {
+    let mut d = Driver::on("divide");
+    let hall = MAPS.iter().find(|m| m.key == "hall").unwrap();
+    let last = hall.sites.last().unwrap();
+    (d.game.desk.map, d.game.desk.site) = (hall, last);
+    d.hud.panel = Some(Panel::Sites);
+    d.reads(vec![], [1280, 720]);
+    let seen = d.reads(vec![], [1280, 720]);
+    // In the list, and not only in the name of the place above it.
+    assert_eq!(
+        seen.iter().filter(|s| *s == last.label).count(),
+        2,
+        "{seen:?}"
+    );
+}
+#[test]
+fn a_player_sees_from_the_start_how_to_get_out_and_what_they_play() {
+    let mut d = Driver::on("lake");
+    for size in [[1440, 900], [640, 360]] {
+        let seen = d.reads(vec![], size);
+        assert!(seen.iter().any(|s| s == "Get out and walk"), "{seen:?}");
+        assert!(
+            seen.iter().any(|s| s.starts_with(stamp::VERSION)),
+            "{seen:?}"
+        );
+    }
+    d.input(tap(Key::E));
+    d.advance();
+    d.show();
+    let near = d.game.desk.near.expect("the pickup they got out of");
+    let seen = d.reads(vec![], SIZE);
+    assert!(
+        seen.contains(&format!("Get into the {}", near.label.to_lowercase())),
+        "{seen:?}"
+    );
+}

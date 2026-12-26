@@ -1,0 +1,1200 @@
+use super::{store::AREA, *};
+use crate::divide::Scenario;
+use crate::{Controls, Domain, Mesh, TerrainSample};
+use oxel_systems::ground::Ground;
+
+const DIRT: Response = Response {
+    plastic: 1.,
+    deep: f64::INFINITY,
+    soft: 0.,
+    wall: 4.,
+    rim: 0.35,
+    snow: false,
+};
+
+fn contact(forward: [f64; 2], speed: f64, slip: f64, angle: f64) -> (Contact, Rolling) {
+    (
+        Contact {
+            wheel: Some(0),
+            normal: [0., 1., 0.],
+            forward: [forward[0], 0., forward[1]],
+            normal_load: 3000.,
+            length: 0.2,
+            width: rig::rigid::WIDTH,
+            dt: 1. / 60.,
+            hub_speed: speed,
+            slip_speed: slip,
+            ..Default::default()
+        },
+        Rolling {
+            tread_speed: speed + slip,
+            patch_angle: angle,
+            ..Default::default()
+        },
+    )
+}
+/// Roll wheel 0 along +z at 60 Hz. Without slip the contact angle
+/// turns back by the distance travelled over the radius.
+/// The rolling ends at the domain's current time.
+fn roll(
+    d: &Domain,
+    im: &mut Imprints,
+    start: Location,
+    speed: f64,
+    slip: f64,
+    ticks: usize,
+    respond: impl Fn(Location) -> Response,
+) {
+    let tread = d.tread(0);
+    let end = d.diagnostics().time;
+    for k in 0..ticks {
+        let t = k as f64 / 60.;
+        let angle = 0.3 - (speed + slip) * t / rig::rigid::RADIUS;
+        let (load, wheel) = contact([0., 1.], speed, slip, angle);
+        im.note(
+            load,
+            wheel,
+            start.translated([0., 0., speed * t]),
+            1. / 60.,
+            None,
+        );
+        im.update(
+            &d.bed.map,
+            |_| Some(tread),
+            &respond,
+            [end - (ticks - 1 - k) as f64 / 60., 1. / 60.],
+            0.,
+        );
+    }
+}
+fn texel_of(p: Location) -> [i128; 2] {
+    let t = |c: i128, l: f64| {
+        c * IMPRINT_TEXELS as i128 + ((l / TEXEL) as i128).min(IMPRINT_TEXELS as i128 - 1)
+    };
+    [t(p.cell[0], p.local[0]), t(p.cell[1], p.local[2])]
+}
+fn texel(im: &Imprints, x: i128, z: i128) -> Texel {
+    im.store.texel([x, z])
+}
+/// Every texel that holds a print, tile by tile.
+fn texels(im: &Imprints) -> Vec<Texel> {
+    im.store
+        .tiles
+        .values()
+        .flat_map(|t| t.cells.iter().flat_map(|c| c.texels))
+        .collect()
+}
+/// Height in mm along +z of each texel column within `half` of the track.
+fn columns(
+    im: &Imprints,
+    centre_x: Location,
+    from: Location,
+    to: Location,
+    half: f64,
+) -> Vec<Vec<f64>> {
+    let [x, _] = texel_of(centre_x);
+    let w = (half / TEXEL) as i128;
+    let z = texel_of(from)[1]..texel_of(to)[1];
+    (x - w..=x + w)
+        .map(|x| {
+            z.clone()
+                .map(|z| 1e3 * f64::from(texel(im, x, z).height()))
+                .collect()
+        })
+        .collect()
+}
+/// Lag of the strongest mean autocorrelation of the columns within
+/// [lo, hi], refined by a parabola, and that correlation. Staggered
+/// lug columns would cancel in a mean profile, so correlate each.
+fn period(columns: &[Vec<f64>], lo: usize, hi: usize) -> (f64, f64) {
+    let centred: Vec<(Vec<f64>, f64)> = columns
+        .iter()
+        .filter_map(|s| {
+            let mean = s.iter().sum::<f64>() / s.len() as f64;
+            let x: Vec<f64> = s.iter().map(|v| v - mean).collect();
+            let var = x.iter().map(|v| v * v).sum::<f64>() / x.len() as f64;
+            (var > 1e-9).then_some((x, var))
+        })
+        .collect();
+    assert!(!centred.is_empty(), "no relief");
+    let r = |lag: usize| {
+        centred
+            .iter()
+            .map(|(x, var)| {
+                x.iter().zip(&x[lag..]).map(|(a, b)| a * b).sum::<f64>()
+                    / (x.len() - lag) as f64
+                    / var
+            })
+            .sum::<f64>()
+            / centred.len() as f64
+    };
+    let best = (lo..=hi).max_by(|&a, &b| r(a).total_cmp(&r(b))).unwrap();
+    let (a, b, c) = (r(best - 1), r(best), r(best + 1));
+    let shift = if a - 2. * b + c < 0. {
+        0.5 * (a - c) / (a - 2. * b + c)
+    } else {
+        0.
+    };
+    (best as f64 + shift, b)
+}
+/// Angular lug pitch of the tyre's own ring, in radians.
+fn ring_pitch(t: &Tread) -> f64 {
+    let p = Pattern::new(t);
+    let columns: Vec<Vec<f64>> = (0..p.across)
+        .map(|i| {
+            (0..2 * p.around)
+                .map(|j| f64::from(p.full.gap[(j % p.around) * p.across + i]))
+                .collect()
+        })
+        .collect();
+    let (lag, corr) = period(&columns, 8, 40);
+    assert!(corr > 0.5, "the measured tread repeats, {corr}");
+    lag * TAU / p.around as f64
+}
+
+/// What one wheel leaves that is asked `rate` times a second where it is and
+/// what it does there, `None` while it is in the air.
+fn travel(
+    d: &Domain,
+    rate: f64,
+    seconds: f64,
+    place: impl Fn(f64) -> Option<(Location, (Contact, Rolling))>,
+) -> Imprints {
+    let mut im = Imprints::default();
+    for k in 0..=(seconds * rate).round() as usize {
+        let t = k as f64 / rate;
+        if let Some((centre, (c, wheel))) = place(t) {
+            im.note(
+                Contact { dt: 1. / rate, ..c },
+                wheel,
+                centre,
+                1. / rate,
+                None,
+            );
+        }
+        im.update(
+            &d.bed.map,
+            |_| Some(d.tread(0)),
+            |_| DIRT,
+            [t, 1. / rate],
+            0.,
+        );
+    }
+    im
+}
+/// A wheel on a circle about a place, `slide` radians off its way. It rolls
+/// without slip.
+fn round(
+    middle: Location,
+    radius: f64,
+    speed: f64,
+    slide: f64,
+    t: f64,
+) -> (Location, (Contact, Rolling)) {
+    let turn = speed * t / radius;
+    let (sin, cos) = turn.sin_cos();
+    let heading = turn + slide;
+    let (c, wheel) = contact(
+        [heading.sin(), heading.cos()],
+        speed * slide.cos(),
+        0.,
+        0.3 - speed * slide.cos() * t / rig::rigid::RADIUS,
+    );
+    (
+        middle.translated([-radius * cos, 0., radius * sin]),
+        (
+            Contact {
+                lateral_speed: -speed * slide.sin(),
+                ..c
+            },
+            wheel,
+        ),
+    )
+}
+/// The greatest difference in height, and how many texels only one of them has.
+/// `inside` picks places by their metres from another one.
+fn compare(
+    a: &Imprints,
+    b: &Imprints,
+    from: Location,
+    inside: impl Fn(f64, f64) -> bool,
+) -> (f64, usize, usize) {
+    let (mut apart, mut single, mut both) = (0f64, 0, 0);
+    let [x0, z0] = texel_of(from);
+    let reach = (9. / TEXEL) as i128;
+    for z in -reach..=reach {
+        for x in -reach..=reach {
+            if !inside((x as f64 + 0.5) * TEXEL, (z as f64 + 0.5) * TEXEL) {
+                continue;
+            }
+            let [p, q] = [a, b].map(|im| texel(im, x0 + x, z0 + z));
+            match (p.mark() > 0., q.mark() > 0.) {
+                (true, true) => {
+                    both += 1;
+                    apart = apart.max(f64::from((p.height() - q.height()).abs()));
+                }
+                (false, false) => {}
+                _ => single += 1,
+            }
+        }
+    }
+    (apart, single, both)
+}
+
+#[test]
+fn a_track_in_a_curve_follows_the_arc_at_any_step_and_speed() {
+    let d = crate::divide::open(Scenario::ProvingGround, 42);
+    let middle = Location::at_cell(-(1 << 70), 1 << 80);
+    let radius = 6.;
+    let half = 0.5 * rig::rigid::WIDTH + LIP;
+    // The rear corner of the patch draws the outer edge.
+    let edges = [radius - half, (radius + half).hypot(0.1)];
+    let mut all = Vec::new();
+    for (speed, seconds) in [(2., 4.8), (8., 1.2), (25., 0.4)] {
+        for rate in [15., 60., 240.] {
+            let im = travel(&d, rate, seconds, |t| {
+                Some(round(middle, radius, speed, 0., t))
+            });
+            let mark = |r: f64, turn: f64| {
+                let [x, z] = texel_of(middle.translated([-r * turn.cos(), 0., r * turn.sin()]));
+                texel(&im, x, z).mark() > 0.
+            };
+            let mut off = 0f64;
+            for k in 0..1300 {
+                let turn = 0.1 + 1e-3 * k as f64;
+                let line = (-400..=400)
+                    .map(|i| radius + f64::from(i) * 1e-3)
+                    .filter(|&r| mark(r, turn));
+                let [low, high] = line.fold([f64::MAX, 0f64], |[a, b], r| [a.min(r), b.max(r)]);
+                off = off.max((low - edges[0]).abs()).max((high - edges[1]).abs());
+            }
+            assert!(
+                off < TEXEL,
+                "at {speed} m/s and {rate} steps a second the edge is {} mm off",
+                1e3 * off
+            );
+            all.push(im);
+        }
+    }
+    let arc = |x: f64, z: f64| (0.1..1.4).contains(&z.atan2(-x));
+    for im in &all[1..] {
+        let (apart, single, both) = compare(&all[0], im, middle, arc);
+        assert!(both > 30_000);
+        assert!(
+            apart < 1e-3 && single < both / 1000,
+            "{} mm apart, {single} texels in one alone",
+            1e3 * apart
+        );
+    }
+}
+
+#[test]
+fn a_rim_that_runs_across_the_grid_has_no_steps() {
+    let d = crate::divide::open(Scenario::ProvingGround, 42);
+    let start = Location::at_cell(1 << 70, 1 << 80);
+    for turn in [0.03f64, 0.1, 0.4] {
+        let mut im = Imprints::default();
+        let forward = [turn.sin(), turn.cos()];
+        for k in 0..60 {
+            let way = 2. * k as f64 / 60.;
+            let (load, wheel) = contact(forward, 2., 0., 0.);
+            im.note(
+                load,
+                wheel,
+                start.translated([way * forward[0], 0., way * forward[1]]),
+                1. / 60.,
+                None,
+            );
+            im.update(
+                &d.bed.map,
+                |_| None,
+                |_| DIRT,
+                [k as f64 / 60., 1. / 60.],
+                0.,
+            );
+        }
+        // How wide each row is, in texels of the darkest.
+        let [x0, z0] = texel_of(start);
+        let rows = (40..160).map(|z| {
+            (-60..160)
+                .map(|x| f64::from(texel(&im, x0 + x, z0 + z).mark()) / 0.7)
+                .sum::<f64>()
+        });
+        let [least, most] = rows.fold([f64::MAX, 0.], |[a, b], w| [a.min(w), b.max(w)]);
+        assert!(
+            least > 40. && most - least < 0.35,
+            "from {least} to {most} texels at {turn} rad"
+        );
+    }
+}
+
+#[test]
+fn a_slide_a_turn_on_the_spot_and_a_hop_leave_the_same_at_any_step() {
+    let d = crate::divide::open(Scenario::ProvingGround, 42);
+    let middle = Location::at_cell(1 << 70, 1 << 80);
+    // Sideways round a curve, the wheels steered where the truck stands, and a wheel
+    // that is off the ground for a while.
+    let slide = |t| Some(round(middle, 5., 6., 0.7, t));
+    let steer = |t: f64| {
+        let turn = 1.6 * t;
+        Some((middle, contact([turn.sin(), turn.cos()], 0., 0., 0.3)))
+    };
+    // It leaves and lands at moments that both rates ask for. Between two steps nobody
+    // knows whether it touches.
+    let hop = |t: f64| (t <= 0.2 || t >= 0.4).then(|| round(middle, 6., 7., 0., t));
+    type Way<'a> = (
+        &'a str,
+        &'a dyn Fn(f64) -> Option<(Location, (Contact, Rolling))>,
+    );
+    let ways: [Way<'_>; 3] = [("slide", &slide), ("steer", &steer), ("hop", &hop)];
+    for (name, way) in ways {
+        let [slow, fine] = [15., 240.].map(|rate| travel(&d, rate, 0.8, way));
+        let (apart, single, both) = compare(&slow, &fine, middle, |_, _| true);
+        assert!(
+            both > 1000 && apart < 1e-3 && single < both / 100,
+            "{name}: {} mm apart, {single} of {both} texels in one alone",
+            1e3 * apart
+        );
+    }
+    // Nothing is drawn where it did not touch.
+    let im = travel(&d, 240., 0.8, hop);
+    let (over, _) = round(middle, 6., 7., 0., 0.3);
+    let [x, z] = texel_of(over);
+    assert_eq!(texel(&im, x, z), Texel::default());
+}
+
+#[test]
+fn rolling_lugs_repeat_at_the_tyre_pitch_and_full_slip_scrapes_a_groove() {
+    let d = crate::divide::open(Scenario::ProvingGround, 42);
+    let pitch = ring_pitch(d.tread(0)) * rig::rigid::RADIUS;
+    let start = Location::at_cell(1 << 90, -(1 << 90)).translated([0.05, 0., 0.07]);
+    let mut im = Imprints::default();
+    roll(&d, &mut im, start, 2., 0., 90, |_| DIRT);
+    let s = columns(
+        &im,
+        start,
+        start.translated([0., 0., 0.4]),
+        start.translated([0., 0., 2.6]),
+        0.15,
+    );
+    let (lag, corr) = period(
+        &s,
+        (0.6 * pitch / TEXEL) as usize,
+        (1.5 * pitch / TEXEL) as usize,
+    );
+    assert!(corr > 0.6, "crisp, evenly spaced prints {corr}");
+    assert!(
+        (lag * TEXEL / pitch - 1.).abs() < 0.02,
+        "lug spacing {} m, tyre pitch {pitch} m",
+        lag * TEXEL
+    );
+    let contrast = s.iter().flatten().fold(0f64, |m, v| m.max(v.abs()));
+    assert!(contrast > 3.8, "{contrast}");
+    // A spinning wheel creeping forward scrapes the same shape everywhere.
+    let mut spun = Imprints::default();
+    roll(&d, &mut spun, start, 0.3, 8., 90, |_| DIRT);
+    let s = columns(
+        &spun,
+        start,
+        start.translated([0., 0., 0.1]),
+        start.translated([0., 0., 0.35]),
+        0.15,
+    );
+    for c in &s {
+        let (lo, hi) = c
+            .iter()
+            .fold((f64::MAX, f64::MIN), |(a, b), &v| (a.min(v), b.max(v)));
+        assert!(hi - lo <= 0.3, "no lug contrast along a slide: {lo}..{hi}");
+    }
+    // Circumferential grooves leave ridges; the scrape is a groove overall.
+    let mean = s.iter().flatten().sum::<f64>() / s.iter().flatten().count() as f64;
+    assert!(
+        mean < -1.,
+        "a scraped groove below the smooth surface: {mean}"
+    );
+}
+
+#[test]
+fn a_driven_truck_prints_its_lugs_in_phase_with_the_wheel() {
+    let mut d = crate::divide::open(Scenario::ProvingGround, 42);
+    for _ in 0..30 {
+        d.step(1. / 60., Controls::default());
+    }
+    let (from, spun) = (d.pose().wheels[0].position, d.pose().wheels[0].spin);
+    for _ in 0..150 {
+        d.step(
+            1. / 60.,
+            Controls {
+                throttle: 0.17,
+                ..Default::default()
+            },
+        );
+    }
+    let to = d.pose().wheels[0].position;
+    let forward = to.relative_to(from);
+    // Across the fall of this hill the tyres slip a little in the sand.
+    assert!(
+        forward[2] > 1.3 && forward[0].abs() < 0.07 * forward[2],
+        "{forward:?}"
+    );
+    // The rigid wheel rolls on its loaded radius, not the nominal one, and slips by
+    // a tenth or so in this sand.
+    let rolling = forward[2] / (d.pose().wheels[0].spin - spun);
+    assert!((0.35..0.44).contains(&rolling), "{rolling}");
+    let pitch = ring_pitch(d.tread(0)) * rolling;
+    let s = columns(
+        d.imprints(),
+        to,
+        from.translated([0., 0., 0.5]),
+        to.translated([0., 0., -0.5]),
+        0.12,
+    );
+    let (lag, corr) = period(
+        &s,
+        (0.6 * pitch / TEXEL) as usize,
+        (1.5 * pitch / TEXEL) as usize,
+    );
+    assert!(corr > 0.5, "evenly spaced prints {corr}");
+    assert!(
+        (lag * TEXEL / pitch - 1.).abs() < 0.03,
+        "lug spacing {} m, tyre pitch {pitch} m",
+        lag * TEXEL
+    );
+}
+
+#[test]
+fn wet_mud_closes_a_print_until_nothing_is_kept_of_it() {
+    let mud = |_: [f64; 2]| crate::Column {
+        height: 1.,
+        soil: [0., 0., 0.2, 0.8],
+        moisture: 1.,
+        ..Default::default()
+    };
+    let mut d = Domain::new_box(mud, [[-0.7; 2], [0.7; 2]]);
+    let press = |ground: &mut dyn Ground, _: Location, dt: f64| {
+        ground.apply(Contact {
+            wheel: Some(9),
+            normal: [0., 1., 0.],
+            forward: [0., 0., 1.],
+            impulse: [0., -3000. * dt, 0.],
+            normal_load: 3000.,
+            pressure: 3e4,
+            length: 0.3,
+            width: 0.3,
+            sinkage: 0.05,
+            dt,
+            ..Default::default()
+        })
+    };
+    d.step_with(1. / 60., Location::ZERO, press);
+    d.step_empty(1. / 60., Location::ZERO);
+    let strongest = |im: &Imprints| {
+        im.store
+            .tiles
+            .values()
+            .flat_map(|t| &t.cells)
+            .map(|c| c.veil.relief.max(c.veil.mark))
+            .max()
+            .unwrap_or(0)
+    };
+    let mut im = std::mem::take(&mut d.bed.map.imprints);
+    let mut last = strongest(&im);
+    assert_eq!(last, 255);
+    let mut time = 1.;
+    for _ in 0..12 {
+        time += 600.;
+        im.update(&d.bed.map, |_| None, |_| DIRT, [time, 1. / 60.], 0.);
+        let now = strongest(&im);
+        assert!(now < last || now == 0, "the print stopped closing at {now}");
+        last = now;
+    }
+    assert_eq!(
+        (last, im.len(), im.store.held, im.store.waiting()),
+        (0, 0, 0, 0)
+    );
+}
+
+/// Waves over old tracks went on for minutes behind a truck that stood in a ford, and
+/// each of them had every print looked at ten times a second.
+#[test]
+fn water_over_a_print_has_it_looked_at_less_often_than_work_on_its_ground() {
+    let ford = |_: [f64; 2]| crate::Column {
+        height: -0.2,
+        soil: [0., 0.8, 0., 0.],
+        water_level: Some(0.),
+        ..Default::default()
+    };
+    let mut looks = [0; 2];
+    for (works, looks) in [false, true].into_iter().zip(&mut looks) {
+        let mut d = Domain::new_box(ford, [[-0.7; 2], [0.7; 2]]);
+        d.step_with(
+            1. / 60.,
+            Location::ZERO,
+            |ground: &mut dyn Ground, _: Location, dt: f64| {
+                ground.apply(Contact {
+                    wheel: Some(9),
+                    point: [0., -0.2, 0.],
+                    normal: [0., 1., 0.],
+                    forward: [0., 0., 1.],
+                    impulse: [0., -3000. * dt, 0.],
+                    normal_load: 3000.,
+                    pressure: 3e4,
+                    length: 0.3,
+                    width: 0.3,
+                    sinkage: 0.05,
+                    dt,
+                    ..Default::default()
+                })
+            },
+        );
+        d.step_empty(1. / 60., Location::ZERO);
+        let mut im = std::mem::take(&mut d.bed.map.imprints);
+        let relief = |im: &Imprints| {
+            im.store
+                .tiles
+                .values()
+                .flat_map(|t| &t.cells)
+                .map(|c| c.veil.relief)
+                .max()
+                .unwrap_or(0)
+        };
+        assert_eq!(relief(&im), 255);
+        let map = &mut d.bed.map;
+        let (mut time, mut last) = (1., im.store.looked());
+        for _ in 0..600 {
+            time += 1. / 60.;
+            map.serial += 1;
+            for t in &mut map.patches {
+                for c in &mut t.data {
+                    c.env.water.vx = 0.3;
+                }
+                if works {
+                    t.touch_cells(map.serial, crate::atlas::CellMask::ALL);
+                } else {
+                    t.touch_water(map.serial, crate::atlas::CellMask::ALL);
+                }
+            }
+            im.update(map, |_| None, |_| DIRT, [time, 1. / 60.], 0.);
+            let now = im.store.looked();
+            *looks += usize::from(now != last);
+            last = now;
+        }
+        // It loses 3 % a second to this water, however often somebody looks.
+        assert!(
+            (180..=195).contains(&relief(&im)),
+            "{} of 255 are left after ten seconds",
+            relief(&im)
+        );
+    }
+    assert!(
+        looks[0] <= 21 && looks[1] >= 80,
+        "{looks:?} looks in ten seconds"
+    );
+}
+
+#[test]
+fn a_guest_wheel_prints_the_same_however_it_divides_the_tick() {
+    let marks = |parts: usize| {
+        let soil = |_: [f64; 2]| crate::Column {
+            soil: [0., 0., 0.6, 0.],
+            ..Default::default()
+        };
+        let mut d = Domain::new_empty(soil);
+        d.step_with(1. / 60., Location::ZERO, |ground, _, dt| {
+            for _ in 0..parts {
+                let dt = dt / parts as f64;
+                ground.apply(Contact {
+                    wheel: Some(5),
+                    normal: [0., 1., 0.],
+                    forward: [0., 0., 1.],
+                    impulse: [0., -600. * dt, 0.],
+                    normal_load: 600.,
+                    pressure: 1e4,
+                    length: 0.2,
+                    width: 0.3,
+                    sinkage: 0.03,
+                    dt,
+                    ..Default::default()
+                });
+            }
+        });
+        texels(d.imprints())
+    };
+    let whole = marks(1);
+    assert!(whole.iter().any(|t| t.height() > 0.));
+    assert!(marks(4) == whole);
+}
+
+#[test]
+fn prints_are_continuous_across_tile_borders_at_any_address() {
+    let d = crate::divide::open(Scenario::ProvingGround, 42);
+    let pattern = Pattern::new(d.tread(1));
+    let offset = [-0.031, 0., 0.052];
+    let window = |cell: [i128; 2]| {
+        let centre = Location::at_cell(cell[0], cell[1]).translated(offset);
+        let mut im = Imprints::default();
+        let (contact, wheel) = contact([0.6, 0.8], 2., 0.4, 1.1);
+        let note = Note {
+            contact,
+            wheel,
+            centre,
+            at: 0.,
+            radius: 0.42,
+            shape: None,
+        };
+        let touch = touch(&note, Some(&pattern), DIRT);
+        let mut print = Painting::default();
+        super::roll(&mut print, &[touch], 0, false, Some(&pattern), true);
+        im.press(
+            &Sheet {
+                map: &d.bed.map,
+                time: 0.,
+                next: 1,
+            },
+            &print,
+            tread_on,
+        );
+        let [x, z] = texel_of(centre);
+        let texels: Vec<Texel> = (-40..=40)
+            .flat_map(|j| (-40..=40).map(move |i| (i, j)))
+            .map(|(i, j)| texel(&im, x + i, z + j))
+            .collect();
+        (im.len(), texels)
+    };
+    let (n, inside) = window([8, 8]);
+    assert_eq!(n, 1);
+    assert!(inside.iter().filter(|t| t.height() != 0.).count() > 500);
+    for corner in [
+        [1 << 100, -(1 << 104)],
+        [-(1 << 120), 1 << 119],
+        [0, 0],
+        [-16, 16],
+    ] {
+        let (n, across) = window(corner);
+        assert_eq!(n, 4, "the print straddles a tile corner");
+        assert!(across == inside, "seam at {corner:?}");
+    }
+}
+
+fn fill(d: &mut Domain, centre: Location, radius: f64, f: impl Fn(&mut crate::ground::GroundCell)) {
+    let r = (radius / CELL).ceil() as i128;
+    for z in -r..=r {
+        for x in -r..=r {
+            let p = centre.translated([x as f64 * CELL, 0., z as f64 * CELL]);
+            let Some((t, i)) = d.bed.map.index(p.cell) else {
+                continue;
+            };
+            let patch = &mut d.bed.map.patches[t];
+            f(&mut patch.data[i]);
+            patch.data[i].sync();
+            patch.touch(d.bed.map.serial);
+        }
+    }
+}
+/// How much relief shows in a cell, in millimetres.
+fn magnitude(im: &Imprints, cell: [i128; 2]) -> f64 {
+    let at = |i: usize| (i as f64 + 0.5) * CELL / 12.;
+    let points = (0..12).flat_map(|j| (0..12).map(move |i| (i, j)));
+    points
+        .map(|(i, j)| {
+            1e3 * im
+                .relief(Location::at_cell(cell[0], cell[1]).translated([at(i), 0., at(j)]))
+                .abs()
+        })
+        .sum::<f64>()
+        / 144.
+}
+
+#[test]
+fn soil_covers_a_print_there_and_digging_brings_it_back() {
+    let mut d = crate::divide::open(Scenario::ProvingGround, 42);
+    for _ in 0..20 {
+        d.step(1. / 60., Controls::default());
+    }
+    let start = d.pose().position.translated([3., 0., -1.]);
+    // Soil under snow would lift the print in it.
+    fill(&mut d, start.translated([0., 0., 1.]), 2., |c| {
+        c.env.snow_depth = 0.;
+        c.env.snow_swe = 0.;
+    });
+    let mut im = std::mem::take(&mut d.bed.map.imprints);
+    roll(&d, &mut im, start, 2., 0., 70, |_| DIRT);
+    d.bed.map.imprints = im;
+    let buried = start.translated([0., 0., 0.6]);
+    let control = start.translated([0., 0., 1.8]);
+    let look = |d: &Domain| {
+        [
+            magnitude(d.imprints(), buried.cell),
+            magnitude(d.imprints(), control.cell),
+        ]
+    };
+    let before = look(&d);
+    assert!(before.iter().all(|&m| m > 1.), "{before:?}");
+    let revision = d.imprints().revision();
+    let settle = |d: &mut Domain| {
+        for _ in 0..12 {
+            d.step(1. / 60., Controls::default());
+        }
+    };
+    fill(&mut d, buried, 0.4, |c| c.layer.soil[2] += 0.12);
+    settle(&mut d);
+    let after = look(&d);
+    assert!(
+        after[0] < 0.25 * before[0],
+        "12 cm of new soil cover the print: {before:?} -> {after:?}"
+    );
+    assert!(
+        after[1] > 0.99 * before[1],
+        "untouched ground keeps it: {before:?} -> {after:?}"
+    );
+    assert!(d
+        .imprints()
+        .changed_since(revision)
+        .any(|k| k == crate::atlas::tile(buried.cell)));
+    fill(&mut d, buried, 0.4, |c| c.layer.soil[2] -= 0.12);
+    settle(&mut d);
+    assert!(
+        look(&d)[0] > 0.9 * before[0],
+        "it is there again: {before:?} -> {:?}",
+        look(&d)
+    );
+}
+
+#[test]
+fn rock_and_pavement_take_only_a_faint_mark() {
+    let mut d = crate::divide::open(Scenario::ProvingGround, 42);
+    let start = d.pose().position.translated([3., 0., -1.]);
+    for asphalt in [false, true] {
+        fill(&mut d, start.translated([0., 0., 0.5]), 1.2, |c| {
+            if asphalt {
+                c.asphalt = 1.;
+            } else {
+                c.layer.soil = [0.; 4];
+            }
+            c.env.snow_depth = 0.;
+            c.env.snow_swe = 0.;
+        });
+        let mut im = Imprints::default();
+        let map = &d.bed.map;
+        roll(&d, &mut im, start, 2., 0.5, 30, |p| {
+            Response::of(&map.sample(p))
+        });
+        let mut marks = 0;
+        for x in texels(&im) {
+            assert_eq!(
+                x.height(),
+                0.,
+                "no relief on {}",
+                if asphalt { "asphalt" } else { "rock" }
+            );
+            assert!(x.mark() <= 0.32, "{x:?}");
+            marks += usize::from(x.mark() > 0.);
+        }
+        assert!(marks > 1000, "a faint mark remains: {marks}");
+        // Where the tyre rolls and does not slide it leaves nothing, and asks for nothing.
+        let mut im = Imprints::default();
+        roll(&d, &mut im, start, 2., 0.02, 30, |p| {
+            Response::of(&map.sample(p))
+        });
+        assert!(im.is_empty());
+    }
+}
+
+#[test]
+fn depth_follows_the_material() {
+    let at = |material: [f64; 4], moisture: f64| {
+        Response::of(&TerrainSample {
+            material,
+            moisture,
+            overburden: 0.5,
+            ..Default::default()
+        })
+    };
+    let snow = |density: f64| {
+        Response::of(&TerrainSample {
+            snow: 0.2,
+            snow_density: density,
+            overburden: 0.5,
+            ..Default::default()
+        })
+    };
+    let mud = at([0., 0., 0., 1.], 0.5);
+    let dirt = at([0., 0., 1., 0.], 0.25);
+    let dry_sand = at([0., 1., 0., 0.], 0.02);
+    let gravel = at([1., 0., 0., 0.], 0.05);
+    assert!(mud.plastic >= dirt.plastic && dirt.plastic > 0.9);
+    assert!(dry_sand.plastic < 0.4 && dry_sand.soft > 0.01);
+    assert!(gravel.plastic < 0.1);
+    // Any snow keeps an edge, and lugs of 18 mm go all the way into fresh snow only.
+    let kinds = [100., 400., 600.].map(snow);
+    assert!(kinds.iter().all(|s| s.plastic > 0.9 && s.soft < 0.005));
+    assert!(
+        kinds[0].deep > 0.018 && (0.005..0.018).contains(&kinds[1].deep) && kinds[2].deep < 0.005
+    );
+    assert_eq!(
+        Response::of(&TerrainSample {
+            overburden: 0.,
+            ..Default::default()
+        })
+        .plastic,
+        0.
+    );
+    assert_eq!(
+        Response::of(&TerrainSample {
+            asphalt: 1.,
+            overburden: 0.5,
+            material: [0., 0., 1., 0.],
+            ..Default::default()
+        })
+        .plastic,
+        0.
+    );
+}
+
+#[test]
+fn capacity_evicts_the_least_recently_changed_tile() {
+    let d = crate::divide::open(Scenario::ProvingGround, 42);
+    let tread = d.tread(0);
+    let mut im = Imprints::default();
+    let mut keys = Vec::new();
+    for k in 0..5i128 {
+        let centre = Location::at_cell(k * 1000 + (1 << 70), -(1 << 70)).translated([0.3, 0., 0.3]);
+        keys.push(crate::atlas::tile(centre.cell));
+        let (load, wheel) = contact([0., 1.], 2., 0., 0.);
+        im.note(load, wheel, centre, 1. / 60., None);
+        im.update(
+            &d.bed.map,
+            |_| Some(tread),
+            |_| DIRT,
+            [k as f64, 1. / 60.],
+            0.,
+        );
+        assert_eq!(im.revision(), k as u64 + 1);
+        // Each print takes as many cells as the first.
+        if k == 0 {
+            im.set_capacity(3 * im.store.held);
+        }
+    }
+    assert_eq!(im.len(), 3);
+    for (k, key) in keys.iter().enumerate() {
+        assert_eq!(im.stamp(*key), (k >= 2).then_some(k as u64 + 1), "{k}");
+    }
+    let mut out = vec![Texel::new(0.01, 1.); AREA];
+    assert!(!im.read(keys[0], &mut out) && out.iter().all(|t| *t == Texel::default()));
+    assert!(im.read(keys[4], &mut out) && out.iter().any(|t| t.height() != 0.));
+    let mut since: Vec<_> = im.changed_since(3).collect();
+    since.sort();
+    let mut expected = vec![keys[0], keys[1], keys[3], keys[4]];
+    expected.sort();
+    assert_eq!(since, expected);
+    assert_eq!(im.changed_since(0).count(), 5);
+}
+
+#[test]
+fn a_patched_copy_reads_the_same_through_eviction_reset_and_another_world() {
+    let mut copy = Imprints::default();
+    let mut follow = |d: &Domain, every_tile: bool| {
+        let im = d.imprints();
+        copy.apply(im.patch_since(copy.owner(), copy.revision()));
+        assert_eq!(
+            (copy.owner(), copy.revision(), copy.len()),
+            (im.owner(), im.revision(), im.len())
+        );
+        let (mut a, mut b) = (vec![Texel::default(); AREA], vec![Texel::default(); AREA]);
+        for (&k, t) in im.store.tiles.iter().filter(|_| every_tile) {
+            assert_eq!(copy.stamp(k), Some(t.stamp));
+            assert!(im.read(k, &mut a) && copy.read(k, &mut b) && a == b);
+            let (mut v, mut w) = ([[0; 4]; SIDE * SIDE], [[0; 4]; SIDE * SIDE]);
+            im.veil(k, &mut v);
+            copy.veil(k, &mut w);
+            assert_eq!(v, w);
+        }
+    };
+    let mut world = crate::divide::open(Scenario::ProvingGround, 42);
+    world.bed.map.imprints.set_capacity(150);
+    for tick in 0..240 {
+        world.step(
+            1. / 60.,
+            crate::Controls {
+                throttle: 1.,
+                ..Default::default()
+            },
+        );
+        if tick % 3 != 1 {
+            follow(&world, tick % 20 == 0);
+        }
+    }
+    assert!(!world.imprints().is_empty());
+    world.reset(crate::divide::Divide::new(Scenario::QuarryDig, 42));
+    follow(&world, true);
+    let mut other = crate::divide::open(Scenario::ProvingGround, 42);
+    for _ in 0..60 {
+        other.step(
+            1. / 60.,
+            crate::Controls {
+                throttle: 1.,
+                ..Default::default()
+            },
+        );
+    }
+    follow(&other, true);
+}
+#[test]
+fn body_contact_scrapes_the_ground() {
+    let d = crate::divide::open(Scenario::ProvingGround, 42);
+    let tread = d.tread(0);
+    let mut im = Imprints::default();
+    let centre = Location::at_cell(-(1 << 60), 3);
+    let c = Contact {
+        wheel: None,
+        normal: [0., 1., 0.],
+        forward: [1., 0., 0.],
+        normal_load: 6000.,
+        length: 0.3,
+        width: 0.2,
+        dt: 1. / 240.,
+        ..Default::default()
+    };
+    im.note(c, Rolling::default(), centre, 1. / 240., None);
+    im.update(&d.bed.map, |_| Some(tread), |_| DIRT, [0., 1. / 60.], 0.);
+    let [x, z] = texel_of(centre);
+    let t = texel(&im, x, z);
+    assert!(t.height() < -0.005 && t.mark() > 0.47, "{t:?}");
+    assert_eq!(texel(&im, x + 20, z), Texel::default());
+}
+
+#[test]
+fn forces_and_cells_are_identical_with_the_layer_on_or_off() {
+    let run = |on: bool| {
+        let mut d = crate::divide::open(Scenario::ProvingGround, 42);
+        d.set_imprints_enabled(on);
+        for k in 0..240 {
+            d.step(
+                1. / 60.,
+                Controls {
+                    throttle: 0.45,
+                    steer: if k > 120 { 0.7 } else { 0. },
+                    ..Default::default()
+                },
+            );
+        }
+        d
+    };
+    let (a, b) = (run(true), run(false));
+    assert!(a.imprints().len() > 4 && b.imprints().is_empty());
+    assert_eq!(format!("{:?}", a.pose()), format!("{:?}", b.pose()));
+    assert_eq!(
+        format!("{:?}", a.diagnostics()),
+        format!("{:?}", b.diagnostics())
+    );
+    assert_eq!(
+        format!("{:?}", a.truck_momenta()),
+        format!("{:?}", b.truck_momenta())
+    );
+    assert_eq!(a.bed.map.patches.len(), b.bed.map.patches.len());
+    for (p, q) in a.bed.map.patches.iter().zip(&b.bed.map.patches) {
+        assert_eq!(p.key, q.key);
+        assert!(p.data == q.data, "cells differ in {:?}", p.key);
+    }
+}
+
+/// Something flat that presses with 20 kPa.
+struct Weight {
+    at: Location,
+    shape: Underside,
+    area: f64,
+}
+impl crate::Guest for Weight {
+    fn at(&self) -> Location {
+        self.at
+    }
+    fn meet(&mut self, ground: &mut dyn Ground, origin: Location, dt: f64) {
+        let load = 2e4 * self.area;
+        ground.apply_shape(
+            Contact {
+                point: self.at.relative_to(origin),
+                normal: [0., 1., 0.],
+                forward: [0., 0., 1.],
+                impulse: [0., -load * dt, 0.],
+                normal_load: load,
+                pressure: 2e4,
+                length: self.area.sqrt(),
+                width: self.area.sqrt(),
+                dt,
+                ..Default::default()
+            },
+            &self.shape,
+        );
+    }
+}
+
+/// Height of the triangle of a mesh below a place, metres.
+fn drawn(mesh: &Mesh, at: Location) -> f64 {
+    let [x, _, z] = at.relative_to(mesh.anchor);
+    mesh.triangles()
+        .iter()
+        .find_map(|t| {
+            let [a, b, c] = t.map(|v| v.position.map(f64::from));
+            let side =
+                |p: [f64; 3], q: [f64; 3]| (q[0] - p[0]) * (z - p[2]) - (q[2] - p[2]) * (x - p[0]);
+            let all = (b[0] - a[0]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[0] - a[0]);
+            let [u, v, w] = [side(b, c), side(c, a), side(a, b)].map(|s| s / all);
+            (all != 0. && u >= -1e-9 && v >= -1e-9 && w >= -1e-9)
+                .then(|| u * a[1] + v * b[1] + w * c[1])
+        })
+        .expect("the mesh covers it")
+        + mesh.anchor.local[1]
+}
+/// A picture adds a print to its mesh, and that has other points near its middle
+/// than farther out. Both must show the bottom of the hole where the shape stood,
+/// and the same ground around it as whoever adds the print to a sample.
+#[test]
+fn the_print_of_a_shape_adds_up_to_it_in_a_picture_near_and_far() {
+    // As long and wide as a boot, across the cells.
+    let (length, width) = (0.3, 0.11);
+    let mut found = vec![];
+    for (offset, density) in [(0., 250.), (0.03, 180.), (0.06, 250.), (0.1, 180.)] {
+        let snow = move |_: [f64; 2]| crate::Column {
+            snow_depth: 0.4,
+            snow_density: density,
+            ..Default::default()
+        };
+        let mut w = Domain::new_empty(snow);
+        let start = Location::new(offset, 0., 0.7 * offset);
+        let level = w.sample(start).height;
+        let mut weight = Weight {
+            at: start,
+            shape: Underside::block(length, width),
+            area: length * width,
+        };
+        for _ in 0..40 {
+            // It stands on the lowest ground there is.
+            let map = &w.bed.map;
+            let cells = map
+                .patches
+                .iter()
+                .chain(&map.leaves)
+                .flat_map(|t| t.data.iter());
+            weight.at.local[1] = cells.map(|c| c.env.water.bed).fold(level, f64::min);
+            w.step_among(1. / 60., Controls::default(), None, &mut [&mut weight]);
+        }
+        let bottom = weight.at.local[1];
+        w.step_empty(1. / 60., start);
+        assert!(!w.bed.map.leaves.is_empty(), "there are no finer cells");
+        let (mut near, mut far) = (Mesh::default(), Mesh::default());
+        w.mesh(start, 60., 2, &mut near);
+        w.mesh(start.translated([6., 0., 0.]), 60., 2, &mut far);
+        // How far each picture is off from the bottom, and from a sample anywhere.
+        let (mut floor, mut around) = ([0_f64; 2], [0_f64; 2]);
+        for i in -30..=30 {
+            for ahead in [-0.09, -0.02, 0.05, 0.11] {
+                let aside = 0.01 * f64::from(i);
+                let at = start.translated([aside, 0., ahead]);
+                let print = w.imprints().relief(at);
+                let sample = w.sample(at).height + print;
+                for (k, mesh) in [&near, &far].into_iter().enumerate() {
+                    let h = drawn(mesh, at) + print;
+                    around[k] = around[k].max((h - sample).abs());
+                    if aside.abs() < 0.5 * width - 0.02 {
+                        floor[k] = floor[k].max((h - bottom).abs());
+                    }
+                }
+            }
+        }
+        eprintln!("PRINT {offset} m, {density} kg/m3, {:.3} m deep: near off by {:.4} m on the floor and {:.4} m around, far by {:.4} and {:.4} m",
+            level-bottom,floor[0],around[0],floor[1],around[1]);
+        found.push((floor, around));
+    }
+    for (floor, around) in found {
+        assert!(
+            floor[0] < 0.02 && around[0] < 0.02,
+            "near: {} m on the floor, {} m around it",
+            floor[0],
+            around[0]
+        );
+        // Out there a triangle spans cells of which one is in the hole, and misses
+        // what the print was measured from. A gap: 37 mm on the floor, 64 mm beside it.
+        assert!(
+            floor[1] < 0.045 && around[1] < 0.07,
+            "far: {} m on the floor, {} m around it",
+            floor[1],
+            around[1]
+        );
+    }
+}
+
+/// Time and memory on open ground: driving, standing, and with the pickup gone.
+#[test]
+#[ignore = "timing; run alone with --ignored --nocapture"]
+fn cost_while_driving_and_at_rest() {
+    let mut d = crate::divide::open(Scenario::ProvingGround, 42);
+    let mut part = |name: &str, steps: usize, controls: &dyn Fn(usize) -> Controls| {
+        let (spent, bytes, mut way) = (d.imprints().spent, d.imprints().bytes(), 0.);
+        for k in 0..steps {
+            d.step(1. / 60., controls(k));
+            way += d.diagnostics().speed / 60.;
+        }
+        let im = d.imprints();
+        let grown = im.bytes() - bytes;
+        eprintln!(
+            "{name}: {:.1} us per tick, {way:.0} m, {} cells in {} tiles, {:.1} kB per m",
+            (im.spent - spent).as_secs_f64() * 1e6 / steps as f64,
+            im.store.held,
+            im.len(),
+            grown as f64 / 1e3 / way.max(1.)
+        );
+    };
+    let turning = |k: usize| Controls {
+        throttle: 0.45,
+        steer: [0., 0.6, 0., -0.6][k / 150 % 4],
+        ..Default::default()
+    };
+    part("driving", 1200, &turning);
+    part("braking", 240, &|_| Controls {
+        brake: true,
+        ..Default::default()
+    });
+    part("standing", 600, &|_| Controls {
+        brake: true,
+        ..Default::default()
+    });
+    // A boot and a crate that go down by a millimetre in every tick.
+    for (name, length, width) in [("sole", 0.29, 0.1), ("crate", 1., 1.)] {
+        let (spent, steps) = (d.imprints().spent, 60);
+        let start = d.pose().position.translated([3., 0., 0.]);
+        let mut weight = Weight {
+            at: start,
+            shape: Underside::block(length, width),
+            area: length * width,
+        };
+        weight.at.local[1] = d.sample(start).height;
+        for _ in 0..steps {
+            weight.at.local[1] -= 1e-3;
+            d.step_among(
+                1. / 60.,
+                Controls {
+                    brake: true,
+                    ..Default::default()
+                },
+                None,
+                &mut [&mut weight],
+            );
+        }
+        eprintln!(
+            "{name}: {:.1} us per tick",
+            (d.imprints().spent - spent).as_secs_f64() * 1e6 / steps as f64
+        );
+    }
+    // The same store without anything that presses on it.
+    let mut im = std::mem::take(&mut d.bed.map.imprints);
+    im.tracks.clear();
+    let start = std::time::Instant::now();
+    for _ in 0..1000 {
+        im.update(&d.bed.map, |_| None, |_| DIRT, [1e3, 1. / 60.], 0.);
+    }
+    eprintln!(
+        "nothing near: {:.2} us per tick, {} waiting",
+        start.elapsed().as_secs_f64() * 1e3,
+        im.store.waiting()
+    );
+}

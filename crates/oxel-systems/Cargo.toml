@@ -1,0 +1,24 @@
+[package]
+name = "oxel-systems"
+description = "Systems that own their state and share it through ports and inboxes, each at its own step"
+version = "0.2.0"
+edition = "2024"
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+rayon.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix.workspace = true
+
+# The lake of the tests moves water with the face law of the engine.
+[dev-dependencies]
+oxel-hydro.workspace = true
+
+# The laws here use the maths of the standard library and time themselves against
+# the clock. Only the crates of the engine promise equal bits on every platform.
+[lints.clippy]
+disallowed_methods = "allow"
+disallowed_types = "allow"

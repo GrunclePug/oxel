@@ -1,0 +1,1831 @@
+//! Rigid-body exchange with the same mineral and liquid columns used by
+//! the finite-volume solver. Positions presented to the rig are frame-local.
+use crate::{
+    atlas::{
+        add,
+        leaf::{Split, Spot},
+        Atlas, CellMask, Key,
+    },
+    debris::Debris,
+    ground::GroundCell,
+    murk::Murk,
+    Diagnostics, Location, Material, CELL,
+};
+use oxel_hydro::{self as water, Column, Sheet, SplashDomain, Spray, WaterDomain, WheelMemory};
+use oxel_soil::native::{
+    snow::{Press, Snow},
+    Layer, Load, Strength,
+};
+use oxel_systems::{
+    ground::{self, Contact, Ground, Immersion, Reaction},
+    skin::Skin,
+    Body, Froth, Push, GRAVITY,
+};
+use oxel_vehicle::{self as rig, Road, Rolling, Tread};
+
+/// Snow that slipping lugs carry off, for a depth in m of snow too loose to carry them.
+/// They press with so many Pa on a share of the cell. They only polish what does. Melt water stays in the cell.
+fn take_snow(
+    cell: &mut crate::ground::GroundCell,
+    depth: f64,
+    [pressure, covered]: [f64; 2],
+    area: f64,
+    now: f64,
+) -> rig::Cargo {
+    let density = cell.density();
+    let snow = cell.env.snow(now);
+    let loose = (1. - snow.carries(covered) / pressure).max(0.);
+    let ice = cell.lift_snow(depth * loose / cell.env.snow_depth);
+    if ice <= 0. {
+        return Default::default();
+    }
+    rig::Cargo {
+        snow_kg: ice * 1000. * area,
+        snow_density: density,
+        snow_temperature: snow.temperature,
+        snow_bond: snow.bond,
+        snow_grain: snow.grain,
+        ..Default::default()
+    }
+}
+
+/// Integrate force and area separately so normalizing to local pressure
+/// retains real differences in stress between tread blocks and grooves.
+/// The key counts cells of the pitch that the footprint has.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Bearing {
+    key: Key,
+    share: f64,
+    area: f64,
+}
+
+/// Thickness in m of the sheet of soil that slips along under a tread: 0.11 of the
+/// radius, from the depth of a wheel of 13 cm in sand after each part of half a turn on
+/// the spot (Sullivan and others 2011).
+const SHEET: f64 = 0.05;
+
+/// Share of its voids that a tread has thrown empty. It has `void` m of them per m of its
+/// way, and they fill again with the snow that the wheel comes over, `packed` m high under
+/// the tyre. A wheel that moves off keeps its tread full, and one on the spot throws itself
+/// clean.
+fn thrown_empty(c: &Contact, tread_speed: f64, void: f64, packed: f64) -> f64 {
+    let spun = (tread_speed - c.hub_speed).abs() * void;
+    (1. - c.hub_speed.abs() * packed / spun.max(1e-6)).max(0.)
+}
+
+/// Reach in m of the ridge beside a load. What has found no room by then stays there.
+const SHOULDER: f64 = 1.;
+
+/// Loose m³ that a load presses out of a cell at `point` to its side.
+struct Shove {
+    soil: [f64; 4],
+    moisture: f64,
+    from: [f64; 3],
+    point: Location,
+    /// Half the width of the load in m, the way out from its middle and the slope at
+    /// which the soil lies.
+    half: f64,
+    away: [f64; 2],
+    slope: f64,
+}
+
+/// Ground that slipping lugs have dragged out from under one strip of a tyre,
+/// loose m³ and kg. The labels say where it came from, against the middle of
+/// the patch and weighted by the volume and the mass.
+#[derive(Clone, Copy, Default)]
+struct Spoil {
+    soil: [f64; 4],
+    wet: f64,
+    from: [f64; 3],
+    snow: rig::Cargo,
+    drift: [f64; 2],
+}
+impl Spoil {
+    fn volume(&self) -> f64 {
+        self.soil.iter().sum::<f64>() + self.snow_volume()
+    }
+    fn snow_volume(&self) -> f64 {
+        if self.snow.snow_kg > 0. {
+            self.snow.snow_kg / self.snow.snow_density
+        } else {
+            0.
+        }
+    }
+    /// What was cut out of the snow lies as crumbs without bonds between them.
+    fn crumbs(&self) -> Snow {
+        let s = &self.snow;
+        Snow {
+            swe: 1e-3 * s.snow_kg,
+            depth: self.snow_volume(),
+            temperature: s.snow_temperature,
+            grain: s.snow_grain,
+            ..Default::default()
+        }
+    }
+    /// Split this share of it off.
+    fn part(&mut self, share: f64) -> Self {
+        let cut = |s: &mut Self, f: f64| {
+            for v in s.soil.iter_mut().chain(&mut s.from).chain(&mut s.drift) {
+                *v *= f;
+            }
+            s.wet *= f;
+            s.snow.snow_kg *= f;
+        };
+        let mut part = *self;
+        cut(&mut part, share);
+        cut(self, 1. - share);
+        part
+    }
+    fn add_snow(&mut self, more: &rig::Cargo) {
+        let (a, b) = (self.snow.snow_kg, more.snow_kg);
+        if b <= 0. {
+            return;
+        }
+        let volume = self.snow_volume() + b / more.snow_density;
+        let mean = |old: f64, new: f64| (a * old + b * new) / (a + b);
+        self.snow.snow_temperature = mean(self.snow.snow_temperature, more.snow_temperature);
+        self.snow.snow_bond = mean(self.snow.snow_bond, more.snow_bond);
+        self.snow.snow_grain = mean(self.snow.snow_grain, more.snow_grain);
+        self.snow.snow_kg = a + b;
+        self.snow.snow_density = (a + b) / volume;
+    }
+}
+
+pub struct Coupling {
+    pub map: Atlas,
+    pub origin: Location,
+    pub trace: Diagnostics,
+    pub debris: Debris,
+    /// Share of the time to the next shot of a tool that blasts.
+    pub(crate) shots: f64,
+    /// Air and silt under water.
+    pub murk: Murk,
+    /// Foam on the water, and the fine air below that feeds it.
+    pub foam: oxel_sea::foam::Foam,
+    /// Waves on their way over open water. The cells of `map` do not know of them.
+    pub swell: oxel_sea::swell::Swell,
+    pub pressure: crate::pressure::Prediction,
+    pub(crate) memory: [WheelMemory; 11],
+    hull: usize,
+    /// Mechanical time elapsed within one finite-volume tick, in seconds.
+    pub elapsed: f64,
+    footprint: Vec<Bearing>,
+    /// How finely the ground under the latest footprint is split.
+    grid: Split,
+    /// The squares of cells that a footprint reaches, row by row.
+    reached: Vec<Bearing>,
+    /// Leaves that the latest contact changed, by sheet.
+    worked: Vec<usize>,
+    spoils: Vec<Spoil>,
+    /// Whether whoever meets the ground now has water around.
+    pub(crate) wet_near: bool,
+    pub(crate) skins: crate::skin::Skins,
+}
+
+impl Coupling {
+    pub fn new(map: Atlas, origin: Location) -> Self {
+        Self {
+            map,
+            origin,
+            trace: Diagnostics::default(),
+            memory: Default::default(),
+            pressure: Default::default(),
+            hull: 0,
+            elapsed: 0.,
+            footprint: Vec::with_capacity(32),
+            grid: Split(0),
+            reached: Vec::new(),
+            worked: Vec::new(),
+            spoils: Vec::new(),
+            debris: Default::default(),
+            shots: 0.,
+            murk: Default::default(),
+            foam: Default::default(),
+            swell: Default::default(),
+            wet_near: false,
+            skins: Default::default(),
+        }
+    }
+    pub fn clear_immersion(&mut self) {
+        self.memory = Default::default();
+        self.pressure = Default::default();
+        self.trace.displaced_m3 = 0.;
+        self.hull = 0;
+        for t in &mut self.map.patches {
+            if !t.active {
+                continue;
+            }
+            t.contacted = false;
+            let mut changed = CellMask::default();
+            for (i, c) in t.data.iter_mut().enumerate() {
+                if c.env.displacement != 0. {
+                    changed.mark_block(i, t.level);
+                }
+                c.env.displacement = 0.;
+                c.env.displacement_level_m = None;
+                c.env.previous_displacement = 0.;
+            }
+            if changed.any() {
+                t.touch_cells(self.map.serial, changed);
+            }
+        }
+    }
+    /// Clear the water held back by last tick's bodies before a project's
+    /// own vehicles report their contacts.
+    pub fn begin_guests(&mut self) {
+        self.debris.emission_offset = 0.;
+        self.begin_pass();
+    }
+    /// Whether there is water near a tile.
+    pub(crate) fn wet_around(&self, key: Key) -> bool {
+        // Many bodies ask, each for its own place, and a land has thousands of tiles.
+        (-3..=3).any(|x| {
+            (-3..=3).any(|z| {
+                self.map
+                    .ids
+                    .get(&add(key, x, z))
+                    .map(|&i| &self.map.patches[i])
+                    .is_some_and(|t| t.active && t.wet)
+            })
+        })
+    }
+    fn begin_pass(&mut self) {
+        self.hull = 0;
+        self.trace.displaced_m3 = 0.;
+        self.wet_near = self.wet_around(self.map.driver);
+        let Atlas {
+            patches,
+            floats,
+            serial,
+            ..
+        } = &mut self.map;
+        for t in patches {
+            if !std::mem::take(&mut t.contacted) {
+                continue;
+            }
+            let mut changed = CellMask::default();
+            for i in 0..t.data.len() {
+                let c = &t.data[i].env;
+                let held = [c.displacement, c.previous_displacement];
+                if held == [0.; 2] {
+                    continue;
+                }
+                // What floats stays where its own turn has put it.
+                let float = if t.level == 0 {
+                    floats.at([
+                        t.key[0] * 16 + (i as i128 & 15),
+                        t.key[1] * 16 + (i as i128 >> 4),
+                    ])
+                } else {
+                    None
+                };
+                let depth = float.map_or(0., |f| f.depth);
+                if held == [depth; 2] {
+                    continue;
+                }
+                changed.mark_block(i, t.level);
+                let c = &mut t.data[i].env;
+                c.begin_contact();
+                c.displacement = depth;
+                c.displacement_level_m = float.map(|f| f.level);
+            }
+            t.contacted = t
+                .data
+                .iter()
+                .any(|c| c.env.displacement != 0. || c.env.previous_displacement != 0.);
+            if changed.any() {
+                t.touch_water(*serial, changed);
+            }
+        }
+    }
+    /// Get finer cells for a contact with loose ground, and for as much around
+    /// it as it pushes up. Firm ground has nothing finer to show.
+    fn split_ground(&mut self, c: &Contact, centre: Location, [fx, fz]: [f64; 2]) {
+        let half = [0.5 * c.width, 0.5 * c.length];
+        let (mut loose, mut kneaded) = (false, false);
+        for [u, v] in [[0., 0.], [1., 1.], [1., -1.], [-1., 1.], [-1., -1.]] {
+            let (a, b) = (u * half[0], v * half[1]);
+            let ground = self.map.full(
+                centre
+                    .translated([a * fz + b * fx, 0., b * fz - a * fx])
+                    .cell,
+            );
+            loose |= ground.layer.loose_depth() > 0. || ground.env.snow_depth > 0.;
+            // Mud with full pores runs back under a wheel. How fast it does still
+            // depends on the width of the cells, and in finer ones a truck bogs down
+            // where it should get through.
+            kneaded |= c.wheel.is_some() && ground.env.snow_depth <= 0. && ground.is_soaked();
+        }
+        self.grid = if loose && !kneaded {
+            self.map.split
+        } else {
+            Split(0)
+        };
+        if self.grid.0 == 0 {
+            return;
+        }
+        // The berm is as wide as half the contact and needs room to slide.
+        let around = [2. * half[0] + 0.1, half[1] + 0.1];
+        let split = self.map.split;
+        self.map.refine(split.under(centre, around, [fx, fz]));
+    }
+    fn spot(&self, key: Key) -> Option<Spot> {
+        self.map.spot_in(self.grid, key)
+    }
+    /// The cell at a place, as fine as the footprint.
+    fn spot_at(&self, p: Location) -> Option<Spot> {
+        self.spot(self.grid.at(p))
+    }
+    /// A moving tread integrates to one normal load, with first moment at the
+    /// contact centre. Quadrature is bilinearly distributed to four centres.
+    fn stencil(&mut self, c: &Contact, wheel: &Rolling, tread: Option<&Tread>) -> [f64; 2] {
+        /// Samples along each side of a footprint, at most.
+        const BINS: f64 = 12.;
+        let d = c.forward[0].hypot(c.forward[2]);
+        let (fx, fz) = if d > 1e-12 {
+            (c.forward[0] / d, c.forward[2] / d)
+        } else {
+            (0., 1.)
+        };
+        let centre = self.origin.translated(c.point);
+        self.split_ground(c, centre, [fx, fz]);
+        let (grid, pitch) = (self.grid, self.grid.pitch());
+        let reach = (0.5 * c.width.hypot(c.length) / pitch).ceil() as i128 + 2;
+        let wide = 2 * reach + 1;
+        let first = grid.at(centre).map(|k| k - reach);
+        let reached = &mut self.reached;
+        reached.clear();
+        reached.resize((wide * wide) as usize, Bearing::default());
+        // A sample of a wide footprint stands for several cells.
+        let [across, along] = [c.width, c.length].map(|v| (v / BINS / pitch).ceil().max(1.));
+        let part = 1. / (across * along);
+        let step = [c.width, c.length].map(|v| v / BINS);
+        wheel.footprint(c, pitch, tread, |a, b, share, area| {
+            for n in 0..(across * along) as usize {
+                let (i, j) = (n % across as usize, n / across as usize);
+                let a = a + if across > 1. {
+                    ((i as f64 + 0.5) / across - 0.5) * step[0]
+                } else {
+                    0.
+                };
+                let b = b + if along > 1. {
+                    ((j as f64 + 0.5) / along - 0.5) * step[1]
+                } else {
+                    0.
+                };
+                let p = centre.translated([
+                    a * fz + b * fx - pitch / 2.,
+                    0.,
+                    b * fz - a * fx - pitch / 2.,
+                ]);
+                let k = grid.at(p);
+                let inside = |axis: usize| {
+                    let sub = (k[axis] - (p.cell[axis] << grid.0)) as f64;
+                    (p.local[2 * axis] - sub * pitch) / pitch
+                };
+                let (x, z) = (inside(0), inside(1));
+                for (dx, dz, u) in [
+                    (0, 0, (1. - x) * (1. - z)),
+                    (1, 0, x * (1. - z)),
+                    (0, 1, (1. - x) * z),
+                    (1, 1, x * z),
+                ] {
+                    if u <= 0. {
+                        continue;
+                    }
+                    let key = add(k, dx, dz);
+                    let v = &mut reached[(key[0] - first[0] + wide * (key[1] - first[1])) as usize];
+                    v.key = key;
+                    v.share += u * share * part;
+                    v.area += u * area * part;
+                }
+            }
+        });
+        self.footprint.clear();
+        self.footprint
+            .extend(reached.iter().filter(|v| v.area > 0. || v.share > 0.));
+        [fz, -fx]
+    }
+    /// Bring the leaves under the footprint up to date before they change.
+    fn open_ground(&mut self) {
+        self.worked.clear();
+        if self.grid.0 == 0 {
+            return;
+        }
+        for n in 0..self.footprint.len() {
+            let Some(spot) = self.map.spot(self.footprint[n].key) else {
+                continue;
+            };
+            self.use_sheet(spot.sheet);
+        }
+    }
+    fn use_sheet(&mut self, sheet: usize) {
+        let first = self.map.patches.len();
+        if sheet < first || self.worked.contains(&sheet) {
+            return;
+        }
+        self.map.hand_down(sheet - first);
+        self.worked.push(sheet);
+    }
+    fn close_ground(&mut self) {
+        for n in 0..self.worked.len() {
+            self.map.close(self.worked[n]);
+        }
+        self.worked.clear();
+    }
+}
+
+impl Coupling {
+    /// How far to the right in m a cell sends what it lets go past the edge of a tyre on
+    /// the side `to`, 1 or -1. The cell lies `side` m from the middle of a tyre `half` as
+    /// wide. From the edge it lands beside it, and from the middle farther out, which
+    /// cells as wide as a third of the tyre cannot show.
+    fn past(&self, to: f64, [side, half]: [f64; 2]) -> f64 {
+        let out = if self.grid.0 == 0 {
+            CELL
+        } else {
+            0.5 * CELL + (half - to * side).max(0.5 * self.grid.pitch())
+        };
+        to * (half + out) - side
+    }
+    /// Push snow from a cell into the snow past both edges of the tyre, each part to the
+    /// nearer one. The cell lies `side` m from the middle of a tyre `half` as wide.
+    fn squeeze_aside(
+        &mut self,
+        point: Location,
+        axle: [f64; 2],
+        [side, half]: [f64; 2],
+        snow: rig::Cargo,
+    ) {
+        let now = self.map.now + self.elapsed;
+        let serial = self.map.serial;
+        let right = (0.5 + side / self.grid.pitch()).clamp(0., 1.);
+        for (part, to) in [(right, 1.), (1. - right, -1.)] {
+            if part <= 0. {
+                continue;
+            }
+            let offset = self.past(to, [side, half]);
+            let dest = point.translated([offset * axle[0], 0., offset * axle[1]]);
+            let Some(Spot { sheet: t, cell: i }) =
+                self.spot_at(dest).or_else(|| self.spot_at(point))
+            else {
+                continue;
+            };
+            self.use_sheet(t);
+            let tile = self.map.sheet_mut(t);
+            let area = tile.area();
+            let travel = tile.point(i).relative_to(point);
+            let cell = &mut tile.data[i];
+            let depth = cell.env.snow_depth;
+            crate::cargo::deposit_snow(
+                cell,
+                &rig::Cargo {
+                    snow_kg: part * snow.snow_kg,
+                    ..snow
+                },
+                area,
+                [travel[0], travel[2]],
+                now,
+            );
+            cell.env.squeeze_into(depth, snow.snow_density);
+            cell.sync();
+            let asleep = tile.awake <= 0. || !tile.snow_active;
+            tile.disturb_snow(i);
+            tile.touch_cell(serial, i);
+            tile.awake = 1.;
+            self.map.replan |= asleep;
+        }
+    }
+}
+
+/// Share of the lug height that slipping rubber strips off clean dry sand.
+/// It puts a stalled truck on its sills in about ten seconds of full
+/// wheelspin, as drivers on dunes find.
+const LUG_BITE: f64 = 0.35;
+
+fn plate(s: Strength) -> ground::Strength {
+    ground::Strength {
+        shear_pa: s.shear_pa,
+        shear_length: s.shear_length,
+        sinkage: s.sinkage,
+        rolling: s.rolling,
+    }
+}
+
+impl Coupling {
+    /// The loose soil at a place and the rock under it. None on a road or snow.
+    fn soil(&self, x: f64, z: f64) -> Option<(Layer, [f64; 2])> {
+        let s = self.map.sample(self.origin.translated([x, 0., z]));
+        if matches!(s.dominant(), Material::Asphalt | Material::Snow) {
+            return None;
+        }
+        Some((
+            Layer {
+                bed: s.bedrock,
+                soil: s.soil,
+                moisture: s.moisture,
+                compaction: s.compaction,
+                rut: s.rut,
+                passes: s.passes,
+                ..Default::default()
+            },
+            s.substrate,
+        ))
+    }
+    /// How far down in m the rubber can still push a cell, since it pushes the ground
+    /// no lower than it is itself. The tyre stands on the ground as `height` has it,
+    /// so finer cells are measured from there too and not from their own relief.
+    fn reach(&self, wheel: &Rolling, spot: Spot) -> Option<f64> {
+        let tile = self.map.sheet(spot.sheet);
+        let point = tile.point(spot.cell);
+        let [x, _, z] = point.relative_to(self.origin);
+        let bed = if spot.sheet < self.map.patches.len() {
+            tile.data[spot.cell].env.water.bed
+        } else {
+            self.map.height(point)
+        };
+        wheel.rubber(x, z).map(|y| bed - self.origin.local[1] - y)
+    }
+    /// Lugs that slip over the bed drag it along and out from under the tyre.
+    /// Fast ones fling part of it through the air. The rest slides off them
+    /// where the tyre lifts off the ground, and the wheel sinks into the hole.
+    fn dig(&mut self, c: Contact, wheel: Rolling, axle: [f64; 2]) {
+        if c.wheel.is_none() || c.slip_speed == 0. && wheel.dragged == 0. {
+            return;
+        }
+        let (lug, open) = wheel.tyre.tread();
+        // A nearly unloaded tyre skims over the surface.
+        let load = (c.normal_load / 1000.).min(1.);
+        // Between a shoulder that bears and the middle of the tread the lugs
+        // reach into the ground as well. The other shoulder has its own patch.
+        let half = 0.5 * c.width;
+        let across = (wheel.across + half).max(0.) - (wheel.across - half).min(0.);
+        // The soil between them comes along once it has given way, after the same
+        // displacement that gives the grip. A rolling tyre leaves most of it.
+        let loose = self
+            .strength(c.point[0], c.point[2], c.pressure, c.width)
+            .map_or(1., |s| {
+                -(-wheel.slip.abs() * c.length / s.shear_length.max(1e-4)).exp_m1()
+            });
+        let swept = LUG_BITE * lug * c.slip_speed.abs() * across * c.dt * load * loose;
+        let centre = self.origin.translated(c.point);
+        let mut home = None;
+        // The tread drags soil along that the load has pressed down, until the wheel
+        // sits as deep as it does at this slip. A quarter of the patch is enough, so
+        // it gets there under the front half while it rolls.
+        let pressed = wheel.rut + c.sinkage - wheel.dragged;
+        let near = -(-4. * wheel.tread_speed.abs() * c.dt / c.length.max(CELL)).exp_m1();
+        // It takes a sheet of it along and no faster than that falls out of the way
+        // behind the wheel.
+        let sheet = SHEET
+            * c.slip_speed
+                .abs()
+                .min((GRAVITY * rig::rigid::RADIUS).sqrt())
+            * c.dt
+            / c.length.max(CELL);
+        let footprint = std::mem::take(&mut self.footprint);
+        let mut spoils = std::mem::take(&mut self.spoils);
+        spoils.clear();
+        let now = self.map.now + self.elapsed;
+        for &Bearing {
+            key,
+            share,
+            area: patch,
+        } in &footprint
+        {
+            let Some(Spot { sheet: t, cell: i }) = self.spot(key) else {
+                continue;
+            };
+            let serial = self.map.serial;
+            // What the rubber does not touch stays where it is.
+            let reach = self
+                .reach(&wheel, Spot { sheet: t, cell: i })
+                .map_or(0., |v| v.max(0.));
+            let tile = self.map.sheet_mut(t);
+            let area = tile.area();
+            if home.is_none() {
+                home = Some((t, i));
+                spoils.resize(
+                    (c.width / tile.spacing()).round().max(1.) as usize,
+                    Spoil::default(),
+                );
+            }
+            let from = tile.point(i).relative_to(centre);
+            let cell = &mut tile.data[i];
+            let depth = swept * share.max(0.) / area;
+            let covered = (patch / area).min(1.);
+            let along = if cell.layer.rut >= 0.9 * covered * pressed {
+                near * (covered * (wheel.rut + c.sinkage) - cell.layer.rut.max(covered * pressed))
+                    .max(0.)
+            } else {
+                0.
+            }
+            .min(covered * sheet)
+            .min(covered * reach);
+            let on_snow = cell.env.snow_depth > 0.004;
+            let (soil, dragged, snow) = if on_snow {
+                let covered = patch.min(area);
+                // Snow that has been packed carries the tyre as a whole, or its lugs alone
+                // once the voids between them are empty.
+                let bare = 1.
+                    - open * thrown_empty(&c, wheel.tread_speed, open * lug, cell.env.snow_depth);
+                let lugs = c.normal_load * share / covered / bare;
+                (
+                    [0.; 4],
+                    [0.; 4],
+                    take_snow(cell, depth, [lugs, covered / area], area, now),
+                )
+            } else {
+                (
+                    cell.layer.excavate(depth).map(|v| v * area),
+                    cell.layer.drag(along).map(|v| v * area),
+                    rig::Cargo::default(),
+                )
+            };
+            if soil == [0.; 4] && dragged == [0.; 4] && snow.snow_kg == 0. {
+                continue;
+            }
+            self.trace.dug_m3 += soil.iter().chain(&dragged).sum::<f64>();
+            let (travel, moisture, drift) =
+                (cell.layer.travel, cell.layer.moisture, cell.snow_drift);
+            cell.sync();
+            tile.touch_cell(serial, i);
+            let deep = tile.data[i].env.water.depth > crate::murk::COVERS_M;
+            if on_snow {
+                tile.disturb_snow(i);
+            } else {
+                tile.disturb(i);
+            }
+            self.map.replan |= std::mem::replace(&mut tile.awake, 1.) <= 0.;
+            // What lugs cut loose under water floats off instead of flying.
+            let floats = c.wheel.filter(|_| !on_snow && deep);
+            let soil = floats.map_or(soil, |w| self.murk.cut(w, soil));
+            let (mut soil, snow) = if floats.is_some() {
+                (soil, snow)
+            } else {
+                self.debris.scoop(c.wheel, soil, moisture, snow)
+            };
+            // Only what is between the lugs flies or floats. The rest goes along.
+            for (v, along) in soil.iter_mut().zip(dragged) {
+                *v += along;
+            }
+            let across = (from[0] * axle[0] + from[2] * axle[1]) / c.width + 0.5;
+            let strips = spoils.len();
+            let spoil = &mut spoils[((across * strips as f64).max(0.) as usize).min(strips - 1)];
+            let volume = soil.iter().sum::<f64>();
+            for (sum, v) in spoil.soil.iter_mut().zip(soil) {
+                *sum += v;
+            }
+            spoil.wet += volume * moisture;
+            for (k, sum) in spoil.from.iter_mut().enumerate() {
+                *sum += volume * (travel[k] - if k == 1 { 0. } else { from[k] });
+            }
+            for (k, sum) in spoil.drift.iter_mut().enumerate() {
+                *sum += snow.snow_kg * (drift[k] - from[2 * k]);
+            }
+            spoil.add_snow(&snow);
+        }
+        self.footprint = footprint;
+        for (k, spoil) in spoils.iter().enumerate() {
+            let across = c.width * ((k as f64 + 0.5) / spoils.len() as f64 - 0.5);
+            if let Some(home) = home {
+                self.heap(&c, centre, axle.map(|v| across * v), *spoil, home);
+            }
+        }
+        self.spoils = spoils;
+    }
+    /// Lay down what came out from under a strip of the tyre. From the patch
+    /// outwards it fills the wedge between the ground and the rubber that turns
+    /// away from it, no steeper than it can lie. What finds no room there is
+    /// pushed over the top and falls off where the tyre is as wide as its hub.
+    /// `home` is a cell under the tyre, for a wheel at the end of the ground.
+    fn heap(
+        &mut self,
+        c: &Contact,
+        centre: Location,
+        across: [f64; 2],
+        mut left: Spoil,
+        home: (usize, usize),
+    ) {
+        use rig::rigid::RADIUS;
+        let way = -c.slip_speed.signum();
+        let half = (0.5 * c.length).min(0.95 * RADIUS);
+        let hub = (RADIUS * RADIUS - half * half).sqrt();
+        let step = self.map.sheet(home.0).spacing();
+        let slope = if left.snow.snow_kg > 0. {
+            left.crumbs().rest_slope()
+        } else {
+            self.map.sheet(home.0).data[home.1].layer.rest_slope()
+        };
+        // The rubber is as steep as that here.
+        let steep = RADIUS * slope / (1. + slope * slope).sqrt();
+        // How far behind the hub a place lies, on the level.
+        let level = c.forward[0].hypot(c.forward[2]).max(1e-9);
+        let behind = |at: [f64; 3]| {
+            way * (0..3)
+                .step_by(2)
+                .map(|k| (at[k] - hub * c.normal[k]) * c.forward[k] / level)
+                .sum::<f64>()
+        };
+        let mut out = half + step;
+        while left.volume() > 0. {
+            let near = out.min(steep.max(half));
+            let rises = hub - (RADIUS * RADIUS - near * near).sqrt() + slope * (out - near);
+            let mut offset: [f64; 3] =
+                std::array::from_fn(|k| way * out * c.forward[k] + rises * c.normal[k]);
+            let last = behind(offset) >= RADIUS || out >= 2. * RADIUS;
+            offset[0] += across[0];
+            offset[2] += across[1];
+            let place = centre.translated(offset);
+            out += 0.5 * step;
+            let (t, i) = self.spot_at(place).map_or(home, |s| (s.sheet, s.cell));
+            self.use_sheet(t);
+            let tile = self.map.sheet(t);
+            let room = (place.local[1] - tile.data[i].env.water.bed) * tile.area();
+            let part = if last || room >= left.volume() {
+                std::mem::take(&mut left)
+            } else if room > 0. {
+                left.part(room / left.volume())
+            } else {
+                continue;
+            };
+            self.lay(t, i, centre, part);
+        }
+    }
+    /// Lay down what a load presses out to its side. From the edge of the load on it
+    /// lies no steeper than it can, so the deeper a rut, the further out its ridge.
+    /// Laid any closer it would run back under the load. `middle` is the place in the
+    /// middle of the load and as low as it, and `home` the cell that gave the soil.
+    fn shoulder(&mut self, mut left: Shove, middle: Location, home: Spot) {
+        let serial = self.map.serial;
+        let step = self.grid.pitch();
+        let mut out = left.half + step;
+        loop {
+            let place = middle.translated([
+                out * left.away[0],
+                left.slope * (out - left.half),
+                out * left.away[1],
+            ]);
+            let last = out > left.half + SHOULDER;
+            out += step;
+            let found = self.spot_at(place);
+            let to = found.unwrap_or(home);
+            self.use_sheet(to.sheet);
+            let tile = self.map.sheet_mut(to.sheet);
+            let (area, i) = (tile.area(), to.cell);
+            let volume = left.soil.iter().sum::<f64>();
+            let room = (place.local[1] - tile.data[i].env.water.bed) * area;
+            let share = if last || found.is_none() || room >= volume {
+                1.
+            } else {
+                (room / volume).max(0.)
+            };
+            // Back in the cell that gave it, it would be pressed out again for ever.
+            if share == 0. || to == home && !last {
+                continue;
+            }
+            let delta = tile.point(i).relative_to(left.point);
+            let s = &mut tile.data[i];
+            let from = [
+                left.from[0] + delta[0],
+                left.from[1],
+                left.from[2] + delta[2],
+            ];
+            let thick = s.layer.depth();
+            s.layer.deposit_moist(
+                left.soil.map(|v| v * share),
+                area,
+                [0.; 2],
+                from,
+                left.moisture,
+            );
+            s.sync();
+            let added = s.layer.depth() - thick;
+            let asleep = tile.awake <= 0. || !tile.soil_active;
+            tile.touch_cell(serial, i);
+            tile.disturb(i);
+            tile.heap(i, added);
+            tile.awake = 1.;
+            self.map.replan |= asleep;
+            if share == 1. {
+                return;
+            }
+            left.soil = left.soil.map(|v| v * (1. - share));
+        }
+    }
+    /// Put spoil from around `centre` on a cell.
+    fn lay(&mut self, t: usize, i: usize, centre: Location, spoil: Spoil) {
+        let now = self.map.now + self.elapsed;
+        let serial = self.map.serial;
+        let tile = self.map.sheet_mut(t);
+        let area = tile.area();
+        let at = tile.point(i).relative_to(centre);
+        let mut asleep = std::mem::replace(&mut tile.awake, 1.) <= 0.;
+        let cell = &mut tile.data[i];
+        let volume = spoil.soil.iter().sum::<f64>();
+        if volume > 0. {
+            let travel =
+                std::array::from_fn(|k| spoil.from[k] / volume + if k == 1 { 0. } else { at[k] });
+            cell.layer
+                .deposit_moist(spoil.soil, area, [0.; 2], travel, spoil.wet / volume);
+            cell.sync();
+            asleep |= !tile.soil_active;
+            tile.disturb(i);
+        }
+        if spoil.snow.snow_kg > 0. {
+            let drift = std::array::from_fn(|k| spoil.drift[k] / spoil.snow.snow_kg + at[2 * k]);
+            crate::cargo::deposit_snow(&mut tile.data[i], &spoil.snow, area, drift, now);
+            asleep |= !tile.snow_active;
+            tile.disturb_snow(i);
+        }
+        tile.touch_cell(serial, i);
+        self.map.replan |= asleep;
+    }
+    /// Before the first wheel meets the water in a step.
+    fn begin_wheels(&mut self, dt: f64) {
+        self.debris.emission_offset = self.elapsed + 0.5 * dt;
+        self.elapsed += dt;
+        self.begin_pass();
+    }
+    fn immersion_pass(&mut self, r: Immersion, tread: Option<(&Tread, f64)>) -> Reaction {
+        if r.wheel == Some(0) {
+            self.begin_wheels(r.dt);
+        }
+        let slot = match r.wheel {
+            Some(i) => i,
+            None => {
+                self.hull += 1;
+                self.hull + 3
+            }
+        };
+        if !self.wet_near {
+            self.memory[slot] = Default::default();
+            return Default::default();
+        }
+        let mut memory = std::mem::take(&mut self.memory[slot]);
+        let done = plunge(&r, tread, &mut memory, self);
+        self.memory[slot] = memory;
+        self.book(&r, &done);
+        Reaction {
+            impulse: done.0.impulse,
+            moment: done.0.moment,
+        }
+    }
+    /// Write down what a body did in the water, for all but the water itself.
+    pub(crate) fn book(&mut self, r: &Immersion, (f, air): &Plunge) {
+        if let Some(i) = r.wheel {
+            if let Some(air) = *air {
+                self.murk.turned(i, self.origin, r, air);
+            }
+            if f.rolled_m3 > 0. {
+                self.murk.rolled(i, f.rolled_m3);
+            }
+        }
+        if f.drag_ns > 0. || f.entry_ns > 0. || f.tread_ns > 0. {
+            // A tyre can leave an active wake when the player departs.
+            let p = self.origin.translated(r.position);
+            if let Some((k, _)) = self.map.index(p.cell) {
+                let t = &mut self.map.patches[k];
+                self.map.replan |= t.wake_water();
+            }
+        }
+        let d = &mut self.trace;
+        for (j, v) in d.immersion_impulse_ns.iter_mut().zip(f.impulse) {
+            *j += v;
+        }
+        if f.displaced_m3 > 0. {
+            d.immersed_contacts += 1;
+        }
+        d.displaced_m3 += f.displaced_m3;
+        d.drag_ns += f.drag_ns;
+        d.entry_ns += f.entry_ns;
+        d.water_drag_ns += f.drag_ns + f.tread_ns;
+        d.wet_ns += f.drag_ns + f.entry_ns;
+    }
+}
+
+/// What a body in the water did, and the air that it dragged under if it was in there.
+pub(crate) type Plunge = (water::Reaction, Option<f64>);
+/// Let a wheel or a part of a hull push and throw the water.
+pub(crate) fn plunge(
+    r: &Immersion,
+    tread: Option<(&Tread, f64)>,
+    memory: &mut WheelMemory,
+    pool: &mut impl SplashDomain,
+) -> Plunge {
+    let mut f = if let Some((t, spin)) = tread {
+        let opening = |j: usize, i: usize| {
+            let c = &t.cells[j * t.across + i];
+            f64::from((c.recess_m - c.depth_m).max(0.))
+        };
+        water::immerse_tread(
+            *r,
+            memory,
+            pool,
+            water::TreadSurface {
+                spin,
+                around: t.around,
+                across: t.across,
+                opening: &opening,
+            },
+        )
+    } else {
+        water::immerse(*r, memory, pool)
+    };
+    let air = (f.displaced_m3 > 0.).then_some(f.air_m3);
+    water::part_water(r, memory, pool, &mut f);
+    (f, air)
+}
+
+impl Ground for Coupling {
+    fn rut(&self, x: f64, z: f64) -> f64 {
+        self.map.rut(self.origin.translated([x, 0., z]))
+    }
+    fn height(&self, x: f64, z: f64) -> f64 {
+        self.map.height(self.origin.translated([x, 0., z]))
+    }
+    fn loaded(&self, x: f64, z: f64, pressure: f64, width: f64) -> f64 {
+        let height = |c: &GroundCell| {
+            c.env.water.bed
+                - if c.env.snow_depth > 0.004 {
+                    c.env.snow(self.map.now).sinks(pressure, width)
+                } else {
+                    c.layer.slurry_yield(pressure, width)
+                }
+        };
+        self.map.mix(
+            self.map.weather.as_ref(),
+            self.origin.translated([x, 0., z]),
+            |c, lies| {
+                if lies {
+                    crate::sunk::answer(c, [pressure, width], height)
+                } else {
+                    height(c)
+                }
+            },
+        )
+    }
+    fn sample(&self, x: f64, z: f64) -> ground::Surface {
+        let s = self.map.sample(self.origin.translated([x, 0., z]));
+        ground::Surface {
+            height: s.height,
+            normal: s.normal,
+            material: s.dominant() as u32,
+            moisture: s.moisture,
+            compaction: s.compaction,
+            soil_depth: s.overburden,
+            snow_depth: s.snow,
+            snow_density: s.snow_density,
+            water_depth: s.water,
+            water_velocity: s.flow,
+        }
+    }
+    fn strength(&self, x: f64, z: f64, pressure: f64, width: f64) -> Option<ground::Strength> {
+        let (l, substrate) = self.soil(x, z)?;
+        Some(plate(l.strength_with_bed(pressure, width, substrate)))
+    }
+    fn apply(&mut self, c: Contact) {
+        // What a guest rolls is smooth, unless it says more.
+        let smooth = Rolling {
+            coverage: 1.,
+            tread_speed: c.hub_speed + c.slip_speed,
+            ..Default::default()
+        };
+        self.roll(c, smooth, None);
+    }
+    fn apply_shape(&mut self, c: Contact, shape: &ground::Underside) {
+        let prints =
+            crate::Imprints::note_shape(&mut self.map, c, self.origin.translated(c.point), shape);
+        self.map.imprints.pause(prints);
+        self.apply(c);
+        self.map.imprints.pause(false);
+    }
+    fn stir(&mut self, point: [f64; 3], impulse: [f64; 3]) -> [f64; 3] {
+        let at = self.origin.translated(point);
+        let Some((t, i)) = self
+            .map
+            .index(at.cell)
+            .filter(|_| impulse[0] != 0. || impulse[2] != 0.)
+        else {
+            return [0.; 3];
+        };
+        let tile = &mut self.map.patches[t];
+        let area = tile.area();
+        let [x, z] = tile.data[i].env.add_impulse(area, [impulse[0], impulse[2]]);
+        if x != 0. || z != 0. {
+            tile.stir_cell(self.map.serial, i);
+            tile.wet = true;
+            // What runs off from here goes on when whoever made it has left, in
+            // cells as wide as other waves get. Too little for a wave wakes nobody.
+            let w = &tile.data[i].env.water;
+            if crate::dynamics::carries_wave(w.depth, w.vx.hypot(w.vz), tile.far, || {
+                crate::dynamics::falls(tile, i, |_, _| true)
+            }) {
+                self.map.replan |= tile.rouse();
+            }
+        }
+        [x, 0., z]
+    }
+    fn press(
+        &mut self,
+        who: u64,
+        skin: &Skin,
+        bodies: &[Body],
+        due: &[Push],
+        dt: f64,
+    ) -> Vec<Push> {
+        self.press_skin(crate::skin::Who::Guest(who), skin, bodies, due, dt)
+    }
+    fn breathe(&mut self, at: [f64; 3], velocity: [f64; 3], air_m3: f64, largest_m: f64) {
+        self.murk
+            .breathe(self.origin, at, velocity, air_m3, largest_m);
+    }
+    fn froth(&mut self, from: [f64; 3], to: [f64; 3], radius: f64, froth: Froth) {
+        self.foam.add(
+            self.origin.translated(from),
+            self.origin.translated(to),
+            radius,
+            froth,
+        );
+    }
+    fn waves(&mut self) -> Option<&mut dyn ground::Waves> {
+        Some(&mut self.swell)
+    }
+    fn wave(&self, x: f64, z: f64) -> ground::Wave {
+        if self.swell.is_empty() {
+            return Default::default();
+        }
+        self.swell.at(self.origin.translated([x, 0., z]))
+    }
+    fn peel(&mut self, jet: &ground::Jet) -> [f64; 3] {
+        crate::jet::peel(self, jet)
+    }
+    fn immerse(&mut self, r: Immersion) -> Reaction {
+        self.immersion_pass(r, None)
+    }
+}
+impl Road for Coupling {
+    fn turns(&mut self, vehicle: &rig::Vehicle, dt: f64) {
+        self.debris.raise(
+            &mut self.map,
+            vehicle,
+            self.origin,
+            [self.elapsed + 0.5 * dt, dt],
+            &mut self.trace,
+        );
+    }
+    fn wheels<T: Send>(&self, find: impl Fn(&Self, usize) -> T + Sync) -> [T; 4] {
+        crate::workers::four(|i| crate::sunk::look(|| find(self, i)))
+    }
+    fn wade<T: Send>(
+        &mut self,
+        dt: f64,
+        meet: impl Fn(&mut dyn Road, usize) -> T + Sync,
+    ) -> [T; 4] {
+        self.begin_wheels(dt);
+        crate::wade::all(self, meet)
+    }
+    fn gravel_d50(&self, x: f64, z: f64) -> f64 {
+        let s = self.map.sample(self.origin.translated([x, 0., z]));
+        oxel_soil::native::grading::surface(s.soil).d50
+    }
+    fn mineral_density(&self) -> [f64; 4] {
+        oxel_soil::native::BULK_DENSITY
+    }
+    fn loading(&self, x: f64, z: f64, pressure: f64, width: f64) -> f64 {
+        self.map.bilinear(self.origin.translated([x, 0., z]), |c| {
+            if c.env.snow_depth > 0.004 {
+                c.env.snow(self.map.now).gives(pressure, width)[1]
+            } else {
+                0.
+            }
+        })
+    }
+    fn mineral_fractions(&self, x: f64, z: f64) -> Option<[f64; 4]> {
+        let s = self.map.sample(self.origin.translated([x, 0., z]));
+        Some(if s.snow > 0.004 || s.overburden <= 0. || s.asphalt > 0.5 {
+            [0.; 4]
+        } else {
+            s.material
+        })
+    }
+    fn exchange(&mut self, r: rig::Cargo) -> rig::Cargo {
+        self.cargo(r)
+    }
+    fn bed(&self, x: f64, z: f64, width: f64) -> Option<rig::rigid::bed::Bed> {
+        use rig::rigid::{bed::Bed, PLATE_PRESSURES};
+        let (soil, substrate) = self.soil(x, z)?;
+        // Mud with its pores full runs back behind the wheel. No wheel has been
+        // measured in it here, and the law for solid ground stops a pickup dead.
+        if soil.slurry() > 0.5 {
+            return None;
+        }
+        // The wheel takes the rut into account itself.
+        let first = Layer { passes: 0., ..soil };
+        let plates = PLATE_PRESSURES.map(|p| plate(first.strength_with_bed(p, width, substrate)));
+        Some(Bed {
+            rut: soil.rut,
+            sand: soil.dry_sand(),
+            ..Bed::from_plates(PLATE_PRESSURES, plates)?
+        })
+    }
+    fn roll(&mut self, c: Contact, wheel: Rolling, tread: Option<&Tread>) {
+        // A load that is not a number would spread through the whole bed.
+        let sound = [c.dt, c.normal_load, c.pressure, c.length, c.width]
+            .iter()
+            .chain(&c.point)
+            .chain(&c.impulse)
+            .chain(&c.normal)
+            .chain(&c.forward)
+            .all(|v| v.is_finite());
+        if !sound || c.dt <= 0. || c.normal_load <= 0. {
+            return;
+        }
+        self.map.imprints.note(
+            c,
+            wheel,
+            self.origin.translated(c.point),
+            self.elapsed,
+            tread,
+        );
+        let normal = c
+            .impulse
+            .iter()
+            .zip(c.normal)
+            .map(|(j, n)| j * n)
+            .sum::<f64>();
+        let tangent = [
+            c.impulse[0] - normal * c.normal[0],
+            c.impulse[2] - normal * c.normal[2],
+        ];
+        // Include support from intact rock, pavement, snow and unyielded
+        // soil. Transfer only the resolved moving fraction out of the bed.
+        for k in 0..3 {
+            self.trace.ground_impulse_ns[k] += c.impulse[k];
+            self.trace.ground_normal_ns[k] += normal * c.normal[k];
+        }
+        for j in 0..2 {
+            self.trace.substrate_ns[j] += c.impulse[2 * j];
+        }
+        if c.wheel.is_some() {
+            self.trace.tyre_work_j += c.work;
+            self.trace.dry_contacts += 1;
+            if c.target_sinkage.is_some() {
+                self.trace.dry_ns += tangent[0].hypot(tangent[1]);
+                if self
+                    .map
+                    .full(self.origin.translated(c.point).cell)
+                    .env
+                    .water
+                    .depth
+                    > 0.
+                {
+                    self.trace.wet_contacts += 1;
+                }
+            }
+        }
+        let axle = self.stencil(&c, &wheel, tread);
+        // A hull has no lugs and scrapes as deep as the best of them.
+        let lug = if c.wheel.is_some() {
+            wheel.tyre.tread().0
+        } else {
+            0.028
+        };
+        let centre = self.origin.translated(c.point);
+        self.open_ground();
+        let (serial, now) = (self.map.serial, self.map.now + self.elapsed);
+        let footprint = std::mem::take(&mut self.footprint);
+        for &Bearing {
+            key,
+            share: w,
+            area: patch,
+        } in &footprint
+        {
+            if w <= 0. || patch <= 0. {
+                continue;
+            }
+            let Some(Spot { sheet: t, cell: i }) = self.spot(key) else {
+                continue;
+            };
+            let reach = self.reach(&wheel, Spot { sheet: t, cell: i });
+            let tile = self.map.sheet_mut(t);
+            let area = tile.area();
+            let s = &mut tile.data[i];
+            if s.layer.loose_depth() == 0. && s.env.snow_depth == 0. {
+                continue;
+            }
+            let covered = patch.min(area);
+            let fraction = covered / area;
+            let pressure = c.normal_load * w / covered;
+            let exposure = if c.length > 0. {
+                c.hub_speed.abs() * c.dt / c.length * fraction
+            } else {
+                0.
+            };
+            let mut berm = [0.; 4];
+            let mut aside = rig::Cargo::default();
+            let on_snow = s.env.snow_depth > 0.004;
+            if on_snow {
+                let passes = if c.length > 0. {
+                    c.hub_speed.abs() * c.dt / c.length
+                } else {
+                    0.
+                };
+                let load = Press {
+                    pascals: pressure,
+                    covered: fraction,
+                    width: c.width,
+                    passes,
+                    dt: c.dt,
+                };
+                s.env.press_snow(load, now);
+                // What is left lies under all of the tyre, whose mean pressure squeezes it
+                // out. A single lug only presses its own shape into it.
+                let whole = Press {
+                    pascals: pressure.min(c.pressure),
+                    ..load
+                };
+                let [ice, density] = s.env.squeeze_snow(whole, now);
+                if ice > 0. {
+                    aside = rig::Cargo {
+                        snow_kg: ice * 1000. * area,
+                        snow_density: density,
+                        snow_temperature: s.env.snow_temp_c,
+                        snow_bond: s.env.snow_bond,
+                        snow_grain: s.env.snow_grain_m,
+                        ..Default::default()
+                    };
+                }
+            } else {
+                // Rubber drags a thin cover along. Of a deeper one it takes what
+                // its lugs dig, and the column below stays where it is.
+                let thin = (2. - s.layer.loose_depth() / lug).clamp(0., 1.);
+                let load = Load {
+                    reach,
+                    pressure,
+                    width: c.width,
+                    length: c.length,
+                    exposure,
+                    dt: c.dt,
+                    impulse: tangent.map(|v| v * w * thin),
+                    target_sinkage: c.target_sinkage,
+                };
+                let rut = s.layer.press_covered(
+                    load,
+                    area,
+                    thin * c.slip_speed.hypot(c.lateral_speed),
+                    fraction,
+                );
+                // Whatever rubble lay there is pressed onto the ground, unless its
+                // pores are full. Then a wheel kneads the soil as deep as it is
+                // wide, and it flows.
+                // A cover so thin that the rubber drags it along moves as a whole, however
+                // narrow the strip that touches it, and has its momentum.
+                let kneads = c.wheel.is_some() && s.is_soaked();
+                let deep = if thin > 0. {
+                    f64::INFINITY
+                } else {
+                    tile.rubble.runs(i).max(c.width)
+                };
+                tile.rubble.set(
+                    i,
+                    if kneads {
+                        deep.min(s.layer.depth())
+                    } else {
+                        0.
+                    },
+                );
+                for j in 0..2 {
+                    self.trace.substrate_ns[j] -= rut.mobile_impulse[j];
+                    self.trace.mobile_ns[j] += rut.mobile_impulse[j];
+                }
+                berm = rut.displaced;
+            }
+            let before = s.layer.travel;
+            let moisture = s.layer.moisture;
+            s.sync();
+            tile.touch_cell(serial, i);
+            if on_snow {
+                tile.disturb_snow(i);
+            } else {
+                tile.disturb(i);
+            }
+            let asleep = std::mem::replace(&mut tile.awake, 1.) <= 0.;
+            let (point, slope) = (tile.point(i), tile.data[i].layer.rest_slope());
+            self.map.replan |= asleep;
+            if berm == [0.; 4] && aside.snow_kg == 0. {
+                continue;
+            }
+            let arm = point.relative_to(centre);
+            // Whichever part of a tyre bears, what it presses out goes past the
+            // edge of the tyre.
+            let (middle, half) = if c.wheel.is_some() {
+                (wheel.across, 0.5 * rig::rigid::WIDTH)
+            } else {
+                (0., 0.5 * c.width)
+            };
+            let side = arm[0] * axle[0] + arm[2] * axle[1] + middle;
+            if aside.snow_kg > 0. {
+                self.squeeze_aside(point, axle, [side, half], aside);
+                continue;
+            }
+            let edge = point.translated([-side * axle[0], -arm[1], -side * axle[1]]);
+            let spoil = Shove {
+                soil: berm,
+                moisture,
+                from: before,
+                point,
+                half,
+                away: axle.map(|v| v * side.signum()),
+                slope,
+            };
+            self.shoulder(spoil, edge, Spot { sheet: t, cell: i });
+        }
+        self.footprint = footprint;
+        self.dig(c, wheel, axle);
+        self.close_ground();
+    }
+    fn immerse_tread(&mut self, r: Immersion, tread: &Tread, spin: f64) -> Reaction {
+        self.immersion_pass(r, Some((tread, spin)))
+    }
+    fn oncoming_water(&mut self, r: Immersion) -> [f64; 2] {
+        if self.wet_near {
+            water::oncoming(&r, self)
+        } else {
+            [0.; 2]
+        }
+    }
+    fn finish_immersion(&mut self, vehicle: &rig::Vehicle, dt: f64) -> Reaction {
+        if self.trace.displaced_m3 == 0. {
+            return Reaction::default();
+        }
+        self.pressure
+            .predict(&self.map, self.origin, vehicle.position, dt)
+    }
+}
+impl WaterDomain for Coupling {
+    fn water_cell(&mut self, x: f64, z: f64) -> Option<(&mut Column, f64)> {
+        let at = self.origin.translated([x, 0., z]);
+        let (t, i) = self.map.index(at.cell)?;
+        let tile = &mut self.map.patches[t];
+        let area = tile.area();
+        tile.contacted = true;
+        if tile.data[i].env.water.depth > 0. {
+            self.map.replan |= tile.awake <= 0.;
+            tile.stir_cell(self.map.serial, i);
+            tile.awake = 1.;
+            tile.wet = true;
+        }
+        Some((&mut tile.data[i].env, area))
+    }
+    fn water_lattice(&self) -> Option<[f64; 3]> {
+        Some([CELL * 0.5, CELL * 0.5, CELL])
+    }
+    fn eject(&mut self, drop: Spray) -> bool {
+        self.debris.splash(self.origin, drop)
+    }
+}
+impl SplashDomain for Coupling {
+    fn launch(&mut self, water: Spray, sheet: Sheet) {
+        self.debris.launch(self.origin, water, sheet);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::divide::Scenario;
+    use crate::Domain;
+    #[test]
+    fn water_uses_loaded_recess_at_the_exit_angle() {
+        let lifted = |blocked: bool, phase: f64| {
+            let mut w = crate::divide::open(Scenario::Rollover, 42);
+            let mut tread = w.tread(0).clone();
+            let b = &mut w.bed;
+            for t in &mut b.map.patches {
+                t.wet = true;
+                for c in &mut t.data {
+                    *c = Default::default();
+                    c.env.water.depth = 0.52;
+                }
+            }
+            for (i, c) in tread.cells.iter_mut().enumerate() {
+                c.recess_m = 0.018;
+                c.depth_m = if blocked || i / tread.across >= 12 {
+                    0.018
+                } else {
+                    0.
+                };
+            }
+            let q = Immersion {
+                wheel: Some(0),
+                position: [0., 0.52, 0.],
+                axle: [1., 0., 0.],
+                up: [0., 1., 0.],
+                forward: [0., 0., 1.],
+                dt: 1. / 240.,
+                omega: 12.,
+                radius: 0.44,
+                width: 0.34,
+                lug_height: 0.025,
+                void_fraction: 0.6,
+                ..Default::default()
+            };
+            b.immerse_tread(q, &tread, phase);
+            b.debris.water()
+        };
+        let exit = std::f64::consts::FRAC_PI_2 - 0.08;
+        assert!(lifted(false, exit) > 0.);
+        assert_eq!(lifted(true, exit), 0.);
+        assert_eq!(lifted(false, exit + 1.), 0.);
+    }
+    #[test]
+    fn substep_sees_excluded_water_before_constraints_across_a_patch_edge() {
+        let mut world = crate::divide::open(Scenario::Rollover, 42);
+        let b = &mut world.bed;
+        let dt = 1. / 240.;
+        for (dx, h, d) in [(-1, 0.30, 0.), (0, 0., 0.35)] {
+            let (k, i) = b.map.index(add(b.origin.cell, dx, 0)).unwrap();
+            let t = &mut b.map.patches[k];
+            t.wet = h > 0.;
+            t.contacted = d > 0.;
+            let c = &mut t.data[i];
+            *c = Default::default();
+            c.layer.bed = 1.;
+            c.sync();
+            c.env.water.depth = h;
+            c.env.displacement = d;
+        }
+        b.trace.displaced_m3 = 0.35 * CELL * CELL;
+        let expected = 0.5 * 1000. * 9.81 * 0.30 * 0.30 * CELL * dt;
+        let r = b.finish_immersion(&world.truck, dt);
+        assert!(
+            (r.impulse[0] - expected).abs() < 1e-12,
+            "expected {expected}, got {r:?}"
+        );
+        let arm_z = CELL * 0.5 - world.truck.position[2];
+        let arm_y = 1.10 - world.truck.position[1];
+        assert!((r.moment[1] - arm_z * expected).abs() < 1e-12);
+        assert!((r.moment[2] + arm_y * expected).abs() < 1e-12);
+    }
+    #[test]
+    fn parked_fraction_bounds_both_soil_and_snow_rut_volumes() {
+        let area = CELL * CELL;
+        let pressure = 110000.;
+        let dt = 1. / 240.;
+        for snow in [false, true] {
+            let mut reference = 0.;
+            for scale in [1., 0.5_f64, 0.05] {
+                let mut world = crate::divide::open(Scenario::Rollover, 42);
+                let b = &mut world.bed;
+                for z in -3..=3 {
+                    for x in -3..=3 {
+                        let (t, i) = b.map.index(add(b.origin.cell, x, z)).unwrap();
+                        let s = &mut b.map.patches[t].data[i];
+                        *s = Default::default();
+                        s.layer.soil = [0., 0.6, 0., 0.];
+                        if snow {
+                            s.env.snow_depth = 0.35;
+                            s.env.snow_swe = 0.0525;
+                        }
+                        s.sync();
+                    }
+                }
+                let n = pressure * area * scale;
+                let c = Contact {
+                    point: [CELL / 2., 0., CELL / 2.],
+                    normal: [0., 1., 0.],
+                    forward: [0., 0., 1.],
+                    width: CELL * scale.sqrt(),
+                    length: CELL * scale.sqrt(),
+                    normal_load: n,
+                    pressure,
+                    dt,
+                    impulse: [0., -n * dt, 0.],
+                    target_sinkage: Some(0.025),
+                    ..Default::default()
+                };
+                for tick in 1..=240 {
+                    b.elapsed = tick as f64 * dt;
+                    b.apply(c);
+                }
+                let mut lost = 0.;
+                for z in -3..=3 {
+                    for x in -3..=3 {
+                        let s = b.map.full(add(b.origin.cell, x, z));
+                        lost += if snow {
+                            0.35 - s.env.snow_depth
+                        } else {
+                            s.layer.rut
+                        };
+                    }
+                }
+                if scale == 1. {
+                    reference = lost;
+                    assert!(reference > 0.01);
+                }
+                assert!(
+                    (lost / scale - reference).abs() < 1e-6,
+                    "snow={snow} area={scale}, lost={lost}, reference={reference}"
+                );
+                if !snow {
+                    assert!(
+                        (lost - 0.025 * scale).abs() < 1e-6,
+                        "plate displaced {lost} m in total for {scale} covered"
+                    );
+                }
+            }
+        }
+    }
+    #[test]
+    fn permanent_rut_uses_the_contact_height_lattice() {
+        let mut world = crate::divide::open(Scenario::ProvingGround, 42);
+        let b = &mut world.bed;
+        for z in -2..=2 {
+            for x in -2..=2 {
+                let (t, i) = b.map.index(add(b.origin.cell, x, z)).unwrap();
+                b.map.patches[t].data[i].layer.rut = (3 + x + z * z) as f64 * 0.006;
+            }
+        }
+        for x in [-0.041, 0., CELL / 2., CELL] {
+            let sampled = b.map.sample(b.origin.translated([x, 0., 0.03])).rut;
+            assert!(sampled > 0.);
+            assert!((b.rut(x, 0.03) - sampled).abs() < 1e-12);
+        }
+    }
+    #[test]
+    fn normal_and_tangential_impulses_include_every_support() {
+        let mut world = crate::divide::open(Scenario::Rollover, 42);
+        let b = &mut world.bed;
+        for (i, cover) in [Material::Asphalt, Material::Sand, Material::Snow]
+            .into_iter()
+            .enumerate()
+        {
+            let p = b.origin.translated([CELL / 2., 0., CELL / 2.]);
+            let (t, s) = b.map.index(p.cell).unwrap();
+            let cell = &mut b.map.patches[t].data[s];
+            cell.layer.soil = if cover == Material::Sand {
+                [0., 0.3, 0., 0.]
+            } else {
+                [0.; 4]
+            };
+            if cover == Material::Snow {
+                cell.env.snow_depth = 0.4;
+                cell.env.snow_swe = 0.08;
+            }
+            cell.sync();
+            b.apply(Contact {
+                point: [CELL / 2., 0., CELL / 2.],
+                normal: [0., 0.8, 0.6],
+                impulse: [-5., -16., -12.],
+                normal_load: 4800.,
+                width: 0.05,
+                length: 0.05,
+                dt: 1. / 240.,
+                slip_speed: 3.,
+                ..Default::default()
+            });
+            let n = (i + 1) as f64;
+            assert_eq!(
+                b.trace.ground_impulse_ns,
+                [-5. * n, -16. * n, -12. * n],
+                "{cover:?}"
+            );
+            assert_eq!(b.trace.ground_normal_ns, [0., -16. * n, -12. * n]);
+            for j in 0..2 {
+                assert!(
+                    (b.trace.substrate_ns[j] + b.trace.mobile_ns[j]
+                        - b.trace.ground_impulse_ns[2 * j])
+                        .abs()
+                        < 1e-12
+                );
+            }
+        }
+    }
+    #[test]
+    fn direct_smear_lands_on_a_sloped_surface_instead_of_launching() {
+        let mut world = crate::divide::open(Scenario::Rollover, 42);
+        let b = &mut world.bed;
+        let p = b.origin.translated([0., 0., 0.]);
+        let prior = b.map.full(p.cell);
+        let request = rig::Cargo {
+            contact: true,
+            point: [0., prior.env.water.bed + 0.025, 0.],
+            velocity: [0.2, 0.35, 0.1],
+            mineral_kg: [0., 0.2, 0., 0.],
+            ..Default::default()
+        };
+        let taken = b.cargo(request);
+        assert_eq!(request.mineral_kg, taken.mineral_kg);
+        assert_eq!(b.trace.cargo_impulse_ns, request.velocity.map(|v| 0.2 * v));
+        let deposited = b.map.full(p.cell).layer.soil[1] - prior.layer.soil[1];
+        assert!((deposited * CELL * CELL * oxel_soil::native::BULK_DENSITY[1] - 0.2).abs() < 1e-12);
+        let returned = b.cargo(rig::Cargo {
+            take: true,
+            mineral_kg: [1.; 4],
+            ..request
+        });
+        assert!((returned.mineral_kg[1] - 0.2).abs() < 1e-12);
+        for j in 0..3 {
+            let error =
+                b.trace.cargo_impulse_ns[j] - 0.2 * (request.velocity[j] - returned.velocity[j]);
+            assert!(error.abs() < 1e-12, "{error}");
+        }
+    }
+    #[test]
+    fn tyre_phase_changes_the_impression_without_a_load_or_moment_jump() {
+        let mut w = crate::divide::open(Scenario::ProvingGround, 42);
+        let b = &mut w.bed;
+        let c = Contact {
+            wheel: Some(0),
+            point: [0.07, 0., 1.26],
+            normal: [0., 1., 0.],
+            forward: [0.6, 0., 0.8],
+            width: 0.34,
+            length: 0.26,
+            normal_load: 4200.,
+            ..Default::default()
+        };
+        let mut imprint = |angle: f64, coverage: f64| {
+            b.stencil(
+                &c,
+                &Rolling {
+                    patch_angle: angle,
+                    coverage,
+                    ..Default::default()
+                },
+                None,
+            );
+            let mut moments = [0.; 3];
+            let mut patch_area = 0.;
+            for &Bearing {
+                key: k,
+                share: a,
+                area,
+            } in &b.footprint
+            {
+                patch_area += area;
+                let q = b.grid.centre(k);
+                let [x, _, z] = q.relative_to(b.origin.translated(c.point));
+                moments[0] += a;
+                moments[1] += a * x;
+                moments[2] += a * z;
+            }
+            assert!(
+                (moments[0] - 1.).abs() < 1e-12 && moments[1].hypot(moments[2]) < 1e-12,
+                "{moments:?}"
+            );
+            assert!((patch_area - c.width * c.length).abs() < 1e-12);
+            b.footprint.clone()
+        };
+        let a = imprint(0., 0.);
+        let b = imprint(0.054, 0.);
+        let diff = a
+            .iter()
+            .zip(&b)
+            .map(|(i, j)| {
+                assert_eq!(i.key, j.key);
+                assert_eq!(i.area, j.area);
+                (i.share - j.share).abs()
+            })
+            .sum::<f64>();
+        assert!(diff > 1e-4, "measured angular relief had no effect {diff}");
+        assert_eq!(imprint(0., 1.), imprint(0.054, 1.));
+    }
+    #[test]
+    fn only_the_contacted_filled_lugs_project_onto_the_bed() {
+        let mut w = crate::divide::open(Scenario::ProvingGround, 42);
+        let mut tread = w.tread(0).clone();
+        let c = Contact {
+            wheel: Some(0),
+            point: [0.07, 0., 1.26],
+            normal: [0., 1., 0.],
+            forward: [0., 0., 1.],
+            width: 0.34,
+            length: 0.26,
+            normal_load: 4200.,
+            ..Default::default()
+        };
+        let wheel = Rolling {
+            tyre: rig::TyreKind::AllTerrain,
+            ..Default::default()
+        };
+        let b = &mut w.bed;
+        b.stencil(&c, &wheel, Some(&tread));
+        let dry = b.footprint.clone();
+        for v in &mut tread.cells[..32 * tread.across] {
+            v.depth_m = 0.03;
+        }
+        b.stencil(&c, &wheel, Some(&tread));
+        let diff: f64 = b
+            .footprint
+            .iter()
+            .zip(&dry)
+            .map(|(a, b)| (a.share - b.share).abs())
+            .sum();
+        assert!(diff > 1e-4);
+        let opposite = Rolling {
+            patch_angle: std::f64::consts::PI,
+            ..wheel
+        };
+        b.stencil(&c, &opposite, None);
+        let unloaded = b.footprint.clone();
+        b.stencil(&c, &opposite, Some(&tread));
+        assert_eq!(b.footprint, unloaded);
+    }
+
+    #[test]
+    fn a_grazing_tyre_drags_a_film_of_mud_no_faster_than_it_slips() {
+        // A strip of a thousandth of a millimetre grazed mud that a tyre had dragged along.
+        // That much of it counted as loose then and got all of its momentum, so that a tick
+        // needed ever more steps.
+        let mud = |_: [f64; 2]| crate::Column {
+            soil: [0., 0., 0., 8e-4],
+            moisture: 1.,
+            ..Default::default()
+        };
+        for width in [1e-9, 1e-6, 1e-3, 0.3] {
+            let mut world = Domain::new_box(mud, [[-0.7; 2], [0.7; 2]]);
+            let (b, dt) = (&mut world.bed, 1. / 240.);
+            let mut point = Location::ZERO.relative_to(b.origin);
+            point[1] = b.map.height(Location::ZERO) - b.origin.local[1];
+            // A film that the tyre before has set in motion.
+            let whole = b.map.patches[0].data[0].layer.depth();
+            for t in &mut b.map.patches {
+                for i in 0..t.data.len() {
+                    t.data[i].layer.velocity = [0., 17.];
+                    t.rubble.set(i, whole);
+                }
+            }
+            b.apply(Contact {
+                wheel: Some(0),
+                point,
+                normal: [0., 1., 0.],
+                forward: [0., 0., 1.],
+                impulse: [0., -3000. * dt, 2000. * dt],
+                normal_load: 3000.,
+                pressure: 1e5,
+                slip_speed: 18.,
+                length: 0.2,
+                width,
+                sinkage: 1e-4,
+                dt,
+                ..Default::default()
+            });
+            let map = &b.map;
+            let fastest = map
+                .patches
+                .iter()
+                .chain(&map.leaves)
+                .flat_map(|t| (0..t.data.len()).map(|i| t.rubble_speed(i)))
+                .fold(0., f64::max);
+            assert!(
+                fastest > 0. && fastest < 18.1,
+                "rubble runs at {fastest} m/s under a strip of {width} m"
+            );
+        }
+    }
+    #[test]
+    fn disappearing_film_releases_the_last_hull_footprint() {
+        let mut w = crate::divide::open(Scenario::ProvingGround, 42);
+        let b = &mut w.bed;
+        let p = b.origin.translated([CELL / 2., 0., CELL / 2.]);
+        let (k, i) = b.map.index(p.cell).unwrap();
+        let t = &mut b.map.patches[k];
+        t.data[i].env.water.depth = 1e-6;
+        t.wet = true;
+        b.begin_pass();
+        let (c, _) = b.water_cell(CELL / 2., CELL / 2.).unwrap();
+        c.displacement = 1e-6;
+        // A film can disappear in the sources pass between contacts.
+        c.water.depth = 0.;
+        b.map.patches[k].wet = false;
+        b.begin_pass();
+        assert_eq!(b.map.patches[k].data[i].env.displacement, 0.);
+        b.begin_pass();
+        assert_eq!(b.map.patches[k].data[i].env.previous_displacement, 0.);
+    }
+
+    #[test]
+    fn strength_samples_the_same_pass_count_as_the_load_law() {
+        let mut w = crate::divide::open(Scenario::SandcastleCoast, 42);
+        let b = &mut w.bed;
+        let fit = Layer {
+            soil: [0., 0.5, 0., 0.],
+            passes: 20.,
+            ..Default::default()
+        };
+        for x in 0..2 {
+            for z in 0..2 {
+                let p = b.origin.translated([x as f64 * CELL, 0., z as f64 * CELL]);
+                let (t, i) = b.map.index(p.cell).unwrap();
+                let c = &mut b.map.patches[t].data[i];
+                c.layer = fit;
+                c.sync();
+            }
+        }
+        let expected = fit.strength(100000., 0.34);
+        let actual = b.strength(CELL, CELL, 100000., 0.34).unwrap();
+        assert_eq!(actual.sinkage, expected.sinkage);
+    }
+}

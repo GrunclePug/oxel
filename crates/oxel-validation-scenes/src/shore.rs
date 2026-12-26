@@ -1,0 +1,195 @@
+//! A landing craft runs onto a beach with its engines on. The water lets go of
+//! it while the sand takes over, and a cable pulls it down again.
+use crate::{
+    scene::{Body, Corner, Form, Graph, Scene, Skin, Stand, Triangles, View},
+    tick, ticks,
+};
+use glam::DVec3 as V;
+use oxel_boat::{Boat, Controls, look};
+use oxel_ground::{Column, Controls as Pedals, Domain, Location};
+use std::sync::Arc;
+
+pub const G: f64 = 9.81;
+/// The bed lies at `DEEP` until z = 0 and then rises by one in eight.
+pub const DEEP: f64 = 1.5;
+pub const SLOPE: f64 = 0.125;
+pub const CORNERS: [[f64; 2]; 2] = [[-3.5, -12.6], [3.5, 26.6]];
+pub fn bed(z: f64) -> f64 {
+    (SLOPE * z - DEEP).clamp(-DEEP, 1.6)
+}
+pub fn beach() -> Domain {
+    let ground = |[_, z]: [f64; 2]| Column {
+        height: bed(z),
+        soil: [0., 0.8, 0., 0.],
+        water_level: Some(0.),
+        moisture: 0.3,
+        ..Column::default()
+    };
+    Domain::new_box(
+        Stand::new(ground, CORNERS, -3.).rims(0.6, [[true, true], [true, false]]),
+        CORNERS,
+    )
+}
+/// The boat, its beach, and what the bed got from it.
+pub struct Landing {
+    pub world: Domain,
+    pub boat: Boat,
+    pub mass: f64,
+    /// What the ground gave the boat since the start, up and along the beach, N s.
+    pub got: [f64; 2],
+}
+impl Default for Landing {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl Landing {
+    pub fn new() -> Self {
+        let boat = Boat::landing_craft(Location::new(0., 0., -6.), 0.);
+        let mass = boat.vessel.mass();
+        Self {
+            world: beach(),
+            boat,
+            mass,
+            got: [0.; 2],
+        }
+    }
+    pub fn step(&mut self, throttle: f64) {
+        self.boat.controls = Controls {
+            throttle,
+            ..Controls::default()
+        };
+        let at = self.boat.pose().at;
+        self.world
+            .step_among(tick(), Pedals::default(), Some(at), &mut [&mut self.boat]);
+        let [_, y, z, ..] = self.boat.vessel.borne;
+        let legs: V = self.boat.vessel.drives.iter().map(|d| d.struck[0]).sum();
+        self.got = [
+            self.got[0] + (y + legs.y) * tick(),
+            self.got[1] + (z + legs.z) * tick(),
+        ];
+    }
+    pub fn run(&mut self, seconds: f64, throttle: f64) {
+        (0..ticks(seconds)).for_each(|_| self.step(throttle));
+    }
+    pub fn ahead(&self) -> f64 {
+        self.boat.pose().at.relative_to(Location::ZERO)[2]
+    }
+    pub fn speed(&self) -> f64 {
+        self.boat.pose().velocity.z
+    }
+    /// Share of its weight that the water under it bears.
+    pub fn floats(&self) -> f64 {
+        1e3 * self.boat.vessel.wet.volume / self.mass
+    }
+    /// Shares of the weight on the sand and on the water, with the engines off. It
+    /// still rocks a little, so they are means over some seconds.
+    pub fn shares(&mut self, seconds: f64) -> [f64; 2] {
+        let (from, count, mut water) = (self.bears()[0], f64::from(ticks(seconds)), 0.);
+        for _ in 0..ticks(seconds) {
+            self.step(0.);
+            water += self.floats() / count;
+        }
+        [
+            (self.bears()[0] - from) / (count * tick() * self.mass * G),
+            water,
+        ]
+    }
+    /// What the bed got from it since the start, N s: down, and up the beach.
+    pub fn bears(&self) -> [f64; 2] {
+        let [_, y, z] = self.world.diagnostics().ground_impulse_ns;
+        [-y, z]
+    }
+}
+/// What the lab draws of the boat, as skins.
+pub fn shapes() -> Vec<Option<Form>> {
+    let all = look::shapes();
+    all.iter()
+        .map(|s| {
+            let corner = |c: &look::Corner| Corner {
+                at: c.position,
+                normal: c.normal,
+                colour: c.colour,
+                rough: c.rough,
+                metal: c.metal,
+            };
+            let triangles = Triangles {
+                corners: s.corners.iter().map(corner).collect(),
+                indices: s.triangles.clone(),
+            };
+            // A lid has no colour, so there is nothing to show.
+            (!s.lid).then(|| Form::Skin(Skin(Arc::new(triangles))))
+        })
+        .collect()
+}
+/// Half throttle onto the beach, four seconds of rest, and full astern.
+pub fn landing() -> Scene {
+    let mut it = Landing::new();
+    let forms = shapes();
+    let bodies = move |boat: &Boat| {
+        let part = |p: &look::Part| {
+            Some(Body {
+                form: forms[p.shape].clone()?,
+                at: p.at,
+                turn: p.turn.to_array(),
+            })
+        };
+        look::parts(&boat.pose())
+            .iter()
+            .filter_map(part)
+            .collect::<Vec<_>>()
+    };
+    let first = bodies(&it.boat);
+    let world = std::mem::replace(
+        &mut it.world,
+        Domain::new_empty(|_: [f64; 2]| Column::default()),
+    );
+    let Landing { mut boat, mass, .. } = it;
+    let graph = Graph {
+        axes: ["seconds", "share of the weight on the sand"],
+        measured: vec![vec![]],
+        ours: vec![],
+    };
+    let watch = |boat: &Boat| View {
+        middle: boat.pose().at.translated([0., 0.2, 1.]),
+        range: 15.,
+        yaw: 2.2,
+        pitch: 0.24,
+    };
+    let watch_first = watch(&boat);
+    let mut borne = 0.;
+    let mut scene = Scene::new(
+        world,
+        "A landing craft of 3.2 t runs onto a beach. The orange line is the weight that the water has let go of, the green one what the sand took. Full astern does not get it off.",
+        18.,
+        watch_first,
+        graph,
+        move |world, seen, dt| {
+            let throttle = match seen.time {
+                t if t < 1. => 0.,
+                t if t < 11. => 0.5,
+                t if t < 14. => 0.,
+                _ => -1.,
+            };
+            boat.controls = Controls {
+                throttle,
+                ..Controls::default()
+            };
+            let at = boat.pose().at;
+            world.step_among(dt, Pedals::default(), Some(at), &mut [&mut boat]);
+            let now = -world.diagnostics().ground_impulse_ns[1];
+            // Over a third of a second, or a keel that touches shows as a comb.
+            let share = (now - borne) / (dt * mass * G);
+            borne = now;
+            let last = seen.graph.ours.last().map_or(0., |p| p[1]);
+            seen.graph
+                .ours
+                .push([seen.time, last + (share - last) * (dt / 0.33).min(1.)]);
+            seen.graph.measured[0].push([seen.time, 1. - 1e3 * boat.vessel.wet.volume / mass]);
+            seen.bodies = bodies(&boat);
+            seen.view = watch(&boat);
+        },
+    );
+    scene.play.seen.bodies = first;
+    scene
+}

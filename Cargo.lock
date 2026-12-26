@@ -2242,6 +2242,48 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxel-boat"
+version = "0.2.0"
+dependencies = [
+ "glam 0.33.12",
+ "oxel-divide",
+ "oxel-ground",
+ "oxel-whitewater",
+ "rustfft",
+]
+
+[[package]]
+name = "oxel-bodies"
+version = "0.2.0"
+dependencies = [
+ "oxel-ground",
+ "oxel-hydro",
+ "oxel-systems",
+ "oxel-vehicle",
+ "rapier2d-f64",
+ "rapier3d-f64",
+]
+
+[[package]]
+name = "oxel-bolts"
+version = "0.2.0"
+dependencies = [
+ "glam 0.33.12",
+ "image",
+ "oxel-bodies",
+ "oxel-ground",
+ "oxel-matter",
+ "oxel-systems",
+]
+
+[[package]]
+name = "oxel-burn"
+version = "0.2.0"
+dependencies = [
+ "oxel-systems",
+]
+
+[[package]]
 name = "oxel-character"
 version = "0.164.2"
 dependencies = [
@@ -2255,6 +2297,18 @@ dependencies = [
  "oxel-world",
  "ron",
  "serde",
+]
+
+[[package]]
+name = "oxel-cloth"
+version = "0.2.0"
+dependencies = [
+ "glam 0.33.12",
+ "image",
+ "oxel-bodies",
+ "oxel-ground",
+ "oxel-systems",
+ "rayon",
 ]
 
 [[package]]
@@ -2314,10 +2368,67 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxel-divide"
+version = "0.2.0"
+dependencies = [
+ "oxel-ground",
+ "oxel-soil",
+]
+
+[[package]]
+name = "oxel-drift"
+version = "0.2.0"
+dependencies = [
+ "oxel-ground",
+ "oxel-systems",
+ "oxel-vehicle",
+]
+
+[[package]]
 name = "oxel-experimental"
 version = "0.164.2"
 dependencies = [
  "wgpu",
+]
+
+[[package]]
+name = "oxel-ground"
+version = "0.2.0"
+dependencies = [
+ "glam 0.33.12",
+ "oxel-burn",
+ "oxel-divide",
+ "oxel-hydro",
+ "oxel-sea",
+ "oxel-sky",
+ "oxel-soil",
+ "oxel-systems",
+ "oxel-vehicle",
+ "rayon",
+]
+
+[[package]]
+name = "oxel-ground-render"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "bytemuck",
+ "glam 0.33.12",
+ "half",
+ "image",
+ "oxel-divide",
+ "oxel-ground",
+ "oxel-hydro",
+ "pollster",
+ "wgpu",
+]
+
+[[package]]
+name = "oxel-hydro"
+version = "0.2.0"
+dependencies = [
+ "oxel-soil",
+ "oxel-systems",
 ]
 
 [[package]]
@@ -2329,6 +2440,38 @@ dependencies = [
  "ron",
  "serde",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "oxel-lab"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "bytemuck",
+ "clap",
+ "egui",
+ "egui-wgpu",
+ "egui-winit",
+ "glam 0.33.12",
+ "image",
+ "oxel-boat",
+ "oxel-bodies",
+ "oxel-bolts",
+ "oxel-divide",
+ "oxel-drift",
+ "oxel-ground",
+ "oxel-ground-render",
+ "oxel-planet",
+ "oxel-plants",
+ "oxel-space",
+ "oxel-validation-scenes",
+ "oxel-vehicle",
+ "oxel-walker",
+ "oxel-whitewater",
+ "serde",
+ "serde_json",
+ "wgpu",
+ "winit",
 ]
 
 [[package]]
@@ -2344,6 +2487,10 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
 ]
+
+[[package]]
+name = "oxel-matter"
+version = "0.2.0"
 
 [[package]]
 name = "oxel-nav"
@@ -2393,6 +2540,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxel-planet"
+version = "0.2.0"
+dependencies = [
+ "bytemuck",
+ "glam 0.33.12",
+ "half",
+ "image",
+ "oxel-ground",
+ "oxel-space",
+ "oxel-systems",
+ "rayon",
+]
+
+[[package]]
+name = "oxel-plants"
+version = "0.2.0"
+dependencies = [
+ "glam 0.33.12",
+ "image",
+ "oxel-ground",
+ "oxel-soil",
+ "oxel-systems",
+ "oxel-vehicle",
+ "rayon",
+]
+
+[[package]]
 name = "oxel-quests"
 version = "0.164.2"
 dependencies = [
@@ -2421,6 +2595,50 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "wgpu",
+]
+
+[[package]]
+name = "oxel-sea"
+version = "0.2.0"
+dependencies = [
+ "num-complex",
+ "oxel-hydro",
+ "oxel-systems",
+ "rayon",
+ "rustfft",
+]
+
+[[package]]
+name = "oxel-sky"
+version = "0.2.0"
+dependencies = [
+ "oxel-soil",
+ "oxel-systems",
+ "rayon",
+]
+
+[[package]]
+name = "oxel-soil"
+version = "0.2.0"
+
+[[package]]
+name = "oxel-space"
+version = "0.2.0"
+dependencies = [
+ "glam 0.33.12",
+ "oxel-burn",
+ "oxel-ground",
+ "oxel-sky",
+ "oxel-systems",
+]
+
+[[package]]
+name = "oxel-systems"
+version = "0.2.0"
+dependencies = [
+ "oxel-hydro",
+ "rayon",
+ "rustix 1.1.6",
 ]
 
 [[package]]
@@ -2462,6 +2680,83 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxel-validation"
+version = "0.2.0"
+dependencies = [
+ "glam 0.33.12",
+ "libtest-mimic",
+ "num-complex",
+ "oxel-boat",
+ "oxel-bodies",
+ "oxel-bolts",
+ "oxel-burn",
+ "oxel-cloth",
+ "oxel-drift",
+ "oxel-ground",
+ "oxel-hydro",
+ "oxel-matter",
+ "oxel-planet",
+ "oxel-plants",
+ "oxel-sea",
+ "oxel-sky",
+ "oxel-soil",
+ "oxel-space",
+ "oxel-systems",
+ "oxel-validation-scenes",
+ "oxel-vehicle",
+ "oxel-walker",
+ "oxel-whitewater",
+ "rapier2d-f64",
+ "rayon",
+ "rustfft",
+ "serde_json",
+]
+
+[[package]]
+name = "oxel-validation-scenes"
+version = "0.2.0"
+dependencies = [
+ "glam 0.33.12",
+ "libtest-mimic",
+ "oxel-boat",
+ "oxel-bodies",
+ "oxel-bolts",
+ "oxel-cloth",
+ "oxel-ground",
+ "oxel-hydro",
+ "oxel-matter",
+ "oxel-plants",
+ "oxel-sea",
+ "oxel-soil",
+ "oxel-vehicle",
+ "rayon",
+]
+
+[[package]]
+name = "oxel-vehicle"
+version = "0.2.0"
+dependencies = [
+ "oxel-burn",
+ "oxel-systems",
+]
+
+[[package]]
+name = "oxel-walker"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "bytemuck",
+ "glam 0.33.12",
+ "image",
+ "oxel-ground",
+ "oxel-ground-render",
+ "oxel-hydro",
+ "oxel-systems",
+ "serde_json",
+ "wgpu",
+]
+
+[[package]]
 name = "oxel-water"
 version = "0.164.2"
 dependencies = [
@@ -2479,6 +2774,16 @@ dependencies = [
  "oxel-asset",
  "ron",
  "serde",
+]
+
+[[package]]
+name = "oxel-whitewater"
+version = "0.2.0"
+dependencies = [
+ "image",
+ "oxel-boat",
+ "oxel-ground",
+ "rayon",
 ]
 
 [[package]]
@@ -3354,311 +3659,6 @@ dependencies = [
  "once_cell",
  "rustix 1.1.6",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "terrain"
-version = "0.2.0"
-dependencies = [
- "glam 0.33.12",
- "rayon",
- "terrain-burn",
- "terrain-divide",
- "terrain-hydro",
- "terrain-sea",
- "terrain-sky",
- "terrain-soil",
- "terrain-systems",
- "terrain-vehicle",
-]
-
-[[package]]
-name = "terrain-boat"
-version = "0.2.0"
-dependencies = [
- "glam 0.33.12",
- "rustfft",
- "terrain",
- "terrain-divide",
- "terrain-race",
-]
-
-[[package]]
-name = "terrain-bodies"
-version = "0.2.0"
-dependencies = [
- "rapier2d-f64",
- "rapier3d-f64",
- "terrain",
- "terrain-hydro",
- "terrain-systems",
- "terrain-vehicle",
-]
-
-[[package]]
-name = "terrain-bolts"
-version = "0.2.0"
-dependencies = [
- "glam 0.33.12",
- "image",
- "terrain",
- "terrain-bodies",
- "terrain-matter",
- "terrain-systems",
-]
-
-[[package]]
-name = "terrain-burn"
-version = "0.2.0"
-dependencies = [
- "terrain-systems",
-]
-
-[[package]]
-name = "terrain-cloth"
-version = "0.2.0"
-dependencies = [
- "glam 0.33.12",
- "image",
- "rayon",
- "terrain",
- "terrain-bodies",
- "terrain-systems",
-]
-
-[[package]]
-name = "terrain-divide"
-version = "0.2.0"
-dependencies = [
- "terrain",
- "terrain-soil",
-]
-
-[[package]]
-name = "terrain-drift"
-version = "0.2.0"
-dependencies = [
- "terrain",
- "terrain-systems",
- "terrain-vehicle",
-]
-
-[[package]]
-name = "terrain-hydro"
-version = "0.2.0"
-dependencies = [
- "terrain-soil",
- "terrain-systems",
-]
-
-[[package]]
-name = "terrain-lab"
-version = "0.2.0"
-dependencies = [
- "anyhow",
- "bytemuck",
- "clap",
- "egui",
- "egui-wgpu",
- "egui-winit",
- "glam 0.33.12",
- "image",
- "serde",
- "serde_json",
- "terrain",
- "terrain-boat",
- "terrain-bodies",
- "terrain-bolts",
- "terrain-divide",
- "terrain-drift",
- "terrain-plants",
- "terrain-race",
- "terrain-render",
- "terrain-scenes",
- "terrain-space",
- "terrain-vehicle",
- "terrain-walker",
- "terrain-world",
- "wgpu",
- "winit",
-]
-
-[[package]]
-name = "terrain-matter"
-version = "0.2.0"
-
-[[package]]
-name = "terrain-plants"
-version = "0.2.0"
-dependencies = [
- "glam 0.33.12",
- "image",
- "rayon",
- "terrain",
- "terrain-soil",
- "terrain-systems",
- "terrain-vehicle",
-]
-
-[[package]]
-name = "terrain-race"
-version = "0.2.0"
-dependencies = [
- "image",
- "rayon",
- "terrain",
- "terrain-boat",
-]
-
-[[package]]
-name = "terrain-render"
-version = "0.2.0"
-dependencies = [
- "anyhow",
- "bytemuck",
- "glam 0.33.12",
- "half",
- "image",
- "pollster",
- "terrain",
- "terrain-divide",
- "terrain-hydro",
- "wgpu",
-]
-
-[[package]]
-name = "terrain-rigs"
-version = "0.2.0"
-dependencies = [
- "glam 0.33.12",
- "libtest-mimic",
- "num-complex",
- "rapier2d-f64",
- "rayon",
- "rustfft",
- "serde_json",
- "terrain",
- "terrain-boat",
- "terrain-bodies",
- "terrain-bolts",
- "terrain-burn",
- "terrain-cloth",
- "terrain-drift",
- "terrain-hydro",
- "terrain-matter",
- "terrain-plants",
- "terrain-race",
- "terrain-scenes",
- "terrain-sea",
- "terrain-sky",
- "terrain-soil",
- "terrain-space",
- "terrain-systems",
- "terrain-vehicle",
- "terrain-walker",
- "terrain-world",
-]
-
-[[package]]
-name = "terrain-scenes"
-version = "0.2.0"
-dependencies = [
- "glam 0.33.12",
- "libtest-mimic",
- "rayon",
- "terrain",
- "terrain-boat",
- "terrain-bodies",
- "terrain-bolts",
- "terrain-cloth",
- "terrain-hydro",
- "terrain-matter",
- "terrain-plants",
- "terrain-sea",
- "terrain-soil",
- "terrain-vehicle",
-]
-
-[[package]]
-name = "terrain-sea"
-version = "0.2.0"
-dependencies = [
- "num-complex",
- "rayon",
- "rustfft",
- "terrain-hydro",
- "terrain-systems",
-]
-
-[[package]]
-name = "terrain-sky"
-version = "0.2.0"
-dependencies = [
- "rayon",
- "terrain-soil",
- "terrain-systems",
-]
-
-[[package]]
-name = "terrain-soil"
-version = "0.2.0"
-
-[[package]]
-name = "terrain-space"
-version = "0.2.0"
-dependencies = [
- "glam 0.33.12",
- "terrain",
- "terrain-burn",
- "terrain-sky",
- "terrain-systems",
-]
-
-[[package]]
-name = "terrain-systems"
-version = "0.2.0"
-dependencies = [
- "rayon",
- "rustix 1.1.6",
- "terrain-hydro",
-]
-
-[[package]]
-name = "terrain-vehicle"
-version = "0.2.0"
-dependencies = [
- "terrain-burn",
- "terrain-systems",
-]
-
-[[package]]
-name = "terrain-walker"
-version = "0.2.0"
-dependencies = [
- "anyhow",
- "bytemuck",
- "glam 0.33.12",
- "image",
- "serde_json",
- "terrain",
- "terrain-hydro",
- "terrain-render",
- "terrain-systems",
- "wgpu",
-]
-
-[[package]]
-name = "terrain-world"
-version = "0.2.0"
-dependencies = [
- "bytemuck",
- "glam 0.33.12",
- "half",
- "image",
- "rayon",
- "terrain",
- "terrain-space",
- "terrain-systems",
 ]
 
 [[package]]

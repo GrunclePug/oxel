@@ -49,7 +49,7 @@ sweep:
 	done
 
 build: sweep
-	$(CARGO) build --release --locked
+	$(CARGO) build --release --locked -p oxel-tool -p oxel-demo
 
 .PHONY: build-no-device
 build-no-device: sweep
@@ -58,10 +58,31 @@ build-no-device: sweep
 run: sweep
 	$(CARGO) run --locked -p $(APP) -- $(ARGS)
 
+.PHONY: lab
+lab: sweep
+	$(CARGO) run --profile play --locked -p oxel-lab -- $(ARGS)
+
+# The simulation and the lab on it need optimization and minutes, so they are
+# tested by themselves with `make test-sim`.
+SIM_CRATES = oxel-ground oxel-soil oxel-hydro oxel-sea oxel-whitewater oxel-drift oxel-sky \
+	oxel-plants oxel-matter oxel-systems oxel-bodies oxel-vehicle oxel-boat oxel-walker oxel-cloth \
+	oxel-bolts oxel-burn oxel-planet oxel-space oxel-divide oxel-ground-render oxel-validation \
+	oxel-validation-scenes oxel-lab
+WITHOUT_SIM = $(SIM_CRATES:%=--exclude %)
+
 # The demo enables every engine feature in the full suite. Match that here
 # and filter in nextest so both suites can reuse the same executables.
-ENGINE_TESTS = --workspace --all-features --exclude oxel-demo --exclude 'terrain*'
+ENGINE_TESTS = --workspace --all-features --exclude oxel-demo $(WITHOUT_SIM)
 CLIENT_PACKAGES = package(=oxel-app) | package(=oxel-experimental) | package(=oxel-render) | package(=oxel-tool)
+
+.PHONY: test-sim test-sim-full
+SIM_TESTS = $(CARGO) nextest run --profile sim --cargo-profile play --locked --no-fail-fast $(SIM_CRATES:%=-p %)
+test-sim: sweep
+	$(SIM_TESTS) $(ARGS)
+
+# With the tests that take minutes each.
+test-sim-full: sweep
+	$(SIM_TESTS) --ignore-default-filter $(ARGS)
 
 # Nextest runs each test in its own process. Cargo runs the doctests for each feature set.
 RUN_TESTS = $(CARGO) nextest run --no-fail-fast --retries 0
@@ -81,8 +102,8 @@ test-render: sweep
 test-full: test-modules test-workspace
 
 test-workspace: sweep
-	$(RUN_TESTS) --workspace --exclude 'terrain*' --all-targets --locked
-	$(CARGO) test --workspace --exclude 'terrain*' --doc --locked
+	$(RUN_TESTS) --workspace $(WITHOUT_SIM) --all-targets --locked
+	$(CARGO) test --workspace $(WITHOUT_SIM) --doc --locked
 
 # Workspace builds unify features. Exercise each reduced build in its own Cargo invocation.
 OPTIONAL_CRATES = oxel-asset oxel-inventory oxel-lifeskill oxel-core oxel-world oxel-combat oxel-character oxel-physics oxel-nav oxel-npc
@@ -112,7 +133,7 @@ test-variants: sweep
 	$(RUN_TESTS) -p oxel-app --no-default-features --all-targets --locked
 
 golden: sweep
-	OXEL_BLESS=1 $(CARGO) test --locked --workspace --all-targets
+	OXEL_BLESS=1 $(CARGO) test --locked --workspace $(WITHOUT_SIM) --all-targets
 
 # CI's lavapipe is the reference: copy the images a failed CI run rendered over the goldens.
 golden-ci:
@@ -314,21 +335,3 @@ uninstall:
 # Regenerate the terrain maps in target/terrain-maps/ from the default recipe.
 terrain-maps: sweep
 	$(CARGO) run --locked --release -p oxel-terrain --example maps
-
-# terrain: targets
-# The crates of `terrain` and the game on them (games/terrain-lab/README.md). They
-# need optimization, so they are built and tested apart from the engine.
-.PHONY: terrain-lab play-terrain test-terrain test-terrain-full
-terrain-lab:
-	$(CARGO) build --profile play --locked -p terrain-lab
-
-play-terrain: terrain-lab
-	target/play/terrain-lab $(ARGS)
-
-test-terrain:
-	$(CARGO) nextest run --profile terrain --cargo-profile play --locked --no-fail-fast -p 'terrain*' $(ARGS)
-
-# With the tests that drive for minutes.
-test-terrain-full:
-	$(CARGO) nextest run --profile terrain --cargo-profile play --locked --no-fail-fast -p 'terrain*' --ignore-default-filter
-# end of terrain: targets

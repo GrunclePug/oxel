@@ -1,0 +1,50 @@
+[package]
+name = "oxel-validation"
+description = "Published experiments, rebuilt small and judged against their own numbers"
+version = "0.2.0"
+edition = "2024"
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+glam = { version = "0.33.12", features = ["bytemuck"] }
+num-complex = "0.4.6"
+# For the example of oxel-bodies that rigs/engines measures.
+rapier2d-f64.workspace = true
+rayon.workspace = true
+rustfft = "6.4"
+serde_json.workspace = true
+oxel-bodies.workspace = true
+oxel-ground.workspace = true
+oxel-boat.workspace = true
+oxel-bolts.workspace = true
+oxel-burn.workspace = true
+oxel-cloth.workspace = true
+oxel-drift.workspace = true
+oxel-hydro.workspace = true
+oxel-matter.workspace = true
+oxel-plants.workspace = true
+oxel-whitewater.workspace = true
+oxel-validation-scenes.workspace = true
+oxel-sea.workspace = true
+oxel-sky.workspace = true
+oxel-soil.workspace = true
+oxel-space.workspace = true
+oxel-systems.workspace = true
+oxel-vehicle.workspace = true
+oxel-walker.workspace = true
+oxel-planet.workspace = true
+
+[dev-dependencies]
+libtest-mimic = "0.8.2"
+
+[[test]]
+name = "rigs"
+harness = false
+
+# The laws here use the maths of the standard library and time themselves against
+# the clock. Only the crates of the engine promise equal bits on every platform.
+[lints.clippy]
+disallowed_methods = "allow"
+disallowed_types = "allow"
