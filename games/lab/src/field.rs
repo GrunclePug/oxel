@@ -524,7 +524,9 @@ impl Field {
         {
             return;
         }
-        if !self.report.map.takes(card) || self.crafts[self.helm].1.show(&self.world).sealed() {
+        let here = self.crafts[self.helm].1.show(&self.world);
+        let jumps = here.rolls && card.is_person();
+        if !self.report.map.takes(card) || here.sealed() || jumps {
             return;
         }
         let known = self.crafts.iter().position(|(c, _)| *c == card);

@@ -81,10 +81,11 @@ impl Cast {
             let numbers: Vec<_> = (FLEET[craft].shapes)()
                 .iter()
                 .map(|shape| {
-                    if shape.lid {
-                        self.solids.lid(gpu, &shape.corners, &shape.indices)
-                    } else {
-                        self.solids.shape(gpu, &shape.corners, &shape.indices)
+                    let (corners, indices) = (&shape.corners, &shape.indices);
+                    match shape {
+                        Shape { lid: true, .. } => self.solids.lid(gpu, corners, indices),
+                        Shape { glass: true, .. } => self.solids.glass(gpu, corners, indices),
+                        _ => self.solids.shape(gpu, corners, indices),
                     }
                 })
                 .collect();
@@ -161,7 +162,15 @@ impl Cast {
                 ..Look::new(pose)
             })
         });
-        self.people.show(&looks.collect::<Vec<_>>());
+        let seats = crafts.iter().enumerate().flat_map(|(ci, craft)| {
+            craft.seated.iter().enumerate().map(move |(n, pose)| Look {
+                key: ((craft.placed.wrapping_add(1)) << 32)
+                    | ((n as u64 + 1) << 16)
+                    | (ci as u64 + 1),
+                ..Look::new(*pose)
+            })
+        });
+        self.people.show(&looks.chain(seats).collect::<Vec<_>>());
     }
 }
 impl Actors for Cast {
@@ -226,6 +235,7 @@ impl Actors for Cast {
     }
     fn transparent(&self, pass: &mut RenderPass<'_>) {
         self.truck.transparent(pass);
+        self.solids.transparent(pass);
         self.people.transparent(pass);
     }
 }

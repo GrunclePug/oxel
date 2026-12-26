@@ -1,5 +1,6 @@
 use oxel_systems::ground::{Contact, Ground, Strength, Surface};
 use oxel_systems::math::*;
+use oxel_vehicle::fleet::pickup::TYRE;
 use oxel_vehicle::rigid::{RADIUS, WIDTH, bed::Track};
 use oxel_vehicle::{Controls, Road, Rolling, Tread, Vehicle};
 
@@ -73,7 +74,7 @@ fn a_driven_wheel_in_sand_gets_force_torque_and_sinkage_from_its_track() {
     let (v, c) = drive();
     let w = v.wheels[2];
     let bed = Sand::default().bed(0., 0., WIDTH).unwrap();
-    let footing = Track::new(bed, 1.76 * 0.7).footing(w.normal_load, 0.3);
+    let footing = Track::new(bed, 1.76 * 0.7, &TYRE).footing(w.normal_load, 0.3);
     // A tyre alone loses 0.01 of its load.
     let expected = footing.grip - footing.resistance(0., true) - 0.01;
     assert!(

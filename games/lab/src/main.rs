@@ -28,7 +28,12 @@ use clap::Parser;
 fn main() -> anyhow::Result<()> {
     let opts = options::Options::parse();
     if opts.credits {
-        println!("{}\n{}", truck::pickup::CREDIT, oxel_walker::draw::CREDIT);
+        let own = [
+            truck::pickup::CREDIT,
+            craft::wheels::CREDIT,
+            oxel_walker::draw::CREDIT,
+        ];
+        println!("{}", own.join("\n"));
         return Ok(());
     }
     if opts.headless || opts.film.film.is_some() {

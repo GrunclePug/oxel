@@ -1,7 +1,8 @@
 //! Loose-equivalent solid cargo in tread coordinates. Material may only
 //! enter or leave by a transfer the ground has actually accepted.
 use super::*;
-use crate::rigid::dynamics::{Motion, ZERO, hub_row};
+use crate::rigid::dynamics::{Motion, hub_row};
+use crate::rigid::sizes::Row;
 use std::{
     ops::Range,
     sync::{Mutex, PoisonError},
@@ -13,7 +14,6 @@ pub(super) const SECTORS: usize = 28;
 const PER_SECTOR: usize = N / SECTORS;
 const BANDS: usize = 4;
 const BAND: usize = ACROSS / BANDS;
-const AREA: f64 = Tread::BIN_AREA_M2;
 // A surface film may retain one radius of the 4 mm reference clasts.
 // This layer is distinct from the volume between blocks.
 const FILM: f64 = 0.002;
@@ -24,6 +24,33 @@ const FINES: f64 = 0.000075;
 const ICE: f64 = 0.001;
 const MECHANICAL_SNOW_DENSITY: f64 = 550.;
 const DTHETA: f64 = TAU / AROUND as f64;
+
+/// The cylinder on which a tread lies.
+#[derive(Clone, Copy)]
+struct Ring {
+    radius: f64,
+    width: f64,
+    /// Of one bin in m².
+    area: f64,
+}
+impl Ring {
+    /// Where on it the middle of an attachment of this mass is, from the axle.
+    fn arm(&self, a: &Attachment, mass: f64) -> Vec3 {
+        let (s, c) = (a.row / mass * DTHETA).sin_cos();
+        [
+            (a.col / mass / ACROSS as f64 - 0.5) * self.width,
+            -self.radius * c,
+            -self.radius * s,
+        ]
+    }
+    /// Along and across.
+    fn extent(&self, a: &Attachment) -> [f64; 2] {
+        [
+            (a.last[0] - a.first[0] + 1) as f64 * DTHETA * self.radius,
+            (a.last[1] - a.first[1] + 1) as f64 * self.width / ACROSS as f64,
+        ]
+    }
+}
 
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub(super) struct Sector {
@@ -50,7 +77,7 @@ struct Attachment {
     last: [u16; 2],
 }
 impl Attachment {
-    fn accumulate(&mut self, k: usize, mass: f64, area: f64) {
+    fn accumulate(&mut self, k: usize, mass: f64, area: f64, bin_area: f64) {
         if mass == 0. {
             return;
         }
@@ -66,21 +93,7 @@ impl Attachment {
                 self.last[axis] = self.last[axis].max(pos);
             }
         }
-        self.area += area.min(AREA);
-    }
-    fn arm(&self, mass: f64) -> Vec3 {
-        let (s, c) = (self.row / mass * DTHETA).sin_cos();
-        [
-            (self.col / mass / ACROSS as f64 - 0.5) * WIDTH,
-            -RADIUS * c,
-            -RADIUS * s,
-        ]
-    }
-    fn extent(&self) -> [f64; 2] {
-        [
-            (self.last[0] - self.first[0] + 1) as f64 * DTHETA * RADIUS,
-            (self.last[1] - self.first[1] + 1) as f64 * WIDTH / ACROSS as f64,
-        ]
+        self.area += area.min(bin_area);
     }
 }
 impl Sector {
@@ -157,7 +170,7 @@ impl TreadCell {
             self.snow_density = (1. / specific) as f32;
         }
     }
-    fn refresh(&mut self, rho: [f64; 4], s: &mut Sector, k: usize) {
+    fn refresh(&mut self, rho: [f64; 4], s: &mut Sector, k: usize, bin: f64) {
         let soil = self.mineral_kg.iter().sum::<f64>();
         let mass = soil + self.snow_kg;
         if self.mineral_kg[0] == 0. {
@@ -186,10 +199,10 @@ impl TreadCell {
             self.moisture = 0.;
         }
         let recess = self.recess_m as f64;
-        self.depth_m = (volume / AREA) as f32;
+        self.depth_m = (volume / bin) as f32;
         self.film_m = (self.depth_m - self.recess_m).max(0.);
-        self.coverage = (volume / (AREA * (recess + FILM))).min(1.) as f32;
-        s.filled += volume.min(recess * AREA);
+        self.coverage = (volume / (bin * (recess + FILM))).min(1.) as f32;
+        s.filled += volume.min(recess * bin);
         s.heat += self.snow_temperature as f64 * self.snow_kg;
         s.snow += self.snow_kg;
         s.snow_volume += ice;
@@ -207,14 +220,22 @@ impl TreadCell {
             + (self.mineral_kg[2] + self.mineral_kg[3]) / FINES;
         let mineral_area = 1.5 * minerals / SOLID_DENSITY;
         let snow_area = 1.5 * self.snow_kg / (917. * ICE);
-        s.minerals.accumulate(k, soil, mineral_area);
-        s.ice.accumulate(k, self.snow_kg, snow_area);
-        s.area += (mineral_area + snow_area).min(AREA);
+        s.minerals.accumulate(k, soil, mineral_area, bin);
+        s.ice.accumulate(k, self.snow_kg, snow_area, bin);
+        s.area += (mineral_area + snow_area).min(bin);
     }
 }
 
 impl Tread {
+    fn ring(&self) -> Ring {
+        Ring {
+            radius: self.radius,
+            width: self.width,
+            area: self.bin_area(),
+        }
+    }
     fn rebuild(&mut self, dirty: [bool; SECTORS], wheel: usize, w: &mut Wheel) {
+        let ring = self.ring();
         self.revision = self.revision.wrapping_add(1).max(1);
         let mut total = Sector::default();
         self.distribution = Distribution::default();
@@ -225,19 +246,19 @@ impl Tread {
                 *block = Sector::default();
                 let start = j * PER_SECTOR;
                 for (k, c) in self.cells[start..start + PER_SECTOR].iter_mut().enumerate() {
-                    c.refresh(self.bulk, block, k + start);
+                    c.refresh(self.bulk, block, k + start, ring.area);
                 }
             }
             let s = self.sectors[j];
             total.add(s);
             for (m, a) in s.phases() {
                 if m > 0. {
-                    self.distribution.add_mass(m, a.arm(m));
+                    self.distribution.add_mass(m, ring.arm(&a, m));
                 }
             }
         }
         let (h, f) = self.kind.tread();
-        w.coverage = (total.filled / (N as f64 * AREA * h * f)).clamp(0., 1.);
+        w.coverage = (total.filled / (N as f64 * ring.area * h * f)).clamp(0., 1.);
         w.coating_kg = total.mass();
         w.cargo = total.cargo(wheel);
     }
@@ -271,14 +292,14 @@ impl Flux {
     }
 }
 
-fn transport(v: &mut Vehicle, changes: [Flux; 4]) {
+fn transport<const W: usize>(v: &mut Vehicle, changes: [Flux; W]) {
     // A ground transfer maps the pressure witness to bins across the
     // patch. Translate the new mass centre by that first-moment difference.
     let offset = changes.iter().fold([0.; 3], |a, t| add(a, t.move_mass));
     let shift = scale(offset, 1. / v.mass());
     let p = changes.iter().fold(v.momenta().0, |a, t| add(a, t.linear));
     let cm = scale(p, 1. / v.mass());
-    let mut row = ZERO;
+    let mut row = Row::<W>::ZERO;
     for (i, t) in changes.into_iter().enumerate() {
         let w = &v.wheels[i];
         let torque = add(t.moment, cross(t.move_mass, sub(w.velocity, cm)));
@@ -288,14 +309,12 @@ fn transport(v: &mut Vehicle, changes: [Flux; 4]) {
             inverse(v.orientation, t.linear),
             inverse(v.orientation, torque),
         );
-        for (a, x) in row.iter_mut().zip(delta) {
-            *a += x;
-        }
+        row.take(1., &delta);
     }
     v.position = add(v.position, shift);
     let mut motion = Motion::from_body(v);
     motion.impulse(&row);
-    motion.stop_limits(v, v.wheels.map(|w| w.travel));
+    motion.stop_limits(v, v.travels());
     motion.store(v);
 }
 
@@ -425,6 +444,7 @@ impl Loads {
 struct Passage {
     wheel: usize,
     tyre: TyreKind,
+    size: Tyre,
     dt: f64,
     axle: Vec3,
     body_rate: Vec3,
@@ -436,21 +456,25 @@ struct Passage {
 }
 impl Passage {
     fn new(v: &Vehicle, i: usize, dt: f64) -> Self {
-        let w = v.wheels[i];
+        let w = &v.wheels[i];
+        let size = w.mount.tyre;
         let axle = rotate(v.orientation, w.local_axle());
         let rate = w.omega - dot(axle, v.angular_velocity);
         let arm = inverse(w.orientation, sub(w.point, w.position));
         let phase = (-arm[2]).atan2(-arm[1]);
-        let half = (w.length * 0.5 / RADIUS).clamp(0., 1.).asin();
-        let contact = w.grounded && w.pressure > 0. && half > 0. && arm[1].hypot(arm[2]) > 0.17;
+        let half = (w.length * 0.5 / size.radius).clamp(0., 1.).asin();
+        // A tyre that lies on its side does not touch with its tread.
+        let on_tread = arm[1].hypot(arm[2]) > 0.386 * size.radius;
+        let contact = w.grounded && w.pressure > 0. && half > 0. && on_tread;
         let turns = if contact {
             rate.abs() * dt / (2. * half)
         } else {
             0.
         };
         Self {
-            wheel: i,
+            wheel: v.first + i,
             tyre: v.tyre,
+            size,
             dt,
             axle,
             body_rate: v.angular_velocity,
@@ -462,17 +486,18 @@ impl Passage {
         }
     }
     /// What the ground lets go to the tread, band by band.
-    fn pickup(
-        &self,
-        w: &Wheel,
-        slots: Option<&Tread>,
-        g: &mut impl Road,
-        flux: &mut Flux,
-    ) -> Loads {
+    fn pickup(&self, w: &Wheel, grid: &Tread, g: &mut impl Road, flux: &mut Flux) -> Loads {
         let mut loads = Loads::default();
         if !self.contact {
             return loads;
         }
+        let Tyre {
+            radius,
+            width,
+            stiffness,
+            ..
+        } = self.size;
+        let area = grid.bin_area();
         let density = g.mineral_density();
         loads.density = density;
         let lateral = unit_or(
@@ -482,15 +507,15 @@ impl Passage {
         let forward = cross(lateral, w.normal);
         // Lugs fill all along the contact. From below the axle alone they would
         // dig a groove there, and a standing tyre sinks into it and fills them more.
-        let parts = (w.length / (WIDTH / BANDS as f64)).ceil().max(1.) as usize;
+        let parts = (w.length / (width / BANDS as f64)).ceil().max(1.) as usize;
         let span = self.half / DTHETA;
         let start = (self.phase / DTHETA - span).floor() as isize;
         let end = (self.phase / DTHETA + span).ceil() as isize;
         let contact_rate = (-dot(w.velocity, w.normal)).max(0.) * self.dt;
-        let demand = GRAVITY + RADIUS * w.omega.powi(2);
+        let demand = GRAVITY + radius * w.omega.powi(2);
         let h = self.tyre.tread().0;
         for i in 0..BANDS {
-            let x = WIDTH * ((i as f64 + 0.5) / BANDS as f64 - 0.5);
+            let x = width * ((i as f64 + 0.5) / BANDS as f64 - 0.5);
             let point = add(w.point, scale(lateral, x));
             let surface = g.sample(point[0], point[2]);
             let snow = surface.snow_depth > 0.0001;
@@ -537,14 +562,13 @@ impl Passage {
             // before the nearest release sector has cleared the contact.
             // Do not take more than the layer can carry at the bottom.
             let pull_limit = traction / (rho * demand);
-            let load_limit = w.normal_load / TYRE_STIFFNESS;
+            let load_limit = w.normal_load / stiffness;
             let probability =
                 traction / (traction + rho * GRAVITY * h) * w.pressure / (w.pressure + traction);
             let dose = probability * (self.turns + contact_rate / h);
             if dose <= 0. {
                 continue;
             }
-            let grid = slots.unwrap_or(Tread::clean(self.tyre, self.wheel));
             // At the two patch boundaries only part of a bin enters the
             // force footprint during a step.
             let mut available = 0.;
@@ -567,7 +591,7 @@ impl Passage {
                         .min(pull_limit)
                         .min(load_limit);
                     let room = (limit - cell.depth_m as f64).clamp(0., depth);
-                    let proposed = room * fill * AREA;
+                    let proposed = room * fill * area;
                     plan[(r - start) as usize * BAND + a] = proposed;
                     available += proposed;
                 }
@@ -616,6 +640,8 @@ impl Passage {
         flux: &mut Flux,
         dirty: &mut [bool; SECTORS],
     ) {
+        let ring = t.ring();
+        let Ring { radius, width, .. } = ring;
         for (j, s) in t.sectors.iter().copied().enumerate() {
             let mass = s.mass();
             if mass <= 0. {
@@ -627,7 +653,7 @@ impl Passage {
             let theta = (s.minerals.row + s.ice.row) / mass * DTHETA;
             let (sn, cs) = theta.sin_cos();
             let mean_radial = rotate(w.orientation, [0., -cs, -sn]);
-            let radial = w.omega.powi(2) * RADIUS
+            let radial = w.omega.powi(2) * radius
                 + if w.grounded {
                     GRAVITY * dot(mean_radial, DOWN)
                 } else {
@@ -643,10 +669,10 @@ impl Passage {
                 let (sn, cs) = theta.sin_cos();
                 let dir = rotate(w.orientation, [0., -cs, -sn]);
                 let arm = add(
-                    scale(dir, RADIUS),
+                    scale(dir, radius),
                     scale(
                         self.axle,
-                        (area.col / phase_mass / ACROSS as f64 - 0.5) * WIDTH,
+                        (area.col / phase_mass / ACROSS as f64 - 0.5) * width,
                     ),
                 );
                 let mut packet = s.cargo(self.wheel);
@@ -667,9 +693,11 @@ impl Passage {
                 let arc = (theta - self.phase).rem_euclid(TAU);
                 let contact = self.contact && arc.min(TAU - arc) < self.half;
                 let share = if contact {
+                    let [round, bead] = w.mount.tyre.rim;
+                    let rim = round[0] + bead[0];
                     // Flex at each entry and exit strains the lug root. Press
                     // dislodged material into the bed, including on pavement.
-                    let strain = w.deflection / (RADIUS - 0.265);
+                    let strain = w.deflection / (radius - rim);
                     let bed = g.sample(w.point[0], w.point[2]);
                     if bed.soil_depth > 0. && bed.moisture > 0. || bed.snow_depth > 0.0001 {
                         continue;
@@ -698,10 +726,10 @@ impl Passage {
                         continue;
                     }
                     packet.source_omega = w.omega;
-                    packet.source_radius = RADIUS;
+                    packet.source_radius = radius;
                     packet.source_axle = self.axle;
                     packet.source_tangent = cross(self.axle, dir);
-                    packet.source_extent = area.extent();
+                    packet.source_extent = ring.extent(&area);
                     packet.source_acceleration = radial;
                     packet.source_area = area.area;
                     packet.source_stress_pa = ratio(demand, s.area);
@@ -743,24 +771,23 @@ impl Passage {
 }
 
 impl Vehicle {
-    pub(in crate::rigid) fn exchange_stock(&mut self, g: &mut impl Road, h: f64) {
+    pub(in crate::rigid) fn exchange_stock<const W: usize>(&mut self, g: &mut impl Road, h: f64) {
         // The ground gives and takes for one wheel after the other. Then each tread
         // puts its own in order.
-        let body_rate = self.angular_velocity;
-        let gone: [_; 4] = std::array::from_fn(|i| self.trade(i, g, h));
-        let mut treads = self
-            .wheels
-            .iter_mut()
-            .zip(&mut self.treads)
-            .zip(gone)
-            .map(Some);
-        let treads: [_; 4] = std::array::from_fn(|_| Mutex::new(treads.next().flatten()));
-        let changes = g.wheels(|_, i| {
-            let mut tread = treads[i].lock().unwrap_or_else(PoisonError::into_inner);
-            let ((w, slots), gone) = tread.take()?;
-            gone.settle(i, w, slots, body_rate)
+        let gone: [_; W] = std::array::from_fn(|i| self.trade(i, g, h));
+        if gone.iter().all(Trade::is_nothing) {
+            return;
+        }
+        let (body_rate, first) = (self.angular_velocity, self.first);
+        let slots = self.treads.iter_mut().zip(&self.moulds);
+        let mut wheels = self.wheels.iter_mut().zip(slots).zip(gone).map(Some);
+        let wheels: [_; W] = std::array::from_fn(|_| Mutex::new(wheels.next().flatten()));
+        let changes: [_; W] = g.wheels(|_, i| {
+            let mut wheel = wheels[i].lock().unwrap_or_else(PoisonError::into_inner);
+            let ((w, (slots, mould)), gone) = wheel.take()?;
+            gone.settle(first + i, w, slots, mould, body_rate)
         });
-        drop(treads);
+        drop(wheels);
         if changes.iter().any(Option::is_some) {
             transport(self, changes.map(Option::unwrap_or_default));
         }
@@ -769,12 +796,12 @@ impl Vehicle {
     fn trade(&mut self, i: usize, g: &mut impl Road, h: f64) -> Trade {
         let pass = Passage::new(self, i, h);
         let w = &self.wheels[i];
+        let clean = self.moulds[i].clean(self.tyre, w.right());
         let slots = &mut self.treads[i];
         let (mut change, mut dirty) = (Flux::default(), [false; SECTORS]);
         if let Some(t) = slots {
             if t.kind != self.tyre {
-                let mesh = Tread::clean(self.tyre, i);
-                for (c, b) in t.cells.iter_mut().zip(&mesh.cells) {
+                for (c, b) in t.cells.iter_mut().zip(&clean.cells) {
                     c.recess_m = b.recess_m;
                 }
                 t.kind = self.tyre;
@@ -782,7 +809,7 @@ impl Vehicle {
             }
             pass.release(w, t, g, &mut change, &mut dirty);
         }
-        let loads = pass.pickup(w, slots.as_deref(), g, &mut change);
+        let loads = pass.pickup(w, slots.as_deref().unwrap_or(clean), g, &mut change);
         Trade {
             tyre: self.tyre,
             change,
@@ -799,17 +826,22 @@ struct Trade {
     loads: Loads,
 }
 impl Trade {
+    fn is_nothing(&self) -> bool {
+        self.loads.bands.is_empty() && !self.dirty.contains(&true)
+    }
     /// Put the loads in the cells and add up what sticks to the wheel now. None if
     /// nothing has changed there.
     fn settle(
         mut self,
-        i: usize,
+        number: usize,
         w: &mut Wheel,
         slots: &mut Option<Box<Tread>>,
+        mould: &Mould,
         body_rate: Vec3,
     ) -> Option<Flux> {
         if !self.loads.bands.is_empty() {
-            let grid = slots.get_or_insert_with(|| Box::new(Tread::clean(self.tyre, i).clone()));
+            let clean = || Box::new(mould.clean(self.tyre, w.right()).clone());
+            let grid = slots.get_or_insert_with(clean);
             self.loads.fill(grid, &mut self.dirty);
         }
         if !self.dirty.contains(&true) {
@@ -817,7 +849,7 @@ impl Trade {
         }
         let t = slots.as_mut()?;
         let old = t.distribution;
-        t.rebuild(self.dirty, i, w);
+        t.rebuild(self.dirty, number, w);
         self.change
             .finish(w, body_rate, t.distribution.difference(old));
         Some(self.change)

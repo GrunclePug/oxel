@@ -85,7 +85,7 @@ const FILL: [f64; 2] = [0.84204, 0.05246];
 /// Beyond the tests, above 3500 rev/min, the valves let less and less through:
 /// share lost per square of 1000 rev/min. Fitted to the rated power of the 4.3 L
 /// engine and of a 5.3 L one of the same make.
-const CHOKES: f64 = 0.0215;
+const CHOKES: [f64; 2] = [0.0215, 3.5];
 /// The smallest volume over the swept one. Gas of the stroke before stays there
 /// at the pressure of the exhaust.
 const STAYS: f64 = 0.0816;
@@ -114,6 +114,9 @@ pub struct Make {
     /// m² of a hole that lets as much air in as the open throttle with filter and
     /// ducts. The 2.5 L engine loses 2.4 kPa there at 4000 rev/min.
     pub throttle: f64,
+    /// Share of the air that its valves hold back per square of 1000 rev/min above
+    /// the second number, in 1000 rev/min. Large valves let an engine rev higher.
+    pub chokes: [f64; 2],
     /// kg m² of crank and flywheel.
     pub inertia: f64,
     /// rad/s that the controller holds without a load, and that it never passes.
@@ -142,6 +145,7 @@ impl Make {
             cylinders,
             manifold: 1.4 * size,
             throttle: 2e-3 * share,
+            chokes: CHOKES,
             inertia: 0.25 * share,
             idle: rpm(600.),
             limit,
@@ -193,7 +197,8 @@ impl Make {
     /// and `t`.
     fn breath(&self, p: f64, t: f64, back: f64, speed: f64) -> f64 {
         let n = speed / rpm(1000.);
-        let past = 1. - CHOKES * (n - 3.5).max(0.).powi(2);
+        let [share, from] = self.chokes;
+        let past = 1. - share * (n - from).max(0.).powi(2);
         let held = (FILL[0] + FILL[1] * n) * past.max(0.) * p - STAYS * back;
         held.max(0.) * self.size / (2. * 287. * t)
     }

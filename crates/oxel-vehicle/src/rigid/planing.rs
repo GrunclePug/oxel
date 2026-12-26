@@ -1,9 +1,6 @@
 //! The wedge of water that carries a fast tyre.
 use super::*;
 
-/// Pressure of the tyres in Pa, as the placard of a 2018 half-ton pickup asks for,
-/// NHTSA NCAP-TRC-18-002, data sheet 1.
-const INFLATION: f64 = 2.4e5;
 /// Deepest water in m in which the drag of a planing tyre was measured. We let no more
 /// than that get beneath one, by assumption.
 const MEASURED: f64 = 0.0254;
@@ -52,10 +49,10 @@ pub fn planing(speed: f64, depth: f64, groove: f64, inflation: f64) -> f64 {
 
 /// [`planing`] of a wheel in the water it is about to run into, and the share of that
 /// water that gets beneath it.
-pub(super) fn ride(q: Immersion, g: &mut (impl Road + ?Sized)) -> [f64; 2] {
+pub(super) fn ride(q: Immersion, inflation: f64, g: &mut (impl Road + ?Sized)) -> [f64; 2] {
     let flat = q.velocity[0].hypot(q.velocity[2]);
     // Slower than this it carries less than a hundredth.
-    if flat * flat < 0.08 * INFLATION / 1000. {
+    if flat * flat < 0.08 * inflation / 1000. {
         return [0.; 2];
     }
     let [depth, speed] = g.oncoming_water(q);
@@ -63,7 +60,7 @@ pub(super) fn ride(q: Immersion, g: &mut (impl Road + ?Sized)) -> [f64; 2] {
         return [0.; 2];
     }
     let open = q.lug_height * q.void_fraction * (1. - q.coverage).clamp(0., 1.);
-    let afloat = planing(speed, depth, open, INFLATION);
+    let afloat = planing(speed, depth, open, inflation);
     [afloat, afloat * (MEASURED / depth).min(1.)]
 }
 
@@ -101,9 +98,9 @@ mod tests {
             velocity: [0., 0., 25.],
             ..Immersion::default()
         };
-        let [afloat, beneath] = ride(q, &mut Lake(0.02));
+        let [afloat, beneath] = ride(q, 2.4e5, &mut Lake(0.02));
         assert_eq!(afloat, beneath);
-        let [afloat, beneath] = ride(q, &mut Lake(0.5));
+        let [afloat, beneath] = ride(q, 2.4e5, &mut Lake(0.5));
         assert!(afloat > 0.9 && beneath < 0.06, "{afloat}, {beneath}");
     }
 

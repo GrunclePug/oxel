@@ -1,5 +1,5 @@
-//! From a crank to wheels: a converter that slips, a gearbox that shifts by
-//! itself, and the axle. It lets an engine idle while the car stands, start it,
+//! From a crank to wheels: a converter or a clutch that slips, a gearbox that shifts
+//! by itself, and the axle. It lets an engine idle while the car stands, start it,
 //! and be turned by it downhill.
 use crate::piston::{Made, Make, Motor, Pedal, rpm};
 use oxel_systems::Air;
@@ -22,28 +22,74 @@ const SLIPS: [[f64; 3]; 11] = [
     [0.95, 260., 0.816],
     [1., f64::INFINITY, 0.816],
 ];
-/// Share of the torque that comes through gears while the converter is locked,
-/// measured at 0.915 to 0.963 above 150 N m.
-const KEEPS: f64 = 0.94;
 /// The same for an axle with bevel gears (from memory, 0.95 to 0.97).
 const AXLE: f64 = 0.96;
-/// The clutch that locks it: N m per rad/s of slip, and at most. A choice: about
-/// 20 rev/min of slip at 200 N m.
-const GRIP: [f64; 2] = [100., 600.];
-/// Pedal from which it opens again, for the engine then turns faster and gives
-/// more. People who tune this gearbox say that it does. The number is a choice.
-const OPENS: f64 = 0.7;
 
-/// The torques in N m that a converter takes from a crank and gives on, both
-/// speeds in rad/s.
-fn slips(crank: f64, out: f64) -> [f64; 2] {
+/// What slips between a crank and its gears while the car moves off.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Coupling {
+    /// K in rev/min per root of a N m, and torque out over torque in, at each speed
+    /// out over speed in, from 0 to 1.
+    pub slips: Vec<[f64; 3]>,
+    /// The clutch that locks it: N m per rad/s of slip, and at most.
+    pub grip: [f64; 2],
+    /// Share of the torque that comes through the gears while it is locked.
+    pub keeps: f64,
+    /// It locks from this gear on, once the far side turns this fast in rad/s.
+    pub locks: (i32, f64),
+    /// Pedal from which it opens again, for the engine then turns faster and gives
+    /// more.
+    pub opens: f64,
+}
+impl Coupling {
+    /// The converter of a GM 6L80, of whose lock 0.915 to 0.963 were measured above
+    /// 150 N m. Its clutch is a choice: about 20 rev/min of slip at 200 N m. People who
+    /// tune this gearbox say that it opens under the pedal. The number is a choice.
+    pub fn converter() -> Self {
+        Self {
+            slips: SLIPS.to_vec(),
+            grip: [100., 600.],
+            keeps: 0.94,
+            locks: (2, rpm(1000.)),
+            opens: 0.7,
+        }
+    }
+    /// Plates that somebody lets in with a feeling for it: they hold the crank at the
+    /// speed at which it gives `torque` N m, `at` rad/s, until the wheels have caught
+    /// up. From then on they bear up to twice as much.
+    pub fn clutch(torque: f64, at: f64) -> Self {
+        let k = at * 30. / PI / torque.sqrt();
+        let row = |x: f64, more: f64| [x, k * more, 1.];
+        Self {
+            // It lets go of an engine that turns as fast as its gears.
+            slips: vec![
+                row(0., 1.),
+                row(0.8, 1.),
+                row(0.9, 1.3),
+                row(0.97, 2.5),
+                [1., f64::INFINITY, 1.],
+            ],
+            grip: [0.1 * torque, 2. * torque],
+            keeps: 0.97,
+            locks: (1, 0.9 * at),
+            opens: f64::INFINITY,
+        }
+    }
+    /// The torques in N m that it takes from a crank and gives on, both speeds in
+    /// rad/s.
+    fn slips(&self, crank: f64, out: f64) -> [f64; 2] {
+        slips(&self.slips, crank, out)
+    }
+}
+fn slips(table: &[[f64; 3]], crank: f64, out: f64) -> [f64; 2] {
     let (fast, slow) = (crank.max(out).max(0.), crank.min(out).max(0.));
     if fast <= 0. {
         return [0.; 2];
     }
     let x = slow / fast;
-    let i = SLIPS[1..10].iter().take_while(|p| p[0] <= x).count();
-    let (a, b) = (SLIPS[i], SLIPS[i + 1]);
+    let inner = &table[1..table.len() - 1];
+    let i = inner.iter().take_while(|p| p[0] <= x).count();
+    let (a, b) = (table[i], table[i + 1]);
     let f = (x - a[0]) / (b[0] - a[0]);
     // K turned round, so that nothing is left at the same speed.
     let holds = |k: f64| (30. / PI / k).powi(2);
@@ -66,10 +112,25 @@ pub struct Gears {
     /// Of the transfer case in low range.
     pub low: f64,
     /// rad/s of the crank at which it shifts up, with a closed throttle and an
-    /// open one. It shifts down at 0.48 times that. A choice.
+    /// open one, and at which share of that it shifts down. A choice.
     pub shifts: [f64; 2],
+    pub drops: f64,
+    /// Seconds from one gear to the next. The clutches of an automatic hand the
+    /// engine over from one to the other. Somebody who uses the clutch cuts it off.
+    pub takes: f64,
+    pub cuts: bool,
+    pub coupling: Coupling,
 }
 impl Gears {
+    /// Turns of the crank's side for one of the wheels, in this gear.
+    pub fn ratio(&self, gear: i32, low: bool) -> f64 {
+        let all = self.axle * if low { self.low } else { 1. };
+        match gear {
+            0 => 0.,
+            g if g < 0 => -self.reverse * all,
+            g => self.ratios[g as usize - 1] * all,
+        }
+    }
     /// The pickup's: GM 6L80, ratios measured from second to sixth.
     pub fn six(limit: f64) -> Self {
         Self {
@@ -78,6 +139,10 @@ impl Gears {
             axle: 3.23,
             low: 2.72,
             shifts: [rpm(1700.), 0.95 * limit],
+            drops: 0.48,
+            takes: 0.,
+            cuts: false,
+            coupling: Coupling::converter(),
         }
     }
 }
@@ -89,6 +154,28 @@ pub enum Lever {
     Neutral,
     Drive,
     Reverse,
+}
+
+/// What a driver does with pedal and clutch.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Feel {
+    /// The throttle, 0 to 1, and where they would like to have it: by that the gears
+    /// change, though a wheel that lifts or slips takes the gas away.
+    pub gas: f64,
+    pub asks: f64,
+    /// N m on the wheels up to which they let the clutch bite. What the engine has beyond
+    /// that slips.
+    pub bears: f64,
+}
+/// Only a throttle: the driver gets what they ask for, and lets the clutch bite as it will.
+impl From<f64> for Feel {
+    fn from(gas: f64) -> Self {
+        Self {
+            gas,
+            asks: gas,
+            bears: f64::INFINITY,
+        }
+    }
 }
 
 /// Torque on all driven wheels together at their mean speed: `torque` N m at `at`
@@ -116,8 +203,9 @@ pub struct Drive {
     pub gear: i32,
     /// The converter is bridged.
     pub locked: bool,
-    /// Seconds since the last shift.
+    /// Seconds since the last shift, and the gear that was in before.
     since: f64,
+    left: i32,
     /// Mean speed of the wheels that the last step reckoned with, and how far the
     /// crank goes along with each rad/s that they have more.
     saw: f64,
@@ -134,6 +222,7 @@ impl Drive {
             gear: 0,
             locked: false,
             since: 0.,
+            left: 0,
             saw: 0.,
             tied: 0.,
             made: Made::default(),
@@ -147,23 +236,34 @@ impl Drive {
             ..Self::new(air)
         }
     }
+    /// Go on with another gearbox. One that has fewer gears stands in its last one.
+    pub fn refit(&mut self, gears: &Gears) {
+        self.gear = self.gear.min(gears.ratios.len() as i32);
+        self.left = 0;
+    }
     /// In neutral nothing reaches the wheels, and an engine that is off and cold
     /// stays so.
     pub fn rests(&self) -> bool {
         self.gear == 0 && self.motor.rests(self.crank)
     }
-    /// Turns of the crank's side for one of the wheels.
+    /// Turns of the crank's side for one of the wheels. In the middle of a shift it is
+    /// on its way from one gear to the next.
     pub fn ratio(&self, gears: &Gears, low: bool) -> f64 {
-        let all = gears.axle * if low { gears.low } else { 1. };
-        match self.gear {
-            0 => 0.,
-            g if g < 0 => -gears.reverse * all,
-            g => gears.ratios[g as usize - 1] * all,
+        let now = gears.ratio(self.gear, low);
+        if self.since >= gears.takes || self.gear < 1 || self.left < 1 {
+            return now;
         }
+        let was = gears.ratio(self.left, low);
+        let t = self.since / gears.takes;
+        was + (now - was) * t * t * (3. - 2. * t)
+    }
+    /// Whether the clutch is out for a shift.
+    fn cut(&self, gears: &Gears) -> bool {
+        gears.cuts && self.since < gears.takes && self.gear != 0 && self.left != 0
     }
     /// One step with the driven wheels at a mean speed of `wheels` rad/s, forwards
-    /// positive. `gas` is the pedal, 0 to 1. An engine that is `on` and stands is
-    /// started. Returns what pulls at the wheels until the next step.
+    /// positive. An engine that is `on` and stands is started. Returns what pulls at the
+    /// wheels until the next step.
     #[expect(
         clippy::too_many_arguments,
         reason = "drivetrain and driver inputs for one step"
@@ -173,22 +273,30 @@ impl Drive {
         make: &Make,
         gears: &Gears,
         lever: Lever,
-        gas: f64,
+        feel: impl Into<Feel>,
         on: bool,
         low: bool,
         air: Air,
         wheels: f64,
         dt: f64,
     ) -> Pull {
+        let feel = feel.into();
         // The wheels have moved on since, and the crank with them.
         self.crank = (self.crank + self.tied * (wheels - self.saw)).max(0.);
         (self.saw, self.tied) = (wheels, 0.);
-        self.shift(gears, lever, gas, low, wheels, dt);
-        let ratio = self.ratio(gears, low);
+        self.shift(gears, lever, feel.asks, low, wheels, dt);
+        let cut = self.cut(gears);
+        let gas = if cut { 0. } else { feel.gas };
+        let ratio = if cut { 0. } else { self.ratio(gears, low) };
+        let coupling = &gears.coupling;
+        // It takes hold of an engine that is out, and turns it until that goes on by itself,
+        // which a light one does late.
+        let [strong, fast] = make.starter;
+        let turns = self.motor.pedal.starter || (!self.motor.fires && self.crank < fast);
         let pedal = Pedal {
             gas,
             on,
-            starter: on && !self.motor.fires && self.crank < make.starter[1],
+            starter: on && strong > 0. && turns && !self.motor.carries(make, self.crank),
         };
         self.made = self.motor.step(make, pedal, air, self.crank, dt);
         let out = wheels * ratio;
@@ -196,14 +304,17 @@ impl Drive {
         let kept = |torque: f64, share: f64| if torque > 0. { share } else { 1. / share };
         // What the crank gives and what comes out behind the gears.
         let locked = self.locked;
+        let bears = feel.bears / ratio.abs().max(1e-3);
         let through = |crank: f64, out: f64| {
             let held = if locked {
-                (GRIP[0] * (crank - out)).clamp(-GRIP[1], GRIP[1])
+                (coupling.grip[0] * (crank - out)).clamp(-coupling.grip[1], coupling.grip[1])
             } else {
                 0.
             };
-            let [takes, gives] = slips(crank, out);
-            [takes + held, gives + held * kept(held, KEEPS)]
+            let [takes, gives] = coupling.slips(crank, out);
+            let all = [takes + held, gives + held * kept(held, coupling.keeps)];
+            let share = (bears / all[1].abs().max(1e-9)).min(1.);
+            all.map(|torque| torque * share)
         };
         let load = |crank: f64| {
             if ratio == 0. {
@@ -245,24 +356,32 @@ impl Drive {
         self.since += dt;
         let was = self.gear;
         let up = gears.shifts[0] + (gears.shifts[1] - gears.shifts[0]) * gas.clamp(0., 1.);
-        let turns = |gear: i32| wheels * Self { gear, ..*self }.ratio(gears, low);
+        let turns = |gear: i32| wheels * gears.ratio(gear, low);
         let last = gears.ratios.len() as i32;
         self.gear = match lever {
             Lever::Neutral => 0,
             Lever::Reverse => -1,
             // Out of neutral it takes the gear that fits at once.
             Lever::Drive if was < 1 => (1..last).find(|&g| turns(g) < up).unwrap_or(last),
-            Lever::Drive if self.since < 0.5 => was,
+            Lever::Drive if self.since < 0.5_f64.max(2. * gears.takes) => was,
             Lever::Drive if turns(was) > up => (was + 1).min(last),
-            Lever::Drive if turns(was) < 0.48 * up => (was - 1).max(1),
+            Lever::Drive if turns(was) < gears.drops * up => (was - 1).max(1),
             Lever::Drive => was,
         };
         if self.gear != was {
-            self.since = 0.;
+            (self.since, self.left) = (0., was);
         }
         let out = wheels * self.ratio(gears, low);
-        let eager = gas > OPENS;
-        self.locked = self.gear > 1 && self.since > 0.4 && out > rpm(1000.) && !eager;
+        let (from, fast) = gears.coupling.locks;
+        let eager = gas > gears.coupling.opens;
+        // Plates that lock before the gear is in would jerk.
+        let settled = self.since
+            > if gears.cuts {
+                gears.takes
+            } else {
+                gears.takes.max(0.4)
+            };
+        self.locked = self.gear >= from && settled && out > fast && !eager;
     }
 }
 
@@ -275,16 +394,50 @@ mod tests {
         for i in 0..=100 {
             for k in 0..=100 {
                 let (crank, out) = (3. * f64::from(i), 3. * f64::from(k));
-                let [takes, gives] = slips(crank, out);
+                let [takes, gives] = slips(&SLIPS, crank, out);
                 assert!(takes * crank >= gives * out - 1e-9, "{crank} to {out}");
             }
         }
     }
     #[test]
+    fn a_starter_turns_an_engine_that_is_out_and_leaves_one_that_runs_alone() {
+        let make = Make::v6(&crate::gas::Gas::nasa());
+        let gears = Gears::six(make.limit);
+        let air = Air::default();
+        let step = |drive: &mut Drive, make: &Make| {
+            drive.step(
+                make,
+                &gears,
+                Lever::Neutral,
+                0.,
+                true,
+                false,
+                air,
+                0.,
+                1. / 60.,
+            );
+        };
+        let mut drive = Drive::new(air);
+        (0..180).for_each(|_| step(&mut drive, &make));
+        assert!(drive.motor.fires && !drive.motor.pedal.starter);
+        // Something holds it so low that it is about to stall.
+        drive.crank = 1.05 * make.starter[1];
+        step(&mut drive, &make);
+        assert!(!drive.motor.pedal.starter);
+        // Nothing turns without a starter.
+        let none = Make {
+            starter: [0., make.starter[1]],
+            ..make
+        };
+        let mut drive = Drive::new(air);
+        (0..180).for_each(|_| step(&mut drive, &none));
+        assert_eq!(drive.crank, 0.);
+    }
+    #[test]
     fn it_takes_hold_smoothly_through_equal_speeds() {
-        let mut last = slips(200., 150.)[1];
+        let mut last = slips(&SLIPS, 200., 150.)[1];
         for i in 0..1000 {
-            let now = slips(200., 150. + 0.1 * f64::from(i))[1];
+            let now = slips(&SLIPS, 200., 150. + 0.1 * f64::from(i))[1];
             assert!((now - last).abs() < 1.5, "{last} to {now}");
             last = now;
         }

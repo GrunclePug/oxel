@@ -1,5 +1,6 @@
 //! The law of a wheel on ground that gives way, by itself.
 use oxel_systems::ground::Strength;
+use oxel_vehicle::fleet::pickup::TYRE;
 use oxel_vehicle::rigid::bed::{Bed, Footing, Track};
 use oxel_vehicle::rigid::{PLATE_PRESSURES, WIDTH};
 
@@ -40,7 +41,7 @@ fn a_wheel_agrees_with_a_finer_sum_over_its_arc() {
         (clay, 14000., 0.05, 0.21828, 0.06364, 0.03175),
         (clay, 14000., 1., 0.2889, 0.2476, 0.11793),
     ] {
-        let got = Track::new(bed, 1.5).footing(load, slip);
+        let got = Track::new(bed, 1.5, &TYRE).footing(load, slip);
         let deep = got.sinkage + got.dragged;
         assert!(
             (got.grip - grip).abs() < 0.02
@@ -53,7 +54,7 @@ fn a_wheel_agrees_with_a_finer_sum_over_its_arc() {
 
 #[test]
 fn load_and_slip_change_a_wheel_without_steps() {
-    let mut track = Track::new(sand(), 3.);
+    let mut track = Track::new(sand(), 3., &TYRE);
     let far = |a: Footing, b: Footing| {
         [
             a.grip - b.grip,
@@ -86,7 +87,7 @@ fn load_and_slip_change_a_wheel_without_steps() {
 #[test]
 fn a_driven_wheel_pulls_most_at_a_quarter_of_slip() {
     // Turnage 1972, WES TR 3-666 report 8, figure 3a, a tyre on dry Yuma sand.
-    let mut track = Track::new(sand(), 1.5);
+    let mut track = Track::new(sand(), 1.5, &TYRE);
     let mut pull = |slip: f64| {
         let f = track.footing(4050., slip);
         f.grip - f.resistance(f64::INFINITY, true)
@@ -104,9 +105,9 @@ fn a_driven_wheel_pulls_most_at_a_quarter_of_slip() {
 #[test]
 fn equal_wheels_deepen_a_rut_with_the_root_of_their_number() {
     let mut bed = sand();
-    let first = Track::new(bed, 1.5).footing(4096., 0.);
+    let first = Track::new(bed, 1.5, &TYRE).footing(4096., 0.);
     for wheel in 1..=32 {
-        let next = Track::new(bed, 1.5).footing(4096., 0.);
+        let next = Track::new(bed, 1.5, &TYRE).footing(4096., 0.);
         assert!((next.first - first.first).abs() < 1e-9);
         assert!(next.drag <= first.drag);
         bed.rut += next.sinkage;
@@ -130,8 +131,8 @@ fn ground_that_a_plate_does_not_press_down_is_no_bed() {
         rolling: 0.,
     };
     let bed = Bed::from_plates(PLATE_PRESSURES, [rock; 2]).unwrap();
-    let got = Track::new(bed, 1.).footing(4000. * WIDTH, 0.);
+    let got = Track::new(bed, 1., &TYRE).footing(4000. * WIDTH, 0.);
     assert!(got.sinkage < 0.03);
-    let got = Track::new(bed, 1.).footing(4000. * WIDTH, 0.5);
+    let got = Track::new(bed, 1., &TYRE).footing(4000. * WIDTH, 0.5);
     assert!(got.grip.is_finite() && got.drag.is_finite());
 }

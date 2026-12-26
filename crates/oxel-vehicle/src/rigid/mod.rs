@@ -1,5 +1,6 @@
-//! Native multi-body pickup. Body frame is right-handed, nose +Z, axle +X,
-//! up +Y. Positions in metres are relative to the caller's signed world tile.
+//! Native multi-body vehicle on any wheels of a [`Build`]. Body frame is right-handed,
+//! nose +Z, axle +X, up +Y. Positions in metres are relative to the caller's signed
+//! world tile.
 pub mod adhesion;
 pub mod bed;
 mod carriage;
@@ -8,27 +9,35 @@ mod contact;
 mod drag;
 mod dynamics;
 mod geometry;
-pub use geometry::{tyre_distance, tyre_support};
+pub use geometry::{Mould, tyre_distance, tyre_support};
 mod hull;
 pub use hull::{HULL_BOXES, ROOFS, pieces};
 mod planing;
 pub use planing::{SLIDE, planing};
 mod power;
 pub use power::Power;
+mod rider;
+pub use rider::Feels;
 mod road;
 use road::DEFAULT_GRAVEL_D50;
-pub use road::{PLATE_PRESSURES, Road, Rolling};
+pub use road::{Lent, PLATE_PRESSURES, Road, Rolling};
+mod sizes;
 mod step;
-pub use step::{FREE_TRAVEL, spring_energy};
 mod tread;
 pub use tread::{Tread, TreadCell};
 mod water;
+use crate::{
+    build::{Build, Mount, Spring},
+    fleet::pickup,
+};
 use oxel_systems::{
     Air,
     ground::{Contact, Ground, Immersion, Strength, Surface},
     math::*,
 };
+use std::sync::Arc;
 
+// Of the pickup, for whoever measures it. The solver takes all of them from a build.
 pub const RADIUS: f64 = 0.44;
 pub const WIDTH: f64 = 0.34;
 pub const HALF_TRACK: f64 = 0.84;
@@ -43,6 +52,13 @@ pub const MIN_TRAVEL: f64 = 0.10;
 pub const MAX_TRAVEL: f64 = 0.48;
 pub const TYRE_STIFFNESS: f64 = 210_000.;
 pub const CORNER_WEIGHT: f64 = (SPRUNG_MASS / 4. + HUB_MASS) * GRAVITY;
+/// Travel in m at which an unloaded wheel of the pickup hangs.
+pub const FREE_TRAVEL: f64 = STATIC_TRAVEL + SPRUNG_MASS * GRAVITY / 4. / 24_000.;
+/// J in one spring of the pickup.
+pub fn spring_energy(travel: f64) -> f64 {
+    pickup::SPRING.energy(travel)
+}
+/// Longest step in s of the solver.
 pub const MAX_STEP: f64 = 1. / 240.;
 
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
@@ -139,6 +155,8 @@ pub struct PatchPlane {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Wheel {
+    /// How it hangs on the body, as the build has it.
+    pub mount: Mount,
     /// Up to two simultaneous contacts, strongest first.
     pub patches: [PatchPlane; 2],
     pub position: Vec3,
@@ -175,7 +193,14 @@ pub struct Wheel {
 }
 impl Default for Wheel {
     fn default() -> Self {
+        Self::on(pickup::MOUNT)
+    }
+}
+impl Wheel {
+    /// At rest where its spring stands.
+    pub fn on(mount: Mount) -> Self {
         Self {
+            mount,
             patches: [PatchPlane::default(); 2],
             position: [0.; 3],
             velocity: [0.; 3],
@@ -185,7 +210,7 @@ impl Default for Wheel {
             spin: 0.,
             omega: 0.,
             steer: 0.,
-            travel: STATIC_TRAVEL,
+            travel: mount.spring.stands,
             travel_rate: 0.,
             deflection: 0.,
             normal_load: 0.,
@@ -200,13 +225,15 @@ impl Default for Wheel {
             torque: 0.,
             pressure: 0.,
             length: 0.,
-            width: WIDTH,
+            width: mount.tyre.width,
             sinkage: 0.,
             afloat: 0.,
         }
     }
-}
-impl Wheel {
+    /// Whether it is on the right side of the vehicle.
+    pub fn right(&self) -> bool {
+        self.mount.at[0] < 0.
+    }
     pub fn inventory(&self) -> Cargo {
         Cargo {
             point: self.position,
@@ -216,42 +243,45 @@ impl Wheel {
         }
     }
     pub fn mass(&self) -> f64 {
-        HUB_MASS + self.coating_kg
+        self.mount.mass + self.coating_kg
     }
     pub fn inertia(&self) -> f64 {
-        SPIN_INERTIA + self.coating_kg * RADIUS.powi(2)
+        self.mount.inertia + self.coating_kg * self.mount.tyre.radius.powi(2)
     }
-    pub fn local_position(&self, i: usize) -> Vec3 {
-        [
-            if i.is_multiple_of(2) {
-                -HALF_TRACK
-            } else {
-                HALF_TRACK
-            },
-            -self.travel,
-            if i < 2 {
-                HALF_WHEELBASE
-            } else {
-                -HALF_WHEELBASE
-            },
-        ]
+    /// Its middle from the reference of the body.
+    pub fn local_position(&self) -> Vec3 {
+        let Mount { way, .. } = self.mount;
+        add(self.mount.arm(self.steer), scale(way, self.travel))
     }
     pub fn local_axle(&self) -> Vec3 {
-        let (s, c) = self.steer.sin_cos();
-        [c, 0., -s]
+        self.mount.axle(self.steer)
     }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Vehicle {
+    pub build: Arc<Build>,
+    /// What the ground knows its first wheel by. The others count on from there. Two
+    /// vehicles on one ground need numbers of their own, or their prints and what they
+    /// throw get mixed up. The first is the pickup that belongs to a world.
+    pub first: usize,
     pub position: Vec3,
     pub velocity: Vec3,
     pub orientation: Quat,
     pub angular_velocity: Vec3,
-    pub wheels: [Wheel; 4],
+    pub wheels: Vec<Wheel>,
     /// Shared clean meshes are borrowed until a real deposit arrives.
-    pub treads: [Option<Box<Tread>>; 4],
+    pub treads: Vec<Option<Box<Tread>>>,
+    /// The shapes of its tyres, one for each wheel, from the build.
+    pub moulds: Vec<Arc<Mould>>,
     pub chassis_grounded: bool,
+    /// How far its brakes have taken hold, 0 to 1.
+    pub braking: f64,
+    /// What a [`Rider`](crate::build::Rider) has felt so far.
+    pub feels: Feels,
+    /// It lies on its side and nobody holds it any more. Only a vehicle with a
+    /// [`Rider`](crate::build::Rider) falls.
+    pub fallen: bool,
     pub tyre: TyreKind,
     /// A soil bin drives the first wheel and there is no truck.
     pub carriage: Option<Carriage>,
@@ -263,57 +293,142 @@ pub struct Vehicle {
 }
 impl Default for Vehicle {
     fn default() -> Self {
+        Self::new(pickup::pickup())
+    }
+}
+impl Vehicle {
+    /// One at rest over a level road at height 0.
+    ///
+    /// # Panics
+    /// Where [`Build::check`] finds a fault.
+    pub fn new(build: Arc<Build>) -> Self {
+        if let Err(fault) = build.check() {
+            panic!("{}: {fault}", build.name);
+        }
+        let air = Air::default();
         let mut v = Self {
-            position: [
-                0.,
-                STATIC_TRAVEL + RADIUS - CORNER_WEIGHT / TYRE_STIFFNESS,
-                0.,
-            ],
+            first: 0,
+            position: [0., build.height(), 0.],
             velocity: [0.; 3],
             orientation: IDENTITY,
             angular_velocity: [0.; 3],
-            wheels: [Wheel::default(); 4],
-            treads: Default::default(),
+            wheels: build.mounts.iter().copied().map(Wheel::on).collect(),
+            treads: build.mounts.iter().map(|_| None).collect(),
+            moulds: build.mounts.iter().map(|m| Mould::of(&m.tyre)).collect(),
             chassis_grounded: false,
+            braking: 0.,
+            feels: Feels::default(),
+            fallen: false,
             tyre: TyreKind::default(),
             carriage: None,
-            power: Power::new(Air::default()),
-            air: Air::default(),
+            power: Power::new(&build, air),
+            air,
+            build,
         };
         v.sync_wheels();
         v
     }
-}
-impl Vehicle {
+    /// Drive on with other numbers. Where it is, how it moves and what sticks to it
+    /// stay, as long as it has as many wheels as before.
+    ///
+    /// # Panics
+    /// Where [`Build::check`] finds a fault, or the number of wheels changes.
+    pub fn rebuild(&mut self, build: Arc<Build>) {
+        if let Err(fault) = build.check() {
+            panic!("{}: {fault}", build.name);
+        }
+        assert_eq!(build.mounts.len(), self.wheels.len(), "wheels stay on");
+        for (i, (w, mount)) in self.wheels.iter_mut().zip(&build.mounts).enumerate() {
+            if w.mount.tyre != mount.tyre {
+                self.moulds[i] = Mould::of(&mount.tyre);
+                // A tread of another size cannot hold what stuck to the old one.
+                if !self.moulds[i].fits(self.treads[i].as_deref()) {
+                    self.treads[i] = None;
+                    (w.coating_kg, w.cargo, w.coverage) = (0., Cargo::default(), 0.);
+                }
+            }
+            w.mount = *mount;
+            w.width = mount.tyre.width;
+            let Spring {
+                shortest, longest, ..
+            } = mount.spring;
+            w.travel = w.travel.clamp(shortest, longest);
+        }
+        self.fallen &= build.rider.is_some();
+        self.power.refit(&build);
+        self.build = build;
+        self.sync_wheels();
+    }
     pub fn spawn(x: f64, z: f64, yaw: f64, ground: &impl Road) -> Self {
-        let mut v = Self::default();
-        let y = v.position[1];
-        v.position = [x, y, z];
-        v.orientation = turn(Y, yaw);
-        v.sync_wheels();
+        Self::default().put(x, z, yaw, ground)
+    }
+    /// Stand it on the ground of a place.
+    pub fn put(mut self, x: f64, z: f64, yaw: f64, ground: &impl Road) -> Self {
+        self.position = [x, self.build.height(), z];
+        self.orientation = turn(Y, yaw);
+        self.sync_wheels();
         let mut bed = f64::NEG_INFINITY;
-        for w in &v.wheels {
+        for w in &self.wheels {
             bed = bed.max(ground.sample(w.position[0], w.position[2]).height);
         }
-        v.position[1] += bed;
-        v.sync_wheels();
-        v
+        self.position[1] += bed;
+        // A mound between the wheels lifts it.
+        let into = |p: &Vec3| {
+            let [x, y, z] = add(self.position, rotate(self.orientation, *p));
+            ground.sample(x, z).height - y
+        };
+        let deepest = self.build.body.points.iter().map(into).fold(0., f64::max);
+        self.position[1] += deepest;
+        self.sync_wheels();
+        self
     }
+    /// Set it on its wheels, where it is or on the nearest dry ground.
     pub fn rescue(&mut self, ground: &impl Road) {
-        self.relocate(self.position[0], self.position[2], self.yaw(), ground);
+        let [x, z] = self.dry(ground);
+        self.relocate(x, z, self.yaw(), ground);
+    }
+    /// The nearest place where it can stand without its hubs in the water, within
+    /// [`FAR`]. The one where it is if there is none.
+    pub fn dry(&self, ground: &impl Road) -> [f64; 2] {
+        const FAR: f64 = 150.;
+        const WAYS: usize = 16;
+        let here = [self.position[0], self.position[2]];
+        let turn = turn(Y, self.yaw());
+        let fits = |[x, z]: [f64; 2]| {
+            self.build.mounts.iter().all(|m| {
+                let at = rotate(turn, m.at);
+                ground.sample(x + at[0], z + at[2]).water_depth < m.tyre.radius
+            })
+        };
+        if fits(here) {
+            return here;
+        }
+        // Rings that are as far apart as it is long.
+        let step = 2. * self.build.reach().max(1.);
+        (1..=(FAR / step) as usize)
+            .flat_map(|ring| (0..WAYS).map(move |way| (ring, way)))
+            .map(|(ring, way)| {
+                let (sin, cos) = (std::f64::consts::TAU * way as f64 / WAYS as f64).sin_cos();
+                let far = ring as f64 * step;
+                [here[0] + far * sin, here[1] + far * cos]
+            })
+            .find(|&at| fits(at))
+            .unwrap_or(here)
     }
     /// Explicit tow or rescue. Stop translation and angular velocity, but
     /// preserve tyre construction, material phase and all attached inventory.
     pub fn relocate(&mut self, x: f64, z: f64, yaw: f64, ground: &impl Road) {
         let mut v = match self.carriage {
             Some(carriage) => Self::on_carriage(x, z, carriage, ground),
-            None => Self::spawn(x, z, yaw, ground),
+            None => Self::new(self.build.clone()).put(x, z, yaw, ground),
         };
+        v.first = self.first;
         v.tyre = self.tyre;
         v.treads = std::mem::take(&mut self.treads);
         v.power = self.power.clone();
+        v.power.stands();
         v.air = self.air;
-        for (w, old) in v.wheels.iter_mut().zip(self.wheels) {
+        for (w, old) in v.wheels.iter_mut().zip(&self.wheels) {
             w.coating_kg = old.coating_kg;
             w.cargo = old.cargo;
             w.coverage = old.coverage;
@@ -374,15 +489,18 @@ impl Vehicle {
         }
     }
     pub fn sync_wheels(&mut self) {
-        let d = rotate(self.orientation, DOWN);
-        for (i, w) in self.wheels.iter_mut().enumerate() {
-            let r = rotate(self.orientation, w.local_position(i));
+        for w in &mut self.wheels {
+            let d = rotate(self.orientation, w.mount.way);
+            let r = rotate(self.orientation, w.local_position());
             w.position = add(self.position, r);
             w.velocity = add(
                 add(self.velocity, cross(self.angular_velocity, r)),
                 scale(d, w.travel_rate),
             );
-            w.orientation = compose(compose(self.orientation, turn(Y, w.steer)), turn(X, w.spin));
+            w.orientation = compose(
+                compose(self.orientation, turn(w.mount.kingpin, w.steer)),
+                turn(X, w.spin),
+            );
         }
     }
 }

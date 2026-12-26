@@ -151,11 +151,12 @@ fn shapes(made: &Made) -> Vec<Shape> {
         rough: c.rough,
         metal: c.metal,
         glow: c.glow,
+        ..Default::default()
     };
     let shape = |p: &Piece| Shape {
         corners: p.shape.corners.iter().map(vertex).collect(),
         indices: p.shape.triangles.clone(),
-        lid: false,
+        ..Default::default()
     };
     made.pieces.iter().map(shape).collect()
 }

@@ -28,7 +28,7 @@ fn loaded(mass: f64, rate: f64, boost: Vec3) -> Vehicle {
         angular_velocity: [-0.4, 1., 0.3],
         ..Vehicle::default()
     };
-    let mut t = Tread::clean(v.tyre, 0).clone();
+    let mut t = v.tread(0).clone();
     t.bulk = [1680., 1590., 1410., 1280.];
     let sector = 7;
     let block = &mut t.cells[sector * PER_SECTOR..(sector + 1) * PER_SECTOR];
@@ -71,7 +71,10 @@ fn kinetic(v: &Vehicle) -> f64 {
                 }
                 for (m, a) in s.phases() {
                     if m > 0. {
-                        let vel = add(w.velocity, cross(rot, rotate(w.orientation, a.arm(m))));
+                        let vel = add(
+                            w.velocity,
+                            cross(rot, rotate(w.orientation, t.ring().arm(&a, m))),
+                        );
                         twice += m * dot(vel, vel);
                     }
                 }
@@ -91,7 +94,7 @@ fn co_rotating_release_preserves_first_moment_momentum_and_energy() {
             let e = kinetic(&v);
             let before = v.wheels[0];
             let mut caught = Catch::default();
-            v.exchange_stock(&mut caught, MAX_STEP);
+            v.exchange_stock::<4>(&mut caught, MAX_STEP);
             assert_eq!(caught.0.len(), 1);
             let r = &caught.0[0];
             let mass = r.mineral_kg.iter().sum::<f64>();
@@ -213,7 +216,7 @@ fn pull_off_reports_occupied_area_and_radial_demand_before_mass_partition() {
     }
     t.rebuild([true; SECTORS], 0, &mut v.wheels[0]);
     let mut caught = Catch::default();
-    v.exchange_stock(&mut caught, MAX_STEP);
+    v.exchange_stock::<4>(&mut caught, MAX_STEP);
     let [soil, ice] = caught.0.as_slice() else {
         panic!("expected one shedding sector with two phases")
     };
@@ -311,7 +314,7 @@ fn dry_smear_carries_the_sector_momentum_even_on_a_cambered_landing() {
         let e = kinetic(&v);
         let before = v.wheels[0];
         let mut g = Smear::default();
-        v.exchange_stock(&mut g, MAX_STEP);
+        v.exchange_stock::<4>(&mut g, MAX_STEP);
         let [r] = g.0.as_slice() else {
             panic!("missing contact transfer")
         };
@@ -337,11 +340,11 @@ fn sparse_cargo_has_finite_density_area_and_flex_transfer() {
         ..Default::default()
     };
     let mut s = Sector::default();
-    grains.refresh([1680., 1590., 1410., 1280.], &mut s, 0);
+    grains.refresh([1680., 1590., 1410., 1280.], &mut s, 0, Tread::BIN_AREA_M2);
     assert!(s.area > 0.);
     let mut v = at_contact(0., 1e-16, 0.);
     let mut g = Smear::default();
-    v.exchange_stock(&mut g, MAX_STEP);
+    v.exchange_stock::<4>(&mut g, MAX_STEP);
     assert!(g.0.is_empty());
 }
 
@@ -377,7 +380,7 @@ fn rejected_phase_stays_at_its_own_centre_when_the_other_phase_detaches() {
     let initial = v.wheels[0];
     let e = kinetic(&v);
     let mut g = Receiver::default();
-    v.exchange_stock(&mut g, MAX_STEP);
+    v.exchange_stock::<4>(&mut g, MAX_STEP);
     assert_eq!(g.0.len(), 2);
     let snow = g.0.iter().find(|r| r.snow_kg > 0.).unwrap();
     let sand = g.0.iter().find(|r| r.mineral_kg[1] > 0.).unwrap();

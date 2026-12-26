@@ -2,6 +2,7 @@ use oxel_systems::ground::{Ground, Surface};
 use oxel_systems::math::*;
 use oxel_vehicle::rigid::{FREE_TRAVEL, GRAVITY, INERTIA, SPRUNG_MASS, spring_energy};
 use oxel_vehicle::{Controls, Road, Vehicle};
+use std::sync::Arc;
 
 struct Plain;
 impl Ground for Plain {
@@ -24,7 +25,7 @@ fn ledger(v: &Vehicle, origin: Vec3) -> (Vec3, Vec3) {
         cross(sub(v.position, origin), p),
         rotate(v.orientation, std::array::from_fn(|k| w[k] * INERTIA[k])),
     );
-    for wheel in v.wheels {
+    for wheel in &v.wheels {
         let j = scale(wheel.velocity, wheel.mass());
         p = add(p, j);
         l = add(
@@ -102,7 +103,7 @@ fn drive_brake_steer_and_internal_stops_cannot_change_total_airborne_spin() {
             )) < 1e-6
         );
         assert!(norm(sub(ln, l)) < 1e-5, "{i}: {ln:?}, {l:?}");
-        for wheel in v.wheels {
+        for wheel in &v.wheels {
             peak = peak.max(wheel.omega);
             assert!(!wheel.grounded && (0.1..=0.48).contains(&wheel.travel));
         }
@@ -148,6 +149,10 @@ fn internal_energy(v: &Vehicle) -> f64 {
         let vel = sub(w.velocity, cm);
         e += w.mass() * dot(vel, vel) + w.inertia() * w.omega.powi(2);
         e += 2. * spring_energy(w.travel);
+    }
+    for bar in &v.build.bars {
+        let [a, b] = bar.wheels.map(|i| v.wheels[i].travel);
+        e += bar.rate * (a - b).powi(2);
     }
     0.5 * e
 }
@@ -256,6 +261,10 @@ fn oblique_tumble_pinned_at_droop_has_no_stop_chatter() {
         for w in &mut v.wheels {
             w.travel = 0.48;
         }
+        // The pedal is all the way down from the start.
+        v.braking = 1.;
+        // And the hands hold the wheel, or they would do work on it.
+        Arc::make_mut(&mut v.build).steering.rate = 0.;
         v.sync_wheels();
         let initial = internal_energy(&v);
         let mut peak = 0f64;

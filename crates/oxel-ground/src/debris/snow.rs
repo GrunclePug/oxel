@@ -48,9 +48,10 @@ impl Debris {
         if kg > 0. {
             r.snow_kg -= kg;
             let [length, width] = r.source_extent;
+            let wake = self.wake(r.wheel);
             let puff = Puff {
-                stir: self.wake.speed,
-                ride: self.wake.ride(),
+                stir: wake.speed,
+                ride: wake.ride(),
                 ..Puff::new(origin, r.point, r.velocity, 0)
             }
             .blown(kg / length.max(0.02), roost::LUG_M * width);

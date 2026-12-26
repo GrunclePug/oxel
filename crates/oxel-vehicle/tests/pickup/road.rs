@@ -235,7 +235,8 @@ fn four_wheel_drive_couples_carriers_but_leaves_axles_open() {
                 &mut g,
             );
             let omega = inverse(v.orientation, v.angular_velocity);
-            let a = v.wheels.map(|w| w.omega - dot(w.local_axle(), omega));
+            let shaft = |i: usize| v.wheels[i].omega - dot(v.wheels[i].local_axle(), omega);
+            let a: [f64; 4] = std::array::from_fn(shaft);
             let balance = 0.5 * (a[0] + a[1] - a[2] - a[3]);
             peak_difference = peak_difference.max(balance.abs());
             free = free.max((a[0] - a[1]).abs());

@@ -165,25 +165,27 @@ impl Wake {
                 Thrown::Sheet(water, sheet) => bed.debris.launch(bed.origin, water, sheet),
             }
         }
-        bed.memory[wheel] = self.memory;
+        *bed.remembers(Some(wheel)) = self.memory;
         if let Some((request, done)) = self.did {
             bed.book(&request, &done);
         }
     }
 }
 
-/// Let each wheel `meet` the water by its number. Two wheels that change the same column
+/// Let each wheel `meet` the water by its place on the vehicle, whose first one has the
+/// number `first`. Two wheels that change the same column
 /// both take from it or push it, so the later one of them meets it again after the other,
 /// and so does whoever comes after that one.
-pub(crate) fn all<T: Send>(
+pub(crate) fn all<T: Send, const N: usize>(
     bed: &mut Coupling,
+    first: usize,
     meet: impl Fn(&mut dyn Road, usize) -> T + Sync,
-) -> [T; 4] {
+) -> [T; N] {
     let wheel = |i: usize| {
         let mut pool = Shallows {
             bed,
-            wheel: i,
-            memory: bed.memory[i],
+            wheel: first + i,
+            memory: bed.memory.get(first + i).copied().unwrap_or_default(),
             rooms: vec![],
             thrown: vec![],
             did: None,
@@ -191,8 +193,8 @@ pub(crate) fn all<T: Send>(
         let answer = meet(&mut pool, i);
         (answer, pool.leave())
     };
-    let met = if bed.wet_near {
-        workers::four(wheel)
+    let met: [_; N] = if bed.wet_near {
+        workers::few(wheel)
     } else {
         std::array::from_fn(wheel)
     };
@@ -206,7 +208,7 @@ pub(crate) fn all<T: Send>(
             return meet(bed, i);
         }
         taken.extend(&wake.changed);
-        wake.write(i, bed);
+        wake.write(first + i, bed);
         answer
     })
 }
@@ -250,7 +252,7 @@ mod tests {
             g.immerse_tread(request, &tread, 0.).impulse
         };
         let pushed = if at_once {
-            bed.wade(dt, meet)
+            bed.wade(0, dt, meet)
         } else {
             std::array::from_fn(|i| meet(bed, i))
         };

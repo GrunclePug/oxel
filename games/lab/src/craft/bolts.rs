@@ -164,7 +164,7 @@ fn shapes(kind: Exhibit) -> Vec<Shape> {
     let shape = |s: mesh::Shape| Shape {
         corners: s.corners.iter().map(corner).collect(),
         indices: s.indices,
-        lid: false,
+        ..Default::default()
     };
     let each = first(Exhibit::Flange);
     oxel_bolts::shapes()

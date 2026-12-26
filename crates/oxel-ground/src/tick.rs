@@ -93,10 +93,12 @@ impl Land {
     ) -> R {
         let bed = &mut self.0;
         // The pickup lives in its own frame and goes on from there.
-        let home = (bed.origin, bed.elapsed, bed.wet_near);
-        (bed.origin, bed.elapsed, bed.wet_near) = (chart(at), 0., bed.wet_around(tile(at.cell)));
+        let home = (bed.origin, bed.elapsed, bed.wet_near, bed.guest, bed.party);
+        let place = tile(at.cell);
+        (bed.origin, bed.elapsed) = (chart(at), 0.);
+        (bed.wet_near, bed.guest) = (bed.wet_around(place), Some(place));
         let result = contact(bed, chart(at));
-        (bed.origin, bed.elapsed, bed.wet_near) = home;
+        (bed.origin, bed.elapsed, bed.wet_near, bed.guest, bed.party) = home;
         result
     }
 }
@@ -442,6 +444,7 @@ impl Tick {
                 let (orders, mut land, truck) =
                     (io.read(&orders), io.write(&ground), io.read(&truck));
                 let (b, dt) = (&mut land.0, orders.dt);
+                b.let_go_of_the_absent();
                 b.trace.tick += 1;
                 b.trace.time += dt;
                 b.debris.flow.pass(dt);

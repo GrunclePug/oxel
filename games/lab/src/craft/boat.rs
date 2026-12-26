@@ -261,11 +261,13 @@ fn shown(shape: look::Shape) -> Shape {
         rough: c.rough,
         metal: c.metal,
         glow: c.glow,
+        ..Default::default()
     };
     Shape {
         corners: shape.corners.iter().map(vertex).collect(),
         indices: shape.triangles,
         lid: shape.lid,
+        ..Default::default()
     }
 }
 

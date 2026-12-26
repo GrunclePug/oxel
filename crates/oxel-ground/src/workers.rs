@@ -126,18 +126,28 @@ pub(crate) fn beside<R: Send>(body: impl FnOnce() -> R + Send) -> R {
     body()
 }
 
-/// Four answers that do not depend on each other, for the wheels of a truck.
+/// Answers that do not depend on each other, for the wheels of a vehicle.
 /// Inside the pool a part that no worker picks up costs no more than a call.
-pub(crate) fn four<T: Send>(f: impl Fn(usize) -> T + Sync) -> [T; 4] {
+pub(crate) fn few<T: Send, const N: usize>(f: impl Fn(usize) -> T + Sync) -> [T; N] {
     #[cfg(not(target_arch = "wasm32"))]
-    if employed() {
-        let ((a, b), (c, d)) = rayon::join(
-            || rayon::join(|| f(0), || f(1)),
-            || rayon::join(|| f(2), || f(3)),
-        );
-        return [a, b, c, d];
+    if N > 1 && employed() {
+        let mut answers = [const { None }; N];
+        fill(0, &mut answers, &f);
+        return answers.map(|a| a.expect("each half fills its own"));
     }
     std::array::from_fn(f)
+}
+#[cfg(not(target_arch = "wasm32"))]
+fn fill<T: Send>(from: usize, answers: &mut [Option<T>], f: &(impl Fn(usize) -> T + Sync)) {
+    match answers {
+        [] => {}
+        [one] => *one = Some(f(from)),
+        many => {
+            let half = many.len() / 2;
+            let (a, b) = many.split_at_mut(half);
+            rayon::join(|| fill(from, a, f), || fill(from + half, b, f));
+        }
+    }
 }
 
 /// Share one piece of work that `split` cuts in two until it is too small for that.
@@ -247,10 +257,10 @@ pub(crate) fn ranges<A: Send, B: Send>(
 #[cfg(test)]
 mod tests {
     #[test]
-    fn four_answers_come_back_in_order_from_inside_and_outside_the_pool() {
+    fn few_answers_come_back_in_order_from_inside_and_outside_the_pool() {
         let ask =
-            || super::four(|i| (0..1000).fold(i as u64, |a, b| a.wrapping_mul(31).wrapping_add(b)));
-        let alone: [u64; 4] = std::array::from_fn(|i| {
+            || super::few(|i| (0..1000).fold(i as u64, |a, b| a.wrapping_mul(31).wrapping_add(b)));
+        let alone: [u64; 6] = std::array::from_fn(|i| {
             (0..1000).fold(i as u64, |a, b| a.wrapping_mul(31).wrapping_add(b))
         });
         for _ in 0..100 {

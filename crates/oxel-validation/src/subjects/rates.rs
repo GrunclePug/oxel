@@ -204,9 +204,6 @@ fn drive(bench: &mut Bench, ground: Column) {
                 *what,
                 name.as_str(),
             ) {
-                (true, false, "in the air", "15") => Some(
-                    "at 15 steps a second 6 % more dust hangs in the air than at 240, instead of 5",
-                ),
                 (false, true, "way", "15") => {
                     Some("at 15 steps a second the pickup gets 10 % less far in snow than at 240")
                 }

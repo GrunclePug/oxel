@@ -912,6 +912,8 @@ pub struct Atlas {
     pub held: Vec<Key>,
     /// The same for those that the ground meets by their skin.
     pub(crate) dug: Vec<Key>,
+    /// The vehicles, each of which holds back its own water.
+    pub(crate) holders: Vec<crate::pressure::Holder>,
     /// Water that bodies of other crates hold back.
     pub floats: crate::pressure::Floats,
     /// Display-only fine prints. Never read by the simulation.
@@ -954,6 +956,7 @@ impl Atlas {
             sea: None,
             held: Vec::new(),
             dug: Vec::new(),
+            holders: vec![],
             floats: Default::default(),
             tide: false,
             imprints: Default::default(),

@@ -24,6 +24,9 @@ pub struct SolidVertex {
     pub metal: f32,
     /// Light of its own, as a multiple of its colour.
     pub glow: f32,
+    /// How much of a clear coat lies over it, as over the paint of a car: from 0 up to 1, and
+    /// less in the shuts, where it has nothing to mirror.
+    pub coat: f32,
 }
 
 /// One shape at one place. Several parts may share a shape.
@@ -38,6 +41,13 @@ pub struct Part {
     pub turn: [f64; 4],
 }
 
+/// What of a shape one sees.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sort {
+    Solid,
+    Lid,
+    Glass,
+}
 struct Shape {
     vertices: Buffer,
     prev_positions: Buffer,
@@ -47,7 +57,7 @@ struct Shape {
     dirty_prev: bool,
     indices: Buffer,
     count: u32,
-    lid: bool,
+    sort: Sort,
     /// Its triangles until rays need them, and what they find then.
     faces: Vec<u32>,
     caster: Option<Caster>,
@@ -74,6 +84,7 @@ struct Pipelines {
     lid: RenderPipeline,
     lid_gbuf: RenderPipeline,
     shadow: RenderPipeline,
+    glass: RenderPipeline,
 }
 
 /// Upload shapes once, then say before each frame where they are. As
@@ -96,13 +107,21 @@ impl Solids {
     /// Keeps the triangles on the graphics card. Both sides of them show.
     pub fn shape(&mut self, gpu: &Gpu, vertices: &[SolidVertex], indices: &[u32]) -> usize {
         self.shapes
-            .push(upload(gpu, vertices, indices, false, None));
+            .push(upload(gpu, vertices, indices, Sort::Solid, None));
         self.shapes.len() - 1
     }
     /// A shape that is not seen itself but hides the ground and the water behind
     /// it, though no solid. Laid over an open hull, it keeps the lake out.
     pub fn lid(&mut self, gpu: &Gpu, vertices: &[SolidVertex], indices: &[u32]) -> usize {
-        self.shapes.push(upload(gpu, vertices, indices, true, None));
+        self.shapes
+            .push(upload(gpu, vertices, indices, Sort::Lid, None));
+        self.shapes.len() - 1
+    }
+    /// Panes that one looks through from both sides, a single sheet each. The mean of their
+    /// colour is the share of the light behind them that they let through. They throw no shadow.
+    pub fn glass(&mut self, gpu: &Gpu, vertices: &[SolidVertex], indices: &[u32]) -> usize {
+        self.shapes
+            .push(upload(gpu, vertices, indices, Sort::Glass, None));
         self.shapes.len() - 1
     }
     /// Gives a shape other triangles, for one that changes now and then.
@@ -114,7 +133,7 @@ impl Solids {
         } else {
             None
         };
-        let mut next = upload(gpu, vertices, indices, old.lid, prev);
+        let mut next = upload(gpu, vertices, indices, old.sort, prev);
         next.prev_vert_valid = same_topology;
         next.reshaped = true;
         next.dirty_prev = true;
@@ -134,7 +153,7 @@ impl Solids {
     fn draw(
         &self,
         pass: &mut RenderPass<'_>,
-        lids: bool,
+        sort: Sort,
         gbuf: bool,
         pipeline: impl Fn(&Pipelines) -> &RenderPipeline,
     ) {
@@ -147,7 +166,7 @@ impl Solids {
         let mut wanted = self
             .draws
             .iter()
-            .filter(|d| self.shapes[d.0].lid == lids)
+            .filter(|d| self.shapes[d.0].sort == sort)
             .peekable();
         if wanted.peek().is_none() {
             return;
@@ -173,7 +192,7 @@ fn upload(
     gpu: &Gpu,
     vertices: &[SolidVertex],
     indices: &[u32],
-    lid: bool,
+    sort: Sort,
     prev: Option<&[[f32; 3]]>,
 ) -> Shape {
     let make = |label, usage, contents: &[u8]| {
@@ -216,8 +235,8 @@ fn upload(
             },
         ),
         count: indices.len() as u32,
-        lid,
-        faces: if gpu.rays && !lid {
+        sort,
+        faces: if gpu.rays && sort == Sort::Solid {
             indices.to_vec()
         } else {
             Vec::new()
@@ -251,9 +270,11 @@ impl Actors for Solids {
                     compare,
                     bias,
                     gbuf: bool| {
+            // Glass covers a part of what is behind it and does not hide what comes after it.
+            let glass = fragment == Some("solid_glass_fs");
             let one = [Some(ColorTargetState {
                 format: HDR,
-                blend: None,
+                blend: glass.then_some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
                 write_mask: mask,
             })];
             let four = [
@@ -282,7 +303,7 @@ impl Actors for Solids {
                 Some(VertexBufferLayout {
                     array_stride: size_of::<SolidVertex>() as u64,
                     step_mode: VertexStepMode::Vertex,
-                    attributes: &vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x3,3=>Float32x3],
+                    attributes: &vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x3,3=>Float32x4],
                 }),
                 Some(VertexBufferLayout {
                     array_stride: size_of::<Instance>() as u64,
@@ -320,7 +341,7 @@ impl Actors for Solids {
                 primitive: PrimitiveState::default(),
                 depth_stencil: Some(DepthStencilState {
                     format: DEPTH,
-                    depth_write_enabled: Some(true),
+                    depth_write_enabled: Some(!glass),
                     depth_compare: Some(compare),
                     stencil: Default::default(),
                     bias,
@@ -402,6 +423,17 @@ impl Actors for Solids {
                 1,
                 LessEqual,
                 raised,
+                false,
+            ),
+            glass: make(
+                "Panes",
+                kit.scene,
+                "solid_vs",
+                Some("solid_glass_fs"),
+                ColorWrites::ALL,
+                1,
+                GreaterEqual,
+                level,
                 false,
             ),
         })?);
@@ -516,7 +548,7 @@ impl Actors for Solids {
     fn cast(&mut self, gpu: &Gpu, _: &mut CommandEncoder, _: &Scene<'_>, casters: &mut Casters) {
         for (shape, range) in &self.draws {
             let shape = &mut self.shapes[*shape];
-            if shape.lid || shape.count == 0 {
+            if shape.sort != Sort::Solid || shape.count == 0 {
                 continue;
             }
             let caster = shape.caster.get_or_insert_with(|| {
@@ -541,16 +573,20 @@ impl Actors for Solids {
     }
 
     fn shadow(&self, pass: &mut RenderPass<'_>, _: usize) {
-        self.draw(pass, false, false, |look| &look.shadow);
+        self.draw(pass, Sort::Solid, false, |look| &look.shadow);
     }
 
     fn opaque(&self, pass: &mut RenderPass<'_>) {
-        self.draw(pass, false, false, |look| &look.opaque);
-        self.draw(pass, true, false, |look| &look.lid);
+        self.draw(pass, Sort::Solid, false, |look| &look.opaque);
+        self.draw(pass, Sort::Lid, false, |look| &look.lid);
     }
 
     fn opaque_gbuffer(&self, pass: &mut RenderPass<'_>) {
-        self.draw(pass, false, true, |look| &look.opaque_gbuf);
-        self.draw(pass, true, true, |look| &look.lid_gbuf);
+        self.draw(pass, Sort::Solid, true, |look| &look.opaque_gbuf);
+        self.draw(pass, Sort::Lid, true, |look| &look.lid_gbuf);
+    }
+
+    fn transparent(&self, pass: &mut RenderPass<'_>) {
+        self.draw(pass, Sort::Glass, false, |look| &look.glass);
     }
 }

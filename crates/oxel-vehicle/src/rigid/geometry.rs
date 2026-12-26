@@ -1,7 +1,9 @@
 //! Support geometry in the same local metric frame as the active bed.
-//! The tyre and alloy are separate convex profiles fitted to the licensed
-//! GLB. Finite axial extents keep the witness continuous through a tip-over.
+//! The tyre and its rim are separate convex profiles. Finite axial extents keep the
+//! witness continuous through a tip-over.
 use super::*;
+use crate::build::Tyre;
+use std::sync::{LazyLock, Mutex, OnceLock, PoisonError, Weak};
 
 #[derive(Clone, Copy)]
 pub(super) struct Hit {
@@ -21,12 +23,115 @@ pub(super) fn flat_forward(n: Vec3) -> Vec3 {
     unit_or(sub(reference, scale(n, dot(n, reference))), X)
 }
 
-// Radial and axial semi-axes (m) of two concentric ellipsoids summed to
-// form the convex rubber and alloy support profiles.
-const RUBBER: [(f64, f64); 2] = [(0.420, 0.007), (RADIUS - 0.420, WIDTH * 0.5 - 0.007)];
-const ALLOY: [(f64, f64); 2] = [(0.2649, 0.0013), (0.0006383083, 0.1459212897)];
+/// Radial and axial semi-axes (m) of two concentric ellipsoids summed to
+/// form a convex support profile, of the rubber or of the rim.
+type Profile = [(f64, f64); 2];
 
-fn shape(axle: Vec3, n: Vec3, profile: [(f64, f64); 2]) -> Vec3 {
+/// Steps of the table for places outside of a tyre, and of the one for its inside.
+const LINES: usize = 512;
+const RAYS: usize = 128;
+
+/// The shape of a tyre, with what makes it quick to find the nearest place on it and
+/// with its clean treads. All wheels with such a tyre share one.
+pub struct Mould {
+    tyre: Tyre,
+    rubber: Profile,
+    metal: Profile,
+    /// The normal's parameter and its slope, evenly by the share of the axial
+    /// part of the direction in both.
+    lines: Box<[[f64; 2]]>,
+    rays: Box<[Section]>,
+    /// By kind and side, once somebody asks for one.
+    treads: [[OnceLock<Tread>; 2]; 5],
+}
+impl PartialEq for Mould {
+    fn eq(&self, o: &Self) -> bool {
+        self.tyre == o.tyre
+    }
+}
+impl std::fmt::Debug for Mould {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Mould of {:?}", self.tyre)
+    }
+}
+impl Mould {
+    /// The one that all such tyres share. It goes when the last of them does.
+    pub fn of(tyre: &Tyre) -> Arc<Self> {
+        static SHELF: Mutex<Vec<Weak<Mould>>> = Mutex::new(Vec::new());
+        let mut shelf = SHELF.lock().unwrap_or_else(PoisonError::into_inner);
+        shelf.retain(|m| m.strong_count() > 0);
+        let there = shelf.iter().filter_map(Weak::upgrade);
+        if let Some(one) = there.into_iter().find(|m| m.tyre == *tyre) {
+            return one;
+        }
+        let one = Arc::new(Self::new(*tyre));
+        shelf.push(Arc::downgrade(&one));
+        one
+    }
+    /// That of the pickup, which is always there.
+    pub(super) fn stock() -> &'static Arc<Self> {
+        static ONE: LazyLock<Arc<Mould>> = LazyLock::new(|| Mould::of(&pickup::TYRE));
+        &ONE
+    }
+    fn new(tyre: Tyre) -> Self {
+        let mut one = Self {
+            tyre,
+            rubber: tyre.rubber(),
+            metal: tyre.metal(),
+            lines: Box::default(),
+            rays: Box::default(),
+            treads: Default::default(),
+        };
+        let line = |i: usize| {
+            let a = i as f64 / LINES as f64;
+            let (mut lo, mut hi) = (0., 1.);
+            for _ in 0..60 {
+                let t = 0.5 * (lo + hi);
+                if one.section(t).0.along([1. - a, a]) > 0. {
+                    lo = t
+                } else {
+                    hi = t
+                }
+            }
+            let t = if i == 0 { 0. } else { hi };
+            let (Section { rubber: [x, y], .. }, [k, _]) = one.section(t);
+            [
+                t,
+                (x + y) / (k * ((1. - t) * (1. - a) + t * a)) / LINES as f64,
+            ]
+        };
+        let ray = |i: usize| {
+            let a = i as f64;
+            let b = (RAYS - i) as f64;
+            one.section(a * a / (a * a + b * b)).0
+        };
+        let (lines, rays) = (
+            (0..=LINES).map(line).collect(),
+            (0..=RAYS).map(ray).collect(),
+        );
+        (one.lines, one.rays) = (lines, rays);
+        one
+    }
+    pub fn tyre(&self) -> &Tyre {
+        &self.tyre
+    }
+    /// Its tread as it comes from the maker. The wheels to the right have the mirror
+    /// image.
+    pub(super) fn clean(&self, kind: TyreKind, right: bool) -> &Tread {
+        self.treads[kind as usize][usize::from(right)]
+            .get_or_init(|| Tread::from_asset(kind, right, &self.tyre))
+    }
+    /// Whether what sticks to a tread can stay when it gets this shape.
+    pub(super) fn fits(&self, tread: Option<&Tread>) -> bool {
+        let same = |t: &Tread| (t.radius, t.width) == (self.tyre.radius, self.tyre.width);
+        tread.is_none_or(same)
+    }
+    fn offset(&self, axle: Vec3, n: Vec3) -> Vec3 {
+        shape(axle, n, self.rubber)
+    }
+}
+
+fn shape(axle: Vec3, n: Vec3, profile: Profile) -> Vec3 {
     let a = dot(axle, n);
     let radial = sub(n, scale(axle, a));
     let r2 = dot(radial, radial);
@@ -36,16 +141,13 @@ fn shape(axle: Vec3, n: Vec3, profile: [(f64, f64); 2]) -> Vec3 {
     };
     add(surface(profile[0]), surface(profile[1]))
 }
-fn offset(axle: Vec3, n: Vec3) -> Vec3 {
-    shape(axle, n, RUBBER)
-}
 
 /// Where rubber touches a plane whose normal leans by `lean` (its part along
 /// the axle) once it dips `depth` metres into it: the middle of that strip and
 /// its width, along the axle in metres. On level ground a loaded tyre stands on
 /// all of its width, on the side of a hard rut on its shoulder.
-pub(super) fn strip(lean: f64, depth: f64) -> [f64; 2] {
-    let (rise, half) = RUBBER[1];
+pub(super) fn strip(tyre: &Tyre, lean: f64, depth: f64) -> [f64; 2] {
+    let [(_, flat), (rise, half)] = tyre.rubber();
     let radial = (1. - lean * lean).max(0.).sqrt();
     let reach = (half * lean).hypot(rise * radial);
     // The plane cuts the ellipse of the tread at this share of its reach.
@@ -53,10 +155,10 @@ pub(super) fn strip(lean: f64, depth: f64) -> [f64; 2] {
     let chord = half * rise / reach * (1. - share * share).sqrt() * radial;
     // Deeper than the shoulder is round, the tyre is as good as square.
     let wedge = (depth - rise).max(0.) * radial / lean.abs().max(1e-9);
-    let width = (2. * (chord + RUBBER[0].1)).max(wedge).min(WIDTH);
+    let width = (2. * (chord + flat)).max(wedge).min(tyre.width);
     let middle = -share * half * half * lean / reach;
     // Both ends stay on the tyre. A square one bears from its edge inwards.
-    let room = 0.5 * (WIDTH - width);
+    let room = 0.5 * (tyre.width - width);
     let edge = -room.copysign(lean);
     let square = if wedge >= width { 1. } else { 0. };
     [
@@ -82,8 +184,9 @@ impl Rolling {
         let [dx, dz] = [x - self.hub[0], z - self.hub[2]];
         let across = dx * sideways[0] + dz * sideways[1];
         let along = dz * sideways[0] - dx * sideways[1];
-        let [(core, flat), (rise, half)] = RUBBER;
-        let out = ((across - RADIUS * tilt[1]) / tilt[0]).clamp(-0.5 * WIDTH, 0.5 * WIDTH);
+        let Tyre { radius, width, .. } = self.size;
+        let [(core, flat), (rise, half)] = self.size.rubber();
+        let out = ((across - radius * tilt[1]) / tilt[0]).clamp(-0.5 * width, 0.5 * width);
         let round = ((out.abs() - flat).max(0.) / half).min(1.);
         let radius = core + rise * (1. - round * round).sqrt();
         let round = (radius * radius - along * along).max(0.).sqrt();
@@ -91,130 +194,244 @@ impl Rolling {
     }
 }
 
-/// Offset in metres from hub to unloaded rubber for an outward
+/// Offset in metres from hub to unloaded rubber of the pickup for an outward
 /// normal. The axle, normal and result are in the same orthogonal frame.
 pub fn tyre_support(axle: Vec3, outward: Vec3) -> Vec3 {
-    offset(unit_or(axle, X), scale(unit_or(outward, Y), -1.))
+    Mould::stock().support(axle, outward)
 }
-
-/// Signed support-plane gap in metres and outward normal at an offset
-/// from the hub. Positive is clear. Uses the same nested rubber and alloy
-/// meridians as wheel contact, without the height-field half-space rule.
-/// A gap inside the shoulder measures normal compression, not Euclidean
-/// distance to an arbitrary nearest point on the folded surface.
+/// [`Mould::distance`] of the pickup's tyre.
 pub fn tyre_distance(axle: Vec3, point: Vec3) -> (f64, Vec3) {
-    let a = unit_or(axle, X);
-    outside(a, point).unwrap_or_else(|| {
-        let n = shell_normal(a, point);
-        (dot(add(point, offset(a, n)), n), n)
-    })
+    Mould::stock().distance(axle, point)
 }
 
-/// The gap and normal at a point outside the rubber, by a table: there the normal
-/// is the same all along a line from the hub. `None` for a point inside.
-#[inline]
-fn outside(axle: Vec3, d: Vec3) -> Option<(f64, Vec3)> {
-    use std::sync::LazyLock;
-    const COUNT: usize = 512;
-    /// The normal's parameter and its slope, evenly by the share of the axial
-    /// part of the direction in both.
-    static LINES: LazyLock<[[f64; 2]; COUNT + 1]> = LazyLock::new(|| {
-        std::array::from_fn(|i| {
-            let a = i as f64 / COUNT as f64;
-            let (mut lo, mut hi) = (0., 1.);
-            for _ in 0..60 {
-                let t = 0.5 * (lo + hi);
-                if Section::sample(t).0.along([1. - a, a]) > 0. {
-                    lo = t
-                } else {
-                    hi = t
-                }
-            }
-            let t = if i == 0 { 0. } else { hi };
-            let (Section { rubber: [x, y], .. }, [k, _]) = Section::sample(t);
-            [
-                t,
-                (x + y) / (k * ((1. - t) * (1. - a) + t * a)) / COUNT as f64,
-            ]
+impl Mould {
+    /// Offset in metres from hub to unloaded rubber for an outward
+    /// normal. The axle, normal and result are in the same orthogonal frame.
+    pub fn support(&self, axle: Vec3, outward: Vec3) -> Vec3 {
+        self.offset(unit_or(axle, X), scale(unit_or(outward, Y), -1.))
+    }
+
+    /// Signed support-plane gap in metres and outward normal at an offset
+    /// from the hub. Positive is clear. Uses the same nested rubber and alloy
+    /// meridians as wheel contact, without the height-field half-space rule.
+    /// A gap inside the shoulder measures normal compression, not Euclidean
+    /// distance to an arbitrary nearest point on the folded surface.
+    pub fn distance(&self, axle: Vec3, point: Vec3) -> (f64, Vec3) {
+        let a = unit_or(axle, X);
+        self.outside(a, point).unwrap_or_else(|| {
+            let n = self.shell_normal(a, point);
+            (dot(add(point, self.offset(a, n)), n), n)
         })
-    });
-    let axial = dot(d, axle);
-    let radial = sub(d, scale(axle, axial));
-    let (r, a) = (norm(radial), axial.abs());
-    if r < 1e-9 {
-        return None;
     }
-    let place = a / (r + a) * COUNT as f64;
-    let cell = (place as usize).min(COUNT - 1);
-    let (s, [[from, rise], [to, end]]) = (place - cell as f64, [LINES[cell], LINES[cell + 1]]);
-    let hermite = from
-        + s * (rise
-            + s * (3. * (to - from) - 2. * rise - end + s * (2. * (from - to) + rise + end)));
-    let mut t = hermite.clamp(from, to);
-    // Newton squares what the table is off by, at most 1e-4 at the shoulder.
-    for _ in 0..8 {
-        let (section, [k, _]) = Section::sample(t);
-        let step = section.along([r, a]) / (k * ((1. - t) * r + t * a));
-        if step.abs() > 1e-7 {
-            t = (t + step).clamp(0., 1.);
-            continue;
+
+    /// The gap and normal at a point outside the rubber, by a table: there the normal
+    /// is the same all along a line from the hub. `None` for a point inside.
+    #[inline]
+    fn outside(&self, axle: Vec3, d: Vec3) -> Option<(f64, Vec3)> {
+        let axial = dot(d, axle);
+        let radial = sub(d, scale(axle, axial));
+        let (r, a) = (norm(radial), axial.abs());
+        if r < 1e-9 {
+            return None;
         }
-        // Along so short a step the support stays where it is.
-        let ([dr, da], next) = (
-            [r - section.rubber[0], a - section.rubber[1]],
-            (t + step).clamp(0., 1.),
+        let place = a / (r + a) * LINES as f64;
+        let cell = (place as usize).min(LINES - 1);
+        let (s, [[from, rise], [to, end]]) = (
+            place - cell as f64,
+            [self.lines[cell], self.lines[cell + 1]],
         );
-        let one = 1. / ((1. - next) * (1. - next) + next * next).sqrt();
-        let gap = ((1. - next) * dr + next * da) * one;
-        return (gap >= 0.).then(|| {
-            (
-                gap,
-                add(
-                    scale(radial, (1. - next) * one / r),
-                    scale(axle, next * one * axial.signum()),
-                ),
-            )
-        });
+        let hermite = from
+            + s * (rise
+                + s * (3. * (to - from) - 2. * rise - end + s * (2. * (from - to) + rise + end)));
+        let mut t = hermite.clamp(from, to);
+        // Newton squares what the table is off by, at most 1e-4 at the shoulder.
+        for _ in 0..8 {
+            let (section, [k, _]) = self.section(t);
+            let step = section.along([r, a]) / (k * ((1. - t) * r + t * a));
+            if step.abs() > 1e-7 {
+                t = (t + step).clamp(0., 1.);
+                continue;
+            }
+            // Along so short a step the support stays where it is.
+            let ([dr, da], next) = (
+                [r - section.rubber[0], a - section.rubber[1]],
+                (t + step).clamp(0., 1.),
+            );
+            let one = 1. / ((1. - next) * (1. - next) + next * next).sqrt();
+            let gap = ((1. - next) * dr + next * da) * one;
+            return (gap >= 0.).then(|| {
+                (
+                    gap,
+                    add(
+                        scale(radial, (1. - next) * one / r),
+                        scale(axle, next * one * axial.signum()),
+                    ),
+                )
+            });
+        }
+        None
     }
-    None
-}
 
-fn shell_normal(axle: Vec3, d: Vec3) -> Vec3 {
-    let t = dot(d, axle);
-    let rad = sub(d, scale(axle, t));
-    let dr = norm(rad);
-    let u = if dr > 1e-15 {
-        scale(rad, 1. / dr)
-    } else {
-        flat_forward(axle)
-    };
-    let v = scale(axle, t.signum());
-    if t.abs() < 1e-12 {
-        u
-    } else {
-        meridian_normal(dr, t.abs(), u, v)
+    fn shell_normal(&self, axle: Vec3, d: Vec3) -> Vec3 {
+        let t = dot(d, axle);
+        let rad = sub(d, scale(axle, t));
+        let dr = norm(rad);
+        let u = if dr > 1e-15 {
+            scale(rad, 1. / dr)
+        } else {
+            flat_forward(axle)
+        };
+        let v = scale(axle, t.signum());
+        if t.abs() < 1e-12 {
+            u
+        } else {
+            self.meridian_normal(dr, t.abs(), u, v)
+        }
     }
-}
 
-/// Which nested convex envelope passes through the terrain point?
-/// Start at the rubber, compress each azimuth toward its own alloy
-/// witness, then continue with concentric copies outside both shells.
-/// A Euclidean nearest-skin normal is ambiguous inside the shoulder.
-/// Here the same shell parameter controls contact search and rim travel.
-fn shell(a: Vec3, d: Vec3, n: Vec3) -> (f64, Vec3) {
-    let arm = offset(a, n);
-    let r = -dot(arm, n);
-    let c = dot(d, n);
-    if c >= r {
-        return ((c - r) / r, scale(arm, c / r));
+    /// Which nested convex envelope passes through the terrain point?
+    /// Start at the rubber, compress each azimuth toward its own alloy
+    /// witness, then continue with concentric copies outside both shells.
+    /// A Euclidean nearest-skin normal is ambiguous inside the shoulder.
+    /// Here the same shell parameter controls contact search and rim travel.
+    fn shell(&self, a: Vec3, d: Vec3, n: Vec3) -> (f64, Vec3) {
+        let arm = self.offset(a, n);
+        let r = -dot(arm, n);
+        let c = dot(d, n);
+        if c >= r {
+            return ((c - r) / r, scale(arm, c / r));
+        }
+        let metal = shape(a, n, self.metal);
+        let m = -dot(metal, n);
+        if c < m {
+            return (-1. + (c - m) / m, scale(metal, c / m));
+        }
+        let s = (r - c) / (r - m);
+        (-s, add(arm, scale(sub(metal, arm), s)))
     }
-    let metal = shape(a, n, ALLOY);
-    let m = -dot(metal, n);
-    if c < m {
-        return (-1. + (c - m) / m, scale(metal, c / m));
+
+    /// The section whose normal has this parameter, and how fast it goes along with it.
+    fn section(&self, t: f64) -> (Section, [f64; 2]) {
+        let nr = 1. - t;
+        let ellipse = |(r, b): (f64, f64)| {
+            let rr = r * r;
+            let bb = b * b;
+            let den = rr * nr * nr + bb * t * t;
+            let inv = 1. / den.sqrt();
+            ([rr * nr * inv, bb * t * inv], rr * bb * inv / den)
+        };
+        let profile = |pair: Profile| {
+            let (p, k) = ellipse(pair[0]);
+            let (q, l) = ellipse(pair[1]);
+            ([p[0] + q[0], p[1] + q[1]], k + l)
+        };
+        let (rubber, kr) = profile(self.rubber);
+        let (alloy, km) = profile(self.metal);
+        (Section { t, rubber, alloy }, [kr, km])
     }
-    let s = (r - c) / (r - m);
-    (-s, add(arm, scale(sub(metal, arm), s)))
+
+    /// Invert the actual compressed support. A small table locates the
+    /// bracket, never the returned normal. Each ellipse's support derivative
+    /// is (-t,1-t) times r² b² / h³, where h is its unnormalised support.
+    /// Differentiating the determinant above gives the exact Newton step.
+    fn meridian_normal(&self, dr: f64, da: f64, u: Vec3, v: Vec3) -> Vec3 {
+        if dr <= 0. {
+            return v;
+        }
+        if da <= 0. {
+            return u;
+        }
+        let mut left = 0;
+        let mut right = RAYS;
+        while right > left + 1 {
+            let mid = (left + right) / 2;
+            if self.rays[mid].residual(dr, da, [0.; 2]).0 > 0. {
+                left = mid
+            } else {
+                right = mid
+            }
+        }
+        let mut lo = self.rays[left].t;
+        let mut hi = self.rays[right].t;
+        let mut t = (lo + hi) * 0.5;
+        for _ in 0..32 {
+            let (section, k) = self.section(t);
+            let (value, slope) = section.residual(dr, da, k);
+            let step = value / slope;
+            if step.abs() < 2e-13 || hi - lo < 2e-13 {
+                break;
+            }
+            if value > 0. {
+                lo = t
+            } else {
+                hi = t
+            }
+            let next = t + step;
+            t = if next > lo && next < hi {
+                next
+            } else {
+                0.5 * (hi + lo)
+            };
+        }
+        unit_or(add(scale(u, 1. - t), scale(v, t)), u)
+    }
+
+    /// In a meridian (or the plane perpendicular to an extruded edge)
+    /// intersect the ray from the hub with the nested envelopes. Strict
+    /// convexity gives one outward normal even well inside the empty tyre.
+    fn separating_normal(&self, a: Vec3, d: Vec3, u: Vec3, v: Vec3) -> Vec3 {
+        let eval = |t: f64| {
+            let n = unit_or(add(scale(u, 1. - t), scale(v, t)), u);
+            let res = add(d, self.shell(a, d, n).1);
+            let tau = sub(scale(v, 1. - t), scale(u, t));
+            (n, dot(res, tau))
+        };
+        let (nu, mut f_lo) = eval(0.);
+        if f_lo <= 0. {
+            return nu;
+        }
+        let (nv, mut f_hi) = eval(1.);
+        if f_hi >= 0. {
+            return nv;
+        }
+        let mut lo = 0.;
+        let mut hi = 1.;
+        let mut n = nu;
+        let mut side = 0i8;
+        for i in 0..24 {
+            if hi - lo < 1e-9 {
+                break;
+            }
+            let t = if i % 4 == 3 || (f_hi - f_lo).abs() < 1e-18 {
+                0.5 * (lo + hi)
+            } else {
+                let sec = (lo * f_hi - hi * f_lo) / (f_hi - f_lo);
+                let margin = 0.05 * (hi - lo);
+                sec.clamp(lo + margin, hi - margin)
+            };
+            let (nm, fm) = eval(t);
+            n = nm;
+            if fm.abs() < 1e-12 {
+                break;
+            }
+            if fm > 0. {
+                lo = t;
+                f_lo = fm;
+                if side == -1 {
+                    f_hi *= 0.5;
+                }
+                side = -1;
+            } else {
+                hi = t;
+                f_hi = fm;
+                if side == 1 {
+                    f_lo *= 0.5;
+                }
+                side = 1;
+            }
+        }
+        n
+    }
 }
 
 /// A radial section of both support envelopes. The normal is proportional
@@ -227,25 +444,6 @@ struct Section {
 }
 
 impl Section {
-    fn sample(t: f64) -> (Self, [f64; 2]) {
-        let nr = 1. - t;
-        let ellipse = |(r, b): (f64, f64)| {
-            let rr = r * r;
-            let bb = b * b;
-            let den = rr * nr * nr + bb * t * t;
-            let inv = 1. / den.sqrt();
-            ([rr * nr * inv, bb * t * inv], rr * bb * inv / den)
-        };
-        let profile = |pair: [(f64, f64); 2]| {
-            let (p, k) = ellipse(pair[0]);
-            let (q, l) = ellipse(pair[1]);
-            ([p[0] + q[0], p[1] + q[1]], k + l)
-        };
-        let (rubber, kr) = profile(RUBBER);
-        let (alloy, km) = profile(ALLOY);
-        (Self { t, rubber, alloy }, [kr, km])
-    }
-
     /// On which side of the line from the hub through its rubber a point is.
     fn along(self, [r, a]: [f64; 2]) -> f64 {
         a * self.rubber[0] - r * self.rubber[1]
@@ -274,119 +472,6 @@ impl Section {
     }
 }
 
-/// Invert the actual compressed support. A small table locates the
-/// bracket, never the returned normal. Each ellipse's support derivative
-/// is (-t,1-t) times r² b² / h³, where h is its unnormalised support.
-/// Differentiating the determinant above gives the exact Newton step.
-fn meridian_normal(dr: f64, da: f64, u: Vec3, v: Vec3) -> Vec3 {
-    use std::sync::OnceLock;
-    const COUNT: usize = 128;
-    static RAYS: OnceLock<[Section; COUNT + 1]> = OnceLock::new();
-    if dr <= 0. {
-        return v;
-    }
-    if da <= 0. {
-        return u;
-    }
-    let rays = RAYS.get_or_init(|| {
-        std::array::from_fn(|i| {
-            let a = i as f64;
-            let b = (COUNT - i) as f64;
-            Section::sample(a * a / (a * a + b * b)).0
-        })
-    });
-    let mut left = 0;
-    let mut right = COUNT;
-    while right > left + 1 {
-        let mid = (left + right) / 2;
-        if rays[mid].residual(dr, da, [0.; 2]).0 > 0. {
-            left = mid
-        } else {
-            right = mid
-        }
-    }
-    let mut lo = rays[left].t;
-    let mut hi = rays[right].t;
-    let mut t = (lo + hi) * 0.5;
-    for _ in 0..32 {
-        let (section, k) = Section::sample(t);
-        let (value, slope) = section.residual(dr, da, k);
-        let step = value / slope;
-        if step.abs() < 2e-13 || hi - lo < 2e-13 {
-            break;
-        }
-        if value > 0. {
-            lo = t
-        } else {
-            hi = t
-        }
-        let next = t + step;
-        t = if next > lo && next < hi {
-            next
-        } else {
-            0.5 * (hi + lo)
-        };
-    }
-    unit_or(add(scale(u, 1. - t), scale(v, t)), u)
-}
-
-/// In a meridian (or the plane perpendicular to an extruded edge)
-/// intersect the ray from the hub with the nested envelopes. Strict
-/// convexity gives one outward normal even well inside the empty tyre.
-fn separating_normal(a: Vec3, d: Vec3, u: Vec3, v: Vec3) -> Vec3 {
-    let eval = |t: f64| {
-        let n = unit_or(add(scale(u, 1. - t), scale(v, t)), u);
-        let res = add(d, shell(a, d, n).1);
-        let tau = sub(scale(v, 1. - t), scale(u, t));
-        (n, dot(res, tau))
-    };
-    let (nu, mut f_lo) = eval(0.);
-    if f_lo <= 0. {
-        return nu;
-    }
-    let (nv, mut f_hi) = eval(1.);
-    if f_hi >= 0. {
-        return nv;
-    }
-    let mut lo = 0.;
-    let mut hi = 1.;
-    let mut n = nu;
-    let mut side = 0i8;
-    for i in 0..24 {
-        if hi - lo < 1e-9 {
-            break;
-        }
-        let t = if i % 4 == 3 || (f_hi - f_lo).abs() < 1e-18 {
-            0.5 * (lo + hi)
-        } else {
-            let sec = (lo * f_hi - hi * f_lo) / (f_hi - f_lo);
-            let margin = 0.05 * (hi - lo);
-            sec.clamp(lo + margin, hi - margin)
-        };
-        let (nm, fm) = eval(t);
-        n = nm;
-        if fm.abs() < 1e-12 {
-            break;
-        }
-        if fm > 0. {
-            lo = t;
-            f_lo = fm;
-            if side == -1 {
-                f_hi *= 0.5;
-            }
-            side = -1;
-        } else {
-            hi = t;
-            f_hi = fm;
-            if side == 1 {
-                f_lo *= 0.5;
-            }
-            side = 1;
-        }
-    }
-    n
-}
-
 #[derive(Clone, Copy)]
 struct Feature {
     p: Vec3,
@@ -395,9 +480,14 @@ struct Feature {
 }
 struct WheelQuery<'a, G> {
     g: &'a G,
+    mould: &'a Mould,
     c: Vec3,
     a: Vec3,
     id: usize,
+    /// Nominal static tyre deflection sets the natural out-of-plane relief
+    /// scale separating two genuinely distinct features from a nearly planar
+    /// surface whose stiffness would otherwise be duplicated.
+    relief: f64,
 }
 impl<G: Ground> WheelQuery<'_, G> {
     fn sample(&self, mut p: Vec3) -> Vec3 {
@@ -408,7 +498,7 @@ impl<G: Ground> WheelQuery<'_, G> {
         // Use the same nested envelope as the normal solve. Projecting a
         // saturated rim along n instead of following its support ray can
         // move the witness across a material boundary on a yielding bank.
-        let metal = shape(self.a, n, ALLOY);
+        let metal = shape(self.a, n, self.mould.metal);
         let delta = sub(metal, arm);
         let sidewall = dot(delta, n);
         let deformed = if gap > 0. {
@@ -444,12 +534,12 @@ impl<G: Ground> WheelQuery<'_, G> {
         }
     }
     fn hit(&self, q: Feature, bed: Surface) -> Hit {
-        let arm = offset(self.a, q.n);
+        let arm = self.mould.offset(self.a, q.n);
         let (point, sidewall) = self.witness(q.n, arm, q.gap);
         self.hit_at(q, point, sidewall, bed)
     }
     fn on_plane(&self, p: Vec3, n: Vec3) -> (Feature, f64) {
-        let arm = offset(self.a, n);
+        let arm = self.mould.offset(self.a, n);
         let gap = dot(add(sub(self.c, p), arm), n);
         let (point, sidewall) = self.witness(n, arm, gap);
         (Feature { p: point, n, gap }, sidewall)
@@ -458,13 +548,13 @@ impl<G: Ground> WheelQuery<'_, G> {
     // the normal solve to the meridian through the sample and axle.
     fn distance(&self, p: Vec3) -> Feature {
         let d = sub(self.c, p);
-        let mut n = shell_normal(self.a, d);
+        let mut n = self.mould.shell_normal(self.a, d);
         if n[1] < 0. {
             // A height field occupies the entire half-line below its
             // surface. A point below the crest may only see its side.
             let b = unit_or([self.a[0], 0., self.a[2]], X);
             let f = cross(b, Y);
-            n = separating_normal(
+            n = self.mould.separating_normal(
                 self.a,
                 d,
                 scale(f, dot(f, d).signum()),
@@ -474,7 +564,7 @@ impl<G: Ground> WheelQuery<'_, G> {
         Feature {
             p,
             n,
-            gap: dot(add(d, offset(self.a, n)), n),
+            gap: dot(add(d, self.mould.offset(self.a, n)), n),
         }
     }
     /// Two height discontinuities on a bounding octagon locate a hard
@@ -532,24 +622,19 @@ impl<G: Ground> WheelQuery<'_, G> {
         {
             return None;
         }
-        let n = separating_normal(self.a, d, inward, Y);
+        let n = self.mould.separating_normal(self.a, d, inward, Y);
         let (edge, sidewall) = self.on_plane(edges[0], n);
         Some((edge, sidewall, inward, middle))
     }
 
     fn level(&self, q: Feature) -> f64 {
-        shell(self.a, sub(self.c, q.p), q.n).0
+        self.mould.shell(self.a, sub(self.c, q.p), q.n).0
     }
 
-    /// Nominal static tyre deflection sets the natural out-of-plane relief
-    /// scale separating two genuinely distinct features from a nearly planar
-    /// surface whose stiffness would otherwise be duplicated.
-    const DISTINCT_RELIEF: f64 = CORNER_WEIGHT / TYRE_STIFFNESS;
-
-    fn is_distinct_feature(primary: Feature, p: Vec3, q: Feature, score: f64) -> bool {
+    fn is_distinct_feature(&self, primary: Feature, p: Vec3, q: Feature, score: f64) -> bool {
         let dp = sub(p, primary.p);
         let concavity = dot(dp, sub(primary.n, q.n));
-        if concavity <= 0.35 * Self::DISTINCT_RELIEF {
+        if concavity <= 0.35 * self.relief {
             return false;
         }
         let dh = dot(dp, primary.n);
@@ -580,7 +665,7 @@ impl<G: Ground> WheelQuery<'_, G> {
                 let q = self.distance(p);
                 let score = self.level(q);
                 if score < *lowest
-                    && exclude.is_none_or(|pri| Self::is_distinct_feature(pri, p, q, score))
+                    && exclude.is_none_or(|pri| self.is_distinct_feature(pri, p, q, score))
                 {
                     *best = q;
                     *lowest = score;
@@ -785,6 +870,8 @@ impl<G: Ground> WheelQuery<'_, G> {
         // tyre at every angle. Check that an adjacent high terrace cannot
         // cut the tyre before discarding a wheel far above the centre bed.
         let d = std::f64::consts::FRAC_1_SQRT_2;
+        let radius = self.mould.tyre.radius;
+        let far = radius + 0.08;
         let ring = [
             [1., 0.],
             [d, d],
@@ -795,7 +882,7 @@ impl<G: Ground> WheelQuery<'_, G> {
             [0., -1.],
             [d, -d],
         ]
-        .map(|[u, v]| self.sample(add(center, add(scale(f, 0.52 * u), scale(b, 0.52 * v)))));
+        .map(|[u, v]| self.sample(add(center, add(scale(f, far * u), scale(b, far * v)))));
         let highest = ring.iter().map(|p| p[1]).fold(bed.height, f64::max);
         if base[1] > 1. - 1e-10
             && let Some((edge, edge_sidewall, inward, middle)) =
@@ -824,12 +911,12 @@ impl<G: Ground> WheelQuery<'_, G> {
         // both upright and rolled widths before checking planarity.
         let pole = self.sample(plane.p);
         let mut rough = (pole[1] - plane.p[1]).abs();
-        let wide = -dot(offset(self.a, b), b);
+        let wide = -dot(self.mould.offset(self.a, b), b);
         let half_nx = (wide / 0.09).ceil().clamp(2., 5.) as i32;
-        let half_nz = 5_i32;
+        let half_nz = (radius / 0.09).ceil().clamp(4., 7.) as i32;
         let dx = wide / half_nx as f64;
-        let dz = RADIUS / half_nz as f64;
-        let mut samples = [[0.; 3]; 136];
+        let dz = radius / half_nz as f64;
+        let mut samples = [[0.; 3]; 176];
         let mut count = 0usize;
         samples[count] = pole;
         count += 1;
@@ -895,7 +982,7 @@ impl<G: Ground> WheelQuery<'_, G> {
             .iter()
             .map(|&p| dot(sub(p, primary.p), primary.n))
             .fold(0.0_f64, f64::max);
-        let seed_concavity = 0.35 * Self::DISTINCT_RELIEF;
+        let seed_concavity = 0.35 * self.relief;
         let check_floor = primary.n[1] < 0.92;
         let mut s1: Option<(Feature, f64)> = None;
         let mut s2: Option<(Feature, f64)> = None;
@@ -909,7 +996,7 @@ impl<G: Ground> WheelQuery<'_, G> {
                 let want_s2 = max_dh > 0.004 && dh >= 0.5 * max_dh;
                 let want_s3 = check_floor && !want_s1 && {
                     let d_hub = sub(self.c, p);
-                    dot(d_hub, d_hub) < RADIUS * RADIUS
+                    dot(d_hub, d_hub) < radius * radius
                 };
                 if !want_s1 && !want_s2 && !want_s3 {
                     continue;
@@ -942,12 +1029,14 @@ impl<G: Ground> WheelQuery<'_, G> {
         }
         let mut secondary: Option<(Feature, f64)> = None;
         let mut w_pri = self
-            .witness(primary.n, offset(self.a, primary.n), primary.gap)
+            .witness(primary.n, self.mould.offset(self.a, primary.n), primary.gap)
             .0;
         let mut consider = |seed: Option<(Feature, f64)>| {
             if let Some((q, l)) = seed {
                 let (cand, cl) = self.refine(q, l, f, b, Some(primary));
-                let w_cand = self.witness(cand.n, offset(self.a, cand.n), cand.gap).0;
+                let w_cand = self
+                    .witness(cand.n, self.mould.offset(self.a, cand.n), cand.gap)
+                    .0;
                 let dw = sub(w_cand, w_pri);
                 let dp = sub(cand.p, primary.p);
                 let dist = norm(dw).min(norm(dp));
@@ -955,7 +1044,7 @@ impl<G: Ground> WheelQuery<'_, G> {
                 let h12 = -dot(dw, cand.n);
                 let concavity = h21 + h12;
                 let mut accept = false;
-                if dist > 0.03 && concavity > Self::DISTINCT_RELIEF {
+                if dist > 0.03 && concavity > self.relief {
                     // Reject artificial duplicates pinned against the exclusion
                     // boundary on primary's own continuous surface (e.g. smooth
                     // concave bowls or the tight 2 cm shoulder fillet).
@@ -969,8 +1058,7 @@ impl<G: Ground> WheelQuery<'_, G> {
                         if norm(sub(probe, cand.p)) < 0.016 {
                             let pq = self.distance(probe);
                             let pl = self.level(pq);
-                            if pl < cl - 1e-9 && !Self::is_distinct_feature(primary, probe, pq, pl)
-                            {
+                            if pl < cl - 1e-9 && !self.is_distinct_feature(primary, probe, pq, pl) {
                                 pinned = true;
                             }
                         }
@@ -1027,16 +1115,13 @@ impl<G: Ground> WheelQuery<'_, G> {
         [Some(first), None]
     }
 }
-/// Mean pressure in Pa under a tyre that carries a quarter of the truck.
-/// A constant keeps the bed from moving with every bounce of the load.
-pub(super) const TYRE_PRESSURE: f64 = 46_000.;
-
 /// The bed as a rolling tyre meets it, with collapsible cover already
-/// pressed down to where it carries the wheel.
-struct Pressed<'a, G>(&'a G);
+/// pressed down to where it carries the wheel. It is the pressure under the tyre at
+/// rest, or the bed would move with every bounce of the load.
+struct Pressed<'a, G>(&'a G, &'a Tyre);
 impl<G: Ground> Ground for Pressed<'_, G> {
     fn height(&self, x: f64, z: f64) -> f64 {
-        self.0.loaded(x, z, TYRE_PRESSURE, WIDTH)
+        self.0.loaded(x, z, self.1.presses, self.1.width)
     }
     fn sample(&self, x: f64, z: f64) -> Surface {
         const STEP: f64 = 1e-4;
@@ -1059,10 +1144,12 @@ impl<G: Ground> Ground for Pressed<'_, G> {
 pub(super) fn wheel_hits(v: &Vehicle, i: usize, g: &impl Road) -> [Option<Hit>; 2] {
     let w = &v.wheels[i];
     WheelQuery {
-        g: &Pressed(g),
+        g: &Pressed(g, &w.mount.tyre),
+        mould: &v.moulds[i],
         c: w.position,
         a: rotate(v.orientation, w.local_axle()),
         id: i,
+        relief: w.mount.squeezed(),
     }
     .scan()
 }
@@ -1074,12 +1161,13 @@ mod tests {
     #[test]
     fn invert_both_measured_supports_at_glancing_angles_and_full_collapse() {
         let mut max = (0., 0., 0.);
+        let mould = Mould::stock();
         for i in 0..=4096 {
             // Cluster around both axes, particularly the alloy lip.
             let s = i as f64 / 4096.;
             let n = unit_or([s * s, (1. - s) * (1. - s), 0.], Y);
-            let r = scale(shape(X, n, RUBBER), -1.);
-            let m = scale(shape(X, n, ALLOY), -1.);
+            let r = scale(shape(X, n, mould.rubber), -1.);
+            let m = scale(shape(X, n, mould.metal), -1.);
             for level in [
                 -1.7, -1., -0.999999, -0.99, -0.7, -0.3, -0.2, -0.01, -1e-8, 0., 0.03, 0.4, 2.,
             ] {
@@ -1090,7 +1178,7 @@ mod tests {
                 } else {
                     add(r, scale(sub(r, m), level))
                 };
-                let got = meridian_normal(p[1], p[0], Y, X);
+                let got = mould.meridian_normal(p[1], p[0], Y, X);
                 let err = norm(sub(n, got));
                 assert!(err.is_finite());
                 if err > max.0 {
@@ -1099,7 +1187,7 @@ mod tests {
                 assert!((norm(got) - 1.).abs() < 1e-12);
                 // The short way outside says the same.
                 if level > 0. && s > 0. && s < 1. {
-                    let (gap, short) = outside(X, p).expect("a place outside");
+                    let (gap, short) = mould.outside(X, p).expect("a place outside");
                     assert!(norm(sub(short, got)) < 1e-9, "{s} {level}");
                     assert!((gap - dot(sub(p, r), n)).abs() < 1e-11, "{s} {level}");
                 }

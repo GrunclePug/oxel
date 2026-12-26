@@ -1277,6 +1277,13 @@ fn moderate_ramps_engage_continuously_without_duplicating_nearly_planar_stiffnes
         };
         let z0 = if radius < 10. { 0. } else { -1.0 };
         let mut vb = Vehicle::spawn(0., z0, 0., &bowl);
+        // On its wheels, though the narrowest one then reaches into its body.
+        let deepest = vb.wheels.iter().map(|w| {
+            let [x, y, z] = w.position;
+            y - RADIUS - bowl.sample(x, z).height
+        });
+        let off = deepest.fold(f64::INFINITY, f64::min);
+        vb.translate([0., -off, 0.]);
         for _ in 0..120 {
             bowl.contacts.clear();
             vb.step(1. / 240., Controls::default(), &mut bowl);

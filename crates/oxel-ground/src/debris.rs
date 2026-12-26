@@ -18,6 +18,7 @@ use oxel_burn::blast::Reach;
 use oxel_hydro::{Seam, Sheet, Spray, Wake};
 use oxel_soil::{Grain, Ground, TreadRelease, bearing_pressure, collide_all, crush_pressure};
 use oxel_systems::math::{add, cross, dot, norm, scale, sub};
+use std::collections::BTreeMap;
 use std::f64::consts::PI;
 
 mod blown;
@@ -153,7 +154,7 @@ impl<'a> Air<'a> {
         let feet = truck
             .wheels
             .iter()
-            .map(|w| w.position[1] - oxel_vehicle::rigid::RADIUS);
+            .map(|w| w.position[1] - w.mount.tyre.radius);
         Self {
             breeze: flow.over(chart.translated(truck.position)),
             floor: chart.local[1] + feet.fold(f64::INFINITY, f64::min),
@@ -207,14 +208,13 @@ pub struct Debris {
     pub(crate) flow: Flow,
     /// The jets that blow during this tick.
     pub(crate) gusts: Vec<Reach>,
-    wake: haze::Wake,
+    /// Of each vehicle, by the number of its first wheel.
+    wakes: BTreeMap<usize, haze::Wake>,
     pub(crate) loan: crate::jet::Loan,
     tails: Vec<Tail>,
     laid: Vec<Laid>,
-    /// What the wheels hold between two lumps.
-    scoops: [roost::Scoop; 4],
-    /// Share of the fines each wheel has blown out of the ground it works on.
-    spent: [f64; 4],
+    /// What the wheels hold between two lumps, by their numbers.
+    scoops: Vec<roost::Scoop>,
     reactions: Vec<Reactions>,
     /// Where the body of the truck stood at the end of the last tick, and how.
     stood: Option<(Location, [f64; 4])>,
@@ -363,12 +363,17 @@ impl Debris {
         self.serial = self.serial.wrapping_add(1);
         self.serial
     }
+    /// That of the vehicle on which a wheel is.
+    fn wake(&self, wheel: usize) -> haze::Wake {
+        let last = self.wakes.range(..=wheel).next_back();
+        last.map_or_else(haze::Wake::default, |(_, wake)| *wake)
+    }
     pub fn shed_snow(&mut self, anchor: Location, r: oxel_vehicle::Cargo) {
         self.shed_snow_from(anchor, r, Leaves::default());
     }
     fn shed_snow_from(&mut self, mut anchor: Location, mut r: oxel_vehicle::Cargo, leaves: Leaves) {
         r.point[1] += std::mem::take(&mut anchor.local[1]);
-        let burst = self.wake.burst((r.wheel & 1) as u32);
+        let burst = self.wake(r.wheel).burst((r.wheel & 1) as u32);
         let r = self.grind(anchor, r, burst);
         let id = self.number();
         let before = self.flakes.len();
