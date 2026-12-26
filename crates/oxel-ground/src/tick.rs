@@ -70,6 +70,11 @@ impl Land {
     pub fn sample(&self, at: Location) -> crate::TerrainSample {
         self.0.map.look(at)
     }
+    /// The same from cells of [`CELL`](crate::CELL) metres alone, without the finer ones of
+    /// tracks. For whoever looks at many places, as it costs a small part of the other.
+    pub fn glance(&self, at: Location) -> crate::TerrainSample {
+        self.0.map.sample(at)
+    }
     /// As [`Domain::soil_at`](crate::Domain::soil_at).
     pub fn soil_at(&self, at: Location) -> oxel_soil::Profile {
         self.0.map.full(at.cell).profile()

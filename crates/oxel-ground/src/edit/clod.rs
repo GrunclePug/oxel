@@ -52,9 +52,24 @@ impl Land {
     /// Take out a bowl of soil: `depth` in its middle, nothing at `radius`. What
     /// lies deeper than the loose soil stays. Snow sinks into the pit.
     pub fn lift(&mut self, at: Location, radius: f64, depth: f64) -> Clod {
+        self.lift_where(at, radius, depth, |_, _| true)
+    }
+    /// The same for a part of it: those cells whose way from the middle along X and Z, m,
+    /// `holds` says yes to. Taken in parts that do not overlap, it is the same clod.
+    pub fn lift_where(
+        &mut self,
+        at: Location,
+        radius: f64,
+        depth: f64,
+        holds: impl Fn(f64, f64) -> bool,
+    ) -> Clod {
         let mut out = Clod::default();
         let mut moist = 0.;
-        self.reshape(at, radius, |cell, area, share, far| {
+        self.reshape(at, radius, |cell, area, share, [x, z]| {
+            if !holds(x, z) {
+                return false;
+            }
+            let far = x.hypot(z) / radius;
             let whole = cell.layer.depth();
             let cut = (share * depth * (1. - far * far).max(0.)).min(whole);
             if cut <= 0. || cut.is_nan() {
@@ -111,13 +126,13 @@ impl Land {
         });
     }
     /// Change the cells of a disk: what `change` gets is the cell, its area, the
-    /// share of it in the disk and how far out it is, 1 at the edge. It says
+    /// share of it in the disk and its way from the middle along X and Z, m. It says
     /// whether it changed anything.
     fn reshape(
         &mut self,
         at: Location,
         radius: f64,
-        mut change: impl FnMut(&mut GroundCell, f64, f64, f64) -> bool,
+        mut change: impl FnMut(&mut GroundCell, f64, f64, [f64; 2]) -> bool,
     ) {
         let bed = &mut self.0;
         if !(radius > 0. && radius.is_finite() && at.local.iter().all(|v| v.is_finite())) {
@@ -132,7 +147,7 @@ impl Land {
             let cell = &mut tile.data[i];
             let before = Stocks::of(cell);
             let was = cell.layer.depth();
-            if change(cell, area, share, x.hypot(z) / radius) {
+            if change(cell, area, share, [x, z]) {
                 let rose = cell.layer.depth() - was;
                 if rose > 0. {
                     tile.rubble.breaks(i, cell.layer.height(), rose);
