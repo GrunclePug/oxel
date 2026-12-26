@@ -324,7 +324,7 @@ pub fn bit(kind: Kind, tree: &Species, soil: [f32; 3], looks: u32) -> Part {
             let mut skin = if kind == Kind::Chip {
                 Skin::new(surface::bare(Surface::Wood, "torn"))
             } else {
-                Skin::new(bark(tree, false, false))
+                Skin::new(bark(tree, false, tree.shape == "pine"))
             };
             // A splinter with pointed ends, or a scale of bark.
             let [wide, thick] = if kind == Kind::Chip {

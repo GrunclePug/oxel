@@ -1,10 +1,13 @@
 //! Trees in the lab: what grows on a map, what a frame has to know of it, and
 //! how it is drawn. Roots, wood and wind are in `oxel-plants`.
+mod bits;
 mod class;
 mod floor;
 mod show;
+mod torn;
 mod winch;
 
+use bits::Flown;
 pub use floor::Carpet;
 pub use show::{Ahead, Grown, Moment, Nursery};
 pub use winch::Line;
@@ -19,9 +22,10 @@ use oxel_ground::{
 };
 use oxel_plants::{
     Tree,
+    bits::{Bits, Flies, Under},
     floor::Site,
     forest::{Drawn, Forest, Found},
-    grove::{Cover, Grove, Lush, Stem, Tile},
+    grove::{Cover, Grove, Lush, Name, Stem, Tile},
     math::DVec3,
 };
 use std::{collections::BTreeMap, sync::Arc};
@@ -66,12 +70,16 @@ pub fn between_cells(at: Location, height: impl Fn([f64; 2]) -> f64) -> f64 {
 /// Standing stems on tiles that have changed, tagged with their revision count.
 pub type Known = Arc<BTreeMap<Tile, (u64, Arc<[Stem]>)>>;
 
+type Places = Arc<BTreeMap<Name, torn::Place>>;
+
 /// The trees of a world, on its thread.
 pub struct Woods {
     plan: &'static Plan,
     pub forest: Forest,
     /// Tiles whose trees are not all as they grew, at which count of changes.
     known: Known,
+    /// The ground where plates came out.
+    places: Places,
     winch: Option<Winch>,
     /// What the winch of whoever ties a cable can do.
     tuning: Tuned<winch::Tuning>,
@@ -79,6 +87,11 @@ pub struct Woods {
     lush: Tuned<Lush>,
     grows: Lush,
     turned: (Lush, Time),
+    /// Chips, leaves and crumbs, and what frames may still show of them.
+    bits: Bits,
+    flies: Tuned<Flies>,
+    flown: [Arc<Flown>; 3],
+    time: Option<Time>,
 }
 /// What frames see of them at a tick.
 #[derive(Clone)]
@@ -89,6 +102,10 @@ pub struct Seen {
     pub known: Known,
     /// Whatever moved, one by one.
     pub pieces: Arc<[Drawn]>,
+    places: Places,
+    flown: Arc<Flown>,
+    /// How far this moment is after the one of `flown`, s.
+    ahead: f64,
     /// The cable, while it is tied to one.
     pub line: Option<Line>,
     pub air: Everywhere<Air>,
@@ -126,12 +143,12 @@ impl Seen {
                 *end = end.translated(old.relative_to(*end).map(|v| v * (1. - t)));
             }
         }
+        let tick = Time(next.time.0 - self.time.0).seconds();
         Self {
             pieces: pieces.into(),
             line,
-            time: self
-                .time
-                .after(t * Time(next.time.0 - self.time.0).seconds()),
+            ahead: (t - 1.) * tick,
+            time: self.time.after(t * tick),
             ..next.clone()
         }
     }
@@ -140,6 +157,7 @@ impl Params for Woods {
     fn params(&mut self, to: &mut Walk<'_>) {
         to.group("woods", |to| self.lush.params(to));
         to.group("winch", |to| self.tuning.params(to));
+        to.group("broken trees", |to| self.flies.params(to));
     }
 }
 impl Woods {
@@ -153,11 +171,16 @@ impl Woods {
             plan,
             forest,
             known: Default::default(),
+            places: Default::default(),
             winch: None,
             tuning: Tuned::default(),
             lush: Tuned::default(),
             grows: Lush::default(),
             turned: Default::default(),
+            bits: Bits::default(),
+            flies: Tuned::default(),
+            flown: Default::default(),
+            time: None,
         }
     }
     /// Before a tick. A wood takes a while to draw, so it grows anew once nobody has turned its
@@ -230,8 +253,41 @@ impl Woods {
             winch.wind(world, &self.forest, way, &self.tuning);
         }
     }
-    /// After each tick.
-    pub fn see(&mut self, world: &Domain) -> Seen {
+    /// Lets whatever trees lose go on to the moment of the world.
+    fn fly(&mut self, world: &Domain, pieces: &[Drawn], cold: bool) -> Arc<Flown> {
+        let now = world.graph().now();
+        let dt = self
+            .time
+            .replace(now)
+            .map(|then| Time(now.0 - then.0).seconds());
+        // Nothing flew through a time that was skipped.
+        let dt = dt.unwrap_or(0.).clamp(0., 0.25);
+        self.bits.watch(pieces, dt, cold, &self.flies);
+        let air = world.ports().air.clone();
+        let air = world.graph().look(&air);
+        let wind = DVec3::from_array(air.at(self.bits.origin, 2., now).wind);
+        self.bits.step(dt, wind, &self.flies, |at| {
+            let s = world.sample(at);
+            Under {
+                height: s.height + s.water.max(0.),
+                normal: if s.water > 0.02 {
+                    DVec3::Y
+                } else {
+                    DVec3::from_array(s.normal)
+                },
+            }
+        });
+        // One that no frame shows any more.
+        let mut free = self.flown.iter_mut().filter(|f| Arc::strong_count(f) == 1);
+        let mut other = Arc::default();
+        let flown = free.next().unwrap_or(&mut other);
+        let to = Arc::make_mut(flown);
+        (to.origin, to.lasts) = (self.bits.origin, self.flies.lasts);
+        to.all.clone_from(&self.bits.all);
+        flown.clone()
+    }
+    /// After each tick. Trees are bare on a `cold` map.
+    pub fn see(&mut self, world: &Domain, cold: bool) -> Seen {
         for (tile, count) in self.forest.touched(world) {
             if self.known.get(&tile).is_none_or(|k| k.0 != count) {
                 let stems = self.forest.standing(world, tile).into();
@@ -239,6 +295,14 @@ impl Woods {
             }
         }
         let pieces = self.forest.moved(world);
+        for piece in &pieces {
+            if piece.plate.is_some()
+                && !self.places.contains_key(&piece.name)
+                && let Some(place) = torn::Place::of(world, piece)
+            {
+                Arc::make_mut(&mut self.places).insert(piece.name, place);
+            }
+        }
         let line = self
             .winch
             .as_ref()
@@ -246,11 +310,15 @@ impl Woods {
         if line.is_none() {
             self.winch = None;
         }
+        let flown = self.fly(world, &pieces, cold);
         Seen {
             plan: self.plan,
             lush: self.grows,
+            flown,
+            ahead: 0.,
             known: self.known.clone(),
             pieces: pieces.into(),
+            places: self.places.clone(),
             line,
             air: world.graph().look(&world.ports().air).clone(),
             time: world.graph().now(),

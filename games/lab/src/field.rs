@@ -679,7 +679,8 @@ impl Field {
         self.report.poles = self.poles.see(&self.world, self.bodies.as_ref());
         self.report.helm = self.helm;
         self.report.pickup = self.world.has_pickup() && self.world.carriage().is_none();
-        self.report.woods = self.woods.as_mut().map(|w| w.see(&self.world));
+        let cold = self.report.map.temperature < 1.;
+        self.report.woods = self.woods.as_mut().map(|w| w.see(&self.world, cold));
         self.report.things = self.things.seen();
         self.report.footing = self.footing();
         self.report.sky = self.overhead.see(&self.world);

@@ -3,7 +3,9 @@
 //! nothing. Those that moved come from the world piece by piece.
 use super::{
     Line, Plan, Seen,
-    class::{Class, Drawing, Levels, corners, pictures},
+    bits::Bits,
+    class::{Class, Drawing, Levels, pictures},
+    torn,
 };
 use oxel_ground::{CELL, Location, systems::Time};
 use oxel_ground_render::{
@@ -11,16 +13,13 @@ use oxel_ground_render::{
     crowd::{Coat, Copy, Corner, Joint, Level, Model, Pictures, Plot},
 };
 use oxel_plants::{
-    Tree,
-    forest::{Canopy, Drawn, Edge, Held, looks},
+    forest::{Canopy, Drawn, Held, looks},
     grove::{Lush, Name, SIDE, Stem, Tile, corner, tile_of},
     math::{DQuat, DVec3, dvec3},
-    shape::{Detail, Part, Plate, plate, sawn, wound},
-    species::SPRUCE,
     sway::{Gusts, Sway, Swing},
 };
 use std::{
-    collections::{BTreeMap, HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque, hash_map::Entry},
     f64::consts::PI,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock},
@@ -45,8 +44,6 @@ const READY: usize = 8;
 /// Around the eye trees have most of their levels in the first picture. Farther away they
 /// begin with what shows from there in a window of ordinary size, m.
 const CLOSE: f64 = 200.;
-/// The plate that all others are stretched from, m.
-const PLATE: [f64; 2] = [1., 0.5];
 
 /// One that stands as it grew.
 struct One {
@@ -87,11 +84,13 @@ enum Job {
     Pictures(Box<Gpu>),
     Tile(Place),
     Class(Class, Levels),
+    Plate(torn::Kind),
 }
 enum Done {
     Pictures(Box<Pictures>),
     Tile(Tile, Patch),
     Class(Class, Levels, Box<Made>),
+    Plate(torn::Kind, Box<(Model, Vec<Coat>)>),
 }
 struct Made {
     model: Model,
@@ -248,6 +247,11 @@ impl Table {
                     let made = Made::new(&class, levels, *self.nursery.0.rays.wait());
                     Done::Class(class, levels, Box::new(made))
                 }
+                Job::Plate(kind) => {
+                    let (levels, coats) = kind.draw();
+                    let model = Model::new(&levels, *self.nursery.0.rays.wait());
+                    Done::Plate(kind, Box::new((model, coats)))
+                }
             };
             open = self.open();
             if let Done::Class(class, Levels::Afar, _) = done {
@@ -260,7 +264,10 @@ impl Table {
             open.left[usize::from(later)] -= 1;
             open.held -= usize::from(later);
             match done {
-                Done::Class(_, Levels::Afar, _) | Done::Tile(..) | Done::Pictures(_) => {
+                Done::Class(_, Levels::Afar, _)
+                | Done::Tile(..)
+                | Done::Pictures(_)
+                | Done::Plate(..) => {
                     open.small.push_back(done);
                 }
                 Done::Class(..) => open.large.push_back(done),
@@ -333,6 +340,13 @@ impl Hands {
     /// Somebody close to the eye needs this shape.
     fn shape(&self, class: Class) {
         self.table.ask(&mut self.table.open(), class, true);
+        self.table.turn.notify_all();
+    }
+    /// Of a tree that begins to tip, so it is wanted at once.
+    fn plate(&self, kind: torn::Kind) {
+        let mut open = self.table.open();
+        open.soon.push_front(Job::Plate(kind));
+        open.left[0] += 1;
         self.table.turn.notify_all();
     }
     fn finest(&self, class: Class) {
@@ -530,8 +544,11 @@ pub struct Grown {
     next: Option<Ahead>,
     /// Those whose finest level is there or on its way.
     finest: HashSet<Class>,
-    plate: Option<usize>,
-    wounds: [Option<usize>; 2],
+    /// Those that are there or on their way.
+    plates: HashMap<torn::Kind, Option<usize>>,
+    roots: Option<[usize; torn::LOOKS]>,
+    ends: HashMap<torn::End, usize>,
+    bits: Bits,
     cable: Option<usize>,
 }
 /// What a frame says about its moment.
@@ -637,6 +654,7 @@ impl Grown {
                     next.tiles.into_iter().for_each(|one| self.take(gpu, one));
                     self.hands = Some(next.hands);
                 }
+                self.plates.retain(|_, shape| shape.is_some());
             }
             (self.now, self.plan) = (now, Some(seen.plan));
         }
@@ -663,6 +681,12 @@ impl Grown {
             }
             for piece in &*seen.pieces {
                 self.ask_class(&hands, Class::of(&piece.tree, piece.looks, moment.winter));
+                if let Some(kind) = plate_of(seen, piece, moment)
+                    && let Entry::Vacant(new) = self.plates.entry(kind)
+                {
+                    new.insert(None);
+                    hands.plate(kind);
+                }
             }
             self.ask_finest(&hands, seen, moment);
             if !moment.wait || hands.are_done() {
@@ -813,11 +837,17 @@ impl Grown {
                     self.nursery.drawn().insert(class);
                 }
             }
+            Done::Plate(kind, made) => {
+                let (model, coats) = *made;
+                let shape = self.crowd.add(gpu, model, &coats);
+                self.plates.insert(kind, Some(shape));
+            }
         }
     }
 
     fn place(&mut self, gpu: &Gpu, seen: &Seen, moment: &Moment) {
         let side = SIDE as f64 * CELL;
+        self.crowd.plots.clear();
         let mut plots = vec![];
         // In a light wind nobody sees trees sway from far away. The circle grows no
         // faster than anybody could see.
@@ -917,6 +947,10 @@ impl Grown {
         for piece in &*seen.pieces {
             plots.extend(self.piece(gpu, seen, moment, piece));
         }
+        plots.extend(
+            self.bits
+                .show(&mut self.crowd, gpu, &seen.flown, seen.ahead, &seen.places),
+        );
         if let Some(line) = &seen.line {
             plots.push(self.cable(gpu, line));
         }
@@ -967,9 +1001,13 @@ impl Grown {
             keeps: (h.reach.iter().sum::<f64>() / (h.reach.len() as f64 * h.widest.max(1e-3)))
                 .min(1.) as f32,
             bow: h.bow.map(|b| [b.x as f32, b.z as f32]),
-            ..Joint::default()
+            reach: h.widest as f32,
+            press: h.press.map(|p| p.as_vec3().to_array()),
+            // The sides are those of the world as it grew, the shape has a yaw.
+            turned: -piece.yaw as f32,
         };
-        let mut joints: Vec<Joint> = piece.links.iter().map(joint).collect();
+        let mut parts: (Vec<Copy>, Vec<Joint>) = (vec![], piece.links.iter().map(joint).collect());
+        let woods = &moment.picture.woods;
         let home = self.patches.get(&piece.name.tile);
         let (sky, canopy) = home.map_or((1., Canopy::default()), |p| (p.sky, p.canopy));
         let mut copy = Copy {
@@ -978,7 +1016,7 @@ impl Grown {
             laden: moment.laden,
             tint: 0.5,
             sky,
-            joints: 0..joints.len() as u32,
+            joints: 0..parts.1.len() as u32,
             ..Copy::default()
         };
         // Leaves flutter wherever the crown is now.
@@ -990,66 +1028,47 @@ impl Grown {
             copy.bend = flat(swing.top(&shape.sway) * piece.sways);
             copy.bows = shape.sway.power as f32;
         }
-        let mut copies = vec![copy];
+        parts.0.push(copy);
 
-        let whole = |shape, scale: f64, up: f64| Copy {
-            shape,
-            size: [scale as f32, up as f32],
-            sky,
-            laden: 1.,
-            ..Copy::default()
-        };
-        let mut add = |copy: Copy, at: DVec3, turn: DQuat| {
-            let start = joints.len() as u32;
-            joints.push(Joint {
-                turn: turn.as_quat().to_array(),
-                ..Joint::default()
-            });
-            copies.push(Copy {
-                at: (at - first.at).as_vec3().to_array(),
+        if let Some(kind) = plate_of(seen, piece, moment)
+            && let Some(Some(shape)) = self.plates.get(&kind)
+        {
+            let (copy, joint) = kind.copy(piece, *shape, sky, woods);
+            let start = parts.1.len() as u32;
+            parts.1.push(joint);
+            parts.0.push(Copy {
                 joints: start..start + 1,
                 ..copy
             });
-        };
-        if let Some([radius, depth, kept]) = piece.plate {
-            // It comes up out of the ground as it leans over.
-            let tilt = (first.turn * DVec3::Y).y.clamp(-1., 1.).acos();
-            let sunk = 0.25 * depth * (1. - ((tilt - 0.03) / 0.12).clamp(0., 1.));
-            let shape = *self
-                .plate
-                .get_or_insert_with(|| plates(&mut self.crowd, gpu));
-            let copy = Copy {
-                laden: (0.3 + 0.7 * kept) as f32,
-                ..whole(shape, radius / PLATE[0], depth / PLATE[1])
-            };
-            add(copy, first.at - sunk * DVec3::Y, first.turn);
-        }
-        let ends = [
-            (
-                first.at,
-                first.turn * DQuat::from_rotation_x(PI),
-                first.span[0],
-            ),
-            (
-                last.put(dvec3(0., last.span[1], 0.)),
-                last.turn,
-                last.span[1],
-            ),
-        ];
-        for (edge, (at, turn, height)) in piece.ends.into_iter().zip(ends) {
-            let (slot, face): (_, fn(f64) -> Part) = match edge {
-                Edge::Grown => continue,
-                Edge::Torn => (0, |thick| wound(thick, 5)),
-                Edge::Sawn => (1, sawn),
-            };
-            let shape = *self.wounds[slot].get_or_insert_with(|| {
-                solid(&mut self.crowd, gpu, vec![(vec![face(1.)], f32::INFINITY)])
+            let crowd = &mut self.crowd;
+            let roots = *self.roots.get_or_insert_with(|| {
+                std::array::from_fn(|look| {
+                    let (levels, coats) = torn::single(look);
+                    crowd.add(gpu, Model::new(&levels, gpu.rays), &coats)
+                })
             });
-            let thick = piece.tree.diameter(height);
-            add(whole(shape, thick, thick), at, turn);
+            torn::strands(piece, roots, first.at, moment.eye, woods, &mut parts);
         }
+        let (crowd, known) = (&mut self.crowd, &mut self.ends);
+        let shape = |end: torn::End| {
+            *known.entry(end).or_insert_with(|| {
+                let (levels, coats) = end.draw(piece.tree.kind);
+                crowd.add(gpu, Model::new(&levels, gpu.rays), &coats)
+            })
+        };
+        torn::ends(piece, &class, first.at, sky, woods, shape, &mut parts);
+        let (copies, joints) = parts;
         Some(Arc::new(Plot::new(foot, copies, joints)))
     }
+}
+/// What the plate of a piece looks like, if some of it is out of the ground.
+fn plate_of(seen: &Seen, piece: &Drawn, moment: &Moment) -> Option<torn::Kind> {
+    let place = seen.places.get(&piece.name)?;
+    torn::Kind::of(
+        piece,
+        place,
+        Class::of(&piece.tree, piece.looks, moment.winter),
+    )
 }
 impl Shape {
     /// The wind in the crown of one that stands.
@@ -1090,43 +1109,6 @@ fn flat(v: DVec3) -> [f32; 2] {
     [v.x as f32, v.z as f32]
 }
 
-/// Uploads shapes that keep all of their triangles.
-fn solid(crowd: &mut Crowd, gpu: &Gpu, levels: Vec<(Vec<Part>, f32)>) -> usize {
-    let mut coats = vec![];
-    let mut levels: Vec<Level> = levels
-        .into_iter()
-        .map(|(parts, until)| {
-            let (corners, indices) = corners(&parts, &mut coats, false);
-            Level {
-                corners,
-                indices,
-                until,
-                whole: f32::INFINITY,
-                least: 1.,
-            }
-        })
-        .collect();
-    let numbers: Vec<u8> = coats.iter().map(|c| crowd.coat(c)).collect();
-    levels
-        .iter_mut()
-        .flat_map(|l| &mut l.corners)
-        .for_each(|c| c.coat = numbers[usize::from(c.coat)]);
-    crowd.shape(gpu, &levels)
-}
-fn plates(crowd: &mut Crowd, gpu: &Gpu) -> usize {
-    let tree = Tree::aged(&SPRUCE, 60.);
-    let of = Plate::new(&tree, 3, PLATE[0], PLATE[1]);
-    let level = |detail, until| (plate(&of, detail), until);
-    solid(
-        crowd,
-        gpu,
-        vec![
-            level(Detail::Near, 0.012),
-            level(Detail::Middle, 0.05),
-            level(Detail::Far, f32::INFINITY),
-        ],
-    )
-}
 /// One metre of cable.
 fn rope(crowd: &mut Crowd, gpu: &Gpu) -> usize {
     const SIDES: u32 = 6;
@@ -1184,20 +1166,27 @@ mod tests {
     fn lake() -> &'static Plan {
         plan("lake")
     }
-    /// A world without anything, and the wood of the lake in it.
-    fn alone() -> (Gpu, Seen, Moment) {
-        let gpu = Gpu::new(&wgpu::Instance::default(), None)
-            .expect("a graphics driver, which may be Mesa's lavapipe");
+    /// Its wood in a world where nothing has happened.
+    fn empty() -> Seen {
         let world = Domain::new_empty(|_: [f64; 2]| Column::default());
-        let seen = Seen {
+        Seen {
             plan: lake(),
             lush: Lush::default(),
             known: Arc::default(),
             pieces: Arc::default(),
+            places: Arc::default(),
+            flown: Arc::default(),
+            ahead: 0.,
             line: None,
             air: world.graph().look(&world.ports().air).clone(),
             time: world.graph().now(),
-        };
+        }
+    }
+    /// A world without anything, and the wood of the lake in it.
+    fn alone() -> (Gpu, Seen, Moment) {
+        let gpu = Gpu::new(&wgpu::Instance::default(), None)
+            .expect("a graphics driver, which may be Mesa's lavapipe");
+        let seen = empty();
         let moment = Moment {
             epoch: 0,
             winter: false,

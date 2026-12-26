@@ -221,9 +221,9 @@ impl Bits {
                 continue;
             };
             // Shaken off by a jolt, or stripped by something that goes through the crown.
-            let jolt = ((speed - before).length() - 0.8).max(0.) * 5.;
-            let strips = (press - pressed).abs() * 5. + 0.6 * dt * press * speed.length();
-            let count = law.many * (jolt + strips).min(14.) * link.widest.min(2.5);
+            let jolt = ((speed - before).length() - 0.8).max(0.) * 9.;
+            let strips = (press - pressed).abs() * 9. + 1.2 * dt * press * speed.length();
+            let count = law.many * (jolt + strips).min(26.) * link.widest.min(2.5);
             for _ in 0..self.whole(count) {
                 let kind = if self.draw.next() < 0.12 {
                     Some(Kind::Twig)
@@ -256,7 +256,7 @@ impl Bits {
                 let link = &piece.links[[0, last][end]];
                 let at = link.put(link.span[end] * DVec3::Y);
                 let thick = piece.tree.diameter(link.span[end]);
-                self.burst(piece, at, thick, b.energy, law.many * (14. + 60. * thick));
+                self.burst(piece, at, thick, b.energy, law.many * (30. + 130. * thick));
             }
         }
         let hinges = piece.links.iter().filter(|l| l.hinge.is_some()).count();
@@ -303,7 +303,7 @@ impl Bits {
     fn burst(&mut self, piece: &Drawn, at: DVec3, thick: f64, energy: f64, count: f64) {
         // A hundredth of it in a tenth of a kilogram, and nobody has filmed more than 12 m/s.
         let fast = (0.2 * energy.max(0.)).sqrt().clamp(1.5, 12.);
-        for _ in 0..self.whole(count.min(70.)) {
+        for _ in 0..self.whole(count.min(110.)) {
             let kind = if self.draw.next() < 0.3 {
                 Kind::Bark
             } else {
@@ -311,11 +311,11 @@ impl Bits {
             };
             let size = match kind {
                 Kind::Bark => thick * (0.12 + 0.4 * self.draw.next()),
-                _ => thick * (0.08 + 0.9 * self.draw.next().powi(3)),
+                _ => thick * (0.14 + 0.95 * self.draw.next().powi(2)),
             };
             let way = self.any();
-            let speed = fast * (0.25 + 0.75 * self.draw.next()) * (2. * way + 0.35 * DVec3::Y);
-            self.send(kind, piece, at + thick * way, speed, size.clamp(0.015, 0.4));
+            let speed = fast * (0.25 + 0.75 * self.draw.next()) * (2. * way + 0.6 * DVec3::Y);
+            self.send(kind, piece, at + thick * way, speed, size.clamp(0.02, 0.45));
         }
     }
 

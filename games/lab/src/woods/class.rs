@@ -90,6 +90,10 @@ impl Class {
         (tree.open, tree.dead) = (f64::from(u8::from(open)), DEAD[dead]);
         tree
     }
+    /// Which of the looks of `forest::looks` it has.
+    pub fn looks(&self) -> u32 {
+        self.key.5
+    }
     /// How a tree stretches the shape, across and up.
     pub fn stretch(&self, tree: &Tree) -> [f32; 2] {
         let own = self.tree();
@@ -262,18 +266,20 @@ pub fn corners(parts: &[Part], coats: &mut Vec<Coat>, tree: bool) -> (Vec<Corner
             *n += 1.;
         }
         let first = out.len() as u32;
-        // The soil of a plate shrinks as it falls off, snow on a leaf as it melts.
         let soil = !tree && surface == Surface::Soil;
-        let lies = surface == Surface::Snow || soil;
         let corner = |v: &Vertex, k: usize| {
             let core = tree && number == 0 && k == 0 && surface == Surface::Bark;
             let (sum, n) = middle[k];
             // A card, or a flake, which is one triangle.
             let sheet = cut || n < 4.;
             let still = core || !tree;
+            // The soil between the roots of a plate shrinks as it is lost, snow on a leaf as it
+            // melts. Single clods fall off.
+            let shrinks = soil && v.limb == 0;
+            let lies = surface == Surface::Snow || shrinks;
             Corner {
                 position: v.position,
-                arm: if soil {
+                arm: if shrinks {
                     v.position
                 } else if still {
                     [0.; 3]
@@ -293,7 +299,7 @@ pub fn corners(parts: &[Part], coats: &mut Vec<Coat>, tree: bool) -> (Vec<Corner
                 cut,
                 hangs: v.hangs,
                 flutter: v.flutter,
-                limb: if still {
+                limb: if still && !(soil && v.limb > 0) {
                     0.
                 } else {
                     dice(u32::from(v.limb) + 0x1_0000)
