@@ -109,6 +109,29 @@ impl Deck {
             Some([way[0], 0., way[2]])
         })
     }
+    /// Whether any of the boxes is in the way of somebody of this radius who stands
+    /// between two heights.
+    pub(crate) fn reaches(
+        &self,
+        at: Vec3,
+        radius: f64,
+        tall: f64,
+        origin: Location,
+        ahead: f64,
+    ) -> bool {
+        // The body in the frame of the deck, by the balls that fill it.
+        let count = (tall / radius).ceil().max(1.) as usize;
+        (0..=count).any(|k| {
+            let up = tall * k as f64 / count as f64;
+            let ball = self.local(add(at, [0., up, 0.]), origin, ahead);
+            self.boxes.iter().any(|[low, high]| {
+                let off: f64 = (0..3)
+                    .map(|k| (ball[k] - ball[k].clamp(low[k].min(high[k]), high[k])).powi(2))
+                    .sum();
+                off < radius * radius
+            })
+        })
+    }
     pub(crate) fn push(&mut self, at: Vec3, impulse: Vec3, origin: Location, ahead: f64) {
         let arm = sub(
             at,

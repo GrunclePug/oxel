@@ -255,6 +255,66 @@ fn somebody_who_stands_still_leaves_the_ground_alone() {
     assert!(who.velocity()[2] > 1.);
 }
 
+/// Whoever rested looked at the ground anew in each step, and so saw no change: they stayed
+/// in the air when it went.
+#[test]
+fn who_rests_goes_down_with_the_ground() {
+    struct Wheel(Location);
+    impl oxel_ground::Guest for Wheel {
+        fn at(&self) -> Location {
+            self.0
+        }
+        fn meet(&mut self, ground: &mut dyn oxel_ground::Ground, origin: Location, dt: f64) {
+            let [x, _, z] = self.0.relative_to(origin);
+            for x in [x - 0.1, x, x + 0.1] {
+                let point = [x, ground.height(x, z), z];
+                ground.apply(oxel_ground::Contact {
+                    wheel: Some(7),
+                    point,
+                    normal: [0., 1., 0.],
+                    forward: [0., 0., 1.],
+                    impulse: [0., -30_000. * dt, 0.],
+                    normal_load: 30_000.,
+                    pressure: 600_000.,
+                    length: 0.4,
+                    width: 0.3,
+                    dt,
+                    ..Default::default()
+                });
+            }
+        }
+    }
+    let mut world = strip(
+        |_| Column {
+            snow_depth: 0.3,
+            snow_density: 250.,
+            ..rock()
+        },
+        3.,
+    );
+    let mut who = Person::new(Location::ZERO, 0.);
+    for _ in 0..240 {
+        step(&mut world, &mut who);
+    }
+    let before = who.at();
+    let mut wheel = Wheel(before);
+    for _ in 0..20 {
+        world.step_among(
+            DT,
+            Default::default(),
+            Some(before),
+            &mut [&mut wheel, &mut who],
+        );
+    }
+    for _ in 0..90 {
+        step(&mut world, &mut who);
+    }
+    let went = before.local[1] - who.at().local[1];
+    let over = who.at().local[1] - world.sample(who.at()).height;
+    assert!(went > 0.02, "the ground went down by {went} m only");
+    assert!(over.abs() < 0.03, "they stand {over} m over it");
+}
+
 #[test]
 fn a_moving_deck_carries_people_and_gets_their_weight() {
     let mut world = strip(|_| rock(), 20.);
@@ -573,10 +633,11 @@ fn a_swimmer_breaks_the_surface_and_a_diver_does_not() {
                 for p in world.particles().iter().filter(|p| p.water) {
                     let at = p.position.relative_to(who.at());
                     let (far, age) = (at[0].hypot(at[2]), f64::from(p.age_s));
-                    // Arms reach less than 2 m. Whoever swims leaves air behind at 1 m/s, and
-                    // a drop that flies off faster than 2 m/s comes from an arm that whips.
+                    // Arms reach less than 2 m. Whoever swims leaves water and air behind at
+                    // 1 m/s. What flies off faster than 1.5 m/s besides comes from an arm that
+                    // whips.
                     assert!(
-                        far < 2. + 2. * age,
+                        far < 2. + 2.5 * age,
                         "water or air {far} m from who made it {age} s ago, {wait}"
                     );
                     now[usize::from(matches!(p.within, Medium::Water { .. }))] |=
@@ -625,7 +686,8 @@ fn a_diver_holds_their_depth_and_does_not_rock() {
         (0..240).for_each(|_| step(&mut world, &mut who));
         who.intent.crouch = false;
         let left = -who.hips().relative_to(Location::ZERO)[1];
-        (0..240).for_each(|_| step(&mut world, &mut who));
+        // They come out of the dive and level off once.
+        (0..360).for_each(|_| step(&mut world, &mut who));
         let from = who.at().relative_to(Location::ZERO)[2];
         let (mut tilt, mut deep) = ([f64::MAX, f64::MIN], [f64::MAX, f64::MIN]);
         for _ in 0..600 {
@@ -640,7 +702,7 @@ fn a_diver_holds_their_depth_and_does_not_rock() {
         }
         let pace = (who.at().relative_to(Location::ZERO)[2] - from) / (600. * DT);
         assert!(
-            tilt[1] - tilt[0] < 0.4,
+            tilt[1] - tilt[0] < 0.25,
             "rocks from {tilt:.2?} radians, {wait}"
         );
         assert!(
@@ -703,4 +765,185 @@ fn a_runner_who_turns_does_not_stride_sideways() {
         "goes to {:.2} and not {to:.2}",
         v[0].atan2(v[2])
     );
+}
+
+/// Whoever waded or ran through shallow water threw nothing.
+#[test]
+fn feet_in_shallow_water_throw_it_up() {
+    let seen = [false, true].map(|run| {
+        let mut world = strip(
+            |_| Column {
+                water_level: Some(0.06),
+                ..rock()
+            },
+            12.,
+        );
+        let before = world.inventory().water_equivalent_m3();
+        let mut who = Person::new(Location::ZERO, 0.);
+        who.intent = ahead(run);
+        let mut seen = 0;
+        for _ in 0..150 {
+            step(&mut world, &mut who);
+            seen += world.particles().len();
+        }
+        let lost = world.inventory().water_equivalent_m3() - before;
+        assert!(lost.abs() < 1e-6, "{lost} m³ of water appeared");
+        seen
+    });
+    assert!(
+        seen[1] > seen[0] && seen[1] > 150,
+        "parcels in the air, summed over all moments of a walk and a run: {seen:?}"
+    );
+}
+
+/// Runners fell on their faces in 0.7 m of powder, because their hips came near its
+/// surface.
+#[test]
+fn who_runs_through_deep_snow_stays_on_their_feet() {
+    let powder = |_| Column {
+        snow_depth: 0.7,
+        snow_density: 120.,
+        snow_grain_mm: 0.3,
+        ..rock()
+    };
+    for rate in [15., 60., 240.] {
+        let mut world = strip(powder, 16.);
+        let mut who = Person::new(Location::ZERO, 0.);
+        who.intent = ahead(true);
+        for _ in 0..(4. * rate) as usize {
+            let at = who.at();
+            world.step_among(1. / rate, Default::default(), Some(at), &mut [&mut who]);
+            assert_eq!(who.books().falls, 0, "at {rate} Hz");
+        }
+        let far = who.at().relative_to(Location::ZERO)[2];
+        assert!(far > 3., "{far} m at {rate} Hz");
+    }
+}
+
+/// From packed snow into each kind of the snow map. They went down on their knees at the
+/// start, and head over heels where the powder got deeper.
+#[test]
+fn who_runs_from_packed_snow_into_any_other_keeps_their_hips_up() {
+    let kinds = [
+        ("powder", 100., 0., 0.3, 0.3),
+        ("settled", 200., 0.6, 0.4, 0.3),
+        ("deep settled", 200., 0.6, 0.4, 0.48),
+        ("old", 450., 1., 1., 0.3),
+        ("packed by wind", 350., 0.5, 0.3, 0.3),
+        ("deep powder", 120., 0., 0.3, 0.7),
+    ];
+    let mut faults = vec![];
+    for (name, density, bond, grain, depth) in kinds {
+        for rate in [15., 60., 240.] {
+            let mut world = strip(
+                move |[_, z]| {
+                    let inside = ((z - 5.) / 2.5).clamp(0., 1.);
+                    let there = z > 5.;
+                    Column {
+                        height: -0.3 - (depth - 0.3) * inside,
+                        snow_depth: 0.3 + (depth - 0.3) * inside,
+                        snow_density: if there { density } else { 500. },
+                        snow_bond: if there { bond } else { 0.7 },
+                        snow_grain_mm: if there { grain } else { 0.3 },
+                        ..rock()
+                    }
+                },
+                20.,
+            );
+            let mut who = Person::new(Location::ZERO, 0.);
+            who.intent = ahead(true);
+            let (mut low, mut when) = (9_f64, 0.);
+            for tick in 0..(4. * rate) as usize {
+                let at = who.at();
+                world.step_among(1. / rate, Default::default(), Some(at), &mut [&mut who]);
+                let pose = who.shown().pose();
+                let high = |j: Joint| pose.joints[j as usize].at[1];
+                // Over the top of the snow, into which their feet go.
+                let there = world.sample(who.at());
+                let over = pose.place.relative_to(Location::ZERO)[1] - there.height;
+                // 0.95 m of leg, and a step that goes in up to the knee.
+                let least = if who.at().relative_to(Location::ZERO)[2] < 5. {
+                    0.75
+                } else {
+                    0.35
+                };
+                let hips = over + high(Joint::Pelvis) - least;
+                if hips < low {
+                    (low, when) = (hips, tick as f64 / rate);
+                }
+            }
+            let falls = who.books().falls;
+            if low < 0. || falls > 0 {
+                let far = who.at().relative_to(Location::ZERO)[2];
+                faults.push(format!(
+                    "{name}, {rate} Hz: hips {low:.2} m too low at {when:.2} s, {falls} falls, {far:.1} m"
+                ));
+            }
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+/// Whoever left a boat on deep water stood on the bed of the lake.
+#[test]
+fn who_starts_over_deep_water_swims_at_its_surface() {
+    let mut world = Domain::new_box(
+        |_| Column {
+            water_level: Some(2.5),
+            ..rock()
+        },
+        [[-3., -3.], [3., 3.]],
+    );
+    let mut who = Person::new(Location::ZERO, 0.);
+    for tick in 0..60 {
+        step(&mut world, &mut who);
+        let deep = 2.5 - who.hips().relative_to(Location::ZERO)[1];
+        assert!(deep < 1.2, "{deep} m under the surface at tick {tick}");
+    }
+    assert!(who.swims());
+}
+
+/// Out of a crouch they hardly left the ground.
+#[test]
+fn a_jump_out_of_a_crouch_is_as_high_as_another() {
+    let high = [false, true].map(|crouch| {
+        let mut world = strip(|_| rock(), 2.);
+        let mut who = Person::new(Location::ZERO, 0.);
+        let mut high = 0_f64;
+        for tick in 0..150 {
+            who.intent = Intent {
+                crouch: crouch && tick < 75,
+                jump: (60..66).contains(&tick),
+                ..Intent::default()
+            };
+            step(&mut world, &mut who);
+            let soles = who.soles().map(|s| s.at.relative_to(Location::ZERO)[1]);
+            high = high.max(soles[0].min(soles[1]));
+        }
+        high
+    });
+    assert!(
+        high[0] > 0.25 && high[1] > 0.8 * high[0],
+        "soles come {high:.2?} m high"
+    );
+}
+
+/// Whoever got out of a crate stood on its lip, fell from there and stuck.
+#[test]
+fn who_starts_on_an_edge_gets_a_place_with_room() {
+    for off in [-0.05, 0., 0.05] {
+        let mut world = strip(|_| rock(), 3.);
+        let mut who = Person::new(Location::ZERO, 0.);
+        // The wall of an open crate below them.
+        who.decks.push(Deck {
+            boxes: vec![[[off - 0.03, 0., -0.7], [off + 0.03, 0.9, 0.7]]],
+            ..Deck::default()
+        });
+        for _ in 0..60 {
+            step(&mut world, &mut who);
+        }
+        let [x, y, _] = who.at().relative_to(Location::ZERO);
+        assert_eq!(who.books().falls, 0);
+        assert!(y.abs() < 0.05 && x.abs() < 0.6, "at {x:.2} {y:.2}");
+    }
 }

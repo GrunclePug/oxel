@@ -3,7 +3,7 @@ use oxel_systems::math::*;
 
 /// Density of a person with half-full lungs and wet clothes, kg/m³.
 pub const DENSITY: f64 = 985.;
-const WATER: f64 = 1000.;
+pub(crate) const WATER: f64 = 1000.;
 
 /// Volume of an upright person below a height over the soles, as a share of all.
 /// Heights are for 1.78 m: legs 34 %, trunk and arms 58 %, neck and head 8 %.

@@ -14,3 +14,14 @@
 | Pressure suit, helmet, life support | this project, over the MakeHuman body | | CC0 body |
 
 All parts were posed, trimmed, recoloured, reduced and baked into textures of their own for each file. `suit.glb` uses the body, the gloves and the boots of the table. A game that shows either has to name Mindfront.
+
+# Sources of `src/stride/table.rs`
+
+`build/stride.py` measures how people hold trunk, arms and the free foot over a stride in motion capture, and keeps a few numbers for each way of going. No clip is in this repository.
+
+| Way of going | Source | Licence |
+|---|---|---|
+| Slow walk, backwards, sideways | [100STYLE](https://www.ianxmason.com/100style/) by Ian Mason, style "Neutral", on the skeleton of SOMA (`seu-zuxing/100STYLE-SOMA` on Hugging Face) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
+| Brisk walk, run | Clips 02_03, 09_01, 09_05, 16_15, 16_35, 35_01, 35_17 and 35_22 of the motion capture library of Carnegie Mellon University (mocap.cs.cmu.edu, funded by NSF EIA-0196217), converted by Bruce Hahne | free for any use |
+
+A game that uses the motion has to name Ian Mason and 100STYLE.

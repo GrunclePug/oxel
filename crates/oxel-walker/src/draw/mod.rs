@@ -233,6 +233,10 @@ impl Wardrobe {
 impl Figure {
     /// The bundled outfits.
     pub fn new(gpu: &Gpu) -> Result<Self> {
+        // The soles of the boots take 50 ms to work out. The first step must not wait for them.
+        std::thread::spawn(|| {
+            crate::footing::sole(true, true);
+        });
         Self::from_glb(gpu, &[asset::PERSON, asset::SUIT])
     }
 

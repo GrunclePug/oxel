@@ -536,7 +536,7 @@ impl Breaks {
             ..Self::default()
         }
     }
-    fn go(&mut self, e: &Edge, hip: Vec3, gravity: f64, h: f64) {
+    pub fn go(&mut self, e: &Edge, hip: Vec3, gravity: f64, h: f64) {
         let b = self
             .entry
             .go(e.velocity, [e.shadow, e.opens], e.wet, e.drag, gravity, h);
