@@ -912,6 +912,75 @@ fn who_runs_from_packed_snow_into_any_other_keeps_their_hips_up() {
     assert!(faults.is_empty(), "{}", faults.join("\n"));
 }
 
+/// Where packed snow ends and deep powder begins, runners sat down on their own heels. In
+/// the powder each foot swung up as high as the hips.
+#[test]
+fn who_goes_into_deep_powder_neither_sits_nor_steps_over_their_hips() {
+    let goes = |run: bool, start: f64, rate: f64| {
+        let mut world = strip(
+            |[_, z]| {
+                let depth = 0.3 + 0.4 * ((z - 5.) / 2.5).clamp(0., 1.);
+                let there = z > 5.;
+                Column {
+                    height: -depth,
+                    snow_depth: depth,
+                    snow_density: if there { 120. } else { 500. },
+                    snow_bond: if there { 0. } else { 0.7 },
+                    snow_grain_mm: 0.3,
+                    ..rock()
+                }
+            },
+            20.,
+        );
+        let mut who = Person::new(Location::new(0., 0., start), 0.);
+        who.intent = ahead(run);
+        // Of legs that carry them, and of those in the air. One that only touches the snow
+        // belongs to neither.
+        let half = 0.5 * 9.81 * who.mass();
+        let mut least = [(9_f64, 0.); 2];
+        for tick in 0..(8. * rate) as usize {
+            let at = who.at();
+            world.step_among(1. / rate, Default::default(), Some(at), &mut [&mut who]);
+            let pose = who.shown().pose();
+            let soles = who.soles();
+            for (i, hip, foot) in [
+                (0, Joint::ThighL, Joint::FootL),
+                (1, Joint::ThighR, Joint::FootR),
+            ] {
+                let leg = sub(pose.joints[hip as usize].at, pose.joints[foot as usize].at);
+                let long = leg.iter().map(|v| v * v).sum::<f64>().sqrt();
+                let touches = soles[i].down && soles[i].push[1] < half;
+                let least = &mut least[usize::from(!soles[i].down)];
+                if long < least.0 && !touches {
+                    *least = (long, tick as f64 / rate);
+                }
+            }
+        }
+        // Thigh and shin of 0.43 m with the knee bent by 110 degrees, more than on steep
+        // stairs, and by 135 degrees.
+        let faults = least
+            .into_iter()
+            .zip([0.49, 0.33])
+            .filter(|(l, most)| l.0 < *most);
+        faults
+            .map(|((long, when), most)| {
+                format!("run {run}, {rate} Hz, from {start} m: {long:.2} m from hip to ankle at {when:.2} s, not {most}")
+            })
+            .collect::<Vec<_>>()
+    };
+    let faults: Vec<_> = std::thread::scope(|all| {
+        let cases = [true, false].map(|run| [0., 0.35].map(|start| (run, start)));
+        let jobs = cases.concat().into_iter().map(|(run, start)| {
+            all.spawn(move || [15., 60., 240.].map(|rate| goes(run, start, rate)).concat())
+        });
+        let jobs: Vec<_> = jobs.collect();
+        jobs.into_iter()
+            .flat_map(|job| job.join().unwrap())
+            .collect()
+    });
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
 /// Whoever left a boat on deep water stood on the bed of the lake.
 #[test]
 fn who_starts_over_deep_water_swims_at_its_surface() {

@@ -563,6 +563,8 @@ impl Person {
 pub(crate) const STAND: f64 = 0.95;
 /// Longest distance from hip to ankle, and the ankle over the sole.
 pub(crate) const LEG: f64 = 0.867;
+/// The same with the knee bent as far as people do on a high step.
+pub(crate) const FOLDED: f64 = 0.366;
 pub(crate) const ANKLE: f64 = 0.099;
 /// Half the distance between the feet across the way.
 pub(crate) const HALF: f64 = 0.066;

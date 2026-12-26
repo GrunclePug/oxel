@@ -106,6 +106,8 @@ const MOVES: &[(&str, &[Beat], f64)] = &[
         8.,
     ),
     ("knocked", &[(0.5, None, "shove -330"), (0.6, None, "")], 8.),
+    ("powder", &[(0.3, Some(0.), "run")], 6.),
+    ("wade", &[(0.3, Some(0.), "")], 9.),
 ];
 
 fn main() {
@@ -120,8 +122,16 @@ fn main() {
             continue;
         }
         let name: &str = name;
+        // Packed snow, and behind 5 m powder that gets deeper.
+        let snow = matches!(name, "powder" | "wade");
+        let depth = move |z: f64| 0.3 + 0.4 * ((z - 5.) / 2.5).clamp(0., 1.);
         let firm = move |[_, z]: [f64; 2]| Column {
+            snow_depth: if snow { depth(z) } else { 0. },
+            snow_density: if z > 5. { 120. } else { 500. },
+            snow_bond: if z > 5. { 0. } else { 0.7 },
+            snow_grain_mm: 0.3,
             height: match name {
+                "powder" | "wade" => -depth(z),
                 "up" => 0.3 * z,
                 "down" => -0.3 * z,
                 // Five steps of 0.2 m by 0.4 m.

@@ -835,9 +835,12 @@ impl Person {
             let sinks =
                 since < 0.5 && newer.bed.bears(newer.sink) < 0.8 * self.mass() * self.gravity;
             // Until the new foot bears them the old one stays, and the hips come down to it.
+            // Whoever comes faster than that is past it before.
+            let [x, _, z] = sub(self.velocity, self.carried);
+            let slow = 1. - smooth(x.hypot(z) - 1.3);
             let holds = if sinks {
-                self.hip[1] - self.feet[older].at[1] < reach_back(away[older]) + 0.06
-                    && away[older] < 0.74
+                self.hip[1] - self.feet[older].at[1] < reach_back(away[older]) + 0.06 * slow
+                    && away[older] < 0.5 + 0.24 * slow
             } else {
                 since < gait.contact - gait.step && away[older] < 0.68 && !long[older]
             };
@@ -1153,8 +1156,10 @@ impl Person {
             let f = &mut self.feet[i];
             // Somebody who stands does so on the whole sole.
             let part = if want > 0.02 || speed > 0.1 { 1. } else { 0.5 };
-            // A runner's foot comes down faster than one that walks.
-            let quick = (1.2 + 0.6 * (speed - 2.).max(0.)) * h;
+            // A runner's foot comes down faster than one that walks, and no body falls past
+            // its own foot: the leg pushes it down.
+            let falls = (self.carried[1] - self.velocity[1]).max(0.);
+            let quick = (1.2 + 0.6 * (speed - 2.).max(0.) + falls) * h;
             let more = (f.bed.depth(part * f.asks) - f.sink).clamp(0., quick);
             f.sink += more;
             self.crushed += more * f.load;
@@ -1251,7 +1256,9 @@ impl Person {
                     1.6 * part - 0.6
                 });
             let rise = stride::along(mix, part, |g| &g.rise) * size.clamp(0.1, 1.7).sqrt();
+            // The way out of its hole, where the next place does not lead up as far anyway.
             let stuck = 0.9 * f.sink * (PI * part).sin().max(0.).powf(0.8);
+            let stuck = (stuck - step.max(0.)).max(0.);
             let level = (from[1] - f.from[1]) * late + (to[1] - goal[1]) * part;
             let mut at = [
                 from[0] + (to[0] - from[0]) * on,
@@ -1307,11 +1314,13 @@ impl Person {
         let was = add(was, scale(self.velocity, h));
         let way = sub(to, was);
         let mut at = add(was, scale(way, (most / norm(way).max(1e-9)).min(1.)));
-        // And reaches no farther than the leg.
+        // And reaches no farther than the leg, nor nearer than one whose knee is bent by 130
+        // degrees. In snow up to the thighs the foot goes through it instead of over it.
         let hip = self.joint(i);
         let leg = sub(at, hip);
-        let at_most = (0.998 * LEG / norm(leg).max(1e-9)).min(1.);
-        at = add(hip, scale(leg, at_most));
+        let folded = FOLDED.min(norm(sub(was, hip)));
+        let long = norm(leg).max(1e-9);
+        at = add(hip, scale(leg, long.clamp(folded, 0.998 * LEG) / long));
 
         let other = &self.feet[1 - i];
         let ([up, on], [x, z]) = (ankle_over(other.pitch), heading(other.yaw));
