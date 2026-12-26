@@ -7,6 +7,7 @@ use crate::{
 use egui::{Context, FullOutput, RawInput};
 use egui_wgpu::{Renderer, ScreenDescriptor};
 use oxel_ground_render::Gpu;
+use std::time::Duration;
 
 pub struct Display {
     pub ctx: Context,
@@ -25,8 +26,15 @@ impl Display {
             .run_ui(input, |ui| self.hud.draw(ui, game, elapsed))
     }
     /// What there is to see before the world.
-    pub fn opening(&self, input: RawInput, place: Place, steps: &Steps) -> FullOutput {
-        self.ctx.run_ui(input, |ui| hud::opening(ui, place, steps))
+    pub fn opening(
+        &self,
+        input: RawInput,
+        place: Place,
+        steps: &Steps,
+        compiled: (u32, u32, Duration),
+    ) -> FullOutput {
+        self.ctx
+            .run_ui(input, |ui| hud::opening(ui, place, steps, compiled))
     }
     pub fn paint(
         &mut self,

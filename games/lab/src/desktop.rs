@@ -411,7 +411,12 @@ impl Session {
         self.phase.go_on()?;
         let play = match &mut self.phase {
             Phase::Opening(opening) => {
-                let mut screen = self.display.opening(raw, opening.place, &opening.steps);
+                let mut screen = self.display.opening(
+                    raw,
+                    opening.place,
+                    &opening.steps,
+                    self.gpu.compiling.now(),
+                );
                 let says = std::mem::take(&mut screen.platform_output);
                 self.input.handle_platform_output(&self.window, says);
                 self.display

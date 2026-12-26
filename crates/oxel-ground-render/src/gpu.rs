@@ -1,7 +1,14 @@
 //! Native wgpu surfaces and render pass construction. Headless and interactive
 //! runs use the same draw calls, formats and adapter selection criteria.
 use anyhow::{Context, Result};
-use std::sync::{Arc, Weak};
+use std::{
+    sync::{
+        Arc, Condvar, Mutex, PoisonError, Weak,
+        atomic::{AtomicU32, Ordering},
+    },
+    thread::available_parallelism,
+    time::{Duration, Instant},
+};
 use wgpu::*;
 
 pub const HDR: TextureFormat = TextureFormat::Rgba16Float;
@@ -54,6 +61,69 @@ pub struct Gpu {
     pub rays: bool,
     /// Each copy has one.
     users: Arc<()>,
+    pub compiling: Arc<Compiling>,
+    /// The same for [`Gpu::beside`].
+    aside: Arc<Compiling>,
+}
+
+/// Shaders that the driver compiles side by side, and how many of them are done. It takes
+/// seconds for a large one that it has not seen before, and one core for each.
+pub struct Compiling {
+    /// Cores that are still free for it.
+    free: Mutex<usize>,
+    freed: Condvar,
+    asked: AtomicU32,
+    done: AtomicU32,
+    since: Mutex<Instant>,
+}
+impl Compiling {
+    fn on(cores: usize) -> Arc<Self> {
+        Arc::new(Self {
+            free: Mutex::new(cores.max(1)),
+            freed: Condvar::new(),
+            asked: AtomicU32::new(0),
+            done: AtomicU32::new(0),
+            since: Mutex::new(Instant::now()),
+        })
+    }
+    /// So many more are to come. The time counts from the first one on that had to wait
+    /// for no other.
+    pub fn expect(&self, count: u32) {
+        let mut since = self.since.lock().unwrap_or_else(PoisonError::into_inner);
+        let asked = self.asked.fetch_add(count, Ordering::Relaxed);
+        if self.done.load(Ordering::Relaxed) >= asked {
+            *since = Instant::now();
+        }
+    }
+    /// How many are done of how many, and for how long that has been going on.
+    pub fn now(&self) -> (u32, u32, Duration) {
+        let asked = self.asked.load(Ordering::Relaxed);
+        let since = *self.since.lock().unwrap_or_else(PoisonError::into_inner);
+        let done = self.done.load(Ordering::Relaxed).min(asked);
+        (done, asked, since.elapsed())
+    }
+    /// Compile one of them here, as soon as a core is free for it.
+    pub fn one<T>(&self, make: impl FnOnce() -> T) -> T {
+        /// Gives the core back, also after a panic, which others would wait behind for ever.
+        struct Core<'a>(&'a Compiling);
+        impl Drop for Core<'_> {
+            fn drop(&mut self) {
+                *self.0.free.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+                self.0.freed.notify_one();
+                self.0.done.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        let free = self.free.lock().unwrap_or_else(PoisonError::into_inner);
+        *self
+            .freed
+            .wait_while(free, |free| *free == 0)
+            .unwrap_or_else(PoisonError::into_inner) -= 1;
+        let _core = Core(self);
+        make()
+    }
+}
+fn cores() -> usize {
+    available_parallelism().map_or(1, usize::from)
 }
 
 impl Gpu {
@@ -110,6 +180,9 @@ impl Gpu {
             adapter,
             rays,
             users: Arc::default(),
+            // The window and the rest of the machine go on meanwhile.
+            compiling: Compiling::on(cores().saturating_sub(2)),
+            aside: Compiling::on(cores() / 4),
         })
     }
     /// Counts the copies of it that are left. The driver crashes when a program ends while one of
@@ -117,6 +190,14 @@ impl Gpu {
     /// so whoever waits until none is left has waited for all of them.
     pub fn users(&self) -> Weak<()> {
         Arc::downgrade(&self.users)
+    }
+    /// The same card for those who compile while others play, on a quarter of the cores for
+    /// all of them together.
+    pub fn beside(&self) -> Self {
+        Self {
+            compiling: self.aside.clone(),
+            ..self.clone()
+        }
     }
     /// What a buffer with corners needs among its usages so that rays can find them, see
     /// [`Casters`](crate::Casters). Nothing on a card without them.
@@ -437,5 +518,45 @@ impl Stream {
         }
         self.reserve(&gpu.device, data.len());
         gpu.queue.write_buffer(&self.buffer, 0, data);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        panic::{AssertUnwindSafe, catch_unwind},
+        thread,
+    };
+
+    #[test]
+    fn no_more_shaders_compile_at_once_than_there_are_cores_for_it() {
+        let compiling = Compiling::on(3);
+        let (now, most) = (AtomicU32::new(0), AtomicU32::new(0));
+        compiling.expect(24);
+        thread::scope(|s| {
+            for _ in 0..24 {
+                s.spawn(|| {
+                    compiling.one(|| {
+                        most.fetch_max(now.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                        thread::sleep(Duration::from_millis(2));
+                        now.fetch_sub(1, Ordering::SeqCst);
+                    });
+                });
+            }
+        });
+        assert_eq!(most.into_inner(), 3);
+        let (done, asked, _) = compiling.now();
+        assert_eq!((done, asked), (24, 24));
+        compiling.expect(5);
+        assert_eq!(compiling.now().1, 29);
+    }
+    #[test]
+    fn a_panic_gives_its_core_back() {
+        // Even a machine without cores to spare has one for it.
+        let compiling = Compiling::on(0);
+        let failed = catch_unwind(AssertUnwindSafe(|| compiling.one(|| panic!("bad shader"))));
+        assert!(failed.is_err());
+        assert_eq!(compiling.one(|| 1), 1);
     }
 }

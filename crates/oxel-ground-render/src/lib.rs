@@ -56,7 +56,7 @@ pub use flames::Flame;
 pub use frame::Settings;
 pub use globe::{Globe, Look, MESH_ENDS, Skin};
 pub use gpu::{
-    DEPTH, GBUFFER, GBUFFER_TARGETS, Gpu, HDR, MOTION, MOTION_UNKNOWN, SAMPLES, checked,
+    Compiling, DEPTH, GBUFFER, GBUFFER_TARGETS, Gpu, HDR, MOTION, MOTION_UNKNOWN, SAMPLES, checked,
     motion_known, texture,
 };
 pub use lights::{LIGHTS, Light};
@@ -179,14 +179,37 @@ struct Pipelines {
     laid: Option<ComputePipeline>,
 }
 
+/// Makes each field on a thread of its own. The first error of a shader is the result.
+macro_rules! side_by_side {
+    ($gpu:expr, $name:expr, Self { $($field:ident: $make:expr),* $(,)? }) => {
+        std::thread::scope(|s| {
+            $gpu.compiling.expect([$(stringify!($field)),*].len() as u32);
+            let ($($field,)*) = ($(
+                std::thread::Builder::new()
+                    .name("shaders".into())
+                    // As much room as the main thread has.
+                    .stack_size(8 << 20)
+                    // An error reaches only the scope of its own thread.
+                    .spawn_scoped(s, || $gpu.compiling.one(|| checked($gpu, $name, || $make)))
+                    .expect("the system refused a thread"),
+            )*);
+            Ok(Self {
+                $($field: $field.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))?),*
+            })
+        })
+    };
+}
+
 impl Pipelines {
     fn new(
-        device: &Device,
+        gpu: &Gpu,
+        name: &str,
         module: &ShaderModule,
         at: &Layouts,
         format: TextureFormat,
         rays: bool,
-    ) -> Self {
+    ) -> Result<Self> {
+        let device = &gpu.device;
         let vbo = Some(ground::placed_layout());
         let ground = Some(&at.ground);
         let hazy = [Some(&at.scene), Some(&at.behind), Some(&at.air)];
@@ -209,181 +232,190 @@ impl Pipelines {
             (GBUFFER, None),
             (GBUFFER, None),
         ];
-        Self {
-            ground: spec.create(device),
-            ground_gbuf: Pipeline {
-                label: "Ground (G-buffer)",
-                fragment: Some("land_gbuf_fs"),
-                samples: 1,
-                ..spec
-            }
-            .create_for(device, &gbuf_formats),
-            printed: Pipeline {
-                label: "Ground with deep prints",
-                fragment: Some("land_printed_fs"),
-                ..spec
-            }
-            .create(device),
-            printed_gbuf: Pipeline {
-                label: "Ground with deep prints (G-buffer)",
-                fragment: Some("land_printed_gbuf_fs"),
-                samples: 1,
-                ..spec
-            }
-            .create_for(device, &gbuf_formats),
-            clouds: Pipeline {
-                label: "Clouds",
-                layouts: &[Some(&at.scene)],
-                buffers: &[],
-                vertex: "full_vs",
-                fragment: Some("billows_fs"),
-                depth: None,
-                cull: None,
-                samples: 1,
-                ..spec
-            }
-            .create(device),
-            clouds_over: Pipeline {
-                label: "Clouds before the land",
-                layouts: &[Some(&at.scene), Some(&at.behind)],
-                buffers: &[],
-                vertex: "full_vs",
-                fragment: Some("billows_over_fs"),
-                depth: None,
-                blend: Some(BlendState {
-                    color: BlendComponent {
-                        src_factor: BlendFactor::One,
-                        dst_factor: BlendFactor::SrcAlpha,
-                        operation: BlendOperation::Add,
-                    },
-                    // What is there says how much of the light of things spray lets through.
-                    alpha: BlendComponent {
-                        src_factor: BlendFactor::Zero,
-                        dst_factor: BlendFactor::One,
-                        operation: BlendOperation::Add,
-                    },
-                }),
-                cull: None,
-                samples: 1,
-                ..spec
-            }
-            .create(device),
-            sky: Pipeline {
-                label: "Sky",
-                layouts: &[Some(&at.scene), Some(&at.behind)],
-                buffers: &[],
-                vertex: "full_vs",
-                fragment: Some("sky_fs"),
-                cull: None,
-                ..spec
-            }
-            .create(device),
-            sky_gbuf: Pipeline {
-                label: "Sky (G-buffer)",
-                layouts: &[Some(&at.scene), Some(&at.behind)],
-                buffers: &[],
-                vertex: "full_vs",
-                fragment: Some("sky_gbuf_fs"),
-                cull: None,
-                samples: 1,
-                ..spec
-            }
-            .create_for(device, &gbuf_formats),
-            track: Pipeline {
-                label: "Drawn ground under a vehicle",
-                layouts: &[Some(&at.cascade), None, None, ground],
-                vertex: "track_vs",
-                fragment: Some("track_fs"),
-                format: TextureFormat::Rg32Float,
-                depth: None,
-                cull: None,
-                samples: 1,
-                ..spec
-            }
-            .create(device),
-            shadow: Pipeline {
-                label: "Terrain shadows",
-                depth: Some(CompareFunction::LessEqual),
-                layouts: &[Some(&at.cascade), None, None, ground],
-                vertex: "ground_shadow",
-                fragment: None,
-                cull: None,
-                samples: 1,
-                ..spec
-            }
-            .create(device),
-            water: Pipeline {
-                label: "Water",
-                depth: Some(CompareFunction::Greater),
-                layouts: &[Some(&at.scene), Some(&at.behind), Some(&at.air), ground],
-                vertex: "wet_vs",
-                fragment: Some("wet_fs"),
-                samples: 1,
-                ..spec
-            }
-            .create(device),
-            finish: Pipeline {
-                label: "Display",
-                buffers: &[],
-                layouts: &hazy,
-                vertex: "full_vs",
-                format,
-                fragment: Some(if format.is_srgb() {
-                    "linear_fs"
-                } else {
-                    "gamma_fs"
-                }),
-                cull: None,
-                depth: None,
-                samples: 1,
-                ..spec
-            }
-            .create(device),
-            bodies: bodies::Pipelines::new(
-                device,
-                module,
-                [
-                    &at.scene,
-                    &at.cascade,
-                    &at.behind,
-                    &at.air,
-                    &at.dark,
-                    &at.shaped,
-                ],
-                rays,
-            ),
-            thrown: thrown::Pipelines::new(
-                device,
-                module,
-                [&at.scene, &at.behind, &at.air, &at.dark],
-            ),
-            haze: haze::Pipelines::new(device, module, [&at.scene, &at.behind, &at.air], &at.haze),
-            flames: flames::pipeline(device, module, &hazy),
-            falls: falls::pipeline(device, module, &at.scene),
-            globe: globe::Pipelines::new(device, module, &at.scene),
-            depths: depths::Pipelines::new(
-                device,
-                module,
-                [
-                    &at.scene, &at.behind, &at.air, &at.chart, &at.prints, &at.ground,
-                ],
-                format,
-            ),
-            murk: murk::Pipelines::new(
-                device,
-                module,
-                [&at.scene, &at.behind, &at.murk[0], &at.murk[1]],
-            ),
-            laid: rays.then(|| {
-                compute(
+        side_by_side!(
+            gpu,
+            name,
+            Self {
+                ground: spec.create(device),
+                ground_gbuf: Pipeline {
+                    label: "Ground (G-buffer)",
+                    fragment: Some("land_gbuf_fs"),
+                    samples: 1,
+                    ..spec
+                }
+                .create_for(device, &gbuf_formats),
+                printed: Pipeline {
+                    label: "Ground with deep prints",
+                    fragment: Some("land_printed_fs"),
+                    ..spec
+                }
+                .create(device),
+                printed_gbuf: Pipeline {
+                    label: "Ground with deep prints (G-buffer)",
+                    fragment: Some("land_printed_gbuf_fs"),
+                    samples: 1,
+                    ..spec
+                }
+                .create_for(device, &gbuf_formats),
+                clouds: Pipeline {
+                    label: "Clouds",
+                    layouts: &[Some(&at.scene)],
+                    buffers: &[],
+                    vertex: "full_vs",
+                    fragment: Some("billows_fs"),
+                    depth: None,
+                    cull: None,
+                    samples: 1,
+                    ..spec
+                }
+                .create(device),
+                clouds_over: Pipeline {
+                    label: "Clouds before the land",
+                    layouts: &[Some(&at.scene), Some(&at.behind)],
+                    buffers: &[],
+                    vertex: "full_vs",
+                    fragment: Some("billows_over_fs"),
+                    depth: None,
+                    blend: Some(BlendState {
+                        color: BlendComponent {
+                            src_factor: BlendFactor::One,
+                            dst_factor: BlendFactor::SrcAlpha,
+                            operation: BlendOperation::Add,
+                        },
+                        // What is there says how much of the light of things spray lets through.
+                        alpha: BlendComponent {
+                            src_factor: BlendFactor::Zero,
+                            dst_factor: BlendFactor::One,
+                            operation: BlendOperation::Add,
+                        },
+                    }),
+                    cull: None,
+                    samples: 1,
+                    ..spec
+                }
+                .create(device),
+                sky: Pipeline {
+                    label: "Sky",
+                    layouts: &[Some(&at.scene), Some(&at.behind)],
+                    buffers: &[],
+                    vertex: "full_vs",
+                    fragment: Some("sky_fs"),
+                    cull: None,
+                    ..spec
+                }
+                .create(device),
+                sky_gbuf: Pipeline {
+                    label: "Sky (G-buffer)",
+                    layouts: &[Some(&at.scene), Some(&at.behind)],
+                    buffers: &[],
+                    vertex: "full_vs",
+                    fragment: Some("sky_gbuf_fs"),
+                    cull: None,
+                    samples: 1,
+                    ..spec
+                }
+                .create_for(device, &gbuf_formats),
+                track: Pipeline {
+                    label: "Drawn ground under a vehicle",
+                    layouts: &[Some(&at.cascade), None, None, ground],
+                    vertex: "track_vs",
+                    fragment: Some("track_fs"),
+                    format: TextureFormat::Rg32Float,
+                    depth: None,
+                    cull: None,
+                    samples: 1,
+                    ..spec
+                }
+                .create(device),
+                shadow: Pipeline {
+                    label: "Terrain shadows",
+                    depth: Some(CompareFunction::LessEqual),
+                    layouts: &[Some(&at.cascade), None, None, ground],
+                    vertex: "ground_shadow",
+                    fragment: None,
+                    cull: None,
+                    samples: 1,
+                    ..spec
+                }
+                .create(device),
+                water: Pipeline {
+                    label: "Water",
+                    depth: Some(CompareFunction::Greater),
+                    layouts: &[Some(&at.scene), Some(&at.behind), Some(&at.air), ground],
+                    vertex: "wet_vs",
+                    fragment: Some("wet_fs"),
+                    samples: 1,
+                    ..spec
+                }
+                .create(device),
+                finish: Pipeline {
+                    label: "Display",
+                    buffers: &[],
+                    layouts: &hazy,
+                    vertex: "full_vs",
+                    format,
+                    fragment: Some(if format.is_srgb() {
+                        "linear_fs"
+                    } else {
+                        "gamma_fs"
+                    }),
+                    cull: None,
+                    depth: None,
+                    samples: 1,
+                    ..spec
+                }
+                .create(device),
+                bodies: bodies::Pipelines::new(
                     device,
                     module,
-                    "Ground for rays",
-                    "laid_cs",
-                    &[Some(&at.scene), Some(&at.laid), None, ground],
-                )
-            }),
-        }
+                    [
+                        &at.scene,
+                        &at.cascade,
+                        &at.behind,
+                        &at.air,
+                        &at.dark,
+                        &at.shaped,
+                    ],
+                    rays,
+                ),
+                thrown: thrown::Pipelines::new(
+                    device,
+                    module,
+                    [&at.scene, &at.behind, &at.air, &at.dark],
+                ),
+                haze: haze::Pipelines::new(
+                    device,
+                    module,
+                    [&at.scene, &at.behind, &at.air],
+                    &at.haze
+                ),
+                flames: flames::pipeline(device, module, &hazy),
+                falls: falls::pipeline(device, module, &at.scene),
+                globe: globe::Pipelines::new(device, module, &at.scene),
+                depths: depths::Pipelines::new(
+                    device,
+                    module,
+                    [
+                        &at.scene, &at.behind, &at.air, &at.chart, &at.prints, &at.ground,
+                    ],
+                    format,
+                ),
+                murk: murk::Pipelines::new(
+                    device,
+                    module,
+                    [&at.scene, &at.behind, &at.murk[0], &at.murk[1]],
+                ),
+                laid: rays.then(|| {
+                    compute(
+                        device,
+                        module,
+                        "Ground for rays",
+                        "laid_cs",
+                        &[Some(&at.scene), Some(&at.laid), None, ground],
+                    )
+                }),
+            }
+        )
     }
 }
 
@@ -525,9 +557,7 @@ fn compile(
     let module = checked(gpu, &style.name, || {
         shader(&gpu.device, &style.name, &[&source])
     })?;
-    checked(gpu, &style.name, || {
-        Pipelines::new(&gpu.device, &module, at, format, rays)
-    })
+    Pipelines::new(gpu, &style.name, &module, at, format, rays)
 }
 
 impl Renderer {

@@ -50,6 +50,8 @@ pub enum Step {
 }
 impl Step {
     const ALL: [Self; 4] = [Self::Ground, Self::Light, Self::Crafts, Self::Picture];
+    /// Of the whole start, each.
+    pub const SHARE: f32 = 1. / Self::ALL.len() as f32;
 }
 /// Which of them are done.
 #[derive(Default)]
@@ -74,7 +76,7 @@ impl Steps {
             .find(|&step| done & 1 << step as u8 == 0);
         (
             open.unwrap_or(Step::Picture),
-            done.count_ones() as f32 / Step::ALL.len() as f32,
+            done.count_ones() as f32 * Step::SHARE,
         )
     }
 }

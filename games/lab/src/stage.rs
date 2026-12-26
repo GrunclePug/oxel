@@ -49,6 +49,8 @@ struct Cast {
     carpet: Carpet,
     poles: poles::Drawn,
 }
+/// Those among them that have shaders of their own.
+const COMPILE: usize = 5;
 impl Cast {
     fn new(gpu: &Gpu) -> Result<Self> {
         let (truck, people) = thread::scope(|s| {
@@ -151,14 +153,17 @@ fn people(crafts: &[Shown], within: Option<&Card>) -> impl Iterator<Item = Look>
 impl Actors for Cast {
     fn restyle(&mut self, kit: &Kit<'_>) -> Result<()> {
         // Each compiles shaders of its own.
-        let all: [&mut (dyn Actors + Send); 5] = [
+        let all: [&mut (dyn Actors + Send); COMPILE] = [
             &mut self.truck,
             &mut self.people,
             &mut self.solids,
             &mut self.carpet.floor,
             &mut self.grown.crowd,
         ];
-        let done = thread::scope(|s| all.map(|one| s.spawn(move || one.restyle(kit))).map(joined));
+        let done = thread::scope(|s| {
+            all.map(|one| s.spawn(move || kit.gpu.compiling.one(|| one.restyle(kit))))
+                .map(joined)
+        });
         done.into_iter().collect()
     }
     fn prepare(&mut self, gpu: &Gpu, scene: &Scene<'_>) {
@@ -378,6 +383,7 @@ impl Stage {
         style: Style,
         steps: &Steps,
     ) -> Result<Self> {
+        gpu.compiling.expect(COMPILE as u32);
         let (renderer, cast) = thread::scope(|s| {
             let cast = s.spawn(|| Cast::new(gpu));
             let renderer = Renderer::new(gpu, size, format, style, map.sun, Some(truck::ACCESS));
@@ -456,7 +462,7 @@ impl Stage {
         }
         let format = self.format;
         let learns = self.learnt.entry((look, rays)).or_insert_with(|| {
-            let gpu = gpu.clone();
+            let gpu = gpu.beside();
             Making::start("lab-shaders", move || {
                 if let Err(error) = learn(&gpu, format, look, rays) {
                     eprintln!("No shaders for {}: {error:#}", looks::LOOKS[look]);
