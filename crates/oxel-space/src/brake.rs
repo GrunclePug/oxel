@@ -31,6 +31,18 @@ pub struct Push {
     pub fuel: f64,
 }
 
+impl Push {
+    /// kg that are left after so many seconds.
+    fn left(&self, burn: f64) -> f64 {
+        (self.mass - self.flow * burn).max(0.05 * self.mass)
+    }
+    /// m/s from a burn of so many seconds, while the ship gets lighter
+    /// (Tsiolkovsky 1903).
+    fn gives(&self, burn: f64) -> f64 {
+        self.thrust / self.flow * (self.mass / self.left(burn)).ln()
+    }
+}
+
 /// Slower than this over the ground, a braking ship looks at all it flies over,
 /// m/s. Its last kilometres are nearly level and low.
 const LEVEL: f64 = 500.;
@@ -63,7 +75,6 @@ fn trial(
             .1;
     let slowed = |p: DVec3, v: DVec3, s: f64| {
         let over = v - spin.cross(p);
-        let mass = (push.mass - push.flow * s).max(0.05 * push.mass);
         let thick = planet.air.as_ref().map_or(0., |a| {
             let height = p.length() - low_radius;
             if height < a.top {
@@ -73,7 +84,7 @@ fn trial(
             }
         });
         over.normalize_or_zero() * (push.thrust + 0.5 * thick * push.drag * over.length_squared())
-            / mass
+            / push.left(s)
     };
     let rate = |p: DVec3, v: DVec3, s: f64| planet.pull_with(p, pole) - slowed(p, v, s);
     let (mut p, mut v, mut s, mut low) = (from.p, from.v, 0., f64::INFINITY);
@@ -90,10 +101,9 @@ fn trial(
         } else {
             4.
         };
-        let h = (0.2 * over / slowed(p, v, s).length())
-            .min(dive)
-            .clamp(1e-3, 4.);
-        let (v1, a1) = (v, rate(p, v, s));
+        let slows = slowed(p, v, s);
+        let h = (0.2 * over / slows.length()).min(dive).clamp(1e-3, 4.);
+        let (v1, a1) = (v, planet.pull_with(p, pole) - slows);
         let (v2, a2) = (
             v + a1 * h / 2.,
             rate(p + v1 * h / 2., v + a1 * h / 2., s + h / 2.),
@@ -139,7 +149,7 @@ impl Brake {
         Some(Self {
             wait: (left - spare) / down - push.lag,
             burn,
-            speed: push.thrust / push.mass * burn,
+            speed: push.gives(burn),
             over,
         })
     }
@@ -175,13 +185,44 @@ impl Brake {
             }
         }
         let (_, burn, over) = fly(early);
-        let speed = push.thrust / push.flow
-            * (push.mass / (push.mass - push.flow * burn).max(0.05 * push.mass)).ln();
         Some(Self {
             wait: early - now - push.lag,
             burn,
-            speed,
+            speed: push.gives(burn),
             over,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A long burn makes a ship light, and that is worth speed.
+    #[test]
+    fn a_brake_in_a_fall_counts_what_it_burns() {
+        let sky = Sky::solar();
+        let about = sky.find("Moon").expect("the sky has a Moon");
+        let r = sky.planet(about).shape().radius + 60e3;
+        let from = Free {
+            about,
+            p: DVec3::X * r,
+            v: DVec3::X * -500.,
+        };
+        let push = Push {
+            thrust: 200e3,
+            flow: 60.,
+            mass: 25e3,
+            lag: 0.,
+            drag: 0.,
+            fuel: 20e3,
+        };
+        let brake = Brake::falling(&sky, from, Time(0), push, 150.).expect("it has the fuel");
+        // The speed, and what gravity adds to it on the way.
+        let near = 500. + 1.55 * brake.burn;
+        assert!(
+            (brake.speed / near - 1.).abs() < 0.03,
+            "{brake:?} and not {near}"
+        );
     }
 }

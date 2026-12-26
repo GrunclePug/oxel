@@ -371,7 +371,7 @@ impl Design {
             Store {
                 name: "oxygen for landing",
                 oxygen: true,
-                full: 4.35e3,
+                full: 4.51e3,
                 pressure: 20e5,
                 screen: true,
                 from: Some(0),
@@ -380,7 +380,7 @@ impl Design {
             Store {
                 name: "methane for landing",
                 oxygen: false,
-                full: 1.45e3,
+                full: 1.29e3,
                 pressure: 20e5,
                 screen: true,
                 from: Some(1),
@@ -577,12 +577,13 @@ impl Design {
                 ));
             }
         }
+        // Outside of the posts at the corners, which end at 3.84.
         for (x, z) in [(1., 1.), (-1., 1.), (1., -1.), (-1., -1.)] {
             let quad = d.add(part(
                 "jets",
                 walls,
                 Form::Box(v(0.2, 0.2, 0.2)),
-                v(3.9 * x, 3.6, 3.9 * z),
+                v(4.15 * x, 3.6, 4.15 * z),
                 40.,
                 5e4,
                 Kind::Hull,
@@ -607,7 +608,7 @@ impl Design {
                     "jet",
                     quad,
                     form,
-                    v(3.9 * x, 3.6, 3.9 * z) - way * 0.35,
+                    v(4.15 * x, 3.6, 4.15 * z) - way * 0.35,
                     12.,
                     5e4,
                     Kind::Motor(motor),
@@ -821,7 +822,7 @@ impl Design {
                 stroke: 0.05,
                 foot: v(2.5 * x, -17., 2.5 * z),
                 radius: 1.,
-                fold: 0.,
+                fold: 1.8,
             };
             d.add(Part {
                 name: "foot",
@@ -1053,6 +1054,33 @@ mod tests {
         );
         let full = |d: &Design, from| d.stores[from..].iter().map(|s| s.full).sum::<f64>();
         assert!((full(&ship, 0) - 112e3).abs() < 10. && (full(&stack, 4) - 320e3).abs() < 10.);
+    }
+    /// Whatever burns 3.5 kg of oxygen with each kg of methane leaves neither behind.
+    #[test]
+    fn the_small_stores_run_dry_together() {
+        let d = Design::lander();
+        let [oxygen, methane] = [2, 3].map(|i| d.stores[i].full);
+        assert!((oxygen + methane - 5.8e3).abs() < 1.);
+        assert!(
+            (oxygen - 3.5 * methane).abs() < 0.002 * oxygen,
+            "{oxygen} and {methane}"
+        );
+    }
+    #[test]
+    fn the_jets_clear_the_corner_posts() {
+        let d = Design::lander();
+        for p in d.parts.iter().filter(|p| p.name == "jets") {
+            let Form::Box(half) = p.form else {
+                panic!("a pod is a box")
+            };
+            assert!(p.at.x.abs() - half.x > 3.84 && p.at.z.abs() - half.z > 3.84);
+        }
+        let stack = Design::on_booster();
+        let feet = stack.parts.iter().filter(|p| p.name == "foot");
+        assert!(feet.clone().count() == 4);
+        for p in feet {
+            assert!(matches!(p.kind, Kind::Leg(s) if s.fold > 1. && s.foot.y == -17.));
+        }
     }
     #[test]
     fn every_store_fits_into_its_tanks() {

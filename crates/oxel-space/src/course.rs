@@ -271,10 +271,31 @@ impl Orbit {
         let planet = sky.planet(at.about);
         let (r, v2, gm) = (at.p.length(), at.v.length_squared(), planet.gm);
         let spin = at.p.cross(at.v);
-        let axis = 1. / (2. / r - v2 / gm);
-        let round = (1. - spin.length_squared() / (gm * axis)).max(0.).sqrt();
-        let tilt = spin.angle_between(planet.pole());
+        let bend = 2. / r - v2 / gm;
+        let axis = 1. / bend;
+        // Straight up or down it lies in no plane.
+        let tilt = if spin.length_squared() < 1e-18 {
+            0.
+        } else {
+            spin.angle_between(planet.pole())
+        };
         let out = at.p.dot(at.v);
+        // Just fast enough to leave, it follows a parabola, whose time from the
+        // lowest point is Barker's equation.
+        if !axis.is_finite() || bend.abs() < 1e-14 {
+            let turns = spin.length_squared();
+            return Self {
+                axis: f64::NEG_INFINITY,
+                round: 1.,
+                low: turns / (2. * gm),
+                high: f64::INFINITY,
+                period: f64::INFINITY,
+                to_low: -(turns * out + out.powi(3) / 3.) / (2. * gm * gm),
+                to_high: f64::INFINITY,
+                tilt,
+            };
+        }
+        let round = (1. - spin.length_squared() / (gm * axis)).max(0.).sqrt();
         let rate = (gm / axis.abs().powi(3)).sqrt();
         if axis > 0. {
             // Kepler's equation from the angle on the circle around the ellipse.
@@ -304,6 +325,65 @@ impl Orbit {
                 to_high: f64::INFINITY,
                 tilt,
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_orbit_has_a_number_that_is_none() {
+        let sky = Sky::solar();
+        let about = sky.find("Earth").expect("the sky has an Earth");
+        let gm = sky.planet(about).gm;
+        let r = 7e6;
+        let leaves = (2. * gm / r).sqrt();
+        let ways = [DVec3::X, DVec3::Y, DVec3::NEG_X, DVec3::new(-0.6, 0.8, 0.)];
+        for share in [0., 0.5, 0.5_f64.sqrt(), 1. - 1e-15, 1., 1. + 1e-15, 1.3] {
+            for way in ways {
+                let o = Orbit::of(
+                    &sky,
+                    Free {
+                        about,
+                        p: DVec3::X * r,
+                        v: way * leaves * share,
+                    },
+                );
+                let all = [
+                    o.axis, o.round, o.low, o.high, o.period, o.to_low, o.to_high, o.tilt,
+                ];
+                assert!(!all.iter().any(|x| x.is_nan()), "{share} {way}: {o:?}");
+                assert!(o.low.is_finite() && o.to_low.is_finite(), "{o:?}");
+            }
+        }
+    }
+    /// A little slower or faster than a parabola, the way to the lowest point is the same.
+    #[test]
+    fn a_parabola_lies_between_an_ellipse_and_a_hyperbola() {
+        let sky = Sky::solar();
+        let about = sky.find("Earth").expect("the sky has an Earth");
+        let r = 7e6;
+        let leaves = (2. * sky.planet(about).gm / r).sqrt();
+        let [slow, same, fast] = [1. - 1e-5, 1., 1. + 1e-5].map(|share| {
+            let v = DVec3::new(-0.6, 0.8, 0.) * leaves * share;
+            let o = Orbit::of(
+                &sky,
+                Free {
+                    about,
+                    p: DVec3::X * r,
+                    v,
+                },
+            );
+            [o.low, o.to_low]
+        });
+        for k in 0..2 {
+            let mean = 0.5 * (slow[k] + fast[k]);
+            assert!(
+                (same[k] / mean - 1.).abs() < 1e-3,
+                "{slow:?} {same:?} {fast:?}"
+            );
         }
     }
 }

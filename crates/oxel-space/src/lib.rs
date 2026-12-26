@@ -9,6 +9,7 @@ mod globe;
 mod laid;
 mod look;
 pub mod ode;
+mod params;
 mod parts;
 mod pilot;
 mod planet;
@@ -28,6 +29,7 @@ pub use flight::{Against, Bubble, Flight, Instruments, Limit, Mark, News, Nose, 
 pub use globe::{Chart, Globe, Shape, compass, degrees, direction};
 pub use laid::{Laid, settle};
 pub use look::{Jet, Shown};
+pub use params::{AutoParams, PilotParams, ShipParams, SpaceParams};
 pub use parts::{Cover, Design, Form, Kind, Lump, Motor, Part, Set, Skin, Store, Strut, Weighed};
 pub use pilot::{CREEP, Controls, FASTEST, Pilot, Point, Power, Sense};
 pub use planet::{Planet, Stand, Turning};

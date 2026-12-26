@@ -103,7 +103,33 @@ pub struct Touch {
     pub sum: DVec3,
     pressed: f64,
     slid: f64,
+    /// Seconds of that whole step.
+    lasts: f64,
+    /// What the ground said when it was asked last.
+    asked: Option<Asked>,
 }
+
+/// An answer of the ground. It holds for a sole that has hardly moved since.
+#[derive(Clone, Copy, Debug)]
+struct Asked {
+    at: [f64; 2],
+    /// How deep the ground had sunk, and for how much deeper it was asked, m.
+    deep: f64,
+    far: f64,
+    load: f64,
+    /// Seconds since.
+    age: f64,
+    /// Where the soil ends, m.
+    end: f64,
+    /// Its law and its friction, unless it is as hard as rock.
+    plate: Option<(Plate, f64)>,
+    holds: f64,
+}
+/// A sole that slid less than this, m, whose load changed by less than this share and
+/// that asked within so many seconds need not ask again.
+const SAME: f64 = 0.03;
+const ALIKE: f64 = 0.05;
+const FRESH: f64 = 0.25;
 
 /// What a foot or a corner is like.
 #[derive(Clone, Copy, Debug)]
@@ -136,7 +162,8 @@ const HARD: f64 = 5e6;
 
 impl Touch {
     /// Looks at the ground below a sole. `None` while it is in the air.
-    pub fn new(sole: Sole, middle: DVec3, feet: &Footing) -> Option<Self> {
+    /// It counts over a step of `lasts` seconds.
+    pub fn new(sole: Sole, middle: DVec3, feet: &Footing, lasts: f64) -> Option<Self> {
         let first = feet.below(sole.at);
         // Further away than any slope under the sole could reach.
         if first.gap > 2. * sole.radius + 0.05 {
@@ -170,38 +197,74 @@ impl Touch {
             sum: DVec3::ZERO,
             pressed: 0.,
             slid: 0.,
+            lasts,
+            asked: None,
         })
     }
-    /// Asks what the ground bears here. Once a tick, because it costs more than
-    /// all the rest. The sole sinks by up to `far` metres until it asks again.
-    pub fn ask(&mut self, load: f64, far: f64, feet: &Footing) {
+    /// Asks what the ground bears here, once a tick at most, because it costs more
+    /// than all the rest. `last` is the same sole a step ago, whose answer may still
+    /// hold. The sole sinks by up to `far` metres until it asks again.
+    pub fn ask(&mut self, load: f64, far: f64, feet: &Footing, last: Option<&Self>) {
         let area = self.side * self.side;
         let (x, z) = (self.spot.x, self.spot.z);
+        // The ground sinks under a pressure until its own law bears that. So it
+        // is this law, read the other way round, that slows a sole down.
+        let r = 0.35 * self.side;
+        let deep = || {
+            [[r, 0.], [-r, 0.], [0., r], [0., -r]]
+                .iter()
+                .map(|d| feet.ground.rut(x + d[0], z + d[1]))
+                .sum::<f64>()
+                / 4.
+        };
+        let far = far.clamp(0.005, 0.1);
+        if let Some(old) = last.and_then(|l| {
+            l.asked.map(|a| Asked {
+                age: a.age + l.lasts,
+                ..a
+            })
+        }) && old.age < FRESH
+            && (x - old.at[0]).hypot(z - old.at[1]) < SAME
+            && (load - old.load).abs() < ALIKE * old.load
+        {
+            let deep = deep();
+            if (deep - old.deep).abs() < old.far {
+                (self.asked, self.holds) = (Some(old), old.holds);
+                return self.sink(old.plate.filter(|_| deep + far < old.end), deep, far);
+            }
+        }
         let Some(s) = feet.ground.strength(x, z, load / area, self.side) else {
             let snow = feet.ground.sample(x, z).snow_depth > 0.004;
             self.rubs = RUBS[usize::from(snow)];
             return;
         };
         self.holds = s.shear_pa * area;
-        // The ground sinks under a pressure until its own law bears that. So it
-        // is this law, read the other way round, that slows a sole down.
-        let r = 0.35 * self.side;
-        let deep = [[r, 0.], [-r, 0.], [0., r], [0., -r]]
-            .iter()
-            .map(|d| feet.ground.rut(x + d[0], z + d[1]))
-            .sum::<f64>()
-            / 4.;
+        let deep = deep();
         let end = deep + feet.ground.sample(x, z).soil_depth;
         let under = |pressure: f64| {
             feet.ground
                 .strength(x, z, pressure, self.side)
                 .unwrap_or_default()
         };
-        let far = far.clamp(0.005, 0.1);
-        let plate = Plate::of(HARD, end, |p| under(p).sinkage).filter(|_| deep + far < end);
-        (self.soil, self.throws) = plate.map_or(([f64::INFINITY, 0.], 0.), |ground| {
+        let plate = Plate::of(HARD, end, |p| under(p).sinkage)
+            .map(|ground| (ground, under(ground.most).shear_pa / ground.most));
+        self.asked = Some(Asked {
+            at: [x, z],
+            deep,
+            far,
+            load,
+            age: 0.,
+            end,
+            plate,
+            holds: self.holds,
+        });
+        self.sink(plate.filter(|_| deep + far < end), deep, far);
+    }
+    /// What soil of this law and friction bears from this depth on.
+    fn sink(&mut self, plate: Option<(Plate, f64)>, deep: f64, far: f64) {
+        let area = self.side * self.side;
+        (self.soil, self.throws) = plate.map_or(([f64::INFINITY, 0.], 0.), |(ground, grip)| {
             let [now, then] = [deep, deep + far].map(|z| ground.pressure(z) * area);
-            let grip = under(ground.most).shear_pa / ground.most;
             ([now, (then - now) / far], THROWS * grip * LOOSE * area)
         });
     }
@@ -233,9 +296,16 @@ impl Touch {
     pub fn steep(&self) -> f64 {
         self.normal.y
     }
-    /// N s that it pressed in this tick.
+    /// N that it pressed with in its step, whatever step comes now.
     pub fn load(&self) -> f64 {
-        self.pressed
+        self.pressed / self.lasts
+    }
+    /// N s that the ship got here in the last substep.
+    pub fn impulse(&self) -> DVec3 {
+        if self.depth <= 0. {
+            return DVec3::ZERO;
+        }
+        self.way(0) * self.now[0] + self.way(1) * self.now[1] + self.way(2) * self.now[2]
     }
     pub fn arm(&self) -> DVec3 {
         self.arm
@@ -273,12 +343,7 @@ pub fn solve(touches: &mut [Touch], ship: &Answers, v: &mut DVec3, w: &mut DVec3
             t.now = t.now.map(|j| j * h / t.took);
         }
         t.took = h;
-        give(
-            v,
-            w,
-            t.arm,
-            t.way(0) * t.now[0] + t.way(1) * t.now[1] + t.way(2) * t.now[2],
-        );
+        give(v, w, t.arm, t.impulse());
     }
     for _ in 0..12 {
         for (t, throws) in touches
@@ -327,7 +392,7 @@ pub fn solve(touches: &mut [Touch], ship: &Answers, v: &mut DVec3, w: &mut DVec3
         }
     }
     for t in touches.iter_mut().filter(|t| t.depth > 0.) {
-        t.sum += t.way(0) * t.now[0] + t.way(1) * t.now[1] + t.way(2) * t.now[2];
+        t.sum += t.impulse();
         t.pressed += t.now[0];
         let u = *v + w.cross(t.arm);
         t.slid += (u - t.normal * u.dot(t.normal)).length() * h;
@@ -335,12 +400,12 @@ pub fn solve(touches: &mut [Touch], ship: &Answers, v: &mut DVec3, w: &mut DVec3
 }
 
 impl Touch {
-    /// Hands the ground what it bore in a tick of `dt` seconds.
-    pub fn book(&self, feet: &mut Footing, dt: f64) {
+    /// Hands the ground what it bore in its step.
+    pub fn book(&self, feet: &mut Footing) {
         if self.pressed <= 0. {
             return;
         }
-        let load = self.pressed / dt;
+        let (load, dt) = (self.load(), self.lasts);
         let forward = self.sides[1];
         feet.ground.apply(Contact {
             point: [self.spot.x, self.spot.height, self.spot.z],

@@ -1,34 +1,21 @@
 //! A hand that launches or lands by itself. It sees the instruments that a
 //! player sees and gives the orders that a player can give, so what it does a
 //! person can do too, only not as evenly.
-use crate::{Against, Bubble, CREEP, Controls, Flight, Mark, Nose, Power, Set};
+use crate::{
+    Against, AutoParams, Bubble, CREEP, Controls, Flight, Instruments, Mark, Nose, Power, Set,
+};
+use glam::DVec3;
 
-/// Pushed as hard as this when the booster gets light, m/s².
-const HARD: f64 = 4. * 9.80665;
-/// The climb leans over to 59 degrees from the vertical in 37 km, found by
-/// trying what leaves the most fuel.
-const LEAN: [f64; 3] = [37e3, 59., 0.66];
-/// m/s over the ground at which air does the rest, and what the engines keep for
-/// the landing.
-const SLOW: f64 = 2000.;
-const KEEPS: f64 = 900.;
-/// It is down here by then, m. A fall from higher up would crush it in the air.
-const DEEP: f64 = 60e3;
-/// From this high it chooses where to stand, m, among all that is as near as it is
-/// high, and no farther away than this. It looks again every second, for so many
-/// seconds, and changes its mind for a place that is flatter by so many degrees.
-const SEES: f64 = 150.;
-const REACH: f64 = 60.;
-const LOOKS: f64 = 40.;
-const BETTER: f64 = 1.;
-/// m/s over the ground at which it turns upright and stands on its flames.
-const UPRIGHT: f64 = 25.;
-/// How much of the way to its place it goes in a second. A full ship takes some 3 s to
-/// lean over, and with 0.4 it went round and round the place.
-const NEARER: f64 = 0.15;
-const STRAIGHT: f64 = 2.;
-/// Above this the cover on the roof is of no use, m.
-const THIN: f64 = 95e3;
+/// kg in the tanks of a booster at which it counts as empty.
+const DREGS: f64 = 1.;
+/// The stores of a booster in a design that has one.
+const BOOSTER: [usize; 2] = [4, 5];
+/// Slower than this, m/s, whatever lies on the ground has come down, and whatever
+/// swims, which goes up and down with the water.
+const CALM: f64 = 0.1;
+const BOBS: f64 = 0.5;
+/// Seconds after which a ship that still lies on the ground will not leave it.
+const STUCK: f64 = 20.;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Step {
@@ -41,6 +28,8 @@ enum Step {
     /// Waits for the moment to brake.
     Coast,
     Brake,
+    /// Low or climbing, and fast over the ground: stops that without coming down.
+    Level,
     /// Stands on its flames and sinks.
     Sink,
     Done,
@@ -48,6 +37,7 @@ enum Step {
 
 #[derive(Clone, Debug)]
 pub struct Auto {
+    pub params: AutoParams,
     step: Step,
     /// rad through east, and m over the sea.
     heading: f64,
@@ -76,6 +66,7 @@ impl Auto {
     /// Up from the ground into a round orbit at this height.
     pub fn launch(heading: f64, height: f64) -> Self {
         Self {
+            params: AutoParams::default(),
             step: Step::Climb,
             heading,
             height,
@@ -98,8 +89,72 @@ impl Auto {
     pub fn done(&self) -> bool {
         self.step == Step::Done
     }
+    /// Short name of the phase the autopilot is in, for instruments.
+    pub fn phase(&self) -> &'static str {
+        match self.step {
+            Step::Climb => "Climb",
+            Step::Orbit => "Orbit",
+            Step::Fall => "Deorbit",
+            Step::Coast => "Coast",
+            Step::Brake => "Brake",
+            Step::Level => "Level",
+            Step::Sink => "Touchdown",
+            Step::Done => "Done",
+        }
+    }
     fn next(&mut self, step: Step) {
         (self.step, self.since) = (step, 0.);
+    }
+    /// Switches everything off for good.
+    fn end(&mut self, f: &mut Flight) {
+        f.pilot.power = Power::Off;
+        self.next(Step::Done);
+    }
+    /// Whether its engines push within 45 degrees of a direction in the axes of the
+    /// ship. Large ones at full thrust that point elsewhere drive it into the ground.
+    fn aims(&self, i: &Instruments, way: DVec3) -> bool {
+        i.push.angle_between(way) < self.params.askew
+    }
+    /// Full thrust against its speed, once it points there.
+    fn brake(&self, f: &mut Flight, i: &Instruments) {
+        f.pilot.power = if self.aims(i, -i.ahead) {
+            Power::Share(f.ship.brakes(), 1.)
+        } else {
+            Power::Off
+        };
+    }
+    /// Stops what it has of speed over the ground while it keeps its height, its
+    /// engines always over the horizon.
+    fn level(&self, f: &mut Flight, i: &Instruments, pull: f64) {
+        let set = f.ship.brakes();
+        let most = 0.9 * f.ship.strength(set, f.ship.outside)[0] / f.ship.weighed.mass;
+        if most <= pull {
+            // Too weak to hold it. All it can do is to push up.
+            (f.nose, f.pilot.power) = (Nose::Up, Power::Share(set, 1.));
+            return;
+        }
+        // Up to where there is room again, and never fast.
+        let wish = ((self.params.low - i.height) / 5.).clamp(-5., 15.);
+        let up = (pull + (wish - i.climb) / 2.).clamp(0.5 * pull, most);
+        let along = i.over[0].hypot(i.over[1]);
+        let least = if set == Set::Main { 0.3 * most } else { 0. };
+        let push = (along / 3.).hypot(up).clamp(least, most);
+        // Never flatter than this, so that all it gives still holds it up a little.
+        let rise = (up / push).min(1.).asin().max(10_f64.to_radians());
+        f.nose = Nose::Toward {
+            rise,
+            heading: against(f),
+        };
+        // Level and against its speed, in the axes of the ship.
+        let back = -(i.ahead - i.up * i.ahead.dot(i.up)).normalize_or_zero();
+        f.pilot.power = if self.aims(i, i.up * rise.sin() + back * rise.cos()) {
+            Power::Share(set, push / most * 0.9)
+        } else if self.aims(i, i.up) {
+            // It holds its height while it turns.
+            Power::Climb(wish.max(0.))
+        } else {
+            Power::Off
+        };
     }
     /// Against the wind, a little faster than it can sink.
     fn sink(&mut self, f: &mut Flight) {
@@ -107,9 +162,23 @@ impl Auto {
         (f.nose, f.pilot.power) = (Nose::Hover, Power::Climb(-10.));
         self.next(Step::Sink);
     }
+    /// Nothing is left to land: it lies on the ground or swims.
+    fn down(&self, f: &Flight, i: &Instruments) -> bool {
+        let over = i.over[0].hypot(i.over[1]);
+        let lies = f.ship.lies();
+        let swims = f.ship.afloat && i.climb.abs() < BOBS;
+        match self.step {
+            Step::Climb | Step::Done => false,
+            Step::Orbit => f.ship.asleep || lies && self.since > STUCK,
+            // One foot that touches is no landing yet.
+            Step::Sink => f.ship.asleep || swims || lies && i.climb.abs() < CALM && over < CALM,
+            _ => f.ship.asleep || swims || lies,
+        }
+    }
 
     /// Gives the orders for one frame and returns what the stick does.
     pub fn fly(&mut self, f: &mut Flight) -> Controls {
+        let p = self.params;
         let now = f.time.seconds();
         let passed = if self.last.is_nan() {
             0.
@@ -132,10 +201,30 @@ impl Auto {
         {
             self.next(Step::Done);
         }
+        if self.down(f, &i) {
+            self.end(f);
+            return hands;
+        }
+        // Close to the ground without the room for a fall. Against a climb the nose would
+        // point at the ground, and without engines it would soon be there.
+        let along = i.over[0].hypot(i.over[1]);
+        if matches!(self.step, Step::Fall | Step::Coast | Step::Brake)
+            && matches!(f.bubble(), Bubble::Ground { .. })
+            && (i.climb > 0. || i.height < p.low && self.step != Step::Brake)
+            && (i.climb > 0. || along > p.upright)
+        {
+            if along > p.upright {
+                f.against = Some(Against::Ground);
+                f.legs(true);
+                self.next(Step::Level);
+            } else {
+                self.sink(f);
+            }
+        }
         match self.step {
             Step::Climb => {
                 f.legs(false);
-                let [height, most, bend] = LEAN;
+                let (height, most, bend) = (p.turn_height, p.turn_angle.to_degrees(), p.turn_bend);
                 let mut rise =
                     90. - most * ((i.altitude - 300.).max(0.) / height).min(1.).powf(bend);
                 if i.altitude > height {
@@ -149,17 +238,31 @@ impl Auto {
                 let [thrust, flow] = f.ship.strength(Set::Booster, 0.);
                 f.pilot.power = Power::Share(
                     Set::Booster,
-                    (HARD * f.ship.weighed.mass / thrust.max(1.)).min(1.),
+                    (p.hard * f.ship.weighed.mass / thrust.max(1.)).min(1.),
                 );
-                // The last second of its fuel stays behind.
-                if f.ship.fuel([4, 5]) < 0.4 * flow {
+                // The last second of its fuel stays behind. A hand may have let go of the
+                // booster before, and then the next stage is the cover on the roof.
+                let left = if f.ship.stores.len() > BOOSTER[1] {
+                    f.ship.fuel(BOOSTER)
+                } else {
+                    0.
+                };
+                let gone = thrust <= 0. && left < DREGS;
+                if thrust <= 0. || left < 0.4 * flow {
                     f.pilot.power = Power::Share(Set::Main, 1.);
-                    f.stage();
+                    if !gone {
+                        f.stage();
+                    }
                     self.next(Step::Orbit);
                 }
             }
+            // Without them it gets no faster.
+            Step::Orbit if !f.ship.ready(Set::Main) => {
+                (f.nose, f.against) = (Nose::Ahead, None);
+                self.end(f);
+            }
             Step::Orbit => {
-                if i.altitude > THIN && f.ship.stages() > 0 {
+                if i.altitude > p.thin && f.ship.stages() > 0 {
                     f.stage();
                 }
                 // Level at the right height when the speed is there: what it
@@ -178,18 +281,16 @@ impl Auto {
                     heading: self.heading,
                 };
                 f.pilot.power = Power::Share(Set::Main, 1.);
-                if i.orbit.low - planet.shape().radius > self.height - 25e3
-                    || f.ship.fuel([0, 1]) < 50.
-                {
+                if i.orbit.low - planet.shape().radius > self.height - 25e3 {
                     f.pilot.power = Power::Off;
                     (f.nose, f.against) = (Nose::Ahead, None);
                     self.next(Step::Done);
                 }
             }
             // Near the ground and slow there is nothing to brake.
-            Step::Fall
+            Step::Fall | Step::Coast
                 if matches!(f.bubble(), Bubble::Ground { .. })
-                    && f.fixed().1.length() < UPRIGHT =>
+                    && f.fixed().1.length() < p.upright =>
             {
                 self.sink(f)
             }
@@ -197,23 +298,26 @@ impl Auto {
                 (f.nose, f.against) = (Nose::Back, Some(Against::Ground));
                 // Out of an orbit into air the engines have to slow it down, or its
                 // skin burns through. The rest is for the landing.
-                let fast = planet.air.is_some() && i.speed > SLOW && i.reserve > KEEPS;
+                let set = f.ship.brakes();
+                let [thrust, flow] = f.ship.strength(set, 0.);
+                let left = f.ship.weighed.mass - 0.98 * f.ship.burnable(set);
+                let gives = thrust / flow.max(1e-9) * (f.ship.weighed.mass / left).ln();
+                let fast = planet.air.is_some() && i.speed > p.slow && gives > p.keeps;
                 // Deep enough that hills change little, not so deep that it falls.
                 let deep = planet.air.as_ref().map_or(-20e3, |a| 0.4 * a.top);
                 if fast {
                     if self.since > 12. {
                         let around = free.p.cross(free.v).length() / r;
-                        let [thrust, flow] = f.ship.strength(Set::Main, 0.);
                         let left = f.ship.weighed.mass / flow
-                            * (1. - (-(i.speed - SLOW) * flow / thrust).exp());
-                        let sinks = ((i.altitude - DEEP) / left.max(10.)).clamp(0., 600.);
+                            * (1. - (-(i.speed - p.slow) * flow / thrust).exp());
+                        let sinks = ((i.altitude - p.deep) / left.max(10.)).clamp(0., 600.);
                         let up = gm / r / r - around * around / r - 0.05 * (i.climb + sinks);
                         let rise = (up * f.ship.weighed.mass / thrust).clamp(0., 0.8).asin();
                         f.nose = Nose::Toward {
                             rise,
                             heading: against(f),
                         };
-                        f.pilot.power = Power::Share(Set::Main, 1.);
+                        f.pilot.power = Power::Share(set, 1.);
                     }
                 } else if i.arrival.is_some()
                     || matches!(f.bubble(), Bubble::Ground { .. })
@@ -229,14 +333,23 @@ impl Auto {
             Step::Coast => {
                 f.warp = self.warp;
                 if i.brake.is_some_and(|b| b.wait <= 0.) {
-                    f.pilot.power = Power::Share(Set::Main, 1.);
+                    self.brake(f, &i);
                     f.legs(true);
                     self.next(Step::Brake);
                 }
             }
             Step::Brake => {
-                if i.speed < UPRIGHT {
+                if i.speed < p.upright {
                     self.sink(f);
+                } else {
+                    self.brake(f, &i);
+                }
+            }
+            Step::Level => {
+                if along < p.upright {
+                    self.sink(f);
+                } else {
+                    self.level(f, &i, gm / r / r);
                 }
             }
             Step::Sink => {
@@ -255,7 +368,6 @@ impl Auto {
                     .min((spare.clamp(0., pull) * i.height).sqrt())
                     .clamp(1.1, 40.);
                 // First it stands still, then it goes down.
-                let along = i.over[0].hypot(i.over[1]);
                 if along > 1. + i.height / 20. && i.height < 60. {
                     slow = 0.5;
                 }
@@ -266,14 +378,14 @@ impl Auto {
                     self.looked += passed;
                 }
                 let looks = self.spot.is_none()
-                    || self.looked > 1. && self.chose < LOOKS && i.height > 0.1 * SEES;
-                if i.height < SEES && looks {
+                    || self.looked > 1. && self.chose < p.looks && i.height > 0.1 * p.sees;
+                if i.height < p.sees && looks {
                     self.looked = 0.;
                     let was = self
                         .spot
-                        .map_or(f64::INFINITY, |s| s.leans() - BETTER.to_radians());
+                        .map_or(f64::INFINITY, |s| s.leans() - p.better.to_radians());
                     self.spot = f
-                        .flattest(i.height.clamp(0.1 * SEES, REACH))
+                        .flattest(i.height.clamp(0.1 * p.sees, p.reach))
                         .filter(|m| m.leans() < was)
                         .or(self.spot);
                 }
@@ -281,10 +393,10 @@ impl Auto {
                 // it straight: a foot that goes along the ground breaks off.
                 if let Some([left, ahead]) = self
                     .spot
-                    .filter(|_| i.height > STRAIGHT)
+                    .filter(|_| i.height > p.straight)
                     .and_then(|s| f.way_to(s.place))
                 {
-                    let push = |way: f64| (NEARER * way / f.pilot.creep).clamp(-1., 1.);
+                    let push = |way: f64| (p.nearer * way / f.pilot.creep).clamp(-1., 1.);
                     (hands.turn.x, hands.turn.z) = (push(ahead), -push(left));
                     if i.height < 20. && left.hypot(ahead) > 3. {
                         f.pilot.power = Power::Climb(0.);

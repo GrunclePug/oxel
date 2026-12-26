@@ -16,24 +16,28 @@ pub struct Laid {
     around: Arc<dyn Relief>,
     map: Arc<dyn Geology>,
     chart: Chart,
+    /// The normal in its middle.
+    middle: DVec3,
     radius: f64,
     lift: f64,
 }
 
 impl Laid {
     pub fn new(around: Arc<dyn Relief>, map: Arc<dyn Geology>, chart: Chart, radius: f64) -> Self {
-        let lift = map.column([0, 0]).height - around.height(chart.cell([0, 0]), 0.);
+        let middle = chart.cell([0, 0]);
+        let lift = map.column([0, 0]).height - around.height(middle, 0.);
         Self {
             around,
             map,
             chart,
+            middle,
             radius,
             lift,
         }
     }
     /// Metres from the middle of the map, and the cell there.
     fn on(&self, up: DVec3) -> Option<(f64, [i128; 2])> {
-        if up.dot(self.chart.cell([0, 0])) < 0.9 {
+        if up.dot(self.middle) < 0.9 {
             return None;
         }
         let at = self.chart.find(up);

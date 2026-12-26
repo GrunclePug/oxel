@@ -39,11 +39,13 @@ const QUIET: f64 = 0.25;
 /// player's time, and looked for this often, s.
 const SCOUT: [f64; 5] = [0., 3., 8., 15., 30.];
 const SCOUTED: f64 = 0.5;
+/// Waves of the land that are enough to tell that a ship is down, m.
+const BROAD: f64 = 1e3;
 /// So long before it is needed the ground of a landing is made, s.
 const SOON: f64 = 15.;
 /// The speed counts against the ground below this height, m, and against the
-/// orbit above.
-const LOW: f64 = 10e3;
+/// orbit above. A climb through the Earth's air is past its highest pressure by then.
+const LOW: f64 = 35e3;
 
 /// The axes in which a ship is simulated.
 #[derive(Clone, Copy, Debug)]
@@ -167,7 +169,8 @@ pub struct Instruments {
     /// they had when full.
     pub fuel: [f64; 2],
     pub full: [f64; 2],
-    /// m/s that the main engines still give, and seconds of hovering here.
+    /// m/s that all its engines still give, one stage after the other, and seconds of
+    /// hovering here.
     pub reserve: f64,
     pub hover: f64,
     /// Weights that somebody on board feels.
@@ -282,15 +285,11 @@ impl Flight {
             DVec3::Y * height,
             DQuat::from_rotation_y(heading),
         );
-        Self::with(
-            sky,
-            time,
-            ship,
-            Bubble::Ground {
-                planet,
-                stand: Stand::new(chart, anchor),
-            },
-        )
+        let stand = Stand::new(chart, anchor);
+        // Its feet carry it from the first moment.
+        let weight = sky.planet(planet).weight(stand.out(ship.at.p));
+        ship.felt = (stand.axes * ship.at.q).inverse() * -weight;
+        Self::with(sky, time, ship, Bubble::Ground { planet, stand })
     }
     /// In free fall, at rest against the stars, its nose along the speed.
     pub fn flying(sky: Arc<Sky>, design: Arc<Design>, time: Time, at: Free) -> Self {
@@ -528,10 +527,12 @@ impl Flight {
     }
     /// Fills all tanks that are still there, as a depot would.
     pub fn refill(&mut self) {
-        for (k, s) in self.ship.stores.iter_mut().zip(&self.ship.design.stores) {
-            // A store that was dropped has no room.
+        for i in 0..self.ship.stores.len() {
+            // A store that lost some of its tanks holds as much less.
+            let full = self.ship.design.stores[i].full * self.ship.shares(i);
+            let k = &mut self.ship.stores[i];
             if k.volume > 1e-3 {
-                k.liquid = s.full;
+                k.liquid = full;
             }
         }
         self.ship.wake();
@@ -552,6 +553,7 @@ impl Flight {
             v: back * v,
             outside,
             stands,
+            clear: self.clear,
         }
     }
     fn air(&self, fixed: DVec3) -> Air {
@@ -630,11 +632,31 @@ impl Flight {
     fn step(
         &mut self,
         controls: &Controls,
-        ground: Option<(&mut dyn Ground, oxel_ground::Location)>,
+        mut ground: Option<(&mut dyn Ground, oxel_ground::Location)>,
         dt: f64,
     ) {
         if self.sunk {
             return self.pass(dt);
+        }
+        // Nothing changes around a ship that sleeps but the ground it lies on.
+        if self.ship.asleep
+            && self.others.is_empty()
+            && *controls == Controls::default()
+            && self.pilot.power == Power::Off
+            && let Bubble::Ground { stand, .. } = self.bubble
+            && let Some((ground, origin)) = &mut ground
+        {
+            let feet = Footing {
+                ground: &mut **ground,
+                stand,
+                origin: *origin,
+            };
+            if !self.ship.disturbed(Some(&feet)) {
+                // How it was held before it came down counts no more.
+                self.pilot.freeze();
+                return self.pass(dt);
+            }
+            self.ship.wake();
         }
         let sense = self.sense();
         self.pilot.point = match self.nose {
@@ -852,8 +874,8 @@ impl Flight {
                 }
             }
             Bubble::Ground { planet, stand } => {
-                let body = self.sky.planet(planet).clone();
                 if above > CHANGE[1] {
+                    let body = self.sky.planet(planet).clone();
                     let turn = body.turn(self.time, self.rest);
                     let axes = (turn * stand.axes).normalize();
                     let spin = body.pole() * body.turning.spin();
@@ -874,6 +896,7 @@ impl Flight {
                     let chart = if above < 100. {
                         stand.chart
                     } else {
+                        let body = self.sky.planet(planet);
                         body.globe.owner_at(body.shape().normal(p).0)
                     };
                     let next = Stand::below(chart, p);
@@ -1106,7 +1129,8 @@ impl Flight {
     /// takes long to work out new hills. This changes no answer, only when it is
     /// there.
     fn scout(&mut self) {
-        if self.scout.1 < SCOUTED
+        // The clock of the flight runs faster than that of the player.
+        if self.scout.1 < SCOUTED * self.ran.0.max(1.)
             || self.ship.asleep
             || self.scout.0.as_ref().is_some_and(|s| !s.is_finished())
         {
@@ -1122,9 +1146,13 @@ impl Flight {
             let round = up.cross(v) / p.length();
             for t in SCOUT.map(|t| t * warp) {
                 let up = DQuat::from_scaled_axis(round * t) * up;
-                for finest in [30., 6.] {
-                    black_box(planet.land(up, height + climb * t, finest));
+                let high = height + climb * t;
+                let ground = planet.land(up, high.max(0.), if high > 0. { 30. } else { BROAD });
+                // By then it is down, and nobody sees the hills further on.
+                if t > 0. && high < ground {
+                    break;
                 }
+                black_box(planet.land(up, high, 6.));
             }
             if let Some(end) = end {
                 let (up, height) = planet.shape().normal(end);
@@ -1151,16 +1179,21 @@ impl Flight {
         self.brake = None;
         (self.looked, self.coasted) = (0., self.course.is_some());
         let push = {
-            let outside = 0.;
-            let [thrust, flow] = self.ship.strength(Set::Main, outside);
-            // Half of the start of the pumps, and what the liquid needs.
+            let set = self.ship.brakes();
+            let [thrust, flow] = if self.ship.ready(set) {
+                self.ship.strength(set, 0.)
+            } else {
+                [0.; 2]
+            };
             Push {
                 thrust,
                 flow,
                 mass: self.ship.weighed.mass,
-                lag: 1.2 + self.ship.settling(Set::Main),
+                // Half of the start of the pumps, and what the liquid needs. The small
+                // engines have only valves.
+                lag: if set == Set::Main { 1.2 } else { 0.2 } + self.ship.settling(set),
                 drag: 1.8 * self.ship.design.width.powi(2),
-                fuel: self.ship.fuel([0, 1]),
+                fuel: self.ship.burnable(set),
             }
         };
         let Some(course) = &self.course else {
@@ -1179,7 +1212,7 @@ impl Flight {
         if down < 20. || self.pilot.power != Power::Off || push.thrust <= 0. {
             return None;
         }
-        let [thrust, flow] = self.ship.strength(Set::Main, air.pressure);
+        let [thrust, flow] = self.ship.strength(self.ship.brakes(), air.pressure);
         let drag = if press > 20. {
             self.ship.blown[0].length() / press
         } else {
@@ -1215,7 +1248,6 @@ impl Flight {
         let weight = planet.weight(p).length();
         let fuel = |ids: [usize; 2]| s.fuel(ids);
         let full = |ids: [usize; 2]| ids.iter().map(|&i| s.design.stores[i].full).sum::<f64>();
-        let [thrust, flow] = s.strength(Set::Main, 0.);
         let [_, small] = s.strength(Set::Landing, 0.);
         let small_thrust = s.strength(Set::Landing, 0.)[0];
         let main = fuel([0, 1]) * 0.98;
@@ -1249,11 +1281,7 @@ impl Flight {
             }),
             fuel: [fuel([0, 1]), fuel([2, 3])],
             full: [fuel([0, 1]) / full([0, 1]), fuel([2, 3]) / full([2, 3])],
-            reserve: if flow > 0. {
-                thrust / flow * (s.weighed.mass / (s.weighed.mass - main)).ln()
-            } else {
-                0.
-            },
+            reserve: s.reserve(),
             hover: if small > 0. {
                 (main + fuel([2, 3])) * small_thrust / small / (s.weighed.mass * weight)
             } else {
