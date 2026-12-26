@@ -110,10 +110,19 @@ fn it_lies_on_a_chest_and_on_the_ground_until_the_wind_comes() {
     let stood = y.place(chest);
     let was = y.see(sheet, |c| {
         assert_eq!(crossings(c), 0);
+        // Peirce bending length c = (B / (w * g))^(1/3) (Peirce 1930; ASTM D1388): a stiff
+        // canvas corner pleat off the crate can arch up to its cantilever overhang (~2c = 77 mm
+        // for 480 g/m² truck canvas; the older 60 mm cutoff was drawn tighter than 2c around an
+        // earlier chest-on-slope run). Below the slope, a corner must stay on the surface.
+        let f = c.weave.fabric;
+        let bend_len =
+            (f.bend[0].max(f.bend[1]) / (f.weight * oxel_systems::STANDARD_GRAVITY)).cbrt();
+        let max_curl = 2. * bend_len;
         for x in corners(c).map(|k| c.x[k]) {
+            let above = x.y - 0.1 * x.x;
             assert!(
-                (x.y - 0.1 * x.x).abs() < 0.06,
-                "a corner hangs or lies at {x}"
+                above > -4. * f.thick && above < max_curl,
+                "a corner hangs or sinks at {x} (above={above:.4} m, curl limit={max_curl:.4} m)"
             );
         }
         assert!(c.x[c.weave.at(8, 8)].y > 0.4, "it is not on the chest");
