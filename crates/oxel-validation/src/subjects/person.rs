@@ -155,7 +155,7 @@ fn in_box(mut world: Domain) -> impl FnMut(&mut Person) {
 /// Somebody on a treadmill, who has to keep its pace.
 fn somebody(pace: f64, run: bool) -> Person {
     let mut who = Person::new(Location::ZERO, 0.);
-    who.build.pace = [pace; 2];
+    (who.build.walk, who.build.run) = (pace, pace);
     who.intent = Intent {
         go: [0., 1.],
         run,
@@ -356,8 +356,9 @@ fn change(bench: &mut Bench) {
         who.gravity = g;
         let mut floor = on(Floor::default());
         film(&mut who, 2., &mut floor);
-        while !who.runs() && who.build.pace[0] < 6. {
-            who.build.pace = [who.build.pace[0] + 0.02; 2];
+        while !who.runs() && who.build.walk < 6. {
+            who.build.walk += 0.02;
+            who.build.run = who.build.walk;
             film(&mut who, 0.1, &mut floor);
         }
         who.velocity()[2]
@@ -380,7 +381,8 @@ fn sprint(bench: &mut Bench) {
     let mut who = somebody(8.26, true);
     who.build = Build {
         mass: 75.,
-        drive: [6.55, 8.26],
+        drive: 6.55,
+        fades: 8.26,
         ..who.build
     };
     let way = film(&mut who, 6., on(Floor::default()));
@@ -759,7 +761,7 @@ fn moon(bench: &mut Bench) {
     let going = |run: bool, pace: Option<f64>| {
         let mut who = Person::new(Location::ZERO, 0.);
         who.gravity = 9.81 / 6.;
-        who.build.pace[1] = pace.unwrap_or(who.build.pace[1]);
+        who.build.run = pace.unwrap_or(who.build.run);
         who.intent = Intent {
             go: [0., 1.],
             run,

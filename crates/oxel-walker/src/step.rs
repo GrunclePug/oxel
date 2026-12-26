@@ -314,14 +314,14 @@ impl Person {
         // Backwards or sideways people walk at two thirds of the pace.
         let along = dir[0] * facing.sin() + dir[1] * facing.cos();
         let turned = 0.65 + 0.35 * along.max(0.);
-        let fast = self.build.pace[1] * weight.powf(0.25).min(1.);
+        let fast = self.build.run * weight.powf(0.25).min(1.);
         let speed = if self.intent.crouch {
             effort::stroll(0.8 * want, self.way)
         } else if self.intent.run {
             let most = fast * want * if along < 0.5 { 0.5 } else { 1. };
             let runs = self.wind_left.run(most.max(0.5), self.way);
             if self.wades {
-                runs.min(effort::stroll(self.build.pace[0] * want, self.way))
+                runs.min(effort::stroll(self.build.walk * want, self.way))
             } else {
                 runs
             }
@@ -331,7 +331,7 @@ impl Person {
             // with a friction of 0.12 (Hsu et al. 2016). Steps grow with the
             // friction, and the pace with their square.
             let careful = 0.36 + 21. * self.hold * self.hold;
-            effort::stroll((self.build.pace[0] * want).min(careful), self.way)
+            effort::stroll((self.build.walk * want).min(careful), self.way)
         };
         // Nobody wades faster than they can lean against the water. What flows along with
         // them does not count: they stir that themselves.
@@ -1526,7 +1526,7 @@ impl Person {
         let (blow, wade, _) = self.around();
         a[0] -= (blow[0] + wade[0]) / self.mass();
         a[1] -= (blow[2] + wade[2]) / self.mass();
-        let [most, top] = self.build.drive;
+        let (most, top) = (self.build.drive, self.build.fades.max(self.build.run));
         if speed > 0.1 {
             let dir = [rel[0] / speed, rel[1] / speed];
             let along = a[0] * dir[0] + a[1] * dir[1];

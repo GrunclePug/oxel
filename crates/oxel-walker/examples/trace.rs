@@ -134,7 +134,7 @@ fn trace(scene: String, seconds: f64) {
     }
     if scene == "wind" {
         who.wind = [0., 0., -18.5];
-        who.build.pace = [1.25; 2];
+        (who.build.walk, who.build.run) = (1.25, 1.25);
     }
     let mut svg = String::new();
     let ticks = (seconds / DT) as usize;

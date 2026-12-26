@@ -308,7 +308,7 @@ fn person_runs(g: f64) -> [f64; 2] {
     let mut world = Domain::new_box(asphalt, [[-2., -2.], [2., 40.]]);
     set_gravity(&mut world, g);
     let mut who = Person::new(Location::ZERO, 0.);
-    who.build.pace = [0.5; 2];
+    (who.build.walk, who.build.run) = (0.5, 0.5);
     who.intent = Intent {
         go: [0., 1.],
         run: true,
@@ -321,8 +321,9 @@ fn person_runs(g: f64) -> [f64; 2] {
     for _ in 0..ticks(1.5) {
         step(&mut world, &mut who);
     }
-    while !who.runs() && who.build.pace[0] < 5. {
-        who.build.pace = [who.build.pace[0] + 0.02; 2];
+    while !who.runs() && who.build.walk < 5. {
+        who.build.walk += 0.02;
+        who.build.run = who.build.walk;
         for _ in 0..ticks(0.1) {
             step(&mut world, &mut who);
         }

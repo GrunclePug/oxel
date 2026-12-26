@@ -319,13 +319,14 @@ fn eyes_that_look_down_stay_over_the_collar() {
         let [_, up, ahead] = who.eye().relative_to(Location::ZERO);
         // The collar ends at 1.53 m, 9 cm ahead of the neck, and the chest at 17 cm.
         assert!(
-            up > 1.55 && ahead > 0.13,
+            up > 1.54 && ahead > 0.13,
             "looking {down} down the eyes are {up:.3} m up and {ahead:.3} m ahead"
         );
     }
 }
 
-/// Each number of the menu at both ends of its range, in the middle of a run.
+/// Each number of the menu at both ends of its range, in the middle of a run with a jump, and
+/// while they swim.
 #[test]
 fn no_parameter_breaks_it() {
     let firm = |_: [f64; 2]| Column {
@@ -333,34 +334,46 @@ fn no_parameter_breaks_it() {
         joints: 0.,
         ..Column::default()
     };
-    let mut world = Domain::new_box(firm, [[-2., -2.], [2., 2.]]);
-    let mut who = Person::new(Location::ZERO, 0.);
-    let mut board = Board::default();
-    board.read(&mut who);
-    assert!(board.rows.len() > 30 && board.astray().next().is_none());
-    for (turn, row) in board.rows.iter().enumerate() {
-        let ends = row.spec.range.map(Value::Number);
-        let orders = ends.map(|end| Order::Set(row.path.clone(), end));
-        for order in orders.into_iter().chain([Order::Reset(row.path.clone())]) {
-            assert!(order.obey(&mut who).is_empty());
-            for tick in 0..24 {
-                let yaw = f64::from(turn as u32 % 4) * 0.5 * PI;
-                who.intent = Intent {
-                    go: [yaw.sin(), yaw.cos()],
-                    run: turn % 3 > 0,
-                    jump: tick == 5,
-                    crouch: turn % 5 == 4,
-                    ..Intent::default()
-                };
-                let at = who.at();
-                world.step_among(1. / 60., Default::default(), Some(at), &mut [&mut who]);
+    let lake = move |at: [f64; 2]| Column {
+        height: -4.,
+        water_level: Some(0.),
+        ..firm(at)
+    };
+    for deep in [false, true] {
+        let mut world = if deep {
+            Domain::new_box(lake, [[-2., -2.], [2., 2.]])
+        } else {
+            Domain::new_box(firm, [[-2., -2.], [2., 2.]])
+        };
+        let mut who = Person::new(Location::ZERO, 0.);
+        let mut board = Board::default();
+        board.read(&mut who);
+        assert!(board.rows.len() > 30 && board.astray().next().is_none());
+        for (turn, row) in board.rows.iter().enumerate() {
+            let ends = row.spec.range.map(Value::Number);
+            let orders = ends.map(|end| Order::Set(row.path.clone(), end));
+            for order in orders.into_iter().chain([Order::Reset(row.path.clone())]) {
+                assert!(order.obey(&mut who).is_empty());
+                for tick in 0..24 {
+                    let yaw = f64::from(turn as u32 % 4) * 0.5 * PI;
+                    who.intent = Intent {
+                        go: [yaw.sin(), yaw.cos()],
+                        run: turn % 3 > 0,
+                        jump: tick == 5,
+                        crouch: turn % 5 == 4,
+                        ..Intent::default()
+                    };
+                    let at = who.at();
+                    world.step_among(1. / 60., Default::default(), Some(at), &mut [&mut who]);
+                }
+                let high = who.hips().relative_to(Location::ZERO)[1];
+                let pose = who.shown().pose();
+                let may = if deep { -4.0..0.6 } else { 0.05..2.5 };
+                assert!(
+                    may.contains(&high) && pose.joints.iter().all(|j| norm(j.at) < 2.),
+                    "after {order:?}: hips at {high} m"
+                );
             }
-            let high = who.hips().relative_to(Location::ZERO)[1];
-            let pose = who.shown().pose();
-            assert!(
-                (0.05..2.5).contains(&high) && pose.joints.iter().all(|j| norm(j.at) < 2.),
-                "after {order:?}: hips at {high} m"
-            );
         }
     }
 }

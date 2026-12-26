@@ -6,14 +6,15 @@ use crate::{
     footing::Bed,
     habit::Habit,
     limbs::{Limbs, Manner},
-    swim::{Breaks, EDGES, PARTS, Swim},
+    swim::{Breaks, CRAWL, EDGES, PARTS, Swim},
     water::CLOTHES,
 };
 use oxel_ground::Location;
 use oxel_systems::{
     GRAVITY,
     math::*,
-    params::{Params, Part, Spec, Walk},
+    params,
+    params::{Params, Part, Spec, Walk, unit},
 };
 
 /// What the player asks for. Set it whenever it changes.
@@ -47,35 +48,34 @@ impl Intent {
     }
 }
 
-/// The body. The default is an ordinary adult in outdoor clothes.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Build {
-    /// kg with clothes and boots.
-    pub mass: f64,
-    /// kg carried on top of that.
-    pub load: f64,
-    /// Most that both legs push with, N. One leg has 0.6 of it.
-    pub legs: f64,
-    /// Forward force at rest per kg, and the speed at which none is left.
-    pub drive: [f64; 2],
-    /// Preferred walk and fastest run on firm level ground, m/s.
-    pub pace: [f64; 2],
-    /// Drag of the clothes in water over that of a swimsuit.
-    pub clothes: f64,
-}
-impl Default for Build {
-    fn default() -> Self {
-        Self {
-            mass: 80.,
-            load: 0.,
-            legs: 3900.,
-            drive: [7., 8.],
-            pace: [1.6, 5.8],
-            clothes: CLOTHES,
-        }
+params! {
+    /// The body. The default is an ordinary adult in outdoor clothes. All of it may change
+    /// while somebody walks.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Build {
+        /// Their weight with clothes and boots.
+        pub mass: f64 = 80., "mass" [40.0..=160., "kg", 1.];
+        /// Weight that they carry on top of it.
+        pub load: f64 = 0., "pack" [0.0..=60., "kg", 1.];
+        /// Most that both legs push with. One leg has 0.6 of it. It decides how high they
+        /// jump: 35 cm as it is.
+        pub legs: f64 = 3900., "strength of the legs" [1500.0..=12e3, unit::KILONEWTON, 100.];
+        /// Force forward for each kg with which they start to run.
+        pub drive: f64 = 7., "push" [2.0..=30., "m/s²", 0.5];
+        /// At this speed no push forward is left, or at their running speed if that is more.
+        pub fades: f64 = 8., "push ends at" [3.0..=15., unit::KMH, 0.1];
+        /// Their walk on firm level ground without hurry.
+        pub walk: f64 = 1.6, "walking speed" [0.5..=3., unit::KMH, 0.05];
+        /// Their fastest run or sprint on firm level ground.
+        pub run: f64 = 5.8, "running speed" [2.0..=12., unit::KMH, 0.1];
+        /// How quickly each arm goes when they swim a crawl at an easy pace.
+        pub strokes: f64 = CRAWL[0], "swims, strokes" [0.2..=1.5, "1/s", 0.01];
+        /// The same as hard as they can, with the key for running.
+        pub strokes_run: f64 = CRAWL[1], "swims, strokes in a hurry" [0.2..=2., "1/s", 0.01];
+        /// Drag of the clothes in water over that of a swimsuit.
+        pub clothes: f64 = CLOTHES, "drag of clothes in water" [1.0..=3., "", 0.02];
     }
 }
-
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Foot {
     /// Centre of the sole at its lower side, metres from the person's origin.
@@ -318,6 +318,9 @@ pub struct Books {
 impl Params for Person {
     fn params(&mut self, to: &mut Walk<'_>) {
         static GROUP: Spec = Spec::new("", "");
+        to.group("body", |to| {
+            self.build.walk(&Build::default(), &GROUP, to);
+        });
         to.group("steps", |to| {
             self.habit.walk(&Habit::default(), &GROUP, to);
         });

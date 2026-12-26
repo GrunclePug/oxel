@@ -386,10 +386,10 @@ impl Swim {
     pub fn body(&self, yaw: f64) -> Quat {
         compose(turn(Y, yaw), turn(X, self.tilt))
     }
-    /// Beat arms and legs for `h` seconds at a share `hurry` of the way from an
-    /// easy pace to the hardest. `harder` is for somebody who treads water, and
+    /// Beat arms and legs for `h` seconds, each arm `strokes` times a second in a crawl, at a
+    /// share `hurry` of the way from an easy pace to the hardest. `harder` is for somebody who treads water, and
     /// `below` for who dives.
-    fn beat(&mut self, hurry: f64, harder: f64, below: bool, h: f64) {
+    fn beat(&mut self, strokes: f64, hurry: f64, harder: f64, below: bool, h: f64) {
         let pace = |r: [f64; 2]| r[0] + (r[1] - r[0]) * hurry;
         // Outstretched hands scull faster than those that hold somebody up.
         let [crawl, sculls, tread] = does(
@@ -400,9 +400,9 @@ impl Swim {
                 0.
             },
         );
-        let arms = pace(CRAWL) * crawl + 2. * TREAD * sculls + TREAD * harder * tread;
+        let arms = strokes * crawl + 2. * TREAD * sculls + TREAD * harder * tread;
         let [crawl, below, tread] = does(self.level(), self.dive);
-        let legs = FLUTTER * pace(CRAWL) * crawl + pace(FROG) * below + TREAD * harder * tread;
+        let legs = FLUTTER * strokes * crawl + pace(FROG) * below + TREAD * harder * tread;
         self.arms = (self.arms + h * arms).rem_euclid(1.);
         self.legs = (self.legs + h * legs).rem_euclid(1.);
     }
@@ -725,6 +725,8 @@ pub(crate) struct Aims {
     pub go: f64,
     /// 0 an easy pace, 1 as hard as they can.
     pub hurry: f64,
+    /// How often each arm goes in a crawl, 1/s.
+    pub strokes: f64,
     /// Below the surface on purpose.
     pub below: bool,
     /// The way to swim below the surface, radians over the level.
@@ -776,7 +778,7 @@ impl Swim {
             (1. + 4. * (0.10 - want.eyes) - 0.8 * want.rise).clamp(0.6, 1.5)
         };
         let legs = self.legs;
-        self.beat(want.hurry, harder, want.below, h);
+        self.beat(want.strokes, want.hurry, harder, want.below, h);
         // Each arm goes over where the hand is ahead in both. Who dives also leaves a
         // pull for that, but no arm that comes back through the air: it would whip.
         for (i, reach) in self.reach.iter_mut().enumerate() {
@@ -844,13 +846,16 @@ impl Person {
             [0., 0.74, 0.06 - 0.08 * self.swim.flat],
         )[1] - over;
         let through = sub(self.velocity, [self.wet.flow[0], 0., self.wet.flow[1]]);
+        let hurry = if self.intent.run {
+            (self.wind_left.left / 0.2).min(1.)
+        } else {
+            0.
+        };
+        let (easy, hard) = (self.build.strokes, self.build.strokes_run);
         let aims = Aims {
             go: f64::from(u8::from(want)),
-            hurry: if self.intent.run {
-                (self.wind_left.left / 0.2).min(1.)
-            } else {
-                0.
-            },
+            hurry,
+            strokes: easy + (hard - easy) * hurry,
             below: self.below,
             climb,
             eyes,
@@ -1048,7 +1053,7 @@ mod tests {
             let mut sum = 0.;
             for _ in 0..(60. / rate / h) as usize {
                 let was = s;
-                s.beat(hurry, 1., false, h);
+                s.beat(rate / 60., hurry, 1., false, h);
                 sum += norm(feel(&was, &s, [0., 0., v], &around, h).hand) * h;
             }
             assert!(
