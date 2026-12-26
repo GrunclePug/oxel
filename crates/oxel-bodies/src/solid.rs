@@ -1,5 +1,5 @@
 //! What a body is made of: forms of known density, joined for good.
-use crate::inertia::Weight;
+use crate::{guest::HELD, inertia::Weight, yard::Entry};
 use oxel_hydro::Form;
 use oxel_systems::math::{
     IDENTITY, X, Z, add, compose, cross, inverse, norm, rotate, scale, sub, turn,
@@ -63,6 +63,9 @@ impl Part {
     pub(crate) fn pose(&self) -> engine::Pose {
         pose(self.at, self.turn)
     }
+    pub(crate) fn mass(&self) -> f64 {
+        Weight::of(&self.shape.engine(), self.density).mass
+    }
 }
 impl From<(Shape, f64)> for Part {
     fn from((shape, density): (Shape, f64)) -> Self {
@@ -124,6 +127,11 @@ impl Solid {
         let parts = self.parts.iter().filter(|p| p.touches);
         let forms = parts.map(|p| p.shape.skin(pitch).moved(p.turn, sub(p.at, com)));
         forms.reduce(skin::Form::plus).unwrap_or_default()
+    }
+    /// Radius of the largest of its parts that can roll, m.
+    pub(crate) fn round(&self) -> f64 {
+        let parts = self.parts.iter().filter(|p| p.touches);
+        parts.map(|p| p.shape.roundness()).fold(0., f64::max)
     }
     pub(crate) fn drag(&self) -> Drag {
         Drag(
@@ -325,6 +333,27 @@ impl Drag {
     }
 }
 
+/// Give the engine all of a body that touches others.
+pub(crate) fn clothe(world: &mut engine::PhysicsWorld, entry: &Entry) {
+    let groups = if entry.root().is_some() {
+        HELD
+    } else {
+        engine::InteractionGroups::default()
+    };
+    for part in entry.solid.parts.iter().filter(|p| p.touches) {
+        let mut pose = part.pose();
+        pose.translation -= engine::Vector::from_array(entry.com);
+        let collider = engine::ColliderBuilder::new(part.shape.engine())
+            .position(pose)
+            .density(0.)
+            .friction(entry.solid.friction)
+            .restitution(entry.solid.bounce)
+            .collision_groups(groups);
+        world.insert_collider(collider, Some(entry.handle));
+    }
+    // Otherwise the engine drops every push before its first step.
+    world.bodies[entry.handle].recompute_mass_properties_from_colliders(&world.colliders);
+}
 pub(crate) fn pose(at: Vec3, turn: Quat) -> engine::Pose {
     engine::Pose::from_parts(
         engine::Vector::from_array(at),

@@ -188,8 +188,9 @@ impl Seat {
         self.slope[0] += by[1];
     }
     /// Follow the ground, whoever moved it, and the body over it. What the seat
-    /// has of its own stays behind when the body slides on to other ground.
-    pub fn follow(&mut self, origin: Location, land: &Land, feet: &[Rect]) {
+    /// has of its own stays behind when the body slides on to other ground. False if no
+    /// plane lies on the ground there, as on the edge of a pit.
+    pub fn follow(&mut self, origin: Location, land: &Land, feet: &[Rect]) -> bool {
         let spot = middle(feet);
         let slid = (spot[0] - self.spot[0]).hypot(spot[2] - self.spot[2]);
         let long = feet
@@ -199,8 +200,9 @@ impl Seat {
         let keep = (1. - 0.5 * slid / long).max(0.);
         self.spot = spot;
         self.rise = self.rise.map(|v| v * keep);
-        let ground = fit(origin, land, feet, spot);
+        let (ground, off) = fit(origin, land, feet, spot);
         self.slope = [0, 1, 2].map(|i| ground[i] + self.rise[i]);
+        off < STEP + self.sunk
     }
     /// Lay the load of the feet on the ground. The answer is how far they sink,
     /// or nothing when nothing bore on them.
@@ -232,20 +234,26 @@ impl Seat {
     }
     /// It went down by this much, and the ground is as it is now.
     pub fn sink(&mut self, by: f64, origin: Location, land: &Land, feet: &[Rect]) {
+        // Where the feet are now, because there they pressed. The ground where they were would
+        // tilt it, and leave a terrace in the print of whoever shifts as it sinks.
         let spot = middle(feet);
         let [height, x, z] = self.slope;
         self.slope[0] = height + x * (spot[0] - self.spot[0]) + z * (spot[2] - self.spot[2]) - by;
         self.spot = spot;
         self.sunk += by;
-        let ground = fit(origin, land, feet, spot);
+        let (ground, _) = fit(origin, land, feet, spot);
         self.rise = [0, 1, 2].map(|i| self.slope[i] - ground[i]);
     }
 }
-/// The plane through the cells under some feet that misses them least.
-fn fit(origin: Location, land: &Land, feet: &[Rect], spot: Vec3) -> Slope {
+/// Ground that is off the plane through it by more than this is a step and no seat, m.
+const STEP: f64 = 0.1;
+/// The plane through the cells under some feet that misses them least, and by how much it
+/// misses the worst of them, m.
+fn fit(origin: Location, land: &Land, feet: &[Rect], spot: Vec3) -> (Slope, f64) {
     // Moments of the cells, with heights from the middle one.
     let (mut m, mut r) = ([0.; 6], [0.; 3]);
     let from = land.bed(cell(origin, spot[0], spot[2]));
+    let mut cells = Vec::new();
     for foot in feet {
         for (cell, share) in cover(origin, foot, 0.5 * CELL)
             .into_iter()
@@ -255,6 +263,7 @@ fn fit(origin: Location, land: &Land, feet: &[Rect], spot: Vec3) -> Slope {
                 ((cell[k] - origin.cell[k]) as f64 + 0.5) * CELL - spot[axis]
             };
             let (x, z, y) = (at(0, 0), at(1, 2), land.bed(cell) - from);
+            cells.push([x, y, z]);
             for (sum, v) in m.iter_mut().zip([1., x, z, x * x, x * z, z * z]) {
                 *sum += share * v;
             }
@@ -265,7 +274,7 @@ fn fit(origin: Location, land: &Land, feet: &[Rect], spot: Vec3) -> Slope {
     }
     let [n, x, z, xx, xz, zz] = m;
     if n <= 0. {
-        return [from, 0., 0.];
+        return ([from, 0., 0.], 0.);
     }
     // About their centroid. A row of cells says nothing about the slope across.
     let (cx, cz, cy) = (x / n, z / n, r[0] / n);
@@ -278,7 +287,9 @@ fn fit(origin: Location, land: &Land, feet: &[Rect], spot: Vec3) -> Slope {
     let (p, q) = (r[1] - n * cx * cy, r[2] - n * cz * cy);
     let det = a * c - b * b;
     let (gx, gz) = ((c * p - b * q) / det, (a * q - b * p) / det);
-    [from + cy - gx * cx - gz * cz, gx, gz]
+    let high = cy - gx * cx - gz * cz;
+    let off = (cells.iter()).map(|[x, y, z]| (y - high - gx * x - gz * z).abs());
+    ([from + high, gx, gz], off.fold(0., f64::max))
 }
 
 pub(crate) type Cell = [i128; 2];

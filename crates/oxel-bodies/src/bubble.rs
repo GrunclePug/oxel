@@ -6,14 +6,15 @@ use crate::{
     guest::Guest,
     press::{self, Bed, Gone, Hold, Patch, Touch, alike},
     seat::{Cell, Held, Rect, Seat, middle, up},
-    solid::{self, Forms},
-    water::{Basin, Cuts, Motion, Raft},
-    yard::{Entries, Entry, place},
+    snap::{self, Born},
+    solid,
+    water::{Basin, Cuts, FILM, Motion, Raft},
+    yard::{Entries, Entry, Tie, place},
 };
 use oxel_ground::{Land, Location, Waves};
 use oxel_systems::math::*;
 use oxel_systems::{
-    Air, Body, Field, Look, Push, Quat, Six, Slot, Span, Taking, Vec3, Writing, pieces::Seen,
+    Air, Body, Field, Look, Push, Quat, Six, Slot, Span, Store, Taking, Vec3, Writing, pieces::Seen,
 };
 use rapier3d_f64::prelude as engine;
 use std::{collections::BTreeMap, sync::Arc};
@@ -32,11 +33,16 @@ const STIR: f64 = 1e-3;
 /// The same for the surface of the water, m, and for its flow, m/s.
 const SWELL: f64 = 4e-3;
 const DRIFT: f64 = 0.03;
+/// How far a blow throws a part of a rod within a tick, m.
+const THROWN: f64 = 1.;
 /// How slow a body has to be at its fastest point, in m/s, and for how long, in s,
 /// until it falls asleep on the ground and in the water. What swims turns round slowly
 /// at the top of each swing, so it has to be slow for longer than half of one.
 const STILL: [f64; 2] = [0.04, 0.5];
 const CALM: [f64; 2] = [0.02, 2.5];
+/// What it takes to roll over ground that does not give way, over the load. A steel barrel
+/// takes 0.01 to 0.02 on a road, a tyre as much. Without it a round stick would roll for ever.
+const ROLLS: f64 = 0.015;
 /// Closer than this a body stands on the ground, m.
 const TOUCH: f64 = 2e-3;
 /// The longest step of the engine, s. With one round of the solver for each, a
@@ -60,6 +66,9 @@ pub(crate) struct Outside<'a, 'p> {
 struct Under {
     bed: [f64; 5],
     water: Option<(Cell, f64)>,
+    /// Of one that is dry: the cells under its middle and its corners, and how high the
+    /// water has to rise in each to wake it.
+    dry: Option<[(Cell, f64); 5]>,
 }
 /// Sleepers over one tile, and the last change of it that they know.
 #[derive(Default)]
@@ -82,12 +91,16 @@ pub(crate) struct Bubble {
     /// this tick. With them a bubble needs no bodies of its own.
     guests: [[f64; 2]; 2],
     awake: Vec<Slot>,
-    touches: Vec<(Slot, Touch)>,
-    basin: Basin,
+    pub touches: Vec<(Slot, Touch)>,
+    pub basin: Basin,
     /// Whether something displaces other water than in the last tick.
     pub stirred: bool,
+    /// Whether a rod moved in this tick.
+    pub waves: bool,
     /// Sleepers that came from another bubble and do not listen here yet.
     strangers: Vec<Slot>,
+    /// What broke off in this tick.
+    pub born: Vec<Born>,
 }
 
 impl Bubble {
@@ -116,7 +129,9 @@ impl Bubble {
             touches: vec![],
             basin: Basin::default(),
             stirred: false,
+            waves: false,
             strangers: vec![],
+            born: vec![],
         }
     }
     /// All that it holds.
@@ -196,6 +211,18 @@ impl Bubble {
     }
     /// Give a body to the engine, in the state that others see.
     pub fn take_in(&mut self, slot: Slot, entry: &mut Entry, state: &Body, asleep: bool) {
+        self.embody(slot, entry, state, asleep);
+        let at = state.at.relative_to(self.origin);
+        self.bounds = reach(self.bounds, at);
+        self.basin.take(&entry.swim.holds);
+        let place = self.members.partition_point(|m| *m < slot);
+        self.members.insert(place, slot);
+        if asleep {
+            self.strangers.push(slot);
+        }
+    }
+    /// The body itself, in the engine alone.
+    pub fn embody(&mut self, slot: Slot, entry: &mut Entry, state: &Body, asleep: bool) {
         let at = state.at.relative_to(self.origin);
         let v = |a: &[f64]| engine::Vector::new(a[0], a[1], a[2]);
         let mut weight = entry.weight;
@@ -214,30 +241,19 @@ impl Bubble {
         .sleeping(asleep)
         .build();
         entry.handle = self.world.insert_body(body);
-        for part in entry.solid.parts.iter().filter(|p| p.touches) {
-            let mut pose = part.pose();
-            pose.translation -= engine::Vector::from_array(entry.com);
-            let collider = engine::ColliderBuilder::new(part.shape.engine())
-                .position(pose)
-                .density(0.)
-                .friction(entry.solid.friction)
-                .restitution(entry.solid.bounce);
-            self.world.insert_collider(collider, Some(entry.handle));
-        }
-        // Otherwise the engine drops every push before its first step.
-        self.world.bodies[entry.handle]
-            .recompute_mass_properties_from_colliders(&self.world.colliders);
-        self.bounds = reach(self.bounds, at);
-        self.basin.take(&entry.swim.holds);
-        let place = self.members.partition_point(|m| *m < slot);
-        self.members.insert(place, slot);
+        solid::clothe(&mut self.world, entry);
         if asleep {
-            self.strangers.push(slot);
+            snap::pull(entry);
+        } else {
+            snap::root(&mut self.world, self.origin, entry);
         }
     }
-    pub fn let_go(&mut self, slot: Slot, entry: &Entry) {
+    /// Take it out of the engine, with all that is there for it alone.
+    pub fn strip(&mut self, entry: &Entry) {
         self.world.remove_body(entry.handle);
-        self.basin.give(&entry.swim.holds);
+        if let Some(root) = entry.root() {
+            self.world.remove_body(root.socket);
+        }
         for part in [
             entry.pit.map(|p| p.collider),
             entry.plate.map(|p| p.collider),
@@ -247,7 +263,12 @@ impl Bubble {
         {
             self.world.remove_collider(part);
         }
+    }
+    pub fn let_go(&mut self, slot: Slot, entry: &Entry) {
+        self.strip(entry);
+        self.basin.give(&entry.swim.holds);
         self.members.retain(|m| *m != slot);
+        self.strangers.retain(|m| *m != slot);
         self.forget(slot);
     }
     pub fn wake(&mut self) {
@@ -323,7 +344,7 @@ impl Bubble {
         &mut self,
         name: u32,
         entries: &mut Entries,
-        guests: &mut Seen<Guest>,
+        (guests, ties): (&mut Seen<Guest>, &mut Store<Tie>),
         out: &mut Outside,
         holds: &mut [Hold],
     ) {
@@ -351,6 +372,15 @@ impl Bubble {
             }
         }
         self.listen(entries, out.land);
+        if entries.have_rods() {
+            let own = (self.members.iter()).filter_map(|m| Some(entries.get(*m)?.handle));
+            let own = own.filter(|h| !self.world.bodies[*h].is_sleeping());
+            let come = visits.iter().filter_map(|v| guests.get(*v)?.stand(name));
+            let all: Vec<_> = own.chain(come).collect();
+            all.into_iter()
+                .for_each(|body| self.warn(entries, body, dt));
+        }
+        self.waves = false;
         let mut awake: Vec<Slot> = std::mem::take(&mut self.awake);
         awake.clear();
         awake.extend(
@@ -375,7 +405,11 @@ impl Bubble {
             let entry = entries.get_mut(slot).expect("every member has an entry");
             let body = &mut self.world.bodies[entry.handle];
             let now = Motion::of(body);
-            holds[slot.index() as usize] = if entry.ploughs {
+            if entry.frail.is_some() {
+                self.waves = true;
+                snap::stand(entry, &mut self.world, self.origin, out.land);
+            }
+            holds[slot.index() as usize] = if entry.ploughs || entry.root().is_some() {
                 Hold {
                     clear: true,
                     ..Hold::default()
@@ -413,7 +447,15 @@ impl Bubble {
                 dt,
             );
             self.stirred |= swims || raft.is_some();
-            let [slow, long] = if raft.is_some() { CALM } else { STILL };
+            let [mut slow, long] = if raft.is_some() { CALM } else { STILL };
+            // The engine takes every turn for one across the longest way. A pole that rolls
+            // by a hair would never sleep.
+            if let Some(frail) = &entry.frail {
+                let [half, thick] = frail.rod.reach();
+                if goes(now, [half, thick]) < slow {
+                    slow *= half / thick;
+                }
+            }
             let sleep = self.world.bodies[entry.handle].activation_mut();
             // The engine compares half of the speed.
             (sleep.normalized_linear_threshold, sleep.time_until_sleep) = (0.5 * slow, long);
@@ -426,6 +468,9 @@ impl Bubble {
                 raft,
                 stands: entry.stands,
                 heavy: heavy(entry, now.turn),
+                was: now.twist,
+                took: force,
+                breaks: None,
             });
         }
         self.lay(entries, &awake, holds, out.land, dt);
@@ -433,7 +478,14 @@ impl Bubble {
         let h = dt / parts;
         self.world.integration_parameters.dt = h;
         self.touches.clear();
+        let creases = snap::creases(ties, &self.members);
+        let mut loads = Vec::new();
         for _ in 0..parts as usize {
+            for born in &self.born {
+                let body = &mut self.world.bodies[born.entry.handle];
+                body.reset_forces(false);
+                body.add_force(engine::Vector::from_array(born.force), false);
+            }
             for act in &mut acts {
                 let entry = entries
                     .get_mut(act.slot)
@@ -449,7 +501,7 @@ impl Bubble {
                 }
                 // What it takes to roll on soft ground.
                 let spin = norm([now.twist[3], now.twist[4], now.twist[5]]);
-                let holds = entry.foot.roll * entry.round * act.stands[1].max(0.);
+                let holds = entry.foot.roll.max(ROLLS) * entry.round * act.stands[1].max(0.);
                 if holds > 0. && spin > 0. {
                     let least = act.heavy[3].min(act.heavy[4]).min(act.heavy[5]);
                     (3..6).for_each(|k| {
@@ -460,6 +512,7 @@ impl Bubble {
                     let ground = dig.press(out.land, self.origin, cuts, now, force, act.heavy, h);
                     (0..6).for_each(|k| force[k] += ground[k]);
                 }
+                (act.was, act.took) = (now.twist, force);
                 act.stands = std::array::from_fn(|k| now.twist[k] + force[k] * h / act.heavy[k]);
                 let [x, y, z, a, b, c] = force;
                 body.reset_forces(false);
@@ -469,17 +522,66 @@ impl Bubble {
             }
             self.world.step_with_events(&press::Holds(holds), &());
             for act in &mut acts {
+                let entry = entries
+                    .get_mut(act.slot)
+                    .expect("every member has an entry");
                 // What the engine made of it beyond the forces is what bore it.
-                let now = Motion::of(
-                    &self.world.bodies[entries
-                        .get(act.slot)
-                        .expect("every member has an entry")
-                        .handle],
-                );
+                let now = Motion::of(&self.world.bodies[entry.handle]);
                 act.stands =
                     std::array::from_fn(|k| (now.twist[k] - act.stands[k]) * act.heavy[k] / h);
+                if entry.frail.is_none() {
+                    continue;
+                }
+                snap::yields(entry, &mut self.world);
+                if snap::falls(entry, &self.world) {
+                    snap::stand(entry, &mut self.world, self.origin, out.land);
+                    holds[act.slot.index() as usize] = Hold {
+                        grip: entry.foot.grip,
+                        ..Hold::default()
+                    };
+                }
+                let step = (&act.was, &act.took, h);
+                let breaks = snap::breaks(entry, &self.world, step, &mut loads);
+                act.breaks = act.breaks.or(breaks);
             }
             self.feel(entries, &awake);
+            // Only once all have felt what touched them in this step. The water knows the
+            // whole of one that swims until the tick ends.
+            for act in acts.iter_mut().filter(|a| a.raft.is_none()) {
+                let Some(at) = act.breaks.take() else {
+                    continue;
+                };
+                let entry = entries
+                    .get_mut(act.slot)
+                    .expect("every member has an entry");
+                let now = Motion::of(&self.world.bodies[entry.handle]);
+                let hold = &mut holds[act.slot.index() as usize];
+                if let Some(born) = self.snap(act.slot, entry, at, hold, ties) {
+                    let weight = scale(entry.fall, entry.weight.mass());
+                    act.force = [weight[0], weight[1], weight[2], 0., 0., 0.];
+                    act.stands = [0.; 6];
+                    act.heavy = heavy(entry, now.turn);
+                    self.born.push(born);
+                }
+            }
+            // Those of this tick too, or the last fibres would swing a part round their end
+            // for as long as the tick is.
+            for &tie in &creases {
+                if let Some(Tie {
+                    handle,
+                    joint,
+                    crease: Some(crease),
+                    ..
+                }) = ties.get_mut(tie)
+                {
+                    snap::folds((*handle, joint, crease), &mut self.world);
+                }
+            }
+            for born in &mut self.born {
+                if let Some((handle, joint, crease)) = &mut born.hangs {
+                    snap::folds((*handle, joint, crease), &mut self.world);
+                }
+            }
         }
         for slot in visits {
             guests
@@ -502,6 +604,15 @@ impl Bubble {
         }
         self.basin.leave(out.land);
         self.press(entries, &awake, out.land, dt);
+        for act in &acts {
+            if let Some(at) = act.breaks {
+                let entry = entries
+                    .get_mut(act.slot)
+                    .expect("every member has an entry");
+                let born = self.snap(act.slot, entry, at, &mut Hold::default(), ties);
+                self.born.extend(born);
+            }
+        }
         // Some may have been woken by a blow.
         for &slot in &self.members {
             let entry = entries.get(slot).expect("every member has an entry");
@@ -539,6 +650,41 @@ impl Bubble {
         }
         self.awake = awake;
     }
+    /// Wakes the rods that a body can reach in this tick. Who wakes from a blow only feels it
+    /// in the next one, and until then would neither bend nor break.
+    fn warn(&mut self, entries: &Entries, by: engine::RigidBodyHandle, dt: f64) {
+        let body = &self.world.bodies[by];
+        let goes = body.linvel() * dt;
+        let own = body.colliders().iter().filter_map(|c| {
+            let collider = &self.world.colliders[*c];
+            let pose = body.position() * collider.position_wrt_parent()?;
+            Some(collider.shape().compute_aabb(&pose))
+        });
+        let Some(mut all) = own.reduce(|a, b| engine::BoundingVolume::merged(&a, &b)) else {
+            return;
+        };
+        all.mins += goes.min(engine::Vector::ZERO) - engine::Vector::splat(0.05);
+        all.maxs += goes.max(engine::Vector::ZERO) + engine::Vector::splat(0.05);
+        let near = (self.world)
+            .intersect_aabb_conservative(all, engine::QueryFilter::only_dynamic())
+            .filter_map(|(_, collider)| collider.parent())
+            .filter(|handle| self.world.bodies[*handle].is_sleeping());
+        let near: Vec<_> = near.collect();
+        for handle in near {
+            let index = self.world.bodies[handle].user_data as u32;
+            let member = self.members.iter().find(|m| m.index() == index);
+            let entry = member.and_then(|m| entries.get(*m));
+            if entry.is_some_and(|e| e.handle == handle && e.frail.is_some()) {
+                self.world.wake_up(handle, true);
+            }
+        }
+    }
+    /// Those whose ground and water it listens to.
+    #[cfg(test)]
+    pub fn watches(&self) -> impl Iterator<Item = Slot> {
+        let sleepers = self.watch.values().flat_map(|w| w.sleepers.iter().copied());
+        self.beds.keys().copied().chain(sleepers)
+    }
     fn body(&self, entries: &Entries, slot: Slot) -> &engine::RigidBody {
         &self.world.bodies[entries.get(slot).expect("every member has an entry").handle]
     }
@@ -563,11 +709,17 @@ impl Bubble {
     /// Ground under all that moves.
     fn lay(&mut self, entries: &Entries, awake: &[Slot], holds: &[Hold], land: &mut Land, dt: f64) {
         for &slot in awake {
-            let Some((low, high)) = self.extent(entries, slot, dt) else {
+            let Some((mut low, mut high)) = self.extent(entries, slot, dt) else {
                 continue;
             };
-            // What stands on its plate alone or ploughs does not need them.
-            let bare = !holds[slot.index() as usize].clear;
+            // What stands on its plate alone or ploughs does not need them. What breaks off
+            // a rod may, as far as a blow throws it in this tick.
+            let breaks = entries.get(slot).is_some_and(|e| e.frail.is_some());
+            if breaks {
+                low = low.map(|x| x - THROWN);
+                high = high.map(|x| x + THROWN);
+            }
+            let bare = breaks || !holds[slot.index() as usize].clear;
             for tile in
                 floor::tiles(self.origin, [low[0], low[2]], [high[0], high[2]]).filter(|_| bare)
             {
@@ -615,85 +767,11 @@ impl Bubble {
             if body.is_sleeping() {
                 continue;
             }
-            let (v, w) = (body.linvel().to_array(), body.angvel().to_array());
-            for (&own, pair) in body
-                .colliders()
-                .iter()
-                .flat_map(|c| self.world.contact_pairs_with(*c).map(move |pair| (c, pair)))
-            {
-                let first = pair.collider1 == own;
-                let other = if first {
-                    pair.collider2
-                } else {
-                    pair.collider1
-                };
-                // Only the ground belongs to nobody.
-                if self.world.colliders[other].parent().is_some() {
-                    continue;
-                }
-                // The normal points from the first to the second, and so does
-                // the push. The rub is what the first one feels.
-                let sign = if first { -1. } else { 1. };
-                // The plain manifolds hold no impulses where the engine merged
-                // them, and points it did not solve keep their last ones.
-                for m in pair.solver_manifolds() {
-                    let normal = scale(m.data.normal.to_array(), sign);
-                    let all = &m.data.solver_contacts;
-                    let data =
-                        |c: &engine::SolverContact| &m.points[c.contact_indices()[0] as usize].data;
-                    let arm = |c: &engine::SolverContact| {
-                        if first {
-                            data(c).solver_dp1
-                        } else {
-                            data(c).solver_dp2
-                        }
-                        .to_array()
-                    };
-                    // Each point knows the friction of all, which acts in their middle, and
-                    // what keeps them from turning.
-                    let part = 1. / all.len() as f64;
-                    let middle = all
-                        .iter()
-                        .fold([0.; 3], |sum, c| add(sum, scale(arm(c), part)));
-                    let spread: f64 = all
-                        .iter()
-                        .map(|c| sub(arm(c), middle))
-                        .map(|r| dot(r, r))
-                        .sum();
-                    for c in all {
-                        let (data, arm) = (data(c), arm(c));
-                        if data.impulse <= 0. && c.dist > TOUCH {
-                            continue;
-                        }
-                        // Of the last of the short steps, over that of all.
-                        let all_of = |all: f64, last: f64| if last > 0. { all / last } else { 0. };
-                        let long = |[x, y]: [f64; 2]| x.hypot(y);
-                        let slides = all_of(
-                            long(data.tangent_impulse.into()),
-                            long(data.warmstart_tangent_impulse.into()),
-                        );
-                        let mut rub = scale(
-                            data.warmstart_tangent_world.to_array(),
-                            -sign * part * slides,
-                        );
-                        if spread > 0. {
-                            let turns = data.warmstart_twist_impulse
-                                * all_of(data.impulse, data.warmstart_impulse);
-                            rub = add(rub, scale(cross(normal, sub(arm, middle)), turns / spread));
-                        }
-                        let impulse = add(scale(normal, data.impulse), rub);
-                        touches.push((
-                            slot,
-                            Touch {
-                                normal,
-                                at: arm,
-                                impulse,
-                                velocity: add(v, cross(w, arm)),
-                            },
-                        ));
-                    }
-                }
-            }
+            // Only the ground belongs to nobody.
+            let ground = |parent: Option<engine::RigidBodyHandle>| parent.is_none();
+            self::touches(&self.world, body, ground, |touch| {
+                touches.push((slot, touch))
+            });
         }
         self.touches = touches;
     }
@@ -790,11 +868,22 @@ impl Bubble {
         } else {
             None
         };
+        let low_at = |[x, z]: [f64; 2]| place([x, low.y, z], self.origin);
+        let spots = spots(low, high);
+        let dry = (!swims).then(|| {
+            spots.map(|spot| {
+                let at = low_at(spot);
+                // A puddle beside it is there already.
+                let now = flood(land, at.cell).unwrap_or(f64::NEG_INFINITY);
+                (at.cell, SWELL + at.local[1].max(now))
+            })
+        });
         self.beds.insert(
             slot,
             Under {
                 bed: bed(self.origin, land, low, high),
                 water,
+                dry,
             },
         );
         let edge = 0.2;
@@ -817,12 +906,19 @@ impl Bubble {
             }
             if land.flows(*tile) || land.swells() {
                 swept.extend(watch.sleepers.iter().filter(|s| {
-                    self.beds[s].water.is_some_and(|(cell, was)| {
-                        let fast = land
-                            .pool(cell)
-                            .is_none_or(|p| p.flow[0].hypot(p.flow[1]) > DRIFT);
-                        fast || surface(land, cell).is_none_or(|now| (now - was).abs() > SWELL)
-                    })
+                    let under = &self.beds[s];
+                    // Water that rises to it lifts it, or takes hold of it at least.
+                    let floods = under.dry.is_some_and(|spots| {
+                        let rises = |(cell, most)| flood(land, cell).is_some_and(|now| now > most);
+                        spots.into_iter().any(rises)
+                    });
+                    floods
+                        || under.water.is_some_and(|(cell, was)| {
+                            let fast = land
+                                .pool(cell)
+                                .is_none_or(|p| p.flow[0].hypot(p.flow[1]) > DRIFT);
+                            fast || surface(land, cell).is_none_or(|now| (now - was).abs() > SWELL)
+                        })
                 }));
             }
             !watch.sleepers.is_empty()
@@ -856,6 +952,99 @@ impl Bubble {
         }
     }
 }
+/// Goes through all points at which something bears on a body since the last step of the
+/// engine: the ground, of which `whom` hears as nothing, or other bodies. The places count
+/// from its centre of mass.
+pub(crate) fn touches(
+    world: &engine::PhysicsWorld,
+    body: &engine::RigidBody,
+    whom: impl Fn(Option<engine::RigidBodyHandle>) -> bool,
+    mut out: impl FnMut(Touch),
+) {
+    let (v, w) = (body.linvel().to_array(), body.angvel().to_array());
+    for (&own, pair) in body
+        .colliders()
+        .iter()
+        .flat_map(|c| world.contact_pairs_with(*c).map(move |pair| (c, pair)))
+    {
+        let first = pair.collider1 == own;
+        let other = if first {
+            pair.collider2
+        } else {
+            pair.collider1
+        };
+        // What broke in this step is gone, and the engine forgets its touches in the next.
+        let Some(other) = world.colliders.get(other) else {
+            continue;
+        };
+        if !whom(other.parent()) {
+            continue;
+        }
+        // The normal points from the first to the second, and so does
+        // the push. The rub is what the first one feels.
+        let sign = if first { -1. } else { 1. };
+        // The plain manifolds hold no impulses where the engine merged
+        // them, and points it did not solve keep their last ones.
+        for m in pair.solver_manifolds() {
+            let normal = scale(m.data.normal.to_array(), sign);
+            let all = &m.data.solver_contacts;
+            let data = |c: &engine::SolverContact| &m.points[c.contact_indices()[0] as usize].data;
+            let arm = |c: &engine::SolverContact| {
+                if first {
+                    data(c).solver_dp1
+                } else {
+                    data(c).solver_dp2
+                }
+                .to_array()
+            };
+            // Each point knows the friction of all, which acts in their middle, and
+            // what keeps them from turning.
+            let part = 1. / all.len() as f64;
+            let middle = all
+                .iter()
+                .fold([0.; 3], |sum, c| add(sum, scale(arm(c), part)));
+            let spread: f64 = all
+                .iter()
+                .map(|c| sub(arm(c), middle))
+                .map(|r| dot(r, r))
+                .sum();
+            // Of the last of the short steps, over that of all.
+            let all_of = |all: f64, last: f64| if last > 0. { all / last } else { 0. };
+            // All of them turn it together. One that hardly bore anything in the last short
+            // step says nothing about how much.
+            let turns = all_of(
+                all.iter().map(|c| data(c).impulse).sum(),
+                all.iter().map(|c| data(c).warmstart_impulse).sum(),
+            );
+            for c in all {
+                let (data, arm) = (data(c), arm(c));
+                if data.impulse <= 0. && c.dist > TOUCH {
+                    continue;
+                }
+                let long = |[x, y]: [f64; 2]| x.hypot(y);
+                let slides = all_of(
+                    long(data.tangent_impulse.into()),
+                    long(data.warmstart_tangent_impulse.into()),
+                );
+                let mut rub = scale(
+                    data.warmstart_tangent_world.to_array(),
+                    -sign * part * slides,
+                );
+                if spread > 0. {
+                    let turns = data.warmstart_twist_impulse * turns;
+                    rub = add(rub, scale(cross(normal, sub(arm, middle)), turns / spread));
+                }
+                let impulse = add(scale(normal, data.impulse), rub);
+                out(Touch {
+                    normal,
+                    at: arm,
+                    impulse,
+                    velocity: add(v, cross(w, arm)),
+                });
+            }
+        }
+    }
+}
 /// What acts on a body in this tick.
 struct Act {
     slot: Slot,
@@ -867,6 +1056,12 @@ struct Act {
     stands: Six,
     /// Its mass, and its inertia about each axis.
     heavy: Six,
+    /// How it went before the last step.
+    was: Six,
+    /// All but the ground and other bodies that acted on it in the last step.
+    took: Six,
+    /// Where a rod breaks: after this step, or at the end of the tick where it swims.
+    breaks: Option<f64>,
 }
 fn heavy(entry: &Entry, turn: Quat) -> Six {
     let frame = entry.weight.principal_inertia_local_frame;
@@ -900,8 +1095,8 @@ fn stand(
     if let Some(seat) = &mut entry.foot.seat {
         let feet =
             entry.bases[seat.base].feet(body.rotation().to_array(), body.translation().to_array());
-        seat.follow(origin, land, &feet);
-        if dot(feet[0].out, up(seat.slope)) < -0.95 {
+        let even = seat.follow(origin, land, &feet);
+        if even && dot(feet[0].out, up(seat.slope)) < -0.95 {
             let held = Held::new(seat, &feet, dt * body.linvel().length());
             let boxes = body
                 .colliders()
@@ -1029,6 +1224,14 @@ fn gone(
 fn on(side: &Rect, touch: &Touch) -> bool {
     dot(sub(touch.at, side.middle), side.out).abs() < 0.01 && dot(touch.normal, side.out) < -0.9
 }
+/// How fast the fastest point of a rod goes, by half of its length and of its width.
+fn goes(now: Motion, [half, thick]: [f64; 2]) -> f64 {
+    let [x, y, z, a, b, c] = now.twist;
+    let axis = rotate(now.turn, Y);
+    let rolls = dot([a, b, c], axis);
+    let across = norm(sub([a, b, c], scale(axis, rolls)));
+    norm([x, y, z]) + across * half + rolls.abs() * thick
+}
 /// The side on which a body has come to lie, if there is one.
 fn lies(entry: &Entry, turn: Quat, centre: Vec3, touches: &[(Slot, Touch)]) -> Option<usize> {
     let sum = touches.iter().fold([0.; 3], |sum, t| add(sum, t.1.impulse));
@@ -1063,20 +1266,27 @@ fn surface(land: &Land, cell: Cell) -> Option<f64> {
     land.pool(cell)
         .map(|p| p.bed + p.depth + land.wave(cell).height)
 }
+/// The same where there is more than a film of it.
+fn flood(land: &Land, cell: Cell) -> Option<f64> {
+    surface(land, cell).filter(|_| land.pool(cell).is_some_and(|p| p.depth > FILM))
+}
 /// The ground under the middle and the corners of a box.
 fn bed(origin: Location, land: &mut Land, low: engine::Vector, high: engine::Vector) -> [f64; 5] {
     land.meet(origin.translated(low.to_array()), |ground, local| {
         let [x, _, z] = origin.relative_to(local);
-        let middle = 0.5 * (low + high);
-        [
-            [middle.x, middle.z],
-            [low.x, low.z],
-            [low.x, high.z],
-            [high.x, low.z],
-            [high.x, high.z],
-        ]
-        .map(|[a, b]| ground.height(x + a, z + b))
+        spots(low, high).map(|[a, b]| ground.height(x + a, z + b))
     })
+}
+/// The middle and the corners of a box along X and Z.
+fn spots(low: engine::Vector, high: engine::Vector) -> [[f64; 2]; 5] {
+    let middle = 0.5 * (low + high);
+    [
+        [middle.x, middle.z],
+        [low.x, low.z],
+        [low.x, high.z],
+        [high.x, low.z],
+        [high.x, high.z],
+    ]
 }
 fn both([a, b]: [[f64; 2]; 2], [c, d]: [[f64; 2]; 2]) -> [[f64; 2]; 2] {
     [

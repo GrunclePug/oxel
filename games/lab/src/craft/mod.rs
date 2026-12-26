@@ -10,6 +10,7 @@ mod cargo;
 pub mod exhibit;
 pub mod person;
 mod pickup;
+pub mod poles;
 pub mod ship;
 pub mod wheels;
 

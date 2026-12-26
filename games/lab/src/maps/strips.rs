@@ -41,8 +41,7 @@ pub fn land(at: [f64; 2]) -> f64 {
 pub fn crags(at: [f64; 2]) -> f64 {
     smooth(120., 260., beyond(at)) * smooth(0.18, 0.4, hills(at, 90., 31))
 }
-/// Poles along the strips, as on a piste, on a surface. They only mark, and bend out of
-/// the way.
+/// Poles along the strips, as on a piste, on a surface.
 pub fn poles(surface: fn([f64; 2]) -> f64) -> Vec<Pole> {
     const COLOURS: [[f32; 3]; 6] = [
         [0.02, 0.2, 0.75],

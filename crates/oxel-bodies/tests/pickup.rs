@@ -49,6 +49,8 @@ fn a_blow_moves_both() {
             },
         );
     }
+    // It rolls. While engine and wheels still run faster than the road they push on.
+    run(&mut world, 0.5, Controls::default());
     let [ahead, up] = [[0., 0., 3.1], [0., 1., 0.]].map(|v| turned(&world, v));
     let nose = world.pose().position.translated(ahead);
     let place = Location {

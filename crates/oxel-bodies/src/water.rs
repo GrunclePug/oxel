@@ -28,7 +28,7 @@ const AREA: f64 = CELL * CELL;
 const RING: i64 = 3;
 /// Water thinner than this, in m, is squeezed out from under a body. Then the
 /// level around it presses there.
-const FILM: f64 = 2e-3;
+pub(crate) const FILM: f64 = 2e-3;
 /// That close to the bottom of a body the bed has to be for this, m.
 const CLOSE: f64 = 0.05;
 
@@ -48,6 +48,13 @@ pub(crate) struct Swim {
     known: bool,
 }
 impl Swim {
+    /// Of a body that has another form now and displaces nothing yet.
+    pub fn anew(&self) -> Self {
+        Self {
+            known: self.known,
+            ..Self::default()
+        }
+    }
     fn held(&self, cell: Cell) -> f64 {
         self.holds
             .binary_search_by_key(&cell, |h| h.0)

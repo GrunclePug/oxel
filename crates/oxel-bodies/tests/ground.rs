@@ -342,3 +342,96 @@ fn a_plate_that_ploughs_rests_in_uneven_ticks() {
         }
     }
 }
+
+/// Firm ground with a pit 3 m deep where `pit` says.
+fn pitted(pit: fn(f64) -> bool) -> Domain {
+    Domain::new_box(
+        move |[x, _]: [f64; 2]| Column {
+            height: if pit(x) { -3. } else { 0. },
+            hardness: 1.,
+            joints: 0.,
+            ..Column::default()
+        },
+        [[-3., -2.], [7., 2.]],
+    )
+}
+/// What slides over the edge of a pit falls in, however short the ticks are. The plane it
+/// stood on went on under it at the same height.
+#[test]
+fn a_crate_pushed_over_a_pit_falls_in() {
+    for rate in [15., 60., 240.] {
+        let mut world = pitted(|x| x > 1.5 && x < 5.5);
+        let bodies = Bodies::join(&mut world);
+        let wood = Solid::new(Shape::cuboid([0.75, 0.55, 0.75]), 1.).weighing(350.);
+        let one = bodies.add(&mut world, wood, at(-1.5, 0.551, 0.));
+        run(&mut world, 1.);
+        let state = |world: &Domain| bodies.state(world, one).expect("the body is there");
+        for _ in 0..(3. * rate) as usize {
+            let now = state(&world);
+            if now.at.relative_to(Location::ZERO)[0] < 3. {
+                let push = 350. * (2.5 - now.twist[0]).max(0.);
+                bodies.push(&mut world, one, now.at, [push, 0., 0.]);
+            }
+            world.step_empty(1. / rate, Location::ZERO);
+        }
+        let [x, y, _] = state(&world).at.relative_to(Location::ZERO);
+        assert!(y < -1.8, "at {rate} ticks/s it is at x {x} m, y {y} m");
+    }
+}
+/// It stands on the edge with its middle over firm ground, so it stays as it is.
+#[test]
+fn a_crate_on_the_edge_of_a_pit_stays_level() {
+    let mut world = pitted(|x| x > 0.4);
+    let bodies = Bodies::join(&mut world);
+    let wood = Solid::new(Shape::cuboid([0.75, 0.55, 0.75]), 1.).weighing(350.);
+    let one = bodies.add(&mut world, wood, at(0., 0.551, 0.));
+    run(&mut world, 4.);
+    let now = bodies.state(&world, one).expect("the body is there");
+    let up = rotate(now.turn, [0., 1., 0.]);
+    let [x, y, _] = now.at.relative_to(Location::ZERO);
+    assert!(
+        up[1] > 0.9998 && (y - 0.55).abs() < 0.01 && x.abs() < 0.02,
+        "x {x} m, y {y} m, up {up:?}"
+    );
+    assert!(bodies.rests(&world, one));
+}
+/// What comes to rest in deep snow leaves its flat side there and no terraces, though it
+/// shifts a little as it sinks.
+#[test]
+fn a_crate_leaves_an_even_print() {
+    const HALF: [f64; 3] = [0.2, 0.15, 0.3];
+    let snow = |_: [f64; 2]| Column {
+        hardness: 1.,
+        joints: 0.,
+        snow_depth: 0.2,
+        snow_density: 120.,
+        ..Column::default()
+    };
+    for rate in [15., 60., 240.] {
+        for turned in [0., 0.4] {
+            let mut world = Domain::new_box(snow, [[-1.; 2], [1.; 2]]);
+            let bodies = Bodies::join(&mut world);
+            let level = world.sample(Location::ZERO).height;
+            let wood = Solid::new(Shape::cuboid(HALF), 250.);
+            let start = at(0., level + HALF[1] + 0.25, 0.).turned([0., 1., 0.], turned);
+            let one = bodies.add(&mut world, wood, start);
+            for _ in 0..(2.5 * rate) as usize {
+                world.step_empty(1. / rate, Location::ZERO);
+            }
+            let stood = bodies.pose(&world, one).expect("the body is there");
+            bodies.remove(&mut world, one);
+            let spots = (-10..=10).flat_map(|i| (-6..=6).map(move |k| [k, i]));
+            let deep: Vec<f64> = spots
+                .map(|[x, z]| [f64::from(x) * 0.028, 0., f64::from(z) * 0.027])
+                .map(|own| stood.at.translated(rotate(stood.turn, own)))
+                .map(|spot| world.sample(spot).height + world.imprints().relief(spot))
+                .collect();
+            let [low, high] = [
+                deep.iter().copied().fold(f64::INFINITY, f64::min),
+                deep.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+            ];
+            let off = 1e3 * (high - low);
+            assert!(off < 4., "{off} mm at {rate} ticks/s, turned by {turned}");
+        }
+    }
+}

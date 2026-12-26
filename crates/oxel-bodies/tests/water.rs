@@ -1,7 +1,7 @@
 //! Bodies that swim, in a tank.
 use oxel_bodies::{Bodies, Part, Pose, Shape, Solid};
 use oxel_ground::{
-    Column, Domain, Location,
+    Brush, Column, Domain, Location, Tool,
     swell::{CELLS, Gift, Pair},
     systems::{Slot, TICK},
 };
@@ -171,6 +171,33 @@ fn a_sleeper_wakes_when_the_water_moves() {
         !bodies.rests(&pool, one)
     });
     assert!(woke, "a drum fell into the water beside it");
+}
+/// Water that rises around a crate that sleeps on dry ground lifts it.
+#[test]
+fn a_flood_lifts_a_sleeper() {
+    let dry = |_: [f64; 2]| Column {
+        hardness: 1.,
+        joints: 0.,
+        ..Column::default()
+    };
+    let mut world = Domain::new_box(dry, [[-3.; 2], [3.; 2]]);
+    let bodies = Bodies::join(&mut world);
+    let wood = Solid::new(Shape::cuboid([0.4, 0.25, 0.4]), 1.).weighing(45.);
+    let one = bodies.add(&mut world, wood, Pose::at(Location::new(0., 0.251, 0.)));
+    assert!(rests_in_time(&bodies, &mut world, one));
+    let pour = Brush {
+        tool: Tool::PourWater,
+        radius: 3.,
+        strength: 1.,
+        ..Brush::default()
+    };
+    while world.sample(Location::ZERO).water < 0.6 {
+        world.brush(Location::ZERO, pour, 0.05);
+        world.step_empty(TICK, Location::ZERO);
+    }
+    (0..240).for_each(|_| world.step_empty(TICK, Location::ZERO));
+    let up = height(&bodies, &world, one);
+    assert!(up > 0.5, "its middle is {up} m up in 0.6 m of water");
 }
 /// Long waves from far away carry a drum up and down and to and fro as they do with the
 /// water that it stands in for, also when it was asleep, and leave it about where it was.

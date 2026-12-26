@@ -12,6 +12,7 @@ repository.workspace = true
 rapier3d-f64.workspace = true
 oxel-ground.workspace = true
 oxel-hydro.workspace = true
+oxel-soil.workspace = true
 oxel-systems.workspace = true
 oxel-vehicle.workspace = true
 

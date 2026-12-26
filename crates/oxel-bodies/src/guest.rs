@@ -22,6 +22,9 @@ pub(crate) const GROUND: engine::InteractionGroups = engine::InteractionGroups::
     OURS,
     engine::InteractionTestMode::And,
 );
+/// One that the ground holds by its foot meets the others alone.
+pub(crate) const HELD: engine::InteractionGroups =
+    engine::InteractionGroups::new(OURS, OURS.union(THEIRS), engine::InteractionTestMode::And);
 /// How far ahead of a stand-in the engine looks for what it will hit in one of its
 /// steps, m. At 240 km/h it goes 28 cm in one, and twice that against another one.
 const AHEAD: f64 = 1.;
@@ -83,6 +86,10 @@ impl Guest {
         self.here
             .iter()
             .map(|(bubble, stand)| (*bubble, stand.body))
+    }
+    /// Its stand-in in one bubble.
+    pub fn stand(&self, bubble: u32) -> Option<engine::RigidBodyHandle> {
+        self.here.get(&bubble).map(|stand| stand.body)
     }
     /// A new tick, at the start of which its owner shows `state` and has not got `due`
     /// yet.
