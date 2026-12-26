@@ -30,7 +30,7 @@ const MIST_M: f64 = 1.2e-4;
 /// Both read by eye from film of a pickup in 20 cm of water. One patch in `VEILS`
 /// takes along what its neighbours give.
 const FINEST: f64 = 0.2;
-const VEIL: f64 = 0.03;
+const VEIL: f64 = 0.01;
 const VEILS: u32 = 3;
 type Cache = [(Option<Key>, u32); 8];
 
@@ -741,11 +741,16 @@ impl Debris {
         for i in 0..n {
             if let Some(fine) = self.drops[i].fines() {
                 let DropItem {
-                    origin, lent, id, ..
+                    origin,
+                    lent,
+                    id,
+                    seam,
+                    ..
                 } = self.drops[i];
                 if fine.diameter > super::haze::FINEST_DROP_M {
                     veils.push(DropItem {
                         lent,
+                        seam,
                         ..DropItem::new(origin, fine, None, 0., id ^ 0x5bd1_e995)
                     });
                 } else {
