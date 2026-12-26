@@ -513,10 +513,11 @@ fn a_wheel_that_spins_in_place_runs_out_of_fines() {
         }
         (w.bed.debris.aloft.hazed_kg[0] - before) / seconds
     };
-    // It digs for ten seconds, which keeps bringing up new ground.
+    // It digs for ten seconds, which keeps bringing up new ground. After that the walls of
+    // its hole fall in now and then, so two seconds alone say little.
     let (first, later) = (spin(&mut w, 2.), {
         spin(&mut w, 14.);
-        spin(&mut w, 2.)
+        spin(&mut w, 8.)
     });
     assert!(
         first > 1e-3 && later < 0.5 * first,
