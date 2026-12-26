@@ -1,7 +1,7 @@
 //! Lumps and splashes that hit a thing in one place.
 use crate::{
     coat::{Coat, Motion},
-    surface::{Surface, chances, way},
+    surface::{Surface, chance, chances, way},
     touch::velocity,
 };
 use oxel_matter::coating::{ALL, STUFFS, Stock, Stuff};
@@ -117,7 +117,12 @@ pub fn splash(coat: &mut Coat, motion: &Motion, lump: &Lump, within: f64) -> [f6
             left[k] -= steps;
             steps
         });
-        let reach = 0.5 * f64::from(FLATTENS) * (share * room / ball).cbrt() * lump.piece;
+        // As many small ones cover more than one large one of their weight, side by side as
+        // far as their crowd reaches.
+        let many = (share * room / ball).max(1e-9);
+        let one = 0.5 * f64::from(FLATTENS) * lump.piece;
+        let heap = one * many.cbrt();
+        let reach = (one * many.sqrt()).min(0.5 * lump.wide).max(heap);
         // The surface curves away from the plane that it is thrown on.
         let near = surface.near(
             at,
@@ -128,7 +133,16 @@ pub fn splash(coat: &mut Coat, motion: &Motion, lump: &Lump, within: f64) -> [f6
         };
         let volume = share * room;
         let hits = (from, bit, norm(motion.pull) as f32);
-        let done = splat(coat, &surface, near, hits, reach, volume, part);
+        let salt = [tick, salt.wrapping_add(i as u32)];
+        let done = splat(
+            coat,
+            &surface,
+            near,
+            hits,
+            (reach, many, salt),
+            volume,
+            part,
+        );
         for (sum, steps) in stays.iter_mut().zip(done) {
             *sum += steps;
         }
@@ -153,14 +167,14 @@ fn across(out: Vec3) -> [Vec3; 2] {
     [first, cross(out, first)]
 }
 
-/// One piece that comes down around a texel, thickest in its middle: from where, and under
-/// which gravity. Returns the steps that stay.
+/// One piece that comes down around a texel, or as many as lie side by side there, thickest
+/// in the middle: from where, and under which gravity. Returns the steps that stay.
 fn splat(
     coat: &mut Coat,
     surface: &Surface,
     near: u32,
     (from, bit, gravity): (Vec3, u32, f32),
-    reach: f64,
+    (reach, many, [tick, salt]): (f64, f64, [u32; 2]),
     room: f64,
     steps: [u64; STUFFS],
 ) -> [u64; STUFFS] {
@@ -177,14 +191,29 @@ fn splat(
         (across / sine.sqrt()).hypot(along * sine.sqrt())
     };
     let reach = reach.max(0.5 * surface.pitch);
+    // Some texels get more of many pieces than others, or none.
+    let round_area = std::f64::consts::PI * reach * reach;
+    let grains = |spot: u32, area: f64| {
+        let here = many * area / round_area;
+        let dice = f64::from(chance([tick, spot, salt, 62]));
+        if many <= 1. {
+            1.
+        } else if here < 1. {
+            if dice < here { 1. / here } else { 0. }
+        } else {
+            1. - (1. + dice.max(1e-6).ln()) / here.sqrt()
+        }
+    };
     let mut patch: Vec<(u32, f64)> = surface
         .within(middle, reach / sine.sqrt())
         .filter(|spot| looks(surface, *spot, from, bit))
         .filter_map(|spot| {
             let here = surface.spots[spot as usize];
             let off = round(sub(here.at.map(f64::from), middle)) / reach;
-            (off <= 1.).then(|| (spot, f64::from(here.area) * (1. - off * off + 0.1)))
+            let area = f64::from(here.area);
+            (off <= 1.).then(|| (spot, area * (1. - off * off + 0.1) * grains(spot, area)))
         })
+        .filter(|(_, weight)| *weight > 0.)
         .collect();
     if patch.is_empty() {
         patch.push((near, 1.));
