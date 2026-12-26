@@ -144,7 +144,8 @@ fn sky_mirrored(p:vec3f, ray:vec3f)->vec3f {
     var was=0.;
     var shone=vec3f(0.);
     for(var i=0;i<DECK_MIRROR_STEPS && t<end && through>DECK_MIRROR_LEFT;i++) {
-        var cell=deck_at(deck_place(off.xz+ray.xz*t,deck_height(here,ray,t)));
+        let place=deck_place(off.xz+ray.xz*t,deck_height(here,ray,t));
+        var cell=deck_at(place);
         var takes=deck_soft(cell.r);
         if was<=0. && takes>0. {
             // Back to where it begins, and all steps in it count from there. Those of the
@@ -167,7 +168,13 @@ fn sky_mirrored(p:vec3f, ray:vec3f)->vec3f {
         through-=weight;
         was=takes;
         shone=shines;
-        step=select(wide,max(70.,0.012*t),cell.a>0.01);
+        step=wide;
+        if cell.a>0.01 {
+            step=max(70.,0.012*t);
+        } else if step>150. && textureSampleLevel(cloud_air,pack_sampler,place,2.).r>1e-4 {
+            // A cloud whose rim a wide step would leap over, here and there.
+            step=150.;
+        }
         // Short ones where little light gets through.
         if takes>0. { step=clamp(0.7/takes,10.,step); }
         t+=step;

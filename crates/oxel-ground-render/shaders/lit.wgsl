@@ -36,7 +36,9 @@ fn globe_light(m: Material, p: vec3f) -> vec3f {
             let clear = fresnel_schlick(nv, vec3f(0.02));
             let ray = reflect(-v, n);
             let deep = water_medium(0., 0., 0.).shine * 0.31830989 * (beam * nl + sky);
-            sea = mix(mix(deep, sky_mirrored(p, normalize(vec3f(ray.x, max(ray.y, 0.), ray.z))), clear), sea, share);
+            // The ripples of a light wind, all of them finer than a pixel.
+            let mirror = sky_on_water(p, normalize(vec3f(ray.x, max(ray.y, 0.), ray.z)), 0.004, 1.);
+            sea = mix(mix(deep, mirror, clear), sea, share);
         }
         light = mix(light, sea + beam * glint, wet);
     }
@@ -100,7 +102,8 @@ fn light_with(raw: Material, p: vec3f, vis: f32) -> vec3f {
     if m.coat > 0. {
         let view = normalize(frame.eye.xyz - p);
         let clearcoat = fresnel_schlick(max(0., dot(outer, view)), vec3f(0.04));
-        let mirrored = sky_mirrored(p, reflect(-view, outer));
+        // Paint is never as even as glass.
+        let mirrored = sky_smeared(p, reflect(-view, outer), 0.02);
         light = mix(light, mirrored, clearcoat * m.coat);
         keep_mirror(mirrored, clearcoat * m.coat);
         light += m.coat * film_sun(outer, p, vis * m.sun, PAINT_WAVES);
