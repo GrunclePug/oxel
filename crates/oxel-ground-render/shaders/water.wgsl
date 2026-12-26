@@ -14,10 +14,8 @@ fn water_visible(uv:vec2f) -> f32 {
 // Remove the eye-to-object atmosphere already present in the opaque
 // pass. The host applies atmosphere once to the composite at the surface.
 fn water_radiance(uv:vec2f,point:vec3f) -> vec3f {
-    let leg=point-frame.eye.xyz;
-    let dist=max(1e-5,length(leg));
-    let t=transmission(leg);
-    return max(vec3f(0.),(behind_at(uv)-haze_above(leg/dist)*(1.-t))/max(t,vec3f(0.04)));
+    let air=air_before(point-frame.eye.xyz);
+    return max(vec3f(0.),(behind_at(uv)-air.light)/max(air.through,vec3f(0.04)));
 }
 
 /// Variance of the slope of `noise_at` along one axis, over that of its height.

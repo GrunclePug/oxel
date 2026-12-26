@@ -4,8 +4,8 @@ mod film;
 use oxel_divide::{Scenario, open};
 use oxel_ground::{Column, Controls, Domain, Location, Mesh, Particle};
 use oxel_ground_render::{
-    Actors, Flame, Gpu, Part, Renderer, Scene, Settings, Skylight, SolidVertex, Solids, Style, Sun,
-    camera::Orbit, offscreen,
+    Actors, Flame, Globe, Gpu, Look, Part, Renderer, Scene, Settings, Skin, Skylight, SolidVertex,
+    Solids, Style, Sun, camera::Orbit, offscreen,
 };
 use std::f64::consts::PI;
 
@@ -25,6 +25,25 @@ struct Stage {
     observer: Option<Location>,
     /// Active flames drawn and lighting the scene.
     flames: Vec<Flame>,
+    /// A planet below, and how high the eye is over it, m.
+    above: Option<(std::sync::Arc<dyn Skin>, f64)>,
+}
+/// A planet without any land.
+struct Ball;
+impl Skin for Ball {
+    fn radius(&self) -> f64 {
+        6.4e6
+    }
+    fn point(&self, up: glam::DVec3, height: f64) -> glam::DVec3 {
+        up * (self.radius() + height)
+    }
+    fn look(&self, _: glam::DVec3, _: f64) -> Look {
+        Look {
+            height: 0.,
+            colour: [0.05; 3],
+            depth: -1.,
+        }
+    }
 }
 const NO_CARD: &str = "a graphics driver, which may be Mesa's lavapipe";
 impl Stage {
@@ -43,6 +62,7 @@ impl Stage {
             picture: Default::default(),
             observer: None,
             flames: vec![],
+            above: None,
         }
     }
     /// With shadow maps, and with rays where the card can.
@@ -92,6 +112,18 @@ impl Stage {
         }
         let target = offscreen(&self.gpu.device, SIZE);
         let mut commands = self.gpu.device.create_command_encoder(&Default::default());
+        let globe = self.above.as_ref().map(|(skin, over)| Globe {
+            skin,
+            middle: glam::DVec3::NEG_Y * skin.radius(),
+            turn: glam::DQuat::IDENTITY,
+            radius: skin.radius(),
+            height: *over,
+            over: *over,
+            sun: None,
+            stars: glam::DQuat::IDENTITY,
+            wait: false,
+            now: self.time,
+        });
         let upload = self.renderer.draw(
             &self.gpu,
             &mut commands,
@@ -105,7 +137,7 @@ impl Stage {
                 wakes: &[],
                 churns: &[],
                 flames: &self.flames,
-                globe: None,
+                globe,
                 lens: &lens,
                 settings: Settings {
                     time: self.time,
@@ -3934,5 +3966,98 @@ fn a_flame_lights_the_near_side_of_a_white_block_and_leaves_the_far_side_unchang
                 "far side channel {c} should be unchanged (rays={rays}): dark={far_dark:?} lit={far_lit:?}"
             );
         }
+    }
+}
+/// From 3 km up a river in the woods was lost in blue haze: all the air on the way counted as
+/// thick as at the ground. Red, green and blue are the share of the light from a dark wood
+/// down there that comes from the air before it.
+#[test]
+fn a_look_down_from_a_plane_shows_the_land_and_not_the_air() {
+    let mut stage = Stage::new();
+    let style = Style {
+        name: "Veil".into(),
+        finish: "fn style_finish(uv:vec2f)->vec3f {
+            // To the ground of the ball, which an orbit sees curved.
+            let ray=normalize(vec3f(0.,-1.,1.2));
+            let r=frame.globe.x+frame.globe.y;
+            let c=frame.globe.y*(r+frame.globe.x);
+            let p=frame.eye.xyz+ray*(c/(sqrt(max(r*r*ray.y*ray.y-c,0.))-r*ray.y));
+            let air=style_air(p,vec3f(0.));
+            let lit=ground_flux()/vec3f(0.183,0.166,0.144)*0.31830989;
+            return air/style_air(p,lit*vec3f(0.035,0.055,0.022));
+        }"
+        .into(),
+        ..Style::natural()
+    };
+    let (gpu, skin) = (stage.gpu.clone(), std::sync::Arc::new(Ball));
+    stage.renderer.set_style(&gpu, style, &mut ()).unwrap();
+    let mut veil = |over: f64| {
+        stage.above = Some((skin.clone(), over));
+        let image = stage.image();
+        let [r, g, b, _] = image.get_pixel(SIZE[0] / 2, SIZE[1] / 2).0;
+        // The screen gets it as sRGB.
+        [r, g, b].map(|c| ((f64::from(c) / 255. + 0.055) / 1.055).powf(2.4))
+    };
+    let mut last = veil(20.);
+    assert!(last[1] < 0.05, "{last:?} from a tree");
+    let mut most = 0f64;
+    for k in 1..=58 {
+        // Up to an orbit of 450 km, a fifth higher each time.
+        let over = 20. * 1000f64.powf(f64::from(k) / 40.);
+        let now = veil(over);
+        println!("{over:6.0} m {now:.2?}");
+        // Nobody sees a border on the way.
+        let step = (0..3).map(|c| (now[c] - last[c]).abs()).fold(0., f64::max);
+        assert!(step < 0.15, "{last:?} and then {now:?} from {over} m");
+        // Nothing at all came from so high once, not even a number.
+        assert!(over < 1e3 || now[2] > 0.2, "{now:?} from {over} m");
+        most = most.max(now[1]);
+        assert!(over < 3e3 || now[1] < 0.3, "{now:?} from {over} m");
+        last = now;
+    }
+    assert!(most < 0.4, "the air hides {most} of a green wood");
+}
+
+/// One height at which the air was no number any more, and the whole planet was black. Each
+/// pixel looks another way, from straight down on the left to straight up on the right, and
+/// up to a million km far from top to bottom. The colour says what is wrong.
+#[test]
+fn the_air_is_a_number_wherever_somebody_looks_from() {
+    let mut stage = Stage::new();
+    let style = Style {
+        name: "Ends".into(),
+        finish: "fn no_number(v:vec3f)->bool {
+            let bits=bitcast<vec3u>(v)&vec3u(0x7f800000u);
+            return any(bits==vec3u(0x7f800000u));
+        }
+        fn style_finish(uv:vec2f)->vec3f {
+            let up=3.14159265*(uv.x-0.5);
+            let ray=vec3f(0.6*cos(up),sin(up),0.8*cos(up));
+            let d=ray*pow(10.,-2.+11.*uv.y);
+            let air=air_before(d);
+            let sky=style_sky(ray);
+            if no_number(air.light) || no_number(air.through) || no_number(sky) { return vec3f(1.,0.,0.); }
+            if any(air.light<vec3f(0.)) || any(sky<vec3f(0.)) { return vec3f(0.,0.,1.); }
+            if any(air.through<vec3f(0.)) || any(air.through>vec3f(1.)) { return vec3f(1.,0.,1.); }
+            return vec3f(0.,1.,0.);
+        }"
+        .into(),
+        ..Style::natural()
+    };
+    let (gpu, skin) = (stage.gpu.clone(), std::sync::Arc::new(Ball));
+    stage.renderer.set_style(&gpu, style, &mut ()).unwrap();
+    // On the ground, below the sea, where the air of the ground hands over, and in space.
+    for over in [
+        0., -300., 0.01, 2., 300., 799., 801., 3.5e3, 5e3, 6e3, 8.9e4, 9.1e4, 1e5, 1.2e5, 1e6, 2e7,
+    ] {
+        stage.above = Some((skin.clone(), over));
+        let image = stage.image();
+        // The last step before the screen spreads the colours by one.
+        let is = |p: &image::Rgba<u8>, c: [u8; 3]| (0..3).all(|k| p.0[k].abs_diff(c[k]) < 2);
+        let count = |c| image.pixels().filter(|p| is(p, c)).count();
+        let [none, dark, more] = [[255, 0, 0], [0, 0, 255], [255, 0, 255]].map(count);
+        let good = count([0, 255, 0]);
+        println!("{over:10} m: {good} good, {none} no number, {dark} below zero, {more} beyond 1");
+        assert_eq!(good, image.pixels().len(), "from {over} m");
     }
 }

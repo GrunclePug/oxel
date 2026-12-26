@@ -140,7 +140,7 @@ impl Globe<'_> {
         frame.planet = Vec4::from_array(self.turn.as_quat().to_array());
         frame.stars = Vec4::from_array(self.stars.as_quat().to_array());
         let [x, z, half] = mesh.0;
-        frame.hole = Vec4::new(x, z, half, 0.);
+        frame.hole = Vec4::new(x, z, half, self.over as f32);
     }
 }
 

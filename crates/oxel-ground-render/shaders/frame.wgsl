@@ -52,7 +52,8 @@ struct Frame {
                        // of their own that are not empty, share of the light high up
     planet: vec4f,     // turns axes of the planet into those here
     stars: vec4f,      // turns axes here into those of the stars
-    hole: vec4f,       // middle xz and half the width of the ground mesh, 0
+    hole: vec4f,       // middle xz and half the width of the ground mesh, height of the eye
+                       // over the land below
     solar: vec4f,      // where the sun stands, also when it has set, while sun is where shadows come from.
                        // Sine of the height in the sky that near haze has its light from after sunset
     gains: vec4f,      // what the picture multiplies each colour of light by, see exposure.rs

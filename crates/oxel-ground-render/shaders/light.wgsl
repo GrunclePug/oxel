@@ -117,8 +117,13 @@ fn solar_disc(ray:vec3f) -> vec3f {
     // Eyes used to the dusk would see more than the picture can hold.
     return min(frame.insolation.rgb * ((1.-smoothstep(theta-width, theta+width,delta))/area),vec3f(6.5e4));
 }
+/// On a planet the air gets thinner on the way up, and haze does so soon.
 fn transmission(d:vec3f)->vec3f {
-    return exp(-frame.extinction.rgb*length(d));
+    if frame.globe.x==0. { return exp(-frame.extinction.rgb*length(d)); }
+    let over=frame.hole.w;
+    let molecules=GLOBE_MOLECULES/GLOBE_HEIGHTS.x*globe_thins(over,over+d.y,GLOBE_HEIGHTS.x);
+    let specks=globe_specks()/GLOBE_HEIGHTS.y*globe_thins(over,over+d.y,GLOBE_HEIGHTS.y);
+    return exp(-(molecules+specks)*length(d));
 }
 /// Only what is `away` metres and more towards the sun blocks it.
 fn cascade_sample(coord:vec3f, layer:i32, away:f32, first:i32) -> f32 {
