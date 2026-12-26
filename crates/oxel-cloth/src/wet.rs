@@ -144,7 +144,7 @@ impl Wet {
             if area[k] <= 0. {
                 continue;
             }
-            let up = normals[k].y.clamp(0., 1.);
+            let up = normals[k].y.abs().clamp(0., 1.);
             if up > 0. {
                 let next = (self.level[k] + base * up).min(1.);
                 if next > self.level[k] {
@@ -484,20 +484,27 @@ mod tests {
     }
 
     #[test]
-    fn rain_wets_upward_cloth_and_leaves_inverted_or_hydrophobic_dry() {
+    fn rain_wets_horizontal_cloth_and_leaves_vertical_or_hydrophobic_dry() {
         let cotton = Fabric::cotton();
         let rubber = Fabric::rubber(0.5, 1e-3, 1e6, 1e-4);
-        let area = [0.01f32, 0.01, 0.0];
-        let normals = [Vec3A::Y, Vec3A::NEG_Y, Vec3A::Y];
+        let area = [0.01f32, 0.01, 0.01, 0.0];
+        let normals = [Vec3A::Y, Vec3A::NEG_Y, Vec3A::X, Vec3A::Y];
 
-        let mut wet_cotton = Wet::new(3);
+        let mut wet_cotton = Wet::new(4);
         wet_cotton.rain(&area, &normals, 0.01, 10.0, &cotton);
         assert!(wet_cotton.is_active());
         assert!(wet_cotton.level[0] > 0.3);
-        assert_eq!(wet_cotton.level[1], 0.0, "inverted cloth stayed dry");
-        assert_eq!(wet_cotton.level[2], 0.0, "zero-area padding stayed dry");
+        assert!(
+            (wet_cotton.level[1] - wet_cotton.level[0]).abs() < 1e-6,
+            "two-sided horizontal cloth catches rain regardless of face winding"
+        );
+        assert_eq!(
+            wet_cotton.level[2], 0.0,
+            "vertical cloth stays dry in vertical rain"
+        );
+        assert_eq!(wet_cotton.level[3], 0.0, "zero-area padding stayed dry");
 
-        let mut wet_rubber = Wet::new(3);
+        let mut wet_rubber = Wet::new(4);
         wet_rubber.rain(&area, &normals, 0.01, 10.0, &rubber);
         assert!(!wet_rubber.is_active());
         assert_eq!(wet_rubber.level[0], 0.0);

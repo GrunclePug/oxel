@@ -428,11 +428,16 @@ fn moon_sag_and_hanging_load_scale_with_gravity() {
         *y.world.graph_mut().edit(&port) = Field::new(move |_, _, _| [0., -g_down, 0.]);
         let sheet = y.canvas(DVec3::new(0., 1.2, 0.));
         y.pin(sheet);
-        y.run(6.);
-        let pull = y.see(sheet, |c| c.pins.iter().map(|p| p.load.y).sum::<f32>());
-        let mid_y = y.see(sheet, |c| c.x[c.weave.at(8, 8)].y);
+        y.run(8.);
+        let (mut pull, mut mid_y) = (0.0f64, 0.0f64);
+        for _ in 0..120 {
+            y.run(TICK);
+            pull +=
+                f64::from(y.see(sheet, |c| c.pins.iter().map(|p| p.load.y).sum::<f32>())) / 120.;
+            mid_y += y.see(sheet, |c| c.x[c.weave.at(8, 8)].y) / 120.;
+        }
         let mass = y.see(sheet, |c| c.weave.sheet.mass.iter().sum::<f64>());
-        (f64::from(pull), 1.2 - mid_y, mass)
+        (pull, 1.2 - mid_y, mass)
     };
     let (pull_earth, sag_earth, mass) = measure(9.81);
     let (pull_moon, sag_moon, _) = measure(1.62);

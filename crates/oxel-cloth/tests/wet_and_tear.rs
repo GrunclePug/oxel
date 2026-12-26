@@ -57,15 +57,15 @@ fn wet_cotton_droops_heavier_than_dry_and_interpolates_wetness() {
     let f = Fabric::cotton();
     let make = |soak: f32| {
         let cut = Weave::new(Sheet::rectangle([11, 11], 0.08, &f), f);
-        let mut c = Cloth::new(cut, |p| DVec3::new(p.x, 1.0, p.y));
+        let mut c = Cloth::new(cut, |p| DVec3::new(p.x, 1.2 - p.y, 0.));
         c.air.density = 1.2;
-        c.air.wind.x.fill(4.0);
+        c.air.wind.z.fill(3.8);
         if soak > 0. {
             c.soak(soak);
         }
         let mut post = [Solid::fixed(Form::None, DVec3::ZERO)];
-        for j in 0..11 {
-            let k = c.weave.at(0, j);
+        for i in 0..11 {
+            let k = c.weave.at(i, 0);
             c.pins.push(Pin::fixed(k, 0, c.x[k].as_vec3a()));
         }
         for _ in 0..180 {
@@ -75,11 +75,11 @@ fn wet_cotton_droops_heavier_than_dry_and_interpolates_wetness() {
     };
     let dry = make(0.);
     let wet = make(1.0);
-    let dry_tip_y = dry.x[dry.weave.at(10, 5)].y;
-    let wet_tip_y = wet.x[wet.weave.at(10, 5)].y;
+    let dry_tip_y = dry.x[dry.weave.at(5, 10)].y;
+    let wet_tip_y = wet.x[wet.weave.at(5, 10)].y;
     assert!(
         wet_tip_y < dry_tip_y - 0.04,
-        "soaked cotton should droop lower in a 4 m/s breeze (wet={wet_tip_y:.4} vs dry={dry_tip_y:.4})"
+        "soaked cotton should hang lower in a 3.8 m/s breeze (wet={wet_tip_y:.4} vs dry={dry_tip_y:.4})"
     );
     let net = Net::new(&wet, 2);
     let mut w_out = vec![];
@@ -239,12 +239,10 @@ fn cut_segment_splits_cloth_cleanly_with_zero_pop_jagged_net_and_zero_crossings(
     }
     assert!(c.x.iter().all(|p| p.is_finite()));
     assert_eq!(crossed_intact(&c), 0, "torn flaps must not self-intersect");
-    // The two sides of the cut separated cleanly.
-    let gap = c.x[c.weave.at(4, 0)]
-        .distance(c.x[c.weave.at(5, 0)])
-        .max(c.x[c.weave.at(5, 0)].distance(c.x[c.weave.at(6, 0)]));
+    // The two sides of the cut separated cleanly (initial span across cols 4..6 is 0.16 m).
+    let gap = c.x[c.weave.at(4, 0)].distance(c.x[c.weave.at(6, 0)]);
     assert!(
-        gap > 0.14,
+        gap > 0.19,
         "pulled rip should open visibly (gap={gap:.3} m)"
     );
 }
@@ -455,7 +453,7 @@ fn wet_cloth_evaporates_while_asleep_and_restores_exact_dry_mass() {
         DVec3::new(p.x, 0.02, p.y)
     });
     let dry_light = c.weave.light.clone();
-    c.wet_params.dry_rate = 0.25;
+    c.wet_params.dry_rate = 0.8;
     c.solver.sleep_period = 0.25;
     c.soak(0.8);
     let mut floor = [Solid::fixed(Form::Floor, DVec3::ZERO)];

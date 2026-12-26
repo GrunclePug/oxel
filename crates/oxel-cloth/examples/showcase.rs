@@ -39,25 +39,25 @@ fn render_wet_vs_dry(out: &str) {
         Solid::fixed(Form::Floor, DVec3::ZERO),
     ];
     let look = draw::Look {
-        from: DVec3::new(1.5, 1.4, 2.3),
-        to: DVec3::new(0.0, 0.85, 0.2),
-        wide: 46.,
+        from: DVec3::new(1.85, 1.45, 3.6),
+        to: DVec3::new(0.0, 1.20, 0.25),
+        wide: 44.,
     };
     for step in 1..=180 {
         let t = step as f32 * DT;
-        let gust = 4.2 + 1.6 * (2.5 * t).sin();
+        let gust = 2.6 + 0.9 * (2.5 * t).sin();
         dry.air.wind.z.fill(gust);
         half.air.wind.z.fill(gust);
         wet.air.wind.z.fill(gust);
         dry.tick(DT, MOST, G, &mut solids);
         half.tick(DT, MOST, G, &mut solids);
         wet.tick(DT, MOST, G, &mut solids);
-        if step % 5 == 0 {
+        if step % 6 == 0 {
             draw::picture(
                 &[&dry, &half, &wet],
                 &solids[1..],
                 &look,
-                [768, 432],
+                [640, 360],
                 &format!("{out}/wet_vs_dry_{step:03}.png"),
             );
         }
@@ -94,30 +94,30 @@ fn render_tearing_banner(out: &str) {
         c.pins.push(Pin::fixed(r, 1, c.x[r].as_vec3a()));
     }
     let look = draw::Look {
-        from: DVec3::new(0.45, 1.35, 2.15),
-        to: DVec3::new(0.0, 1.1, 0.1),
+        from: DVec3::new(0.35, 1.45, 3.8),
+        to: DVec3::new(0.0, 1.20, 0.25),
         wide: 44.,
     };
     draw::picture(
         &[&c],
         &solids[2..],
         &look,
-        [720, 432],
+        [640, 384],
         &format!("{out}/tear_000.png"),
     );
-    for step in 1..=152 {
-        let pull = if step <= 100 { 0.14 } else { 0.0 };
+    for step in 1..=150 {
+        let pull = if step <= 90 { 0.08 } else { 0.0 };
         solids[0].speed = Vec3A::new(-pull, 0., 0.);
         solids[1].speed = Vec3A::new(pull, 0., 0.);
         c.tick(DT, MOST, G, &mut solids);
         solids[0].at += solids[0].speed.as_dvec3() * f64::from(DT);
         solids[1].at += solids[1].speed.as_dvec3() * f64::from(DT);
-        if step % 4 == 0 {
+        if step % 5 == 0 {
             draw::picture(
                 &[&c],
                 &solids[2..],
                 &look,
-                [720, 432],
+                [640, 384],
                 &format!("{out}/tear_{step:03}.png"),
             );
         }

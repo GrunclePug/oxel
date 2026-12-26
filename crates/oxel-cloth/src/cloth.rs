@@ -1345,8 +1345,8 @@ impl Cloth {
             }
         }
         // Evaluate excess link strain against the base substep `dt / base` so adaptive
-        // splitting does not blind the loaded-link filter when `h` halves, while decaying
-        // calm time smoothly so momentary spikes step back down promptly.
+        // splitting does not oscillate on heavy hanging loads, while decaying calm time
+        // smoothly so momentary spikes step back down promptly.
         let h_base = dt / base as f32;
         let (over_now, over_coarse) = with(End(&mut self.weave, h_base));
         let (calm_strain, split_strain) = self.solver.strain_bounds();
