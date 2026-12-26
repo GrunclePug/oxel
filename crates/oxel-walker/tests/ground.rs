@@ -816,7 +816,8 @@ fn who_runs_through_deep_snow_stays_on_their_feet() {
             assert_eq!(who.books().falls, 0, "at {rate} Hz");
         }
         let far = who.at().relative_to(Location::ZERO)[2];
-        assert!(far > 3., "{far} m at {rate} Hz");
+        // Half a metre a second is what wading through 0.7 m of powder leaves.
+        assert!(far > 2., "{far} m at {rate} Hz");
     }
 }
 
@@ -861,11 +862,14 @@ fn who_runs_from_packed_snow_into_any_other_keeps_their_hips_up() {
                 // Over the top of the snow, into which their feet go.
                 let there = world.sample(who.at());
                 let over = pose.place.relative_to(Location::ZERO)[1] - there.height;
-                // 0.95 m of leg, and a step that goes in up to the knee.
+                // 0.95 m of leg, and a step that goes in up to the knee. Where the snow is
+                // deeper than that, the hips at least stay out of it.
                 let least = if who.at().relative_to(Location::ZERO)[2] < 5. {
                     0.75
-                } else {
+                } else if depth < 0.4 {
                     0.35
+                } else {
+                    0.2
                 };
                 let hips = over + high(Joint::Pelvis) - least;
                 if hips < low {

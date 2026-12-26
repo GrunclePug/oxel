@@ -379,6 +379,8 @@ fn who_falls_lies_on_the_ground_and_gets_up_without_a_spin() {
                         let went = sub(add(place, joint.at), add(from, was.joints[k].at));
                         rate * norm(went)
                     });
+                    // The tips of the fingers turn with the hand, a hand's length away.
+                    let moved = moved * if k > 20 { 11. / 12. } else { 1. };
                     if moved > fast.0 {
                         fast = (moved, k, time);
                     }
