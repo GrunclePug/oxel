@@ -60,7 +60,7 @@ const GAPS: &[(&str, &[&str])] = &[
         &["roll.inertia"],
     ),
     (
-        "speed at 3000 turns a minute is off, reason unknown",
+        "sits on the planing hump with an instant rpm step that ventilates the prop",
         &["boat.rpm.3000"],
     ),
     (
@@ -76,11 +76,11 @@ const GAPS: &[(&str, &[&str])] = &[
         &["first.stop"],
     ),
     (
-        "the tanker turns too wide, 5.1 lengths for 3.1, reason unknown",
+        "oxel-boat/hull.rs puts Clarke sway damping into sway added mass (1.76x too high)",
         &["turn.advance", "turn.tactical"],
     ),
     (
-        "the wake is 40 to 50 % too low, reason unknown",
+        "predator beam is 1.83 m instead of 2.13 m and planing waves apply volumetric draft decay",
         &["wake.near", "wake.far"],
     ),
 ];

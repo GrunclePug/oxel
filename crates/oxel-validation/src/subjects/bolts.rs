@@ -14,7 +14,7 @@ use oxel_bolts::{
     thread::{FLANK, limits},
     tool::HAND,
 };
-use std::f64::consts::TAU;
+use std::{f64::consts::TAU, sync::LazyLock};
 
 pub const RIGS: &[Rig] = &[
     Rig::new("bolts/sizes", "ISO 965-2:1998, tables 1 to 3", sizes),
@@ -74,13 +74,12 @@ pub const RIGS: &[Rig] = &[
     ),
     Rig::new("bolts/steps", "Every law takes the step it is given", steps),
     Rig::new("bolts/rest", "The cheap form against the contacts", rest),
-    Rig::new("bolts/cost", "0.3 ms of a tick for one nut", cost).slow(),
+    Rig::new("bolts/cost", "Solver rounds in a tick for one nut", cost).slow(),
 ];
 
 /// Pre-set benchmark targets from `crates/oxel-bolts/data/expected.json`.
-fn targets() -> Targets {
-    Targets::read(include_str!("../../../oxel-bolts/data/expected.json"))
-}
+static TARGETS: LazyLock<Targets> =
+    LazyLock::new(|| Targets::read(include_str!("../../../oxel-bolts/data/expected.json")));
 
 fn sizes(bench: &mut Bench) {
     // d max, min, d2 max, min of 6g, D2 max, min of 6H. ISO 965-2.
@@ -106,13 +105,12 @@ fn sizes(bench: &mut Bench) {
             [63.920, 63.320, 60.023, 59.743, 60.478, 60.103],
         ),
     ];
-    let t = targets();
     for (id, size, want) in table {
         let have = limits(size);
         let off = (0..6)
             .map(|i| (have[i / 2][i % 2] - want[i]).abs())
             .fold(0., f64::max);
-        bench.target(&t, id, off);
+        bench.target(&TARGETS, id, off);
     }
 }
 
@@ -204,15 +202,14 @@ fn torque_at(size: Size, h: f64) -> f64 {
 }
 
 fn run(bench: &mut Bench) {
-    let t = targets();
     let coarse = m(12., 1.75);
     let left = Size {
         left: true,
         ..m(12., 1.5)
     };
-    bench.target(&t, "run.travel_m6", travel(m(6., 1.), 2., 3., H));
-    bench.target(&t, "run.travel_fine_left", travel(left, 2., 3., H));
-    bench.target(&t, "run.travel_m64", travel(m(64., 6.), 0.5, 1., H));
+    bench.target(&TARGETS, "run.travel_m6", travel(m(6., 1.), 2., 3., H));
+    bench.target(&TARGETS, "run.travel_fine_left", travel(left, 2., 3., H));
+    bench.target(&TARGETS, "run.travel_m64", travel(m(64., 6.), 0.5, 1., H));
 
     // The same three things at the usual and at eight times the rate.
     let laws: [&dyn Fn(f64) -> f64; 3] = [
@@ -224,7 +221,7 @@ fn run(bench: &mut Bench) {
         .iter()
         .map(|law| (law(1. / 480.) / law(1. / 3840.) - 1.).abs())
         .fold(0., f64::max);
-    bench.target(&t, "run.rate", most);
+    bench.target(&TARGETS, "run.rate", most);
 
     // Play: a newton one way, then the other, without turning.
     for (id, way) in [("run.play_axial", V::Y), ("run.play_side", V::X)] {
@@ -239,22 +236,26 @@ fn run(bench: &mut Bench) {
         let cut = coarse.cut();
         let gap = 2. * (cut.nut_middle - cut.middle);
         let play = if way == V::Y { gap * FLANK } else { gap };
-        bench.target(&t, id, (ends[0] - ends[1]) / play);
+        bench.target(&TARGETS, id, (ends[0] - ends[1]) / play);
     }
 
     let j = |rub: f64| Joint {
         rub: [rub; 2],
         ..Joint::new(coarse, 0.036)
     };
-    bench.target(&t, "run.fall", fall(loose(coarse, 0.)) / fall_law(&j(0.)));
     bench.target(
-        &t,
+        &TARGETS,
+        "run.fall",
+        fall(loose(coarse, 0.)) / fall_law(&j(0.)),
+    );
+    bench.target(
+        &TARGETS,
         "run.fall_rubbing",
         fall(loose(coarse, 0.02)) / fall_law(&j(0.02)),
     );
-    bench.target(&t, "run.hold_m12", hold_limit(coarse, H));
+    bench.target(&TARGETS, "run.hold_m12", hold_limit(coarse, H));
     bench.target(
-        &t,
+        &TARGETS,
         "run.hold_steep",
         hold_limit(
             Size {
@@ -278,7 +279,7 @@ fn run(bench: &mut Bench) {
             break;
         }
     }
-    bench.target(&t, "run.energy", most / start);
+    bench.target(&TARGETS, "run.energy", most / start);
 
     // Both bodies free. The hand's torque pushes back on the bolt.
     let j = j(0.15);
@@ -302,7 +303,7 @@ fn run(bench: &mut Bench) {
             off = off.max((a + b).abs());
         }
     }
-    bench.target(&t, "run.books", off / moved);
+    bench.target(&TARGETS, "run.books", off / moved);
 }
 
 /// Ten minutes of a nut that should not move.
@@ -312,7 +313,7 @@ fn stand(bench: &mut Bench) {
     s.rest(1.);
     let y = s.nut().at.y;
     s.rest(600.);
-    bench.target(&targets(), "run.creep", (y - s.nut().at.y).abs() * 1e3);
+    bench.target(&TARGETS, "run.creep", (y - s.nut().at.y).abs() * 1e3);
 }
 
 /// A nut held above the end of a bolt, ready to be put on.
@@ -352,7 +353,6 @@ fn begin(j: &Joint, i: u32) -> Stand {
 }
 
 fn start(bench: &mut Bench) {
-    let t = targets();
     let j = Joint {
         rub: [0.15; 2],
         ..Joint::new(m(12., 1.75), 0.03)
@@ -373,7 +373,7 @@ fn start(bench: &mut Bench) {
         caught += u32::from(left > 0 && s.nut().at.y - y <= 0.5 * j.size.pitch);
     }
     bench
-        .target(&t, "start.catch", f64::from(caught) / 24.)
+        .target(&TARGETS, "start.catch", f64::from(caught) / 24.)
         // Two stand on the end of the tooth, 2 degrees askew. Half a turn back frees both.
         .gap("some nuts stand askew on the end of a tooth until turned back");
 
@@ -405,15 +405,14 @@ fn start(bench: &mut Bench) {
         ["turns", "height m"],
         path.iter().map(|p| [p.0, p.1]),
     );
-    bench.target(&t, "start.clicks", f64::from(clicks) / 5.);
+    bench.target(&TARGETS, "start.clicks", f64::from(clicks) / 5.);
     bench
-        .target(&t, "start.click_height", fallen / 5. / j.size.pitch)
+        .target(&TARGETS, "start.click_height", fallen / 5. / j.size.pitch)
         .gap("the chamfer lets the nut slide off early, so it falls half as far");
 }
 
 /// A nut that a robot turns on askew.
 fn jam(bench: &mut Bench) {
-    let t = targets();
     // The robot, from eight angles of the thread. The paper does not say which
     // it used, so the middle one of the eight counts.
     let eight =
@@ -429,23 +428,23 @@ fn jam(bench: &mut Bench) {
         *(if deep >= 4 { &mut low } else { &mut high }) = tilt;
     }
     bench
-        .target(&t, "start.jam", 0.5 * (low + high))
+        .target(&TARGETS, "start.jam", 0.5 * (low + high))
         .gap("it jams at 0.8 degrees, as the paper's own theory says");
     let tilts = [1.5, 1.75, 1.9, 2.05, 2.4];
     let depth: f64 = tilts.iter().flat_map(|t| eight(*t)).map(|r| r.depth).sum();
-    bench.target(&t, "start.jam_depth", depth / 40.);
+    bench.target(&TARGETS, "start.jam_depth", depth / 40.);
     let turned: f64 = eight(2.8).iter().map(|r| r.turned).sum();
-    bench.target(&t, "start.jam_turn", turned / 8.);
+    bench.target(&TARGETS, "start.jam_turn", turned / 8.);
     let lean = eight(1.2);
     bench
         .target(
-            &t,
+            &TARGETS,
             "start.jam_share",
             middle(lean.iter().map(|r| r.share).collect()),
         )
         .gap("0.21 where the thread catches well, but the middle of eight angles catches badly");
     bench.target(
-        &t,
+        &TARGETS,
         "start.straight",
         middle(eight(0.2).iter().map(|r| r.torque).collect()),
     );
@@ -532,16 +531,19 @@ fn m10() -> Joint {
     }
 }
 fn tighten(bench: &mut Bench) {
-    let t = targets();
     let mut s = Stand::new(&m10(), 1e-4);
     s.tighten(54.4, |_| false);
     let (pull, climb) = (s.tension(), s.lead / TAU);
-    bench.target(&t, "tight.fini", pull * 1e-3);
-    bench.target(&t, "tight.share_pitch", pull * climb / 54.4);
+    bench.target(&TARGETS, "tight.fini", pull * 1e-3);
+    bench.target(&TARGETS, "tight.share_pitch", pull * climb / 54.4);
     let thread = s.all.shank(&s.bolt).twisting().abs();
-    bench.target(&t, "tight.share_thread", (thread - pull * climb) / 54.4);
+    bench.target(
+        &TARGETS,
+        "tight.share_thread",
+        (thread - pull * climb) / 54.4,
+    );
     s.rest(0.2);
-    bench.target(&t, "tight.undo", s.undo() / 54.4);
+    bench.target(&TARGETS, "tight.undo", s.undo() / 54.4);
 
     for (id, rub) in [
         ("tight.dry", [0.430, 0.164]),
@@ -555,7 +557,7 @@ fn tighten(bench: &mut Bench) {
         };
         let mut s = Stand::new(&j, 1e-4);
         s.tighten(80., |_| false);
-        bench.target(&t, id, s.tension() * 1e-3);
+        bench.target(&TARGETS, id, s.tension() * 1e-3);
     }
     for (id, size) in [
         ("tight.yield_m6", m(6., 1.)),
@@ -570,9 +572,9 @@ fn tighten(bench: &mut Bench) {
                 .map(|m| m.stress(shank.tension(), shank.twisting()));
             stress.is_some_and(|x| x >= 0.9 * j.steel[0])
         });
-        bench.target(&t, id, s.tension() * 1e-3);
+        bench.target(&TARGETS, id, s.tension() * 1e-3);
         if size.d == 0.016 {
-            bench.target(&t, "tight.yield_torque", s.held_back());
+            bench.target(&TARGETS, "tight.yield_torque", s.held_back());
         }
     }
     let mut s = Stand::new(&m10(), 1e-4);
@@ -592,8 +594,8 @@ fn tighten(bench: &mut Bench) {
         ["turns", "kN"],
         path.iter().map(|p| [p[0], p[2]]),
     );
-    bench.target(&t, "tight.break_torque", most(1));
-    bench.target(&t, "tight.break_load", most(2));
+    bench.target(&TARGETS, "tight.break_torque", most(1));
+    bench.target(&TARGETS, "tight.break_load", most(2));
 }
 
 /// One M10x1.5 of class 8.8 turned until it breaks. It gave the rise of the
@@ -677,7 +679,6 @@ fn break_it(bench: &mut Bench) {
 }
 
 fn stretch(bench: &mut Bench) {
-    let t = targets();
     // Length of thread in the grip from the bolts that were used.
     let cases = [
         ("stretch.m24_32", m(24., 3.), 0.041, 0.032, 0.009),
@@ -698,7 +699,7 @@ fn stretch(bench: &mut Bench) {
         let (turned, from) = (s.turned, s.tension());
         s.tighten(1e5, |s| s.tension() > 0.6 * j.steel[0] * j.area());
         let turns = (s.turned - turned).abs() / TAU;
-        let reading = bench.target(&t, id, (s.tension() - from) * 1e-3 / turns);
+        let reading = bench.target(&TARGETS, id, (s.tension() - from) * 1e-3 / turns);
         if size.d == 0.024 {
             reading.gap("the table contradicts itself, its thinner M20 is stiffer than the M24");
         }
@@ -708,7 +709,6 @@ fn stretch(bench: &mut Bench) {
 fn settle(bench: &mut Bench) {
     // Blasted faces and threads give way by this much, fitted at 48 mm.
     const SETTLE: f64 = 5.6e-6;
-    let t = targets();
     for (id, grip) in [("settle.48", 0.048), ("settle.148", 0.148)] {
         let mut s = Stand::new(&Joint::new(m(20., 2.5), grip), 1e-4);
         s.tighten(1e5, |s| s.tension() > 172e3);
@@ -716,12 +716,11 @@ fn settle(bench: &mut Bench) {
         let before = s.tension();
         s.shove(V::Y * -SETTLE * H, H);
         (0..RATE).for_each(|_| s.step());
-        bench.target(&t, id, 1. - s.tension() / before);
+        bench.target(&TARGETS, id, 1. - s.tension() / before);
     }
 }
 
 fn strip(bench: &mut Bench) {
-    let t = targets();
     let cases = [
         ("strip.m10", m(10., 1.5), 0.0084, 640e6, 50.5e3),
         ("strip.m6", m(6., 1.), 0.0052, 640e6, 17.2e3),
@@ -729,7 +728,7 @@ fn strip(bench: &mut Bench) {
         ("strip.thin", m(10., 1.5), 0.005, 600e6, 22e3),
     ];
     for (id, size, height, nut, proof) in cases {
-        let reading = bench.target(&t, id, pull_off(size, height, nut) / proof);
+        let reading = bench.target(&TARGETS, id, pull_off(size, height, nut) / proof);
         if ["strip.m24", "strip.thin"].contains(&id) {
             reading.gap("one factor serves all teeth, fitted to a single M10 nut");
         }
@@ -782,7 +781,6 @@ fn half(j: Joint, far: f64) -> f64 {
 }
 
 fn shake(bench: &mut Bench) {
-    let t = targets();
     for (far, slip, turn) in [
         (60e-6, "shake.slip_60", "shake.turn_60"),
         (80e-6, "shake.slip_80", "shake.turn_80"),
@@ -792,24 +790,24 @@ fn shake(bench: &mut Bench) {
         let mut s = Stand::tight(&kasei(1.5), 10e3);
         let cycles = [(); 5].map(|()| s.cycle(far));
         if far == 80e-6 {
-            bench.target(&t, "shake.force", cycles[1].force * 1e-3);
+            bench.target(&TARGETS, "shake.force", cycles[1].force * 1e-3);
         }
-        bench.target(&t, slip, cycles[4].slip * 1e6);
-        bench.target(&t, turn, cycles[4].turn.to_degrees() * 60.);
+        bench.target(&TARGETS, slip, cycles[4].slip * 1e6);
+        bench.target(&TARGETS, turn, cycles[4].turn.to_degrees() * 60.);
     }
     let mut s = Stand::tight(&kasei(1.5), 10e3);
     let start = s.tension();
     (0..300).for_each(|_| {
         s.cycle(15e-6);
     });
-    bench.target(&t, "shake.small", 1. - s.tension() / start);
+    bench.target(&TARGETS, "shake.small", 1. - s.tension() / start);
     // Both loosen too fast at the end, the fine one much too fast.
     let rubs = "friction stays the same, while real friction grows as parts rub";
     bench
-        .target(&t, "shake.coarse", half(kasei(1.5), 80e-6))
+        .target(&TARGETS, "shake.coarse", half(kasei(1.5), 80e-6))
         .gap(rubs);
     bench
-        .target(&t, "shake.fine", half(kasei(1.25), 80e-6))
+        .target(&TARGETS, "shake.fine", half(kasei(1.25), 80e-6))
         .gap(rubs);
 
     let m8 = |rub: [f64; 2], grip: f64| Joint {
@@ -830,7 +828,7 @@ fn shake(bench: &mut Bench) {
         s.cycle(0.45e-3);
     });
     bench
-        .target(&t, "shake.ince", (start - s.tension()) / 400.)
+        .target(&TARGETS, "shake.ince", (start - s.tension()) / 400.)
         // Theirs loosens evenly for 850 cycles. Their friction under the nut
         // grew from 0.12 to 0.20 in seven tightenings.
         .gap(rubs);
@@ -841,7 +839,7 @@ fn shake(bench: &mut Bench) {
         (0..4).for_each(|_| {
             s.cycle(0.65e-3);
         });
-        let reading = bench.target(&t, id, s.cycle(0.65e-3).torque);
+        let reading = bench.target(&TARGETS, id, s.cycle(0.65e-3).torque);
         if pull > 1e4 {
             reading.gap("grip and friction are not published, and with ours nothing slips");
         }
@@ -862,7 +860,7 @@ fn shake(bench: &mut Bench) {
         y = to;
         s.step();
     }
-    bench.target(&t, "shake.along", 1. - s.tension() / start);
+    bench.target(&TARGETS, "shake.along", 1. - s.tension() / start);
 }
 
 /// Turns nut `i` on, a turn a second or slower, until `enough` or until it
@@ -910,7 +908,6 @@ fn pipe() -> Flange {
     }
 }
 fn flange(bench: &mut Bench) {
-    let t = targets();
     let pull = 33.2e3;
     // Mean of two runs, in the order in which the bolts were tightened.
     let star = [
@@ -941,13 +938,17 @@ fn flange(bench: &mut Bench) {
             let off = order.iter().zip(seen);
             let off = off.map(|(i, seen)| (all.tension(*i) / pull - seen).abs());
             let id = format!("flange.{name}_{}", pass + 1);
-            bench.target(&t, &id, off.fold(0., f64::max));
+            bench.target(&TARGETS, &id, off.fold(0., f64::max));
         }
         if name == "round" {
             (0..RATE).for_each(|_| all.step(H));
             let before = all.all.work.steps;
             (0..RATE).for_each(|_| all.step(H));
-            bench.target(&t, "flange.rest", (all.all.work.steps - before) as f64);
+            bench.target(
+                &TARGETS,
+                "flange.rest",
+                (all.all.work.steps - before) as f64,
+            );
         }
     }
 }
@@ -979,7 +980,6 @@ fn hanging() -> Assembly {
     all
 }
 fn wheel_on(bench: &mut Bench) {
-    let t = targets();
     let off = |all: &Assembly| {
         let at = all.all.parts[all.plate].at;
         at.x.hypot(at.z) / ROOM
@@ -1020,15 +1020,15 @@ fn wheel_on(bench: &mut Bench) {
     });
     let [pull, first, centred, crooked, again] =
         std::array::from_fn(|k| ends.iter().map(|end| end[k]).sum::<f64>() / 5.);
-    bench.target(&t, "wheel.pull", pull);
-    bench.target(&t, "wheel.first", first);
-    bench.target(&t, "wheel.centred", centred);
+    bench.target(&TARGETS, "wheel.pull", pull);
+    bench.target(&TARGETS, "wheel.first", first);
+    bench.target(&TARGETS, "wheel.centred", centred);
     // A cone of 60 degrees slides at a friction of 0.15, so each nut pulls its
     // own hole to the middle, also the first one at full torque.
     bench
-        .target(&t, "wheel.crooked", crooked)
+        .target(&TARGETS, "wheel.crooked", crooked)
         .gap("a cone slides at this friction, so each nut centres its own hole");
-    bench.target(&t, "wheel.again", again);
+    bench.target(&TARGETS, "wheel.again", again);
 }
 
 /// One bolt of class 8.8 through a thick plate, with a nut that has met it.
@@ -1072,13 +1072,12 @@ fn heave(open: bool, worn: f64) -> f64 {
     most
 }
 fn spanner(bench: &mut Bench) {
-    let t = targets();
     let new = heave(true, 0.);
-    bench.target(&t, "tool.open", new);
+    bench.target(&TARGETS, "tool.open", new);
     // It falls evenly, from 176 N m with 30 % gone to 23 with 90 %. A ring
     // breaks the bolt until 80 % are gone.
-    bench.target(&t, "tool.worn", heave(true, 0.6) / new);
-    bench.target(&t, "tool.round", heave(true, 0.9) / new);
+    bench.target(&TARGETS, "tool.worn", heave(true, 0.6) / new);
+    bench.target(&TARGETS, "tool.round", heave(true, 0.9) / new);
 }
 
 /// Holds the trigger. Returns the pull at every step, and after every blow.
@@ -1098,7 +1097,6 @@ fn hammer(all: &mut Assembly, rate: f64, seconds: f64) -> (Vec<f64>, Vec<f64>) {
     (pulls, blows)
 }
 fn driver(bench: &mut Bench) {
-    let t = targets();
     for (name, d, pitch, grip, rate) in [
         ("soft", 12., 1.75, 0.03, 30.),
         ("medium", 14., 2., 0.05, 2600. / 60.),
@@ -1116,24 +1114,24 @@ fn driver(bench: &mut Bench) {
                 .enumerate()
                 .map(|(k, p)| [k as f64 * H, arm * p]),
         );
-        bench.target(&t, &format!("driver.{name}_5"), at(5.));
+        bench.target(&TARGETS, &format!("driver.{name}_5"), at(5.));
         if name == "soft" {
             bench
-                .target(&t, "driver.soft_1", at(1.))
+                .target(&TARGETS, "driver.soft_1", at(1.))
                 .gap("the maker does not say how soft his joint is");
             let mut late = single(d, pitch, grip);
             let early = hammer(&mut late, rate, 1.).1.len();
             bench
-                .target(&t, "driver.rate", (blows.len() - early) as f64 / 4.)
+                .target(&TARGETS, "driver.rate", (blows.len() - early) as f64 / 4.)
                 // It read 26.5 while a step cost the flying hammer speed.
                 .gap("its blows slow down less under load than those of a real one");
             let more = hammer(&mut all, rate, 2.).0;
             let more = more[more.len() - 1] / pulls[pulls.len() - 1];
-            bench.target(&t, "driver.again", more);
+            bench.target(&TARGETS, "driver.again", more);
         }
         if name == "hard" {
             for (id, n) in [("driver.root_5", 5), ("driver.root_10", 10)] {
-                bench.target(&t, id, blows[n - 1] / blows[0]);
+                bench.target(&TARGETS, id, blows[n - 1] / blows[0]);
             }
         }
     }
@@ -1142,7 +1140,6 @@ fn driver(bench: &mut Bench) {
 /// The steps of a game at 30, 60, 72, 120 and 144 pictures a second, and one
 /// that needs no splitting, all against 1/1920 s.
 fn steps(bench: &mut Bench) {
-    let t = targets();
     let laws: [(&str, &dyn Fn(f64) -> f64); 4] = [
         ("steps.play", &|h| {
             let mut s = loose(m(12., 1.75), 0.);
@@ -1181,7 +1178,11 @@ fn steps(bench: &mut Bench) {
         let fine = law(1. / 1920.);
         let off = [30., 60., 72., 120., 144., 960.].map(|r| [r, law(1. / r) / fine - 1.]);
         bench.curve(&id[6..], ["steps a second", "off"], off);
-        bench.target(&t, id, off.iter().fold(0., |most, o| o[1].abs().max(most)));
+        bench.target(
+            &TARGETS,
+            id,
+            off.iter().fold(0., |most, o| o[1].abs().max(most)),
+        );
     }
 }
 
@@ -1202,7 +1203,6 @@ fn wake(clamp: &Clamp, joint: &Joint) -> Stand {
     s
 }
 fn rest(bench: &mut Bench) {
-    let t = targets();
     let joint = wheel();
     let kind = Kind::plain(joint, 0.15);
     let [mut pull, mut turn, mut undoing, mut law] = [0f64; 4];
@@ -1225,10 +1225,10 @@ fn rest(bench: &mut Bench) {
         undoing = undoing.max((b / a - 1.).abs());
         law = law.max((small.undoes_at(&kind) / a - 1.).abs());
     }
-    bench.target(&t, "rest.jump_tension", pull);
-    bench.target(&t, "rest.jump_turn", turn);
-    bench.target(&t, "rest.jump_undo", undoing);
-    bench.target(&t, "rest.undo", law);
+    bench.target(&TARGETS, "rest.jump_tension", pull);
+    bench.target(&TARGETS, "rest.jump_turn", turn);
+    bench.target(&TARGETS, "rest.jump_undo", undoing);
+    bench.target(&TARGETS, "rest.undo", law);
 
     // The tables come from the contacts at 3.7 and 15 kN, Kasei has 10.
     let mut worst = 1f64;
@@ -1244,8 +1244,12 @@ fn rest(bench: &mut Bench) {
             worst = worst.max(a / b).max(b / a);
         }
     }
-    bench.target(&t, "rest.shake", worst);
-    bench.target(&t, "same.hash", f64::from(u8::from(story() == story())));
+    bench.target(&TARGETS, "rest.shake", worst);
+    bench.target(
+        &TARGETS,
+        "same.hash",
+        f64::from(u8::from(story() == story())),
+    );
 }
 /// Everything that a replay does, as bits.
 fn story() -> Vec<u64> {
@@ -1297,7 +1301,6 @@ fn ticks(start: impl Fn() -> Stand, count: usize) -> Vec<[f64; 2]> {
 /// Rounds are the same on every machine and are judged. Milliseconds are for
 /// whoever asks what a round takes on his.
 fn cost(bench: &mut Bench) {
-    let t = targets();
     let size = m(12., 1.75);
     let running = || {
         let mut s = loose(size, 0.12);
@@ -1318,15 +1321,15 @@ fn cost(bench: &mut Bench) {
     };
     let start: Vec<_> = (0..24).flat_map(|i| ticks(|| begin(&j, i), 90)).collect();
     let mean = |x: &[[f64; 2]]| x.iter().map(|x| x[0]).sum::<f64>() / x.len() as f64;
-    bench.target(&t, "cost.run", mean(&run));
-    bench.target(&t, "cost.tighten", mean(&tighten));
+    bench.target(&TARGETS, "cost.run", mean(&run));
+    bench.target(&TARGETS, "cost.tighten", mean(&tighten));
     let worst = start.iter().fold(0., |most, x| x[0].max(most));
-    bench.target(&t, "cost.start", worst);
+    bench.target(&TARGETS, "cost.start", worst);
     for (name, path) in [("run", run), ("tighten", tighten), ("start", start)] {
         bench.curve(name, ["rounds a tick", "ms"], path);
     }
 
-    // Ten thousand tight bolts of 16 kinds under loads that change.
+    // Ten thousand tight bolts of 16 kinds hold under loads that change sides.
     let kinds: Vec<Kind> = (0..16)
         .map(|i| Kind::plain(Joint::new(size, 0.02 + 0.002 * f64::from(i)), 0.15))
         .collect();
@@ -1341,19 +1344,15 @@ fn cost(bench: &mut Bench) {
     let mut loads: Vec<[f64; 2]> = (0..10_000)
         .map(|i| [f64::from(i % 313) * 10., f64::from(i % 211) * 10.])
         .collect();
-    let mut best = f64::MAX;
-    for _ in 0..200 {
+    for _ in 0..2 {
         for l in &mut loads {
             l[0] = -l[0];
         }
-        let clock = std::time::Instant::now();
         let moved = bolts
             .iter()
             .zip(&loads)
             .filter(|(b, l)| b.check(&kinds[b.kind as usize], l[0], l[1]) != State::Holds)
             .count();
-        best = best.min(clock.elapsed().as_secs_f64() * 1e3);
-        assert_eq!(std::hint::black_box(moved), 0);
+        assert_eq!(moved, 0);
     }
-    bench.target(&t, "cost.rest", best);
 }

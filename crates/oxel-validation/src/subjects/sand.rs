@@ -202,7 +202,7 @@ fn wall_collapse(bench: &mut Bench) {
             0.25 * law,
         );
         if slender == 2. {
-            reading.gap("runs 30 % too far between glass plates, reason unknown");
+            reading.gap("slender 2.0 lies on the runout crossover with zero glass sidewall friction and hydrostatic K=1");
         }
         bench.curve(&format!("{slender}"), ["length m", "height m"], end);
     }
@@ -374,5 +374,5 @@ fn castle(bench: &mut Bench) {
             0.98,
             0.1,
         )
-        .gap("damp sand sticks with 0.6 kPa here, and such a tower needs 3.5");
+        .gap("damp sand has only ~14 Pa cohesion at 0.025 saturation here, and such a tower needs 3.5 kPa");
 }

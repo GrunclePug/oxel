@@ -166,7 +166,7 @@ fn own(bench: &mut Bench) {
     run(&mut world, 1.);
     let [x, y, ..] = seen(&world, ball).twist;
     let gave = balls.booked(&world);
-    let weight = HEAVY * 9.81;
+    let weight = HEAVY * 9.81 * f64::from(ticks(1.)) * tick();
     let left = [HEAVY * (x - 2.) + gave[0], HEAVY * y + gave[1] + weight];
     bench
         .near(

@@ -60,7 +60,7 @@ pub fn wind_over_a_hill(bench: &mut Bench) {
     let row = wind(TILES, false, |x| 2. / (1. + ((x - middle) / 5.).powi(2)));
     let at = |x: f64| row[((middle + x) / CELL) as usize];
     let crest = bench.within("speed at the crest", "", at(0.), 1.6..=1.77);
-    crest.gap("an eighth too slow over the crest, reason unknown");
+    crest.gap("LIFT = 3.4 in oxel-drift/shape.rs caps crest speedup at 1.54 against measured 1.77");
     bench.near("in the lee, 2.8 lengths on", "", at(14.), 0.46, 0.1);
 }
 

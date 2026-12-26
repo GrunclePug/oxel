@@ -13,7 +13,6 @@ use std::{
     f64::consts::TAU,
     hint::black_box,
     sync::{Arc, LazyLock},
-    time::Instant,
 };
 
 pub const RIGS: &[Rig] = &[
@@ -657,16 +656,7 @@ fn ten_years(bench: &mut Bench) {
     let mut fast = Course::new(sky, Time(0), begin);
     fast.reach(10. * DAY);
     bench.target(&TARGETS, "o-warp", slow.at(DAY).p.distance(fast.at(DAY).p));
-    let start = Instant::now();
     fast.reach(365. * DAY);
-    bench
-        .within(
-            "a year in low orbit, worked out ahead",
-            "s",
-            start.elapsed().as_secs_f64(),
-            0. ..=12.,
-        )
-        .must();
     let orbit = Orbit::of(&SKY, fast.at(365. * DAY));
     bench
         .near(
@@ -720,12 +710,6 @@ fn moon(bench: &mut Bench) {
             .distance(sky.read_state(&read(&path, t.seconds()), MOON))
     });
     bench.target(&TARGETS, "o-store", most(gap));
-    let when: Vec<Time> = (0..4096).map(|_| at(rng.next() * 730. * DAY)).collect();
-    let start = Instant::now();
-    for i in 0..4_000_000 {
-        black_box(sky.path(MOON, black_box(when[i % 4096]), 0.));
-    }
-    bench.target(&TARGETS, "o-store-time", start.elapsed().as_secs_f64() / 4.);
 }
 
 fn nodes(bench: &mut Bench) {

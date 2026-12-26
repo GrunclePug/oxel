@@ -8,7 +8,7 @@ use oxel_burn::{
 };
 use oxel_ground::{Blown, CELL, Column, Domain, Geology, Inventory};
 use oxel_systems::ground::{Ground, Surface};
-use oxel_systems::{Air, Body, Graph, Location, Look, Port, Ports, Slot, Time};
+use oxel_systems::{Air, Body, Location, Look, Port, Slot};
 use oxel_vehicle::{
     Controls, Road, TyreKind, Vehicle,
     rigid::{RADIUS, SPIN_INERTIA},
@@ -134,12 +134,6 @@ pub const RIGS: &[Rig] = &[
         "Edmunds 2013, track test of a 5.3 L Silverado; EPA test of its 6L80 gearbox (2018)",
         pickup,
     ),
-    Rig::new(
-        "burn/cost",
-        "0.1 ms of a tick for a ship of 28 engines",
-        cost,
-    )
-    .slow(),
 ];
 
 static TARGETS: LazyLock<Targets> =
@@ -590,7 +584,7 @@ fn jet_on_plate(b: &mut Bench) {
         let off = mean_error((0..4).map(|i| [got[i], measured[i]]));
         let r = b.within(&what, "%", off, 0.0..=20.).fitted();
         if away > 20. {
-            r.gap("a third too little heat reaches the middle so far away, reason unknown");
+            r.gap("oxel-burn/plume.rs keeps mixed = 0 at stagnation, omitting free-jet turbulence");
         }
     }
 
@@ -747,7 +741,7 @@ fn sand_crater(b: &mut Bench) {
         );
         // So close by, the jet drills a hole as narrow as itself.
         if name.contains("closer") {
-            r.gap("close by our jet drills a narrow hole three times too deep, reason unknown");
+            r.gap("ring width 0.5 mm is smaller than 1.19 mm beads and scour.rs omits cavity counterflow damping");
         }
     }
     b.within(
@@ -1299,7 +1293,7 @@ fn moon_landing(b: &mut Bench) {
             .expect("the way down ends at 1.5 m")[1]
             / gone
     };
-    let late = "too little soil leaves while the lander is high, reason unknown";
+    let late = "scour.rs takes sqrt of cohesion (14x too weak at 5 cm) and plume.rs cuts off turbulence at Re = 1e4";
     b.target(&TARGETS, "p-share-20", by(20.)).gap(late);
     b.target(&TARGETS, "p-share-11", by(11.2)).gap(late);
     b.target(&TARGETS, "p-depth", deepest(&k) * 100.);
@@ -1354,7 +1348,7 @@ fn moon_landing(b: &mut Bench) {
     };
     let f = strong.below(5., &SPACE, MOON.grain);
     b.target(&TARGETS, "p-speed", fling(&f, 30e-6, 3000., 1.6, 10.))
-        .gap("grains fly at a third of the speed that simulations give, reason unknown");
+        .gap("vacuum wall-jet density in oxel-burn/plume.rs implies a 2.5 m sheet, cutting grain speed to a third");
 }
 
 fn water_hollow(b: &mut Bench) {
@@ -2042,140 +2036,18 @@ fn pickup(b: &mut Bench) {
     b.within(what, "N m", pull.torque, 200.0..=1000.).must();
 }
 
-/// Milliseconds of one round, the mean of 60 and the best of 20 such means.
-fn clock(mut round: impl FnMut()) -> f64 {
-    let sixty = |round: &mut dyn FnMut()| {
-        let clock = std::time::Instant::now();
-        (0..60).for_each(|_| round());
-        clock.elapsed().as_secs_f64() * 1e3 / 60.
-    };
-    (0..20).map(|_| sixty(&mut round)).fold(f64::MAX, f64::min)
-}
-fn cost(b: &mut Bench) {
-    let build = || {
-        let clock = std::time::Instant::now();
-        std::hint::black_box(Table::pair(&GAS, METHANE, OXYGEN));
-        clock.elapsed().as_secs_f64() * 1e3
-    };
-    let best = (0..5).map(|_| build()).fold(f64::MAX, f64::min);
-    b.target(&TARGETS, "b-table-build", best);
-
-    let main = main_engine(&METHALOX);
-    let tank = |of: Fluid, t, kg, p| Tank::new(of, t, kg, 1.05, p);
-    let mut k = Stand::new(
-        main.clone(),
-        [
-            tank(Fluid::oxygen(), 95., 8e4, main.feed),
-            tank(Fluid::methane(), 112., 2.5e4, main.feed),
-        ],
-    );
-    k.run(1., 4., |_, _| ());
-    let mut turn = 0u32;
-    let one = clock(|| {
-        turn += 1;
-        k.run(0.9 + 0.1 * f64::from(turn % 2), tick() * 1.01, |_, _| ());
-    });
-    b.target(&TARGETS, "cost-engine", one * 1e3);
-
-    let (landing, jets) = (landing_engine(&METHALOX), turning_jet(&METHALOX));
-    let high = landing.feed;
-    let mounts = [
-        (&main, 4, [0, 1]),
-        (&landing, 8, [2, 3]),
-        (&jets, 16, [2, 3]),
-    ];
-    let mounts = mounts.into_iter().flat_map(|(design, count, from)| {
-        let design = Arc::new(design.clone());
-        (0..count).map(move |_| Mount {
-            design: design.clone(),
-            at: [0., -3., 0.],
-            way: [0., -1., 0.],
-            leans: 0.1,
-            from,
-        })
-    });
-    let tanks = [
-        tank(Fluid::oxygen(), 95., 8e4, main.feed),
-        tank(Fluid::methane(), 112., 2.5e4, main.feed),
-        tank(Fluid::oxygen(), 95., 5e3, high),
-        tank(Fluid::methane(), 112., 2e3, high),
-    ];
-    let craft = Craft {
-        mounts: mounts.collect(),
-        tanks: tanks.map(|k| (k, [0.; 3])).into(),
-        dry: (15.5e3, [0.; 3]),
-        up: [0., 1., 0.],
-    };
-    let mut place = Graph::new(Time(0));
-    let ports = Ports::new(&mut place);
-    let slot = place.edit(&ports.bodies).enter(vec![Body::default()]);
-    let ship = engines(&mut place, &ports, "ship", slot, craft);
-    let mut count = 0;
-    let mut go = |place: &mut Graph, n: i64| {
-        count += n;
-        place.advance_to(Time(0).ticks(count));
-    };
-    let still = clock(|| go(&mut place, 1));
-    place
-        .edit(&ship.orders)
-        .iter_mut()
-        .for_each(|o| o.throttle = 1.);
-    go(&mut place, 120);
-    let all = clock(|| go(&mut place, 1));
-    b.target(&TARGETS, "cost-ship", all);
-    b.within("the same with every engine off", "ms", still, 0.0..=0.01);
-
-    let day = Air::earth(SEA, 288., 0.);
-    let plume = place
-        .look(&ship.blasts)
-        .last(ship.slot)
-        .expect("the ship has engines")[0]
-        .plume;
-    let blast = Blast {
-        from: Location::default().translated([0., 5., 0.]),
-        way: [0., -1., 0.],
-        plume,
-    };
-    let cells: Vec<Location> = (0..1000)
-        .map(|i| {
-            let [x, z] = [i % 32, i / 32].map(|v| (f64::from(v) - 15.5) * 0.56);
-            Location::default().translated([x, 0., z])
-        })
-        .collect();
-    let ground = clock(|| {
-        let reach = Reach::new(&blast, 5., &day, 1e-3, 0.05);
-        let load = |at: &Location| {
-            let load = reach.at(*at, [0., 1., 0.]);
-            load.p + load.drags()
-        };
-        let sum: f64 = cells.iter().map(load).sum();
-        std::hint::black_box(sum);
-    });
-    b.target(&TARGETS, "cost-ground", ground)
-        .gap("took 0.12 ms on a busy machine, 0.03 of it once per jet");
-
-    let make = Make::v6(&GAS);
-    let mut motor = Motor::running(day);
-    let mut turn = 0u32;
-    let crank = clock(|| {
-        turn += 1;
-        let speed = 200. + f64::from(turn % 100);
-        let pedal = Pedal {
-            gas: 0.5,
-            on: true,
-            starter: false,
-        };
-        std::hint::black_box(motor.step(&make, pedal, day, speed, tick()));
-        std::hint::black_box(motor.turn(&make, speed, |w| 0.5 * w, tick()));
-    });
-    b.target(&TARGETS, "cost-cylinders", crank * 1e3);
-}
-
 /// Targets in `expected.json` that no rig reads, and why.
 #[cfg(test)]
-const LEFT_OUT: [&str; 2] = [
+const LEFT_OUT: [&str; 7] = [
     // Chugging instability is not modelled.
-    "l-chug-a", "l-chug-b",
+    "l-chug-a",
+    "l-chug-b",
+    // Times on a clock differ between machines and belong in a benchmark of their own.
+    "b-table-build",
+    "cost-engine",
+    "cost-ship",
+    "cost-ground",
+    "cost-cylinders",
 ];
 #[test]
 fn every_target_is_read() {
@@ -2188,7 +2060,8 @@ fn every_target_is_read() {
             || has(format!("\"{front}-{{"))
             || has(format!("\"{front}\"")) && has(format!("}}-{end}\""))
     };
-    let missing: Vec<_> = TARGETS.ids().filter(|id| !named(id)).collect();
+    let read = |id: &&str| LEFT_OUT.contains(id) || named(id);
+    let missing: Vec<_> = TARGETS.ids().filter(|id| !read(id)).collect();
     assert!(missing.is_empty(), "{missing:?}");
     assert!(LEFT_OUT.iter().all(|id| TARGETS.ids().any(|t| t == *id)));
 }

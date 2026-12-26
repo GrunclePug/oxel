@@ -57,7 +57,7 @@ struct Hour {
 fn day(mut place: Place, days: usize) -> Vec<Hour> {
     let (beam, ..) = place.orbit.light(place.season);
     // A minute, on Earth.
-    let per_hour = (60. / scaled(1.)).round() as usize;
+    let per_hour = ((60. / scaled(1.)).round() as usize).max(1);
     let dt = place.orbit.day / (24 * per_hour) as f64;
     let e = place.rh * 1.608 * saturated(place.t, place.p) * place.p / 100.;
     let q = 0.622 * e * 100. / place.p;
@@ -419,7 +419,7 @@ pub const LEIPZIG: Rig = Rig::new("sky/leipzig-wind", "Lettau 1950", |b| {
     let ln = (1. + air.z[0] / air.rough.wind).ln();
     let friction = 0.4 * air.speed(0) / ln / 17.51;
     b.target(&TARGETS, "n-leipzig-friction", friction)
-        .gap("friction a fifth too strong, though turn and height are right, reason unknown");
+        .gap("oxel-sky/near.rs hardcodes Blackadar mixing length 150 m instead of 41.5 m on a neutral surface");
     let turn = (air.u[0][1] / air.u[0][0]).atan().to_degrees();
     b.target(&TARGETS, "n-leipzig-turn", turn);
     let top = (0..z.len()).max_by(|&a, &b| air.speed(a).total_cmp(&air.speed(b)));

@@ -69,7 +69,7 @@ pub fn kinds_of_snow(bench: &mut Bench) {
         known(
             reading,
             (mm == 0.46)
-                .then_some("broken new snow holds better than its grains explain, reason unknown"),
+                .then_some("broken snow shards interlock despite bond being forced to zero here"),
         );
     }
 }

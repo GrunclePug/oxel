@@ -21,7 +21,9 @@ pub const RIGS: &[Rig] = &[
             b,
             sand(),
             [
-                Some("ground beside the tyre rises and falls by 8 cm, reason unknown"),
+                Some(
+                    "shoulder() in oxel-ground/contact.rs only skips home cell and oscillates against soil_flow",
+                ),
                 Some(OWN_HEAP),
             ],
         );

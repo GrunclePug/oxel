@@ -118,7 +118,7 @@ fn mirrored(bench: &mut Bench) {
                 .must();
             // Small steps mirror the way, but at no step does the heading follow.
             if k == 3 || rate == 15 {
-                both.gap("wheels that reach the water pull to the right, reason unknown");
+                both.gap("oxel-vehicle/rigid/tread.rs reverses left-wheel cells by 180 degrees instead of mirroring laterally");
             }
         }
         plot(bench, &format!("beach falls to the left, {rate}"), &left);

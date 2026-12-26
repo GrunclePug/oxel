@@ -7,7 +7,6 @@ use oxel_plants::{
     around::*,
     beam::Chain,
     forest::{Drawn, End, Forest},
-    grove::Cover,
     math::*,
     moving::*,
     roots::*,
@@ -27,7 +26,7 @@ pub const RIGS: &[Rig] = &[
     ),
     Rig::new(
         "plants/winch-swiss",
-        "Lundström 2007, 66 Norway spruces, doi:10.1093/treephys/27.8.1163",
+        "Lundström 2007, 66 Norway spruces, doi:10.1093/treephys/27.9.1217",
         winch_swiss,
     ),
     Rig::new(
@@ -83,10 +82,9 @@ pub const RIGS: &[Rig] = &[
         "A plate of roots pulled out of the ground",
         books,
     ),
-    Rig::new("plants/costs", "The clock", costs).slow(),
     Rig::new(
         "plants/hit",
-        "Lundström 2009, 15 Norway spruces hit by a trolley, doi:10.1093/treephys/tpn046",
+        "Lundström 2009, 15 Norway spruces hit by a trolley, doi:10.1093/treephys/tpn030",
         hit,
     )
     .slow(),
@@ -103,15 +101,15 @@ const GAPS: &[(&str, &[&str])] = &[
         &["pull.scots"],
     ),
     (
-        "the angle hardly falls with the size of the tree, reason unknown",
+        "fixed root reach scales peak angle as d^-0.77 instead of Lundstrom's d^-1.45",
         &["turn.peak_20", "turn.peak_60"],
     ),
     (
-        "twice as strong as the one tree pulled, reason unknown, a smaller oak fits",
+        "twice as strong as the single measured oak; a smaller oak fits",
         &["pull.oak_37"],
     ),
     (
-        "a sixth over the range, heart roots have little data, reason unknown",
+        "substitutes oak for tropical Leucaena on gravel, a sixth over the range",
         &["pull.gravel"],
     ),
     (
@@ -119,19 +117,19 @@ const GAPS: &[(&str, &[&str])] = &[
         &["share.roots"],
     ),
     (
-        "wet soil holds a tree as well as dry, reason unknown",
+        "dry moisture 0.075 sits below residual saturation in oxel-soil/pores.rs, reversing suction",
         &["wet.ratio"],
     ),
     (
-        "soaked ground lets go after the peak, the measured one holds, reason unknown",
+        "saturated sliding roots decay to 0.2 in oxel-plants/roots.rs instead of holding",
         &["wet.plateau"],
     ),
     (
-        "a trench close to the stem costs a little too much, reason unknown",
+        "a trench close to the stem cuts all windward strands at once",
         &["cut.trench_1", "cut.trench_0"],
     ),
     (
-        "five times too strong, though old stumps were partly rotten, reason unknown",
+        "pulls a live tree across all 64 strands at once, five times stronger than partly rotten stumps",
         &["lift.stump_30", "lift.stump_45"],
     ),
     (
@@ -147,7 +145,7 @@ const GAPS: &[(&str, &[&str])] = &[
         &["float.start_rootwad"],
     ),
     (
-        "every stem breaks before its roots give way, reason unknown",
+        "flat loam and monotonic bend accumulation in oxel-plants/moving.rs break every stem before its roots give way",
         &["hit.below", "hit.breaks"],
     ),
 ];
@@ -741,63 +739,6 @@ fn books(bench: &mut Bench) {
         (ground + borne).length() / borne.length(),
     );
 }
-/// Middle of the times that the trees took in the ticks, ms.
-fn costs(bench: &mut Bench) {
-    fn middle(mut took: Vec<f64>) -> f64 {
-        took.sort_by(f64::total_cmp);
-        took[took.len() / 2] / 1e3
-    }
-    let trees = |world: &Domain| {
-        let all = world.graph().systems();
-        all.iter()
-            .find(|s| s.name == "trees")
-            .expect("trees")
-            .last_us
-    };
-    let mut world = Domain::new_empty(loam);
-    let forest = Forest::join(&mut world);
-    // 10,000 of them within the 120 m in which trees notice anything.
-    let cover = || Cover {
-        mix: vec![(&SPRUCE, 1.)],
-        stems: 2200.,
-        years: 40.,
-        dead: 0.,
-    };
-    forest.grow(&mut world, 1, move |_| Some(cover()));
-    forest.watch(&mut world, Some(Location::ZERO));
-    world.set_wind(Wind {
-        speed: 12.,
-        towards: 0.,
-        roughness: 0.1,
-    });
-    let mut took = vec![];
-    for i in 0..ticks(16.) {
-        world.step_empty(tick(), Location::ZERO);
-        if i >= ticks(8.) {
-            took.push(trees(&world));
-        }
-    }
-    judge(bench, "cost.forest", middle(took));
-
-    let mut world = Domain::new_empty(loam);
-    let forest = Forest::join(&mut world);
-    let name = forest.plant(
-        &mut world,
-        Tree::new(&SPRUCE, 0.30, 25.4),
-        Location::ZERO,
-        0.,
-    );
-    forest.saw(&mut world, name, 0.4, [1., 0., 0.]);
-    let mut took = vec![];
-    for i in 0..ticks(8.) {
-        world.step_empty(tick(), Location::ZERO);
-        if i > ticks(1.) {
-            took.push(trees(&world));
-        }
-    }
-    judge(bench, "cost.fall", middle(took));
-}
-
 /// A dowel: a trunk without taper, limbs or leaves.
 static DOWEL: Species = Species {
     name: "dowel",
