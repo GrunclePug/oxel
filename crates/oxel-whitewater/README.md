@@ -32,7 +32,7 @@ free-surface height over arbitrary bathymetry, and updates bubbles and surface f
 
 ```sh
 cargo test -p oxel-whitewater
-cargo run --release -p oxel-whitewater --example look -- speed=14 time=0.6 out=captures/race
+cargo run --release -p oxel-whitewater --example look -- speed=14 time=0.6 out=target/captures/race
 cargo run --release -p oxel-whitewater --example water_bench -- speed
 ```
 

@@ -442,7 +442,7 @@ fn raised(ground: crate::Column, speed: f64, seconds: f64) -> (f64, f64) {
 /// Dirt that traffic has packed, or loose, with 0.5 % of water by mass.
 fn dry_dirt(compaction: f64) -> crate::Column {
     let bulk = |c: f64| {
-        oxel_soil::native::Layer {
+        oxel_soil::Layer {
             soil: [0., 0., 0.4, 0.],
             compaction: c,
             ..Default::default()
@@ -1092,7 +1092,7 @@ fn coarse_dust_drops_out_of_the_wind_and_fine_dust_rides_on() {
             .iter()
             .map(|p| f64::from(p.radius).powi(3) * 4. / 3. * PI * 2650.)
             .sum();
-        let share = left / (start[2] * oxel_soil::native::BULK_DENSITY[2]);
+        let share = left / (start[2] * oxel_soil::BULK_DENSITY[2]);
         assert!(
             (share - expected).abs() < 0.12,
             "{share} of {diameter} m dust"
@@ -1399,7 +1399,7 @@ fn far_dust_does_not_notice_a_splash() {
             ..Default::default()
         });
         for t in 0..240_u32 {
-            let dice = |j: u32| oxel_soil::native::throw_of_dice(t, j);
+            let dice = |j: u32| oxel_soil::throw_of_dice(t, j);
             if splash {
                 for k in 0..12 {
                     let at =

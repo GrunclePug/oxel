@@ -8,7 +8,6 @@ Read by: **full**, **part**, **abstract**, **search text** (only what a search p
 |---|---|---|---|---|
 | cea | [NASA CEA](https://github.com/nasa/cea), on PyPI as `cea` | 3.3.4, 2026, Apache-2.0 | 320 reference points, and the coefficients of 20 gases from `data/thermo.inp` ✓ | run |
 | – | Gordon and McBride, Computer Program for Calculation of Complex Chemical Equilibrium Compositions, NASA RP-1311 | 1994 | The method: least free energy, Newton on the logarithms | part |
-| – | [Cantera](https://cantera.org) | 3.2.0, 2025, BSD-3 | Second opinion on three points: 3 to 4 K from CEA, 310 to 390 µs a point ✓ | run |
 | – | [RocketCEA](https://github.com/sonofeft/RocketCEA) | GPL-3 | Not used because of its licence | page |
 | nist | [NIST WebBook, fluids](https://webbook.nist.gov/chemistry/fluid/) | 2026, public data | Vapour pressure and density of methane and oxygen ✓ | full |
 

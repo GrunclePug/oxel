@@ -1,6 +1,6 @@
 //! `pool [scene]...`: somebody in 4 m of still water. Prints how they lie and what
 //! pushes them, and writes a strip of stick figures from the side and from above
-//! to `captures/walker`. Scenes: tread, crawl, sprint, naked, dive, stream,
+//! to `target/captures/walker`. Scenes: tread, crawl, sprint, naked, dive, stream,
 //! beach, which goes down one in twelve.
 use oxel_ground::{Contact, Ground, Location};
 use oxel_systems::ground::Surface;
@@ -218,7 +218,7 @@ fn main() {
             })
             .collect();
         println!("momentum left over {left:?}\n");
-        std::fs::create_dir_all("captures/walker").expect("make captures/walker");
+        std::fs::create_dir_all("target/captures/walker").expect("make target/captures/walker");
         let tall = if deep { 420 } else { 260 };
         let mut lines = String::new();
         for r in 0..4 {
@@ -230,7 +230,7 @@ fn main() {
             .expect("a string takes any text");
         }
         std::fs::write(
-            format!("captures/walker/pool-{scene}.svg"),
+            format!("target/captures/walker/pool-{scene}.svg"),
             format!(r##"<svg xmlns="http://www.w3.org/2000/svg" width="1420" height="{}"><rect width="100%" height="100%" fill="#fff"/>{lines}{svg}</svg>"##, 4 * tall + 20),
         )
         .expect("write the strip");

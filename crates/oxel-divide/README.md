@@ -27,7 +27,7 @@ world.step(1. / 60., Controls::default());
 
 ## Dependencies and tests
 
-Depends on `oxel-ground` (`CELL`, `Column`, `Domain`, `Geology`, `GroundCell`, `Inlet`, `Location`) and `oxel-soil` (`native::Layer`, `native::grading`).
+Depends on `oxel-ground` (`CELL`, `Column`, `Domain`, `Geology`, `GroundCell`, `Inlet`, `Location`) and `oxel-soil` (`Layer`, `grading`).
 
 ```sh
 cargo test -p oxel-divide

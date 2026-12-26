@@ -2,7 +2,7 @@
 //! it, and bodies that somebody else simulates. Whoever steps a tree looks these
 //! up once a tick at the places that the tree names.
 use crate::{math::*, moving::Moving};
-use oxel_soil::native::Plate;
+use oxel_soil::Plate;
 use oxel_systems::pieces::{Gives, Piece, Shape as Solid};
 
 /// The ground below one point, as a plane.

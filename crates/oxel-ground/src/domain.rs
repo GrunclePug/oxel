@@ -1,4 +1,4 @@
-//! Live native simulation. Body addresses are independent of both the render
+//! The live simulation. Body addresses are independent of both the render
 //! mesh and the moving rigid frame. Only the rig integrates in a local chart.
 use crate::{
     Brush, Controls, Diagnostics, Geology, Location, Material, Particle, TerrainSample, TruckPose,
@@ -543,11 +543,11 @@ impl Domain {
     /// assert!(ground.at(0.3).cohesion > 400.); // damp sand
     /// assert_eq!(ground.at(0.8).cohesion, 0.); // below the water table
     /// ```
-    pub fn soil_at(&self, p: Location) -> oxel_soil::native::Profile {
+    pub fn soil_at(&self, p: Location) -> oxel_soil::Profile {
         self.bed.map.full(p.cell).profile()
     }
     /// The snow of that column as it is now: its kind, warmth and what pressed it.
-    pub fn snow_at(&self, p: Location) -> oxel_soil::native::snow::Snow {
+    pub fn snow_at(&self, p: Location) -> oxel_soil::snow::Snow {
         self.bed.map.full(p.cell).env.snow(self.bed.map.now)
     }
     /// Finite-volume pitch in metres at a body address. None when the

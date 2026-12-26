@@ -4,8 +4,8 @@
 //! so it may rest for days and costs nothing meanwhile.
 use crate::ground::{HOLDS, ICE, WATER, ZERO};
 use crate::stations::{LAID, LASTS, Reading};
-use oxel_soil::native::pores;
-use oxel_soil::native::snow::{GRAIN_M, STIFFENS, Snow, grown};
+use oxel_soil::pores;
+use oxel_soil::snow::{GRAIN_M, STIFFENS, Snow, grown};
 
 /// Top of the soil that the air can dry, m. FAO paper 56 has 0.10 to 0.15.
 const SKIN: f64 = 0.1;

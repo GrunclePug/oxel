@@ -7,7 +7,7 @@ use super::{
     Alert, Atlas, Carried, Diagnostics, Dynamics, Edge, Network, Patch, Pick, Span, blocked,
 };
 use crate::atlas::{CellMask, Key};
-use oxel_soil::native::{self as soil, Change, Flux, Layer};
+use oxel_soil::{self as soil, Change, Flux, Layer};
 use oxel_systems::GRAVITY;
 
 /// Speed in m/s below which rubble counts as lying, a third of a metre in an hour.

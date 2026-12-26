@@ -41,4 +41,4 @@ Requires `oxel-systems` for atmospheric state (`Air`), coordinates (`Location`, 
 
 ## Data and sources
 
-Data file provenance and third-party licences (NASA CEA Apache-2.0, Cantera BSD-3-Clause, US EPA public data, and published crater measurements) are in [data/NOTICE.md](data/NOTICE.md); full citations are in [data/SOURCES.md](data/SOURCES.md).
+Data file provenance and third-party licences (NASA CEA Apache-2.0, US EPA public data, and published crater measurements) are in [data/NOTICE.md](data/NOTICE.md); full citations are in [data/SOURCES.md](data/SOURCES.md).

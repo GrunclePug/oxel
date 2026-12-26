@@ -1,7 +1,10 @@
 //! Where a jet comes from and what it does to any place that it reaches: ground,
 //! water, a wall, somebody on foot. Loads of several jets add up.
 use crate::plume::{DENTS, Fan, Plume, Touch};
-use oxel_systems::{ANY, Air, Blend, Location, Vec3, keep};
+use oxel_systems::{
+    ANY, Air, Blend, Location, Vec3, keep,
+    math::{dot, norm as size},
+};
 use std::f64::consts::PI;
 
 /// One jet in the world. Whoever blows, shows it.
@@ -300,12 +303,6 @@ impl Reach {
             speed,
         }
     }
-}
-fn dot(a: Vec3, b: Vec3) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-fn size(a: Vec3) -> f64 {
-    dot(a, a).sqrt()
 }
 
 #[cfg(test)]

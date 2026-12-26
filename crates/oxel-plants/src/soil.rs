@@ -1,8 +1,8 @@
 //! What a root meets at a depth. The strength is the one that `oxel-soil` gives
 //! to everybody; here its depths count from the surface on which the tree grew.
 use crate::math::*;
-pub use oxel_soil::native::Soil;
-use oxel_soil::native::{Layer, Plate, Profile, Strata, pores};
+pub use oxel_soil::Soil;
+use oxel_soil::{Layer, Plate, Profile, Strata, pores};
 
 /// The soil below one place.
 #[derive(Clone, Copy, Debug, PartialEq)]

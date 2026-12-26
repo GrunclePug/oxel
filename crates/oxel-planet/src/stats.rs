@@ -19,7 +19,7 @@ pub fn quantile(v: &mut [(f32, f64)], q: &[f64]) -> Vec<f64> {
     out
 }
 
-/// Numbers of the whole planet, named as in `expected.json`.
+/// Numbers of the whole planet, named as in `data/expected.json`.
 pub fn globe(g: &Globe) -> Vec<(String, f64)> {
     let z: Vec<f32> = (0..g.len()).map(|k| g.mean(k)).collect();
     let z = &z[..];

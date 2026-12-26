@@ -13,7 +13,7 @@ use crate::near::Rough;
 use crate::past::{Page, Past};
 use crate::place::Sky;
 use crate::plot::{Gas, Lie, Plot};
-use oxel_soil::native::snow::new_density;
+use oxel_soil::snow::new_density;
 use std::sync::Arc;
 
 /// Rises of the stations towards +X and +Z, m for each m.

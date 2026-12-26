@@ -11,7 +11,7 @@ use crate::{
     murk::Murk,
 };
 use oxel_hydro::{self as water, Column, Sheet, SplashDomain, Spray, WaterDomain, WheelMemory};
-use oxel_soil::native::{
+use oxel_soil::{
     Layer, Load, Strength,
     snow::{Press, Snow},
 };
@@ -1086,10 +1086,10 @@ impl Road for Coupling {
     }
     fn gravel_d50(&self, x: f64, z: f64) -> f64 {
         let s = self.map.sample(self.origin.translated([x, 0., z]));
-        oxel_soil::native::grading::surface(s.soil).d50
+        oxel_soil::grading::surface(s.soil).d50
     }
     fn mineral_density(&self) -> [f64; 4] {
-        oxel_soil::native::BULK_DENSITY
+        oxel_soil::BULK_DENSITY
     }
     fn loading(&self, x: f64, z: f64, pressure: f64, width: f64) -> f64 {
         self.map.bilinear(self.origin.translated([x, 0., z]), |c| {
@@ -1618,7 +1618,7 @@ mod tests {
         assert_eq!(request.mineral_kg, taken.mineral_kg);
         assert_eq!(b.trace.cargo_impulse_ns, request.velocity.map(|v| 0.2 * v));
         let deposited = b.map.full(p.cell).layer.soil[1] - prior.layer.soil[1];
-        assert!((deposited * CELL * CELL * oxel_soil::native::BULK_DENSITY[1] - 0.2).abs() < 1e-12);
+        assert!((deposited * CELL * CELL * oxel_soil::BULK_DENSITY[1] - 0.2).abs() < 1e-12);
         let returned = b.cargo(rig::Cargo {
             take: true,
             mineral_kg: [1.; 4],

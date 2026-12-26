@@ -62,7 +62,7 @@ Run deterministic scripted drives offscreen with `--headless` (or physics-only w
 ```sh
 cargo run --release --locked -p oxel-lab -- --headless --no-hud \
   --map divide --site route --script games/lab/replays/field.json \
-  --frames 361 --capture captures/field --every 60 --metrics captures/field.json
+  --frames 361 --capture target/captures/field --every 60 --metrics target/captures/field.json
 ```
 
 See [REPLAY.md](REPLAY.md) for the full JSON script format and `--film` flicker sheets.

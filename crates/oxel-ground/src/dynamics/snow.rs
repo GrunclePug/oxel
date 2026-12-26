@@ -3,8 +3,8 @@
 //! material reference point, loading history and both horizontal momenta.
 use super::{Alert, Atlas, Diagnostics, Dynamics, Edge, Network, Patch, Pick};
 use crate::{atlas::CellMask, ground::GroundCell};
-use oxel_soil::native::Flux;
-use oxel_soil::native::snow::{self, GRAIN_M, Snow, broken, grown};
+use oxel_soil::Flux;
+use oxel_soil::snow::{self, GRAIN_M, Snow, broken, grown};
 
 /// Bonds count as they were when something last happened to this snow. They hardly grow
 /// while it slides.
@@ -134,7 +134,7 @@ struct PatchStep {
 #[derive(Default)]
 struct CellStep {
     i: usize,
-    stress: oxel_soil::native::Change,
+    stress: oxel_soil::Change,
     pack: Pack,
     moved: bool,
     lost: f64,

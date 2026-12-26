@@ -1,8 +1,8 @@
 //! Surface and subsurface inventory, independent of tile scale and observers.
 use crate::{BED_DRAG_CF, Cell, STONE_ROUGH, Spray, bed_drag, bed_velocity_factor};
 
-pub use oxel_soil::native::{BULK_DENSITY as BULK_KG_M3, pores::WATER_DENSITY};
-use oxel_soil::native::{Layer, grading::surface, pores};
+pub use oxel_soil::{BULK_DENSITY as BULK_KG_M3, pores::WATER_DENSITY};
+use oxel_soil::{Layer, grading::surface, pores};
 pub const GRAIN_KG_M3: f64 = 2650.;
 /// Water in the ground that moves less than this counts as still, m/s: 4 mm in
 /// an hour. Emptier pores let ever less through and never quite stop.
@@ -44,7 +44,7 @@ pub struct Column {
     pub snow_temp_c: f64,
     /// Horizontal velocity of solid snow and retained liquid [X,Z m/s].
     pub snow_velocity: [f64; 2],
-    /// How much shorter loads have made the snow [m]. See `oxel_soil::native::snow`
+    /// How much shorter loads have made the snow [m]. See `oxel_soil::snow`
     /// for this and the next three. Travels in proportion to the ice.
     pub snow_pressed_m: f64,
     /// Bonds as a share of what they reach in weeks, at the time below.
@@ -765,7 +765,7 @@ pub fn column_pressure_moment(a: &Column, b: &Column) -> (f64, f64) {
     standing_pressure(&a.standing(), &b.standing())
 }
 
-/// Physical column face for the native world. Axis 0 is X and 1 is Z.
+/// Physical column face of the world. Axis 0 is X and 1 is Z.
 /// Rates use only liquid. The returned couple is about the bed datum.
 #[inline]
 pub fn column_occupied_face(a: &Column, b: &Column, axis: usize) -> (crate::Face, f64, f64) {

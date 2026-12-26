@@ -7,7 +7,7 @@ use crate::{
     ground::GroundCell,
     workers,
 };
-use oxel_soil::native::pores;
+use oxel_soil::pores;
 
 /// Seconds from one pass to the next.
 const STEP: f64 = 0.25;

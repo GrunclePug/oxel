@@ -3,9 +3,9 @@
 `oxel-lab --headless` plays scripted input at a fixed 60 ticks per second and renders each of them offscreen. So two builds can be compared frame by frame. `--ticks 144` takes another number of ticks, and the script then still counts sixtieths of a second. It steps the world in line with the frames, while the window steps the same code on a thread of its own.
 
 ```sh
-cargo run --release --locked -p oxel-lab -- --headless --no-hud \
+cargo run --profile play --locked -p oxel-lab -- --headless --no-hud \
   --map divide --scenario route --script games/lab/replays/field.json --frames 361 \
-  --capture captures/field --every 60 --metrics captures/field.json
+  --capture target/captures/field --every 60 --metrics target/captures/field.json
 ```
 
 `--map` takes divide, lake, grounds, snow, planet or hall. `--site`, or `--scenario`, picks where on it to begin, and `--help` lists the names. `--craft` picks what the player is in.
@@ -18,12 +18,18 @@ cargo run --release --locked -p oxel-lab -- --headless --no-hud \
 
 ```sh
 for site in powder settled old slab wet deep; do
-  target/release/oxel-lab --headless --map snow --site $site --script games/lab/replays/snow.json \
-    --frames 961 --every 40 --capture captures/snow/$site --trace captures/snow/$site.jsonl
+  target/play/oxel-lab --headless --map snow --site $site --script games/lab/replays/snow.json \
+    --frames 961 --every 40 --capture target/captures/snow/$site --trace target/captures/snow/$site.jsonl
 done
 ```
 
 `--capture` writes a PNG every `--every` frames and always the last one. `--from` leaves out all pictures before that frame, which is quicker. `--metrics` summarises frame times and the final state. `--timings` writes one JSON line per frame with wall times, what each system of the tick took and the graphics card's time per pass, and `--trace` one with the physical state, on a map with trees also the force in the cable and what became of the tree. Leave out `--capture` when timing, and run nothing else on the machine. `--blind` with `--trace` or `--timings` draws nothing, so a script can be tried, and its ticks measured, where there is no graphics card. `--sparse` draws only the frames that `--capture` saves, which makes a film at `--every 2` nearly twice as fast. A tick that has not ended after 20 s ends the replay with an error that names it.
+
+`tools/lab/compare.py` plays every script in `replays/` on two builds and says where they part:
+
+```sh
+python3 tools/lab/compare.py old/oxel-lab target/play/oxel-lab
+```
 
 A script is a list of changes. Each applies before its `tick` and holds until changed again.
 
@@ -71,11 +77,11 @@ Distances are metres, Y is up and the truck starts facing +Z.
 A still picture hides an effect that changes its shape with every movement of the camera. `--film` shows it. It draws eight neighbouring frames of each effect, or as many as `--length` says, while the camera glides, turns, orbits and comes nearer, at the pace of someone who walks (1.4 m/s, 40° a second) and of someone who drives (15 m/s, 120° a second).
 
 ```sh
-target/release/oxel-lab --film captures/film
-target/release/oxel-lab --film captures/film --effect dust,mist --moves turn,orbit --pace walk --rate 240
-target/release/oxel-lab --film captures/film --alive
-target/release/oxel-lab --film captures/film --effect ground --moves glide --length 240 --rays
-target/release/oxel-lab --film captures/film --headless --script drive.json --frames 300
+target/play/oxel-lab --film target/captures/film
+target/play/oxel-lab --film target/captures/film --effect dust,mist --moves turn,orbit --pace walk --rate 240
+target/play/oxel-lab --film target/captures/film --alive
+target/play/oxel-lab --film target/captures/film --effect ground --moves glide --length 240 --rays
+target/play/oxel-lab --film target/captures/film --headless --script drive.json --frames 300
 ```
 
 Each effect has a place of its own: dust, mist and powder are trails behind two tyres, drops and stones thin curtains in the air, and ground, snow-cover and water are places on the maps. waterline and under-water stand in the harbour of the lake with the eye at the surface and 0.8 m below it, and add a movement, dive, straight down through it. `--above-water -0.3` puts the eye of any film at that height over the water, and `--whole` saves every frame whole besides the sheets, as it comes. These clouds are made by hand, so the number says how they are drawn, whatever the tyres throw. With `--headless` the film is of whatever is in view where the replay ends, and nothing moves in it but the camera.

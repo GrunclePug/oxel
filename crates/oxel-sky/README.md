@@ -35,4 +35,4 @@ Atmospheres, sunlight and sky scattering, ground-air heat and snow exchange, nea
 ## Dependencies and data
 
 - Workspace crates: `oxel-systems` (`Air`, `Field`, `Graph`, `Location`, `Ports`, `Time`, `Keep`/`Tape`) and `oxel-soil` (snow settling, grain growth, opacity, and soil hydraulic laws). External: `rayon`.
-- All measurement tables, generated seasonal states, and literature references are documented in [data/sources.md](data/sources.md).
+- All measurement tables, generated seasonal states, and literature references are documented in [data/SOURCES.md](data/SOURCES.md).

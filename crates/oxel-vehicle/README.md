@@ -39,7 +39,7 @@ assert!(v.velocity[2] > 5.);
 cargo test -p oxel-vehicle
 ```
 
-Integration test targets: `native_banks`, `native_bed`, `native_body`, `native_cargo`, `native_driveline`, `native_envelope`, `native_flight`, `native_grip`, `native_patch`, `native_power`, `native_road`, `native_rut`, `native_sand`, `native_tread`.
+The integration tests are one program, `pickup`, with the parts `banks`, `bed`, `body`, `cargo`, `driveline`, `envelope`, `flight`, `grip`, `patch`, `power`, `road`, `rut`, `sand`, `tread`.
 
 ## Dependencies, data, and limits
 

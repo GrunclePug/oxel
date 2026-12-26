@@ -207,5 +207,5 @@ pub fn folder() -> PathBuf {
             })
         })
         .unwrap_or_else(std::env::temp_dir)
-        .join("terrain")
+        .join("oxel/planets")
 }

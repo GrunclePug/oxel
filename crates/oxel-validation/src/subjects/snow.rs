@@ -5,7 +5,7 @@
 //! ([`Sample`]). Where the snow around matters, it asks a small closed box.
 use crate::{Reading, Rig, tick, ticks};
 use oxel_ground::{CELL, Column, Contact, Domain, Geology, Location};
-use oxel_soil::native::snow::Press;
+use oxel_soil::snow::Press;
 
 mod aged;
 mod blown;
@@ -277,7 +277,7 @@ impl Sample {
         1e3 * self.column.snow_swe / self.column.snow_depth
     }
     /// As it is now.
-    fn snow(&self) -> oxel_soil::native::snow::Snow {
+    fn snow(&self) -> oxel_soil::snow::Snow {
         self.column.snow(self.seconds)
     }
     /// Press with a piston for a time, take the load off and wait a second.

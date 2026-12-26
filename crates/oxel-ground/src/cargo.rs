@@ -1,7 +1,7 @@
 //! The tyre requests specific masses. Only material actually removed from a
 //! column can leave on a lug. A rejected return remains in the tread.
 use crate::{contact::Coupling, ground::GroundCell};
-use oxel_soil::native::{
+use oxel_soil::{
     BULK_DENSITY, Grain, TreadRelease,
     snow::{ICE, Snow},
 };

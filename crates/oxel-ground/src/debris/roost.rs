@@ -5,7 +5,7 @@
 //! where they go as long as they press on it, and leaves with their speed
 //! where the tyre lifts off the ground.
 use super::{haze::Puff, *};
-use oxel_soil::native::{BULK_DENSITY, throw_of_dice};
+use oxel_soil::{BULK_DENSITY, throw_of_dice};
 use oxel_systems::math::{cross, dot, norm, rotate};
 use oxel_vehicle::{Cargo, rigid::RADIUS};
 

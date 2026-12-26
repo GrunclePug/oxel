@@ -39,4 +39,4 @@ Limits stated in the code: `far::Window` uses a one-way parabolic approximation 
 
 ## Data and sources
 
-See [sources.md](sources.md) for literature citations, `expected.json` validation targets, and the provenance and licences of `data/bar.csv` (MIT, `data/bar.LICENSE`) and `data/shoal.csv` (BSD 2-Clause, `data/shoal.LICENSE`).
+See [data/SOURCES.md](data/SOURCES.md) for literature citations, `data/expected.json` validation targets, and the provenance and licences of `data/bar.csv` (MIT, `data/bar.LICENSE`) and `data/shoal.csv` (BSD 2-Clause, `data/shoal.LICENSE`).

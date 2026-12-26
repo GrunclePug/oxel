@@ -1,7 +1,7 @@
 //! What a jet of gas tears off the ground, on its way into the air, and how a
 //! heavy cloud of it comes down again.
 use super::{haze::Puff, *};
-use oxel_soil::native::{BULK_DENSITY, throw_of_dice};
+use oxel_soil::{BULK_DENSITY, throw_of_dice};
 use oxel_systems::math::{Vec3, norm};
 use oxel_vehicle::Cargo;
 

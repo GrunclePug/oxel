@@ -1,5 +1,5 @@
 //! Finds the four numbers of the root law from the targets marked "fit" in
-//! `expected.json`: `cargo run --release -p oxel-plants --example fit`. Copy
+//! `data/expected.json`: `cargo run --release -p oxel-plants --example fit`. Copy
 //! the result into `roots::LAW`.
 use oxel_plants::{
     roots::*,

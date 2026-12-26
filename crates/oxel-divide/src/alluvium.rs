@@ -8,7 +8,7 @@ use super::{
     survey,
 };
 use oxel_ground::{CELL, GroundCell};
-use oxel_soil::native::{Layer, grading};
+use oxel_soil::{Layer, grading};
 
 /// Anderson Creek, regular gage, May 23 2014. Metres leftward from the
 /// right edge of water and measured depth below the local free surface.

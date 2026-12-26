@@ -35,14 +35,14 @@ assert!(lies.links[0].put([0., 6., 0.].into()).x > 5.);
 ## Running tests and examples
 
 - Tests: `cargo test -p oxel-plants` (unit tests plus `forest`, `moves`, and `water` integration tests).
-- Fit root-law constants to `expected.json`: `cargo run --release -p oxel-plants --example fit`.
-- Render software overview sheets (produces `shapes.png`): `cargo run --release -p oxel-plants --example picture -- <dir>`.
+- Fit root-law constants to `data/expected.json`: `cargo run --release -p oxel-plants --example fit`.
+- Render software overview sheets (produces `shapes.png`): `cargo run --release -p oxel-plants --example picture -- target/captures/plants`.
 - Validation rigs: `cargo run --release -p oxel-validation -- plants`.
 - Standalone shape baker (`bake/`, excluded from the root workspace): run `bake/fetch.sh`, then `cargo run --release` in `crates/oxel-plants/bake/`.
 
 ## Dependencies, limits, and data
 
-Needs `oxel-ground` (`Domain`, `Land`, `Location`, `Clod`, `Contact`), `oxel-soil` (`native` soil profiles and bearing plates), `oxel-systems` (graph ports, air field, bodies, pushes, the `Ground` trait), and `oxel-vehicle` (reference pickup hull), plus `glam` and `rayon`.
+Needs `oxel-ground` (`Domain`, `Land`, `Location`, `Clod`, `Contact`), `oxel-soil` (soil profiles and bearing plates), `oxel-systems` (graph ports, air field, bodies, pushes, the `Ground` trait), and `oxel-vehicle` (reference pickup hull), plus `glam` and `rayon`.
 
 Limits stated in the code: `Forest` state cannot be saved yet (`Keep::keep` refuses); `Moving` is capped at 12 links; peat soil is unmodelled; palm roots/drag, dead-wood rot rate, limb hooking/damping, and root-clod shedding rates are estimates; `water::sinks_after` does not apply to twigs below 0.1 m diameter.
 

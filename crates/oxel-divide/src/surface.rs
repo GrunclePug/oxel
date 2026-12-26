@@ -40,7 +40,7 @@ impl Surface {
         self.survey(ax, az, x, z).0
     }
 
-    /// The native bed retains its structural fabric when its cover moves.
+    /// The bed retains its structural fabric when its cover moves.
     /// Return it alongside the stable 12-channel sampling ABI.
     pub(crate) fn survey(self, ax: i128, az: i128, x: f64, z: f64) -> (Sample, [f64; 2]) {
         let p = Point::new(ax, az, x, z);

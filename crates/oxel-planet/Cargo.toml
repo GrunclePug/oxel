@@ -15,7 +15,6 @@ half.workspace = true
 rayon.workspace = true
 oxel-ground.workspace = true
 oxel-space.workspace = true
-oxel-systems.workspace = true
 
 [dev-dependencies]
 image.workspace = true

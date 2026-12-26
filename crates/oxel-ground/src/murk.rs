@@ -16,7 +16,7 @@ use crate::{
     ground::mineral,
 };
 use oxel_hydro::{DIAMETER, GRAIN_KG_M3, bubble, grading, picked_up, sinks, speed_on_bed};
-use oxel_soil::native::{BULK_DENSITY, throw_of_dice};
+use oxel_soil::{BULK_DENSITY, throw_of_dice};
 use oxel_systems::ground::Immersion;
 use oxel_systems::math::{Vec3, add, cross, norm, scale, sub};
 use std::f64::consts::{PI, TAU};

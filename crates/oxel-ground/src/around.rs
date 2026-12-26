@@ -6,7 +6,7 @@ use crate::{
     pressure::{self, Afloat, Floats},
     swell::Wave,
 };
-use oxel_soil::native::{Plate, THROWS};
+use oxel_soil::{Plate, THROWS};
 
 /// Points along each side of a [`Land::floor`]. The last ones belong to the
 /// next tile.

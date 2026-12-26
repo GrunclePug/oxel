@@ -37,7 +37,7 @@ use crate::{
     contact::Coupling,
     ground::GroundCell,
 };
-use oxel_soil::native::{BULK_DENSITY, Layer, TreadRelease, snow::Snow, throw_of_dice};
+use oxel_soil::{BULK_DENSITY, Layer, TreadRelease, snow::Snow, throw_of_dice};
 use std::{collections::BTreeSet, f64::consts::PI};
 
 #[derive(Clone, Copy)]

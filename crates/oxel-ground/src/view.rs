@@ -22,7 +22,7 @@ use crate::{
     ground::{GroundCell, distribute, packed, saturate},
     projection::{Cover, Optics},
 };
-use oxel_soil::native::Layer;
+use oxel_soil::Layer;
 type Water = oxel_hydro::Cell<16>;
 use oxel_systems::math::{cross, unit_or};
 

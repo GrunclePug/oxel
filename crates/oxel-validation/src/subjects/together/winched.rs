@@ -87,7 +87,7 @@ fn dragged() -> Lines {
     let clod: f64 = {
         let c = winch.forest.carried(&world);
         c.iter()
-            .zip(oxel_soil::native::BULK_DENSITY)
+            .zip(oxel_soil::BULK_DENSITY)
             .map(|(v, rho)| v * rho)
             .sum::<f64>()
             + 1e3 * c[4]

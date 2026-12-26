@@ -2,6 +2,7 @@
 //! `cargo run --release -p oxel-ground --example drive_bench [surface filter | behave]`
 //! Runs one world at a time. Keep a memory cap on long runs, e.g.
 //! `systemd-run --user --scope -p MemoryMax=4G -p MemorySwapMax=0 <bench>`.
+use oxel_ground::systems::math::dot;
 use oxel_ground::{Controls, Domain, Location, Material, TestBed, TyreKind};
 
 const DT: f64 = 1. / 60.;
@@ -88,9 +89,6 @@ fn up(q: [f64; 4]) -> [f64; 3] {
         1. - 2. * (x * x + z * z),
         2. * (y * z + w * x),
     ]
-}
-fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 fn pos(d: &Domain) -> [f64; 3] {
     d.pose().position.relative_to(Location::ZERO)

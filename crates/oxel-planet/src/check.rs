@@ -1,5 +1,5 @@
 //! Proofs that rivers and ground are the same whoever asks first, the cost of
-//! each step, and the comparison with `expected.json`.
+//! each step, and the comparison with `data/expected.json`.
 use crate::fine::{LAST, Patch, Spot};
 use crate::globe::*;
 use crate::noise::{hash, unit};

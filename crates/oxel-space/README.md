@@ -33,7 +33,7 @@ Depends on `oxel-systems` (clock, locations, `Air`, `Body`, `tumble`, `ground`),
 
 ## Data and sources
 
-Initial solar-system states (2026-01-01 00:00) and `GM` constants in `src/sky.rs` come from JPL Horizons DE441/DE440 and IAU rotational elements. DOP853 coefficients in `src/dop853.rs` are from SciPy (BSD-3-Clause, notice in [LICENSE-SCIPY.txt](LICENSE-SCIPY.txt), after Hairer, Norsett, and Wanner). Validation targets are listed in [expected.json](expected.json), their sources in [sources.md](sources.md).
+Initial solar-system states (2026-01-01 00:00) and `GM` constants in `src/sky.rs` come from JPL Horizons DE441/DE440 and IAU rotational elements. DOP853 coefficients in `src/dop853.rs` are from SciPy (BSD-3-Clause, notice in [LICENSE-SCIPY.txt](LICENSE-SCIPY.txt), after Hairer, Norsett, and Wanner). Validation targets are listed in [data/expected.json](data/expected.json), their sources in [data/SOURCES.md](data/SOURCES.md).
 
 ## Limits
 

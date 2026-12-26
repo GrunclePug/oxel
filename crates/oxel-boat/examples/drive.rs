@@ -1,6 +1,6 @@
 //! The boat drives over a lake and stirs it, without a picture of the world.
 //!
-//! `cargo run --release -p oxel-boat --example drive -- depth=2 time=6 log=0.25 out=captures/race`
+//! `cargo run --release -p oxel-boat --example drive -- depth=2 time=6 log=0.25 out=target/captures/race`
 use oxel_boat::{Boat, Controls, race::Racing};
 use oxel_ground::{Column, Controls as Pedals, Domain, Location};
 use oxel_whitewater::{AROUND, PARTS, churn::ACROSS};

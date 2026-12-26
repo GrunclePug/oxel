@@ -10,7 +10,7 @@ use crate::{
     atlas::{Atlas, Key},
     view::Look,
 };
-use oxel_soil::native::snow::opacity;
+use oxel_soil::snow::opacity;
 
 #[inline]
 pub(crate) fn point(swe: f64) -> [f32; 2] {
@@ -464,7 +464,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "Release benchmark of covered mesh at native radius 1800m and L3..L6 quadrature error"]
+    #[ignore = "Release benchmark of covered mesh at a radius of 1800m and L3..L6 quadrature error"]
     fn bench_cover_r1800_and_quadrature() {
         use std::time::Instant;
         for (name, ticks, long, radius) in [
@@ -707,7 +707,7 @@ mod projection_tests {
 
     #[test]
     fn sand_on_rock_and_gravel_under_ice_cross_the_entire_first_grid_morph() {
-        // Both the compact and the native High clipmaps.
+        // Both the compact and the High clipmaps.
         for (detail, start, width, travel) in [(0, 21.5, 5., 14.), (1, 22.5, 8., 16.)] {
             for ice in [false, true] {
                 let mut w = crate::divide::open(Scenario::Rollover, 42);
@@ -719,7 +719,7 @@ mod projection_tests {
                 };
                 let op = -(-h * rho * 1.5_f64 / (2648.572459187976 * 0.004)).exp_m1();
                 let swe = 0.000917;
-                let alpha = oxel_soil::native::snow::opacity(swe);
+                let alpha = oxel_soil::snow::opacity(swe);
                 let op = if ice { op * (1. - alpha) } else { op };
                 let n = (2 * half + 1) as f64;
                 let member = |i: i128, j: i128| i == col && j.abs() <= half;
@@ -908,7 +908,7 @@ mod projection_tests {
             let v = vertex(&mesh, 0, 0);
             let rho = if lane == 0 { 1680. } else { 1590. };
             let a = -(-depth * rho * 1.5 / (2648.572459187976 * 0.004)).exp_m1();
-            let s = oxel_soil::native::snow::opacity(swe);
+            let s = oxel_soil::snow::opacity(swe);
             let expected = 0.5 * a * if mask & 1 == 0 { 1. } else { 1. - s };
             let optical = s * if mask == 3 { 1. } else { 0.5 };
             let seen = v.material[lane] as f64;

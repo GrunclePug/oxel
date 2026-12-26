@@ -27,7 +27,7 @@ cargo run --release -p oxel-planet --example play -- bay 20
 cargo run --release -p oxel-planet --example bits
 ```
 
-Unit tests live in `keep`, `land`, `law`, `places`, and `sphere`. `pictures` writes PNGs to `captures/world` (`globe`, `sites`, `above`, `from`, `moon`).
+Unit tests live in `keep`, `land`, `law`, `places`, and `sphere`. `pictures` writes PNGs to `target/captures/world` (`globe`, `sites`, `above`, `from`, `moon`).
 
 ## Workspace dependencies
 
@@ -35,10 +35,10 @@ Depends on `oxel-ground` (`Column`, `Location`, `CELL`), `oxel-space` (`Relief`,
 
 ## Data and sources
 
-Reference Earth measurements in [data/expected.json](data/expected.json) and all dataset licences and literature citations are documented in [SOURCES.md](SOURCES.md).
+Reference Earth measurements in [data/expected.json](data/expected.json) and all dataset licences and literature citations are documented in [data/SOURCES.md](data/SOURCES.md).
 
 ## Limits
 
 - Building a level-10 globe for a new seed takes minutes on the first run and writes ~230 MB to the user cache folder (`store::folder()`).
 - `Land` uses a spherical planet (`RADIUS`, zero flattening).
-- As noted in [SOURCES.md](SOURCES.md), the GDH1 sea-floor and lunar crater parameters were taken from secondary/memory references rather than primary papers read in full.
+- As noted in [data/SOURCES.md](data/SOURCES.md), the GDH1 sea-floor and lunar crater parameters were taken from secondary/memory references rather than primary papers read in full.

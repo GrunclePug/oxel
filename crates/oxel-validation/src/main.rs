@@ -1,7 +1,7 @@
 //! `oxel-validation [part of a name]... [--slow] [--list] [--step 1/144] [--steps]`
 //!
 //! Runs the rigs side by side and prints the scoreboard. Curves go to
-//! `captures/rigs/<rig>-<curve>.csv`. Ends with 1 when a rig fails.
+//! `target/captures/rigs/<rig>-<curve>.csv`. Ends with 1 when a rig fails.
 //!
 //! `--step` gives all worlds and laws another tick than 1/60 s. `--steps` runs
 //! everything at each of several ticks and prints how far each reading moves. A
@@ -56,7 +56,7 @@ fn main() -> std::process::ExitCode {
         return 0.into();
     }
     let reports = side_by_side(&picked, |_| ());
-    let folder = std::path::Path::new("captures/rigs");
+    let folder = std::path::Path::new("target/captures/rigs");
     let (mut good, mut hits, mut gaps, mut total) = (0, 0, 0, 0);
     for report in &reports {
         print!("{report}");

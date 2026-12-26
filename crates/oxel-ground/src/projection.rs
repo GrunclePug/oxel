@@ -8,7 +8,7 @@ use crate::{
     ground::GroundCell,
     view::Look,
 };
-use oxel_soil::native::{
+use oxel_soil::{
     BULK_DENSITY,
     measured::{DIAMETER_M, QUARTZ_DENSITY},
 };
@@ -170,7 +170,7 @@ impl<'a> Look<'a> {
         // The uncovered mineral area depends on the coexistence of
         // snow and minerals at the same column. Keep the product inside
         // both the horizontal integral and the subsequent geomorph.
-        let opacity = oxel_soil::native::snow::opacity;
+        let opacity = oxel_soil::snow::opacity;
         let mut snow_area = 0.;
         let mut reflected = 0.;
         if l == 0 {

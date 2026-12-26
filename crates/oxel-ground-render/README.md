@@ -23,7 +23,7 @@
 ```sh
 cargo test -p oxel-ground-render
 cargo run --release -p oxel-ground-render --example island -- island.png
-cargo run --release -p oxel-ground-render --example prints -- captures/prints
+cargo run --release -p oxel-ground-render --example prints -- target/captures/prints
 ```
 
 GPU tests in `tests/draw.rs`, `tests/crowd.rs`, and `src/haze/` skip when no compatible adapter is present.

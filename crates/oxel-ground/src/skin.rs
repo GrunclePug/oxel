@@ -1,7 +1,7 @@
 //! The ground as a [`Medium`]: anything with a skin digs, ploughs, sinks and gets
 //! stuck in it, whatever it is.
 //!
-//! How hard the soil holds is [`plough`](oxel_soil::native::plough). Here is
+//! How hard the soil holds is [`plough`](oxel_soil::plough). Here is
 //! what that needs from the columns, and what the shape does to them:
 //!
 //! - **Surface.** The columns under a body end at its underside, so they do not
@@ -19,7 +19,7 @@ use crate::{
     contact::Coupling,
     edit::Taken,
 };
-use oxel_soil::native::{
+use oxel_soil::{
     G, Grain, Strata, TreadRelease,
     plough::{Bearing, Grip, Hold, Reach, Touch},
     snow::Snow,

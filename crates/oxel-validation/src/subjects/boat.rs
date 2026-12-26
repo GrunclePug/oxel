@@ -1,5 +1,5 @@
 //! Blades, rudders, hulls and wakes against tanks, sea trials and gauges. The
-//! targets live in `crates/oxel-boat/expected.json`, and `crates/oxel-boat/sources.md`
+//! targets live in `crates/oxel-boat/data/expected.json`, and `crates/oxel-boat/data/SOURCES.md`
 //! says what was read of each source.
 use crate::{Bench, Rig, Targets};
 use std::sync::LazyLock;
@@ -15,7 +15,7 @@ pub(super) use props::vp1304;
 type Rows = Vec<(String, f64)>;
 
 static TARGETS: LazyLock<Targets> =
-    LazyLock::new(|| Targets::read(include_str!("../../../oxel-boat/expected.json")));
+    LazyLock::new(|| Targets::read(include_str!("../../../oxel-boat/data/expected.json")));
 
 /// Numbers that the model misses.
 const GAPS: &[&str] = &[

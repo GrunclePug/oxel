@@ -14,7 +14,6 @@ rayon.workspace = true
 oxel-ground.workspace = true
 oxel-soil.workspace = true
 oxel-systems.workspace = true
-oxel-vehicle.workspace = true
 
 [dev-dependencies]
 image.workspace = true

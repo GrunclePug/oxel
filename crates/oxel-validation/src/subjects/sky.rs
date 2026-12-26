@@ -1,5 +1,5 @@
 //! The sky against its measurements. Numbers and sources are in
-//! `crates/oxel-sky/expected.json`, tables in `crates/oxel-sky/data`.
+//! `crates/oxel-sky/data/expected.json`, tables in `crates/oxel-sky/data`.
 use crate::{Rig, Targets};
 use std::sync::LazyLock;
 
@@ -14,7 +14,7 @@ mod weather;
 mod winter;
 
 static TARGETS: LazyLock<Targets> =
-    LazyLock::new(|| Targets::read(include_str!("../../../oxel-sky/expected.json")));
+    LazyLock::new(|| Targets::read(include_str!("../../../oxel-sky/data/expected.json")));
 
 pub const RIGS: &[Rig] = &[
     air::EARTH,
@@ -55,7 +55,7 @@ pub const RIGS: &[Rig] = &[
 mod tests {
     use super::*;
 
-    /// Targets in `crates/oxel-sky/expected.json` that no rig reads yet, by the start of their id.
+    /// Targets in `crates/oxel-sky/data/expected.json` that no rig reads yet, by the start of their id.
     const LATER: [(&str, &str); 6] = [
         (
             "t-",

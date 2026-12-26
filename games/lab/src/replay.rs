@@ -1,4 +1,4 @@
-//! Timed native replays measure a completed GPU submission for each input tick.
+//! Timed replays measure a completed GPU submission for each input tick.
 //! PNG and trace IO are outside the measured frame.
 use crate::{
     display::Display,

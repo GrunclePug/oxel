@@ -1,6 +1,6 @@
 //! The snow of a column under loads and over time. The laws are in `oxel-soil`.
 use crate::{Column, Exchange, Forcing, WATER_DENSITY, column::HEAT_ICE};
-use oxel_soil::native::snow::{self, GRAIN_M, Press, Snow};
+use oxel_soil::snow::{self, GRAIN_M, Press, Snow};
 
 const FUSION: f64 = 334_000.;
 /// Water by volume that snow keeps when it has drained for hours. Snow of 235, 400 and

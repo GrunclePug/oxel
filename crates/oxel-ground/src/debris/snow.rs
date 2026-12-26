@@ -1,6 +1,6 @@
 //! Snow thrown off a tyre: lumps of pressed snow and the powder around them.
 use super::{haze::Puff, *};
-use oxel_soil::native::{air_drag_rate, shards, snow, throw_of_dice};
+use oxel_soil::{air_drag_rate, shards, snow, throw_of_dice};
 use oxel_systems::math::{Vec3, cross, dot, norm};
 use oxel_vehicle::Cargo;
 

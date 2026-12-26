@@ -22,7 +22,7 @@ Each `Rig` (under `src/subjects/`, covering 35 subjects across boats, rigid bodi
 
 - All non-slow rigs as individual tests (via `libtest-mimic`): `cargo test --release -p oxel-validation --test rigs` (append `-- --ignored` for slow rigs, or `-- <filter>` to select by name).
 - Unit tests (`steps`, `targets`, and target coverage): `cargo test -p oxel-validation --lib`
-- CLI scoreboard and curve export to `captures/rigs/<rig>-<curve>.csv`: `cargo run --release -p oxel-validation -- [filter] [--slow] [--list] [--step 1/144] [--steps]`
+- CLI scoreboard and curve export to `target/captures/rigs/<rig>-<curve>.csv`: `cargo run --release -p oxel-validation -- [filter] [--slow] [--list] [--step 1/144] [--steps]`
 - Wheel soil-bin diagnostic printout: `cargo run --release -p oxel-validation --example spin -- <snow|sand|dirt|mud|gravel|all> [speed] [slip] [seconds] [load]`
 
 ## Dependencies and Data

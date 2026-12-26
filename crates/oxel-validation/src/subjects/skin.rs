@@ -4,7 +4,7 @@
 //! Most ask the law for a face alone, in ground as strong as the paper says it
 //! was. Those at the end run in the engine, with heaps and furrows.
 use crate::{Bench, Rig};
-use oxel_soil::native::{
+use oxel_soil::{
     G, Soil,
     plough::{Bearing, Grip, Hold, Reach, Touch},
 };

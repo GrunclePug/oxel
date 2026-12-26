@@ -2,7 +2,7 @@
 use super::{CELLS, FRESH, MATERIAL, Plate, Snow, TYRES, known, taken};
 use crate::{Bench, tick, ticks};
 use oxel_ground::Location;
-use oxel_soil::native::snow::{broken, grown};
+use oxel_soil::snow::{broken, grown};
 use oxel_systems::ground::{Ground, Surface};
 use oxel_vehicle::{Controls, Road, Vehicle};
 
@@ -369,7 +369,7 @@ pub fn rolling_resistance(bench: &mut Bench) {
 }
 
 /// A level field that gives way under a tyre like the snow of the engine.
-struct Level(oxel_soil::native::snow::Snow);
+struct Level(oxel_soil::snow::Snow);
 
 impl Ground for Level {
     fn sample(&self, _: f64, _: f64) -> Surface {

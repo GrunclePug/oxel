@@ -21,7 +21,7 @@ Shallow-water flow, per-column hydrology, rigid-body immersion, tyre splash and 
 
 ## Tests
 
-Run all unit and integration tests with `cargo test -p oxel-hydro`, or target a suite by name (`column`, `contact`, `extremes`, `face`, `flight`, `flow`, `impact`, `mixing`, `press`, `scour`), e.g. `cargo test -p oxel-hydro --test flow`.
+Run all unit and integration tests with `cargo test -p oxel-hydro`, or name a part of them (`column`, `contact`, `extremes`, `face`, `flight`, `flow`, `impact`, `mixing`, `press`, `scour`), e.g. `cargo test -p oxel-hydro --test water flow::`.
 
 ## Dependencies and data
 

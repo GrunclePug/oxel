@@ -71,7 +71,7 @@ impl Land {
         self.0.map.look(at)
     }
     /// As [`Domain::soil_at`](crate::Domain::soil_at).
-    pub fn soil_at(&self, at: Location) -> oxel_soil::native::Profile {
+    pub fn soil_at(&self, at: Location) -> oxel_soil::Profile {
         self.0.map.full(at.cell).profile()
     }
     /// Meet the ground and the water around a place, as a [`Guest`] does: in

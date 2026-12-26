@@ -1,5 +1,5 @@
 //! `trace [scene]...`: somebody does something on a simple ground. Writes a table
-//! of what the body does and a strip of stick figures to `captures/walker`.
+//! of what the body does and a strip of stick figures to `target/captures/walker`.
 use oxel_ground::{Column, Domain, Location};
 use oxel_walker::{Intent, Person, Shown, skeleton::Joint::*};
 use std::fmt::Write;
@@ -205,8 +205,8 @@ fn trace(scene: String, seconds: f64) {
         .map(|k| b.feet[k] + b.water[k] + b.wind[k] + b.weight[k] - who.mass() * who.velocity()[k])
         .collect();
     writeln!(table, "momentum left over {sum:?}").expect("a string takes any text");
-    std::fs::create_dir_all("captures/walker").expect("make captures/walker");
-    let file = format!("captures/walker/{scene}.svg");
+    std::fs::create_dir_all("target/captures/walker").expect("make target/captures/walker");
+    let file = format!("target/captures/walker/{scene}.svg");
     let rows = ticks / every / 24 + 1;
     let long = 34. * 24. + 60. + 100. * who.at().relative_to(Location::ZERO)[2].max(1.);
     std::fs::write(&file, format!(r##"<svg xmlns="http://www.w3.org/2000/svg" width="{long:.0}" height="{}"><rect width="100%" height="100%" fill="#fff"/>{svg}</svg>"##, 260 * rows + 60)).expect("write the strip");

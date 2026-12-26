@@ -2552,7 +2552,6 @@ dependencies = [
  "image",
  "oxel-ground",
  "oxel-space",
- "oxel-systems",
  "rayon",
 ]
 
@@ -2565,7 +2564,6 @@ dependencies = [
  "oxel-ground",
  "oxel-soil",
  "oxel-systems",
- "oxel-vehicle",
  "rayon",
 ]
 

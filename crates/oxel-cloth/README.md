@@ -39,4 +39,4 @@ Standalone simulation (`Cloth`, `Weave`, `Sheet`, `Fabric`, `Net`, `Solid`) depe
 
 ## Data and sources
 
-Material constants, aerodynamic laws, and reference targets (`expected.json`) come from published textile, aerodynamics, and rope data documented in [sources.md](sources.md).
+Material constants, aerodynamic laws, and reference targets (`data/expected.json`) come from published textile, aerodynamics, and rope data documented in [data/SOURCES.md](data/SOURCES.md).

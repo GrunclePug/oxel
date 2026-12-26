@@ -1,5 +1,5 @@
 //! Cloth against drape testers, wind tunnels and twisted sheets. The targets
-//! live in `crates/oxel-cloth/expected.json`, and `crates/oxel-cloth/sources.md` says
+//! live in `crates/oxel-cloth/data/expected.json`, and `crates/oxel-cloth/data/SOURCES.md` says
 //! what was read of each source.
 use crate::{Bench, Rig, Targets, tick};
 use glam::{DVec3, Vec3A};
@@ -15,7 +15,7 @@ mod wind;
 type Rows = Vec<(String, f64)>;
 
 static TARGETS: LazyLock<Targets> =
-    LazyLock::new(|| Targets::read(include_str!("../../../oxel-cloth/expected.json")));
+    LazyLock::new(|| Targets::read(include_str!("../../../oxel-cloth/data/expected.json")));
 
 /// Numbers that the model misses. Of drape: too many folds, a knit that
 /// hangs too stiffly and firm cloth that hangs too softly. Of twist: a ribbon buckles

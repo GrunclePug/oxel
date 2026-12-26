@@ -20,7 +20,7 @@ use oxel_burn::{
     scour::{Soil, TAKES, damp, dirt_onset, escapes, follows},
 };
 use oxel_hydro::Spray;
-use oxel_soil::native::{grading, snow::Press};
+use oxel_soil::{grading, snow::Press};
 use oxel_systems::math::{Vec3, add, norm, scale};
 use oxel_systems::{Air, GRAVITY, Io, Linear, Look, Next, Port, Slot, Span, Step, amounts};
 use oxel_vehicle::Cargo;

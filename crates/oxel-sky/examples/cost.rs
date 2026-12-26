@@ -1,4 +1,4 @@
-//! What the sky costs, against the budgets of `expected.json`. Other work on
+//! What the sky costs, against the budgets of `data/expected.json`. Other work on
 //! the machine doubles these times, so they are printed and not tested.
 use oxel_sky::{
     Planet, Profile, Wind,

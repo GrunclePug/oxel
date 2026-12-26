@@ -1,6 +1,6 @@
 //! Pictures of a race from above and from the side, without a renderer.
 //!
-//! `cargo run --release -p oxel-whitewater --example look -- speed=14 time=0.6 out=captures/race`
+//! `cargo run --release -p oxel-whitewater --example look -- speed=14 time=0.6 out=target/captures/race`
 use oxel_boat::{prop::*, race::settled};
 use oxel_whitewater::{carry::AIR, *};
 use std::{f64::consts::TAU, time::Instant};
@@ -15,7 +15,7 @@ fn main() {
         num("time", 0.6),
         num("gas", 0.12),
     );
-    let folder = word("out").unwrap_or("captures/race").to_string();
+    let folder = word("out").unwrap_or("target/captures/race").to_string();
     std::fs::create_dir_all(&folder).expect("make the folder");
     let cell = num("cell", 0.07);
     let depth = num("depth", 0.4);

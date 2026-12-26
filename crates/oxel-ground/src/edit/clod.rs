@@ -4,7 +4,7 @@
 //! edit.
 use super::{Stocks, cells, expel_excess_pores};
 use crate::{Land, Location, TerrainSample, atlas::leaf::Spot, ground::GroundCell};
-use oxel_soil::native::{BULK_DENSITY, Layer};
+use oxel_soil::{BULK_DENSITY, Layer};
 
 /// What is out of the ground, in m³.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -46,7 +46,7 @@ impl Land {
         self.0.map.site.initial(at.cell).surface()
     }
     /// What [`Land::soil_at`] would have said before anything happened there.
-    pub fn virgin_soil(&self, at: Location) -> oxel_soil::native::Profile {
+    pub fn virgin_soil(&self, at: Location) -> oxel_soil::Profile {
         self.0.map.site.initial(at.cell).profile()
     }
     /// Take out a bowl of soil: `depth` in its middle, nothing at `radius`. What

@@ -9,7 +9,7 @@ use crate::{
     species::Tree,
 };
 use oxel_ground::{CELL, Land, Location, TerrainSample};
-use oxel_soil::native::{Plate, grading::surface};
+use oxel_soil::{Plate, grading::surface};
 use std::{cell::RefCell, collections::BTreeMap};
 
 /// Water that is shallower than this wets the ground and carries nothing, m.

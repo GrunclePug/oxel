@@ -9,7 +9,7 @@ use crate::{
     atlas::{Atlas, CellMask, Key, Patch, SIDE, add},
     ground::GroundCell,
 };
-use oxel_soil::native::{self as soil, Grip, Layer, Slice, Strata};
+use oxel_soil::{self as soil, Grip, Layer, Slice, Strata};
 
 /// Columns that a wedge can reach in from its foot, and how far away a foot is
 /// looked for from a column that something happened to.

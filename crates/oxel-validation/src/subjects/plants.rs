@@ -1,6 +1,6 @@
 //! Trees that are pulled, dug at, soaked, blown at and lifted, against the
 //! people who did that. The numbers and their sources stand in
-//! `crates/oxel-plants/expected.json`.
+//! `crates/oxel-plants/data/expected.json`.
 use crate::{Bench, Rig, Targets, tick, ticks};
 use oxel_ground::{Column, Domain, Location, Wind, systems::pieces::Piece};
 use oxel_plants::{
@@ -94,7 +94,7 @@ pub const RIGS: &[Rig] = &[
 ];
 
 static TARGETS: LazyLock<Targets> =
-    LazyLock::new(|| Targets::read(include_str!("../../../oxel-plants/expected.json")));
+    LazyLock::new(|| Targets::read(include_str!("../../../oxel-plants/data/expected.json")));
 
 /// Misses that nobody has closed. They are known, and each is compared all the same.
 const GAPS: &[&str] = &[

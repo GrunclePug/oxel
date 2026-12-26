@@ -132,16 +132,6 @@ const FINE: &[(&str, &str, &str)] = &[
         "self.step += 1",
         "which jets are of one sheet",
     ),
-    (
-        "oxel-boat/src/craft.rs",
-        "self.since += 1",
-        "until the waves have their own clock",
-    ),
-    (
-        "oxel-boat/src/vessel.rs",
-        "self.since += 1",
-        "until the waves have their own clock",
-    ),
 ];
 
 /// The crates that hold laws of the world. The others compare, draw, own the clock, or

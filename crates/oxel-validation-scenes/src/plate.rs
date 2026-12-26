@@ -1,6 +1,6 @@
 //! One column of soil under a plate, without a world around it. For
 //! experiments on how soil carries and shears, at the paper's own plate size.
-use oxel_soil::native::{BULK_DENSITY, Layer, Strength};
+use oxel_soil::{BULK_DENSITY, Layer, Strength};
 
 pub const GRAVEL: usize = 0;
 pub const SAND: usize = 1;

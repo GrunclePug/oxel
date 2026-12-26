@@ -20,7 +20,7 @@ use crate::{
     site::Site,
 };
 use oxel_hydro::{Cell, Column};
-use oxel_soil::native::Layer;
+use oxel_soil::Layer;
 use std::sync::Arc;
 
 const CELLS: usize = crate::atlas::SIDE * crate::atlas::SIDE;

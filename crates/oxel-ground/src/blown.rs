@@ -6,7 +6,7 @@ use crate::{
     cargo::deposit_snow,
     ground::GroundCell,
 };
-use oxel_soil::native::BULK_DENSITY;
+use oxel_soil::BULK_DENSITY;
 use oxel_vehicle::Cargo;
 
 const CELLS: usize = SIDE * SIDE;

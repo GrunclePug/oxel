@@ -81,3 +81,6 @@ jobs:
           tar -xzf nextest.tar.gz -C "$HOME/.cargo/bin" cargo-nextest
       - name: Test
         run: make test-sim ARGS='--partition hash:${{ matrix.part }}/4'
+      - name: Test the examples in the documentation
+        if: matrix.part == 1
+        run: make test-sim-doc

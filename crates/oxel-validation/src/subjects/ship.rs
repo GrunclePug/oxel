@@ -1,6 +1,6 @@
 //! A ship that is flown by the hand of [`Auto`], against what flown ships
 //! needed and what people could land with. The targets live in
-//! `crates/oxel-space/expected.json`.
+//! `crates/oxel-space/data/expected.json`.
 use super::space::TARGETS;
 use crate::{Bench, Rig, tick, ticks};
 use glam::{DQuat, DVec3};

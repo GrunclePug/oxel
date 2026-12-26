@@ -2,22 +2,13 @@
 //! others 1996), treated as a general mesh of polygons, so that no pole and no
 //! edge of the cube needs its own code. Y is the axis, x = 0 degrees of
 //! longitude, and east is towards -z there.
+pub use oxel_systems::math::{cross, dot};
 use rayon::prelude::*;
 use std::collections::HashMap;
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4};
 
 pub type V3 = [f64; 3];
 
-pub fn dot(a: V3, b: V3) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-pub fn cross(a: V3, b: V3) -> V3 {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
 fn sum(a: V3, b: V3, k: f64) -> V3 {
     [a[0] + k * b[0], a[1] + k * b[1], a[2] + k * b[2]]
 }

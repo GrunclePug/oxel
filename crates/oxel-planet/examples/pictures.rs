@@ -7,7 +7,7 @@
 //! pictures from LAT LON HEADING [UP]    what a player sees from UP metres above the ground
 //! ```
 //!
-//! They go to `captures/world`. Light comes from the north-west. A comma
+//! They go to `target/captures/world`. Light comes from the north-west. A comma
 //! between two of them draws both on one planet, which is quicker.
 use glam::{DVec3, dvec2};
 use oxel_planet::{fine, globe::*, land::Land, moon, noise, sites, sphere::*, stats};
@@ -16,7 +16,7 @@ use rayon::prelude::*;
 use std::f64::consts::{PI, TAU};
 use std::path::Path;
 
-const OUT: &str = "captures/world";
+const OUT: &str = "target/captures/world";
 
 fn mix(p: &[(f64, [f64; 3])], x: f64) -> [f64; 3] {
     let k = p.iter().position(|q| x < q.0).unwrap_or(p.len());

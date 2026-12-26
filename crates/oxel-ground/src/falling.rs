@@ -2,7 +2,7 @@
 //! the pickup.
 use crate::{Location, TruckPose};
 use oxel_sky::lately::{Lately, Seen, Tracks};
-use oxel_soil::native::throw_of_dice;
+use oxel_soil::throw_of_dice;
 use oxel_systems::math::rotate;
 use oxel_vehicle::rigid::ROOFS;
 

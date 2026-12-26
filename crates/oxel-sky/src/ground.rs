@@ -7,7 +7,7 @@
 //! is caught up later. Measured: 1 against 300 s (`sky/snow-in-spring-near-and-far`)
 //! and 16 s against steps that grow to 3 hours with their age (`plot.rs`).
 use crate::air::SIGMA;
-use oxel_soil::native::snow::{self, Snow};
+use oxel_soil::snow::{self, Snow};
 
 /// J/kg from ice to water.
 pub const FUSION: f64 = 334e3;

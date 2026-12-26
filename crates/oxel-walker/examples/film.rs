@@ -1,5 +1,5 @@
 //! `film <scene> [frames] [ticks between them] [yaw] [range] [pitch]`: somebody on the
-//! engine's own ground, drawn without a window to `captures/walker/<scene>-<n>.png`.
+//! engine's own ground, drawn without a window to `target/captures/walker/<scene>-<n>.png`.
 use anyhow::{Context, Result};
 use oxel_ground::{Column, Domain, Location, Mesh};
 use oxel_ground_render::{
@@ -87,7 +87,7 @@ fn main() -> Result<()> {
     let water = ["swim", "hurry", "tread", "dive"].contains(&scene.as_str());
     let pitch = number(5, if water { 0.12 } else { 0.22 })?;
     let warm = if water { 900 } else { 200 };
-    std::fs::create_dir_all("captures/walker")?;
+    std::fs::create_dir_all("target/captures/walker")?;
     for tick in 0..warm + frames * every {
         let run = ["run", "moon", "hurry"].contains(&scene.as_str());
         let jump = scene == "jump" && tick + 20 > warm;
@@ -152,7 +152,10 @@ fn main() -> Result<()> {
         let view = image.create_view(&Default::default());
         renderer.draw(&gpu, &mut commands, &view, picture, &mut figure);
         gpu.queue.submit([commands.finish()]);
-        let path = format!("captures/walker/{scene}-{}.png", (tick - warm) / every);
+        let path = format!(
+            "target/captures/walker/{scene}-{}.png",
+            (tick - warm) / every
+        );
         gpu.screenshot(&image)?.save(&path)?;
     }
     Ok(())

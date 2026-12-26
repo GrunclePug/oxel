@@ -7,7 +7,7 @@ use crate::{
 };
 use fluid::Holds;
 use oxel_hydro::{self as water, Forcing};
-use oxel_soil::native::{self as soil, Layer};
+use oxel_soil::{self as soil, Layer};
 use oxel_systems::GRAVITY;
 use std::ops::Range;
 
@@ -1421,7 +1421,7 @@ impl Dynamics {
 /// of them hides bare rock. In deep soil they mix with what lies there, and what
 /// counts is that the ground rises: 0.1 mm is the least that anybody can see.
 fn silted(was: &[f64; 4], now: &[f64; 4]) -> f64 {
-    use oxel_soil::native::measured::DIAMETER_M;
+    use oxel_soil::measured::DIAMETER_M;
     let moved = was.iter().zip(now).map(|(a, b)| (a - b).abs()).sum::<f64>();
     moved / (DIAMETER_M + was.iter().sum::<f64>()).min(0.05)
 }
@@ -1546,7 +1546,7 @@ mod tests {
     use super::*;
     use crate::divide::Scenario;
     use crate::{CELL, site::Site};
-    use oxel_soil::native::Layer;
+    use oxel_soil::Layer;
     #[test]
     fn a_film_and_a_channel_share_a_patch_but_not_an_activation_front() {
         // A channel runs along the lower edge of a wet bench. Both

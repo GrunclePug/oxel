@@ -44,4 +44,4 @@ Limits stated in the code: gearcase oil drag, gear efficiency (0.97), and hub ex
 
 ## Data and sources
 
-See [sources.md](sources.md) for literature citations, licences, and the provenance of every file in `data/` and `expected.json`.
+See [data/SOURCES.md](data/SOURCES.md) for literature citations, licences, and the provenance of every file in `data/` and `data/expected.json`.

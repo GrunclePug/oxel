@@ -1,6 +1,6 @@
 //! Places on real planets, the frames that a ship passes through and its way
 //! between planets, against flown flights and tracked satellites. The targets
-//! live in `crates/oxel-space/expected.json`.
+//! live in `crates/oxel-space/data/expected.json`.
 use crate::{Bench, Rig, Targets, tick, ticks};
 use glam::{DQuat, DVec2, DVec3};
 use oxel_space::{
@@ -82,7 +82,7 @@ pub const RIGS: &[Rig] = &[
 ];
 
 pub(super) static TARGETS: LazyLock<Targets> =
-    LazyLock::new(|| Targets::read(include_str!("../../../oxel-space/expected.json")));
+    LazyLock::new(|| Targets::read(include_str!("../../../oxel-space/data/expected.json")));
 static SKY: LazyLock<Arc<Sky>> = LazyLock::new(|| Arc::new(Sky::solar()));
 const EARTH: usize = 2;
 const MOON: usize = 3;

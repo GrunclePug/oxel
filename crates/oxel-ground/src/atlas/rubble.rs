@@ -1,6 +1,6 @@
 //! The top of a column of soil that has come loose and runs over the rest.
 use super::{CellMask, Patch};
-use oxel_soil::native::{LODGED_M, fade};
+use oxel_soil::{LODGED_M, fade};
 
 /// By column, how much of its top has broken off and not come to lie yet, in m.
 ///

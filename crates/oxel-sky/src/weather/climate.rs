@@ -95,7 +95,7 @@ impl Climate {
         row(i) + (row(i + 1) - row(i)) * (x - i as f64)
     }
 
-    /// What was fitted was fitted to numbers of `expected.json`, in runs of a
+    /// What was fitted was fitted to numbers of `data/expected.json`, in runs of a
     /// season or a year.
     pub fn earth() -> Self {
         Self {

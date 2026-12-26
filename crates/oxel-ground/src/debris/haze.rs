@@ -4,7 +4,7 @@
 //! if wet, dries.
 use super::*;
 use crate::others::Flying;
-use oxel_soil::native::{BULK_DENSITY, throw_of_dice};
+use oxel_soil::{BULK_DENSITY, throw_of_dice};
 use oxel_systems::math::{Vec3, dot, norm, rotate};
 
 /// Drops below this size are followed as mist.

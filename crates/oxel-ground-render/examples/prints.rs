@@ -1,6 +1,6 @@
 //! Tracks of the pickup and what comes over them, as a film.
 //!
-//! `cargo run --release -p oxel-ground-render --example prints -- captures/prints [ground] [frames] [takes] [look.wgsl]`
+//! `cargo run --release -p oxel-ground-render --example prints -- target/captures/prints [ground] [frames] [takes] [look.wgsl]`
 //!
 //! The ground is dirt, sand, mud or snow. The pickup drives a loop and leaves.
 //! A camera follows the bare tracks to where they are far away. Then it glides
@@ -43,7 +43,10 @@ fn ground(
 
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
-    let folder = PathBuf::from(args.next().unwrap_or_else(|| "captures/prints".into()));
+    let folder = PathBuf::from(
+        args.next()
+            .unwrap_or_else(|| "target/captures/prints".into()),
+    );
     let (column, cover) = ground(&args.next().unwrap_or_default());
     let frames: u32 = args.next().map_or(Ok(24), |n| n.parse())?;
     let takes: usize = args.next().map_or(Ok(6), |n| n.parse())?;

@@ -112,7 +112,7 @@ pub struct Options {
     pub width: u32,
     #[arg(long,default_value_t=900,value_parser=clap::value_parser!(u32).range(120..=4320))]
     pub height: u32,
-    /// Run deterministic input and native GPU rendering without a window.
+    /// Run scripted input and GPU rendering without a window.
     #[arg(long)]
     pub headless: bool,
     /// Number of frames, including initial frame zero.

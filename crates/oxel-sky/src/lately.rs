@@ -329,7 +329,7 @@ mod tests {
                 let more = c.ice + c.liquid - had - fell;
                 assert!(more < 0.05, "{more} kg of snow from nowhere: {c:?}");
                 let is = seen(c);
-                let hides = |kg: f64| oxel_soil::native::snow::opacity(0.001 * kg);
+                let hides = |kg: f64| oxel_soil::snow::opacity(0.001 * kg);
                 // Rain has darkened the very top before the soil below is wet, as in
                 // `weathered.wgsl`.
                 let top = 1. - (-8. * today.damp).exp();

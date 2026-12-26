@@ -3,14 +3,13 @@
     uv run --with netCDF4 --with numpy python -I extract.py RAW_FOLDER [RAW_FOLDER ...]
 
 Each raw file is found by name, in any folder below those given. SOURCES says
-where it comes from. us76.csv and hills.csv are typed from scanned pages, so
-this script does not make them, nor earth.csv, winter.csv, winter-seen.csv and
+where it comes from. us76.csv is typed from scanned pages, so this
+script does not make it, nor earth.csv, winter.csv, winter-seen.csv and
 what is in bodies.
 """
 
 import csv
 import io
-import json
 import math
 import statistics as st
 import sys
@@ -27,18 +26,12 @@ NMSU = "https://atmos.nmsu.edu"
 NCEP = "https://downloads.psl.noaa.gov/Datasets/ncep.reanalysis.derived"
 CRN = "https://www.ncei.noaa.gov/pub/data/uscrn/products"
 SOURCES = {
-    "vl1.txt": f"{NMSU}/data_and_services/atmospheres_data/MARS/viking/entry_profiles.html",
-    "vl2.txt": f"{NMSU}/data_and_services/atmospheres_data/MARS/viking/entry_profiles.html",
-    "PHXPROFILES.TAB": f"{NMSU}/PDS/data/PDS4/PHX/ase_bundle/",
     "las_low_atm_state.csv": f"{NMSU}/PDS/data/PDS4/pv_sed_bundle/data_atm_struct/",
     "sas_*_atm_state.csv": f"{NMSU}/PDS/data/PDS4/pv_sed_bundle/data_atm_struct/",
-    "hasi_d.tab": f"{NMSU}/PDS/data/hphasi_0001/DATA/PROFILES/HASI_L4_ATMO_PROFILE_DESCEN.TAB",
-    "hasi_e.tab": f"{NMSU}/PDS/data/hphasi_0001/DATA/PROFILES/HASI_L4_ATMO_PROFILE_ENTRY.TAB",
     "yuma.txt": f"{CRN}/hourly02/2022/CRNH0203-2022-AZ_Yuma_27_ENE.txt",
     "mercury.txt": f"{CRN}/hourly02/2022/CRNH0203-2022-NV_Mercury_3_SSW.txt",
     "bodega.txt": f"{CRN}/hourly02/2022/CRNH0203-2022-CA_Bodega_6_WSW.txt",
     "CRNS0101-05-2022-*.txt": f"{CRN}/subhourly01/2022/",
-    "rems.json": "https://mars.nasa.gov/rss/api/?feed=weather&category=msl&feedtype=json",
     "fog.zip": "https://wgms.ch/downloads/DOI-WGMS-FoG-2026-02-10.zip",
     "air.nc": f"{NCEP}/pressure/air.mon.ltm.1991-2020.nc",
     "hgt.nc": f"{NCEP}/pressure/hgt.mon.ltm.1991-2020.nc",
@@ -47,7 +40,6 @@ SOURCES = {
     "hgtsfc.nc": f"{NCEP}/surface/hgt.sfc.nc",
     "gpcp.nc": "https://downloads.psl.noaa.gov/Datasets/gpcp/precip.mon.ltm.1991-2020.nc",
     "m2.csv": "https://midcdmz.nlr.gov/apps/data_api.pl?site=NWTC&begin=20190101&end=20190131",
-    "leipzig_neutral.txt": "https://zenodo.org/records/4090378",
 }
 
 
@@ -85,13 +77,6 @@ def write(name, comment, header, rows, digits=5):
     print(f"{name}: {len(rows)} rows, {(HERE / name).stat().st_size} bytes")
 
 
-def numbers(line):
-    try:
-        return [float(x) for x in line.replace(";", " ").split()]
-    except ValueError:
-        return []
-
-
 def nearest(rows, key, targets, reach):
     """The row nearest to each target, once, in the order of the targets."""
     out, seen = [], set()
@@ -103,132 +88,7 @@ def nearest(rows, key, targets, reach):
     return out
 
 
-# Mars ---------------------------------------------------------------------
-
-MARS_SPIN = 7.0882e-5  # rad/s
-R_MARS_AIR = 191.18  # J/kg/K, Seiff and Kirk 1977
-# K is cos(latitude) * sin(heading), constant along a great circle. Viking 1:
-# heading 54.17 at 12.68 N. Viking 2: from the published speeds at 244 km, 4612.1
-# against the stars and 4477 against the air. Heading from entry point to landing
-# point gives 0.549.
-VIKING = {
-    "viking1": dict(file="vl1.txt", ground=-1.49, radius=3389.38, lat=17.5, k=0.791),
-    "viking2": dict(file="vl2.txt", ground=-2.45, radius=3381.88, lat=44.0, k=0.560),
-}
-MARS_FACTS = [
-    ("viking1", "entry_mass", 980.9, "kg", "viking-perf table V-13, from pounds; tp1793 uses 980.8"),
-    ("viking2", "entry_mass", 980.4, "kg", "viking-perf table V-13, from pounds"),
-    ("viking1", "diameter", 3.5, "m", "tp1793 figure 2 and edquist06; area 9.62 m2; cone of 70 deg"),
-    ("viking2", "diameter", 3.5, "m", "the same shell"),
-    ("viking1", "drag_coefficient", 1.6, "1", "tp1793, read off figures; 1.55 to 1.65 from 30 to 80 km"),
-    ("viking1", "drag_coefficient_100km", 1.85, "1", "tp1793, read off a figure"),
-    ("viking1", "drag_coefficient_free_molecular", 2.6, "1", "tp1793, read off a figure, 2.5 to 2.7 above 140 km; seiff77 used 2.0"),
-    ("viking1", "lift_over_drag", 0.18, "1", "tp1793, at an angle of attack of -11.1 deg, lift upwards"),
-    ("viking1", "entry_speed_stars", 4609.9, "m/s", "at 244 km, against the stars, 16.99 deg downwards; viking-perf"),
-    ("viking1", "entry_speed_air", 4418, "m/s", "at 244 km, against the air; seiff77"),
-    ("viking2", "entry_speed_stars", 4612.1, "m/s", "at 244 km, against the stars, 17.08 deg downwards; viking-perf"),
-    ("viking2", "entry_speed_air", 4477, "m/s", "at 244 km, against the air; seiff77"),
-    ("viking1", "parachute_height", 5874, "m", "viking-perf table V-5, radar height above ground; seiff77 gives 5800"),
-    ("viking2", "parachute_height", 5860, "m", "viking-perf table V-5; seiff77 gives 5920"),
-    ("viking1", "parachute_speed", 232.6, "m/s", "viking-perf table V-5, against the air, Mach 1.1"),
-    ("viking2", "parachute_speed", 237.1, "m/s", "viking-perf table V-5, against the air, Mach 1.1"),
-    ("viking1", "ground_height", -1490, "m", "seiff77, above the reference ellipsoid, +-240"),
-    ("viking2", "ground_height", -2450, "m", "seiff77, above the reference ellipsoid, +-320"),
-    ("viking1", "latitude", 22.46, "deg", "viking-perf figure 11-3; 1976-07-20, 16:13 local time"),
-    ("viking2", "latitude", 47.96, "deg", "viking-perf figure 11-4; 1976-09-03, 09:49 local time"),
-    ("phoenix", "entry_mass", 572.743, "kg", "phx-report"),
-    ("phoenix", "diameter", 2.65, "m", "phx-report"),
-    ("phoenix", "entry_speed_stars", 5600.34, "m/s", "phx-report table 2, at 145.9 km, 13.01 deg downwards"),
-    ("phoenix", "entry_speed_air", 5516.7, "m/s", "first row of the set, at 145.9 km"),
-    ("phoenix", "parachute_height", 13540, "m", "phx-report table 4, +-380"),
-    ("phoenix", "parachute_speed", 390.9, "m/s", "phx-report table 4, against the air, +-1.5, Mach 1.703"),
-    ("phoenix", "latitude", 68.24, "deg", "phx-report table 5; 2008-05-25, solar longitude 76"),
-    ("all", "gas_constant", R_MARS_AIR, "J/kg/K", "seiff77; molar mass 43.49"),
-]
-# Seiff and Kirk 1977, table 3, Viking 2: height above the ground km, mb, K, kg/m3, extrapolated.
-VIKING2_LOW = [
-    (0.0, 7.820, 225.6, .01813, 1), (0.5, 7.48, 225.1, .01738, 1), (1.0, 7.16, 224.6, .01667, 1),
-    (1.5, 6.853, 224.0, .01600, 0), (2.0, 6.564, 223.6, .01536, 0), (2.5, 6.282, 223.1, .01473, 0),
-    (3.0, 6.015, 222.6, .01413, 0), (3.5, 5.747, 222.1, .01353, 0), (4.0, 5.483, 221.6, .01294, 0),
-    (4.5, 5.222, 221.2, .01235, 1),
-]
-
-
-def air_speed(probe, v, z_km, sin_down):
-    p = VIKING[probe]
-    r = (p["radius"] + z_km - p["ground"]) * 1000
-    u = MARS_SPIN * r * math.cos(math.radians(p["lat"]))
-    level = math.sqrt(1 - sin_down**2)
-    return math.sqrt(v * v + u * u - 2 * v * level * MARS_SPIN * r * p["k"])
-
-
-def viking(probe):
-    p = VIKING[probe]
-    text = find(p["file"]).read_text(errors="replace")
-    # Two numbers of the Viking 2 file are mistyped.
-    lines = text.replace(" ,464815E-05", " .464815E-05").replace(".158953W-04", ".158953E-04").splitlines()
-    data = [(numbers(x), x) for x in lines]
-    fast = [v for v, _ in data if len(v) >= 6 and v[1] > 1100]
-    out = []
-    for i, v in enumerate(fast):
-        a, b = fast[max(0, i - 4)], fast[min(len(fast) - 1, i + 4)]
-        # Rows are 0.5 s apart; the times of Viking 1 are rounded to whole seconds.
-        steps = min(len(fast) - 1, i + 4) - max(0, i - 4)
-        down = (a[2] - b[2]) * 1000 / (steps * 0.5) / v[1]
-        out.append(dict(part="profile", probe=probe, phase="entry", z_ref_km=v[2], t_s=v[0], t_K=v[5], p_Pa=v[4] * 100,
-                        rho_kg_m3=v[3], speed_listed_m_s=v[1], speed_air_m_s=air_speed(probe, v[1], v[2], down), down_m_s=down * v[1]))
-    rows = nearest(out, "z_ref_km", [120 - 1.5 * k for k in range(63)], 0.8)
-    if probe == "viking1":
-        phase = "slowing down"
-        for v, text in data:
-            if "EXTRAPOLATION" in text:
-                phase = "extrapolated"
-            elif "PARACHUTE" in text:
-                phase = "parachute"
-            elif "RETRO" in text:
-                break
-            if phase == "slowing down" and len(v) >= 6 and 100 < v[1] <= 1100:
-                rows.append(dict(part="profile", probe=probe, phase=phase, z_ref_km=v[2], t_s=v[0], t_K=v[5], p_Pa=v[4] * 100,
-                                 rho_kg_m3=v[3], speed_listed_m_s=v[1], speed_air_m_s=v[1]))
-            elif phase == "extrapolated" and len(v) == 4 and v[0] < 10:
-                # The file calls all of these extrapolated. In table 3 of the paper only the ends are.
-                inner = 1.4 < v[0] - p["ground"] < 4.1
-                rows.append(dict(part="profile", probe=probe, phase="parachute" if inner else phase, z_ref_km=v[0], t_K=v[3], p_Pa=v[2] * 100, rho_kg_m3=v[1], note="seiff77 table 3"))
-            elif phase == "parachute" and len(v) >= 5 and v[0] > 1e4:
-                rows.append(dict(part="profile", probe=probe, phase=phase, z_ref_km=v[1], t_s=v[0], t_K=v[4], p_Pa=v[3] * 100, rho_kg_m3=v[2]))
-    else:
-        for z, mb, t, rho, guess in reversed(VIKING2_LOW):
-            rows.append(dict(part="profile", probe=probe, phase="extrapolated" if guess else "parachute",
-                             z_ref_km=z + p["ground"], t_K=t, p_Pa=mb * 100, rho_kg_m3=rho, note="seiff77 table 3"))
-    for r in rows:
-        r["z_km"] = round(r["z_ref_km"] - p["ground"], 3)
-    return rows
-
-
-def phoenix():
-    rows = []
-    cut = lambda s, a, b: float(s[a - 1:b])
-    with open(find("PHXPROFILES.TAB")) as f:
-        for s in f:
-            rho, p, t = cut(s, 517, 528), cut(s, 541, 552), cut(s, 565, 576)
-            if min(rho, p, t) <= 0:
-                continue
-            z = cut(s, 19, 30) / 1000 - 3376.3
-            rows.append(dict(part="profile", probe="phoenix", phase="entry", z_km=round(z, 3), t_s=cut(s, 1, 9), t_K=t, p_Pa=p, rho_kg_m3=rho,
-                             speed_air_m_s=cut(s, 319, 330), axial_coefficient=cut(s, 433, 441)))
-    return nearest(rows, "z_km", [122 - 2 * k for k in range(55)], 0.3)
-
-
-def mars():
-    rows = [dict(part="fact", probe=a, name=b, value=c, unit=d, note=e) for a, b, c, d, e in MARS_FACTS]
-    rows += viking("viking1") + viking("viking2") + phoenix()
-    write("mars.csv", f"Viking 1 and 2 entry profiles, {SOURCES['vl1.txt']}, 1976, with table 3 of Seiff and Kirk 1977 (seiff77, doi:10.1029/JS082i028p04364) near the ground; "
-          f"Phoenix, {SOURCES['PHXPROFILES.TAB']}, 2008, heights in steps of 0.1 km. z_km is above the landing site; z_ref_km above the reference ellipsoid. speed_listed is against the stars above 26 km "
-          "and against the air below; speed_air is calculated here for Viking, +-15 m/s; down is the part of it towards the ground. Sources of facts: viking-perf NASA CR-145148, tp1793 NASA TP-1793, edquist06, phx-report REPORT.PDF of the Phoenix set",
-          "part,probe,phase,z_km,z_ref_km,t_s,t_K,p_Pa,rho_kg_m3,speed_listed_m_s,speed_air_m_s,down_m_s,axial_coefficient,name,value,unit,note", rows, 6)
-
-
-# Venus and Titan ----------------------------------------------------------
+# Venus --------------------------------------------------------------------
 
 def venus():
     rows = []
@@ -258,19 +118,6 @@ def venus():
           "Stated errors of the descent: 0.5 % in pressure and density, 1 K. zeta = p/(rho R T)",
           "part,probe,phase,z_km,t_K,p_Pa,rho_kg_m3,zeta,speed_m_s,t_from,name,value,unit", rows)
 
-
-def titan():
-    m, gas = 28.0, 8314.46
-    entry = [numbers(x) for x in open(find("hasi_e.tab"))]
-    down = [numbers(x) for x in open(find("hasi_d.tab"))]
-    e = [dict(phase="entry", z_km=v[1] / 1000, t_K=v[3], p_Pa=v[2], rho_kg_m3=v[2] * m / gas / v[3], rho_from="calculated") for v in entry if len(v) == 4]
-    d = [dict(phase="descent", z_km=v[1] / 1000, t_K=v[3], p_Pa=v[2], rho_kg_m3=v[4], rho_from="table") for v in down if len(v) == 5]
-    rows = nearest(e, "z_km", list(range(1375, 500, -25)) + list(range(500, 155, -10)), 3) + nearest(d, "z_km", [146 - 2 * k for k in range(73)] + [1, 0.5, 0], 0.5)
-    write("titan.csv", f"Huygens HASI, 14 January 2005, {SOURCES['hasi_d.tab']} and ..._ENTRY.TAB (HP-SSA-HASI-2-3-4-MISSION-V1.1), 2006. The label of the entry table promises a density but the table has none: "
-          "it is p M/(R T) here with M = 28.0. No data from 147 to 157 km", "phase,z_km,t_K,p_Pa,rho_kg_m3,rho_from", rows)
-
-
-# A day on the Earth -------------------------------------------------------
 
 STATIONS = [
     ("yuma", "CRNS0101-05-2022-AZ_Yuma_27_ENE.txt", -7, 189, "desert pavement, by the name of the site: Yuma Proving Ground, Redbluff Pavement"),
@@ -368,49 +215,6 @@ def day():
           "part,station,month,sample,days,hour_mid,t_air_K,sun_W_m2,t_ground_K,rh,t_soil5_K,t_soil10_K,t_soil20_K,t_soil50_K,t_soil100_K,wind_1p5m_m_s,name,value,unit", rows)
 
 
-# A day on Mars and on the Moon ---------------------------------------------
-
-def mars_day():
-    sols = []
-    for r in json.load(open(find("rems.json")))["soles"]:
-        num = lambda k: math.nan if r[k] in ("--", "", None) else float(r[k])
-        sols.append(dict(sol=int(r["sol"]), ls=num("ls"), amin=num("min_temp"), amax=num("max_temp"), gmin=num("min_gts_temp"), gmax=num("max_gts_temp"), p=num("pressure")))
-    sols.sort(key=lambda s: s["sol"])
-    year, last = 31, None
-    for s in sols:
-        if not math.isnan(s["ls"]):
-            if last is not None and s["ls"] < last - 180:
-                year += 1
-            last = s["ls"]
-        s["year"] = year
-    storm = lambda s: s["year"] == 34 and 180 <= s["ls"] < 270
-    rows = []
-    for label, keep in (("all but storm", lambda s: not storm(s)), ("year 32", lambda s: s["year"] == 32), ("storm of year 34", storm)):
-        for ls in range(0, 360, 30):
-            part = [s for s in sols if ls <= s["ls"] < ls + 30 and keep(s)]
-            if len(part) < 10:
-                continue
-            out = dict(body="mars", set=label, ls_from=ls, ls_to=ls + 30)
-            n = 0
-            for col, key, shift in (("t_air_min_K", "amin", 273.15), ("t_air_max_K", "amax", 273.15), ("t_ground_min_K", "gmin", 273.15), ("t_ground_max_K", "gmax", 273.15), ("p_Pa", "p", 0)):
-                v = [s[key] + shift for s in part if not math.isnan(s[key])]
-                n = max(n, len(v))
-                out[col] = st.median(v)
-                if key in ("gmin", "gmax"):
-                    q = st.quantiles(v, n=4)
-                    out[col.replace("_K", "_half_K")] = (q[2] - q[0]) / 2
-            out["sols"] = n
-            rows.append(out)
-    moon = [("noon", 385, "hayne17, equator, albedo 0.12"), ("midnight", 101, "hayne17, equator"), ("before sunrise", 95, "hayne17, equator")]
-    rows += [dict(body="moon", set=a, t_ground_K=b, note=c) for a, b, c in moon]
-    rows += [dict(body="moon", set="mean over the day", t_ground_K=216, note="hayne17, 20 N, at the surface, +-5"),
-             dict(body="moon", set="mean over the day", t_ground_K=256, note="hayne17, 20 N, 1.3 m deep")]
-    write("mars-day.csv", f"Curiosity REMS at Gale crater, 4.6 S, {SOURCES['rems.json']}, 2012 to 2026, medians over sols (a feed for the public, not the archive; ground min and max with half the distance between the quartiles); "
-          "moon: Hayne and others 2017 (hayne17), https://arxiv.org/abs/1711.00977, from Diviner. ls = solar longitude in degrees, 90 = winter in the south",
-          "body,set,ls_from,ls_to,sols,t_air_min_K,t_air_max_K,t_ground_min_K,t_ground_min_half_K,t_ground_max_K,t_ground_max_half_K,p_Pa,t_ground_K,note", rows)
-
-
-# Glaciers and the air around them ------------------------------------------
 
 GLACIERS = [
     ("0", "White"), ("1456", "Kongsvegen"), ("332", "Storglaciaren"), ("90", "Gulkana"), ("317", "Alfotbreen"), ("299", "Grasubreen"), ("205", "South Cascade"),
@@ -569,29 +373,8 @@ def mast():
           "part,hour_mid,z_m,averages,wind_m_s,wind_sd_m_s,over_10m,over_10m_sd,swing,peak_over_mean,t80_minus_t2_K", out, 4)
 
 
-LEIPZIG_FACTS = [
-    ("geostrophic_wind", 17.51, "m/s", "lettau50"),
-    ("ground_stress", 0.531, "Pa", "lettau50, 5.31 dyn/cm2"),
-    ("friction_speed", 0.652, "m/s", "from that stress with 1.25 kg/m3"),
-    ("turning_at_ground", 26.1, "deg", "lettau50, between the wind at the ground and the wind above"),
-    ("coriolis", 1.14e-4, "1/s", "from rho f = 1.425e-7 g/cm3/s in lettau50; its text prints 0.000140"),
-    ("roughness", 0.3, "m", "not in lettau50: from the WEMEP benchmark page"),
-    ("warming_with_height", 3.5, "K/km", "lettau50, potential temperature: the air was slightly stable"),
-    ("ascents", 28, "1", "lettau50, balloons on 20 October 1931, 09:15 to 16:15"),
-]
-
-
-def leipzig():
-    rows = [dict(part="fact", name=a, value=b, unit=c, note=d) for a, b, c, d in LEIPZIG_FACTS]
-    for r in csv.DictReader(open(find("leipzig_neutral.txt"))):
-        z, u, v, k = (float(r[n]) for n in ("Z(m)", "U(m/s)", "V(m/s)", "nu_t(m2/s)"))
-        rows.append(dict(part="profile", z_m=z, u_m_s=u, v_m_s=v, speed_m_s=math.hypot(u, v), turned_deg=math.degrees(math.atan2(v, u)), mixing_m2_s=k))
-    write("leipzig.csv", f"Lettau 1950 (lettau50), A re-examination of the Leipzig wind profile, https://tellusjournal.org/articles/10.3402/tellusa.v2i2.8534, checked against {SOURCES['leipzig_neutral.txt']} (CC BY 4.0). "
-          "u along the wind far above the ground, v across it towards low pressure; turned_deg from the wind above", "part,z_m,u_m_s,v_m_s,speed_m_s,turned_deg,mixing_m2_s,name,value,unit,note", rows)
-
-
 if __name__ == "__main__":
     if len(sys.argv) < 2:
         raise SystemExit(__doc__)
-    for make in (mars, venus, titan, day, mars_day, glaciers, mast, leipzig):
+    for make in (venus, day, glaciers, mast):
         make()

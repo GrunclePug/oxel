@@ -75,13 +75,16 @@ WITHOUT_SIM = $(SIM_CRATES:%=--exclude %)
 ENGINE_TESTS = --workspace --all-features --exclude oxel-demo $(WITHOUT_SIM)
 CLIENT_PACKAGES = package(=oxel-app) | package(=oxel-experimental) | package(=oxel-render) | package(=oxel-tool)
 
-.PHONY: test-sim test-sim-full
+.PHONY: test-sim test-sim-full test-sim-doc
 SIM_TESTS = $(CARGO) nextest run --profile sim --cargo-profile play --locked --no-fail-fast $(SIM_CRATES:%=-p %)
 test-sim: sweep
 	$(SIM_TESTS) $(ARGS)
 
+test-sim-doc: sweep
+	$(CARGO) test --profile play --doc --locked $(patsubst %,-p %,$(filter-out oxel-lab,$(SIM_CRATES)))
+
 # With the tests that take minutes each.
-test-sim-full: sweep
+test-sim-full: sweep test-sim-doc
 	$(SIM_TESTS) --ignore-default-filter $(ARGS)
 
 # Nextest runs each test in its own process. Cargo runs the doctests for each feature set.

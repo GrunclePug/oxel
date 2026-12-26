@@ -1,19 +1,10 @@
 //! What air does to a body at any speed: forces from patches of its skin, and
 //! the heat it takes in.
 use crate::air::Air;
+use oxel_systems::math::{cross, dot};
 use std::f64::consts::PI;
 
 pub type V3 = [f64; 3];
-fn dot(a: V3, b: V3) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-fn cross(a: V3, b: V3) -> V3 {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
 
 /// A piece of skin: middle (m), outward normal, area (m2). The same patches
 /// that feel water and ground.

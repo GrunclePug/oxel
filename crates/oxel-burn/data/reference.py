@@ -1,16 +1,13 @@
 # /// script
 # requires-python = ">=3.12,<3.14"
-# dependencies = ["cea==3.3.4", "cantera==3.2.0", "numpy>=2"]
+# dependencies = ["cea==3.3.4", "numpy>=2"]
 # ///
-"""Writes cea.tsv and cantera.tsv, the numbers that the crate is compared
-with, and species.tsv, the gas data it uses. NASA CEA is
-Apache-2.0, Cantera BSD-3-Clause. Run: uv run reference.py"""
+"""Writes cea.tsv, the numbers that the crate is compared with, and species.tsv,
+the gas data it uses. NASA CEA is Apache-2.0. Run: uv run reference.py"""
 
 import pathlib
-import time
 import urllib.request
 
-import cantera as ct
 import cea
 import numpy as np
 
@@ -66,21 +63,6 @@ def species():
         yield [name, float(head[52:65]), float(head[65:80])] + [atoms.get(e, 0.0) for e in ("C", "H", "O", "N", "AR")] + numbers
 
 
-def cantera():
-    """The same chamber with Cantera, as a second opinion on CEA."""
-    gas = ct.Solution(thermo="ideal-gas", species=[s for s in ct.Species.list_from_file("nasa_gas.yaml") if s.name in GASES])
-    for mr, pc in ((2.5, 1e6), (3.4, 1e7), (3.8, 3e7)):
-        s = rocket("CH4/O2", mr, pc, [40.0])
-        h = float(s.enthalpy[0]) * 1e3
-        start = time.perf_counter()
-        for _ in range(100):
-            gas.TPY = 3000, pc, {"CH4": 1, "O2": mr}
-            gas.equilibrate("TP")
-            gas.HP = h, pc
-            gas.equilibrate("HP")
-        yield ["CH4/O2", mr, pc, s.T[0], gas.T, s.M[0], gas.mean_molecular_weight, (time.perf_counter() - start) / 100 * 1e6]
-
-
 def write(name, head, lines):
     body = "\n".join("\t".join(x if isinstance(x, str) else f"{x:.9g}" for x in line) for line in lines)
     (HERE / name).write_text("# " + "\t".join(head) + "\n" + body + "\n")
@@ -89,4 +71,3 @@ def write(name, head, lines):
 if __name__ == "__main__":
     write("species.tsv", ["name", "g_per_mol", "J_per_mol_298", "C", "H", "O", "N", "Ar", "a1..a7,b1,b2 to 1000 K", "the same to 6000 K"], species())
     write("cea.tsv", "kind pair mr pc_Pa area Tc_K M_g_mol gamma_s cstar isp_vac_m_s isp_m_s pe_Pa Te_K Me H2O CO2 CO H2 OH O2".split(), rows())
-    write("cantera.tsv", "pair mr pc_Pa Tc_cea Tc_cantera M_cea M_cantera us_per_solve".split(), cantera())

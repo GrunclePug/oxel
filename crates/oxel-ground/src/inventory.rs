@@ -1,7 +1,7 @@
 //! A balance relative to the unmodified site. Subtract the initial condition
 //! *on each patch* before summation. Extending the world adds no apparent mass.
 use crate::{Domain, ground::GroundCell};
-use oxel_soil::native::BULK_DENSITY;
+use oxel_soil::BULK_DENSITY;
 
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct Inventory {

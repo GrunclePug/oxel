@@ -16,9 +16,7 @@ use crate::{
 };
 use oxel_burn::blast::Reach;
 use oxel_hydro::{Seam, Sheet, Spray, Wake};
-use oxel_soil::native::{
-    Grain, Ground, TreadRelease, bearing_pressure, collide_all, crush_pressure,
-};
+use oxel_soil::{Grain, Ground, TreadRelease, bearing_pressure, collide_all, crush_pressure};
 use oxel_systems::math::{add, cross, dot, norm, scale, sub};
 use std::f64::consts::PI;
 
@@ -586,7 +584,7 @@ impl Debris {
     pub(crate) fn puff(&mut self, mut origin: Location, kg: f64, diameter: f64, sigma: f64) {
         let at = [0., std::mem::take(&mut origin.local[1]), 0.];
         let id = self.number();
-        let minerals = [0., 0., kg / oxel_soil::native::BULK_DENSITY[2], 0.];
+        let minerals = [0., 0., kg / oxel_soil::BULK_DENSITY[2], 0.];
         self.haze.place(haze::Puff {
             sigma,
             diameter,

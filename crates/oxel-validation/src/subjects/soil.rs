@@ -5,7 +5,7 @@ use crate::{
     tick, ticks,
 };
 use oxel_ground::{Brush, Column, Domain, Location, Material, Tool};
-use oxel_soil::native::{Layer, Load, Profile, plough::Grip};
+use oxel_soil::{Layer, Load, Profile, plough::Grip};
 
 pub const RIGS: &[Rig] = &[
     Rig::new(

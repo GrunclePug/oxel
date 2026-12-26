@@ -12,9 +12,9 @@ use crate::{
     soil::{Below, Ground},
     species::Tree,
 };
-use oxel_soil::native::Plate;
+use oxel_soil::Plate;
 
-/// The numbers fitted to the tests marked "fit" in `expected.json`.
+/// The numbers fitted to the tests marked "fit" in `data/expected.json`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Law {
     /// Cross-section of all roots at the edge of the plate over that of the stem.

@@ -1070,7 +1070,7 @@ fn ground_snow(b: &mut Bench) {
     bed.blow(blower, height);
     bed.run(0.25);
     let did = bed.did();
-    let snow = oxel_soil::native::snow::Snow {
+    let snow = oxel_soil::snow::Snow {
         depth: 0.3,
         swe: 0.045,
         temperature: -10.,

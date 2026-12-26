@@ -1,4 +1,4 @@
-//! One small native pool shared by every Domain in this process, and another
+//! One small pool shared by every Domain in this process, and another
 //! for their meshes. The first one stays on the cores with the largest cache, see
 //! [`oxel_systems::cores`]. The caller retains the serial solver when the platform
 //! cannot create workers.
@@ -27,7 +27,7 @@ fn build(
 
 #[cfg(not(target_arch = "wasm32"))]
 impl crate::Domain {
-    /// Initialize the shared native solver pool before first use. The host
+    /// Initialize the shared solver pool before first use. The host
     /// can request 2 to 8 available threads and set up each worker by index.
     /// A world inside a rayon pool of the host uses these threads as well.
     /// Returns false for invalid sizes, an existing pool or a failed build.

@@ -4,7 +4,7 @@ use crate::shared::Shared;
 use crate::{Material, TerrainSample};
 use oxel_hydro::Column;
 use oxel_hydro::Relief;
-use oxel_soil::native::{Layer, Profile, Strata};
+use oxel_soil::{Layer, Profile, Strata};
 use std::{borrow::Borrow, sync::Arc};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -53,9 +53,7 @@ impl GroundCell {
             wetted: e.wetted(),
             table,
             rock: self.substrate,
-            load: (e.snow_swe + e.snow_liquid + pond)
-                * oxel_hydro::WATER_DENSITY
-                * oxel_soil::native::G,
+            load: (e.snow_swe + e.snow_liquid + pond) * oxel_hydro::WATER_DENSITY * oxel_soil::G,
             ..Profile::new(self.layer)
         }
     }
