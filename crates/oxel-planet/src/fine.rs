@@ -646,8 +646,10 @@ impl Patch {
         } else {
             0.
         };
+        let mut strand = Strand::default();
         if open > 0. {
-            z = shore(z, slope, open);
+            strand = shore(z, slope, open, g, [n[0], n[1], n[3]]);
+            z = strand.z;
         }
         // Rivers bring sand to their mouths.
         let (mut silt, mut washed) = (0f32, open);
@@ -821,6 +823,7 @@ impl Patch {
                 rib,
                 sand,
                 open: washed,
+                stones: strand.stones,
                 silt,
                 bed,
                 near,
@@ -842,37 +845,58 @@ impl Patch {
     }
 }
 
-/// Ground that waves have worked on: a beach of 40 m at 1 in 16, cut into a
-/// steeper coast, with a cliff above it and a platform below.
-fn shore(z: f32, slope: f32, open: f32) -> f32 {
-    const BEACH: f32 = 0.062;
+/// Ground that waves have worked on.
+#[derive(Clone, Copy, Default)]
+struct Strand {
+    z: f32,
+    /// Share of pebbles and cobbles, else sand.
+    stones: f32,
+}
+/// Slope of a beach of fine sand, and of one of pebbles (Bascom 1951).
+const BEACH: [f32; 2] = [0.02, 0.143];
+/// Height of the berm where the highest swash ends, on sand and on pebbles, m. Water runs
+/// up a steep beach farther.
+const BERM: [f32; 2] = [1.5, 2.6];
+
+/// A beach up to its berm, cut into a steeper coast, with a cliff above it and a platform
+/// below. Waves take the sand from a steep coast and leave the stones that fall from it, and
+/// a flat one is all sand. `n` are the noises of 9.5, 4.8 and 1.2 m.
+fn shore(z: f32, slope: f32, open: f32, g: &Ground, n: [f32; 3]) -> Strand {
     let s = slope.max(0.004);
-    let cut = (1. - BEACH / s).max(0.) * open;
-    let top = s * 40.;
-    if z >= 0. {
-        let low = cut
-            * z.min(top)
-            * if z > top {
-                1. - smooth(top, 1.7 * top, z)
-            } else {
-                1.
-            };
-        // A ridge of blown sand behind a flat beach.
-        let ridge = open
-            * 2.2
-            * (1. - smooth(0.05, 0.12, s))
-            * smooth(1.2, 2.4, z)
-            * (1. - smooth(2.4, 4.5, z));
-        z - low + ridge
+    let stones = smooth(0.12, 0.7, s * g.rock.clamp(0.5, 1.5)) * open;
+    let of = |[sand, pebbles]: [f32; 2]| sand + stones * (pebbles - sand);
+    let (beach, berm) = (of(BEACH), of(BERM));
+    let cut = smooth(1., 1.5, s / beach) * open;
+    // Metres from the line of the water, were the slope the same all the way.
+    let x = z / s;
+    if z < 0. {
+        let platform = (beach * x).max(z.max(-6.)).min(0.);
+        let far = 1. - smooth(40., 100., -x);
+        return Strand {
+            z: z + cut * far * (platform - z),
+            stones,
+        };
+    }
+    let crest = berm / beach;
+    let end = crest + 14.;
+    // The berm is highest at its edge and sinks a little towards the land.
+    let flat = if x < crest {
+        beach * x
     } else {
-        let low = cut
-            * z.max(-top)
-            * if z < -top {
-                1. - smooth(-top, -2.5 * top, z)
-            } else {
-                1.
-            };
-        z - low
+        berm - 0.25 * smooth(0., 10., x - crest)
+    };
+    // What fell from the cliff lies at its foot.
+    let foot = smooth(0.35, 0.8, s) * smooth(0.55 * end, end, x) * (1. - smooth(end, 1.5 * end, x));
+    let fallen = foot * open * 1.3 * (0.5 * n[0] + 0.6 * n[1] + 0.5 * n[2]).clamp(0., 1.2);
+    // A ridge of blown sand behind a flat beach.
+    let ridge = open
+        * 2.2
+        * (1. - smooth(0.05, 0.12, s))
+        * smooth(1.2, 2.4, z)
+        * (1. - smooth(2.4, 4.5, z));
+    Strand {
+        z: z + cut * (1. - smooth(end, 1.6 * end, x)) * (flat - z) + fallen + ridge,
+        stones: stones.max(foot * open),
     }
 }
 

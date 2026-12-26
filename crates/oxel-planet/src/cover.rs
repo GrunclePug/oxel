@@ -25,7 +25,8 @@ pub(crate) struct Lie {
     pub sand: f32,
     /// Open to the waves of the sea, 0 to 1.
     pub open: f32,
-    /// Share of the sand that a river has brought to its mouth.
+    /// Share of pebbles on a beach, and of the sand that a river has brought to its mouth.
+    pub stones: f32,
     pub silt: f32,
     pub bed: Option<Bed>,
     /// 1 in a river, 0 where it shapes the land no more.
@@ -209,6 +210,7 @@ pub(crate) fn lay(g: &Ground, l: &Lie) -> (Column, f32) {
         rib,
         sand,
         open,
+        stones,
         silt,
         bed,
         near,
@@ -278,8 +280,8 @@ pub(crate) fn lay(g: &Ground, l: &Lie) -> (Column, f32) {
             calm * (1. - silt) * grown,
         );
         let add = [
-            0.,
-            t * sandy * (1. - 0.6 * deep),
+            t * sandy * stones,
+            t * sandy * (1. - stones) * (1. - 0.6 * deep),
             0.,
             t * (calm + 0.6 * deep * open),
         ];
