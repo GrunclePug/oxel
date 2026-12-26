@@ -38,7 +38,7 @@ pub fn body() -> Result<(Shape, usize)> {
     let shape = Shape {
         corners: corners.collect(),
         indices,
-        lid: false,
+        ..Shape::default()
     };
     Ok((shape, windows))
 }

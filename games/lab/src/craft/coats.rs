@@ -23,11 +23,14 @@ pub struct Cut {
     /// Tells shapes apart.
     mark: u64,
 }
-/// Texels for one shape, and the least and the greatest width of one, cm.
-const TEXELS: u32 = 40_000;
-const PITCH: [u32; 2] = [1, 8];
+/// Texels for one shape and for all of a craft, and the least and the greatest width of
+/// one, cm.
+const TEXELS: [u32; 2] = [40_000, 150_000];
+const PITCH: [u32; 2] = [1, 32];
 /// The same on the body of the pickup, which one looks at most.
 const BODY: u32 = 2;
+/// What is smaller than this wears none, cm²: bolts, and the pieces that springs are drawn from.
+const SMALL: u32 = 100;
 
 fn mark(shape: &Shape) -> u64 {
     let mut hash = DefaultHasher::new();
@@ -41,20 +44,37 @@ fn mark(shape: &Shape) -> u64 {
     shape.indices.hash(&mut hash);
     hash.finish()
 }
+fn place(shape: &Shape, corner: u32) -> Vec3 {
+    Vec3::from(shape.corners[corner as usize].position)
+}
+/// The normal of a triangle by its corners, twice as long as its area in m².
+fn across(shape: &Shape, [a, b, c]: [u32; 3]) -> Vec3 {
+    let [a, b, c] = [a, b, c].map(|i| place(shape, i));
+    (b - a).cross(c - a)
+}
+/// What of it could wear a coat, m².
+fn area(shape: &Shape) -> f64 {
+    if shape.lid {
+        return 0.;
+    }
+    let all = shape.indices.as_chunks::<3>().0.iter();
+    all.map(|t| 0.5 * f64::from(across(shape, *t).length()))
+        .sum()
+}
+fn metres(cm: u32) -> f64 {
+    0.01 * f64::from(cm)
+}
 impl Cut {
-    fn new(shape: &Shape, pitch: Option<u32>) -> Option<Self> {
-        if shape.lid || shape.indices.is_empty() {
+    /// With texels of this width, m.
+    fn new(shape: &Shape, pitch: f64) -> Option<Self> {
+        if 1e4 * area(shape) < f64::from(SMALL) {
             return None;
         }
-        let corner = |i: u32| &shape.corners[i as usize];
-        let place = |i: u32| Vec3::from(corner(i).position);
-        let mut area = 0.;
+        let normal = |i: u32| Vec3::from(shape.corners[i as usize].normal);
         let triangles = shape.indices.as_chunks::<3>().0.iter().map(|&[a, b, c]| {
-            let across = (place(b) - place(a)).cross(place(c) - place(a));
-            area += 0.5 * f64::from(across.length());
             // Outside is where its normals look.
-            let out: Vec3 = [a, b, c].map(|i| Vec3::from(corner(i).normal)).iter().sum();
-            if across.dot(out) < 0. {
+            let out: Vec3 = [a, b, c].map(normal).iter().sum();
+            if across(shape, [a, b, c]).dot(out) < 0. {
                 [a, c, b]
             } else {
                 [a, b, c]
@@ -65,17 +85,15 @@ impl Cut {
             corners: shape.corners.iter().map(|c| c.position).collect(),
             normals: shape.corners.iter().map(|c| c.normal).collect(),
         };
-        let metres = |cm: u32| 0.01 * f64::from(cm);
-        let [least, most] = PITCH.map(metres);
-        let usual = (area / f64::from(TEXELS)).sqrt().clamp(least, most);
-        let pitch = pitch.map_or(usual, metres);
         let metal: f32 = shape.corners.iter().map(|c| c.metal).sum();
         Some(Self {
             surface: Arc::new(Surface::new(&mesh.corners, &mesh.triangles, pitch)),
-            glass: mesh.triangles.len(),
+            glass: if shape.glass { 0 } else { mesh.triangles.len() },
             mesh,
             mark: mark(shape),
-            base: if metal > 0.5 * shape.corners.len() as f32 {
+            base: if shape.glass {
+                Base::GLASS
+            } else if metal > 0.5 * shape.corners.len() as f32 {
                 Base::STEEL
             } else {
                 Base::PAINT
@@ -99,7 +117,7 @@ fn cuts(craft: usize) -> &'static Cuts {
             let cut = body.and_then(|(body, glass)| {
                 Some(Cut {
                     glass,
-                    ..Cut::new(&body, Some(BODY))?
+                    ..Cut::new(&body, metres(BODY))?
                 })
             });
             return Arc::new([cut.map(Arc::new)]);
@@ -107,16 +125,23 @@ fn cuts(craft: usize) -> &'static Cuts {
         recut(&(card.shapes)(), &[])
     })
 }
-/// The same for any shapes, with the old ones of those that stay as they are.
+/// The same for any shapes, with the old ones of those that stay as they are. Two that are
+/// alike, such as a lamp that is on and one that is off, have the same.
 fn recut(shapes: &[Shape], old: &[Option<Arc<Cut>>]) -> Cuts {
-    let cut = |shape: &Shape| {
+    let mut new: Vec<Option<Arc<Cut>>> = Vec::with_capacity(shapes.len());
+    let [one, all] = TEXELS.map(f64::from);
+    let [least, most] = PITCH.map(metres);
+    // The larger the craft, the coarser, also what is small on it.
+    let whole: f64 = shapes.iter().map(area).sum();
+    for shape in shapes {
+        let pitch = (area(shape) / one).max(whole / all).sqrt();
+        let pitch = pitch.clamp(least, most);
         let same = mark(shape);
-        let known = old.iter().flatten().find(|c| c.mark == same);
-        known
-            .cloned()
-            .or_else(|| Cut::new(shape, None).map(Arc::new))
-    };
-    shapes.iter().map(cut).collect()
+        let known = old.iter().chain(&new).flatten().find(|c| c.mark == same);
+        let cut = known.cloned();
+        new.push(cut.or_else(|| Cut::new(shape, pitch).map(Arc::new)));
+    }
+    new.into()
 }
 
 /// The cuts of a craft that has shapes of its own on, and those that are being made for
@@ -254,13 +279,23 @@ impl Wardrobe {
         if let Some(i) = known.filter(|i| fits(&self.dresses[*i])) {
             return i;
         }
-        let mut old: Vec<Arc<Coated>> = known.map_or(vec![], |i| {
-            self.dresses[i].coats.iter().flatten().cloned().collect()
-        });
-        let coats = (0..count).map(|part| {
+        // Each part keeps its own, and then takes one of a part that is gone.
+        let mut old: Vec<Option<Arc<Coated>>> =
+            known.map_or(vec![], |i| self.dresses[i].coats.to_vec());
+        let suits = |c: &Option<Arc<Coated>>, part: usize| {
+            let both = c.as_ref().zip(cut(part));
+            both.is_some_and(|(c, cut)| Arc::ptr_eq(&c.cut, cut))
+        };
+        let mut own: Vec<Option<Arc<Coated>>> = (0..count)
+            .map(|i| old.get_mut(i).filter(|c| suits(c, i))?.take())
+            .collect();
+        let coats = own.iter_mut().enumerate().map(|(part, own)| {
             let cut = cut(part)?;
-            if let Some(i) = old.iter().position(|c| Arc::ptr_eq(&c.cut, cut)) {
-                return Some(old.remove(i));
+            if own.is_some() {
+                return own.take();
+            }
+            if let Some(gone) = old.iter_mut().find(|c| suits(c, part)) {
+                return gone.take();
             }
             let worn = Worn::new(Coat::new(cut.surface.clone(), cut.base));
             Some(Arc::new(Coated {
@@ -320,5 +355,57 @@ mod tests {
         let second = coats(&craft);
         let kept = |i: usize| Arc::ptr_eq(first[i].as_ref().unwrap(), second[i].as_ref().unwrap());
         assert_eq!([0, 1, 2].map(kept), [true, false, false]);
+    }
+
+    /// A lamp that goes on keeps its dirt, and nobody else gets it.
+    #[test]
+    fn a_lamp_keeps_its_coat() {
+        let part = |shape| oxel_ground_render::Part {
+            key: 0,
+            shape,
+            at: Default::default(),
+            turn: [0., 0., 0., 1.],
+        };
+        let mut craft = Shown::new(&FLEET[0], Default::default());
+        let cuts = recut(&[block(0.3), block(0.3), block(0.002)], &[]);
+        assert!(cuts[2].is_none(), "a bolt wears a coat");
+        let mut wardrobe = Wardrobe::default();
+        let mut coats = |shapes: [usize; 3]| {
+            craft.parts = shapes.map(part).to_vec();
+            let i = wardrobe.fits(&craft, &cuts);
+            wardrobe.dresses[i].coats.clone()
+        };
+        let dark = coats([0, 0, 2]);
+        for shapes in [[1, 0, 2], [1, 1, 2], [0, 1, 2]] {
+            let lit = coats(shapes);
+            for i in 0..2 {
+                let same = Arc::ptr_eq(dark[i].as_ref().unwrap(), lit[i].as_ref().unwrap());
+                assert!(same, "part {i} of {shapes:?}");
+            }
+        }
+    }
+
+    /// Whatever one drives wears coats, and no more than the memory and a tick can bear.
+    #[test]
+    fn no_craft_wears_too_much() {
+        for (n, card) in FLEET.iter().enumerate() {
+            // The large ones take long.
+            let shapes = (card.shapes)();
+            let whole: f64 = shapes.iter().map(area).sum();
+            if whole > 100. {
+                continue;
+            }
+            let cuts = cuts(n);
+            let worn: Vec<_> = cuts.iter().flatten().collect();
+            let texels: usize = worn.iter().map(|c| c.surface.spots.len()).sum();
+            println!(
+                "{}: {} of {} shapes, {whole:.1} m², {} tiles, {texels} texels",
+                card.key,
+                worn.len(),
+                cuts.len(),
+                worn.iter().map(|c| c.surface.order.len()).sum::<usize>()
+            );
+            assert!(worn.len() < 100 && texels < 1_500_000, "{}", card.key);
+        }
     }
 }
