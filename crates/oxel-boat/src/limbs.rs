@@ -222,7 +222,7 @@ impl Vessel {
         let pin = lean * DVec3::X;
         // A push on the pin moves the hull, and one about it the leg alone once it
         // hangs free there.
-        let swings = d.swings();
+        let swings = d.swings(d.struck[1].dot(pin));
         let mobility = b.mobility();
         let mut rows = [[0.; 6]; 6];
         for k in 0..6 {
@@ -243,7 +243,7 @@ impl Vessel {
         let gained = self.gained(Some(i), dt);
         let [v, w] = [vector(&gained, 0), vector(&gained, 3)];
         let back = if swings {
-            -pin * (d.holds() / d.mount.inertia * dt)
+            -pin * (d.borne(0.) / d.mount.inertia * dt)
         } else {
             DVec3::ZERO
         };
@@ -403,6 +403,37 @@ mod tests {
         fn velocity(&self, _: DVec3) -> DVec3 {
             DVec3::ZERO
         }
+    }
+
+    /// On land, with its legs kicked up. Out of gear they fall, and thrust astern holds them.
+    #[test]
+    fn thrust_astern_keeps_a_kicked_leg_up() {
+        for rate in [30., 60., 240.] {
+            let left = [0., -4000.].map(|thrust| {
+                let mut d = designs::first(false).drives.swap_remove(0);
+                (d.kick, d.thrust) = ([0.6, 0.], thrust);
+                (0..(2. * rate) as usize).for_each(|_| d.kicked(0., 1. / rate));
+                d.kick[0]
+            });
+            assert_eq!(left, [0., 0.6], "at {rate} steps a second");
+            // Sand that pushes harder than the thrust still presses it down.
+            let mut d = designs::first(false).drives.swap_remove(0);
+            (d.kick, d.thrust) = ([0.6, 0.], -4000.);
+            (0..rate as usize).for_each(|_| d.kicked(-6000., 1. / rate));
+            assert!(d.kick[0] < 0.1, "{:?}", d.kick);
+        }
+    }
+
+    /// Somebody turns the mount to its ends while a leg is kicked up.
+    #[test]
+    fn a_propeller_over_its_pin_holds_no_leg_up() {
+        let mut tuning = crate::tuning::Tuning::default();
+        (tuning.mount.pin, tuning.mount.depth) = (0.1, -0.4);
+        let mut d = designs::first_drives(&tuning).swap_remove(0);
+        assert!(d.hub.y > d.pivot.y);
+        (d.kick, d.thrust) = ([0.3, 0.], -4000.);
+        (0..120).for_each(|_| d.kicked(0., 1. / 60.));
+        assert_eq!(d.kick[0], 0.);
     }
 
     #[test]

@@ -113,7 +113,7 @@ pub struct Gauges {
     pub draught: f64,
     /// Under the keel, or under an engine that hangs lower, m.
     pub clearance: f64,
-    /// How far the engines are tilted up, degrees.
+    /// How far the engines are tilted up, or kicked up by the ground, degrees.
     pub tilt: f64,
     /// Share of the propellers that runs in air.
     pub air: f64,
@@ -414,7 +414,7 @@ impl Boat {
             heel: v.heel(),
             draught: v.wet.draught,
             clearance: self.clearance,
-            tilt: mean(&|d| d.tilt.to_degrees()),
+            tilt: mean(&|d| (d.tilt + d.kick[0]).to_degrees()),
             air: mean(&|d| d.wake.air),
             aground: v.aground > 0.02,
             aboard: v.wells.iter().map(|w| w.volume).sum(),

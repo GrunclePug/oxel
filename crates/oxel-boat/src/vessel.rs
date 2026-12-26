@@ -275,14 +275,40 @@ impl Drive {
             ..old
         }
     }
-    /// Moment about the pin that keeps the leg down: its weight, and thrust ahead.
-    /// Astern a hook holds it, N m.
-    pub(crate) fn holds(&self) -> f64 {
-        self.mount.weight * G * self.mount.lever + self.thrust.max(0.) * (self.pivot - self.hub).y
+    /// Moments about the pin that the leg bears without swinging, the least and the most,
+    /// N m. Up it swings once the ground turns it harder than its weight and thrust ahead hold
+    /// it. Astern a hook holds it while it is all the way down, and thrust holds one up that
+    /// the ground has kicked up: the valves of the shock absorber only open to a blow, by
+    /// assumption.
+    fn bears(&self) -> [f64; 2] {
+        let arm = (self.pivot - self.hub).y;
+        let most = self.mount.weight * G * self.mount.lever + self.thrust.max(0.) * arm;
+        let least = if self.kick[0] > 0. {
+            // Over the pin it holds nothing up.
+            most + self.thrust.min(0.) * arm.max(0.)
+        } else {
+            f64::NEG_INFINITY
+        };
+        [least, most]
     }
-    /// It hangs on its pin alone.
-    pub(crate) fn swings(&self) -> bool {
-        self.kick != [0.; 2]
+    /// What it bears of a moment about the pin. The rest swings it.
+    pub(crate) fn borne(&self, moment: f64) -> f64 {
+        let [least, most] = self.bears();
+        moment.clamp(least, most)
+    }
+    /// Whether it swings while the ground turns it with this moment, or as soon as the ground
+    /// lets go.
+    pub(crate) fn swings(&self, moment: f64) -> bool {
+        self.kick != [0.; 2] && [0., moment].iter().any(|m| self.borne(*m) != *m)
+    }
+    /// The ground turns the leg on its pin with this moment for `h` seconds.
+    pub(crate) fn kicked(&mut self, moment: f64, h: f64) {
+        let turns = moment - self.borne(moment);
+        let mount = &self.mount;
+        let rate = (mount.inertia * self.kick[1] + h * turns) / (mount.inertia + h * mount.damper);
+        let most = (1.2 - mount.trim - self.tilt).max(0.);
+        let angle = (self.kick[0] + rate * h).clamp(0., most);
+        self.kick = [angle, (angle - self.kick[0]) / h];
     }
     /// Inertia of the engine behind its gear, at the propeller, kg m2.
     fn engine(&self) -> f64 {
@@ -477,12 +503,12 @@ impl Vessel {
         let (d, turn) = (&self.drives[i], self.body.turn);
         let pin = turn * d.lean(self.wheel) * DVec3::X;
         let [force, moment] = d.struck;
-        let more = if d.steers {
-            (moment.dot(pin) - d.holds()).max(0.)
+        let own = moment.dot(pin);
+        let m = if d.steers {
+            moment - pin * (own - d.borne(own))
         } else {
-            0.
+            moment
         };
-        let m = moment - pin * more;
         let mut all = wrench(turn * (d.pivot - self.centre), force);
         add(&mut all, 1., &[0., 0., 0., m.x, m.y, m.z]);
         all
@@ -653,10 +679,7 @@ impl Vessel {
         (0..self.drives.len()).for_each(|i| add(&mut struck, 1., &self.carried(i)));
         for d in self.drives.iter_mut().filter(|d| d.steers) {
             let lift = d.struck[1].dot(turn * d.lean(self.wheel) * DVec3::X);
-            let rate = (d.mount.inertia * d.kick[1] + h * (lift - d.holds()))
-                / (d.mount.inertia + h * d.mount.damper);
-            let angle = (d.kick[0] + rate * h).clamp(0., (1.2 - d.mount.trim - d.tilt).max(0.));
-            d.kick = [angle, (angle - d.kick[0]) / h];
+            d.kicked(lift, h);
         }
         add(&mut out, 1., &struck);
         let mut free = out;
