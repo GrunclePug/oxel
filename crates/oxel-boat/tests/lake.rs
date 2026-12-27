@@ -68,6 +68,16 @@ fn it_rocks_and_calms_down() {
     let mut boat = Boat::landing_craft(Location::ZERO, 0.);
     run(&mut world, &mut boat, 4., IDLE, |_| {});
     say("floats", &boat);
+    assert!(boat.rests(), "the boat is still awake");
+    assert_eq!(boat.pose().velocity, DVec3::ZERO);
+    assert_eq!(boat.pose().spin, DVec3::ZERO);
+    let settled = boat.pose();
+    for _ in 0..30 {
+        boat.shove(&[0.; 6]);
+        run(&mut world, &mut boat, TICK, IDLE, |_| {});
+        assert!(boat.rests());
+        assert_eq!(boat.pose(), settled);
+    }
     let (from, before) = (boat.pose(), boat.gauges());
     assert!(
         before.speed.abs() < 2e-3 && before.heel.abs() < 0.05,
@@ -77,6 +87,7 @@ fn it_rocks_and_calms_down() {
         from.place(DVec3::new(1.2, 0.5, 4.)),
         DVec3::new(0., -500., 0.),
     );
+    assert!(!boat.rests());
     let mut most = 0f64;
     run(&mut world, &mut boat, 60., IDLE, |b| {
         most = most.max(b.gauges().heel.abs())

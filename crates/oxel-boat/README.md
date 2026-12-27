@@ -42,7 +42,7 @@ world.step_among(1. / 60., oxel_ground::Controls::default(), Some(at), &mut [&mu
 
 Uses `oxel-ground` (world, `Ground`/`Guest`, `burn` piston engines, `swell`, `foam`, `systems::skin`), `oxel-whitewater` (3D propeller wash), `glam`, and `rustfft` (`oxel-divide` in dev-dependencies for `tests/work.rs`).
 
-Limits stated in the code: gearcase oil drag, gear efficiency (0.97), and hub exhaust temperature are assumed constants; the 1–2.5 m depth blend for sharing propeller impulse with the 2D shallow-water current has no direct measurement behind it; `designs::warrior` and `designs::predator` assume unpublished chine/deadrise geometry; `waves::Patch` solves linear dispersive waves only.
+Gearcase oil drag, gear efficiency (0.97) and hub exhaust temperature (80 °C) have adjustable, estimated defaults. The 1–2.5 m depth range for sharing propeller impulse with the shallow-water current has no direct measurement behind it. `designs::warrior` and `designs::predator` assume unpublished chine and deadrise geometry. `waves::Patch` solves linear dispersive waves only.
 
 ## Data and sources
 
@@ -62,3 +62,5 @@ Larger outboards add their full mass. Above stock power, `helm/assist under powe
 ## Contact and rest
 
 `slipway/hard surface` selects concrete, wood or ice for the bare hard bed under the hull. The world currently has one hard-bed material. Sand covers the selected material locally, according to its share of the loose layer. Each face uses the water depth in its contact column, interpolating from dry to wet friction over `slipway/water film`. These are adjustable estimates for a smooth painted hull. The [US Navy Salvor’s Handbook, Table 4-1](https://www.navsea.navy.mil/Portals/103/Documents/SUPSALV/Salvage%20Docs/Salvors%20Handbook_Rev2.pdf#page=111) gives 0.3–0.4 for freeing a hull on sand. The measured pull includes the bank the hull has to climb and the buried outboards. The sand settings are calibrated against this whole-boat result. `slipway/smooth hull` switches the contact law off for comparison. Propellers and legs always use the original soil law.
+
+A boat at rest hands its waves back to the world. `sleep` controls the quiet interval and wake thresholds. The hull still listens for impulses, a change of immersion or current, passing waves, controls and changes to the bed. Exhaust temperature is shown in °C and stored in kelvin.

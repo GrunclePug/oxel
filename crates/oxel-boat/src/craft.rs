@@ -212,7 +212,7 @@ pub struct Boat {
     /// Seconds without anything that moves. At rest it costs a look at the
     /// water around it.
     still: f64,
-    calm: [f64; 3],
+    calm: [f64; 5],
     /// While it rests, the world has all of its waves.
     left: bool,
     pushed: Six,
@@ -272,7 +272,7 @@ impl Boat {
             clearance: 0.,
             fuel: 0.,
             still: 0.,
-            calm: [f64::NAN; 3],
+            calm: [f64::NAN; 5],
             left: false,
             pushed: [0.; 6],
             deep: DVec3::ZERO,
@@ -330,7 +330,7 @@ impl Boat {
             d.tilt = self.tuning.helm.raised * self.controls.tilt.clamp(0., 1.);
         }
         (self.still, self.left, self.pushed) = (0., false, [0.; 6]);
-        self.calm = [f64::NAN; 3];
+        self.calm = [f64::NAN; 5];
         self.gathers = 0.;
         self.gathered.clear();
         self.shafts = vec![0.; self.vessel.drives.len()];
@@ -492,7 +492,7 @@ impl Boat {
     }
     /// Nothing moves, so a tick costs next to nothing.
     pub fn rests(&self) -> bool {
-        self.still > 1.
+        self.tuning.sleep.enabled && self.still >= self.tuning.sleep.delay
     }
     /// An impulse from whoever stands on it or bumps into it, in N s.
     pub fn push(&mut self, at: Location, impulse: DVec3) {
@@ -501,6 +501,9 @@ impl Boat {
     }
     /// The same about its centre of mass, with the moment in N m s.
     pub fn shove(&mut self, push: &Six) {
+        if *push == [0.; 6] {
+            return;
+        }
         crate::body::add(&mut self.pushed, 1., push);
         self.still = 0.;
     }
@@ -885,26 +888,61 @@ impl Boat {
             self.gathered[s.station][usize::from(s.side < 0.)] = 0.;
         }
     }
+    /// Finish the last fraction of a drift exactly once. Like an ordinary hull
+    /// step, book the opposite impulse about the origin and pay the water its share.
+    fn settle(&mut self, ground: &mut dyn Ground, shift: DVec3) {
+        let v = &mut self.vessel;
+        let momentum = v.momentum();
+        crate::body::add(&mut v.books, 1., &momentum);
+        let at = v.body.at + shift;
+        let afloat = (1. - v.aground).clamp(0., 1.);
+        if afloat > 0. && v.wet.volume > 0. {
+            let depth = ground.sample(at.x, at.z).water_depth;
+            self.deep += stir(
+                ground,
+                at,
+                v.body.velocity * (afloat * v.body.mass),
+                shallow(depth, &self.tuning.steps),
+            );
+        }
+        v.body.velocity = DVec3::ZERO;
+        v.body.spin = DVec3::ZERO;
+        for drive in &mut v.drives {
+            drive.spin = 0.;
+        }
+        self.before.clear();
+        self.breath.clear();
+        self.swept.iter_mut().for_each(Vec::clear);
+    }
     /// Whether the boat has come to rest and nothing around it stirs.
     fn sleep(&mut self, ground: &dyn Ground, shift: DVec3, dt: f64) -> bool {
+        let cfg = &self.tuning.sleep;
+        if !cfg.enabled {
+            return false;
+        }
         let v = &self.vessel;
         let c = v.body.at + shift;
         let s = ground.sample(c.x, c.z);
+        // A change of immersion also catches a hull lifted out of the water.
         let now = [
-            s.height + s.water_depth,
+            s.height + s.water_depth - c.y,
             s.water_velocity[0],
             s.water_velocity[1],
+            s.height,
+            v.wells.iter().map(|w| w.volume).sum(),
         ];
         let near = |a: f64, b: f64, by: f64| (a - b).abs() <= by;
         // Waves of somebody else lift it, but for one that lies on the ground.
-        let lies = v.aground > 0.8;
+        let lies = v.aground > cfg.ashore;
         let wave = ground.wave(c.x, c.z);
-        let same = (lies || wave.height.abs() < 0.005)
-            && near(now[0], self.calm[0], 0.003)
-            && near(now[1], self.calm[1], 0.03)
-            && near(now[2], self.calm[2], 0.03);
+        let same = (lies || wave.height.abs() < cfg.wave)
+            && near(now[0], self.calm[0], cfg.level)
+            && near(now[1], self.calm[1], cfg.current)
+            && near(now[2], self.calm[2], cfg.current)
+            && near(now[3], self.calm[3], cfg.level)
+            && now[4] == self.calm[4];
         let tilt = self.tuning.helm.raised * self.controls.tilt.clamp(0., 1.);
-        let idle = self.controls.throttle.abs() < 0.05
+        let idle = self.controls.throttle.abs() < self.tuning.helm.neutral
             && near(
                 v.wheel,
                 self.tuning.helm.most(v) * self.controls.wheel.clamp(-1., 1.),
@@ -912,17 +950,21 @@ impl Boat {
             )
             && v.drives
                 .iter()
-                .all(|d| d.motor.fires && d.spin.abs() < 1. && near(d.tilt, tilt, 1e-3))
-            && v.body.velocity.length() < 0.012
-            && v.body.spin.length() < 0.006;
+                .all(|d| d.motor.fires && d.spin.abs() < cfg.shaft && near(d.tilt, tilt, 1e-3))
+            && v.body.velocity.length() < cfg.speed
+            && v.body.spin.length() < cfg.spin;
         if !same || !idle || self.pushed != [0.; 6] {
             self.still = 0.;
             self.calm = now;
+        } else if self.rests() {
+            return true;
         } else if lies
             || v.wet.volume == 0.
-            || v.patch.as_ref().is_none_or(|p| p.roughest() < 0.012)
+            || v.patch.as_ref().is_none_or(|p| p.roughest() < cfg.wake)
         {
             self.still += dt;
+        } else {
+            self.still = 0.;
         }
         self.rests()
     }
@@ -952,12 +994,18 @@ impl Guest for Boat {
             );
         }
         self.span = 0.;
+        let asleep = self.rests();
         if self.sleep(ground, shift, dt) {
             // The ground forgets whoever does not stand on it any more.
             let was = self.vessel.borne[1];
-            self.dig(ground, dt);
-            self.share(ground, true);
-            if (self.vessel.borne[1] - was).abs() < 0.01 * self.weight() {
+            if self.near {
+                self.dig(ground, dt);
+            }
+            if (self.vessel.borne[1] - was).abs() < self.tuning.sleep.support * self.weight() {
+                if !asleep {
+                    self.settle(ground, shift);
+                }
+                self.share(ground, true);
                 return;
             }
             self.still = 0.;

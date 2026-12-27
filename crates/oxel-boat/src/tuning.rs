@@ -29,6 +29,8 @@ params! {
         pub helm: Helm = Helm::default(), "helm";
         /// What the hull slides on when it runs ashore.
         pub slip: Slip = Slip::default(), "slipway";
+        /// When the hull and its patch of water may stop stepping.
+        pub sleep: Sleep = Sleep::default(), "sleep";
         /// How the sums are done.
         pub steps: Steps = Steps::default(), "steps";
     }
@@ -62,7 +64,7 @@ params! {
         pub oil: f64 = 2., "drag of the oil" [0.0..=100., "N m", 0.1];
         /// In the hub, where cooling water has joined it, by assumption. Hotter gas
         /// takes more room behind the blades.
-        pub exhaust: f64 = 353., "exhaust temperature" [280.0..=1200., "K", 5.];
+        pub exhaust: f64 = unit::celsius(80.), "exhaust temperature" [unit::celsius(5.)..=unit::celsius(930.), unit::CELSIUS, 5.];
     }
 }
 params! {
@@ -230,6 +232,34 @@ impl Slip {
             sand: [self.sand, self.sand_wet],
             film: self.film,
         }
+    }
+}
+params! {
+    /// Sleep thresholds. An impulse or a change at the controls wakes the boat.
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct Sleep {
+        /// Let a quiet hull hand its waves back to the world and stop moving.
+        pub enabled: bool = true, "enabled";
+        /// How long the hull and its water have to stay quiet together.
+        pub delay: f64 = 1., "time at rest" [0.1..=10., "s", 0.1];
+        /// Maximum speed of the centre of mass.
+        pub speed: f64 = 0.012, "speed below" [0.001..=0.05, "m/s", 0.001];
+        /// Maximum angular speed of the hull.
+        pub spin: f64 = 0.006, "rotation below" [0.001..=0.05, unit::DEGREE_PER_SECOND, 0.001];
+        /// Wake after this much change of immersion or bed height.
+        pub level: f64 = 0.003, "change in level" [0.001..=0.05, unit::CENTIMETRE, 0.001];
+        /// Wake after this much change of water speed along either axis.
+        pub current: f64 = 0.03, "change in current" [0.001..=0.2, "m/s", 0.001];
+        /// Wave height that wakes the boat.
+        pub wave: f64 = 0.005, "incoming wave" [0.001..=0.1, unit::CENTIMETRE, 0.001];
+        /// Let the waves around the hull die down this far before sleeping.
+        pub wake: f64 = 0.012, "own wave" [0.001..=0.1, unit::CENTIMETRE, 0.001];
+        /// Share of the weight the ground has to carry before passing waves no longer matter.
+        pub ashore: f64 = 0.8, "weight on land to ignore waves" [0.1..=1., unit::PERCENT, 0.05];
+        /// Change in the share of the weight carried by the bed that wakes the boat.
+        pub support: f64 = 0.01, "change in support" [0.001..=0.1, unit::PERCENT, 0.001];
+        /// Wait for the propellers to come down to this speed.
+        pub shaft: f64 = 1., "propeller speed below" [0.1..=5., unit::RPM, 0.1];
     }
 }
 params! {
