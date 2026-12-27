@@ -134,6 +134,8 @@ struct Stand {
     used: f64,
     /// All of its stems have been told how strong they are.
     known: bool,
+    /// Last `Land::serial` at which this stand's ground was checked.
+    checked: u64,
 }
 /// What the strength of a stem in the wind depends on, in coarse steps.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -200,6 +202,10 @@ pub struct Woods {
     through: usize,
     /// All tiles around the bodies, the nearest first.
     around: Vec<Tile>,
+    /// Tiles holding the bodies and watched point when the last idle round finished,
+    /// and the ground serial then.
+    checked_from: Vec<Tile>,
+    checked_serial: u64,
     /// Contacts that may still press the ground in this turn.
     presses: usize,
     /// The sleeper that looked last.
@@ -221,6 +227,7 @@ impl Woods {
         self.grove = Some(grove);
         self.anew = COMES;
         self.stands.clear();
+        self.checked_from.clear();
         self.changes.values_mut().for_each(|c| *c += 1);
     }
     pub fn turn(&mut self, lush: Lush) {
@@ -265,6 +272,7 @@ impl Woods {
             seed: super::alike(draw.0, false),
         });
         self.stands.remove(&tile);
+        self.checked_from.clear();
         *self.changes.entry(tile).or_default() += 1;
         name
     }
@@ -299,6 +307,7 @@ impl Woods {
                 canopy,
                 used: 0.,
                 known: false,
+                checked: 0,
             };
             self.stands.insert(tile, stand);
         }
@@ -314,21 +323,38 @@ impl Woods {
             self.anew -= dt;
             self.give_way(&visitors);
         }
-        self.obey(out.land);
-        self.bump(&visitors, out);
-        self.pull(&visitors, out.land, dt);
-        self.owes += dt;
-        while self.owes > (1. - 1e-6) / ROUNDS {
-            self.owes -= 1. / ROUNDS;
-            self.fell(out.land);
-            (0..TILES).for_each(|_| self.go_round(&visitors, out));
-            self.learn(out);
-            self.stir(out.land);
+        if !self.orders.is_empty() {
+            self.obey(out.land);
         }
-        let turns = (dt / TURN - 1e-6).ceil().max(1.);
-        for _ in 0..turns as usize {
-            self.presses = PRESSES;
-            self.go(&mut visitors, dt / turns, out);
+        self.bump(&visitors, out);
+        if self.ropes.iter().next().is_some() {
+            self.pull(&visitors, out.land, dt);
+        }
+        self.owes += dt;
+        if self.owes > (1. - 1e-6) / ROUNDS {
+            let windy = self.is_windy(&visitors, out);
+            while self.owes > (1. - 1e-6) / ROUNDS {
+                self.owes -= 1. / ROUNDS;
+                if !self.due.is_empty() {
+                    self.fell(out.land);
+                }
+                if !self.is_idle(&visitors, out.land, windy) {
+                    (0..TILES).for_each(|_| self.go_round(&visitors, out, windy));
+                }
+                if windy {
+                    self.learn(out);
+                }
+                if !self.asleep.is_empty() {
+                    self.stir(out.land);
+                }
+            }
+        }
+        if !self.awake.is_empty() {
+            let turns = (dt / TURN - 1e-6).ceil().max(1.);
+            for _ in 0..turns as usize {
+                self.presses = PRESSES;
+                self.go(&mut visitors, dt / turns, out);
+            }
         }
         for v in visitors.iter().filter(|v| v.guest.got != [DVec3::ZERO; 2]) {
             let push = |[push, moment]: [DVec3; 2]| Push {
@@ -339,8 +365,51 @@ impl Woods {
             out.pushes
                 .blow(v.slot, 0, mean, push(v.guest.got), out.over);
         }
-        let time = self.time;
-        self.stands.retain(|_, s| s.used + FORGETS > time);
+        if !self.stands.is_empty() {
+            let time = self.time;
+            self.stands.retain(|_, s| s.used + FORGETS > time);
+        }
+    }
+    /// Wind threshold below which no gust can fell a tree here, m/s.
+    fn calm(&self) -> f64 {
+        CALM * (STANDARD_GRAVITY / self.gravity).sqrt().min(1.)
+    }
+    /// Whether open wind around the bodies could reach `calm` at canopy top.
+    fn is_windy(&self, visitors: &[Visitor], out: &Outside) -> bool {
+        let calm = self.calm();
+        let high = |at| {
+            2. * Canopy::default()
+                .wind(out.air, at, 10., out.over.from)
+                .length()
+                > calm
+        };
+        if visitors.is_empty() {
+            high(self.watched.unwrap_or(Location::ZERO))
+        } else {
+            visitors.iter().any(|v| high(v.origin)) || self.watched.is_some_and(high)
+        }
+    }
+    /// True when the round finished, wind is calm, nobody sleeps, no body changed tiles,
+    /// and the ground has not changed since.
+    fn is_idle(&self, visitors: &[Visitor], land: &Land, windy: bool) -> bool {
+        if windy
+            || !self.round.is_empty()
+            || !self.asleep.is_empty()
+            || self.checked_from.is_empty()
+        {
+            return false;
+        }
+        if land.serial() != self.checked_serial {
+            return false;
+        }
+        let mut now: Vec<Tile> = visitors
+            .iter()
+            .map(|v| tile_of(v.origin))
+            .chain(self.watched.map(tile_of))
+            .collect();
+        now.sort_unstable();
+        now.dedup();
+        now == self.checked_from
     }
     /// Ask the place for its gravity. Where it has changed nothing holds any more of what
     /// was worked out before, and whoever sleeps may lie or stand otherwise now.
@@ -360,6 +429,7 @@ impl Woods {
             return;
         }
         (self.round, self.through) = (vec![], 0);
+        self.checked_from.clear();
         self.falls.clear();
         self.stood.clear();
         self.due.clear();
@@ -382,6 +452,7 @@ impl Woods {
         let look = out.look;
         self.frames
             .look(out.solids, |_, pieces, _| Frame::of(pieces));
+        let active = !self.awake.is_empty() || self.ropes.iter().next().is_some() || self.anew > 0.;
         let one = |(slot, frame): (Slot, &Frame)| {
             let body = look.last(slot)?[0];
             let seen = look.at(slot, 0, out.over.from)?;
@@ -390,6 +461,7 @@ impl Woods {
             let given = |row: &Six| row.iter().zip(due).map(|(m, j)| m * j).sum::<f64>();
             let twist: Six = std::array::from_fn(|i| body.twist[i] + given(&body.mobility[i]));
             let [speed, spin] = halves(&twist);
+            let moves = speed.length() + frame.size * spin.length() >= CREEPS;
             let guest = Guest {
                 name: u64::from(slot.index()),
                 at: DVec3::ZERO,
@@ -397,7 +469,11 @@ impl Woods {
                 speed,
                 spin,
                 mobility: body.mobility,
-                shapes: frame.shapes.clone(),
+                shapes: if active || moves {
+                    frame.shapes.clone()
+                } else {
+                    Vec::new()
+                },
                 size: frame.size,
                 got: [DVec3::ZERO; 2],
             };
@@ -608,7 +684,7 @@ impl Woods {
     }
     /// Look at the stems around the bodies, some in each tick: has the ground at
     /// their foot changed, and does a gust come near to what they stand?
-    fn go_round(&mut self, visitors: &[Visitor], out: &mut Outside) {
+    fn go_round(&mut self, visitors: &[Visitor], out: &mut Outside, windy: bool) {
         if self.round.is_empty() {
             // Whoever is still due gets another look at the wind that blows then.
             self.due.clear();
@@ -633,10 +709,27 @@ impl Woods {
             self.around.clear();
             self.around.extend(self.round.iter().rev());
             self.through = 0;
+            self.checked_from = from.iter().map(|at| tile_of(*at)).collect();
+            self.checked_from.sort_unstable();
+            self.checked_from.dedup();
+            self.checked_serial = out.land.serial();
         }
         let Some(&tile) = self.round.last() else {
             return;
         };
+        let serial = out.land.serial();
+        if !windy && self.asleep.get(&tile).is_none_or(BTreeSet::is_empty) {
+            let since = self.stands.get(&tile).map_or(0, |s| s.checked);
+            if since == serial || !tile_changed(out.land, tile, since) {
+                if let Some(stand) = self.stands.get_mut(&tile) {
+                    stand.checked = serial;
+                    stand.used = self.time;
+                }
+                self.through = 0;
+                self.round.pop();
+                return;
+            }
+        }
         self.ensure(tile);
         let mut stand = std::mem::take(self.stands.get_mut(&tile).expect("a stand"));
         let mut looks = 0;
@@ -648,9 +741,13 @@ impl Woods {
         let middle = Location::at_cell(tile[0] * SIDE + SIDE / 2, tile[1] * SIDE + SIDE / 2);
         // Gusts are larger than a tile, so only trees that this could move by a
         // good margin ask for the wind in their own place.
-        let most = 1.4 * wind(Canopy::default(), middle, stand.canopy.top().max(10.));
+        let most = if windy {
+            1.4 * wind(Canopy::default(), middle, stand.canopy.top().max(10.))
+        } else {
+            0.
+        };
         // Where trees weigh more, less wind does it.
-        let calm = CALM * (STANDARD_GRAVITY / self.gravity).sqrt().min(1.);
+        let calm = self.calm();
         let start = std::mem::take(&mut self.through);
         for (i, kept) in stand.kept.iter_mut().enumerate().skip(start) {
             let name = kept.stem.name;
@@ -685,6 +782,7 @@ impl Woods {
             }
         }
         if self.through == 0 || self.through >= stand.kept.len() {
+            stand.checked = serial;
             self.through = 0;
             self.round.pop();
         }
@@ -1157,6 +1255,19 @@ impl Class {
         }
         blows(&tree, stands(&tree, &ground).force)
     }
+}
+/// Whether any ground chunk under or bordering a plant tile changed after `since`.
+fn tile_changed(land: &Land, tile: Tile, since: u64) -> bool {
+    let chunks = SIDE >> 4;
+    let [x0, z0] = tile.map(|t| t * chunks);
+    for z in (z0 - 1)..=(z0 + chunks) {
+        for x in (x0 - 1)..=(x0 + chunks) {
+            if land.stamp([x, z]) > since {
+                return true;
+            }
+        }
+    }
+    false
 }
 /// Tiles within so many metres.
 fn tiles(at: Location, far: f64) -> impl Iterator<Item = Tile> {

@@ -785,3 +785,56 @@ fn gravity_that_changes_wakes_all_and_throws_nobody() {
         );
     }
 }
+
+/// Standing trees in calm wind cost next to nothing, yet still wake when ground is dug or a storm rises.
+#[test]
+fn an_idle_forest_in_calm_wind_costs_nothing() {
+    let mut world = Domain::new_empty(loam);
+    let forest = Forest::join(&mut world);
+    let here = at(0., 0.);
+    forest.grow(&mut world, 3, spruces(2200.));
+    forest.watch(&mut world, Some(here));
+    world.set_wind(Wind {
+        speed: 3.,
+        towards: 0.5,
+        roughness: 0.003,
+    });
+    for _ in 0..30 {
+        world.step_empty(TICK, here);
+    }
+    let mut took: Vec<f64> = (0..120)
+        .map(|_| {
+            world.step_empty(TICK, here);
+            world
+                .graph()
+                .systems()
+                .iter()
+                .find(|s| s.name == "trees")
+                .map_or(0., |s| s.last_us / 1e3)
+        })
+        .collect();
+    took.sort_by(f64::total_cmp);
+    let median = took[took.len() / 2];
+    println!("idle forest median tick: {median:.4} ms");
+    assert_eq!(forest.awake(&world), 0);
+    assert!(median < 0.05, "idle forest took {median:.4} ms/tick");
+
+    // Digging around a planted tree still wakes and fells it.
+    let tree = at(4., 4.);
+    forest.plant(&mut world, Tree::new(&SPRUCE, 0.2, 17.), tree, 0.);
+    let brush = Brush {
+        tool: Tool::Excavate,
+        ..Brush::default()
+    };
+    let mut fell = false;
+    for i in 0..60 * 30 {
+        let (s, c) = (i as f64 / 60.).sin_cos();
+        world.brush(at(4. + 0.9 * c, 4. + 0.9 * s), brush, TICK);
+        world.step_empty(TICK, here);
+        if forest.moved(&world).iter().any(|d| top(d).y < 9.) {
+            fell = true;
+            break;
+        }
+    }
+    assert!(fell, "dug tree did not fall after idle");
+}
