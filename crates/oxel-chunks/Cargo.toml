@@ -9,9 +9,13 @@ publish.workspace = true
 repository.workspace = true
 
 [features]
+ray-gpu = ["dep:wgpu", "dep:bytemuck", "dep:pollster"]
 disk = ["dep:blake3", "dep:redb"]
 
 [dependencies]
+wgpu = { workspace = true, optional = true }
+bytemuck = { workspace = true, optional = true }
+pollster = { workspace = true, optional = true }
 blake3 = { workspace = true, optional = true }
 redb = { workspace = true, optional = true }
 crc32fast.workspace = true
@@ -26,4 +30,8 @@ workspace = true
 
 [[example]]
 name = "commits"
+required-features = ["disk"]
+
+[[example]]
+name = "ray_cost"
 required-features = ["disk"]

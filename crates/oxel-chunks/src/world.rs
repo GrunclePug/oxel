@@ -453,8 +453,18 @@ impl WorldStore {
                 let removed = removals
                     .get(&a)
                     .ok_or_else(|| invalid("expected deletions"))?;
-                if !old.keys().eq(removed) {
+                if !old.keys().all(|key| removed.contains(key)) {
                     return Err(invalid("incomplete reset"));
+                }
+                // A uniform ray brick has only a header and one value, but
+                // its reset always names the full six-band replacement.
+                for &band in removed {
+                    if !old.contains_key(&band)
+                        && (self.rule(band.quantity)? != crate::Merge::RayReplace
+                            || !old.contains_key(&Band { step: 32, ..band }))
+                    {
+                        return Err(invalid("reset of absent band"));
+                    }
                 }
                 seen.extend(removed.iter().map(|b| (a, b.quantity)));
             }
@@ -648,6 +658,86 @@ impl WorldStore {
         };
         tx.commit().map_err(io::Error::other)?;
         Ok(removed as usize)
+    }
+}
+
+impl WorldStore {
+    pub(super) fn ray_links(
+        &self,
+        root: Digest,
+        a: Address,
+        q: u16,
+    ) -> io::Result<Vec<(Band, Digest)>> {
+        let tx = self.db.begin_read().map_err(io::Error::other)?;
+        let table = tx.open_table(OBJECTS).map_err(io::Error::other)?;
+        let bands = tree::bands(|id| load(&table, id), &self.root(&table, root)?, a)?;
+        Ok(bands
+            .into_iter()
+            .flatten()
+            .filter(|(band, _)| band.quantity == q)
+            .collect())
+    }
+
+    /// Open a chart window by reading tree nodes and seven-byte bounds only.
+    pub fn rays(
+        &self,
+        c: Commit,
+        origin: Address,
+        radius: [u32; 3],
+        pitch: f32,
+        quantity: u16,
+    ) -> io::Result<crate::RayCache> {
+        crate::ray_store::check(self, c, quantity)?;
+        if radius.into_iter().any(|r| r >= 1 << 19) || !pitch.is_finite() || pitch <= 0. {
+            return Err(invalid("ray chart extent"));
+        }
+        let mut scene = crate::RayScene::new(origin, pitch, c.version);
+        scene.quantity = quantity;
+        let mut cache = crate::RayCache::open(scene, c, radius);
+        let tx = self.db.begin_read().map_err(io::Error::other)?;
+        let table = tx.open_table(OBJECTS).map_err(io::Error::other)?;
+        let roots = self.root(&table, c.root)?;
+        let mut todo = roots
+            .get(&chart(origin))
+            .copied()
+            .into_iter()
+            .collect::<Vec<_>>();
+        let lo: [i128; 3] =
+            std::array::from_fn(|k| origin.ijh()[k].saturating_sub(radius[k].into()));
+        let hi: [i128; 3] =
+            std::array::from_fn(|k| origin.ijh()[k].saturating_add(radius[k].into()));
+        while let Some(id) = todo.pop() {
+            match load(&table, id)? {
+                Object::Node {
+                    prefix,
+                    bit,
+                    children,
+                } => {
+                    for (octant, child) in children {
+                        if (0..3).all(|k| {
+                            let p = prefix[k] | (i128::from((octant >> k) & 1) << bit);
+                            p <= hi[k] && (p | ((1u128 << bit) - 1) as i128) >= lo[k]
+                        }) {
+                            todo.push(child);
+                        }
+                    }
+                }
+                Object::Cube { address, bands } if chart(address) == chart(origin) => {
+                    if (0..3).all(|k| (lo[k]..=hi[k]).contains(&address.ijh()[k]))
+                        && let Some((_, id)) = bands
+                            .iter()
+                            .find(|(b, _)| b.quantity == quantity && b.step == 32)
+                    {
+                        let Object::Values(bounds) = load(&table, *id)? else {
+                            return Err(invalid("ray index object"));
+                        };
+                        cache.index(address, &bounds)?;
+                    }
+                }
+                _ => return Err(invalid("invalid ray tree")),
+            }
+        }
+        Ok(cache)
     }
 }
 

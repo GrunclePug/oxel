@@ -2437,11 +2437,14 @@ name = "oxel-chunks"
 version = "0.164.2"
 dependencies = [
  "blake3",
+ "bytemuck",
  "crc32fast",
  "oxel-systems",
+ "pollster",
  "redb",
  "stats_alloc",
  "tempfile",
+ "wgpu",
 ]
 
 [[package]]

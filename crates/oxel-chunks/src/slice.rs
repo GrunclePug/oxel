@@ -282,7 +282,8 @@ mod stored {
         ) -> io::Result<Order> {
             let l = self.layout;
             let aligned = l.prefix(q, out.len())?;
-            let additive = self.store.rule(self.quantity)? == Merge::Add;
+            let rule = self.store.rule(self.quantity)?;
+            let additive = rule == Merge::Add;
             if additive && l.width != 8 {
                 return Err(invalid());
             }
@@ -303,6 +304,48 @@ mod stored {
                     needed |= step_at(at);
                     Ok(())
                 })?;
+            }
+            if rule == Merge::RayReplace {
+                let quantity = self.quantity;
+                let meta = self
+                    .store
+                    .with_band(
+                        self.root,
+                        self.address,
+                        Band { quantity, step: 32 },
+                        crate::ray_store::header,
+                    )?
+                    .transpose()?;
+                if let Some(mut brick) = meta {
+                    if l != crate::ray::layout(brick.flags & crate::ray::COLUMN != 0) {
+                        return Err(invalid());
+                    }
+                    let finest = 1 << needed.trailing_zeros();
+                    let mut step = 16;
+                    while step >= finest {
+                        self.store
+                            .with_band(self.root, self.address, Band { quantity, step }, |b| {
+                                crate::ray_store::append(&mut brick, step, b)
+                            })?
+                            .ok_or_else(invalid)??;
+                        if brick.step() == 1 {
+                            break;
+                        }
+                        step /= 2;
+                    }
+                    Layout::visit(q, |at, row| {
+                        let i = l.index(at).expect("validated cell");
+                        let dst = if aligned { i } else { row } * 4;
+                        let source = if brick.samples.len() == 1 { 0 } else { i };
+                        out[dst..dst + 4].copy_from_slice(&brick.samples[source].to_le_bytes());
+                        Ok(())
+                    })?;
+                    return Ok(if aligned {
+                        Order::Hierarchical
+                    } else {
+                        Order::Rows
+                    });
+                }
             }
             let mut absent = 0;
             while needed != 0 {

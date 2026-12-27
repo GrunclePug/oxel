@@ -104,6 +104,11 @@ impl<F: Fn(Digest) -> io::Result<Object>> Builder<'_, F> {
     fn leaf(&mut self, old: Option<Subtree>, edits: &[Edit<'_>]) -> io::Result<Option<Digest>> {
         let address = edits[0].address;
         let mut bands = old.map_or_else(BTreeMap::new, |o| o.bands);
+        for group in edits.chunk_by(|a, b| a.band.quantity == b.band.quantity) {
+            if self.rule(group[0].band.quantity)? == Merge::RayReplace {
+                crate::ray_store::validate(group)?;
+            }
+        }
         for edit in edits {
             let b = edit.band;
             let prev = bands.remove(&b);

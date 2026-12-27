@@ -31,3 +31,14 @@ pub use world::{Prepared, WorldStore};
 mod writer;
 #[cfg(feature = "disk")]
 pub use writer::{Completion, Writer};
+
+mod ray;
+pub use ray::*;
+#[cfg(feature = "ray-gpu")]
+pub mod ray_device;
+pub mod ray_history;
+
+#[cfg(feature = "disk")]
+mod ray_store;
+#[cfg(feature = "disk")]
+pub use ray_store::{RayBands, RayCache};
