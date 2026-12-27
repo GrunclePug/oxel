@@ -1871,7 +1871,7 @@ impl Coat {
     }
 
     /// Bring what follows from the weights up to date.
-    fn refresh(&mut self) {
+    pub(crate) fn refresh(&mut self) {
         let surface = self.surface.clone();
         let unit = surface.unit();
         let mut sank = std::mem::take(&mut self.sank);
@@ -1929,7 +1929,7 @@ impl Coat {
         self.sank = sank;
     }
     /// Forget tiles that have nothing on them any more.
-    fn sweep(&mut self) {
+    pub(crate) fn sweep(&mut self) {
         let mut t = 0;
         while let Some(tile) = self.tiles.get_mut(t) {
             if !std::mem::take(&mut tile.emptier) || !tile.is_bare() {

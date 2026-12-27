@@ -259,6 +259,7 @@ impl Craft for Cargo {
             velocity: [x, y, z],
             placed: self.placed,
             parts: parts.collect(),
+            slots: self.slots.clone(),
             gauges: vec![("Draught", format!("{deep:.2} m"))],
             ..Shown::new(card, at)
         }

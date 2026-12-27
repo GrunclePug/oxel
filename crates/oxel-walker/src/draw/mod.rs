@@ -13,7 +13,7 @@ mod asset;
 mod coat;
 mod skin;
 
-use crate::skeleton::{JOINTS, PERSON, Placed, Pose};
+use crate::skeleton::{JOINTS, Joint, PERSON, Placed, Pose};
 use anyhow::Result;
 use asset::{Asset, Kind, Mesh, Point};
 use bytemuck::{Pod, Zeroable};
@@ -33,6 +33,139 @@ pub const CREDIT: &str = include_str!("../../assets/ATTRIBUTION.md");
 
 /// Hairs of the beard are drawn until a pixel is wider than this at the person, metres.
 const HAIRS_M: f32 = 0.0028;
+
+/// Rigid anatomical segments of the person mesh, in the order used by [`segments`].
+pub const SEGMENTS: [Joint; 15] = [
+    Joint::FootL,
+    Joint::FootR,
+    Joint::ShinL,
+    Joint::ShinR,
+    Joint::ThighL,
+    Joint::ThighR,
+    Joint::Pelvis,
+    Joint::Chest,
+    Joint::UpperArmL,
+    Joint::UpperArmR,
+    Joint::ForearmL,
+    Joint::ForearmR,
+    Joint::HandL,
+    Joint::HandR,
+    Joint::Head,
+];
+
+/// One bone-local piece of the person's outer surface, for surface coats.
+#[derive(Clone, Debug)]
+pub struct Segment {
+    pub joint: Joint,
+    pub boot: bool,
+    pub head: bool,
+    pub corners: Vec<[f32; 3]>,
+    pub normals: Vec<[f32; 3]>,
+    pub triangles: Vec<[u32; 3]>,
+}
+
+fn bucket(joint: usize) -> usize {
+    use Joint::*;
+    match joint {
+        j if j == FootL as usize || j == ToesL as usize => 0,
+        j if j == FootR as usize || j == ToesR as usize => 1,
+        j if j == ShinL as usize => 2,
+        j if j == ShinR as usize => 3,
+        j if j == ThighL as usize => 4,
+        j if j == ThighR as usize => 5,
+        j if j == Pelvis as usize || j == Spine as usize => 6,
+        j if j == Chest as usize
+            || j == ClavicleL as usize
+            || j == ClavicleR as usize
+            || j == Neck as usize =>
+        {
+            7
+        }
+        j if j == UpperArmL as usize => 8,
+        j if j == UpperArmR as usize => 9,
+        j if j == ForearmL as usize => 10,
+        j if j == ForearmR as usize => 11,
+        j if j == HandL as usize => 12,
+        j if j == HandR as usize => 13,
+        j if j == Head as usize => 14,
+        // Finger joints alternate L (odd index >= 21) and R (even index >= 22).
+        j if j >= Thumb1L as usize && j % 2 == 1 => 12,
+        j if j >= Thumb1L as usize => 13,
+        _ => 7,
+    }
+}
+
+/// Extract the 15 bone-local anatomical segments of the default person mesh for surface coats.
+pub fn segments() -> Result<Vec<Segment>> {
+    let asset = Asset::read(asset::PERSON)?;
+    let mut out: Vec<Segment> = SEGMENTS
+        .iter()
+        .enumerate()
+        .map(|(i, &joint)| Segment {
+            joint,
+            boot: i < 2,
+            head: i == 14,
+            corners: vec![],
+            normals: vec![],
+            triangles: vec![],
+        })
+        .collect();
+    let mut maps: Vec<HashMap<u32, u32>> = (0..SEGMENTS.len()).map(|_| HashMap::new()).collect();
+    let scale = 1. / f32::from(i16::MAX);
+    for part in &asset.middle.parts {
+        if !matches!(part.kind, Kind::Body | Kind::Head) {
+            continue;
+        }
+        let range = part.indices.start as usize..part.indices.end as usize;
+        for tri in asset.indices[range].as_chunks::<3>().0 {
+            let group = if part.kind == Kind::Head {
+                14
+            } else {
+                let mut sums = [0u32; 15];
+                for &vi in tri {
+                    let pt = &asset.points[vi as usize];
+                    for set in 0..2 {
+                        for k in 0..4 {
+                            let w = u32::from(pt.weights[set][k]);
+                            if w > 0 {
+                                sums[bucket(usize::from(pt.joints[set][k]))] += w;
+                            }
+                        }
+                    }
+                }
+                sums.iter()
+                    .enumerate()
+                    .max_by_key(|&(_, &w)| w)
+                    .map_or(7, |(i, _)| i)
+            };
+            let head = asset.heads[SEGMENTS[group] as usize];
+            let seg = &mut out[group];
+            let map = &mut maps[group];
+            let local_tri = tri.map(|vi| {
+                *map.entry(vi).or_insert_with(|| {
+                    let pt = &asset.points[vi as usize];
+                    let pos = [
+                        pt.position[0] - head[0],
+                        pt.position[1] - head[1],
+                        pt.position[2] - head[2],
+                    ];
+                    let n = Vec3::new(
+                        f32::from(pt.normal[0]) * scale,
+                        f32::from(pt.normal[1]) * scale,
+                        f32::from(pt.normal[2]) * scale,
+                    )
+                    .normalize_or(Vec3::Y);
+                    let idx = seg.corners.len() as u32;
+                    seg.corners.push(pos);
+                    seg.normals.push(n.to_array());
+                    idx
+                })
+            });
+            seg.triangles.push(local_tri);
+        }
+    }
+    Ok(out)
+}
 /// The same for the fine mesh and for the middle one.
 const LEVELS_M: [f32; 2] = [0.0065, 0.022];
 /// They come back once a pixel is narrower than this part of that, or whoever stands right

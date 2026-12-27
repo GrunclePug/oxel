@@ -2,7 +2,11 @@
 pub mod hall;
 
 use crate::{
-    craft::{Card, FLEET, Shape, Shown, coats::Cut, poles},
+    craft::{
+        Card, FLEET, Shape, Shown,
+        coats::{Coated, Cut, TrunkCoat},
+        poles,
+    },
     drive::Desk,
     field::Report,
     film::Eye,
@@ -135,11 +139,18 @@ impl Cast {
 }
 impl Layers {
     /// Show what sticks to them.
-    fn coat(&mut self, gpu: &Gpu, crafts: &[Shown]) {
+    fn coat(
+        &mut self,
+        gpu: &Gpu,
+        crafts: &[Shown],
+        tree_coats: &[TrunkCoat],
+        within: Option<&Card>,
+    ) {
         let worn = crafts
             .iter()
             .flat_map(|c| c.coats.as_deref().unwrap_or_default())
-            .flatten();
+            .flatten()
+            .chain(tree_coats.iter().map(|t| &t.coated));
         let coats = &mut self.coats;
         self.layers.retain(|(old, layer)| {
             let stays = worn.clone().any(|new| Arc::ptr_eq(old, &new.layer));
@@ -155,9 +166,8 @@ impl Layers {
             }
             stays
         });
-        for craft in crafts {
-            for (part, coated) in craft.coats.iter().flat_map(|c| c.iter()).enumerate() {
-                let Some(coated) = coated else { continue };
+        let mut draw_one =
+            |coated: &Arc<Coated>, sample: oxel_coat_render::Sample, at: Location, turn: [f64; 4]| {
                 let known = self
                     .layers
                     .iter()
@@ -178,10 +188,22 @@ impl Layers {
                     self.layers.push((coated.layer.clone(), layer));
                     layer
                 };
+                coats.show_sample(gpu, layer, sample, at, turn);
+            };
+        for craft in crafts {
+            let hide_head = craft.card.is_person() && within == Some(craft.card);
+            for (part, coated) in craft.coats.iter().flat_map(|c| c.iter()).enumerate() {
+                if hide_head && part == crate::craft::coats::PERSON_HEAD {
+                    continue;
+                }
+                let Some(coated) = coated else { continue };
                 let (at, turn) = craft.place(part);
                 let sample = coated.sample(craft.coat_from.as_ref(), part);
-                coats.show_sample(gpu, layer, sample, at, turn);
+                draw_one(coated, sample, at, turn);
             }
+        }
+        for trunk in tree_coats {
+            draw_one(&trunk.coated, trunk.sample(), trunk.at, trunk.turn);
         }
     }
 }
@@ -546,6 +568,7 @@ pub struct Picture<'a> {
     pub report: &'a Report,
     pub crafts: &'a [Shown],
     pub woods: Option<&'a woods::Seen>,
+    pub tree_coats: &'a [TrunkCoat],
     pub things: Option<&'a things::Seen>,
     pub pose: TruckPose,
     pub scene: Scene<'a>,
@@ -655,6 +678,7 @@ impl Stage {
             report,
             crafts,
             woods,
+            tree_coats,
             things,
             pose,
             scene,
@@ -662,7 +686,7 @@ impl Stage {
             lately,
         } = picture;
         self.renderer.meter.lap("scene");
-        self.dress(gpu, desk, report, (crafts, woods, things), pose)?;
+        self.dress(gpu, desk, report, (crafts, woods, tree_coats, things), pose)?;
         // Until the driver has the shaders at hand, the old look stays.
         if self.look != desk.look && self.knows(gpu, desk.look, self.renderer.follows_rays()) {
             self.renderer
@@ -739,7 +763,12 @@ impl Stage {
         gpu: &Gpu,
         desk: &Desk,
         report: &Report,
-        (crafts, woods, things): (&[Shown], Option<&woods::Seen>, Option<&things::Seen>),
+        (crafts, woods, tree_coats, things): (
+            &[Shown],
+            Option<&woods::Seen>,
+            &[TrunkCoat],
+            Option<&things::Seen>,
+        ),
         pose: TruckPose,
     ) -> Result<()> {
         self.cast.features(
@@ -770,7 +799,9 @@ impl Stage {
             .show(gpu, crafts, &report.poles, desk, report.remote);
         self.renderer.meter.lap("crafts");
         if let Some(layers) = &mut self.cast.layers {
-            layers.coat(gpu, crafts);
+            let within = desk.in_a_head().then_some(desk.craft);
+            let tree_coats = if woods.is_some() { tree_coats } else { &[] };
+            layers.coat(gpu, crafts, tree_coats, within);
         }
         self.renderer.meter.lap("coats");
         let snow = if winter(report.map) { 0.8 } else { 0. };

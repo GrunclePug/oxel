@@ -5,7 +5,7 @@ use crate::{
     craft::{
         Card, Craft, FLEET, Helm, Shown,
         bumps::{self, Bumps, Moves},
-        coats::Wardrobe,
+        coats::{TrunkCoat, Wardrobe},
         exhibit::{self, Exhibit},
         poles::{self, Poles},
         ship::{self, Move},
@@ -209,6 +209,8 @@ pub struct Report {
     pub pickup: bool,
     /// On a map with trees.
     pub woods: Option<woods::Seen>,
+    /// Coats on moved or fallen tree trunks.
+    pub tree_coats: Arc<[TrunkCoat]>,
     pub things: things::Seen,
     pub footing: Option<Footing>,
     /// Where weather passes.
@@ -406,6 +408,7 @@ impl Field {
                 helm: 0,
                 pickup: false,
                 woods: None,
+                tree_coats: Arc::new([]),
                 things: Things::default().seen(),
                 footing: None,
                 sky: None,
@@ -841,11 +844,14 @@ impl Field {
             .iter()
             .map(|(_, craft)| craft.show(&self.world))
             .collect();
+        let cold = self.report.map.temperature < 1.;
+        let woods = self.woods.as_mut().map(|w| w.see(&self.world, cold));
         let due = self.due.take();
         let settings = oxel_coat::Settings {
             on: self.features.coats && self.habits.on,
             habits: *self.habits,
         };
+        let mut tree_coats = Arc::new([]);
         if settings.on {
             let start = Instant::now();
             let wardrobe = self.wardrobe.get_or_insert_default();
@@ -857,6 +863,9 @@ impl Field {
                 if let Some(coats) = &shown.coats {
                     craft.wears(&mut self.world, coats);
                 }
+            }
+            if let Some(woods) = &woods {
+                tree_coats = wardrobe.dress_woods(&mut self.world, woods, &settings, due);
             }
             self.coats_ms = start.elapsed().as_secs_f64() * 1000.;
         } else {
@@ -871,8 +880,8 @@ impl Field {
         self.report.poles = self.poles.see(&self.world, self.bodies.as_ref());
         self.report.helm = self.helm;
         self.report.pickup = self.world.has_pickup() && self.world.carriage().is_none();
-        let cold = self.report.map.temperature < 1.;
-        self.report.woods = self.woods.as_mut().map(|w| w.see(&self.world, cold));
+        self.report.woods = woods;
+        self.report.tree_coats = tree_coats;
         self.report.things = self.things.seen();
         self.report.footing = self.footing();
         self.report.sky = self.overhead.see(&self.world);

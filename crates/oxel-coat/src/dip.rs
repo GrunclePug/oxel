@@ -492,7 +492,9 @@ impl Hand<'_> {
         }
         let Some(under) = bed.under(at) else { return };
         let speed = norm(sub(velocity(&self.motion, at), under.flow)) as f32;
-        let rubs = 0.5 * Stuff::Water.density() * DRAG * speed * speed;
+        // Skin friction plus bluff-body wake/impingement agitation when moving through water
+        // (e.g. boots stepping through a puddle). Still water (speed == 0) produces zero shear.
+        let rubs = 0.5 * Stuff::Water.density() * (DRAG + 0.25) * speed * speed;
         let [bears, takes] = WEARS;
         let span = self.span as f32;
         let wears = self.coat.habits().washes * takes * (rubs / bears - 1.).max(0.) * span;

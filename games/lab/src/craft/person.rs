@@ -4,6 +4,7 @@
 use super::{
     Camera, Card, Craft, Helm, Shape as DrawShape, Shown, ToolOrder, ToolOut, TreeTool,
     bumps::{Floor, Mover, Moves},
+    coats::Coated,
     feet::Feet,
     hands::Hands,
 };
@@ -21,7 +22,7 @@ use oxel_ground::{
 };
 use oxel_ground_render::{Part as DrawnPart, SolidVertex};
 use oxel_walker::{Intent, Person, ToolKind, ToolSpec, ToolTuning, Touch, Wield, skeleton::Placed};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 pub const CARD: Card = Card {
     key: "person",
@@ -517,6 +518,29 @@ impl Craft for Walk {
     fn source<'a>(&'a self, _: &'a Domain) -> Option<crate::sound::Source<'a>> {
         Some(crate::sound::Source::Boots(&self.who))
     }
+    fn wears(&mut self, _: &mut Domain, coats: &[Option<Arc<Coated>>]) {
+        if coats.is_empty() {
+            self.who.wear(0., [0.; 3], [0.; 3]);
+            return;
+        }
+        let pose = self.who.shown().pose();
+        let inv_yaw = DQuat::from_rotation_y(-self.who.yaw());
+        let mut total = oxel_coat::Load::default();
+        for (i, coat) in coats.iter().enumerate() {
+            let (Some(coat), Some(&joint)) = (coat, oxel_walker::draw::SEGMENTS.get(i)) else {
+                continue;
+            };
+            let (load, _) = coat.weigh();
+            if load.kg <= 0. {
+                continue;
+            }
+            let placed = pose.joints[joint as usize];
+            let at = inv_yaw * DVec3::from_array(placed.at);
+            let turn = inv_yaw * DQuat::from_array(placed.turn);
+            total.add(&load.in_frame(at.to_array(), turn.to_array()));
+        }
+        self.who.wear(total.kg, total.first, total.inertia());
+    }
     fn show(&self, world: &Domain) -> Shown {
         let who = &self.who;
         let (sin, cos) = (0.5 * who.yaw()).sin_cos();
@@ -597,6 +621,7 @@ impl Craft for Walk {
             ],
             person: Some(who.shown()),
             ground: (ground.water <= 0.).then_some((below, ground.normal)),
+            held: self.hands.holds(),
             ..Shown::new(&super::FLEET[1], who.at())
         };
         self.hands.show(&mut shown);

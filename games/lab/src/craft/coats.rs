@@ -2,12 +2,17 @@
 //! a coat over all of its surface, and no craft has code for that.
 use super::{Card, FLEET, Shape, Shown};
 use crate::truck;
-use glam::Vec3;
-use oxel_coat::{Base, Coat, Load, Settings, Spot, Surface, shapes::Mesh};
+use glam::{DQuat, DVec3, Vec3};
+use oxel_coat::{Base, Coat, Load, Motion, Patch, Settings, Spot, Surface, shapes::Mesh, touch};
 use oxel_coat_render::{Sample, Snapshot};
-use oxel_ground::{Domain, Worn};
+use oxel_ground::{Domain, Location, Worn, systems::Slot};
+use oxel_plants::{
+    forest::{Drawn, Held},
+    woods,
+};
 use std::{
     collections::HashMap,
+    f64::consts::TAU,
     hash::{DefaultHasher, Hash, Hasher},
     sync::Arc,
     thread::{self, JoinHandle},
@@ -39,6 +44,15 @@ const SMALL: u32 = 100;
 const VOIDS: u32 = 5;
 /// The tread is what lies at least so far out, as a share of the radius.
 const OUT: f32 = 1. - 0.1;
+/// Index of the head and left/right hand segments in [`oxel_walker::draw::SEGMENTS`].
+pub const PERSON_HEAD: usize = 14;
+const PERSON_HANDS: [usize; 2] = [12, 13];
+/// Texel pitch in cm for person boots/knees/hands, person clothes, and fallen tree trunks.
+const PERSON_FINE: u32 = 2;
+const PERSON_CLOTH: u32 = 3;
+const TRUNK_PITCH: u32 = 5;
+/// Sides around a trunk bark cylinder for tree coats.
+const TRUNK_SIDES: usize = 12;
 
 fn mark(shape: &Shape) -> u64 {
     let mut hash = DefaultHasher::new();
@@ -140,7 +154,99 @@ fn cuts(craft: usize) -> Cuts {
         let wheel = wheel.and_then(|w| Cut::new(&w, metres(WHEEL)));
         return Arc::new([cut, wheel].map(|c| c.map(Arc::new)));
     }
+    if card.is_person() {
+        return person_cuts();
+    }
     recut(&(card.shapes)(), &[])
+}
+/// Bone-local anatomical coat cuts for the default person mesh: rubber boots, cloth
+/// knees/shins, hands, torso, arms and head.
+fn person_cuts() -> Cuts {
+    let Ok(segments) = oxel_walker::draw::segments() else {
+        return Arc::new([]);
+    };
+    segments
+        .into_iter()
+        .enumerate()
+        .map(|(i, seg)| {
+            if seg.triangles.is_empty() {
+                return None;
+            }
+            let fine = seg.boot || matches!(i, 2 | 3 | 12 | 13);
+            let pitch = metres(if fine { PERSON_FINE } else { PERSON_CLOTH });
+            let mesh = Mesh {
+                corners: seg.corners,
+                normals: seg.normals,
+                triangles: seg.triangles,
+            };
+            let surface = Arc::new(Surface::new(&mesh.corners, &mesh.triangles, pitch));
+            let base = if seg.boot { Base::RUBBER } else { Base::CLOTH };
+            let glass = mesh.triangles.len();
+            Some(Arc::new(Cut {
+                mesh,
+                surface,
+                glass,
+                base,
+                tread: vec![],
+                mark: i as u64 + 1,
+            }))
+        })
+        .collect()
+}
+/// Bark coat cut for one stiff link of a fallen or moved tree trunk.
+fn trunk_cut(drawn: &Drawn, link: &Held) -> Option<Arc<Cut>> {
+    let long = link.span[1] - link.span[0];
+    if long <= 0.1 {
+        return None;
+    }
+    let mid_r = 0.5 * drawn.tree.diameter(0.5 * (link.span[0] + link.span[1]));
+    if mid_r < 0.01 {
+        return None;
+    }
+    let rings = ((long * 2.).ceil() as usize).clamp(2, 16);
+    let mut corners = Vec::with_capacity(rings * TRUNK_SIDES);
+    let mut normals = Vec::with_capacity(rings * TRUNK_SIDES);
+    let mut triangles = Vec::with_capacity((rings - 1) * TRUNK_SIDES * 2);
+    for r in 0..rings {
+        let t = r as f64 / (rings - 1) as f64;
+        let up = t * long;
+        let y = link.span[0] + up;
+        let rad = (0.5 * drawn.tree.diameter(y)).max(0.01);
+        for s in 0..TRUNK_SIDES {
+            let (sin, cos) = (TAU * s as f64 / TRUNK_SIDES as f64).sin_cos();
+            corners.push([(rad * cos) as f32, up as f32, (rad * sin) as f32]);
+            normals.push([cos as f32, 0., sin as f32]);
+        }
+    }
+    for r in 0..rings - 1 {
+        let a0 = (r * TRUNK_SIDES) as u32;
+        let b0 = ((r + 1) * TRUNK_SIDES) as u32;
+        for s in 0..TRUNK_SIDES {
+            let s1 = ((s + 1) % TRUNK_SIDES) as u32;
+            let s = s as u32;
+            triangles.push([a0 + s, b0 + s, b0 + s1]);
+            triangles.push([a0 + s, b0 + s1, a0 + s1]);
+        }
+    }
+    let mesh = Mesh {
+        corners,
+        normals,
+        triangles,
+    };
+    let surface = Arc::new(Surface::new(
+        &mesh.corners,
+        &mesh.triangles,
+        metres(TRUNK_PITCH),
+    ));
+    let glass = mesh.triangles.len();
+    Some(Arc::new(Cut {
+        mesh,
+        surface,
+        glass,
+        base: Base::BARK,
+        tread: vec![],
+        mark: link.span[0].to_bits() ^ link.span[1].to_bits().rotate_left(1),
+    }))
 }
 /// The same for any shapes, with the old ones of those that stay as they are. Two that are
 /// alike, such as a lamp that is on and one that is off, have the same.
@@ -200,7 +306,6 @@ impl Coated {
             (deep / voids.max(1e-9)).min(1.)
         };
     }
-
     pub fn sample(&self, from: Option<&(Parts, f32)>, part: usize) -> Sample {
         if let Some((parts, t)) = from
             && let Some(Some(old)) = parts.get(part)
@@ -213,6 +318,48 @@ impl Coated {
 }
 
 pub type Parts = Arc<[Option<Arc<Coated>>]>;
+
+/// What sticks to one moved or fallen tree trunk link.
+#[derive(Clone, Debug)]
+pub struct TrunkCoat {
+    pub key: (Slot, u64, u64),
+    pub at: Location,
+    pub turn: [f64; 4],
+    pub coated: Arc<Coated>,
+    pub from: Option<(Arc<Coated>, f32)>,
+}
+impl TrunkCoat {
+    pub fn sample(&self) -> Sample {
+        if let Some((old, t)) = &self.from
+            && Arc::ptr_eq(&self.coated.layer, &old.layer)
+        {
+            return old.snapshot.towards(&self.coated.snapshot, *t);
+        }
+        self.coated.snapshot.sample()
+    }
+    /// Blend trunk coats from one tick to the next, keeping pose and coat continuity.
+    pub fn blend(before: &[Self], after: &[Self], t: f64) -> Arc<[Self]> {
+        if after.is_empty() {
+            return Arc::new([]);
+        }
+        after
+            .iter()
+            .map(|next| {
+                let mut out = next.clone();
+                if let Some(prev) = before.iter().find(|p| p.key == next.key) {
+                    let step = prev.at.relative_to(next.at).map(|d| d * (1. - t));
+                    out.at = next.at.translated(step);
+                    let [p, q] = [prev.turn, next.turn].map(DQuat::from_array);
+                    out.turn = p.slerp(q, t).to_array();
+                    if Arc::ptr_eq(&prev.coated.layer, &next.coated.layer) {
+                        out.from = Some((prev.coated.clone(), t as f32));
+                    }
+                }
+                out
+            })
+            .collect()
+    }
+}
 
 struct Dress {
     card: &'static Card,
@@ -229,6 +376,8 @@ pub struct Wardrobe {
     ready: HashMap<usize, Cuts>,
     asked: HashMap<usize, JoinHandle<Cuts>>,
     fitted: HashMap<usize, Fitted>,
+    /// Coats for moved/fallen tree trunk links, keyed by `(slot, span[0], span[1])`.
+    trees: HashMap<(Slot, u64, u64), Option<(Worn, Arc<Coated>)>>,
 }
 impl Drop for Wardrobe {
     fn drop(&mut self) {
@@ -260,6 +409,7 @@ impl Wardrobe {
             self.ready.clear();
             self.fitted.clear();
             self.asked.clear();
+            self.trees.clear();
             for craft in crafts {
                 craft.coats = None;
             }
@@ -268,12 +418,14 @@ impl Wardrobe {
         self.dresses
             .retain(|d| crafts.iter().any(|c| c.card == d.card));
         let whole = world.has_pickup() && world.carriage().is_none();
-        for craft in crafts {
+        for craft in crafts.iter_mut() {
             let Some(n) = FLEET.iter().position(|card| card == craft.card) else {
                 continue;
             };
             let pickup = craft.card.is_pickup();
-            if craft.away() || (pickup && !whole) || (!pickup && craft.parts.is_empty()) {
+            let person = craft.card.is_person() && craft.person.is_some();
+            if craft.away() || (pickup && !whole) || (!pickup && !person && craft.parts.is_empty())
+            {
                 continue;
             }
             let Some(cuts) = self.cuts(craft, n, wait) else {
@@ -309,6 +461,70 @@ impl Wardrobe {
             }
             craft.coats = Some(dress.coats.clone());
         }
+        if let Some(dt) = dt {
+            self.transfer_held(crafts, dt);
+        }
+    }
+    /// Let `dt` seconds of the world act on fallen/moved tree trunks and return their coats.
+    pub fn dress_woods(
+        &mut self,
+        world: &mut Domain,
+        seen: &woods::Seen,
+        settings: &Settings,
+        dt: Option<f64>,
+    ) -> Arc<[TrunkCoat]> {
+        if !settings.on {
+            self.trees.clear();
+            return Arc::new([]);
+        }
+        self.trees.retain(|&(slot, a, b), _| {
+            seen.pieces.iter().any(|p| {
+                p.slot == slot
+                    && p.links
+                        .iter()
+                        .any(|l| l.span[0].to_bits() == a && l.span[1].to_bits() == b)
+            })
+        });
+        let mut out = Vec::new();
+        for piece in seen.pieces.iter() {
+            for link in &piece.links {
+                let key = (piece.slot, link.span[0].to_bits(), link.span[1].to_bits());
+                let entry = self.trees.entry(key).or_insert_with(|| {
+                    let cut = trunk_cut(piece, link)?;
+                    let worn = Worn::new(Coat::new(cut.surface.clone(), cut.base));
+                    let coated = Arc::new(Coated {
+                        cut,
+                        layer: Arc::new(()),
+                        snapshot: Snapshot::default(),
+                        load: Load::default(),
+                        fill: 0.,
+                    });
+                    Some((worn, coated))
+                });
+                let Some((worn, coated)) = entry else {
+                    continue;
+                };
+                let (body_at, body_turn) = link.body;
+                let at = piece.origin.translated(body_at.to_array());
+                let turn = body_turn.to_array();
+                if let Some(dt) = dt {
+                    let base = *worn.coat.base();
+                    worn.coat.tune(&base, &settings.habits);
+                    world.wear(worn, at, turn, dt);
+                }
+                if !coated.snapshot.current(&worn.coat) {
+                    Arc::make_mut(coated).update(&mut worn.coat);
+                }
+                out.push(TrunkCoat {
+                    key,
+                    at,
+                    turn,
+                    coated: coated.clone(),
+                    from: None,
+                });
+            }
+        }
+        out.into()
     }
     /// Let a craft apply its own exhaust soot or thermal marks directly to live coats in
     /// the wardrobe, refreshing snapshots for any part whose revision changed.
@@ -383,13 +599,21 @@ impl Wardrobe {
     /// The place of a dress with a coat for each part that the craft shows now. Parts whose
     /// shape stays keep theirs.
     fn fits(&mut self, craft: &Shown, cuts: &Cuts) -> usize {
+        let person = craft.card.is_person() && craft.person.is_some();
         let cut = |part: usize| {
+            if person {
+                return cuts.get(part)?.as_ref();
+            }
             // The body of the pickup comes first and then its wheels.
             let hub = usize::from(part > 0);
             let shape = craft.parts.get(part).map_or(hub, |p| p.shape);
             cuts.get(shape)?.as_ref()
         };
-        let count = craft.parts.len().max(1 + craft.hubs.len());
+        let count = if person {
+            oxel_walker::draw::SEGMENTS.len()
+        } else {
+            craft.parts.len().max(1 + craft.hubs.len())
+        };
         let known = self.dresses.iter().position(|d| d.card == craft.card);
         let fits = |d: &Dress| {
             let same = |(i, c): (usize, &Option<Arc<Coated>>)| match (c, cut(i)) {
@@ -462,6 +686,160 @@ impl Wardrobe {
             None => self.dresses.push(dress),
         }
         known.unwrap_or(self.dresses.len() - 1)
+    }
+    /// Transfer mud, dirt and water between a person's hands and any rigid body they hold,
+    /// conserving mass to the gram.
+    fn transfer_held(&mut self, crafts: &mut [Shown], dt: f64) {
+        if dt <= 0. {
+            return;
+        }
+        let pairs: Vec<(usize, usize, usize)> = crafts
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.card.is_person())
+            .filter_map(|(pi, person)| {
+                let slot = person.held?;
+                let (oi, part_idx) = crafts.iter().enumerate().find_map(|(oi, c)| {
+                    let idx = c.slots.iter().position(|&s| s == slot)?;
+                    Some((oi, idx))
+                })?;
+                Some((pi, oi, part_idx))
+            })
+            .collect();
+        for (pi, oi, part_idx) in pairs {
+            if pi == oi {
+                continue;
+            }
+            let person_card = crafts[pi].card;
+            let other_card = crafts[oi].card;
+            let Some(pd) = self.dresses.iter().position(|d| d.card == person_card) else {
+                continue;
+            };
+            let Some(od) = self.dresses.iter().position(|d| d.card == other_card) else {
+                continue;
+            };
+            if pd == od {
+                continue;
+            }
+            let (crate_at, crate_turn) = crafts[oi].place(part_idx);
+            let crate_q = DQuat::from_array(crate_turn);
+            let crate_motion = Motion {
+                at: [0.; 3],
+                turn: crate_turn,
+                ..Motion::default()
+            };
+            let (person_dress, other_dress) = if pd < od {
+                let (left, right) = self.dresses.split_at_mut(od);
+                (&mut left[pd], &mut right[0])
+            } else {
+                let (left, right) = self.dresses.split_at_mut(pd);
+                (&mut right[0], &mut left[od])
+            };
+            let Some(other_worn) = other_dress.worn.get_mut(part_idx).and_then(Option::as_mut)
+            else {
+                continue;
+            };
+            let Some(other_cut) = other_dress
+                .coats
+                .get(part_idx)
+                .and_then(Option::as_ref)
+                .map(|c| c.cut.clone())
+            else {
+                continue;
+            };
+            let held_s = &other_cut.surface;
+            let mut person_changed = false;
+            let mut other_changed = false;
+            for &hand_idx in &PERSON_HANDS {
+                let Some(hand_worn) = person_dress
+                    .worn
+                    .get_mut(hand_idx)
+                    .and_then(Option::as_mut)
+                else {
+                    continue;
+                };
+                let Some(hand_cut) = person_dress
+                    .coats
+                    .get(hand_idx)
+                    .and_then(Option::as_ref)
+                    .map(|c| c.cut.clone())
+                else {
+                    continue;
+                };
+                let (hand_at, hand_turn) = crafts[pi].place(hand_idx);
+                let hand_q = DQuat::from_array(hand_turn);
+                let rel = DVec3::from_array(hand_at.relative_to(crate_at));
+                let hand_s = &hand_cut.surface;
+                let hand_mid = DVec3::from_array(std::array::from_fn(|k| {
+                    0.5 * f64::from(hand_s.low[k] + hand_s.high[k])
+                }));
+                let hand_world = rel + hand_q * hand_mid;
+                let in_crate = crate_q.inverse() * hand_world;
+                let Some(c_idx) = held_s.near(in_crate.to_array(), 0.5) else {
+                    continue;
+                };
+                let c_spot = held_s.spots[c_idx as usize];
+                let contact = crate_q * DVec3::from_array(c_spot.at.map(f64::from));
+                let normal =
+                    (crate_q * DVec3::from_array(c_spot.out.map(f64::from))).normalize_or(DVec3::Y);
+                let in_hand = hand_q.inverse() * (contact - rel);
+                let Some(h_idx) = hand_s.near(in_hand.to_array(), 0.25) else {
+                    continue;
+                };
+                let h_spot = hand_s.spots[h_idx as usize];
+                let hand_pt = rel + hand_q * DVec3::from_array(h_spot.at.map(f64::from));
+                let gap = contact - hand_pt;
+                if gap.length() > 0.25 {
+                    continue;
+                }
+                let tangent = normal.any_orthonormal_vector();
+                let hand_motion = Motion {
+                    at: (rel + gap).to_array(),
+                    turn: hand_turn,
+                    // Grip contact and finger micro-slip transfer film on grab and carry.
+                    velocity: (tangent * 0.5).to_array(),
+                    ..Motion::default()
+                };
+                let patch = Patch {
+                    at: contact.to_array(),
+                    velocity: [0.; 3],
+                    normal: normal.to_array(),
+                    reach: 0.25,
+                };
+                touch(
+                    (&mut hand_worn.coat, &hand_motion),
+                    (&mut other_worn.coat, &crate_motion),
+                    &patch,
+                    dt,
+                );
+                if person_dress.coats[hand_idx]
+                    .as_ref()
+                    .is_some_and(|c| !c.snapshot.current(&hand_worn.coat))
+                {
+                    let slot = Arc::make_mut(&mut person_dress.coats)[hand_idx]
+                        .as_mut()
+                        .expect("a coat");
+                    Arc::make_mut(slot).update(&mut hand_worn.coat);
+                    person_changed = true;
+                }
+                if other_dress.coats[part_idx]
+                    .as_ref()
+                    .is_some_and(|c| !c.snapshot.current(&other_worn.coat))
+                {
+                    let slot = Arc::make_mut(&mut other_dress.coats)[part_idx]
+                        .as_mut()
+                        .expect("a coat");
+                    Arc::make_mut(slot).update(&mut other_worn.coat);
+                    other_changed = true;
+                }
+            }
+            if person_changed {
+                crafts[pi].coats = Some(person_dress.coats.clone());
+            }
+            if other_changed {
+                crafts[oi].coats = Some(other_dress.coats.clone());
+            }
+        }
     }
 }
 
@@ -629,5 +1007,283 @@ mod tests {
                 card.key
             );
         }
+    }
+
+    fn mud_column(_: [f64; 2]) -> oxel_ground::Column {
+        oxel_ground::Column {
+            soil: [0., 0.5, 0.5, 0.],
+            moisture: 0.78,
+            ..oxel_ground::Column::default()
+        }
+    }
+
+    fn coat_kg(coats: &[Option<Arc<Coated>>], indices: &[usize]) -> f64 {
+        indices
+            .iter()
+            .filter_map(|&i| coats.get(i)?.as_ref())
+            .map(|c| c.weigh().0.kg)
+            .sum()
+    }
+
+    /// Walking through mud dirties a person's boots and adds mass; walking through a puddle
+    /// washes the boots clean again.
+    #[test]
+    fn person_boots_get_muddy_and_wash_in_puddle() {
+        use crate::craft::{Helm, Keys};
+        use oxel_ground::{Column, Controls, Guest, Location};
+        let puddle = |at: [f64; 2]| {
+            if at[1] < 3. {
+                mud_column(at)
+            } else {
+                Column {
+                    soil: [0., 0.1, 0.9, 0.],
+                    water_level: Some(0.15),
+                    ..Column::default()
+                }
+            }
+        };
+        let mut world = Domain::new_box(puddle, [[-8., -8.], [8., 12.]]);
+        let card = Card::find("person").unwrap();
+        let mut who = (card.build)();
+        who.place(&mut world, Location::new(0., 0., -2.), 0.);
+        let mut wardrobe = Wardrobe::default();
+        let settings = Settings::default();
+        let dt = 1. / 60.;
+        let helm = Helm {
+            controls: Controls {
+                throttle: 1.,
+                ..Controls::default()
+            },
+            look: [0., 0.],
+            held: Keys::default(),
+            ..Helm::default()
+        };
+        let mut mud_boots = 0.;
+        let mut last_boots = 0.;
+        for tick in 0..360 {
+            who.steer(Some(&helm), dt);
+            let at = who.show(&world).at;
+            {
+                let crate::craft::bumps::Moves::Itself(mover) = who.moves() else {
+                    unreachable!()
+                };
+                let mut guests: Vec<&mut (dyn Guest + Send)> = vec![mover];
+                world.step_among(dt, Controls::default(), Some(at), &mut guests);
+            }
+            let mut shown = vec![who.show(&world)];
+            wardrobe.dress(&mut world, &mut shown, &settings, Some(dt), true);
+            if let Some(coats) = &shown[0].coats {
+                who.wears(&mut world, coats);
+                last_boots = coat_kg(coats, &[0, 1]);
+                if tick == 140 {
+                    mud_boots = last_boots;
+                }
+            }
+        }
+        assert!(
+            mud_boots > 0.005,
+            "boots should pick up mud while walking on mud: {mud_boots:.5} kg"
+        );
+        assert!(
+            last_boots < 0.7 * mud_boots,
+            "walking through the puddle should wash boots: mud={mud_boots:.5} kg, after={last_boots:.5} kg"
+        );
+    }
+
+    /// Kneeling / falling onto mud dirties a person's knees and shins.
+    #[test]
+    fn person_knees_get_muddy_after_kneeling() {
+        use crate::craft::{Helm, bumps::Moves};
+        use oxel_ground::{Controls, Guest, Location, systems::Push};
+        let mut world = Domain::new_box(mud_column, [[-6., -6.], [6., 6.]]);
+        let card = Card::find("person").unwrap();
+        let mut who = (card.build)();
+        who.place(&mut world, Location::new(0., 0., 0.), 0.);
+        let mut wardrobe = Wardrobe::default();
+        let settings = Settings::default();
+        let dt = 1. / 60.;
+        // Knock the person onto their knees/front in the mud and let them rise.
+        if let Moves::Itself(mover) = who.moves() {
+            mover.shove(
+                0,
+                Push {
+                    axes: 0,
+                    six: [0., 0., 280., 220., 0., 0.],
+                },
+            );
+        }
+        let mut knee_kg: f64 = 0.;
+        for _ in 0..240 {
+            who.steer(Some(&Helm::default()), dt);
+            let at = who.show(&world).at;
+            {
+                let Moves::Itself(mover) = who.moves() else {
+                    unreachable!()
+                };
+                let mut guests: Vec<&mut (dyn Guest + Send)> = vec![mover];
+                world.step_among(dt, Controls::default(), Some(at), &mut guests);
+            }
+            let mut shown = vec![who.show(&world)];
+            wardrobe.dress(&mut world, &mut shown, &settings, Some(dt), true);
+            if let Some(coats) = &shown[0].coats {
+                knee_kg = knee_kg.max(coat_kg(coats, &[2, 3]));
+            }
+        }
+        assert!(
+            knee_kg > 0.005,
+            "knees/shins should pick up mud after kneeling in mud: {knee_kg:.5} kg"
+        );
+    }
+
+    /// Carrying a muddy crate transfers mud onto the person's hands while conserving mass.
+    #[test]
+    fn carrying_muddy_crate_dirties_hands_and_conserves_mass() {
+        use crate::craft::{Craft, Helm, Keys, bumps::Bumps};
+        use oxel_bodies::Bodies;
+        use oxel_ground::{Column, Controls, Guest, Location};
+        let firm = |_: [f64; 2]| Column {
+            hardness: 1.,
+            joints: 0.,
+            ..Column::default()
+        };
+        let mut world = Domain::new_box(firm, [[-8., -8.], [8., 8.]]);
+        let bodies = Bodies::join(&mut world);
+        let cargo_card = Card::find("crate").unwrap();
+        let person_card = Card::find("person").unwrap();
+        let mut cargo = (cargo_card.build)();
+        cargo.launch(&mut world, &bodies);
+        cargo.place(&mut world, Location::new(0., 0., 0.), 0.);
+        let mut person = (person_card.build)();
+        person.launch(&mut world, &bodies);
+        // Apple box (part 4) sits at x = +3.5; stand right behind it facing +Z.
+        person.place(&mut world, Location::new(3.5, 0., -0.55), 0.);
+
+        let mut crafts: Vec<(&'static Card, Box<dyn Craft>)> =
+            vec![(cargo_card, cargo), (person_card, person)];
+        let mut bumps = Bumps::default();
+        let mut wardrobe = Wardrobe::default();
+        let settings = Settings::default();
+        let dt = 1. / 60.;
+
+        // Dress once so coats exist, then coat both apple boxes (parts 4 and 5) with wet mud.
+        let mut shown: Vec<Shown> = crafts.iter().map(|(_, c)| c.show(&world)).collect();
+        wardrobe.dress(&mut world, &mut shown, &settings, Some(dt), true);
+        wardrobe.mark(&mut shown[0], |coats| {
+            for i in [4, 5] {
+                if let Some(coat) = coats.get_mut(i).and_then(Option::as_deref_mut) {
+                    coat.spread(oxel_coat::Stuff::Mud, 1.5, 0.5, |_| true);
+                    coat.spread(oxel_coat::Stuff::Water, 0.5, 1., |_| true);
+                }
+            }
+        });
+        let boxes_kg = |shown: &[Shown]| coat_kg(shown[0].coats.as_ref().unwrap(), &[4, 5]);
+        let total_before =
+            boxes_kg(&shown) + coat_kg(shown[1].coats.as_ref().unwrap(), &PERSON_HANDS);
+
+        // Press F to pick up the muddy crate, then carry it for 1 second.
+        let mut held = false;
+        for tick in 0..90 {
+            let tapped: Keys = if tick == 5 {
+                [egui::Key::F].into_iter().collect()
+            } else {
+                Keys::default()
+            };
+            let helm = Helm {
+                look: [0., 0.4],
+                tapped,
+                ..Helm::default()
+            };
+            crafts[1].1.steer(Some(&helm), dt);
+            bumps.meet(&mut world, &mut crafts);
+            let mut met = bumps.guests(&mut crafts);
+            let focus = met[0].at();
+            let mut guests: Vec<&mut (dyn Guest + Send)> = met.iter_mut().map(|m| m as _).collect();
+            world.step_among(dt, Controls::default(), Some(focus), &mut guests);
+            drop(guests);
+            drop(met);
+            crafts[1].1.act(&mut world, dt);
+            let mut shown: Vec<Shown> = crafts.iter().map(|(_, c)| c.show(&world)).collect();
+            held |= shown[1].held.is_some();
+            // Call transfer_held directly on a dry floor (no world.wear wash) after dressing.
+            wardrobe.dress(&mut world, &mut shown, &settings, None, true);
+            wardrobe.transfer_held(&mut shown, dt);
+        }
+        let mut shown: Vec<Shown> = crafts.iter().map(|(_, c)| c.show(&world)).collect();
+        wardrobe.dress(&mut world, &mut shown, &settings, None, true);
+        let hand_after = coat_kg(shown[1].coats.as_ref().unwrap(), &PERSON_HANDS);
+        let total_after = boxes_kg(&shown) + hand_after;
+        assert!(held, "person should have picked up an apple box");
+        assert!(
+            hand_after > 0.001,
+            "hands should pick up mud from carrying a muddy crate: {hand_after:.5} kg (held={:?}, slots={:?})",
+            shown[1].held,
+            shown[0].slots
+        );
+        assert!(
+            (total_after - total_before).abs() < 1e-4,
+            "mass must be conserved between crate and hands: before={total_before:.6}, after={total_after:.6}"
+        );
+    }
+
+    /// A fallen tree trunk lying in mud picks up mud on its bark coat.
+    #[test]
+    fn fallen_tree_trunk_gets_muddy_in_mud() {
+        use oxel_ground::{Controls, Location};
+        use oxel_plants::{
+            Tree,
+            floor::Site,
+            species::PINE,
+            woods::{Plan, Woods},
+        };
+
+        static MUD_PLAN: Plan = Plan {
+            cover: |_| None,
+            holds: None,
+            single: || vec![(Tree::new(&PINE, 0.35, 16.), Location::new(0., 0., 0.), 0.)],
+            ground: |_| 0.,
+            far: None,
+            site: |_| Site::of(&mud_column([0., 0.]), 0.5),
+        };
+        let mut world = Domain::new_box(mud_column, [[-10., -10.], [10., 10.]]);
+        let mut woods = Woods::new(&mut world, &MUD_PLAN);
+        world.step_among(1. / 60., Controls::default(), Some(Location::ZERO), &mut []);
+        woods.saw(&mut world, Location::new(0., 0., -0.5), 0., None);
+
+        let mut wardrobe = Wardrobe::default();
+        let settings = Settings::default();
+        let dt = 1. / 60.;
+        let mut impact_kg: f64 = 0.;
+        let mut last_seen = None;
+        for _ in 0..420 {
+            world.step_among(dt, Controls::default(), Some(Location::ZERO), &mut []);
+            let seen = woods.see(&world, false);
+            let coats = wardrobe.dress_woods(&mut world, &seen, &settings, Some(dt));
+            let kg: f64 = coats.iter().map(|c| c.coated.weigh().0.kg).sum();
+            impact_kg = impact_kg.max(kg);
+            last_seen = Some(seen);
+        }
+        // Now lift/roll the fallen trunk out of the mud as if winched or rolled over.
+        let seen = last_seen.unwrap();
+        for piece in seen.pieces.iter() {
+            for link in &piece.links {
+                let key = (piece.slot, link.span[0].to_bits(), link.span[1].to_bits());
+                if let Some(Some((worn, coated))) = wardrobe.trees.get_mut(&key) {
+                    let (body_at, body_turn) = link.body;
+                    let at = piece
+                        .origin
+                        .translated(body_at.to_array())
+                        .translated([0., 0.25, 0.]);
+                    world.wear(worn, at, body_turn.to_array(), dt);
+                    Arc::make_mut(coated).update(&mut worn.coat);
+                }
+            }
+        }
+        let coats = wardrobe.dress_woods(&mut world, &seen, &settings, None);
+        let lifted_kg: f64 = coats.iter().map(|c| c.coated.weigh().0.kg).sum();
+        assert!(
+            impact_kg > 0.001 && lifted_kg > 0.05,
+            "fallen trunk lying in mud should pick up mud: impact={impact_kg:.5} kg, lifted={lifted_kg:.5} kg (coats={})",
+            coats.len()
+        );
     }
 }

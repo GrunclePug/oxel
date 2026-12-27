@@ -156,6 +156,8 @@ impl Base {
     pub const PAINT: Self = Self::new(0.1, 0.55, 0.45, 3.5e3);
     pub const STEEL: Self = Self::new(0.15, 0.55, 0.5, 1.1e4);
     pub const GLASS: Self = Self::new(0.08, 0.55, 0.4, 8e3);
+    pub const CLOTH: Self = Self::new(0.25, 1., 0.5, 2e3);
+    pub const BARK: Self = Self::new(0.25, 1., 1., 1e4);
 }
 
 /// What lies on a piece of a surface.

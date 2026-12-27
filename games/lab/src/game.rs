@@ -3,7 +3,7 @@
 //! world, except for the events of a replay.
 use crate::{
     chase::Chase,
-    craft::{Card, Shown, ship::Aloft},
+    craft::{Card, Shown, coats::TrunkCoat, ship::Aloft},
     drive::{Desk, NEAREST, chase},
     field::{Command, Field, Footing, Orders, Report},
     lookout::{Lookout, Mount},
@@ -33,7 +33,7 @@ use oxel_ground_render::{
     camera::{Lens, Orbit},
 };
 use oxel_plants::woods;
-use std::{f64::consts::TAU, iter::zip};
+use std::{f64::consts::TAU, iter::zip, sync::Arc};
 
 pub struct Game {
     pub desk: Desk,
@@ -52,6 +52,7 @@ pub struct Game {
     pub crafts: Vec<Shown>,
     pub helm: usize,
     pub woods: Option<woods::Seen>,
+    pub tree_coats: Arc<[TrunkCoat]>,
     pub things: Option<things::Seen>,
     pub footing: Option<Footing>,
     /// The sky over the world, where weather passes.
@@ -109,6 +110,7 @@ impl Game {
             crafts: Vec::new(),
             helm: 0,
             woods: None,
+            tree_coats: Arc::new([]),
             things: None,
             footing: None,
             sky: None,
@@ -212,6 +214,7 @@ impl Game {
         self.crafts = report.crafts.to_vec();
         self.helm = report.helm;
         self.woods = report.woods.clone();
+        self.tree_coats = report.tree_coats.clone();
         self.things = Some(report.things.clone());
         self.follow(&report, elapsed);
     }
@@ -425,6 +428,11 @@ impl Game {
         self.woods = match (&before.woods, &after.woods) {
             (Some(a), Some(b)) if before.epoch == after.epoch => Some(a.towards(b, frame.blend)),
             _ => after.woods.clone(),
+        };
+        self.tree_coats = if before.epoch == after.epoch {
+            TrunkCoat::blend(&before.tree_coats, &after.tree_coats, frame.blend)
+        } else {
+            after.tree_coats.clone()
         };
         self.things = Some(before.things.towards(&after.things, frame.blend));
         self.helm = after.helm;

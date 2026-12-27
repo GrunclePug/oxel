@@ -297,6 +297,11 @@ pub fn run(opts: &Options) -> Result<()> {
                 report: &field.report,
                 crafts: game.in_sight(),
                 woods: game.woods.as_ref().filter(|_| !game.aloft.abroad()),
+                tree_coats: if game.aloft.abroad() {
+                    &[]
+                } else {
+                    &game.tree_coats
+                },
                 things: game.things.as_ref().filter(|_| !game.aloft.abroad()),
                 pose,
                 scene: game.scene(

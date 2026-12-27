@@ -402,6 +402,10 @@ pub struct Shown {
     pub blasts: Vec<Blast>,
     /// The dry ground below them and its normal.
     pub ground: Option<(Location, [f64; 3])>,
+    /// Rigid-body slot carried by a person's hands, if any.
+    pub held: Option<oxel_ground::systems::Slot>,
+    /// Rigid-body slots for crafts made of `oxel-bodies` (indexed by `parts`).
+    pub slots: Vec<oxel_ground::systems::Slot>,
     /// What sticks to each part, or to the craft where it has none.
     pub coats: Option<coats::Parts>,
     /// The other end and fraction of the same blend as the parts.
@@ -441,12 +445,21 @@ impl Shown {
             lights: vec![],
             blasts: vec![],
             ground: None,
+            held: None,
+            slots: vec![],
             coats: None,
             coat_from: None,
         }
     }
     /// Where a part is, or the craft where it has none.
     pub fn place(&self, part: usize) -> (Location, [f64; 4]) {
+        if let Some(person) = &self.person
+            && let Some(&joint) = oxel_walker::draw::SEGMENTS.get(part)
+        {
+            let pose = person.pose();
+            let placed = pose.joints[joint as usize];
+            return (pose.place.translated(placed.at), placed.turn);
+        }
         let hub = part.checked_sub(1).and_then(|i| self.hubs.get(i).copied());
         let part = self.parts.get(part).map(|p| (p.at, p.turn));
         part.or(hub).unwrap_or((self.at, self.turn))

@@ -244,6 +244,52 @@ fn water_washes_and_wets() {
     assert!((coat.kg() - brought + pond.sum() + thrown).abs() < 1e-6);
 }
 
+/// Walking through a shallow puddle washes mud off a rubber boot while conserving mass.
+#[test]
+fn walking_through_a_puddle_washes_boots() {
+    let mut puddle = Flat {
+        water: 0.12,
+        ..Flat::soil(Stuff::Sand, 0.)
+    };
+    let mut boot = Coat::new(
+        surface(&Mesh::block([0.11, 0.14, 0.30], 0.04), 0.02),
+        Base::RUBBER,
+    );
+    boot.spread(Stuff::Mud, 1.2, 0.5, |p| p[1] < 0.02);
+    boot.spread(Stuff::Water, 0.4, 1., |p| p[1] < 0.02);
+    let mud_before = boot.by_stuff()[Stuff::Mud as usize];
+    let brought = boot.kg();
+    let mut gone = vec![];
+    let dt = 1. / 60.;
+    // 4 seconds of walking steps through a 12 cm puddle at ~1.5 m/s.
+    for i in 0..240 {
+        let t = f64::from(i) * dt;
+        let step_y = 0.08 + 0.06 * (t * std::f64::consts::TAU * 1.5).sin().max(0.);
+        let step_vy = if (t * std::f64::consts::TAU * 1.5).sin() > 0. {
+            0.06 * std::f64::consts::TAU * 1.5 * (t * std::f64::consts::TAU * 1.5).cos()
+        } else {
+            0.
+        };
+        let motion = Motion {
+            at: [0., step_y, 1.5 * t],
+            velocity: [0., step_vy, 1.5],
+            ..Motion::default()
+        };
+        dip(&mut boot, &motion, &mut puddle, dt);
+        boot.step(&motion, &DAMP, dt, &mut gone);
+    }
+    let mud_after = boot.by_stuff()[Stuff::Mud as usize];
+    let thrown: f64 = gone.iter().map(Piece::kg).sum();
+    assert!(
+        mud_after < 0.4 * mud_before,
+        "puddle should wash muddy boots: before={mud_before:.4} kg, after={mud_after:.4} kg"
+    );
+    assert!(
+        (boot.kg() - brought + puddle.sum() + thrown).abs() < 1e-6,
+        "mass conservation failed during puddle wash"
+    );
+}
+
 /// A wheel that rolls on this ground for some seconds: what it throws in kg/s, and what it
 /// carries in kg.
 fn rolls(ground: Flat, speed: f64) -> [f64; 2] {

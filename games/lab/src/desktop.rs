@@ -538,6 +538,11 @@ impl Play {
                 .woods
                 .as_ref()
                 .filter(|_| !self.game.aloft.abroad()),
+            tree_coats: if self.game.aloft.abroad() {
+                &[]
+            } else {
+                &self.game.tree_coats
+            },
             things: self
                 .game
                 .things
