@@ -7,7 +7,7 @@ use super::{
     lake::{LANDING, MEADOW, PAD, beside, column, landing, river, shore},
     noise::{bumps, hills, smooth},
 };
-use oxel_ground::{Column, Location};
+use oxel_ground::{Column, GroundKind, Location};
 use oxel_plants::woods::{Plan, between_cells, feeds};
 use oxel_plants::{
     Species, Tree,
@@ -58,6 +58,7 @@ pub fn turn_over(at: [f64; 2], land: &mut Column) {
     }
     land.moisture += (moisture - land.moisture) * inside;
     land.compaction = 0.35;
+    land.blend_ground(GroundKind::Remoulded, inside);
     if inside > 0.5 {
         land.water_level = table;
     }
@@ -97,6 +98,11 @@ pub fn grown(at: [f64; 2]) -> Column {
     let place = Location::new(at[0], 0., at[1]);
     let crowns = cover(place).map_or(Crowns::default(), |stand| Crowns::of(&stand));
     land.turf = turf(place, &on(at, &land), &crowns, Season::Summer, 0.);
+    if land.asphalt == 0. {
+        let forest =
+            crowns.shade * (1. - super::lake::trodden(at)) * (1. - super::lake::wet_hollow(at));
+        land.blend_ground(GroundKind::ForestFloor, forest);
+    }
     land
 }
 fn on(at: [f64; 2], land: &Column) -> Site {

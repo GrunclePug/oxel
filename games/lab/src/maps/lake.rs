@@ -9,7 +9,7 @@ use super::{
     noise::{bumps, hills, mix, smooth},
     road::{Paint, Spot},
 };
-use oxel_ground::{CELL, Column, Domain, Geology, Location};
+use oxel_ground::{CELL, Column, Domain, Geology, GroundKind, Location};
 use oxel_ground_render::Mark;
 use std::f64::consts::{FRAC_PI_2, PI};
 
@@ -108,6 +108,14 @@ const PATHS: [&[[f64; 2]]; 2] = [
 ];
 /// Half as wide as a path is trodden, m.
 const TRODDEN: f64 = 0.6;
+/// Share of a trodden dirt path at `at`, 0 outside to 1 on its centreline.
+pub fn trodden(at: [f64; 2]) -> f64 {
+    1. - smooth(0.6 * TRODDEN, 1.7 * TRODDEN, path(at))
+}
+/// Share of the waterlogged moss hollow at `at`, 0 outside to 1 in its basin.
+pub fn wet_hollow(at: [f64; 2]) -> f64 {
+    1. - smooth(0.35 * DAMP, DAMP, from(HOLLOW, at))
+}
 /// Metres from the middle of the nearest path.
 pub fn path(at: [f64; 2]) -> f64 {
     // Nobody walks straight.
@@ -426,14 +434,14 @@ pub fn column(at: [f64; 2]) -> Column {
             asphalt = asphalt.max(paved(APRON - r));
         }
     }
-    let wet = 1. - smooth(0.35 * DAMP, DAMP, from(HOLLOW, at));
+    let wet = wet_hollow(at);
     height = mix(height, BOTTOM, wet);
     height = mix(
         height,
         GLADE + 0.12 * bumps(at, 6., 53),
         1. - smooth(OPEN, 1.8 * OPEN, from(CLEARING, at)),
     );
-    let trodden = 1. - smooth(0.6 * TRODDEN, 1.7 * TRODDEN, path(at));
+    let trodden = trodden(at);
     height -= 0.05 * trodden;
 
     // The harbour: a ramp of 1 in 8 for the truck, a quay, and a berth for the boat. The
@@ -502,16 +510,20 @@ pub fn column(at: [f64; 2]) -> Column {
         joints: 0.25,
         ..Column::default()
     };
+    land.blend_ground(GroundKind::Beach, sand);
+    land.blend_ground(GroundKind::Meadow, grown);
     if trodden > 0. && asphalt == 0. {
         // Feet have worn off what grew there, and pressed the rest.
         for (own, new) in land.soil.iter_mut().zip([0.12, 0.2, 0.68, 0.]) {
             *own = mix(*own, new * cover, trodden);
         }
         land.compaction = mix(land.compaction, 0.85, trodden);
+        land.blend_ground(GroundKind::DirtRoad, trodden);
     }
     if wet > 0. {
         land.moisture = mix(land.moisture, 0.92, wet);
         land.water_level = Some(BOTTOM - 0.1);
+        land.blend_ground(GroundKind::Remoulded, wet);
     }
     super::shore::turn_over(at, &mut land);
     land
@@ -681,6 +693,168 @@ mod tests {
                         );
                     }
                 }
+            }
+        }
+    }
+
+    /// Drive the pickup and the six-wheeler on Lake's forest floor and dirt road
+    /// with and without map firmness, checking rut depth and whether either stalls.
+    #[test]
+    fn forest_floor_and_dirt_road_firmness_reduces_ruts() {
+        use oxel_ground::{Controls, Ground, Guest, Road, Vehicle, VehicleControls};
+
+        struct SoftLake;
+        impl Geology for SoftLake {
+            fn column(&self, cell: [i128; 2]) -> Column {
+                Column {
+                    firmness: 0.,
+                    ..Lake.column(cell)
+                }
+            }
+            fn temperature(&self) -> f64 {
+                Lake.temperature()
+            }
+            fn spawn(&self) -> Location {
+                Lake.spawn()
+            }
+        }
+        struct Flat<'a>(&'a Domain);
+        impl Ground for Flat<'_> {
+            fn sample(&self, x: f64, z: f64) -> oxel_ground::systems::ground::Surface {
+                let here = self.0.sample(Location::new(x, 0., z));
+                oxel_ground::systems::ground::Surface {
+                    height: here.height,
+                    water_depth: here.water,
+                    ..Default::default()
+                }
+            }
+        }
+        impl Road for Flat<'_> {}
+        struct Driver {
+            origin: Location,
+            vehicle: Vehicle,
+            controls: VehicleControls,
+        }
+        impl Guest for Driver {
+            fn at(&self) -> Location {
+                self.origin.translated(self.vehicle.position)
+            }
+            fn supports(&self, hold: &mut dyn FnMut(Location)) {
+                for w in &self.vehicle.wheels {
+                    hold(self.origin.translated(w.position));
+                }
+            }
+            fn meet(&mut self, _: &mut dyn Ground, _: Location, _: f64) {
+                unreachable!("vehicle drives via Road")
+            }
+            fn vehicle(&mut self, origin: Location) -> Option<(&mut Vehicle, VehicleControls)> {
+                self.vehicle.translate(self.origin.relative_to(origin));
+                self.origin = origin;
+                Some((&mut self.vehicle, self.controls))
+            }
+        }
+
+        let drive = |firm: bool, craft: &str, start: [f64; 2], heading: f64| {
+            let mut world = if firm {
+                Domain::new_empty(Lake)
+            } else {
+                Domain::new_empty(SoftLake)
+            };
+            let build = match craft {
+                "pickup" => oxel_vehicle::fleet::pickup(),
+                "sixwheeler" => oxel_vehicle::fleet::sixwheeler(),
+                _ => unreachable!(),
+            };
+            let mut vehicle = Vehicle::new(build).put(start[0], start[1], heading, &Flat(&world));
+            vehicle.first = 4;
+            let mut driver = Driver {
+                origin: Location::ZERO,
+                vehicle,
+                controls: VehicleControls {
+                    brake: true,
+                    four_wheel_drive: true,
+                    ..Default::default()
+                },
+            };
+            let dt = 1. / 60.;
+            for _ in 0..30 {
+                let at = driver.at();
+                world.step_among(dt, Controls::default(), Some(at), &mut [&mut driver]);
+            }
+            let begin = driver.at();
+            let start_firmness = world.sample(begin).firmness;
+            driver.controls.brake = false;
+            driver.controls.throttle = 0.45;
+            let mut max_rut = 0_f64;
+            let mut sum_rut = 0_f64;
+            let mut sum_firm = 0_f64;
+            let mut samples = 0usize;
+            for tick in 0..240 {
+                let at = driver.at();
+                world.step_among(dt, Controls::default(), Some(at), &mut [&mut driver]);
+                if tick >= 60 && tick % 10 == 0 {
+                    for w in &driver.vehicle.wheels {
+                        let p = driver.origin.translated(w.position);
+                        let s = world.sample(p);
+                        max_rut = max_rut.max(s.rut);
+                        sum_rut += s.rut;
+                        sum_firm += s.firmness;
+                        samples += 1;
+                    }
+                }
+            }
+            let delta = driver.at().relative_to(begin);
+            let distance = delta[0].hypot(delta[2]);
+            let speed = driver.vehicle.speed();
+            let mean_rut = sum_rut / samples.max(1) as f64;
+            let mean_firm = sum_firm / samples.max(1) as f64;
+            (
+                start_firmness.max(mean_firm),
+                mean_rut,
+                max_rut,
+                distance,
+                speed,
+            )
+        };
+
+        // Forest floor in the west wood around [-52, -55] (well inland of beach and clearing),
+        // and the dirt path leg [84, -58] -> [100, -66].
+        let dir_path = (100.0_f64 - 84.).atan2(-66. - -58.);
+        for (place, start, heading) in [
+            ("forest_floor", [-52., -55.], -FRAC_PI_2),
+            ("dirt_road", [84., -58.], dir_path),
+        ] {
+            for craft in ["pickup", "sixwheeler"] {
+                let before = drive(false, craft, start, heading);
+                let after = drive(true, craft, start, heading);
+                eprintln!(
+                    "lake_drive {place:12} {craft:10} | BEFORE ci+={:5.0} kPa mean_rut={:5.2} mm max_rut={:5.2} mm dist={:5.2} m v={:4.2} m/s | AFTER ci+={:5.0} kPa mean_rut={:5.2} mm max_rut={:5.2} mm dist={:5.2} m v={:4.2} m/s",
+                    before.0 / 1e3,
+                    before.1 * 1e3,
+                    before.2 * 1e3,
+                    before.3,
+                    before.4,
+                    after.0 / 1e3,
+                    after.1 * 1e3,
+                    after.2 * 1e3,
+                    after.3,
+                    after.4,
+                );
+                assert_eq!(before.0, 0.);
+                assert!(
+                    after.0 > 50e3,
+                    "{place} should have map firmness: {}",
+                    after.0
+                );
+                assert!(
+                    after.1 < before.1 && after.2 < before.2,
+                    "{place}/{craft}: firmer ground should leave shallower ruts: before={before:?}, after={after:?}"
+                );
+                assert!(
+                    after.3 > 4.0,
+                    "{place}/{craft} should not get stuck after firmness: dist={:.2} m",
+                    after.3
+                );
             }
         }
     }

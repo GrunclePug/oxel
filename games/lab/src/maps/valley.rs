@@ -7,7 +7,7 @@ use super::{
     things::{Strewn, Thing, kinds, strewn},
 };
 use oxel_divide::{Divide, Lie, Scenario};
-use oxel_ground::{CELL, Column, Domain, Geology, GroundCell, Location};
+use oxel_ground::{CELL, Column, Domain, Geology, GroundCell, GroundKind, Location};
 use oxel_ground_render::Mark;
 use oxel_plants::woods::{Plan, between_cells};
 use oxel_plants::{
@@ -45,7 +45,9 @@ struct Valley(Divide);
 impl Geology for Valley {
     fn column(&self, cell: [i128; 2]) -> Column {
         let mut land = self.0.column(cell);
-        (land.turf, land.crowns) = grown(cell, &land);
+        let (turf, crowns) = grown(cell, &land);
+        (land.turf, land.crowns) = (turf, crowns);
+        apply_ground(middle(cell), &mut land, turf, crowns);
         land
     }
     fn temperature(&self) -> f64 {
@@ -59,13 +61,17 @@ impl Geology for Valley {
     }
     fn ground(&self, cell: [i128; 2], air_c: f64) -> (GroundCell, f64) {
         let (mut ground, steepest) = self.0.ground(cell, air_c);
-        let land = Column {
+        let mut land = Column {
             height: ground.layer.height(),
             soil: ground.layer.soil,
+            compaction: ground.layer.compaction,
             moisture: ground.layer.moisture,
+            asphalt: ground.asphalt,
             ..Column::default()
         };
         (ground.turf, ground.crowns) = grown(cell, &land);
+        apply_ground(middle(cell), &mut land, ground.turf, ground.crowns);
+        ground.layer.firmness = land.firmness;
         (ground, steepest)
     }
     fn flood(&self, cell: [i128; 2], ground: GroundCell) -> GroundCell {
@@ -74,6 +80,19 @@ impl Geology for Valley {
 }
 pub fn world(seed: u32) -> Domain {
     Domain::new_with_pickup(Valley(Divide::new(Scenario::ProvingGround, seed)))
+}
+
+/// Assign published ground firmness from vegetation and track cover; submerged
+/// creek beds and paved surfaces stay untouched.
+fn apply_ground(at: [f64; 2], land: &mut Column, turf: [f64; 4], shade: f64) {
+    if land.asphalt > 0. || over_creek(at, || land.height) <= 0. {
+        return;
+    }
+    let meadow = (turf[0] + turf[1] + turf[2]).clamp(0., 1.);
+    land.blend_ground(GroundKind::Meadow, meadow);
+    land.blend_ground(GroundKind::ForestFloor, shade);
+    let track = 1. - smooth(1.7, 2.5, beside(at));
+    land.blend_ground(GroundKind::DirtRoad, track);
 }
 
 /// Shares under grass, straw, moss and litter, and under crowns.
@@ -332,6 +351,7 @@ mod tests {
             let bare = Column {
                 turf: plain.turf,
                 crowns: plain.crowns,
+                firmness: plain.firmness,
                 ..land
             };
             assert_eq!(bare, plain);
