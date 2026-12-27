@@ -1,16 +1,18 @@
 //! Native desktop event loop. The world steps on its own thread, and each
 //! frame draws the moment between two ticks that is due now.
+mod detail;
 use crate::{
     display::Display,
     field::{Command, Field, Files},
     game::Game,
-    making::{Job, Land, Making, PATIENCE, Place, Step, Steps, Travels},
+    making::{Job, Land, Making, Place, Step, Steps, Travels},
     options::Options,
     pad::Reader,
-    stage::{Picture, Stage, begin},
+    stage::{Picture, begin},
     tuning::Habits,
 };
 use anyhow::Result;
+use detail::Drawing;
 use oxel_ground::systems::{
     clock::Live,
     cores,
@@ -97,8 +99,7 @@ pub fn run(mut options: Options) -> Result<()> {
     Ok(())
 }
 
-/// With when its ground was there.
-type World = (Game, Live<Field>, Instant);
+type World = (Game, Live<Field>);
 /// Tells of the first wood, or that there is none, long before its world is there.
 type Wood = Receiver<crate::stage::First>;
 /// What goes on before there is a window.
@@ -266,7 +267,7 @@ struct Opening {
 /// The game, once there is a world to draw.
 struct Play {
     sound: crate::sound::Output,
-    stage: Stage,
+    stage: Drawing,
     game: Game,
     live: Live<Field>,
     orders: Sender<Vec<Command>>,
@@ -301,7 +302,10 @@ impl Session {
         let instance = instance.take().unwrap_or_else(|panic| resume_unwind(panic));
         let window = Arc::new(window?);
         let surface = instance.create_surface(window.clone())?;
-        let gpu = crate::memory::open(&instance, Some(&surface))?;
+        let mut gpu = crate::memory::open(&instance, Some(&surface))?;
+        if let Some(folder) = crate::tuning::config() {
+            gpu = gpu.with_cache(folder);
+        }
         let (mut screen, format) = Screen::linear(
             window.clone(),
             &instance,
@@ -379,6 +383,8 @@ impl Session {
         if play.frames == 0 {
             play.remember(&self.display.ctx);
         }
+        play.stage.advance(&self.gpu)?;
+        self.display.hud.detail = play.stage.detail(&self.gpu);
         let mut overlay = self.display.ui(raw, &mut play.game, Some(elapsed));
         let says = std::mem::take(&mut overlay.platform_output);
         self.input.handle_platform_output(&self.screen.window, says);
@@ -396,6 +402,7 @@ impl Session {
         self.display
             .paint(&self.gpu, encoder, &target, size, overlay);
         self.screen.present(&self.gpu.queue, image);
+        play.stage.presented();
         if let (Some(file), Some(mut record)) = (&mut play.log, record) {
             // Processor time of this frame: panels, world, scene and submission.
             let marks = [now, asked, taken, drawn, Instant::now()];
@@ -403,6 +410,10 @@ impl Session {
                 .windows(2)
                 .map(|w| 1000. * (w[1] - w[0]).as_secs_f64());
             record["cpu_ms"] = costs.collect();
+            record["detail"] = matches!(play.stage, Drawing::Full(_)).into();
+            if let Drawing::Full(stage) = &play.stage {
+                record["draw_ms"] = serde_json::to_value(stage.renderer.meter.cpu_ms())?;
+            }
             anyhow::ensure!(
                 crate::trace::finite(&record),
                 "Nonfinite desktop measurement"
@@ -436,13 +447,14 @@ impl Play {
         (world, nursery, wood): (Making<Result<World>>, Nursery, Wood),
         steps: &Steps,
     ) -> Result<Self> {
-        let look = (habits.look(&options), options.map);
-        let stage = Stage::open(gpu, size, format, look, (nursery.clone(), &wood), steps);
+        let first = crate::first::First::new(gpu, format);
+        steps.done(Step::Light);
         // Also if nobody waits any more, or its hands would go on as the program ends.
         let world = world.take().unwrap_or_else(|panic| resume_unwind(panic))?;
         anyhow::ensure!(!steps.are_over(), "nobody waits for this world");
-        let (mut stage, (mut game, live, since)) = (stage?, world);
-        stage.stand(gpu, since + PATIENCE);
+        let (mut game, live) = world;
+        let stage = Drawing::new(first?, format, nursery.clone(), wood);
+        steps.done(Step::Crafts);
         game.desk.traces = gpu.rays;
         let mut play = Self {
             sound: Default::default(),
@@ -496,16 +508,13 @@ impl Play {
         // The opening mesh is ready. Restore the slot before the first
         // contact, without holding back the window or its first picture.
         live.send(vec![Command::Arrive(files)]);
-        Ok((game, live, Instant::now()))
+        Ok((game, live))
     }
     /// Sets out for where the player wants to go, and changes over to the new world in one
     /// frame when it is there. Until then the old one goes on.
     fn travel(&mut self, gpu: &Gpu) {
         self.travels.set_out(&mut self.game.desk, &self.orders);
-        if let Some(wood) = self.travels.wood() {
-            self.stage.sow(gpu, wood);
-        }
-        let stands = self.stage.tend(gpu);
+        let stands = self.stage.travel(gpu, self.travels.wood());
         let Some(new) = self.travels.arrive(&mut self.game.desk, stands) else {
             return;
         };
@@ -583,10 +592,18 @@ impl Play {
             lately: &self.game.lately,
             sea: (&shown.wind_sea, shown.wind_flow),
         };
-        self.stage
-            .draw(gpu, encoder, target, &self.game.desk, picture)?;
-        self.game.desk.visibility = self.stage.renderer.counts();
-        self.game.desk.learns = self.stage.learns();
+        self.stage.draw(
+            gpu,
+            encoder,
+            target,
+            &self.options,
+            &self.game.desk,
+            picture,
+        )?;
+        if let Drawing::Full(stage) = &self.stage {
+            self.game.desk.visibility = stage.renderer.counts();
+            self.game.desk.learns = stage.learns();
+        }
         let record = (self.log.as_ref().zip(elapsed))
             .map(|(_, elapsed)| crate::trace::desktop(&self.game, &frame, elapsed));
         Ok((taken, record))

@@ -84,6 +84,22 @@ pub fn opening(
     text(p, below(86.), A::CENTER_CENTER, caption, 13., DIM);
 }
 
+/// A single line during play. The last step is the driver's first complete draw.
+pub(super) fn detail(ui: &Ui, y: f32, done: u32, asked: u32) {
+    let line = if asked == 0 {
+        "Preparing shadows and reflections".into()
+    } else if done < asked {
+        format!("Shadows and reflections  ·  {done} of {asked}")
+    } else {
+        "Finishing shadows and reflections".into()
+    };
+    let top = pos2(ui.max_rect().center().x, y + 14.);
+    let strip = Rect::from_center_size(top, vec2(286., 26.));
+    let painter = ui.painter();
+    painter.rect_filled(strip, 6., glass());
+    text(painter, top, A::CENTER_CENTER, line, 13., PAPER);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

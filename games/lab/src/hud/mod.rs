@@ -56,6 +56,7 @@ pub enum Panel {
 }
 
 pub struct Hud {
+    pub detail: Option<(u32, u32)>,
     pub panel: Option<Panel>,
     /// The one in the last picture.
     shown: Option<Panel>,
@@ -243,6 +244,7 @@ impl Hud {
             dismissing: false,
             browsed: None,
             confirm_fresh: None,
+            detail: None,
             late: 0.,
             menu: Menu::default(),
         }
@@ -465,6 +467,8 @@ impl Hud {
                     let bar = bounds(inner.left(), inner.bottom() - 2., inner.width() * part, 2.);
                     p.rect_filled(bar, 1., map.colour);
                     bold(p, note.center(), A::CENTER_CENTER, caption, 12., AMBER);
+                } else if let Some((done, asked)) = self.detail {
+                    opening::detail(ui, y, done, asked);
                 } else if (late || slowed) && !d.paused {
                     let note = bounds(r.center().x - 160., y, 320., 29.);
                     panel(ui, note, "slow motion");
