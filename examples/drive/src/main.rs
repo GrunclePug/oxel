@@ -117,10 +117,10 @@ fn main() -> Result<()> {
         return window::play(drive);
     }
     let mut film = if let Some(dir) = opts.capture {
-        std::fs::create_dir_all(&dir)?;
+        let shots = oxel_capture::Sequence::new(dir, 0, opts.frames, TICK_HZ)?;
         let gpu = Gpu::new(&wgpu::Instance::default(), None)?;
         let target = offscreen(&gpu.device, SIZE);
-        Some((dir, Picture::new(gpu, target.format())?, target))
+        Some((shots, Picture::new(gpu, target.format())?, target))
     } else {
         None
     };
@@ -149,15 +149,11 @@ fn main() -> Result<()> {
                 peak = peak.max(s.abs());
             }
         }
-        if let Some((dir, picture, target)) = &mut film
-            && (frame % TICK_HZ == 0 || frame == opts.frames)
+        if let Some((shots, picture, target)) = &mut film
+            && let Some(path) = shots.path(frame)
         {
             picture.draw(&drive, target);
-            picture
-                .view
-                .gpu
-                .screenshot(target)?
-                .save(dir.join(format!("frame-{frame:06}.png")))?;
+            picture.view.gpu.screenshot(target)?.save(path)?;
         }
     }
     let [_, _, metres] = drive.world.pose().position.relative_to(Location::ZERO);

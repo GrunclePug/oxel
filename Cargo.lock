@@ -2616,6 +2616,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxel-capture"
+version = "0.164.2"
+dependencies = [
+ "glam 0.33.12",
+ "image",
+ "oxel-camera",
+ "oxel-replay",
+ "oxel-systems",
+]
+
+[[package]]
 name = "oxel-character"
 version = "0.164.2"
 dependencies = [
@@ -2778,6 +2789,7 @@ dependencies = [
  "clap",
  "glam 0.33.12",
  "oxel-audio",
+ "oxel-capture",
  "oxel-coat",
  "oxel-ground",
  "oxel-ground-render",
@@ -2895,6 +2907,7 @@ dependencies = [
  "oxel-bodies",
  "oxel-bolts",
  "oxel-camera",
+ "oxel-capture",
  "oxel-chunks",
  "oxel-chunks-render",
  "oxel-coat",
@@ -2910,6 +2923,7 @@ dependencies = [
  "oxel-plants-render",
  "oxel-props",
  "oxel-props-render",
+ "oxel-replay",
  "oxel-roads-render",
  "oxel-space",
  "oxel-validation-scenes",
@@ -3136,6 +3150,10 @@ dependencies = [
  "thiserror 2.0.21",
  "wgpu",
 ]
+
+[[package]]
+name = "oxel-replay"
+version = "0.164.2"
 
 [[package]]
 name = "oxel-roads-render"

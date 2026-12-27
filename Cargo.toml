@@ -12,6 +12,8 @@ repository = "https://github.com/grunclepug/oxel"
 
 [workspace.dependencies]
 oxel-camera = { path = "crates/oxel-camera" }
+oxel-replay = { path = "crates/oxel-replay" }
+oxel-capture = { path = "crates/oxel-capture" }
 oxel-asset = { path = "crates/oxel-asset", default-features = false }
 oxel-character = { path = "crates/oxel-character" }
 oxel-combat = { path = "crates/oxel-combat" }

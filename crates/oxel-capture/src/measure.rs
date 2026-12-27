@@ -5,7 +5,7 @@
 //! moved a little. So each pixel of a frame is followed to where the next frame
 //! shows the same place, and the two are compared there.
 use glam::{DVec3, DVec4};
-use oxel_ground_render::camera::{Lens, NEAR};
+use oxel_camera::{Lens, NEAR};
 use std::{collections::VecDeque, thread};
 
 /// What one effect adds to one frame.
@@ -247,8 +247,8 @@ impl Judge {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use oxel_ground::Location;
-    use oxel_ground_render::camera::Orbit;
+    use oxel_camera::Orbit;
+    use oxel_systems::Location;
 
     const SIZE: [usize; 2] = [240, 135];
 

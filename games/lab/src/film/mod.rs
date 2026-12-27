@@ -1,6 +1,5 @@
 //! Films of a few neighbouring frames, which show what a still picture hides:
 //! whether an effect keeps its shape while the camera moves.
-mod measure;
 mod scenes;
 mod sheet;
 
@@ -17,7 +16,7 @@ use crate::{
 use anyhow::{Context, Result, bail};
 use clap::{Args, ValueEnum};
 use image::RgbaImage;
-use measure::{Flicker, Judge, KEPT, Layer, blur};
+use oxel_capture::{Flicker, Judge, KEPT, Layer, blur};
 use oxel_ground::{Domain, Location, Mesh, Particle};
 use oxel_ground_render::{
     Actors, Churn, Gpu, Renderer, Settings, Style, Wake,
@@ -530,7 +529,7 @@ impl<'a> Studio<'a> {
             pictures.push_front(picture);
             for ((judge, strips), layer) in parts_of_it.iter_mut().zip(layers) {
                 if judge.add(layer) {
-                    *strips = sheet::strips(&pictures, judge);
+                    *strips = oxel_capture::sheet::strips(&pictures, judge);
                 }
             }
         }

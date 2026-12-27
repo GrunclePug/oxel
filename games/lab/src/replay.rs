@@ -132,15 +132,6 @@ fn effort(field: &Field, tick: u32, physics: f64) -> Value {
         "substeps":d.substeps,"water_cells":d.water_cells,"systems_ms":field.took(),
     })
 }
-/// Lengths without any order from 1/240 to 1/30 s, as many short ones as long ones.
-fn uneven(tick: u32) -> f64 {
-    let share = f64::from(
-        tick.wrapping_mul(0x9e37_79b9)
-            .rotate_left(15)
-            .wrapping_mul(0x85eb_ca6b),
-    ) / f64::from(u32::MAX);
-    8_f64.powf(share) / 240.
-}
 /// The same drive without a picture, for a machine whose graphics card is missing
 /// or busy. So a script can be tried before anybody films it.
 fn blind(opts: &Options, events: &[Event]) -> Result<()> {
@@ -154,20 +145,10 @@ fn blind(opts: &Options, events: &[Event]) -> Result<()> {
     let mut timings = opts.timings.as_deref().map(output).transpose()?;
     let mesh = Mesh::default();
     let even = opts.ticks.map_or(STEP, |n| 1. / n);
-    let mut events = events.iter().peekable();
-    let mut passed = 0.;
-    for tick in 0.. {
-        let step = if opts.uneven { uneven(tick) } else { even };
-        let now = if opts.uneven {
-            passed + 0.5 * step
-        } else {
-            (f64::from(tick) + 0.5) * step
-        };
-        if now > f64::from(opts.frames) * even {
-            break;
-        }
-        passed += step;
-        while let Some(e) = events.next_if(|e| f64::from(e.tick) * STEP < now) {
+    let mut events = events;
+    for moment in oxel_replay::ticks(opts.frames, even, opts.uneven) {
+        let (tick, step) = (moment.number, moment.seconds);
+        for e in moment.events(&mut events, |e| f64::from(e.tick) * STEP) {
             game.event(&mut field, e)?;
         }
         let begin = Instant::now();
@@ -225,9 +206,11 @@ pub fn run(opts: &Options) -> Result<()> {
         Stage::new(&gpu, size, target.format(), &game.desk)?
     };
     stage.patient = !opts.impatient;
-    if let Some(path) = &opts.capture {
-        fs::create_dir_all(path)?;
-    }
+    let capture = opts
+        .capture
+        .as_ref()
+        .map(|dir| oxel_capture::Sequence::new(dir, opts.from, opts.frames - 1, opts.every))
+        .transpose()?;
     if opts.timings.is_some() {
         stage.renderer.meter = Meter::start(&gpu)?;
     }
@@ -235,18 +218,18 @@ pub fn run(opts: &Options) -> Result<()> {
     let mut log = opts.trace.as_deref().map(output).transpose()?;
     let mut timings = opts.timings.as_deref().map(output).transpose()?;
     let init = ms(start);
-    let mut events = events.iter().peekable();
+    let mut events = events.as_slice();
     let mut costs = Vec::new();
     let mut swell = oxel_ground::swell::Picture::default();
     let mut when = Instant::now();
     let mut missed = 0u32;
     let step = opts.ticks.map_or(STEP, |n| 1. / n);
-    for tick in 0..opts.frames {
+    for moment in oxel_replay::ticks(opts.frames, step, false) {
+        let tick = moment.number;
         let frame = Instant::now();
         crate::memory::check()?;
         // A script counts sixtieths of a second, whatever the ticks are.
-        let now = (f64::from(tick) + 0.5) * step;
-        while let Some(e) = events.next_if(|e| f64::from(e.tick) * STEP < now) {
+        for e in moment.events(&mut events, |e| f64::from(e.tick) * STEP) {
             game.event(&mut field, e)?;
             if let (Some(display), Some(panel)) = (&mut display, e.panel) {
                 display.hud.panel = panel;
@@ -256,10 +239,8 @@ pub fn run(opts: &Options) -> Result<()> {
             }
         }
         advance(&mut game, &mut field, tick, step, size);
-        let saved = opts.capture.is_some()
-            && tick >= opts.from
-            && (tick % opts.every == 0 || tick + 1 == opts.frames);
-        if opts.sparse && !saved {
+        let saved = capture.as_ref().and_then(|shots| shots.path(tick));
+        if opts.sparse && saved.is_none() {
             if let Some(file) = &mut log {
                 note(file, opts, &game, &field, &mesh, tick)?;
             }
@@ -300,7 +281,7 @@ pub fn run(opts: &Options) -> Result<()> {
             "invalid body at tick {tick}"
         );
         stage.renderer.meter.begin_cpu();
-        game.patient = saved && !opts.impatient;
+        game.patient = saved.is_some() && !opts.impatient;
         let mut commands = gpu.device.create_command_encoder(&Default::default());
         let foam: Vec<_> = field.world.foam().shown().collect();
         swell.take(field.world.swell());
@@ -397,9 +378,8 @@ pub fn run(opts: &Options) -> Result<()> {
         if let Some(file) = &mut log {
             note(file, opts, &game, &field, &mesh, tick)?;
         }
-        if let Some(dir) = opts.capture.as_ref().filter(|_| saved) {
-            gpu.screenshot(&target)?
-                .save(dir.join(format!("frame-{tick:06}.png")))?;
+        if let Some(path) = saved {
+            gpu.screenshot(&target)?.save(path)?;
         }
         if when.elapsed().as_secs() >= 30 {
             for file in [&mut log, &mut timings].into_iter().flatten() {
