@@ -305,10 +305,24 @@ impl Roster {
             .collect();
         let focus = guests.first().map(|g| g.at());
         world.step_among(DT, Default::default(), focus, &mut guests);
-        for entry in &mut self.entries {
-            if let Actor::Rig(v) = &mut entry.actor {
-                v.wear(world);
-            }
+    }
+
+    fn moving(&mut self) -> impl Iterator<Item = &mut Rig> {
+        self.entries.iter_mut().filter_map(|e| match &mut e.actor {
+            Actor::Rig(v) if v.wears() => Some(v.as_mut()),
+            _ => None,
+        })
+    }
+
+    pub fn coats(&mut self, world: &mut Domain) {
+        for v in self.moving() {
+            v.wear(world);
+        }
+    }
+
+    pub fn after_contact(&mut self, world: &mut Domain) {
+        for v in self.moving() {
+            crate::rig::weigh_wheels(&mut v.body, &mut v.coats);
         }
         self.follow(world);
     }

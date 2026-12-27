@@ -12,6 +12,7 @@ cargo run --profile play --locked -p oxel-server -- --contacts trace.csv
 cargo run --profile play --locked -p oxel-server -- --saves
 cargo run --profile play --locked -p oxel-server -- --eight
 cargo run --profile play --locked -p oxel-server -- --profile-eight
+cargo run --profile play --locked -p oxel-server -- --profile-traffic
 cargo run --profile play --locked -p oxel-server -- --late
 cargo run --profile play --locked -p oxel-server -- --rollback push.csv
 cargo run --profile play --locked -p oxel-server -- --hour
@@ -894,3 +895,35 @@ hole and 868 rut cells. The host restarted at tick 501 with both parked
 pickups asleep and all 5,576 nearby samples identical. It also checked
 the saved hole directly, since a pickup can coast out of sight of it
 before parking.
+
+### Where a driving tick goes
+
+```sh
+RAYON_NUM_THREADS=6 cargo run --profile play --locked -p oxel-server -- --profile-traffic
+```
+
+Run on a quiet machine when possible. This uses the same Grounds mud,
+digging, controls and tyre loads as `--traffic`. For one pickup and then
+eight it drives directly and through the loopback server. Each measured
+drive lasts 180 physics ticks. The direct run needs no sockets and skips
+views, band scans and saves during the drive. Both runs must dig 20 times
+per driver, move forward and agree on all chassis and wheel poses after
+each of the 60 batches.
+
+The median and p95 are three-step batch times divided by three. The
+pass breakdown uses arithmetic means per physics tick so small costs
+and occasional saves both count. The indented graph systems are part of
+the Domain time. In this workload `guests` runs the vehicles and their
+wheel contacts. Coats measure `Domain::wear` on the tyres. Loads include
+reading the resulting mass and tread coverage. Bands include reading
+changed terrain, rounding samples and updating the memory tree. Checkpoint
+includes taking the exact state and handing it to the save worker.
+Views include comparing the nearby roots and queuing each response.
+
+Three measurements run outside that host total. Packing adds the time
+spent encoding and compressing the replies across parallel workers.
+Waiting measures the remaining wall time until the next complete set of
+inputs, including loopback transport, clients and input parsing. It uses
+the 59 gaps inside the drive and can overlap packing. The save worker
+reports the mean preparation and durable publish time per commit over
+the whole run, including initialisation and shutdown.

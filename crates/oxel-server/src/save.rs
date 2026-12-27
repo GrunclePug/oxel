@@ -5,6 +5,7 @@ use oxel_chunks::{Address, Band, Commit, Edit, WorldStore};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 type Row = Box<dyn Fn() -> Result<Vec<u8>> + Send>;
 type Key = (Address, u16, u32);
@@ -23,6 +24,7 @@ impl Dirty {
     }
 
     fn save(&self, store: &WorldStore) -> Result<(Commit, Written)> {
+        let start = crate::measure::clock();
         let head = store.head()?;
         let mut pages = BTreeMap::new();
         for (&(kind, slot), (_, encode)) in &self.rows {
@@ -57,10 +59,16 @@ impl Dirty {
         } else {
             store.prepare(head, &edits, &[])?
         };
+        let staged = prepared.bytes();
+        let ready = crate::measure::clock();
+        let commit = store.publish(prepared)?;
         let written = Written {
+            commits: 1,
+            prepare: ready - start,
+            publish: ready.elapsed(),
             bands: edits.len(),
             payload: edits.iter().filter_map(|e| e.values).map(<[u8]>::len).sum(),
-            staged: prepared.bytes(),
+            staged,
             movers: edits
                 .iter()
                 .filter(|e| crate::restart::store::mover(e.band.quantity))
@@ -68,7 +76,7 @@ impl Dirty {
                 .map(<[u8]>::len)
                 .sum(),
         };
-        Ok((store.publish(prepared)?, written))
+        Ok((commit, written))
     }
 }
 
@@ -78,6 +86,9 @@ pub struct Written {
     pub payload: usize,
     pub staged: usize,
     pub movers: usize,
+    pub commits: usize,
+    pub prepare: Duration,
+    pub publish: Duration,
 }
 
 type Receipt = (Dirty, Result<(Commit, Written)>);
@@ -197,6 +208,9 @@ impl Saves {
                 self.written.payload += n.payload;
                 self.written.staged += n.staged;
                 self.written.movers += n.movers;
+                self.written.commits += n.commits;
+                self.written.prepare += n.prepare;
+                self.written.publish += n.publish;
             }
             Err(e) => self.failed(batch, e),
         }

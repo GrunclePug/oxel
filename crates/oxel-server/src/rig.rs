@@ -79,7 +79,7 @@ pub fn wheel_coats(body: &Vehicle) -> Vec<Worn> {
 }
 
 pub fn wear_wheels(
-    body: &mut Vehicle,
+    body: &Vehicle,
     origin: Location,
     coats: &mut [Worn],
     world: &mut Domain,
@@ -94,7 +94,11 @@ pub fn wear_wheels(
         })
         .collect();
     world.wear_many(&mut items, dt);
-    drop(items);
+}
+
+// Reading the resulting loads does not touch the ground. The next
+// vehicle step sees all of them together.
+pub fn weigh_wheels(body: &mut Vehicle, coats: &mut [Worn]) {
     for (i, worn) in coats.iter_mut().enumerate() {
         let w = body.wheels[i];
         let coat = &mut worn.coat;
@@ -140,7 +144,8 @@ impl Car {
     }
 
     pub fn wear(&mut self, world: &mut Domain, dt: f64) {
-        wear_wheels(&mut self.body, self.origin, &mut self.coats, world, dt);
+        wear_wheels(&self.body, self.origin, &mut self.coats, world, dt);
+        weigh_wheels(&mut self.body, &mut self.coats);
     }
 
     pub fn motion(&self) -> Motion {

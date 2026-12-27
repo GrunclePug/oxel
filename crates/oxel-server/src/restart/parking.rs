@@ -254,10 +254,12 @@ impl Rig {
         rig
     }
 
+    pub fn wears(&self) -> bool {
+        !self.park.asleep()
+    }
+
     pub fn wear(&mut self, world: &mut oxel_ground::Domain) {
-        if !self.park.asleep() {
-            crate::rig::wear_wheels(&mut self.body, self.seat.origin, &mut self.coats, world, DT);
-        }
+        crate::rig::wear_wheels(&self.body, self.seat.origin, &mut self.coats, world, DT);
     }
 
     fn centre(&mut self, origin: Location) {

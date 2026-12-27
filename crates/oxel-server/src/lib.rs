@@ -270,6 +270,9 @@ pub fn run() -> Result<()> {
         if mode == "--resume" {
             return restart::resume(Path::new(&args.next().context("missing save")?));
         }
+        if mode == "--profile-traffic" {
+            return restart::world::traffic::profile();
+        }
         if mode == "--traffic" {
             return restart::world::traffic::measure();
         }

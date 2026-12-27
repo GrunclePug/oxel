@@ -95,6 +95,12 @@ impl Game {
 
     fn step(&mut self) {
         self.guests.step(&mut self.domain);
+        self.guests.coats(&mut self.domain);
+        self.finish_step();
+    }
+
+    fn finish_step(&mut self) {
+        self.guests.after_contact(&mut self.domain);
         self.tick += 1;
     }
 
@@ -112,6 +118,10 @@ impl Game {
 
     fn save(&mut self, stop: bool) -> Result<()> {
         self.land.scan(&self.domain)?;
+        self.checkpoint(stop)
+    }
+
+    fn checkpoint(&mut self, stop: bool) -> Result<()> {
         let now = millis(self.tick);
         self.guests
             .save(&self.domain, &mut self.saves, self.tick, self.cadence, stop)?;
