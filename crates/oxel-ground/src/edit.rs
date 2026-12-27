@@ -299,14 +299,16 @@ fn sector(x: f64, z: f64, r: f64) -> f64 {
     x.signum() * z.signum() * (b * edge + integral(a) - integral(edge))
 }
 
-/// Radius up to which a tool leaves its shape in the finer cells. The heap of
-/// a larger one shows in cells of 0.14 m.
-const FINE_BRUSH_M: f64 = 2.;
-
-/// A blast goes off again after this time in s. Every one throws a lump out of each
-/// cell, so with one per tick a game at 240 would throw sixteen times as many as one at
-/// 15, each of them too small to see.
-const SHOT_S: f64 = 1. / 60.;
+oxel_systems::params! {
+    /// Terrain brush refinement and blast cadence parameters.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct EditParams {
+        /// Maximum brush radius that refines cells to fine leaves, m.
+        pub fine_brush_m: f64 = 2., "fine brush radius" [0.25..=6.0, "m", 0.25];
+        /// Interval between discrete blast shots, s.
+        pub shot_s: f64 = 1. / 60., "blast shot interval" [0.004..=0.2, "s", 0.004];
+    }
+}
 
 /// The cells that a tool reaches: address, place and share under it.
 struct Reach {
@@ -330,7 +332,7 @@ impl Reach {
 /// `solid` when the tool changes the shape of the ground and not just how
 /// much water stands on it.
 fn cells(map: &mut Atlas, at: Location, r: f64, solid: bool) -> Reach {
-    let grid = if solid && r <= FINE_BRUSH_M {
+    let grid = if solid && r <= EditParams::default().fine_brush_m {
         map.split
     } else {
         Split(0)
@@ -436,11 +438,12 @@ impl Coupling {
         if b.tool != Tool::Blast {
             return self.stroke(at, b, dt);
         }
-        self.shots += dt / SHOT_S;
+        let shot_s = EditParams::default().shot_s;
+        self.shots += dt / shot_s;
         while self.shots > 1. - 1e-9 {
             self.shots = (self.shots - 1.).max(0.);
-            self.debris.emission_offset = (dt - self.shots * SHOT_S).max(0.);
-            self.stroke(at, b, SHOT_S);
+            self.debris.emission_offset = (dt - self.shots * shot_s).max(0.);
+            self.stroke(at, b, shot_s);
         }
         self.debris.emission_offset = 0.;
     }

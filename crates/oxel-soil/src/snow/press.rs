@@ -6,36 +6,29 @@
 //! 81-17). So one column is one test piece.
 use super::{ICE, Snow};
 
-/// What a load leaves at, `ln(density/ice) = ln(loose/ice) / (1 + (load/PACKS)^BENDS)`.
-/// Lines of equal load run into the point of solid ice when the logarithm of the
-/// density after is drawn over that of the density before (Abele and Gow 1975, CRREL
-/// Research Report 336, fig. 8). Both numbers are fitted to their fresh snow of 90
-/// to 130 kg/m³ under 10 kPa to 1 MPa, within 22 kg/m³. Snow of 140 to 220 was kept
-/// aside and comes out within 29. Their points scatter by 30 to 50. Neither the
-/// speed, 0.03 to 27 cm/s, nor the temperature changed it below 500 kg/m³.
-const PACKS_PA: f64 = 130e3;
-const BENDS: f64 = 0.43;
-/// Each pass of a roller packs a little more. Ten took snow from 210 to 445 kg/m³
-/// where one gave 380 (Kragelskii 1945, in Abele 1990, CRREL Monograph 90-3, fig. 51).
-const KNEADS: f64 = 0.255;
+oxel_systems::params! {
+    /// Snow compaction and lateral squeeze parameters (Abele & Gow 1975; Richmond et al. 1990).
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct SnowPressParams {
+        /// Reference compaction pressure (Abele & Gow 1975), Pa.
+        pub packs_pa: f64 = 130e3, "snow packing pressure" [20e3..=500e3, "Pa", 5e3];
+        /// Pressure-compaction exponent (Abele & Gow 1975).
+        pub bends: f64 = 0.43, "snow packing exponent" [0.15..=0.8, "", 0.01];
+        /// Multi-pass kneading exponent (Kragelskii 1945 / Abele 1990).
+        pub kneads: f64 = 0.255, "snow kneading exponent" [0.05..=0.6, "", 0.01];
+        /// Elastic dent depth on bonded 300 kg/m³ snow before rupture (Abele 1970), m.
+        pub dents_m: f64 = 0.017, "bonded snow dent" [0.002..=0.05, "m", 0.001];
+        /// Density exponent of bonded snow pre-rupture stiffness.
+        pub stiffens: f64 = 2.2, "snow dent stiffness power" [0.5..=4.0, "", 0.1];
+        /// Shear strength of freshly packed snow squeezed beneath a tyre (Richmond et al. 1990), Pa.
+        pub squeezes_pa: f64 = 19e3, "snow squeeze strength" [5e3..=60e3, "Pa", 1e3];
+        /// Exponential squeeze rate per tyre pass.
+        pub flows: f64 = 3., "snow squeeze rate" [0.5..=10.0, "", 0.2];
+    }
+}
+
 /// A pass that adds less than this share of one is over.
 const NOTHING: f64 = 1e-3;
-/// Bonded snow gives a little before it breaks: a plate sank 17 mm on 300 kg/m³ and
-/// 7 on 450 (Abele 1970, fig. 27), in proportion to the load, whatever its size.
-const DENTS_M: f64 = 0.017;
-const STIFFENS: f64 = 2.2;
-
-/// Strength in Pa of snow just packed, as a layer that a tyre squeezes out between itself
-/// and the ground. Such a layer of thickness h under a width b holds this times
-/// `π + b / 2h` (Prandtl 1920, with rough faces). Fitted to nine ruts of a car with tyres
-/// of 16 to 27 cm (Richmond, Blaisdell and Green 1990, CRREL Report 90-13), within 1.2 cm.
-/// Eleven ruts of trucks were kept aside and come out within 2.3 (Richmond 1995). They
-/// had left half of the snow of a deep rut and nine tenths of a shallow one. A plate of
-/// 20 cm with 58 kPa sank straight down, which this allows below 60.
-const SQUEEZES_PA: f64 = 19e3;
-/// So many times over does that happen while a tyre passes. An estimate: a rut is done
-/// when the tyre has gone.
-const FLOWS: f64 = 3.;
 
 /// A load on snow during one step.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -54,15 +47,18 @@ pub struct Press {
 
 /// How far a pressure packs snow, without a unit. Zero is loose, infinity is ice.
 fn effort(pascals: f64) -> f64 {
-    (pascals / PACKS_PA).powf(BENDS)
+    let p = SnowPressParams::default();
+    (pascals / p.packs_pa).powf(p.bends)
 }
 fn pressure(effort: f64) -> f64 {
-    PACKS_PA * effort.max(0.).powf(1. / BENDS)
+    let p = SnowPressParams::default();
+    p.packs_pa * effort.max(0.).powf(1. / p.bends)
 }
 /// Thickness in m of packed snow that stays under a tyre of this width in m. More of it
 /// goes aside.
 fn stays(pascals: f64, width: f64) -> f64 {
-    let over = pascals / SQUEEZES_PA - std::f64::consts::PI;
+    let p = SnowPressParams::default();
+    let over = pascals / p.squeezes_pa - std::f64::consts::PI;
     if over > 0. && width > 0. {
         0.5 * width / over
     } else {
@@ -166,15 +162,16 @@ impl Snow {
         let pull = covered * covered * load.pascals / (part * 1000. * self.swe);
         let first = self.depth_at(effort(load.pascals));
         let mut kneads = 0.;
+        let p = SnowPressParams::default();
         let end = if holds > 1. {
             let once = effort(load.pascals);
-            let before = (self.packed_at(under) / once).powf(1. / KNEADS).max(1.);
+            let before = (self.packed_at(under) / once).powf(1. / p.kneads).max(1.);
             let falls = 2. * (part * (under - first).max(0.) / pull).sqrt();
             kneads = load.passes.max(0.) * (1. - falls / load.dt).max(0.);
             if under <= first && kneads <= NOTHING * before {
                 return 0.;
             }
-            self.depth_at(once * (before + kneads).powf(KNEADS))
+            self.depth_at(once * (before + kneads).powf(p.kneads))
         } else {
             loose - self.dent(holds)
         };
@@ -218,8 +215,9 @@ impl Snow {
         {
             return [0.; 2];
         }
+        let p = SnowPressParams::default();
         let density = 1000. * self.swe / under;
-        let share = (1. - left / under) * -(-FLOWS * load.passes).exp_m1();
+        let share = (1. - left / under) * -(-p.flows * load.passes).exp_m1();
         // A cell knows one mass, so the part beside a tyre that covers it halfway gives
         // some of its own. This form comes out alike in one step and in many.
         let keeps = (1. - share).powf(covered);
@@ -232,8 +230,9 @@ impl Snow {
     }
     /// How far bonded snow yields under this share of the load that breaks it, m.
     fn dent(&self, share: f64) -> f64 {
+        let p = SnowPressParams::default();
         let loose = 1000. * self.swe / self.loose_depth();
-        share * (DENTS_M * (300. / loose).powf(STIFFENS)).min(0.05 * self.loose_depth())
+        share * (p.dents_m * (300. / loose).powf(p.stiffens)).min(0.05 * self.loose_depth())
     }
 
     /// How far a rolling load of this pressure in Pa and width in m will sink in m, without
@@ -280,7 +279,8 @@ impl Snow {
         let part = self.reach(pascals, width);
         let (loose, pressed) = (self.loose_depth(), self.pressed.max(0.));
         let under = loose - pressed / part;
-        let end = self.depth_at(effort(pascals) * 2f64.powf(KNEADS));
+        let p = SnowPressParams::default();
+        let end = self.depth_at(effort(pascals) * 2f64.powf(p.kneads));
         let long = under - end;
         (long > 0. && under * ICE > 1000. * self.swe).then_some(Way {
             part,

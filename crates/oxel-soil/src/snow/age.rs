@@ -1,22 +1,25 @@
 //! What time does to snow that rests, and how new snow lies.
 use super::{G, ICE, Snow, bonds::grown};
 
-/// Resistance to settling in Pa s: `SETTLES (density/250) exp(0.1 cold + 0.023 density)`,
-/// with cold in degrees below zero (Vionnet and others 2012, the model Crocus, eq. 7,
-/// https://doi.org/10.5194/gmd-5-773-2012). Theirs is 7.6e6 and up to four times as much
-/// for angular grains. This one and the pull below are fitted to snow of 105 kg/m³ at
-/// -20 °C, which gained 3.3 kg/m³ in 45 hours by itself and 13.8 under 318 Pa (Schleef
-/// and Loewe 2013, https://doi.org/10.3189/2013JoG12J076).
-const SETTLES: f64 = 1.35e7;
-/// How fast that grows with density, m³/kg.
+oxel_systems::params! {
+    /// Snowpack viscous settling and wet grain coarsening parameters (Crocus, Vionnet et al. 2012).
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct SnowAgeParams {
+        /// Base viscosity for snow settling at 250 kg/m³ (Schleef & Loewe 2013), Pa s.
+        pub settles_pa_s: f64 = 1.35e7, "snow settling viscosity" [2e6..=5e7, "Pa s", 5e5];
+        /// Metamorphic sintering stress pulling grains closer without external load, Pa.
+        pub shrinks_pa: f64 = 95., "snow sintering stress" [10.0..=300.0, "Pa", 5.0];
+        /// Viscosity reduction factor per liquid water volume fraction (Crocus eq. 8).
+        pub wetter: f64 = 60., "wet snow settling boost" [10.0..=200.0, "", 5.0];
+        /// Baseline wet grain volume growth rate (Brun 1989), m³/s.
+        pub ripen_base: f64 = 1.28e-17, "wet grain base growth" [1e-18..=1e-16, "m³/s", 1e-18];
+        /// Liquid-cubed wet grain volume growth coefficient (Brun 1989), m³/s.
+        pub ripen_wet: f64 = 4.22e-19, "wet grain water growth" [1e-20..=5e-18, "m³/s", 5e-20];
+    }
+}
+
+/// How fast settling viscosity grows with density, m³/kg.
 pub const STIFFENS: f64 = 0.023;
-/// Pull in Pa with which crystals round off and draw closer without any load.
-const SHRINKS_PA: f64 = 95.;
-/// Water makes it settle this much faster per share of volume (Crocus, eq. 8).
-const WETTER: f64 = 60.;
-/// Volume in m³/s that a grain gains in wet snow, plus so much per cube of the percent
-/// of water by mass (Brun 1989, as used in Crocus).
-const RIPENS: [f64; 2] = [1.28e-17, 4.22e-19];
 
 /// Density of new snow in kg/m³ by air temperature in °C and wind in m/s (Pahaut 1976 at
 /// Col de Porte, in Vionnet and others 2012, eq. 1).
@@ -36,16 +39,17 @@ impl Snow {
         if !(seconds > 0. && self.swe > 0. && self.depth > 0.) {
             return;
         }
+        let p = SnowAgeParams::default();
         self.bond = grown(self.bond, seconds, self.temperature);
         let density = self.density();
         let mean_load = load_pa + 0.5 * G * self.mass_per_area();
         let wet = 0.01 * self.wet_percent();
-        let stiff = SETTLES
+        let stiff = p.settles_pa_s
             * (density / 250.)
             * (-0.1 * self.temperature.min(0.) + STIFFENS * density).exp()
-            / (1. + WETTER * wet);
+            / (1. + p.wetter * wet);
         // Integrated with the growth of that resistance over the step.
-        let pace = (mean_load + SHRINKS_PA) / stiff * seconds;
+        let pace = (mean_load + p.shrinks_pa) / stiff * seconds;
         let stiffens = 1. + STIFFENS * density;
         let keeps = (1. + stiffens * pace).powf(-1. / stiffens);
         let least = 1000. * self.swe / ICE;
@@ -55,7 +59,7 @@ impl Snow {
         if self.liquid > 0. {
             let percent = 100. * self.liquid / (self.liquid + self.swe);
             let size = self.grain.max(super::GRAIN_M).powi(3) * std::f64::consts::FRAC_PI_6;
-            let gains = (RIPENS[0] + RIPENS[1] * percent.powi(3)) * seconds;
+            let gains = (p.ripen_base + p.ripen_wet * percent.powi(3)) * seconds;
             self.grain = ((size + gains) / std::f64::consts::FRAC_PI_6).cbrt();
         }
     }

@@ -8,10 +8,10 @@ mod age;
 mod bonds;
 mod loft;
 mod press;
-pub use age::{STIFFENS, new_density};
-pub use bonds::{broken, grown};
-pub use loft::Torn;
-pub use press::Press;
+pub use age::{STIFFENS, SnowAgeParams, new_density};
+pub use bonds::{SnowBondParams, broken, grown};
+pub use loft::{SnowLoftParams, Torn};
+pub use press::{Press, SnowPressParams};
 
 pub const ICE: f64 = 917.;
 /// Grains of new snow and of snow that rested in the cold, m.

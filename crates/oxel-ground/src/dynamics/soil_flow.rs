@@ -10,13 +10,18 @@ use crate::atlas::{CellMask, Key};
 use oxel_soil::{self as soil, Change, Flux, Layer};
 use oxel_systems::GRAVITY;
 
-/// A film is no deeper than so many times what lodges in the hollows of the ground, 0.4 mm.
-/// Nobody sees it creep, and soil that sticks holds it where it is, until it runs this fast
-/// in m/s.
-const FILM: f64 = 4.;
-const TRICKLES: f64 = 0.05;
-/// Speed in m/s below which rubble counts as lying, a third of a metre in an hour.
-const CREEPS: f64 = 1e-4;
+oxel_systems::params! {
+    /// Rest-arrest thresholds for sliding soil films and rubble creeps.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct SoilFlowParams {
+        /// Film thickness cutoff in multiples of lodged bed depth.
+        pub film_lodged: f64 = 4., "film arrest multiple" [1.0..=15.0, "", 0.5];
+        /// Speed below which a thin film re-sticks instead of creeping, m/s.
+        pub trickles_mps: f64 = 0.05, "film arrest speed" [0.005..=0.5, "m/s", 0.005];
+        /// Speed below which rubble counts as lying at rest, m/s.
+        pub creeps_mps: f64 = 1e-4, "rubble rest creep" [1e-5..=1e-2, "m/s", 1e-5];
+    }
+}
 
 /// Everything here goes by the busy sheets of the alert, but for `ends`.
 #[derive(Default)]
@@ -461,11 +466,12 @@ impl End {
             }
             // Soil that sticks takes hold again once it hardly creeps. A film would thin out
             // for ten seconds and more. One that has gathered speed is the start of a slide.
+            let flow = SoilFlowParams::default();
             let [now, before] = [top, was].map(|l| l.velocity[0].hypot(l.velocity[1]));
-            let thins_out =
-                top.depth() < FILM * soil::LODGED_M && (now <= before || now < TRICKLES);
-            let creeps =
-                (thins_out || now < CREEPS) && (top.height() - was.height()).abs() < CREEPS * dt;
+            let thins_out = top.depth() < flow.film_lodged * soil::LODGED_M
+                && (now <= before || now < flow.trickles_mps);
+            let creeps = (thins_out || now < flow.creeps_mps)
+                && (top.height() - was.height()).abs() < flow.creeps_mps * dt;
             if m.kind == Kind::Rubble && !whole && creeps {
                 top.velocity = [0.; 2];
                 rests = true;

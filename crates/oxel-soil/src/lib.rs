@@ -13,12 +13,12 @@ pub mod plough;
 pub mod pores;
 pub mod snow;
 mod stream;
-pub use bank::{Grip, STARTS, Slice, Wedge, wedge};
-pub use contact::{FLOWING_SAND, Load, Rut, Strength};
-pub use depth::{Profile, Soil, Strata};
+pub use bank::{BankLaws, Grip, STARTS, Slice, Wedge, wedge};
+pub use contact::{FLOWING_SAND, Load, PackingBearing, Rut, Strength};
+pub use depth::{DepthParams, Profile, Soil, Strata};
 pub use grain::{
-    Grain, Ground, Shard, TreadRelease, air_drag_rate, bearing_pressure, collide_all,
-    crush_pressure, largest_spinning, shards, throw_of_dice,
+    BreakupParams, Grain, Ground, Shard, TreadRelease, air_drag_rate, bearing_pressure,
+    collide_all, crush_pressure, largest_spinning, shards, throw_of_dice,
 };
 pub use plate::{Plate, THROWS};
 pub use stream::{
@@ -392,5 +392,30 @@ mod tests {
         ] {
             assert!((a(m) - angle).abs() < 1e-14);
         }
+    }
+
+    #[test]
+    fn parameter_structs_register_on_a_board_and_accept_orders() {
+        use oxel_systems::params::{Board, Order, Params, Tuned, Value};
+        let mut board = Board::default();
+        let mut count = |p: &mut dyn Params| {
+            board.read(p);
+            assert!(!board.rows.is_empty());
+            board.rows.len()
+        };
+        let total = count(&mut Tuned::new(BankLaws::default()))
+            + count(&mut Tuned::new(PackingBearing::default()))
+            + count(&mut Tuned::new(DepthParams::default()))
+            + count(&mut Tuned::new(BreakupParams::default()))
+            + count(&mut Tuned::new(pores::PoreParams::default()))
+            + count(&mut Tuned::new(plough::PloughParams::default()))
+            + count(&mut Tuned::new(snow::SnowLoftParams::default()))
+            + count(&mut Tuned::new(snow::SnowBondParams::default()))
+            + count(&mut Tuned::new(snow::SnowPressParams::default()))
+            + count(&mut Tuned::new(snow::SnowAgeParams::default()));
+        assert!(total >= 70, "got {total} rows");
+        let mut tuned = Tuned::new(PackingBearing::default());
+        let faults = Order::Set("packed dirt bearing".into(), Value::Number(9.0)).obey(&mut tuned);
+        assert!(faults.is_empty() && tuned.dirt == 9.0, "{faults:?}");
     }
 }

@@ -22,37 +22,41 @@ fn dot(a: Vec3, b: Vec3) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
-/// How much more a face feels that goes down with a level face than one that goes
-/// up, and the part of it for each unit of friction. Fits to Li's maps, as the
-/// next four.
-const TURN: [f64; 2] = [0.2, 2.1];
-/// Power of the share of the speed that goes into the ground, and how much
-/// smaller it is on the way down.
-const ASKEW: [f64; 2] = [0.5, 0.3];
-/// Power of the lean with which that goes over into lifting: tines and sweeps at 20
-/// to 90 degrees (Swick 1984, Rahman 2000).
-const LIFTS: f64 = 0.7;
-/// What a face loses that leans over the ground and goes up.
-const RISING: f64 = 0.45;
-/// How much of its own speed the ground in front goes up along the face.
-const HEAVE: f64 = 0.7;
+oxel_systems::params! {
+    /// Resistive-force and ploughing parameters for bodies moving through soil (Li et al. 2013).
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct PloughParams {
+        /// Base downward-vs-upward face bearing ratio offset.
+        pub turn_base: f64 = 0.2, "face tilt base" [0.0..=1.0, "", 0.05];
+        /// Friction slope of downward-vs-upward face bearing ratio.
+        pub turn_friction: f64 = 2.1, "face tilt friction" [0.5..=5.0, "", 0.1];
+        /// Oblique intrusion normal-stress exponent.
+        pub askew_base: f64 = 0.5, "oblique thrust power" [0.1..=1.0, "", 0.05];
+        /// Reduction of oblique exponent for downward-moving faces.
+        pub askew_sink: f64 = 0.3, "downward thrust relief" [0.0..=0.5, "", 0.05];
+        /// Exponent blending lateral thrust into upward lifting (Swick 1984, Rahman 2000).
+        pub lifts: f64 = 0.7, "upward lift blend" [0.2..=1.5, "", 0.05];
+        /// Bearing loss factor for a face leaning over the ground while rising.
+        pub rising: f64 = 0.45, "rising face relief" [0.0..=1.0, "", 0.05];
+        /// Share of face speed driving upward soil heave along the face.
+        pub heave: f64 = 0.7, "soil heave share" [0.0..=1.0, "", 0.05];
+        /// Side-wedge cohesion multiplier per depth-to-width ratio (McKyes & Ali 1977).
+        pub wedge: f64 = 0.55, "cohesive wedge factor" [0.1..=1.5, "", 0.05];
+        /// Dynamic grain-inertia momentum factor (Agarwal et al. 2021).
+        pub inertia: f64 = 1.1, "grain inertia factor" [0.2..=3.0, "", 0.1];
+        /// Logarithmic rate-hardening slope of mud cohesion (Liu et al. 2023).
+        pub hurry_rate: f64 = 0.2, "mud rate hardening" [0.0..=0.8, "", 0.02];
+        /// Reference speed above which mud rate hardening applies, m/s.
+        pub hurry_mps: f64 = 0.05, "mud rate reference" [0.005..=0.5, "m/s", 0.005];
+        /// Suction drag share on retreating faces in soaked mud (Chen et al. 2024).
+        pub suck: f64 = 0.7, "soaked mud suction" [0.0..=1.0, "", 0.05];
+        /// Retreat-angle share over which a sliding face detaches from soil.
+        pub parts: f64 = 0.1, "face separation band" [0.02..=0.4, "", 0.02];
+    }
+}
+
 /// Of the capacity of a footing.
 const LEVEL: f64 = 1.;
-/// What the sides of the wedge add for each width of depth, where the soil sticks.
-const WEDGE: f64 = 0.55;
-/// Grains that a face throws forward get this share of its speed (Agarwal, Karsai,
-/// Goldman and Kamrin 2021, plates in glass beads).
-const INERTIA: f64 = 1.1;
-/// Growth of the cohesion for each power of e in the speed, over the speed in m/s
-/// from which on it was measured: a flipper in mud (Liu, Huang and Qian 2023,
-/// fig. 9A, 40 % for seven times the speed).
-const HURRY: [f64; 2] = [0.2, 0.05];
-/// Share of its push with which soaked mud holds back what leaves it (Chen, Yi and
-/// Shan 2024, fig. 6, and Chen and others 2026, fig. 8: 0.6 to 0.8).
-const SUCK: f64 = 0.7;
-/// A face that slides along keeps its ground until it leaves it at this share of
-/// its speed.
-const PARTS: f64 = 0.1;
 
 /// How much of a body is in the ground.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -187,13 +191,14 @@ impl Bearing {
         // In loose grains the width hardly counts (Albert and others 1999). There
         // the root and its end are a fit to that rod and to the plate of Gravish
         // and others (2010).
+        let p = PloughParams::default();
         let narrow = self.reach.depth / self.reach.across(out);
         let wall = deep(narrow);
         let side = [
             wall * (1. + friction * narrow.min(3.).sqrt()),
-            1. + (wall - 1.) * (1. + WEDGE * narrow.min(5.)),
+            1. + (wall - 1.) * (1. + p.wedge * narrow.min(5.)),
         ];
-        let turn = TURN[0] + TURN[1] * friction;
+        let turn = p.turn_base + p.turn_friction * friction;
         let up = out[1].max(0.);
         let tilt = LEVEL * (-turn * (1. + out[1].min(0.))).exp();
         let [weight, sticks] =
@@ -202,18 +207,18 @@ impl Bearing {
         // (Meyerhof and Adams 1968). Loose sand gave 1.0 of that friction and no more
         // beyond 5 widths of depth (Bouazza 1990, tables 4-3 to 4-6).
         let rim = 2. * (self.reach.depth / short).min(5.);
-        let lifts = up.powf(LIFTS);
+        let lifts = up.powf(p.lifts);
         let weight = weight.powf(1. - lifts) * (1. + rim * friction).powf(lifts);
         let sticks = (sticks / friction).powf(1. - lifts) * rim.powf(lifts);
         Hold {
             grains: weight * stress,
             sticks: sticks * cohesion,
-            sucks: SUCK * soaked,
+            sucks: p.suck * soaked,
             rest: stress,
             rub: grip.rubs * friction,
             stick: grip.sticks * cohesion,
             density,
-            hurry: HURRY[0],
+            hurry: p.hurry_rate,
         }
     }
 }
@@ -255,33 +260,34 @@ impl Hold {
         if speed <= 0. {
             return [0.; 3];
         }
+        let p = PloughParams::default();
         let way = velocity.map(|v| v / speed);
         let into = dot(way, out);
-        let hurry = if speed > HURRY[1] {
-            1. + self.hurry * (speed / HURRY[1]).ln()
+        let hurry = if speed > p.hurry_mps {
+            1. + self.hurry * (speed / p.hurry_mps).ln()
         } else {
             1.
         };
         let sticks = self.sticks * hurry;
-        if into <= -PARTS {
+        if into <= -p.parts {
             // On the way up the ground lets go of what comes out of it.
             let suck = self.sucks * sticks * into.abs().sqrt();
             return out.map(|n| n * suck);
         }
         // What still touches: all of it, or less on a side that leaves.
-        let near = (1. + into / PARTS).min(1.);
+        let near = (1. + into / p.parts).min(1.);
         let press = if into > 0. {
             let [sinks, rises] = [-way[1], way[1]].map(|v| v.max(0.));
-            let askew = into.powf(ASKEW[0] - ASKEW[1] * sinks);
-            (self.grains + sticks) * askew * (1. - RISING * (1. - out[1]) * rises)
+            let askew = into.powf(p.askew_base - p.askew_sink * sinks);
+            (self.grains + sticks) * askew * (1. - p.rising * (1. - out[1]) * rises)
         } else {
             0.
         };
         let press = press.max(self.rest * near);
         let rub = self.rub * press + self.stick * hurry * near;
-        let total = press + INERTIA * self.density * (speed * into.max(0.)).powi(2);
+        let total = press + p.inertia * self.density * (speed * into.max(0.)).powi(2);
         // The ground slides past the face, and up along it where it is pushed.
-        let heave = HEAVE * into.max(0.);
+        let heave = p.heave * into.max(0.);
         let slip: Vec3 = std::array::from_fn(|k| {
             way[k] - into * out[k] - heave * (f64::from(k == 1) - out[1] * out[k])
         });

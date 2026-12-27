@@ -2,56 +2,50 @@
 use super::{ICE, Snow};
 use std::sync::LazyLock;
 
-/// Pressure in Pa that breaks well bonded snow of 300 kg/m³ under a plate, and how it
-/// grows with density. Plates of 10 to 25 cm on snow that had rested for more than two
-/// weeks at -12 °C broke it at 55 to 70 kPa, at 80 to 100 with 350 kg/m³, 280 to 350 with
-/// 430 and 900 to 1150 with 545 (Abele 1970, CRREL Research Report 273, fig. 26 and 27).
-const HOLDS_PA: f64 = 60e3;
-const DENSER: f64 = 5.;
-const PLATES_KG_M3: f64 = 300.;
-/// Warm bonds are soft. Packed snow of 450 to 550 kg/m³ yields at -1 °C at a quarter of
-/// what it carries at -34, and all of that is lost above -10 (Abele and Gow 1976,
-/// CRREL Report 76-21, fig. 18 and 20).
-const WARM: f64 = 0.25;
-/// Water between the grains loosens them by this much per percent of volume, and snow
-/// of coarse grains that melted and froze has 0.53 of the strength of other snow
-/// (Yamanoi and Endo 2002, shear frame, https://doi.org/10.5331/seppyo.64.443).
-const WET: f64 = 0.235;
-const COARSE: f64 = 0.53;
-/// How many times larger than new ones those grains were. Not in the paper; coarse is
-/// 1 to 2 mm in the classification of Fierz and others 2009.
-const COARSE_AT: f64 = 4.;
+oxel_systems::params! {
+    /// Snow sintering, hardness and tensile bond parameters (Abele 1970, 1990; Yamanoi & Endo 2002).
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct SnowBondParams {
+        /// Bearing pressure breaking well-bonded 300 kg/m³ snow (Abele 1970), Pa.
+        pub holds_pa: f64 = 60e3, "bonded snow strength" [10e3..=200e3, "Pa", 2e3];
+        /// Density exponent of bonded snow bearing strength.
+        pub denser: f64 = 5., "snow strength density power" [2.0..=8.0, "", 0.1];
+        /// Reference density for `holds_pa`, kg/m³.
+        pub plates_kg_m3: f64 = 300., "reference bond density" [150.0..=500.0, "kg/m³", 10.0];
+        /// Strength multiplier of warm bonds near -1 °C relative to -10 °C (Abele & Gow 1976).
+        pub warm: f64 = 0.25, "warm snow bond factor" [0.05..=1.0, "", 0.05];
+        /// Exponential weakening per volume percent of liquid water (Yamanoi & Endo 2002).
+        pub wet: f64 = 0.235, "wet snow bond decay" [0.05..=1.0, "", 0.01];
+        /// Strength factor of coarse melt-freeze grains relative to fine snow.
+        pub coarse: f64 = 0.53, "coarse snow bond factor" [0.1..=1.0, "", 0.02];
+        /// Grain size ratio at which snow counts as fully coarse.
+        pub coarse_at: f64 = 4., "coarse grain ratio" [1.5..=10.0, "", 0.5];
+        /// Unbonded crystal interlocking prefactor (van Herwijnen & Miller 2013), Pa.
+        pub hooks_pa: f64 = 56., "crystal interlock base" [5.0..=300.0, "Pa", 5.0];
+        /// Exponential density rate of crystal interlocking, m³/kg.
+        pub hooks_denser: f64 = 0.009, "crystal interlock density rate" [0.002..=0.02, "m³/kg", 0.001];
+        /// Tensile strength scale over `(density / ice)^2.39` (Jamieson & Johnston 1990), Pa.
+        pub pulls_pa: f64 = 79_700., "snow tensile scale" [10e3..=200e3, "Pa", 1e3];
+        /// Share of compressive interlock strength retained in tension.
+        pub unhooks: f64 = 0.09, "interlock tensile share" [0.01..=0.5, "", 0.01];
+        /// Time exponent of sintering bond growth (Abele 1990).
+        pub grows: f64 = 0.34, "sintering time power" [0.1..=0.7, "", 0.02];
+        /// Equivalent sintering age of freshly disturbed snow (Jellinek 1959), s.
+        pub at_once_s: f64 = 1600., "initial bond age" [100.0..=10_000.0, "s", 100.0];
+        /// Arrhenius activation temperature for snow sintering (Abele 1990), K.
+        pub cold_k: f64 = 11_500., "sintering activation K" [4000.0..=20_000.0, "K", 500.0];
+    }
+}
 
-/// Crystals also hook into each other, which needs no time. A cone met 0.02 exp(0.009
-/// density) N in snow sieved a minute before, and new snow of 104 kg/m³ got only 1.5
-/// times as hard in five hours, while old snow got 3 times as hard (van Herwijnen and
-/// Miller 2013, https://doi.org/10.3189/2013JoG12J094). The amount is fitted to that.
-const HOOKS_PA: f64 = 56.;
-const HOOKS_DENSER: f64 = 0.009;
-/// Tensile strength of snow layers in Pa over (density/ice)^2.39 (Jamieson and Johnston
-/// 1990). They had bonded for days.
-const PULLS_PA: f64 = 79_700.;
-/// Hooked crystals pull apart at this share of the pressure that breaks them. It is that
-/// of bonded snow of 300 kg/m³ by the two laws above. Nobody measured it.
-const UNHOOKS: f64 = 0.09;
-
-/// Bonds grow with this power of time, 0.34 to 0.40 from 0.1 to 30 days (Abele 1990,
-/// CRREL Monograph 90-3, fig. 24).
-const GROWS: f64 = 0.34;
-/// Seconds after which snow at -12 °C counts as fully bonded, two weeks as above.
+/// Seconds after which snow at -12 °C counts as fully bonded, two weeks.
 const GROWN_S: f64 = 14. * 86_400.;
-/// Grains that were just torn apart hold on to each other at once like others after
-/// this time in s. Fitted to pressed snow of 550 kg/m³ at -10 °C, 2.25 times as strong
-/// after 5 hours, 4.4 after a day and 5.5 after four (Jellinek 1959, table II,
-/// https://doi.org/10.3189/S0022143000017019).
-const AT_ONCE_S: f64 = 1600.;
-/// Cold slows it. Eight days gave a hardness of 450 at -10 °C, 200 at -20, 100 at -30
-/// and 60 at -40 (Abele 1990, fig. 19). Fitted to the first three. In K.
-const COLD_K: f64 = 11_500.;
 
 /// Share of the strength of full bonds that just broken snow has.
 pub fn broken() -> f64 {
-    static BROKEN: LazyLock<f64> = LazyLock::new(|| (AT_ONCE_S / GROWN_S).powf(GROWS));
+    static BROKEN: LazyLock<f64> = LazyLock::new(|| {
+        let p = SnowBondParams::default();
+        (p.at_once_s / GROWN_S).powf(p.grows)
+    });
     *BROKEN
 }
 
@@ -60,9 +54,10 @@ pub fn grown(bond: f64, seconds: f64, celsius: f64) -> f64 {
     if seconds <= 0. || bond >= 1. {
         return bond.min(1.);
     }
-    let pace = (COLD_K * (1. / 261.15 - 1. / (273.15 + celsius.min(0.)))).exp();
-    let age = bond.max(broken()).powf(1. / GROWS) + seconds * pace / GROWN_S;
-    age.powf(GROWS).min(1.)
+    let p = SnowBondParams::default();
+    let pace = (p.cold_k * (1. / 261.15 - 1. / (273.15 + celsius.min(0.)))).exp();
+    let age = bond.max(broken()).powf(1. / p.grows) + seconds * pace / GROWN_S;
+    age.powf(p.grows).min(1.)
 }
 
 impl Snow {
@@ -83,13 +78,15 @@ impl Snow {
     }
     /// Whether its grains are new and full of corners, 0, or old, large and round, 1.
     pub fn coarse(&self) -> f64 {
-        ((self.grain / super::GRAIN_M).max(1.).ln() / COARSE_AT.ln()).min(1.)
+        let p = SnowBondParams::default();
+        ((self.grain / super::GRAIN_M).max(1.).ln() / p.coarse_at.ln()).min(1.)
     }
     /// Strength that these bonds give, as a share of that of weeks in the cold.
     fn joined(&self, bond: f64) -> f64 {
-        let warm = WARM.powf(((self.temperature.min(0.) + 10.) / 9.).max(0.));
-        let coarse = COARSE.powf(self.coarse());
-        bond * warm * coarse * (-WET * self.wet_percent()).exp()
+        let p = SnowBondParams::default();
+        let warm = p.warm.powf(((self.temperature.min(0.) + 10.) / 9.).max(0.));
+        let coarse = p.coarse.powf(self.coarse());
+        bond * warm * coarse * (-p.wet * self.wet_percent()).exp()
     }
     /// Strength of the bonds, 1 for whole ones and the least for broken ones.
     fn bonds(&self) -> f64 {
@@ -110,22 +107,25 @@ impl Snow {
         self.strength(density, self.whole())
     }
     fn strength(&self, density: f64, bond: f64) -> f64 {
-        let hooks = HOOKS_PA * (HOOKS_DENSER * density).exp();
+        let p = SnowBondParams::default();
+        let hooks = p.hooks_pa * (p.hooks_denser * density).exp();
         if bond <= 0. {
             return hooks;
         }
-        hooks + self.joined(bond) * HOLDS_PA * (density / PLATES_KG_M3).powf(DENSER)
+        hooks + self.joined(bond) * p.holds_pa * (density / p.plates_kg_m3).powf(p.denser)
     }
     /// Pull in Pa that tears it apart.
     pub fn tensile_pa(&self) -> f64 {
-        self.joined(self.bonds()) * PULLS_PA * (self.density() / ICE).powf(2.39)
+        let p = SnowBondParams::default();
+        self.joined(self.bonds()) * p.pulls_pa * (self.density() / ICE).powf(2.39)
     }
     /// The same a moment after its bonds broke, before they set again. Only those that
     /// stayed whole and the hooks of the crystals count.
     pub(super) fn clump_pa(&self) -> f64 {
-        let hooks = HOOKS_PA * (HOOKS_DENSER * self.density()).exp();
-        let bonds = self.joined(self.whole()) * PULLS_PA * (self.density() / ICE).powf(2.39);
-        UNHOOKS * hooks + bonds
+        let p = SnowBondParams::default();
+        let hooks = p.hooks_pa * (p.hooks_denser * self.density()).exp();
+        let bonds = self.joined(self.whole()) * p.pulls_pa * (self.density() / ICE).powf(2.39);
+        p.unhooks * hooks + bonds
     }
     /// Break the bonds in a share of this snow.
     pub(super) fn break_bonds(&mut self, share: f64) {

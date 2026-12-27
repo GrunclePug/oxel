@@ -6,7 +6,7 @@ use super::{BULK_DENSITY, G, Layer, dot, measured, total, weighted};
 use aero::{Packet, SAND_M, tensile};
 pub use aero::{TreadRelease, air_drag_rate};
 pub use breakup::{
-    Shard, bearing_pressure, crush_pressure, largest_spinning, shards, throw_of_dice,
+    BreakupParams, Shard, bearing_pressure, crush_pressure, largest_spinning, shards, throw_of_dice,
 };
 use std::f64::consts::PI;
 

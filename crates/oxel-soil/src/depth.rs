@@ -54,22 +54,30 @@ pub struct Profile {
     pub rock: [f64; 2],
 }
 
-/// Depth of the soil that the surface moisture speaks for.
-const SKIN: f64 = 0.05;
-/// What soaked clay keeps, Pa. The clay at 55 % moisture of the plate tests.
-const CLAY: f64 = 2070.;
-/// Cohesion of frozen soil with full pores at 1 °C below zero, Pa. It grows with
-/// the root of the cold. Sand has half the pressure that crushed cylinders at
-/// -2 to -15 °C (Baker, Jones and Parameswaran 1982, fig. 3), within 30 %. Fines
-/// have the bending strength of silt (Azmatch and others 2010).
-const FROZEN: [f64; 4] = [3.2e6, 3.2e6, 1e6, 1e6];
-/// Cohesion of soil that has broken into crumbs, at most, Pa. They touch like
-/// grains of sand, which stick no more than this when they are moist.
-const CRUMBS: f64 = 600.;
-/// Cohesion of sound and of friable rock, Pa. Orders of magnitude, not measured.
-const ROCK: [f64; 2] = [1e5, 1e7];
-const ROCK_DENSITY: f64 = 2600.;
+oxel_systems::params! {
+    /// Depth-profile cohesion and substrate strength parameters.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct DepthParams {
+        /// Depth of the soil skin governed by surface moisture, m.
+        pub skin_m: f64 = 0.05, "surface moisture skin" [0.01..=0.25, "m", 0.01];
+        /// Residual cohesion kept by soaked clay, Pa.
+        pub clay_pa: f64 = 2070., "soaked clay cohesion" [200.0..=10_000.0, "Pa", 100.0];
+        /// Cohesion of frozen gravel/sand at -1 °C with full pores (Baker et al. 1982), Pa.
+        pub frozen_coarse_pa: f64 = 3.2e6, "frozen sand cohesion" [2e5..=1e7, "Pa", 1e5];
+        /// Cohesion of frozen dirt/mud at -1 °C (Azmatch et al. 2010), Pa.
+        pub frozen_fine_pa: f64 = 1e6, "frozen fine cohesion" [1e5..=5e6, "Pa", 1e5];
+        /// Maximum capillary cohesion retained by broken soil crumbs, Pa.
+        pub crumbs_pa: f64 = 600., "broken crumb cohesion" [50.0..=3000.0, "Pa", 50.0];
+        /// Cohesion of friable rock, Pa.
+        pub rock_soft_pa: f64 = 1e5, "friable rock cohesion" [1e4..=1e6, "Pa", 1e4];
+        /// Cohesion of sound rock, Pa.
+        pub rock_sound_pa: f64 = 1e7, "sound rock cohesion" [1e6..=1e8, "Pa", 5e5];
+        /// Density of bedrock, kg/m³.
+        pub rock_density: f64 = 2600., "bedrock density" [2000.0..=3200.0, "kg/m³", 50.0];
+    }
+}
 
+/// Depth of the soil that the surface moisture speaks for.
 impl Profile {
     /// Soil that is as damp all the way down as at its surface, without ground
     /// water or frost.
@@ -89,7 +97,7 @@ impl Profile {
         if depth >= self.table {
             return 1.;
         }
-        let own = if depth < SKIN {
+        let own = if depth < DepthParams::default().skin_m {
             self.layer.moisture
         } else {
             self.damp
@@ -108,7 +116,8 @@ impl Profile {
     /// Depths at which its zones end, from the top: the skin, what fresh water has
     /// reached, the water table and the rock at `h`.
     fn edges(&self, h: f64) -> [f64; 4] {
-        let mut edges = [SKIN, self.wetted[0], self.table].map(|e| e.clamp(0., h));
+        let mut edges =
+            [DepthParams::default().skin_m, self.wetted[0], self.table].map(|e| e.clamp(0., h));
         edges.sort_unstable_by(f64::total_cmp);
         let [a, b, c] = edges;
         [a, b, c, h]
@@ -116,20 +125,21 @@ impl Profile {
     /// Whether it sticks at all, as [`Strata::sticks`]. Most soil that does sticks
     /// by far more than it has to, or has nothing that sticks, and then this is quick.
     pub fn sticks(&self) -> bool {
+        let p = DepthParams::default();
         let (h, parts, rubs) = (self.layer.depth(), self.layer.fractions(), pores::LOOSEST);
         let (mut top, mut most) = (0., 0_f64);
         for end in self.edges(h) {
-            if end > top && (h <= SKIN || end > SKIN) {
+            if end > top && (h <= p.skin_m || end > p.skin_m) {
                 let pulls = pores::pull(parts, self.filled(0.5 * (top + end)));
                 // Packed grains rub harder than loose ones, and all minerals add up.
                 let least = (0..4)
                     .map(|i| parts[i] * pulls[i] * rubs[i])
-                    .fold(parts[3] * CLAY, f64::max);
+                    .fold(parts[3] * p.clay_pa, f64::max);
                 if least > 1.01 * bank::STICKS {
                     return true;
                 }
                 // No soil rubs with more than its own weight.
-                most = most.max(weighted(parts, pulls) + parts[3] * CLAY);
+                most = most.max(weighted(parts, pulls) + parts[3] * p.clay_pa);
             }
             top = end;
         }
@@ -137,6 +147,7 @@ impl Profile {
     }
     /// The same with the part worked out that all depths share, for many of them.
     pub fn strata(&self) -> Strata {
+        let p = DepthParams::default();
         let l = &self.layer;
         let (h, dry, pores, parts) = (l.depth(), l.density(), l.porosity(), l.fractions());
         let rubs = l.grain_friction();
@@ -157,13 +168,13 @@ impl Profile {
                 }
                 let pulls = last.1;
                 let mut sticks: [f64; 4] = std::array::from_fn(|i| pulls[i] * rubs[i]);
-                sticks[3] += CLAY;
+                sticks[3] += p.clay_pa;
                 zone.cohesion = weighted(parts, sticks);
                 // Crumbs in water have nothing that pulls them together.
                 zone.crumbs = if filled > Strata::FULL {
                     0.
                 } else {
-                    weighted(parts, sticks.map(|c| c.min(CRUMBS)))
+                    weighted(parts, sticks.map(|c| c.min(p.crumbs_pa)))
                 };
             }
             top = end;
@@ -171,6 +182,12 @@ impl Profile {
         });
         let [hard, joints] = self.rock.map(|v| v.clamp(0., 1.));
         let [frozen, cold] = self.frost;
+        let frozen_pa = [
+            p.frozen_coarse_pa,
+            p.frozen_coarse_pa,
+            p.frozen_fine_pa,
+            p.frozen_fine_pa,
+        ];
         Strata {
             zones,
             friction: weighted(parts, rubs),
@@ -178,8 +195,10 @@ impl Profile {
             table: self.table.max(0.),
             load: self.load,
             // Ice holds only where there is water.
-            ice: [frozen, weighted(parts, FROZEN) * (-cold).max(0.).sqrt()],
-            rock: (ROCK[0].ln() + (ROCK[1].ln() - ROCK[0].ln()) * hard * (1. - joints)).exp(),
+            ice: [frozen, weighted(parts, frozen_pa) * (-cold).max(0.).sqrt()],
+            rock: (p.rock_soft_pa.ln()
+                + (p.rock_sound_pa.ln() - p.rock_soft_pa.ln()) * hard * (1. - joints))
+                .exp(),
         }
     }
 }
@@ -237,11 +256,12 @@ impl Strata {
     }
     /// Cohesion of the layer that sticks most, below the skin unless that is all.
     pub(super) fn stickiest(&self) -> f64 {
-        let first = usize::from(self.depth() > SKIN);
+        let skin = DepthParams::default().skin_m;
+        let first = usize::from(self.depth() > skin);
         let mut top = 0.;
         let mut most = 0_f64;
         for z in &self.zones {
-            if z.end > top && (first == 0 || z.end > SKIN) {
+            if z.end > top && (first == 0 || z.end > skin) {
                 most = most.max(z.cohesion);
             }
             top = z.end;
@@ -277,7 +297,7 @@ impl Strata {
             mass += (z.end.min(depth) - top).max(0.) * z.density;
             top = z.end;
         }
-        self.load + (mass + (depth - top).max(0.) * ROCK_DENSITY) * G
+        self.load + (mass + (depth - top).max(0.) * DepthParams::default().rock_density) * G
     }
     fn zone(&self, depth: f64) -> Option<&Zone> {
         let mut top = 0.;
@@ -296,7 +316,7 @@ impl Strata {
                 cohesion: self.rock,
                 friction: 0.7,
                 stress,
-                density: ROCK_DENSITY,
+                density: DepthParams::default().rock_density,
             };
         };
         let ice = if depth < self.ice[0] {

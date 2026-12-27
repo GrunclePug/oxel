@@ -17,20 +17,28 @@ const RETENTION: [Option<[f64; 3]>; 4] = [
     Some([3.6, 1.56, 0.18]),
     Some([1.0, 1.23, 0.21]),
 ];
-/// Dry clay pulls harder than this, but only as long as nothing cracks it.
-/// Chosen as a cracking cap; no direct test sets it.
-const HARDEST_PULL: f64 = 20e3;
+oxel_systems::params! {
+    /// Capillary suction and saturated hydraulic conductivity parameters (Rawls et al. 1983).
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct PoreParams {
+        /// Capillary cracking suction cap for dry clay, Pa.
+        pub hardest_pull_pa: f64 = 20e3, "max capillary suction" [2e3..=100e3, "Pa", 1e3];
+        /// Film saturation below which water coats single grains without bridges.
+        pub clings: f64 = 0.02, "unbridged moisture film" [0.002..=0.1, "", 0.005];
+        /// Wetting-front suction head in sand (Rawls et al. 1983), m.
+        pub sand_suction_m: f64 = 0.0495, "sand wetting suction" [0.01..=0.2, "m", 0.005];
+        /// Wetting-front suction head in dirt/loam (Rawls et al. 1983), m.
+        pub dirt_suction_m: f64 = 0.0889, "dirt wetting suction" [0.02..=0.4, "m", 0.005];
+        /// Wetting-front suction head in mud/clay (Rawls et al. 1983), m.
+        pub mud_suction_m: f64 = 0.3163, "mud wetting suction" [0.05..=1.0, "m", 0.01];
+        /// Packing friction-angle gain from loose to dense (Freitag et al. 1970), deg.
+        pub packing_deg: f64 = 2.5, "compaction friction gain" [0.0..=8.0, "°", 0.25];
+    }
+}
 
-/// Share of the pores whose water only coats single grains and holds nothing
-/// together. Dune sand that dried in air had half a percent of water by weight,
-/// and no cohesion (Freitag, Green and Melzer 1970).
-const CLINGS: f64 = 0.02;
-
-/// Conductivity of full pores in m/s and suction at a wetting front in m, sand,
-/// loam and clay of Rawls, Brakensiek and Miller 1983. Clean gravel lies between
-/// 1 mm/s and 1 m/s (Freeze and Cherry 1979, table 2.2) and is taken as 1 cm/s.
+/// Conductivity of full pores in m/s, sand, loam and clay of Rawls, Brakensiek and Miller
+/// 1983. Clean gravel is taken as 1 cm/s (Freeze and Cherry 1979, table 2.2).
 const CONDUCTIVITY: [f64; 4] = [1e-2, 11.78 / 360_000., 0.34 / 360_000., 0.03 / 360_000.];
-const FRONT_SUCTION: [f64; 4] = [0., 0.0495, 0.0889, 0.3163];
 
 /// Water per second and area through full pores under its own weight, m/s. Fines
 /// clog coarse grains, so shares count in the logarithm.
@@ -46,7 +54,11 @@ pub fn conductivity(fractions: [f64; 4]) -> f64 {
 /// How much the dry soil below a wetting front pulls, as a height of water in m.
 #[inline]
 pub fn front_suction(fractions: [f64; 4]) -> f64 {
-    weighted(fractions, FRONT_SUCTION)
+    let p = PoreParams::default();
+    weighted(
+        fractions,
+        [0., p.sand_suction_m, p.dirt_suction_m, p.mud_suction_m],
+    )
 }
 /// Conductivity of partly filled pores over that of full ones (Brooks and Corey).
 #[inline]
@@ -68,17 +80,18 @@ pub fn power(fractions: [f64; 4]) -> f64 {
 /// the share of the pores it fills (Lu, Godt and Wu 2010, eq. 3). It is gone when
 /// they are full, and when the last bridges between the grains have dried.
 pub fn pull(fractions: [f64; 4], filled: f64) -> [f64; 4] {
+    let p = PoreParams::default();
     let filled = filled.clamp(0., 1.);
     std::array::from_fn(|i| {
         let Some([alpha, n, residual]) = RETENTION[i] else {
             return 0.;
         };
-        if fractions[i] <= 0. || filled <= CLINGS || filled >= 1. {
+        if fractions[i] <= 0. || filled <= p.clings || filled >= 1. {
             return 0.;
         }
         let head = (filled.powf(n / (1. - n)) - 1.).powf(1. / n) / alpha;
-        let bridged = ((filled - CLINGS) / (residual - CLINGS)).clamp(0., 1.);
-        (WATER_DENSITY * G * filled * head).min(HARDEST_PULL) * bridged
+        let bridged = ((filled - p.clings) / (residual - p.clings)).clamp(0., 1.);
+        (WATER_DENSITY * G * filled * head).min(p.hardest_pull_pa) * bridged
     })
 }
 
@@ -131,7 +144,8 @@ impl Layer {
     fn rubs(&self, angles: &[f64; 4]) -> [f64; 4] {
         // Yuma sand has 34.5° at its loosest and 37° at its densest (Freitag,
         // Green and Melzer 1970, fig. 26). The other soils follow it.
-        let packed = (2.5 * self.compaction.clamp(0., 1.)).to_radians();
+        let packed =
+            (PoreParams::default().packing_deg * self.compaction.clamp(0., 1.)).to_radians();
         // What it has none of counts for nothing.
         std::array::from_fn(|i| {
             if self.soil[i] > 0. {

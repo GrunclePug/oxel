@@ -6,30 +6,35 @@
 //! the fragment law measured on tilled soil.
 use super::*;
 
+oxel_systems::params! {
+    /// Fragmentation parameters for soil lumps thrown from treads or blasts.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct BreakupParams {
+        /// Minimum diameter for an individual tracked clod (smaller fly as clouds), m.
+        pub leader_m: f64 = 0.009, "min lone clod diameter" [0.002..=0.03, "m", 0.001];
+        /// Residual aggregate tensile strength of fine soil (Wroth & Wood 1978), Pa.
+        pub fines_pa: f64 = 100., "fine soil aggregate strength" [10.0..=1000.0, "Pa", 10.0];
+        /// Minimum diameter of thrown gravel stones (Chu et al. 2018), m.
+        pub stone_min_m: f64 = 0.002, "min thrown stone size" [0.001..=0.01, "m", 0.0005];
+        /// Maximum diameter of thrown gravel stones (Chu et al. 2018), m.
+        pub stone_max_m: f64 = 0.025, "max thrown stone size" [0.005..=0.06, "m", 0.001];
+        /// Target gravel mass per size bin, kg.
+        pub part_kg: f64 = 0.002, "stone bin mass" [5e-4..=0.02, "kg", 5e-4];
+        /// Maximum stones per bin tracked individually.
+        pub singles: f64 = 3., "max single stones per bin" [1.0..=10.0, "", 1.0];
+        /// Representative silt grain diameter for tensile cohesion, m.
+        pub silt_m: f64 = 0.000056, "silt cohesion diameter" [1e-5..=2e-4, "m", 5e-6];
+        /// Surface tension of water holding wet spinning clods, N/m.
+        pub gamma_n_m: f64 = 0.0728, "water surface tension" [0.03..=0.12, "N/m", 0.002];
+    }
+}
+
 /// Pieces followed one by one, each with its own flight, spin and landing.
 const LEADERS: usize = 6;
-/// Smaller pieces fly as populations.
-const LEADER_M: f64 = 0.009;
 /// Number of fragments larger than d falls with d^-2.5. Perfect & Blevins
 /// (1997) measured 2.0 to 2.6 on tilled silt loam, Gimenez & Allmaras 2.1 to 3.2.
 const RANK: f64 = 1. / 2.5;
-/// Strength in Pa left in fine soil by its own aggregates when dry, and by
-/// its yield stress as a slurry. Wroth & Wood (1978) give 170 Pa at a
-/// liquidity index of 1.5 and 17 Pa at 2.
-const FINES_PA: f64 = 100.;
-/// Smallest and largest stones a tyre throws off gravel, in metres. A thrown
-/// one weighs 1 to 10 g (Chu et al. 2018), and what is coarser stays down.
-const STONES_M: [f64; 2] = [0.002, 0.025];
-/// Stones of a lump are sorted into parts of equal mass by size, one part for
-/// each of these masses in kg and no more than so many.
-const PART_KG: f64 = 0.002;
 const PARTS: usize = 6;
-/// Stones of one part that are followed one by one.
-const SINGLES: f64 = 3.;
-/// Grains of the fine soils, small enough for the strength of silty sand.
-const SILT_M: f64 = 0.000056;
-/// Surface tension of water in N/m.
-const GAMMA: f64 = 0.0728;
 
 /// One size group of a broken lump.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -77,7 +82,7 @@ pub fn shards(volume: f64, largest: f64, finest: f64) -> [Shard; LEADERS + 2] {
         let rank = ((k + 1) as f64 / families).max(1.);
         let d = first * rank.powf(-RANK);
         let share = ball(d) / volume;
-        if d < LEADER_M || share > left {
+        if d < BreakupParams::default().leader_m || share > left {
             break;
         }
         *s = Shard {
@@ -117,7 +122,8 @@ pub fn shards(volume: f64, largest: f64, finest: f64) -> [Shard; LEADERS + 2] {
 /// Mass below a size grows with its root (Fuller and Thompson 1907), as gravel
 /// roads are graded to pack.
 fn stones(parts: usize, seed: u32) -> impl Iterator<Item = f64> {
-    let [low, high] = STONES_M.map(f64::sqrt);
+    let p = BreakupParams::default();
+    let [low, high] = [p.stone_min_m, p.stone_max_m].map(f64::sqrt);
     (0..parts).map(move |k| {
         let within = 0.5 + 0.5 * throw_of_dice(seed, 40 + k as u32);
         let rank = 1. - (k as f64 + within) / parts as f64;
@@ -141,16 +147,18 @@ pub fn largest_spinning(strength_pa: f64, wet: f64, density: f64, omega: f64) ->
     if w2 <= 0. {
         return f64::INFINITY;
     }
+    let p = BreakupParams::default();
     let solid = (8. * strength_pa / w2).sqrt();
-    let drop = (32. * GAMMA * wet.clamp(0., 1.) / w2).cbrt();
+    let drop = (32. * p.gamma_n_m * wet.clamp(0., 1.) / w2).cbrt();
     solid.max(drop)
 }
 
 /// Tensile strength in Pa of the soil between the stones.
 fn tension([_, sand, dirt, mud]: [f64; 4], moisture: f64) -> f64 {
+    let p = BreakupParams::default();
     let fines = dirt + mud;
     let all = (sand + fines).max(f64::MIN_POSITIVE);
-    (sand * tensile(moisture, SAND_M) + fines * tensile(moisture, SILT_M).max(FINES_PA)) / all
+    (sand * tensile(moisture, SAND_M) + fines * tensile(moisture, p.silt_m).max(p.fines_pa)) / all
 }
 
 /// Pressure in Pa at which a clod flattens where it strikes. Soil is about
@@ -191,22 +199,23 @@ impl Grain {
         let mut out = Vec::with_capacity(2 * PARTS + LEADERS + 2);
         let [gravel, sand, dirt, mud] = self.volumes;
         let mut numbers = (0..).map(|k: u32| seed.wrapping_add(k * 97));
+        let p = BreakupParams::default();
         if gravel > 0. {
-            let parts = ((gravel * BULK_DENSITY[0] / PART_KG) as usize).clamp(1, PARTS);
+            let parts = ((gravel * BULK_DENSITY[0] / p.part_kg) as usize).clamp(1, PARTS);
             for diameter in stones(parts, seed) {
                 let volume = gravel / parts as f64;
                 let count =
                     volume * BULK_DENSITY[0] / one_grain(diameter, measured::QUARTZ_DENSITY);
                 // The lump holds this many on average. Less than one flies
                 // as that share of a whole stone.
-                let singles = if count <= SINGLES { count.ceil() } else { 1. };
+                let singles = if count <= p.singles { count.ceil() } else { 1. };
                 for key in numbers.by_ref().take(singles as usize) {
                     let mut g = Self {
                         volumes: [volume / singles, 0., 0., 0.],
                         ..self
                     };
                     g.crumble(diameter, measured::QUARTZ_DENSITY);
-                    out.push((g, (count <= SINGLES).then_some(key)));
+                    out.push((g, (count <= p.singles).then_some(key)));
                 }
             }
         }
