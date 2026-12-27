@@ -127,10 +127,15 @@ impl Line {
     }
     /// How far one can go on it until something of this is closer than the room for the eye.
     fn enters(&self, o: &Obstacle, like: &Clear, most: f64) -> f64 {
+        // A whole post or pole hides nothing for long, but thin panels (wings, bed walls,
+        // bumpers) of a wider body such as a vehicle still stop the camera.
+        if obstacle_slim(o) < like.slim {
+            return most;
+        }
         let mut free = most;
         for (piece, from, way) in self.near(o, like.room) {
-            // Whoever is inside of it sees it from there, and a post hides nothing for long.
-            if away(&piece.shape, from) <= 0. || slim(&piece.shape) < like.slim {
+            // Whoever is inside of it sees it from there.
+            if away(&piece.shape, from) <= 0. {
                 continue;
             }
             let mut t = 0.;
@@ -200,6 +205,37 @@ fn slim(shape: &Shape) -> f64 {
             half[1]
         }
     }
+}
+
+/// Half of the width that a whole obstacle hides at least across all its pieces.
+fn obstacle_slim(o: &Obstacle) -> f64 {
+    let mut it = o.pieces.iter();
+    let Some(first) = it.next() else {
+        return 0.;
+    };
+    if it.next().is_none() {
+        return slim(&first.shape);
+    }
+    let (mut lo, mut hi) = (DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY));
+    for piece in o.pieces.iter() {
+        let [a, b] = piece.shape.bounds().map(DVec3::from_array);
+        let at = DVec3::from_array(piece.at);
+        let turn = DQuat::from_array(piece.turn);
+        let mid = 0.5 * (a + b);
+        let half = 0.5 * (b - a);
+        for sx in [-1., 1.] {
+            for sy in [-1., 1.] {
+                for sz in [-1., 1.] {
+                    let corner = at + turn * (mid + half * DVec3::new(sx, sy, sz));
+                    lo = lo.min(corner);
+                    hi = hi.max(corner);
+                }
+            }
+        }
+    }
+    let mut half = (0.5 * (hi - lo)).to_array();
+    half.sort_by(f64::total_cmp);
+    half[1]
 }
 
 #[cfg(test)]
@@ -413,5 +449,57 @@ mod tests {
             }
             assert!(away(&shape, DVec3::X * 9.) > 7. && slim(&shape) < 1.1);
         }
+    }
+    /// Thin panels of a vehicle (such as the pickup's rear wing and bed side) still stop
+    /// the camera in front of it, pulling in quickly and drifting back out slowly once clear.
+    #[test]
+    fn a_pickup_wing_stops_the_camera_fast_and_releases_slowly() {
+        let pickup = Obstacle {
+            at: Location::new(0., 0.8, -1.6),
+            turn: [0., 0., 0., 1.],
+            pieces: oxel_vehicle::rigid::pieces(),
+            own: false,
+        };
+        assert!(
+            obstacle_slim(&pickup) > Clear::default().slim,
+            "whole pickup should not be treated as a slim post"
+        );
+        // Aim through the pickup's rear wing (x = 0.92, z ≈ -2.0 in pickup axes).
+        let mut camera = Orbit {
+            target: Location::new(0.92, 1.05, 0.),
+            yaw: 0.,
+            pitch: 0.,
+            range: 4.5,
+            ..Orbit::chase(TruckPose::default())
+        };
+        let like = Clear::default();
+        let mut sight = Sight::default();
+        sight.keep(
+            &mut camera,
+            std::slice::from_ref(&pickup),
+            &STILL,
+            &like,
+            1. / 60.,
+            false,
+        );
+        let blocked = sight.seen(&camera).range;
+        assert!(
+            blocked < 2.8,
+            "camera should stop in front of the pickup wing, got range {blocked:.2} m"
+        );
+        // Once the vehicle clears the line of sight, the camera backs out slowly, not in one tick.
+        sight.keep(&mut camera, &[], &STILL, &like, 1. / 60., false);
+        let after_one = sight.seen(&camera).range;
+        assert!(
+            after_one > blocked && after_one < blocked + 0.25,
+            "camera should back out slowly: {blocked:.2} -> {after_one:.2} m"
+        );
+        for _ in 0..180 {
+            sight.keep(&mut camera, &[], &STILL, &like, 1. / 60., false);
+        }
+        assert!(
+            sight.seen(&camera).range > 4.4,
+            "camera should return to full range once clear"
+        );
     }
 }

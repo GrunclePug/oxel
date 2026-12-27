@@ -82,6 +82,10 @@ pub struct Game {
     glide: f64,
     chase: Chase,
     sight: Sight,
+    /// Latest solid obstacles, craft motion, and step duration for bystander sight checks.
+    solid: std::sync::Arc<[crate::sight::Obstacle]>,
+    along: Along,
+    step_s: f64,
     lookout: Lookout,
     pub diagnostics: Diagnostics,
     time: f64,
@@ -123,6 +127,12 @@ impl Game {
             glide: 0.,
             chase: Chase::default(),
             sight: Sight::default(),
+            solid: std::sync::Arc::default(),
+            along: Along {
+                from: (Location::ZERO, DQuat::IDENTITY),
+                to: (Location::ZERO, DQuat::IDENTITY),
+            },
+            step_s: 0.,
             lookout: Lookout::default(),
             anchor: Location::ZERO,
             probe: None,
@@ -357,13 +367,16 @@ impl Game {
             d.camera.target = who.eye().translated(way.map(|w| -w));
         }
         let out = d.own_eyes() || d.looks_out().is_some();
+        let place = |c: &Shown| (c.at, DQuat::from_array(c.turn));
+        let along = Along {
+            from: place(&report.crafts[report.helm]),
+            to: place(here),
+        };
+        self.solid.clone_from(&report.obstacles);
+        self.along = along;
+        self.step_s = elapsed;
         if d.camera.following && !out && self.bystander.is_none() {
             let like = &d.comfort.camera.clear;
-            let place = |c: &Shown| (c.at, DQuat::from_array(c.turn));
-            let along = Along {
-                from: place(&report.crafts[report.helm]),
-                to: place(here),
-            };
             let (solid, gliding) = (&report.obstacles, self.glide > 0.);
             let mut camera = d.camera.clone();
             if gliding {
@@ -373,7 +386,7 @@ impl Game {
             self.sight
                 .keep(&mut camera, solid, &along, like, elapsed, gliding);
             d.camera.range = camera.range;
-        } else {
+        } else if !matches!(self.bystander, Some(Watch::Beside(_))) {
             self.sight = Sight::default();
         }
         d.camera.fov = d.fov();
@@ -623,6 +636,18 @@ impl Game {
     pub fn bystand(&mut self, world: &oxel_ground::Domain) {
         if let Some(watch) = self.bystander {
             watch.look(&self.crafts[self.helm], &mut self.desk, world);
+            if matches!(watch, Watch::Beside(_)) {
+                let like = &self.desk.comfort.camera.clear;
+                let mut camera = self.desk.camera.clone();
+                self.sight.keep(
+                    &mut camera,
+                    &self.solid,
+                    &self.along,
+                    like,
+                    self.step_s,
+                    false,
+                );
+            }
         }
     }
     /// Apply one line of a replay script.
@@ -737,6 +762,7 @@ impl Game {
                 let align = d.camera.align;
                 d.camera = chase(&report.crafts[report.helm]);
                 d.camera.align = align;
+                self.sight = Sight::default();
             }
         }
         let out = d.looks_out().is_some();
