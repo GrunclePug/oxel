@@ -109,9 +109,15 @@ impl Boat {
     /// Only the launch in the towing trials. Retain the coupled solver with
     /// cargo, flooding, unusual motion or a force from another body.
     pub(super) fn free(&self) -> bool {
+        self.pushed == [0.; 6] && self.can_cruise()
+    }
+
+    /// Stop collecting drops before deciding whether forces from another
+    /// body require the full hull. Otherwise the launch can hold itself in
+    /// full detail by continually running into its own spray.
+    pub fn can_cruise(&self) -> bool {
         let v = &self.vessel;
         self.outside()
-            && self.pushed == [0.; 6]
             && self.controls.tilt == 0.
             && self.controls.throttle >= 0.
             && v.aground == 0.

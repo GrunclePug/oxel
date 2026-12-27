@@ -63,14 +63,14 @@ struct Launch {
     /// What it looks like with the engines and propellers it has now.
     fitted: (u64, Arc<Vec<Shape>>),
     /// What others run into.
-    solid: Pieces,
+    solid: [Pieces; 2],
 }
 impl Launch {
     fn new() -> Self {
         let boat = Boat::landing_craft(Location::ZERO, 0.);
         Self {
             fitted: (boat.fit(), Arc::new(shapes())),
-            solid: solid(&boat.vessel),
+            solid: contacts(&boat.vessel),
             with: Racing::new(boat),
             placed: 0,
         }
@@ -84,7 +84,7 @@ impl Launch {
                 boat.fit(),
                 Arc::new(shapes.into_iter().map(shown).collect()),
             );
-            self.solid = solid(&boat.vessel);
+            self.solid = contacts(&boat.vessel);
         }
     }
 }
@@ -216,11 +216,23 @@ impl Mover for Launch {
             mobility: own.mobility(),
             free: [0.; 6],
         };
-        vec![(body, self.solid.clone())]
+        let coarse = self.with.boat.can_cruise();
+        vec![(body, self.solid[usize::from(coarse)].clone())]
     }
     fn shove(&mut self, _: usize, push: Push) {
         self.with.boat.shove(&push.six);
     }
+}
+
+/// Both versions carry people, bump other bodies and meet trunks. The
+/// second lets distant spray fall straight back into the lake.
+fn contacts(boat: &Vessel) -> [Pieces; 2] {
+    let all = solid(boat);
+    let distant = Pieces::new(all.iter().cloned().map(|mut p| {
+        p.meets.grains = false;
+        p
+    }));
+    [all, distant]
 }
 
 /// What `look` shows of it, between two corners each, from the keel at the transom: the
@@ -325,6 +337,23 @@ fn shown(shape: look::Shape) -> Shape {
 mod tests {
     use super::*;
     use oxel_ground::Column;
+
+    #[test]
+    fn its_own_spray_cannot_keep_the_distant_launch_in_full_detail() {
+        let mut craft = Launch::new();
+        let close = craft.solid().remove(0).1;
+        assert!(close.iter().any(|p| p.meets.grains));
+        craft.observe(&[], false);
+        let distant = craft.solid().remove(0).1;
+        assert_eq!(close.iter().len(), distant.iter().len());
+        for (a, b) in close.iter().zip(distant.iter()) {
+            assert!(!b.meets.grains);
+            assert_eq!(a.meets.bodies, b.meets.bodies);
+            assert_eq!(a.meets.trunks, b.meets.trunks);
+        }
+        craft.observe(&[], true);
+        assert_eq!(craft.solid()[0].1, close);
+    }
 
     /// The timber projects 15 cm from the 2 m concrete blocks centred at
     /// x = 0.35 m. The ladder reaches equally far (tools/places/furniture.py).
