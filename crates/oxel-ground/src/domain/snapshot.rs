@@ -10,8 +10,8 @@ const VERSION: u16 = 2;
 const SEPARATE: &[&str] = &["ground", "pickup", "faces", "orders"];
 
 fields!(
-    Coupling, origin, marks, trace, debris, shots, murk, foam, swell, pressure, memory, hulls,
-    party, hull, guest, elapsed, wet_near, skins
+    Coupling, origin, marks, soil, trace, debris, shots, murk, foam, swell, pressure, memory,
+    hulls, party, hull, guest, elapsed, wet_near, skins
 );
 
 impl Domain {

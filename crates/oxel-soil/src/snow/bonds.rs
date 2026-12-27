@@ -4,7 +4,7 @@ use std::sync::LazyLock;
 
 oxel_systems::params! {
     /// Snow sintering, hardness and tensile bond parameters (Abele 1970, 1990; Yamanoi & Endo 2002).
-    #[derive(Clone, Copy, Debug, PartialEq)]
+    #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
     pub struct SnowBondParams {
         /// Bearing pressure breaking well-bonded 300 kg/m³ snow (Abele 1970), Pa.
         pub holds_pa: f64 = 60e3, "bonded snow strength" [10e3..=200e3, "Pa", 2e3];
@@ -101,9 +101,6 @@ impl Snow {
         self.bond.clamp(broken_with(p), 1.)
     }
     /// Share of its bonds that never broke or grew back.
-    pub(super) fn whole(&self) -> f64 {
-        self.whole_with(&SnowBondParams::default())
-    }
     pub(super) fn whole_with(&self, p: &SnowBondParams) -> f64 {
         let b = broken_with(p);
         (self.bonds_with(p) - b) / (1. - b)

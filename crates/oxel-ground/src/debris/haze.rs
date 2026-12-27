@@ -447,7 +447,7 @@ impl Puff {
                 snow_density: LAW.settled,
                 ..Default::default()
             };
-            crate::cargo::deposit_snow(cell, &flakes, area, [0.; 2], map.now);
+            crate::cargo::deposit_snow(cell, &flakes, area, [0.; 2], map.now, &map.soil);
         } else if cell.env.water.depth > 0.001 {
             for (k, v) in self.minerals.into_iter().enumerate() {
                 cell.env.suspend(k, v / area);

@@ -56,7 +56,7 @@ pub struct Profile {
 
 oxel_systems::params! {
     /// Depth-profile cohesion and substrate strength parameters.
-    #[derive(Clone, Copy, Debug, PartialEq)]
+    #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
     pub struct DepthParams {
         /// Depth of the soil skin governed by surface moisture, m.
         pub skin_m: f64 = 0.05, "surface moisture skin" [0.01..=0.25, "m", 0.01];

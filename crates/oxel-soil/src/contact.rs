@@ -80,7 +80,7 @@ pub(super) const DAMP_REPOSE: [f64; 4] = [0.900404044, 0.900404044, 1.110612515,
 oxel_systems::params! {
     /// Shear-modulus and remoulded-rut softening parameters for dry sand
     /// (Turnage 1972, WES TR 3-666 report 8, tables 2 and 9; Wong section 2.4).
-    #[derive(Clone, Copy, Debug, PartialEq)]
+    #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
     pub struct SandShearParams {
         /// Displacement to 63 % of shear strength of fresh dry sand over plate sinkage.
         /// Fits Turnage (1972) tables 2 and 9 and Seoul National University (2021) bevameter.
@@ -97,7 +97,7 @@ oxel_systems::params! {
 oxel_systems::params! {
     /// How many times the pressure fully compacted ground bears before sinking as far as
     /// loose ground (Wong table 2.3; Larson, Gupta and Useche 1980).
-    #[derive(Clone, Copy, Debug, PartialEq)]
+    #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
     pub struct PackingBearing {
         /// Bearing stiffness ratio of fully compacted gravel over loose gravel.
         pub gravel: f64 = 12., "packed gravel bearing" [1.0..=30.0, "", 0.5];
@@ -310,7 +310,8 @@ impl Layer {
         let p = pressure.max(0.);
         let mut result = Strength::default();
         let sat = smooth((self.moisture - 0.44) / 0.56);
-        let damp = smooth(self.moisture / 0.44) * (1. - sat);
+        let dry_share = 1. - smooth(self.moisture / 0.44);
+        let damp = (1. - dry_share) * (1. - sat);
         let fractions = self.fractions();
         let mean = self.mean_pressure(p);
         let holds = if fractions[1] > 0. {
@@ -351,21 +352,22 @@ impl Layer {
             // A previous pass through dry sand shears and remoulds the rut bed: the
             // undisturbed interlocking fabric is broken, increasing shear deformation
             // length K and relaxing friction toward critical state (Turnage 1972,
-            // table 9; Wong section 2.4).
-            let disturbed = if i == 1 && self.rut > 0. {
-                (1. - sat) * -(-self.rut / shear.rut_remould_m).exp_m1()
+            // table 9; Wong section 2.4). Damp sand gets capillary cohesion instead,
+            // matching `dry_sand()`.
+            let disturbed = if i == 1 && self.rut > 0. && shear.rut_remould_m > 0. {
+                dry_share * -(-self.rut / shear.rut_remould_m).exp_m1()
             } else {
                 0.
             };
             let gives = if i == 1 {
-                shear.gives * z * (1. + shear.rut_shear_gain * disturbed)
+                shear.gives * z * (1. + shear.rut_shear_gain.max(0.) * disturbed)
             } else {
                 length
             };
             result.shear_length += f * lerp(gives, wet_length, sat);
             let dry_c = if i == 1 { c * (1. - disturbed) } else { c };
             let dry_mu = if i == 1 {
-                mu * (1. - shear.rut_friction_drop * disturbed)
+                mu * (1. - shear.rut_friction_drop * disturbed).max(0.)
             } else {
                 mu
             };

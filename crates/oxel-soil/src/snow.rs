@@ -211,28 +211,38 @@ impl Snow {
     /// percent. Strength is a shear-frame measurement on *intact* snow.
     /// Use the measured range, never extrapolate it to solid ice.
     pub fn intact_shear_pa(&self) -> f64 {
+        self.intact_shear_pa_with(&SnowBondParams::default())
+    }
+
+    /// Intact snow shear strength using caller-supplied bond parameters, Pa.
+    pub fn intact_shear_pa_with(&self, p: &SnowBondParams) -> f64 {
         if self.depth <= 0. || self.swe <= 0. {
             return 0.;
         }
         let rho = (1000. * self.swe / self.depth).clamp(50., 500.);
         let theta = 100. * self.liquid / self.depth;
-        9.40e-4 * rho.powf(2.91) * (-0.235 * theta).exp()
+        9.40e-4 * rho.powf(2.91) * (-p.wet * theta).exp()
     }
 
     /// Static stress divided by the column's weight per horizontal area. Broken snow has
     /// the slope of a heap, and bonds let it stand as steep as they can carry.
     pub fn rest_slope(&self) -> f64 {
+        self.rest_slope_with(&SnowBondParams::default())
+    }
+
+    /// Static rest slope using caller-supplied bond parameters.
+    pub fn rest_slope_with(&self, p: &SnowBondParams) -> f64 {
         if self.depth <= 0. || self.swe <= 0. {
             return 0.;
         }
-        let bits = 1. - self.coarse();
+        let bits = 1. - self.coarse_with(p);
         let angle = COLD_DEG + WARM_DEG * thermal_gain(self.temperature) + BITS_DEG * bits;
         let loose = angle.to_radians().tan();
-        let whole = self.whole();
+        let whole = self.whole_with(p);
         if whole <= 0. {
             return loose;
         }
-        let yield_pa = whole * self.intact_shear_pa();
+        let yield_pa = whole * self.intact_shear_pa_with(p);
         // Once the deposit is thinner than a layer of grains, bond area
         // decreases with inventory. A solid ice sphere presents 3/(2ρD)
         // m²/kg. Factor the ratio first to avoid a singular shear/weight
@@ -248,10 +258,10 @@ impl Snow {
     /// against the wall across from the bank and never came to rest. It loses that
     /// strength as it slips. When all of it was gone at any speed above zero, a heap
     /// stood or ran out by how much a step slows it: 45° at 1/60 s, 20° at 1/240 s.
-    fn leans_on(&self, foot: &Snow, spacing: f64) -> f64 {
+    fn leans_on_with(&self, foot: &Snow, spacing: f64, p: &SnowBondParams) -> f64 {
         let (h, low) = (self.thickness(), foot.thickness());
         let above = self.bed + h - foot.bed - low;
-        if above <= 0. || above > spacing * self.rest_slope() {
+        if above <= 0. || above > spacing * self.rest_slope_with(p) {
             return h;
         }
         let stands = h.min(low).max(foot.bed + low - self.bed);
@@ -270,7 +280,7 @@ impl Snow {
     }
 
     #[inline]
-    fn basal_slope(&self) -> f64 {
+    fn basal_slope_with(&self, p: &SnowBondParams) -> f64 {
         if self.swe <= 0. || self.depth <= 0. {
             return 0.;
         }
@@ -280,7 +290,7 @@ impl Snow {
         if slip >= 1. {
             return SLIDES_DEG.to_radians().tan();
         }
-        let rest = self.rest_slope();
+        let rest = self.rest_slope_with(p);
         // Broken bonds leave geometric interlocking alone. The cold
         // rounded-grain tangent is inside the measured 0.22..0.55 dynamic
         // chute range of Platzer et al. (2007). This is not a chute fit.
@@ -294,6 +304,19 @@ impl Snow {
 /// faces. Evaluate on old columns. Do not limit pressure with the volume.
 #[inline]
 pub fn flux_between(a: &Snow, b: &Snow, face: Face, center_delta: [f64; 2], dt: f64) -> Flux {
+    flux_between_with(a, b, face, center_delta, dt, &SnowBondParams::default())
+}
+
+/// Snow face flux using caller-supplied bond parameters.
+#[inline]
+pub fn flux_between_with(
+    a: &Snow,
+    b: &Snow,
+    face: Face,
+    center_delta: [f64; 2],
+    dt: f64,
+    p: &SnowBondParams,
+) -> Flux {
     if dt <= 0. || face.length <= 0. || face.distance <= 0. {
         return Flux::default();
     }
@@ -341,7 +364,7 @@ pub fn flux_between(a: &Snow, b: &Snow, face: Face, center_delta: [f64; 2], dt: 
     if head.abs() > face.distance * COLD_DEG.to_radians().tan() {
         let donor = if head > 0. { a } else { b };
         let spacing = dot(center_delta, center_delta).sqrt();
-        let excess = (head.abs() - spacing * donor.rest_slope()).max(0.);
+        let excess = (head.abs() - spacing * donor.rest_slope_with(p)).max(0.);
         if excess > 0. {
             let gradient = head / face.distance;
             let wave = (G * ha.max(hb) / (1. + gradient * gradient / 3.)).sqrt();
@@ -363,6 +386,11 @@ pub fn flux_between(a: &Snow, b: &Snow, face: Face, center_delta: [f64; 2], dt: 
 /// momentum. Scale the force by min(1,new_mass/old_mass) on depletion so
 /// removing material cannot amplify the pressure impulse on its residue.
 pub fn advance(snow: &mut Snow, area: f64, dt: f64, force: [f64; 2]) {
+    advance_with(snow, area, dt, force, &SnowBondParams::default());
+}
+
+/// Velocity update using caller-supplied bond parameters.
+pub fn advance_with(snow: &mut Snow, area: f64, dt: f64, force: [f64; 2], p: &SnowBondParams) {
     if dt <= 0. || area <= 0. {
         return;
     }
@@ -377,7 +405,7 @@ pub fn advance(snow: &mut Snow, area: f64, dt: f64, force: [f64; 2]) {
         snow.velocity[1] + dt * force[1] / mass,
     ];
     let speed = next[0].hypot(next[1]);
-    let arrest = G * dt * snow.basal_slope();
+    let arrest = G * dt * snow.basal_slope_with(p);
     snow.velocity = if speed <= arrest {
         [0.; 2]
     } else {
@@ -389,6 +417,19 @@ pub fn advance(snow: &mut Snow, area: f64, dt: f64, force: [f64; 2]) {
 /// Scratch is shared with the mineral step. Start at Change::default().
 #[inline]
 pub fn add_force(stress: &mut Change, a: &Snow, b: &Snow, f: &Flux, first: bool) {
+    add_force_with(stress, a, b, f, first, &SnowBondParams::default());
+}
+
+/// Accumulate one endpoint using caller-supplied bond parameters.
+#[inline]
+pub fn add_force_with(
+    stress: &mut Change,
+    a: &Snow,
+    b: &Snow,
+    f: &Flux,
+    first: bool,
+    p: &SnowBondParams,
+) {
     let (this, other) = if first { (a, b) } else { (b, a) };
     let spacing = dot(f.center_delta, f.center_delta).sqrt();
     stream::add_force(
@@ -396,14 +437,26 @@ pub fn add_force(stress: &mut Change, a: &Snow, b: &Snow, f: &Flux, first: bool)
         *f,
         first,
         b.bed - a.bed,
-        other.leans_on(this, spacing),
+        other.leans_on_with(this, spacing, p),
     );
 }
 
 /// Full stencil update. Old state supplies pressure and geometric slopes.
 /// New state already contains advected mass and specific momentum. The
 /// layer is isotropic. Never apply the mineral fabric tensor to snow.
-pub fn advance_resolved(old: &Snow, snow: &mut Snow, area: f64, dt: f64, mut stress: Change) {
+pub fn advance_resolved(old: &Snow, snow: &mut Snow, area: f64, dt: f64, stress: Change) {
+    advance_resolved_with(old, snow, area, dt, stress, &SnowBondParams::default());
+}
+
+/// Full stencil update using caller-supplied bond parameters.
+pub fn advance_resolved_with(
+    old: &Snow,
+    snow: &mut Snow,
+    area: f64,
+    dt: f64,
+    mut stress: Change,
+    p: &SnowBondParams,
+) {
     if dt <= 0. || area <= 0. {
         return;
     }
@@ -431,7 +484,7 @@ pub fn advance_resolved(old: &Snow, snow: &mut Snow, area: f64, dt: f64, mut str
         &source,
         snow.velocity,
         impulse,
-        G * dt * snow.basal_slope(),
+        G * dt * snow.basal_slope_with(p),
         area.sqrt(),
         dt,
     );
@@ -511,6 +564,23 @@ mod tests {
             std::io::ErrorKind::InvalidData
         );
         assert_snow_bits_eq(&snapshot, &restored);
+
+        // Codec pins IEEE-754 bit-exact roundtrip including non-finite payloads.
+        let special = Snow {
+            bed: f64::INFINITY,
+            depth: f64::NEG_INFINITY,
+            swe: f64::from_bits(0x7ff8_0000_0000_1234),
+            liquid: -0.0,
+            temperature: f64::from_bits(0xfff8_0000_0000_5678),
+            velocity: [f64::INFINITY, f64::NEG_INFINITY],
+            pressed: 0.0,
+            bond: 1.0,
+            grain: GRAIN_M,
+        };
+        let special_bytes = special.checkpoint().unwrap();
+        let mut special_out = Snow::default();
+        special_out.restore(&special_bytes).unwrap();
+        assert_snow_bits_eq(&special, &special_out);
     }
 
     #[test]

@@ -137,7 +137,7 @@ impl Lie {
             }
         }
         let was = now;
-        let mut ran = now.weather(a, b).ran;
+        let mut ran = now.weather_with(a, b, &today.soil.pores).ran;
         if self.fed {
             now.moisture = now.moisture.max(began);
         }
@@ -211,6 +211,7 @@ struct Today<'a> {
     clock: f64,
     /// Share of the water that stays on top of the ground, the rest has run off.
     runs: f64,
+    soil: &'a oxel_soil::SoilParams,
 }
 #[derive(Default)]
 struct Change {
@@ -488,6 +489,7 @@ pub(crate) struct Weathering {
     clock: f64,
     pace: f64,
     painted: f64,
+    pub(crate) soil: oxel_soil::SoilParams,
 }
 impl Weathering {
     pub fn new(now: Readings) -> Self {
@@ -611,6 +613,7 @@ impl Weathering {
             says,
             clock,
             runs: 0.,
+            soil: &self.soil,
         }
     }
     /// Lies of the cells of a tile, which are as authored.
@@ -667,7 +670,8 @@ impl Weathering {
 impl Atlas {
     /// Lets the weather work on this ground from now on.
     pub fn begin_weather(&mut self, first: Readings) {
-        let weather = Weathering::new(first);
+        let mut weather = Weathering::new(first);
+        weather.soil = self.soil;
         let site = &self.site;
         crate::workers::each(&mut self.patches, 2, |_, t| {
             t.sky = Some(weather.since(&site.lying_tile(t.key)));
@@ -719,10 +723,11 @@ impl Atlas {
         };
         let over = over.filter(|(at, _)| self.patches.iter().any(|t| due(t) && near(t, *at)));
         let over = over.map(|(at, falling)| (at, falling()));
+        let soil = &self.soil;
         let work = |t: &mut Patch| {
             if due(t) {
                 let over = over.as_ref().filter(|(at, _)| near(t, *at));
-                t.feel(now, serial, clock, over.map(|(_, falling)| falling));
+                t.feel(now, serial, clock, over.map(|(_, falling)| falling), soil);
             }
         };
         if all {
@@ -743,7 +748,14 @@ fn phase(key: Key) -> i64 {
 impl Patch {
     /// Takes in the weather since the last time, unless it is too little. From then
     /// on `over` says what keeps it off.
-    fn feel(&mut self, now: &Readings, serial: u64, clock: f64, over: Option<&Falling>) {
+    fn feel(
+        &mut self,
+        now: &Readings,
+        serial: u64,
+        clock: f64,
+        over: Option<&Falling>,
+        soil: &oxel_soil::SoilParams,
+    ) {
         let Some(mut since) = self.sky.take() else {
             return;
         };
@@ -781,6 +793,7 @@ impl Patch {
             says: now,
             clock,
             runs,
+            soil,
         });
         for i in 0..self.data.len() {
             self.transform(i, |leaf, k| {

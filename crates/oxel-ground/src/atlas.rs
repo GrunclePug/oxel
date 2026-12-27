@@ -993,6 +993,8 @@ pub struct Atlas {
     pub(crate) damp: crate::falling::Damp,
     /// Its stations count on. Without a sky the weather comes by hand again.
     pub(crate) under_sky: bool,
+    /// Soil, pore and snow parameters synced from `Domain::set_soil_params`.
+    pub(crate) soil: oxel_soil::SoilParams,
 }
 impl Atlas {
     pub fn new(site: Site) -> Self {
@@ -1037,6 +1039,7 @@ impl Atlas {
             weather: None,
             damp: Default::default(),
             under_sky: false,
+            soil: Default::default(),
         }
     }
     pub fn index(&self, c: Key) -> Option<(usize, usize)> {
@@ -1509,7 +1512,7 @@ impl Atlas {
         let site = &self.site;
         // Ground is rounded here, for the observer as well. Someone may already
         // have drawn this moment, so what changes belongs to the next one.
-        let (next, now) = (self.serial + 1, self.now);
+        let (next, now, soil) = (self.serial + 1, self.now, self.soil);
         #[cfg(test)]
         if self.store.is_none() {
             self.given.extend(retired.iter_mut().map(|(t, _)| {
@@ -1525,7 +1528,7 @@ impl Atlas {
             *archive = if exact {
                 Some(Archive::exact(t))
             } else {
-                Archive::encode(t, site, next, now)
+                Archive::encode_with(t, site, next, now, &soil)
             }
         });
         let mut sleeping = Vec::with_capacity(retired.len());

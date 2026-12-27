@@ -422,12 +422,12 @@ impl Snowpack {
     }
 }
 /// The same cell with its snow brought up to a time.
-fn aged(c: &GroundCell, now: f64) -> GroundCell {
+fn aged(c: &GroundCell, now: f64, soil: &oxel_soil::SoilParams) -> GroundCell {
     let mut c = *c;
     if c.env.snow_swe > 0. {
         let since = c.env.snow_rested_s;
-        let mut s = c.env.snow(since);
-        s.rest(now - since);
+        let mut s = c.env.snow_with(since, &soil.snow_age, &soil.snow_bonds);
+        s.rest_with(now - since, &soil.snow_age, &soil.snow_bonds);
         let e = &mut c.env;
         (
             e.snow_depth,
@@ -688,7 +688,19 @@ impl Archive {
     /// Puts a tile away at the time `now` in s and leaves in it what will come
     /// back. `next` is the revision of ground that had to be rounded for it.
     /// Nothing remains of a tile that is as generated.
+    #[cfg(test)]
     pub fn encode(t: &mut Patch, site: &Site, next: u64, now: f64) -> Option<Arc<Self>> {
+        Self::encode_with(t, site, next, now, &oxel_soil::SoilParams::default())
+    }
+
+    /// Put a tile away using caller-supplied snow ageing and bond parameters.
+    pub fn encode_with(
+        t: &mut Patch,
+        site: &Site,
+        next: u64,
+        now: f64,
+        soil: &oxel_soil::SoilParams,
+    ) -> Option<Arc<Self>> {
         if !t.altered {
             return None;
         }
@@ -733,7 +745,7 @@ impl Archive {
                     return *b;
                 }
                 held.mark(i);
-                aged(c, now)
+                aged(c, now, soil)
             })
             .collect();
         let mut a = Self::rounded(&base, &real, held, now);
@@ -1095,7 +1107,8 @@ fn cell_key(k: crate::atlas::Key, i: usize) -> crate::atlas::Key {
 #[cfg(test)]
 pub(crate) fn assert_near(was: &GroundCell, is: &GroundCell, place: impl std::fmt::Debug) {
     // Its snow has rested since.
-    let (mut a, mut b) = (aged(was, is.env.snow_rested_s), *is);
+    let soil = oxel_soil::SoilParams::default();
+    let (mut a, mut b) = (aged(was, is.env.snow_rested_s, &soil), *is);
     // Under a tyre a trace of snow can get denser than ice. It comes back as ice.
     if a.env.snow_swe > 0. {
         a.env.snow_depth = a.env.snow_depth.max(b.env.snow_swe / ICE);
@@ -1532,7 +1545,12 @@ mod tests {
                         c.env.snow_temp_c,
                     ) = (0.0002 * density, 0.2, bond, celsius);
                     (c.env.snow_liquid, c.env.snow_pressed_m) = (wet * c.env.snow_swe, 0.1);
-                    let [a, b] = [aged(&c, end), aged(&aged(&c, end * part), end)].map(|c| c.env);
+                    let soil = oxel_soil::SoilParams::default();
+                    let [a, b] = [
+                        aged(&c, end, &soil),
+                        aged(&aged(&c, end * part, &soil), end, &soil),
+                    ]
+                    .map(|c| c.env);
                     let apart = (a.snow_depth / b.snow_depth - 1.)
                         .abs()
                         .max((a.snow_pressed_m / b.snow_pressed_m - 1.).abs());

@@ -6,7 +6,7 @@ use super::{
 
 oxel_systems::params! {
     /// Snowpack viscous settling and wet grain coarsening parameters (Crocus, Vionnet et al. 2012).
-    #[derive(Clone, Copy, Debug, PartialEq)]
+    #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
     pub struct SnowAgeParams {
         /// Base viscosity for snow settling at 250 kg/m³ (Schleef & Loewe 2013), Pa s.
         pub settles_pa_s: f64 = 1.35e7, "snow settling viscosity" [2e6..=5e7, "Pa s", 5e5];

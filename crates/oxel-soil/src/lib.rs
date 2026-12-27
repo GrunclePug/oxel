@@ -32,7 +32,7 @@ pub const G: f64 = 9.80665;
 oxel_systems::params! {
     /// Tunable physical law parameters for soil bearing, sand shear, banks, pores, ploughing,
     /// clod breakup and snow mechanics.
-    #[derive(Clone, Copy, Debug, PartialEq)]
+    #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
     pub struct SoilParams {
         /// Compaction bearing stiffness ratios for the four minerals.
         pub bearing: PackingBearing = PackingBearing::default(), "bearing";
@@ -620,6 +620,28 @@ mod tests {
             std::io::ErrorKind::InvalidData
         );
         assert_layer_bits_eq(&snapshot, &restored);
+
+        // Codec pins IEEE-754 bit-exact roundtrip including non-finite payloads.
+        let special = Layer {
+            bed: f64::INFINITY,
+            soil: [
+                f64::NEG_INFINITY,
+                f64::from_bits(0x7ff8_0000_0000_1234),
+                -0.0,
+                f64::from_bits(0xfff8_0000_0000_5678),
+            ],
+            velocity: [f64::INFINITY, f64::NEG_INFINITY],
+            travel: [0.0, -0.0, f64::from_bits(0x7ff8_1234_5678_9abc)],
+            moisture: 0.5,
+            compaction: 0.0,
+            passes: 1.0,
+            rut: 0.0,
+            confinement: f64::INFINITY,
+        };
+        let special_bytes = special.checkpoint().unwrap();
+        let mut special_out = Layer::default();
+        special_out.restore(&special_bytes).unwrap();
+        assert_layer_bits_eq(&special, &special_out);
     }
 
     #[test]
@@ -651,62 +673,27 @@ mod tests {
             let mut fluxes = [Flux::default(); 4];
             for i in 0..4 {
                 fluxes[i] = flux_between(&old[i], &old[i + 1], face, [dx, 0.], dt);
-            }
-            // Donor-limit each cell's outgoing volume fraction.
-            let mut out = [0.; 5];
-            for (i, f) in fluxes.iter().enumerate() {
-                if f.volume > 0. {
-                    out[i] += f.volume;
+                if fluxes[i].volume > 0. {
+                    changes[i].outgoing += fluxes[i].volume;
                 } else {
-                    out[i + 1] -= f.volume;
+                    changes[i + 1].outgoing -= fluxes[i].volume;
                 }
             }
-            let limit = |i: usize| {
-                let avail = old[i].depth() * area;
-                if out[i] > avail && out[i] > 0. {
-                    avail / out[i]
-                } else {
-                    1.
-                }
-            };
-            let shares: [f64; 4] = std::array::from_fn(|i| {
-                if fluxes[i].volume >= 0. {
-                    limit(i)
-                } else {
-                    limit(i + 1)
-                }
-            });
+            let factors: [f64; 5] = std::array::from_fn(|i| changes[i].factor(&old[i], area));
             for i in 0..4 {
+                let share = if fluxes[i].volume >= 0. {
+                    factors[i]
+                } else {
+                    factors[i + 1]
+                };
                 let (left, right) = changes.split_at_mut(i + 1);
                 exchange(
                     &old[i],
                     &old[i + 1],
                     fluxes[i],
-                    shares[i],
+                    share,
                     &mut left[i],
                     &mut right[0],
-                );
-            }
-            for i in 0..4 {
-                let dv = fluxes[i].volume * shares[i];
-                if dv == 0. {
-                    continue;
-                }
-                let (donor, recv) = if dv > 0. { (i, i + 1) } else { (i + 1, i) };
-                let avail = old[donor].depth() * area;
-                if avail <= 0. {
-                    continue;
-                }
-                let frac = (dv.abs() / avail).min(1.);
-                let moved = old[donor].soil.map(|s| s * frac);
-                let vol = moved.map(|m| m * area);
-                cells[donor].lose(moved);
-                cells[recv].deposit_moist(
-                    vol,
-                    area,
-                    old[donor].velocity,
-                    old[donor].travel,
-                    old[donor].moisture,
                 );
             }
             for i in 0..5 {
@@ -725,6 +712,7 @@ mod tests {
             rut: 0.01 * i as f64,
             confinement: 2500. * (i as f64 + 1.),
         });
+        let initial_tail = continuous[4].loose_depth();
         for tick in 0..30 {
             step_row(&mut continuous, tick);
         }
@@ -740,7 +728,50 @@ mod tests {
                 assert_layer_bits_eq(a, b);
             }
         }
-        // Ensure non-trivial motion actually occurred over the 120 ticks.
-        assert!(continuous[4].loose_depth() > 0.46);
+        // Ensure non-trivial downslope transport actually occurred over the 120 ticks.
+        assert!(
+            continuous[4].loose_depth() > initial_tail + 0.01,
+            "expected tail cell to gain > 1 cm, initial={initial_tail:.4} m, final={:.4} m",
+            continuous[4].loose_depth()
+        );
+    }
+
+    #[test]
+    fn sand_rut_remoulding_guards_nonpositive_depth_and_damp_sand() {
+        let dry = Layer {
+            soil: [0., 0.5, 0., 0.],
+            moisture: 0.,
+            rut: 0.08,
+            ..Layer::default()
+        };
+        let damp = Layer {
+            moisture: 0.44,
+            ..dry
+        };
+        let fresh_dry = Layer { rut: 0., ..dry };
+        let fresh_damp = Layer { rut: 0., ..damp };
+
+        // Nonpositive remould depth disables rut remoulding cleanly (no negative disturbance).
+        let mut disabled = SoilParams::default();
+        disabled.sand_shear.rut_remould_m = -0.05;
+        let s_disabled = dry.strength_with(40e3, 0.25, &disabled);
+        let s_fresh = fresh_dry.strength_with(40e3, 0.25, &disabled);
+        assert!(s_disabled.shear_length > 0.);
+        assert!((s_disabled.shear_length - s_fresh.shear_length).abs() < 1e-12);
+        assert!((s_disabled.shear_pa - s_fresh.shear_pa).abs() < 1e-12);
+
+        // Damp sand at moisture 0.44 has dry_sand() == 0, so dry-sand rut remoulding does not apply.
+        let default = SoilParams::default();
+        assert_eq!(damp.dry_sand(), 0.);
+        let s_damp_rut = damp.strength_with(40e3, 0.25, &default);
+        let s_damp_fresh = fresh_damp.strength_with(40e3, 0.25, &default);
+        assert!((s_damp_rut.shear_length - s_damp_fresh.shear_length).abs() < 1e-12);
+        assert!((s_damp_rut.shear_pa - s_damp_fresh.shear_pa).abs() < 1e-12);
+
+        // Dry sand with rut > 0 still increases shear length and lowers peak shear.
+        let s_dry_rut = dry.strength_with(40e3, 0.25, &default);
+        let s_dry_fresh = fresh_dry.strength_with(40e3, 0.25, &default);
+        assert!(s_dry_rut.shear_length > s_dry_fresh.shear_length);
+        assert!(s_dry_rut.shear_pa < s_dry_fresh.shear_pa);
     }
 }

@@ -24,7 +24,7 @@ fn dot(a: Vec3, b: Vec3) -> f64 {
 
 oxel_systems::params! {
     /// Resistive-force and ploughing parameters for bodies moving through soil (Li et al. 2013).
-    #[derive(Clone, Copy, Debug, PartialEq)]
+    #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
     pub struct PloughParams {
         /// Base downward-vs-upward face bearing ratio offset.
         pub turn_base: f64 = 0.2, "face tilt base" [0.0..=1.0, "", 0.05];

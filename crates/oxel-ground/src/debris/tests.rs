@@ -850,10 +850,14 @@ fn crumbs_in_the_back_of_a_pickup_show_where_they_lie_and_run_off() {
                 source_tangent: [0., 0., 1.],
                 ..Default::default()
             };
-            w.bed
-                .debris
-                .flakes
-                .push(Flakes::crumbs(origin, r, 1, 0., 0.3));
+            w.bed.debris.flakes.push(Flakes::crumbs(
+                origin,
+                r,
+                1,
+                0.,
+                0.3,
+                &oxel_soil::snow::SnowLoftParams::default(),
+            ));
         } else {
             let mut g = Grain::new(from, velocity, [0., 1e-5, 0., 0.]);
             g.crumble(GRAIN_M, g.mass() / g.volume());
@@ -1842,6 +1846,7 @@ fn tyre_only_impact_does_not_crumble_a_clod() {
     let shell = crate::hull::Shell::new(&w.truck, origin, DT);
     let mut reactions = crate::solid::Reactions::default();
     let budget = SoilBudget::default();
+    let breakup = oxel_soil::BreakupParams::default();
     let air = Air::of(&Flow::default(), origin, &w.truck, &[]);
     let mut drag = [0.; 3];
     let mut way = Way {
@@ -1851,6 +1856,7 @@ fn tyre_only_impact_does_not_crumble_a_clod() {
         shell: &shell,
         sweep: &sweep,
         budget: &budget,
+        breakup: &breakup,
         reactions: &mut reactions,
         drag: &mut drag,
         struck: false,

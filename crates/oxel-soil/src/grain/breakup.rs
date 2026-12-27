@@ -8,7 +8,7 @@ use super::*;
 
 oxel_systems::params! {
     /// Fragmentation parameters for soil lumps thrown from treads or blasts.
-    #[derive(Clone, Copy, Debug, PartialEq)]
+    #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
     pub struct BreakupParams {
         /// Minimum diameter for an individual tracked clod (smaller fly as clouds), m.
         pub leader_m: f64 = 0.009, "min lone clod diameter" [0.002..=0.03, "m", 0.001];

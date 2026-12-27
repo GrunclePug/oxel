@@ -240,7 +240,14 @@ impl GroundCell {
     }
 }
 
-fn place(s: &mut GroundCell, material: Material, height: f64, moisture: f64, now: f64) {
+fn place(
+    s: &mut GroundCell,
+    material: Material,
+    height: f64,
+    moisture: f64,
+    now: f64,
+    soil: &oxel_soil::SoilParams,
+) {
     if height <= 0. {
         return;
     }
@@ -256,13 +263,15 @@ fn place(s: &mut GroundCell, material: Material, height: f64, moisture: f64, now
             s.env.snow_velocity = s.env.snow_velocity.map(|u| u * vel_scale);
             s.snow_drift = s.snow_drift.map(|d| d * retained);
             let depth = height;
-            s.env.cover_with(
+            s.env.cover_with_params(
                 &Snow {
                     swe: added,
                     depth,
                     ..Default::default()
                 },
                 now,
+                &soil.snow_age,
+                &soil.snow_bonds,
             );
         }
         Material::Asphalt => {
@@ -408,7 +417,7 @@ impl Coupling {
             let s = &mut tile.data[i];
             let before = Stocks::of(s);
             let thick = s.layer.depth();
-            place(s, m, dh, 0., now);
+            place(s, m, dh, 0., now, &self.soil);
             s.sync();
             let added = s.layer.depth() - thick;
             Stocks::record_delta(before, Stocks::of(s), area, &mut self.trace);
@@ -496,7 +505,7 @@ impl Coupling {
                 Tool::PourSoil => {
                     let before = Stocks::of(s);
                     let thick = s.layer.depth();
-                    place(s, b.material, dh, moisture, now);
+                    place(s, b.material, dh, moisture, now, &self.soil);
                     s.sync();
                     let added = s.layer.depth() - thick;
                     Stocks::record_delta(before, Stocks::of(s), area, &mut self.trace);

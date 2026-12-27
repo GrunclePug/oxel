@@ -1,6 +1,6 @@
 //! The snow of a column under loads and over time. The laws are in `oxel-soil`.
 use crate::{Column, Exchange, Forcing, WATER_DENSITY, column::HEAT_ICE};
-use oxel_soil::snow::{self, GRAIN_M, Press, Snow};
+use oxel_soil::snow::{self, GRAIN_M, Press, Snow, SnowAgeParams, SnowBondParams, SnowPressParams};
 
 const FUSION: f64 = 334_000.;
 /// Water by volume that snow keeps when it has drained for hours. Snow of 235, 400 and
@@ -31,6 +31,11 @@ impl Column {
     /// The snow as it is at a time in s, without the bed. It ages while nobody looks, so
     /// nothing has to tick for it, and by a minute at least.
     pub fn snow(&self, now_s: f64) -> Snow {
+        self.snow_with(now_s, &SnowAgeParams::default(), &SnowBondParams::default())
+    }
+
+    /// The snow at a time in s aged with caller-supplied ageing and bond parameters.
+    pub fn snow_with(&self, now_s: f64, age: &SnowAgeParams, bonds: &SnowBondParams) -> Snow {
         let mut snow = Snow {
             bed: 0.,
             depth: self.snow_depth,
@@ -43,7 +48,7 @@ impl Column {
             grain: self.snow_grain_m,
         };
         if self.snow_due(now_s) {
-            snow.rest(now_s - self.snow_rested_s);
+            snow.rest_with(now_s - self.snow_rested_s, age, bonds);
         }
         snow
     }
@@ -64,16 +69,34 @@ impl Column {
 
     /// Let it age in place once that is worth the work. It costs more than all the rest
     /// that a tick does to a cell with snow.
-    fn age_snow(&mut self, now_s: f64) {
+    fn age_snow_with(&mut self, now_s: f64, age: &SnowAgeParams, bonds: &SnowBondParams) {
         if self.snow_due(now_s) {
-            self.book_snow(&self.snow(now_s), now_s);
+            self.book_snow(&self.snow_with(now_s, age, bonds), now_s);
         }
     }
 
     /// Load the snow at a time in s. Returns how much shorter it got in m.
     pub fn press_snow(&mut self, load: Press, now_s: f64) -> f64 {
-        let mut snow = self.snow(now_s);
-        let sinks = snow.press(load);
+        self.press_snow_with(
+            load,
+            now_s,
+            &SnowPressParams::default(),
+            &SnowBondParams::default(),
+            &SnowAgeParams::default(),
+        )
+    }
+
+    /// Load the snow using caller-supplied compaction, bond and ageing parameters.
+    pub fn press_snow_with(
+        &mut self,
+        load: Press,
+        now_s: f64,
+        press: &SnowPressParams,
+        bonds: &SnowBondParams,
+        age: &SnowAgeParams,
+    ) -> f64 {
+        let mut snow = self.snow_with(now_s, age, bonds);
+        let sinks = snow.press_with(load, press, bonds);
         if sinks > 0. {
             self.book_snow(&snow, now_s);
         }
@@ -82,8 +105,26 @@ impl Column {
 
     /// Something sinks into a share of this column, see [`Snow::sink`].
     pub fn sink_in_snow(&mut self, way: f64, covered: f64, now_s: f64) -> f64 {
-        let mut snow = self.snow(now_s);
-        let sinks = snow.sink(way, covered);
+        self.sink_in_snow_with(
+            way,
+            covered,
+            now_s,
+            &SnowBondParams::default(),
+            &SnowAgeParams::default(),
+        )
+    }
+
+    /// Something sinks into a share of this column using caller-supplied bond and ageing parameters.
+    pub fn sink_in_snow_with(
+        &mut self,
+        way: f64,
+        covered: f64,
+        now_s: f64,
+        bonds: &SnowBondParams,
+        age: &SnowAgeParams,
+    ) -> f64 {
+        let mut snow = self.snow_with(now_s, age, bonds);
+        let sinks = snow.sink_with(way, covered, bonds);
         if sinks > 0. {
             self.book_snow(&snow, now_s);
         }
@@ -92,8 +133,26 @@ impl Column {
     /// Let go of the snow that a rolling load squeezes out from under it. Returns that ice
     /// in m of water and its density in kg/m³.
     pub fn squeeze_snow(&mut self, load: Press, now_s: f64) -> [f64; 2] {
-        let mut snow = self.snow(now_s);
-        let [ice, density] = snow.squeeze(load);
+        self.squeeze_snow_with(
+            load,
+            now_s,
+            &SnowPressParams::default(),
+            &SnowBondParams::default(),
+            &SnowAgeParams::default(),
+        )
+    }
+
+    /// Squeeze snow out from under a rolling load using caller-supplied parameters.
+    pub fn squeeze_snow_with(
+        &mut self,
+        load: Press,
+        now_s: f64,
+        press: &SnowPressParams,
+        bonds: &SnowBondParams,
+        age: &SnowAgeParams,
+    ) -> [f64; 2] {
+        let mut snow = self.snow_with(now_s, age, bonds);
+        let [ice, density] = snow.squeeze_with(load, press, bonds);
         if ice > 0. {
             self.book_snow(&snow, now_s);
             self.snow_swe = snow.swe;
@@ -116,10 +175,26 @@ impl Column {
     /// More snow comes to lie on this and becomes one with it. Only what it is made of
     /// counts here: ice, depth, bonds and grains. The caller lifts the surface.
     pub fn cover_with(&mut self, more: &Snow, now_s: f64) {
+        self.cover_with_params(
+            more,
+            now_s,
+            &SnowAgeParams::default(),
+            &SnowBondParams::default(),
+        );
+    }
+
+    /// Add snow to this column after ageing the existing pack with caller-supplied parameters.
+    pub fn cover_with_params(
+        &mut self,
+        more: &Snow,
+        now_s: f64,
+        age: &SnowAgeParams,
+        bonds: &SnowBondParams,
+    ) {
         if more.swe <= 0. {
             return;
         }
-        self.age_snow(now_s);
+        self.age_snow_with(now_s, age, bonds);
         let share = more.swe / (self.snow_swe + more.swe);
         let mix = |old: f64, new: f64| old + share * (new - old);
         self.snow_bond = mix(self.snow_bond, more.bond);
@@ -131,7 +206,14 @@ impl Column {
     }
 
     /// Rain, melt, frost and time change the snow of this column.
-    pub(crate) fn weather_snow(&mut self, f: Forcing, dt: f64, e: &mut Exchange) {
+    pub(crate) fn weather_snow_with(
+        &mut self,
+        f: Forcing,
+        dt: f64,
+        e: &mut Exchange,
+        age: &SnowAgeParams,
+        bonds: &SnowBondParams,
+    ) {
         let fall = f.snowfall_mps.max(0.) * dt;
         let ice0 = self.snow_swe;
         let cold = (ice0 * self.snow_temp_c.min(0.) + fall * f.air_temp_c.min(0.))
@@ -139,13 +221,15 @@ impl Column {
             * HEAT_ICE;
         if fall > 0. {
             let depth = fall * WATER_DENSITY / snow::new_density(f.air_temp_c, f.wind_mps);
-            self.cover_with(
+            self.cover_with_params(
                 &Snow {
                     swe: fall,
                     depth,
                     ..Snow::default()
                 },
                 f.time_s,
+                age,
+                bonds,
             );
             let fraction = (ice0 + self.snow_liquid) / (self.snow_swe + self.snow_liquid);
             self.snow_velocity = self.snow_velocity.map(|u| u * fraction);
@@ -169,7 +253,7 @@ impl Column {
         e.heat_j_m2 = dt * (f.solar_wm2 + convection * f.air_temp_c);
         let mut q = cold + e.heat_j_m2;
         // At the warmth it had until now.
-        self.age_snow(f.time_s);
+        self.age_snow_with(f.time_s, age, bonds);
         // As long as there is water in it, it is at the melting point.
         let mut celsius = 0.;
         if q < 0. {
@@ -236,6 +320,26 @@ impl Column {
     /// weather, such as the exhaust of an engine: `carries` W/(m² K) from gas of
     /// `celsius`. The exchange has the heat and the melt.
     pub fn warm_snow(&mut self, celsius: f64, carries: f64, now_s: f64, dt: f64) -> Exchange {
+        self.warm_snow_with(
+            celsius,
+            carries,
+            now_s,
+            dt,
+            &SnowAgeParams::default(),
+            &SnowBondParams::default(),
+        )
+    }
+
+    /// Heats or cools the snow using caller-supplied ageing and bond parameters.
+    pub fn warm_snow_with(
+        &mut self,
+        celsius: f64,
+        carries: f64,
+        now_s: f64,
+        dt: f64,
+        age: &SnowAgeParams,
+        bonds: &SnowBondParams,
+    ) -> Exchange {
         let mut e = Exchange::default();
         if self.snow_swe > 0. {
             let gas = Forcing {
@@ -244,7 +348,7 @@ impl Column {
                 time_s: now_s,
                 ..Forcing::default()
             };
-            self.weather_snow(gas, dt, &mut e);
+            self.weather_snow_with(gas, dt, &mut e, age, bonds);
         }
         e
     }

@@ -36,7 +36,7 @@ fn take_snow(
     soil: &oxel_soil::SoilParams,
 ) -> rig::Cargo {
     let density = cell.density();
-    let snow = cell.env.snow(now);
+    let snow = cell.env.snow_with(now, &soil.snow_age, &soil.snow_bonds);
     // The lugs shear while the tyre packs the snow. Using only its final
     // strength misses more of the loose snow the longer the step lasts.
     let loose_at = |strength: f64| (1. - strength / pressure).max(0.);
@@ -55,50 +55,6 @@ fn take_snow(
         snow_grain: snow.grain,
         ..Default::default()
     }
-}
-
-fn press_snow_with(env: &mut Column, load: Press, now_s: f64, soil: &oxel_soil::SoilParams) -> f64 {
-    let mut snow = env.snow(now_s);
-    let aged = snow.depth != env.snow_depth
-        || snow.bond != env.snow_bond
-        || snow.grain != env.snow_grain_m;
-    let sinks = snow.press_with(load, &soil.snow_press, &soil.snow_bonds);
-    if sinks > 0. {
-        env.water.bed += snow.depth - env.snow_depth;
-        env.snow_depth = snow.depth;
-        env.snow_pressed_m = snow.pressed;
-        env.snow_bond = snow.bond;
-        env.snow_grain_m = snow.grain;
-        if aged {
-            env.snow_rested_s = now_s;
-        }
-    }
-    sinks
-}
-
-fn squeeze_snow_with(
-    env: &mut Column,
-    load: Press,
-    now_s: f64,
-    soil: &oxel_soil::SoilParams,
-) -> [f64; 2] {
-    let mut snow = env.snow(now_s);
-    let aged = snow.depth != env.snow_depth
-        || snow.bond != env.snow_bond
-        || snow.grain != env.snow_grain_m;
-    let [ice, density] = snow.squeeze_with(load, &soil.snow_press, &soil.snow_bonds);
-    if ice > 0. {
-        env.water.bed += snow.depth - env.snow_depth;
-        env.snow_depth = snow.depth;
-        env.snow_pressed_m = snow.pressed;
-        env.snow_bond = snow.bond;
-        env.snow_grain_m = snow.grain;
-        env.snow_swe = snow.swe;
-        if aged {
-            env.snow_rested_s = now_s;
-        }
-    }
-    [ice, density]
 }
 
 /// Integrate force and area separately so normalizing to local pressure
@@ -794,6 +750,7 @@ impl Coupling {
                 area,
                 [travel[0], travel[2]],
                 now,
+                &self.soil,
             );
             cell.env.squeeze_into(depth, snow.snow_density);
             cell.sync();
@@ -1256,7 +1213,14 @@ impl Coupling {
         }
         if spoil.snow.snow_kg > 0. {
             let drift = std::array::from_fn(|k| spoil.drift[k] / spoil.snow.snow_kg + at[2 * k]);
-            crate::cargo::deposit_snow(&mut tile.data[i], &spoil.snow, area, drift, now);
+            crate::cargo::deposit_snow(
+                &mut tile.data[i],
+                &spoil.snow,
+                area,
+                drift,
+                now,
+                &self.soil,
+            );
             asleep |= !tile.snow_active;
             tile.disturb_snow(i);
         }
@@ -1395,12 +1359,9 @@ impl Ground for Coupling {
         let height = |c: &GroundCell| {
             c.env.water.bed
                 - if c.env.snow_depth > 0.004 {
-                    c.env.snow(self.map.now).sinks_with(
-                        pressure,
-                        width,
-                        &soil.snow_press,
-                        &soil.snow_bonds,
-                    )
+                    c.env
+                        .snow_with(self.map.now, &soil.snow_age, &soil.snow_bonds)
+                        .sinks_with(pressure, width, &soil.snow_press, &soil.snow_bonds)
                 } else {
                     c.layer.slurry_yield_with(pressure, width, &soil.bearing)
                 }
@@ -1617,12 +1578,9 @@ impl Road for Coupling {
         let soil = self.soil;
         self.map.bilinear(self.origin.translated([x, 0., z]), |c| {
             if c.env.snow_depth > 0.004 {
-                c.env.snow(self.map.now).gives_with(
-                    pressure,
-                    width,
-                    &soil.snow_press,
-                    &soil.snow_bonds,
-                )[1]
+                c.env
+                    .snow_with(self.map.now, &soil.snow_age, &soil.snow_bonds)
+                    .gives_with(pressure, width, &soil.snow_press, &soil.snow_bonds)[1]
             } else {
                 0.
             }
@@ -1783,19 +1741,30 @@ impl Road for Coupling {
                     passes,
                     dt: c.dt,
                 };
-                bearing.carried = s.env.snow(now).carries_with(
-                    fraction,
+                bearing.carried = s
+                    .env
+                    .snow_with(now, &soil_params.snow_age, &soil_params.snow_bonds)
+                    .carries_with(fraction, &soil_params.snow_press, &soil_params.snow_bonds);
+                s.env.press_snow_with(
+                    load,
+                    now,
                     &soil_params.snow_press,
                     &soil_params.snow_bonds,
+                    &soil_params.snow_age,
                 );
-                press_snow_with(&mut s.env, load, now, &soil_params);
                 // What is left lies under all of the tyre, whose mean pressure squeezes it
                 // out. A single lug only presses its own shape into it.
                 let whole = Press {
                     pascals: pressure.min(c.pressure),
                     ..load
                 };
-                let [ice, density] = squeeze_snow_with(&mut s.env, whole, now, &soil_params);
+                let [ice, density] = s.env.squeeze_snow_with(
+                    whole,
+                    now,
+                    &soil_params.snow_press,
+                    &soil_params.snow_bonds,
+                    &soil_params.snow_age,
+                );
                 if ice > 0. {
                     aside = rig::Cargo {
                         snow_kg: ice * 1000. * area,

@@ -1087,6 +1087,7 @@ impl Dynamics {
         });
         let before = std::mem::replace(&mut self.weather, weather);
         let steady = before == weather;
+        let soil = self.bank.soil;
         crate::workers::zip(&mut map.patches, &mut self.totals, |tile, row| {
             if !tile.active {
                 return;
@@ -1273,6 +1274,7 @@ impl Dynamics {
                             crate::CELL * crate::CELL,
                             k,
                             row,
+                            &soil,
                         );
                         seeps |= leaf.env.soak != soak;
                         if applied {
@@ -1287,7 +1289,8 @@ impl Dynamics {
                         f.snowfall_mps *= wx[i % 16] * wz[i / 16];
                     }
                     let soak = tile.data[i].env.soak;
-                    let applied = advance_source(&mut tile.data[i], f, over, stage, area, i, row);
+                    let applied =
+                        advance_source(&mut tile.data[i], f, over, stage, area, i, row, &soil);
                     seeps |= tile.data[i].env.soak != soak;
                     if applied {
                         changed = true;
@@ -1478,6 +1481,10 @@ fn least_film(map: &Atlas) -> f64 {
 }
 
 /// Local sources act on the connected stocks in this column only.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "cell source exchange takes per-cell forcing, boundary, geometry and live soil parameters"
+)]
 fn advance_source(
     c: &mut crate::ground::GroundCell,
     f: Forcing,
@@ -1486,10 +1493,11 @@ fn advance_source(
     area: f64,
     i: usize,
     row: &mut Totals,
+    soil: &oxel_soil::SoilParams,
 ) -> bool {
     let previous = c.env;
     let moisture = c.layer.moisture;
-    let exchange = water::exchange_column(&mut c.env, f, dt);
+    let exchange = water::exchange_column_with(&mut c.env, f, dt, soil);
     let grown = c.env.water.depth - previous.water.depth;
     if grown != 0. {
         // Of frost, of what soaks in and of a trace that melts into a pool the water

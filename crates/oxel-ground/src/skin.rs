@@ -429,7 +429,11 @@ impl Bed<'_> {
             strata: profile.strata_with(&self.land.soil),
             height: cell.env.water.bed,
             soil: cell.layer.height(),
-            snow: cell.env.snow(self.land.map.now),
+            snow: cell.env.snow_with(
+                self.land.map.now,
+                &self.land.soil.snow_age,
+                &self.land.soil.snow_bonds,
+            ),
             mud: cell.layer.fractions()[3],
             sand: cell.layer.fractions()[1],
             water: cell.env.water.depth,
@@ -583,7 +587,13 @@ impl Bed<'_> {
             let (taken, friction) = if sweep.snow {
                 // What lies below gets denser where it is.
                 let down = (sweep.down / sweep.volume).clamp(0., 1.);
-                cell.env.sink_in_snow(deep * down, cover, now);
+                cell.env.sink_in_snow_with(
+                    deep * down,
+                    cover,
+                    now,
+                    &self.land.soil.snow_bonds,
+                    &self.land.soil.snow_age,
+                );
                 let aside = (deep * (1. - down)).min(cell.env.snow_depth);
                 left = 0.;
                 (
@@ -797,7 +807,7 @@ impl Bed<'_> {
         }
         if taken.snow_swe > 0. {
             let cargo = snow_of(taken, area, [0.; 3], [0.; 3]);
-            crate::cargo::deposit_snow(cell, &cargo, whole, moved, now);
+            crate::cargo::deposit_snow(cell, &cargo, whole, moved, now, &self.land.soil);
             cell.env.snow_liquid += taken.snow_liquid * share;
         }
         self.wake(t, i, taken.snow_swe > 0.);

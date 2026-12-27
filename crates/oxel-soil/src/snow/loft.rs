@@ -3,7 +3,7 @@ use super::{G, GRAIN_M, ICE, Snow, bonds::SnowBondParams};
 
 oxel_systems::params! {
     /// Wind entrainment and wheel-throw breakup parameters for snow.
-    #[derive(Clone, Copy, Debug, PartialEq)]
+    #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
     pub struct SnowLoftParams {
         /// Bagnold friction-speed coefficient for drifting ice grains (Clifton et al. 2006).
         pub rolls: f64 = 0.18, "snow drift Bagnold factor" [0.05..=0.5, "", 0.01];

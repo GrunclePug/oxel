@@ -752,6 +752,7 @@ impl Work {
                 continue;
             }
             if cell.env.snow_swe > 0. {
+                let soil = map.soil;
                 let (env, now) = (&mut cell.env, map.now + self.gone);
                 let press = Press {
                     pascals: load.p,
@@ -760,13 +761,26 @@ impl Work {
                     passes: 0.,
                     dt,
                 };
-                let shorter = env.press_snow(press, now);
-                let took = env.warm_snow(load.still - 273.15, load.carries, now, dt);
+                let shorter = env.press_snow_with(
+                    press,
+                    now,
+                    &soil.snow_press,
+                    &soil.snow_bonds,
+                    &soil.snow_age,
+                );
+                let took = env.warm_snow_with(
+                    load.still - 273.15,
+                    load.carries,
+                    now,
+                    dt,
+                    &soil.snow_age,
+                    &soil.snow_bonds,
+                );
                 self.done.heat += took.heat_j_m2 * area;
                 self.done.melt += took.melt_m * area;
                 let gone = gone[4] * area;
                 if gone > 0. && cell.env.snow_swe > 0. {
-                    let part = take_snow(cell, gone, area, now);
+                    let part = take_snow(cell, gone, area, now, &soil);
                     self.done.snow += part.snow_kg;
                     out.ice.add(part.snow_kg, at, climb(shakes));
                     let kg = part.snow_kg;
@@ -995,7 +1009,7 @@ impl Bears {
         if env.snow_depth > COVER {
             all.onset[4] = DRIFTS_IN
                 * env
-                    .snow(now)
+                    .snow_with(now, &soil.snow_age, &soil.snow_bonds)
                     .drifts_at_with(&soil.snow_loft, &soil.snow_bonds)
                     .powi(2);
             all.share[4] = 1.;
@@ -1030,8 +1044,17 @@ impl Bears {
     }
 }
 /// Takes snow with the ice in it and leaves its water.
-fn take_snow(cell: &mut GroundCell, kg: f64, area: f64, now: f64) -> Cargo {
-    let (density, kind) = (cell.density(), cell.env.snow(now));
+fn take_snow(
+    cell: &mut GroundCell,
+    kg: f64,
+    area: f64,
+    now: f64,
+    soil: &oxel_soil::SoilParams,
+) -> Cargo {
+    let (density, kind) = (
+        cell.density(),
+        cell.env.snow_with(now, &soil.snow_age, &soil.snow_bonds),
+    );
     let ice = cell.lift_snow(kg / (1000. * cell.env.snow_swe * area));
     Cargo {
         snow_kg: 1000. * ice * area,

@@ -127,7 +127,7 @@ impl Land {
         let map = &mut self.0.map;
         let runs = map.ids.get(&tile).is_some_and(|&i| map.patches[i].active);
         let k = map.ensure(tile, 0);
-        let (serial, now) = (map.serial, map.now);
+        let (serial, now, soil) = (map.serial, map.now, map.soil);
         let t = &mut map.patches[k];
         let mut edited = CellMask::default();
         let old: [f64; CELLS] = std::array::from_fn(|i| t.data[i].env.water.bed);
@@ -152,6 +152,7 @@ impl Land {
                     area,
                     [0.; 2],
                     now,
+                    &soil,
                 );
                 booked[0] += snow * area;
             } else if snow < 0. {

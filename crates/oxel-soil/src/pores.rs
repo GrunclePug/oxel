@@ -19,7 +19,7 @@ const RETENTION: [Option<[f64; 3]>; 4] = [
 ];
 oxel_systems::params! {
     /// Capillary suction and saturated hydraulic conductivity parameters (Rawls et al. 1983).
-    #[derive(Clone, Copy, Debug, PartialEq)]
+    #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
     pub struct PoreParams {
         /// Capillary cracking suction cap for dry clay, Pa.
         pub hardest_pull_pa: f64 = 20e3, "max capillary suction" [2e3..=100e3, "Pa", 1e3];

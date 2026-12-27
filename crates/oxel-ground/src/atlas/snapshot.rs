@@ -32,7 +32,8 @@ fields!(
     weave,
     weather,
     damp,
-    under_sky
+    under_sky,
+    soil
 );
 
 impl Atlas {

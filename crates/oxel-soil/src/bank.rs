@@ -6,7 +6,7 @@ use pores::WATER_DENSITY;
 
 oxel_systems::params! {
     /// Strength and yield thresholds for cohesive soil banks and rubble slides.
-    #[derive(Clone, Copy, Debug, PartialEq)]
+    #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
     pub struct BankLaws {
         /// Below this cohesion [Pa] soil counts as loose grains (holds a 5 mm step).
         pub sticks_pa: f64 = 20., "cohesion stick threshold" [1.0..=200.0, "Pa", 1.0];

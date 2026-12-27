@@ -59,7 +59,7 @@ oxel_systems::params! {
 
 oxel_systems::params! {
     /// Tunable soil, bank, flow, underwater murk and wheel-throw parameters for a world.
-    #[derive(Clone, Copy, Debug, PartialEq)]
+    #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
     pub struct SoilTuning {
         /// Underlying soil, pore, ploughing, fragmentation and snow material laws.
         pub soil: oxel_soil::SoilParams = oxel_soil::SoilParams::default(), "laws";
@@ -713,7 +713,12 @@ impl Domain {
     }
     /// The snow of that column as it is now: its kind, warmth and what pressed it.
     pub fn snow_at(&self, p: Location) -> oxel_soil::snow::Snow {
-        self.bed.map.full(p.cell).env.snow(self.bed.map.now)
+        let soil = &self.bed.soil;
+        self.bed
+            .map
+            .full(p.cell)
+            .env
+            .snow_with(self.bed.map.now, &soil.snow_age, &soil.snow_bonds)
     }
     /// Finite-volume pitch in metres at a body address. None when the
     /// region has no active time integrator, even if it has stored edits.
@@ -1039,6 +1044,10 @@ impl Domain {
     pub fn set_soil_params(&mut self, params: oxel_soil::SoilParams) {
         self.bed.soil = params;
         self.bed.debris.soil = params;
+        self.bed.map.soil = params;
+        if let Some(w) = &mut self.bed.map.weather {
+            w.soil = params;
+        }
         self.tick
             .graph
             .edit(&self.tick.dynamics)
@@ -1717,5 +1726,96 @@ mod tread_tests {
         let expected = w.soil_tuning();
         w.reset(ground);
         assert_eq!(w.soil_tuning(), expected);
+    }
+
+    #[test]
+    fn soil_tuning_reaches_infiltration_snow_ageing_and_snow_slides() {
+        // 1. PoreParams::sand_suction_m changes wetting-front infiltration in Dynamics::sources.
+        let measure_infiltration = |sand_suction_m: f64| {
+            let ground = |_: [f64; 2]| crate::Column {
+                height: 0.5,
+                soil: [0., 0.5, 0., 0.],
+                moisture: 0.05,
+                water_level: None,
+                ..Default::default()
+            };
+            let mut w = Domain::new_empty(ground);
+            let mut soil = w.soil_params();
+            soil.pores.sand_suction_m = sand_suction_m;
+            w.set_soil_params(soil);
+            let (k, i) = w.bed.map.index(Location::ZERO.cell).expect("origin cell");
+            w.bed.map.patches[k].data[i].env.water.depth = 0.05;
+            w.bed.map.patches[k].wet = true;
+            w.bed.map.patches[k].awake = 1.;
+            w.bed.map.patches[k].altered = true;
+            w.step_empty(1. / 60., Location::ZERO);
+            w.bed.map.patches[k].data[i].env.pore_water
+        };
+        let low_suction = measure_infiltration(0.01);
+        let high_suction = measure_infiltration(0.25);
+        assert!(
+            high_suction > low_suction + 1e-6,
+            "PoreParams::sand_suction_m did not affect infiltration: low={low_suction:.6}, high={high_suction:.6}"
+        );
+
+        // 2. SnowAgeParams::settles_pa_s changes aged snow depth observed via Domain::snow_at.
+        let measure_aged_depth = |settles_pa_s: f64| {
+            let ground = |_: [f64; 2]| crate::Column {
+                height: 0.5,
+                soil: [0., 0.5, 0., 0.],
+                snow_depth: 0.4,
+                snow_density: 120.,
+                ..Default::default()
+            };
+            let mut w = Domain::new_empty(ground);
+            let mut soil = w.soil_params();
+            soil.snow_age.settles_pa_s = settles_pa_s;
+            w.set_soil_params(soil);
+            w.bed.map.now = 86_400.;
+            w.snow_at(Location::ZERO).depth
+        };
+        let soft_snow = measure_aged_depth(0.1e6);
+        let stiff_snow = measure_aged_depth(10e6);
+        assert!(
+            stiff_snow > soft_snow + 1e-3,
+            "SnowAgeParams::settles_pa_s did not affect snow ageing: soft={soft_snow:.5}, stiff={stiff_snow:.5}"
+        );
+
+        // 3. SnowBondParams::wet changes wet snow sliding flux in Dynamics::slide_snow.
+        let measure_snow_slide = |wet_decay: f64| {
+            let ground = |[x, _]: [f64; 2]| crate::Column {
+                height: 0.5,
+                soil: [0., 0.5, 0., 0.],
+                snow_depth: if x < 0. { 0.6 } else { 0. },
+                snow_density: 300.,
+                snow_bond: 0.85,
+                snow_water: 0.06,
+                ..Default::default()
+            };
+            let mut w = Domain::new_empty(ground);
+            let mut soil = w.soil_params();
+            soil.snow_bonds.wet = wet_decay;
+            w.set_soil_params(soil);
+            for t in &mut w.bed.map.patches {
+                for i in 0..t.data.len() {
+                    if t.data[i].env.snow_swe > 0. {
+                        t.data[i].env.snow_bond = 0.85;
+                        t.data[i].env.snow_liquid = 0.06 * t.data[i].env.snow_depth;
+                        t.data[i].env.snow_temp_c = 0.;
+                        t.disturb_snow(i);
+                    }
+                }
+            }
+            for _ in 0..20 {
+                w.step_empty(1. / 60., Location::ZERO);
+            }
+            w.snow_at(Location::new(0.07, 0., 0.)).swe
+        };
+        let strong_wet = measure_snow_slide(0.05);
+        let weak_wet = measure_snow_slide(0.95);
+        assert!(
+            weak_wet > strong_wet + 1e-4,
+            "SnowBondParams::wet did not affect snow sliding: strong={strong_wet:.6}, weak={weak_wet:.6}"
+        );
     }
 }

@@ -8,7 +8,7 @@ use super::{ICE, Snow, bonds::SnowBondParams};
 
 oxel_systems::params! {
     /// Snow compaction and lateral squeeze parameters (Abele & Gow 1975; Richmond et al. 1990).
-    #[derive(Clone, Copy, Debug, PartialEq)]
+    #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
     pub struct SnowPressParams {
         /// Reference compaction pressure (Abele & Gow 1975), Pa.
         pub packs_pa: f64 = 130e3, "snow packing pressure" [20e3..=500e3, "Pa", 5e3];

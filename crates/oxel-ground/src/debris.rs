@@ -16,7 +16,10 @@ use crate::{
 };
 use oxel_burn::blast::Reach;
 use oxel_hydro::{Seam, Sheet, Spray, Wake};
-use oxel_soil::{Grain, Ground, TreadRelease, bearing_pressure, collide_all, crush_pressure};
+use oxel_soil::{
+    BreakupParams, Grain, Ground, TreadRelease, bearing_pressure_with, collide_all,
+    crush_pressure_with,
+};
 use oxel_systems::math::{add, cross, dot, norm, scale, sub};
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
@@ -1245,6 +1248,7 @@ impl Cloud {
         let batches = flown.len().div_ceil(BATCH);
         sums.clear();
         sums.resize_with(batches, || (Reactions::default(), [0.; 3]));
+        let breakup = map.soil.breakup;
         let (grains, ground) = (&self.grains, &*map);
         crate::workers::ranges(flown, BATCH, sums, |part| {
             let mut out = (Reactions::default(), [0.; 3]);
@@ -1256,6 +1260,7 @@ impl Cloud {
                     shell,
                     sweep,
                     budget,
+                    breakup: &breakup,
                     reactions: &mut out.0,
                     drag: &mut out.1,
                     struck: false,
@@ -1291,6 +1296,7 @@ impl Cloud {
                         shell,
                         sweep,
                         budget,
+                        breakup: &breakup,
                         reactions,
                         drag: &mut trace.solid_air_ns,
                         struck: false,
@@ -1380,6 +1386,7 @@ struct Way<'a> {
     shell: &'a Shell,
     sweep: &'a Sweep,
     budget: &'a SoilBudget,
+    breakup: &'a BreakupParams,
     reactions: &'a mut Reactions,
     /// Impulse given to the air.
     drag: &'a mut [f64; 3],
@@ -1456,7 +1463,7 @@ impl Way<'_> {
         } else {
             grain.panel_restitution()
         };
-        let budget = self.budget;
+        let (budget, breakup) = (self.budget, self.breakup);
         let mut position = grain.position;
         let mut velocity = grain.velocity;
         let hit = self.sweep.constrain_with_panel(
@@ -1475,7 +1482,7 @@ impl Way<'_> {
                 // A clod that hits sheet metal harder than it is strong bursts into
                 // crumbs and scrapes along the panel. Hard stones stay whole.
                 grain.velocity = *vel;
-                let rubs = burst_on(grain, contact, budget);
+                let rubs = burst_on(grain, contact, budget, breakup);
                 *vel = grain.velocity;
                 rubs
             },
@@ -1521,13 +1528,13 @@ impl Way<'_> {
         let s = map.sample(self.origin.translated(next.position));
         let blow =
             0.5 * grain.mass() / grain.volume() * next.velocity.iter().map(|v| v * v).sum::<f64>();
-        let own = crush_pressure(grain.volumes, grain.moisture);
+        let own = crush_pressure_with(grain.volumes, grain.moisture, self.breakup);
         let bed = if s.snow > r || s.water > r {
             0.
         } else if s.overburden < r {
             f64::INFINITY
         } else {
-            bearing_pressure(s.material, s.moisture, 2. * r)
+            bearing_pressure_with(s.material, s.moisture, 2. * r, self.breakup)
         };
         if s.material[0] > 0.3
             && s.overburden > 2. * r
@@ -1641,7 +1648,12 @@ fn settle(grain: &mut Grain, at: Location, map: &mut Atlas) {
 /// A clod that strikes a rigid panel with normal velocity change `contact.blow`.
 /// Hit harder than it is strong, it bursts into crumbs which spread and scrape
 /// along the panel. Returns the tangential friction impulse imparted to the panel.
-fn burst_on(grain: &mut Grain, contact: PanelContact, budget: &SoilBudget) -> [f64; 3] {
+fn burst_on(
+    grain: &mut Grain,
+    contact: PanelContact,
+    budget: &SoilBudget,
+    breakup: &BreakupParams,
+) -> [f64; 3] {
     let blow = contact.blow;
     let volume = grain.volume();
     let density = if volume > 0. {
@@ -1649,7 +1661,7 @@ fn burst_on(grain: &mut Grain, contact: PanelContact, budget: &SoilBudget) -> [f
     } else {
         0.
     };
-    let holds = crush_pressure(grain.volumes, grain.moisture);
+    let holds = crush_pressure_with(grain.volumes, grain.moisture, breakup);
     let whole = grain.solid_count() <= 1. && 2. * grain.solid_radius() > budget.burst_crumb_m;
     if !whole || blow <= 0. || 0.5 * density * blow * blow <= holds {
         return [0.; 3];
@@ -1736,6 +1748,7 @@ mod burst_tests {
                     blow: speed,
                 },
                 &budget,
+                &BreakupParams::default(),
             );
             assert!((g.mass() - mass).abs() < 1e-12);
             assert!((mass * (speed - g.velocity[1]) - rubs[1]).abs() < 1e-9);
