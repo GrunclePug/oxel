@@ -6,6 +6,7 @@ use std::io;
 fields!(
     Atlas,
     exact_retirement,
+    snow_tracks,
     parked,
     climate,
     patches,

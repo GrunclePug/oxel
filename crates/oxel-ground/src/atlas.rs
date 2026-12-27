@@ -1,5 +1,5 @@
 //! The active set is the union of simulation centres, observers and disturbed sites.
-use crate::archive::Archive;
+use crate::archive::{Archive, Track};
 use crate::shared::Shared;
 use crate::{
     CELL, Location, TerrainSample,
@@ -438,12 +438,13 @@ impl Patch {
         key: Key,
         site: &Site,
         level: usize,
-        cold: Option<Arc<Archive>>,
+        mut cold: Option<Arc<Archive>>,
         age: climate::Interval,
         weather: Option<&Weathering>,
         active: bool,
     ) -> Self {
         if let Some(w) = weather {
+            let tracks = cold.as_mut().and_then(Archive::take_tracks);
             let cells = site.lying_tile(key);
             let since = w.since(&cells);
             let mut t = Self::of(key, site, cells.into_iter().map(|(c, _)| c).collect(), 0);
@@ -455,8 +456,13 @@ impl Patch {
                 }
                 None => since,
             });
-            if active {
+            if active || tracks.is_some() {
                 w.join(&mut t);
+            }
+            if let Some(tracks) = tracks {
+                for (i, c) in t.data.iter_mut().enumerate() {
+                    tracks[Track::index(i)].apply(c);
+                }
             }
             t.adapt(level);
             return t;
@@ -937,6 +943,8 @@ pub struct Atlas {
     pub(crate) parked: crate::parked::Parked,
     climate: climate::Clock,
     pub(crate) dormant: Places<Arc<Archive>>,
+    /// Compressed snow still relative to this reading of the sky.
+    snow_tracks: std::collections::BTreeSet<Key>,
     pub stamps: Mutex<Shared<StampIndex>>,
     /// Tiles put away since the last look at `stamps`, with their revisions.
     retired: Mutex<KeyMap<u64>>,
@@ -1005,6 +1013,7 @@ impl Atlas {
             parked: Default::default(),
             climate: Default::default(),
             dormant: Default::default(),
+            snow_tracks: Default::default(),
             stamps: Default::default(),
             retired: Default::default(),
             reset_before: 0,
@@ -1045,6 +1054,49 @@ impl Atlas {
     pub fn index(&self, c: Key) -> Option<(usize, usize)> {
         let t = *self.ids.get(&tile(c))?;
         Some((t, self.patches[t].index(c)))
+    }
+    /// A distant wheel changes the packing without launching soil or snow.
+    /// Leave the solver's support and the observer's cache where they are.
+    pub(crate) fn track(&mut self, c: Key, change: Track) {
+        let key = tile(c);
+        // Store-backed columns must change on the sheet that the writer
+        // publishes. A separate dormant record would hide a saved edit
+        // while driving, then disappear on the next checkpoint.
+        if self.exact_retirement && !self.ids.contains_key(&key) {
+            self.ensure(key, Track::LEVEL);
+            self.replan = true;
+        }
+        if let Some((t, i)) = self.index(c) {
+            let patch = &mut self.patches[t];
+            if !patch.active
+                && let Some(w) = &self.weather
+            {
+                w.join_if_due(patch);
+            }
+            let side = 1 << Track::LEVEL.saturating_sub(patch.level);
+            let n = patch.n();
+            let first = i % n / side * side + i / n / side * side * n;
+            let mut edited = CellMask::default();
+            let data = &mut patch.data;
+            for z in 0..side {
+                for x in 0..side {
+                    let j = first + x + n * z;
+                    change.apply(&mut data[j]);
+                    edited.mark_block(j, patch.level);
+                }
+            }
+            patch.touch_cells(self.serial, edited);
+        } else {
+            if change.snow > 0. && self.weather.is_some() {
+                self.snow_tracks.insert(key);
+            }
+            let archive = self.dormant.at(key, Default::default);
+            Arc::make_mut(archive).track(local(c), change, self.serial);
+            self.retired
+                .get_mut()
+                .expect("the stamp lock is sound")
+                .insert(key, self.serial);
+        }
     }
     pub fn full(&self, c: Key) -> GroundCell {
         self.full_in(self.weather.as_ref(), c)
@@ -1816,6 +1868,37 @@ impl Atlas {
             return self.center(p);
         }
         self.between_cells(p, |v, at| Self::blend(p, v, [0.; 4], at, CELL))
+    }
+    /// Surface and loaded height from the same four columns. Use the solver
+    /// pitch where it is uniform. At a change of pitch the common lattice
+    /// keeps the slope continuous across the join.
+    pub(crate) fn coarse(
+        &self,
+        p: Location,
+        loaded: impl Fn(&GroundCell) -> f64,
+    ) -> (TerrainSample, f64) {
+        let read = |v: [&GroundCell; 4], [x, z]: [f64; 2], pitch: f64| {
+            let weights = [(1. - x) * (1. - z), x * (1. - z), (1. - x) * z, x * z];
+            let height = v.into_iter().zip(weights).map(|(s, w)| loaded(s) * w).sum();
+            (Self::blend(p, v, [0.; 4], [x, z], pitch), height)
+        };
+        if let Some((t, _)) = self.index(p.cell) {
+            let t = &self.patches[t];
+            let stride = 1_i128 << t.level;
+            let pitch = t.spacing();
+            let a = p.translated([-0.5 * pitch, 0., -0.5 * pitch]);
+            let indices = [(0, 0), (stride, 0), (0, stride), (stride, stride)].map(|(x, z)| {
+                let (k, i) = self.index(add(a.cell, x, z))?;
+                let other = &self.patches[k];
+                (other.active && other.level == t.level).then(|| &other.data[i])
+            });
+            if let [Some(a0), Some(a1), Some(a2), Some(a3)] = indices {
+                let at = [0, 1]
+                    .map(|k| ((a.cell[k] & (stride - 1)) as f64 * CELL + a.local[2 * k]) / pitch);
+                return read([a0, a1, a2, a3], at, pitch);
+            }
+        }
+        self.between_cells(p, |v, at| read(v, at, CELL))
     }
     /// The same surface as sample, without the normals, material or transport
     /// properties. Airborne matter needs only the two vertical distances.

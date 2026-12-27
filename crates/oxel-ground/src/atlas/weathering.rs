@@ -620,6 +620,13 @@ impl Weathering {
     pub fn since(&self, cells: &[(GroundCell, [f32; 2])]) -> Since {
         Since::new(cells.iter().map(|(c, rise)| Lie::new(c, *rise)).collect())
     }
+    /// Catch an observer's cached tile up once before the first load on it.
+    pub(super) fn join_if_due(&self, t: &mut Patch) {
+        if !matches!(t.sky.as_ref().map(|s| &s.until), Some(Until::At(then, _)) if then.is(&self.now))
+        {
+            self.join(t);
+        }
+    }
     /// The ground of a tile as it is today.
     pub fn join(&self, t: &mut Patch) {
         debug_assert_eq!(t.level, 0);
@@ -649,20 +656,19 @@ impl Weathering {
         let (raw, rise) = map.site.lying(c);
         let lie = Lie::new(&raw, rise);
         let mut s = raw;
-        if let Some(a) = map.archived(key)
-            && a.holds(i)
-        {
-            s = a.point(raw, i);
-            match &a.sky {
-                Some(kept) => kept.read(&mut s, &lie, self.today()),
-                None => {
-                    lie.weather(&mut s, [&START, &lie.at(&self.now)], self.today())
-                        .gave
-                }
-            };
-            return s;
+        let archive = map.archived(key);
+        let stored = archive.as_ref();
+        if let Some(a) = stored {
+            a.restore_cell(&mut s, i);
         }
-        lie.weather(&mut s, [&START, &lie.at(&self.now)], self.today());
+        if let Some(kept) = stored.filter(|a| a.holds(i)).and_then(|a| a.sky.as_ref()) {
+            kept.read(&mut s, &lie, self.today());
+        } else {
+            lie.weather(&mut s, [&START, &lie.at(&self.now)], self.today());
+        }
+        if let Some(a) = stored {
+            a.apply_track(&mut s, i);
+        }
         s
     }
 }
@@ -695,8 +701,47 @@ impl Atlas {
     ) {
         let Some(w) = &mut self.weather else { return };
         let [now, next] = [&w.now, &w.next].map(Readings::clock);
+        let before = (!self.snow_tracks.is_empty()).then(|| (w.now.clone(), w.clock));
         let all = w.hear(readings, [from, until]);
         if w.now.clock() != now {
+            // Fold this interval's snow loads into the ordinary archive
+            // before the weather changes. Otherwise a thaw followed by
+            // fresh snow would inherit yesterday's ruts. Only tiles that
+            // received new tracks are visited, without activating them.
+            if let Some((readings, clock)) = before {
+                let mut previous = Weathering::new(readings);
+                previous.clock = clock;
+                for key in std::mem::take(&mut self.snow_tracks) {
+                    let Some(a) = self.dormant.remove(&key) else {
+                        continue;
+                    };
+                    let mut patch = Patch::load(
+                        key,
+                        &self.site,
+                        0,
+                        Some(a),
+                        self.climate.resume(key),
+                        Some(&previous),
+                        false,
+                    );
+                    let folded = if self.exact_retirement {
+                        Some(Archive::exact(&mut patch))
+                    } else {
+                        Archive::encode_with(
+                            &mut patch,
+                            &self.site,
+                            self.serial,
+                            self.now,
+                            &self.soil,
+                        )
+                    };
+                    if let Some(stored) = folded {
+                        self.dormant.insert(key, stored);
+                    } else if let Some(s) = patch.sky {
+                        w.lost += s.gave;
+                    }
+                }
+            }
             let ready = all || w.paint.is_none() || from >= w.painted + REST;
             if ready && w.now.shows(&w.shown) {
                 w.faded = std::mem::replace(&mut w.shown, w.now.clone());

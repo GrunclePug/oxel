@@ -607,9 +607,47 @@ fn read(bytes: &[u8], at: usize, k: usize, width: usize) -> u32 {
     (u64::from_le_bytes(word) >> (bit % 8) & ((1 << width) - 1)) as u32
 }
 
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
+/// A footprint narrower than a coarse cell has both shoulders in it.
+/// Its soil and ice stocks stay put. Only the packing and load history change.
+#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Track {
+    pub packing: f64,
+    pub rut: f64,
+    pub passes: f64,
+    pub snow: f64,
+    pub time: f64,
+}
+impl Track {
+    /// The 4 by 4 cells at level two, 56 cm each.
+    pub const LEVEL: usize = 2;
+    pub fn index(i: usize) -> usize {
+        let side = crate::atlas::SIDE;
+        ((i / side) >> Self::LEVEL) * (side >> Self::LEVEL) + ((i % side) >> Self::LEVEL)
+    }
+    pub fn apply(&self, c: &mut GroundCell) {
+        if self.snow > 0. && c.env.snow_swe > 0. {
+            c.env.sink_in_snow(self.snow, 1., self.time);
+        }
+        if (self.passes > 0. || self.rut > 0.) && c.asphalt <= 0.5 && c.layer.loose_depth() > 0. {
+            let l = &mut c.layer;
+            let depth = l.depth();
+            l.compaction = (l.compaction + self.packing).min(1.);
+            l.travel[1] += l.depth() - depth;
+            l.rut += self.rut;
+            l.passes += self.passes;
+            c.sync();
+        }
+    }
+}
+
+type Tracks = Box<[Track; CELLS >> (2 * Track::LEVEL)]>;
+
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Archive {
     pub(crate) exact: Option<Box<Exact>>,
+    /// Traffic since this tile was put away. No fine tile is generated to
+    /// write these. They enter the ordinary archive lanes on the next visit.
+    tracks: Option<Tracks>,
     /// Lanes with steps, and which of them go below the generated ground.
     /// Labels follow after the stocks.
     coded: u64,
@@ -671,6 +709,7 @@ impl Archive {
     ) -> Arc<Self> {
         Arc::new(Self {
             exact: Some(Box::new(exact)),
+            tracks: None,
             coded: 0,
             signed: 0,
             films: 0,
@@ -685,6 +724,22 @@ impl Archive {
         })
     }
 
+    /// Weather can have brought the snow that a distant wheel packed.
+    /// Rejoin it before applying that load.
+    pub fn take_tracks(archive: &mut Arc<Self>) -> Option<Tracks> {
+        archive.tracks.as_ref()?;
+        Arc::make_mut(archive).tracks.take()
+    }
+    pub fn track(&mut self, i: usize, change: Track, serial: u64) {
+        let old = &mut self.tracks.get_or_insert_with(Default::default)[Track::index(i)];
+        old.packing += change.packing;
+        old.rut += change.rut;
+        old.passes += change.passes;
+        old.snow += change.snow;
+        old.time = change.time;
+        self.has_snow |= change.snow > 0.;
+        self.stamp = serial;
+    }
     /// Puts a tile away at the time `now` in s and leaves in it what will come
     /// back. `next` is the revision of ground that had to be rounded for it.
     /// Nothing remains of a tile that is as generated.
@@ -790,6 +845,7 @@ impl Archive {
         let snow = Snowpack::of(base, real, cells, now);
         let mut a = Self {
             exact: None,
+            tracks: None,
             coded: 0,
             signed: 0,
             films: 0,
@@ -907,6 +963,15 @@ impl Archive {
     /// Lays what is stored of cell `i` over the generated one.
     #[inline]
     fn lay(&self, c: &mut GroundCell, i: usize) {
+        self.restore_cell(c, i);
+        self.apply_track(c, i);
+    }
+    pub fn apply_track(&self, c: &mut GroundCell, i: usize) {
+        if let Some(tracks) = &self.tracks {
+            tracks[Track::index(i)].apply(c);
+        }
+    }
+    pub fn restore_cell(&self, c: &mut GroundCell, i: usize) {
         if let Some(e) = &self.exact {
             #[cfg(feature = "store")]
             let i = if e.data.len() == 4 {
@@ -1054,6 +1119,11 @@ impl Archive {
                 t.data = e.data.clone();
                 t.rubble = e.rubble.clone();
             }
+            if self.tracks.is_some() {
+                for (i, c) in t.data.iter_mut().enumerate() {
+                    self.apply_track(c, i);
+                }
+            }
         } else {
             self.apply(&mut t.data);
         }
@@ -1090,6 +1160,7 @@ impl Archive {
     pub fn bytes(&self) -> usize {
         std::mem::size_of::<Self>()
             + self.bytes.len()
+            + self.tracks.as_deref().map_or(0, std::mem::size_of_val)
             + self.sky.as_deref().map_or(0, std::mem::size_of_val)
     }
 }

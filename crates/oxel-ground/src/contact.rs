@@ -1,7 +1,9 @@
 //! Rigid-body exchange with the same mineral and liquid columns used by
 //! the finite-volume solver. Positions presented to the rig are frame-local.
+mod coarse;
+
 use crate::{
-    CELL, Diagnostics, Location, Material,
+    CELL, Diagnostics, Location, Material, TerrainSample,
     atlas::{
         Atlas, CellMask, Key, add,
         leaf::{Split, Spot},
@@ -124,6 +126,25 @@ impl Marks {
         } else {
             hill / hill.min(500.).exp_m1()
         }
+    }
+    /// How deep on fresh ground. The rut counts the wheels by itself.
+    fn target_sinkage(
+        &self,
+        layer: &Layer,
+        c: &Contact,
+        pressure: f64,
+        soil: &oxel_soil::SoilParams,
+    ) -> Option<f64> {
+        c.target_sinkage.or_else(|| {
+            let share = self.squeezes(layer, c.width);
+            (share < 1.).then(|| {
+                let fresh = Layer {
+                    passes: 0.,
+                    ..*layer
+                };
+                fresh.strength_with(share * pressure, c.width, soil).sinkage
+            })
+        })
     }
     /// What a load meets, on a layer that may be too thin to give way as deep soil does.
     fn strength(
@@ -774,8 +795,7 @@ fn plate(s: Strength) -> ground::Strength {
 
 impl Coupling {
     /// The loose soil at a place and the rock under it. None on a road or snow.
-    fn soil(&self, x: f64, z: f64) -> Option<(Layer, [f64; 2])> {
-        let s = self.map.sample(self.origin.translated([x, 0., z]));
+    fn soil(s: TerrainSample) -> Option<(Layer, [f64; 2])> {
         if matches!(s.dominant(), Material::Asphalt | Material::Snow) {
             return None;
         }
@@ -791,6 +811,68 @@ impl Coupling {
             },
             s.substrate,
         ))
+    }
+    fn loaded_cell(&self, c: &GroundCell, pressure: f64, width: f64) -> f64 {
+        c.env.water.bed
+            - if c.env.snow_depth > 0.004 {
+                c.env
+                    .snow_with(self.map.now, &self.soil.snow_age, &self.soil.snow_bonds)
+                    .sinks_with(
+                        pressure,
+                        width,
+                        &self.soil.snow_press,
+                        &self.soil.snow_bonds,
+                    )
+            } else {
+                c.layer
+                    .slurry_yield_with(pressure, width, &self.soil.bearing)
+            }
+    }
+    fn surface(s: TerrainSample) -> ground::Surface {
+        ground::Surface {
+            height: s.height,
+            normal: s.normal,
+            material: s.dominant() as u32,
+            moisture: s.moisture,
+            compaction: s.compaction,
+            soil_depth: s.overburden,
+            snow_depth: s.snow,
+            snow_density: s.snow_density,
+            water_depth: s.water,
+            water_velocity: s.flow,
+        }
+    }
+    fn wheel_bed(&self, s: TerrainSample, width: f64) -> Option<rig::rigid::bed::Bed> {
+        use rig::rigid::{PLATE_PRESSURES, bed::Bed};
+        let (soil, substrate) = Self::soil(s)?;
+        // Mud with its pores full runs back behind the wheel. No wheel has been
+        // measured in it here, and the law for solid ground stops a pickup dead.
+        if soil.slurry() > 0.5 {
+            return None;
+        }
+        // The wheel takes the rut into account itself.
+        let first = Layer { passes: 0., ..soil };
+        let plates = PLATE_PRESSURES
+            .map(|p| plate(self.marks.strength(&first, p, width, substrate, &self.soil)));
+        // The cone test precedes the pass. Packing in the rut itself
+        // already enters through the depth left by earlier wheels.
+        let sand = soil.dry_sand();
+        let loose = soil.loose_depth();
+        let packed = (loose - soil.depth() - soil.rut).max(0.);
+        Some(Bed {
+            rut: soil.rut,
+            sand,
+            // Yuma sand at 1590 and 1610 kg/m³, about 8 and 12.6 psi/in
+            // (Turnage 1972, plate 6 and Smith and Turnage 1975, table II).
+            // Full packing removes 1/16 of the loose volume.
+            packing: if loose > 0. {
+                // Use the sand law only where sand forms the majority of the bed.
+                ((sand - 0.5) / 0.4).clamp(0., 1.) * (packed / (0.0125 * loose)).min(1.)
+            } else {
+                0.
+            },
+            ..Bed::from_plates(PLATE_PRESSURES, plates)?
+        })
     }
     /// How far down in m the rubber can still push a cell, since it pushes the ground
     /// no lower than it is itself. The tyre stands on the ground as `height` has it,
@@ -1344,6 +1426,60 @@ pub(crate) fn plunge(
     (f, air)
 }
 
+fn sound(c: &Contact) -> bool {
+    // A load that is not a number would spread through the whole bed.
+    let sound = [c.dt, c.normal_load, c.pressure, c.length, c.width]
+        .iter()
+        .chain(&c.point)
+        .chain(&c.impulse)
+        .chain(&c.normal)
+        .chain(&c.forward)
+        .all(|v| v.is_finite());
+    sound && c.dt > 0. && c.normal_load > 0.
+}
+
+impl Coupling {
+    fn count_contact(&mut self, c: &Contact, wet: Option<bool>) -> [f64; 2] {
+        let normal = c
+            .impulse
+            .iter()
+            .zip(c.normal)
+            .map(|(j, n)| j * n)
+            .sum::<f64>();
+        let tangent = [
+            c.impulse[0] - normal * c.normal[0],
+            c.impulse[2] - normal * c.normal[2],
+        ];
+        // Include support from intact rock, pavement, snow and unyielded
+        // soil. Transfer only the resolved moving fraction out of the bed.
+        for k in 0..3 {
+            self.trace.ground_impulse_ns[k] += c.impulse[k];
+            self.trace.ground_normal_ns[k] += normal * c.normal[k];
+        }
+        for j in 0..2 {
+            self.trace.substrate_ns[j] += c.impulse[2 * j];
+        }
+        if c.wheel.is_some() {
+            self.trace.tyre_work_j += c.work;
+            self.trace.dry_contacts += 1;
+            if c.target_sinkage.is_some() {
+                self.trace.dry_ns += tangent[0].hypot(tangent[1]);
+                if wet.unwrap_or_else(|| {
+                    self.map
+                        .full(self.origin.translated(c.point).cell)
+                        .env
+                        .water
+                        .depth
+                        > 0.
+                }) {
+                    self.trace.wet_contacts += 1;
+                }
+            }
+        }
+        tangent
+    }
+}
+
 impl Ground for Coupling {
     fn gravity(&self) -> f64 {
         self.gravity
@@ -1355,17 +1491,7 @@ impl Ground for Coupling {
         self.map.height(self.origin.translated([x, 0., z]))
     }
     fn loaded(&self, x: f64, z: f64, pressure: f64, width: f64) -> f64 {
-        let soil = self.soil;
-        let height = |c: &GroundCell| {
-            c.env.water.bed
-                - if c.env.snow_depth > 0.004 {
-                    c.env
-                        .snow_with(self.map.now, &soil.snow_age, &soil.snow_bonds)
-                        .sinks_with(pressure, width, &soil.snow_press, &soil.snow_bonds)
-                } else {
-                    c.layer.slurry_yield_with(pressure, width, &soil.bearing)
-                }
-        };
+        let height = |c: &GroundCell| self.loaded_cell(c, pressure, width);
         self.map.mix(
             self.map.weather.as_ref(),
             self.origin.translated([x, 0., z]),
@@ -1381,21 +1507,10 @@ impl Ground for Coupling {
     }
     fn sample(&self, x: f64, z: f64) -> ground::Surface {
         let s = self.map.sample(self.origin.translated([x, 0., z]));
-        ground::Surface {
-            height: s.height,
-            normal: s.normal,
-            material: s.dominant() as u32,
-            moisture: s.moisture,
-            compaction: s.compaction,
-            soil_depth: s.overburden,
-            snow_depth: s.snow,
-            snow_density: s.snow_density,
-            water_depth: s.water,
-            water_velocity: s.flow,
-        }
+        Self::surface(s)
     }
     fn strength(&self, x: f64, z: f64, pressure: f64, width: f64) -> Option<ground::Strength> {
-        let (l, substrate) = self.soil(x, z)?;
+        let (l, substrate) = Self::soil(self.map.sample(self.origin.translated([x, 0., z])))?;
         Some(plate(
             self.marks
                 .strength(&l, pressure, width, substrate, &self.soil),
@@ -1508,6 +1623,11 @@ impl Ground for Coupling {
     }
 }
 impl Road for Coupling {
+    fn support(&mut self, v: &rig::Vehicle) {
+        if self.guest.is_some() {
+            self.support_on_return(v);
+        }
+    }
     fn revision(&self) -> u64 {
         // A later guest can still disturb a tile during this tick.
         self.map.serial.saturating_sub(1)
@@ -1546,6 +1666,9 @@ impl Road for Coupling {
             [self.elapsed + 0.5 * dt, dt],
             &mut self.trace,
         );
+    }
+    fn traffic<T: Send>(&self, entries: &mut [T], run: impl Fn(&Self, &mut T) + Sync) {
+        crate::workers::each(entries, 1, |_, e| run(self, e));
     }
     fn wheels<T: Send, const N: usize>(&self, find: impl Fn(&Self, usize) -> T + Sync) -> [T; N] {
         crate::workers::few(|i| crate::sunk::look(|| find(self, i)))
@@ -1598,47 +1721,29 @@ impl Road for Coupling {
         self.cargo(r)
     }
     fn bed(&self, x: f64, z: f64, width: f64) -> Option<rig::rigid::bed::Bed> {
-        use rig::rigid::{PLATE_PRESSURES, bed::Bed};
-        let (soil, substrate) = self.soil(x, z)?;
-        // Mud with its pores full runs back behind the wheel. No wheel has been
-        // measured in it here, and the law for solid ground stops a pickup dead.
-        if soil.slurry() > 0.5 {
-            return None;
-        }
-        // The wheel takes the rut into account itself.
-        let first = Layer { passes: 0., ..soil };
-        let plates = PLATE_PRESSURES
-            .map(|p| plate(self.marks.strength(&first, p, width, substrate, &self.soil)));
-        // The cone test precedes the pass. Packing in the rut itself
-        // already enters through the depth left by earlier wheels.
-        let sand = soil.dry_sand();
-        let loose = soil.loose_depth();
-        let packed = (loose - soil.depth() - soil.rut).max(0.);
-        Some(Bed {
-            rut: soil.rut,
-            sand,
-            // Yuma sand at 1590 and 1610 kg/m³, about 8 and 12.6 psi/in
-            // (Turnage 1972, plate 6 and Smith and Turnage 1975, table II).
-            // Full packing removes 1/16 of the loose volume.
-            packing: if loose > 0. {
-                // Use the sand law only where sand forms the majority of the bed.
-                ((sand - 0.5) / 0.4).clamp(0., 1.) * (packed / (0.0125 * loose)).min(1.)
-            } else {
-                0.
-            },
-            ..Bed::from_plates(PLATE_PRESSURES, plates)?
-        })
+        self.wheel_bed(self.map.sample(self.origin.translated([x, 0., z])), width)
+    }
+    fn coarse(
+        &self,
+        x: f64,
+        z: f64,
+        pressure: f64,
+        width: f64,
+    ) -> (ground::Surface, Option<rig::rigid::bed::Bed>, f64) {
+        let point = self.origin.translated([x, 0., z]);
+        let (s, height) = self
+            .map
+            .coarse(point, |c| self.loaded_cell(c, pressure, width));
+        (Self::surface(s), self.wheel_bed(s, width), height)
+    }
+    fn pavement(&mut self, c: Contact) {
+        self.count_contact(&c, Some(false));
+    }
+    fn track(&mut self, c: Contact) {
+        self.leave_track(c);
     }
     fn roll(&mut self, c: Contact, wheel: Rolling, tread: Option<&Tread>) {
-        // A load that is not a number would spread through the whole bed.
-        let sound = [c.dt, c.normal_load, c.pressure, c.length, c.width]
-            .iter()
-            .chain(&c.point)
-            .chain(&c.impulse)
-            .chain(&c.normal)
-            .chain(&c.forward)
-            .all(|v| v.is_finite());
-        if !sound || c.dt <= 0. || c.normal_load <= 0. {
+        if !sound(&c) {
             return;
         }
         self.map.imprints.note(
@@ -1648,42 +1753,7 @@ impl Road for Coupling {
             self.elapsed,
             tread,
         );
-        let normal = c
-            .impulse
-            .iter()
-            .zip(c.normal)
-            .map(|(j, n)| j * n)
-            .sum::<f64>();
-        let tangent = [
-            c.impulse[0] - normal * c.normal[0],
-            c.impulse[2] - normal * c.normal[2],
-        ];
-        // Include support from intact rock, pavement, snow and unyielded
-        // soil. Transfer only the resolved moving fraction out of the bed.
-        for k in 0..3 {
-            self.trace.ground_impulse_ns[k] += c.impulse[k];
-            self.trace.ground_normal_ns[k] += normal * c.normal[k];
-        }
-        for j in 0..2 {
-            self.trace.substrate_ns[j] += c.impulse[2 * j];
-        }
-        if c.wheel.is_some() {
-            self.trace.tyre_work_j += c.work;
-            self.trace.dry_contacts += 1;
-            if c.target_sinkage.is_some() {
-                self.trace.dry_ns += tangent[0].hypot(tangent[1]);
-                if self
-                    .map
-                    .full(self.origin.translated(c.point).cell)
-                    .env
-                    .water
-                    .depth
-                    > 0.
-                {
-                    self.trace.wet_contacts += 1;
-                }
-            }
-        }
+        let tangent = self.count_contact(&c, None);
         let axle = self.stencil(&c, &wheel, tread);
         // A hull has no lugs and scrapes as deep as the best of them.
         let lug = if c.wheel.is_some() {
@@ -1787,20 +1857,7 @@ impl Road for Coupling {
                     exposure,
                     dt: c.dt,
                     impulse: tangent.map(|v| v * w * thin),
-                    target_sinkage: c.target_sinkage.or_else(|| {
-                        let share = marks.squeezes(&s.layer, c.width);
-                        // How deep on fresh ground: the rut counts the wheels by itself.
-                        let fresh = Layer {
-                            passes: 0.,
-                            ..s.layer
-                        };
-                        let held = || {
-                            fresh
-                                .strength_with(share * pressure, c.width, &soil_params)
-                                .sinkage
-                        };
-                        (share < 1.).then(held)
-                    }),
+                    target_sinkage: marks.target_sinkage(&s.layer, &c, pressure, &soil_params),
                 };
                 let rut = s.layer.press_covered_with(
                     load,

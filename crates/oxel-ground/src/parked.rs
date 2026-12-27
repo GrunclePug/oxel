@@ -273,6 +273,9 @@ impl Parked {
             watch.build = truck.build.clone();
         }
     }
+    pub fn asleep(&self) -> bool {
+        self.watch.as_ref().is_some_and(|w| w.parked.is_some())
+    }
     /// Whether it can stay as it is in this tick. The ground then bears it, and has let go
     /// of the water that it held back before, or the vehicle holds it back anew.
     pub fn stays(
@@ -580,10 +583,11 @@ pub(crate) fn untouched(bed: &Coupling, truck: &Vehicle, reach: f64, serial: u64
             if (0..2).any(|k| key[k] > high[k]) {
                 return true;
             }
-            bed.map
-                .ids
-                .get(&key)
-                .is_some_and(|&i| bed.map.patches[i].stamp <= serial)
+            bed.map.ids.get(&key).is_some_and(|&i| {
+                // Observer caches follow weather without stamping a physics tick.
+                let patch = &bed.map.patches[i];
+                patch.active && patch.stamp <= serial
+            })
         })
 }
 
