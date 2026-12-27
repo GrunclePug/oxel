@@ -4,7 +4,7 @@ use anyhow::{Result, ensure};
 use oxel_coat::Base;
 use oxel_ground::{
     Ground, Location, Worn,
-    systems::{Push, ground::Surface, state},
+    systems::{Push, ground::Surface, pieces::Pieces, state},
 };
 use oxel_vehicle::{
     Controls, Detail, Road, Vehicle,
@@ -41,7 +41,9 @@ pub struct Rig {
     pub(super) pending: Push,
     // Rebuilt once from the saved build. The solver recognises its
     // geometry by the identity of the shared piece list.
-    solid: Option<oxel_ground::systems::pieces::Pieces>,
+    solid: Option<Pieces>,
+    #[cfg(test)]
+    pub(super) pushes: Vec<Push>,
     // Transient edge since the last handoff to the writer.
     left: bool,
     sleeping: bool,
@@ -77,6 +79,8 @@ impl Rig {
             detail: Detail::Full,
             pending: Push::default(),
             solid: None,
+            #[cfg(test)]
+            pushes: vec![],
             left: false,
             sleeping: false,
         }
@@ -204,6 +208,8 @@ impl Rig {
             sleeping: park.asleep(),
             park,
             solid: None,
+            #[cfg(test)]
+            pushes: vec![],
             left: false,
         })
     }
@@ -315,19 +321,26 @@ impl Rig {
 }
 
 impl oxel_bodies::bumps::Mover for Rig {
-    fn solid(
-        &mut self,
-    ) -> Vec<(
-        oxel_ground::systems::Body,
-        oxel_ground::systems::pieces::Pieces,
-    )> {
+    fn solid(&mut self) -> Vec<(oxel_ground::systems::Body, Pieces)> {
         let at = oxel_ground::Guest::at(self);
         let body = oxel_bodies::bumps::vehicle_body(&self.body, at, DT);
-        let pieces = self.solid.get_or_insert_with(|| self.body.build.pieces());
+        let pieces = self.solid.get_or_insert_with(|| {
+            // The shell and fixed hubs stand in for the vehicle in body and
+            // trunk contacts. Letting them intercept thrown soil feeds the
+            // tyres' own spray back into the ruts and pushes the truck again.
+            let full = self.body.build.pieces();
+            Pieces::new(full.iter().cloned().map(|mut p| {
+                p.meets.grains = false;
+                p
+            }))
+            .rubbing(full.friction)
+        });
         vec![(body, pieces.clone())]
     }
 
     fn shove(&mut self, _: usize, push: oxel_ground::systems::Push) {
+        #[cfg(test)]
+        self.pushes.push(push);
         if oxel_bodies::bumps::shove_vehicle(&mut self.body, &mut self.park, push) {
             self.detail = Detail::Full;
         }

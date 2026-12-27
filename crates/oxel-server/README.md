@@ -714,6 +714,24 @@ the places after all guests exist, so it accepts a person saved before
 the boat and rejects a duplicate place or a missing skiff. A change of
 place must mark the roster dirty so the hull and people save together.
 
+### A pickup on its own
+
+The hosted chassis stands in for the vehicle in contacts with bodies
+and trunks. Its shell and fixed wheel shapes used to catch the soil
+thrown by its moving tyres. A solo run on Grounds recorded 170 calls
+to `shove` (164 nonzero) and no body impacts. The net longitudinal
+impulse was −852 N s. Disabling airborne hits on these shapes alone
+restored travel from 6.421 to 7.143 m. This also means they do not
+intercept spray from a second truck. The tyres still exchange material
+with the ground.
+
+The [solo test](src/restart/world/guests/lone.rs) applies the traffic
+controls with and without the collector. It compares the encoded rig,
+including its wheels and coats, at every one of the 330 steps and checks
+the final ground inventory. The [wrapper test](../oxel-bodies/tests/traffic.rs)
+checks every guest call, including the first wheel number used to order
+the road passes, and Clippy rejects any unforwarded `Guest` method on `Met`.
+
 ### Two pickups collide
 
 ```sh

@@ -3,6 +3,8 @@
 #[cfg(test)]
 mod distance;
 pub mod impact;
+#[cfg(test)]
+mod lone;
 mod passenger;
 mod timber;
 use super::*;

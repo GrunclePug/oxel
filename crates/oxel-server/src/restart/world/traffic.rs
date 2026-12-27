@@ -8,7 +8,8 @@ use timing::Timing;
 pub use timing::profile;
 
 const HZ_NET: usize = 20;
-const PHASES: [(&str, usize); 4] = [("warm", 10), ("idle", 20), ("dig", 20), ("drive", 60)];
+pub(super) const PHASES: [(&str, usize); 4] =
+    [("warm", 10), ("idle", 20), ("dig", 20), ("drive", 60)];
 
 pub fn measure() -> Result<()> {
     for n in [2, 4, 8] {
