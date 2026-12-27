@@ -401,10 +401,24 @@ fn crowd_page(uv:vec2f, kind:u32, haze:f32)->vec4f {
 // transmit the product of all uncovered shares, in any order.
 const CROWD_SOLID=0.995;
 fn crowd_fraction(s:CrowdGbufOut)->vec4f {
-    // As with multisampling, consecutive shifted samples resolve detail
-    // finer than one frame, even when individual needles are small.
-    let c=textureSampleBias(crowd_pages,crowd_sampler,s.uv,i32(coats[s.kind&255u].skin.x),-0.6);
-    return vec4f(c.rgb/max(c.a,1./255.),c.a);
+    // At rest the sixteen projection phases cover a four by four grid.
+    // A full pixel footprint here would integrate across the grid twice.
+    // In motion we may keep only one frame. Widen the footprint then.
+    let delta=motion_px(s.clip.xy,s.prev_p,s.has_prev>0.5);
+    let moving=select(smoothstep(0.03,0.6,length(clamp(delta,vec2f(-1.),vec2f(1.)))),0.,frame.prev_info.x<0.5);
+    let near=1.-smoothstep(12.,19.,length(frame.eye.xyz-s.p));
+    let still=mix(-2.7,-2.5,smoothstep(1.,1.5,frame.sampling.z))-log2(frame.sampling.z);
+    let bias=mix(-0.6,mix(still,-1.1,moving),near);
+    let c=textureSampleBias(crowd_pages,crowd_sampler,s.uv,i32(coats[s.kind&255u].skin.x),bias);
+    let size=vec2f(textureDimensions(crowd_pages));
+    let texels=max(length(dpdx(s.uv)*size),length(dpdy(s.uv)*size))*exp2(bias);
+    let edge=1.-smoothstep(1.,2.5,texels);
+    let a=c.a;
+    // Recover the edge of a magnified texel without hardening flat
+    // translucent material or changing the ends of the coverage curve.
+    let sharpen=1.25*smoothstep(0.01,0.15,fwidth(a))*edge*near*(1.-moving);
+    let coverage=a+sharpen*(a-0.5)*a*(1.-a);
+    return vec4f(saturate(c.rgb/max(c.a,1./255.)),coverage);
 }
 @fragment fn crowd_solid_fs(s:CrowdGbufOut) {
     if crowd_fraction(s).a<CROWD_SOLID { discard; }
@@ -443,6 +457,11 @@ struct LeafLight {
 @fragment fn crowd_cut_gbuf_fs(s:CrowdGbufOut)->GbufferOut {
     let base=CrowdOut(s.clip,s.p,s.normal,s.uv,s.height,s.kind,s.more,s.open);
     let page=crowd_page(s.uv,s.kind,crowd_haze(s.uv));
+    return gbuffer_out(crowd_material(base,page.rgb),s.p,s.prev_p,s.clip.xy,s.has_prev>0.5,1.);
+}
+@fragment fn crowd_solid_gbuf_fs(s:CrowdGbufOut)->GbufferOut {
+    let base=CrowdOut(s.clip,s.p,s.normal,s.uv,s.height,s.kind,s.more,s.open);
+    let page=crowd_fraction(s);
     return gbuffer_out(crowd_material(base,page.rgb),s.p,s.prev_p,s.clip.xy,s.has_prev>0.5,1.);
 }
 /// `page` is what a cut-out shows there.

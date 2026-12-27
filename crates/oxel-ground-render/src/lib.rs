@@ -1885,6 +1885,7 @@ impl Renderer {
         }
         self.haze
             .gather(cmd, &mut self.meter, &look.haze, plain_light);
+        let mut leaf_cover = None;
         let reconstruct = s.settings.picture.upscale != Upscale::Off && s.settings.view == 0;
         let print_size = if reconstruct {
             s.settings.output_size.unwrap_or(lens.size)
@@ -2159,6 +2160,7 @@ impl Renderer {
             if reconstruct && let Some(leaves) = actors.foliage().filter(|c| c.has_edges()) {
                 {
                     let mask = leaves.cover(&gpu.device, lens.size);
+                    leaf_cover = Some(mask.clone());
                     let mut p = targets::leaf_light(
                         cmd,
                         &mut self.meter,
@@ -2609,7 +2611,9 @@ impl Renderer {
                     colour: &primary.view,
                     depth: &primary.z,
                     motion: &gbuf.motion_view,
-                    mask: Mask::Transmittance,
+                    mask: leaf_cover
+                        .as_ref()
+                        .map_or(Mask::Transmittance, Mask::Subpixel),
                     guides: Some(Guides {
                         normal: &gbuf.normal_view,
                         albedo_roughness: &gbuf.albedo_view,

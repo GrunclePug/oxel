@@ -47,10 +47,15 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
     // Bound the old signal by the colours still visible around this sample.
     // For enlargement use a tent for missing samples, favouring measurements
     // that actually fell inside this output pixel over interpolated ones.
+    var filtered=false;
+    var support_light=vec3f(0.);
+    var second=vec3f(0.);
     var lo = raw;
     var hi = raw;
     var sum = vec4f(0.);
     var total = 0.;
+    var closest=z;
+    var farthest=z;
     var mixed_depth = false;
     var split_motion = false;
     var spatial = vec4f(0.);
@@ -59,6 +64,17 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
         for (var x = -1; x < 2; x++) {
             let tap = clamp(pixel+vec2i(x,y),vec2i(0),last);
             let colour = textureLoad(scene,tap,0);
+            let d = textureLoad(depth,tap,0);
+            closest=max(closest,d);
+            farthest=min(farthest,d);
+            let same_layer=abs(d-z)<=0.08*max(d,z);
+            if params.w>1.5 && same_layer && textureLoad(mask,tap,0).r>0. {
+                filtered=true;
+            }
+            if x!=0 || y!=0 {
+                second=max(second,min(support_light,colour.rgb));
+                support_light=max(support_light,colour.rgb);
+            }
             lo = min(lo,colour);
             hi = max(hi,colour);
             let tent = max(vec2f(0.),1.-abs(offset-vec2f(f32(x),f32(y))));
@@ -67,8 +83,7 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
             total += weight;
             // Across a moving silhouette neither layer owns the entire
             // output pixel. Estimate its coverage from this picture alone.
-            let d = textureLoad(depth,tap,0);
-            if abs(d-z)>0.08*max(d,z) {
+            if !same_layer {
                 mixed_depth = true;
                 if length(textureLoad(flow,tap,0).xy-velocity)>=0.75 {
                     split_motion = true;
@@ -81,12 +96,36 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
         }
     }
     let native = all(source==size);
+    // A line has support on both sides. A single bright neighbour
+    // through a moving gap is a weaker estimate of its brightness.
+    let moving_limit=0.5*(second+support_light);
     var colour = select(sum/max(total,0.001),raw,native);
     if split_motion && reactive<0.1 {
-        colour = vec4f(spatial.rgb,colour.a);
+        var estimate=spatial.rgb;
+        if filtered {
+            let centre=min(colour.rgb,moving_limit);
+            estimate=mix(estimate,centre,select(0.1,0.3,native));
+        }
+        colour = vec4f(estimate,colour.a);
     }
     let confidence = select(clamp(1.15-2.*dot(offset,offset),0.1,1.),1.,native);
     var age = confidence;
+    let detail=filtered && reactive<0.1 && (params.z<=0. || (!split_motion && length(velocity)<0.03));
+    // At a moving boundary only the current frame can support a highlight.
+    // Bound the centre before carrying it over to another pixel.
+    if filtered && !detail && reactive<0.1 {
+        colour=vec4f(min(colour.rgb,moving_limit),colour.a);
+    }
+    // Fractional surfaces already integrate the area around each jittered
+    // tap. Trust the taps inside this output pixel. Interpolation fills a
+    // missing sample at a cut, but carries little weight after that.
+    if detail {
+        let d=abs(offset)*vec2f(size)/vec2f(source);
+        let hit=all(d<vec2f(0.5));
+        if hit { colour = raw; }
+        age=select(0.01,max(0.06,1.-3.*dot(d,d)),hit);
+    }
+    var tracked=false;
     let before = point-velocity;
     if params.z > 0. && all(before>=vec2f(0.)) && all(before<vec2f(size)) && reactive < 1. {
         let pos = before-0.5;
@@ -145,6 +184,7 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
             let still = select(15.,31.,mixed_depth && !split_motion && reactive==0.);
             let cap = mix(still,4.,smoothstep(0.03,4.,speed));
             let kept = min(mass,cap)*(1.-reactive);
+            tracked=kept>0.;
             age += kept;
             colour = mix(colour,old,kept/age);
         }
@@ -156,6 +196,30 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
     let stationary = length(velocity)<0.03 ||
         (params.z<=0. && any(abs(velocity)>=vec2f(size)));
     let signed_age = select(-age,age,stationary)*(1.-reactive);
+    // An isolated flash through a tiny hole should not outshine every
+    // stationary neighbour still within this edge's depth range. Let
+    // sustained light enter from the current frame even on a dark edge.
+    if detail && stationary && tracked && mixed_depth {
+        var beside=vec3f(0.);
+        var known=false;
+        for(var i=0;i<9;i++) {
+            if i!=4 {
+                let at=clamp(vec2i(id.xy)+vec2i(i%3,i/3)-1,vec2i(0),vec2i(size)-1);
+                let prev=textureLoad(geometry,at,0).xy;
+                if prev.y>0. && prev.x>=0.96*farthest && prev.x<=1.04*closest {
+                    beside=max(beside,textureLoad(history,at,0).rgb);
+                    known=true;
+                }
+            }
+        }
+        if known {
+            beside=max(lo.rgb,beside*params.z);
+            colour=vec4f(min(colour.rgb,beside+0.075*support_light),colour.a);
+        }
+    }
+    if filtered && !detail && reactive<0.1 {
+        colour=vec4f(min(colour.rgb,moving_limit),colour.a);
+    }
     textureStore(result,id.xy,colour);
     textureStore(next,id.xy,vec4f(z,signed_age,0.,0.));
 }

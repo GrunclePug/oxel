@@ -56,7 +56,7 @@ fn every_surface_has_motion_and_a_picture_test() {
         ("floor", "floor_gbuf", floor, "floor_motion_follows"),
         (
             "crowd_edge",
-            "crowd_edge_gbuf",
+            "crowd_edge_gbuf crowd_solid_gbuf",
             include_str!("../../../crates/oxel-ground-render/tests/crowd/foliage.rs"),
             "thin_needles_move_together",
         ),

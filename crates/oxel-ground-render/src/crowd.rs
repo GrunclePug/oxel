@@ -1610,7 +1610,7 @@ impl Actors for Crowd {
             ),
             solid: shown(
                 "crowd_gbuf_vs",
-                ["crowd_solid_fs", "crowd_gbuf_fs", "crowd_cut_gbuf_fs"],
+                ["crowd_solid_fs", "crowd_gbuf_fs", "crowd_solid_gbuf_fs"],
                 &GBUFFER_TARGETS,
                 1,
             ),

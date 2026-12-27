@@ -18,6 +18,9 @@ pub enum Mask<'a> {
     /// Colour alpha is the fraction left by untracked layers. Values above
     /// one mark an overlay that needs the current sample alone.
     Transmittance,
+    /// Same alpha convention, plus a mask of fractionally covered
+    /// surfaces where each input tap is a subpixel measurement.
+    Subpixel(&'a TextureView),
 }
 
 /// Additional inputs for backends that reconstruct lighting.
@@ -161,6 +164,7 @@ impl Resolve for Temporal {
         let (mask, alpha) = match input.mask {
             Mask::Reactive(view) => (view, 0.0),
             Mask::Transmittance => (input.colour, 1.0),
+            Mask::Subpixel(view) => (view, 2.0),
         };
         let [x, y] = input.jitter;
         let words = [x, y, ratio, alpha].map(f32::to_ne_bytes);

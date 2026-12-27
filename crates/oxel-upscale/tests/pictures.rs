@@ -15,6 +15,7 @@ struct Card {
     depth: f32,
     foreground: Option<(RenderPipeline, u32)>,
     alpha_mask: bool,
+    subpixel: bool,
 }
 impl Card {
     fn new() -> Self {
@@ -32,6 +33,7 @@ impl Card {
             depth: 0.25,
             foreground: None,
             alpha_mask: false,
+            subpixel: false,
         }
     }
 
@@ -136,7 +138,9 @@ impl Card {
                 colour: &view(&colour),
                 motion: &view(&motion),
                 depth: &view(&depth),
-                mask: if self.alpha_mask {
+                mask: if self.subpixel {
+                    Mask::Subpixel(&mask_view)
+                } else if self.alpha_mask {
                     Mask::Transmittance
                 } else {
                     Mask::Reactive(&mask_view)
@@ -497,4 +501,32 @@ fn enlargement_resolves_a_pattern_on_the_output_grid() {
             }
         }
     }
+}
+
+/// Yesterday's dark edge must not cap a newly visible bright strip.
+#[test]
+fn subpixel_surfaces_respect_a_change_of_depth() {
+    let mut card = Card::new();
+    card.subpixel = true;
+    card.draw(SIZE, [0.; 2], true, 1., |_, _| [0., 0., 0.5]);
+    card.depth = 0.75;
+    let strip = card.draw(SIZE, [0.; 2], false, 1., |x, _| {
+        [if x as u32 == 8 { 1. } else { 0. }, 0., 0.5]
+    });
+    assert_eq!(&strip[7..10], &[0., 1., 0.]);
+}
+
+#[test]
+fn light_can_reach_a_stationary_strip() {
+    let mut card = Card::new();
+    card.subpixel = true;
+    card.draw(SIZE, [0.; 2], true, 1., |_, _| [0., 0., 0.5]);
+    let mut centre = 0.;
+    for _ in 0..16 {
+        let frame = card.draw(SIZE, [0.; 2], false, 1., |x, _| {
+            [if x as u32 == 8 { 1. } else { 0. }, 0., 0.5]
+        });
+        centre = frame[W * 10 + 8];
+    }
+    assert!(centre > 0.65, "a lit strip stayed dark at {centre}");
 }
