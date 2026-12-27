@@ -284,3 +284,27 @@ fn a_root_only_sends_new_or_changed_nearby_samples() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn parking_six_tiles_from_the_hole_leaves_it_out_until_return() -> Result<()> {
+    use crate::grounds::Grounds;
+    let mut world = Domain::new_empty(Grounds);
+    let dir = tempfile::tempdir()?;
+    let disk = open(&dir.path().join("parked"))?;
+    let mut pictures = Pictures::open(&disk, disk.head()?)?;
+    let pit = super::mud(0., 26.);
+    let mut hole = world.generated_cell(pit.cell);
+    hole.layer.bed -= 0.138;
+    hole.sync();
+    assert!(world.replace_cells(&[(pit.cell, hole)]));
+    pictures.scan(&world)?;
+    let parked = pictures.receipt(Location::new(-25.47086222273112, 0., 38.49642711584812));
+    let near = pictures.receipt(pit);
+    assert_eq!(parked.area.centre[1] - near.area.centre[1], 6);
+    assert!(pictures.changes(None, parked.area)?.is_empty());
+    let returned = pictures.changes(Some(parked), near.area)?;
+    assert_eq!(returned, pictures.changes(None, near.area)?);
+    assert_eq!(returned.len(), 1);
+    assert_eq!(returned[0].0, pit.cell);
+    Ok(())
+}

@@ -468,6 +468,8 @@ pub fn proof() -> Result<()> {
     let mut a = Client::connect(at)?;
     let mut b = Client::connect(at)?;
     let mut views = [BTreeMap::new(), BTreeMap::new()];
+    let pit = mud(0., 26.).cell;
+    let mut observed_pit = None;
     let mut together = 0;
     let mut kinds = [0; 2];
     let mut finish = None;
@@ -525,6 +527,9 @@ pub fn proof() -> Result<()> {
                 "clients disagree at tick {}",
                 one.tick
             );
+            if one.area.contains(crate::tile(pit)) && two.area.contains(crate::tile(pit)) {
+                observed_pit = views[0].get(&pit).copied();
+            }
             together += 1;
             finish = Some((one.tick, pair(&one), one.dug));
         }
@@ -543,9 +548,7 @@ pub fn proof() -> Result<()> {
         "pickups did not drive: {distance:?}"
     );
     let base = Domain::new_empty(Grounds);
-    let pit = mud(0., 26.).cell;
-    let depth = views[0]
-        .get(&pit)
+    let depth = observed_pit
         .context("no shared excavation")?
         .apply(base.generated_cell(pit))
         .surface()
@@ -587,6 +590,21 @@ pub fn proof() -> Result<()> {
         .join()
         .expect("first host")?
         .context("no stopped view")?;
+    // The trucks can coast beyond the original dig before parking. Read
+    // the committed bands at the excavation even if the seat is far away.
+    let saved_pit = {
+        let disk = open(&file)?;
+        let land = Pictures::open(&disk, disk.head()?)?;
+        let local = land.receipt(mud(0., 26.));
+        land.changes(None, local.area)?
+            .into_iter()
+            .find_map(|(k, p)| (k == pit).then_some(p).flatten())
+            .context("excavation missing from saved bands")?
+    };
+    ensure!(
+        saved_pit.apply(base.generated_cell(pit)).surface().height < -0.01,
+        "saved hole filled in"
+    );
     let (host, at, loaded) = start()?;
     ensure!(
         loaded.guests.iter().all(|c| c.driver.is_none()),
@@ -622,8 +640,17 @@ pub fn proof() -> Result<()> {
             "parked vehicle moved"
         );
     }
-    ensure!(welcome.cells.iter().any(|&(k, c)| k == pit
-        && c.is_some_and(|p| p.apply(base.generated_cell(k)).surface().height < -0.01)));
+    let nearby = welcome.area.contains(crate::tile(pit));
+    let returned = welcome
+        .cells
+        .iter()
+        .find(|(key, _)| *key == pit)
+        .map(|(_, p)| *p);
+    ensure!(
+        returned == nearby.then_some(Some(saved_pit)),
+        "wrong excavation for the parked seat's window"
+    );
+    println!("saved excavation verified, in first view {nearby}");
     println!(
         "rejoined tick {tick}: {} identical cells, sleep {:?}, {} B",
         land.len(),
