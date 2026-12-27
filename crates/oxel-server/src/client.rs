@@ -80,9 +80,12 @@ impl Viewer {
                 header.version,
                 self.batch.iter().map(Datagram::bytes),
             )?;
-            let batch = next
-                .prepare(&self.strip, &self.disk, parent)?
-                .context("empty height batch")?;
+            let batch = next.prepare(
+                &self.strip,
+                &self.disk,
+                parent,
+                self.batch.iter().map(Datagram::bytes),
+            )?;
             let head = batch.result();
             ensure!(
                 head.root == header.root && head.version == header.version,

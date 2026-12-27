@@ -47,6 +47,19 @@ pub fn read_head(packet: &Datagram, slices: u32) -> Result<Commit> {
     })
 }
 
+/// Read back the exact live bytes. Peers can receive cubes in different
+/// distance order, so compare sorted records after a process restart.
+pub fn logged(store: &WorldStore, head: Commit) -> Result<Vec<Vec<u8>>> {
+    let mut records = Vec::new();
+    let present = store.live(head, |record| {
+        records.push(record.bytes().to_vec());
+        Ok(())
+    })?;
+    ensure!(present, "missing live records");
+    records.sort_unstable();
+    Ok(records)
+}
+
 #[derive(Default, Debug)]
 pub struct Transfer {
     pub up: u64,

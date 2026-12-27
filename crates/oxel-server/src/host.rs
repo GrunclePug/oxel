@@ -2,7 +2,7 @@
 //! the strip's address handles on both sides, and starts fresh links on join.
 use crate::join::publication;
 use crate::strip::{self, Strip};
-use anyhow::Result;
+use anyhow::{Context, Result, ensure};
 use oxel_chunks::WorldStore;
 use oxel_ground::{Controls, Domain, Location, TruckPose, TyreKind};
 use oxel_net::loopback::{Conditions, Link};
@@ -119,9 +119,16 @@ impl Host {
         if now.is_multiple_of(100) {
             let base = self.disk.head()?;
             let next = Strip::sample(&self.world)?;
-            if let Some(batch) = next.prepare(&self.strip, &self.disk, base)? {
+            if next != self.strip {
+                let version = base.version.checked_add(1).context("version full")?;
+                let mut changes = next.changes(&self.strip, base.version, version, now)?;
+                let records = || changes.iter().map(|(_, bytes)| bytes.as_slice());
+                ensure!(
+                    self.strip.apply(base.version, version, records())? == next,
+                    "live heights differ from bands"
+                );
+                let batch = next.prepare(&self.strip, &self.disk, base, records())?;
                 let head = self.disk.publish(batch)?;
-                let mut changes = next.changes(&self.strip, base.version, head.version, now)?;
                 let header = publication(head, changes.len()).encode();
                 for (id, wire) in wires.iter_mut().enumerate() {
                     if self.left[id] {

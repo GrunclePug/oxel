@@ -1,15 +1,19 @@
 //! Two shovels at a cube boundary. The world generator supplies 20 kg of
 //! soil per cell. Each band stores signed changes in grams, in hierarchical order.
 use crate::host::Wire;
-use crate::join::{connection, exchange, fetch, publication, read_head, refine};
+use crate::join::{connection, exchange, fetch, logged, publication, read_head, refine};
 use anyhow::{Context, Result, ensure};
 use oxel_chunks::{
-    Address, Band, Commit, Diff, Edit, Layout, Merge, Prepared, Quantity, Slice, WorldStore,
+    Address, Band, Brick, BrickId, Commit, DIFF, Diff, Edit, Header, Layout, Merge, Prepared,
+    Quantity, Record, Slice, Time, WorldStore,
 };
 use oxel_net::{Proposal, loopback::Datagram};
 use std::path::Path;
 
+const WORLD: u64 = 2;
+const GENERATOR: u32 = 1;
 const SOIL: u16 = 2;
+type Movement = [Vec<u8>; 2];
 const FINE: Band = Band {
     quantity: SOIL,
     step: 1,
@@ -29,7 +33,7 @@ const CELLS: usize = 8 * 8;
 const FINE_CELLS: usize = CELLS - CELLS / 4;
 
 pub fn open(root: &Path) -> Result<WorldStore> {
-    Ok(WorldStore::open(root, 2, 71, 1, &SCHEMA)?)
+    Ok(WorldStore::open(root, WORLD, 71, GENERATOR, &SCHEMA)?)
 }
 
 pub fn address(handle: u32) -> Address {
@@ -100,7 +104,7 @@ fn prepare(store: &WorldStore) -> Result<Commit> {
 
 /// Both halves are staged at one parent. Chunks also checks the sum of all
 /// Add edits per quantity, including transfers across the boundary.
-fn stage(store: &WorldStore, parent: Commit, grams: i64) -> Result<Prepared> {
+fn stage(store: &WorldStore, parent: Commit, grams: i64) -> Result<(Prepared, Movement)> {
     ensure!(grams > 0, "empty shovel");
     let mut pit = band(store, parent, PIT)?;
     let mut pile = band(store, parent, PILE)?;
@@ -126,7 +130,28 @@ fn stage(store: &WorldStore, parent: Commit, grams: i64) -> Result<Prepared> {
             values: Some(&pile),
         },
     ];
-    Ok(store.prepare(parent, &edits, &[])?)
+    let version = parent.version.checked_add(1).context("version full")?;
+    let values = [(-grams).to_le_bytes(), grams.to_le_bytes()];
+    let mut records = [Vec::new(), Vec::new()];
+    for (out, (handle, quantity, diff)) in records.iter_mut().zip(sides(parent, &values)) {
+        let header = Header {
+            world: WORLD,
+            generator: GENERATOR,
+            address: address(handle),
+            version,
+            at: Time(0).after(version as f64 * 0.1),
+        };
+        let mut payload = Vec::new();
+        diff.encode(&mut payload)?;
+        let brick = Brick {
+            id: BrickId { quantity, index: 0 },
+            codec: DIFF,
+            bytes: &payload,
+        };
+        Record::encode(header, &[brick], out).map_err(|e| anyhow::anyhow!("soil: {e:?}"))?;
+    }
+    let batch = store.prepare_live(parent, &edits, &[], &[&records[0], &records[1]])?;
+    Ok((batch, records))
 }
 
 fn sides(parent: Commit, values: &[[u8; 8]; 2]) -> [(u32, u16, Diff<'_>); 2] {
@@ -227,7 +252,7 @@ impl Site {
         })
     }
 
-    fn commit(&mut self, packets: [Option<Datagram>; 2]) -> Result<(Commit, Vec<u8>)> {
+    fn commit(&mut self, packets: [Option<Datagram>; 2]) -> Result<(Commit, Movement)> {
         let parent = self.store.head()?;
         let [stock, _] = balance(&self.store, parent)?;
         let mut moved = 0;
@@ -249,8 +274,7 @@ impl Site {
             moved += grams;
         }
         ensure!(moved > 0, "no accepted proposal");
-        let update = slices(parent, 0, moved)?;
-        let batch = stage(&self.store, parent, moved)?;
+        let (batch, update) = stage(&self.store, parent, moved)?;
         let head = self.store.publish(batch)?;
         for (seat, id) in self.seats.iter_mut().zip(ids) {
             if let Some(id) = id {
@@ -269,12 +293,13 @@ fn live(
     wire: &mut Wire,
     cache: &WorldStore,
     head: Commit,
-    update: &[u8],
+    update: &Movement,
     server: &WorldStore,
 ) -> Result<()> {
     let header = exchange(&mut wire.down, &publication(head, 2).encode())?;
     let target = read_head(&header, 2)?;
-    let packet = exchange(&mut wire.down, update)?;
+    let debit = exchange(&mut wire.down, &update[0])?;
+    let credit = exchange(&mut wire.down, &update[1])?;
     let parent = cache.head()?;
     if target.version <= parent.version {
         return Ok(());
@@ -283,8 +308,16 @@ fn live(
         fetch(server, cache, 4)?;
         return Ok(());
     }
-    let (_, grams) = parse(packet.bytes(), parent)?;
-    let batch = stage(cache, parent, grams)?;
+    // Recreate both canonical records from the credit and the exact base.
+    // Reject any other debit, coordinate, time, schema or source of material.
+    let record = Record::parse(credit.bytes()).map_err(|e| anyhow::anyhow!("soil: {e:?}"))?;
+    let brick = record.bricks().next().context("empty credit")?;
+    let grams = i64::from_le_bytes(SCHEMA[0].check(brick)?.values.try_into()?);
+    let (batch, expected) = stage(cache, parent, grams)?;
+    ensure!(
+        debit.bytes() == expected[0] && credit.bytes() == expected[1],
+        "different live transfer"
+    );
     ensure!(batch.result() == target, "wrong live root");
     cache.publish(batch)?;
     Ok(())
@@ -356,6 +389,9 @@ pub fn proof() -> Result<()> {
     );
     drop(server);
     let saved = open(&root.join("host"))?;
+    let mut sent = update;
+    sent.sort_unstable();
+    ensure!(logged(&saved, head)? == sent, "changed live dig on disk");
     let [pit, pile] = balance(&saved, saved.head()?)?;
     ensure!([pit, pile] == [10_000, 30_000], "soil mismatch");
     println!(

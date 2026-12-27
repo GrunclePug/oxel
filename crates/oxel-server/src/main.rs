@@ -194,12 +194,17 @@ fn rejoin(path: &Path) -> Result<()> {
         Strip::sample(&server.world)? == server.strip,
         "changed physical heights on reload"
     );
+    let records = join::logged(&server.disk, head)?;
     for name in ["driver", "observer"] {
         let viewer = Viewer::new(&path.join(name))?;
         let transfer = join::fetch(&server.disk, &viewer.disk, 1)?;
         ensure!(
             transfer.rounds == 0 && transfer.bands == 0,
             "unnecessary terrain download"
+        );
+        ensure!(
+            join::logged(&viewer.disk, head)? == records,
+            "changed live records on disk"
         );
         let received = viewer.strip;
         ensure!(received == server.strip, "changed heights on rejoin");

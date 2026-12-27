@@ -94,7 +94,13 @@ impl Strip {
         (0..COUNT).filter(|&s| self.0[s] != old.0[s])
     }
 
-    pub fn prepare(&self, old: &Self, disk: &WorldStore, base: Commit) -> Result<Option<Prepared>> {
+    pub fn prepare<'a>(
+        &self,
+        old: &Self,
+        disk: &WorldStore,
+        base: Commit,
+        records: impl Iterator<Item = &'a [u8]>,
+    ) -> Result<Prepared> {
         let bands: Vec<_> = self
             .changed(old)
             .map(|s| {
@@ -102,9 +108,7 @@ impl Strip {
                 (s, bytes)
             })
             .collect();
-        if bands.is_empty() {
-            return Ok(None);
-        }
+        ensure!(!bands.is_empty(), "empty height batch");
         let edits: Vec<_> = bands
             .iter()
             .map(|(s, bytes)| Edit {
@@ -113,7 +117,8 @@ impl Strip {
                 values: (self.0[*s] != [0; CELLS]).then_some(bytes.as_slice()),
             })
             .collect();
-        Ok(Some(disk.prepare(base, &edits, &[])?))
+        let records: Vec<_> = records.collect();
+        Ok(disk.prepare_live(base, &edits, &[], &records)?)
     }
 
     pub fn changes(
@@ -281,7 +286,12 @@ mod tests {
         next.0[5][0] = 20;
         let disk = &session.host.disk;
         let changes = next.changes(&session.host.strip, first.version, first.version + 1, 0)?;
-        let head = disk.publish(next.prepare(&session.host.strip, disk, first)?.unwrap())?;
+        let head = disk.publish(next.prepare(
+            &session.host.strip,
+            disk,
+            first,
+            changes.iter().map(|(_, bytes)| bytes.as_slice()),
+        )?)?;
         session.wires[0]
             .places
             .ordered(0, &crate::join::publication(head, 2).encode())?;
@@ -298,8 +308,13 @@ mod tests {
         let mut final_strip = next.clone();
         final_strip.0[4][1] = -30;
         let disk = &session.host.disk;
-        let last = disk.publish(final_strip.prepare(&next, disk, head)?.unwrap())?;
-        let changes = final_strip.changes(&next, head.version, last.version, 50)?;
+        let changes = final_strip.changes(&next, head.version, head.version + 1, 50)?;
+        let last = disk.publish(final_strip.prepare(
+            &next,
+            disk,
+            head,
+            changes.iter().map(|(_, bytes)| bytes.as_slice()),
+        )?)?;
         session.wires[1]
             .places
             .ordered(50, &crate::join::publication(last, 1).encode())?;
