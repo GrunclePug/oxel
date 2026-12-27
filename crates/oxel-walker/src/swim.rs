@@ -759,7 +759,11 @@ impl Swim {
         let off = to - self.tilt;
         let ask = (6. * off - 1.5 * self.spin).clamp(-1., 1.);
         let surface = self.flat * (1. - self.dive);
-        self.tip = ease(self.tip, ask * ((off.abs() - 0.2) / 0.3).clamp(0., 1.), 0.1);
+        self.tip = ease(
+            self.tip,
+            ask * ((off.abs() - 0.1) / 0.25).clamp(0., 1.),
+            0.1,
+        );
         self.press = ease(
             self.press,
             (0.25 - ask + 4. * low - want.rise).clamp(0., 1.),
