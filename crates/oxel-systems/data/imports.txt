@@ -23,11 +23,11 @@ drive audio capture ground ground-render input machine-sound window
 engine-bake
 experimental
 ground burn coat hydro sea sky soil systems
-ground-render camera coat experimental ground hydro
+ground-render camera coat experimental ground hydro path
 hydro soil systems
 input
 inventory asset core
-lab audio boat bodies bolts camera capture chunks chunks-render coat coat-render divide drift ground ground-render input machine-sound planet plants props props-render replay roads-render space validation-scenes vehicle walker whitewater window
+lab audio boat bodies bolts camera capture chunks chunks-render coat coat-render divide drift ground ground-render input machine-sound planet plants plants-render props props-render replay roads-render space validation-scenes vehicle walker whitewater window
 landscape chunks core water
 lifeskill asset core inventory water
 machine-sound audio burn systems vehicle
@@ -35,9 +35,11 @@ matter systems
 nav asset core world
 net
 npc asset character combat core nav physics world
+path
 physics asset chunks core world
 planet ground space
 plants ground soil systems
+plants-render ground ground-render plants
 props bodies ground
 props-render ground-render props
 quests
