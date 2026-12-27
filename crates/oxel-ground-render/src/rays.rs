@@ -639,6 +639,7 @@ impl Rays {
     pub fn rests(&self) -> bool {
         self.casters.moves.len() == 1
             && self.casters.places.len() == self.filled
+            && self.casters.builds.is_empty()
             && self.anew.is_empty()
     }
     /// Whether an actor has something for the maps of crowns.

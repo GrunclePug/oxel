@@ -2,11 +2,7 @@
 pub mod hall;
 
 use crate::{
-    craft::{
-        Card, FLEET, Shape, Shown,
-        coats::{Coated, Cut},
-        poles,
-    },
+    craft::{Card, FLEET, Shape, Shown, coats::Cut, poles},
     drive::Desk,
     field::Report,
     film::Eye,
@@ -64,7 +60,7 @@ struct Layers {
     coats: Coats,
     /// Its shape for each cut that is still in use, and the layer of each coat.
     cuts: Vec<(Weak<Cut>, usize)>,
-    layers: Vec<(Arc<Coated>, usize)>,
+    layers: Vec<(Arc<()>, usize)>,
 }
 /// Actors that every scene needs. Coats and the forest floor come with the first report.
 const COMPILE: usize = 5;
@@ -136,14 +132,14 @@ impl Cast {
 }
 impl Layers {
     /// Show what sticks to them.
-    fn coat(&mut self, gpu: &Gpu, crafts: &[Shown], wait: bool) {
+    fn coat(&mut self, gpu: &Gpu, crafts: &[Shown]) {
         let worn = crafts
             .iter()
             .flat_map(|c| c.coats.as_deref().unwrap_or_default())
             .flatten();
         let coats = &mut self.coats;
         self.layers.retain(|(old, layer)| {
-            let stays = worn.clone().any(|new| Arc::ptr_eq(old, new));
+            let stays = worn.clone().any(|new| Arc::ptr_eq(old, &new.layer));
             if !stays {
                 coats.forget(*layer);
             }
@@ -159,7 +155,10 @@ impl Layers {
         for craft in crafts {
             for (part, coated) in craft.coats.iter().flat_map(|c| c.iter()).enumerate() {
                 let Some(coated) = coated else { continue };
-                let known = self.layers.iter().find(|(c, _)| Arc::ptr_eq(c, coated));
+                let known = self
+                    .layers
+                    .iter()
+                    .find(|(c, _)| Arc::ptr_eq(c, &coated.layer));
                 let layer = if let Some((_, layer)) = known {
                     *layer
                 } else {
@@ -173,12 +172,12 @@ impl Layers {
                         shape
                     });
                     let layer = coats.layer(gpu, shape);
-                    self.layers.push((coated.clone(), layer));
+                    self.layers.push((coated.layer.clone(), layer));
                     layer
                 };
                 let (at, turn) = craft.place(part);
-                coats.place(layer, at, turn);
-                coated.see(wait, |coat| coats.show(gpu, layer, coat, at, turn));
+                let sample = coated.sample(craft.coat_from.as_ref(), part);
+                coats.show_sample(gpu, layer, sample, at, turn);
             }
         }
     }
@@ -308,6 +307,9 @@ impl Actors for Cast {
         self.truck.cast(gpu, cmd, scene, casters);
         self.people.cast(gpu, cmd, scene, casters);
         self.solids.cast(gpu, cmd, scene, casters);
+        if let Some(layers) = &mut self.layers {
+            layers.coats.cast(gpu, cmd, scene, casters);
+        }
         self.props.cast(gpu, cmd, scene, casters);
         self.grown.crowd.cast(gpu, cmd, scene, casters);
         if self.floored() {
@@ -379,7 +381,7 @@ impl Actors for Cast {
         self.truck.selected(pass, draws, gbuf);
         self.people.selected(pass, draws, gbuf);
         self.solids.selected(pass, draws, gbuf);
-        if !gbuf && let Some(layers) = &self.layers {
+        if let Some(layers) = &self.layers {
             layers.coats.selected(pass, draws, gbuf);
         }
         self.props.selected(pass, draws, gbuf);
@@ -405,6 +407,9 @@ impl Actors for Cast {
         self.truck.opaque_gbuffer(pass);
         self.people.opaque_gbuffer(pass);
         self.solids.opaque_gbuffer(pass);
+        if let Some(layers) = &self.layers {
+            layers.coats.opaque_gbuffer(pass);
+        }
         self.props.opaque_gbuffer(pass);
         self.grown.crowd.opaque_gbuffer(pass);
         if let Some(carpet) = &self.carpet {
@@ -736,7 +741,7 @@ impl Stage {
         self.cast.show(gpu, crafts, &report.poles, desk);
         self.renderer.meter.lap("crafts");
         if let Some(layers) = &mut self.cast.layers {
-            layers.coat(gpu, crafts, self.patient);
+            layers.coat(gpu, crafts);
         }
         self.renderer.meter.lap("coats");
         let snow = if winter(report.map) { 0.8 } else { 0. };

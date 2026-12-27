@@ -2,16 +2,6 @@
 // the shape swells by that, bends the light as it does, and shows the materials of the
 // ground in their own colours. Wet ones are dark and shine, and water that lies on top
 // stands in drops until they meet.
-struct Thing {
-    paint: vec4f,  // colour, linear, and roughness
-    // 1/width, 1/height of the picture in texels, metal, width of a texel in m. Metal below
-    // zero means that somebody else draws the thing, and here comes only what lies on it.
-    size: vec4f,
-}
-@group(1) @binding(0) var coat_maps: texture_2d_array<f32>;
-@group(1) @binding(1) var coat_sampler: sampler;
-@group(1) @binding(2) var<uniform> thing: Thing;
-
 struct CoatIn {
     @location(0) position: vec3f,
     @location(1) normal: vec3f,
@@ -27,24 +17,35 @@ struct CoatOut {
     @location(1) @interpolate(perspective,centroid) normal: vec3f,
     @location(2) @interpolate(perspective,centroid) uv: vec2f,
     @location(3) @interpolate(perspective,centroid) own: vec3f,
-    @location(4) @interpolate(flat) turn: vec4f,
-}
-fn coat_place(a: CoatIn) -> vec3f {
-    let deep = textureSampleLevel(coat_maps, coat_sampler, a.home * thing.size.xy, 0, 0.).x;
-    return a.position + a.lift * (deep + select(0., 2e-4, thing.size.z < 0.));
+    @location(4) prev_p: vec3f,
+    @location(5) @interpolate(flat) known: f32,
 }
 @vertex fn coat_shadow(a: CoatIn) -> @builtin(position) vec4f {
-    return shadow_clip(rotate_frame(coat_place(a), a.turn) + a.offset);
+    return shadow_clip(rotate_frame(coat_place(a.position, a.lift, a.home, 0), a.turn) + a.offset);
 }
-@vertex fn coat_vs(a: CoatIn) -> CoatOut {
+fn coat_vertex(a: CoatIn) -> CoatOut {
     var o: CoatOut;
-    o.p = rotate_frame(coat_place(a), a.turn) + a.offset;
+    o.p = rotate_frame(coat_place(a.position, a.lift, a.home, 0), a.turn) + a.offset;
     o.clip = frame.view_proj * vec4f(o.p, 1.);
     o.normal = rotate_frame(a.normal, a.turn);
     o.uv = a.uv;
     o.own = a.position;
-    o.turn = a.turn;
     return o;
+}
+
+@vertex fn coat_vs(a: CoatIn) -> CoatOut {
+    return coat_vertex(a);
+}
+@vertex fn coat_motion_vs(a: CoatIn, @location(7) turn: vec4f, @location(8) offset: vec4f) -> CoatOut {
+    var o = coat_vertex(a);
+    o.prev_p = rotate_frame(coat_place(a.position, a.lift, a.home, 3), turn) + offset.xyz;
+    o.known = offset.w;
+    return o;
+}
+fn coat_known(s: CoatOut) -> bool {
+    // Clean parts of an overlay did not draw a fragment last time.
+    let old = textureSampleLevel(coat_maps, coat_sampler, s.uv * thing.size.xy, 3, 0.);
+    return s.known > 0.5 && (thing.size.z >= 0. || old.x > 0. || old.y > 0.);
 }
 
 /// Noise that stays on the thing: slope, and value with a variance of one, for features
@@ -83,7 +84,12 @@ fn coat_drops(q: vec2f, film: f32, wide: f32, salt: u32) -> Drops {
     return d;
 }
 
-@fragment fn coat_fs(s: CoatOut, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+struct CoatSurface {
+    finish: Material,
+    there: f32,
+    alpha: f32,
+}
+fn coat_surface(s: CoatOut, front: bool) -> CoatSurface {
     let over = thing.size.z < 0.;
     let uv = s.uv * thing.size.xy;
     let range = distance(s.p, frame.eye.xyz);
@@ -182,6 +188,34 @@ fn coat_drops(q: vec2f, film: f32, wide: f32, salt: u32) -> Drops {
     m.owner = OCCLUDERS;
     m.open = clamp(1. + 0.18 * min(0., rough_n) * hidden * smoothstep(0., 0.004, body.x), 0.6, 1.);
     m.coat = 0.9 * film;
-    let light = shade_solid(m, s.p, 1.);
-    return select(light, vec4f(light.rgb * there, max(solid, 0.12 * film)), over);
+    return CoatSurface(m, there, select(1., max(solid, 0.12 * film), over));
+}
+
+@fragment fn coat_fs(s: CoatOut, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+    let face = coat_surface(s, front);
+    let light = shade_solid(face.finish, s.p, 1.);
+    return select(light, vec4f(light.rgb * face.there, face.alpha), thing.size.z < 0.);
+}
+
+@fragment fn coat_gbuffer_fs(s: CoatOut, @builtin(front_facing) front: bool) -> GbufferOut {
+    let face = coat_surface(s, front);
+    if face.alpha < 0.5 { discard; }
+    var out = gbuffer_out(face.finish, s.p, s.prev_p, s.clip.xy, coat_known(s), face.alpha);
+    out.colour = vec4f(out.colour.rgb * face.there, out.colour.a);
+    return out;
+}
+
+// The colour pass for a film only tints the paint below. Keep the paint's
+// geometry targets, even when a drop or a veil of dust first appears.
+@fragment fn coat_film_fs(s: CoatOut, @builtin(front_facing) front: bool) -> GbufferOut {
+    let face = coat_surface(s, front);
+    if face.alpha >= 0.5 { discard; }
+    let light = shade_solid(face.finish, s.p, 1.);
+    return GbufferOut(vec4f(light.rgb * face.there, face.alpha),vec2f(0.),vec4f(0.),vec4f(0.));
+}
+
+@fragment fn coat_motion_fs(s: CoatOut, @builtin(front_facing) front: bool) -> @location(0) vec2f {
+    // Keep exactly the same holes in the coat as the pass that drew it.
+    if coat_surface(s, front).alpha < 0.5 { discard; }
+    return motion_px(s.clip.xy, s.prev_p, coat_known(s));
 }

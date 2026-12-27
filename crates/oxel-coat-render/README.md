@@ -10,6 +10,8 @@ The thickness of a coat raises the shape and bends the light. Soils, snow and ic
 - `shape` for each mesh with its `oxel_coat::Surface`, then `thing` for each object of that shape with the `Paint` below its coat.
 - `layer` in place of `thing` for an object that has a shader of its own, such as the body of a car. Only the coat is drawn then, with holes where the object is clean. Draw it after the object. `glaze` says which of its triangles are glass.
 - `show` once a frame with the `oxel_coat::Coat` and where it is. Only tiles that changed go to the card. `place` moves a thing without a look at its coat, and `forget` takes it away.
+- When simulation runs ahead, keep a `Snapshot` for each tick with `snapshot.next(&coat)`. Give `show_sample` the result of `before.towards(&after, t)` with the same fraction as the pose. Unchanged tiles are shared between snapshots.
+- An actor containing `Coats` forwards `opaque_gbuffer`, `selected`, `transparent_motion`, `cast` and `finish_picture` too. After the last view, `finish_picture` saves the pose and the depth of the coat for motion in the next picture.
 
 ## Look at it
 

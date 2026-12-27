@@ -4,11 +4,12 @@ use super::{Card, FLEET, Shape, Shown};
 use crate::truck;
 use glam::Vec3;
 use oxel_coat::{Base, Coat, Habits, Spot, Surface, shapes::Mesh};
+use oxel_coat_render::{Sample, Snapshot};
 use oxel_ground::{Domain, Worn};
 use std::{
     collections::HashMap,
     hash::{DefaultHasher, Hash, Hasher},
-    sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError},
+    sync::Arc,
     thread::{self, JoinHandle},
 };
 
@@ -49,6 +50,7 @@ fn mark(shape: &Shape) -> u64 {
             .hash(&mut hash);
     }
     shape.indices.hash(&mut hash);
+    (shape.lid, shape.glass, shape.rubber).hash(&mut hash);
     hash.finish()
 }
 fn place(shape: &Shape, corner: u32) -> Vec3 {
@@ -167,43 +169,48 @@ struct Fitted {
     making: Option<(u64, JoinHandle<Cuts>)>,
 }
 
-/// A coat on one part of a craft. The world changes it, and frames look at it in between.
-#[derive(Debug)]
+/// What a tick reports for one part. Only the wardrobe can touch the live coat.
+#[derive(Clone, Debug)]
 pub struct Coated {
     pub cut: Arc<Cut>,
-    worn: Mutex<Worn>,
+    /// Stays the same while this part keeps this coat, even as its tiles change.
+    pub layer: Arc<()>,
+    snapshot: Snapshot,
+    rides: [f64; 2],
 }
 impl Coated {
-    /// Nobody leaves a coat half changed, also not in a panic.
-    fn worn(&self) -> MutexGuard<'_, Worn> {
-        self.worn.lock().unwrap_or_else(PoisonError::into_inner)
-    }
     /// What it weighs, kg, and which share of the voids it fills if it lies on a tread.
     pub fn rides(&self) -> [f64; 2] {
-        let mut worn = self.worn();
-        let tread = &self.cut.tread;
-        let deep: f64 = tread.iter().map(|i| f64::from(worn.coat.deep(*i))).sum();
-        let voids = 1e-3 * f64::from(VOIDS) * tread.len() as f64;
-        [worn.coat.load().kg, (deep / voids.max(1e-9)).min(1.)]
+        self.rides
     }
-    /// Look at it, unless the world is at it just now and `wait` is false.
-    pub fn see(&self, wait: bool, look: impl FnOnce(&Coat)) {
-        if wait {
-            return look(&self.worn().coat);
+
+    fn update(&mut self, coat: &mut Coat) {
+        self.snapshot = self.snapshot.next(coat);
+        let tread = &self.cut.tread;
+        let deep: f64 = tread.iter().map(|i| f64::from(coat.deep(*i))).sum();
+        let voids = 1e-3 * f64::from(VOIDS) * tread.len() as f64;
+        self.rides = [coat.load().kg, (deep / voids.max(1e-9)).min(1.)];
+    }
+
+    pub fn sample(&self, from: Option<&(Parts, f32)>, part: usize) -> Sample {
+        if let Some((parts, t)) = from
+            && let Some(Some(old)) = parts.get(part)
+            && Arc::ptr_eq(&self.layer, &old.layer)
+        {
+            return old.snapshot.towards(&self.snapshot, *t);
         }
-        match self.worn.try_lock() {
-            Ok(worn) => look(&worn.coat),
-            Err(TryLockError::Poisoned(worn)) => look(&worn.into_inner().coat),
-            Err(TryLockError::WouldBlock) => {}
-        }
+        self.snapshot.sample()
     }
 }
+
+pub type Parts = Arc<[Option<Arc<Coated>>]>;
 
 struct Dress {
     card: &'static Card,
     placed: u64,
     /// One for each part, where that has a surface.
-    coats: Arc<[Option<Arc<Coated>>]>,
+    coats: Parts,
+    worn: Vec<Option<Worn>>,
 }
 /// All coats of a world.
 #[derive(Default)]
@@ -255,24 +262,36 @@ impl Wardrobe {
             let i = self.fits(craft, &cuts);
             let dress = &mut self.dresses[i];
             let moved = std::mem::replace(&mut dress.placed, craft.placed) != craft.placed;
-            for (part, coated) in dress.coats.iter().enumerate() {
-                let (Some(coated), Some(dt)) = (coated, dt) else {
-                    continue;
-                };
-                let (at, turn) = craft.place(part);
-                let mut worn = coated.worn();
+            for (part, worn) in dress.worn.iter_mut().enumerate() {
+                let Some(worn) = worn else { continue };
                 if moved {
                     worn.moved();
                 }
-                let base = *worn.coat.base();
-                worn.coat.tune(&base, habits);
-                world.wear(&mut worn, at, turn, dt);
+                if let Some(dt) = dt {
+                    let (at, turn) = craft.place(part);
+                    let base = *worn.coat.base();
+                    worn.coat.tune(&base, habits);
+                    world.wear(worn, at, turn, dt);
+                }
+                let Some(old) = &dress.coats[part] else {
+                    continue;
+                };
+                if moved || !old.snapshot.current(&worn.coat) {
+                    let part = Arc::make_mut(&mut dress.coats)[part]
+                        .as_mut()
+                        .expect("a coat");
+                    let coated = Arc::make_mut(part);
+                    if moved {
+                        coated.layer = Arc::new(());
+                    }
+                    coated.update(&mut worn.coat);
+                }
             }
             craft.coats = Some(dress.coats.clone());
         }
     }
     /// The cuts for what a craft has on. Laying a texture over a shape takes longer than a
-    /// tick, so without `wait` it has none at first, and later the old ones for a while.
+    /// tick. Never display the old cut over a shape that has already changed.
     fn cuts(&mut self, craft: &Shown, n: usize, wait: bool) -> Option<Cuts> {
         if let std::collections::hash_map::Entry::Vacant(slot) = self.ready.entry(n) {
             if !wait
@@ -302,13 +321,13 @@ impl Wardrobe {
             let (own, old) = (own.clone(), fitted.cuts.clone());
             fitted.making = Some((*stamp, thread::spawn(move || recut(&own, &old))));
         }
-        if let Some((stamp, made)) = fitted.making.take_if(|(_, m)| wait || m.is_finished()) {
+        if let Some((stamp, made)) = fitted.making.take_if(|(_, m)| wait || m.is_finished())
+            && let Ok(cuts) = made.join()
+        {
             fitted.stamp = Some(stamp);
-            if let Ok(cuts) = made.join() {
-                fitted.cuts = cuts;
-            }
+            fitted.cuts = cuts;
         }
-        Some(fitted.cuts.clone())
+        (fitted.stamp == Some(*stamp)).then(|| fitted.cuts.clone())
     }
     /// The place of a dress with a coat for each part that the craft shows now. Parts whose
     /// shape stays keep theirs.
@@ -333,33 +352,58 @@ impl Wardrobe {
             return i;
         }
         // Each part keeps its own, and then takes one of a part that is gone.
-        let mut old: Vec<Option<Arc<Coated>>> =
-            known.map_or(vec![], |i| self.dresses[i].coats.to_vec());
-        let suits = |c: &Option<Arc<Coated>>, part: usize| {
+        let mut old = known.map_or_else(Vec::new, |i| {
+            let dress = &mut self.dresses[i];
+            dress
+                .coats
+                .iter()
+                .cloned()
+                .zip(dress.worn.drain(..))
+                .map(|(coat, worn)| coat.zip(worn))
+                .collect()
+        });
+        let suits = |c: &Option<(Arc<Coated>, Worn)>, part: usize| {
             let both = c.as_ref().zip(cut(part));
-            both.is_some_and(|(c, cut)| Arc::ptr_eq(&c.cut, cut))
+            both.is_some_and(|((c, _), cut)| Arc::ptr_eq(&c.cut, cut))
         };
-        let mut own: Vec<Option<Arc<Coated>>> = (0..count)
+        let own: Vec<_> = (0..count)
             .map(|i| old.get_mut(i).filter(|c| suits(c, i))?.take())
             .collect();
-        let coats = own.iter_mut().enumerate().map(|(part, own)| {
-            let cut = cut(part)?;
-            if own.is_some() {
-                return own.take();
-            }
-            if let Some(gone) = old.iter_mut().find(|c| suits(c, part)) {
-                return gone.take();
-            }
-            let worn = Worn::new(Coat::new(cut.surface.clone(), cut.base));
-            Some(Arc::new(Coated {
-                cut: cut.clone(),
-                worn: Mutex::new(worn),
-            }))
-        });
+        let (coats, worn): (Vec<_>, Vec<_>) = own
+            .into_iter()
+            .enumerate()
+            .map(|(part, own)| {
+                let Some(cut) = cut(part) else {
+                    return (None, None);
+                };
+                if let Some((coat, worn)) = own {
+                    return (Some(coat), Some(worn));
+                }
+                if let Some((mut coat, mut worn)) = old
+                    .iter_mut()
+                    .find(|c| suits(c, part))
+                    .and_then(Option::take)
+                {
+                    // Its mud comes along, its old trajectory does not.
+                    Arc::make_mut(&mut coat).layer = Arc::new(());
+                    worn.moved();
+                    return (Some(coat), Some(worn));
+                }
+                let worn = Worn::new(Coat::new(cut.surface.clone(), cut.base));
+                let coat = Arc::new(Coated {
+                    cut: cut.clone(),
+                    layer: Arc::new(()),
+                    snapshot: Snapshot::default(),
+                    rides: [0.; 2],
+                });
+                (Some(coat), Some(worn))
+            })
+            .unzip();
         let dress = Dress {
             card: craft.card,
-            placed: craft.placed,
-            coats: coats.collect(),
+            placed: known.map_or(craft.placed, |i| self.dresses[i].placed),
+            coats: coats.into(),
+            worn,
         };
         match known {
             Some(i) => self.dresses[i] = dress,
@@ -408,6 +452,36 @@ mod tests {
         let second = coats(&craft);
         let kept = |i: usize| Arc::ptr_eq(first[i].as_ref().unwrap(), second[i].as_ref().unwrap());
         assert_eq!([0, 1, 2].map(kept), [true, false, false]);
+    }
+
+    #[test]
+    fn a_coat_moved_to_another_part_keeps_its_load_but_loses_its_history() {
+        let part = |shape| oxel_ground_render::Part {
+            key: 0,
+            shape,
+            at: Default::default(),
+            turn: [0., 0., 0., 1.],
+        };
+        let mut craft = Shown::new(&FLEET[0], Default::default());
+        let cuts = recut(&[block(0.2), block(0.002)], &[]);
+        let mut wardrobe = Wardrobe::default();
+        craft.parts = vec![part(0), part(1)];
+        let i = wardrobe.fits(&craft, &cuts);
+        let dress = &mut wardrobe.dresses[i];
+        let before = dress.coats.clone();
+        let coat = &mut dress.worn[0].as_mut().unwrap().coat;
+        coat.spread(oxel_coat::Stuff::Dirt, 2., 0.5, |_| true);
+        let now = Arc::make_mut(&mut dress.coats)[0].as_mut().unwrap();
+        Arc::make_mut(now).update(coat);
+        let clean = before[0].as_ref().unwrap();
+        assert_eq!(clean.rides(), [0.; 2]);
+        let kg = now.rides()[0];
+        assert!(kg > 0. && Arc::ptr_eq(&clean.layer, &now.layer));
+        craft.parts.swap(0, 1);
+        let i = wardrobe.fits(&craft, &cuts);
+        let moved = wardrobe.dresses[i].coats[1].as_ref().unwrap();
+        assert_eq!(kg, moved.rides()[0]);
+        assert!(!Arc::ptr_eq(&clean.layer, &moved.layer));
     }
 
     /// A lamp that goes on keeps its dirt, and nobody else gets it.

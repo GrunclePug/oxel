@@ -338,7 +338,9 @@ pub struct Shown {
     /// The dry ground below them and its normal.
     pub ground: Option<(Location, [f64; 3])>,
     /// What sticks to each part, or to the craft where it has none.
-    pub coats: Option<Arc<[Option<Arc<coats::Coated>>]>>,
+    pub coats: Option<coats::Parts>,
+    /// The other end and fraction of the same blend as the parts.
+    pub coat_from: Option<(coats::Parts, f32)>,
 }
 
 fn between(a: (Location, [f64; 4]), b: (Location, [f64; 4]), t: f64) -> (Location, [f64; 4]) {
@@ -375,6 +377,7 @@ impl Shown {
             blasts: vec![],
             ground: None,
             coats: None,
+            coat_from: None,
         }
     }
     /// Where a part is, or the craft where it has none.
@@ -409,6 +412,7 @@ impl Shown {
         {
             out.exhibit_from = Some((a.clone(), t as f32));
         }
+        out.coat_from = self.coats.as_ref().map(|parts| (parts.clone(), t as f32));
         (out.at, out.turn) = between((self.at, self.turn), (next.at, next.turn), t);
         if let (Some(a), Some(b)) = (&self.person, &next.person) {
             out.person = Some(a.blend(b, t));
