@@ -932,12 +932,17 @@ mod tests {
     /// geometry predicts, within 0.1 pixel, while the ground around it stays still.
     #[test]
     fn truck_moving_at_10_m_s_gives_geometric_motion() {
-        moving_actor(false, false);
-        moving_actor(true, false);
-        moving_actor(false, true);
+        moving_actor(false, None);
+        moving_actor(true, None);
+        moving_actor(false, Some(&things::kinds::ROCK_A));
     }
 
-    fn moving_actor(walker: bool, stone: bool) {
+    #[test]
+    fn a_broken_sign_plate_follows_the_last_drawing_of_the_whole() {
+        moving_actor(false, Some(&things::kinds::PARKING_SIGN));
+    }
+
+    fn moving_actor(walker: bool, prop: Option<&'static things::Kind>) {
         use oxel_ground::{Column, Domain, Mesh};
         use oxel_ground_render::{Settings, camera::Orbit, motion_known, offscreen};
 
@@ -1008,10 +1013,14 @@ mod tests {
         let mut person = Figure::new(&gpu).unwrap();
         person.restyle(&renderer.kit(&gpu)).unwrap();
         let mut props = Props::default();
-        let mut seen = if stone {
+        let mut seen = if let Some(kind) = prop {
             props.restyle(&renderer.kit(&gpu)).unwrap();
-            let rock = &things::kinds::ROCK_A;
-            let thing = things::Thing::new(rock, [0.; 2], 0.).scaled(1. / rock.body().wide);
+            let scale = if kind.frame.is_some() {
+                1.
+            } else {
+                1. / kind.body().wide
+            };
+            let thing = things::Thing::new(kind, [0.; 2], 0.).scaled(scale);
             Some(things::Things::lay(&world, &bodies, &[thing]).seen())
         } else {
             None
@@ -1022,11 +1031,35 @@ mod tests {
                 let start = &seen.stood[0];
                 seen.moved = [things::Moved {
                     which: 0,
-                    at: start.at.translated([x, 0., 0.]),
+                    at: start.at.translated([
+                        if start.kind.is_framed() { 2. * x } else { x },
+                        0.,
+                        0.,
+                    ]),
                     turn: start.turn,
                     bed: start.bed,
                 }]
                 .into();
+                if x > 0.
+                    && let Some(built) = start.kind.built()
+                {
+                    // The whole already moved this tick. The detached plate
+                    // must read its pose from the last picture instead.
+                    let plate = built.frame.members[1];
+                    let span = built.spans[1];
+                    let mut rod = things::Rod::new(plate.stuff, plate.section, span[1] - span[0]);
+                    rod.span = span;
+                    seen.apart = [things::Piece {
+                        which: 0,
+                        member: 1,
+                        slot: things::Slot::fixed(1),
+                        rod: rod.into(),
+                        at: start.at.translated([x, 0., 0.]),
+                        turn: start.turn,
+                        water: None,
+                    }]
+                    .into();
+                }
                 props.show(&gpu, Some(seen), 0., true);
             }
             let mut look = Look::new(
@@ -1065,7 +1098,7 @@ mod tests {
                     lens: &lens,
                     settings,
                 },
-                if stone {
+                if prop.is_some() {
                     &mut props
                 } else if walker {
                     &mut person
@@ -1138,7 +1171,7 @@ mod tests {
             "{matched}/{truck_px} reprojected colours, walker {walker}"
         );
         assert!(
-            truck_px > if walker || stone { 200 } else { 4000 },
+            truck_px > if walker || prop.is_some() { 200 } else { 4000 },
             "only {truck_px} moving pixels, walker {walker}"
         );
         assert!(

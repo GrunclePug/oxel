@@ -61,10 +61,16 @@ fn every_surface_has_motion_and_a_picture_test() {
             "leaves_follow_the_previous",
         ),
         (
-            "model model_glass figure figure_hair thing thing_part",
-            "model_gbuf model_motion figure_gbuf figure_hair_gbuf thing_gbuf",
+            "model model_glass figure figure_hair",
+            "model_gbuf model_motion figure_gbuf figure_hair_gbuf",
             stage,
             "truck_moving_at_10",
+        ),
+        (
+            "thing thing_part",
+            "thing_gbuf",
+            stage,
+            "a_broken_sign_plate",
         ),
         (
             "coat",
