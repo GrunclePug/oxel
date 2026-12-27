@@ -375,6 +375,7 @@ impl Sky {
             t_fall,
             breeze: self.near.rough.breeze(self.near.speed(0)),
         };
+        self.ground.gravity = self.near.gravity;
         let crossed = self.ground.step(&down, &low, dt);
         self.surface = crossed.surface;
         if !airless {

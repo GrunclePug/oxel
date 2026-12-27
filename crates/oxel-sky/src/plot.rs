@@ -167,6 +167,7 @@ impl Plot {
             t_fall: page.t_fall,
             breeze: self.lie.rough.breeze(page.speed),
         };
+        self.ground.gravity = air.gravity;
         let crossed = self.ground.step(&down, &low, page.seconds());
         self.surface = crossed.surface;
         crossed
@@ -176,8 +177,11 @@ impl Plot {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ground::{Matter, Slab, Soil, ZERO};
     use crate::{Planet, Site, Sky, Spell};
+    use crate::{
+        ground::{Matter, Slab, Soil, ZERO},
+        planet::STANDARD_GRAVITY,
+    };
 
     fn snow(kg: f64, celsius: f64) -> Ground {
         let mut slabs = Ground::soil(8, 0.02, 1.6, Soil::new(1.3e6, 0.9), 100., ZERO - 0.5).slabs;
@@ -257,5 +261,26 @@ mod tests {
             // The night before the last snow is long over: few pages, few steps.
             assert!(steps < 1200, "{steps} pages");
         }
+    }
+
+    /// Snow below other snow settles, and less where that weighs less.
+    #[test]
+    fn snow_lies_looser_on_the_moon() {
+        let after = |gravity: f64| {
+            let mut ground = snow(150., -8.);
+            ground.gravity = gravity;
+            ground.slabs.insert(0, ground.slabs[0]);
+            for _ in 0..10 * 24 {
+                ground.step(&Down::default(), &Lowest::NONE, 3600.);
+            }
+            ground.pack()
+        };
+        let ((weighs, earth), (same, moon)) = (after(STANDARD_GRAVITY), after(1.62));
+        assert!(
+            (weighs - same).abs() < 1e-6 * weighs,
+            "{weighs} {same} kg/m2"
+        );
+        // `oxel-soil` still gives each slab the weight that it has of itself on Earth.
+        assert!(moon > 1.005 * earth, "{moon} against {earth} m");
     }
 }

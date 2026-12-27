@@ -3,6 +3,9 @@ use crate::air::{Grey, Heat, Upper};
 use crate::gas::{self, Mix};
 use std::f64::consts::TAU;
 
+/// One g by definition, m/s2. Tables of falling rain and the like were measured under it.
+pub const STANDARD_GRAVITY: f64 = 9.80665;
+
 /// Where a planet stands: tilt and place on its orbit give the height of the sun.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Orbit {
@@ -140,7 +143,7 @@ impl Planet {
         }));
         n.push((120e3, 360.));
         Self {
-            gravity: 9.80665,
+            gravity: STANDARD_GRAVITY,
             radius: 6_356_766.,
             orbit: EARTH,
             air: Some(Cover {

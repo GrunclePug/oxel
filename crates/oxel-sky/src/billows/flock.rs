@@ -12,7 +12,7 @@ const CLIMBS: f64 = 1500.;
 /// Weather that differs by so much has other clouds, not later ones: share of the sky,
 /// m of their base and of their tops, and K at the ground. Air that is half cold and half
 /// warm would be full of drops.
-const OTHER: [f64; 4] = [0.2, 350., 1500., 5.];
+const OTHER: [f64; 5] = [0.2, 350., 1500., 5., 0.5];
 /// Of the time that has passed at most so much is lived through at once, s. A sky in a
 /// hurry skips the rest, and its clouds are only as old as they need to be. The air at
 /// large does not skip it, or it would stay behind the weather, but it never becomes that
@@ -27,10 +27,17 @@ const GUSTS: f64 = 4.;
 
 /// What tells one sky from another.
 #[derive(Clone, Copy, Debug)]
-pub struct Kind([f64; 4]);
+pub struct Kind([f64; 5]);
 impl Kind {
     pub fn of(order: &Order, habit: &Habit) -> Self {
-        Self([order.cover, order.base, order.reach(habit), order.t])
+        let Order {
+            cover,
+            base,
+            t,
+            gravity,
+            ..
+        } = *order;
+        Self([cover, base, order.reach(habit), t, gravity])
     }
     /// Whether these have other clouds, and not only later ones.
     pub fn differs(&self, from: &Self) -> bool {
@@ -217,6 +224,7 @@ impl Lives {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pattern::{OCTAVES, Pattern};
 
     const SMALL: Shape = Shape {
         side: 64,
@@ -353,6 +361,66 @@ mod tests {
         assert!(
             once > 0. && (often / once - 1.).abs() < 0.05,
             "{once} {often}"
+        );
+    }
+
+    /// Rain of showers comes down where the weather has it, or a player would stand in the
+    /// rain under a blue sky.
+    #[test]
+    fn showers_fall_where_the_weather_has_them() {
+        let (cover, wide) = (0.6, SMALL.width());
+        let pattern = Pattern::default();
+        let order = Order {
+            cover,
+            rain: 4. / 3600.,
+            showers: 1.,
+            // As the pattern stands still here. Wind at the ground is slower than aloft.
+            drift: [0.; 2],
+            ground: [-3., 0.],
+            ..Order::default()
+        };
+        // As many places as there are cells in a map four times as coarse.
+        let side = SMALL.side / 4;
+        let falls = |begin: f64, i: usize| {
+            let at = [i % side, i / side].map(|c| begin + (c as f64 + 0.5) / side as f64 * wide);
+            pattern.falls(at, OCTAVES - 2, cover, 1.) > 0.5
+        };
+        // Where it rains on a part of the land.
+        let mut begins = (0..400).map(|k| 7e3 * f64::from(k)).filter(|b| {
+            let wet = (0..side * side).filter(|i| falls(*b, *i)).count() as f64;
+            (0.15..0.35).contains(&(wet / (side * side) as f64))
+        });
+        let begin = begins.next().expect("a shower somewhere");
+        let moist = |at: [f64; 2]| pattern.favours(at.map(|v| begin + v), cover, 1.).tanh();
+        // 0 below a shower, 1 up to 800 m beside one, 2 far away from any.
+        let wet: Vec<bool> = (0..side * side).map(|i| falls(begin, i)).collect();
+        let near = |i: usize| {
+            let [x, y] = [i % side, i / side];
+            let reach = |c: usize| c.saturating_sub(2)..(c + 3).min(side);
+            reach(y).any(|y| reach(x).any(|x| wet[y * side + x]))
+        };
+        let kind = |i: usize| if wet[i] { 0 } else { 2 - usize::from(near(i)) };
+        let kinds: Vec<usize> = (0..side * side).map(kind).collect();
+        let mut flock = Flock::new(SMALL, 4);
+        let mut rain = Vec::new();
+        let mut all = [0f64; 3];
+        let mut count = [0f64; 3];
+        for _ in 0..20 {
+            flock.live(60., &order, &Habit::default(), moist, &[], |air| {
+                air.rains(&mut rain);
+            });
+            let n = SMALL.side;
+            for (i, r) in rain[3 * n * n..4 * n * n].iter().enumerate() {
+                let kind = kinds[i / n / 4 * side + i % n / 4];
+                all[kind] += f64::from(*r);
+                count[kind] += 1.;
+            }
+        }
+        let [below, beside, far] = [0, 1, 2].map(|k| all[k] / count[k]);
+        let found = format!("{below} below showers, {beside} beside and {far} far from them");
+        assert!(
+            count[2] > 0. && below > 1.5 * beside && below > 6. * far,
+            "{found}"
         );
     }
 }

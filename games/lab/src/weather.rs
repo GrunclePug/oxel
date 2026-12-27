@@ -75,6 +75,9 @@ params! {
     pub struct Tuning {
         /// Share of the sky that they cover on a dry day by hand.
         pub cover: f64 = 0.25, "cover by hand" [0.0..=0.95, unit::PERCENT, 0.05];
+        /// Share of the rain by hand that comes in showers, out of single clouds with sun
+        /// and a rainbow between them.
+        pub showers: f64 = 0., "showers by hand" [0.0..=1., unit::PERCENT, 0.05];
         /// Of the weather by hand, over the lowest land.
         pub base: f64 = 1000., "base by hand" [200.0..=4e3, "m", 50.];
         /// How they grow.
@@ -183,9 +186,10 @@ pub fn blow(clouds: &Clouds, blast: &Blast) -> Blow {
     let warmth = plume.gamma / (plume.gamma - 1.).max(0.1) * plume.r;
     let heat = plume.flow * warmth * (plume.t0 - AIR).max(0.);
     let force = way.map(|w| w * plume.force);
-    // It has slowed down and drawn in air by here.
-    let wide = 20. * plume.exit;
-    let at = from.translated(way.map(|w| w * wide));
+    // By here it has the pressure of the air. A jet gets wider by 0.15 m each metre.
+    let far = 20. * plume.exit;
+    let at = from.translated(way.map(|w| w * far));
+    let wide = plume.exit + 0.15 * far;
     clouds.blow(at, force, wide, [heat, VAPOUR * plume.flow])
 }
 /// The clouds of weather that somebody set by hand, under the sun of the map, which lies
@@ -198,9 +202,14 @@ pub fn by_hand(
     time: f64,
 ) -> Skylight {
     clouds.base = tuned.base;
-    if clouds.cover < 1. {
-        clouds.cover = tuned.cover;
-    }
+    clouds.showers = tuned.showers;
+    // It takes some clouds to rain.
+    let cover = tuned.cover.max(0.4);
+    clouds.cover = if clouds.cover < 1. {
+        tuned.cover
+    } else {
+        1. + (cover - 1.) * tuned.showers
+    };
     Skylight {
         day: None,
         clouds: clouds.over_land_at(&climate.site()),

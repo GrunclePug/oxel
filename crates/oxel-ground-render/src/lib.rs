@@ -863,7 +863,7 @@ impl Renderer {
         let mut new = self.deck.is_none();
         let deck = self.deck.get_or_insert_with(|| deck::Deck::new(gpu));
         if new {
-            self.tables.clouds = deck.view();
+            self.tables.clouds = deck.views();
         }
         let sun = day.map_or(self.survey.sun.as_dvec3().to_array(), |d| d.sun);
         deck.update(gpu, sky, sun, wait);
@@ -984,7 +984,8 @@ impl Renderer {
         let over = self.deck.as_ref().map_or_else(Default::default, |d| d.over);
         let moving = self.moving.as_ref().and_then(|m| m.light);
         let mut light = moving.unwrap_or_else(|| daylight::conditions(&self.survey, over));
-        light.extinction += falls::dims(&s.settings.falling) as f32;
+        let dims = falls::dims(&s.settings.falling);
+        light.extinction += dims as f32;
         let mut gains = exposure::gains(&light, self.open, &s.settings.picture.finish);
         if let Some(globe) = &s.globe {
             gains = exposure::aloft(
@@ -1047,6 +1048,7 @@ impl Renderer {
                 &mut frame,
                 lens.anchor.translated(lens.eye.as_dvec3().to_array()),
                 aloft,
+                dims,
             );
         }
         let dip = Dip::new(lens, s.mesh, s.wakes, s.churns, s.swell, lag);
@@ -1519,7 +1521,7 @@ impl Renderer {
             p.set_pipeline(&look.water);
             seen(&mut p);
             self.planet.over(&mut p, &look.globe);
-            // Somebody up there has them before the land.
+            // Somebody up there has them before the land, and whoever sees rain far away.
             if billows.is_some_and(|deck| eye.local[1] > deck.lowest() - deck::NEAR) {
                 drop(p);
                 p = pass(

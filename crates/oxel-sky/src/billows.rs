@@ -19,14 +19,18 @@ mod order;
 mod press;
 mod shape;
 mod shine;
+mod wakes;
 
 pub use flock::{Flock, Gust, Kind};
 pub use order::{Habit, Order};
 pub use shape::Shape;
+pub use wakes::{Around, Puff, Wakes};
 
-use crate::ground::{FUSION, SUBLIME, saturated};
+use crate::{
+    ground::{FUSION, SUBLIME, saturated},
+    planet::STANDARD_GRAVITY,
+};
 use carry::Flows;
-use oxel_systems::GRAVITY;
 use press::Press;
 use rayon::prelude::*;
 
@@ -63,16 +67,21 @@ const SEEN: f32 = 7e-3;
 const GROWS_FROM: f32 = 5e-4;
 const GROWS: f32 = 1e-3;
 const GATHERS: f32 = 2.2;
+/// No shower grows over land that is so dry, see [`Billows::moist`]. The weather at large
+/// says where showers are, and rain from anywhere else would fall out of its blue sky.
+const DRY: f32 = 0.2;
 /// A cloud top loses this much heat to the sky, W/m2, within so much water, m2/kg
 /// (Stevens and others 2005).
 const TOP_LOSES: f32 = 70.;
 const HIDES: f32 = 85.;
 
 /// What the weather at large does to the box, by level from the ground up.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Drive {
     /// At the ground, Pa.
     pub pressure: f64,
+    /// That of the planet, m/s2.
+    pub gravity: f64,
     /// Means towards which the air goes: potential temperature, K, water, kg/kg, and
     /// wind against the box, m/s.
     pub heat: Vec<f64>,
@@ -81,6 +90,8 @@ pub struct Drive {
     /// How much more water there may be in a moist part of the land and less in a dry
     /// one, as a share, see [`Billows::moist`].
     pub swing: Vec<f64>,
+    /// How much of the rain falls in showers, 0 to 1. Those keep to the moist parts.
+    pub showers: f64,
     /// In so many seconds. Never with infinity.
     pub renews: f64,
     /// Heat, K m/s, and vapour, m/s, from the ground.
@@ -95,6 +106,28 @@ pub struct Drive {
     pub gains: Vec<[f64; 2]>,
     /// Whether tops of clouds lose heat to the sky.
     pub shines: bool,
+}
+
+impl Default for Drive {
+    fn default() -> Self {
+        Self {
+            pressure: 0.,
+            gravity: STANDARD_GRAVITY,
+            heat: Vec::new(),
+            water: Vec::new(),
+            wind: Vec::new(),
+            swing: Vec::new(),
+            showers: 0.,
+            renews: 0.,
+            warms: 0.,
+            wets: 0.,
+            drag: 0.,
+            ground: [0.; 2],
+            sinks: Vec::new(),
+            gains: Vec::new(),
+            shines: false,
+        }
+    }
 }
 
 /// Something that blows on the air: the exhaust of an engine, a rotor, a burst.
@@ -139,12 +172,12 @@ impl Still {
         self.density * self.thick
     }
     /// Weather of another potential temperature, K. The air weighs as much as before.
-    fn warm(&mut self, heat: f64) {
+    fn warm(&mut self, heat: f64, gravity: f64) {
         let t = heat * f64::from(self.exner);
         self.t = t as f32;
         self.full = saturated(t, 100. * f64::from(self.pressure)) as f32;
         self.steep = (VAPORISE / (GAS_VAPOUR * t * t)) as f32;
-        self.lifts = (GRAVITY / heat) as f32;
+        self.lifts = (gravity / heat) as f32;
     }
     /// Drops in air of some heat and water (Sommeria and Deardorff 1977).
     fn drops(&self, heat: f32, water: f32) -> f32 {
@@ -216,7 +249,7 @@ impl Billows {
         let mut below = 0.;
         for k in 0..levels {
             let heat = drive.heat[k] * (1. + 0.608 * drive.water[k]);
-            exner -= GRAVITY * (middles[k] - below) / (CP * heat);
+            exner -= drive.gravity * (middles[k] - below) / (CP * heat);
             below = middles[k];
             let pressure = SEA_LEVEL * exner.powf(CP / GAS);
             let mut level = Still {
@@ -230,7 +263,7 @@ impl Billows {
                 thick: (shape.height(k as f64 + 1.) - shape.height(k as f64)) as f32,
                 lifts: 0.,
             };
-            level.warm(drive.heat[k]);
+            level.warm(drive.heat[k], drive.gravity);
             still.push(level);
         }
         let density: Vec<f64> = still.iter().map(|s| f64::from(s.density)).collect();
@@ -294,7 +327,7 @@ impl Billows {
     pub fn drive(&mut self, drive: Drive) {
         assert!(drive.heat.len() == self.shape.levels && drive.water.len() == self.shape.levels);
         let warmer = self.still.iter_mut().zip(&drive.heat);
-        warmer.for_each(|(still, heat)| still.warm(*heat));
+        warmer.for_each(|(still, heat)| still.warm(*heat, drive.gravity));
         self.drive = drive;
     }
     /// Where the land below has more moisture to give, 1, and where less, -1: one
@@ -525,14 +558,17 @@ impl Billows {
     fn fall(&mut self, dt: f32) {
         let area = self.shape.side * self.shape.side;
         let ground = self.still[0].density;
+        // Large drops fall as the root of gravity, and so gather more on their way.
+        let faster = (self.drive.gravity / STANDARD_GRAVITY).sqrt() as f32;
         self.falls.fill(0.);
         self.over.fill(0.);
-        let shines = self.drive.shines;
+        let (shines, showers) = (self.drive.shines, self.drive.showers as f32);
         for (level, still) in self.air.chunks_mut(area).zip(&self.still).rev() {
             let mass = still.mass();
             let thin = (ground / still.density).sqrt();
             let sky = dt * TOP_LOSES / (mass * CP as f32 * still.exner);
-            for ((cell, falls), over) in level.iter_mut().zip(&mut self.falls).zip(&mut self.over) {
+            let columns = self.falls.iter_mut().zip(&mut self.over).zip(&self.moist);
+            for (cell, ((falls, over), moist)) in level.iter_mut().zip(columns) {
                 let drops = still.drops(cell[HEAT], cell[WATER]);
                 cell[DROPS] = drops;
                 if drops <= 0. && cell[RAIN] <= 0. && *falls <= 0. {
@@ -546,10 +582,11 @@ impl Billows {
                 }
                 let mut rain = cell[RAIN];
                 // What turns to rain, and back where the air is dry.
-                let mut turns = dt * GROWS * (drops - GROWS_FROM).max(0.);
+                let mut turns = GROWS * (drops - GROWS_FROM).max(0.);
                 if rain > 1e-9 {
-                    turns += dt * GATHERS * drops * rain.powf(0.875);
+                    turns += GATHERS * faster * drops * rain.powf(0.875);
                 }
+                turns *= dt * (1. - showers * (-moist / DRY).clamp(0., 1.));
                 turns = turns.min(drops);
                 if drops <= 0. && rain > 1e-9 {
                     let wet = still.density * rain;
@@ -557,7 +594,7 @@ impl Billows {
                     let full = still.full * (1. + still.steep * (t - still.t)).max(0.1);
                     let dry = (1. - cell[WATER] / full).max(0.);
                     // Klemp and Wilhelmson 1978, in g/cm3 and hPa.
-                    let airs = 1.6 + 124.9 * (1e-3 * wet).powf(0.2046);
+                    let airs = 1.6 + 124.9 * faster.sqrt() * (1e-3 * wet).powf(0.2046);
                     let rate = dry * airs * (1e-3 * wet).powf(0.525)
                         / ((5.4e5 + 2.55e6 / (still.pressure * full)) * still.density * 1e-3);
                     turns = -(dt * rate).min(rain);
@@ -569,7 +606,7 @@ impl Billows {
                 // It falls into the next level, however long the step is.
                 let wet = still.density * rain;
                 let speed = if wet > 1e-9 {
-                    36.34 * (1e-3 * wet).powf(0.1364) * thin
+                    36.34 * faster * (1e-3 * wet).powf(0.1364) * thin
                 } else {
                     0.
                 };

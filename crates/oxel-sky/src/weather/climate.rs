@@ -8,7 +8,7 @@ use std::f64::consts::TAU;
 pub const SEA_FREEZE: f64 = 271.35;
 
 /// Turns kg/m2 into shares of 1e5 Pa of the air of Earth, m2/kg.
-pub const BAR: f64 = oxel_systems::GRAVITY / 1e5;
+pub const BAR: f64 = crate::planet::STANDARD_GRAVITY / 1e5;
 
 /// The numbers a planet needs for its weather.
 #[derive(Clone, Debug, PartialEq)]

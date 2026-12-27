@@ -110,6 +110,10 @@ The files `earth-*.f32` are not measured. They are mid-season states of the Eart
 | van Leer; Easter | 1977, 1993 | Wind carries without loss | Textbook form |
 | Stevens and others, first DYCOMS-II case | 2005 | Heat that cloud tops send to the sky: 70 W/m2, 85 m2/kg | Second hand |
 | Priestley and Taylor | 1972 | Vapour from wet land by its warmth | Textbook form |
+| Fischer and others, Mixing in Inland and Coastal Waters | 1979 | How fast a round jet takes in the air around it | Textbook form |
+| Hoult and Weil, Turbulent plume in a laminar cross flow | 1972 | The same for exhaust that the wind bends, 0.6 across and 0.11 along it | Second hand |
+| Schumann, On conditions for contrail formation from aircraft exhausts | 1996 | How cold it has to be for a trail | Second hand |
+| Marshall and Palmer, The distribution of raindrops with size | 1948 | Drops of each size, and so how much light rain takes | Textbook form |
 
 ## Looked at and not used
 

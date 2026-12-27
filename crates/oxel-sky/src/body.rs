@@ -178,6 +178,7 @@ pub fn falling(a: &Air, gravity: f64, d: f64, density: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::planet::STANDARD_GRAVITY;
 
     #[test]
     fn a_side_along_the_wind_feels_no_step_when_it_turns_a_hair() {
@@ -192,5 +193,18 @@ mod tests {
             let step = press(1e-4) - press(-1e-4);
             assert!(step.abs() < 1e-3, "{step} at Mach {mach}");
         }
+    }
+
+    /// Large drops fall as the root of gravity, the finest in proportion to it (Stokes).
+    #[test]
+    fn drops_fall_slower_on_the_moon() {
+        let share = 1.62 / STANDARD_GRAVITY;
+        let slower = |d: f64| {
+            let falls = |g: f64| falling(&Air::default(), g, d, 1000.);
+            falls(1.62) / falls(STANDARD_GRAVITY)
+        };
+        let [mist, hail] = [1e-5, 2e-2].map(slower);
+        assert!((mist / share - 1.).abs() < 0.02, "{mist}");
+        assert!((hail / share.sqrt() - 1.).abs() < 0.05, "{hail}");
     }
 }

@@ -132,11 +132,13 @@ impl Pattern {
     }
 
     /// How much more cloud than usual there is around such a place, in deviations from
-    /// what just makes one. Only waves of a km and more count.
-    pub(crate) fn favours(&self, within: [f64; 2], cover: f64) -> f64 {
+    /// what just makes one, or with `showers` from what just makes rain. Only waves of a
+    /// km and more count.
+    pub(crate) fn favours(&self, within: [f64; 2], cover: f64, showers: f64) -> f64 {
         let place = [0, 1].map(|k| within[k] + self.moved[k]);
         let (n, _) = self.read(place, BROAD);
-        n - quantile(1. - cover.clamp(LEAST, 1. - LEAST))
+        let edge = |cover: f64| quantile(1. - cover.clamp(LEAST, 1. - LEAST));
+        n - (1. - showers) * edge(cover) - showers * edge(cover.min(WET))
     }
 
     /// What falls on a place over the mean of the cell, 0 or more, where so much of it

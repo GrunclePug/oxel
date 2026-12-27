@@ -59,7 +59,7 @@ pub struct Clouds {
     pub base: f64,
     /// As a mean over the land, kg/(m2 s), and how much of it falls in showers.
     rain: f64,
-    showers: f64,
+    pub showers: f64,
     spots: [Light; 2],
     /// m/s to the east and north.
     drifts: [f64; 2],
@@ -113,13 +113,16 @@ impl Clouds {
         Order {
             cover: self.cover,
             base: self.base,
+            showers: self.showers,
             ..self.order
         }
     }
     /// Whether the land around a place of [`Self::within`] has more moisture for them, 1,
     /// or less, -1.
     pub fn moist(&self, within: [f64; 2]) -> f64 {
-        self.pattern.favours(within, self.cover).tanh()
+        self.pattern
+            .favours(within, self.cover, self.showers)
+            .tanh()
     }
     /// Something that blows at a place of the map with a force in its axes, N, and brings
     /// heat, W, and vapour, kg/s. `wide` is how far around it works, m.
@@ -327,6 +330,7 @@ impl Outlook {
                 drift: spell.wind,
                 ground: moment.u[1],
                 sunlight: moment.light.level(),
+                gravity: a.gravity,
             },
             pattern: from.part(to, s),
             cover: spell.cloud,

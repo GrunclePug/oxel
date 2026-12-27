@@ -2,9 +2,10 @@
 //! stirred below their base, less firm than a cloud that rises in it, and under a
 //! lid of warm dry air (as sounded in Siebesma and others 2003 for heaps, and in
 //! Stevens and others 2005 for a closed layer).
-use super::{CP, Drive, GAS, SEA_LEVEL, Shape, VAPORISE, saturated};
+use super::{Around, CP, Drive, GAS, SEA_LEVEL, Shape, VAPORISE, saturated};
+use crate::planet::STANDARD_GRAVITY;
 use oxel_systems::{
-    GRAVITY, params,
+    params,
     params::{Unit, unit},
 };
 
@@ -30,6 +31,8 @@ pub struct Order {
     pub ground: [f64; 2],
     /// Sunlight on level ground, W/m2.
     pub sunlight: f64,
+    /// That of the planet, m/s2.
+    pub gravity: f64,
 }
 impl Default for Order {
     /// Noon of a fair day.
@@ -45,6 +48,7 @@ impl Default for Order {
             drift: [8., 0.],
             ground: [5., 0.],
             sunlight: 700.,
+            gravity: STANDARD_GRAVITY,
         }
     }
 }
@@ -150,6 +154,33 @@ impl Order {
         let wet = mix(layer, mix(habit.light, habit.strong, rain), self.showers);
         self.base + mix(dry, wet.max(dry), ease(rain, 0., 0.1))
     }
+    /// The air between the clouds at a height, m, up to where planes fly.
+    pub fn around(&self, habit: &Habit, z: f64) -> Around {
+        // Cooler with each m by so much, and no colder than this (ISO 2533, 1975).
+        const COOLER: f64 = 0.0065 / STANDARD_GRAVITY;
+        const COLDEST: f64 = 216.65;
+        let dry = self.gravity / CP;
+        let cooler = COOLER * self.gravity;
+        let over = (z - self.base).max(0.) / (self.reach(habit) - self.base);
+        let free = self.t - dry * z.min(self.base) - cooler * (z - self.base).max(0.);
+        let t = free.max(COLDEST);
+        // The same water in all of the stirred air.
+        let below = habit.moist * (0.5 + 0.5 * (z / self.base).min(1.));
+        Around {
+            t,
+            pressure: self.pressure * (-self.gravity * z / (GAS * 0.5 * (self.t + t))).exp(),
+            humid: mix(below, habit.drier, over.min(1.)),
+            firm: if over <= 0. {
+                0.
+            } else if free > COLDEST {
+                dry - cooler
+            } else {
+                dry
+            },
+            stirs: if over < 1. { 1e-3 } else { 1e-4 },
+            gravity: self.gravity,
+        }
+    }
     /// The air in which such clouds grow. `wetter` is how much more water it gets
     /// than it says, as a share, so that as much of the sky is covered as the weather
     /// has it.
@@ -163,7 +194,7 @@ impl Order {
         let pressed = |exner: f64| SEA_LEVEL * exner.powf(CP / GAS);
         // Air that rises from the ground is just full of vapour at the base.
         let ground = (self.pressure / SEA_LEVEL).powf(GAS / CP);
-        let at_base = ground - GRAVITY * base / (CP * stirred);
+        let at_base = ground - self.gravity * base / (CP * stirred);
         let water = saturated(stirred * at_base, pressed(at_base));
         let holds = mix(
             habit.holds,
@@ -180,6 +211,8 @@ impl Order {
         let gives = habit.gives * self.sunlight;
         let mut drive = Drive {
             pressure: self.pressure,
+            gravity: self.gravity,
+            showers: self.showers,
             renews: habit.renews,
             ground: [0, 1].map(|k| -self.drift[k]),
             drag: 4e-3,
@@ -197,7 +230,7 @@ impl Order {
         // The last level of the clouds, and its potential temperature.
         let mut top = (base, stirred);
         for z in middles {
-            exner -= GRAVITY * (z - below) / (CP * heat);
+            exner -= self.gravity * (z - below) / (CP * heat);
             let pressure = pressed(exner);
             let over = ((z - base) / (reach - base)).max(0.);
             if z > base && z < reach {
@@ -226,7 +259,12 @@ impl Order {
             let within = 1. - ease(over, 0.8, 1.2);
             drive.heat.push(heat);
             drive.water.push(some.max(1e-6) * (1. + wetter * within));
-            let swing = if z <= base { habit.near } else { habit.aloft };
+            // Showers stay where the weather has them, or it would rain out of a blue sky.
+            let swing = if z <= base {
+                habit.near
+            } else {
+                habit.aloft * (1. + 1.5 * self.showers)
+            };
             drive
                 .swing
                 .push(swing * within * (1. - closed * (1. - habit.uneven)));

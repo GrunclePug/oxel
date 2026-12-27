@@ -6,7 +6,7 @@
 //! holds at any length: a second in front of the player, hours for ground that
 //! is caught up later. Measured: 1 against 300 s (`sky/snow-in-spring-near-and-far`)
 //! and 16 s against steps that grow to 3 hours with their age (`plot.rs`).
-use crate::air::SIGMA;
+use crate::{air::SIGMA, planet::STANDARD_GRAVITY};
 use oxel_soil::snow::{self, Snow};
 
 /// J/kg from ice to water.
@@ -304,6 +304,8 @@ pub struct Ground {
     /// Share of free evaporation that bare soil allows, 0 to 1. By itself it
     /// follows from the water in the top slab.
     pub wet: Option<f64>,
+    /// Snow weighs on the snow below it, m/s2.
+    pub gravity: f64,
 }
 
 /// Humidity of saturated air, kg/kg, over ice below 0 degrees C (Murray 1967).
@@ -332,6 +334,7 @@ impl Ground {
             snow_slabs: 3,
             albedo: 0.25,
             snow_albedo: WHITE,
+            gravity: STANDARD_GRAVITY,
             emits: 0.95,
             wet: None,
         }
@@ -732,7 +735,7 @@ impl Ground {
             };
             snow.rest_under(load, dt);
             s.depth = snow.depth;
-            load += oxel_systems::GRAVITY * s.mass();
+            load += self.gravity * s.mass();
         }
         let Some(wet) = wet else {
             // The next snow is new.

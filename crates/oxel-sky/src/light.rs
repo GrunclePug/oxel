@@ -200,7 +200,7 @@ mod tests {
     /// Visible light and ultraviolet together, as Lacis and Hansen 1974 have them.
     #[test]
     fn ozone_takes_visible_light_too() {
-        for x in [1., 3., 5.] {
+        for x in [1f64, 3., 5.] {
             let visible = 0.02118 * x / (1. + 0.042 * x + 0.000323 * x * x);
             let short = 1.082 * x / (1. + 138.6 * x).powf(0.805);
             let takes = 1. - ozone(x);

@@ -9,12 +9,13 @@ use crate::{
     meter::Meter,
     skylight::{Skylight, ease},
 };
+use bytemuck::{Pod, Zeroable};
 use glam::{Vec2, Vec3, Vec4};
 use half::f16;
 use oxel_ground::{
     Location,
     sky::{
-        billows::{Billows, Blow, Flock, Gust, Habit, Kind, Shape},
+        billows::{Billows, Flock, Gust, Habit, Kind, Shape, Wakes},
         outlook::Clouds,
     },
     systems::{params, params::unit},
@@ -41,14 +42,23 @@ const ELSEWHERE: f64 = 3.;
 const TURNS: f64 = 1.5e-4;
 /// Pushes that wait for the next state at most.
 const WAITING: usize = 1000;
+/// Puffs in a ball around them, for rays that pass by all of them.
+const GROUP: usize = 8;
+/// Water that shows as a trail, kg/m3.
+const TRAIL: f64 = 1e-6;
 /// Cells on each side of a cell of the map that tells how much of the sky is covered,
 /// and how far around somebody sees that, m.
 const COARSE: usize = 4;
 /// Air that takes more out of a ray looks no fuller, 1/m.
 const FULLEST: f32 = 0.0675;
+/// Air that rises or sinks faster than this makes no other shapes, m/s.
+const FASTEST: f32 = 3.;
 const AROUND: f64 = 2500.;
 /// A sky of which so much is covered is a closed one.
 const CLOSED: f64 = 0.95;
+/// Rain that takes this much out of a ray is as bright as its texture gets, 1/m. The
+/// texture has the root of it.
+const POURS: f32 = 6e-3;
 /// Share of the light over a high layer of clouds that gets through it, from all sides.
 const VEILED: f32 = 0.5;
 
@@ -78,6 +88,8 @@ params! {
         pub ragged: f32 = 1.4, "ragged" [0.0..=4., "", 0.05];
         /// How much small bulges stand out over ones twice as wide.
         pub finer: f32 = 0.55, "small bulges" [0.0..=1., "", 0.05];
+        /// Air that sinks draws the edges out to wisps instead of bulges.
+        pub wisps: f32 = 1., "wisps" [0.0..=1., unit::PERCENT, 0.05];
         /// How fast they get dense from the edge inwards.
         pub crisp: f32 = 3., "crisp" [0.5..=8., "", 0.1];
         /// How much of their thin edges is not shown.
@@ -160,8 +172,11 @@ struct Made {
     /// They have nothing to do with the ones before.
     new: bool,
     /// What takes light out of a ray around a cell, 1/m, optical depth towards the sun and
-    /// up, and whether there is a cloud nearby.
+    /// up, and 0 without a cloud nearby, else from 0.1 to 1 how fast the air sinks or rises.
     texels: Vec<[f16; 4]>,
+    /// The root of what rain takes out of a ray, over [`POURS`], and whether there is any.
+    rains: Vec<u8>,
+    rainy: bool,
     /// Optical depth towards the sun, once more.
     shade: Vec<f32>,
     /// Share of the sky that is covered.
@@ -179,6 +194,8 @@ struct Maker {
     up: Vec<f32>,
     near: Vec<f32>,
     soft: Vec<f32>,
+    rise: Vec<f32>,
+    rain: Vec<f32>,
 }
 impl Maker {
     fn new(shape: Shape) -> Self {
@@ -188,6 +205,8 @@ impl Maker {
             up: Vec::new(),
             near: Vec::new(),
             soft: Vec::new(),
+            rise: Vec::new(),
+            rain: Vec::new(),
         }
     }
     fn make(&mut self, wish: Wish) -> Made {
@@ -204,11 +223,15 @@ impl Maker {
             up,
             near,
             soft,
+            rise,
+            rain,
         } = self;
         let order = wish.clouds.order();
         let shade = &mut made.shade;
         let look = |air: &Billows| {
             air.thick(thick);
+            air.rises(rise);
+            air.rains(rain);
             air.shade(thick, wish.sun, false, shade);
             air.shade(thick, [0., 0., 1.], true, up);
         };
@@ -219,12 +242,21 @@ impl Maker {
         made.higher = order.higher();
         made.cover.clear();
         made.cover.extend(covers(&shape, thick));
-        let lights = made.shade.iter().zip(up.iter()).zip(near.iter());
-        let texel = |(thick, ((sun, sky), near)): (&f32, ((&f32, &f32), &f32))| {
-            [*thick, sun.min(6e4), sky.min(6e4), *near].map(f16::from_f32)
+        let Made { texels, shade, .. } = &mut made;
+        let texel = |i: usize| {
+            let how = if near[i] > 0. {
+                0.55 + 0.45 * (rise[i] / FASTEST).clamp(-1., 1.)
+            } else {
+                0.
+            };
+            [soft[i], shade[i].min(6e4), up[i].min(6e4), how].map(f16::from_f32)
         };
-        made.texels.clear();
-        made.texels.extend(soft.iter().zip(lights).map(texel));
+        texels.clear();
+        texels.extend((0..shape.cells()).map(texel));
+        made.rains.clear();
+        let root = |r: &f32| (255. * (r / POURS).min(1.).sqrt()).round() as u8;
+        made.rains.extend(rain.iter().map(root));
+        made.rainy = made.rains.iter().any(|r| *r > 0);
         made
     }
 }
@@ -344,7 +376,15 @@ fn covers(shape: &Shape, thick: &[f32]) -> Vec<f32> {
 }
 
 /// As many as `Frame::deck` has.
-pub(crate) const WORDS: usize = 12;
+pub(crate) const WORDS: usize = 13;
+
+/// What engines left in the air, as `Frame` has it.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub(crate) struct Trails {
+    groups: [Vec4; Wakes::MOST / GROUP],
+    puffs: [[Vec4; 2]; Wakes::MOST],
+}
 
 pub(crate) struct Deck {
     shape: Shape,
@@ -352,7 +392,7 @@ pub(crate) struct Deck {
     made: Receiver<Made>,
     /// Both ends of the way that the picture is on lie on the card.
     turns: Turns<Made>,
-    states: [Texture; 2],
+    states: [State; 2],
     /// The weather and the sun when somebody last asked for a state, and the time of the
     /// sky for which that sun was meant.
     kind: Option<Kind>,
@@ -360,9 +400,10 @@ pub(crate) struct Deck {
     /// The sun of the last picture, and how fast it went by the clock of the sky.
     sun: ([f64; 3], f64),
     course: [f64; 3],
-    /// What blew since then, from the beginning of the sky, and since when on the clock of
-    /// the pictures.
-    gusts: Vec<(f64, Gust)>,
+    /// What engines left behind them lately, and what of it has got as wide as a cell and
+    /// waits for the next state, from the beginning of the sky.
+    wakes: Wakes,
+    gusts: Vec<Gust>,
     /// Time of the last picture, and that of the sky.
     seen: f64,
     clocked: f64,
@@ -371,9 +412,15 @@ pub(crate) struct Deck {
     mixes: Mixes,
     /// For the shaders, and for which eye.
     now: Option<([Vec4; WORDS], Location)>,
+    trails: Trails,
     /// Share of the light they stop that is missing below them.
     holds: f64,
     pub over: Over,
+}
+/// The light in the air of the box, and its rain.
+struct State {
+    air: Texture,
+    rain: Texture,
 }
 struct Mixes {
     /// For all cells, for the first copy with fewer of them, and for the others.
@@ -381,9 +428,10 @@ struct Mixes {
     /// Between two states, and each copy from the one before.
     groups: Vec<BindGroup>,
     share: Buffer,
-    /// To write each copy, and to read them all.
+    /// To write each copy.
     copies: Vec<TextureView>,
-    view: TextureView,
+    /// To read the clouds with all copies, and the rain.
+    views: [TextureView; 2],
 }
 
 impl Deck {
@@ -402,8 +450,13 @@ impl Deck {
             }
         });
         let size = [shape.side, shape.side, shape.levels].map(|n| n as u32);
-        let states = ["Clouds before", "Clouds after"]
-            .map(|label| volume(&gpu.device, label, size, TextureUsages::COPY_DST, 1));
+        let states = ["Clouds before", "Clouds after"].map(|label| {
+            let one = |format| volume(&gpu.device, label, size, format, TextureUsages::COPY_DST, 1);
+            State {
+                air: one(TextureFormat::Rgba16Float),
+                rain: one(TextureFormat::R8Unorm),
+            }
+        });
         let mixes = Mixes::new(gpu, &states, size);
         Self {
             shape,
@@ -415,18 +468,21 @@ impl Deck {
             lit: ([0., 0., 1.], 0.),
             sun: ([0., 0., 1.], 0.),
             course: [0.; 3],
+            wakes: Wakes::default(),
             gusts: Vec::new(),
             seen: 0.,
             clocked: 0.,
             mixed: None,
             mixes,
             now: None,
+            trails: Zeroable::zeroed(),
             holds: 0.,
             over: Over::default(),
         }
     }
-    pub fn view(&self) -> TextureView {
-        self.mixes.view.clone()
+    /// Of the air with its light, and of its rain.
+    pub fn views(&self) -> [TextureView; 2] {
+        self.mixes.views.clone()
     }
 
     /// The clouds of a moment, and the sun towards `sun` in the axes of the picture.
@@ -482,65 +538,99 @@ impl Deck {
         let may = ELSEWHERE.to_radians() + TURNS * (clock - when).abs();
         self.kind.is_some() && near < may.min(3.).cos()
     }
-    /// Remembers what blows during this picture.
+    /// Engines blow during this picture, and what they left lives on.
     fn feel(&mut self, s: &Skylight, clock: f64) {
-        let lasts = (s.time - self.seen).clamp(0., 0.1);
-        self.seen = s.time;
-        // Nobody asks for later states while the sky stands still.
-        if clock <= self.clocked && self.clocked - clock < 1. {
-            return;
+        // All of the time between two pictures, also when one of them came late.
+        let lasts = (s.time - self.seen).clamp(0., 1.);
+        let passed = clock - self.clocked;
+        (self.seen, self.clocked) = (s.time, clock);
+        let order = s.clouds.order();
+        let around = |z: f64| order.around(&s.habit, z);
+        // Nothing happens while the sky stands still.
+        if passed > 0. {
+            self.wakes.feel(lasts, &s.blows, around);
         }
-        self.clocked = clock;
+        self.wakes.live(passed, around);
+        self.gusts.extend(self.wakes.spent(clock));
         let many = self.gusts.len().saturating_sub(WAITING);
         self.gusts.drain(..many);
-        let all = s.blows.len();
-        // Pictures that follow at once count as one.
-        let same = self.gusts.len().checked_sub(all).filter(|from| {
-            let same =
-                |((since, _), _): (&(f64, Gust), &Blow)| (0. ..0.2).contains(&(s.time - since));
-            self.gusts[*from..].iter().zip(&s.blows).all(same)
-        });
-        if let Some(from) = same {
-            for (_, gust) in &mut self.gusts[from..] {
-                gust.lasts += lasts;
+    }
+    /// The puffs around an eye, and the heights between which they are drops themselves.
+    fn trail(&mut self, eye: [f64; 2], [sine, cosine]: [f64; 2]) -> (usize, [f64; 2]) {
+        let mut heights = [f64::INFINITY, 0f64];
+        let mut count = 0;
+        for (into, puff) in self.trails.puffs.iter_mut().zip(self.wakes.puffs()) {
+            let [east, north] = [0, 1].map(|k| puff.at[k] - eye[k]);
+            // Back from where `Self::describe` goes.
+            let at = [
+                north * sine - east * cosine,
+                puff.at[2],
+                east * sine + north * cosine,
+            ];
+            let [x, high, z] = at.map(|v| v as f32);
+            let [cloud, clear] = puff.dries.map(|d| d as f32);
+            let linked = f32::from(u8::from(puff.linked));
+            *into = [
+                Vec4::new(x, high, z, puff.wide as f32),
+                Vec4::new(cloud, clear, linked, 0.),
+            ];
+            if puff.dries[1] < -TRAIL {
+                let wide = 2. * puff.wide;
+                heights = [
+                    heights[0].min((puff.at[2] - wide).max(0.)),
+                    heights[1].max(puff.at[2] + wide),
+                ];
             }
-            return;
+            count += 1;
         }
-        self.gusts.extend(s.blows.iter().map(|blow| {
-            let gust = Gust {
-                after: clock,
-                lasts,
-                blow: *blow,
-            };
-            (s.time, gust)
-        }));
+        let puffs = &self.trails.puffs[..count];
+        for (k, group) in puffs.chunks(GROUP).enumerate() {
+            // The first one of the next group is an end of the last one of this.
+            let all = &puffs[k * GROUP..(k * GROUP + group.len() + 1).min(count)];
+            let ends = all
+                .iter()
+                .fold([Vec3::INFINITY, Vec3::NEG_INFINITY], |ends, p| {
+                    [ends[0].min(p[0].truncate()), ends[1].max(p[0].truncate())]
+                });
+            let middle = 0.5 * (ends[0] + ends[1]);
+            let far = |p: &[Vec4; 2]| p[0].truncate().distance(middle) + 2.5 * p[0].w;
+            self.trails.groups[k] = middle.extend(all.iter().map(far).fold(0., f32::max));
+        }
+        (count, heights)
     }
     fn upload(&mut self, gpu: &Gpu, made: &Made) {
         let [n, levels] = [self.shape.side, self.shape.levels].map(|n| n as u32);
-        gpu.queue.write_texture(
-            self.states[1].as_image_copy(),
-            bytemuck::cast_slice(&made.texels),
-            TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(8 * n),
-                rows_per_image: Some(n),
-            },
-            Extent3d {
-                width: n,
-                height: n,
-                depth_or_array_layers: levels,
-            },
-        );
+        let write = |to: &Texture, what: &[u8], each: u32| {
+            gpu.queue.write_texture(
+                to.as_image_copy(),
+                what,
+                TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(each * n),
+                    rows_per_image: Some(n),
+                },
+                Extent3d {
+                    width: n,
+                    height: n,
+                    depth_or_array_layers: levels,
+                },
+            );
+        };
+        let state = &self.states[1];
+        write(&state.air, bytemuck::cast_slice(&made.texels), 8);
+        write(&state.rain, &made.rains, 1);
         self.mixes.bind(gpu, &self.states);
         self.mixed = None;
     }
     /// From where they stand to what the shaders and the light have to know.
     fn look(&mut self, s: &Skylight, eye: [f64; 2], clouds: &Clouds) {
-        let shape = &self.shape;
+        let shape = &{ self.shape };
         let high = s.eye.local[1];
         let [mut cover, mut depth, mut higher] = [0.; 3];
         let mut heights = [f64::INFINITY, 0f64];
+        let mut rainy = false;
         for (made, share) in self.shown() {
+            rainy |= made.rainy;
             let coarse = [0, 1].map(|k| eye[k] / (shape.cell * COARSE as f64) - 0.5);
             let side = shape.side / COARSE;
             cover += share * flat(&made.cover, side, coarse);
@@ -553,7 +643,9 @@ impl Deck {
                 ];
             }
         }
-        if heights[1] <= 0. {
+        let (puffs, trail) = self.trail(eye, clouds.north());
+        let all = [heights[0].min(trail[0]), heights[1].max(trail[1])];
+        if all[1] <= 0. {
             return;
         }
         let [cover, depth, higher] = [cover, depth, higher].map(|all| all * self.turns.left);
@@ -561,7 +653,11 @@ impl Deck {
         let cover = (cover / CLOSED).min(1.);
         let cover = cover + (1. - cover) * higher;
         // Whoever is above them has the whole sky.
-        let under = 1. - ease(high, heights);
+        let under = if heights[1] > 0. {
+            1. - ease(high, heights)
+        } else {
+            0.
+        };
         self.over = Over {
             cover: under * cover.clamp(0., 1.),
             lit: (-self.holds * depth).exp() * (1. - higher),
@@ -574,6 +670,7 @@ impl Deck {
         let grows = shape.grows - 1.;
         // Clouds turn over slowly while they drift. Their small shapes do, too.
         let boils = (clouds.pattern.age() / 3600.).rem_euclid(1.) as f32;
+        let [low, top] = all;
         let mut all = [Vec4::ZERO; WORDS];
         all[0] = Vec4::new(place[0], place[1], wide, high as f32);
         all[1] = Vec4::new(
@@ -588,13 +685,15 @@ impl Deck {
             shape.levels as f32,
             1.,
         );
-        all[3] = Vec4::new(heights[0] as f32, heights[1] as f32, boils, s.look.shade);
-        all[7] = Vec4::new(under as f32, self.over.lit as f32, s.snow as f32, 0.);
+        all[3] = Vec4::new(low as f32, top as f32, boils, s.look.shade);
         let look = &s.look;
+        all[4].w = f32::from(u8::from(rainy));
+        all[7] = Vec4::new(under as f32, self.over.lit as f32, s.snow as f32, 0.);
         all[8] = Vec4::new(look.dense, 1. / look.full, look.ragged, look.crisp);
         all[9] = Vec4::new(look.trims, look.far, look.near_step, look.step);
         all[10] = Vec4::new(look.forward, look.back, look.leaks, look.sky);
         all[11] = Vec4::new(look.deepens, look.creases, higher as f32, look.finer);
+        all[12] = Vec4::new(look.wisps, puffs as f32, 0., 0.);
         self.now = Some((all, s.eye));
     }
     /// Share of the sunlight that gets past them to a place: the same as in the picture.
@@ -661,12 +760,14 @@ impl Deck {
     }
     /// For a picture from `eye`, which a lens may have lifted out of the ground. The
     /// clouds stand in the light of `aloft`, `above` them is a clear sky and `below` the
-    /// land. `all` is what comes down on level ground so high up.
+    /// land. `all` is what comes down on level ground so high up. Rain where the eye is
+    /// `dims` everything alike, 1/m, so its shafts are what is more than that.
     pub fn describe(
         &self,
         frame: &mut Frame,
         eye: Location,
         [aloft, above, all, below]: [Vec3; 4],
+        dims: f64,
     ) {
         frame.deck[7].z = self.over.snow as f32;
         let Some((mut now, asked)) = self.now else {
@@ -679,20 +780,28 @@ impl Deck {
         now[0] += Vec4::new(way.x, way.y, 0., y);
         // The higher clouds of a rainy day make one grey light of sun and sky.
         let higher = now[11].z;
-        now[4] = (aloft * (1. - higher)).extend(0.);
-        now[5] = above.lerp(all * VEILED, higher).extend(0.);
+        now[4] = (aloft * (1. - higher)).extend(now[4].w);
+        now[5] = above.lerp(all * VEILED, higher).extend(dims as f32);
         now[6] = below.extend(0.);
         now[7].w = frame.deck[7].w;
         frame.deck = now;
+        frame.trails = self.trails;
+        let moved = Vec4::new(x, 0., z, 0.);
+        let puffs = now[12].y as usize;
+        let groups = frame.trails.groups.iter_mut();
+        groups.for_each(|group| *group -= moved);
+        let puffs = frame.trails.puffs[..puffs].iter_mut();
+        puffs.for_each(|puff| puff[0] -= moved);
     }
     /// Whether there are any in the picture.
     pub fn shows(&self) -> bool {
         self.now.is_some()
     }
-    /// The height of the lowest one over the land, m.
+    /// The height of the lowest one over the land, m. That of rain is 0.
     pub fn lowest(&self) -> f64 {
-        self.now
-            .map_or(f64::INFINITY, |(all, _)| f64::from(all[3].x))
+        self.now.map_or(f64::INFINITY, |(all, _)| {
+            f64::from(if all[4].w > 0. { 0. } else { all[3].x })
+        })
     }
 }
 /// The thread and the card, for the states of a picture.
@@ -709,7 +818,7 @@ impl Studio<Made> for Sky<'_> {
         let deck = &mut *self.deck;
         // What blows while they do not live on waits for the next time.
         let some = if lives > 0. { deck.gusts.len() } else { 0 };
-        let gusts = deck.gusts.drain(..some).map(|(_, mut gust)| {
+        let gusts = deck.gusts.drain(..some).map(|mut gust| {
             gust.after -= then - lives;
             gust
         });
@@ -767,15 +876,14 @@ fn flat(map: &[f32], n: usize, [x, y]: [f64; 2]) -> f64 {
 }
 
 impl Mixes {
-    fn new(gpu: &Gpu, states: &[Texture; 2], size: [u32; 3]) -> Self {
+    fn new(gpu: &Gpu, states: &[State; 2], size: [u32; 3]) -> Self {
         let device = &gpu.device;
-        let mixed = volume(
-            device,
-            "Clouds",
-            size,
-            TextureUsages::STORAGE_BINDING,
-            COPIES,
-        );
+        let mixed = |label, format, copies| {
+            let usage = TextureUsages::STORAGE_BINDING;
+            volume(device, label, size, format, usage, copies)
+        };
+        let air = mixed("Clouds", TextureFormat::Rgba16Float, COPIES);
+        let rain = mixed("Rain", TextureFormat::Rgba8Unorm, 1);
         let module = shader(
             device,
             "Clouds of the moment",
@@ -791,7 +899,7 @@ impl Mixes {
         let pipelines = ["mix_cs", "soften_cs", "halve_cs"]
             .map(|entry| compute(device, &module, entry, entry, &[Some(&layout)]));
         let copy = |k| {
-            mixed.create_view(&TextureViewDescriptor {
+            air.create_view(&TextureViewDescriptor {
                 base_mip_level: k,
                 mip_level_count: Some(1),
                 ..Default::default()
@@ -802,7 +910,7 @@ impl Mixes {
             groups: Vec::new(),
             share,
             copies: (0..COPIES).map(copy).collect(),
-            view: mixed.create_view(&Default::default()),
+            views: [air, rain].map(|t| t.create_view(&Default::default())),
         };
         mixes.bind(gpu, states);
         mixes
@@ -819,6 +927,11 @@ impl Mixes {
             view_dimension: TextureViewDimension::D3,
             multisampled: false,
         };
+        let mixed = |format| BindingType::StorageTexture {
+            access: StorageTextureAccess::WriteOnly,
+            format,
+            view_dimension: TextureViewDimension::D3,
+        };
         device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("Clouds of the moment"),
             entries: &[
@@ -832,22 +945,19 @@ impl Mixes {
                 ),
                 entry(1, state),
                 entry(2, state),
-                entry(
-                    3,
-                    BindingType::StorageTexture {
-                        access: StorageTextureAccess::WriteOnly,
-                        format: TextureFormat::Rgba16Float,
-                        view_dimension: TextureViewDimension::D3,
-                    },
-                ),
+                entry(3, mixed(TextureFormat::Rgba16Float)),
+                entry(4, state),
+                entry(5, state),
+                entry(6, mixed(TextureFormat::Rgba8Unorm)),
             ],
         })
     }
-    fn bind(&mut self, gpu: &Gpu, states: &[Texture; 2]) {
+    fn bind(&mut self, gpu: &Gpu, states: &[State; 2]) {
         let layout = Self::layout(&gpu.device);
-        let states = states
-            .each_ref()
-            .map(|t| t.create_view(&Default::default()));
+        let view = |t: &Texture| t.create_view(&Default::default());
+        let states = states.each_ref().map(|s| [view(&s.air), view(&s.rain)]);
+        let rains = states.each_ref().map(|s| &s[1]);
+        // The rain has no copies, and only the first of these reads and writes it.
         let group = |[before, after]: [&TextureView; 2], to: &TextureView| {
             crate::gpu::group(
                 &gpu.device,
@@ -857,10 +967,13 @@ impl Mixes {
                     BindingResource::TextureView(before),
                     BindingResource::TextureView(after),
                     BindingResource::TextureView(to),
+                    BindingResource::TextureView(rains[0]),
+                    BindingResource::TextureView(rains[1]),
+                    BindingResource::TextureView(&self.views[1]),
                 ],
             )
         };
-        let all = group(states.each_ref(), &self.copies[0]);
+        let all = group(states.each_ref().map(|s| &s[0]), &self.copies[0]);
         let halves = self.copies.windows(2).map(|w| group([&w[0]; 2], &w[1]));
         self.groups = std::iter::once(all).chain(halves).collect();
     }
@@ -870,6 +983,7 @@ fn volume(
     device: &Device,
     label: &str,
     size: [u32; 3],
+    format: TextureFormat,
     usage: TextureUsages,
     copies: u32,
 ) -> Texture {
@@ -883,14 +997,17 @@ fn volume(
         mip_level_count: copies,
         sample_count: 1,
         dimension: TextureDimension::D3,
-        format: TextureFormat::Rgba16Float,
+        format,
         usage: usage | TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
     })
 }
-/// One empty texel for pictures without such a sky.
-pub(crate) fn nothing(device: &Device) -> TextureView {
-    volume(device, "No clouds", [1; 3], TextureUsages::COPY_DST, 1).create_view(&Default::default())
+/// Empty texels for pictures without such a sky.
+pub(crate) fn nothing(device: &Device) -> [TextureView; 2] {
+    [TextureFormat::Rgba16Float, TextureFormat::Rgba8Unorm].map(|format| {
+        volume(device, "No clouds", [1; 3], format, TextureUsages::COPY_DST, 1)
+            .create_view(&Default::default())
+    })
 }
 
 /// The picture of the clouds, half as fine as the others. They are soft.

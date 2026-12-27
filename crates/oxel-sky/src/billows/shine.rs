@@ -1,6 +1,7 @@
 //! What the clouds do to light on its way through the box.
 use super::Billows;
 use rayon::prelude::*;
+use std::f32::consts::PI;
 
 /// Lower than this a sun shines through the box as if it stood there, as a sine. Else
 /// its rays would go around the box many times.
@@ -23,6 +24,29 @@ impl Billows {
                     };
                 }
             });
+    }
+    /// What rain takes out of light in each cell, 1/m. Drops as many as Marshall and
+    /// Palmer 1948 found of each size, and each takes the light that hits it.
+    pub fn rains(&self, into: &mut Vec<f32>) {
+        /// 1/m4
+        const MANY: f32 = 8e6;
+        let area = self.shape.side * self.shape.side;
+        into.clear();
+        for (level, still) in self.air.chunks(area).zip(&self.still) {
+            into.extend(level.iter().map(|cell| {
+                let wet = still.density * cell[super::RAIN];
+                if wet < 1e-8 {
+                    return 0.;
+                }
+                let wide = (wet / (PI * 1000. * MANY)).powf(0.75);
+                0.5 * PI * MANY * wide
+            }));
+        }
+    }
+    /// How fast the air of each cell rises, m/s.
+    pub fn rises(&self, into: &mut Vec<f32>) {
+        into.clear();
+        into.extend(self.air.iter().map(|cell| cell[super::UP]));
     }
     /// Optical depth of the clouds between the middle of each cell and a light far away
     /// `towards` the east, the north and up, of length one. `thick` is that of
@@ -117,6 +141,28 @@ fn flat(level: &[f32], n: usize, [x, y]: [f64; 2]) -> f32 {
 mod tests {
     use super::super::*;
     use super::*;
+
+    /// Rain of 1 to 30 mm/h has 0.089 R^0.84 g of water in a m3 and takes 0.18 R^0.63 of
+    /// the light on a km (Marshall and Palmer 1948).
+    #[test]
+    fn rain_dims_as_measured() {
+        let shape = Shape::default();
+        let order = Order::default();
+        let mut air = Billows::new(shape, order.drive(&shape, &Default::default(), 0.));
+        for rate in [1f32, 5., 30.] {
+            let density = air.still[3].density;
+            let area = shape.side * shape.side;
+            air.air[3 * area][RAIN] = 0.089e-3 * rate.powf(0.84) / density;
+            let mut takes = Vec::new();
+            air.rains(&mut takes);
+            let law = 1.823e-4 * rate.powf(0.63);
+            assert!(
+                (takes[3 * area] / law - 1.).abs() < 0.1,
+                "{rate} mm/h: {}",
+                takes[3 * area]
+            );
+        }
+    }
 
     fn layer() -> (Billows, Vec<f32>) {
         let shape = Shape {

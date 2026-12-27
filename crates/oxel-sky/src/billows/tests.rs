@@ -20,6 +20,7 @@ fn trades(shape: &Shape) -> Drive {
     let dries = along(&[(0., -1.2e-8), (300., -1.2e-8), (500., 0.), (9e3, 0.)]);
     Drive {
         pressure: 101_500.,
+        gravity: STANDARD_GRAVITY,
         heat: along(&[
             (0., 298.7),
             (520., 298.7),
@@ -36,6 +37,7 @@ fn trades(shape: &Shape) -> Drive {
         ]),
         wind: east.into_iter().map(|u| [u + 8., 0.]).collect(),
         swing: vec![],
+        showers: 0.,
         renews: f64::INFINITY,
         warms: 8e-3,
         wets: 5.2e-5,
@@ -110,6 +112,50 @@ fn drops_leave_air_that_is_just_full() {
             "level {k}: {left} {holds}"
         );
     }
+}
+
+/// Rain falls as the root of gravity (as large drops do), and a warm place is pushed up
+/// in proportion to it.
+#[test]
+fn a_smaller_planet_has_slower_rain_and_slower_clouds() {
+    let after = |gravity: f64| {
+        let drive = Drive {
+            gravity,
+            ..even(&SMALL)
+        };
+        let mut air = Billows::new(SMALL, drive);
+        let (area, high) = (32 * 32, 20);
+        for cell in &mut air.air[high * area..(high + 1) * area] {
+            cell[RAIN] = 1e-3;
+        }
+        air.air[high * area][HEAT] += 1.;
+        let mut lifted = Billows {
+            air: air.air.clone(),
+            ..Billows::new(SMALL, air.drive.clone())
+        };
+        lifted.lift(1.);
+        // Nothing dries up on the way.
+        let still = air.still[high];
+        air.still
+            .iter_mut()
+            .for_each(|s| (s.full, s.steep) = (1e-9, 0.));
+        air.air.iter_mut().for_each(|c| c[WATER] = 1e-9);
+        air.fall(1.);
+        let left = air.air[high * area + 1][RAIN];
+        let speed = f64::from(1e-3 / left - 1.) * f64::from(still.thick);
+        (speed, f64::from(lifted.air[high * area][UP]))
+    };
+    let ((earth, up), (moon, slowly)) = (after(STANDARD_GRAVITY), after(1.62));
+    let share = 1.62 / STANDARD_GRAVITY;
+    assert!((3.0..12.).contains(&earth), "{earth} m/s");
+    assert!(
+        (moon / earth / share.sqrt() - 1.).abs() < 0.05,
+        "{moon} of {earth} m/s"
+    );
+    assert!(
+        (slowly / up / share - 1.).abs() < 1e-3,
+        "{slowly} of {up} m/s"
+    );
 }
 
 /// As much air comes into each cell as goes out of it.
