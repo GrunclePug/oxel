@@ -1,0 +1,11 @@
+app src/boot.rs src/session.rs src/terrain/generated.rs terrain-optional tests/water.rs
+character terrain-dev tests/swim.rs tests/terrain.rs
+combat tests/duel.rs
+core src/chunk.rs src/game.rs src/lib.rs src/save.rs tests/state/determinism.rs tests/state/save.rs tests/weather_modes.rs
+demo src/foliage.rs src/island.rs src/lib.rs src/stairs.rs src/village.rs src/walk.rs src/water_frames.rs src/water_frames/foliage_shadow.rs terrain-normal tests/foliage.rs tests/simulation/building.rs tests/simulation/gather.rs tests/terrain.rs
+lifeskill src/gather.rs
+nav src/evidence.rs terrain-dev
+physics src/lib.rs src/terrain.rs tests/physics/colliders.rs
+render src/foliage.rs src/renderer.rs src/rt.rs src/terrain.rs src/terrain/attribute_probe.rs src/water.rs terrain-dev tests/flight.rs
+terrain examples/maps.rs src/chunk.rs src/scatter.rs src/stream.rs src/tests.rs tests/scatter.rs
+world tests/door.rs
