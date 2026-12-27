@@ -4,6 +4,7 @@ use crate::{Bench, Rig};
 
 mod cargo;
 mod dam;
+mod dike;
 mod joint;
 mod moon;
 mod sail;
@@ -28,6 +29,12 @@ pub const RIGS: &[Rig] = &[
         "Schmocker 2011, ETH thesis 19983, Hydraulics of dike breaching, test 52 and eq. 5.19",
         dam::breached_dam,
     ),
+    Rig::new(
+        "together/sand-dike",
+        "Hydrological Sciences Journal 46 (2001), run B-1; Water 15 (2023) 3094, fig. 5",
+        dike::sand_dike,
+    )
+    .slow(),
     Rig::new(
         "together/run-ashore",
         "Archimedes; US Navy Salvage Manual, freeing force on sand",

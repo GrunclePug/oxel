@@ -37,7 +37,7 @@ const LEAST: f64 = 0.5;
 const RUNS_AWAY: f64 = 30.;
 /// The slope up to which nobody has to ask whether broken soil lies there, by the friction
 /// of mud that is full of water.
-const GENTLE: f64 = 0.17;
+pub(super) const GENTLE: f64 = 0.17;
 
 /// How a column takes part in the slides of a step.
 #[derive(Clone, Copy, PartialEq, Debug)]

@@ -115,11 +115,17 @@ pub fn level(world: &Domain, z: f64) -> [f64; 2] {
     let s = world.sample(Location::new(0.5 * CELL, 0., z));
     [s.height, s.height + s.liquid]
 }
+/// Position along the flume and height of the retreating crest, m.
+pub fn crest_section(world: &Domain) -> (f64, f64) {
+    (-60..60)
+        .map(|i| (f64::from(i) + 0.5) * CELL)
+        .map(|z| (z, level(world, z)[0]))
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .expect("a flume")
+}
 /// The highest of the sand along the flume.
 pub fn crest(world: &Domain) -> f64 {
-    (-60..60)
-        .map(|i| level(world, (f64::from(i) + 0.5) * CELL)[0])
-        .fold(f64::MIN, f64::max)
+    crest_section(world).1
 }
 pub fn flow() -> f64 {
     (G * CRITICAL.powi(3)).sqrt() * ACROSS
@@ -177,7 +183,7 @@ pub fn overtopped() -> Scene {
     let mut over = None;
     let mut scene = Scene::new(
         world,
-        "Water runs over a dam of sand and takes a raft along. The orange bar and line show the crest of a dam in Zurich, as if it were this large. Ours stands far too well.",
+        "Water runs over a dam of sand and takes a raft along. The orange bar and line show the crest of a dam in Zurich, as if it were this large. Watch the crest retreat as grains roll down the far face.",
         32.,
         View {
             middle: Location::new(0., 0.55, 0.3),

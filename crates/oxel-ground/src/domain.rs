@@ -47,6 +47,8 @@ oxel_systems::params! {
     pub struct WaterSettings {
         /// Surface flow, with optional dispersion at open sea boundaries.
         pub detail: WaterDetail = WaterDetail::Surf, "water detail";
+        /// Median size of loose sand carried along the bed.
+        pub sand_mm: f64 = 0.25, "sand diameter" [0.063..=2.0, "mm", 0.01];
         /// Wait this long on either side of a wave's turn before calling it still.
         pub turn_s: f64 = 3., "wave turn" [1.0..=10.0, "s", 0.1];
         /// Far from activity, slower currents with no driving slope may rest after a full swing.

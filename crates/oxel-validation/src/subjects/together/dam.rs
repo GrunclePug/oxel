@@ -75,6 +75,7 @@ pub fn breached_dam(bench: &mut Bench) {
     // The tap runs, and time counts from the first water on the other side.
     let (mut over, mut time) = (None, 0.);
     let (mut most, mut head, mut poured) = (0f64, 0f64, 0.);
+    let mut discharge = 0.;
     let (mut curve, mut pools) = (vec![], vec![]);
     // The raft: the way that it and the water under it make while it crosses the crest, the
     // energy that it has for its fall, J/kg, and how much of motion it has over that at the
@@ -93,9 +94,16 @@ pub fn breached_dam(bench: &mut Bench) {
         }
         let Some(from) = over else { continue };
         let since = time - from;
-        let top = crest(&world);
+        let (section, top) = crest_section(&world);
         most = most.max(pool);
-        head = head.max(pool - top);
+        if pool - top > head {
+            head = pool - top;
+            // The pool empties as the sill falls. At maximum head it
+            // releases more than the tap supplies. Read the discharge per
+            // metre at the moving crest, on the same line as its height.
+            let s = world.sample(Location::new(0.5 * CELL, 0., section));
+            discharge = s.liquid * s.flow[1].max(0.);
+        }
         if since < 10. {
             at_ten = top;
         }
@@ -139,7 +147,7 @@ pub fn breached_dam(bench: &mut Bench) {
         .near(
             "pool over the crest, over that of a broad weir",
             "1",
-            head / (1.5 * CRITICAL),
+            head / (1.5 * (discharge * discharge / G).cbrt()),
             1.,
             0.1,
         )
@@ -166,30 +174,25 @@ pub fn breached_dam(bench: &mut Bench) {
         .must()
         .gap("the raft loses 1 % more of its fall at the foot since thin water follows the bed");
     bench.near("sand lost", "m³", sand, 0., 1e-9).must();
-    const SETTLES: &str = "a stream takes up sand only as fast as grains settle, without bed load";
     // Equation 5.19 for the highest pool, whose fit left out a tenth.
     let highest = 1.05 * CRITICAL + 0.97 * HIGH;
-    bench
-        .near(
-            "breach: highest pool over the dam",
-            "1",
-            most / HIGH,
-            highest / HIGH,
-            0.1,
-        )
-        .gap(SETTLES);
+    bench.near(
+        "breach: highest pool over the dam",
+        "1",
+        most / HIGH,
+        highest / HIGH,
+        0.1,
+    );
     for (what, got, t) in [("10 s", at_ten, 10.), ("20 s", at_twenty, 20.)] {
         // Sand of a fifth of a millimetre goes sooner than his of 2 mm. How much
         // sooner is our guess.
         let real = his(t) / HIGH;
-        bench
-            .within(
-                &format!("breach: crest over the dam after {what}"),
-                "1",
-                got / HIGH,
-                0.4 * real..=real + 0.05,
-            )
-            .gap(SETTLES);
+        bench.within(
+            &format!("breach: crest over the dam after {what}"),
+            "1",
+            got / HIGH,
+            0.4 * real..=real + 0.05,
+        );
     }
     bench.curve("crest", ["s", "m"], curve);
     bench.curve("pool", ["s", "m"], pools);

@@ -133,6 +133,44 @@ pub(crate) fn impulse_fraction(m: f64, vx: f64, vz: f64, impulse: [f64; 2]) -> f
 }
 
 impl Column {
+    /// Loose sand rolling over a metre of bed per second, m²/s, along
+    /// X or Z. The signed fall is positive towards the positive axis.
+    /// Adapted from Smart in doi:10.1080/02626660109492804, eqs. 23–24.
+    /// Use the measured current in place of Manning's equilibrium speed,
+    /// one grain size (diameter in m), and the published exponent 0.8
+    /// up to its limit of 18% grade. Do not extrapolate to cliffs.
+    pub fn bed_load(&self, axis: usize, fall: f64, diameter: f64) -> f64 {
+        if !diameter.is_finite() || diameter <= 0. || !fall.is_finite() {
+            return 0.;
+        }
+        let w = &self.water;
+        let u = [w.vx, w.vz][axis];
+        let speed2 = w.vx * w.vx + w.vz * w.vz;
+        let relative = GRAIN_KG_M3 / WATER_DENSITY - 1.;
+        // Shields number on level sand, corrected for the submerged
+        // angle of repose. Only local skin friction starts the grains.
+        let critical = 0.05 * relative * G * diameter;
+        if self.soil[1] <= 0. || self.snow_depth > 0. || w.depth <= 0. || u == 0. {
+            return 0.;
+        }
+        let drag = bed_drag(w.depth, diameter / 12.);
+        let pull = drag * speed2;
+        let down = fall * u.signum();
+        let critical = critical * (1. - down / oxel_soil::FLOWING_SAND).max(0.) / 1_f64.hypot(down);
+        if pull <= critical {
+            return 0.;
+        }
+        // The slope drives transport once grains roll. A current on a
+        // level bed still has its friction slope. In steady uniform flow
+        // pull and g h S are equal. Both stresses here are per density.
+        let slope = down.max(pull / (G * w.depth)).min(0.18);
+        let stress = (G * w.depth * slope).max(pull);
+        let flux = 4. * stress * (1. - critical / pull) * slope.powf(0.8) / (relative * G);
+        let packing = BULK_KG_M3[1] / GRAIN_KG_M3;
+        let sand = self.soil[1] / self.soil.iter().sum::<f64>();
+        u * sand * (flux / packing).min(w.depth)
+    }
+
     /// Begin a full pass over ALL bodies, including those leaving water.
     pub fn begin_contact(&mut self) {
         self.previous_displacement = std::mem::take(&mut self.displacement);

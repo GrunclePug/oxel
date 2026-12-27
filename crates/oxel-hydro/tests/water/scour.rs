@@ -69,3 +69,26 @@ fn a_suspended_spinner_scours_only_through_the_resulting_current() {
     }
     assert!(gain > 0.);
 }
+
+#[test]
+fn rolling_sand_needs_shear_and_follows_the_current() {
+    let mut bed = Column::default();
+    bed.soil[1] = 1.;
+    bed.water.depth = 0.02;
+    let grain = 0.00086;
+    assert_eq!(bed.bed_load(0, 0.2, grain), 0.);
+    bed.water.vx = 0.1;
+    assert_eq!(bed.bed_load(0, 0.2, grain), 0.);
+    bed.water.vx = 1.;
+    for invalid in [0., -grain, f64::NAN, f64::INFINITY] {
+        assert_eq!(bed.bed_load(0, 0.15, invalid), 0.);
+    }
+    let down = bed.bed_load(0, 0.15, grain);
+    assert!(down > bed.bed_load(0, 0., grain));
+    assert!(down <= bed.water.depth * bed.water.vx);
+    assert_eq!(bed.bed_load(1, 0.15, grain), 0.);
+    bed.water.vx = -1.;
+    assert_eq!(bed.bed_load(0, -0.15, grain), -down);
+    bed.snow_depth = 0.1;
+    assert_eq!(bed.bed_load(0, -0.15, grain), 0.);
+}
