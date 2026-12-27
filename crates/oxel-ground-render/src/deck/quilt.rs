@@ -10,6 +10,7 @@ use crate::{gpu::Gpu, shroud::Shrouding};
 use glam::{Vec2, Vec4};
 use half::f16;
 use oxel_ground::sky::outlook::Clouds;
+use rayon::prelude::*;
 use wgpu::*;
 
 /// From the middle of a hexagon to that of the next one, m.
@@ -38,6 +39,8 @@ pub(super) struct Quilt {
     /// How much of the clouds in the box a part of the land has, 0 to 1, and beyond 1 how
     /// much of as many others between them.
     much: Vec<f32>,
+    /// Packed copy for a single upload of the entire map.
+    texels: Vec<f16>,
     texture: Texture,
     pub view: TextureView,
     /// Where the eye was when the map was new, and the cover of that weather.
@@ -54,6 +57,7 @@ impl Quilt {
         let texture = map(device, CELLS as u32);
         Self {
             much: vec![1.; CELLS * CELLS],
+            texels: Vec::new(),
             view: texture.create_view(&Default::default()),
             texture,
             made: None,
@@ -69,12 +73,13 @@ impl Quilt {
     pub fn follow(
         &mut self,
         gpu: &Gpu,
-        clouds: &Clouds,
+        sky: &crate::Skylight,
         (eye, high): ([f64; 2], f64),
         sun: [f64; 3],
-        planet: Option<&Shrouding>,
         wait: bool,
     ) {
+        let clouds = &sky.clouds;
+        let planet = sky.shroud.as_ref();
         let lean = [0, 1].map(|k| sun[k] / sun[2].max(0.01));
         let by = lean[0].hypot(lean[1]);
         self.leans = lean.map(|l| l * (LEANS / by.max(LEANS)));
@@ -85,19 +90,46 @@ impl Quilt {
             x.hypot(y).hypot(z) < JUMP && (cover - clouds.cover).abs() < OTHER
         });
         let rows = if same && !wait { ROWS } else { CELLS };
-        for _ in 0..rows {
-            self.row(gpu, clouds, (eye, high), planet);
+        // A complete turn leaves the cursor where it was, even when a jump
+        // interrupts a partial sweep. Each worker owns whole rows.
+        let fill = |j, row: &mut [f32]| Self::row(clouds, (eye, high), planet, j, row);
+        if rows == CELLS && sky.look.parallel {
+            self.texels.resize(self.much.len(), f16::ZERO);
+            self.much
+                .par_chunks_mut(CELLS)
+                .zip(self.texels.par_chunks_mut(CELLS))
+                .enumerate()
+                .with_min_len(CELLS / 8)
+                .for_each(|(j, (row, packed))| {
+                    fill(j, row);
+                    for (to, &v) in packed.iter_mut().zip(row.iter()) {
+                        *to = f16::from_f32(v);
+                    }
+                });
+            self.write(gpu, 0, &self.texels);
+        } else {
+            if !sky.look.parallel {
+                self.texels = Vec::new();
+            }
+            for _ in 0..rows {
+                let j = self.next;
+                let row = &mut self.much[j * CELLS..][..CELLS];
+                fill(j, row);
+                let texels: [f16; CELLS] = std::array::from_fn(|i| f16::from_f32(row[i]));
+                self.write(gpu, j, &texels);
+                self.next = (j + 1) % CELLS;
+            }
         }
         if !same || self.next == 0 {
             self.made = Some((here, clouds.cover));
         }
     }
     fn row(
-        &mut self,
-        gpu: &Gpu,
         clouds: &Clouds,
         (eye, high): ([f64; 2], f64),
         planet: Option<&Shrouding>,
+        j: usize,
+        row: &mut [f32],
     ) {
         let [sine, cosine] = clouds.north();
         // The map repeats itself, and each cell stands for the nearest place that has it.
@@ -106,9 +138,7 @@ impl Quilt {
             let wide = CELLS as f64 * CELL;
             at + wide * ((eye - at) / wide).round()
         };
-        let j = self.next;
         let north = near(j, eye[1]);
-        let row = &mut self.much[j * CELLS..][..CELLS];
         for (i, much) in row.iter_mut().enumerate() {
             let at = [near(i, eye[0]), north];
             // Somebody high above is far from all of them.
@@ -119,12 +149,13 @@ impl Quilt {
             });
             *much = clouds.at_large(at, far, there) as f32;
         }
-        let texels: [f16; CELLS] = std::array::from_fn(|i| f16::from_f32(row[i]));
+    }
+    fn write(&self, gpu: &Gpu, j: usize, texels: &[f16]) {
         let mut to = self.texture.as_image_copy();
         to.origin.y = j as u32;
         let size = Extent3d {
             width: CELLS as u32,
-            height: 1,
+            height: (texels.len() / CELLS) as u32,
             depth_or_array_layers: 1,
         };
         let layout = TexelCopyBufferLayout {
@@ -133,8 +164,7 @@ impl Quilt {
             rows_per_image: None,
         };
         gpu.queue
-            .write_texture(to, bytemuck::cast_slice(&texels), layout, size);
-        self.next = (j + 1) % CELLS;
+            .write_texture(to, bytemuck::cast_slice(texels), layout, size);
     }
     /// What `Frame::deck` has of it from its 13th on, for an eye at a place in the pattern.
     pub fn block(&self, eye: [f64; 2]) -> [Vec4; 3] {
@@ -289,6 +319,66 @@ fn map(device: &Device, side: u32) -> Texture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_jump_mid_sweep_gives_the_same_map_on_one_core_and_many() {
+        let instance = Instance::new(InstanceDescriptor {
+            backends: Backends::NOOP,
+            backend_options: BackendOptions {
+                noop: NoopBackendOptions::enabled(),
+                ..Default::default()
+            },
+            ..InstanceDescriptor::new_without_display_handle()
+        });
+        let gpu = Gpu::new(&instance, None).unwrap();
+        let mut serial = Quilt::new(&gpu.device);
+        let mut parallel = Quilt::new(&gpu.device);
+        let mut sky = crate::Skylight {
+            day: None,
+            clouds: Clouds::by_hand(&Default::default(), 112., 0.4, 1000., 0., 285.),
+            pace: 1.,
+            blows: vec![],
+            habit: Default::default(),
+            look: Default::default(),
+            snow: 0.,
+            shroud: None,
+            eye: Default::default(),
+            time: 0.,
+        };
+        let sun = [0., 0.6, 0.8];
+        for (x, wait, next) in [
+            (0., false, 0),
+            (1., false, ROWS),
+            (-2. * JUMP, false, ROWS),
+            (-2. * JUMP, true, ROWS),
+            (-2. * JUMP, false, 2 * ROWS),
+        ] {
+            let eye = ([x, -7000.], 100.);
+            sky.clouds.pattern.drift([1., 2.], 0.25);
+            sky.look.parallel = false;
+            serial.follow(&gpu, &sky, eye, sun, wait);
+            sky.look.parallel = true;
+            parallel.follow(&gpu, &sky, eye, sun, wait);
+            assert_eq!(parallel.next, next);
+            assert_eq!(parallel.made, serial.made);
+            assert!(parallel.much == serial.much);
+            assert!(serial.texels.is_empty());
+            if wait {
+                assert!(
+                    serial
+                        .much
+                        .iter()
+                        .zip(&parallel.texels)
+                        .all(|(&v, &t)| f16::from_f32(v) == t)
+                );
+            }
+        }
+        sky.look.parallel = false;
+        parallel.follow(&gpu, &sky, ([-2. * JUMP, -7000.], 100.), sun, false);
+        assert_eq!(parallel.texels.capacity(), 0);
+        gpu.queue.submit([]);
+        gpu.wait().unwrap();
+    }
 
     /// Wherever somebody stands there are about as many clouds as in the box, whether it is
     /// the middle of a hexagon or a border.

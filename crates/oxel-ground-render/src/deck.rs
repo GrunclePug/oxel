@@ -88,6 +88,8 @@ params! {
     /// How clouds are drawn. None of this changes how they grow.
     #[derive(Clone, Copy, Debug, PartialEq)]
     pub struct CloudLook {
+        /// Share the full map of cloud cover between cores at a jump or in a replay.
+        pub parallel: bool = true, "parallel cloud map";
         /// What a cloud takes out of a ray of light where drops fill it.
         pub dense: f32 = 0.075, "density" [0.005..=0.4, "1/m", 0.005];
         /// Air with drops for this much is full of them, and less is torn into shreds.
@@ -507,8 +509,7 @@ impl Deck {
         let (clock, eye) = (clouds.pattern.age(), clouds.within(s.eye));
         let sun = clouds.towards(sun);
         let from = (eye, s.eye.local[1]);
-        self.quilt
-            .follow(gpu, clouds, from, sun, s.shroud.as_ref(), wait);
+        self.quilt.follow(gpu, s, from, sun, wait);
         self.follow(sun, clock);
         self.feel(s, clock);
         let blown = !self.gusts.is_empty();
