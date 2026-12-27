@@ -20,26 +20,27 @@ pub fn sole(left: bool, toes: bool) -> &'static Underside {
         LazyLock::new(|| [0, 1, 2, 3].map(|i| half(i & 1 == 1, i & 2 == 2)));
     &SOLES[usize::from(left) + 2 * usize::from(toes)]
 }
-/// Measured on the boots of `assets/person.glb` with `assets/build/sole.py`: metres
-/// in front of the middle of the sole, half the width there, how far its middle lies
-/// outwards, and how high it is over the ground. The arch and the tip bear little.
+/// Outline of the boots of `assets/person.glb` (from `assets/build/sole.py`): metres in
+/// front of the middle of the sole, half the width there, how far its middle lies outwards,
+/// and how high it is over the ground. A work boot sits flat on both its 25–35 mm heel block
+/// and its forefoot lugs (0 mm at ground contact), with a 14–15 mm recessed arch between them.
 const BOOT: [[f64; 4]; 17] = [
-    [-0.147, 0.007, -0.011, 0.006],
-    [-0.143, 0.015, -0.010, 0.005],
-    [-0.136, 0.023, -0.009, 0.003],
-    [-0.126, 0.029, -0.009, 0.003],
-    [-0.097, 0.040, -0.008, 0.003],
-    [-0.075, 0.042, -0.006, 0.002],
+    [-0.147, 0.007, -0.011, 0.003],
+    [-0.143, 0.015, -0.010, 0.001],
+    [-0.136, 0.023, -0.009, 0.000],
+    [-0.126, 0.029, -0.009, 0.000],
+    [-0.097, 0.040, -0.008, 0.000],
+    [-0.075, 0.042, -0.006, 0.000],
     [-0.068, 0.044, -0.007, 0.015],
     [-0.029, 0.046, -0.004, 0.014],
-    [-0.013, 0.049, -0.003, 0.005],
-    [0.005, 0.051, -0.002, 0.003],
-    [0.039, 0.054, -0.002, 0.001],
-    [0.063, 0.054, -0.003, 0.002],
-    [0.087, 0.050, -0.004, 0.003],
-    [0.106, 0.045, -0.005, 0.007],
-    [0.126, 0.034, -0.006, 0.014],
-    [0.141, 0.021, -0.009, 0.018],
+    [-0.013, 0.049, -0.003, 0.003],
+    [0.005, 0.051, -0.002, 0.000],
+    [0.039, 0.054, -0.002, 0.000],
+    [0.063, 0.054, -0.003, 0.000],
+    [0.087, 0.050, -0.004, 0.001],
+    [0.106, 0.045, -0.005, 0.005],
+    [0.126, 0.034, -0.006, 0.012],
+    [0.141, 0.021, -0.009, 0.017],
     [0.147, 0.005, -0.007, 0.020],
 ];
 fn half(left: bool, toes: bool) -> Underside {
@@ -67,7 +68,7 @@ fn half(left: bool, toes: bool) -> Underside {
         if !(back..=front).contains(&z) || x.abs() > wide {
             return None;
         }
-        // Rows of four blocks. Grooves of 5 mm run between the rows, and three along.
+        // Rows of four 4 mm lugs across heel and forefoot, separated by 5 mm grooves.
         let row = (z - if toes { -0.001 } else { -0.097 }) / 0.025;
         let line = 2. * x / wide;
         let groove = [
@@ -75,7 +76,7 @@ fn half(left: bool, toes: bool) -> Underside {
             0.5 * wide * (line - line.round().clamp(-1., 1.)).abs(),
         ];
         let open = groove[0].min(groove[1]) < 0.0025 && rise < 0.009;
-        Some([rise, if open { 0.003 } else { 0. }])
+        Some([rise, if open { 0.004 } else { 0. }])
     };
     Underside::new([[back - from, front - from], [-0.07, 0.07]], shape)
 }
