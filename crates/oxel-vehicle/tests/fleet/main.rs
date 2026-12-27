@@ -934,3 +934,28 @@ fn traction_control_catches_two_wheels_spinning_together() {
         "{speed} m/s, slip {slip} vs {free}"
     );
 }
+
+#[test]
+fn rally_driver_follows_a_slide_on_loose_ground() {
+    let turn = |side: f64, material, enabled| {
+        let mut build = fleet::rally();
+        Arc::make_mut(&mut build).aids.limits_spin = enabled;
+        let mut road = Plain {
+            material,
+            ..Plain::default()
+        };
+        let mut v = stands(&build, &road);
+        drive(&mut v, &mut road, TICK, 1., brake());
+        v.velocity = [side, 0., 5.];
+        for w in &mut v.wheels {
+            w.omega = 5. / (w.mount.tyre.radius - w.deflection);
+        }
+        v.step(TICK, go(0.5, 0.), &mut road);
+        v.wheels[0].steer
+    };
+    for side in [-1., 1.] {
+        assert!(side * turn(side, 3, true) > 0.);
+        assert_eq!(turn(side, 3, false), 0.);
+        assert_eq!(turn(side, 0, true), 0.);
+    }
+}

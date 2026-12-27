@@ -170,6 +170,8 @@ fn build() -> Build {
         aids: Aids {
             limits_spin: true,
             launch: 1.4,
+            // Point the front wheels along the slide while running straight.
+            corrects: 1.,
             ..Aids::default()
         },
         gears: Arc::new(Gears {
