@@ -1,6 +1,7 @@
 //! Sounds made by the running gear. One place in the mix per vehicle or outboard.
 //! A game hands in the same slot on successive ticks, even if it changes drivers.
 mod fire;
+mod gravel;
 mod motor;
 pub mod tools;
 pub use fire::Fire;
@@ -129,6 +130,9 @@ impl Machine {
                 .dot(patch.forward.into())
                 .abs()
                 .max(w.omega.abs() * w.mount.tyre.radius);
+            if w.material == 1 {
+                road.wetness += (load * w.cargo.moisture.max(w.afloat)) as f32;
+            }
             road.speed += (speed * load) as f32;
             let slip = libm::hypot(speed * w.slip, side);
             road.slip += (slip * load) as f32;
@@ -153,6 +157,9 @@ impl Machine {
         if total > 0. {
             road.speed /= total as f32;
             road.slip /= total as f32;
+            if road.weight[1] > 0. {
+                road.wetness /= road.weight[1];
+            }
             road.weight = road.weight.map(|w| w / standing.max(total) as f32);
         }
         Self {

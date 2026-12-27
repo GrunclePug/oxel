@@ -34,6 +34,7 @@ fn main() {
                 speed: 20.,
                 slip: 3.,
                 weight: [0.45, 0.45, 0., 0.1, 0., 0.],
+                ..Road::default()
             },
             ..Default::default()
         }),

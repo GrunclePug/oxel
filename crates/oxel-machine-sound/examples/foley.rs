@@ -90,6 +90,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         speed: 18. - 2. * t,
                         slip: slip * 7.,
                         weight: [1., 0., 0., 0., 0., 0.],
+                        ..Road::default()
                     };
                     if i == 50 || i == 309 {
                         strike(0.2, Blow::lever());
