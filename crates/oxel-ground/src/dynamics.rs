@@ -530,9 +530,6 @@ const WAVE_DISCHARGE: f64 = 1e-6;
 const FELT: [f64; 2] = [2e-3, 0.04];
 const SEEN: [f64; 2] = [5e-4, 0.02];
 const LEAN: f64 = 2e-3;
-/// Seconds before and after its turn for which a swing may be too slow to show, a
-/// sixth of one that lasts 19 s.
-const TURN: f64 = 3.;
 /// Water shallower than this [m] is a film. It runs on until it is gone, and what
 /// keeps it computed scales down with it, so that a sheet draining off a slope is
 /// never mistaken for a calm pool.
@@ -541,10 +538,6 @@ pub(crate) const FILM: f64 = SEEN[0] / SEEN[1];
 /// with the distance. An eye tells 0.3 mm apart in each metre of distance, which is
 /// 6 mm here.
 const CLOSE: f64 = 20.;
-/// Speed [m/s] from which a current shows by itself, by what floats on it. One that
-/// is slower and that no lean of the surface drives goes on for minutes, because the
-/// bed hardly brakes it, and far from everybody it may stop. By assumption.
-const DRIFT: f64 = 0.05;
 /// Height [m] of the least wave for which what falls into water wakes it, beside
 /// somebody. Rough ground keeps a film as thin as this in its hollows, so that
 /// drops do not run off it before there is more, by assumption.
@@ -951,7 +944,8 @@ pub struct Dynamics {
     #[cfg(test)]
     pub(crate) durations: [std::time::Duration; 5],
     network: Network,
-    fluid: fluid::Fluid,
+    fluid: Option<Box<fluid::Fluid>>,
+    paused: oxel_systems::Time,
     totals: Vec<Totals>,
     soil: soil_flow::Solver,
     bank: bank::Bank,
@@ -996,16 +990,24 @@ impl Dynamics {
             self.durations[1] = solids.elapsed();
         }
     }
+    /// Keep the phase of incident waves while the boundary is paused.
+    pub fn stop_flow(&mut self) {
+        if let Some(fluid) = self.fluid.take() {
+            self.paused = fluid.now();
+        }
+    }
     /// Free water runs downhill, carries its load and presses on the pickup
     /// at `truck`.
     pub fn flow(&mut self, map: &mut Atlas, truck: crate::Location, dt: f64, d: &mut Diagnostics) {
-        self.network.build(map);
         d.pressure_impulse_ns = [0.; 3];
         d.pressure_couple_nms = [0.; 3];
         (d.substeps, d.water_cells) = (0, 0);
         #[cfg(test)]
         let begin = std::time::Instant::now();
-        self.fluid.advance(map, &self.network, truck, dt, d);
+        self.network.build(map);
+        self.fluid
+            .get_or_insert_with(|| Box::new(fluid::Fluid::new(self.paused)))
+            .advance(map, &self.network, truck, dt, d);
         #[cfg(test)]
         {
             self.durations[2] += begin.elapsed();
@@ -1042,6 +1044,8 @@ impl Dynamics {
         // The stations of the sky melt and wet what rests, see `weathering.rs`.
         let weathered = map.under_sky;
         let least = least_film(map);
+        let water = map.water;
+        let flows = water.detail != crate::WaterDetail::Off;
         // What lies beyond the wall of a closed box never moves.
         let walls = site.corners();
         let inside = |t: &Patch, i: usize| walls.is_none_or(|walls| within(walls, t, i));
@@ -1063,6 +1067,10 @@ impl Dynamics {
                 return;
             }
             *row = Totals::default();
+            // An edit or a moving body can impart speed even with flow off.
+            if !flows && tile.water_stirred() {
+                tile.halt_water(serial);
+            }
             let area = tile.area();
             let mut changed = false;
             let mut signal = 0_f64;
@@ -1073,7 +1081,7 @@ impl Dynamics {
             let mut film = Film::default();
             let dx = tile.spacing();
             let n = tile.n();
-            let sea = site.inlet().filter(|i| tide && i.opens(tile.key));
+            let sea = site.inlet().filter(|i| flows && tide && i.opens(tile.key));
             let inlet = sea.is_some();
             let mut wx = [0.; 16];
             let mut wz = [0.; 16];
@@ -1272,13 +1280,13 @@ impl Dynamics {
                 let lean = || falls(tile, i, inside);
                 // A film that runs off goes on until it is gone.
                 row.runoff |= tile.draining && w.depth < FILM && carries_wave(w.depth, u, 1., lean);
-                if carries_wave(w.depth, u, tile.far, lean) {
+                if flows && carries_wave(w.depth, u, tile.far, lean) {
                     signal = signal.max(u + (GRAVITY * w.depth).sqrt());
                     pushed = pushed
                         || tile.far == 1.
                         || w.depth < FILM
-                        || u > DRIFT * tile.far
-                        || carries_wave(w.depth, TURN * GRAVITY * lean(), tile.far, || 0.);
+                        || u > water.drift_mps * tile.far
+                        || carries_wave(w.depth, water.turn_s * GRAVITY * lean(), tile.far, || 0.);
                 }
                 creeps |= w.depth < FILM && w.depth * u > WAVE_DISCHARGE * 0.01 && lean() > LEAN;
                 row.water += area * (w.depth + c.env.pore_water + c.env.snow_liquid);
@@ -1287,13 +1295,13 @@ impl Dynamics {
             }
             // A wave leans once in half a swing. What has not for longer is a current.
             tile.coasts = if pushed { 0. } else { tile.coasts + dt };
-            if tile.coasts > 2. * TURN {
+            if tile.coasts > 2. * water.turn_s {
                 signal = 0.;
             }
             let mut stirs = crate::unrest::Stirs::Wave;
             tile.still = if signal > 0. { 0. } else { tile.still + dt };
             // A long swing stands still at its turn. What its lean would give
-            // it within TURN counts as speed. If that does not come, the lean
+            // it before the turn counts as speed. If that does not come, the lean
             // is that of two pools in one tile and drives nothing.
             // At a shore it only rises and falls, without speed or lean.
             if signal == 0. && wet && tile.runs {
@@ -1302,8 +1310,8 @@ impl Dynamics {
                     tile.mark = None;
                 }
                 let mark = *tile.mark.get_or_insert(level);
-                let turns = tile.still < 2. * TURN
-                    && carries_wave(deep, TURN * GRAVITY * lean, tile.far, || 0.);
+                let turns = tile.still < 2. * water.turn_s
+                    && carries_wave(deep, water.turn_s * GRAVITY * lean, tile.far, || 0.);
                 if turns || deep > 0. && (level - mark).abs() > FELT[0] * tile.far {
                     stirs = if turns {
                         crate::unrest::Stirs::Turn
@@ -1349,6 +1357,7 @@ impl Dynamics {
             // local source, independent of unrelated melting elsewhere.
             film.extend(row.source);
             row.runoff |= (std::mem::take(&mut tile.received_drain) || row.thaws) && film.any();
+            row.runoff &= flows;
             if !row.runoff {
                 film = Film::default();
             }
@@ -1361,7 +1370,7 @@ impl Dynamics {
                 tile.front = crate::atlas::TILE;
             }
             // Where the water rests, frost and soil have changed its level by so much.
-            if tile.awake <= 0. {
+            if flows && tile.awake <= 0. {
                 tile.fell += row.shift;
                 if tile.fell > STRIKES * tile.far {
                     row.replan |= tile.rouse();
@@ -1583,7 +1592,7 @@ mod tests {
         src.data[i].env.water.vx = 0.25;
         src.draining = true;
         src.film.mark(i);
-        let mut flow = fluid::Fluid::default();
+        let mut flow = fluid::Fluid::new(oxel_systems::Time(0));
         let mut graph = Network::default();
         let mut d = Diagnostics::default();
         graph.build(&mut map);

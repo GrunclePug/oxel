@@ -952,6 +952,7 @@ pub struct Atlas {
     pub replan: bool,
     /// All water steps together and none rests: what a rig judges the rest against.
     pub restless: bool,
+    pub water: crate::WaterSettings,
     /// The sea that the water goes on into.
     pub sea: Option<crate::Sea>,
     /// Tiles that bodies of other crates move on, see [`crate::Land::hold`].
@@ -1001,6 +1002,7 @@ impl Atlas {
             focus: None,
             replan: true,
             restless: false,
+            water: Default::default(),
             sea: None,
             held: Vec::new(),
             guests: Vec::new(),

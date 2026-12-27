@@ -70,7 +70,7 @@ pub use api::*;
 pub use blown::{Cover, Covering};
 pub use contact::Marks;
 pub(crate) use domain::Sea;
-pub use domain::{Cells, Domain, LONGEST_TICK};
+pub use domain::{Cells, Domain, LONGEST_TICK, WaterDetail, WaterSettings};
 pub use mesh::{MeshPatch, POSTS, Piece, QUADS};
 pub use oxel_hydro::Seam;
 /// Foam on the water, see [`Domain::foam`], and waves, see [`Domain::swell`].

@@ -28,6 +28,32 @@ pub enum Cells {
     Halved(u32),
 }
 
+oxel_systems::params! {
+    /// What moves the surface water of a world.
+    #[derive(Debug)]
+    pub enum WaterDetail {
+        /// Keep the water in its columns at rest. No flow, pressure or sea boundary.
+        Off = "off",
+        /// All waves travel at the speed of long ones.
+        Shallow = "shallow water",
+        /// At sea, resolve the pressure that disperses and breaks short waves.
+        Surf = "surf",
+    }
+}
+
+oxel_systems::params! {
+    /// Surface flow and the smallest currents worth following.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct WaterSettings {
+        /// Surface flow, with optional dispersion at open sea boundaries.
+        pub detail: WaterDetail = WaterDetail::Surf, "water detail";
+        /// Wait this long on either side of a wave's turn before calling it still.
+        pub turn_s: f64 = 3., "wave turn" [1.0..=10.0, "s", 0.1];
+        /// Far from activity, slower currents with no driving slope may rest after a full swing.
+        pub drift_mps: f64 = 0.05, "visible drift" [0.0..=0.1, "m/s", 0.005];
+    }
+}
+
 /// Contacts of a vehicle that the project simulates itself, around a centre.
 struct Contacts<F>(Location, F);
 impl<F: FnMut(&mut dyn Ground, Location, f64)> Guest for Contacts<F> {
@@ -244,6 +270,7 @@ impl Domain {
         // Same store, so that a renderer sees the old prints being removed.
         let mut imprints = std::mem::take(&mut self.bed.map.imprints);
         let mut fresh = Self::build_split(site, self.pickup, self.bed.map.split);
+        fresh.bed.map.water = self.bed.map.water;
         std::mem::swap(&mut fresh.tick, &mut self.tick);
         *fresh.tick.graph.edit(&fresh.tick.dynamics) = tick::Held(Dynamics::default());
         *self = fresh;
@@ -573,10 +600,38 @@ impl Domain {
     pub fn has_pickup(&self) -> bool {
         self.pickup
     }
+    /// Surface flow settings in effect in this world.
+    pub fn water(&self) -> WaterSettings {
+        self.bed.map.water
+    }
+    /// Apply the game's, world's or scene's choice of surface flow. Off drops the
+    /// solver and stops currents immediately. Weather, infiltration and edits still act
+    /// on the columns. Resume from their current contents, without catching up.
+    pub fn set_water(&mut self, settings: WaterSettings) {
+        let map = &mut self.bed.map;
+        let on = settings.detail != WaterDetail::Off;
+        let was_on = map.water.detail != WaterDetail::Off;
+        if was_on != on {
+            self.tick.flow(on);
+            let d = &mut self.bed.trace;
+            d.pressure_impulse_ns = [0.; 3];
+            d.pressure_couple_nms = [0.; 3];
+            (d.substeps, d.water_cells) = (0, 0);
+            for t in &mut map.patches {
+                if !on {
+                    t.halt_water(map.serial);
+                } else if t.active && (t.wet || t.contacted) {
+                    t.rouse();
+                }
+            }
+            map.replan = true;
+        }
+        map.water = settings;
+    }
     /// Let the water go on into a sea. After each tick `meet` leads the cells at the
     /// edge to what the sea does there, as `oxel_sea::rim` does it, for so many
     /// seconds. It gives the water that came in, m³, which adds up in
-    /// [`crate::Diagnostics::tide_m3`]. Waves get the speed of their length, and break.
+    /// [`crate::Diagnostics::tide_m3`]. With surf enabled, waves disperse and break.
     pub fn open_to_sea(
         &mut self,
         meet: impl FnMut(&mut oxel_hydro::flow::Flow, f64) -> f64 + Send + Sync + 'static,
@@ -890,6 +945,79 @@ mod tests {
     use super::*;
     use crate::CELL;
     use crate::divide::Scenario;
+    #[test]
+    fn water_detail_changes_without_losing_the_pool() {
+        let slope = |[x, _]: [f64; 2]| crate::Column {
+            water_level: Some(if x < 0. { 0.5 } else { 0.2 }),
+            ..Default::default()
+        };
+        let mut world = Domain::new_box(slope, [[-1., -1.], [1., 1.]]);
+        let step = |world: &mut Domain| world.step_empty(1. / 60., Location::ZERO);
+        let level = |world: &Domain| world.sample(Location::new(-0.5 * CELL, 0., 0.)).liquid;
+        let total = world.inventory().water_equivalent_m3();
+        let mut calls = 0;
+        world.open_to_sea(move |flow, _| {
+            // The boundary runs only in the two enabled ticks.
+            assert_eq!(flow.waves, calls == 0);
+            assert!((flow.now().seconds() - f64::from(calls + 1) / 60.).abs() < 1e-9);
+            calls += 1;
+            0.
+        });
+        for detail in [WaterDetail::Surf, WaterDetail::Shallow] {
+            world.set_water(WaterSettings {
+                detail: WaterDetail::Off,
+                ..Default::default()
+            });
+            assert!(!world.graph().systems().iter().any(|s| s.name == "water"));
+            let held = level(&world);
+            for _ in 0..10 {
+                step(&mut world);
+                let d = world.diagnostics();
+                assert_eq!((d.substeps, d.water_cells), (0, 0));
+                assert_eq!(held, level(&world));
+                assert_eq!(world.sample(Location::ZERO).flow, [0.; 2]);
+                assert_eq!(d.dynamic_tiles, 0);
+            }
+            world.set_water(WaterSettings {
+                detail,
+                ..Default::default()
+            });
+            step(&mut world);
+            assert!(world.diagnostics().water_cells > 0);
+            assert_ne!(level(&world), held);
+            assert!((total - world.inventory().water_equivalent_m3()).abs() < 1e-10);
+        }
+    }
+
+    #[test]
+    fn a_push_with_flow_off_cannot_scour_the_bed() {
+        let bed = |_: [f64; 2]| crate::Column {
+            height: -0.2,
+            soil: [0., 0.4, 0., 0.],
+            water_level: Some(0.),
+            ..Default::default()
+        };
+        let mut world = Domain::new_box(bed, [[-1., -1.], [1., 1.]]);
+        world.set_water(WaterSettings {
+            detail: WaterDetail::Off,
+            ..Default::default()
+        });
+        world.reset(bed);
+        assert_eq!(world.water().detail, WaterDetail::Off);
+        let map = &mut world.bed.map;
+        let (k, i) = map.index([0, 0]).expect("inside the pool");
+        let t = &mut map.patches[k];
+        t.data[i].env.water.vx = 2.;
+        t.stir_cell(map.serial, i);
+        t.wake_water();
+        let sand = t.data[i].env.soil[1];
+        world.step_empty(1. / 60., Location::ZERO);
+        let c = world.bed.map.full([0, 0]).env;
+        assert_eq!(c.soil[1], sand);
+        assert_eq!(c.water.vx, 0.);
+        assert_eq!(world.diagnostics().water_cells, 0);
+    }
+
     #[test]
     fn a_box_that_starts_over_keeps_its_walls() {
         let pool = || crate::Column {

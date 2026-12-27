@@ -107,6 +107,30 @@ impl Spread {
     }
 }
 
+impl Patch {
+    /// When surface flow is off there is no bed drag. Leave no current
+    /// behind to rub away the bank or to keep the pool awake.
+    pub(crate) fn halt_water(&mut self, serial: u64) {
+        if self.stop() {
+            self.touch_water(serial, CellMask::ALL);
+        }
+        self.pace.stirred = CellMask::default();
+        self.pace.holds = None;
+        self.pace.hurries = false;
+        self.wake = None;
+        self.awake = 0.;
+        self.runs = false;
+        self.jostled = false;
+        self.draining = false;
+        self.film = Film::default();
+        self.received_drain = false;
+        self.mark = None;
+    }
+    pub(crate) fn water_stirred(&self) -> bool {
+        self.pace.stirred.any() || self.awake > 0. || self.jostled || self.draining
+    }
+}
+
 /// Where the cells of a tile lie in the flow.
 #[derive(Clone, Copy, Default)]
 struct Spot {
@@ -174,11 +198,17 @@ pub(super) struct Fluid {
     /// each second. It goes on like that while both rest.
     pushes: Vec<Press>,
 }
-impl Default for Fluid {
-    fn default() -> Self {
+impl Fluid {
+    pub(super) fn now(&self) -> Time {
+        self.flow.now()
+    }
+    pub(super) fn new(now: Time) -> Self {
+        let ladder = Ladder::new(oxel_systems::TICK, now);
+        let mut flow = Flow::new(crate::CELL, now);
+        flow.follow(ladder);
         Self {
-            flow: Flow::new(crate::CELL, Time(0)),
-            ladder: Ladder::default(),
+            flow,
+            ladder,
             members: Default::default(),
             blocks: vec![],
             short: vec![],
@@ -250,7 +280,7 @@ impl Fluid {
             self.flow.follow(ladder);
         }
         self.flow.together = map.restless;
-        self.flow.waves = map.sea.is_some();
+        self.flow.waves = map.water.detail == crate::WaterDetail::Surf && map.sea.is_some();
         self.settle(map, network);
         self.enter(map);
         self.give(map, dt);
@@ -595,7 +625,7 @@ mod tests {
     }
 
     fn evolve(map: &mut Atlas, steps: usize) -> Diagnostics {
-        let mut flow = Fluid::default();
+        let mut flow = Fluid::new(Time(0));
         let mut graph = Network::default();
         let mut trace = Diagnostics::default();
         graph.build(map);

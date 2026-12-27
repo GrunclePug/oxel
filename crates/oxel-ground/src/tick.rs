@@ -190,6 +190,8 @@ pub(crate) struct Tick {
     pub ground: Port<Land>,
     pub truck: Port<Held<Vehicle>>,
     pub dynamics: Port<Held<Dynamics>>,
+    water: Option<Node>,
+    water_rank: i32,
     pub ports: Ports,
     /// The turn of what the project simulates itself.
     guests: (Node, Write<Land>),
@@ -387,18 +389,9 @@ impl Tick {
                 Next::Again
             })
         });
-        pass(&mut graph, &mut count, "water", &|w| {
-            let (orders, ground, truck) = (w.reads(&orders), w.writes(&ground), w.reads(&truck));
-            let dynamics = w.writes(&dynamics);
-            Box::new(move |io, _| {
-                let (orders, mut land, mut dynamics) =
-                    (io.read(&orders), io.write(&ground), io.write(&dynamics));
-                let (dt, at) = (orders.dt, orders.driver(&land.0, &io.read(&truck)));
-                let (b, dynamics): (_, &mut Dynamics) = (&mut land.0, &mut dynamics);
-                crate::workers::inside(|| dynamics.flow(&mut b.map, at, dt, &mut b.trace));
-                Next::Again
-            })
-        });
+        // Reserve its place even in a world that switches flow off and on.
+        count += 1;
+        let water_rank = 10 * count;
         pass(&mut graph, &mut count, "sources", &|w| {
             let (orders, ground, truck) = (w.reads(&orders), w.writes(&ground), w.reads(&truck));
             let dynamics = w.writes(&dynamics);
@@ -511,8 +504,10 @@ impl Tick {
                 Next::Again
             }
         });
-        Self {
+        let mut tick = Self {
             graph,
+            water_rank,
+            water: None,
             orders,
             ground,
             truck,
@@ -521,6 +516,35 @@ impl Tick {
             guests,
             guest_steps: 0,
             pickup,
+        };
+        tick.flow(true);
+        tick
+    }
+    /// An absent water system owns no solver and has no turn in the graph.
+    pub fn flow(&mut self, on: bool) {
+        if !on {
+            if let Some(node) = self.water.take() {
+                self.graph.remove(node);
+                self.graph.edit(&self.dynamics).stop_flow();
+            }
+        } else if self.water.is_none() {
+            self.water = Some(self.graph.add("water", Step::new(0), |w| {
+                w.rank(self.water_rank);
+                let (orders, ground, truck) = (
+                    w.reads(&self.orders),
+                    w.writes(&self.ground),
+                    w.reads(&self.truck),
+                );
+                let dynamics = w.writes(&self.dynamics);
+                move |io: &Io, _: Span| {
+                    let (orders, mut land, mut dynamics) =
+                        (io.read(&orders), io.write(&ground), io.write(&dynamics));
+                    let (dt, at) = (orders.dt, orders.driver(&land.0, &io.read(&truck)));
+                    let (b, dynamics): (_, &mut Dynamics) = (&mut land.0, &mut dynamics);
+                    crate::workers::inside(|| dynamics.flow(&mut b.map, at, dt, &mut b.trace));
+                    Next::Again
+                }
+            }));
         }
     }
     /// Lend the ports the ground and the pickup, or take them back.

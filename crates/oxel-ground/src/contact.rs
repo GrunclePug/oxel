@@ -1665,7 +1665,7 @@ impl Road for Coupling {
         }
     }
     fn finish_immersion(&mut self, vehicle: &rig::Vehicle, dt: f64) -> Reaction {
-        if self.trace.displaced_m3 == 0. {
+        if self.map.water.detail == crate::WaterDetail::Off || self.trace.displaced_m3 == 0. {
             return Reaction::default();
         }
         let (at, first) = (vehicle.position, vehicle.first);
