@@ -28,6 +28,8 @@ const AXLE: f64 = 0.96;
 /// What slips between a crank and its gears while the car moves off.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Coupling {
+    /// Whether fluid couples the shafts, independent of the shift schedule.
+    pub converter: bool,
     /// K in rev/min per root of a N m, and torque out over torque in, at each speed
     /// out over speed in, from 0 to 1.
     pub slips: Vec<[f64; 3]>,
@@ -47,6 +49,7 @@ impl Coupling {
     /// tune this gearbox say that it opens under the pedal. The number is a choice.
     pub fn converter() -> Self {
         Self {
+            converter: true,
             slips: SLIPS.to_vec(),
             grip: [100., 600.],
             keeps: 0.94,
@@ -61,6 +64,7 @@ impl Coupling {
         let k = at * 30. / PI / torque.sqrt();
         let row = |x: f64, more: f64| [x, k * more, 1.];
         Self {
+            converter: false,
             // It lets go of an engine that turns as fast as its gears.
             slips: vec![
                 row(0., 1.),
@@ -201,6 +205,12 @@ pub struct Drive {
     pub crank: f64,
     /// 0 in neutral, -1 in reverse.
     pub gear: i32,
+    /// Failed engagements since this gearbox started. Compare successive readings.
+    pub missed_shifts: u64,
+    /// Crank minus requested input shaft speed at the last miss, rad/s.
+    pub miss_speed: f64,
+    /// Time the driver needs to try another gear, s.
+    retry: f64,
     /// The converter is bridged.
     pub locked: bool,
     /// Seconds since the last shift, and the gear that was in before.
@@ -222,6 +232,9 @@ impl Drive {
             motor: Motor::new(air),
             crank: 0.,
             gear: 0,
+            missed_shifts: 0,
+            miss_speed: 0.,
+            retry: 0.,
             locked: false,
             since: 0.,
             left: 0,
@@ -243,6 +256,7 @@ impl Drive {
     pub fn refit(&mut self, gears: &Gears) {
         self.gear = self.gear.min(gears.ratios.len() as i32);
         self.left = 0;
+        self.retry = 0.;
     }
     /// In neutral nothing reaches the wheels, and an engine that is off and cold
     /// stays so.
@@ -287,7 +301,29 @@ impl Drive {
         // The wheels have moved on since, and the crank with them.
         self.crank = (self.crank + self.tied * (wheels - self.saw)).max(0.);
         (self.saw, self.tied) = (wheels, 0.);
+        let shifting = self.cut(gears);
+        let was = self.gear;
+        self.retry = (self.retry - dt).max(0.);
+        let lever = if self.retry > 0. {
+            Lever::Neutral
+        } else {
+            lever
+        };
         self.shift(gears, lever, feel.asks, low, wheels, dt);
+        // The road can spin the wheels up while the clutch is open. If the
+        // selected gear would now drive the engine past redline, abandon
+        // the shift and let the unloaded crank respond to the pedal. A
+        // converter shift, a fuel cut or neutral alone is never a miss.
+        if shifting && !gears.coupling.converter && !self.cut(gears) && self.gear == was && was > 0
+        {
+            let shaft = wheels * gears.ratio(was, low);
+            if shaft > make.limit {
+                self.missed_shifts = self.missed_shifts.wrapping_add(1);
+                self.miss_speed = self.crank - shaft;
+                self.retry = gears.takes;
+                self.shift(gears, Lever::Neutral, feel.asks, low, wheels, 0.);
+            }
+        }
         let cut = self.cut(gears);
         let gas = if cut { 0. } else { feel.gas };
         let ratio = if cut { 0. } else { self.ratio(gears, low) };
@@ -513,6 +549,61 @@ mod tests {
             speed += (push - drag) * dt / mass;
         }
         assert!(saw_lockup, "expected lockup engagement");
+    }
+
+    #[test]
+    fn a_shift_that_would_overrev_misses_once_and_leaves_the_crank_free() {
+        let make = Make::v6(&crate::gas::Gas::nasa());
+        let air = Air::default();
+        for (manual, cuts, overspeed) in [
+            (true, true, true),
+            (true, true, false),
+            (false, false, true),
+            (false, true, true),
+        ] {
+            let mut gears = Gears::six(make.limit);
+            gears.cuts = cuts;
+            gears.takes = 0.125;
+            if manual {
+                gears.coupling = Coupling::clutch(400., rpm(1500.));
+            }
+            let mut drive = Drive::running(&make, air);
+            let dt = 1. / 128.;
+            let step = |d: &mut Drive, lever, speed| {
+                d.step(&make, &gears, lever, 1., true, false, air, speed, dt)
+            };
+            // From first, ask for second on the upshift line. The driven
+            // wheels then speed up as the truck comes down from a jump.
+            drive.gear = 1;
+            drive.since = 1.;
+            let start = make.limit / gears.ratio(1, false);
+            step(&mut drive, Lever::Drive, start);
+            assert_eq!(drive.gear, 2);
+            let shaft = if overspeed { 1.1 } else { 0.8 } * make.limit;
+            let speed = shaft / gears.ratio(2, false);
+            for _ in 0..15 {
+                step(&mut drive, Lever::Drive, speed);
+                assert_eq!(drive.missed_shifts, 0);
+            }
+            let crank = drive.crank;
+            let pull = step(&mut drive, Lever::Drive, speed);
+            if manual && overspeed {
+                assert_eq!(drive.gear, 0);
+                assert_eq!(pull.torque, 0.);
+                assert!((drive.miss_speed - (crank - shaft)).abs() < 1e-8);
+                for _ in 0..15 {
+                    assert_eq!(step(&mut drive, Lever::Drive, speed).torque, 0.);
+                    assert_eq!(drive.gear, 0);
+                }
+                assert!(drive.crank > crank);
+                step(&mut drive, Lever::Drive, speed);
+                assert!(drive.gear > 2);
+            } else {
+                assert_eq!(drive.gear, 2);
+            }
+            step(&mut drive, Lever::Neutral, speed);
+            assert_eq!(drive.missed_shifts, u64::from(manual && overspeed));
+        }
     }
 
     #[test]

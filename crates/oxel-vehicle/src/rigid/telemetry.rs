@@ -42,6 +42,10 @@ pub struct Telemetry {
     pub made: Made,
     /// Negative in reverse, zero in neutral.
     pub gear: i32,
+    /// Persistent count. Play one clash on an increment, even across substeps.
+    pub missed_shifts: u64,
+    /// Crank minus selected input shaft speed on the last miss, rad/s.
+    pub miss_speed: f64,
     /// Current overall ratio, including the shift and transfer case.
     pub ratio: f64,
     pub low: bool,
@@ -69,6 +73,8 @@ impl Vehicle {
             pressure: d.motor.p,
             made: d.made,
             gear: d.gear,
+            missed_shifts: d.missed_shifts,
+            miss_speed: d.miss_speed,
             ratio: d.ratio(&p.gears, p.is_low()),
             low: p.is_low(),
             locked: d.locked,
