@@ -552,7 +552,7 @@ impl Piece {
 
     /// Somebody digs at its roots, or water comes to them. Twice a second is
     /// enough.
-    pub fn regrow(&mut self, land: &Land, dt: f64) {
+    pub fn regrow(&mut self, land: &Land, dt: f64, grip: f64) {
         self.looked += dt;
         if self.looked < 0.5 || self.clod.is_some() || !self.body.is_rooted() {
             return;
@@ -564,7 +564,7 @@ impl Piece {
             self.stamp = land.serial();
             let gravity = self.body.gravity();
             self.body
-                .regrow(site::roots(land, &self.body.tree, at, gravity));
+                .regrow(site::roots(land, &self.body.tree, at, gravity, grip));
         }
     }
     /// A stretch of a stem as another tree finds it, half as long as this, m. Wood that is
@@ -585,11 +585,11 @@ impl Piece {
         }
     }
     /// Something else pulls at it from now on, m/s².
-    pub fn weighs(&mut self, land: &Land, gravity: f64) {
+    pub fn weighs(&mut self, land: &Land, gravity: f64, grip: f64) {
         (self.next, self.stood) = (None, 0.);
         self.body.feel(gravity);
         if let Some(plate) = self.body.plate.as_ref().filter(|p| p.roots.is_some()) {
-            let roots = site::roots(land, &self.body.tree, self.place(plate.home), gravity);
+            let roots = site::roots(land, &self.body.tree, self.place(plate.home), gravity, grip);
             self.body.regrow(roots);
         }
     }

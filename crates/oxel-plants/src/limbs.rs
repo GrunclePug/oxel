@@ -72,6 +72,10 @@ impl Limbs {
             tips: SOIL_PA_M * thick * thick,
         }
     }
+    /// Scale breaking strength of limbs along with wood strength.
+    pub fn scale_strength(&mut self, factor: f64) {
+        self.breaks *= factor.max(1e-6);
+    }
     /// The directions, in the axes of the link.
     pub fn ways() -> impl Iterator<Item = DVec3> {
         const S: f64 = std::f64::consts::FRAC_1_SQRT_2;

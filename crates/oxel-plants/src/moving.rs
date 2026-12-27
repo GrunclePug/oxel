@@ -632,6 +632,12 @@ impl Moving {
         }
         e
     }
+    /// Scale branch breaking strength across every link along with wood strength.
+    pub fn scale_limbs(&mut self, factor: f64) {
+        for link in &mut self.links {
+            link.limbs.scale_strength(factor);
+        }
+    }
     /// Energy of motion of the plate and the stub on it, J.
     pub fn foot_goes(&self) -> f64 {
         self.goes(&self.pose(&self.unknowns(), 0.), 0)

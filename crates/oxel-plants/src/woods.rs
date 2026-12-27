@@ -7,7 +7,7 @@ use crate::{
     Tree,
     bits::{Bit, Bits, Flies, Under},
     floor::Site,
-    forest::{BlastWave, Drawn, Exhaust, Forest, Meet},
+    forest::{BlastWave, Drawn, Exhaust, Forest, Hold, Meet},
     grove::{Cover, Grove, Lush, Name, Stem, Tile},
     math::DVec3,
 };
@@ -172,6 +172,8 @@ pub struct Woods {
     applied_meet: Meet,
     exhaust: Tuned<Exhaust>,
     applied_exhaust: Exhaust,
+    hold: Tuned<Hold>,
+    applied_hold: Hold,
     flown: [Arc<Flown>; 3],
     time: Option<Time>,
 }
@@ -252,6 +254,7 @@ impl Params for Woods {
         to.group("broken trees", |to| self.flies.params(to));
         to.group("falling trees", |to| self.meet.params(to));
         to.group("rocket exhaust", |to| self.exhaust.params(to));
+        to.group("tree strength", |to| self.hold.params(to));
     }
 }
 /// Horizontal reach within which a person walks up to saw a tree, m.
@@ -291,6 +294,8 @@ impl Woods {
             applied_meet: Meet::default(),
             exhaust: Tuned::default(),
             applied_exhaust: Exhaust::default(),
+            hold: Tuned::default(),
+            applied_hold: Hold::default(),
             flown: Default::default(),
             time: None,
         }
@@ -315,6 +320,10 @@ impl Woods {
         if *self.exhaust != self.applied_exhaust {
             self.forest.set_exhaust(world, *self.exhaust);
             self.applied_exhaust = *self.exhaust;
+        }
+        if *self.hold != self.applied_hold {
+            self.forest.set_hold(world, *self.hold);
+            self.applied_hold = *self.hold;
         }
     }
     /// The craft on the line, even while it is slack.

@@ -70,7 +70,7 @@ mod site;
 mod woods;
 pub use drawn::{Bow, Break, Drawn, Edge, Held, Hinge, Root};
 pub use piece::Canopy;
-pub use woods::{BlastWave, Exhaust, Meet};
+pub use woods::{BlastWave, Exhaust, Hold, Meet};
 use woods::{Order, Outside, Woods, build_blasts};
 
 use crate::{
@@ -192,6 +192,10 @@ impl Forest {
     /// Configure how rocket and lander exhaust acts on trees and floor cover.
     pub fn set_exhaust(&self, world: &mut Domain, exhaust: Exhaust) {
         world.graph_mut().edit(&self.woods).exhaust = exhaust;
+    }
+    /// Configure stem/limb breaking strength and root anchorage grip.
+    pub fn set_hold(&self, world: &mut Domain, hold: Hold) {
+        world.graph_mut().edit(&self.woods).set_hold(hold);
     }
     /// Let engine exhaust jets in `jets` bend, break and strip nearby trees and floor cover.
     /// Jets that are off sleep and cost nothing.

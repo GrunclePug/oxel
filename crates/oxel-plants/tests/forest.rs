@@ -974,7 +974,10 @@ fn a_falling_pine_knocks_down_the_small_pine() {
         "pine knock: first_touch={first_touch:?}, hit_ground={hit_ground:?}, small_top={small_top:.2} m / {small_h:.2} m, awake={}",
         forest.awake(&world)
     );
-    assert!(first_touch.is_some(), "falling pine never touched small pine");
+    assert!(
+        first_touch.is_some(),
+        "falling pine never touched small pine"
+    );
     assert!(
         small_top < 0.35 * small_h,
         "small pine did not go down: top {small_top:.2} m of {small_h:.2} m"
@@ -1258,4 +1261,53 @@ fn lodged_log_falls_when_support_is_cut_in_both_slot_orders() {
             "support_first={support_first}: lodged log stayed suspended after support was cut (before={lodged_y:.2}, after={after_y:.2})"
         );
     }
+}
+
+/// Turning wood strength and root grip down switches whether a pulled tree snaps or uproots.
+#[test]
+fn wood_strength_and_root_grip_parameters_scale_failure() {
+    use oxel_plants::{forest::Hold, soil::Ground, strength::stands_with};
+    let tree = Tree::new(&SPRUCE, 0.25, 19.);
+    let g = Ground::new([0.1, 0.4, 0.5, 0.], 1.5, 0.3);
+    let base = stands_with(&tree, &g, 1., 1.);
+    let weak_wood = stands_with(&tree, &g, 0.3, 2.);
+    let weak_roots = stands_with(&tree, &g, 2., 0.3);
+    assert!(
+        weak_wood.breaks && weak_wood.force < 0.6 * base.force,
+        "weak wood should break earlier: base={base:?}, weak_wood={weak_wood:?}"
+    );
+    assert!(
+        !weak_roots.breaks && weak_roots.force < 0.6 * base.force,
+        "weak roots should uproot earlier: base={base:?}, weak_roots={weak_roots:?}"
+    );
+    let run = |hold: Hold| {
+        let mut world = Domain::new_empty(loam);
+        let forest = Forest::join(&mut world);
+        forest.set_hold(&mut world, hold);
+        let name = forest.plant(&mut world, Tree::new(&SPRUCE, 0.2, 16.), at(4., 4.), 0.);
+        let rope = forest.tie(&mut world, name, 5., End::Place(at(24., 4.)));
+        forest.wind(&mut world, rope, 2., 2e5);
+        for _ in 0..60 * 5 {
+            world.step_empty(TICK, at(4., 4.));
+        }
+        forest.moved(&world)
+    };
+    let snapped = run(Hold {
+        wood: 0.25,
+        roots: 2.5,
+    });
+    assert!(
+        snapped.len() >= 2,
+        "weak wood + strong roots should snap into pieces, got {}",
+        snapped.len()
+    );
+    let uprooted = run(Hold {
+        wood: 2.5,
+        roots: 0.25,
+    });
+    assert!(
+        uprooted.len() == 1 && uprooted[0].plate.is_some(),
+        "strong wood + weak roots should uproot whole, got {} pieces",
+        uprooted.len()
+    );
 }

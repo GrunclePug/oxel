@@ -12,7 +12,7 @@ use crate::{
     moving::{Cable, Link, Moving},
     soil::Ground,
     species::{Species, Tree},
-    strength::{blows, stands},
+    strength::{blows, stands_with},
 };
 use oxel_ground::{
     CELL, Land, Location,
@@ -147,6 +147,17 @@ impl Exhaust {
             enabled: false,
             ..Self::default()
         }
+    }
+}
+
+params! {
+    /// How strongly wood resists breaking and roots hold in the soil.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Hold {
+        /// Stem and limb breaking strength over published green wood.
+        pub wood: f64 = 1., "wood strength" [0.2..=3., "×", 0.05];
+        /// Root anchorage strength over the fitted pulling law.
+        pub roots: f64 = 1., "root grip" [0.2..=3., "×", 0.05];
     }
 }
 
@@ -523,6 +534,7 @@ pub struct Woods {
     owes: f64,
     pub meet: Meet,
     pub exhaust: Exhaust,
+    pub hold: Hold,
     blasts: BTreeMap<usize, Vec<BlastWave>>,
     next_blast_source: usize,
 }
@@ -533,6 +545,21 @@ impl Keep for Woods {
 }
 
 impl Woods {
+    /// Update wood strength and root grip and invalidate cached wind-wake thresholds.
+    pub fn set_hold(&mut self, hold: Hold) {
+        if self.hold == hold {
+            return;
+        }
+        self.hold = hold;
+        self.falls.clear();
+        self.stood.clear();
+        for stand in self.stands.values_mut() {
+            stand.known = false;
+            for kept in &mut stand.kept {
+                kept.falls = f64::NAN;
+            }
+        }
+    }
     pub fn grow(&mut self, grove: Grove) {
         self.grove = Some(grove);
         self.anew = COMES;
@@ -815,7 +842,7 @@ impl Woods {
         });
         for &slot in &self.awake {
             let piece = self.pieces.get_mut(slot).expect("it is up");
-            piece.weighs(out.land, now);
+            piece.weighs(out.land, now, self.hold.roots);
         }
     }
     /// Bodies that trunks run into, where they are at the start of the tick.
@@ -873,12 +900,13 @@ impl Woods {
         // A corner of the fine grid, so that no digits are lost.
         let origin = Location::at_cell(at.cell[0] & !63, at.cell[1] & !63);
         let from = DVec3::from_array(at.relative_to(origin));
-        let roots = site::roots(land, &stem.tree, at, self.gravity);
+        let roots = site::roots(land, &stem.tree, at, self.gravity, self.hold.roots);
         let mut body = match hit {
             Some(height) => Moving::struck(&stem.tree, from, roots, height),
             None => Moving::whole(&stem.tree, from, roots),
         };
-        body.tough = Draw(stem.seed ^ 0xA0761D6478BD642F).factor(WOOD);
+        body.tough = Draw(stem.seed ^ 0xA0761D6478BD642F).factor(WOOD) * self.hold.wood;
+        body.scale_limbs(self.hold.wood);
         let mut piece = Piece::new(&stem, body, origin);
         piece.stamp = land.serial();
         piece.canopy = canopy;
@@ -1480,7 +1508,7 @@ impl Woods {
                     *self
                         .falls
                         .entry(class)
-                        .or_insert(class.falls(kind, self.gravity))
+                        .or_insert(class.falls(kind, self.gravity, self.hold))
                 }
                 None => return,
             };
@@ -2053,7 +2081,7 @@ impl Woods {
                 .shift(DVec3::from_array(origin.relative_to(piece.origin)));
             piece.origin = origin;
         }
-        piece.regrow(out.land, dt);
+        piece.regrow(out.land, dt, self.hold.roots);
         if !piece.rest(dt, held) {
             return None;
         }
@@ -2154,7 +2182,7 @@ impl Kept {
 }
 impl Class {
     /// Wind that fells a tree of this class, of the thinnest that belong to it.
-    fn falls(&self, kind: &'static Species, gravity: f64) -> f64 {
+    fn falls(&self, kind: &'static Species, gravity: f64, hold: Hold) -> f64 {
         let [dbh, slim, deep] = self.size.map(f64::from);
         let dbh = (0.1 * dbh).exp();
         let mut tree = Tree::new(kind, dbh, dbh * (0.1 * slim).exp());
@@ -2174,7 +2202,10 @@ impl Class {
         if table < 4. * DRY {
             ground = ground.wet_below(0.25 * table);
         }
-        blows(&tree, stands(&tree, &ground).force)
+        blows(
+            &tree,
+            stands_with(&tree, &ground, hold.wood, hold.roots).force,
+        )
     }
 }
 /// How far along a jet the ground or water begins, out to `range` m.
