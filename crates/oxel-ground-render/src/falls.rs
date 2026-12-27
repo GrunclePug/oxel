@@ -207,8 +207,18 @@ impl Falls {
             STANDARD_GRAVITY
         };
         let r = self.ripples;
-        frame.ripples[0] = Vec4::new(r[0][0] as f32, r[0][1] as f32, r[1][0] as f32, r[1][1] as f32);
-        frame.ripples[1] = Vec4::new(r[2][0] as f32, r[2][1] as f32, r[3][0] as f32, r[3][1] as f32);
+        frame.ripples[0] = Vec4::new(
+            r[0][0] as f32,
+            r[0][1] as f32,
+            r[1][0] as f32,
+            r[1][1] as f32,
+        );
+        frame.ripples[1] = Vec4::new(
+            r[2][0] as f32,
+            r[2][1] as f32,
+            r[3][0] as f32,
+            r[3][1] as f32,
+        );
         frame.ripples[2] = Vec4::new(
             r[4][0] as f32,
             r[4][1] as f32,
@@ -371,7 +381,10 @@ mod tests {
         // Longest octave (k = 1, wavelength 0.5 m) is gravity-dominated: moon speed is ~41% of Earth.
         let ratio = moon.ripples[4][0] / earth.ripples[4][0];
         let expected = ripple_speed(1, 1.62) / ripple_speed(1, 9.81);
-        assert!((ratio - expected).abs() < 1e-9 && ratio < 0.45, "{ratio} vs {expected}");
+        assert!(
+            (ratio - expected).abs() < 1e-9 && ratio < 0.45,
+            "{ratio} vs {expected}"
+        );
         // Shortest octave (k = -3, wavelength 3.1 cm) is capillary-dominated: still runs, slower than Earth.
         assert!(moon.ripples[0][0] > 0. && moon.ripples[0][0] < earth.ripples[0][0]);
         // Switching gravity mid-run advances smoothly by a single step rather than jumping.
@@ -379,6 +392,9 @@ mod tests {
         earth.go_on(&falling, 1.62, 2.05);
         let step = earth.ripples[4][0] - before;
         let expected_step = ripple_speed(1, 1.62) * 0.05;
-        assert!((step - expected_step).abs() < 1e-9, "{step} vs {expected_step}");
+        assert!(
+            (step - expected_step).abs() < 1e-9,
+            "{step} vs {expected_step}"
+        );
     }
 }

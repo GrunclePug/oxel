@@ -793,7 +793,13 @@ impl Depths {
 
 /// What the shaders need to know about the lens and the chart. Returns the
 /// snapped world cell corner of the near chart for swash wetness tracking.
-pub fn describe(frame: &mut Frame, lens: &Lens, dip: Dip, port: &Port, caustics: bool) -> [i128; 2] {
+pub fn describe(
+    frame: &mut Frame,
+    lens: &Lens,
+    dip: Dip,
+    port: &Port,
+    caustics: bool,
+) -> [i128; 2] {
     frame.lens = Vec4::new(
         GLASS as f32,
         (port.dives % 512) as f32,

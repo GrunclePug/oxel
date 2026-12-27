@@ -20,6 +20,8 @@ struct Stage {
     time: f64,
     /// Along x and z, m/s.
     wind: [f64; 2],
+    /// Downward gravity, m/s².
+    gravity: f64,
     /// Shadows of the sun by rays.
     rays: bool,
     picture: Picture,
@@ -65,6 +67,7 @@ impl Stage {
             mesh: Mesh::default(),
             time: 0.,
             wind: [0.; 2],
+            gravity: oxel_ground::systems::STANDARD_GRAVITY,
             rays: false,
             picture: Default::default(),
             view: 0,
@@ -150,6 +153,7 @@ impl Stage {
                 lens: &lens,
                 settings: Settings {
                     time: self.time,
+                    gravity: self.gravity,
                     rays: self.rays,
                     picture: self.picture,
                     falling: Falling {
@@ -5294,4 +5298,280 @@ fn cloud_reprojection_speeds_up_high_res_gpu_frames() {
             "expected tangible aloft speedup at 5120x1440: full={aloft_full:.3} ms, reproj={aloft_reproj:.3} ms"
         );
     }
+}
+
+/// Shallow water ending on a paved ramp must not form a bright white mirror band, and
+/// water meeting a dark vertical wall must not speckle with bright sky pixels.
+#[test]
+fn ramp_edge_and_wall_foot_have_no_bright_line_or_specks() {
+    let mut stage = Stage::new();
+    stage.wind = [2.5, 0.5];
+    stage.world = Domain::new_empty(|[x, z]: [f64; 2]| {
+        if x < -1.5 {
+            Column {
+                height: 1.4,
+                hardness: 0.85,
+                water_level: Some(0.),
+                ..Column::default()
+            }
+        } else {
+            let height = (1.25 - z / 8.).clamp(-1.5, 1.25);
+            let drawn = 1. - ((height - 0.05) / 0.1).clamp(0., 1.);
+            Column {
+                height,
+                asphalt: 1.,
+                moisture: 0.05_f64.max(drawn),
+                water_level: Some(0.),
+                ..Column::default()
+            }
+        }
+    });
+    let camera = Orbit {
+        target: Location::new(0.2, 0.0, 10.0),
+        yaw: -0.35,
+        pitch: 0.18,
+        range: 5.5,
+        following: false,
+        align: false,
+        ..Orbit::default()
+    };
+    let image = stage.seen(&camera, SIZE, &[]).unwrap();
+    let lens = camera.lens(stage.mesh.anchor, SIZE, 0.);
+    let luma_at = |x: f64, y: f64, z: f64| -> Option<f64> {
+        let p = Location::new(x, y, z).relative_to(stage.mesh.anchor);
+        let px = project_px(lens.view_proj_f64, p.into(), SIZE)?;
+        let p = image.get_pixel(px.x as u32, px.y as u32);
+        Some(0.2126 * f64::from(p[0]) + 0.7152 * f64::from(p[1]) + 0.0722 * f64::from(p[2]))
+    };
+    let strip = |z_range: &[f64]| -> f64 {
+        let vals: Vec<f64> = z_range
+            .iter()
+            .filter_map(|&z| luma_at(0.5, (1.25 - z / 8.).max(0.), z))
+            .collect();
+        vals.iter().sum::<f64>() / vals.len().max(1) as f64
+    };
+    let dry = strip(&[7.5, 8.0, 8.5]);
+    let edge = strip(&[9.7, 9.9, 10.1, 10.3]);
+    let deeper = strip(&[11.5, 12.0, 12.5]);
+    println!("ramp luma: dry={dry:.1}, edge={edge:.1}, deeper={deeper:.1}");
+    // The waterline strip on asphalt must stay between dry asphalt and open water, never a bright stripe.
+    assert!(
+        edge <= dry.max(deeper) + 18.,
+        "bright stripe at ramp edge: dry={dry:.1} edge={edge:.1} deeper={deeper:.1}"
+    );
+    // Along the dark wall foot in water (x = -1.35), no pixel should spike to bright sky specks.
+    let mut wall_max = 0f64;
+    let mut wall_sum = 0f64;
+    let mut wall_n = 0;
+    for k in 0..16 {
+        let z = 10.2 + 0.12 * f64::from(k);
+        if let Some(l) = luma_at(-1.35, 0.0, z) {
+            wall_max = wall_max.max(l);
+            wall_sum += l;
+            wall_n += 1;
+        }
+    }
+    let wall_mean = wall_sum / f64::from(wall_n.max(1));
+    println!("wall foot luma: mean={wall_mean:.1}, max={wall_max:.1}");
+    assert!(
+        wall_n >= 8 && wall_max < wall_mean + 55.,
+        "bright specks at dark wall foot: mean={wall_mean:.1} max={wall_max:.1}"
+    );
+}
+
+/// Underwater exposure (`depths_opens`) must stay bounded in thick silt instead of blowing up
+/// when the clear-water model over-attenuates compared to turbid backscatter.
+#[test]
+fn underwater_exposure_stays_bounded_in_thick_silt() {
+    let mut stage = Stage::new();
+    let style = Style {
+        name: "Silt exposure".into(),
+        finish: "fn style_finish(uv:vec2f)->vec3f {
+            let luma = vec3f(0.2126, 0.7152, 0.0722);
+            let clear_1 = dot(pool_daylight(vec4f(1.0, 0.0, 0.0, 0.0), 1.0), luma);
+            let opens_c1 = depths_opens(vec4f(1.0, 0.0, 0.0, 0.0), 1.0);
+            let opens_t1 = depths_opens(vec4f(1.0, 70.0, 56.0, 0.0), 1.0);
+            let clear_2 = dot(pool_daylight(vec4f(2.0, 0.0, 0.0, 0.0), 2.0), luma);
+            let opens_t2 = depths_opens(vec4f(2.0, 70.0, 56.0, 0.0), 2.0);
+            let floor = frame.picture.water_light_in_clouds;
+            let prod_c = clear_1 * opens_c1;
+            let prod_t1 = floor * clear_1 * opens_t1;
+            let prod_t2 = floor * clear_2 * opens_t2;
+            let ok_c = f32(prod_c > 0.85 && prod_c < 1.25 && opens_c1 < 2.0);
+            let ok_t1 = f32(prod_t1 > 0.20 && prod_t1 < 1.0 && opens_t1 < 5.0);
+            let ok_t2 = f32(prod_t2 > 0.15 && prod_t2 < 1.0 && opens_t2 < 6.0);
+            return vec3f(ok_t1, ok_t2, ok_c);
+        }"
+        .into(),
+        ..Style::natural()
+    };
+    stage
+        .renderer
+        .set_style(&stage.gpu, style, &mut ())
+        .unwrap();
+    let image = stage.image();
+    let p = image.get_pixel(SIZE[0] / 2, SIZE[1] / 2);
+    assert!(
+        p[0] > 200 && p[1] > 200 && p[2] > 200,
+        "depths_opens failed bounds in thick silt: pixel={p:?}"
+    );
+}
+
+/// Receding water on a sandy beach leaves a darker wet band that dries back over time.
+#[test]
+fn beach_wet_band_stays_dark_and_dries_over_time() {
+    let mut stage = Stage::new();
+    stage.picture.water.dries = 1.0;
+    stage.picture.water.sheen = 0.5;
+    let beach = |level: f64| {
+        Domain::new_empty(move |[_, z]: [f64; 2]| Column {
+            height: (-0.08 * z).clamp(-1.5, 1.5),
+            soil: [0., 0.85, 0.05, 0.],
+            moisture: 0.05,
+            water_level: Some(level),
+            ..Column::default()
+        })
+    };
+    let camera = Orbit {
+        target: Location::new(0., 0.0, 1.0),
+        yaw: 0.0,
+        pitch: 0.85,
+        range: 4.5,
+        following: false,
+        align: false,
+        ..Orbit::default()
+    };
+    // High tide covers z = 0..3; run two frames so the swash chart records the wet zone.
+    stage.world = beach(0.0);
+    for _ in 0..3 {
+        stage.time += 0.1;
+        stage.seen(&camera, SIZE, &[]).unwrap();
+    }
+    // Tide drops by 0.25 m, exposing freshly washed sand at z = 0.5..2.5.
+    stage.world = beach(-0.25);
+    stage.time += 0.05;
+    let wet = stage.seen(&camera, SIZE, &[]).unwrap();
+    // Advance time well past `dries = 1.0 s` in <= 0.25 s steps so swash dries back out.
+    for _ in 0..24 {
+        stage.time += 0.2;
+        stage.seen(&camera, SIZE, &[]).unwrap();
+    }
+    let dry = stage.seen(&camera, SIZE, &[]).unwrap();
+    let lens = camera.lens(stage.mesh.anchor, SIZE, 0.);
+    let band_luma = |img: &image::RgbaImage| -> f64 {
+        let mut sum = 0.;
+        let mut n = 0;
+        for ix in -4..=4 {
+            for iz in 4..=14 {
+                let x = 0.2 * f64::from(ix);
+                let z = 0.15 * f64::from(iz);
+                let p = Location::new(x, -0.08 * z, z).relative_to(stage.mesh.anchor);
+                if let Some(px) = project_px(lens.view_proj_f64, p.into(), SIZE) {
+                    let c = img.get_pixel(px.x as u32, px.y as u32);
+                    sum += 0.2126 * f64::from(c[0])
+                        + 0.7152 * f64::from(c[1])
+                        + 0.0722 * f64::from(c[2]);
+                    n += 1;
+                }
+            }
+        }
+        sum / f64::from(n.max(1))
+    };
+    let (wet_luma, dry_luma) = (band_luma(&wet), band_luma(&dry));
+    println!("beach swash band luma: freshly exposed={wet_luma:.1}, dried={dry_luma:.1}");
+    assert!(
+        dry_luma > wet_luma + 4.,
+        "wet sand band did not stay dark and dry back: wet={wet_luma:.1} dry={dry_luma:.1}"
+    );
+}
+
+/// The mirrors-and-shadows quality switch supports Off (no water drawn), Simple, Fast and Full.
+#[test]
+fn water_look_levels_and_zero_cost_off() {
+    use oxel_ground_render::WaterLook;
+    let mut stage = Stage::new();
+    let make = |wet: bool| {
+        Domain::new_empty(move |[_, z]: [f64; 2]| Column {
+            height: if z > 4. { 3.5 } else { -1.2 },
+            hardness: 0.85,
+            moisture: 1.0,
+            water_level: wet.then_some(0.),
+            ..Column::default()
+        })
+    };
+    let camera = Orbit {
+        target: Location::new(0., 0., 1.5),
+        yaw: 0.0,
+        pitch: 0.2,
+        range: 5.0,
+        following: false,
+        align: false,
+        ..Orbit::default()
+    };
+    stage.world = make(false);
+    stage.picture.water.look = WaterLook::Full;
+    let dry_bed = stage.seen(&camera, SIZE, &[]).unwrap();
+
+    stage.world = make(true);
+    let mut draw = |look: WaterLook| {
+        stage.picture.water.look = look;
+        stage.seen(&camera, SIZE, &[]).unwrap()
+    };
+    let off = draw(WaterLook::Off);
+    let simple = draw(WaterLook::Simple);
+    let fast = draw(WaterLook::Fast);
+    let full = draw(WaterLook::Full);
+
+    let off_vs_dry = differ(&off, &dry_bed);
+    let off_vs_full = differ(&off, &full);
+    let simple_vs_full = differ(&simple, &full);
+    println!(
+        "WaterLook diffs: off_vs_dry={off_vs_dry:.2}, off_vs_full={off_vs_full:.2}, simple_vs_full={simple_vs_full:.2}"
+    );
+    assert!(
+        off_vs_dry < 1.5,
+        "WaterLook::Off should skip water and match dry bed, diff={off_vs_dry:.2}"
+    );
+    assert!(
+        off_vs_full > 8.,
+        "WaterLook::Full should draw water, diff={off_vs_full:.2}"
+    );
+    assert!(
+        simple_vs_full > 1.5,
+        "WaterLook::Simple should differ from Full shore reflections, diff={simple_vs_full:.2}"
+    );
+    assert!(
+        fast.pixels().map(|p| u64::from(p[1])).sum::<u64>() > 0,
+        "WaterLook::Fast left an empty image"
+    );
+}
+
+/// Ripples driven by `Settings::gravity` drift more slowly under Moon gravity than Earth gravity.
+#[test]
+fn ripples_drift_slower_under_lunar_gravity_in_shader() {
+    let drift_under = |gravity: f64| -> f64 {
+        let mut pond = Pond::new();
+        pond.stage.wind = [4., 0.];
+        pond.stage.gravity = gravity;
+        let style = flat(
+            "vec3f(0.)",
+            "let r=water_ripples(w).slope; return vec3f(0.5+4.*r.x,0.5+4.*r.y,0.);",
+            "fn style_depths(d:Depths)->vec3f { return vec3f(0.); }",
+        );
+        pond.stage
+            .renderer
+            .set_style(&pond.stage.gpu, style, &mut ())
+            .unwrap();
+        let a = pond.at(2.5, 1.0, &[]);
+        pond.stage.time += 0.08;
+        let b = pond.at(2.5, 1.0, &[]);
+        differ(&a, &b)
+    };
+    let earth = drift_under(9.81);
+    let moon = drift_under(1.62);
+    println!("ripple frame diff in 80 ms: earth={earth:.2}, moon={moon:.2}");
+    assert!(
+        earth > 2. && moon > 0.5 && moon < 0.85 * earth,
+        "lunar ripples should drift noticeably slower than Earth ripples: earth={earth:.2} moon={moon:.2}"
+    );
 }
