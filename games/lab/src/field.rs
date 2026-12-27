@@ -100,6 +100,8 @@ pub struct Orders {
     pub tide: bool,
     /// The brush while its button is down.
     pub stroke: Option<(Location, Brush)>,
+    /// Currently selected brush tool (even before pressing the button).
+    pub tool: oxel_ground::Tool,
     pub helm: Helm,
     pub paused: bool,
     pub radius_m: f64,
@@ -333,6 +335,8 @@ pub struct Field {
     marks: Tuned<Marks>,
     /// Which news of `nature` and `marks` the worlds have.
     weighed: [u64; 2],
+    /// Tree stem currently being sawed by the person's chainsaw.
+    pending_cut: Option<(oxel_plants::forest::Which, f64, f64)>,
     /// What sticks to the crafts, and the time of a tick that has not acted on it yet, s.
     wardrobe: Option<Box<Wardrobe>>,
     habits: Tuned<oxel_coat::Habits>,
@@ -424,6 +428,7 @@ impl Field {
             nature: Tuned::default(),
             marks: Tuned::default(),
             weighed: [0; 2],
+            pending_cut: None,
             wardrobe: None,
             habits: Tuned::default(),
             due: None,
@@ -489,6 +494,15 @@ impl Field {
             && site.show.is_none()
         {
             self.enter(card);
+        }
+        // When a site opens directly at a bench, place a person at it so the tools are in their hands.
+        if self.crafts[self.helm].0.bench
+            && self.crafts.iter().all(|(c, _)| !c.is_person())
+            && let Some(worker) = self.crafts[self.helm].1.bench_worker(&self.world)
+            && let Some(person) = Card::find("person")
+        {
+            let i = self.put(person, worker.stands, worker.heading);
+            self.crafts[i].1.attend(Some(worker));
         }
         self.grow();
     }
@@ -708,8 +722,10 @@ impl Field {
                 .unwrap_or(sides[0]);
             self.put(card, at, here.heading())
         });
-        // Nobody stays behind when the player gets in.
+        // Nobody stays behind when the player gets into a vehicle,
+        // but a person who steps up to a bench stays there and holds its tools.
         if !card.is_person()
+            && !card.bench
             && let Some(i) = self.crafts.iter().position(|(c, _)| c.is_person())
         {
             self.crafts.remove(i);
@@ -988,14 +1004,67 @@ impl Field {
             Command::Pack(to) => drop(to.send(self.tuned.clone())),
             Command::Tree(aim) => {
                 let card = self.crafts[self.helm].0;
-                if let (Some(woods), true) = (&self.woods, card.is_person()) {
-                    // They may have got out since the last report.
+                if card.is_person() {
                     let here = self.crafts[self.helm].1.show(&self.world);
-                    self.sound.saw(
-                        woods
-                            .saw(&mut self.world, here.at, here.heading(), aim)
-                            .map(|d| (here.at, d)),
-                    );
+                    // Carrying a vehicle winch hook: tie it to a nearby tree, or drop it.
+                    if let Some((slot, hooks)) = self.crafts[self.helm].1.carried_hook() {
+                        if let Some(woods) = &mut self.woods {
+                            woods.cable(&mut self.world, slot, hooks, aim);
+                        }
+                        self.crafts[self.helm]
+                            .1
+                            .tree_tool(crate::craft::TreeTool::DropHook);
+                        return vec![];
+                    }
+                    // Near a tree: swing the chainsaw in both hands and cut when the bar sweeps through.
+                    if let Some((at, which, height)) = self
+                        .woods
+                        .as_ref()
+                        .and_then(|w| w.find_saw(&self.world, here.at, aim))
+                    {
+                        self.pending_cut = Some((which, height, here.heading()));
+                        self.crafts[self.helm]
+                            .1
+                            .tree_tool(crate::craft::TreeTool::Saw(at));
+                        return vec![];
+                    }
+                    // Near a vehicle with winch hooks: pick up the winch hook and rope in both hands.
+                    let found_hook = self.crafts.iter().find_map(|(c, _)| {
+                        if c.hooks.is_empty() {
+                            return None;
+                        }
+                        let slot = if c.is_pickup() {
+                            Some(Domain::PICKUP)
+                        } else {
+                            self.bumps.slot(c)
+                        }?;
+                        let ports = self.world.ports();
+                        let body = self.world.graph().look(&ports.bodies).last(slot)?[0];
+                        let turn = DQuat::from_array(body.turn);
+                        let best = c.hooks.iter().copied().min_by(|a, b| {
+                            let da = body
+                                .at
+                                .translated((turn * DVec3::from_array(*a)).to_array())
+                                .relative_to(here.at);
+                            let db = body
+                                .at
+                                .translated((turn * DVec3::from_array(*b)).to_array())
+                                .relative_to(here.at);
+                            DVec3::from_array(da)
+                                .length()
+                                .total_cmp(&DVec3::from_array(db).length())
+                        })?;
+                        let at = body
+                            .at
+                            .translated((turn * DVec3::from_array(best)).to_array());
+                        let dist = DVec3::from_array(at.relative_to(here.at)).length();
+                        (dist < c.reach).then_some((slot, best, c.hooks))
+                    });
+                    if let Some((slot, best, hooks)) = found_hook {
+                        self.crafts[self.helm]
+                            .1
+                            .tree_tool(crate::craft::TreeTool::PickHook(slot, best, hooks));
+                    }
                     return vec![];
                 }
                 let slot = if card.is_pickup() {
@@ -1108,6 +1177,17 @@ impl Simulation for Field {
         }
         // Clicks first, and what is left of the tick for a button that is down.
         // An experiment is only for the eyes.
+        let on_foot = self.crafts[self.helm].0.is_person();
+        let shovel_brush = |b: Brush| {
+            on_foot
+                && matches!(
+                    b.tool,
+                    oxel_ground::Tool::Excavate
+                        | oxel_ground::Tool::Grade
+                        | oxel_ground::Tool::PourSoil
+                )
+        };
+        let mut person_click = None;
         let mut free = if self.report.site.show.is_none() {
             dt
         } else {
@@ -1121,11 +1201,27 @@ impl Simulation for Field {
                 .or(orders.stroke.map(|s| (s, free)))
         {
             free -= time;
+            if shovel_brush(brush) {
+                if orders.stroke.is_none() {
+                    person_click = Some((at, brush));
+                }
+                continue;
+            }
             self.world.brush(at, brush, time);
             self.sound.stroke(at, brush);
             // Roots notice a hole that is dug beside them.
             if let Some(woods) = &self.woods {
                 woods.forest.watch(&mut self.world, Some(at));
+            }
+        }
+        let worker = if self.crafts[self.helm].0.bench {
+            self.crafts[self.helm].1.bench_worker(&self.world)
+        } else {
+            None
+        };
+        for (card, craft) in &mut self.crafts {
+            if card.is_person() {
+                craft.attend(worker);
             }
         }
         let helm = self.hands(orders.helm, dt);
@@ -1145,6 +1241,29 @@ impl Simulation for Field {
         }
         for (_, craft) in &mut self.crafts {
             craft.act(&mut self.world, dt);
+        }
+        if on_foot {
+            let tool_order = crate::craft::ToolOrder {
+                tool: orders.tool,
+                stroke: orders.stroke.filter(|(_, b)| shovel_brush(*b)),
+                click: person_click,
+            };
+            let out = self.crafts[self.helm]
+                .1
+                .use_tool(&self.world, tool_order, dt);
+            if let Some((at, brush, time)) = out.bite {
+                self.world.brush(at, brush, time);
+                self.sound.stroke(at, brush);
+                if let Some(woods) = &self.woods {
+                    woods.forest.watch(&mut self.world, Some(at));
+                }
+            }
+            if out.sawed
+                && let Some((which, height, heading)) = self.pending_cut.take()
+                && let Some(woods) = &self.woods
+            {
+                woods.cut(&mut self.world, which, height, heading);
+            }
         }
         self.bumps.meet(&mut self.world, &mut self.crafts);
         if let Some(woods) = &mut self.woods {
@@ -1301,6 +1420,7 @@ pub(crate) mod tests {
             passes: None,
             tide: false,
             stroke: None,
+            tool: oxel_ground::Tool::Drive,
             helm: Helm::default(),
             paused,
             radius_m: 300.,
@@ -2131,5 +2251,104 @@ pub(crate) mod tests {
                 "{craft} came to {nearest:.2} m from the walls"
             );
         }
+    }
+
+    /// A person who steps up to a bolt bench stays in the world, grips the spanner, and walks away after.
+    #[test]
+    fn a_person_stays_at_the_flange_and_holds_the_spanner() {
+        let map = crate::maps::find("hall").unwrap();
+        let flange = Card::find("flange").unwrap();
+        let person = Card::find("person").unwrap();
+        let mut field = Field::new(map, map.site(Some("flange")).unwrap(), 42, Some(flange));
+        // Step away onto foot, then step back to the bench.
+        field.command(vec![orders(false), Command::Enter(person)]);
+        (0..30).for_each(|_| assert!(field.step(DT)));
+        assert!(field.state().crafts[field.helm].card.is_person());
+        field.command(vec![Command::Enter(flange)]);
+        work(&mut field, 120, 1., None);
+        assert_eq!(field.state().crafts[field.helm].card.key, "flange");
+        let state = field.state();
+        let worker = state
+            .crafts
+            .iter()
+            .find(|c| c.card.is_person())
+            .expect("person stays at the bench");
+        let shown = worker.person.expect("person pose");
+        // Verify right hand holds the spanner grip while working.
+        let bench_worker = field.crafts[field.helm]
+            .1
+            .bench_worker(&field.world)
+            .expect("worker pose");
+        let grip = bench_worker.hands[1].expect("right hand grip");
+        let pose = shown.pose();
+        let wrist = pose.joints[oxel_walker::skeleton::Joint::HandR as usize].at;
+        let knuck = pose.joints[oxel_walker::skeleton::Joint::finger(2, 0, true) as usize].at;
+        let palm_at = [0, 1, 2].map(|k| 0.5 * (wrist[k] + knuck[k]));
+        let palm = pose.place.translated(palm_at);
+        let gap = DVec3::from_array(palm.relative_to(grip.at)).length();
+        assert!(
+            gap < 0.06,
+            "right palm {gap:.3} m from spanner grip: person={:?} stands={:?} grip={:?} palm={:?} wrist={:?} hand={:?}",
+            worker.at.relative_to(Location::ZERO),
+            bench_worker.stands.relative_to(Location::ZERO),
+            grip.at.relative_to(Location::ZERO),
+            palm.relative_to(Location::ZERO),
+            pose.place.translated(wrist).relative_to(Location::ZERO),
+            pose.place.relative_to(Location::ZERO),
+        );
+        // Step back to person and walk off.
+        field.command(vec![Command::Enter(person)]);
+        let from = field.state().crafts[field.helm].at;
+        work(&mut field, 90, 1., None);
+        let gone = DVec3::from_array(field.state().crafts[field.helm].at.relative_to(from));
+        assert!(
+            gone.x.hypot(gone.z) > 0.5,
+            "person did not walk off: {gone:?}"
+        );
+    }
+
+    /// On foot with Dig selected, the shovel sits in both hands and digs where its blade bites.
+    #[test]
+    fn on_foot_the_shovel_is_in_both_hands_and_bites_at_its_blade() {
+        let map = crate::maps::find("grounds").unwrap();
+        let person = Card::find("person").unwrap();
+        let mut field = Field::new(map, map.site(Some("sand")).unwrap(), 42, Some(person));
+        field.command(vec![orders(false)]);
+        (0..20).for_each(|_| assert!(field.step(DT)));
+        let state = field.state();
+        let here = state.crafts[state.helm].clone();
+        let (s, c) = here.heading().sin_cos();
+        let ahead = here.at.translated([0.85 * s, 0., 0.85 * c]);
+        let before = field.world.sample(ahead).height;
+        let brush = Brush {
+            tool: Tool::Excavate,
+            radius: 0.45,
+            strength: 4.,
+            ..Brush::default()
+        };
+        let Command::Orders(mut o) = orders(false) else {
+            unreachable!()
+        };
+        o.tool = Tool::Excavate;
+        // Carry first: shovel is in hands, ground untouched.
+        field.command(vec![Command::Orders(o)]);
+        (0..15).for_each(|_| assert!(field.step(DT)));
+        assert!(
+            field.state().crafts[field.helm]
+                .person
+                .and_then(|p| p.shovel)
+                .is_some(),
+            "shovel missing from person's hands"
+        );
+        assert_eq!(field.world.sample(ahead).height, before);
+        // Swing the shovel: blade bites into the ground at `ahead`.
+        o.stroke = Some((ahead, brush));
+        field.command(vec![Command::Orders(o)]);
+        (0..75).for_each(|_| assert!(field.step(DT)));
+        let after = field.world.sample(ahead).height;
+        assert!(
+            after < before - 1e-3,
+            "shovel did not dig where its blade bit: {before:.4} -> {after:.4}"
+        );
     }
 }

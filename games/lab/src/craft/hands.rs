@@ -32,6 +32,12 @@ params! {
         winds: f64 = 0.7, "time to wind up" [0.05..=3., "s", 0.05];
         /// How far from the hands a thing may be to take hold of it.
         reach: f64 = 0.55, "reach" [0.2..=3., "m", 0.05];
+        /// Half-width below which fingers wrap tightly around a pole or bar.
+        thin_grip: f64 = 0.08, "thin pole radius" [0.02..=0.2, "m", 0.01];
+        /// Finger curl when wrapping a thin pole.
+        wrap_curl: f64 = 0.95, "pole wrap curl" [0.2..=1.0, "", 0.05];
+        /// Finger curl when pressing against a heavy dragged load.
+        drag_curl: f64 = 0.35, "drag palm curl" [0.0..=1.0, "", 0.05];
     }
 }
 /// What both hands hold.
@@ -242,6 +248,8 @@ impl Hands {
                 let stay = [left, right].map(|t| Touch {
                     at: turned(t.at),
                     palm: turned(t.palm),
+                    along: turned(t.along),
+                    curl: t.curl,
                 });
                 self.after = (STAYS, stay);
             }
@@ -290,6 +298,8 @@ impl Hands {
                 Some(Touch {
                     at: turned(t.at),
                     palm: turned(t.palm),
+                    along: turned(t.along),
+                    curl: t.curl,
                 })
             });
         }
@@ -490,9 +500,10 @@ impl Hands {
             return [None; 2];
         };
         [1., -1.].map(|side| {
-            let (spot, palm) = match load.way {
+            let (spot, palm, curl) = match load.way {
                 Way::Lifted { half, .. } => {
                     let narrow = half.x < 1.5 * APART;
+                    let thin = half.x.min(half.z) < self.arms.thin_grip;
                     // Flat on both sides, or from below under what is wider.
                     let own = if narrow {
                         dvec3(side * (half.x + 0.03), -0.3 * half.y, 0.)
@@ -504,7 +515,11 @@ impl Hands {
                     } else {
                         DVec3::Y
                     };
-                    (from + turn * load.at + yaw * own, yaw * palm)
+                    (
+                        from + turn * load.at + yaw * own,
+                        yaw * palm,
+                        if thin { self.arms.wrap_curl } else { 0.25 },
+                    )
                 }
                 Way::Dragged => {
                     let hold = if load.rolls {
@@ -514,12 +529,14 @@ impl Hands {
                     };
                     let aim = hold + yaw * dvec3(side * 0.8 * APART, 0., 0.);
                     let near = nearest(form, turn.inverse() * (aim - from));
-                    (from + turn * near, yaw * DVec3::Z)
+                    (from + turn * near, yaw * DVec3::Z, self.arms.drag_curl)
                 }
             };
             Some(Touch {
                 at: spot.to_array(),
                 palm: palm.to_array(),
+                along: [0.; 3],
+                curl,
             })
         })
     }

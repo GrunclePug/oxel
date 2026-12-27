@@ -8,7 +8,54 @@ use crate::{
     swim::Swim,
 };
 use oxel_ground::Location;
-use oxel_systems::math::*;
+use oxel_systems::{math::*, params};
+
+params! {
+    /// How the trunk, pelvis, shoulders and fingers adapt to hand grips.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    struct ReachPose {
+        /// Hand height above hips below which the trunk starts bowing.
+        low_start: f64 = 0.12, "bow onset height" [-0.3..=0.4, "m", 0.02];
+        /// Forward trunk bow per metre of low reach.
+        bow_low: f64 = 1.15, "low reach bow" [0.2..=2.0, "rad/m", 0.05];
+        /// Forward trunk bow per metre of forward reach beyond chest.
+        bow_ahead: f64 = 0.55, "forward reach bow" [0.0..=1.5, "rad/m", 0.05];
+        /// Maximum trunk bow from hand grips.
+        bow_max: f64 = 0.75, "max grip bow" [0.2..=1.1, "rad", 0.05];
+        /// Pelvis drop per metre of low reach past knee-bend onset.
+        drop_gain: f64 = 0.38, "knee drop gain" [0.0..=0.8, "", 0.02];
+        /// Low-reach depth before knees begin bending.
+        drop_onset: f64 = 0.15, "knee drop onset" [0.0..=0.4, "m", 0.02];
+        /// Maximum pelvis drop while reaching low.
+        drop_max: f64 = 0.24, "max knee drop" [0.0..=0.4, "m", 0.02];
+        /// Chest twist gain per metre of sideways grip offset.
+        twist_gain: f64 = 1.1, "grip twist gain" [0.0..=2.0, "rad/m", 0.05];
+        /// Maximum torso twist toward a grip.
+        twist_max: f64 = 0.45, "max grip twist" [0.0..=0.8, "rad", 0.05];
+        /// Share of grip bow taken by the pelvis.
+        pelvis_bow: f64 = 0.35, "pelvis bow share" [0.0..=0.6, "", 0.05];
+        /// Share of grip twist taken by the pelvis.
+        pelvis_twist: f64 = 0.3, "pelvis twist share" [0.0..=0.6, "", 0.05];
+        /// Share of grip bow taken by the lower spine.
+        spine_bow: f64 = 0.75, "spine bow share" [0.2..=1.0, "", 0.05];
+        /// Share of grip twist taken by the lower spine.
+        spine_twist: f64 = 0.65, "spine twist share" [0.2..=1.0, "", 0.05];
+        /// Arm extension fraction where clavicle protraction starts.
+        collar_onset: f64 = 0.72, "collar reach onset" [0.5..=0.95, "", 0.02];
+        /// Maximum clavicle yaw protraction on full reach.
+        collar_max: f64 = 0.22, "collar protraction" [0.0..=0.4, "rad", 0.02];
+        /// Wrist-to-palm offset for an open hand.
+        palm_open: f64 = 0.085, "open palm offset" [0.04..=0.12, "m", 0.005];
+        /// Wrist-to-palm shortening as fingers curl into a fist.
+        palm_curl: f64 = 0.015, "curled palm pull" [0.0..=0.04, "m", 0.005];
+        /// Half-thickness offset into handle when fingers wrap shut.
+        handle_thick: f64 = 0.022, "handle palm depth" [0.0..=0.05, "m", 0.002];
+        /// Open-palm finger curl during a flat push.
+        curl_open: f64 = 0.35, "flat palm curl" [0.0..=0.8, "rad", 0.05];
+        /// Extra finger curl for a closed fist around a handle.
+        curl_fist: f64 = 1.95, "fist wrap curl" [0.8..=2.6, "rad", 0.05];
+    }
+}
 use std::f64::consts::TAU;
 
 /// The sole as it is drawn: metres from the hips.
@@ -45,6 +92,8 @@ pub struct Shown {
     pub(crate) swim: Swim,
     /// How far each hand is on what it holds, and where that is.
     pub(crate) grasps: [(f64, Touch); 2],
+    /// Shovel in the hands, relative to [`Self::place`], if held.
+    pub shovel: Option<Placed>,
 }
 
 impl Person {
@@ -87,6 +136,7 @@ impl Person {
             water: self.afloat,
             swim: self.swim,
             grasps: self.grasps,
+            shovel: self.shovel,
         }
     }
     /// How far the hips of somebody who stands are from over their feet: the weight goes
@@ -173,9 +223,22 @@ impl Shown {
                 let touch = Touch {
                     at: mid(was.at, now.at),
                     palm: unit_or(mid(was.palm, now.palm), Y),
+                    along: if norm(now.along) > 0.5 || norm(was.along) > 0.5 {
+                        unit_or(mid(was.along, now.along), Z)
+                    } else {
+                        [0.; 3]
+                    },
+                    curl: mix(was.curl, now.curl, s),
                 };
                 (mix(a, b, s), touch)
             }),
+            shovel: match (self.shovel, to.shovel) {
+                (Some(a), Some(b)) => Some(Placed {
+                    at: [0, 1, 2].map(|k| mix(a.at[k], b.at[k], s)),
+                    turn: slerp(a.turn, b.turn, s),
+                }),
+                (_, b) => b,
+            },
         }
     }
     /// Between the eyes.
@@ -365,36 +428,74 @@ impl Solver {
         let bow = |angle: f64| turn(across, angle);
         let crouch = s.crouch * upright;
 
+        // Reaching low or swinging a tool bows the trunk, bends the knees and twists the chest.
+        let r = ReachPose::default();
+        let mut grip_weight: f64 = 0.;
+        let mut grip_low: f64 = 0.;
+        let mut grip_side: f64 = 0.;
+        let mut grip_reach: f64 = 0.;
+        for (share, touch) in s.grasps {
+            let w = share * share * (1. + 2. * (1. - share)) * upright;
+            if w > 0. {
+                grip_weight += w;
+                let low = (r.low_start - touch.at[1]).max(0.);
+                grip_low = grip_low.max(w * low);
+                let aside = touch.at[0] * head[1] - touch.at[2] * head[0];
+                let ahead = touch.at[0] * head[0] + touch.at[2] * head[1];
+                grip_side += w * aside;
+                grip_reach = grip_reach.max(w * (ahead - 0.25).max(0.));
+            }
+        }
+        let hand_bow = (r.bow_low * grip_low + r.bow_ahead * grip_reach).min(r.bow_max);
+        let hand_drop = (r.drop_gain * (grip_low - r.drop_onset).max(0.)).min(r.drop_max);
+        let hand_twist = if grip_weight > 0. {
+            (r.twist_gain * (grip_side / grip_weight)).clamp(-r.twist_max, r.twist_max)
+                * grip_weight.min(1.)
+        } else {
+            0.
+        };
+
         // Those of a swimmer roll with the arms, the chest more than the hips.
         let rolls = s.water * s.swim.roll();
         let [turns, tip, breast, lean] =
             [hold.hips, hold.tip, hold.breast, hold.lean].map(|a| a * upright);
         let pelvis = compose(
-            compose(tilt(0.55), bow(0.25 * crouch)),
+            compose(tilt(0.55), bow(0.25 * crouch + r.pelvis_bow * hand_bow)),
             compose(
                 self.body,
-                compose(turn(Y, turns + 0.5 * rolls), turn(Z, tip)),
+                compose(
+                    turn(Y, turns + 0.5 * rolls + r.pelvis_twist * hand_twist),
+                    turn(Z, tip),
+                ),
             ),
         );
         let middle = Self::rest(Pelvis);
         let hips = scale(add(Self::rest(ThighL), Self::rest(ThighR)), 0.5);
+        let mut pelvis_at = rotate(pelvis, sub(middle, hips));
+        pelvis_at[1] -= hand_drop;
         self.joints[Pelvis as usize] = Placed {
-            at: rotate(pelvis, sub(middle, hips)),
+            at: pelvis_at,
             turn: pelvis,
         };
         let spine = compose(
             self.body,
             compose(
-                turn(Y, 0.75 * rolls + 0.5 * (turns + breast)),
+                turn(
+                    Y,
+                    0.75 * rolls + 0.5 * (turns + breast) + r.spine_twist * hand_twist,
+                ),
                 turn(Z, 0.5 * (tip + lean)),
             ),
         );
-        let spine = compose(compose(tilt(0.85), bow(0.45 * crouch)), spine);
+        let spine = compose(
+            compose(tilt(0.85), bow(0.45 * crouch + r.spine_bow * hand_bow)),
+            spine,
+        );
         self.hang(Spine, Pelvis, spine);
         let [aside, up] = hold.look;
-        let against = rolls + breast + 0.4 * aside * upright;
+        let against = rolls + breast + 0.4 * aside * upright + hand_twist;
         let chest = compose(
-            compose(tilt(1.), bow(0.55 * crouch + hold.bow * upright)),
+            compose(tilt(1.), bow(0.55 * crouch + hold.bow * upright + hand_bow)),
             compose(self.body, compose(turn(Y, against), turn(Z, lean))),
         );
         self.hang(Chest, Spine, chest);
@@ -656,19 +757,37 @@ impl Solver {
         let (holds, touch) = s.grasps[i];
         let holds = holds * holds * (3. - 2. * holds) * (1. - s.fall) * (1. - s.water);
         if holds > 0. {
+            let r = ReachPose::default();
+            // Protract the clavicle slightly when the hand stretches far ahead.
+            let at0 = self.hang(upper, collar, shoulder);
+            let long = [norm(sub(f, u)), norm(sub(h, f))];
+            let span = norm(sub(touch.at, at0));
+            let stretch = ((span / (long[0] + long[1]) - r.collar_onset) / (1. - r.collar_onset))
+                .clamp(0., 1.);
+            if stretch > 0. {
+                let protract = compose(chest, turn(Y, -sign * r.collar_max * stretch * holds));
+                self.hang(collar, Joint::Chest, protract);
+            }
             let at = self.hang(upper, collar, shoulder);
             let ([ox, oz], [hx, hz]) = (side(s.yaw, i), heading(s.yaw));
-            // Fingers point ahead, or up where the palm lies against what is before them.
+            // Fingers point along the handle/requested axis, or ahead/up when unset.
             let ahead = [hx, 0., hz];
-            let along = if dot(ahead, touch.palm).abs() > 0.7 {
+            let along = if norm(touch.along) > 0.5 {
+                unit_or(touch.along, ahead)
+            } else if dot(ahead, touch.palm).abs() > 0.7 {
                 Y
             } else {
                 ahead
             };
-            let wrist = sub(touch.at, scale(along, 0.09));
+            // Place the palm centre on `touch.at`; curled fingers wrap around thin handles.
+            let palm_off = r.palm_open - r.palm_curl * touch.curl.clamp(0., 1.);
+            let thick_off = r.handle_thick * touch.curl.clamp(0., 1.);
+            let wrist = sub(
+                sub(touch.at, scale(along, palm_off)),
+                scale(touch.palm, thick_off),
+            );
             // Elbows out and down.
             let pole = [0.5 * ox - 0.3 * hx, -0.8, 0.5 * oz - 0.3 * hz];
-            let long = [norm(sub(f, u)), norm(sub(h, f))];
             let (joint, end) = bend(at, wrist, long, pole);
             let back = [0., 0., -1.];
             let there = [
@@ -677,7 +796,8 @@ impl Solver {
                 aim(sub(k, h), scale(X, -sign), along, touch.palm),
             ];
             turns = std::array::from_fn(|k| slerp(turns[k], there[k], holds));
-            curl = curl.map(|c| mix(c, 0.35, holds));
+            let grip_curl = r.curl_open + r.curl_fist * touch.curl.clamp(0., 1.);
+            curl = curl.map(|c| mix(c, grip_curl, holds));
         }
         self.hang(upper, collar, turns[0]);
         self.hang(fore, upper, turns[1]);

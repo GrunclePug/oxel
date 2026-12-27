@@ -21,7 +21,7 @@ pub mod thread;
 pub mod tool;
 pub mod tuning;
 pub use assembly::{Assembly, Flange, Hub, Loose, Nut};
-pub use bench::{Hands, Piece, Works};
+pub use bench::{Grip, Hands, Piece, Worker, Works};
 pub use clamp::{Clamp, Kind, State};
 pub use cluster::Cluster;
 pub use joint::{Bolt, Joint, Stuff};

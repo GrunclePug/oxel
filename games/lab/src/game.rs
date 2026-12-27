@@ -498,6 +498,7 @@ impl Game {
             passes: d.passes(),
             tide: d.weather.tide,
             stroke: self.cursor.filter(|_| pressing).map(|at| (at, brush)),
+            tool: brush.tool,
             helm: d.helm(),
             paused: d.paused,
             radius_m: d.sees(),

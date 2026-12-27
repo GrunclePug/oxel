@@ -130,6 +130,21 @@ pub struct Touch {
     pub at: Vec3,
     /// Which way the palm faces, of unit length.
     pub palm: Vec3,
+    /// Direction the fingers point (unit vector), or zero to derive from heading and palm.
+    pub along: Vec3,
+    /// Finger closure: 0 for a light/flat hold, 1 for a closed wrap around a handle.
+    pub curl: f64,
+}
+impl Touch {
+    /// A flat or open hold at a surface point.
+    pub fn new(at: Vec3, palm: Vec3) -> Self {
+        Self {
+            at,
+            palm,
+            along: [0.; 3],
+            curl: 0.,
+        }
+    }
 }
 
 pub struct Person {
@@ -146,6 +161,8 @@ pub struct Person {
     pub air: f64,
     /// Where the hands hold something, the left and the right one. None lets an arm swing.
     pub hands: [Option<Touch>; 2],
+    /// Shovel held in the hands, relative to the hips, when using one.
+    pub shovel: Option<crate::skeleton::Placed>,
     /// Signed [min, max] relative hip yaw while carrying, in radians. Unset for free turning.
     pub hip_turn: Option<[f64; 2]>,
     /// What else there is to stand on near this person.
@@ -322,6 +339,7 @@ impl Person {
             wind: [0.; 3],
             air: 1.225,
             hands: [None; 2],
+            shovel: None,
             hip_turn: None,
             decks: Vec::new(),
             prints: 1000,

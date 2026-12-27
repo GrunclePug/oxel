@@ -1093,6 +1093,7 @@ mod tests {
                 passes: None,
                 tide: false,
                 stroke: None,
+                tool: oxel_ground::Tool::Drive,
                 helm: Helm::default(),
                 paused: false,
                 tuning: false,

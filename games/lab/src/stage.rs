@@ -221,13 +221,15 @@ impl Cast {
 fn people(crafts: &[Shown], within: Option<&Card>) -> impl Iterator<Item = Look> {
     let first_person = move |craft: &Shown| within == Some(craft.card);
     let looks = crafts.iter().enumerate().filter_map(move |(ci, craft)| {
-        let pose = craft.person.as_ref()?.pose();
+        let shown = craft.person.as_ref()?;
+        let pose = shown.pose();
         let ground = craft
             .ground
             .map(|(at, normal)| (at.relative_to(pose.place), normal));
         let key = ((craft.placed.wrapping_add(1)) << 32) | (ci as u64 + 1);
         Some(Look {
             key,
+            shovel: shown.shovel,
             first_person: first_person(craft),
             ground,
             ..Look::new(pose)

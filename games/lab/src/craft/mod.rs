@@ -224,10 +224,58 @@ pub trait Craft: Send {
     fn source<'a>(&'a self, _world: &'a Domain) -> Option<crate::sound::Source<'a>> {
         None
     }
+    /// Where a person stands and grips when working at a bench.
+    fn bench_worker(&self, _world: &Domain) -> Option<oxel_bolts::Worker> {
+        None
+    }
+    /// Stand and grip at a bench while the player holds the bench's helm.
+    fn attend(&mut self, _worker: Option<oxel_bolts::Worker>) {}
+    /// Equip and step handheld tools (shovel, chainsaw, winch hook) on foot.
+    /// Returns a shovel bite `(at, brush, duration)` when the blade bites ground,
+    /// and whether a chainsaw cut finished this tick.
+    fn use_tool(&mut self, _world: &Domain, _order: ToolOrder, _dt: f64) -> ToolOut {
+        ToolOut::default()
+    }
+    /// Start a chainsaw cut at a trunk, or pick up / release a vehicle winch hook.
+    fn tree_tool(&mut self, _action: TreeTool) {}
+    /// Active winch hook carried on foot `(vehicle_slot, vehicle_hooks)`, if any.
+    fn carried_hook(&self) -> Option<(oxel_ground::systems::Slot, &'static [[f64; 3]])> {
+        None
+    }
     /// After the tick.
     fn show(&self, world: &Domain) -> Shown;
     /// Jets acting on the air this tick, even when no frame is drawn.
     fn exhaust(&self, _out: &mut Vec<Blast>) {}
+}
+
+/// Handheld tool state handed to a person each tick.
+#[derive(Clone, Copy, Debug)]
+pub struct ToolOrder {
+    pub tool: oxel_ground::Tool,
+    /// Active continuous stroke `(target, brush)` while button is held.
+    pub stroke: Option<(Location, oxel_ground::Brush)>,
+    /// Single click stroke `(target, brush)` to trigger one full shovel scoop.
+    pub click: Option<(Location, oxel_ground::Brush)>,
+}
+
+/// What a person's handheld tool did in this tick.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ToolOut {
+    /// Shovel blade bite: where the cutting edge is, which brush, and effective time.
+    pub bite: Option<(Location, oxel_ground::Brush, f64)>,
+    /// Chainsaw finished sweeping through the trunk this tick.
+    pub sawed: bool,
+}
+
+/// A tree or winch action requested on foot via G.
+#[derive(Clone, Copy, Debug)]
+pub enum TreeTool {
+    /// Swing the chainsaw through the trunk at this world location.
+    Saw(Location),
+    /// Pick up the winch hook from this vehicle body and its local hook offset.
+    PickHook(oxel_ground::systems::Slot, [f64; 3], &'static [[f64; 3]]),
+    /// Release the carried winch hook (after tying to a tree or dropping it).
+    DropHook,
 }
 
 /// What the player's hands do.
@@ -416,7 +464,6 @@ impl Shown {
         (out.at, out.turn) = between((self.at, self.turn), (next.at, next.turn), t);
         if let (Some(a), Some(b)) = (&self.person, &next.person) {
             out.person = Some(a.blend(b, t));
-            return out;
         }
         // Seen from the craft. Each on a way of its own, they would shift against each other
         // while it turns, and before an eye in there that shows.

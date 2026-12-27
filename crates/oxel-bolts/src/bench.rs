@@ -453,6 +453,28 @@ pub struct Piece {
     pub turn: [f64; 4],
 }
 
+/// Where one hand grips a tool, nut or plate at a bench.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Grip {
+    pub at: Location,
+    /// Direction the palm faces, unit vector in world axes.
+    pub palm: [f64; 3],
+    /// Direction the fingers point, unit vector in world axes (or zero for auto).
+    pub along: [f64; 3],
+    /// 0 for an open/flat hold, 1 for a closed wrap around a handle.
+    pub curl: f64,
+}
+
+/// Where a person stands to work at a bench and where both hands are.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Worker {
+    pub stands: Location,
+    /// Yaw the person faces, from +Z toward +X, radians.
+    pub heading: f64,
+    /// Left and right hands.
+    pub hands: [Option<Grip>; 2],
+}
+
 /// A bench in a world.
 pub struct Works {
     bench: Port<Bench>,
@@ -781,6 +803,166 @@ impl Works {
             put(shape, at, turn);
         }
         out
+    }
+    /// Where somebody stands to work at this bench and where both hands grip the
+    /// active tool, nut or plate.
+    pub fn worker(&self, world: &Domain) -> Option<Worker> {
+        let body = self.body(world)?;
+        let bench = self.bench(world);
+        let all = &bench.on.all;
+        let stand_turn = Q::from_array(body.turn);
+        let stand_pos = |off: V| {
+            let mut at = body.at.translated((stand_turn * off).to_array());
+            at.local[1] = world.sample(at).height;
+            at
+        };
+        let to_world = |at: V, turn: Q| bench.on.place(&body, at, turn);
+        let active = bench.nut;
+
+        // Where the person stands: clear of the stand and facing the active nut,
+        // shifted slightly so the right shoulder lines up comfortably behind the handle.
+        let (mut stands, mut face_target) = match self.kind {
+            Exhibit::Wheel => {
+                // Wheel axle runs along stand +Z; person stands in front of the wheel face.
+                let (nut_at, _) = if all.nuts[active].gone {
+                    (V::ZERO, Q::IDENTITY)
+                } else {
+                    all.nut(active)
+                };
+                let (nut_world, _) = to_world(nut_at, Q::IDENTITY);
+                let stands = stand_pos(V::new(-0.08, 0., 0.68));
+                (stands, nut_world)
+            }
+            Exhibit::Flange => {
+                // Stand outside the active bolt, clear of the 0.30 m braces, slightly left
+                // of the bolt so the right hand reaches across the full wrench stroke.
+                let a = self.kind.angle(active);
+                let out = V::new(a.sin(), 0., a.cos());
+                let left = V::new(-out.z, 0., out.x);
+                let stands = stand_pos(out * 0.54 + left * 0.20);
+                let (mid, _) = to_world(V::ZERO, Q::IDENTITY);
+                (stands, mid)
+            }
+        };
+        let mut to_bench = face_target.relative_to(stands);
+        let mut heading = to_bench[0].atan2(to_bench[2]);
+
+        let grip_on = |at: Location, palm: V, thumb: V, side: usize, curl: f64| {
+            let palm = palm.normalize_or(V::Y);
+            let thumb = thumb.normalize_or(V::Y);
+            let along = if side == 0 {
+                thumb.cross(palm)
+            } else {
+                palm.cross(thumb)
+            }
+            .normalize_or(V::Y);
+            Grip {
+                at,
+                palm: palm.to_array(),
+                along: along.to_array(),
+                curl,
+            }
+        };
+
+        let mut hands = [None; 2];
+        let pulling_plate = bench.hands.pull && !all.is_bare() && all.nuts.iter().all(|n| n.gone);
+        if pulling_plate {
+            let plate = &all.all.parts[all.plate];
+            let (p_at, p_turn) = to_world(plate.at, plate.turn);
+            let rim = self.kind.rim();
+            let left_world = Q::from_rotation_y(heading) * V::X;
+            for (i, sign) in [(0, 1.), (1, -1.)] {
+                let side_dir = (left_world * sign).normalize_or(V::X);
+                let at = p_at.translated((side_dir * rim).to_array());
+                let up_axis = (p_turn * V::Y).normalize_or(V::Y);
+                hands[i] = Some(grip_on(at, -side_dir, up_axis, i, 0.85));
+            }
+            return Some(Worker {
+                stands,
+                heading,
+                hands,
+            });
+        }
+
+        let k = bench.tool;
+        let tools = bench.tools_at();
+        match self.kind.tools()[k].1 {
+            Tool::Fingers => {
+                if !all.is_bare() && !all.nuts[active].gone {
+                    let (n_at, n_turn) = all.nut(active);
+                    let (at, turn) = to_world(
+                        n_at + n_turn * (V::Y * (0.5 * self.kind.joint().height)),
+                        n_turn,
+                    );
+                    let axis = turn * V::Y;
+                    let back = Q::from_rotation_y(heading) * V::Z;
+                    hands[1] = Some(grip_on(at, -axis, back, 1, 0.65));
+                }
+                if all.is_lifted() || bench.puts {
+                    let ring = &all.all.parts[all.foot];
+                    let (r_at, _) = to_world(ring.at, ring.turn);
+                    let toward = Q::from_rotation_y(heading) * V::NEG_Z;
+                    let at = r_at.translated((toward * self.kind.rim()).to_array());
+                    hands[0] = Some(grip_on(at, V::Y, -toward, 0, 0.8));
+                }
+            }
+            Tool::Spanner(s) => {
+                if bench.reach[k].stage > Stage::Rack || bench.is_out(k) {
+                    let (_, t_at, t_turn) = tools[k - 1];
+                    let (w_at, w_turn) = to_world(t_at, t_turn);
+                    // Handle runs along +Z at y = s.lift from -0.35*length to 0.71*length.
+                    let right_local = V::new(0., s.lift, 0.55 * s.length);
+                    let left_local = V::new(0., s.lift, 0.30 * s.length);
+                    let handle_dir = w_turn * V::NEG_Z;
+                    let palm_down = w_turn * V::NEG_Y;
+                    let r_at = w_at.translated((w_turn * right_local).to_array());
+                    hands[1] = Some(grip_on(r_at, palm_down, handle_dir, 1, 1.));
+                    // Long ring spanner or Shift (hard) takes both hands.
+                    if k == 2 || bench.hands.hard {
+                        let l_at = w_at.translated((w_turn * left_local).to_array());
+                        hands[0] = Some(grip_on(l_at, palm_down, handle_dir, 0, 1.));
+                    }
+                }
+            }
+            Tool::Driver(_) => {
+                if bench.reach[k].stage > Stage::Rack || bench.is_out(k) {
+                    let (_, m_at, m_turn) = tools[3];
+                    let (w_at, w_turn) = to_world(m_at, m_turn);
+                    let reach_y = if self.kind == Exhibit::Wheel {
+                        0.13
+                    } else {
+                        0.052
+                    };
+                    let up = 0.5 * self.kind.joint().height + reach_y;
+                    let grip_local = V::new(0., up + 0.108, 0.082);
+                    let steady_local = V::new(0., up + 0.145, 0.005);
+                    let r_at = w_at.translated((w_turn * grip_local).to_array());
+                    hands[1] = Some(grip_on(r_at, w_turn * V::NEG_Y, w_turn * V::NEG_Z, 1, 1.));
+                    if bench.hands.hard || bench.hands.turn != 0. {
+                        let l_at = w_at.translated((w_turn * steady_local).to_array());
+                        hands[0] =
+                            Some(grip_on(l_at, w_turn * V::NEG_Y, w_turn * V::NEG_Z, 0, 0.8));
+                    }
+                }
+            }
+        }
+
+        // Turn gently toward the active grip so the working arm never stretches across the chest.
+        if let Some(primary) = hands[1].or(hands[0]) {
+            let rel = primary.at.relative_to(stands);
+            if rel[0].hypot(rel[2]) > 0.15 {
+                face_target = primary.at;
+                to_bench = face_target.relative_to(stands);
+                heading = to_bench[0].atan2(to_bench[2]);
+            }
+        }
+        let _ = &mut stands;
+
+        Some(Worker {
+            stands,
+            heading,
+            hands,
+        })
     }
 }
 /// Middle of the plate, seen from the base, while it is on.

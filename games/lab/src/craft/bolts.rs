@@ -138,6 +138,9 @@ impl Craft for Bench {
             },
         ))
     }
+    fn bench_worker(&self, world: &Domain) -> Option<oxel_bolts::Worker> {
+        self.works.as_ref()?.worker(world)
+    }
     fn show(&self, world: &Domain) -> Shown {
         let key = if self.kind == Exhibit::Wheel {
             WHEEL.key

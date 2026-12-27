@@ -2,22 +2,24 @@
 //! stand beside a craft once the player gets out, and are gone when the player
 //! gets into the next.
 use super::{
-    Camera, Card, Craft, Helm, Shown,
+    Camera, Card, Craft, Helm, Shape as DrawShape, Shown, ToolOrder, ToolOut, TreeTool,
     bumps::{Floor, Mover, Moves},
     hands::Hands,
 };
 use egui::Key;
 use glam::{DMat3, DQuat, DVec3};
 use oxel_bodies::Bodies;
+use oxel_bolts::Worker;
 use oxel_ground::{
-    Domain, Ground, Guest, Location,
+    Brush, Domain, Ground, Guest, Location, Tool as BrushTool,
     systems::{
         Body, Push, Slot,
-        params::{Params, Walk as Tour},
+        params::{Params, Tuned, Walk as Tour},
         pieces::{Gives, Meets, Piece, Pieces, Shape},
     },
 };
-use oxel_walker::{Intent, Person};
+use oxel_ground_render::{Part as DrawnPart, SolidVertex};
+use oxel_walker::{Intent, Person, ToolKind, ToolSpec, ToolTuning, Touch, Wield, skeleton::Placed};
 use std::sync::LazyLock;
 
 pub const CARD: Card = Card {
@@ -30,7 +32,7 @@ pub const CARD: Card = Card {
         ("Take hold or let go", "F"),
         ("Throw, longer is harder", "T"),
         ("First person", "Scroll in"),
-        ("Saw through a tree", "G"),
+        ("Saw tree or carry winch hook", "G"),
         ("Einar Rig, Blender Foundation", "CC-BY"),
         ("Backpack by Smallpoly", "CC BY 4.0"),
         ("Boots of the suit by Mindfront", "CC BY 4.0"),
@@ -49,12 +51,19 @@ pub const CARD: Card = Card {
         Box::new(Walk {
             who: Person::new(Location::ZERO, 0.),
             hands: Hands::default(),
+            wield: Wield::default(),
+            tool_tuning: Tuned::default(),
+            attending: None,
+            tool_pose: None,
+            saw_timer: 0.,
+            dig_click: None,
+            rigging: None,
             floors: vec![],
             placed: 0,
         })
     },
-    // `oxel-walker` draws them.
-    shapes: Vec::new,
+    // `oxel-walker` draws the person and shovel; procedural meshes draw chainsaw, hook and rope.
+    shapes: tool_shapes,
     hooks: &[],
     switches: &[],
     bench: false,
@@ -95,9 +104,47 @@ static TUCKED: LazyLock<Pieces> = LazyLock::new(|| Pieces::new([part(Shape::ball
 /// The soles from the hips, m.
 const SOLES: f64 = -0.95;
 
+/// Procedural tool shapes from `oxel-walker`: chainsaw (0), winch hook (1), rope segment (2).
+fn tool_shapes() -> Vec<DrawShape> {
+    oxel_walker::tool::shapes()
+        .into_iter()
+        .map(|m| DrawShape {
+            corners: m
+                .corners
+                .into_iter()
+                .map(|c| SolidVertex {
+                    position: c.at,
+                    normal: c.normal,
+                    colour: c.colour,
+                    rough: c.rough,
+                    metal: c.metal,
+                    ..Default::default()
+                })
+                .collect(),
+            indices: m.indices,
+            ..Default::default()
+        })
+        .collect()
+}
+
+/// Carried vehicle winch hook: `(vehicle_slot, local_hook_offset, vehicle_hooks)`.
+type Rigging = (Slot, [f64; 3], &'static [[f64; 3]]);
+
 struct Walk {
     who: Person,
     hands: Hands,
+    wield: Wield,
+    tool_tuning: Tuned<ToolTuning>,
+    /// Active bench pose while the player works at a bolt bench.
+    attending: Option<Worker>,
+    /// Latest world-relative tool pose for drawing chainsaw / hook / rope.
+    tool_pose: Option<Placed>,
+    /// Seconds to keep the chainsaw out after a cut.
+    saw_timer: f64,
+    /// Single-click shovel stroke waiting for the blade to bite.
+    dig_click: Option<(Location, Brush)>,
+    /// Vehicle winch hook currently carried in both hands.
+    rigging: Option<Rigging>,
     /// Whose each of their decks is. One stays at its place in the list, because a
     /// foot on it goes by that.
     floors: Vec<Floor>,
@@ -111,9 +158,31 @@ impl Craft for Walk {
         at.local[1] = world.sample(at).height;
         self.who.relocate(at, heading);
         self.hands.relocate();
+        self.wield.clear();
+        self.attending = None;
+        self.tool_pose = None;
+        self.saw_timer = 0.;
+        self.dig_click = None;
+        self.rigging = None;
         self.placed += 1;
     }
     fn steer(&mut self, helm: Option<&Helm>, dt: f64) {
+        if let Some(worker) = self.attending {
+            let delta = worker.stands.relative_to(self.who.at());
+            let dist = delta[0].hypot(delta[2]);
+            let go = if dist > self.tool_tuning.bench_close {
+                let pace = (dist / 0.25).min(1.);
+                [delta[0] / dist * pace, delta[2] / dist * pace]
+            } else {
+                [0.; 2]
+            };
+            self.who.intent = Intent {
+                go,
+                face: Some(worker.heading),
+                ..Intent::default()
+            };
+            return;
+        }
         let wants = helm.map_or_else(Intent::default, |helm| {
             let c = &helm.controls;
             // The camera counts its pitch downwards.
@@ -129,7 +198,141 @@ impl Craft for Walk {
         self.who.intent = self.hands.steer(helm, &self.who, wants, dt);
     }
     fn act(&mut self, world: &mut Domain, dt: f64) {
+        if let Some(worker) = self.attending {
+            self.who.shovel = None;
+            self.tool_pose = None;
+            let hips = self.who.hips();
+            self.who.hands = worker.hands.map(|g| {
+                g.map(|g| Touch {
+                    at: g.at.relative_to(hips),
+                    palm: g.palm,
+                    along: g.along,
+                    curl: g.curl,
+                })
+            });
+            return;
+        }
         self.hands.act(world, &mut self.who, dt);
+    }
+    fn attend(&mut self, worker: Option<Worker>) {
+        self.attending = worker;
+        if worker.is_some() {
+            self.wield.clear();
+            self.tool_pose = None;
+            self.saw_timer = 0.;
+            self.dig_click = None;
+            self.rigging = None;
+        }
+    }
+    fn tree_tool(&mut self, action: TreeTool) {
+        match action {
+            TreeTool::Saw(at) => {
+                self.rigging = None;
+                self.wield.set_anchor(None);
+                self.wield.equip(Some(ToolSpec::chainsaw()));
+                self.wield.trigger(at);
+                self.saw_timer = self.tool_tuning.saw_linger;
+            }
+            TreeTool::PickHook(slot, local, hooks) => {
+                self.rigging = Some((slot, local, hooks));
+                self.saw_timer = 0.;
+                self.wield.equip(Some(ToolSpec::hook()));
+            }
+            TreeTool::DropHook => {
+                self.rigging = None;
+                self.wield.set_anchor(None);
+                if self.wield.kind() == Some(ToolKind::Hook) {
+                    self.wield.clear();
+                    self.tool_pose = None;
+                }
+            }
+        }
+    }
+    fn carried_hook(&self) -> Option<(Slot, &'static [[f64; 3]])> {
+        self.rigging.map(|(slot, _, hooks)| (slot, hooks))
+    }
+    fn use_tool(&mut self, world: &Domain, order: ToolOrder, dt: f64) -> ToolOut {
+        if self.attending.is_some() || self.hands.holds().is_some() {
+            self.who.shovel = None;
+            self.tool_pose = None;
+            return ToolOut::default();
+        }
+        self.wield.tuning = *self.tool_tuning;
+        if let Some((slot, local, _)) = self.rigging {
+            let ports = world.ports();
+            let bodies = world.graph().look(&ports.bodies);
+            if let Some(vehicle) = bodies.last(slot).map(|b| b[0]) {
+                let turn = DQuat::from_array(vehicle.turn);
+                let anchor = vehicle
+                    .at
+                    .translated((turn * DVec3::from_array(local)).to_array());
+                self.wield.set_anchor(Some(anchor));
+            }
+            drop(bodies);
+            self.wield.equip(Some(ToolSpec::hook()));
+            let bite = self.wield.step(&mut self.who, None, false, dt);
+            self.tool_pose = bite.map(|b| b.pose);
+            return ToolOut::default();
+        }
+        if self.saw_timer > 0. {
+            self.saw_timer = (self.saw_timer - dt).max(0.);
+            let bite = self.wield.step(&mut self.who, None, false, dt);
+            self.tool_pose = bite.map(|b| b.pose);
+            if self.saw_timer <= 0. {
+                self.wield.clear();
+                self.tool_pose = None;
+            }
+            return ToolOut {
+                bite: None,
+                sawed: bite.is_some_and(|b| b.finished),
+            };
+        }
+
+        let shovel_tool = matches!(
+            order.tool,
+            BrushTool::Excavate | BrushTool::Grade | BrushTool::PourSoil
+        );
+        if !shovel_tool {
+            if self.wield.kind().is_some() {
+                self.wield.clear();
+                self.who.shovel = None;
+                self.tool_pose = None;
+                self.dig_click = None;
+            }
+            return ToolOut::default();
+        }
+
+        self.wield.equip(Some(ToolSpec::shovel()));
+        if let Some((at, brush)) = order.click {
+            self.dig_click = Some((at, brush));
+            self.wield.trigger(at);
+        }
+        let active_stroke = order.stroke.or(self.dig_click);
+        let target = active_stroke.map(|(at, _)| at);
+        let continuous = order.stroke.is_some();
+        // Face the spot being dug when standing still.
+        if let Some(at) = target
+            && (continuous || self.dig_click.is_some())
+            && self.who.intent.go == [0.; 2]
+        {
+            let rel = at.relative_to(self.who.at());
+            if rel[0].hypot(rel[2]) > self.tool_tuning.face_min {
+                self.who.intent.face = Some(rel[0].atan2(rel[2]));
+            }
+        }
+        let bite = self.wield.step(&mut self.who, target, continuous, dt);
+        self.tool_pose = bite.map(|b| b.pose);
+        let mut out = ToolOut::default();
+        if let (Some(b), Some((_, brush))) = (bite, active_stroke) {
+            if b.active {
+                // Deliver a realistic shovelful across the active bite phase at the blade's edge.
+                out.bite = Some((b.at, brush, self.tool_tuning.shovel_rate * dt));
+            }
+            if b.finished && !continuous {
+                self.dig_click = None;
+            }
+        }
+        out
     }
     fn params(&mut self) -> Option<&mut dyn Params> {
         Some(self)
@@ -152,10 +355,57 @@ impl Craft for Walk {
         let ground = world.sample(who.at());
         let mut below = who.at();
         below.local[1] = ground.height;
+        let mut parts = vec![];
+        if let Some(pose) = self.tool_pose {
+            let at = who.hips().translated(pose.at);
+            match self.wield.kind() {
+                Some(ToolKind::Chainsaw) => parts.push(DrawnPart {
+                    key: 0,
+                    shape: 0,
+                    at,
+                    turn: pose.turn,
+                }),
+                Some(ToolKind::Hook) => {
+                    parts.push(DrawnPart {
+                        key: 0,
+                        shape: 1,
+                        at,
+                        turn: pose.turn,
+                    });
+                    if let Some(anchor) = self.wield.anchor() {
+                        // Draw taut rope segments between the hook thimble and the vehicle hook.
+                        let end = at.translated(
+                            (DQuat::from_array(pose.turn)
+                                * DVec3::new(0., 0., -self.tool_tuning.rope_thimble))
+                            .to_array(),
+                        );
+                        let span = DVec3::from_array(anchor.relative_to(end));
+                        let len = span.length();
+                        if len > self.tool_tuning.rope_min {
+                            let dir = span / len;
+                            let turn = DQuat::from_rotation_arc(DVec3::Z, dir).to_array();
+                            let count = (len.ceil() as usize).clamp(1, 32);
+                            let step = (len - 1.).max(0.) / (count.saturating_sub(1).max(1) as f64);
+                            for k in 0..count {
+                                let off = dir * (k as f64 * step);
+                                parts.push(DrawnPart {
+                                    key: 0,
+                                    shape: 2,
+                                    at: end.translated(off.to_array()),
+                                    turn,
+                                });
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
         let mut shown = Shown {
             turn: [0., sin, 0., cos],
             velocity: who.velocity(),
             placed: self.placed,
+            parts,
             gauges: vec![
                 ("Breath", format!("{:.0} %", 100. * who.stamina())),
                 ("Gait", does.into()),
@@ -172,6 +422,7 @@ impl Params for Walk {
     fn params(&mut self, to: &mut Tour<'_>) {
         self.who.params(to);
         to.group("arms", |to| self.hands.params(to));
+        to.group("tools", |to| self.tool_tuning.params(to));
     }
 }
 impl Guest for Walk {

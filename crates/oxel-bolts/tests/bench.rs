@@ -521,3 +521,41 @@ fn the_flange_falls_as_the_place_pulls() {
         );
     }
 }
+
+/// Every bench says where a person stands and where their hands grip each tool.
+#[test]
+fn worker_stands_in_front_and_grips_each_tool() {
+    for kind in [Exhibit::Wheel, Exhibit::Flange] {
+        let mut shop = Shop::on(kind, 9.81);
+        // Open spanner (tool 1): right hand on handle.
+        shop.go(IDLE, 1.2);
+        let open = shop.works.worker(&shop.world).expect("worker at bench");
+        assert!(
+            open.hands[1].is_some(),
+            "{kind:?}: right hand on open spanner"
+        );
+        assert!(open.hands[0].is_none(), "{kind:?}: one hand without Shift");
+        // Long ring spanner (tool 2): held with both hands.
+        shop.go(Hands { tool: 1, ..IDLE }, TICK);
+        shop.go(IDLE, 1.2);
+        let ring = shop.works.worker(&shop.world).expect("worker at bench");
+        assert!(
+            ring.hands[0].is_some() && ring.hands[1].is_some(),
+            "{kind:?}: both hands on long ring spanner"
+        );
+        // Impact driver (tool 3): right hand on grip, left steadies while driving.
+        shop.go(Hands { tool: 1, ..IDLE }, TICK);
+        shop.go(Hands { turn: 1., ..IDLE }, 1.2);
+        let driver = shop.works.worker(&shop.world).expect("worker at bench");
+        assert!(
+            driver.hands[0].is_some() && driver.hands[1].is_some(),
+            "{kind:?}: both hands driving impact driver"
+        );
+        let stand_pos = shop.works.body(&shop.world).unwrap().at;
+        let off = open.stands.relative_to(stand_pos);
+        assert!(
+            (0.4..1.2).contains(&off[0].hypot(off[2])),
+            "{kind:?}: standing distance {off:?}"
+        );
+    }
+}

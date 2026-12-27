@@ -227,15 +227,14 @@ impl Woods {
             }
         }
     }
-    /// Whoever stands here saws a tree through that is a step away at most. It
-    /// falls away from them.
-    pub fn saw(
+    /// Find the nearest tree stem within arm's reach to saw, returning the cut spot in world
+    /// coordinates along with the stem handle and cut height.
+    pub fn find_saw(
         &self,
-        world: &mut Domain,
+        world: &Domain,
         from: Location,
-        heading: f64,
         aim: Option<(Location, [f64; 3])>,
-    ) -> Option<f64> {
+    ) -> Option<(Location, oxel_plants::forest::Which, f64)> {
         const ARMS: f64 = 2.8;
         let near = |at: Location| {
             let [x, y, z] = at.relative_to(from);
@@ -244,24 +243,39 @@ impl Woods {
         let seen = aim
             .and_then(|(eye, way)| winch::pointed(world, &self.forest, eye, way, 0.))
             .filter(|(at, _)| near(*at).is_some());
-        let found = seen.map(|s| s.1).or_else(|| {
-            let mut knee = from;
-            knee.local[1] = world.sample(from).height + 0.6;
-            self.forest.find(world, knee, ARMS)
-        });
-        if let Some(Found {
-            which,
-            height,
-            tree,
-            ..
-        }) = found
-        {
-            let away = [heading.sin(), 0., heading.cos()];
-            self.forest.saw(world, which, height.max(0.15), away);
-            Some(tree.dbh)
-        } else {
-            None
+        const MIN_CUT: f64 = 0.15;
+        if let Some((at, Found { which, height, .. })) = seen {
+            return Some((at, which, height.max(MIN_CUT)));
         }
+        let mut knee = from;
+        knee.local[1] = world.sample(from).height + 0.6;
+        let found = self.forest.find(world, knee, ARMS)?;
+        let cut_h = found.height.max(MIN_CUT);
+        let at = match found.which {
+            oxel_plants::forest::Which::Stem(name) => {
+                let mut p = self
+                    .forest
+                    .standing(world, name.tile)
+                    .into_iter()
+                    .find(|s| s.name == name)
+                    .map_or(from, |s| s.at);
+                p.local[1] = world.sample(p).height + cut_h;
+                p
+            }
+            oxel_plants::forest::Which::Piece(_) => knee,
+        };
+        Some((at, found.which, cut_h))
+    }
+    /// Finish a chainsaw cut on a previously found stem.
+    pub fn cut(
+        &self,
+        world: &mut Domain,
+        which: oxel_plants::forest::Which,
+        height: f64,
+        heading: f64,
+    ) {
+        let away = [heading.sin(), 0., heading.cos()];
+        self.forest.saw(world, which, height, away);
     }
     /// Wind the cable in or let it out, before a tick. It is gone when somebody
     /// has put the craft elsewhere.
