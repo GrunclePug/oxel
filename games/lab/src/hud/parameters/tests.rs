@@ -617,6 +617,7 @@ fn the_weather_is_found_turned_saved_and_added() {
     let what = Configuration {
         name: "Gale".into(),
         values: one("weather/wind speed", 30.),
+        ..Configuration::default()
     };
     d.hud.menu.load(&mut d.game.desk, &what, &[], true);
     run(&mut d, vec![]);
@@ -707,6 +708,7 @@ fn scripts_and_configurations_have_the_last_word_about_the_sky() {
             ("weather/rain".to_owned(), Value::Number(1e-6)),
         ]
         .into(),
+        ..Configuration::default()
     };
     for order in [Order::Add(what.clone()), Order::Load(what)] {
         d.game.desk.set("weather/passes", Value::Switch(false));

@@ -81,6 +81,7 @@ mod tests {
             let turned = Configuration {
                 name: String::new(),
                 values: values.collect(),
+                ..Configuration::default()
             };
             assert_eq!(Order::Load(turned).obey(&mut all), []);
             // As they hold it, which may be a little less than what they were given.

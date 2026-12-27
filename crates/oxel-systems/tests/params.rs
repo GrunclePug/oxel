@@ -485,3 +485,77 @@ fn a_save_holds_them() {
     assert_eq!(**there, **one.place.look(&one.craft));
     assert!(there.lamps && !there.news(&mut derived));
 }
+
+#[test]
+fn a_scene_belongs_to_one_world_and_can_pin_the_factory_value() {
+    use oxel_systems::params::{Layer::*, Scope};
+    let mut settings =
+        Configuration::read(r#"{"name":"Night","values":{"boat/lamps":true}}"#).unwrap();
+    let lake = Scope {
+        world: "lake",
+        scene: "dock",
+    };
+    let bay = Scope {
+        world: "bay",
+        ..lake
+    };
+    let path = "boat/lamps";
+    settings.edit(lake, World, &set(path, Value::Switch(false)));
+    settings.edit(lake, Scene, &set(path, Value::Switch(true)));
+    assert_eq!(
+        settings.lookup(lake, Scene, path),
+        Some((Scene, &Value::Switch(true)))
+    );
+    assert_eq!(
+        settings.lookup(lake, World, path),
+        Some((World, &Value::Switch(false)))
+    );
+    assert_eq!(
+        settings.lookup(bay, Scene, path),
+        Some((Game, &Value::Switch(true)))
+    );
+    let mut copy = Configuration::read(&settings.json()).unwrap();
+    assert_eq!(copy, settings);
+    let mut game = fleet();
+    for (place, lit) in [
+        (lake, true),
+        (
+            Scope {
+                scene: "island",
+                ..lake
+            },
+            false,
+        ),
+        (bay, true),
+    ] {
+        assert!(Order::Load(copy.resolved(place)).obey(&mut game).is_empty());
+        assert_eq!(game.boat.lamps, lit);
+    }
+    copy.edit(lake, Scene, &Order::Reset("boat".into()));
+    assert_eq!(
+        copy.lookup(lake, Scene, path),
+        Some((World, &Value::Switch(false)))
+    );
+    copy.edit(lake, World, &Order::Reset(String::new()));
+    assert!(copy.worlds.is_empty());
+}
+
+#[test]
+fn merging_and_renaming_reaches_even_scenes_that_are_away() {
+    use oxel_systems::params::{Layer::*, Scope};
+    let here = Scope {
+        world: "hills",
+        scene: "ford",
+    };
+    let mut base = Configuration::default();
+    base.edit(here, Scene, &set("boat/lamps", Value::Switch(true)));
+    let mut more = Configuration::default();
+    more.edit(here, Scene, &set("boat/kg", number(5500.)));
+    base.note(&Order::Add(more));
+    let (new, gone) = base.moved(&[("boat/kg", "boat/mass", 1.)]);
+    assert!(gone.is_empty());
+    let mut game = fleet();
+    assert!(Order::Load(new.resolved(here)).obey(&mut game).is_empty());
+    assert!(game.boat.lamps);
+    assert_eq!(game.boat.mass, 5500.);
+}

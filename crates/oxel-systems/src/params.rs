@@ -123,8 +123,10 @@
 //! says so in a list for [`moved`], and old files go on working. Names are in
 //! lower case, and a menu uses them as labels too. Values are in SI everywhere but on the
 //! screen.
+mod layers;
 pub mod shader;
 use crate::{Keep, Tape};
+pub use layers::{Layer, Scope, Values, World};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::value::RawValue;
 use std::{
@@ -370,7 +372,7 @@ impl<P> Row<P> {
         (first..first + 3).find(whole).unwrap_or(first)
     }
     /// The value, if it can hold it, whatever its range.
-    fn fits(&self, to: &Value<String>) -> Option<Value> {
+    pub fn fits(&self, to: &Value<String>) -> Option<Value> {
         match (self.now, to) {
             (Value::Switch(_), Value::Switch(on)) => Some(Value::Switch(*on)),
             (Value::Number(_), Value::Number(x)) if x.is_finite() => Some(Value::Number(*x)),
@@ -739,7 +741,9 @@ pub fn moved(path: &str, paths: &[Move]) -> Option<(String, f64)> {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Configuration {
     pub name: String,
-    pub values: BTreeMap<String, Value<String>>,
+    pub values: Values,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub worlds: BTreeMap<String, World>,
 }
 impl Configuration {
     pub fn of(name: impl Into<String>, root: &mut dyn Params) -> Self {
@@ -753,6 +757,7 @@ impl Configuration {
         Self {
             name: name.into(),
             values,
+            ..Self::default()
         }
     }
     /// Remembers an order, for things that come into the world after it.
@@ -763,24 +768,27 @@ impl Configuration {
             }
             Order::Reset(top) => self.values.retain(|path, _| !below(path, top)),
             Order::Load(all) => self.clone_from(all),
-            Order::Add(some) => self.values.extend(some.values.clone()),
+            Order::Add(some) => self.extend(some),
         }
     }
     /// The same after some paths have got others, see [`moved`], and the paths of what is gone
     /// for good. A value that is there under the new path already goes first.
     #[must_use]
     pub fn moved(mut self, paths: &[Move]) -> (Self, Vec<String>) {
-        let (mut led, mut gone) = (vec![], vec![]);
-        for (path, value) in std::mem::take(&mut self.values) {
-            match moved(&path, paths) {
-                Some((new, _)) if new == path => drop(self.values.insert(path, value)),
-                Some((new, times)) => led.push((new, value.times(times))),
-                None => gone.push(path),
+        let mut gone = vec![];
+        self.visit(|values| {
+            let mut led = vec![];
+            for (path, value) in std::mem::take(values) {
+                match moved(&path, paths) {
+                    Some((new, _)) if new == path => drop(values.insert(path, value)),
+                    Some((new, times)) => led.push((new, value.times(times))),
+                    None => gone.push(path),
+                }
             }
-        }
-        for (path, value) in led {
-            self.values.entry(path).or_insert(value);
-        }
+            for (path, value) in led {
+                values.entry(path).or_insert(value);
+            }
+        });
         (self, gone)
     }
     /// The text of its file.

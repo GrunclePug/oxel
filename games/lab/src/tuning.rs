@@ -217,6 +217,7 @@ pub fn changed(rows: &[Row], asked: &Configuration, name: &str) -> Configuration
     Configuration {
         name: name.to_owned(),
         values,
+        ..Configuration::default()
     }
 }
 pub fn owned(value: Value) -> Value<String> {
