@@ -477,6 +477,12 @@ fn shroud_local(level:vec2f, front:f32)->f32 {
     let local=3.2*(cover-0.48);
     return mix(front,mix(local,max(local,front),full),share);
 }
+/// Height within a bank. Wet columns grow tall. Eddies still lift
+/// the top in a closed layer where the cover can grow no further.
+fn shroud_rise(over:vec3f, fine:vec3f)->vec3f {
+    return 0.65*smoothstep(vec3f(-0.58),vec3f(2.1),over)
+        +0.35*smoothstep(vec3f(-1.5),vec3f(1.5),fine);
+}
 /// The clouds of the whole planet, for an eye high above, where those of the box end: how much
 /// of the land at `p` they cover, and the share of light that they send back. `up` is straight
 /// up there. The last number is the height of the cloud top in metres.
@@ -511,10 +517,25 @@ fn shroud_on(p:vec3f, up:vec3f)->vec3f {
     // air of a sheet the same fluctuations mostly change its thickness.
     let broken=mix(0.28,1.,some.a)*(1.-0.65*smoothstep(0.3,1.6,front));
     let sun=rotate_frame(frame.sun.xyz,vec4f(-frame.planet.xyz,frame.planet.w));
-    let across=sun-q*dot(q,sun);
+    let elevation=dot(q,sun);
+    let across=sun-q*elevation;
+    // Two points on the ray to the sun, in metres. Compare heights
+    // at the scale of a tower and the width of a street. Above the
+    // bank the ray quickly clears it, so a steep sun costs less.
+    let reach=vec2f(750.,3200.);
+    let top=some.b*16000.;
+    let relief=clamp(0.55*top,950.,3400.)*mix(0.65,1.,broken);
+    let lit=groups>0. && elevation>0.;
+    let wide=lit && elevation*reach.y<relief+60.;
+    var here=vec2f(0.);
+    var gradient=vec3f(0.);
+    var next=vec2f(0.);
     var slope=0.;
-    var size=3.4e4;
-    var weight=mix(mix(0.10,0.38,broken),0.55,groups);
+    let first=3.4e4;
+    let amount=mix(mix(0.10,0.38,broken),0.55,groups);
+    let fall=mix(mix(0.56,0.85,broken),0.79,groups);
+    var size=first;
+    var weight=amount;
     var bend=vec3f(0.);
     var fine=0.;
     for(var i=0;i<7;i++) {
@@ -532,26 +553,85 @@ fn shroud_on(p:vec3f, up:vec3f)->vec3f {
             // Contours of the banks leave hollows between rising rims.
             // Averaging along the wind narrows the spread of the noise.
             bend=cell.xyz*(0.065/32.);
-            let crest=sqrt(cell.w*cell.w+0.025);
+            // Continue the waves by their tangent across the street
+            // before folding them at the rim of an open cell.
+            let along_ray=dot(across,cell.xyz)/size;
+            let wave=vec3f(cell.w,cell.w+along_ray*reach);
+            let crest=sqrt(wave*wave+0.025);
             let rim=mix(0.83,0.66,length(along))-crest;
             let open=groups*broken;
-            turn=mix(1.,-1.6*cell.w/crest,open);
-            cell.w=mix(cell.w,1.6*rim,open);
+            turn=mix(1.,-1.6*cell.w/crest.x,open);
+            let wet=mix(wave,1.6*rim,vec3f(open));
+            cell.w=wet.x;
+            next+=weight*shows*wet.yz;
         } else {
             cell=textureSampleLevel(noise_volume,pack_sampler,place,0.);
         }
         fine+=weight*shows*cell.w;
+        // Compare each neighbour with this column at the same
+        // resolution. The smallest heaps only tilt their own faces.
+        if i<=4 { here.x=fine; }
+        if i<=3 { here.y=fine; }
+        // Smaller ripples roughen the surface. They do not tilt
+        // the whole wall towards or away from a grazing beam.
+        gradient+=cell.xyz*(turn*weight*shows*smoothstep(300.,1800.,size)/size);
         // The table gives the slope of each bulge as well as its
         // height. The face turned away from the sun sees less light.
         slope+=shows*dot(across,cell.xyz)*min(0.16,180./size)*turn;
         size*=0.43;
-        weight*=mix(mix(0.56,0.85,broken),0.79,groups);
+        weight*=fall;
     }
     let over=front+fine;
-    let blur=mix(0.24,0.60,smoothstep(1e3,3e4,pixel));
+    let blur=mix(0.24+0.30*groups,0.60,smoothstep(1e3,3e4,pixel));
+    if over<=-blur { return vec3f(0.); }
     let water=pow(200.,some.g);
     let depth=mix(water,min(water,12.)+2.,groups)*exp(0.65*fine+(0.85+0.38*groups)*clamp(over,-1.5,1.));
+    let rise=shroud_rise(vec3f(over,front+here),vec3f(fine,here));
+    let high=max(0.,top+groups*relief*(rise.x-0.65));
+    var light=clamp(1.-slope*(0.23+0.27*broken),0.42,1.2);
+    if lit {
+        // Only cloudy pixels need the neighbouring tops. These
+        // shorter waves share the bend of the banks above.
+        size=first*0.43*0.43;
+        weight=amount*fall*fall;
+        for(var k=2;k<5;k++) {
+            let shows=smoothstep(1.1*pixel,2.8*pixel,size);
+            if shows<=0. { break; }
+            let place=q*(frame.globe.x/(32.*size))+vec3f(0.37,0.11,0.73)*f32(k)+bend;
+            let step=across/(32.*size);
+            next.x+=weight*shows*textureSampleLevel(noise_volume,pack_sampler,place+step*reach.x,0.).w;
+            if wide && k<4 {
+                next.y+=weight*shows*textureSampleLevel(noise_volume,pack_sampler,place+step*reach.y,0.).w;
+            }
+            size*=0.43;
+            weight*=fall;
+        }
+        let level=p.xz-frame.eye.xz;
+        let way=frame.sun.xz-up.xz*elevation;
+        var banks=vec2f(shroud_local(level+way*reach.x,0.48*broad),front);
+        if wide { banks.y=shroud_local(level+way*reach.y,0.48*broad); }
+        let wet=mix(vec2f(broad),banks,vec2f(groups))+next;
+        let ahead=shroud_rise(vec3f(0.,wet),vec3f(0.,next)).yz;
+        // Only the part of a neighbour above the ray intercepts
+        // sunlight. Thin edges transmit more of it and soften the foot.
+        let above=relief*(ahead-rise.yz)-reach*elevation;
+        let shade=smoothstep(vec2f(-60.),vec2f(240.),above)
+            *smoothstep(vec2f(-0.45),vec2f(0.72),wet);
+        let shadow=max(shade.x,select(0.,shade.y,wide));
+        // The broad shoulders and the smaller billows lean into the
+        // sun together. Leave diffuse light on the far side.
+        let tilt=gradient-q*dot(q,gradient);
+        let normal=normalize(q-0.44*relief*tilt);
+        // Measure the change from a level deck. Dividing by the
+        // grazing angle would clip the folds to black and white.
+        let gain=1.8*(dot(normal,sun)-elevation)-0.32*slope;
+        let face=1.+0.58*gain*inverseSqrt(1.+gain*gain);
+        let foot=mix(0.46,1.,smoothstep(-0.38,1.42,over));
+        let beam=1.-0.62*shadow;
+        light=mix(light,face*foot*beam,groups*smoothstep(0.,0.04,elevation));
+    }
     // Two streams, as in Stephens 1978.
-    let light=clamp(1.-slope*(0.23+0.27*broken+0.17*groups),0.42,1.2);
-    return vec3f(share*smoothstep(-blur,blur,over),min(light*depth/(depth+13.3),0.98),some.b*16000.);
+    let thin=mix(1.,smoothstep(-blur,0.45,over),groups);
+    let thick=depth*thin;
+    return vec3f(share*smoothstep(-blur,blur,over),min(light*thick/(thick+13.3),0.98),high);
 }
