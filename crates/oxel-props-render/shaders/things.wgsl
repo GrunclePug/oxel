@@ -26,7 +26,7 @@ struct ThingIn {
     @location(0) position: vec3f,
     @location(1) normal: vec3f,
     @location(2) uv: vec2f,
-    @location(3) colour: vec4f,
+    @location(3) colour: vec4f, // and 0 where bare material has that colour, without the texture
     @location(4) id: u32,     // which thing, and from bit 24 and 26 on the `fades` where this detail
                               // begins, or 3, and where it ends
 }
@@ -36,7 +36,7 @@ struct ThingOut {
     // Slivers narrower than a pixel must not extrapolate past their edge.
     @location(1) @interpolate(perspective,centroid) normal: vec3f,
     @location(2) @interpolate(perspective,centroid) uv: vec2f,
-    @location(3) @interpolate(perspective,centroid) colour: vec3f,
+    @location(3) @interpolate(perspective,centroid) colour: vec4f,
     @location(4) own: vec3f,  // in metres in its own axes
     @location(5) @interpolate(flat) id: u32,
     @location(6) @interpolate(flat) shown: vec2f, // which part of the samples it has
@@ -60,7 +60,7 @@ fn thing_gone(pixels: f32, until: f32) -> f32 {
     o.clip = frame.view_proj * vec4f(o.p, 1.);
     o.normal = rotate_frame(a.normal, own.turn);
     o.uv = a.uv;
-    o.colour = a.colour.rgb;
+    o.colour = a.colour;
     o.own = a.position * own.place.w;
     o.id = a.id & 0xffffffu;
     o.was = thing_at(a.position, own.was_turn, own.was_place);
@@ -124,10 +124,12 @@ fn thing_material(s: ThingOut, front: bool) -> Material {
         let up = sqrt(max(1. - dot(bump, bump), 0.04));
         n = normalize(outer * up + t * bump.x - b * bump.y);
     }
-    var albedo = base.rgb * s.colour;
-    var rough = max(base.a, 0.06);
-    var metal = fine.a;
-    var open = mix(1., fine.b, 0.8);
+    let bare = 1. - s.colour.a;
+    n = normalize(mix(n, outer, bare));
+    var albedo = mix(base.rgb, vec3f(1.), bare) * s.colour.rgb;
+    var rough = mix(max(base.a, 0.06), 0.9, bare);
+    var metal = fine.a * (1. - bare);
+    var open = mix(1., fine.b, 0.8 * (1. - bare));
 
     // What rain has splashed up and roots and hands have rubbed in. It ends in tongues, not
     // in a line, and keeps to hollows. Moss grows over it.

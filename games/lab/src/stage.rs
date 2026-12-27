@@ -720,7 +720,9 @@ impl Stage {
         }
         self.renderer.meter.lap("coats");
         let snow = if winter(report.map) { 0.8 } else { 0. };
-        self.cast.props.show(gpu, things, snow, self.patient);
+        self.cast
+            .props
+            .show_with(gpu, things, snow, self.patient, things::Settings::default());
         self.renderer.meter.lap("props");
         if let Some(seen) = woods {
             let cold = winter(report.map);

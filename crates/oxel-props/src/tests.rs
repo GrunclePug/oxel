@@ -357,3 +357,295 @@ fn only_what_is_near_has_a_body() {
     }
     assert!(things.seen().moved.is_empty());
 }
+
+#[test]
+fn settings_off_allocates_and_runs_nothing() {
+    let mut world = Domain::new_with_pickup(hard);
+    let bodies = Bodies::join(&mut world);
+    let all = [
+        Thing::new(&kinds::ACCESSIBLE_SIGN, [0., 5.], 0.),
+        Thing::new(&kinds::FENCE, [0., 8.], 0.),
+        Thing::new(&STONE, [2., 5.], 0.),
+    ];
+    let mut things = Things::lay_with(&world, &bodies, &all, Settings::OFF);
+    assert!(things.seen().stood.is_empty());
+    assert_eq!(things.count(), 0);
+    for _ in 0..30 {
+        things.gather(&mut world);
+        world.step_among(DT, Controls::default(), None, &mut []);
+        things.follow(&mut world);
+    }
+    assert_eq!(things.count(), 0);
+    assert!(things.seen().moved.is_empty() && things.seen().apart.is_empty());
+}
+
+#[test]
+fn non_breakable_settings_spawn_zero_rods() {
+    let mut world = Domain::new_with_pickup(verge);
+    let bodies = Bodies::join(&mut world);
+    let all = [
+        Thing::new(&kinds::ACCESSIBLE_SIGN, [0., 5.], 0.),
+        Thing::new(&kinds::FENCE, [0., 8.], 0.),
+    ];
+    let settings = Settings {
+        enabled: true,
+        breakable: false,
+    };
+    let mut things = Things::lay_with(&world, &bodies, &all, settings);
+    for _ in 0..30 {
+        things.gather(&mut world);
+        world.step_among(DT, Controls::default(), None, &mut []);
+        things.follow(&mut world);
+    }
+    assert_eq!(things.count(), 2);
+    assert_eq!(bodies.rods(&world).count(), 0);
+    assert!(things.seen().apart.is_empty());
+}
+
+/// Firm soil with a little sand on it, as beside a road.
+fn verge(_: [f64; 2]) -> Column {
+    Column {
+        soil: [0.2, 0.5, 0.2, 0.],
+        compaction: 0.8,
+        ..Column::default()
+    }
+}
+/// The pickup on its way along Z, and what it meets there.
+struct Ride {
+    world: Domain,
+    things: Things,
+    /// Seconds in a tick.
+    dt: f64,
+}
+impl Ride {
+    fn new(all: &[Thing]) -> Self {
+        let mut world = Domain::new_with_pickup(verge);
+        let bodies = Bodies::join(&mut world);
+        let things = Things::lay(&world, &bodies, all);
+        Self {
+            world,
+            things,
+            dt: DT,
+        }
+    }
+    fn tick(&mut self, controls: Controls) {
+        self.things.gather(&mut self.world);
+        self.world.step_among(self.dt, controls, None, &mut []);
+        self.things.follow(&mut self.world);
+    }
+    /// Keep a speed in m/s for one tick, holding the line along X = 0.
+    fn at(&mut self, speed: f64) {
+        let pose = self.world.pose();
+        let x = pose.position.relative_to(Location::ZERO)[0];
+        let [vx, _, vz] = pose.velocity;
+        let steer = (-x * 0.15 - vx * 0.1).clamp(-0.25, 0.25);
+        self.tick(Controls {
+            throttle: ((speed - vz) * 0.8).clamp(0., 1.),
+            steer,
+            ..Controls::default()
+        });
+    }
+    fn z(&self) -> f64 {
+        self.world.pose().position.relative_to(Location::ZERO)[2]
+    }
+    /// How far the lowest part of a rod of a thing leans, rad.
+    fn leans(&self, which: u32, member: u8) -> f64 {
+        let seen = self.things.seen();
+        (seen.apart.iter())
+            .filter(|p| (p.which, p.member) == (which, member))
+            .map(|p| (p.turn * DVec3::Y).y.clamp(-1., 1.).acos())
+            .fold(0., f64::max)
+    }
+}
+/// It folds or falls, its plate stays with it or lies there, and the pickup drives on.
+#[test]
+fn a_pickup_at_10_m_s_folds_a_sign() {
+    const FAR: f64 = 45.;
+    let mut ride = Ride::new(&[Thing::new(&kinds::ACCESSIBLE_SIGN, [0.3, FAR], 0.)]);
+    let mut met = 0.;
+    for _ in 0..(12. / DT) as usize {
+        ride.at(10.);
+        if ride.things.seen().apart.is_empty() {
+            met = ride.world.pose().velocity[2];
+        }
+        if ride.z() > FAR + 8. {
+            break;
+        }
+    }
+    let (z, speed) = (ride.z(), ride.world.pose().velocity[2]);
+    let seen = ride.things.seen();
+    let post = seen.apart.iter().filter(|p| p.member == 0).count();
+    let leans = ride.leans(0, 0);
+    println!(
+        "met it at {met:.1} m/s, went on at {speed:.1}, {post} parts of the post, {leans:.2} rad"
+    );
+    assert!((9. ..11.).contains(&met), "it came at {met} m/s");
+    assert!(z > FAR + 8. && speed > 7., "at {z} m with {speed} m/s");
+    assert!(post >= 2, "{post} parts of the post");
+    assert!(leans > 0.8, "it leans by {leans} rad");
+    let plates = seen.apart.iter().filter(|p| p.member == 1).count();
+    assert_eq!(plates, 1);
+}
+/// Who rolls against it at the pace of a snail and brakes there does it no harm.
+#[test]
+fn a_slow_touch_leaves_a_sign_standing() {
+    const FAR: f64 = 6.;
+    let mut ride = Ride::new(&[Thing::new(&kinds::ACCESSIBLE_SIGN, [0.3, FAR], 0.)]);
+    let mut met = None;
+    for tick in 0..(30. / DT) as usize {
+        let touched = !ride.things.seen().apart.is_empty();
+        if touched && met.is_none() {
+            met = Some((tick, ride.world.pose().velocity[2]));
+        }
+        if touched {
+            ride.tick(Controls {
+                brake: true,
+                ..Controls::default()
+            });
+        } else {
+            ride.at(0.3);
+        }
+        if met.is_some_and(|(first, _)| tick > first + 180) {
+            break;
+        }
+    }
+    let (_, speed) = met.expect("it got there");
+    let leans = ride.leans(0, 0);
+    println!("touched it at {speed:.2} m/s, it leans by {leans:.3} rad");
+    assert!((0.2..0.4).contains(&speed), "it came at {speed} m/s");
+    let seen = ride.things.seen();
+    assert_eq!(seen.apart.len(), 2, "the post is whole");
+    assert!(leans < 0.05, "it leans by {leans} rad");
+}
+/// Both at 20 km/h and 80 km/h the sign folds or breaks and the pickup drives over it.
+#[test]
+fn a_pickup_at_20_and_80_km_h_hits_a_sign() {
+    for (target, far) in [(20. / 3.6, 20.), (80. / 3.6, 120.)] {
+        let mut ride = Ride::new(&[Thing::new(&kinds::ACCESSIBLE_SIGN, [0.3, far], 0.)]);
+        let mut met = 0.;
+        for _ in 0..(20. / DT) as usize {
+            ride.at(target);
+            if ride.things.seen().apart.is_empty() {
+                met = ride.world.pose().velocity[2];
+            }
+            if ride.z() > far + 10. {
+                break;
+            }
+        }
+        let (z, speed) = (ride.z(), ride.world.pose().velocity[2]);
+        let post = ride
+            .things
+            .seen()
+            .apart
+            .iter()
+            .filter(|p| p.member == 0)
+            .count();
+        let leans = ride.leans(0, 0);
+        assert!(
+            (met - target).abs() < 2.5,
+            "target {target:.1} m/s, met at {met:.1}"
+        );
+        assert!(
+            z > far + 10. && speed > 0.5 * target,
+            "{z} m at {speed} m/s"
+        );
+        assert!(
+            post >= 2 && leans > 0.8,
+            "target={target:.1} met={met:.1} z={z:.1} x={:.2} speed={speed:.1}: {post} parts, lean {leans:.2} rad, apart={}",
+            ride.world.pose().position.relative_to(Location::ZERO)[0],
+            ride.things.seen().apart.len()
+        );
+    }
+}
+/// A thick pine mooring pile resists a gentle nudge and breaks or tilts under a hard hit.
+#[test]
+fn a_mooring_post_yields_under_a_hard_hit() {
+    const FAR: f64 = 45.;
+    let mut ride = Ride::new(&[Thing::new(&kinds::MOORING_POST, [0.3, FAR], 0.)]);
+    for _ in 0..(12. / DT) as usize {
+        ride.at(12.);
+        if ride.z() > FAR + 6. {
+            break;
+        }
+    }
+    let seen = ride.things.seen();
+    let leans = ride.leans(0, 0);
+    assert!(
+        !seen.apart.is_empty() && (seen.apart.len() >= 2 || leans > 0.4),
+        "{} parts, lean {leans:.2} rad",
+        seen.apart.len()
+    );
+}
+/// The bay that it goes through breaks, and none beyond the next ones feels it, at 60 Hz and 144 Hz.
+#[test]
+fn a_pickup_breaks_one_bay_of_a_fence() {
+    const FAR: f64 = 45.;
+    for dt in [DT, 1. / 144.] {
+        let bays: Vec<Thing> = (0..5)
+            .map(|k| Thing::new(&kinds::FENCE, [2.4 * (f64::from(k) - 2.), FAR], 0.))
+            .collect();
+        let mut ride = Ride::new(&bays);
+        ride.dt = dt;
+        let mut slowest = f64::INFINITY;
+        for _ in 0..(14. / dt) as usize {
+            ride.at(10.);
+            if ride.z() > FAR {
+                slowest = slowest.min(ride.world.pose().velocity[2]);
+            }
+            if ride.z() > FAR + 10. {
+                break;
+            }
+        }
+        let seen = ride.things.seen();
+        let broke = |which: u32| {
+            let own = seen.apart.iter().filter(|p| p.which == which);
+            own.filter(|p| p.rod.torn != [false; 2]).count()
+        };
+        assert!(
+            ride.z() > FAR + 10. && slowest > 5.,
+            "dt={dt}: {slowest} m/s"
+        );
+        assert!(broke(2) >= 4, "dt={dt}: {} parts broke", broke(2));
+        for which in [0, 4] {
+            let max_m = seen
+                .apart
+                .iter()
+                .filter(|p| p.which == which)
+                .map(|p| {
+                    let stood = &seen.stood[which as usize];
+                    away(p.at, stood.at) + stood.reach() * p.turn.angle_between(stood.turn)
+                })
+                .fold(0.0_f64, f64::max);
+            assert!(
+                seen.apart.iter().all(|p| p.which != which),
+                "dt={dt}: bay {which} moved (max_move={max_m:.3} m, torn={:?})",
+                [0, 1, 2, 3, 4].map(broke)
+            );
+        }
+    }
+}
+/// Bodies or not, what nobody touches stays where it is. And they go when nobody is near.
+#[test]
+fn signs_and_fences_stand_still() {
+    let all = [
+        Thing::new(&kinds::ACCESSIBLE_SIGN, [2.5, 0.], 0.4),
+        Thing::new(&kinds::SLIP_SIGN, [-2.5, 0.], 2.),
+        Thing::new(&kinds::FENCE, [-1.2, 5.], 0.),
+        Thing::new(&kinds::FENCE, [1.2, 5.], 0.),
+    ];
+    let mut ride = Ride::new(&all);
+    for _ in 0..600 {
+        ride.tick(Controls {
+            brake: true,
+            ..Controls::default()
+        });
+    }
+    // Two rods in a sign and ten in a bay.
+    assert_eq!(ride.things.count(), 24);
+    assert!(ride.things.seen().apart.is_empty(), "something moved");
+    ride.world.relocate(Location::new(0., 0., 200.), 0.);
+    for _ in 0..60 {
+        ride.tick(Controls::default());
+    }
+    assert_eq!(ride.things.count(), 0);
+}

@@ -12,14 +12,14 @@
    3 crates/oxel-boat/src/tuning.rs
   12 crates/oxel-boat/src/vessel.rs
    5 crates/oxel-boat/src/waves.rs
-  21 crates/oxel-bodies/src/bubble.rs
+  20 crates/oxel-bodies/src/bubble.rs
    6 crates/oxel-bodies/src/dig.rs
    1 crates/oxel-bodies/src/floor.rs
    3 crates/oxel-bodies/src/grip.rs
    4 crates/oxel-bodies/src/guest.rs
    3 crates/oxel-bodies/src/inertia.rs
    8 crates/oxel-bodies/src/press.rs
-  46 crates/oxel-bodies/src/rod.rs
+  48 crates/oxel-bodies/src/rod.rs
    2 crates/oxel-bodies/src/seat.rs
    7 crates/oxel-bodies/src/snap.rs
    4 crates/oxel-bodies/src/solid.rs
@@ -255,13 +255,16 @@
    6 crates/oxel-plants/src/strength.rs
   26 crates/oxel-plants/src/sway.rs
    4 crates/oxel-plants/src/water.rs
-   3 crates/oxel-props/src/contact.rs
-  13 crates/oxel-props/src/kinds.rs
-   4 crates/oxel-props/src/lib.rs
-   8 crates/oxel-props/src/sample.rs
-  22 crates/oxel-props/src/strewn.rs
+   8 crates/oxel-props-render/src/cut.rs
    5 crates/oxel-props-render/src/finish.rs
    8 crates/oxel-props-render/src/show.rs
+   3 crates/oxel-props/src/contact.rs
+   3 crates/oxel-props/src/frame.rs
+  53 crates/oxel-props/src/kinds.rs
+   4 crates/oxel-props/src/lib.rs
+   8 crates/oxel-props/src/sample.rs
+  15 crates/oxel-props/src/splinter.rs
+  22 crates/oxel-props/src/strewn.rs
   75 crates/oxel-roads-render/src/lib.rs
   18 crates/oxel-sea/src/airy.rs
   45 crates/oxel-sea/src/far.rs
@@ -418,7 +421,7 @@
    2 games/lab/src/craft/mod.rs
   26 games/lab/src/craft/person.rs
   34 games/lab/src/craft/pickup.rs
-  32 games/lab/src/craft/poles.rs
+  17 games/lab/src/craft/poles.rs
    7 games/lab/src/craft/ship/aloft.rs
   10 games/lab/src/craft/ship/ground.rs
    8 games/lab/src/craft/ship/home.rs

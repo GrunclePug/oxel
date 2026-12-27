@@ -472,7 +472,7 @@ impl Field {
         });
         let all = (self.report.map.things)(site);
         self.things = (self.bodies.as_ref()).map_or_else(Things::default, |bodies| {
-            Things::lay(&self.world, bodies, &all)
+            Things::lay_with(&self.world, bodies, &all, things::Settings::default())
         });
         self.helm = 0;
         for (card, at, heading) in site.crafts() {

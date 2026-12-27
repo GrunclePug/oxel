@@ -13,17 +13,21 @@
 //! }
 //! ```
 mod contact;
+pub mod frame;
 pub mod kinds;
 pub mod model;
 #[cfg(test)]
 mod sample;
+pub mod splinter;
 mod strewn;
 #[cfg(test)]
 mod tests;
 
 pub use contact::{Side, sides};
+pub use frame::marked;
 pub use kinds::Kind;
-pub use oxel_ground::Location;
+pub use oxel_bodies::{Rod, Section, Stuff};
+pub use oxel_ground::{Location, systems::Slot};
 pub use strewn::{Strewn, strewn};
 
 /// Credits for the models embedded in `assets/things/`.
@@ -35,9 +39,34 @@ use kinds::Hold;
 use oxel_bodies::{Bodies, Pose, Solid};
 use oxel_ground::{
     Domain,
-    systems::{Slot, params, params::*},
+    systems::{params, params::*},
 };
 use std::{collections::BTreeMap, f64::consts::TAU, sync::Arc};
+
+/// Switches for props and breaking structures. With [`Settings::OFF`] nothing is allocated,
+/// no bodies are created, no ticks run, and nothing is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Settings {
+    /// Whether props are placed and simulated at all.
+    pub enabled: bool,
+    /// Whether framed props (signs, posts, fences) break into rods and joints. When `false`,
+    /// they stand as single rigid bodies with zero rod/joint overhead.
+    pub breakable: bool,
+}
+impl Settings {
+    pub const OFF: Self = Self {
+        enabled: false,
+        breakable: false,
+    };
+}
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            breakable: true,
+        }
+    }
+}
 
 /// One of them, as a map puts it down.
 #[derive(Clone, Debug)]
@@ -220,21 +249,60 @@ pub struct Moved {
     pub turn: DQuat,
     pub bed: Bed,
 }
+/// A rod of one that came apart, or what is left of it.
+#[derive(Clone, Debug)]
+pub struct Piece {
+    /// The thing in [`Seen::stood`], and which rod of it.
+    pub which: u32,
+    pub member: u8,
+    pub slot: Slot,
+    pub rod: Arc<Rod>,
+    /// Where all of the thing would be if it had gone along.
+    pub at: Location,
+    pub turn: DQuat,
+    /// Level of the water over that, m.
+    pub water: Option<f64>,
+}
+impl Piece {
+    /// Whether another rod was part of this one, or is.
+    pub fn had(&self, other: &Self) -> bool {
+        let middle = 0.5 * (other.rod.span[0] + other.rod.span[1]);
+        (self.which, self.member) == (other.which, other.member)
+            && (self.rod.span[0]..self.rod.span[1]).contains(&middle)
+    }
+}
 /// What frames see of them at a tick. As long as nothing moves, all of these are the
-/// same two lists.
+/// same lists.
 #[derive(Clone)]
 pub struct Seen {
     /// As they stood when the world began.
     pub stood: Arc<[Stood]>,
     /// In the order of `which`.
     pub moved: Arc<[Moved]>,
+    /// The parts of those that broke or came loose. Nothing is where these stood.
+    pub apart: Arc<[Piece]>,
 }
 impl Seen {
     /// The moment at `t` from the tick `self` to the tick `next`.
     pub fn towards(&self, next: &Self, t: f64) -> Self {
-        if Arc::ptr_eq(&self.moved, &next.moved) || !Arc::ptr_eq(&self.stood, &next.stood) {
+        let same = Arc::ptr_eq(&self.moved, &next.moved) && Arc::ptr_eq(&self.apart, &next.apart);
+        if same || !Arc::ptr_eq(&self.stood, &next.stood) {
             return next.clone();
         }
+        let part = |now: &Piece| {
+            // One that has just broken off was where the whole rod was.
+            let was = (self.apart.iter())
+                .find(|p| p.slot == now.slot)
+                .or_else(|| self.apart.iter().find(|p| p.had(now)));
+            let stood = &self.stood[now.which as usize];
+            let (at, turn) = was.map_or((stood.at, stood.turn), |p| (p.at, p.turn));
+            let back = at.relative_to(now.at).map(|v| v * (1. - t));
+            Piece {
+                at: now.at.translated(back),
+                turn: turn.slerp(now.turn, t),
+                ..now.clone()
+            }
+        };
         let between = |now: &Moved| {
             let was = self.moved.binary_search_by_key(&now.which, |m| m.which);
             let (at, turn) = was.map_or_else(
@@ -254,6 +322,7 @@ impl Seen {
         Self {
             stood: next.stood.clone(),
             moved: next.moved.iter().map(between).collect(),
+            apart: next.apart.iter().map(part).collect(),
         }
     }
 }
@@ -266,6 +335,13 @@ struct Held {
     /// Metres of `cut` that it still has below the ground.
     left: f64,
     now: (Location, DQuat),
+}
+/// The rods of one that breaks.
+#[derive(Default)]
+struct Raised {
+    slots: Vec<Slot>,
+    /// Whether one of them has moved. Then all of them stay bodies for good.
+    apart: bool,
 }
 /// Whatever moved less than this did not, m.
 const STILL: f64 = 1e-5;
@@ -299,6 +375,11 @@ params! {
         pub slack: f64 = 0.1, "play in the bed" [0.0..=1., unit::PERCENT];
         /// So small are the steps that nothing throws it up.
         pub rise: f64 = 0.012, "step of the climb" [0.002..=0.1, unit::MILLIMETRE];
+        /// How much posts, rails and tubes bear before they break or fold, over what the
+        /// tables say. It counts for those that nobody has come near yet.
+        pub tough: f64 = 1., "strength of signs and fences" [0.1..=10.];
+        /// The same for what ties them together: clamps and withies.
+        pub grips: f64 = 1., "hold of clamps and withies" [0.1..=10.];
     }
 }
 
@@ -319,11 +400,16 @@ impl Mover {
 /// The things of a world, on its thread.
 pub struct Things {
     pub rules: Tuned<Rules>,
+    settings: Settings,
     bodies: Option<Bodies>,
     seen: Seen,
     held: Vec<Held>,
     /// Those with a body.
     which: BTreeMap<Slot, u32>,
+    /// Those that are made of rods, while they have bodies.
+    raised: BTreeMap<u32, Raised>,
+    /// When the rods last moved.
+    stirs: u64,
     /// All, by the square that they lie in.
     squares: BTreeMap<[i64; 2], Vec<u32>>,
     moved: Vec<Moved>,
@@ -340,13 +426,17 @@ impl Default for Things {
     fn default() -> Self {
         Self {
             rules: Tuned::new(Rules::default()),
+            settings: Settings::default(),
             bodies: None,
             seen: Seen {
                 stood: Arc::new([]),
                 moved: Arc::new([]),
+                apart: Arc::new([]),
             },
             held: vec![],
             which: BTreeMap::new(),
+            raised: BTreeMap::new(),
+            stirs: 0,
             squares: BTreeMap::new(),
             moved: vec![],
             looked: vec![],
@@ -376,10 +466,25 @@ impl Stood {
 impl Things {
     /// Put them all on the ground as it is now.
     pub fn lay(world: &Domain, bodies: &Bodies, all: &[Thing]) -> Self {
+        Self::lay_with(world, bodies, all, Settings::default())
+    }
+    /// The same with explicit [`Settings`]. With [`Settings::OFF`] nothing is allocated and no
+    /// bodies or ticks run.
+    pub fn lay_with(world: &Domain, bodies: &Bodies, all: &[Thing], settings: Settings) -> Self {
+        if !settings.enabled {
+            return Self {
+                settings,
+                ..Self::default()
+            };
+        }
         let (mut stood, mut held) = (Vec::with_capacity(all.len()), Vec::with_capacity(all.len()));
         let mut squares = BTreeMap::<_, Vec<u32>>::new();
         for (i, thing) in (0..).zip(all) {
             let (own, cut) = Stood::find(world, thing);
+            if settings.breakable {
+                // Now, and not in the tick in which somebody comes near.
+                own.built();
+            }
             squares.entry(square(own.at)).or_default().push(i);
             held.push(Held {
                 slot: None,
@@ -390,10 +495,12 @@ impl Things {
             stood.push(own);
         }
         Self {
+            settings,
             bodies: Some(bodies.clone()),
             seen: Seen {
                 stood: stood.into(),
                 moved: Arc::new([]),
+                apart: Arc::new([]),
             },
             held,
             squares,
@@ -485,6 +592,16 @@ impl Things {
                 continue;
             }
             let stood = &stood[which as usize];
+            if self.settings.breakable
+                && let Some(built) = stood.built()
+            {
+                let slots = built.raise(world, &bodies, (which, stood), &rules);
+                held.slot = slots.first().copied();
+                self.which.extend(slots.iter().map(|slot| (*slot, which)));
+                let apart = false;
+                self.raised.insert(which, Raised { slots, apart });
+                continue;
+            }
             let solid = stood.solid(held.cut());
             let fixed = stood.hold == Hold::Built;
             let slot = bodies.lay(world, solid, held.pose(), fixed);
@@ -496,7 +613,27 @@ impl Things {
     fn leave(&mut self, world: &mut Domain, bodies: &Bodies) {
         let (held, looked, stood) = (&mut self.held, &self.looked, &self.seen.stood);
         let (rules, squares) = (*self.rules, &mut self.squares);
+        self.raised.retain(|which, raised| {
+            let own = &mut held[*which as usize];
+            let reach = stood[*which as usize].reach();
+            let near = |m: &Mover| away(m.at, own.now.0) <= rules.leaves * m.needs(reach, &rules);
+            let stays = raised.apart
+                || looked.iter().any(near)
+                || !raised.slots.iter().all(|slot| bodies.rests(world, *slot));
+            if !stays {
+                own.slot = None;
+                for slot in &raised.slots {
+                    bodies.remove(world, *slot);
+                }
+            }
+            stays
+        });
+        let raised = &self.raised;
+        let breakable = self.settings.breakable;
         self.which.retain(|slot, which| {
+            if breakable && stood[*which as usize].built().is_some() {
+                return raised.contains_key(which);
+            }
             let own = &mut held[*which as usize];
             let reach = stood[*which as usize].reach();
             let alone = looked
@@ -526,6 +663,9 @@ impl Things {
             };
             let mut now = (at, DQuat::from_array(turn));
             let stood = &self.seen.stood[which as usize];
+            if self.raised.contains_key(&which) {
+                continue;
+            }
             let held = &mut self.held[which as usize];
             let reach = stood.kind.body().reach * stood.scale;
             let way =
@@ -593,6 +733,53 @@ impl Things {
         }
         if changed {
             self.seen.moved = self.moved.as_slice().into();
+        }
+        self.part(world);
+    }
+    /// See where the rods are of those that came apart.
+    fn part(&mut self, world: &Domain) {
+        let Some(bodies) = self.bodies.as_ref().filter(|_| !self.raised.is_empty()) else {
+            return;
+        };
+        let stirs = bodies.stirs(world);
+        if std::mem::replace(&mut self.stirs, stirs) == stirs {
+            return;
+        }
+        let mut all = vec![];
+        for (slot, rod) in bodies.rods(world) {
+            let Some((which, member)) = marked(rod.mark) else {
+                continue;
+            };
+            let stood = &self.seen.stood[which as usize];
+            let (Some(raised), Some(built), Some(pose)) = (
+                self.raised.get_mut(&which),
+                stood.built(),
+                bodies.pose(world, slot),
+            ) else {
+                continue;
+            };
+            let (at, turn) = built.whole(usize::from(member), stood.scale, &pose);
+            let way = away(at, stood.at) + stood.reach() * turn.angle_between(stood.turn);
+            raised.apart |= way > STILL || rod.torn != [false; 2];
+            // What broke off in this tick.
+            if self.which.insert(slot, which).is_none() {
+                raised.slots.push(slot);
+            }
+            let here = world.sample(at);
+            all.push(Piece {
+                which,
+                member,
+                slot,
+                rod,
+                at,
+                turn,
+                water: (here.water > 0.).then(|| here.height - at.local[1] + here.water),
+            });
+        }
+        all.retain(|p| self.raised[&p.which].apart);
+        all.sort_by_key(|p| (p.which, p.member, p.slot));
+        if !all.is_empty() {
+            self.seen.apart = all.into();
         }
     }
     /// The body of one of them, while it has one.

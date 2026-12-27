@@ -1,7 +1,10 @@
 //! Draws all things of a map. Where each stands lies on the card, together with the ground
 //! around it, and only one that moves is written again. For each frame the card gets the
 //! numbers of those in view, and even that only when they are others than before.
-use crate::finish::{self, Finish};
+use crate::{
+    cut,
+    finish::{self, Finish},
+};
 use anyhow::Result;
 use bytemuck::{Pod, Zeroable};
 use glam::{Affine3A, DQuat, DVec3, Mat4, Quat, Vec3, Vec4};
@@ -12,11 +15,11 @@ use oxel_ground_render::{
     checked,
 };
 use oxel_props::{
-    Bed, Kind, Location, Moved, Seen, Stood,
+    Bed, Kind, Location, Moved, Piece, Seen, Settings, Slot, Stood,
     model::{self, Corner, Level, Mesh},
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     ops::Range,
     sync::Arc,
     thread::{self, JoinHandle},
@@ -93,10 +96,26 @@ struct Model {
     group: Option<BindGroup>,
     /// Only for levels that have cast a shadow by rays.
     casters: Vec<Option<Caster>>,
+    /// The mesh of one that may break, to cut its parts out of.
+    mesh: Option<Arc<Mesh>>,
+    /// Which part this is of one that did.
+    cut: Option<Cut>,
 }
+/// What tells one part of a kind from another: the rod, where it begins and ends, whether it
+/// is torn there, its seed and the size of the thing.
+type Cut = (u8, [u64; 2], [bool; 2], u32, u64);
 impl Model {
     fn new(gpu: &Gpu, read: Read) -> Self {
         let Read { kind, mesh, finish } = read;
+        let images = [
+            image(gpu, &finish.base, TextureFormat::Rgba8UnormSrgb),
+            image(gpu, &finish.fine, TextureFormat::Rgba8Unorm),
+        ];
+        let mut model = Self::of(gpu, kind, &mesh, images);
+        model.mesh = kind.is_framed().then(|| Arc::new(mesh));
+        model
+    }
+    fn of(gpu: &Gpu, kind: &'static Kind, mesh: &Mesh, images: [TextureView; 2]) -> Self {
         let make = |label, usage, contents: &[u8]| {
             gpu.device.create_buffer_init(&util::BufferInitDescriptor {
                 label: Some(label),
@@ -117,13 +136,12 @@ impl Model {
                 bytemuck::cast_slice(&mesh.indices),
             ),
             casters: vec![],
-            levels: mesh.levels,
+            levels: mesh.levels.clone(),
             ball: mesh.ball,
-            images: [
-                image(gpu, &finish.base, TextureFormat::Rgba8UnormSrgb),
-                image(gpu, &finish.fine, TextureFormat::Rgba8Unorm),
-            ],
+            images,
             group: None,
+            mesh: None,
+            cut: None,
         }
     }
     /// The fades between which a detail shows. Two details have the later one between them.
@@ -194,8 +212,17 @@ struct Own {
     radius: f32,
     /// Whether it is elsewhere than in the last frame.
     goes: bool,
+    /// Whether its parts are drawn instead.
+    gone: bool,
     /// Its place among the groups.
     group: usize,
+}
+/// A part of one that came apart, on this side.
+struct Part {
+    /// Its place among all that have a row.
+    row: u32,
+    /// As it was in the last frame.
+    was: Piece,
 }
 /// Those that stand close together. A group out of view costs one look.
 struct Group {
@@ -215,15 +242,18 @@ const PARTS: usize = 6;
 /// All things of a map, as [`Actors`].
 #[derive(Default)]
 pub struct Props {
+    settings: Settings,
     seen: Option<Seen>,
     /// Everything on the card is in metres from here.
     base: Location,
     models: Vec<Model>,
     reads: Option<JoinHandle<Vec<Read>>>,
+    /// Those that stood in the beginning, and after them the parts of those that broke.
     own: Vec<Own>,
     groups: Vec<Group>,
     rows: Vec<Row>,
     table: Option<Buffer>,
+    parts: BTreeMap<Slot, Part>,
     /// Those that went somewhere in the last frame.
     went: Vec<u32>,
     snow: f32,
@@ -246,13 +276,46 @@ impl Group {
         self.radius = (self.radius).max(self.middle.distance(own.middle) + own.radius);
     }
 }
+/// The ground for the dirt on a part: that from which it came. What rain has splashed up a
+/// post goes along with it.
+fn dirt(thing: &Stood, piece: &Piece) -> Bed {
+    Bed {
+        up: piece.turn * (thing.turn.inverse() * thing.bed.up),
+        water: piece.water,
+        ..thing.bed
+    }
+}
 fn arm(from: Location, to: Location) -> Vec3 {
     DVec3::from_array(to.relative_to(from)).as_vec3()
 }
 impl Props {
+    /// Create a props renderer with explicit [`Settings`]. With [`Settings::OFF`] no GPU
+    /// shaders, pipelines, buffers or passes are created or run.
+    pub fn new(settings: Settings) -> Self {
+        Self {
+            settings,
+            ..Self::default()
+        }
+    }
     /// What the next frames show, or nothing. With `wait` its models are there in the next
     /// one, else as soon as they have been read. `snow` lies on level tops, kg/m².
     pub fn show(&mut self, gpu: &Gpu, seen: Option<&Seen>, snow: f32, wait: bool) {
+        self.show_with(gpu, seen, snow, wait, Settings::default());
+    }
+    /// The same with explicit [`Settings`].
+    pub fn show_with(
+        &mut self,
+        gpu: &Gpu,
+        seen: Option<&Seen>,
+        snow: f32,
+        wait: bool,
+        settings: Settings,
+    ) {
+        self.settings = settings;
+        if !settings.enabled {
+            self.release();
+            return;
+        }
         self.snow = snow;
         let Some(seen) = seen else {
             self.reset();
@@ -278,16 +341,38 @@ impl Props {
                 self.carry(gpu, &seen.stood[moved.which as usize], moved);
             }
         }
+        let same =
+            known && (self.seen.as_ref()).is_some_and(|s| Arc::ptr_eq(&s.apart, &seen.apart));
+        let waits = || (self.parts.values()).any(|p| self.own[p.row as usize].model.is_none());
+        if !seen.apart.is_empty() && (!same || waits()) {
+            self.part(gpu, seen);
+        }
         self.seen = Some(seen.clone());
     }
     /// Nothing stands anywhere. The models stay.
     pub fn reset(&mut self) {
         self.seen = None;
+        self.parts.clear();
+        self.models.retain(|m| m.cut.is_none());
         self.own.clear();
         self.groups.clear();
         self.rows.clear();
         self.went.clear();
         self.draws.iter_mut().for_each(Vec::clear);
+    }
+    /// Drop all GPU resources and CPU state when disabled.
+    fn release(&mut self) {
+        self.reset();
+        self.models.clear();
+        self.reads = None;
+        self.table = None;
+        self.shared = None;
+        self.look = None;
+        self.bins.clear();
+        self.ids.clear();
+        self.sent.clear();
+        self.common = None;
+        self.numbers = None;
     }
     fn stand(&mut self, gpu: &Gpu, all: &[Stood]) {
         let Some(first) = all.first() else { return };
@@ -315,18 +400,114 @@ impl Props {
                 middle: Vec3::ZERO,
                 radius: 0.,
                 goes: false,
+                gone: false,
             });
         }
-        let contents = bytemuck::cast_slice(&self.rows);
-        self.table = Some(gpu.device.create_buffer_init(&util::BufferInitDescriptor {
-            label: Some("Where things stand"),
-            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
-            contents,
-        }));
-        self.models.iter_mut().for_each(|m| m.group = None);
+        self.lay_out(gpu);
         self.seen = None;
         self.match_up(all);
         self.wants(all);
+    }
+    /// Bring all rows to the card, with room for some more.
+    fn lay_out(&mut self, gpu: &Gpu) {
+        const ROOM: usize = 64;
+        let table = gpu.device.create_buffer(&BufferDescriptor {
+            label: Some("Where things stand"),
+            size: ((self.rows.len() + ROOM) * size_of::<Row>()) as u64,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        (gpu.queue).write_buffer(&table, 0, bytemuck::cast_slice(&self.rows));
+        self.table = Some(table);
+        self.models.iter_mut().for_each(|m| m.group = None);
+    }
+    /// Draw the parts of those that came apart, and no longer the whole.
+    fn part(&mut self, gpu: &Gpu, seen: &Seen) {
+        // Those that broke off now were part of another one a frame ago.
+        let mut before = Vec::with_capacity(seen.apart.len());
+        for piece in &*seen.apart {
+            let known = self.parts.get(&piece.slot);
+            let old = known.or_else(|| self.parts.values().find(|p| p.was.had(piece)));
+            before.push(old.map_or(piece.which, |p| p.row));
+        }
+        let before: Vec<Row> = (before.iter())
+            .map(|row| self.rows[*row as usize])
+            .collect();
+        let stood = seen.stood.len();
+        let mut broke = BTreeSet::new();
+        for (piece, before) in seen.apart.iter().zip(before) {
+            let thing = &seen.stood[piece.which as usize];
+            let mut row = self.row(thing, piece.at, piece.turn, &dirt(thing, piece));
+            (row.was_turn, row.was_place) = (before.turn, before.place);
+            let i = if let Some(part) = self.parts.get_mut(&piece.slot) {
+                part.was = piece.clone();
+                part.row
+            } else {
+                let i = self.rows.len() as u32;
+                let whole = self.own[piece.which as usize];
+                self.rows.push(row);
+                self.own.push(Own {
+                    model: None,
+                    goes: false,
+                    gone: false,
+                    ..whole
+                });
+                self.groups[whole.group].all.push(i);
+                let was = piece.clone();
+                self.parts.insert(piece.slot, Part { row: i, was });
+                i
+            };
+            let model = self.piece(gpu, thing, piece);
+            let own = &mut self.own[i as usize];
+            own.model = model;
+            own.at = Vec3::from_slice(&row.place);
+            if let Some(model) = model {
+                let (middle, radius) = self.models[model].ball;
+                row.more[3] = radius * row.place[3];
+                own.radius = row.more[3];
+                own.middle = own.at + Quat::from_array(row.turn) * (middle * row.place[3]);
+                self.groups[own.group].takes(own);
+                broke.insert(piece.which);
+            }
+            if self.rows[i as usize] != row || row.was_place != row.place {
+                own.goes = true;
+                self.went.push(i);
+            }
+            self.rows[i as usize] = row;
+        }
+        for which in broke {
+            self.own[which as usize].gone = true;
+        }
+        let most = self.table.as_ref().map_or(0, Buffer::size);
+        if size_of_val(&self.rows[..]) as u64 > most {
+            self.lay_out(gpu);
+        } else if let Some(table) = &self.table {
+            let from = stood * size_of::<Row>();
+            let rows = bytemuck::cast_slice(&self.rows[stood..]);
+            gpu.queue.write_buffer(table, from as u64, rows);
+        }
+    }
+    /// The model of a part, once that of the whole is there.
+    fn piece(&mut self, gpu: &Gpu, thing: &Stood, piece: &Piece) -> Option<usize> {
+        let rod = &piece.rod;
+        let key: Cut = (
+            piece.member,
+            rod.span.map(f64::to_bits),
+            rod.torn,
+            rod.seed,
+            thing.scale.to_bits(),
+        );
+        let same = |m: &Model| m.kind == thing.kind && m.cut == Some(key);
+        if let Some(i) = self.models.iter().position(same) {
+            return Some(i);
+        }
+        let whole = (self.models.iter()).find(|m| m.kind == thing.kind && m.mesh.is_some())?;
+        let (mesh, images) = (whole.mesh.clone()?, whole.images.clone());
+        let mesh = cut::part(&mesh, thing.built()?, piece.member, rod, thing.scale);
+        let mut model = Model::of(gpu, thing.kind, &mesh, images);
+        model.cut = Some(key);
+        self.models.push(model);
+        Some(self.models.len() - 1)
     }
     /// Read the files of those kinds that are not on the card yet.
     fn wants(&mut self, all: &[Stood]) {
@@ -357,7 +538,8 @@ impl Props {
             if self.own[i].model.is_some() {
                 continue;
             }
-            let Some(m) = self.models.iter().position(|m| m.kind == stood.kind) else {
+            let same = |m: &Model| m.kind == stood.kind && m.cut.is_none();
+            let Some(m) = self.models.iter().position(same) else {
                 continue;
             };
             let (middle, radius) = self.models[m].ball;
@@ -440,7 +622,9 @@ impl Props {
         };
         for &i in self.groups.iter().filter(near).flat_map(|g| &g.all) {
             let own = &self.own[i as usize];
-            let Some(m) = own.model else { continue };
+            let Some(m) = own.model.filter(|_| !own.gone) else {
+                continue;
+            };
             let Some(coarser) = sees(own.middle + shift, own.radius) else {
                 continue;
             };
@@ -514,6 +698,9 @@ impl Props {
     }
     /// Whether they are on the same land as the picture.
     fn here(&self, scene: &Scene<'_>) -> bool {
+        if !self.settings.enabled {
+            return false;
+        }
         let from = self.base.relative_to(scene.lens.anchor);
         !self.own.is_empty() && from.iter().all(|v| v.abs() < 2. * FAR)
     }
@@ -537,6 +724,9 @@ impl Actors for Props {
             for model in &mut self.models {
                 model.casters = vec![];
             }
+        }
+        if !self.settings.enabled {
+            return Ok(());
         }
         let d = &kit.gpu.device;
         let shared = self.shared.get_or_insert_with(|| Shared::new(d));
@@ -757,7 +947,7 @@ impl Actors for Props {
             let near = |g: &&Group| (g.middle + shift).distance(scene.lens.eye) - g.radius < RAYS;
             for &i in self.groups.iter().filter(near).flat_map(|g| &g.all) {
                 let (own, row) = (&self.own[i as usize], &self.rows[i as usize]);
-                let Some(m) = own.model.filter(|_| own.goes == goes) else {
+                let Some(m) = own.model.filter(|_| own.goes == goes && !own.gone) else {
                     continue;
                 };
                 let far = (own.middle + shift).distance(scene.lens.eye) - own.radius;
@@ -815,6 +1005,9 @@ impl Actors for Props {
         count
     }
     fn shadow(&self, pass: &mut RenderPass<'_>, cascade: usize) {
+        if !self.settings.enabled {
+            return;
+        }
         if let Some(look) = &self.look {
             self.draw(pass, cascade + 1, [&look.shadow; 2], None);
         }
@@ -866,12 +1059,18 @@ impl Actors for Props {
         }
     }
     fn opaque(&self, pass: &mut RenderPass<'_>) {
+        if !self.settings.enabled {
+            return;
+        }
         if let Some(look) = &self.look {
             self.draw(pass, 0, [&look.opaque, &look.part], None);
         }
     }
 
     fn opaque_gbuffer(&self, pass: &mut RenderPass<'_>) {
+        if !self.settings.enabled {
+            return;
+        }
         if let Some(look) = &self.look {
             self.draw(pass, 0, [&look.gbuffer; 2], None);
         }
