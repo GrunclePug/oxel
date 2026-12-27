@@ -16,3 +16,8 @@ pub use oxel_systems::{Border, Span, Time};
 pub use record::*;
 pub use slice::*;
 pub use tiers::*;
+
+#[cfg(feature = "disk")]
+mod object;
+#[cfg(feature = "disk")]
+pub use object::*;

@@ -16,6 +16,16 @@ pub enum Merge {
 }
 
 impl Merge {
+    pub(crate) fn decode(v: u8) -> io::Result<Self> {
+        match v {
+            0 => Ok(Self::Add),
+            1 => Ok(Self::Replace),
+            2 => Ok(Self::Maximum),
+            3 => Ok(Self::Minimum),
+            _ => Err(invalid()),
+        }
+    }
+
     /// The server combines proposals in stable order after checking rights,
     /// bounds and their bases. Reject overflow before publishing any result.
     pub fn apply(self, old: i128, value: i128) -> Option<i128> {
@@ -82,13 +92,7 @@ impl<'a> Diff<'a> {
     pub fn parse(bytes: &'a [u8]) -> io::Result<Self> {
         let (header, values) = bytes.split_first_chunk::<45>().ok_or_else(invalid)?;
         let before = u64::from_le_bytes(header.first_chunk().copied().expect("fixed header"));
-        let merge = match header[8] {
-            0 => Merge::Add,
-            1 => Merge::Replace,
-            2 => Merge::Maximum,
-            3 => Merge::Minimum,
-            _ => return Err(invalid()),
-        };
+        let merge = Merge::decode(header[8])?;
         let mut coords = header[9..].as_chunks::<4>().0.iter().copied();
         let mut triple = || {
             std::array::from_fn(|_| u32::from_le_bytes(coords.next().expect("nine coordinates")))

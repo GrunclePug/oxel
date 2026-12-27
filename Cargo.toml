@@ -59,6 +59,7 @@ oxel-ground-render = { path = "crates/oxel-ground-render" }
 oxel-validation-scenes = { path = "crates/oxel-validation-scenes" }
 
 anyhow = "1.0.104"
+blake3 = "1.8.9"
 bytemuck = { version = "1.25.2", features = ["derive"] }
 clap = { version = "4.6.7", features = ["derive"] }
 cpal = { version = "0.18.2", default-features = false }
@@ -81,6 +82,7 @@ pollster = "0.4.0"
 rapier2d-f64 = { version = "0.36.1", features = ["enhanced-determinism"] }
 rapier3d-f64 = { version = "0.36.1", features = ["enhanced-determinism"] }
 rayon = "1.12.0"
+redb = "5.0.1"
 ron = "0.12.3"
 rustfft = "6.4"
 rustix = { version = "1.1.6", default-features = false, features = ["std", "thread"] }
