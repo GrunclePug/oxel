@@ -303,7 +303,10 @@ impl Track {
                         // Shear on the rising front turns the wheel, but only its
                         // level part pushes the axle.
                         let lost = held * ((1. + rise * rise).sqrt() - 1.);
-                        drag += weight * span * (p * rise + lost);
+                        // Losing horizontal shear reduces both the pull of
+                        // a driven wheel and the drag of a braked one.
+                        let correction = if braked { -lost } else { lost };
+                        drag += weight * span * (p * rise + correction);
                     }
                 }
                 [grip, drag].map(|f| f * width / load)

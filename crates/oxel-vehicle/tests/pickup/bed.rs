@@ -143,3 +143,25 @@ fn ground_that_a_plate_does_not_press_down_is_no_bed() {
     let got = Track::new(bed, 1., &TYRE).footing(4000. * WIDTH, 0.5);
     assert!(got.grip.is_finite() && got.drag.is_finite());
 }
+
+#[test]
+fn only_the_horizontal_part_of_shear_brakes_the_axle() {
+    // Without shear the resistance is all from normal pressure. With
+    // shear the extra drag cannot exceed the pull along the curved tread.
+    let smooth = Bed {
+        friction: 0.,
+        cohesion: 0.,
+        ..sand()
+    };
+    for slip in [-0.3, -0.6, -1.] {
+        let plain = Track::new(smooth, 1.5, &TYRE).footing(4096., slip);
+        let rough = Track::new(sand(), 1.5, &TYRE).footing(4096., slip);
+        let drag = |f: Footing| f.drag + f.deeper + f.grip;
+        let added = drag(rough) - drag(plain);
+        assert!(
+            added > 0. && added < rough.grip,
+            "{slip}: {added} vs {}",
+            rough.grip
+        );
+    }
+}

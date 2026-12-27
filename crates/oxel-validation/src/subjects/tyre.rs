@@ -285,13 +285,7 @@ fn braked_on_dry_sand(bench: &mut Bench) {
                 depth,
                 0.005 + 0.1 * depth,
             )
-            .gap = match skid {
-            ..0.5 => Some(SOFT_SAND),
-            0.9.. => Some(
-                "oxel-soil/contact.rs firmer packed-sand bearing keeps locked-wheel sinkage at 0.090 despite oxel-ground/contact.rs side spill",
-            ),
-            _ => None,
-        };
+            .gap = (skid < 0.5).then_some(SOFT_SAND);
     }
     bench.curve("drag", ["skid", "drag over load"], drags);
     bench.curve("sinkage", ["skid", "sinkage over diameter"], depths);
