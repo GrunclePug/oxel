@@ -486,7 +486,6 @@ impl Vehicle {
         }
         contacts.send(&motion, self, ground, h);
         motion.store(self);
-        self.exchange_stock::<W>(ground, h);
         self.drift(0.5 * h, &mut brakes, free_guides);
     }
     /// Turn the wheels towards an angle of the steering, and say how all of it moves

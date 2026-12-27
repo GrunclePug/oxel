@@ -1,7 +1,6 @@
 //! Native multi-body vehicle on any wheels of a [`Build`]. Body frame is right-handed,
 //! nose +Z, axle +X, up +Y. Positions in metres are relative to the caller's signed
 //! world tile.
-pub mod adhesion;
 pub mod bed;
 mod carriage;
 pub use carriage::{Carriage, Drive};
@@ -26,7 +25,6 @@ mod rider;
 pub use rider::Feels;
 mod road;
 mod rubber;
-use road::DEFAULT_GRAVEL_D50;
 pub use road::{Lent, PLATE_PRESSURES, Road, Rolling};
 mod sizes;
 mod step;
@@ -224,7 +222,6 @@ pub struct Wheel {
     pub patch_speed: PatchSpeed,
     pub coating_kg: f64,
     pub coat: CoatLoad,
-    pub cargo: Cargo,
     pub coverage: f64,
     pub material: u32,
     pub grounded: bool,
@@ -267,7 +264,6 @@ impl Wheel {
             patch_speed: PatchSpeed::default(),
             coating_kg: 0.,
             coat: CoatLoad::default(),
-            cargo: Cargo::default(),
             coverage: 0.,
             material: 0,
             grounded: false,
@@ -284,14 +280,6 @@ impl Wheel {
     /// Whether it is on the right side of the vehicle.
     pub fn right(&self) -> bool {
         self.mount.at[0] < 0.
-    }
-    pub fn inventory(&self) -> Cargo {
-        Cargo {
-            point: self.position,
-            velocity: self.velocity,
-            take: false,
-            ..self.cargo
-        }
     }
     pub fn mass(&self) -> f64 {
         self.mount.mass + self.coating_kg
@@ -327,13 +315,9 @@ pub struct Vehicle {
     pub orientation: Quat,
     pub angular_velocity: Vec3,
     pub wheels: Vec<Wheel>,
-    /// Shared clean meshes are borrowed until a real deposit arrives.
-    pub treads: Vec<Option<Box<Tread>>>,
     /// The shapes of its tyres, one for each wheel, from the build.
     #[serde(skip)]
     pub moulds: Vec<Arc<Mould>>,
-    /// Its wheels wear coats, see [`Self::wears`].
-    pub coated: bool,
     /// Mass, first moment and second moments sticking to the sprung body, in body axes.
     pub body_coat: CoatLoad,
     pub chassis_grounded: bool,
@@ -381,9 +365,7 @@ impl Vehicle {
             orientation: IDENTITY,
             angular_velocity: [0.; 3],
             wheels: build.mounts.iter().copied().map(Wheel::on).collect(),
-            treads: build.mounts.iter().map(|_| None).collect(),
             moulds: build.mounts.iter().map(|m| Mould::of(&m.tyre)).collect(),
-            coated: false,
             body_coat: CoatLoad::default(),
             chassis_grounded: false,
             leans: vec![[0.; 3]; build.body.points.len()],
@@ -414,12 +396,6 @@ impl Vehicle {
         for (i, (w, mount)) in self.wheels.iter_mut().zip(&build.mounts).enumerate() {
             if w.mount.tyre != mount.tyre {
                 self.moulds[i] = Mould::of(&mount.tyre);
-                // A tread of another size cannot hold what stuck to the old one.
-                if !self.moulds[i].fits(self.treads[i].as_deref()) {
-                    self.treads[i] = None;
-                    (w.coating_kg, w.coat, w.cargo, w.coverage) =
-                        (0., CoatLoad::default(), Cargo::default(), 0.);
-                }
             }
             w.mount = *mount;
             w.width = mount.tyre.width;
@@ -554,11 +530,9 @@ impl Vehicle {
             CoatLoad::default()
         };
     }
-    /// Somebody else keeps what sticks to a wheel: its mass distribution in wheel axes,
-    /// and which share of the voids of its tread it fills. From then on its own treads
-    /// take nothing and give nothing. Returns what this one held until now, if anything.
-    pub fn wears(&mut self, wheel: usize, coat: CoatLoad, full: f64) -> Option<Cargo> {
-        self.coated = true;
+    /// What sticks to a wheel: its mass distribution in wheel axes, and which share of the
+    /// voids of its tread it fills.
+    pub fn wears(&mut self, wheel: usize, coat: CoatLoad, full: f64) {
         let w = &mut self.wheels[wheel];
         w.coat = if coat.kg > 0. {
             coat
@@ -566,16 +540,9 @@ impl Vehicle {
             CoatLoad::default()
         };
         (w.coating_kg, w.coverage) = (w.coat.kg, full.clamp(0., 1.));
-        self.treads[wheel].take()?;
-        let held = std::mem::take(&mut w.cargo);
-        Some(Cargo {
-            point: w.point,
-            contact: true,
-            ..held
-        })
     }
     /// Explicit tow or rescue. Stop translation and angular velocity, but
-    /// preserve tyre construction, material phase and all attached inventory.
+    /// preserve tyre construction, material phase and all attached coat state.
     pub fn relocate(&mut self, x: f64, z: f64, yaw: f64, ground: &impl Road) {
         let mut v = match self.carriage {
             Some(carriage) => Self::on_carriage(x, z, carriage, ground),
@@ -583,8 +550,6 @@ impl Vehicle {
         };
         v.first = self.first;
         v.tyre = self.tyre;
-        v.treads = std::mem::take(&mut self.treads);
-        v.coated = self.coated;
         v.body_coat = self.body_coat;
         v.power = self.power.clone();
         v.power.stands();
@@ -592,7 +557,6 @@ impl Vehicle {
         for (w, old) in v.wheels.iter_mut().zip(&self.wheels) {
             w.coating_kg = old.coating_kg;
             w.coat = old.coat;
-            w.cargo = old.cargo;
             w.coverage = old.coverage;
             w.spin = old.spin;
         }

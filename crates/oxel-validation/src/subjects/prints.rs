@@ -2,7 +2,7 @@
 //! into a box of ground, and the relief is read where it shows.
 use crate::{Bench, Rig, tick, ticks};
 use oxel_bodies::{Bodies, Pose, Shape, Solid};
-use oxel_ground::{Column, Domain, Location, Material, Tread};
+use oxel_ground::{Column, Domain, Location, Material};
 use oxel_validation_scenes::prints::*;
 use oxel_walker::{Intent, Person, Sole};
 
@@ -696,10 +696,9 @@ fn crates(bench: &mut Bench) {
         );
     }
 }
-/// The pad presses its own tread into snow, once with clean lugs and once with
-/// snow between them, as every tyre has after a few turns.
+/// The pad presses its own tread into snow, fresh and hard.
 fn tread_in_snow(bench: &mut Bench) {
-    let lugs = |density: f64, stuck: f64| {
+    let lugs = |density: f64| {
         let snow = Column {
             hardness: 1.,
             joints: 0.,
@@ -708,13 +707,6 @@ fn tread_in_snow(bench: &mut Bench) {
             ..Column::default()
         };
         let mut bed = Bed::new(move |_: [f64; 2]| snow);
-        for cell in &mut bed.pad.cells {
-            cell.depth_m = (stuck * f64::from(cell.recess_m)) as f32;
-            cell.snow_density = 300.;
-            cell.snow_kg = f64::from(cell.depth_m) * 300. * Tread::BIN_AREA_M2;
-        }
-        bed.pad.revision += 1;
-        bed.pad.sector_revision.fill(bed.pad.revision);
         bed.press(0.);
         let line: Vec<f64> = [-0.06, 0., 0.06]
             .iter()
@@ -727,23 +719,14 @@ fn tread_in_snow(bench: &mut Bench) {
         1000. * (high - low)
     };
     let high = 1000. * oxel_vehicle::TyreKind::default().tread().0;
-    let fresh = lugs(120., 0.);
+    let fresh = lugs(120.);
     bench
         .near("lugs in fresh snow", "mm", fresh, high, 2.)
-        .must();
-    bench
-        .near(
-            "the same with snow between the lugs",
-            "mm",
-            lugs(120., 1.),
-            fresh,
-            0.5,
-        )
         .must();
     // A plate sank by 7 mm before snow of 450 kg/m³ broke, and by 17 mm on 300.
     // That line gives 4 mm for the 570 to which the pad packs it here.
     bench
-        .within("lugs in snow of 450 kg/m³", "mm", lugs(450., 0.), 3.0..=7.)
+        .within("lugs in snow of 450 kg/m³", "mm", lugs(450.), 3.0..=7.)
         .must();
 }
 /// The person of [`boots`] on a garden path: damp dirt, and gravel before and after a

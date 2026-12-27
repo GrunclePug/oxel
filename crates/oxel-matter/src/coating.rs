@@ -242,49 +242,162 @@ fn stiffened(coarse: f32) -> f32 {
     ((1. - c) * (1. - c / 0.57).powf(-1.425)).sqrt()
 }
 
-/// Pull-off stress of wet fines from rubber, Pa, by the same index and the share of
-/// mud. After Yuan and others 2025, table 1 and figure 6: it grows up to the liquid
-/// limit and falls beyond, and dry soil does not stick at all.
-pub fn pull_off_pa(index: f32, mud: f32) -> f32 {
-    // Strength over index for their soils with 16 and 50 % of clay.
-    const LEAN: [[f32; 2]; 6] = [
-        [0., 2620.],
-        [0.5, 10_150.],
-        [0.8, 12_830.],
-        [0.96, 14_830.],
-        [1.1, 18_240.],
-        [1.53, 10_810.],
-    ];
-    const FAT: [[f32; 2]; 6] = [
-        [-0.17, 2440.],
-        [0.41, 9420.],
-        [0.61, 14_600.],
-        [0.72, 20_490.],
-        [0.96, 34_490.],
-        [1.02, 17_800.],
-    ];
-    let of = |curve: &[[f32; 2]; 6]| {
-        let [first, last] = [curve[0], curve[5]];
-        if index <= first[0] {
-            // Down to nothing at an index of -1.5, which is nearly dry.
-            let left = ((index + 1.5) / (first[0] + 1.5)).max(0.);
-            return first[1] * left * left;
+/// Calibration coupon from Yuan et al. (2025), Tables 1–2 and Fig. 6.
+/// Clay, plastic limit, liquid limit and gravimetric water fractions are stored in
+/// parts of 10 000; pull-off stresses are in Pa.
+struct Coupon {
+    clay: u16,
+    plastic: u16,
+    liquid: u16,
+    curve: [(u16, u16); 6],
+}
+
+const COUPONS: [Coupon; 4] = [
+    Coupon {
+        clay: 1587,
+        plastic: 1961,
+        liquid: 2904,
+        curve: [
+            (1963, 2620),
+            (2431, 10150),
+            (2721, 12830),
+            (2865, 14830),
+            (3005, 18240),
+            (3405, 10810),
+        ],
+    },
+    Coupon {
+        clay: 3181,
+        plastic: 2521,
+        liquid: 3537,
+        curve: [
+            (1903, 880),
+            (2693, 3030),
+            (3025, 4930),
+            (3312, 14910),
+            (3524, 23490),
+            (3761, 15310),
+        ],
+    },
+    Coupon {
+        clay: 3679,
+        plastic: 2433,
+        liquid: 3695,
+        curve: [
+            (1945, 3120),
+            (2718, 8980),
+            (3185, 12740),
+            (3556, 19310),
+            (3756, 26410),
+            (3951, 12740),
+        ],
+    },
+    Coupon {
+        clay: 4952,
+        plastic: 2258,
+        liquid: 4148,
+        curve: [
+            (1943, 2440),
+            (3027, 9420),
+            (3416, 14600),
+            (3617, 20490),
+            (4069, 34490),
+            (4178, 17800),
+        ],
+    },
+];
+
+impl Coupon {
+    fn frac(x: u16) -> f64 {
+        f64::from(x) * 1e-4
+    }
+    fn stress(&self, water: f64) -> f64 {
+        let (w0, p0) = (Self::frac(self.curve[0].0), f64::from(self.curve[0].1));
+        if water <= 0. {
+            return 0.;
         }
-        if index >= last[0] {
-            return last[1] * (last[0] / index).powi(3);
+        if water < w0 {
+            let ratio = water / w0;
+            return p0 * ratio * ratio;
         }
-        let k = curve.partition_point(|p| p[0] < index).max(1);
-        let ([a, pa], [b, pb]) = (curve[k - 1], curve[k]);
-        pa + (pb - pa) * (index - a) / (b - a)
+        let (wl, pl) = (Self::frac(self.curve[5].0), f64::from(self.curve[5].1));
+        if water >= wl {
+            return pl * (wl / water).powi(3);
+        }
+        for i in 1..self.curve.len() {
+            let (b, pb) = (Self::frac(self.curve[i].0), f64::from(self.curve[i].1));
+            if water <= b {
+                let (a, pa) = (
+                    Self::frac(self.curve[i - 1].0),
+                    f64::from(self.curve[i - 1].1),
+                );
+                return pa + (water - a) * (pb - pa) / (b - a);
+            }
+        }
+        0.
+    }
+}
+
+/// Static normal pull-off stress from rubber in Pa (Yuan et al. 2025, Tables 1–2 and Fig. 6).
+/// Inputs are gravimetric fractions (clay, plastic limit, liquid limit, water per dry mass).
+/// Dry and invalid samples return zero.
+pub fn pull_off_soil_pa(clay: f64, plastic: f64, liquid: f64, water: f64) -> f64 {
+    if water <= 0.
+        || liquid <= plastic
+        || ![clay, plastic, liquid, water].iter().all(|x| x.is_finite())
+    {
+        return 0.;
+    }
+    let hi = if clay <= Coupon::frac(COUPONS[1].clay) {
+        1
+    } else if clay <= Coupon::frac(COUPONS[2].clay) {
+        2
+    } else {
+        3
     };
-    let lean = of(&LEAN);
-    lean + mud * (of(&FAT) - lean)
+    let (a, b) = (&COUPONS[hi - 1], &COUPONS[hi]);
+    let (ca, cb) = (Coupon::frac(a.clay), Coupon::frac(b.clay));
+    let f = ((clay - ca) / (cb - ca)).clamp(0., 1.);
+    let li = (water - plastic) / (liquid - plastic);
+    let stress = |s: &Coupon| {
+        let wp = Coupon::frac(s.plastic);
+        let wl = Coupon::frac(s.liquid);
+        s.stress(wp + li * (wl - wp))
+    };
+    let pa = stress(a);
+    pa + f * (stress(b) - pa)
+}
+
+/// Pull-off stress of wet fines from rubber, Pa, by liquidity index and share of mud (0..=1).
+/// After Yuan and others 2025, table 1 and figure 6: it grows up to the liquid limit and
+/// falls beyond, and dry soil does not stick at all.
+pub fn pull_off_pa(index: f32, mud: f32) -> f32 {
+    let mud = f64::from(mud.clamp(0., 1.));
+    let c0 = Coupon::frac(COUPONS[0].clay);
+    let c3 = Coupon::frac(COUPONS[3].clay);
+    let clay = c0 + (c3 - c0) * mud;
+    let hi = if clay <= Coupon::frac(COUPONS[1].clay) {
+        1
+    } else if clay <= Coupon::frac(COUPONS[2].clay) {
+        2
+    } else {
+        3
+    };
+    let (a, b) = (&COUPONS[hi - 1], &COUPONS[hi]);
+    let (ca, cb) = (Coupon::frac(a.clay), Coupon::frac(b.clay));
+    let f = ((clay - ca) / (cb - ca)).clamp(0., 1.);
+    let wp = Coupon::frac(a.plastic) + f * (Coupon::frac(b.plastic) - Coupon::frac(a.plastic));
+    let wl = Coupon::frac(a.liquid) + f * (Coupon::frac(b.liquid) - Coupon::frac(a.liquid));
+    let water = wp + f64::from(index) * (wl - wp);
+    pull_off_soil_pa(clay, wp, wl, water) as f32
 }
 
 /// Pull of the water between two grains of this width in Pa, by the share of the pores
 /// that it fills. Dry grains have no water between them, drowned ones no surface.
 fn bridges_pa(grain: f32, filled: f32) -> f32 {
-    4. * TENSION / grain * (4. * filled * (1. - filled)).max(0.)
+    // Below ~1% pore saturation water stays adsorbed in asperities and forms no meniscus bridges.
+    let menisci = smooth(0.01, 0.1, filled);
+    4. * TENSION / grain * menisci * (4. * filled * (1. - filled)).max(0.)
 }
 
 impl Habits {
@@ -400,7 +513,7 @@ impl Stock {
         let crust = joined * CRUST_PA * smooth(0.3, -0.6, index) * peels;
         let mud = (joined * base.sticks * pull_off_pa(index, share)).max(crust);
         let soot_holds = habits.soot * carbon * CRUST_PA;
-        let stuck = habits.sticks * (paste * mud + grit * bridge)
+        let stuck = habits.sticks * (paste * mud + 0.25 * base.sticks * grit * bridge)
             + habits.snow * packed * snow_sticks
             + soot_holds;
         let ices = if ice > 0. {

@@ -6,8 +6,8 @@ use crate::{
     wheel::{self, Wheel},
 };
 use oxel_ground::{Brush, Column, Domain, Location, Material, Tool, TyreKind};
+use oxel_matter::coating::pull_off_soil_pa;
 use oxel_soil::{Layer, Load, Profile, plough::Grip};
-use oxel_vehicle::rigid::adhesion::pull_off_pa;
 
 pub const RIGS: &[Rig] = &[
     Rig::new(
@@ -342,9 +342,9 @@ fn ripping_tine(bench: &mut Bench) {
     }
 }
 
-/// Rubber pulled off four soils, and what of them a wheel of the pickup takes along.
-/// The four pull-off points are the calibration knots of `pull_off_pa` itself, checked
-/// to keep the table and lookup honest.
+/// Rubber pulled off four soils, and what of them a wheel of the pickup takes along
+/// through its coat. The four pull-off points are the calibration knots of `pull_off_soil_pa`
+/// itself, checked to keep the table and lookup honest.
 fn adhesion(bench: &mut Bench) {
     // Share of clay, plastic and liquid limit, and the wetness at which most of it
     // sticks, all over the dry mass. Then that greatest stress in kPa.
@@ -359,7 +359,7 @@ fn adhesion(bench: &mut Bench) {
             .within(
                 &format!("pull-off from dry {soil}"),
                 "Pa",
-                pull_off_pa(clay, plastic, liquid, 0.),
+                pull_off_soil_pa(clay, plastic, liquid, 0.),
                 0. ..=0.,
             )
             .must();
@@ -367,7 +367,7 @@ fn adhesion(bench: &mut Bench) {
             .near(
                 &format!("greatest pull-off from {soil}"),
                 "kPa",
-                pull_off_pa(clay, plastic, liquid, water) / 1e3,
+                pull_off_soil_pa(clay, plastic, liquid, water) / 1e3,
                 kpa,
                 0.1 * kpa,
             )
@@ -378,23 +378,39 @@ fn adhesion(bench: &mut Bench) {
         .near(
             "pull-off from the last soil, too wet",
             "kPa",
-            pull_off_pa(0.4952, 0.2258, 0.4148, 0.4178) / 1e3,
+            pull_off_soil_pa(0.4952, 0.2258, 0.4148, 0.4178) / 1e3,
             17.8,
             0.15 * 17.8,
         )
         .fitted();
 
-    // Dry soil in kg on the tyre after 3 m at 2 m/s, and after 4.5 m more at 15 m/s.
+    // Dry soil in kg on the coated tyre after 3 m at 2 m/s, and after 4.5 m more at 15 m/s.
+    let drum = oxel_ground::coat::shapes::Mesh::drum(0.44, 0.34, 0.04);
+    let surface = std::sync::Arc::new(oxel_ground::coat::Surface::new(
+        &drum.corners,
+        &drum.triangles,
+        0.04,
+    ));
     let coats = |soil: [f64; 4], moisture: f64| {
         let bed = wheel::bed(0.3, soil, 0., moisture);
         let mut wheel = Wheel::new(bed, 8., TyreKind::default(), 4500.);
+        let mut worn = oxel_ground::Worn::new(oxel_ground::coat::Coat::new(
+            surface.clone(),
+            oxel_ground::coat::Base::RUBBER,
+        ));
+        let dt: f64 = 1. / 60.;
         [(1.5, 2.), (0.3, 15.)].map(|(seconds, speed)| {
-            wheel.drive(seconds, speed, speed);
-            let cells = &wheel.world.tread(0).cells;
-            cells.iter().flat_map(|c| c.mineral_kg).sum::<f64>()
+            let steps = (seconds / dt).round() as usize;
+            for _ in 0..steps {
+                wheel.drive(dt, speed, speed);
+                let w = wheel.world.pose().wheels[0];
+                wheel.world.wear(&mut worn, w.position, w.orientation, dt);
+            }
+            let by = worn.coat.by_stuff();
+            by[0] + by[1] + by[2] + by[3]
         })
     };
-    let [mud, spun] = coats([0., 0., 0.25, 0.75], 0.55);
+    let [mud, spun] = coats([0., 0., 0.25, 0.75], 0.85);
     let [sand, _] = coats([0., 1., 0., 0.], 0.01);
     // Nobody weighed these. The ranges say what anybody sees on a tyre.
     bench

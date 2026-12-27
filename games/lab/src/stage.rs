@@ -14,7 +14,7 @@ use crate::{
 use anyhow::Result;
 use glam::Mat4;
 use oxel_coat_render::Coats;
-use oxel_ground::{Location, Tread, TruckPose, sky::Lately};
+use oxel_ground::{Location, TruckPose, sky::Lately};
 use oxel_ground_render::{
     Actors, Casters, Churn, Flame, Gpu, Kit, Light, MeshUpload, OCCLUDERS, Occluder, Part,
     Renderer, Scene, Settings, Skylight, Solids, Style, Sun, Wake, crowd_floor::Growth,
@@ -548,7 +548,6 @@ pub struct Picture<'a> {
     pub woods: Option<&'a woods::Seen>,
     pub things: Option<&'a things::Seen>,
     pub pose: TruckPose,
-    pub treads: [&'a Tread; 4],
     pub scene: Scene<'a>,
     /// Where weather passes.
     pub sky: Skylight,
@@ -658,13 +657,12 @@ impl Stage {
             woods,
             things,
             pose,
-            treads,
             scene,
             sky,
             lately,
         } = picture;
         self.renderer.meter.lap("scene");
-        self.dress(gpu, desk, report, (crafts, woods, things), pose, treads)?;
+        self.dress(gpu, desk, report, (crafts, woods, things), pose)?;
         // Until the driver has the shaders at hand, the old look stays.
         if self.look != desk.look && self.knows(gpu, desk.look, self.renderer.follows_rays()) {
             self.renderer
@@ -743,7 +741,6 @@ impl Stage {
         report: &Report,
         (crafts, woods, things): (&[Shown], Option<&woods::Seen>, Option<&things::Seen>),
         pose: TruckPose,
-        treads: [&Tread; 4],
     ) -> Result<()> {
         self.cast.features(
             &self.renderer.kit(gpu),
@@ -753,7 +750,7 @@ impl Stage {
         if self.epoch != report.epoch {
             self.epoch = report.epoch;
             self.renderer.reset();
-            self.cast.truck.invalidate_treads();
+            self.cast.truck.reset_pose();
             self.cast.people.reset();
             self.cast.solids.reset();
             self.cast.grown.crowd.reset();
@@ -806,17 +803,13 @@ impl Stage {
             }
         }
         self.renderer.meter.lap("woods");
-        self.cast.truck.update(
-            gpu,
-            truck::State {
-                pose,
-                treads,
-                brake: desk.control.brake || !desk.craft.is_pickup(),
-                paint: report.map.paint,
-                laden: report.laden as f32,
-                whole: report.pickup,
-            },
-        );
+        self.cast.truck.update(truck::State {
+            pose,
+            brake: desk.control.brake || !desk.craft.is_pickup(),
+            paint: report.map.paint,
+            laden: report.laden as f32,
+            whole: report.pickup,
+        });
         Ok(())
     }
     pub fn eye(&mut self) -> Eye<'_> {
@@ -979,7 +972,6 @@ mod tests {
         };
         world.mesh(camera.target, 1800., 2, &mut mesh);
         let lens = camera.lens(mesh.anchor, size, 0.);
-        let tread_refs = std::array::from_fn(|i| world.tread(i));
 
         let pose_at = |x: f64| {
             let mut pose = TruckPose {
@@ -1069,17 +1061,13 @@ mod tests {
             );
             look.key = 1;
             person.show(&[look]);
-            truck.update(
-                &gpu,
-                truck::State {
-                    pose: pose_at(x),
-                    treads: tread_refs,
-                    brake: false,
-                    paint: [0.6, 0.15, 0.12],
-                    laden: 0.,
-                    whole: true,
-                },
-            );
+            truck.update(truck::State {
+                pose: pose_at(x),
+                brake: false,
+                paint: [0.6, 0.15, 0.12],
+                laden: 0.,
+                whole: true,
+            });
             let mut cmd = gpu.device.create_command_encoder(&Default::default());
             renderer.draw(
                 &gpu,

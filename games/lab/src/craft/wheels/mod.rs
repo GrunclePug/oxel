@@ -206,7 +206,6 @@ impl Rolls {
             fitted: 0,
             with: Vehicle {
                 first: kind.sort.first,
-                coated: true,
                 ..Vehicle::new(build)
             },
             origin: Location::ZERO,

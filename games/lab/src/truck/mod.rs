@@ -1,19 +1,17 @@
 //! The reference pickup, drawn as an actor inside the terrain image.
 pub mod pickup;
-mod tread;
 mod tyre;
 
 use crate::craft::Shape;
 use anyhow::Result;
 use bytemuck::{Pod, Zeroable};
 use glam::{Affine3A, Mat4, Quat, Vec3};
-use oxel_ground::{Location, Tread, TruckPose};
+use oxel_ground::{Location, TruckPose};
 use oxel_ground_render::{
     Actors, Ball, Caster, Casters, Corners, DEPTH, GBUFFER_TARGETS, Gpu, HDR, Kit, OCCLUDERS,
     Occluder, SAMPLES, Scene, SolidVertex, View, Visibility, camera::FAR, checked,
 };
 use pickup::{Pickup, Point};
-use tread::Films;
 use wgpu::{util::DeviceExt, *};
 
 /// The body in the axes of its physics, without what moves with a wheel, for what sticks
@@ -151,9 +149,8 @@ struct Pipelines {
 }
 
 /// What the lab tells the pickup before each frame.
-pub struct State<'a> {
+pub struct State {
     pub pose: TruckPose,
-    pub treads: [&'a Tread; 4],
     pub brake: bool,
     pub paint: [f32; 3],
     /// Snow on its level tops, kg/m2.
@@ -183,7 +180,6 @@ pub struct Truck {
     white: TextureView,
     flat: TextureView,
     tile: Sampler,
-    around: Sampler,
     instances: Buffer,
     /// The body and the four wheels in this frame.
     placed: [InstanceData; 5],
@@ -193,8 +189,6 @@ pub struct Truck {
     corners: u32,
     casters: Option<[Caster; 2]>,
     prev_instances: Buffer,
-    films: Films,
-    coated: [bool; 4],
     look: Option<Pipelines>,
     visible: bool,
 }
@@ -267,16 +261,14 @@ impl Truck {
             ty: BindingType::Sampler(SamplerBindingType::Filtering),
             count: None,
         };
-        use TextureViewDimension::{D2, D2Array};
+        use TextureViewDimension::D2;
         let layout = d.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("Finish and normal map"),
             entries: &[
                 image(0, D2, true, ShaderStages::FRAGMENT),
                 image(1, D2, true, ShaderStages::FRAGMENT),
                 sampler(2),
-                image(3, D2Array, true, ShaderStages::FRAGMENT),
-                sampler(4),
-                image(5, D2, false, ShaderStages::VERTEX),
+                image(3, D2, false, ShaderStages::VERTEX),
             ],
         });
         let prev_layout = d.create_bind_group_layout(&BindGroupLayoutDescriptor {
@@ -361,14 +353,7 @@ impl Truck {
             white: map(gpu, &pure([255; 4]), false),
             flat: map(gpu, &pure([128, 128, 255, 255]), true),
             images,
-            around: d.create_sampler(&SamplerDescriptor {
-                label: Some("Axial clamp, angular wrap"),
-                address_mode_u: AddressMode::ClampToEdge,
-                ..repeat
-            }),
             tile: d.create_sampler(&repeat),
-            films: Films::new(d),
-            coated: [false; 4],
             instances: d.create_buffer(&BufferDescriptor {
                 label: Some("Body and wheel poses"),
                 size: 5 * size_of::<InstanceData>() as u64,
@@ -387,18 +372,16 @@ impl Truck {
         }
     }
 
-    pub fn update(&mut self, gpu: &Gpu, state: State<'_>) {
+    pub fn update(&mut self, state: State) {
         self.pose = state.pose;
         self.brake = state.brake;
         self.paint = state.paint;
         self.laden = state.laden;
         self.whole = state.whole;
-        self.coated = self.films.update(gpu, state.treads, true);
     }
 
-    /// Forget uploaded tread films after the world was replaced.
-    pub fn invalidate_treads(&mut self) {
-        self.films.invalidate();
+    /// Forget previous frame pose after the world was replaced.
+    pub fn reset_pose(&mut self) {
         self.prev_pose = None;
     }
 
@@ -473,8 +456,7 @@ impl Truck {
     }
 
     fn wheel_data(&mut self, i: usize, scene: &Scene<'_>) -> InstanceData {
-        let layer = if self.coated[i] { (2 * i) as f32 } else { -1. };
-        let data = Self::wheel_instance(&self.pose, i, scene.mesh.anchor, layer, 0.);
+        let data = Self::wheel_instance(&self.pose, i, scene.mesh.anchor, -1., 0.);
         let w = &self.pose.wheels[i];
         // The nearest rubber decides, half a metre before the hub.
         let hub = Vec3::from_slice(&data.offset);
@@ -588,15 +570,12 @@ impl Actors for Truck {
             self.casters = None;
         }
         let d = &kit.gpu.device;
-        let film = self.films.view();
         for part in &mut self.parts {
             let [a, b] = part.coating;
             let entries = [
                 BindingResource::TextureView(a.map_or(&self.white, |i| &self.images[i])),
                 BindingResource::TextureView(b.map_or(&self.flat, |i| &self.images[i])),
                 BindingResource::Sampler(&self.tile),
-                BindingResource::TextureView(&film),
-                BindingResource::Sampler(&self.around),
                 BindingResource::TextureView(kit.support),
             ];
             let entries: Vec<_> = entries

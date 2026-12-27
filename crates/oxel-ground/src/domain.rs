@@ -454,9 +454,7 @@ impl Domain {
     }
     /// The wheels of the pickup wear coats, see [`rig::Vehicle::wears`].
     pub fn wheel_wears(&mut self, wheel: usize, coat: rig::CoatLoad, full: f64) {
-        if let Some(held) = self.truck.wears(wheel, coat, full) {
-            self.bed.cargo(held);
-        }
+        self.truck.wears(wheel, coat, full);
     }
     /// Relocation places the tyres on the current bed. It is never called by
     /// ordinary driving, collision response or chart changes.
@@ -1283,25 +1281,21 @@ mod tests {
         assert!(!world.has_pickup());
     }
     #[test]
-    fn relocation_keeps_all_attached_ice_and_minerals() {
+    fn relocation_keeps_all_attached_coat_state() {
         let mut d = crate::divide::open(Scenario::ProvingGround, 42);
-        for (i, w) in d.truck.wheels.iter_mut().enumerate() {
-            w.cargo.mineral_kg[i] = 0.32;
-            w.cargo.snow_kg = 0.06;
-            w.cargo.snow_temperature = -5.;
-            w.cargo.moisture = 0.21;
-            w.coating_kg = 0.38;
-            w.coverage = 0.11;
+        d.body_wears(rig::CoatLoad::mass(12.));
+        for i in 0..4 {
+            d.wheel_wears(i, rig::CoatLoad::mass(0.38), 0.11);
         }
         let inv = d.inventory();
-        assert!(inv.tyre_snow_m3 > 0.);
         d.rescue();
         assert_eq!(d.inventory(), inv);
         d.relocate(Location::at_cell(-(1 << 96), 1 << 85), 0.6);
         assert_eq!(d.inventory(), inv);
+        assert_eq!(d.truck.body_coat.kg, 12.);
         for w in &d.truck.wheels {
-            assert_eq!(w.cargo.snow_temperature, -5.);
-            assert_eq!(w.cargo.moisture, 0.21);
+            assert_eq!(w.coating_kg, 0.38);
+            assert_eq!(w.coverage, 0.11);
         }
     }
 }
@@ -1376,26 +1370,22 @@ mod tread_tests {
         );
     }
     #[test]
-    fn recovery_keeps_the_loaded_physical_tread_and_wheel_phase() {
+    fn recovery_keeps_the_loaded_coat_and_wheel_phase() {
         use oxel_systems::math::{X, compose, turn};
         let mut w = crate::divide::open(Scenario::ProvingGround, 42);
         for i in 0..4 {
-            let mut grid = w.tread(i).clone();
-            let slot = (113 + i) * grid.across + 5 * i;
-            grid.cells[slot].mineral_kg[i] = 0.004;
-            grid.cells[slot].snow_kg = 0.001;
-            grid.cells[slot].coverage = 0.4;
-            grid.revision = 21 + i as u64;
-            w.truck.treads[i] = Some(Box::new(grid));
-            let wheel = &mut w.truck.wheels[i];
-            wheel.spin = 1.17 * (1. + i as f64);
-            wheel.cargo.mineral_kg[i] = 0.004;
-            wheel.cargo.snow_kg = 0.001;
-            wheel.coating_kg = 0.005;
-            wheel.coverage = 0.4;
+            let kg = 0.005 * (1. + i as f64);
+            let coat = rig::CoatLoad::mass(kg);
+            w.wheel_wears(i, coat, 0.4);
+            w.truck.wheels[i].spin = 1.17 * (1. + i as f64);
         }
         w.truck.sync_wheels();
-        let grids = w.truck.treads.clone();
+        let coats: Vec<_> = w
+            .truck
+            .wheels
+            .iter()
+            .map(|x| (x.coat, x.coverage))
+            .collect();
         let spins: Vec<_> = w.truck.wheels.iter().map(|x| x.spin).collect();
         let inventory = w.inventory();
         for at in [
@@ -1412,8 +1402,10 @@ mod tread_tests {
             assert_eq!(inventory.water_equivalent_m3(), after.water_equivalent_m3());
             assert_eq!(inventory.minerals_m3, after.minerals_m3);
             for i in 0..4 {
-                assert_eq!(w.tread(i).revision, 21 + i as u64);
-                assert!(w.tread(i) == grids[i].as_deref().unwrap());
+                assert_eq!(
+                    (w.truck.wheels[i].coat, w.truck.wheels[i].coverage),
+                    coats[i]
+                );
                 assert_eq!(w.pose().wheels[i].spin, spins[i]);
                 assert_eq!(
                     w.pose().wheels[i].orientation,

@@ -1264,9 +1264,10 @@ pub(crate) fn plunge(
     pool: &mut impl SplashDomain,
 ) -> Plunge {
     let mut f = if let Some((t, spin)) = tread {
+        let open = 1. - r.coverage.clamp(0., 1.);
         let opening = |j: usize, i: usize| {
             let c = &t.cells[j * t.across + i];
-            f64::from((c.recess_m - c.depth_m).max(0.))
+            f64::from(c.recess_m.max(0.)) * open
         };
         water::immerse_tread(
             *r,
@@ -1884,11 +1885,10 @@ mod tests {
                 }
             }
             for (i, c) in tread.cells.iter_mut().enumerate() {
-                c.recess_m = 0.018;
-                c.depth_m = if blocked || i / tread.across >= 12 {
-                    0.018
-                } else {
+                c.recess_m = if blocked || i / tread.across >= 12 {
                     0.
+                } else {
+                    0.018
                 };
             }
             let q = Immersion {
@@ -2170,7 +2170,7 @@ mod tests {
     #[test]
     fn only_the_contacted_filled_lugs_project_onto_the_bed() {
         let mut w = crate::divide::open(Scenario::ProvingGround, 42);
-        let mut tread = w.tread(0).clone();
+        let tread = w.tread(0).clone();
         let c = Contact {
             wheel: Some(0),
             point: [0.07, 0., 1.26],
@@ -2189,10 +2189,11 @@ mod tests {
         let b = &mut w.bed;
         b.stencil(&c, &wheel, Some(&tread));
         let dry = b.footprint.clone();
-        for v in &mut tread.cells[..32 * tread.across] {
-            v.depth_m = 0.03;
-        }
-        b.stencil(&c, &wheel, Some(&tread));
+        let filled = Rolling {
+            coverage: 1.,
+            ..wheel
+        };
+        b.stencil(&c, &filled, Some(&tread));
         let diff: f64 = b
             .footprint
             .iter()

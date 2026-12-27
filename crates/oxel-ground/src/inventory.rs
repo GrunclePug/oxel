@@ -1,7 +1,6 @@
 //! A balance relative to the unmodified site. Subtract the initial condition
 //! *on each patch* before summation. Extending the world adds no apparent mass.
 use crate::{Domain, ground::GroundCell};
-use oxel_soil::BULK_DENSITY;
 
 #[derive(Clone, Copy, Debug, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct Inventory {
@@ -94,15 +93,6 @@ impl Domain {
         }
         for (v, x) in inv.minerals_m3.iter_mut().zip(self.bed.murk.minerals()) {
             *v += x;
-        }
-        for w in &self.truck.wheels {
-            let cargo = w.inventory();
-            inv.tyre_snow_m3 += cargo.snow_kg * 0.001;
-            for (j, rho) in BULK_DENSITY.iter().enumerate() {
-                let v = cargo.mineral_kg[j] / rho;
-                inv.tyre_m3[j] += v;
-                inv.minerals_m3[j] += v;
-            }
         }
         inv
     }

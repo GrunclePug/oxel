@@ -121,11 +121,6 @@ impl Mould {
         self.treads[kind as usize][usize::from(right)]
             .get_or_init(|| Tread::from_asset(kind, right, &self.tyre))
     }
-    /// Whether what sticks to a tread can stay when it gets this shape.
-    pub(super) fn fits(&self, tread: Option<&Tread>) -> bool {
-        let same = |t: &Tread| (t.radius, t.width) == (self.tyre.radius, self.tyre.width);
-        tread.is_none_or(same)
-    }
     fn offset(&self, axle: Vec3, n: Vec3) -> Vec3 {
         shape(axle, n, self.rubber)
     }

@@ -315,12 +315,6 @@ fn a_rescue_and_a_new_world_are_shown_as_jumps() {
                     owner = f.picture.mesh.owner();
                     assert_eq!(f.elapsed, 0.);
                 }
-                for (mine, tick) in f.picture.treads.iter().zip(0..) {
-                    assert!(
-                        mine.sector_revision.iter().all(|&r| r <= mine.revision),
-                        "wheel {tick}"
-                    );
-                }
             },
         );
         assert_eq!(jumps.get(), 1);

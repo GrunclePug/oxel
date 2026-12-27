@@ -128,14 +128,6 @@ impl Vehicle {
             motion.q.spin[0] = omega;
         }
         motion.store(self);
-        let turns: [_; W] =
-            std::array::from_fn(|i| (self.wheels[i].omega, self.wheels[i].travel_rate));
-        let still = (self.position, self.velocity, turns);
-        self.exchange_stock::<W>(ground, h);
-        (self.position, self.velocity, self.angular_velocity) = (still.0, still.1, [0.; 3]);
-        for (w, (omega, rate)) in self.wheels.iter_mut().zip(still.2) {
-            (w.omega, w.travel_rate) = (omega, rate);
-        }
         self.advance_carriage(0.5 * h);
         read
     }

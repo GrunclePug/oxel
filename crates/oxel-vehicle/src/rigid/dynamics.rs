@@ -7,7 +7,6 @@
 mod distribution;
 use super::sizes::*;
 use super::*;
-pub(super) use distribution::Distribution;
 use distribution::{Coupled, rotor};
 use std::array::from_fn;
 

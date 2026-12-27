@@ -1,8 +1,8 @@
 //! What a [`Domain`] shows, on its way from the thread that steps it to the
 //! thread that draws.
 use crate::{
-    Diagnostics, Domain, ImprintPatch, Imprints, Location, Mesh, MeshPatch, Particle, Tread,
-    TreadCell, TruckPose, between,
+    Diagnostics, Domain, ImprintPatch, Imprints, Location, Mesh, MeshPatch, Particle, TruckPose,
+    between,
 };
 use oxel_sea::{foam::Shown, swell};
 use oxel_sky::Lately;
@@ -59,8 +59,6 @@ pub struct Stream {
     moving: crate::mesh::MovingPosts,
     marks: crate::imprint::MovingPrints,
     pub imprints: Imprints,
-    lugs: [MovingLugs; 4],
-    pub treads: [Box<Tread>; 4],
     /// Draw each at `position - pace * lag_s`. It is the list that the tick made.
     pub particles: Arc<Vec<Particle>>,
     /// Foam on the water.
@@ -76,19 +74,11 @@ pub struct Stream {
     apart: f64,
 }
 
-enum TreadPatch {
-    Whole(Box<Tread>),
-    Lugs {
-        sectors: Vec<(usize, Vec<TreadCell>)>,
-    },
-}
-
 /// What one tick changes in a [`Stream`].
 #[derive(Default)]
 pub struct StreamPatch {
     mesh: MeshPatch,
     imprints: ImprintPatch,
-    treads: Vec<TreadPatch>,
     particles: Arc<Vec<Particle>>,
     foam: Vec<Shown>,
     swell: swell::Picture,
@@ -101,99 +91,7 @@ pub struct StreamPatch {
 #[derive(Default)]
 pub struct Sent {
     imprints: [u64; 2],
-    treads: [Option<(usize, Vec<u64>)>; 4],
     world: u64,
-}
-
-impl Sent {
-    fn tread(&mut self, i: usize, tread: &Tread) -> TreadPatch {
-        let key = tread.cells.as_ptr().addr();
-        let new = tread.sector_revision.to_vec();
-        let block = tread.cells.len() / new.len();
-        let patch = match &self.treads[i] {
-            Some((old, seen)) if *old == key => TreadPatch::Lugs {
-                sectors: (0..new.len())
-                    .filter(|&s| seen[s] != new[s])
-                    .map(|s| (s, tread.cells[s * block..(s + 1) * block].to_vec()))
-                    .collect(),
-            },
-            _ => TreadPatch::Whole(Box::new(tread.clone())),
-        };
-        self.treads[i] = Some((key, new));
-        patch
-    }
-}
-
-// Only the lugs that gained or shed material need a pair of samples.
-// Upload stamps belong to the sampled wheel, not to the simulation.
-#[derive(Default)]
-struct MovingLugs {
-    cells: Vec<(usize, TreadCell, TreadCell)>,
-    sectors: Vec<usize>,
-    blend: f32,
-}
-impl MovingLugs {
-    fn refresh(&mut self, mine: &mut Box<Tread>, patch: TreadPatch, pair: bool) {
-        self.sample(mine, 1.);
-        self.cells.clear();
-        self.sectors.clear();
-        match patch {
-            TreadPatch::Whole(tread) => *mine = tread,
-            TreadPatch::Lugs { sectors } => {
-                if sectors.is_empty() {
-                    return;
-                }
-                mine.revision += 1;
-                for (s, cells) in sectors {
-                    mine.sector_revision[s] = mine.revision;
-                    let at = s * cells.len();
-                    if pair {
-                        self.sectors.push(s);
-                        for (i, &new) in cells.iter().enumerate() {
-                            let old = mine.cells[at + i];
-                            if old != new {
-                                self.cells.push((at + i, old, new));
-                            }
-                        }
-                    }
-                    mine.cells[at..at + cells.len()].copy_from_slice(&cells);
-                }
-            }
-        }
-        self.blend = 1.;
-    }
-    fn sample(&mut self, mine: &mut Tread, t: f32) {
-        if self.cells.is_empty() || self.blend == t {
-            return;
-        }
-        self.blend = t;
-        mine.revision += 1;
-        for &s in &self.sectors {
-            mine.sector_revision[s] = mine.revision;
-        }
-        let w = f64::from(t);
-        for &(i, a, b) in &self.cells {
-            mine.cells[i] = if t == 1. {
-                b
-            } else {
-                TreadCell {
-                    mineral_kg: std::array::from_fn(|j| {
-                        a.mineral_kg[j] * (1. - w) + b.mineral_kg[j] * w
-                    }),
-                    snow_kg: a.snow_kg * (1. - w) + b.snow_kg * w,
-                    water_kg: a.water_kg * (1. - w) + b.water_kg * w,
-                    snow_density: a.snow_density * (1. - t) + b.snow_density * t,
-                    snow_temperature: a.snow_temperature * (1. - t) + b.snow_temperature * t,
-                    gravel_d50_m: a.gravel_d50_m * (1. - t) + b.gravel_d50_m * t,
-                    moisture: a.moisture * (1. - t) + b.moisture * t,
-                    coverage: a.coverage * (1. - t) + b.coverage * t,
-                    film_m: a.film_m * (1. - t) + b.film_m * t,
-                    depth_m: a.depth_m * (1. - t) + b.depth_m * t,
-                    ..b
-                }
-            };
-        }
-    }
 }
 
 impl Picture for Stream {
@@ -206,9 +104,6 @@ impl Picture for Stream {
         let world = view.world;
         world.look(view.centre, view.radius_m, view.detail, mesh);
         let owner = mesh.owner();
-        if std::mem::replace(&mut sent.world, owner) != owner {
-            sent.treads = Default::default();
-        }
         patch.particles = world.flying();
         patch.foam.clear();
         patch.foam.extend(world.foam().shown());
@@ -216,10 +111,6 @@ impl Picture for Stream {
         let prints = world.imprints();
         patch.imprints = prints.patch_since(sent.imprints[0], sent.imprints[1]);
         sent.imprints = [prints.owner(), prints.revision()];
-        patch.treads.clear();
-        patch
-            .treads
-            .extend((0..4).map(|i| sent.tread(i, world.tread(i))));
         (patch.pose, patch.diagnostics) = (world.pose(), world.diagnostics());
         patch.lately = world.lately();
         Mark {
@@ -233,19 +124,12 @@ impl Picture for Stream {
         mesh.write_patch(&mut patch.mesh);
     }
 
-    fn new(mut first: StreamPatch) -> Self {
-        let mut treads = std::mem::take(&mut first.treads).into_iter();
-        let treads = std::array::from_fn(|_| match treads.next() {
-            Some(TreadPatch::Whole(tread)) => tread,
-            _ => unreachable!("the first patch holds all of the four treads"),
-        });
+    fn new(first: StreamPatch) -> Self {
         let mut stream = Self {
             mesh: Mesh::default(),
             moving: Default::default(),
             marks: Default::default(),
             imprints: Imprints::default(),
-            lugs: Default::default(),
-            treads,
             particles: Arc::default(),
             foam: Vec::new(),
             swell: Default::default(),
@@ -269,14 +153,6 @@ impl Picture for Stream {
                 std::mem::take(&mut patch.imprints),
                 !jumped && i + 1 == count,
             );
-            for ((lugs, mine), tread) in self
-                .lugs
-                .iter_mut()
-                .zip(&mut self.treads)
-                .zip(patch.treads.drain(..))
-            {
-                lugs.refresh(mine, tread, !jumped && i + 1 == count);
-            }
             // Whatever nobody shows any more goes back to the world.
             self.particles = std::mem::take(&mut patch.particles);
             std::mem::swap(&mut self.foam, &mut patch.foam);
@@ -294,9 +170,6 @@ impl Picture for Stream {
     }
     fn sample(&mut self, blend: f64) {
         self.moving.sample(&mut self.mesh, blend as f32);
-        for (lugs, mine) in self.lugs.iter_mut().zip(&mut self.treads) {
-            lugs.sample(mine, blend as f32);
-        }
         self.marks.sample(&mut self.imprints, blend as f32);
     }
 }

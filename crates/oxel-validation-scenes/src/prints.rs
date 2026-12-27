@@ -23,15 +23,20 @@ impl Bed {
     /// from the middle of what will touch the ground.
     pub fn carve(mut self, depth: impl Fn(f64) -> f64) -> Self {
         let (around, across) = (self.pad.around, self.pad.across);
-        for (k, cell) in self.pad.cells.iter_mut().enumerate() {
-            let turn = ((k / across) as f64 + 0.5) / around as f64 - 0.5;
-            cell.recess_m =
-                depth(turn * std::f64::consts::TAU * oxel_vehicle::rigid::RADIUS) as f32;
-            cell.depth_m = 0.;
-        }
-        // Or it goes on printing what it printed before.
-        self.pad.revision += 1;
-        self.pad.sector_revision.fill(self.pad.revision);
+        self.pad.cells = self
+            .pad
+            .cells
+            .iter()
+            .enumerate()
+            .map(|(k, cell)| {
+                let turn = ((k / across) as f64 + 0.5) / around as f64 - 0.5;
+                oxel_ground::TreadCell {
+                    recess_m: depth(turn * std::f64::consts::TAU * oxel_vehicle::rigid::RADIUS)
+                        as f32,
+                    ..*cell
+                }
+            })
+            .collect();
         self
     }
     /// Press the pad down, half a metre long and turned by some radians, and

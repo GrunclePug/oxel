@@ -974,7 +974,7 @@ fn roll(
             // that of ice to the power of 2.39 (Jamieson and Johnston 1990, table III).
             // The tread holds it with less than 0.3. So what stuck between the lugs
             // stays on the snow below as the ridges of the print.
-            let Some(relief) = p.map(|p| if t.snow { &p.no_snow } else { &p.full }) else {
+            let Some(relief) = p.map(|p| &p.full) else {
                 return [0., t.mark, share];
             };
             let u = (0.5 + a / t.wide) * across - 0.5;

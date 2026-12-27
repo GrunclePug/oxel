@@ -793,7 +793,6 @@ pub fn at_the_end(gpu: &Gpu, opts: &Options, field: &Field, game: &Game) -> Resu
         })
         .collect::<Result<Vec<_>>>()?;
     for stage in &mut stages {
-        let treads = std::array::from_fn(|i| world.tread(i));
         stage.patient = true;
         stage.dress(
             gpu,
@@ -801,7 +800,6 @@ pub fn at_the_end(gpu: &Gpu, opts: &Options, field: &Field, game: &Game) -> Resu
             &field.report,
             (&game.crafts, game.woods.as_ref(), game.things.as_ref()),
             game.pose,
-            treads,
         )?;
         stage
             .renderer

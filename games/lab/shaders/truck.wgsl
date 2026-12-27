@@ -4,9 +4,7 @@ override has_holes: bool = false;
 @group(1) @binding(0) var paint_map: texture_2d<f32>;
 @group(1) @binding(1) var grain_map: texture_2d<f32>;
 @group(1) @binding(2) var paint_sampler: sampler;
-@group(1) @binding(3) var tread_map: texture_2d_array<f32>;
-@group(1) @binding(4) var tread_sampler: sampler;
-@group(1) @binding(5) var track_map: texture_2d<f32>;
+@group(1) @binding(3) var track_map: texture_2d<f32>;
 
 struct PrevModel {
     orientation: vec4f,
@@ -183,30 +181,6 @@ struct ModelGbufOut {
     }
     return ModelGbufOut(o.clip,o.p,o.normal,o.uv,o.color,o.finish,o.transfer,o.wheel,o.displacement,o.object,prev_p,prev.transfer.w);
 }
-fn tread_grad(p:vec3f, d:vec3f)->vec2f {
-    // Differentiate atan2 locally so the branch cut cannot select a coarser mip.
-    let dt=(p.y*d.z-p.z*d.y)/max(1e-8,dot(p.yz,p.yz));
-    return vec2f(d.x/0.34,dt/6.28318530718);
-}
-fn tread_film(rubber:vec4f, layer:i32, p:vec3f, dx:vec3f, dy:vec3f)->vec4f {
-    let uv=vec2f(0.5+p.x/0.34,atan2(-p.z,-p.y)/6.28318530718);
-    let u=tread_grad(p,dx);
-    let v=tread_grad(p,dy);
-    let rock=textureSampleGrad(tread_map,tread_sampler,uv,layer,u,v);
-    let state=textureSampleGrad(tread_map,tread_sampler,uv,layer+1,u,v);
-    let solid=dot(rock,vec4f(1.));
-    let weight=solid+state.x;
-    let wet=clamp(state.z/max(1.e-6,solid),0.,1.);
-    let density=917.*state.y/max(1.e-6,state.x);
-    let compact=clamp((density-150.)/400.,0.,1.);
-    let ice=smoothstep(550.,917.,density);
-    let white=mix(vec3f(0.804,0.851,0.902),vec3f(0.455,0.574,0.649),compact);
-    let snow=mix(white,vec3f(0.125,0.225,0.298),ice);
-    let rgb=mineral_albedo(rock,wet)+snow*state.x;
-    let finish=mix(0.93*solid-0.09*rock.x,0.31*solid,wet*wet)+state.x*mix(0.90-0.32*compact,0.11,ice);
-    let combined=rubber*max(0.,1.-weight)+vec4f(rgb,finish)/max(1.,weight);
-    return mix(combined,vec4f(combined.rgb,0.09),state.w);
-}
 // Transport the authored shading normal by the shortest rotation between
 // the original triangle and the deformed face. Preserve smooth bead normals
 // and the stock tread creases. A collapsed face has no unique rotation.
@@ -232,8 +206,6 @@ fn model_material(s:ModelOut, front:bool)->Material {
     let dv=dpdy(s.uv);
     let dx=dpdx(s.p);
     let dy=dpdy(s.p);
-    let wheel_dx=dpdx(s.wheel);
-    let wheel_dy=dpdy(s.wheel);
     let bend_dx=dpdx(s.displacement);
     let bend_dy=dpdy(s.displacement);
     let det=du.x*dv.y-du.y*dv.x;
@@ -250,17 +222,9 @@ fn model_material(s:ModelOut, front:bool)->Material {
         n=normalize(n*(1.+(tangent_norm.z-1.)*s.finish.z)+(t*tangent_norm.x+b*tangent_norm.y)*s.finish.z);
     }
     if has_holes && tex.a<0.5 {discard;}
-    var albedo=s.color.rgb*tex.rgb;
-    var rough=s.finish.x;
+    let albedo=s.color.rgb*tex.rgb;
+    let rough=s.finish.x;
     let metal=s.finish.y;
-    // 0.39156 m is the minimum measured radial extent of a tread block.
-    // The sidewall closer to the hub and all metal are outside the tread grid.
-    let running_surface=part==48u || part==49u || (part==19u && length(s.wheel.yz)>=0.39156);
-    if s.transfer.z==1. && s.transfer.x>=0. && running_surface {
-        let film=tread_film(vec4f(albedo,rough),i32(s.transfer.x),s.wheel,wheel_dx,wheel_dy);
-        albedo=film.rgb;
-        rough=film.a;
-    }
     // On the body `transfer.x` is the snow that has fallen on it.
     var snow=0.;
     if s.transfer.z==0. { snow=snow_on(s.p,outer,s.transfer.x,s.object); }
