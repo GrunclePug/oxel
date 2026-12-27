@@ -24,6 +24,9 @@ pub struct TestBed {
 }
 
 impl Geology for TestBed {
+    fn repeats(&self) -> bool {
+        self.grade == 0. && self.step == 0.
+    }
     fn column(&self, cell: [i128; 2]) -> Column {
         let z = (cell[1] as f64 + 0.5) * crate::CELL;
         let height = self.grade * z
@@ -34,6 +37,13 @@ impl Geology for TestBed {
             };
         let depth = self.depth.max(0.);
         let bare = Column {
+            // Only cells touching a step need the four-neighbour slope
+            // search. Everywhere else this plane has a known gradient.
+            steepest: if self.step == 0. || (z - self.step_z).abs() > crate::CELL {
+                self.grade.abs()
+            } else {
+                f64::INFINITY
+            },
             height,
             moisture: 0.,
             hardness: 1.,

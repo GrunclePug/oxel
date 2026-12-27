@@ -215,6 +215,11 @@ pub trait Geology: Send + Sync {
     /// the same address: only columns that changed are stored. Every number
     /// must be finite, or the simulation stops with the address.
     fn column(&self, cell: [i128; 2]) -> Column;
+    /// True only when the generated ground, including flooding, is the
+    /// same at every address. Edits and weather still belong to the map.
+    fn repeats(&self) -> bool {
+        false
+    }
     /// The ground at a place within a cell, for a box with finer cells than
     /// [`CELL`]. The same everywhere in a cell unless you say more.
     fn place(&self, at: Location) -> Column {

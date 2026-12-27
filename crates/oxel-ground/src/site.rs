@@ -1,11 +1,12 @@
 //! Undisturbed ground of a project, as its columns come to rest.
 use crate::ground::GroundCell;
 use crate::{CELL, Geology, Location, atlas::Key, geology::Inlet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 #[derive(Clone)]
 pub struct Site {
     geology: Arc<dyn Geology>,
+    repeated: Option<Arc<OnceLock<GroundCell>>>,
     /// Asked once, see [`Geology::awake`] and [`Geology::inlet`].
     awake: Arc<[(Key, usize)]>,
     inlet: Option<Inlet>,
@@ -38,6 +39,7 @@ impl Site {
         let fetch_m = geology.fetch().max(0.);
         Self {
             awake: awake.into(),
+            repeated: geology.repeats().then(Default::default),
             inlet: geology.inlet(),
             geology,
             walls: None,
@@ -125,6 +127,16 @@ impl Site {
     /// Undisturbed ground at one cell. The base solid altitude is independent
     /// of soil packing and snow cover.
     pub fn initial(&self, c: [i128; 2]) -> GroundCell {
+        self.repeated().copied().unwrap_or_else(|| self.generate(c))
+    }
+    /// The generator alone can promise a repeated starting column.
+    /// Keep it separate from weather, stored changes and live patches.
+    pub(crate) fn repeated(&self) -> Option<&GroundCell> {
+        self.repeated
+            .as_ref()
+            .map(|cell| cell.get_or_init(|| self.generate([0, 0])))
+    }
+    fn generate(&self, c: Key) -> GroundCell {
         let [x, z] = c;
         self.settled(c, self.ground(c), |dx, dz| {
             self.ground([x + dx, z + dz]).0.layer.height()
