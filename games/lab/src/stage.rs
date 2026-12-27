@@ -924,11 +924,12 @@ mod tests {
         let mut truck = Truck::new(&gpu).unwrap();
         truck.restyle(&renderer.kit(&gpu)).unwrap();
 
-        let world = Domain::new_empty(|_: [f64; 2]| Column {
+        let mut world = Domain::new_empty(|_: [f64; 2]| Column {
             height: 0.,
             soil: [0., 0.5, 0., 0.],
             ..Column::default()
         });
+        let bodies = oxel_bodies::Bodies::join(&mut world);
         let mut mesh = Mesh::default();
         let camera = Orbit {
             target: Location::new(0., 1.1, 0.),
@@ -977,11 +978,9 @@ mod tests {
         let mut props = Props::default();
         let mut seen = if stone {
             props.restyle(&renderer.kit(&gpu)).unwrap();
-            let thing = things::Thing::new(&things::sample::STONE, [0.; 2], 0.).scaled(2.);
-            Some(things::Seen {
-                stood: [things::Stood::find(&world, &thing).0].into(),
-                moved: [].into(),
-            })
+            let rock = &things::kinds::ROCK_A;
+            let thing = things::Thing::new(rock, [0.; 2], 0.).scaled(1. / rock.body().wide);
+            Some(things::Things::lay(&world, &bodies, &[thing]).seen())
         } else {
             None
         };

@@ -17,7 +17,7 @@ pub mod frame;
 pub mod kinds;
 pub mod model;
 #[cfg(test)]
-pub(crate) mod sample;
+mod sample;
 pub mod splinter;
 mod strewn;
 #[cfg(test)]
