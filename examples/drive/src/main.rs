@@ -9,7 +9,7 @@ use oxel_audio::{
     Listener,
     live::{Mix, Path, Playback},
 };
-use oxel_core::{TICK_DT, TICK_HZ};
+
 use oxel_ground::{
     Column, Controls, Domain, Location,
     sky::{Planet, Site, Sky, Spell},
@@ -19,6 +19,8 @@ use oxel_machine_sound::{Machine, Tick, Traffic};
 use picture::Picture;
 use std::path::PathBuf;
 
+const TICK_HZ: u32 = 60;
+const TICK_DT: f64 = oxel_window::Clock::<TICK_HZ>::STEP;
 const SIZE: [u32; 2] = [1280, 720];
 
 fn pass([x, z]: [f64; 2]) -> Column {

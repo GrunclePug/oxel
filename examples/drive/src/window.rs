@@ -1,6 +1,6 @@
 use super::{Drive, Picture, SIZE, TICK_DT};
 use anyhow::{Context, Result};
-use oxel_app::Clock;
+type Clock = oxel_window::Clock<{ super::TICK_HZ }>;
 use oxel_audio::{
     device::Device,
     live::{Playback, Sender},

@@ -17,7 +17,7 @@ core asset chunks input water weather
 demo anim app asset character chunks combat core inventory landscape lifeskill nav npc physics quests render water world
 divide ground soil
 drift ground systems vehicle
-drive app audio coat core ground ground-render input machine-sound window
+drive audio coat ground ground-render input machine-sound window
 engine-bake
 experimental
 ground burn coat hydro sea sky soil systems
