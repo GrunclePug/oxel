@@ -15,7 +15,11 @@ pub struct Landscape {
     /// Match the seconds of sky per simulated second passed to [Domain::set_sky].
     pub sky_pace: f64,
     pub settings: Settings,
+    /// Wait for complete sky updates when recording reproducible frames.
+    pub wait: bool,
     mesh: Mesh,
+    foam: Vec<oxel_ground::foam::Shown>,
+    swell: oxel_ground::swell::Picture,
 }
 
 impl Landscape {
@@ -30,7 +34,10 @@ impl Landscape {
         Ok(Self {
             gpu,
             renderer,
+            wait: false,
             mesh: Mesh::default(),
+            foam: Vec::new(),
+            swell: Default::default(),
             radius: 1200.,
             detail: 2,
             sky_pace: 1.,
@@ -39,7 +46,7 @@ impl Landscape {
     }
 
     /// Draw and submit. Without a simulated sky the fixed sun lights the scene
-    /// and there is no cloud pass. Wait for new light for reproducible captures.
+    /// and there is no cloud pass.
     pub fn draw(
         &mut self,
         world: &Domain,
@@ -72,13 +79,17 @@ impl Landscape {
                 time,
             }
         });
-        self.renderer.follow(&self.gpu, sky.as_ref(), true);
+        self.renderer.follow(&self.gpu, sky.as_ref(), self.wait);
+        self.renderer.weather(&self.gpu, &world.lately());
+        self.foam.clear();
+        self.foam.extend(world.foam().shown());
+        self.swell.take(world.swell());
         let scene = Scene {
             mesh: &self.mesh,
             particles: world.particles(),
             imprints: Some(world.imprints()),
-            foam: &[],
-            swell: None,
+            foam: &self.foam,
+            swell: Some(&self.swell),
             wakes: &[],
             churns: &[],
             flames: &[],
