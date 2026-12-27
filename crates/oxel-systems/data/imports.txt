@@ -24,7 +24,7 @@ ground-render experimental ground hydro
 hydro soil systems
 input
 inventory asset core
-lab audio boat bodies bolts chunks chunks-render coat coat-render divide drift ground ground-render input machine-sound planet plants space validation-scenes vehicle walker whitewater window
+lab audio boat bodies bolts chunks chunks-render coat coat-render divide drift ground ground-render input machine-sound planet plants props props-render roads-render space validation-scenes vehicle walker whitewater window
 landscape chunks core water
 lifeskill asset core inventory water
 machine-sound audio burn systems vehicle
@@ -35,12 +35,15 @@ npc asset character combat core nav physics world
 physics asset chunks core world
 planet ground space
 plants ground soil systems
+props bodies ground
+props-render ground-render props
 quests
 render anim asset core experimental ui water
+roads-render ground-render
 sea hydro systems
 server boat chunks ground net soil vehicle
 sky soil systems
-soil
+soil systems
 space burn ground sky systems
 systems
 tool asset core render
