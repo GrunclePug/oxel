@@ -26,6 +26,9 @@ pub struct Sources {
     pub radius: f32,
     /// Mean cloud transmission for secondary surfaces.
     pub clear: f32,
+    /// Near and far height charts, each with XZ corner, reciprocal
+    /// width and height datum in scene coordinates. Zero disables water.
+    pub pools: [[f32; 4]; 2],
 }
 
 impl Sources {

@@ -21,12 +21,14 @@ bounce** to false for a raw sample or **picture / filter bounce** to false
 for the smaller history. Zero samples selects the older ray shadows alone.
 
 The natural material reserves the diffuse part of near, opaque receivers.
-Shiny reflections, light through leaves, skin, water and distant surfaces
-keep their own shading. The sky is uniform above the horizon. The sun has
+Nearby paint, glass and wet ground trace one reflection before the usual
+sky fallback. Light through leaves, skin and distant surfaces keep their
+own shading. The diffuse sky is uniform above the horizon. The sun has
 a disc. Local lights include both vehicle beams and flame clusters, with
 the same positions, intensities, spread and range as the forward shader.
-Visibility stops at a local source. The ray scene leaves out glass, wave
-surfaces and grass blades.
+Visibility stops at a local source. Rays can receive light from the water
+chart. They pass through glass and grass blades, and mirror rays also
+skip leaf cutouts.
 
 ## How the samples travel
 
@@ -103,3 +105,26 @@ Keep one pass per view. Submit before writing the next view uniform.
 Drop the pass when disabled and recreate it when bound resources change.
 Use `Budget` for independent dirty patches and `Builds` for actor meshes.
 Keep deferred edits dirty. Use raster lighting until the scene is complete.
+
+## Reflections and water
+
+The last reconstruction pass uses a 5×5 footprint at seven-pixel
+intervals on opaque actors. Depth relative to the panel plane, actor
+identity, roughness, normal and estimated noise bound each contribution.
+The wider result stays out of history. Each 4×4 tile stratifies the
+continuation directions even when motion cuts that history short.
+
+The optional chart for `Bounce::combined` is a sampled 2D texture array.
+Layer zero covers the near field and layer one covers a wider square.
+Red holds surface height in metres relative to `Sources::pools[0][3]`.
+Negative alpha marks dry ground. The two `pools` entries give the XZ
+corner, reciprocal extent and height datum in the frame of the ray scene.
+Set both extents to zero without water. Update the chart before shading,
+including any displacement, and recreate the pass if its view changes.
+The shader estimates a normal from wet neighbours. Descending rays test
+the chart before the nearest solid and mix reflected sky with the light
+from the bed. The bed material should include underwater absorption.
+
+A renderer can use `RAY_MATERIAL` to decode the same triangle records
+and `RAY_WATER` for the same intersection in its glossy material shader.
+Both operate on the current draw and require no additional history.

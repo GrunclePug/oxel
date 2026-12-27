@@ -116,10 +116,12 @@ var<private> observation:vec3f;
 
 fn incoming_light(p: vec3f, way: vec3f, what: u32, key: u32, sky: vec2f) -> vec3f {
     let hit = trace_ray(p,way,what,0u);
-    // A miss below the horizon is never a light source.
-    if hit.kind == RAY_QUERY_INTERSECTION_NONE {
-        observation=select(vec3f(0.),view.diffuse*INV_PI,way.y>0.);
-        return observation*select(1.,0.75,FULL && FILTERED);
+    let miss=hit.kind==RAY_QUERY_INTERSECTION_NONE;
+    let lake=across_water(p,way,select(hit.t,view.reach,miss),what);
+    if miss {
+        // Only upward sky misses also have a direct sky sample.
+        observation=select(lake.rgb*lake.w,view.diffuse*INV_PI,way.y>0.);
+        return observation*select(1.,0.75,FULL && FILTERED && way.y>0.);
     }
     let point = p + way*hit.t;
     let material = surface(hit,point,way);
@@ -128,10 +130,10 @@ fn incoming_light(p: vec3f, way: vec3f, what: u32, key: u32, sky: vec2f) -> vec3
     var light = sunlight(start,n,mask(dice(key ^ 0x75d9543bu)));
     let up = hemisphere(n,sky);
     if up.y > 0. && open(start,up,mask(dice(key ^ 0xcc312e91u))) { light += view.diffuse*INV_PI; }
-    observation=material.colour*light;
+    observation=mix(material.colour*light,lake.rgb,lake.w);
     light=cached(point,n,light);
     if FULL { light+=local_sum(start,n,what); }
-    return material.colour*light;
+    return mix(material.colour*light,lake.rgb,lake.w);
 }
 
 fn integrate(pixel:vec2i,p:vec3f,n:vec3f,seed:u32,first:u32,shade:f32)->vec3f {

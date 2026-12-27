@@ -4,11 +4,6 @@
 @group(0) @binding(6) var<storage,read> records:array<u32>;
 @group(0) @binding(7) var leaves:texture_2d_array<f32>;
 
-fn record_at(hit:RayIntersection)->u32 {
-    let key=hit.instance_custom_data;
-    let face=hit.primitive_index>>((key>>21u)&1u);
-    return (key&0x1fffffu)*4u + face*select(2u,5u,(key&0x400000u)!=0u);
-}
 fn page_at(hit:RayIntersection,at:u32)->vec4f {
     let page=records[at+1]>>24u;
     if page==0u { return vec4f(1.); }
@@ -27,11 +22,8 @@ fn actor(hit:RayIntersection,p:vec3f, incoming:vec3f)->Surface {
         return visible_surface(p,incoming,Surface(-incoming,vec3f(0.18)));
     }
     let at=record_at(hit);
-    let local=unpack4x8snorm(records[at]).xyz;
-    let face=(transpose(hit.world_to_object)*local).xyz;
-    let n=face*inverseSqrt(max(dot(face,face),1e-20));
-    let root=unpack4x8unorm(records[at+1]).rgb;
-    let tint=root*root*page_at(hit,at).rgb;
+    let face=face_material(hit,at);
+    let tint=face.colour*page_at(hit,at).rgb;
     // The visible material also knows instance paint, grime and snow.
-    return Surface(n,visible_surface(p,incoming,Surface(n,tint)).colour);
+    return Surface(face.n,visible_surface(p,incoming,Surface(face.n,tint)).colour);
 }

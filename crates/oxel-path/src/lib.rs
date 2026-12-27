@@ -15,6 +15,12 @@ pub use builds::Builds;
 use bytemuck::{Pod, Zeroable};
 use wgpu::*;
 
+/// Shared decoding for renderers reflecting the same packed faces.
+/// Requires `Surface` and the `records` storage binding.
+pub const RAY_MATERIAL: &str = include_str!("record.wgsl");
+/// The same chart intersection for reflected and diffuse light.
+pub const RAY_WATER: &str = include_str!("water.wgsl");
+
 /// Zero samples disables the pass. Higher counts integrate one frozen draw,
 /// even when the simulation and the camera keep moving.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -154,7 +160,7 @@ impl Bounce {
         material_shader: &str,
         lighting: Lighting,
     ) -> Self {
-        Self::create(device, scene, material_shader, lighting, None, None)
+        Self::create(device, scene, material_shader, lighting, None, None, None)
     }
 
     pub fn guided(
@@ -169,6 +175,7 @@ impl Bounce {
             material_shader,
             Lighting::Indirect,
             Some(guides),
+            None,
             None,
         )
     }
@@ -191,16 +198,19 @@ impl Bounce {
             Lighting::Indirect,
             Some(guides),
             Some(filter),
+            None,
         )
     }
     /// Add diffuse direct and indirect light. Use the packed shares described
     /// in the README. Pass a spare target for filtered one-sample draws.
+    /// An optional two-layer water chart uses the coordinates in [Sources].
     pub fn combined(
         device: &Device,
         scene: Scene<'_>,
         material_shader: &str,
         guides: Guides<'_>,
         spare: Option<&TextureView>,
+        chart: Option<&TextureView>,
     ) -> Self {
         let filter = spare.map(|target| {
             let (_, size) = guides.motion.expect("filtered lighting requires motion");
@@ -213,6 +223,7 @@ impl Bounce {
             Lighting::Combined,
             Some(guides),
             filter,
+            chart,
         )
     }
 
@@ -236,6 +247,7 @@ impl Bounce {
         lighting: Lighting,
         guides: Option<Guides<'_>>,
         filter: Option<Filter>,
+        chart: Option<&TextureView>,
     ) -> Self {
         let tracking = guides.as_ref().and_then(|g| g.motion);
         let history = tracking
@@ -256,6 +268,13 @@ impl Bounce {
                     include_str!("guide.wgsl"),
                     full,
                     material_shader,
+                    if guides.is_some() { RAY_MATERIAL } else { "" },
+                    if chart.is_some() { RAY_WATER } else { "" },
+                    if chart.is_some() {
+                        include_str!("shore.wgsl")
+                    } else {
+                        "fn across_water(p:vec3f,way:vec3f,end:f32,what:u32)->vec4f{return vec4f(0.);}"
+                    },
                     if history.is_some() {
                         include_str!("previous.wgsl")
                     } else {
@@ -342,7 +361,7 @@ impl Bounce {
             ]);
         }
         let make = |resources: &[BindingResource<'_>]| {
-            let entries: Vec<_> = resources
+            let mut entries: Vec<_> = resources
                 .iter()
                 .enumerate()
                 .map(|(i, r)| BindGroupEntry {
@@ -350,6 +369,12 @@ impl Bounce {
                     resource: r.clone(),
                 })
                 .collect();
+            if let Some(chart) = chart {
+                entries.push(BindGroupEntry {
+                    binding: 16,
+                    resource: BindingResource::TextureView(chart),
+                });
+            }
             device.create_bind_group(&BindGroupDescriptor {
                 label,
                 layout: &pipeline.get_bind_group_layout(0),

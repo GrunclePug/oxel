@@ -2,6 +2,7 @@ struct Emitter { position: vec4f, intensity: vec4f, aim: vec4f }
 struct Sources {
     lights: array<Emitter,8>,
     count: u32, rebased: u32, radius: f32, clear: f32,
+    pools: array<vec4f,2>,
 }
 struct Beam { way:vec3f, end:f32, energy:vec3f }
 fn lamp(p:vec3f,n:vec3f,id:u32)->Beam {

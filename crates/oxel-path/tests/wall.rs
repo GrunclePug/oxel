@@ -540,6 +540,7 @@ fn only_the_near_side_picks_up_strong_red_light() {
             depth: &covered(TextureFormat::Depth32Float),
         },
         Some(&spare),
+        None,
     );
     let mut light = |lamps: &[oxel_path::Emitter], sun: f32| {
         let mut cmd = device.create_command_encoder(&Default::default());
@@ -638,4 +639,109 @@ fn only_the_near_side_picks_up_strong_red_light() {
             .all(|p| (p[1] - 1.).abs() < 0.001)
     );
     assert!(light(&[], 0.).iter().all(|p| *p == [0.; 3]));
+}
+
+/// An eight-metre tile with a dry strip, a sloping wave, and a flat
+/// second chart two metres lower. Both kinds of ray use this function.
+#[test]
+fn water_uses_the_current_height_and_stops_at_the_bank() {
+    let Some((device, queue)) = card() else {
+        return;
+    };
+    let desc = TextureDescriptor {
+        label: None,
+        size: SIZE,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format: TextureFormat::Rgba16Float,
+        usage: TextureUsages::COPY_SRC | TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    };
+    let output = device.create_texture(&desc);
+    let mut values = [[0_f32; 4]; 128];
+    for (i, value) in values.iter_mut().enumerate() {
+        let x = i % 8;
+        value[0] = if i < 64 { x as f32 * 0.25 } else { -1. };
+        if x == 1 {
+            value[3] = -1.;
+        }
+    }
+    let chart = device.create_texture_with_data(
+        &queue,
+        &TextureDescriptor {
+            size: Extent3d {
+                width: 8,
+                height: 8,
+                depth_or_array_layers: 2,
+            },
+            usage: TextureUsages::TEXTURE_BINDING,
+            format: TextureFormat::Rgba32Float,
+            ..desc
+        },
+        util::TextureDataOrder::LayerMajor,
+        bytemuck::cast_slice(&values),
+    );
+    let source = "
+    @group(0) @binding(0) var chart:texture_2d_array<f32>;
+    @vertex fn triangle(@builtin(vertex_index) i:u32)->@builtin(position) vec4f {
+        return vec4f(vec2f(f32(i&1u),f32(i>>1u))*4.-1.,0.,1.);
+    }
+    @fragment fn check(@builtin(position) at:vec4f)->@location(0) vec4f {
+        let x=u32(at.x);
+        let p=vec3f(select(at.x,4.5,x==0u),10.,4.);
+        let pools=array<vec4f,2>(vec4f(0.,0.,0.125,6.),vec4f(0.,0.,0.0625,6.));
+        // Cross a texel boundary while refining the tilted surface.
+        let oblique=x==20u;
+        let start=select(p,vec3f(2.25,10.,4.),oblique);
+        let way=select(vec3f(0.,-1.,0.),vec3f(0.6,-0.8,0.),oblique);
+        let hit=water_hit(chart,pools,start,way,select(8.,2.,x==0u));
+        return vec4f(hit.w,hit.xy,1.);
+    }";
+    let module = device.create_shader_module(ShaderModuleDescriptor {
+        label: None,
+        source: ShaderSource::Wgsl([oxel_path::RAY_WATER, source].concat().into()),
+    });
+    let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+        label: None,
+        layout: None,
+        vertex: VertexState {
+            module: &module,
+            entry_point: None,
+            buffers: &[],
+            compilation_options: Default::default(),
+        },
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        fragment: Some(FragmentState {
+            module: &module,
+            entry_point: None,
+            targets: &[Some(desc.format.into())],
+            compilation_options: Default::default(),
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
+    let group = device.create_bind_group(&BindGroupDescriptor {
+        label: None,
+        layout: &pipeline.get_bind_group_layout(0),
+        entries: &[BindGroupEntry {
+            binding: 0,
+            resource: BindingResource::TextureView(&chart.create_view(&Default::default())),
+        }],
+    });
+    let hits = render(&device, &queue, &output, |pass| {
+        pass.set_pipeline(&pipeline);
+        pass.set_bind_group(0, &group, &[]);
+        pass.draw(0..3, 0..1);
+    });
+    assert_eq!(hits[0], [0.; 3], "a nearer solid wins");
+    assert_eq!(hits[1], [0.; 3], "dry land");
+    let [distance, nx, ny] = hits[4];
+    assert_eq!(distance, 3.);
+    assert!((nx / ny + 0.25).abs() < 0.001);
+    assert_eq!(hits[10], [5., 0., 1.], "outer chart");
+    assert_eq!(hits[19], [0.; 3], "beyond both charts");
+    assert_eq!(hits[20][0], 3.75, "oblique ray meets the slope at x=4.5");
 }
