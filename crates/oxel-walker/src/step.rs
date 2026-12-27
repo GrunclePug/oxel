@@ -584,6 +584,10 @@ impl Person {
         for k in 0..2 {
             self.pull[k] += (a[2 * k] - self.pull[k]) * (h / 0.15).min(1.);
         }
+        let brace_s = (h / crate::pose::brace_tau()).min(1.);
+        for k in 0..2 {
+            self.brace_now[k] += (self.brace[k] - self.brace_now[k]) * brace_s;
+        }
         let off = self.sway[0].hypot(self.sway[1]);
         // The legs gave way. Snow and mud that they sink into are no floor yet.
         let floor = if grounded {
@@ -1452,7 +1456,7 @@ impl Person {
         {
             return kick(s.time, s.push, s.speed).clamp(0., self.build.legs * 1.1);
         }
-        let crouch = 0.34 * self.limbs.crouches();
+        let crouch = 0.34 * (self.limbs.crouches() + self.brace_dip()).clamp(0., 1.);
         if self.run && !self.hard && self.spring.is_none() {
             let f = self
                 .feet

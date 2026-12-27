@@ -54,7 +54,19 @@ params! {
         curl_open: f64 = 0.35, "flat palm curl" [0.0..=0.8, "rad", 0.05];
         /// Extra finger curl for a closed fist around a handle.
         curl_fist: f64 = 1.95, "fist wrap curl" [0.8..=2.6, "rad", 0.05];
+        /// Maximum trunk lean angle when bracing against heavy tool torque.
+        brace_lean_max: f64 = 0.34, "max torque lean" [0.0..=0.6, "rad", 0.02];
+        /// Knee bend per unit of hand force over body weight when bracing.
+        brace_knee_gain: f64 = 0.65, "torque knee bend" [0.0..=1.5, "", 0.05];
+        /// Maximum crouch share added by bracing against tool torque.
+        brace_knee_max: f64 = 0.4, "max torque knee bend" [0.0..=0.7, "", 0.02];
+        /// Smoothing time constant for horizontal brace force, s.
+        brace_tau: f64 = 0.08, "brace response" [0.02..=0.4, "s", 0.01];
     }
+}
+
+pub(crate) fn brace_tau() -> f64 {
+    ReachPose::default().brace_tau
 }
 use std::f64::consts::TAU;
 
@@ -97,6 +109,14 @@ pub struct Shown {
 }
 
 impl Person {
+    pub(crate) fn brace_dip(&self) -> f64 {
+        let r = ReachPose::default();
+        let g = self.gravity.max(2.);
+        let weight = (self.mass() * g).max(1.);
+        (self.brace_now[0].hypot(self.brace_now[1]) / weight * r.brace_knee_gain)
+            .clamp(0., r.brace_knee_max)
+            * (1. - self.limbs.flies())
+    }
     /// What a frame shows of this person.
     pub fn shown(&self) -> Shown {
         let speed = (self.velocity[0] - self.carried[0]).hypot(self.velocity[2] - self.carried[2]);
@@ -106,10 +126,17 @@ impl Person {
         let air = self.limbs.flies();
         let forward = 0.02 * speed + 0.045 * run * speed.min(4.) / 4.;
         let slope = (self.way.grade * speed.min(1.)).clamp(-0.25, 0.6) * 0.35;
+        let r = ReachPose::default();
+        let weight = (self.mass() * g).max(1.);
+        let brace_lean = [0, 1].map(|k| {
+            (self.brace_now[k] / weight).clamp(-r.brace_lean_max, r.brace_lean_max) * (1. - air)
+        });
+        let brace_dip = self.brace_dip();
         let lean = [0, 1].map(|k| {
             (0.45 * self.pull[k] / g).clamp(-0.35, 0.35) * (1. - 0.7 * air) + self.sway[k] * 1.2
                 - self.tip[k] * 0.9
                 + (forward + slope) * head[k]
+                + brace_lean[k]
         });
         let hip = add(self.hip, self.shifts());
         let soles = self.feet.map(|f| Boot {
@@ -129,7 +156,7 @@ impl Person {
             hold: self.holds(),
             soles,
             lean,
-            crouch: self.limbs.crouches(),
+            crouch: (self.limbs.crouches() + brace_dip).clamp(0., 1.),
             fall: self.fall.map_or(0., |f| f.shows()),
             lies: self.fall.map_or(turn(Y, self.yaw), |f| f.lies()),
             limp: self.fall.map_or(Limp::default(), |f| f.limp(self.hip)),

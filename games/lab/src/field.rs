@@ -2364,15 +2364,17 @@ pub(crate) mod tests {
         let map = crate::maps::find("hall").unwrap();
         let flange = Card::find("flange").unwrap();
         let mut field = Field::new(map, map.site(Some("flange")).unwrap(), 42, Some(flange));
-        // Switch from open spanner to long ring spanner (Q), then pull hard (Shift + throttle -1).
+        // Switch from open spanner to long ring spanner (Q), then tighten hard (Shift + throttle +1).
         let Command::Orders(mut o) = orders(false) else {
             unreachable!()
         };
+        o.helm.tapped = Keys::from_iter([egui::Key::Q]);
         o.helm.held = Keys::from_iter([egui::Key::Q]);
         field.command(vec![Command::Orders(o)]);
         assert!(field.step(DT));
+        o.helm.tapped = Keys::default();
         o.helm.held = Keys::from_iter([egui::Key::ShiftLeft]);
-        o.helm.controls.throttle = -1.;
+        o.helm.controls.throttle = 1.;
         field.command(vec![Command::Orders(o)]);
         let mut both_ticks = 0usize;
         let mut checked = 0usize;
@@ -2422,6 +2424,80 @@ pub(crate) mod tests {
             }
         }
         assert!(checked > 40, "expected two-handed ticks, checked {checked}");
+    }
+
+    /// Pulling hard on the long ring spanner makes the worker lean, bend knees, and step with torque.
+    #[test]
+    fn on_flange_the_worker_leans_and_steps_with_long_spanner_torque() {
+        let map = crate::maps::find("hall").unwrap();
+        let flange = Card::find("flange").unwrap();
+        let mut field = Field::new(map, map.site(Some("flange")).unwrap(), 42, Some(flange));
+        let Command::Orders(mut o) = orders(false) else {
+            unreachable!()
+        };
+        o.helm.tapped = Keys::from_iter([egui::Key::Q]);
+        o.helm.held = Keys::from_iter([egui::Key::Q]);
+        field.command(vec![Command::Orders(o)]);
+        assert!(field.step(DT));
+        o.helm.tapped = Keys::default();
+        o.helm.held = Keys::from_iter([egui::Key::ShiftLeft]);
+        o.helm.controls.throttle = 1.;
+        field.command(vec![Command::Orders(o)]);
+
+        let pelvis_y = |shown: oxel_walker::Shown| {
+            let pose = shown.pose();
+            pose.place.local[1] + pose.joints[oxel_walker::skeleton::Joint::Pelvis as usize].at[1]
+        };
+        let start = field
+            .state()
+            .crafts
+            .iter()
+            .find(|c| c.card.is_person())
+            .expect("person at flange")
+            .at;
+        let mut max_pull = 0.0_f64;
+        let mut max_step = 0.0_f64;
+        let mut max_knee_drop = 0.0_f64;
+        let base_pelvis_y = pelvis_y(
+            field
+                .state()
+                .crafts
+                .iter()
+                .find(|c| c.card.is_person())
+                .expect("person at flange")
+                .person
+                .expect("person pose"),
+        );
+        for _ in 0..220 {
+            assert!(field.step(DT));
+            let state = field.state();
+            let worker = state
+                .crafts
+                .iter()
+                .find(|c| c.card.is_person())
+                .expect("person at flange");
+            let bench_worker = field.crafts[field.helm]
+                .1
+                .bench_worker(&field.world)
+                .expect("worker pose");
+            max_pull = max_pull.max(bench_worker.pull[0].hypot(bench_worker.pull[1]));
+            let moved = worker.at.relative_to(start);
+            max_step = max_step.max(moved[0].hypot(moved[2]));
+            max_knee_drop =
+                max_knee_drop.max(base_pelvis_y - pelvis_y(worker.person.expect("person pose")));
+        }
+        assert!(
+            max_pull > 100.,
+            "expected substantial spanner hand force from torque, got {max_pull:.1} N"
+        );
+        assert!(
+            max_step > 0.06,
+            "expected worker to step with long spanner pull, moved only {max_step:.3} m"
+        );
+        assert!(
+            max_knee_drop > 0.02,
+            "expected worker knees to bend under torque, dropped only {max_knee_drop:.3} m"
+        );
     }
 
     /// On foot with Dig selected, the shovel sits in both hands and digs where its blade bites.

@@ -488,6 +488,8 @@ pub struct Worker {
     pub heading: f64,
     /// Left and right hands.
     pub hands: [Option<Grip>; 2],
+    /// Horizontal pull/push force the hands exert on the tool in world `[x, z]`, N.
+    pub pull: [f64; 2],
 }
 
 /// A bench in a world.
@@ -896,9 +898,11 @@ impl Works {
                 stands,
                 heading,
                 hands,
+                pull: [0.; 2],
             });
         }
 
+        let mut pull = [0.; 2];
         let k = bench.tool;
         let tools = bench.tools_at();
         match self.kind.tools()[k].1 {
@@ -925,6 +929,46 @@ impl Works {
                 if bench.reach[k].stage > Stage::Rack || bench.is_out(k) {
                     let (_, t_at, t_turn) = tools[k - 1];
                     let (w_at, w_turn) = to_world(t_at, t_turn);
+                    let two_hands = k == 2 || bench.hands.hard;
+                    // Torque about the bolt axis produces a tangential hand force along +X of
+                    // the spanner; step around and brace opposite it when pulling hard.
+                    let torque = all.torque();
+                    let lever = (0.85 * s.length).max(0.2);
+                    let force_n = torque / lever;
+                    let effort = (force_n.abs() / 450.).clamp(0., 1.);
+                    let push_world = w_turn * (V::X * force_n);
+                    if bench.is_out(k) && two_hands && effort > 0.02 {
+                        let push_stand = (bench.on.own.1 * (t_turn * V::X) * force_n).with_y(0.);
+                        let horiz_effort = (push_stand.length() / 450.).clamp(0., 1.);
+                        let push_local = push_stand.normalize_or_zero();
+                        match self.kind {
+                            Exhibit::Flange => {
+                                let a = self.kind.angle(active);
+                                let out = V::new(a.sin(), 0., a.cos());
+                                let left = V::new(-out.z, 0., out.x);
+                                let base = out * 0.52 + left * 0.18;
+                                let grip_local =
+                                    (t_at + t_turn * V::new(0., 0., 0.45 * s.length)).with_y(0.);
+                                let follow = grip_local.normalize_or(out);
+                                let brace = follow * 0.56 - push_local * (0.26 * horiz_effort);
+                                let mix = 0.25 + 0.75 * horiz_effort;
+                                let mut spot = base.lerp(brace, mix);
+                                let r = spot.length().clamp(0.52, 0.72);
+                                spot = spot.normalize_or(out) * r;
+                                stands = stand_pos(spot);
+                            }
+                            Exhibit::Wheel => {
+                                let spot = V::new(
+                                    -0.08 - push_local.x * (0.22 * horiz_effort),
+                                    0.,
+                                    0.68 + 0.10 * effort,
+                                );
+                                stands = stand_pos(spot);
+                            }
+                        }
+                        to_bench = face_target.relative_to(stands);
+                        heading = to_bench[0].atan2(to_bench[2]);
+                    }
                     // Handle runs along +Z at y = s.lift from -0.35*length to 0.71*length.
                     // Keep grips on the shaft within horizontal reach of the torso and avoid
                     // crossing the left and right arms as the spanner sweeps around the nut.
@@ -967,7 +1011,6 @@ impl Works {
                     let gap = (0.18 * s.length).min(0.11);
                     let inner_z = clamp_z((outer_z - gap).max(z_lo));
                     let left_axis = Q::from_rotation_y(heading) * V::X;
-                    let two_hands = k == 2 || bench.hands.hard;
                     // Place the leftward hand at whichever station lies further left so arms never cross.
                     let (left_z, right_z) = if two_hands && shaft_dir.dot(left_axis) > 0. {
                         (outer_z, inner_z)
@@ -980,6 +1023,7 @@ impl Works {
                     let r_rel = r_at.relative_to(stands);
                     if r_rel[1] > 0.45 && r_rel[0].hypot(r_rel[2]) < 0.64 {
                         hands[1] = Some(grip_on(r_at, palm_down, handle_dir, 1, 1.));
+                        pull = [push_world.x, push_world.z];
                         if two_hands {
                             let l_at = shaft_origin.translated((shaft_dir * left_z).to_array());
                             let l_rel = l_at.relative_to(stands);
@@ -1030,6 +1074,7 @@ impl Works {
             stands,
             heading,
             hands,
+            pull,
         })
     }
 }

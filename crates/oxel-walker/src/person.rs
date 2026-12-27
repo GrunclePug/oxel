@@ -166,6 +166,8 @@ pub struct Person {
     pub air: f64,
     /// Where the hands hold something, the left and the right one. None lets an arm swing.
     pub hands: [Option<Touch>; 2],
+    /// Horizontal hand effort exerted on a tool or bench in world `[x, z]`, N.
+    pub brace: [f64; 2],
     /// Shovel held in the hands, relative to the hips, when using one.
     pub shovel: Option<crate::skeleton::Placed>,
     /// Signed [min, max] relative hip yaw while carrying, in radians. Unset for free turning.
@@ -176,6 +178,8 @@ pub struct Person {
     /// of others and from wheels: heel and toes, left and right.
     pub prints: usize,
 
+    /// Smoothly filtered horizontal brace force for torso lean and knee bend, N.
+    pub(crate) brace_now: [f64; 2],
     /// How far each hand is on its way to what it holds, 0 to 1, and where that is or was.
     pub(crate) grasps: [(f64, Touch); 2],
     /// All positions are metres from here. It follows the person.
@@ -355,10 +359,12 @@ impl Person {
             wind: [0.; 3],
             air: 1.225,
             hands: [None; 2],
+            brace: [0.; 2],
             shovel: None,
             hip_turn: None,
             decks: Vec::new(),
             prints: 1000,
+            brace_now: [0.; 2],
             grasps: [(0., Touch::default()); 2],
             origin: at,
             hip: [0., STAND, 0.],

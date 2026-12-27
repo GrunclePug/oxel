@@ -276,7 +276,8 @@ impl Craft for Walk {
             self.feet.jump();
         }
         self.attending = worker;
-        if worker.is_some() {
+        if let Some(w) = worker {
+            self.who.brace = w.pull;
             self.wield.clear();
             self.tool_pose = None;
             self.saw_job = None;
@@ -284,6 +285,8 @@ impl Craft for Walk {
             self.saw_watch_yaw = None;
             self.dig_click = None;
             self.rigging = None;
+        } else {
+            self.who.brace = [0.; 2];
         }
     }
     fn refresh_attend(&mut self, worker: Option<Worker>) {
@@ -648,6 +651,7 @@ fn bar_penetration(
 
 impl Walk {
     fn apply_worker_hands(&mut self, worker: Worker) {
+        self.who.brace = worker.pull;
         let hips = self.who.hips();
         self.who.hands = worker.hands.map(|g| {
             g.map(|g| Touch {
