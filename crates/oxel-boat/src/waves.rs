@@ -20,6 +20,7 @@ const PACE: f64 = 0.1;
 /// Friction in a [`Patch::period`] over the cube of the angle that a wave turns
 /// by in it.
 const RUB: f64 = 0.1;
+#[derive(Clone)]
 pub struct Patch {
     pub n: usize,
     pub cell: f64,

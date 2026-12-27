@@ -208,6 +208,7 @@ struct Gather {
 }
 
 /// A boat in a world. Set `controls` before each tick.
+#[derive(Clone)]
 pub struct Boat {
     pub controls: Controls,
     pub vessel: Vessel,

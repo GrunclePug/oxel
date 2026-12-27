@@ -144,6 +144,7 @@ impl Well {
     }
 }
 
+#[derive(Clone)]
 pub struct Vessel {
     pub body: Body,
     pub hull: Hull,

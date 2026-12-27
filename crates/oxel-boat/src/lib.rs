@@ -3,6 +3,7 @@
 //! [`Boat`] is what a game steers: a [`Guest`](oxel_ground::Guest) of a
 //! [`Domain`](oxel_ground::Domain). The laws below it know no world and run alone.
 pub mod body;
+mod checkpoint;
 mod contact;
 mod craft;
 pub mod data;
@@ -19,4 +20,5 @@ pub mod tow;
 pub mod tuning;
 pub mod vessel;
 pub mod waves;
+pub use checkpoint::Checkpoint;
 pub use craft::{Blades, Boat, Controls, Gauges, Leg, Pose, Section, Wake};

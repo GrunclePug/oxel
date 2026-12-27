@@ -86,3 +86,7 @@ uv run crates/oxel-boat/examples/planing.py "$out/flat.csv"
 ```
 
 The planing trial compares the last six seconds at each commanded speed with [Savitsky (1964)](https://doi.org/10.5957/mt1.1964.1.4.71). The prismatic reference assumes forces through the centre of mass. The powered boat has outboard thrust below it and a rising forefoot. The strip plot instead samples the first time an accelerating boat reaches each speed. Both use 2.2 MW and the full mass of five outboards.
+
+## Rollback
+
+At a tick boundary, keep `let saved = boat.checkpoint();` and resume with `Boat::restore(&saved)`. The same calls on `Vessel` work between substeps. These typed in-memory checkpoints preserve all simulation bits including pending exchanges, fractional wake and spray steps, engine states, and the guest's contact identity. Restore the matching world alongside the guest. The host owns its world clock and ground, external whitewater and other guests. Never register a restored copy and its original in the same world. Renderer stamps identify pictures locally and are excluded from replay comparisons. A persistent file format remains a server integration task.
