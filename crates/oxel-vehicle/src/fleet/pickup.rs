@@ -57,16 +57,17 @@ pub const TYRE: Tyre = Tyre {
     // lose 0.007 to 0.010 of their weight at 22 mph (EPA, see `areas`).
     loss: 0.01,
 };
-/// Long-travel coils: 1.3 Hz in ride and about a third of critical damping, the usual
-/// choice for an off-road pickup. Rubber takes over near the end.
+/// Long-travel coils, 1.28 Hz in ride. Rubber takes over near the end.
 pub const SPRING: Spring = Spring {
     carries: SPRUNG_MASS / 4.,
     stands: STATIC_TRAVEL,
     shortest: MIN_TRAVEL,
     longest: MAX_TRAVEL,
     rate: 24_000.,
-    // More damping on rebound to settle the sideways rocking on the walls of a rut.
-    damping: Damping([2300., 3300.]),
+    // Bilstein Off-Road 2008, 5125 BE5-6248-H5, 255/70. Linearise
+    // rebound at 2550 N / 0.52 m/s. Keep the build's firmer compression:
+    // it loses less ride height after a bump than the 70 valve.
+    damping: Damping([2300., 4900.]),
     rubber: 150_000.,
     cushion: 0.05,
 };

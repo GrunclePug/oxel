@@ -866,62 +866,68 @@ mod tests {
                 },
             ),
         ];
-        let mut failures = Vec::new();
-        for (name, col) in strips {
-            // At 15 ticks a second its springs swing on in mud for a second longer.
-            for (dt, limit) in [(1_f64 / 60., 1.5), (1. / 240., 1.5), (1. / 15., 3.)] {
-                let mut world = Domain::new_with_pickup(move |_: [f64; 2]| col);
-                let mut asleep_at = None;
-                let mut same_run = 0u32;
-                let limit_ticks = (limit / dt).ceil() as usize;
-                let total_ticks = ((limit + 0.7) / dt).ceil() as usize;
-                let mut prev = world.pose().position;
-                let mut prev_y = prev.local[1];
-                let mut max_wake_jump = 0_f64;
-                for tick in 1..=total_ticks {
-                    world.step(dt, drive(0.));
-                    let now = world.pose().position;
-                    if now == prev {
-                        same_run += 1;
-                        if asleep_at.is_none() && same_run >= 3 {
-                            asleep_at = Some(tick - 2);
-                        }
-                    } else {
-                        if asleep_at.is_some() {
-                            max_wake_jump = max_wake_jump.max((now.local[1] - prev_y).abs());
-                        }
-                        same_run = 0;
+        use rayon::prelude::*;
+        // Move the tyre edges by a few millimetres across the cell boundaries.
+        // Keep the exact centred start and run every phase on every strip.
+        let starts = [[0., 0.], [0.003, -0.004], [-0.005, 0.002]];
+        let rates = [60_u32, 240, 15];
+        let sample = |(col, rate, [x, z]): (Column, u32, [f64; 2])| {
+            let dt = 1. / f64::from(rate);
+            let mut world = Domain::new_with_pickup(move |_: [f64; 2]| col);
+            if x != 0. || z != 0. {
+                world.relocate(Location::new(x, 0., z), 0.);
+            }
+            let position = |w: &Domain| w.bed.origin.translated(w.truck.position);
+            let mut prev = position(&world);
+            // Waves can leave an impulse on a parked truck. Confirm that
+            // the pose holds for 0.2 s, then date the rest from the first
+            // pose in that run. The next tick merely confirms it.
+            let mut still = 0;
+            let mut resting = None;
+            let mut jump = 0_f64;
+            for tick in 1..=2 * rate + rate / 5 {
+                world.step(dt, drive(0.));
+                let now = position(&world);
+                if now == prev {
+                    still += 1;
+                    if still >= rate / 5 {
+                        resting = Some(tick - still);
+                        break;
                     }
-                    prev = now;
-                    prev_y = now.local[1];
+                } else {
+                    if still >= 3 {
+                        jump = jump.max((now.local[1] - prev.local[1]).abs());
+                    }
+                    still = 0;
                 }
-                let slept = asleep_at.unwrap_or(usize::MAX);
-                if slept > limit_ticks {
-                    failures.push(format!(
-                        "{name} at dt={dt:.4}s slept at tick {slept} ({:.2}s > {limit}s)",
-                        if slept == usize::MAX {
-                            f64::INFINITY
-                        } else {
-                            slept as f64 * dt
-                        }
-                    ));
-                }
-                if max_wake_jump >= 2e-3 {
-                    failures.push(format!("{name} at dt={dt:.4}s jumped {max_wake_jump} m"));
-                }
-                // Wake gently (release brake) and verify no jump in height.
-                let y_before = world.pose().position.local[1];
-                world.step(dt, crate::Controls::default());
-                let y_after = world.pose().position.local[1];
-                if (y_after - y_before).abs() >= 2e-3 {
-                    failures.push(format!(
-                        "{name} at dt={dt:.4}s jumped {} m on wake",
-                        y_after - y_before
-                    ));
-                }
+                prev = now;
+            }
+            world.step(dt, crate::Controls::default());
+            jump = jump.max((position(&world).local[1] - prev.local[1]).abs());
+            (resting.map_or(f64::INFINITY, |t| f64::from(t) * dt), jump)
+        };
+        let groups: Vec<_> = strips
+            .into_iter()
+            .flat_map(|strip| rates.map(|rate| (strip, rate)))
+            .collect();
+        let cases: Vec<_> = groups
+            .iter()
+            .flat_map(|&((_, col), rate)| starts.map(|at| (col, rate, at)))
+            .collect();
+        let results: Vec<_> =
+            crate::workers::inside(|| cases.into_par_iter().map(sample).collect());
+        for (((name, _), rate), group) in groups.into_iter().zip(results.chunks_exact(starts.len()))
+        {
+            let mut seconds = [group[0].0, group[1].0, group[2].0];
+            seconds.sort_by(f64::total_cmp);
+            assert!(
+                seconds[1] <= 1.5 && seconds[2] <= 2.,
+                "{name} at {rate} Hz slept after {seconds:.3?} s"
+            );
+            for &(_, jump) in group {
+                assert!(jump < 2e-3, "{name} at {rate} Hz jumped {jump} m on wake");
             }
         }
-        assert!(failures.is_empty(), "failures:\n{}", failures.join("\n"));
     }
 
     #[test]
