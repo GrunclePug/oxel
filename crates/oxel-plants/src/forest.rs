@@ -251,6 +251,11 @@ impl Forest {
     pub fn awake(&self, world: &Domain) -> usize {
         world.graph().look(&self.woods).awake.len()
     }
+    /// Whether it has worked out what wind every tree around stands. In a wood that is new to
+    /// it, it works on that in every tick for some seconds.
+    pub fn knows(&self, world: &Domain) -> bool {
+        world.graph().look(&self.woods).knows()
+    }
     /// Impulse that the ground gave to trees since the world began, N s. The
     /// ground books the same the other way round.
     pub fn borne(&self, world: &Domain) -> [f64; 3] {

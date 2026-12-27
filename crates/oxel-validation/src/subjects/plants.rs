@@ -167,8 +167,9 @@ const GAPS: &[(&str, &[&str])] = &[
         &["hit.breaks", "hit.turns", "hit.moves", "hit.scatter"],
     ),
     (
-        "the pickup comes with up to twenty times what a tree bears and pushes on, the trolley \
-         of the paper with once or twice that",
+        "the blow breaks the stem, and then the pickup drives on over the stub, which is higher \
+         than its floor, and levers it out of shallow soil; it comes with up to twenty times \
+         what a tree bears, the trolley of the paper with once or twice that",
         &["knock.both"],
     ),
 ];
@@ -1126,7 +1127,9 @@ fn knock(bench: &mut Bench) {
     let firm = run(&every, &[free(1.2)], &blows, false);
     let weak = run(&every, &[gley(1.2), shallow], &blows, false);
     judge(bench, "knock.stem", share(&there, |y| y.stem && !y.roots));
-    judge(bench, "knock.both", share(&there, |y| y.stem && y.roots));
+    let both = |all: &[Yields]| share(all, |y| y.roots && y.stem);
+    judge(bench, "knock.both", both(&there));
+    judge(bench, "knock.both_firm", both(&firm));
     let tips = |all: &[Yields]| share(all, |y| y.roots && !y.stem);
     judge(bench, "knock.weak", tips(&weak) - tips(&firm));
 }

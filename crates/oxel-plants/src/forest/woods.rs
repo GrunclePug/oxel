@@ -728,6 +728,11 @@ impl Woods {
         let wind = Canopy::default().wind(out.air, middle, 10., out.over.from);
         wind.length()
     }
+    /// Whether all stems around have been told how much wind they stand.
+    pub fn knows(&self) -> bool {
+        let known = |t: &Tile| self.stands.get(t).is_some_and(|s| s.known);
+        !self.around.is_empty() && self.around.iter().all(known)
+    }
     /// Work out how much wind some of the stems stand that have not been told yet, the nearest
     /// tiles first.
     fn learn(&mut self, out: &Outside) {

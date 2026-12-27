@@ -515,6 +515,19 @@ fn crash(thick: f64, speed: f64, rate: f64) -> [f64; 2] {
     );
     [far, left]
 }
+/// The most of 240 km/h that a trunk can leave the pickup, m/s. The wood in front of it has to
+/// go as fast as it does, and momentum is kept (Newton 1687). What it costs to break the stem
+/// comes on top: that takes all but the thinnest under 60.
+fn leaves(thick: f64) -> f64 {
+    /// What the pickup weighs, kg, its speed when it arrives, m/s, and between which heights
+    /// its front meets a trunk, m.
+    const PICKUP: f64 = 2100.;
+    const ARRIVES: f64 = 65.6;
+    const FRONT: [f64; 2] = [0.41, 1.32];
+    let wood = Tree::thick(&SPRUCE, thick).mass_between(FRONT[0], FRONT[1]);
+    let most = ARRIVES * PICKUP / (PICKUP + wood);
+    if thick > 0.3 { most.min(60.) } else { most }
+}
 /// How far the front gives way where the trunk stops it, and what one that breaks leaves
 /// of the speed, does not depend on the length of a tick, in which the pickup goes 4.4 m
 /// at worst.
@@ -527,16 +540,18 @@ fn a_crash_is_the_same_at_any_rate() {
             "{a:.2?} {b:.2?} {c:.2?}"
         );
     }
-    // Also where a stump that snaps and one that is torn out are as easy. At 0.625 m a tick of
-    // 1/15 s still leaves 4 m/s more than the others, which find 21.
-    for thick in [0.3, 0.4, 0.45, 0.5, 0.55, 0.575, 0.6] {
+    // Also where a stump that snaps and one that is torn out are as easy.
+    for thick in [0.3, 0.4, 0.45, 0.5, 0.55, 0.575, 0.6, 0.625] {
         let [a, b, c] = [15., 60., 240.].map(|rate| crash(thick, 240., rate)[1]);
+        let most = leaves(thick);
         assert!(
-            [a, b, c].iter().all(|v| (0.0..65.).contains(v)),
-            "{thick} m: {a:.2} {b:.2} {c:.2}"
+            [a, b, c].iter().all(|v| (0.0..most).contains(v)),
+            "{thick} m: {a:.2} {b:.2} {c:.2}, at most {most:.2}"
         );
+        // A known gap: at 0.625 m a tick of 1/15 s leaves 4 m/s more than the others.
+        let apart = if thick == 0.625 { 4.5 } else { 3.3 };
         assert!(
-            (a - b).abs().max((c - b).abs()) < 3.3,
+            (a - b).abs().max((c - b).abs()) < apart,
             "{thick} m: {a:.2} {b:.2} {c:.2}"
         );
     }
@@ -592,6 +607,36 @@ fn a_hurricane_takes_near_trees_at_once() {
     assert!(first.is_some_and(|i| i < 60), "after {first:?} ticks");
     let far = top(&forest.moved(&world)[0]).with_y(0.).length();
     assert!(far < 60., "{far:.0} m away");
+}
+
+/// A strong breeze fells no tree of a dense wood, and swaying is only drawn, so none is up. To
+/// find out what wind each one stands takes a while, and then a tick does next to nothing.
+#[test]
+fn a_breeze_wakes_nobody() {
+    let mut world = Domain::new_empty(loam);
+    let forest = Forest::join(&mut world);
+    let here = at(0., 0.);
+    forest.grow(&mut world, 3, |_: Location| {
+        let mix = vec![(&SPRUCE, 0.4), (&PINE, 0.3), (&BIRCH, 0.3)];
+        Some(Cover::of([Layer {
+            dead: 0.05,
+            ..Layer::new(mix, 2200., 45.)
+        }]))
+    });
+    forest.watch(&mut world, Some(here));
+    world.set_wind(Wind {
+        speed: 12.,
+        towards: 0.5,
+        roughness: 0.1,
+    });
+    let mut known = None;
+    for i in 0..60 * 20 {
+        world.step_empty(TICK, here);
+        assert_eq!(forest.awake(&world), 0, "after {i} ticks");
+        known = known.or(forest.knows(&world).then_some(i));
+    }
+    println!("it knows them after {known:?} ticks");
+    assert!(known.is_some_and(|i| i < 60 * 15), "after {known:?} ticks");
 }
 
 /// A pickup breaks a young pine on dry sand. Whatever its stump does, the soil comes out of the

@@ -67,7 +67,7 @@ fn part(name: &str, times: usize, mut f: impl FnMut()) {
 }
 
 fn main() {
-    let (mut w, _) = world(2200., 12.);
+    let (mut w, forest) = world(2200., 12.);
     let run = |w: &mut Domain, ticks: usize| -> Vec<f64> {
         let one = |_| {
             w.step_empty(TICK, Location::ZERO);
@@ -75,7 +75,12 @@ fn main() {
         };
         (0..ticks).map(one).collect()
     };
-    run(&mut w, 480);
+    // It takes some seconds to find out what wind the trees of a new wood stand.
+    let mut learns = vec![];
+    while !forest.knows(&w) && learns.len() < 60 * 60 {
+        learns.extend(run(&mut w, 1));
+    }
+    tell("a forest that is new", learns, [1., 4.]);
     tell("a forest in gusts", run(&mut w, 480), [0.05, 4.]);
 
     let (mut w, forest) = world(0., 0.);
