@@ -87,6 +87,12 @@ the throttle suspends help without changing the selection. See
 [the rally drive](replays/driving-help.json) and [the equipment on each
 vehicle](../../crates/oxel-vehicle/DRIVING.md).
 
+At `--map divide --site route`, use `loose-ground.json` for the buggy
+and motorcycle. They back away from the snow-covered rock and turn
+around it. Use `loose-ground-run.json` for the rally car and six-wheeler,
+which are already beyond the rock when the others need to reverse.
+Both drives take 1141 frames.
+
 ## Films
 
 A still picture hides an effect that changes its shape with every movement of the camera. `--film` shows it. It draws eight neighbouring frames of each effect, or as many as `--length` says, while the camera glides, turns, orbits and comes nearer, at the pace of someone who walks (1.4 m/s, 40° a second) and of someone who drives (15 m/s, 120° a second).
