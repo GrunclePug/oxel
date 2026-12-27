@@ -4,7 +4,7 @@
 //! a plate sinks straight down and the snow beside it does not move (Abele 1970,
 //! CRREL Research Report 273, and Richmond and Blaisdell 1981, Special Report
 //! 81-17). So one column is one test piece.
-use super::{ICE, Snow};
+use super::{ICE, Snow, bonds::SnowBondParams};
 
 oxel_systems::params! {
     /// Snow compaction and lateral squeeze parameters (Abele & Gow 1975; Richmond et al. 1990).
@@ -46,18 +46,15 @@ pub struct Press {
 }
 
 /// How far a pressure packs snow, without a unit. Zero is loose, infinity is ice.
-fn effort(pascals: f64) -> f64 {
-    let p = SnowPressParams::default();
+fn effort(pascals: f64, p: &SnowPressParams) -> f64 {
     (pascals / p.packs_pa).powf(p.bends)
 }
-fn pressure(effort: f64) -> f64 {
-    let p = SnowPressParams::default();
+fn pressure(effort: f64, p: &SnowPressParams) -> f64 {
     p.packs_pa * effort.max(0.).powf(1. / p.bends)
 }
 /// Thickness in m of packed snow that stays under a tyre of this width in m. More of it
 /// goes aside.
-fn stays(pascals: f64, width: f64) -> f64 {
-    let p = SnowPressParams::default();
+fn stays(pascals: f64, width: f64, p: &SnowPressParams) -> f64 {
     let over = pascals / p.squeezes_pa - std::f64::consts::PI;
     if over > 0. && width > 0. {
         0.5 * width / over
@@ -87,30 +84,51 @@ impl Snow {
     /// Share of the depth that breaks down under a load. What lies deeper carries it,
     /// because it spreads by half a width per width to every side. An 18 cm plate with
     /// 358 kPa on 340 kg/m³ packed the upper 32 cm (Wuori 1962, in Abele 1990, fig. 42).
-    fn reach(&self, pascals: f64, width: f64) -> f64 {
+    fn reach(&self, pascals: f64, width: f64, bonds: &SnowBondParams) -> f64 {
         if width <= 0. {
             return 1.;
         }
-        let below = self.breaks_at(1000. * self.swe / self.loose_depth());
+        let below = self.breaks_at_with(1000. * self.swe / self.loose_depth(), bonds);
         let deep = width * ((pascals / below).sqrt() - 1.);
         (deep / self.loose_depth()).clamp(1e-3, 1.)
     }
     /// Pressure in Pa that the part of this snow carries which the same load has pressed
     /// before. Loose snow beside it in the cell does not make that softer.
     pub fn carries(&self, covered: f64) -> f64 {
+        self.carries_with(
+            covered,
+            &SnowPressParams::default(),
+            &SnowBondParams::default(),
+        )
+    }
+    /// Bearing pressure of the pressed share using caller-supplied press and bond parameters, Pa.
+    pub fn carries_with(&self, covered: f64, p: &SnowPressParams, bonds: &SnowBondParams) -> f64 {
         if !self.packs() {
-            return self.breaks_at(self.density());
+            return self.breaks_at_with(self.density(), bonds);
         }
         let ice = 1000. * self.swe / ICE;
         let under =
             (self.loose_depth() - self.pressed.max(0.) / covered.clamp(1e-9, 1.)).max(1.001 * ice);
-        self.breaks_at(ICE * ice / under)
-            .max(pressure(self.packed_at(under)))
+        self.breaks_at_with(ICE * ice / under, bonds)
+            .max(pressure(self.packed_at(under), p))
     }
 
     /// The same of the share of the column that something has sunk into.
     pub fn carries_under(&self, covered: f64) -> f64 {
-        let whole = self.breaks_at(self.density());
+        self.carries_under_with(
+            covered,
+            &SnowPressParams::default(),
+            &SnowBondParams::default(),
+        )
+    }
+    /// Bearing pressure under a sunk share using caller-supplied press and bond parameters, Pa.
+    pub fn carries_under_with(
+        &self,
+        covered: f64,
+        p: &SnowPressParams,
+        bonds: &SnowBondParams,
+    ) -> f64 {
+        let whole = self.breaks_at_with(self.density(), bonds);
         if !self.packs() {
             return f64::INFINITY;
         }
@@ -118,11 +136,15 @@ impl Snow {
         if under * ICE <= 1000. * self.swe {
             return f64::INFINITY;
         }
-        whole.max(pressure(self.packed_at(under)))
+        whole.max(pressure(self.packed_at(under), p))
     }
     /// Something sinks into a share of this snow and takes `way` m off the mean
     /// depth, down to ice at most. Returns what it took.
     pub fn sink(&mut self, way: f64, covered: f64) -> f64 {
+        self.sink_with(way, covered, &SnowBondParams::default())
+    }
+    /// Sink into a share of this snow using caller-supplied bond parameters, m.
+    pub fn sink_with(&mut self, way: f64, covered: f64, bonds: &SnowBondParams) -> f64 {
         let covered = covered.clamp(1e-3, 1.);
         let under = self.loose_depth() - self.pressed.max(0.) / covered;
         let left = covered * (under - 1000. * self.swe / ICE);
@@ -130,7 +152,7 @@ impl Snow {
         if way > 0. && self.packs() {
             self.depth -= way;
             self.pressed = self.pressed.max(0.) + way;
-            self.break_bonds((way / under).min(covered));
+            self.break_bonds_with((way / under).min(covered), bonds);
             return way;
         }
         0.
@@ -139,6 +161,14 @@ impl Snow {
     /// Press this snow down. Returns how much shorter it got in m. The covered part
     /// alone gives way, so many short touches of the same part add up to one.
     pub fn press(&mut self, load: Press) -> f64 {
+        self.press_with(
+            load,
+            &SnowPressParams::default(),
+            &SnowBondParams::default(),
+        )
+    }
+    /// Press this snow down using caller-supplied press and bond parameters, m.
+    pub fn press_with(&mut self, load: Press, p: &SnowPressParams, bonds: &SnowBondParams) -> f64 {
         let covered = load.covered.min(1.);
         let sound = [load.pascals, load.covered, load.dt]
             .iter()
@@ -147,9 +177,9 @@ impl Snow {
             return 0.;
         }
         let (loose, pressed) = (self.loose_depth(), self.pressed.max(0.));
-        let holds = load.pascals / self.breaks_at(self.density());
+        let holds = load.pascals / self.breaks_at_with(self.density(), bonds);
         let part = if holds > 1. {
-            covered * self.reach(load.pascals, load.width)
+            covered * self.reach(load.pascals, load.width, bonds)
         } else {
             covered
         };
@@ -160,11 +190,10 @@ impl Snow {
         }
         // Snow has to be set in motion, so it falls at `sqrt(pull * way)`.
         let pull = covered * covered * load.pascals / (part * 1000. * self.swe);
-        let first = self.depth_at(effort(load.pascals));
+        let once = effort(load.pascals, p);
+        let first = self.depth_at(once);
         let mut kneads = 0.;
-        let p = SnowPressParams::default();
         let end = if holds > 1. {
-            let once = effort(load.pascals);
             let before = (self.packed_at(under) / once).powf(1. / p.kneads).max(1.);
             let falls = 2. * (part * (under - first).max(0.) / pull).sqrt();
             kneads = load.passes.max(0.) * (1. - falls / load.dt).max(0.);
@@ -173,7 +202,7 @@ impl Snow {
             }
             self.depth_at(once * (before + kneads).powf(p.kneads))
         } else {
-            loose - self.dent(holds)
+            loose - self.dent(holds, p)
         };
         let way = part * (under - end);
         if way <= 0. {
@@ -194,15 +223,28 @@ impl Snow {
             } else {
                 1.
             };
-            self.break_bonds(1. - stays * (-covered * kneads).exp());
+            self.break_bonds_with(1. - stays * (-covered * kneads).exp(), bonds);
         }
         sinks
     }
     /// Let go of what a rolling load squeezes out to its sides after it packed the snow.
     /// Returns that ice in m of water and its density in kg/m³. Water stays.
     pub fn squeeze(&mut self, load: Press) -> [f64; 2] {
+        self.squeeze_with(
+            load,
+            &SnowPressParams::default(),
+            &SnowBondParams::default(),
+        )
+    }
+    /// Squeeze packed snow out using caller-supplied press and bond parameters.
+    pub fn squeeze_with(
+        &mut self,
+        load: Press,
+        p: &SnowPressParams,
+        bonds: &SnowBondParams,
+    ) -> [f64; 2] {
         let covered = load.covered.min(1.);
-        let left = stays(load.pascals, load.width);
+        let left = stays(load.pascals, load.width, p);
         if !(left.is_finite() && covered > 0. && load.passes > 0.) || !self.packs() {
             return [0.; 2];
         }
@@ -210,12 +252,11 @@ impl Snow {
         let under = loose - self.pressed.max(0.) / covered;
         // Snow that still falls, or lies on some that carries it, stays where it is.
         if under <= left
-            || under > 1.01 * self.depth_at(effort(load.pascals))
-            || self.reach(load.pascals, load.width) < 1.
+            || under > 1.01 * self.depth_at(effort(load.pascals, p))
+            || self.reach(load.pascals, load.width, bonds) < 1.
         {
             return [0.; 2];
         }
-        let p = SnowPressParams::default();
         let density = 1000. * self.swe / under;
         let share = (1. - left / under) * -(-p.flows * load.passes).exp_m1();
         // A cell knows one mass, so the part beside a tyre that covers it halfway gives
@@ -229,8 +270,7 @@ impl Snow {
         [ice, density]
     }
     /// How far bonded snow yields under this share of the load that breaks it, m.
-    fn dent(&self, share: f64) -> f64 {
-        let p = SnowPressParams::default();
+    fn dent(&self, share: f64, p: &SnowPressParams) -> f64 {
         let loose = 1000. * self.swe / self.loose_depth();
         share * (p.dents_m * (300. / loose).powf(p.stiffens)).min(0.05 * self.loose_depth())
     }
@@ -239,16 +279,47 @@ impl Snow {
     /// what it squeezes out. As work that would hold a wheel back three to five times as
     /// much as measured on 22 to 31 cm of snow (`snow/rolling-resistance`).
     pub fn sinks(&self, pascals: f64, width: f64) -> f64 {
-        self.way(pascals, width).map_or(0., |w| w.part * w.long)
+        self.sinks_with(
+            pascals,
+            width,
+            &SnowPressParams::default(),
+            &SnowBondParams::default(),
+        )
+    }
+    /// Predicted rolling sinkage using caller-supplied press and bond parameters, m.
+    pub fn sinks_with(
+        &self,
+        pascals: f64,
+        width: f64,
+        p: &SnowPressParams,
+        bonds: &SnowBondParams,
+    ) -> f64 {
+        self.way(pascals, width, p, bonds)
+            .map_or(0., |w| w.part * w.long)
     }
     /// The same, and the work in J/m² that takes. That work holds a wheel back.
     pub fn gives(&self, pascals: f64, width: f64) -> [f64; 2] {
+        self.gives_with(
+            pascals,
+            width,
+            &SnowPressParams::default(),
+            &SnowBondParams::default(),
+        )
+    }
+    /// Predicted rolling sinkage and compaction work using caller-supplied press and bond parameters.
+    pub fn gives_with(
+        &self,
+        pascals: f64,
+        width: f64,
+        p: &SnowPressParams,
+        bonds: &SnowBondParams,
+    ) -> [f64; 2] {
         let Some(Way {
             part,
             long,
             under,
             hard,
-        }) = self.way(pascals, width)
+        }) = self.way(pascals, width, p, bonds)
         else {
             return [0.; 2];
         };
@@ -260,7 +331,7 @@ impl Snow {
             (0.930_568, 0.173_927),
         ];
         let work = |(at, weight): (f64, f64)| {
-            weight * long * pressure(self.packed_at(under - at * long)).clamp(hard, pascals)
+            weight * long * pressure(self.packed_at(under - at * long), p).clamp(hard, pascals)
         };
         [
             part * long,
@@ -271,16 +342,21 @@ impl Snow {
         clippy::neg_cmp_op_on_partial_ord,
         reason = "rejects NaN as well as pressures at or below hard"
     )]
-    fn way(&self, pascals: f64, width: f64) -> Option<Way> {
-        let hard = self.breaks_at(self.density());
+    fn way(
+        &self,
+        pascals: f64,
+        width: f64,
+        p: &SnowPressParams,
+        bonds: &SnowBondParams,
+    ) -> Option<Way> {
+        let hard = self.breaks_at_with(self.density(), bonds);
         if !(pascals > hard) || !self.packs() {
             return None;
         }
-        let part = self.reach(pascals, width);
+        let part = self.reach(pascals, width, bonds);
         let (loose, pressed) = (self.loose_depth(), self.pressed.max(0.));
         let under = loose - pressed / part;
-        let p = SnowPressParams::default();
-        let end = self.depth_at(effort(pascals) * 2f64.powf(p.kneads));
+        let end = self.depth_at(effort(pascals, p) * 2f64.powf(p.kneads));
         let long = under - end;
         (long > 0. && under * ICE > 1000. * self.swe).then_some(Way {
             part,

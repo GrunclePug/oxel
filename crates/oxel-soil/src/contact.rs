@@ -42,7 +42,7 @@ pub struct Rut {
 /// Plate parameters from NASA TM-20250006958, table 1. Stress in Pa, width
 /// and sinkage in m. The last is the displacement to 63 % of the shear strength:
 /// 1 cm on firm sandy ground and 6 mm in stiff clay (Wong, Theory of Ground
-/// Vehicles, section 2.4), and for sand see [`SAND_GIVES`]. Loose gravel has no plate
+/// Vehicles, section 2.4), and for sand see [`SandShearParams::gives`]. Loose gravel has no plate
 /// data here: its stiffness gives the 1 cm rut and 0.02 rolling resistance
 /// of a gravel road, and its shear is that of a tyre on loose stones, 0.6
 /// (Wong, Theory of Ground Vehicles, table 1.1), which slide and roll long
@@ -77,12 +77,22 @@ pub(super) const SLIPS_M: f64 = 0.03;
 /// 48° and 40°. Handbooks have 45° for damp sand and for dug earth.
 pub(super) const DAMP_REPOSE: [f64; 4] = [0.900404044, 0.900404044, 1.110612515, 0.839099631];
 
-/// Displacement to 63 % of the shear strength of dry sand over the depth to
-/// which the same pressure presses it. What is loose gives way in both. Fits the
-/// torque and pull of 20 tyres on Yuma sand (Turnage 1972, WES TR 3-666 report 8,
-/// tables 2 and 9). A ring on loose sand agrees, 7 to 15 mm at 14 to 26 kPa
-/// (bevameter of Seoul National University 2021).
-const SAND_GIVES: f64 = 0.55;
+oxel_systems::params! {
+    /// Shear-modulus and remoulded-rut softening parameters for dry sand
+    /// (Turnage 1972, WES TR 3-666 report 8, tables 2 and 9; Wong section 2.4).
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct SandShearParams {
+        /// Displacement to 63 % of shear strength of fresh dry sand over plate sinkage.
+        /// Fits Turnage (1972) tables 2 and 9 and Seoul National University (2021) bevameter.
+        pub gives: f64 = 0.48, "sand shear length ratio" [0.2..=1.2, "", 0.02];
+        /// Characteristic rut depth [m] over which a dry sand track remoulds to critical state.
+        pub rut_remould_m: f64 = 0.04, "sand rut remould depth" [0.005..=0.2, "m", 0.005];
+        /// Relative increase in shear deformation length `K` in a fully remoulded dry sand rut.
+        pub rut_shear_gain: f64 = 1.3, "remoulded sand shear gain" [0.0..=5.0, "", 0.1];
+        /// Fractional drop from peak to critical-state friction in a remoulded dry sand rut.
+        pub rut_friction_drop: f64 = 0.12, "remoulded sand friction drop" [0.0..=0.4, "", 0.02];
+    }
+}
 
 oxel_systems::params! {
     /// How many times the pressure fully compacted ground bears before sinking as far as
@@ -104,8 +114,7 @@ oxel_systems::params! {
 /// loose ground. What pressed soil before holds a load up to about that one, and a heavier
 /// one sinks in nearly as far as if it were loose. So ground that is half firm still takes a
 /// print of a centimetre, and firm ground hardly any. The square is a fit to that.
-fn sinks_in(part: usize, packed: f64) -> f64 {
-    let b = PackingBearing::default();
+fn sinks_in(part: usize, packed: f64, b: &PackingBearing) -> f64 {
     let bears = [b.gravel, b.sand, b.dirt, b.mud][part];
     let firm = if part == 1 { packed } else { packed * packed };
     bears.powf(-firm)
@@ -289,6 +298,11 @@ impl Layer {
     /// power law over the current indentation. Rolling is work per metre
     /// divided by normal load for a patch one width long.
     pub fn strength(&self, pressure: f64, width: f64) -> Strength {
+        self.strength_with(pressure, width, &crate::SoilParams::default())
+    }
+
+    /// Equal normal stress strength using caller-supplied soil parameters.
+    pub fn strength_with(&self, pressure: f64, width: f64, params: &crate::SoilParams) -> Strength {
         let h = self.depth();
         if h <= 0. {
             return Strength::default();
@@ -300,19 +314,21 @@ impl Layer {
         let fractions = self.fractions();
         let mean = self.mean_pressure(p);
         let holds = if fractions[1] > 0. {
-            let sticks = pores::pull(fractions, self.moisture)[1] * measured::DRY_SAND_TAN;
+            let sticks = pores::pull_with(fractions, self.moisture, &params.pores)[1]
+                * measured::DRY_SAND_TAN;
             1. / (1. + COHESION_BEARS * sticks / p.max(1.))
         } else {
             1.
         };
         let packed = self.packed_before(p);
+        let shear = &params.sand_shear;
         let g = crate::soil_cycles(0.054766, 0.735087, self.passes.max(1.));
         for (i, &f) in fractions.iter().enumerate() {
             if f <= 0. {
                 continue;
             }
             let [kphi, kc, n, c, mu, length] = PLATES[i];
-            let part = sinks_in(i, packed);
+            let part = sinks_in(i, packed, &params.bearing);
             let gentler = part * if i == 1 { holds } else { 1. };
             let z = crate::soil_sinkage(kphi, kc, n, width, g, mean * gentler);
             let [wet_phi, wet_kc, wet_n, wet_c, wet_mu, wet_length] =
@@ -332,10 +348,29 @@ impl Layer {
             result.rolling += f
                 * (dry * (1. - sat) / (1. + n) + wet * sat / (1. + if i < 2 { n } else { wet_n }))
                 / width.max(0.05);
-            let gives = if i == 1 { SAND_GIVES * z } else { length };
+            // A previous pass through dry sand shears and remoulds the rut bed: the
+            // undisturbed interlocking fabric is broken, increasing shear deformation
+            // length K and relaxing friction toward critical state (Turnage 1972,
+            // table 9; Wong section 2.4).
+            let disturbed = if i == 1 && self.rut > 0. {
+                (1. - sat) * -(-self.rut / shear.rut_remould_m).exp_m1()
+            } else {
+                0.
+            };
+            let gives = if i == 1 {
+                shear.gives * z * (1. + shear.rut_shear_gain * disturbed)
+            } else {
+                length
+            };
             result.shear_length += f * lerp(gives, wet_length, sat);
-            let resistance = c + (p * mu);
-            let damp_c = damp * (PLATES[3][3] - c).max(0.);
+            let dry_c = if i == 1 { c * (1. - disturbed) } else { c };
+            let dry_mu = if i == 1 {
+                mu * (1. - shear.rut_friction_drop * disturbed)
+            } else {
+                mu
+            };
+            let resistance = dry_c + (p * dry_mu);
+            let damp_c = damp * (PLATES[3][3] - dry_c).max(0.);
             result.shear_pa +=
                 f * ((resistance + damp_c) * (1. - sat) + (wet_c + p * wet_mu) * sat);
         }
@@ -356,6 +391,11 @@ impl Layer {
     /// rolling tyre at this mean pressure in Pa. It flows from the front of
     /// the tyre while loaded and cannot stand there as a step to climb.
     pub fn slurry_yield(&self, pressure: f64, width: f64) -> f64 {
+        self.slurry_yield_with(pressure, width, &PackingBearing::default())
+    }
+
+    /// Slurry yield depth using caller-supplied bearing parameters.
+    pub fn slurry_yield_with(&self, pressure: f64, width: f64, bearing: &PackingBearing) -> f64 {
         let h = self.depth();
         if h <= 0. || self.soil[3] <= 0. || self.moisture <= 0.44 {
             return 0.;
@@ -363,7 +403,7 @@ impl Layer {
         let share = self.slurry();
         let g = crate::soil_cycles(0.054766, 0.735087, self.passes.max(1.));
         let [kphi, kc, n, ..] = SLURRY;
-        let part = sinks_in(3, self.packed_before(pressure));
+        let part = sinks_in(3, self.packed_before(pressure), bearing);
         let depth = share * crate::soil_sinkage(kphi, kc, n, width, g, pressure * part);
         (depth - self.rut).clamp(0., h)
     }
@@ -373,7 +413,18 @@ impl Layer {
     /// The bed cannot compact. Only the mineral portion gives rise to a
     /// permanent rut, whose depth must match the local pressure solve.
     pub fn strength_with_bed(&self, pressure: f64, width: f64, substrate: [f64; 2]) -> Strength {
-        let mut result = self.strength(pressure, width);
+        self.strength_with_bed_params(pressure, width, substrate, &crate::SoilParams::default())
+    }
+
+    /// Wheel strength over discontinuous mineral cover using caller-supplied soil parameters.
+    pub fn strength_with_bed_params(
+        &self,
+        pressure: f64,
+        width: f64,
+        substrate: [f64; 2],
+        params: &crate::SoilParams,
+    ) -> Strength {
+        let mut result = self.strength_with(pressure, width, params);
         let optical = self.mass_per_area() * super::CROSS_SECTION;
         if optical >= -f64::EPSILON.ln() {
             return result;
@@ -417,6 +468,24 @@ impl Layer {
     /// and swept exposure. A stationary patch has a fractional equilibrium,
     /// even after long dwell. Only its relaxation time uses local sinkage.
     pub fn press_covered(&mut self, load: Load, area: f64, slip_speed: f64, fraction: f64) -> Rut {
+        self.press_covered_with(
+            load,
+            area,
+            slip_speed,
+            fraction,
+            &crate::SoilParams::default(),
+        )
+    }
+
+    /// Subcell footprint using caller-supplied soil parameters.
+    pub fn press_covered_with(
+        &mut self,
+        load: Load,
+        area: f64,
+        slip_speed: f64,
+        fraction: f64,
+        params: &crate::SoilParams,
+    ) -> Rut {
         let h = self.depth();
         if ![area, load.dt, load.pressure, h, fraction]
             .iter()
@@ -437,7 +506,7 @@ impl Layer {
         }
         let fraction = fraction.min(1.);
         self.passes += load.exposure.max(0.);
-        let strength = self.strength(load.pressure, load.width);
+        let strength = self.strength_with(load.pressure, load.width, params);
         let m = self.mass_per_area();
         let initial = self.velocity.map(|v| v * m * area);
 

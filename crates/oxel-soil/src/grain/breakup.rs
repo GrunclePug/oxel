@@ -50,6 +50,16 @@ pub struct Shard {
 /// `finest`. The k-th largest piece measures d1*k^(-1/2.5). The first
 /// entries hold one piece each, the last two hold the many small ones.
 pub fn shards(volume: f64, largest: f64, finest: f64) -> [Shard; LEADERS + 2] {
+    shards_with(volume, largest, finest, &BreakupParams::default())
+}
+
+/// Break `volume` into size groups using caller-supplied breakup parameters.
+pub fn shards_with(
+    volume: f64,
+    largest: f64,
+    finest: f64,
+    p: &BreakupParams,
+) -> [Shard; LEADERS + 2] {
     let mut out = [Shard::default(); LEADERS + 2];
     if !(volume > 0. && largest > 0.) {
         return out;
@@ -82,7 +92,7 @@ pub fn shards(volume: f64, largest: f64, finest: f64) -> [Shard; LEADERS + 2] {
         let rank = ((k + 1) as f64 / families).max(1.);
         let d = first * rank.powf(-RANK);
         let share = ball(d) / volume;
-        if d < BreakupParams::default().leader_m || share > left {
+        if d < p.leader_m || share > left {
             break;
         }
         *s = Shard {
@@ -121,8 +131,7 @@ pub fn shards(volume: f64, largest: f64, finest: f64) -> [Shard; LEADERS + 2] {
 /// One stone's diameter from each of `parts` of equal mass, the largest first.
 /// Mass below a size grows with its root (Fuller and Thompson 1907), as gravel
 /// roads are graded to pack.
-fn stones(parts: usize, seed: u32) -> impl Iterator<Item = f64> {
-    let p = BreakupParams::default();
+fn stones(parts: usize, seed: u32, p: &BreakupParams) -> impl Iterator<Item = f64> {
     let [low, high] = [p.stone_min_m, p.stone_max_m].map(f64::sqrt);
     (0..parts).map(move |k| {
         let within = 0.5 + 0.5 * throw_of_dice(seed, 40 + k as u32);
@@ -143,19 +152,28 @@ pub fn throw_of_dice(seed: u32, k: u32) -> f64 {
 /// spinning body of size d is rho*(omega*d)²/8. Water holds a lump without
 /// any strength until that tension passes the capillary pressure 4*gamma/d.
 pub fn largest_spinning(strength_pa: f64, wet: f64, density: f64, omega: f64) -> f64 {
+    largest_spinning_with(strength_pa, wet, density, omega, &BreakupParams::default())
+}
+
+/// Largest surviving spinning ball using caller-supplied breakup parameters.
+pub fn largest_spinning_with(
+    strength_pa: f64,
+    wet: f64,
+    density: f64,
+    omega: f64,
+    p: &BreakupParams,
+) -> f64 {
     let w2 = density * omega * omega;
     if w2 <= 0. {
         return f64::INFINITY;
     }
-    let p = BreakupParams::default();
     let solid = (8. * strength_pa / w2).sqrt();
     let drop = (32. * p.gamma_n_m * wet.clamp(0., 1.) / w2).cbrt();
     solid.max(drop)
 }
 
 /// Tensile strength in Pa of the soil between the stones.
-fn tension([_, sand, dirt, mud]: [f64; 4], moisture: f64) -> f64 {
-    let p = BreakupParams::default();
+fn tension([_, sand, dirt, mud]: [f64; 4], moisture: f64, p: &BreakupParams) -> f64 {
     let fines = dirt + mud;
     let all = (sand + fines).max(f64::MIN_POSITIVE);
     (sand * tensile(moisture, SAND_M) + fines * tensile(moisture, p.silt_m).max(p.fines_pa)) / all
@@ -164,17 +182,27 @@ fn tension([_, sand, dirt, mud]: [f64; 4], moisture: f64) -> f64 {
 /// Pressure in Pa at which a clod flattens where it strikes. Soil is about
 /// ten times as strong in compression as in tension.
 pub fn crush_pressure(parts: [f64; 4], moisture: f64) -> f64 {
+    crush_pressure_with(parts, moisture, &BreakupParams::default())
+}
+
+/// Clod crush pressure using caller-supplied breakup parameters, Pa.
+pub fn crush_pressure_with(parts: [f64; 4], moisture: f64, p: &BreakupParams) -> f64 {
     if parts[0] > 0.5 * total(parts) {
         return f64::INFINITY;
     }
-    10. * tension(parts, moisture)
+    10. * tension(parts, moisture, p)
 }
 
 /// Pressure in Pa at which the ground lets in a body of `size` metres:
 /// Terzaghi's terms for cohesion and for the ground's own weight. Between
 /// stones there is no way in.
 pub fn bearing_pressure(parts: [f64; 4], moisture: f64, size: f64) -> f64 {
-    crush_pressure(parts, moisture) + 20. * 1700. * G * size
+    bearing_pressure_with(parts, moisture, size, &BreakupParams::default())
+}
+
+/// Ground bearing pressure for clod impacts using caller-supplied breakup parameters, Pa.
+pub fn bearing_pressure_with(parts: [f64; 4], moisture: f64, size: f64, p: &BreakupParams) -> f64 {
+    crush_pressure_with(parts, moisture, p) + 20. * 1700. * G * size
 }
 
 impl Grain {
@@ -186,6 +214,18 @@ impl Grain {
     /// one, so they scatter with `loose` times the launch speed in every
     /// direction.
     pub fn shatter(self, tread: TreadRelease, area: f64, loose: f64, seed: u32) -> Vec<Grain> {
+        self.shatter_with(tread, area, loose, seed, &BreakupParams::default())
+    }
+
+    /// Tear the lump into stones, clods and crumbs using caller-supplied breakup parameters.
+    pub fn shatter_with(
+        self,
+        tread: TreadRelease,
+        area: f64,
+        loose: f64,
+        seed: u32,
+        p: &BreakupParams,
+    ) -> Vec<Grain> {
         let whole = self.volume();
         let mass = self.mass();
         let [length, width] = tread.extent;
@@ -199,10 +239,9 @@ impl Grain {
         let mut out = Vec::with_capacity(2 * PARTS + LEADERS + 2);
         let [gravel, sand, dirt, mud] = self.volumes;
         let mut numbers = (0..).map(|k: u32| seed.wrapping_add(k * 97));
-        let p = BreakupParams::default();
         if gravel > 0. {
             let parts = ((gravel * BULK_DENSITY[0] / p.part_kg) as usize).clamp(1, PARTS);
-            for diameter in stones(parts, seed) {
+            for diameter in stones(parts, seed, p) {
                 let volume = gravel / parts as f64;
                 let count =
                     volume * BULK_DENSITY[0] / one_grain(diameter, measured::QUARTZ_DENSITY);
@@ -223,7 +262,7 @@ impl Grain {
         let volume = total(volumes);
         if volume > 0. {
             let density = weighted(volumes, BULK_DENSITY) / volume;
-            let strength = tension(volumes, self.moisture);
+            let strength = tension(volumes, self.moisture, p);
             // Damp fines stay on the crumbs, dry ones come loose as dust,
             // which the wheel raises on its own account.
             let primary = if sand > dirt + mud {
@@ -231,10 +270,11 @@ impl Grain {
             } else {
                 0.5 * SAND_M
             };
-            let largest = largest_spinning(strength, self.moisture / 0.2, density, tread.omega)
-                .min(slab)
-                .max(primary);
-            let pieces = shards(volume, largest, primary);
+            let largest =
+                largest_spinning_with(strength, self.moisture / 0.2, density, tread.omega, p)
+                    .min(slab)
+                    .max(primary);
+            let pieces = shards_with(volume, largest, primary, p);
             for (s, key) in pieces.into_iter().zip(numbers) {
                 if s.share <= 0. {
                     continue;

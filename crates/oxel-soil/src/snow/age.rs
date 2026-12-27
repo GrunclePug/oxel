@@ -1,5 +1,8 @@
 //! What time does to snow that rests, and how new snow lies.
-use super::{G, ICE, Snow, bonds::grown};
+use super::{
+    G, ICE, Snow,
+    bonds::{SnowBondParams, grown_with},
+};
 
 oxel_systems::params! {
     /// Snowpack viscous settling and wet grain coarsening parameters (Crocus, Vionnet et al. 2012).
@@ -34,13 +37,31 @@ impl Snow {
     pub fn rest(&mut self, seconds: f64) {
         self.rest_under(0., seconds);
     }
+    /// Rest with caller-supplied snow ageing and bond parameters.
+    pub fn rest_with(&mut self, seconds: f64, age: &SnowAgeParams, bonds: &SnowBondParams) {
+        self.rest_under_with(0., seconds, age, bonds);
+    }
     /// The same below other snow that weighs so many Pa.
     pub fn rest_under(&mut self, load_pa: f64, seconds: f64) {
+        self.rest_under_with(
+            load_pa,
+            seconds,
+            &SnowAgeParams::default(),
+            &SnowBondParams::default(),
+        );
+    }
+    /// Rest below overburden using caller-supplied snow ageing and bond parameters.
+    pub fn rest_under_with(
+        &mut self,
+        load_pa: f64,
+        seconds: f64,
+        p: &SnowAgeParams,
+        bonds: &SnowBondParams,
+    ) {
         if !(seconds > 0. && self.swe > 0. && self.depth > 0.) {
             return;
         }
-        let p = SnowAgeParams::default();
-        self.bond = grown(self.bond, seconds, self.temperature);
+        self.bond = grown_with(self.bond, seconds, self.temperature, bonds);
         let density = self.density();
         let mean_load = load_pa + 0.5 * G * self.mass_per_area();
         let wet = 0.01 * self.wet_percent();

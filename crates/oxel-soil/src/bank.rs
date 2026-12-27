@@ -233,7 +233,7 @@ pub fn wedge(
 impl Strata {
     /// Whether it sticks at all. A skin that has dried does not count.
     pub fn sticks(&self) -> bool {
-        self.stickiest() > BankLaws::default().sticks_pa
+        self.stickiest() > self.bank.sticks_pa
     }
     /// The slope at which a layer of it as deep as this stands on a plane that
     /// goes far in both directions, when its water lies level. Infinite if its
@@ -290,7 +290,7 @@ impl Strata {
         // hold. Between sand grains the water changes nothing as long as it lies level.
         let fines = parts[2] + parts[3];
         let rest = rest + (layer.rest_slope() * (1. - lift) - rest).min(0.) * fines;
-        let laws = BankLaws::default();
+        let laws = &self.bank;
         let most = weighted(parts, DAMP_REPOSE) * (1. - lift) - rest;
         let holds = (laws.mud_yield_pa * parts[3] / weight).min(most.max(0.));
         let rest = rest + holds;
@@ -308,8 +308,7 @@ impl Strata {
 /// Share of the pressure in its pores that stays when a soil starts to slide.
 /// Dense soil swells then and sucks at its water, and unless more can come in
 /// fast, it only creeps, by less than a millimetre in a second.
-pub(super) fn yields(layer: &Layer) -> f64 {
-    let laws = BankLaws::default();
+pub(super) fn yields(layer: &Layer, laws: &BankLaws) -> f64 {
     if layer.compaction <= laws.critical_compaction
         || pores::conductivity(layer.fractions()) > laws.drains_mps
     {

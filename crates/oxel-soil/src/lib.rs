@@ -3,6 +3,7 @@
 //! it flows, sinks or flies, whatever the cells are.
 
 mod bank;
+mod codec;
 mod contact;
 mod depth;
 pub mod grading;
@@ -14,11 +15,12 @@ pub mod pores;
 pub mod snow;
 mod stream;
 pub use bank::{BankLaws, Grip, STARTS, Slice, Wedge, wedge};
-pub use contact::{FLOWING_SAND, Load, PackingBearing, Rut, Strength};
+pub use contact::{FLOWING_SAND, Load, PackingBearing, Rut, SandShearParams, Strength};
 pub use depth::{DepthParams, Profile, Soil, Strata};
 pub use grain::{
     BreakupParams, Grain, Ground, Shard, TreadRelease, air_drag_rate, bearing_pressure,
-    collide_all, crush_pressure, largest_spinning, shards, throw_of_dice,
+    bearing_pressure_with, collide_all, crush_pressure, crush_pressure_with, largest_spinning,
+    largest_spinning_with, shards, shards_with, throw_of_dice,
 };
 pub use plate::{Plate, THROWS};
 pub use stream::{
@@ -26,6 +28,36 @@ pub use stream::{
 };
 
 pub const G: f64 = 9.80665;
+
+oxel_systems::params! {
+    /// Tunable physical law parameters for soil bearing, sand shear, banks, pores, ploughing,
+    /// clod breakup and snow mechanics.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct SoilParams {
+        /// Compaction bearing stiffness ratios for the four minerals.
+        pub bearing: PackingBearing = PackingBearing::default(), "bearing";
+        /// Dry sand shear length and remoulded-rut softening parameters.
+        pub sand_shear: SandShearParams = SandShearParams::default(), "sand shear";
+        /// Cohesive soil bank yield and drainage thresholds.
+        pub bank: BankLaws = BankLaws::default(), "bank";
+        /// Depth-profile moisture skin, cohesion and bedrock parameters.
+        pub depth: DepthParams = DepthParams::default(), "depth";
+        /// Capillary pore suction and packing friction-angle gain parameters.
+        pub pores: pores::PoreParams = pores::PoreParams::default(), "pores";
+        /// Thrown clod and gravel stone fragmentation parameters.
+        pub breakup: BreakupParams = BreakupParams::default(), "breakup";
+        /// Resistive-force ploughing parameters for bodies moving through soil.
+        pub plough: plough::PloughParams = plough::PloughParams::default(), "plough";
+        /// Viscous snowpack settling and wet grain coarsening parameters.
+        pub snow_age: snow::SnowAgeParams = snow::SnowAgeParams::default(), "snow age";
+        /// Snow sintering, hardness and tensile bond parameters.
+        pub snow_bonds: snow::SnowBondParams = snow::SnowBondParams::default(), "snow bonds";
+        /// Wind entrainment and wheel-throw snow breakup parameters.
+        pub snow_loft: snow::SnowLoftParams = snow::SnowLoftParams::default(), "snow loft";
+        /// Snow compaction and lateral squeeze parameters under loads.
+        pub snow_press: snow::SnowPressParams = snow::SnowPressParams::default(), "snow press";
+    }
+}
 /// Bulk mass per loose m³ by mineral, in gravel, sand, dirt, mud order.
 /// Water above and in the pores is accounted separately by hydro.
 pub const BULK_DENSITY: [f64; 4] = [1680., 1590., 1410., 1280.];
@@ -75,6 +107,67 @@ fn total(a: [f64; 4]) -> f64 {
 }
 
 impl Layer {
+    const CHECKPOINT_MAGIC: [u8; 4] = *b"OXLY";
+    const CHECKPOINT_VERSION: u32 = 1;
+
+    /// Serialize this column's complete solver state with exact IEEE-754 floating-point bits.
+    pub fn checkpoint(&self) -> std::io::Result<Vec<u8>> {
+        Ok(codec::encode(
+            Self::CHECKPOINT_MAGIC,
+            Self::CHECKPOINT_VERSION,
+            [
+                self.bed,
+                self.soil[0],
+                self.soil[1],
+                self.soil[2],
+                self.soil[3],
+                self.velocity[0],
+                self.velocity[1],
+                self.travel[0],
+                self.travel[1],
+                self.travel[2],
+                self.moisture,
+                self.compaction,
+                self.passes,
+                self.rut,
+                self.confinement,
+            ],
+        ))
+    }
+
+    /// Restore this column's exact solver state from bytes produced by [`Self::checkpoint`].
+    pub fn restore(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        let [
+            bed,
+            s0,
+            s1,
+            s2,
+            s3,
+            vx,
+            vz,
+            tx,
+            ty,
+            tz,
+            moisture,
+            compaction,
+            passes,
+            rut,
+            confinement,
+        ] = codec::decode(Self::CHECKPOINT_MAGIC, Self::CHECKPOINT_VERSION, bytes)?;
+        *self = Self {
+            bed,
+            soil: [s0, s1, s2, s3],
+            velocity: [vx, vz],
+            travel: [tx, ty, tz],
+            moisture,
+            compaction,
+            passes,
+            rut,
+            confinement,
+        };
+        Ok(())
+    }
+
     #[inline]
     pub fn loose_depth(&self) -> f64 {
         total(self.soil)
@@ -396,26 +489,258 @@ mod tests {
 
     #[test]
     fn parameter_structs_register_on_a_board_and_accept_orders() {
-        use oxel_systems::params::{Board, Order, Params, Tuned, Value};
+        use oxel_systems::params::{Board, Order, Tuned, Value};
         let mut board = Board::default();
-        let mut count = |p: &mut dyn Params| {
-            board.read(p);
-            assert!(!board.rows.is_empty());
-            board.rows.len()
+        let mut tuned = Tuned::new(SoilParams::default());
+        board.read(&mut tuned);
+        assert!(board.rows.len() >= 75, "got {} rows", board.rows.len());
+
+        let sand = Layer {
+            soil: [0., 0.8, 0., 0.],
+            compaction: 0.6,
+            rut: 0.04,
+            ..Layer::default()
         };
-        let total = count(&mut Tuned::new(BankLaws::default()))
-            + count(&mut Tuned::new(PackingBearing::default()))
-            + count(&mut Tuned::new(DepthParams::default()))
-            + count(&mut Tuned::new(BreakupParams::default()))
-            + count(&mut Tuned::new(pores::PoreParams::default()))
-            + count(&mut Tuned::new(plough::PloughParams::default()))
-            + count(&mut Tuned::new(snow::SnowLoftParams::default()))
-            + count(&mut Tuned::new(snow::SnowBondParams::default()))
-            + count(&mut Tuned::new(snow::SnowPressParams::default()))
-            + count(&mut Tuned::new(snow::SnowAgeParams::default()));
-        assert!(total >= 70, "got {total} rows");
-        let mut tuned = Tuned::new(PackingBearing::default());
-        let faults = Order::Set("packed dirt bearing".into(), Value::Number(9.0)).obey(&mut tuned);
-        assert!(faults.is_empty() && tuned.dirt == 9.0, "{faults:?}");
+        let base_strength = sand.strength_with(80e3, 0.27, &tuned);
+        let faults =
+            Order::Set("bearing/packed sand bearing".into(), Value::Number(10.0)).obey(&mut tuned);
+        assert!(faults.is_empty(), "{faults:?}");
+        let stiff_strength = sand.strength_with(80e3, 0.27, &tuned);
+        assert!(
+            stiff_strength.sinkage < 0.8 * base_strength.sinkage,
+            "bearing order must reduce compacted sand sinkage: base={}, stiff={}",
+            base_strength.sinkage,
+            stiff_strength.sinkage
+        );
+
+        let faults = Order::Set(
+            "sand shear/sand shear length ratio".into(),
+            Value::Number(0.96),
+        )
+        .obey(&mut tuned);
+        assert!(faults.is_empty(), "{faults:?}");
+        let soft_shear = sand.strength_with(80e3, 0.27, &tuned);
+        assert!(
+            soft_shear.shear_length > 1.5 * stiff_strength.shear_length,
+            "sand shear order must increase shear length: before={}, after={}",
+            stiff_strength.shear_length,
+            soft_shear.shear_length
+        );
+
+        let damp_clay = Profile::new(Layer {
+            soil: [0., 0., 0., 0.5],
+            moisture: 0.35,
+            ..Layer::default()
+        });
+        let base_coh = damp_clay.strata_with(&tuned).at(0.2).cohesion;
+        let faults =
+            Order::Set("depth/soaked clay cohesion".into(), Value::Number(6000.0)).obey(&mut tuned);
+        assert!(faults.is_empty(), "{faults:?}");
+        let strong_coh = damp_clay.strata_with(&tuned).at(0.2).cohesion;
+        assert!(
+            strong_coh > base_coh + 3000.,
+            "depth order must change Profile/Strata cohesion: base={base_coh}, strong={strong_coh}"
+        );
+
+        let cold_snow = snow::Snow {
+            depth: 0.3,
+            swe: 0.09,
+            temperature: -10.,
+            bond: 0.6,
+            grain: snow::GRAIN_M,
+            ..Default::default()
+        };
+        let base_drift = cold_snow.drifts_at_with(&tuned.snow_loft, &tuned.snow_bonds);
+        let faults = Order::Set(
+            "snow loft/snow drift Bagnold factor".into(),
+            Value::Number(0.4),
+        )
+        .obey(&mut tuned);
+        assert!(faults.is_empty(), "{faults:?}");
+        let harder_drift = cold_snow.drifts_at_with(&tuned.snow_loft, &tuned.snow_bonds);
+        assert!(
+            harder_drift > base_drift * 1.4,
+            "snow loft order must change drifts_at: base={base_drift}, harder={harder_drift}"
+        );
+    }
+
+    fn assert_layer_bits_eq(a: &Layer, b: &Layer) {
+        assert_eq!(a.bed.to_bits(), b.bed.to_bits());
+        for k in 0..4 {
+            assert_eq!(a.soil[k].to_bits(), b.soil[k].to_bits());
+        }
+        for k in 0..2 {
+            assert_eq!(a.velocity[k].to_bits(), b.velocity[k].to_bits());
+        }
+        for k in 0..3 {
+            assert_eq!(a.travel[k].to_bits(), b.travel[k].to_bits());
+        }
+        assert_eq!(a.moisture.to_bits(), b.moisture.to_bits());
+        assert_eq!(a.compaction.to_bits(), b.compaction.to_bits());
+        assert_eq!(a.passes.to_bits(), b.passes.to_bits());
+        assert_eq!(a.rut.to_bits(), b.rut.to_bits());
+        assert_eq!(a.confinement.to_bits(), b.confinement.to_bits());
+    }
+
+    #[test]
+    fn layer_checkpoint_roundtrips_exact_bits_and_rejects_corrupt_inputs() {
+        let original = Layer {
+            bed: -12.345_678_901_234,
+            soil: [0.07, 0.31, 0.19, 0.05],
+            velocity: [-0.0, 0.423_19],
+            travel: [1.25, -0.031_25, 0.777_777],
+            moisture: 0.384_21,
+            compaction: 0.512_34,
+            passes: 3.75,
+            rut: 0.061_25,
+            confinement: 48_321.5,
+        };
+        let bytes = original.checkpoint().unwrap();
+        let mut restored = Layer::default();
+        restored.restore(&bytes).unwrap();
+        assert_layer_bits_eq(&original, &restored);
+
+        // Corrupt length, magic and version must fail without clobbering destination.
+        let snapshot = restored;
+        let truncated = &bytes[..bytes.len() - 1];
+        assert_eq!(
+            restored.restore(truncated).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidData
+        );
+        let mut bad_magic = bytes.clone();
+        bad_magic[0] = b'X';
+        assert_eq!(
+            restored.restore(&bad_magic).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidData
+        );
+        let mut bad_version = bytes.clone();
+        bad_version[4..8].copy_from_slice(&99u32.to_le_bytes());
+        assert_eq!(
+            restored.restore(&bad_version).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidData
+        );
+        assert_layer_bits_eq(&snapshot, &restored);
+    }
+
+    #[test]
+    fn layer_checkpoint_matches_uninterrupted_run_for_120_ticks() {
+        let dx = 0.14;
+        let area = dx * dx;
+        let dt = 1. / 60.;
+        let face = Face {
+            normal: [1., 0.],
+            length: dx,
+            distance: dx,
+        };
+        let step_row = |cells: &mut [Layer; 5], tick: usize| {
+            if tick == 10 || tick == 65 {
+                let load = Load {
+                    pressure: 75e3,
+                    width: 0.25,
+                    length: 0.25,
+                    exposure: 0.35,
+                    target_sinkage: None,
+                    impulse: [12., 0.],
+                    reach: None,
+                    dt,
+                };
+                cells[2].press_covered(load, area, 0.8, 0.8);
+            }
+            let old = *cells;
+            let mut changes = [Change::default(); 5];
+            let mut fluxes = [Flux::default(); 4];
+            for i in 0..4 {
+                fluxes[i] = flux_between(&old[i], &old[i + 1], face, [dx, 0.], dt);
+            }
+            // Donor-limit each cell's outgoing volume fraction.
+            let mut out = [0.; 5];
+            for (i, f) in fluxes.iter().enumerate() {
+                if f.volume > 0. {
+                    out[i] += f.volume;
+                } else {
+                    out[i + 1] -= f.volume;
+                }
+            }
+            let limit = |i: usize| {
+                let avail = old[i].depth() * area;
+                if out[i] > avail && out[i] > 0. {
+                    avail / out[i]
+                } else {
+                    1.
+                }
+            };
+            let shares: [f64; 4] = std::array::from_fn(|i| {
+                if fluxes[i].volume >= 0. {
+                    limit(i)
+                } else {
+                    limit(i + 1)
+                }
+            });
+            for i in 0..4 {
+                let (left, right) = changes.split_at_mut(i + 1);
+                exchange(
+                    &old[i],
+                    &old[i + 1],
+                    fluxes[i],
+                    shares[i],
+                    &mut left[i],
+                    &mut right[0],
+                );
+            }
+            for i in 0..4 {
+                let dv = fluxes[i].volume * shares[i];
+                if dv == 0. {
+                    continue;
+                }
+                let (donor, recv) = if dv > 0. { (i, i + 1) } else { (i + 1, i) };
+                let avail = old[donor].depth() * area;
+                if avail <= 0. {
+                    continue;
+                }
+                let frac = (dv.abs() / avail).min(1.);
+                let moved = old[donor].soil.map(|s| s * frac);
+                let vol = moved.map(|m| m * area);
+                cells[donor].lose(moved);
+                cells[recv].deposit_moist(
+                    vol,
+                    area,
+                    old[donor].velocity,
+                    old[donor].travel,
+                    old[donor].moisture,
+                );
+            }
+            for i in 0..5 {
+                advance(&mut cells[i], area, dt, changes[i]);
+            }
+        };
+
+        let mut continuous: [Layer; 5] = std::array::from_fn(|i| Layer {
+            bed: 1.5 - 0.14 * i as f64,
+            soil: [0.05, 0.45 - 0.05 * i as f64, 0.12, 0.04],
+            velocity: [0.15, 0.],
+            travel: [0.02 * i as f64, 0., -0.01 * i as f64],
+            moisture: 0.22 + 0.04 * i as f64,
+            compaction: 0.15 * i as f64,
+            passes: 1. + 0.25 * i as f64,
+            rut: 0.01 * i as f64,
+            confinement: 2500. * (i as f64 + 1.),
+        });
+        for tick in 0..30 {
+            step_row(&mut continuous, tick);
+        }
+        let saved: Vec<Vec<u8>> = continuous.iter().map(|c| c.checkpoint().unwrap()).collect();
+        let mut restored = [Layer::default(); 5];
+        for (cell, bytes) in restored.iter_mut().zip(&saved) {
+            cell.restore(bytes).unwrap();
+        }
+        for tick in 30..150 {
+            step_row(&mut continuous, tick);
+            step_row(&mut restored, tick);
+            for (a, b) in continuous.iter().zip(&restored) {
+                assert_layer_bits_eq(a, b);
+            }
+        }
+        // Ensure non-trivial motion actually occurred over the 120 ticks.
+        assert!(continuous[4].loose_depth() > 0.46);
     }
 }

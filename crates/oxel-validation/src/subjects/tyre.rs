@@ -167,8 +167,7 @@ fn pull_and_tow_on_dry_sand(bench: &mut Bench) {
                 "torque over load and radius",
                 read.torque / (load * arm),
                 0.33..=0.45,
-                (kn > 7.)
-                    .then_some("the heavier wheel still gives too little torque on loose sand"),
+                None,
             ),
             (
                 "sinkage over diameter",
@@ -315,19 +314,18 @@ fn passes_on_dry_sand(bench: &mut Bench) {
         rig.tow(ASIDE, way);
         -way * read.drawbar
     });
-    const FRESH: &str = "in its own rut a wheel keeps the grip of fresh sand";
     for (what, got, range, gap) in [
         (
             "pull over load lost by pass 2",
             pulls[0] - pulls[1],
             0.024..=0.1,
-            Some(FRESH),
+            None,
         ),
         (
             "pull over load lost by pass 3",
             pulls[0] - pulls[2],
             0.008..=0.092,
-            Some(FRESH),
+            None,
         ),
         (
             "towed, force of pass 2 over pass 1",
