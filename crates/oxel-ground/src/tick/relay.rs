@@ -7,7 +7,7 @@ use oxel_sea::swell::{
 };
 use std::collections::BTreeMap;
 
-pub(super) fn relay(map: &mut Atlas, swell: &mut Swell) {
+pub(super) fn relay(map: &mut Atlas, swell: &mut Swell, gravity: &dyn Fn(crate::Location) -> f64) {
     if map.water.detail != WaterDetail::Surf || !swell.open() {
         return;
     }
@@ -23,8 +23,9 @@ pub(super) fn relay(map: &mut Atlas, swell: &mut Swell) {
                 continue;
             }
             let at = t.point(i);
+            let g = gravity(at);
             for axis in 0..2 {
-                gifts.visit(at, t.level, axis, |j| {
+                gifts.visit(at, t.level, axis, g, |j| {
                     let mut pos = at.cell;
                     pos[axis] += i128::from(j) << t.level;
                     let (p, n) = map.index(pos)?;
@@ -112,10 +113,10 @@ mod tests {
             let start = totals(&map);
             let mut swell = Swell::default();
             map.water.detail = WaterDetail::Shallow;
-            relay(&mut map, &mut swell);
+            relay(&mut map, &mut swell, &|_| oxel_systems::GRAVITY);
             assert!(swell.is_empty());
             map.water.detail = WaterDetail::Surf;
-            relay(&mut map, &mut swell);
+            relay(&mut map, &mut swell, &|_| oxel_systems::GRAVITY);
             assert!(!swell.is_empty());
             let end = totals(&map);
             for i in 0..2 {
@@ -139,7 +140,7 @@ mod tests {
         for level in 0..=3 {
             let mut map = train(level, 18.);
             let mut swell = Swell::default();
-            relay(&mut map, &mut swell);
+            relay(&mut map, &mut swell, &|_| oxel_systems::GRAVITY);
             assert!(swell.is_empty());
         }
     }

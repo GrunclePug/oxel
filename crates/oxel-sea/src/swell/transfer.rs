@@ -2,16 +2,46 @@
 //! water between a crest and a trough. Even when the train ends at a seam,
 //! every transfer has both a donor and a recipient.
 use super::{CELLS, Gift, HOP, Pair, Swell, Waves, cell};
-use oxel_systems::{CELL, GRAVITY as G, Location};
+use oxel_systems::{CELL, Location};
 use std::{collections::BTreeMap, f64::consts::PI};
+
+/// Largest eigenvalue [1] of the centred second difference,
+/// 4 sin²(k dx / 2) at the Nyquist frequency.
+const NYQUIST: u32 = 4;
+/// Wavelengths in fine ground cells, from the 100 m water/far-waves sweep.
+const MIDDLE: u32 = 56;
+const OUTER: u32 = 80;
+oxel_systems::params! {
+    /// Dimensionless limits from the packet and standing-wave separation tests.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Fit {
+        /// Maximum relative squared error of the sine curvature.
+        pub curvature: f64 = 0.04, "curvature residual" [0.0..=1.0];
+        /// Maximum relative squared error of the travelling discharge.
+        pub flux: f64 = 0.01, "discharge residual" [0.0..=1.0];
+        /// Fraction of Airy speed. Its reciprocal multiplies shallow speed.
+        pub band: f64 = 0.8, "packet speed band" [0.5..=1.0];
+        /// Maximum crest-to-trough height as a fraction of depth for linear waves.
+        pub height: f64 = 0.25, "linear wave height" [0.0..=0.5];
+        /// Half leaves two equal partners at their mean without overshoot.
+        pub share: f64 = 0.5, "share exchanged per beat" [0.0..=0.5];
+    }
+}
+
+/// Minimum samples per drawn wavelength in the packet transfer tests.
+const SAMPLES: u32 = 4;
+/// Lanczos window radii [source cells]. Double support where the
+/// first image approaches the 3 m signal in water/far-waves.
+const LOBES: u32 = 4;
+const WIDE_LOBES: u32 = 8;
 
 /// Shortest tested wave that kept 70% of its height after 100 m and
 /// ran within 5% of its Airy speed in 4 m of water (water/far-waves).
 /// The finest grid stays physical for contact and run-up.
 pub fn shortest(level: usize) -> f64 {
     match level {
-        1 | 2 => 56. * CELL,
-        3 => 80. * CELL,
+        1 | 2 => f64::from(MIDDLE) * CELL,
+        3 => f64::from(OUTER) * CELL,
         _ => 0.,
     }
 }
@@ -34,7 +64,7 @@ struct Train {
 /// Fit level differences together, including at a crest. Velocity changes
 /// in phase with height for a travelling wave, in quadrature for a
 /// standing one. Subtract the background current before finding direction.
-fn train(level: usize, axis: usize, row: [Sample; 6]) -> Option<Train> {
+fn train(fit: Fit, level: usize, axis: usize, row: [Sample; 6], gravity: f64) -> Option<Train> {
     let d: [f64; 5] = std::array::from_fn(|i| row[i].level - row[i + 1].level);
     let mid = &d[1..4];
     let lap: [f64; 3] = std::array::from_fn(|i| 2. * mid[i] - d[i] - d[i + 2]);
@@ -43,7 +73,7 @@ fn train(level: usize, axis: usize, row: [Sample; 6]) -> Option<Train> {
         return None;
     }
     let eig = lap.iter().zip(mid).map(|(l, x)| l * x).sum::<f64>() / norm;
-    if !(eig > 0. && eig < 4.) {
+    if !(eig > 0. && eig < f64::from(NYQUIST)) {
         return None;
     }
     let error = lap
@@ -51,7 +81,7 @@ fn train(level: usize, axis: usize, row: [Sample; 6]) -> Option<Train> {
         .zip(mid)
         .map(|(l, x)| (l - eig * x).powi(2))
         .sum::<f64>();
-    if error > 0.04 * eig * eig * norm {
+    if error > fit.curvature * eig * eig * norm {
         return None;
     }
     let deep = 0.5 * (row[2].depth + row[3].depth);
@@ -75,20 +105,21 @@ fn train(level: usize, axis: usize, row: [Sample; 6]) -> Option<Train> {
     let residual = (0..5)
         .map(|i| (diff(axis, i) - slope[axis] * d[i]).powi(2))
         .sum::<f64>();
-    if residual > 0.01 * slope[axis].powi(2) * sum {
+    if residual > fit.flux * slope[axis].powi(2) * sum {
         return None;
     }
     let half = (0.5 * eig.sqrt()).asin();
     let dx = CELL * (1 << level) as f64;
     let length = PI * dx * cosine.abs() / half;
-    if !((4. * CELLS[0]).max(2. * dx)..shortest(level)).contains(&length) {
+    if !((f64::from(SAMPLES) * CELLS[0]).max(2. * dx)..shortest(level)).contains(&length) {
         return None;
     }
     let k = 2. * PI / length;
-    let omega = (G * k * (k * deep).tanh()).sqrt();
+    let omega = (gravity * k * (k * deep).tanh()).sqrt();
     // Allow a fifth for packet bandwidth. A much slower disturbance
     // may be a sub-grid wave folded back across the Nyquist limit.
-    if !(0.8 * omega / k..=1.25 * (G * deep).sqrt()).contains(&speed) {
+    let band = fit.band.clamp(0.5, 1.);
+    if !(band * omega / k..=(gravity * deep).sqrt() / band).contains(&speed) {
         return None;
     }
     // A half wave apart, the two levels are opposite. Their difference
@@ -97,7 +128,7 @@ fn train(level: usize, axis: usize, row: [Sample; 6]) -> Option<Train> {
     Some(Train {
         span,
         weight,
-        potential: cosine.signum() * 2. * (half * f64::from(span)).sin() * G / omega,
+        potential: cosine.signum() * 2. * (half * f64::from(span)).sin() * gravity / omega,
     })
 }
 
@@ -112,11 +143,19 @@ struct Exchange {
 
 #[derive(Default)]
 pub struct Handoff {
+    fit: Fit,
     links: Vec<Exchange>,
     weights: BTreeMap<Key, f64>,
 }
 
 impl Handoff {
+    pub fn new(fit: Fit) -> Self {
+        Self {
+            fit,
+            ..Self::default()
+        }
+    }
+
     /// Visit each coarse cell once on each axis. The caller supplies
     /// neighbours of equal area, stopping at contact, a shore or a seam.
     pub fn visit(
@@ -124,9 +163,10 @@ impl Handoff {
         at: Location,
         level: usize,
         axis: usize,
+        gravity: f64,
         read: impl Fn(i32) -> Option<Sample>,
     ) {
-        if shortest(level) == 0. {
+        if shortest(level) == 0. || !gravity.is_finite() || gravity <= 0. {
             return;
         }
         let dx = CELL * (1 << level) as f64;
@@ -140,7 +180,7 @@ impl Handoff {
             }
             *s = v;
         }
-        let Some(wave) = train(level, axis, row) else {
+        let Some(wave) = train(self.fit, level, axis, row, gravity) else {
             return;
         };
         let lo = -(wave.span / 2);
@@ -166,7 +206,7 @@ impl Handoff {
         }
         let [a, b] = ends;
         let height = a.level - b.level;
-        if height.abs() > 0.25 * a.depth.min(b.depth) {
+        if height.abs() > self.fit.height * a.depth.min(b.depth) {
             return;
         }
         let ends = [lo, hi].map(|i| {
@@ -191,7 +231,7 @@ impl Handoff {
         let mut gifts = Gifts::default();
         for link in self.links {
             let [a, b] = link.ends;
-            let scale = 0.5 * link.weight
+            let scale = self.fit.share.clamp(0., 0.5) * link.weight
                 / self.weights[&(a.chart, a.cell)]
                     .max(self.weights[&(b.chart, b.cell)])
                     .max(2.);
@@ -219,7 +259,7 @@ impl Gifts {
         let width = ratio.max(1.);
         // The coarsest grid has fewer than three points per 3 m
         // wave. Its alias lies much closer to the real crest.
-        let lobes = if ratio > 2. { 8. } else { 4. };
+        let lobes = f64::from(if ratio > 2. { WIDE_LOBES } else { LOBES });
         let radius = (lobes * width).ceil() as i128;
         let weights = |offset: f64| {
             let mut w = [0.; 53]; // 2 ceil(8 × 1.125 / 0.3515625) + 1
@@ -282,6 +322,7 @@ impl Gifts {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use oxel_systems::GRAVITY;
 
     fn wave(
         level: usize,
@@ -292,7 +333,7 @@ mod tests {
     ) -> [Sample; 6] {
         let (s, c) = angle.sin_cos();
         let k = 2. * PI / length;
-        let speed = (G / k * (k * 4.).tanh()).sqrt();
+        let speed = (GRAVITY / k * (k * 4.).tanh()).sqrt();
         std::array::from_fn(|i| {
             let x = i as f64 * CELL * (1 << level) as f64;
             let (sin, cos) = (k * c * x).sin_cos();
@@ -312,7 +353,13 @@ mod tests {
             let short = if level == 3 { 9. } else { 6. };
             for angle in [0., PI / 4.] {
                 let send = |length, standing| {
-                    train(level, 0, wave(level, length, angle, [-4., 2.3], standing))
+                    train(
+                        Fit::default(),
+                        level,
+                        0,
+                        wave(level, length, angle, [-4., 2.3], standing),
+                        GRAVITY,
+                    )
                 };
                 assert!(send(short, false).expect("travelling wave").potential > 0.);
                 assert!(send(1.2, false).is_none());
@@ -320,6 +367,18 @@ mod tests {
                 assert!(send(18., false).is_none());
             }
         }
+    }
+
+    #[test]
+    fn a_wave_under_weaker_gravity_has_less_potential() {
+        let mut row = wave(1, 3., 0., [0.; 2], false);
+        let full = train(Fit::default(), 1, 0, row, GRAVITY).expect("regular train");
+        for s in &mut row {
+            s.flux[0] *= 0.5;
+        }
+        assert!(train(Fit::default(), 1, 0, row, GRAVITY).is_none());
+        let weak = train(Fit::default(), 1, 0, row, GRAVITY / 4.).expect("half speed");
+        assert!((weak.potential * 2. - full.potential).abs() < 1e-12);
     }
 
     #[test]
@@ -337,6 +396,7 @@ mod tests {
                     Location::default().translated([i as f64 * dx, 0., 0.]),
                     level,
                     0,
+                    GRAVITY,
                     |n| {
                         let h = *eta.get(i.checked_add_signed(n as isize)?)?;
                         Some(Sample {

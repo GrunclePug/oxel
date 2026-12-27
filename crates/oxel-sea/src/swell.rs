@@ -89,8 +89,8 @@ const SOUNDED: [u32; 2] = [32, 160];
 #[derive(Default)]
 struct Layer {
     squares: BTreeMap<Key, Square>,
-    /// What a time does to each wave, by depth and the time in ns.
-    laws: BTreeMap<(i32, u64), Arc<Law>>,
+    /// What a time does to each wave, by log depth, time in ns and log gravity.
+    laws: BTreeMap<(i32, u64, i32), Arc<Law>>,
 }
 
 /// What a time does to each wave of a piece. The heights h and the potentials v lie in
@@ -523,6 +523,10 @@ impl Waves for Swell {
 impl Swell {
     /// Lets `dt` seconds pass.
     pub fn follow(&mut self, dt: f64, depth: &Depth<'_>) {
+        self.follow_in(dt, depth, &|_| G);
+    }
+    /// Apply the local downward acceleration in m/s² at each spectral window.
+    pub fn follow_in(&mut self, dt: f64, depth: &Depth<'_>, gravity: &dyn Fn(Location) -> f64) {
         if self.is_empty() {
             (self.time, self.span) = (0., 0.);
             return;
@@ -538,7 +542,7 @@ impl Swell {
                 Plans([plan.plan_fft_forward(CUT), plan.plan_fft_inverse(CUT)])
             });
             for (l, layer) in self.layers.iter_mut().enumerate() {
-                layer.step(l, self.span, plans, depth, self.stamp);
+                layer.step(l, self.span, plans, depth, self.stamp, gravity);
             }
         }
         self.time += dt;
@@ -759,10 +763,18 @@ impl Layer {
         }
     }
     /// What `dt` seconds do to each wave over this depth.
-    fn law(&mut self, l: usize, depth: f64, dt: f64) -> Arc<Law> {
+    fn law(&mut self, l: usize, depth: f64, dt: f64, gravity: f64) -> Arc<Law> {
         // Steps of a tenth.
         let key = (depth.clamp(0.05, 200.).ln() * 10.).round() as i32;
         let depth = (f64::from(key) * 0.1).exp();
+        // One octave in 1024 steps limits relative phase-speed error
+        // to ln(2)/4096 while neighbouring windows share a law.
+        const BINS: u32 = 1024;
+        let bins = f64::from(BINS);
+        let down = if gravity.is_finite() { gravity } else { 0. };
+        // Same lower limit [m/s²] as Field::down.
+        let pull = (down.max(1e-3).log2() * bins).round() as i32;
+        let gravity = (f64::from(pull) / bins).exp2();
         let time = (dt * 1e9).round() as u64;
         // Ticks of many lengths would fill the memory.
         if self.laws.len() > 256 {
@@ -772,13 +784,13 @@ impl Layer {
             let side = |k: usize| k.min(CUT - k) as f64 * 2. * PI / (CUT as f64 * CELLS[l]);
             let one = |i: usize| {
                 let k = side(i % CUT).hypot(side(i / CUT));
-                let omega = (G * k * (k * depth).tanh()).sqrt();
+                let omega = (gravity * k * (k * depth).tanh()).sqrt();
                 let (s, c) = (omega * dt).sin_cos();
                 // What the height gets of the potential, and the other way around.
                 let [up, down] = if k > 0. {
-                    [s * omega / G, s * G / omega]
+                    [s * omega / gravity, s * gravity / omega]
                 } else {
-                    [0., G * dt]
+                    [0., gravity * dt]
                 };
                 // A transform there and back makes everything this much greater.
                 [c, 0.5 * (down + up), 0.5 * (down - up)].map(|v| (v / (CUT * CUT) as f64) as f32)
@@ -791,7 +803,10 @@ impl Layer {
                 swaps,
             })
         };
-        self.laws.entry((key, time)).or_insert_with(make).clone()
+        self.laws
+            .entry((key, time, pull))
+            .or_insert_with(make)
+            .clone()
     }
     /// Moves on what `field` gives for each square and its neighbours, and adds it up.
     /// Squares whose whole piece rests give nothing.
@@ -808,6 +823,7 @@ impl Layer {
         waking: &[Key],
         field: impl Fn(&Key) -> Option<&'a Vec<Pair>> + Sync,
         depths: &BTreeMap<Key, f64>,
+        gravity: &dyn Fn(Location) -> f64,
     ) -> BTreeMap<Key, Vec<Pair>> {
         let cell = CELLS[l] as f32;
         // Before the window, or the faint edge of a wave drains away through it.
@@ -831,7 +847,15 @@ impl Layer {
         };
         let laws: Vec<_> = waking
             .iter()
-            .map(|key| self.law(l, deep(key).unwrap_or(SHORE[0]), dt))
+            .map(|key| {
+                let &(chart, x, z) = key;
+                let wide = if l == 0 { 1 } else { i128::from(COARSER) };
+                let at = corner(
+                    chart,
+                    [x, z].map(|v| (v * HOP as i128 + HOP as i128 / 2) * wide),
+                );
+                self.law(l, deep(key).unwrap_or(SHORE[0]), dt, gravity(at))
+            })
             .collect();
         let weights: [f32; CUT] = std::array::from_fn(window);
         let pieces: Vec<Vec<Complex32>> = waking
@@ -882,7 +906,15 @@ impl Layer {
         to.into_iter().zip(sums).collect()
     }
     /// Adds what came since the last beat, and looks `span` seconds ahead.
-    fn step(&mut self, l: usize, span: f64, plans: &Plans, depth: &Depth<'_>, stamp: u64) {
+    fn step(
+        &mut self,
+        l: usize,
+        span: f64,
+        plans: &Plans,
+        depth: &Depth<'_>,
+        stamp: u64,
+        gravity: &dyn Fn(Location) -> f64,
+    ) {
         let given: BTreeMap<Key, Arc<Vec<Pair>>> = self
             .squares
             .iter_mut()
@@ -908,6 +940,7 @@ impl Layer {
                 &around,
                 |k| given.get(k).map(|g| &**g),
                 &depths,
+                gravity,
             );
             for (key, came) in came {
                 let square = self
@@ -937,6 +970,7 @@ impl Layer {
             &waking,
             |k| fields.get(k).map(|f| &**f),
             &depths,
+            gravity,
         );
         self.squares.retain(|key, square| {
             square.next = next
@@ -1158,13 +1192,17 @@ mod tests {
             [hill * (k * x).cos(), hill * (k * x).sin() * G / omega]
         }
         fn give(&self, swell: &mut Swell, middle: [f64; 2]) {
+            self.give_in(swell, middle, 1.);
+        }
+        fn give_in(&self, swell: &mut Swell, middle: [f64; 2], scale: f64) {
             let n = (8. * self.wide / CELLS[0]).ceil() as usize;
             let corner = middle.map(|m| (m / CELLS[0]).round() as i128 - n as i128 / 2);
             let cells: Vec<Pair> = (0..n * n)
                 .map(|i| {
                     let [x, z] = [i % n, i / n].map(|v| v as f64 + 0.5);
                     let place = |v: f64, k: usize| (corner[k] as f64 + v) * CELLS[0] - middle[k];
-                    self.at(place(x, 0), place(z, 1)).map(|v| v as f32)
+                    let [h, v] = self.at(place(x, 0), place(z, 1));
+                    [h as f32, (scale * v) as f32]
                 })
                 .collect();
             swell.give(&Gift {
@@ -1355,6 +1393,43 @@ mod tests {
         }
     }
     #[test]
+    fn local_gravity_sets_the_period_even_at_cached_depth() {
+        let mut layer = Layer::default();
+        let full = layer.law(0, 4., 1. / 15., G);
+        let weak = layer.law(0, 4., 1. / 15., G / 4.);
+        let half_time = layer.law(0, 4., 1. / 30., G);
+        assert_ne!(weak.keeps, full.keeps);
+        assert_eq!(weak.keeps, half_time.keeps);
+        assert!(Arc::ptr_eq(&full, &layer.law(0, 4., 1. / 15., G + 1e-8)));
+        for down in [0., f64::NAN] {
+            let law = layer.law(0, 4., 1. / 15., down);
+            assert!(law.turns.iter().all(|v| v.is_finite()));
+        }
+    }
+
+    #[test]
+    fn quarter_gravity_moves_a_packet_half_as_fast() {
+        let packet = Packet {
+            long: 3.,
+            wide: 3.,
+            height: 0.1,
+        };
+        let run = |scale: f64| {
+            let mut swell = Swell::default();
+            packet.give_in(&mut swell, [0., 0.], scale);
+            for _ in 0..8 {
+                swell.follow_in(BEAT / scale, &lake, &|_| G * scale * scale);
+            }
+            look(&swell)
+        };
+        let [energy, centre] = run(1.);
+        let [weak, halfway] = run(0.5);
+        assert!(centre > 0.);
+        assert!((energy - weak).abs() < 1e-4 * energy);
+        assert!((centre - halfway).abs() < 1e-4);
+    }
+
+    #[test]
     fn still_water_costs_nothing() {
         let mut swell = Swell::default();
         Packet {
@@ -1371,7 +1446,7 @@ mod tests {
     fn cost_of_a_turn() {
         let mut plan = FftPlanner::new();
         let plans = Plans([plan.plan_fft_forward(CUT), plan.plan_fft_inverse(CUT)]);
-        let law = Layer::default().law(0, 4., 1. / 15.);
+        let law = Layer::default().law(0, 4., 1. / 15., G);
         let mut piece: Vec<Complex32> = (0..CUT * CUT)
             .map(|i| Complex32::new((i as f32).sin(), 0.))
             .collect();

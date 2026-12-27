@@ -550,10 +550,20 @@ impl Tick {
                 let (orders, ground) = (w.reads(&self.orders), w.writes(&self.ground));
                 move |io: &Io, _: Span| {
                     let Coupling {
-                        map, foam, swell, ..
+                        map,
+                        foam,
+                        swell,
+                        gravity,
+                        gravity_field,
+                        ..
                     } = &mut io.write(&ground).0;
                     let dt = io.read(&orders).dt;
-                    relay::relay(map, swell);
+                    let down = |at| {
+                        gravity_field
+                            .as_ref()
+                            .map_or(*gravity, |(field, now)| field.down(at, *now))
+                    };
+                    relay::relay(map, swell, &down);
                     // They look at thousands of places a second and need no slopes.
                     let water = |at: Location| {
                         let e = map.full(at.cell).env;
@@ -563,7 +573,7 @@ impl Tick {
                             (e.water.depth + e.displacement).max(0.),
                         ]
                     };
-                    swell.follow(dt, &|at| water(at)[2]);
+                    swell.follow_in(dt, &|at| water(at)[2], &down);
                     foam.follow(dt, &water);
                     Next::Again
                 }

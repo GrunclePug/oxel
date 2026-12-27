@@ -24,16 +24,22 @@ fn packet(level: usize) -> Swell {
         let z = (f64::from(j) + 0.5) * dx;
         for i in -n..n {
             let x = (f64::from(i) + 0.5) * dx;
-            gifts.visit(Location::default().translated([x, 0., z]), level, 0, |a| {
-                let p = x + f64::from(a) * dx;
-                let level =
-                    AMPLITUDE * (K * p).cos() * (-0.5 * (p * p + z * z) / WIDTH.powi(2)).exp();
-                Some(Sample {
-                    level,
-                    depth: DEPTH + level,
-                    flux: [level * speed, 0.],
-                })
-            });
+            gifts.visit(
+                Location::default().translated([x, 0., z]),
+                level,
+                0,
+                G,
+                |a| {
+                    let p = x + f64::from(a) * dx;
+                    let level =
+                        AMPLITUDE * (K * p).cos() * (-0.5 * (p * p + z * z) / WIDTH.powi(2)).exp();
+                    Some(Sample {
+                        level,
+                        depth: DEPTH + level,
+                        flux: [level * speed, 0.],
+                    })
+                },
+            );
         }
     }
     let mut swell = Swell::default();
