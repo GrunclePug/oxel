@@ -108,11 +108,8 @@ fn client(name: &str) -> bool {
         return engine.ends_with("-render")
             || engine.ends_with("-audio")
             || engine.ends_with("-sound")
-            || matches!(
-                engine,
-                "app" | "lab" | "demo" | "drive" | "tool" | "experimental"
-            )
-            || matches!(engine, "render" | "gpu" | "ui" | "window")
+            || matches!(engine, "app" | "lab" | "demo" | "drive" | "tool")
+            || matches!(engine, "render" | "gpu" | "ui" | "window" | "experimental")
             || matches!(engine, "audio" | "sound");
     }
     matches!(
@@ -199,8 +196,8 @@ fn engine_boundaries() {
     let json =
         cargo(Command::new(env!("CARGO")).args(["metadata", "--no-deps", "--format-version", "1"]));
     let Workspace { packages } = serde_json::from_str(&json).expect("workspace metadata");
-    footprints(&packages);
     check(&packages);
+    footprints(&packages);
 }
 
 #[test]
