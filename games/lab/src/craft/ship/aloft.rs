@@ -385,8 +385,10 @@ mod tests {
     fn the_camera_stays_when_the_real_planet_comes() {
         oxel_planet::places::planet().unwrap();
         let mut aloft = Aloft::default();
-        let mut camera = Orbit::default();
-        camera.target = Location::ZERO.translated([200., 5., -80.]);
+        let mut camera = Orbit {
+            target: Location::ZERO.translated([200., 5., -80.]),
+            ..Orbit::default()
+        };
         let before = (camera.target, camera.yaw);
         for home in [&*ROUGH, home()] {
             let mut v = Vessel::new(&LANDER_MADE);
@@ -412,8 +414,10 @@ mod tests {
         let crafts = [Shown::new(&ORBITER, Location::ZERO)];
         let mut aloft = Aloft::default();
         for (height, away) in [(300., false), (2e4, true), (300., false)] {
-            let mut camera = Orbit::default();
-            camera.target = Location::ZERO.translated([0., height, 0.]);
+            let mut camera = Orbit {
+                target: Location::ZERO.translated([0., height, 0.]),
+                ..Orbit::default()
+            };
             aloft.follow(&crafts, 0, &mut camera, Some(place));
             aloft.settle(&camera, 0., None, false);
             assert_eq!(aloft.away(), away, "at {height} m");
