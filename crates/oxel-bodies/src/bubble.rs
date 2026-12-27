@@ -1289,15 +1289,26 @@ pub(crate) fn touches(
                 }
                 .to_array()
             };
+            let kept = |c: &&engine::SolverContact| data(c).impulse > 0. || c.dist <= touch_gap;
+            let count = all.iter().filter(kept).count();
+            if count == 0 {
+                continue;
+            }
             // Each point knows the friction of all, which acts in their middle, and
             // what keeps them from turning.
-            let part = 1. / all.len() as f64;
+            let part = 1. / count as f64;
             let middle = all
                 .iter()
+                .filter(kept)
                 .fold([0.; 3], |sum, c| add(sum, scale(arm(c), part)));
+            let in_plane = |c: &engine::SolverContact| {
+                let offset = sub(arm(c), middle);
+                sub(offset, scale(normal, dot(offset, normal)))
+            };
             let spread: f64 = all
                 .iter()
-                .map(|c| sub(arm(c), middle))
+                .filter(kept)
+                .map(in_plane)
                 .map(|r| dot(r, r))
                 .sum();
             // Of the last of the short steps, over that of all.
@@ -1308,11 +1319,8 @@ pub(crate) fn touches(
                 all.iter().map(|c| data(c).impulse).sum(),
                 all.iter().map(|c| data(c).warmstart_impulse).sum(),
             );
-            for c in all {
+            for c in all.iter().filter(kept) {
                 let (data, arm) = (data(c), arm(c));
-                if data.impulse <= 0. && c.dist > touch_gap {
-                    continue;
-                }
                 let long = |[x, y]: [f64; 2]| x.hypot(y);
                 let slides = all_of(
                     long(data.tangent_impulse.into()),
@@ -1322,9 +1330,12 @@ pub(crate) fn touches(
                     data.warmstart_tangent_world.to_array(),
                     -sign * part * slides,
                 );
-                if spread > 0. {
+                // Coincident points on one spot (e.g. a leaning capsule against an edge)
+                // have no real lever arm; dividing twist by floating-point noise in
+                // `spread` turns roundoff into huge phantom forces.
+                if spread > touch_gap * touch_gap {
                     let turns = data.warmstart_twist_impulse * turns;
-                    rub = add(rub, scale(cross(normal, sub(arm, middle)), turns / spread));
+                    rub = add(rub, scale(cross(normal, in_plane(c)), turns / spread));
                 }
                 let impulse = add(scale(normal, data.impulse), rub);
                 out(Touch {
