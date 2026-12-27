@@ -30,12 +30,15 @@ pub struct Limbs {
     /// How firmly the ground holds the tip of one, N/m. A stub is stiffer than the soil.
     tips: f64,
 }
+/// Shortest branch stub kept in strength checks, m.
+const STUB: f64 = 0.05;
+
 impl Limbs {
     pub fn new(tree: &Tree, from: f64, long: f64) -> Self {
         let mid = from + 0.5 * long;
         let widest = tree.crown_radius(mid.max(tree.height - tree.crown_length()));
         let crown = tree.crown_between(from, from + long);
-        if widest < 0.05 || crown <= 0. {
+        if widest < STUB || crown <= 0. {
             return Self {
                 count: 0.,
                 reach: [0.; WAYS],
@@ -122,9 +125,24 @@ impl Limbs {
             *reach *= share(way);
         }
     }
+    /// Stiffness of those at one height and side loaded at `arm` from the stem, N/m, and their
+    /// largest force, N. A tapered branch flexes with its collar and length while its moment
+    /// capacity scales inversely with `arm`.
+    fn stands_at(&self, rung: usize, way: usize, arm: f64, across: f64) -> [f64; 2] {
+        let long = self.rungs[rung][way].max(STUB);
+        let collar = (0.25 * 0.5 * self.widest).max(STUB);
+        let at = arm.clamp(collar.min(long), long);
+        let count = self.count / RUNGS as f64;
+        // Tapered branches are thicker near their collar on the stem, so collar moment capacity
+        // grows as the lever arm shortens while collar compliance absorbs impact energy.
+        let taper = (long / at).min(2.);
+        let most = count * self.breaks * taper / (at * across.max(0.2));
+        let hard = (count * self.bends / at.powi(3)).min(most / (0.5 * at));
+        [hard, most]
+    }
     /// Stiffness of those at one height and side, N/m, and their largest force, N.
     fn stands(&self, rung: usize, way: usize, across: f64) -> [f64; 2] {
-        let long = self.rungs[rung][way].max(0.05);
+        let long = self.rungs[rung][way].max(STUB);
         let count = self.count / RUNGS as f64;
         [
             count * self.bends / long.powi(3),
@@ -144,6 +162,18 @@ impl Limbs {
             [most, 0.]
         }
     }
+    /// As [`bears`](Self::bears) when the load acts at `arm` m from the stem instead of the tip.
+    pub fn bears_at(&self, rung: usize, way: usize, arm: f64, deep: f64, across: f64) -> [f64; 2] {
+        let [hard, most] = self.stands_at(rung, way, arm, across);
+        let push = hard * (deep - self.set[rung][way]);
+        if push <= 0. {
+            [0.; 2]
+        } else if push < most {
+            [push, hard]
+        } else {
+            [most, 0.]
+        }
+    }
     /// Remember what yielded and break off what was bent too far.
     pub fn bend(&mut self, rung: usize, way: usize, deep: f64, across: f64) {
         let [hard, most] = self.stands(rung, way, across);
@@ -153,6 +183,20 @@ impl Limbs {
         if over > 0. {
             *set -= over;
             self.rungs[rung][way] = (self.rungs[rung][way] - over).max(0.);
+            self.reach[way] = self.rungs.iter().map(|r| r[way]).sum::<f64>() / RUNGS as f64;
+        }
+    }
+    /// As [`bend`](Self::bend) when the load acts at `arm` m from the stem. An overloaded branch
+    /// snaps where it is loaded, leaving the inner stub intact.
+    pub fn bend_at(&mut self, rung: usize, way: usize, arm: f64, deep: f64, across: f64) {
+        let [hard, most] = self.stands_at(rung, way, arm, across);
+        let set = &mut self.set[rung][way];
+        *set = set.max(deep - most / hard);
+        let over = *set - (TOUGH - 1.) * most / hard;
+        if over > 0. {
+            let kept = (arm.min(self.rungs[rung][way]) - STUB).max(0.);
+            self.rungs[rung][way] = kept;
+            *set = 0.;
             self.reach[way] = self.rungs.iter().map(|r| r[way]).sum::<f64>() / RUNGS as f64;
         }
     }

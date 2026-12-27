@@ -7,7 +7,7 @@ use crate::{
     Tree,
     bits::{Bit, Bits, Flies, Under},
     floor::Site,
-    forest::{Drawn, Forest, Found},
+    forest::{Drawn, Forest, Found, Meet},
     grove::{Cover, Grove, Lush, Name, Stem, Tile},
     math::DVec3,
 };
@@ -168,6 +168,8 @@ pub struct Woods {
     /// Chips, leaves and crumbs, and what frames may still show of them.
     bits: Bits,
     flies: Tuned<Flies>,
+    meet: Tuned<Meet>,
+    applied_meet: Meet,
     flown: [Arc<Flown>; 3],
     time: Option<Time>,
 }
@@ -243,6 +245,7 @@ impl Params for Woods {
         to.group("woods", |to| self.lush.params(to));
         to.group("winch", |to| self.tuning.params(to));
         to.group("broken trees", |to| self.flies.params(to));
+        to.group("falling trees", |to| self.meet.params(to));
     }
 }
 const SAW_ARMS: f64 = 1.55;
@@ -267,6 +270,8 @@ impl Woods {
             turned: Default::default(),
             bits: Bits::default(),
             flies: Tuned::default(),
+            meet: Tuned::default(),
+            applied_meet: Meet::default(),
             flown: Default::default(),
             time: None,
         }
@@ -283,6 +288,10 @@ impl Woods {
         if want != self.grows && (rested || now.seconds() < RESTS) {
             self.forest.turn(world, want);
             self.grows = want;
+        }
+        if *self.meet != self.applied_meet {
+            self.forest.set_meet(world, *self.meet);
+            self.applied_meet = *self.meet;
         }
     }
     /// The craft on the line, even while it is slack.

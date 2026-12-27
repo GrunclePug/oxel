@@ -70,6 +70,7 @@ mod site;
 mod woods;
 pub use drawn::{Bow, Break, Drawn, Edge, Held, Hinge, Root};
 pub use piece::Canopy;
+pub use woods::Meet;
 use woods::{Order, Outside, Woods};
 
 use crate::{
@@ -183,6 +184,10 @@ impl Forest {
     /// planted stay, and none comes where a body is.
     pub fn turn(&self, world: &mut Domain, lush: Lush) {
         world.graph_mut().edit(&self.woods).turn(lush);
+    }
+    /// Configure how falling trees meet neighbours and fallen logs.
+    pub fn set_meet(&self, world: &mut Domain, meet: Meet) {
+        world.graph_mut().edit(&self.woods).meet = meet;
     }
     /// Plant one tree. It stands on the ground whatever height is given.
     pub fn plant(&self, world: &mut Domain, tree: Tree, at: Location, yaw: f64) -> Name {

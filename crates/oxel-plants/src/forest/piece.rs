@@ -5,7 +5,7 @@ use super::{
     site::{self, FILM},
 };
 use crate::{
-    around::{Around, Bed},
+    around::{Around, Bed, Form, Shape},
     grove::{Name, Stem},
     math::*,
     moving::{Books, Link, Moving, Touch},
@@ -173,6 +173,10 @@ pub struct Piece {
     loose: f64,
     /// The piece on whose end this one still stands.
     pub perch: Option<Slot>,
+    /// Pieces of other trees that it touched when it moved last, and the largest push of others
+    /// that it slept under, N.
+    pub mates: Vec<Slot>,
+    pub bears: f64,
     /// The stand in which it grew.
     pub canopy: Canopy,
     /// Share of the wind that it feels, and of the sway of a stem that pictures
@@ -228,6 +232,8 @@ impl Piece {
             tears: 0.,
             loose: 0.,
             perch: None,
+            mates: vec![],
+            bears: 0.,
             canopy: Canopy::default(),
             gust: 0.,
             sways: 1.,
@@ -561,6 +567,23 @@ impl Piece {
                 .regrow(site::roots(land, &self.body.tree, at, gravity));
         }
     }
+    /// A stretch of a stem as another tree finds it, half as long as this, m. Wood that is
+    /// pressed across its grain gives 10 N/mm² times its thickness (Lundström 2009), and two of
+    /// them half of that.
+    pub fn bar(half: f64, radius: f64, crushes: f64, springs: f64, grip: f64) -> Shape {
+        let inner = (half - radius).max(0.);
+        Shape {
+            form: Form::Round {
+                low: -inner * DVec3::Y,
+                high: inner * DVec3::Y,
+                radius,
+            },
+            turn: DQuat::IDENTITY,
+            stiff: 0.5 * crushes * 2. * radius,
+            springs,
+            grip,
+        }
+    }
     /// Something else pulls at it from now on, m/s².
     pub fn weighs(&mut self, land: &Land, gravity: f64) {
         (self.next, self.stood) = (None, 0.);
@@ -614,15 +637,16 @@ impl Piece {
             (_, true) => SEIZED,
             _ => 1.,
         });
+        let settles = !self.stands() || !self.mates.is_empty() || self.gust == 0.;
         let now = self.body.joints();
         let (was, stays) = &mut self.stays;
         let far = |(a, b): (&DVec3, &DVec3)| a.distance(*b) > DRIFTS[0];
-        if held || !lies || was.len() != now.len() || was.iter().zip(&now).any(far) {
+        if held || !settles || was.len() != now.len() || was.iter().zip(&now).any(far) {
             (*was, *stays) = (now, 0.);
         } else {
             *stays += dt;
         }
-        let trembles = lies && *stays > slower * DRIFTS[1];
+        let trembles = settles && *stays > slower * DRIFTS[1];
         let bare = self.is_stump();
         trembles || (self.still > long && (!self.stands() || bare || self.gust == 0.))
     }

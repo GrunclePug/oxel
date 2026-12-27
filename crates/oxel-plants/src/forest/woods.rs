@@ -9,14 +9,15 @@ use crate::{
     around::{Around, Guest, Shape},
     grove::{Grove, Lush, Name, SIDE, Stem, Tile, leaning, tile_of},
     math::*,
-    moving::{Cable, Moving},
+    moving::{Cable, Link, Moving},
     soil::Ground,
     species::{Species, Tree},
     strength::{blows, stands},
 };
 use oxel_ground::{CELL, Land, Location};
 use oxel_systems::{
-    Air, Body, Field, Giving, Keep, Look, Push, Slot, Span, Store, Tape,
+    Air, Body, Field, Giving, Keep, Look, Push, Slot, Span, Store, Tape, params,
+    params::unit,
     pieces::{Pieces, Seen, Solids},
 };
 use rayon::prelude::*;
@@ -74,6 +75,40 @@ const COMES: f64 = 0.1;
 const WOOD: f64 = 0.16;
 /// Planted trees are named from here on in their tile.
 const PLANTED: u32 = 1 << 20;
+
+params! {
+    /// How falling trees meet standing neighbours and fallen logs.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Meet {
+        /// Turn off to skip tree-tree contact completely.
+        pub enabled: bool = true, "trees meet trees";
+        /// Slower than this a falling stem only brushes neighbours, m/s.
+        pub brushes: f64 = 1., "wake speed" [0.1..=10., "m/s", 0.1];
+        /// Share of limb length that gives way before a stem feels them.
+        pub gives: f64 = 0.4, "limb yield" [0.0..=0.9, unit::PERCENT, 0.05];
+        /// Farther than this from its axis no limb of a link reaches, m.
+        pub reach: f64 = 8., "limb reach" [1.0..=20., "m", 0.5];
+        /// Wood crushing modulus across the grain, Pa (Lundström 2009: 10 MPa).
+        pub crushes: f64 = 1e7, "bark crush" [1e6..=5e7, "Pa", 1e6];
+        /// Elastic recovery share of bark-on-bark contact.
+        pub springs: f64 = 0.2, "bark spring" [0.05..=0.8, unit::PERCENT, 0.05];
+        /// Friction of bark on bark.
+        pub grip: f64 = 0.5, "bark grip" [0.1..=1.5, "", 0.05];
+        /// Share of a sleeping tree's weight that changes nothing for it.
+        pub wake_weight: f64 = 0.05, "wake weight" [0.01..=0.5, unit::PERCENT, 0.01];
+        /// Share above what a sleeping tree bore before it wakes.
+        pub wake_extra: f64 = 0.5, "wake extra" [0.1..=2., unit::PERCENT, 0.1];
+    }
+}
+impl Meet {
+    /// Turned off: costs nothing.
+    pub fn off() -> Self {
+        Self {
+            enabled: false,
+            ..Self::default()
+        }
+    }
+}
 
 /// What the trees meet in a tick.
 pub struct Outside<'a, 'p> {
@@ -169,6 +204,8 @@ struct Visitor {
     guest: Guest,
     /// What it had got from trees by each moment, times how long that lasted.
     held: [DVec3; 2],
+    /// It is a link of another tree: of which piece, and the height of its middle on that, m.
+    of: Option<(Slot, f64)>,
 }
 
 #[derive(Default)]
@@ -215,6 +252,7 @@ pub struct Woods {
     /// Time that has passed, and the part of it that the round has yet to use, s.
     time: f64,
     owes: f64,
+    pub meet: Meet,
 }
 impl Keep for Woods {
     fn keep(&mut self, tape: &mut Tape) {
@@ -327,6 +365,9 @@ impl Woods {
             self.obey(out.land);
         }
         self.bump(&visitors, out);
+        if self.meet.enabled && !self.awake.is_empty() {
+            self.meet_trees(out);
+        }
         if self.ropes.iter().next().is_some() {
             self.pull(&visitors, out.land, dt);
         }
@@ -353,7 +394,12 @@ impl Woods {
             let turns = (dt / TURN - 1e-6).ceil().max(1.);
             for _ in 0..turns as usize {
                 self.presses = PRESSES;
+                let bodies = visitors.len();
+                if self.meet.enabled {
+                    self.mingle(&mut visitors, dt / turns);
+                }
                 self.go(&mut visitors, dt / turns, out);
+                visitors.truncate(bodies);
             }
         }
         for v in visitors.iter().filter(|v| v.guest.got != [DVec3::ZERO; 2]) {
@@ -482,6 +528,7 @@ impl Woods {
                 origin: seen.at,
                 guest,
                 held: [DVec3::ZERO; 2],
+                of: None,
             })
         };
         self.frames.iter().filter_map(one).collect()
@@ -523,6 +570,12 @@ impl Woods {
             self.awake.insert(slot);
             if let Some(there) = self.asleep.get_mut(&tile) {
                 there.remove(&slot);
+            }
+            if self.meet.enabled {
+                // What leans on it may have to follow.
+                let leans = |p: &(Slot, &Piece)| p.1.asleep && p.1.mates.contains(&slot);
+                let on: Vec<Slot> = self.pieces.iter().filter(leans).map(|p| p.0).collect();
+                on.into_iter().for_each(|slot| self.wake(slot));
             }
         }
     }
@@ -666,6 +719,168 @@ impl Woods {
             }
             hits.into_iter().for_each(|slot| self.wake(slot));
         }
+    }
+    /// Wake the trees that a falling one is about to hit.
+    fn meet_trees(&mut self, out: &Outside) {
+        let dt = out.over.dt();
+        let law = self.meet;
+        let mut hits: BTreeSet<Name> = BTreeSet::new();
+        let falling: Vec<Slot> = self.awake.iter().copied().collect();
+        for slot in falling {
+            let piece = self.pieces.get(slot).expect("it is up");
+            if piece.stands() || piece.body.energy()[0] < 0.5 * piece.body.mass() {
+                continue;
+            }
+            let (middle, half) = piece.middle();
+            let (at, own, origin) = (piece.place(middle), piece.name, piece.origin);
+            let links: Vec<_> = piece
+                .body
+                .links
+                .iter()
+                .zip(piece.body.joints().windows(2))
+                .map(|(l, ends)| {
+                    let mid = l.from + 0.5 * l.long;
+                    let fast = piece.body.point(mid)[1].length();
+                    let limbs = (1. - law.gives) * l.limbs.longest();
+                    (
+                        ends[0],
+                        ends[1],
+                        limbs,
+                        0.5 * piece.body.tree.diameter(mid),
+                        fast,
+                    )
+                })
+                .filter(|l| l.4 > law.brushes)
+                .collect();
+            if links.is_empty() {
+                continue;
+            }
+            for tile in tiles(at, half + law.reach) {
+                self.ensure(tile);
+                let stand = self.stands.get_mut(&tile).expect("a stand");
+                for kept in &mut stand.kept {
+                    let name = kept.stem.name;
+                    let [x, _, z] = kept.stem.at.relative_to(origin);
+                    let tree = kept.stem.tree;
+                    let far = (x - middle.x).hypot(z - middle.z);
+                    let widest = 0.5 * tree.crown_width();
+                    if name == own
+                        || far > half + law.reach + widest
+                        || self.changed.contains(&name)
+                        || hits.contains(&name)
+                    {
+                        continue;
+                    }
+                    let foot = kept.foot(out.land) - origin.local[1];
+                    let hit = links.iter().any(|&(a, b, limbs, thick, fast)| {
+                        let way = (b - a).with_y(0.);
+                        let to = dvec3(x, 0., z) - a.with_y(0.);
+                        let s = (to.dot(way) / way.length_squared().max(1e-9)).clamp(0., 1.);
+                        let up = a.lerp(b, s).y - foot;
+                        if !(0.0..tree.height).contains(&up) {
+                            return false;
+                        }
+                        let crown = (1. - law.gives) * tree.crown_radius(up);
+                        let own = thick + 0.5 * tree.diameter(up);
+                        (to - s * way).length() < own + limbs.max(crown) + 2. * fast * dt
+                    });
+                    if hit {
+                        hits.insert(name);
+                    }
+                }
+            }
+        }
+        for name in hits {
+            if self.awake.len() < 2 * BLOWN {
+                self.rouse(name, out.land, None);
+            }
+        }
+    }
+    /// Trees that are near each other become bodies to each other: a link of the one is a
+    /// round bar to the other.
+    fn mingle(&self, visitors: &mut Vec<Visitor>, dt: f64) {
+        let law = self.meet;
+        let tile_span = SIDE as f64 * CELL;
+        let mut near: BTreeSet<Slot> = BTreeSet::new();
+        for &slot in &self.awake {
+            let piece = self.pieces.get(slot).expect("it is up");
+            let (middle, half) = piece.middle();
+            let here = piece.place(middle);
+            let far = half + law.reach + piece.body.speed.length() * dt;
+            let asleep = tiles(here, far + tile_span).filter_map(|t| self.asleep.get(&t));
+            for &other in asleep.flatten().chain(&self.awake) {
+                let mate = self.pieces.get(other).expect("a piece");
+                if other == slot || mate.name == piece.name {
+                    continue;
+                }
+                let (middle, half) = mate.middle();
+                let from = DVec3::from_array(mate.place(middle).relative_to(here));
+                if from.length() < far + half {
+                    near.extend([slot, other]);
+                }
+            }
+        }
+        for slot in near {
+            let piece = self.pieces.get(slot).expect("a piece");
+            for l in &piece.body.links {
+                let mid = l.from + 0.5 * l.long;
+                let radius = 0.5 * piece.body.tree.diameter(mid);
+                let bar = Piece::bar(0.5 * l.long, radius, law.crushes, law.springs, law.grip);
+                let limbs = l.limbs.longest();
+                let ease = l.mass.recip();
+                let turns =
+                    f64::from(12) / (l.mass * (l.long * l.long + f64::from(6) * radius * radius));
+                let own = u64::from(slot.index()) << 16 | (100. * mid) as u64 & 0xffff;
+                let mut v = Visitor {
+                    slot,
+                    origin: piece.origin,
+                    guest: Guest {
+                        name: Guest::TREE | own,
+                        at: DVec3::ZERO,
+                        turn: DQuat::IDENTITY,
+                        speed: DVec3::ZERO,
+                        spin: DVec3::ZERO,
+                        mobility: std::array::from_fn(|i| {
+                            let own = if i < 3 { ease } else { turns };
+                            std::array::from_fn(|j| if i == j { own } else { 0. })
+                        }),
+                        shapes: vec![bar],
+                        size: 0.5 * l.long + radius + limbs,
+                        got: [DVec3::ZERO; 2],
+                    },
+                    held: [DVec3::ZERO; 2],
+                    of: Some((slot, mid)),
+                };
+                self.follow(&mut v);
+                visitors.push(v);
+            }
+        }
+    }
+    /// Put a link that others see where it is now. If its tree broke meanwhile it may belong to
+    /// the other part.
+    fn follow(&self, v: &mut Visitor) {
+        let Some((slot, mid)) = v.of else { return };
+        let holds = |p: &Piece| (p.body.span()[0]..=p.body.span()[1]).contains(&mid);
+        let whole = self.pieces.get(slot).filter(|p| holds(p));
+        let own = whole.map(|p| (slot, p)).or_else(|| {
+            let name = self.pieces.get(slot)?.name;
+            self.pieces.iter().find(|p| p.1.name == name && holds(p.1))
+        });
+        let Some((slot, piece)) = own else { return };
+        let on = |l: &&Link| (l.from..=l.from + l.long).contains(&mid);
+        let Some(link) = piece.body.links.iter().find(on) else {
+            return;
+        };
+        let [at, speed] = piece.body.point(mid);
+        let shift = DVec3::from_array(piece.origin.relative_to(v.origin));
+        v.of = Some((slot, mid));
+        v.guest.at = at + shift;
+        v.guest.turn = link.turn;
+        (v.guest.speed, v.guest.spin) = if piece.asleep {
+            (DVec3::ZERO, DVec3::ZERO)
+        } else {
+            (speed, link.spin)
+        };
     }
 
     /// Wake a tree that a gust may bring down.
@@ -902,8 +1117,13 @@ impl Woods {
             });
             let mut near: BTreeSet<usize> = ends.collect();
             let piece = self.pieces.get(slot).expect("it is up");
+            let other =
+                |of: (Slot, f64)| self.pieces.get(of.0).is_some_and(|p| p.name != piece.name);
             near.extend((0..visitors.len()).filter(|&i| {
                 let v = &visitors[i];
+                if !v.of.is_none_or(other) {
+                    return false;
+                }
                 let from = DVec3::from_array(v.origin.relative_to(piece.origin)) + v.guest.at;
                 let reach = v.guest.size + v.guest.speed.length() * dt + 0.1;
                 piece.body.nears(from, reach)
@@ -979,8 +1199,11 @@ impl Woods {
             body.holds(h.hard).min(BENDS)
         };
         let finest = hit.iter().map(holds).fold(dt, f64::min);
+        // How hard others push each tree, N s.
+        let mut pushed: BTreeMap<Slot, f64> = BTreeMap::new();
         let parts = (dt / finest - 1e-6).ceil();
         for part in 1..=parts as usize {
+            let active_slots: BTreeSet<Slot> = hit.iter().map(|h| h.slot).collect();
             for Hit {
                 slot,
                 around,
@@ -999,6 +1222,14 @@ impl Woods {
                     Guest {
                         at: v.guest.at + shift(v),
                         shapes,
+                        // When both trees are stepping, the lower slot works out stem contact
+                        // for both; against a sleeper, this tree must solve stem contact itself.
+                        name: match v.of {
+                            Some((other, _)) if other < *slot && active_slots.contains(&other) => {
+                                v.guest.name | Guest::LIMBS
+                            }
+                            _ => v.guest.name,
+                        },
                         ..v.guest.clone()
                     }
                 };
@@ -1006,22 +1237,48 @@ impl Woods {
                 piece
                     .body
                     .once(dt / parts, around, &mut guests, &mut cables);
+                if self.meet.enabled {
+                    let owner = |i: usize| visitors[near[i]].of.map(|of| of.0);
+                    piece.mates = piece.body.touched(&guests).filter_map(owner).collect();
+                    piece.mates.sort_unstable();
+                    piece.mates.dedup();
+                }
+                let mut gives: Vec<(Slot, f64, [DVec3; 2])> = vec![];
                 for (&i, guest) in near.iter().zip(guests) {
                     let v = &mut visitors[i];
                     v.guest = Guest {
                         at: guest.at - shift(v),
+                        name: v.guest.name,
                         ..guest
                     };
+                    if let Some((other, mid)) = v.of {
+                        let got = std::mem::take(&mut v.guest.got);
+                        gives.push((other, mid, got));
+                    }
+                }
+                for (other, mid, got) in gives {
+                    *pushed.entry(other).or_default() += got[0].length();
+                    let mate = self.pieces.get_mut(other).filter(|p| !p.asleep);
+                    if let Some(mate) = mate {
+                        mate.body.give(mid, got);
+                    }
                 }
                 self.wound(ropes, cables);
             }
             for v in visitors.iter_mut() {
+                if v.of.is_some() {
+                    self.follow(v);
+                    continue;
+                }
                 for (held, got) in v.held.iter_mut().zip(v.guest.got) {
                     *held += dt / parts * got;
                 }
                 v.guest.drift(dt / parts);
             }
             self.tear(&mut hit, part as f64 * dt / parts, out);
+        }
+        if self.meet.enabled {
+            self.lean(&pushed, dt);
         }
         for (slot, ropes) in went {
             self.settle_after(slot, &ropes, dt, out);
@@ -1030,6 +1287,24 @@ impl Woods {
         for h in hit.into_iter().filter(|h| h.since < (1. - 1e-6) * dt) {
             self.settle_after(h.slot, &h.ropes, dt - h.since, out);
         }
+    }
+    /// Note how hard trees push each other. One that sleeps wakes under more than it slept
+    /// under.
+    fn lean(&mut self, pushed: &BTreeMap<Slot, f64>, dt: f64) {
+        let law = self.meet;
+        for &slot in &self.awake {
+            let push = pushed.get(&slot).map_or(0., |j| j / dt);
+            self.pieces.get_mut(slot).expect("it is up").bears = push;
+        }
+        let gravity = self.gravity;
+        let wakes = |(slot, j): (&Slot, &f64)| {
+            let piece = self.pieces.get(*slot).filter(|p| p.asleep)?;
+            let bears =
+                law.wake_weight * piece.body.mass() * gravity + (1. + law.wake_extra) * piece.bears;
+            (j / dt > bears).then_some(*slot)
+        };
+        let up: Vec<Slot> = pushed.iter().filter_map(wakes).collect();
+        up.into_iter().for_each(|slot| self.wake(slot));
     }
     /// Break what a body has bent too far in the step that has just ended, `now` into
     /// the turn. A stem that held on to the end of the turn would stop a fast body the
@@ -1120,7 +1395,7 @@ impl Woods {
             self.borne += piece.hand(out.land, &mut self.presses);
         }
         piece.carry(out.land, dt);
-        let held = taut || piece.body.is_touched();
+        let held = taut || piece.body.is_held();
         if piece.body.gives() {
             let place = piece.draw.next();
             piece.tears = piece.body.torn().unwrap_or(piece.tears);
@@ -1145,6 +1420,10 @@ impl Woods {
         piece.fill(out.land);
         let [low, high] = piece.body.span();
         let whole = low == 0. && high == piece.body.tree.height;
+        // As a stem it could not hold what leans on it.
+        let whole =
+            whole && (!self.meet.enabled || !self.pieces.iter().any(|p| p.1.mates.contains(&slot)));
+        let piece = self.pieces.get_mut(slot).expect("it is up");
         self.awake.remove(&slot);
         if whole && piece.body.is_sound() {
             let (name, stood) = (piece.name, piece.stood);

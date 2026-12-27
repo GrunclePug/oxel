@@ -443,6 +443,13 @@ pub struct Guest {
     pub got: [DVec3; 2],
 }
 impl Guest {
+    /// A piece of another tree has this in its name.
+    pub const TREE: u64 = 1 << 63;
+    /// And this where the other tree works out how the two stems meet, and only limbs are left.
+    pub const LIMBS: u64 = 1 << 62;
+    pub fn is_tree(&self) -> bool {
+        self.name & Self::TREE != 0
+    }
     pub fn speed(&self, point: DVec3) -> DVec3 {
         self.speed + self.spin.cross(point - self.at)
     }
