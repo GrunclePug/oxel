@@ -350,7 +350,7 @@
   24 crates/oxel-vehicle/src/build.rs
  149 crates/oxel-vehicle/src/fleet/buggy.rs
  163 crates/oxel-vehicle/src/fleet/motorcycle.rs
- 112 crates/oxel-vehicle/src/fleet/pickup.rs
+ 113 crates/oxel-vehicle/src/fleet/pickup.rs
  150 crates/oxel-vehicle/src/fleet/rally.rs
  145 crates/oxel-vehicle/src/fleet/sixwheeler.rs
   60 crates/oxel-vehicle/src/rigid/adhesion.rs

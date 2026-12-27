@@ -17,6 +17,7 @@ core asset water weather
 demo anim app asset character combat core inventory lifeskill nav npc physics quests render terrain water world
 divide ground soil
 drift ground systems vehicle
+engine-bake
 experimental
 ground burn coat hydro sea sky soil systems
 ground-render experimental ground hydro
