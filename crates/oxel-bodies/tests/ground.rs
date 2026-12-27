@@ -805,3 +805,51 @@ fn a_wet_body_dries_while_sleeping() {
         "wetness should decay while sleeping, got {wet:.3}"
     );
 }
+
+#[test]
+fn laying_floor_and_plates_does_not_wake_untouched_sleepers_or_stall_sleep() {
+    use oxel_ground::{Brush, Tool};
+    let sand = |[x, _]: [f64; 2]| Column {
+        height: if x >= 0.8 { 0.15 } else { -0.05 },
+        soil: [0., 0.8, 0., 0.],
+        moisture: 0.9,
+        water_level: (x < 0.8).then_some(0.),
+        ..Column::default()
+    };
+    let mut world = Domain::new_box(sand, [[-6., -6.], [6., 6.]]);
+    let bodies = Bodies::join(&mut world);
+    let stone = Solid::new(Shape::cuboid([0.25, 0.2, 0.25]), 2200.);
+    // Lay a sleeping stone on the bank of the same heightfield tile as the nearby shallow water.
+    let sleeper = bodies.lay(&mut world, stone, at(1.4, 0.35, 0.2), false);
+    // Register the sleeper on tick 1 without laying a heightfield tile yet.
+    world.step_empty(1. / 60., Location::ZERO);
+    assert!(bodies.rests(&world, sleeper));
+    // Drop a heavy crate 1.4 m away on the same heightfield tile in shallow water.
+    let crate_ = Solid::new(Shape::cuboid([0.5, 0.35, 0.5]), 700.);
+    let active = bodies.add(&mut world, crate_, at(0., 0.35, 0.));
+    for tick in 0..240 {
+        world.step_empty(1. / 60., Location::ZERO);
+        assert!(
+            bodies.rests(&world, sleeper),
+            "neighbour heightfield or plate must not wake untouched sleeper (tick {tick})"
+        );
+    }
+    assert!(
+        bodies.rests(&world, active),
+        "grounded crate in shallow water should sleep once settled: {:?}",
+        bodies.state(&world, active)
+    );
+    // Real excavation directly under the sleeper still wakes it.
+    let brush = Brush {
+        tool: Tool::Excavate,
+        radius: 0.6,
+        strength: 1.,
+        ..Brush::default()
+    };
+    world.brush(Location::new(1.4, 0.15, 0.2), brush, 0.4);
+    world.step_empty(1. / 60., Location::ZERO);
+    assert!(
+        !bodies.rests(&world, sleeper),
+        "excavating under sleeper must still wake it"
+    );
+}

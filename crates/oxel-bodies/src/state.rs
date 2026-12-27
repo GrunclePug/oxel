@@ -422,14 +422,40 @@ fn install(
         let slot = g.edit(&bodies.ports.bodies).enter(vec![body]);
         g.edit(&bodies.ports.pieces).set(slot, e.solid.pieces());
         let label = u128::from(slot.index());
-        if home.world.bodies[e.handle].user_data != label {
+        let old = home.world.bodies[e.handle].user_data as u32;
+        let groups = crate::guest::body_groups(
+            e.frail.as_ref().and_then(|f| f.rod.lane),
+            e.root().is_some(),
+            slot.index(),
+        );
+        let rebound = home.world.bodies[e.handle].user_data != label;
+        if rebound {
             home.world.bodies[e.handle].user_data = label;
+            home.floor.rebind(&mut home.world, old, slot.index());
         }
+        let colliders: Vec<_> = home.world.bodies[e.handle].colliders().to_vec();
+        for ch in colliders {
+            if home.world.colliders[ch].collision_groups() != groups {
+                home.world.colliders[ch].set_collision_groups(groups);
+            }
+        }
+        let private = crate::guest::private_ground(slot.index());
         if let Some(p) = &e.pit {
-            home.world.colliders[p.collider].user_data = floor::Part::Pit(slot.index()).data();
+            if rebound {
+                home.world.colliders[p.collider].user_data = floor::Part::Pit(slot.index()).data();
+            }
+            if home.world.colliders[p.collider].collision_groups() != private {
+                home.world.colliders[p.collider].set_collision_groups(private);
+            }
         }
         if let Some(p) = &e.plate {
-            home.world.colliders[p.collider].user_data = floor::Part::Plate(slot.index()).data();
+            if rebound {
+                home.world.colliders[p.collider].user_data =
+                    floor::Part::Plate(slot.index()).data();
+            }
+            if home.world.colliders[p.collider].collision_groups() != private {
+                home.world.colliders[p.collider].set_collision_groups(private);
+            }
         }
         if !asleep {
             world.hold(body.at);

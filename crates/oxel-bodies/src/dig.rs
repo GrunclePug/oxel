@@ -336,11 +336,12 @@ impl Pit {
         world: &mut engine::PhysicsWorld,
         land: &Land,
         origin: Location,
+        tol: f64,
     ) -> f64 {
         let middle = [0, 1].map(|k| 0.5 * (self.low[k] + self.high[k]));
         let rise = land.bed(cell(origin, middle[0], middle[1])) - origin.local[1] - self.bed;
         let lower = rise.min(0.);
-        if lower != self.lower {
+        if (lower - self.lower).abs() >= tol {
             let pit = &mut world.colliders[self.collider];
             let at = pit.translation() + engine::Vector::new(0., lower - self.lower, 0.);
             pit.set_translation(at);

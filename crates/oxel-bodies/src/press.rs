@@ -447,6 +447,11 @@ impl engine::PhysicsHooks for Holds<'_> {
     fn filter_contact_pair(&self, pair: &engine::PairFilterContext) -> Option<engine::SolverFlags> {
         let first = pair.rigid_body1.is_some();
         let body = &pair.bodies[pair.rigid_body1.or(pair.rigid_body2)?];
+        // A sleeping body is already watched by `Bubble::listen` for ground motion under it;
+        // laying a floor tile for a neighbour must not wake untouched sleepers on the same tile.
+        if body.is_sleeping() {
+            return None;
+        }
         let (index, hold) = (body.user_data as u32, self.of(body)?);
         let meets = match Part::of(
             pair.colliders[if first {

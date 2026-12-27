@@ -1027,6 +1027,15 @@ impl Yard {
                 } = born;
                 let slot = look.enter(vec![home.show(&entry, dt)]);
                 home.world.bodies[entry.handle].user_data = u128::from(slot.index());
+                let groups = crate::guest::body_groups(
+                    entry.frail.as_ref().and_then(|f| f.rod.lane),
+                    entry.root().is_some(),
+                    slot.index(),
+                );
+                let colliders: Vec<_> = home.world.bodies[entry.handle].colliders().to_vec();
+                for ch in colliders {
+                    home.world.colliders[ch].set_collision_groups(groups);
+                }
                 home.before.enter(entry.handle, slot);
                 let at = home.members.partition_point(|m| *m < slot);
                 home.members.insert(at, slot);

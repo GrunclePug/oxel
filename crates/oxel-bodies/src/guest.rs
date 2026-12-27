@@ -49,6 +49,30 @@ pub(crate) fn lane_groups(lane: u8, held: bool) -> engine::InteractionGroups {
     }
     engine::InteractionGroups::new(own, filter, engine::InteractionTestMode::And)
 }
+/// Private floor-lane bit for one body's seat plate and pit (`GROUP_7..=GROUP_30`),
+/// keeping a moving plate or pit from waking unrelated neighbours via broadphase overlap.
+pub(crate) fn slot_group(slot: u32) -> engine::Group {
+    engine::Group::from_bits_retain(1 << (6 + (slot % 24)))
+}
+/// Collision groups for a body in `slot`, combining its lane/floor membership with its private bit.
+pub(crate) fn body_groups(lane: Option<u8>, held: bool, slot: u32) -> engine::InteractionGroups {
+    let mut groups = match lane {
+        Some(lane) => lane_groups(lane, held),
+        None if held => HELD,
+        None => FREE,
+    };
+    groups.memberships |= slot_group(slot);
+    groups
+}
+/// Ground group for a body's private plate or pit collider.
+pub(crate) fn private_ground(slot: u32) -> engine::InteractionGroups {
+    floor_groups(slot_group(slot))
+}
+/// Ground group for a heightfield slab, filtering to only the slot lanes that have woken over it
+/// so updating the slab shape does not wake untouched sleepers on the same tile.
+pub(crate) fn floor_groups(who: engine::Group) -> engine::InteractionGroups {
+    engine::InteractionGroups::new(FLOOR, who, engine::InteractionTestMode::And)
+}
 /// How far ahead of a stand-in the engine looks for what it will hit in one of its
 /// steps, m. At 240 km/h it goes 28 cm in one, and twice that against another one.
 const AHEAD: f64 = 1.;

@@ -494,11 +494,25 @@ impl Bubble {
                         out.motion,
                     );
                 }
-                let gone = gone(entry, &mut self.world, self.origin, out.land);
+                let gone = gone(
+                    entry,
+                    &mut self.world,
+                    self.origin,
+                    out.land,
+                    0.1 * out.motion.touch,
+                );
                 Hold {
                     bounce,
                     gone,
-                    ..stand(entry, &mut self.world, slot, self.origin, out.land, dt)
+                    ..stand(
+                        entry,
+                        &mut self.world,
+                        slot,
+                        self.origin,
+                        out.land,
+                        dt,
+                        out.motion.touch,
+                    )
                 }
             };
             entry.fall = out
@@ -528,12 +542,15 @@ impl Bubble {
                 dt,
             );
             self.stirred |= swims || raft.is_some();
-            let [mut slow, mut long] = if raft.is_some() {
+            let floating = raft.is_some()
+                && !(entry.foot.seat.is_some()
+                    && entry.foot.bears > 0.5 * entry.weight.mass() * pull);
+            let [mut slow, mut long] = if floating {
                 [out.motion.water_sleep_speed, out.motion.water_sleep_time]
             } else {
                 [out.motion.sleep_speed, out.motion.sleep_time]
             };
-            if raft.is_some() {
+            if floating {
                 // Where it pulls less all swings take longer.
                 let longer = (GRAVITY / pull).sqrt();
                 (slow, long) = (slow / longer, long * longer);
@@ -570,7 +587,7 @@ impl Bubble {
                 breaks: None,
             });
         }
-        self.lay(entries, &awake, holds, out.land, dt);
+        self.lay(entries, &awake, holds, out.land, dt, 0.5 * out.motion.touch);
         let parts = (dt / STEP - 1e-9).ceil().max(1.);
         let h = dt / parts;
         self.world.integration_parameters.dt = h;
@@ -994,7 +1011,15 @@ impl Bubble {
         }
     }
     /// Ground under all that moves.
-    fn lay(&mut self, entries: &Entries, awake: &[Slot], holds: &[Hold], land: &mut Land, dt: f64) {
+    fn lay(
+        &mut self,
+        entries: &Entries,
+        awake: &[Slot],
+        holds: &[Hold],
+        land: &mut Land,
+        dt: f64,
+        tol: f64,
+    ) {
         for &slot in awake {
             let Some((mut low, mut high)) = self.extent(entries, slot, dt) else {
                 continue;
@@ -1007,11 +1032,12 @@ impl Bubble {
                 high = high.map(|x| x + THROWN);
             }
             let bare = breaks || !holds[slot.index() as usize].clear;
+            let who = crate::guest::slot_group(slot.index());
             for tile in
                 floor::tiles(self.origin, [low[0], low[2]], [high[0], high[2]]).filter(|_| bare)
             {
                 self.floor
-                    .lay(&mut self.world, self.origin, land, tile, low[1]);
+                    .lay(&mut self.world, self.origin, land, tile, (low[1], tol), who);
             }
             self.bounds = reach(reach(self.bounds, low), high);
         }
@@ -1417,6 +1443,7 @@ fn stand(
     origin: Location,
     land: &Land,
     dt: f64,
+    touch: f64,
 ) -> Hold {
     let mut hold = Hold {
         grip: entry.foot.grip,
@@ -1443,7 +1470,15 @@ fn stand(
         }
     }
     match &hold.seat {
-        Some(held) => entry.plate = Some(Plate::lay(entry.plate.take(), world, slot.index(), held)),
+        Some(held) => {
+            entry.plate = Some(Plate::lay(
+                entry.plate.take(),
+                world,
+                slot.index(),
+                held,
+                touch,
+            ))
+        }
         None => {
             if let Some(plate) = entry.plate.take() {
                 world.remove_collider(plate.collider);
@@ -1571,6 +1606,7 @@ fn gone(
     world: &mut engine::PhysicsWorld,
     origin: Location,
     land: &Land,
+    tol: f64,
 ) -> Option<Gone> {
     if let Some(dig) = &entry.dig {
         return Some(Gone {
@@ -1585,7 +1621,7 @@ fn gone(
         entry.pit = None;
         return None;
     }
-    let top = pit.follow(world, land, origin);
+    let top = pit.follow(world, land, origin, tol);
     Some(Gone {
         low: pit.low,
         high: pit.high,
