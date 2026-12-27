@@ -118,9 +118,11 @@ and metadata. [One simulated hour](../crates/oxel-server/README.md#return-after-
 at eight changed bands/s grew the file by 140.38 MB before reuse.
 
 **Play continues through a disk stall.** Number live frames at 20 Hz and
-durable commits independently. Hand one immutable snapshot at a time to
-the [save worker](../crates/oxel-server/src/save.rs) once a second. While it
-writes, merge further changes by band. Preserve the latest replacement or
+durable commits independently. In the proof, the host and each viewer use
+`WorldStore::memory` for live roots. Repair a gap from this tree even when
+the last disk save is several seconds old. Hand one immutable snapshot at a
+time to the [save worker](../crates/oxel-server/src/save.rs) once a second.
+While it writes, merge further changes by band. Preserve the latest replacement or
 reset and the net signed source amounts, including both sides of a transfer.
 Retire only the acknowledged prefix. Under pressure release old replay frames
 and unpinned history first. Never discard the current dirty state.
@@ -130,14 +132,14 @@ bands of 512 B, or 65,536 B of pending values. At most one frozen batch
 can hold another 65,536 B, plus keys, source totals and allocator overhead.
 The bound grows with the distinct places touched, even in an infinite world.
 Send reliable `SaveLag(age_ms: u32)` above five seconds, then zero on
-recovery. Keep driving
-and digging. Only confirm purchases and account transfers after durable
-acknowledgement. Drain on a clean stop. A power cut loses everything since
-the last successful sync, possibly the entire stall. Reopen the last verified
-root, change epoch and rejoin by stable identity.
+recovery. Keep driving and digging. Only confirm purchases and account
+transfers after durable acknowledgement. Drain on a clean stop. A power cut
+loses everything since the last successful sync, possibly the entire stall.
+Reopen the last verified root, change epoch and rejoin by stable identity.
 
-Save identities, entities, joints, clock, allocator and game schema with
-the root. Sync the manifest last and retain its predecessor. Preserve
+Save [entities and active ground](../crates/oxel-server/README.md#what-an-exact-restart-needs),
+identities, joints, clock, allocator and game schema with the root.
+Sync the manifest last and retain its predecessor. Preserve
 unknown minor fields and migrate major changes into a new generation.
 Refuse incompatible generators and clients.
 
@@ -173,9 +175,10 @@ space, rate-limit logs and disconnect repeat offenders.
 **Transport.** The [local transport](../crates/oxel-net/src/transport.rs)
 uses Quinn. The proof pins a fresh certificate and checks a test ticket
 before handing out a seat. A production issuer supplies expiry, audience
-and identity. Only loopback addresses are enabled in the rig. Quinn offers congestion control,
-datagrams and independent reliable streams. Prefer renet2 if browsers are
-required at launch. The Rust entries offer MIT or Apache-2.0.
+and identity. Only loopback addresses are enabled in the rig. Quinn offers
+congestion control, datagrams and independent reliable streams. Prefer
+renet2 if browsers are required at launch. The Rust entries offer MIT or
+Apache-2.0.
 
 | Project | Release checked | Bevy | Browser path |
 | --- | --- | --- | --- |
@@ -214,9 +217,12 @@ owner so a dig never depends on two databases committing together.
 
 **Integration by file** (paths relative to each crate's src directory)
 
-- Ground `domain.rs`, `tick.rs`, `atlas.rs` and `archive.rs` need guest rigs
-  at ranks 20/110, many foci and persistent differences. The pickup save
-  currently panics. Vehicle needs a full rig checkpoint. Bodies owns joints.
+- Ground `domain.rs` already accepts guest rigs through `step_among`.
+  The [eight-driver test](../crates/oxel-server/README.md#eight-drivers)
+  misses the deadline even before publication. Profile guest contact at
+  rank 25 in `tick.rs`. Extend `atlas.rs` beyond one driver and observer.
+  The ground and pickup save hooks panic. Add active state to `archive.rs`.
+  Vehicle needs a full rig checkpoint. Bodies owns joints.
 - Ground `workers.rs` must budget its process pools across worlds. Keep
   `domain.rs` and `imprint.rs` atomic IDs and systems `graph.rs` names local.
   Allocate persistent IDs per world. Systems `clock.rs` needs bounded per-seat
