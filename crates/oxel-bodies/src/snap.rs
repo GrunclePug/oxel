@@ -225,7 +225,7 @@ pub(crate) fn share(
     (ties, strung): (&mut Store<Tie>, &[Slot]),
     (entries, world): (&Entries, &engine::PhysicsWorld),
     moves: impl Fn(Slot) -> Option<(Six, Six)>,
-    h: f64,
+    [h, touch]: [f64; 2],
     loads: &mut Vec<(Slot, Load)>,
 ) {
     loads.clear();
@@ -274,7 +274,14 @@ pub(crate) fn share(
         let points: Vec<Vec3> = (own.iter())
             .map(|(tie, ends)| place(ties, *tie, usize::from(ends[1] == slot)))
             .collect();
-        let pulls = through(entry, world, (&was, &took, h), &points, loads, slot);
+        let pulls = through(
+            entry,
+            world,
+            (&was, &took, [h, touch]),
+            &points,
+            loads,
+            slot,
+        );
         let turn = world.bodies[entry.handle].rotation().to_array();
         let pace =
             (entry.frail.as_ref()).map_or(f64::INFINITY, |f| f.rod.swings(f.rod.length(), false));
@@ -308,7 +315,7 @@ pub(crate) fn share(
 fn through(
     entry: &Entry,
     world: &engine::PhysicsWorld,
-    (was, took, h): (&Six, &Six, f64),
+    (was, took, [h, touch]): (&Six, &Six, [f64; 2]),
     points: &[Vec3],
     loads: &[(Slot, Load)],
     slot: Slot,
@@ -329,6 +336,7 @@ fn through(
     crate::bubble::touches(
         world,
         body,
+        touch,
         |_| true,
         |touch| {
             let force = scale(touch.impulse, 1. / h);

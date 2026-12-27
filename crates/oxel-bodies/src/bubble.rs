@@ -655,7 +655,13 @@ impl Bubble {
                 Some((acts[i].was, acts[i].took))
             };
             let all = (&*entries, &self.world);
-            snap::share((&mut *ties, &strung), all, moves, h, &mut pulls);
+            snap::share(
+                (&mut *ties, &strung),
+                all,
+                moves,
+                [h, out.motion.touch],
+                &mut pulls,
+            );
             for act in &mut acts {
                 let entry = entries
                     .get_mut(act.slot)
