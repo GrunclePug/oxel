@@ -680,6 +680,7 @@ impl Desk {
             },
             look: [self.camera.yaw, self.camera.pitch],
             own_eyes: self.own_eyes(),
+            lean: self.lean(),
             held: held.filter(|key| self.craft.keys.contains(key)).collect(),
             tapped: Keys::default(),
         }

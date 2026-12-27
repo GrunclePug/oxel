@@ -199,7 +199,11 @@ impl Craft for Launch {
         let orders = helm.map_or_else(Orders::default, |h| Orders {
             row: [h.held.has(Key::J), h.held.has(Key::K)],
             stand: h.held.has(Key::I),
-            side: f64::from(h.held.has(Key::U)) - f64::from(h.held.has(Key::O)),
+            side: if h.held.has(Key::U) || h.held.has(Key::O) {
+                f64::from(h.held.has(Key::U)) - f64::from(h.held.has(Key::O))
+            } else {
+                h.lean
+            },
             right: h.held.has(Key::B),
         });
         self.with.boat.crew(orders);
@@ -212,7 +216,12 @@ impl Craft for Launch {
             };
             return;
         };
-        (c.throttle, c.wheel) = (helm.controls.throttle, helm.controls.steer);
+        c.throttle = helm.controls.throttle;
+        c.wheel = if helm.lean == 0. {
+            helm.controls.steer
+        } else {
+            0.
+        };
         if helm.controls.brake {
             c.throttle = if way.abs() > 0.4 {
                 (-0.6 * way).clamp(-1., 1.)

@@ -84,6 +84,19 @@ fn the_port_blade_cannot_pull_on_a_dry_bank() {
 }
 
 #[test]
+fn a_lean_on_the_stick_leaves_the_tiller_alone() {
+    let mut craft = launch();
+    let mut helm = Helm::default();
+    helm.controls.steer = 0.6;
+    helm.lean = 0.6;
+    craft.steer(Some(&helm), DT);
+    assert_eq!(craft.with.boat.controls.wheel, 0.);
+    helm.lean = 0.;
+    craft.steer(Some(&helm), DT);
+    assert_eq!(craft.with.boat.controls.wheel, 0.6);
+}
+
+#[test]
 fn a_tiller_turns_the_single_screw_under_power() {
     let mut craft = launch();
     assert_eq!(craft.with.boat.vessel.drives.len(), 1);

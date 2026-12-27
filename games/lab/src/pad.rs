@@ -20,6 +20,8 @@ use Does::{Farther, Key as K, Nearer, Zooms};
 
 struct Layout {
     throttle: Throttle,
+    /// At idle the steering stick can move the driver across the craft.
+    shift: Option<[Key; 2]>,
     /// The first line of a button that the craft has a use for counts.
     buttons: &'static [(Button, Does)],
 }
@@ -36,6 +38,7 @@ const ALWAYS: &[(Button, Does)] = &[
 ];
 /// Whatever has a throttle, also crafts that are not made yet.
 const DRIVE: Layout = Layout {
+    shift: None,
     throttle: Throttle::Triggers,
     buttons: &[
         (Button::South, K(Key::Space)),
@@ -49,8 +52,23 @@ const DRIVE: Layout = Layout {
         (Button::DPadRight, K(Key::T)),
     ],
 };
+/// Both oars can be pulled together while the thumbs work the sticks.
+const SKIFF: Layout = Layout {
+    throttle: Throttle::Triggers,
+    shift: Some([Key::U, Key::O]),
+    buttons: &[
+        (Button::LeftTrigger, K(Key::J)),
+        (Button::RightTrigger, K(Key::K)),
+        (Button::West, K(Key::I)),
+        (Button::East, K(Key::B)),
+        (Button::South, K(Key::Space)),
+        (Button::DPadUp, K(Key::Q)),
+        (Button::DPadDown, K(Key::Z)),
+    ],
+};
 /// On foot, and with the hands against a crate.
 const FOOT: Layout = Layout {
+    shift: None,
     throttle: Throttle::LeftStick,
     buttons: &[
         (Button::South, K(Key::Space)),
@@ -63,6 +81,7 @@ const FOOT: Layout = Layout {
     ],
 };
 const BENCH: Layout = Layout {
+    shift: None,
     throttle: Throttle::Triggers,
     buttons: &[
         (Button::South, K(Key::Space)),
@@ -74,6 +93,7 @@ const BENCH: Layout = Layout {
 /// It has more keys than a pad has buttons. The ramp, the tanks and "engines off" stay on the
 /// keyboard.
 const SHIP: Layout = Layout {
+    shift: None,
     throttle: Throttle::LeftStick,
     buttons: &[
         (Button::RightTrigger2, K(Key::Space)),
@@ -91,6 +111,7 @@ const SHIP: Layout = Layout {
 };
 /// In front of an experiment.
 const HALL: Layout = Layout {
+    shift: None,
     throttle: Throttle::None,
     buttons: &[
         (Button::South, K(Key::Space)),
@@ -102,6 +123,7 @@ fn layout(card: &Card) -> &'static Layout {
     match card.key {
         "person" | "crate" => &FOOT,
         "lander" | "rocket" | "orbiter" => &SHIP,
+        "skiff" => &SKIFF,
         "exhibit" => &HALL,
         _ if card.bench => &BENCH,
         _ => &DRIVE,
@@ -151,6 +173,14 @@ impl Layout {
         self.lines(card).find(|l| l.0 == button).map(|l| l.1)
     }
     fn button(&self, card: &Card, does: Does) -> Option<&'static str> {
+        if let Some([left, right]) = self.shift {
+            if does == K(left) {
+                return Some("Left stick left at idle");
+            }
+            if does == K(right) {
+                return Some("Left stick right at idle");
+            }
+        }
         if does == K(Key::B) && rear_brake(card) {
             return Some("B + A");
         }
@@ -168,6 +198,7 @@ pub fn help(card: &Card, keys: &[(&'static str, &'static str)]) -> Vec<(String, 
         ("W S", Throttle::Triggers) => Some("Right trigger, left trigger"),
         ("W S", Throttle::LeftStick) => Some("Left stick up, down"),
         ("A D", Throttle::None) => Some("D-pad left, right"),
+        ("A D", _) if layout.shift.is_some() => Some("Left stick under power"),
         ("A D", _) => Some("Left stick"),
         ("Shift", _) => layout.button(card, K(Key::ShiftLeft)),
         _ => layout.button(card, K(Key::from_name(key)?)),
@@ -281,6 +312,21 @@ impl Pads {
 }
 
 impl Desk {
+    /// A/D keeps its usual meaning. With either trigger down the stick
+    /// steers the motor too. The swimmer still gets both movement axes.
+    pub fn lean(&self) -> f64 {
+        let c = &self.control;
+        if layout(self.craft).shift.is_some()
+            && self.pads.drives()
+            && c.throttle == 0.
+            && self.axes(false).steer == 0.
+        {
+            c.steer
+        } else {
+            0.
+        }
+    }
+
     pub fn feel(&mut self) {
         let like = &self.comfort.gamepad;
         if !like.enabled {

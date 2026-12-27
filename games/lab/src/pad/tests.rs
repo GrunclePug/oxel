@@ -430,6 +430,44 @@ fn a_trigger_is_a_button_where_a_craft_wants_one() {
     }
 }
 #[test]
+fn shoulders_row_and_the_stick_shifts_weight_until_a_trigger_steers() {
+    let mut rig = Rig::truck();
+    let card = Card::find("skiff").unwrap();
+    rig.desk().craft = card;
+    let desk = rig.desk();
+    let mut drive = |events: &[What]| {
+        for &what in events {
+            desk.pads.queue(Event { pad: 0, what });
+        }
+        desk.feel();
+        desk.sticks(FRAME);
+        desk.helm()
+    };
+    let h = drive(&[Comes, Down(Button::LeftTrigger), Down(Button::RightTrigger)]);
+    assert!(h.held.has(Key::J) && h.held.has(Key::K));
+    let h = drive(&[
+        Up(Button::LeftTrigger),
+        Moves(Axis::LeftX, -1.),
+        Down(Button::West),
+    ]);
+    assert!(!h.held.has(Key::J) && h.held.has(Key::K));
+    assert!(h.lean > 0. && h.held.has(Key::I));
+    let h = drive(&[Moves(Axis::LeftX, 1.), Up(Button::West), Down(Button::East)]);
+    assert!(h.lean < 0. && h.held.has(Key::B) && !h.controls.handbrake);
+    let h = drive(&[Moves(GAS, 1.), Up(Button::East)]);
+    assert!(h.controls.steer < 0. && h.controls.throttle > 0.);
+    assert!(h.lean == 0. && !h.held.has(Key::B));
+    let labels = help(card, card.help);
+    assert!(labels.iter().any(|(_, keys)| keys == "LB    RB"));
+    assert!(
+        labels
+            .iter()
+            .any(|(_, keys)| keys.contains("Left stick left at idle"))
+    );
+    assert!(labels.iter().any(|(_, keys)| keys == "D-pad up, down"));
+}
+
+#[test]
 fn every_key_of_a_craft_is_on_the_pad_or_known_to_be_missing() {
     let left = [Key::Y, Key::L, Key::Backspace];
     for card in FLEET.iter().chain([&exhibit::CARD]) {

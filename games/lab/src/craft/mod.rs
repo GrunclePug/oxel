@@ -313,6 +313,8 @@ pub struct Helm {
     pub look: [f64; 2],
     /// They look out of the eyes of the person they are.
     pub own_eyes: bool,
+    /// How far the stick shifts weight to port. Swimmers still use both axes.
+    pub lean: f64,
     /// Those keys of the card that are down.
     pub held: Keys,
     /// Those that went down since the last tick, also when they are up again.
