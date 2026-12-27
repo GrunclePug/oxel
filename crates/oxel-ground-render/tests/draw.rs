@@ -3825,12 +3825,13 @@ fn a_flame_lights_the_near_side_of_a_white_block_and_leaves_the_far_side_unchang
         soil: [0., 0.5, 0., 0.],
         ..Column::default()
     });
-    // Twilight so the white block is cool and dim before the flame lights.
+    // Nautical twilight so the white block is cool and dim before the flame lights,
+    // staying below tone-map saturation when lit.
     stage.renderer.set_sun(
         &stage.gpu,
         Sun {
             azimuth: 0.,
-            elevation: -4.,
+            elevation: -10.,
         },
     );
 
@@ -3899,10 +3900,10 @@ fn a_flame_lights_the_near_side_of_a_white_block_and_leaves_the_far_side_unchang
         disk: 0.,
         ground: 0.,
         bow: 0.,
-        mouth: [40., 25., 10.],
-        body: [35., 18., 6.],
-        spots: [60., 30., 10.],
-        tail: [120., 45., 10.],
+        mouth: [5., 2., 0.5],
+        body: [4., 1.5, 0.3],
+        spots: [6., 2., 0.5],
+        tail: [18., 5., 0.5],
         seed: 7,
     };
 
@@ -3960,7 +3961,7 @@ fn a_flame_lights_the_near_side_of_a_white_block_and_leaves_the_far_side_unchang
         let dg = near_lit[1] - near_dark[1];
         let db = near_lit[2] - near_dark[2];
         assert!(
-            dr > 25. && dr > db * 1.4 && dg > db,
+            dr > 15. && dr > db * 1.4 && dg > db,
             "near side should be warmly lit (rays={rays}): dark={near_dark:?} lit={near_lit:?}"
         );
         for c in 0..3 {

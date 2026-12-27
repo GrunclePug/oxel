@@ -62,12 +62,13 @@ struct FlameGround {
     top:f32,
 }
 fn flame_ground(e:FlameEdge, at:vec3f, way:vec3f, ground:f32)->FlameGround {
-    // A sheet takes in more air for each metre than a jet.
-    let spreads=select(0.,(e.length-ground)/1.5,ground>0.&&ground<e.length);
+    // A sheet takes in more air for each metre than a jet; beyond this radius it has
+    // cooled into glowing dust and steam.
+    let spreads=select(0.,(e.length-ground)*0.48,ground>0.&&ground<e.length);
     let half=max(flame_opens(e,ground)*flame_mixes(clamp(ground/e.length,0.,1.)),1e-2);
     // Ground is level, however the jet leans.
     let up=select(-way,vec3f(0.,1.,0.),way.y<-0.5);
-    return FlameGround(at+way*ground,up,half,spreads,1.25*(spreads+half),1.2*half+0.36*spreads);
+    return FlameGround(at+way*ground,up,half,spreads,1.55*(spreads+half),1.3*half+0.44*spreads);
 }
 @vertex fn flame_vs(@builtin(vertex_index) i:u32, @location(0) at:vec4f, @location(1) way:vec4f,
     @location(2) form:vec4f, @location(3) body:vec4f, @location(4) spots:vec4f, @location(5) tail:vec4f, @location(6) mouth:vec4f)->FlameOut {
@@ -282,17 +283,34 @@ fn flame_jet(f:FlameOut, edge:FlameEdge, ground:FlameGround, flow:FlameFlow, ray
     }
     return sum*transmission(ray*t0);
 }
-/// How thick the sheet is at `r` from its middle, by how much it has left the ground, and
-/// over what nothing of it gets. As much gas as comes down passes each ring. It takes in
-/// air from above, and curls up where it slows down.
+/// How thick the sheet is at `r` from its middle, by how much it curls up off the ground,
+/// and the ceiling over which nothing of it rises. Near the impact point it runs flat and
+/// thin along the plate; farther out it slows, thickens, and rolls up into a turbulent rim.
 fn flame_height(g:FlameGround, r:f32)->vec3f {
     let gone=max(r-g.half,0.);
-    let thick=0.5*g.half*g.half/max(r,g.half)+0.09*gone;
-    let lifts=0.05*g.spreads*smoothstep(0.4,1.1,gone/g.spreads);
-    return vec3f(thick,lifts,1.5*lifts+3.*thick);
+    let share=gone/max(g.spreads,1e-3);
+    let thick=0.35*g.half*g.half/max(r,g.half)+0.095*gone+0.06*g.spreads*smoothstep(0.35,0.95,share);
+    let lifts=0.11*g.spreads*smoothstep(0.38,1.05,share)*smoothstep(0.38,1.05,share);
+    return vec3f(thick,lifts,2.0*lifts+3.0*thick);
 }
-/// W/(m² sr) of what the ground turns outwards. That runs on along it as a thin sheet and
-/// burns there in tongues.
+/// 3D Cartesian billows advected radially outward along `dir` and curled upward across the
+/// two crossfading flow layers, avoiding polar spoke stretching.
+fn flame_sheet_billow(flow:FlameFlow, u:vec3f, dir:vec2f, scale:f32, speed:f32, lift:f32, off:vec3f)->f32 {
+    let inv=1./max(scale,0.15);
+    let vel=vec3f(dir*speed,lift);
+    let a=(u-vel*flow.first.w)*inv+flow.first.xyz+off;
+    let b=(u-vel*flow.second.w)*inv+flow.second.xyz+off;
+    return dot(
+        flow.shares,
+        vec2f(
+            textureSampleLevel(noise_volume,pack_sampler,a*(1./32.),0.).w,
+            textureSampleLevel(noise_volume,pack_sampler,b*(1./32.),0.).w,
+        ),
+    );
+}
+/// W/(m² sr) of what the ground turns outwards: a thin, nearly transparent blue-white
+/// supersonic wall jet near the core that breaks into multi-scale 3D turbulent billows,
+/// curls upward at its slowing rim, and dissolves into the pad dust cloud.
 fn flame_sheet(f:FlameOut, g:FlameGround, flow:FlameFlow, ray:vec3f, uv:vec2f, solid:f32, jitter:f32)->vec3f {
     let start=frame.eye.xyz-g.hit;
     let h0=dot(start,g.up);
@@ -327,21 +345,25 @@ fn flame_sheet(f:FlameOut, g:FlameGround, flow:FlameFlow, ray:vec3f, uv:vec2f, s
     t0=enters;
     t1=leaves;
     if t1<=t0 { return vec3f(0.); }
-    // More of them where a ray crosses more tongues.
-    let steps=i32(clamp((t1-t0)*sqrt(a)/(0.055*(g.spreads+g.half)),18.,44.));
+    // Enough steps to resolve the curling 3D billows without banding.
+    let steps=i32(clamp((t1-t0)/(0.045*(g.spreads+g.half)),20.,44.));
     let dt=(t1-t0)/f32(steps);
-    let strides=dt*sqrt(a);
     let sides=flame_sides(-g.up);
     let w0=(frame.view_proj*vec4f(frame.eye.xyz,1.)).w;
     let dw=(frame.view_proj*vec4f(ray,0.)).w;
-    // Where the jet is stopped it is as hot as in the engine. A jet that has burned by
-    // then has less of that.
+    // Where the jet strikes the plate it stays as hot and blue-white as in the core.
     let gone=f.body.w/f.form.x;
-    let struck=(f.body.rgb+0.6*f.spots.rgb+f.mouth.rgb*(0.5*exp(-f.body.w/(3.*max(f.at.w,f.way.w)))))
-        *(1.-smoothstep(0.3,0.9,gone))/f.way.w;
+    let fresh=1.-smoothstep(0.35,0.92,gone);
+    let struck=(f.body.rgb+0.55*f.spots.rgb+f.mouth.rgb*(0.45*exp(-f.body.w/(3.*max(f.at.w,f.way.w)))))
+        *fresh/f.way.w;
+    let turb=max(frame.picture.flames_turbulence,0.);
+    // Three widely separated 3D billow scales (large rolling lobes, medium swirls, fine wisps).
+    let scale_big=max(0.42*g.spreads,1.1*g.half);
+    let scale_mid=max(0.16*g.spreads,0.45*g.half);
+    let scale_fine=max(0.06*g.spreads,0.2*g.half);
+    let seed_off=32.*fract(f.spots.w*vec3f(3.7,5.3,9.1));
     var sum=vec3f(0.);
     var clear=1.;
-    // Soot hides the tongues behind those in front.
     var through=1.;
     for(var i=0;i<steps;i++) {
         let t=t0+dt*(f32(i)+0.15+0.7*jitter);
@@ -350,40 +372,61 @@ fn flame_sheet(f:FlameOut, g:FlameGround, flow:FlameFlow, ray:vec3f, uv:vec2f, s
         let q=q0+dq*t;
         let r=max(length3(q),1e-3);
         let high=max(h0+dh*t,0.);
-        let share=max(r-g.half,0.)/g.spreads;
+        let share=max(r-g.half,0.)/max(g.spreads,1e-3);
         let height=flame_height(g,r);
         let thick=height.x;
         let lifts=height.y;
         if r>g.rim || high>height.z { continue; }
-        // Eddies are drawn out into tongues that all lead away from the middle, wider and
-        // longer the farther they are. They roll, so the upper ones lag behind.
-        let gets=log(1.+r/g.half);
-        var to=(q*sides)/r;
-        // Their paths wind.
-        let winds=0.14*sin(3.1*gets+6.283*f.spots.w+3.*to.x)+0.07*sin(7.3*gets+5.*to.y);
-        to=vec2f(to.x-winds*to.y,to.y+winds*to.x);
-        let along=3.2*gets-0.4*high/thick;
-        let coarse=flame_eddies(flow,vec3f(to*6.,along));
-        let fine=flame_eddies(flow,vec3f(to*15.+7.+0.5*coarse,2.1*along+11.));
-        // Steps that are longer than an eddy would only find grain in it.
-        let sharp=r/strides;
-        let tongue=(0.75*coarse*min(1.,0.15*sharp)+0.5*fine*min(1.,0.06*sharp))*smoothstep(0.5,2.,r/g.half)*max(frame.picture.flames_turbulence,0.);
-        // A tongue gets farther than the gaps beside it, is higher and burns brighter.
-        let y=share/(1.+clamp(0.22*tongue,-0.45,0.25));
-        let x=gone+(1.-gone)*y;
-        let h=(high-lifts*(1.+0.5*tongue))/(thick*clamp(1.+0.35*tongue,0.4,1.7));
-        let layer=max(0.,exp(-h*h*select(1.,0.3,h<0.))-0.045)*(1.-smoothstep(0.75,1.,high/g.top));
-        let burns=(smoothstep(0.02,0.3,x)*(1.-smoothstep(0.55,1.,x))+smoothstep(0.25,0.7,x)*(1.-smoothstep(0.7,1.,x)))
-            *mix(1.,0.12+1.9*pow(smoothstep(-1.,1.5,tongue),2.),smoothstep(0.05,0.5,share))*2./(1.+4.*y);
-        // It cools on its way and on its top, and green goes first.
-        let ember=mix(vec3f(1.),vec3f(1.,0.55,0.3),clamp(smoothstep(0.15,0.9,y)+0.25*h-0.3*tongue,0.,1.));
-        let ring=(r/g.half-0.7)/0.65;
-        let core=exp(-ring*ring*select(1.,0.25,ring<0.))*exp(-2.*high*high/(g.half*g.half));
-        // The soot of a step also hides what is behind it in the same step.
-        let soot=max(layer*(1.-smoothstep(0.7,1.,y))*0.8/thick,1e-4);
+        let planar=q*sides;
+        let dir=planar/r;
+        let u=vec3f(planar,high);
+        // Outward wall-jet flow slows with radius and rolls upward as the rim curls.
+        let slow=1./(1.+1.1*share);
+        let adv_speed=0.7*g.spreads*slow;
+        let adv_lift=0.35*lifts;
+        let big=flame_sheet_billow(flow,u,dir,scale_big,adv_speed,adv_lift,seed_off);
+        let warp=u+vec3f(dir*(0.22*scale_big*big),0.15*scale_big*big);
+        let mid=flame_sheet_billow(flow,warp,dir,scale_mid,1.25*adv_speed,1.3*adv_lift,seed_off+vec3f(7.1,13.3,5.9));
+        let fine_w=min(1.,0.35*scale_fine/max(dt,1e-3));
+        let fine=flame_sheet_billow(flow,warp,dir,scale_fine,1.5*adv_speed,1.5*adv_lift,seed_off+vec3f(17.3,3.7,11.9))*fine_w;
+        let billow=(0.62*big+0.34*mid+0.18*fine)*smoothstep(0.35,1.8,r/g.half)*turb;
+        // Large billows carve deep bays and unequal rolling lobes around the outer rim,
+        // fading strictly to zero before the radial and vertical march bounds.
+        let y=share/clamp(1.+0.48*big*turb+0.20*mid*turb,0.42,1.55);
+        let rim_fade=(1.-smoothstep(0.32,0.96,y))*(1.-smoothstep(0.80*g.rim,0.98*g.rim,r));
+        if rim_fade<=1e-3 { continue; }
+        let curl_lift=lifts*clamp(1.+0.55*big*turb+0.22*mid*turb,0.2,1.85);
+        let local_thick=thick*clamp(1.+0.42*billow,0.45,1.8);
+        let h=(high-curl_lift)/max(local_thick,1e-2);
+        let cap=min(height.z,g.top);
+        let layer=max(0.,exp(-h*h*select(1.,0.35,h<0.))-0.03)*(1.-smoothstep(0.70*cap,0.98*cap,high));
+        if layer<=1e-3 { continue; }
+        // Clean blue-white impingement core & thin supersonic wall jet hugging the plate.
+        let cr=(r/g.half-0.85)/0.75;
+        let core_ring=exp(-cr*cr*select(1.,0.25,r<0.85*g.half));
+        let sr=(r/g.half-2.0)/0.55;
+        let shock_ring=0.45*exp(-sr*sr);
+        let core_h=exp(-2.2*high*high/max(g.half*g.half,0.04));
+        let wall_blue=(1.-smoothstep(0.08,0.78,y))*exp(-1.35*max(high,0.)/max(local_thick,0.05))
+            *(0.55+0.45*smoothstep(-0.6,0.9,mid))*fresh;
+        let blue_glow=struck*(core_ring*core_h+shock_ring*core_h+0.55*wall_blue);
+        // Warm orange-amber belongs only to the turbulent folding outer rim and hot
+        // entrained dust/steam, swallowed softly where pad dust thickens.
+        let outer_zone=smoothstep(0.28,0.72,y)*rim_fade;
+        let pb=smoothstep(-0.55,1.25,billow);
+        let puff=0.14+1.65*pb*pb;
+        let dust_veil=smoothstep(0.10,0.68,clear);
+        let ember=mix(
+            vec3f(1.,0.80,0.55),
+            vec3f(1.,0.40,0.14),
+            clamp(smoothstep(0.25,0.9,y)+0.22*max(h,0.)-0.2*mid,0.,1.),
+        );
+        let warm_glow=f.tail.rgb*ember*(outer_zone*layer*puff*dust_veil/(2.6*f.way.w));
+        // Clean blue core is nearly transparent; soot/dust opacity rises only in the curling rim.
+        let soot=max(layer*(0.05+0.36*outer_zone*rim_fade)/max(local_thick,0.05),1e-4);
         let passes=exp(-dt*soot);
         let within=(1.-passes)/soot;
-        sum+=(f.tail.rgb*ember*(burns*layer*smoothstep(0.5,1.5,r/g.half)/(1.5*f.way.w))+struck*core)*(within*clear*through);
+        sum+=(blue_glow+warm_glow)*(within*clear*through);
         through*=passes;
     }
     return sum*transmission(ray*t0);

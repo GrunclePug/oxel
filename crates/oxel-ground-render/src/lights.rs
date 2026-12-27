@@ -19,7 +19,7 @@ const MAX_REACH: f32 = 1e3;
 /// Radians from which a plume fans out into a vacuum instead of a collimated jet.
 const FAN_RAD: f32 = 0.25;
 /// Pad-fire radius per metre of remaining flame length, matching `flames.wgsl`.
-const SPREAD_PER_M: f32 = 2. / (1. + 2.);
+const SPREAD_PER_M: f32 = 0.5;
 /// Eddy renewals per second, matching `FLAME_RENEWS` in `flames.wgsl`.
 const RENEWS_HZ: f32 = 1. + 2.;
 /// Effective radiating width multiplier of the turbulent afterburning shear mantle.
@@ -194,7 +194,7 @@ fn from_flame_with_sheet(f: &Flame, time: f32, look: &flames::Look) -> Option<(L
         TAIL_JET_WIDTH * f.width * jet_len
     };
     let a_sheet = if has_ground {
-        0.5 * PI * spreads * spreads
+        (0.5 + 0.25) * PI * spreads * spreads
     } else {
         0.
     };
