@@ -2716,6 +2716,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxel-net"
+version = "0.164.2"
+
+[[package]]
 name = "oxel-npc"
 version = "0.164.2"
 dependencies = [
