@@ -2331,6 +2331,72 @@ pub(crate) mod tests {
         );
     }
 
+    /// Both hands stay glued to the long ring spanner throughout a heavy flange pull.
+    #[test]
+    fn on_flange_both_hands_stay_on_the_long_spanner() {
+        let map = crate::maps::find("hall").unwrap();
+        let flange = Card::find("flange").unwrap();
+        let mut field = Field::new(map, map.site(Some("flange")).unwrap(), 42, Some(flange));
+        // Switch from open spanner to long ring spanner (Q), then pull hard (Shift + throttle -1).
+        let Command::Orders(mut o) = orders(false) else {
+            unreachable!()
+        };
+        o.helm.held = Keys::from_iter([egui::Key::Q]);
+        field.command(vec![Command::Orders(o)]);
+        assert!(field.step(DT));
+        o.helm.held = Keys::from_iter([egui::Key::ShiftLeft]);
+        o.helm.controls.throttle = -1.;
+        field.command(vec![Command::Orders(o)]);
+        let mut both_ticks = 0usize;
+        let mut checked = 0usize;
+        for tick in 0..100 {
+            assert!(field.step(DT));
+            let state = field.state();
+            let worker = state
+                .crafts
+                .iter()
+                .find(|c| c.card.is_person())
+                .expect("person at flange");
+            let shown = worker.person.expect("person pose");
+            let bench_worker = field.crafts[field.helm]
+                .1
+                .bench_worker(&field.world)
+                .expect("worker pose");
+            if bench_worker.hands[0].is_some() && bench_worker.hands[1].is_some() {
+                both_ticks += 1;
+            } else {
+                both_ticks = 0;
+                continue;
+            }
+            // Allow the smooth arm-raise ramp (~0.3 s) to complete before checking grip lock.
+            if both_ticks <= 20 {
+                continue;
+            }
+            let pose = shown.pose();
+            for (side, grip) in bench_worker.hands.into_iter().enumerate() {
+                let Some(grip) = grip else { continue };
+                let right = side == 1;
+                let wrist_j = if right {
+                    oxel_walker::skeleton::Joint::HandR
+                } else {
+                    oxel_walker::skeleton::Joint::HandL
+                };
+                let wrist = pose.joints[wrist_j as usize].at;
+                let knuck =
+                    pose.joints[oxel_walker::skeleton::Joint::finger(2, 0, right) as usize].at;
+                let palm_at = [0, 1, 2].map(|k| 0.5 * (wrist[k] + knuck[k]));
+                let palm = pose.place.translated(palm_at);
+                let gap = DVec3::from_array(palm.relative_to(grip.at)).length();
+                assert!(
+                    gap < 0.08,
+                    "tick {tick} side {side} palm {gap:.3} m from long spanner grip"
+                );
+                checked += 1;
+            }
+        }
+        assert!(checked > 40, "expected two-handed ticks, checked {checked}");
+    }
+
     /// On foot with Dig selected, the shovel sits in both hands and digs where its blade bites.
     #[test]
     fn on_foot_the_shovel_is_in_both_hands_and_bites_at_its_blade() {

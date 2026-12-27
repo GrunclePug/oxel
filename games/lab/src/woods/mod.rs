@@ -174,7 +174,7 @@ impl Params for Woods {
         to.group("broken trees", |to| self.flies.params(to));
     }
 }
-const SAW_ARMS: f64 = 2.8;
+const SAW_ARMS: f64 = 1.55;
 const SAW_HIGH: f64 = 2.2;
 
 impl Woods {

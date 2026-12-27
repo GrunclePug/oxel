@@ -189,11 +189,11 @@ params! {
         /// Vertical cut clamp maximum.
         max_y: f64 = 0.45, "max cut y" [0.0..=0.8, "m", 0.05];
         /// Bar length subtracted when aiming the motor housing.
-        bar_back: f64 = 0.38, "bar setback" [0.2..=0.6, "m", 0.02];
+        bar_back: f64 = 0.28, "bar setback" [0.15..=0.6, "m", 0.02];
         /// Nearest motor housing distance during cut.
         min_z: f64 = 0.28, "min cut z" [0.15..=0.5, "m", 0.02];
         /// Farthest motor housing distance during cut.
-        max_z: f64 = 0.68, "max cut z" [0.4..=0.9, "m", 0.02];
+        max_z: f64 = 0.72, "max cut z" [0.4..=0.9, "m", 0.02];
         /// Sideways cut clamp.
         max_x: f64 = 0.45, "max cut x" [0.2..=0.7, "m", 0.05];
         /// Two-stroke engine vibration amplitude at the bar.

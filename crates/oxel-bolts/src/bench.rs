@@ -849,12 +849,12 @@ impl Works {
                 (stands, nut_world)
             }
             Exhibit::Flange => {
-                // Stand outside the active bolt, clear of the 0.30 m braces, slightly left
-                // of the bolt so the right hand reaches across the full wrench stroke.
+                // Stand outside the active bolt, clear of the 0.30 m braces, with lateral
+                // offset so stepping forward clears the pipe while keeping the spanner in reach.
                 let a = self.kind.angle(active);
                 let out = V::new(a.sin(), 0., a.cos());
                 let left = V::new(-out.z, 0., out.x);
-                let stands = stand_pos(out * 0.54 + left * 0.20);
+                let stands = stand_pos(out * 0.52 + left * 0.18);
                 let (mid, _) = to_world(V::ZERO, Q::IDENTITY);
                 (stands, mid)
             }
@@ -926,17 +926,66 @@ impl Works {
                     let (_, t_at, t_turn) = tools[k - 1];
                     let (w_at, w_turn) = to_world(t_at, t_turn);
                     // Handle runs along +Z at y = s.lift from -0.35*length to 0.71*length.
-                    let right_local = V::new(0., s.lift, 0.55 * s.length);
-                    let left_local = V::new(0., s.lift, 0.30 * s.length);
+                    // Keep grips on the shaft within horizontal reach of the torso and avoid
+                    // crossing the left and right arms as the spanner sweeps around the nut.
+                    let shaft_dir = w_turn * V::Z;
+                    let shaft_origin =
+                        w_at.translated((w_turn * V::new(0., s.lift, 0.)).to_array());
+                    let rel_o = V::from_array(shaft_origin.relative_to(stands));
+                    let o_xz = V::new(rel_o.x, 0., rel_o.z);
+                    let d_xz = V::new(shaft_dir.x, 0., shaft_dir.z);
+                    let z_lo = -0.25 * s.length;
+                    let z_hi = 0.62 * s.length;
+                    let reach_max = 0.50;
+                    // Closest shaft station within reach_max of `stands` in XZ.
+                    let clamp_z = |want: f64| -> f64 {
+                        let z = want.clamp(z_lo, z_hi);
+                        if (o_xz + d_xz * z).length() <= reach_max {
+                            return z;
+                        }
+                        let a = d_xz.length_squared();
+                        if a < 1e-6 {
+                            return z;
+                        }
+                        let b = 2. * o_xz.dot(d_xz);
+                        let c = o_xz.length_squared() - reach_max * reach_max;
+                        let disc = b * b - 4. * a * c;
+                        if disc >= 0. {
+                            let root = disc.sqrt();
+                            let r0 = ((-b - root) / (2. * a)).clamp(z_lo, z_hi);
+                            let r1 = ((-b + root) / (2. * a)).clamp(z_lo, z_hi);
+                            if (r0 - z).abs() < (r1 - z).abs() {
+                                r0
+                            } else {
+                                r1
+                            }
+                        } else {
+                            (-b / (2. * a)).clamp(z_lo, z_hi)
+                        }
+                    };
+                    let outer_z = clamp_z(0.50 * s.length);
+                    let gap = (0.18 * s.length).min(0.11);
+                    let inner_z = clamp_z((outer_z - gap).max(z_lo));
+                    let left_axis = Q::from_rotation_y(heading) * V::X;
+                    let two_hands = k == 2 || bench.hands.hard;
+                    // Place the leftward hand at whichever station lies further left so arms never cross.
+                    let (left_z, right_z) = if two_hands && shaft_dir.dot(left_axis) > 0. {
+                        (outer_z, inner_z)
+                    } else {
+                        (inner_z, outer_z)
+                    };
                     let handle_dir = w_turn * V::NEG_Z;
                     let palm_down = w_turn * V::NEG_Y;
-                    let r_at = w_at.translated((w_turn * right_local).to_array());
-                    if r_at.relative_to(stands)[1] > 0.45 {
+                    let r_at = shaft_origin.translated((shaft_dir * right_z).to_array());
+                    let r_rel = r_at.relative_to(stands);
+                    if r_rel[1] > 0.45 && r_rel[0].hypot(r_rel[2]) < 0.64 {
                         hands[1] = Some(grip_on(r_at, palm_down, handle_dir, 1, 1.));
-                        // Long ring spanner or Shift (hard) takes both hands.
-                        if k == 2 || bench.hands.hard {
-                            let l_at = w_at.translated((w_turn * left_local).to_array());
-                            hands[0] = Some(grip_on(l_at, palm_down, handle_dir, 0, 1.));
+                        if two_hands {
+                            let l_at = shaft_origin.translated((shaft_dir * left_z).to_array());
+                            let l_rel = l_at.relative_to(stands);
+                            if l_rel[0].hypot(l_rel[2]) < 0.64 {
+                                hands[0] = Some(grip_on(l_at, palm_down, handle_dir, 0, 1.));
+                            }
                         }
                     }
                 }
