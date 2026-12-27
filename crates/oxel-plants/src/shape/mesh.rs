@@ -21,6 +21,8 @@ pub enum Detail {
     Middle,
     /// Beyond, at most 300.
     Far,
+    /// Beyond 1 km, at most 64 triangles.
+    Distant,
 }
 impl Detail {
     pub const fn budget(self) -> usize {
@@ -28,6 +30,7 @@ impl Detail {
             Self::Near => 40_000,
             Self::Middle => 5_000,
             Self::Far => 300,
+            Self::Distant => 64,
         }
     }
 }
@@ -329,6 +332,7 @@ fn plan(tree: &Tree, detail: Detail) -> Plan {
         }
         Detail::Middle => p([8, 11], [900, 2400], [900, 520], cut(2, false), [190, 2], 0),
         Detail::Far => p([3, 4], [18, 60], [132, 70], cut(1, false), [66, 1], 0),
+        Detail::Distant => p([3, 2], [3, 6], [18, 12], cut(1, false), [6, 1], 0),
     }
 }
 
@@ -360,7 +364,11 @@ pub fn mesh(tree: &Tree, seed: u32, detail: Detail, dress: Dress) -> Vec<Part> {
 
     // A bend needs more rings, or it has corners.
     let [sides, rings] = plan.stem;
-    let rings = rings.max(if stand.has_kink() { 12 } else { 0 });
+    let rings = rings.max(if stand.has_kink() && detail != Detail::Distant {
+        12
+    } else {
+        0
+    });
     stem(&mut bark, &stand, [sides, rings]);
     if detail == Detail::Near {
         roots(&mut bark, &stand);
@@ -390,7 +398,7 @@ pub fn mesh(tree: &Tree, seed: u32, detail: Detail, dress: Dress) -> Vec<Part> {
             _ => &mut bark,
         };
         let ends = [b.knots[0], b.knots[b.knots.len() - 1]].map(|p| p.to_array());
-        if detail == Detail::Far {
+        if matches!(detail, Detail::Far | Detail::Distant) {
             skin.spike(ends, b.radii[0], hangs(b.carrier, ends[0][1]), limb);
             continue;
         }
@@ -415,13 +423,13 @@ pub fn mesh(tree: &Tree, seed: u32, detail: Detail, dress: Dress) -> Vec<Part> {
     let wood = [&bark, &twig, &dry, &white]
         .into_iter()
         .map(|s| s.triangles());
-    let room = detail.budget() - wood.sum::<usize>();
+    let room = detail.budget().saturating_sub(wood.sum::<usize>());
     let tufts = tufts(&growth, &stand, &hangs, detail);
     if palm {
         let rows = match detail {
             Detail::Near => 12,
             Detail::Middle => 6,
-            Detail::Far => 2,
+            Detail::Far | Detail::Distant => 2,
         };
         let cards = surface::cards(shape);
         // The oldest are brown and hang along the stem.
@@ -449,7 +457,7 @@ pub fn mesh(tree: &Tree, seed: u32, detail: Detail, dress: Dress) -> Vec<Part> {
         let count = tufts
             .len()
             .min(few)
-            .min((room - pads * each) / plan.cut.triangles());
+            .min(room.saturating_sub(pads * each) / plan.cut.triangles());
         let fewer = tufts.len() as f64 / count.max(1) as f64;
         let mut lies = 0;
         for i in spread(tufts.len()).take(count) {
@@ -503,7 +511,7 @@ fn pick(boughs: &[Bough], detail: Detail, room: usize) -> Vec<(usize, usize)> {
         (sides - less.min(sides - 3)).max(3)
     };
     let cost = |i: usize, sides: usize| match detail {
-        Detail::Far => 3,
+        Detail::Far | Detail::Distant => 3,
         Detail::Near => 2 * sides * (boughs[i].knots.len() + 1) + sides,
         Detail::Middle => 2 * sides * boughs[i].knots.len().div_ceil(2) + sides,
     };
@@ -610,7 +618,11 @@ fn tufts(
     // Bent stems carry their crowns aside.
     let heart = stand.stem(outline.low + 0.35 * high);
     // Those that are drawn from afar stand for the ones deeper inside too.
-    let bright = if detail == Detail::Far { 0.95 } else { 1. };
+    let bright = if matches!(detail, Detail::Far | Detail::Distant) {
+        0.95
+    } else {
+        1.
+    };
     let count = growth.sprigs.len() as f64;
     let each = growth.sprigs.iter().zip(&tips).enumerate();
     each.map(|(i, (s, tip))| {
@@ -671,21 +683,21 @@ fn enlarge(t: &mut Tuft, fewer: f64, stand: &Stand, detail: Detail) {
     let most = share * stand.radius.max(0.3) + 0.2;
     // Canes hide a good part of what a shrub does, and far ones have few.
     let more = match (detail, stand.tree.kind.shape) {
-        (Detail::Far, "hazel") => 1.15,
+        (Detail::Far | Detail::Distant, "hazel") => 1.15,
         // Tufts of needles overlap less when they are fewer.
-        (Detail::Far, "pine") => 1.02,
+        (Detail::Far | Detail::Distant, "pine") => 1.02,
         // Low limbs hang behind one another.
-        (Detail::Far, "birch") => 1.08 + 0.06 * stand.tree.open,
+        (Detail::Far | Detail::Distant, "birch") => 1.08 + 0.06 * stand.tree.open,
         // Its cone is shut where light reaches all of it.
-        (Detail::Far, "spruce") => 1.09 - 0.07 * stand.tree.open,
-        (Detail::Far, _) => 1.07,
+        (Detail::Far | Detail::Distant, "spruce") => 1.09 - 0.07 * stand.tree.open,
+        (Detail::Far | Detail::Distant, _) => 1.07,
         _ => 1.,
     };
     let long = (more * t.long * fewer.sqrt()).min(most.max(t.long));
     let back = match detail {
         Detail::Near => 0.,
         Detail::Middle => 0.6,
-        Detail::Far => 0.95,
+        Detail::Far | Detail::Distant => 0.95,
     };
     t.at = sub(t.at, scale(t.out, back * (long - t.long)));
     t.long = long;

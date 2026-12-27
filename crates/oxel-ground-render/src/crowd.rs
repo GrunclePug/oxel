@@ -11,7 +11,9 @@ use crate::{
     rays::{BESIDE, GROUPS, REACH},
     targets::{CASCADES, SHADOW_SIZE},
 };
+mod far;
 mod pictures;
+pub use far::FarTree;
 pub use pictures::{Picture, Pictures, SurfaceMean};
 
 use anyhow::Result;
@@ -410,10 +412,12 @@ params! {
     /// How trees look.
     #[derive(Clone, Copy, Debug, PartialEq)]
     pub struct Woods {
-        /// So far away single trees stand. Beyond, the land has the colour of a wood.
+        /// So far away single trees stand in full detail. Beyond, simpler trees take over.
         pub far: f64 = 1100., "trees in sight" [200.0..=2000., "m", 50.];
         /// Nearby trees whose geometry can block or reflect diffuse light.
         pub bounce: f64 = 32., "trees in bounced light" [0.0..=125., "m", 1.];
+        /// So far away distant trees show in simpler form beyond `far`, m.
+        pub horizon: f64 = 3000., "distant wood" [1100.0..=5000., "m", 100.];
         /// How far away limbs, twigs and leaves stay as fine as near by. More takes time.
         pub fine: f64 = 1., "detail of trees" [0.25..=4., "×", 0.05];
         /// Farther trees stand still in the wind. In a light wind it is nearer.
@@ -640,6 +644,7 @@ pub struct Crowd {
     /// The way the light goes.
     down: Vec3,
     bent: Vec<Bent>,
+    far: far::FarBand,
 }
 
 fn smooth(low: f32, high: f32, x: f32) -> f32 {
@@ -768,6 +773,7 @@ impl Crowd {
             assert!(self.coats.len() < 256, "a crowd has at most 256 coats");
             self.coats.push(coat);
             self.group = None;
+            self.far.invalidate_draw_group();
             self.coats.len() - 1
         }) as u8
     }
@@ -775,7 +781,38 @@ impl Crowd {
     pub fn wear(&mut self, pictures: Pictures) {
         self.pictures = Some(pictures);
         self.group = None;
+        self.far.invalidate_draw_group();
         self.reset();
+    }
+    /// Set width of a distant wood tile in metres.
+    pub fn set_far_tile_side(&mut self, side: f32) {
+        self.far.set_tile_side(side);
+    }
+    /// Upload or replace the compact distant trees of one tile on the GPU.
+    pub fn set_far_tile(
+        &mut self,
+        gpu: &Gpu,
+        tile: [i128; 2],
+        origin: Location,
+        trees: &[FarTree],
+    ) {
+        self.far.set_tile(gpu, tile, origin, trees);
+    }
+    /// Remove a distant tile from the GPU pool.
+    pub fn remove_far_tile(&mut self, tile: [i128; 2]) {
+        self.far.remove_tile(tile);
+    }
+    /// Drop all distant tiles from the GPU pool.
+    pub fn clear_far(&mut self) {
+        self.far.clear();
+    }
+    /// Update collective wind bend, breeze, and snow load for distant trees.
+    pub fn set_far_wind(&mut self, bend: [f32; 2], breeze: [f32; 2], laden: f32) {
+        self.far.set_wind(bend, breeze, laden);
+    }
+    /// Whether any distant tiles are currently resident.
+    pub fn has_far(&self) -> bool {
+        !self.far.is_empty()
     }
     /// Keeps the triangles on the graphics card, finest level first. Both sides
     /// of them show.
@@ -1142,6 +1179,7 @@ impl Crowd {
         self.prev_copies.clear();
         self.next_copies.clear();
         self.prev_joints.clear();
+        self.far.reset();
     }
     /// Sort what one pass sees and note its draws. `sees` says how many metres a
     /// pixel covers on a ball, or nothing for one that is out of view. It may ask
@@ -1698,6 +1736,7 @@ impl Actors for Crowd {
             }
         }
         self.group = None;
+        self.far.invalidate_draw_group();
         Ok(())
     }
 
@@ -1763,24 +1802,34 @@ impl Actors for Crowd {
                 table.write(gpu, bytes);
             }
         }
-        if !grew && self.group.is_some() {
-            return;
+        if (grew || self.group.is_none())
+            && let Some(look) = &self.look
+        {
+            let pictures = self.pictures.get_or_insert_with(|| Pictures::blank(gpu));
+            let entries: Vec<_> = tables
+                .iter()
+                .map(|t| t.buffer.as_entire_binding())
+                .chain(pictures.views.iter().map(BindingResource::TextureView))
+                .chain([BindingResource::Sampler(&look.sampler)])
+                .collect();
+            self.group = Some(crate::gpu::group(&gpu.device, &look.layout, &entries));
+            self.cover = None;
+            self.far.invalidate_draw_group();
         }
-        let Some(look) = &self.look else { return };
-        let pictures = self.pictures.get_or_insert_with(|| Pictures::blank(gpu));
-        let entries: Vec<_> = tables
-            .iter()
-            .map(|t| t.buffer.as_entire_binding())
-            .chain(pictures.views.iter().map(BindingResource::TextureView))
-            .chain([BindingResource::Sampler(&look.sampler)])
-            .collect();
-        self.group = Some(crate::gpu::group(&gpu.device, &look.layout, &entries));
-        self.cover = None;
+        self.far.prepare(
+            gpu,
+            scene,
+            &self.shapes,
+            self.tables.as_ref(),
+            self.pictures.as_ref(),
+            self.look.as_ref(),
+        );
     }
 
     fn finish_picture(&mut self, _: &mut CommandEncoder) {
         std::mem::swap(&mut self.prev_copies, &mut self.next_copies);
         std::mem::swap(&mut self.prev_joints, &mut self.joints);
+        self.far.finish_picture();
     }
 
     fn light(&mut self, gpu: &Gpu, scene: &Scene<'_>, maps: &[Mat4; CASCADES]) {
@@ -2000,6 +2049,9 @@ impl Actors for Crowd {
                 &l.gbuffer
             }
         });
+        if let Some(look) = &self.look {
+            self.far.draw(pass, look, &self.pages, &self.shapes, gbuf);
+        }
     }
     fn counts(&self) -> crate::Visibility {
         let mut count = crate::Visibility::default();
@@ -2037,6 +2089,9 @@ impl Actors for Crowd {
         // samples are only read at plain surfaces, never at foliage.
         if !self.path {
             self.draw(pass, 0, None, |look| &look.opaque);
+            if let Some(look) = &self.look {
+                self.far.draw(pass, look, &self.pages, &self.shapes, false);
+            }
         }
     }
 
@@ -2044,6 +2099,9 @@ impl Actors for Crowd {
         self.draw(pass, 0, None, |l| {
             if self.filter { &l.solid } else { &l.gbuffer }
         });
+        if let Some(look) = &self.look {
+            self.far.draw(pass, look, &self.pages, &self.shapes, true);
+        }
     }
 
     fn foliage(&mut self) -> Option<&mut Crowd> {

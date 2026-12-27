@@ -7,7 +7,7 @@ use oxel_ground::{Column, Domain, Location, Mesh};
 use oxel_ground_render::{
     Actors, Crowd, Gpu, Renderer, Scene, Settings, Style, Sun,
     camera::Orbit,
-    crowd::{Coat, Copy, Corner, Joint, Level, Model, Picture, Pictures, Plot, Skin},
+    crowd::{Coat, Copy, Corner, FarTree, Joint, Level, Model, Picture, Pictures, Plot, Skin},
     offscreen,
 };
 use std::sync::Arc;
@@ -882,4 +882,36 @@ fn a_cut_stem_leaves_nothing_aside() {
     let (short, cut) = (seen(2), seen(4));
     let differ = short.pixels().zip(cut.pixels()).filter(|(a, b)| a != b);
     assert!(differ.count() < 4, "something lies beside the stump");
+}
+
+/// Trees uploaded into the GPU-culled distant band render past `woods.far` and disappear once
+/// their tile is removed.
+#[test]
+fn distant_wood_draws_from_far_band_and_clears() {
+    let mut stage = Stage::new();
+    let level = Level {
+        whole: f32::INFINITY,
+        least: 1.,
+        ..bush(stage.coat, 24, 4., f32::INFINITY)
+    };
+    let shape = stage.crowd.shape(&stage.gpu, &[level]);
+    stage.crowd.set_far_tile_side(64.);
+    let trees: Vec<FarTree> = (0..16)
+        .map(|i| {
+            let x = (((i % 4) as u32 * 16_000) + 8_000) as u16;
+            let z = (((i / 4) as u32 * 16_000) + 8_000) as u16;
+            FarTree::pack([x, z], 0., [2., 4.], shape, [0, 128, 255]).expect("shape fits")
+        })
+        .collect();
+    stage
+        .crowd
+        .set_far_tile(&stage.gpu, [0, 0], Location::new(-32., 0., -32.), &trees);
+    stage.crowd.set_far_wind([0.02, 0.], [1., 0.], 0.);
+    let green = |img: &image::RgbaImage| img.pixels().filter(|p| p.0[1] > 32).count();
+    let first = stage.picture(1500., 0.).0;
+    let shown = green(&first);
+    assert!(shown > 0, "distant wood drew no pixels at 1500 m");
+    stage.crowd.remove_far_tile([0, 0]);
+    let cleared = stage.picture(1500., 0.).0;
+    assert_eq!(green(&cleared), 0, "removed distant tile still drew pixels");
 }

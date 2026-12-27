@@ -10,12 +10,13 @@ use crate::{
 use oxel_ground::{CELL, Location, systems::Time};
 use oxel_ground_render::{
     Crowd, Gpu, Picture,
-    crowd::{Coat, Copy, Corner, Joint, Level, Model, Pictures, Plot},
+    crowd::{Coat, Copy, Corner, FarTree, Joint, Level, Model, Pictures, Plot},
 };
 use oxel_plants::{
     forest::{Bow, Canopy, Drawn, Held, looks},
     grove::{Lush, Name, SIDE, Stem, Tile, corner, tile_of},
     math::{DQuat, DVec3, STANDARD_GRAVITY, dvec3},
+    stand::{StandTile, StandTree, State},
     sway::{Gusts, Sway, Swing},
     woods::{Line, Plan, Seen},
 };
@@ -84,12 +85,14 @@ enum Job {
     /// The card that shall have them.
     Pictures(Box<Gpu>),
     Tile(Place),
+    FarTile(Tile),
     Class(Class, Levels),
     Plate(torn::Kind),
 }
 enum Done {
     Pictures(Box<Pictures>),
     Tile(Tile, Patch),
+    FarTile(Tile, StandTile),
     Class(Class, Levels, Box<Made>),
     Plate(torn::Kind, Box<(Model, Vec<Coat>)>),
 }
@@ -126,6 +129,7 @@ struct Open {
     /// go before the finest levels, and those before the middle ones of trees far away.
     soon: VecDeque<Job>,
     tiles: VecDeque<Place>,
+    far_tiles: VecDeque<Tile>,
     finest: VecDeque<Class>,
     later: VecDeque<(Class, Levels)>,
     /// With whether somebody close to the eye needs it.
@@ -150,9 +154,13 @@ impl Open {
             return None;
         }
         let finest = self.finest.pop_front().map(|c| (c, Levels::Finest));
-        let (class, levels) = finest.or_else(|| self.later.pop_front())?;
+        if let Some((class, levels)) = finest.or_else(|| self.later.pop_front()) {
+            self.held += 1;
+            return Some((Job::Class(class, levels), true));
+        }
+        let tile = self.far_tiles.pop_front()?;
         self.held += 1;
-        Some((Job::Class(class, levels), true))
+        Some((Job::FarTile(tile), true))
     }
     fn soon(&mut self, class: Class, levels: Levels) {
         self.soon.push_back(Job::Class(class, levels));
@@ -245,6 +253,20 @@ impl Table {
                     }
                     Done::Tile(tile, Patch { whole, ..patch })
                 }
+                Job::FarTile(tile) => {
+                    let stems = grove.stand_far(tile, LOW);
+                    if stems.is_empty() {
+                        Done::FarTile(tile, StandTile::empty())
+                    } else {
+                        let ground = plan.far.unwrap_or(plan.ground);
+                        let stand = StandTile::from_stems(ground, tile, &stems);
+                        let mut open = self.open();
+                        for rec in &stand.trees {
+                            self.ask(&mut open, Class::of_stand(rec, winter), false);
+                        }
+                        Done::FarTile(tile, stand)
+                    }
+                }
                 Job::Class(class, levels) => {
                     let made = Made::new(&class, levels, *self.nursery.0.rays.wait());
                     Done::Class(class, levels, Box::new(made))
@@ -272,7 +294,10 @@ impl Table {
                 | Done::Plate(..) => {
                     open.small.push_back(done);
                 }
-                Done::Class(..) => open.large.push_back(done),
+                Done::FarTile(_, ref stand) if stand.trees.is_empty() => {
+                    open.small.push_back(done);
+                }
+                Done::Class(..) | Done::FarTile(..) => open.large.push_back(done),
             }
             self.turn.notify_all();
         }
@@ -339,6 +364,13 @@ impl Hands {
         let before = open.tiles.len();
         open.tiles.extend(tiles);
         open.left[0] += open.tiles.len() - before;
+        self.table.turn.notify_all();
+    }
+    fn far_tiles(&self, tiles: impl Iterator<Item = Tile>) {
+        let mut open = self.table.open();
+        let before = open.far_tiles.len();
+        open.far_tiles.extend(tiles);
+        open.left[1] += open.far_tiles.len() - before;
         self.table.turn.notify_all();
     }
     /// Somebody close to the eye needs this shape.
@@ -482,6 +514,22 @@ fn around(here: Tile, reach: i128) -> impl Iterator<Item = Place> {
         (tile, within(way, all), within(way, close))
     })
 }
+/// Distant tiles outside `near_reach` and inside `far_reach`, nearest first.
+fn ring(here: Tile, near_reach: i128, far_reach: i128) -> impl Iterator<Item = Tile> {
+    let ways =
+        (-far_reach..=far_reach).flat_map(move |z| (-far_reach..=far_reach).map(move |x| [x, z]));
+    let mut ways: Vec<_> = ways
+        .filter(|way| !within(*way, near_reach) && within(*way, far_reach))
+        .collect();
+    ways.sort_unstable_by_key(|[x, z]| (x * x + z * z, *x, *z));
+    ways.into_iter()
+        .map(move |way| [here[0] + way[0], here[1] + way[1]])
+}
+struct FarEntry {
+    count: u64,
+    tile: StandTile,
+    uploaded: bool,
+}
 fn patch(
     ground: fn(Location) -> f64,
     tile: Tile,
@@ -549,9 +597,14 @@ pub struct Grown {
     hands: Option<Hands>,
     /// In a fixed order, so that two runs give the same picture.
     patches: BTreeMap<Tile, Patch>,
-    /// The tile of the eye and how many tiles away trees show, when somebody last looked for
-    /// missing ones.
-    around: Option<(Tile, i128)>,
+    /// Compact standing trees for non-empty tiles beyond `woods.far` up to `woods.horizon`.
+    far_tiles: HashMap<Tile, FarEntry>,
+    /// Distant tiles already queued or scanned (including empty tiles).
+    far_seen: HashSet<Tile>,
+    /// Distant tiles waiting for one of their shape classes to finish building.
+    far_pending: Vec<Tile>,
+    /// The tile of the eye and near/far tile reaches when somebody last looked for missing ones.
+    around: Option<(Tile, i128, i128)>,
     /// Tops of those that are bodies, and show the sway of a stem as well.
     loose: BTreeMap<Name, Option<Swing>>,
     /// When and how far around the eye trees swayed in the last frame, m.
@@ -634,18 +687,43 @@ impl Grown {
     /// Forget everything, for a map without trees.
     pub fn clear(&mut self) {
         self.crowd.plots.clear();
+        self.crowd.clear_far();
         self.patches.clear();
+        self.far_tiles.clear();
+        self.far_seen.clear();
+        self.far_pending.clear();
         self.loose.clear();
         (self.around, self.last) = (None, None);
         (self.hands, self.now) = (None, None);
     }
     /// The same wood in a new world, where nobody has touched it. What grew by the rule
     /// alone and the hands that go on with it stay.
-    fn regrow(&mut self, eye: Location, far: f64) {
+    fn regrow(&mut self, eye: Location, far: f64, horizon: f64) {
         let here = tile_of(eye);
+        let near = reach(far);
+        let far_reach = reach(horizon.max(far));
         // As far as a new wood would reach, so that both give the same picture.
         self.patches
-            .retain(|t, p| p.count == 0 && within([t[0] - here[0], t[1] - here[1]], reach(far)));
+            .retain(|t, p| p.count == 0 && within([t[0] - here[0], t[1] - here[1]], near));
+        let drop_far: Vec<Tile> = self
+            .far_tiles
+            .iter()
+            .filter(|(t, f)| {
+                f.count != 0
+                    || within([t[0] - here[0], t[1] - here[1]], near)
+                    || !within([t[0] - here[0], t[1] - here[1]], far_reach)
+            })
+            .map(|(t, _)| *t)
+            .collect();
+        for tile in drop_far {
+            self.far_tiles.remove(&tile);
+            self.far_seen.remove(&tile);
+            self.crowd.remove_far_tile(tile);
+        }
+        self.far_seen.retain(|t| {
+            !within([t[0] - here[0], t[1] - here[1]], near)
+                && within([t[0] - here[0], t[1] - here[1]], far_reach)
+        });
         let all = self.patches.values_mut().flat_map(|p| &mut p.ones);
         all.for_each(|one| one.swing = None);
         self.loose.clear();
@@ -667,7 +745,11 @@ impl Grown {
                     .now
                     .is_some_and(|n| (n.1, n.2) == (moment.winter, seen.lush));
             if same {
-                self.regrow(moment.eye, moment.picture.woods.far);
+                self.regrow(
+                    moment.eye,
+                    moment.picture.woods.far,
+                    moment.picture.woods.horizon,
+                );
             } else {
                 self.clear();
                 let done = |c: &Class| self.shapes.get(c).is_some_and(|s| s.finest);
@@ -694,7 +776,14 @@ impl Grown {
             }
             hands
         });
-        self.ask_tiles(&hands, seen, moment.eye, moment.picture.woods.far);
+        self.crowd.set_far_tile_side((SIDE as f64 * CELL) as f32);
+        self.ask_tiles(
+            &hands,
+            seen,
+            moment.eye,
+            moment.picture.woods.far,
+            moment.picture.woods.horizon,
+        );
         loop {
             let mut more = true;
             while more {
@@ -721,6 +810,7 @@ impl Grown {
             }
         }
         self.hands = Some(hands);
+        self.upload_far(gpu, moment.winter);
         self.place(gpu, seen, moment);
     }
     fn ask_class(&self, hands: &Hands, class: Class) {
@@ -756,31 +846,89 @@ impl Grown {
         }
     }
     /// The nearest tiles that are missing or out of date, a few at a time.
-    fn ask_tiles(&mut self, hands: &Hands, seen: &Seen, eye: Location, far: f64) {
+    fn ask_tiles(&mut self, hands: &Hands, seen: &Seen, eye: Location, far: f64, horizon: f64) {
         let here = tile_of(eye);
+        let far_reach = reach(horizon.max(far));
         let reach = reach(far);
-        let around = Some((here, reach));
+        let around = Some((here, reach, far_reach));
         let moved = std::mem::replace(&mut self.around, around) != around;
+        let winter = self.now.is_some_and(|n| n.1);
         if moved {
-            self.patches
-                .retain(|t, _| (0..2).all(|k| (t[k] - here[k]).abs() <= reach + 2));
+            let leaving: Vec<Tile> = self
+                .patches
+                .keys()
+                .copied()
+                .filter(|t| !within([t[0] - here[0], t[1] - here[1]], reach))
+                .collect();
+            for tile in leaving {
+                if let Some(patch) = self.patches.remove(&tile) {
+                    let way = [tile[0] - here[0], tile[1] - here[1]];
+                    if within(way, far_reach) && !patch.ones.is_empty() {
+                        let stand = stand_from_patch(&patch);
+                        self.far_seen.insert(tile);
+                        self.far_tiles.insert(
+                            tile,
+                            FarEntry {
+                                count: patch.count,
+                                tile: stand,
+                                uploaded: false,
+                            },
+                        );
+                        self.far_pending.push(tile);
+                    }
+                }
+            }
+            let drop_far: Vec<Tile> = self
+                .far_tiles
+                .keys()
+                .copied()
+                .filter(|t| !within([t[0] - here[0], t[1] - here[1]], far_reach + 2))
+                .collect();
+            for tile in drop_far {
+                self.far_tiles.remove(&tile);
+                self.crowd.remove_far_tile(tile);
+            }
+            self.far_seen
+                .retain(|t| within([t[0] - here[0], t[1] - here[1]], far_reach + 2));
         }
         for (tile, (count, stems)) in &*seen.known {
-            let near = (0..2).all(|k| (tile[k] - here[k]).abs() <= reach);
+            let way = [tile[0] - here[0], tile[1] - here[1]];
+            let near = within(way, reach);
+            let in_far = !near && within(way, far_reach);
             if near && self.patches.get(tile).is_none_or(|p| p.count != *count) {
                 // At once: a tree that starts to move must not stand there twice.
-                let patch = patch(
-                    seen.plan.ground,
-                    *tile,
-                    *count,
-                    stems,
-                    self.now.is_some_and(|n| n.1),
-                );
+                let patch = patch(seen.plan.ground, *tile, *count, stems, winter);
                 patch
                     .ones
                     .iter()
                     .for_each(|one| self.ask_class(hands, one.class));
                 self.settle(*tile, patch);
+            } else if in_far && self.far_tiles.get(tile).is_none_or(|f| f.count != *count) {
+                self.far_seen.insert(*tile);
+                let ground = seen.plan.far.unwrap_or(seen.plan.ground);
+                let kept: Vec<Stem> = stems
+                    .iter()
+                    .copied()
+                    .filter(|s| s.tree.height >= LOW)
+                    .collect();
+                if kept.is_empty() {
+                    self.far_tiles.remove(tile);
+                    self.crowd.remove_far_tile(*tile);
+                } else {
+                    let stand = StandTile::from_stems(ground, *tile, &kept);
+                    for rec in &stand.trees {
+                        self.ask_class(hands, Class::of_stand(rec, winter));
+                    }
+                    self.far_tiles.insert(
+                        *tile,
+                        FarEntry {
+                            count: *count,
+                            tile: stand,
+                            uploaded: false,
+                        },
+                    );
+                    self.far_pending.push(*tile);
+                }
             }
         }
         if !moved {
@@ -797,10 +945,29 @@ impl Grown {
             held.or_insert(Patch::empty(*whole)).whole = *whole;
         }
         hands.tiles(missing.into_iter());
+        if far_reach > reach {
+            let missing_far: Vec<Tile> = ring(here, reach, far_reach)
+                .filter(|tile| {
+                    !self.patches.contains_key(tile)
+                        && !self.far_seen.contains(tile)
+                        && !seen.known.contains_key(tile)
+                })
+                .collect();
+            for &tile in &missing_far {
+                self.far_seen.insert(tile);
+            }
+            if !missing_far.is_empty() {
+                hands.far_tiles(missing_far.into_iter());
+            }
+        }
     }
     /// Puts a tile in the place of what it was before. Whoever stands on both goes on
     /// to sway, and so does whoever became a body or stands again.
     fn settle(&mut self, tile: Tile, mut patch: Patch) {
+        if self.far_tiles.remove(&tile).is_some() {
+            self.crowd.remove_far_tile(tile);
+        }
+        self.far_seen.remove(&tile);
         let old = self.patches.remove(&tile).into_iter().flat_map(|p| p.ones);
         let mut swings: BTreeMap<Name, Option<Swing>> =
             old.map(|one| (one.name, one.swing)).collect();
@@ -812,6 +979,53 @@ impl Grown {
         }
         self.loose.append(&mut swings);
         self.patches.insert(tile, patch);
+    }
+    /// Upload any pending distant tiles whose shape classes have finished building.
+    fn upload_far(&mut self, gpu: &Gpu, winter: bool) {
+        if self.far_pending.is_empty() {
+            return;
+        }
+        let pending = std::mem::take(&mut self.far_pending);
+        let mut packed = Vec::new();
+        for tile in pending {
+            let Some(entry) = self.far_tiles.get_mut(&tile) else {
+                continue;
+            };
+            if entry.uploaded {
+                continue;
+            }
+            let ready = entry.tile.trees.iter().all(|rec| {
+                rec.state() != State::Standing
+                    || self.shapes.contains_key(&Class::of_stand(rec, winter))
+            });
+            if !ready {
+                self.far_pending.push(tile);
+                continue;
+            }
+            packed.clear();
+            let sky = entry.tile.sky;
+            for rec in &entry.tile.trees {
+                if rec.state() != State::Standing {
+                    continue;
+                }
+                let class = Class::of_stand(rec, winter);
+                let Some(shape) = self.shapes.get(&class) else {
+                    continue;
+                };
+                let stretch = class.stretch(&rec.to_tree());
+                if let Some(gpu_tree) = FarTree::pack(
+                    [rec.x, rec.z],
+                    rec.ground_y,
+                    stretch,
+                    shape.number,
+                    [rec.yaw, rec.tint, sky],
+                ) {
+                    packed.push(gpu_tree);
+                }
+            }
+            self.crowd.set_far_tile(gpu, tile, corner(tile), &packed);
+            entry.uploaded = true;
+        }
     }
     fn take(&mut self, gpu: &Gpu, done: Done) {
         match done {
@@ -826,6 +1040,23 @@ impl Grown {
                     .is_some_and(|p| p.count == patch.count && p.whole == patch.whole)
                 {
                     self.settle(tile, patch);
+                }
+            }
+            Done::FarTile(tile, stand) => {
+                if !stand.trees.is_empty()
+                    && !self.patches.contains_key(&tile)
+                    && self.far_seen.contains(&tile)
+                    && self.far_tiles.get(&tile).is_none_or(|f| f.count == 0)
+                {
+                    self.far_tiles.insert(
+                        tile,
+                        FarEntry {
+                            count: 0,
+                            tile: stand,
+                            uploaded: false,
+                        },
+                    );
+                    self.far_pending.push(tile);
                 }
             }
             Done::Class(class, levels, made) => {
@@ -886,7 +1117,18 @@ impl Grown {
         let mut plots = vec![];
         // In a light wind nobody sees trees sway from far away. The circle grows no
         // faster than anybody could see.
-        let blows = DVec3::from_array(seen.air.at(moment.eye, 10., seen.time).wind).length();
+        let air_here = DVec3::from_array(seen.air.at(moment.eye, 10., seen.time).wind);
+        let blows = air_here.length();
+        if self.crowd.has_far() {
+            let phase = (seen.time.seconds() as f32).sin();
+            let factor = 0.01 * (1. + 0.25 * phase);
+            let bend = [
+                (air_here.x as f32 * factor).clamp(-0.5, 0.5),
+                (air_here.z as f32 * factor).clamp(-0.5, 0.5),
+            ];
+            self.crowd
+                .set_far_wind(bend, [air_here.x as f32, air_here.z as f32], moment.laden);
+        }
         let wide = (30. * (blows / 0.3).min(1.) + 6. * blows).min(moment.picture.woods.sways);
         let dt = self
             .last
@@ -1169,6 +1411,61 @@ impl Shape {
 /// Along X and Z.
 fn flat(v: DVec3) -> [f32; 2] {
     [v.x as f32, v.z as f32]
+}
+/// Convert a near [`Patch`] leaving the near ring directly into a compact [`StandTile`].
+fn stand_from_patch(patch: &Patch) -> StandTile {
+    let side = SIDE as f64 * CELL;
+    let sky = (patch.sky.clamp(0., 1.) * f32::from(u8::MAX)).round() as u8;
+    let trees = patch
+        .ones
+        .iter()
+        .map(|one| {
+            let quant =
+                |v: f32| ((f64::from(v) / side).clamp(0., 1.) * f64::from(u16::MAX)).round() as u16;
+            let own = one.class.tree();
+            let height = own.height * f64::from(one.copy.size[1]);
+            let dbh = own.dbh * f64::from(one.copy.size[0]);
+            let [qx, qy, qz, qw] = one.copy.turn;
+            let q = DQuat::from_xyzw(f64::from(qx), f64::from(qy), f64::from(qz), f64::from(qw));
+            let fwd = q * DVec3::Z;
+            let yaw = fwd.x.atan2(fwd.z).rem_euclid(std::f64::consts::TAU);
+            let mut tree = oxel_plants::Tree::new(own.kind, dbh, height);
+            tree.open = own.open;
+            tree.dead = own.dead;
+            let species = oxel_plants::stand::SPECIES
+                .iter()
+                .position(|s| s.name == tree.kind.name)
+                .unwrap_or(0) as u8;
+            let open = u8::from(tree.open > 0.5) << 7;
+            let look = (one.class.looks() as u8) & 7;
+            let dead = if tree.dead <= 0. {
+                0
+            } else {
+                (1..oxel_plants::stand::DEAD_STAGES.len())
+                    .min_by(|&a, &b| {
+                        (f64::from(oxel_plants::stand::DEAD_STAGES[a]) - tree.dead)
+                            .abs()
+                            .total_cmp(
+                                &(f64::from(oxel_plants::stand::DEAD_STAGES[b]) - tree.dead).abs(),
+                            )
+                    })
+                    .unwrap_or(1) as u8
+            };
+            let leaves = if tree.dead > 0. { 0 } else { 15 << 4 };
+            StandTree {
+                x: quant(one.copy.at[0]),
+                z: quant(one.copy.at[2]),
+                ground_y: one.copy.at[1],
+                height_cm: (height * 100.).round().clamp(1., f64::from(u16::MAX)) as u16,
+                dbh_tenth_mm: (dbh * 1e4).round().clamp(1., f64::from(u16::MAX)) as u16,
+                kind_bits: (species & 15) | (look << 4) | open,
+                state_bits: (State::Standing as u8) | (dead << 2) | leaves,
+                yaw: (yaw / std::f64::consts::TAU * f64::from(u8::MAX)).round() as u8,
+                tint: (one.copy.tint.clamp(0., 1.) * f32::from(u8::MAX)).round() as u8,
+            }
+        })
+        .collect();
+    StandTile { sky, trees }
 }
 
 /// One metre of cable.
@@ -1464,5 +1761,58 @@ mod tests {
         (moment.epoch, moment.winter, moment.wait) = (2, true, false);
         grown.show(&gpu, &seen, &moment);
         assert!(trees(&grown).iter().map(|t| t.1).sum::<usize>() < 1000);
+    }
+    /// Trees beyond 1,100 m come from the same rule and drop immediately when felled.
+    #[test]
+    fn distant_wood_reaches_three_kilometres_and_reflects_felled_trees() {
+        fn wide_cover(at: Location) -> Option<Cover> {
+            let [x, _, z] = at.relative_to(Location::ZERO);
+            let r = x.hypot(z);
+            // One near grove and one distant hillside ring around 1,800..2,200 m.
+            if r < 180. || (1800. ..2200.).contains(&r) {
+                Some(Cover::of([Layer::new(
+                    vec![(&SPRUCE, 0.6), (&PINE, 0.4)],
+                    220.,
+                    60.,
+                )]))
+            } else {
+                None
+            }
+        }
+        const WIDE: Plan = Plan {
+            cover: wide_cover,
+            holds: None,
+            single,
+            ground: flat,
+            far: None,
+            site,
+        };
+        let (gpu, mut seen, mut moment) = alone();
+        seen.plan = &WIDE;
+        moment.wait = true;
+        moment.picture.woods.far = 1100.;
+        moment.picture.woods.horizon = 3000.;
+        let mut grown = Grown::default();
+        grown.show(&gpu, &seen, &moment);
+        assert!(
+            grown.crowd.has_far() && grown.far_tiles.len() > 20,
+            "expected distant tiles past 1,100 m, got {}",
+            grown.far_tiles.len()
+        );
+        // Every distant tile is strictly outside the near ring (no double-drawn tiles).
+        let (&sample_tile, sample_entry) = grown
+            .far_tiles
+            .iter()
+            .next()
+            .expect("at least one distant tile");
+        assert!(!grown.patches.contains_key(&sample_tile));
+        assert!(sample_entry.uploaded && !sample_entry.tile.trees.is_empty());
+        // Fell every tree in that distant tile: seen.known removes it from 2 km away too.
+        seen.known = Arc::new([(sample_tile, (1, Arc::default()))].into());
+        grown.show(&gpu, &seen, &moment);
+        assert!(
+            !grown.far_tiles.contains_key(&sample_tile),
+            "felled distant tile should be removed from far_tiles"
+        );
     }
 }

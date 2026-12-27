@@ -16,6 +16,7 @@ pub mod roots;
 pub mod shape;
 pub mod soil;
 pub mod species;
+pub mod stand;
 pub mod strength;
 pub mod sway;
 pub mod water;

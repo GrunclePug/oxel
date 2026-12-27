@@ -142,7 +142,7 @@ pub fn splinters(kind: &Species, dead: bool, foot: bool, looks: u32, detail: Det
     let count = match detail {
         Detail::Near => grain.count,
         Detail::Middle => grain.count / 3,
-        Detail::Far => 7,
+        Detail::Far | Detail::Distant => 7,
     };
     let wide = grain.wide * (f64::from(grain.count) / f64::from(count)).sqrt();
     for i in 0..count {
@@ -188,7 +188,7 @@ pub fn splinters(kind: &Species, dead: bool, foot: bool, looks: u32, detail: Det
     let teeth = match detail {
         Detail::Near => 30,
         Detail::Middle => 12,
-        Detail::Far => 0,
+        Detail::Far | Detail::Distant => 0,
     };
     let round = |a: f64, far: f64, y: f64| dvec3(far * a.cos(), y, far * a.sin());
     let mut sheet = |rows: &[[DVec3; 2]], out: DVec3| {

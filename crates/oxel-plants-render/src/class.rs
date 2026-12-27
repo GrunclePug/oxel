@@ -13,6 +13,7 @@ use oxel_plants::{
         Detail, Dress, Material, Part, ROOT, SECOND, Surface, Vertex, mesh,
         pictures::{BARK, LEAVES, Page},
     },
+    stand::StandTree,
     sway::Sway,
 };
 use std::collections::HashMap;
@@ -86,6 +87,10 @@ impl Class {
             key,
         }
     }
+    /// Derive the exact same [`Class`] from a compact 16-byte [`StandTree`].
+    pub fn of_stand(tree: &StandTree, winter: bool) -> Self {
+        Self::of(&tree.to_tree(), tree.looks(), winter)
+    }
     /// The one whose shape all of them take.
     pub fn tree(&self) -> Tree {
         let (_, size, steps, open, dead, ..) = self.key;
@@ -136,7 +141,8 @@ impl Class {
             levels.push(level(Detail::Middle, 0.13, 0.07, 0.4));
         }
         if matches!(wanted, Levels::Most | Levels::Afar) {
-            levels.push(level(Detail::Far, f32::INFINITY, 0.4, 0.3));
+            levels.push(level(Detail::Far, 0.5, 0.4, 0.3));
+            levels.push(level(Detail::Distant, f32::INFINITY, 1., 0.25));
         }
         Drawing {
             levels,
@@ -549,6 +555,41 @@ mod tests {
                 kind.name,
                 ranks.last()
             );
+        }
+    }
+    #[test]
+    fn stand_record_matches_stem_class_and_stretch() {
+        use oxel_ground::Location;
+        use oxel_plants::{
+            forest::looks,
+            grove::{Name, Stem},
+            stand::{StandTree, State},
+        };
+        for kind in [&SPRUCE, &PINE, &BIRCH, &OAK, &HAZEL] {
+            for years in [15., 55.] {
+                let stem = Stem {
+                    name: Name {
+                        tile: [0, 0],
+                        place: 1,
+                    },
+                    tree: Tree::aged(kind, years),
+                    at: Location::new(4., 0., 6.),
+                    yaw: 1.2,
+                    leans: [0.; 2],
+                    seed: 4242,
+                };
+                let rec = StandTree::from_stem(&stem, [0, 0], 10., State::Standing);
+                let direct = Class::of(&stem.tree, looks(stem.seed), false);
+                let from_rec = Class::of_stand(&rec, false);
+                assert_eq!(
+                    direct, from_rec,
+                    "class mismatch for {} {years}y",
+                    kind.name
+                );
+                let a = direct.stretch(&stem.tree);
+                let b = from_rec.stretch(&rec.to_tree());
+                assert!((a[0] - b[0]).abs() < 0.01 && (a[1] - b[1]).abs() < 0.01);
+            }
         }
     }
 }
