@@ -1,5 +1,7 @@
 enable wgpu_ray_query;
 
+// Whatever is asked for, one draw may not hold the card for ever.
+const MOST_SAMPLES = 4096u;
 struct View {
     clip: mat4x4f, inverse: mat4x4f,
     eye: vec3f, reach: f32,
@@ -106,7 +108,7 @@ fn incoming_light(p: vec3f, way: vec3f, what: u32, key: u32, sky: vec2f) -> vec3
     let index = u32(pixel.y)*textureDimensions(depth).x + u32(pixel.x) + view.seed;
     let shift = vec2f(dice(index),dice(index ^ 0x8da6b343u));
     var total = vec3f(0.);
-    for (var i=0u; i<view.samples; i++) {
+    for (var i=0u; i<view.samples && i<MOST_SAMPLES; i++) {
         let key = index + i*0x9e3779b9u;
         let what = mask(dice(key ^ 0xb5297a4du));
         let uv = fract(shift + f32(i)*vec2f(0.754877666,0.569840296));
@@ -116,5 +118,5 @@ fn incoming_light(p: vec3f, way: vec3f, what: u32, key: u32, sky: vec2f) -> vec3
         if !INDIRECT_ONLY { total += sunlight(origin,n,what); }
         total += incoming_light(origin,hemisphere(n,uv),what,key,sky);
     }
-    return vec4f(textureLoad(albedo,pixel,0).rgb * (total*(share/f32(view.samples))),1.);
+    return vec4f(textureLoad(albedo,pixel,0).rgb * (total*(share/f32(min(view.samples,MOST_SAMPLES)))),1.);
 }
