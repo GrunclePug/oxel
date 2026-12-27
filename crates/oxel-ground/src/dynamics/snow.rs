@@ -35,39 +35,38 @@ fn lying(map: &Atlas, sheet: usize, cell: usize, dt: f64) -> Snow {
     snow
 }
 
-/// Deceleration on a sliding column from its friction law, m/s². Asked over a
-/// tiny fraction of `dt` so it does not depend on a hardcoded gravity constant.
-fn brake(s: &Snow, speed: f64, dt: f64) -> f64 {
-    let moment = 1e-4 * dt;
-    if moment <= 0. || speed <= 0. {
-        return 0.;
-    }
-    let mut later = *s;
-    snow::advance(&mut later, 1., moment, [0.; 2]);
-    let after = later.velocity[0].hypot(later.velocity[1]);
-    if after == 0. {
-        return f64::INFINITY;
-    }
-    (speed - after) / moment
-}
-/// Mean speed of a column over a step as a share of its speed at the start. It is less than
-/// that only where all that pushes and holds it brings it to rest before the step ends.
+/// Mean velocity of a column over a step, when forces or friction change it from the start.
 ///
-/// Such snow went on at its first speed until then. So after each load of a tyre it went
-/// too far, and the farther the longer the ticks: 21 % more of it moved at 60 Hz than at
-/// 240, of which the shorter ticks were right. What pushes has to be that of the whole
-/// cell. By the slope of single faces the middle of a pillar stood for good.
-fn glide(old: &Snow, stress: oxel_soil::Change, area: f64, dt: f64) -> f64 {
-    let speed = old.velocity[0].hypot(old.velocity[1]);
-    if speed <= 0. {
-        return 1.;
-    }
+/// Snow that stops before the step ends used to keep its starting speed until then (21 %
+/// too much moved at 60 Hz vs 240), while snow accelerating from rest stood still until the
+/// next step (leaving cold broken-snow heaps a degree too steep at 60 Hz). Averaging over
+/// the step handles both using the whole cell's resolved stress.
+fn glide(old: &Snow, stress: oxel_soil::Change, area: f64, dt: f64) -> Option<[f64; 2]> {
     let mut end = *old;
     snow::advance_resolved(old, &mut end, area, dt, stress);
-    if end.velocity != [0.; 2] {
-        return 1.;
+    if end.velocity == old.velocity {
+        return None;
     }
-    0.5 * speed / speed.max(brake(old, speed, dt) * dt)
+    if end.velocity != [0.; 2] {
+        return Some([
+            0.5 * (old.velocity[0] + end.velocity[0]),
+            0.5 * (old.velocity[1] + end.velocity[1]),
+        ]);
+    }
+    // Arrested before `dt`: bisect the stopping fraction so the mean velocity is `0.5 * t_stop / dt * v0`.
+    let (mut lo, mut hi) = (0., 1.);
+    for _ in 0..4 {
+        let mid = 0.5 * (lo + hi);
+        let mut probe = *old;
+        snow::advance_resolved(old, &mut probe, area, mid * dt, stress);
+        if probe.velocity == [0.; 2] {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    let share = 0.25 * (lo + hi);
+    Some([old.velocity[0] * share, old.velocity[1] * share])
 }
 
 /// Incoming amounts normalized by destination area. Densities cancel in
@@ -155,7 +154,7 @@ pub(super) struct Solver {
     work: Vec<PatchStep>,
     requested: Vec<Vec<f64>>,
     /// See [`glide`].
-    glides: Vec<Vec<f64>>,
+    glides: Vec<Vec<Option<[f64; 2]>>>,
     alert: Alert,
 }
 
@@ -167,9 +166,9 @@ struct PatchStep {
     transfers: Vec<Transfer>,
     /// What passes each edge if nothing slows down.
     fluxes: Vec<Flux>,
-    /// By cell: m³ that all faces together ask of it, and its mean speed.
+    /// By cell: m³ that all faces together ask of it, and its mean velocity.
     amounts: Vec<f64>,
-    glides: Vec<f64>,
+    glides: Vec<Option<[f64; 2]>>,
     rate: f64,
 }
 #[derive(Default)]
@@ -266,7 +265,7 @@ impl PatchStep {
             self.fluxes.push(f);
         }
         self.glides.clear();
-        self.glides.resize(me.data.len(), 1.);
+        self.glides.resize(me.data.len(), None);
         // The others have faces that take no part, so nobody knows what pushes them.
         for c in self.cells.iter().filter(|c| awake.contains(c.i)) {
             self.glides[c.i] = glide(&lying(map, k, c.i, dt), c.stress, me.area(), dt);
@@ -279,7 +278,7 @@ impl PatchStep {
         map: &Atlas,
         net: &Network,
         dt: f64,
-        glides: &[Vec<f64>],
+        glides: &[Vec<Option<[f64; 2]>>],
         alert: &Alert,
     ) {
         if self.edges.is_empty() {
@@ -291,14 +290,16 @@ impl PatchStep {
         for ((id, e), f) in self.edges.iter().zip(&self.fluxes) {
             let s = net.span(*id);
             let ends = [(s.a, e.a), (s.b, e.b)];
-            let shares = ends.map(|(t, i)| glides[alert.slot(t)][i]);
-            let volume = if shares == [1.; 2] || f.volume == 0. {
+            let means = ends.map(|(t, i)| glides[alert.slot(t)][i]);
+            let volume = if means == [None; 2] {
                 f.volume
             } else {
                 let (face, offset) = s.face(e);
                 let [l, r] = [0, 1].map(|n| {
                     let mut snow = lying(map, ends[n].0, ends[n].1, dt);
-                    snow.velocity = snow.velocity.map(|v| v * shares[n]);
+                    if let Some(velocity) = means[n] {
+                        snow.velocity = velocity;
+                    }
                     snow
                 });
                 snow::flux_between(&l, &r, face, offset, dt).volume

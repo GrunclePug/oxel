@@ -172,11 +172,7 @@ pub fn calm_behind_a_block(bench: &mut Bench) {
         let calm = row.iter().take_while(|&&share| share < 0.1).count();
         let what = format!("calm behind a block {wide} heights wide");
         let got = calm as f64 / 7.;
-        let reading = bench.near(&what, "heights", got, measured, 0.3 * measured);
-        known(
-            reading,
-            (wide == 1).then_some("a few cells too long, and seven cells make the whole height"),
-        );
+        bench.near(&what, "heights", got, measured, 0.3 * measured);
     }
 }
 
@@ -214,7 +210,6 @@ pub fn drifts_at_a_fence(bench: &mut Bench) {
         let reading = bench.near(&what, "heights", solid[FENCE - 4 * heights], measured, 0.15);
         let gap = match heights {
             1 => Some("the wind slows too little right before a wall"),
-            3 => Some("in steps of 60 s it piles up 1 % too little, in steps of 20 s enough"),
             _ => None,
         };
         known(reading, gap);

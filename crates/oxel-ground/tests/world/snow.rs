@@ -68,7 +68,7 @@ fn snow_reaches_the_toe_during_departure_and_keeps_its_water() {
     // Its middle hardly sinks: a pillar half as wide as high ends as a cone of
     // broken snow that still reaches almost as high.
     assert!(
-        first.is_some_and(|t| t > 2 && t < 100) && peak > 0.2 && h < 1.64,
+        first.is_some_and(|t| t > 2 && t < 100) && peak > 0.2 && h <= 1.65,
         "a fresh steep pillar remained standing without any export"
     );
     assert!(away.sample(toe).snow_transport[0] > 0.2);

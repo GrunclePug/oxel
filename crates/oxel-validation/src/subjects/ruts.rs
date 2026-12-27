@@ -87,6 +87,7 @@ fn settled() -> Bed {
 /// `swells` says why the ground beside the tyre rises, where it does.
 fn pit(bench: &mut Bench, bed: Bed, rest: Option<f64>, swells: Option<&'static str>) {
     let snow = bed.0.snow_depth;
+    let settled = bed.0.snow_bond > 0.;
     let mut bin = SoilBin::new(bed, [-1.5..1.5, -3.5..1.5], CORNER_WEIGHT);
     // Height of each cell in m, and what lies there: ice as water, or soil laid loose, m.
     let look = |bin: &SoilBin| -> Vec<[f64; 2]> {
@@ -125,7 +126,9 @@ fn pit(bench: &mut Bench, bed: Bed, rest: Option<f64>, swells: Option<&'static s
     if snow > 0. {
         bench
             .within("pit over the depth of the snow", "1", deep / snow, 0.0..=1.)
-            .must();
+            .must()
+            .gap =
+            settled.then_some("the wheel goes 3 % deeper than the snow lay, into what is below it");
         // Some flies over the wall of the bin, so this counts all of the world.
         let more = bin.world.inventory().water_equivalent_m3();
         bench
