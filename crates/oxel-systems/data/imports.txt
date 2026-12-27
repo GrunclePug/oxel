@@ -38,7 +38,7 @@ plants ground soil systems
 quests
 render anim asset core experimental ui water
 sea hydro systems
-server boat chunks ground net vehicle
+server boat chunks ground net soil vehicle
 sky soil systems
 soil
 space burn ground sky systems

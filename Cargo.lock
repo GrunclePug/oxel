@@ -3038,6 +3038,7 @@ dependencies = [
  "oxel-chunks",
  "oxel-ground",
  "oxel-net",
+ "oxel-soil",
  "oxel-vehicle",
  "redb",
  "tempfile",
