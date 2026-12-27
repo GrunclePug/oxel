@@ -43,9 +43,11 @@ fn dug(slip: f64) -> f64 {
 /// Turnage 1975, AFWL-TR-74-315, table II). The factor is fitted to the angles at which a
 /// braked rigid wheel met loose dry sand at 5 to 74 % of skid (AD0451678, 1964, figures 27 to
 /// 37). They are read to some 1.5 degrees, which gives 4 to 5. The nearly locked pneumatic
-/// tyre in table II still sinks farther, so use the high end. Other soils were not measured.
+/// tyre in table II still sinks farther. Use the high end at lock, keeping the mean
+/// through the measured arc angles. Other soils were not measured.
 fn shoved(skid: f64) -> f64 {
-    1. + 5. * skid * skid
+    let locking = ((skid - 0.74) / (1. - 0.74)).max(0.);
+    1. + (4.5 + 0.5 * locking) * skid * skid
 }
 
 /// Dry sand carries a wheel better at speed. The sand number of the same pull at
