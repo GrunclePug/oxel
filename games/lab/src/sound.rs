@@ -15,7 +15,7 @@ use glam::DVec3;
 use oxel_audio::{
     Listener,
     device::Device,
-    live::{Mix, Path, Playback, Sender},
+    live::{Mix, Path, Sender},
     weather::Weather,
 };
 use oxel_boat::Boat;
@@ -59,9 +59,8 @@ impl Output {
         }
         if !self.tried {
             self.tried = true;
-            let (send, mut play) = Playback::new(Traffic::<SLOTS>::default());
-            match Device::open(move |out| play.fill(out)) {
-                Ok(device) => {
+            match Device::play(Traffic::<SLOTS>::default()) {
+                Ok((device, send)) => {
                     self.device = Some(device);
                     orders.push(Command::Sound(Some(send)));
                 }
@@ -343,7 +342,7 @@ mod connection {
         let camera = game.view();
         let lens = camera.lens(camera.target, [800, 600], f64::MIN);
         let ears = Ears::new(&game, &lens);
-        let (tx, mut play) = Playback::new(Traffic::<SLOTS>::default());
+        let (tx, mut play) = oxel_audio::live::Playback::new(Traffic::<SLOTS>::default());
         field.command(vec![Command::Sound(Some(tx)), Command::Listen(ears)]);
         field.state();
         let mut out = vec![0.; 24_000];

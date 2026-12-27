@@ -6,6 +6,7 @@ use crate::{
     options::Options,
 };
 use clap::Parser;
+use oxel_audio::live::Playback;
 use oxel_bodies::{Pose, Shape, Solid};
 use oxel_ground::systems::clock::Simulation;
 
