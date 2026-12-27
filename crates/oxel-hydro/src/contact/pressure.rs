@@ -65,7 +65,7 @@ fn push(terrain: &mut impl WaterDomain, p: &Patch, pushed: &mut Vec<Before>) {
         if w > 0.
             && terrain
                 .water_cell(x, z)
-                .is_some_and(|(c, _)| c.water.depth > 0.)
+                .is_some_and(|(c, _)| submerged(c, p.measured_inflow))
         {
             weight += w;
         }
@@ -80,7 +80,7 @@ fn push(terrain: &mut impl WaterDomain, p: &Patch, pushed: &mut Vec<Before>) {
         let Some((c, area)) = terrain.water_cell(x, z) else {
             continue;
         };
-        if c.water.depth <= 0. {
+        if !submerged(c, p.measured_inflow) {
             continue;
         }
         let was = c.standing();

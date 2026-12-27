@@ -358,6 +358,14 @@ fn local_film(
     }
     (bed, h)
 }
+/// A body can have squeezed out the last drop below it. Its room
+/// remains occupied while independent gauges still see water and
+/// the clipped geometry still reaches this column. Without those
+/// gauges, only actual liquid can establish new immersion.
+fn submerged(c: &crate::Column, measured: bool) -> bool {
+    c.water.depth > 0. || measured && c.previous_displacement > 0.
+}
+
 /// Split along the axle and horizontal disk tangent. Integrate the local
 /// vertical clipping analytically, including a partially immersed end cap.
 fn sample(
@@ -451,7 +459,7 @@ fn sample(
                     continue;
                 };
                 let w = &c.water;
-                if w.depth <= 0. {
+                if !submerged(c, ambient.is_some()) {
                     continue;
                 }
                 let local = w.bed;
@@ -487,7 +495,7 @@ fn sample(
                 let Some((touch, _)) = terrain.water_cell(site[0], site[2]) else {
                     continue;
                 };
-                if touch.water.depth <= 0. {
+                if !submerged(touch, ambient.is_some()) {
                     continue;
                 }
                 let current = ambient.map_or([touch.water.vx, 0., touch.water.vz], |far| far.flow);

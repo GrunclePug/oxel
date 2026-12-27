@@ -91,6 +91,33 @@ fn fixture() -> Immersion {
     }
 }
 #[test]
+fn a_submerged_tyre_still_occupies_a_column_it_emptied() {
+    let mut pool = Pool::new(0.2);
+    let mut memory = WheelMemory::default();
+    let mut wheel = fixture();
+    wheel.position[1] = wheel.radius;
+    let was = pool.check(wheel, &mut memory);
+    let centre = (N + 1) * (N / 2);
+    let held = pool.cells[centre].displacement;
+    assert!(held > 0.);
+    for c in &mut pool.cells {
+        c.begin_contact();
+    }
+    pool.cells[centre].water.depth = 0.;
+    let now = pool.check(wheel, &mut memory);
+    assert!((pool.cells[centre].displacement - held).abs() < 1e-12);
+    assert!((now.displaced_m3 - was.displaced_m3).abs() < 1e-12);
+    assert_eq!(pool.cells[centre].water.depth, 0.);
+
+    // Once the surrounding water recedes there is no support.
+    for c in &mut pool.cells {
+        c.begin_contact();
+        c.water.depth = 0.;
+    }
+    assert_eq!(pool.check(wheel, &mut memory).displaced_m3, 0.);
+}
+
+#[test]
 fn full_and_half_archimedes_at_all_roll_angles() {
     let mut q = fixture();
     for i in 0..=90 {
