@@ -259,15 +259,6 @@ impl Rolls {
             beds: [0.; 8],
         }
     }
-    /// Whether it still stands as it did when it fell asleep.
-    fn sleeps(&self, road: &mut dyn Road) -> bool {
-        let lies = |(w, bed): (&oxel_vehicle::Wheel, &f64)| {
-            let here = road.sample(w.position[0], w.position[2]);
-            let rose = here.height + self.origin.local[1] - bed;
-            here.water_depth < SHIFTS && rose.abs() < SHIFTS
-        };
-        self.still >= SLEEPS && self.with.wheels.iter().zip(&self.beds).all(lies)
-    }
     /// Count how long it has stood still with nobody in it.
     fn settle(&mut self, road: &mut dyn Road, dt: f64) {
         let v = &mut self.with;
@@ -412,6 +403,22 @@ impl Guest for Rolls {
     fn at(&self) -> Location {
         Rolls::at(self)
     }
+    fn supports(&self, hold: &mut dyn FnMut(Location)) {
+        for wheel in &self.with.wheels {
+            hold(self.origin.translated(wheel.position));
+        }
+    }
+    fn rests(&self, ground: &dyn Ground, origin: Location) -> bool {
+        if self.still < SLEEPS {
+            return false;
+        }
+        self.with.wheels.iter().zip(&self.beds).all(|(w, bed)| {
+            let [x, _, z] = self.origin.translated(w.position).relative_to(origin);
+            let here = ground.sample(x, z);
+            let rose = here.height + origin.local[1] - bed;
+            here.water_depth < SHIFTS && rose.abs() < SHIFTS
+        })
+    }
     fn meet(&mut self, _: &mut dyn Ground, _: Location, _: f64) {
         unreachable!("it asks for the road in `drive`")
     }
@@ -419,9 +426,6 @@ impl Guest for Rolls {
         let moved = self.origin.relative_to(origin);
         self.with.translate(moved);
         self.origin = origin;
-        if self.sleeps(road) {
-            return;
-        }
         if self.still >= SLEEPS {
             // Something woke it up.
             self.still = 0.;

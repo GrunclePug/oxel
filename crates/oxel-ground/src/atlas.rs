@@ -956,6 +956,8 @@ pub struct Atlas {
     pub sea: Option<crate::Sea>,
     /// Tiles that bodies of other crates move on, see [`crate::Land::hold`].
     pub held: Vec<Key>,
+    /// Ground under guests, independent of the holds of rigid bodies.
+    pub(crate) guests: Vec<Key>,
     /// The same for those that the ground meets by their skin.
     pub(crate) dug: Vec<Key>,
     /// The vehicles, each of which holds back its own water.
@@ -1001,6 +1003,7 @@ impl Atlas {
             restless: false,
             sea: None,
             held: Vec::new(),
+            guests: Vec::new(),
             dug: Vec::new(),
             holders: vec![],
             floats: Default::default(),
@@ -1256,7 +1259,7 @@ impl Atlas {
                 }
             }
         }
-        for &c in self.held.iter().chain(&self.dug) {
+        for &c in self.held.iter().chain(&self.dug).chain(&self.guests) {
             for z in -1..=1 {
                 for x in -1..=1 {
                     set(add(c, x, z), 0);

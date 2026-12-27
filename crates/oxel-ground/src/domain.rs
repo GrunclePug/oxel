@@ -421,7 +421,7 @@ impl Domain {
             "this world has no pickup, use step_with or step_empty"
         );
         self.focus = None;
-        crate::workers::inside(|| self.advance(dt, controls.into(), &mut []));
+        crate::workers::inside(|| self.advance::<dyn Guest>(dt, controls.into(), &mut []));
     }
     /// Advance by `dt` seconds with a vehicle of your own, centred at `at`.
     /// `contact` runs once per tick, see [`LONGEST_TICK`]. It receives the ground,
@@ -441,7 +441,7 @@ impl Domain {
             "this world already has the reference pickup, use step_among"
         );
         self.centre = at;
-        self.advance(dt, Default::default(), &mut [&mut Contacts(at, contact)]);
+        self.advance::<dyn Guest + '_>(dt, Default::default(), &mut [&mut Contacts(at, contact)]);
     }
     /// Advance by `dt` seconds with the pickup, if this world has one, and with
     /// anything of your own beside it. The guests meet the ground once per tick,
@@ -449,7 +449,7 @@ impl Domain {
     ///
     /// The ground runs in full around the pickup, and within 21 m of `focus`
     /// too, which is where the player is when they are not in the pickup. Other
-    /// guests rest on ground that is there but does not move.
+    /// guests keep local patches around their [supports](Guest::supports).
     pub fn step_among(
         &mut self,
         dt: f64,
@@ -462,18 +462,21 @@ impl Domain {
         } else if let Some(at) = focus {
             self.centre = at;
         }
-        crate::workers::inside(|| {
-            let mut guests: Vec<&mut dyn Guest> =
-                guests.iter_mut().map(|g| &mut **g as _).collect();
-            self.advance(dt, controls.into(), &mut guests);
-        });
+        crate::workers::inside(|| self.advance(dt, controls.into(), guests));
     }
     /// Advance by `dt` seconds with nothing on the ground. Everything near
     /// `at` runs in full, and what is already moving elsewhere goes on.
     pub fn step_empty(&mut self, dt: f64, at: Location) {
-        self.step_with(dt, at, |_, _, _| {});
+        debug_assert!(!self.pickup, "use step for a world with a pickup");
+        self.centre = at;
+        self.advance::<dyn Guest>(dt, Default::default(), &mut []);
     }
-    fn advance(&mut self, dt: f64, controls: rig::Controls, guests: &mut [&mut dyn Guest]) {
+    fn advance<G: Guest + ?Sized>(
+        &mut self,
+        dt: f64,
+        controls: rig::Controls,
+        guests: &mut [&mut G],
+    ) {
         if !(dt > 0. && dt.is_finite()) {
             return;
         }
@@ -495,16 +498,9 @@ impl Domain {
             controls,
             ..self.orders()
         };
-        // Without a pickup their turn also lets go of the water of the last tick.
-        let visited = !self.pickup || !guests.is_empty();
         let visit = Visit::begin(self, orders);
         for _ in 0..n {
-            let tick = &mut visit.world.tick;
-            if visited {
-                tick.visit(dt, guests);
-            } else {
-                tick.graph.advance();
-            }
+            visit.world.tick.visit(dt, guests);
         }
         drop(visit);
         if let Some(what) = self.keep_pickup() {
@@ -827,6 +823,12 @@ impl Domain {
     pub fn diagnostics(&self) -> Diagnostics {
         self.bed.trace
     }
+    /// Calls to [`Guest::drive`] in the latest tick, excluding wake checks.
+    /// This counts work in [`Self::step_among`] and [`Self::step_with`], not
+    /// other systems that meet the ground through the graph.
+    pub fn guest_steps(&self) -> usize {
+        self.tick.guest_steps
+    }
     /// Fine tread, slip and scrape prints for display. Never simulated.
     pub fn imprints(&self) -> &crate::Imprints {
         &self.bed.map.imprints
@@ -1147,6 +1149,36 @@ mod tread_tests {
                 self.2[k] += got[k];
             }
         }
+    }
+    #[test]
+    fn guests_keep_only_the_ground_they_stand_on() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let reads = Arc::new(AtomicUsize::new(0));
+        let count = reads.clone();
+        let mut world = Domain::new_empty(move |_: [f64; 2]| {
+            count.fetch_add(1, Ordering::Relaxed);
+            crate::Column::default()
+        });
+        let mut a = Stone(Location::at_cell(-512, 512), 0., [0.; 3]);
+        let mut b = Stone(Location::at_cell(512, 512), 0., [0.; 3]);
+        let dt = 1. / 60.;
+        world.step_among(dt, Controls::default(), None, &mut [&mut a, &mut b]);
+        reads.store(0, Ordering::Relaxed);
+        world.step_among(dt, Controls::default(), None, &mut [&mut a, &mut b]);
+        assert_eq!(reads.load(Ordering::Relaxed), 0, "rebuilt distant ground");
+        assert_eq!(world.active_pitch(a.0), Some(CELL));
+        assert_eq!(world.active_pitch(b.0), Some(CELL));
+        let old = a.0;
+        a.0 = Location::at_cell(1024, 512);
+        world.step_among(dt, Controls::default(), None, &mut [&mut a]);
+        assert_eq!(world.active_pitch(old), None);
+        assert_eq!(world.active_pitch(b.0), None);
+        assert_eq!(world.active_pitch(a.0), Some(CELL));
+        world.step_empty(dt, Location::ZERO);
+        assert_eq!(world.active_pitch(a.0), None);
     }
     #[test]
     fn a_guest_beside_the_pickup_changes_nothing_about_it() {

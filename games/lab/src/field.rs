@@ -1573,6 +1573,22 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_car_park_takes_no_steps_after_settling() {
+        let lake = crate::maps::find("lake").unwrap();
+        let mut field = Field::new(lake, lake.site(Some("trees")).unwrap(), 42, None);
+        field.command(vec![orders(false)]);
+        assert!(field.step(DT));
+        assert_eq!(field.world.guest_steps(), 4);
+        for _ in 0..360 {
+            assert!(field.step(DT));
+        }
+        for _ in 0..60 {
+            assert!(field.step(DT));
+            assert_eq!(field.world.guest_steps(), 0);
+        }
+    }
+
+    #[test]
     fn a_person_stands_beside_the_craft_walks_and_is_gone_inside_the_next() {
         let map = crate::maps::find("lake").unwrap();
         let mut field = Field::new(map, map.site(Some("slip")).unwrap(), 42, None);

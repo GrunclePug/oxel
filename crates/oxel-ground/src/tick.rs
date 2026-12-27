@@ -51,6 +51,16 @@ use std::ops::{Deref, DerefMut};
 pub trait Guest {
     /// Where it is. Its forces are best given within a few metres of here.
     fn at(&self) -> Location;
+    /// Keep the tile under each support and its neighbours in full detail.
+    /// A long vehicle can name its axles, a craft in flight can name none.
+    fn supports(&self, hold: &mut dyn FnMut(Location)) {
+        hold(self.at());
+    }
+    /// Whether nothing needs to be integrated this tick. Check for new
+    /// loads and changes in the ground before saying yes.
+    fn rests(&self, _ground: &dyn Ground, _origin: Location) -> bool {
+        false
+    }
     /// Move on by `dt` seconds. Read heights, strength and water from `ground`,
     /// in metres from `origin`, and give back every load with [`Ground::apply`]
     /// and [`Ground::stir`], so that ruts, spray and currents follow from it.
@@ -183,6 +193,7 @@ pub(crate) struct Tick {
     pub ports: Ports,
     /// The turn of what the project simulates itself.
     guests: (Node, Write<Land>),
+    pub guest_steps: usize,
     pickup: bool,
 }
 type Pass = Box<dyn FnMut(&Io, Span) -> Next + Send>;
@@ -508,6 +519,7 @@ impl Tick {
             dynamics,
             ports,
             guests,
+            guest_steps: 0,
             pickup,
         }
     }
@@ -516,8 +528,34 @@ impl Tick {
         std::mem::swap(bed, &mut self.graph.edit(&self.ground).0);
         std::mem::swap(truck, &mut **self.graph.edit(&self.truck));
     }
-    /// One tick in which these meet the ground, in this order.
-    pub fn visit(&mut self, dt: f64, guests: &mut [&mut dyn Guest]) {
+    /// The land is planned before anybody moves. Keep the same buffer across
+    /// ticks, and replan only when a support crosses a tile or comes or goes.
+    pub fn visit<G: Guest + ?Sized>(&mut self, dt: f64, guests: &mut [&mut G]) {
+        {
+            let map = &mut self.graph.edit(&self.ground).0.map;
+            let mut n = 0;
+            let mut hold = |at: Location| {
+                let key = tile(at.cell);
+                if map.guests.get(n) != Some(&key) {
+                    map.guests.truncate(n);
+                    map.guests.push(key);
+                    map.replan = true;
+                }
+                n += 1;
+            };
+            for guest in &*guests {
+                guest.supports(&mut hold);
+            }
+            if n < map.guests.len() {
+                map.guests.truncate(n);
+                map.replan = true;
+            }
+        }
+        self.guest_steps = 0;
+        if self.pickup && guests.is_empty() {
+            self.graph.advance();
+            return;
+        }
         let ((node, ground), pickup) = (&self.guests, self.pickup);
         self.graph.advance_with(*node, &mut |io, _| {
             let mut land = io.write(ground);
@@ -525,7 +563,12 @@ impl Tick {
                 land.0.begin_guests();
             }
             for guest in guests.iter_mut() {
-                land.drive(guest.at(), |road, origin| guest.drive(road, origin, dt));
+                land.drive(guest.at(), |road, origin| {
+                    if !guest.rests(road, origin) {
+                        guest.drive(road, origin, dt);
+                        self.guest_steps += 1;
+                    }
+                });
             }
         });
     }

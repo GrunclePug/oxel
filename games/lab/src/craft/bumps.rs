@@ -278,6 +278,19 @@ impl Guest for Met<'_> {
     fn at(&self) -> Location {
         self.mover.at()
     }
+    fn supports(&self, hold: &mut dyn FnMut(Location)) {
+        self.mover.supports(hold);
+    }
+    fn rests(&self, ground: &dyn Ground, origin: Location) -> bool {
+        if !self.mover.rests(ground, origin) {
+            return false;
+        }
+        // A blow collected earlier in this tick still has to reach it.
+        let given = self.given.lock().expect("no holder of the lock panicked");
+        self.pieces
+            .iter()
+            .all(|(_, slot)| given.get(slot).is_none_or(|push| *push == Push::default()))
+    }
     fn meet(&mut self, ground: &mut dyn Ground, origin: Location, dt: f64) {
         self.shove();
         self.mover.meet(ground, origin, dt);
