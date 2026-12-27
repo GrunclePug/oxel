@@ -881,8 +881,24 @@ impl Alert {
         place.clear();
         place.resize(cells.len(), None);
         for k in (0..cells.len()).filter(|&k| cells[k].any()) {
+            place[k] = Some(0);
             for (_, s) in network.beside(k) {
-                (place[s.a], place[s.b]) = (Some(0), Some(0));
+                let other = if k == s.a { s.b } else { s.a };
+                if place[other].is_some() {
+                    continue;
+                }
+                // Gather only neighbours that can meet a face of this stencil.
+                // A coarse edge may touch just part of a finer sheet.
+                let reaches = match s.weft {
+                    Weft::Joint(axis) => cells[k].reaches(axis as usize, k == s.a),
+                    _ => network.edges(s).iter().any(|e| {
+                        cells[k].contains(if k == s.a { e.a } else { e.b })
+                            && e.open(map.sheet(s.a), map.sheet(s.b))
+                    }),
+                };
+                if reaches {
+                    place[other] = Some(0);
+                }
             }
         }
         busy.clear();
@@ -1763,6 +1779,60 @@ mod tests {
     use crate::divide::Scenario;
     use crate::{CELL, site::Site};
     use oxel_soil::Layer;
+    #[test]
+    fn slides_only_schedule_sheets_within_two_faces() {
+        let mut map = Atlas::new(Site::divide(Scenario::ProvingGround, 42));
+        for z in -1..=1 {
+            for x in -1..=1 {
+                map.ensure([x, z], 0);
+            }
+        }
+        let mut net = Network::default();
+        net.weave(&mut map);
+        let mut alert = Alert::default();
+        let centre = map.ids[&[0, 0]];
+        for i in 0..SIDE * SIDE {
+            map.patches[centre].released.fill(false);
+            map.patches[centre].released[i] = true;
+            alert.rouse(&map, &net, |t| (t.key == [0, 0]).then_some(&t.released));
+            assert!(alert.place[centre].is_some());
+            for &k in &net.tiles {
+                let [x, z] = map.patches[k].key;
+                let gap = |d, u: usize| match d {
+                    -1 => u + 1,
+                    0 => 0,
+                    _ => SIDE - u,
+                };
+                let distance = gap(x, i % SIDE) + gap(z, i / SIDE);
+                assert_eq!(alert.place[k].is_some(), distance <= 2, "{i} to {x},{z}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_slide_meets_the_leaf_instead_of_the_cells_it_covers() {
+        let mut map = Atlas::new(Site::divide(Scenario::ProvingGround, 42));
+        let left = map.ensure([-1, 0], 1);
+        let right = map.ensure([0, 0], 0);
+        map.refine([[0, 0]]);
+        let leaf = map.patches.len() + map.leaf_ids[&[0, 0]];
+        map.patches[left].disturb(0);
+        let mut net = Network::default();
+        net.weave(&mut map);
+        let mut alert = Alert::default();
+        // The leaf covers the first four of the eight coarse rows. At the
+        // join, the cell on the next row also has a face to check.
+        for row in 0..8 {
+            let tile = &mut map.patches[left];
+            tile.released.fill(false);
+            tile.released[8 * row + 7] = true;
+            alert.rouse(&map, &net, |t| (t.key == [-1, 0]).then_some(&t.released));
+            assert!(alert.place[left].is_some());
+            assert_eq!(alert.place[leaf].is_some(), row <= 4, "row {row}");
+            assert_eq!(alert.place[right].is_some(), row >= 3, "row {row}");
+        }
+    }
+
     #[test]
     fn slide_seams_match_every_face_of_a_full_sheet() {
         let mut net = Network::default();

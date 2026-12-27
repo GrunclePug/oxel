@@ -602,6 +602,9 @@ impl Atlas {
     /// above: those that move, with their neighbours, and all near a tile
     /// whose own cells move. None if nothing moves.
     pub fn live(&mut self) -> Vec<usize> {
+        if self.leaves.is_empty() {
+            return Vec::new();
+        }
         let around =
             |[x, z]: Key| (-1..=1).flat_map(move |dz| (-1..=1).map(move |dx| [x + dx, z + dz]));
         let square = |k: Key| around(k).map(|k| (k, ()));
@@ -617,6 +620,9 @@ impl Atlas {
             .filter(|l| l.moves())
             .flat_map(|l| square(l.key))
             .collect();
+        if near.is_empty() && hot.is_empty() {
+            return Vec::new();
+        }
         let reached =
             |l: &Patch| near.contains_key(&l.key) || hot.contains_key(&self.split.host(l.key));
         let mut live: Vec<_> = (0..self.leaves.len())
@@ -629,6 +635,9 @@ impl Atlas {
         live
     }
     fn hand_these_down(&mut self, wanted: &[bool]) {
+        if !wanted.contains(&true) {
+            return;
+        }
         let Self {
             leaves,
             patches,
@@ -698,6 +707,9 @@ impl Atlas {
     }
     /// Give the cells above every leaf the mean of what changed in it.
     pub fn hand_all_up(&mut self) {
+        if !self.leaves.iter().any(|l| l.dirty.any() || l.moves()) {
+            return;
+        }
         let mut means = vec![None; self.leaves.len()];
         let split = self.split;
         crate::workers::zip(&mut self.leaves, &mut means, |leaf, out| {
@@ -845,8 +857,8 @@ impl Atlas {
     /// Tell each tile whether something moves in its leaves.
     pub fn count_hosts(&mut self) {
         let mut hosts = vec![false; self.patches.len()];
-        for leaf in &self.leaves {
-            hosts[self.ids[&self.split.host(leaf.key)]] |= leaf.moves();
+        for leaf in self.leaves.iter().filter(|leaf| leaf.moves()) {
+            hosts[self.ids[&self.split.host(leaf.key)]] = true;
         }
         for (t, now) in self.patches.iter_mut().zip(hosts) {
             self.replan |= t.hosts != now;
