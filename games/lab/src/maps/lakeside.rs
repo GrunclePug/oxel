@@ -255,6 +255,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn parked_vehicles_stand_within_one_space_each() {
+        let slip = &super::super::LAKE[0];
+        let parked = slip.berths.iter().filter(|b| b.at[1] < -4.);
+        let mut taken = vec![];
+        for berth in parked {
+            let own = bays().iter().position(|bay| {
+                let [x, z] = [berth.at[0] - bay.spot.at[0], berth.at[1] - bay.spot.at[1]];
+                let (sin, cos) = bay.spot.ahead.sin_cos();
+                let [aside, back] = [x * cos - z * sin, -(x * sin + z * cos)];
+                aside.abs() < 0.2 * bay.size[0] && (0. ..bay.size[1]).contains(&back)
+            });
+            let own = own.unwrap_or_else(|| panic!("{} stands in no space", berth.craft));
+            assert!(bays()[own].kind != Bay::Aisle && !taken.contains(&own));
+            taken.push(own);
+        }
+        assert_eq!(taken.len(), 4);
+    }
+
+    #[test]
     fn nothing_stands_on_the_road_or_in_the_way_to_the_water() {
         let all = things();
         assert!(all.len() > 400, "{} things", all.len());
