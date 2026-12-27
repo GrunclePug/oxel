@@ -32,10 +32,15 @@ fn wave(pixel:vec2i,step:i32,last:bool)->vec4f {
     var sum=center.rgb;
     var variance=center.w*center.w;
     var weights=1.;
-    for(var i=0u;i<8u;i++){
-        let offsets=array<vec2i,8>(vec2i(-1,0),vec2i(1,0),vec2i(0,-1),vec2i(0,1),
-                                   vec2i(-1,-1),vec2i(1,-1),vec2i(-1,1),vec2i(1,1));
-        let offset=offsets[i]*step;
+    // The last pass can reach farther on the same panel. The earlier
+    // passes fill the gaps. Never feed this wider footprint into history.
+    let panel=last && guide.w<0.;
+    let taps=select(8u,24u,panel);
+    for(var i=0u;i<min(taps,24u);i++){
+        let width=select(3,5,panel);
+        let slot=i32(i+select(0u,1u,i>=taps/2u));
+        let tap=vec2i(slot%width,slot/width)-vec2i(width/2);
+        let offset=tap*select(step,7,panel);
         let at=pixel+offset;
         if all(at>=vec2i(0)) && all(at<=end) {
             let sample=textureLoad(incident,at,0);
@@ -46,7 +51,7 @@ fn wave(pixel:vec2i,step:i32,last:bool)->vec4f {
             let diff=abs(dot(sample.rgb-center.rgb,vec3f(0.2126,0.7152,0.0722)));
             let sigma=max(center.w,sample.w);
             let range=exp2(-diff/(4.*sigma)-dz/(spread*z*sqrt(f32(step)))-dr*5.);
-            let kernel=select(0.25,0.5,i<4u);
+            let kernel=exp2(-select(1.,0.24,panel)*dot(vec2f(tap),vec2f(tap)));
             let weight=select(0.,kernel*range*pow(alignment,16.),sample.w>0. && owner==tag.x);
             sum+=sample.rgb*weight;
             variance+=sample.w*sample.w*weight*weight;

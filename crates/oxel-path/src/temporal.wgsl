@@ -71,7 +71,14 @@ fn changed_near(pixel:vec2i,size:vec2u,z:f32,actor:u32)->bool {
         beam=vec4f(min(vec3f(65000.),share.y*base.rgb*incident),0.);
     }
     save_pick(pixel,size,pick);
-    let shift=vec2f(dice(index),dice(index^0x8da6b343u));
+    // Cover the entire hemisphere within each 4x4 footprint, including
+    // on the first draw after a reveal. Each 2x2 quad visits all four
+    // quadrants. A per-tile rotation breaks repetition between tiles.
+    let cell=vec2u(pixel)&vec2u(3);
+    let strata=(cell&vec2u(1))*2u+(cell.yx>>vec2u(1));
+    let tile=u32(pixel.y/4)*size.x+u32(pixel.x/4);
+    let jitter=vec2f(dice(index),dice(index^0x8da6b343u));
+    let shift=(vec2f(strata)+jitter)*0.25+sky_uv(tile);
     let uv=fract(shift+f32(sample_frame%4096u)*vec2f(0.754877666,0.569840296));
     let what=mask(dice(key^0xb5297a4du));
     let sky=vec2f(dice(key^0x68e31da4u),dice(key^0x1b56c4e9u));
