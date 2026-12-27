@@ -392,11 +392,7 @@ impl Vehicle {
         self.position = [x, self.build.height(), z];
         self.orientation = turn(Y, yaw);
         self.sync_wheels();
-        let mut bed = f64::NEG_INFINITY;
-        for w in &self.wheels {
-            bed = bed.max(ground.sample(w.position[0], w.position[2]).height);
-        }
-        self.position[1] += bed;
+        self.place_wheels(ground);
         // A mound between the wheels lifts it.
         let into = |p: &Vec3| {
             let [x, y, z] = add(self.position, rotate(self.orientation, *p));
@@ -406,6 +402,62 @@ impl Vehicle {
         self.position[1] += deepest;
         self.sync_wheels();
         self
+    }
+
+    fn place_wheels(&mut self, ground: &impl Road) {
+        let [x, height, z] = self.position;
+        // A level truck set down on its highest wheel can drop more than a
+        // metre onto its rear axle. Use the heights under the hubs, since a
+        // road used for placement need not supply normals. Leave small bumps
+        // to the suspension and keep a bike upright across a slope.
+        let mut high = f64::NEG_INFINITY;
+        let mut low = f64::INFINITY;
+        let mut travel = 0_f64;
+        let mut heights = [0.; crate::build::MOST_WHEELS];
+        for (w, y) in self.wheels.iter().zip(&mut heights) {
+            *y = ground.sample(w.position[0], w.position[2]).height;
+            high = high.max(*y);
+            low = low.min(*y);
+            let spring = &w.mount.spring;
+            travel = travel.max(spring.longest - spring.shortest);
+        }
+        if high - low > travel {
+            let on = |i: usize| {
+                let [x, _, z] = self.wheels[i].local_position();
+                [x, heights[i], z]
+            };
+            let centre = |axle: &crate::build::Axle| {
+                scale(
+                    axle.all().map(on).fold([0.; 3], add),
+                    1. / axle.wheels as f64,
+                )
+            };
+            let [front, rear] = self.build.end_axles();
+            let [_, rise, run] = sub(centre(front), centre(rear));
+            let grade = if run.abs() > 0. { rise / run } else { 0. };
+            let mut crossfall = 0.;
+            if self.build.rider.is_none() {
+                let (mut width, mut across) = (0., 0.);
+                for a in self.build.axles.iter().filter(|a| a.wheels == 2) {
+                    let [dx, dy, dz] = sub(on(a.first + 1), on(a.first));
+                    width += dx.abs();
+                    across += dx.signum() * (dy - dz * grade);
+                }
+                if width > 0. {
+                    crossfall = across / width;
+                }
+            }
+            let pitch = turn(X, -grade.atan());
+            let roll = turn(Z, crossfall.atan2(1_f64.hypot(grade)));
+            self.orientation = compose(self.orientation, compose(pitch, roll));
+            high = f64::NEG_INFINITY;
+            for w in &self.wheels {
+                let [left, _, forward] = w.local_position();
+                let [dx, dy, dz] = rotate(self.orientation, [left, -height, forward]);
+                high = high.max(ground.sample(x + dx, z + dz).height - dy - height);
+            }
+        }
+        self.position[1] += high;
     }
     /// Set it on its wheels, where it is or on the nearest dry ground.
     pub fn rescue(&mut self, ground: &impl Road) {

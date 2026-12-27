@@ -270,7 +270,7 @@ fn hill_start(bench: &mut Bench) {
             climbed,
             need..=80.,
         );
-        let rb = bench
+        bench
             .within(
                 &format!("{name} max rollback on {pct}% grade"),
                 "m",
@@ -278,11 +278,6 @@ fn hill_start(bench: &mut Bench) {
                 0. ..=0.5,
             )
             .must();
-        if grade > 0.5 {
-            rb.gap(
-                "oxel-vehicle: instant brake release before engine torque spools up lets the 3.6 t six-wheeler roll back 0.57 m on a 60% grade",
-            );
-        }
     }
 }
 

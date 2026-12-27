@@ -649,6 +649,22 @@ pub(crate) fn possible([x, y, z]: Vec3) -> Vec3 {
     [x.min(y + z), y.min(x + z), z.min(x + y)]
 }
 impl Build {
+    /// Foremost and rearmost by the mounts on the frame. Differential
+    /// records may be in any order. A checked build has at least one axle.
+    pub(crate) fn end_axles(&self) -> [&Axle; 2] {
+        let z = |a: &Axle| self.mounts[a.first].at[2];
+        let mut front = &self.axles[0];
+        let mut rear = front;
+        for axle in &self.axles[1..] {
+            if z(axle) > z(front) {
+                front = axle;
+            }
+            if z(axle) < z(rear) {
+                rear = axle;
+            }
+        }
+        [front, rear]
+    }
     /// Whether the solver can take it: a count of wheels that it knows, each of them on
     /// one axle, and numbers that it can divide by.
     pub fn check(&self) -> Result<(), &'static str> {

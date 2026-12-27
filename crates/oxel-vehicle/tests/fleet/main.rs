@@ -681,6 +681,27 @@ impl Ground for Slope {
     }
 }
 impl Road for Slope {}
+#[test]
+fn the_long_truck_starts_on_all_axles_even_on_a_steep_grade() {
+    let mut slope = Slope(0.6);
+    let mut truck =
+        Vehicle::new(fleet::sixwheeler()).put(0., 0., -std::f64::consts::FRAC_PI_2, &slope);
+    assert!(dot(truck.up(), slope.sample(0., 0.).normal) > 0.999);
+    for _ in 0..60 {
+        truck.step(
+            TICK,
+            Controls {
+                low_gear: true,
+                diff_lock: true,
+                ..brake()
+            },
+            &mut slope,
+        );
+    }
+    assert!(truck.speed() < 0.1, "still moving at {} m/s", truck.speed());
+    assert!(truck.wheels.iter().all(|w| w.grounded));
+}
+
 /// Where a slope takes all the grip they once sat there with the clutch pulled, for ever.
 #[test]
 fn a_rider_tries_to_get_going_on_any_slope() {
