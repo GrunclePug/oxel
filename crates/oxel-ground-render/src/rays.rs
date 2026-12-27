@@ -33,6 +33,7 @@ pub struct Corners<'a> {
 #[derive(Clone)]
 pub struct Caster {
     blas: Blas,
+    paint: Option<std::sync::Arc<oxel_path::Span>>,
     size: BlasTriangleGeometrySizeDescriptor,
     corners: Buffer,
     stride: u64,
@@ -50,12 +51,26 @@ impl Caster {
         faces: Option<(Buffer, IndexFormat, u32)>,
         flags: AccelerationStructureFlags,
     ) -> Self {
+        Self::geometry(device, label, corners, faces, flags, false)
+    }
+    fn geometry(
+        device: &Device,
+        label: &str,
+        corners: Corners<'_>,
+        faces: Option<(Buffer, IndexFormat, u32)>,
+        flags: AccelerationStructureFlags,
+        cutout: bool,
+    ) -> Self {
         let size = BlasTriangleGeometrySizeDescriptor {
             vertex_format: VertexFormat::Float32x3,
             vertex_count: corners.count,
             index_format: faces.as_ref().map(|f| f.1),
             index_count: faces.as_ref().map(|f| f.2),
-            flags: AccelerationStructureGeometryFlags::OPAQUE,
+            flags: if cutout {
+                AccelerationStructureGeometryFlags::empty()
+            } else {
+                AccelerationStructureGeometryFlags::OPAQUE
+            },
         };
         let blas = device.create_blas(
             &CreateBlasDescriptor {
@@ -71,6 +86,7 @@ impl Caster {
         let name = NAMES.fetch_add(1, Ordering::Relaxed);
         Self {
             name,
+            paint: None,
             blas,
             size,
             corners: corners.buffer.clone(),
@@ -108,12 +124,14 @@ pub(crate) struct Triangles<'a> {
     pub count: u32,
     pub part: u32,
     pub kept: u32,
+    pub format: u32,
 }
 
 struct Expand {
     pipeline: ComputePipeline,
     layout: BindGroupLayout,
     pending: Vec<(BindGroup, u32)>,
+    paint: oxel_path::Surfaces,
 }
 impl Expand {
     fn new(device: &Device) -> Self {
@@ -132,11 +150,19 @@ impl Expand {
                 count: None,
             }),
         });
-        let pipeline = compute(device, &module, label, "expand", &[Some(&layout)]);
+        let paint = oxel_path::Surfaces::new(device);
+        let pipeline = compute(
+            device,
+            &module,
+            label,
+            "expand",
+            &[Some(&layout), Some(&paint.layout)],
+        );
         Self {
             pipeline,
             layout,
             pending: vec![],
+            paint,
         }
     }
 
@@ -149,6 +175,7 @@ impl Expand {
             timestamp_writes: None,
         });
         pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(1, &self.paint.group, &[]);
         for (group, work) in self.pending.drain(..) {
             pass.set_bind_group(0, &group, &[]);
             pass.dispatch_workgroups(work, 1, 1);
@@ -173,8 +200,36 @@ impl Casters {
             count,
             part: 0,
             kept: count,
+            format: 0,
         };
         self.mesh_caster(gpu, label, corners, triangles, false)
+    }
+
+    pub(crate) fn solid(
+        &mut self,
+        gpu: &Gpu,
+        corners: Corners<'_>,
+        indices: &Buffer,
+        count: u32,
+    ) -> Caster {
+        self.mesh_caster(
+            gpu,
+            "Solid",
+            corners,
+            Triangles {
+                indices,
+                vertices: corners.buffer,
+                first: [0; 2],
+                count,
+                part: 0,
+                kept: count,
+                format: 1,
+            },
+            false,
+        )
+    }
+    pub(crate) fn foliage(&mut self, device: &Device, coats: &Buffer, leaves: &TextureView) {
+        self.expand.paint.foliage(device, coats, leaves);
     }
 
     /// Gather the pieces that cast shadows from the existing raster index
@@ -205,10 +260,18 @@ impl Casters {
         let triangles = Triangles {
             indices: &kept,
             vertices: corners.buffer,
-            first: [0; 2],
+            first: [corners.first, 0],
             count,
             part: 0,
             kept: count,
+            // Interleaved opaque parts: position, normal, UV, then RGBA.
+            // Compact corners pack colour into one word. Skinned positions
+            // carry no paint and use the visible material when available.
+            format: match corners.stride {
+                36 => 2,
+                72 => 3,
+                _ => 0,
+            },
         };
         self.mesh_caster(gpu, "Opaque parts", corners, triangles, moving)
     }
@@ -228,9 +291,20 @@ impl Casters {
             count,
             part,
             kept,
+            format,
         } = triangles;
         let device = &gpu.device;
-        let len = (kept * 2).max(3);
+        // The indirect path sees both windings without duplicating triangles.
+        // Shared actor meshes also serve the back-face culling sun pass.
+        let both = !self.path || !matches!(format, 1 | 4);
+        let sides = if both { 2 } else { 1 };
+        let len = (kept * sides).max(3);
+        let paint = if (self.path || matches!(format, 2 | 3)) && format != 0 {
+            self.expand.paint.reserve(kept / 3, part == 2, both)
+        } else {
+            None
+        };
+        let material = paint.as_ref().map_or(0, |p| p.key());
         let faces = device.create_buffer(&BufferDescriptor {
             label: Some(label),
             size: u64::from(len) * 4,
@@ -242,7 +316,21 @@ impl Casters {
                 device,
                 &util::BufferInitDescriptor {
                     label: Some(label),
-                    contents: bytemuck::cast_slice(&[first, count, corner, part, 0]),
+                    contents: bytemuck::cast_slice(&[
+                        first,
+                        count,
+                        corner,
+                        part,
+                        0,
+                        sides,
+                        material,
+                        format,
+                        if format == 4 {
+                            11
+                        } else {
+                            corners.stride as u32 / 4
+                        },
+                    ]),
                     usage: BufferUsages::STORAGE,
                 },
             );
@@ -257,15 +345,17 @@ impl Casters {
         } else {
             AccelerationStructureFlags::PREFER_FAST_TRACE
         };
-        let caster = Caster::new(
+        let mut caster = Caster::geometry(
             device,
             label,
             corners,
             Some((faces, IndexFormat::Uint32, len)),
             flags,
+            part == 2 && material != 0,
         );
+        caster.paint = paint;
         if !moving {
-            self.builds.push((caster.clone(), 0));
+            self.again(&caster);
         }
         caster
     }
@@ -276,6 +366,8 @@ pub struct Casters {
     expand: Expand,
     scene: Option<BindGroup>,
     builds: Vec<(Caster, u32)>,
+    pub(crate) queue: oxel_path::Builds<(Caster, u32)>,
+    pub(crate) path: bool,
     places: Vec<(u64, TlasInstance)>,
     anchor: Location,
     /// Where each shape was a frame ago, by its name and which one of them it is.
@@ -308,7 +400,7 @@ impl Casters {
             triangles,
             AccelerationStructureFlags::PREFER_FAST_TRACE,
         );
-        self.builds.push((caster.clone(), 0));
+        self.again(&caster);
         caster
     }
     /// A shape whose corners the card moves. [`Self::again`] takes them as they are then.
@@ -358,7 +450,7 @@ impl Casters {
     /// Take the corners of a [`moving`](Self::moving) shape as they are when the commands of
     /// this frame have come so far.
     pub fn again(&mut self, shape: &Caster) {
-        self.builds.push((shape.clone(), 0));
+        self.queue.request(shape.name, (shape.clone(), 0));
     }
     /// A shape is there in this frame, `at` from its own axes to those of the scene.
     pub fn place(&mut self, shape: &Caster, at: &Affine3A) {
@@ -414,6 +506,11 @@ impl Casters {
     }
     /// See `RAY_MOVES` in `shelter.wgsl` for `with`, and `RAY_IS_GROUND` in `sun_rays.wgsl`.
     fn put(&mut self, shape: &Caster, at: &Affine3A, with: u32, mask: u8) {
+        let with = if self.path && mask != GROUND {
+            shape.paint.as_ref().map_or(0, |paint| paint.key())
+        } else {
+            with
+        };
         let [x, y, z] = [0, 1, 2].map(|k| Mat4::from(*at).row(k).to_array());
         let rows = std::array::from_fn(|i| [x, y, z][i / 4][i % 4]);
         self.places
@@ -573,6 +670,7 @@ pub(crate) struct Rays {
     tuning: Tuning,
     ages: Vec<u32>,
     pub complete: bool,
+    linked: bool,
 }
 
 impl Rays {
@@ -602,6 +700,8 @@ impl Rays {
                 expand: Expand::new(&gpu.device),
                 scene: None,
                 builds: Vec::new(),
+                queue: Default::default(),
+                path: false,
                 places: Vec::new(),
                 anchor: Location::ZERO,
                 was: HashMap::new(),
@@ -624,6 +724,7 @@ impl Rays {
             tuning: Default::default(),
             ages: Vec::new(),
             complete: false,
+            linked: false,
         };
         // A shader may not even look at one that was never built.
         let mut cmd = gpu.device.create_command_encoder(&Default::default());
@@ -636,8 +737,18 @@ impl Rays {
     pub fn casters(&mut self, scene: &BindGroup, anchor: Location) -> &mut Casters {
         self.casters.scene = Some(scene.clone());
         self.casters.begin(anchor);
+        self.casters.queue.begin(self.casters.path);
         &mut self.casters
     }
+    pub fn paint(&self) -> &oxel_path::Surfaces {
+        &self.casters.expand.paint
+    }
+
+    pub fn finish_actors(&mut self, gpu: &Gpu, cmd: &mut CommandEncoder) -> bool {
+        self.complete &= self.casters.queue.take(&mut self.casters.builds);
+        self.casters.expand.paint.prepare(&gpu.device, cmd)
+    }
+
     /// Whether everything is where it was a frame ago. Ask before [`Self::build`].
     pub fn rests(&self) -> bool {
         self.casters.moves.len() == 1
@@ -753,6 +864,7 @@ impl Rays {
                 .for_each(|slot| ages[slot as usize] = ages[slot as usize].wrapping_add(1)),
             Changes::All => ages.iter_mut().for_each(|age| *age = age.wrapping_add(1)),
         }
+        self.casters.path = layer.path.samples != 0;
         let mut budget = oxel_path::Budget::new(layer.path);
         self.anew.clear();
         let turning = self.turning.as_mut().expect("made beside the ground");
@@ -864,11 +976,46 @@ impl Rays {
     /// Build what is new and put all in its place. Tells whether the shaders need another group.
     pub fn build(&mut self, gpu: &Gpu, cmd: &mut CommandEncoder) -> bool {
         self.casters.expand.run(cmd);
-        if !self.names.is_empty() && self.casters.builds.is_empty() && self.same_instances() {
+        if self.linked
+            && !self.names.is_empty()
+            && self.casters.builds.is_empty()
+            && self.same_instances()
+        {
             self.casters.places.clear();
             return false;
         }
-        let Casters { builds, places, .. } = &mut self.casters;
+        let Casters {
+            builds,
+            places,
+            path,
+            ..
+        } = &mut self.casters;
+        let entries: Vec<_> = builds
+            .iter()
+            .map(|(c, first)| BlasBuildEntry {
+                blas: &c.blas,
+                geometry: BlasGeometries::TriangleGeometries(vec![BlasTriangleGeometry {
+                    size: &c.size,
+                    vertex_buffer: &c.corners,
+                    first_vertex: c.first,
+                    vertex_stride: c.stride,
+                    index_buffer: c.faces.as_ref(),
+                    first_index: c.faces.is_some().then_some(*first),
+                    transform_buffer: None,
+                    transform_buffer_offset: None,
+                }]),
+            })
+            .collect();
+        // The TLAS must never refer to a BLAS that has not been built.
+        // During warm-up raster lighting binds the permanent empty scene.
+        if !self.complete && *path {
+            cmd.build_acceleration_structures(&entries, []);
+            places.clear();
+            builds.clear();
+            self.linked = false;
+            return false;
+        }
+        self.linked = true;
         let count = places.len();
         let grown = count > self.tlas.get().len();
         if grown {
@@ -887,22 +1034,6 @@ impl Rays {
                 instance
             });
         }
-        let entries: Vec<_> = builds
-            .iter()
-            .map(|(c, first)| BlasBuildEntry {
-                blas: &c.blas,
-                geometry: BlasGeometries::TriangleGeometries(vec![BlasTriangleGeometry {
-                    size: &c.size,
-                    vertex_buffer: &c.corners,
-                    first_vertex: c.first,
-                    vertex_stride: c.stride,
-                    index_buffer: c.faces.as_ref(),
-                    first_index: c.faces.is_some().then_some(*first),
-                    transform_buffer: None,
-                    transform_buffer_offset: None,
-                }]),
-            })
-            .collect();
         cmd.build_acceleration_structures(&entries, [&self.tlas]);
         drop(entries);
         builds.clear();

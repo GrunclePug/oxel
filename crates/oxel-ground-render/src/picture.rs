@@ -60,6 +60,8 @@ params! {
         pub road: Road = Road::default(), "road";
         /// Diffuse reference with ray traced light. Zero keeps normal shading.
         pub bounce: u32 = 0, "bounce samples" [0.0..=256.];
+        /// Use matching samples from the previous draw with one ray per pixel.
+        pub reuse: bool = true, "reuse bounce";
     }
 }
 params! {

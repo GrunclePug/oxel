@@ -1048,7 +1048,9 @@ impl Renderer {
             clouds.history.invalidate();
         }
         if change {
-            self.shadows.trace(&gpu.device, &mut self.tables, rays);
+            if !rays && !self.shadows.crowns.is_empty() {
+                self.shadows.trace(&gpu.device, &mut self.tables, false);
+            }
             self.rays = if rays { rays::Rays::new(gpu) } else { None };
             self.shelter = rays.then(|| shelter::Shelter::new(gpu, &self.layouts.scene));
             self.carrier = None;
@@ -1319,6 +1321,13 @@ impl Renderer {
                 .expect("a look that compiles with either lighting method");
         }
         actors.prepare(gpu, &s);
+        // Only the dedicated sun-ray path consults four extra crown maps.
+        let crown_maps = traced && path.samples == 0;
+        if crown_maps == self.shadows.crowns.is_empty() {
+            self.shadows
+                .trace(&gpu.device, &mut self.tables, crown_maps);
+            self.bind(gpu);
+        }
         self.meter.lap("actors");
         let over = self.over;
         let moving = self.moving.as_ref().and_then(|m| m.light);
@@ -1555,6 +1564,7 @@ impl Renderer {
                 water: _,
                 road,
                 bounce: _,
+                reuse: _,
             } = s.settings.picture;
             let layer = rays::Layer {
                 pipeline,
@@ -1583,6 +1593,9 @@ impl Renderer {
             actors.cast(gpu, cmd, &s, casters);
             self.bodies
                 .cast(gpu, cmd, &self.pipelines.bodies, &air, casters);
+            if rays.finish_actors(gpu, cmd) {
+                self.bounce = None;
+            }
             let rests = same && rays.rests();
             if rays.build(gpu, cmd) {
                 self.bounce = None;
@@ -1624,7 +1637,7 @@ impl Renderer {
                 }
             }
         }
-        let crowned = traced && self.rays.as_ref().is_some_and(rays::Rays::crowned);
+        let crowned = crown_maps && self.rays.as_ref().is_some_and(rays::Rays::crowned);
         frame.globe.z = f32::from(u8::from(crowned));
         gpu.queue
             .write_buffer(&self.uniform, 0, bytemuck::bytes_of(&frame));
@@ -1699,7 +1712,11 @@ impl Renderer {
         }
         self.meter.lap("grow");
         let plain_light = &self.plain;
-        let lit = if traced { &self.lit } else { plain_light };
+        let lit = if traced && path.samples == 0 {
+            &self.lit
+        } else {
+            plain_light
+        };
         let look = &self.pipelines;
         let swash = depths::SwashStep {
             corner: swash_corner,
@@ -2112,8 +2129,26 @@ impl Renderer {
             && let Some(rays) = self.rays.as_ref().filter(|r| r.complete)
             && let Some(gbuf) = &screen.gbuffer
         {
+            {
+                // The single centre sample can fall in a millimetre-wide gap.
+                // Retain subpixel actor coverage for the same draw.
+                let mut p = pass(
+                    cmd,
+                    &mut self.meter,
+                    "Actor coverage",
+                    Some(&screen.covered.color),
+                    Some(&screen.covered.depth),
+                    true,
+                );
+                p.set_bind_group(0, lit, &[]);
+                actors.opaque(&mut p);
+            }
+            let reuse = path.samples == 1 && s.settings.picture.reuse;
+            if self.bounce.as_ref().is_some_and(|b| b.reuses() != reuse) {
+                self.bounce = None;
+            }
             let bounce = self.bounce.get_or_insert_with(|| {
-                oxel_path::Bounce::new(
+                oxel_path::Bounce::guided(
                     &gpu.device,
                     oxel_path::Scene {
                         instances: rays.tlas(),
@@ -2123,7 +2158,12 @@ impl Renderer {
                         albedo: &gbuf.albedo_view,
                     },
                     include_str!("../shaders/bounce.wgsl"),
-                    oxel_path::Lighting::Indirect,
+                    oxel_path::Guides {
+                        motion: reuse.then_some((&gbuf.motion_view, lens.size)),
+                        paint: rays.paint(),
+                        colour: &screen.covered.color,
+                        depth: &screen.covered.depth,
+                    },
                 )
             });
             let mut p = pass(
@@ -2134,7 +2174,22 @@ impl Renderer {
                 None,
                 false,
             );
-            bounce.draw(&gpu.queue, &mut p, &frame.bounce(path.samples));
+            let [w, h] = s.settings.output_size.unwrap_or(lens.size);
+            bounce.frame(
+                &gpu.queue,
+                &mut p,
+                frame.bounce(path.samples),
+                oxel_path::Motion {
+                    previous: prev_camera_valid.then(|| frame.prev_view_proj.to_cols_array_2d()),
+                    jitter: s.settings.jitter,
+                    render_per_output: [
+                        lens.size[0] as f32 / w as f32,
+                        lens.size[1] as f32 / h as f32,
+                    ],
+                },
+            );
+        } else if let Some(bounce) = &mut self.bounce {
+            bounce.forget();
         }
         let picked = actors.picked_totals();
         let skipped = self.pyramid.as_ref().map(|p| &p.totals);
@@ -2613,7 +2668,7 @@ mod switches {
             assert_eq!(renderer.pipelines.laid.is_some(), rays);
             assert_eq!(
                 renderer.shadows.crowns.len(),
-                if rays { CASCADES } else { 0 }
+                if rays && !path { CASCADES } else { 0 }
             );
             assert_eq!(renderer.under.is_some(), enabled);
             assert_eq!(renderer.deck.is_some(), enabled);
@@ -2625,6 +2680,7 @@ mod switches {
                 assert_eq!(ran("Clouds"), enabled);
                 assert_eq!(ran("Cloud depth (MSAA)"), enabled && !path);
                 assert_eq!(ran("Diffuse bounce"), path);
+                assert_eq!(ran("Actor coverage"), path);
                 assert_eq!(ran("Clouds reproject"), reuse);
                 assert_eq!(ran("Ground for rays"), rays && !mesh.pieces.is_empty());
                 assert_eq!(ran("Pressing plants"), enabled);

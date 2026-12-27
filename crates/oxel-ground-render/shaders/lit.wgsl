@@ -186,6 +186,8 @@ fn gbuffer_out(m: Material, p: vec3f, prev_p: vec3f, clip_xy: vec2f, known: bool
         // No second screen-space occlusion. Keep the brush above one.
         if share > 0. && alpha == 1. { coverage = 1. - fraction; }
     }
+    // Negative values tag solid actors for sample coverage resolution.
+    if frame.lens.w < 0. && m.kind == SURFACE_PLAIN { share = -1. - share; }
     let colour = vec4f(light, coverage);
     let motion = motion_px(clip_xy, prev_p, known);
     return GbufferOut(colour, motion, vec4f(resolved.n, share), vec4f(resolved.albedo, resolved.roughness));

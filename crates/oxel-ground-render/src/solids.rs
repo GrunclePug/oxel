@@ -94,6 +94,7 @@ struct Pipelines {
 /// [`Actors`], or from inside an `Actors` of your own that draws more than this.
 #[derive(Default)]
 pub struct Solids {
+    path: bool,
     shapes: Vec<Shape>,
     parts: Vec<Part>,
     next_parts: HashMap<u64, (usize, Location, [f64; 4])>,
@@ -545,6 +546,7 @@ impl Actors for Solids {
             ),
         })?);
         if !kit.rays {
+            self.path = false;
             for shape in &mut self.shapes {
                 shape.caster = None;
             }
@@ -779,9 +781,18 @@ impl Actors for Solids {
     }
 
     fn cast(&mut self, gpu: &Gpu, _: &mut CommandEncoder, _: &Scene<'_>, casters: &mut Casters) {
+        if self.path != casters.path {
+            self.path = casters.path;
+            for shape in &mut self.shapes {
+                shape.caster = None;
+            }
+        }
         for (shape, range) in &self.draws {
             let shape = &mut self.shapes[*shape];
             if shape.sort != Sort::Solid || shape.count == 0 {
+                continue;
+            }
+            if shape.caster.is_none() && !casters.queue.admit(1) {
                 continue;
             }
             let caster = shape.caster.get_or_insert_with(|| {
@@ -791,7 +802,7 @@ impl Actors for Solids {
                     first: 0,
                     count: shape.curr_positions.len() as u32,
                 };
-                casters.indexed(gpu, "Solid", corners, &shape.indices, shape.count)
+                casters.solid(gpu, corners, &shape.indices, shape.count)
             });
             for part in &self.placed[range.start as usize..range.end as usize] {
                 casters.place(

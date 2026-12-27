@@ -597,6 +597,7 @@ struct Kept {
 /// Give it pictures, shapes and tiles, and pass on to it what [`Actors`] get.
 #[derive(Default)]
 pub struct Floor {
+    path: bool,
     pictures: Option<Pictures>,
     shapes: Option<Shapes>,
     kept: Option<Kept>,
@@ -1177,6 +1178,8 @@ impl Actors for Floor {
         scene: &Scene<'_>,
         on: &mut Growth<'_>,
     ) {
+        self.path =
+            scene.settings.rays && scene.settings.view == 0 && scene.settings.picture.bounce != 0;
         self.drawing = None;
         if self.hidden || self.kept.is_none() {
             return;
@@ -1378,6 +1381,10 @@ impl Actors for Floor {
         }
     }
     fn opaque(&self, pass: &mut RenderPass<'_>) {
+        // The G-buffer already drew the grass. It has no plain panel seams.
+        if self.path {
+            return;
+        }
         let Some(look) = self.look.as_ref().filter(|_| self.shows()) else {
             return;
         };

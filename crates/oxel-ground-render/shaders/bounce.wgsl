@@ -1,9 +1,7 @@
-// Same six shares of a changing shape as sun_rays.wgsl. Leaf cards
-// already leave gaps in the crown (crowd::ready).
+// Same six shares of a changing shape as sun_rays.wgsl.
+// Cutout candidates test the actual page at the interpolated UV.
 fn mask(dice: f32) -> u32 {
-    // Share diffuse rays between gaps and the remaining opaque cards.
-    let group = dice * 6.;
-    return 1u | (2u << u32(group)) | select(0u,128u,fract(group)<0.5);
+    return 129u | (2u << u32(dice*6.));
 }
 
 struct Post { p: vec3f, colour: u32 }
@@ -12,9 +10,7 @@ struct Post { p: vec3f, colour: u32 }
 fn surface(hit: RayIntersection, p: vec3f, incoming: vec3f) -> Surface {
     let key = hit.instance_custom_data;
     if (key & 0x800000u) == 0u {
-        // Until actors supply their material tables, use neutral matte grey
-        // where the nearest visible surface belongs to another object.
-        return visible_surface(p,incoming,Surface(-incoming,vec3f(0.18)));
+        return actor(hit,p,incoming);
     }
     // Same winding as rays::squares, 512 triangles per 17 by 17 patch.
     let face = hit.primitive_index;

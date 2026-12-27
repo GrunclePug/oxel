@@ -115,7 +115,7 @@ struct Ready {
     until: f32,
     whole: f32,
     least: f32,
-    faces: [u32; 2],
+    faces: [u32; 3],
     crowned: bool,
 }
 /// A shape that waits for [`Crowd::add`]. To make one of a large tree takes over a
@@ -412,6 +412,8 @@ params! {
     pub struct Woods {
         /// So far away single trees stand. Beyond, the land has the colour of a wood.
         pub far: f64 = 1100., "trees in sight" [200.0..=2000., "m", 50.];
+        /// Nearby trees whose geometry can block or reflect diffuse light.
+        pub bounce: f64 = 32., "trees in bounced light" [0.0..=125., "m", 1.];
         /// How far away limbs, twigs and leaves stay as fine as near by. More takes time.
         pub fine: f64 = 1., "detail of trees" [0.25..=4., "×", 0.05];
         /// Farther trees stand still in the wind. In a light wind it is nearer.
@@ -497,7 +499,7 @@ struct Layer {
     /// How many corners it has, and its triangles for rays: those that are in the way of the sun,
     /// and those of a crown. Snow is not among them. Then what those find.
     corners: u32,
-    faces: [u32; 2],
+    faces: [u32; 3],
     /// Whether the maps of [`Actors::crowns`] have some of it.
     crowned: bool,
     casters: Option<[Option<Caster>; 2]>,
@@ -523,7 +525,12 @@ impl Layer {
         moving: bool,
     ) -> [Option<Caster>; 2] {
         std::array::from_fn(|i| {
-            let kept = self.faces[i];
+            let kept = self.faces[i]
+                + if i == 1 && casters.path {
+                    self.faces[2]
+                } else {
+                    0
+                };
             (kept != 0).then(|| {
                 let triangles = crate::rays::Triangles {
                     indices: &page.indices,
@@ -532,6 +539,7 @@ impl Layer {
                     count: self.cuts[0][CUTS] + self.cuts[1][CUTS],
                     part: i as u32 + 1,
                     kept,
+                    format: 4,
                 };
                 casters.mesh_caster(gpu, "Level of a crowd", corners, triangles, moving)
             })
@@ -591,6 +599,7 @@ struct Pipelines {
 /// inside an `Actors` of your own that draws more than this.
 #[derive(Default)]
 pub struct Crowd {
+    path: bool,
     coats: Vec<[Vec4; 6]>,
     pictures: Option<Pictures>,
     pages: Vec<Page>,
@@ -1208,8 +1217,11 @@ fn ready(level: &Level, plant: bool, rays: bool) -> Ready {
     // Which of the two sets casts shadows. Snow is absent and only half
     // of the cutout cards block the sun. See caster.wgsl.
     let shadow = |c: &Corner| -> u32 {
-        if !rays || c.lies || (c.cut && c.tone >= 0.5) {
+        if !rays || c.lies {
             0
+        } else if c.cut && c.tone >= 0.5 {
+            // The sun pass uses the sparse set. Indirect rays test all cards.
+            3
         } else if solid(c) {
             1
         } else {
@@ -1254,7 +1266,7 @@ fn ready(level: &Level, plant: bool, rays: bool) -> Ready {
             3 * faces.partition_point(|f| rank(f) <= i as f32 / CUTS as f32) as u32
         })
     };
-    let mut counts = [0; 2];
+    let mut counts = [0; 3];
     for face in &faces {
         let part = corners[face[0] as usize].kind >> 14;
         if part != 0 {
@@ -1498,6 +1510,7 @@ impl Actors for Crowd {
             }),
         })?);
         if !kit.rays {
+            self.path = false;
             self.bent = Vec::new();
             for layer in self.shapes.iter_mut().flat_map(|s| &mut s.levels) {
                 layer.casters = None;
@@ -1627,6 +1640,24 @@ impl Actors for Crowd {
         scene: &Scene<'_>,
         casters: &mut Casters,
     ) {
+        if self.path != casters.path {
+            self.path = casters.path;
+            self.bent.clear();
+            for layer in self.shapes.iter_mut().flat_map(|s| &mut s.levels) {
+                layer.casters = None;
+            }
+        }
+        if casters.path
+            && let (Some(tables), Some(pictures)) = (&self.tables, &self.pictures)
+        {
+            casters.foliage(&gpu.device, &tables[0].buffer, &pictures.views[2]);
+        }
+        // The raster pass already shades distant leaves and their sun shadows.
+        let radius_of_light = if casters.path {
+            scene.settings.picture.woods.bounce as f32
+        } else {
+            REACH
+        };
         let (lens, down) = (scene.lens, self.down);
         let mut hanging = Vec::new();
         let mut first_joint = 0;
@@ -1647,7 +1678,7 @@ impl Actors for Crowd {
             let (middle, around) = (from + plot.feet.0, plot.feet.1 + reach * plot.size);
             let ends = middle + falls(down, around);
             if unseen(&sides, down, middle, around, BESIDE)
-                || nearest(lens.eye, [middle, ends]).distance(lens.eye) > REACH + around
+                || nearest(lens.eye, [middle, ends]).distance(lens.eye) > radius_of_light + around
             {
                 continue;
             }
@@ -1659,8 +1690,11 @@ impl Actors for Crowd {
                 let radius =
                     (shape.middle + shape.radius) * size + copy.bend[0].hypot(copy.bend[1]);
                 let end = foot + falls(down, radius);
+                if casters.path && foot.distance(lens.eye) > radius_of_light + radius {
+                    continue;
+                }
                 if unseen(&sides, down, foot, radius, BESIDE)
-                    || nearest(lens.eye, [foot, end]).distance(lens.eye) > REACH + radius
+                    || nearest(lens.eye, [foot, end]).distance(lens.eye) > radius_of_light + radius
                 {
                     continue;
                 }
@@ -1688,7 +1722,7 @@ impl Actors for Crowd {
                     begun = ends;
                     let crown = most == Some(level);
                     let layer = &mut shape.levels[level];
-                    if layer.faces == [0; 2] {
+                    if layer.faces == [0; 3] {
                         continue;
                     }
                     if !copy.joints.is_empty() {
@@ -1719,6 +1753,9 @@ impl Actors for Crowd {
                         continue;
                     }
                     if layer.casters.is_none() {
+                        if !casters.queue.admit(2) {
+                            continue;
+                        }
                         let page = &self.pages[layer.page];
                         let corners = Corners {
                             buffer: &page.corners,
@@ -1799,7 +1836,11 @@ impl Actors for Crowd {
     }
 
     fn opaque(&self, pass: &mut RenderPass<'_>) {
-        self.draw(pass, 0, None, |look| &look.opaque);
+        // With a bounce the G-buffer draws the forest. The extra four
+        // samples are only read at plain surfaces, never at foliage.
+        if !self.path {
+            self.draw(pass, 0, None, |look| &look.opaque);
+        }
     }
 
     fn opaque_gbuffer(&self, pass: &mut RenderPass<'_>) {
@@ -1821,7 +1862,7 @@ fn tree_motion_uses_the_last_picture_even_across_shadow_views() {
             whole: 1.,
             least: 1.,
             corners: 3,
-            faces: [1, 0],
+            faces: [1, 0, 0],
             crowned: false,
             casters: None,
         }],
