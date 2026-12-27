@@ -49,10 +49,10 @@ impl Vehicle {
                 .filter(|a| a.pulls(input.four_wheel_drive))
                 .flat_map(|a| a.all())
         };
-        if input.help.traction(&build.aids)
+        let limits_spin = input.help.traction(&build.aids)
             && build.aids.limits_spin
-            && hands.controls.throttle != 0.
-        {
+            && hands.controls.throttle != 0.;
+        if limits_spin {
             hands = self.limit_spin(hands, driven());
         }
         let rate = build.steering.rate * h;
@@ -65,7 +65,7 @@ impl Vehicle {
             centre,
             weight,
             overturn,
-            carrier,
+            mut carrier,
             mut bend,
         } = self.axles(road, hands, braking, h, gravity)?;
         let momentum = self.linear_momentum();
@@ -79,7 +79,7 @@ impl Vehicle {
         let [x, y, z] = cross(was, up);
         let aligned = normalized(compose([x, y, z, 1. + dot(was, up)], self.orientation));
         let nose = rotate(aligned, Z);
-        let around = power::Around {
+        let mut around = power::Around {
             air: self.air,
             wheels: carrier.omega / carrier.count,
             dries: build.aids.dries,
@@ -88,25 +88,38 @@ impl Vehicle {
             bears: hands.bears,
             ..Default::default()
         };
-        self.power.step(hands.controls, around, h);
         let air = sub(self.velocity, self.air.wind);
         let wind = 0.5 * self.air.density() * norm(air) * build.body.areas[2];
         let drag = -wind * dot(air, nose) / (1. + h * wind / mass);
         let force = -mass * gravity * nose[1] + drag;
-        let [moving, mut rim, thrust] = carrier.advance(speed, mass, force, self.power.pull, h);
-        if input.help.traction(&build.aids)
-            && build.aids.limits_spin
-            && hands.controls.throttle != 0.
-            && self.wheels.iter().any(|w| w.material != 0)
-        {
-            let target = build.aids.launch.max(moving.abs() * build.aids.overspeed);
-            let direction = hands.controls.throttle.signum();
-            // At twice this excess the existing controller has already
-            // closed the throttle. Limit overshoot within a long step.
-            if (rim - moving) * direction > 2. * target {
-                rim = moving + direction * 2. * target;
+        // The rim can pass through the traction controller's whole
+        // working range before the body has moved a tyre width. Resolve
+        // that feedback on the shaft, keeping the same ground reading.
+        let controlled = limits_spin && carrier.loose;
+        let steps = if controlled {
+            (h / MAX_STEP).ceil() as usize
+        } else {
+            1
+        };
+        let dt = h / steps as f64;
+        let mut moving = speed;
+        let mut rim = carrier.omega / carrier.inv_radius;
+        let mut thrust = 0.;
+        for _ in 0..steps {
+            self.power.step(hands.controls, around, dt);
+            let pull;
+            [moving, rim, pull] = carrier.advance(moving, mass, force, self.power.pull, dt);
+            thrust += pull;
+            carrier.mismatch = 0.;
+            carrier.omega = rim * carrier.inv_radius;
+            around.wheels = carrier.omega / carrier.count;
+            if controlled {
+                let target = build.aids.launch.max(moving.abs() * build.aids.overspeed);
+                let excess = (rim - moving) * hands.controls.throttle.signum();
+                [around.eases, around.bears] = step::traction(excess / target, carrier.capacity);
             }
         }
+        thrust /= steps as f64;
         let lateral = dot(self.velocity, rotate(self.orientation, X));
         let spin = dot(self.angular_velocity, was);
         bend.zz += overturn / weight * mass * moving.abs() * moving;
@@ -332,6 +345,8 @@ impl Vehicle {
                     carrier.give += slip * load;
                     carrier.mineral |= soil.is_some();
                     carrier.load += load;
+                    carrier.capacity += load * radius;
+                    carrier.loose |= s.material != 0;
                 } else {
                     // The rolling constraint can only spin up a free
                     // wheel with momentum taken from the moving body.
@@ -358,8 +373,14 @@ impl Vehicle {
                 let r = w.slip.hypot(w.patch_speed.lateral / pace).max(f64::EPSILON);
                 mu * -(-r / shear).exp_m1() / r
             } else if s.material != 0 || !build.grips.compliant {
-                // Rigid contact on snow sticks up to its friction limit.
-                mu * speed.abs().max(contact::REST) / contact::REST
+                // Rigid contact sticks at rest. Once sliding, shear acts
+                // against the combined tread velocity. A spinning tyre
+                // can only carry the lateral share of that reaction.
+                mu * speed.abs().max(contact::REST)
+                    / w.patch_speed
+                        .slip
+                        .hypot(w.patch_speed.lateral)
+                        .max(contact::REST)
             } else {
                 tyre.corners
             };
@@ -624,6 +645,8 @@ struct Carrier {
     limit: f64,
     give: f64,
     mineral: bool,
+    loose: bool,
+    capacity: f64,
     load: f64,
 }
 impl Carrier {

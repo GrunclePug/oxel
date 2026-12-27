@@ -1,7 +1,7 @@
 //! A repeatable drive over fresh ground. Take the plate and snow readings
 //! once from a real column and repeat it, so neither solver benefits from
 //! running in a previous wheel's tracks. Track retention has its own test.
-use oxel_soil::{Layer, snow::Snow};
+use oxel_soil::{Layer, SoilParams, snow::Snow};
 use oxel_systems::ground::Strength;
 use oxel_systems::{
     ground::{Ground, Surface},
@@ -35,6 +35,10 @@ impl Road for Lane {
 }
 
 fn lane(material: u32, v: &Vehicle) -> Lane {
+    lane_with(material, v, &SoilParams::default())
+}
+
+fn lane_with(material: u32, v: &Vehicle, soil: &SoilParams) -> Lane {
     let t = &v.wheels[0].mount.tyre;
     let mut surface = Surface {
         material,
@@ -53,7 +57,8 @@ fn lane(material: u32, v: &Vehicle) -> Lane {
                 temperature: -5.,
                 ..Default::default()
             };
-            let [sunk, press] = snow.gives(t.presses, t.width);
+            let [sunk, press] =
+                snow.gives_with(t.presses, t.width, &soil.snow_press, &soil.snow_bonds);
             loaded = -sunk;
             work = press;
             None
@@ -67,7 +72,7 @@ fn lane(material: u32, v: &Vehicle) -> Lane {
             };
             layer.soil[material as usize - 1] = surface.soil_depth;
             let plates = PLATE_PRESSURES.map(|p| {
-                let r = layer.strength(p, t.width);
+                let r = layer.strength_with(p, t.width, soil);
                 Strength {
                     sinkage: r.sinkage,
                     shear_pa: r.shear_pa,
@@ -92,16 +97,22 @@ enum Run {
     Far,
     Changes,
 }
-fn drive(mut v: Vehicle, mut road: Lane, run: Run) -> [f64; 3] {
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Start {
+    Coast,
+    Power,
+}
+fn drive(mut v: Vehicle, mut road: Lane, run: Run, start: Start) -> [f64; 3] {
     v = v.put(0., 0., 0., &road);
-    // Enter the bend at 30 km/h, coast to its exit, then accelerate.
-    // The initial condition is the same for all materials, including mud.
-    v.step(1. / 60., Controls::default(), &mut road);
-    v.velocity = [0., 0., 30. / 3.6];
-    for w in &mut v.wheels {
-        w.omega = v.velocity[2] / (w.mount.tyre.radius - w.deflection);
+    if start == Start::Coast {
+        // Enter the bend at 30 km/h, coast to its exit, then accelerate.
+        v.step(1. / 60., Controls::default(), &mut road);
+        v.velocity = [0., 0., 30. / 3.6];
+        for w in &mut v.wheels {
+            w.omega = v.velocity[2] / (w.mount.tyre.radius - w.deflection);
+        }
+        v.sync_wheels();
     }
-    v.sync_wheels();
     let mut way = 0.;
     let mut heading = 0.;
     let mut far = 0.0_f64;
@@ -109,7 +120,7 @@ fn drive(mut v: Vehicle, mut road: Lane, run: Run) -> [f64; 3] {
     let mut i = 0;
     while time < 60. {
         let input = Controls {
-            throttle: if time < 4. {
+            throttle: if start == Start::Coast && time < 4. {
                 0.
             } else if time < 8. {
                 0.50
@@ -118,7 +129,11 @@ fn drive(mut v: Vehicle, mut road: Lane, run: Run) -> [f64; 3] {
             } else {
                 0.55
             },
-            steer: if (0.5..3.5).contains(&time) { 0.12 } else { 0. },
+            steer: match start {
+                Start::Coast if (0.5..3.5).contains(&time) => 0.12,
+                Start::Power if (1.0..6.0).contains(&time) => 0.1,
+                _ => 0.,
+            },
             ..Default::default()
         };
         let dt = [0.014_f64, 0.021, 0.015][i % 3].min(60. - time);
@@ -176,12 +191,13 @@ fn compare_detail() {
                 let v = Vehicle::new(build.clone());
                 scope.spawn(move || {
                     let road = lane(material, &v);
-                    let full = drive(v.clone(), road, Run::Full);
+                    let full = drive(v.clone(), road, Run::Full, Start::Coast);
                     assert_eq!(
                         full[1] < 0.1,
                         material == 4 && std::sync::Arc::ptr_eq(&v.build, &fleet::sedan())
                     );
-                    let values = [Run::Far, Run::Changes].map(|run| drive(v.clone(), road, run));
+                    let values = [Run::Far, Run::Changes]
+                        .map(|run| drive(v.clone(), road, run, Start::Coast));
                     for values in values {
                         assert_eq!(full[1] < 0.1, values[1] < 0.1);
                         for ((a, b), resolution) in
@@ -197,6 +213,28 @@ fn compare_detail() {
             }
         }
     });
+}
+
+#[test]
+#[ignore = "60 s powered bend from rest, also with a different snow law"]
+fn powered_snow_turn() {
+    let mut soil = SoilParams::default();
+    for pressure in [soil.snow_press.packs_pa, 150e3] {
+        soil.snow_press.packs_pa = pressure;
+        let v = Vehicle::new(fleet::sedan());
+        let road = lane_with(5, &v, &soil);
+        let full = drive(v.clone(), road, Run::Full, Start::Power);
+        assert!(full[2] > 10.);
+        for run in [Run::Far, Run::Changes] {
+            let values = drive(v.clone(), road, run, Start::Power);
+            for (a, b) in full.into_iter().zip(values) {
+                assert!(
+                    (a - b).abs() <= a.abs() * 0.1,
+                    "{pressure} Pa {run:?}: {a} vs {b}"
+                );
+            }
+        }
+    }
 }
 
 #[derive(Default)]

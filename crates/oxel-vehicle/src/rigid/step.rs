@@ -187,6 +187,17 @@ impl<const W: usize> Guide<W> {
     }
 }
 
+/// Pedal share and clutch capacity at the measured multiple of the
+/// target slip speed. Both solvers use the same traction controller.
+pub(super) fn traction(excess: f64, capacity: f64) -> [f64; 2] {
+    if excess > 1. {
+        let share = (2. - excess).max(0.);
+        [share, capacity * share]
+    } else {
+        [1., f64::INFINITY]
+    }
+}
+
 impl Vehicle {
     pub fn step(&mut self, dt: f64, controls: Controls, ground: &mut impl Road) {
         self.step_at(Detail::Full, dt, controls, ground);
@@ -341,8 +352,7 @@ impl Vehicle {
             hands.angle = (hands.angle + straight * aids.corrects * turn).clamp(-lock, lock);
         }
         if excess > load {
-            hands.eases = (2. - excess / load).max(0.);
-            hands.bears = torque * hands.eases;
+            [hands.eases, hands.bears] = traction(excess / load, torque);
         }
         hands
     }
