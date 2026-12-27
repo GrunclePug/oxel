@@ -130,9 +130,13 @@ pub struct Met<'a> {
     pieces: Vec<(usize, Slot)>,
     given: Given,
 }
+#[deny(clippy::missing_trait_methods)]
 impl Guest for Met<'_> {
     fn at(&self) -> Location {
         self.mover.at()
+    }
+    fn first_wheel(&self) -> Option<usize> {
+        self.mover.first_wheel()
     }
     fn supports(&self, hold: &mut dyn FnMut(Location)) {
         self.mover.supports(hold);

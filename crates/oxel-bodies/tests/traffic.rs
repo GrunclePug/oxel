@@ -340,3 +340,65 @@ fn shared_sideways_motion_does_not_spin_a_late_frontal_hit() {
         assert!(diff < 1e-8, "spin changed by {diff} rad/s");
     }
 }
+
+#[test]
+fn met_forwards_each_guest_call() {
+    // Each optional method has a non-default answer. A missing delegation
+    // must be visible even when no other chassis can change the response.
+    struct Probe(Vehicle, Vec<&'static str>);
+    impl Guest for Probe {
+        fn at(&self) -> Location {
+            Location::new(1., 2., 3.)
+        }
+        fn first_wheel(&self) -> Option<usize> {
+            Some(self.0.first)
+        }
+        fn supports(&self, hold: &mut dyn FnMut(Location)) {
+            hold(Location::ZERO);
+            hold(self.at());
+        }
+        fn undisturbed(&mut self, _: &dyn Road, _: Location) -> bool {
+            self.1.push("rest");
+            true
+        }
+        fn meet(&mut self, _: &mut dyn Ground, _: Location, _: f64) {
+            self.1.push("meet");
+        }
+        fn drive(&mut self, _: &mut dyn Road, _: Location, _: f64) {
+            self.1.push("drive");
+        }
+        fn vehicle(&mut self, _: Location) -> Option<(&mut Vehicle, oxel_vehicle::Controls)> {
+            self.1.push("vehicle");
+            Some((&mut self.0, Default::default()))
+        }
+    }
+    impl Mover for Probe {
+        fn solid(&mut self) -> Vec<(Body, Pieces)> {
+            vec![]
+        }
+        fn shove(&mut self, _: usize, _: Push) {
+            panic!("no impact")
+        }
+    }
+    let mut rig = Probe(
+        Vehicle {
+            first: 17,
+            ..Vehicle::default()
+        },
+        Vec::new(),
+    );
+    let at = rig.at();
+    let first = rig.first_wheel();
+    let mut guest = Bumps::default().guest(0, &mut rig);
+    assert_eq!(guest.at(), at);
+    assert_eq!(guest.first_wheel(), first);
+    let mut points = Vec::new();
+    guest.supports(&mut |p| points.push(p));
+    assert_eq!(points, [Location::ZERO, at]);
+    assert!(guest.undisturbed(&Flat, at));
+    guest.meet(&mut Flat, at, 0.1);
+    guest.drive(&mut Flat, at, 0.1);
+    let (v, _) = guest.vehicle(at).expect("lent rig");
+    assert_eq!(Some(v.first), first);
+    assert_eq!(rig.1, ["rest", "meet", "drive", "vehicle"]);
+}
