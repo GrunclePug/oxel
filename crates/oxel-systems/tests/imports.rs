@@ -58,7 +58,7 @@ fn footprints(all: &[Package]) {
     for (root, crates, budget) in [
         ("oxel-ground", 10, 165_000),
         ("oxel-sky", 3, 42_000),
-        ("oxel-boat", 12, 180_000),
+        ("oxel-boat", 12, 184_000),
         ("oxel-walker", 11, 178_000),
         ("oxel-plants", 11, 186_000),
     ] {

@@ -171,8 +171,7 @@ pub fn breached_dam(bench: &mut Bench) {
             gained.unwrap_or(f64::NAN),
             0.37..=1.05,
         )
-        .must()
-        .gap("the raft loses 1 % more of its fall at the foot since thin water follows the bed");
+        .must();
     bench.near("sand lost", "m³", sand, 0., 1e-9).must();
     // Equation 5.19 for the highest pool, whose fit left out a tenth.
     let highest = 1.05 * CRITICAL + 0.97 * HIGH;

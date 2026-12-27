@@ -191,7 +191,7 @@ fn drive(bench: &mut Bench, ground: Column) {
             let name = RATES
                 .get(i)
                 .map_or("60, then 15".into(), |r| format!("{r}"));
-            let reading = bench
+            bench
                 .within(
                     &format!("{what} at {name}/s over that at 240/s"),
                     "",
@@ -199,18 +199,6 @@ fn drive(bench: &mut Bench, ground: Column) {
                     1. - by..=1. + by,
                 )
                 .must();
-            let gap = match (
-                ground.soil[1] > 0.,
-                ground.snow_depth > 0.,
-                *what,
-                name.as_str(),
-            ) {
-                (true, false, "in the air", "30") => {
-                    Some("at 30 steps a second 5 % more dust hangs over sand than at 240")
-                }
-                _ => None,
-            };
-            reading.gap = gap;
         }
     }
 }
