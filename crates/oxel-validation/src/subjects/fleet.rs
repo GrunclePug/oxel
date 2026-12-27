@@ -1,6 +1,7 @@
-//! Four vehicles beside the pickup — motorcycle, buggy, rally car and six-wheeler —
+//! Five vehicles beside the pickup — motorcycle, buggy, rally car, six-wheeler and sedan —
 //! checked against published road-test figures, steady-state motorcycle dynamics and
 //! mobility across the rough Divide start map.
+mod sedan;
 use crate::{Bench, Rig, pace::tick};
 use oxel_divide::{Divide, Scenario};
 use oxel_ground::{Controls as GroundControls, Domain, Guest, Location};
@@ -21,6 +22,28 @@ use std::{
 };
 
 pub const RIGS: &[Rig] = &[
+    Rig::new(
+        "fleet/sedan-straight",
+        "Autohome (2014), 2 L automatic sedan, https://www.autohome.com.cn/3294/5451/2/Section.html and https://www.autohome.com.cn/3294/5451/3/Section.html",
+        sedan::road,
+    ),
+    Rig::new(
+        "fleet/sedan-turn",
+        "Car and Driver (2014), 2 L automatic, 300 ft skidpad. ISO 9816:2018. Variation Ranges for the Handling Characteristics of Today's Passenger Cars (1982), ESV 9, fig. 5, p. 846.",
+        sedan::turn,
+    ),
+    Rig::new(
+        "fleet/sedan-gravel",
+        "ABS Performance on Gravel Roads (1998), ESV 98-S2-W-36, table 3, https://www-nrd.nhtsa.dot.gov/pdf/esv/esv16/98s2w36.pdf",
+        sedan::gravel,
+    )
+    .slow(),
+    Rig::new(
+        "fleet/sedan-loose",
+        "Mobility comparison with the four-wheel-drive pickup",
+        sedan::loose,
+    )
+    .slow(),
     Rig::new(
         "fleet/asphalt-braking-and-grip",
         "Cycle World (2020) Yamaha Tenere 700 road test (60-0 mph: 144.6 ft); Car and Driver / MotorTrend tests of Subaru WRX STI (60-0 mph: 108-115 ft, skidpad 0.95-1.04 g) and 35-inch mud-terrain 4x4s (60-0 mph: 135-145+ ft, skidpad 0.70-0.75 g); Cossalter 2006, Motorcycle Dynamics",

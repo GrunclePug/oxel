@@ -35,6 +35,6 @@ released. Space or A alone is the ordinary service brake.
   The fictional build borrows an engine and gearbox from a van. Neither it
   nor the buggy has a unique production specification.
 * **Pickup and sedan** — ABS and traction control, using the [Silverado](https://www.chevrolet.com/ownercenter/content/dam/gmownercenter/gmna/dynamic/manuals/2018/Chevrolet/Silverado/2018-chevrolet-silverado-owners-manual.pdf#page=277)
-  and [Mazda3](https://www.mazdausa.com/siteassets/pdf/owners-optimized/2016/mazda3-4door/2016-mazda3-owners-manual.pdf#page=191)
+  and a 2016 compact four-door
   as references. The pickup uses the existing brake intervention. Neither
   simulates a manufacturer's complete stability programme.

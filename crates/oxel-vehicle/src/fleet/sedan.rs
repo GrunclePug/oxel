@@ -1,6 +1,5 @@
-//! A four-door compact with a 75 kg driver. Dimensions, mass, tyres, engine
-//! and ratios from the US 2016 Mazda3 i Sport sedan, 2 L automatic, pp. 2–4.
-//! <https://www.mazdausa.com/syssiteassets/pdf/brochures/2016/2016-mazda3-5-door/2016_mazda_m3s_features_specs.pdf>
+//! Four-door compact with a 75 kg driver. Dimensions, mass, tyres, engine and
+//! ratios follow a 2016 US-spec 2 L automatic on 16-inch wheels.
 //! Estimates include 60% front load, inertia, suspension, brakes, shift points
 //! and body envelopes. The converter uses the measured family in oxel-burn.
 use super::{boxes, from, hangs, mirrored};
@@ -166,6 +165,9 @@ fn build() -> Build {
         },
         aids: Aids {
             fitted: Equipment::Traction,
+            // Road ABS still lets the wheel roll on loose ground. The pickup
+            // allows much more slip so the tread can push a wedge of soil.
+            slip: Slip([0.15, 0.02]),
             limits_spin: true,
             corrects: 0.,
             ..Aids::default()
