@@ -51,6 +51,11 @@ pub const RIGS: &[Rig] = &[
         slope_and_stack,
     ),
     Rig::new(
+        "bodies/steep-slope-cobbles",
+        "A sliding stone stays above solid rock",
+        steep_slope_cobbles,
+    ),
+    Rig::new(
         "bodies/momentum",
         "What the water gets the body loses",
         momentum,
@@ -649,6 +654,51 @@ fn slope_and_stack(bench: &mut Bench) {
     let awake = lab.bodies.awake(&lab.world);
     bench
         .near("bodies awake after 4 s", "1", awake as f64, 0., 0.)
+        .must();
+}
+
+/// A line of stones slides across cell and tile edges and onto level rock.
+/// Each flat foot has more than four corners. The downhill rim starts buried.
+fn steep_slope_cobbles(bench: &mut Bench) {
+    let slope = 32_f64.to_radians();
+    let bank = move |[x, _]: [f64; 2]| Column {
+        height: slope.tan() * x.max(-1.),
+        hardness: 1.,
+        joints: 0.,
+        ..Column::default()
+    };
+    let mut lab = Lab::new(Domain::new_box(bank, [[-6., -2.], [1., 2.]]));
+    let stones = [6, 8, 10].map(|sides| {
+        let ring = |y: f64, r: f64| {
+            (0..sides).map(move |k| {
+                let (s, c) = (2. * PI * f64::from(k) / f64::from(sides)).sin_cos();
+                [r * c, y, r * s]
+            })
+        };
+        let points = ring(-0.03, 0.11).chain(ring(0.03, 0.06)).collect();
+        let stone = Solid::new(Shape::Hull { points }, 2650.).rubbing(0.25);
+        let z = 0.5 * f64::from(sides - 8);
+        let start = Pose::at(Location::new(0., 0.02, z)).turned([0., 0., 1.], slope + 0.24);
+        lab.bodies
+            .throw(&mut lab.world, stone, start, [-0.5, 0., 0.], [0.; 3])
+    });
+    let mut buried = 0_f64;
+    for _ in 0..ticks(1.5) {
+        lab.run(tick());
+        for stone in stones {
+            let [x, y, z] = lab.at(stone);
+            buried = buried.max(lab.world.sample(Location::new(x, y, z)).height - y);
+        }
+    }
+    bench
+        .near("deepest centre below the bank", "m", buried, 0., 0.)
+        .must();
+    let least = stones
+        .into_iter()
+        .map(|stone| -lab.at(stone)[0])
+        .fold(f64::INFINITY, f64::min);
+    bench
+        .within("least travel downhill", "m", least, 1. ..=f64::INFINITY)
         .must();
 }
 

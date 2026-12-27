@@ -117,6 +117,9 @@ pub(crate) struct Bubble {
 impl Bubble {
     pub fn new(near: Location) -> Self {
         let mut world = engine::PhysicsWorld::new();
+        world.narrow_phase.set_query_dispatcher(floor::Ground {
+            tolerance: world.integration_parameters.allowed_linear_error(),
+        });
         world.gravity = engine::Vector::ZERO;
         let rules = &mut world.integration_parameters;
         // Four short steps with one round each cost and hold as much as a tick

@@ -1,6 +1,8 @@
 //! The ground as the engine sees it: one height field for each tile that a
 //! body is over, read again when that tile has changed.
+mod contact;
 use crate::{guest::GROUND, seat::Held};
+pub(crate) use contact::Ground;
 use oxel_ground::{CELL, FLOOR, Land, Location};
 use oxel_systems::Vec3;
 use oxel_systems::math::*;

@@ -582,3 +582,39 @@ fn ground_that_moves_wakes_what_it_bears_and_no_wall() {
     assert!(woke.contains(&stone), "the ground did not move enough");
     assert!(!woke.contains(&wall));
 }
+
+/// A 22 cm stone with a broad flat foot, tipped so its downhill rim starts
+/// a few centimetres inside a rock bank. It starts without a seat.
+#[test]
+fn a_tilted_cobble_slides_on_a_steep_bank() {
+    let slope = 32_f64.to_radians();
+    let bank = move |[x, _]: [f64; 2]| Column {
+        height: slope.tan() * x,
+        hardness: 1.,
+        joints: 0.,
+        ..Column::default()
+    };
+    let ring = |y: f64, r: f64| {
+        (0..8).map(move |k| {
+            let (s, c) = (f64::from(k) * std::f64::consts::FRAC_PI_4).sin_cos();
+            [r * c, y, r * s]
+        })
+    };
+    let points = ring(-0.03, 0.11).chain(ring(0.03, 0.06)).collect();
+    let stone = Solid::new(Shape::Hull { points }, 2650.).rubbing(0.25);
+    for rate in [15, 60, 240] {
+        let mut world = Domain::new_box(bank, [[-4., -1.], [1., 1.]]);
+        let bodies = Bodies::join(&mut world);
+        let start = at(0., 0.02, 0.).turned([0., 0., 1.], slope + 0.24);
+        let one = bodies.throw(&mut world, stone.clone(), start, [-0.5, 0., 0.], [0.; 3]);
+        for _ in 0..rate {
+            world.step_empty(1. / f64::from(rate), Location::ZERO);
+            let spot = bodies.pose(&world, one).unwrap().at;
+            let above = spot.local[1] - world.sample(spot).height;
+            assert!(above >= 0., "centre at {above} m above rock at {rate} Hz");
+        }
+        let spot = bodies.pose(&world, one).unwrap().at;
+        let [x, _, _] = spot.relative_to(Location::ZERO);
+        assert!(x < -1., "only slid to x = {x} m at {rate} Hz");
+    }
+}
