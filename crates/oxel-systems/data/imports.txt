@@ -20,8 +20,9 @@ ground burn coat hydro sea sky soil systems
 ground-render experimental ground hydro
 hydro soil systems
 inventory asset core
-lab boat bodies bolts coat coat-render divide drift ground ground-render planet plants space validation-scenes vehicle walker whitewater
+lab audio boat bodies bolts coat coat-render divide drift ground ground-render machine-sound planet plants space validation-scenes vehicle walker whitewater
 lifeskill asset core inventory water
+machine-sound audio burn systems vehicle
 matter systems
 nav asset core world
 npc asset character combat core nav physics world

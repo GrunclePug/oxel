@@ -5,6 +5,7 @@
    8 crates/oxel-boat/src/hull.rs
    1 crates/oxel-boat/src/prop.rs
    3 crates/oxel-boat/src/tow.rs
+   2 crates/oxel-boat/src/tuning.rs
    8 crates/oxel-boat/src/vessel.rs
    8 crates/oxel-boat/src/waves.rs
    2 crates/oxel-bodies/src/bubble.rs

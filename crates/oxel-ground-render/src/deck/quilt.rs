@@ -367,6 +367,7 @@ mod tests {
         let mut serial = Quilt::new(&gpu.device);
         let mut parallel = Quilt::new(&gpu.device);
         let mut sky = crate::Skylight {
+            changes: None,
             day: None,
             clouds: Clouds::by_hand(&Default::default(), 112., 0.4, 1000., 0., 285.),
             pace: 1.,

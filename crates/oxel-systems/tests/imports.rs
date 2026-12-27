@@ -118,15 +118,17 @@ fn retiring(packages: &[Package]) {
 
 /// Count all source shipped by each imported package once, including examples
 /// and tests. These are package sizes, not linked code or runtime memory.
+/// The budget leaves room for ordinary work, and follows down once a fifth of it is unused.
 fn footprints(all: &[Package]) {
     let packages: BTreeMap<_, _> = all.iter().map(|p| (p.name.as_str(), p)).collect();
     let mut sizes = BTreeMap::new();
+    let mut off = Vec::new();
     for (root, crates, budget) in [
-        ("oxel-ground", 10, 156426),
-        ("oxel-sky", 3, 38608),
-        ("oxel-boat", 12, 170903),
-        ("oxel-walker", 11, 168216),
-        ("oxel-plants", 11, 175902),
+        ("oxel-ground", 10, 165_000),
+        ("oxel-sky", 3, 42_000),
+        ("oxel-boat", 12, 180_000),
+        ("oxel-walker", 11, 178_000),
+        ("oxel-plants", 11, 186_000),
     ] {
         let mut pending = vec![root];
         let mut seen = BTreeSet::new();
@@ -154,12 +156,18 @@ fn footprints(all: &[Package]) {
                 }
             }
         }
-        assert_eq!(
-            (seen.len(), total),
-            (crates, budget),
-            "{root} imports {seen:?}. Shrink the budget with the imports."
-        );
+        if seen.len() != crates || total > budget || total * 5 < budget * 4 {
+            off.push(format!(
+                "{root}: {} crates with {total} lines, {crates} with {budget} allowed. {seen:?}",
+                seen.len()
+            ));
+        }
     }
+    assert!(
+        off.is_empty(),
+        "Import less, or shrink the budget with the imports.\n{}",
+        off.join("\n")
+    );
 }
 
 // New engine packages (including chunks, net and server) start headless.
@@ -167,6 +175,7 @@ fn client(name: &str) -> bool {
     if let Some(engine) = name.strip_prefix("oxel-") {
         return engine.ends_with("-render")
             || engine.ends_with("-audio")
+            || engine.ends_with("-sound")
             || matches!(engine, "app" | "lab" | "demo" | "tool" | "experimental")
             || matches!(engine, "render" | "gpu" | "ui" | "window")
             || matches!(engine, "audio" | "sound");

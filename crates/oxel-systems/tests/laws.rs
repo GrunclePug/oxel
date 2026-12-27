@@ -12,6 +12,21 @@ use std::path::{Path, PathBuf};
 /// of its path, a piece of the line, and why.
 const FINE: &[(&str, &str, &str)] = &[
     (
+        "oxel-ground/src/tick.rs",
+        "self.guest_steps+=1",
+        "how many guests moved within one tick, zero again at the next",
+    ),
+    (
+        "oxel-bodies/src/impact.rs",
+        "self.step+=1",
+        "marks which step a motion was read in, and is only compared for being the same",
+    ),
+    (
+        "oxel-sky/src/billows/fields.rs",
+        "age.rem_euclid(300.)",
+        "seconds since a map five minutes old",
+    ),
+    (
         "oxel-ground/src/dynamics/seepage.rs",
         "self.pass+=1",
         "a pass comes after a quarter of a second by its clock",
