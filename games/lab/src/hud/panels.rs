@@ -589,7 +589,7 @@ impl Hud {
                     let label = if d.drawing.rays && d.learns {
                         "Rays in a moment"
                     } else {
-                        "Shadows by rays"
+                        "Ray traced light"
                     };
                     if chip(
                         ui,

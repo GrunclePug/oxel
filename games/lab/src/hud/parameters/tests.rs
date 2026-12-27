@@ -848,6 +848,13 @@ fn quality_is_a_set_of_edits_and_never_opts_in_to_rays() {
             .is_empty()
     );
     assert!(desk.drawing.rays);
+    assert_eq!(desk.picture.bounce, 1);
+    assert!(desk.picture.reuse && desk.picture.filter);
+    assert!(d.hud.menu.board.rows.iter().any(|row| row.path == rays));
+    assert!(!d.hud.menu.board.rows.iter().any(|row| matches!(
+        row.path.as_str(),
+        "picture/bounce samples" | "picture/reuse bounce" | "picture/filter bounce"
+    )));
     desk.preset(0, Layer::Scene);
     assert!(desk.drawing.rays);
     let grounds = crate::maps::find("grounds").unwrap();

@@ -158,6 +158,11 @@ A replay's `set` edits Game. Use `configuration` to change all layers together.
 Low, Medium, High and Ultra set `drawing/detail` from 0 through 3, enable
 `features/clouds` from Medium and `features/undergrowth` from High. They leave
 `drawing/ray traced light` and `features/coats` alone. Rays require hardware support.
+The light switch defaults to off. Turning it on selects one diffuse bounce,
+sample reuse and filtering. For a single-frame reference, set
+`picture/bounce samples` to 256 on the capture tick. See the
+[ray lighting guide](../../crates/oxel-path/README.md) for replay overrides.
+
 Turning coats off clears the material carried on vehicles. Turning clouds off leaves
 rain and the day cycle running.
 

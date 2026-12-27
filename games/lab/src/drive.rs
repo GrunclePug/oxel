@@ -49,7 +49,7 @@ oxel_ground::systems::params! {
     pub struct Drawing {
         /// Detail of the ground and its shadows, from low to ultra.
         pub quality: u8 = 2, "detail" [0.0..=3.];
-        /// Shadows by rays on a graphics card that supports ray tracing. Off uses shadow maps.
+        /// Trace direct light and one filtered bounce on supported cards. Off uses shadow maps.
         pub rays: bool = false, "ray traced light";
     }
 }
@@ -428,7 +428,12 @@ impl Desk {
             visibility: Default::default(),
             ticks: opts.ticks,
             ran: opts.ticks.unwrap_or(1. / STEP),
-            picture: Tuned::default(),
+            // The lab's ray switch includes a bounce. Other renderers can
+            // use ray shadows alone, including styles that shade their own sky.
+            picture: Tuned::new(Picture {
+                bounce: 1,
+                ..Picture::default()
+            }),
             comfort: Tuned::default(),
             turns: vec![],
             tuning: false,

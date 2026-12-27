@@ -283,6 +283,14 @@ impl Menu {
             self.world.clone_from(&d.world);
             self.board = Board::default();
             self.board.read(d);
+            // Reference integrator overrides are for captures. The player
+            // chooses the whole mode with drawing/ray traced light.
+            self.board.rows.retain(|row| {
+                !matches!(
+                    row.path.as_str(),
+                    "picture/bounce samples" | "picture/reuse bounce" | "picture/filter bounce"
+                )
+            });
             if let Some(world) = &self.world {
                 self.board.rows.extend_from_slice(&world.board.rows);
             }
