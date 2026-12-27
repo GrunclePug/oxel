@@ -471,8 +471,7 @@ fn live_switch() -> Lines {
             1.,
             0.,
         )
-        .must()
-        .gap("oxel-boat, oxel-ground: sleeping boat does not wake on a live gravity change");
+        .must();
         b.near(
             "switch to 1.62: floating crate wakes",
             "1",
@@ -540,8 +539,7 @@ pub fn moon_in_the_lake(bench: &mut Bench) {
             inv,
             0.9,
         )
-        .must()
-        .gap("oxel-vehicle, oxel-ground: pickup does not read gravity from world.ports().gravity");
+        .must();
     bench
         .near(
             "pickup parked: spring sag at 1.62 over 9.81",
@@ -550,8 +548,7 @@ pub fn moon_in_the_lake(bench: &mut Bench) {
             RATIO,
             0.03,
         )
-        .must()
-        .gap("oxel-vehicle, oxel-ground: pickup does not read gravity from world.ports().gravity");
+        .must();
     bench
         .near(
             "pickup parked: load on ground at 1.62 over 9.81",
@@ -560,8 +557,7 @@ pub fn moon_in_the_lake(bench: &mut Bench) {
             RATIO,
             0.02,
         )
-        .must()
-        .gap("oxel-vehicle, oxel-ground: pickup does not read gravity from world.ports().gravity");
+        .must();
     bench
         .near(
             "wave on 1 m of water: speed at 1.62 over 9.81",
@@ -597,8 +593,7 @@ pub fn moon_in_the_lake(bench: &mut Bench) {
             inv_sqrt,
             0.35,
         )
-        .must()
-        .gap("oxel-boat, oxel-ground: boat does not read ground.gravity()");
+        .must();
     bench
         .near(
             "heap of dry sand: slope at 1.62 over 9.81",
