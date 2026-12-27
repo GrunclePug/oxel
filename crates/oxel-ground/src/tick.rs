@@ -295,11 +295,8 @@ impl Tick {
                 bed.map.begin_climate(orders.forcing);
                 let truck = io.read(&truck);
                 orders.activate(bed, &truck);
-                let focus = orders
-                    .observer
-                    .or(orders.focus)
-                    .unwrap_or_else(|| orders.driver(bed, &truck));
-                let g = io.read(&gravity).down(focus, over.from);
+                let focus = orders.focus.unwrap_or_else(|| orders.driver(bed, &truck));
+                let g = field.down(focus, over.from);
                 bed.sync_wind_sea(focus, g);
                 Next::Again
             })

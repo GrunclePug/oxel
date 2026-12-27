@@ -1111,7 +1111,7 @@ impl Domain {
         self.bed.debris.flow
     }
     pub(crate) fn sync_wind_sea(&mut self) {
-        let focus = self.observer.or(self.focus).unwrap_or(self.centre);
+        let focus = self.focus.unwrap_or(self.centre);
         let g = self
             .graph()
             .look(&self.tick.ports.gravity)
