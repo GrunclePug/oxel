@@ -277,30 +277,61 @@ impl Default for Habits {
 }
 /// What of the desk the player likes. Weather and slow motion belong to a game.
 fn comfort(desk: &mut Desk) -> Configuration {
-    let mut all = Configuration::of("comfort", desk);
+    let mut all = if desk.settings.worlds.is_empty() {
+        Configuration::of("comfort", desk)
+    } else {
+        Configuration {
+            name: "comfort".into(),
+            values: desk.settings.values.clone(),
+            ..Configuration::default()
+        }
+    };
     all.values
         .retain(|path, _| personal(path) || path.starts_with("picture/"));
+    for path in ["features/clouds", "features/undergrowth"] {
+        if let Some(Value::Switch(false)) = desk.settings.values.get(path) {
+            all.values.insert(path.into(), Value::Switch(false));
+        }
+    }
     all
 }
 impl Habits {
+    pub fn features(&self) -> Configuration {
+        let mut settings = Configuration::read(&self.comfort).unwrap_or_default();
+        settings
+            .values
+            .retain(|k, _| matches!(k.as_str(), "features/clouds" | "features/undergrowth"));
+        settings
+    }
     pub fn of(desk: &mut Desk) -> Self {
+        // World and scene overrides must never become the next game's defaults.
+        let mut drawing = desk.drawing.clone();
+        if !desk.settings.worlds.is_empty() {
+            let mut game = Configuration::default();
+            for (path, value) in &desk.settings.values {
+                if let Some(name) = path.strip_prefix("drawing/") {
+                    game.values.insert(name.into(), value.clone());
+                }
+            }
+            let _ = Order::Load(game).obey(&mut drawing);
+        }
         Self {
-            quality: desk.quality,
+            quality: drawing.quality,
             look: LOOKS[desk.look].to_owned(),
-            rays: desk.rays,
+            rays: drawing.rays,
             comfort: comfort(desk).json(),
         }
     }
     /// The same after some play. What only the command line asked for is no habit.
     pub fn next(&self, desk: &mut Desk, options: &Options) -> Self {
         let mut now = Self::of(desk);
-        if options.quality == Some(desk.quality) {
+        if options.quality == Some(now.quality) {
             now.quality = self.quality;
         }
         if options.look == Some(desk.look) {
             now.look.clone_from(&self.look);
         }
-        if options.rays && desk.rays {
+        if options.rays && now.rays {
             now.rays = self.rays;
         }
         now
@@ -321,14 +352,18 @@ impl Habits {
     }
     /// What the command line says goes first.
     pub fn take_up(&self, desk: &mut Desk, options: &Options) {
-        if options.quality.is_none() {
-            desk.quality = self.quality.min(3);
-        }
         desk.look = self.look(options);
-        desk.rays |= self.rays;
+
         if let Ok(comfort) = Configuration::read(&self.comfort) {
             // One from an older game may have others.
-            let _ = Order::Load(comfort.moved(MOVED).0).obey(desk);
+            let _ = desk.turn(Order::Add(comfort.moved(MOVED).0));
+        }
+        let quality = options.quality.unwrap_or(self.quality.min(3));
+        if desk.drawing.quality != quality {
+            desk.set("drawing/detail", Value::Number(quality as f64));
+        }
+        if self.rays && !desk.drawing.rays {
+            desk.set("drawing/ray traced light", Value::Switch(true));
         }
     }
     pub fn save(&self) -> Result<()> {
@@ -579,7 +614,9 @@ mod tests {
             (game.desk, options)
         };
         let (mut first, _) = desk(&[]);
-        (first.quality, first.look, first.rays) = (3, 1, true);
+        first.look = 1;
+        first.set("drawing/detail", Value::Number(3.));
+        first.set("drawing/ray traced light", Value::Switch(true));
         for path in ["camera/zoom step", "picture/finish/contrast"] {
             let set = Order::Set(path.into(), Value::Number(2.));
             assert_eq!(first.turn(set), []);
@@ -591,13 +628,16 @@ mod tests {
         let habits: Habits = serde_json::from_str(&json).unwrap();
         let (mut next, options) = desk(&["--quality", "1"]);
         habits.take_up(&mut next, &options);
-        assert_eq!((next.quality, next.look, next.rays), (1, 1, true));
+        assert_eq!(
+            (next.drawing.quality, next.look, next.drawing.rays),
+            (1, 1, true)
+        );
         assert_eq!(next.comfort.camera.zooms, 2.);
         assert_eq!(next.picture.finish.contrast, 2.);
         assert_eq!((next.weather.rain, next.speed()), (0., 1.));
         // Once with less detail does not make it a habit, but a choice in the game does.
         assert_eq!(habits.next(&mut next, &options), habits);
-        next.quality = 0;
+        next.set("drawing/detail", Value::Number(0.));
         assert_eq!(habits.next(&mut next, &options).quality, 0);
         // An older game may have written less.
         let bare: Habits = serde_json::from_str("{\"quality\":0}").unwrap();

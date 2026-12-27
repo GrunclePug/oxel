@@ -220,6 +220,7 @@ impl Aloft {
         let planet = self.here.is_some() || self.around.is_some();
         let high = camera.eye().local[1] - self.land > FAR;
         let Some((clock, sky)) = clock.filter(|_| planet) else {
+            (self.shrouded, self.clouds) = (None, None);
             return;
         };
         if self.shrouded.as_ref().is_some_and(|s| s.1 != sky) {

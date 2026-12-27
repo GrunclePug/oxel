@@ -134,9 +134,12 @@ impl Craft for Pickup {
         Some(self.controls)
     }
     fn wears(&mut self, world: &mut Domain, coats: &[Option<Arc<Coated>>]) {
-        for (wheel, coat) in coats.iter().skip(1).enumerate() {
-            let Some(coat) = coat else { continue };
-            let [kg, full] = coat.rides();
+        if !world.has_pickup() || world.carriage().is_some() {
+            return;
+        }
+        for wheel in 0..4 {
+            let coat = coats.get(wheel + 1).and_then(Option::as_ref);
+            let [kg, full] = coat.map_or([0.; 2], |c| c.rides());
             world.wheel_wears(wheel, kg, full);
         }
     }

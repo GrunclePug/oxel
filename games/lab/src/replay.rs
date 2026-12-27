@@ -149,11 +149,7 @@ fn blind(opts: &Options, events: &[Event]) -> Result<()> {
         "a blind replay needs a trace or timings to write"
     );
     let site = opts.site()?;
-    let mut field = Field::new(opts.map, site, opts.seed, opts.craft);
-    let mut game = Game::new(opts, site, &mut field);
-    if let Some(name) = &opts.configuration {
-        Game::insist(name, &mut game.desk, &mut field)?;
-    }
+    let (mut game, mut field) = Game::start(opts, site, None)?;
     let mut log = opts.trace.as_deref().map(output).transpose()?;
     let mut timings = opts.timings.as_deref().map(output).transpose()?;
     let mesh = Mesh::default();
@@ -202,12 +198,8 @@ pub fn run(opts: &Options) -> Result<()> {
     let target_view = target.create_view(&Default::default());
     let mut display = (!opts.no_hud).then(|| Display::new(&gpu, target.format()));
     let site = opts.site()?;
-    let mut field = Field::new(opts.map, site, opts.seed, opts.craft);
+    let (mut game, mut field) = Game::start(opts, site, None)?;
     let mut mesh = Mesh::default();
-    let mut game = Game::new(opts, site, &mut field);
-    if let Some(name) = &opts.configuration {
-        Game::insist(name, &mut game.desk, &mut field)?;
-    }
     game.desk.traces = gpu.rays;
     let mut stage = Stage::new(&gpu, size, target.format(), &game.desk)?;
     stage.patient = !opts.impatient;
@@ -399,7 +391,7 @@ pub fn run(opts: &Options) -> Result<()> {
     let pose = field.world.pose();
     let diag = field.world.diagnostics();
     let metrics = json!({"map":opts.map.key,"look":LOOKS[game.desk.look],"scenario":site.key,
-        "seed":opts.seed,"size":size,"quality":game.desk.quality,"frames":opts.frames,"warmup":opts.warmup,
+        "seed":opts.seed,"size":size,"quality":game.desk.drawing.quality,"frames":opts.frames,"warmup":opts.warmup,
         "renderer":info.name,"driver":info.driver_info,"backend":format!("{:?}",info.backend),
         "init_ms":init,"first_ms":costs[0][3],"frame_ms":warm(3),"physics_ms":warm(0),"mesh_ms":warm(1),
         "draw_ms":warm(2),"above_16_67_ms":missed,"time":diag.time,"speed":diag.speed,"position":pose.position.relative_to(game.anchor),

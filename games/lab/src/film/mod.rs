@@ -803,8 +803,10 @@ pub fn at_the_end(gpu: &Gpu, opts: &Options, field: &Field, game: &Game) -> Resu
             (&game.crafts, game.woods.as_ref(), game.things.as_ref()),
             game.pose,
             treads,
-        );
-        stage.renderer.follow(gpu, Some(&game.light()), true);
+        )?;
+        stage
+            .renderer
+            .follow_clouds(gpu, Some(&game.light()), true, field.report.features.clouds);
     }
     let mut eyes: Vec<_> = stages.iter_mut().map(Stage::eye).collect();
     let mut place = End {

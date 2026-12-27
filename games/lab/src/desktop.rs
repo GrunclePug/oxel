@@ -541,19 +541,10 @@ impl Play {
         grows: &Sender<Option<Ahead>>,
     ) -> Result<World> {
         let site = opts.site()?;
-        let mut field = Field::new(opts.map, site, opts.seed, opts.craft);
-        field.patient = false;
+        let (game, mut field) = Game::start(opts, site, Some(habits))?;
         field.measured = opts.session_log.is_some();
-        let mut game = Game::new(opts, site, &mut field);
-        habits.take_up(&mut game.desk, opts);
-        if let Some(name) = &opts.configuration {
-            // An old one still starts the game, with all in it that still exists.
-            for fault in Game::configure(name, &mut game.desk, &mut field)? {
-                eprintln!("Configuration {name:?}: {fault}");
-            }
-        }
         // The first orders will want the same.
-        field.sees = (game.desk.sees(), game.desk.quality);
+        field.sees = (game.desk.sees(), game.desk.drawing.quality);
         field.grow();
         let woods = field.report.woods.as_ref();
         let woods = woods.filter(|_| !game.aloft.abroad());

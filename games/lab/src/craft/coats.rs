@@ -4,11 +4,11 @@ use super::{Card, FLEET, Shape, Shown};
 use crate::truck;
 use glam::Vec3;
 use oxel_coat::{Base, Coat, Habits, Spot, Surface, shapes::Mesh};
-use oxel_ground::{Domain, Worn, systems::params::Tuned};
+use oxel_ground::{Domain, Worn};
 use std::{
     collections::HashMap,
     hash::{DefaultHasher, Hash, Hasher},
-    sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError, TryLockError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError},
     thread::{self, JoinHandle},
 };
 
@@ -123,28 +123,22 @@ impl Cut {
 
 /// By place in the list of shapes.
 type Cuts = Arc<[Option<Arc<Cut>>]>;
-/// By place in the fleet, once somebody has asked.
-static CUTS: LazyLock<Vec<OnceLock<Cuts>>> =
-    LazyLock::new(|| FLEET.iter().map(|_| OnceLock::new()).collect());
-
-/// Those of the shapes of a card. The first call takes a while.
-fn cuts(craft: usize) -> &'static Cuts {
-    CUTS[craft].get_or_init(|| {
-        let card = &FLEET[craft];
-        if card.is_pickup() {
-            let body = truck::body().ok();
-            let cut = body.and_then(|(body, glass)| {
-                Some(Cut {
-                    glass,
-                    ..Cut::new(&body, metres(BODY))?
-                })
-            });
-            let wheel = truck::wheel().ok();
-            let wheel = wheel.and_then(|w| Cut::new(&w, metres(WHEEL)));
-            return Arc::new([cut, wheel].map(|c| c.map(Arc::new)));
-        }
-        recut(&(card.shapes)(), &[])
-    })
+/// Those of the shapes of a card.
+fn cuts(craft: usize) -> Cuts {
+    let card = &FLEET[craft];
+    if card.is_pickup() {
+        let body = truck::body().ok();
+        let cut = body.and_then(|(body, glass)| {
+            Some(Cut {
+                glass,
+                ..Cut::new(&body, metres(BODY))?
+            })
+        });
+        let wheel = truck::wheel().ok();
+        let wheel = wheel.and_then(|w| Cut::new(&w, metres(WHEEL)));
+        return Arc::new([cut, wheel].map(|c| c.map(Arc::new)));
+    }
+    recut(&(card.shapes)(), &[])
 }
 /// The same for any shapes, with the old ones of those that stay as they are. Two that are
 /// alike, such as a lamp that is on and one that is off, have the same.
@@ -214,15 +208,36 @@ struct Dress {
 /// All coats of a world.
 #[derive(Default)]
 pub struct Wardrobe {
-    pub habits: Tuned<Habits>,
     dresses: Vec<Dress>,
-    asked: Vec<usize>,
+    /// The world owns the surfaces so that switching coats off frees them too.
+    ready: HashMap<usize, Cuts>,
+    asked: HashMap<usize, JoinHandle<Cuts>>,
     fitted: HashMap<usize, Fitted>,
+}
+impl Drop for Wardrobe {
+    fn drop(&mut self) {
+        let refits = self.fitted.values_mut().filter_map(|f| f.making.take());
+        for job in self
+            .asked
+            .drain()
+            .map(|(_, j)| j)
+            .chain(refits.map(|(_, j)| j))
+        {
+            let _ = job.join();
+        }
+    }
 }
 impl Wardrobe {
     /// Let `dt` seconds of the world act on what sticks to these crafts, which are there
     /// now, and give each its coats to show.
-    pub fn dress(&mut self, world: &mut Domain, crafts: &mut [Shown], dt: Option<f64>, wait: bool) {
+    pub fn dress(
+        &mut self,
+        world: &mut Domain,
+        crafts: &mut [Shown],
+        dt: Option<f64>,
+        wait: bool,
+        habits: &Habits,
+    ) {
         self.dresses
             .retain(|d| crafts.iter().any(|c| c.card == d.card));
         let whole = world.has_pickup() && world.carriage().is_none();
@@ -250,7 +265,7 @@ impl Wardrobe {
                     worn.moved();
                 }
                 let base = *worn.coat.base();
-                worn.coat.tune(&base, &self.habits);
+                worn.coat.tune(&base, habits);
                 world.wear(&mut worn, at, turn, dt);
             }
             craft.coats = Some(dress.coats.clone());
@@ -259,21 +274,28 @@ impl Wardrobe {
     /// The cuts for what a craft has on. Laying a texture over a shape takes longer than a
     /// tick, so without `wait` it has none at first, and later the old ones for a while.
     fn cuts(&mut self, craft: &Shown, n: usize, wait: bool) -> Option<Cuts> {
-        if !wait && CUTS[n].get().is_none() {
-            if !self.asked.contains(&n) {
-                self.asked.push(n);
-                thread::spawn(move || {
-                    cuts(n);
-                });
+        if let std::collections::hash_map::Entry::Vacant(slot) = self.ready.entry(n) {
+            if !wait
+                && !self
+                    .asked
+                    .entry(n)
+                    .or_insert_with(|| thread::spawn(move || cuts(n)))
+                    .is_finished()
+            {
+                return None;
             }
-            return None;
+            slot.insert(self.asked.remove(&n).map_or_else(
+                || cuts(n),
+                |job| job.join().expect("a surface for this craft"),
+            ));
         }
+        let original = &self.ready[&n];
         let Some((stamp, own)) = &craft.fitted else {
-            return Some(cuts(n).clone());
+            return Some(original.clone());
         };
         let fitted = self.fitted.entry(n).or_insert_with(|| Fitted {
             stamp: None,
-            cuts: cuts(n).clone(),
+            cuts: original.clone(),
             making: None,
         });
         if fitted.making.is_none() && fitted.stamp != Some(*stamp) {

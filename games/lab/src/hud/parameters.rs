@@ -10,10 +10,11 @@ use egui::{
     CursorIcon, EventFilter, Id, Modifiers, ScrollArea, TextEdit, UiBuilder,
     text::{CCursor, CCursorRange, LayoutJob, TextWrapping},
 };
-use oxel_ground::systems::params::{Board, Configuration, Kind, Order, Row, Value};
+use oxel_ground::systems::params::{Board, Configuration, Kind, Layer, Order, Row, Scope, Value};
 use std::{collections::BTreeSet, mem::take, ops::Range, path::PathBuf, sync::Arc};
 
 const PITCH: f32 = 27.;
+const GAP: f32 = 4.;
 /// Columns of a line, from its right end: value, default and the way back to it.
 const BACK: f32 = 22.;
 const MADE: f32 = 66.;
@@ -82,6 +83,10 @@ impl Said {
 
 #[derive(Default)]
 pub struct Menu {
+    layer: Layer,
+    place: Scope<'static>,
+    settings: Configuration,
+    revision: u64,
     tab: Tab,
     words: String,
     /// All parameters of both sides, and what the world was when it was read.
@@ -271,7 +276,10 @@ impl Menu {
             | d.weather.news(weather)
             | d.time.news(time)
             | d.hall.news(hall);
-        if other || turned || self.board.rows.is_empty() {
+        if other || turned || self.revision != d.revision || self.board.rows.is_empty() {
+            self.revision = d.revision;
+            self.place = d.map.scope(d.site);
+            self.settings.clone_from(&d.settings);
             self.world.clone_from(&d.world);
             self.board = Board::default();
             self.board.read(d);
@@ -280,6 +288,16 @@ impl Menu {
             }
         } else if !self.stale {
             return;
+        }
+        if !self.settings.worlds.is_empty() {
+            for row in &mut self.board.rows {
+                let layer = if self.tab == Tab::Saved {
+                    Layer::Scene
+                } else {
+                    self.layer
+                };
+                self.settings.show(self.place, layer, row);
+            }
         }
         self.lines = self.compose();
         self.stale = false;
@@ -293,15 +311,32 @@ impl Menu {
             .world
             .as_ref()
             .context("The world is still being made. Try again in a moment.")?;
-        Ok(tuning::changed(&self.board.rows, &world.asked, name))
+        if self.settings.worlds.is_empty() {
+            return Ok(tuning::changed(&self.board.rows, &world.asked, name));
+        }
+        let mut saved = self.settings.clone();
+        saved.name = name.to_owned();
+        Ok(saved)
     }
     /// The way back to here. It names what else would stay as it is.
     fn back_here(&self) -> anyhow::Result<Configuration> {
         let mut all = self.now("")?;
         for row in self.board.rows.iter().filter(|r| tuning::personal(&r.path)) {
-            all.values.insert(row.path.clone(), tuning::owned(row.now));
+            let mut base = row.clone();
+            if !all.worlds.is_empty() {
+                all.show(self.place, Layer::Game, &mut base);
+            }
+            all.values.insert(row.path.clone(), tuning::owned(base.now));
         }
         Ok(all)
+    }
+    fn changed(&self, row: &Row) -> bool {
+        if self.layer == Layer::Game {
+            return row.differs();
+        }
+        self.settings
+            .lookup(self.place, self.layer, &row.path)
+            .is_some_and(|(layer, _)| layer == self.layer)
     }
     fn compose(&self) -> Vec<Line> {
         let rows = &self.board.rows;
@@ -335,7 +370,7 @@ impl Menu {
             }
             return lines;
         }
-        let kept = |row: &Row| self.tab == Tab::All || row.differs();
+        let kept = |row: &Row| self.tab == Tab::All || self.changed(row);
         if words.is_empty() && self.tab == Tab::All {
             self.tree(&mut lines);
             return lines;
@@ -364,7 +399,7 @@ impl Menu {
                 path: path.to_owned(),
                 depth: 0,
                 rows: mine().count(),
-                changed: mine().filter(|i| rows[**i].differs()).count(),
+                changed: mine().filter(|i| self.changed(&rows[**i])).count(),
                 open: true,
             });
             lines.extend(mine().map(|&row| Line::Row { row, depth: 1 }));
@@ -403,7 +438,7 @@ impl Menu {
                         path: path.to_owned(),
                         depth,
                         rows: all.len(),
-                        changed: rows[all].iter().filter(|r| r.differs()).count(),
+                        changed: rows[all].iter().filter(|r| self.changed(r)).count(),
                         open,
                     });
                 }
@@ -418,6 +453,7 @@ impl Menu {
     }
     /// What a configuration would change, and what it would put back.
     fn compare(&self, what: &Configuration, lines: &mut Vec<Line>) {
+        let what = what.resolved(self.place);
         let rows = &self.board.rows;
         let find = |path: &str| rows.iter().find(|r| r.path == path);
         let from = lines.len();
@@ -467,7 +503,7 @@ impl Menu {
             }
             other => other,
         };
-        if row.now != value {
+        if row.now != value || self.layer != Layer::Game && !self.changed(row) {
             self.put(d, i, value);
         }
     }
@@ -481,7 +517,7 @@ impl Menu {
             Value::Choice(name) => Value::Choice(name.to_owned()),
         };
         // The range is met, so nothing can fail.
-        let _ = d.turn(Order::Set(row.path.clone(), value));
+        let _ = d.turn_at(self.layer, Order::Set(row.path.clone(), value));
         self.said = None;
     }
     /// The next value in one direction, `by` steps away.
@@ -509,7 +545,7 @@ impl Menu {
                 row.now = row.made;
             }
         }
-        let _ = d.turn(Order::Reset(path.to_owned()));
+        let _ = d.turn_at(self.layer, Order::Reset(path.to_owned()));
         (self.said, self.stale) = (None, true);
     }
     fn say(&mut self, done: anyhow::Result<String>) {
@@ -534,7 +570,8 @@ impl Menu {
         });
         let find = |path: &str| self.board.rows.iter().find(|r| r.path == path);
         let (mut unknown, mut cut) = (vec![], 0);
-        for (path, value) in &what.values {
+        let active = what.resolved(self.place);
+        for (path, value) in &active.values {
             match (find(path), value) {
                 (None, _) => unknown.push(path.as_str()),
                 (Some(row), Value::Number(x)) => {
@@ -582,7 +619,7 @@ impl Menu {
         if done.is_ok() {
             self.current = Some(what.clone());
         }
-        self.say(done.map(|()| format!("“{}” is saved, {}.", what.name, count(what.values.len()))));
+        self.say(done.map(|()| format!("“{}” is saved, {}.", what.name, count(what.len()))));
     }
     /// The keys of the list. The craft does not get them.
     fn keys(&mut self, ui: &Ui, d: &mut Desk) {
@@ -790,11 +827,11 @@ impl Hud {
         menu.keys(ui, d);
         menu.listen(d);
         let x = r.left() + 15.;
-        let w = r.width() - 30.;
+        let w = r.right() - x - (x - r.left());
         let top = r.top() + 44.;
 
         // The search and what it looks through.
-        let find = bounds(x, top, w, 30.);
+        let find = bounds(x, top, w, PITCH + GAP);
         let [changed, _] = write(
             ui,
             find,
@@ -809,13 +846,14 @@ impl Hud {
             ui.memory_mut(|m| m.request_focus(seek()));
         }
         if !menu.words.is_empty() {
-            let end = bounds(find.right() - 28., find.top() + 3., 24., 24.);
+            let side = find.height() - 2. * GAP;
+            let end = bounds(find.right() - side - GAP, find.top() + GAP, side, side);
             if small(ui, end, "clear the search", Icon::Close, "Clear") {
                 menu.words.clear();
                 (menu.stale, menu.seek) = (true, true);
             }
         }
-        let differ = menu.board.rows.iter().filter(|r| r.differs()).count();
+        let differ = menu.board.rows.iter().filter(|r| menu.changed(r)).count();
         let saved = menu.shelf.as_ref().map_or(0, |s| s.all.len());
         let tabs = [
             (Tab::All, format!("All  {}", menu.board.rows.len())),
@@ -824,22 +862,83 @@ impl Hud {
         ];
         let mut left = x;
         for ((tab, caption), wide) in tabs.into_iter().zip([0.25, 0.32, 0.43]) {
-            let b = bounds(left, top + 37., wide * w - 4., 25.);
+            let b = bounds(left, find.bottom() + GAP, wide * w - GAP, PITCH - 2.);
             left += wide * w;
             if chip(ui, b, ("tab", wide.to_bits()), &caption, menu.tab == tab) {
                 (menu.tab, menu.stale, menu.chosen) = (tab, true, None);
                 menu.doomed = None;
             }
         }
+        let top = if menu.tab == Tab::Saved {
+            top
+        } else {
+            let mut left = x;
+            let layers = [
+                (Layer::Game, "Game"),
+                (Layer::World, "World"),
+                (Layer::Scene, "Scene"),
+            ];
+            let width = (w - BACK) / (layers.len() + crate::drive::DETAIL.len()) as f32;
+            let y = find.bottom() + 2. * GAP + PITCH;
+            for (layer, caption) in layers {
+                let b = bounds(left, y, width - GAP, PITCH - GAP);
+                if chip(ui, b, ("scope", caption), caption, menu.layer == layer) {
+                    menu.finish(d);
+                    menu.layer = layer;
+                    menu.stale = true;
+                }
+                left += width;
+            }
+            left += BACK;
+            for (i, caption) in crate::drive::DETAIL.iter().enumerate() {
+                let b = bounds(left + GAP, y, width - GAP, PITCH - GAP);
+                if chip(ui, b, ("preset", i), caption, false) {
+                    menu.finish(d);
+                    d.preset(i, menu.layer);
+                    menu.said = Some(Said::new(
+                        format!(
+                            "{caption} detail, clouds and undergrowth applied to {:?}.",
+                            menu.layer
+                        ),
+                        true,
+                    ));
+                }
+                left += width;
+            }
+            top + PITCH + 2.
+        };
         menu.listen(d);
 
         let foot = if menu.tab == Tab::Saved { 74. } else { 108. };
         // What the grey numbers are.
         if menu.tab != Tab::Saved {
-            let at = pos2(x + w - BACK - 4., top + 73.);
+            let at = pos2(x + w - BACK - GAP, top + 73.);
+            let active = at.x - MADE - VALUE - SLIDER - BACK;
+            let place = format!("{} / {}", menu.place.world, menu.place.scene);
+            let mut job = LayoutJob::simple_singleline(place, FontId::proportional(10.), DIM);
+            job.wrap = TextWrapping::truncate_at_width(active - x - 2. * BACK);
+            let line = ui.painter().layout_job(job);
+            ui.painter()
+                .galley(pos2(x + GAP, at.y - line.size().y * 0.5), line, DIM);
+            text(
+                ui.painter(),
+                pos2(active, at.y),
+                A::RIGHT_CENTER,
+                "Active",
+                10.,
+                DIM,
+            );
+            text(
+                ui.painter(),
+                pos2(x + w * 0.5, at.y),
+                A::LEFT_CENTER,
+                "Apply quality preset",
+                10.,
+                DIM,
+            );
             text(ui.painter(), at, A::RIGHT_CENTER, "Default", 10., DIM);
         }
-        let view = Rect::from_min_max(pos2(x, top + 82.), pos2(r.right() - 4., r.bottom() - foot));
+        let view = Rect::from_min_max(pos2(x, top + 82.), pos2(r.right() - GAP, r.bottom() - foot));
         let wide = w;
         let lines = take(&mut menu.lines);
         let mut pointed = None;
@@ -935,7 +1034,7 @@ impl Menu {
                 bold(&p, pos2(at, r.center().y), A::LEFT_CENTER, name, 13., PAPER);
                 let mut right = r.right() - 6.;
                 if *changed > 0 {
-                    let b = bounds(r.right() - BACK, r.top() + 2., BACK, PITCH - 4.);
+                    let b = bounds(r.right() - BACK, r.top() + 2., BACK, PITCH - GAP);
                     if small(
                         ui,
                         b,
@@ -1012,22 +1111,45 @@ impl Menu {
         let p = ui.painter().clone();
         let row = self.board.rows[k].clone();
         let y = r.center().y;
-        let back = bounds(r.right() - BACK, r.top() + 2., BACK, PITCH - 4.);
+        let back = bounds(r.right() - BACK, r.top() + 2., BACK, PITCH - GAP);
         let made = back.left() - MADE;
-        let value = bounds(made - VALUE - 4., r.top() + 3., VALUE, PITCH - 6.);
+        let value = bounds(made - VALUE - GAP, r.top() + 3., VALUE, PITCH - 6.);
         let slider = bounds(value.left() - SLIDER - 12., r.top(), SLIDER, PITCH);
         let left = r.left() + 14. * depth as f32 + 6.;
-        let name = Rect::from_min_max(pos2(left, r.top()), pos2(slider.left() - 8., r.bottom()));
-        if row.differs() {
+        let source = self
+            .settings
+            .lookup(self.place, Layer::Scene, &row.path)
+            .map_or(Layer::Game, |(layer, _)| layer);
+        let (name, colour) = match source {
+            Layer::Game => ("Game", DIM),
+            Layer::World => ("World", MINT),
+            Layer::Scene => ("Scene", AMBER),
+        };
+        let label = if source > self.layer {
+            let mut active = row.clone();
+            self.settings.show(self.place, Layer::Scene, &mut active);
+            format!("{name} {}", figure(&active, &active.now))
+        } else {
+            name.to_owned()
+        };
+        let mut job = LayoutJob::simple_singleline(label, FontId::proportional(10.), colour);
+        job.wrap = TextWrapping::truncate_at_width(MADE);
+        let source = p.layout_job(job);
+        let edge = slider.left() - 2. * GAP - source.size().x;
+        p.galley(pos2(edge, y - 0.5 * source.size().y), source, colour);
+        let name = Rect::from_min_max(pos2(left, r.top()), pos2(edge - GAP, r.bottom()));
+        if self.changed(&row) {
             p.circle_filled(pos2(left - 6., y), 2.5, AMBER);
         }
         let short = row.path.rsplit('/').next().unwrap_or(&row.path);
-        let label = p.layout_no_wrap(
+        let mut job = LayoutJob::simple_singleline(
             capital(short),
             FontId::proportional(12.),
-            if row.differs() { AMBER } else { PAPER },
+            if self.changed(&row) { AMBER } else { PAPER },
         );
-        let long = label.size().x > name.width();
+        job.wrap = TextWrapping::truncate_at_width(name.width().max(0.));
+        let label = p.layout_job(job);
+        let long = label.elided;
         p.with_clip_rect(name)
             .galley(pos2(left, y - 0.5 * label.size().y), label, PAPER);
         let touched = ui.interact(name, ui.scope_id().with(("name", &row.path)), Sense::CLICK);
@@ -1090,7 +1212,15 @@ impl Menu {
             11.,
             DIM,
         );
-        if row.differs() && small(ui, back, ("back", &row.path), Icon::Reset, "To the default") {
+        if self.changed(&row)
+            && small(
+                ui,
+                back,
+                ("back", &row.path),
+                Icon::Reset,
+                "Clear this layer",
+            )
+        {
             self.reset(d, &row.path);
         }
     }
@@ -1144,12 +1274,16 @@ impl Menu {
     /// The value in its box. A click types, a drag turns it finely, and its ends step.
     fn number(&mut self, ui: &mut Ui, r: Rect, k: usize, x: f64, i: usize, d: &mut Desk) {
         let row = self.board.rows[k].clone();
-        if let Some(Typing { path, words, .. }) = &mut self.typing
+        if let Some(Typing { path, words, was }) = &mut self.typing
             && *path == row.path
         {
             self.typed = true;
             let bad = tuning::typed(words, &row).is_none();
-            let [_, entered] = write(ui, r, field(), words, "");
+            let [edited, entered] = write(ui, r, field(), words, "");
+            if edited && self.layer != Layer::Game {
+                // Typing an inherited value pins it. Merely opening it does not.
+                was.clear();
+            }
             if take(&mut self.fresh) {
                 ui.memory_mut(|m| m.request_focus(field()));
                 let mut state = TextEdit::load_state(ui.ctx(), field()).unwrap_or_default();
@@ -1277,7 +1411,7 @@ impl Menu {
             &part,
             pos2(drawn.right() + 10., y),
             A::LEFT_CENTER,
-            count(saved.what.values.len()),
+            count(saved.what.len()),
             11.,
             DIM,
         );
@@ -1401,14 +1535,24 @@ impl Menu {
         let low = r.bottom() - 9.;
         if !self.message(ui, pos2(r.left(), low), r.width(), d) && differ > 0 {
             let b = bounds(r.right() - 136., low - 11., 136., 22.);
-            if chip(ui, b, "all back", "All to their defaults", false) {
+            if chip(
+                ui,
+                b,
+                "all back",
+                if self.layer == Layer::Game {
+                    "All to their defaults"
+                } else {
+                    "Clear this layer"
+                },
+                false,
+            ) {
                 match self.back_here() {
                     Ok(before) => {
                         self.reset(d, "");
                         self.current = None;
                         self.said = Some(Said {
                             before: Some(before),
-                            ..Said::new("Everything stands at its default.", true)
+                            ..Said::new("Cleared this layer.", true)
                         });
                     }
                     Err(why) => self.say(Err(why)),

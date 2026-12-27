@@ -121,6 +121,10 @@ fn way([x, y, z, w]: Quat) -> Vec3 {
 }
 
 impl Domain {
+    /// Give back the space kept for what leaves coats when nobody wears one any more.
+    pub fn release_coat_scratch(&mut self) {
+        self.bed.shed = Vec::new();
+    }
     /// The same as [`Self::act_on`] for something that is here now, whoever moved it. Call
     /// it after each step. What turns by more than half a turn in one needs `act_on`.
     pub fn wear(&mut self, worn: &mut Worn, at: Location, turn: Quat, dt: f64) {

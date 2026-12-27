@@ -54,18 +54,22 @@ struct Cast {
     fitted: [u64; FLEET.len()],
     hall: hall::Hall,
     grown: Grown,
-    carpet: Carpet,
+    carpet: Option<Box<Carpet>>,
     poles: poles::Drawn,
     lights: Vec<Light>,
     /// What sticks to the crafts, drawn over them.
+    layers: Option<Box<Layers>>,
+    props: Props,
+}
+#[derive(Default)]
+struct Layers {
     coats: Coats,
     /// Its shape for each cut that is still in use, and the layer of each coat.
     cuts: Vec<(Weak<Cut>, usize)>,
     layers: Vec<(Arc<Coated>, usize)>,
-    props: Props,
 }
-/// Those among them that have shaders of their own.
-const COMPILE: usize = 7;
+/// Actors that every scene needs. Coats and the forest floor come with the first report.
+const COMPILE: usize = 5;
 impl Cast {
     fn new(gpu: &Gpu) -> Result<Self> {
         let (truck, people) = thread::scope(|s| {
@@ -87,12 +91,10 @@ impl Cast {
             fitted: [0; FLEET.len()],
             hall: Default::default(),
             grown: Default::default(),
-            carpet: Default::default(),
+            carpet: None,
             poles: Default::default(),
             lights: Vec::new(),
-            coats: Default::default(),
-            cuts: vec![],
-            layers: vec![],
+            layers: None,
             props: Default::default(),
         }
     }
@@ -114,15 +116,36 @@ impl Cast {
             numbers.first().copied().unwrap_or_default()
         })
     }
+    fn features(&mut self, kit: &Kit<'_>, coats: bool, undergrowth: bool) -> Result<()> {
+        if !coats {
+            self.layers = None;
+        } else if self.layers.is_none() {
+            let mut layers = Box::<Layers>::default();
+            layers.coats.restyle(kit)?;
+            self.layers = Some(layers);
+        }
+        if !undergrowth {
+            if self.carpet.take().is_some() {
+                self.hall.forget_meadow();
+            }
+        } else if self.carpet.is_none() {
+            let mut carpet = Box::<Carpet>::default();
+            carpet.floor.restyle(kit)?;
+            self.carpet = Some(carpet);
+        }
+        Ok(())
+    }
+}
+impl Layers {
     /// Show what sticks to them.
     fn coat(&mut self, gpu: &Gpu, crafts: &[Shown], wait: bool) {
-        let worn = || {
-            let each = |craft: &Shown| craft.coats.clone().into_iter().flat_map(|c| c.to_vec());
-            crafts.iter().flat_map(each).flatten()
-        };
+        let worn = crafts
+            .iter()
+            .flat_map(|c| c.coats.as_deref().unwrap_or_default())
+            .flatten();
         let coats = &mut self.coats;
         self.layers.retain(|(old, layer)| {
-            let stays = worn().any(|new| Arc::ptr_eq(old, &new));
+            let stays = worn.clone().any(|new| Arc::ptr_eq(old, new));
             if !stays {
                 coats.forget(*layer);
             }
@@ -161,6 +184,8 @@ impl Cast {
             }
         }
     }
+}
+impl Cast {
     fn show(&mut self, gpu: &Gpu, crafts: &[Shown], poles: &[poles::Seen], desk: &Desk) {
         let mut parts = self.poles.parts(gpu, &mut self.solids, poles);
         for (ci, craft) in crafts.iter().enumerate() {
@@ -223,26 +248,30 @@ fn people(crafts: &[Shown], within: Option<&Card>) -> impl Iterator<Item = Look>
 impl Actors for Cast {
     fn restyle(&mut self, kit: &Kit<'_>) -> Result<()> {
         // Each compiles shaders of its own.
-        let all: [&mut (dyn Actors + Send); COMPILE] = [
-            &mut self.truck,
-            &mut self.people,
-            &mut self.solids,
-            &mut self.carpet.floor,
-            &mut self.coats,
-            &mut self.props,
-            &mut self.grown.crowd,
+        let all: [Option<&mut (dyn Actors + Send)>; COMPILE + 2] = [
+            Some(&mut self.truck),
+            Some(&mut self.people),
+            Some(&mut self.solids),
+            self.carpet.as_mut().map(|c| &mut c.floor as _),
+            self.layers.as_mut().map(|l| &mut l.coats as _),
+            Some(&mut self.props),
+            Some(&mut self.grown.crowd),
         ];
         let done = thread::scope(|s| {
-            all.map(|one| s.spawn(move || kit.gpu.compiling.one(|| one.restyle(kit))))
-                .map(joined)
+            all.map(|actor| {
+                actor.map(|one| s.spawn(move || kit.gpu.compiling.one(|| one.restyle(kit))))
+            })
+            .map(|job| job.map(joined))
         });
-        done.into_iter().collect()
+        done.into_iter().flatten().collect()
     }
     fn prepare(&mut self, gpu: &Gpu, scene: &Scene<'_>) {
         self.truck.prepare(gpu, scene);
         self.people.prepare(gpu, scene);
         self.solids.prepare(gpu, scene);
-        self.coats.prepare(gpu, scene);
+        if let Some(layers) = &mut self.layers {
+            layers.coats.prepare(gpu, scene);
+        }
         self.props.prepare(gpu, scene);
         self.grown.crowd.prepare(gpu, scene);
     }
@@ -271,7 +300,7 @@ impl Actors for Cast {
         }
     }
     fn floored(&self) -> bool {
-        self.carpet.floor.floored()
+        self.carpet.as_ref().is_some_and(|c| c.floor.floored())
     }
     fn touch(&self, pass: &mut RenderPass<'_>, far: bool) {
         self.truck.shadow(pass, 0);
@@ -289,7 +318,9 @@ impl Actors for Cast {
         scene: &Scene<'_>,
         on: &mut Growth<'_>,
     ) {
-        self.carpet.floor.grow(gpu, cmd, scene, on);
+        if let Some(carpet) = &mut self.carpet {
+            carpet.floor.grow(gpu, cmd, scene, on);
+        }
     }
     fn occluders(&self) -> [Option<Occluder>; OCCLUDERS] {
         self.truck.occluders()
@@ -303,20 +334,28 @@ impl Actors for Cast {
         self.solids.shadow(pass, cascade);
         self.props.shadow(pass, cascade);
         self.grown.crowd.shadow(pass, cascade);
-        self.carpet.floor.shadow(pass, cascade);
+        if let Some(carpet) = &self.carpet {
+            carpet.floor.shadow(pass, cascade);
+        }
     }
     fn crowns(&self, pass: &mut RenderPass<'_>, cascade: usize) {
         self.grown.crowd.crowns(pass, cascade);
-        self.carpet.floor.crowns(pass, cascade);
+        if let Some(carpet) = &self.carpet {
+            carpet.floor.crowns(pass, cascade);
+        }
     }
     fn opaque(&self, pass: &mut RenderPass<'_>) {
         self.truck.opaque(pass);
         self.people.opaque(pass);
         self.solids.opaque(pass);
-        self.coats.opaque(pass);
+        if let Some(layers) = &self.layers {
+            layers.coats.opaque(pass);
+        }
         self.props.opaque(pass);
         self.grown.crowd.opaque(pass);
-        self.carpet.floor.opaque(pass);
+        if let Some(carpet) = &self.carpet {
+            carpet.floor.opaque(pass);
+        }
     }
     fn opaque_gbuffer(&self, pass: &mut RenderPass<'_>) {
         self.truck.opaque_gbuffer(pass);
@@ -324,13 +363,17 @@ impl Actors for Cast {
         self.solids.opaque_gbuffer(pass);
         self.props.opaque_gbuffer(pass);
         self.grown.crowd.opaque_gbuffer(pass);
-        self.carpet.floor.opaque_gbuffer(pass);
+        if let Some(carpet) = &self.carpet {
+            carpet.floor.opaque_gbuffer(pass);
+        }
     }
     fn transparent(&self, pass: &mut RenderPass<'_>) {
         self.truck.transparent(pass);
         self.solids.transparent(pass);
         self.people.transparent(pass);
-        self.coats.transparent(pass);
+        if let Some(layers) = &self.layers {
+            layers.coats.transparent(pass);
+        }
     }
 }
 
@@ -340,7 +383,7 @@ pub struct Stage {
     look: usize,
     format: TextureFormat,
     /// What the driver compiles or has compiled beside the frames: looks, with and without rays.
-    learnt: BTreeMap<(usize, bool), Making<()>>,
+    learnt: BTreeMap<(usize, bool, [bool; 2]), Making<()>>,
     /// Whose land and marks it shows, no site before the first frame.
     place: (&'static Map, Option<&'static Site>),
     epoch: u64,
@@ -349,10 +392,18 @@ pub struct Stage {
     pub patient: bool,
 }
 /// Has the driver compile a look once, for nobody to see.
-fn learn(gpu: &Gpu, format: TextureFormat, look: usize, rays: bool) -> Result<()> {
+fn learn(
+    gpu: &Gpu,
+    format: TextureFormat,
+    look: usize,
+    rays: bool,
+    [coats, undergrowth]: [bool; 2],
+) -> Result<()> {
     let (style, sun) = (looks::style(look), Sun::default());
     let mut renderer = Renderer::new(gpu, [64; 2], format, style, sun, Some(truck::ACCESS))?;
     let mut cast = Cast::bare(gpu)?;
+    cast.layers = coats.then(Box::default);
+    cast.carpet = undergrowth.then(Box::default);
     if rays {
         renderer.follow_rays(gpu, &mut cast)
     } else {
@@ -512,6 +563,7 @@ impl Stage {
             sky,
             lately,
         } = picture;
+        self.dress(gpu, desk, report, (crafts, woods, things), pose, treads)?;
         // Until the driver has the shaders at hand, the old look stays.
         if self.look != desk.look && self.knows(gpu, desk.look, self.renderer.follows_rays()) {
             self.renderer
@@ -520,12 +572,12 @@ impl Stage {
         }
         let rays = scene.settings.rays
             && (!gpu.rays || self.renderer.follows_rays() || self.knows(gpu, self.look, true));
-        self.dress(gpu, desk, report, (crafts, woods, things), pose, treads);
         if scene.mesh.pieces.is_empty() {
             // Trees are made for whoever comes down, and stand there once their ground does.
             self.cast.grown.crowd.plots.clear();
         }
-        self.renderer.follow(gpu, Some(&sky), self.patient);
+        self.renderer
+            .follow_clouds(gpu, Some(&sky), self.patient, report.features.clouds);
         self.renderer.weather(gpu, lately);
         let (wakes, churns, flames) = (wakes(crafts), churns(crafts), flames(crafts));
         let settings = Settings {
@@ -551,10 +603,11 @@ impl Stage {
             return true;
         }
         let format = self.format;
-        let learns = self.learnt.entry((look, rays)).or_insert_with(|| {
+        let actors = [self.cast.layers.is_some(), self.cast.carpet.is_some()];
+        let learns = self.learnt.entry((look, rays, actors)).or_insert_with(|| {
             let gpu = gpu.beside();
             Making::start("lab-shaders", move || {
-                if let Err(error) = learn(&gpu, format, look, rays) {
+                if let Err(error) = learn(&gpu, format, look, rays, actors) {
                     eprintln!("No shaders for {}: {error:#}", looks::LOOKS[look]);
                 }
             })
@@ -571,7 +624,7 @@ impl Stage {
     /// Whether that goes on for rays.
     pub fn learns(&self) -> bool {
         let mut open = self.learnt.iter().filter(|(_, l)| !l.is_there());
-        open.any(|((_, rays), _)| *rays)
+        open.any(|((_, rays, _), _)| *rays)
     }
     /// Put the map's light and all crafts where they are.
     pub fn dress(
@@ -582,7 +635,12 @@ impl Stage {
         (crafts, woods, things): (&[Shown], Option<&woods::Seen>, Option<&things::Seen>),
         pose: TruckPose,
         treads: [&Tread; 4],
-    ) {
+    ) -> Result<()> {
+        self.cast.features(
+            &self.renderer.kit(gpu),
+            report.features.coats,
+            report.features.undergrowth,
+        )?;
         if self.epoch != report.epoch {
             self.epoch = report.epoch;
             self.renderer.reset();
@@ -603,11 +661,12 @@ impl Stage {
             self.renderer.mark(gpu, &(report.map.marks)(report.site));
         }
         self.cast.show(gpu, crafts, &report.poles, desk);
-        self.cast.coat(gpu, crafts, self.patient);
+        if let Some(layers) = &mut self.cast.layers {
+            layers.coat(gpu, crafts, self.patient);
+        }
         let snow = if winter(report.map) { 0.8 } else { 0. };
         self.cast.props.show(gpu, things, snow, self.patient);
         if let Some(seen) = woods {
-            self.cast.hall.clear_meadow(&mut self.cast.carpet.floor);
             let cold = winter(report.map);
             let moment = Moment {
                 epoch: report.epoch,
@@ -618,13 +677,18 @@ impl Stage {
                 picture: *desk.picture,
             };
             self.cast.grown.show(gpu, seen, &moment);
-            self.cast.carpet.show(gpu, seen, &moment);
+            if let Some(carpet) = &mut self.cast.carpet {
+                self.cast.hall.clear_meadow(&mut carpet.floor);
+                carpet.show(gpu, seen, &moment);
+            }
         } else {
             self.cast.grown.clear();
-            self.cast.carpet.clear();
-            self.cast
-                .hall
-                .meadow(gpu, &mut self.cast.carpet.floor, crafts, report.epoch, desk);
+            if let Some(carpet) = &mut self.cast.carpet {
+                carpet.clear();
+                self.cast
+                    .hall
+                    .meadow(gpu, &mut carpet.floor, crafts, report.epoch, desk);
+            }
         }
         self.cast.truck.update(
             gpu,
@@ -637,6 +701,7 @@ impl Stage {
                 whole: report.pickup,
             },
         );
+        Ok(())
     }
     pub fn eye(&mut self) -> Eye<'_> {
         Eye {
@@ -674,11 +739,7 @@ mod tests {
         let other = Card::find("boat").unwrap();
         assert_eq!(hidden(Some(other)), [false]);
     }
-    /// wgpu's empty backend draws nothing, but it checks every shader and
-    /// pipeline. So this catches what a compiler of Rust cannot see, on any
-    /// machine, with or without a graphics card.
-    #[test]
-    fn every_look_builds_without_a_graphics_card() {
+    fn noop() -> Gpu {
         let instance = Instance::new(InstanceDescriptor {
             backends: Backends::NOOP,
             backend_options: BackendOptions {
@@ -687,7 +748,44 @@ mod tests {
             },
             ..InstanceDescriptor::new_without_display_handle()
         });
-        let gpu = Gpu::new(&instance, None).unwrap();
+        Gpu::new(&instance, None).unwrap()
+    }
+
+    #[test]
+    fn disabled_actors_skip_pipelines_and_floor_passes() {
+        let gpu = noop();
+        let renderer = Renderer::new(
+            &gpu,
+            [64; 2],
+            TextureFormat::Rgba8UnormSrgb,
+            looks::style(0),
+            Sun::default(),
+            Some(truck::ACCESS),
+        )
+        .unwrap();
+        let kit = renderer.kit(&gpu);
+        let mut cast = Cast::bare(&gpu).unwrap();
+        assert!(cast.carpet.is_none() && cast.layers.is_none());
+        cast.features(&kit, false, false).unwrap();
+        assert!(!cast.floored());
+        cast.features(&kit, true, true).unwrap();
+        let floor = &mut cast.carpet.as_mut().unwrap().floor;
+        assert!(floor.lay(&gpu, [0; 2], &[[0; 3]]));
+        assert!(cast.floored());
+        cast.features(&kit, true, false).unwrap();
+        assert!(cast.carpet.is_none() && !cast.floored());
+        assert!(cast.layers.is_some());
+        cast.features(&kit, false, true).unwrap();
+        assert!(cast.carpet.is_some() && !cast.floored());
+        assert!(cast.layers.is_none());
+    }
+
+    /// wgpu's empty backend draws nothing, but it checks every shader and
+    /// pipeline. So this catches what a compiler of Rust cannot see, on any
+    /// machine, with or without a graphics card.
+    #[test]
+    fn every_look_builds_without_a_graphics_card() {
+        let gpu = noop();
         let mut cast = Cast::new(&gpu).unwrap();
         for craft in 0..FLEET.len() {
             cast.shapes(&gpu, craft);
@@ -707,8 +805,8 @@ mod tests {
                 renderer.follow_rays(&gpu, &mut cast)
             });
             let format = TextureFormat::Rgba8UnormSrgb;
-            let built = built.and_then(|()| learn(&gpu, format, look, false));
-            if let Err(error) = built.and_then(|()| learn(&gpu, format, look, true)) {
+            let built = built.and_then(|()| learn(&gpu, format, look, false, [true; 2]));
+            if let Err(error) = built.and_then(|()| learn(&gpu, format, look, true, [true; 2])) {
                 panic!("{}: {error:?}", looks::LOOKS[look]);
             }
         }

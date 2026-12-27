@@ -478,6 +478,13 @@ impl Site {
     }
 }
 impl Map {
+    pub fn scope(&self, site: &Site) -> oxel_ground::systems::params::Scope<'static> {
+        oxel_ground::systems::params::Scope {
+            world: self.key,
+            scene: site.key,
+        }
+    }
+
     /// Whether this craft can be here.
     pub fn takes(&self, card: &Card) -> bool {
         card.only.is_none_or(|key| key == self.key)

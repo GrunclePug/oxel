@@ -142,6 +142,11 @@ impl Hall {
             floor.clear();
         }
     }
+    /// The floor has gone away with its pictures.
+    pub fn forget_meadow(&mut self) {
+        self.meadow = None;
+        self.dressed = false;
+    }
     /// Populate the shared GPU undergrowth `Floor` with nearby grass tufts around an exhibit.
     pub fn meadow(
         &mut self,

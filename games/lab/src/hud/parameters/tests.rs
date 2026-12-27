@@ -716,3 +716,81 @@ fn scripts_and_configurations_have_the_last_word_about_the_sky() {
         assert!(d.game.desk.passes().is_some());
     }
 }
+
+#[test]
+fn the_player_can_pin_off_on_one_site_and_save_all_three_layers() {
+    let folder = Folder::new("layers");
+    let mut d = open(&folder);
+    let path = "features/clouds";
+    words(&mut d, "features clouds");
+    press(&mut d, "Off");
+    assert!(!d.field.report.features.clouds);
+    press(&mut d, "World");
+    assert_eq!(d.hud.menu.layer, Layer::World);
+    // The other “On” is the read-only default, to the right of the button.
+    let on = texts(&mut d, SIZE)
+        .into_iter()
+        .filter(|(text, _)| text == "On")
+        .min_by(|a, b| a.1.left().total_cmp(&b.1.left()))
+        .unwrap();
+    click(&mut d, on.1.center());
+    assert!(d.field.report.features.clouds);
+    press(&mut d, "Scene");
+    press(&mut d, "Off");
+    assert!(!d.field.report.features.clouds);
+    d.hud.menu.name = "Clouds by place".into();
+    d.hud.menu.save();
+    let what = folder.shelf().all[0].what.clone();
+    let mut d = open(&folder);
+    d.hud.menu.load(&mut d.game.desk, &what, &[], false);
+    run(&mut d, vec![]);
+    run(&mut d, vec![]);
+    assert_eq!(truth(&mut d, path), Value::Switch(false));
+    let map = d.game.desk.map;
+    let site = d.game.desk.site;
+    let away = map.sites.iter().find(|s| **s != *site).unwrap();
+    let grounds = crate::maps::find("grounds").unwrap();
+    for (world, scene, expected) in [
+        (map, away, true),
+        (grounds, &grounds.sites[0], false),
+        (map, site, false),
+    ] {
+        d.game.desk.reset = Some((world, scene));
+        run(&mut d, vec![]);
+        run(&mut d, vec![]);
+        assert_eq!(truth(&mut d, path), Value::Switch(expected));
+    }
+    d.hud.menu.layer = Layer::Scene;
+    d.hud.menu.reset(&mut d.game.desk, path);
+    run(&mut d, vec![]);
+    assert!(d.field.report.features.clouds);
+}
+
+#[test]
+fn quality_is_a_set_of_edits_and_never_opts_in_to_rays() {
+    let folder = Folder::new("presets");
+    let mut d = open(&folder);
+    press(&mut d, "Scene");
+    for (i, name) in crate::drive::DETAIL.into_iter().enumerate() {
+        press(&mut d, name);
+        let desk = &d.game.desk;
+        assert_eq!(desk.drawing.quality, i as u8);
+        assert!(!desk.drawing.rays);
+        assert_eq!(d.field.report.features.clouds, i >= 1);
+        assert_eq!(d.field.report.features.undergrowth, i >= 2);
+        assert!(d.field.report.features.coats);
+    }
+    let desk = &mut d.game.desk;
+    let rays = "drawing/ray traced light";
+    assert!(
+        desk.turn_at(Layer::World, Order::Set(rays.into(), Value::Switch(true)))
+            .is_empty()
+    );
+    assert!(desk.drawing.rays);
+    desk.preset(0, Layer::Scene);
+    assert!(desk.drawing.rays);
+    let grounds = crate::maps::find("grounds").unwrap();
+    d.game.arrive((grounds, &grounds.sites[0]));
+    assert!(!d.game.desk.drawing.rays);
+    assert_eq!(d.game.desk.drawing.quality, 2);
+}

@@ -161,7 +161,13 @@ impl Seen {
         }
     }
     /// Its light for somebody at a place, in land of which so much is white.
-    pub fn light(&self, (eye, snow): (Location, f64), lag: f64, tuned: &Tuning) -> Skylight {
+    pub fn light(
+        &self,
+        (eye, snow): (Location, f64),
+        lag: f64,
+        tuned: &Tuning,
+        clouds: bool,
+    ) -> Skylight {
         let t = self.at(lag);
         let now = self.sky.at(t);
         let day = Day {
@@ -170,7 +176,11 @@ impl Seen {
         };
         Skylight {
             day: Some(day),
-            clouds: self.sky.clouds(t),
+            clouds: if clouds {
+                self.sky.clouds(t)
+            } else {
+                Clouds::default()
+            },
             pace: self.pace,
             blows: Vec::new(),
             habit: tuned.habit,
@@ -200,24 +210,27 @@ pub fn blow(clouds: &Clouds, blast: &Blast) -> Blow {
 /// The clouds of weather that somebody set by hand, under the sun of the map, which lies
 /// in such a `climate`.
 pub fn by_hand(
-    mut clouds: Clouds,
+    clouds: Option<Clouds>,
     climate: &Climate,
     tuned: &Tuning,
     (eye, snow): (Location, f64),
     time: f64,
 ) -> Skylight {
-    clouds.base = tuned.base;
-    clouds.showers = tuned.showers;
-    // It takes some clouds to rain.
-    let cover = tuned.cover.max(0.4);
-    clouds.cover = if clouds.cover < 1. {
-        tuned.cover
-    } else {
-        1. + (cover - 1.) * tuned.showers
-    };
+    let clouds = clouds.map(|mut clouds| {
+        clouds.base = tuned.base;
+        clouds.showers = tuned.showers;
+        // It takes some clouds to rain.
+        let cover = tuned.cover.max(0.4);
+        clouds.cover = if clouds.cover < 1. {
+            tuned.cover
+        } else {
+            1. + (cover - 1.) * tuned.showers
+        };
+        clouds.over_land_at(&climate.site())
+    });
     Skylight {
         day: None,
-        clouds: clouds.over_land_at(&climate.site()),
+        clouds: clouds.unwrap_or_default(),
         pace: 1.,
         blows: Vec::new(),
         habit: tuned.habit,

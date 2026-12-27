@@ -261,7 +261,7 @@ impl Travels {
                 seed: self.seed,
                 craft: desk.craft,
                 enter: j.enter,
-                sees: (desk.sees(), desk.quality),
+                sees: (desk.sees(), desk.drawing.quality),
                 measured: self.measured,
                 number: self.last.load(Ordering::Relaxed),
                 far: desk.picture.woods.far,

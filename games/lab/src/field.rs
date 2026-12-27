@@ -42,6 +42,18 @@ use std::{
 };
 
 params! {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Features {
+        /// Simulate and draw clouds and their shadows. Rain and daylight keep going.
+        pub clouds: bool = true, "clouds";
+        /// Grass, ferns and other small plants on the forest floor.
+        pub undergrowth: bool = true, "undergrowth";
+        /// Mud, water and snow sticking to moving things. Turning this off clears their coats.
+        pub coats: bool = true, "coats";
+    }
+}
+
+params! {
     /// Where somebody gets out, or the next craft stands that comes out of the panel.
     #[derive(Clone, Debug)]
     struct Exit {
@@ -168,6 +180,7 @@ pub enum Command {
 /// What a frame needs to know of a tick besides the world.
 #[derive(Clone)]
 pub struct Report {
+    pub features: Features,
     pub epoch: u64,
     pub map: &'static Map,
     pub site: &'static Site,
@@ -260,6 +273,7 @@ fn pull(world: &Domain) -> Pull {
 }
 
 pub struct Field {
+    features: Tuned<Features>,
     pub world: Domain,
     pull: Pull,
     pub report: Report,
@@ -307,7 +321,8 @@ pub struct Field {
     /// Which news of `nature` and `marks` the worlds have.
     weighed: [u64; 2],
     /// What sticks to the crafts, and the time of a tick that has not acted on it yet, s.
-    wardrobe: Wardrobe,
+    wardrobe: Option<Box<Wardrobe>>,
+    habits: Tuned<oxel_coat::Habits>,
     due: Option<f64>,
     coats_ms: f64,
 }
@@ -331,14 +346,16 @@ impl Field {
         tuned: Configuration,
     ) -> Self {
         // The land is made by it.
-        let mut planet = Planet(Tuned::default());
-        let _ = Order::Load(tuned.clone()).obey(&mut planet);
-        places::cover(*planet.0);
+        let mut planet = Tuned::default();
+        let _ = Order::Load(tuned.resolved(map.scope(site))).obey(&mut PlanetRef(&mut planet));
+        places::cover(*planet);
         let (world, crafts, woods) = begin(map, site, seed);
         let mut field = Self {
             pull: pull(&world),
             world,
+            features: Tuned::default(),
             report: Report {
+                features: Features::default(),
                 epoch: 0,
                 map,
                 site,
@@ -385,12 +402,13 @@ impl Field {
             stale: true,
             exit: Tuned::default(),
             heaven: Tuned::default(),
-            planet: planet.0,
+            planet,
             covered: 0,
             nature: Tuned::default(),
             marks: Tuned::default(),
             weighed: [0; 2],
-            wardrobe: Wardrobe::default(),
+            wardrobe: None,
+            habits: Tuned::default(),
             due: None,
             coats_ms: 0.,
         };
@@ -411,6 +429,9 @@ impl Field {
     /// Start over somewhere.
     fn reset(&mut self, map: &'static Map, site: &'static Site) {
         let craft = stays(self.crafts[self.helm].0, site);
+        let _ = Order::Load(self.tuned.resolved(map.scope(site)))
+            .obey(&mut PlanetRef(&mut self.planet));
+        self.cover();
         (self.world, self.crafts, self.woods) = begin(map, site, self.seed);
         (self.pull, self.weighed) = (pull(&self.world), [0; 2]);
         self.overhead = Overhead::default();
@@ -508,11 +529,17 @@ impl Field {
     }
     /// Turn parameters now, and on whatever comes into the world later.
     pub fn tune(&mut self, order: &Order) -> Vec<Fault> {
-        let mut faults = order.obey(self);
+        let here = self.report.map.scope(self.report.site);
+        let applied = match order {
+            Order::Load(all) => Order::Load(all.resolved(here)),
+            Order::Add(all) => Order::Add(all.resolved(here)),
+            other => other.clone(),
+        };
+        let mut faults = applied.obey(self);
         if faults.iter().any(|f| f.why == Why::Unknown) {
             // Perhaps it is for a craft that nobody has fetched yet.
             self.stock();
-            faults = order.obey(self);
+            faults = applied.obey(self);
         }
         // A value that it cannot hold leaves it as it was.
         let refused = |f: &Fault| f.why == Why::Unfit && matches!(order, Order::Set(..));
@@ -521,6 +548,8 @@ impl Field {
         }
         self.stale = true;
         self.cover();
+        self.features_changed();
+        self.report.features = *self.features;
         faults
     }
     /// Before the next map begins, which may be the planet.
@@ -531,11 +560,13 @@ impl Field {
     }
     /// Whatever has just come gets what was tuned before.
     fn retune(&mut self) {
-        let tuned = Order::Load(self.tuned.clone());
+        let tuned = Order::Load(self.tuned.resolved(self.report.map.scope(self.report.site)));
         // The rest is for things that are not here.
         let _ = tuned.obey(self);
         self.stale = true;
         self.cover();
+        self.features_changed();
+        self.report.features = *self.features;
     }
     /// Tells the worlds how strongly they pull and how their ground gives way, if that has
     /// changed.
@@ -659,6 +690,20 @@ impl Field {
         }
         self.taps.0.clear();
     }
+    /// Drop the surfaces and their weight, including on the map a ship left behind.
+    fn features_changed(&mut self) {
+        if !self.features.coats && self.wardrobe.take().is_some() {
+            self.due = None;
+            self.coats_ms = 0.;
+            let home = self.home.iter_mut().map(|h| (&mut h.world, &mut h.crafts));
+            for (world, crafts) in home.chain([(&mut self.world, &mut self.crafts)]) {
+                world.release_coat_scratch();
+                for (_, craft) in crafts {
+                    craft.wears(world, &[]);
+                }
+            }
+        }
+    }
     /// See what frames will see.
     fn look(&mut self) {
         let mut crafts: Vec<Shown> = self
@@ -666,15 +711,22 @@ impl Field {
             .iter()
             .map(|(_, craft)| craft.show(&self.world))
             .collect();
-        let (due, start) = (self.due.take(), Instant::now());
-        self.wardrobe
-            .dress(&mut self.world, &mut crafts, due, self.patient);
-        for ((_, craft), shown) in self.crafts.iter_mut().zip(&crafts) {
-            if let Some(coats) = &shown.coats {
-                craft.wears(&mut self.world, coats);
+        if self.features.coats {
+            let start = Instant::now();
+            self.wardrobe.get_or_insert_default().dress(
+                &mut self.world,
+                &mut crafts,
+                self.due.take(),
+                self.patient,
+                &self.habits,
+            );
+            for ((_, craft), shown) in self.crafts.iter_mut().zip(&crafts) {
+                if let Some(coats) = &shown.coats {
+                    craft.wears(&mut self.world, coats);
+                }
             }
+            self.coats_ms = start.elapsed().as_secs_f64() * 1000.;
         }
-        self.coats_ms = start.elapsed().as_secs_f64() * 1000.;
         self.report.crafts = crafts.into();
         self.report.poles = self.poles.see(&self.world, self.bodies.as_ref());
         self.report.helm = self.helm;
@@ -684,7 +736,12 @@ impl Field {
         self.report.things = self.things.seen();
         self.report.footing = self.footing();
         self.report.sky = self.overhead.see(&self.world);
-        (self.report.falling, self.report.clouds) = (self.world.falling(), self.world.clouds());
+        self.report.falling = self.world.falling();
+        self.report.clouds = if self.features.clouds {
+            self.world.clouds()
+        } else {
+            Clouds::default()
+        };
         self.report.heaven = *self.heaven;
         let here = self.report.crafts[self.helm].at;
         self.report.white = self.whites.look(&self.world, here);
@@ -897,8 +954,8 @@ impl Field {
 }
 
 /// What the player has tuned of the planet, before there is a field.
-struct Planet(Tuned<Covering>);
-impl Params for Planet {
+struct PlanetRef<'a>(&'a mut Tuned<Covering>);
+impl Params for PlanetRef<'_> {
     fn params(&mut self, to: &mut Walk<'_>) {
         to.group("planet", |to| self.0.params(to));
     }
@@ -908,6 +965,7 @@ impl Params for Planet {
 /// then what the lab itself does.
 impl Params for Field {
     fn params(&mut self, to: &mut Walk<'_>) {
+        to.group("features", |to| self.features.params(to));
         to.group("clouds", |to| self.heaven.params(to));
         to.group("ground", |to| {
             to.group("ruts", |to| self.marks.params(to));
@@ -927,7 +985,7 @@ impl Params for Field {
         to.group("getting out", |to| self.exit.params(to));
         to.group("planet", |to| self.planet.params(to));
         to.group("world", |to| self.nature.params(to));
-        to.group("dirt", |to| self.wardrobe.habits.params(to));
+        to.group("dirt", |to| self.habits.params(to));
         to.group("things", |to| self.things.rules.params(to));
     }
 }
@@ -1036,7 +1094,7 @@ impl Simulation for Field {
             drifts.show(&mut self.world, eye);
         }
         self.report.applied = Some(helm);
-        self.due = Some(dt);
+        self.due = self.features.coats.then_some(dt);
         true
     }
 
@@ -1082,6 +1140,43 @@ pub(crate) mod tests {
     fn grounds() -> Field {
         let map = crate::maps::find("grounds").unwrap();
         Field::new(map, &map.sites[0], 42, None)
+    }
+
+    #[test]
+    fn turning_coats_off_releases_surfaces_and_removes_wheel_load() {
+        let map = crate::maps::find("grounds").unwrap();
+        let coats = |on| Order::Set("features/coats".into(), Value::Switch(on));
+        let mut tuned = Configuration::default();
+        tuned.note(&coats(false));
+        let mut field = Field::tuned(map, &map.sites[0], 42, None, tuned);
+        assert!(field.wardrobe.is_none());
+        assert!(field.report.crafts.iter().all(|c| c.coats.is_none()));
+        assert!(field.tune(&coats(true)).is_empty());
+        field.look();
+        let pickup = |field: &Field| {
+            let shown = field
+                .report
+                .crafts
+                .iter()
+                .find(|c| c.card.is_pickup())
+                .unwrap();
+            let body = shown.coats.as_ref().unwrap()[0].as_ref().unwrap();
+            Arc::downgrade(&body.cut)
+        };
+        let cut = pickup(&field);
+        field.world.wheel_wears(0, 1., 0.5);
+        assert!(field.tune(&coats(false)).is_empty());
+        assert_eq!(field.world.pose().wheels[0].coating, 0.);
+        field.command(vec![drives(0.)]);
+        assert!(field.step(DT));
+        let report = field.state();
+        assert!(report.crafts.iter().all(|c| c.coats.is_none()));
+        assert!(cut.upgrade().is_none());
+        assert!(field.wardrobe.is_none());
+        assert_eq!(field.coats_ms, 0.);
+        assert!(field.tune(&coats(true)).is_empty());
+        field.look();
+        assert!(pickup(&field).upgrade().is_some());
     }
 
     /// A world makes no tick before somebody plays. Here they do, and step on it this much.

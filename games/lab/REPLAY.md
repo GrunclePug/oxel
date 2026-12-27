@@ -97,3 +97,33 @@ A sheet has three rows for each movement, cut out where most is wrong: the pictu
 - **leap** is how many pixels are more than 12 of 255 levels lighter or darker in the next frame, where there are most, and **after** is the frame before that. A shadow that turns into another all at once is lost in the shares, and shows here. Compare two films, for example with and without `--rays`.
 
 The flicker of an effect is the worst of its movements, by the first in a still world and by the second in one that goes on. `still` must be exactly zero without `--alive`.
+
+### Settings by place
+
+Open Parameters with F2. Choose Game, World (the map) or Scene (the site on that map).
+The controls edit the selected layer. Active shows which layer wins here, even if you
+are editing a wider layer. Clear an override to inherit again. Saving keeps every map
+and site in one configuration. Existing files with only `name` and `values` still work.
+
+For example, load this file with `--configuration` to hide clouds everywhere except
+on the lake, with a clear sky at its slip.
+
+```json
+{
+  "name": "Clear slip",
+  "values": {"features/clouds": false},
+  "worlds": {
+    "lake": {
+      "values": {"features/clouds": true},
+      "scenes": {"slip": {"features/clouds": false}}
+    }
+  }
+}
+```
+
+A replay's `set` edits Game. Use `configuration` to change all layers together.
+Low, Medium, High and Ultra set `drawing/detail` from 0 through 3, enable
+`features/clouds` from Medium and `features/undergrowth` from High. They leave
+`drawing/ray traced light` and `features/coats` alone. Rays require hardware support.
+Turning coats off clears the material carried on vehicles. Turning clouds off leaves
+rain and the day cycle running.

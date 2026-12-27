@@ -529,9 +529,9 @@ impl Hud {
                         beside(5, i, 56.),
                         ("detail", i),
                         n,
-                        i == d.quality as usize,
+                        i == d.drawing.quality as usize,
                     ) {
-                        d.quality = i as u8;
+                        d.preset(i, oxel_ground::systems::params::Layer::Game);
                     }
                 }
                 label(6, "View");
@@ -556,7 +556,7 @@ impl Hud {
                 let half = 0.5 * (w - 4.);
                 let mut last = row(9);
                 if d.traces {
-                    let label = if d.rays && d.learns {
+                    let label = if d.drawing.rays && d.learns {
                         "Rays in a moment"
                     } else {
                         "Shadows by rays"
@@ -566,9 +566,9 @@ impl Hud {
                         Rect::from_min_size(last.min, vec2(half, last.height())),
                         "rays",
                         label,
-                        d.rays,
+                        d.drawing.rays,
                     ) {
-                        d.rays = !d.rays;
+                        d.set("drawing/ray traced light", Value::Switch(!d.drawing.rays));
                     }
                     last.min.x += half + 4.;
                 }

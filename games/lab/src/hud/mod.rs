@@ -777,7 +777,7 @@ impl Hud {
             A::LEFT_CENTER,
             format!(
                 "{}  /  {}",
-                MODES[d.view as usize], DETAIL[d.quality as usize]
+                MODES[d.view as usize], DETAIL[d.drawing.quality as usize]
             ),
             12.,
             DIM,

@@ -58,6 +58,7 @@ pub struct Game {
     falling: Falling,
     /// As of the newest tick.
     clouds: Clouds,
+    show_clouds: bool,
     /// What the player turned about them.
     heaven: weather::Tuning,
     /// Share of the land around that is white.
@@ -104,6 +105,7 @@ impl Game {
             sky: None,
             falling: Falling::default(),
             clouds: Clouds::default(),
+            show_clouds: true,
             heaven: Default::default(),
             white: 0.,
             lately: Lately::default(),
@@ -131,16 +133,44 @@ impl Game {
         game.watch(field, 0.);
         game
     }
-    /// Turns everything as this configuration has it. Whatever does not fit is in the list.
-    pub fn configure(name: &str, desk: &mut Desk, field: &mut Field) -> Result<Vec<Fault>> {
-        Ok(turn(Order::Load(tuning::named(name)?), desk, field))
-    }
-    /// The same for a replay, which would show something else if a part were missing.
-    pub fn insist(name: &str, desk: &mut Desk, field: &mut Field) -> Result<()> {
-        match Self::configure(name, desk, field)?.first() {
-            Some(fault) => bail!("configuration {name:?}: {fault}"),
-            None => Ok(()),
+    /// The first report already obeys the switches. In particular, disabled
+    /// coats must never start packing surfaces while the window opens.
+    pub fn start(
+        opts: &Options,
+        site: &'static Site,
+        habits: Option<&tuning::Habits>,
+    ) -> Result<(Self, Field)> {
+        let saved = opts
+            .configuration
+            .as_deref()
+            .map(tuning::named)
+            .transpose()?;
+        let mut field = match &saved {
+            Some(all) => Field::tuned(opts.map, site, opts.seed, opts.craft, all.clone()),
+            None if habits.is_some() => Field::tuned(
+                opts.map,
+                site,
+                opts.seed,
+                opts.craft,
+                habits.map(tuning::Habits::features).unwrap_or_default(),
+            ),
+            None => Field::new(opts.map, site, opts.seed, opts.craft),
+        };
+        field.patient = habits.is_none();
+        let mut game = Self::new(opts, site, &mut field);
+        if let Some(habits) = habits {
+            habits.take_up(&mut game.desk, opts);
         }
+        if let Some(all) = saved {
+            let name = opts.configuration.as_deref().expect("loaded by name");
+            for fault in turn(Order::Load(all), &mut game.desk, &mut field) {
+                if habits.is_none() {
+                    bail!("configuration {name:?}: {fault}");
+                }
+                eprintln!("Configuration {name:?}: {fault}");
+            }
+        }
+        Ok((game, field))
     }
     /// The camera, out of whatever is in its way.
     pub fn view(&self) -> Orbit {
@@ -168,6 +198,7 @@ impl Game {
         self.footing = report.footing;
         self.sky.clone_from(&report.sky);
         self.falling = report.falling;
+        self.show_clouds = report.features.clouds;
         self.clouds.clone_from(&report.clouds);
         self.heaven = report.heaven;
         self.white = report.white;
@@ -295,8 +326,12 @@ impl Game {
             .sky
             .as_ref()
             .map_or((season, None), |sky| (sky.clock().0, Some(sky.clock().1)));
-        self.aloft
-            .settle(&d.camera, elapsed, Some(clock), self.patient);
+        self.aloft.settle(
+            &d.camera,
+            elapsed,
+            self.show_clouds.then_some(clock),
+            self.patient,
+        );
         if d.own_eyes()
             && let Some(who) = &here.person
         {
@@ -379,6 +414,9 @@ impl Game {
         }
         d.settle(site);
         (d.map, d.site, d.leaves) = (map, site, None);
+        if !d.settings.worlds.is_empty() {
+            let _ = d.resolve();
+        }
         d.camera.following = true;
         d.release();
     }
@@ -452,7 +490,7 @@ impl Game {
             helm: d.helm(),
             paused: d.paused,
             radius_m: d.sees(),
-            detail: d.quality,
+            detail: d.drawing.quality,
             tuning: d.tuning,
         }));
         if single {
@@ -504,18 +542,19 @@ impl Game {
     pub fn light(&self) -> Skylight {
         let eye = (self.view().eye(), self.white);
         let mut light = match &self.sky {
-            Some(sky) => sky.light(eye, self.lag_s, &self.heaven),
-            None => {
-                let (clouds, climate) = (self.clouds.clone(), &self.desk.map.climate);
-                weather::by_hand(
-                    clouds.ago(self.lag_s),
-                    climate,
-                    &self.heaven,
-                    eye,
-                    self.time,
-                )
-            }
+            Some(sky) => sky.light(eye, self.lag_s, &self.heaven, self.show_clouds),
+            None => weather::by_hand(
+                self.show_clouds
+                    .then(|| self.clouds.clone().ago(self.lag_s)),
+                &self.desk.map.climate,
+                &self.heaven,
+                eye,
+                self.time,
+            ),
         };
+        if !self.show_clouds {
+            return light;
+        }
         match self.aloft.carried() {
             Some((turned, middle)) => {
                 light.clouds = light.clouds.carried(turned, middle);
@@ -534,8 +573,8 @@ impl Game {
     pub fn settings(&self) -> Settings {
         let d = &self.desk;
         Settings {
-            quality: d.quality,
-            rays: d.rays,
+            quality: d.drawing.quality,
+            rays: d.drawing.rays,
             view: d.view,
             brush: self.cursor.map(|p| (p, d.brush.radius as f32)),
             // The weather is that of the map, and nothing falls out in space.
@@ -591,8 +630,11 @@ impl Game {
             self.lookout = Lookout::default();
             self.seen.2 = here.placed;
         }
-        if let Some(name) = &e.configuration {
-            Self::insist(name, &mut self.desk, field)?;
+        if let Some(name) = &e.configuration
+            && let Some(fault) =
+                turn(Order::Load(tuning::named(name)?), &mut self.desk, field).first()
+        {
+            bail!("configuration {name:?}: {fault}");
         }
         for (path, value) in e.set.iter().flatten() {
             let Some((path, times)) = moved(path, MOVED) else {

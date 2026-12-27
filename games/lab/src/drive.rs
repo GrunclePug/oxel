@@ -15,7 +15,9 @@ use oxel_ground::{
     Brush, Controls, Tool, Wind,
     systems::{
         clock::Rate,
-        params::{Configuration, Fault, Order, Params, Part, Tuned, Value, Walk, Why, unit},
+        params::{
+            Board, Configuration, Fault, Layer, Order, Params, Part, Tuned, Value, Walk, Why, unit,
+        },
     },
 };
 use oxel_ground_render::{Picture, camera::Orbit};
@@ -42,6 +44,16 @@ pub const MODES: [&str; 8] = [
 ];
 pub const DETAIL: [&str; 4] = ["Low", "Medium", "High", "Ultra"];
 
+oxel_ground::systems::params! {
+    #[derive(Clone, Copy, Debug)]
+    pub struct Drawing {
+        /// Detail of the ground and its shadows, from low to ultra.
+        pub quality: u8 = 2, "detail" [0.0..=3.];
+        /// Shadows by rays on a graphics card that supports ray tracing. Off uses shadow maps.
+        pub rays: bool = false, "ray traced light";
+    }
+}
+
 pub struct Desk {
     pub map: &'static Map,
     pub look: usize,
@@ -66,9 +78,11 @@ pub struct Desk {
     pub above_water: Option<f64>,
     pub brush: Brush,
     pub view: u8,
-    pub quality: u8,
-    /// Shadows of the sun by rays, and whether the graphics card has them.
-    pub rays: bool,
+    pub drawing: Tuned<Drawing>,
+    /// The original settings survive a map change even where a scene masks them.
+    pub settings: Configuration,
+    pub revision: u64,
+    /// Whether this card can follow rays.
     pub traces: bool,
     /// Its driver still compiles the shaders for them.
     pub learns: bool,
@@ -156,6 +170,7 @@ pub fn chase(craft: &Shown) -> Orbit {
 /// What the player turns that is not of the world.
 impl Params for Desk {
     fn params(&mut self, to: &mut Walk<'_>) {
+        to.group("drawing", |to| self.drawing.params(to));
         to.group("picture", |to| self.picture.params(to));
         to.group("weather", |to| self.weather.params(to));
         to.group("time", |to| self.time.params(to));
@@ -196,9 +211,13 @@ impl Desk {
     /// Turns what the window has of it at once, and leaves the rest to the world. Whatever
     /// the window cannot turn as asked is in the list.
     pub fn turn(&mut self, order: Order) -> Vec<Fault> {
+        self.turn_at(Layer::Game, order)
+    }
+    pub fn turn_at(&mut self, layer: Layer, order: Order) -> Vec<Fault> {
         let sky = |w: &Weather| (w.passes, w.day, w.hour);
         let before = sky(&self.weather);
         // Under a sky of its own the weather by hand would not listen, and the other way round.
+        let here = self.map.scope(self.site);
         let passes = match &order {
             Order::Set(path, _) if by_hand(path) => Some(false),
             Order::Set(path, _) if of_sky(path) => Some(true),
@@ -207,16 +226,124 @@ impl Desk {
         };
         // Its clock has gone on since. So the same hour again is news too.
         let again = matches!(&order, Order::Set(path, _) if of_sky(path) && path != PACE);
-        if let Some(on) = passes {
-            // A configuration that names it itself has the last word.
-            let faults = Order::Set(PASSES.into(), Value::Switch(on)).obey(self);
-            debug_assert!(faults.is_empty(), "{faults:?}");
-        }
-        let faults = self.obey(order);
+        self.revision += 1;
+        let scoped = layer != Layer::Game
+            || !self.settings.worlds.is_empty()
+            || matches!(&order, Order::Load(c) | Order::Add(c) if !c.worlds.is_empty());
+        let automatic = passes.map(|on| Order::Set(PASSES.into(), Value::Switch(on)));
+        let faults = if scoped {
+            let mut next = self.settings.clone();
+            if next.worlds.is_empty() {
+                // Include preferences restored at startup, before the first local edit.
+                next.note(&Order::Add(Configuration::of("", self)));
+            }
+            if let Some(set) = &automatic {
+                next.edit(here, layer, set);
+            }
+            if let Order::Add(all) = &order {
+                // Manual weather stops the clock at its own layer only.
+                for (key, world) in &all.worlds {
+                    let destination = next.worlds.entry(key.clone()).or_default();
+                    if world.values.keys().any(|p| by_hand(p)) {
+                        destination
+                            .values
+                            .insert(PASSES.into(), Value::Switch(false));
+                    }
+                    for (site, values) in &world.scenes {
+                        if values.keys().any(|p| by_hand(p)) {
+                            destination
+                                .scenes
+                                .entry(site.clone())
+                                .or_default()
+                                .insert(PASSES.into(), Value::Switch(false));
+                        }
+                    }
+                }
+            }
+            if layer != Layer::Game {
+                next.edit(here, layer, &order);
+            } else if let Order::Load(mut all) = order {
+                for (path, value) in next.values {
+                    if crate::tuning::personal(&path) {
+                        all.values.entry(path).or_insert(value);
+                    }
+                }
+                next = all;
+            } else {
+                next.note(&order);
+            }
+            self.install(next)
+        } else {
+            if let Some(set) = &automatic {
+                let _ = set.obey(self);
+                self.settings.note(set);
+            }
+            let faults = self.obey(order.clone());
+            if !faults.iter().any(|f| f.why == Why::Unfit) {
+                self.settings.note(&order);
+            }
+            faults
+        };
         if again || sky(&self.weather) != before {
             self.skies += 1;
         }
         faults
+    }
+    /// A scene may mask a game value. Split the original layers by owner before
+    /// sending them to the other thread, so it can start a new map on its own.
+    fn install(&mut self, all: Configuration) -> Vec<Fault> {
+        let mut board = Board::default();
+        board.read(self);
+        let mut all = all;
+        let mut invalid = Vec::new();
+        let rows: std::collections::BTreeMap<_, _> = board
+            .rows
+            .iter()
+            .chain(self.world.iter().flat_map(|w| &w.board.rows))
+            .map(|r| (r.path.as_str(), r))
+            .collect();
+        all.visit(|values| {
+            values.retain(|path, value| {
+                if let Some(row) = rows.get(path.as_str())
+                    && row.fits(value).is_none()
+                {
+                    invalid.push(Fault {
+                        path: path.clone(),
+                        why: Why::Unfit,
+                    });
+                    return false;
+                }
+                true
+            })
+        });
+        if !invalid.is_empty() {
+            return invalid;
+        }
+        self.settings = all;
+        let local: BTreeSet<_> = board.rows.iter().map(|r| r.path.as_str()).collect();
+        let mut world = self.settings.clone();
+        world.visit(|values| values.retain(|path, _| !local.contains(path.as_str())));
+        self.turns.push(Order::Load(world));
+        self.resolve()
+    }
+    pub fn resolve(&mut self) -> Vec<Fault> {
+        self.revision += 1;
+        let here = self.map.scope(self.site);
+        let mut faults = Order::Load(self.settings.resolved(here)).obey(self);
+        faults.retain(|f| f.why != Why::Unknown);
+        faults
+    }
+    /// A preset is just a group of parameter edits. Rays remain opt-in.
+    pub fn preset(&mut self, level: usize, layer: Layer) {
+        let mut values = Configuration::default();
+        for (path, value) in [
+            ("drawing/detail", Value::Number(level as f64)),
+            ("features/clouds", Value::Switch(level >= 1)),
+            ("features/undergrowth", Value::Switch(level >= 2)),
+        ] {
+            values.values.insert(path.into(), value);
+        }
+        let _ = self.turn_at(layer, Order::Add(values));
     }
     fn obey(&mut self, order: Order) -> Vec<Fault> {
         match order {
@@ -249,7 +376,7 @@ impl Desk {
         faults
     }
     pub fn new(opts: &Options, site: &'static Site, craft: &Shown) -> Self {
-        Self {
+        let mut desk = Self {
             map: opts.map,
             look: opts.look(),
             site,
@@ -265,8 +392,9 @@ impl Desk {
             above_water: None,
             brush: Default::default(),
             view: 0,
-            quality: opts.quality(),
-            rays: opts.rays,
+            drawing: Tuned::default(),
+            settings: Configuration::default(),
+            revision: 0,
             traces: false,
             learns: false,
             hud: !opts.no_hud,
@@ -299,7 +427,14 @@ impl Desk {
             turns: vec![],
             tuning: false,
             world: None,
+        };
+        if opts.quality() != desk.drawing.quality {
+            desk.set("drawing/detail", Value::Number(opts.quality() as f64));
         }
+        if opts.rays {
+            desk.set("drawing/ray traced light", Value::Switch(true));
+        }
+        desk
     }
     pub fn lose_focus(&mut self) {
         self.physical_down.clear();
