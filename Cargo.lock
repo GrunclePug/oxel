@@ -2576,10 +2576,11 @@ version = "0.164.2"
 dependencies = [
  "anyhow",
  "oxel-asset",
+ "oxel-chunks",
  "oxel-combat",
  "oxel-core",
+ "oxel-landscape",
  "oxel-physics",
- "oxel-terrain",
  "oxel-water",
  "oxel-world",
  "ron",
