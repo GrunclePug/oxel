@@ -804,3 +804,65 @@ fn the_ground_takes_the_suspensions_momentum_on_entry() {
         road.impulse
     );
 }
+
+#[test]
+fn prepared_substeps_deliver_the_same_loads_in_order() {
+    use oxel_systems::ground::{Contact, Immersion, Reaction};
+    #[derive(Default, Debug, PartialEq)]
+    struct Log {
+        turns: Vec<f64>,
+        water: Vec<Immersion>,
+        loads: Vec<Contact>,
+    }
+    impl Ground for Log {
+        fn sample(&self, _: f64, _: f64) -> Surface {
+            Surface {
+                water_depth: 0.1,
+                ..Default::default()
+            }
+        }
+        fn immerse(&mut self, request: Immersion) -> Reaction {
+            self.water.push(request);
+            Reaction::default()
+        }
+        fn apply(&mut self, contact: Contact) {
+            self.loads.push(contact);
+        }
+    }
+    impl Road for Log {
+        fn turns(&mut self, _: &Vehicle, dt: f64) {
+            self.turns.push(dt);
+        }
+    }
+    let input = Controls {
+        throttle: 0.7,
+        steer: 0.2,
+        ..Default::default()
+    };
+    for build in fleet::all() {
+        let mut one = Vehicle::new(build);
+        let mut two = one.clone();
+        let mut serial = Log::default();
+        let mut split = Log::default();
+        for dt in [1. / 60., 0., 1. / 77., 1. / 15.] {
+            one.step(dt, input, &mut serial);
+            if let Some(mut step) = two.begin_full(dt, input, &mut split) {
+                while let Some(mid) = step.prepare(&mut split) {
+                    let before = split.loads.len();
+                    let view = &split;
+                    let solved = std::thread::scope(|s| {
+                        s.spawn(move || mid.solve(view))
+                            .join()
+                            .expect("wheel solve")
+                    });
+                    assert_eq!(before, split.loads.len());
+                    solved.deliver(&mut split);
+                }
+            }
+            assert_eq!(serial, split);
+            assert_eq!(one, two);
+        }
+        assert!(!split.loads.is_empty() && !split.water.is_empty());
+        assert_eq!(split.turns.len(), 4 + 4 + 16);
+    }
+}

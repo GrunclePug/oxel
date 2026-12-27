@@ -31,6 +31,7 @@ mod rubber;
 pub use road::{Lent, PLATE_PRESSURES, Road, Rolling};
 mod sizes;
 mod step;
+pub use step::{FullStep, Prepared, Solved};
 mod tread;
 pub use tread::{Tread, TreadCell};
 mod water;
