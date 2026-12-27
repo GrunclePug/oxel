@@ -4,7 +4,7 @@
 //! them, and behind them stand three pines to run into.
 use super::{
     LAKE,
-    lake::{MEADOW, PAD, beside, column, river, shore},
+    lake::{LANDING, MEADOW, PAD, beside, column, landing, river, shore},
     noise::{bumps, hills, smooth},
 };
 use crate::woods::{Plan, between_cells, feeds};
@@ -117,6 +117,10 @@ fn cover(place: Location) -> Option<Cover> {
     }
     let inland = -shore(at);
     if !(13. ..380.).contains(&inland) || plot(at).is_some() {
+        return None;
+    }
+    // Keep the boat landing beach and its approach open.
+    if landing(at) > 0. || ((x - LANDING[0]).abs() < 16. && (-4. ..40.).contains(&z)) {
         return None;
     }
     // Clear of the road, the yard and the way to the plots.
@@ -255,12 +259,12 @@ fn single() -> Vec<(Tree, Location, f64)> {
     for (x, thick) in [(20., 0.08), (25., 0.1), (31., 0.12)] {
         put(Tree::thick(&BIRCH, thick), x, beach(x, 5.));
     }
-    // Along the beach, where no other tree grows.
+    // Along the beach, flanking the open landing bay where no other tree grows.
     for (kind, x, far, years) in [
-        (&BIRCH, 52., 7., 30.),
-        (&PINE, 57., 9., 45.),
-        (&BIRCH, 71., 6., 13.),
-        (&BIRCH, 78., 9., 42.),
+        (&BIRCH, 42., 7., 30.),
+        (&PINE, 47., 9., 45.),
+        (&BIRCH, 81., 8., 13.),
+        (&BIRCH, 86., 9., 42.),
         (&PINE, 91., 7., 24.),
     ] {
         put(Tree::aged(kind, years), x, beach(x, far));
@@ -298,6 +302,20 @@ mod tests {
         let inland = all.iter().map(|(_, at, _)| -shore(metres(*at)));
         let near = inland.filter(|d| (3. ..13.).contains(d)).count();
         assert!(near >= 8, "{near}");
+        // The boat landing beach itself stays free of single trees and tree cover.
+        for (_, at, _) in &all {
+            let [x, z] = metres(*at);
+            assert!(
+                !((50. ..78.).contains(&x) && (0. ..50.).contains(&z)),
+                "tree on the landing beach at ({x:.1}, {z:.1})"
+            );
+        }
+        for x in (52..=76).step_by(4) {
+            for z in (0..=48).step_by(4) {
+                let here = Location::new(f64::from(x), 0., f64::from(z));
+                assert!(cover(here).is_none(), "tree cover at ({x}, {z})");
+            }
+        }
     }
     /// A wood that one wants to walk through has trees of all sizes.
     #[test]

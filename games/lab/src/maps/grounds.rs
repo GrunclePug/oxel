@@ -5,8 +5,10 @@ use super::{
     Pole,
     noise::{hills, mix, smooth},
     strips::{self, beyond, crags, land, strip},
+    things::{Strewn, Thing, kinds, strewn},
 };
 use oxel_ground::{Column, Domain, Location};
+use std::f64::consts::FRAC_PI_2;
 
 pub const AIR: f64 = 16.;
 
@@ -86,6 +88,92 @@ pub fn name(at: Location) -> &'static str {
 }
 pub fn poles() -> Vec<Pole> {
     strips::poles(|_| 0.)
+}
+/// Kerbs on the apron for wheel-climb tests, a rock patch beside the strips, and natural
+/// rocks on the surrounding stony hills. All six strips, lanes, poles and berths stay clear.
+pub fn things() -> Vec<Thing> {
+    let mut all = Vec::new();
+    // Kerb line along the open west apron: square-on pairs followed by angled crossings.
+    for z in [18., 25., 32., 39., 46.] {
+        for x in [-53.2, -51.2] {
+            all.push(Thing::new(&kinds::WHEEL_STOP, [x, z], 0.));
+        }
+    }
+    for (z, yaw) in [(55., 0.35), (64., -0.35)] {
+        all.push(Thing::new(&kinds::WHEEL_STOP, [-52.2, z], yaw));
+    }
+    // Kerbs edging the near apron behind the starting line and along the east border.
+    for i in 0..6 {
+        let mid = strips::middle(i);
+        for side in [-1.1, 1.1] {
+            all.push(Thing::new(&kinds::WHEEL_STOP, [mid + side, -2.5], 0.));
+        }
+    }
+    for z in [30., 36., 42., 48., 54.] {
+        all.push(Thing::new(&kinds::WHEEL_STOP, [46.5, z], FRAC_PI_2));
+    }
+    // Accent boulders at the stony foot of the hills beyond the field.
+    let boulders = [&kinds::BOULDER_A, &kinds::BOULDER_B, &kinds::BOULDER_C];
+    for (k, (at, across)) in [
+        ([-66., 28.], 2.2),
+        ([-67., 95.], 2.8),
+        ([53., 48.], 2.5),
+        ([54., 135.], 3.1),
+        ([-12., 212.], 2.9),
+        ([24., 214.], 2.4),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let kind = boulders[k % boulders.len()];
+        let scale = across / (2. * kind.body().wide);
+        all.push(
+            Thing::new(kind, at, 1.3 * k as f64)
+                .scaled(scale)
+                .sunk(0.28 * kind.body().high * scale),
+        );
+    }
+    let rocks = strewn(kinds::ROCKS, 11, [[-170., -110.], [160., 290.]], |at| {
+        let [x, z] = at;
+        // A rock-crawl patch on the west apron past the kerbs.
+        if (-58. ..-47.).contains(&x) && (76. ..150.).contains(&z) {
+            return Some(Strewn {
+                stones: 7.,
+                largest: 1.1,
+            });
+        }
+        let out = beyond(at);
+        if out < 3.5 {
+            return None;
+        }
+        let stony = smooth(0.05, 0.5, hills(at, 31., 45)).max(crags(at));
+        let stones = (0.6 + 4. * stony) * smooth(3.5, 16., out);
+        (stones > 0.1).then_some(Strewn {
+            stones,
+            largest: 1.0 + 1.8 * stony,
+        })
+    });
+    let all_poles = poles();
+    let starts: Vec<_> = super::GROUNDS.iter().flat_map(|s| s.berths).collect();
+    let dist = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+    let wide = |t: &Thing| t.kind.body().wide * t.scale;
+    let rocks: Vec<_> = rocks
+        .into_iter()
+        .filter(|rock| {
+            let r = wide(rock);
+            let clear_built = all.iter().all(|t| dist(t.at, rock.at) > wide(t) + r + 0.6);
+            let clear_berths = starts.iter().all(|b| dist(b.at, rock.at) > 4. + r);
+            let clear_poles = all_poles.iter().all(|p| {
+                let [px, _, pz] = p.at.relative_to(Location::ZERO);
+                dist([px, pz], rock.at) > 1.5 + r
+            });
+            let [x, z] = rock.at;
+            let in_lanes = (-45. - r..45. + r).contains(&x) && (-1. - r..185. + r).contains(&z);
+            clear_built && clear_berths && clear_poles && !in_lanes
+        })
+        .collect();
+    all.extend(rocks);
+    all
 }
 pub fn world(_: &super::Site, _: u32) -> Domain {
     Domain::new_with_pickup(super::Air(AIR, column))
@@ -184,6 +272,57 @@ mod tests {
                 kind.label,
                 before[20]
             );
+        }
+    }
+
+    #[test]
+    fn kerbs_and_rocks_leave_strips_lanes_and_berths_clear() {
+        let all = things();
+        let kerbs = all.iter().filter(|t| t.kind == &kinds::WHEEL_STOP).count();
+        let rocks = all
+            .iter()
+            .filter(|t| kinds::ROCKS.contains(&t.kind))
+            .count();
+        assert!(kerbs >= 20, "only {kerbs} kerbs");
+        assert!(rocks >= 100, "only {rocks} rocks");
+        let all_poles = poles();
+        let starts: Vec<_> = super::super::GROUNDS
+            .iter()
+            .flat_map(|s| s.berths)
+            .collect();
+        for thing in &all {
+            let r = thing.kind.body().wide * thing.scale;
+            let [x, z] = thing.at;
+            assert!(
+                strip(thing.at).is_none(),
+                "{} on a strip at {:?}",
+                thing.kind.name,
+                thing.at
+            );
+            assert!(
+                !((-44.5..44.5).contains(&x) && (0. ..185.).contains(&z)),
+                "{} in a driving lane at {:?}",
+                thing.kind.name,
+                thing.at
+            );
+            for berth in &starts {
+                let d = (berth.at[0] - x).hypot(berth.at[1] - z);
+                assert!(
+                    d > 3.5 + r,
+                    "{} too close to {} berth ({d:.2} m)",
+                    thing.kind.name,
+                    berth.craft
+                );
+            }
+            for pole in &all_poles {
+                let [px, _, pz] = pole.at.relative_to(Location::ZERO);
+                let d = (px - x).hypot(pz - z);
+                assert!(
+                    d > 1.2 + r,
+                    "{} too close to pole ({d:.2} m)",
+                    thing.kind.name
+                );
+            }
         }
     }
 }

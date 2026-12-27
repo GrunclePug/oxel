@@ -17,6 +17,8 @@ use std::f64::consts::{FRAC_PI_2, PI};
 const MIDDLE: [f64; 2] = [10., 150.];
 pub const ISLAND: [f64; 2] = [62., 196.];
 const BAY: [f64; 2] = [-185., 112.];
+/// Middle of the waterline on the east landing beach, where a boat can come ashore.
+pub const LANDING: [f64; 2] = [64., 31.];
 /// Where the river leaves the lake, and how far the water of the lake reaches up.
 const MOUTH: f64 = 286.;
 const ARM: f64 = 95.;
@@ -119,6 +121,13 @@ pub fn path(at: [f64; 2]) -> f64 {
         (from[0] - along * way[0]).hypot(from[1] - along * way[1])
     })
     .fold(f64::INFINITY, f64::min)
+}
+
+/// Share of the east boat landing beach at a place, from 0 outside to 1 on its planar slope.
+pub fn landing([x, z]: [f64; 2]) -> f64 {
+    let across = 1. - smooth(10., 20., (x - LANDING[0]).abs());
+    let along = smooth(6., 16., z) * (1. - smooth(49., 64., z));
+    across * along
 }
 
 /// Metres to the shore, positive on the water.
@@ -452,6 +461,16 @@ pub fn column(at: [f64; 2]) -> Column {
         }
     }
 
+    // A clear sandy landing beach of 1 in 9 on the east shore so a boat can come ashore.
+    let boat_beach = landing(at);
+    if boat_beach > 0. {
+        let ramp = (LANDING[1] - z) / 9.;
+        height = mix(height, ramp, boat_beach);
+        sand = mix(sand, 1., boat_beach);
+        rock *= 1. - boat_beach;
+        gravel *= 1. - boat_beach;
+    }
+
     // Dry places show through as sand and gravel.
     let bare = smooth(0.15, 0.6, hills(at, 58., 41)) * smooth(20., 60., t);
     gravel =
@@ -606,6 +625,39 @@ mod tests {
                 rolled[0].hypot(rolled[2]) < 0.3,
                 "{} rolls away by {rolled:?}",
                 site.key
+            );
+        }
+    }
+
+    #[test]
+    fn the_landing_beach_is_gentle_clear_sand() {
+        for x in (56..=72).step_by(4) {
+            let x = f64::from(x);
+            assert!(
+                column([x, LANDING[1]]).height.abs() < 0.01,
+                "waterline shifted at x={x}"
+            );
+            for z in 18..=46 {
+                let z = f64::from(z);
+                let h0 = column([x, z]).height;
+                let h1 = column([x, z + 1.]).height;
+                let slope = h0 - h1;
+                assert!(
+                    (1. / 10. ..=1. / 8.).contains(&slope),
+                    "slope 1 in {:.2} at ({x}, {z})",
+                    1. / slope
+                );
+            }
+            assert!(
+                -column([x, 48.]).height > 1.8,
+                "too shallow offshore at x={x}"
+            );
+            let dry = column([x, 26.]);
+            let total: f64 = dry.soil.iter().sum();
+            assert!(
+                total > 0.5 && dry.soil[0] / total < 0.005 && dry.soil[1] / total > 0.9,
+                "not sorted sand at x={x}: {:?}",
+                dry.soil
             );
         }
     }

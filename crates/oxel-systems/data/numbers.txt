@@ -451,12 +451,12 @@
  114 games/lab/src/hud/parameters.rs
   74 games/lab/src/maps/bay.rs
   41 games/lab/src/maps/firs.rs
-  33 games/lab/src/maps/grounds.rs
- 372 games/lab/src/maps/lake.rs
- 129 games/lab/src/maps/lakeside.rs
+  98 games/lab/src/maps/grounds.rs
+ 380 games/lab/src/maps/lake.rs
+ 132 games/lab/src/maps/lakeside.rs
  147 games/lab/src/maps/mod.rs
    6 games/lab/src/maps/noise.rs
- 144 games/lab/src/maps/shore.rs
+ 147 games/lab/src/maps/shore.rs
  232 games/lab/src/maps/snow.rs
   43 games/lab/src/maps/strips.rs
  121 games/lab/src/maps/valley.rs

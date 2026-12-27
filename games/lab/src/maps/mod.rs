@@ -392,7 +392,7 @@ pub static MAPS: LazyLock<Vec<Map>> = LazyLock::new(|| {
             name: Some(grounds::name),
             poles: grounds::poles,
             marks: |_| Vec::new(),
-            things: |_| Vec::new(),
+            things: |_| grounds::things(),
         },
         Map {
             key: "snow",

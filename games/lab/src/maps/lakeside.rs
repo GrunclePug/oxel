@@ -2,8 +2,8 @@
 //! signs, a jetty, a trailer, and the rocks that the ice has left.
 use super::{
     lake::{
-        Bay, END, HALF, ISLAND, MEADOW, PAD, QUAY, ROAD, TURN, YARD, bays, beside, column, from,
-        path, river, shore, way,
+        Bay, END, HALF, ISLAND, LANDING, MEADOW, PAD, QUAY, ROAD, TURN, YARD, bays, beside, column,
+        from, landing, path, river, shore, way,
     },
     noise::{hills, smooth},
     road::Spot,
@@ -205,6 +205,8 @@ fn rocky(at: [f64; 2]) -> Option<Strewn> {
     let built = (z < 1. && z > -700. && beside(at) < ROAD + 1.2)
         || (x.abs() < YARD[0] + 2.5 && (YARD[1] - 2. ..1.).contains(&z))
         || ((-9. ..9.6).contains(&x) && (0. ..40.).contains(&z))
+        || landing(at) > 0.
+        || ((x - LANDING[0]).abs() < 20. && (-4. ..56.).contains(&z))
         || plotted(at)
         || path(at) < 1.1
         || [MEADOW, PAD]
@@ -292,6 +294,12 @@ mod tests {
             assert!(
                 !((-6.4 + wide..-0.8 - wide).contains(&x) && (-8. ..27.).contains(&z)),
                 "{} on the slip at {:?}",
+                thing.kind.name,
+                thing.at
+            );
+            assert!(
+                !((52. - wide..76. + wide).contains(&x) && (8. - wide..52. + wide).contains(&z)),
+                "{} on the landing beach at {:?}",
                 thing.kind.name,
                 thing.at
             );
