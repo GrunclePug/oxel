@@ -1,58 +1,48 @@
 # One world for the driver and the passenger
 
-This is the target design. The [loopback proof](../crates/oxel-server) exercises
-a straight drive, persistent heights and a small shared excavation.
+This is the design. The [headless proof](../crates/oxel-server/README.md)
+measures a straight drive, persistent ruts, shared digging and joining.
 
-## 1. Who drives what
+## Authority and control
 
-The server advances the world once by elapsed time. Players send controls. The
-server returns the state it reached, including which input it used. Replaying
-inputs everywhere would require identical steps, floating point and loaded
-neighbours. Waiting for the slowest peer would also put its delay in the
-steering wheel. The driver can respond immediately by predicting locally.
+One server steps the world by elapsed time. Replaying input on every machine
+would require identical steps, arithmetic and neighbours. Players send
+controls and get back the resulting state. A solo game runs the same host
+in process, borrowing snapshots directly. Networking off costs no sockets,
+buffers or extra passes. Resolve settings game, world, then scene.
 
-`oxel-server` hosts the simulation without a window. A solo game runs the same
-host inside its process, passing commands and borrowing snapshots directly.
-With networking off there are no sockets, packet buffers, prediction or network
-passes. Resolve settings in game, world, scene order, last override wins.
-`oxel-net` owns [the messages](../crates/oxel-net/src/lib.rs) and transport.
-Games supply their rules. No engine crate imports a game.
+`oxel-server` runs without a window. Games supply rules. `oxel-net` owns
+[the messages](../crates/oxel-net/src/lib.rs) and transport. Datagrams carry
+replaceable motion, at most 1,200 B or the negotiated limit. Keep reliable
+action, checkpoint and bulk streams independent. Announce each origin
+change reliably. Extend the velocity field before exceeding ±327.67 m/s.
 
-**Two clocks.** A variable step of 1/240 to 1/15 s advances physics. Split
-long gaps. Independently, send held controls at 60 Hz and nearby state at
-20 Hz. Renew a seat before its sequence wraps. Drop older samples, hold for
-at most 250 ms, then brake. Send one-shot actions reliably with an action
-number and apply once. Tag each snapshot with server time and the last applied
-sequence. Keep movers out of the place log. Send only the newest pose, delta
-coded against the last acknowledged pose. On a missing base request a fresh
-absolute pose. Interpolate others about two snapshots behind, extrapolate for at
-most 100 ms, then hold. Estimate clock offset from repeated round trips.
+Step physics at 1/240 to 1/15 s, splitting long gaps. Sample held controls
+at 60 Hz. Ignore older sequences, renew the seat before wrap and brake after
+250 ms without input. Number one-shot actions and apply once. At 20 Hz send
+time, last applied input and newest mover state as a difference from the
+last acknowledged pose. On a missing base send an absolute pose. Keep movers
+out of terrain history. Estimate clock offset from round trips. Interpolate
+others two snapshots behind, extrapolate up to 100 ms, then hold.
 
-**At the wheel.** Step the local rig immediately. Keep 500 ms of dated controls,
-step lengths, suspension, wheel spin, drivetrain and changed contact bricks.
-Restore authoritative rig state and ground at the same time, discard acknowledged
-inputs, replay the rest on a private overlay. Never add a predicted rut to a
-received rut. If a brick is late, use coarse contact and replay again on arrival.
-Correct physics immediately. Blend the view over 80 ms below 25 cm, snap on a
-teleport or a broken joint. At 100 km/h, round trips of 30, 80 and 150 ms mean
-0.83, 2.22 and 4.17 m of travel before a reply, plus up to 1.39 m between
-snapshots. Target first response within one frame and p95 corrections below
-10 cm in solo driving at all three delays. Measure before enabling.
+**Driving.** Respond within a frame. Keep 500 ms of dated controls, step
+lengths, suspension, wheel spin, drivetrain and contact bricks. Restore the
+authoritative rig and ground at the same instant. Replay unacknowledged
+inputs on a private overlay. Discard predicted ruts before applying confirmed
+ones. If a brick arrives late, replay from coarse contact again with the new
+data. Correct physics immediately. Blend the view over 80 ms below 25 cm,
+snap on teleports or broken joints. Target p95 corrections below 10 cm.
+At 100 km/h a 30, 80 or 150 ms round trip covers 0.83, 2.22 or 4.17 m,
+plus up to 1.39 m between snapshots.
 
-Treat touching cars, a push, a tow and a rider on a moving deck as one contact
-island. One solver owns both impulses and all shared soil. Predict against
-remote proxies, send a joint correction for the island on contact or release,
-and show passengers relative to their deck at the same time. Only the server
-can attach, break, transfer control, damage or permanently deform anything.
+One solver owns both impulses and all shared soil for touching cars, pushing,
+towing and riding on deck. Predict against remote proxies. Send a joint
+correction on contact or release. Show passengers relative to the deck at
+the same time. Only the host attaches, breaks, damages or transfers control.
 
-## 2. Traffic and storage
+### Traffic per interested peer
 
-All figures here are budgets per interested peer, before transport overhead.
-Datagrams carry replaceable motion. Keep them below the negotiated limit and
-1,200 bytes. Reliable streams carry admission, births, deaths, origin changes,
-interactions, rig checkpoints and bounded batches of cubes. Keep bulk traffic
-off the control stream. Rebase positions at a reliable origin barrier. Send a
-wide velocity extension before exceeding ±327.67 m/s.
+These are budgets before transport overhead.
 
 | Source | Assumption | Bytes/s |
 | --- | --- | ---: |
@@ -63,105 +53,104 @@ wide velocity extension before exceeding ±327.67 m/s.
 | Falling tree | 32 B break event, 2 moving pieces at 20 Hz in pairs | 1,700 while falling, then one resting record |
 | Smoke | one 24 B source update at 5 Hz | 120 plus shared air changes if physical |
 
-For example a 16 × 16 height brick at 2 B per cell costs 612 B including
-the cube envelope. Two strips of such cubes at 100 km/h cross 24.7 cubes/s,
-about 15.1 kB/s if sent once each, 30.2 kB/s if sent twice. Measure actual
-replacements. Seed grass and distant cloud detail locally. Derive dust and
-spray from confirmed emissions. Never transmit individual cosmetic particles.
-Water, obscuring smoke, heat and wind that affect play stay authoritative.
+A full 16 × 16 height brick costs 612 B including the cube envelope.
+Two strips at 100 km/h cross 24.7 cubes/s, about 15.1 kB/s sent once.
+Seed grass and distant clouds locally. Derive dust and spray from emissions.
+Physical smoke, water, heat and wind stay authoritative.
 
-### What the server needs from oxel-chunks
+## What the server needs from oxel-chunks
 
-**One world commit.** If water crosses a border, publish the debit and credit
-together. A commit names its parent, the new root and the changed slices.
-The host stages every edit against one parent. For each conserved quantity,
-sum signed integer changes across **all** affected cells, including borders,
-in a wider checked accumulator. Require equality to the net named sources
-and sinks (rain, bucket, outlet). Reject an imbalance or negative stock.
-Only the server can grant sources. Chunks verifies totals again, writes
-immutable objects and atomically advances the head if the parent still
-matches. On conflict, revalidate. Every reader pins one root for a whole step.
+**One world commit.** When water crosses a border, publish both sides
+together. The server stages a list of changes against one parent. Sum signed
+integer differences across all cells in a wider checked accumulator per
+quantity. Require equality with named sources and sinks such as rain, a
+bucket or an outlet. Only the host grants sources and checks available stock.
+Chunks verifies totals, stores immutable objects and advances the head
+atomically if the parent still matches. Otherwise revalidate. Pin one root
+per step. The store owns `Commit`, `Object`, `Band`, `Edit`, `Supply` and
+[the octree](../crates/oxel-chunks/src/world.rs). The host owns permission,
+merge order, interest and publication.
 
-**Join.** Borrow the object model from [Scion](https://www.anthropic.com/engineering/redesigning-source-control)
+**Join.** Use the object model of [Scion](https://www.anthropic.com/engineering/redesigning-source-control)
 and its [independent specification](https://github.com/CarterT27/scion/blob/main/SPEC.md#10-fetch-protocol-and-daemon-cache).
-The root binds world, seed and generator. Missing cubes are generated.
-Both disks hold the same hashed octree. A client starts at the announced
-root, stops at verified local subtrees and requests missing objects by hash.
-Batch siblings and prefetch several levels per round trip. Neither side needs
-to replay a chain. The server keeps interest and permissions, no cache list.
-Verify objects before import. Switch roots only once needed coverage is ready.
+Both disks hold the same hashed octree. The root binds world, seed, generator
+and schema. Generate absent cubes. A missing referenced object must be fetched.
+Start at the advertised root, skip complete local subtrees and request missing
+objects by hash. Batch siblings and send several tree levels together.
+Verify before import. Switch roots only after required coverage arrives.
+No chain replay or server-side client inventory.
 
-**Bands.** Split each quantity's single hierarchically ordered array into
-disjoint bands. Step 64 first, then only samples added by 32, 16 and so on.
-One object per band. A distant client can prove its coarse view and request
-only finer bands later. Per-axis distance tables, local overrides, all
-observers and awake contacts decide physics. Pixels select drawing only.
-Tier flux and visible seams still need the physical and drawing adapters.
+**Bands.** Cut a quantity's single ordered array into disjoint objects.
+Step 64 first, then only samples added by 32, 16 and so on. Retain the hash
+of each omitted band for later refinement. Contact, awake places and distance
+to all observers decide physics. Pixels select drawing only. Tier flux and
+visible seams remain separate problems.
 
-**Live edits.** A player predicts privately and proposes a numbered group
-against a known parent. Check seat, reach, rights, amounts and schema. Order
-concurrent proposals by step, player and action. Two shovels can debit 3 kg
-and 2 kg from the same cell and credit 5 kg to its neighbour. Reject a whole
-proposal on shortage. Deduplicate retries. The registry selects addition,
-maximum for high-water marks or replacement for recomputed compaction.
-Reject stale replacements. Publish the committed [OXCB](../crates/oxel-chunks/README.md)
-diffs to nearby holders. Each gives world, cube, quantity, half-open box,
-step, before and after versions, rule and values. The same slice feeds log,
-wire and upload decoder. Stage every part before switching. On a missed parent
-pause that view and fetch the target tree. Retire or undo the local guess.
+**Live edits.** Predict privately. Propose numbered groups at a known parent.
+Check seat, reach, rights, amounts and schema. Order by step, player and
+action. Two shovels can debit 3 kg and 2 kg from one cell and credit 5 kg
+to its neighbour. Reject a whole proposal on shortage. Deduplicate retries.
+The registry selects addition, maximum for high-water marks or replacement
+for recomputed compaction. Reject stale replacements.
 
-**History.** Batch at 20 commits/s for contacts, 10 nearby, 2 medium, 0.5
-far, none asleep (3, 6, 30 or 120 steps at 60 Hz). Publish interacting tiers
-together. Prioritise contact, distance then recency. Cap each peer at
-256 KiB/s and each record at 1 MiB. Keep 10 s of roots, one per minute for
-an hour, named saves and active readers. Branch by pinning a root. Trace these
-roots before background reclamation. At 20 Hz and 10 new 512 B bands per
-commit the uncollected payload alone is 368.64 MB/h before deduplication,
-tree nodes and metadata. [Measure the actual store](../crates/oxel-server).
+Publish parent, new root, version and slice count. Each [OXCB](../crates/oxel-chunks/src/diff.rs)
+diff carries world, cube, quantity, box, step, before and after versions, rule
+and values. Push slices to nearby holders. For partial views include changed
+ancestor hashes and proofs of the relevant bands. Stage all changes before
+switching. On a gap pause that view and fetch the tree. Retire the guess.
+Disk stores the resulting bands and changed keys. A short-lived slice list
+can feed both the network and card.
 
-**Leave and return.** Release the seat, brake unattended vehicles and save
-player, entities, joints, world clock, generator, game schema and allocator
-with the world root. Flush in the background every 2 s and drain on stop.
-Publish a synced manifest last, retain the previous generation, check records
-on read. Stop accepting edits if the writer falls behind or runs out of space.
-After rollback start a fresh epoch and invalidate caches. Rejoin by stable
-identity. Preserve unknown minor fields. Migrate major changes into a new
-generation, retain the original and refuse incompatible clients or generators.
+**History and durability.** Aim for 20 publications/s at contact, 10 nearby,
+2 medium, 0.5 far and none asleep (3, 6, 30 or 120 steps at 60 Hz). Publish
+interacting tiers together. Prioritise contact, distance then recency.
+Keep 10 s of roots, one per minute for an hour, named saves and active
+readers. Fork by pinning a root. Reclaim unreachable objects in the background.
+At 20 Hz, 10 new 512 B bands per commit cost 368.64 MB/h before deduplication
+and metadata. [One simulated hour](../crates/oxel-server/README.md#return-after-an-hour)
+at eight changed bands/s grew the file by 140.38 MB before reuse.
 
-## 3. What fits and what must change
+Durable writes missed 50 ms deadlines on the test disk. Use a bounded writer
+off the simulation thread. Group flushes up to 2 s apart and drain on stop.
+Label live roots pending until synced. Acknowledge purchases and transfers
+only after durability. Pause edits if the queue or disk fills. Save identities,
+entities, joints, clock, allocator and game schema with the root. Sync the
+manifest last and retain its predecessor. After rollback change epoch. Rejoin
+by stable identity. Preserve unknown minor fields and migrate major changes
+into a new generation. Refuse incompatible generators and clients.
 
-**Cost model.** Aim for 60 updates/s. Reserve four of 16 processors for I/O,
-encoding and headroom. Twelve give 200 core-ms per update. Reference medians
-at 2560 × 1440 exclude drawing below. These are elapsed times. If each island
-occupied one core, the optimistic work ceilings would be as follows.
+## Capacity and integration
+
+At 60 updates/s, reserving four of 16 processors leaves 200 core-ms per
+update. Reference medians exclude drawing. If each island used one core,
+the optimistic work ceilings would be as follows.
 
 | Scene | ms per step | Independent islands at 60/s |
 | --- | ---: | ---: |
 | Grounds dirt | 1.7 | 117 |
 | Divide route | 2.2 | 90 |
 | Lake slip | 8.3 | 24 |
-| Lake trees | 26.7 | 7 by work, **misses deadline even alone** |
+| Lake trees | 26.7 | 7 by work, misses deadline even alone |
 
-Divide those ceilings by actual average cores occupied, then check the longest
-serial path and tail times. They are not player limits. Nearby players share
-terrain, weather and water. Add one rig per driver, contact pairs (up to 28 for
-eight touching rigs), and each peer's visible set. Eight separate slips cost
-66.4 ms combined. Taking a quiet, detached 1.5 ms water pass from 60 to 5 Hz
-would save 1.375 ms per update on average at equal cost per call. Keep live
-contacts near. The 22.9 ms idle guest pass at the trees needs sleep first.
+Divide by actual cores occupied, then check serial paths and tails before
+setting player limits. Nearby players share terrain, weather and water.
+Add one rig per driver, up to 28 contact pairs among eight rigs and each
+peer's visible set. Eight separate slips cost 66.4 ms combined. Taking a
+quiet detached 1.5 ms water pass from 60 to 5 Hz would save 1.375 ms per
+update on average. The 22.9 ms idle guest pass at the trees needs sleep.
 
-**Admission.** An identity provider handles passwords and verifies a short-lived
-ticket over a protected connection. Bind player and seat server-side. Accept
-bounded controls and requests for nearby actions only. Check ownership, reach,
-cooldown, schema, sizes and rates before work. Cap each peer at 120 inputs/s,
-16 actions/s and 64 pending actions. Reject arbitrary addresses, paths, saves,
-poses and tuning. Limit new dirty space per player and per world, reserve space
-for the last checkpoint, rate-limit logs and disconnect repeat offenders.
+**Admission.** An identity provider verifies a short-lived ticket over a
+protected connection. Bind player and seat server-side. Accept bounded
+controls and nearby actions only. Check ownership, reach, cooldown, schema,
+sizes and rates before work. Cap each peer at 120 inputs/s, 16 actions/s,
+64 pending actions and 256 KiB/s. Bound records to 1 MiB. Restrict hash
+fetches to authorised subtrees. Reject arbitrary addresses, paths, saves,
+poses and tuning. Limit dirty space per player and world, reserve checkpoint
+space, rate-limit logs and disconnect repeat offenders.
 
-**Transport choice.** Start with Quinn for native play. It separates expiring
-datagrams from independent reliable streams and supplies congestion control.
-Prefer renet2 if browser play is required at launch. The table records releases
-checked for this design. The Rust entries offer MIT or Apache-2.0.
+**Transport.** Start with Quinn for native play. It offers congestion control,
+datagrams and independent reliable streams. Prefer renet2 if browsers are
+required at launch. The Rust entries offer MIT or Apache-2.0.
 
 | Project | Release checked | Bevy | Browser path |
 | --- | --- | --- | --- |
