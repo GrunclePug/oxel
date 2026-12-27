@@ -14,6 +14,9 @@ cargo run --profile play --locked -p oxel-server -- --late
 cargo run --profile play --locked -p oxel-server -- --rollback push.csv
 cargo run --profile play --locked -p oxel-server -- --hour
 cargo run --profile play --locked -p oxel-server -- --bursts
+cargo run --profile play --locked -p oxel-server -- --restart
+cargo run --profile play --locked -p oxel-server -- --restart --shared-keys
+cargo run --profile play --locked -p oxel-server -- --sizes
 ```
 
 Use a fresh output path for each trace. `--measure` runs bursts and the
@@ -495,27 +498,119 @@ The disk was variable. In an earlier run median totals were 251, 251 and
 filesystem journal. These are observations on one worker. Only this older
 stress case waits for each durable commit before starting the next one.
 
-## What an exact restart needs
+## Park overnight
 
-Take a coherent cut after a fixed solver step. Stop mutating those pages,
-then encode on the worker. Use a versioned little-endian row format and
-preserve floating-point bits for solver state. Name shared assets by a
-stable build or content ID. Load all entities before resolving links.
-Test by saving mid-contact, advancing for another 120 ticks and comparing
-each resumed tick with the uninterrupted run, including amounts by material.
+`--restart` saves seven driving pickups on separate mud tracks, an eighth
+asleep on concrete, a landing craft with 400 kg secured at its centre, a
+walker and a falling crate. The cargo changes the mass the hull solver sees.
+After two seconds the host drains its background writer and closes the file.
+A new process opens the last root and resumes without replaying inputs from
+before the save. It compares every row by BLAKE3 digest at that instant and
+after each of the next 120 steps at 60 Hz against a world that kept running.
+The test also reads the previous commit to check the ground, vehicle, boat,
+person and crate all advanced together.
 
-| Owner and source | State to keep and gap |
+A disconnect clears the throttle and applies the brake. The truck keeps
+its owner and stays where it settles. The pickup sleeps after 1.5 s below
+its parking threshold (0.01 m/s and 0.01 rad/s) on stable support. Taking
+the controls wakes it. A change under the wheels can wake it too. By
+default only the owner can come back and drive. With `--restart --shared-keys`
+anyone may borrow an empty sleeping truck. Borrowing never transfers the
+title or displaces a driver. Both settings survive a restart. The test
+tries a stranger's key again in the new process.
+
+### What goes into a save
+
+[Postcard](../oxel-systems/src/state.rs) uses Serde derives, compact integer
+lengths and little-endian float bits. The files are independent of Rust
+layout, addresses, pointer width and alignment. Each row carries a four-byte
+kind, revision 1, length and CRC32 of the payload. A different kind or revision,
+an incomplete or trailing payload, a row over 64 MiB and incompatible shapes
+are errors. These are local solver rows. Only the host can write them. Keep
+them out of public subtree replies. Bump the revision when field order,
+meaning, the asset set or the embedded Rapier format changes. Bitwise
+continuation was tested with one build on one CPU.
+
+| Owner | Stored between steps |
 | --- | --- |
-| [Ground](../oxel-ground/src/tick.rs) | `Domain`, `Land` and `GroundCell` need the chart and origin, tile addresses, refinement and active masks, terrain rows, substrate, asphalt, plants, snow drift, thrown material, contacts, weather, forcing and solver clocks. `Land::keep` and `Held::keep` panic. The private [archive](../oxel-ground/src/archive.rs) quantises settled cells and omits active lanes. |
-| [Soil](../oxel-soil/src/lib.rs) | `Layer` carries bed, four mineral stocks, velocity, travel, moisture, compaction, passes, rut and confinement. Reconstruct `Profile` from the same pore, front, frost, table, load and rock inputs. [Snow](../oxel-soil/src/snow.rs) needs bed, depth, ice equivalent, liquid, temperature, velocity, pressing, bonds and grain. Preserve the age clock in the owner column. Public values lack a versioned exact codec. |
-| [Hydro](../oxel-hydro/src/column.rs) | `Column` owns pore water, soak, front, damp, snow age and state, stress, compaction, roughness, present and previous displacement and incident level. `Cell<16>` holds bed, depth, both speeds, air, three optical channels and twelve mineral loads. Only the last twelve count as transported soil. Store duplicated bed and mineral stocks once. [Flow](../oxel-hydro/src/flow/chunk.rs) also needs active rows, deferred face transfers, cargo, body occupancy, relief, swell, step limits, time and agenda. Loading cargo alone misses pending flux. |
-| [Vehicle](../oxel-vehicle/src/rigid/mod.rs) | `Vehicle` needs build and contact IDs, origin, transform, twist, brake and rider state, all wheel, suspension, slip, cargo and tread state. [Power](../oxel-vehicle/src/rigid/power.rs) hides low range, wet timer, pull and previous wheel speed. Save these with engine, gearing, controller and air. A pose cannot resume wheel contact. |
-| [Boat](../oxel-boat/src/craft.rs) | `Boat` and `Vessel` need origin, motion, mass and load, engine and shaft state, propeller wakes, waves, accumulated impulses, fuel, trim and sleep. The pose omits internal hull and drive state. |
-| [Walker](../oxel-walker/src/person.rs) | `Person` needs build, intent, origin, hip and velocity, feet and supports, gait phase, jump and fall timers, stamina, wind, swimming, carried velocity, prints and grasps. The public pose omits private gait state and contact history. |
-| [Lab](../../games/lab/src/craft/person.rs) | `Walk` owns the person, hands, ordered floor references and placement counter. A foot uses the floor index. Rebuild that order and resolve stable deck, hand, joint and seat identities after loading the entities. |
+| [Vehicle](../oxel-vehicle/src/state.rs) | Build, engine, gears, controls, rider, brake, chassis, suspension, wheels, cargo, tread cells and sector sums, support and parking clock. Rebuild tyre moulds. Accept registered fleet names only. The server adds the origin, owner and driver. |
+| [Boat](../oxel-boat/src/state.rs) | Guest and standalone vessel, load, shafts, wakes, wave grids, impulses, sleep and pending exchanges. Rebuild hull skins and FFT plans and scratch space. |
+| [Walker](../oxel-walker/src/state.rs) | Person including gait, hands, stance, intent, stamina, deck indices and ordered supports. |
+| [Bodies](../oxel-bodies/src/state.rs) | Shape and ballast, pose at the centre of mass, velocity, support, water, penetration, broken rod and sleep. An active contact also keeps the local Rapier world, including impulses and sleep timers. Save a touching group once with `encode_group` and restore it as a unit. Held, rooted, attached and driven bodies need their other endpoints. The town uses independent free bodies. |
+| [Track](src/rollback/road.rs) | Full changed sheets of ground cells including soil, snow, water and displaced stock. Regenerate untouched sheets with the same generator. |
 
-The host must bind these rows to one tick and durable root with the clock,
-generator, input acknowledgements, entity allocator and schema. Rebuild
-derived caches from those rows. Do not count the same mass twice when
-material moves from ground to tyre or bucket. The proof currently persists
-the sampled heights and the separate integer transfer fixture.
+The [server](src/restart/store.rs) cuts the clock, policy, roster, actors and
+tracks at one tick. It compares 2,048-byte pages at stable addresses by kind,
+slot and page. Each changed page has its own zlib stream so a change in
+compressed length cannot shift its neighbours. It retires old tail pages
+on a shrink or removal. The [writer](src/save.rs)
+compares again with the durable parent and publishes all changes under one
+world root. An unchanged save leaves the head alone. Load every row through
+the same pinned root. A power cut can lose the latest unsaved seconds of
+both truck and ruts together.
+
+This is a fixed roster with private tracks, a flat lake and a separate floor
+for loose objects. The loopback drive still shares sampled heights. Running
+a general lab world still needs these parts of the same cut.
+
+* [Ground](../oxel-ground/src/tick.rs) owns the chart and origin, active
+  tiles, refinement masks, asphalt, plants, thrown material, snow drift,
+  contacts, weather and scheduler clocks. The settled-cell archive quantises
+  its values. The track proof uses the full cell bits.
+* [Water](../oxel-hydro/src/flow/chunk.rs) needs the active rows, deferred
+  face transfers, body occupancy, relief, swell, time limits and agenda.
+  Count material once as it moves between a cell, a wheel and a bucket.
+* [Lab](../../games/lab/src/craft/person.rs) needs stable IDs for held
+  objects, seats, joints and decks. Load the roster before resolving links
+  and rebuild decks in saved order. Keep the allocator and input acknowledgements
+  with the host clock.
+
+This proof takes and encodes snapshots on the caller, even for sleeping
+actors, and sends only changed pages to the writer. The lab host should hand
+immutable snapshots to the worker for encoding.
+
+### Bytes saved
+
+`--sizes` measures four one-second saves after the initial snapshot, at
+60 steps/s in the play profile. These are bytes per simulated second on a
+Linux worker. The first two runs use the full ground solver and count the
+pickups alone. Every wheel picked up mud. Each pickup then held four
+448 × 32 grids. Dirty treads dominate the save even at modest speed.
+
+| Pickups on mud | Full actor rows, mean B | Changed pages, mean B/s | Range, B/s | Staged, mean B/s |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 4,847,242 | 1,180,102 | 1,120,752–1,221,144 | 1,828,616 |
+| 8 | 38,777,921 | 9,428,908 | 9,076,899–9,761,098 | 13,531,596 |
+
+The other driving runs use the restart proof's tracks. These press soil
+and cut ruts but never put mud in the tread. Mean compressed payloads
+include the clock in the total. Do not add these to the full-solver runs.
+
+| Pickups on tracks | Pickups, B/s | Soil, B/s | Total, B/s | Staged, B/s |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 5,029 | 25,963 | 31,016 | 101,668 |
+| 8 | 40,192 | 207,660 | 247,876 | 557,900 |
+
+A clean parked pickup took **13,187 B** before compression. Across 1,000
+positions the mean was **5,140 B** after compression. A previously muddy
+truck retains its tread even while asleep. The town also includes 2,500
+each of crates, convex stones with ballast, logs and cut poles.
+
+| Town | Full rows, B | Changed pages, B |
+| --- | ---: | ---: |
+| 1,000 clean parked pickups | 13,190,823 | 5,140,221 |
+| 10,000 sleeping objects | 9,442,300 | 1,956,277 |
+| First save including clock | 22,633,141 | 7,096,524 |
+| Save the same tick after reopening | — | 0 |
+| Drive pickup 23 for a second | — | 5,643 |
+
+The last save changed seven pages of that pickup (5,617 B) and the clock
+(26 B). All 999 other pickups and 10,000 loose bodies compared equal.
+The writer staged 8,367,699 B for the first town save and 10,427 B for the
+return. An unchanged tick created no commit.
+
+Changed pages count zlib payloads at level 1. Staged bytes come from
+`Prepared::bytes()` and include commit metadata and distinct objects in
+the prepared tree before reuse of objects already on disk. Neither measure
+includes database allocation, journaling or device traffic. These short
+runs measure storage volume. They do not establish a sustained save rate.
