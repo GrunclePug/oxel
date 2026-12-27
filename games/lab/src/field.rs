@@ -23,7 +23,7 @@ use oxel_bodies::Bodies;
 use oxel_drift::Drifts;
 use oxel_ground::{
     Brush, Domain, Falling, Guest, Location, Marks, Stream, View, Wind,
-    sky::outlook::Clouds,
+    sky::{billows::bricks::Changes, outlook::Clouds},
     systems::{
         self, Body,
         clock::Simulation,
@@ -199,6 +199,7 @@ pub struct Report {
     /// Rain and snow, and the clouds that they fall out of, whoever set the weather.
     pub falling: Falling,
     pub clouds: Clouds,
+    pub changes: Option<Arc<Changes>>,
     pub heaven: weather::Tuning,
     /// Share of the land around the player that is white.
     pub white: f64,
@@ -234,6 +235,7 @@ pub struct Footing {
 type Crafts = Vec<(&'static Card, Box<dyn Craft>)>;
 /// A map with everything on it, while the player is on other ground.
 struct Left {
+    changes: Option<Arc<Changes>>,
     world: Domain,
     pull: Pull,
     crafts: Crafts,
@@ -314,6 +316,8 @@ pub struct Field {
     exit: Tuned<Exit>,
     /// The clouds of any world.
     heaven: Tuned<weather::Tuning>,
+    jets: Vec<oxel_ground::burn::blast::Blast>,
+    blows: Vec<oxel_ground::sky::billows::Blow>,
     /// What covers the planet, and what of that it has been told.
     planet: Tuned<Covering>,
     covered: u64,
@@ -372,6 +376,7 @@ impl Field {
                 falling: Falling::default(),
                 clouds: Clouds::default(),
                 heaven: Default::default(),
+                changes: None,
                 white: 0.,
                 laden: 0.,
                 gravity: systems::STANDARD_GRAVITY,
@@ -404,6 +409,8 @@ impl Field {
             stale: true,
             exit: Tuned::default(),
             heaven: Tuned::default(),
+            jets: vec![],
+            blows: vec![],
             planet,
             covered: 0,
             nature: Tuned::default(),
@@ -438,6 +445,7 @@ impl Field {
         (self.world, self.crafts, self.woods) = begin(map, site, self.seed);
         (self.pull, self.weighed) = (pull(&self.world), [0; 2]);
         self.overhead = Overhead::default();
+        self.report.changes = None;
         self.bumps = Bumps::default();
         self.home = None;
         self.strokes.0.clear();
@@ -599,6 +607,7 @@ impl Field {
                 let drifts = Some(Drifts::join(&mut world));
                 self.weighed = [0; 2];
                 Left {
+                    changes: None,
                     pull: pull(&world),
                     world: *world,
                     crafts: vec![],
@@ -613,6 +622,7 @@ impl Field {
             }
         };
         let left = Left {
+            changes: replace(&mut self.report.changes, next.changes),
             world: replace(&mut self.world, next.world),
             pull: replace(&mut self.pull, next.pull),
             crafts: replace(&mut self.crafts, next.crafts),
@@ -707,6 +717,44 @@ impl Field {
             }
         }
     }
+    /// A jet changes the world once per tick, even with no observer.
+    fn stir_clouds(&mut self, dt: f64) {
+        // Keep the world edits while hidden. Changes::step catches up from
+        // its weather clock when the store is shown again.
+        if !self.features.clouds || self.heaven.look.mode != oxel_ground_render::CloudMode::Store {
+            return;
+        }
+        self.jets.clear();
+        for (_, craft) in &self.crafts {
+            craft.exhaust(&mut self.jets);
+        }
+        if self.jets.is_empty() && self.report.changes.is_none() {
+            return;
+        }
+        let mut clouds = self.world.clouds();
+        if self.world.outlook().is_none() {
+            clouds = weather::by_hand(
+                Some(clouds),
+                &self.report.map.climate,
+                &self.heaven,
+                (Location::default(), 0.),
+                0.,
+            )
+            .clouds;
+        }
+        self.blows.clear();
+        self.blows.extend(
+            self.jets
+                .iter()
+                .filter(|b| b.plume.force > 0.)
+                .map(|b| weather::blow(&clouds, b)),
+        );
+        let local = self
+            .report
+            .changes
+            .get_or_insert_with(|| Arc::new(Changes::new(clouds.pattern.age() - dt)));
+        Arc::make_mut(local).step(&clouds, &self.heaven.habit, dt, &self.blows);
+    }
     /// See what frames will see.
     fn look(&mut self) {
         let mut crafts: Vec<Shown> = self
@@ -746,6 +794,9 @@ impl Field {
             Clouds::default()
         };
         self.report.heaven = *self.heaven;
+        self.report.heaven.look.world = self.report.map.key.bytes().fold(self.seed, |seed, b| {
+            seed.wrapping_mul(16777619) ^ u32::from(b)
+        });
         let here = self.report.crafts[self.helm].at;
         self.report.white = self.whites.look(&self.world, here);
         self.report.laden = self.world.laden();
@@ -950,12 +1001,17 @@ impl Field {
         }
         // The weather is that of the map, wherever a ship takes the player.
         let passes = orders.passes.filter(|_| self.home.is_none());
+        let before = self.overhead.turn();
         self.overhead.obey(
             &mut self.world,
             &self.report.map.climate,
             passes,
             self.patient,
         );
+        // Choosing another sky changes the origin and clock of the wind.
+        if before != self.overhead.turn() {
+            self.report.changes = None;
+        }
         // Under a sky only the tide listens.
         self.world
             .set_weather(orders.rain, orders.temperature, orders.tide);
@@ -1103,6 +1159,7 @@ impl Simulation for Field {
                 });
             drifts.show(&mut self.world, eye);
         }
+        self.stir_clouds(dt);
         self.report.applied = Some(helm);
         self.due = self.features.coats.then_some(dt);
         true
@@ -1147,6 +1204,14 @@ pub(crate) mod tests {
     use oxel_plants::forest::Drawn;
 
     const DT: f64 = 1. / 60.;
+
+    #[test]
+    fn cloud_store_belongs_to_one_world() {
+        let mut field = grounds();
+        field.report.changes = Some(Arc::new(Changes::new(0.)));
+        field.reset(field.report.map, field.report.site);
+        assert!(field.report.changes.is_none());
+    }
 
     fn grounds() -> Field {
         let map = crate::maps::find("grounds").unwrap();

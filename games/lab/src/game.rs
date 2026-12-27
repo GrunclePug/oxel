@@ -61,6 +61,7 @@ pub struct Game {
     show_clouds: bool,
     /// What the player turned about them.
     heaven: weather::Tuning,
+    changes: Option<std::sync::Arc<oxel_ground::sky::billows::bricks::Changes>>,
     /// Share of the land around that is white.
     white: f64,
     /// Downward gravity of the place, m/s².
@@ -109,6 +110,7 @@ impl Game {
             clouds: Clouds::default(),
             show_clouds: true,
             heaven: Default::default(),
+            changes: None,
             white: 0.,
             gravity: oxel_ground::systems::STANDARD_GRAVITY,
             lately: Lately::default(),
@@ -204,6 +206,7 @@ impl Game {
         self.show_clouds = report.features.clouds;
         self.clouds.clone_from(&report.clouds);
         self.heaven = report.heaven;
+        self.changes.clone_from(&report.changes);
         self.white = report.white;
         self.gravity = report.gravity;
         if self.falling.roofs[0].is_some() {
@@ -566,6 +569,10 @@ impl Game {
             }
             // Over another planet.
             None => light.clouds.cover = 0.,
+        }
+        if light.look.mode == oxel_ground_render::CloudMode::Store {
+            light.changes.clone_from(&self.changes);
+            return light;
         }
         let blasts = self.crafts.iter().flat_map(|c| &c.blasts);
         light.blows = blasts

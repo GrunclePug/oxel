@@ -973,6 +973,12 @@ impl Craft for Vessel {
             self.hear(news);
         }
     }
+    fn exhaust(&self, out: &mut Vec<Blast>) {
+        if let Some(f) = &self.flight {
+            let pose = f.pose();
+            out.extend(f.ship.jets().map(|jet| blast(&pose, jet)));
+        }
+    }
     fn show(&self, world: &Domain) -> Shown {
         let card = Card::find(self.made.key).expect("in the fleet");
         let Some(f) = &self.flight else {

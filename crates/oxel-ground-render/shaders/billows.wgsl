@@ -65,13 +65,6 @@ struct Trail {
     dries:vec2f,  // water that is dried up in a cloud and beside one, kg/m3
     away:f32,     // no puff is nearer than this, m
 }
-/// Its edge is where eddies of 100 and 50 m tear it to: so many times as far from its middle.
-fn trail_torn(place:vec3f, high:f32)->f32 {
-    let q=vec3f(place.xy*billows_wide(),high)*(1./3200.);
-    let wide=textureSampleLevel(noise_volume,pack_sampler,q+vec3f(0.61,0.27,0.),0.).w;
-    let fine=textureSampleLevel(noise_volume,pack_sampler,2.*q+vec3f(0.13,0.79,0.),0.).w;
-    return clamp(1.+0.3*wide+0.2*fine,0.4,1.9);
-}
 fn trail_at(groups:u32, p:vec3f, torn:f32)->Trail {
     var out=Trail(vec2f(0.),1e6);
     let count=u32(frame.deck[12].y);
@@ -157,6 +150,24 @@ fn billows_dry(ray:vec3f, end:f32, dice:f32)->Billows {
         let high=deck_height(frame.deck[0].w,ray,t);
         let place=deck_place(ray.xz*t,high);
         let quilt=quilt_at(ray.xz*t,high);
+        if frame.deck[15].z<0. && quilt.much.x==0. && groups==0u {
+            // All four columns in this bilinear footprint are empty.
+            // The projection towards the sun changes with height. Bound
+            // its speed even on a curved path, and stop at the next face.
+            let sizes=frame.deck[14];
+            let compass=deck_compass(ray.xz);
+            let at=compass*t+sizes.xy*(sizes.z-high);
+            let p=(frame.deck[15].xy-at*frame.deck[15].z)*0.25;
+            let velocity=compass-sizes.xy*(ray.y+(1.-ray.y*ray.y)*t/DECK_EARTH);
+            let margin=abs(sizes.xy)*(1.-ray.y*ray.y)*3200./DECK_EARTH;
+            let next=(1.-fract(p))/max(velocity+margin,vec2f(1e-5));
+            let prev=fract(p)/max(margin-velocity,vec2f(1e-5));
+            let to=min(next,prev);
+            t+=clamp(3200.*min(to.x,to.y),1.,3200.);
+            was=0.;
+            since=0.;
+            continue;
+        }
         if t>BILLOWS_WIDE*(1.+0.4*dice) {
             // Each cell counts for the step around it, and some are in any cloud.
             fine=min(fine,0.125*(span.y-span.x));

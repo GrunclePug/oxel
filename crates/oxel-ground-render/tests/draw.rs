@@ -433,6 +433,7 @@ fn clouds_shade_the_ground_that_they_hide_from_the_sun() {
             clouds: clouds.clone(),
             pace: 1.,
             blows: vec![],
+            changes: None,
             habit: Default::default(),
             look: Default::default(),
             snow: 0.,
@@ -517,6 +518,7 @@ fn mirrored_clouds_have_no_slices_and_no_grain() {
                 clouds: clouds.clone(),
                 pace: 1.,
                 blows: vec![],
+                changes: None,
                 habit: Default::default(),
                 look: Default::default(),
                 snow: 0.,
@@ -2189,6 +2191,7 @@ fn snow_is_white_on_the_screen_and_soil_is_not() {
             clouds: clouds.clone(),
             pace: 1.,
             blows: vec![],
+            changes: None,
             habit: Default::default(),
             look: Default::default(),
             snow: 0.,
@@ -2241,6 +2244,7 @@ fn bright_clouds_show_their_folds_and_snow_stays_as_bright() {
             clouds: clouds.clone(),
             pace: 1.,
             blows: vec![],
+            changes: None,
             habit: Default::default(),
             look: Default::default(),
             snow: 0.,
@@ -4773,6 +4777,7 @@ fn cloud_reprojection_matches_fresh_and_clears_disocclusions() {
         clouds: clouds.clone(),
         pace: 1.,
         blows: vec![],
+        changes: None,
         habit: Default::default(),
         look: Default::default(),
         snow: 0.,
@@ -4999,6 +5004,7 @@ fn cloud_reprojection_handles_aloft_depth_aware_compositing_and_rain() {
         clouds: c.clone(),
         pace: 1.,
         blows: vec![],
+        changes: None,
         habit: Default::default(),
         look: Default::default(),
         snow: 0.,
@@ -5136,6 +5142,7 @@ fn cloud_reprojection_speeds_up_high_res_gpu_frames() {
             clouds: clouds.clone(),
             pace: 1.,
             blows: vec![],
+            changes: None,
             habit: Default::default(),
             look: Default::default(),
             snow: 0.,
@@ -5656,4 +5663,132 @@ fn ripples_drift_slower_under_lunar_gravity_in_shader() {
         earth > 2. && moon > 0.5 && moon < 0.85 * earth,
         "lunar ripples should drift noticeably slower than Earth ripples: earth={earth:.2} moon={moon:.2}"
     );
+}
+
+/// The mature wake belongs to one place, even after its live jets are gone.
+#[test]
+fn cloud_store_keeps_a_hole_on_a_forty_km_trip() {
+    use oxel_ground_render::CloudMode;
+
+    let mut stage = Stage::new();
+    stage.world = Domain::new_empty(|_: [f64; 2]| Column {
+        soil: [0., 0.5, 0., 0.],
+        ..Default::default()
+    });
+    let mut clouds = stage.world.clouds();
+    clouds.cover = 0.95;
+    clouds.base = 2800.;
+    let camera = |x| Orbit {
+        target: Location::new(x, 3000., 0.),
+        pitch: -1.55,
+        range: 800.,
+        following: false,
+        align: false,
+        ..Orbit::default()
+    };
+    let mut sky = Skylight {
+        day: None,
+        clouds,
+        pace: 1.,
+        blows: vec![],
+        changes: None,
+        habit: Default::default(),
+        look: Default::default(),
+        snow: 0.,
+        shroud: None,
+        eye: camera(0.).eye(),
+        time: 0.,
+    };
+    assert_eq!(sky.look.mode, CloudMode::Store);
+    let mut frames = 0;
+    let mut draw = |sky: &mut Skylight, x: f64| {
+        let cam = camera(x);
+        sky.eye = cam.eye();
+        stage.renderer.reset();
+        stage.renderer.follow(&stage.gpu, Some(sky), true);
+        let image = stage.seen(&cam, SIZE, &[]).expect("cloud picture");
+        if let Some(dir) = std::env::var_os("CLOUD_TRIP") {
+            image
+                .save(std::path::Path::new(&dir).join(format!("frame-{frames:03}.png")))
+                .unwrap();
+            frames += 1;
+        }
+        image
+    };
+    // Advance past the live-puff stage in one sky-clock jump. All the
+    // vapour and heat must now be in the local cells, with no live puff.
+    let before = draw(&mut sky, 0.);
+    sky.time = 1.;
+    sky.clouds.pattern.drift([0.; 2], 21.);
+    for i in 0..7 {
+        let at = Location::new(0., 2640. + 200. * f64::from(i), 0.);
+        sky.blows
+            .push(sky.clouds.blow(at, [0., -4e6, 0.], 240., [9e10, 1500.]));
+    }
+    let mut local = oxel_ground::sky::billows::bricks::Changes::new(sky.clouds.pattern.age() - 21.);
+    local.step(&sky.clouds, &sky.habit, 1., &sky.blows);
+    assert_eq!(local.wakes.puffs().count(), 0);
+    sky.changes = Some(std::sync::Arc::new(local));
+    let hole = draw(&mut sky, 0.);
+    sky.blows.clear();
+    if std::env::var_os("CLOUD_TRIP").is_some() {
+        for i in 1..25 {
+            draw(&mut sky, 40_000. * (f64::from(i) / 25.).powi(2));
+        }
+    }
+    let away = draw(&mut sky, 40_000.);
+    if std::env::var_os("CLOUD_TRIP").is_some() {
+        for i in (1..25).rev() {
+            draw(&mut sky, 40_000. * (f64::from(i) / 25.).powi(2));
+        }
+    }
+    let back = draw(&mut sky, 0.);
+    let change = |a: &image::RgbaImage, b: &image::RgbaImage| {
+        let mut sum = 0.;
+        for y in 110..160 {
+            for x in 215..265 {
+                sum += f64::from(a.get_pixel(x, y)[1].abs_diff(b.get_pixel(x, y)[1]));
+            }
+        }
+        sum / 2500.
+    };
+    println!(
+        "return {} away {} before {}",
+        change(&hole, &back),
+        change(&away, &back),
+        change(&before, &hole)
+    );
+    assert!(change(&hole, &back) < 1.);
+    assert!(change(&away, &back) > 5.);
+    // Evict the atlas, then ask for the same air in a fresh one.
+    sky.look.mode = CloudMode::Box;
+    draw(&mut sky, 0.);
+    sky.look.mode = CloudMode::Store;
+    let restored = draw(&mut sky, 0.);
+    assert!(change(&restored, &back) < 1.);
+    let saved = sky.changes.take();
+    let clear = draw(&mut sky, 0.);
+    println!("clear {}", change(&clear, &back));
+    assert!(change(&clear, &back) > 5.);
+    assert!(change(&before, &hole) > 5.);
+    // Wind carries the same cube 1.6 km. The old location closes.
+    let [east, north, _] = sky.clouds.towards([80., 0., 0.]);
+    sky.clouds.pattern.drift([east, north], 20.);
+    let over = draw(&mut sky, 1600.);
+    let old = draw(&mut sky, 0.);
+    sky.changes = saved;
+    let downstream = draw(&mut sky, 1600.);
+    let behind = draw(&mut sky, 0.);
+    assert!(change(&over, &downstream) > 5.);
+    assert!(change(&old, &behind) < 1.);
+    stage
+        .renderer
+        .follow_clouds(&stage.gpu, Some(&sky), true, false);
+    let off = stage.seen(&camera(0.), SIZE, &[]).expect("clear sky");
+    assert!(change(&off, &clear) > 5.);
+    stage
+        .renderer
+        .follow_clouds(&stage.gpu, Some(&sky), true, true);
+    let again = stage.seen(&camera(0.), SIZE, &[]).expect("clouds restored");
+    assert!(change(&off, &again) > 5.);
 }

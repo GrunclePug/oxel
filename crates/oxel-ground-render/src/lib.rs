@@ -56,7 +56,7 @@ pub use churn::{CHURN_SIDE, CHURNS, Churn};
 pub use crowd::Crowd;
 pub use crowd_floor::Floor;
 pub use daylight::Sun;
-pub use deck::CloudLook;
+pub use deck::{CloudLook, CloudMode};
 pub use flames::Flame;
 pub use frame::Settings;
 pub use globe::{Globe, Look, MESH_ENDS, Skin};
@@ -1035,8 +1035,12 @@ impl Renderer {
         if enabled {
             new = self.deck.is_none();
             let deck = self.deck.get_or_insert_with(|| deck::Deck::new(gpu));
-            if new {
+            if deck.select(gpu, &sky.look) || new {
                 self.tables.clouds = Some(deck.views());
+                if let Some(clouds) = &mut self.screen.billows {
+                    clouds.history.invalidate();
+                }
+                new = true;
             }
             if let Some(view) = self
                 .shroud
@@ -2091,6 +2095,7 @@ mod switches {
             clouds: world.clouds(),
             pace: 1.,
             blows: vec![],
+            changes: None,
             habit: Default::default(),
             look: Default::default(),
             snow: 0.,

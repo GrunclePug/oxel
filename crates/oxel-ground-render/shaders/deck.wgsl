@@ -36,13 +36,84 @@ fn quilt_moved(hexagon:vec2i)->vec2f {
     }
     return vec2f(v>>vec2u(16u))/65536.*(12800.*frame.deck[0].z);
 }
+/// Its edge is where eddies of 100 and 50 m tear it to: so many times as far from its middle.
+fn trail_torn(place:vec3f, high:f32)->f32 {
+    let q=vec3f(place.xy/frame.deck[0].z,high)*(1./3200.);
+    let wide=textureSampleLevel(noise_volume,pack_sampler,q+vec3f(0.61,0.27,0.),0.).w;
+    let fine=textureSampleLevel(noise_volume,pack_sampler,2.*q+vec3f(0.13,0.79,0.),0.).w;
+    return clamp(1.+0.3*wide+0.2*fine,0.4,1.9);
+}
+/// Wind-relative positions in 800 m cubes. Each 8 by 8 tile has two
+/// weather intervals along each axis. Its last row and
+/// column belong to the next tile too. See deck/store.rs.
+fn field_at(p:vec2f)->f32 {
+    let tile=floor(p/8.);
+    let start=vec2i(0,1024)+(vec2i(tile)&vec2i(63))*3;
+    let uv=(vec2f(start)+(p-8.*tile)*0.25+0.5)/vec2f(4096.,2048.);
+    return textureSampleLevel(cloud_fields,pack_sampler,uv,0.).r;
+}
+
+fn brick_at(key:vec3i)->i32 {
+    if key.z<0 || key.z>=16 {return 0;}
+    let table=(key.xy&vec2i(511))+vec2i(key.z%8,key.z/8)*512;
+    return i32(textureLoad(cloud_fields,table,0).r);
+}
+
+/// Signed water deficit in kg/m³. Across a boundary each corner comes
+/// from its own cube. Missing neighbours hold undisturbed air.
+fn brick_dry(p:vec3f, distance:f32)->f32 {
+    // Once the 50 m cells fit inside a pixel the stored mean suffices.
+    let row=vec3f(frame.view_proj[0].y,frame.view_proj[1].y,frame.view_proj[2].y);
+    let pixels=25.*length(row)*frame.viewport.y;
+    let coarse=distance>pixels;
+    if coarse {
+        let page=abs(brick_at(vec3i(floor(p))));
+        if page==0 {return 0.;}
+        return textureLoad(cloud_fields,vec2i(255+page,1024),0).r;
+    }
+    let at=p*16.-0.5;
+    let low=vec3i(floor(at));
+    let part=fract(at);
+    let key=low>>vec3u(4u);
+    let first=brick_at(key);
+    if first==0 && all((low&vec3i(15))!=vec3i(15)) {return 0.;}
+    var dry=0.;
+    for(var i=0;i<8;i++) {
+        let offset=vec3i(i&1,(i>>1)&1,i>>2);
+        let cell=low+offset;
+        let cube=cell>>vec3u(4u);
+        var page=first;
+        if any(key!=cube) {page=brick_at(cube);}
+        if page==0 {continue;}
+        let weight=select(1.-part,part,offset!=vec3i(0));
+        if page<0 {
+            dry+=weight.x*weight.y*weight.z*textureLoad(cloud_fields,vec2i(255-page,1024),0).r;
+            continue;
+        }
+        let slot=page-1;
+        let base=vec2i(640+256*(slot%13),1024+16*(slot/13));
+        let local=cell&vec3i(15);
+        dry+=weight.x*weight.y*weight.z*textureLoad(cloud_fields,base+vec2i(local.x+16*local.z,local.y),0).r;
+    }
+    return dry;
+}
+
 /// For a point `level` metres along x and z from the eye, and `high` metres over the land.
 fn quilt_at(level:vec2f, high:f32)->Quilt {
     var out:Quilt;
     let sizes=frame.deck[14];
     let at=deck_compass(level)+sizes.xy*(sizes.z-high);
     let map=frame.deck[15];
-    let much=textureSampleLevel(cloud_fields,pack_sampler,map.xy+at*map.z,0.).r;
+    var much=0.;
+    if map.z<0. {
+        // The sun can lean a patch beyond the ring at the horizon.
+        // Fade it there instead of showing the opposite side.
+        let edge=max(abs(at.x),abs(at.y));
+        much=field_at(map.xy-at*map.z)*(1.-smoothstep(192000.,198400.,edge));
+    } else {
+        much=textureSampleLevel(cloud_fields,pack_sampler,map.xy+at*map.z,0.).r;
+    }
+    if much<=0. {return out;}
     out.much=vec2f(min(much,1.),max(much-1.,0.));
     let up=at.y*0.577350269;
     let place=frame.deck[13].xy+vec2f(at.x-up,2.*up)*sizes.w;
@@ -53,7 +124,7 @@ fn quilt_at(level:vec2f, high:f32)->Quilt {
     let upper=s.x+s.y>=1.;
     let near=select(vec3f(1.-s.x-s.y,s),vec3f(s.x+s.y-1.,1.-s),upper);
     let other=max(near.yzx,near.zxy);
-    out.shares=smoothstep(vec3f(-1.),vec3f(0.75),(near-other)/map.w);
+    out.shares=smoothstep(vec3f(-1.),vec3f(0.75),(near-other)/abs(map.w));
     if out.shares.x>0. { out.moved[0]=quilt_moved(first+select(vec2i(0),vec2i(1),upper)); }
     if out.shares.y>0. { out.moved[1]=quilt_moved(first+select(vec2i(1,0),vec2i(0,1),upper)); }
     if out.shares.z>0. { out.moved[2]=quilt_moved(first+select(vec2i(0,1),vec2i(1,0),upper)); }
@@ -75,6 +146,18 @@ fn deck_at(quilt:Quilt, place:vec3f)->vec4f {
         all=quilt_one(all,there,share*quilt.much.x);
         if quilt.much.y>0. {
             all=quilt_one(all,there+vec3f(DECK_OTHERS*frame.deck[0].z,0.),share*quilt.much.y);
+        }
+    }
+    if frame.deck[15].w<0. && all.r>0. {
+        let xy=frame.deck[15].xy+(place.xy-frame.deck[0].xy)*(1./800./frame.deck[0].z);
+        let high=frame.deck[2].x*(exp(place.z*frame.deck[2].z/frame.deck[2].y)-1.);
+        let dry=brick_dry(vec3f(xy,high/800.),length(vec3f((place.xy-frame.deck[0].xy)/frame.deck[0].z,high-frame.deck[0].w)));
+        if dry!=0. {
+            let water=pow(all.r/11.2,1.5);
+            // The same eddies that fray a live puff keep acting between
+            // samples after the cells have taken its heat and water.
+            let mixed=dry*exp2(2.5*(1.-trail_torn(place,high)));
+            all.r=11.2*pow(max(water-mixed,0.),2./3.);
         }
     }
     return all;

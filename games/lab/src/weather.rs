@@ -183,6 +183,7 @@ impl Seen {
             },
             pace: self.pace,
             blows: Vec::new(),
+            changes: None,
             habit: tuned.habit,
             look: tuned.look,
             snow,
@@ -233,6 +234,7 @@ pub fn by_hand(
         clouds: clouds.unwrap_or_default(),
         pace: 1.,
         blows: Vec::new(),
+        changes: None,
         habit: tuned.habit,
         look: tuned.look,
         snow,
@@ -251,6 +253,9 @@ pub struct Overhead {
     stands: Option<Passes>,
 }
 impl Overhead {
+    pub fn turn(&self) -> Option<u32> {
+        self.stands.map(|p| p.turn)
+    }
     /// Brings the sky over a world in line with what the player wants. It takes half
     /// a second and more until another day is there, on a thread, or here if this
     /// should `wait`.

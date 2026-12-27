@@ -18,6 +18,8 @@ pub struct Shrouding {
     pub share: f64,
     /// Turns axes of the picture into those of the weather, where y is the north pole.
     pub turn: DQuat,
+    /// The same axes at the origin of this chart, for stored weather.
+    pub origin: DQuat,
     /// Of the planet, m.
     pub radius: f64,
 }

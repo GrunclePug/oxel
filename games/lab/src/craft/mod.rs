@@ -226,6 +226,8 @@ pub trait Craft: Send {
     }
     /// After the tick.
     fn show(&self, world: &Domain) -> Shown;
+    /// Jets acting on the air this tick, even when no frame is drawn.
+    fn exhaust(&self, _out: &mut Vec<Blast>) {}
 }
 
 /// What the player's hands do.

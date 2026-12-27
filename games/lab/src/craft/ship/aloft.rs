@@ -203,6 +203,7 @@ impl Aloft {
             ends,
             share,
             turn: (poles * chart.axes(camera.eye().on(chart.id))).normalize(),
+            origin: (poles * chart.axes(Location::ZERO.on(chart.id))).normalize(),
             radius: SHAPE.radius,
         })
     }

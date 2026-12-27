@@ -31,7 +31,9 @@ use wgpu::*;
 pub(super) mod cells;
 mod quilt;
 pub(crate) mod reproject;
+mod store;
 mod turns;
+use store::Store;
 
 /// Threads for the air of the clouds.
 const THREADS: usize = 3;
@@ -85,11 +87,21 @@ pub(crate) const NEAR: f64 = 400.;
 const COPIES: u32 = 5;
 
 params! {
+    /// Which air to keep for this world.
+    #[derive(Debug)]
+    pub enum CloudMode { Box = "box", Store = "store" }
+}
+
+params! {
     /// How clouds are drawn. None of this changes how they grow.
     #[derive(Clone, Copy, Debug, PartialEq)]
     pub struct CloudLook {
         /// Share the full map of cloud cover between cores at a jump or in a replay.
         pub parallel: bool = true, "parallel cloud map";
+        /// Keep local disturbances or repeat one box.
+        pub mode: CloudMode = CloudMode::Store, "storage";
+        /// Identity and seed of the world supplied by the game.
+        pub world: u32 = 0;
         /// What a cloud takes out of a ray of light where drops fill it.
         pub dense: f32 = 0.075, "density" [0.005..=0.4, "1/m", 0.005];
         /// Air with drops for this much is full of them, and less is torn into shreds.
@@ -399,6 +411,7 @@ pub(crate) struct Trails {
 pub(crate) struct Deck {
     shape: Shape,
     quilt: Quilt,
+    store: Option<Store>,
     maker: Sender<Wish>,
     made: Receiver<Made>,
     /// Both ends of the way that the picture is on lie on the card.
@@ -473,6 +486,7 @@ impl Deck {
         let mixes = Mixes::new(gpu, &states, size);
         Self {
             quilt: Quilt::new(&gpu.device),
+            store: None,
             shape,
             maker,
             made,
@@ -495,10 +509,32 @@ impl Deck {
             over: Over::default(),
         }
     }
+    /// Only the atlas belongs to the eye. All local air comes with the world.
+    pub fn select(&mut self, gpu: &Gpu, look: &CloudLook) -> bool {
+        let seed = (look.mode == CloudMode::Store).then_some(look.world);
+        if self.store.as_ref().map(|s| s.seed) == seed {
+            return false;
+        }
+        self.wakes = Wakes::default();
+        self.gusts.clear();
+        self.clocked = 0.;
+        self.seen = 0.;
+        self.store = seed.map(|world| Store::new(&gpu.device, world));
+        self.motion.reset_gen = self.motion.reset_gen.wrapping_add(1);
+        true
+    }
+
     /// Of the air with its light, and of its rain.
     pub fn views(&self) -> [TextureView; 3] {
         let [air, rain] = self.mixes.views.clone();
-        [air, rain, self.quilt.view.clone()]
+        [
+            air,
+            rain,
+            self.store
+                .as_ref()
+                .map_or(&self.quilt.view, |s| &s.view)
+                .clone(),
+        ]
     }
 
     /// The clouds of a moment, and the sun towards `sun` in the axes of the picture.
@@ -509,9 +545,19 @@ impl Deck {
         let (clock, eye) = (clouds.pattern.age(), clouds.within(s.eye));
         let sun = clouds.towards(sun);
         let from = (eye, s.eye.local[1]);
-        self.quilt.follow(gpu, s, from, sun, wait);
+        if self.store.is_none() {
+            self.quilt.follow(gpu, s, from, sun, wait);
+        } else {
+            self.quilt.light(clouds, sun);
+        }
         self.follow(sun, clock);
-        self.feel(s, clock);
+        if let Some(store) = &mut self.store {
+            if store.follow(gpu, s, eye) {
+                self.motion.reset_gen = self.motion.reset_gen.wrapping_add(1);
+            }
+        } else {
+            self.feel(s, clock);
+        }
         let blown = !self.gusts.is_empty();
         let short = if blown { BLOWN } else { STRETCH[0] };
         let stretch = short.max(STRETCH[1] * s.pace);
@@ -583,10 +629,20 @@ impl Deck {
         self.gusts.drain(..many);
     }
     /// The puffs around an eye, and the heights between which they are drops themselves.
-    fn trail(&mut self, eye: [f64; 2], [sine, cosine]: [f64; 2]) -> (usize, [f64; 2]) {
+    fn trail(
+        &mut self,
+        eye: [f64; 2],
+        [sine, cosine]: [f64; 2],
+        local: Option<&Wakes>,
+    ) -> (usize, [f64; 2]) {
         let mut heights = [f64::INFINITY, 0f64];
         let mut count = 0;
-        for (into, puff) in self.trails.puffs.iter_mut().zip(self.wakes.puffs()) {
+        for (into, puff) in self
+            .trails
+            .puffs
+            .iter_mut()
+            .zip(local.unwrap_or(&self.wakes).puffs())
+        {
             let [east, north] = [0, 1].map(|k| puff.at[k] - eye[k]);
             // Back from where `Self::describe` goes.
             let at = [
@@ -659,7 +715,7 @@ impl Deck {
         let [mut cover, mut depth, mut higher] = [0.; 3];
         let mut heights = [f64::INFINITY, 0f64];
         let mut rainy = false;
-        let patches = self.quilt.at(eye, high);
+        let patches = self.quilt.at(eye, high, self.store.as_ref());
         for (made, share) in self.shown() {
             rainy |= made.rainy;
             cover += share * made.covers(shape, eye, &patches);
@@ -672,7 +728,14 @@ impl Deck {
                 ];
             }
         }
-        let (puffs, trail) = self.trail(eye, clouds.north());
+        let (puffs, trail) = self.trail(
+            eye,
+            clouds.north(),
+            s.changes
+                .as_ref()
+                .filter(|_| self.store.is_some())
+                .map(|c| &c.wakes),
+        );
         self.motion.puffs = puffs;
         self.motion.rainy = rainy;
         let all = [heights[0].min(trail[0]), heights[1].max(trail[1])];
@@ -728,12 +791,19 @@ impl Deck {
         all[11] = Vec4::new(look.deepens, look.creases, higher as f32, look.finer);
         all[12] = Vec4::new(look.wisps, puffs as f32, 0., 0.);
         all[13..].copy_from_slice(&self.quilt.block(eye));
+        if let Some(store) = self.store.as_ref() {
+            // Negative scale selects the sparse map. The magnitude of the
+            // seam width is unchanged while its sign flags local jets.
+            let [x, y] = eye.map(|v| (v / 800.).rem_euclid(512.) as f32);
+            let seam = all[15].w;
+            all[15] = Vec4::new(x, y, -1. / 800., if store.active() { -seam } else { seam });
+        }
         self.now = Some((all, s.eye));
     }
     /// Share of the sunlight that gets past them to a place: the same as in the picture.
     pub fn lit(&self, clouds: &Clouds, at: Location) -> f64 {
         let (at, high) = (clouds.within(at), at.local[1]);
-        let patches = self.quilt.at(at, high);
+        let patches = self.quilt.at(at, high, self.store.as_ref());
         let depths = self
             .shown()
             .map(|(made, share)| share * made.depth(&self.shape, at, high, &patches));

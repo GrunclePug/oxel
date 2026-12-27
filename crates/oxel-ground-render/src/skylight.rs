@@ -46,6 +46,8 @@ pub struct Skylight {
     pub clouds: Clouds,
     pub pace: f64,
     pub blows: Vec<Blow>,
+    /// Changes from the last tick of this world, shared by every eye.
+    pub changes: Option<Arc<oxel_ground::sky::billows::bricks::Changes>>,
     /// How they grow, and how they are drawn.
     pub habit: Habit,
     pub look: CloudLook,

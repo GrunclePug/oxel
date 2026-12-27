@@ -80,10 +80,7 @@ impl Quilt {
     ) {
         let clouds = &sky.clouds;
         let planet = sky.shroud.as_ref();
-        let lean = [0, 1].map(|k| sun[k] / sun[2].max(0.01));
-        let by = lean[0].hypot(lean[1]);
-        self.leans = lean.map(|l| l * (LEANS / by.max(LEANS)));
-        self.middle = clouds.base + MIDDLE;
+        self.light(clouds, sun);
         let here = [eye[0], eye[1], high];
         let same = self.made.is_some_and(|(at, cover)| {
             let [x, y, z] = [0, 1, 2].map(|k| at[k] - here[k]);
@@ -123,6 +120,12 @@ impl Quilt {
         if !same || self.next == 0 {
             self.made = Some((here, clouds.cover));
         }
+    }
+    pub fn light(&mut self, clouds: &Clouds, sun: [f64; 3]) {
+        let lean = [0, 1].map(|k| sun[k] / sun[2].max(0.01));
+        let by = lean[0].hypot(lean[1]);
+        self.leans = lean.map(|l| l * (LEANS / by.max(LEANS)));
+        self.middle = clouds.base + MIDDLE;
     }
     fn row(
         clouds: &Clouds,
@@ -183,10 +186,10 @@ impl Quilt {
         ]
     }
     /// The parts of the box that show at a place in the pattern, so `high` over the land.
-    pub fn at(&self, place: [f64; 2], high: f64) -> Patches {
+    pub fn at(&self, place: [f64; 2], high: f64, store: Option<&super::store::Store>) -> Patches {
         let up = self.middle - high;
         let place = [0, 1].map(|k| place[k] + self.leans[k] * up);
-        let much = f64::from(self.much(place));
+        let much = store.map_or_else(|| f64::from(self.much(place)), |s| s.fields.at(place));
         let mut all = [([0.; 2], 0.); 6];
         for (k, (hexagon, share)) in hexagons(lattice(place)).into_iter().enumerate() {
             let shift = shifts(hexagon);
@@ -214,7 +217,7 @@ impl Quilt {
 pub(super) fn moved(block: &mut [Vec4], way: Vec2) {
     let [s, t] = lattice(way.as_dvec2().to_array()).map(|v| v as f32);
     block[0] += Vec4::new(s, t, 0., 0.);
-    block[2] += (way * block[2].z).extend(0.).extend(0.);
+    block[2] += (way * block[2].z.abs()).extend(0.).extend(0.);
 }
 
 /// How the other clouds between those of the box are moved, m.
