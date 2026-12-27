@@ -1426,13 +1426,10 @@ impl Coat {
         going.clear();
         self.turns = self.turns.wrapping_add(1);
         // A sudden jolt must reach every tile on the same step, or tiles that wait for their
-        // turn keep what their neighbours shed. Keep linear jolts at 2 m/s² on non-spinning
-        // bodies, while scaling with centrifugal acceleration on spinning wheels so routine
-        // suspension ripples do not defeat the staggered tile schedule.
+        // turn keep what their neighbours shed. Compare in world axes so steady spin stays calm.
         let strong = self.last_motion.is_some_and(|(was, swirl)| {
-            let limit = 2. + f64::from(felt.swirl) * surface.reach / f64::from(8u8);
             norm(add(pull, scale(was, -1.))) + f64::from((felt.swirl - swirl).abs()) * surface.reach
-                > limit
+                > 2.
         });
         self.last_motion = Some((pull, felt.swirl));
         for t in 0..self.tiles.len() {

@@ -230,7 +230,7 @@ pub fn pass(coat: &mut Coat, motion: &Motion, lump: &Lump, dt: f64) -> [f64; STU
         let one = Lump {
             // Halfway, so that the way reaches as far to both sides.
             at: add(add(lump.at, off), scale(comes, 0.5 * dt)),
-            wide: 0.5 * lump.wide,
+            wide: lump.wide / f64::from(count).sqrt(),
             kg: lump.kg.map(|kg| part * kg),
             ..*lump
         };

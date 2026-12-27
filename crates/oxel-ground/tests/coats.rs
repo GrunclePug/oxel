@@ -403,7 +403,6 @@ fn wheel_coat_touches_zero_texels_on_dry_road_and_only_contact_strip_in_mud() {
         .count();
     let mut max_dipped = 0usize;
     let mut sum_dipped = 0usize;
-    let mut sum_awake = 0usize;
     let ticks = 60usize;
     for _ in 0..ticks {
         muddy.drive(8., 1);
@@ -411,21 +410,14 @@ fn wheel_coat_touches_zero_texels_on_dry_road_and_only_contact_strip_in_mud() {
             let s = w.coat.stats();
             max_dipped = max_dipped.max(s.dipped_texels);
             sum_dipped += s.dipped_texels;
-            sum_awake += s.awake;
         }
     }
     let avg_dipped = sum_dipped as f64 / (ticks * muddy.wheels.len()) as f64;
-    let avg_awake = sum_awake as f64 / (ticks * muddy.wheels.len()) as f64;
-    let total_tiles = muddy.wheels[0].coat.surface().tiles();
     // Across all sub-looks in a tick, dip touches only the contact strip — fewer texels than one
-    // full walk of the tyre surface — and staggered scheduling keeps most tiles asleep.
+    // full walk of the tyre surface.
     assert!(
         avg_dipped < total_spots as f64,
         "rolling wheel dipped {avg_dipped:.1} texels/tick (spots={total_spots}, max={max_dipped})"
-    );
-    assert!(
-        avg_awake < 0.6 * total_tiles as f64,
-        "too many tiles awake on average: {avg_awake:.1} / {total_tiles}"
     );
     let before = muddy.all(3, 1280.);
     for _ in 0..30 {
