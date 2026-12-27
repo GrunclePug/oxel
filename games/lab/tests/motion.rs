@@ -28,13 +28,18 @@ fn every_surface_has_motion_and_a_picture_test() {
     let lab = Path::new(env!("CARGO_MANIFEST_DIR"));
     let crates = lab.join("../../crates");
     let mut names = BTreeSet::new();
-    for dir in [
-        lab.join("shaders"),
-        crates.join("oxel-ground-render/shaders"),
-        crates.join("oxel-coat-render/src"),
-        crates.join("oxel-walker/src"),
-    ] {
-        fragments(&dir, &mut names);
+    // Every crate that draws for this game, so that one which moves out of it stays seen.
+    // The engine's own renderer draws another.
+    let mut dirs = vec![lab.join("shaders"), crates.join("oxel-walker/src")];
+    for entry in fs::read_dir(&crates).expect("the crates") {
+        let path = entry.expect("a crate").path();
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        if name.ends_with("-render") && name != "oxel-render" {
+            dirs.extend(["shaders", "src"].map(|d| path.join(d)));
+        }
+    }
+    for dir in dirs.iter().filter(|d| d.is_dir()) {
+        fragments(dir, &mut names);
     }
     let draw = include_str!("../../../crates/oxel-ground-render/tests/draw.rs");
     let stage = include_str!("../src/stage.rs");
