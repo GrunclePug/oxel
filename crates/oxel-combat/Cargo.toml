@@ -17,6 +17,7 @@ serde.workspace = true
 oxel-physics = { workspace = true, optional = true }
 
 [dev-dependencies]
+oxel-chunks.workspace = true
 oxel-character.workspace = true
 anyhow.workspace = true
 ron.workspace = true

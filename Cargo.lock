@@ -2653,6 +2653,7 @@ version = "0.164.2"
 dependencies = [
  "anyhow",
  "oxel-character",
+ "oxel-chunks",
  "oxel-core",
  "oxel-physics",
  "ron",

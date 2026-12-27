@@ -2,13 +2,14 @@
 //! swings and each tick's damage events.
 
 use oxel_character::Character;
+use oxel_chunks::{Address, CubeSource, Empty, View};
 use oxel_combat::{Damages, Health};
 use oxel_combat::{Swing, SwingArc, SwingTiming};
 use oxel_core::glam::{DQuat, DVec3};
 use oxel_core::hecs::Entity;
 use oxel_core::{
-    Action, ChunkCoord, ChunkSource, ChunkView, Dump, DumpError, EntityKey, Game, GameState,
-    InputFrame, InputScript, NoChunks, Registry, SaveError, SaveKind, Sim, SimRunner, Snapshot,
+    Action, Dump, DumpError, EntityKey, Game, GameState, InputFrame, InputScript, Registry,
+    SaveError, SaveKind, Sim, SimRunner, Snapshot,
 };
 use oxel_physics::{Capsule, Physics};
 use serde::{Deserialize, Serialize};
@@ -87,11 +88,11 @@ impl Game for Duel {
 
     const SAVES: Option<SaveKind> = Some(KIND);
 
-    fn chunk_source() -> Box<dyn ChunkSource<()>> {
-        Box::new(NoChunks)
+    fn chunk_source() -> Box<dyn CubeSource<()>> {
+        Box::new(Empty)
     }
 
-    fn start_chunks() -> Vec<ChunkCoord> {
+    fn start_chunks() -> Vec<Address> {
         Vec::new()
     }
 
@@ -101,7 +102,7 @@ impl Game for Duel {
         registry.component::<Fighter>("Fighter");
     }
 
-    fn new(sim: &mut Sim, _: &ChunkView<'_, ()>) -> anyhow::Result<Self> {
+    fn new(sim: &mut Sim, _: &View<'_, ()>) -> anyhow::Result<Self> {
         let mut physics = Physics::new();
         Self::add_colliders(&mut physics);
         sim.spawn((Fighter, Character::new(BODY, DVec3::ZERO), Health::new(10)));
@@ -121,11 +122,7 @@ impl Game for Duel {
         out.put("damages", &self.damages)
     }
 
-    fn load(
-        sim: &mut Sim,
-        _: &ChunkView<'_, Self::Chunk>,
-        state: &GameState,
-    ) -> anyhow::Result<Self> {
+    fn load(sim: &mut Sim, _: &View<'_, Self::Chunk>, state: &GameState) -> anyhow::Result<Self> {
         let damages = state.get::<Damages>("damages")?;
         let mut physics = Physics::new();
         Self::add_colliders(&mut physics);
@@ -141,12 +138,12 @@ impl Game for Duel {
         Ok(Self { physics, damages })
     }
 
-    fn required_chunks(&self, _: &Sim, _: &mut Vec<ChunkCoord>) {}
+    fn required_chunks(&self, _: &Sim, _: &mut Vec<Address>) {}
 
     fn tick(
         &mut self,
         sim: &mut Sim,
-        _: &ChunkView<'_, ()>,
+        _: &View<'_, ()>,
         input: &InputFrame<Act>,
     ) -> anyhow::Result<()> {
         // Move, then place every living body's hit capsule; the dead lose theirs.
