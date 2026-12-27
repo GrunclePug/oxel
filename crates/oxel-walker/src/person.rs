@@ -147,7 +147,7 @@ impl Touch {
     }
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
 pub struct Person {
     pub build: Build,
     /// How the upper body moves on top of the steps.
