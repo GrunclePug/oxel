@@ -69,6 +69,7 @@ oxel-space = { path = "crates/oxel-space" }
 oxel-divide = { path = "crates/oxel-divide" }
 oxel-path = { path = "crates/oxel-path" }
 oxel-ground-render = { path = "crates/oxel-ground-render" }
+oxel-upscale = { path = "crates/oxel-upscale" }
 oxel-validation-scenes = { path = "crates/oxel-validation-scenes" }
 
 anyhow = "1.0.104"

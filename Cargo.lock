@@ -3271,6 +3271,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxel-upscale"
+version = "0.164.2"
+dependencies = [
+ "half",
+ "pollster",
+ "wgpu",
+]
+
+[[package]]
 name = "oxel-validation"
 version = "0.164.2"
 dependencies = [

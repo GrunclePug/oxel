@@ -1,0 +1,124 @@
+// Pixel centres are half integers. Only the incoming raster is jittered.
+// The history grid stays fixed even when the input is smaller.
+@group(0) @binding(0) var scene: texture_2d<f32>;
+@group(0) @binding(1) var depth: texture_depth_2d;
+@group(0) @binding(2) var flow: texture_2d<f32>;
+@group(0) @binding(3) var mask: texture_2d<f32>;
+@group(0) @binding(4) var history: texture_2d<f32>;
+@group(0) @binding(5) var geometry: texture_2d<f32>;
+@group(0) @binding(6) var result: texture_storage_2d<rgba16float,write>;
+@group(0) @binding(7) var next: texture_storage_2d<rg32float,write>;
+// Projection offset, exposure ratio (zero at a cut), use transmittance.
+@group(0) @binding(8) var<uniform> params: vec4f;
+
+fn peak(c: vec3f) -> f32 { return max(max(c.x,c.y),c.z); }
+
+@compute @workgroup_size(8,8)
+fn resolve(@builtin(global_invocation_id) id: vec3u) {
+    let size = textureDimensions(result);
+    if any(id.xy >= size) { return; }
+    let source = textureDimensions(scene);
+    let last = vec2i(source)-1;
+    let point = vec2f(id.xy)+0.5;
+    let sample_at = point*vec2f(source)/vec2f(size)+params.xy;
+    let pixel = clamp(vec2i(floor(sample_at)),vec2i(0),last);
+    let raw = textureLoad(scene,pixel,0);
+    let z = textureLoad(depth,pixel,0);
+    let velocity = textureLoad(flow,pixel,0).xy;
+    var reactive = saturate(textureLoad(mask,pixel,0).r);
+    if params.w > 0. {
+        reactive = select(saturate(1.-raw.a),1.,raw.a>1.);
+    }
+
+    // Bound the old signal by the colours still visible around this sample.
+    // For enlargement use a tent for missing samples, favouring measurements
+    // that actually fell inside this output pixel over interpolated ones.
+    var lo = raw;
+    var hi = raw;
+    var sum = vec4f(0.);
+    var total = 0.;
+    let offset = sample_at-(vec2f(pixel)+0.5);
+    for (var y = -1; y < 2; y++) {
+        for (var x = -1; x < 2; x++) {
+            let tap = clamp(pixel+vec2i(x,y),vec2i(0),last);
+            let colour = textureLoad(scene,tap,0);
+            lo = min(lo,colour);
+            hi = max(hi,colour);
+            let tent = max(vec2f(0.),1.-abs(offset-vec2f(f32(x),f32(y))));
+            let weight = tent.x*tent.y;
+            sum += weight*colour;
+            total += weight;
+        }
+    }
+    let native = all(source==size);
+    var colour = select(sum/max(total,0.001),raw,native);
+    let confidence = select(clamp(1.15-2.*dot(offset,offset),0.1,1.),1.,native);
+    var age = confidence;
+    let before = point-velocity;
+    if params.z > 0. && all(before>=vec2f(0.)) && all(before<vec2f(size)) && reactive < 1. {
+        let pos = before-0.5;
+        let base = vec2i(floor(pos));
+        let f = fract(pos);
+        let speed = length(velocity);
+        var old = vec4f(0.);
+        var mass = 0.;
+        var support = 0.;
+        // Forward travel changes reverse depth even on the same surface.
+        // Allow more change under fast motion, with a shorter colour history.
+        let tolerance = mix(0.04,0.18,smoothstep(0.,16.,speed));
+        for (var i = 0; i < 4; i++) {
+            let corner = vec2i(i%2,i/2);
+            let tap = clamp(base+corner,vec2i(0),vec2i(size)-1);
+            let prior = textureLoad(geometry,tap,0).xy;
+            let w = select(1.-f,f,corner==vec2i(1));
+            let weight = w.x*w.y;
+            if weight>0. && prior.y!=0. {
+                let value = textureLoad(history,tap,0)*vec4f(vec3f(params.z),1.);
+                let match_z = abs(prior.x-z) <= tolerance*max(z,prior.x);
+                // When motion stops, keep matching colours but reject a
+                // departing foreground, even at the same depth.
+                let stopped = speed < 0.03 && prior.y < 0.;
+                let change = peak(abs(value.rgb-colour.rgb));
+                let close = change < 0.08*max(0.001,peak(max(value.rgb,colour.rgb)));
+                if match_z && (!stopped || close) {
+                    old += value*weight;
+                    support += weight;
+                    mass += weight*abs(prior.y);
+                }
+            }
+        }
+        if support > 0. {
+            old /= support;
+            var slack = (hi-lo)*0.05;
+            if speed < 0.03 && reactive == 0. && any(old!=clamp(old,lo,hi)) {
+                // A wire can straddle two rows and miss all nine fresh
+                // samples. Keep contrast with either side of the edge,
+                // but still clamp uniform changes in lighting immediately.
+                let here = vec2i(id.xy);
+                let end = vec2i(size)-1;
+                let up = textureLoad(history,max(here-vec2i(0,1),vec2i(0)),0);
+                let down = textureLoad(history,min(here+vec2i(0,1),end),0);
+                let left = textureLoad(history,max(here-vec2i(1,0),vec2i(0)),0);
+                let right = textureLoad(history,min(here+vec2i(1,0),end),0);
+                let centre = textureLoad(history,here,0);
+                let vertical = max(abs(centre-up),abs(centre-down));
+                let horizontal = max(abs(centre-left),abs(centre-right));
+                slack += vec4f(max(vertical.rgb,horizontal.rgb)*params.z,0.);
+            }
+            old = clamp(old,lo-slack,hi+slack);
+            let cap = mix(15.,4.,smoothstep(0.03,4.,speed));
+            let kept = min(mass,cap)*(1.-reactive);
+            age += kept;
+            colour = mix(colour,old,kept/age);
+        }
+    }
+    // Mark motion in the sign so a stopped background cannot borrow a
+    // departing foreground. A reactive pixel must not leak into the next frame.
+    // At a cut the renderer can only supply the unknown-motion sentinel.
+    // A real vector still identifies moving objects in that first picture.
+    let stationary = length(velocity)<0.03 ||
+        (params.z<=0. && any(abs(velocity)>=vec2f(size)));
+    let signed_age = select(-age,age,stationary)*(1.-reactive);
+    textureStore(result,id.xy,colour);
+    textureStore(next,id.xy,vec4f(z,signed_age,0.,0.));
+}
