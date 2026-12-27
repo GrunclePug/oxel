@@ -1249,6 +1249,7 @@ impl Cloud {
             trace.solid_air_ns = add(trace.solid_air_ns, drag);
         }
         let mut kept = 0;
+        let start = particles.len();
         for f in flown.drain(..) {
             let (mut grain, mut tag) = (self.grains[f.at], self.tags[f.at]);
             let (tick, dt) = (dt, f.dt);
@@ -1293,27 +1294,41 @@ impl Cloud {
                 blown::strew(&mut grain, f.from, origin, map);
                 landed = true;
             }
-            let position = origin.translated(grain.position);
             // One that is older than the tick has come farther than in it.
             let pace = single(scale(sub(grain.position, f.from), 1. / tick.max(dt)));
-            let seen = Particle {
-                pace,
-                ..picture(&grain, position, tag)
-            };
             if landed {
+                let position = origin.translated(grain.position);
                 if crumbs {
-                    tails.extend(Tail::of(seen));
+                    tails.extend(Tail::of(Particle {
+                        pace,
+                        ..picture(&grain, position, tag)
+                    }));
                 } else if map.read(position.cell, |c| {
                     c.env.snow_depth <= 0. && c.env.water.depth <= 0.01
                 }) {
-                    laid.push(Laid::new(seen));
+                    laid.push(Laid::new(Particle {
+                        pace,
+                        ..picture(&grain, position, tag)
+                    }));
                 }
                 continue;
             }
-            particles.push(seen);
+            particles.push(Particle {
+                pace,
+                ..Default::default()
+            });
             (self.grains[kept], self.tags[kept], self.meta[kept]) = (grain, tag, self.meta[f.at]);
             kept += 1;
         }
+        // A landing has to see earlier landings. The pieces still in
+        // flight need only their own final state to draw their paths.
+        crate::workers::each(&mut particles[start..], BATCH, |i, seen| {
+            let g = &self.grains[i];
+            *seen = Particle {
+                pace: seen.pace,
+                ..picture(g, origin.translated(g.position), self.tags[i])
+            };
+        });
         self.grains.truncate(kept);
         self.tags.truncate(kept);
         self.meta.truncate(kept);
