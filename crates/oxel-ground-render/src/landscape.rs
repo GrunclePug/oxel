@@ -10,6 +10,7 @@ use wgpu::{Texture, TextureFormat};
 pub struct Landscape {
     pub gpu: Gpu,
     pub renderer: Renderer,
+    /// Ground mesh radius in metres, measured from the camera target.
     pub radius: f64,
     pub detail: u8,
     /// Match the seconds of sky per simulated second passed to [Domain::set_sky].
@@ -27,6 +28,7 @@ impl Landscape {
         gpu: Gpu,
         size: [u32; 2],
         format: TextureFormat,
+        radius: f64,
         actors: &mut dyn Actors,
     ) -> Result<Self> {
         let renderer = Renderer::new(&gpu, size, format, Style::natural(), Sun::default(), None)?;
@@ -38,7 +40,7 @@ impl Landscape {
             mesh: Mesh::default(),
             foam: Vec::new(),
             swell: Default::default(),
-            radius: 1200.,
+            radius,
             detail: 2,
             sky_pace: 1.,
             settings: Settings::default(),

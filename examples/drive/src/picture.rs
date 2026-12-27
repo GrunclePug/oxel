@@ -57,7 +57,7 @@ impl Picture {
                 (block([0.36, 0.08, 0.4]), [0.; 3], dark),
             ],
         );
-        let view = Landscape::new(gpu, size, format, &mut solids)?;
+        let view = Landscape::new(gpu, size, format, 1200., &mut solids)?;
         Ok(Self {
             view,
             solids,
