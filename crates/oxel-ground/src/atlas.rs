@@ -1396,14 +1396,13 @@ impl Atlas {
         }
         if let Some(&k) = self.ids.get(&self.driver) {
             let t = &self.patches[k];
-            if t.pool.is_some() {
-                let depth =
-                    t.data.iter().map(|c| c.env.water.depth).sum::<f64>() / t.data.len() as f64;
-                if depth > crate::dynamics::FILM
-                    && elapsed * (gravity * depth).sqrt() < 2. * REACH as f64 * TILE
-                {
-                    return;
-                }
+            // The surface need not have started level. A falling pile
+            // sends a ring through the same water as a passing wheel.
+            let depth = t.data.iter().map(|c| c.env.water.depth).sum::<f64>() / t.data.len() as f64;
+            if depth > crate::dynamics::FILM
+                && elapsed * (gravity * depth).sqrt() < 2. * REACH as f64 * TILE
+            {
+                return;
             }
         }
         self.travelling = None;

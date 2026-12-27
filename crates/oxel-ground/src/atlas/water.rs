@@ -283,6 +283,31 @@ mod tests {
     }
 
     #[test]
+    fn a_ring_from_an_uneven_surface_keeps_its_cells_until_it_passes() {
+        use crate::{Location, site::Site};
+        use std::sync::Arc;
+        let mound = |[x, z]: [f64; 2]| crate::Column {
+            water_level: Some(if x.hypot(z) < TILE { 0.5 } else { 0.25 }),
+            ..Default::default()
+        };
+        let mut map = Atlas::new(Site::new(Arc::new(mound)));
+        map.activate_around(Location::ZERO);
+        let driver = &map.patches[map.ids[&map.driver]];
+        assert!(driver.pool.is_none());
+        let k = map.ids[&[2, 0]];
+        map.patches[k].touch(1);
+        map.now = 2. * map.water.turn_s;
+        map.pass_wake(1.);
+        map.activate_around(Location::ZERO);
+        assert_eq!(map.patches[k].level, 0);
+        // Even at the shallowest depth the ring has now had time to return.
+        map.now = 2. * super::super::REACH as f64 * TILE / 0.25_f64.sqrt();
+        map.pass_wake(1.);
+        map.activate_around(Location::ZERO);
+        assert!(map.patches[k].level > 0);
+    }
+
+    #[test]
     fn a_new_load_at_the_rim_promotes_its_receiver() {
         use crate::{Location, site::Site};
         use std::sync::Arc;
