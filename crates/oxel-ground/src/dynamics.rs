@@ -577,8 +577,14 @@ pub(crate) struct Trail {
 }
 
 impl Trail {
-    fn observe(&mut self, quiet: bool, dt: f64, turn: f64) {
-        if quiet {
+    fn observe(&mut self, quiet: bool, crest: bool, dt: f64, turn: f64) {
+        if quiet && crest {
+            // A short crest in otherwise quiet water still needs to
+            // pass. Its opposite extremum is at most one turn away.
+            // Keep at most the preceding quiet half of the swing.
+            self.elapsed = self.elapsed.min(turn);
+            self.free = false;
+        } else if quiet {
             self.elapsed += dt;
             self.free |= self.elapsed >= 2. * turn;
         } else {
@@ -673,6 +679,37 @@ fn tilt(t: &Patch, inside: impl Fn(&Patch, usize) -> bool) -> (f64, f64, f64) {
 #[cfg(test)]
 mod wave_tests {
     use super::{GRAVITY, carries_wave};
+    #[test]
+    fn an_isolated_crest_needs_its_opposite_turn() {
+        let mut wake = super::Trail::default();
+        let turn = 3.;
+        let tick = 0.25;
+        for _ in 0..24 {
+            wake.observe(true, false, tick, turn);
+        }
+        assert!(wake.free);
+        // A crest at the edge of a quiet tile must wake it immediately.
+        // Repeated peaks less than half a swing apart keep it running.
+        for _ in 0..2 {
+            wake.observe(true, true, tick, turn);
+            assert!(!wake.free);
+            for _ in 0..11 {
+                wake.observe(true, false, tick, turn);
+                assert!(!wake.free);
+            }
+        }
+        wake.observe(true, false, tick, turn);
+        assert!(wake.free);
+        // A disturbance across the tile still needs a full swing.
+        wake.observe(false, true, tick, turn);
+        for _ in 0..23 {
+            wake.observe(true, false, tick, turn);
+            assert!(!wake.free);
+        }
+        wake.observe(true, false, tick, turn);
+        assert!(wake.free);
+    }
+
     #[test]
     fn a_pool_rests_once_its_waves_are_too_low_to_see() {
         for depth in [0.1_f64, 0.5, 3.] {
@@ -1262,6 +1299,7 @@ impl Dynamics {
             // The free surface carries potential energy proportional
             // to the integral of squared elevation. A single cell at
             // a wheel may crest higher than the surrounding open water.
+            let mut crest = false;
             let mut relief = 0.;
             let mut open = 0;
             let mut seeps = false;
@@ -1384,7 +1422,8 @@ impl Dynamics {
                         open += 1;
                         // Even a local crest must be below the amplitude
                         // of a full swing, from trough to peak.
-                        quiet &= w.depth > FILM && dh.abs() <= 2. * FELT[0];
+                        quiet &= w.depth > FILM;
+                        crest |= dh.abs() > 2. * FELT[0];
                     }
                 }
                 hurried |= hurries(c, u, dx);
@@ -1438,9 +1477,9 @@ impl Dynamics {
             // A pool enters quiet water on RMS amplitude. Leave it on
             // the peak limit above, so a wave crossing a tile boundary
             // cannot chatter between the two solvers at the RMS limit.
-            quiet &=
-                open > 0 && (tile.pace.trail.free || relief <= f64::from(open) * FELT[0].powi(2));
-            tile.pace.trail.observe(quiet, dt, water.turn_s);
+            quiet &= open > 0
+                && (tile.pace.trail.free && !crest || relief <= f64::from(open) * FELT[0].powi(2));
+            tile.pace.trail.observe(quiet, crest, dt, water.turn_s);
             if tile.pace.trail.free {
                 signal = 0.;
             }
