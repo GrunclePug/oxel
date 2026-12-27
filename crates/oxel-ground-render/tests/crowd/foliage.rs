@@ -140,6 +140,107 @@ fn pine_needles_do_not_sparkle_against_the_sky() {
     assert_eq!(excess, [[0; 3]; 2]);
 }
 
+/// Isolate the error that changes over time from the movement itself.
+/// A row of the same seven sheets passes a side window at 4 m/s. The
+/// narrow field is a crop of the view, keeping distant sheets measurable.
+#[test]
+#[ignore = "60 reference frames at 256 shading positions each, per range"]
+fn pine_drive() {
+    let mut stage = pine(true);
+    let out = std::env::var_os("OXEL_PINE_FILM").map(std::path::PathBuf::from);
+    for metres in [10, 50, 200, 1000] {
+        let range = f64::from(metres);
+        let frame = |tick: i32| {
+            let time = f64::from(tick) / 60.;
+            let mut camera = lens(range);
+            camera.fly(4. * (time - 0.5), 0., 0.);
+            camera.fov = if metres == 10 { 0.4 } else { 0.12 };
+            (camera, time)
+        };
+        let truth: Vec<_> = (0..60)
+            .map(|tick| {
+                let (camera, time) = frame(tick);
+                reference(&mut stage, camera, 16, time + 1.)
+            })
+            .collect();
+        let save = |name: &str, tick: usize, image: &RgbaImage| {
+            if let Some(out) = &out {
+                image
+                    .save(out.join(format!("{metres}-{name}-{tick:02}.png")))
+                    .expect("save frame");
+            }
+        };
+        for (tick, image) in truth.iter().enumerate() {
+            save("reference", tick, image);
+        }
+        for mode in [Upscale::Off, Upscale::Calm] {
+            let mut error = 0.;
+            let mut flicker = 0.;
+            let mut light = [0.; 2];
+            let mut area = [0.; 2];
+            let mut count = 0;
+            let mut pairs = 0;
+            let mut last = vec![0.; (VIEW[0] * VIEW[1]) as usize];
+            for tick in -16..60 {
+                let (camera, time) = frame(tick);
+                let image = stage
+                    .frame(
+                        camera,
+                        VIEW,
+                        Settings {
+                            time: time + 1.,
+                            cut: tick == -16,
+                            ..settings(mode)
+                        },
+                    )
+                    .0;
+                if tick < 0 {
+                    continue;
+                }
+                let tick = tick as usize;
+                save(&format!("{mode:?}"), tick, &image);
+                let target = &truth[tick];
+                let sky = 255.;
+                for (i, (got, want)) in image.pixels().zip(target.pixels()).enumerate() {
+                    let diff = f64::from(got[1]) - f64::from(want[1]);
+                    for (j, p) in [want, got].iter().enumerate() {
+                        area[j] += sky - f64::from(p[0]);
+                        light[j] += sky - f64::from(p[1]);
+                    }
+                    let y = (i as u32 / VIEW[0]).abs_diff(VIEW[1] / 2);
+                    if f64::from(y)
+                        <= 2.
+                            + 3. * f64::from(VIEW[1])
+                                / (range * if metres == 10 { 0.4 } else { 0.12 })
+                    {
+                        count += 1;
+                        error += diff.abs();
+                        if tick > 0 {
+                            flicker += (diff - last[i]).abs();
+                            pairs += 1;
+                        }
+                    }
+                    last[i] = diff;
+                }
+            }
+            assert!(area[0] > 0. && light[0] > 0. && pairs > 0);
+            for ratio in [area[1] / area[0], light[1] / light[0]] {
+                assert!(
+                    (0.9..=1.1).contains(&ratio),
+                    "{metres} m {mode:?} ratio {ratio}"
+                );
+            }
+            eprintln!(
+                "{metres} m {mode:?} error {:.3} flicker {:.3} coverage {:.4} light deficit {:.4}",
+                error / f64::from(count),
+                flicker / f64::from(pairs),
+                area[1] / area[0],
+                light[1] / light[0]
+            );
+        }
+    }
+}
+
 /// A crown beyond the pine must not paint over it just because its shape
 /// was registered later. A half-red sheet in front transmits half the green.
 #[test]
