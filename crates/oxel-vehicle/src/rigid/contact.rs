@@ -471,6 +471,11 @@ impl<const W: usize> Patch<W> {
                 w.normal = hit.n;
                 w.point = hit.point;
                 w.slip = slip;
+                w.patch_speed = PatchSpeed {
+                    hub,
+                    slip: slip_speed,
+                    lateral: side,
+                };
                 w.sinkage = sinkage;
                 w.length = length;
                 w.width = self.tyre.width;
@@ -643,6 +648,7 @@ impl<const W: usize> Contacts<W> {
             w.tractive_force = 0.;
             w.lateral_force = 0.;
             w.slip = 0.;
+            w.patch_speed = PatchSpeed::default();
             w.sinkage = 0.;
             w.length = 0.;
             w.pressure = 0.;

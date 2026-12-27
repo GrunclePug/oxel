@@ -14,6 +14,8 @@ mod hull;
 pub use hull::{HULL_BOXES, ROOFS, pieces};
 mod planing;
 pub use planing::{SLIDE, planing};
+mod telemetry;
+pub use telemetry::{PatchSpeed, Telemetry, WheelReading};
 mod power;
 pub use power::Power;
 mod rider;
@@ -175,6 +177,7 @@ pub struct Wheel {
     pub deflection: f64,
     pub normal_load: f64,
     pub slip: f64,
+    pub patch_speed: PatchSpeed,
     pub coating_kg: f64,
     pub cargo: Cargo,
     pub coverage: f64,
@@ -215,6 +218,7 @@ impl Wheel {
             deflection: 0.,
             normal_load: 0.,
             slip: 0.,
+            patch_speed: PatchSpeed::default(),
             coating_kg: 0.,
             cargo: Cargo::default(),
             coverage: 0.,

@@ -873,6 +873,10 @@ impl Domain {
     pub fn power(&self) -> &oxel_vehicle::rigid::Power {
         &self.truck.power
     }
+    /// Engine, gearbox and tyres of the pickup after the last tick.
+    pub fn vehicle_telemetry(&self) -> oxel_vehicle::rigid::Telemetry {
+        self.truck.telemetry()
+    }
     /// Rigid assembly including suspension, wheels and current wheel loads.
     /// World linear momentum (N s) and angular momentum (N m s) about
     /// the instantaneous system centre of mass. No chart offset is applied.
