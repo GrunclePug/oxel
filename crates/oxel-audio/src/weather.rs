@@ -94,3 +94,35 @@ impl Ear {
         wind + drop + 0.4 * self.rain.sqrt() * hiss
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wind_grows_with_speed_and_rain_rings_where_it_lands() {
+        let energy = |wind, rain, roof, water| {
+            let mut air = Air::default();
+            air.tune(Weather {
+                wind,
+                rain,
+                roof,
+                water,
+            });
+            (0..SAMPLE_RATE)
+                .map(|_| {
+                    let [a, b] = air.sample();
+                    a * a + b * b
+                })
+                .sum::<f32>()
+        };
+        assert_eq!(energy(f32::NAN, f32::NAN, false, false), 0.);
+        let breeze = energy(5., 0., false, false);
+        assert!(breeze > 0. && energy(20., 0., false, false) > 4. * breeze);
+        let soil = energy(0., 0.01, false, false);
+        let lake = energy(0., 0.01, false, true);
+        let roof = energy(0., 0.01, true, true);
+        assert!(soil > 0. && lake > 0. && roof > soil.max(lake));
+        assert!((soil - lake).abs() > 0.01 * soil);
+    }
+}
