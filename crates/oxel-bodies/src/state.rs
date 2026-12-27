@@ -176,11 +176,41 @@ fn capture(bodies: &Bodies, world: &Domain, slot: Slot) -> io::Result<Loose> {
         .entries
         .get(slot)
         .ok_or_else(|| invalid("missing body"))?;
-    if e.led.is_some()
+    // Exhaustive on purpose. A new field must enter Loose, be rejected
+    // here, or be rebuilt by Entry::new / install on the receiving side.
+    let Entry {
+        solid,
+        foot,
+        given,
+        led,
+        fall,
+        over,
+        swim,
+        drags,
+        stands,
+        dig,
+        pit,
+        plate,
+        ploughs,
+        frail,
+        lain,
+        slept,
+        // Derived from the solid.
+        com: _,
+        weight: _,
+        round: _,
+        drag: _,
+        bases: _,
+        cuts: _,
+        // Reassigned from the group's ordered solver handles.
+        bubble: _,
+        handle: _,
+    } = e;
+    if led.is_some()
         || yard.held(slot)
-        || e.ploughs
+        || *ploughs
         || yard.ties.iter().any(|(_, tie)| tie.ends.contains(&slot))
-        || e.frail.as_ref().is_some_and(|f| f.root.is_some())
+        || frail.as_ref().is_some_and(|f| f.root.is_some())
     {
         return Err(invalid("expected a free body"));
     }
@@ -189,12 +219,12 @@ fn capture(bodies: &Bodies, world: &Domain, slot: Slot) -> io::Result<Loose> {
             .state(world, slot)
             .ok_or_else(|| invalid("missing pose"))?,
         asleep: yard.rests(slot),
-        dig: e.dig.clone(),
-        pit: e.pit,
-        plate: e.plate,
+        dig: dig.clone(),
+        pit: *pit,
+        plate: *plate,
         solver: None,
-        solid: e.solid.clone(),
-        frail: e.frail.as_ref().map(|f| {
+        solid: solid.clone(),
+        frail: frail.as_ref().map(|f| {
             Box::new(Frail {
                 rod: f.rod.clone(),
                 felt: f.felt,
@@ -202,15 +232,15 @@ fn capture(bodies: &Bodies, world: &Domain, slot: Slot) -> io::Result<Loose> {
                 buried: f.buried,
             })
         }),
-        foot: e.foot.clone(),
-        given: e.given,
-        fall: e.fall,
-        over: e.over,
-        swim: e.swim.clone(),
-        drags: e.drags,
-        stands: e.stands,
-        lain: e.lain,
-        slept_for: e.slept.map(|since| world.graph().now().0 - since.0),
+        foot: foot.clone(),
+        given: *given,
+        fall: *fall,
+        over: *over,
+        swim: swim.clone(),
+        drags: *drags,
+        stands: *stands,
+        lain: *lain,
+        slept_for: slept.map(|since| world.graph().now().0 - since.0),
     };
     loose.check()?;
     Ok(loose)
