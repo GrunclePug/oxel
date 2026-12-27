@@ -175,7 +175,11 @@ fn build() -> Build {
             walks: [4., 14.],
             slips: 0.3,
         },
-        aids: Aids::default(),
+        aids: Aids {
+            limits_spin: true,
+            corrects: 0.,
+            ..Aids::default()
+        },
         gears: Arc::new(Gears {
             ratios: vec![3.78, 2.06, 1.26, 0.85],
             reverse: 3.28,

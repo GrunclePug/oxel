@@ -460,6 +460,14 @@ params! {
         pub corner: f64 = 5., "traction control allows" [0.0..=50., "rad/s", 0.5];
         /// The most of the brake that traction control uses.
         pub share: f64 = 0.5, "traction control brakes" [0.0..=1., unit::PERCENT, 0.05];
+        /// Reduce drive on loose ground even when both sides spin together.
+        pub limits_spin: bool = false, "loose ground traction control";
+        /// Tolerated excess tread speed when pulling away, then as a fraction of speed.
+        pub launch: f64 = 0.7, "launch slip" [0.05..=5., "m/s", 0.05];
+        /// Tolerated slip once rolling.
+        pub overspeed: f64 = 0.3, "drive slip" [0.05..=1., unit::PERCENT, 0.01];
+        /// Share of sideslip the driver steers into while running straight.
+        pub corrects: f64 = 0.8, "countersteer on loose ground" [0.0..=1., unit::PERCENT, 0.05];
         /// Until the brakes take hold all the way, and let go.
         pub bites: f64 = 0.15, "brake delay" [0.0..=2., "s", 0.05];
         /// Up to this speed it takes a gear against the way that it rolls. Above it the pedal
@@ -564,6 +572,9 @@ impl Build {
         let Aids { ploughs, walks, .. } = self.aids;
         if !(ploughs > 0. && rises(walks)) {
             return Err("the anti-lock valve has a depth and two speeds");
+        }
+        if !(self.aids.launch > 0. && self.aids.overspeed > 0.) {
+            return Err("traction control needs positive launch and rolling slip");
         }
         let Gears {
             ratios, coupling, ..

@@ -159,7 +159,11 @@ fn build() -> Build {
             // Its driver lets it slide.
             slips: 0.35,
         },
-        aids: Aids::default(),
+        aids: Aids {
+            limits_spin: true,
+            launch: 1.4,
+            ..Aids::default()
+        },
         gears: Arc::new(Gears {
             ratios: vec![2.92, 2.2, 1.74, 1.43, 1.22, 1.07],
             reverse: 2.9,

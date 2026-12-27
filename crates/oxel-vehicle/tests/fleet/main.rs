@@ -605,3 +605,34 @@ fn a_stronger_engine_pulls_harder_and_less_grip_brakes_later() {
     let [_, slides] = on("grip/road", 0.45);
     assert!(slides > 1.6 * stops, "{slides} beside {stops}");
 }
+
+#[test]
+fn traction_control_catches_two_wheels_spinning_together() {
+    let launch = |enabled| {
+        let mut build = fleet::rally();
+        Arc::make_mut(&mut build).aids.limits_spin = enabled;
+        let mut g = Plain {
+            material: 5,
+            ..Plain::default()
+        };
+        let mut v = stands(&build, &g);
+        drive(
+            &mut v,
+            &mut g,
+            TICK,
+            2.,
+            Controls {
+                throttle: 1.,
+                ..Controls::default()
+            },
+        );
+        let slip = v.wheels.iter().map(|w| w.patch_speed.slip).sum::<f64>() / 4.;
+        (ahead(&v), slip)
+    };
+    let (speed, slip) = launch(true);
+    let (_, free) = launch(false);
+    assert!(
+        speed > 2. && slip < 0.5 * free,
+        "{speed} m/s, slip {slip} vs {free}"
+    );
+}

@@ -240,6 +240,9 @@ impl Vehicle {
             let hands = self.drives(controls);
             let hands = match &build.rider {
                 Some(rider) => self.rides(rider, hands, ground, h),
+                None if build.aids.limits_spin && hands.controls.throttle != 0. => {
+                    self.limit_spin(hands, driven())
+                }
                 None => hands,
             };
             let bites = h / build.aids.bites.max(h);
@@ -258,6 +261,43 @@ impl Vehicle {
             self.power.step(hands.controls, around, h);
             self.substep::<W>(h, hands, &build, ground);
         }
+    }
+    // Braking the faster half-shaft cannot catch two wheels spinning together.
+    // Judge excess tread speed at each loaded patch, allowing for cornering.
+    fn limit_spin(&self, mut hands: Hands, driven: impl Iterator<Item = usize>) -> Hands {
+        let aids = self.build.aids;
+        let direction = hands.controls.throttle.signum();
+        let mut load = 0.;
+        let mut excess = 0.;
+        let mut torque = 0.;
+        for i in driven {
+            let w = &self.wheels[i];
+            if !w.grounded || w.material == 0 {
+                continue;
+            }
+            let radius = w.mount.tyre.radius - w.deflection;
+            let road = w.patch_speed.hub;
+            let slip = direction * w.patch_speed.slip;
+            let target = aids.launch.max(road.abs() * aids.overspeed);
+            excess += w.normal_load * (slip / target).max(0.);
+            load += w.normal_load;
+            torque += w.normal_load * radius;
+        }
+        if load > 0. && direction > 0. {
+            // As the tail breaks away, steer back into the slide. Fade out when the
+            // driver is already asking for lock or when the vehicle is barely rolling.
+            let ahead = dot(self.velocity, self.forward());
+            let slide = dot(self.velocity, rotate(self.orientation, X));
+            let straight = (1. - hands.controls.steer.abs()).max(0.);
+            let lock = self.build.steering.lock;
+            let turn = slide.atan2(ahead.max(aids.walks[0]));
+            hands.angle = (hands.angle + straight * aids.corrects * turn).clamp(-lock, lock);
+        }
+        if excess > load {
+            hands.eases = (2. - excess / load).max(0.);
+            hands.bears = torque * hands.eases;
+        }
+        hands
     }
     /// Whether water stands where the engine draws its air.
     fn drowns(&self, ground: &impl Road) -> bool {
