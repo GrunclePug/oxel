@@ -88,20 +88,21 @@ impl Gravel {
         // A patch of loose stones gives several sharp breaks in succession.
         // Correlate the bands over the passage of the patch and over the
         // longer variations in compaction along the road.
-        self.cluster += 0.002 * (noise(seed) - self.cluster);
+        let pace = (road.speed.max(road.slip) / 15.).clamp(0.55, 1.7);
+        self.cluster += 0.003 * pace * (noise(seed) - self.cluster);
         self.drift += 0.0003 * (noise(seed) - self.drift);
-        let crunch = (1. + 14. * self.cluster + 27. * self.drift).clamp(0.15, 2.6);
+        let crunch = (1. + 19. * self.cluster + 54. * self.drift).clamp(0.19, 1.85);
 
         // Low, broad response of the casing to changes in ground height.
         self.tread += 0.024 * (noise(seed) - self.tread);
         self.casing += 0.017 * (self.tread - self.casing);
         self.bottom += 0.005 * (self.casing - self.bottom);
-        let body = (self.casing - self.bottom) * (0.48 + 0.52 * crunch) * (1. + 0.22 * skid);
+        let body = (self.casing - self.bottom) * (0.29 + 0.71 * crunch) * (1. + 0.22 * skid);
 
         // Shorter stone-on-stone path through the shoulder. Sliding frees
         // more fines and water softens their edges.
-        self.grit += 0.09 * (strike - self.grit);
-        self.shoulder += 0.04 * (self.grit - self.shoulder);
+        self.grit += 0.29 * (strike - self.grit);
+        self.shoulder += 0.155 * (self.grit - self.shoulder);
         let sharp = self.grit - self.shoulder;
         // The fragments continue to drag after each blow. Sum the energy
         // of their independent scratches with a 17 ms release.
@@ -109,13 +110,14 @@ impl Gravel {
         if self.fines < 1e-12 {
             self.fines = 0.;
         }
-        self.scratch += 0.3 * (noise(seed) - self.scratch);
+        self.scratch += 0.65 * (noise(seed) - self.scratch);
         // Small fragments escape in separate clusters. Their treble
         // persists across gaps in the larger stone impacts.
-        self.scatter += 0.0005 * (noise(seed) - self.scatter);
-        let fragments = (0.43 + 26. * self.scatter).clamp(0.06, 1.4);
+        self.scatter += 0.0015 * pace * (noise(seed) - self.scatter);
+        let fragments = (0.34 + 29. * self.scatter).clamp(0.04, 1.1);
         let drag = self.scratch * self.fines.sqrt() * (fragments + 1.1 * skid);
-        let scrape = sharp * crunch * (1. + 0.72 * skid) + drag;
-        1.44 * body + 0.47 * (1. - 0.55 * road.wetness) * scrape / (rate + 0.02).sqrt()
+        // The fines can still scrape while a larger patch unloads.
+        let scrape = sharp * (1. + 0.72 * skid) * crunch + drag * (0.33 + 0.67 * crunch);
+        0.59 * body + 0.58 * (1. - 0.55 * road.wetness) * scrape / (rate + 0.02).sqrt()
     }
 }

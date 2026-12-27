@@ -273,6 +273,31 @@ mod tests {
     }
 
     #[test]
+    fn rolling_gravel_leaves_room_for_the_engine() {
+        let mut tyres = Tyres::new(0xf109_0d41);
+        tyres.tune(rolling(15.));
+        let mut low = 0.;
+        let mut bass = 0.;
+        let mut total = 0.;
+        let mut edge = 0.;
+        let mut last = 0.;
+        for _ in 0..48_000 {
+            let s = tyres.sample();
+            low += 0.032 * (s - low); // 250 Hz
+            bass += low * low;
+            total += s * s;
+            edge += (s - last) * (s - last);
+            last = s;
+        }
+        println!(
+            "low fraction {}, first difference {}",
+            bass / total,
+            edge / total
+        );
+        assert!(bass < 0.32 * total && edge > 0.055 * total);
+    }
+
+    #[test]
     fn gravel_contacts_follow_distance_and_grading() {
         for speed in [5., 15., 25.] {
             let mut tyres = Tyres::new(86);
