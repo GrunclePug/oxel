@@ -42,6 +42,9 @@ impl Along {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Sight {
     cut: f64,
+    /// Over-the-shoulder offset of the orbit target when an obstacle presses against the
+    /// subject's own skin, m.
+    shift: [f64; 3],
     /// How far they wanted it the last time, m, and how near it could come.
     was: f64,
     least: f64,
@@ -50,6 +53,7 @@ impl Sight {
     /// The view as it is shown.
     pub fn seen(&self, camera: &Orbit) -> Orbit {
         Orbit {
+            target: camera.target.translated(self.shift),
             range: camera.range - self.cut,
             ..camera.clone()
         }
@@ -75,30 +79,284 @@ impl Sight {
         }
         let way = DVec3::from_array(camera.eye().relative_to(camera.target));
         let range = way.length();
-        let line = Line {
+        let way = way / range.max(1e-9);
+        let own_moved: Vec<Obstacle> = all
+            .iter()
+            .filter(|o| o.own)
+            .map(|o| along.moves(o))
+            .collect();
+        let own_line = Line {
             from: camera.target,
-            way: way / range.max(1e-9),
+            way,
             range,
         };
-        let others = all.iter().filter(|o| !o.own);
-        let free = others.fold(range, |free, o| free.min(line.enters(o, like, free)));
-        // Never into the craft itself, however near something stands.
-        let own = all.iter().filter(|o| o.own);
-        let skin = own.map(|o| line.leaves(&along.moves(o))).reduce(f64::max);
+        let skin = own_moved
+            .iter()
+            .map(|o| own_line.leaves(o))
+            .reduce(f64::max);
         let least = skin.map_or(0., |skin| skin + like.room);
-        let free = free.max(least);
+        let skin = skin.unwrap_or(0.);
+        let reach = range.max(least);
+        let line = Line {
+            from: camera.target,
+            way,
+            range: reach,
+        };
+        let free = all
+            .iter()
+            .filter(|o| !o.own)
+            .fold(reach, |free, o| free.min(line.march(o, like, free, true)));
+        let raw_hit = all
+            .iter()
+            .filter(|o| !o.own)
+            .fold(reach, |free, o| free.min(line.march(o, like, free, false)));
 
-        let wants = range - free;
+        let margin = 1e-2;
+        let min_sep = 1e-3;
+        let has_own = !own_moved.is_empty();
+        let ext_pad = (0.25 * like.room).max(margin);
+        let own_pad = if has_own { 0.5 * like.room } else { 0. };
+        let eye_at = |shift: DVec3, r: f64| camera.target.translated((shift + way * r).to_array());
+        let clear_eye = |p: Location, ext: f64, own: f64| {
+            min_clearance(p, all, like) >= ext && (!has_own || own_clearance(p, &own_moved) >= own)
+        };
+        let (want_range, want_shift, hit_limit, pad_used) = if !has_own
+            && min_clearance(eye_at(DVec3::ZERO, free.max(min_sep)), all, like) >= margin
+        {
+            (free.max(min_sep), DVec3::ZERO, raw_hit, (margin, 0.))
+        } else if has_own
+            && free >= least.max(min_sep)
+            && min_clearance(eye_at(DVec3::ZERO, free), all, like) >= ext_pad
+        {
+            (free, DVec3::ZERO, raw_hit, (ext_pad, own_pad))
+        } else {
+            let (full, fallback) = escape_shift(
+                camera.target,
+                way,
+                (range.max(min_sep), least.min(range).max(min_sep)),
+                all,
+                &own_moved,
+                like,
+                (ext_pad, own_pad),
+            );
+            if let Some((r, shift, limit)) = full {
+                (r, shift, limit, (ext_pad, own_pad))
+            } else if has_own && raw_hit > skin + 2. * margin && {
+                let r = (0.5 * (skin + raw_hit)).max(min_sep);
+                clear_eye(eye_at(DVec3::ZERO, r), margin, margin)
+            } {
+                (
+                    (0.5 * (skin + raw_hit)).max(min_sep),
+                    DVec3::ZERO,
+                    raw_hit,
+                    (margin, margin),
+                )
+            } else {
+                let (r, shift, limit) = fallback;
+                (r.max(min_sep), shift, limit, (margin, margin))
+            }
+        };
+
+        let wants = range - want_range;
         let nearer = wants > self.cut;
         let rate = if nearer { like.nears } else { like.backs };
         self.cut += (wants - self.cut) * (1. - (-rate * dt).exp());
         if nearer && !gliding {
-            // Half of the room is for being late, and none of what is behind it.
-            self.cut = self.cut.max(wants - 0.5 * like.room);
+            // Half of the room is for being late, and none of what is behind the obstacle.
+            let slack = (hit_limit - want_range - pad_used.0).clamp(0., 0.5 * like.room);
+            self.cut = self.cut.max(wants - slack);
         }
-        self.cut = self.cut.min(range - least);
+        let cur_shift = DVec3::from_array(self.shift);
+        let shift_rate = if want_shift.length_squared() > cur_shift.length_squared() {
+            like.nears
+        } else {
+            like.backs
+        };
+        let next_shift = cur_shift + (want_shift - cur_shift) * (1. - (-shift_rate * dt).exp());
+        self.shift = next_shift.to_array();
+        self.cut = self.cut.min(range - want_range.min(least).max(min_sep));
+
+        // Never leave the eye inside a closed obstacle or the subject's own shell, and keep
+        // positive eye-to-focus separation so the view matrix stays well-conditioned.
+        if !gliding {
+            let cur_r = (range - self.cut).max(min_sep);
+            self.cut = range - cur_r;
+            if !clear_eye(
+                eye_at(DVec3::from_array(self.shift), cur_r),
+                pad_used.0,
+                pad_used.1,
+            ) {
+                self.shift = want_shift.to_array();
+                self.cut = range - want_range.max(min_sep);
+                let safe_r = (range - self.cut).max(min_sep);
+                let step_y = (0.5 * like.room).max(0.15);
+                for _ in 0..64 {
+                    let eye = eye_at(DVec3::from_array(self.shift), safe_r);
+                    if clear_eye(eye, pad_used.0, pad_used.1) {
+                        break;
+                    }
+                    self.shift[1] += step_y;
+                }
+            }
+        }
         (self.was, self.least) = (range, least);
     }
+}
+
+/// Signed distance from `p` to the union of all pieces of `o`, negative inside.
+fn signed_distance(p: Location, o: &Obstacle) -> f64 {
+    let back = DQuat::from_array(o.turn).inverse();
+    let local = back * DVec3::from_array(p.relative_to(o.at));
+    o.pieces
+        .iter()
+        .map(|piece| {
+            let q = DQuat::from_array(piece.turn).inverse() * (local - DVec3::from_array(piece.at));
+            away(&piece.shape, q)
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// Minimum signed distance from `p` to any non-slim external obstacle.
+fn min_clearance(p: Location, all: &[Obstacle], like: &Clear) -> f64 {
+    all.iter()
+        .filter(|o| !o.own && obstacle_slim(o) >= like.slim)
+        .map(|o| signed_distance(p, o))
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// Minimum signed distance from `p` to the subject's own pieces.
+fn own_clearance(p: Location, own: &[Obstacle]) -> f64 {
+    own.iter()
+        .map(|o| signed_distance(p, o))
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// Shifted camera placement `(range, target_shift, raw_hit_limit)`.
+type Shift = (f64, DVec3, f64);
+
+/// Find the smallest over-the-shoulder or outward target shift that keeps the eye strictly
+/// outside every closed external obstacle and outside the subject's own coat/body.
+/// Returns `(full_view, fallback)` where `full_view` achieves at least `min_range`.
+fn escape_shift(
+    target: Location,
+    way: DVec3,
+    (range, min_range): (f64, f64),
+    all: &[Obstacle],
+    own_moved: &[Obstacle],
+    like: &Clear,
+    (ext_pad, own_pad): (f64, f64),
+) -> (Option<Shift>, Shift) {
+    let min_sep = 0.05;
+    let margin = 1e-2;
+    let right = DVec3::Y.cross(way).normalize_or(DVec3::X);
+    let step = 1e-2;
+    let grad = |axis: DVec3| {
+        min_clearance(target.translated((axis * step).to_array()), all, like)
+            - min_clearance(target.translated((-axis * step).to_array()), all, like)
+    };
+    let away_dir =
+        DVec3::new(grad(DVec3::X), grad(DVec3::Y).max(0.), grad(DVec3::Z)).normalize_or(DVec3::Y);
+    let horiz_away = DVec3::new(away_dir.x, 0., away_dir.z).normalize_or(right);
+    let dirs = [
+        DVec3::Y,
+        (right + DVec3::Y * 0.5).normalize(),
+        (-right + DVec3::Y * 0.5).normalize(),
+        (horiz_away + DVec3::Y * 0.5).normalize(),
+        away_dir,
+        horiz_away,
+    ];
+    // When an own subject is pressed against a shell, prefer an uncrowded view over the
+    // roof/shoulder instead of stopping early in a tight pocket against the subject's coat.
+    let wide_goal = if own_moved.is_empty() {
+        min_range
+    } else {
+        (0.65 * range).max(min_range).min(range)
+    };
+    let step_dist = (0.5 * like.room).max(0.15);
+    let mut near_full: Option<Shift> = None;
+    let mut fallback: Option<Shift> = None;
+    for k in 1..=14 {
+        let dist = f64::from(k) * step_dist;
+        let mut best_wide: Option<Shift> = None;
+        for dir in dirs {
+            let cand = dir * dist;
+            let t_pos = target.translated(cand.to_array());
+            if min_clearance(t_pos, all, like) < ext_pad {
+                continue;
+            }
+            let s_line = Line {
+                from: t_pos,
+                way,
+                range,
+            };
+            let s_free = all
+                .iter()
+                .filter(|o| !o.own)
+                .fold(range, |f, o| f.min(s_line.march(o, like, f, true)));
+            let s_hit = all
+                .iter()
+                .filter(|o| !o.own)
+                .fold(range, |f, o| f.min(s_line.march(o, like, f, false)));
+            let s_skin = own_moved
+                .iter()
+                .map(|o| s_line.leaves(o))
+                .reduce(f64::max)
+                .unwrap_or(0.);
+            let r = s_free.max(s_skin + own_pad).min(s_hit - ext_pad);
+            if r < min_sep {
+                continue;
+            }
+            let eye = t_pos.translated((way * r).to_array());
+            if min_clearance(eye, all, like) < ext_pad || own_clearance(eye, own_moved) < own_pad {
+                continue;
+            }
+            let min_ok = min_range.max((s_skin + like.room).min(range));
+            if r >= wide_goal.max(min_ok) {
+                // On the same shift ring, prefer straight-up over lateral offsets when both see clearly.
+                if best_wide.is_none_or(|b| r > b.0 + 0.1) {
+                    best_wide = Some((r, cand, s_hit));
+                }
+            } else if r >= min_ok {
+                if near_full.is_none_or(|b| r > b.0) {
+                    near_full = Some((r, cand, s_hit));
+                }
+            } else if fallback.is_none_or(|b| r > b.0) {
+                fallback = Some((r, cand, s_hit));
+            }
+        }
+        if let Some(found) = best_wide {
+            return (Some(found), found);
+        }
+    }
+    if let Some(found) = near_full {
+        return (Some(found), found);
+    }
+    if let Some(found) = fallback {
+        return (None, found);
+    }
+    // Last resort (e.g. tight zoom where range < ext_pad, or tall enclosing structure):
+    // rise straight up keeping positive separation until the eye clears all obstacles and subject.
+    let safe_r = range.max(min_sep);
+    let mut ceiling = 0.0_f64;
+    for o in all {
+        for p in o.pieces.iter() {
+            let [_, hi] = p.shape.bounds();
+            let top = o.at.relative_to(target)[1] + p.at[1] + hi[1].abs() + p.shape.reach();
+            ceiling = ceiling.max(top);
+        }
+    }
+    let max_k = (((ceiling + ext_pad + own_pad) / step_dist).ceil() as i32).clamp(16, 256);
+    for k in 1..=max_k {
+        let cand = DVec3::Y * (f64::from(k) * step_dist);
+        let eye = target.translated((cand + way * safe_r).to_array());
+        if min_clearance(eye, all, like) >= margin
+            && (own_moved.is_empty() || own_clearance(eye, own_moved) >= margin)
+        {
+            return (None, (safe_r, cand, safe_r + margin));
+        }
+    }
+    let high = DVec3::Y * (ceiling + safe_r + ext_pad + own_pad);
+    (None, (safe_r, high, safe_r + margin))
 }
 
 /// From what the camera looks at to the eye.
@@ -125,30 +383,46 @@ impl Line {
             hits.then(|| (piece, own * -to, own * way))
         })
     }
-    /// How far one can go on it until something of this is closer than the room for the eye.
-    fn enters(&self, o: &Obstacle, like: &Clear, most: f64) -> f64 {
+    /// How far one can go on it until something of this is closer than the room for the eye
+    /// (`padded`) or hits its surface (`!padded`).
+    fn march(&self, o: &Obstacle, like: &Clear, most: f64, padded: bool) -> f64 {
         // A whole post or pole hides nothing for long, but thin panels (wings, bed walls,
         // bumpers) of a wider body such as a vehicle still stop the camera.
         if obstacle_slim(o) < like.slim {
             return most;
         }
+        let pad = if padded { like.room } else { 0. };
         let mut free = most;
-        for (piece, from, way) in self.near(o, like.room) {
-            // Whoever is inside of it sees it from there.
-            if away(&piece.shape, from) <= 0. {
+        for (piece, from, way) in self.near(o, pad) {
+            let d0 = away(&piece.shape, from);
+            let mut t = 0.;
+            if d0 <= 0. {
+                // Only skip a grazed boundary the ray leaves immediately into open air;
+                // if the ray goes deeper into or stays inside the piece, it is blocked at 0.
+                let step = 1e-2;
+                if away(&piece.shape, from + way * step) <= d0 {
+                    free = 0.;
+                    break;
+                }
+                while t < free && away(&piece.shape, from + way * t) <= 0. {
+                    t += step;
+                }
+                if t >= free {
+                    free = 0.;
+                    break;
+                }
                 continue;
             }
-            let mut t = 0.;
             while t < free {
                 // One who stands against a wall may look along it.
-                let room = like.room.min(0.35 * t);
+                let room = if padded { like.room.min(0.35 * t) } else { 0. };
                 let gap = away(&piece.shape, from + way * t) - room;
                 if gap < 1e-3 {
                     free = t;
                     break;
                 }
                 // The room grows on the way.
-                t += (gap / 1.35).max(1e-3);
+                t += (gap / if padded { 1.35 } else { 1. }).max(1e-3);
             }
         }
         free
@@ -501,5 +775,129 @@ mod tests {
             sight.seen(&camera).range > 4.4,
             "camera should return to full range once clear"
         );
+    }
+
+    /// Standing with the chest pressed right against the door of any vehicle, across all
+    /// yaws in 15-degree steps and ranges 1.5 to 6 m (including the mud-boots framing
+    /// range 2.2 m, yaw 0.9, pitch 0.55), the camera eye never ends inside the vehicle shell.
+    #[test]
+    fn person_against_vehicle_door_never_puts_camera_inside_any_vehicle() {
+        let like = Clear::default();
+        let vehicles = oxel_vehicle::fleet::all();
+        assert_eq!(vehicles.len(), 6);
+        for build in &vehicles {
+            let pieces = build.pieces();
+            // Outer side of the vehicle shell around the cab/door (|z| <= 0.8 m).
+            let door_x = build
+                .body
+                .shell
+                .iter()
+                .filter(|b| b[0][2] <= 0.8 && b[1][2] >= -0.8)
+                .map(|b| b[1][0])
+                .fold(0.0_f64, f64::max);
+            let vehicle = Obstacle {
+                at: Location::new(0., 0.8, 0.),
+                turn: [0., 0., 0., 1.],
+                pieces,
+                own: false,
+            };
+            // Person stands with chest pressed against the door (also test grazing flush).
+            for chest_gap in [0.02, 0.20] {
+                let target = Location::new(door_x + chest_gap, 1.35, 0.);
+                let person = Obstacle {
+                    at: Location::new(door_x + chest_gap, 0.95, 0.),
+                    turn: [0., 0., 0., 1.],
+                    pieces: Pieces::new([Piece::new(Shape::Capsule {
+                        radius: 0.22,
+                        half: 0.55,
+                    })]),
+                    own: true,
+                };
+                let all = [vehicle.clone(), person];
+                // Exact framing from person-boots.json (range 2.2, yaw 0.9, pitch 0.55).
+                for &(yaw, pitch, range) in &[(0.9, 0.55, 2.2), (-0.9, 0.55, 2.2)] {
+                    let mut sight = Sight::default();
+                    let mut camera = Orbit {
+                        target,
+                        yaw,
+                        pitch,
+                        range,
+                        ..view()
+                    };
+                    for tick in 0..60 {
+                        sight.keep(&mut camera, &all, &STILL, &like, 1. / 60., false);
+                        let seen = sight.seen(&camera);
+                        let eye = seen.eye();
+                        let d = signed_distance(eye, &vehicle);
+                        let own_d = signed_distance(eye, &all[1]);
+                        assert!(
+                            d >= 0.05 && own_d >= 0.15,
+                            "{:?} chest_gap={chest_gap} tick={tick} yaw={yaw} pitch={pitch} range={range}: eye inside vehicle or body (d={d:.4}, own={own_d:.4})",
+                            build.name
+                        );
+                        if tick == 59 {
+                            assert!(
+                                seen.range >= 1.2,
+                                "{:?} chest_gap={chest_gap} yaw={yaw}: settled camera too cramped ({:.2} m)",
+                                build.name,
+                                seen.range
+                            );
+                        }
+                    }
+                }
+                // Tight zoom with wide room (range < ext_pad) must keep positive separation and finite lens.
+                let wide = Clear { room: 0.7, ..like };
+                let mut tight_sight = Sight::default();
+                let mut tight_cam = Orbit {
+                    target,
+                    yaw: 0.9,
+                    pitch: 0.55,
+                    range: 0.16,
+                    ..view()
+                };
+                tight_sight.keep(&mut tight_cam, &all, &STILL, &wide, 1. / 60., false);
+                let tight_seen = tight_sight.seen(&tight_cam);
+                assert!(
+                    tight_seen.range >= 0.05,
+                    "degenerate range {}",
+                    tight_seen.range
+                );
+                assert!(signed_distance(tight_seen.eye(), &vehicle) > 0.);
+                let lens = tight_seen.lens(target, [960, 600], 0.);
+                assert!(
+                    lens.view_proj.to_cols_array().iter().all(|v| v.is_finite())
+                        && lens.inverse.to_cols_array().iter().all(|v| v.is_finite()),
+                    "degenerate view or inverse matrix at tight zoom"
+                );
+                // Full sweep: all yaws in 15-degree steps, ranges 1.5 to 6 m.
+                for step in 0..24 {
+                    let yaw = (f64::from(step) * 15.).to_radians();
+                    for range in [1.5, 2.2, 3.0, 4.5, 6.0] {
+                        for pitch in [0.0, 0.35, 0.55] {
+                            let mut sight = Sight::default();
+                            let mut camera = Orbit {
+                                target,
+                                yaw,
+                                pitch,
+                                range,
+                                ..view()
+                            };
+                            for tick in [0, 1, 10] {
+                                sight.keep(&mut camera, &all, &STILL, &like, 1. / 60., false);
+                                let eye = sight.seen(&camera).eye();
+                                let d = signed_distance(eye, &vehicle);
+                                let own_d = signed_distance(eye, &all[1]);
+                                assert!(
+                                    d >= 0.05 && own_d >= 0.15,
+                                    "{:?} chest_gap={chest_gap} tick={tick} yaw_deg={} pitch={pitch} range={range}: eye inside vehicle or body (d={d:.4}, own={own_d:.4})",
+                                    build.name,
+                                    step * 15
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
