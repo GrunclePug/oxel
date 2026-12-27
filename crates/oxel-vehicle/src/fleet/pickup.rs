@@ -65,7 +65,8 @@ pub const SPRING: Spring = Spring {
     shortest: MIN_TRAVEL,
     longest: MAX_TRAVEL,
     rate: 24_000.,
-    damping: Damping([2300.; 2]),
+    // More damping on rebound to settle the sideways rocking on the walls of a rut.
+    damping: Damping([2300., 3300.]),
     rubber: 150_000.,
     cushion: 0.05,
 };
