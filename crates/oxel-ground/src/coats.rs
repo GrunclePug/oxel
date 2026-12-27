@@ -140,7 +140,12 @@ impl Domain {
     /// like all else here. Places of the motion count in m from `origin`, elevations from
     /// zero. Call it once a step for each thing, whatever it is.
     pub fn act_on(&mut self, coat: &mut Coat, motion: &Motion, origin: Location, dt: f64) {
-        dip(coat, motion, &mut self.bed(origin), dt);
+        // All exchanges read and write the finest available cells in order.
+        // No solver reads their parents until this dip is over.
+        let mut bed = self.reach(origin);
+        bed.batch = true;
+        dip(coat, motion, &mut bed, dt);
+        bed.finish();
         // The world has moved already.
         let now = motion.after(dt);
         self.bed.stick(coat, &now, origin, dt);
@@ -215,7 +220,12 @@ impl Domain {
     /// assert!(coat.kg() > 0.1);
     /// ```
     pub fn bed(&mut self, origin: Location) -> impl Bed + '_ {
+        self.reach(origin)
+    }
+    fn reach(&mut self, origin: Location) -> Reach<'_> {
         Reach {
+            batch: false,
+            opened: Vec::new(),
             celsius: self.forcing.air_temp_c as f32,
             land: &mut self.bed,
             origin,
@@ -250,7 +260,15 @@ impl Coupling {
                 } else {
                     splash(coat, motion, &lump, PANELS)
                 };
-                let share = |k: usize| if kg[k] > 0. { rest[k] / kg[k] } else { 0. };
+                // A deposit is rounded to whole coating steps. A last step
+                // rounded up must not send negative cargo back into flight.
+                let share = |k: usize| {
+                    if kg[k] > 0. {
+                        (rest[k] / kg[k]).clamp(0., 1.)
+                    } else {
+                        0.
+                    }
+                };
                 (std::array::from_fn(share), share(SNOW))
             });
     }
@@ -424,8 +442,39 @@ struct Reach<'a> {
     land: &'a mut Coupling,
     origin: Location,
     celsius: f32,
+    batch: bool,
+    opened: Vec<usize>,
 }
 impl Reach<'_> {
+    fn open(&mut self, place: Location) -> Option<crate::atlas::leaf::Spot> {
+        let map = &mut self.land.map;
+        if !self.batch {
+            return map.open(place);
+        }
+        let spot = map.spot(map.split.at(place))?;
+        if let Some(i) = spot.sheet.checked_sub(map.patches.len())
+            && !self.opened.contains(&i)
+        {
+            map.hand_down(i);
+            self.opened.push(i);
+        }
+        Some(spot)
+    }
+    fn finish(self) {
+        for i in self.opened {
+            self.land.map.hand_up(i);
+        }
+    }
+    fn exchange(&mut self, cargo: Cargo) -> Cargo {
+        if !self.batch {
+            return self.land.cargo(cargo);
+        }
+        let place = self.land.origin.translated(cargo.point);
+        let Some(spot) = self.open(place) else {
+            return Cargo::default();
+        };
+        self.land.cargo_at(cargo, place, spot)
+    }
     fn cell(&self, at: Vec3) -> Option<(&GroundCell, f64)> {
         let place = self.origin.translated(at);
         let map = &self.land.map;
@@ -435,14 +484,16 @@ impl Reach<'_> {
     /// Change a cell and what depends on it.
     fn change(&mut self, at: Vec3, work: impl FnOnce(&mut GroundCell, f64)) {
         let place = self.origin.translated(at);
+        let Some(spot) = self.open(place) else { return };
         let map = &mut self.land.map;
-        let Some(spot) = map.open(place) else { return };
         let serial = map.serial;
         let tile = map.sheet_mut(spot.sheet);
         let area = tile.area();
         work(&mut tile.data[spot.cell], area);
         tile.touch_cell(serial, spot.cell);
-        map.close(spot.sheet);
+        if !self.batch {
+            map.close(spot.sheet);
+        }
     }
     fn cargo(&self, at: Vec3, velocity: Vec3, kg: [f64; STUFFS]) -> Cargo {
         let [gravel, sand, dirt, mud, ..] = kg;
@@ -548,7 +599,7 @@ impl Bed for Reach<'_> {
             });
             return came;
         }
-        let got = self.land.cargo(Cargo {
+        let got = self.exchange(Cargo {
             take: true,
             ..self.cargo(at, [0.; 3], kg)
         });
@@ -588,7 +639,7 @@ impl Bed for Reach<'_> {
                 snow_temperature: f64::from(self.celsius.min(0.)),
                 ..self.cargo(at, velocity, kg)
             };
-            self.land.cargo(cargo);
+            self.exchange(cargo);
         }
         let rest = water - filled * room;
         if rest > 0. {
@@ -599,5 +650,49 @@ impl Bed for Reach<'_> {
                 *moisture = (*moisture + rest / area / pores).min(1.);
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_sync_per_leaf_preserves_each_exchange_and_both_grids() {
+        let [mut single, mut batch] = [(); 2].map(|_| {
+            let mut w = Domain::new_empty(|_: [f64; 2]| crate::Column {
+                soil: [0., 0.7, 0.1, 0.],
+                water_level: Some(0.2),
+                ..Default::default()
+            });
+            let map = &mut w.bed.map;
+            let keys = [[1, 0], [9, 0]].map(|k| map.split.leaf(k));
+            assert_eq!(map.refine(keys), 2);
+            w
+        });
+        let mut a = single.reach(Location::ZERO);
+        let mut b = batch.reach(Location::ZERO);
+        b.batch = true;
+        let mut kg = [0.; STUFFS];
+        kg[1] = 0.0001;
+        kg[WATER] = 0.0002;
+        for x in [0.19, 1.35, 0.19, 0.24, 1.35] {
+            for y in [0.1, -0.05] {
+                let at = [x, y, 0.04];
+                assert_eq!(a.take(at, kg), b.take(at, kg));
+                a.give(at, [0.; 3], kg);
+                b.give(at, [0.; 3], kg);
+            }
+        }
+        assert_eq!(b.opened.len(), 2);
+        b.finish();
+        for (a, b) in single.bed.map.leaves.iter().zip(&batch.bed.map.leaves) {
+            assert_eq!(a.data, b.data);
+        }
+        let parent = |w: &Domain| w.bed.map.ids[&[0, 0]];
+        assert_eq!(
+            single.bed.map.patches[parent(&single)].data,
+            batch.bed.map.patches[parent(&batch)].data
+        );
     }
 }

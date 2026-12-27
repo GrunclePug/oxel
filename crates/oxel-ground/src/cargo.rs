@@ -42,6 +42,17 @@ impl Coupling {
         let Some(spot) = self.map.open(at) else {
             return Default::default();
         };
+        let out = self.cargo_at(r, at, spot);
+        self.map.close(spot.sheet);
+        out
+    }
+    /// Exchange with an already opened cell. The caller closes its sheet.
+    pub(crate) fn cargo_at(
+        &mut self,
+        r: Cargo,
+        at: crate::Location,
+        spot: crate::atlas::leaf::Spot,
+    ) -> Cargo {
         let (serial, now, i) = (self.map.serial, self.map.now, spot.cell);
         let mut lies = None;
         let mut asleep = false;
@@ -159,7 +170,6 @@ impl Coupling {
             tile.awake = 1.;
         }
         self.map.replan |= asleep;
-        self.map.close(spot.sheet);
         out
     }
 }
