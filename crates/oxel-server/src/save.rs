@@ -19,7 +19,7 @@ impl Dirty {
         self.bands.values().map(Vec::len).sum()
     }
 
-    fn save(&self, store: &WorldStore) -> Result<Commit> {
+    fn save(&self, store: &WorldStore) -> Result<(Commit, Written)> {
         let head = store.head()?;
         let mut edits = Vec::new();
         for (&(address, quantity, step), bytes) in &self.bands {
@@ -34,18 +34,30 @@ impl Dirty {
             }
         }
         if edits.is_empty() {
-            return Ok(head);
+            return Ok((head, Written::default()));
         }
-        let prepared = if edits[0].band.quantity == 1 {
+        let prepared = if edits.iter().all(|e| e.band.quantity == 1) {
             crate::strip::Strip::save(store, head, &edits, self.time)?
         } else {
             store.prepare(head, &edits, &[])?
         };
-        Ok(store.publish(prepared)?)
+        let written = Written {
+            bands: edits.len(),
+            payload: edits.iter().filter_map(|e| e.values).map(<[u8]>::len).sum(),
+            staged: prepared.bytes(),
+        };
+        Ok((store.publish(prepared)?, written))
     }
 }
 
-type Receipt = (Dirty, Result<Commit>);
+#[derive(Default, Debug)]
+pub struct Written {
+    pub bands: usize,
+    pub payload: usize,
+    pub staged: usize,
+}
+
+type Receipt = (Dirty, Result<(Commit, Written)>);
 
 pub struct Saves {
     pending: Dirty,
@@ -59,6 +71,7 @@ pub struct Saves {
     history_bytes: usize,
     budget: usize,
     pub durable: Commit,
+    written: Written,
 }
 
 impl Saves {
@@ -81,6 +94,7 @@ impl Saves {
             done,
             worker,
             durable,
+            written: Written::default(),
             next: 1000,
             flight: None,
             failure: None,
@@ -127,7 +141,12 @@ impl Saves {
     fn complete(&mut self, (batch, result): Receipt) {
         self.flight = None;
         match result {
-            Ok(head) => self.durable = head,
+            Ok((head, n)) => {
+                self.durable = head;
+                self.written.bands += n.bands;
+                self.written.payload += n.payload;
+                self.written.staged += n.staged;
+            }
             Err(e) => self.failed(batch, e),
         }
     }
@@ -167,7 +186,11 @@ impl Saves {
     }
 
     /// Called after physics stops. A failed save must never look like success.
-    pub fn drain(mut self) -> Result<Commit> {
+    pub fn drain(self) -> Result<Commit> {
+        Ok(self.finish()?.0)
+    }
+
+    pub fn finish(mut self) -> Result<(Commit, Written)> {
         if self.flight.is_some() {
             let receipt = self.done.recv().context("lost save worker")?;
             self.complete(receipt);
@@ -184,7 +207,7 @@ impl Saves {
         if let Some(error) = self.failure {
             return Err(error);
         }
-        Ok(self.durable)
+        Ok((self.durable, self.written))
     }
 }
 

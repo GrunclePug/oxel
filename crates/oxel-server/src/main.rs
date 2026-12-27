@@ -8,6 +8,7 @@ mod host;
 mod join;
 mod measure;
 mod profile;
+mod restart;
 mod rig;
 mod rollback;
 mod save;
@@ -249,6 +250,20 @@ fn rejoin(path: &Path) -> Result<()> {
 fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
     if let Some(mode) = args.next() {
+        if mode == "--restart" {
+            let shared = match args.next() {
+                None => false,
+                Some(flag) if flag == "--shared-keys" => true,
+                _ => anyhow::bail!("expected --restart [--shared-keys]"),
+            };
+            return restart::proof(shared);
+        }
+        if mode == "--resume" {
+            return restart::resume(Path::new(&args.next().context("missing save")?));
+        }
+        if mode == "--sizes" {
+            return restart::sizes();
+        }
         if mode == "--eight" {
             return eight::proof();
         }

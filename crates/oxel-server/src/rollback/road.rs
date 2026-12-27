@@ -114,6 +114,53 @@ impl Track {
         }
     }
 
+    // The generator supplies the untouched sheets. The displaced stock is
+    // part of the soil balance even where the road has gone flat again.
+    pub fn encode(&self, generated: &Self) -> Result<Vec<u8>> {
+        ensure!(
+            self.table == generated.table
+                && self.low == generated.low
+                && self.columns == generated.columns
+                && self.sheets.len() == generated.sheets.len(),
+            "different road layout"
+        );
+        let changed: Vec<_> = self
+            .sheets
+            .iter()
+            .zip(&generated.sheets)
+            .enumerate()
+            .filter(|(_, (s, g))| !Arc::ptr_eq(&s.cells, &g.cells))
+            .map(|(i, (s, _))| (i, &s.cells))
+            .collect();
+        Ok(oxel_ground::systems::state::encode(
+            *b"SOIL",
+            1,
+            &(self.displaced, changed),
+        )?)
+    }
+
+    pub fn decode(bytes: &[u8], generated: &Self) -> Result<Self> {
+        type Sheets = Vec<(usize, Arc<[GroundCell]>)>;
+        let (displaced, changed): ([f64; 4], Sheets) =
+            oxel_ground::systems::state::decode(*b"SOIL", 1, bytes)?;
+        let mut track = generated.clone();
+        track.displaced = displaced;
+        let mut last = None;
+        for (i, cells) in changed {
+            ensure!(
+                last.is_none_or(|j| j < i) && i < track.sheets.len(),
+                "unknown or repeated sheet"
+            );
+            ensure!(
+                cells.len() == track.sheets[i].cells.len(),
+                "wrong road pitch"
+            );
+            track.sheets[i].cells = cells;
+            last = Some(i);
+        }
+        Ok(track)
+    }
+
     pub fn cells(&self) -> usize {
         self.sheets.iter().map(|s| s.cells.len()).sum()
     }

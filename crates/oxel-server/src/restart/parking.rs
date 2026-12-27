@@ -1,0 +1,182 @@
+//! Ownership survives disconnects. A shared key lends the controls only.
+use crate::rig::DT;
+use anyhow::{Result, ensure};
+use oxel_ground::{
+    Ground, Location,
+    systems::{ground::Surface, state},
+};
+use oxel_vehicle::{Controls, Road, Vehicle, rigid::Parking};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+pub enum Keys {
+    #[default]
+    Owner,
+    SharedWhenParked,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+struct Seat {
+    origin: Location,
+    owner: u64,
+    driver: Option<u64>,
+    controls: Controls,
+}
+
+pub struct Rig {
+    seat: Seat,
+    pub body: Vehicle,
+    pub park: Parking,
+}
+
+#[derive(Default)]
+pub struct Concrete;
+impl Ground for Concrete {
+    fn sample(&self, _: f64, _: f64) -> Surface {
+        Surface::default()
+    }
+}
+impl Road for Concrete {}
+
+impl Rig {
+    pub fn new(id: usize) -> Self {
+        Self {
+            seat: Seat {
+                origin: Location::at_cell(id as i128 * 512, 0),
+                owner: id as u64,
+                driver: None,
+                controls: Controls {
+                    brake: true,
+                    ..Controls::default()
+                },
+            },
+            body: Vehicle {
+                first: 4 * id,
+                ..Vehicle::default()
+            },
+            park: Parking::default(),
+        }
+    }
+
+    pub fn take(&mut self, player: u64, keys: Keys) -> Result<()> {
+        ensure!(self.seat.driver.is_none(), "seat occupied");
+        ensure!(
+            self.seat.owner == player
+                || (matches!(keys, Keys::SharedWhenParked) && self.park.asleep()),
+            "no key for this vehicle"
+        );
+        self.seat.driver = Some(player);
+        self.park.wake();
+        Ok(())
+    }
+
+    pub fn drive(&mut self, player: u64, input: Controls) -> Result<()> {
+        ensure!(self.seat.driver == Some(player), "not driving this vehicle");
+        self.seat.controls = input;
+        Ok(())
+    }
+
+    pub fn leave(&mut self, player: u64) {
+        if self.seat.driver == Some(player) {
+            self.seat.driver = None;
+            self.seat.controls = Controls {
+                brake: true,
+                tyre: self.seat.controls.tyre,
+                ..Controls::default()
+            };
+        }
+    }
+
+    pub fn step(&mut self, road: &mut impl Road) {
+        if self.park.rests(&self.body, road) {
+            return;
+        }
+        self.body.step(DT, self.seat.controls, road);
+        if self.seat.driver.is_none() {
+            self.park.settle(&mut self.body, road, DT);
+        }
+    }
+
+    pub fn driving_car(id: usize, car: &crate::rig::Car) -> Result<Vec<u8>> {
+        let mut rig = Self::new(id);
+        rig.take(id as u64, Keys::Owner)?;
+        rig.seat.origin = car.origin;
+        rig.drive(id as u64, car.controls)?;
+        rig.body = car.body.clone();
+        rig.encode()
+    }
+
+    pub fn encode(&self) -> Result<Vec<u8>> {
+        let vehicle = oxel_vehicle::state::encode(&self.body, &self.park)?;
+        Ok(state::encode(*b"SEAT", 1, &(self.seat, vehicle))?)
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self> {
+        let (seat, vehicle): (Seat, Vec<u8>) = state::decode(*b"SEAT", 1, bytes)?;
+        let (body, park) = oxel_vehicle::state::decode(&vehicle)?;
+        ensure!(
+            seat.origin.local.into_iter().all(f64::is_finite)
+                && (seat.driver.is_some() || seat.controls.brake && seat.controls.throttle == 0.)
+                && (seat.driver.is_none() || !park.asleep()),
+            "invalid seat"
+        );
+        Ok(Self { seat, body, park })
+    }
+
+    pub fn parked(id: usize) -> Result<Self> {
+        let mut rig = Self::new(id);
+        rig.take(id as u64, Keys::Owner)?;
+        rig.leave(id as u64);
+        for _ in 0..360 {
+            rig.step(&mut Concrete);
+            if rig.park.asleep() {
+                return Ok(rig);
+            }
+        }
+        anyhow::bail!("pickup failed to settle")
+    }
+
+    pub fn relocate_parked(&mut self, id: usize) {
+        self.seat.owner = id as u64;
+        self.seat.origin = Location::at_cell(id as i128 * 512, 0);
+        self.body.first = id * 4;
+    }
+}
+
+#[test]
+fn leave_brakes_until_still_and_only_lends_with_the_switch() -> Result<()> {
+    let mut rig = Rig::new(7);
+    rig.take(7, Keys::Owner)?;
+    rig.drive(
+        7,
+        Controls {
+            throttle: 0.5,
+            ..Controls::default()
+        },
+    )?;
+    for _ in 0..60 {
+        rig.step(&mut Concrete);
+    }
+    assert!(rig.body.speed() > 0.);
+    rig.leave(7);
+    assert!(rig.seat.controls.brake && rig.seat.controls.throttle == 0.);
+    assert!(rig.take(8, Keys::SharedWhenParked).is_err());
+    for _ in 0..480 {
+        rig.step(&mut Concrete);
+    }
+    let mut rig = Rig::decode(&rig.encode()?)?;
+    assert!(rig.park.asleep());
+    let still = rig.encode()?;
+    for _ in 0..120 {
+        rig.step(&mut Concrete);
+    }
+    assert_eq!(still, rig.encode()?);
+    assert!(rig.take(8, Keys::Owner).is_err());
+    rig.take(8, Keys::SharedWhenParked)?;
+    assert!(!rig.park.asleep());
+    assert!(rig.take(7, Keys::Owner).is_err());
+    rig.leave(8);
+    rig.take(7, Keys::Owner)?;
+    assert!(rig.drive(8, Controls::default()).is_err());
+    Ok(())
+}

@@ -1,6 +1,6 @@
-//! Checkpoint handles follow delayed, lossy QUIC datagrams. The immutable
-//! values stay in process until vehicle and ground have portable codecs.
-mod road;
+//! Checkpoint handles follow delayed, lossy QUIC datagrams. The
+//! predictor shares immutable pages in memory to avoid encoding each frame.
+pub(crate) mod road;
 
 use crate::{
     contacts::{Case, couple},

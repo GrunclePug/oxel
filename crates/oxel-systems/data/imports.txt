@@ -41,7 +41,7 @@ quests
 render anim asset core experimental ui water
 roads-render ground-render
 sea hydro systems
-server boat chunks ground net soil vehicle
+server boat bodies chunks ground net soil vehicle walker
 sky soil systems
 soil systems
 space burn ground sky systems
