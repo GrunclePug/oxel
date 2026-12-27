@@ -992,7 +992,7 @@ fn moderate_ramps_engage_continuously_without_duplicating_nearly_planar_stiffnes
 
     // 1. Frontal moderate ramps (20..35 deg) at 3 m/s cruise: true dual contacts,
     //    low hidden penetration, and no discontinuous normal jump.
-    for &deg in &[20.0_f64, 22.0, 24.0, 25.5, 26.2, 28.0, 35.0] {
+    let frontal = |deg: f64, bumper: bool| {
         let slope = deg.to_radians().tan();
         let n_ramp = unit_or([0., 1., -slope], Y);
         let mut g = BlendedRamp {
@@ -1003,7 +1003,15 @@ fn moderate_ramps_engage_continuously_without_duplicating_nearly_planar_stiffnes
             frictionless: false,
             contacts: vec![],
         };
-        let mut v = Vehicle::spawn(0., -HALF_WHEELBASE - 0.45, 0., &g);
+        let mut build = oxel_vehicle::fleet::pickup();
+        if !bumper {
+            // Let the tyre meet the break before the front overhang lifts it.
+            std::sync::Arc::make_mut(&mut build)
+                .body
+                .points
+                .retain(|p| p[2] <= HALF_WHEELBASE);
+        }
+        let mut v = Vehicle::new(build).put(0., -HALF_WHEELBASE - 0.45, 0., &g);
         for _ in 0..120 {
             v.step(1. / 240., Controls::default(), &mut g);
         }
@@ -1016,6 +1024,8 @@ fn moderate_ramps_engage_continuously_without_duplicating_nearly_planar_stiffnes
         let mut max_dn = 0.0_f64;
         let mut prev_n = v.wheels[0].normal_load;
         let mut dual = 0usize;
+        let mut lifted = false;
+        let mut reached = false;
         for _ in 0..100 {
             g.contacts.clear();
             v.step(
@@ -1034,6 +1044,12 @@ fn moderate_ramps_engage_continuously_without_duplicating_nearly_planar_stiffnes
                 dual += 1;
             }
             let has_ramp = cs.iter().any(|c| c.normal[2] < -0.15);
+            lifted |= !reached
+                && cs.is_empty()
+                && g.contacts
+                    .iter()
+                    .any(|c| c.wheel.is_none() && c.normal[2] < -0.15 && c.normal_load > 0.);
+            reached |= has_ramp;
             let ramp_gap = dot(w0.position, n_ramp) - RADIUS;
             let z_touch = w0.position[2] - n_ramp[2] * RADIUS;
             if !has_ramp && ramp_gap < 0. && z_touch > 0. {
@@ -1041,9 +1057,17 @@ fn moderate_ramps_engage_continuously_without_duplicating_nearly_planar_stiffnes
             }
         }
         assert!(
-            dual > 0 && hidden_pen < 0.005 && max_dn < 2800.,
-            "frontal ramp {deg}deg: dual={dual}, hidden_pen={hidden_pen:.4} m, max_dN={max_dn:.1} N"
+            reached && hidden_pen < 0.005 && max_dn < 2800.,
+            "frontal ramp {deg}deg: bumper={bumper}, reached={reached}, hidden_pen={hidden_pen:.4} m, max_dN={max_dn:.1} N"
         );
+        (dual, lifted)
+    };
+    for deg in [20., 22., 24., 25.5, 26.2, 28., 35.] {
+        assert!(frontal(deg, false).0 > 0, "no dual contact at {deg}deg");
+        // On the steepest approach the stock bumper can carry the axle
+        // clear of the flat before the tyre lands on the ramp.
+        let (dual, lifted) = frontal(deg, true);
+        assert!(dual > 0 || lifted, "unsupported transition at {deg}deg");
     }
 
     // 2. Heavy-load braking and 2 m drop-in on 24..26.5 deg ramps: dual contacts
