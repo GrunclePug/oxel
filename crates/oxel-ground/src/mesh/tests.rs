@@ -1079,6 +1079,140 @@ mod banks {
         }
     }
 
+    #[test]
+    fn the_first_drops_do_not_move_the_sheet_behind_them() {
+        let edge = |drops| {
+            let all = row(|x| {
+                let depth = match x {
+                    ..=0 => 0.004,
+                    1 => drops,
+                    _ => 0.,
+                };
+                (-0.12 * CELL * x as f64, depth, 0.12)
+            });
+            let [a, b] = [0, 1].map(|x| all[&[x, 0]].water);
+            (a, a / (a - b))
+        };
+        let (before, from) = edge(9e-6);
+        let (after, to) = edge(1.1e-5);
+        assert!((after - before).abs() < 1e-5, "{before} to {after}");
+        assert!((to - from).abs() < 0.01, "{from} to {to}");
+    }
+
+    #[test]
+    fn a_continuous_film_keeps_its_depth_on_a_slope() {
+        // The shallow side of a stream is still under water.
+        let all = row(|x| (0.03 * x as f64, if x > 0 { 0.014 } else { 0.002 }, 0.));
+        assert_eq!(all[&[0, 0]].water, 0.002);
+    }
+
+    #[test]
+    fn a_dry_terrace_separates_two_thin_streams() {
+        // The ground and the water both rise from one stream to the next.
+        let all = row(|x| match x {
+            ..=-1 => (-0.04, 0.003, 0.),
+            0 => (0., 0., 0.),
+            _ => (0.04, 0.003, 0.),
+        });
+        assert!((all[&[0, 0]].water + 0.037).abs() < 1e-6);
+    }
+
+    /// What shows of a sheet on a slope that lies on one side of a line and covers the cells
+    /// under that line in part.
+    fn sheet(deep: f64, line: [f64; 2], rise: [f64; 2]) -> HashMap<[i128; 2], Vertex> {
+        // The part of a cell on that side, by lots of places in it.
+        let covered = |[x, z]: [f64; 2]| {
+            let at = |i: i32| (f64::from(i) + 0.5) / 8. - 0.5;
+            let side = |k: i32| (x + at(k % 8)) * line[0] + (z + at(k / 8)) * line[1];
+            (0..64).filter(|&k| side(k) < 0.3).count() as f64 / 64.
+        };
+        let mut mesh = Mesh::default();
+        let land = still(0, |at| {
+            let at = [0, 1].map(|k| at.cell[k] as f64);
+            let slope = up([-rise[0], 1., -rise[1]]);
+            TerrainSample {
+                height: (rise[0] * at[0] + rise[1] * at[1]) * CELL,
+                water: deep * covered(at),
+                normal: slope,
+                water_normal: slope,
+                ..Default::default()
+            }
+        });
+        bring(Location::ZERO, 3.5, 0, &mut mesh, &land);
+        first_level(&mesh)
+    }
+
+    /// A sheet of water that runs down a slope ends in a line and not in the stairs of its
+    /// cells, at any angle to them, also where it thins out along the way.
+    #[test]
+    fn the_edge_of_a_sheet_on_a_slope_does_not_show_the_cells() {
+        let mut worst_case = 0_f64;
+        let mut bias = 0_f64;
+        for angle in (0..12).map(|k| (15. * f64::from(k) + 7.5_f64).to_radians()) {
+            for turn in [0., 0.5 * std::f64::consts::PI] {
+                let line = [angle.cos(), angle.sin()];
+                let rise = [0.12 * (angle + turn).cos(), 0.12 * (angle + turn).sin()];
+                let all = sheet(0.003, line, rise);
+                // Where the edges of the triangles cross from water to land.
+                let mut off = vec![];
+                for (at, v) in &all {
+                    if at.iter().any(|k| k.abs() > 12) {
+                        continue;
+                    }
+                    for d in [[1, 0], [0, 1], [1, 1]] {
+                        let next = &all[&[at[0] + d[0], at[1] + d[1]]];
+                        let [a, b] = [v.water, next.water].map(f64::from);
+                        if (a > 0.) != (b > 0.) {
+                            let way = a / (a - b);
+                            let k = [0, 1].map(|k| at[k] as f64 + way * d[k] as f64);
+                            off.push(k[0] * line[0] + k[1] * line[1]);
+                        }
+                    }
+                }
+                assert!(off.len() > 20, "{} places", off.len());
+                let mean = off.iter().sum::<f64>() / off.len() as f64;
+                let worst = off.iter().fold(0_f64, |a, v| a.max((v - mean).abs()));
+                eprintln!(
+                    "edge {:.1} {turn:.2} {worst:.6} {mean:.6}",
+                    angle.to_degrees()
+                );
+                worst_case = worst_case.max(worst);
+                bias = bias.max((mean - 0.3).abs());
+            }
+        }
+        assert!(
+            worst_case < 0.3 && bias < 0.35,
+            "{worst_case} cells around a line off by {bias}"
+        );
+    }
+
+    /// A sheet that gets deeper until the slope lies under a lake never leaps: what shows
+    /// goes by a few times as much as the water at most.
+    #[test]
+    fn a_sheet_that_swells_shows_without_a_leap() {
+        let mut worst = (0., String::new());
+        for angle in [22.5_f64, 97.5, 187.5].map(f64::to_radians) {
+            let line = [angle.cos(), angle.sin()];
+            let (mut deep, mut last) = (1e-3, None);
+            while deep < 0.3 {
+                let all = sheet(deep, line, [0.12, 0.03]);
+                if let Some(last) = last.replace(all.clone()) {
+                    let near = all.iter().filter(|(at, _)| at.iter().all(|k| k.abs() < 12));
+                    for (at, v) in near {
+                        let leap = f64::from((v.water - last[at].water).abs());
+                        let times = leap / (deep - deep / 1.02);
+                        if times > worst.0 {
+                            worst = (times, format!("{at:?} at {deep:.4} m, {angle:.2}"));
+                        }
+                    }
+                }
+                deep *= 1.02;
+            }
+        }
+        eprintln!("at most {:.2} times as much, {}", worst.0, worst.1);
+        assert!(worst.0 < 6., "{} times as much, {}", worst.0, worst.1);
+    }
+
     /// Rain on top of a wall does not pull the lake at its foot up the wall. As the film
     /// grows to a sheet that runs over, it comes to show without a leap, and on a slope it
     /// shows all the time.

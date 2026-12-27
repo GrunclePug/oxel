@@ -17,7 +17,7 @@ const FOOT: [f64; 2] = [0.005, 0.02];
 const WALL: [f64; 2] = [0.8, 1.6];
 
 /// How far `x` has come from the first to the second, between 0 and 1 and without a kink.
-fn ease(x: f64, [from, to]: [f64; 2]) -> f64 {
+pub(crate) fn ease(x: f64, [from, to]: [f64; 2]) -> f64 {
     let t = ((x - from) / (to - from)).clamp(0., 1.);
     t * t * (3. - 2. * t)
 }
