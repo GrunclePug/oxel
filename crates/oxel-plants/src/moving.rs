@@ -1699,6 +1699,8 @@ impl Moving {
                     let middle = foot + l.turn * dvec3(0., -0.4 * plate.depth, 0.);
                     for k in 0..RIM - 1 {
                         let corner = foot + l.turn * plate.corner(k);
+                        // While still rooted, a rim corner only engages passing-body clod contact
+                        // once lifted clear of the root-plate topsoil depth.
                         if plate.roots.is_some() && corner.y <= plate.home.y + plate.depth {
                             continue;
                         }

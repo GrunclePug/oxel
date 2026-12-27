@@ -701,7 +701,7 @@ fn enlarge(t: &mut Tuft, fewer: f64, stand: &Stand, detail: Detail) {
     };
     t.at = sub(t.at, scale(t.out, back * (long - t.long)));
     t.long = long;
-    if detail == Detail::Far && stand.tree.dead == 0. {
+    if matches!(detail, Detail::Far | Detail::Distant) && stand.tree.dead == 0. {
         // Such a card is a good part of the crown wide, so its middle stays inside.
         let inside = if stand.shrub() { 0.82 } else { 0.9 } * stand.radius;
         for along in [long, 0.] {

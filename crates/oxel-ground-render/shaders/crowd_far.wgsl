@@ -1,7 +1,9 @@
 // GPU frustum culling and indirect instancing for distant standing trees (beyond `woods.far`).
 // Emits the exact `Instance` (88 B) and `PrevInstance` (96 B) records consumed by `crowd.wgsl`.
-const MAX_FAR_SHAPES: u32 = 256u;
+const MAX_FAR_SHAPES: u32 = 1024u;
 const MAX_STEPS: u32 = 16u;
+const CHUNK_MARGIN_M: f32 = 40.;
+const MIN_RADIUS_PX: f32 = 0.25;
 
 struct FarView {
     sides: array<vec4f, 4>,
@@ -50,9 +52,9 @@ struct FarShape {
 
 struct FarCounts {
     all: atomic<u32>,
-    per_shape: array<atomic<u32>, 256>,
-    firsts: array<u32, 256>,
-    cursor: array<atomic<u32>, 256>,
+    per_shape: array<atomic<u32>, 1024>,
+    firsts: array<u32, 1024>,
+    cursor: array<atomic<u32>, 1024>,
 }
 
 struct PickedFar {
@@ -112,7 +114,7 @@ fn far_pick(
         var vis = select(0u, 1u, chunk.count > 0u && d <= far_lim);
         if vis != 0u {
             // Loose horizontal frustum test (y checked per tree so tall hills never clip).
-            let r = side + f32(40);
+            let r = side + CHUNK_MARGIN_M;
             for (var p = 0u; p < 2u; p++) {
                 let plane = far_view.sides[p];
                 if dot(plane.xz, center_xz) + plane.y * far_view.eye_more.x + plane.w < -r {
@@ -173,7 +175,7 @@ fn far_pick(
         }
         let dist = max(length(mid - eye), 1.);
         let pixel = px_at_1 * dist / max(scale, 1e-4);
-        if sh.size.y < 0.25 * pixel {
+        if sh.size.y < MIN_RADIUS_PX * pixel {
             continue;
         }
         let fade = 1. - smoothstep(fade_start, far_lim, horiz);
@@ -181,8 +183,9 @@ fn far_pick(
             continue;
         }
         let ratio = sh.size.w / max(pixel, 1e-4);
-        let kept = clamp(ratio * ratio, sh.lod.x, 1.) * fade;
-        let grows = 1. / sqrt(max(kept, sh.lod.x));
+        let keep = clamp(ratio * ratio, sh.lod.x, 1.);
+        let grows = 1. / sqrt(keep);
+        let kept = keep * fade;
         let slot = atomicAdd(&far_counts.all, 1u);
         if slot >= max_vis {
             continue;

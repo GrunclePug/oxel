@@ -912,7 +912,14 @@ impl Grown {
                     .filter(|s| s.tree.height >= LOW)
                     .collect();
                 if kept.is_empty() {
-                    self.far_tiles.remove(tile);
+                    self.far_tiles.insert(
+                        *tile,
+                        FarEntry {
+                            count: *count,
+                            tile: StandTile::empty(),
+                            uploaded: true,
+                        },
+                    );
                     self.crowd.remove_far_tile(*tile);
                 } else {
                     let stand = StandTile::from_stems(ground, *tile, &kept);
@@ -1120,11 +1127,15 @@ impl Grown {
         let air_here = DVec3::from_array(seen.air.at(moment.eye, 10., seen.time).wind);
         let blows = air_here.length();
         if self.crowd.has_far() {
+            // Collective wind lean for distant wood beyond `woods.far`, m per m/s and limit, m.
+            const FAR_BEND_PER_SPEED: f32 = 0.01;
+            const FAR_BEND_GUST: f32 = 0.25;
+            const FAR_BEND_LIMIT: f32 = 0.5;
             let phase = (seen.time.seconds() as f32).sin();
-            let factor = 0.01 * (1. + 0.25 * phase);
+            let factor = FAR_BEND_PER_SPEED * (1. + FAR_BEND_GUST * phase);
             let bend = [
-                (air_here.x as f32 * factor).clamp(-0.5, 0.5),
-                (air_here.z as f32 * factor).clamp(-0.5, 0.5),
+                (air_here.x as f32 * factor).clamp(-FAR_BEND_LIMIT, FAR_BEND_LIMIT),
+                (air_here.z as f32 * factor).clamp(-FAR_BEND_LIMIT, FAR_BEND_LIMIT),
             ];
             self.crowd
                 .set_far_wind(bend, [air_here.x as f32, air_here.z as f32], moment.laden);
@@ -1806,13 +1817,23 @@ mod tests {
             .next()
             .expect("at least one distant tile");
         assert!(!grown.patches.contains_key(&sample_tile));
-        assert!(sample_entry.uploaded && !sample_entry.tile.trees.is_empty());
-        // Fell every tree in that distant tile: seen.known removes it from 2 km away too.
+        let orig_stand = sample_entry.tile.clone();
+        assert!(sample_entry.uploaded && !orig_stand.trees.is_empty());
+        // Fell every tree in that distant tile: seen.known removes it from 2 km away too,
+        // keeping an empty tombstone so a late worker job cannot resurrect felled trees.
         seen.known = Arc::new([(sample_tile, (1, Arc::default()))].into());
         grown.show(&gpu, &seen, &moment);
         assert!(
-            !grown.far_tiles.contains_key(&sample_tile),
-            "felled distant tile should be removed from far_tiles"
+            grown
+                .far_tiles
+                .get(&sample_tile)
+                .is_some_and(|e| e.tile.trees.is_empty() && e.count == 1 && e.uploaded),
+            "felled distant tile should hold an empty tombstone"
+        );
+        grown.take(&gpu, Done::FarTile(sample_tile, orig_stand));
+        assert!(
+            grown.far_tiles[&sample_tile].tile.trees.is_empty(),
+            "stale Done::FarTile must not resurrect a felled distant tile"
         );
     }
 }

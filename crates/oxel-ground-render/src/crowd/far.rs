@@ -10,8 +10,12 @@ use std::collections::HashMap;
 use wgpu::*;
 
 const FAR_WGSL: &str = include_str!("../../shaders/crowd_far.wgsl");
-/// Shapes supported in the distant wood indirect table.
-const MAX_SHAPES: usize = 256;
+/// Shapes supported in the distant wood indirect table (matches the 10-bit shape field).
+const MAX_SHAPES: usize = 1024;
+/// Maximum trees processed by one compute workgroup (`16 * 64` threads).
+const CHUNK_MAX: u32 = 1024;
+/// Tiles before the horizon over which distant trees fade out.
+const FADE_TILES: u32 = 4;
 /// Maximum visible distant trees emitted in one frame (about 26 MB GPU working set).
 const MAX_VISIBLE: usize = 131_072;
 /// Initial resident tree capacity when the first far tile arrives (grows on demand).
@@ -177,7 +181,7 @@ impl FarBand {
     pub(super) fn remove_tile(&mut self, tile: [i128; 2]) {
         if let Some(slot) = self.tiles.remove(&tile) {
             if slot.cap > 0 {
-                self.free.push((slot.first, slot.cap));
+                release_span(&mut self.free, &mut self.used, slot.first, slot.cap);
             }
             self.chunks_dirty = true;
         }
@@ -202,17 +206,7 @@ impl FarBand {
         }
         let state = self.gpu.get_or_insert_with(|| FarGpu::new(gpu));
         let count = trees.len() as u32;
-        let (first, cap) = if let Some(pos) = self.free.iter().position(|&(_, c)| c >= count) {
-            let (f, c) = self.free.swap_remove(pos);
-            if c > count {
-                self.free.push((f + count, c - count));
-            }
-            (f, count)
-        } else {
-            let f = self.used;
-            self.used += count;
-            (f, count)
-        };
+        let (first, cap) = alloc_span(&mut self.free, &mut self.used, count);
         let needed = (first + count) as usize;
         if needed > state.trees_cap {
             state.grow_trees(gpu, needed);
@@ -258,11 +252,17 @@ impl FarBand {
             let mut chunks = Vec::with_capacity(self.tiles.len());
             for slot in self.tiles.values() {
                 let rel = slot.origin.relative_to(lens.anchor);
-                chunks.push(FarChunk {
-                    origin: [rel[0] as f32, rel[2] as f32],
-                    first: slot.first,
-                    count: slot.count,
-                });
+                let origin = [rel[0] as f32, rel[2] as f32];
+                let mut offset = 0u32;
+                while offset < slot.count {
+                    let take = (slot.count - offset).min(CHUNK_MAX);
+                    chunks.push(FarChunk {
+                        origin,
+                        first: slot.first + offset,
+                        count: take,
+                    });
+                    offset += take;
+                }
             }
             let grew = state
                 .chunks
@@ -308,7 +308,8 @@ impl FarBand {
             .woods
             .horizon
             .max(scene.settings.picture.woods.far) as f32;
-        let fade_start = (horizon - 100. * 2.).max(scene.settings.picture.woods.far as f32);
+        let fade_start = (horizon - FADE_TILES as f32 * self.tile_side)
+            .max(scene.settings.picture.woods.far as f32);
         let prev_origin = self.prev_anchor.map_or([0.; 3], |prev| {
             prev.relative_to(lens.anchor).map(|v| v as f32)
         });
@@ -566,5 +567,87 @@ impl FarGpu {
         self.trees = next;
         self.trees_cap = cap;
         self.compute_group = None;
+    }
+}
+
+/// Allocate `count` contiguous tree slots from a sorted, coalesced free-span list.
+fn alloc_span(free: &mut Vec<(u32, u32)>, used: &mut u32, count: u32) -> (u32, u32) {
+    if let Some(pos) = free.iter().position(|&(_, c)| c >= count) {
+        let (f, c) = free[pos];
+        if c == count {
+            free.remove(pos);
+        } else {
+            free[pos] = (f + count, c - count);
+        }
+        (f, count)
+    } else {
+        let f = *used;
+        *used += count;
+        (f, count)
+    }
+}
+
+/// Return `[first, first + cap)` to the free list, coalescing neighbours and shrinking `used`.
+fn release_span(free: &mut Vec<(u32, u32)>, used: &mut u32, mut first: u32, mut cap: u32) {
+    let idx = free.partition_point(|&(f, _)| f < first);
+    if idx > 0 {
+        let (pf, pc) = free[idx - 1];
+        if pf + pc == first {
+            first = pf;
+            cap += pc;
+            free.remove(idx - 1);
+            let next_idx = idx - 1;
+            if next_idx < free.len() && first + cap == free[next_idx].0 {
+                cap += free[next_idx].1;
+                free.remove(next_idx);
+            }
+            free.insert(next_idx, (first, cap));
+        } else if idx < free.len() && first + cap == free[idx].0 {
+            free[idx] = (first, cap + free[idx].1);
+        } else {
+            free.insert(idx, (first, cap));
+        }
+    } else if !free.is_empty() && first + cap == free[0].0 {
+        free[0] = (first, cap + free[0].1);
+    } else {
+        free.insert(0, (first, cap));
+    }
+    while let Some(&(f, c)) = free.last() {
+        if f + c == *used {
+            *used = f;
+            free.pop();
+        } else {
+            break;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn free_spans_coalesce_and_reclaim_high_water_mark() {
+        let mut free = Vec::new();
+        let mut used = 0u32;
+        let mut live = Vec::new();
+        for round in 0..200u32 {
+            for k in 0..12u32 {
+                let n = 17 + ((round * 7 + k * 13) % 97);
+                live.push(alloc_span(&mut free, &mut used, n));
+            }
+            // Free half in mixed order to exercise left, right, and double-sided coalescing.
+            let mut i = 0;
+            while i < live.len() {
+                let (f, c) = live.swap_remove(i);
+                release_span(&mut free, &mut used, f, c);
+                i += 1;
+            }
+        }
+        for (f, c) in live {
+            release_span(&mut free, &mut used, f, c);
+        }
+        assert_eq!(used, 0);
+        assert!(free.is_empty());
     }
 }

@@ -282,20 +282,22 @@ impl Chances {
         let warm = smooth(0., 7., site.warm);
         let open = 1. - crowns.shade;
         let turf = grass + other;
-        // On coastal sand dunes from the planet (`grown` present, dry sand, no strand), marram
-        // replaces ordinary grass tufts (Huiskes 1979).
-        let dune =
-            if site.grown.is_some() && site.storm.is_none() && site.strand <= 0. && other <= 0. {
-                lies * sandy * open * warm
-            } else {
-                0.
-            };
+        let low_coast = |up| 1. - smooth(5., 10., up);
+        let sparse = 0.2;
+        // On coastal sand dunes from the planet (`grown` present, low coastal elevation, dry sand,
+        // no strand), marram replaces ordinary grass tufts (Huiskes 1979).
+        let dune = if site.grown.is_some() && site.storm.is_none() && site.strand <= 0. {
+            let bare = 1. - smooth(0., sparse, other);
+            lies * sandy * open * warm * low_coast(site.height) * bare
+        } else {
+            0.
+        };
         let above = site
             .storm
-            .map_or(0., |up| smooth(0.03, 0.35, up) * (1. - smooth(5., 10., up)));
+            .map_or(0., |up| smooth(0.03, 0.35, up) * low_coast(up));
         // It holds the sand that the wind blows together behind the line of storms, in tufts with
         // bare sand between them, and other grass follows once that lies still (Huiskes 1979).
-        let marram = lies * 0.2 * above * sandy * open * (1. - smooth(0.2, 0.7, turf)) * warm;
+        let marram = lies * sparse * above * sandy * open * (1. - smooth(sparse, 0.7, turf)) * warm;
         let marram = Field::new(at, 3.3, 16, detail).share(marram) + dune * grass;
         (
             Floor {

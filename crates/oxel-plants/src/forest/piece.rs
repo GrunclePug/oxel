@@ -206,6 +206,7 @@ pub struct Piece {
     /// Ground below its roots when they last looked, and the time since, s.
     pub stamp: u64,
     looked: f64,
+    roots_dirty: bool,
     pub draw: Draw,
     /// Its lower and its upper end.
     pub ends: [Edge; 2],
@@ -249,6 +250,7 @@ impl Piece {
             next: None,
             stamp: 0,
             looked: 0.,
+            roots_dirty: false,
             draw: Draw(seed),
             ends: Default::default(),
             breaks: [None; 2],
@@ -550,17 +552,25 @@ impl Piece {
         }
     }
 
+    /// Force a root-grip recomputation on the next step (e.g. after `set_hold`).
+    pub fn mark_roots_dirty(&mut self) {
+        self.roots_dirty = true;
+        self.looked = f64::INFINITY;
+    }
+
     /// Somebody digs at its roots, or water comes to them. Twice a second is
     /// enough.
     pub fn regrow(&mut self, land: &Land, dt: f64, grip: f64) {
         self.looked += dt;
-        if self.looked < 0.5 || self.clod.is_some() || !self.body.is_rooted() {
+        if (!self.roots_dirty && self.looked < 0.5) || self.clod.is_some() || !self.body.is_rooted()
+        {
             return;
         }
         self.looked = 0.;
         let home = self.body.plate.as_ref().expect("roots").home;
         let at = self.place(home);
-        if land.stamp(at.cell.map(|c| c >> 4)) > self.stamp {
+        if self.roots_dirty || land.stamp(at.cell.map(|c| c >> 4)) > self.stamp {
+            self.roots_dirty = false;
             self.stamp = land.serial();
             let gravity = self.body.gravity();
             self.body

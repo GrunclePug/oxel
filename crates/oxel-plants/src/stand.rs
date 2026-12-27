@@ -6,7 +6,7 @@
 //! - `4..8`  `ground_y: f32` — elevation of the foot, metres
 //! - `8..10` `height_cm: u16` — height in centimetres (`0..655.35 m`, 1 cm step)
 //! - `10..12` `dbh_tenth_mm: u16` — stem DBH in 0.1 mm (`0..6.55 m`)
-//! - `12`    `kind_bits: u8` — bits `0..4` species code, bits `4..7` looks (`0..4`), bit `7` open
+//! - `12`    `kind_bits: u8` — bits `0..4` species code, bits `4..7` looks (`0..5`), bit `7` open
 //! - `13`    `state_bits: u8` — bits `0..2` [`State`], bits `2..4` dead stage (`0..3`), bits `4..8` leaves (`0..15`)
 //! - `14`    `yaw: u8` — rotation about Y (`0..255` -> `0..2π`)
 //! - `15`    `tint: u8` — colour variation byte (`(seed >> 40) & 255`)
@@ -15,7 +15,7 @@
 //! by `count` records, so `oxel-chunks` can store or stream one brick per tile without decoding
 //! roots, wood, or contacts.
 use crate::{
-    forest::looks,
+    forest::{LOOKS, looks},
     grove::{SIDE, Stem, Tile, corner},
     species::{BIRCH, HAZEL, OAK, PALM, PINE, SITKA, SPRUCE, Species, Tree},
 };
@@ -203,16 +203,18 @@ impl StandTile {
     /// Write little-endian bytes suitable for an `oxel-chunks` brick.
     pub fn encode(&self, out: &mut Vec<u8>) {
         out.clear();
-        out.reserve(TILE_HEADER_BYTES + self.trees.len() * TREE_BYTES);
+        let count = u32::try_from(self.trees.len()).unwrap_or(u32::MAX);
+        out.reserve(TILE_HEADER_BYTES + (count as usize) * TREE_BYTES);
         out.extend_from_slice(&[VERSION, 0, self.sky, 0]);
-        out.extend_from_slice(&(self.trees.len() as u32).to_le_bytes());
-        for tree in &self.trees {
+        out.extend_from_slice(&count.to_le_bytes());
+        for tree in self.trees.iter().take(count as usize) {
             out.extend_from_slice(&tree.to_le_bytes());
         }
     }
     /// Read a tile payload encoded with [`Self::encode`].
     pub fn decode(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() < TILE_HEADER_BYTES || bytes[0] != VERSION {
+        if bytes.len() < TILE_HEADER_BYTES || bytes[0] != VERSION || bytes[1] != 0 || bytes[3] != 0
+        {
             return None;
         }
         let sky = bytes[2];
@@ -223,7 +225,16 @@ impl StandTile {
         }
         let mut trees = Vec::with_capacity(count);
         for &raw in body.as_chunks::<TREE_BYTES>().0 {
-            trees.push(StandTree::from_le_bytes(raw));
+            let rec = StandTree::from_le_bytes(raw);
+            if !rec.ground_y.is_finite()
+                || rec.height_cm == 0
+                || rec.dbh_tenth_mm == 0
+                || usize::from(rec.kind_bits & 15) >= SPECIES.len()
+                || rec.looks() >= LOOKS
+            {
+                return None;
+            }
+            trees.push(rec);
         }
         Some(Self { sky, trees })
     }

@@ -550,7 +550,19 @@ impl Woods {
         if self.hold == hold {
             return;
         }
+        let wood_ratio = hold.wood / self.hold.wood.max(1e-6);
+        let roots_changed = (hold.roots - self.hold.roots).abs() > 1e-9;
         self.hold = hold;
+        let slots: Vec<Slot> = self.pieces.iter().map(|(slot, _)| slot).collect();
+        for slot in slots {
+            if let Some(piece) = self.pieces.get_mut(slot) {
+                piece.body.tough *= wood_ratio;
+                piece.body.scale_limbs(wood_ratio);
+                if roots_changed {
+                    piece.mark_roots_dirty();
+                }
+            }
+        }
         self.falls.clear();
         self.stood.clear();
         for stand in self.stands.values_mut() {
