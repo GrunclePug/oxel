@@ -15,6 +15,7 @@ oxel-core.workspace = true
 serde.workspace = true
 
 [dev-dependencies]
+oxel-chunks.workspace = true
 anyhow.workspace = true
 ron.workspace = true
 

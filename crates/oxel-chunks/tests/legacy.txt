@@ -6,7 +6,6 @@ crates/oxel-app/tests/water.rs 13
 crates/oxel-core/src/lib.rs 8
 crates/oxel-core/src/save.rs 1
 crates/oxel-terrain/Cargo.toml 1
-crates/oxel-world/tests/door.rs 12
 games/demo/Cargo.toml 1
 games/demo/src/foliage.rs 1
 games/demo/src/island.rs 14

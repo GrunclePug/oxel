@@ -2,11 +2,12 @@
 //! its swing loads with the same angle and state and swings on exactly as
 //! the run that never stopped; interiors round-trip with it.
 
+use oxel_chunks::{Address, CubeSource, Empty, View};
 use oxel_core::Game;
 use oxel_core::glam::DVec3;
 use oxel_core::{
-    Action, ChunkCoord, ChunkSource, ChunkView, Dump, DumpError, GameState, InputFrame, NoChunks,
-    Registry, SaveError, SaveKind, Sim, SimRunner, Snapshot,
+    Action, Dump, DumpError, GameState, InputFrame, Registry, SaveError, SaveKind, Sim, SimRunner,
+    Snapshot,
 };
 use oxel_world::{
     Door, DoorState, Doorway, EnvironmentOverride, Hinge, IndoorFog, Indoors, InteriorSpace, door,
@@ -83,15 +84,15 @@ impl Game for House {
 
     const SAVES: Option<SaveKind> = Some(KIND);
 
-    fn chunk_source() -> Box<dyn ChunkSource<()>> {
-        Box::new(NoChunks)
+    fn chunk_source() -> Box<dyn CubeSource<()>> {
+        Box::new(Empty)
     }
 
-    fn start_chunks() -> Vec<ChunkCoord> {
+    fn start_chunks() -> Vec<Address> {
         Vec::new()
     }
 
-    fn new(sim: &mut Sim, _: &ChunkView<'_, ()>) -> anyhow::Result<Self> {
+    fn new(sim: &mut Sim, _: &View<'_, ()>) -> anyhow::Result<Self> {
         let (_, key) = sim.spawn((front_door(),));
         let mut interior = room();
         interior.doorways[0].door = Some(key);
@@ -101,12 +102,12 @@ impl Game for House {
         })
     }
 
-    fn required_chunks(&self, _: &Sim, _: &mut Vec<ChunkCoord>) {}
+    fn required_chunks(&self, _: &Sim, _: &mut Vec<Address>) {}
 
     fn tick(
         &mut self,
         sim: &mut Sim,
-        _: &ChunkView<'_, ()>,
+        _: &View<'_, ()>,
         input: &InputFrame<Act>,
     ) -> anyhow::Result<()> {
         if input.pressed(Act::Use)
@@ -147,7 +148,7 @@ impl Game for House {
         out.put("walker", &self.walker)
     }
 
-    fn load(_: &mut Sim, _: &ChunkView<'_, ()>, state: &GameState) -> anyhow::Result<Self> {
+    fn load(_: &mut Sim, _: &View<'_, ()>, state: &GameState) -> anyhow::Result<Self> {
         Ok(Self {
             walker: state.get("walker")?,
         })
