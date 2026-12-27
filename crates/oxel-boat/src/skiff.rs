@@ -432,7 +432,7 @@ mod tests {
         s.orders.stand = true;
         s.orders.side = -1.;
         for _ in 0..100 {
-            s.move_crew(&mut v.body, &mut v.centre, 0.01);
+            s.move_crew(&mut v.body, &mut v.centre, &v.coat, 0.01);
         }
         assert!(v.centre.x < -0.25 && v.centre.y > 0.6);
         for (a, b) in v.momentum().into_iter().zip(before) {

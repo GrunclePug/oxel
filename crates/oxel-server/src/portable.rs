@@ -2,7 +2,7 @@
 //! The codecs keep tests which require access to private wire types.
 use oxel_ground::{Domain, Location, TestBed, systems::state};
 use oxel_vehicle::{
-    Vehicle, fleet,
+    CoatLoad, Vehicle, fleet,
     rigid::Parking,
     state::{decode, encode},
 };
@@ -33,22 +33,23 @@ fn unknown_static_name_is_rejected_before_saving() {
 }
 
 #[test]
-fn fleet_and_loaded_tread() -> io::Result<()> {
+fn fleet_and_loaded_coat() -> io::Result<()> {
     let park = Parking::default();
     for build in fleet::all() {
         let mut v = Vehicle::new(build);
         v.velocity[0] = -0.;
-        v.treads[0] = Some(Box::new(v.tread(0).clone()));
-        let tread = v.treads[0].as_mut().unwrap();
-        tread.cells[100].mineral_kg[2] = 0.03125;
-        tread.cells[101].water_kg = -0.;
-        tread.cells[101].depth_m = -0.;
-        tread.cells[102].snow_kg = 0.5;
-        tread.cells[102].snow_density = 350.;
-        tread.cells[102].snow_temperature = -2.;
-        tread.revision = 9;
-        tread.sector_revision[0] = 9;
-        v.wheels[0].cargo.mineral_kg[2] = 0.03125;
+        v.body_wears(CoatLoad {
+            kg: 14.5,
+            first: [0.2, 1.1, -0.5],
+            second: [1.2, 0.8, 2.4, 0.1, -0.2, 0.05],
+        });
+        let wheel = CoatLoad {
+            kg: 2.25,
+            first: [0.01, -0.02, 0.03],
+            second: [0.1, 0.2, 0.2, 0., 0., 0.],
+        };
+        v.wears(0, wheel, 0.65);
+        v.wheels[0].moisture = -0.;
         let bytes = encode(&v, &park)?;
         let (w, parked) = decode(&bytes)?;
         assert_eq!(w.moulds, v.moulds);
