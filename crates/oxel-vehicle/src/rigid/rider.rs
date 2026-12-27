@@ -224,11 +224,11 @@ impl Vehicle {
         let [opens, closes] = [rider.opens, rider.closes];
         // While the clutch is out the hand waits.
         let turns = if pulls > 0. {
-            (opens * (1. - pulls / (0.9 * spare).max(1.))).max(-closes) * dt
+            (opens * (1. - pulls / (rider.reserve * spare).max(1.))).max(-closes) * dt
         } else {
             0.
         };
-        let mut gas = (self.feels.eased + turns).clamp(0.05, 1.);
+        let mut gas = (self.feels.eased + turns).clamp(rider.opening, 1.);
         let eased = gas;
         let lifts = if front.grounded {
             1.
@@ -236,7 +236,7 @@ impl Vehicle {
             let level = if rear.grounded { rear.normal } else { Y };
             let rises = -dot(self.angular_velocity, rotate(self.orientation, X));
             let nose = dot(self.forward(), level).clamp(-1., 1.).asin();
-            (1. - (nose + 0.2 * rises) / rider.lifts).clamp(0., 1.)
+            (1. - (nose + rider.anticipation * rises) / rider.lifts).clamp(0., 1.)
         };
         gas *= lifts;
         // In a jump too, or it would kick as it lands.
@@ -289,6 +289,18 @@ impl Vehicle {
             walks,
             swing,
             soles: [None; 2],
+        };
+        // Balance, steering by lean and walking are the rider's body. With
+        // direct pedals the rider never meters the player's throttle or brakes.
+        let (gas, bears, brakes) = match input.help {
+            super::DrivingHelp::Full => (gas, bears, brakes),
+            super::DrivingHelp::Some => {
+                // The player has no clutch lever. Feed it in up to
+                // the static tipping torque. Nothing senses or limits spin.
+                let tip = front.mount.load() * earth / high;
+                (1., rider.reserve * tip * rear.mount.tyre.radius, 1.)
+            }
+            super::DrivingHelp::Off => (1., f64::INFINITY, 1.),
         };
         Hands {
             controls: input,

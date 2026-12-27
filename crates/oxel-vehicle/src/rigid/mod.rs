@@ -10,6 +10,8 @@ mod drag;
 mod dynamics;
 mod geometry;
 pub use geometry::{Mould, tyre_distance, tyre_support};
+mod help;
+pub use help::{DrivingHelp, Pedal};
 mod hull;
 pub use hull::{HULL_BOXES, ROOFS, pieces};
 mod planing;
@@ -82,6 +84,8 @@ pub struct Controls {
     pub throttle: f64,
     pub steer: f64,
     pub brake: bool,
+    pub handbrake: bool,
+    pub help: DrivingHelp,
     pub four_wheel_drive: bool,
     pub diff_lock: bool,
     pub low_gear: bool,
@@ -93,6 +97,8 @@ impl Default for Controls {
             throttle: 0.,
             steer: 0.,
             brake: false,
+            handbrake: false,
+            help: DrivingHelp::Full,
             four_wheel_drive: true,
             diff_lock: false,
             low_gear: false,
@@ -292,6 +298,8 @@ pub struct Vehicle {
     pub leans: Vec<Vec3>,
     /// How far its brakes have taken hold, 0 to 1.
     pub braking: f64,
+    /// The pedal edges seen by this driver.
+    pub pedal: Pedal,
     /// What a [`Rider`](crate::build::Rider) has felt so far.
     pub feels: Feels,
     /// It lies on its side and nobody holds it any more. Only a vehicle with a
@@ -336,6 +344,7 @@ impl Vehicle {
             chassis_grounded: false,
             leans: vec![[0.; 3]; build.body.points.len()],
             braking: 0.,
+            pedal: help::Pedal::default(),
             feels: Feels::default(),
             fallen: false,
             tyre: TyreKind::default(),

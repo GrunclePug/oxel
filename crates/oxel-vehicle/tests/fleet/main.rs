@@ -960,7 +960,8 @@ fn traction_control_catches_two_wheels_spinning_together() {
 
 #[test]
 fn rally_driver_follows_a_slide_on_loose_ground() {
-    let turn = |side: f64, material, enabled| {
+    use oxel_vehicle::DrivingHelp::{Full, Off, Some};
+    let turn = |side: f64, material, enabled, help| {
         let mut build = fleet::rally();
         Arc::make_mut(&mut build).aids.limits_spin = enabled;
         let mut road = Plain {
@@ -973,12 +974,114 @@ fn rally_driver_follows_a_slide_on_loose_ground() {
         for w in &mut v.wheels {
             w.omega = 5. / (w.mount.tyre.radius - w.deflection);
         }
-        v.step(TICK, go(0.5, 0.), &mut road);
+        v.step(
+            TICK,
+            Controls {
+                help,
+                ..go(0.5, 0.)
+            },
+            &mut road,
+        );
         v.wheels[0].steer
     };
     for side in [-1., 1.] {
-        assert!(side * turn(side, 3, true) > 0.);
-        assert_eq!(turn(side, 3, false), 0.);
-        assert_eq!(turn(side, 0, true), 0.);
+        assert!(side * turn(side, 3, true, Full) > 0.);
+        assert_eq!(turn(side, 3, false, Full), 0.);
+        assert_eq!(turn(side, 0, true, Full), 0.);
+        assert_eq!(turn(side, 3, true, Some), 0.);
+        assert_eq!(turn(side, 3, true, Off), 0.);
     }
+}
+
+#[test]
+fn a_second_press_drives_exactly_as_without_help() {
+    use oxel_vehicle::DrivingHelp;
+    let mut road = Plain {
+        material: 2,
+        ..Plain::default()
+    };
+    for build in fleet::all() {
+        let mut v = stands(&build, &road);
+        drive(&mut v, &mut road, TICK, 0.1, go(1., 0.));
+        drive(&mut v, &mut road, TICK, 0.1, go(0., 0.));
+        let mut direct = v.clone();
+        let gas = go(1., 0.5);
+        drive(
+            &mut direct,
+            &mut road,
+            TICK,
+            1.,
+            Controls {
+                help: DrivingHelp::Off,
+                ..gas
+            },
+        );
+        drive(&mut v, &mut road, TICK, 1., gas);
+        assert_eq!(v.wheels, direct.wheels, "{}", build.name);
+        assert_eq!(v.power, direct.power);
+        assert_eq!(v.position, direct.position);
+    }
+}
+
+#[test]
+fn the_handbrake_stops_only_the_rear_axle_and_does_not_cut_the_engine() {
+    // On the sedan the engine and the handbrake work on separate axles.
+    let mut road = Plain::default();
+    let mut build = fleet::sedan();
+    Arc::make_mut(&mut build).axles.reverse();
+    let mut v = stands(&build, &road);
+    drive(&mut v, &mut road, TICK, 3., go(0.8, 0.));
+    drive(
+        &mut v,
+        &mut road,
+        TICK,
+        0.25,
+        Controls {
+            handbrake: true,
+            ..go(0.2, 0.)
+        },
+    );
+    assert!(v.wheels[..2].iter().all(|w| w.omega > 5.));
+    assert!(v.wheels[2..].iter().all(|w| w.omega.abs() < 1.));
+    assert!(v.telemetry().gas > 0.);
+}
+
+#[test]
+fn a_powered_axle_can_pull_against_the_handbrake() {
+    let mut road = Plain::default();
+    let mut v = stands(&fleet::buggy(), &road);
+    drive(&mut v, &mut road, TICK, 3., go(0.8, 0.));
+    drive(
+        &mut v,
+        &mut road,
+        TICK,
+        0.25,
+        Controls {
+            handbrake: true,
+            ..go(0.2, 0.)
+        },
+    );
+    let tread = |i: usize| v.wheels[i].omega * v.wheels[i].mount.tyre.radius;
+    assert!(tread(2) > 0. && tread(2) < 0.9 * tread(0));
+    assert!(v.telemetry().gas > 0.);
+}
+
+#[test]
+fn the_rider_can_feed_in_the_clutch_without_traction_control() {
+    let mut road = Plain::default();
+    let mut bike = stands(&fleet::motorcycle(), &road);
+    drive(&mut bike, &mut road, TICK, 1., brake());
+    for tick in 0..240 {
+        let gas = 0.6 * (f64::from(tick) * TICK).min(1.);
+        bike.step(
+            TICK,
+            Controls {
+                help: oxel_vehicle::DrivingHelp::Some,
+                ..go(gas, 0.)
+            },
+            &mut road,
+        );
+        assert!(!bike.fallen);
+    }
+    assert!(ahead(&bike) > 10.);
 }

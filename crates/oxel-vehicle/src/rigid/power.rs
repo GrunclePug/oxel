@@ -39,6 +39,7 @@ pub(super) struct Around {
     pub wheels: f64,
     /// See [`Aids::dries`](crate::build::Aids::dries).
     pub dries: f64,
+    pub idle_release: f64,
     /// The share of the pedal that a rider lets through, and N m on the wheels up to
     /// which they let the clutch bite.
     pub eases: f64,
@@ -52,8 +53,6 @@ impl PartialEq for Power {
             && Arc::ptr_eq(&self.gears, &o.gears)
     }
 }
-/// Times the idle below which an engine without gas would push a car on.
-const CREEPS: f64 = 1.5;
 impl Power {
     /// Its wheels have been stopped from outside.
     pub(super) fn stands(&mut self) {
@@ -143,7 +142,7 @@ impl Power {
             wheels,
             dt,
         );
-        let creeps = self.drive.crank < CREEPS * self.make.idle;
+        let creeps = self.drive.crank < around.idle_release * self.make.idle;
         if asked == 0. && self.pull.torque * sign > 0. && creeps {
             self.pull = Pull::default();
             self.drive.gear = 0;

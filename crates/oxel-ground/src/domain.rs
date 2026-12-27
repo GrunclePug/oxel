@@ -109,6 +109,8 @@ impl From<Controls> for rig::Controls {
             throttle: c.throttle,
             steer: c.steer,
             brake: c.brake,
+            handbrake: c.handbrake,
+            help: c.help,
             four_wheel_drive: c.four_wheel_drive,
             diff_lock: c.diff_lock,
             low_gear: c.low_gear,

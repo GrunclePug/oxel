@@ -199,6 +199,7 @@ impl Vehicle {
         if !controls.throttle.is_finite() {
             controls.throttle = 0.;
         }
+        self.pedal.read(&mut controls, &self.build.aids, dt);
         let steps = (dt / MAX_STEP).ceil() as usize;
         let h = dt / steps as f64;
         self.tyre = controls.tyre;
@@ -241,7 +242,10 @@ impl Vehicle {
             let hands = self.drives(controls);
             let hands = match &build.rider {
                 Some(rider) => self.rides(rider, hands, ground, h),
-                None if build.aids.limits_spin && hands.controls.throttle != 0. => {
+                None if controls.help.traction(&build.aids)
+                    && build.aids.limits_spin
+                    && hands.controls.throttle != 0. =>
+                {
                     self.limit_spin(hands, driven())
                 }
                 None => hands,
@@ -259,6 +263,7 @@ impl Vehicle {
                 bears: hands.bears,
                 wheels: mean,
                 dries: build.aids.dries,
+                idle_release: build.aids.idle_release,
             };
             self.power.step(hands.controls, around, h);
             self.substep::<W>(h, hands, &build, ground);
@@ -285,14 +290,14 @@ impl Vehicle {
             load += w.normal_load;
             torque += w.normal_load * radius;
         }
-        if load > 0. && direction > 0. {
+        if hands.controls.help == DrivingHelp::Full && load > 0. && direction > 0. {
             // As the tail breaks away, steer back into the slide. Fade out when the
             // driver is already asking for lock or when the vehicle is barely rolling.
             let ahead = dot(self.velocity, self.forward());
             let slide = dot(self.velocity, rotate(self.orientation, X));
             let straight = (1. - hands.controls.steer.abs()).max(0.);
             let lock = self.build.steering.lock;
-            let turn = slide.atan2(ahead.max(aids.walks[0]));
+            let turn = slide.atan2(ahead.max(aids.slide_speed));
             hands.angle = (hands.angle + straight * aids.corrects * turn).clamp(-lock, lock);
         }
         if excess > load {
@@ -326,7 +331,11 @@ impl Vehicle {
         let speed = ahead.max(0.);
         Hands {
             controls,
-            angle: self.build.steering.asks(controls.steer, way, speed),
+            angle: if controls.help == DrivingHelp::Full {
+                self.build.steering.asks(controls.steer, way, speed)
+            } else {
+                self.build.steering.lock * controls.steer.clamp(-1., 1.)
+            },
             brakes: 1.,
             eases: 1.,
             bears: f64::INFINITY,
@@ -354,6 +363,12 @@ impl Vehicle {
         // time as the normal impulse, keeping static equilibrium exact.
         let bites = self.braking * hands.brakes * h;
         let mut brakes: [f64; W] = from_fn(|i| self.wheels[i].mount.brake * bites);
+        if input.handbrake {
+            let [_, rear] = build.end_axles();
+            for i in rear.all() {
+                brakes[i] = self.wheels[i].mount.brake * h;
+            }
+        }
         let free_guides: [bool; W] = from_fn(|i| self.hangs(i));
         self.drift(0.5 * h, &mut brakes, free_guides);
         let mut motion = self.steer(hands.angle, h);
@@ -398,7 +413,11 @@ impl Vehicle {
         let forward = dot(self.velocity, rotate(self.orientation, Z));
         let mut guides: [Guide<W>; W] = from_fn(|i| {
             let w = &self.wheels[i];
-            let hold = release_speed(&build.aids, forward, w);
+            let hold = if input.help.abs(&build.aids) {
+                release_speed(&build.aids, forward, w)
+            } else {
+                0.
+            };
             let holds = contacts.supported(i) || !free_guides[i];
             Guide::new(i, w, &motion, h, holds, [brakes[i], hold])
         });
@@ -413,7 +432,7 @@ impl Vehicle {
         let mut carrier = (n > 0.).then(|| Constraint::new(&motion, carrier_row.map(|x| x / n)));
         let mut traction: [Option<Traction<W>>; W] = from_fn(|k| {
             let axle = build.axles.get(k).filter(pulls)?;
-            if input.throttle == 0. || input.brake {
+            if !input.help.traction(&build.aids) || input.throttle == 0. || input.brake {
                 return None;
             }
             let [a, b] = &shafts[axle.all()] else {
@@ -443,7 +462,7 @@ impl Vehicle {
             for (g, impacted) in guides.iter_mut().zip(free_guides) {
                 g.solve(&mut motion, !impacted);
             }
-            if self.braking > 0. {
+            if self.braking > 0. || input.handbrake {
                 for g in &mut guides {
                     let [lo, hi] = g.brake_range();
                     g.shaft.project(&mut motion, g.hold, 0., lo, hi);
