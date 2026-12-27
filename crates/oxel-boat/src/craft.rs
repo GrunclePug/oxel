@@ -455,13 +455,17 @@ impl Boat {
         if delta_kg < 1e-6 && delta_first < 1e-6 && delta_second < 1e-6 {
             return;
         }
+        self.vessel.coat = coat;
+        self.reweigh(delta_kg > 1e-3 || delta_second > 1e-3);
+    }
+    pub(crate) fn reweigh(&mut self, wake: bool) {
         // A rower moves about, so what an open boat weighs without mud is asked anew.
         let bare = self
             .vessel
             .skiff
             .as_ref()
             .map_or(self.bare, |s| s.balance());
-        let (mass, centre, inertia) = coat.on(bare);
+        let (mass, centre, inertia) = self.vessel.coat.on(bare);
         let old = self.vessel.centre;
         let by = self.vessel.body.turn * (centre - old);
         self.vessel.body.at += by;
@@ -472,8 +476,7 @@ impl Boat {
         self.vessel.centre = centre;
         self.vessel.body.mass = mass;
         self.vessel.body.inertia = inertia;
-        self.vessel.coat = coat;
-        if delta_kg > 1e-3 || (centre - old).length() > 1e-4 || delta_second > 1e-3 {
+        if wake || by.length() > 1e-4 {
             self.still = 0.;
         }
     }

@@ -12,6 +12,7 @@ pub(crate) fn plans() -> [Arc<dyn Fft<f32>>; 2] {
 // 1 and 2 had no mud on the hull.
 const VERSION: u16 = 3;
 const WITH_CREW: u16 = 4;
+const LOADED: u16 = 5;
 
 fn check(v: &Vessel) -> io::Result<()> {
     if let Some(s) = &v.skiff {
@@ -46,23 +47,41 @@ fn rebuild(v: &mut Vessel) -> io::Result<()> {
     Ok(())
 }
 
-pub fn encode_vessel(v: &Vessel) -> io::Result<Vec<u8>> {
+// Keep the old rows for a launch and a skiff with its fixed weight.
+fn pack<T: serde::Serialize>(tag: [u8; 4], value: &T, v: &Vessel) -> io::Result<Vec<u8>> {
     check(v)?;
-    match &v.skiff {
-        Some(s) => state::encode(*b"HULL", WITH_CREW, &(v, s)),
-        None => state::encode(*b"HULL", VERSION, v),
+    let Some(s) = &v.skiff else {
+        return state::encode(tag, VERSION, value);
+    };
+    match s.loads {
+        None => state::encode(tag, WITH_CREW, &(value, s)),
+        Some(loads) => state::encode(tag, LOADED, &(value, s, loads)),
     }
 }
 
+fn unpack<T: serde::de::DeserializeOwned>(
+    tag: [u8; 4],
+    bytes: &[u8],
+) -> io::Result<(T, Option<Box<crate::skiff::Skiff>>)> {
+    if let Ok(saved) = state::decode(tag, VERSION, bytes) {
+        return Ok((saved, None));
+    }
+    if let Ok((saved, skiff)) = state::decode(tag, WITH_CREW, bytes) {
+        return Ok((saved, Some(skiff)));
+    }
+    let (saved, mut skiff, loads): (T, Box<crate::skiff::Skiff>, _) =
+        state::decode(tag, LOADED, bytes)?;
+    skiff.loads = Some(loads);
+    Ok((saved, Some(skiff)))
+}
+
+pub fn encode_vessel(v: &Vessel) -> io::Result<Vec<u8>> {
+    pack(*b"HULL", v, v)
+}
+
 pub fn decode_vessel(bytes: &[u8]) -> io::Result<Vessel> {
-    let mut v = match state::decode(*b"HULL", VERSION, bytes) {
-        Ok(v) => v,
-        Err(_) => {
-            let (mut v, s): (Vessel, _) = state::decode(*b"HULL", WITH_CREW, bytes)?;
-            v.skiff = Some(s);
-            v
-        }
-    };
+    let (mut v, skiff) = unpack::<Vessel>(*b"HULL", bytes)?;
+    v.skiff = skiff;
     rebuild(&mut v)?;
     Ok(v)
 }
@@ -87,22 +106,12 @@ fn check_guest(b: &Boat) -> io::Result<()> {
 
 pub fn encode(b: &Boat) -> io::Result<Vec<u8>> {
     check_guest(b)?;
-    check(&b.vessel)?;
-    match &b.vessel.skiff {
-        Some(s) => state::encode(*b"BOAT", WITH_CREW, &(b, s)),
-        None => state::encode(*b"BOAT", VERSION, b),
-    }
+    pack(*b"BOAT", b, &b.vessel)
 }
 
 pub fn decode(bytes: &[u8]) -> io::Result<Boat> {
-    let mut b = match state::decode(*b"BOAT", VERSION, bytes) {
-        Ok(b) => b,
-        Err(_) => {
-            let (mut b, s): (Boat, _) = state::decode(*b"BOAT", WITH_CREW, bytes)?;
-            b.vessel.skiff = Some(s);
-            b
-        }
-    };
+    let (mut b, skiff) = unpack::<Boat>(*b"BOAT", bytes)?;
+    b.vessel.skiff = skiff;
     check_guest(&b)?;
     rebuild(&mut b.vessel)?;
     b.skins = limbs::skins(&b.vessel);

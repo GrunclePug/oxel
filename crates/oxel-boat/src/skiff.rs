@@ -175,6 +175,7 @@ impl Plan {
     pub(crate) fn vessel(&self) -> Vessel {
         let crew = Skiff {
             design: self.clone(),
+            loads: None,
             orders: Orders::default(),
             rise: 0.,
             across: 0.,
@@ -216,9 +217,39 @@ pub struct Orders {
     pub right: bool,
 }
 
+/// A game can supply actual masses (kg) instead of the plan's one permanent
+/// rower. Only a swimmer holding on can pull. An empty seat carries zero.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Loads {
+    pub rower: f64,
+    pub passengers: [f64; 2],
+    pub swimmer: f64,
+}
+
+impl Loads {
+    fn fits(self, skiff: &Skiff) -> bool {
+        [
+            self.rower,
+            self.swimmer,
+            self.passengers[0],
+            self.passengers[1],
+        ]
+        .into_iter()
+        .all(|m| (0.0..=400.).contains(&m))
+            && (self.rower == 0. || self.swimmer == 0.)
+            && self
+                .passengers
+                .iter()
+                .enumerate()
+                .all(|(i, kg)| *kg == 0. || skiff.passenger(i).is_some())
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Skiff {
     pub(crate) design: Plan,
+    #[serde(skip)]
+    pub(crate) loads: Option<Loads>,
     pub(crate) orders: Orders,
     pub(crate) rise: f64,
     across: f64,
@@ -230,6 +261,28 @@ impl Boat {
         self.vessel.skiff.as_deref()
     }
 
+    /// Change who is on board without moving the hull or changing its point
+    /// velocities. Pass None to go back to the weight in the plan.
+    pub fn load_crew(&mut self, loads: Option<Loads>) -> io::Result<()> {
+        let Some(s) = &mut self.vessel.skiff else {
+            return Err(invalid("no skiff seats"));
+        };
+        if loads.is_some_and(|l| !l.fits(s)) {
+            return Err(invalid("invalid skiff loads"));
+        }
+        if s.loads != loads {
+            s.loads = loads;
+            if !s.aboard() {
+                s.rise = 0.;
+                s.across = 0.;
+                s.phase = [0.; 2];
+                s.orders = Orders::default();
+            }
+            self.reweigh(true);
+        }
+        Ok(())
+    }
+
     pub fn crew(&mut self, mut orders: Orders) {
         if let Some(s) = &mut self.vessel.skiff {
             orders.side = if orders.side.is_finite() {
@@ -237,6 +290,12 @@ impl Boat {
             } else {
                 0.
             };
+            if !s.aboard() {
+                orders = Orders {
+                    right: orders.right && s.loads.is_some_and(|l| l.swimmer > 0.),
+                    ..Orders::default()
+                };
+            }
             s.orders = orders;
         }
     }
@@ -248,6 +307,35 @@ impl Skiff {
     }
     pub fn seats(&self) -> &[[f64; 2]] {
         &self.design.seats
+    }
+    pub fn floor(&self) -> f64 {
+        self.design.floor
+    }
+    pub fn rise(&self) -> f64 {
+        self.rise
+    }
+    pub fn grip(&self, side: f64) -> DVec3 {
+        let (pin, turn) = self.oar(side);
+        pin - turn * DVec3::X * self.design.oars.inboard
+    }
+    pub fn rail(&self, side: f64) -> DVec3 {
+        self.rail_at(side, self.hip().z)
+    }
+    pub fn rail_at(&self, side: f64, z: f64) -> DVec3 {
+        let [x, y] = self.lines().section(z).side[2];
+        dvec3(side * x, y, z)
+    }
+    /// First two spare thwarts, from stern to bow. Leave the centre free
+    /// for the tiller on the aft one and for feet on the other.
+    pub fn passenger(&self, i: usize) -> Option<DVec3> {
+        let d = &self.design;
+        let offset: f64 = *[0.18, -0.10].get(i)?;
+        let [z, y] = *d.seats.get(i + usize::from(i >= d.rowing_seat))?;
+        let half = (d.lines.section(z).side[1][0] - 0.18).max(0.);
+        Some(dvec3(offset.clamp(-half, half), y + 0.09, z))
+    }
+    pub(crate) fn aboard(&self) -> bool {
+        self.loads.is_none_or(|l| l.rower > 0.)
     }
     pub fn hip(&self) -> DVec3 {
         let d = &self.design;
@@ -266,11 +354,30 @@ impl Skiff {
         let hull = dvec3(0., d.centre[0], d.centre[1]);
         let motor = dvec3(0., d.lines.depth, -designs::PIN - 0.13);
         let person = self.hip() + DVec3::Y * (0.17 - 0.07 * self.rise);
-        let mass = d.mass + d.engine.mass + d.rower;
-        let centre = (hull * d.mass + motor * d.engine.mass + person * d.rower) / mass;
+        let loads = self.loads.unwrap_or(Loads {
+            rower: d.rower,
+            ..Loads::default()
+        });
+        let mut weights = [
+            (hull, d.mass),
+            (motor, d.engine.mass),
+            (person, loads.rower),
+            (DVec3::ZERO, 0.),
+            (DVec3::ZERO, 0.),
+        ];
+        for (i, kg) in loads.passengers.into_iter().enumerate() {
+            if kg > 0. {
+                weights[i + 3] = (
+                    self.passenger(i).expect("checked seat") + DVec3::Y * 0.17,
+                    kg,
+                );
+            }
+        }
+        let mass: f64 = weights.iter().map(|w| w.1).sum();
+        let centre = weights.iter().map(|(at, kg)| *at * *kg).sum::<DVec3>() / mass;
         let [pitch, roll] = d.gyration;
         let mut inertia = dvec3(pitch * pitch, pitch * pitch, roll * roll) * d.mass;
-        for (at, kg) in [(hull, d.mass), (motor, d.engine.mass), (person, d.rower)] {
+        for (at, kg) in weights {
             let r = at - centre;
             inertia += (DVec3::splat(r.length_squared()) - r * r) * kg;
         }
@@ -279,7 +386,8 @@ impl Skiff {
 
     pub(crate) fn check(&self, v: &Vessel) -> io::Result<()> {
         self.design.check()?;
-        if v.drives.len() != 1
+        if self.loads.is_some_and(|l| !l.fits(self))
+            || v.drives.len() != 1
             || v.wells.len() != 1
             || v.hull.count() != STATIONS
             || v.hull.spacing() != self.design.lines.length / STATIONS as f64
@@ -298,7 +406,12 @@ impl Skiff {
     pub(crate) fn righting(&self, body: &Body, heel: f64, axis: DVec3) -> DVec3 {
         // Brace an oar across the gunwale and hang from its outboard end.
         let lever = self.design.oars.outboard;
-        let strength = self.design.rower * body.gravity * lever;
+        // Once seated they can still brace on the oar while bailing.
+        let strength = self
+            .loads
+            .map_or(self.design.rower, |l| l.swimmer + l.rower)
+            * body.gravity
+            * lever;
         -axis * strength * (3. * heel + 0.65 * body.spin.dot(axis)).clamp(-1., 1.)
     }
 
@@ -400,6 +513,51 @@ impl Skiff {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changing_seats_preserves_the_keel_and_counts_the_coat_once() -> io::Result<()> {
+        use crate::state::{decode, decode_vessel, encode, encode_vessel};
+        let mut boat = Design::example().launch(Location::ZERO, 1.);
+        boat.vessel.body.spin = dvec3(0.7, -0.1, 0.5);
+        boat.wear(3., [0.; 3], [0.; 6]);
+        let keel = |b: &Boat| {
+            let p = b.pose();
+            (p.place(DVec3::ZERO), b.body().point(p.turn * -p.centre))
+        };
+        let old = keel(&boat);
+        let loaded = Loads {
+            rower: 73.,
+            passengers: [95., 65.],
+            swimmer: 0.,
+        };
+        boat.load_crew(Some(loaded))?;
+        let new = keel(&boat);
+        assert!(DVec3::from(new.0.relative_to(old.0)).length() < 1e-12);
+        assert!(new.1.distance(old.1) < 1e-12);
+        assert_eq!(boat.body().mass, 354.);
+        let restored = decode(&encode(&boat)?)?;
+        assert_eq!(restored.skiff().unwrap().loads, Some(loaded));
+        let v = decode_vessel(&encode_vessel(&boat.vessel)?)?;
+        assert_eq!(v.skiff.unwrap().loads, Some(loaded));
+        assert!(
+            boat.load_crew(Some(Loads {
+                swimmer: 85.,
+                ..loaded
+            }))
+            .is_err()
+        );
+        assert!(
+            boat.load_crew(Some(Loads {
+                rower: f64::NAN,
+                ..loaded
+            }))
+            .is_err()
+        );
+        boat.load_crew(None)?;
+        assert_eq!(boat.body().mass, 203.);
+        assert_eq!(decode(&encode(&boat)?)?.skiff().unwrap().loads, None);
+        Ok(())
+    }
 
     #[test]
     fn a_stroke_needs_water_and_returns_its_impulse() {

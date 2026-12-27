@@ -614,7 +614,7 @@ impl Vessel {
                 // Ease off and brake the roll on the way upright.
                 let torque = s.righting(body, heel, axis);
                 add(&mut out, 1., &[0., 0., 0., torque.x, torque.y, torque.z]);
-                if heel.abs() < 0.35 {
+                if s.aboard() && heel.abs() < 0.35 {
                     let well = &mut self.wells[0];
                     well.volume = (well.volume - 0.005 * h).max(0.);
                 }
