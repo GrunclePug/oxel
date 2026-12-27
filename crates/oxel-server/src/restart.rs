@@ -4,6 +4,7 @@ pub mod cadence;
 mod parking;
 pub(crate) mod store;
 mod things;
+pub mod world;
 use things::Things;
 
 use crate::{

@@ -261,6 +261,27 @@ fn main() -> Result<()> {
         if mode == "--resume" {
             return restart::resume(Path::new(&args.next().context("missing save")?));
         }
+        if mode == "--grounds" {
+            return restart::world::proof();
+        }
+        if mode == "--serve" {
+            let arg = |s: std::ffi::OsString| {
+                s.into_string()
+                    .map_err(|_| anyhow::anyhow!("invalid argument"))
+            };
+            let address = arg(args.next().context("expected 127.0.0.1:<port>")?)?.parse()?;
+            let path = args.next().context("expected world path")?;
+            let period = args
+                .next()
+                .map(|s| -> Result<u32> { Ok(arg(s)?.parse()?) })
+                .transpose()?
+                .unwrap_or(5);
+            ensure!(
+                args.next().is_none(),
+                "expected --serve 127.0.0.1:<port> FILE [SECONDS]"
+            );
+            return restart::world::serve(address, Path::new(&path), period);
+        }
         if mode == "--cadence" {
             return restart::cadence::measure();
         }

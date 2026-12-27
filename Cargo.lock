@@ -3180,6 +3180,7 @@ version = "0.164.2"
 dependencies = [
  "anyhow",
  "glam 0.33.12",
+ "libm",
  "miniz_oxide 0.9.1",
  "oxel-boat",
  "oxel-bodies",

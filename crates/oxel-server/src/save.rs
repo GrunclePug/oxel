@@ -154,6 +154,10 @@ impl Saves {
         self.pending.rows.insert(key, (bytes, Box::new(encode)));
     }
 
+    pub fn urgent(&self) -> bool {
+        self.urgent
+    }
+
     pub fn flush_soon(&mut self) {
         self.urgent = true;
     }

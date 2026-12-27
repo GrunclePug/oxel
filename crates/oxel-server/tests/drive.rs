@@ -27,3 +27,17 @@ fn the_restored_world_follows_the_running_world_for_two_seconds() {
     );
     assert!(String::from_utf8_lossy(&run.stdout).contains("120 ticks byte-identical"));
 }
+
+#[test]
+fn grounds_guests_share_excavation_and_keep_the_parked_pickups() {
+    let run = std::process::Command::new(env!("CARGO_BIN_EXE_oxel-server"))
+        .arg("--grounds")
+        .output()
+        .unwrap();
+    let report = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        run.status.success() && report.contains("rejoined tick"),
+        "{report}\n{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}

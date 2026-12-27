@@ -172,6 +172,74 @@ impl Rig {
     }
 }
 
+impl Rig {
+    pub fn picture(&self) -> oxel_server::Pickup {
+        let at = |p| self.seat.origin.translated(p);
+        oxel_server::Pickup {
+            at: at(self.body.position),
+            turn: self.body.orientation,
+            velocity: self.body.velocity,
+            hubs: std::array::from_fn(|i| {
+                let w = &self.body.wheels[i];
+                (at(w.position), w.orientation)
+            }),
+            occupied: self.seat.driver.is_some(),
+            asleep: self.park.asleep(),
+        }
+    }
+
+    pub fn brake(&mut self) {
+        self.seat.controls.throttle = 0.;
+        self.seat.controls.brake = true;
+    }
+    pub fn abandon(&mut self) {
+        if let Some(driver) = self.seat.driver {
+            self.leave(driver);
+        }
+    }
+
+    pub fn on_map(id: usize, at: Location) -> Self {
+        let mut rig = Self::new(id);
+        rig.body.first = 4 + 4 * id;
+        rig.seat.origin = at;
+        rig
+    }
+
+    fn centre(&mut self, origin: Location) {
+        if self.seat.origin != origin {
+            self.body.translate(self.seat.origin.relative_to(origin));
+            self.seat.origin = origin;
+        }
+    }
+}
+
+impl oxel_ground::Guest for Rig {
+    fn at(&self) -> Location {
+        self.seat.origin.translated(self.body.position)
+    }
+    fn supports(&self, hold: &mut dyn FnMut(Location)) {
+        for wheel in &self.body.wheels {
+            hold(self.seat.origin.translated(wheel.position));
+        }
+    }
+    fn meet(&mut self, _: &mut dyn Ground, _: Location, _: f64) {
+        unreachable!("pickup borrows a road")
+    }
+    fn undisturbed(&mut self, road: &dyn Road, origin: Location) -> bool {
+        self.centre(origin);
+        if self.seat.driver.is_some() {
+            return false;
+        }
+        if !self.park.rests(&self.body, road) {
+            self.park.settle(&mut self.body, road, DT);
+        }
+        self.park.asleep()
+    }
+    fn vehicle(&mut self, origin: Location) -> Option<(&mut Vehicle, Controls)> {
+        self.centre(origin);
+        Some((&mut self.body, self.seat.controls))
+    }
+}
 #[test]
 fn leave_brakes_until_still_and_only_lends_with_the_switch() -> Result<()> {
     let mut rig = Rig::new(7);
