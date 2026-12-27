@@ -1201,7 +1201,7 @@ impl Cloud {
                     at,
                     from: g.position,
                     dt: (dt - t.birth).max(0.),
-                    aloft: None,
+                    flight: None,
                 }),
         );
         collide_all(&mut self.grains[..old]);
@@ -1226,9 +1226,7 @@ impl Cloud {
                     struck: false,
                     aside: [0.; 3],
                 };
-                f.aloft = way
-                    .aloft(&grains[f.at], ground)
-                    .map(|g| (g, way.struck, way.aside));
+                f.flight = Some(way.flight(&grains[f.at], ground));
             }
             out
         });
@@ -1244,30 +1242,33 @@ impl Cloud {
             tag.age += dt.max(f64::MIN_POSITIVE);
             tag.free.fall(dt, air.at(origin, f.from));
             let crumbs = grain.solid_count() > 1.;
-            let (mut landed, struck, aside) = if let Some((next, struck, aside)) = f.aloft {
-                grain = next;
-                (false, struck, aside)
-            } else {
-                let mut way = Way {
-                    origin,
-                    dt,
-                    air,
-                    shell,
-                    sweep,
-                    reactions,
-                    drag: &mut trace.solid_air_ns,
-                    struck: false,
-                    aside: [0.; 3],
-                };
-                (
-                    if crumbs {
-                        way.crumbs(&mut grain, map)
-                    } else {
-                        way.piece(&mut grain, map)
-                    },
-                    way.struck,
-                    way.aside,
-                )
+            let (mut landed, struck, aside) = match f.flight.expect("every batch flew") {
+                Flight::Clear(next, struck, aside) => {
+                    grain = next;
+                    (false, struck, aside)
+                }
+                Flight::Low(next, drag) => {
+                    let mut way = Way {
+                        origin,
+                        dt,
+                        air,
+                        shell,
+                        sweep,
+                        reactions,
+                        drag: &mut trace.solid_air_ns,
+                        struck: false,
+                        aside: [0.; 3],
+                    };
+                    (
+                        if crumbs {
+                            way.crumbs(&mut grain, next, drag, map)
+                        } else {
+                            way.piece(&mut grain, next, drag, map)
+                        },
+                        way.struck,
+                        way.aside,
+                    )
+                }
             };
             tag.free = if struck {
                 Vacuum::new(grain.position, grain.velocity)
@@ -1305,14 +1306,19 @@ impl Cloud {
     }
 }
 
-/// A grain by its place in the cloud, where it was before the tick, and its
-/// state after it with the last two of its [`Way`], if it stays clear of the
-/// ground.
+/// High flights have already contributed their impulses in batch order.
+/// Low flights keep the free trajectory and its drag until the serial pass
+/// knows whether the previous landings have put water or ground in the way.
+enum Flight {
+    Clear(Grain, bool, [f64; 3]),
+    Low(Grain, [f64; 3]),
+}
+
 struct Flown {
     at: usize,
     from: [f64; 3],
     dt: f64,
-    aloft: Option<(Grain, bool, [f64; 3])>,
+    flight: Option<Flight>,
 }
 
 /// One tick of flight among the truck and the ground.
@@ -1344,35 +1350,31 @@ impl Way<'_> {
         grain.travel = add(grain.travel, way);
         drag
     }
-    /// Fly and bounce off the truck. The ground is not looked at.
-    fn fly(&mut self, grain: &mut Grain) {
-        let previous = grain.position;
-        *self.drag = add(*self.drag, self.glide(grain));
-        self.strike(grain, previous);
-    }
-    /// The grain a tick later, or None if it gets near the ground.
-    fn aloft(&mut self, grain: &Grain, map: &Atlas) -> Option<Grain> {
+    fn flight(&mut self, grain: &Grain, map: &Atlas) -> Flight {
         let mut next = *grain;
         let air = self.glide(&mut next);
         let origin = self.origin;
         let clear = |g: &Grain| {
-            let s = map.sample(origin.translated(g.position));
-            let foot = s.height + s.water + g.solid_radius();
+            let (height, water) = map.bed_and_water(origin.translated(g.position));
+            let foot = height + water + g.solid_radius();
             // One that comes up through water has more than air in its way.
-            g.position[1] > foot + CLEAR_M && (s.water <= 0. || grain.position[1] > foot)
+            g.position[1] > foot + CLEAR_M && (water <= 0. || grain.position[1] > foot)
         };
         if !clear(&next) {
-            return None;
+            return Flight::Low(next, air);
         }
         let before = self.reactions.clone();
         if self.strike(&mut next, grain.position) && !clear(&next) {
             *self.reactions = before;
-            self.struck = false;
-            return None;
+            // Rarely a panel has put the grain back near the ground.
+            // Recreate the unstruck flight before testing the bed in order.
+            next = *grain;
+            self.glide(&mut next);
+            return Flight::Low(next, air);
         }
         *self.drag = add(*self.drag, air);
         self.confine(&mut next);
-        Some(next)
+        Flight::Clear(next, self.struck, self.aside)
     }
     /// Keep a population on its side of the truck's panels.
     fn confine(&mut self, grain: &mut Grain) {
@@ -1423,16 +1425,17 @@ impl Way<'_> {
     }
     /// Small crumbs stop where they strike. They are finer than the ground is
     /// rough, so what a stone would bounce and roll is lost between the grains.
-    fn crumbs(&mut self, grain: &mut Grain, map: &mut Atlas) -> bool {
+    fn crumbs(&mut self, grain: &mut Grain, next: Grain, drag: [f64; 3], map: &mut Atlas) -> bool {
         let previous = grain.position;
-        let s = map.sample(self.origin.translated(previous));
-        if s.water > 0.
-            && grain.velocity[1] > 0.
-            && previous[1] - grain.solid_radius() < s.height + s.water
-        {
-            return self.roll(grain, map);
+        if grain.velocity[1] > 0. {
+            let (height, water) = map.bed_and_water(self.origin.translated(previous));
+            if water > 0. && previous[1] - grain.solid_radius() < height + water {
+                return self.roll(grain, map);
+            }
         }
-        self.fly(grain);
+        *grain = next;
+        *self.drag = add(*self.drag, drag);
+        self.strike(grain, previous);
         self.confine(grain);
         if grain.velocity[1] > 0. {
             return false;
@@ -1447,10 +1450,8 @@ impl Way<'_> {
     /// A stone or a clod at the ground. Soft ground keeps a stone that comes
     /// in hard enough and any clod, whose corners do not roll on it. Hard
     /// ground flattens a clod or throws it back. Water takes everything.
-    fn piece(&mut self, grain: &mut Grain, map: &mut Atlas) -> bool {
+    fn piece(&mut self, grain: &mut Grain, next: Grain, air: [f64; 3], map: &mut Atlas) -> bool {
         let previous = grain.position;
-        let mut next = *grain;
-        let air = self.glide(&mut next);
         let r = grain.solid_radius();
         let s = map.sample(self.origin.translated(next.position));
         let blow =

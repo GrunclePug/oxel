@@ -95,6 +95,9 @@ pub(crate) fn level_between(
     shares: [f64; 4],
     pitch: f64,
 ) -> (f64, [f64; 4]) {
+    if corners.iter().all(|c| c.depth <= 0.) {
+        return (0., corners.map(|c| c.bed));
+    }
     let counts = corners.map(|c| {
         let joins = |foot: &Corner| c.joins(foot, pitch);
         corners.iter().map(joins).fold(1., f64::min)

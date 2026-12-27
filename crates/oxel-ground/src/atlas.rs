@@ -1632,6 +1632,33 @@ impl Atlas {
         if p.local[0] == CELL * 0.5 && p.local[2] == CELL * 0.5 {
             return self.center(p);
         }
+        self.between_cells(p, |v, at| Self::blend(p, v, [0.; 4], at, CELL))
+    }
+    /// The same surface as sample, without the normals, material or transport
+    /// properties. Airborne matter needs only the two vertical distances.
+    pub(crate) fn bed_and_water(&self, p: Location) -> (f64, f64) {
+        if p.local[0] == CELL * 0.5 && p.local[2] == CELL * 0.5 {
+            let s = self.center(p);
+            return (s.height, s.water);
+        }
+        self.between_cells(p, |v, [x, z]| {
+            let weights = [(1. - x) * (1. - z), x * (1. - z), (1. - x) * z, x * z];
+            let bed = v
+                .iter()
+                .zip(weights)
+                .map(|(s, w)| s.env.water.bed * w)
+                .sum();
+            (
+                bed,
+                level_between(&Self::corners(v, [0.; 4]), weights, CELL).0,
+            )
+        })
+    }
+    fn between_cells<T>(
+        &self,
+        p: Location,
+        blend: impl FnOnce([&GroundCell; 4], [f64; 2]) -> T,
+    ) -> T {
         let a = p.translated([-CELL * 0.5, 0., -CELL * 0.5]);
         let x = a.local[0] / CELL;
         let z = a.local[2] / CELL;
@@ -1640,13 +1667,7 @@ impl Atlas {
                 if t.active && t.level == 0 && (a.cell[0] & 15) < 15 && (a.cell[1] & 15) < 15 =>
             {
                 let i = local(a.cell);
-                Self::blend(
-                    p,
-                    [0, 1, SIDE, SIDE + 1].map(|j| &t.data[i + j]),
-                    [0.; 4],
-                    [x, z],
-                    CELL,
-                )
+                blend([0, 1, SIDE, SIDE + 1].map(|j| &t.data[i + j]), [x, z])
             }
             _ => {
                 let v = [
@@ -1656,7 +1677,7 @@ impl Atlas {
                     add(a.cell, 1, 1),
                 ]
                 .map(|c| self.full(c));
-                Self::blend(p, v.each_ref(), [0.; 4], [x, z], CELL)
+                blend(v.each_ref(), [x, z])
             }
         }
     }
@@ -1756,6 +1777,17 @@ impl Atlas {
     }
     /// `rise` is by how much the ground of a cell was lifted to go on beside a leaf. Its
     /// water stays where it is.
+    fn corners(v: [&GroundCell; 4], rise: [f64; 4]) -> [Corner; 4] {
+        std::array::from_fn(|k| {
+            let s = v[k];
+            let (depth, level) = (s.env.water.depth + s.env.displacement, s.env.head());
+            Corner {
+                bed: s.env.water.bed,
+                level: level - rise[k],
+                depth: if level - depth < level { depth } else { 0. },
+            }
+        })
+    }
     fn blend(
         p: Location,
         v: [&GroundCell; 4],
@@ -1826,15 +1858,7 @@ impl Atlas {
             [nx * inv, inv, nz * inv]
         };
         q.normal = normal(v.map(|s| s.env.water.bed));
-        let corners = std::array::from_fn(|k| {
-            let s = v[k];
-            let (depth, level) = (s.env.water.depth + s.env.displacement, s.env.head());
-            Corner {
-                bed: s.env.water.bed,
-                level: level - rise[k],
-                depth: if level - depth < level { depth } else { 0. },
-            }
-        });
+        let corners = Self::corners(v, rise);
         let (water, tops) = level_between(&corners, weights, pitch);
         q.water = water;
         q.water_normal = normal(tops);
@@ -2070,6 +2094,24 @@ impl Pyramid {
 mod tests {
     use super::*;
     use crate::divide::Scenario;
+
+    #[test]
+    fn flight_reads_the_same_bed_and_water_even_at_seams() {
+        let mut world = crate::Domain::new_empty(|[x, z]: [f64; 2]| crate::Column {
+            height: (x + z).sin() * 0.1,
+            water_level: Some(0.),
+            ..Default::default()
+        });
+        world.step_empty(1. / 60., Location::ZERO);
+        let map = &world.bed.map;
+        for x in [-500, -64, -1, 0, 15, 16, 63, 115, 160] {
+            for f in [0., 0.5, 0.93] {
+                let p = Location::at_cell(x, -1).translated([f * CELL, 0., f * CELL]);
+                let s = map.sample(p);
+                assert_eq!(map.bed_and_water(p), (s.height, s.water));
+            }
+        }
+    }
 
     /// The latest change that shows in the cells so many metres around the middle of a
     /// cell, and in those beside it.
