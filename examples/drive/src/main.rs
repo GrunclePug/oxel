@@ -4,7 +4,7 @@ mod window;
 
 use anyhow::{Result, ensure};
 use clap::Parser;
-use glam::DVec3;
+use glam::{DVec2, DVec3};
 use oxel_audio::live::{Mix, Playback};
 
 use oxel_ground::{
@@ -64,6 +64,25 @@ impl Drive {
         Self { world, camera }
     }
 
+    // Follow the centre of the pass. Aim one wheelbase plus one second
+    // of travel ahead and steer along the arc through that point.
+    fn uphill(&self) -> Controls {
+        let car = self.world.pickup().expect("the pass has a pickup");
+        let [x, _, _] = self.world.pose().position.relative_to(Location::ZERO);
+        let steering = &car.build.steering;
+        let wheelbase = car.build.mounts[0].at[2] - steering.about;
+        let ahead = wheelbase + car.speed().abs();
+        let aim = DVec2::new(-x, ahead);
+        let [dx, _, dz] = car.forward();
+        let across = aim.perp_dot(DVec2::new(dx, dz).normalize_or_zero());
+        let angle = DVec2::new(aim.length_squared(), 2. * wheelbase * across).to_angle();
+        Controls {
+            throttle: 0.76,
+            steer: (angle / steering.lock).clamp(-1., 1.),
+            ..Controls::default()
+        }
+    }
+
     fn step(&mut self, controls: Controls, dt: f64) -> (Tick<1>, Mix) {
         self.world.step(dt, controls);
         let pose = self.world.pose();
@@ -111,13 +130,7 @@ fn main() -> Result<()> {
     let mut samples = [0.; 2 * oxel_audio::FRAMES_PER_TICK];
     for frame in 0..=opts.frames {
         if frame > 0 {
-            send.write(drive.step(
-                Controls {
-                    throttle: 0.76,
-                    ..Controls::default()
-                },
-                TICK_DT,
-            ));
+            send.write(drive.step(drive.uphill(), TICK_DT));
             let pose = drive.world.pose();
             let [x, _, _] = pose.position.relative_to(Location::ZERO);
             let up = glam::DQuat::from_array(pose.orientation) * DVec3::Y;
