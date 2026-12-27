@@ -109,7 +109,9 @@ fn each_pulls_away_and_stops_like_its_kind() {
         ("Buggy", [2., 6.], [13., 26.]),
         ("Six-wheeler", [3.5, 9.], [14., 26.]),
         ("Rally car", [2., 5.], [13., 24.]),
+        ("Sedan", [3., 6.], [13., 23.]),
     ];
+    assert_eq!(fleet::all().len(), known.len());
     for (build, (name, seconds, metres)) in fleet::all().iter().zip(known) {
         assert_eq!(build.name, name);
         let mut g = Plain::default();

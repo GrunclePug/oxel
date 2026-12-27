@@ -8,11 +8,13 @@ mod buggy;
 mod motorcycle;
 pub mod pickup;
 mod rally;
+mod sedan;
 mod sixwheeler;
 pub use buggy::{MIDDLE as BUGGY_MIDDLE, buggy};
 pub use motorcycle::{MIDDLE as MOTORCYCLE_MIDDLE, motorcycle};
 pub use pickup::pickup;
 pub use rally::{MIDDLE as RALLY_MIDDLE, rally};
+pub use sedan::{MIDDLE as SEDAN_MIDDLE, sedan};
 pub use sixwheeler::{MIDDLE as SIXWHEELER_MIDDLE, sixwheeler};
 
 use crate::build::{Build, Mount, Spring};
@@ -20,8 +22,15 @@ use oxel_systems::math::*;
 use std::sync::Arc;
 
 /// All of them.
-pub fn all() -> [Arc<Build>; 5] {
-    [pickup(), motorcycle(), buggy(), sixwheeler(), rally()]
+pub fn all() -> [Arc<Build>; 6] {
+    [
+        pickup(),
+        motorcycle(),
+        buggy(),
+        sixwheeler(),
+        rally(),
+        sedan(),
+    ]
 }
 
 /// Both sides of places that are given for one, and one of those in the middle.
