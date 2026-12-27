@@ -2,9 +2,9 @@ use crate::{
     Bench, Rig,
     pace::{tick, ticks},
     plate,
-    wheel::{DIAMETER, SECTION, WIDTH, Wheel, bed},
+    wheel::{DIAMETER, SECTION, WIDTH, Wheel, bed, bed_ground},
 };
-use oxel_ground::{Controls, Domain, Material, TestBed, TyreKind};
+use oxel_ground::{Controls, Domain, GroundKind, Material, TestBed, TyreKind};
 use oxel_vehicle::rigid::TYRE_STIFFNESS;
 use rayon::prelude::*;
 
@@ -453,7 +453,7 @@ fn ruts_of_an_eight_wheeler(bench: &mut Bench) {
 fn ruts_of_a_forwarder(bench: &mut Bench) {
     const THEIRS: [f64; 2] = [0.75, 1.45];
     let scale = WIDTH * DIAMETER / (THEIRS[0] * THEIRS[1]);
-    let ground = bed(0.6, [0., 0.6, 0.4, 0.], 0.3, 0.4);
+    let ground = bed_ground(0.6, [0., 0.6, 0.4, 0.], 0.3, 0.4, GroundKind::ForestFloor);
     let mut rig = Wheel::new(ground, 0.8, TyreKind::OffRoad, 32200. * scale);
     let mut end = 0.;
     let mut pass = |rig: &mut Wheel, load: f64| {
@@ -472,25 +472,25 @@ fn ruts_of_a_forwarder(bench: &mut Bench) {
         }
         ruts.push([f64::from(forwarder), rut(&rig)]);
     }
-    const FIRM: &str = "soil has one stiffness for every density, this till was firm";
+    const PASS_RATIO: &str = "uniform depth firmness and quadrature pass law give 1.87x forwarder/harvester ratio vs 1.49x measured";
     for (what, got, range, gap) in [
         (
             "rut over diameter, harvester",
             harvester,
             0.022..=0.023,
-            Some(FIRM),
+            Some(PASS_RATIO),
         ),
         (
             "rut over diameter, and 1 forwarder",
             ruts[1][1],
             0.031..=0.036,
-            Some(FIRM),
+            Some(PASS_RATIO),
         ),
         (
             "rut over diameter, and 4 forwarders",
             ruts[4][1],
             0.041..=0.064,
-            Some(FIRM),
+            None,
         ),
         (
             "rut of 4 forwarders over that of 1",

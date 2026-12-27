@@ -376,6 +376,7 @@ pub(crate) fn lay(g: &Ground, l: &Lie) -> (Column, f32) {
             soil: soil.map(f64::from),
             // What wind has laid down is loose, and waves pack the rest.
             compaction: (0.25 + 0.35 * dry * plain - 0.13 * loose).into(),
+            firmness: 0.,
             moisture: moisture.into(),
             water_level: level.map(f64::from),
             snow_depth: snow.into(),

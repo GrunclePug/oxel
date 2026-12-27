@@ -12,6 +12,7 @@ const SAND: Column = Column {
     moisture: 0.,
     height: 0.,
     compaction: 0.5,
+    firmness: 0.,
     water_level: None,
     snow_depth: 0.,
     snow_density: 150.,

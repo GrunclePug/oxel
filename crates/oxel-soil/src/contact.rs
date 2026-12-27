@@ -293,6 +293,73 @@ impl Layer {
         (self.compaction - own).clamp(0., 1.)
     }
 
+    /// Standard 0–15 cm cone index [Pa] of this column's remoulded mineral matrix
+    /// without added structural, root-mat, or stone firmness, integrated analytically
+    /// from the Bekker plate law at the ASAE S313.3 30° cone diameter (20.27 mm,
+    /// 323 mm² base area; Turnage 1972, WES TR 3-666 report 8; Rohani & Baladi 1981,
+    /// WES TR GL-81-5).
+    pub fn base_cone_index_with(&self, packed: f64, params: &crate::SoilParams) -> f64 {
+        let d = crate::firmness::CONE_DIAMETER_M;
+        let h = crate::firmness::CONE_INDEX_DEPTH_M;
+        if self.loose_depth() <= 0. {
+            return 0.;
+        }
+        let fractions = self.fractions();
+        let sat = smooth((self.moisture - 0.44) / 0.56);
+        let sticks = if fractions[1] > 0. {
+            pores::pull_with(fractions, self.moisture, &params.pores)[1] * measured::DRY_SAND_TAN
+        } else {
+            0.
+        };
+        let mut ci = 0.;
+        for (i, &f) in fractions.iter().enumerate() {
+            if f <= 0. {
+                continue;
+            }
+            let [kphi, kc, n, _, mu, _] = PLATES[i];
+            let part = sinks_in(i, packed, &params.bearing);
+            let k = kphi + kc / d;
+            let p_mean = k * h.powf(n) / ((1. + n) * part);
+            let mut p_dry = self.axial_pressure(p_mean);
+            if i == 1 && sticks > 0. {
+                let cb = COHESION_BEARS * sticks;
+                p_dry = 0.5 * (p_dry + (p_dry * p_dry + 4. * p_dry * cb).sqrt());
+            }
+            p_dry *= crate::firmness::cone_factor(mu);
+            let p_wet = if i < 2 {
+                p_dry
+            } else {
+                let [wkphi, wkc, wn, _, wmu, _] = if i == 3 { SLURRY } else { PLATES[3] };
+                let wk = wkphi + wkc / d;
+                wk * h.powf(wn) / ((1. + wn) * part) * crate::firmness::cone_factor(wmu)
+            };
+            ci += f * (p_dry * (1. - sat) + p_wet * sat);
+        }
+        ci
+    }
+
+    /// Baseline 0–15 cm cone index [Pa] of the remoulded mineral column at its current
+    /// compaction and moisture, without added structural, root, or stone firmness.
+    pub fn base_cone_index(&self) -> f64 {
+        self.base_cone_index_with(self.compaction.clamp(0., 1.), &crate::SoilParams::default())
+    }
+
+    /// Total 0–15 cm cone index [Pa] of this column, including undisturbed structure,
+    /// root mat, and embedded stones (`base_cone_index + firmness`).
+    pub fn cone_index(&self) -> f64 {
+        self.base_cone_index() + self.firmness.max(0.)
+    }
+
+    /// Additional structural firmness [Pa] needed for this mineral column to reach
+    /// a measured 0–15 cm cone index `target_ci_pa`.
+    pub fn firmness_for_cone_index(&self, target_ci_pa: f64) -> f64 {
+        if target_ci_pa.is_finite() {
+            (target_ci_pa - self.base_cone_index()).max(0.)
+        } else {
+            0.
+        }
+    }
+
     /// Equal normal stress on subpatches with different bed preparations.
     /// The work done against virgin pressure is the integral of Bekker's
     /// power law over the current indentation. Rolling is work per metre
@@ -322,6 +389,11 @@ impl Layer {
             1.
         };
         let packed = self.packed_before(p);
+        let firm = if self.firmness > 0. {
+            crate::firmness::bearing_scale(self.base_cone_index_with(packed, params), self.firmness)
+        } else {
+            1.
+        };
         let shear = &params.sand_shear;
         let g = crate::soil_cycles(0.054766, 0.735087, self.passes.max(1.));
         for (i, &f) in fractions.iter().enumerate() {
@@ -329,7 +401,11 @@ impl Layer {
                 continue;
             }
             let [kphi, kc, n, c, mu, length] = PLATES[i];
-            let part = sinks_in(i, packed, &params.bearing);
+            let part = if firm < 1. {
+                sinks_in(i, packed, &params.bearing) * firm
+            } else {
+                sinks_in(i, packed, &params.bearing)
+            };
             let gentler = part * if i == 1 { holds } else { 1. };
             let z = crate::soil_sinkage(kphi, kc, n, width, g, mean * gentler);
             let [wet_phi, wet_kc, wet_n, wet_c, wet_mu, wet_length] =
@@ -406,8 +482,14 @@ impl Layer {
         }
         let share = self.slurry();
         let g = crate::soil_cycles(0.054766, 0.735087, self.passes.max(1.));
-        let [kphi, kc, n, ..] = SLURRY;
-        let part = sinks_in(3, self.packed_before(pressure), bearing);
+        let [kphi, kc, n, _, mu, _] = SLURRY;
+        let mut part = sinks_in(3, self.packed_before(pressure), bearing);
+        if self.firmness > 0. {
+            let k = kphi + kc / crate::firmness::CONE_DIAMETER_M;
+            let base = k * crate::firmness::CONE_INDEX_DEPTH_M.powf(n) / ((1. + n) * part)
+                * crate::firmness::cone_factor(mu);
+            part *= crate::firmness::bearing_scale(base, self.firmness);
+        }
         let depth = share * crate::soil_sinkage(kphi, kc, n, width, g, pressure * part);
         (depth - self.rut).clamp(0., h)
     }
@@ -589,6 +671,11 @@ impl Layer {
                 self.velocity = [0.; 2];
                 self.confinement = 0.;
                 self.compaction = 0.;
+                self.firmness = 0.;
+            } else if removed > 0. && slip_speed > 0.05 {
+                // Active wheelspin or skidding extrusion shears and severs the root mat;
+                // pure rolling consolidation leaves bridged roots intact (Eliasson & Wästerlund 2007).
+                self.loosen(h * removed);
             }
         }
         if fraction < 1. {
@@ -636,6 +723,9 @@ impl Layer {
             self.velocity = [0.; 2];
             self.confinement = 0.;
             self.compaction = 0.;
+            self.firmness = 0.;
+        } else {
+            self.loosen(depth);
         }
         taken
     }

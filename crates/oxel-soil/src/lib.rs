@@ -6,6 +6,7 @@ mod bank;
 mod codec;
 mod contact;
 mod depth;
+pub mod firmness;
 pub mod grading;
 mod grain;
 pub mod measured;
@@ -17,6 +18,7 @@ mod stream;
 pub use bank::{BankLaws, Grip, STARTS, Slice, Wedge, wedge};
 pub use contact::{FLOWING_SAND, Load, PackingBearing, Rut, SandShearParams, Strength};
 pub use depth::{DepthParams, Profile, Soil, Strata};
+pub use firmness::{GroundFirmness, GroundKind};
 pub use grain::{
     BreakupParams, Grain, Ground, Shard, TreadRelease, air_drag_rate, bearing_pressure,
     bearing_pressure_with, collide_all, crush_pressure, crush_pressure_with, largest_spinning,
@@ -91,6 +93,11 @@ pub struct Layer {
     pub rut: f64,
     /// Area-weighted normal stress memory of a compressive loading path (Pa).
     pub confinement: f64,
+    /// Additional 0–15 cm cone index above the remoulded mineral plate baseline
+    /// from undisturbed structure, root mat, and embedded stones (Pa). Zero is
+    /// remoulded soil; loosening lowers it permanently and it never grows back.
+    #[serde(default)]
+    pub firmness: f64,
 }
 
 #[inline]
@@ -108,7 +115,7 @@ fn total(a: [f64; 4]) -> f64 {
 
 impl Layer {
     const CHECKPOINT_MAGIC: [u8; 4] = *b"OXLY";
-    const CHECKPOINT_VERSION: u32 = 1;
+    const CHECKPOINT_VERSION: u32 = 2;
 
     /// Serialize this column's complete solver state with exact IEEE-754 floating-point bits.
     pub fn checkpoint(&self) -> std::io::Result<Vec<u8>> {
@@ -131,6 +138,7 @@ impl Layer {
                 self.passes,
                 self.rut,
                 self.confinement,
+                self.firmness,
             ],
         ))
     }
@@ -153,6 +161,7 @@ impl Layer {
             passes,
             rut,
             confinement,
+            firmness,
         ] = codec::decode(Self::CHECKPOINT_MAGIC, Self::CHECKPOINT_VERSION, bytes)?;
         *self = Self {
             bed,
@@ -164,6 +173,7 @@ impl Layer {
             passes,
             rut,
             confinement,
+            firmness,
         };
         Ok(())
     }
@@ -270,6 +280,7 @@ impl Layer {
             passes: mix(below.passes, now.passes),
             rut: mix(below.rut, now.rut),
             confinement: mix(below.confinement, now.confinement),
+            firmness: mix(below.firmness, now.firmness),
         };
         // Heights of the labels, not of the surface, are what mixes.
         self.travel[1] += self.height() - mix(height, now.height());
@@ -327,7 +338,23 @@ impl Layer {
         self.travel[1] += self.height() - before;
         self.moisture += (moisture - self.moisture) * share;
         self.confinement *= 1. - share;
+        self.firmness *= 1. - share;
+        if self.firmness < 1. {
+            self.firmness = 0.;
+        }
         self.fill_rut(self.height() - before, share);
+    }
+
+    /// Permanently lower structural and root-mat firmness when `depth` m of
+    /// soil is dug, ploughed, blasted, slid, or sheared away. Never regenerates.
+    #[inline]
+    pub fn loosen(&mut self, depth: f64) {
+        if self.firmness > 0. && depth > 0. && depth.is_finite() {
+            self.firmness *= (-depth / firmness::ROOT_ZONE_M).exp();
+            if self.firmness < 1. {
+                self.firmness = 0.;
+            }
+        }
     }
 
     /// Soil that came in raised the surface by `rise` in m. It fills the rut, and
@@ -580,6 +607,7 @@ mod tests {
         assert_eq!(a.passes.to_bits(), b.passes.to_bits());
         assert_eq!(a.rut.to_bits(), b.rut.to_bits());
         assert_eq!(a.confinement.to_bits(), b.confinement.to_bits());
+        assert_eq!(a.firmness.to_bits(), b.firmness.to_bits());
     }
 
     #[test]
@@ -594,6 +622,7 @@ mod tests {
             passes: 3.75,
             rut: 0.061_25,
             confinement: 48_321.5,
+            firmness: 745_000.25,
         };
         let bytes = original.checkpoint().unwrap();
         let mut restored = Layer::default();
@@ -637,6 +666,7 @@ mod tests {
             passes: 1.0,
             rut: 0.0,
             confinement: f64::INFINITY,
+            firmness: f64::from_bits(0x7ff8_0000_0000_9999),
         };
         let special_bytes = special.checkpoint().unwrap();
         let mut special_out = Layer::default();
@@ -711,6 +741,7 @@ mod tests {
             passes: 1. + 0.25 * i as f64,
             rut: 0.01 * i as f64,
             confinement: 2500. * (i as f64 + 1.),
+            firmness: 120_000. * i as f64,
         });
         let initial_tail = continuous[4].loose_depth();
         for tick in 0..30 {
@@ -788,5 +819,54 @@ mod tests {
         let s_dry_rut = dry.strength_with(40e3, 0.25, &default);
         assert!(s_dry_rut.shear_length > s_dry_fresh.shear_length);
         assert!(s_dry_rut.shear_pa < s_dry_fresh.shear_pa);
+    }
+
+    #[test]
+    fn firmness_scales_bearing_by_cone_index_and_loosening_is_permanent() {
+        let remoulded = Layer {
+            soil: [0., 0.36, 0.24, 0.],
+            compaction: 0.3,
+            moisture: 0.4,
+            ..Layer::default()
+        };
+        let base_ci = remoulded.base_cone_index();
+        assert!(
+            (250e3..=360e3).contains(&base_ci),
+            "unexpected baseline CI {base_ci}"
+        );
+        let mut forest = Layer {
+            firmness: remoulded.firmness_for_cone_index(GroundKind::ForestFloor.cone_index_pa()),
+            ..remoulded
+        };
+        assert!((forest.cone_index() - 985e3).abs() < 1e-6);
+
+        let soft_s = remoulded.strength(120e3, 0.3);
+        let firm_s = forest.strength(120e3, 0.3);
+        assert!(
+            firm_s.sinkage < 0.35 * soft_s.sinkage,
+            "985 kPa till should sink far less than remoulded baseline: {} vs {}",
+            firm_s.sinkage,
+            soft_s.sinkage
+        );
+        // Surface friction/cohesion stays on the soil-rubber law.
+        assert_eq!(firm_s.shear_pa, soft_s.shear_pa);
+
+        // Churning / digging lowers firmness permanently; sitting still does not restore it.
+        let before = forest.firmness;
+        forest.drag(0.15);
+        assert!(
+            forest.firmness < before * 0.4,
+            "dragging 15 cm should sever most root-zone firmness: {} -> {}",
+            before,
+            forest.firmness
+        );
+        let after_drag = forest.firmness;
+        fade(&mut forest, 3600.);
+        assert_eq!(forest.firmness, after_drag);
+
+        // Pouring loose soil dilutes remaining firmness.
+        let before_pour = forest.firmness;
+        forest.deposit_moist([0., 0., 0.3, 0.], 1., [0.; 2], [0.; 3], 0.2);
+        assert!(forest.firmness < before_pour);
     }
 }

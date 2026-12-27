@@ -25,7 +25,7 @@ use std::sync::Arc;
 
 const CELLS: usize = crate::atlas::SIDE * crate::atlas::SIDE;
 const STOCKS: usize = 20;
-const LABELS: usize = 29;
+const LABELS: usize = 30;
 const REST: usize = 17;
 
 /// Steps of the stocks as depths in m, in the order of [`lanes`]. A restored
@@ -53,6 +53,7 @@ const PAVING: usize = 15;
 const SOAK: usize = 21;
 #[cfg(test)]
 const FRONT: usize = 22;
+const FIRMNESS: usize = 29;
 /// Step, least and greatest value of everything that is no stock, in the order
 /// of [`lanes`]. A restored cell is off by half a step at most.
 const LABEL: [(f64, f64, f64); LABELS] = {
@@ -110,6 +111,8 @@ const LABEL: [(f64, f64, f64); LABELS] = {
         (1. / 256., 0., 1.),
         (1. / 256., 0., 1.),
         (1. / 256., 0., 1.),
+        // Added structural/root/stone cone index: 1 kPa step (~0.1 % of forest till).
+        (1024., 0., INF),
     ]
 };
 #[cfg(test)]
@@ -163,6 +166,7 @@ const NAME: [&str; STOCKS + LABELS] = [
     "moss",
     "litter",
     "crowns",
+    "firmness",
 ];
 /// Fresh snow on ground that had none, as a share of the density of water.
 const FRESH: f64 = 0.15;
@@ -199,6 +203,7 @@ fn lanes(c: &mut GroundCell) -> Lanes<'_> {
         passes,
         rut,
         confinement,
+        firmness,
     } = layer;
     let Column {
         water,
@@ -301,6 +306,7 @@ fn lanes(c: &mut GroundCell) -> Lanes<'_> {
             moss,
             litter,
             crowns,
+            firmness,
         ],
         // One time holds for all snow of a tile. Bubbles have risen after half
         // a second.
@@ -610,6 +616,8 @@ fn read(bytes: &[u8], at: usize, k: usize, width: usize) -> u32 {
 #[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Track {
     pub packing: f64,
+    #[serde(default)]
+    pub firmness_drop: f64,
     pub rut: f64,
     pub passes: f64,
     pub snow: f64,
@@ -630,6 +638,7 @@ impl Track {
             let l = &mut c.layer;
             let depth = l.depth();
             l.compaction = (l.compaction + self.packing).min(1.);
+            l.firmness = (l.firmness - self.firmness_drop).max(0.);
             l.travel[1] += l.depth() - depth;
             l.rut += self.rut;
             l.passes += self.passes;
@@ -731,6 +740,7 @@ impl Archive {
     pub fn track(&mut self, i: usize, change: Track, serial: u64) {
         let old = &mut self.tracks.get_or_insert_with(Default::default)[Track::index(i)];
         old.packing += change.packing;
+        old.firmness_drop += change.firmness_drop;
         old.rut += change.rut;
         old.passes += change.passes;
         old.snow += change.snow;
@@ -900,7 +910,7 @@ impl Archive {
                 // Dust that is thinner than a step has neither a grain that
                 // shows nor a height that packing could change.
                 let stock = match k {
-                    PACKING | TRAVEL..DRIFT => new[..4].iter().map(|s| s[i]).sum(),
+                    PACKING | FIRMNESS | TRAVEL..DRIFT => new[..4].iter().map(|s| s[i]).sum(),
                     DRIFT..PAVING | BOND | GRAIN => ice[i],
                     _ => f64::INFINITY,
                 };
@@ -1194,7 +1204,7 @@ pub(crate) fn assert_near(was: &GroundCell, is: &GroundCell, place: impl std::fm
         .zip(b.stocks.into_iter().chain(b.labels));
     let thin = [was.layer.loose_depth(), was.env.snow_swe].map(|h| h < 2. * STOCK[0]);
     for ((name, step), (a, b)) in NAME.iter().zip(tolerance).zip(pairs) {
-        if thin[0] && (name.starts_with("travel") || *name == "packing")
+        if thin[0] && (name.starts_with("travel") || matches!(*name, "packing" | "firmness"))
             || thin[1] && ["drift x", "drift z", "bond", "grain"].contains(name)
             || was.env.snow_swe <= 0. && ["pressed", "snow depth"].contains(name)
             || !sinks && ["soak", "front"].contains(name)

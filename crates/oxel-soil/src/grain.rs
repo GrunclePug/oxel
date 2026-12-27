@@ -248,9 +248,11 @@ impl Layer {
                 ..Self::default()
             };
         } else {
+            let cut = self.depth() * f;
             for h in &mut self.soil {
                 *h *= 1. - f;
             }
+            self.loosen(cut);
         }
         Some(g)
     }

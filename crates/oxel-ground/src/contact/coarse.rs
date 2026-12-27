@@ -202,6 +202,7 @@ impl Coupling {
             // Resolve a patch of the bed at tyre pressure, then retain only
             // the change of the cell mean. Spoil settles inside this cell.
             let before = layer.compaction;
+            let before_firmness = layer.firmness;
             load.target_sinkage = self.marks.target_sinkage(
                 &layer,
                 load.target_sinkage,
@@ -213,6 +214,7 @@ impl Coupling {
             change.passes = load.exposure;
             change.rut = rut.depth;
             change.packing = (layer.compaction - before).max(0.);
+            change.firmness_drop = (before_firmness - layer.firmness).max(0.);
         }
         print.change = change;
     }

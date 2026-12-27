@@ -2,7 +2,7 @@
 //! soil, rock, water and snow at any address. The simulation asks for columns
 //! when something comes near, keeps what changed, and draws the rest as is.
 use crate::{CELL, Location, ground::GroundCell};
-use oxel_soil::Layer;
+use oxel_soil::{GroundKind, Layer};
 
 /// One cell of ground before anything touched it, 14 cm on a side.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -15,6 +15,11 @@ pub struct Column {
     pub soil: [f64; 4],
     /// How far traffic or time has packed that soil, 0 to 1.
     pub compaction: f64,
+    /// Additional 0–15 cm cone index above the remoulded mineral plate baseline
+    /// from undisturbed structure, root mat, and embedded stones, Pa. Zero is
+    /// remoulded soil; prefer [`Self::set_ground`] or [`Self::blend_ground`]
+    /// with a [`GroundKind`].
+    pub firmness: f64,
     /// Water in the pores, 0 dry to 1 saturated. Up to 1 it clings to the
     /// grains. At 1 it is ground water, which can move.
     pub moisture: f64,
@@ -75,6 +80,7 @@ impl Default for Column {
             height: 0.,
             soil: [0.; 4],
             compaction: 0.,
+            firmness: 0.,
             moisture: 0.15,
             water_level: None,
             snow_depth: 0.,
@@ -94,11 +100,43 @@ impl Default for Column {
 }
 
 impl Column {
+    /// Set structural firmness so this undisturbed column reaches `kind`'s
+    /// published 0–15 cm cone index (never softening below the mineral baseline).
+    pub fn set_ground(&mut self, kind: GroundKind) {
+        self.set_cone_index(kind.cone_index_pa());
+    }
+    /// Blend structural firmness toward `kind`'s published 0–15 cm cone index by
+    /// `weight` in `[0, 1]`.
+    pub fn blend_ground(&mut self, kind: GroundKind, weight: f64) {
+        let w = weight.clamp(0., 1.);
+        if w <= 0. {
+            return;
+        }
+        let target = self.firmness_for(kind.cone_index_pa());
+        self.firmness += (target - self.firmness) * w;
+    }
+    /// Set structural firmness for a specific measured 0–15 cm cone index in Pa.
+    pub fn set_cone_index(&mut self, cone_index_pa: f64) {
+        self.firmness = self.firmness_for(cone_index_pa);
+    }
+    fn firmness_for(&self, target_ci_pa: f64) -> f64 {
+        if !(target_ci_pa > 0. && target_ci_pa.is_finite()) {
+            return 0.;
+        }
+        let layer = Layer {
+            soil: self.soil.map(|d| d.max(0.)),
+            moisture: self.moisture.clamp(0., 1.),
+            compaction: self.compaction.clamp(0., 1.),
+            ..Default::default()
+        };
+        layer.firmness_for_cone_index(target_ci_pa)
+    }
     pub(crate) fn is_finite(&self) -> bool {
         let Self {
             height,
             soil,
             compaction,
+            firmness,
             moisture,
             water_level,
             snow_depth,
@@ -117,6 +155,7 @@ impl Column {
         [
             height,
             compaction,
+            firmness,
             moisture,
             snow_depth,
             snow_density,
@@ -143,6 +182,7 @@ impl Column {
             soil: self.soil.map(|d| d.max(0.) * (1. - paved)),
             moisture: self.moisture.clamp(0., 1.),
             compaction: self.compaction.clamp(0., 1.),
+            firmness: self.firmness.max(0.) * (1. - paved),
             ..Default::default()
         };
         layer.bed = self.height - layer.depth();

@@ -3,7 +3,7 @@
 //! engine's own, see [`Domain::new_box_with_wheel`]. To watch what the wheel does
 //! to each cell use [`crate::soil_bin`].
 use crate::tick;
-use oxel_ground::{Column, Controls, Domain, Geology, Location, TyreKind};
+use oxel_ground::{Column, Controls, Domain, Geology, GroundKind, Location, TyreKind};
 use oxel_vehicle::rigid::{Carriage, Drive, RADIUS};
 
 pub use oxel_vehicle::rigid::WIDTH;
@@ -13,13 +13,25 @@ pub const SECTION: f64 = 0.22;
 
 /// A level bed of one soil on rock.
 pub fn bed(depth: f64, share: [f64; 4], compaction: f64, moisture: f64) -> impl Geology {
-    let soil = share.map(|s| s * depth);
-    move |_: [f64; 2]| Column {
-        soil,
+    bed_ground(depth, share, compaction, moisture, GroundKind::Remoulded)
+}
+
+/// A level bed of one soil on rock with the published undisturbed firmness of `kind`.
+pub fn bed_ground(
+    depth: f64,
+    share: [f64; 4],
+    compaction: f64,
+    moisture: f64,
+    kind: GroundKind,
+) -> impl Geology {
+    let mut column = Column {
+        soil: share.map(|s| s * depth),
         compaction,
         moisture,
         ..Column::default()
-    }
+    };
+    column.set_ground(kind);
+    move |_: [f64; 2]| column
 }
 
 /// What the carriage reads, as means over the time it ran.

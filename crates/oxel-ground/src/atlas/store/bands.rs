@@ -87,8 +87,9 @@ quantities! { c,r,i,
     Turf0 = c.turf[0], Turf1 = c.turf[1], Turf2 = c.turf[2], Turf3 = c.turf[3],
     Crowns = c.crowns, DriftX = c.snow_drift[0], DriftZ = c.snow_drift[1],
     Loose = r.0[i], BrokenBase = r.1[i],
+    Firmness = c.layer.firmness,
 }
-const COUNT: usize = GroundQuantity::BrokenBase as usize;
+const COUNT: usize = GroundQuantity::Firmness as usize;
 
 pub(super) fn schema() -> Vec<Quantity> {
     (0..=COUNT as u16)
@@ -167,7 +168,8 @@ impl SheetBands {
             if bands.insert(band, bytes).is_some()
                 || quantity == GroundQuantity::SlopeAndRest as u16
                 || quantity == GroundQuantity::BrokenDepthAndLoose as u16
-                || quantity >= GroundQuantity::Loose as u16
+                || quantity == GroundQuantity::Loose as u16
+                || quantity == GroundQuantity::BrokenBase as u16
             {
                 return Err(invalid("duplicate or unsupported sheet quantity"));
             }
@@ -692,6 +694,62 @@ mod tests {
         assert!(db.read(head.root, address(key), water)?.is_none());
         assert!(db.read(head.parent, address(key), water)?.is_some());
         assert_eq!(store.read(key)?.unwrap().archive.point(initial, 0), last);
+        Ok(())
+    }
+
+    #[test]
+    fn firmness_and_permanent_loosening_survive_the_store() -> io::Result<()> {
+        let site = Site::new(Arc::new(|_: [f64; 2]| {
+            let mut c = crate::Column {
+                soil: [0., 0.36, 0.24, 0.],
+                compaction: 0.3,
+                moisture: 0.4,
+                ..Default::default()
+            };
+            c.set_ground(crate::GroundKind::ForestFloor);
+            c
+        }));
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("firmness");
+        let mut store = Store::open(site.clone(), &path, 19, 77, 1)?;
+        let key = [2, -3];
+        let mut t = Patch::new(key, &site, 0);
+        let intact = t.data[0].layer.firmness;
+        assert!(
+            intact > 600_000.,
+            "expected forest-floor firmness, got {intact}"
+        );
+        // Digging loosens cell 1 permanently; cell 0 remains untouched forest floor.
+        t.data[1].cut_soil(0.15, crate::edit::Taken::default());
+        let loosened = t.data[1].layer.firmness;
+        assert!(
+            loosened < intact * 0.45,
+            "digging 15 cm should permanently loosen firmness: {intact} -> {loosened}"
+        );
+        let archive = Archive::exact(&mut t);
+        let frame = [(key, archive.difference())].into_iter().collect();
+        store.batch(
+            vec![(
+                key,
+                Tile {
+                    page: Default::default(),
+                    archive,
+                    reliefs: Default::default(),
+                    fine: None,
+                },
+            )],
+            frame,
+        );
+        store.flush()?;
+        drop(store);
+
+        let reopened = Store::open(site.clone(), &path, 19, 77, 1)?;
+        let restored = reopened.read(key)?.expect("stored tile");
+        let base = site.tile(key);
+        let c0 = restored.archive.point(base[0], 0);
+        let c1 = restored.archive.point(base[1], 1);
+        assert_eq!(c0.layer.firmness.to_bits(), intact.to_bits());
+        assert_eq!(c1.layer.firmness.to_bits(), loosened.to_bits());
         Ok(())
     }
 }

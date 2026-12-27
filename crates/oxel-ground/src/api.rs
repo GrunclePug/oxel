@@ -466,6 +466,8 @@ pub struct TerrainSample {
     pub moisture: f64,
     pub flow: [f64; 2],
     pub compaction: f64,
+    /// Additional 0–15 cm cone index above the mineral plate baseline, Pa.
+    pub firmness: f64,
     /// Effective mineral loading cycles at the contact patch.
     pub passes: f64,
     pub rut: f64,

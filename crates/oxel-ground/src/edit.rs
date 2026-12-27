@@ -211,6 +211,7 @@ impl GroundCell {
                 ..Layer::default()
             };
         } else {
+            self.layer.loosen(cut);
             // What comes to light was as wet as the soil down there.
             self.sync();
             self.layer.moisture = self.profile().filled(0.05);
@@ -698,6 +699,8 @@ impl Coupling {
                     };
                     pore_pool += s.env.pore_water;
                     s.dry_out();
+                } else {
+                    s.layer.loosen(cut);
                 }
             }
             for (bin, v) in pool.iter_mut().zip(removed) {

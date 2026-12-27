@@ -869,6 +869,7 @@ impl Coupling {
                 soil: s.soil,
                 moisture: s.moisture,
                 compaction: s.compaction,
+                firmness: s.firmness,
                 rut: s.rut,
                 passes: s.passes,
                 ..Default::default()

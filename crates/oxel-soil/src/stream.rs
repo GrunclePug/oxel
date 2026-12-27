@@ -693,6 +693,10 @@ pub fn advance_held(
         };
         cell.moisture = (cell.moisture * remain + d.moisture_mass) / mass;
         cell.confinement = (cell.confinement * remain + d.incoming_pressure) / mass;
+        cell.firmness = (cell.firmness * remain) / mass;
+        if cell.firmness < 1. {
+            cell.firmness = 0.;
+        }
         // What creeps in under a load greater than its own weight bears it like the
         // rest and is not pressed down once more. Pushed out and running back, it
         // would never come to rest.
@@ -752,10 +756,13 @@ pub fn advance_held(
         let ds = 0.5 * (velocity[axis] + next[axis]) * dt;
         distance2 += ds * ds;
     }
-    if cell.confinement > 0. && distance2 > 0. {
-        // Contact networks turn over with accumulated shear strain.
-        cell.confinement *=
-            (-distance2.sqrt() / cell.depth().max(super::measured::DIAMETER_M)).exp();
+    if distance2 > 0. {
+        let travel = distance2.sqrt();
+        if cell.confinement > 0. {
+            // Contact networks turn over with accumulated shear strain.
+            cell.confinement *= (-travel / cell.depth().max(super::measured::DIAMETER_M)).exp();
+        }
+        cell.loosen(travel);
     }
     cell.velocity = next;
     // Held by a wall. The same state gives the same answer next time.

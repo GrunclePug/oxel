@@ -2464,6 +2464,7 @@ impl Atlas {
                 *dst += w * property;
             }
             q.compaction += l.compaction * w;
+            q.firmness += l.firmness * w;
             q.rut += l.rut * w;
             q.passes += l.passes * w;
             q.overburden += l.depth() * w;

@@ -345,6 +345,7 @@ impl Geology for Divide {
             height: l.height(),
             soil: l.soil.map(without),
             compaction: l.compaction,
+            firmness: l.firmness,
             moisture: e.damp,
             water_level: level,
             snow_depth: e.snow_depth,
