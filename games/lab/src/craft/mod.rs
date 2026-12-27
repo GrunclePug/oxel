@@ -40,6 +40,7 @@ pub static FLEET: &[Card] = &[
     wheels::BUGGY,
     wheels::SIXWHEELER,
     wheels::RALLY,
+    wheels::SEDAN,
     ship::LANDER,
     ship::ROCKET,
     ship::ORBITER,

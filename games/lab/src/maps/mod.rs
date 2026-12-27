@@ -217,6 +217,7 @@ const fn climate([latitude, longitude, height]: [f64; 3], day: f64) -> Climate {
 const LAKE_AIR: f64 = 17.;
 
 /// Whoever left these in the car park has gone for a walk, with the keys in them.
+const SEDAN: Berth = berth("sedan", [11.4, -9.7], 1.6);
 const RALLY: Berth = berth("rally", [11.4, -12.6], 1.6);
 const MOTORCYCLE: Berth = berth("motorcycle", [12., -15.2], 1.3);
 const BUGGY: Berth = berth("buggy", [-11.4, -5.8], 1.54);
@@ -233,6 +234,7 @@ const LAKE: [Site; 8] = [
             berth("boat", [3.75, 8.], 0.),
             berth("crate", [-11., 21.], 0.5),
             RALLY,
+            SEDAN,
             MOTORCYCLE,
             BUGGY,
             SIXWHEELER,
@@ -244,6 +246,7 @@ const LAKE: [Site; 8] = [
         &[
             berth("pickup", [64., 2.], 0.),
             RALLY,
+            SEDAN,
             MOTORCYCLE,
             BUGGY,
             SIXWHEELER,
@@ -255,6 +258,7 @@ const LAKE: [Site; 8] = [
         &[
             berth("pickup", [2., -54.5], 1.57),
             RALLY,
+            SEDAN,
             MOTORCYCLE,
             BUGGY,
             SIXWHEELER,

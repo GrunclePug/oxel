@@ -1828,7 +1828,9 @@ pub(crate) mod tests {
         let mut field = Field::new(lake, lake.site(Some("trees")).unwrap(), 42, None);
         field.command(vec![orders(false)]);
         assert!(field.step(DT));
-        assert_eq!(field.world.guest_steps(), 4);
+        // The pickup belongs to the ground. All the other parked cars are guests.
+        let visitors = oxel_vehicle::fleet::all().len() - 1;
+        assert_eq!(field.world.guest_steps(), visitors);
         for _ in 0..360 {
             assert!(field.step(DT));
         }

@@ -1,6 +1,6 @@
 //! Vehicles of `oxel-vehicle` beside the pickup of the world. Each is a guest that moves
 //! itself: the ground gives way to its wheels, its springs move, and somebody sits in it
-//! while the player drives. A new one is a [`Sort`] and a card.
+//! while the player drives. The table below ties each build to its card.
 mod model;
 mod rig;
 pub mod seat;
@@ -31,10 +31,11 @@ pub const CREDIT: &str = include_str!("../../../../../crates/oxel-vehicle/assets
 /// What one kind of vehicle is.
 #[derive(Clone, Copy)]
 struct Sort {
+    key: &'static str,
     build: fn() -> Arc<Build>,
     /// Where the build counts from in the axes of the model.
     middle: [f64; 3],
-    /// Made by `tools/vehicles/convert.py`. Without one it is drawn from its numbers.
+    /// Made by the builders under `tools/vehicles`. Without one it is drawn from its numbers.
     model: Option<&'static [u8]>,
     /// The ground knows its wheels by the numbers from here on.
     first: usize,
@@ -79,65 +80,79 @@ const fn card(
         bench: false,
     }
 }
-pub const MOTORCYCLE: Card = Card {
-    eyes: &[seat("Rider", [0., 0.8, -0.03])],
-    stick: ["Throttle, back", "Lean", "Brake"],
-    ..card(
-        "motorcycle",
-        "Motorcycle",
-        5.2,
-        0.35,
-        || Box::new(Rolls::new(&BIKE)),
-        || BIKE.shapes(),
-        &[[0., -0.3, 0.6], [0., 0., -0.9]],
-    )
-};
-pub const BUGGY: Card = Card {
-    eyes: &[seat("Seat", [0.32, 0.865, -0.03])],
-    switches: &[Switch::Lock],
-    ..card(
-        "buggy",
-        "Buggy",
-        7.5,
-        0.4,
-        || Box::new(Rolls::new(&RAIL)),
-        || RAIL.shapes(),
-        &[[0., 0.05, 2.35], [0., 0.1, -1.8]],
-    )
-};
-pub const SIXWHEELER: Card = Card {
-    eyes: &[seat("Cab", [0.42, 0.865, 1.115])],
-    switches: &[Switch::FourWheels, Switch::LowRange, Switch::Lock],
-    ..card(
-        "sixwheeler",
-        "Six-wheeler",
-        10.,
-        0.8,
-        || Box::new(Rolls::new(&SIX)),
-        || SIX.shapes(),
-        &[[0., -0.4, 2.8], [0., -0.4, -2.5]],
-    )
-};
-pub const RALLY: Card = Card {
-    eyes: &[
-        Eye {
-            name: "Bonnet",
-            at: [0., 0.65, 0.5],
-            down: 0.,
-        },
-        seat("Cab", [0.33, 0.735, -0.32]),
-    ],
-    switches: &[Switch::Lock],
-    ..card(
-        "rally",
-        "Rally car",
-        7.,
-        0.45,
-        || Box::new(Rolls::new(&GRAVEL)),
-        || GRAVEL.shapes(),
-        &[[0., -0.15, 1.95], [0., -0.1, -1.95]],
-    )
-};
+/// Each entry binds its card, model joints and physics. The same key names the
+/// asset, the build and the entry in replays. Leave eight tracks per vehicle.
+macro_rules! road_fleet {
+    ($($card:ident, $kind:ident, $key:ident, $middle:ident, $first:literal, $sits:ident,
+       $label:literal, $range:literal, $lift:literal, $hooks:expr, {$($overrides:tt)*};)*) => {
+        $(
+            static $kind: LazyLock<Kind> = LazyLock::new(|| Kind::new(Sort {
+                key: stringify!($key),
+                build: fleet::$key,
+                middle: fleet::$middle,
+                model: Some(include_bytes!(concat!(
+                    "../../../../../crates/oxel-vehicle/assets/", stringify!($key), ".glb"
+                ))),
+                first: $first,
+                sits: rig::Sits::$sits,
+            }));
+            pub const $card: Card = Card {
+                $($overrides)*
+                ..card(stringify!($key), $label, $range, $lift,
+                    || Box::new(Rolls::new(&$kind)), || $kind.shapes(), $hooks)
+            };
+        )*
+        #[cfg(test)]
+        fn kinds() -> impl Iterator<Item = &'static Kind> {
+            [$(&*$kind),*].into_iter()
+        }
+    };
+}
+
+const fn bonnet(at: [f64; 3]) -> Eye {
+    Eye {
+        name: "Bonnet",
+        at,
+        down: 0.,
+    }
+}
+
+// Positions in a card are relative to the sprung centre, unlike the joints.
+const fn sedan_at(x: f64, y: f64, z: f64) -> [f64; 3] {
+    let [a, b, c] = fleet::SEDAN_MIDDLE;
+    [x - a, y - b, z - c]
+}
+
+road_fleet! {
+    MOTORCYCLE, BIKE, motorcycle, MOTORCYCLE_MIDDLE, 8, Astride,
+    "Motorcycle", 5.2, 0.35, &[[0., -0.3, 0.6], [0., 0., -0.9]], {
+        eyes: &[seat("Rider", [0., 0.8, -0.03])],
+        stick: ["Throttle, back", "Lean", "Brake"],
+    };
+    BUGGY, RAIL, buggy, BUGGY_MIDDLE, 16, Inside,
+    "Buggy", 7.5, 0.4, &[[0., 0.05, 2.35], [0., 0.1, -1.8]], {
+        eyes: &[seat("Seat", [0.32, 0.865, -0.03])],
+        switches: &[Switch::Lock],
+    };
+    SIXWHEELER, SIX, sixwheeler, SIXWHEELER_MIDDLE, 24, Inside,
+    "Six-wheeler", 10., 0.8, &[[0., -0.4, 2.8], [0., -0.4, -2.5]], {
+        eyes: &[seat("Cab", [0.42, 0.865, 1.115])],
+        switches: &[Switch::FourWheels, Switch::LowRange, Switch::Lock],
+    };
+    RALLY, GRAVEL, rally, RALLY_MIDDLE, 32, Inside,
+    "Rally car", 7., 0.45, &[[0., -0.15, 1.95], [0., -0.1, -1.95]], {
+        eyes: &[bonnet([0., 0.65, 0.5]), seat("Cab", [0.33, 0.735, -0.32])],
+        switches: &[Switch::Lock],
+    };
+    SEDAN, SALOON, sedan, SEDAN_MIDDLE, 40, Inside,
+    "Sedan", 7.2, 0.42, &[sedan_at(-0.45, 0.33, 2.16), sedan_at(0.45, 0.35, -2.31)], {
+        switches: &[Switch::Tyres],
+        eyes: &[
+            bonnet(sedan_at(0., 1., 1.04)),
+            seat("Cab", sedan_at(0.375, 1.196, -0.11)),
+        ],
+    };
+}
 
 /// What the dashboard shows of an engine.
 pub fn engine(power: &Power) -> Engine {
@@ -163,54 +178,6 @@ impl Kind {
         self.rig.shapes()
     }
 }
-macro_rules! model {
-    ($name:literal) => {
-        Some(include_bytes!(concat!(
-            "../../../../../crates/oxel-vehicle/assets/",
-            $name,
-            ".glb"
-        )))
-    };
-}
-/// All kinds, in the order of the statics below.
-const fn sorts() -> [Sort; 4] {
-    use rig::Sits::*;
-    [
-        Sort {
-            build: fleet::motorcycle,
-            middle: fleet::MOTORCYCLE_MIDDLE,
-            model: model!("motorcycle"),
-            first: 8,
-            sits: Astride,
-        },
-        Sort {
-            build: fleet::buggy,
-            middle: fleet::BUGGY_MIDDLE,
-            model: model!("buggy"),
-            first: 16,
-            sits: Inside,
-        },
-        Sort {
-            build: fleet::sixwheeler,
-            middle: fleet::SIXWHEELER_MIDDLE,
-            model: model!("sixwheeler"),
-            first: 24,
-            sits: Inside,
-        },
-        Sort {
-            build: fleet::rally,
-            middle: fleet::RALLY_MIDDLE,
-            model: model!("rally"),
-            first: 32,
-            sits: Inside,
-        },
-    ]
-}
-static BIKE: LazyLock<Kind> = LazyLock::new(|| Kind::new(sorts()[0]));
-static RAIL: LazyLock<Kind> = LazyLock::new(|| Kind::new(sorts()[1]));
-static SIX: LazyLock<Kind> = LazyLock::new(|| Kind::new(sorts()[2]));
-static GRAVEL: LazyLock<Kind> = LazyLock::new(|| Kind::new(sorts()[3]));
-
 /// One of them in the world.
 struct Rolls {
     kind: &'static Kind,
@@ -348,6 +315,7 @@ impl Craft for Rolls {
             velocity: v.velocity,
             placed: self.placed,
             rolls: v.speed() > super::STEP_OUT,
+            lights: self.kind.rig.lights(v, at, self.manned),
             parts: self.kind.rig.parts(
                 v,
                 rig::Shows {
@@ -362,24 +330,10 @@ impl Craft for Rolls {
                 .collect(),
             engine: Some(engine(&v.power)),
             ..Shown::new(
-                Card::find(self.card()).expect("every kind has a card in the fleet"),
+                Card::find(self.kind.sort.key).expect("every kind has a card in the fleet"),
                 at,
             )
         }
-    }
-}
-impl Rolls {
-    fn card(&self) -> &'static str {
-        let own = std::ptr::from_ref(self.kind);
-        [
-            (&BIKE, MOTORCYCLE.key),
-            (&RAIL, BUGGY.key),
-            (&SIX, SIXWHEELER.key),
-            (&GRAVEL, RALLY.key),
-        ]
-        .into_iter()
-        .find(|(kind, _)| std::ptr::eq(own, &raw const ***kind))
-        .map_or(MOTORCYCLE.key, |(_, key)| key)
     }
 }
 impl Guest for Rolls {
@@ -445,7 +399,7 @@ mod tests {
     #[test]
     fn a_parked_one_sleeps_until_somebody_pushes_it_or_the_ground_gives_way() {
         const DT: f64 = 1. / 60.;
-        for kind in [&BIKE, &RAIL, &SIX, &GRAVEL] {
+        for kind in kinds() {
             let mut world = Domain::new_empty(|_: [f64; 2]| Column::default());
             let mut craft = Rolls::new(kind);
             craft.place(&mut world, Location::ZERO, 0.);

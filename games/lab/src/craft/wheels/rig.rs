@@ -8,7 +8,7 @@ use super::{
 use crate::craft::Shape;
 use glam::{DQuat, DVec3};
 use oxel_ground::Location;
-use oxel_ground_render::{Part, SolidVertex};
+use oxel_ground_render::{Light, Part, SolidVertex};
 use oxel_vehicle::{Build, Vehicle};
 use oxel_walker::skeleton::Pose;
 use serde_json::{Value, json};
@@ -42,6 +42,32 @@ enum Lamp {
     Head,
     Brake,
 }
+impl Lamp {
+    fn from_tag(tag: &Value) -> Self {
+        match tag.as_str() {
+            Some("brake") => Self::Brake,
+            Some("head") => Self::Head,
+            _ => panic!("unknown vehicle light {tag}"),
+        }
+    }
+    fn lit(self, v: &Vehicle, manned: bool) -> bool {
+        manned && (matches!(self, Self::Head) || v.braking > 0.05)
+    }
+}
+
+enum Dial {
+    RoadSpeed(f64),
+    CrankSpeed(f64),
+}
+impl Dial {
+    fn angle(&self, v: &Vehicle) -> f64 {
+        match self {
+            Self::RoadSpeed(scale) => v.speed() * scale,
+            Self::CrankSpeed(scale) => v.power.drive.crank * scale,
+        }
+    }
+}
+
 /// A spring of round wire, which has the same length of wire however far it is squeezed.
 struct Coil {
     radius: f64,
@@ -58,6 +84,7 @@ struct Link {
     aims: Option<(DVec3, On)>,
     coil: Option<Coil>,
     lamp: Option<Lamp>,
+    dial: Option<Dial>,
     /// The axis of a steering wheel.
     helm: Option<DVec3>,
     /// The axis of a side stand, and how far it swings out.
@@ -71,6 +98,8 @@ const PIECES: f64 = 16.;
 
 pub struct Rig {
     links: Vec<Link>,
+    sources: Vec<(DVec3, Lamp)>,
+    rack: f64,
     shapes: Vec<Shape>,
     /// Where the hubs are while it stands, and where the axes of their steering go through.
     hubs: Vec<DVec3>,
@@ -127,6 +156,8 @@ impl Rig {
             shapes.len() - 1
         };
         let mut links = vec![];
+        let mut sources = vec![];
+        let mut rack = HELM;
         // Coils that are alike share their pieces, so that all are drawn at once.
         let mut wires: Vec<([i64; 3], usize)> = vec![];
         let mut meshes: Vec<(u64, [usize; 2])> = vec![];
@@ -136,17 +167,25 @@ impl Rig {
             let has = |key: &str| extras.get(key).filter(|v| !v.is_null());
             let aims = has("aims").map(|a| (three(&a[0]) - middle, on(&a[1])));
             let number = |v: &Value| v.as_f64().unwrap_or(0.);
+            if let Some(turns) = has("lock_turns") {
+                rack = number(turns) * TAU / (2. * build.steering.lock);
+            }
+            if let Some(source) = has("source") {
+                sources.push((joint, Lamp::from_tag(source)));
+            }
             let mut link = Link {
                 name: node.name.clone(),
                 joint,
                 on: on(&extras["on"]),
                 aims,
                 coil: None,
-                lamp: has("lamp").map(|l| {
-                    if l == "brake" {
-                        Lamp::Brake
-                    } else {
-                        Lamp::Head
+                lamp: has("lamp").map(Lamp::from_tag),
+                dial: has("scale_end").map(|end| {
+                    let scale = number(&extras["sweep"]) / number(end);
+                    match node.name.as_str() {
+                        "speedometer" => Dial::RoadSpeed(scale * 3.6),
+                        "tachometer" => Dial::CrankSpeed(scale * 60. / TAU),
+                        other => panic!("unknown dial {other}"),
                     }
                 }),
                 helm: has("helm").map(three),
@@ -203,6 +242,8 @@ impl Rig {
         let pivots = build.mounts.iter().map(|m| vec(m.pivot)).collect();
         Self {
             links,
+            sources,
+            rack,
             shapes,
             hubs,
             pivots,
@@ -255,13 +296,43 @@ impl Rig {
                 turn = DQuat::from_rotation_arc(was, is) * turn;
             }
         }
+        if let Some(dial) = &link.dial {
+            turn *= DQuat::from_rotation_z(dial.angle(v));
+        }
         if let Some(axis) = link.helm {
-            turn *= DQuat::from_axis_angle(axis.normalize(), HELM * steering(v));
+            turn *= DQuat::from_axis_angle(axis.normalize(), self.rack * steering(v));
         }
         if let Some((axis, out)) = link.stand.filter(|_| !shows.manned) {
             turn *= DQuat::from_axis_angle(axis.normalize(), out);
         }
         (joint, turn, way)
+    }
+    /// A lens can span the whole nose. Each projector behind it has a
+    /// separate origin in the model and casts into the shared light list.
+    pub fn lights(&self, v: &Vehicle, at: Location, manned: bool) -> Vec<Light> {
+        let turn = DQuat::from_array(v.orientation);
+        self.sources
+            .iter()
+            .filter(|(_, lamp)| lamp.lit(v, manned))
+            .map(|&(joint, lamp)| {
+                let here = at.translated((turn * joint).to_array());
+                match lamp {
+                    Lamp::Head => {
+                        // Aim just below the horizon. Roughly 15 kcd for a dipped beam.
+                        let way = turn * DVec3::new(0., -0.035, 1.).normalize();
+                        Light::spot(
+                            here,
+                            [55., 51., 45.],
+                            72.,
+                            0.07,
+                            way.as_vec3().to_array(),
+                            0.24,
+                        )
+                    }
+                    Lamp::Brake => Light::point(here, [0.72, 0.015, 0.008], 4., 0.085),
+                }
+            })
+            .collect()
     }
     /// All drawn parts in the world, for a vehicle that is `at` a place.
     pub fn parts(&self, v: &Vehicle, shows: Shows, at: Location) -> Vec<Part> {
@@ -272,11 +343,7 @@ impl Rig {
             let Some([dark, lit]) = link.shape else {
                 continue;
             };
-            let on = match link.lamp {
-                None => false,
-                Some(Lamp::Head) => shows.manned,
-                Some(Lamp::Brake) => shows.manned && v.braking > 0.05,
-            };
+            let on = link.lamp.is_some_and(|l| l.lit(v, shows.manned));
             let mut put = |here: DVec3, turn: DQuat| {
                 parts.push(Part {
                     key: 0,
@@ -362,7 +429,7 @@ impl Rig {
                 let axis = self.links.iter().find_map(|l| l.helm);
                 let axis = axis.unwrap_or(DVec3::new(0., 0.45, -0.9)).normalize();
                 // Nobody crosses their arms: they let the rim slip through further on.
-                let turn = DQuat::from_axis_angle(axis, (HELM * steer).clamp(-1.1, 1.1));
+                let turn = DQuat::from_axis_angle(axis, (self.rack * steer).clamp(-1.1, 1.1));
                 let held = |p: DVec3| hub + turn * (p - hub);
                 let hips = find("seat_driver", [hub.x, -0.1, hub.z - 0.55]);
                 let [x, y, z] = (hub - hips).to_array();
@@ -548,28 +615,60 @@ mod tests {
 
     #[test]
     fn a_vehicle_at_rest_is_drawn_as_its_model_was_made() {
-        for sort in super::super::sorts() {
+        for kind in super::super::kinds() {
+            let sort = kind.sort;
             let build = (sort.build)();
-            let rig = Rig::new(&build, sort.middle, sort.model);
+            let rig = &kind.rig;
             let v = Vehicle::new(build);
             let manned = Shows { manned: true };
             for link in &rig.links {
                 let (joint, turn, _) = rig.place(&v, manned, link);
                 let off = (joint - link.joint).length();
                 assert!(off < 0.012, "{}: {off} m", link.name);
-                let turned = turn.angle_between(DQuat::IDENTITY);
+                let dial = link.dial.as_ref().map_or(0., |d| d.angle(&v));
+                let turned = turn.angle_between(DQuat::from_rotation_z(dial));
                 assert!(turned < 0.05, "{}: {turned} rad", link.name);
             }
             assert!(!rig.parts(&v, manned, Location::ZERO).is_empty());
+        }
+    }
+    #[test]
+    fn sedan_lenses_instruments_and_wheels_follow_the_chassis() {
+        let rig = &super::super::SALOON.rig;
+        let mut car = Vehicle::new(fleet::sedan());
+        assert!((rig.rack - 14.).abs() < 1e-5);
+        car.orientation = DQuat::from_rotation_y(TAU / 4.).to_array();
+        let at = Location::new(200., 5., -300.);
+        assert!(rig.lights(&car, at, false).is_empty());
+        let beams = rig.lights(&car, at, true);
+        assert_eq!(beams.len(), 2);
+        for beam in beams {
+            assert!(beam.way[0] > 0.99 && beam.way[1] < 0.);
+            assert!(beam.at.relative_to(at)[0] > 1.7);
+        }
+        car.braking = 1.;
+        assert_eq!(rig.lights(&car, at, true).len(), 4);
+        assert_eq!(
+            rig.rolling().map(|(_, i)| i).collect::<Vec<_>>(),
+            [0, 1, 2, 3]
+        );
+        assert!(rig.shapes.iter().any(|s| s.glass));
+        car.velocity = [100. / 3.6, 0., 0.];
+        car.power.drive.crank = 4000. * TAU / 60.;
+        for needle in ["tachometer", "speedometer"] {
+            let link = rig.find(needle).unwrap();
+            let (_, turn, _) = rig.place(&car, Shows { manned: true }, link);
+            assert!(turn.angle_between(DQuat::from_rotation_z(TAU * 0.36)) < 0.0001);
         }
     }
     /// Lean and steering do not take the bars or the wheel out of the hands of anybody.
     #[test]
     fn every_driver_holds_on_to_the_wheel_however_it_is_turned() {
         let mut seats = vec![("pickup", crate::craft::pickup::SEAT)];
-        for sort in super::super::sorts() {
+        for kind in super::super::kinds() {
+            let sort = kind.sort;
             let build = (sort.build)();
-            let rig = Rig::new(&build, sort.middle, sort.model);
+            let rig = &kind.rig;
             let most = build.steering.lock;
             let name = build.name;
             let mut v = Vehicle::new(build);

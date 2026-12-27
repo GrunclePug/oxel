@@ -133,3 +133,49 @@ fn the_walker_plants_one_boot_after_another() {
     }
     assert!((4..=18).contains(&steps), "{steps} steps");
 }
+
+/// Exercise selection, the moving ears, and the mixer without an audio device.
+#[test]
+fn the_sedan_is_audible_from_the_cab_and_behind() {
+    let options = Options::parse_from(["lab", "--map", "grounds", "--craft", "sedan"]);
+    let site = options.site().unwrap();
+    let mut field = Field::new(options.map, site, 42, options.craft);
+    let mut game = Game::new(&options, site, &mut field);
+    let sedan = options.craft.unwrap();
+    assert_eq!(game.here().card, sedan);
+    let (tx, mut play) = Playback::new(Traffic::<SLOTS>::default());
+    field.command(vec![Command::Sound(Some(tx))]);
+    let Command::Orders(mut drive) = orders(false) else {
+        unreachable!()
+    };
+    let mut pcm = Vec::new();
+    for view in ["Cab", "behind"] {
+        game.desk.view_from(sedan, view).unwrap();
+        let start = pcm.len();
+        for i in 0..120 {
+            if i == 30 {
+                drive.helm.controls.throttle = 0.65;
+            }
+            game.watch(&mut field, 1. / 60.);
+            let camera = game.view();
+            let mut ears = Ears::new(&game, &camera.lens(camera.target, [800, 600], f64::MIN));
+            assert_eq!(ears.mix.cab, view == "Cab");
+            ears.sound.tyres = 0.;
+            ears.sound.weather = 0.;
+            ears.sound.knocks = 0.;
+            field.command(vec![Command::Orders(drive), Command::Listen(ears)]);
+            assert!(field.step(1. / 60.));
+            field.state();
+            let mut block = [0.; 1600];
+            play.fill(&mut block);
+            pcm.extend(block);
+        }
+        assert!(
+            pcm[start + 96_000..].iter().any(|s| s.abs() > 0.005),
+            "{view}"
+        );
+    }
+    if let Some(dir) = std::env::var_os("OXEL_SOUND") {
+        oxel_audio::wav::write(&std::path::PathBuf::from(dir).join("sedan.wav"), &pcm).unwrap();
+    }
+}
