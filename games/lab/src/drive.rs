@@ -4,7 +4,7 @@ use crate::{
     field::Tunings,
     maps::{Map, Site},
     options::{Options, TOOLS, TYRES},
-    pad::Pads,
+    pad::{Pads, rear_brake},
     stage::hall,
     tuning::{Comfort, HOUR, Time, Weather},
     weather::{Outside, Passes},
@@ -447,6 +447,7 @@ impl Desk {
         self.control.throttle = 0.;
         self.control.steer = 0.;
         self.control.brake = false;
+        self.control.handbrake = false;
         self.pressing = false;
         self.begin_stroke = false;
         self.held.clear();
@@ -650,11 +651,14 @@ impl Desk {
                 || (include_taps && self.unsampled.contains(&k))
         };
         let axis = |a, b, c, d| f64::from(down(a) || down(b)) - f64::from(down(c) || down(d));
+        let chord = self.pads.handbrake() && rear_brake(self.craft);
         Controls {
             throttle: axis(Key::W, Key::ArrowUp, Key::S, Key::ArrowDown),
             // +Z is the nose, so +X is driver's left.
             steer: axis(Key::A, Key::ArrowLeft, Key::D, Key::ArrowRight),
-            brake: down(Key::Space),
+            brake: down(Key::Space) && !chord,
+            handbrake: chord || rear_brake(self.craft) && down(Key::B),
+            help: self.comfort.help.for_driver(self.pads.drives()),
             ..self.control
         }
     }
@@ -662,7 +666,12 @@ impl Desk {
     pub fn helm(&self) -> Helm {
         let held = self.held.iter().copied().chain(self.pads.held());
         Helm {
-            controls: self.control,
+            controls: Controls {
+                help: self.comfort.help.for_driver(self.pads.drives()),
+                handbrake: self.control.handbrake
+                    || rear_brake(self.craft) && self.held.contains(&Key::B),
+                ..self.control
+            },
             look: [self.camera.yaw, self.camera.pitch],
             own_eyes: self.own_eyes(),
             held: held.filter(|key| self.craft.keys.contains(key)).collect(),
@@ -676,17 +685,20 @@ impl Desk {
         }
         let mine = |key: &&Key| self.craft.keys.contains(key);
         let tapped = self.unsampled.iter().filter(mine).copied().collect();
-        let keys = self.axes(true);
-        let [throttle, steer] = self.pads.flicks([keys.throttle, keys.steer]);
-        let input = Helm {
-            controls: Controls {
+        let mut input = self.helm();
+        input.tapped = tapped;
+        // A replay drives the axes directly. Tapping just a craft key
+        // must leave them where the driver put them.
+        if self.pads.flicked() || !self.unsampled.iter().all(|k| self.craft.keys.contains(k)) {
+            let keys = self.axes(true);
+            let [throttle, steer] = self.pads.flicks([keys.throttle, keys.steer]);
+            input.controls = Controls {
                 throttle,
                 steer,
                 ..keys
-            },
-            tapped,
-            ..self.helm()
-        };
+            };
+        }
+        input.controls.handbrake |= rear_brake(self.craft) && tapped.has(Key::B);
         self.clear_taps();
         Some(input)
     }
@@ -819,7 +831,7 @@ impl Desk {
                         Key::Escape | Key::F1 | Key::F2 | Key::Backtick => shortcut(code),
                         Key::Tab if !modifiers.shift => shortcut(code),
                         _ => {
-                            self.pads.follows();
+                            self.pads.follows(code);
                             self.press(code, modifiers.shift);
                         }
                     }

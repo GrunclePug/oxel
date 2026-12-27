@@ -939,6 +939,7 @@ impl Field {
             c.throttle += share * (now.throttle - holds.controls.throttle);
             c.steer += share * (now.steer - holds.controls.steer);
             c.brake |= now.brake;
+            c.handbrake |= now.handbrake;
             mean.held = mean.held.with(tap.held);
             if begins {
                 mean.tapped = mean.tapped.with(tap.tapped);

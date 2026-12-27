@@ -192,6 +192,8 @@ pub struct Pads<B> {
     hands: [Hand; 2],
     /// The player used a pad last, and not the keys.
     leads: bool,
+    /// Pad that last drove, or None for keys. Looking around does not change it.
+    driver: Option<usize>,
     /// An active device left while a tap could still be awaiting a tick.
     lost: bool,
 }
@@ -205,6 +207,7 @@ impl<B> Default for Pads<B> {
             down: Vec::new(),
             hands: [Hand::default(); 2],
             leads: false,
+            driver: None,
             lost: false,
         }
     }
@@ -245,6 +248,13 @@ impl<B: Copy> Pads<B> {
     pub fn held(&self) -> impl Iterator<Item = B> {
         self.down.iter().map(|(_, binding)| *binding)
     }
+    /// The action bound when this button went down, while it is held.
+    pub fn binding(&self, button: Button) -> Option<B> {
+        self.down
+            .iter()
+            .find(|(b, _)| *b == button)
+            .map(|&(_, action)| action)
+    }
     /// Whether pending taps need to be dropped after losing the active pad or focus.
     pub fn take_loss(&mut self) -> bool {
         std::mem::take(&mut self.lost)
@@ -252,6 +262,14 @@ impl<B: Copy> Pads<B> {
     /// Whether the player used a pad last, and not the keys.
     pub fn leads(&self) -> bool {
         self.leads
+    }
+    /// Whether the last driving input came from a pad.
+    pub fn drives(&self) -> bool {
+        self.driver.is_some()
+    }
+    /// The game decides which buttons and keys count as driving.
+    pub fn drive_button(&mut self, from_pad: bool) {
+        self.driver = if from_pad { self.now } else { None };
     }
     /// The player uses the keys.
     pub fn follows(&mut self) {
@@ -271,6 +289,9 @@ impl<B: Copy> Pads<B> {
     fn track(&mut self, Event { pad, what }: Event, like: &Settings) {
         if what == What::Goes {
             self.known.retain(|k| k.pad != pad);
+            if self.driver == Some(pad) {
+                self.driver = None;
+            }
             if self.now == Some(pad) {
                 // Once the keyboard leads, pending taps belong to it.
                 self.lost |= self.leads;
@@ -359,6 +380,7 @@ impl<B: Copy> Pads<B> {
         }
         self.lost |= self.leads;
         self.now = None;
+        self.driver = None;
         self.leads = false;
         self.release(like);
     }
@@ -478,6 +500,11 @@ impl<B: Copy> Pads<B> {
                 // Beside a key that is down it counts from where it lies now.
                 hand.left = if keys[i] == 0. { 0. } else { at };
                 hand.pad = false;
+            }
+            if pressed {
+                self.driver = None;
+            } else if hand.pad && !before || hand.flick != 0. {
+                self.driver = self.now;
             }
             let to = if hand.pad { value } else { keys[i] };
             if hand.pad != before {

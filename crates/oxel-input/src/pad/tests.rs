@@ -169,3 +169,32 @@ fn a_light_trigger_pull_owns_its_tap_until_disconnect_or_disable() {
         assert!(!pads.flicked());
     }
 }
+
+#[test]
+fn camera_input_does_not_take_the_drivers_place() {
+    let mut pads = Pads::default();
+    let sample = |pads: &mut Pads<Button>, keys| {
+        pads.grip(Throttle::Triggers, keys, keys, &SETTINGS, 0.02);
+        pads.clear_flicks();
+    };
+    feed(&mut pads, &[Comes, Moves(Axis::RightTrigger, 0.7)]);
+    sample(&mut pads, [0.; 2]);
+    pads.follows();
+    assert!(!pads.leads() && pads.drives());
+    sample(&mut pads, [1., 0.]);
+    feed(&mut pads, &[Moves(Axis::RightX, 0.8)]);
+    sample(&mut pads, [1., 0.]);
+    assert!(pads.leads() && !pads.drives());
+
+    feed(&mut pads, &[Down(Button::South)]);
+    pads.drive_button(true);
+    pads.queue(Event {
+        pad: 1,
+        what: Down(Button::North),
+    });
+    feed(&mut pads, &[]);
+    assert!(pads.drives());
+    feed(&mut pads, &[Goes]);
+    assert!(!pads.drives());
+    assert_eq!(pads.binding(Button::North), Some(Button::North));
+}

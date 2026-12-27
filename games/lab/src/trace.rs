@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 fn drive_input(control: &Controls) -> Value {
     json!({"throttle":control.throttle,"steer":control.steer,"brake":control.brake,
+        "handbrake":control.handbrake,"drivingHelp":format!("{:?}", control.help).to_lowercase(),
         "fourWheelDrive":control.four_wheel_drive,"diffLock":control.diff_lock,"lowGear":control.low_gear,
         "tyre":entry(crate::options::TYRES,control.tyre).key})
 }
@@ -122,7 +123,7 @@ pub fn row(game: &Game, w: &Domain, mesh: &Mesh, tick: u32) -> Value {
     ] {
         diagnostics[name] = json!(vector);
     }
-    let control = game.desk.control;
+    let control = game.desk.helm().controls;
     let observer = game.desk.camera.target;
     let probes: Vec<Value> = game
         .probes

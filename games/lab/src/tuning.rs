@@ -33,9 +33,34 @@ const WET: Unit = Unit {
 };
 
 params! {
+    #[derive(Debug, Default)]
+    pub enum Help {
+        #[default]
+        Device = "by device",
+        Off = "off",
+        Some = "some",
+        Full = "full",
+    }
+}
+impl Help {
+    pub fn for_driver(self, pad: bool) -> oxel_vehicle::DrivingHelp {
+        use oxel_vehicle::DrivingHelp;
+        match self {
+            Self::Off => DrivingHelp::Off,
+            Self::Device if pad => DrivingHelp::Some,
+            Self::Some => DrivingHelp::Some,
+            Self::Device | Self::Full => DrivingHelp::Full,
+        }
+    }
+}
+params! {
     /// How the game feels in the hand.
     #[derive(Clone, Debug)]
     pub struct Comfort {
+        /// Off gives direct control. Some keeps factory systems. By device uses full
+        /// with keys and some with a pad. Hold the handbrake or floor the throttle
+        /// twice to take over until you let go.
+        pub help: Help = Help::Device, "driving help";
         /// Volume and sounds at the ears.
         pub sound: oxel_machine_sound::Sound = oxel_machine_sound::Sound::default(), "sound";
         /// What the view does under the hand.
@@ -204,9 +229,10 @@ params! {
 /// Whether it is about the hand and the eyes of the player, whatever they play. Such a one
 /// stays as it is when a configuration does not name it.
 pub fn personal(path: &str) -> bool {
-    ["camera/", "interface/", "gamepad/", "sound/"]
-        .iter()
-        .any(|group| path.starts_with(group))
+    path == "driving help"
+        || ["camera/", "interface/", "gamepad/", "sound/"]
+            .iter()
+            .any(|group| path.starts_with(group))
 }
 /// What differs from how it was made, and what was asked of things that are not there.
 pub fn changed(rows: &[Row], asked: &Configuration, name: &str) -> Configuration {
@@ -619,6 +645,14 @@ mod tests {
         };
         let (mut first, _) = desk(&[]);
         first.look = 1;
+        first.set("driving help", Value::Choice("off".into()));
+        let scene = Order::Set("driving help".into(), Value::Choice("some".into()));
+        assert!(
+            first
+                .turn_at(oxel_ground::systems::params::Layer::Scene, scene)
+                .is_empty()
+        );
+        assert_eq!(first.helm().controls.help, oxel_vehicle::DrivingHelp::Some);
         first.set("drawing/detail", Value::Number(3.));
         first.set("drawing/ray traced light", Value::Switch(true));
         for path in ["camera/zoom step", "picture/finish/contrast"] {
@@ -637,6 +671,7 @@ mod tests {
             (1, 1, true)
         );
         assert_eq!(next.comfort.camera.zooms, 2.);
+        assert_eq!(next.helm().controls.help, oxel_vehicle::DrivingHelp::Off);
         assert_eq!(next.picture.finish.contrast, 2.);
         assert_eq!((next.weather.rain, next.speed()), (0., 1.));
         // Once with less detail does not make it a habit, but a choice in the game does.

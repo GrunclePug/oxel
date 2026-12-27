@@ -112,6 +112,59 @@ const GAS: Axis = Axis::RightTrigger;
 const BACK: Axis = Axis::LeftTrigger;
 
 #[test]
+fn the_driver_can_override_both_device_defaults() {
+    use oxel_vehicle::DrivingHelp::{Full, Off, Some};
+    let mut rig = Rig::truck();
+    rig.keys(&[(Key::W, true)]);
+    assert_eq!(rig.tick().help, Full);
+    rig.keys(&[(Key::W, false)]);
+    rig.frame(FRAME, &[Comes, Moves(GAS, 0.7)]);
+    assert_eq!(rig.tick().help, Some);
+    rig.keys(&[(Key::V, true), (Key::V, false)]);
+    assert_eq!(rig.tick().help, Some);
+    rig.frame(FRAME, &[Down(Button::East), Down(South)]);
+    let brake = rig.tick();
+    assert!(brake.handbrake && !brake.brake);
+    rig.frame(FRAME, &[Up(South), Up(Button::East)]);
+    rig.desk().set("driving help", Value::Choice("off".into()));
+    rig.frame(FRAME, &[]);
+    assert_eq!(rig.tick().help, Off);
+    rig.keys(&[(Key::B, true)]);
+    let keys = rig.tick();
+    assert_eq!(keys.help, Off);
+    assert!(keys.handbrake);
+    rig.keys(&[(Key::B, false)]);
+    assert!(!rig.tick().handbrake);
+    assert_eq!(Rig::truck().tick().help, Full);
+}
+
+#[test]
+fn the_camera_does_not_change_brake_assistance() {
+    use oxel_vehicle::DrivingHelp::{Full, Some};
+    let mut rig = Rig::truck();
+    rig.frame(FRAME, &[Comes, Down(South)]);
+    assert_eq!(rig.tick().help, Some);
+    rig.keys(&[(Key::V, true), (Key::V, false)]);
+    assert_eq!(rig.tick().help, Some);
+    rig.frame(FRAME, &[Up(South)]);
+    rig.keys(&[(Key::Space, true)]);
+    rig.frame(FRAME, &[Moves(Axis::RightX, 0.5)]);
+    assert_eq!(rig.tick().help, Full);
+}
+
+#[test]
+fn a_scripted_handbrake_keeps_the_pedals_and_steering() {
+    let mut rig = Rig::truck();
+    let desk = rig.desk();
+    desk.control.throttle = 0.5;
+    desk.control.steer = 0.55;
+    desk.hold([Key::B]);
+    let c = desk.take_taps().unwrap().controls;
+    assert!(c.handbrake && !c.brake);
+    assert_eq!([c.throttle, c.steer], [0.5, 0.55]);
+}
+
+#[test]
 fn triggers_and_stick_drive_as_far_as_they_are_moved() {
     let mut rig = Rig::truck();
     rig.frame(FRAME, &[Comes, Moves(GAS, 0.5), Moves(Axis::LeftX, 0.6)]);
@@ -427,6 +480,7 @@ fn the_panel_of_controls_shows_the_pad_while_there_is_one() {
         "W S",
         "Gamepad",
         "Right trigger, left trigger",
+        "B + A",
         "D-pad up, down, left",
         "Winch in, out",
         "RB    LB",

@@ -78,6 +78,15 @@ A script is a list of changes. Each applies before its `tick` and holds until ch
 
 Distances are metres, Y is up and the truck starts facing +Z.
 
+For a repeatable drive, set `"set":{"driving help":"full"}`, `"some"` or
+`"off"`. With `"by device"` a replay starts on the keyboard setting, full.
+On wheeled vehicles `"keys":["B"]` holds the handbrake. Release it with
+`"keys":[]`. The trace records the selected level in `input.drivingHelp`
+and the brake in `input.handbrake`. A held handbrake or a double press of
+the throttle suspends help without changing the selection. See
+[the rally drive](replays/driving-help.json) and [the equipment on each
+vehicle](../../crates/oxel-vehicle/DRIVING.md).
+
 ## Films
 
 A still picture hides an effect that changes its shape with every movement of the camera. `--film` shows it. It draws eight neighbouring frames of each effect, or as many as `--length` says, while the camera glides, turns, orbits and comes nearer, at the pace of someone who walks (1.4 m/s, 40° a second) and of someone who drives (15 m/s, 120° a second).

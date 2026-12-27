@@ -151,8 +151,15 @@ impl Layout {
         self.lines(card).find(|l| l.0 == button).map(|l| l.1)
     }
     fn button(&self, card: &Card, does: Does) -> Option<&'static str> {
+        if does == K(Key::B) && rear_brake(card) {
+            return Some("B + A");
+        }
         self.lines(card).find(|l| l.1 == does).map(|l| name(l.0))
     }
+}
+/// Other craft use B for their own actions, including the cargo and the ship.
+pub fn rear_brake(card: &Card) -> bool {
+    card.keys.contains(&Key::B) && layout(card).does(card, Button::East) == Some(Zooms)
 }
 /// The same help as for the keys, with the buttons that do it. What no button does is left out.
 pub fn help(card: &Card, keys: &[(&'static str, &'static str)]) -> Vec<(String, String)> {
@@ -241,8 +248,19 @@ impl Pads {
     pub fn leads(&self) -> bool {
         self.input.leads()
     }
-    pub fn follows(&mut self) {
+    /// Hold B with A to use the rear brake. B alone still zooms.
+    pub fn handbrake(&self) -> bool {
+        self.input.binding(Button::East) == Some(Zooms)
+            && self.input.binding(Button::South) == Some(K(Key::Space))
+    }
+    pub fn drives(&self) -> bool {
+        self.input.drives()
+    }
+    pub fn follows(&mut self, key: Key) {
         self.input.follows();
+        if matches!(key, Key::Space | Key::B) {
+            self.input.drive_button(false);
+        }
     }
     pub fn release(&mut self, like: &Gamepad) {
         self.input.release(&like.settings());
@@ -284,7 +302,12 @@ impl Desk {
             );
             self.released |= self.pads.input.take_loss();
             match pressed {
-                Some(K(key)) => self.press(key, false),
+                Some(K(key)) => {
+                    if key == Key::Space {
+                        self.pads.input.drive_button(true);
+                    }
+                    self.press(key, false);
+                }
                 Some(_) => {}
                 None => break,
             }

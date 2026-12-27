@@ -62,8 +62,8 @@ const fn card(
         key,
         label,
         stick: ["Throttle, reverse", "Steer", "Brake"],
-        keys: &[],
-        help: &[],
+        keys: &[egui::Key::B],
+        help: &[("Handbrake", "B")],
         camera: Camera {
             range,
             lift,
@@ -299,6 +299,7 @@ impl Craft for Rolls {
                 throttle: 0.,
                 steer: 0.,
                 brake: true,
+                handbrake: false,
                 ..self.controls
             },
         };
@@ -484,6 +485,7 @@ mod tests {
             );
             world.step_among(DT, Controls::default(), Some(craft.at()), &mut [&mut craft]);
             assert!(!craft.parking.asleep(), "{name} sleeps under a mound");
+            assert!(craft.with.speed() > 0., "{name} woke without stepping");
         }
     }
 }

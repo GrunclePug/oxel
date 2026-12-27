@@ -23,8 +23,9 @@ pub const CARD: Card = Card {
     key: "pickup",
     label: "Pickup",
     stick: ["Throttle, reverse", "Steer", "Brake"],
-    keys: &[Key::Q, Key::Z],
+    keys: &[Key::Q, Key::Z, Key::B],
     help: &[
+        ("Handbrake", "B"),
         ("4WD, low range, lock", "F    L    X"),
         ("Cycle tyres", "T"),
         ("Cable to a tree, let go", "G"),
@@ -115,6 +116,7 @@ impl Craft for Pickup {
                 throttle: 0.,
                 steer: 0.,
                 brake: true,
+                handbrake: false,
                 ..self.controls
             },
         };

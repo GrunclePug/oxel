@@ -1,0 +1,13 @@
+[
+  {"tick":0,"set":{"driving help":"full"},"watch":{"beside":[4,1,-2]}},
+  {"tick":60,"throttle":1},
+  {"tick":70,"throttle":0},
+  {"tick":77,"throttle":1},
+  {"tick":180,"throttle":0.5,"watch":null,"camera":"behind","range":8,"pitch":0.35},
+  {"tick":230,"steer":0.55},
+  {"tick":245,"keys":["B"]},
+  {"tick":280,"keys":[],"steer":0},
+  {"tick":335,"set":{"driving help":"some"},"throttle":0.65},
+  {"tick":395,"set":{"driving help":"off"},"throttle":1},
+  {"tick":475,"throttle":0,"brake":true}
+]
