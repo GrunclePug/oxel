@@ -774,8 +774,42 @@ and moves them with their parts.
 This picture approximates the pattern a visitor sees. It cannot change
 the server's tyre loads, terrain or saved quantities. A process restart
 discards cosmetic pictures. The server saves the physical tyre coats.
-These controls and views use version 6 of PLAY and VIEW. Rebuild both
+These controls and views use version 7 of PLAY and VIEW. Rebuild both
 ends together.
+
+### Distant vehicles
+
+The [host](src/restart/world/guests.rs) runs the full wheel solver for
+every driver. For unattended vehicles it asks the engine's traffic policy
+before requesting fine ground. Anyone within 60 m of a player, or about
+to come that close within a second, gets full detail. The engine allows
+an 8 m margin for vehicles already at full detail, plus two spare slots
+for the nearest awake vehicles out to 180 m. Eligible distant vehicles
+roll on coarse axles and leave coarse tracks. A shove, unsupported ground
+or water can bring back full contact in the same step. The
+[road test](src/restart/world/guests/distance.rs) checks a coarse track
+across restart and four wheel supports when the driver returns.
+
+The [view for each seat](src/protocol/distant.rs) keeps the exact moving
+chassis. When the closest predicted distance over the next second exceeds
+68 m, the host omits the remote hubs. The client draws straight wheels
+from the build, with pickup spring travel in millimetres. Spin and steering
+return with the next full picture on approach. A nearby vehicle with
+missing hubs is an error. Other windows never run a second contact solver.
+
+In one compressed VIEW containing a pickup driver and one other vehicle
+110 m away, without terrain changes, the [codec test](src/protocol/distant.rs)
+measured these application bytes. The second vehicle is turned and its
+wheels have different spin angles. Compression varies with the pose.
+
+| Other vehicle | Full | Distant |
+| --- | ---: | ---: |
+| Pickup | 203 | 143 |
+| Motorcycle | 188 | 155 |
+| Six-wheeler | 260 | 157 |
+| Sedan | 216 | 157 |
+| Buggy | 215 | 156 |
+| Rally | 217 | 156 |
 
 ### Film two pickups on Grounds
 

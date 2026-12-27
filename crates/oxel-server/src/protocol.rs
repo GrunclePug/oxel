@@ -1,6 +1,8 @@
 //! Shared by the standalone host, its two-process proof and the lab.
 
+mod distant;
 mod picture;
+const VERSION: u16 = 7;
 use anyhow::{Result, ensure};
 use oxel_ground::{Location, systems::state};
 use oxel_net::transport::local::Link;
@@ -98,7 +100,7 @@ pub struct Input {
 
 impl Input {
     pub fn parse(bytes: &[u8]) -> Result<Self> {
-        let input: Self = state::decode(*b"PLAY", 6, bytes)?;
+        let input: Self = state::decode(*b"PLAY", VERSION, bytes)?;
         ensure!(
             input.seat.is_none_or(|s| usize::from(s) < SEATS)
                 && usize::from(input.film) <= SEATS
@@ -183,6 +185,7 @@ impl Frame {
     /// Every page belongs to this one tick. Never re-sample a moving host
     /// halfway through the first view, even on a slow connection.
     pub fn pages(mut self) -> impl ExactSizeIterator<Item = std::io::Result<Vec<u8>>> {
+        self.shorten();
         let mut cells = std::mem::take(&mut self.cells).into_iter();
         let pages = cells.len().div_ceil(PAGE_CELLS).max(1);
         (0..pages).map(move |_| {
@@ -191,7 +194,7 @@ impl Frame {
             // Run on the per-connection worker. The longer match search
             // pays for repeated ground values in large driving batches.
             Ok(miniz_oxide::deflate::compress_to_vec_zlib(
-                &state::encode(*b"VIEW", 6, &self)?,
+                &state::encode(*b"VIEW", VERSION, &self)?,
                 6,
             ))
         })
@@ -200,7 +203,7 @@ impl Frame {
     fn append(view: &mut Option<Self>, bytes: &[u8]) -> std::io::Result<()> {
         let payload = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(bytes, 8 << 20)
             .map_err(|_| state::invalid("invalid view compression"))?;
-        let page: Self = state::decode(*b"VIEW", 6, &payload)?;
+        let page: Self = state::decode(*b"VIEW", VERSION, &payload)?;
         if usize::from(page.seat) >= SEATS || page.cells.len() > PAGE_CELLS {
             return Err(state::invalid("invalid view page"));
         }
@@ -262,13 +265,14 @@ impl Client {
         if finish == self.sent_finish {
             input.finish = None;
         }
-        let data = state::encode(*b"PLAY", 6, &input)?;
+        let data = state::encode(*b"PLAY", VERSION, &input)?;
         self.sent += data.len();
         let mut view = None;
         self.received += self
             .link
             .exchange(&data, |page| Frame::append(&mut view, page))?;
         let mut frame = view.ok_or_else(|| anyhow::anyhow!("host refused seat or input"))?;
+        frame.wheels()?;
         self.sent_finish = finish;
         frame.apply_finishes(&mut self.finishes);
         self.ack = Some(frame.area.root);
@@ -279,7 +283,7 @@ impl Client {
 #[test]
 fn only_finite_controls_and_local_seats() {
     let mut input = Input::default();
-    let valid = |p: &Input| Input::parse(&state::encode(*b"PLAY", 6, p).unwrap()).is_ok();
+    let valid = |p: &Input| Input::parse(&state::encode(*b"PLAY", VERSION, p).unwrap()).is_ok();
     assert!(valid(&input));
     let full = Input {
         seat: Some(1),
@@ -291,7 +295,7 @@ fn only_finite_controls_and_local_seats() {
         action: Some(Action::Grab),
         ..input
     };
-    let bytes = state::encode(*b"PLAY", 6, &full).unwrap();
+    let bytes = state::encode(*b"PLAY", VERSION, &full).unwrap();
     assert!(bytes.len() <= 512);
     assert_eq!(Input::parse(&bytes).unwrap().finish, full.finish);
     input.seat = Some(SEATS as u8);

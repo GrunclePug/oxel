@@ -27,7 +27,8 @@ use oxel_ground::{
 };
 use oxel_vehicle::Controls;
 use oxel_walker::Person;
-use parking::{Concrete, Keys, Rig};
+pub(crate) use parking::Rig;
+use parking::{Concrete, Keys};
 use serde::{Deserialize, Serialize};
 use std::{io::Write, path::Path, process::Command, sync::Arc};
 use store::*;
