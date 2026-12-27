@@ -37,11 +37,9 @@ impl Cadence {
         let rig = rig.clone();
         let size = size_of_val(&rig)
             + rig
-                .body
-                .treads
+                .coats
                 .iter()
-                .flatten()
-                .map(|t| size_of_val(&*t.cells))
+                .map(|c| c.stats().coated * size_of::<[u32; 64]>())
                 .sum::<usize>();
         saves.row(ms, (RIG, id), size, move || rig.encode());
         if force {
@@ -84,11 +82,9 @@ pub fn measure() -> Result<()> {
             }
             ensure!(
                 patch.cars.iter().all(|c| c
-                    .body
-                    .treads
+                    .coats
                     .iter()
-                    .flatten()
-                    .filter(|t| t.revision > 0)
+                    .filter(|w| w.coat.revision() > 0 && w.coat.kg() > 0.)
                     .count()
                     == 4),
                 "tyres stayed clean"
@@ -138,8 +134,15 @@ pub fn measure() -> Result<()> {
                     ensure!(
                         state::encode(*b"FULL", 1, &saved.body)?
                             == state::encode(*b"FULL", 1, &c.body)?,
-                        "tread mismatch"
+                        "vehicle mismatch"
                     );
+                    ensure!(saved.coats.len() == c.coats.len(), "wheel coat count");
+                    for (a, b) in saved.coats.iter().zip(&c.coats) {
+                        ensure!(
+                            a.by_stuff() == b.coat.by_stuff(),
+                            "wheel coat mass mismatch across save"
+                        );
+                    }
                 }
             }
             println!("second {sec}, every {} s, {w:?}", cadence.seconds);

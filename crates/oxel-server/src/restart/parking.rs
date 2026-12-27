@@ -1,6 +1,7 @@
 //! Ownership survives disconnects. A shared key lends the controls only.
-use crate::rig::DT;
+use crate::rig::{DT, wheel_surface};
 use anyhow::{Result, ensure};
+use oxel_coat::{Base, Coat};
 use oxel_ground::{
     Ground, Location,
     systems::{ground::Surface, state},
@@ -27,6 +28,7 @@ struct Seat {
 pub struct Rig {
     seat: Seat,
     pub body: Vehicle,
+    pub coats: Vec<Coat>,
     pub park: Parking,
     // Transient edge since the last handoff to the writer.
     left: bool,
@@ -58,6 +60,7 @@ impl Rig {
                 first: 4 * id,
                 ..Vehicle::default()
             },
+            coats: vec![],
             park: Parking::default(),
             left: false,
             sleeping: false,
@@ -119,6 +122,7 @@ impl Rig {
         rig.take(id as u64, Keys::Owner)?;
         let crate::rig::Car {
             body,
+            coats,
             origin,
             controls,
             calls: _,
@@ -126,17 +130,36 @@ impl Rig {
         rig.seat.origin = *origin;
         rig.drive(id as u64, *controls)?;
         rig.body = body.clone();
+        rig.coats = coats.iter().map(|w| w.coat.clone()).collect();
         Ok(rig)
     }
 
     pub fn encode(&self) -> Result<Vec<u8>> {
         let vehicle = oxel_vehicle::state::encode(&self.body, &self.park)?;
-        Ok(state::encode(*b"SEAT", 2, &(self.seat, vehicle))?)
+        let coats: Vec<Vec<u8>> = self
+            .coats
+            .iter()
+            .map(oxel_coat::state::encode)
+            .collect::<std::io::Result<_>>()?;
+        Ok(state::encode(*b"SEAT", 3, &(self.seat, vehicle, coats))?)
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self> {
-        let (seat, vehicle): (Seat, Vec<u8>) = state::decode(*b"SEAT", 2, bytes)?;
+        let (seat, vehicle, raw_coats): (Seat, Vec<u8>, Vec<Vec<u8>>) =
+            state::decode(*b"SEAT", 3, bytes)?;
         let (body, park) = oxel_vehicle::state::decode(&vehicle)?;
+        ensure!(
+            raw_coats.is_empty() || raw_coats.len() == body.wheels.len(),
+            "incompatible wheel coat count"
+        );
+        let coats = raw_coats
+            .iter()
+            .zip(&body.wheels)
+            .map(|(raw, w)| {
+                let (surface, _) = wheel_surface(w.mount.tyre.radius, w.mount.tyre.width);
+                oxel_coat::state::decode(raw, surface, Base::RUBBER)
+            })
+            .collect::<std::io::Result<Vec<_>>>()?;
         ensure!(
             seat.origin.local.into_iter().all(f64::is_finite)
                 && (seat.driver.is_some() || seat.controls.brake && seat.controls.throttle == 0.)
@@ -146,6 +169,7 @@ impl Rig {
         Ok(Self {
             seat,
             body,
+            coats,
             sleeping: park.asleep(),
             park,
             left: false,

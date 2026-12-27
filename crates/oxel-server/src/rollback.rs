@@ -131,15 +131,9 @@ impl Timing {
         let original = saved.track.clone();
         let start = crate::measure::clock();
         one.restore(saved);
-        // Track has no exchange with the treads. Keep all bins, mass and
-        // inertia, but skip the unanswered trade requests. Verify this
-        // against a complete, uninterrupted run at every sample.
-        let coated = one.cars[0].body.coated;
-        one.cars[0].body.coated = true;
         for d in inputs {
             one.step::<true>(0, d)
         }
-        one.cars[0].body.coated = coated;
         self.replay.push(ms(start));
         ensure!(one.same(&uninterrupted), "rig rollback diverged at {tick}");
         self.changed += usize::from(original.changed(&one.track));

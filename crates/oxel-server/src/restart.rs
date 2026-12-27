@@ -393,18 +393,23 @@ fn muddy_tyres(drivers: usize) -> Result<()> {
         let mut len = 0;
         for (id, car) in patch.cars.iter().enumerate() {
             tyres += car
-                .body
-                .treads
+                .coats
                 .iter()
-                .flatten()
-                .filter(|t| t.revision != 0)
+                .filter(|w| w.coat.revision() != 0 && w.coat.kg() > 0.)
                 .count();
             let bytes = Rig::driving_car(id, car)?;
             len += bytes.len();
-            ensure!(Rig::decode(&bytes)?.encode()? == bytes);
+            let restored = Rig::decode(&bytes)?;
+            ensure!(restored.encode()? == bytes);
+            for (before, after) in car.coats.iter().zip(&restored.coats) {
+                ensure!(
+                    before.coat.by_stuff() == after.by_stuff(),
+                    "tyre coat mass changed across save"
+                );
+            }
             rows.0.insert((RIG, id), bytes);
         }
-        ensure!(sec == 0 || tyres == 4 * drivers, "no tread exchange");
+        ensure!(sec == 0 || tyres == 4 * drivers, "no coat exchange");
         let mut saves = Saves::new(db.clone())?;
         let sent = rows.queue(&old, sec * 1000, &mut saves);
         let (cut, w) = saves.finish()?;
@@ -513,5 +518,101 @@ pub fn sizes() -> Result<()> {
         "one driver returns: rigs {} B, loose {} B, {w:?}",
         n[RIG as usize], n[THING as usize]
     );
+    Ok(())
+}
+
+#[test]
+fn coats_survive_save_with_exact_mass_on_wheels_hull_person_and_trunk() -> Result<()> {
+    use oxel_bodies::{Bodies, Pose, Shape, Solid};
+    use oxel_coat::{Base, Coat, Stuff, Surface, shapes::Mesh};
+
+    // 1. Drive a pickup on native mud so all four wheel coats pick up real mud,
+    // save through Rig::encode -> WorldStore -> Rig::decode and check exact mass.
+    let mut car = Car::new(0, 0., 0.);
+    car.controls = Controls {
+        throttle: 0.65,
+        tyre: oxel_vehicle::TyreKind::Mud,
+        ..Controls::default()
+    };
+    let mut patch = crate::rig::Patch::new(vec![car], Location::ZERO);
+    for _ in 0..(2 * HZ) {
+        patch.step();
+    }
+    let muddy = &patch.cars[0];
+    let wheel_before: Vec<[f64; oxel_coat::STUFFS]> =
+        muddy.coats.iter().map(|w| w.coat.by_stuff()).collect();
+    let total_wheel_kg: f64 = muddy.coats.iter().map(|w| w.coat.kg()).sum();
+    ensure!(total_wheel_kg > 0.01, "muddy tyres picked up no mud");
+    let raw = Rig::driving_car(0, muddy)?;
+    let restored = Rig::decode(&raw)?;
+    ensure!(restored.coats.len() == muddy.coats.len());
+    for (i, (before, after)) in wheel_before.iter().zip(&restored.coats).enumerate() {
+        ensure!(
+            *before == after.by_stuff(),
+            "wheel {i} mass by material drifted across save"
+        );
+        ensure!(
+            (before.iter().sum::<f64>() - after.kg()).abs() < 1e-12,
+            "wheel {i} total kg drifted across save"
+        );
+        ensure!(
+            (restored.body.wheels[i].coating_kg - muddy.body.wheels[i].coating_kg).abs() < 1e-12,
+            "wheel {i} physics coat load drifted across save"
+        );
+    }
+
+    // 2. Hull, person boots and fallen trunk coats (mud, water wetness, soot, sear)
+    // plus loose-body physics coat load all round-trip exactly.
+    let make = |mesh: Mesh, base: Base| -> Result<(Arc<Surface>, Coat)> {
+        let surface = Arc::new(Surface::new(&mesh.corners, &mesh.triangles, 0.04));
+        let mut coat = Coat::new(surface.clone(), base);
+        coat.spread(Stuff::Mud, 3.0, 0.55, |p| p[1] <= 0.1);
+        coat.spread(Stuff::Water, 1.0, 1., |p| p[1] <= 0.1);
+        coat.spread(Stuff::Soot, 0.05, 0.5, |p| p[2] < 0.);
+        coat.sear(|p, _| if p[0] > 0. { 1400. } else { 0. }, 90.);
+        Ok((surface, coat))
+    };
+    for (label, mesh, base) in [
+        ("hull", Mesh::block([1.2, 0.5, 3.0], 0.2), Base::PAINT),
+        ("boot", Mesh::block([0.12, 0.14, 0.28], 0.05), Base::RUBBER),
+        ("trunk", Mesh::drum(0.16, 2.0, 0.06), Base::PAINT),
+    ] {
+        let (surface, mut coat) = make(mesh, base)?;
+        let before = coat.by_stuff();
+        let before_load = coat.load();
+        let bytes = oxel_coat::state::encode(&coat)?;
+        let mut after = oxel_coat::state::decode(&bytes, surface, base)?;
+        ensure!(after.by_stuff() == before, "{label} coat mass mismatch");
+        ensure!(after.load() == before_load, "{label} coat load mismatch");
+        ensure!(
+            oxel_coat::state::encode(&after)? == bytes,
+            "{label} re-encode mismatch"
+        );
+    }
+
+    // 3. Loose trunk body carries its coat mass/COM/inertia through oxel-bodies state.
+    let mut world = Domain::new_box(|_: [f64; 2]| Default::default(), [[-5.; 2], [5.; 2]]);
+    let bodies = Bodies::join(&mut world);
+    let solid = Solid::new(
+        Shape::Cylinder {
+            radius: 0.16,
+            half: 1.0,
+        },
+        600.,
+    );
+    let slot = bodies.add(&mut world, solid, Pose::at(Location::new(0., 1., 0.)));
+    bodies.weigh(
+        &mut world,
+        slot,
+        8.5,
+        [0.4, -0.2, 0.1],
+        [0.3, 0.5, 0.4, 0., 0., 0.],
+    );
+    let saved = oxel_bodies::state::encode(&bodies, &world, slot)?;
+    let mut world2 = Domain::new_box(|_: [f64; 2]| Default::default(), [[-5.; 2], [5.; 2]]);
+    let bodies2 = Bodies::join(&mut world2);
+    let slot2 = Loose::decode(&saved)?.restore(&bodies2, &mut world2)?;
+    let resaved = oxel_bodies::state::encode(&bodies2, &world2, slot2)?;
+    ensure!(saved == resaved, "coated loose body changed across save");
     Ok(())
 }

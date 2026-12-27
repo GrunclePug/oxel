@@ -42,7 +42,7 @@ pub struct Puff {
 }
 
 /// What a group of tiles has saved up.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Dose {
     /// By [`Stuff`], in steps of weight.
     pub steps: [u32; STUFFS],

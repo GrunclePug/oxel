@@ -1,4 +1,7 @@
 //! The texture of one object and what acts on it.
+#[path = "state.rs"]
+pub mod state;
+
 use crate::{
     dip::{Dip, Floor},
     dust::Dose,

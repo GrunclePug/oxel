@@ -361,6 +361,20 @@ impl Rig {
         }
         parts
     }
+    /// Which of them turn with a wheel, and with which.
+    #[cfg(test)]
+    pub fn rolling(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        let mut next = 0;
+        let drawn = self.links.iter().filter(|l| l.shape.is_some());
+        drawn.filter_map(move |link| {
+            let part = next;
+            next += link.coil.as_ref().map_or(1, |c| c.pieces);
+            match link.on {
+                On::Wheel(wheel) => Some((part, wheel)),
+                _ => None,
+            }
+        })
+    }
     /// Walk every drawn part in order and fold its coat load into body or wheel axes.
     pub fn weigh_parts(
         &self,

@@ -17,13 +17,14 @@ use rapier3d_f64::{parry::transformation::try_convex_hull, prelude as engine};
 use serde::{Deserialize, Serialize};
 use std::io;
 
-const VERSION: u16 = 2;
+const VERSION: u16 = 3;
 
 #[derive(Serialize, Deserialize)]
 pub struct Loose {
     pub body: Body,
     pub asleep: bool,
     solid: Solid,
+    coat: (f64, Vec3, [f64; 6]),
     frail: Option<Box<Frail>>,
     foot: Footing,
     given: Six,
@@ -75,7 +76,11 @@ fn fits(p: &Part) -> bool {
 impl Loose {
     fn check(&self) -> io::Result<()> {
         let body = self.body;
+        let (coat_kg, coat_first, coat_second) = self.coat;
         if !self.solid.parts.iter().any(|p| p.touches)
+            || !coat_kg.is_finite()
+            || coat_kg < 0.
+            || !coat_first.iter().chain(&coat_second).all(|v| v.is_finite())
             || !self.solid.bounce.is_finite()
             || !self.solid.friction.is_finite()
             || !positive(body.turn.iter().map(|v| v * v).sum())
@@ -121,7 +126,8 @@ impl Loose {
         let (e, body, asleep) = self.entry(world.graph().now())?;
         let g = world.graph_mut();
         let slot = g.edit(&bodies.ports.bodies).enter(vec![body]);
-        g.edit(&bodies.ports.pieces).set(slot, e.solid.pieces());
+        g.edit(&bodies.ports.pieces)
+            .set(slot, e.solid.pieces_about(e.com));
         g.edit(&bodies.yard).resume(slot, e, &body, asleep);
         if !asleep {
             world.hold(body.at);
@@ -132,6 +138,13 @@ impl Loose {
     fn entry(self, now: oxel_systems::Time) -> io::Result<(Entry, Body, bool)> {
         self.check()?;
         let mut e = Entry::new(self.solid);
+        e.coat = self.coat;
+        if let Some(coat) = crate::inertia::Weight::from_load(e.coat.0, e.coat.1, e.coat.2) {
+            let bare = e.solid.bare_weight();
+            e.weight = crate::inertia::Weight::sum(&[bare, coat]).engine();
+            e.com = e.weight.local_com.to_array();
+            e.bases = crate::seat::bases(&e.solid, e.com);
+        }
         if !positive(e.weight.mass()) {
             return Err(invalid("invalid body mass"));
         }
@@ -195,7 +208,8 @@ fn capture(bodies: &Bodies, world: &Domain, slot: Slot) -> io::Result<Loose> {
         frail,
         lain,
         slept,
-        // Derived from the solid.
+        coat,
+        // Derived from the solid and coat.
         com: _,
         weight: _,
         round: _,
@@ -224,6 +238,7 @@ fn capture(bodies: &Bodies, world: &Domain, slot: Slot) -> io::Result<Loose> {
         plate: *plate,
         solver: None,
         solid: solid.clone(),
+        coat: *coat,
         frail: frail.as_ref().map(|f| {
             Box::new(Frail {
                 rod: f.rod.clone(),

@@ -1289,4 +1289,91 @@ mod tests {
             coats.len()
         );
     }
+
+    /// The sedan gets dirty on wet mud and washes off in a flooded puddle just like the pickup.
+    #[test]
+    fn sedan_gets_dirty_and_washes_like_pickup() {
+        use crate::craft::{Craft, Helm, bumps::Bumps};
+        use oxel_ground::{Column, Controls, Guest, Location};
+
+        let mut world = Domain::new_box(mud_column, [[-12., -12.], [12., 12.]]);
+        let card = Card::find("sedan").expect("sedan in fleet");
+        let mut craft: Box<dyn Craft> = (card.build)();
+        craft.place(&mut world, Location::new(0., 0., -4.), 0.);
+        let mut crafts = vec![(card, craft)];
+        let mut bumps = Bumps::default();
+        let mut wardrobe = Wardrobe::default();
+        let settings = Settings::default();
+        let dt = 1. / 60.;
+        let gas = Helm {
+            held: [egui::Key::W].into_iter().collect(),
+            ..Helm::default()
+        };
+        let step_sedan = |world: &mut Domain,
+                          crafts: &mut [(&'static Card, Box<dyn Craft>)],
+                          bumps: &mut Bumps,
+                          wardrobe: &mut Wardrobe,
+                          ticks: usize| {
+            for _ in 0..ticks {
+                crafts[0].1.steer(Some(&gas), dt);
+                bumps.meet(world, crafts);
+                let mut met = bumps.guests(crafts);
+                let focus = met[0].at();
+                let mut guests: Vec<&mut (dyn Guest + Send)> =
+                    met.iter_mut().map(|m| m as _).collect();
+                world.step_among(dt, Controls::default(), Some(focus), &mut guests);
+                drop(guests);
+                drop(met);
+                let mut shown: Vec<Shown> = crafts.iter().map(|(_, c)| c.show(world)).collect();
+                wardrobe.dress(world, &mut shown, &settings, Some(dt), true);
+                if let Some(coats) = &shown[0].coats {
+                    crafts[0].1.wears(world, coats);
+                }
+            }
+        };
+        let wheel_soil_kg = |wardrobe: &Wardrobe| -> f64 {
+            wardrobe
+                .dresses
+                .iter()
+                .filter(|d| d.card == card)
+                .flat_map(|d| d.worn.iter().flatten())
+                .filter(|w| *w.coat.base() == Base::RUBBER)
+                .map(|w| w.coat.by_stuff()[..4].iter().sum::<f64>())
+                .sum()
+        };
+        let total_soil_kg = |wardrobe: &Wardrobe| -> f64 {
+            wardrobe
+                .dresses
+                .iter()
+                .filter(|d| d.card == card)
+                .flat_map(|d| d.worn.iter().flatten())
+                .map(|w| w.coat.by_stuff()[..4].iter().sum::<f64>())
+                .sum()
+        };
+        step_sedan(&mut world, &mut crafts, &mut bumps, &mut wardrobe, 180);
+        let muddy_total = total_soil_kg(&wardrobe);
+        let muddy_wheels = wheel_soil_kg(&wardrobe);
+        assert!(
+            muddy_total > 0.03 && muddy_wheels > 0.002,
+            "sedan should pick up mud on tyres and body: total={muddy_total:.4} kg, wheels={muddy_wheels:.4} kg"
+        );
+
+        // Now drive the same muddy sedan through a clean flooded puddle and verify submerged wheels wash off.
+        let puddle_col = |_: [f64; 2]| Column {
+            soil: [0., 0., 0., 0.],
+            water_level: Some(0.38),
+            ..Column::default()
+        };
+        let mut puddle = Domain::new_box(puddle_col, [[-24., -24.], [24., 24.]]);
+        crafts[0]
+            .1
+            .place(&mut puddle, Location::new(0., 0., -18.), 0.);
+        step_sedan(&mut puddle, &mut crafts, &mut bumps, &mut wardrobe, 300);
+        let washed_wheels = wheel_soil_kg(&wardrobe);
+        let washed_total = total_soil_kg(&wardrobe);
+        assert!(
+            washed_wheels < 0.90 * muddy_wheels && washed_total < muddy_total,
+            "sedan tyres should wash off in a puddle: wheels {muddy_wheels:.4} -> {washed_wheels:.4} kg, total {muddy_total:.4} -> {washed_total:.4} kg"
+        );
+    }
 }

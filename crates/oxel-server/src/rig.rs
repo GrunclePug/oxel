@@ -1,16 +1,59 @@
 //! Independent wheel numbers keep thrown soil and tread cargo with their car.
 use crate::strip;
 use glam::DVec3;
-use oxel_ground::{Domain, Ground, Guest, Location};
+use oxel_coat::{Base, Coat, Surface, shapes::Mesh};
+use oxel_ground::{Domain, Ground, Guest, Location, Worn};
 use oxel_net::{Drive, Mover, Snapshot};
-use oxel_vehicle::{Controls, Road, Vehicle, rigid::Lent};
+use oxel_vehicle::{CoatLoad, Controls, Road, Vehicle, rigid::Lent};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex, OnceLock},
+};
 
 pub const DT: f64 = 1. / 60.;
+const WHEEL_PITCH: f64 = 0.04;
+const VOIDS_M: f64 = 0.005;
+
+type WheelMesh = (Arc<Surface>, Arc<[u32]>);
+type WheelCache = BTreeMap<(u64, u64), WheelMesh>;
+
+/// Shared wheel coat surface and tread texel indices for a tyre size.
+pub(crate) fn wheel_surface(radius: f64, width: f64) -> WheelMesh {
+    static CACHE: OnceLock<Mutex<WheelCache>> = OnceLock::new();
+    let map = CACHE.get_or_init(Default::default);
+    let key = (radius.to_bits(), width.to_bits());
+    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    guard
+        .entry(key)
+        .or_insert_with(|| {
+            let mesh = Mesh::drum(radius as f32, width as f32, WHEEL_PITCH as f32);
+            let surface = Arc::new(Surface::new(&mesh.corners, &mesh.triangles, WHEEL_PITCH));
+            let rim2 = surface
+                .spots
+                .iter()
+                .map(|s| s.at[1] * s.at[1] + s.at[2] * s.at[2])
+                .fold(0f32, f32::max);
+            let tread: Vec<u32> = surface
+                .spots
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| {
+                    s.area > 0.
+                        && s.at[1] * s.at[1] + s.at[2] * s.at[2] > 0.81 * rim2
+                        && s.out[1] * s.out[1] + s.out[2] * s.out[2] > 0.81
+                })
+                .map(|(i, _)| i as u32)
+                .collect();
+            (surface, tread.into())
+        })
+        .clone()
+}
 
 #[derive(Clone)]
 pub struct Car {
     pub calls: Option<crate::profile::Calls>,
     pub body: Vehicle,
+    pub coats: Vec<Worn>,
     pub origin: Location,
     pub controls: Controls,
 }
@@ -32,11 +75,46 @@ impl Car {
             ..Vehicle::default()
         };
         body.translate([x, 0., z]);
+        let coats = body
+            .wheels
+            .iter()
+            .map(|w| {
+                let (surface, _) = wheel_surface(w.mount.tyre.radius, w.mount.tyre.width);
+                Worn::new(Coat::new(surface, Base::RUBBER))
+            })
+            .collect();
         Self {
             body,
+            coats,
             calls: None,
             origin: Location::ZERO,
             controls: Controls::default(),
+        }
+    }
+
+    pub fn wear(&mut self, world: &mut Domain, dt: f64) {
+        for i in 0..self.body.wheels.len().min(self.coats.len()) {
+            let w = self.body.wheels[i];
+            let at = self.origin.translated(w.position);
+            world.wear(&mut self.coats[i], at, w.orientation, dt);
+            let coat = &mut self.coats[i].coat;
+            let load = coat.load();
+            let (_, tread) = wheel_surface(w.mount.tyre.radius, w.mount.tyre.width);
+            let full = if tread.is_empty() || load.kg <= 0. {
+                0.
+            } else {
+                let deep: f64 = tread.iter().map(|&idx| f64::from(coat.deep(idx))).sum();
+                (deep / (VOIDS_M * tread.len() as f64).max(1e-9)).min(1.)
+            };
+            self.body.wears(
+                i,
+                CoatLoad {
+                    kg: load.kg,
+                    first: load.first,
+                    second: load.second,
+                },
+                full,
+            );
         }
     }
 
@@ -109,6 +187,9 @@ impl Patch {
             .collect();
         self.world
             .step_among(dt, Default::default(), Some(self.focus), &mut guests);
+        for car in &mut self.cars {
+            car.wear(&mut self.world, dt);
+        }
     }
 }
 
@@ -202,6 +283,9 @@ mod tests {
                 [a, b, c]
             };
             serial.step_among(DT, Default::default(), Some(Location::ZERO), &mut guests);
+            for old in &mut borrowed {
+                old.0.wear(&mut serial, DT);
+            }
             for (car, old) in direct.cars.iter().zip(&borrowed) {
                 assert!(car.body == old.0.body, "vehicle at {tick}");
                 assert_eq!(car.origin, old.0.origin);

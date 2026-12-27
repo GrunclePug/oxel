@@ -15,6 +15,7 @@ libm.workspace = true
 miniz_oxide.workspace = true
 oxel-boat.workspace = true
 oxel-bodies.workspace = true
+oxel-coat.workspace = true
 oxel-walker.workspace = true
 oxel-chunks = { workspace = true, features = ["disk"] }
 oxel-ground = { workspace = true, features = ["store"] }
