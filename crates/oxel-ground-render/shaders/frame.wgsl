@@ -96,7 +96,7 @@ struct Frame {
     lights_info: vec4u, // count of active local lights in x
     lights: array<LocalLight,MAX_LIGHTS>,
     ripples: array<vec4f,3>, // drift xz in m of ripple octaves -3..=1, then gravity (m/s^2) and sqrt(g/g0)
-    wind_waves: array<vec4f,24>, // [kx, kz, amplitude, phase_at_anchor] for fetch-limited WindSea
+    wind_waves: array<vec4f,16>, // [kx, kz, amplitude, phase_at_anchor] for fetch-limited WindSea
     wind_meta: array<vec4f,4>,   // [u10, fetch_ramp, dir_x, dir_z], [active, var_u, var_c, cutoff_m], [lee_ox, lee_oz, 1/lee_w, side], [drift_u, time_s, 0, 0]
     wind_gusts: array<vec4f,2>,  // 8 f64-anchored phases of oxel_sky::wind::GUSTS
     lee_grid: array<vec4u,64>,   // 32x32 packed u8 upwind lee-shelter grid

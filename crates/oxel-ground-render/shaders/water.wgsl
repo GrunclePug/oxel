@@ -39,8 +39,7 @@ fn water_phi(u:f32)->f32 {
 fn water_open_sky(x:f32, y:f32)->bool {
     if behind_depth(vec2f(x,y))>0. { return false; }
     let d=frame.viewport.w;
-    if y>3.*d && behind_depth(vec2f(x,y-3.*d))>0. { return false; }
-    if y>6.*d && behind_depth(vec2f(x,y-6.*d))>0. { return false; }
+    if y>4.*d && behind_depth(vec2f(x,y-4.*d))>0. { return false; }
     return true;
 }
 /// What the picture shows of a point that water mirrors, `smear` metres up and down of it:
@@ -61,8 +60,8 @@ fn water_smeared(h:vec3f,point:vec3f,smear:f32,horiz:f32,clip_xy:vec2f,fast:bool
         if solid { return vec4f(water_radiance(h.xy,point),0.); }
         return vec4f(0.,0.,0.,1.);
     }
-    let half_taps=select(3,2,fast);
-    let step_u=select(0.45,0.65,fast);
+    let half_taps=select(3,1,fast);
+    let step_u=select(0.45,0.85,fast);
     let jitter=(pixel_dice(clip_xy)-0.5)*select(0.4,0.,fast);
     var sum=vec4f(0.);
     var open_w=0.;
@@ -70,12 +69,12 @@ fn water_smeared(h:vec3f,point:vec3f,smear:f32,horiz:f32,clip_xy:vec2f,fast:bool
     for(var k=-half_taps;k<=half_taps;k++) {
         let u=step_u*(f32(k)+jitter);
         let w=exp(-0.5*u*u);
-        let dx=1.4142135*wide*sin(2.39996*f32(k)+6.2831853*pixel_dice(clip_xy+vec2f(17.,31.)));
+        let dx=select(1.4142135*wide*sin(2.39996*f32(k)+6.2831853*pixel_dice(clip_xy+vec2f(17.,31.))),0.,fast);
         let at=vec2f(clamp(h.x+dx,frame.viewport.z,1.-frame.viewport.z),clamp(h.y+tall_col*u,frame.viewport.w,1.-frame.viewport.w));
         let z=behind_depth(at);
         let is_sky=z<=0. && at.y>0.;
         if is_sky {
-            if !(seen_solid && h.z>25.) && (h.z<=25. || water_open_sky(at.x,at.y)) { open_w+=w; }
+            if !(seen_solid && h.z>25.) && (fast || h.z<=25. || water_open_sky(at.x,at.y)) { open_w+=w; }
         } else {
             seen_solid=true;
             let there=z*h.z/frame.phase.w;
@@ -88,11 +87,11 @@ fn water_smeared(h:vec3f,point:vec3f,smear:f32,horiz:f32,clip_xy:vec2f,fast:bool
     var sky_share=open_w/(sum.w+open_w);
     // Analytic Gaussian skyline CDF along the central column over the full angular cone `tall_sky`.
     // Monotonic and C^1 continuous with the near-miss cone so no multi-skyline rings can form.
-    if tall_sky>2.*frame.viewport.w && solid {
-        let probes=vec4f(0.35,0.8,1.4,2.2);
+    if !fast && tall_sky>2.*frame.viewport.w && solid {
+        let probes=vec3f(0.45,1.1,2.0);
         var sky_u=-1.;
         var solid_u=0.;
-        for(var m=0;m<4;m++) {
+        for(var m=0;m<3;m++) {
             let pu=probes[m];
             let py=h.y-tall_sky*pu;
             if py<=frame.viewport.w { break; }
@@ -105,11 +104,10 @@ fn water_smeared(h:vec3f,point:vec3f,smear:f32,horiz:f32,clip_xy:vec2f,fast:bool
         if sky_u>0. {
             var lo=solid_u;
             var hi=sky_u;
-            let bisects=select(3,2,fast);
-            for(var b=0;b<bisects;b++) {
+            for(var b=0;b<2;b++) {
                 let mid=0.5*(lo+hi);
                 let py=clamp(h.y-tall_sky*mid,frame.viewport.w,1.-frame.viewport.w);
-                if water_open_sky(h.x,py) { hi=mid; } else { lo=mid; }
+                if behind_depth(vec2f(h.x,py))<=0. { hi=mid; } else { lo=mid; }
             }
             let edge_u=0.5*(lo+hi);
             // Distance above `h.y` to sky in units of sigma (`tall_sky`): solid fills [-inf, edge_u].
@@ -164,6 +162,11 @@ fn water_sky(p:vec3f,ray:vec3f,hidden:f32,spread:f32,fast:bool)->vec3f {
         }
     }
     if there<=0. { return fallback; }
+    if fast {
+        let seen=behind_at(at);
+        if there>=1. { return seen; }
+        return mix(fallback,seen,there);
+    }
     // As in `water_smeared`.
     let row=vec3f(frame.view_proj[0].y,frame.view_proj[1].y,frame.view_proj[2].y);
     let tall=min(max(spread*0.5*length(row),3.*frame.viewport.w),0.12);
@@ -242,9 +245,9 @@ fn water_reflect_aniso(p:vec3f,n:vec3f,toward:vec3f,view:vec3f,var_uc:vec2f,cone
     var wall_hit=false;
     var wall_color=vec3f(0.);
     let near=frame.phase.w;
-    let steps=select(36,20,fast);
-    let refine=select(5,3,fast);
-    // Full reaches ~1400 m; fast reaches ~250 m.
+    let steps=select(32,14,fast);
+    let refine=select(4,2,fast);
+    // Full reaches ~1400 m; fast reaches ~240 m.
     for (var j=0; j<steps; j++) {
         let q=water_project(p+ray*end);
         if q.z<=near || water_visible(water_beside(q.xy))<=0. {break;}
@@ -308,8 +311,8 @@ fn water_reflect_aniso(p:vec3f,n:vec3f,toward:vec3f,view:vec3f,var_uc:vec2f,cone
         was_front=front;
         start=end;
         end+=select(
-            select(min(0.05+0.28*end,0.28+0.42*max(0.,end-3.5)),0.08+0.42*end,fast),
-            select(0.45*end,0.65*end,fast),
+            select(min(0.06+0.32*end,0.32+0.46*max(0.,end-3.5)),0.12+0.58*end,fast),
+            select(0.48*end,0.85*end,fast),
             end>16.
         );
     }
@@ -317,7 +320,7 @@ fn water_reflect_aniso(p:vec3f,n:vec3f,toward:vec3f,view:vec3f,var_uc:vec2f,cone
     if miss_w>0.001 && wall_hit && !was_front {
         color+=wall_color*miss_w;
         miss_w=0.;
-    } else if miss_w>0.001 && spread_v>0.006 && ray.y<2.2*spread_v {
+    } else if !fast && miss_w>0.001 && spread_v>0.006 && ray.y<2.0*spread_v {
         // Analytic skyline CDF on near-miss: when a ripple tilts the central ray just above a
         // shoreline, tree canopy, or boat hull, locate the top of the bank/hull below `atc.y`
         // by bracketing + bisection and integrate the Gaussian slope cone analytically.
@@ -328,10 +331,10 @@ fn water_reflect_aniso(p:vec3f,n:vec3f,toward:vec3f,view:vec3f,var_uc:vec2f,cone
         if hc.z>near && water_visible(atc)>0. && behind_depth(atc)<=0. {
             let row=vec3f(frame.view_proj[0].y,frame.view_proj[1].y,frame.view_proj[2].y);
             let tall_sky=clamp(spread_v*0.5*length(row),2.*frame.viewport.w,0.14);
-            let probes=vec4f(0.35,0.8,1.4,2.2);
+            let probes=vec3f(0.45,1.1,2.0);
             var solid_u=-1.;
             var sky_u=0.;
-            for (var m=0; m<4; m++) {
+            for (var m=0; m<3; m++) {
                 let pu=probes[m];
                 let py=atc.y+tall_sky*pu;
                 if py>=1.-frame.viewport.w { break; }
@@ -344,8 +347,7 @@ fn water_reflect_aniso(p:vec3f,n:vec3f,toward:vec3f,view:vec3f,var_uc:vec2f,cone
             if solid_u>0. {
                 var lo=sky_u;
                 var hi=solid_u;
-                let bisects=select(3,2,fast);
-                for (var b=0; b<bisects; b++) {
+                for (var b=0; b<2; b++) {
                     let mid=0.5*(lo+hi);
                     let py=clamp(atc.y+tall_sky*mid,frame.viewport.w,1.-frame.viewport.w);
                     if behind_depth(vec2f(atc.x,py))>0. { hi=mid; } else { lo=mid; }
@@ -368,23 +370,7 @@ fn water_reflect_aniso(p:vec3f,n:vec3f,toward:vec3f,view:vec3f,var_uc:vec2f,cone
                         let fade_t=water_visible(uv_t)*smoothstep(0.,0.05,uv_t.y)*smoothstep(-0.04,0.12,there.y-p.y);
                         let share=(1.-water_phi(u_eff))*fade_t;
                         if share>1e-4 {
-                            // Blend 3 compact solid taps below the silhouette to soften tree texture.
-                            var col_s=water_radiance(uv_t,there);
-                            var w_s=1.;
-                            let step_y=min(0.25*tall_sky,0.012);
-                            for (var s=1; s<=2; s++) {
-                                let qy=clamp(sample_y+step_y*f32(s),frame.viewport.w,1.-frame.viewport.w);
-                                let qz=behind_depth(vec2f(atc.x,qy));
-                                if qz>0. && abs(qz-zt)<0.5*zt {
-                                    let qp=unproject(vec2f(atc.x,qy),qz);
-                                    if qp.y>=p.y-0.06 {
-                                        let ws=exp(-0.5*f32(s*s));
-                                        col_s+=water_radiance(vec2f(atc.x,qy),qp)*ws;
-                                        w_s+=ws;
-                                    }
-                                }
-                            }
-                            color+=miss_w*share*(col_s/w_s);
+                            color+=miss_w*share*water_radiance(uv_t,there);
                             sky_weight+=miss_w*(1.-share);
                             miss_w=0.;
                         }
@@ -485,13 +471,14 @@ fn wind_lee_at(xz:vec2f)->f32 {
 /// Elongated boundary-layer wind streaks ("cat's paws") aligned with the mean wind.
 /// Evaluated at fixed world scale (view-independent) so total local slope variance stays
 /// strictly invariant across viewing distance.
-fn wind_streaks(xz:vec2f)->f32 {
+fn wind_streaks(xz:vec2f, fast:bool)->f32 {
     let dir=frame.wind_meta[0].zw;
     let cross_w=vec2f(dir.y,-dir.x);
     let world_xz=coarse(vec3f(xz.x,0.,xz.y)).xz;
     let u=dot(world_xz,dir)-frame.wind_meta[3].x;
     let c=dot(world_xz,cross_w);
     let s1=textureSampleLevel(noise_volume,pack_sampler,(vec3f(c*(1./14.),0.,u*(1./70.))+vec3f(3.1,0.,11.7))*(1./32.),0.).w;
+    if fast { return s1; }
     let s2=textureSampleLevel(noise_volume,pack_sampler,(vec3f(c*(1./36.),0.,u*(1./180.))+vec3f(17.3,0.,5.2))*(1./32.),0.).w;
     return 0.55*s1+0.45*s2;
 }
@@ -581,9 +568,10 @@ fn water_ripples(w:Water)->Ripples {
     var hidden_uc=vec2f((1.-calm)*0.005);
 
     if (u10>1e-4 || count>0u) && r>0. && calm>0. {
+        let fast=frame.picture.water_mirrors_and_shadows<=2u;
         let lee=wind_lee_at(w.p.xz);
         let g_along=wind_gust_along(w.p.xz);
-        let streaks=wind_streaks(w.p.xz);
+        let streaks=wind_streaks(w.p.xz,fast);
         let gust_wind=clamp(1.+0.35*g_along+0.25*streaks,0.22,1.85);
         let gust_wave=clamp(1.+0.25*(clamp(1.+0.35*g_along,0.35,1.75)-1.),0.55,1.45);
         let u_eff=u10*lee*gust_wind;
@@ -592,30 +580,31 @@ fn water_ripples(w:Water)->Ripples {
         let cm_c=(0.003*smoothstep(0.,3.5,u_eff)+1.92e-3*u_eff)*ramp*calm*r*r;
         let shallow_fade=smoothstep(0.,0.08,w.depth);
         let env=lee*gust_wave*r*shallow_fade;
+        let d2=w.depth*w.depth;
         for(var i=0u;i<count;i++) {
             let c=frame.wind_waves[i];
-            let k=length(c.xy);
-            let a=c.z*env*tanh(k*w.depth);
+            let k2=dot(c.xy,c.xy);
+            let kd2=k2*d2;
+            // Skip `sqrt` and `tanh` in deep water (kd >= 3.5 -> tanh(kd) >= 0.9982).
+            let shoal=select(tanh(sqrt(kd2)),1.,kd2>=12.25);
+            let a=c.z*env*shoal;
             let ku=dot(c.xy,dir);
             let kc=dot(c.xy,cross_w);
             let v_uc=0.5*a*a*vec2f(ku*ku,kc*kc);
-            // Directional Nyquist filter along each wave's own propagation axis so cross-wind
-            // and oblique trains stay crisp at grazing angles while along-view waves smoothly
-            // transfer their variance into `hidden_uc` before aliasing.
+            full_res+=v_uc;
+            // Directional Nyquist filter along each wave's own propagation axis using squared
+            // phase step to skip `sqrt`/`sin` cleanly when fully sub-pixel or fully resolved.
             let dpx=dot(c.xy,w.steps[0]);
             let dpy=dot(c.xy,w.steps[1]);
-            let phase_step=sqrt(dpx*dpx+dpy*dpy);
-            let seen=smoothstep(2.2,5.5,6.2831853/max(phase_step,1e-6));
+            let ps2=dpx*dpx+dpy*dpy;
+            if ps2>=8.157 { continue; }
+            let seen=select(smoothstep(2.2,5.5,6.2831853*inverseSqrt(max(ps2,1e-12))),1.,ps2<=1.305);
             let s2=seen*seen;
-            full_res+=v_uc;
             drawn_var+=s2*v_uc;
-            if seen>0. {
-                let ds=-seen*a*sin(dot(c.xy,w.p.xz)+c.w);
-                slope+=ds*c.xy;
-                // Anisotropic per-axis slope variation of this resolved wave across one pixel.
-                let kp=min(phase_step,2.5);
-                cone_var_uc+=(1./12.)*kp*kp*s2*v_uc;
-            }
+            let ds=-seen*a*sin(dot(c.xy,w.p.xz)+c.w);
+            slope+=ds*c.xy;
+            // Anisotropic per-axis slope variation of this resolved wave across one pixel.
+            cone_var_uc+=(1./12.)*min(ps2,6.25)*s2*v_uc;
         }
         // Exact view-independent conservation: drawn_var + wind_hidden_uc == max(cm, full_res).
         let total_uc=max(vec2f(cm_u,cm_c),full_res);

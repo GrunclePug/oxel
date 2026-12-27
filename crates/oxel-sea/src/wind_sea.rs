@@ -17,7 +17,7 @@ use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
 /// Number of directional wave components shared between physics and rendering.
-pub const COMPONENTS: usize = 24;
+pub const COMPONENTS: usize = 16;
 
 /// Shortest wavelength (m) resolved explicitly for floating bodies, the finest water vertex
 /// mesh (`2 * CELL = 0.28125 m` Nyquist), and fragment normals. Everything shorter lives in
