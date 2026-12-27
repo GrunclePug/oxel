@@ -24,7 +24,7 @@ pub const RIGS: &[Rig] = &[
     .slow(),
     Rig::new(
         "pickup/a-ford-comes-to-rest",
-        "Waves lose their height to the bed and to each other, so water that nobody stirs ends still",
+        "A circulating wake loses energy to the bed and to mixing. JFM 2021, doi:10.1017/jfm.2020.980, eq. 4.6.",
         rests,
     )
     .slow(),
@@ -144,7 +144,9 @@ fn mirrored(bench: &mut Bench) {
 }
 
 struct FordTrace {
-    before: usize,
+    fast: Vec<[f64; 2]>,
+    energy: Vec<[f64; 2]>,
+    drag: Vec<[f64; 2]>,
     after: usize,
     means: Vec<[f64; 2]>,
     why: BTreeMap<&'static str, Vec<[f64; 2]>>,
@@ -176,7 +178,9 @@ fn ford_run(drives: usize, stands: usize) -> FordTrace {
     };
     let mut means: Vec<[f64; 2]> = vec![];
     let mut why: BTreeMap<&'static str, Vec<[f64; 2]>> = BTreeMap::new();
-    let before = world.unrest().len();
+    let mut fast = Vec::new();
+    let mut energy = Vec::new();
+    let mut drag = Vec::new();
     for part in 0..(drives + stands) / LONG {
         let mut sum = [0.; 2];
         for _ in 0..60 * LONG {
@@ -187,10 +191,25 @@ fn ford_run(drives: usize, stands: usize) -> FordTrace {
                 sum[1] + d.water_cells as f64,
             ];
         }
+        let time = LONG * (part + 1);
+        if stands > 0 && time >= drives {
+            energy.push([time as f64, world.current_energy(0.)]);
+            // At brake application, before the braking impulse.
+            // This compares only the kinetic part of the wake.
+            if time == drives {
+                for dt in (0..=stands).step_by(LONG) {
+                    drag.push([(time + dt) as f64, world.current_energy(dt as f64)]);
+                }
+            }
+        }
         means.push(sum.map(|s| s / (60 * LONG) as f64));
         let mut now: BTreeMap<&'static str, f64> = why.keys().map(|&k| (k, 0.)).collect();
-        world
-            .unrest()
+        let moving = world.unrest();
+        fast.push([
+            time as f64,
+            moving.iter().filter(|t| t.speed > 0.10).count() as f64,
+        ]);
+        moving
             .iter()
             .for_each(|tile| *now.entry(tile.why).or_default() += 1.);
         for (reason, tiles) in now {
@@ -200,7 +219,9 @@ fn ford_run(drives: usize, stands: usize) -> FordTrace {
         }
     }
     FordTrace {
-        before,
+        fast,
+        energy,
+        drag,
         after: world.unrest().len(),
         means,
         why,
@@ -213,6 +234,11 @@ fn ford_curves(bench: &mut Bench, trace: FordTrace) {
         "moving tiles",
         ["time s", "tiles"],
         trace.means.iter().enumerate().map(|(i, m)| [time(i), m[0]]),
+    );
+    bench.curve(
+        "tiles above 10 cm per second",
+        ["time s", "tiles"],
+        trace.fast,
     );
     for (reason, tiles) in trace.why {
         bench.curve(
@@ -271,38 +297,54 @@ fn still_ford(bench: &mut Bench) {
 fn rests(bench: &mut Bench) {
     let trace = ford_run(20, 60);
     let after = &trace.means[2..];
-    // As it stops, its own wave runs on for a while.
-    let most = after
+    // The outgoing wave reaches more, wider tiles before it dies.
+    // Count work in cells, and compare with the last ten seconds of driving.
+    let rise = after
         .windows(2)
-        .skip(1)
-        .map(|w| w[1][0] - w[0][0])
+        .map(|w| w[1][1] - w[0][1])
         .fold(f64::MIN, f64::max);
     bench
         .within(
-            "largest rise of the moving tiles from ten seconds to the next, after the stop",
-            "tiles",
-            most,
-            f64::MIN..=5.,
+            "largest rise in water cells per tick after the stop",
+            "cells",
+            rise,
+            f64::MIN..=0.,
         )
         .must();
-    const WAKE: &str = "currents along the track persist after the outward wave has passed";
+    let last = after.last().expect("a minute of rest");
+    for (i, unit) in ["tiles", "cells"].into_iter().enumerate() {
+        bench
+            .within(
+                &format!("{unit} per tick in the last ten seconds of resting"),
+                unit,
+                last[i],
+                0. ..=trace.means[1][i],
+            )
+            .assumed();
+    }
+    // The outward ring can grow in area without growing in energy.
+    // An isolated free vortex loses peak speed as 1/(1/U0 + Cf t/h).
+    // Use this as a drag-only comparison, not a measured lifetime of
+    // a pickup wake. Mixing and radiation remove even more energy here.
+    let energy = trace.energy.last().expect("final current")[1];
+    let drag = trace.drag.last().expect("drag after a minute")[1];
     bench
         .within(
-            "tiles still awake after 60 s",
-            "tiles",
-            trace.after as f64,
-            0. ..=trace.before as f64,
+            "wake energy after 60 s, compared with bed drag alone",
+            "J",
+            energy,
+            0. ..=drag,
         )
-        .must()
-        .gap(WAKE);
-    bench
-        .within(
-            "moving tiles in the last ten seconds of resting",
-            "tiles",
-            after[after.len() - 1][0],
-            0. ..=50.,
-        )
-        .must()
-        .gap(WAKE);
+        .assumed();
+    bench.curve(
+        "kinetic energy",
+        ["time s", "J"],
+        trace.energy.iter().copied(),
+    );
+    bench.curve(
+        "bed drag alone",
+        ["time s", "J"],
+        trace.drag.iter().copied(),
+    );
     ford_curves(bench, trace);
 }

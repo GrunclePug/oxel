@@ -18,6 +18,7 @@ pub struct World<'a> {
     pub ties: &'a [Ties],
     pub kernel: Kernel,
     pub waves: bool,
+    pub brakes: bool,
 }
 impl<'a> World<'a> {
     pub fn chunk(&self, slot: u32) -> &'a Chunk {
@@ -208,7 +209,7 @@ impl Turn {
                 ties.for_each(|t| time[usize::from(t.face)] = runs * width);
             }
             faces[axis].scale(time);
-            if mixes {
+            if mixes || world.brakes {
                 // The middle of a wider cell is further away.
                 apart.fill(width);
                 for link in ties.links.iter() {
@@ -218,14 +219,17 @@ impl Turn {
                 }
                 let slits = || self.slits.iter().filter(|s| usize::from(s.axis) == axis);
                 slits().for_each(|s| open[usize::from(s.face)] = s.open);
-                let mixing = Mixing {
-                    flux: &faces[axis].flux,
+                let face = &mut faces[axis];
+                let mut mixing = Mixing {
+                    flux: &face.flux,
+                    aside: &mut face.aside,
+                    brakes: world.brakes,
                     time,
                     apart,
                     open,
                     area: width * width,
                 };
-                (kernel.stir)(field, &mixing, axis, &mut mix[axis]);
+                (kernel.stir)(field, &mut mixing, axis, &mut mix[axis]);
                 slits().for_each(|s| open[usize::from(s.face)] = f64::NAN);
             }
             if let Some(shares) = shares {

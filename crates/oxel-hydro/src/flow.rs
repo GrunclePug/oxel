@@ -134,7 +134,8 @@ pub struct Flow {
     presses: Vec<Press>,
     /// Bodies stand in the water somewhere.
     crowded: bool,
-    /// Whether the bed brakes a steady current here. Waves lose to it anyway.
+    /// Whether bed friction and its turbulent mixing slow the currents.
+    /// Waves also lose energy through breaking.
     pub brakes: bool,
     /// Whether each wave has the speed of its length and breaks where it is too
     /// steep. Without it every wave runs as a long one does. Bodies do not feel this
@@ -511,6 +512,7 @@ impl Flow {
             ties: &self.ties,
             kernel: self.kernel,
             waves: self.waves,
+            brakes: self.brakes,
         };
         crew.each(turns, |turn| turn.work(world, None));
         if self.crowded {

@@ -9,7 +9,20 @@ use oxel_ground::{
 use oxel_hydro::flow::{Alone, Flow, Place, SIDE, Water};
 use std::f64::consts::{PI, TAU};
 
+mod rough;
+mod vortex;
+
 pub const RIGS: &[Rig] = &[
+    Rig::new(
+        "wake/rough-bed",
+        "Shallow mixing layers over a rough bed, JFM doi:10.1017/jfm.2026.12237, fig. 4",
+        rough::rough,
+    ),
+    Rig::new(
+        "wake/free-vortex",
+        "Wave-induced shallow-water monopolar vortex, JFM doi:10.1017/jfm.2020.980, fig. 13a",
+        vortex::vortex,
+    ).slow(),
     Rig::new(
         "water/lone-wave",
         "Scott Russell 1837 in Keulegan 1948, J. Res. NBS 40, 487, table 2; speed from Daily and Stephan 1952, Proc. 3rd Conf. Coastal Eng., fig. 13",

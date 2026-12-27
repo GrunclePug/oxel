@@ -40,6 +40,26 @@ fn run(flow: &mut Flow, seconds: f64) {
 }
 
 #[test]
+fn opposing_currents_mix_momentum_even_without_sediment() {
+    let cell = 0.14;
+    let mut flow = basin(cell, [2, 2], |[x, _]| Water {
+        depth: 0.2,
+        rough: 0.0002,
+        speed: [0., if x < SIDE as f64 * cell { 0.2 } else { -0.2 }],
+        ..Water::default()
+    });
+    flow.endless(32);
+    let volume = flow.volume();
+    run(&mut flow, 0.1);
+    let speed = |i: usize| at(&flow, cell, [(i as f64 + 0.5) * cell, cell]).speed[1];
+    // Equal drag in the two streams. Additional loss at the shear layer
+    // can only be due to momentum crossing the chunk boundary.
+    assert!(speed(15) > 0. && speed(15) < speed(5) - 0.0001);
+    assert!((speed(15) + speed(16)).abs() < 1e-12);
+    assert_eq!(flow.volume(), volume);
+}
+
+#[test]
 fn a_lake_around_islands_rests_to_the_bit() {
     let bump = |[x, z]: [f64; 2]| {
         0.4 * (2.1 * x).sin() * (1.7 * z).cos() + 0.05 * (13. * x + 7. * z).sin()

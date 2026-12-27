@@ -31,6 +31,39 @@ pub struct Unrest {
 }
 
 impl Domain {
+    /// Horizontal kinetic energy in the active water, in J. With a positive
+    /// coast time, project each column under quadratic bed drag alone, holding
+    /// its present depth and bed friction fixed. No change to the water.
+    pub fn current_energy(&self, coast_s: f64) -> f64 {
+        self.bed
+            .map
+            .patches
+            .iter()
+            .filter(|t| t.active && t.wet)
+            .map(|t| {
+                let sum = t
+                    .data
+                    .iter()
+                    .map(|c| {
+                        let w = &c.env.water;
+                        let speed2 = w.vx * w.vx + w.vz * w.vz;
+                        if w.depth <= 0. || speed2 == 0. {
+                            return 0.;
+                        }
+                        let scale = if coast_s > 0. {
+                            let drag = oxel_hydro::bed_drag(w.depth, c.env.roughness());
+                            1. + coast_s * drag * speed2.sqrt() / w.depth
+                        } else {
+                            1.
+                        };
+                        w.depth * speed2 / scale.powi(2)
+                    })
+                    .sum::<f64>();
+                0.5 * 1000. * t.area() * sum
+            })
+            .sum()
+    }
+
     /// The tiles that have not come to rest, each with the first reason that holds. The
     /// water of those beside them runs as well, and for a second after.
     /// [`Diagnostics::dynamic_tiles`](crate::Diagnostics::dynamic_tiles) also counts

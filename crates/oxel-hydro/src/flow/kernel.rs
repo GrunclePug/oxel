@@ -786,6 +786,8 @@ fn sum(
 /// and second.
 pub struct Mixing<'a> {
     pub flux: &'a [f64; FACES],
+    pub aside: &'a mut [f64; FACES],
+    pub brakes: bool,
     /// Seconds that each face runs times its width.
     pub time: &'a [f64; FACES],
     /// Between the middles of the cells beside it.
@@ -800,7 +802,7 @@ pub struct Mixing<'a> {
 #[inline(always)]
 fn stir<const NEXT: usize, const LONG: usize, const LINES: usize>(
     f: &Field,
-    m: &Mixing,
+    m: &mut Mixing,
     axis: usize,
     out: &mut [f64; FACES],
 ) {
@@ -814,15 +816,32 @@ fn stir<const NEXT: usize, const LONG: usize, const LINES: usize>(
             |a: &'_ [f64; FACES]| -> [f64; LONG] { a[to.clone()].try_into().expect("so many") };
         let (flux, time, apart, open) = (of(m.flux), of(m.time), of(m.apart), of(m.open));
         let mut mix = [0.; LONG];
+        let mut stress = [0.; LONG];
         for i in 0..LONG {
             let speed = 0.5 * (along[0][i].abs() + along[1][i].abs());
             let shallow = low(h[0][i], h[1][i]);
             let wet = low(z[0][i] + h[0][i], z[1][i] + h[1][i]) - high(z[0][i], z[1][i]);
             let wet = pick(open[i].is_nan(), wet, open[i]);
-            let more = crate::mixing::mixing(speed, wet, apart[i]) * time[i] - 0.5 * flux[i].abs();
-            let more = low(high(more, 0.), 0.02 * shallow * m.area);
+            let exchange = crate::mixing::mixing(speed, wet, apart[i]) * time[i];
+            let limit = 0.02 * shallow * m.area;
+            let more = low(high(exchange - 0.5 * flux[i].abs(), 0.), limit);
             let runs = (time[i] > 0.) & (speed > 0.) & (shallow > 0.) & (wet > 0.);
             mix[i] = pick(runs, more, 0.);
+            // The tracer is upwinded at first order. Momentum uses
+            // reconstructed velocities, so it gets no such credit.
+            stress[i] = pick(runs, low(exchange, limit), 0.);
+        }
+        // A slip surface carries momentum even if no tracer is present
+        // and the normal discharge is zero. Use the same exchange for
+        // both (unit turbulent Schmidt number). The 0.15 in mixing()
+        // is in the 0.1 to 0.2 range for straight uniform channels,
+        // USGS OFR 85-96, §7, before eq. 7.22. With no bed stress the
+        // inviscid tests retain their contact discontinuity.
+        if m.brakes {
+            let aside = &mut m.aside[to.clone()];
+            for i in 0..LONG {
+                aside[i] += stress[i] * (along[0][i] - along[1][i]);
+            }
         }
         out[to].copy_from_slice(&mix);
     }
@@ -900,7 +919,7 @@ pub struct Kernel {
     pub faces: fn(&Field, f64, f64, &mut [Slit], &mut [Faces; 2], &mut Pair),
     pub give: fn(&Gain, &mut Rows),
     pub sum: fn(&[Faces; 2], &Pair, &mut [f64; CELLS], &mut Pair, &mut [f64; CELLS]),
-    pub stir: fn(&Field, &Mixing, usize, &mut [f64; FACES]),
+    pub stir: fn(&Field, &mut Mixing, usize, &mut [f64; FACES]),
     pub cross: fn([f64; 2], [&Cargo; 2], f64) -> Cargo,
     pub carry: fn(&Drift, &mut [Cargo; CELLS], &mut [u16; SIDE]),
     pub fastest: fn(&[f64; CELLS], &Pair, Option<&[f64; CELLS]>) -> f64,
@@ -926,7 +945,7 @@ macro_rules! with {
             sum(faces, lean, volume, push, lost);
         }
         $(#[target_feature(enable = $features)])?
-        unsafe fn wide_stir(f: &Field, mixing: &Mixing, axis: usize, out: &mut [f64; FACES]) {
+        unsafe fn wide_stir(f: &Field, mixing: &mut Mixing, axis: usize, out: &mut [f64; FACES]) {
             if axis == 0 {
                 stir::<1, { SIDE + 1 }, SIDE>(f, mixing, axis, out);
             } else {
@@ -1002,4 +1021,31 @@ mod tests {
             assert!((a / b - 1.).abs() < 1e-9, "{bare}: {a} {b}");
         }
     }
+}
+
+#[test]
+fn diagonal_advection_does_not_cancel_the_tangential_stress() {
+    let mut field = Field::default();
+    for i in 0..ROOM {
+        field.put(
+            i,
+            [0., 0.2, 0.],
+            [0.1, if i % WIDE < 3 { 0.2 } else { 0.1 }],
+        );
+    }
+    let mut aside = [0.; FACES];
+    let mut tracer = [0.; FACES];
+    let mut m = Mixing {
+        flux: &[0.2 * 0.1 * 0.01 * 0.14; FACES],
+        aside: &mut aside,
+        brakes: true,
+        time: &[0.01 * 0.14; FACES],
+        apart: &[0.14; FACES],
+        open: &[f64::NAN; FACES],
+        area: 0.14 * 0.14,
+    };
+    stir::<1, { SIDE + 1 }, SIDE>(&field, &mut m, 0, &mut tracer);
+    assert_eq!(tracer[1], 0.);
+    let stress = crate::mixing::mixing(0.15, 0.2, 0.14) * 0.01 * 0.14 * 0.1;
+    assert!((aside[1] - stress).abs() < 1e-16);
 }
