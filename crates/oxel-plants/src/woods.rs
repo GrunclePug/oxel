@@ -7,7 +7,7 @@ use crate::{
     Tree,
     bits::{Bit, Bits, Flies, Under},
     floor::Site,
-    forest::{Drawn, Forest, Found, Meet},
+    forest::{BlastWave, Drawn, Exhaust, Forest, Found, Meet},
     grove::{Cover, Grove, Lush, Name, Stem, Tile},
     math::DVec3,
 };
@@ -170,6 +170,8 @@ pub struct Woods {
     flies: Tuned<Flies>,
     meet: Tuned<Meet>,
     applied_meet: Meet,
+    exhaust: Tuned<Exhaust>,
+    applied_exhaust: Exhaust,
     flown: [Arc<Flown>; 3],
     time: Option<Time>,
 }
@@ -188,6 +190,8 @@ pub struct Seen {
     pub ahead: f64,
     /// The cable, while it is tied to one.
     pub line: Option<Line>,
+    /// Active engine exhaust waves on the ground for swaying, floor cover and debris.
+    pub blasts: Arc<[BlastWave]>,
     pub air: Everywhere<Air>,
     /// How strongly the place pulls down, m/s².
     pub gravity: f64,
@@ -221,6 +225,7 @@ impl Seen {
             for (now, old) in piece.links.iter_mut().zip(&was.links) {
                 now.at = (old.at + shift).lerp(now.at, t);
                 now.turn = old.turn.slerp(now.turn, t);
+                now.leaves = old.leaves + t * (now.leaves - old.leaves);
             }
             piece.sways = was.sways + t * (piece.sways - was.sways);
         }
@@ -246,6 +251,7 @@ impl Params for Woods {
         to.group("winch", |to| self.tuning.params(to));
         to.group("broken trees", |to| self.flies.params(to));
         to.group("falling trees", |to| self.meet.params(to));
+        to.group("rocket exhaust", |to| self.exhaust.params(to));
     }
 }
 const SAW_ARMS: f64 = 1.55;
@@ -272,6 +278,8 @@ impl Woods {
             flies: Tuned::default(),
             meet: Tuned::default(),
             applied_meet: Meet::default(),
+            exhaust: Tuned::default(),
+            applied_exhaust: Exhaust::default(),
             flown: Default::default(),
             time: None,
         }
@@ -292,6 +300,10 @@ impl Woods {
         if *self.meet != self.applied_meet {
             self.forest.set_meet(world, *self.meet);
             self.applied_meet = *self.meet;
+        }
+        if *self.exhaust != self.applied_exhaust {
+            self.forest.set_exhaust(world, *self.exhaust);
+            self.applied_exhaust = *self.exhaust;
         }
     }
     /// The craft on the line, even while it is slack.
@@ -389,7 +401,13 @@ impl Woods {
         }
     }
     /// Lets whatever trees lose go on to the moment of the world.
-    fn fly(&mut self, world: &Domain, pieces: &[Drawn], cold: bool) -> Arc<Flown> {
+    fn fly(
+        &mut self,
+        world: &Domain,
+        pieces: &[Drawn],
+        blasts: &[BlastWave],
+        cold: bool,
+    ) -> Arc<Flown> {
         let now = world.graph().now();
         let dt = self
             .time
@@ -397,22 +415,23 @@ impl Woods {
             .map(|then| Time(now.0 - then.0).seconds());
         // Nothing flew through a time that was skipped.
         let dt = dt.unwrap_or(0.).clamp(0., 0.25);
-        self.bits.watch(pieces, dt, cold, &self.flies);
+        self.bits.watch(pieces, dt, cold, &self.flies, blasts);
         let air = world.ports().air.clone();
         let air = world.graph().look(&air);
         let wind = DVec3::from_array(air.at(self.bits.origin, 2., now).wind);
         let gravity = pulls(world, self.bits.origin);
-        self.bits.step(dt, wind, gravity, &self.flies, |at| {
-            let s = world.sample(at);
-            Under {
-                height: s.height + s.water.max(0.),
-                normal: if s.water > 0.02 {
-                    DVec3::Y
-                } else {
-                    DVec3::from_array(s.normal)
-                },
-            }
-        });
+        self.bits
+            .step(dt, wind, blasts, gravity, &self.flies, |at| {
+                let s = world.sample(at);
+                Under {
+                    height: s.height + s.water.max(0.),
+                    normal: if s.water > 0.02 {
+                        DVec3::Y
+                    } else {
+                        DVec3::from_array(s.normal)
+                    },
+                }
+            });
         // One that no frame shows any more.
         let mut free = self.flown.iter_mut().filter(|f| Arc::strong_count(f) == 1);
         let mut other = Arc::default();
@@ -446,7 +465,8 @@ impl Woods {
         if line.is_none() {
             self.winch = None;
         }
-        let flown = self.fly(world, &pieces, cold);
+        let blasts: Arc<[BlastWave]> = self.forest.blasts(world).into();
+        let flown = self.fly(world, &pieces, &blasts, cold);
         Seen {
             plan: self.plan,
             lush: self.grows,
@@ -456,6 +476,7 @@ impl Woods {
             pieces: pieces.into(),
             places: self.places.clone(),
             line,
+            blasts,
             air: world.graph().look(&world.ports().air).clone(),
             gravity: pulls(world, self.bits.origin),
             time: world.graph().now(),

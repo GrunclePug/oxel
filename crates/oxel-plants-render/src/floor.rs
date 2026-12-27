@@ -555,6 +555,11 @@ impl Carpet {
         self.hands = Some(hands);
         let blows = seen.air.at(moment.eye, 1.5, seen.time).wind;
         self.floor.wind = [blows[0], blows[2]].map(|v| (tuned.wind * v) as f32);
+        self.floor.blast = seen
+            .blasts
+            .iter()
+            .max_by(|a, b| a.speed.total_cmp(&b.speed))
+            .map(|b| (b.at, b.speed as f32, b.reach as f32));
     }
     /// The tiles that are missing or have too little for how near they are.
     fn ask(&mut self, hands: &mut Hands, eye: Location) {
@@ -706,6 +711,7 @@ mod tests {
             flown: Arc::default(),
             ahead: 0.,
             line: None,
+            blasts: Arc::default(),
             air: world.graph().look(&world.ports().air).clone(),
             gravity: STANDARD_GRAVITY,
             time: world.graph().now(),

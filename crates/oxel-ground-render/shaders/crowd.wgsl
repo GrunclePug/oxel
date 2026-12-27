@@ -15,7 +15,7 @@ struct Joint {
                    // reach, and how far the sides of `press` are turned
     bow: vec4f,    // along x and z, what it is set back there, and with each metre
     middles: array<vec4f,2>, // where the core is at its lower and at its upper end, and the second leader
-    press: array<vec4f,8>, // by how much the tips on eight sides are pushed aside
+    press: array<vec4f,8>, // by how much the tips on eight sides are pushed aside; [0].w is leaf share kept
 }
 struct PrevCrowdInstance {
     turn: vec4f,
@@ -121,7 +121,7 @@ fn crowd_place_at(a:CrowdIn, time:f32, prev:bool)->CrowdPlace {
                 let middle=select(ends.xy,ends.zw,high>h);
                 p=vec3f(middle.x+a.arm.x*scale.x,p.y+h-high,middle.y+a.arm.z*scale.z);
             }
-        } else if h!=high || a.dice.y>own.more.y {
+        } else if h!=high || a.dice.y>own.more.y || ((a.kind&1024u)!=0u && own.press[0].w<1. && a.arm.w>=own.press[0].w) {
             // Gone, with all of its corners in one point.
             return CrowdPlace(a.offset.xyz+own.at.xyz,n);
         }

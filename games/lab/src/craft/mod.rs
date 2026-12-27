@@ -23,7 +23,9 @@ use glam::{DQuat, DVec3};
 use oxel_boat::Wake;
 use oxel_bodies::Bodies;
 use oxel_ground::{
-    Controls, Domain, Location, TruckPose, burn::blast::Blast, systems::params::Params,
+    Controls, Domain, Location, TruckPose,
+    burn::blast::Blast,
+    systems::{Look, Port, Slot, params::Params},
 };
 use oxel_ground_render::{Flame, Light, Part, SolidVertex};
 use oxel_validation_scenes::scene::Seen;
@@ -246,6 +248,10 @@ pub trait Craft: Send {
     fn tree_tool(&mut self, _action: TreeTool) {}
     /// Active winch hook carried on foot `(vehicle_slot, local_hook_offset)`, if any.
     fn carried_hook(&self) -> Option<(oxel_ground::systems::Slot, [f64; 3])> {
+        None
+    }
+    /// Where this craft publishes its engine exhaust blasts, if it has any.
+    fn blasts(&self) -> Option<(&Port<Look<Blast>>, Slot)> {
         None
     }
     /// After the tick.

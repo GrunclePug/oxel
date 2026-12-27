@@ -14,14 +14,20 @@ use crate::{
     species::{Species, Tree},
     strength::{blows, stands},
 };
-use oxel_ground::{CELL, Land, Location};
+use oxel_ground::{
+    CELL, Land, Location,
+    burn::blast::{Blast, Reach},
+};
 use oxel_systems::{
     Air, Body, Field, Giving, Keep, Look, Push, Slot, Span, Store, Tape, params,
     params::unit,
     pieces::{Pieces, Seen, Solids},
 };
 use rayon::prelude::*;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    sync::Arc,
+};
 
 /// Something that moves looks at what lies around it as often as this, s.
 const TURN: f64 = 1. / 60.;
@@ -75,6 +81,12 @@ const COMES: f64 = 0.1;
 const WOOD: f64 = 0.16;
 /// Planted trees are named from here on in their tile.
 const PLANTED: u32 = 1 << 20;
+/// Share of standoff within which neighbouring nozzles join into one jet (as in `oxel-ground`).
+const BLAST_APART: f64 = 0.25;
+/// Ground roughness seen by a wall jet, m (as in `oxel-ground`).
+const BLAST_ROUGH: f64 = 0.5 * 1e-3;
+/// Least wall shear in Pa for jet reach.
+const LEAST_BLAST: f64 = 0.5;
 
 params! {
     /// How falling trees meet standing neighbours and fallen logs.
@@ -107,6 +119,101 @@ impl Meet {
             enabled: false,
             ..Self::default()
         }
+    }
+}
+
+params! {
+    /// How rocket and lander exhaust bends, breaks and strips trees and floor cover.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Exhaust {
+        /// Turn off to skip rocket exhaust on trees and grass completely.
+        pub enabled: bool = true, "exhaust on plants";
+        /// Peak wall-jet speed at a tree that wakes it to bend, break or uproot, m/s.
+        pub wake_wind: f64 = 12., "wake wind" [2.0..=40., "m/s", 1.];
+        /// Wall-jet speed above which leaves and needles are torn off, m/s.
+        pub strip_wind: f64 = 22., "strip wind" [5.0..=80., "m/s", 1.];
+        /// Share of foliage stripped per second at double `strip_wind`.
+        pub strip_rate: f64 = 0.25, "strip rate" [0.0..=5., "1/s", 0.1];
+        /// Heat flux at which foliage scorches and strips at `strip_rate`, W/m².
+        pub scorches: f64 = 1.5e4, "scorch heat" [5e3..=5e4, "W/m²", 1e3];
+        /// Farthest from where a jet hits the ground that trees feel it, m.
+        pub reach: f64 = 120., "blast reach" [10.0..=300., "m", 5.];
+    }
+}
+impl Exhaust {
+    /// Turned off: costs nothing.
+    pub fn off() -> Self {
+        Self {
+            enabled: false,
+            ..Self::default()
+        }
+    }
+}
+
+/// Summary of one ground-impinging jet for fast sway, floor and debris wind queries.
+#[derive(Clone, Debug)]
+pub struct BlastWave {
+    /// Where the jet meets the ground.
+    pub at: Location,
+    /// Radial momentum-flux scale (`v * r`, m²/s) of the ground wall jet for floor shaders.
+    pub speed: f64,
+    /// Outer distance from `at` over which trees and floor cover feel the jet, m.
+    pub reach: f64,
+    /// Distance along the jet from nozzle to ground impact, m.
+    away: f64,
+    jet: Arc<Reach>,
+}
+impl BlastWave {
+    /// Effective wind velocity at `place`, m/s. Combines the direct ground wall jet with its
+    /// momentum-conserving canopy mixing layer so tall crowns feel hot buoyant outflow.
+    pub fn wind_at(&self, place: Location) -> DVec3 {
+        let [dx, dy, dz] = place.relative_to(self.at);
+        let run = dx.hypot(dz);
+        if self.speed <= 0. || run >= self.reach {
+            return DVec3::ZERO;
+        }
+        let direct = DVec3::from_array(self.jet.wind(place));
+        if run <= 0.1 || dy < -1. {
+            return direct;
+        }
+        let ground = place.translated([0., -dy, 0.]);
+        let delta = self.jet.sheet_thickness(ground);
+        if delta <= 0. {
+            return direct;
+        }
+        let core = DVec3::from_array(self.jet.wind(ground.translated([0., 0.25 * delta, 0.])));
+        let depth = (0.5 * run + self.away).max(delta);
+        let h = dy.max(0.) / depth;
+        let canopy = core * (-0.5 * h * h).exp();
+        if canopy.length_squared() > direct.length_squared() {
+            canopy
+        } else {
+            direct
+        }
+    }
+    /// Convective heat flux into ambient-temperature foliage at `place`, W/m².
+    pub fn heat_at(&self, place: Location) -> f64 {
+        let [dx, dy, dz] = place.relative_to(self.at);
+        let run = dx.hypot(dz);
+        if self.speed <= 0. || run >= self.reach || dy < -1. {
+            return 0.;
+        }
+        let ground = place.translated([0., -dy, 0.]);
+        let delta = self.jet.sheet_thickness(ground);
+        if delta <= 0. {
+            return 0.;
+        }
+        let depth = (0.5 * run + self.away).max(delta);
+        let h = dy.max(0.) / depth;
+        self.jet.on(ground).heat(f64::from(300)).max(0.) * (-0.5 * h * h).exp()
+    }
+    /// Wall-jet velocity at `at`, `above` m off the ground, m/s.
+    pub fn wind(&self, at: Location, above: f64) -> DVec3 {
+        let p = Location {
+            local: [at.local[0], self.at.local[1] + above.max(0.01), at.local[2]],
+            ..at
+        };
+        self.wind_at(p)
     }
 }
 
@@ -253,6 +360,9 @@ pub struct Woods {
     time: f64,
     owes: f64,
     pub meet: Meet,
+    pub exhaust: Exhaust,
+    blasts: BTreeMap<usize, Vec<BlastWave>>,
+    next_blast_source: usize,
 }
 impl Keep for Woods {
     fn keep(&mut self, tape: &mut Tape) {
@@ -352,6 +462,24 @@ impl Woods {
         self.stands.get_mut(&tile).expect("a stand").used = self.time;
     }
 
+    pub fn next_blast_source(&mut self) -> usize {
+        let id = self.next_blast_source;
+        self.next_blast_source += 1;
+        id
+    }
+    pub fn set_blasts(&mut self, source: usize, waves: Vec<BlastWave>) {
+        if waves.is_empty() {
+            self.blasts.remove(&source);
+        } else {
+            self.blasts.insert(source, waves);
+        }
+    }
+    pub fn blasts(&self) -> Vec<BlastWave> {
+        if !self.exhaust.enabled {
+            return Vec::new();
+        }
+        self.blasts.values().flatten().cloned().collect()
+    }
     pub fn tick(&mut self, out: &mut Outside) {
         let dt = out.over.dt();
         self.time += dt;
@@ -365,6 +493,9 @@ impl Woods {
             self.obey(out.land);
         }
         self.bump(&visitors, out);
+        if self.exhaust.enabled && !self.blasts.is_empty() {
+            self.blow_trees(out);
+        }
         if self.meet.enabled && !self.awake.is_empty() {
             self.meet_trees(out);
         }
@@ -645,9 +776,84 @@ impl Woods {
             )
         });
         let piece = self.pieces.get_mut(slot).expect("it is up");
-        piece
+        let mut around = piece
             .look(out.land, out.air, out.over.from, perch)
-            .under(self.gravity)
+            .under(self.gravity);
+        if self.exhaust.enabled && !self.blasts.is_empty() {
+            let piece = self.pieces.get(slot).expect("it is up");
+            let joints = piece.body.joints();
+            for (i, w) in joints.windows(2).enumerate() {
+                let mut extra = DVec3::ZERO;
+                for s in [0.25, 0.5, 1. - 0.25] {
+                    let at = piece.place(w[0].lerp(w[1], s));
+                    for wave in self.blasts.values().flatten() {
+                        extra += wave.wind_at(at);
+                    }
+                }
+                around.add_wind(i, extra / f64::from(3));
+            }
+        }
+        around
+    }
+
+    /// Wake standing trees and sleepers hit by an active engine exhaust wall jet.
+    fn blow_trees(&mut self, out: &Outside) {
+        let waves: Vec<BlastWave> = self.blasts.values().flatten().cloned().collect();
+        let wake = self.exhaust.wake_wind;
+        let wall_growth = f64::from(9) / 100.;
+        let mut hits: Vec<(f64, Name)> = Vec::new();
+        let mut wake_sleepers: Vec<Slot> = Vec::new();
+        for wave in &waves {
+            for tile in tiles(wave.at, wave.reach) {
+                self.ensure(tile);
+                let stand = self.stands.get_mut(&tile).expect("a stand");
+                for kept in &mut stand.kept {
+                    let name = kept.stem.name;
+                    if self.changed.contains(&name) {
+                        continue;
+                    }
+                    let [dx, _, dz] = kept.stem.at.relative_to(wave.at);
+                    let run = dx.hypot(dz);
+                    if run >= wave.reach {
+                        continue;
+                    }
+                    let foot = kept.foot(out.land);
+                    let h = kept.stem.tree.height;
+                    let peak_y = (0.25 * (wall_growth * run + 1.)).min(h);
+                    let mut fast = 0.0f64;
+                    for above in [peak_y, 0.25 * h, 0.5 * h] {
+                        let p = kept.stem.at.translated([0., foot + above, 0.]);
+                        fast = fast.max(wave.wind_at(p).length());
+                    }
+                    if fast >= wake {
+                        hits.push((fast, name));
+                    }
+                }
+                for &slot in self.asleep.get(&tile).into_iter().flatten() {
+                    let piece = self.pieces.get(slot).expect("a sleeper");
+                    let (mid, _) = piece.middle();
+                    let at = piece.place(mid);
+                    if wave.wind_at(at).length() >= wake {
+                        wake_sleepers.push(slot);
+                    }
+                }
+            }
+        }
+        hits.sort_by(|a, b| b.0.total_cmp(&a.0));
+        for (_, name) in hits {
+            if self.awake.len() >= 2 * BLOWN {
+                break;
+            }
+            if !self.changed.contains(&name) {
+                self.rouse(name, out.land, None);
+            }
+        }
+        for slot in wake_sleepers {
+            if self.awake.len() >= 2 * BLOWN {
+                break;
+            }
+            self.wake(slot);
+        }
     }
 
     /// Wake what a body is about to touch.
@@ -1384,6 +1590,34 @@ impl Woods {
     /// After a piece moved by `dt`: give loads back, break, dig, and fall asleep.
     /// Returns its upper part if it broke.
     fn settle(&mut self, slot: Slot, taut: bool, dt: f64, out: &mut Outside) -> Option<Slot> {
+        let mut blasted = false;
+        if self.exhaust.enabled && !self.blasts.is_empty() {
+            let law = self.exhaust;
+            let piece = self.pieces.get_mut(slot).expect("it is up");
+            let joints = piece.body.joints();
+            let origin = piece.origin;
+            for (l, w) in piece.body.links.iter_mut().zip(joints.windows(2)) {
+                let mid = origin.translated((0.5 * (w[0] + w[1])).to_array());
+                let mut wind = DVec3::ZERO;
+                let mut heat = 0.0f64;
+                for wave in self.blasts.values().flatten() {
+                    wind += wave.wind_at(mid);
+                    heat += wave.heat_at(mid);
+                }
+                let speed = wind.length();
+                if speed >= law.wake_wind {
+                    blasted = true;
+                }
+                if l.leaves > 0. && l.limbs.widest > 0. {
+                    let wind_strip = ((speed - law.strip_wind) / law.strip_wind.max(1.)).max(0.);
+                    let heat_strip = ((heat - law.scorches) / law.scorches.max(1.)).max(0.);
+                    let drop = (wind_strip + heat_strip) * law.strip_rate * dt;
+                    if drop > 0. {
+                        l.leaves = (l.leaves - drop).max(0.);
+                    }
+                }
+            }
+        }
         let piece = self.pieces.get_mut(slot).expect("it is up");
         piece.due += dt;
         // The ground gets a blow at once, and the load of what lies there in
@@ -1395,7 +1629,7 @@ impl Woods {
             self.borne += piece.hand(out.land, &mut self.presses);
         }
         piece.carry(out.land, dt);
-        let held = taut || piece.body.is_held();
+        let held = taut || blasted || piece.body.is_held();
         if piece.body.gives() {
             let place = piece.draw.next();
             piece.tears = piece.body.torn().unwrap_or(piece.tears);
@@ -1424,8 +1658,9 @@ impl Woods {
         let whole =
             whole && (!self.meet.enabled || !self.pieces.iter().any(|p| p.1.mates.contains(&slot)));
         let piece = self.pieces.get_mut(slot).expect("it is up");
+        let stripped = piece.body.links.iter().any(|l| l.leaves < 1. - 0.01);
         self.awake.remove(&slot);
-        if whole && piece.body.is_sound() {
+        if whole && piece.body.is_sound() && !stripped {
             let (name, stood) = (piece.name, piece.stood);
             if stood > 0. {
                 let most = self.stood.entry(name).or_default();
@@ -1535,6 +1770,96 @@ impl Class {
         blows(&tree, stands(&tree, &ground).force)
     }
 }
+/// How far along a jet the ground or water begins, out to `range` m.
+fn blast_meets(land: &Land, blast: &Blast, range: f64) -> Option<f64> {
+    let from = blast.from;
+    let gap = |s: f64| {
+        let p = from.translated(blast.way.map(|v| v * s));
+        let g = land.glance(p);
+        p.local[1] - g.height - g.water.max(0.)
+    };
+    let (mut before, mut s) = (0., 0.);
+    for _ in 0..200 {
+        let g = gap(s);
+        if g < 0.01 {
+            for _ in 0..8 {
+                let half = 0.5 * (before + s);
+                if gap(half) > 0. {
+                    before = half;
+                } else {
+                    s = half;
+                }
+            }
+            return Some(s);
+        }
+        before = s;
+        s += (g / (0.25 - blast.way[1]).max(0.1)).max(0.1);
+        if s > range {
+            return None;
+        }
+    }
+    None
+}
+/// Build wall-jet waves from active blasts of one craft for trees, grass and debris.
+pub(super) fn build_blasts(
+    jets: &[Blast],
+    air: &Air,
+    land: &Land,
+    max_reach: f64,
+) -> Vec<BlastWave> {
+    if max_reach <= 0. {
+        return Vec::new();
+    }
+    let range = |b: &Blast| 2. * b.plume.force.max(0.).sqrt();
+    let first = jets
+        .iter()
+        .filter(|j| j.plume.force > 0.)
+        .filter_map(|b| blast_meets(land, b, range(b)))
+        .fold(f64::INFINITY, f64::min);
+    if !first.is_finite() {
+        return Vec::new();
+    }
+    let apart = BLAST_APART * first;
+    let wall_growth = f64::from(9) / 100.;
+    let calm_edge = f64::from(6);
+    Blast::join(jets, apart)
+        .into_iter()
+        .filter_map(|b| {
+            let away = blast_meets(land, &b, range(&b))?;
+            let hit = b.from.translated(b.way.map(|v| v * away));
+            let raw_up = DVec3::from_array(land.glance(hit).normal).normalize_or(DVec3::Y);
+            let reach =
+                Reach::new(&b, away, air, BLAST_ROUGH, LEAST_BLAST).over(raw_up.to_array(), 0.);
+            if reach.radius() <= 0. {
+                return None;
+            }
+            let side = raw_up.any_orthonormal_vector();
+            let mut speed = 0.0f64;
+            for r in [2., f64::from(5), 10., f64::from(20)] {
+                if r > max_reach {
+                    continue;
+                }
+                let above = 0.25 * (wall_growth * r + 0.01 * away);
+                let sample = hit.translated((r * side + above * raw_up).to_array());
+                let w = DVec3::from_array(reach.wind(sample));
+                let horiz = (w - w.dot(raw_up) * raw_up).length();
+                speed = speed.max(horiz * r);
+            }
+            if speed <= 0. {
+                return None;
+            }
+            let outer = reach.radius().max(speed / calm_edge).min(max_reach);
+            Some(BlastWave {
+                at: hit,
+                speed,
+                reach: outer,
+                away,
+                jet: Arc::new(reach),
+            })
+        })
+        .collect()
+}
+
 /// Whether any ground chunk under or bordering a plant tile changed after `since`.
 fn tile_changed(land: &Land, tile: Tile, since: u64) -> bool {
     let chunks = SIDE >> 4;

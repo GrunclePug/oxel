@@ -64,6 +64,8 @@ const SPRINGS: f64 = 0.15;
 const CLOD: [f64; 2] = [2e5, 1.5e4];
 /// Ground as in `roots`, Pa/m.
 const SOIL: f64 = crate::roots::SOIL_PA_M;
+/// Share of crown drag left on bare branches once leaves or needles are stripped.
+const BARE_DRAG: f64 = 0.5;
 
 #[derive(Clone, Debug)]
 pub struct Link {
@@ -93,6 +95,8 @@ pub struct Link {
     pub limbs: Limbs,
     /// How far the tips of the limbs of each side are pushed aside, m.
     pub press: [DVec3; WAYS],
+    /// Share of leaves and needle clusters left on this link, 0 to 1.
+    pub leaves: f64,
     /// The joint below it has broken, and fibres still hold.
     pub tear: Option<Tear>,
     /// Contacts of the stem at its lower end and its middle, and of its limbs.
@@ -292,6 +296,7 @@ impl Link {
             spin: DVec3::ZERO,
             limbs: Limbs::new(tree, from, long),
             press: [DVec3::ZERO; WAYS],
+            leaves: 1.,
             tear: None,
             touch: Default::default(),
             brush: Touch::default(),
@@ -695,6 +700,7 @@ impl Moving {
             bent: l.bent,
             spared: l.spared,
             press: l.press,
+            leaves: l.leaves,
             tear: l.tear,
             ..Link::new(&self.tree, from, long, l.spring)
         });
@@ -1469,7 +1475,8 @@ impl Moving {
         let half = (wide * (1. - along.y * along.y).max(0.).sqrt() + 0.5 * l.long * along.y.abs())
             .max(0.05);
         let under = flow.map_or(0., |w| (0.5 + 0.5 * (w.level - at.y) / half).clamp(0., 1.));
-        let area = self.tree.crown_side(l.from, l.from + l.long) * l.limbs.left();
+        let foliage = BARE_DRAG + (1. - BARE_DRAG) * l.leaves;
+        let area = self.tree.crown_side(l.from, l.from + l.long) * l.limbs.left() * foliage;
         if area > 0. {
             for (share, fluid, dense, from) in [
                 (1. - under, around.wind(i), AIR, From::Wind(i)),

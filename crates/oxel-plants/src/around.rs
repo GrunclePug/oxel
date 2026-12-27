@@ -91,6 +91,10 @@ impl Around {
     pub fn wind(&self, link: usize) -> DVec3 {
         self.wind[link]
     }
+    /// Add local wind, such as engine exhaust, to one link, m/s.
+    pub fn add_wind(&mut self, link: usize, extra: DVec3) {
+        self.wind[link] += extra;
+    }
 }
 
 /// Part of a body.

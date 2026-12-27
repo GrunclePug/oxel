@@ -563,6 +563,9 @@ impl Field {
                 let mut craft = self.fetch(card);
                 if let Some(bodies) = &self.bodies {
                     craft.launch(&mut self.world, bodies);
+                    if let (Some(woods), Some((port, slot))) = (&self.woods, craft.blasts()) {
+                        woods.forest.blow(&mut self.world, port, slot);
+                    }
                 }
                 self.crafts.push((card, craft));
                 self.crafts.len() - 1

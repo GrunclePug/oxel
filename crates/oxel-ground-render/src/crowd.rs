@@ -275,6 +275,8 @@ pub struct Joint {
     pub reach: f32,
     pub press: [[f32; 3]; 8],
     pub turned: f32,
+    /// Share of leaves and needle clusters left on this piece, 0 to 1.
+    pub leaves: f32,
 }
 impl Default for Joint {
     fn default() -> Self {
@@ -288,6 +290,7 @@ impl Default for Joint {
             reach: 0.,
             press: [[0.; 3]; 8],
             turned: 0.,
+            leaves: 1.,
         }
     }
 }
@@ -1511,13 +1514,17 @@ impl Actors for Crowd {
         self.prev_ready.clear();
         self.draws.iter_mut().for_each(Vec::clear);
         self.joints.clear();
-        let held = |j: &Joint| Held {
-            at: Vec3::from(j.at).extend(j.span[0]).to_array(),
-            turn: j.turn,
-            more: [j.span[1], j.keeps, j.reach, j.turned],
-            bow: [j.bow[0][0], j.bow[0][1], j.bow[1][0], j.bow[1][1]],
-            middles: j.middles.map(|[[a, b], [c, d]]| [a, b, c, d]),
-            press: j.press.map(|p| Vec3::from(p).extend(0.).to_array()),
+        let held = |j: &Joint| {
+            let mut press = j.press.map(|p| Vec3::from(p).extend(0.).to_array());
+            press[0][3] = j.leaves.clamp(0., 1.);
+            Held {
+                at: Vec3::from(j.at).extend(j.span[0]).to_array(),
+                turn: j.turn,
+                more: [j.span[1], j.keeps, j.reach, j.turned],
+                bow: [j.bow[0][0], j.bow[0][1], j.bow[1][0], j.bow[1][1]],
+                middles: j.middles.map(|[[a, b], [c, d]]| [a, b, c, d]),
+                press,
+            }
         };
         self.joints
             .extend(self.plots.iter().flat_map(|p| &p.joints).map(held));

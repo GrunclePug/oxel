@@ -126,6 +126,8 @@ pub struct Held {
     /// By how much the tips of the limbs on each of these sides are pushed aside by the
     /// ground, a body or a tree, m, in the axes of the origin.
     pub press: [DVec3; WAYS],
+    /// Share of leaves and needle clusters left on this link, 0 to 1.
+    pub leaves: f64,
     /// The stem has broken at the lower end of this one, and still hangs on.
     pub hinge: Option<Hinge>,
 }
@@ -204,6 +206,7 @@ impl Piece {
                 reach: l.limbs.reach,
                 widest: l.limbs.widest,
                 press: l.press,
+                leaves: l.leaves,
                 hinge: l.tear.map(|t| Hinge {
                     open: t.open,
                     parts: t.parts,
@@ -464,6 +467,7 @@ mod tests {
                 reach: [0.; WAYS],
                 widest: 0.,
                 press: [DVec3::ZERO; WAYS],
+                leaves: 1.,
                 hinge: None,
             };
             let high = 0.5 * (cut + tree.height);

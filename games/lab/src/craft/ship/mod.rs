@@ -875,6 +875,9 @@ impl Craft for Vessel {
         self.blasts.push((port, slot));
         self.blasts_active = false;
     }
+    fn blasts(&self) -> Option<(&Port<Look<Blast>>, Slot)> {
+        self.blasts.last().map(|(port, slot)| (port, *slot))
+    }
     fn act(&mut self, world: &mut Domain, _: f64) {
         let near = self.is_near();
         let (Some((port, slot)), Some(f)) = (

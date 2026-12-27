@@ -480,6 +480,7 @@ struct Previous {
     base: Vec4,
     wind: Vec4,
     eye: Vec4,
+    blast: Vec4,
 }
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -489,6 +490,7 @@ struct Sight {
     wind: Vec4,
     more: Vec4,
     previous: Previous,
+    blast: Vec4,
 }
 
 /// Kinds, cuts of each, and draws of both views, as in the shader.
@@ -613,6 +615,8 @@ pub struct Floor {
     pub side: i128,
     /// Wind near the ground along X and Z, m/s.
     pub wind: [f32; 2],
+    /// Local jet blast on the ground: impact point, speed scale (m/s at 1 m), and outer reach (m).
+    pub blast: Option<(Location, f32, f32)>,
     zoom: f32,
     history: Option<History>,
     last: Option<Previous>,
@@ -1265,12 +1269,20 @@ impl Actors for Floor {
             wind: Vec2::from(self.wind).extend(came.x).extend(came.y),
             more: Vec4::new(0., self.dense, self.zoom, self.lists.len() as f32),
             previous,
+            blast: match self.blast {
+                Some((at, speed, reach)) if speed > 0. && reach > 0. => {
+                    let rel = at.relative_to(lens.anchor);
+                    Vec4::new(rel[0] as f32, rel[2] as f32, speed, reach)
+                }
+                _ => Vec4::ZERO,
+            },
         };
         self.drawing = Some(Previous {
             maps: on.under.placed,
             base: sight.base,
             wind: sight.wind,
             eye: lens.eye.extend(1.),
+            blast: sight.blast,
         });
         gpu.queue
             .write_buffer(&kept.sight, 0, bytemuck::bytes_of(&sight));

@@ -907,10 +907,13 @@ impl Grown {
                 continue;
             }
             let from = corner(tile);
-            let [x, _, z] = moment
-                .eye
-                .relative_to(from.translated([0.5 * side, 0., 0.5 * side]));
-            let near = x.abs().max(z.abs()) < sways + 0.5 * side;
+            let center = from.translated([0.5 * side, 0., 0.5 * side]);
+            let [x, _, z] = moment.eye.relative_to(center);
+            let blasted = seen.blasts.iter().any(|b| {
+                let [bx, _, bz] = b.at.relative_to(center);
+                bx.abs().max(bz.abs()) < b.reach + 0.5 * side
+            });
+            let near = blasted || x.abs().max(z.abs()) < sways + 0.5 * side;
             if let (false, Some(still)) = (near, &patch.still) {
                 plots.push(still.clone());
                 continue;
@@ -939,7 +942,11 @@ impl Grown {
                     copy.bows = shape.sway.power as f32;
                     // Less towards the edge, or whole tiles would jump there.
                     let [x, _, z] = at.relative_to(moment.eye);
-                    let fades = ((1. - x.hypot(z) / sways) / 0.4).clamp(0., 1.) as f32;
+                    let fades = if blasted {
+                        1.
+                    } else {
+                        ((1. - x.hypot(z) / sways.max(1.)) / 0.4).clamp(0., 1.) as f32
+                    };
                     (copy.bend, copy.breeze) = (bend.map(|v| v * fades), breeze.map(|v| v * fades));
                 } else {
                     one.swing = None;
@@ -1051,6 +1058,7 @@ impl Grown {
             press: h.press.map(|p| p.as_vec3().to_array()),
             // The sides are those of the world as it grew, the shape has a yaw.
             turned: -piece.yaw as f32,
+            leaves: h.leaves as f32,
         };
         let mut parts: (Vec<Copy>, Vec<Joint>) = (vec![], piece.links.iter().map(joint).collect());
         let woods = &moment.picture.woods;
@@ -1069,7 +1077,10 @@ impl Grown {
         let high = (last.put(dvec3(0., last.span[1], 0.)) - first.at)
             .y
             .max(0.3);
-        copy.breeze = flat(canopy.wind(&seen.air, foot, high.min(shape.middle), seen.time));
+        copy.breeze = flat(
+            canopy.wind(&seen.air, foot, high.min(shape.middle), seen.time)
+                + blast_wind(seen, foot, high.min(shape.middle)),
+        );
         if let Some(Some(swing)) = self.loose.get(&piece.name) {
             copy.bend = flat(swing.top(&shape.sway) * piece.sways);
             copy.bows = shape.sway.power as f32;
@@ -1116,10 +1127,15 @@ fn plate_of(seen: &Seen, piece: &Drawn, moment: &Moment) -> Option<torn::Kind> {
         Class::of(&piece.tree, piece.looks, moment.winter),
     )
 }
+fn blast_wind(seen: &Seen, at: Location, above: f64) -> DVec3 {
+    seen.blasts
+        .iter()
+        .fold(DVec3::ZERO, |sum, b| sum + b.wind(at, above))
+}
 impl Shape {
     /// The wind in the crown of one that stands.
     fn wind(&self, seen: &Seen, canopy: &Canopy, at: Location, time: Time) -> DVec3 {
-        canopy.wind(&seen.air, at, self.middle, time)
+        canopy.wind(&seen.air, at, self.middle, time) + blast_wind(seen, at, self.middle)
     }
     /// Lets the top of one that stands go on to a moment, so many seconds after the last
     /// picture, and says where it is. The wind is that of the moment and of any other.
@@ -1256,6 +1272,7 @@ mod tests {
             flown: Arc::default(),
             ahead: 0.,
             line: None,
+            blasts: Arc::default(),
             air: world.graph().look(&world.ports().air).clone(),
             gravity: STANDARD_GRAVITY,
             time: world.graph().now(),

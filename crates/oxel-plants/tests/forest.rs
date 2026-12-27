@@ -1,7 +1,10 @@
 //! Trees in the ground of a world, among everything else that lives there.
-use oxel_ground::{Brush, Column, Controls, Domain, Location, Tool, Wind};
+use oxel_ground::{
+    Brush, Column, Controls, Domain, Location, Tool, Wind,
+    burn::{blast::Blast, plume::Plume},
+};
 use oxel_plants::{Tree, forest::*, grove::*, math::*, shape, species::*};
-use oxel_systems::Field;
+use oxel_systems::{Field, Look};
 use std::sync::{Arc, Mutex};
 
 const TICK: f64 = 1. / 60.;
@@ -1000,4 +1003,119 @@ fn trees_do_not_meet_when_switched_off() {
         moved.iter().all(|d| d.name == first),
         "neighbour woke despite Meet::off()"
     );
+}
+
+fn rocket_blast(at: Location) -> Blast {
+    Blast {
+        from: at.translated([0., 6., 0.]),
+        way: [0., -1., 0.],
+        plume: Plume {
+            force: 2.5e6,
+            flow: 750.,
+            t0: 3400.,
+            r: 350.,
+            t: 1600.,
+            mach: 3.2,
+            exit: 2.4,
+            throat: 0.55,
+            pc: 1.5e7,
+            gamma: 1.2,
+        },
+    }
+}
+
+/// Rocket exhaust bends, strips, and breaks or uproots trees around the pad, while leaving distant
+/// trees alone and letting everything settle once the engines shut off.
+#[test]
+fn rocket_exhaust_bends_strips_and_fells_nearby_trees() {
+    let mut world = Domain::new_empty(loam);
+    let forest = Forest::join(&mut world);
+    let pad = at(0., 0.);
+    let close = forest.plant(&mut world, Tree::new(&SPRUCE, 0.16, 12.), at(14., 0.), 0.);
+    let mid = forest.plant(&mut world, Tree::new(&PINE, 0.28, 20.), at(28., 0.), 0.);
+    let far = forest.plant(&mut world, Tree::new(&SPRUCE, 0.16, 12.), at(160., 0.), 0.);
+
+    let mut look = Look::default();
+    let slot = look.enter(vec![rocket_blast(pad)]);
+    let jets = world.graph_mut().port("rocket blasts", "N", look);
+    forest.blow(&mut world, &jets, slot);
+
+    for _ in 0..60 * 6 {
+        world.step_empty(TICK, pad);
+    }
+    let waves = forest.blasts(&world);
+    assert!(
+        !waves.is_empty() && waves[0].speed > 100. && waves[0].reach > 50.,
+        "expected strong blast wave, got {waves:?}"
+    );
+    let moved = forest.moved(&world);
+    let close_pieces: Vec<_> = moved.iter().filter(|d| d.name == close).collect();
+    let mid_pieces: Vec<_> = moved.iter().filter(|d| d.name == mid).collect();
+    assert!(!close_pieces.is_empty(), "tree at 14 m did not wake");
+    assert!(!mid_pieces.is_empty(), "tree at 28 m did not wake");
+    assert!(
+        moved.iter().all(|d| d.name != far),
+        "distant tree at 160 m should stay standing"
+    );
+    let close_down = close_pieces
+        .iter()
+        .any(|d| !d.rooted || d.ends.contains(&Edge::Torn) || top(d).y < 9.);
+    let close_min_leaves = close_pieces
+        .iter()
+        .flat_map(|d| &d.links)
+        .filter(|l| l.widest > 0.05)
+        .map(|l| l.leaves)
+        .fold(1.0f64, f64::min);
+    let close_top = close_pieces
+        .iter()
+        .map(|d| top(d))
+        .fold(DVec3::ZERO, |a, b| if b.y > a.y { b } else { a });
+    println!(
+        "rocket blast: close pieces={}, down={close_down}, top=({:.2}, {:.2}), min_leaves={close_min_leaves:.2}, mid pieces={}",
+        close_pieces.len(),
+        close_top.x,
+        close_top.y,
+        mid_pieces.len()
+    );
+    assert!(close_down, "tree at 14 m did not bend/break/uproot");
+    assert!(
+        close_min_leaves < 0.8,
+        "tree at 14 m did not lose leaves: min_leaves={close_min_leaves:.2}"
+    );
+
+    // Cut engines: blast waves clear and all trees come to rest.
+    world
+        .graph_mut()
+        .edit(&jets)
+        .set(slot, vec![Blast::default()]);
+    for _ in 0..60 * 45 {
+        world.step_empty(TICK, pad);
+    }
+    assert!(
+        forest.blasts(&world).is_empty(),
+        "blasts should clear after engine cutoff"
+    );
+    assert_eq!(forest.awake(&world), 0, "trees should settle after cutoff");
+}
+
+/// Turning rocket exhaust off leaves trees undisturbed and exposes no blast waves.
+#[test]
+fn rocket_exhaust_does_nothing_when_switched_off() {
+    let mut world = Domain::new_empty(loam);
+    let forest = Forest::join(&mut world);
+    forest.set_exhaust(&mut world, Exhaust::off());
+    let pad = at(0., 0.);
+    forest.plant(&mut world, Tree::new(&SPRUCE, 0.16, 12.), at(14., 0.), 0.);
+
+    let mut look = Look::default();
+    let slot = look.enter(vec![rocket_blast(pad)]);
+    let jets = world.graph_mut().port("rocket blasts", "N", look);
+    forest.blow(&mut world, &jets, slot);
+
+    for _ in 0..60 * 3 {
+        world.step_empty(TICK, pad);
+    }
+    assert!(forest.blasts(&world).is_empty());
+    assert_eq!(forest.awake(&world), 0);
+    assert!(forest.moved(&world).is_empty());
 }
