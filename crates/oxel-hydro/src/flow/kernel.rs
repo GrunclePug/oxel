@@ -185,6 +185,12 @@ fn slope(before: f64, after: f64, gentle: bool) -> f64 {
     pick(gentle, mean, held)
 }
 
+/// The smaller of two slopes, and none where they go against each other.
+#[inline(always)]
+fn least(a: f64, b: f64) -> f64 {
+    pick(a * b > 0., low(a.abs(), b.abs()).copysign(a), 0.)
+}
+
 #[inline(always)]
 pub(super) fn cut<const N: usize>(a: &[f64; ROOM], at: usize) -> &[f64; N] {
     a[at..at + N].try_into().expect("so many")
@@ -198,7 +204,13 @@ fn pair<const N: usize>(a: &[f64; ROOM], at: usize, next: usize) -> [&[f64; N]; 
 /// `NEXT` is the way to the next cell along the axis. Nothing leans in a row that is
 /// dry.
 #[inline(always)]
-fn slopes<const NEXT: usize>(f: &Field, wet: &[bool; WIDE], axis: usize, out: &mut Slopes) {
+fn slopes<const NEXT: usize>(
+    f: &Field,
+    wet: &[bool; WIDE],
+    axis: usize,
+    cell: f64,
+    out: &mut Slopes,
+) {
     // Only what runs at a bank turns round in the mirror.
     let turned = if NEXT == 1 { [-1., 1.] } else { [1., -1.] };
     for row in (1..WIDE - 1).filter(|&r| wet[r]) {
@@ -228,13 +240,32 @@ fn slopes<const NEXT: usize>(f: &Field, wet: &[bool; WIDE], axis: usize, out: &m
             let own = (z[1][i], h[1][i]);
             let (before, after) = (rise(down, b, own), rise(up, own, a));
             // Only water that covers the bumps of its bed has a smooth surface
-            // over a smooth bed. Everything thinner runs from step to step.
-            let covers = (shallow > 2. * high(down.abs(), up.abs())) & (h[1][i] >= bump[i]);
+            // over a smooth bed. Of anything thinner no more is known than how far
+            // surface and bed go down together. Without that it would fall from step
+            // to step, with a push for its own depth and none for the height.
+            let shows = (shallow > 0.) & (h[1][i] >= bump[i]);
+            let step = high(down.abs(), up.abs());
+            let covers = (shallow > 2. * step) & shows;
             let gentle = high(HELD * f64::from(held[i]), GENTLE);
             let calm = high(before.abs(), after.abs()) < gentle * shallow;
             let swift = gentle * gentle * G * shallow;
-            level[i] = pick(covers, slope(before, after, calm), 0.);
-            bed[i] = pick(covers, slope(down, up, true), 0.);
+            // A uniform sheet follows the grade even as its depth passes
+            // the height of a step. On taller steps keep the part common
+            // to all three columns, fading it out at a doubling of depth.
+            let full = high(high(b.1, a.1), h[1][i]);
+            let joined = high(2. * shallow - full, 0.) / high(full, 1e-280);
+            let over = 1. / high(full, 1e-280);
+            let same = low(1., high(2. - (full - shallow) * over / GENTLE, 0.));
+            let share = low(1., high((step - full) * over, 0.));
+            // A wet cliff cannot pull harder along either axis than gravity.
+            let sheet = pick(
+                shows,
+                high(same, joined * share)
+                    * least(least(before, after), least(down, up)).clamp(-cell, cell),
+                0.,
+            );
+            level[i] = pick(covers, slope(before, after, calm), sheet);
+            bed[i] = pick(covers, slope(down, up, true), sheet);
             let run = |w: &[&[f64; WIDE - 2]; 3], turned: f64| {
                 let a = w[1][i] - pick(shut_before, turned * w[1][i], w[0][i]);
                 let b = pick(shut_after, turned * w[1][i], w[2][i]) - w[1][i];
@@ -488,8 +519,8 @@ fn run(f: &Field, cell: f64, dt: f64, slits: &mut [Slit], out: &mut [Faces; 2], 
         half: [[0.; ROOM]; 2],
     };
     let wet = &std::array::from_fn(|r| any(cut::<WIDE>(&f.depth, r * WIDE)));
-    slopes::<1>(f, wet, 0, &mut s);
-    slopes::<WIDE>(f, wet, 1, &mut s);
+    slopes::<1>(f, wet, 0, cell, &mut s);
+    slopes::<WIDE>(f, wet, 1, cell, &mut s);
     advance(f, wet, 0.5 * dt / cell, &mut s);
     let [x, z] = out;
     faces::<1, { SIDE + 1 }, SIDE>(f, wet, &s, 0, dt / cell, x);
@@ -646,19 +677,27 @@ fn give(gain: &Gain, rows: &mut Rows) {
             ax[i] = pick(dt > 0., gu * within, ax[i]);
             az[i] = pick(dt > 0., gv * within, az[i]);
             let pushed = (gu * gu + gv * gv).sqrt();
-            let change = pushed * within;
             let speed = (nu * nu + nv * nv).sqrt();
             let rough = rough[i] + dunes[i] * crate::dunes(now, speed);
             let cf = drag(high(now, 1e-280), rough);
-            let held = steady * (cf * speed + 3. * crate::cell::VISCOSITY * over);
+            // Solve (1 + 3ν dt/h² + Cf dt/h |u|) u = u* for the speed after drag.
+            // Using the unbraked speed in both factors overcharges a steady slope.
+            let film = 3. * crate::cell::VISCOSITY * over;
+            let step = steady * dt * over;
+            let linear = 1. + step * film;
+            let kept = 2. / (linear + (linear * linear + 4. * step * cf * speed).sqrt());
+            let held = steady * (cf * speed * kept + film);
+            let (du, dv) = (gu / high(pushed, 1e-150), gv / high(pushed, 1e-150));
+            // What the bed holds already does not speed the water up. A sheet that runs
+            // down a slope is pushed all the time and yet is no wave.
+            let with = kept * high(nu * du + nv * dv, 0.);
+            let change = high(pushed * within - held * with * over, 0.);
             let beyond = high(0.88 * (rough * change).sqrt() - cf * speed, 0.);
-            let keep = now / (now + dt * held);
             // The layer at the bed that a sudden push begins anew lies along that push.
             // A current across the waves goes on over it.
-            let less = now / (now + dt * (held + beyond)) - keep;
-            let (du, dv) = (gu / high(pushed, 1e-150), gv / high(pushed, 1e-150));
+            let less = now / (now + dt * (held + beyond)) - kept;
             let along = less * (nu * du + nv * dv);
-            let (nu, nv) = (nu * keep + along * du, nv * keep + along * dv);
+            let (nu, nv) = (nu * kept + along * du, nv * kept + along * dv);
             // An even current gets as much as it gives, but the bed brakes it too.
             let runs = (held * dt > 0.) & ((u != 0.) | (v != 0.));
             let touched = (volume != 0.) | (px != 0.) | (pz != 0.) | runs;

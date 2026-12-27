@@ -152,8 +152,7 @@ pub fn breached_dam(bench: &mut Bench) {
             1.,
             0.25,
         )
-        .must()
-        .gap("the raft goes over 25 % faster than the water of the crest");
+        .must();
     // Off the crest it flies and hits the face at 0.7 m. A blow without rebound and a
     // friction of a half leave 0.37 of all of its fall if the water gives it nothing.
     // The 0.5 that stood here was a guess, made while the water still pushed it in the air.

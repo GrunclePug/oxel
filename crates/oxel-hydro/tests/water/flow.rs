@@ -1,6 +1,6 @@
 //! Water on its own, against solutions on paper.
 use oxel_hydro::flow::{Alone, CELLS, Cargo, Flow, Place, SIDE, Water};
-use oxel_hydro::{Cell, Relief, mixing_flux};
+use oxel_hydro::{Cell, Relief, bed_drag, mixing_flux};
 use oxel_systems::{Ladder, Time};
 use std::sync::Arc;
 
@@ -878,6 +878,52 @@ fn a_tank_without_ends_has_no_seam() {
                 (w.depth - 0.5).abs() < 1e-12 && (w.speed[1] - 1.).abs() < 1e-12,
                 "{w:?} at {z}"
             );
+        }
+    }
+}
+
+/// A sheet that is thinner than the step from cell to cell gets faster down a slope like
+/// anything that slides, and runs on as fast as the bed lets it.
+#[test]
+fn a_thin_sheet_runs_down_a_slope() {
+    let (cell, thin, rough) = (0.14, 0.004, 2.3e-4);
+    for axis in 0..2 {
+        // Include a drop between half and all of the depth.
+        for slope in [0.02, 0.05, 0.3] {
+            let size = [[8, 1], [1, 8]][axis];
+            let run_down = |brakes: bool, seconds: f64| {
+                let mut flow = basin(cell, size, |p| Water {
+                    bed: -slope * p[axis],
+                    depth: if (1.4..16.).contains(&p[axis]) {
+                        thin
+                    } else {
+                        0.
+                    },
+                    rough: if brakes { rough } else { 0. },
+                    ..Water::default()
+                });
+                flow.brakes = brakes;
+                run(&mut flow, seconds);
+                // In the middle of the sheet, where its ends do not count yet.
+                let mut p = [1.1; 2];
+                p[axis] = 10.;
+                at(&flow, cell, p)
+            };
+            let free = run_down(false, 0.4);
+            let on_paper = G * slope * 0.4;
+            let w = run_down(true, 2.);
+            let speed = w.speed[axis];
+            // Manning's n for this depth and roughness, plus viscous film stress.
+            let n = (bed_drag(thin, rough) / G).sqrt() * thin.powf(1. / 6.);
+            let holds = ((n * speed).powi(2) / thin.powf(4. / 3.)
+                + 3. * oxel_hydro::VISCOSITY * speed / (G * thin * thin))
+                / slope;
+            eprintln!(
+                "slope {slope}: {:.3} m/s, {on_paper:.3} on paper; steady {speed:.5} m/s, the bed holds {holds:.5} of it",
+                free.speed[axis]
+            );
+            assert!((free.speed[axis] / on_paper - 1.).abs() < 1e-3);
+            assert!((0.99..1.01).contains(&holds), "{w:?}");
         }
     }
 }
