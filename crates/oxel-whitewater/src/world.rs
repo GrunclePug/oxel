@@ -55,6 +55,8 @@ pub struct Push {
 /// water.
 #[derive(Clone, Debug, Default)]
 pub struct Work {
+    /// Hull pressure and spray already transferred to the water.
+    pub contact: Arc<crate::HullContact>,
     pub screws: Vec<Screw>,
     pub pushes: Vec<Push>,
     pub solids: Vec<Solid>,
