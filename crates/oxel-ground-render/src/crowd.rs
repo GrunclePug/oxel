@@ -1781,7 +1781,7 @@ impl Actors for Crowd {
 
 #[test]
 fn tree_motion_uses_the_last_picture_even_across_shadow_views() {
-    let (device, _) = Device::noop(&DeviceDescriptor::default());
+    let (device, _queue) = Device::noop(&DeviceDescriptor::default());
     let mut encoder = device.create_command_encoder(&Default::default());
     let mut crowd = Crowd::default();
     crowd.shapes.push(Shape {
