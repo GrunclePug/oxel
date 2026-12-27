@@ -65,6 +65,11 @@ pub const RIGS: &[Rig] = &[
         "Smith, Modra, Tucker and Cox 2017, UNSW Water Research Laboratory TR 2017/07, tables 5-3 and 5-4",
         car_in_a_flood,
     ),
+    Rig::new(
+        "bodies/surface-friction",
+        "Sliding ranges after Evans et al. 1976, Roberts 1981, Bowden 1953, Potyondy 1961 and Murase 1984",
+        surface_friction,
+    ),
 ];
 
 /// A world with a few bodies in it.
@@ -788,4 +793,52 @@ fn car_in_a_flood(bench: &mut Bench) {
     }
     bench.within("depth in which the pickup floats", "m", floats, 0.56..=0.97);
     bench.curve("load on the wheels", ["depth m", "share"], curve);
+}
+
+/// Three shoes slide side by side at 3 m/s. A fixed bed isolates sliding
+/// from the work of pushing a furrow through snow or clay. The ranges set
+/// the model, so these readings count as fits.
+fn surface_friction(bench: &mut Bench) {
+    use oxel_bodies::Surface::*;
+    for (face, temp, ranges) in [
+        (Ice, 0., [0.05..=0.10, 0.02..=0.05, 0.10..=0.15]),
+        (Ice, -20., [0.08..=0.12, 0.05..=0.10, 0.25..=0.35]),
+        (Snow, -5., [0.10..=0.20, 0.08..=0.15, 0.22..=0.35]),
+        (Mud, 10., [0.14..=0.22, 0.12..=0.18, 0.18..=0.25]),
+        (Wood, 10., [0.20..=0.25, 0.20..=0.25, 0.35..=0.45]),
+    ] {
+        let mut lab = Lab::tank([[-2.; 2], [2.; 2]], 0.);
+        lab.world.set_weather(0., temp, false);
+        let bed = Solid::new(Shape::cuboid([1.5, 0.1, 1.5]), 500.)
+            .surface(face)
+            .wet(if face == Wood { 1. } else { 0. });
+        lab.bodies.lay(
+            &mut lab.world,
+            bed,
+            Pose::at(Location::new(0., 0.5, 0.)),
+            true,
+        );
+        let shoes = [(Wood, -0.8), (Steel, 0.), (Rubber, 0.8)].map(|(surface, z)| {
+            let shoe = Solid::new(Shape::cuboid([0.3, 0.05, 0.25]), 500.).surface(surface);
+            let at = Pose::at(Location::new(-0.5, 0.65, z));
+            let body = lab
+                .bodies
+                .throw(&mut lab.world, shoe, at, [3., 0., 0.], [0.; 3]);
+            (surface, body)
+        });
+        lab.run(0.4);
+        let elapsed = f64::from(ticks(0.4)) * tick();
+        for ((shoe, body), range) in shoes.into_iter().zip(ranges) {
+            let mu = (3. - lab.speed(body)[0]) / (oxel_systems::GRAVITY * elapsed);
+            let wet = if face == Wood { "wet " } else { "" };
+            bench
+                .within(
+                    &format!("{shoe:?} on {wet}{face:?} at {temp} °C"),
+                    "1",
+                    mu,
+                    range,
+                )
+                .fitted();
+        }
+    }
 }

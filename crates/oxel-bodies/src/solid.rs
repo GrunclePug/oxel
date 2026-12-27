@@ -1,5 +1,6 @@
 //! What a body is made of: forms of known density, joined for good.
 use crate::{
+    Surface,
     guest::{FREE, HELD, lane_groups},
     inertia::Weight,
     yard::Entry,
@@ -34,6 +35,10 @@ pub struct Part {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Solid {
     pub parts: Vec<Part>,
+    /// A known surface takes precedence when the other one is known too.
+    pub surface: Option<Surface>,
+    /// Share of the outer face carrying a film of water.
+    pub wet: f64,
     /// Friction against another body. That of two is the mean of both, and on
     /// ground the weaker of this and what the soil itself bears.
     pub friction: f64,
@@ -86,6 +91,8 @@ impl Solid {
     pub fn of(parts: impl IntoIterator<Item = Part>) -> Self {
         Self {
             parts: parts.into_iter().collect(),
+            surface: None,
+            wet: 0.,
             friction: Pieces::default().friction,
             bounce: 0.1,
         }
@@ -100,8 +107,27 @@ impl Solid {
         self.parts.iter_mut().for_each(|p| p.density *= scale);
         self
     }
+    /// Use the pair law against ground and other named surfaces.
+    pub fn surface(self, surface: Surface) -> Self {
+        Self {
+            surface: Some(surface),
+            ..self
+        }
+    }
+    /// Initial share under water, from dry to a complete film.
+    pub fn wet(self, wet: f64) -> Self {
+        Self {
+            wet: wet.clamp(0., 1.),
+            ..self
+        }
+    }
+    /// Use a constant again, even if a surface was given before.
     pub fn rubbing(self, friction: f64) -> Self {
-        Self { friction, ..self }
+        Self {
+            friction,
+            surface: None,
+            ..self
+        }
     }
     pub fn bouncing(self, bounce: f64) -> Self {
         Self { bounce, ..self }
@@ -345,6 +371,11 @@ pub(crate) fn clothe(world: &mut engine::PhysicsWorld, entry: &Entry) {
         None if held => HELD,
         None => FREE,
     };
+    let hooks = if entry.solid.surface.is_some() {
+        engine::ActiveHooks::MODIFY_SOLVER_CONTACTS
+    } else {
+        engine::ActiveHooks::empty()
+    };
     for (index, part) in entry
         .solid
         .parts
@@ -358,6 +389,7 @@ pub(crate) fn clothe(world: &mut engine::PhysicsWorld, entry: &Entry) {
             .user_data(index as u128)
             .position(pose)
             .density(0.)
+            .active_hooks(hooks)
             .friction(entry.solid.friction)
             .restitution(entry.solid.bounce)
             .collision_groups(groups);

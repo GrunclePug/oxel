@@ -5,6 +5,7 @@
 //! and both parts are bodies from then on that can break again. Steel turns there and hangs
 //! on, wood hangs by a few fibres. One that stands in the ground leans on a spring in its
 //! foot until either the soil or the rod gives way, whichever is weaker.
+use crate::Surface;
 use crate::solid::{Part, Shape, Solid};
 use oxel_soil::Profile;
 use oxel_systems::Vec3;
@@ -28,6 +29,8 @@ pub struct Stuff {
     pub tears: f64,
     /// Share of the critical damping with which it stops to sway. All of these are guesses.
     pub damping: f64,
+    /// The face of the rod and of pieces that break off it.
+    pub surface: Surface,
     /// Against another body.
     pub friction: f64,
 }
@@ -36,6 +39,7 @@ impl Stuff {
     /// 5-3), sawn wood of class C24 no less than 24 (EN 338). The fibres that hang on are a
     /// guess.
     pub const WOOD: Self = Self {
+        surface: Surface::Wood,
         density: 480.,
         stiffness: 10e9,
         strength: 50e6,
@@ -48,6 +52,7 @@ impl Stuff {
     /// S235 yields at 235 MPa (EN 10025), and a tube bears a quarter more until all of its
     /// wall does. How far it folds until it tears is a guess.
     pub const STEEL: Self = Self {
+        surface: Surface::Steel,
         density: 7850.,
         stiffness: 210e9,
         strength: 290e6,
@@ -60,6 +65,7 @@ impl Stuff {
     /// C25 cracks at 3.5 to 4 MPa in bending (EN 1992-1-1). Two thin bars hold the parts of
     /// a post for a while, how long is a guess.
     pub const CONCRETE: Self = Self {
+        surface: Surface::Stone,
         density: 2400.,
         stiffness: 31e9,
         strength: 4e6,
@@ -72,6 +78,7 @@ impl Stuff {
     /// Polycarbonate, of which the poles beside a piste are: 2.3 GPa and 65 MPa in all data
     /// sheets. It folds and hardly ever tears.
     pub const PLASTIC: Self = Self {
+        surface: Surface::Plastic,
         density: 1200.,
         stiffness: 2.3e9,
         strength: 80e6,
@@ -270,7 +277,9 @@ impl Rod {
                 }
             });
         let own = own.chain(foot);
-        Solid::of(own.chain(self.bears.iter().cloned())).rubbing(self.stuff.friction)
+        Solid::of(own.chain(self.bears.iter().cloned()))
+            .rubbing(self.stuff.friction)
+            .surface(self.stuff.surface)
     }
     pub(crate) fn place(&self, i: usize) -> f64 {
         self.span[0] + self.length() * (i as f64 + 0.5) / PLACES as f64

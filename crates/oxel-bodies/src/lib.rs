@@ -29,6 +29,7 @@
 mod bubble;
 mod dig;
 mod floor;
+mod friction;
 mod grip;
 mod guest;
 mod impact;
@@ -41,6 +42,7 @@ mod snap;
 mod solid;
 mod water;
 mod yard;
+pub use friction::{Surface, friction};
 pub use grip::Grip;
 pub use impact::{Impact, ImpactMaterial};
 pub use joint::Joint;
@@ -109,6 +111,11 @@ impl Bodies {
             yard::system(w, &yard, &ports, &ground)
         });
         Self { yard, ports }
+    }
+    /// Contact settings for this world.
+    pub fn params(&self, world: &mut Domain, to: &mut oxel_systems::params::Walk<'_>) {
+        use oxel_systems::params::Params;
+        world.graph_mut().edit(&self.yard).friction.params(to);
     }
     /// Put a body at rest somewhere. It has the same slot in [`Ports::bodies`].
     pub fn add(&self, world: &mut Domain, solid: Solid, pose: Pose) -> Slot {

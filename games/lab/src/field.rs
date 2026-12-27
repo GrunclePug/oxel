@@ -1124,6 +1124,9 @@ impl Params for PlanetRef<'_> {
 impl Params for Field {
     fn params(&mut self, to: &mut Walk<'_>) {
         to.group("features", |to| self.features.params(to));
+        if let Some(bodies) = &self.bodies {
+            to.group("surface friction", |to| bodies.params(&mut self.world, to));
+        }
         to.group("clouds", |to| self.heaven.params(to));
         to.group("ground", |to| {
             to.group("ruts", |to| self.marks.params(to));

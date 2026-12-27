@@ -618,3 +618,151 @@ fn a_tilted_cobble_slides_on_a_steep_bank() {
         assert!(x < -1., "only slid to x = {x} m at {rate} Hz");
     }
 }
+
+#[test]
+fn surface_pairs_are_symmetric() {
+    use oxel_bodies::{Surface::*, friction};
+    let all = [Wood, Steel, Stone, Rubber, Plastic, Ice, Snow, Mud, Soil];
+    for a in all {
+        for b in all {
+            for (wet, temp) in [(0., -20.), (0.5, -5.), (1., 10.)] {
+                let mu = friction(a, b, wet, temp);
+                assert_eq!(mu, friction(b, a, wet, temp));
+                assert!((0.01..=1.5).contains(&mu), "{a:?} on {b:?} gives {mu}");
+            }
+        }
+    }
+    for (slider, warm, cold) in [(Rubber, 0.12, 0.30), (Steel, 0.03, 0.08)] {
+        assert_eq!(friction(slider, Ice, 0., 0.), warm);
+        assert!((friction(slider, Ice, 0., -20.) - cold).abs() < 1e-9);
+    }
+    for (slider, dry, wet) in [
+        (Wood, 0.45, 0.22),
+        (Steel, 0.40, 0.22),
+        (Stone, 0.55, 0.35),
+        (Rubber, 0.70, 0.40),
+        (Plastic, 0.32, 0.20),
+    ] {
+        assert_eq!(friction(slider, Wood, 0., 10.), dry);
+        assert!((friction(slider, Wood, 1., 10.) - wet).abs() < 1e-9);
+    }
+}
+
+// The same flat shoe on terrain or a rigid slab. Read the loss of speed over
+// the normal impulse per kg, so the settling of soft ground does not count.
+fn slide(hz: usize, column: Column, slab: Option<Solid>, shoe: Solid, temp: f64) -> (f64, Solid) {
+    let mut world = Domain::new_box(move |_: [f64; 2]| column, [[-2.; 2], [2.; 2]]);
+    world.set_weather(0., temp, false);
+    let bodies = Bodies::join(&mut world);
+    let height = if let Some(slab) = slab {
+        bodies.lay(&mut world, slab, at(0., 0.5, 0.), true);
+        0.6
+    } else {
+        world.sample(Location::ZERO).height
+    };
+    let shoe = bodies.throw(
+        &mut world,
+        shoe,
+        at(-0.5, height + 0.05, 0.),
+        [3., 0., 0.],
+        [0.; 3],
+    );
+    for _ in 0..hz / 5 {
+        world.step_empty(1. / hz as f64, Location::ZERO);
+    }
+    let [x, y, ..] = bodies
+        .state(&world, shoe)
+        .expect("the shoe stays in the world")
+        .twist;
+    (
+        (3. - x) / (0.2 * oxel_systems::GRAVITY + y),
+        bodies
+            .solid(&world, shoe)
+            .expect("the shoe stays in the world"),
+    )
+}
+
+#[test]
+fn surface_sliding_at_every_rate() {
+    use oxel_bodies::Surface::*;
+    let slab = |s| Solid::new(Shape::cuboid([1.5, 0.1, 1.]), 500.).surface(s);
+    let shoe = Solid::new(Shape::cuboid([0.3, 0.05, 0.25]), 500.).surface(Wood);
+    let rock = Column::default();
+    let snow = Column {
+        snow_depth: 0.05,
+        snow_density: 500.,
+        snow_bond: 1.,
+        ..rock
+    };
+    let ice = Column {
+        snow_density: 900.,
+        ..snow
+    };
+    let clay = Column {
+        soil: [0., 0., 0., 0.15],
+        moisture: 1.,
+        compaction: 1.,
+        ..rock
+    };
+    for hz in [15, 60, 240] {
+        for (surface, column, range) in [
+            (Ice, ice, 0.05..=0.10),
+            (Snow, snow, 0.10..=0.20),
+            (Mud, clay, 0.14..=0.22),
+        ] {
+            for floor in [None, Some(slab(surface))] {
+                let ground = floor.is_none();
+                let (mu, _) = slide(hz, column, floor, shoe.clone(), 0.);
+                assert!(
+                    range.contains(&mu),
+                    "{surface:?} ground={ground} {hz} Hz: {mu}"
+                );
+            }
+        }
+        for (wet, expected) in [(0., 0.45), (1., 0.22)] {
+            let (mu, _) = slide(hz, rock, Some(slab(Wood).wet(wet)), shoe.clone(), 10.);
+            assert!((mu - expected).abs() < 0.01, "wood wet={wet} {hz} Hz: {mu}");
+        }
+        let road = Column {
+            asphalt: 1.,
+            ..rock
+        };
+        for (wet, expected) in [(0., 0.55), (1., 0.35)] {
+            let (mu, _) = slide(hz, road, None, shoe.clone().wet(wet), 10.);
+            assert!((mu - expected).abs() < 0.01, "road wet={wet} {hz} Hz: {mu}");
+        }
+        let (mu, _) = slide(hz, clay, None, shoe.clone().surface(Rubber), -20.);
+        assert!((0.25..=0.35).contains(&mu), "frozen clay {hz} Hz: {mu}");
+        let (_, muddy) = slide(hz, clay, None, shoe.clone(), 10.);
+        assert!(muddy.wet > 0.99);
+        let lake = Column {
+            water_level: Some(0.1),
+            ..rock
+        };
+        let (_, wet) = slide(hz, lake, None, shoe.clone(), 10.);
+        assert!(wet.wet > 0.99);
+        let (mu, _) = slide(hz, rock, Some(slab(Wood)), wet, 10.);
+        assert!((mu - 0.22).abs() < 0.01, "from water {hz} Hz: {mu}");
+    }
+}
+
+#[test]
+fn surface_rubbing_override_and_bed_shear() {
+    use oxel_bodies::Surface::*;
+    let shoe = Solid::new(Shape::cuboid([0.3, 0.05, 0.25]), 500.).surface(Rubber);
+    let road = Column {
+        asphalt: 1.,
+        ..Column::default()
+    };
+    let (mu, _) = slide(60, road, None, shoe.clone().rubbing(0.17), 10.);
+    assert!((mu - 0.17).abs() < 0.01, "constant friction: {mu}");
+    // The polished bed gives way below the dry rubber interface (0.80).
+    let rock = Column {
+        hardness: 0.,
+        joints: 0.,
+        moisture: 0.,
+        ..Column::default()
+    };
+    let (mu, _) = slide(60, rock, None, shoe, 10.);
+    assert!((mu - 0.60).abs() < 0.01, "shear of polished rock: {mu}");
+}

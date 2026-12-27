@@ -64,6 +64,7 @@ pub(crate) struct Outside<'a, 'p> {
     pub impacts: Option<&'a mut crate::impact::Impacts>,
     /// What the water did to the bodies since their last step, see [`Land::waves`].
     pub waves: &'a Waves,
+    pub friction: &'a crate::friction::Friction,
     pub look: &'a mut Writing<'p, Look<Body>>,
     pub gravity: &'a Field<Vec3>,
     pub air: &'a Field<Air>,
@@ -525,6 +526,13 @@ impl Bubble {
             // The engine compares half of the speed.
             (sleep.normalized_linear_threshold, sleep.time_until_sleep) = (0.5 * slow, long);
             let dry = 1. - raft.as_ref().map_or(0., Raft::sunk);
+            if out.friction.enabled && entry.solid.surface.is_some() {
+                if dry < 1. {
+                    entry.solid.wet = 1.;
+                } else if entry.solid.wet > 0. {
+                    entry.solid.wet *= (-dt / out.friction.drying).exp();
+                }
+            }
             let drag = fly(entry, now, self.origin, out, dt);
             (0..3).for_each(|k| force[k] += dry * drag[k]);
             acts.push(Act {
@@ -610,7 +618,16 @@ impl Bubble {
                 body.add_force(engine::Vector::new(x, y, z), false);
                 body.add_torque(engine::Vector::new(a, b, c), false);
             }
-            self.world.step_with_events(&press::Holds(holds), &());
+            let hooks = press::Holds {
+                holds,
+                entries,
+                law: out.friction,
+                land: out.land,
+                origin: self.origin,
+                air: out.air,
+                time: out.over.from,
+            };
+            self.world.step_with_events(&hooks, &());
             if let Some(hits) = &mut out.impacts {
                 self.before
                     .report(&self.world, self.origin, entries, guests, hits);
@@ -750,7 +767,7 @@ impl Bubble {
             }
         }
         self.basin.leave(out.land);
-        self.press(entries, &awake, out.land, dt);
+        self.press(entries, &awake, out, dt);
         for act in &acts {
             if let Some(at) = act.breaks {
                 let entry = entries
@@ -999,7 +1016,8 @@ impl Bubble {
         self.touches = touches;
     }
     /// Book all of it. The ground gives way once in a tick.
-    fn press(&mut self, entries: &mut Entries, awake: &[Slot], land: &mut Land, dt: f64) {
+    fn press(&mut self, entries: &mut Entries, awake: &[Slot], out: &mut Outside, dt: f64) {
+        let land = &mut *out.land;
         let mut touches = std::mem::take(&mut self.touches);
         touches.sort_by_key(|t| t.0);
         let mut all = &mut touches[..];
@@ -1014,6 +1032,21 @@ impl Bubble {
             let body = &self.world.bodies[entry.handle];
             let (centre, turn) = (body.translation().to_array(), body.rotation().to_array());
             rest.iter_mut().for_each(|t| t.1.at = add(t.1.at, centre));
+            // Carry the film from the point that bore most, even after lifting off.
+            if out.friction.enabled
+                && entry.solid.surface.is_some()
+                && let Some((_, touch)) = rest.iter().max_by(|a, b| {
+                    dot(a.1.impulse, a.1.normal).total_cmp(&dot(b.1.impulse, b.1.normal))
+                })
+                && dot(touch.impulse, touch.normal) > 0.
+            {
+                let at = place(touch.at, self.origin);
+                let (_, wet, _) = out.friction.at(land, at, || {
+                    out.air.at(at, 0., out.over.from).temperature
+                        - oxel_systems::params::unit::celsius(0.)
+                });
+                entry.solid.wet = entry.solid.wet.max(wet);
+            }
             // What the ground has felt of late, over what it bears now.
             let now = rest
                 .iter()

@@ -457,7 +457,7 @@ impl Bubble {
                 ..Default::default()
             }
         };
-        let mut upper = Entry::new(high.solid(None));
+        let mut upper = Entry::new(high.solid(None).wet(entry.solid.wet));
         upper.frail = Some(Box::new(Frail::new(high.clone())));
         upper.bubble = entry.bubble;
         upper.fall = entry.fall;

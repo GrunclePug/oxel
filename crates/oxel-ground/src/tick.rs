@@ -93,6 +93,10 @@ impl Land {
     pub fn glance(&self, at: Location) -> crate::TerrainSample {
         self.0.map.sample(at)
     }
+    /// As [`Domain::snow_at`](crate::Domain::snow_at).
+    pub fn snow_at(&self, at: Location) -> oxel_soil::snow::Snow {
+        self.0.map.full(at.cell).env.snow(self.0.map.now)
+    }
     /// As [`Domain::soil_at`](crate::Domain::soil_at).
     pub fn soil_at(&self, at: Location) -> oxel_soil::Profile {
         self.0.map.full(at.cell).profile()

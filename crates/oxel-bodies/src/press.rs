@@ -2,11 +2,14 @@
 //! and the ground books their opposite as loads on patches.
 use crate::{
     floor::Part,
+    friction::Friction,
     seat::{Held, Rect, Seat, cover},
+    yard::Entries,
 };
 use oxel_ground::{Land, Location};
 use oxel_systems::ground::{Contact, Underside};
 use oxel_systems::math::*;
+use oxel_systems::{Air, Field, Time, params::unit};
 use rapier3d_f64::prelude as engine;
 
 /// How one body stood on the ground in its last tick.
@@ -370,7 +373,15 @@ impl Gone {
     }
 }
 /// The ground as the engine asks for it, by the index of the body.
-pub(crate) struct Holds<'a>(pub &'a [Hold]);
+pub(crate) struct Holds<'a> {
+    pub holds: &'a [Hold],
+    pub entries: &'a Entries,
+    pub law: &'a Friction,
+    pub land: &'a Land,
+    pub origin: Location,
+    pub air: &'a Field<Air>,
+    pub time: Time,
+}
 /// Marks a body that came in this tick and has no slot yet. It has the index of the one
 /// that it was part of, and meets the ground of the world all the same.
 pub(crate) const FRESH: u128 = 1 << 32;
@@ -382,7 +393,41 @@ impl Holds<'_> {
                 ..Hold::default()
             });
         }
-        self.0.get(body.user_data as u32 as usize).copied()
+        self.holds.get(body.user_data as u32 as usize).copied()
+    }
+    fn temperature(&self, at: Location) -> f64 {
+        self.air.at(at, 0., self.time).temperature - unit::celsius(0.)
+    }
+    fn pair(
+        &self,
+        context: &mut engine::ContactModificationContext,
+        bodies: [engine::RigidBodyHandle; 2],
+    ) {
+        // Guests have no slot in Entries. Leave their friction and all restitution alone.
+        let [a, b] = [context.collider1, context.collider2].map(|c| {
+            context.colliders[c]
+                .active_hooks()
+                .contains(engine::ActiveHooks::MODIFY_SOLVER_CONTACTS)
+        });
+        if !(self.law.enabled && a && b) {
+            return;
+        }
+        let [Some(a), Some(b)] =
+            bodies.map(|h| self.entries.solid(context.bodies[h].user_data as u32))
+        else {
+            return;
+        };
+        let (Some(one), Some(two), Some(m)) = (a.surface, b.surface, context.rigid_mut()) else {
+            return;
+        };
+        if let Some(c) = m.solver_contacts.first() {
+            let at = self
+                .origin
+                .translated(((c.anchor1 + c.anchor2) * 0.5).to_array());
+            *m.friction = self
+                .law
+                .pair(one, two, a.wet.max(b.wet), self.temperature(at));
+        }
     }
 }
 impl engine::PhysicsHooks for Holds<'_> {
@@ -407,6 +452,9 @@ impl engine::PhysicsHooks for Holds<'_> {
         meets.then_some(engine::SolverFlags::COMPUTE_RIGID_IMPULSES)
     }
     fn modify_solver_contacts(&self, context: &mut engine::ContactModificationContext) {
+        if let (Some(a), Some(b)) = (context.rigid_body1, context.rigid_body2) {
+            return self.pair(context, [a, b]);
+        }
         let first = context.rigid_body1.is_some();
         let Some(body) = context
             .rigid_body1
@@ -426,10 +474,10 @@ impl engine::PhysicsHooks for Holds<'_> {
             }]
             .user_data,
         );
+        let solid = self.entries.solid(body.user_data as u32);
         let Some(manifold) = context.rigid_mut() else {
             return;
         };
-        *manifold.friction = hold.grip.min(2. * *manifold.friction);
         *manifold.restitution = 0.;
         if part == Part::World {
             *manifold.restitution = hold.bounce;
@@ -447,6 +495,26 @@ impl engine::PhysicsHooks for Holds<'_> {
                     && !hold.seat.as_ref().is_some_and(|s| s.covers(own, ground))
             });
         }
+        // One coefficient serves the whole manifold. Sample its centre after
+        // removing contacts that the body's own pit or plate replaces.
+        let contacts = &manifold.solver_contacts;
+        let mut interface = 2. * *manifold.friction;
+        if self.law.enabled
+            && !contacts.is_empty()
+            && let Some(solid) = solid
+            && let Some(face) = solid.surface
+        {
+            let sum = contacts.iter().fold(engine::Vector::ZERO, |sum, c| {
+                sum + if first { c.anchor2 } else { c.anchor1 }
+            });
+            let at = self
+                .origin
+                .translated((sum / contacts.len() as f64).to_array());
+            let (ground, wet, temp) = self.law.at(self.land, at, || self.temperature(at));
+            interface = self.law.pair(face, ground, solid.wet.max(wet), temp);
+        }
+        // Either the two surfaces slip or the weaker bed shears first.
+        *manifold.friction = hold.grip.min(interface);
     }
 }
 

@@ -4,7 +4,7 @@
 use super::{Camera, Card, Craft, Helm, Shape, Shown, bumps::Moves};
 use egui::Key;
 use glam::{DVec3, dvec3};
-use oxel_bodies::{Bodies, Part as Piece, Pose, Shape as Form, Solid};
+use oxel_bodies::{Bodies, Part as Piece, Pose, Shape as Form, Solid, Surface};
 use oxel_ground::{
     Domain, Location,
     systems::{Body, Slot},
@@ -98,7 +98,9 @@ struct Cargo {
 /// What it is made of, half its size, and how deep it floats upright.
 fn thing(shape: usize) -> (Solid, DVec3, f64) {
     let block = |half: DVec3, mass: f64| {
-        let solid = Solid::new(Form::cuboid(half.to_array()), 1.).weighing(mass);
+        let solid = Solid::new(Form::cuboid(half.to_array()), 1.)
+            .weighing(mass)
+            .surface(Surface::Wood);
         (solid, half, mass / (4000. * half.x * half.z))
     };
     match shape {
@@ -108,13 +110,17 @@ fn thing(shape: usize) -> (Solid, DVec3, f64) {
         5 => block(HALF, BARE),
         4 => {
             let [radius, mass, bounce] = BALL;
-            let ball = Solid::new(Form::ball(radius), 1.).weighing(mass);
+            let ball = Solid::new(Form::ball(radius), 1.)
+                .weighing(mass)
+                .surface(Surface::Rubber);
             (ball.bouncing(bounce), DVec3::splat(radius), 0.2 * radius)
         }
         _ => {
             let [radius, half] = DRUM;
             let area = 0.5 * TAU * radius * radius;
-            let steel = Solid::new(Form::Cylinder { radius, half }, 1.).weighing(EMPTY);
+            let steel = Solid::new(Form::Cylinder { radius, half }, 1.)
+                .weighing(EMPTY)
+                .surface(Surface::Steel);
             // What is in it lies at its bottom, or it would not float upright.
             let high = 0.5 * WATER / (1000. * area);
             let water = Form::Cylinder { radius, half: high };

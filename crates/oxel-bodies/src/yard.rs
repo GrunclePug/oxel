@@ -104,6 +104,7 @@ impl Entry {
     /// Another form, in which nothing that it knew of the ground counts.
     pub fn reform(&mut self, solid: Solid) {
         let was = std::mem::replace(self, Self::new(solid));
+        self.solid.wet = was.solid.wet;
         self.bubble = was.bubble;
         self.handle = was.handle;
         self.led = was.led;
@@ -124,7 +125,7 @@ impl Entry {
         self.bases = seat::bases(&solid, self.com);
         (self.round, self.drag) = (solid.round(), solid.drag());
         (self.foot.seat, self.dig, self.cuts) = (None, None, OnceLock::new());
-        self.solid = solid;
+        self.solid = solid.wet(self.solid.wet);
     }
 }
 pub(crate) struct Tie {
@@ -150,6 +151,7 @@ const GAP: f64 = 1.;
 pub(crate) struct Yard {
     pub entries: Entries,
     pub impacts: Option<crate::impact::Impacts>,
+    pub friction: oxel_systems::params::Tuned<crate::friction::Friction>,
     pub ties: Store<Tie>,
     /// Bodies that others move and these run into.
     pub guests: Seen<Guest>,
@@ -168,6 +170,10 @@ pub(crate) struct Yard {
 #[derive(Default)]
 pub(crate) struct Entries(Vec<Option<(Slot, Entry)>>, usize);
 impl Entries {
+    /// The engine knows a body by index until the end of the tick.
+    pub fn solid(&self, index: u32) -> Option<&Solid> {
+        Some(&self.0.get(index as usize)?.as_ref()?.1.solid)
+    }
     pub fn get(&self, slot: Slot) -> Option<&Entry> {
         self.0
             .get(slot.index() as usize)?
@@ -792,6 +798,7 @@ pub(crate) fn system(
     );
     let solids = w.writes(&ports.pieces);
     let mut known: Option<Field<Vec3>> = None;
+    let mut friction_stamp = 0;
     let mut holds = Vec::new();
     move |io, over| {
         let (mut yard, mut look, mut pushes) = (io.write(&yard), io.write(&look), io.take(&pushes));
@@ -804,7 +811,8 @@ pub(crate) fn system(
             guests.get(*who).is_some() && entries.get(held.grip.body).is_some()
         });
         yard.meet(&look, over.dt());
-        if known.as_ref() != Some(&*gravity) {
+        // A lighter grip can set a sleeping stack sliding.
+        if yard.friction.news(&mut friction_stamp) || known.as_ref() != Some(&*gravity) {
             if known.is_some() {
                 yard.bubbles.values_mut().for_each(Bubble::wake);
             }
@@ -832,6 +840,7 @@ pub(crate) fn system(
             land: &mut land,
             waves: &waves,
             look: &mut look,
+            friction: &yard.friction,
             gravity: &gravity,
             air: &air,
             over,
