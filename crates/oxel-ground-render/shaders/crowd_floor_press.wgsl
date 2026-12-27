@@ -6,6 +6,9 @@ struct FloorMaps { fine: vec4f, wide: vec4f, pressed: array<vec4f,2>, under: vec
 @group(0) @binding(2) var sides: texture_depth_2d_array; // the undersides of all bodies, from below
 @group(0) @binding(3) var was: texture_2d_array<f32>;
 @group(0) @binding(4) var next: texture_storage_2d_array<rgba32float,write>;
+/// A bit for each block of texels of the wide map: whether anything is pressed there or within
+/// `BLOCK_NEAR` around it.
+@group(0) @binding(5) var<storage,read_write> trodden: array<atomic<u32>,BLOCKS*BLOCKS/32>;
 
 /// Nothing on the ground is higher than that, m.
 const FREE=1.;
@@ -19,8 +22,8 @@ const TOUCHED=2.;
 /// The share of what still stands that lies after something came down to a height, m. A tyre
 /// breaks most of it and a shoe less. A leg on its way through only pushes some aside.
 fn lays(low:f32, broad:bool)->f32 {
-    let whole=select(0.2*(1.-smoothstep(0.01,0.07,low)),0.6*(1.-smoothstep(0.03,0.12,low)),broad);
-    return whole+0.07*(1.-smoothstep(0.1,0.25,low));
+    let whole=select(0.12*(1.-smoothstep(0.01,0.07,low)),0.6*(1.-smoothstep(0.03,0.12,low)),broad);
+    return whole+0.03*(1.-smoothstep(0.1,0.25,low));
 }
 
 /// Metres of air between the ground and what is over it, or FREE.
@@ -47,7 +50,8 @@ fn gap_at(texel:vec2i, layer:i32)->f32 {
 }
 /// How low something is there, and how high the highest of it is close around. Legs, and the
 /// bulge of a tyre, push aside what stands close to a sole, and stems that lie take the next
-/// ones along. A shoe is hardly wider than a texel, and a tyre more than three.
+/// ones along. A shoe is hardly wider than a texel, and a tyre more than three. The wide map asks
+/// only for what is far from the eye, and there it takes all for tyres.
 const BESIDE=0.04;
 fn around(texel:vec2i, layer:i32)->vec2f {
     let own=gap_at(texel,layer);
@@ -56,6 +60,32 @@ fn around(texel:vec2i, layer:i32)->vec2f {
                 gap_at(texel+vec2i(0,1),0),gap_at(texel-vec2i(0,1),0));
     let low=min(min(n.x,n.y),min(n.z,n.w));
     return vec2f(min(own,min(low+BESIDE,FREE)),max(max(n.x,n.y),max(n.z,n.w)));
+}
+/// What the fine map had there in the last picture, for a texel of the wide one. That one cannot
+/// tell a shoe from a tyre, and a shoe misses the middle of most of its texels. The last number
+/// is less than 0 where the fine map does not reach.
+fn gathered(texel:vec2i)->vec4f {
+    let fine=maps.pressed[0];
+    let wide=maps.pressed[1];
+    let many=i32(round(fine.z/wide.z));
+    let corner=(vec2f(texel)-0.5*wide.w)/wide.z+wide.xy;
+    let first=vec2i(round((corner-fine.xy)*fine.z+0.5*fine.w))+maps.moved.xy;
+    if maps.under.w<=0. || any(first<vec2i(0)) || any(first+many>vec2i(i32(fine.w))) { return vec4f(-1.); }
+    var high=0.; var share=0.; var way=vec2f(0.); var all=1e-6; var touched=0.;
+    for(var i=0;i<many*many;i++) {
+        let s=textureLoad(was,first+vec2i(i%many,i/many),0,0);
+        let touches=floor(s.w/TOUCHED);
+        let lies=s.w-touches*TOUCHED;
+        let counts=lies+FREE-s.x;
+        high+=s.x;
+        share+=lies;
+        way+=counts*s.yz;
+        all+=counts;
+        touched=max(touched,touches);
+    }
+    let one=1./f32(many*many);
+    let heals=exp(-maps.under.z/max(maps.under.w,1.));
+    return vec4f(high*one,way/all,share*one*heals+touched*TOUCHED);
 }
 /// The same beside a gap. The upright side of a tyre pushes less than its round, so that grass
 /// lies along a track and not across it.
@@ -79,9 +109,11 @@ fn before(texel:vec2i, layer:i32)->vec4f {
     if any(far<vec2i(0)) || any(far>=vec2i(i32(wide.w))) { return free; }
     return textureLoad(was,far,1,0);
 }
-@compute @workgroup_size(8,8) fn floor_press(@builtin(global_invocation_id) id:vec3u) {
-    let texel=vec2i(id.xy);
-    let layer=i32(id.z);
+fn pressed(texel:vec2i, layer:i32)->vec4f {
+    if layer==1 {
+        let s=gathered(texel);
+        if s.w>=0. { return s; }
+    }
     var s=before(texel,layer);
     let dt=maps.under.z;
     var touched=floor(s.w/TOUCHED);
@@ -103,8 +135,10 @@ fn before(texel:vec2i, layer:i32)->vec4f {
         let slope=vec2f(rises(texel+vec2i(e,0),layer,gap)-rises(texel-vec2i(e,0),layer,gap),
                         rises(texel+vec2i(0,e),layer,gap)-rises(texel-vec2i(0,e),layer,gap));
         let far=length(slope);
-        if far>0.02 {
-            let way=slope/far;
+        let way=slope/max(far,1e-6);
+        // What a wheel laid ahead of it stays so when the next picture shows it past its axle.
+        // By then it is low.
+        if far>0.02 && (s.x>0.2 || dot(way,s.yz)>=0.) {
             let share=saturate((s.x-gap)/max(s.x,0.05));
             s.y=mix(s.y,way.x,share);
             s.z=mix(s.z,way.y,share);
@@ -114,5 +148,25 @@ fn before(texel:vec2i, layer:i32)->vec4f {
     }
     if touched>0. && near.y<0.1 { touched=2.; }
     s.w+=touched*TOUCHED;
-    textureStore(next,texel,layer,s);
+    return s;
+}
+var<workgroup> some:atomic<u32>;
+@compute @workgroup_size(8,8) fn floor_press(@builtin(global_invocation_id) id:vec3u,
+    @builtin(workgroup_id) group:vec3u, @builtin(local_invocation_index) own:u32) {
+    let layer=i32(id.z);
+    let s=pressed(vec2i(id.xy),layer);
+    textureStore(next,vec2i(id.xy),layer,s);
+    if s.x<0.97*FREE || s.w>0.01 { atomicStore(&some,1u); }
+    workgroupBarrier();
+    if own>0u || atomicLoad(&some)==0u { return; }
+    let map=maps.pressed[layer];
+    let wide=maps.pressed[1];
+    let corner=(vec2f(8u*group.xy)-0.5*map.w)/map.z+map.xy-wide.xy;
+    let low=vec2i(floor((corner-BLOCK_NEAR)*wide.z/BLOCK))+BLOCKS/2;
+    let high=vec2i(floor((corner+8./map.z+BLOCK_NEAR)*wide.z/BLOCK))+BLOCKS/2;
+    for(var y=max(low.y,0);y<=min(high.y,BLOCKS-1);y++) {
+        for(var x=max(low.x,0);x<=min(high.x,BLOCKS-1);x++) {
+            atomicOr(&trodden[(y*BLOCKS+x)/32],1u<<u32(x%32));
+        }
+    }
 }

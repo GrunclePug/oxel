@@ -46,6 +46,7 @@ struct FloorDraw { count:u32, copies:u32, first:u32, base:i32, begin:u32 }
 @group(1) @binding(2) var<storage,read> floor_kinds: array<FloorKind>;
 @group(1) @binding(3) var floor_ground: texture_2d_array<f32>;
 @group(1) @binding(4) var floor_pressed: texture_2d_array<f32>;
+@group(1) @binding(5) var<uniform> floor_trodden: array<vec4u,BLOCKS*BLOCKS/128>;
 
 @group(2) @binding(0) var<storage,read> floor_plants: array<u32>;
 @group(2) @binding(1) var<storage,read> floor_chunks: array<vec4i>;
@@ -102,6 +103,20 @@ fn floor_press_at(p:vec2f)->vec4f {
     if near<1. && max(abs(q.x),abs(q.y))<last { s=floor_press_in(q+last+0.5,1); }
     if near>0. { s=mix(s,floor_press_in(r+0.5*fine.w-0.5,0),near); }
     return s;
+}
+/// Whether anything within a radius may be pressed. A bit answers for its block and for
+/// `BLOCK_NEAR` around it, see `crowd_floor_press.wgsl`.
+fn floor_pressed_near(p:vec2f, radius:f32)->bool {
+    let wide=floor_maps.pressed[1];
+    let across=max(i32(ceil(radius/BLOCK_NEAR)),1);
+    for(var i=0;i<across*across;i++) {
+        let side=(vec2f(vec2i(i%across,i/across))+0.5)*2./f32(across)-1.;
+        let block=vec2i(floor((p+side*radius-wide.xy)*wide.z/BLOCK))+BLOCKS/2;
+        if any(block<vec2i(0)) || any(block>=vec2i(BLOCKS)) { continue; }
+        let word=u32(block.y*BLOCKS+block.x)/32u;
+        if ((floor_trodden[word/4u][word%4u]>>u32(block.x%32))&1u)!=0u { return true; }
+    }
+    return false;
 }
 /// How high something so tall stands there, m. Of what lies some hold the others up a little.
 fn floor_stands(press:vec4f, tall:f32)->f32 {
@@ -207,19 +222,7 @@ fn floor_put(p:Picked) {
         let z=floor_lies(at+vec2f(0.,e));
         if x.w<0. && z.w<0. { p.tilt=clamp((vec2f(x.x,z.x)-lies.x)/e,vec2f(-1.5),vec2f(1.5)); }
     }
-    // Whether something presses there. A shoe between these places would bend some blades that
-    // are too far away to see.
-    if far>25. {
-        let e=0.6*kind.size.x*across;
-        let least=kind.size.y*high;
-        var free=true;
-        for(var i=0;i<5;i++) {
-            let side=vec2f(f32(i&1),f32((i>>1)&1))*2.-1.;
-            let press=floor_press_at(at+select(side*e,vec2f(0.),i==4));
-            free=free && press.x>=min(least,1.) && press.w<0.01;
-        }
-        if free { p.bits|=FLOOR_FREE; }
-    }
+    if !floor_pressed_near(at,kind.size.x*max(across,grown)) { p.bits|=FLOOR_FREE; }
     if seen {
         p.at=vec4f(foot,across);
         p.more=vec4f(turn,high,pieces,mix(1.7,1.,pieces));
@@ -298,6 +301,8 @@ fn floor_waves(p:vec2f)->f32 {
     return mix(mix(floor_dice(i),floor_dice(i+vec2i(1,0)),s.x),
                mix(floor_dice(i+vec2i(0,1)),floor_dice(i+vec2i(1,1)),s.x),s.y);
 }
+/// How much wider a leaf gets that is crushed. One that only bends stays as it is.
+const FLOOR_SPREADS=0.75;
 struct FloorPlace { p:vec3f, n:vec3f, laid:vec2f }
 fn floor_place(a:FloorIn, own:Picked)->FloorPlace {
     let kind=floor_kinds[own.bits&FLOOR_KIND];
@@ -354,7 +359,11 @@ fn floor_place(a:FloorIn, own:Picked)->FloorPlace {
             let off=atan2(press.z,press.y)-own.more.x-3.1415927*a.normal.w;
             let by=(off-3.1415927*round(off/3.1415927))*laid;
             let arm=flat-foot;
-            flat=foot+vec2f(cos(by)*arm.x-sin(by)*arm.y,sin(by)*arm.x+cos(by)*arm.y);
+            flat=vec2f(cos(by)*arm.x-sin(by)*arm.y,sin(by)*arm.x+cos(by)*arm.y);
+            // Crushed leaves spread, and those of a whole tuft cover the soil like a mat.
+            let along=normalize(press.yz);
+            let beside=vec2f(-along.y,along.x);
+            flat+=foot+beside*(dot(flat,beside)*FLOOR_SPREADS*(1.-stands));
         }
         flat+=press.yz*(up*0.85*laid);
         // Without a way to go it is spread to all sides.
@@ -467,18 +476,20 @@ fn floor_material(s:FloorOut)->Material {
     // As on a mown lawn: blades that lie away from the eye show it their shiny faces, and those
     // that lie towards it their tips and the shade between them.
     let lying=length(s.laid);
-    colour*=1.-0.45*dot(s.laid,eye.xz)/max(length(eye.xz),1e-3);
+    let away=-dot(s.laid,eye.xz)/max(length(eye.xz),1e-3);
+    colour*=1.+select(0.45,1.,away>0.)*away;
     var m=material(colour,mix(kind.look.x,0.42,lying),0.,n);
     m.owner=OCCLUDERS;
     m.kind=SURFACE_TREE;
     m.outer=outer;
-    // Between the blades it is dark.
-    m.open=mix(0.45,1.,sky)*mix(0.35,1.,mix(s.open,0.8,lying));
+    // Between the blades it is dark, but nothing stands around those that lie.
+    let open=mix(s.open,1.,lying);
+    m.open=mix(0.45,1.,sky)*mix(0.35,1.,open);
     m.wet=rain_on(n.y);
     let through=kind.look.y;
     if through>0. {
         m.kind=SURFACE_CROWN;
-        m.albedo*=mix(0.55,1.,s.open);
+        m.albedo*=mix(0.55,1.,open);
         let near=1.-smoothstep(12.,40.,far);
         let face=cross(dy,dx);
         let shows=dot(face,eye)*dot(face,frame.sun.xyz);
@@ -487,7 +498,7 @@ fn floor_material(s:FloorOut)->Material {
         m.sun=1.-0.7*behind;
         let past=saturate(dot(-n,frame.sun.xyz))*(1.-behind)+behind;
         m.through=m.albedo*vec3f(1.15,1.1,0.5)*through;
-        m.through_sun=past*0.6*s.open;
+        m.through_sun=past*0.6*open;
     }
     return m;
 }

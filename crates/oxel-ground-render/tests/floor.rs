@@ -521,7 +521,7 @@ fn tuft() -> (Vec<u8>, Vec<u16>) {
     (corners, indices)
 }
 /// Tall grass in daylight, 30 tufts on a square metre.
-fn tall_grass() -> Stage {
+fn tall_grass(soil: [f64; 4]) -> Stage {
     let across = 49_u32;
     let plants: Vec<Plant> = (0..across * across)
         .map(|i| {
@@ -558,9 +558,16 @@ fn tall_grass() -> Stage {
         ..sheets([1000., 2000.], [1000., 2000.])
     };
     let mut stage = Stage::of(Style::natural(), (corners, indices), kind, &plants, 0..1);
+    stage.world = Domain::new_empty(move |_: [f64; 2]| Column {
+        soil,
+        ..Column::default()
+    });
+    stage.world.step_empty(1. / 60., Location::ZERO);
     stage.shod();
     stage
 }
+const SAND: [f64; 4] = [0., 0.5, 0., 0.];
+const LOAM: [f64; 4] = [0., 0., 0.5, 0.];
 /// Half of the distance between the wheels of an axle, m.
 const TRACK: f64 = 0.75;
 impl Stage {
@@ -607,12 +614,13 @@ impl Stage {
             self.go(0.2, vec![]);
         }
     }
-    /// Two axles go by at a speed, m/s.
+    /// Two axles go by at a speed, m/s, and come back at one below 0.
     fn drive(&mut self, speed: f64, rate: f64) {
-        let mut z = -1.;
-        while z < 12. {
+        let mut gone = 0.;
+        while gone < 13. {
+            let z = if speed > 0. { gone - 1. } else { 12. - gone };
             let wheels = [-TRACK, TRACK].into_iter().flat_map(|x| {
-                [0., -2.6].map(|back| Part {
+                [0., -2.6 * speed.signum()].map(|back| Part {
                     key: 1,
                     shape: 1,
                     at: Location::new(4.5 + x, 0.38, z + back),
@@ -621,7 +629,7 @@ impl Stage {
             });
             let wheels = wheels.collect();
             self.go(1. / rate, wheels);
-            z += speed / rate;
+            gone += speed.abs() / rate;
         }
         self.go(1. / rate, vec![]);
     }
@@ -694,39 +702,64 @@ const LINES: [(f64, f64); 4] = [
     (2.9, 0.3),
 ];
 /// Whoever looks along a track from behind sees two bright lanes, as on a mown lawn, and the
-/// grass between them as it was. They stay for minutes and are gone within the hour.
-#[test]
-fn wheels_leave_two_lanes() {
-    let mut stage = tall_grass();
+/// grass between them as it was. They stay for minutes and are gone within the hour. Pale soil
+/// would show them by itself, and dark soil only by what grows there.
+fn two_lanes(soil: [f64; 4], speed: f64, rate: f64) {
+    let mut stage = tall_grass(soil);
     stage.go(0.1, vec![]);
     let was = stage.bright(&LINES);
-    // The first ones are gone before the second car comes.
-    for (speed, rate) in [(6., 15.), (20., 60.)] {
-        stage.drive(speed, rate);
-        stage.rest();
-        for (minutes, least, most) in [
-            (0., 0.12, 0.4),
-            (1., 0.12, 0.4),
-            (9., 0.05, 0.4),
-            (45., -0.05, 0.03),
-        ] {
-            stage.time += 60. * minutes;
-            let now = stage.bright(&LINES);
-            let more: Vec<f64> = now.iter().zip(&was).map(|(a, b)| a / b - 1.).collect();
-            let told = format!("{more:.3?} at {speed} m/s and {rate} Hz, {minutes} min later");
-            for lane in &more[..2] {
-                assert!((least..most).contains(lane), "lanes: {told}");
-            }
-            for beside in &more[2..] {
-                assert!(beside.abs() < 0.02, "beside them: {told}");
-            }
+    stage.drive(speed, rate);
+    stage.rest();
+    for (minutes, least, most) in [
+        (0., 0.12, 0.4),
+        (1., 0.12, 0.4),
+        (9., 0.05, 0.4),
+        (45., -0.05, 0.03),
+    ] {
+        stage.time += 60. * minutes;
+        let now = stage.bright(&LINES);
+        let more: Vec<f64> = now.iter().zip(&was).map(|(a, b)| a / b - 1.).collect();
+        let told = format!("{more:.3?}, {minutes} min later");
+        for lane in &more[..2] {
+            assert!((least..most).contains(lane), "lanes: {told}");
+        }
+        for beside in &more[2..] {
+            assert!(beside.abs() < 0.02, "beside them: {told}");
         }
     }
+}
+#[test]
+fn slow_wheels_leave_two_lanes() {
+    two_lanes(LOAM, 6., 15.);
+}
+#[test]
+fn fast_wheels_leave_two_lanes() {
+    two_lanes(LOAM, 20., 60.);
+}
+#[test]
+fn wheels_leave_two_lanes_on_sand() {
+    two_lanes(SAND, 20., 60.);
+}
+/// Whoever drives back on his own track lays it the other way, and sees it dark from there.
+#[test]
+fn grass_lies_as_the_last_wheel_went() {
+    let mut stage = tall_grass(LOAM);
+    stage.go(0.1, vec![]);
+    let was = stage.bright(&LINES[..2]);
+    let mut lanes = [6., -6.].map(|speed| {
+        stage.drive(speed, 60.);
+        stage.rest();
+        let now = stage.bright(&LINES[..2]);
+        [0, 1].map(|i| now[i] / was[i] - 1.)
+    });
+    lanes[0].sort_by(f64::total_cmp);
+    lanes[1].sort_by(f64::total_cmp);
+    assert!(lanes[1][1] < lanes[0][0] - 0.08, "{lanes:?}");
 }
 /// One walk through tall grass leaves a faint line, and more leave a path.
 #[test]
 fn walks_add_up_to_a_path() {
-    let mut stage = tall_grass();
+    let mut stage = tall_grass(LOAM);
     stage.go(0.1, vec![]);
     let line = [(4.5, 0.16)];
     let was = stage.bright(&line)[0];
@@ -735,15 +768,15 @@ fn walks_add_up_to_a_path() {
         stage.rest();
         stage.bright(&line)[0] / was - 1.
     };
-    let [one, six] = [1, 5].map(&mut after);
-    let told = format!("{one:.3} after one and {six:.3} after six");
+    let [one, ten] = [1, 9].map(&mut after);
+    let told = format!("{one:.3} after one and {ten:.3} after ten");
     assert!((0.01..0.08).contains(&one), "{told}");
-    assert!(six > 0.12 && six > 2.5 * one, "{told}");
+    assert!(ten > 0.12 && ten > 2.5 * one, "{told}");
 }
 /// The path is still there for whoever goes some steps on and looks back.
 #[test]
 fn a_path_stays_as_the_eye_goes_on() {
-    let mut stage = tall_grass();
+    let mut stage = tall_grass(LOAM);
     stage.go(0.1, vec![]);
     let line = [(4.5, 0.16)];
     let was = stage.bright(&line)[0];
@@ -762,5 +795,118 @@ fn a_path_stays_as_the_eye_goes_on() {
     assert!(
         before > 0.03 && (after / before - 1.).abs() < 0.1,
         "{before:.3} became {after:.3}"
+    );
+}
+
+/// Small sheets in a row, each on a foot of its own, as wide as a tuft that covers for others.
+fn wide_tuft(feet: &[f64]) -> ((Vec<u8>, Vec<u16>), Kind) {
+    let (one, triangles) = sheet();
+    let (mut corners, mut indices) = (vec![], vec![]);
+    for (i, x) in feet.iter().enumerate() {
+        for corner in one.as_chunks::<24>().0 {
+            let mut corner = *corner;
+            let old = i16::from_le_bytes([corner[0], corner[1]]);
+            let foot = (x * 8192.) as i16;
+            corner[0..2].copy_from_slice(&(old / 3 + foot).to_le_bytes());
+            corner[8..10].copy_from_slice(&foot.to_le_bytes());
+            corners.extend(corner);
+        }
+        indices.extend(triangles.iter().map(|k| k + 6 * i as u16));
+    }
+    let mut kind = sheets([1000., 2000.], [1000., 2000.]);
+    kind.radius = feet.iter().fold(0., |a: f64, b| a.max(b.abs())) as f32 + 0.1;
+    kind.cuts[0].count = indices.len() as u32;
+    ((corners, indices), kind)
+}
+/// How much of a row of such tufts at `x` still stands after a drive, from near to far.
+fn left_from_afar(feet: &[f64], x: f64) -> [f64; 3] {
+    let (shape, kind) = wide_tuft(feet);
+    let row: Vec<Plant> = (0..50)
+        .map(|i| at(x, 1.5 + 0.1 * f64::from(i), 0.))
+        .collect();
+    let mut stage = Stage::new(&row, [1000., 2000.], 0..1);
+    stage
+        .meadow
+        .floor
+        .shapes(&stage.gpu, &shape.0, &shape.1, &[kind]);
+    stage.shod();
+    stage.go(0.1, vec![]);
+    let from = |range| Orbit {
+        range,
+        pitch: 0.2,
+        ..behind()
+    };
+    // In the fine map of what is pressed, and in the wide one.
+    let ranges = [22., 28., 60.];
+    let whole = ranges.map(|range| stage.green(&from(range)));
+    assert!(whole[2] > 0.0001, "{whole:?}");
+    stage.green(&behind());
+    stage.drive(6., 30.);
+    stage.rest();
+    let left = ranges.map(|range| stage.green(&from(range)));
+    [0, 1, 2].map(|i| left[i] / whole[i])
+}
+/// Tufts grow wide far away, to cover for those that went. A track that passed between the few
+/// places where such a one asked for what presses it left it standing.
+#[test]
+fn a_track_shows_from_afar() {
+    // One wheel goes over the third foot of each and the other one over the first.
+    let left = left_from_afar(&[-1.12, -0.38, 0.38, 1.12], 4.5 + TRACK - 0.38);
+    assert!(left[0] < 0.7, "{left:?}");
+    // The wide map spreads a wheel over its larger texels.
+    assert!(
+        (left[1] - left[0]).abs() < 0.08 && left[2] < 0.85,
+        "{left:?}"
+    );
+}
+/// Nor may the widest ones miss what is pressed at their edge.
+#[test]
+fn the_widest_tufts_give_way_at_their_edge() {
+    let left = left_from_afar(&[-3.4, -3.3], 4.5 + TRACK + 3.35);
+    assert!(
+        left[0] < 0.85 && (left[1] - left[0]).abs() < 0.08 && left[2] < 0.85,
+        "{left:?}"
+    );
+}
+/// Whoever walks off and comes back finds the faint line of a walk, and no track of a wheel.
+#[test]
+fn a_walk_stays_a_walk_and_a_track_a_track() {
+    let mut stage = tall_grass(LOAM);
+    stage.go(0.1, vec![]);
+    let walk = [(4.5, 0.16)];
+    let shown = |stage: &mut Stage, lines: &[(f64, f64)], was: &[f64]| {
+        let now = stage.bright(lines);
+        now.iter().zip(was).map(|(a, b)| a / b - 1.).sum::<f64>() / was.len() as f64
+    };
+    let leaves = |stage: &mut Stage| {
+        for x in [30., 60., 90., 60., 30., 0.] {
+            stage.time += 1. / 15.;
+            stage.draw(&Orbit {
+                target: behind().target.translated([x, 0., 0.]),
+                ..behind()
+            });
+        }
+        stage.rest();
+    };
+    let was = stage.bright(&walk);
+    stage.walk();
+    stage.walk();
+    stage.rest();
+    let fresh = shown(&mut stage, &walk, &was);
+    leaves(&mut stage);
+    let back = shown(&mut stage, &walk, &was);
+    stage.time += 3. * 3600.;
+    stage.rest();
+    let was = stage.bright(&LINES[..2]);
+    stage.drive(6., 30.);
+    stage.rest();
+    let track = shown(&mut stage, &LINES[..2], &was);
+    leaves(&mut stage);
+    let track_back = shown(&mut stage, &LINES[..2], &was);
+    let told = format!("walk {fresh:.3}, then {back:.3}; track {track:.3}, then {track_back:.3}");
+    assert!(back > 0.2 * fresh && back < 1.3 * fresh, "{told}");
+    assert!(
+        track_back > 0.45 * track && track_back < 1.3 * track,
+        "{told}"
     );
 }

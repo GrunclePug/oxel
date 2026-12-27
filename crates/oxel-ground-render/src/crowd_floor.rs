@@ -48,6 +48,13 @@ const GROUND_CELLS: [i128; 2] = [1, 6];
 /// far as the first of the others, and the second keeps tracks up to 140 m away.
 const PRESS_SIDE: u32 = 1024;
 const PRESS_FINE: [f64; 2] = [2., 0.5];
+/// Where anything is pressed: a bit for so many by so many texels of the second map.
+const BLOCK: u32 = 4;
+const BLOCKS: u32 = PRESS_SIDE / BLOCK;
+/// The same for the shaders. A bit answers also for so much around its block, m.
+fn blocks() -> String {
+    format!("const BLOCK={BLOCK}.; const BLOCKS={BLOCKS}; const BLOCK_NEAR=1.5;")
+}
 /// Bodies count from so far below the eye, m, and up to as far above it.
 const DEEP: f32 = 60.;
 
@@ -103,6 +110,8 @@ pub struct Under {
     sides: [TextureView; 2],
     /// What was pressed in the last frame and in this one take turns.
     pressed: [TextureView; 2],
+    /// Where anything is, a bit for each block of more than a metre.
+    trodden: Buffer,
     now: usize,
     frames: [Buffer; 2],
     groups: [BindGroup; 2],
@@ -180,6 +189,12 @@ impl Under {
             })
         };
         let maps = make_buffer("Maps under plants", size_of::<Maps>() as u64);
+        let trodden = device.create_buffer(&BufferDescriptor {
+            label: Some("Trodden blocks"),
+            size: u64::from(BLOCKS).pow(2) / 8,
+            usage: BufferUsages::STORAGE | BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         // As shaders see it, with the parameters of the picture behind.
         let whole = size_of::<Frame>() + crate::picture::Shown::new().bytes().len();
         let frames = [(); 2].map(|()| make_buffer("Frame below the ground", whole as u64));
@@ -229,6 +244,12 @@ impl Under {
                     },
                     count: None,
                 },
+                buffer(
+                    5,
+                    only,
+                    BufferBindingType::Storage { read_only: false },
+                    false,
+                ),
             ],
         });
         let presses = [0, 1].map(|now: usize| {
@@ -241,13 +262,14 @@ impl Under {
                     BindingResource::TextureView(&sides.create_view(&Default::default())),
                     BindingResource::TextureView(&pressed[1 - now]),
                     BindingResource::TextureView(&pressed[now]),
+                    trodden.as_entire_binding(),
                 ],
             )
         });
         let press = shader(
             device,
             "Pressing plants",
-            &[include_str!("../shaders/crowd_floor_press.wgsl")],
+            &[&blocks(), include_str!("../shaders/crowd_floor_press.wgsl")],
         );
         Self {
             groups: frames
@@ -265,6 +287,7 @@ impl Under {
             maps,
             sides: layers(&sides),
             pressed,
+            trodden,
             now: 0,
             frames,
             presses,
@@ -372,6 +395,7 @@ impl Under {
             touch(&mut p, k == 1);
         }
         self.now = 1 - self.now;
+        cmd.clear_buffer(&self.trodden, 0, None);
         let mut p = cmd.begin_compute_pass(&ComputePassDescriptor {
             label: Some("Pressing plants"),
             timestamp_writes: meter.compute("Pressing plants"),
@@ -495,6 +519,7 @@ struct Pipelines {
     sampler: Sampler,
     ground: TextureView,
     pressed: [TextureView; 2],
+    trodden: Buffer,
     maps: Buffer,
 }
 struct Groups {
@@ -698,6 +723,7 @@ impl Floor {
                         shapes.kinds.as_entire_binding(),
                         view(&look.ground),
                         view(pressed),
+                        look.trodden.as_entire_binding(),
                     ],
                 )
             }),
@@ -820,7 +846,7 @@ fn sides(lens: &Lens) -> [Vec4; 4] {
 impl Actors for Floor {
     fn restyle(&mut self, kit: &Kit<'_>) -> Result<()> {
         let device = &kit.gpu.device;
-        let numbers = format!("const OCCLUDERS={}u;", crate::OCCLUDERS);
+        let numbers = format!("const OCCLUDERS={}u; {}", crate::OCCLUDERS, blocks());
         let module = checked(kit.gpu, "Forest floor", || {
             shader(
                 device,
@@ -853,6 +879,7 @@ impl Actors for Floor {
                     buffer(2, all, read, false),
                     picture(3, TextureViewDimension::D2Array),
                     picture(4, TextureViewDimension::D2Array),
+                    uniform(5, VISIBLE, false),
                 ],
             ),
             layout(
@@ -1007,6 +1034,7 @@ impl Actors for Floor {
                 sampler: crate::pack::sampler(device),
                 ground: kit.under.ground.clone(),
                 pressed: kit.under.pressed.clone(),
+                trodden: kit.under.trodden.clone(),
                 maps: kit.under.maps.clone(),
                 layouts: layouts.clone(),
             }
