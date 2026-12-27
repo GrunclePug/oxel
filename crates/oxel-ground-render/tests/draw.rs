@@ -4720,3 +4720,578 @@ fn land_beside_a_narrow_inlet_keeps_its_colour() {
         "{seen} pixels, red {most} times blue"
     );
 }
+
+/// Mean absolute channel difference between two RGB images over a rectangular region.
+fn region_diff(
+    a: &image::RgbaImage,
+    b: &image::RgbaImage,
+    xs: std::ops::Range<u32>,
+    ys: std::ops::Range<u32>,
+) -> (f64, u8) {
+    let (mut sum, mut count, mut max_d) = (0.0, 0usize, 0u8);
+    for y in ys {
+        for x in xs.clone() {
+            let pa = a.get_pixel(x, y).0;
+            let pb = b.get_pixel(x, y).0;
+            for k in 0..3 {
+                let d = pa[k].abs_diff(pb[k]);
+                sum += f64::from(d);
+                max_d = max_d.max(d);
+                count += 1;
+            }
+        }
+    }
+    (sum / count.max(1) as f64, max_d)
+}
+
+/// Reprojected clouds match a fresh half-res march, reject foreground disocclusion behind a
+/// moving solid blocker without ghosts, and stay clean across fast camera turns and cuts.
+#[test]
+fn cloud_reprojection_matches_fresh_and_clears_disocclusions() {
+    let mut stage = Stage::new();
+    stage.world = Domain::new_empty(|_: [f64; 2]| Column {
+        soil: [0., 0.5, 0., 0.],
+        ..Default::default()
+    });
+    stage.world.set_weather(0., 15., false);
+    let clouds = stage.world.clouds();
+    let camera = Orbit {
+        target: Location::new(0., 2., 0.),
+        yaw: 0.4,
+        pitch: -0.35,
+        range: 8.,
+        following: false,
+        align: false,
+        ..Orbit::default()
+    };
+    let sky_for = |cam: &Orbit, time: f64| Skylight {
+        day: None,
+        clouds: clouds.clone(),
+        pace: 1.,
+        blows: vec![],
+        habit: Default::default(),
+        look: Default::default(),
+        snow: 0.,
+        shroud: None,
+        eye: cam.eye(),
+        time,
+    };
+
+    // 1. Fresh baseline reference without any blocker.
+    stage.renderer.reset();
+    stage
+        .renderer
+        .follow(&stage.gpu, Some(&sky_for(&camera, 0.)), true);
+    let fresh = stage.seen(&camera, SIZE, &[]).unwrap();
+
+    // 2. Build steady temporal history for 4 frames with no blocker -> must match fresh closely.
+    let mut steady = fresh.clone();
+    for step in 1..=4 {
+        stage.time = f64::from(step) / 60.;
+        stage
+            .renderer
+            .follow(&stage.gpu, Some(&sky_for(&camera, stage.time)), true);
+        steady = stage.seen(&camera, SIZE, &[]).unwrap();
+    }
+    let (steady_mean, steady_max) = region_diff(&fresh, &steady, 8..SIZE[0] - 8, 8..SIZE[1] / 2);
+    println!("steady sky diff: mean {steady_mean:.2}, max {steady_max}");
+    assert!(
+        steady_mean < 4.0,
+        "temporal drift too high: mean {steady_mean:.2}, max {steady_max}"
+    );
+
+    // 3. Place a dark blocker in front of the center of the sky for 4 frames, then remove it.
+    let eye = camera.eye();
+    let dir = glam::DVec3::from_array(camera.target.relative_to(eye)).normalize();
+    let blocker_pos = eye.translated((dir * 12.0).to_array());
+    let mut blocker = blocks(&stage, [2.2, 2.2, 0.5], [0.02, 0.02, 0.02], [blocker_pos]);
+    let mut occluded = fresh.clone();
+    for step in 5..=8 {
+        stage.time = f64::from(step) / 60.;
+        stage
+            .renderer
+            .follow(&stage.gpu, Some(&sky_for(&camera, stage.time)), true);
+        occluded = stage.among(&camera, SIZE, &[], &mut blocker).unwrap();
+    }
+    // Confirm the blocker actually covered the center sky region.
+    let (occ_mean, _) = region_diff(
+        &fresh,
+        &occluded,
+        SIZE[0] / 3..SIZE[0] * 2 / 3,
+        SIZE[1] / 5..SIZE[1] / 2,
+    );
+    assert!(occ_mean > 25.0, "blocker did not cover sky: {occ_mean:.1}");
+
+    // Immediately remove blocker WITHOUT reset: disoccluded sky must recover on frame 1 with no ghost.
+    stage.time = 9. / 60.;
+    stage
+        .renderer
+        .follow(&stage.gpu, Some(&sky_for(&camera, stage.time)), true);
+    let disoccluded = stage.seen(&camera, SIZE, &[]).unwrap();
+    let (disocc_mean, disocc_max) = region_diff(
+        &fresh,
+        &disoccluded,
+        SIZE[0] / 3..SIZE[0] * 2 / 3,
+        SIZE[1] / 5..SIZE[1] / 2,
+    );
+    // Check signed brightness bias in the disoccluded box: a dark blocker ghost would drag mean negative.
+    let (mut signed_sum, mut signed_n) = (0.0, 0usize);
+    for y in SIZE[1] / 5..SIZE[1] / 2 {
+        for x in SIZE[0] / 3..SIZE[0] * 2 / 3 {
+            let a = disoccluded.get_pixel(x, y).0;
+            let b = fresh.get_pixel(x, y).0;
+            for k in 0..3 {
+                signed_sum += f64::from(a[k]) - f64::from(b[k]);
+                signed_n += 1;
+            }
+        }
+    }
+    let signed_bias = signed_sum / signed_n as f64;
+    println!(
+        "disocclusion frame-1 sky diff: mean {disocc_mean:.2}, signed bias {signed_bias:+.2}, max {disocc_max}"
+    );
+    assert!(
+        disocc_mean < 4.0 && signed_bias.abs() < 2.0,
+        "ghost left after blocker disocclusion: mean {disocc_mean:.2}, bias {signed_bias:+.2}, max {disocc_max}"
+    );
+    // Over 3 more frames every sub-pixel refreshes and converges back to steady quality.
+    let mut recovered = disoccluded;
+    for step in 10..=12 {
+        stage.time = f64::from(step) / 60.;
+        stage
+            .renderer
+            .follow(&stage.gpu, Some(&sky_for(&camera, stage.time)), true);
+        recovered = stage.seen(&camera, SIZE, &[]).unwrap();
+    }
+    let (rec_mean, rec_max) = region_diff(
+        &fresh,
+        &recovered,
+        SIZE[0] / 3..SIZE[0] * 2 / 3,
+        SIZE[1] / 5..SIZE[1] / 2,
+    );
+    println!("disocclusion frame-4 sky diff: mean {rec_mean:.2}, max {rec_max}");
+    assert!(
+        rec_mean < 1.5,
+        "disoccluded region did not converge: mean {rec_mean:.2}, max {rec_max}"
+    );
+
+    // 4. Fast yaw turn (10 deg/frame for 5 frames): compare final frame against fresh reference.
+    let mut turned = camera.clone();
+    let mut after_turn = fresh.clone();
+    for step in 1..=5 {
+        turned.yaw += 10.0_f64.to_radians();
+        stage.time = f64::from(12 + step) / 60.;
+        stage
+            .renderer
+            .follow(&stage.gpu, Some(&sky_for(&turned, stage.time)), true);
+        after_turn = stage.seen(&turned, SIZE, &[]).unwrap();
+    }
+    stage.renderer.reset();
+    stage
+        .renderer
+        .follow(&stage.gpu, Some(&sky_for(&turned, stage.time)), true);
+    let fresh_turned = stage.seen(&turned, SIZE, &[]).unwrap();
+    let (turn_mean, turn_max) =
+        region_diff(&fresh_turned, &after_turn, 8..SIZE[0] - 8, 8..SIZE[1] / 2);
+    println!("fast turn sky diff: mean {turn_mean:.2}, max {turn_max}");
+    assert!(
+        turn_mean < 7.0,
+        "fast turn smeared/ghosted clouds: mean {turn_mean:.2}, max {turn_max}"
+    );
+
+    // 5. Sudden sun jump rejects stale cloud history immediately without reset().
+    stage.renderer.set_sun(
+        &stage.gpu,
+        Sun {
+            azimuth: 2.2,
+            elevation: 0.25,
+        },
+    );
+    stage.time = 18. / 60.;
+    stage
+        .renderer
+        .follow(&stage.gpu, Some(&sky_for(&turned, stage.time)), true);
+    let after_sun_jump = stage.seen(&turned, SIZE, &[]).unwrap();
+    stage.renderer.reset();
+    stage
+        .renderer
+        .follow(&stage.gpu, Some(&sky_for(&turned, stage.time)), true);
+    let fresh_sun_jump = stage.seen(&turned, SIZE, &[]).unwrap();
+    let (sun_mean, sun_max) = region_diff(
+        &fresh_sun_jump,
+        &after_sun_jump,
+        8..SIZE[0] - 8,
+        8..SIZE[1] / 2,
+    );
+    println!("sun jump sky diff: mean {sun_mean:.2}, max {sun_max}");
+    assert!(
+        sun_mean < 1.0,
+        "stale cloud lighting survived sun jump: mean {sun_mean:.2}, max {sun_max}"
+    );
+
+    // 6. G-buffer single-sample depth path (`targets: true`) renders two cloudy frames cleanly.
+    let target = offscreen(&stage.gpu.device, SIZE);
+    let view = target.create_view(&Default::default());
+    let floor = stage.world.sample(turned.eye()).height;
+    let lens = turned.lens(stage.mesh.anchor, SIZE, floor);
+    for step in 0..2 {
+        let mut cmd = stage.gpu.device.create_command_encoder(&Default::default());
+        stage.renderer.draw(
+            &stage.gpu,
+            &mut cmd,
+            &view,
+            Scene {
+                mesh: &stage.mesh,
+                particles: &[],
+                imprints: None,
+                foam: &[],
+                swell: None,
+                wakes: &[],
+                churns: &[],
+                flames: &[],
+                globe: None,
+                lens: &lens,
+                settings: Settings {
+                    targets: true,
+                    time: f64::from(19 + step) / 60.,
+                    ..Settings::default()
+                },
+            },
+            &mut (),
+        );
+        stage.gpu.queue.submit([cmd.finish()]);
+    }
+    let gbuf_img = stage.gpu.screenshot(&target).unwrap();
+    let (gbuf_mean, _) = region_diff(&fresh_sun_jump, &gbuf_img, 8..SIZE[0] - 8, 8..SIZE[1] / 2);
+    println!("gbuffer sky diff: mean {gbuf_mean:.2}");
+    assert!(
+        gbuf_mean < 4.0,
+        "gbuffer cloud path diverged: {gbuf_mean:.2}"
+    );
+}
+
+/// Aloft and rainy views composite clouds in front of terrain from the depth-aware half-res
+/// buffer without bleeding sky/distant clouds onto near foreground objects.
+#[test]
+fn cloud_reprojection_handles_aloft_depth_aware_compositing_and_rain() {
+    let mut stage = Stage::new();
+    stage.world = Domain::new_empty(|_: [f64; 2]| Column {
+        soil: [0., 0.5, 0., 0.],
+        ..Default::default()
+    });
+    stage.world.set_weather(0., 15., false);
+    let clouds = stage.world.clouds();
+    let aloft_cam = Orbit {
+        target: Location::new(0., 2200., 0.),
+        yaw: 0.6,
+        pitch: 0.25,
+        range: 120.,
+        following: false,
+        align: false,
+        ..Orbit::default()
+    };
+    let sky_for = |cam: &Orbit, c: &oxel_ground::sky::outlook::Clouds, time: f64| Skylight {
+        day: None,
+        clouds: c.clone(),
+        pace: 1.,
+        blows: vec![],
+        habit: Default::default(),
+        look: Default::default(),
+        snow: 0.,
+        shroud: None,
+        eye: cam.eye(),
+        time,
+    };
+
+    // Fresh aloft frame with a dark foreground solid right in front of the camera (12 m away).
+    let eye = aloft_cam.eye();
+    let dir = glam::DVec3::from_array(aloft_cam.target.relative_to(eye)).normalize();
+    let near_box_pos = eye.translated((dir * 12.0).to_array());
+    let mut near_box = blocks(&stage, [1.5, 1.5, 0.5], [0.01, 0.01, 0.01], [near_box_pos]);
+
+    stage.renderer.reset();
+    stage
+        .renderer
+        .follow(&stage.gpu, Some(&sky_for(&aloft_cam, &clouds, 0.)), true);
+    let fresh_aloft = stage.among(&aloft_cam, SIZE, &[], &mut near_box).unwrap();
+
+    // Advance 4 reprojected aloft frames with slight pan.
+    let mut moved = aloft_cam.clone();
+    let mut reproj_aloft = fresh_aloft.clone();
+    for step in 1..=4 {
+        moved.yaw += 1.5_f64.to_radians();
+        stage.time = f64::from(step) / 60.;
+        let e = moved.eye();
+        let d = glam::DVec3::from_array(moved.target.relative_to(e)).normalize();
+        near_box = blocks(
+            &stage,
+            [1.5, 1.5, 0.5],
+            [0.01, 0.01, 0.01],
+            [e.translated((d * 12.0).to_array())],
+        );
+        stage.renderer.follow(
+            &stage.gpu,
+            Some(&sky_for(&moved, &clouds, stage.time)),
+            true,
+        );
+        reproj_aloft = stage.among(&moved, SIZE, &[], &mut near_box).unwrap();
+    }
+    stage.renderer.reset();
+    stage.renderer.follow(
+        &stage.gpu,
+        Some(&sky_for(&moved, &clouds, stage.time)),
+        true,
+    );
+    let fresh_moved = stage.among(&moved, SIZE, &[], &mut near_box).unwrap();
+    let (aloft_mean, aloft_max) =
+        region_diff(&fresh_moved, &reproj_aloft, 8..SIZE[0] - 8, 8..SIZE[1] - 8);
+    println!("aloft depth-aware diff: mean {aloft_mean:.2}, max {aloft_max}");
+    assert!(
+        aloft_mean < 6.0,
+        "aloft reprojection diverged: mean {aloft_mean:.2}, max {aloft_max}"
+    );
+    // Center pixel hits the 12 m dark foreground box: must stay dark (no cloud bleed).
+    let center = reproj_aloft.get_pixel(SIZE[0] / 2, SIZE[1] / 2).0;
+    println!("aloft foreground box center RGB: {center:?}");
+    assert!(
+        center[0] < 90 && center[1] < 90 && center[2] < 90,
+        "clouds bled onto near foreground object: {center:?}"
+    );
+
+    // Rainy ground view: over_land activates for rain shafts; verify temporal stability.
+    stage.world.set_weather(1.0, 10., false);
+    let rain_clouds = stage.world.clouds();
+    let ground_cam = Orbit {
+        target: Location::new(0., 3., 0.),
+        yaw: 0.4,
+        pitch: -0.05,
+        range: 10.,
+        following: false,
+        align: false,
+        ..Orbit::default()
+    };
+    stage.renderer.reset();
+    stage.renderer.follow(
+        &stage.gpu,
+        Some(&sky_for(&ground_cam, &rain_clouds, 0.)),
+        true,
+    );
+    let mut rain_reproj = stage.seen(&ground_cam, SIZE, &[]).unwrap();
+    for step in 1..=4 {
+        stage.time = f64::from(step) / 60.;
+        stage.renderer.follow(
+            &stage.gpu,
+            Some(&sky_for(&ground_cam, &rain_clouds, stage.time)),
+            true,
+        );
+        rain_reproj = stage.seen(&ground_cam, SIZE, &[]).unwrap();
+    }
+    stage.renderer.reset();
+    stage.renderer.follow(
+        &stage.gpu,
+        Some(&sky_for(&ground_cam, &rain_clouds, stage.time)),
+        true,
+    );
+    let rain_fresh = stage.seen(&ground_cam, SIZE, &[]).unwrap();
+    let (rain_mean, rain_max) =
+        region_diff(&rain_fresh, &rain_reproj, 8..SIZE[0] - 8, 8..SIZE[1] - 8);
+    println!("rainy diff: mean {rain_mean:.2}, max {rain_max}");
+    assert!(
+        rain_mean < 6.0,
+        "rainy reprojection diverged: mean {rain_mean:.2}, max {rain_max}"
+    );
+}
+
+/// Measure GPU cloud pass time at 5120x1440 on discrete GPUs (or fallback size on software
+/// drivers) and verify steady temporal frames are materially faster than full half-res frames.
+#[test]
+fn cloud_reprojection_speeds_up_high_res_gpu_frames() {
+    let mut stage = Stage::new();
+    let discrete = stage.gpu.adapter.get_info().device_type == wgpu::DeviceType::DiscreteGpu;
+    let res = if discrete { [5120, 1440] } else { SIZE };
+    let Ok(meter) = oxel_ground_render::Meter::start(&stage.gpu) else {
+        println!("adapter lacks timestamp queries, skipping GPU timing check");
+        return;
+    };
+    stage.renderer.meter = meter;
+    stage.world = Domain::new_empty(|_: [f64; 2]| Column {
+        soil: [0., 0.5, 0., 0.],
+        ..Default::default()
+    });
+    stage.world.set_weather(0., 15., false);
+    let clouds = stage.world.clouds();
+    let target = offscreen(&stage.gpu.device, res);
+    let view = target.create_view(&Default::default());
+
+    let mut measure = |cam: &Orbit, label: &str| -> (f64, f64) {
+        stage.world.mesh(cam.target, 1800., 2, &mut stage.mesh);
+        let floor = stage.world.sample(cam.eye()).height;
+        let lens = cam.lens(stage.mesh.anchor, res, floor);
+        let sky = Skylight {
+            day: None,
+            clouds: clouds.clone(),
+            pace: 1.,
+            blows: vec![],
+            habit: Default::default(),
+            look: Default::default(),
+            snow: 0.,
+            shroud: None,
+            eye: cam.eye(),
+            time: stage.time,
+        };
+        let cloud_ms = |passes: &[(&'static str, f64)]| -> f64 {
+            passes
+                .iter()
+                .filter(|(name, _)| {
+                    matches!(
+                        *name,
+                        "Cloud depth (MSAA)"
+                            | "Cloud depth"
+                            | "Clouds"
+                            | "Clouds reproject"
+                            | "Clouds before the land"
+                    )
+                })
+                .map(|(_, ms)| *ms)
+                .sum()
+        };
+
+        // Warm up GPU clocks and shader caches once.
+        stage.renderer.reset();
+        stage.renderer.follow(&stage.gpu, Some(&sky), true);
+        for _ in 0..2 {
+            let mut cmd = stage.gpu.device.create_command_encoder(&Default::default());
+            stage.renderer.draw(
+                &stage.gpu,
+                &mut cmd,
+                &view,
+                Scene {
+                    mesh: &stage.mesh,
+                    particles: &[],
+                    imprints: None,
+                    foam: &[],
+                    swell: None,
+                    wakes: &[],
+                    churns: &[],
+                    flames: &[],
+                    globe: None,
+                    lens: &lens,
+                    settings: Settings::default(),
+                },
+                &mut (),
+            );
+            stage.gpu.queue.submit([cmd.finish()]);
+            let _ = stage.renderer.meter.read(&stage.gpu).unwrap();
+        }
+
+        // Measure cut / full half-res frame (3 samples median).
+        let mut full_samples = Vec::new();
+        for _ in 0..3 {
+            let mut cmd = stage.gpu.device.create_command_encoder(&Default::default());
+            stage.renderer.draw(
+                &stage.gpu,
+                &mut cmd,
+                &view,
+                Scene {
+                    mesh: &stage.mesh,
+                    particles: &[],
+                    imprints: None,
+                    foam: &[],
+                    swell: None,
+                    wakes: &[],
+                    churns: &[],
+                    flames: &[],
+                    globe: None,
+                    lens: &lens,
+                    settings: Settings {
+                        cut: true,
+                        ..Settings::default()
+                    },
+                },
+                &mut (),
+            );
+            stage.gpu.queue.submit([cmd.finish()]);
+            let passes = stage.renderer.meter.read(&stage.gpu).unwrap();
+            full_samples.push(cloud_ms(&passes));
+        }
+
+        // Measure steady temporal frames (4 consecutive quarter-res frames).
+        let mut reproj_samples = Vec::new();
+        let mut last_passes = Vec::new();
+        for _ in 0..4 {
+            let mut cmd = stage.gpu.device.create_command_encoder(&Default::default());
+            stage.renderer.draw(
+                &stage.gpu,
+                &mut cmd,
+                &view,
+                Scene {
+                    mesh: &stage.mesh,
+                    particles: &[],
+                    imprints: None,
+                    foam: &[],
+                    swell: None,
+                    wakes: &[],
+                    churns: &[],
+                    flames: &[],
+                    globe: None,
+                    lens: &lens,
+                    settings: Settings::default(),
+                },
+                &mut (),
+            );
+            stage.gpu.queue.submit([cmd.finish()]);
+            let passes = stage.renderer.meter.read(&stage.gpu).unwrap();
+            reproj_samples.push(cloud_ms(&passes));
+            last_passes = passes;
+        }
+        full_samples.sort_by(f64::total_cmp);
+        reproj_samples.sort_by(f64::total_cmp);
+        let full_med = full_samples[1];
+        let reproj_med = reproj_samples[2];
+        println!(
+            "{label} @ {}x{}: full-half={full_med:.3} ms, reprojected={reproj_med:.3} ms ({:.2}x speedup)",
+            res[0],
+            res[1],
+            full_med / reproj_med.max(1e-6)
+        );
+        for (name, ms) in &last_passes {
+            if name.contains("Cloud") || *name == "Sky" || *name == "All" {
+                println!("  {name:24}: {ms:.3} ms");
+            }
+        }
+        (full_med, reproj_med)
+    };
+
+    let ground_sky = Orbit {
+        target: Location::new(0., 3., 0.),
+        yaw: 0.4,
+        pitch: -0.25,
+        range: 8.,
+        following: false,
+        align: false,
+        ..Orbit::default()
+    };
+    let (ground_full, ground_reproj) = measure(&ground_sky, "ground-sky");
+
+    let aloft = Orbit {
+        target: Location::new(0., 2200., 0.),
+        yaw: 0.6,
+        pitch: 0.25,
+        range: 120.,
+        following: false,
+        align: false,
+        ..Orbit::default()
+    };
+    let (aloft_full, aloft_reproj) = measure(&aloft, "aloft-over-land");
+
+    if discrete {
+        assert!(
+            ground_reproj < ground_full * 0.6,
+            "expected tangible ground speedup at 5120x1440: full={ground_full:.3} ms, reproj={ground_reproj:.3} ms"
+        );
+        assert!(
+            aloft_reproj < aloft_full * 0.6,
+            "expected tangible aloft speedup at 5120x1440: full={aloft_full:.3} ms, reproj={aloft_reproj:.3} ms"
+        );
+    }
+}

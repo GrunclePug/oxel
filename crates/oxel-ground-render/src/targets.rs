@@ -550,6 +550,7 @@ pub fn pass_gbuffer<'a>(
     label: &'static str,
     targets: [&TextureView; 4],
     depth: &TextureView,
+    clear: bool,
 ) -> RenderPass<'a> {
     let clears = [
         Color::BLACK,
@@ -568,7 +569,11 @@ pub fn pass_gbuffer<'a>(
             depth_slice: None,
             resolve_target: None,
             ops: Operations {
-                load: LoadOp::Clear(clears[i]),
+                load: if clear {
+                    LoadOp::Clear(clears[i])
+                } else {
+                    LoadOp::Load
+                },
                 store: StoreOp::Store,
             },
         })
@@ -579,7 +584,11 @@ pub fn pass_gbuffer<'a>(
         depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
             view: depth,
             depth_ops: Some(Operations {
-                load: LoadOp::Clear(0.),
+                load: if clear {
+                    LoadOp::Clear(0.)
+                } else {
+                    LoadOp::Load
+                },
                 store: StoreOp::Store,
             }),
             stencil_ops: None,

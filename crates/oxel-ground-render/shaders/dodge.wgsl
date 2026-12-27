@@ -36,16 +36,20 @@ fn dodge_before(uv:vec2f, depth:f32)->f32 {
 /// Mean and mean square of the clouds below one of the map, both times their weight.
 @fragment fn dodge_gather_fs(f:Fullscreen)->@location(0) vec4f {
     var sum=vec4f(0.);
+    var visible=0.;
+    let dims=vec2i(textureDimensions(behind_clouds));
     for(var i=0;i<16;i++) {
         let uv=f.uv+(vec2f(f32(i&3),f32(i>>2u))-1.5)*(0.25*DODGE_CELL)*frame.viewport.zw;
-        let share=1.-textureSampleLevel(behind_clouds,behind_sampler,uv,0.).a;
-        var shows=0.;
-        if share>0. { shows=share*dodge_before(uv,behind_depth(uv)); }
+        let before=dodge_before(uv,behind_depth(uv));
+        if before<=0. { continue; }
+        let px=clamp(vec2i(uv*vec2f(dims)),vec2i(0),dims-1);
+        let share=1.-textureLoad(behind_clouds,px,0).a;
+        let shows=share*before;
         let v=dodge_powers(dodge_luma(behind_at(uv)*frame.gains.rgb));
-        // Those behind a thing have no weight, but are there right beside it.
         sum+=vec4f(shows*v,shows*v*v,share,shows);
+        visible+=1.;
     }
-    return sum*(1./16.);
+    return vec4f(sum.xy/16.,sum.z/max(visible,1.),sum.w/16.);
 }
 /// Mean along one side of an area, but for the share of clouds here.
 fn dodge_along(uv:vec2f, way:vec2f)->vec4f {

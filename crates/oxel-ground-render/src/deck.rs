@@ -30,6 +30,7 @@ use wgpu::*;
 
 pub(super) mod cells;
 mod quilt;
+pub(crate) mod reproject;
 mod turns;
 
 /// Threads for the air of the clouds.
@@ -421,6 +422,8 @@ pub(crate) struct Deck {
     trails: Trails,
     /// Share of the light they stop that is missing below them.
     holds: f64,
+    /// Dynamic motion and reset state for temporal cloud reprojection.
+    motion: reproject::CloudMotion,
     pub over: Over,
 }
 /// The light in the air of the box, and its rain.
@@ -484,6 +487,7 @@ impl Deck {
             now: None,
             trails: Zeroable::zeroed(),
             holds: 0.,
+            motion: reproject::CloudMotion::default(),
             over: Over::default(),
         }
     }
@@ -529,6 +533,9 @@ impl Deck {
         };
         turns.go(now, wait, &mut studio);
         self.turns = turns;
+        self.motion.origin = clouds.within(Location::default());
+        self.motion.north = clouds.north();
+        self.motion.blend = [self.turns.share as f32, self.turns.left as f32];
         self.look(s, eye, clouds);
     }
     /// How fast the sun goes, as long as it does so steadily.
@@ -638,6 +645,9 @@ impl Deck {
         write(&state.rain, &made.rains, 1);
         self.mixes.bind(gpu, &self.states);
         self.mixed = None;
+        if made.new {
+            self.motion.reset_gen = self.motion.reset_gen.wrapping_add(1);
+        }
     }
     /// From where they stand to what the shaders and the light have to know.
     fn look(&mut self, s: &Skylight, eye: [f64; 2], clouds: &Clouds) {
@@ -660,6 +670,8 @@ impl Deck {
             }
         }
         let (puffs, trail) = self.trail(eye, clouds.north());
+        self.motion.puffs = puffs;
+        self.motion.rainy = rainy;
         let all = [heights[0].min(trail[0]), heights[1].max(trail[1])];
         if all[1] <= 0. {
             return;
@@ -823,6 +835,10 @@ impl Deck {
         self.now.map_or(f64::INFINITY, |(all, _)| {
             f64::from(if all[4].w > 0. { 0. } else { all[3].x })
         })
+    }
+    /// Drift, blend, and reset signals for temporal cloud reprojection.
+    pub fn motion(&self) -> reproject::CloudMotion {
+        self.motion
     }
 }
 /// The thread and the card, for the states of a picture.
@@ -1054,15 +1070,16 @@ pub(crate) fn nothing(device: &Device) -> [TextureView; 3] {
 }
 
 /// The picture of the clouds, half as fine as the others. They are soft.
-pub(crate) fn picture(device: &Device, size: [u32; 2]) -> TextureView {
-    crate::gpu::texture(
+pub(crate) fn picture(device: &Device, size: [u32; 2]) -> (Texture, TextureView) {
+    let tex = crate::gpu::texture(
         device,
         "Clouds in the picture",
         size.map(|s| s.div_ceil(2)),
         crate::gpu::HDR,
-        TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
-    )
-    .create_view(&Default::default())
+        TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_SRC,
+    );
+    let view = tex.create_view(&Default::default());
+    (tex, view)
 }
 
 #[cfg(test)]

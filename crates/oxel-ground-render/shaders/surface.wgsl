@@ -829,7 +829,7 @@ fn sky_at(f:Fullscreen, ray:vec3f)->vec3f {
     let through=mix(vec3f(1.),deck_clear(here,ray,min(gaps,2e4)),frame.deck[1].x);
     let open=1.-deck_higher();
     let sky=mix(around,style_sky(ray),through*(open*smoothstep(0.,0.06,ray.y)));
-    let cloud=textureSampleLevel(behind,behind_sampler,f.uv,0.);
+    let cloud=billows_sky_at(f.uv);
     return style_clouds(ray,sky+(solar_disc(ray)+globe_stars(ray,sky))*open,cloud);
 }
 @fragment fn sky_fs(f:Fullscreen) -> @location(0) vec4f {

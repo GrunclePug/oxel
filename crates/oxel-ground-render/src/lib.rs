@@ -157,13 +157,16 @@ struct Layouts {
     prints: BindGroupLayout,
     murk: [BindGroupLayout; 2],
     haze: haze::Layouts,
+    cloud_march: BindGroupLayout,
+    cloud_land: BindGroupLayout,
     ground: BindGroupLayout,
     laid: BindGroupLayout,
 }
 
 /// Every pipeline that contains the style's code.
 struct Pipelines {
-    clouds: RenderPipeline,
+    clouds_march: RenderPipeline,
+    clouds_full: RenderPipeline,
     clouds_over: RenderPipeline,
     sky: RenderPipeline,
     sky_gbuf: RenderPipeline,
@@ -267,26 +270,43 @@ impl Pipelines {
                     ..spec
                 }
                 .create_for(device, &gbuf_formats),
-                clouds: Pipeline {
+                clouds_march: Pipeline {
                     label: "Clouds",
-                    layouts: &[Some(&at.scene), None, None, Some(&at.cloud_cells)],
+                    layouts: &[
+                        Some(&at.scene),
+                        Some(&at.cloud_march),
+                        None,
+                        Some(&at.cloud_cells)
+                    ],
                     buffers: &[],
                     vertex: "full_vs",
-                    fragment: Some("billows_fs"),
+                    fragment: Some("billows_march_fs"),
                     depth: None,
                     cull: None,
                     samples: 1,
                     ..spec
                 }
-                .create(device),
-                clouds_over: Pipeline {
-                    label: "Clouds before the land",
+                .create_for(device, &[(HDR, None), (HDR, None)]),
+                clouds_full: Pipeline {
+                    label: "Clouds (full half-res)",
                     layouts: &[
                         Some(&at.scene),
-                        Some(&at.behind),
+                        Some(&at.cloud_march),
                         None,
                         Some(&at.cloud_cells)
                     ],
+                    buffers: &[],
+                    vertex: "full_vs",
+                    fragment: Some("billows_full_fs"),
+                    depth: None,
+                    cull: None,
+                    samples: 1,
+                    ..spec
+                }
+                .create_for(device, &[(HDR, None), (HDR, None)]),
+                clouds_over: Pipeline {
+                    label: "Clouds before the land",
+                    layouts: &[Some(&at.scene), Some(&at.behind), Some(&at.cloud_land)],
                     buffers: &[],
                     vertex: "full_vs",
                     fragment: Some("billows_over_fs"),
@@ -450,8 +470,11 @@ struct Screen {
     veils: TextureView,
     veiled: BindGroup,
     /// The clouds in the sky, and what reads them together with the depths before them.
+    billows_tex: Texture,
     billows: TextureView,
     billowed: BindGroup,
+    cloud_land: BindGroup,
+    cloud_targets: deck::reproject::Targets,
     /// How bright its areas are, with the clouds in them.
     dodge: dodge::Dodge,
     /// From the first dive on.
@@ -464,20 +487,41 @@ struct Screen {
     shelter: Option<shelter::Kept>,
 }
 impl Screen {
-    fn new(device: &Device, at: &Layouts, size: [u32; 2]) -> Self {
+    fn new(
+        device: &Device,
+        at: &Layouts,
+        cloud_reproj: &deck::reproject::Pipelines,
+        size: [u32; 2],
+    ) -> Self {
         let copy = TextureUsages::COPY_SRC | TextureUsages::COPY_DST;
         let clouds = murk::Murk::picture(device, size);
         let no_clouds = murk::Murk::picture(device, [1, 1]);
         let veils = thrown::Thrown::picture(device, size);
         let opaque = Layer::new(device, &at.behind, size, copy, &clouds);
         let resolved = Layer::new(device, &at.behind, size, copy, &no_clouds);
-        let billows = deck::picture(device, size);
+        let covered = Coverage::new(device, &at.covered, size);
+        let (billows_tex, billows) = deck::picture(device, size);
+        let cloud_targets = cloud_reproj.targets(device, &at.cloud_march, size, &covered, &opaque);
         Self {
-            billowed: Layer::seen(device, &at.behind, [&billows, &resolved.z, &no_clouds]),
+            billowed: Layer::seen(
+                device,
+                &at.behind,
+                [&billows, &resolved.z, &cloud_targets.cur_meta],
+            ),
+            cloud_land: device.create_bind_group(&BindGroupDescriptor {
+                label: Some("Land depth for clouds"),
+                layout: &at.cloud_land,
+                entries: &[BindGroupEntry {
+                    binding: 0,
+                    resource: BindingResource::TextureView(&opaque.z),
+                }],
+            }),
             dodge: dodge::Dodge::new(device, &at.behind, size, &resolved, &billows),
+            billows_tex,
             billows,
+            cloud_targets,
             size,
-            covered: Coverage::new(device, &at.covered, size),
+            covered,
             veiled: Layer::seen(device, &at.behind, [&opaque.view, &resolved.z, &veils]),
             veils,
             opaque,
@@ -518,6 +562,8 @@ pub struct Renderer {
     weathered: weathered::Weathered,
     deck: Option<deck::Deck>,
     cloud_cells: BindGroup,
+    cloud_reproj: deck::reproject::Pipelines,
+    cloud_history: deck::reproject::Tracker,
     shroud: shroud::Shroud,
     pipelines: Pipelines,
     resolve: RenderPipeline,
@@ -640,6 +686,14 @@ impl Renderer {
             prints: depths::prints_layout(device),
             murk: murk::layouts(device),
             haze: haze::Layouts::new(device),
+            cloud_march: deck::reproject::march_layout(device),
+            cloud_land: device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+                label: Some("Land depth for clouds"),
+                entries: &[BindGroupLayoutEntry {
+                    visibility: ShaderStages::FRAGMENT,
+                    ..texture_entry(0, TextureSampleType::Depth, TextureViewDimension::D2)
+                }],
+            }),
             ground: ground::layout(device),
             laid: rays::laid_layout(device),
         };
@@ -738,6 +792,8 @@ impl Renderer {
             TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
         )
         .create_view(&Default::default());
+        let cloud_reproj = deck::reproject::Pipelines::new(device, &uniform);
+        let screen = Screen::new(device, &layouts, &cloud_reproj, size.map(|s| s.max(1)));
         Ok(Self {
             format,
             lit: tables.group(device, &layouts.scene, rays.as_ref().map(|r| r.tlas())),
@@ -745,7 +801,7 @@ impl Renderer {
             pipelines: compile(gpu, &style, false, &layouts, format)?,
             prelude: style.prelude(false),
             follows: false,
-            screen: Screen::new(device, &layouts, size.map(|s| s.max(1))),
+            screen,
             uniform,
             shown,
             tables,
@@ -758,6 +814,8 @@ impl Renderer {
             weathered,
             deck: None,
             cloud_cells: deck::cells::group(gpu, &layouts.cloud_cells),
+            cloud_reproj,
+            cloud_history: deck::reproject::Tracker::default(),
             shroud: shroud::Shroud::new(),
             resolve,
             debug,
@@ -830,6 +888,7 @@ impl Renderer {
         })?;
         self.pipelines = pipelines;
         self.screen.shelter = None;
+        self.cloud_history.invalidate();
         if let Some(rays) = &mut self.rays {
             rays.forget();
         }
@@ -881,6 +940,7 @@ impl Renderer {
         self.open = 1.;
         let Some(sky) = sky else {
             self.deck = None;
+            self.cloud_history.invalidate();
             return;
         };
         let mut new = self.deck.is_none();
@@ -938,6 +998,7 @@ impl Renderer {
     pub fn reset(&mut self) {
         self.ground.reset();
         self.prev_camera = None;
+        self.cloud_history.invalidate();
         self.targets_ready = false;
         self.bodies.reset();
         self.planet.reset();
@@ -993,8 +1054,9 @@ impl Renderer {
             return MeshUpload::default();
         }
         if lens.size != self.screen.size {
-            self.screen = Screen::new(&gpu.device, &self.layouts, lens.size);
+            self.screen = Screen::new(&gpu.device, &self.layouts, &self.cloud_reproj, lens.size);
             self.prev_camera = None;
+            self.cloud_history.invalidate();
         }
         let wants_targets = s.settings.wants_targets();
         assert_eq!(
@@ -1030,6 +1092,7 @@ impl Renderer {
         let sun = light.sun;
         let mut frame = Frame::new(lens, light, gains, s.settings, self.style.tuning);
         let mut back = None;
+        let mut prev_camera_valid = false;
         let eye_world = lens.anchor.translated(lens.eye.as_dvec3().to_array());
         let forward = (lens.focus - lens.eye).as_dvec3().normalize_or_zero();
         if !s.settings.cut
@@ -1047,6 +1110,7 @@ impl Renderer {
                 frame.prev_info =
                     glam::Vec4::new(1., prev.time, f32::from(u8::from(prev.has_globe)), 0.);
                 frame.prev_planet = prev.planet;
+                prev_camera_valid = true;
             }
         }
         actors.light(gpu, &s, &frame.light);
@@ -1367,45 +1431,90 @@ impl Renderer {
         }
         let wet = screen.wet.as_ref().filter(|_| dewy);
         let billows = self.deck.as_ref().filter(|deck| deck.shows());
-        if billows.is_some() {
-            let mut p = pass(
-                cmd,
-                &mut self.meter,
-                "Clouds",
-                Some(&screen.billows),
-                None,
-                true,
-            );
-            p.set_bind_group(0, plain_light, &[]);
-            p.set_bind_group(3, &self.cloud_cells, &[]);
-            p.set_pipeline(&look.clouds);
-            p.draw(0..3, 0..1);
-        }
+        let cloud_over_land = billows.is_some_and(|deck| eye.local[1] > deck.lowest() - deck::NEAR);
+        let cloud_step = if let Some(deck) = billows {
+            let step = self.cloud_history.step(deck::reproject::FrameInput {
+                size: lens.size,
+                forward,
+                fov: lens.fov,
+                prev_camera_valid,
+                over_land: cloud_over_land,
+                view: s.settings.view,
+                sun: light.solar,
+                aloft: frame.deck[4].truncate(),
+                above: frame.deck[5].truncate(),
+                deck_cover: frame.deck[1].x,
+                deck_boils: frame.deck[3].z,
+                deck_look: [frame.deck[8], frame.deck[9], frame.deck[10], frame.deck[11]],
+                wisps: frame.deck[12].x,
+                motion: deck.motion(),
+            });
+            self.cloud_reproj.upload(gpu, &step.uniform);
+            Some(step)
+        } else {
+            self.cloud_history.invalidate();
+            None
+        };
         if let Some(gbuf) = screen.gbuffer.as_ref().filter(|_| wants_targets) {
-            let mut p = pass_gbuffer(
-                cmd,
-                &mut self.meter,
-                "Solid surfaces",
-                [
-                    &screen.opaque.view,
-                    &gbuf.motion_view,
-                    &gbuf.normal_view,
-                    &gbuf.albedo_view,
-                ],
-                &screen.opaque.z,
-            );
-            p.set_bind_group(0, lit, &[]);
-            actors.opaque_gbuffer(&mut p);
-            p.set_bind_group(0, lit, &[]);
-            p.set_pipeline(&look.printed_gbuf);
-            ground.draw(&mut p, &printed);
-            p.set_pipeline(&look.ground_gbuf);
-            ground.draw(&mut p, &plain);
-            self.bodies.opaque_gbuffer(&mut p, &look.bodies, &air);
-            self.planet.land_gbuffer(&mut p, &look.globe);
-            p.set_pipeline(&look.sky_gbuf);
-            p.set_bind_group(1, &screen.billowed, &[]);
-            p.draw(0..3, 0..1);
+            let gbuf_views = [
+                &screen.opaque.view,
+                &gbuf.motion_view,
+                &gbuf.normal_view,
+                &gbuf.albedo_view,
+            ];
+            {
+                let mut p = pass_gbuffer(
+                    cmd,
+                    &mut self.meter,
+                    "Solid surfaces",
+                    gbuf_views,
+                    &screen.opaque.z,
+                    true,
+                );
+                p.set_bind_group(0, lit, &[]);
+                actors.opaque_gbuffer(&mut p);
+                p.set_bind_group(0, lit, &[]);
+                p.set_pipeline(&look.printed_gbuf);
+                ground.draw(&mut p, &printed);
+                p.set_pipeline(&look.ground_gbuf);
+                ground.draw(&mut p, &plain);
+                self.bodies.opaque_gbuffer(&mut p, &look.bodies, &air);
+                self.planet.land_gbuffer(&mut p, &look.globe);
+                if cloud_step.is_none() {
+                    p.set_pipeline(&look.sky_gbuf);
+                    p.set_bind_group(1, &screen.billowed, &[]);
+                    p.draw(0..3, 0..1);
+                }
+            }
+            if let Some(step) = cloud_step {
+                self.cloud_reproj.record(
+                    cmd,
+                    &mut self.meter,
+                    deck::reproject::Draw {
+                        targets: &screen.cloud_targets,
+                        billows_tex: &screen.billows_tex,
+                        billows_view: &screen.billows,
+                        plain_light,
+                        cloud_cells: &self.cloud_cells,
+                        march_pipeline: &look.clouds_march,
+                        full_pipeline: &look.clouds_full,
+                        msaa_depth: false,
+                        use_history: step.use_history,
+                    },
+                );
+                let mut p = pass_gbuffer(
+                    cmd,
+                    &mut self.meter,
+                    "Sky",
+                    gbuf_views,
+                    &screen.opaque.z,
+                    false,
+                );
+                p.set_bind_group(0, lit, &[]);
+                p.set_bind_group(1, &screen.billowed, &[]);
+                p.set_pipeline(&look.sky_gbuf);
+                p.draw(0..3, 0..1);
+            }
         } else {
             {
                 let mut p = pass(
@@ -1426,8 +1535,39 @@ impl Renderer {
                 ground.draw(&mut p, &plain);
                 self.bodies.opaque(&mut p, &look.bodies, &air);
                 self.planet.land(&mut p, &look.globe);
-                p.set_pipeline(&look.sky);
+                if cloud_step.is_none() {
+                    p.set_pipeline(&look.sky);
+                    p.set_bind_group(1, &screen.billowed, &[]);
+                    p.draw(0..3, 0..1);
+                }
+            }
+            if let Some(step) = cloud_step {
+                self.cloud_reproj.record(
+                    cmd,
+                    &mut self.meter,
+                    deck::reproject::Draw {
+                        targets: &screen.cloud_targets,
+                        billows_tex: &screen.billows_tex,
+                        billows_view: &screen.billows,
+                        plain_light,
+                        cloud_cells: &self.cloud_cells,
+                        march_pipeline: &look.clouds_march,
+                        full_pipeline: &look.clouds_full,
+                        msaa_depth: true,
+                        use_history: step.use_history,
+                    },
+                );
+                let mut p = pass(
+                    cmd,
+                    &mut self.meter,
+                    "Sky",
+                    Some(&screen.covered.color),
+                    Some(&screen.covered.depth),
+                    false,
+                );
+                p.set_bind_group(0, lit, &[]);
                 p.set_bind_group(1, &screen.billowed, &[]);
+                p.set_pipeline(&look.sky);
                 p.draw(0..3, 0..1);
             }
             let shelter = self
@@ -1553,7 +1693,7 @@ impl Renderer {
             seen(&mut p);
             self.planet.over(&mut p, &look.globe);
             // Somebody up there has them before the land, and whoever sees rain far away.
-            if billows.is_some_and(|deck| eye.local[1] > deck.lowest() - deck::NEAR) {
+            if cloud_over_land {
                 drop(p);
                 p = pass(
                     cmd,
@@ -1565,7 +1705,7 @@ impl Renderer {
                 );
                 p.set_bind_group(0, plain_light, &[]);
                 p.set_bind_group(1, &screen.billowed, &[]);
-                p.set_bind_group(3, &self.cloud_cells, &[]);
+                p.set_bind_group(2, &screen.cloud_land, &[]);
                 p.set_pipeline(&look.clouds_over);
                 p.draw(0..3, 0..1);
                 drop(p);
