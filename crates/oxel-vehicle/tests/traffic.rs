@@ -239,6 +239,7 @@ fn powered_snow_turn() {
 
 #[derive(Default)]
 struct Count {
+    batches: usize,
     reads: std::cell::Cell<usize>,
     tracks: usize,
     samples: std::cell::Cell<usize>,
@@ -253,9 +254,19 @@ impl Ground for Count {
     }
 }
 impl Road for Count {
-    fn coarse(&self, _: f64, _: f64, _: f64, _: f64) -> (Surface, Option<Bed>, f64) {
+    fn coarse(&self, _: f64, _: f64, _: f64, _: f64) -> (Surface, Option<Bed>, f64, f64) {
         self.reads.set(self.reads.get() + 1);
-        (self.surface, None, self.surface.height)
+        (self.surface, None, self.surface.height, 0.)
+    }
+    fn tracks(&mut self, prints: &mut dyn Iterator<Item = (oxel_systems::ground::Contact, bool)>) {
+        self.batches += 1;
+        for (c, soft) in prints {
+            if soft {
+                self.track(c);
+            } else {
+                self.pavement(c);
+            }
+        }
     }
     fn track(&mut self, c: oxel_systems::ground::Contact) {
         self.tracks += 1;
@@ -264,6 +275,29 @@ impl Road for Count {
             *a += b;
         }
     }
+}
+
+#[test]
+fn braking_does_not_split_a_pressure_step() {
+    let mut road = Count::default();
+    road.surface.material = 1;
+    let mut lot = oxel_vehicle::traffic::Lot::default();
+    for brake in [false, true, false] {
+        let v = Vehicle::new(fleet::sixwheeler());
+        lot.add(
+            v,
+            Controls {
+                brake,
+                ..Default::default()
+            },
+            Detail::Far,
+        );
+    }
+    lot.step(1. / 60., &mut road);
+    assert_eq!((road.batches, road.tracks), (1, 18));
+    let mut v = Vehicle::new(fleet::sixwheeler());
+    v.step_at(Detail::Far, 1. / 60., Controls::default(), &mut road);
+    assert_eq!((road.batches, road.tracks), (2, 24));
 }
 
 #[test]

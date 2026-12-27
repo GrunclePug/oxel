@@ -131,18 +131,19 @@ impl Marks {
     fn target_sinkage(
         &self,
         layer: &Layer,
-        c: &Contact,
+        target: Option<f64>,
+        width: f64,
         pressure: f64,
         soil: &oxel_soil::SoilParams,
     ) -> Option<f64> {
-        c.target_sinkage.or_else(|| {
-            let share = self.squeezes(layer, c.width);
+        target.or_else(|| {
+            let share = self.squeezes(layer, width);
             (share < 1.).then(|| {
                 let fresh = Layer {
                     passes: 0.,
                     ..*layer
                 };
-                fresh.strength_with(share * pressure, c.width, soil).sinkage
+                fresh.strength_with(share * pressure, width, soil).sinkage
             })
         })
     }
@@ -338,6 +339,7 @@ pub struct Coupling {
     pub(crate) guest: Option<Key>,
     /// Mechanical time elapsed within one finite-volume tick, in seconds.
     pub elapsed: f64,
+    batch: coarse::Batch,
     footprint: Vec<Bearing>,
     /// How finely the ground under the latest footprint is split.
     grid: Split,
@@ -376,6 +378,7 @@ impl Coupling {
             pressure: Default::default(),
             hull: 0,
             elapsed: 0.,
+            batch: Default::default(),
             footprint: Vec::with_capacity(32),
             grid: Split(0),
             reached: Vec::new(),
@@ -1844,18 +1847,41 @@ impl Road for Coupling {
         z: f64,
         pressure: f64,
         width: f64,
-    ) -> (ground::Surface, Option<rig::rigid::bed::Bed>, f64) {
+    ) -> (ground::Surface, Option<rig::rigid::bed::Bed>, f64, f64) {
         let point = self.origin.translated([x, 0., z]);
-        let (s, height) = self
-            .map
-            .coarse(point, |c| self.loaded_cell(c, pressure, width));
-        (Self::surface(s), self.wheel_bed(s, width), height)
+        let soil = &self.soil;
+        // Adjacent columns under the same snowpack have the same
+        // pressure integral. Reuse it only within this axle reading.
+        let mut previous = None;
+        let (s, height, work) = self.map.coarse(point, |c| {
+            if c.env.snow_depth > 0.004 {
+                let snow = c
+                    .env
+                    .snow_with(self.map.now, &soil.snow_age, &soil.snow_bonds);
+                let [sink, work] = match previous {
+                    Some((pack, result)) if pack == snow => result,
+                    _ => {
+                        let result =
+                            snow.gives_with(pressure, width, &soil.snow_press, &soil.snow_bonds);
+                        previous = Some((snow, result));
+                        result
+                    }
+                };
+                [c.env.water.bed - sink, work]
+            } else {
+                [self.loaded_cell(c, pressure, width), 0.]
+            }
+        });
+        (Self::surface(s), self.wheel_bed(s, width), height, work)
     }
     fn pavement(&mut self, c: Contact) {
         self.count_contact(&c, Some(false));
     }
     fn track(&mut self, c: Contact) {
         self.leave_track(c);
+    }
+    fn tracks(&mut self, prints: &mut dyn Iterator<Item = (Contact, bool)>) {
+        self.leave_tracks(prints);
     }
     fn roll(&mut self, c: Contact, wheel: Rolling, tread: Option<&Tread>) {
         if !sound(&c) {
@@ -1972,7 +1998,13 @@ impl Road for Coupling {
                     exposure,
                     dt: c.dt,
                     impulse: tangent.map(|v| v * w * thin),
-                    target_sinkage: marks.target_sinkage(&s.layer, &c, pressure, &soil_params),
+                    target_sinkage: marks.target_sinkage(
+                        &s.layer,
+                        c.target_sinkage,
+                        c.width,
+                        pressure,
+                        &soil_params,
+                    ),
                 };
                 let rut = s.layer.press_covered_with(
                     load,

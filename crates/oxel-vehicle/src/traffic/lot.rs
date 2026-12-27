@@ -110,11 +110,28 @@ impl Lot {
         road.traffic(active, |r, e| {
             e.decision = e.vehicle.prepare(e.detail, dt, e.controls, r);
         });
-        for e in active {
-            let result = std::mem::replace(&mut e.decision, Err(e.controls));
-            e.vehicle.finish(dt, result, road);
-            if e.controls.brake && e.controls.throttle == 0. {
-                e.parking.settle(&mut e.vehicle, road, dt);
+        // A full step reads all preceding tracks. A vehicle settling
+        // into a parking place needs its group's final support.
+        let batch = |e: &Entry| e.decision.is_ok();
+        for group in active.chunk_by_mut(|a, b| batch(a) && batch(b)) {
+            if batch(&group[0]) {
+                road.tracks(&mut group.iter().flat_map(|e| {
+                    let reaction = e
+                        .decision
+                        .as_ref()
+                        .expect("only distant contacts are grouped");
+                    e.vehicle.contacts(dt, reaction)
+                }));
+            } else {
+                for e in &mut *group {
+                    let result = std::mem::replace(&mut e.decision, Err(e.controls));
+                    e.vehicle.finish(dt, result, road);
+                }
+            }
+            for e in group {
+                if e.controls.brake && e.controls.throttle == 0. {
+                    e.parking.settle(&mut e.vehicle, road, dt);
+                }
             }
         }
         for i in (0..moved).rev() {

@@ -2,7 +2,59 @@
 //! No soil or snow leaves that cell. A near wheel can resolve the two
 //! shoulders of a rut and the loose matter that flies over them.
 use super::{CELL, Contact, Coupling, Load, Press, sound};
-use crate::archive::Track;
+use crate::{archive::Track, atlas::Key};
+
+/// One pressure solve per coarse cell. Keep both footprint and swept area:
+/// two wheels sharing a cell do not get a second interval of settlement.
+#[derive(Default)]
+pub(super) struct Batch {
+    index: crate::atlas::KeyMap<usize>,
+    cells: Vec<Print>,
+}
+
+struct Print {
+    first: Patch,
+    others: Vec<Patch>,
+    level: usize,
+    change: Track,
+    wet: u64,
+}
+
+#[derive(Clone, Copy)]
+struct Patch {
+    at: Key,
+    load: Load,
+    coverage: f64,
+}
+
+impl Patch {
+    /// All of the force still bears when several patches cover more
+    /// than a cell. Clip only area, retaining the integrated pressure.
+    fn effective(self) -> (Load, f64) {
+        let mut load = self.load;
+        load.pressure *= self.coverage.max(1.);
+        (load, self.coverage.min(1.))
+    }
+
+    fn include<T>(group: &mut Option<(T, Self)>, bed: T, other: Self) {
+        let Some((_, current)) = group else {
+            *group = Some((bed, other));
+            return;
+        };
+        current.coverage += other.coverage;
+        let share = other.coverage / current.coverage;
+        let c = &mut current.load;
+        let b = other.load;
+        c.exposure += b.exposure;
+        c.pressure += (b.pressure - c.pressure) * share;
+        c.width += (b.width - c.width) * share;
+        c.length += (b.length - c.length) * share;
+        c.target_sinkage = match (c.target_sinkage, b.target_sinkage) {
+            (Some(a), Some(b)) => Some(a + (b - a) * share),
+            _ => None,
+        };
+    }
+}
 
 impl Coupling {
     /// A far request may find water or a drop after the scene planned
@@ -33,61 +85,142 @@ impl Coupling {
         self.wet_near = self.wet_around(tile(self.origin.translated(vehicle.position).cell));
     }
 
-    pub(super) fn leave_track(&mut self, c: Contact) {
+    fn print(&self, c: Contact) -> Option<Print> {
         if !sound(&c) || c.width <= 0. || c.length <= 0. || !c.hub_speed.is_finite() {
-            return;
+            return None;
         }
-        let key = self.origin.translated(c.point).cell;
-        let (cell, level) = match self.map.index(key) {
-            Some((t, i)) if self.map.patches[t].active => {
-                let t = &self.map.patches[t];
-                (t.data[i], t.level.max(Track::LEVEL))
-            }
-            _ => (self.map.full(key), Track::LEVEL),
-        };
-        self.count_contact(&c, Some(cell.env.water.depth > 0.));
+        let at = self.origin.translated(c.point).cell;
+        let level = self.map.index(at).map_or(Track::LEVEL, |(t, _)| {
+            self.map.patches[t].level.max(Track::LEVEL)
+        });
         let area = (CELL * (1 << level) as f64).powi(2);
-        let covered = (c.width * c.length / area).min(1.);
-        let passes = c.hub_speed.abs() * c.dt / c.length;
-        let pressure = c.normal_load / (c.width * c.length);
+        let footprint = c.width * c.length;
+        Some(Print {
+            level,
+            first: Patch {
+                at,
+                coverage: footprint / area,
+                load: Load {
+                    pressure: c.normal_load / footprint,
+                    width: c.width,
+                    length: c.length,
+                    exposure: c.width * c.hub_speed.abs() * c.dt / area,
+                    target_sinkage: c.target_sinkage,
+                    dt: c.dt,
+                    ..Default::default()
+                },
+            },
+            others: Vec::new(),
+            change: Track::default(),
+            wet: 0,
+        })
+    }
+
+    pub(super) fn leave_track(&mut self, c: Contact) {
+        let Some(mut print) = self.print(c) else {
+            return;
+        };
+        self.press_cell(&mut print);
+        self.count_contact(&c, Some(print.wet != 0));
+        self.publish(&print);
+    }
+
+    pub(super) fn leave_tracks(&mut self, prints: &mut dyn Iterator<Item = (Contact, bool)>) {
+        let mut batch = std::mem::take(&mut self.batch);
+        batch.index.clear();
+        batch.cells.clear();
+        for (c, soft) in prints {
+            if !soft {
+                self.count_contact(&c, Some(false));
+                continue;
+            }
+            let Some(p) = self.print(c) else { continue };
+            self.count_contact(&c, Some(false));
+            let key = p.first.at.map(|x| (x >> p.level) << p.level);
+            let i = *batch.index.entry(key).or_insert(batch.cells.len());
+            if i == batch.cells.len() {
+                batch.cells.push(p);
+            } else {
+                batch.cells[i].others.push(p.first);
+            }
+        }
+        // Read the starting bed in parallel. The hash table is only
+        // an index. Publish in first-wheel order even with many workers.
+        crate::workers::each(
+            &mut batch.cells,
+            oxel_vehicle::build::MOST_WHEELS,
+            |_, p| self.press_cell(p),
+        );
+        for p in &batch.cells {
+            self.trace.wet_contacts += p.wet;
+            self.publish(p);
+        }
+        self.batch = batch;
+    }
+
+    fn press_cell(&self, print: &mut Print) {
+        // At a snow edge one coarse cell can receive both kinds of
+        // load. Take each law once and publish the two changes together.
+        let mut snow = None;
+        let mut soil = None;
         let time = self.map.now + self.elapsed;
+        for p in std::iter::once(&print.first).chain(&print.others) {
+            let cell = match self.map.index(p.at) {
+                Some((t, i)) if self.map.patches[t].active => self.map.patches[t].data[i],
+                _ => self.map.full(p.at),
+            };
+            if cell.env.water.depth > 0. && p.load.target_sinkage.is_some() {
+                print.wet += 1;
+            }
+            if cell.env.snow_depth > 0.004 {
+                let pack = cell
+                    .env
+                    .snow_with(time, &self.soil.snow_age, &self.soil.snow_bonds);
+                Patch::include(&mut snow, pack, *p);
+            } else if cell.asphalt <= 0.5 && cell.layer.depth() > 0. {
+                Patch::include(&mut soil, cell.layer, *p);
+            }
+        }
         let mut change = Track {
             time,
             ..Default::default()
         };
-        if cell.env.snow_depth > 0.004 {
+        if let Some((mut pack, p)) = snow {
+            let (load, covered) = p.effective();
             let load = Press {
-                pascals: pressure,
+                pascals: load.pressure,
                 covered,
-                width: c.width,
-                passes,
-                dt: c.dt,
+                width: load.width,
+                passes: load.exposure / covered,
+                dt: load.dt,
             };
-            let soil = &self.soil;
-            change.snow = cell
-                .env
-                .snow_with(time, &soil.snow_age, &soil.snow_bonds)
-                .press_with(load, &soil.snow_press, &soil.snow_bonds);
-        } else if cell.asphalt <= 0.5 && cell.layer.depth() > 0. {
+            change.snow = pack.press_with(load, &self.soil.snow_press, &self.soil.snow_bonds);
+        }
+        if let Some((mut layer, p)) = soil {
+            let area = (CELL * (1 << print.level) as f64).powi(2);
+            let (mut load, covered) = p.effective();
             // Resolve a patch of the bed at tyre pressure, then retain only
             // the change of the cell mean. Spoil settles inside this cell.
-            let mut layer = cell.layer;
-            let load = Load {
-                pressure,
-                width: c.width,
-                length: c.length,
-                exposure: passes * covered,
-                target_sinkage: self.marks.target_sinkage(&layer, &c, pressure, &self.soil),
-                dt: c.dt,
-                ..Default::default()
-            };
+            let before = layer.compaction;
+            load.target_sinkage = self.marks.target_sinkage(
+                &layer,
+                load.target_sinkage,
+                load.width,
+                load.pressure,
+                &self.soil,
+            );
             let rut = layer.press_covered_with(load, area, 0., covered, &self.soil);
             change.passes = load.exposure;
             change.rut = rut.depth;
-            change.packing = (layer.compaction - cell.layer.compaction).max(0.);
+            change.packing = (layer.compaction - before).max(0.);
         }
+        print.change = change;
+    }
+
+    fn publish(&mut self, print: &Print) {
+        let change = print.change;
         if change.passes > 0. || change.rut > 0. || change.snow > 0. {
-            self.map.track(key, change);
+            self.map.track(print.first.at, change);
         }
     }
 }
@@ -217,6 +350,96 @@ mod tests {
     }
 
     #[test]
+    fn traffic_sums_the_load_and_swept_area_once_per_cell() {
+        let mut d = Domain::new_empty(crate::TestBed {
+            material: crate::Material::Gravel,
+            depth: 0.5,
+            ..Default::default()
+        });
+        let b = &mut d.bed;
+        let p = Location::at_cell(-1604, 3200).translated([CELL / 2., 0., CELL / 2.]);
+        let first = wheel(p.relative_to(b.origin));
+        let mut second = wheel(p.translated([crate::CELL, 0., 0.]).relative_to(b.origin));
+        second.hub_speed = -3.;
+        second.normal_load *= 2.;
+        let next = p.translated([4. * crate::CELL, 0., 0.]);
+        let third = wheel(next.relative_to(b.origin));
+        // Six footprints cover more than one cell. Clipping coverage
+        // must still retain all six passages, including reverse travel.
+        let pair = [(first, true), (second, true)];
+        let mut prints = pair.into_iter().cycle().take(6).chain([(third, true)]);
+        b.tracks(&mut prints);
+        assert_eq!(b.batch.cells.len(), 2);
+        assert_eq!(b.trace.dry_contacts, 7);
+        assert_eq!(b.trace.ground_impulse_ns, first.impulse.map(|j| 7. * j));
+        let mut combined = None;
+        let group = &b.batch.cells[0];
+        for p in std::iter::once(&group.first).chain(&group.others) {
+            Patch::include(&mut combined, (), *p);
+        }
+        let (_, load) = combined.expect("a pair of tyres");
+        let (load, covered) = load.effective();
+        assert_eq!(covered, 1.);
+        assert!((load.pressure * covered * (4. * CELL).powi(2) - 54_000.).abs() < 1e-8);
+        let unit = first.width * first.dt / (4. * crate::CELL).powi(2);
+        assert!((b.map.full(p.cell).layer.passes - 27. * unit).abs() < 1e-12);
+        assert!((b.map.full(next.cell).layer.passes - 6. * unit).abs() < 1e-12);
+    }
+
+    #[test]
+    fn one_cell_at_a_snow_edge_keeps_both_reactions_in_either_order() {
+        let run = |reverse| {
+            let mut d = Domain::new_empty(|[x, _]: [f64; 2]| Column {
+                soil: [0.5, 0., 0., 0.],
+                snow_depth: if x < 3202. * CELL { 0.12 } else { 0. },
+                steepest: 0.,
+                ..Default::default()
+            });
+            let b = &mut d.bed;
+            let a = Location::at_cell(3200, 3200).translated([CELL / 2., 0., CELL / 2.]);
+            let c = a.translated([3. * CELL, 0., 0.]);
+            let mut pair = [a, c].map(|p| (wheel(p.relative_to(b.origin)), true));
+            if reverse {
+                pair.reverse();
+            }
+            b.tracks(&mut pair.into_iter());
+            assert_eq!(b.batch.cells.len(), 1);
+            let snow = b.map.full(a.cell).env.snow_pressed_m;
+            let passes = b.map.full(c.cell).layer.passes;
+            assert!(snow > 0. && passes > 0.);
+            [snow, passes]
+        };
+        assert_eq!(run(false), run(true));
+    }
+
+    #[test]
+    fn repeated_ground_obeys_live_snow_parameters_and_edits() {
+        let mut d = Domain::new_empty(crate::TestBed {
+            material: crate::Material::Snow,
+            depth: 0.12,
+            snow_density: 260.,
+            ..Default::default()
+        });
+        let p = Location::at_cell(3205, 3205).translated([CELL / 2., 0., CELL / 2.]);
+        let at = p.relative_to(d.bed.origin);
+        let [x, _, z] = at;
+        let c = wheel(at);
+        let read = |b: &Coupling| {
+            let (s, _, height, work) = b.coarse(x, z, c.pressure, c.width);
+            assert!((height - b.loaded(x, z, c.pressure, c.width)).abs() < 1e-10);
+            assert!((work - b.loading(x, z, c.pressure, c.width)).abs() < 1e-8);
+            [s.height, work]
+        };
+        let initial = read(&d.bed);
+        let mut soil = d.soil_params();
+        soil.snow_press.packs_pa = 150e3;
+        d.set_soil_params(soil);
+        assert_ne!(initial[1], read(&d.bed)[1]);
+        d.bed.track(c);
+        assert!(read(&d.bed)[0] < initial[0]);
+    }
+
+    #[test]
     fn tracks_survive_the_return_to_full_ground_without_moving_stocks() {
         for snow_depth in [0., 0.3] {
             let mut w = Domain::new_empty(move |_: [f64; 2]| Column {
@@ -238,10 +461,11 @@ mod tests {
             let before = b.map.full(p.cell);
             let count = b.map.patches.len();
             let [x, _, z] = contact.point;
-            let (s, bed, loaded) = b.coarse(x, z, contact.pressure, contact.width);
+            let (s, bed, loaded, work) = b.coarse(x, z, contact.pressure, contact.width);
             assert_eq!(s, b.sample(x, z));
             assert_eq!(bed, b.bed(x, z, contact.width));
             assert_eq!(loaded, b.loaded(x, z, contact.pressure, contact.width));
+            assert_eq!(work, b.loading(x, z, contact.pressure, contact.width));
             assert_eq!(bed.is_none(), snow_depth > 0.);
             assert_eq!(loaded < s.height, snow_depth > 0.);
             b.track(contact);
@@ -328,7 +552,7 @@ mod tests {
         let i = b.map.ensure(tile(p.cell), 3);
         let count = b.map.patches.len();
         let c = wheel(at);
-        let (s, bed, _) = b.coarse(at[0], at[2], c.pressure, c.width);
+        let (s, bed, _, _) = b.coarse(at[0], at[2], c.pressure, c.width);
         assert!(bed.is_some());
         assert!((s.normal[0] / s.normal[1] + 0.1).abs() < 1e-12);
         assert!((s.normal[2] / s.normal[1] - 0.05).abs() < 1e-12);

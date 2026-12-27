@@ -255,7 +255,7 @@ impl Vehicle {
             let arm = mount.at[2];
             let [x, y, z] = add(self.position, scale(forward, arm));
             let pressure = tyre.pressing(gravity);
-            let (s, soil, loaded) = road.coarse(x, z, pressure, tyre.width);
+            let (s, soil, loaded, work) = road.coarse(x, z, pressure, tyre.width);
             let gap = y - height - loaded;
             let droop = mount.spring.longest - mount.spring.stands + mount.squeezed();
             let bump = mount.spring.stands - mount.spring.shortest + tyre.radius - tyre.core;
@@ -305,7 +305,7 @@ impl Vehicle {
                 target = Some((depth * (2. * bed.rut + depth)).sqrt());
                 sink = depth;
             } else if s.snow_depth > 0. {
-                rolling += (road.loading(x, z, pressure, tyre.width) * tyre.width / load).min(1.);
+                rolling += (work * tyre.width / load).min(1.);
             } else if s.material != 0
                 && let Some(plate) = road.strength(x, z, pressure, tyre.width)
             {
@@ -551,17 +551,20 @@ impl Vehicle {
         }
     }
     pub(crate) fn stamp(&self, road: &mut impl Road, h: f64, reaction: Reaction) {
-        let Reaction {
-            per_newton,
-            targets,
-        } = reaction;
-        for (i, w) in self.wheels.iter().enumerate() {
+        road.tracks(&mut self.contacts(h, &reaction));
+    }
+    pub(crate) fn contacts<'a>(
+        &'a self,
+        h: f64,
+        reaction: &'a Reaction,
+    ) -> impl Iterator<Item = (Contact, bool)> + 'a {
+        self.wheels.iter().enumerate().map(move |(i, w)| {
             let contact = Contact {
                 wheel: Some(self.first + i),
                 point: w.point,
                 normal: w.normal,
                 forward: w.patches[0].forward,
-                impulse: scale(per_newton, w.normal_load),
+                impulse: scale(reaction.per_newton, w.normal_load),
                 normal_load: w.normal_load,
                 pressure: w.pressure,
                 length: w.length,
@@ -570,17 +573,13 @@ impl Vehicle {
                 lateral_speed: w.patch_speed.lateral,
                 hub_speed: w.patch_speed.hub,
                 sinkage: w.sinkage,
-                target_sinkage: targets[i],
+                target_sinkage: reaction.targets[i],
                 work: h * (w.tractive_force * w.patch_speed.slip).abs(),
                 dt: h,
                 ..Default::default()
             };
-            if w.material != 0 || w.sinkage > 0. {
-                road.track(contact);
-            } else {
-                road.pavement(contact);
-            }
-        }
+            (contact, w.material != 0 || w.sinkage > 0.)
+        })
     }
 }
 

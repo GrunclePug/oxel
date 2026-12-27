@@ -2032,12 +2032,39 @@ impl Atlas {
     pub(crate) fn coarse(
         &self,
         p: Location,
-        loaded: impl Fn(&GroundCell) -> f64,
-    ) -> (TerrainSample, f64) {
-        let read = |v: [&GroundCell; 4], [x, z]: [f64; 2], pitch: f64| {
+        mut loaded: impl FnMut(&GroundCell) -> [f64; 2],
+    ) -> (TerrainSample, f64, f64) {
+        // A known, unedited plane needs no interpolation. Never infer
+        // this from a few equal samples. The generator must promise it,
+        // and all four corners must still see the same tile history.
+        if let Some(base) = self.site.repeated()
+            && self.weather.is_none()
+            && base.env.water.depth == 0.
+        {
+            let first = lower(p).cell;
+            let id = tile(first);
+            if id == tile(add(first, 1, 1))
+                && !self.ids.contains_key(&id)
+                && self.archived(id).is_none()
+            {
+                let mut cell = *base;
+                if cell.env.snow_swe > 0. {
+                    self.climate.interval(id).advance(&mut cell);
+                }
+                let [height, work] = loaded(&cell);
+                return (cell.surface(), height, work);
+            }
+        }
+        let mut read = |v: [&GroundCell; 4], [x, z]: [f64; 2], pitch: f64| {
             let weights = [(1. - x) * (1. - z), x * (1. - z), (1. - x) * z, x * z];
-            let height = v.into_iter().zip(weights).map(|(s, w)| loaded(s) * w).sum();
-            (Self::blend(p, v, [0.; 4], [x, z], pitch), height)
+            let mut height = 0.;
+            let mut work = 0.;
+            for (s, w) in v.into_iter().zip(weights) {
+                let [h, j] = loaded(s);
+                height += h * w;
+                work += j * w;
+            }
+            (Self::blend(p, v, [0.; 4], [x, z], pitch), height, work)
         };
         if let Some((t, _)) = self.index(p.cell) {
             let t = &self.patches[t];

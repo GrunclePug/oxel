@@ -51,18 +51,26 @@ pub trait Road: Ground {
     fn support(&mut self, _vehicle: &Vehicle) {}
 
     /// One reading of the coarse cell, its plate law and the height under
-    /// pressure. Uniform test roads need no second representation.
+    /// pressure, with snow compaction work per unit area in J/m².
+    /// Uniform test roads need no second representation.
     fn coarse(
         &self,
         x: f64,
         z: f64,
         pressure: f64,
         width: f64,
-    ) -> (Surface, Option<bed::Bed>, f64) {
+    ) -> (Surface, Option<bed::Bed>, f64, f64) {
+        let s = self.sample(x, z);
+        let work = if s.snow_depth > 0. {
+            self.loading(x, z, pressure, width)
+        } else {
+            0.
+        };
         (
-            self.sample(x, z),
+            s,
             self.bed(x, z, width),
             self.loaded(x, z, pressure, width),
+            work,
         )
     }
     /// The bearing of a distant wheel on hard pavement, without edits.
@@ -72,6 +80,18 @@ pub trait Road: Ground {
     /// Pressure and work left by a distant wheel without a tread raster.
     fn track(&mut self, contact: Contact) {
         self.apply(contact);
+    }
+
+    /// A run of distant vehicles on the same starting bed, in vehicle
+    /// and wheel order. The flag says whether the tyre can leave a track.
+    fn tracks(&mut self, prints: &mut dyn Iterator<Item = (Contact, bool)>) {
+        for (contact, soft) in prints {
+            if soft {
+                self.track(contact);
+            } else {
+                self.pavement(contact);
+            }
+        }
     }
 
     /// Last completed revision. A road without change tracking samples the supports.
@@ -254,7 +274,7 @@ impl Road for Lent<'_> {
         z: f64,
         pressure: f64,
         width: f64,
-    ) -> (Surface, Option<bed::Bed>, f64) {
+    ) -> (Surface, Option<bed::Bed>, f64, f64) {
         self.0.coarse(x, z, pressure, width)
     }
     fn pavement(&mut self, contact: Contact) {
@@ -262,6 +282,9 @@ impl Road for Lent<'_> {
     }
     fn track(&mut self, contact: Contact) {
         self.0.track(contact);
+    }
+    fn tracks(&mut self, prints: &mut dyn Iterator<Item = (Contact, bool)>) {
+        self.0.tracks(prints);
     }
 
     fn revision(&self) -> u64 {

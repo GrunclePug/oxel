@@ -44,7 +44,8 @@ assert!(v.velocity[2] > 5.);
 Pass a requested `Detail` to `Vehicle::step_at` and read `Vehicle::detail()` for
 the solver that actually ran. The far solver samples the middle of each
 axle, shares the engine, gearbox and tyres with the full solver, and leaves
-one pressure reading per wheel. It keeps the dirt already on each tread.
+one reaction per wheel. It keeps the weight and distribution of dirt
+already on the body and treads.
 It cannot resolve a rut under just one wheel or throw loose soil. Water,
 flight, a rider, a handbrake slide or a push can require full contact.
 Keep driven vehicles close to a player in full detail. `traffic::Traffic`
@@ -52,7 +53,9 @@ chooses among the others by distance, closing speed and scene budget.
 
 For groups that share a patch, `traffic::Lot` advances the awake vehicles
 over the elapsed time. A road can distribute the axle calculations among
-its workers. The group applies their reactions in a fixed order afterwards.
+its workers. Ground combines the footprints in each coarse cell, solves
+for snow and exposed soil, then writes in first-wheel order. A full
+vehicle sees the tracks of every vehicle before it.
 Use `drive` when an order changes and `wake` before a push or a load change.
 Call `disturbed` if the ground or gravity changes under the group. Otherwise
 an entirely parked group needs no visits to vehicles or ground.
@@ -68,10 +71,13 @@ For the 60-second comparison, run the following on a CPU.
 
 ```sh
 cargo test --profile play -p oxel-vehicle --test traffic compare_detail -- --ignored --nocapture
+cargo test --profile play -p oxel-vehicle --test traffic powered_snow_turn -- --ignored --nocapture
 ```
 
 This compares travel, final speed, total turn and bogging on uniform fresh
-columns, including five changes of detail. Run the two timing tests alone
+columns, including five changes of detail. The second run starts the sedan
+from rest under power with two different snow packing pressures.
+Run the two timing tests alone
 on an idle machine. The first counts road calls on a uniform surface. The
 second includes reading and changing the actual ground.
 
