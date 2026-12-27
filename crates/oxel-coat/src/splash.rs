@@ -319,13 +319,11 @@ fn splat(
                     }
                 }
             }
-            (weight_sum > 0.).then(|| {
-                (
-                    spot,
-                    spot_area * (cov_sum / sub_total),
-                    spot_area * (weight_sum / sub_total),
-                )
-            })
+            (weight_sum > 0.).then_some((
+                spot,
+                spot_area * (cov_sum / sub_total),
+                spot_area * (weight_sum / sub_total),
+            ))
         })
         .collect();
     if patch.is_empty() {
