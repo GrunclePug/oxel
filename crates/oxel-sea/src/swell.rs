@@ -17,6 +17,7 @@
 //!
 //! The height counts over the water that lies there otherwise. These waves are low:
 //! they do not break or run up a shore, which is up to the cells of the ground.
+pub mod transfer;
 pub use oxel_systems::ground::{Gift, Pair, Wave, Waves};
 use oxel_systems::{CELL, GRAVITY as G, Location};
 use rayon::prelude::*;

@@ -29,6 +29,7 @@
 //! The domain hands out plain references to its ground and its pickup, so it
 //! keeps both at hand. For its ticks they change places with stand-ins that
 //! lie in the ports.
+mod relay;
 use crate::{
     CELL, Location,
     atlas::tile,
@@ -552,6 +553,7 @@ impl Tick {
                         map, foam, swell, ..
                     } = &mut io.write(&ground).0;
                     let dt = io.read(&orders).dt;
+                    relay::relay(map, swell);
                     // They look at thousands of places a second and need no slopes.
                     let water = |at: Location| {
                         let e = map.full(at.cell).env;
