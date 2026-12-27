@@ -10,7 +10,7 @@ use crate::{
     stage::{Picture, Stage, begin},
     tuning::Habits,
 };
-use anyhow::{Context, Result};
+use anyhow::Result;
 use oxel_ground::systems::{
     clock::Live,
     cores,
@@ -291,25 +291,15 @@ impl Session {
         // The driver wakes up to the end, also when there is no window.
         let instance = instance.take().unwrap_or_else(|panic| resume_unwind(panic));
         let window = Arc::new(window?);
-        let size = window.inner_size();
         let surface = instance.create_surface(window.clone())?;
         let gpu = crate::memory::open(&instance, Some(&surface))?;
-        let mut config = surface
-            .get_default_config(&gpu.adapter, size.width.max(1), size.height.max(1))
-            .context("no suitable window format")?;
-        let caps = surface.get_capabilities(&gpu.adapter);
-        if let Some(format) = caps.formats.into_iter().find(|f| {
-            matches!(
-                f,
-                wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm
-            )
-        }) {
-            config.format = format;
-        }
-        config.present_mode = wgpu::PresentMode::Fifo;
-        config.desired_maximum_frame_latency = 2;
-        let format = config.format;
-        let mut screen = Screen::new(window.clone(), &instance, &gpu.device, surface, config);
+        let (mut screen, format) = Screen::linear(
+            window.clone(),
+            &instance,
+            &gpu.adapter,
+            &gpu.device,
+            surface,
+        )?;
         let display = Display::new(&gpu, format);
         let input = egui_winit::State::new(
             display.ctx.clone(),

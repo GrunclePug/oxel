@@ -66,10 +66,10 @@ impl Drive {
         Self { world, camera }
     }
 
-    fn step(&mut self, controls: Controls) -> (Tick<1>, Mix) {
-        self.world.step(TICK_DT, controls);
+    fn step(&mut self, controls: Controls, dt: f64) -> (Tick<1>, Mix) {
+        self.world.step(dt, controls);
         let pose = self.world.pose();
-        self.camera.follow(pose, TICK_DT);
+        self.camera.follow(pose, dt);
         let eye = self.camera.eye();
         let forward = DVec3::from(self.camera.target.relative_to(eye)).normalize();
         let ears = Listener {
@@ -129,10 +129,13 @@ fn main() -> Result<()> {
     let mut samples = [0.; 2 * oxel_audio::FRAMES_PER_TICK];
     for frame in 0..=opts.frames {
         if frame > 0 {
-            send.write(drive.step(Controls {
-                throttle: 0.76,
-                ..Controls::default()
-            }));
+            send.write(drive.step(
+                Controls {
+                    throttle: 0.76,
+                    ..Controls::default()
+                },
+                TICK_DT,
+            ));
             let pose = drive.world.pose();
             let [x, _, _] = pose.position.relative_to(Location::ZERO);
             let up = glam::DQuat::from_array(pose.orientation) * DVec3::Y;
