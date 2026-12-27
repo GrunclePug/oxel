@@ -260,6 +260,14 @@ pub struct Foam {
 pub type Water<'a> = dyn Fn(Location) -> [f64; 3] + Sync + 'a;
 
 impl Foam {
+    /// Release the working storage as well. A drawing may still have
+    /// the last picture, so never reuse one of its stamps.
+    pub fn release(&mut self) {
+        *self = Self {
+            stamp: self.stamp,
+            ..Self::default()
+        };
+    }
     pub fn is_empty(&self) -> bool {
         self.tiles.is_empty()
     }

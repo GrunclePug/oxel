@@ -212,7 +212,8 @@ pub(crate) struct Tick {
     pub ground: Port<Land>,
     pub truck: Port<Held<Vehicle>>,
     pub dynamics: Port<Held<Dynamics>>,
-    water: Option<Node>,
+    water: Option<[Node; 2]>,
+    surface_rank: i32,
     water_rank: i32,
     pub ports: Ports,
     /// The turn of what the project simulates itself.
@@ -378,27 +379,8 @@ impl Tick {
                 Next::Again
             })
         });
-        pass(&mut graph, &mut count, "surface", &|w| {
-            let (orders, ground) = (w.reads(&orders), w.writes(&ground));
-            Box::new(move |io, _| {
-                let Coupling {
-                    map, foam, swell, ..
-                } = &mut io.write(&ground).0;
-                let dt = io.read(&orders).dt;
-                // They look at thousands of places a second and need no slopes.
-                let water = |at: Location| {
-                    let e = map.full(at.cell).env;
-                    [
-                        e.water.vx,
-                        e.water.vz,
-                        (e.water.depth + e.displacement).max(0.),
-                    ]
-                };
-                swell.follow(dt, &|at| water(at)[2]);
-                foam.follow(dt, &water);
-                Next::Again
-            })
-        });
+        count += 1;
+        let surface_rank = 10 * count;
         pass(&mut graph, &mut count, "detail for landings", &|w| {
             let (orders, ground, truck) = (w.reads(&orders), w.writes(&ground), w.reads(&truck));
             Box::new(move |io, _| {
@@ -538,6 +520,7 @@ impl Tick {
         let mut tick = Self {
             graph,
             water_rank,
+            surface_rank,
             water: None,
             orders,
             ground,
@@ -554,12 +537,36 @@ impl Tick {
     /// An absent water system owns no solver and has no turn in the graph.
     pub fn flow(&mut self, on: bool) {
         if !on {
-            if let Some(node) = self.water.take() {
-                self.graph.remove(node);
+            if let Some(nodes) = self.water.take() {
+                for node in nodes {
+                    self.graph.remove(node);
+                }
                 self.graph.edit(&self.dynamics).stop_flow();
             }
         } else if self.water.is_none() {
-            self.water = Some(self.graph.add("water", Step::new(0), |w| {
+            let surface = self.graph.add("surface", Step::new(0), |w| {
+                w.rank(self.surface_rank);
+                let (orders, ground) = (w.reads(&self.orders), w.writes(&self.ground));
+                move |io: &Io, _: Span| {
+                    let Coupling {
+                        map, foam, swell, ..
+                    } = &mut io.write(&ground).0;
+                    let dt = io.read(&orders).dt;
+                    // They look at thousands of places a second and need no slopes.
+                    let water = |at: Location| {
+                        let e = map.full(at.cell).env;
+                        [
+                            e.water.vx,
+                            e.water.vz,
+                            (e.water.depth + e.displacement).max(0.),
+                        ]
+                    };
+                    swell.follow(dt, &|at| water(at)[2]);
+                    foam.follow(dt, &water);
+                    Next::Again
+                }
+            });
+            let flow = self.graph.add("water", Step::new(0), |w| {
                 w.rank(self.water_rank);
                 let (orders, ground, truck) = (
                     w.reads(&self.orders),
@@ -575,7 +582,8 @@ impl Tick {
                     crate::workers::inside(|| dynamics.flow(&mut b.map, at, dt, &mut b.trace));
                     Next::Again
                 }
-            }));
+            });
+            self.water = Some([surface, flow]);
         }
     }
     /// Lend the ports the ground and the pickup, or take them back.

@@ -22,7 +22,7 @@ use glam::{DMat3, DQuat, DVec3};
 use oxel_bodies::Bodies;
 use oxel_drift::Drifts;
 use oxel_ground::{
-    Brush, Domain, Falling, Guest, Location, Marks, Stream, View, Wind,
+    Brush, Domain, Falling, Guest, Location, Marks, Stream, View, WaterSettings, Wind,
     sky::{billows::bricks::Changes, outlook::Clouds},
     systems::{
         self, Body,
@@ -58,6 +58,8 @@ params! {
         pub undergrowth: bool = true, "undergrowth";
         /// Mud, water and snow sticking to moving things. Turning this off clears their coats.
         pub coats: bool = true, "coats";
+        /// Flow, breaking waves and transport over a sandy bed.
+        pub water: WaterSettings = WaterSettings::default(), "water";
     }
 }
 
@@ -738,8 +740,12 @@ impl Field {
         self.ensure_bench_worker();
         self.taps.0.clear();
     }
-    /// Drop the surfaces and their weight, including on the map a ship left behind.
+    /// Apply live switches also to the map a ship left behind.
     fn features_changed(&mut self) {
+        self.world.set_water(self.features.water);
+        if let Some(home) = &mut self.home {
+            home.world.set_water(self.features.water);
+        }
         if !self.features.coats && self.wardrobe.take().is_some() {
             self.due = None;
             self.coats_ms = 0.;

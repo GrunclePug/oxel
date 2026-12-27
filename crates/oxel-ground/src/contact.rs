@@ -1215,7 +1215,9 @@ impl Coupling {
                 self.murk.rolled(i, f.rolled_m3);
             }
         }
-        if f.drag_ns > 0. || f.entry_ns > 0. || f.tread_ns > 0. {
+        if self.map.water.detail != crate::WaterDetail::Off
+            && (f.drag_ns > 0. || f.entry_ns > 0. || f.tread_ns > 0.)
+        {
             // A tyre can leave an active wake when the player departs.
             let p = self.origin.translated(r.position);
             if let Some((k, i)) = self.map.index(p.cell) {
@@ -1353,6 +1355,9 @@ impl Ground for Coupling {
         self.map.imprints.pause(false);
     }
     fn stir(&mut self, point: [f64; 3], impulse: [f64; 3]) -> [f64; 3] {
+        if self.map.water.detail == crate::WaterDetail::Off {
+            return [0.; 3];
+        }
         let at = self.origin.translated(point);
         let Some((t, i)) = self
             .map
@@ -1410,6 +1415,9 @@ impl Ground for Coupling {
             .breathe(self.origin, at, velocity, air_m3, largest_m);
     }
     fn froth(&mut self, from: [f64; 3], to: [f64; 3], radius: f64, froth: Froth) {
+        if self.map.water.detail == crate::WaterDetail::Off {
+            return;
+        }
         self.foam.add(
             self.origin.translated(from),
             self.origin.translated(to),
@@ -1418,6 +1426,9 @@ impl Ground for Coupling {
         );
     }
     fn waves(&mut self) -> Option<&mut dyn ground::Waves> {
+        if self.map.water.detail == crate::WaterDetail::Off {
+            return None;
+        }
         Some(&mut self.swell)
     }
     fn wave(&self, x: f64, z: f64) -> ground::Wave {

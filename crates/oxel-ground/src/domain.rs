@@ -35,7 +35,7 @@ oxel_systems::params! {
         /// Keep the water in its columns at rest. No flow, pressure or sea boundary.
         Off = "off",
         /// All waves travel at the speed of long ones.
-        Shallow = "shallow water",
+        Shallow = "shallow",
         /// At sea, resolve the pressure that disperses and breaks short waves.
         Surf = "surf",
     }
@@ -46,7 +46,7 @@ oxel_systems::params! {
     #[derive(Clone, Copy, Debug, PartialEq)]
     pub struct WaterSettings {
         /// Surface flow, with optional dispersion at open sea boundaries.
-        pub detail: WaterDetail = WaterDetail::Surf, "water detail";
+        pub detail: WaterDetail = WaterDetail::Surf, "detail";
         /// Median size of loose sand carried along the bed.
         pub sand_mm: f64 = 0.25, "sand diameter" [0.063..=2.0, "mm", 0.01];
         /// Wait this long on either side of a wave's turn before calling it still.
@@ -646,13 +646,19 @@ impl Domain {
         let was_on = map.water.detail != WaterDetail::Off;
         if was_on != on {
             self.tick.flow(on);
+            if !on {
+                map.floats.stop();
+                self.bed.foam.release();
+                self.bed.swell.release();
+            }
             let d = &mut self.bed.trace;
             d.pressure_impulse_ns = [0.; 3];
             d.pressure_couple_nms = [0.; 3];
             (d.substeps, d.water_cells) = (0, 0);
-            for t in &mut map.patches {
+            for t in map.patches.iter_mut().chain(&mut map.leaves) {
                 if !on {
                     t.halt_water(map.serial);
+                    t.moored = Vec::new();
                 } else if t.active && (t.wet || t.contacted) {
                     t.rouse();
                 }
@@ -1050,7 +1056,22 @@ mod tests {
                 detail: WaterDetail::Off,
                 ..Default::default()
             });
-            assert!(!world.graph().systems().iter().any(|s| s.name == "water"));
+            assert!(
+                !world
+                    .graph()
+                    .systems()
+                    .iter()
+                    .any(|s| matches!(s.name.as_ref(), "water" | "surface"))
+            );
+            assert!(
+                world
+                    .bed
+                    .map
+                    .patches
+                    .iter()
+                    .all(|t| t.moored.capacity() == 0)
+            );
+            assert!(world.swell().is_empty() && world.foam().is_empty());
             let held = level(&world);
             for _ in 0..10 {
                 step(&mut world);

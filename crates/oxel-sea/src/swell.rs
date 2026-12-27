@@ -218,6 +218,14 @@ pub fn cell(at: Location) -> [(i128, f64); 2] {
 }
 
 impl Swell {
+    /// Release the working storage as well. A drawing may still have
+    /// the last picture, so never reuse one of its stamps.
+    pub fn release(&mut self) {
+        *self = Self {
+            stamp: self.stamp,
+            ..Self::default()
+        };
+    }
     pub fn is_empty(&self) -> bool {
         self.layers.iter().all(|l| l.squares.is_empty())
     }

@@ -768,6 +768,66 @@ fn the_player_can_pin_off_on_one_site_and_save_all_three_layers() {
 }
 
 #[test]
+fn water_detail_follows_the_saved_game_world_and_scene() {
+    use oxel_ground::WaterDetail::{Off, Shallow, Surf};
+    let folder = Folder::new("water");
+    let mut d = open(&folder);
+    let path = "features/water/detail";
+    words(&mut d, "features water detail");
+    let next = |d: &mut Driver| {
+        let i = d
+            .hud
+            .menu
+            .board
+            .rows
+            .iter()
+            .position(|row| row.path == path)
+            .unwrap();
+        d.hud.menu.step(&mut d.game.desk, i, 1.);
+        run(d, vec![]);
+        run(d, vec![]);
+    };
+    assert_eq!(value(&d, path), Value::Choice("surf"));
+    next(&mut d);
+    assert_eq!(d.field.world.water().detail, Off);
+    assert!(
+        !d.field
+            .world
+            .graph()
+            .systems()
+            .iter()
+            .any(|s| s.name == "water")
+    );
+    press(&mut d, "World");
+    next(&mut d);
+    assert_eq!(d.field.world.water().detail, Shallow);
+    press(&mut d, "Scene");
+    next(&mut d);
+    assert_eq!(d.field.world.water().detail, Surf);
+    d.hud.menu.name = "Water by place".into();
+    d.hud.menu.save();
+    let saved = folder.shelf().all[0].what.clone();
+    let mut d = open(&folder);
+    d.hud.menu.load(&mut d.game.desk, &saved, &[], false);
+    run(&mut d, vec![]);
+    run(&mut d, vec![]);
+    let map = d.game.desk.map;
+    let site = d.game.desk.site;
+    let away = map.sites.iter().find(|s| **s != *site).unwrap();
+    let grounds = crate::maps::find("grounds").unwrap();
+    for (world, scene, expected) in [
+        (map, away, Shallow),
+        (grounds, &grounds.sites[0], Off),
+        (map, site, Surf),
+    ] {
+        d.game.desk.reset = Some((world, scene));
+        run(&mut d, vec![]);
+        run(&mut d, vec![]);
+        assert_eq!(d.field.world.water().detail, expected);
+    }
+}
+
+#[test]
 fn quality_is_a_set_of_edits_and_never_opts_in_to_rays() {
     let folder = Folder::new("presets");
     let mut d = open(&folder);

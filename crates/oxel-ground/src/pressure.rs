@@ -33,7 +33,7 @@ impl Floats {
         let left = before.take();
         (
             Self {
-                felt: vec![[0.; 4]; cells.len()],
+                felt: Vec::new(),
                 cells,
                 left,
             },
@@ -42,6 +42,12 @@ impl Floats {
     }
     pub fn cells(&self) -> &[Afloat] {
         &self.cells
+    }
+    /// Retain displacement for buoyancy and any impulse already owed.
+    /// Pressure scratch is needed again only when the water runs.
+    pub fn stop(&mut self) {
+        self.left = self.take();
+        self.felt = Vec::new();
     }
     fn find(&self, cell: Key) -> Option<usize> {
         self.cells.binary_search_by_key(&cell, |f| f.cell).ok()
@@ -85,6 +91,12 @@ impl Floats {
         }
         let at = cells.map(|c| self.find(c));
         let share = self.part(at, all);
+        if share == 0. {
+            return 0.;
+        }
+        if self.felt.is_empty() {
+            self.felt.resize(self.cells.len(), [0.; 4]);
+        }
         match at {
             [Some(front), _] => self.felt[front][2 + axis] += push * share,
             [_, Some(back)] => self.felt[back][axis] += push * share,
@@ -267,6 +279,25 @@ impl Prediction {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stopping_flow_frees_pressure_scratch_and_keeps_the_last_push_once() {
+        let body = Afloat {
+            cell: [0, 0],
+            depth: 0.1,
+            level: 0.,
+        };
+        let (mut floats, _) = Floats::new(vec![body], Floats::default());
+        assert_eq!(floats.felt.capacity(), 0);
+        let push = |floats: &mut Floats| floats.feel([[0, 0], [1, 0]], [0.1, 0.], 0, 2.);
+        assert_eq!(push(&mut floats), 1.);
+        floats.stop();
+        assert_eq!(floats.felt.capacity(), 0);
+        assert_eq!(floats.cells(), &[body]);
+        assert_eq!(floats.take(), vec![(([0, 0], 0), 2.)]);
+        assert!(floats.take().is_empty());
+        assert_eq!(push(&mut floats), 1.);
+    }
 
     /// Tiles are stored in the order they were last loaded, and an observer
     /// loads tiles too. The truck may not feel that, not even by rounding.

@@ -185,7 +185,7 @@ impl Land {
             if wet {
                 tile.wet = true;
             }
-            if wet && tile.gives_way(i) {
+            if wet && map.water.detail != crate::WaterDetail::Off && tile.gives_way(i) {
                 tile.jostled = true;
                 map.replan |= tile.awake <= 0.;
                 tile.awake = 1.;

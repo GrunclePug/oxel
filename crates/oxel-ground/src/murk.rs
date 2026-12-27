@@ -1214,7 +1214,9 @@ fn foams(map: &mut Atlas, at: Location, sigma: f64, air: f64) {
                 continue;
             }
             water.cargo[0] = (water.cargo[0] + more).min(water.depth);
-            map.replan |= tile.wake_water();
+            if map.water.detail != crate::WaterDetail::Off {
+                map.replan |= tile.wake_water();
+            }
             tile.touch_cell(map.serial, c);
         }
     }
