@@ -71,6 +71,7 @@ struct Water {
     paved: f32,         // share of asphalt in the bed
     sky_open: f32,      // direct sun past clouds and haze before solid shadows
     sun: f32,
+    geo_var: f32,       // geometric normal variance computed in uniform control flow
     uv: vec2f,          // position in `behind`
     z: f32,             // reversed depth, as stored in `behind_z`
 }
@@ -729,7 +730,7 @@ fn stirred_at(p:vec2f, pixel:f32, steps:mat2x2f, here:vec4f, share:f32)->Lace {
     return out;
 }
 /// The water surface at a pixel, from the derivatives of its position.
-fn water_seen(s:Wet, dx:vec3f, dy:vec3f, runs:mat2x2f, edge:f32)->Water {
+fn water_seen(s:Wet, dx:vec3f, dy:vec3f, runs:mat2x2f, edge:f32, geo_var:f32)->Water {
     var w:Water;
     w.p=s.p.xyz;
     let wake=wake_at(w.p.xz,true);
@@ -768,6 +769,7 @@ fn water_seen(s:Wet, dx:vec3f, dy:vec3f, runs:mat2x2f, edge:f32)->Water {
     let open_sky=1.-cloud_shade(w.p);
     w.sky_open=select(0.,open_sky*exp(-0.55*haze_towards_sun(w.p).x),open_sky>0.);
     w.sun=select(0.,w.sky_open*unblocked_at(w.p,w.n,0.),w.sky_open>0.);
+    w.geo_var=geo_var;
     w.uv=s.clip.xy*frame.viewport.zw;
     w.z=s.clip.z;
     return w;
@@ -775,6 +777,9 @@ fn water_seen(s:Wet, dx:vec3f, dy:vec3f, runs:mat2x2f, edge:f32)->Water {
 @fragment fn wet_fs(s:Wet) -> @location(0) vec4f {
     let dx=dpdx(s.p.xyz);
     let dy=dpdy(s.p.xyz);
+    let dn_x=dpdx(s.normal);
+    let dn_y=dpdy(s.normal);
+    let geo_var=min(0.25*(dot(dn_x,dn_x)+dot(dn_y,dn_y)),0.08);
     let edge=fwidth(s.p.w);
     let runs=mat2x2f(dpdx(s.flow),dpdy(s.flow));
     let brush=brush_at(s.p.xyz);
@@ -785,7 +790,7 @@ fn water_seen(s:Wet, dx:vec3f, dy:vec3f, runs:mat2x2f, edge:f32)->Water {
         let dry=textureLoad(behind,vec2i(s.clip.xy),0);
         return vec4f(dry.rgb*cloud.a+cloud.rgb,dry.a);
     }
-    let w=water_seen(s,dx,dy,runs,edge);
+    let w=water_seen(s,dx,dy,runs,edge,geo_var);
     wet_here=s;
     wet_steps=array<vec3f,2>(dx,dy);
     if inspect_material() {

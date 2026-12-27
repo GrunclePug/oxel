@@ -284,12 +284,13 @@ fn net_pipeline(device: &Device, module: &ShaderModule) -> RenderPipeline {
 }
 
 fn swash_layout(device: &Device) -> BindGroupLayout {
+    let unfilterable = TextureSampleType::Float { filterable: false };
     device.create_bind_group_layout(&BindGroupLayoutDescriptor {
         label: Some("Swash wetness"),
         entries: &[
             uniform_entry(0),
             texture_entry(1, FLOAT, TextureViewDimension::D2),
-            texture_entry(2, FLOAT, TextureViewDimension::D2),
+            texture_entry(2, unfilterable, TextureViewDimension::D2),
         ],
     })
 }
@@ -346,12 +347,12 @@ impl Pipelines {
                 label: "Swash wetness",
                 layouts: &[None, Some(&swash)],
                 fragment: Some("swash_fs"),
-                format: CHARTED,
+                format: SWASH_MEM,
                 depth: None,
                 blend: None,
                 ..spec
             }
-            .create(device),
+            .create_for(device, &[(SWASH_MEM, None), (CHARTED, None)]),
             roof: Pipeline {
                 label: "Surface from below",
                 layouts: &[Some(scene), Some(behind), None, Some(posts)],
@@ -440,10 +441,11 @@ impl Wet {
 }
 
 const CHARTED: TextureFormat = TextureFormat::Rgba16Float;
+/// Full-precision history for swash wetness so small per-frame decay never quantizes to 1.
+const SWASH_MEM: TextureFormat = TextureFormat::Rg32Float;
 
 /// A texture of square layers that passes write one by one.
 struct Layered {
-    texture: Texture,
     whole: TextureView,
     layers: Vec<TextureView>,
 }
@@ -479,7 +481,6 @@ impl Layered {
                 dimension: Some(TextureViewDimension::D2Array),
                 ..Default::default()
             }),
-            texture,
         }
     }
 }
@@ -504,6 +505,7 @@ pub struct Depths {
     swash_uniform: Buffer,
     swash_group: BindGroup,
     last_swash: Option<([i128; 2], f64)>,
+    swash_hot: f64,
     net: Layered,
     nets: Vec<BindGroup>,
 }
@@ -554,14 +556,14 @@ impl Depths {
             device,
             "Swash wetness previous",
             [CHART, CHART],
-            CHARTED,
+            SWASH_MEM,
             TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
         );
         let swash_next = texture(
             device,
             "Swash wetness next",
             [CHART, CHART],
-            CHARTED,
+            SWASH_MEM,
             TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
         );
         let swash_prev_view = swash_prev.create_view(&Default::default());
@@ -609,6 +611,7 @@ impl Depths {
             swash_uniform,
             swash_group,
             last_swash: None,
+            swash_hot: 0.,
             net: Layered::new(
                 device,
                 "Net of sunlight",
@@ -633,6 +636,10 @@ impl Depths {
     pub fn views(&self) -> [TextureView; 2] {
         [&self.chart, &self.net].map(|t| t.whole.clone())
     }
+    /// True while recently washed sand still has remaining drying wetness to track.
+    pub fn swash_active(&self) -> bool {
+        self.swash_hot > 0. && self.last_swash.is_some()
+    }
 
     /// Record the chart, swash wet band, and near water the sunlight below it.
     /// `oxel-ground` draws the ground's triangles for one of its layers.
@@ -650,44 +657,74 @@ impl Depths {
         swash: SwashStep,
         terrain: impl Fn(&mut RenderPass<'_>, usize),
     ) {
-        if !dip.charted {
+        if !dip.charted && !self.swash_active() {
             self.last_swash = None;
+            self.swash_hot = 0.;
             return;
         }
-        let layers = self
-            .chart
-            .layers
-            .iter()
-            .zip(&self.charts)
-            .zip(["Water near", "Water around"]);
-        for (k, ((view, group), label)) in layers.enumerate() {
-            let mut p = pass(cmd, meter, label, Some(view), None, true);
-            p.set_bind_group(0, group, &[]);
-            p.set_pipeline(&look.chart);
-            terrain(&mut p, k);
+        if dip.charted {
+            let layers = self
+                .chart
+                .layers
+                .iter()
+                .zip(&self.charts)
+                .zip(["Water near", "Water around"]);
+            for (k, ((view, group), label)) in layers.enumerate() {
+                let mut p = pass(cmd, meter, label, Some(view), None, true);
+                p.set_bind_group(0, group, &[]);
+                p.set_pipeline(&look.chart);
+                terrain(&mut p, k);
+            }
+            self.swash_hot = 2. * 2. * swash.dries_s.max(1.);
         }
         let step = match self.last_swash.filter(|_| !swash.cut) {
             Some((old, then)) if (0. ..=1.).contains(&(swash.time - then)) => {
                 let dt = swash.time - then;
+                if !dip.charted {
+                    self.swash_hot = (self.swash_hot - dt).max(0.);
+                }
                 let shift = [0, 1].map(|k| (swash.corner[k] - old[k]) as f32);
                 let damp = (-dt / swash.dries_s.max(1.)).exp() as f32;
                 let film = (-dt / swash.sheen_s.max(0.5)).exp() as f32;
-                [shift[0], shift[1], damp, film]
+                let signed_film = if dip.charted { film } else { -film };
+                [shift[0], shift[1], damp, signed_film]
             }
-            _ => [1e6, 1e6, 0., 0.],
+            _ => {
+                if !dip.charted {
+                    self.swash_hot = 0.;
+                }
+                [1e6, 1e6, 0., if dip.charted { 0. } else { -1. }]
+            }
         };
         self.last_swash = Some((swash.corner, swash.time));
         gpu.queue
             .write_buffer(&self.swash_uniform, 0, bytemuck::cast_slice(&step));
         {
-            let mut p = pass(
-                cmd,
-                meter,
-                "Swash wetness",
-                Some(&self.swash_next_view),
-                None,
-                true,
-            );
+            let clear = Operations {
+                load: LoadOp::Clear(Color::TRANSPARENT),
+                store: StoreOp::Store,
+            };
+            let mut p = cmd.begin_render_pass(&RenderPassDescriptor {
+                label: Some("Swash wetness"),
+                color_attachments: &[
+                    Some(RenderPassColorAttachment {
+                        view: &self.swash_next_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: clear,
+                    }),
+                    Some(RenderPassColorAttachment {
+                        view: &self.chart.layers[2],
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: clear,
+                    }),
+                ],
+                depth_stencil_attachment: None,
+                timestamp_writes: meter.pass("Swash wetness"),
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
             p.set_bind_group(1, &self.swash_group, &[]);
             p.set_pipeline(&look.swash);
             p.draw(0..3, 0..1);
@@ -702,17 +739,7 @@ impl Depths {
             self.swash_prev.as_image_copy(),
             extent,
         );
-        cmd.copy_texture_to_texture(
-            self.swash_next.as_image_copy(),
-            TexelCopyTextureInfo {
-                texture: &self.chart.texture,
-                mip_level: 0,
-                origin: Origin3d { x: 0, y: 0, z: 2 },
-                aspect: TextureAspect::All,
-            },
-            extent,
-        );
-        if !dip.near || !swash.caustics {
+        if !dip.charted || !dip.near || !swash.caustics {
             return;
         }
         const NETS: [&str; NET_LAYERS] = [
@@ -799,6 +826,7 @@ pub fn describe(
     dip: Dip,
     port: &Port,
     caustics: bool,
+    swash_active: bool,
 ) -> [i128; 2] {
     frame.lens = Vec4::new(
         GLASS as f32,
@@ -808,12 +836,11 @@ pub fn describe(
     );
     let ages = port.ages().map(|age| age as f32);
     frame.film = std::array::from_fn(|i| Vec4::from_slice(&ages[4 * i..]));
-    if !dip.charted {
+    if !dip.charted && !swash_active {
         return [0; 2];
     }
     let middle = Dip::middle(lens, dip.below);
-    frame.pools = TEXELS.map(|texel| {
-        // Texel centres on cell centres, so that the chart stands still.
+    let corner_for = |texel: f64| {
         let corner = |x: f32| ((f64::from(x) / texel).floor() - 0.5 * f64::from(CHART)) * texel;
         let width = f64::from(CHART) * texel;
         Vec4::new(
@@ -822,7 +849,13 @@ pub fn describe(
             (1. / width) as f32,
             dip.level as f32,
         )
-    });
+    };
+    if dip.charted {
+        frame.pools = TEXELS.map(corner_for);
+    } else {
+        // Keep only the near swash chart active while drying; leave pools[1].z = 0 so pool_known = 0.
+        frame.pools = [corner_for(TEXELS[0]), Vec4::ZERO];
+    }
     let half = i128::from(CHART / 2);
     [
         lens.anchor.cell[0] + (f64::from(middle.x) / CELL).floor() as i128 - half,

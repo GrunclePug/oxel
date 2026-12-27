@@ -646,6 +646,12 @@ impl Thrown {
     pub fn is_empty(&self) -> bool {
         self.choice.rows.is_empty()
     }
+    pub fn clear(&mut self) {
+        self.choice.rows.clear();
+        self.choice.ready.clear();
+        self.choice.joined.clear();
+        self.choice.veils = 0;
+    }
     /// A picture for the veils.
     pub fn picture(device: &Device, size: [u32; 2]) -> TextureView {
         let coarse = (size[1] as f32 / VEIL_ROWS).round().max(1.) as u32;

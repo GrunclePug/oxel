@@ -5457,7 +5457,8 @@ fn beach_wet_band_stays_dark_and_dries_over_time() {
         stage.seen(&camera, SIZE, &[]).unwrap();
     }
     let dry = stage.seen(&camera, SIZE, &[]).unwrap();
-    let lens = camera.lens(stage.mesh.anchor, SIZE, 0.);
+    let anchor = stage.mesh.anchor;
+    let lens = camera.lens(anchor, SIZE, 0.);
     let band_luma = |img: &image::RgbaImage| -> f64 {
         let mut sum = 0.;
         let mut n = 0;
@@ -5465,7 +5466,7 @@ fn beach_wet_band_stays_dark_and_dries_over_time() {
             for iz in 4..=14 {
                 let x = 0.2 * f64::from(ix);
                 let z = 0.15 * f64::from(iz);
-                let p = Location::new(x, -0.08 * z, z).relative_to(stage.mesh.anchor);
+                let p = Location::new(x, -0.08 * z, z).relative_to(anchor);
                 if let Some(px) = project_px(lens.view_proj_f64, p.into(), SIZE) {
                     let c = img.get_pixel(px.x as u32, px.y as u32);
                     sum += 0.2126 * f64::from(c[0])
@@ -5482,6 +5483,53 @@ fn beach_wet_band_stays_dark_and_dries_over_time() {
     assert!(
         dry_luma > wet_luma + 4.,
         "wet sand band did not stay dark and dry back: wet={wet_luma:.1} dry={dry_luma:.1}"
+    );
+    // Verify drying continues smoothly at default dries = 45 s and 120 FPS (no f16 stall)
+    // and persists after all local water disappears (`water_level: None`).
+    stage.picture.water.dries = 45.0;
+    stage.picture.water.sheen = 8.0;
+    stage.world = beach(0.0);
+    for _ in 0..3 {
+        stage.time += 0.1;
+        stage.seen(&camera, SIZE, &[]).unwrap();
+    }
+    stage.world = Domain::new_empty(|[_, z]: [f64; 2]| Column {
+        height: (-0.08 * z).clamp(-1.5, 1.5),
+        soil: [0., 0.85, 0.05, 0.],
+        moisture: 0.05,
+        water_level: None,
+        ..Column::default()
+    });
+    let probe = Style {
+        name: "Swash probe".into(),
+        finish: "fn style_finish(uv:vec2f)->vec3f {
+            let s = pool_swash(vec2f(0.0, 1.0));
+            return vec3f(s.x, s.y, 0.0);
+        }"
+        .into(),
+        ..Style::natural()
+    };
+    stage
+        .renderer
+        .set_style(&stage.gpu, probe, &mut ())
+        .unwrap();
+    stage.time += 1. / 120.;
+    let wet_120 = stage.seen(&camera, SIZE, &[]).unwrap();
+    for _ in 0..600 {
+        stage.time += 1. / 120.;
+        stage.seen(&camera, SIZE, &[]).unwrap();
+    }
+    let later_120 = stage.seen(&camera, SIZE, &[]).unwrap();
+    let p0 = wet_120.get_pixel(SIZE[0] / 2, SIZE[1] / 2);
+    let p1 = later_120.get_pixel(SIZE[0] / 2, SIZE[1] / 2);
+    let (damp0, damp1) = (linear(p0[0]), linear(p1[0]));
+    let (film0, film1) = (linear(p0[1]), linear(p1[1]));
+    println!(
+        "120 FPS default-45s swash with water gone: damp {damp0:.3}->{damp1:.3}, film {film0:.3}->{film1:.3}"
+    );
+    assert!(
+        damp0 > 0.95 && (0.84..0.94).contains(&damp1) && film1 < 0.65 * film0,
+        "swash drying stalled at 120 FPS or vanished when water left: damp {damp0:.3}->{damp1:.3}, film {film0:.3}->{film1:.3}"
     );
 }
 
@@ -5508,19 +5556,28 @@ fn water_look_levels_and_zero_cost_off() {
         align: false,
         ..Orbit::default()
     };
+    let spray = Particle {
+        position: Location::new(0., 0.4, 1.0),
+        velocity: [0., 1., 0.],
+        radius: 0.2,
+        drop_diameter: 0.002,
+        scatter: 0.5,
+        id: 1,
+        ..Default::default()
+    };
     stage.world = make(false);
     stage.picture.water.look = WaterLook::Full;
     let dry_bed = stage.seen(&camera, SIZE, &[]).unwrap();
 
     stage.world = make(true);
-    let mut draw = |look: WaterLook| {
+    let mut draw = |look: WaterLook, particles: &[Particle]| {
         stage.picture.water.look = look;
-        stage.seen(&camera, SIZE, &[]).unwrap()
+        stage.seen(&camera, SIZE, particles).unwrap()
     };
-    let off = draw(WaterLook::Off);
-    let simple = draw(WaterLook::Simple);
-    let fast = draw(WaterLook::Fast);
-    let full = draw(WaterLook::Full);
+    let off = draw(WaterLook::Off, &[spray]);
+    let simple = draw(WaterLook::Simple, &[]);
+    let fast = draw(WaterLook::Fast, &[]);
+    let full = draw(WaterLook::Full, &[]);
 
     let off_vs_dry = differ(&off, &dry_bed);
     let off_vs_full = differ(&off, &full);
@@ -5530,7 +5587,7 @@ fn water_look_levels_and_zero_cost_off() {
     );
     assert!(
         off_vs_dry < 1.5,
-        "WaterLook::Off should skip water and match dry bed, diff={off_vs_dry:.2}"
+        "WaterLook::Off should skip water and spray to match dry bed, diff={off_vs_dry:.2}"
     );
     assert!(
         off_vs_full > 8.,
@@ -5543,6 +5600,31 @@ fn water_look_levels_and_zero_cost_off() {
     assert!(
         fast.pixels().map(|p| u64::from(p[1])).sum::<u64>() > 0,
         "WaterLook::Fast left an empty image"
+    );
+    // Submerged Full -> Off -> dry Full must clear lens droplet history.
+    let sub_cam = Orbit {
+        target: Location::new(0., -0.5, 1.5),
+        yaw: 0.0,
+        pitch: 0.0,
+        range: 1.0,
+        following: false,
+        align: false,
+        ..Orbit::default()
+    };
+    stage.time += 0.1;
+    stage.picture.water.look = WaterLook::Full;
+    stage.seen(&sub_cam, SIZE, &[]).unwrap();
+    stage.time += 0.1;
+    stage.picture.water.look = WaterLook::Off;
+    stage.seen(&camera, SIZE, &[]).unwrap();
+    stage.world = make(false);
+    stage.time += 0.1;
+    stage.picture.water.look = WaterLook::Full;
+    let recovered = stage.seen(&camera, SIZE, &[]).unwrap();
+    let rec_diff = differ(&recovered, &dry_bed);
+    assert!(
+        rec_diff < 1.5,
+        "submerged -> Off -> dry Full retained lens droplets, diff={rec_diff:.2}"
     );
 }
 

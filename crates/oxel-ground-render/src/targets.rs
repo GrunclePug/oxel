@@ -277,6 +277,67 @@ impl Tables {
         ))
     }
 
+    /// Swap the six water texture views (`wakes`, `chart`, `net`, `churns`, `sheets`, `swells`)
+    /// when lazily creating or releasing water GPU resources.
+    pub fn set_water(&mut self, [wakes, chart, net, churns, sheets, swells]: [TextureView; 6]) {
+        (
+            self.wakes,
+            self.chart,
+            self.net,
+            self.churns,
+            self.sheets,
+            self.swells,
+        ) = (wakes, chart, net, churns, sheets, swells);
+    }
+
+    pub fn water_inputs(&self) -> (&TextureView, &Sampler) {
+        (&self.noise, &self.repeat)
+    }
+
+    /// Rebuild cascade bind groups after swapping the water chart view.
+    pub fn cascade_groups(
+        &self,
+        device: &Device,
+        cascade: &BindGroupLayout,
+    ) -> [BindGroup; CASCADES] {
+        std::array::from_fn(|layer| {
+            let index = util::DeviceExt::create_buffer_init(
+                device,
+                &util::BufferInitDescriptor {
+                    label: Some("Cascade index"),
+                    contents: bytemuck::cast_slice(&[layer as u32, 0, 0, 0]),
+                    usage: BufferUsages::UNIFORM,
+                },
+            );
+            device.create_bind_group(&BindGroupDescriptor {
+                label: Some("Sunlight pass"),
+                layout: cascade,
+                entries: &[
+                    BindGroupEntry {
+                        binding: 0,
+                        resource: self.frame.as_entire_binding(),
+                    },
+                    BindGroupEntry {
+                        binding: 6,
+                        resource: BindingResource::Sampler(&self.lookup),
+                    },
+                    BindGroupEntry {
+                        binding: 12,
+                        resource: index.as_entire_binding(),
+                    },
+                    BindGroupEntry {
+                        binding: 22,
+                        resource: BindingResource::TextureView(&self.weather),
+                    },
+                    BindGroupEntry {
+                        binding: 18,
+                        resource: BindingResource::TextureView(&self.chart),
+                    },
+                ],
+            })
+        })
+    }
+
     /// Group 0 of a pass that writes heights or depths by a frame of its own.
     pub fn below(&self, device: &Device, cascade: &BindGroupLayout, frame: &Buffer) -> BindGroup {
         let index = util::DeviceExt::create_buffer_init(

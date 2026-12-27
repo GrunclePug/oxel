@@ -551,6 +551,92 @@ impl Screen {
     }
 }
 
+/// Water GPU resources created lazily when water rendering is enabled and
+/// released when `WaterLook::Off` is selected so off costs zero water VRAM.
+struct WaterGpu {
+    wakes: wakes::Wakes,
+    churns: churn::Churns,
+    sheets: sheets::Sheets,
+    swells: swells::Swells,
+    depths: depths::Depths,
+    murk: murk::Murk,
+}
+
+impl WaterGpu {
+    fn new(
+        device: &Device,
+        layouts: &Layouts,
+        uniform: &Buffer,
+        noise: &TextureView,
+        repeat: &Sampler,
+    ) -> Self {
+        let wakes = wakes::Wakes::new(device);
+        let churns = churn::Churns::new(device);
+        let sheets = sheets::Sheets::new(device);
+        let swells = swells::Swells::new(device);
+        let depths = depths::Depths::new(
+            device,
+            &layouts.chart,
+            uniform,
+            [&wakes.view(), &churns.view(), &swells.view(), noise],
+            repeat,
+        );
+        let murk = murk::Murk::new(device, &layouts.murk[1]);
+        Self {
+            wakes,
+            churns,
+            sheets,
+            swells,
+            depths,
+            murk,
+        }
+    }
+    fn views(&self) -> [TextureView; 6] {
+        let [chart, net] = self.depths.views();
+        [
+            self.wakes.view(),
+            chart,
+            net,
+            self.churns.view(),
+            self.sheets.view(),
+            self.swells.view(),
+        ]
+    }
+}
+
+/// Tiny 1×1×1 placeholder 2D-array views bound when water rendering is off.
+fn dry_water_views(device: &Device) -> [TextureView; 6] {
+    let one = |label: &str, format: TextureFormat| {
+        device
+            .create_texture(&TextureDescriptor {
+                label: Some(label),
+                size: Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format,
+                usage: TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&TextureViewDescriptor {
+                dimension: Some(TextureViewDimension::D2Array),
+                ..Default::default()
+            })
+    };
+    [
+        one("Dry wakes", TextureFormat::Rgba16Float),
+        one("Dry chart", TextureFormat::Rgba16Float),
+        one("Dry sunlight net", TextureFormat::R16Float),
+        one("Dry churns", TextureFormat::Rgba16Float),
+        one("Dry foam", TextureFormat::Rgba16Float),
+        one("Dry swells", TextureFormat::Rg16Float),
+    ]
+}
+
 pub struct Renderer {
     format: TextureFormat,
     /// The frame, and behind it the [`Picture`].
@@ -590,15 +676,11 @@ pub struct Renderer {
     thrown: thrown::Thrown,
     haze: haze::Haze,
     prints: prints::Prints,
-    wakes: wakes::Wakes,
-    churns: churn::Churns,
-    sheets: sheets::Sheets,
-    swells: swells::Swells,
+    water: Option<WaterGpu>,
+    dry_water: [TextureView; 6],
     flames: flames::Flames,
     lights: Vec<Light>,
     planet: globe::Planet,
-    depths: depths::Depths,
-    murk: murk::Murk,
     port: depths::Port,
     under: Option<crowd_floor::Under>,
     /// Replace it with [`Meter::start`] to measure each pass.
@@ -706,20 +788,10 @@ impl Renderer {
         let survey = Survey::new(sun);
         let standing = irradiance::Standing::new(gpu, &survey);
         let prints = prints::Prints::new(device);
-        let wakes = wakes::Wakes::new(device);
-        let churns = churn::Churns::new(device);
-        let sheets = sheets::Sheets::new(device);
-        let swells = swells::Swells::new(device);
         let haze = haze::Haze::new(device, &layouts.haze, &uniform, detail);
         let noise = noise::table(gpu);
         let weathered = weathered::Weathered::new(device);
-        let depths = depths::Depths::new(
-            device,
-            &layouts.chart,
-            &uniform,
-            [&wakes.view(), &churns.view(), &swells.view(), &noise],
-            &pack::sampler(device),
-        );
+        let dry_water = dry_water_views(device);
         let (tables, shadows) = Tables::new(
             gpu,
             &uniform,
@@ -729,18 +801,18 @@ impl Renderer {
             access,
             {
                 let [shapes, veils, tracks] = prints.views();
-                let [chart, net] = depths.views();
+                let [wakes, chart, net, churns, sheets, swells] = dry_water.clone();
                 [
                     shapes,
                     veils,
                     tracks,
                     haze.shade().clone(),
-                    wakes.view(),
+                    wakes,
                     chart,
                     net,
-                    churns.view(),
-                    sheets.view(),
-                    swells.view(),
+                    churns,
+                    sheets,
+                    swells,
                     noise,
                     weathered.view(),
                 ]
@@ -818,7 +890,6 @@ impl Renderer {
             shroud: shroud::Shroud::new(),
             resolve,
             debug,
-            murk: murk::Murk::new(device, &layouts.murk[1]),
             ground: ground::Ground::new(gpu, &layouts.ground),
             rays: None,
             shelter: None,
@@ -831,14 +902,11 @@ impl Renderer {
             thrown: thrown::Thrown::new(device),
             haze,
             prints,
-            wakes,
-            churns,
-            sheets,
-            swells,
+            water: None,
+            dry_water,
             flames: flames::Flames::new(device),
             lights: vec![],
             planet: globe::Planet::new(device),
-            depths,
             port: Default::default(),
             under: None,
             meter: Meter::default(),
@@ -1154,22 +1222,54 @@ impl Renderer {
         let water_look = s.settings.picture.water.look;
         let water_on = water_look != WaterLook::Off;
         let eye = lens.anchor.translated(lens.eye.as_dvec3().to_array());
-        if water_on {
-            frame.wakes = self.wakes.update(gpu, s.wakes, lens.anchor, lag);
-            frame.churns = self.churns.update(gpu, s.churns, lens.anchor);
-            frame.sheets = self.sheets.update(gpu, s.foam, lens.anchor, eye);
-            frame.swells = self.swells.update(gpu, s.swell, lens.anchor, eye, lag);
+        if water_on != self.water.is_some() {
+            let views = if water_on {
+                let (noise, repeat) = self.tables.water_inputs();
+                let created =
+                    WaterGpu::new(&gpu.device, &self.layouts, &self.uniform, noise, repeat);
+                let views = created.views();
+                self.water = Some(created);
+                views
+            } else {
+                self.water = None;
+                self.screen.wet = None;
+                self.screen.gathered = None;
+                self.port = Default::default();
+                self.dry_water.clone()
+            };
+            self.tables.set_water(views);
+            self.shadows.groups = self
+                .tables
+                .cascade_groups(&gpu.device, &self.layouts.cascade);
+            self.lit = self.tables.group(
+                &gpu.device,
+                &self.layouts.scene,
+                self.rays.as_ref().map(|r| r.tlas()),
+            );
+            self.plain = self.tables.group(
+                &gpu.device,
+                &self.layouts.scene,
+                self.rays.as_ref().map(|r| r.nothing()),
+            );
+        }
+        if let Some(water) = &mut self.water {
+            frame.wakes = water.wakes.update(gpu, s.wakes, lens.anchor, lag);
+            frame.churns = water.churns.update(gpu, s.churns, lens.anchor);
+            frame.sheets = water.sheets.update(gpu, s.foam, lens.anchor, eye);
+            frame.swells = water.swells.update(gpu, s.swell, lens.anchor, eye, lag);
         }
         self.haze
             .upload(gpu, &self.layouts.haze, lens, s.particles, lag);
         self.bodies
             .upload(gpu, lens, sun, s.particles, lag, wants_targets);
-        self.thrown.upload(gpu, lens, sun, s.particles, lag);
-        self.flames.upload(gpu, s.flames, lens.anchor);
         if water_on {
-            self.murk.upload(gpu, lens, s.particles, lag);
+            self.thrown.upload(gpu, lens, sun, s.particles, lag);
         } else {
-            self.murk.clear();
+            self.thrown.clear();
+        }
+        self.flames.upload(gpu, s.flames, lens.anchor);
+        if let Some(water) = &mut self.water {
+            water.murk.upload(gpu, lens, s.particles, lag);
         }
         frame.fine.w = self.haze.presence();
         self.falls
@@ -1188,12 +1288,14 @@ impl Renderer {
         self.shroud.describe(&mut frame);
         self.meter.lap("particles");
         let caustics = water_look != WaterLook::Simple;
+        let swash_active = self.water.as_ref().is_some_and(|w| w.depths.swash_active());
         let (dip, dewy, swash_corner) = if water_on {
             let dip = Dip::new(lens, s.mesh, s.wakes, s.churns, s.swell, lag);
             self.meter.lap("dip");
             self.port.see(&dip, s.settings.time);
             let dewy = dip.below || self.port.is_wet();
-            let corner = depths::describe(&mut frame, lens, dip, &self.port, caustics);
+            let corner =
+                depths::describe(&mut frame, lens, dip, &self.port, caustics, swash_active);
             (dip, dewy, corner)
         } else {
             (Dip::dry(), false, [0; 2])
@@ -1410,15 +1512,17 @@ impl Renderer {
             sheen_s: s.settings.picture.water.sheen,
             caustics,
         };
-        self.depths.survey(
-            gpu,
-            cmd,
-            &mut self.meter,
-            &look.depths,
-            &dip,
-            swash,
-            |p, k| ground.draw(p, &charts[k]),
-        );
+        if let Some(water) = &mut self.water {
+            water.depths.survey(
+                gpu,
+                cmd,
+                &mut self.meter,
+                &look.depths,
+                &dip,
+                swash,
+                |p, k| ground.draw(p, &charts[k]),
+            );
+        }
         if frame.track.z > 0. {
             let mut p = pass(
                 cmd,
@@ -1476,8 +1580,10 @@ impl Renderer {
         self.meter.lap("shadow");
         self.bodies
             .look_up(cmd, &mut self.meter, &look.bodies, plain_light, &dark);
-        self.thrown
-            .light(cmd, &mut self.meter, &look.thrown, plain_light, &dim);
+        if water_on {
+            self.thrown
+                .light(cmd, &mut self.meter, &look.thrown, plain_light, &dim);
+        }
         self.haze
             .gather(cmd, &mut self.meter, &look.haze, plain_light);
         if dewy && self.screen.wet.is_none() {
@@ -1490,8 +1596,12 @@ impl Renderer {
                 &self.screen.no_clouds,
             ));
         }
-        if (dip.below || !self.murk.is_empty()) && self.screen.gathered.is_none() {
-            self.screen.gathered = Some(self.murk.gathered(
+        let murk_empty = self.water.as_ref().is_none_or(|w| w.murk.is_empty());
+        if let Some(water) = &self.water
+            && (dip.below || !murk_empty)
+            && self.screen.gathered.is_none()
+        {
+            self.screen.gathered = Some(water.murk.gathered(
                 &gpu.device,
                 &self.layouts.murk[0],
                 lens.size,
@@ -1499,8 +1609,8 @@ impl Renderer {
         }
         // An eye below leaves its own picture there, also where no cloud is.
         let clear = self.screen.clear && !dip.below;
-        let wipe = dip.above && self.murk.is_empty() && !clear;
-        self.screen.clear = self.murk.is_empty() && (clear || dip.above);
+        let wipe = water_on && dip.above && murk_empty && !clear;
+        self.screen.clear = murk_empty && (clear || dip.above);
         let billows = self.deck.as_ref().filter(|deck| deck.shows());
         let ice = frame.deck[6].w > 0. && frame.globe.x > 0.;
         let ice_over_land = ice && frame.globe.y > shroud::ICE_BASE - deck::NEAR as f32;
@@ -1540,9 +1650,12 @@ impl Renderer {
             None
         };
         let screen = &self.screen;
-        let murky = screen.gathered.as_ref().filter(|_| !self.murk.is_empty());
-        if dip.below {
-            self.murk
+        let murky = screen.gathered.as_ref().filter(|_| !murk_empty);
+        if let Some(water) = &self.water
+            && dip.below
+        {
+            water
+                .murk
                 .survey(cmd, &mut self.meter, &look.murk, plain_light);
         }
         let wet = screen.wet.as_ref().filter(|_| dewy);
@@ -1692,7 +1805,7 @@ impl Renderer {
             }
         }
         self.meter.lap("opaque");
-        if let Some(wet) = wet.filter(|_| dip.below) {
+        if let (Some(water), Some(wet)) = (&self.water, wet.filter(|_| dip.below)) {
             // Glass stands in the water, so it is part of what lies behind it.
             screen.opaque.copy_to(cmd, &screen.resolved);
             screen.opaque.copy_depth_to(cmd, &wet.sunk);
@@ -1708,7 +1821,8 @@ impl Renderer {
             actors.transparent(&mut p);
             drop(p);
             let groups = [lit, &screen.resolved.group];
-            self.depths
+            water
+                .depths
                 .draw(cmd, &mut self.meter, &look.depths, groups, &wet.sunk, |p| {
                     if let Some(seen) = &wet_seen {
                         ground.draw(p, seen);
@@ -1716,7 +1830,7 @@ impl Renderer {
                 });
             if let Some(gathered) = &screen.gathered {
                 let [_, behind] = groups;
-                self.murk.paint(
+                water.murk.paint(
                     cmd,
                     &mut self.meter,
                     &look.murk.below,
@@ -1735,15 +1849,15 @@ impl Renderer {
                 p.set_bind_group(0, plain_light, &[]);
                 // Bubbles that hang in a cloud are hidden by it.
                 p.set_bind_group(1, behind, &[]);
-                self.murk.bubbles(&mut p, &look.murk.below);
-                self.murk.lay(&mut p, &look.murk, &screen.opaque.group);
+                water.murk.bubbles(&mut p, &look.murk.below);
+                water.murk.lay(&mut p, &look.murk, &screen.opaque.group);
             }
         }
         if dip.above {
             screen.opaque.copy_to(cmd, &screen.resolved);
-            if let Some(gathered) = murky {
+            if let (Some(water), Some(gathered)) = (&self.water, murky) {
                 let groups = [plain_light, &screen.resolved.group];
-                self.murk.paint(
+                water.murk.paint(
                     cmd,
                     &mut self.meter,
                     &look.murk.above,
@@ -1761,7 +1875,7 @@ impl Renderer {
                 );
                 p.set_bind_group(0, plain_light, &[]);
                 p.set_bind_group(1, &screen.resolved.group, &[]);
-                self.murk.bubbles(&mut p, &look.murk.above);
+                water.murk.bubbles(&mut p, &look.murk.above);
             } else if wipe {
                 pass(
                     cmd,
@@ -1896,12 +2010,12 @@ impl Renderer {
             p.set_pipeline(&self.debug);
             p.set_bind_group(0, &gbuf.debug_group, &[]);
             p.draw(0..3, 0..1);
-        } else if let Some(wet) = wet {
+        } else if let (Some(water), Some(wet)) = (&self.water, wet) {
             let pictures = [
                 dip.above.then_some(whole),
                 dip.below.then_some(&wet.sunk.group),
             ];
-            self.depths.finish(
+            water.depths.finish(
                 cmd,
                 &mut self.meter,
                 &look.depths,

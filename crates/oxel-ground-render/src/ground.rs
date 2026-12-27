@@ -213,6 +213,8 @@ pub(crate) struct Ground {
     /// Room for the pieces of all passes of a frame, and for those of one.
     room: Vec<Placed>,
     picked: Vec<u32>,
+    /// Per-slot wetness bit for conservative LOD-morph parent checks.
+    wet_slots: Vec<bool>,
 }
 
 impl Ground {
@@ -247,6 +249,7 @@ impl Ground {
             previous: Last::default(),
             room: Vec::new(),
             picked: Vec::new(),
+            wet_slots: Vec::new(),
         }
     }
     /// Take all vertices again.
@@ -305,13 +308,38 @@ impl Ground {
     pub fn see(&mut self, pieces: &[Piece], view: View, which: impl Fn(usize) -> bool) -> Seen {
         self.pick(pieces, |i, p| which(i) && view.shows(p, 0.), |p| p.quarters)
     }
-    /// Only the visible quarters of pieces that actually carry water.
+    /// Only the visible quarters of pieces that carry water or morph into a wet parent.
     pub fn see_wet(&mut self, pieces: &[Piece], view: View) -> Seen {
-        self.pick(
+        let max_slot = pieces
+            .iter()
+            .map(|p| p.slot as usize + 1)
+            .max()
+            .unwrap_or(0);
+        self.wet_slots.clear();
+        self.wet_slots.resize(max_slot, false);
+        for p in pieces {
+            if p.wet != 0 {
+                self.wet_slots[p.slot as usize] = true;
+            }
+        }
+        let wet_slots = std::mem::take(&mut self.wet_slots);
+        let parent_wet = |p: &Piece| {
+            p.parent
+                .is_some_and(|(slot, _)| wet_slots.get(slot as usize).copied().unwrap_or(false))
+        };
+        let seen = self.pick(
             pieces,
-            |_, p| (p.wet & p.quarters) != 0 && view.shows(p, 0.),
-            |p| p.quarters & p.wet,
-        )
+            |_, p| ((p.wet & p.quarters) != 0 || parent_wet(p)) && view.shows(p, 0.),
+            |p| {
+                if parent_wet(p) {
+                    p.quarters
+                } else {
+                    p.quarters & p.wet
+                }
+            },
+        );
+        self.wet_slots = wet_slots;
+        seen
     }
     /// Those that throw a shadow into a map of the sun.
     pub fn shade(&mut self, pieces: &[Piece], sun: &Mat4) -> Seen {

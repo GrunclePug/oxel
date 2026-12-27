@@ -44,11 +44,8 @@ fn water_smeared(h:vec3f,point:vec3f,smear:f32,clip_xy:vec2f,fast:bool)->vec4f {
         if solid { return vec4f(water_radiance(h.xy,point),0.); }
         return vec4f(0.,0.,0.,1.);
     }
-    let dice=pixel_dice(clip_xy)-0.5;
-    let side=far*1.5*frame.viewport.z;
-    let taps=select(5,3,fast);
-    let step_u=select(0.6,1.0,fast);
-    let base_u=select(-1.2,-1.0,fast);
+    let half_taps=select(3,2,fast);
+    let step_u=select(0.45,0.65,fast);
     var sum=vec4f(0.);
     var open_w=0.;
     var prev_sky=false;
@@ -57,14 +54,14 @@ fn water_smeared(h:vec3f,point:vec3f,smear:f32,clip_xy:vec2f,fast:bool)->vec4f {
     var cross_b=0.;
     var sky_above=true;
     var crossings=0;
-    for(var k=0;k<taps;k++) {
-        let u=base_u+step_u*f32(k)+0.25*dice;
+    var seen_solid=false;
+    for(var k=-half_taps;k<=half_taps;k++) {
+        let u=step_u*f32(k);
         let w=exp(-0.5*u*u);
-        let sx=select(-side,side,(k&1)==0)*select(0.,1.,k!=taps/2);
-        let at=vec2f(clamp(h.x+sx,frame.viewport.z,1.-frame.viewport.z),h.y+tall*u);
+        let at=vec2f(clamp(h.x,frame.viewport.z,1.-frame.viewport.z),h.y+tall*u);
         let z=behind_depth(at);
         let is_sky=z<=0. && at.y>0.;
-        if k>0 && is_sky!=prev_sky {
+        if k>-half_taps && is_sky!=prev_sky {
             if crossings==0 {
                 cross_a=prev_u;
                 cross_b=u;
@@ -75,8 +72,11 @@ fn water_smeared(h:vec3f,point:vec3f,smear:f32,clip_xy:vec2f,fast:bool)->vec4f {
         prev_sky=is_sky;
         prev_u=u;
         if is_sky {
-            open_w+=w;
+            // Suppress pinhole sky flecks inside distant reflected tree canopies while
+            // keeping the true sky-horizon silhouette above the trees intact.
+            if !(seen_solid && h.z>25.) { open_w+=w; }
         } else {
+            seen_solid=true;
             let there=z*h.z/frame.phase.w;
             if z>0. && there>0.55 && there<1.8 && water_visible(at)>0.5 { sum+=vec4f(behind_at(at)*w,w); }
         }
@@ -86,7 +86,7 @@ fn water_smeared(h:vec3f,point:vec3f,smear:f32,clip_xy:vec2f,fast:bool)->vec4f {
     let clear=water_clears(sum.rgb/sum.w,unproject(h.xy,frame.phase.w/h.z));
     if open_w<=0. { return vec4f(clear,0.); }
     var sky_share=open_w/(sum.w+open_w);
-    if !fast && crossings==1 && tall>3.5*frame.viewport.w {
+    if !fast && crossings==1 && tall>2.5*frame.viewport.w {
         // Pinpoint a single sky-land silhouette so wide blurs fade smoothly without ghost ridges.
         var lo=cross_a;
         var hi=cross_b;
@@ -139,13 +139,14 @@ fn water_sky(p:vec3f,ray:vec3f,hidden:f32,spread:f32,fast:bool)->vec3f {
     var fallback=vec3f(0.);
     if there<1. {
         // Pre-filtered cloud mips (`sky_smeared`) already integrate the ripple cone in one
-        // pass; reserve `sky_on_water`'s sharp mirror raymarch for dead-calm glass.
+        // pass; use unclamped `hidden` (not shore-clamped `spread`) so distant clouds blur
+        // smoothly without coarse mip folds, reserving `sky_on_water` for dead-calm glass.
         if !fast && hidden<1e-4 {
             fallback=sky_on_water(p,ray,hidden,gusts);
         } else {
-            let wide=max(spread*sqrt(gusts),select(0.02,0.04,fast));
+            let cloud_wide=max(2.*sqrt(hidden*gusts),select(0.03,0.05,fast));
             let leaned=water_leans(ray,min(hidden*gusts,0.015));
-            fallback=sky_smeared(p,leaned,wide);
+            fallback=sky_smeared(p,leaned,cloud_wide);
         }
     }
     if there<=0. { return fallback; }
@@ -200,9 +201,9 @@ fn water_reflect(p:vec3f,n:vec3f,toward:vec3f,hidden:f32,w_pixel:f32,clip_xy:vec
     var wall_hit=false;
     var wall_color=vec3f(0.);
     let near=frame.phase.w;
-    let steps=select(32,16,fast);
+    let steps=select(36,20,fast);
     let refine=select(5,3,fast);
-    // Full reaches 1400 m; fast reaches ~220 m.
+    // Full reaches ~1400 m; fast reaches ~250 m.
     for (var j=0; j<steps; j++) {
         let q=water_project(p+ray*end);
         if q.z<=near || water_visible(water_beside(q.xy))<=0. {break;}
@@ -265,7 +266,11 @@ fn water_reflect(p:vec3f,n:vec3f,toward:vec3f,hidden:f32,w_pixel:f32,clip_xy:vec
         }
         was_front=front;
         start=end;
-        end+=select(min(0.05+0.28*end,0.28+0.42*max(0.,end-3.5)),select(0.45*end,0.65*end,fast),end>16.);
+        end+=select(
+            select(min(0.05+0.28*end,0.28+0.42*max(0.,end-3.5)),0.08+0.42*end,fast),
+            select(0.45*end,0.65*end,fast),
+            end>16.
+        );
     }
     var miss_w=1.-weight;
     if miss_w>0.001 && wall_hit && !was_front {
@@ -408,7 +413,7 @@ const CRUMBS_M=0.006;
 /// on paved asphalt it activates only in rain.
 fn water_stands(p:vec3f, depth:f32, pixel:f32, soil:f32, paved:f32)->f32 {
     let rain_crumbs=CRUMBS_M*frame.weather[2].z;
-    let shore_crumbs=0.014*soil*(1.-paved);
+    let shore_crumbs=0.008*soil*(1.-paved);
     let crumbs=max(rain_crumbs,shore_crumbs);
     if crumbs<=1e-5 { return 1.; }
     let over=depth/crumbs;
@@ -425,7 +430,7 @@ fn water_stands(p:vec3f, depth:f32, pixel:f32, soil:f32, paved:f32)->f32 {
     const ALL=1.4903;
     known/=ALL;
     let level=0.6*log(max(share,1e-4)/max(1.-share,1e-4));
-    let soft=mix(0.12,0.26,shore_crumbs/crumbs);
+    let soft=mix(0.12,0.72,shore_crumbs/crumbs);
     let shore=smoothstep(-soft,soft,level-n/sqrt(ALL));
     return mix(share,shore,known);
 }
@@ -444,7 +449,7 @@ fn drops_ring(p:vec3f, depth:f32, pixel:f32)->Ripples {
     if rate<=0. || fall_misses(p-frame.eye.xyz,frame.falls[2].w) { return out; }
     // A film as thin as the drops has no waves.
     let free=smoothstep(0.0005,0.003,depth);
-    let g_root=max(frame.ripples[2].w,0.05);
+    let g_root=clamp(frame.ripples[2].w,0.35,2.5);
     let ring_m=RING_M/g_root;
     let ring_mps=RING_MPS*sqrt(g_root);
     let seen=smoothstep(1.4,3.5,ring_m/pixel);

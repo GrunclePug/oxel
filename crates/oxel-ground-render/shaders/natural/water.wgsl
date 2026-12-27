@@ -39,9 +39,7 @@ fn style_water(w:Water) -> vec3f {
     let g=water_g-grad/max(1.,slope)*rise+ripples.slope;
     let surface=normalize(vec3f(-g.x,1.,-g.y));
     let n=normalize(surface+v*max(0.,0.001-dot(v,surface)));
-    let dndx=dpdx(n);
-    let dndy=dpdy(n);
-    let geo_var=min(0.25*(dot(dndx,dndx)+dot(dndy,dndy)),0.08);
+    let geo_var=w.geo_var;
     let nv=clamp(dot(v,n),0.,1.);
     let ray=refract(-v,n,1./1.333);
     let cosine=max(0.06,-dot(ray,w.bed));
@@ -168,7 +166,7 @@ fn style_water(w:Water) -> vec3f {
     let through=(under+water_out(body.shine*(1.-trans)*(1.-cloud.sent)+cloud.sent)*inside*0.31831)*clouds.a+clouds.rgb;
     let reflected=water_reflect(w.p,n,reflect(-v,n),ripples.hidden+0.5*geo_var,w.pixel,w.uv*frame.viewport.xy);
     let sandy=w.soil*(1.-w.paved);
-    let thin_fade=smoothstep(0.,max(0.008*sandy,w.edge*0.75),d_eff);
+    let thin_fade=smoothstep(0.,max(1e-5,max(0.024*sandy,w.edge*1.25)),d_eff);
     let coverage=smoothstep(1e-5,1e-5+max(1e-5,w.edge*0.75),d)*stand*mix(1.,thin_fade,sandy);
     var whole=mix(through,reflected,water_mirrors(nv,ripples.hidden+0.5*geo_var))+water_glint(w,n,2.*ripples.hidden+geo_var)+local_w.glint;
     if foam.x>0.001 {

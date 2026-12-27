@@ -37,32 +37,43 @@ struct ChartPoint {
     return vec4f(s.land+depth,dot(size,vec3f(1.)),dot(size,GRAINS_PALE),select(-1.,air,depth>0.));
 }
 
-@group(1) @binding(0) var<uniform> swash_step: vec4f; // texel shift xz, decay damp, decay film
+@group(1) @binding(0) var<uniform> swash_step: vec4f; // texel shift xz, decay damp, decay film (negative when dry)
 @group(1) @binding(1) var swash_now: texture_2d<f32>;
 @group(1) @binding(2) var swash_was: texture_2d<f32>;
+struct SwashOut {
+    @location(0) mem: vec2f,   // full f32 history so high-FPS drying never stalls in f16
+    @location(1) shown: vec4f, // f16 layer in pool_chart for linear pool_swash sampling
+}
 /// Wet band left on a beach where waves or splashes reached, decaying into damp then dry sand.
-@fragment fn swash_fs(f:Fullscreen)->@location(0) vec4f {
+@fragment fn swash_fs(f:Fullscreen)->SwashOut {
     let size=vec2i(textureDimensions(swash_now));
     let at=vec2i(f.clip.xy);
     let prev_at=at+vec2i(round(swash_step.xy));
+    let dry_frame=swash_step.w<0.;
+    let decay=vec2f(swash_step.z,abs(swash_step.w));
     var prev=vec2f(0.);
     if all(prev_at>=vec2i(0)) && all(prev_at<size) {
-        prev=textureLoad(swash_was,prev_at,0).rg*swash_step.zw;
+        prev=textureLoad(swash_was,prev_at,0).rg*decay;
     }
-    let here=textureLoad(swash_now,at,0);
-    let covered=select(0.,1.,here.w>=0.);
-    var wet=covered;
-    // Capillary fringe: water wicks into adjacent dry sand cells along the waterline.
-    if covered<=0. {
-        var near=0.;
-        for(var k=0;k<4;k++) {
-            let off=vec2i(select(0,select(-1,1,k==0),k<2),select(0,select(-1,1,k==2),k>=2));
-            let q=clamp(at+off,vec2i(0),size-vec2i(1));
-            if textureLoad(swash_now,q,0).w>=0. { near=1.; }
+    var covered=0.;
+    var wet=0.;
+    if !dry_frame {
+        let here=textureLoad(swash_now,at,0);
+        covered=select(0.,1.,here.w>=0.);
+        wet=covered;
+        // Capillary fringe: water wicks into adjacent dry sand cells along the waterline.
+        if covered<=0. {
+            var near=0.;
+            for(var k=0;k<4;k++) {
+                let off=vec2i(select(0,select(-1,1,k==0),k<2),select(0,select(-1,1,k==2),k>=2));
+                let q=clamp(at+off,vec2i(0),size-vec2i(1));
+                if textureLoad(swash_now,q,0).w>=0. { near=1.; }
+            }
+            wet=0.55*near;
         }
-        wet=0.55*near;
     }
-    return vec4f(max(prev.x,wet),max(prev.y,covered),0.,0.);
+    let next=vec2f(max(prev.x,wet),max(prev.y,covered));
+    return SwashOut(next,vec4f(next,0.,0.));
 }
 
 const NET_GRID=256.;
@@ -172,10 +183,13 @@ fn depths_lobe(mu:f32)->f32 {
 @fragment fn roof_fs(s:Wet)->@location(0) vec4f {
     let dx=dpdx(s.p.xyz);
     let dy=dpdy(s.p.xyz);
+    let dn_x=dpdx(s.normal);
+    let dn_y=dpdy(s.normal);
+    let geo_var=min(0.25*(dot(dn_x,dn_x)+dot(dn_y,dn_y)),0.08);
     let edge=fwidth(s.p.w);
     let runs=mat2x2f(dpdx(s.flow),dpdy(s.flow));
     let brush=brush_at(s.p.xyz);
-    var w=water_seen(s,dx,dy,runs,edge);
+    var w=water_seen(s,dx,dy,runs,edge,geo_var);
     if s.p.w<=0.00001 { discard; }
     wet_here=s;
     // At a flat angle a pixel is far longer than wide. What it is too long for would
