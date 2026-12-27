@@ -1357,6 +1357,12 @@ impl Renderer {
                 .trace(&gpu.device, &mut self.tables, crown_maps);
             self.bind(gpu);
         }
+        if s.settings.picture.upscale != Upscale::Off
+            && s.settings.view == 0
+            && let Some(leaves) = actors.foliage()
+        {
+            leaves.filter_edges(lens.eye);
+        }
         self.meter.lap("actors");
         let over = self.over;
         let moving = self.moving.as_ref().and_then(|m| m.light);
@@ -2147,6 +2153,31 @@ impl Renderer {
                 p.set_bind_group(1, billowed, &[]);
                 p.set_pipeline(&look.sky_gbuf);
                 p.draw(0..3, 0..1);
+            }
+            // Partial leaves need the light behind them, including the late sky.
+            if reconstruct && let Some(leaves) = actors.foliage().filter(|c| c.has_edges()) {
+                {
+                    let mask = leaves.cover(&gpu.device, lens.size);
+                    let mut p = targets::leaf_light(
+                        cmd,
+                        &mut self.meter,
+                        gbuf_views[0],
+                        mask,
+                        &screen.opaque.z,
+                    );
+                    p.set_bind_group(0, lit, &[]);
+                    leaves.edges(&mut p, self.pyramid.as_ref(), false);
+                }
+                let mut p = pass_gbuffer(
+                    cmd,
+                    &mut self.meter,
+                    "Leaf motion",
+                    gbuf_views,
+                    &screen.opaque.z,
+                    false,
+                );
+                p.set_bind_group(0, lit, &[]);
+                leaves.edges(&mut p, self.pyramid.as_ref(), true);
             }
         } else {
             {

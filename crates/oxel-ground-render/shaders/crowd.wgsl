@@ -390,6 +390,40 @@ fn crowd_page(uv:vec2f, kind:u32, haze:f32)->vec4f {
     let haze=crowd_haze(s.uv);
     if crowd_page(s.uv,s.kind,haze).a<crowd_least(s.uv,haze) { discard; }
 }
+// With only one colour sample, keep the continuous integral of the cut-out.
+// The opaque pass stops hidden layers before they need lighting. The holes
+// transmit the product of all uncovered shares, in any order.
+const CROWD_SOLID=0.995;
+fn crowd_fraction(s:CrowdGbufOut)->vec4f {
+    // As with multisampling, consecutive shifted samples resolve detail
+    // finer than one frame, even when individual needles are small.
+    let c=textureSampleBias(crowd_pages,crowd_sampler,s.uv,i32(coats[s.kind&255u].skin.x),-0.6);
+    return vec4f(c.rgb/max(c.a,1./255.),c.a);
+}
+@fragment fn crowd_solid_fs(s:CrowdGbufOut) {
+    if crowd_fraction(s).a<CROWD_SOLID { discard; }
+}
+struct LeafLight {
+    @location(0) light:vec4f,
+    @location(1) cover:vec4f,
+}
+@fragment fn crowd_edge_fs(s:CrowdGbufOut)->LeafLight {
+    let page=crowd_fraction(s);
+    if page.a<=0. || page.a>=CROWD_SOLID { discard; }
+    let base=CrowdOut(s.clip,s.p,s.normal,s.uv,s.height,s.kind,s.more,s.open);
+    return LeafLight(vec4f(crowd_lit(base,page.rgb).rgb,page.a),vec4f(page.a));
+}
+@fragment fn crowd_edge_gbuf_fs(s:CrowdGbufOut)->GbufferOut {
+    let page=crowd_fraction(s);
+    // Only cut-outs use this pipeline. Their otherwise unused bark binding
+    // holds the combined cover (1 - product of the holes) from LeafLight.
+    let cover=textureLoad(crowd_tiles,vec2i(s.clip.xy),0,0).r;
+    if cover<0.5 || page.a<=0. || page.a>=CROWD_SOLID { discard; }
+    let base=CrowdOut(s.clip,s.p,s.normal,s.uv,s.height,s.kind,s.more,s.open);
+    let m=surface_material(crowd_material(base,page.rgb));
+    let motion=motion_px(s.clip.xy,s.prev_p,s.has_prev>0.5);
+    return GbufferOut(vec4f(0.),motion,vec4f(m.n,0.),vec4f(m.albedo,m.roughness));
+}
 @fragment fn crowd_cut_fs(s:CrowdOut)->@location(0) vec4f {
     return crowd_lit(s,crowd_page(s.uv,s.kind,crowd_haze(s.uv)).rgb);
 }

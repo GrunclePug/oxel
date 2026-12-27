@@ -1,5 +1,7 @@
 //! Draws crowds offscreen, on a graphics card or on Mesa's lavapipe.
 mod film;
+#[path = "crowd/foliage.rs"]
+mod foliage;
 
 use oxel_ground::{Column, Domain, Location, Mesh};
 use oxel_ground_render::{
@@ -89,16 +91,34 @@ struct Stage {
 const NO_CARD: &str = "a graphics driver, which may be Mesa's lavapipe";
 impl Stage {
     fn new() -> Self {
+        Self::against("0.", false)
+    }
+    fn against(background: &str, linear: bool) -> Self {
         let gpu = Gpu::new(&wgpu::Instance::default(), None).expect(NO_CARD);
         let format = wgpu::TextureFormat::Rgba8Unorm;
-        // Nothing but the crowd has a colour, and it is the same in shade and sun.
+        // The four-sample resolve downweights bright highlights. In the
+        // photometry rig, a common blue peak gives each sample equal weight.
+        let light = if linear {
+            "vec3f(m.albedo.rg,1.)"
+        } else {
+            "m.albedo"
+        };
         let style = Style {
             name: "Outline".into(),
-            light: "fn style_light(m:Material, p:vec3f, n:vec3f, sun:f32, env:vec3f)->vec3f { return m.albedo; }".into(),
-            ground: "fn style_ground(g:Ground)->Material { return material(vec3f(0.),1.,0.,g.n); }".into(),
-            sky: "fn style_sky(ray:vec3f)->vec3f { return vec3f(0.); }".into(),
+            light: format!("fn style_light(m:Material, p:vec3f, n:vec3f, sun:f32, env:vec3f)->vec3f {{ return {light}; }}").into(),
+            ground: format!("fn style_ground(g:Ground)->Material {{ return material(vec3f({background}),1.,0.,g.n); }}").into(),
+            sky: format!("fn style_sky(ray:vec3f)->vec3f {{ return vec3f({background}); }}").into(),
             air: "fn style_air(p:vec3f,c:vec3f)->vec3f { return c; }".into(),
-            finish: "fn style_finish(uv:vec2f)->vec3f { return behind_at(uv); }".into(),
+            // The non-sRGB output runs displayed() afterwards. Undo that transfer
+            // for measurements that integrate light or coverage.
+            finish: if linear {
+                "fn style_finish(uv:vec2f)->vec3f {
+                    let c=saturate(behind_at(uv));
+                    return select(pow((c+0.055)/1.055,vec3f(2.4)),c/12.92,c<=vec3f(0.04045));
+                }"
+            } else {
+                "fn style_finish(uv:vec2f)->vec3f { return behind_at(uv); }"
+            }.into(),
             ..Style::natural()
         };
         let renderer = Renderer::new(&gpu, SIZE, format, style, Sun::default(), None)
@@ -193,9 +213,25 @@ impl Stage {
         self.sample(camera, false)
     }
     fn sample(&mut self, camera: Orbit, targets: bool) -> (image::RgbaImage, [f64; 3]) {
+        self.frame(
+            camera,
+            SIZE,
+            Settings {
+                targets,
+                rays: self.rays,
+                ..Default::default()
+            },
+        )
+    }
+    fn frame(
+        &mut self,
+        camera: Orbit,
+        size: [u32; 2],
+        settings: Settings,
+    ) -> (image::RgbaImage, [f64; 3]) {
         self.world.mesh(camera.target, 1800., 2, &mut self.mesh);
-        let lens = camera.lens(self.mesh.anchor, SIZE, f64::MIN);
-        let target = offscreen(&self.gpu.device, SIZE);
+        let lens = camera.lens(self.mesh.anchor, size, f64::MIN);
+        let target = offscreen(&self.gpu.device, size);
         let mut commands = self.gpu.device.create_command_encoder(&Default::default());
         let scene = Scene {
             mesh: &self.mesh,
@@ -208,11 +244,7 @@ impl Stage {
             wakes: &[],
             churns: &[],
             lens: &lens,
-            settings: Settings {
-                targets,
-                rays: self.rays,
-                ..Settings::default()
-            },
+            settings,
         };
         self.renderer.draw(
             &self.gpu,

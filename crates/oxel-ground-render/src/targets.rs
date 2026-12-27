@@ -743,3 +743,40 @@ pub fn pass<'a>(
         ..Default::default()
     })
 }
+
+/// Mix light over the finished opaque scene and accumulate the fraction
+/// hidden by foliage, without changing the depth used by later sheets.
+pub(crate) fn leaf_light<'a>(
+    cmd: &'a mut CommandEncoder,
+    meter: &mut Meter,
+    light: &TextureView,
+    cover: &TextureView,
+    depth: &TextureView,
+) -> RenderPass<'a> {
+    let colors = [
+        (light, LoadOp::Load),
+        (cover, LoadOp::Clear(Color::TRANSPARENT)),
+    ]
+    .map(|(view, load)| {
+        Some(RenderPassColorAttachment {
+            view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: Operations {
+                load,
+                store: StoreOp::Store,
+            },
+        })
+    });
+    cmd.begin_render_pass(&RenderPassDescriptor {
+        label: Some("Leaf edges"),
+        color_attachments: &colors,
+        depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+            view: depth,
+            depth_ops: None,
+            stencil_ops: None,
+        }),
+        timestamp_writes: meter.pass("Leaf edges"),
+        ..Default::default()
+    })
+}

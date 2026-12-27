@@ -123,6 +123,11 @@ pub trait Actors {
     fn opaque(&self, pass: &mut RenderPass<'_>) {}
     /// Same opaque shapes writing [`super::GBUFFER_TARGETS`] and [`super::DEPTH`], 1 sample.
     fn opaque_gbuffer(&self, pass: &mut RenderPass<'_>) {}
+    /// The crowd whose cut-outs can show a fraction of the sky behind them.
+    /// Forward this alongside `opaque_gbuffer` to keep fine edges in a single sample.
+    fn foliage(&mut self) -> Option<&mut crate::Crowd> {
+        None
+    }
     /// GPU totals of camera and shadow instances and triangles after picking.
     fn picked_totals(&self) -> Option<&Buffer> {
         None

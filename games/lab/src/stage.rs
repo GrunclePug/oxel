@@ -397,6 +397,9 @@ impl Actors for Cast {
     fn picked_totals(&self) -> Option<&wgpu::Buffer> {
         self.carpet.as_ref()?.floor.picked_totals()
     }
+    fn foliage(&mut self) -> Option<&mut oxel_ground_render::Crowd> {
+        Some(&mut self.grown.crowd)
+    }
     fn candidates(&self, list: &mut oxel_ground_render::Candidates) {
         self.solids.candidates(list);
         self.props.candidates(list);

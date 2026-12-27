@@ -583,11 +583,19 @@ type Draw = (u32, Range<u32>);
 /// What a pass draws one after another: a pipeline, and whether it is for what is cut out of
 /// pages or for what is whole.
 type Steps<const N: usize> = [(bool, RenderPipeline); N];
+/// Fraction of sky or opaque scenery covered by all the sheets together.
+struct Cover {
+    size: [u32; 2],
+    view: TextureView,
+    motion: BindGroup,
+}
 struct Pipelines {
     /// First where leaves are, then what is whole, then light on those leaves that show. Most
     /// of a crown hides behind the rest of it.
     opaque: Steps<3>,
     gbuffer: Steps<3>,
+    solid: Steps<3>,
+    edges: Steps<2>,
     shadow: Steps<2>,
     crowns: Option<Steps<2>>,
     layout: BindGroupLayout,
@@ -601,6 +609,12 @@ struct Pipelines {
 pub struct Crowd {
     path: bool,
     coats: Vec<[Vec4; 6]>,
+    filter: bool,
+    cover: Option<Cover>,
+    /// Reused ranges of instances, from the far woods to the nearest crown.
+    layers: Vec<(f32, Draw)>,
+    // The same instance list is used again after the sky.
+    first_leaf: std::sync::atomic::AtomicU32,
     pictures: Option<Pictures>,
     pages: Vec<Page>,
     shapes: Vec<Shape>,
@@ -837,15 +851,137 @@ impl Crowd {
             light.iter().flatten().map(count).sum(),
         ]
     }
+    pub(crate) fn filter_edges(&mut self, eye: Vec3) {
+        self.filter = true;
+        // Gathering groups copies by model. With alpha blending the back
+        // of the wood must not paint over the pine in front just because
+        // its model has a higher number. Split out near crowns, where the
+        // shader distinguishes the sides of individual leaves. Farther
+        // away keep batches together, ordered by the nearest trunk.
+        let layers = &mut self.layers;
+        layers.clear();
+        for (key, range) in &self.draws[0] {
+            let (level, shape, cut) = unkey(*key);
+            let shape = &self.shapes[shape];
+            if shape.levels[level].cuts[1][cut] == 0 {
+                layers.push((f32::INFINITY, (*key, range.clone())));
+                continue;
+            }
+            let mut start = range.start;
+            let mut nearest = f32::INFINITY;
+            for i in range.clone() {
+                let instance = &self.ready[i as usize];
+                let centre = Vec3::from_slice(&instance.offset)
+                    + Vec3::Y * (shape.middle * instance.offset[3]);
+                let distance = centre.distance_squared(eye);
+                if distance < 40. * 40. {
+                    if start < i {
+                        layers.push((nearest, (*key, start..i)));
+                    }
+                    layers.push((distance, (*key, i..i + 1)));
+                    start = i + 1;
+                    nearest = f32::INFINITY;
+                } else {
+                    nearest = nearest.min(distance);
+                }
+            }
+            if start < range.end {
+                layers.push((nearest, (*key, start..range.end)));
+            }
+        }
+        layers.sort_unstable_by(|(a, left), (b, right)| {
+            b.total_cmp(a).then(left.1.start.cmp(&right.1.start))
+        });
+        self.draws[0].clear();
+        self.draws[0].extend(layers.drain(..).map(|(_, draw)| draw));
+    }
+    pub(crate) fn has_edges(&self) -> bool {
+        self.filter
+            && self.group.is_some()
+            && self.draws[0].iter().any(|(key, _)| {
+                let (level, shape, cut) = unkey(*key);
+                self.shapes[shape].levels[level].cuts[1][cut] != 0
+            })
+    }
+    pub(crate) fn cover(&mut self, device: &Device, size: [u32; 2]) -> &TextureView {
+        if self.cover.as_ref().is_none_or(|c| c.size != size) {
+            let texture = crate::gpu::texture(
+                device,
+                "Leaf cover",
+                size,
+                TextureFormat::R8Unorm,
+                TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+            );
+            let view = texture.create_view(&TextureViewDescriptor::default());
+            // The leaf-only motion pass never reads bark. Use its colour slot
+            // for the mask to keep the device limit of 26 sampled textures.
+            let mask = texture.create_view(&TextureViewDescriptor {
+                dimension: Some(TextureViewDimension::D2Array),
+                ..Default::default()
+            });
+            let look = self.look.as_ref().expect("a prepared crowd");
+            let pages = self.pictures.as_ref().expect("a prepared crowd");
+            let entries: Vec<_> = self
+                .tables
+                .as_ref()
+                .expect("tables for the prepared crowd")
+                .iter()
+                .map(|t| t.buffer.as_entire_binding())
+                .chain(std::iter::once(BindingResource::TextureView(&mask)))
+                .chain(pages.views[1..].iter().map(BindingResource::TextureView))
+                .chain([BindingResource::Sampler(&look.sampler)])
+                .collect();
+            let motion = crate::gpu::group(device, &look.layout, &entries);
+            self.cover = Some(Cover { size, view, motion });
+        }
+        &self.cover.as_ref().expect("leaf mask allocated above").view
+    }
+    pub(crate) fn edges(
+        &self,
+        pass: &mut RenderPass<'_>,
+        pyramid: Option<&crate::occlusion::Pyramid>,
+        motion: bool,
+    ) {
+        let first = self.first_leaf.load(std::sync::atomic::Ordering::Relaxed);
+        // Wrappers that draw directly through opaque_gbuffer have no
+        // candidates in the pyramid, even when terrain is culled.
+        let mut draws = pyramid.filter(|_| first != u32::MAX).map(|p| {
+            let mut draws = p.confirmed();
+            draws.rewind(first);
+            draws
+        });
+        let group = if motion {
+            &self
+                .cover
+                .as_ref()
+                .expect("leaf light before motion")
+                .motion
+        } else {
+            self.group.as_ref().expect("a prepared crowd")
+        };
+        let step = usize::from(motion);
+        self.draw_bound(pass, 0, draws.as_mut(), group, |l| &l.edges[step..=step]);
+    }
     fn draw(
         &self,
         pass: &mut RenderPass<'_>,
         which: usize,
-        mut indirect: Option<&mut crate::Indirect<'_>>,
+        indirect: Option<&mut crate::Indirect<'_>>,
         steps: impl Fn(&Pipelines) -> &[(bool, RenderPipeline)],
     ) {
-        let (Some(look), Some(instances), Some(group)) = (&self.look, &self.instances, &self.group)
-        else {
+        if let Some(group) = &self.group {
+            self.draw_bound(pass, which, indirect, group, steps);
+        }
+    }
+    fn draw_bound(
+        &self,
+        pass: &mut RenderPass<'_>,
+        which: usize,
+        mut indirect: Option<&mut crate::Indirect<'_>>,
+        group: &BindGroup,
+        steps: impl Fn(&Pipelines) -> &[(bool, RenderPipeline)],
+    ) {
+        let (Some(look), Some(instances)) = (&self.look, &self.instances) else {
             return;
         };
         if self.draws[which].is_empty() {
@@ -1397,7 +1533,7 @@ impl Actors for Crowd {
                 depth_stencil: Some(DepthStencilState {
                     format: DEPTH,
                     // What is there already keeps its place.
-                    depth_write_enabled: Some(compare != CompareFunction::Equal),
+                    depth_write_enabled: Some(!matches!(compare, CompareFunction::Equal | CompareFunction::Greater)),
                     depth_compare: Some(compare),
                     stencil: Default::default(),
                     bias,
@@ -1472,6 +1608,51 @@ impl Actors for Crowd {
                 &GBUFFER_TARGETS,
                 1,
             ),
+            solid: shown(
+                "crowd_gbuf_vs",
+                ["crowd_solid_fs", "crowd_gbuf_fs", "crowd_cut_gbuf_fs"],
+                &GBUFFER_TARGETS,
+                1,
+            ),
+            edges: [
+                ("Leaf light", "crowd_edge_fs", CompareFunction::Greater),
+                ("Leaf motion", "crowd_edge_gbuf_fs", GreaterEqual),
+            ]
+            .map(|(label, entry, compare)| {
+                let mut motion = GBUFFER_TARGETS;
+                motion[0].as_mut().expect("the lit target").write_mask = ColorWrites::empty();
+                let light = [
+                    Some(ColorTargetState {
+                        format: HDR,
+                        // Alpha also carries the brush and light reserved for rays.
+                        write_mask: ColorWrites::COLOR,
+                        blend: Some(BlendState::ALPHA_BLENDING),
+                    }),
+                    Some(ColorTargetState {
+                        format: TextureFormat::R8Unorm,
+                        write_mask: ColorWrites::RED,
+                        blend: Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    }),
+                ];
+                let targets = if compare == CompareFunction::Greater {
+                    &light[..]
+                } else {
+                    &motion[..]
+                };
+                (
+                    true,
+                    make(
+                        label,
+                        kit.scene,
+                        "crowd_gbuf_vs",
+                        Some(entry),
+                        targets,
+                        1,
+                        compare,
+                        DepthBiasState::default(),
+                    ),
+                )
+            }),
             shadow: shades("crowd_shadow", "crowd_shadow_cut"),
             crowns: kit
                 .rays
@@ -1522,6 +1703,11 @@ impl Actors for Crowd {
 
     fn prepare(&mut self, gpu: &Gpu, scene: &Scene<'_>) {
         let lens = scene.lens;
+        self.filter = false;
+        *self.first_leaf.get_mut() = u32::MAX;
+        if scene.settings.picture.upscale == crate::Upscale::Off || scene.settings.view != 0 {
+            self.cover = None;
+        }
         let wants_targets = scene.settings.wants_targets();
         self.ready.clear();
         self.prev_ready.clear();
@@ -1589,6 +1775,7 @@ impl Actors for Crowd {
             .chain([BindingResource::Sampler(&look.sampler)])
             .collect();
         self.group = Some(crate::gpu::group(&gpu.device, &look.layout, &entries));
+        self.cover = None;
     }
 
     fn finish_picture(&mut self, _: &mut CommandEncoder) {
@@ -1800,8 +1987,18 @@ impl Actors for Crowd {
         }
     }
     fn selected(&self, pass: &mut RenderPass<'_>, draws: &mut crate::Indirect<'_>, gbuf: bool) {
+        if self.filter {
+            self.first_leaf
+                .store(draws.mark(), std::sync::atomic::Ordering::Relaxed);
+        }
         self.draw(pass, 0, Some(draws), |l| {
-            if gbuf { &l.gbuffer } else { &l.opaque }
+            if !gbuf {
+                &l.opaque
+            } else if self.filter {
+                &l.solid
+            } else {
+                &l.gbuffer
+            }
         });
     }
     fn counts(&self) -> crate::Visibility {
@@ -1844,7 +2041,13 @@ impl Actors for Crowd {
     }
 
     fn opaque_gbuffer(&self, pass: &mut RenderPass<'_>) {
-        self.draw(pass, 0, None, |look| &look.gbuffer);
+        self.draw(pass, 0, None, |l| {
+            if self.filter { &l.solid } else { &l.gbuffer }
+        });
+    }
+
+    fn foliage(&mut self) -> Option<&mut Crowd> {
+        Some(self)
     }
 }
 

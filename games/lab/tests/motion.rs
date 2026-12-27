@@ -55,6 +55,12 @@ fn every_surface_has_motion_and_a_picture_test() {
         ),
         ("floor", "floor_gbuf", floor, "floor_motion_follows"),
         (
+            "crowd_edge",
+            "crowd_edge_gbuf",
+            include_str!("../../../crates/oxel-ground-render/tests/crowd/foliage.rs"),
+            "thin_needles_move_together",
+        ),
+        (
             "crowd crowd_cut",
             "crowd_gbuf crowd_cut_gbuf",
             trees,
@@ -115,7 +121,7 @@ fn every_surface_has_motion_and_a_picture_test() {
         );
     }
     // Shadow, depth, masking, cloud integration and final compositing.
-    for name in "billows_full_fs billows_march_fs chart_fs crowd_cover_fs crowd_cover_gbuf_fs
+    for name in "billows_full_fs billows_march_fs chart_fs crowd_cover_fs crowd_cover_gbuf_fs crowd_solid_fs
         crowd_shade_fs debug_gamma_fs debug_linear_fs deep_fs depth_msaa_fs depth_single_fs dodge_across_fs
         dodge_down_fs dodge_gather_fs dodge_solve_fs figure_hair_hole figure_shade_fs floor_cover_fs floor_shadow_fs
         floor_under_fs gamma_fs gamma_lens_fs globe_over_depth_fs globe_over_fs linear_fs linear_lens_fs

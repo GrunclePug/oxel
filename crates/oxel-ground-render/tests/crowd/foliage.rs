@@ -1,0 +1,242 @@
+//! Real needle cut-outs against a bright background. The outline style
+//! returns linear light, so the reference is a box integral in linear light.
+use super::*;
+use image::RgbaImage;
+use oxel_ground_render::Upscale;
+const VIEW: [u32; 2] = [192, 144];
+
+fn pine(drive: bool) -> Stage {
+    let mut stage = Stage::against("1.", true);
+    let read = |kind: &str| {
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("../oxel-plants/assets/pine-twigs-{kind}.jpg"));
+        image::open(file).expect("the pine page").into_rgb8()
+    };
+    let page = Picture {
+        colour: read("colour"),
+        relief: read("relief"),
+    };
+    let pages = Pictures::new(&stage.gpu.device, &stage.gpu.queue, &[], &[page]).expect("square");
+    stage.crowd.wear(pages);
+    let cut = stage.crowd.coat(&Coat {
+        // On the drive red measures the sky through the gaps, green includes reflected light.
+        colours: [if drive { [0., 0.45, 0.45] } else { [0.45; 3] }; 2],
+        skin: Some(Skin::Page(0)),
+        ..GREEN
+    });
+    let mut level = leafy(cut, 7, 2.1, f32::INFINITY);
+    level.whole = f32::INFINITY;
+    for c in &mut level.corners {
+        c.position[1] += 2.;
+        c.hangs = c.position[1];
+        c.flutter = 0.8;
+    }
+    let shape = stage.crowd.shape(&stage.gpu, &[level]);
+    stage.crowd.plots = if drive {
+        let row = (-18..=18)
+            .map(|i| Copy {
+                at: [i as f32 * 5., 0., 0.],
+                shape,
+                breeze: [12., 0.],
+                ..Copy::default()
+            })
+            .collect();
+        vec![Arc::new(Plot::new(Location::ZERO, row, vec![]))]
+    } else {
+        one(shape, None)
+    };
+    stage
+}
+
+fn lens(range: f64) -> Orbit {
+    Orbit {
+        target: Location::new(0., 3.7, 0.),
+        yaw: 0.,
+        pitch: 0.,
+        range,
+        fov: 0.33,
+        ..Orbit::default()
+    }
+}
+fn settings(upscale: Upscale) -> Settings {
+    let mut s = Settings::default();
+    s.picture.upscale = upscale;
+    s
+}
+fn reference(stage: &mut Stage, camera: Orbit, side: u32, time: f64) -> RgbaImage {
+    // Four subpixel samples in each of side × side finer pixels.
+    let image = stage
+        .frame(
+            camera,
+            VIEW.map(|x| x * side),
+            Settings {
+                time,
+                ..settings(Upscale::Off)
+            },
+        )
+        .0;
+    RgbaImage::from_fn(VIEW[0], VIEW[1], |x, y| {
+        let mut sum = [0u32; 4];
+        for j in 0..side {
+            for i in 0..side {
+                for (total, value) in sum
+                    .iter_mut()
+                    .zip(image.get_pixel(x * side + i, y * side + j).0)
+                {
+                    *total += u32::from(value);
+                }
+            }
+        }
+        image::Rgba(sum.map(|v| ((v + side * side / 2) / (side * side)) as u8))
+    })
+}
+// Look at high contrast pinholes and at the weaker ones left by an
+// upsampled image. A bright ridge has a bright neighbour and is not a dot.
+fn isolated(image: &RgbaImage) -> [usize; 3] {
+    let mut count = [0; 3];
+    for y in 1..image.height() - 1 {
+        for x in 1..image.width() - 1 {
+            let here = image.get_pixel(x, y)[1];
+            let mut high = 0;
+            for j in y - 1..=y + 1 {
+                for i in x - 1..=x + 1 {
+                    if (x, y) != (i, j) {
+                        high = high.max(image.get_pixel(i, j)[1]);
+                    }
+                }
+            }
+            for (n, threshold) in count.iter_mut().zip([16, 32, 48]) {
+                *n += usize::from(here.saturating_sub(high) > threshold);
+            }
+        }
+    }
+    count
+}
+
+#[test]
+fn pine_needles_do_not_sparkle_against_the_sky() {
+    let mut stage = pine(false);
+    let camera = lens(10.);
+    let truth = reference(&mut stage, camera.clone(), 4, 0.);
+    let reference = isolated(&truth);
+    let shadow = truth.pixels().filter(|c| c[1] < 160).count();
+    assert!(shadow > 1000 && shadow < 26000, "no silhouette: {shadow}");
+    let mut excess = [[0; 3]; 2];
+    for (i, mode) in [Upscale::Calm, Upscale::Quality].into_iter().enumerate() {
+        let mut image = RgbaImage::new(0, 0);
+        for _ in 0..16 {
+            image = stage.frame(camera.clone(), VIEW, settings(mode)).0;
+        }
+        // A blank frame would have no isolated pixels either.
+        let shade = |frame: &RgbaImage| frame.pixels().map(|p| f64::from(255 - p[1])).sum::<f64>();
+        let ratio = shade(&image) / shade(&truth);
+        assert!((0.8..1.2).contains(&ratio), "{mode:?} shade {ratio}");
+        let dots = isolated(&image);
+        eprintln!(
+            "{mode:?} isolated bright pixels {dots:?}, 64 samples {reference:?}, canopy {shadow}, shade {ratio:.4}"
+        );
+        excess[i] = std::array::from_fn(|j| dots[j].saturating_sub(reference[j]));
+    }
+    assert_eq!(excess, [[0; 3]; 2]);
+}
+
+/// A crown beyond the pine must not paint over it just because its shape
+/// was registered later. A half-red sheet in front transmits half the green.
+#[test]
+fn near_needles_take_light_before_the_next_tree() {
+    let mut stage = Stage::against("0.", true);
+    let page = Picture {
+        colour: image::RgbImage::from_pixel(1, 1, image::Rgb([255; 3])),
+        relief: image::RgbImage::from_pixel(1, 1, image::Rgb([128; 3])),
+    };
+    let sheets = Pictures::new(&stage.gpu.device, &stage.gpu.queue, &[], &[page]).expect("square");
+    stage.crowd.wear(sheets);
+    let mut copies = vec![];
+    for (z, colour) in [(-3., [1., 0., 0.]), (4., [0., 1., 0.])] {
+        let coat = stage.crowd.coat(&Coat {
+            colours: [colour; 2],
+            skin: Some(Skin::Page(0)),
+            ..GREEN
+        });
+        let mut sheet = leafy(coat, 1, 4., f32::INFINITY);
+        for corner in &mut sheet.corners {
+            corner.position = [corner.arm[0], 3.7 + corner.arm[1], 0.];
+        }
+        let shape = stage.crowd.shape(&stage.gpu, &[sheet]);
+        copies.push(Copy {
+            shape,
+            at: [0., 0., z],
+            ..Copy::default()
+        });
+    }
+    for yaw in [0., std::f64::consts::PI] {
+        stage.crowd.plots = vec![Arc::new(Plot::new(Location::ZERO, copies.clone(), vec![]))];
+        let mut camera = lens(10.);
+        camera.yaw = yaw;
+        let (picture, _) = stage.frame(
+            camera,
+            VIEW,
+            Settings {
+                cut: true,
+                ..settings(Upscale::Calm)
+            },
+        );
+        let pixel = picture.get_pixel(VIEW[0] / 2, VIEW[1] / 2);
+        let near = usize::from(yaw != 0.);
+        assert!(
+            pixel[near].abs_diff(128) < 4 && pixel[1 - near].abs_diff(64) < 4,
+            "yaw {yaw} shows {pixel:?}"
+        );
+    }
+}
+
+/// No quarter-covered sheet can own the pixel alone. Three together
+/// hide 58% of the sky and should follow the tree as the car moves.
+#[test]
+fn thin_needles_move_together() {
+    let mut stage = Stage::against("0.", true);
+    let page = Picture {
+        colour: image::RgbImage::from_pixel(1, 1, image::Rgb([255; 3])),
+        relief: image::RgbImage::from_pixel(1, 1, image::Rgb([128, 128, 64])),
+    };
+    let pages = Pictures::new(&stage.gpu.device, &stage.gpu.queue, &[], &[page]).expect("a square");
+    stage.crowd.wear(pages);
+    let coat = stage.crowd.coat(&Coat {
+        skin: Some(Skin::Page(0)),
+        ..GREEN
+    });
+    for layers in [1, 3] {
+        let mut sheet = leafy(coat, layers, 4., f32::INFINITY);
+        for c in &mut sheet.corners {
+            c.position = [c.arm[0], 3.7 + c.arm[1], 0.];
+        }
+        let shape = stage.crowd.shape(&stage.gpu, &[sheet]);
+        stage.crowd.plots = one(shape, None);
+        let mut eye = lens(10.);
+        stage.frame(
+            eye.clone(),
+            VIEW,
+            Settings {
+                cut: true,
+                ..settings(Upscale::Calm)
+            },
+        );
+        eye.target = eye.target.translated([0.1, 0., 0.]);
+        let (picture, _) = stage.frame(eye, VIEW, settings(Upscale::Calm));
+        let green = picture.get_pixel(VIEW[0] / 2, VIEW[1] / 2)[1];
+        let motion = stage.renderer.targets().expect("Calm motion").motion;
+        let bytes = stage.gpu.read_pixels(motion).expect("read motion");
+        let centre = (motion.height() / 2 * motion.width() + motion.width() / 2) as usize;
+        let v = bytemuck::cast_slice::<_, [f32; 2]>(&bytes)[centre];
+        assert!(oxel_ground_render::motion_known(v));
+        assert!(
+            green.abs_diff(if layers == 1 { 64 } else { 148 }) < 5,
+            "{layers} sheets, green {green}"
+        );
+        let expected = if layers == 1 { 0. } else { 4.32 };
+        assert!(
+            (v[0].abs() - expected).abs() < 0.3,
+            "{layers} sheets, motion {v:?}"
+        );
+    }
+}
