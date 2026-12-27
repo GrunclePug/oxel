@@ -3,9 +3,9 @@
 use std::sync::Arc;
 
 use oxel_core::glam::DVec2;
+use oxel_landscape::{CellKind, SURFACES, Surface, WaterKind, World};
 use oxel_render::terrain::OceanDomain;
 use oxel_render::{TERRAIN_MATERIALS, TerrainField, TerrainSamples};
-use oxel_terrain::{CellKind, SURFACES, Surface, WaterKind, World};
 use oxel_water::{Water, WaterBody, WaterLook, WaterScene, WaterWaves};
 
 /// A generated [`World`] sampled for the renderer.

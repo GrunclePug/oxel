@@ -4,11 +4,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use oxel_asset::{AssetSet, MeshData, ModelId};
+use oxel_chunks::{Address, CubeSource, View};
 use oxel_core::glam::{DQuat, DVec3};
 use oxel_core::save::{self, GameState, SaveKind};
 use oxel_core::{
-    Action, ChunkCoord, ChunkSource, ChunkView, Dump, DumpError, EntityKey, Game, InputFrame,
-    InputScript, Instance, InstanceFlags, Sim, SimRunner, Snapshot,
+    Action, Dump, DumpError, EntityKey, Game, InputFrame, InputScript, Instance, InstanceFlags,
+    Sim, SimRunner, Snapshot,
 };
 use oxel_render::{AdapterChoice, Gpu, RenderConfig, RenderState, Renderer};
 use oxel_water::{River, Water, WaterBody, WaterLook, WaterScene};
@@ -26,8 +27,8 @@ impl Action for Act {
 }
 
 struct Source;
-impl ChunkSource<Water> for Source {
-    fn load(&mut self, c: ChunkCoord) -> Result<Water, Box<dyn std::error::Error + Send + Sync>> {
+impl CubeSource<Water> for Source {
+    fn load(&mut self, c: Address) -> Result<Water, Box<dyn std::error::Error + Send + Sync>> {
         Ok(if c.ijh()[0] == 1 {
             Water {
                 bodies: vec![WaterBody::River(River::straight(
@@ -47,10 +48,10 @@ struct World {
     water: Arc<WaterScene>,
 }
 impl World {
-    fn coord(tick: u64) -> ChunkCoord {
+    fn coord(tick: u64) -> Address {
         oxel_core::scene::address(if (1..4).contains(&tick) { 1 } else { 0 }, 0, 0)
     }
-    fn resident(chunks: &ChunkView<'_, Water>, tick: u64) -> Self {
+    fn resident(chunks: &View<'_, Water>, tick: u64) -> Self {
         Self {
             water: Arc::new(WaterScene {
                 water: chunks
@@ -72,16 +73,16 @@ impl Game for World {
         game: "water-test",
         version: 1,
     });
-    fn chunk_source() -> Box<dyn ChunkSource<Water>> {
+    fn chunk_source() -> Box<dyn CubeSource<Water>> {
         Box::new(Source)
     }
-    fn start_chunks() -> Vec<ChunkCoord> {
+    fn start_chunks() -> Vec<Address> {
         vec![Self::coord(0)]
     }
-    fn new(_: &mut Sim, chunks: &ChunkView<'_, Water>) -> anyhow::Result<Self> {
+    fn new(_: &mut Sim, chunks: &View<'_, Water>) -> anyhow::Result<Self> {
         Ok(Self::resident(chunks, 0))
     }
-    fn required_chunks(&self, sim: &Sim, out: &mut Vec<ChunkCoord>) {
+    fn required_chunks(&self, sim: &Sim, out: &mut Vec<Address>) {
         // Keep both the current and next tick available, including for load.
         out.extend([Self::coord(sim.tick.0), Self::coord(sim.tick.0 + 1)]);
         out.sort();
@@ -90,7 +91,7 @@ impl Game for World {
     fn tick(
         &mut self,
         sim: &mut Sim,
-        chunks: &ChunkView<'_, Water>,
+        chunks: &View<'_, Water>,
         _: &InputFrame<Act>,
     ) -> anyhow::Result<()> {
         *self = Self::resident(chunks, sim.tick.0 + 1);
@@ -114,7 +115,7 @@ impl Game for World {
     fn dump(&self, _: &Sim, _: &mut Dump) -> Result<(), DumpError> {
         Ok(())
     }
-    fn load(sim: &mut Sim, chunks: &ChunkView<'_, Water>, _: &GameState) -> anyhow::Result<Self> {
+    fn load(sim: &mut Sim, chunks: &View<'_, Water>, _: &GameState) -> anyhow::Result<Self> {
         Ok(Self::resident(chunks, sim.tick.0))
     }
 }

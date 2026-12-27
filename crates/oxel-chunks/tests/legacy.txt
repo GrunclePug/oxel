@@ -1,8 +1,3 @@
-crates/oxel-app/Cargo.toml 2
-crates/oxel-app/src/boot.rs 11
-crates/oxel-app/src/session.rs 18
-crates/oxel-app/src/terrain/generated.rs 1
-crates/oxel-app/tests/water.rs 13
 crates/oxel-core/src/lib.rs 8
 crates/oxel-core/src/save.rs 1
 crates/oxel-terrain/Cargo.toml 1

@@ -1,5 +1,5 @@
 anim asset core
-app asset audio core render terrain ui water
+app asset audio core landscape render ui water
 asset
 audio
 boat ground whitewater

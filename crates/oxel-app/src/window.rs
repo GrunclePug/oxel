@@ -399,6 +399,7 @@ impl<G: Game> App<'_, G> {
     /// Saves into slot `name`; autosaves are written on a thread, so the
     /// frame doesn't wait on the disk.
     fn save(&mut self, name: &str, background: bool) {
+        self.finish_write();
         let Some(manager) = &self.saves else {
             return;
         };
@@ -445,6 +446,7 @@ impl<G: Game> App<'_, G> {
     /// Loads slot `name` into the running session, then resumes the
     /// renderer from the save's render state.
     fn load(&mut self, name: &str) {
+        self.finish_write();
         let Some(manager) = &self.saves else {
             return;
         };

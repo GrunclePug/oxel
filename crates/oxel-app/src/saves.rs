@@ -144,7 +144,7 @@ impl SaveManager {
         Ok(self.dir.join(format!("{name}.ron")))
     }
 
-    /// Writes slot `name` atomically ([`save::write_atomic`]), creating the
+    /// Writes slot `name` atomically ([`save::write_file`]), creating the
     /// directory if needed. Returns the file written.
     ///
     /// # Errors
@@ -216,9 +216,10 @@ impl SaveManager {
             if !path.is_file() || self.path(name).is_err() {
                 continue;
             }
-            let summary = save::read_file(&path)
-                .and_then(|text| save::summary(&text))
-                .map_err(|e| e.to_string());
+            // Browsing slots only needs their headers, not the pinned cube sets.
+            let summary = std::fs::read_to_string(&path)
+                .map_err(|e| e.to_string())
+                .and_then(|text| save::summary(&text).map_err(|e| e.to_string()));
             saves.push(SaveEntry {
                 name: name.to_string(),
                 path,
@@ -239,7 +240,7 @@ pub(crate) fn write_file(path: &Path, text: &str) -> anyhow::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
     }
-    save::write_atomic(path, text).with_context(|| format!("save to {}", path.display()))
+    save::write_file(path, text).with_context(|| format!("save to {}", path.display()))
 }
 
 /// When autosaves fall due, counted in simulation ticks (play time), and
