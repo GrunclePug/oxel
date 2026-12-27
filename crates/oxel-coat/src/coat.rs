@@ -496,6 +496,7 @@ pub struct Coat {
     moves: Vec<Vec<Move>>,
     /// Steps so far, by which the tiles take turns.
     turns: u32,
+    last_motion: Option<(Vec3, f32)>,
     going: Vec<Going>,
     sank: Vec<u32>,
     stats: Stats,
@@ -525,6 +526,7 @@ impl Coat {
             revision: 0,
             moves: vec![],
             turns: 0,
+            last_motion: None,
             going: vec![],
             sank: vec![],
             stats: Stats::default(),
@@ -773,7 +775,7 @@ impl Coat {
         }
         self.refresh();
         let mut going = std::mem::take(&mut self.going);
-        self.awake(&surface, &felt, every as u32, &mut going);
+        self.awake(&surface, &felt, motion.pull, every as u32, &mut going);
         // First what hangs there falls. Around an edge that hangs, tiles pass water to
         // each other in turns, and none would have any left to drop after it ran.
         self.shed(&surface, &felt, motion, dt, &going, gone);
@@ -1020,12 +1022,26 @@ impl Coat {
 
     /// The tiles that have their turn and do not sleep. Each goes at its own pace: fast
     /// ones take several rounds, and slow ones wait until enough has come together.
-    fn awake(&mut self, surface: &Surface, felt: &Felt, every: u32, going: &mut Vec<Going>) {
+    fn awake(
+        &mut self,
+        surface: &Surface,
+        felt: &Felt,
+        pull: Vec3,
+        every: u32,
+        going: &mut Vec<Going>,
+    ) {
         going.clear();
         self.turns = self.turns.wrapping_add(1);
+        // A sudden jolt must reach every tile on the same step, or tiles that wait for their
+        // turn keep what their neighbours shed. Compare in world axes so steady spin stays calm.
+        let strong = self.last_motion.is_some_and(|(was, swirl)| {
+            norm(add(pull, scale(was, -1.))) + f64::from((felt.swirl - swirl).abs()) * surface.reach
+                > 2.
+        });
+        self.last_motion = Some((pull, felt.swirl));
         for t in 0..self.tiles.len() {
             let tile = &self.tiles[t];
-            let turn = (self.turns.wrapping_add(tile.place)).is_multiple_of(every);
+            let turn = strong || (self.turns.wrapping_add(tile.place)).is_multiple_of(every);
             if !turn || tile.idle <= 0. {
                 continue;
             }

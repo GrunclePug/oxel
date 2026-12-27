@@ -429,3 +429,37 @@ fn a_change_of_gravity_wakes_what_sleeps() {
     let earth = spend(9.81, 120);
     assert!(earth.0 < 0.9 * moon.0 && earth.1 < 0.1, "{earth:?}");
 }
+
+/// A single-step jolt at 60 Hz reaches every tile equally instead of leaving a checkerboard
+/// of tiles that waited for their turn.
+#[test]
+fn a_brief_jolt_shakes_all_tiles_equally() {
+    let mut coat = Coat::new(plate(), Base::PAINT);
+    muddy(&mut coat, 12., 0.55, |p| p[1] > 0.004);
+    let calm = Motion::default();
+    let mut gone = vec![];
+    // Let the tiles settle and sleep at 60 Hz (every = 2 with default looks = 30 Hz).
+    (0..120).for_each(|_| coat.step(&calm, &DAMP, 1. / 60., &mut gone));
+    // One sharp outward jolt for a single step, then calm again.
+    let jolt = Motion {
+        pull: [0., 400., 0.],
+        ..Motion::default()
+    };
+    coat.step(&jolt, &DAMP, 1. / 60., &mut gone);
+    coat.step(&calm, &DAMP, 1. / 60., &mut gone);
+    let surface = coat.surface();
+    let mut parity = [0f64; 2];
+    let mut area = [0f64; 2];
+    for (i, spot) in surface.spots.iter().enumerate() {
+        if spot.area > 0. && spot.out[1] > 0.9 {
+            let p = (i / TEXELS) % 2;
+            parity[p] += f64::from(coat.stock(i as u32).mass() * spot.area);
+            area[p] += f64::from(spot.area);
+        }
+    }
+    let [even, odd] = [0, 1].map(|p| parity[p] / area[p].max(1e-9));
+    assert!(
+        even < 2. && odd < 2. && (even - odd).abs() < 0.5,
+        "even {even:.3} kg/m², odd {odd:.3} kg/m²"
+    );
+}
