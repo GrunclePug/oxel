@@ -945,7 +945,7 @@ fn refill(four: &mut [GroundCell; 4], src: &[GroundCell], i: usize, n: usize, sh
     if depth.iter().any(|h| *h <= 0.) {
         return;
     }
-    let swift = gentle * (oxel_systems::GRAVITY / here.depth).sqrt();
+    let swift = 0.1 * (oxel_systems::GRAVITY * here.depth).sqrt();
     let speed = [quarter(&|w| w.vx, swift), quarter(&|w| w.vz, swift)].map(line);
     let push = speed.map(|v| {
         let all: f64 = v.iter().zip(depth).map(|(v, h)| v * h).sum();
