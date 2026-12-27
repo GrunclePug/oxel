@@ -232,10 +232,11 @@ impl Cast {
         crafts: &[Shown],
         poles: &[poles::Seen],
         desk: &Desk,
-        remote: Option<oxel_server::Pickup>,
+        remote: Option<&crate::join::Remote>,
     ) {
         let mut parts = self.poles.parts(gpu, &mut self.solids, poles);
-        for (ci, craft) in crafts.iter().enumerate() {
+        let visitors = remote.map_or(&[][..], |r| r.guests.as_slice());
+        for (ci, craft) in crafts.iter().chain(visitors).enumerate() {
             if let Some(i) = FLEET.iter().position(|card| card == craft.card) {
                 let first = self.shapes(gpu, i);
                 if let Some((stamp, own)) = &craft.fitted
@@ -257,16 +258,26 @@ impl Cast {
                 parts.extend(self.hall.parts(gpu, &mut self.solids, craft, &desk.hall));
             }
         }
-        if let Some(car) = remote {
-            parts.extend(self.remote.parts(gpu, &mut self.solids, car));
+        if let Some(r) = remote {
+            for (id, car) in &r.pickups {
+                parts.extend(self.remote.parts(gpu, &mut self.solids, *id, car));
+            }
+            parts.extend(self.poles.parts(gpu, &mut self.solids, &r.timber));
         }
         self.solids.show(parts);
         self.lights.clear();
-        self.lights
-            .extend(crafts.iter().flat_map(|c| c.lights.iter().copied()));
+        self.lights.extend(
+            crafts
+                .iter()
+                .chain(visitors)
+                .flat_map(|c| c.lights.iter().copied()),
+        );
         let within = desk.in_a_head().then_some(desk.craft);
-        self.people
-            .show(&people(crafts, within).collect::<Vec<_>>());
+        self.people.show(
+            &people(crafts, within)
+                .chain(people(visitors, None))
+                .collect::<Vec<_>>(),
+        );
     }
 }
 /// Everybody on foot, and then whoever sits in something. `within` is the craft that the
@@ -818,7 +829,7 @@ impl Stage {
             self.renderer.mark(gpu, &(report.map.marks)(report.site));
         }
         self.cast
-            .show(gpu, crafts, &report.poles, desk, report.remote);
+            .show(gpu, crafts, &report.poles, desk, report.remote.as_deref());
         self.renderer.meter.lap("crafts");
         if let Some(layers) = &mut self.cast.layers {
             let within = desk.in_a_head().then_some(desk.craft);

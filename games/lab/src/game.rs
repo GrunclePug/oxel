@@ -38,6 +38,7 @@ use std::{f64::consts::TAU, iter::zip, sync::Arc};
 pub struct Game {
     pub desk: Desk,
     pub offline: bool,
+    pub notice: Option<&'static str>,
     pub anchor: Location,
     pub probe: Option<Location>,
     pub probes: Vec<Location>,
@@ -108,6 +109,7 @@ impl Game {
         let here = &report.crafts[report.helm];
         let mut game = Self {
             offline: false,
+            notice: None,
             desk: Desk::new(args, site, here),
             crafts: Vec::new(),
             helm: 0,
@@ -178,16 +180,29 @@ impl Game {
             ),
             None => Field::new(opts.map, site, opts.seed, opts.craft),
         };
-        if let Some(at) = opts.join {
+        if opts.join.is_some() || opts.together {
             let film = if opts.headless {
                 opts.players
                     .unwrap_or(if opts.seat.is_some() { 2 } else { 1 })
             } else {
                 0
             };
-            let link = crate::join::Game::connect(at, opts.seat, film, &mut field.world)?;
-            field.report.remote = link.initial();
-            field.link = Some(link);
+            let map = crate::join::menu::scene(opts.map.key)?.map;
+            let kind = crate::join::menu::craft(opts.craft.map_or("pickup", |c| c.key), map)?;
+            // Initial map construction can take longer than the idle
+            // lifetime of an empty host. Elect it only when ready to dial.
+            let at = match opts.join {
+                Some(at) => at,
+                None => crate::join::menu::start(opts.map.key)?,
+            };
+            field.join(crate::join::Game::connect(
+                at,
+                opts.seat,
+                film,
+                map,
+                kind,
+                opts.together,
+            )?)?;
         }
         field.patient = habits.is_none();
         let mut game = Self::new(opts, site, &mut field);
@@ -231,6 +246,8 @@ impl Game {
     /// Let the camera keep up with the craft the player is in.
     fn follow(&mut self, report: &Report, elapsed: f64) {
         self.offline = report.offline;
+        self.notice = report.notice;
+        self.desk.shared = report.remote.is_some() || report.offline;
         self.footing = report.footing;
         self.sky.clone_from(&report.sky);
         self.falling = report.falling;
@@ -414,7 +431,16 @@ impl Game {
             let [x, _, z] = c.at.relative_to(here.at);
             (c.card, x.hypot(z) - c.card.reach - here.card.reach)
         });
+        let parked = report
+            .remote
+            .iter()
+            .flat_map(|r| &r.parked)
+            .map(|&(card, at)| {
+                let [x, _, z] = at.relative_to(here.at);
+                (card, x.hypot(z) - card.reach - here.card.reach)
+            });
         let nearest = others
+            .chain(parked)
             .filter(|o| o.1 < 0.)
             .min_by(|a, b| a.1.total_cmp(&b.1));
         d.near = nearest.map(|o| o.0).filter(|_| !here.sealed());
@@ -482,6 +508,9 @@ impl Game {
         let d = &mut self.desk;
         if d.paused && !d.single_step {
             d.clear_taps();
+        }
+        if std::mem::take(&mut d.together) {
+            out.push(Command::Together);
         }
         if let Some((map, site)) = d.reset.take() {
             out.push(Command::Reset(map, site));

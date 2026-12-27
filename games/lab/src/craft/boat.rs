@@ -156,6 +156,17 @@ impl Launch {
     }
 }
 impl Craft for Launch {
+    fn follow(&mut self, pose: &oxel_server::Pose, age: f64, amount: f64) -> f64 {
+        let velocity = glam::DVec3::from(pose.velocity);
+        let turn = glam::DQuat::from_array(pose.turn);
+        let shift = |from| (glam::DVec3::from(pose.at.relative_to(from)) + velocity * age) * amount;
+        let delta = shift(self.with.boat.pose().at);
+        let b = &mut self.with.boat.vessel.body;
+        b.at += delta;
+        b.velocity = b.velocity.lerp(velocity, amount);
+        b.turn = b.turn.slerp(turn, amount);
+        delta.length()
+    }
     fn place(&mut self, world: &mut Domain, mut at: Location, heading: f64) {
         let bed = world.sample(at);
         // On land it stands on its keel.

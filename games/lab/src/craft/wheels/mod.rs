@@ -244,6 +244,28 @@ impl Ground for Lies<'_> {
 impl Road for Lies<'_> {}
 
 impl Craft for Rolls {
+    fn follow(&mut self, pose: &oxel_server::Pose, age: f64, amount: f64) -> f64 {
+        let velocity = glam::DVec3::from(pose.velocity);
+        let turn = glam::DQuat::from_array(pose.turn);
+        let shift = |from| (glam::DVec3::from(pose.at.relative_to(from)) + velocity * age) * amount;
+        let delta = shift(self.at());
+        self.with.translate(delta.to_array());
+        self.with.velocity = glam::DVec3::from(self.with.velocity)
+            .lerp(velocity, amount)
+            .to_array();
+        self.with.orientation = glam::DQuat::from_array(self.with.orientation)
+            .slerp(turn, amount)
+            .to_array();
+        self.with.sync_wheels();
+        if amount == 1. {
+            for (wheel, (at, q)) in self.with.wheels.iter_mut().zip(&pose.hubs) {
+                wheel.position = at.relative_to(self.origin);
+                wheel.orientation = *q;
+            }
+        }
+        self.manned = true;
+        delta.length()
+    }
     fn place(&mut self, world: &mut Domain, at: Location, heading: f64) {
         self.origin = at;
         self.with.position = [0.; 3];

@@ -1,225 +1,385 @@
-//! Shared by the standalone host, its two-process proof and the lab.
+//! The same session runs in a standalone server and a headless lab host.
 pub mod grounds;
+mod visible;
+pub use visible::*;
 mod player;
 pub use player::Player;
 #[cfg(test)]
 mod portable;
-use anyhow::{Result, ensure};
-use oxel_ground::{Location, systems::state};
-use oxel_net::transport::local::Link;
-use oxel_vehicle::Controls;
-use serde::{Deserialize, Serialize};
-use std::{
-    net::{Ipv4Addr, SocketAddrV4},
-    path::PathBuf,
-};
+mod protocol;
+pub use protocol::*;
+pub use restart::world::{Scene, local, serve};
+mod client;
+mod contacts;
+mod dig;
+mod eight;
+mod host;
+mod join;
+mod measure;
+mod profile;
+mod restart;
+mod rig;
+mod rollback;
+mod save;
+mod strip;
+mod sync;
 
-mod visible;
-pub use visible::*;
+use anyhow::{Context, Result, ensure};
+use client::{Coverage, Driver, Viewer};
+use host::{Host, Wire, position};
+use oxel_net::loopback::Conditions;
+use oxel_net::{Drive, Request};
+use std::num::NonZeroU32;
+use std::path::Path;
+use std::process::Command;
+use strip::Strip;
 
-/// A local seat preference is honored only on admission. The connection,
-/// never a subsequent packet, selects the truck that a player controls.
-#[derive(Default, Clone, Copy, Serialize, Deserialize)]
-pub struct Input {
-    pub seat: Option<u8>,
-    pub session: u64,
-    pub ack: Option<oxel_chunks::Digest>,
-    /// Zero in interactive play. In a film all participants submit one
-    /// sample for the same tick before the host takes a step.
-    pub film: u8,
-    pub drive: Controls,
-    pub dig: Option<[f64; 2]>,
-    pub leave: bool,
-}
+const END: u32 = 6000;
 
-impl Input {
-    pub fn parse(bytes: &[u8]) -> Result<Self> {
-        let input: Self = state::decode(*b"PLAY", 3, bytes)?;
-        ensure!(
-            input.seat.is_none_or(|s| s < 2)
-                && input.film <= 2
-                && [input.drive.steer, input.drive.throttle]
-                    .into_iter()
-                    .all(|x| (-1.0..=1.0).contains(&x))
-                && input.dig.is_none_or(|at| at.iter().all(|x| x.is_finite())),
-            "invalid controls"
-        );
-        Ok(input)
+fn script(now: u32) -> Drive {
+    Drive {
+        seq: now + 1,
+        throttle: match now {
+            500..2400 => 135,
+            2400..4300 => 78,
+            _ => 0,
+        },
+        brake: !(500..4700).contains(&now),
+        steer: 0,
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
-pub struct Pickup {
-    pub at: Location,
-    pub turn: [f64; 4],
-    pub velocity: [f64; 3],
-    pub hubs: [(Location, [f64; 4]); 4],
-    pub occupied: bool,
-    pub asleep: bool,
+struct Session {
+    host: Host,
+    viewers: [Viewer; 2],
+    wires: [Wire; 2],
 }
 
-#[derive(Serialize, Deserialize)]
-pub struct Frame {
-    pub tick: u64,
-    pub seat: u8,
-    pub cars: [Pickup; 2],
-    pub walkers: [Location; 2],
-    pub dug: [u32; 2],
-    pub lag_ms: u32,
-    pub cells: Vec<Cell>,
-    pub area: Window,
-}
-
-const PAGE_CELLS: usize = 8192;
-
-impl Frame {
-    /// Every page belongs to this one tick. Never re-sample a moving host
-    /// halfway through the first view, even on a slow connection.
-    pub fn pages(mut self) -> impl ExactSizeIterator<Item = std::io::Result<Vec<u8>>> {
-        let mut cells = std::mem::take(&mut self.cells).into_iter();
-        let pages = cells.len().div_ceil(PAGE_CELLS).max(1);
-        (0..pages).map(move |_| {
-            self.cells.clear();
-            self.cells.extend(cells.by_ref().take(PAGE_CELLS));
-            Ok(miniz_oxide::deflate::compress_to_vec_zlib(
-                &state::encode(*b"VIEW", 2, &self)?,
-                1,
-            ))
+impl Session {
+    fn new(root: &Path, rtt: u32) -> Result<Self> {
+        let conditions = Conditions {
+            one_way_ms: rtt / 2,
+            lose_every: NonZeroU32::new(19),
+        };
+        Ok(Self {
+            host: Host::new(&root.join("host"))?,
+            viewers: [
+                Viewer::new(&root.join("driver"))?,
+                Viewer::new(&root.join("observer"))?,
+            ],
+            wires: [Wire::admit(conditions, 0)?, Wire::admit(conditions, 1)?],
         })
     }
 
-    fn append(view: &mut Option<Self>, bytes: &[u8]) -> std::io::Result<()> {
-        let payload = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(bytes, 8 << 20)
-            .map_err(|_| state::invalid("invalid view compression"))?;
-        let page: Self = state::decode(*b"VIEW", 2, &payload)?;
-        if page.seat >= 2 || page.cells.len() > PAGE_CELLS {
-            return Err(state::invalid("invalid view page"));
-        }
-        if let Some(first) = view {
-            if first.tick != page.tick
-                || first.seat != page.seat
-                || first.area != page.area
-                || first.cars != page.cars
-                || first.walkers != page.walkers
-                || first.dug != page.dug
-                || first.lag_ms != page.lag_ms
-                || page.cells.is_empty()
-            {
-                return Err(state::invalid("mixed view pages"));
+    fn receive_updates(&mut self, now: u32) -> Result<()> {
+        for (v, wire) in self.viewers.iter_mut().zip(&mut self.wires) {
+            if let Coverage::MissingParent = v.receive(wire, now)? {
+                // A gap during live play needs the latest volatile state.
+                // The durable tree may still represent an older frame.
+                let transfer = join::fetch(&self.host.live, &v.live, 4)?;
+                wire.recovery[0] += transfer.up;
+                wire.recovery[1] += transfer.down;
+                v.frame = v.live.head()?;
+                v.strip = Strip::load(&v.live, v.frame)?;
             }
-            first.cells.extend(page.cells);
-        } else {
-            *view = Some(page);
+            wire.flush(now)?;
         }
         Ok(())
     }
+
+    /// The harness stops physics before draining the two ordered streams.
+    fn leave(mut self) -> Result<Strip> {
+        let target = self.host.frame;
+        for now in (END..=END + 2000).step_by(5) {
+            self.host.receive(&mut self.wires, now);
+            self.receive_updates(now)?;
+            if now.is_multiple_of(50) {
+                for (viewer, wire) in self.viewers.iter().zip(&mut self.wires) {
+                    if viewer.frame == target {
+                        ensure!(viewer.strip == self.host.strip, "different client heights");
+                        wire.up.send(now, Request::Leave.encode(&mut [0; 8]))?;
+                    }
+                }
+            }
+            if self.host.empty() {
+                let saved = self.host.saves.drain()?;
+                ensure!(
+                    saved.root == target.root
+                        && Strip::load(&self.host.disk, saved)? == self.host.strip,
+                    "drain missed changes"
+                );
+                for viewer in &self.viewers {
+                    join::fetch(&self.host.disk, &viewer.disk, 4)?;
+                    ensure!(
+                        Strip::load(&viewer.disk, saved)? == viewer.strip,
+                        "client cache differs"
+                    );
+                }
+                let [_, observer] = self.viewers;
+                return Ok(observer.strip);
+            }
+        }
+        anyhow::bail!("delivery or leave timed out")
+    }
 }
 
-/// A short-lived public DER certificate shared only between processes on
-/// this computer. The private key never leaves the server endpoint.
-pub fn certificate(at: SocketAddrV4) -> PathBuf {
-    std::env::temp_dir().join(format!("oxel-loopback-{}.der", at.port()))
+fn error_cm(truth: [f64; 3], estimate: [f64; 3]) -> f64 {
+    truth
+        .into_iter()
+        .zip(estimate)
+        .map(|(a, b)| (a - b) * (a - b))
+        .sum::<f64>()
+        .sqrt()
+        * 100.
 }
 
-pub struct Client {
-    link: Link,
-    pub received: usize,
-    pub sent: usize,
-    ack: Option<oxel_chunks::Digest>,
+fn p95<T: Copy + PartialOrd>(values: &mut [T]) -> T {
+    values.sort_unstable_by(|a, b| a.partial_cmp(b).expect("finite observations"));
+    values[(values.len() * 95).div_ceil(100) - 1]
 }
 
-impl Client {
-    pub fn connect(at: SocketAddrV4) -> Result<Self> {
-        ensure!(
-            *at.ip() == Ipv4Addr::LOCALHOST && at.port() != 0,
-            "expected 127.0.0.1:<port>"
+fn drive(path: &Path, rtt: u32) -> Result<Strip> {
+    let mut session = Session::new(path, rtt)?;
+    let mut driver = Driver::new();
+    let mut errors = [Vec::with_capacity(360), Vec::with_capacity(360)];
+    let mut corrections = Vec::with_capacity(120);
+    let mut previous = None;
+    let mut prev = 0;
+    let mut first_rut = None;
+    for now in (0..=END).step_by(5) {
+        // Integrate with controls available at the START of the interval.
+        let tick = matches!(now % 50, 0 | 15 | 35);
+        if tick && now > 0 {
+            let dt = f64::from(now - prev) / 1000.;
+            driver.step(now, dt, script(prev));
+            session.host.step(&mut session.wires, prev, dt);
+            if now.is_multiple_of(50) {
+                session.host.publish(&mut session.wires, now)?;
+                if first_rut.is_none() && session.host.strip.ruts().iter().all(|&d| d >= 10) {
+                    first_rut = Some(now);
+                }
+            }
+        }
+        session.receive_updates(now)?;
+        if tick {
+            if now < END {
+                let input = Request::Drive(script(now));
+                session.wires[0].up.send(now, input.encode(&mut [0; 8]))?;
+            }
+            prev = now;
+            let truth = position(&session.host.world.pose());
+            if let Some(s) = session.viewers[0].state {
+                let predicted = driver.estimate(now, s)?;
+                if let Some(old) = previous.replace(s)
+                    && old.time_us != s.time_us
+                {
+                    corrections.push(error_cm(driver.estimate(now, old)?, predicted));
+                }
+                errors[0].push(error_cm(truth, predicted));
+            }
+            if let Some(seen) = session.viewers[1].estimate(now) {
+                errors[1].push(error_cm(truth, seen));
+            }
+        }
+    }
+    let z = position(&session.host.world.pose())[2];
+    ensure!((5.0..22.0).contains(&z), "drive outside track: {z} m");
+    let [driver, observer] = &mut session.viewers;
+    let lag =
+        observer.first_rut.context("no live ruts")? - first_rut.context("no wheel contact")?;
+    ensure!(
+        driver.echoes.len() >= 90 && observer.arrivals >= 90,
+        "too few snapshots"
+    );
+    let [own, remote] = &mut errors;
+    ensure!(
+        own.len() >= 300 && remote.len() >= 300,
+        "too few position samples"
+    );
+    let correction = p95(&mut corrections);
+    let local = p95(own);
+    let distant = p95(remote);
+    println!(
+        "RTT {rtt} ms | forward {z:.2} m | first pair of ruts seen after {lag} ms | input age at receipt p95 {} ms | error p95 driver {local:.2} cm, observer {distant:.2} cm | driver correction p95 {correction:.2} cm",
+        p95(&mut driver.echoes)
+    );
+    for (name, wire) in ["driver", "observer"].into_iter().zip(&session.wires) {
+        let (up, down) = (wire.up.traffic(), wire.down.traffic());
+        let places = wire.places.traffic();
+        println!(
+            "  {name} over {END} ms: {} B up, {} B down, {}/{} frames dropped, {} reordered",
+            up.bytes + wire.recovery[0],
+            down.bytes + places.bytes + wire.recovery[1],
+            up.lost + down.lost + places.lost,
+            up.packets + down.packets + places.packets,
+            up.reordered + down.reordered
         );
-        let cert = std::fs::read(certificate(at))?;
-        ensure!(cert.len() <= 4096, "bad local certificate");
-        Ok(Self {
-            link: Link::connect(at, cert)?,
-            received: 0,
-            sent: 0,
-            ack: None,
-        })
+        println!(
+            "  deferred {} publications, recovery bytes {:?}",
+            wire.deferred, wire.recovery
+        );
     }
-
-    pub fn exchange(&mut self, mut input: Input) -> Result<Frame> {
-        input.ack = self.ack;
-        let data = state::encode(*b"PLAY", 3, &input)?;
-        self.sent += data.len();
-        let mut view = None;
-        self.received += self
-            .link
-            .exchange(&data, |page| Frame::append(&mut view, page))?;
-        let frame = view.ok_or_else(|| anyhow::anyhow!("host refused seat or input"))?;
-        self.ack = Some(frame.area.root);
-        Ok(frame)
-    }
+    ensure!(
+        local < 10. && correction < 10.,
+        "driver drift or correction over budget"
+    );
+    session.leave()
 }
 
-#[test]
-fn only_finite_controls_and_local_seats() {
-    let mut input = Input::default();
-    let valid = |p: &Input| Input::parse(&state::encode(*b"PLAY", 3, p).unwrap()).is_ok();
-    assert!(valid(&input));
-    input.seat = Some(2);
-    assert!(!valid(&input));
-    input.seat = Some(1);
-    input.drive.throttle = -1.1;
-    assert!(!valid(&input));
-    input.drive.throttle = 1.;
-    input.dig = Some([f64::NAN, 0.]);
-    assert!(!valid(&input));
-    input.dig = Some([0., -100.]);
-    assert!(valid(&input));
-}
-
-#[test]
-fn large_compact_rejoin_crosses_page_boundaries() -> Result<()> {
-    use oxel_net::transport::local::{Event, Listener};
-    let mut listener = Listener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))?;
-    let mut client = Client {
-        link: Link::connect(listener.address, listener.certificate.clone())?,
-        received: 0,
-        sent: 0,
-        ack: None,
-    };
-    let at = Location::ZERO;
-    let turn = [0., 0., 0., 1.];
-    let pickup = Pickup {
-        at,
-        turn,
-        velocity: [0.; 3],
-        hubs: [(at, turn); 4],
-        occupied: false,
-        asleep: true,
-    };
-    let cell = None;
-    let n = 8 * PAGE_CELLS + 1;
-    let saved = Frame {
-        tick: 601,
-        area: Window::new(at, [0; 32]),
-        seat: 0,
-        cars: [pickup; 2],
-        walkers: [at; 2],
-        dug: [3, 3],
-        lag_ms: 0,
-        cells: (0..n).map(|i| ([i as i128, 0], cell)).collect(),
-    };
-    let received = std::thread::scope(|s| -> Result<_> {
-        let run = s.spawn(|| client.exchange(Input::default()));
-        let Some(Event::Request(call)) = listener.events.blocking_recv() else {
-            anyhow::bail!("no admission request");
-        };
-        call.pages(saved.pages());
-        run.join().expect("returning driver")
-    })?;
-    assert!(client.received < 1 << 20);
-    assert_eq!(received.tick, 601);
-    assert_eq!(received.cells.len(), n);
-    for (i, row) in received.cells.iter().enumerate() {
-        assert_eq!(*row, ([i as i128, 0], cell));
+fn rejoin(path: &Path) -> Result<()> {
+    ensure!(path.join("host").is_file(), "missing saved world");
+    let server = Host::new(&path.join("host"))?;
+    let head = server.disk.head()?;
+    ensure!(head.version > 0, "empty world");
+    ensure!(
+        Strip::sample(&server.world)? == server.strip,
+        "changed physical heights on reload"
+    );
+    ensure!(
+        !join::logged(&server.disk, head)?.is_empty(),
+        "missing saved slices"
+    );
+    for name in ["driver", "observer"] {
+        let viewer = Viewer::new(&path.join(name))?;
+        let transfer = join::fetch(&server.disk, &viewer.disk, 1)?;
+        ensure!(
+            transfer.rounds == 0 && transfer.bands == 0,
+            "unnecessary terrain download"
+        );
+        let received = viewer.strip;
+        ensure!(received == server.strip, "changed heights on rejoin");
+        if name == "observer" {
+            use std::io::Write;
+            std::io::stdout().lock().write_all(&received.bytes())?;
+        }
     }
     Ok(())
+}
+
+pub fn run() -> Result<()> {
+    let mut args = std::env::args_os().skip(1);
+    if let Some(mode) = args.next() {
+        if mode == "--restart" {
+            let shared = match args.next() {
+                None => false,
+                Some(flag) if flag == "--shared-keys" => true,
+                _ => anyhow::bail!("expected --restart [--shared-keys]"),
+            };
+            return restart::proof(shared);
+        }
+        if mode == "--resume" {
+            return restart::resume(Path::new(&args.next().context("missing save")?));
+        }
+        if mode == "--traffic" {
+            return restart::world::traffic::measure();
+        }
+        if mode == "--grounds" {
+            return restart::world::proof();
+        }
+        if mode == "--serve" {
+            let arg = |s: std::ffi::OsString| {
+                s.into_string()
+                    .map_err(|_| anyhow::anyhow!("invalid argument"))
+            };
+            let address = arg(args.next().context("expected 127.0.0.1:<port>")?)?.parse()?;
+            let path = args.next().context("expected world path")?;
+            let period = args
+                .next()
+                .map(|s| -> Result<u32> { Ok(arg(s)?.parse()?) })
+                .transpose()?
+                .unwrap_or(5);
+            ensure!(
+                args.next().is_none(),
+                "expected --serve 127.0.0.1:<port> FILE [SECONDS]"
+            );
+            return restart::world::serve(address, Path::new(&path), period, Scene::GROUNDS);
+        }
+        if mode == "--cadence" {
+            return restart::cadence::measure();
+        }
+        if mode == "--sizes" {
+            return restart::sizes();
+        }
+        if mode == "--eight" {
+            return eight::proof();
+        }
+        if mode == "--profile-eight" {
+            return eight::profile();
+        }
+        if mode == "--late" {
+            return eight::late();
+        }
+        if mode == "--rollback" {
+            let path = args.next().context("missing output CSV")?;
+            return rollback::proof(Path::new(&path));
+        }
+        if mode == "--contacts" {
+            let path = args.next().context("missing output CSV")?;
+            return contacts::proof(Path::new(&path));
+        }
+        if mode == "--saves" {
+            return measure::saves();
+        }
+        if mode == "--measure" {
+            measure::bursts()?;
+            return measure::hour();
+        }
+        if mode == "--hour" {
+            return measure::hour();
+        }
+        if mode == "--bursts" {
+            return measure::bursts();
+        }
+        ensure!(mode == "--rejoin", "run with no arguments for the proof");
+        let path = args.next().context("missing region")?;
+        return rejoin(Path::new(&path));
+    }
+    dig::proof()?;
+    for rtt in [30, 80, 150] {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path();
+        let original = drive(path, rtt)?;
+        let expected = original.bytes();
+        let child = Command::new(std::env::current_exe()?)
+            .arg("--rejoin")
+            .arg(path)
+            .output()?;
+        ensure!(
+            child.status.success(),
+            "rejoin failed: {}",
+            String::from_utf8_lossy(&child.stderr)
+        );
+        ensure!(child.stdout == expected, "changed records after restart");
+        println!(
+            "  restarted: {} heights, deepest ruts left/right {:?} mm, byte-identical",
+            expected.len() / 2,
+            original.ruts()
+        );
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_control_arriving_at_40_ms_cannot_change_the_step_from_35_to_50() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut session = Session::new(dir.path(), 80)?;
+        let input = Request::Drive(script(0));
+        session.wires[0].up.send(0, input.encode(&mut [0; 8]))?;
+        for now in (0..50).step_by(5) {
+            session.receive_updates(now)?;
+        }
+        session.host.step(&mut session.wires, 35, 0.015);
+        session.host.publish(&mut session.wires, 50)?;
+        session.receive_updates(90)?;
+        assert_eq!(session.viewers[0].state.unwrap().applied, 0);
+        session.host.step(&mut session.wires, 50, 0.015);
+        session.host.publish(&mut session.wires, 65)?;
+        session.receive_updates(105)?;
+        assert_eq!(session.viewers[0].state.unwrap().applied, 1);
+        Ok(())
+    }
 }

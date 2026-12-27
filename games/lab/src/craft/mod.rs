@@ -184,6 +184,10 @@ impl std::fmt::Debug for Card {
 
 /// Something the player can get into. It lives on the thread of the world.
 pub trait Craft: Send {
+    /// Apply a server pose without advancing another physics step.
+    fn follow(&mut self, _pose: &oxel_server::Pose, _age: f64, _amount: f64) -> f64 {
+        0.
+    }
     /// Once in every world, before it is first there. For systems of its own in the
     /// graph of the world, and for the rigid bodies there.
     fn launch(&mut self, _world: &mut Domain, _bodies: &Bodies) {}

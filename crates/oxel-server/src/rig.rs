@@ -68,6 +68,48 @@ pub fn controls(d: Drive) -> Controls {
     }
 }
 
+pub fn wheel_coats(body: &Vehicle) -> Vec<Worn> {
+    body.wheels
+        .iter()
+        .map(|w| {
+            let (surface, _) = wheel_surface(w.mount.tyre.radius, w.mount.tyre.width);
+            Worn::new(Coat::new(surface, Base::RUBBER))
+        })
+        .collect()
+}
+
+pub fn wear_wheels(
+    body: &mut Vehicle,
+    origin: Location,
+    coats: &mut [Worn],
+    world: &mut Domain,
+    dt: f64,
+) {
+    for (i, worn) in coats.iter_mut().enumerate() {
+        let w = body.wheels[i];
+        let at = origin.translated(w.position);
+        world.wear(worn, at, w.orientation, dt);
+        let coat = &mut worn.coat;
+        let load = coat.load();
+        let (_, tread) = wheel_surface(w.mount.tyre.radius, w.mount.tyre.width);
+        let full = if tread.is_empty() || load.kg <= 0. {
+            0.
+        } else {
+            let deep: f64 = tread.iter().map(|&idx| f64::from(coat.deep(idx))).sum();
+            (deep / (VOIDS_M * tread.len() as f64).max(1e-9)).min(1.)
+        };
+        body.wears(
+            i,
+            CoatLoad {
+                kg: load.kg,
+                first: load.first,
+                second: load.second,
+            },
+            full,
+        );
+    }
+}
+
 impl Car {
     pub fn new(i: usize, x: f64, z: f64) -> Self {
         let mut body = Vehicle {
@@ -75,14 +117,7 @@ impl Car {
             ..Vehicle::default()
         };
         body.translate([x, 0., z]);
-        let coats = body
-            .wheels
-            .iter()
-            .map(|w| {
-                let (surface, _) = wheel_surface(w.mount.tyre.radius, w.mount.tyre.width);
-                Worn::new(Coat::new(surface, Base::RUBBER))
-            })
-            .collect();
+        let coats = wheel_coats(&body);
         Self {
             body,
             coats,
@@ -93,29 +128,7 @@ impl Car {
     }
 
     pub fn wear(&mut self, world: &mut Domain, dt: f64) {
-        for i in 0..self.body.wheels.len().min(self.coats.len()) {
-            let w = self.body.wheels[i];
-            let at = self.origin.translated(w.position);
-            world.wear(&mut self.coats[i], at, w.orientation, dt);
-            let coat = &mut self.coats[i].coat;
-            let load = coat.load();
-            let (_, tread) = wheel_surface(w.mount.tyre.radius, w.mount.tyre.width);
-            let full = if tread.is_empty() || load.kg <= 0. {
-                0.
-            } else {
-                let deep: f64 = tread.iter().map(|&idx| f64::from(coat.deep(idx))).sum();
-                (deep / (VOIDS_M * tread.len() as f64).max(1e-9)).min(1.)
-            };
-            self.body.wears(
-                i,
-                CoatLoad {
-                    kg: load.kg,
-                    first: load.first,
-                    second: load.second,
-                },
-                full,
-            );
-        }
+        wear_wheels(&mut self.body, self.origin, &mut self.coats, world, dt);
     }
 
     pub fn motion(&self) -> Motion {

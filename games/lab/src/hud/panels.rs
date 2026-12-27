@@ -101,7 +101,16 @@ fn controls(d: &Desk) -> Vec<(&'static str, &'static str)> {
     let craft = d.craft;
     let [throttle, steer, brake] = craft.stick;
     let mut all = vec![(throttle, "W S"), (steer, "A D"), (brake, "Space")];
-    all.extend(craft.help);
+    if d.shared && craft.key == "person" {
+        all.extend(craft.help.iter().filter_map(|&(label, key)| match key {
+            "F" => Some(("Pick up or drop a board", key)),
+            "T" => Some(("Cut a held board in two", key)),
+            "G" => None,
+            _ => Some((label, key)),
+        }));
+    } else {
+        all.extend(craft.help);
+    }
     // Those that its own lines do not name.
     let named = |key: Key| {
         let mut keys = craft.help.iter().flat_map(|line| line.1.split("    "));
@@ -170,6 +179,7 @@ struct Places {
     crafts: f32,
     end: f32,
     fleet: Vec<&'static Card>,
+    together: bool,
 }
 impl Places {
     const CHIP: f32 = 33.;
@@ -182,8 +192,15 @@ impl Places {
         let fleet: Vec<_> = FLEET
             .iter()
             .filter(|_| d.site.show.is_none() && map == d.map)
+            .filter(|card| {
+                !d.shared
+                    || oxel_server::Kind::craft(card.key)
+                        .is_some_and(|kind| !kind.boat() || map.key == "lake")
+            })
             .collect();
-        let sites = rows(MAPS.len(), 3) * Self::CHIP + 7.;
+        let together =
+            map == d.map && matches!(map.key, "grounds" | "lake") && d.site.show.is_none();
+        let sites = rows(MAPS.len(), 3) * Self::CHIP + 7. + if together { Self::CHIP } else { 0. };
         let mut end = sites + rows(map.sites.len(), columns) * pitch;
         let crafts = end + 7.;
         if !fleet.is_empty() {
@@ -196,6 +213,7 @@ impl Places {
             crafts,
             end,
             fleet,
+            together,
         }
     }
 }
@@ -240,6 +258,18 @@ impl Hud {
                     // Only to look what is there. The ground stays until a place is chosen.
                     if chip(ui, b, ("map", i), one.label, one == map) {
                         self.browsed = Some(one);
+                    }
+                }
+                if rows.together {
+                    let label = if d.shared {
+                        "Leave the local game"
+                    } else {
+                        "Play together on this computer"
+                    };
+                    let place = cell(0, 1, rows.sites - Places::CHIP, Places::CHIP);
+                    if chip(ui, place, "together", label, d.shared) {
+                        d.together = true;
+                        self.panel = None;
                     }
                 }
                 for (i, site) in map.sites.iter().enumerate() {

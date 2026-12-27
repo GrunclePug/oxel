@@ -6,7 +6,7 @@ pub type Key = [i128; 2];
 pub type Cell = (Key, Option<Surface>);
 
 /// Half-width, in 16-cell tiles. Only the server chooses the centre.
-const REACH: i128 = 12;
+const REACH: i128 = 5;
 pub fn tile(key: Key) -> Key {
     key.map(|n| n.div_euclid(16))
 }
@@ -45,11 +45,11 @@ pub struct Surface {
 
 // Round the difference from the unedited generator. A uniformly sloped
 // beach must not turn into a staircase just because a wheel passed.
-const MM: f64 = 1000.;
-const LEVELS: f64 = 64.;
+const UNITS_PER_METRE: f64 = 500.;
+const LEVELS: f64 = 32.;
 impl Surface {
     pub fn between(base: &GroundCell, cell: &GroundCell) -> Option<Self> {
-        let mm = |d: f64| (d * MM).round() as i32;
+        let mm = |d: f64| (d * UNITS_PER_METRE).round() as i32;
         let fraction = |d: f64| (d * LEVELS).round() as i16;
         let p = Self {
             bed: mm(cell.layer.height() - base.layer.height()),
@@ -64,19 +64,55 @@ impl Surface {
     }
     pub fn apply(self, mut base: GroundCell) -> GroundCell {
         let layer = &mut base.layer;
-        let height = layer.height() + f64::from(self.bed) / MM;
+        let height = layer.height() + f64::from(self.bed) / UNITS_PER_METRE;
         layer.compaction = (layer.compaction + f64::from(self.pressed) / LEVELS).clamp(0., 1.);
         layer.moisture = (layer.moisture + f64::from(self.wet) / LEVELS).clamp(0., 1.);
-        layer.rut += f64::from(self.rut) / MM;
+        layer.rut += f64::from(self.rut) / UNITS_PER_METRE;
         let depth = layer.depth();
         if depth > 0. {
             let share = (height - layer.bed).max(0.) / depth;
             layer.soil = layer.soil.map(|v| v * share);
         }
         layer.bed = height - layer.depth();
-        base.env.water.depth = (base.env.water.depth + f64::from(self.water) / MM).max(0.);
-        base.env.snow_depth = (base.env.snow_depth + f64::from(self.snow) / MM).max(0.);
+        base.env.water.depth =
+            (base.env.water.depth + f64::from(self.water) / UNITS_PER_METRE).max(0.);
+        base.env.snow_depth =
+            (base.env.snow_depth + f64::from(self.snow) / UNITS_PER_METRE).max(0.);
         base.sync();
         base
+    }
+}
+
+// Consecutive samples usually share one coordinate, even far from the
+// origin. Store the gaps together and compress the value stream separately.
+pub(crate) mod deltas {
+    use super::*;
+    use serde::{Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(cells: &[Cell], s: S) -> Result<S::Ok, S::Error> {
+        let mut last = [0_i128; 2];
+        let mut gaps = Vec::with_capacity(cells.len());
+        let mut values = Vec::with_capacity(cells.len());
+        for &(key, value) in cells {
+            gaps.push([key[0].wrapping_sub(last[0]), key[1].wrapping_sub(last[1])]);
+            values.push(value);
+            last = key;
+        }
+        (gaps, values).serialize(s)
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Cell>, D::Error> {
+        let (gaps, values): (Vec<Key>, Vec<Option<Surface>>) = Deserialize::deserialize(d)?;
+        if gaps.len() != values.len() {
+            return Err(serde::de::Error::custom("missing ground sample"));
+        }
+        let mut last = [0_i128; 2];
+        Ok(gaps
+            .into_iter()
+            .zip(values)
+            .map(|(gap, v)| {
+                last = [last[0].wrapping_add(gap[0]), last[1].wrapping_add(gap[1])];
+                (last, v)
+            })
+            .collect())
     }
 }

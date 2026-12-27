@@ -182,6 +182,7 @@ pub enum Command {
     /// One tick during a pause.
     Step,
     Rescue,
+    Together,
     /// Get into this craft. One that is not in the world yet is put beside the
     /// one the player leaves.
     Enter(&'static Card),
@@ -200,7 +201,8 @@ pub enum Command {
 /// What a frame needs to know of a tick besides the world.
 #[derive(Clone)]
 pub struct Report {
-    pub remote: Option<oxel_server::Pickup>,
+    pub remote: Option<Arc<crate::join::Remote>>,
+    pub notice: Option<&'static str>,
     pub offline: bool,
     pub features: Features,
     pub epoch: u64,
@@ -406,6 +408,7 @@ impl Field {
             features: Tuned::default(),
             report: Report {
                 remote: None,
+                notice: None,
                 offline: false,
                 features: Features::default(),
                 epoch: 0,
@@ -492,10 +495,68 @@ impl Field {
             self.look();
         }
     }
+    /// Enter with one predictive craft. Site props and the other local
+    /// berths belong to single player and cannot enter the shared solver.
+    pub fn join(&mut self, mut link: crate::join::Game) -> anyhow::Result<()> {
+        let card =
+            Card::find(link.target.kind.key()).ok_or_else(|| anyhow::anyhow!("unknown craft"))?;
+        self.world = link.world();
+        self.crafts.clear();
+        self.helm = 0;
+        self.woods = None;
+        self.home = None;
+        self.yard.clear();
+        self.wardrobe = None;
+        self.strokes.0.clear();
+        self.bumps = Bumps::default();
+        self.overhead = Overhead::default();
+        self.whites = weather::Whites::default();
+        self.report.changes = None;
+        self.report.epoch += 1;
+        self.pull = pull(&self.world);
+        self.weighed = [0; 2];
+        self.drifts = Some(Drifts::join(&mut self.world));
+        let bodies = Bodies::join(&mut self.world);
+        let mut craft = (card.build)();
+        craft.launch(&mut self.world, &bodies);
+        self.bodies = Some(bodies);
+        self.sound.change(&mut self.world, self.bodies.as_ref());
+        self.poles = Poles::default();
+        self.things = Things::default();
+        self.report.remote = Some(link.install(&mut self.world, craft.as_mut())?);
+        self.report.notice = None;
+        self.report.offline = false;
+        self.crafts.push((card, craft));
+        self.link = Some(link);
+        self.look();
+        Ok(())
+    }
+
+    fn session(&mut self, helm: Option<Helm>, dt: f64) {
+        let Some(link) = &mut self.link else {
+            return;
+        };
+        let (card, craft) = &mut self.crafts[self.helm];
+        let shown = link.step(&mut self.world, craft.as_mut(), helm, dt);
+        self.report.offline = link.offline();
+        self.report.remote = (!self.report.offline).then_some(shown);
+        self.report.notice = link
+            .lagging
+            .then_some("World saves are over five seconds behind");
+        if link.target.kind.key() != card.key {
+            let link = self.link.take().expect("session");
+            if let Err(error) = self.join(link) {
+                self.report.notice = Some("Could not change vehicle");
+                eprintln!("Changing vehicle: {error}");
+            }
+        }
+    }
+
     /// Start over somewhere.
     fn reset(&mut self, map: &'static Map, site: &'static Site) {
         self.link = None;
         self.report.remote = None;
+        self.report.notice = None;
         self.report.offline = false;
         let craft = stays(self.crafts[self.helm].0, site);
         let _ = Order::Load(self.tuned.resolved(map.scope(site)))
@@ -1044,7 +1105,25 @@ impl Field {
     /// Do it at once. Only an order that turns a parameter can fail.
     pub fn take(&mut self, command: Command) -> Vec<Fault> {
         match command {
-            Command::Enter(_) | Command::Rescue if self.link.is_some() => {}
+            Command::Together => {
+                if self.link.is_some() {
+                    self.reset(self.report.map, self.report.site);
+                } else {
+                    let key = self.report.map.key;
+                    let kind = oxel_server::Kind::craft(self.crafts[self.helm].0.key)
+                        .unwrap_or(oxel_server::Kind::Pickup);
+                    if let Err(error) =
+                        crate::join::menu::enter(key, kind).and_then(|game| self.join(game))
+                    {
+                        self.report.notice = Some("Could not join the local game");
+                        eprintln!("Local host: {error:#}");
+                    }
+                }
+            }
+            Command::Enter(card) if self.link.is_some() => {
+                self.link.as_mut().expect("joined").select(card)
+            }
+            Command::Rescue if self.link.is_some() => {}
             Command::Orders(orders) => self.orders = Some(orders),
             Command::Sound(feed) => {
                 self.sound.feed = feed;
@@ -1317,11 +1396,7 @@ impl Simulation for Field {
         let single = self.steps > 0;
         self.steps = self.steps.saturating_sub(1);
         if orders.paused && !single {
-            if let Some(link) = &mut self.link {
-                let shown = link.pause(&mut self.world, dt);
-                self.report.offline = link.offline();
-                self.report.remote = (!self.report.offline && shown.occupied).then_some(shown);
-            }
+            self.session(None, dt);
             self.taps.0.clear();
             return false;
         }
@@ -1406,7 +1481,11 @@ impl Simulation for Field {
                 .1
                 .use_tool(&self.world, tool_order, dt);
             if let Some((at, brush, time)) = out.bite {
-                self.world.brush(at, brush, time);
+                if let Some(link) = &mut self.link {
+                    link.stroke(at, brush.tool);
+                } else {
+                    self.world.brush(at, brush, time);
+                }
                 self.sound.stroke(at, brush);
                 if let Some(woods) = &self.woods {
                     woods.forest.watch(&mut self.world, Some(at));
@@ -1461,11 +1540,9 @@ impl Simulation for Field {
         let mut guests: Vec<&mut (dyn Guest + Send)> = met.iter_mut().map(|m| m as _).collect();
         self.world
             .step_among_at(pickup, dt, drive, focus, &mut guests);
-        if let Some(link) = &mut self.link {
-            let shown = link.step(&mut self.world, drive, dt);
-            self.report.offline = link.offline();
-            self.report.remote = (!self.report.offline && shown.occupied).then_some(shown);
-        }
+        drop(guests);
+        drop(met);
+        self.session(Some(helm), dt);
         // Refresh bench grips after the step so rendered hands never lag moving tools by one tick.
         if self.crafts[self.helm].0.bench {
             let fresh = self.crafts[self.helm].1.bench_worker(&self.world);

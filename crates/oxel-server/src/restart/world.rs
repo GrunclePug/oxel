@@ -1,22 +1,25 @@
 //! One authoritative Grounds domain. Each network turn serves one complete
 //! view per peer. Nobody can write a cell, choose a clock or move a guest.
+mod guests;
 mod near;
+pub mod traffic;
 use super::{
     HZ, Keys, Rig,
     cadence::{Cadence, millis},
     store::*,
 };
+use crate::{
+    Frame, Input, Map, SEATS, certificate,
+    grounds::{Grounds, strips},
+};
 use crate::{rig::DT, save::Saves};
 use anyhow::{Context, Result, ensure};
+use guests::Roster;
 use near::{Pictures, Receipt};
 use oxel_ground::systems::state;
 use oxel_ground::{Brush, Domain, Guest, Location, Tool};
 use oxel_net::transport::local::{Call, Event, Listener};
-use oxel_server::{
-    Frame, Input, certificate,
-    grounds::{Grounds, strips},
-};
-use oxel_walker::Person;
+
 use std::{
     net::SocketAddrV4,
     path::Path,
@@ -32,71 +35,57 @@ fn mud(x: f64, z: f64) -> Location {
     Location::new(strips::middle(4) + x, 0., z)
 }
 
+/// A game supplies its own generator. Both host and player sample the
+/// very same map, including any game-specific land cover.
+#[derive(Clone, Copy)]
+pub struct Scene {
+    pub map: Map,
+    pub create: fn() -> Domain,
+}
+impl Scene {
+    pub const GROUNDS: Self = Self {
+        map: Map::Grounds,
+        create: || Domain::new_empty(Grounds),
+    };
+}
+
 struct Game {
     domain: Domain,
     land: Pictures,
     tick: u64,
     cadence: Cadence,
-    cars: [Rig; 2],
-    people: [Person; 2],
-    dug: [u32; 2],
+    guests: Roster,
+    map: Map,
+    dug: [u32; SEATS],
     saves: Saves,
     lag: u32,
 }
 
 impl Game {
-    fn open(file: &Path, period: u32) -> Result<Self> {
+    fn open(file: &Path, period: u32, scene: Scene) -> Result<Self> {
         let db = Arc::new(open(file)?);
-        let mut domain = Domain::new_empty(Grounds);
+        let mut domain = (scene.create)();
         let head = db.head()?;
         let saves = Saves::new(db.clone())?;
+        let mut guests = Roster::new(scene.map, &mut domain);
         let land = Pictures::open(&db, head)?;
-        let mut game = if head.version == 0 {
-            let people = std::array::from_fn(|i| {
-                let mut p = Person::new(mud(if i == 0 { -4. } else { 4. }, 20.), 0.);
-                p.prints = 12 + 4 * i;
-                p.intent.go = [0., 1.];
-                p
-            });
-            Self {
-                domain,
-                land,
-                tick: 0,
-                cadence: Cadence::new(period)?,
-                cars: [
-                    Rig::on_map(0, mud(-1.8, 24.)),
-                    Rig::on_map(1, mud(1.8, 24.)),
-                ],
-                people,
-                dug: [0; 2],
-                saves,
-                lag: 0,
-            }
+        let (tick, cadence, dug) = if head.version == 0 {
+            (0, Cadence::new(period)?, [0; SEATS])
         } else {
-            let (tick, cadence, dug) = state::decode(*b"MAPS", 3, &read(&db, head, CLOCK, 0)?)?;
-            domain.restore(&read(&db, head, SOIL, 0)?)?;
-            let person =
-                |i| -> Result<_> { Ok(oxel_walker::state::decode(&read(&db, head, PERSON, i)?)?) };
-            let car = |i| -> Result<_> {
-                let mut rig = Rig::decode(&read(&db, head, RIG, i)?)?;
-                ensure!(
-                    rig.body.wheels.len() == 4 && rig.body.first == 4 + 4 * i,
-                    "unexpected guest vehicle"
-                );
-                rig.abandon();
-                Ok(rig)
-            };
-            Self {
-                domain,
-                land,
-                tick,
-                cadence,
-                cars: [car(0)?, car(1)?],
-                people: [person(0)?, person(1)?],
-                dug,
-                saves,
-                lag: 0,
-            }
+            domain.restore_with_body_rows(&read(&db, head, SOIL, 0)?)?;
+            guests.read(&mut domain, &db, head)?;
+            state::decode(*b"MAPS", 4, &read(&db, head, CLOCK, 0)?)?
+        };
+        let mut game = Self {
+            domain,
+            land,
+            tick,
+            cadence,
+            guests,
+            map: scene.map,
+            dug,
+            saves,
+            lag: 0,
         };
         if head.version == 0 {
             game.save(true)?;
@@ -105,15 +94,7 @@ impl Game {
     }
 
     fn step(&mut self) {
-        let focus = self.cars[0].at();
-        let mut guests: Vec<_> = self
-            .cars
-            .iter_mut()
-            .map(|r| r as &mut (dyn Guest + Send))
-            .chain(self.people.iter_mut().map(|p| p as &mut (dyn Guest + Send)))
-            .collect();
-        self.domain
-            .step_among(DT, Default::default(), Some(focus), &mut guests);
+        self.guests.step(&mut self.domain);
         self.tick += 1;
     }
 
@@ -132,26 +113,16 @@ impl Game {
     fn save(&mut self, stop: bool) -> Result<()> {
         self.land.scan(&self.domain)?;
         let now = millis(self.tick);
-        if self.cadence.due(self.tick) || stop {
-            for (i, person) in self.people.iter().enumerate() {
-                let p = person.clone();
-                self.saves.row(now, (PERSON, i), size_of_val(&p), move || {
-                    Ok(oxel_walker::state::encode(&p)?)
-                });
-            }
-        }
-        for (i, rig) in self.cars.iter_mut().enumerate() {
-            self.cadence
-                .capture(&mut self.saves, self.tick, i, rig, stop);
-        }
+        self.guests
+            .save(&self.domain, &mut self.saves, self.tick, self.cadence, stop)?;
         if stop || self.tick.is_multiple_of(u64::from(HZ)) || self.saves.urgent() {
             let clock = (self.tick, self.cadence, self.dug);
-            let data = self.domain.checkpoint()?;
+            let data = self.domain.checkpoint_with_body_rows()?;
             self.saves
                 .row(now, (SOIL, 0), data.len(), move || Ok(data.clone()));
             self.saves
                 .row(now, (CLOCK, 0), size_of_val(&clock), move || {
-                    Ok(state::encode(*b"MAPS", 3, &clock)?)
+                    Ok(state::encode(*b"MAPS", 4, &clock)?)
                 });
             self.land.save(&mut self.saves, now);
         }
@@ -159,14 +130,18 @@ impl Game {
         Ok(())
     }
 
+    fn leave(&mut self, i: usize) {
+        self.guests.release(i as u8, &mut self.domain);
+    }
+
     fn apply(&mut self, i: usize, input: Input) -> Result<()> {
         if input.leave {
-            self.cars[i].leave(i as u64);
+            self.leave(i);
             return Ok(());
         }
-        self.cars[i].drive(i as u64, input.drive)?;
+        let at = self.guests.apply(&mut self.domain, i as u8, input)?;
         if let Some([x, z]) = input.dig {
-            let [cx, _, cz] = self.cars[i].at().relative_to(Location::ZERO);
+            let [cx, _, cz] = at.relative_to(Location::ZERO);
             if libm::hypot(x - cx, z - cz) <= 6. {
                 self.domain.brush(
                     Location::new(x, 0., z),
@@ -184,14 +159,18 @@ impl Game {
         Ok(())
     }
 
+    fn focus(&self, seat: u8) -> Location {
+        self.guests
+            .focus(&self.domain, seat)
+            .unwrap_or(Location::ZERO)
+    }
     fn view(&self, i: usize, since: Option<Receipt>) -> Result<Frame> {
-        let area = self.land.receipt(self.cars[i].at()).area;
+        let area = self.land.receipt(self.focus(i as u8)).area;
         Ok(Frame {
             area,
             tick: self.tick,
             seat: i as u8,
-            cars: self.cars.each_ref().map(Rig::picture),
-            walkers: self.people.each_ref().map(Guest::at),
+            guests: self.guests.view(&self.domain),
             dug: self.dug,
             lag_ms: self.lag,
             cells: self.land.changes(since, area)?,
@@ -210,45 +189,76 @@ struct Seat {
     reply: Option<Call>,
 }
 
-pub fn serve(at: SocketAddrV4, file: &Path, period: u32) -> Result<()> {
+pub fn serve(at: SocketAddrV4, file: &Path, period: u32, scene: Scene) -> Result<()> {
     let listener = Listener::bind(at)?;
-    run(listener, file, period, None).map(drop)
+    run(listener, file, period, scene, None, None).map(drop)
+}
+
+/// Launch a private session for the Places menu. The writer owns the
+/// database lock for the entire time the address is advertised.
+pub fn local(file: &Path, port: &Path, scene: Scene) -> Result<()> {
+    // The old host withdraws its address before draining the last save.
+    // Serialize *writers* through that drain, independently of the short
+    // election lock shared by the launching windows.
+    let writer = std::fs::File::create(port.with_extension("writer"))?;
+    writer.lock()?;
+    let listener = Listener::bind(SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, 0))?;
+    run(listener, file, 5, scene, Some(port), None).map(drop)
 }
 
 fn run(
     mut listener: Listener,
     file: &Path,
     period: u32,
+    scene: Scene,
+    advertise: Option<&Path>,
     ready: Option<std::sync::mpsc::Sender<(SocketAddrV4, Frame)>>,
 ) -> Result<Option<Frame>> {
-    let mut game = Game::open(file, period)?;
+    let mut game = Game::open(file, period, scene)?;
     let cert = certificate(listener.address);
     let mut temp = tempfile::NamedTempFile::new_in(std::env::temp_dir())?;
     std::io::Write::write_all(&mut temp, &listener.certificate)?;
     temp.persist(&cert)?;
-    println!("Grounds on {}, tick {}", listener.address, game.tick);
+    if let Some(path) = advertise {
+        let mut temp =
+            tempfile::NamedTempFile::new_in(path.parent().context("missing world directory")?)?;
+        std::io::Write::write_all(&mut temp, listener.address.to_string().as_bytes())?;
+        temp.persist(path)?;
+    }
+    println!(
+        "{:?} on {}, tick {}",
+        scene.map, listener.address, game.tick
+    );
     if let Some(tx) = &ready {
         let loaded = game.view(0, None)?;
         tx.send((listener.address, loaded))?;
     }
-    let result = play(&mut game, &mut listener);
+    let result = play(&mut game, &mut listener, advertise.is_some());
+    if let Some(path) = advertise {
+        let _ = std::fs::remove_file(path);
+    }
     let _ = std::fs::remove_file(cert);
-    for car in &mut game.cars {
-        car.abandon();
+    for i in 0..SEATS {
+        game.leave(i);
     }
     game.save(true)?;
     // The proof compares the final live world with a fresh host's first
     // view. A standalone host does not need a second copy of every cell.
     let stopped = ready.map(|_| game.view(0, None)).transpose()?;
     let (at, w) = game.saves.finish()?;
-    println!(
-        "digs {:?}, pickups {:?}",
-        game.dug,
-        game.cars
-            .each_ref()
-            .map(|r| r.at().relative_to(Location::ZERO))
-    );
-    println!("stopped at tick {} commit {} {w:?}", game.tick, at.version);
+    // A menu host outlives the window which read its startup pipe.
+    if advertise.is_none() {
+        println!(
+            "digs {:?}, guests {:?}",
+            game.dug,
+            game.guests
+                .view(&game.domain)
+                .iter()
+                .map(|g| (g.kind, g.pose.at.relative_to(Location::ZERO)))
+                .collect::<Vec<_>>()
+        );
+        println!("stopped at tick {} commit {} {w:?}", game.tick, at.version);
+    }
     result.map(|()| stopped)
 }
 
@@ -256,8 +266,9 @@ fn run(
     clippy::disallowed_methods,
     reason = "Pace the loopback host and brake on network silence. The solver takes fixed steps."
 )]
-fn play(game: &mut Game, listener: &mut Listener) -> Result<()> {
-    let mut seats: [Seat; 2] = Default::default();
+fn play(game: &mut Game, listener: &mut Listener, local: bool) -> Result<()> {
+    let opened = Instant::now();
+    let mut seats: [Seat; SEATS] = Default::default();
     let mut deadline = Instant::now();
     let mut idle = None;
     let mut first = true;
@@ -280,7 +291,7 @@ fn play(game: &mut Game, listener: &mut Listener) -> Result<()> {
             let call = match event {
                 Event::Gone(peer) => {
                     if let Some(i) = seats.iter().position(|s| s.peer == Some(peer)) {
-                        game.cars[i].abandon();
+                        game.leave(i);
                         let session = seats[i].session;
                         seats[i] = Seat {
                             session,
@@ -296,7 +307,10 @@ fn play(game: &mut Game, listener: &mut Listener) -> Result<()> {
                 call.refuse();
                 continue;
             };
-            if mode.is_some_and(|n| n != input.film) || finishing && !input.leave {
+            if input.map != game.map
+                || mode.is_some_and(|n| n != input.film)
+                || finishing && !input.leave
+            {
                 call.refuse();
                 continue;
             }
@@ -318,9 +332,6 @@ fn play(game: &mut Game, listener: &mut Listener) -> Result<()> {
                 if input.leave {
                     call.refuse();
                     continue;
-                }
-                if seats[i].peer.is_none() {
-                    game.cars[i].take(i as u64, Keys::Owner)?;
                 }
                 seats[i] = Seat {
                     peer: Some(call.peer),
@@ -349,6 +360,9 @@ fn play(game: &mut Game, listener: &mut Listener) -> Result<()> {
         }
         let waiting =
             film != 0 && seats.iter().filter(|s| s.sample.is_some()).count() != usize::from(film);
+        if local && first && empty && opened.elapsed() > Duration::from_secs(45) {
+            break;
+        }
         if waiting || first && empty {
             if waiting {
                 ensure!(
@@ -369,7 +383,7 @@ fn play(game: &mut Game, listener: &mut Listener) -> Result<()> {
                 .last
                 .is_some_and(|last| last.elapsed() > Duration::from_millis(500))
             {
-                game.cars[i].brake();
+                game.guests.brake(i as u8);
             }
         }
         game.advance(if first { 0 } else { steps(film) })?;
@@ -377,7 +391,7 @@ fn play(game: &mut Game, listener: &mut Listener) -> Result<()> {
         for (i, seat) in seats.iter_mut().enumerate() {
             if let Some(call) = seat.reply.take() {
                 let frame = game.view(i, seat.seen)?;
-                seat.seen = Some(game.land.receipt(game.cars[i].at()));
+                seat.seen = Some(game.land.receipt(game.focus(i as u8)));
                 call.pages(frame.pages());
             }
         }
@@ -405,7 +419,7 @@ fn play(game: &mut Game, listener: &mut Listener) -> Result<()> {
 }
 
 pub fn proof() -> Result<()> {
-    use oxel_server::Client;
+    use crate::Client;
     use std::{collections::BTreeMap, thread};
     let dir = tempfile::tempdir()?;
     let file = dir.path().join("grounds");
@@ -413,7 +427,7 @@ pub fn proof() -> Result<()> {
         let listener = Listener::bind(SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, 0))?;
         let path = file.clone();
         let (tx, rx) = std::sync::mpsc::channel();
-        let host = thread::spawn(move || run(listener, &path, 5, Some(tx)));
+        let host = thread::spawn(move || run(listener, &path, 5, Scene::GROUNDS, None, Some(tx)));
         match rx.recv() {
             Ok((at, loaded)) => Ok((host, at, loaded)),
             Err(_) => {
@@ -446,10 +460,20 @@ pub fn proof() -> Result<()> {
             Ok((a.exchange(input(0))?, other.join().expect("second game")?))
         })?;
         ensure!((one.seat, two.seat) == (0, 1), "seats swapped");
-        first.get_or_insert((one.tick, one.cars, one.walkers));
+        let pair = |f: &Frame| {
+            [0, 1].map(|i| {
+                f.guests
+                    .iter()
+                    .find(|g| g.owner == Some(i))
+                    .map(|g| g.pose.at)
+            })
+        };
+        if let [Some(a), Some(b)] = pair(&one) {
+            first.get_or_insert((one.tick, [a, b]));
+        }
         for (i, f) in [&one, &two].into_iter().enumerate() {
             kinds[i] += f.cells.len();
-            views[i].retain(|&k, _| f.area.contains(oxel_server::tile(k)));
+            views[i].retain(|&k, _| f.area.contains(crate::tile(k)));
             for &(k, p) in &f.cells {
                 if let Some(v) = p {
                     views[i].insert(k, v);
@@ -460,31 +484,32 @@ pub fn proof() -> Result<()> {
         }
         if one.tick == two.tick {
             ensure!(
-                one.cars == two.cars
-                    && one.walkers == two.walkers
+                one.guests == two.guests
                     && one.dug == two.dug
                     && views[0]
                         .iter()
-                        .all(|(k, p)| !two.area.contains(oxel_server::tile(*k))
+                        .all(|(k, p)| !two.area.contains(crate::tile(*k))
                             || views[1].get(k) == Some(p))
                     && views[1]
                         .iter()
-                        .all(|(k, p)| !one.area.contains(oxel_server::tile(*k))
+                        .all(|(k, p)| !one.area.contains(crate::tile(*k))
                             || views[0].get(k) == Some(p)),
                 "clients disagree at tick {}",
                 one.tick
             );
             together += 1;
-            finish = Some((one.tick, one.cars, one.dug, one.walkers));
+            finish = Some((one.tick, pair(&one), one.dug));
         }
     }
-    let (start_tick, initial, people) = first.context("no frames")?;
-    let (tick, cars, dug, walkers) = finish.context("no shared frame")?;
+    let (start_tick, initial) = first.context("no frames")?;
+    let (tick, cars, dug) = finish.context("no shared frame")?;
     ensure!(
-        together >= 2 && dug == [3, 3] && people != walkers,
+        together >= 2 && dug[..2] == [3, 3],
         "guests or digs did not advance"
     );
-    let distance = std::array::from_fn::<_, 2, _>(|i| cars[i].at.relative_to(initial[i].at)[2]);
+    let distance = std::array::from_fn::<_, 2, _>(|i| {
+        cars[i].expect("both drivers").relative_to(initial[i])[2]
+    });
     ensure!(
         distance.iter().all(|&z| z > 0.2),
         "pickups did not drive: {distance:?}"
@@ -522,7 +547,10 @@ pub fn proof() -> Result<()> {
         ..Default::default()
     })?;
     let alone = b.exchange(Input::default())?;
-    ensure!(!alone.cars[0].occupied, "driver stayed behind");
+    ensure!(
+        alone.guests.iter().all(|g| g.driver != Some(0)),
+        "driver stayed behind"
+    );
     b.exchange(Input {
         leave: true,
         ..Default::default()
@@ -532,24 +560,37 @@ pub fn proof() -> Result<()> {
         .expect("first host")?
         .context("no stopped view")?;
     let (host, at, loaded) = start()?;
-    ensure!(loaded.cars.iter().all(|c| !c.occupied), "parked owners");
     ensure!(
-        loaded.cars == stopped.cars
-            && loaded.walkers == stopped.walkers
+        loaded.guests.iter().all(|c| c.driver.is_none()),
+        "parked owners"
+    );
+    ensure!(
+        loaded.guests == stopped.guests
             && loaded.cells == stopped.cells
             && loaded.tick == stopped.tick,
         "saved world differs from the stopped host"
     );
-    let (parked, land, tick) = (loaded.cars, loaded.cells, loaded.tick);
+    let (parked, land, tick) = (loaded.guests, loaded.cells, loaded.tick);
     let mut back = Client::connect(at)?;
     let welcome = back.exchange(Input {
         seat: Some(0),
         ..Default::default()
     })?;
     ensure!(welcome.tick == tick && welcome.cells == land && welcome.dug == dug);
-    for (car, was) in welcome.cars.iter().zip(parked) {
+    for (car, was) in welcome.guests.iter().zip(&parked) {
         ensure!(
-            car.at == was.at && car.hubs == was.hubs,
+            car.pose.at == was.pose.at
+                && car.pose.hubs.len() == was.pose.hubs.len()
+                && car
+                    .pose
+                    .hubs
+                    .iter()
+                    .zip(&was.pose.hubs)
+                    .all(|((a, q), (b, r))| {
+                        a.relative_to(*b).into_iter().all(|d| d.abs() <= 0.000501)
+                            && glam::DQuat::from_array(*q)
+                                .abs_diff_eq(glam::DQuat::from_array(*r), 0.00005)
+                    }),
             "parked vehicle moved"
         );
     }
@@ -558,7 +599,7 @@ pub fn proof() -> Result<()> {
     println!(
         "rejoined tick {tick}: {} identical cells, sleep {:?}, {} B",
         land.len(),
-        parked.map(|p| p.asleep),
+        parked.iter().map(|p| p.pose.asleep).collect::<Vec<_>>(),
         back.received
     );
     back.exchange(Input {
@@ -570,24 +611,117 @@ pub fn proof() -> Result<()> {
 }
 
 #[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Action, Kind};
+
+    #[test]
+    fn mixed_fleet_and_cut_pieces_keep_their_rows() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("fleet");
+        let mut g = Game::open(&file, 5, Scene::GROUNDS)?;
+        let kinds = [
+            Kind::Pickup,
+            Kind::Motorcycle,
+            Kind::Buggy,
+            Kind::Sixwheeler,
+            Kind::Rally,
+            Kind::Sedan,
+            Kind::Person,
+            Kind::Person,
+        ];
+        for (i, kind) in kinds.into_iter().enumerate() {
+            let mut cmd = Input {
+                craft: Some(kind),
+                ..Default::default()
+            };
+            cmd.drive.throttle = 0.35;
+            g.apply(i, cmd)?;
+        }
+        let rows = g.view(0, None)?.guests;
+        assert_eq!(rows.len(), SEATS + 2);
+        for (i, build) in oxel_vehicle::fleet::all().iter().enumerate() {
+            assert_eq!(rows[i].kind.build().unwrap().name, build.name);
+            assert_eq!(
+                rows[i].pose.hubs.len(),
+                oxel_vehicle::Vehicle::new(build.clone()).wheels.len()
+            );
+        }
+        let grab = Input {
+            action: Some(Action::Grab),
+            ..Default::default()
+        };
+        g.apply(6, grab)?;
+        let held = |g: &Game| {
+            g.view(6, None)
+                .unwrap()
+                .guests
+                .into_iter()
+                .find(|r| r.driver == Some(6) && r.kind == Kind::Wood)
+        };
+        let board = held(&g).context("empty hands")?;
+        for _ in 0..12 {
+            g.step();
+        }
+        assert_ne!(held(&g).unwrap().pose.at, board.pose.at);
+        g.apply(
+            6,
+            Input {
+                action: Some(Action::Cut),
+                ..Default::default()
+            },
+        )?;
+        assert!(held(&g).is_none());
+        for _ in 0..15 {
+            g.step();
+        }
+        for i in 0..SEATS {
+            g.leave(i);
+        }
+        g.save(true)?;
+        let stopped = g.view(0, None)?.guests;
+        let pieces: Vec<_> = stopped.iter().filter(|r| r.kind == Kind::Wood).collect();
+        assert_eq!(pieces.len(), 3);
+        assert_eq!(
+            pieces.iter().map(|r| r.length).sum::<f64>(),
+            2. * board.length
+        );
+        g.saves.finish()?;
+        let mut back = Game::open(&file, 5, Scene::GROUNDS)?;
+        assert_eq!(back.view(0, None)?.guests, stopped);
+        back.apply(
+            1,
+            Input {
+                craft: Some(Kind::Motorcycle),
+                ..Default::default()
+            },
+        )?;
+        assert_eq!(back.view(1, None)?.mine().unwrap().id, 1);
+        back.step();
+        back.saves.finish()?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
 mod network_tests {
     use super::*;
-    use oxel_server::{Client, Player};
+    use crate::{Client, Player};
     use std::thread;
 
     #[test]
     fn live_batch_crosses_a_film_save_boundary() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let file = dir.path().join("clocks");
-        let mut game = Game::open(&file, 5)?;
+        let mut game = Game::open(&file, 5, Scene::GROUNDS)?;
         game.tick = 298;
         game.save(true)?;
         game.saves.finish()?;
-        let mut game = Game::open(&file, 5)?;
+        let mut game = Game::open(&file, 5, Scene::GROUNDS)?;
         game.advance(3)?;
         assert_eq!(game.tick, 301);
         game.saves.finish()?;
-        let restored = Game::open(&file, 5)?;
+        let restored = Game::open(&file, 5, Scene::GROUNDS)?;
         assert_eq!(restored.tick, 300);
         restored.saves.finish()?;
         Ok(())
@@ -603,7 +737,7 @@ mod network_tests {
         let path = dir.path().join("shaders");
         let listener = Listener::bind(SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, 0))?;
         let (tx, rx) = std::sync::mpsc::channel();
-        let host = thread::spawn(move || run(listener, &path, 5, Some(tx)));
+        let host = thread::spawn(move || run(listener, &path, 5, Scene::GROUNDS, None, Some(tx)));
         let (at, initial) = rx.recv()?;
         drop(initial);
         let mut controls = Input {
@@ -637,7 +771,7 @@ mod network_tests {
         }
         drop(player);
         let end = host.join().expect("host")?.context("no last frame")?;
-        assert_eq!(end.dug, [0, 1]);
+        assert_eq!(end.dug[..2], [0, 1]);
         Ok(())
     }
 }

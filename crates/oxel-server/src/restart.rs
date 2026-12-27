@@ -403,7 +403,7 @@ fn muddy_tyres(drivers: usize) -> Result<()> {
             ensure!(restored.encode()? == bytes);
             for (before, after) in car.coats.iter().zip(&restored.coats) {
                 ensure!(
-                    before.coat.by_stuff() == after.by_stuff(),
+                    before.coat.by_stuff() == after.coat.by_stuff(),
                     "tyre coat mass changed across save"
                 );
             }
@@ -548,11 +548,11 @@ fn coats_survive_save_with_exact_mass_on_wheels_hull_person_and_trunk() -> Resul
     ensure!(restored.coats.len() == muddy.coats.len());
     for (i, (before, after)) in wheel_before.iter().zip(&restored.coats).enumerate() {
         ensure!(
-            *before == after.by_stuff(),
+            *before == after.coat.by_stuff(),
             "wheel {i} mass by material drifted across save"
         );
         ensure!(
-            (before.iter().sum::<f64>() - after.kg()).abs() < 1e-12,
+            (before.iter().sum::<f64>() - after.coat.kg()).abs() < 1e-12,
             "wheel {i} total kg drifted across save"
         );
         ensure!(

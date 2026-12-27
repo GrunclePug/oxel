@@ -97,6 +97,8 @@ pub struct Desk {
     skies: u32,
     /// What weather that passes is like.
     pub outside: Option<Outside>,
+    pub together: bool,
+    pub shared: bool,
     pub reset: Option<(&'static Map, &'static Site)>,
     /// On the way to another place since this time of the player, while its ground is made.
     pub leaves: Option<(Instant, (&'static Map, &'static Site))>,
@@ -406,6 +408,8 @@ impl Desk {
             skies: 0,
             outside: None,
             reset: None,
+            together: false,
+            shared: false,
             leaves: None,
             rescue: false,
             single_step: false,

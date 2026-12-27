@@ -1,10 +1,10 @@
 //! The live tree is a projection of the Domain for nearby pictures. Each
 //! changed band is also staged with the next exact ground checkpoint.
+use crate::{Cell, Key, Surface, Window, tile};
 use crate::{restart::store::*, save::Saves};
 use anyhow::{Context, Result, ensure};
 use oxel_chunks::{Address, Band, Commit, Edit, Layout, Merge, Quantity, WorldStore};
 use oxel_ground::{Domain, Location, systems::state};
-use oxel_server::{Cell, Key, Surface, Window, tile};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::LazyLock,
@@ -55,6 +55,10 @@ pub struct Pictures {
     empty: Commit,
     cut: Commit,
     bands: BTreeMap<Place, Samples>,
+    // Every peer that kept up compares against the same old bands. Keep
+    // that one set of samples through this turn, never a copy per peer.
+    previous: BTreeMap<Place, Samples>,
+    parent: Commit,
     cursor: u64,
     pending: BTreeMap<Place, Vec<u8>>,
     collected: u64,
@@ -78,6 +82,8 @@ impl Pictures {
             cut: empty,
             cursor: 0,
             bands: BTreeMap::new(),
+            previous: BTreeMap::new(),
+            parent: empty,
             pending: BTreeMap::new(),
             collected: 0,
         };
@@ -93,7 +99,7 @@ impl Pictures {
                     if b.quantity != PICTURE {
                         continue;
                     }
-                    let samples: Samples = state::decode(*b"SEEN", 1, &bytes)?;
+                    let samples: Samples = state::decode(*b"SEEN", 2, &bytes)?;
                     if !samples
                         .keys()
                         .all(|&i| place(global([x, z], i)) == (([x, z], b.step), i))
@@ -112,6 +118,8 @@ impl Pictures {
     }
 
     pub fn scan(&mut self, world: &Domain) -> Result<()> {
+        self.parent = self.cut;
+        self.previous.clear();
         let mut dirty = BTreeSet::new();
         self.cursor = world.visit_edits(self.cursor, |at, cell| {
             let (key, row) = place(at);
@@ -120,12 +128,14 @@ impl Pictures {
                 return;
             }
             let samples = self.bands.entry(key).or_default();
+            if dirty.insert(key) {
+                self.previous.insert(key, samples.clone());
+            }
             if let Some(p) = new {
                 samples.insert(row, p);
             } else {
                 samples.remove(&row);
             }
-            dirty.insert(key);
         });
         if dirty.is_empty() {
             return Ok(());
@@ -136,7 +146,7 @@ impl Pictures {
                 self.bands.remove(&key);
                 vec![]
             } else {
-                state::encode(*b"SEEN", 1, samples)?
+                state::encode(*b"SEEN", 2, samples)?
             };
             self.pending.insert(key, bytes);
         }
@@ -187,8 +197,13 @@ impl Pictures {
     }
 
     fn samples(&self, c: Commit, key: Key, step: u32) -> Result<Samples> {
+        if c == self.parent
+            && let Some(old) = self.previous.get(&(key, step))
+        {
+            return Ok(old.clone());
+        }
         Ok(match self.tree.read(c.root, address(key), band(step))? {
-            Some(bytes) => state::decode(*b"SEEN", 1, &bytes)?,
+            Some(bytes) => state::decode(*b"SEEN", 2, &bytes)?,
             None => Samples::default(),
         })
     }
@@ -235,7 +250,7 @@ impl Pictures {
 
 #[test]
 fn a_root_only_sends_new_or_changed_nearby_samples() -> Result<()> {
-    use oxel_server::grounds::Grounds;
+    use crate::grounds::Grounds;
     let mut world = Domain::new_empty(Grounds);
     let dir = tempfile::tempdir()?;
     let disk = open(&dir.path().join("area"))?;

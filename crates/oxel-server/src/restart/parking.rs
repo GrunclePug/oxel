@@ -1,9 +1,9 @@
 //! Ownership survives disconnects. A shared key lends the controls only.
 use crate::rig::{DT, wheel_surface};
 use anyhow::{Result, ensure};
-use oxel_coat::{Base, Coat};
+use oxel_coat::Base;
 use oxel_ground::{
-    Ground, Location,
+    Ground, Location, Worn,
     systems::{ground::Surface, state},
 };
 use oxel_vehicle::{Controls, Road, Vehicle, rigid::Parking};
@@ -28,7 +28,7 @@ struct Seat {
 pub struct Rig {
     seat: Seat,
     pub body: Vehicle,
-    pub coats: Vec<Coat>,
+    pub coats: Vec<Worn>,
     pub park: Parking,
     // Transient edge since the last handoff to the writer.
     left: bool,
@@ -130,7 +130,7 @@ impl Rig {
         rig.seat.origin = *origin;
         rig.drive(id as u64, *controls)?;
         rig.body = body.clone();
-        rig.coats = coats.iter().map(|w| w.coat.clone()).collect();
+        rig.coats = coats.clone();
         Ok(rig)
     }
 
@@ -139,7 +139,7 @@ impl Rig {
         let coats: Vec<Vec<u8>> = self
             .coats
             .iter()
-            .map(oxel_coat::state::encode)
+            .map(|w| oxel_coat::state::encode(&w.coat))
             .collect::<std::io::Result<_>>()?;
         Ok(state::encode(*b"SEAT", 3, &(self.seat, vehicle, coats))?)
     }
@@ -157,7 +157,7 @@ impl Rig {
             .zip(&body.wheels)
             .map(|(raw, w)| {
                 let (surface, _) = wheel_surface(w.mount.tyre.radius, w.mount.tyre.width);
-                oxel_coat::state::decode(raw, surface, Base::RUBBER)
+                oxel_coat::state::decode(raw, surface, Base::RUBBER).map(Worn::new)
             })
             .collect::<std::io::Result<Vec<_>>>()?;
         ensure!(
@@ -197,17 +197,18 @@ impl Rig {
 }
 
 impl Rig {
-    pub fn picture(&self) -> oxel_server::Pickup {
+    pub fn picture(&self) -> crate::Pose {
         let at = |p| self.seat.origin.translated(p);
-        oxel_server::Pickup {
+        crate::Pose {
             at: at(self.body.position),
             turn: self.body.orientation,
             velocity: self.body.velocity,
-            hubs: std::array::from_fn(|i| {
-                let w = &self.body.wheels[i];
-                (at(w.position), w.orientation)
-            }),
-            occupied: self.seat.driver.is_some(),
+            hubs: self
+                .body
+                .wheels
+                .iter()
+                .map(|w| (at(w.position), w.orientation))
+                .collect(),
             asleep: self.park.asleep(),
         }
     }
@@ -222,11 +223,27 @@ impl Rig {
         }
     }
 
-    pub fn on_map(id: usize, at: Location) -> Self {
+    pub fn owner(&self) -> u64 {
+        self.seat.owner
+    }
+    pub fn on_map(
+        id: usize,
+        at: Location,
+        first: usize,
+        build: std::sync::Arc<oxel_vehicle::Build>,
+    ) -> Self {
         let mut rig = Self::new(id);
-        rig.body.first = 4 + 4 * id;
+        rig.body = Vehicle::new(build);
+        rig.body.first = first;
+        rig.coats = crate::rig::wheel_coats(&rig.body);
         rig.seat.origin = at;
         rig
+    }
+
+    pub fn wear(&mut self, world: &mut oxel_ground::Domain) {
+        if !self.park.asleep() {
+            crate::rig::wear_wheels(&mut self.body, self.seat.origin, &mut self.coats, world, DT);
+        }
     }
 
     fn centre(&mut self, origin: Location) {

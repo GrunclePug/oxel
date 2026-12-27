@@ -306,14 +306,18 @@ impl Hud {
             self.menu.leave(ui.ctx());
         }
         d.tuning = menu;
-        if g.offline {
-            let status = Rect::from_center_size(r.center_top() + Vec2::Y * 94., vec2(315., 34.));
+        if let Some(message) = if g.offline {
+            Some("Connection lost · Rejoining your seat…")
+        } else {
+            g.notice
+        } {
+            let status = Rect::from_center_size(r.center_top() + Vec2::Y * 94., vec2(355., 34.));
             ui.painter().rect_filled(status, 5, INK);
             bold(
                 ui.painter(),
                 status.center(),
                 A::CENTER_CENTER,
-                "Connection lost · Rejoining your seat…",
+                message,
                 14.,
                 AMBER,
             );

@@ -81,14 +81,19 @@ fn parse_ticks(value: &str) -> Result<f64> {
 #[derive(Clone, Parser, Debug)]
 #[command(version = stamp::VERSION, about)]
 pub struct Options {
-    /// Join a local Grounds server at 127.0.0.1:PORT.
+    #[arg(long, hide = true, conflicts_with = "join")]
+    pub local_host: bool,
+    /// Start or join the same local session as the Places menu.
+    #[arg(long,conflicts_with_all=["local_host","join"])]
+    pub together: bool,
+    /// Join a local Grounds or Lake server at 127.0.0.1:PORT.
     #[arg(long)]
     pub join: Option<std::net::SocketAddrV4>,
     /// Seats in a synchronised film. Explicit seats default to a pair.
-    #[arg(long,requires_all=["headless","join"],value_parser=clap::value_parser!(u8).range(1..=2))]
+    #[arg(long,requires="headless",value_parser=clap::value_parser!(u8).range(1..=8))]
     pub players: Option<u8>,
     /// Local parking space. Omit to take the first available space.
-    #[arg(long, requires="join",value_parser=clap::value_parser!(u8).range(0..=1))]
+    #[arg(long,value_parser=clap::value_parser!(u8).range(0..=7))]
     pub seat: Option<u8>,
     /// divide, lake, grounds, snow, planet, hall
     #[arg(long,default_value=maps::MAPS[0].key,value_parser=parse_map)]

@@ -30,12 +30,15 @@ mod weather;
 use clap::Parser;
 fn main() -> anyhow::Result<()> {
     let mut opts = options::Options::parse();
-    if opts.join.is_some() {
+    if opts.local_host {
+        return join::menu::host(opts.map.key);
+    }
+    anyhow::ensure!(
+        opts.join.is_some() || opts.together || (opts.players.is_none() && opts.seat.is_none()),
+        "use --seat and --players with --join or --together"
+    );
+    if (opts.join.is_some() || opts.together) && opts.map.key != "lake" {
         opts.map = maps::find("grounds")?;
-        anyhow::ensure!(
-            opts.craft.is_none_or(|card| card.is_pickup()),
-            "join as a pickup"
-        );
     }
     if opts.credits {
         let own = [

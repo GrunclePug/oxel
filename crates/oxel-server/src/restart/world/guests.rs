@@ -1,0 +1,496 @@
+//! A row keeps its number across parking, changing craft and reconnecting.
+//! Solver slots and connections only mean something in the current process.
+mod timber;
+use super::*;
+use crate::{GuestRow, Kind, Map, Pose, SEATS};
+use glam::DQuat;
+use oxel_boat::Boat;
+use oxel_bodies::Bodies;
+use oxel_ground::systems::state;
+use oxel_walker::{Intent, Person};
+use serde::{Deserialize, Serialize};
+use timber::Wood;
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+struct Tag {
+    kind: Kind,
+    owner: Option<u8>,
+}
+
+struct Entry {
+    tag: Tag,
+    driver: Option<u8>,
+    actor: Actor,
+    asleep: bool,
+}
+
+enum Actor {
+    Rig(Box<Rig>),
+    Boat(Box<Boat>),
+    Feet(Box<Person>),
+    Wood(Box<Wood>),
+}
+
+impl Actor {
+    fn guest(&mut self) -> Option<&mut (dyn Guest + Send)> {
+        match self {
+            Self::Rig(v) => Some(v.as_mut()),
+            Self::Boat(v) => Some(v.as_mut()),
+            Self::Feet(v) => Some(v.as_mut()),
+            Self::Wood(_) => None, // Bodies already advances it in this Domain.
+        }
+    }
+    fn pose(&self, bodies: &Bodies, world: &Domain) -> Pose {
+        let (at, turn, velocity, asleep) = match self {
+            Self::Rig(v) => return v.picture(),
+            Self::Boat(b) => {
+                let p = b.pose();
+                (p.at, p.turn, p.velocity.to_array(), b.rests())
+            }
+            Self::Feet(p) => (p.at(), DQuat::from_rotation_y(p.yaw()), p.velocity(), false),
+            Self::Wood(w) => return w.pose(bodies, world),
+        };
+        Pose {
+            at,
+            turn: turn.to_array(),
+            velocity,
+            hubs: vec![],
+            asleep,
+        }
+    }
+
+    fn brake(&mut self) {
+        match self {
+            Self::Rig(v) => v.brake(),
+            Self::Boat(b) => {
+                b.crew(Default::default());
+                b.controls.throttle = 0.;
+                b.controls.wheel = 0.;
+            }
+            Self::Feet(p) => p.intent = Intent::default(),
+            Self::Wood(_) => {}
+        }
+    }
+
+    fn steer(&mut self, seat: u8, input: Input) -> Result<()> {
+        let c = input.drive;
+        match self {
+            Self::Rig(v) => v.drive(seat.into(), c)?,
+            Self::Boat(b) => {
+                b.crew(input.crew);
+                b.controls.throttle = if c.brake {
+                    let speed = b.gauges().speed;
+                    if speed.abs() > 0.4 {
+                        (-0.6 * speed).clamp(-1., 1.)
+                    } else {
+                        0.
+                    }
+                } else {
+                    c.throttle
+                };
+                b.controls.wheel = c.steer;
+                b.controls.tilt = (b.controls.tilt
+                    + f64::from(input.lift) * DT * f64::from(steps(input.film)) / 3.)
+                    .clamp(0., 1.);
+            }
+            Self::Feet(p) => {
+                let [yaw, down] = input.look;
+                p.intent = Intent {
+                    jump: input.jump,
+                    run: input.run,
+                    crouch: input.crouch,
+                    ..Intent::from_view(c.throttle, c.steer, [yaw, -down])
+                };
+            }
+            Self::Wood(_) => anyhow::bail!("a prop has no controls"),
+        }
+        Ok(())
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct List {
+    map: Map,
+    tags: Vec<Tag>,
+}
+
+pub(super) struct Roster {
+    map: Map,
+    entries: Vec<Entry>,
+    bodies: Bodies,
+    dirty: bool,
+}
+
+impl Roster {
+    pub fn new(map: Map, world: &mut Domain) -> Self {
+        Self {
+            map,
+            entries: vec![],
+            bodies: Bodies::join(world),
+            dirty: true,
+        }
+    }
+
+    fn add(&mut self, tag: Tag, actor: Actor) -> usize {
+        let id = self.entries.len();
+        self.entries.push(Entry {
+            tag,
+            driver: None,
+            actor,
+            asleep: false,
+        });
+        self.dirty = true;
+        id
+    }
+
+    fn spawn(&mut self, world: &mut Domain, seat: u8, kind: Kind) -> Result<usize> {
+        let id = self.entries.len();
+        let x = if seat.is_multiple_of(2) { -1.8 } else { 1.8 };
+        let line = f64::from(seat / 2);
+        let mut at = match (self.map, kind) {
+            (Map::Lake, Kind::Boat) => Location::new(2. * x, 0., 22. + line * 14.),
+            (Map::Lake, Kind::Skiff) => Location::new(5. * x, 0., 22. + line * 14.),
+            (Map::Lake, _) => Location::new(x, 0., -4. - line * 6.),
+            (Map::Grounds, _) => mud(x, 24. + line * 8.),
+        };
+        if let Some(previous) = self.current(seat)
+            && !kind.boat()
+        {
+            let old = &self.entries[previous];
+            if !old.tag.kind.boat() {
+                at = old.actor.pose(&self.bodies, world).at.translated([
+                    if x < 0. { -3. } else { 3. },
+                    0.,
+                    0.,
+                ]);
+            }
+        }
+        let surface = world.sample(at);
+        at.local[1] = surface.height;
+        let actor = match kind {
+            Kind::Boat | Kind::Skiff => {
+                ensure!(
+                    self.map == Map::Lake && surface.water > 1.,
+                    "no water at berth"
+                );
+                at.local[1] += surface.water;
+                Actor::Boat(Box::new(if kind == Kind::Skiff {
+                    oxel_boat::skiff::Design::example().launch(at, 0.)
+                } else {
+                    Boat::landing_craft(at, 0.)
+                }))
+            }
+            Kind::Person => {
+                let mut p = Person::new(at, 0.);
+                p.prints = first(id);
+                Actor::Feet(Box::new(p))
+            }
+            _ => {
+                let build = kind.build().context("unknown craft")?;
+                Actor::Rig(Box::new(Rig::on_map(
+                    usize::from(seat),
+                    at,
+                    first(id),
+                    build,
+                )))
+            }
+        };
+        self.add(
+            Tag {
+                kind,
+                owner: Some(seat),
+            },
+            actor,
+        );
+
+        Ok(id)
+    }
+
+    fn current(&self, seat: u8) -> Option<usize> {
+        self.entries.iter().position(|e| e.driver == Some(seat))
+    }
+
+    pub fn release(&mut self, seat: u8, world: &mut Domain) {
+        if let Some(i) = self.current(seat) {
+            self.drop_wood(seat, world, false);
+            let e = &mut self.entries[i];
+            e.driver = None;
+            e.actor.brake();
+            if let Actor::Rig(v) = &mut e.actor {
+                v.abandon();
+            }
+            self.dirty = true;
+        }
+    }
+
+    pub fn brake(&mut self, seat: u8) {
+        if let Some(i) = self.current(seat) {
+            self.entries[i].actor.brake();
+        }
+    }
+
+    pub fn apply(&mut self, world: &mut Domain, seat: u8, input: Input) -> Result<Location> {
+        let previous = self.current(seat);
+        let kind = input
+            .craft
+            .or_else(|| previous.map(|i| self.entries[i].tag.kind))
+            .unwrap_or(Kind::Pickup);
+        let new_id = self.entries.len();
+        let id = match self
+            .entries
+            .iter()
+            .position(|e| e.tag.owner == Some(seat) && e.tag.kind == kind)
+        {
+            Some(i) => i,
+            None => self.spawn(world, seat, kind)?,
+        };
+        if previous != Some(id) {
+            // A passenger's inactive pedestrian row is parked off the
+            // solver. On dismount reuse the row beside the current vehicle.
+            if kind == Kind::Person
+                && let Some(was) = previous
+            {
+                let origin = self.entries[was].actor.pose(&self.bodies, world);
+                let side = if seat.is_multiple_of(2) { -1.8 } else { 1.8 };
+                let mut at = origin.at.translated(
+                    (DQuat::from_array(origin.turn) * glam::DVec3::X * side).to_array(),
+                );
+                let bed = world.sample(at);
+                at.local[1] = bed.height + bed.water;
+                if let Actor::Feet(person) = &mut self.entries[id].actor {
+                    person.relocate(at, 0.);
+                }
+            }
+            if kind == Kind::Person && id == new_id {
+                let feet = self.entries[id].actor.pose(&self.bodies, world).at;
+                self.place_wood(world, feet);
+            }
+            self.release(seat, world);
+            let e = &mut self.entries[id];
+            if let Actor::Rig(v) = &mut e.actor {
+                v.take(seat.into(), Keys::Owner)?;
+            }
+            e.driver = Some(seat);
+        }
+        let e = &mut self.entries[id];
+        e.actor.steer(seat, input)?;
+        let at = e.actor.guest().context("prop cannot drive")?.at();
+        if kind == Kind::Person
+            && let Some(action) = input.action
+        {
+            self.handle(world, seat, at, action);
+        }
+        Ok(at)
+    }
+
+    pub fn step(&mut self, world: &mut Domain) {
+        let mut guests: Vec<_> = self
+            .entries
+            .iter_mut()
+            .filter(|e| e.driver.is_some() || e.tag.kind != Kind::Person)
+            .filter_map(|e| e.actor.guest())
+            .collect();
+        let focus = guests.first().map(|g| g.at());
+        world.step_among(DT, Default::default(), focus, &mut guests);
+        for entry in &mut self.entries {
+            if let Actor::Rig(v) = &mut entry.actor {
+                v.wear(world);
+            }
+        }
+        self.follow(world);
+    }
+
+    pub fn focus(&self, world: &Domain, seat: u8) -> Option<Location> {
+        let i = self
+            .current(seat)
+            .or_else(|| self.entries.iter().position(|e| e.tag.owner == Some(seat)))?;
+        Some(self.entries[i].actor.pose(&self.bodies, world).at)
+    }
+    pub fn view(&self, world: &Domain) -> Vec<GuestRow> {
+        self.entries
+            .iter()
+            .enumerate()
+            .map(|(id, e)| {
+                let mut driver = e.driver;
+                let mut length = 0.;
+                if let Actor::Wood(w) = &e.actor {
+                    driver = w.holder();
+                    length = w.length();
+                }
+                GuestRow {
+                    id,
+                    driver,
+                    kind: e.tag.kind,
+                    owner: e.tag.owner,
+                    length,
+                    pose: e.actor.pose(&self.bodies, world),
+                }
+            })
+            .collect()
+    }
+
+    pub fn save(
+        &mut self,
+        world: &Domain,
+        saves: &mut Saves,
+        tick: u64,
+        cadence: Cadence,
+        stop: bool,
+    ) -> Result<()> {
+        let now = millis(tick);
+        let changed = std::mem::take(&mut self.dirty);
+        let force = stop || changed;
+        let mut props = force;
+        for (id, e) in self.entries.iter_mut().enumerate() {
+            let asleep = match &e.actor {
+                Actor::Rig(v) => v.park.asleep(),
+                Actor::Feet(_) => false,
+                Actor::Boat(v) => v.rests(),
+                Actor::Wood(w) => w.rests(&self.bodies, world),
+            };
+            let settled = asleep && !e.asleep;
+            e.asleep = asleep;
+            if !(force || settled || !asleep && cadence.due(tick)) {
+                continue;
+            }
+            if force || settled {
+                saves.flush_soon();
+            }
+            match &mut e.actor {
+                Actor::Rig(v) => cadence.capture(saves, tick, id, v, force || settled),
+                Actor::Feet(p) => {
+                    let p = p.clone();
+                    saves.row(now, (PERSON, id), size_of_val(&*p), move || {
+                        Ok(oxel_walker::state::encode(&p)?)
+                    });
+                }
+                Actor::Boat(b) => {
+                    let b = b.clone();
+                    saves.row(now, (BOAT, id), size_of_val(&*b), move || {
+                        Ok(oxel_boat::state::encode(&b)?)
+                    });
+                }
+                Actor::Wood(_) => props = true,
+            }
+        }
+        if props {
+            self.save_wood(world, saves, now)?;
+        }
+        if force {
+            let list = List {
+                map: self.map,
+                tags: self.entries.iter().map(|e| e.tag).collect(),
+            };
+            saves.row(
+                now,
+                (CLOCK, 1),
+                size_of_val(list.tags.as_slice()),
+                move || Ok(state::encode(*b"LIST", 1, &list)?),
+            );
+            saves.flush_soon();
+        }
+        Ok(())
+    }
+
+    pub fn read(
+        &mut self,
+        world: &mut Domain,
+        db: &oxel_chunks::WorldStore,
+        head: oxel_chunks::Commit,
+    ) -> Result<()> {
+        let list: List = state::decode(*b"LIST", 1, &read(db, head, CLOCK, 1)?)?;
+        ensure!(list.map == self.map, "save belongs to a different map");
+        let mut wood = self.read_wood(world, db, head, &list)?;
+        for (i, tag) in list.tags.into_iter().enumerate() {
+            let owner = tag.owner;
+            ensure!(
+                owner.is_none_or(|s| usize::from(s) < SEATS)
+                    && (tag.kind == Kind::Wood) == owner.is_none()
+                    && (owner.is_none()
+                        || !self
+                            .entries
+                            .iter()
+                            .any(|e| e.tag.owner == owner && e.tag.kind == tag.kind)),
+                "bad guest owner"
+            );
+            let mut actor = match tag.kind {
+                Kind::Person => {
+                    let p = oxel_walker::state::decode(&read(db, head, PERSON, i)?)?;
+                    ensure!(p.prints == first(i), "wrong footprint identity");
+                    Actor::Feet(Box::new(p))
+                }
+                Kind::Boat | Kind::Skiff => {
+                    ensure!(self.map == Map::Lake, "boat on land");
+                    let boat = oxel_boat::state::decode(&read(db, head, BOAT, i)?)?;
+                    ensure!(
+                        boat.skiff().is_some() == (tag.kind == Kind::Skiff),
+                        "wrong stored boat"
+                    );
+                    Actor::Boat(Box::new(boat))
+                }
+                Kind::Wood => Actor::Wood(Box::new(wood.remove(&i).context("missing timber")?)),
+                _ => {
+                    let mut r = Rig::decode(&read(db, head, RIG, i)?)?;
+                    ensure!(
+                        Some(r.owner()) == owner.map(u64::from)
+                            && r.body.first == first(i)
+                            && tag
+                                .kind
+                                .build()
+                                .is_some_and(|b| b.name == r.body.build.name),
+                        "bad vehicle identity"
+                    );
+                    r.abandon();
+                    Actor::Rig(Box::new(r))
+                }
+            };
+            actor.brake();
+            self.add(tag, actor);
+        }
+        ensure!(wood.is_empty(), "unexpected timber");
+        self.dirty = false;
+        Ok(())
+    }
+}
+
+// A ceiling of eight wheels per build. The first four belong to Domain.
+fn first(id: usize) -> usize {
+    4 + 8 * id
+}
+
+#[test]
+fn dismount_reuses_the_person_beside_the_current_vehicle() -> Result<()> {
+    let mut world = (Scene::GROUNDS.create)();
+    let mut guests = Roster::new(Map::Grounds, &mut world);
+    let choose = |kind| Input {
+        craft: Some(kind),
+        ..Default::default()
+    };
+    let truck = guests.apply(&mut world, 0, choose(Kind::Pickup))?;
+    let first = guests.apply(&mut world, 0, choose(Kind::Person))?;
+    let id = guests.current(0).context("no walker")?;
+    guests.apply(
+        &mut world,
+        0,
+        Input {
+            action: Some(crate::Action::Grab),
+            ..Default::default()
+        },
+    )?;
+    let holding = |roster: &Roster| {
+        roster
+            .entries
+            .iter()
+            .any(|e| matches!(&e.actor, Actor::Wood(w) if w.holder()==Some(0)))
+    };
+    assert!(holding(&guests));
+    let sedan = guests.apply(&mut world, 0, choose(Kind::Sedan))?;
+    assert!(!holding(&guests));
+    assert!(sedan.relative_to(truck)[0].abs() > 4.);
+    let now = guests.apply(&mut world, 0, choose(Kind::Person))?;
+    assert_eq!(guests.current(0), Some(id));
+    assert!((now.relative_to(sedan)[0].abs() - 1.8).abs() < 1e-8);
+    assert!(now.relative_to(first)[0].abs() > 4.);
+    assert_eq!(guests.entries.len(), 4);
+    Ok(())
+}

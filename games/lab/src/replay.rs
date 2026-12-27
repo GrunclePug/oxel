@@ -107,7 +107,7 @@ fn note(
 ) -> Result<()> {
     let mut row = trace::row(game, &field.world, mesh, tick);
     if let Some(link) = &field.link {
-        row["joined"] = link.trace(field.report.remote);
+        row["joined"] = link.trace(field.report.remote.as_deref());
     }
     if opts
         .inventory_every
@@ -174,9 +174,10 @@ fn blind(opts: &Options, events: &[Event]) -> Result<()> {
 
 pub fn run(opts: &Options) -> Result<()> {
     let start = Instant::now();
-    guard(opts.join.is_some());
+    let joined = opts.join.is_some() || opts.together;
+    guard(joined);
     ensure!(
-        opts.join.is_none() || !opts.uneven && opts.ticks.is_none_or(|n| n == 60.),
+        !joined || !opts.uneven && opts.ticks.is_none_or(|n| n == 60.),
         "joined film uses the host's 60 Hz clock"
     );
     let events = load_script(opts.script.as_deref())?;

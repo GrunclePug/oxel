@@ -39,7 +39,7 @@ impl Cadence {
             + rig
                 .coats
                 .iter()
-                .map(|c| c.stats().coated * size_of::<[u32; 64]>())
+                .map(|c| c.coat.stats().coated * size_of::<[u32; 64]>())
                 .sum::<usize>();
         saves.row(ms, (RIG, id), size, move || rig.encode());
         if force {
@@ -139,7 +139,7 @@ pub fn measure() -> Result<()> {
                     ensure!(saved.coats.len() == c.coats.len(), "wheel coat count");
                     for (a, b) in saved.coats.iter().zip(&c.coats) {
                         ensure!(
-                            a.by_stuff() == b.coat.by_stuff(),
+                            a.coat.by_stuff() == b.coat.by_stuff(),
                             "wheel coat mass mismatch across save"
                         );
                     }

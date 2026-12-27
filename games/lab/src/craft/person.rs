@@ -170,6 +170,21 @@ struct Walk {
     placed: u64,
 }
 impl Craft for Walk {
+    fn follow(&mut self, pose: &oxel_server::Pose, age: f64, amount: f64) -> f64 {
+        let velocity = glam::DVec3::from(pose.velocity);
+        let turn = glam::DQuat::from_array(pose.turn);
+        let shift = |from| (glam::DVec3::from(pose.at.relative_to(from)) + velocity * age) * amount;
+        let delta = shift(self.who.at());
+        let f = glam::DQuat::from_rotation_y(self.who.yaw()).slerp(turn, amount) * glam::DVec3::Z;
+        self.who.correct_pose(
+            delta.to_array(),
+            f.x.atan2(f.z),
+            glam::DVec3::from(self.who.velocity())
+                .lerp(velocity, amount)
+                .to_array(),
+        );
+        delta.length()
+    }
     fn launch(&mut self, _: &mut Domain, bodies: &Bodies) {
         self.hands.launch(bodies);
         self.feet.launch(bodies);

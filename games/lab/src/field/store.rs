@@ -69,7 +69,8 @@ impl Drop for Files {
 impl Field {
     /// The destination receives edits made during the journey before this message.
     pub(super) fn finish_arrival(&mut self, files: Files) {
-        if self.storage.keep
+        if self.link.is_none()
+            && self.storage.keep
             && self.report.site.show.is_none()
             && self.world.diagnostics().time > 0.
         {
@@ -94,6 +95,9 @@ impl Field {
         self.keep_ground();
     }
     pub(super) fn keep_ground(&mut self) {
+        if self.link.is_some() {
+            return;
+        }
         let Some(files) = &mut self.files else { return };
         let (map, site) = (self.report.map, self.report.site);
         // Experiments always run on their measured bed. Away from the map
