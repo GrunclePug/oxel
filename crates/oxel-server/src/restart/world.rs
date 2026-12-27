@@ -1,6 +1,6 @@
 //! One authoritative Grounds domain. Each network turn serves one complete
 //! view per peer. Nobody can write a cell, choose a clock or move a guest.
-mod groundstate;
+mod near;
 use super::{
     HZ, Keys, Rig,
     cadence::{Cadence, millis},
@@ -8,7 +8,8 @@ use super::{
 };
 use crate::{rig::DT, save::Saves};
 use anyhow::{Context, Result, ensure};
-use groundstate::Land;
+use near::{Pictures, Receipt};
+use oxel_ground::systems::state;
 use oxel_ground::{Brush, Domain, Guest, Location, Tool};
 use oxel_net::transport::local::{Call, Event, Listener};
 use oxel_server::{
@@ -23,13 +24,17 @@ use std::{
     time::{Duration, Instant},
 };
 
+fn steps(film: u8) -> u32 {
+    if film == 0 { 3 } else { 1 }
+}
+
 fn mud(x: f64, z: f64) -> Location {
     Location::new(strips::middle(4) + x, 0., z)
 }
 
 struct Game {
     domain: Domain,
-    land: Land,
+    land: Pictures,
     tick: u64,
     cadence: Cadence,
     cars: [Rig; 2],
@@ -45,6 +50,7 @@ impl Game {
         let mut domain = Domain::new_empty(Grounds);
         let head = db.head()?;
         let saves = Saves::new(db.clone())?;
+        let land = Pictures::open(&db, head)?;
         let mut game = if head.version == 0 {
             let people = std::array::from_fn(|i| {
                 let mut p = Person::new(mud(if i == 0 { -4. } else { 4. }, 20.), 0.);
@@ -54,7 +60,7 @@ impl Game {
             });
             Self {
                 domain,
-                land: Land::default(),
+                land,
                 tick: 0,
                 cadence: Cadence::new(period)?,
                 cars: [
@@ -67,7 +73,8 @@ impl Game {
                 lag: 0,
             }
         } else {
-            let (land, index) = Land::load(&mut domain, &db, head)?;
+            let (tick, cadence, dug) = state::decode(*b"MAPS", 3, &read(&db, head, CLOCK, 0)?)?;
+            domain.restore(&read(&db, head, SOIL, 0)?)?;
             let person =
                 |i| -> Result<_> { Ok(oxel_walker::state::decode(&read(&db, head, PERSON, i)?)?) };
             let car = |i| -> Result<_> {
@@ -82,17 +89,17 @@ impl Game {
             Self {
                 domain,
                 land,
-                tick: index.tick,
-                cadence: index.cadence,
+                tick,
+                cadence,
                 cars: [car(0)?, car(1)?],
                 people: [person(0)?, person(1)?],
-                dug: index.dug,
+                dug,
                 saves,
                 lag: 0,
             }
         };
         if head.version == 0 {
-            game.save(true);
+            game.save(true)?;
         }
         Ok(game)
     }
@@ -110,8 +117,20 @@ impl Game {
         self.tick += 1;
     }
 
-    fn save(&mut self, stop: bool) {
-        self.land.scan(&self.domain, self.tick);
+    // A film may have stopped on any tick, including one or two ticks
+    // before a scheduled save. Keep that exact boundary in live play.
+    fn advance(&mut self, count: u32) -> Result<()> {
+        for i in 0..count {
+            self.step();
+            if i + 1 < count && self.tick.is_multiple_of(u64::from(HZ)) {
+                self.save(false)?;
+            }
+        }
+        self.save(false)
+    }
+
+    fn save(&mut self, stop: bool) -> Result<()> {
+        self.land.scan(&self.domain)?;
         let now = millis(self.tick);
         if self.cadence.due(self.tick) || stop {
             for (i, person) in self.people.iter().enumerate() {
@@ -126,10 +145,18 @@ impl Game {
                 .capture(&mut self.saves, self.tick, i, rig, stop);
         }
         if stop || self.tick.is_multiple_of(u64::from(HZ)) || self.saves.urgent() {
-            self.land
-                .save(&mut self.saves, self.tick, self.cadence, self.dug);
+            let clock = (self.tick, self.cadence, self.dug);
+            let data = self.domain.checkpoint()?;
+            self.saves
+                .row(now, (SOIL, 0), data.len(), move || Ok(data.clone()));
+            self.saves
+                .row(now, (CLOCK, 0), size_of_val(&clock), move || {
+                    Ok(state::encode(*b"MAPS", 3, &clock)?)
+                });
+            self.land.save(&mut self.saves, now);
         }
         self.lag = self.saves.tick(now);
+        Ok(())
     }
 
     fn apply(&mut self, i: usize, input: Input) -> Result<()> {
@@ -149,7 +176,7 @@ impl Game {
                         strength: 0.5,
                         ..Brush::default()
                     },
-                    3. * DT,
+                    f64::from(steps(input.film)) * DT,
                 );
                 self.dug[i] += 1;
             }
@@ -157,26 +184,30 @@ impl Game {
         Ok(())
     }
 
-    fn view(&self, i: usize, since: Option<u64>) -> Frame {
-        Frame {
+    fn view(&self, i: usize, since: Option<Receipt>) -> Result<Frame> {
+        let area = self.land.receipt(self.cars[i].at()).area;
+        Ok(Frame {
+            area,
             tick: self.tick,
             seat: i as u8,
             cars: self.cars.each_ref().map(Rig::picture),
             walkers: self.people.each_ref().map(Guest::at),
             dug: self.dug,
             lag_ms: self.lag,
-            cells: self.land.changes(since),
-        }
+            cells: self.land.changes(since, area)?,
+        })
     }
 }
 
 #[derive(Default)]
 struct Seat {
     peer: Option<u64>,
+    session: u64,
+    gone: Option<Instant>,
+    sample: Option<Input>,
     last: Option<Instant>,
-    seen: Option<u64>,
+    seen: Option<Receipt>,
     reply: Option<Call>,
-    leave: bool,
 }
 
 pub fn serve(at: SocketAddrV4, file: &Path, period: u32) -> Result<()> {
@@ -197,13 +228,7 @@ fn run(
     temp.persist(&cert)?;
     println!("Grounds on {}, tick {}", listener.address, game.tick);
     if let Some(tx) = &ready {
-        let loaded = game.view(0, None);
-        for &(key, c) in &loaded.cells {
-            ensure!(
-                game.domain.physics_cell(key) == c,
-                "restart missed cell {key:?}"
-            );
-        }
+        let loaded = game.view(0, None)?;
         tx.send((listener.address, loaded))?;
     }
     let result = play(&mut game, &mut listener);
@@ -211,18 +236,10 @@ fn run(
     for car in &mut game.cars {
         car.abandon();
     }
-    game.save(true);
+    game.save(true)?;
     // The proof compares the final live world with a fresh host's first
     // view. A standalone host does not need a second copy of every cell.
-    let stopped = ready.map(|_| game.view(0, None));
-    if let Some(view) = &stopped {
-        for &(key, cell) in &view.cells {
-            ensure!(
-                game.domain.physics_cell(key) == cell,
-                "save missed cell {key:?}"
-            );
-        }
-    }
+    let stopped = ready.map(|_| game.view(0, None)).transpose()?;
     let (at, w) = game.saves.finish()?;
     println!(
         "digs {:?}, pickups {:?}",
@@ -244,7 +261,18 @@ fn play(game: &mut Game, listener: &mut Listener) -> Result<()> {
     let mut deadline = Instant::now();
     let mut idle = None;
     let mut first = true;
+    let mut mode = None;
+    let mut barrier = None;
+    let mut finishing = false;
     loop {
+        for seat in &mut seats {
+            if seat
+                .gone
+                .is_some_and(|t| t.elapsed() > Duration::from_secs(30))
+            {
+                *seat = Seat::default();
+            }
+        }
         for _ in 0..16 {
             let Ok(event) = listener.events.try_recv() else {
                 break;
@@ -253,7 +281,12 @@ fn play(game: &mut Game, listener: &mut Listener) -> Result<()> {
                 Event::Gone(peer) => {
                     if let Some(i) = seats.iter().position(|s| s.peer == Some(peer)) {
                         game.cars[i].abandon();
-                        seats[i] = Seat::default();
+                        let session = seats[i].session;
+                        seats[i] = Seat {
+                            session,
+                            gone: (session != 0).then(Instant::now),
+                            ..Default::default()
+                        };
                     }
                     continue;
                 }
@@ -263,56 +296,94 @@ fn play(game: &mut Game, listener: &mut Listener) -> Result<()> {
                 call.refuse();
                 continue;
             };
+            if mode.is_some_and(|n| n != input.film) || finishing && !input.leave {
+                call.refuse();
+                continue;
+            }
             let i = if let Some(i) = seats.iter().position(|s| s.peer == Some(call.peer)) {
                 i
             } else {
+                let count = seats.iter().filter(|s| s.peer.is_some()).count();
+                let requested = |i| input.seat.is_none_or(|s| usize::from(s) == i);
                 let Some(i) = (0..seats.len()).find(|&i| {
-                    seats[i].peer.is_none() && input.seat.is_none_or(|s| usize::from(s) == i)
+                    let slot = &seats[i];
+                    let reclaim = input.session != 0 && input.session == slot.session;
+                    requested(i)
+                        && (reclaim || slot.peer.is_none() && slot.gone.is_none())
+                        && (input.film == 0 || count < usize::from(input.film))
                 }) else {
                     call.refuse();
                     continue;
                 };
-                game.cars[i].take(i as u64, Keys::Owner)?;
-                seats[i].peer = Some(call.peer);
+                if input.leave {
+                    call.refuse();
+                    continue;
+                }
+                if seats[i].peer.is_none() {
+                    game.cars[i].take(i as u64, Keys::Owner)?;
+                }
+                seats[i] = Seat {
+                    peer: Some(call.peer),
+                    session: input.session,
+                    ..Default::default()
+                };
+                mode = Some(input.film);
                 i
             };
-            game.apply(i, input)?;
+            if input.leave {
+                game.apply(i, input)?;
+                call.pages(game.view(i, seats[i].seen)?.pages());
+                seats[i] = Seat::default();
+                finishing = input.film != 0;
+                continue;
+            }
+            seats[i].seen = seats[i].seen.filter(|r| Some(r.cut.root) == input.ack);
+            seats[i].sample = Some(input);
             seats[i].last = Some(Instant::now());
             seats[i].reply = Some(call);
-            seats[i].leave = input.leave;
         }
-        if first && seats.iter().all(|s| s.peer.is_none()) {
-            std::thread::sleep(Duration::from_millis(2));
+        let film = mode.unwrap_or(0);
+        let empty = seats.iter().all(|s| s.peer.is_none() && s.gone.is_none());
+        if film != 0 && empty && (!first || finishing) {
+            break;
+        }
+        let waiting =
+            film != 0 && seats.iter().filter(|s| s.sample.is_some()).count() != usize::from(film);
+        if waiting || first && empty {
+            if waiting {
+                ensure!(
+                    barrier.get_or_insert_with(Instant::now).elapsed() < Duration::from_secs(55),
+                    "film participant missing"
+                );
+            }
+            std::thread::sleep(Duration::from_millis(1));
             deadline = Instant::now();
             continue;
         }
-        for (i, seat) in seats.iter().enumerate() {
-            if !seat.leave
-                && seat
-                    .last
-                    .is_some_and(|last| last.elapsed() > Duration::from_millis(500))
+        barrier = None;
+        // Apply a batch only once it is complete, in stable seat order.
+        for (i, seat) in seats.iter_mut().enumerate() {
+            if let Some(input) = seat.sample.take() {
+                game.apply(i, input)?;
+            } else if seat
+                .last
+                .is_some_and(|last| last.elapsed() > Duration::from_millis(500))
             {
                 game.cars[i].brake();
             }
         }
-        if !first {
-            for _ in 0..3 {
-                game.step();
-            }
-        }
+        game.advance(if first { 0 } else { steps(film) })?;
         first = false;
-        game.save(false);
         for (i, seat) in seats.iter_mut().enumerate() {
             if let Some(call) = seat.reply.take() {
-                let frame = game.view(i, seat.seen);
-                seat.seen = Some(game.tick);
+                let frame = game.view(i, seat.seen)?;
+                seat.seen = Some(game.land.receipt(game.cars[i].at()));
                 call.pages(frame.pages());
-                if seat.leave {
-                    *seat = Seat::default();
-                }
             }
         }
-        if seats.iter().all(|s| s.peer.is_none()) {
+        game.land
+            .collect(seats.iter().filter_map(|s| s.seen.map(|r| r.cut)))?;
+        if empty {
             let start = *idle.get_or_insert(game.tick);
             if game.tick - start >= 3 * u64::from(HZ) {
                 break;
@@ -320,12 +391,14 @@ fn play(game: &mut Game, listener: &mut Listener) -> Result<()> {
         } else {
             idle = None;
         }
-        deadline += Duration::from_millis(50);
-        let now = Instant::now();
-        if now < deadline {
-            std::thread::sleep(deadline - now);
-        } else {
-            deadline = now;
+        if film == 0 {
+            deadline += Duration::from_millis(50);
+            let now = Instant::now();
+            if now < deadline {
+                std::thread::sleep(deadline - now);
+            } else {
+                deadline = now;
+            }
         }
     }
     Ok(())
@@ -366,7 +439,7 @@ pub fn proof() -> Result<()> {
                 ..Default::default()
             },
             dig: (2..5).contains(&k).then(|| [strips::middle(4), 26.]),
-            leave: false,
+            ..Default::default()
         };
         let (one, two) = thread::scope(|s| -> Result<_> {
             let other = s.spawn(|| b.exchange(input(1)));
@@ -376,14 +449,28 @@ pub fn proof() -> Result<()> {
         first.get_or_insert((one.tick, one.cars, one.walkers));
         for (i, f) in [&one, &two].into_iter().enumerate() {
             kinds[i] += f.cells.len();
-            views[i].extend(f.cells.iter().copied());
+            views[i].retain(|&k, _| f.area.contains(oxel_server::tile(k)));
+            for &(k, p) in &f.cells {
+                if let Some(v) = p {
+                    views[i].insert(k, v);
+                } else {
+                    views[i].remove(&k);
+                }
+            }
         }
         if one.tick == two.tick {
             ensure!(
                 one.cars == two.cars
                     && one.walkers == two.walkers
                     && one.dug == two.dug
-                    && views[0] == views[1],
+                    && views[0]
+                        .iter()
+                        .all(|(k, p)| !two.area.contains(oxel_server::tile(*k))
+                            || views[1].get(k) == Some(p))
+                    && views[1]
+                        .iter()
+                        .all(|(k, p)| !one.area.contains(oxel_server::tile(*k))
+                            || views[0].get(k) == Some(p)),
                 "clients disagree at tick {}",
                 one.tick
             );
@@ -402,10 +489,12 @@ pub fn proof() -> Result<()> {
         distance.iter().all(|&z| z > 0.2),
         "pickups did not drive: {distance:?}"
     );
+    let base = Domain::new_empty(Grounds);
     let pit = mud(0., 26.).cell;
     let depth = views[0]
         .get(&pit)
         .context("no shared excavation")?
+        .apply(base.generated_cell(pit))
         .surface()
         .height;
     ensure!(depth < -0.01, "no pit: {depth}");
@@ -415,7 +504,7 @@ pub fn proof() -> Result<()> {
             let [x, z] = key.map(|v| (v as f64 + 0.5) * oxel_ground::CELL);
             (0.9..3.2).contains(&(x - strips::middle(4)).abs())
                 && (20.0..35.).contains(&z)
-                && c.surface().height < -0.001
+                && c.apply(base.generated_cell(**key)).surface().height < -0.001
         })
         .count();
     ensure!(ruts > 0, "no wheel marks");
@@ -425,7 +514,7 @@ pub fn proof() -> Result<()> {
         -depth
     );
     println!(
-        "raw cells {kinds:?}, frame payloads [{}, {}] B",
+        "visible changes {kinds:?}, frame payloads [{}, {}] B",
         a.received, b.received
     );
     a.exchange(Input {
@@ -464,12 +553,8 @@ pub fn proof() -> Result<()> {
             "parked vehicle moved"
         );
     }
-    ensure!(
-        welcome
-            .cells
-            .iter()
-            .any(|&(k, c)| k == pit && c.surface().height < -0.01)
-    );
+    ensure!(welcome.cells.iter().any(|&(k, c)| k == pit
+        && c.is_some_and(|p| p.apply(base.generated_cell(k)).surface().height < -0.01)));
     println!(
         "rejoined tick {tick}: {} identical cells, sleep {:?}, {} B",
         land.len(),
@@ -482,4 +567,77 @@ pub fn proof() -> Result<()> {
     })?;
     host.join().expect("second host")?;
     Ok(())
+}
+
+#[cfg(test)]
+mod network_tests {
+    use super::*;
+    use oxel_server::{Client, Player};
+    use std::thread;
+
+    #[test]
+    fn live_batch_crosses_a_film_save_boundary() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("clocks");
+        let mut game = Game::open(&file, 5)?;
+        game.tick = 298;
+        game.save(true)?;
+        game.saves.finish()?;
+        let mut game = Game::open(&file, 5)?;
+        game.advance(3)?;
+        assert_eq!(game.tick, 301);
+        game.saves.finish()?;
+        let restored = Game::open(&file, 5)?;
+        assert_eq!(restored.tick, 300);
+        restored.saves.finish()?;
+        Ok(())
+    }
+
+    #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "Reproduce a blocked renderer while the loopback worker continues to exchange frames."
+    )]
+    fn twenty_seconds_without_a_picture_keeps_the_seat() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("shaders");
+        let listener = Listener::bind(SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, 0))?;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let host = thread::spawn(move || run(listener, &path, 5, Some(tx)));
+        let (at, initial) = rx.recv()?;
+        drop(initial);
+        let mut controls = Input {
+            seat: Some(1),
+            ..Default::default()
+        };
+        controls.drive.brake = true;
+        let (player, first) = Player::connect(at, controls)?;
+        thread::sleep(Duration::from_secs(20));
+        assert!(player.connected());
+        let (current, rejoined) = player.sample(controls).context("no fresh picture")?;
+        assert!(!rejoined && current.seat == 1 && current.tick > first.tick + 6);
+        assert!(Client::connect(at)?.exchange(controls).is_err());
+        println!(
+            "20 s without a picture, still in seat 1, host tick {} to {}",
+            first.tick, current.tick
+        );
+        controls.dig = Some([strips::middle(4), 26.]);
+        player.sample(controls);
+        controls.dig = None;
+        let limit = Instant::now() + Duration::from_secs(10);
+        loop {
+            thread::sleep(Duration::from_millis(20));
+            if player
+                .sample(controls)
+                .is_some_and(|(view, _)| view.dug[1] == 1)
+            {
+                break;
+            }
+            ensure!(Instant::now() < limit, "lost dig");
+        }
+        drop(player);
+        let end = host.join().expect("host")?.context("no last frame")?;
+        assert_eq!(end.dug, [0, 1]);
+        Ok(())
+    }
 }

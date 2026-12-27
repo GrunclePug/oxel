@@ -195,6 +195,7 @@ pub enum Command {
 #[derive(Clone)]
 pub struct Report {
     pub remote: Option<oxel_server::Pickup>,
+    pub offline: bool,
     pub features: Features,
     pub epoch: u64,
     pub map: &'static Map,
@@ -398,6 +399,7 @@ impl Field {
             features: Tuned::default(),
             report: Report {
                 remote: None,
+                offline: false,
                 features: Features::default(),
                 epoch: 0,
                 map,
@@ -486,6 +488,7 @@ impl Field {
     fn reset(&mut self, map: &'static Map, site: &'static Site) {
         self.link = None;
         self.report.remote = None;
+        self.report.offline = false;
         let craft = stays(self.crafts[self.helm].0, site);
         let _ = Order::Load(self.tuned.resolved(map.scope(site)))
             .obey(&mut PlanetRef(&mut self.planet));
@@ -1256,7 +1259,9 @@ impl Simulation for Field {
         self.steps = self.steps.saturating_sub(1);
         if orders.paused && !single {
             if let Some(link) = &mut self.link {
-                self.report.remote = Some(link.pause(&mut self.world, dt));
+                let shown = link.pause(&mut self.world, dt);
+                self.report.offline = link.offline();
+                self.report.remote = (!self.report.offline && shown.occupied).then_some(shown);
             }
             self.taps.0.clear();
             return false;
@@ -1396,7 +1401,9 @@ impl Simulation for Field {
         let mut guests: Vec<&mut (dyn Guest + Send)> = met.iter_mut().map(|m| m as _).collect();
         self.world.step_among(dt, drive, focus, &mut guests);
         if let Some(link) = &mut self.link {
-            self.report.remote = Some(link.step(&mut self.world, drive, dt));
+            let shown = link.step(&mut self.world, drive, dt);
+            self.report.offline = link.offline();
+            self.report.remote = (!self.report.offline && shown.occupied).then_some(shown);
         }
         // Refresh bench grips after the step so rendered hands never lag moving tools by one tick.
         if self.crafts[self.helm].0.bench {

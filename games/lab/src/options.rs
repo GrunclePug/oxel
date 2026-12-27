@@ -84,6 +84,9 @@ pub struct Options {
     /// Join a local Grounds server at 127.0.0.1:PORT.
     #[arg(long)]
     pub join: Option<std::net::SocketAddrV4>,
+    /// Seats in a synchronised film. Explicit seats default to a pair.
+    #[arg(long,requires_all=["headless","join"],value_parser=clap::value_parser!(u8).range(1..=2))]
+    pub players: Option<u8>,
     /// Local parking space. Omit to take the first available space.
     #[arg(long, requires="join",value_parser=clap::value_parser!(u8).range(0..=1))]
     pub seat: Option<u8>,

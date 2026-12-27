@@ -37,6 +37,7 @@ use std::{f64::consts::TAU, iter::zip, sync::Arc};
 
 pub struct Game {
     pub desk: Desk,
+    pub offline: bool,
     pub anchor: Location,
     pub probe: Option<Location>,
     pub probes: Vec<Location>,
@@ -106,6 +107,7 @@ impl Game {
         let report = field.state();
         let here = &report.crafts[report.helm];
         let mut game = Self {
+            offline: false,
             desk: Desk::new(args, site, here),
             crafts: Vec::new(),
             helm: 0,
@@ -177,7 +179,15 @@ impl Game {
             None => Field::new(opts.map, site, opts.seed, opts.craft),
         };
         if let Some(at) = opts.join {
-            field.link = Some(crate::join::Game::connect(at, opts.seat, &mut field.world)?);
+            let film = if opts.headless {
+                opts.players
+                    .unwrap_or(if opts.seat.is_some() { 2 } else { 1 })
+            } else {
+                0
+            };
+            let link = crate::join::Game::connect(at, opts.seat, film, &mut field.world)?;
+            field.report.remote = link.initial();
+            field.link = Some(link);
         }
         field.patient = habits.is_none();
         let mut game = Self::new(opts, site, &mut field);
@@ -220,6 +230,7 @@ impl Game {
     }
     /// Let the camera keep up with the craft the player is in.
     fn follow(&mut self, report: &Report, elapsed: f64) {
+        self.offline = report.offline;
         self.footing = report.footing;
         self.sky.clone_from(&report.sky);
         self.falling = report.falling;

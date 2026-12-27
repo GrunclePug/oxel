@@ -5,13 +5,8 @@ use anyhow::{Result, ensure};
 use glam::{DQuat, DVec3};
 use oxel_ground::{Controls, Domain, Location, Tool};
 use oxel_ground_render::{Gpu, Part, Solids};
-use oxel_server::{Client, Frame, Input, Pickup};
-use std::{
-    net::SocketAddrV4,
-    sync::{Arc, Mutex, mpsc},
-    thread,
-    time::Instant,
-};
+use oxel_server::{Client, Input, Pickup, Player};
+use std::{net::SocketAddrV4, time::Instant};
 
 #[derive(Default)]
 struct GroundView {
@@ -22,9 +17,32 @@ struct GroundView {
 impl GroundView {
     /// Discard the local tyre's speculative edits, including cells which
     /// stayed completely untouched on the host and will never get a delta.
-    fn install(&mut self, world: &mut Domain, changes: Vec<oxel_server::Cell>) -> bool {
-        let mut pending: std::collections::BTreeMap<_, _> = changes.into_iter().collect();
-        self.known.extend(pending.iter().map(|(&k, &c)| (k, c)));
+    fn install(
+        &mut self,
+        world: &mut Domain,
+        changes: Vec<oxel_server::Cell>,
+        area: oxel_server::Window,
+    ) -> bool {
+        let mut pending = std::collections::BTreeMap::new();
+        self.known.retain(|&k, _| {
+            if area.contains(oxel_server::tile(k)) {
+                return true;
+            }
+            pending.insert(k, world.generated_cell(k));
+            false
+        });
+        for (k, p) in changes {
+            let base = world.generated_cell(k);
+            let cell = if let Some(p) = p {
+                let c = p.apply(base);
+                self.known.insert(k, c);
+                c
+            } else {
+                self.known.remove(&k);
+                base
+            };
+            pending.insert(k, cell);
+        }
         self.cursor = world.visit_edits(self.cursor, |key, local| {
             let authoritative = self
                 .known
@@ -41,9 +59,11 @@ impl GroundView {
 
 pub struct Game {
     ground: GroundView,
-    input: Arc<Mutex<Input>>,
-    frames: Option<mpsc::Receiver<Frame>>,
-    worker: Option<thread::JoinHandle<()>>,
+    input: Input,
+    live: Option<Player>,
+    film: Option<Client>,
+    correction: f64,
+    failed: Option<String>,
     target: Pickup,
     remote: [Pickup; 2],
     received: Instant,
@@ -54,61 +74,45 @@ pub struct Game {
 }
 
 impl Game {
-    pub fn connect(at: SocketAddrV4, seat: Option<u8>, world: &mut Domain) -> Result<Self> {
+    pub fn connect(
+        at: SocketAddrV4,
+        seat: Option<u8>,
+        film: u8,
+        world: &mut Domain,
+    ) -> Result<Self> {
         ensure!(world.has_pickup(), "join needs a pickup");
-        let mut client = Client::connect(at)?;
-        let mut first = Input {
+        let mut input = Input {
             seat,
+            film,
             ..Default::default()
         };
-        first.drive.brake = true;
-        let view = client.exchange(first)?;
+        input.drive.brake = true;
+        let (live, film, view) = if film == 0 {
+            let (player, view) = Player::connect(at, input)?;
+            (Some(player), None, view)
+        } else {
+            let mut client = Client::connect(at)?;
+            let view = client.exchange(input)?;
+            (None, Some(client), view)
+        };
+        input.seat = Some(view.seat);
         let i = usize::from(view.seat);
         let target = view.cars[i];
         let mut ground = GroundView::default();
-        ensure!(ground.install(world, view.cells), "bad initial ground");
+        ensure!(
+            ground.install(world, view.cells, view.area),
+            "bad initial ground"
+        );
         world.relocate(target.at, 0.);
         correct(world, target, 0., 1.);
         let remote = [view.cars[1 - i]; 2];
-        let input = Arc::new(Mutex::new(first));
-        let shared = input.clone();
-        let (tx, rx) = mpsc::sync_channel(1);
-        let worker = thread::Builder::new()
-            .name("Grounds client".into())
-            .spawn(move || {
-                loop {
-                    let input = {
-                        let mut held = shared.lock().expect("controls");
-                        let sample = *held;
-                        held.dig = None;
-                        sample
-                    };
-                    if input.leave {
-                        break;
-                    }
-                    match client.exchange(input) {
-                        Ok(frame) => {
-                            if tx.send(frame).is_err() {
-                                break;
-                            }
-                        }
-                        Err(e) => {
-                            eprintln!("Grounds disconnected: {e}");
-                            return;
-                        }
-                    }
-                }
-                eprintln!("Grounds received {} bytes", client.received);
-                let _ = client.exchange(Input {
-                    leave: true,
-                    ..Default::default()
-                });
-            })?;
         Ok(Self {
             ground,
             input,
-            frames: Some(rx),
-            worker: Some(worker),
+            live,
+            film,
+            correction: 0.,
+            failed: None,
             target,
             remote,
             received: Instant::now(),
@@ -119,24 +123,28 @@ impl Game {
         })
     }
 
-    pub fn trace(&self, shown: Pickup) -> serde_json::Value {
+    pub fn initial(&self) -> Option<Pickup> {
+        self.remote[1].occupied.then_some(self.remote[1])
+    }
+
+    pub fn trace(&self, shown: Option<Pickup>) -> serde_json::Value {
         serde_json::json!({
-            "tick": self.tick, "digs": self.dug, "cells": self.ground.known.len(),
+            "tick": self.tick, "correction_m":self.correction, "seat":self.input.seat, "digs": self.dug, "cells": self.ground.known.len(),
             "own": self.target.at.relative_to(Location::ZERO),
             "other": self.remote[1].at.relative_to(Location::ZERO),
-            "shown": shown.at.relative_to(Location::ZERO),
+            "shown": shown.map(|p|p.at.relative_to(Location::ZERO)),
         })
     }
 
-    pub fn stroke(&self, at: Location, tool: Tool) {
+    pub fn stroke(&mut self, at: Location, tool: Tool) {
         if tool == Tool::Excavate {
             let [x, _, z] = at.relative_to(Location::ZERO);
-            self.input.lock().expect("controls").dig = Some([x, z]);
+            self.input.dig = Some([x, z]);
         }
     }
 
     pub fn pause(&mut self, world: &mut Domain, dt: f64) -> Pickup {
-        self.input.lock().expect("controls").dig = None;
+        self.input.dig = None;
         self.step(
             world,
             Controls {
@@ -148,12 +156,37 @@ impl Game {
     }
 
     pub fn step(&mut self, world: &mut Domain, controls: Controls, dt: f64) -> Pickup {
-        self.input.lock().expect("controls").drive = controls.into();
-        if let Some(rx) = &self.frames
-            && let Ok(view) = rx.try_recv()
-        {
+        self.input.drive = controls.into();
+        let sample = self.input;
+        self.input.dig = None;
+        let next = if let Some(client) = &mut self.film {
+            match client.exchange(sample) {
+                Ok(view) if view.tick == self.tick + 1 => Some((view, false)),
+                Ok(view) => {
+                    self.failed = Some(format!("Film jumped from {} to {}", self.tick, view.tick));
+                    None
+                }
+                Err(err) => {
+                    self.failed = Some(format!("Film lost its host: {err}"));
+                    None
+                }
+            }
+        } else {
+            self.live.as_ref().and_then(|player| player.sample(sample))
+        };
+        if let Some((view, reset)) = next {
+            if reset {
+                let old: Vec<_> = self
+                    .ground
+                    .known
+                    .keys()
+                    .map(|&k| (k, world.generated_cell(k)))
+                    .collect();
+                world.replace_cells(&old);
+                self.ground = GroundView::default();
+            }
             let i = usize::from(view.seat);
-            if !self.ground.install(world, view.cells) {
+            if !self.ground.install(world, view.cells, view.area) {
                 eprintln!("Rejected invalid ground batch");
             }
             self.tick = view.tick;
@@ -171,34 +204,56 @@ impl Game {
                 }
             }
         }
+        self.correction = 0.;
+        if self.film.is_some() {
+            // Every participant renders exactly the host pose at this tick.
+            self.correction = correct(world, self.target, 0., 1.);
+            return self.remote[1];
+        }
         let age = self.received.elapsed().as_secs_f64();
         if age < 0.25 {
-            correct(world, self.target, age, 1. - (-dt / 0.1).exp());
+            self.correction = correct(world, self.target, age, 1. - (-dt / 0.1).exp());
         }
         between(self.remote, (age / self.interval).min(1.))
+    }
+
+    pub fn offline(&self) -> bool {
+        self.failed.is_some() || self.live.as_ref().is_some_and(|net| !net.connected())
+    }
+
+    pub fn check(&self) -> Result<()> {
+        if let Some(message) = &self.failed {
+            anyhow::bail!("{message}");
+        }
+        Ok(())
     }
 }
 
 impl Drop for Game {
     fn drop(&mut self) {
-        self.input.lock().expect("controls").leave = true;
-        self.frames.take();
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
+        if let Some(client) = &mut self.film {
+            eprintln!("Grounds received {} bytes", client.received);
+            let _ = client.exchange(Input {
+                leave: true,
+                ..self.input
+            });
         }
     }
 }
 
-fn correct(world: &mut Domain, target: Pickup, age: f64, amount: f64) {
+fn correct(world: &mut Domain, target: Pickup, age: f64, amount: f64) -> f64 {
+    let mut distance = 0.;
     world.correct_pickup(|origin, car| {
         let velocity = DVec3::from(target.velocity);
         let offset =
             DVec3::from(target.at.relative_to(origin)) + velocity * age - DVec3::from(car.position);
+        distance = offset.length() * amount;
         car.translate((offset * amount).to_array());
         car.velocity = DVec3::from(car.velocity).lerp(velocity, amount).to_array();
         car.orientation = turn(car.orientation, target.turn, amount);
         car.sync_wheels();
     });
+    distance
 }
 
 fn turn(a: [f64; 4], b: [f64; 4], t: f64) -> [f64; 4] {
@@ -272,13 +327,17 @@ mod tests {
         let mut remote = GroundView::default();
         let keys = [[-162, 180], [-161, 180]];
         let mut authoritative = world.physics_cell(keys[0]);
-        authoritative.asphalt = 0.5;
-        assert!(remote.install(&mut world, vec![(keys[0], authoritative)]));
+        let area = oxel_server::Window::new(Location::at_cell(-162, 180), [0; 32]);
+        authoritative.layer.bed += 0.5;
+        authoritative.sync();
+        let p = oxel_server::Surface::between(&world.generated_cell(keys[0]), &authoritative);
+        let authoritative = p.unwrap().apply(world.generated_cell(keys[0]));
+        assert!(remote.install(&mut world, vec![(keys[0], p)], area));
         let original = world.physics_cell(keys[1]);
         let mut local = original;
         local.asphalt = 1.;
         assert!(world.replace_cells(&keys.map(|k| (k, local))));
-        assert!(remote.install(&mut world, vec![]));
+        assert!(remote.install(&mut world, vec![], area));
         assert_eq!(world.physics_cell(keys[0]), authoritative);
         assert_eq!(world.physics_cell(keys[1]), original);
     }

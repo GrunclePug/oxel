@@ -12,6 +12,7 @@ pub const SOIL: u16 = 4;
 pub const BOAT: u16 = 5;
 pub const PERSON: u16 = 6;
 pub const THING: u16 = 7;
+pub const PICTURE: u16 = 8;
 const PAGE: usize = 64 * 1024;
 
 pub fn mover(kind: u16) -> bool {
@@ -19,9 +20,16 @@ pub fn mover(kind: u16) -> bool {
 }
 
 fn page_size(kind: u16) -> usize {
-    if kind == RIG { PAGE } else { 2048 }
+    match kind {
+        SOIL => 256 * 1024,
+        RIG => PAGE,
+        _ => 2048,
+    }
 }
 
+fn limit(kind: u16) -> usize {
+    if kind == SOIL { 512 << 20 } else { 64 << 20 }
+}
 fn pack(kind: u16, bytes: &[u8]) -> Vec<u8> {
     if bytes.is_empty() {
         vec![]
@@ -40,11 +48,12 @@ pub fn pages(
     bytes: &[u8],
     mut emit: impl FnMut(Address, Band, Vec<u8>),
 ) -> Result<()> {
+    ensure!(bytes.len() <= limit(kind), "oversized state");
     let size = page_size(kind);
     for (i, data) in bytes.chunks(size).enumerate() {
         emit(address(kind, slot, i), band(kind), pack(kind, data));
     }
-    for i in bytes.len().div_ceil(size)..=(64 << 20) / size {
+    for i in bytes.len().div_ceil(size)..=limit(kind) / size {
         let a = address(kind, slot, i);
         if db.read(cut.root, a, band(kind))?.is_none() {
             break;
@@ -55,7 +64,7 @@ pub fn pages(
 }
 
 pub fn open(path: &Path) -> Result<WorldStore> {
-    let schema = [CLOCK, RIG, SOIL, BOAT, PERSON, THING].map(|id| Quantity {
+    let schema = [CLOCK, RIG, SOIL, BOAT, PERSON, THING, PICTURE].map(|id| Quantity {
         id,
         merge: Merge::Replace,
     });
@@ -73,7 +82,7 @@ fn band(quantity: u16) -> Band {
 pub fn read(db: &WorldStore, cut: Commit, kind: u16, slot: usize) -> Result<Vec<u8>> {
     let size = page_size(kind);
     let mut bytes = Vec::new();
-    for i in 0..=(64 << 20) / size {
+    for i in 0..=limit(kind) / size {
         let Some(page) = db.read(cut.root, address(kind, slot, i), band(kind))? else {
             break;
         };
@@ -86,7 +95,7 @@ pub fn read(db: &WorldStore, cut: Commit, kind: u16, slot: usize) -> Result<Vec<
         }
     }
     ensure!(
-        !bytes.is_empty() && bytes.len() <= 64 << 20,
+        !bytes.is_empty() && bytes.len() <= limit(kind),
         "missing or oversized row {kind}/{slot}"
     );
     Ok(bytes)

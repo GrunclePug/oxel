@@ -1,9 +1,11 @@
 //! Shared by the standalone host, its two-process proof and the lab.
 pub mod grounds;
+mod player;
+pub use player::Player;
 #[cfg(test)]
 mod portable;
 use anyhow::{Result, ensure};
-use oxel_ground::{GroundCell, Location, systems::state};
+use oxel_ground::{Location, systems::state};
 use oxel_net::transport::local::Link;
 use oxel_vehicle::Controls;
 use serde::{Deserialize, Serialize};
@@ -12,13 +14,19 @@ use std::{
     path::PathBuf,
 };
 
-pub type Cell = ([i128; 2], GroundCell);
+mod visible;
+pub use visible::*;
 
 /// A local seat preference is honored only on admission. The connection,
 /// never a subsequent packet, selects the truck that a player controls.
 #[derive(Default, Clone, Copy, Serialize, Deserialize)]
 pub struct Input {
     pub seat: Option<u8>,
+    pub session: u64,
+    pub ack: Option<oxel_chunks::Digest>,
+    /// Zero in interactive play. In a film all participants submit one
+    /// sample for the same tick before the host takes a step.
+    pub film: u8,
     pub drive: Controls,
     pub dig: Option<[f64; 2]>,
     pub leave: bool,
@@ -26,9 +34,10 @@ pub struct Input {
 
 impl Input {
     pub fn parse(bytes: &[u8]) -> Result<Self> {
-        let input: Self = state::decode(*b"PLAY", 1, bytes)?;
+        let input: Self = state::decode(*b"PLAY", 3, bytes)?;
         ensure!(
             input.seat.is_none_or(|s| s < 2)
+                && input.film <= 2
                 && [input.drive.steer, input.drive.throttle]
                     .into_iter()
                     .all(|x| (-1.0..=1.0).contains(&x))
@@ -58,6 +67,7 @@ pub struct Frame {
     pub dug: [u32; 2],
     pub lag_ms: u32,
     pub cells: Vec<Cell>,
+    pub area: Window,
 }
 
 const PAGE_CELLS: usize = 8192;
@@ -71,18 +81,24 @@ impl Frame {
         (0..pages).map(move |_| {
             self.cells.clear();
             self.cells.extend(cells.by_ref().take(PAGE_CELLS));
-            state::encode(*b"VIEW", 1, &self)
+            Ok(miniz_oxide::deflate::compress_to_vec_zlib(
+                &state::encode(*b"VIEW", 2, &self)?,
+                1,
+            ))
         })
     }
 
     fn append(view: &mut Option<Self>, bytes: &[u8]) -> std::io::Result<()> {
-        let page: Self = state::decode(*b"VIEW", 1, bytes)?;
+        let payload = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(bytes, 8 << 20)
+            .map_err(|_| state::invalid("invalid view compression"))?;
+        let page: Self = state::decode(*b"VIEW", 2, &payload)?;
         if page.seat >= 2 || page.cells.len() > PAGE_CELLS {
             return Err(state::invalid("invalid view page"));
         }
         if let Some(first) = view {
             if first.tick != page.tick
                 || first.seat != page.seat
+                || first.area != page.area
                 || first.cars != page.cars
                 || first.walkers != page.walkers
                 || first.dug != page.dug
@@ -108,6 +124,8 @@ pub fn certificate(at: SocketAddrV4) -> PathBuf {
 pub struct Client {
     link: Link,
     pub received: usize,
+    pub sent: usize,
+    ack: Option<oxel_chunks::Digest>,
 }
 
 impl Client {
@@ -121,24 +139,29 @@ impl Client {
         Ok(Self {
             link: Link::connect(at, cert)?,
             received: 0,
+            sent: 0,
+            ack: None,
         })
     }
 
-    pub fn exchange(&mut self, input: Input) -> Result<Frame> {
+    pub fn exchange(&mut self, mut input: Input) -> Result<Frame> {
+        input.ack = self.ack;
+        let data = state::encode(*b"PLAY", 3, &input)?;
+        self.sent += data.len();
         let mut view = None;
         self.received += self
             .link
-            .exchange(&state::encode(*b"PLAY", 1, &input)?, |page| {
-                Frame::append(&mut view, page)
-            })?;
-        view.ok_or_else(|| anyhow::anyhow!("host refused seat or input"))
+            .exchange(&data, |page| Frame::append(&mut view, page))?;
+        let frame = view.ok_or_else(|| anyhow::anyhow!("host refused seat or input"))?;
+        self.ack = Some(frame.area.root);
+        Ok(frame)
     }
 }
 
 #[test]
 fn only_finite_controls_and_local_seats() {
     let mut input = Input::default();
-    let valid = |p: &Input| Input::parse(&state::encode(*b"PLAY", 1, p).unwrap()).is_ok();
+    let valid = |p: &Input| Input::parse(&state::encode(*b"PLAY", 3, p).unwrap()).is_ok();
     assert!(valid(&input));
     input.seat = Some(2);
     assert!(!valid(&input));
@@ -153,12 +176,14 @@ fn only_finite_controls_and_local_seats() {
 }
 
 #[test]
-fn one_returning_view_can_exceed_32_mib() -> Result<()> {
+fn large_compact_rejoin_crosses_page_boundaries() -> Result<()> {
     use oxel_net::transport::local::{Event, Listener};
     let mut listener = Listener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))?;
     let mut client = Client {
         link: Link::connect(listener.address, listener.certificate.clone())?,
         received: 0,
+        sent: 0,
+        ack: None,
     };
     let at = Location::ZERO;
     let turn = [0., 0., 0., 1.];
@@ -170,10 +195,11 @@ fn one_returning_view_can_exceed_32_mib() -> Result<()> {
         occupied: false,
         asleep: true,
     };
-    let cell = oxel_ground::Domain::new_empty(grounds::Grounds).physics_cell([0; 2]);
+    let cell = None;
     let n = 8 * PAGE_CELLS + 1;
     let saved = Frame {
         tick: 601,
+        area: Window::new(at, [0; 32]),
         seat: 0,
         cars: [pickup; 2],
         walkers: [at; 2],
@@ -189,7 +215,7 @@ fn one_returning_view_can_exceed_32_mib() -> Result<()> {
         call.pages(saved.pages());
         run.join().expect("returning driver")
     })?;
-    assert!(client.received > 32 << 20);
+    assert!(client.received < 1 << 20);
     assert_eq!(received.tick, 601);
     assert_eq!(received.cells.len(), n);
     for (i, row) in received.cells.iter().enumerate() {

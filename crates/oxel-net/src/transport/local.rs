@@ -7,9 +7,9 @@ use tokio::sync::{mpsc, oneshot};
 const INPUT: usize = 512;
 const MAX_PAGE: usize = 8 << 20;
 const MAX_PAGES: usize = 128;
-// A first view contains every edited cell. Allow a busy host to build and
-// transfer it. The smaller deadline still applies to admission and input.
-const VIEW_LIMIT: Duration = Duration::from_secs(20);
+// An offscreen film may wait for another renderer to start. Keep the
+// shorter deadline for admission and input.
+const VIEW_LIMIT: Duration = Duration::from_secs(60);
 
 fn local(address: SocketAddrV4) -> io::Result<SocketAddr> {
     if *address.ip() != Ipv4Addr::LOCALHOST {
@@ -20,7 +20,9 @@ fn local(address: SocketAddrV4) -> io::Result<SocketAddr> {
 
 fn config() -> Arc<TransportConfig> {
     let mut t = TransportConfig::default();
-    t.max_concurrent_bidi_streams(1u8.into())
+    t.keep_alive_interval(Some(Duration::from_secs(2)))
+        .max_idle_timeout(Some(quinn::VarInt::from_u32(60_000).into()))
+        .max_concurrent_bidi_streams(1u8.into())
         .max_concurrent_uni_streams(0u8.into())
         .stream_receive_window(262_144u32.into())
         .receive_window(524_288u32.into())
@@ -169,7 +171,9 @@ impl Drop for Listener {
 pub struct Link {
     client: Connection,
     _endpoint: Endpoint,
-    runtime: Runtime,
+    runtime: tokio::runtime::Handle,
+    stop: Option<oneshot::Sender<()>>,
+    worker: Option<thread::JoinHandle<()>>,
 }
 
 impl Link {
@@ -189,11 +193,28 @@ impl Link {
             let client = timeout(LIMIT, attempt).await?.map_err(Error::other)?;
             Ok::<_, Error>((client, endpoint))
         })?;
+        // A caller between pictures may not enter exchange for seconds.
+        // Keep servicing acknowledgements and timers throughout that gap.
+        let handle = runtime.handle().clone();
+        let (stop, end) = oneshot::channel();
+        let worker = thread::Builder::new()
+            .name("local Quinn".into())
+            .spawn(move || {
+                let _ = runtime.block_on(end);
+            })?;
         Ok(Self {
             client,
             _endpoint: endpoint,
-            runtime,
+            runtime: handle,
+            stop: Some(stop),
+            worker: Some(worker),
         })
+    }
+
+    /// Interrupt a blocked exchange when a window closes.
+    pub fn cancel(&self) -> impl Fn() + Send + Sync + use<> {
+        let handle = self.client.clone();
+        move || handle.close(0u8.into(), b"cancelled")
     }
 
     /// Read one reply to completion. The caller stages the pages until FIN.
@@ -245,6 +266,16 @@ impl Link {
                 .map_err(Error::other)?;
             Ok(total)
         })
+    }
+}
+
+impl Drop for Link {
+    fn drop(&mut self) {
+        self.client.close(0u8.into(), b"leaving");
+        self.stop.take();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
     }
 }
 

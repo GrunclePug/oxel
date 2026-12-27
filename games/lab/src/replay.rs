@@ -69,11 +69,11 @@ fn stuck(ticks: &AtomicU32, looks: u32, pause: Duration) -> u32 {
     last / 2
 }
 /// A world that stands still fails the replay. Whoever waits for it would wait for ever.
-fn guard() {
-    const LONGEST_S: u32 = 20;
-    thread::spawn(|| {
-        let tick = stuck(&TICKS, LONGEST_S, Duration::from_secs(1));
-        eprintln!("The world stands still: tick {tick} has not ended in {LONGEST_S} s");
+fn guard(joined: bool) {
+    let longest_s = if joined { 90 } else { 20 };
+    thread::spawn(move || {
+        let tick = stuck(&TICKS, longest_s, Duration::from_secs(1));
+        eprintln!("The world stands still: tick {tick} has not ended in {longest_s} s");
         // The world holds the card and will not let go. Whoever still loads gets to an end.
         crate::memory::rest(Duration::from_secs(5));
         std::process::exit(1);
@@ -106,8 +106,8 @@ fn note(
     tick: u32,
 ) -> Result<()> {
     let mut row = trace::row(game, &field.world, mesh, tick);
-    if let (Some(link), Some(car)) = (&field.link, field.report.remote) {
-        row["joined"] = link.trace(car);
+    if let Some(link) = &field.link {
+        row["joined"] = link.trace(field.report.remote);
     }
     if opts
         .inventory_every
@@ -156,6 +156,9 @@ fn blind(opts: &Options, events: &[Event]) -> Result<()> {
         }
         let begin = Instant::now();
         advance(&mut game, &mut field, tick, step, opts.size());
+        if let Some(link) = &field.link {
+            link.check()?;
+        }
         if let Some(file) = &mut timings {
             writeln!(file, "{}", effort(&field, tick, ms(begin)))?;
         }
@@ -171,7 +174,11 @@ fn blind(opts: &Options, events: &[Event]) -> Result<()> {
 
 pub fn run(opts: &Options) -> Result<()> {
     let start = Instant::now();
-    guard();
+    guard(opts.join.is_some());
+    ensure!(
+        opts.join.is_none() || !opts.uneven && opts.ticks.is_none_or(|n| n == 60.),
+        "joined film uses the host's 60 Hz clock"
+    );
     let events = load_script(opts.script.as_deref())?;
     if opts.blind {
         return blind(opts, &events);
@@ -242,6 +249,9 @@ pub fn run(opts: &Options) -> Result<()> {
             }
         }
         advance(&mut game, &mut field, tick, step, size);
+        if let Some(link) = &field.link {
+            link.check()?;
+        }
         let saved = capture.as_ref().and_then(|shots| shots.path(tick));
         if opts.sparse && saved.is_none() {
             if let Some(file) = &mut log {
