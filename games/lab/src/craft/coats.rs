@@ -1247,10 +1247,10 @@ mod tests {
         let mut world = Domain::new_box(mud_column, [[-10., -10.], [10., 10.]]);
         let mut woods = Woods::new(&mut world, &MUD_PLAN);
         world.step_among(1. / 60., Controls::default(), Some(Location::ZERO), &mut []);
-        let (_, which, height, _) = woods
+        let target = woods
             .find_saw(&world, Location::new(0., 0., -0.5), None)
             .unwrap();
-        woods.cut(&mut world, which, height, 0.);
+        woods.cut(&mut world, target.which, 0.5, 0.);
 
         let mut wardrobe = Wardrobe::default();
         let settings = Settings::default();

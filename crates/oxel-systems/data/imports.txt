@@ -47,7 +47,7 @@ render anim asset core experimental ui water
 replay
 roads-render ground-render
 sea hydro systems
-server boat bodies chunks ground net soil vehicle walker
+server boat bodies chunks coat ground net soil vehicle walker
 sky soil systems
 soil systems
 space burn ground sky systems

@@ -851,7 +851,7 @@ impl Field {
             on: self.features.coats && self.habits.on,
             habits: *self.habits,
         };
-        let mut tree_coats = Arc::new([]);
+        let mut tree_coats: Arc<[TrunkCoat]> = Arc::new([]);
         if settings.on {
             let start = Instant::now();
             let wardrobe = self.wardrobe.get_or_insert_default();
