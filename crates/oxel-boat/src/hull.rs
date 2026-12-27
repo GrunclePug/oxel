@@ -79,6 +79,8 @@ pub struct Hull {
     sharp: f64,
     /// Momentum and moving mass of the water at each facet, per metre.
     held: Vec<[[f64; 2]; 4]>,
+    /// Wet bottom in hull axes, retained across steps.
+    pub(crate) bottom: Vec<[Option<Foot>; 2]>,
     /// Where the water ends at each station, to port and to starboard, m, as
     /// the waves know it.
     reach: Vec<[f64; 2]>,
@@ -102,6 +104,9 @@ pub struct Wet {
     /// volume.
     pub sunk: f64,
     pub length: f64,
+    /// Length whose keel is under the local waterline, m. A heeled hull
+    /// can have a wet side even at a station with a dry keel.
+    pub keel: f64,
     /// Impulse of friction alone.
     pub rubbed: DVec3,
     /// Horizontal impulse from the slope of the hull's own waves. The waves
@@ -115,6 +120,19 @@ pub struct Wet {
     /// Speed of the hull at the end of the step.
     pub end: Six,
     pub spray: Vec<Spray>,
+    /// Impulse on the water apart from dynamic bottom pressure, N s.
+    pub other: DVec3,
+}
+
+/// One wetted half-station in hull axes. The solver fills the impulse after
+/// it knows the hull's final velocity.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Foot {
+    pub inner: DVec3,
+    pub root: DVec3,
+    pub chine: DVec3,
+    pub load: DVec3,
+    pub jet: Option<usize>,
 }
 
 /// The jet that shoots out along the bottom from the root of the spray, as it
@@ -127,8 +145,9 @@ pub struct Spray {
     /// Middle of the chine there, and the middle of the bottom inside it.
     pub at: DVec3,
     pub from: DVec3,
-    /// Over the ground, m/s.
+    /// Over the ground, m/s, and what the water was doing before.
     pub velocity: DVec3,
+    pub current: DVec3,
     /// Thickness in m and flow in m³/s.
     pub thick: f64,
     pub flow: f64,
@@ -146,6 +165,8 @@ struct Moved {
     ease: f64,
     /// Drag of parting at the edges, N s per m/s.
     part: f64,
+    /// Momentum retained from the preceding step, N s/m.
+    kept: f64,
 }
 
 /// Area of a polygon where `c + x a + y b < 0`, and its centre.
@@ -248,6 +269,7 @@ impl Hull {
             law: Law::default(),
             sharp: 1.,
             held: vec![],
+            bottom: vec![[None; 2]; count],
             reach,
             sunk: 0.,
             rough: 0.,
@@ -394,6 +416,7 @@ impl Hull {
         let mut now: Vec<[Moved; 4]> = Vec::with_capacity(n);
         let mut buoyant = vec![0.; n];
         let mut spray = vec![];
+        let length = self.length();
         for (i, s) in self.stations.iter().enumerate() {
             let base = body.at + arm(DVec3::new(0., 0., s.z));
             let tilt = (sides[i][0] - sides[i][1]) / (2. * SIDE * s.half);
@@ -417,7 +440,9 @@ impl Hull {
                 // Where the water leaves a dry transom it is at the pressure of
                 // the air, so the bottom loses load there.
                 let full = lift * (weight / ease);
-                add(&mut b, h, &wrench(at, full - up * (weight / ease - weight)));
+                let force = full - up * (weight / ease - weight);
+                add(&mut b, h, &wrench(at, force));
+                out.other -= h * force;
                 buoyant[i] = weight;
                 out.waves -= flat(ahead) * (mine * weight / ease * h);
                 out.volume += area * self.dz;
@@ -428,12 +453,16 @@ impl Hull {
             // Mass of water that moves with each facet, and its speed.
             let deep = middle(i) - (base + turn * DVec3::new(0., s.outline[0][1], 0.)).y;
             out.draught = out.draught.max(deep);
+            if deep > 0. {
+                out.keel += self.dz;
+            }
             // Water that swings along with the side of a full hull, over that
             // of a flat plate as deep (Lewis 1929, in the form of Clarke 1983).
             let wide = 2. * s.half / deep.max(1e-9);
             let full = (area / (2. * s.half * deep.max(1e-9))).min(1.);
             let swept = 1. + 0.4 * full * wide.min(8.);
             let mut reach = [0f64; 2];
+            self.bottom[i] = [None; 2];
             now.push(std::array::from_fn(|f| {
                 let facet = &s.facets[f];
                 let level = sides[i][usize::from(f >= 2)];
@@ -477,6 +506,13 @@ impl Hull {
                     let reach = wide * pile / whole;
                     apart = ((reach - 1.) / self.law.settle).clamp(0., 1.);
                     wide = whole * reach.min(1.);
+                    let mut foot = Foot {
+                        inner: place(0.),
+                        root: place(wide),
+                        chine: facet.b,
+                        load: DVec3::ZERO,
+                        jet: None,
+                    };
                     // Until the water reaches the chine, a thin sheet of spray
                     // runs up the bottom ahead of it, as wide again, and drags
                     // along its own way (Savitsky, DeLorme and Datla 2007).
@@ -507,10 +543,13 @@ impl Hull {
                         if back < s.z {
                             let chine =
                                 self.stations[((s.z - back) / self.dz) as usize].facets[f].b;
+                            foot.chine = DVec3::new(chine.x, chine.y, s.z - back);
+                            foot.jet = Some(spray.len());
                             spray.push(Spray {
                                 station: i,
                                 side: if f < 2 { 1. } else { -1. },
-                                at: body.at + arm(DVec3::new(chine.x, chine.y, s.z - back)),
+                                at: body.at + arm(foot.chine),
+                                current: water.velocity(body.at + arm(foot.root)),
                                 from: body.at + arm(place(0.5 * wide)),
                                 velocity,
                                 thick,
@@ -518,6 +557,7 @@ impl Hull {
                             });
                         }
                     }
+                    self.bottom[i][f / 2] = Some(foot);
                     // A steep bottom throws the water less hard, until it has
                     // run past the chine (Zhao and Faltinsen 1993).
                     let soft = self.law.soft * (along.y.abs().min(1.)).asin();
@@ -541,10 +581,11 @@ impl Hull {
                 let slide = slip - normal * slip.dot(normal);
                 let rate = slide.length();
                 if rate > 1e-9 {
-                    let cf = friction(rate * self.length() / NU) + self.rough;
+                    let cf = friction(rate * length / NU) + self.rough;
                     let rub = -slide * (0.5 * RHO * cf * rate * (wide + sheet) * self.dz * h);
                     add(&mut b, 1., &wrench(q, rub));
                     out.rubbed += rub;
+                    out.other -= rub;
                 }
                 // Drag of water that parts at the edges.
                 let u = seen(spot);
@@ -565,6 +606,7 @@ impl Hull {
                     past,
                     ease,
                     part,
+                    kept: 0.,
                 }
             }));
             let ease = if fresh { 1. } else { slow };
@@ -588,6 +630,7 @@ impl Hull {
             let dry = 1. - (-reach / self.law.leave).exp();
             let pull = -ahead * (RHO * body.gravity * area * depth * dry);
             add(&mut b, h, &wrench(arm(DVec3::new(c[0], c[1], 0.)), pull));
+            out.other -= h * pull;
             // Where the speed in it grows with the distance from the bottom to the power
             // of 1/7, a seventh of the work of the friction is still on its way.
             out.bared = dry * out.rubbed.length() * speed / 7.;
@@ -596,6 +639,7 @@ impl Hull {
         if self.transom && area > 0. && speed < 0. {
             let drag = ahead * (0.5 * RHO * self.law.astern * area * speed * speed);
             add(&mut b, h, &wrench(arm(DVec3::new(c[0], c[1], 0.)), drag));
+            out.other -= h * drag;
         }
         // Momentum that each facet gave the water, and that the water brings
         // along from the station before. It keeps what is no longer pushed.
@@ -631,6 +675,7 @@ impl Hull {
                             1.
                         }
                 };
+                now[i][f].kept = kept;
                 let own = ease * mass * (self.dz + flow);
                 for k in 0..6 {
                     add(&mut a[k], own * row[k], &row);
@@ -683,6 +728,7 @@ impl Hull {
                     past,
                     ease,
                     part,
+                    kept,
                 } = now[i][f];
                 let new = mass * (dot(&row, &end) - past);
                 self.held[i][f] = [new, mass];
@@ -710,18 +756,29 @@ impl Hull {
                     let fresh = if j < n { mass - now[j][f].mass } else { mass };
                     let jet = 0.25 * ease * flow * fresh.max(0.) * along * along;
                     torn += part * along * along + jet;
-                    // The jet carries no more energy than that. One that gets
-                    // less is thinner, not slower.
-                    let side = if f < 2 { 1. } else { -1. };
-                    if let Some(s) = out
-                        .spray
-                        .iter_mut()
-                        .find(|s| f % 2 == 0 && s.station == i && s.side == side)
-                    {
-                        let paid = (2. * jet
-                            / (RHO * h * s.velocity.length_squared() * s.flow).max(1e-12))
-                        .min(1.);
-                        (s.flow, s.thick) = (s.flow * paid, s.thick * paid);
+                    // Recover exactly the pressure impulse used by the implicit
+                    // solve above, including the unsteady added mass. Only the
+                    // advected part goes into the travelling waves.
+                    let pressure =
+                        ease * (self.dz * (new - kept) + flow * (new - brought)) + part * along;
+                    let load = DVec3::new(row[0], row[1], row[2]) * pressure;
+                    if f % 2 == 1 {
+                        out.other += load;
+                    } else if let Some(foot) = &mut self.bottom[i][f / 2] {
+                        foot.load = load;
+                        if let Some(k) = foot.jet {
+                            let s = &mut out.spray[k];
+                            // Work in the incoming water's frame. The sheet
+                            // can spend at most the available energy and push.
+                            let speed = s.velocity.length();
+                            let momentum = (RHO * h * speed * s.flow).max(1e-12);
+                            let paid = (2. * jet / (momentum * speed).max(1e-12))
+                                .min(pressure.max(0.) / momentum)
+                                .min(1.);
+                            s.flow *= paid;
+                            s.thick *= paid;
+                            s.velocity += s.current;
+                        }
                     }
                 }
             }

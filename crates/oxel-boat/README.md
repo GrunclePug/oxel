@@ -66,3 +66,23 @@ Larger outboards add their full mass. Above stock power, `helm/assist under powe
 `slipway/hard surface` selects concrete, wood or ice for the bare hard bed under the hull. The world currently has one hard-bed material. Sand covers the selected material locally, according to its share of the loose layer. Each face uses the water depth in its contact column, interpolating from dry to wet friction over `slipway/water film`. These are adjustable estimates for a smooth painted hull. The [US Navy Salvor’s Handbook, Table 4-1](https://www.navsea.navy.mil/Portals/103/Documents/SUPSALV/Salvage%20Docs/Salvors%20Handbook_Rev2.pdf#page=111) gives 0.3–0.4 for freeing a hull on sand. The measured pull includes the bank the hull has to climb and the buried outboards. The sand settings are calibrated against this whole-boat result. `slipway/smooth hull` switches the contact law off for comparison. Propellers and legs always use the original soil law.
 
 A boat at rest hands its waves back to the world. `sleep` controls the quiet interval and wake thresholds. The hull still listens for impulses, a change of gravity, immersion or current, passing waves, controls and changes to the bed. Exhaust temperature is shown in °C and stored in kelvin.
+
+## Where the hull meets the water
+
+`Boat::contact()` reports the same `HullContact` that goes to the drawing thread through `Wake` and to the three-dimensional water through `Work`. Each half-station spans `width` metres along the keel. Join consecutive roots on the same side, skipping rows whose inner point equals the root. Those rows dried during the tick and may still carry an impulse. The jet runs from its root to the chine as the hull moves past. The sheet can leave aft of the station that supplied it.
+
+All impulses are on the water, in world axes. `other + sum(load) = total`. Each load includes the jet's share, `impulse`, measured relative to incoming water. Flow times the tick duration is the sheet volume before adhesion and local supply limits. The ground handles those limits and debits the water once. Rendering these rows must never apply an extra impulse or remove more water.
+
+Run these from the repository root for the measured curves and the contact samples.
+
+```sh
+cargo build --profile play --locked -p oxel-boat --example planing --example strips
+uv run crates/oxel-boat/examples/strips.py
+out=target/captures/boat-5
+target/play/examples/planing > "$out/planing.csv"
+target/play/examples/planing --flat > "$out/flat.csv"
+uv run crates/oxel-boat/examples/planing.py "$out/planing.csv"
+uv run crates/oxel-boat/examples/planing.py "$out/flat.csv"
+```
+
+The planing trial compares the last six seconds at each commanded speed with [Savitsky (1964)](https://doi.org/10.5957/mt1.1964.1.4.71). The prismatic reference assumes forces through the centre of mass. The powered boat has outboard thrust below it and a rising forefoot. The strip plot instead samples the first time an accelerating boat reaches each speed. Both use 2.2 MW and the full mass of five outboards.

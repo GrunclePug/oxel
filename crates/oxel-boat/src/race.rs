@@ -148,6 +148,7 @@ impl Guest for Racing {
     }
     fn meet(&mut self, ground: &mut dyn Ground, base: Location, dt: f64) {
         self.boat.meet(ground, base, dt);
+        let previous = std::mem::replace(&mut self.work.contact, self.boat.shared_contact());
         let taken = self.boat.take_race();
         let work = &mut self.work;
         work.solids.clear();
@@ -180,5 +181,6 @@ impl Guest for Racing {
         let boat = &self.boat;
         self.water
             .follow(ground, base, dt, &|at| boat.wave(at), work);
+        work.contact = previous;
     }
 }

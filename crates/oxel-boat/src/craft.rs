@@ -2,6 +2,7 @@
 //! pushes it, and digs itself into its bed.
 use crate::{
     body::{Body, Six, Water, wrench},
+    contact::Contact,
     designs, limbs,
     tuning::{Hull, MOST, Steps, Tuning},
     vessel::Vessel,
@@ -17,6 +18,7 @@ use oxel_ground::{
         skin::Skin,
     },
 };
+use oxel_whitewater::HullContact;
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering::Relaxed},
@@ -170,6 +172,8 @@ pub struct Section {
 /// where it ends.
 #[derive(Clone, Debug)]
 pub struct Wake {
+    /// The wet bottom and the spray leaving it in this same tick.
+    pub contact: Arc<HullContact>,
     /// Middle of the lowest cell. The heights are over still water.
     pub at: Location,
     pub cell: f64,
@@ -194,6 +198,14 @@ const LATTICE: i128 = 5;
 const WINDOW: i128 = 1280;
 /// Where the names of boats begin among all that the ground meets: "boat".
 const DOCK: u64 = 0x626f_6174 << 32;
+
+#[derive(Clone, Copy, Default)]
+struct Gather {
+    edge: oxel_whitewater::Strip,
+    volume: f64,
+    carried: DVec3,
+    thick_time: f64,
+}
 
 /// A boat in a world. Set `controls` before each tick.
 pub struct Boat {
@@ -223,8 +235,9 @@ pub struct Boat {
     /// Time since the last of them, s, and what left each station to port and to
     /// starboard since then, m3.
     gathers: f64,
-    gathered: Vec<[f64; 2]>,
+    gathered: Vec<[Gather; 2]>,
     picture: Option<Wake>,
+    contact: Contact,
     /// Energy that each line across the hull has torn out of the flow since it last
     /// left foam, J, and how long ago that was, s. Then that of each drive in this
     /// tick.
@@ -279,6 +292,7 @@ impl Boat {
             gathers: 0.,
             gathered: vec![],
             picture: None,
+            contact: Contact::default(),
             torn: vec![],
             bared: [0.; 2],
             lost: vec![],
@@ -332,6 +346,7 @@ impl Boat {
         (self.still, self.left, self.pushed) = (0., false, [0.; 6]);
         self.calm = [f64::NAN; 5];
         self.gathers = 0.;
+        self.contact = Contact::default();
         self.gathered.clear();
         self.shafts = vec![0.; self.vessel.drives.len()];
         self.fitted();
@@ -486,6 +501,13 @@ impl Boat {
         let [x, _, z] = at.relative_to(self.origin);
         self.vessel.patch.as_ref().map_or(0., |w| w.surface(x, z))
     }
+    /// Impulse, contact line and discharge from the last complete tick.
+    pub fn contact(&self) -> &HullContact {
+        &self.contact.picture
+    }
+    pub(crate) fn shared_contact(&self) -> Arc<HullContact> {
+        self.contact.picture.clone()
+    }
     /// The waves around it.
     pub fn wake(&self) -> Option<&Wake> {
         self.picture.as_ref()
@@ -587,6 +609,7 @@ impl Boat {
         self.picture = v.patch.as_ref().map(|patch| {
             let (at, cells) = patch.picture();
             Wake {
+                contact: self.shared_contact(),
                 at: self.origin.translated([at.x, v.level, at.y]),
                 cell: patch.cell,
                 side: SIDE,
@@ -833,60 +856,70 @@ impl Boat {
             v.struck(i, &pushes, dt);
         }
     }
-    /// Sheets of water that the bottom throws to both sides.
+    /// Feed exactly the discharge seen by the renderer to the ground. Short
+    /// ticks share a sheet. Hold its volume and momentum, even across a dry tick.
     fn throw(&mut self, ground: &mut dyn Ground, shift: DVec3, dt: f64) {
-        /// Short ticks share a sheet, or fast displays would see more and thinner ones.
         const SHEET: f64 = 1. / 60.;
         let v = &self.vessel;
-        let along = v.ahead() * v.hull.spacing();
-        let sprays = &v.wet.spray;
+        let pose = self.pose();
         self.gathers += dt;
-        self.gathered.resize(v.hull.count(), [0.; 2]);
-        for s in sprays {
-            self.gathered[s.station][usize::from(s.side < 0.)] += s.flow * dt;
+        self.gathered.resize(v.hull.count(), [Gather::default(); 2]);
+        for s in self.contact.picture.strips.iter().filter(|s| s.flow > 0.) {
+            let sum = &mut self.gathered[s.station][usize::from(s.side < 0)];
+            let volume = s.flow * dt;
+            sum.volume += volume;
+            sum.carried += DVec3::from(s.velocity) * volume;
+            sum.thick_time += s.thick * dt;
+            sum.edge = *s;
+            [sum.edge.inner, sum.edge.root] = self.contact.source(s).map(|p| pose.place(p));
         }
-        if self.gathers < SHEET - 1e-6 {
-            return;
+        if self.gathers >= SHEET - 1e-6 {
+            self.release(ground, shift);
         }
+    }
+    fn release(&mut self, ground: &mut dyn Ground, shift: DVec3) {
+        let v = &self.vessel;
         let dt = std::mem::take(&mut self.gathers);
-        self.step += 1;
-        for s in sprays {
-            // The sheets of two stations hang together.
-            let beside = |station: usize| {
-                sprays
-                    .iter()
-                    .find(|o| o.station == station && o.side == s.side)
-            };
-            let change = match (beside(s.station + 1), beside(s.station.wrapping_sub(1))) {
-                (Some(a), Some(b)) => 0.5 * (a.velocity - b.velocity),
-                (Some(a), None) => a.velocity - s.velocity,
-                (None, Some(b)) => s.velocity - b.velocity,
-                _ => DVec3::ZERO,
-            };
-            self.thrown = self.thrown.wrapping_add(1);
-            let gone = ground.peel(&Jet {
-                at: (s.at + shift).to_array(),
-                edge: along.to_array(),
-                edge_velocity: v.body.velocity.to_array(),
-                velocity: s.velocity.to_array(),
-                change: change.to_array(),
-                volume: self.gathered[s.station][usize::from(s.side < 0.)],
-                thick: s.thick,
-                from: (s.from + shift).to_array(),
-                across: (2. * (s.at - s.from)).to_array(),
-                dt,
-                seed: self.thrown,
-                lip: LIPS + u32::from(s.side > 0.),
-                station: s.station as u32,
-                step: self.step,
-            });
-            // The air has it now, until it lands.
-            self.deep -= DVec3::new(gone[0], 0., gone[2]);
+        self.step = self.step.wrapping_add(1);
+        for pair in &self.gathered {
+            for sum in pair.iter().filter(|g| g.volume > 0.) {
+                let s = &sum.edge;
+                let velocity = sum.carried / sum.volume;
+                let beside = |i| {
+                    let pair: &[Gather; 2] = self.gathered.get(i)?;
+                    let g = &pair[usize::from(s.side < 0)];
+                    (g.volume > 0.).then(|| g.carried / g.volume)
+                };
+                let change = match (beside(s.station + 1), beside(s.station.wrapping_sub(1))) {
+                    (Some(a), Some(b)) => 0.5 * (a - b),
+                    (Some(a), None) => a - velocity,
+                    (None, Some(b)) => velocity - b,
+                    _ => DVec3::ZERO,
+                };
+                let across = DVec3::from(s.root.relative_to(s.inner));
+                let from = DVec3::from(s.inner.relative_to(self.origin)) + 0.5 * across;
+                let at = DVec3::from(s.chine.relative_to(self.origin));
+                self.thrown = self.thrown.wrapping_add(1);
+                let gone = ground.peel(&Jet {
+                    at: (at + shift).to_array(),
+                    edge: (v.ahead() * s.width).to_array(),
+                    edge_velocity: v.body.point(at - v.body.at).to_array(),
+                    velocity: velocity.to_array(),
+                    change: change.to_array(),
+                    volume: sum.volume,
+                    thick: sum.thick_time / dt,
+                    from: (from + shift).to_array(),
+                    across: across.to_array(),
+                    dt,
+                    seed: self.thrown,
+                    lip: LIPS + u32::from(s.side > 0),
+                    station: s.station as u32,
+                    step: self.step,
+                });
+                self.deep -= DVec3::new(gone[0], 0., gone[2]);
+            }
         }
-        // What a station gathered that throws nothing just now leaves with its next sheet.
-        for s in sprays {
-            self.gathered[s.station][usize::from(s.side < 0.)] = 0.;
-        }
+        self.gathered.clear();
     }
     /// Finish the last fraction of a drift exactly once. Like an ordinary hull
     /// step, book the opposite impulse about the origin and pay the water its share.
@@ -1020,7 +1053,14 @@ impl Guest for Boat {
             }
             if (self.vessel.borne[1] - was).abs() < self.tuning.sleep.support * self.weight() {
                 if !asleep {
+                    if self.gathers > 0. {
+                        self.release(ground, shift);
+                    }
                     self.settle(ground, shift);
+                    self.contact = Contact::default();
+                    if let Some(wake) = &mut self.picture {
+                        wake.contact = self.contact.picture.clone();
+                    }
                 }
                 self.share(ground, true);
                 return;
@@ -1028,6 +1068,8 @@ impl Guest for Boat {
             self.still = 0.;
         }
         self.share(ground, false);
+        self.picture = None;
+        self.contact.begin(self.vessel.hull.count());
         let sheet = Sheet::read(ground, shift, &self.vessel, dt);
         let rate = self.tuning.steps.rate * self.vessel.body.pace().max(1.);
         let n = (dt * rate).round().max(1.);
@@ -1056,6 +1098,7 @@ impl Guest for Boat {
             self.tuning.steer(&mut self.vessel, self.controls, h);
             self.vessel.step(&sheet, h);
             self.tear(h);
+            self.contact.read(&self.vessel, h);
             let v = &self.vessel;
             for (angle, d) in self.shafts.iter_mut().zip(&v.drives) {
                 *angle += d.spin * h * d.prop.hand;
@@ -1085,6 +1128,8 @@ impl Guest for Boat {
             .chain(legs)
             .map(above)
             .fold(f64::MAX, f64::min);
+        self.contact
+            .finish(&self.pose(), dt, v.wet.keel, v.hull.spacing());
         self.pay(ground, &sheet, shift, dt);
         self.rebase();
         self.draw();
