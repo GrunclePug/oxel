@@ -25,7 +25,8 @@ fn pass([x, z]: [f64; 2]) -> Column {
     let hill = 4. * ridge((z - 60.) / 35.);
     let bank = 1. - ridge((x.abs() - 6.).max(0.) / 35.);
     // A flat cross-section through the lane. The channel ends at the verge.
-    let ditch = (1. - ((x + 5.5) / 3.).powi(2)).max(0.).powi(2);
+    let square = |x: f64| x * x;
+    let ditch = square((1. - square((x + 5.5) / 3.)).max(0.));
     let peaks = 11. + 34. * ridge((z + 0.7 * x - 150.) / 41.) + 22. * ridge((z - x - 68.) / 31.);
     Column {
         height: 0.45 + hill + bank * peaks - ditch * (1.3 + hill),
