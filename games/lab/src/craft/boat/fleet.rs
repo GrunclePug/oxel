@@ -72,6 +72,7 @@ fn drive(count: usize, mode: &'static str, run: usize) {
     let mut particles = 0;
     let mut crossings = 0;
     let mut work = 0.;
+    let mut tiles = 0;
     let mut through = 0.;
     const WARM: usize = 60;
     const STEPS: usize = 120;
@@ -85,12 +86,21 @@ fn drive(count: usize, mode: &'static str, run: usize) {
             start = Instant::now();
         }
         let player = match mode {
+            "all" | "shore" => Location::new(-5., 0., 101.),
             "far" => Location::new(-20., 0., 400.),
             "hull" => Location::new(-20., 0., 200.),
             _ => Location::new(-20., 0., 100.),
         };
         for b in &mut boats {
-            b.ship.boat.observe(&[player], false);
+            // All eight are inside the original 40 m wash radius. Supplying
+            // the launch itself as an observer retains the original tile count.
+            let at = b.at();
+            if matches!(mode, "all" | "shore") {
+                assert!(DVec3::from(at.relative_to(player)).length() <= 40.);
+            }
+            b.ship
+                .boat
+                .observe(&[if mode == "all" { at } else { player }], false);
         }
         let mut guests: Vec<&mut (dyn Guest + Send)> = boats.iter_mut().map(|b| b as _).collect();
         lake.step_among(
@@ -118,6 +128,9 @@ fn drive(count: usize, mode: &'static str, run: usize) {
     }
     for b in &mut boats {
         work += wash(b);
+        let water = &b.ship.water.race().water;
+        assert_eq!(water.books.faults, 0);
+        tiles += water.map.live.len();
     }
     let ms = |d: Duration| d.as_secs_f64() * 1e3 / STEPS as f64;
     let total = ms(start.elapsed());
@@ -146,9 +159,12 @@ fn drive(count: usize, mode: &'static str, run: usize) {
         if mode != "flat" && count == 8 {
             assert!(through > 0.);
         }
-        if mode == "near" {
+        if matches!(mode, "near" | "shore" | "all") {
             assert!(work > 0.);
         }
+    }
+    if matches!(mode, "all" | "shore") {
+        eprintln!("{mode} {count} boats, {tiles} live tiles at finish");
     }
     let guest = ms(boats.iter().map(|b| b.guest).sum());
     let work = work * 1e3 / STEPS as f64;
@@ -162,6 +178,20 @@ fn drive(count: usize, mode: &'static str, run: usize) {
 fn crossing_wakes() {
     let mut cases = [(1, "near"), (8, "near"), (8, "far"), (1, "far")];
     match std::env::var("OXEL_FLEET").as_deref() {
+        Ok("wash") => {
+            let mut modes = ["all", "shore"];
+            for run in 1..=5 {
+                for mode in modes {
+                    drive(8, mode, run);
+                }
+                modes.reverse();
+            }
+        }
+        Ok("wash-pilot") => {
+            for mode in ["all", "shore"] {
+                drive(8, mode, 0);
+            }
+        }
         Ok("measure") => {
             for run in 1..=5 {
                 for (count, mode) in cases {

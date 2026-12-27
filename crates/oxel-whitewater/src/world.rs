@@ -119,6 +119,11 @@ impl Stirred {
     pub fn race(&mut self) -> &Race {
         &self.moving.here().race
     }
+    /// How many tiles may stay on after the next step. Surplus tiles
+    /// deliver their water, foam and impulse as at any other end.
+    pub fn keep(&mut self, tiles: usize) {
+        self.moving.here().race.limit = tiles.clamp(1, crate::race::MOST);
+    }
     /// Where the coordinates of the race count from.
     pub fn origin(&self) -> Location {
         self.origin

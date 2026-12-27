@@ -186,6 +186,13 @@ The usual game, world and scene parameter layers set the following paths under t
 | `distance/open water` | 180 m | Beyond here a free stock launch can use the table. It returns to the full hull at 90% of this distance, 162 m by default. |
 | `distance/distant loads` | 10 Hz | Frequency of new loads. Motion continues over every elapsed fraction of a step. |
 
+The wash always uses the same cells and time steps. Inside the reach of
+the race plus the distance from the centre to the farthest screw, all 64
+tiles can stay live. Outside that distance the area kept falls with inverse
+distance squared, down to four tiles per screw. Tiles furthest from the
+screws pass their impulse, bubbles and foam back to the lake first. A
+nearby player, a tow or disabling distance settings restores the full area.
+
 The table holds 88 measurements from 44 towing trials in deep, still water. The commanded forward speeds range from 0 to 20 m/s in steps of 2 m/s. The full model runs at 120 Hz for six seconds straight and another six at full wheel. The last two seconds of each give mean shaft thrust, resistance from the balance of horizontal forces, heave, trim, draught, crank and shaft speed, fuel flow, heel, yaw and sway. Neutral is separate from three forward lever settings. The two screws turn opposite ways, so the other turn reflects the first. The approach to steady attitude and turn uses an estimated time constant of 0.4 s. Transients and interaction with other wakes are approximate outside the full hull radius.
 
 The vessel keeps its position, velocity, attitude, water aboard, fuel account and momentum books through a change. On departure the local waves return to the lake. The lab lets spray fall through the distant hull while keeping contact with solid bodies, so a boat cannot stay on the full solver by running into its own spray. On approach the patch starts at the existing waterline. The draught gauge blends over a quarter second as the travelling wave forms. Lift and contact use the actual sections from the first step. Refitted or loaded hulls, flooded wells, external impulses, astern running, tilted engines, other gravity, rough water and shoals keep the full hull. A sleeping boat stays asleep.
@@ -209,6 +216,12 @@ done
 uv run crates/oxel-boat/examples/fleet.py "$out"
 ```
 
+For the wash comparison set `OXEL_FLEET=wash` on the same test. The player
+is at (−5, 0, 101) beside the crossing. Every boat stays inside
+40 m. Five pairs alternate between keeping the full area everywhere
+(`all`) and letting the outer tiles go by distance (`shore`). The test checks
+the travel, crossings and wave readings and rejects any wash solver fault.
+
 ## Rollback
 
-At a tick boundary, keep `let saved = boat.checkpoint();` and resume with `Boat::restore(&saved)`. The same calls on `Vessel` work between substeps. These typed in-memory checkpoints preserve all simulation bits including pending exchanges, fractional wake and spray steps, engine states, and the guest's contact identity. Restore the matching world alongside the guest. The host owns its world clock and ground, external whitewater and other guests. Never register a restored copy and its original in the same world. Renderer stamps identify pictures locally and are excluded from replay comparisons. A persistent file format remains a server integration task.
+At a tick boundary, keep `let saved = boat.checkpoint();` and resume with `Boat::restore(&saved)`. The same calls on `Vessel` work between substeps. These typed in-memory checkpoints preserve all simulation bits including pending exchanges, fractional wake and spray steps, engine states, and the guest's contact identity. Restore the matching world alongside the guest. The host owns its world clock and ground, external whitewater and other guests. Never register a restored copy and its original in the same world. Renderer stamps identify pictures locally and are excluded from replay comparisons. For persistent saves use the BOAT and HULL rows in `state`.

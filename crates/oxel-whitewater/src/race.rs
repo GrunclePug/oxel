@@ -31,6 +31,7 @@ pub struct Race {
     pub water: Block,
     /// How far on its way the first tile was that had to go for want of room.
     edge: f32,
+    pub(crate) limit: usize,
     /// What flew off and nobody has taken yet.
     thrown: Vec<Thrown>,
     /// Seconds spent on each of [`AROUND`].
@@ -78,6 +79,7 @@ impl Race {
         Self {
             water: Block::new(cell, 16),
             edge: f32::INFINITY,
+            limit: MOST,
             thrown: vec![],
             spent: Default::default(),
         }
@@ -110,7 +112,7 @@ impl Race {
         water.tend(dt, &|tile, since| {
             way(tile.map(|v| (f64::from(v) + 0.5) * width), since, around) < edge
         });
-        let (ways, edge) = water.ways(around);
+        let (ways, edge) = water.ways(around, self.limit);
         self.edge = edge;
         water.end(&water.gone(&ways));
         // Every tile finds out what it keeps now, and hands on the rest.
@@ -141,7 +143,7 @@ impl Block {
     }
     /// How far each tile has come on its way, by its place. Whoever is at 1 ends. Then
     /// how far the first one is that finds no room.
-    fn ways(&self, around: &[[f64; 2]]) -> (Vec<f32>, f32) {
+    fn ways(&self, around: &[[f64; 2]], limit: usize) -> (Vec<f32>, f32) {
         let mut order: Vec<(f32, u32)> = self
             .map
             .live
@@ -151,9 +153,9 @@ impl Block {
         order.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut ways = vec![0f32; self.map.len()];
         for (n, &(way, place)) in order.iter().enumerate() {
-            ways[place as usize] = way.max(n as f32 / MOST as f32);
+            ways[place as usize] = way.max(n as f32 / limit as f32);
         }
-        (ways, order.get(MOST).map_or(f32::INFINITY, |o| o.0))
+        (ways, order.get(limit).map_or(f32::INFINITY, |o| o.0))
     }
     /// Tiles that are there, or have been calm for long.
     fn gone(&self, ways: &[f32]) -> Vec<u32> {
@@ -433,10 +435,18 @@ mod tests {
     /// Deep down, where the surface heaves, and on a beach that takes its share.
     #[test]
     fn every_push_is_in_the_water_or_handed_on() {
-        for (high, much, slope) in [(-0.6, 1., 0.), (-0.25, 5., 0.), (-0.25, 5., 0.25)] {
+        for (high, much, slope, varies) in [
+            (-0.6, 1., 0., false),
+            (-0.25, 5., 0., false),
+            (-0.25, 5., 0.25, false),
+            (-0.6, 1., 0., true),
+        ] {
             let mut race = Race::new(0.07);
             let (mut pushed, mut left) = ([0.; 3], [0.; 3]);
             for n in 0..90 {
+                if varies {
+                    race.limit = if (30..60).contains(&n) { 8 } else { MOST };
+                }
                 let z = 6. * TICK * n as f64;
                 race.water.wake(0., z, 0.4);
                 race.water

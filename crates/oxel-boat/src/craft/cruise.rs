@@ -106,6 +106,27 @@ impl Boat {
         !self.is_distant() && (!self.detail.enabled || self.distance <= self.detail.wash)
     }
 
+    /// Keep the full race wherever it could touch a player. Beyond it the
+    /// area a patch covers in a player's view falls as inverse distance squared.
+    /// Hand the outer tiles to the lake sooner, leaving full cells at the screws.
+    pub(crate) fn wash_tiles(&self) -> usize {
+        use oxel_whitewater::race::{MOST, REACH};
+        if !self.detail.enabled {
+            return MOST;
+        }
+        let radius = f64::from(REACH)
+            + self
+                .vessel
+                .drives
+                .iter()
+                .map(|d| (d.pivot - self.vessel.centre).length() + (d.hub - d.pivot).length())
+                .fold(0., f64::max);
+        let share = radius / self.distance.max(radius);
+        ((MOST as f64 * share * share).ceil() as usize)
+            .max(4 * self.vessel.drives.len())
+            .min(MOST)
+    }
+
     /// Only the launch in the towing trials. Retain the coupled solver with
     /// cargo, flooding, unusual motion or a force from another body.
     pub(super) fn free(&self) -> bool {

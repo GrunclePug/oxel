@@ -194,6 +194,7 @@ impl Guest for Racing {
             bottom: self.bottom.clone(),
         });
         let boat = &self.boat;
+        self.water.keep(boat.wash_tiles());
         self.water
             .follow(ground, base, dt, &|at| boat.wave(at), work);
         work.contact = previous;

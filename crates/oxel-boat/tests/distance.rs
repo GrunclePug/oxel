@@ -248,6 +248,29 @@ fn race_is_only_started_close_to_a_player() {
 }
 
 #[test]
+fn outer_tiles_return_to_the_lake_unless_any_player_is_close() {
+    let mut craft = Racing::new(launch());
+    craft.boat.vessel.body.velocity.z = 13.;
+    let mut lake = Lake::default();
+    let mut counts = vec![];
+    for near in [true, false, true] {
+        for _ in 0..30 {
+            let at = craft.at();
+            let players = [at.translated([38., 0., 0.]), at];
+            craft.boat.observe(&players[..1 + usize::from(near)], false);
+            craft.meet(&mut lake, Location::ZERO, DT);
+        }
+        let water = &craft.water.race().water;
+        assert_eq!(water.books.faults, 0);
+        counts.push(water.map.live.len());
+    }
+    assert!(
+        counts[0] > 32 && (1..=10).contains(&counts[1]) && counts[2] > 32,
+        "{counts:?}"
+    );
+}
+
+#[test]
 fn distant_engines_in_gear_turn_with_their_shafts() {
     let mut boat = launch();
     boat.vessel.body.velocity.z = 16.;
