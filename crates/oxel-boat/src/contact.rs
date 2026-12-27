@@ -28,6 +28,20 @@ pub(crate) struct Contact {
 }
 
 impl Contact {
+    pub fn rest(&mut self, dt: f64) {
+        let report = Arc::make_mut(&mut self.picture);
+        report.dt = dt;
+        report.total = [0.; 3];
+        report.other = [0.; 3];
+        for s in &mut report.strips {
+            s.load = [0.; 3];
+            s.impulse = [0.; 3];
+            s.velocity = [0.; 3];
+            s.flow = 0.;
+            s.thick = 0.;
+        }
+    }
+
     pub fn begin(&mut self, count: usize) {
         self.rows.clear();
         self.rows.resize(count, [Sample::default(); 2]);

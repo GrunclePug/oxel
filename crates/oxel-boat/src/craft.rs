@@ -1058,7 +1058,10 @@ impl Guest for Boat {
                         self.release(ground, shift);
                     }
                     self.settle(ground, shift);
-                    self.contact = Contact::default();
+                }
+                // Sleeping stops the exchange, but the hull is still wet.
+                if !asleep || self.contact.picture.dt != dt {
+                    self.contact.rest(dt);
                     if let Some(wake) = &mut self.picture {
                         wake.contact = self.contact.picture.clone();
                     }

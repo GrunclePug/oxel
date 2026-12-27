@@ -25,7 +25,10 @@ impl Ground for Pool {
         }
     }
     fn peel(&mut self, jet: &Jet) -> [f64; 3] {
-        assert!(DVec3::from(jet.across).length() > 0., "sheet with no source");
+        assert!(
+            DVec3::from(jet.across).length() > 0.,
+            "sheet with no source"
+        );
         self.volume += jet.volume;
         self.carried += DVec3::from(jet.velocity) * jet.volume;
         [0.; 3]
@@ -113,4 +116,29 @@ fn the_old_picture_survives_a_tick_but_a_dry_boat_leaves_no_ghost() {
     assert_eq!(boat.contact().length, 0.);
     boat.place(Location::ZERO, 1.);
     assert!(boat.contact().strips.is_empty());
+}
+
+#[test]
+fn the_waterline_remains_when_the_boat_sleeps() {
+    let mut boat = Boat::landing_craft(Location::ZERO, 0.);
+    let mut pool = Pool::default();
+    for _ in 0..180 {
+        boat.meet(&mut pool, Location::ZERO, 1. / 60.);
+    }
+    assert!(boat.rests());
+    boat.meet(&mut pool, Location::ZERO, 1. / 15.);
+    let report = boat.contact();
+    assert_eq!(report.dt, 1. / 15.);
+    assert!(report.length > 0. && !report.strips.is_empty());
+    assert!(
+        report
+            .strips
+            .iter()
+            .all(|s| s.flow == 0. && s.load == [0.; 3])
+    );
+    assert_eq!(report.total, [0.; 3]);
+    assert_eq!(
+        report,
+        boat.wake().expect("sleeping waterline").contact.as_ref()
+    );
 }
