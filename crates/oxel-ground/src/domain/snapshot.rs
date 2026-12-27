@@ -9,6 +9,12 @@ const KIND: [u8; 4] = *b"OXGD";
 const VERSION: u16 = 3;
 const SEPARATE: &[&str] = &["ground", "pickup", "faces", "orders"];
 
+// The session owns every slot in these ports and restores complete contact
+// groups through oxel-bodies. A normal Domain checkpoint still refuses a yard.
+const WITH_BODY_ROWS: &[&str] = &[
+    "ground", "pickup", "faces", "orders", "yard", "bodies", "pieces", "skins", "pushes",
+];
+
 fields!(
     Coupling, origin, marks, soil, trace, debris, shots, murk, foam, swell, pressure, memory,
     hulls, party, hull, guest, elapsed, wet_near, skins
@@ -19,8 +25,16 @@ impl Domain {
     /// surfaces, sleeping ground, contacts, airborne matter and reference pickup.
     /// The caller must checkpoint its own drivers and externally owned laws too.
     pub fn checkpoint(&self) -> io::Result<Vec<u8>> {
+        self.checkpoint_except(SEPARATE)
+    }
+    /// The caller saves all body slots, contact groups and their geometry
+    /// separately in the same commit. Only for an externally owned yard.
+    pub fn checkpoint_with_body_rows(&self) -> io::Result<Vec<u8>> {
+        self.checkpoint_except(WITH_BODY_ROWS)
+    }
+    fn checkpoint_except(&self, separate: &[&str]) -> io::Result<Vec<u8>> {
         self.can_snapshot()?;
-        let graph = self.tick.graph.save_except(SEPARATE).map_err(invalid)?;
+        let graph = self.tick.graph.save_except(separate).map_err(invalid)?;
         // The Domain's load-bearing rest state lives in the atlas. Only a
         // free-standing server rig uses the separate vehicle parking aid.
         let vehicle = self
@@ -68,6 +82,14 @@ impl Domain {
     /// Resume a trusted checkpoint from the same generator and system set.
     /// The version and checksum are checked before anything is decoded.
     pub fn restore(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.restore_except(bytes, SEPARATE)
+    }
+    /// Restore into a fresh graph with the same systems, before installing
+    /// the complete external body rows from this checkpoint's commit.
+    pub fn restore_with_body_rows(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.restore_except(bytes, WITH_BODY_ROWS)
+    }
+    fn restore_except(&mut self, bytes: &[u8], separate: &[&str]) -> io::Result<()> {
         self.can_snapshot()?;
         #[cfg(feature = "store")]
         if self.store_enabled() {
@@ -113,7 +135,7 @@ impl Domain {
             return Err(invalid("trailing ground checkpoint bytes"));
         }
         // Preserve existing public port handles and installed guest systems.
-        let old = self.tick.graph.save_except(SEPARATE).map_err(invalid)?;
+        let old = self.tick.graph.save_except(separate).map_err(invalid)?;
         let water = self.bed.map.water.detail != WaterDetail::Off;
         let previous = std::mem::take(&mut **self.tick.graph.edit(&self.tick.dynamics));
         self.tick.flow(bed.map.water.detail != WaterDetail::Off);
@@ -121,13 +143,13 @@ impl Domain {
             &mut *self.tick.graph.edit(&self.tick.ports.air),
             Self::air_field(air_law),
         );
-        if let Err(error) = self.tick.graph.load_except(graph, SEPARATE) {
+        if let Err(error) = self.tick.graph.load_except(graph, separate) {
             self.tick.flow(water);
             *self.tick.graph.edit(&self.tick.ports.air) = previous_air;
             **self.tick.graph.edit(&self.tick.dynamics) = previous;
             self.tick
                 .graph
-                .load_except(&old, SEPARATE)
+                .load_except(&old, separate)
                 .map_err(invalid)?;
             return Err(invalid(error));
         }

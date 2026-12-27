@@ -455,6 +455,14 @@ impl Person {
             };
         }
     }
+    /// Shift a predicted pose toward an authoritative one without restarting
+    /// the gait or losing the current foot placements relative to the hips.
+    pub fn correct_pose(&mut self, by: Vec3, yaw: f64, velocity: Vec3) {
+        self.origin = self.origin.translated(by);
+        self.yaw = yaw;
+        self.velocity = velocity;
+    }
+
     /// Put this person somewhere else, at rest.
     pub fn relocate(&mut self, at: Location, yaw: f64) {
         let old = std::mem::replace(self, Self::new(at, yaw));

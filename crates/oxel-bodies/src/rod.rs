@@ -300,6 +300,10 @@ impl Rod {
         let share = if held { 3.52 } else { 22.4 };
         share / (free * free) * (self.stuff.stiffness * a.min(b) / self.line()).sqrt()
     }
+    /// Saw across the middle without duplicating fittings or the foot.
+    pub fn halves(&self) -> [Self; 2] {
+        self.cut(self.span[0] + 0.5 * self.length())
+    }
     /// Both parts of it after it broke at a place.
     pub(crate) fn cut(&self, y: f64) -> [Self; 2] {
         let part = |end: usize| {

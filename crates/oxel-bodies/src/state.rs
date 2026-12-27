@@ -290,6 +290,17 @@ pub fn encode(bodies: &Bodies, world: &Domain, slot: Slot) -> io::Result<Vec<u8>
     row.encode()
 }
 
+/// The identities in an encoded group, in the order returned by restore_group.
+/// A host uses these to map fresh solver slots back onto persistent guest IDs.
+pub fn group(bodies: &Bodies, world: &Domain, member: Slot) -> io::Result<Vec<Slot>> {
+    let yard = world.graph().look(&bodies.yard);
+    let e = yard
+        .entries
+        .get(member)
+        .ok_or_else(|| invalid("missing member"))?;
+    Ok(yard.bubbles[&e.bubble].members.clone())
+}
+
 /// A bubble in contact must be restored together. Rows follow slot order.
 pub fn encode_group(bodies: &Bodies, world: &Domain, member: Slot) -> io::Result<Vec<u8>> {
     let yard = world.graph().look(&bodies.yard);
