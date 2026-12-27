@@ -230,6 +230,11 @@ fn pine_drive() {
                     "{metres} m {mode:?} ratio {ratio}"
                 );
             }
+            // Full per-sheet rounding noise gave 14.58 levels of change
+            // in the error at 10 m, despite the four coverage samples.
+            if metres == 10 && mode == Upscale::Off {
+                assert!(flicker / f64::from(pairs) < 14.4, "10 m flicker rose");
+            }
             eprintln!(
                 "{metres} m {mode:?} error {:.3} flicker {:.3} coverage {:.4} light deficit {:.4}",
                 error / f64::from(count),

@@ -375,11 +375,17 @@ fn crowd_page(uv:vec2f, kind:u32, haze:f32)->vec4f {
 }
 /// Only where leaves are. Those that are hidden behind others are never lit after that.
 @fragment fn crowd_cover_fs(s:CrowdOut)->@builtin(sample_mask) u32 {
-    let haze=crowd_haze(s.uv);
     // A share between two counts of samples is the one on some sheets, the other on others.
     // Not the same samples on each, or many that lie behind one another would never close
     // the gaps.
-    let few=(1u<<u32(crowd_page(s.uv,s.kind,haze).a*4.+mix(0.5,s.more.w,haze)))-1u;
+    let size=vec2f(textureDimensions(crowd_pages));
+    let span=max(length(dpdx(s.uv)*size),length(dpdy(s.uv)*size));
+    let near=1.-smoothstep(12.,20.,length(frame.eye.xyz-s.p));
+    // A single sample supplies all four coverage bits. Reduce rounding
+    // noise on minified nearby pages, keeping full dither on distant sheets.
+    let haze=smoothstep(1.,3.,span);
+    let jitter=haze*(1.-0.65*near*smoothstep(3.,6.,span));
+    let few=(1u<<u32(crowd_page(s.uv,s.kind,haze).a*4.+mix(0.5,s.more.w,jitter)))-1u;
     // A byte became that share, and what is left over from fours of it is as good as chance.
     let turn=u32(s.more.w*255.+0.5)&3u;
     let mask=((few<<turn)|(few>>(4u-turn)))&15u;
