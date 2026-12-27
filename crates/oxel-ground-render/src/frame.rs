@@ -35,6 +35,10 @@ pub struct Settings {
     pub rays: bool,
     /// Signal a camera jump so motion vectors read as unknown on this frame.
     pub cut: bool,
+    /// Subpixel displacement in render pixels (right, down). Removed from motion.
+    pub jitter: [f32; 2],
+    /// Motion is in output pixels. None uses the render resolution.
+    pub output_size: Option<[u32; 2]>,
     pub brush: Option<(Location, f32)>,
     /// Rain and snow, which are drawn and hide what is far. The clouds that they fall out
     /// of dim the light, see [`Renderer::follow`](crate::Renderer::follow).
@@ -60,6 +64,8 @@ impl Default for Settings {
             targets: false,
             rays: false,
             cut: false,
+            jitter: [0.; 2],
+            output_size: None,
             brush: None,
             falling: Falling::default(),
             time: 0.,
@@ -84,6 +90,9 @@ pub struct Frame {
     pub(super) prev_view_proj: Mat4,
     pub(super) prev_info: Vec4,
     pub(super) prev_planet: Vec4,
+    pub(super) previous_origin: Vec4,
+    sampling: Vec4,
+    pub(super) cloud_drift: Vec4,
     pub(super) light: [Mat4; CASCADES],
     eye: Vec4,
     sun: Vec4,
@@ -208,6 +217,8 @@ impl Frame {
         let anchor = lens.anchor;
         let phase = anchor.phase();
         let [w, h] = lens.size.map(|x| x as f32);
+        let [x, y] = settings.jitter;
+        let jitter = Mat4::from_translation(Vec3::new(2. * x / w, -2. * y / h, 0.));
         let brush = settings.brush.map_or(Vec4::ZERO, |(p, r)| {
             let [x, y, z] = p.relative_to(anchor);
             if x.abs().max(z.abs()) > FAR + f64::from(r) {
@@ -232,11 +243,19 @@ impl Frame {
         });
         let fine = [phase[0], anchor.local[1], phase[1]].map(|v| v.rem_euclid(FINE_PERIOD) as f32);
         Self {
-            view_proj: lens.view_proj,
-            inv: lens.inverse.as_mat4(),
+            view_proj: jitter * lens.view_proj,
+            inv: lens.inverse.as_mat4() * jitter.inverse(),
             prev_view_proj: Mat4::ZERO,
             prev_info: Vec4::ZERO,
             prev_planet: Vec4::W,
+            previous_origin: Vec4::ZERO,
+            cloud_drift: Vec4::ZERO,
+            sampling: Vec4::new(
+                settings.jitter[0],
+                settings.jitter[1],
+                settings.output_size.unwrap_or(lens.size)[0] as f32 / w,
+                settings.output_size.unwrap_or(lens.size)[1] as f32 / h,
+            ),
             light: light_view,
             eye: lens.eye.extend(1.),
             sun: light.sun.extend(1.0),

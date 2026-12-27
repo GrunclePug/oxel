@@ -136,6 +136,10 @@ pub trait Actors {
             }
         }
     }
+    /// Replace motion at visible transparent surfaces, using resolved depth.
+    fn transparent_motion(&self, pass: &mut RenderPass<'_>) {}
+    /// Commit geometry once, after the final view, including a held pose.
+    fn finish_picture(&mut self, encoder: &mut CommandEncoder) {}
     /// Glass, after water and before the finish. One sample, no depth write.
     fn transparent(&self, pass: &mut RenderPass<'_>) {}
 }

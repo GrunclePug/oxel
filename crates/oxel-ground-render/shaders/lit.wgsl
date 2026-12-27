@@ -148,7 +148,7 @@ fn motion_px(clip_xy: vec2f, prev_p: vec3f, known: bool) -> vec2f {
     let prev_clip = frame.prev_view_proj * vec4f(prev_p, 1.);
     if prev_clip.w <= 1e-5 { return vec2f(MOTION_UNKNOWN); }
     let prev_px = (prev_clip.xy / prev_clip.w * vec2f(0.5, -0.5) + 0.5) * frame.viewport.xy;
-    return clip_xy - prev_px;
+    return (clip_xy - frame.sampling.xy - prev_px) * frame.sampling.zw;
 }
 
 /// Screen motion of a sky direction at infinity, or `MOTION_UNKNOWN`.
@@ -157,7 +157,7 @@ fn motion_sky_px(clip_xy: vec2f, ray: vec3f) -> vec2f {
     let prev_clip = frame.prev_view_proj * vec4f(ray, 0.);
     if prev_clip.w <= 1e-5 { return vec2f(MOTION_UNKNOWN); }
     let prev_px = (prev_clip.xy / prev_clip.w * vec2f(0.5, -0.5) + 0.5) * frame.viewport.xy;
-    return clip_xy - prev_px;
+    return (clip_xy - frame.sampling.xy - prev_px) * frame.sampling.zw;
 }
 
 /// Lit colour, motion, world normal and base colour + roughness for an opaque surface.

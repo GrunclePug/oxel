@@ -142,6 +142,8 @@ struct PrevCamera {
     forward: glam::DVec3,
     size: [u32; 2],
     time: f32,
+    seconds: f64,
+    output: [u32; 2],
     sun: glam::Vec3,
     view: u8,
     planet: glam::Vec4,
@@ -165,6 +167,8 @@ struct Layouts {
     cloud_march: BindGroupLayout,
     cloud_land: BindGroupLayout,
     ground: BindGroupLayout,
+    past: BindGroupLayout,
+    save: BindGroupLayout,
 }
 
 /// Every pipeline that contains the style's code.
@@ -172,6 +176,7 @@ struct Pipelines {
     clouds_march: RenderPipeline,
     clouds_full: RenderPipeline,
     clouds_over: RenderPipeline,
+    clouds_motion: RenderPipeline,
     sky: RenderPipeline,
     sky_gbuf: RenderPipeline,
     ground: RenderPipeline,
@@ -182,6 +187,8 @@ struct Pipelines {
     track: RenderPipeline,
     shadow: RenderPipeline,
     water: RenderPipeline,
+    wet_motion: RenderPipeline,
+    remember: ComputePipeline,
     finish: RenderPipeline,
     dodge: dodge::Pipelines,
     bodies: bodies::Pipelines,
@@ -243,6 +250,7 @@ impl Pipelines {
             cull: Some(Face::Back),
             samples: SAMPLES,
         };
+        let past = [Some(&at.scene), Some(&at.past), None, ground];
         let gbuf_formats = [
             (HDR, None),
             (MOTION, None),
@@ -256,6 +264,8 @@ impl Pipelines {
                 ground: spec.create(device),
                 ground_gbuf: Pipeline {
                     label: "Ground (G-buffer)",
+                    layouts: &past,
+                    vertex: "land_history_vs",
                     fragment: Some("land_gbuf_fs"),
                     samples: 1,
                     ..spec
@@ -269,6 +279,8 @@ impl Pipelines {
                 .create(device),
                 printed_gbuf: Pipeline {
                     label: "Ground with deep prints (G-buffer)",
+                    layouts: &past,
+                    vertex: "land_history_vs",
                     fragment: Some("land_printed_gbuf_fs"),
                     samples: 1,
                     ..spec
@@ -308,6 +320,19 @@ impl Pipelines {
                     ..spec
                 }
                 .create_for(device, &[(HDR, None), (HDR, None)]),
+                clouds_motion: Pipeline {
+                    label: "Cloud motion before the land",
+                    layouts: &[Some(&at.scene), Some(&at.behind), Some(&at.cloud_land)],
+                    buffers: &[],
+                    vertex: "full_vs",
+                    fragment: Some("billows_motion_fs"),
+                    depth: None,
+                    format: MOTION,
+                    cull: None,
+                    samples: 1,
+                    ..spec
+                }
+                .create(device),
                 clouds_over: Pipeline {
                     label: "Clouds before the land",
                     layouts: &[Some(&at.scene), Some(&at.behind), Some(&at.cloud_land)],
@@ -374,6 +399,24 @@ impl Pipelines {
                     fragment: None,
                     cull: None,
                     samples: 1,
+                    ..spec
+                }
+                .create(device),
+                remember: compute(
+                    device,
+                    module,
+                    "Snapshot terrain",
+                    "save_surface",
+                    &[Some(&at.scene), Some(&at.save), None, ground]
+                ),
+                wet_motion: Pipeline {
+                    label: "Water motion",
+                    layouts: &past,
+                    vertex: "wet_history_vs",
+                    fragment: Some("wet_motion_fs"),
+                    format: MOTION,
+                    samples: 1,
+                    cull: None,
                     ..spec
                 }
                 .create(device),
@@ -672,6 +715,7 @@ pub struct Renderer {
     targets_ready: bool,
     track_view: TextureView,
     ground: ground::Ground,
+    history: Option<ground::History>,
     rays: Option<rays::Rays>,
     /// Since its shaders follow rays.
     shelter: Option<shelter::Shelter>,
@@ -800,6 +844,8 @@ impl Renderer {
                 }],
             }),
             ground: ground::layout(device),
+            past: ground::history_layout(device, false),
+            save: ground::history_layout(device, true),
         };
         let survey = Survey::new(sun);
         let standing = irradiance::Standing::new(gpu, &survey);
@@ -907,6 +953,7 @@ impl Renderer {
             resolve,
             debug,
             ground: ground::Ground::new(gpu, &layouts.ground),
+            history: None,
             rays: None,
             shelter: None,
             carrier: None,
@@ -1116,6 +1163,7 @@ impl Renderer {
         self.pyramid = None;
         self.totals = None;
         self.ground.reset();
+        self.history = None;
         self.prev_camera = None;
         if let Some(clouds) = &mut self.screen.billows {
             clouds.history.invalidate();
@@ -1130,6 +1178,8 @@ impl Renderer {
     }
     /// Motion, depth, normal and base colour + roughness targets from the last frame
     /// when `Settings::targets` or a geometry debug view was active.
+    /// Motion and depth follow the nearest dominant surface, including reflective glass.
+    /// Normal and base colour describe the opaque surface behind it.
     pub fn targets(&self) -> Option<Snapshot<'_>> {
         if !self.targets_ready {
             return None;
@@ -1137,7 +1187,7 @@ impl Renderer {
         let g = self.screen.gbuffer.as_ref()?;
         Some(Snapshot {
             motion: &g.motion,
-            depth: &self.screen.opaque.depth,
+            depth: &self.screen.resolved.depth,
             normal: &g.normal,
             albedo: &g.albedo,
         })
@@ -1223,6 +1273,8 @@ impl Renderer {
         if !s.settings.cut
             && let Some(prev) = &self.prev_camera
             && prev.size == lens.size
+            && prev.output == s.settings.output_size.unwrap_or(lens.size)
+            && s.settings.time >= prev.seconds
         {
             let move_m = glam::DVec3::from_array(eye_world.relative_to(prev.eye)).length();
             let jump_m = 5.0_f64.max(0.5 * f64::from(lens.range));
@@ -1235,6 +1287,8 @@ impl Renderer {
                 frame.prev_info =
                     glam::Vec4::new(1., prev.time, f32::from(u8::from(prev.has_globe)), 0.);
                 frame.prev_planet = prev.planet;
+                frame.previous_origin =
+                    (-shift.as_vec3()).extend((s.settings.time - prev.seconds) as f32);
                 prev_camera_valid = true;
             }
         }
@@ -1366,22 +1420,24 @@ impl Renderer {
                 &gpu.device,
                 &self.layouts.debug,
                 lens.size,
-                &self.screen.opaque.z,
+                &self.screen.resolved.z,
             ));
         }
         self.targets_ready = wants_targets;
-        self.prev_camera = Some(PrevCamera {
+        let drawn_camera = PrevCamera {
             anchor: lens.anchor,
             view_proj: lens.view_proj_f64,
             eye: eye_world,
             forward,
             size: lens.size,
             time,
+            seconds: s.settings.time,
+            output: s.settings.output_size.unwrap_or(lens.size),
             sun,
             view: s.settings.view,
             planet: frame.planet,
             has_globe: s.globe.is_some(),
-        });
+        };
         self.meter.lap("planet");
         let air = self.air(gpu);
         let [parcels, ..] = self.bodies.buffers();
@@ -1489,6 +1545,13 @@ impl Renderer {
             for group in [&printed, &plain] {
                 ground.near_first(pieces, group, lens.eye);
             }
+        }
+        if wants_targets {
+            self.history
+                .get_or_insert_with(|| ground::History::new(&gpu.device, &self.layouts))
+                .prepare(gpu, &self.layouts, ground, s.mesh);
+        } else {
+            self.history = None;
         }
         let shades = frame.light.map(|sun| ground.shade(pieces, &sun));
         let charts = frame.pools.map(|c| {
@@ -1677,6 +1740,18 @@ impl Renderer {
                 motion: billows.map_or_else(Default::default, deck::Deck::motion),
             });
             clouds.reproj.upload(gpu, &step.uniform);
+            if wants_targets {
+                let drift = step
+                    .uniform
+                    .drift_and_over
+                    .truncate()
+                    .extend(f32::from(u8::from(step.drift_known)));
+                gpu.queue.write_buffer(
+                    &self.uniform,
+                    std::mem::offset_of!(Frame, cloud_drift) as u64,
+                    bytemuck::bytes_of(&drift),
+                );
+            }
             Some(step)
         } else {
             self.screen.billows = None;
@@ -1748,6 +1823,9 @@ impl Renderer {
                 };
                 for (pipeline, seen) in pipelines.into_iter().zip([&printed, &plain]) {
                     p.set_pipeline(pipeline);
+                    if let Some(history) = &self.history {
+                        history.bind(p);
+                    }
                     ground.selected(p, seen, selected.as_mut());
                 }
                 if let (Some(pyramid), Some(draws)) = (pyramid, selected) {
@@ -2110,6 +2188,56 @@ impl Renderer {
             p.set_bind_group(0, plain_light, &[]);
             self.falls.draw(&mut p, &look.falls);
         }
+        if let Some(gbuf) = screen.gbuffer.as_ref().filter(|_| wants_targets) {
+            if !dip.above {
+                screen.opaque.copy_depth_to(cmd, &screen.resolved);
+            }
+            let z = &screen.resolved.z;
+            let mut p = pass(
+                cmd,
+                &mut self.meter,
+                "Motion before the opaque surface",
+                Some(&gbuf.motion_view),
+                Some(z),
+                false,
+            );
+            p.set_bind_group(0, lit, &[]);
+            if dip.above
+                && let (Some(history), Some(seen)) = (&self.history, &wet_seen)
+            {
+                p.set_pipeline(&look.wet_motion);
+                history.bind(&mut p);
+                ground.draw(&mut p, seen);
+            }
+            if dip.above
+                && let Some(clouds) = clouds.filter(|_| cloud_over_land)
+            {
+                drop(p);
+                let mut cloud = pass(
+                    cmd,
+                    &mut self.meter,
+                    "Cloud motion",
+                    Some(&gbuf.motion_view),
+                    None,
+                    false,
+                );
+                cloud.set_bind_group(0, plain_light, &[]);
+                cloud.set_bind_group(1, billowed, &[]);
+                cloud.set_bind_group(2, &clouds.land, &[]);
+                cloud.set_pipeline(&look.clouds_motion);
+                cloud.draw(0..3, 0..1);
+                drop(cloud);
+                p = pass(
+                    cmd,
+                    &mut self.meter,
+                    "Motion before clouds",
+                    Some(&gbuf.motion_view),
+                    Some(z),
+                    false,
+                );
+            }
+            actors.transparent_motion(&mut p);
+        }
         // Without the map the picture is shown as it is.
         let finish = &s.settings.picture.finish;
         let holds = finish.holds.max(finish.folds) > 0. && s.settings.view == 0;
@@ -2159,6 +2287,11 @@ impl Renderer {
             p.set_bind_group(2, &air, &[]);
             p.draw(0..3, 0..1);
         }
+        if let Some(history) = &mut self.history {
+            history.finish(cmd, &look.remember, lit, ground, s.mesh);
+        }
+        actors.finish_picture(cmd);
+        self.prev_camera = Some(drawn_camera);
         self.meter.end_frame(cmd);
         self.meter.lap("water and output");
         upload

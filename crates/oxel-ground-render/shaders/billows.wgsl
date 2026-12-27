@@ -580,7 +580,11 @@ fn billows_sky_at(uv: vec2f) -> vec4f {
 /// Before whatever stands or lies in them or beyond them: depth-aware bilateral upsample
 /// from the half-resolution cloud buffer with a wider 3x3 edge search and cloud-distance
 /// gating on thin silhouettes, avoiding any duplicate full-resolution raymarch.
-@fragment fn billows_over_fs(f: Fullscreen) -> @location(0) vec4f {
+struct VeilSample {
+    colour: vec4f,
+    km: f32,
+}
+fn billows_over(f: Fullscreen) -> VeilSample {
     let depth = behind_depth(f.uv);
     if depth <= 0. { discard; }
     let to = unproject(f.uv, depth) - frame.eye.xyz;
@@ -596,6 +600,7 @@ fn billows_sky_at(uv: vec2f) -> vec4f {
     // Match the opaque surface that actually limited the stored ray.
     let marched_far=billows_end_dist(f.uv,select(depth,solid,solid>0.));
     let here_km = clamp(marched_far * 0.001, 1e-4, 60000.);
+    var km = 0.;
     let dim = vec2i(textureDimensions(behind));
     let fcoord = f.uv * vec2f(dim) - 0.5;
     let base = vec2i(floor(fcoord));
@@ -614,6 +619,7 @@ fn billows_sky_at(uv: vec2f) -> vec4f {
                 let b = mix(1. - frac, frac, vec2f(off));
                 let dw = exp(-3. * (gap / tol) * (gap / tol));
                 let w = (b.x * b.y + 1e-3) * dw;
+                km += w * max(info.y, 0.);
                 sum += w * textureLoad(behind, cell, 0);
                 w_sum += w;
             }
@@ -622,6 +628,7 @@ fn billows_sky_at(uv: vec2f) -> vec4f {
     var drawn = vec4f(0., 0., 0., 1.);
     if w_sum > 1e-3 {
         drawn = sum / w_sum;
+        km /= w_sum;
     } else {
         // Widen to the 3x3 half-res neighborhood along depth discontinuities (mountain ridges,
         // foreground silhouettes) without re-marching.
@@ -641,6 +648,7 @@ fn billows_sky_at(uv: vec2f) -> vec4f {
                     if gap <= tol && gap < best_gap {
                         best_gap = gap;
                         drawn = textureLoad(behind, cell, 0);
+                        km = info.y;
                         found_solid = true;
                     }
                 } else if info.y > 0. {
@@ -658,6 +666,7 @@ fn billows_sky_at(uv: vec2f) -> vec4f {
             let cloud_km = sky_far_sum / sky_w;
             let behind_cloud = smoothstep(0.55 * cloud_km, 1.15 * cloud_km, here_km);
             if behind_cloud > 1e-3 {
+                km = cloud_km;
                 let sky_c = sky_sum / sky_w;
                 drawn = vec4f(sky_c.rgb * behind_cloud, mix(1., sky_c.a, behind_cloud));
             }
@@ -673,5 +682,15 @@ fn billows_sky_at(uv: vec2f) -> vec4f {
     // how much they let through.
     let black = style_clouds(ray, vec3f(0.), drawn);
     let white = style_clouds(ray, vec3f(1.), drawn);
-    return vec4f(black, saturate(dot(white - black, vec3f(1. / 3.))));
+    return VeilSample(vec4f(black, saturate(dot(white - black, vec3f(1. / 3.)))), km);
+}
+@fragment fn billows_over_fs(f: Fullscreen) -> @location(0) vec4f {
+    return billows_over(f).colour;
+}
+@fragment fn billows_motion_fs(f: Fullscreen) -> @location(0) vec2f {
+    let cloud = billows_over(f);
+    if cloud.colour.a > 0.5 { discard; }
+    let ray = normalize(unproject(f.uv,0.001)-frame.eye.xyz);
+    let p = frame.eye.xyz + ray*(1000.*cloud.km) - frame.cloud_drift.xyz;
+    return motion_px(f.clip.xy, p, frame.cloud_drift.w>0. && cloud.km>0.);
 }

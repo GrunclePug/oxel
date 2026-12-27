@@ -355,6 +355,7 @@ struct Land {
     @location(7) snow_cover:f32,
     @location(8) turf:vec4f,       // as in `Ground`
     @location(9) crowns:f32,
+    @location(10) previous:vec4f,
 }
 @vertex fn land_vs(c:PostCorner) -> Land { return land_of(weathered(post_of(c))); }
 fn land_of(a:Post) -> Land {
@@ -371,7 +372,7 @@ fn land_of(a:Post) -> Land {
         vec4f(a.substrate_snow.xy,a.flow.zw),
         a.coverage.y,
         a.turf*(1.-smoothstep(0.05,0.3,length(a.travel.xyz))),
-        a.crowns);
+        a.crowns,vec4f(0.));
 }
 // How closely a transported chart still follows the surface it is drawn on.
 // A mirrored, collapsed or stretched chart has no usable texture left.
@@ -511,11 +512,19 @@ fn land_colour(s:Land)->vec4f {
     return shade_solid(ground_material(g),g.p,brush);
 }
 @fragment fn land_fs(s:Land) -> @location(0) vec4f { return land_colour(s); }
-// Ground that sank since the last picture counts as standing still.
+@group(1) @binding(0) var<storage,read> last_surface:array<vec4f>;
+fn old_post(c:PostCorner)->vec4f {
+    return last_surface[289u*c.ids.x+c.at];
+}
+@vertex fn land_history_vs(c:PostCorner)->Land {
+    var s=land_of(weathered(post_of(c)));
+    s.previous=vec4f(old_post(c).xyz+frame.previous_origin.xyz,f32(c.ids.w>>31u));
+    return s;
+}
 @fragment fn land_gbuf_fs(s:Land) -> GbufferOut {
     let g=ground_at(s);
     let brush=brush_at(g.p);
-    return gbuffer_out(ground_material(g),g.p,g.p,s.clip.xy,true,brush);
+    return gbuffer_out(ground_material(g),g.p,s.previous.xyz,s.clip.xy,s.previous.w>0.5,brush);
 }
 struct Printed {
     @location(0) colour:vec4f,
@@ -553,7 +562,7 @@ struct PrintedGbuf {
         let shown=frame.view_proj*vec4f(shown_p,1.);
         depth=min(depth,shown.z/shown.w);
     }
-    let out=gbuffer_out(m,g.p,shown_p,s.clip.xy,true,brush);
+    let out=gbuffer_out(m,g.p,s.previous.xyz+(shown_p-s.p.xyz),s.clip.xy,s.previous.w>0.5,brush);
     return PrintedGbuf(out.colour,out.motion,out.normal,out.albedo,depth);
 }
 @vertex fn ground_shadow(c:PostCorner) -> @builtin(position) vec4f {
@@ -574,10 +583,44 @@ struct Wet {
     @location(8) state:vec4f,
     @location(9) cover:vec4f,    // loose soil, asphalt, snow, share of the label left
 }
+fn wet_position(a:Post)->vec3f {
+    let depth=a.point.w+wake_lift(wake_at(a.point.xz,false).x,a.point.w);
+    return a.point.xyz+vec3f(0.,depth,0.);
+}
+struct DrawnPiece { place:vec4f, away:vec4f, ids:vec4u }
+@group(1) @binding(0) var<storage,read> drawn_pieces:array<DrawnPiece>;
+@group(1) @binding(1) var<storage,read_write> drawn_surface:array<vec4f>;
+@compute @workgroup_size(17) fn save_surface(@builtin(global_invocation_id) id:vec3u) {
+    let c=drawn_pieces[id.y];
+    let a=weathered(post_of(PostCorner(id.x,c.place,c.away,c.ids)));
+    var height=a.point.y;
+    if a.point.w!=0. {height=wet_position(a).y;}
+    drawn_surface[289u*c.ids.x+id.x]=vec4f(a.point.xyz,height);
+}
+struct WetHistory {
+    @builtin(position) clip:vec4f,
+    @location(0) previous:vec3f,
+    @location(1) depth:vec2f,
+    @location(2) @interpolate(flat) known:u32,
+}
+fn wet_previous(c:PostCorner)->vec3f {
+    let prev=old_post(c);
+    return prev.xwz+frame.previous_origin.xyz;
+}
+@vertex fn wet_history_vs(c:PostCorner)->WetHistory {
+    let a=weathered(post_of(c));
+    let p=wet_position(a);
+    let prev=old_post(c);
+    return WetHistory(frame.view_proj*vec4f(p,1.),wet_previous(c),vec2f(p.y-a.point.y,prev.w-prev.y),c.ids.w>>31u);
+}
+@fragment fn wet_motion_fs(v:WetHistory)->@location(0) vec2f {
+    if v.depth.x<=1e-5 {discard;}
+    return motion_px(v.clip.xy,v.previous,v.known!=0u && v.depth.y>1e-5);
+}
 @vertex fn wet_vs(c:PostCorner)->Wet {
     let a=weathered(post_of(c));
-    let depth=a.point.w+wake_lift(wake_at(a.point.xz,false).x,a.point.w);
-    let p=a.point.xyz+vec3f(0.,depth,0.);
+    let p=wet_position(a);
+    let depth=p.y-a.point.y;
     let liquid=max(0.,a.last.x);
     let land=land_of(a);
     return Wet(frame.view_proj*vec4f(p,1.),vec4f(p,depth),vec4f(a.solid.xyz,liquid),
@@ -595,7 +638,7 @@ fn bed_at(p:vec3f)->vec3f {
     let s=wet_here;
     let shift=p-vec3f(s.p.x,s.p.y-s.p.w,s.p.z);
     var g=ground_of(Land(s.clip,vec4f(p,s.cover.x),vec4f(s.bed.xyz,s.cover.y),s.mineral,s.label+vec4f(shift,0.),
-        vec4f(0.,1.,0.,s.p.w),s.snow+vec4f(shift.xz,0.,0.),s.state,s.cover.z,vec4f(0.),0.));
+        vec4f(0.,1.,0.,s.p.w),s.snow+vec4f(shift.xz,0.,0.),s.state,s.cover.z,vec4f(0.),0.,vec4f(0.)));
     g.dx=wet_steps[0];
     g.dy=wet_steps[1];
     g.pixel=max(1e-5,sqrt(length(cross(g.dx,g.dy))));
@@ -853,7 +896,28 @@ fn sky_at(f:Fullscreen, ray:vec3f)->vec3f {
 }
 @fragment fn sky_gbuf_fs(f:Fullscreen) -> GbufferOut {
     let ray = normalize(unproject(f.uv,0.001)-frame.eye.xyz);
-    return GbufferOut(vec4f(sky_at(f,ray),1.),motion_sky_px(f.clip.xy,ray),vec4f(0.),vec4f(0.));
+    var motion=motion_sky_px(f.clip.xy,ray);
+    if frame.deck[2].w>0. || (frame.deck[6].w>0. && frame.globe.x>0.) {
+        // Use the sky taps of billows_sky_at, never the solid side of a silhouette.
+        let dim=vec2i(textureDimensions(behind_clouds));
+        let at=f.uv*vec2f(dim)-0.5;
+        var depth=0.;
+        var weight=0.;
+        for (var k=0; k<4; k++) {
+            let off=vec2i(k&1,k>>1);
+            let info=textureLoad(behind_clouds,clamp(vec2i(floor(at))+off,vec2i(0),dim-1),0);
+            if info.x<0. && info.z>0. && info.y>0. && info.y<500. {
+                let b=mix(1.-fract(at),fract(at),vec2f(off));
+                depth+=info.y*b.x*b.y;
+                weight+=b.x*b.y;
+            }
+        }
+        if weight>1e-4 {
+            let p=frame.eye.xyz+ray*(1000.*depth/weight)-frame.cloud_drift.xyz;
+            motion=motion_px(f.clip.xy,p,frame.cloud_drift.w>0.);
+        }
+    }
+    return GbufferOut(vec4f(sky_at(f,ray),1.),motion,vec4f(0.),vec4f(0.));
 }
 
 fn behind_at(uv:vec2f)->vec3f { return textureSampleLevel(behind,behind_sampler,uv,0.).rgb; }

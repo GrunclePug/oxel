@@ -82,6 +82,7 @@ pub(crate) struct FrameInput {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Step {
     pub uniform: CloudReproj,
+    pub drift_known: bool,
     /// When false, the renderer runs a crisp half-resolution march instead of quarter-res + resolve.
     pub use_history: bool,
 }
@@ -152,6 +153,7 @@ impl Tracker {
 
         let mut use_history = false;
         let mut drift = Vec3::ZERO;
+        let mut drift_known = false;
         let mut change_boost = 0.0_f32;
         let mut turn_rad = 0.0_f32;
 
@@ -184,18 +186,22 @@ impl Tracker {
             ];
             let drift_m = (drift_en[0] * drift_en[0] + drift_en[1] * drift_en[1]).sqrt();
 
-            if fwd_dot >= TURN_CUT_COS
-                && sun_dot >= SUN_CUT_COS
-                && light_delta <= LIGHT_CUT_REL
-                && boils_delta <= 0.02
-                && drift_m <= DRIFT_CUT_M
-            {
-                use_history = true;
+            // A lighting change or fast turn forces a fresh march, but the wind still
+            // carries the same cloud from the previous picture.
+            if boils_delta <= 0.02 && drift_m <= DRIFT_CUT_M {
+                drift_known = true;
                 // Convert cloud drift (east, north) back to world (x, z), matching `Deck::trail`.
                 let [sine, cosine] = input.motion.north;
                 let dx = drift_en[1] * sine - drift_en[0] * cosine;
                 let dz = drift_en[0] * sine + drift_en[1] * cosine;
                 drift = Vec3::new(dx as f32, 0., dz as f32);
+            }
+            if fwd_dot >= TURN_CUT_COS
+                && sun_dot >= SUN_CUT_COS
+                && light_delta <= LIGHT_CUT_REL
+                && drift_known
+            {
+                use_history = true;
                 // 2 * sin(theta / 2) matches theta accurately across 0..25 deg without libm.
                 turn_rad = (2.0 * (1.0 - fwd_dot).max(0.0)).sqrt() as f32;
                 let left_delta = (input.motion.blend[1] - prev.motion.blend[1]).abs();
@@ -250,6 +256,7 @@ impl Tracker {
                 half_size,
                 quarter_size,
             },
+            drift_known,
             use_history,
         }
     }
@@ -740,6 +747,7 @@ mod tests {
             ..base_input()
         });
         assert!(!fast.use_history);
+        assert!(fast.drift_known && !cut.drift_known);
 
         // Moderate turn (~8 degrees) keeps history with nonzero turn_rad.
         let moderate = tracker.step(FrameInput {

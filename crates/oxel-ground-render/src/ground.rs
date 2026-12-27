@@ -488,3 +488,148 @@ impl Ground {
         }
     }
 }
+
+/// Re-evaluate only the pieces in the camera lists, with exactly the drawing
+/// shader's weather, level transitions and waves. One writer per slot even
+/// when several quarters of a piece or several views were drawn.
+pub(crate) struct History {
+    heights: Stream,
+    pieces: Stream,
+    list: Vec<Placed>,
+    previous: Vec<Option<Piece>>,
+    next: Vec<Option<Piece>>,
+    owner: u64,
+    anchor: oxel_ground::Location,
+    read: BindGroup,
+    save: BindGroup,
+}
+pub(crate) fn history_layout(device: &Device, save: bool) -> BindGroupLayout {
+    let entry = |binding| BindGroupLayoutEntry {
+        binding,
+        visibility: if save {
+            ShaderStages::COMPUTE
+        } else {
+            ShaderStages::VERTEX
+        },
+        ty: BindingType::Buffer {
+            ty: BufferBindingType::Storage {
+                read_only: !save || binding == 0,
+            },
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    };
+    let entries = [entry(0), entry(1)];
+    device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+        label: Some("Drawn terrain"),
+        entries: &entries[..if save { 2 } else { 1 }],
+    })
+}
+impl History {
+    pub fn new(device: &Device, layouts: &super::Layouts) -> Self {
+        let heights = Stream::new(device, "Last drawn elevations", BufferUsages::STORAGE);
+        let pieces = Stream::new(device, "Pieces drawn", BufferUsages::STORAGE);
+        let read = group(device, &layouts.past, &[heights.buffer.as_entire_binding()]);
+        let save = group(
+            device,
+            &layouts.save,
+            &[
+                pieces.buffer.as_entire_binding(),
+                heights.buffer.as_entire_binding(),
+            ],
+        );
+        Self {
+            heights,
+            pieces,
+            list: vec![],
+            previous: vec![],
+            next: vec![],
+            owner: 0,
+            anchor: Default::default(),
+            read,
+            save,
+        }
+    }
+    pub fn prepare(
+        &mut self,
+        gpu: &Gpu,
+        layouts: &super::Layouts,
+        ground: &mut Ground,
+        mesh: &Mesh,
+    ) {
+        let changed = self
+            .heights
+            .reserve(&gpu.device, mesh.vertices.len() * size_of::<[f32; 4]>());
+        if changed {
+            self.read = group(
+                &gpu.device,
+                &layouts.past,
+                &[self.heights.buffer.as_entire_binding()],
+            );
+        }
+        if changed || self.owner != mesh.owner() {
+            self.previous.clear();
+        }
+        self.list.clear();
+        self.next.clear();
+        self.next
+            .resize(mesh.vertices.len() / oxel_ground::POSTS, None);
+        let shift = self.anchor.relative_to(mesh.anchor).map(|v| v as f32);
+        for draw in &mut ground.room {
+            let p = mesh.pieces[draw.goes()];
+            let slot = p.slot as usize;
+            let same = self.previous.get(slot).copied().flatten().is_some_and(|q| {
+                p.level == q.level
+                    && p.rim == q.rim
+                    && p.sides == q.sides
+                    && p.quarters == q.quarters
+                    && p.corner == [q.corner[0] + shift[0], q.corner[1] + shift[2]]
+            });
+            if same {
+                draw.ids[3] |= 1 << 31;
+            }
+            if self.next[slot].replace(p).is_none() {
+                self.list.push(*draw);
+            }
+        }
+        let data = bytemuck::cast_slice(&self.list);
+        if self.pieces.reserve(&gpu.device, data.len()) || changed {
+            self.save = group(
+                &gpu.device,
+                &layouts.save,
+                &[
+                    self.pieces.buffer.as_entire_binding(),
+                    self.heights.buffer.as_entire_binding(),
+                ],
+            );
+        }
+        self.pieces.write(gpu, data);
+    }
+    pub fn bind(&self, pass: &mut RenderPass<'_>) {
+        pass.set_bind_group(1, &self.read, &[]);
+    }
+    pub fn finish(
+        &mut self,
+        cmd: &mut CommandEncoder,
+        look: &ComputePipeline,
+        lit: &BindGroup,
+        ground: &Ground,
+        mesh: &Mesh,
+    ) {
+        if !self.list.is_empty() {
+            let mut p = cmd.begin_compute_pass(&ComputePassDescriptor {
+                label: Some("Remember the drawn surface"),
+                timestamp_writes: None,
+            });
+            p.set_pipeline(look);
+            p.set_bind_group(0, lit, &[]);
+            p.set_bind_group(1, &self.save, &[]);
+            p.set_bind_group(3, ground.group(), &[]);
+            p.dispatch_workgroups(17, self.list.len() as u32, 1);
+        }
+        self.anchor = mesh.anchor;
+        self.owner = mesh.owner();
+        std::mem::swap(&mut self.previous, &mut self.next);
+    }
+}

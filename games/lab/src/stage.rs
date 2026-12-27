@@ -411,6 +411,26 @@ impl Actors for Cast {
             carpet.floor.opaque_gbuffer(pass);
         }
     }
+    fn finish_picture(&mut self, encoder: &mut CommandEncoder) {
+        self.truck.finish_picture(encoder);
+        self.people.finish_picture(encoder);
+        self.solids.finish_picture(encoder);
+        self.props.finish_picture(encoder);
+        self.grown.crowd.finish_picture(encoder);
+        if let Some(carpet) = &mut self.carpet {
+            carpet.floor.finish_picture(encoder);
+        }
+        if let Some(layers) = &mut self.layers {
+            layers.coats.finish_picture(encoder);
+        }
+    }
+    fn transparent_motion(&self, pass: &mut RenderPass<'_>) {
+        self.truck.transparent_motion(pass);
+        self.solids.transparent_motion(pass);
+        if let Some(layers) = &self.layers {
+            layers.coats.transparent_motion(pass);
+        }
+    }
     fn transparent(&self, pass: &mut RenderPass<'_>) {
         self.truck.transparent(pass);
         self.solids.transparent(pass);
