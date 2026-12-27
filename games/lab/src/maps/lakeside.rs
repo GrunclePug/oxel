@@ -143,7 +143,42 @@ fn car_park() -> Vec<Thing> {
     }
     all
 }
-fn beach() -> Vec<Thing> {
+/// A shared Lake has the same embedded collision hulls as the local beach.
+/// Keep the flat top for feet. The solver takes care of posts and sides.
+pub(crate) fn jetty() -> Vec<(oxel_walker::Deck, oxel_ground::systems::pieces::Pieces)> {
+    use oxel_ground::{
+        Location,
+        systems::pieces::{Piece, Pieces, Shape},
+    };
+    use oxel_walker::Deck;
+    beach()
+        .into_iter()
+        .map(|thing| {
+            let at = Location::new(thing.at[0], LAKE, thing.at[1]);
+            let turn = glam::DQuat::from_rotation_y(thing.yaw).to_array();
+            let pieces = Pieces::new(thing.kind.body().hulls.iter().map(|hull| {
+                Piece::new(Shape::Hull {
+                    points: hull.iter().map(|p| p.to_array()).collect(),
+                })
+            }));
+            let top = pieces
+                .iter()
+                .map(|p| p.shape.bounds())
+                .max_by(|a, b| a[1][1].total_cmp(&b[1][1]))
+                .expect("jetty planks");
+            let deck = Deck {
+                at,
+                turn,
+                boxes: vec![top],
+                sides: false,
+                ..Deck::default()
+            };
+            (deck, pieces)
+        })
+        .collect()
+}
+
+pub(crate) fn beach() -> Vec<Thing> {
     // Out from the line of the water, in the way that the shore looks there.
     let [x, start] = JETTY;
     let edge = (0..400)

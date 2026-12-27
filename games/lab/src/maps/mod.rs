@@ -5,7 +5,7 @@ mod bay;
 mod firs;
 mod grounds;
 pub mod lake;
-mod lakeside;
+pub(crate) mod lakeside;
 use oxel_server::grounds::noise;
 mod shore;
 mod snow;

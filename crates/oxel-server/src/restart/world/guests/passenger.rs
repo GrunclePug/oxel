@@ -51,6 +51,7 @@ fn two_people_find_their_places_after_their_boat_reopens() -> Result<()> {
     let path = dir.path().join("passengers");
     let scene = Scene {
         map: Map::Lake,
+        fittings: Vec::new,
         create: || Domain::new_empty(|_: [f64; 2]| oxel_ground::Column::default()),
     };
     let mut game = Game::open(&path, 5, scene)?;
@@ -92,7 +93,7 @@ fn two_people_find_their_places_after_their_boat_reopens() -> Result<()> {
         back.apply(
             i,
             Input {
-                craft: Some(Kind::Person),
+                craft: Some(if i == 0 { Kind::Skiff } else { Kind::Person }),
                 map: Map::Lake,
                 ..Default::default()
             },

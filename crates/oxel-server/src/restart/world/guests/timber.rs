@@ -84,10 +84,15 @@ impl Roster {
     }
     pub(super) fn place_wood(&mut self, world: &mut Domain, at: Location) {
         let mut start = at.translated([-0.5 * LENGTH, 0., 1.]);
-        start.local[1] = world.sample(start).height + HALF;
+        let bed = world.sample(start);
+        start.local[1] = bed.height + bed.water.max(HALF);
         let rod = Rod::new(Stuff::WOOD, Section::board([HALF; 2]), LENGTH);
         let place = Place::at(start).turned([0., 0., 1.], -std::f64::consts::FRAC_PI_2);
-        let slot = self.bodies.lay_rod(world, rod, place);
+        let slot = if bed.water > HALF {
+            self.bodies.add_rod(world, rod, place)
+        } else {
+            self.bodies.lay_rod(world, rod, place)
+        };
         self.add_wood(slot, LENGTH);
     }
 
@@ -216,6 +221,9 @@ impl Roster {
         // contact group once, even when several fragments touch.
         let movers: Vec<_> = (0..self.entries.len())
             .flat_map(|id| self.collisions.slots(id).map(|(_, slot)| slot))
+            // The map rebuilds its jetty. Its posts can be in the same
+            // contact group as a log without becoming loose timber.
+            .chain(self.fixtures.iter().copied())
             .collect();
         while let Some((&slot, _)) = ids.first_key_value() {
             let members = body::group(&self.bodies, world, slot)?;

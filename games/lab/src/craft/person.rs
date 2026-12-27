@@ -9,7 +9,7 @@ use super::{
     hands::Hands,
 };
 use egui::Key;
-use glam::{DMat3, DQuat, DVec3};
+use glam::{DQuat, DVec3};
 use oxel_bodies::Bodies;
 use oxel_bolts::Worker;
 use oxel_ground::{
@@ -17,23 +17,33 @@ use oxel_ground::{
     systems::{
         Body, Push, Slot,
         params::{Params, Tuned, Walk as Tour},
-        pieces::{Gives, Meets, Piece, Pieces, Shape},
+        pieces::Pieces,
     },
 };
 use oxel_ground_render::{Part as DrawnPart, SolidVertex};
 use oxel_walker::{
     Intent, Person, SawRig, ToolKind, ToolSpec, ToolTuning, Touch, Wield, skeleton::Placed,
 };
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 
 pub const CARD: Card = Card {
     key: "person",
     label: "On foot",
     stick: ["Walk", "Aside", "Jump, swim up"],
-    keys: &[Key::ShiftLeft, Key::Q, Key::F, Key::T],
+    keys: &[
+        Key::ShiftLeft,
+        Key::Q,
+        Key::F,
+        Key::T,
+        Key::I,
+        Key::U,
+        Key::O,
+    ],
     help: &[
         ("Run, crouch or dive", "Shift    Q"),
         ("Take hold or let go", "F"),
+        ("Stand in a boat", "I"),
+        ("Lean port, starboard", "U    O"),
         ("Throw, longer is harder", "T"),
         ("First person", "Scroll in"),
         ("Saw tree or carry winch hook", "G"),
@@ -77,38 +87,6 @@ pub const CARD: Card = Card {
     switches: &[],
     bench: false,
 };
-
-/// Part of a body, so far over the hips and to the left. A chest gives way by a metre for
-/// each 26 kN, from memory of tests on the dead by Kroell.
-fn part(shape: Shape, above: f64, left: f64) -> Piece {
-    Piece::new(shape).at([left, above, 0.]).gives(Gives {
-        stiff: 26e3,
-        springs: 0.3,
-        grip: 0.4,
-    })
-}
-/// Upright and round, so that nobody catches on an edge. The hips are 0.95 m over the
-/// soles. What is lower than half a metre their feet step onto, so for bodies they begin
-/// there. Nobody can stand on a trunk.
-static UPRIGHT: LazyLock<Pieces> = LazyLock::new(|| {
-    let round = |half| Shape::Capsule { radius: 0.21, half };
-    Pieces::new([
-        part(round(0.415), 0.175, 0.).meets(Meets::BODIES),
-        part(round(0.615), -0.025, 0.).meets(Meets::TRUNKS.and(Meets::GRAINS)),
-    ])
-});
-/// Somebody who fell: head, trunk and both legs. It turns, so it tips off what is narrow.
-static LYING: LazyLock<Pieces> = LazyLock::new(|| {
-    let long = |radius, half| Shape::Capsule { radius, half };
-    Pieces::new([
-        part(Shape::ball(0.11), 0.70, 0.),
-        part(long(0.15, 0.2), 0.27, 0.),
-        part(long(0.08, 0.38), -0.45, 0.1),
-        part(long(0.08, 0.38), -0.45, -0.1),
-    ])
-});
-/// On hands and knees, on the way up.
-static TUCKED: LazyLock<Pieces> = LazyLock::new(|| Pieces::new([part(Shape::ball(0.2), 0.1, 0.)]));
 
 /// The soles from the hips, m.
 const SOLES: f64 = -0.95;
@@ -766,43 +744,12 @@ impl Mover for Walk {
         self.hands.own = Some(slot);
     }
     fn solid(&mut self) -> Vec<(Body, Pieces)> {
-        let who = &self.who;
-        let [x, y, z] = who.velocity();
-        let mut mobility = [[0.; 6]; 6];
-        (0..3).for_each(|i| mobility[i][i] = 1. / who.mass());
-        // Only their feet turn them while they stand.
-        let (mut turn, mut spin, mut pieces) = ([0., 0., 0., 1.], [0.; 3], &UPRIGHT);
-        match who.tumbles() {
-            Some((lies, turns)) if !who.rises() => {
-                (turn, spin, pieces) = (lies, turns, &LYING);
-                let own = DMat3::from_quat(DQuat::from_array(lies));
-                let light = DVec3::from_array(who.inertia()).recip();
-                let all = own * DMat3::from_diagonal(light) * own.transpose();
-                for (i, row) in mobility.iter_mut().skip(3).enumerate() {
-                    row[3..].copy_from_slice(&all.row(i).to_array());
-                }
-            }
-            Some(_) => pieces = &TUCKED,
-            // They swim as long as they are, but nothing turns them.
-            None => {
-                if let Some(floats) = who.floats() {
-                    (turn, pieces) = (floats, &LYING);
-                }
-            }
-        }
-        let body = Body {
-            at: who.hips(),
-            turn,
-            twist: [x, y, z, spin[0], spin[1], spin[2]],
-            mobility,
-            free: [0.; 6],
-        };
-        vec![(body, LazyLock::force(pieces).clone())]
+        vec![self.who.solid()]
     }
     fn shove(&mut self, _: usize, push: Push) {
-        let [x, y, z, a, b, c] = push.six;
+        let [x, y, z, a, _, c] = push.six;
         if self.who.lies() {
-            self.who.strike([x, y, z], [a, b, c]);
+            self.who.hit(push);
             return;
         }
         // The height over the hips at which a push from the side has this moment.
@@ -865,7 +812,7 @@ impl crate::craft::bumps::OnDeck for Walk {
 mod tests {
     use super::*;
     use crate::craft::{Helm, Keys, bumps::Bumps};
-    use oxel_bodies::{Bodies, Pose, Solid};
+    use oxel_bodies::{Bodies, Pose, Shape, Solid};
     use oxel_bolts::Exhibit;
     use oxel_ground::{Column, Controls};
     use std::f64::consts::{FRAC_PI_4, TAU};

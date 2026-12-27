@@ -588,7 +588,15 @@ impl Field {
         self.bodies = Some(bodies);
         self.sound.change(&mut self.world, self.bodies.as_ref());
         self.poles = Poles::default();
-        self.things = Things::default();
+        self.things = if self.report.map.key == "lake" {
+            Things::lay(
+                &self.world,
+                self.bodies.as_ref().expect("joined"),
+                &crate::maps::lakeside::beach(),
+            )
+        } else {
+            Things::default()
+        };
         self.report.remote = Some(link.install(&mut self.world, craft.as_mut())?);
         self.report.notice = None;
         self.report.offline = false;
@@ -1044,6 +1052,16 @@ impl Field {
             .iter()
             .map(|(_, craft)| craft.show(&self.world))
             .collect();
+        if self
+            .link
+            .as_ref()
+            .is_some_and(|link| link.target.aboard.is_some())
+        {
+            // The skiff already draws the person on their thwart.
+            let here = &mut crafts[self.helm];
+            here.person = None;
+            here.parts.clear();
+        }
         let cold = self.report.map.temperature < 1.;
         let woods = self.woods.as_mut().map(|w| w.see(&self.world, cold));
         let due = self.due.take();

@@ -101,6 +101,8 @@ mod tests {
                     length: 0.,
                     trim: (kind == Kind::Pickup).then(|| rig.trim()),
                     finish: None,
+                    aboard: None,
+                    crew: None,
                     pose: rig.picture(),
                 }
             })

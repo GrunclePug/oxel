@@ -15,6 +15,7 @@ pub fn scene(key: &str) -> Result<Scene> {
         "lake" => Ok(Scene {
             map: Map::Lake,
             create: || Domain::new_empty(crate::maps::lake::Lake),
+            fittings: crate::maps::lakeside::jetty,
         }),
         "grounds" => Ok(Scene::GROUNDS),
         _ => anyhow::bail!("Select Grounds or Lake to play together"),

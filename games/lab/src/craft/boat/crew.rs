@@ -1,7 +1,7 @@
 //! The lab owns the people. Only their loads and efforts go into the boat.
 use super::{Boat, Ground, Helm, Key, Location, Orders, poses};
-use glam::{DVec3, Vec3Swizzles};
-use oxel_boat::skiff::{Loads, Skiff};
+use oxel_boat::skiff::Loads;
+use oxel_server::crew::{Grip, fall, hip};
 use oxel_walker::{Intent, Person, skeleton::Pose};
 
 #[derive(Default)]
@@ -13,16 +13,7 @@ pub(super) struct Crew {
 struct Rider {
     who: Person,
     swimming: bool,
-    grip: Option<f64>,
-    climb: f64,
-}
-
-fn hip(s: &Skiff, i: usize) -> DVec3 {
-    if i == 0 {
-        s.hip()
-    } else {
-        s.passenger(i - 1).expect("spare thwart")
-    }
+    grip: Grip,
 }
 
 impl Rider {
@@ -30,24 +21,8 @@ impl Rider {
         Self {
             who: Person::new(Location::ZERO, 0.),
             swimming: false,
-            grip: None,
-            climb: 0.,
+            grip: Grip::default(),
         }
-    }
-
-    fn fall(&mut self, boat: &Boat, seat: DVec3) {
-        let hull = boat.pose();
-        let out = (hull.turn * DVec3::Y).with_y(0.).normalize_or(DVec3::X);
-        let arm = hull.turn * (seat - hull.centre);
-        // Leave with the speed of the seat, including the roll, clear of the side.
-        let way = hull.velocity + hull.spin.cross(arm);
-        let at = hull
-            .at
-            .translated((arm + out * (1.1 - arm.dot(out)).max(0.)).to_array());
-        self.who.decks.clear();
-        self.who.relocate(at, (-out.x).atan2(-out.z));
-        self.who.shove((self.who.mass() * way).to_array(), 0.);
-        self.swimming = true;
     }
 
     fn swim(&mut self, boat: &mut Boat, i: usize, helm: &Helm, dt: f64) {
@@ -58,52 +33,7 @@ impl Rider {
         } else {
             Intent::default()
         };
-        if !helm.held.has(Key::B) && self.climb == 0. {
-            self.grip = None;
-            return;
-        }
-        let hull = boat.pose();
-        let s = boat.skiff().expect("skiff");
-        let z = hip(s, i).z;
-        let rail = |side| hull.place(s.rail_at(side, z));
-        let gap = |side| DVec3::from(rail(side).relative_to(p.hips()));
-        let side = self.grip.unwrap_or_else(|| {
-            if gap(1.).length_squared() < gap(-1.).length_squared() {
-                1.
-            } else {
-                -1.
-            }
-        });
-        let to = gap(side);
-        let reach = to.xz().length();
-        let level = boat.vessel.heel().abs() < 15.;
-        if self.grip.is_none() {
-            p.intent.go = to.xz().normalize_or_zero().to_array();
-            if reach > 0.58 || to.y.abs() > 1.12 || (i != 0 && !level) {
-                return;
-            }
-            self.grip = Some(side);
-        }
-        p.intent = Intent::default();
-        // Pull swimmer and rail together. Match the moving rail's velocity
-        // and give the hull the other end of the impulse.
-        let arm = DVec3::from(rail(side).relative_to(hull.at));
-        let drift = hull.velocity + hull.spin.cross(arm) - DVec3::from(p.velocity());
-        let out = (hull.turn * DVec3::X).with_y(0.).normalize_or(DVec3::X) * side;
-        let error = to + out * 0.32 - DVec3::Y * 0.68;
-        let push = p.mass() * (drift + 6. * error).clamp_length_max(2.5) * (7. * dt).min(1.);
-        p.shove(push.to_array(), 0.);
-        boat.push(rail(side), -push);
-        if level {
-            self.climb += dt / 1.55;
-            if self.climb >= 1. {
-                self.swimming = false;
-                self.climb = 0.;
-                self.grip = None;
-            }
-        } else {
-            self.climb = 0.;
-        }
+        self.swimming = !self.grip.pull(p, boat, i, helm.held.has(Key::B), dt);
     }
 }
 
@@ -133,7 +63,7 @@ impl Crew {
             passengers: [seat(1), seat(2)],
             swimmer: self.people[0]
                 .as_ref()
-                .filter(|r| r.grip.is_some())
+                .filter(|r| r.grip.side.is_some())
                 .map_or(0., |r| r.who.mass()),
         };
         boat.load_crew(Some(loads)).expect("skiff crew");
@@ -191,13 +121,23 @@ impl Crew {
         for (i, person) in self.people.iter_mut().enumerate() {
             let Some(r) = person else { continue };
             if over && !r.swimming {
-                r.fall(boat, hip(boat.skiff().expect("skiff"), i));
+                r.who.decks.clear();
+                fall(&mut r.who, boat, hip(boat.skiff().expect("skiff"), i));
+                r.swimming = true;
             }
             if r.swimming {
                 r.who.meet(ground, origin, dt);
             }
         }
         self.weigh(boat);
+    }
+
+    pub(super) fn swimmers(&mut self) -> impl Iterator<Item = &mut Person> {
+        self.people
+            .iter_mut()
+            .flatten()
+            .filter(|r| r.swimming)
+            .map(|r| &mut r.who)
     }
 
     pub(super) fn swimmer(&self) -> Option<&Person> {
@@ -219,8 +159,8 @@ impl Crew {
             .enumerate()
             .filter_map(|(i, p)| {
                 let r = p.as_ref()?;
-                Some(if let Some(side) = r.grip {
-                    poses::hang(boat, side, r.who.hips(), r.climb, i.checked_sub(1))
+                Some(if let Some(side) = r.grip.side {
+                    poses::hang(boat, side, r.who.hips(), r.grip.climb, i.checked_sub(1))
                 } else if r.swimming {
                     r.who.shown().pose()
                 } else if i == 0 {
@@ -234,11 +174,97 @@ impl Crew {
     }
 }
 
+/// Keep network articulation separate from local prediction. Both
+/// cameras draw the same thwarts, oars and hands from the host sample.
+pub(super) struct Shared {
+    pub model: Boat,
+    pub bail: Option<f64>,
+    places: [bool; 3],
+    hang: Option<(Location, f64, f64)>,
+}
+
+impl Shared {
+    pub fn new(boat: &Boat) -> Self {
+        Self {
+            model: boat.clone(),
+            bail: None,
+            places: [false; 3],
+            hang: None,
+        }
+    }
+
+    pub fn follow(
+        &mut self,
+        boat: &Boat,
+        crew: oxel_server::Crew,
+        places: [bool; 3],
+        swimmer: Option<Location>,
+    ) {
+        let pose = boat.pose();
+        let shift = pose.at.relative_to(self.model.pose().at);
+        let body = &mut self.model.vessel.body;
+        body.at += glam::DVec3::from(shift);
+        body.turn = pose.turn;
+        body.velocity = pose.velocity;
+        self.model.show_stroke(crew.stroke);
+        self.bail = crew.bail;
+        self.places = places;
+        self.hang = crew
+            .recovery
+            .and_then(|g| Some((swimmer?, g.side?, g.climb)));
+    }
+
+    pub fn poses(&self) -> Vec<Pose> {
+        let b = &self.model;
+        let mut shown = Vec::new();
+        if let Some((hips, side, climb)) = self.hang {
+            shown.push(poses::hang(b, side, hips, climb, None));
+        } else if self.places[0] {
+            shown.push(
+                self.bail
+                    .map_or_else(|| poses::row(b), |p| super::bail::scoop(b, p)),
+            );
+        }
+        for (i, &here) in self.places.iter().enumerate().skip(1) {
+            if here {
+                shown.push(poses::passenger(b, hip(b.skiff().expect("skiff"), i)));
+            }
+        }
+        shown
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::craft::boat::skiff;
     use glam::DQuat;
+
+    #[test]
+    fn each_swimmer_receives_their_own_blow() {
+        use super::super::{Launch, Mover, Push};
+        let mut launch = Launch::with(skiff());
+        let crew = launch.crew.as_mut().unwrap();
+        for i in [0, 2] {
+            let mut rider = Rider::new();
+            rider.swimming = true;
+            rider.who.relocate(Location::new(i as f64, 0., 0.), 0.);
+            crew.people[i] = Some(rider);
+        }
+        let bodies = launch.solid();
+        assert_eq!(bodies.len(), 3);
+        launch.shove(
+            2,
+            Push {
+                six: [8., 0., 0., 0., 0., 0.],
+                ..Default::default()
+            },
+        );
+        let after = launch.solid();
+        assert_eq!(after[0].0.twist, bodies[0].0.twist);
+        assert_eq!(after[1].0.twist, bodies[1].0.twist);
+        assert_eq!(after[2].0.twist[0], 0.1);
+    }
 
     #[test]
     fn a_swimmer_must_reach_the_rail_before_the_boat_turns() {
@@ -258,7 +284,7 @@ mod tests {
         assert_eq!(boat.body().mass, 118.);
         let swimmer = crew.swimmer().unwrap();
         assert!(swimmer.intent.go[0] < -0.9);
-        assert!(crew.people[0].as_ref().unwrap().grip.is_none());
+        assert!(crew.people[0].as_ref().unwrap().grip.side.is_none());
         let mut free = boat.clone();
         free.crew(Orders::default());
         for b in [&mut boat, &mut free] {
@@ -273,8 +299,8 @@ mod tests {
         let mut crew = Crew::default();
         let mut passenger = Rider::new();
         passenger.swimming = true;
-        passenger.grip = Some(1.);
-        passenger.climb = 0.99;
+        passenger.grip.side = Some(1.);
+        passenger.grip.climb = 0.99;
         crew.people[1] = Some(passenger);
         crew.steer(&mut boat, None, 1. / 60.);
         assert!(!crew.people[1].as_ref().unwrap().swimming);

@@ -53,6 +53,8 @@ fleet!(Pickup:pickup, Motorcycle:motorcycle, Buggy:buggy, Sixwheeler:sixwheeler,
 pub enum Action {
     Grab,
     Cut,
+    Enter,
+    Exit,
 }
 
 use crate::{Cell, Window};
@@ -127,6 +129,8 @@ pub struct GuestRow {
     pub driver: Option<u8>,
     pub length: f64,
     pub trim: Option<Trim>,
+    pub aboard: Option<crate::Aboard>,
+    pub crew: Option<crate::Crew>,
     pub finish: Option<Finish>,
     #[serde(with = "picture")]
     pub pose: Pose,

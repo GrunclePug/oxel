@@ -1,0 +1,10 @@
+[
+  {"tick":1,"yaw":0,"brake":false,"throttle":1},
+  {"tick":165,"throttle":0},
+  {"tick":180,"press":["E"]},
+  {"tick":200,"watch":{"beside":[-4.2,2.1,-2.8]}},
+  {"tick":210,"keys":["I","U"]},
+  {"tick":254,"keys":[]},
+  {"tick":310,"press":["E"]},
+  {"tick":340,"watch":{"beside":[3.5,2.1,-4.5]}}
+]

@@ -58,16 +58,21 @@ pub(super) fn row(boat: &Boat) -> Pose {
 
 fn riding(s: &Skiff, hip: DVec3) -> Seat {
     // Towards the bow the floor rises with the chine.
-    let step = 0.54_f64.min(s.lines().length - hip.z - 0.12);
+    let rise = ((hip.y - 0.48) / (s.floor() + 0.9 - 0.48)).clamp(0., 1.);
+    let step = (0.54 - 0.39 * rise).min(s.lines().length - hip.z - 0.12);
     let floor = s
         .floor()
         .max(s.lines().section(hip.z + step).side[1][1] + 0.015);
     Seat {
         hips: DVec3::ZERO,
         leans: [0.1, 0.],
-        hands: SIDES.map(|left| dvec3(left * 0.22, 0.21, 0.31)),
+        hands: SIDES.map(|left| dvec3(left * (0.22 + 0.36 * rise), 0.21 - 0.12 * rise, 0.31)),
         palms: [DVec3::NEG_Y; 2],
-        feet: SIDES.map(|left| dvec3(left * 0.14, floor - hip.y, step)),
+        feet: SIDES.map(|left| {
+            let half = (s.lines().section(hip.z + step).side[1][0] - 0.07).max(0.);
+            let x = (hip.x + left * 0.14).clamp(-half, half);
+            dvec3(x - hip.x, floor - hip.y, step)
+        }),
         toes: [0.; 2],
         gaze: DVec3::Z,
     }

@@ -152,6 +152,9 @@ pub trait Craft: Send {
     fn follow(&mut self, _pose: &oxel_server::Pose, _age: f64, _amount: f64) -> f64 {
         0.
     }
+    /// Apply the motion of the people whose seats the host assigned.
+    fn aboard(&mut self, _crew: oxel_server::Crew, _places: [bool; 3], _swimmer: Option<Location>) {
+    }
     /// A craft that carries the walker can take them along and bring them back.
     fn walker(&mut self) -> Option<&mut oxel_walker::Person> {
         None

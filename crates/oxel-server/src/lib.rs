@@ -11,6 +11,8 @@ mod protocol;
 pub use protocol::*;
 pub use restart::world::{Scene, local, serve};
 mod client;
+pub mod crew;
+pub use crew::{Aboard, Crew};
 mod contacts;
 mod dig;
 mod eight;

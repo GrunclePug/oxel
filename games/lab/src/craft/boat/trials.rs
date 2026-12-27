@@ -126,7 +126,8 @@ fn stand_at_the_rail_ship_water_capsize_and_right() -> std::io::Result<()> {
     drive(&mut craft, 75, &[Key::I]);
     assert!(craft.with.boat.gauges().heel.abs() < 1.);
     let mut most: f64 = 0.;
-    for _ in 0..260 {
+    // The flooded hull can pause on its side before rolling over.
+    for _ in 0..480 {
         drive(&mut craft, 1, &[Key::I, Key::U]);
         let b = &craft.with.boat;
         if most <= 0.01 && b.gauges().aboard > 0.01 {
@@ -146,6 +147,9 @@ fn stand_at_the_rail_ship_water_capsize_and_right() -> std::io::Result<()> {
             assert!(encode_vessel(&resumed.vessel)? == encode_vessel(&live.vessel)?);
         }
         most = most.max(b.gauges().aboard);
+        if b.gauges().heel.abs() > 140. {
+            break;
+        }
     }
     assert!(most > 0.01, "{most} m³");
     assert!(craft.with.boat.gauges().heel.abs() > 140.);
@@ -157,7 +161,15 @@ fn stand_at_the_rail_ship_water_capsize_and_right() -> std::io::Result<()> {
         crew.poses(&craft.with.boat)[0],
         poses::row(&craft.with.boat)
     );
-    drive(&mut craft, 210, &[Key::B]);
+    // Time the bucket once the swimmer has reached the rail and climbed in.
+    for _ in 0..900 {
+        drive(&mut craft, 1, &[Key::B]);
+        if craft.crew.as_ref().unwrap().bailing.is_some() {
+            break;
+        }
+    }
+    assert!(craft.crew.as_ref().unwrap().bailing.is_some());
+    drive(&mut craft, 60, &[Key::B]);
     let retained = craft.with.boat.gauges().aboard;
     assert!(retained > 0.01, "{retained}");
     let crew = craft.crew.as_ref().unwrap();
@@ -212,4 +224,73 @@ fn the_walker_brings_their_weight_in_and_takes_it_back_out() {
     assert_eq!(person.build.mass, 95.);
     craft.steer(None, DT);
     assert_eq!(craft.with.boat.body().mass, 118.);
+}
+
+#[test]
+fn both_views_agree_on_the_passenger_and_the_rowers_hands() {
+    let mut host = skiff();
+    host.load_crew(Some(oxel_boat::skiff::Loads {
+        rower: 77.,
+        passengers: [92., 0.],
+        swimmer: 0.,
+    }))
+    .unwrap();
+    host.crew(Orders {
+        row: [true; 2],
+        ..Default::default()
+    });
+    host.passengers([
+        Orders {
+            stand: true,
+            side: 0.4,
+            ..Default::default()
+        },
+        Orders::default(),
+    ]);
+    let mut views = [launch(), launch()];
+    // Deliberately give the driver's predictor a different local stroke.
+    drive(&mut views[0], 15, &[Key::J]);
+    let mut water = Lake {
+        bank: f64::INFINITY,
+    };
+    for _ in 0..38 {
+        host.meet(&mut water, Location::ZERO, DT);
+    }
+    let hull = host.pose();
+    let crew = oxel_server::Crew {
+        stroke: host.stroke().unwrap(),
+        bail: None,
+        recovery: None,
+    };
+    let sample = oxel_server::Pose {
+        at: hull.at,
+        turn: hull.turn.to_array(),
+        velocity: hull.velocity.to_array(),
+        hubs: vec![],
+        asleep: false,
+    };
+    for view in &mut views {
+        view.follow(&sample, 0., 1.);
+        view.aboard(crew, [true, true, false], None);
+    }
+    let [driver, other] = views.map(|v| v.shared.unwrap().poses());
+    assert_eq!(driver.len(), 2);
+    let reference = [
+        poses::row(&host),
+        poses::passenger(&host, host.skiff().unwrap().passenger(0).unwrap()),
+    ];
+    for ((a, b), expected) in driver.iter().zip(&other).zip(reference) {
+        for p in [a, b] {
+            assert!(DVec3::from(p.place.relative_to(expected.place)).length() < 1e-8);
+            for (joint, target) in p.joints.iter().zip(expected.joints) {
+                assert!(DVec3::from(joint.at).distance(DVec3::from(target.at)) < 1e-8);
+                assert!(
+                    DQuat::from_array(joint.turn)
+                        .angle_between(DQuat::from_array(target.turn))
+                        .abs()
+                        < 1e-6
+                );
+            }
+        }
+    }
 }

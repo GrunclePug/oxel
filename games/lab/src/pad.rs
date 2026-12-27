@@ -79,7 +79,10 @@ const FOOT: Layout = Layout {
         (Button::West, K(Key::B)),
         (Button::RightTrigger, K(Key::ShiftLeft)),
         (Button::LeftTrigger, K(Key::F)),
+        (Button::LeftTrigger2, K(Key::I)),
         (Button::RightTrigger2, K(Key::T)),
+        (Button::DPadLeft, K(Key::U)),
+        (Button::DPadRight, K(Key::O)),
     ],
 };
 const BENCH: Layout = Layout {

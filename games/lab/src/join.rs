@@ -162,6 +162,27 @@ impl Game {
 
     pub fn select(&mut self, card: &Card, own: &Shown) {
         if let Ok(kind) = menu::craft(card.key, self.input.map) {
+            if self.target.aboard.is_some() {
+                self.input.action = Some(Action::Exit);
+                return;
+            }
+            if self.target.kind == Kind::Person && kind == Kind::Skiff {
+                let mine = self
+                    .latest
+                    .iter()
+                    .filter(|r| r.kind == Kind::Skiff)
+                    .min_by(|a, b| {
+                        let distance = |r: &GuestRow| {
+                            DVec3::from(r.pose.at.relative_to(self.target.pose.at)).length_squared()
+                        };
+                        distance(a).total_cmp(&distance(b))
+                    })
+                    .is_some_and(|r| r.owner == self.input.seat && r.driver.is_none());
+                if !mine {
+                    self.input.action = Some(Action::Enter);
+                    return;
+                }
+            }
             self.input.craft = Some(kind);
             if own.coats.is_some() && own.card.key == self.target.kind.key() {
                 self.input.finish = Some((self.target.kind, crate::craft::coats::finish(own)));
@@ -230,6 +251,7 @@ impl Game {
             "tick":self.tick,"seat":self.input.seat,"correction_m":self.correction,
             "digs":self.dug,"cells":self.ground.known.len(),"kind":self.target.kind.key(),
             "own":self.target.pose.at.relative_to(Location::ZERO),
+            "aboard":self.latest.iter().filter_map(|g| Some((g.id,g.aboard?.boat,g.aboard?.place))).collect::<Vec<_>>(),
             "guests":self.latest.iter().map(|g|(g.id,g.kind.key(),g.driver.map_or(-1,i16::from),g.length)).collect::<Vec<_>>(),
         });
         if let Some(other) = self
@@ -276,15 +298,21 @@ impl Game {
             },
             ..Default::default()
         });
-        let action = if h.tapped.has(Key::F) {
+        let action = if self.input.action.is_some() {
+            self.input.action.take()
+        } else if h.tapped.has(Key::F) {
             Some(Action::Grab)
         } else if h.tapped.has(Key::T) {
             Some(Action::Cut)
         } else {
             None
         };
+        let mut drive = h.controls;
+        if self.target.crew.is_some_and(|c| c.recovery.is_none()) && h.lean != 0. {
+            drive.steer = 0.;
+        }
         let sample = Input {
-            drive: h.controls.into(),
+            drive: drive.into(),
             look: h.look,
             run: h.held.has(Key::ShiftLeft),
             crouch: h.held.has(Key::Q),
@@ -292,7 +320,11 @@ impl Game {
             crew: oxel_boat::skiff::Orders {
                 row: [h.held.has(Key::J), h.held.has(Key::K)],
                 stand: h.held.has(Key::I),
-                side: f64::from(h.held.has(Key::U)) - f64::from(h.held.has(Key::O)),
+                side: if h.held.has(Key::U) || h.held.has(Key::O) {
+                    f64::from(h.held.has(Key::U)) - f64::from(h.held.has(Key::O))
+                } else {
+                    h.lean
+                },
                 right: h.held.has(Key::B),
             },
             action,
@@ -363,10 +395,17 @@ impl Game {
 
     fn correct(&mut self, world: &mut Domain, craft: &mut dyn Craft, age: f64, amount: f64) {
         let p = &self.target.pose;
+        let (age, amount) = if self.target.aboard.is_some() || self.target.crew.is_some() {
+            (0., 1.)
+        } else {
+            (age, amount)
+        };
         self.correction = if self.target.kind == Kind::Pickup {
             correct(world, p, age, amount)
         } else {
-            craft.follow(p, age, amount)
+            let distance = craft.follow(p, age, amount);
+            seats(craft, &self.target, &self.latest);
+            distance
         };
     }
 
@@ -385,13 +424,23 @@ impl Game {
             (at, world.pose().position)
         });
         for row in &self.latest {
-            if row.id == self.target.id || (row.kind == Kind::Person && row.driver.is_none()) {
+            let swimming = row.kind == Kind::Person
+                && self.latest.iter().any(|b| {
+                    b.driver == row.owner
+                        && b.crew
+                            .and_then(|c| c.recovery)
+                            .is_some_and(|g| g.side.is_none())
+                });
+            if row.id == self.target.id
+                || row.aboard.is_some()
+                || (row.kind == Kind::Person && row.driver.is_none() && !swimming)
+            {
                 continue;
             }
             let mut pose = self
                 .previous
                 .iter()
-                .find(|p| p.id == row.id)
+                .find(|p| p.id == row.id && row.crew.is_none() && p.aboard.is_none())
                 .map_or_else(|| row.pose.clone(), |p| between(&p.pose, &row.pose, t));
             if let Some((at, local)) = reference
                 && row.trim.is_some()
@@ -401,10 +450,24 @@ impl Game {
             if row.kind != Kind::Wood && row.driver.is_some() {
                 picture.leader.get_or_insert(pose.at);
             }
-            if row.driver.is_none()
+            let skiff = self.target.kind == Kind::Person
+                && row.kind == Kind::Skiff
+                && self.target.aboard.map_or_else(
+                    || {
+                        self.latest
+                            .iter()
+                            .filter(|g| g.aboard.is_some_and(|a| a.boat == row.id && a.place > 0))
+                            .count()
+                            < 2
+                    },
+                    |a| a.boat == row.id,
+                );
+            let parked = row.driver.is_none()
                 && row.owner == self.input.seat
                 && row.kind != Kind::Person
-                && DVec3::from(pose.velocity).length() <= crate::craft::STEP_OUT
+                && self.target.aboard.is_none()
+                && DVec3::from(pose.velocity).length() <= crate::craft::STEP_OUT;
+            if (parked || skiff)
                 && let Some(card) = Card::find(row.kind.key())
             {
                 picture.parked.push((card, pose.at));
@@ -436,7 +499,18 @@ impl Game {
                         continue;
                     };
                     let craft = self.models.entry(row.id).or_insert_with(|| (card.build)());
-                    let mut shown = guest(craft.as_mut(), world, &pose, row.driver.is_some());
+                    let mut shown = if row.crew.is_some() {
+                        craft.follow(&pose, 0., 1.);
+                        seats(craft.as_mut(), row, &self.latest);
+                        craft.show(world)
+                    } else {
+                        guest(
+                            craft.as_mut(),
+                            world,
+                            &pose,
+                            row.driver.is_some() || swimming,
+                        )
+                    };
                     shown.placed = placed(row.id);
                     picture.guests.push(shown);
                 }
@@ -465,6 +539,24 @@ impl Drop for Game {
             });
         }
     }
+}
+
+fn seats(craft: &mut dyn Craft, hull: &GuestRow, rows: &[GuestRow]) {
+    let Some(crew) = hull.crew else { return };
+    let mut places = [false; 3];
+    let mut swimmer = None;
+    for row in rows {
+        if let Some(a) = row.aboard
+            && a.boat == hull.id
+            && let Some(taken) = places.get_mut(usize::from(a.place))
+        {
+            *taken = true;
+        }
+        if row.kind == Kind::Person && row.owner == hull.driver && crew.recovery.is_some() {
+            swimmer = Some(row.pose.at.translated([0., 0.95, 0.]));
+        }
+    }
+    craft.aboard(crew, places, swimmer);
 }
 
 fn guest(craft: &mut dyn Craft, world: &Domain, pose: &Pickup, manned: bool) -> Shown {

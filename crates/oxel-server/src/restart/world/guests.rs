@@ -1,5 +1,7 @@
 //! A row keeps its number across parking, changing craft and reconnecting.
 //! Solver slots and connections only mean something in the current process.
+mod boarding;
+mod bumps;
 #[cfg(test)]
 mod distance;
 pub mod impact;
@@ -13,7 +15,7 @@ use glam::DQuat;
 use oxel_boat::Boat;
 use oxel_bodies::{
     Bodies,
-    bumps::{Bumps, Met, Mover},
+    bumps::{Bumps, Mover},
 };
 use oxel_ground::systems::{Push, Span, Time, state};
 use oxel_vehicle::traffic::Traffic;
@@ -31,7 +33,9 @@ struct Entry {
     tag: Tag,
     driver: Option<u8>,
     actor: Actor,
+    shapes: bumps::Shapes,
     aboard: Option<passenger::Place>,
+    motion: boarding::Motion,
     finish: Option<crate::Finish>,
     asleep: bool,
 }
@@ -89,7 +93,6 @@ impl Actor {
         match self {
             Self::Rig(v) => v.drive(seat.into(), c)?,
             Self::Boat(b) => {
-                b.crew(input.crew);
                 b.controls.throttle = if c.brake {
                     let speed = b.gauges().speed;
                     if speed.abs() > 0.4 {
@@ -131,6 +134,8 @@ pub(super) struct Roster {
     entries: Vec<Entry>,
     bodies: Bodies,
     collisions: Bumps<usize>,
+    decks: Vec<oxel_walker::Deck>,
+    fixtures: Vec<oxel_ground::systems::Slot>,
     dirty: bool,
     traffic: Traffic,
 }
@@ -142,6 +147,8 @@ impl Roster {
             entries: vec![],
             bodies: Bodies::join(world),
             collisions: Bumps::default(),
+            decks: vec![],
+            fixtures: vec![],
             dirty: true,
             traffic: Traffic::default(),
         }
@@ -152,8 +159,10 @@ impl Roster {
         self.entries.push(Entry {
             tag,
             driver: None,
-            aboard: None,
             finish: None,
+            shapes: bumps::Shapes::default(),
+            aboard: None,
+            motion: Default::default(),
             actor,
             asleep: false,
         });
@@ -183,6 +192,17 @@ impl Roster {
                 ]);
             }
         }
+        // Start by the last section of the Lake jetty. Other skiffs
+        // keep clear on alternate sides and farther down the lake.
+        if let Some(end) = self.decks.last() {
+            if kind == Kind::Skiff {
+                at = end
+                    .at
+                    .translated([-x.signum() * 3.15, 0., 1.85 + line * 7.]);
+            } else if kind == Kind::Person {
+                at = end.at.translated([x.signum() * 0.4, 0., -4.5 - line * 1.1]);
+            }
+        }
         let surface = world.sample(at);
         at.local[1] = surface.height;
         let actor = match kind {
@@ -199,8 +219,16 @@ impl Roster {
                 }))
             }
             Kind::Person => {
+                if let Some(y) = self
+                    .decks
+                    .iter()
+                    .find_map(|deck| deck.top([0., 10., 0.], at, 0.))
+                {
+                    at = at.translated([0., y.0, 0.]);
+                }
                 let mut p = Person::new(at, 0.);
                 p.prints = first(id);
+                p.decks.clone_from(&self.decks);
                 Actor::Feet(Box::new(p))
             }
             _ => {
@@ -221,6 +249,9 @@ impl Roster {
             actor,
         );
 
+        if kind == Kind::Skiff && !self.decks.is_empty() {
+            self.place_wood(world, at.translated([0., 0., 4.]));
+        }
         Ok(id)
     }
 
@@ -231,8 +262,12 @@ impl Roster {
     pub fn release(&mut self, seat: u8, world: &mut Domain) {
         if let Some(i) = self.current(seat) {
             self.drop_wood(seat, world, false);
+            if let Some(person) = self.person(seat) {
+                self.entries[person].motion = Default::default();
+            }
             let e = &mut self.entries[i];
             e.driver = None;
+            e.motion = Default::default();
             e.actor.brake();
             if let Actor::Rig(v) = &mut e.actor {
                 v.abandon();
@@ -244,6 +279,12 @@ impl Roster {
     pub fn brake(&mut self, seat: u8) {
         if let Some(i) = self.current(seat) {
             self.entries[i].actor.brake();
+            self.entries[i].motion.orders = Default::default();
+            if let Some(person) = self.person(seat)
+                && self.entries[person].motion.recovery.is_some()
+            {
+                self.entries[person].actor.brake();
+            }
         }
     }
 
@@ -263,10 +304,33 @@ impl Roster {
             None => self.spawn(world, seat, kind)?,
         };
         if previous != Some(id) {
+            let from_skiff = previous.is_some_and(|i| self.entries[i].tag.kind == Kind::Skiff);
+            if let Some(person) = self.person(seat)
+                && self.entries[person]
+                    .aboard
+                    .is_none_or(|(boat, _)| boat != id)
+                && (previous.is_some()
+                    || kind != Kind::Person
+                    || self.entries[person]
+                        .aboard
+                        .is_some_and(|(_, place)| place == 0))
+            {
+                self.disembark(person, false);
+                self.entries[person].motion = Default::default();
+            }
+            if kind == Kind::Skiff {
+                let person = match self.person(seat) {
+                    Some(i) => i,
+                    None => self.spawn(world, seat, Kind::Person)?,
+                };
+                self.entries[person].aboard = Some((id, 0));
+                self.dirty = true;
+            }
             // A passenger's inactive pedestrian row is parked off the
             // solver. On dismount reuse the row beside the current vehicle.
             if kind == Kind::Person
                 && self.entries[id].aboard.is_none()
+                && !from_skiff
                 && let Some(was) = previous
             {
                 let origin = self.entries[was].actor.pose(&self.bodies, world);
@@ -280,7 +344,7 @@ impl Roster {
                     person.relocate(at, 0.);
                 }
             }
-            if kind == Kind::Person && id == new_id {
+            if kind == Kind::Person && id == new_id && self.decks.is_empty() {
                 let feet = self.entries[id].actor.pose(&self.bodies, world).at;
                 self.place_wood(world, feet);
             }
@@ -302,15 +366,31 @@ impl Roster {
                 self.entries[old].finish = Some(f);
             }
         }
-        let e = &mut self.entries[id];
-        e.actor.steer(seat, input)?;
-        let at = e.actor.guest().context("prop cannot drive")?.at();
         if kind == Kind::Person
             && let Some(action) = input.action
         {
-            self.handle(world, seat, at, action);
+            match action {
+                crate::Action::Enter => self.embark(world, id, seat),
+                crate::Action::Exit => self.disembark(id, false),
+                _ if self.entries[id].aboard.is_none() => {
+                    let at = self.location(id, world).at;
+                    self.handle(world, seat, at, action);
+                }
+                _ => {}
+            }
         }
-        Ok(at)
+        if kind == Kind::Skiff
+            && let Some(i) = self.person(seat)
+            && self.entries[i].motion.recovery.is_some()
+        {
+            self.entries[i].actor.steer(seat, input)?;
+        }
+        let e = &mut self.entries[id];
+        e.motion.orders = input.crew;
+        if e.aboard.is_none() {
+            e.actor.steer(seat, input)?;
+        }
+        Ok(self.location(id, world).at)
     }
 
     pub fn attach(&mut self, world: &mut Domain) {
@@ -320,13 +400,11 @@ impl Roster {
     fn register(&mut self, world: &mut Domain) {
         self.collisions.meet(
             world,
-            self.entries.iter_mut().enumerate().filter_map(|(id, e)| {
-                if let Actor::Rig(v) = &mut e.actor {
-                    Some((id, v.as_mut() as &mut (dyn Mover + Send)))
-                } else {
-                    None
-                }
-            }),
+            self.entries
+                .iter_mut()
+                .enumerate()
+                .filter(|(_, e)| e.present())
+                .map(|(id, e)| (id, e as &mut (dyn Mover + Send))),
         );
     }
 
@@ -339,7 +417,11 @@ impl Roster {
             if entry.driver.is_none() {
                 continue;
             }
-            players[n] = match &entry.actor {
+            // The walker itself stays parked at the jetty until dismount.
+            let actor = entry
+                .aboard
+                .map_or(&entry.actor, |(boat, _)| &self.entries[boat].actor);
+            players[n] = match actor {
                 Actor::Rig(r) => (r.at(), r.body.velocity),
                 Actor::Feet(p) => (p.at(), p.velocity()),
                 Actor::Boat(b) => {
@@ -362,34 +444,21 @@ impl Roster {
         players[..n].first().map(|&(at, _)| at)
     }
 
-    pub fn step(&mut self, world: &mut Domain) {
-        let focus = self.plan();
-        self.register(world);
-        // Keep registration, contact and road order identical even
-        // when somebody gets out and switches to a different vehicle.
-        enum Active<'a> {
-            Road(Met<'a>),
-            Other(&'a mut (dyn Guest + Send)),
+    pub fn install(&mut self, world: &mut Domain, scene: Scene) {
+        let ports = world.ports();
+        let graph = world.graph_mut();
+        for (deck, pieces) in (scene.fittings)() {
+            let slot = graph
+                .edit(&ports.bodies)
+                .enter(vec![oxel_ground::systems::Body {
+                    at: deck.at,
+                    turn: deck.turn,
+                    ..Default::default()
+                }]);
+            graph.edit(&ports.pieces).set(slot, pieces);
+            self.fixtures.push(slot);
+            self.decks.push(deck);
         }
-        let mut active: Vec<_> = self
-            .entries
-            .iter_mut()
-            .enumerate()
-            .filter_map(|(id, e)| match &mut e.actor {
-                Actor::Rig(v) => Some(Active::Road(self.collisions.guest(id, v.as_mut()))),
-                Actor::Boat(v) => Some(Active::Other(v.as_mut())),
-                Actor::Feet(v) if e.driver.is_some() => Some(Active::Other(v.as_mut())),
-                Actor::Feet(_) | Actor::Wood(_) => None,
-            })
-            .collect();
-        let mut guests: Vec<&mut (dyn Guest + Send)> = active
-            .iter_mut()
-            .map(|entry| match entry {
-                Active::Road(rig) => rig as &mut (dyn Guest + Send),
-                Active::Other(guest) => &mut **guest,
-            })
-            .collect();
-        world.step_among(DT, Default::default(), focus, &mut guests);
     }
 
     fn moving(&mut self) -> impl Iterator<Item = &mut Rig> {
@@ -416,7 +485,7 @@ impl Roster {
         let i = self
             .current(seat)
             .or_else(|| self.entries.iter().position(|e| e.tag.owner == Some(seat)))?;
-        Some(self.entries[i].actor.pose(&self.bodies, world).at)
+        Some(self.location(i, world).at)
     }
     pub fn view(&self, world: &Domain) -> Vec<GuestRow> {
         self.entries
@@ -440,7 +509,9 @@ impl Roster {
                         _ => None,
                     },
                     finish: e.finish,
-                    pose: e.actor.pose(&self.bodies, world),
+                    aboard: self.occupied(e),
+                    crew: self.crew(e),
+                    pose: self.location(id, world),
                 }
             })
             .collect()
@@ -546,7 +617,8 @@ impl Roster {
             let mut aboard = None;
             let mut actor = match tag.kind {
                 Kind::Person => {
-                    let (p, place) = passenger::decode(&read(db, head, PERSON, i)?)?;
+                    let (mut p, place) = passenger::decode(&read(db, head, PERSON, i)?)?;
+                    p.decks.clone_from(&self.decks);
                     aboard = place;
                     ensure!(p.prints == first(i), "wrong footprint identity");
                     Actor::Feet(Box::new(p))

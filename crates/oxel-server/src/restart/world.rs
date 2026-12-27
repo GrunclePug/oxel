@@ -42,11 +42,14 @@ fn mud(x: f64, z: f64) -> Location {
 pub struct Scene {
     pub map: Map,
     pub create: fn() -> Domain,
+    /// Fixed obstacles of the map and the tops a walker can stand on.
+    pub fittings: fn() -> Vec<(oxel_walker::Deck, oxel_ground::systems::pieces::Pieces)>,
 }
 impl Scene {
     pub const GROUNDS: Self = Self {
         map: Map::Grounds,
         create: || Domain::new_empty(Grounds),
+        fittings: Vec::new,
     };
 }
 
@@ -70,6 +73,7 @@ impl Game {
         let head = db.head()?;
         let saves = Saves::new(db.clone())?;
         let mut guests = Roster::new(scene.map, &mut domain);
+        guests.install(&mut domain, scene);
         let land = Pictures::open(&db, head)?;
         let (tick, cadence, dug) = if head.version == 0 {
             (0, Cadence::new(period)?, [0; SEATS])
