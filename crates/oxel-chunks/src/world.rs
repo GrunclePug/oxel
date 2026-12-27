@@ -1,7 +1,8 @@
 //! Durable snapshots for the world authority and partial local caches.
 //! Every call here belongs on a worker. All readers use a single read transaction.
 use crate::{
-    Address, Band, Commit, Digest, Edit, Object, Quantity, Record, Supply, Version, base, digest,
+    Address, Band, BandChange, Commit, Digest, Edit, Object, Quantity, Record, Supply, Version,
+    base, digest,
     object::{chart, invalid},
     tree::{self, Objects},
 };
@@ -347,7 +348,7 @@ impl WorldStore {
         &self,
         old: Digest,
         new: Digest,
-        visit: impl FnMut(Address) -> io::Result<()>,
+        mut visit: impl FnMut(Address) -> io::Result<()>,
     ) -> io::Result<()> {
         let tx = self.db.begin_read().map_err(io::Error::other)?;
         let table = tx.open_table(OBJECTS).map_err(io::Error::other)?;
@@ -355,7 +356,51 @@ impl WorldStore {
             |id| load(&table, id),
             &self.root(&table, old)?,
             &self.root(&table, new)?,
-            visit,
+            None,
+            |address, _, _| visit(address),
+        )
+    }
+
+    /// Visit net band changes in an inclusive box on one chart and level.
+    /// Skips equal subtrees, prunes disjoint octants and never fetches values.
+    /// Order is octree traversal, then quantity and coarsest step first.
+    /// Pin both roots until the recipient has fetched any missing objects.
+    pub fn changes(
+        &self,
+        old: Digest,
+        new: Digest,
+        low: Address,
+        high: Address,
+        mut visit: impl FnMut(BandChange) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let bounds = tree::Bounds::new(low, high)?;
+        let tx = self.db.begin_read().map_err(io::Error::other)?;
+        let table = tx.open_table(OBJECTS).map_err(io::Error::other)?;
+        tree::difference(
+            |id| load(&table, id),
+            &self.root(&table, old)?,
+            &self.root(&table, new)?,
+            Some(bounds),
+            |address, before, after| {
+                for band in before
+                    .keys()
+                    .chain(after.keys())
+                    .copied()
+                    .collect::<BTreeSet<_>>()
+                {
+                    let before = before.get(&band).copied();
+                    let after = after.get(&band).copied();
+                    if before != after {
+                        visit(BandChange {
+                            address,
+                            band,
+                            before,
+                            after,
+                        })?;
+                    }
+                }
+                Ok(())
+            },
         )
     }
     /// Compute the new root without holding a writer lock. The changes list
@@ -745,10 +790,7 @@ impl WorldStore {
             .copied()
             .into_iter()
             .collect::<Vec<_>>();
-        let lo: [i128; 3] =
-            std::array::from_fn(|k| origin.ijh()[k].saturating_sub(radius[k].into()));
-        let hi: [i128; 3] =
-            std::array::from_fn(|k| origin.ijh()[k].saturating_add(radius[k].into()));
+        let bounds = tree::Bounds::around(origin, radius);
         while let Some(id) = todo.pop() {
             match load(&table, id)? {
                 Object::Node {
@@ -757,16 +799,13 @@ impl WorldStore {
                     children,
                 } => {
                     for (octant, child) in children {
-                        if (0..3).all(|k| {
-                            let p = prefix[k] | (i128::from((octant >> k) & 1) << bit);
-                            p <= hi[k] && (p | ((1u128 << bit) - 1) as i128) >= lo[k]
-                        }) {
+                        if bounds.intersects(prefix, bit, octant) {
                             todo.push(child);
                         }
                     }
                 }
                 Object::Cube { address, bands } if chart(address) == chart(origin) => {
-                    if (0..3).all(|k| (lo[k]..=hi[k]).contains(&address.ijh()[k]))
+                    if bounds.contains(address.ijh())
                         && let Some((_, id)) = bands
                             .iter()
                             .find(|(b, _)| b.quantity == quantity && b.step == 32)
