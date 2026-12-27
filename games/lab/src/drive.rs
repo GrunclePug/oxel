@@ -429,12 +429,7 @@ impl Desk {
             visibility: Default::default(),
             ticks: opts.ticks,
             ran: opts.ticks.unwrap_or(1. / STEP),
-            // The lab's ray switch includes a bounce. Other renderers can
-            // use ray shadows alone, including styles that shade their own sky.
-            picture: Tuned::new(Picture {
-                bounce: 1,
-                ..Picture::default()
-            }),
+            picture: Tuned::new(Self::picture_for(opts.map)),
             comfort: Tuned::default(),
             turns: vec![],
             tuning: false,
@@ -520,9 +515,21 @@ impl Desk {
             ..self.map.wind
         }
     }
-    /// Another map has another weather, but for what the player has turned.
+    /// Picture defaults for a map, setting the water body's measured optical class.
+    fn picture_for(map: &Map) -> Picture {
+        // The lab's ray switch includes a bounce. Other renderers can
+        // use ray shadows alone, including styles that shade their own sky.
+        let mut picture = Picture {
+            bounce: 1,
+            ..Picture::default()
+        };
+        picture.water.kind = map.water;
+        picture
+    }
+    /// Another map has another weather and water kind, but for what the player has turned.
     pub fn move_to(&mut self, map: &Map) {
         anew(&mut self.weather, Weather::of(map));
+        anew(&mut self.picture, Self::picture_for(map));
     }
     /// Another experiment may begin slowed down, but for whoever has chosen a speed.
     pub fn settle(&mut self, site: &Site) {

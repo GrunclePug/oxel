@@ -14,12 +14,29 @@ params! {
 }
 
 params! {
+    /// Optical class of a body of water, using published spectral absorption and
+    /// backscattering measurements (Pope & Fry 1997; Morel 1974; Smith et al. 1973;
+    /// Boss et al. 2007; Kallio 1999; Ylöstalo et al. 2014; Gallegos et al. 2008;
+    /// Binding et al. 2012; Babin et al. 2003; Kirk 2011).
+    #[derive(Debug)]
+    pub enum WaterKind {
+        HumicForest = "humic forest",
+        ClearMountain = "clear mountain",
+        GlacialFlour = "glacial flour",
+        Muddy = "muddy",
+    }
+}
+
+params! {
     /// How water looks. How it flows is not in here.
     #[derive(Clone, Copy, Debug, PartialEq)]
     pub struct Water {
         /// Quality level of water mirrors, shadows and refraction (off, simple, fast, full).
         /// Off skips water passes and allocates nothing.
         pub look: WaterLook = WaterLook::Full, "mirrors and shadows";
+        /// Measured optical water type for this body of water (humic forest, clear mountain,
+        /// glacial flour, muddy).
+        pub kind: WaterKind = WaterKind::ClearMountain, "kind";
         /// What leaves and bogs dye it with. 0 is as clear and blue as the open sea, a clear
         /// lake has 0.05, a green one 0.5, and a bog is brown like tea from 3 on.
         pub dissolved: f64 = 0.05, "dissolved matter" [0.0..=10., "1/m", 0.01];

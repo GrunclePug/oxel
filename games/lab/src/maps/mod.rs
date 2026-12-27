@@ -18,7 +18,7 @@ use anyhow::{Result, bail};
 use egui::Color32;
 use oxel_divide::{Scenario, open};
 use oxel_ground::{CELL, Column, Domain, Geology, Location, Wind};
-use oxel_ground_render::{Mark, Sun};
+use oxel_ground_render::{Mark, Sun, WaterKind};
 use oxel_planet::places::{PLACES, Place, planet};
 use oxel_plants::woods::Plan;
 pub use oxel_props as things;
@@ -35,6 +35,8 @@ pub struct Map {
     pub wind: Wind,
     /// Where on Earth the weather passes that a player may ask for.
     pub climate: Climate,
+    /// Optical body-of-water class for lakes, rivers, and coasts on this map.
+    pub water: WaterKind,
     /// The pickup's paint, linear.
     pub paint: [f32; 3],
     /// Of the emblem in the panel.
@@ -349,6 +351,7 @@ pub static MAPS: LazyLock<Vec<Map>> = LazyLock::new(|| {
             temperature: -2.,
             wind: wind(4., 1.9, 0.01),
             climate: climate([39.6, -105.9, 2600.], 25.),
+            water: WaterKind::Muddy,
             paint: [0.52, 0.075, 0.03],
             colour: Color32::from_rgb(139, 224, 193),
             build: |site, seed| match site.scenario {
@@ -375,6 +378,7 @@ pub static MAPS: LazyLock<Vec<Map>> = LazyLock::new(|| {
             temperature: LAKE_AIR,
             wind: wind(3., 0.9, 0.003),
             climate: climate([57., 14., 200.], 190.),
+            water: WaterKind::HumicForest,
             paint: [0.62, 0.6, 0.52],
             colour: Color32::from_rgb(112, 169, 245),
             build: lake::world,
@@ -392,6 +396,7 @@ pub static MAPS: LazyLock<Vec<Map>> = LazyLock::new(|| {
             temperature: grounds::AIR,
             wind: wind(3., 1.2, 0.005),
             climate: climate([38., -110., 1500.], 130.),
+            water: WaterKind::Muddy,
             paint: [0.093, 0.31, 0.342],
             colour: Color32::from_rgb(255, 151, 83),
             build: grounds::world,
@@ -409,6 +414,7 @@ pub static MAPS: LazyLock<Vec<Map>> = LazyLock::new(|| {
             temperature: snow::AIR,
             wind: wind(2.5, 1.2, 0.002),
             climate: climate([46., 8., 1800.], 20.),
+            water: WaterKind::HumicForest,
             paint: [0.62, 0.17, 0.036],
             colour: Color32::from_rgb(204, 226, 240),
             build: snow::world,
@@ -426,6 +432,7 @@ pub static MAPS: LazyLock<Vec<Map>> = LazyLock::new(|| {
             temperature: 21.,
             wind: wind(4., 2.6, 0.005),
             climate: climate([38., 14., 0.], 150.),
+            water: WaterKind::ClearMountain,
             paint: [0.62, 0.6, 0.52],
             colour: Color32::from_rgb(126, 186, 160),
             // The first visit on a machine makes the planet, which takes seconds.
@@ -448,6 +455,7 @@ pub static MAPS: LazyLock<Vec<Map>> = LazyLock::new(|| {
             temperature: 15.,
             wind: wind(0., 0., 0.01),
             climate: climate([48.4, 2.6, 100.], 150.),
+            water: WaterKind::ClearMountain,
             paint: [0.52, 0.075, 0.03],
             colour: Color32::from_rgb(236, 226, 196),
             build: |site, _| {

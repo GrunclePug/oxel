@@ -6439,3 +6439,67 @@ fn cloud_store_keeps_smoke_local_to_its_column() {
     println!("trace of dust over a broad front {change:.3}");
     assert!(change < 1., "faint dust hid the clouds behind it");
 }
+
+#[test]
+fn water_kinds_match_measured_spectral_hues() {
+    use oxel_ground_render::{Water, WaterKind};
+    let mut pond = Pond::new();
+    // Sample deep-water water-leaving reflectance directly from `water_medium(0,0,0).shine`
+    // in linear RGB so each body of water's published spectral hue is verified deterministically.
+    let style = flat(
+        "vec3f(0.)",
+        "let m=water_medium(0.,0.,0.); return 4.*water_out(m.shine);",
+        "fn style_depths(d:Depths)->vec3f { return vec3f(0.); }",
+    );
+    pond.stage
+        .renderer
+        .set_style(&pond.stage.gpu, style, &mut ())
+        .unwrap();
+    let mut mean_rgb = |kind: WaterKind| -> [f64; 3] {
+        pond.stage.picture = Picture {
+            water: Water {
+                kind,
+                ..Water::default()
+            },
+            ..Picture::default()
+        };
+        let img = pond.at(2.5, 0.8, &[]);
+        let mut sum = [0.; 3];
+        let n = f64::from(SIZE[0] * SIZE[1]);
+        for p in img.pixels() {
+            for c in 0..3 {
+                sum[c] += f64::from(p[c]) / n;
+            }
+        }
+        sum
+    };
+    let clear = mean_rgb(WaterKind::ClearMountain);
+    let humic = mean_rgb(WaterKind::HumicForest);
+    let glacial = mean_rgb(WaterKind::GlacialFlour);
+    let muddy = mean_rgb(WaterKind::Muddy);
+    println!(
+        "WaterKind deep RGB: clear={clear:?} humic={humic:?} glacial={glacial:?} muddy={muddy:?}"
+    );
+    // Clear mountain: blue-dominated alpine water (B > G > R).
+    assert!(
+        clear[2] > clear[1] && clear[1] > clear[0],
+        "clear not blue: {clear:?}"
+    );
+    // Humic forest: dark brown-green with blue strongly absorbed by CDOM (R,G > B, dark overall).
+    assert!(
+        humic[0] > humic[2] && humic[1] > humic[2] && humic[1] < 80.,
+        "humic not dark forest brown-green: {humic:?}"
+    );
+    // Glacial flour: bright milky turquoise (G,B >> R and much brighter than clear/humic).
+    assert!(
+        glacial[1] > glacial[0] + 15.
+            && glacial[2] > glacial[0] + 15.
+            && glacial[1] > clear[1] + 50.,
+        "glacial not luminous turquoise: {glacial:?}"
+    );
+    // Muddy: bright opaque silt-brown (R > G > B).
+    assert!(
+        muddy[0] > muddy[1] && muddy[1] > muddy[2] && muddy[0] > humic[0] + 40.,
+        "muddy not warm brown: {muddy:?}"
+    );
+}

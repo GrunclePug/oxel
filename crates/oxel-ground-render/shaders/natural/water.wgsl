@@ -121,11 +121,13 @@ fn style_water(w:Water) -> vec3f {
     }
     // Close to the eye the ray lands beside the picture. There the bed itself
     // answers in Full, filtered at the true refracted footprint so wave bending
-    // never point-samples sub-pixel gravel into 1-pixel speckles.
+    // never point-samples sub-pixel gravel into 1-pixel speckles, fading smoothly
+    // with pixel size so no hard bed/sky edge can appear.
     var bed_share=0.;
     if level>=3u && within<1. && w.pixel<0.10 {
         let clear=1.-smoothstep(0.08,0.2,abs(dot(unproject(uv,max(z0,1e-9))-hit_bed,w.bed)));
-        let share=select(0.,(1.-within)*clear,reach==path);
+        let near_px=smoothstep(0.10,0.06,w.pixel);
+        let share=select(0.,(1.-within)*clear*near_px,reach==path);
         bed_share=share;
         if share>0. {
             under=mix(under,bed_at_wide(hit_bed,bed_dx,bed_dy,max(w.pixel,bed_cone)),share);
@@ -168,8 +170,10 @@ fn style_water(w:Water) -> vec3f {
         }
         under=mix(under,sum/taps,blur_share);
     }
-    // On the way down to the bed, and from there to the eye.
-    let trans=exp(-body.absorb*l_eff);
+    // On the way down to the bed, and from there to the eye (absorption plus background
+    // backscattering extinction so turbid glacial flour and muddy water obscure the bed
+    // continuously as depth grows with zero hard bed-to-reflection edge).
+    let trans=exp(-(body.absorb+body.bb)*l_eff);
     under*=exp(-body.fade*clamp(w.p.y-bottom.y,0.,d_eff))*trans*cloud.left*cloud.left;
     let sky=sky_irradiance(w.p,vec3f(0.,1.,0.),n,9u);
     var foam=vec4f(0.);

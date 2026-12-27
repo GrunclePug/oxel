@@ -85,7 +85,7 @@ pub use solids::{Part, SolidVertex, Solids};
 pub use style::{MINERALS, Style};
 pub use visibility::{Amount, Ball, Count, Culling, View, Visibility};
 pub use wakes::{WAKE_SIDE, WAKES, Wake};
-pub use water::{Water, WaterLook};
+pub use water::{Water, WaterKind, WaterLook};
 
 use anyhow::Result;
 use camera::Lens;
