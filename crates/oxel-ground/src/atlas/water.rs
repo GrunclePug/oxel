@@ -409,13 +409,14 @@ mod tests {
 
     #[test]
     fn an_archived_current_coasts_until_the_next_contact() {
-        use crate::{Location, site::Site};
-        use std::sync::Arc;
-        let mut map = Atlas::new(Site::new(Arc::new(lake)));
+        use crate::{Domain, Location};
+        let mut world = Domain::new_empty(lake);
+        let map = &mut world.bed.map;
         let key = [0, 0];
         let k = map.ensure(key, 0);
         let t = &mut map.patches[k];
         t.pace.trail.free = true;
+        t.pace.trail.drag = 0.125;
         t.calm = Patch::AWAKE;
         for c in &mut t.data {
             c.env.water.vx = 0.04;
@@ -425,17 +426,22 @@ mod tests {
         let rough = t.data[0].env.roughness();
         map.activate_around(Location::new(40. * TILE, 0., 0.));
         assert!(!map.ids.contains_key(&key));
+        // The tile is off the grid when the server saves. The new
+        // process must pay the pending fraction of a drag step too.
+        let mut loaded = Domain::new_empty(lake);
+        loaded.restore(&world.checkpoint().unwrap()).unwrap();
+        let map = &mut loaded.bed.map;
         map.now += 10.;
-        let scale = oxel_hydro::bed_velocity_factor(1., rough, 0.04, -0.03, 10.);
+        let scale = oxel_hydro::bed_velocity_factor(1., rough, 0.04, -0.03, 10.125);
         let expected = [0.04 * scale, -0.03 * scale];
         let check = |map: &Atlas| {
             let w = map.full([0, 0]).env.water;
             assert!((w.vx - expected[0]).abs() < 1e-12);
             assert!((w.vz - expected[1]).abs() < 1e-12);
         };
-        check(&map);
+        check(map);
         map.ensure(key, 0);
-        check(&map);
+        check(map);
         assert!(map.drifts.is_empty());
     }
 }

@@ -58,6 +58,53 @@ fn running_water_after_120_ticks_is_identical() {
 }
 
 #[test]
+fn coasting_water_keeps_its_pitch_and_current_on_approach() {
+    use oxel_ground::CELL;
+
+    const TILE: f64 = 16. * CELL;
+    let make = || {
+        Domain::new_box(
+            |[x, _]: [f64; 2]| Column {
+                height: -0.2,
+                water_level: Some(if x < TILE { 0.001 } else { 0. }),
+                ..Default::default()
+            },
+            [[0.; 2], [8. * TILE, TILE]],
+        )
+    };
+    let (mut a, mut b) = (make(), make());
+    let far = Location::new(6.5 * TILE, 0., TILE / 2.);
+    a.set_water_reach(Some(TILE));
+    for _ in 0..241 {
+        a.step_empty(1. / 30., Location::ZERO);
+    }
+    assert_eq!(a.active_pitch(far), Some(8. * CELL));
+    // Save between drag payments. The face solver has stopped, but
+    // the current must still slow down before the observer returns.
+    assert_eq!(a.diagnostics().water_cells, 0);
+    let coasting = a.current_energy(0.);
+    assert!(coasting > 0.);
+    b.restore(&a.checkpoint().unwrap()).unwrap();
+    equal(&a, &b, 0);
+    for tick in 1..=30 {
+        let at = if tick <= 15 { Location::ZERO } else { far };
+        for world in [&mut a, &mut b] {
+            world.step_empty(1. / 30., at);
+        }
+        assert_eq!(a.active_pitch(far), b.active_pitch(far));
+        assert_eq!(a.current_energy(0.), b.current_energy(0.));
+        if tick == 15 {
+            assert_eq!(b.active_pitch(far), Some(8. * CELL));
+            assert!(b.current_energy(0.) < coasting);
+        }
+        if tick == 15 || tick == 30 {
+            equal(&a, &b, tick);
+        }
+    }
+    assert_eq!(b.active_pitch(far), Some(CELL));
+}
+
+#[test]
 fn corrupt_checkpoint_does_not_consume_the_running_world() {
     let mut w = pool();
     w.step_empty(1. / 60., Location::ZERO);
