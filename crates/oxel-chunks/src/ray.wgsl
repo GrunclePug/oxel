@@ -96,7 +96,7 @@ fn walk(r:Ray)->Result {
             if out.want==0u && (step==0u || step>wanted) {out.want=(slot<<5u)|wanted;}
             let base=floor(node.lo/16.)*16.;
             // A straight line crosses at most 46 of the 16^3 cells, and rounding may name one twice.
-            for(var turn=0u;turn<92u;turn++) {
+            for(var cell_visit=0u;cell_visit<92u;cell_visit++) {
                 if step==0u || t>=last {break;}
                 if (out.steps&65535u)<65535u {out.steps++;}
                 let p=cell(r,base,t);
