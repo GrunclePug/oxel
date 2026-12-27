@@ -19,7 +19,7 @@ oxel_systems::params! {
         pub curvature: f64 = 0.04, "curvature residual" [0.0..=1.0];
         /// Maximum relative squared error of the travelling discharge.
         pub flux: f64 = 0.01, "discharge residual" [0.0..=1.0];
-        /// Fraction of Airy speed. Its reciprocal multiplies shallow speed.
+        /// Fraction of Airy speed. Its reciprocal sets the upper speed limit.
         pub band: f64 = 0.8, "packet speed band" [0.5..=1.0];
         /// Maximum crest-to-trough height as a fraction of depth for linear waves.
         pub height: f64 = 0.25, "linear wave height" [0.0..=0.5];
@@ -116,10 +116,13 @@ fn train(fit: Fit, level: usize, axis: usize, row: [Sample; 6], gravity: f64) ->
     }
     let k = 2. * PI / length;
     let omega = (gravity * k * (k * deep).tanh()).sqrt();
-    // Allow a fifth for packet bandwidth. A much slower disturbance
-    // may be a sub-grid wave folded back across the Nyquist limit.
+    // Test both sides of the phase speed for this wavelength. A slope
+    // on a single long pulse can fit a short sine locally but travels
+    // at shallow-water speed. Giving that slope to a much slower Airy
+    // mode splits the front (chunks/waves-choose-their-cells).
     let band = fit.band.clamp(0.5, 1.);
-    if !(band * omega / k..=(gravity * deep).sqrt() / band).contains(&speed) {
+    let phase = omega / k;
+    if !(band * phase..=phase / band).contains(&speed) {
         return None;
     }
     // A half wave apart, the two levels are opposite. Their difference
@@ -366,6 +369,18 @@ mod tests {
                 assert!(send(3., true).is_none());
                 assert!(send(18., false).is_none());
             }
+        }
+    }
+
+    #[test]
+    fn a_short_arc_on_a_fast_long_wave_stays_with_the_front() {
+        for level in 1..=3 {
+            let mut row = wave(level, 3., 0., [0.; 2], false);
+            let long = (GRAVITY * 4.).sqrt();
+            for s in &mut row {
+                s.flux[0] = long * s.level;
+            }
+            assert!(train(Fit::default(), level, 0, row, GRAVITY).is_none());
         }
     }
 
