@@ -1,5 +1,10 @@
 //! Headless Vulkan runner for cell parity and first-hit pass timings.
 
+pub mod camera;
+pub mod limits;
+mod scatter;
+pub use scatter::Publisher;
+
 use std::{
     io,
     sync::{LazyLock, Mutex},
@@ -48,7 +53,7 @@ fn open(timed: bool) -> io::Result<(String, Device, Queue)> {
     Ok((name, device, queue))
 }
 
-fn pipeline(device: &Device, source: &'static str) -> io::Result<ComputePipeline> {
+fn pipeline(device: &Device, source: &str, entry: &str) -> io::Result<ComputePipeline> {
     let validation = device.push_error_scope(ErrorFilter::Validation);
     let module = device.create_shader_module(ShaderModuleDescriptor {
         label: Some("Sparse rays"),
@@ -58,7 +63,7 @@ fn pipeline(device: &Device, source: &'static str) -> io::Result<ComputePipeline
         label: Some("First hit"),
         layout: None,
         module: &module,
-        entry_point: Some("main"),
+        entry_point: Some(entry),
         compilation_options: Default::default(),
         cache: None,
     });
@@ -98,14 +103,40 @@ fn trace(
     repeats: u32,
     resident: Option<&SurfaceBuffer>,
 ) -> io::Result<Run> {
-    let groups = rays.len().div_ceil(64);
     let limits = Limits::default();
-    if groups == 0 || groups > limits.max_compute_workgroups_per_dimension as usize {
+    let groups = rays.len().div_ceil(64);
+    let size = size_of_val(rays) as u64;
+    if groups == 0
+        || groups > limits.max_compute_workgroups_per_dimension as usize
+        || size > limits.max_storage_buffer_binding_size
+    {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "invalid ray count for one dispatch",
         ));
     }
+    execute(source, nodes, words, Input::Rays(rays), repeats, resident)
+}
+
+enum Input<'a> {
+    Rays(&'a [[f32; 8]]),
+    Camera(camera::Frame<'a>),
+}
+
+enum Output {
+    Hits(Buffer),
+    Image(camera::Image),
+}
+
+fn execute(
+    source: &str,
+    nodes: &[[u32; 8]],
+    words: &[u32],
+    input: Input<'_>,
+    repeats: u32,
+    resident: Option<&SurfaceBuffer>,
+) -> io::Result<Run> {
+    let limits = Limits::default();
     if repeats > QUERY_SET_MAX_QUERIES / 2 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -118,7 +149,7 @@ fn trace(
         nodes
     };
     let words = if words.is_empty() { &[0][..] } else { words };
-    let sizes = [size_of_val(nodes), size_of_val(words), size_of_val(rays)];
+    let sizes = [size_of_val(nodes), size_of_val(words)];
     if sizes
         .iter()
         .any(|&n| n as u64 > limits.max_storage_buffer_binding_size)
@@ -133,7 +164,6 @@ fn trace(
         Some(g) => (g.name.clone(), g.device.clone(), g.queue.clone()),
         None => open(repeats != 0)?,
     };
-    let pipeline = pipeline(&device, source)?;
     let storage = |label, contents| {
         device.create_buffer_init(&util::BufferInitDescriptor {
             label: Some(label),
@@ -149,7 +179,6 @@ fn trace(
             mapped_at_creation: false,
         })
     };
-    let hits_size = size_of_val(rays) as u64;
     let times_size = u64::from(2 * repeats * QUERY_SIZE);
     let (nodes, words) = if let Some(g) = resident {
         (g.index.clone(), g.buffer.clone())
@@ -159,20 +188,41 @@ fn trace(
             storage("Words", bytemuck::cast_slice(words)),
         )
     };
-    let rays = storage("Rays", bytemuck::cast_slice(rays));
-    let hits = buffer(
-        "Hits",
-        hits_size,
-        BufferUsages::STORAGE | BufferUsages::COPY_SRC,
-    );
-    let bindings = [(0, &nodes), (1, &words), (2, &rays), (3, &hits)];
+    let (pipeline, input, output, groups) = match input {
+        Input::Rays(rays) => {
+            let groups = rays.len().div_ceil(64);
+            let size = size_of_val(rays) as u64;
+            (
+                pipeline(&device, source, "main")?,
+                storage("Rays", bytemuck::cast_slice(rays)),
+                Output::Hits(buffer(
+                    "Hits",
+                    size,
+                    BufferUsages::STORAGE | BufferUsages::COPY_SRC,
+                )),
+                [groups as u32, 1],
+            )
+        }
+        Input::Camera(frame) => frame.prepare(&device, source, times_size)?,
+    };
+    let view;
+    let (binding, target, hits_size) = match &output {
+        Output::Hits(buf) => (2, buf.as_entire_binding(), buf.size()),
+        Output::Image(image) => {
+            view = image.texture.create_view(&Default::default());
+            (4, BindingResource::TextureView(&view), image.size())
+        }
+    };
+    let bindings = [
+        (0, nodes.as_entire_binding()),
+        (1, words.as_entire_binding()),
+        (binding, input.as_entire_binding()),
+        (binding + 1, target),
+    ];
     let group = device.create_bind_group(&BindGroupDescriptor {
         label: Some("Sparse rays"),
         layout: &pipeline.get_bind_group_layout(0),
-        entries: &bindings.map(|(binding, buf)| BindGroupEntry {
-            binding,
-            resource: buf.as_entire_binding(),
-        }),
+        entries: &bindings.map(|(binding, resource)| BindGroupEntry { binding, resource }),
     });
     let read = buffer(
         "Hits and times",
@@ -187,7 +237,7 @@ fn trace(
         });
         pass.set_pipeline(&pipeline);
         pass.set_bind_group(0, &group, &[]);
-        pass.dispatch_workgroups(groups as u32, 1, 1);
+        pass.dispatch_workgroups(groups[0], groups[1], 1);
     };
     if repeats == 0 {
         trace(None);
@@ -215,7 +265,10 @@ fn trace(
         cmd.resolve_query_set(&set, 0..2 * repeats, &resolved, 0);
         cmd.copy_buffer_to_buffer(&resolved, 0, &read, hits_size, times_size);
     }
-    cmd.copy_buffer_to_buffer(&hits, 0, &read, 0, hits_size);
+    match &output {
+        Output::Hits(buf) => cmd.copy_buffer_to_buffer(buf, 0, &read, 0, hits_size),
+        Output::Image(image) => image.copy(&mut cmd, &read),
+    }
     queue.submit([cmd.finish()]);
 
     let slice = read.slice(..);
@@ -238,7 +291,10 @@ fn trace(
     Ok(Run {
         adapter,
         samples_ms,
-        results: bytemuck::cast_slice(hits).to_vec(),
+        results: match &output {
+            Output::Hits(_) => bytemuck::cast_slice(hits).to_vec(),
+            Output::Image(image) => image.decode(hits),
+        },
     })
 }
 
@@ -254,7 +310,37 @@ pub struct SurfaceBuffer {
 
 impl SurfaceBuffer {
     pub fn for_view(view: &oxel_chunks::horizon::Horizon, slots: usize) -> io::Result<Self> {
-        let (name, device, queue) = open(true)?;
+        Self::allocate(view, (view.tiles().len() + 256 * slots) as u64 * 4)
+    }
+    pub fn for_pages(
+        view: &oxel_chunks::horizon::Horizon,
+        pages: &oxel_chunks::surface::Pages,
+    ) -> io::Result<Self> {
+        assert_eq!(view.tiles().len(), pages.directory_len());
+        Self::allocate(view, size_of_val(pages.words()) as u64)
+    }
+    fn allocate(view: &oxel_chunks::horizon::Horizon, size: u64) -> io::Result<Self> {
+        Self::on_device(view, size, open(true)?)
+    }
+    /// Prepare a replacement on the same device without disturbing the
+    /// drawn window. Swap only after all the new prefixes are resident.
+    pub fn replacement(
+        &self,
+        view: &oxel_chunks::horizon::Horizon,
+        pages: &oxel_chunks::surface::Pages,
+    ) -> io::Result<Self> {
+        assert_eq!(view.tiles().len(), pages.directory_len());
+        Self::on_device(
+            view,
+            size_of_val(pages.words()) as u64,
+            (self.name.clone(), self.device.clone(), self.queue.clone()),
+        )
+    }
+    fn on_device(
+        view: &oxel_chunks::horizon::Horizon,
+        size: u64,
+        (name, device, queue): (String, Device, Queue),
+    ) -> io::Result<Self> {
         let ids = view.tiles().len();
         let data = bytemuck::cast_slice(view.nodes());
         if data.len() as u64 > device.limits().max_storage_buffer_binding_size {
@@ -267,7 +353,6 @@ impl SurfaceBuffer {
             contents: data,
             usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
         });
-        let size = (ids + slots * 256) as u64 * 4;
         if size == 0 || size > device.limits().max_storage_buffer_binding_size {
             return Err(io::Error::other(
                 "surface arena exceeds storage binding limit",
