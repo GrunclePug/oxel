@@ -26,6 +26,7 @@ mod anew;
 mod asks;
 mod bank;
 mod patch;
+pub(crate) use patch::MovingPosts;
 mod pieces;
 mod read;
 #[cfg(test)]

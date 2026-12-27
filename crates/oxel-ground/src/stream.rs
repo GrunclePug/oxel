@@ -18,8 +18,8 @@ pub struct View<'a> {
     pub detail: u8,
 }
 
-/// The ground, the prints, the treads and the particles of the newest shown
-/// tick, and the pickup between two ticks. It is the [`Picture`] of a game that
+/// The ground, prints and pickup sampled between the last two ticks, with
+/// particle positions at the newest tick. It is the [`Picture`] of a game that
 /// runs a [`Domain`] on the thread of a [`clock`](crate::systems::clock):
 ///
 /// ```no_run
@@ -56,7 +56,10 @@ pub struct View<'a> {
 /// ```
 pub struct Stream {
     pub mesh: Mesh,
+    moving: crate::mesh::MovingPosts,
+    marks: crate::imprint::MovingPrints,
     pub imprints: Imprints,
+    lugs: [MovingLugs; 4],
     pub treads: [Box<Tread>; 4],
     /// Draw each at `position - pace * lag_s`. It is the list that the tick made.
     pub particles: Arc<Vec<Particle>>,
@@ -76,8 +79,7 @@ pub struct Stream {
 enum TreadPatch {
     Whole(Box<Tread>),
     Lugs {
-        revision: u64,
-        sectors: Vec<(usize, u64, Vec<TreadCell>)>,
+        sectors: Vec<(usize, Vec<TreadCell>)>,
     },
 }
 
@@ -110,10 +112,9 @@ impl Sent {
         let block = tread.cells.len() / new.len();
         let patch = match &self.treads[i] {
             Some((old, seen)) if *old == key => TreadPatch::Lugs {
-                revision: tread.revision,
                 sectors: (0..new.len())
                     .filter(|&s| seen[s] != new[s])
-                    .map(|s| (s, new[s], tread.cells[s * block..(s + 1) * block].to_vec()))
+                    .map(|s| (s, tread.cells[s * block..(s + 1) * block].to_vec()))
                     .collect(),
             },
             _ => TreadPatch::Whole(Box::new(tread.clone())),
@@ -123,16 +124,74 @@ impl Sent {
     }
 }
 
-fn refresh(mine: &mut Box<Tread>, patch: TreadPatch) {
-    match patch {
-        TreadPatch::Whole(tread) => *mine = tread,
-        TreadPatch::Lugs { revision, sectors } => {
-            mine.revision = revision;
-            for (s, stamp, cells) in sectors {
-                mine.sector_revision[s] = stamp;
-                let at = s * cells.len();
-                mine.cells[at..at + cells.len()].copy_from_slice(&cells);
+// Only the lugs that gained or shed material need a pair of samples.
+// Upload stamps belong to the sampled wheel, not to the simulation.
+#[derive(Default)]
+struct MovingLugs {
+    cells: Vec<(usize, TreadCell, TreadCell)>,
+    sectors: Vec<usize>,
+    blend: f32,
+}
+impl MovingLugs {
+    fn refresh(&mut self, mine: &mut Box<Tread>, patch: TreadPatch, pair: bool) {
+        self.sample(mine, 1.);
+        self.cells.clear();
+        self.sectors.clear();
+        match patch {
+            TreadPatch::Whole(tread) => *mine = tread,
+            TreadPatch::Lugs { sectors } => {
+                if sectors.is_empty() {
+                    return;
+                }
+                mine.revision += 1;
+                for (s, cells) in sectors {
+                    mine.sector_revision[s] = mine.revision;
+                    let at = s * cells.len();
+                    if pair {
+                        self.sectors.push(s);
+                        for (i, &new) in cells.iter().enumerate() {
+                            let old = mine.cells[at + i];
+                            if old != new {
+                                self.cells.push((at + i, old, new));
+                            }
+                        }
+                    }
+                    mine.cells[at..at + cells.len()].copy_from_slice(&cells);
+                }
             }
+        }
+        self.blend = 1.;
+    }
+    fn sample(&mut self, mine: &mut Tread, t: f32) {
+        if self.cells.is_empty() || self.blend == t {
+            return;
+        }
+        self.blend = t;
+        mine.revision += 1;
+        for &s in &self.sectors {
+            mine.sector_revision[s] = mine.revision;
+        }
+        let w = f64::from(t);
+        for &(i, a, b) in &self.cells {
+            mine.cells[i] = if t == 1. {
+                b
+            } else {
+                TreadCell {
+                    mineral_kg: std::array::from_fn(|j| {
+                        a.mineral_kg[j] * (1. - w) + b.mineral_kg[j] * w
+                    }),
+                    snow_kg: a.snow_kg * (1. - w) + b.snow_kg * w,
+                    water_kg: a.water_kg * (1. - w) + b.water_kg * w,
+                    snow_density: a.snow_density * (1. - t) + b.snow_density * t,
+                    snow_temperature: a.snow_temperature * (1. - t) + b.snow_temperature * t,
+                    gravel_d50_m: a.gravel_d50_m * (1. - t) + b.gravel_d50_m * t,
+                    moisture: a.moisture * (1. - t) + b.moisture * t,
+                    coverage: a.coverage * (1. - t) + b.coverage * t,
+                    film_m: a.film_m * (1. - t) + b.film_m * t,
+                    depth_m: a.depth_m * (1. - t) + b.depth_m * t,
+                    ..b
+                }
+            };
         }
     }
 }
@@ -182,7 +241,10 @@ impl Picture for Stream {
         });
         let mut stream = Self {
             mesh: Mesh::default(),
+            moving: Default::default(),
+            marks: Default::default(),
             imprints: Imprints::default(),
+            lugs: Default::default(),
             treads,
             particles: Arc::default(),
             foam: Vec::new(),
@@ -198,11 +260,22 @@ impl Picture for Stream {
     }
 
     fn apply(&mut self, due: &mut [StreamPatch], jumped: bool) {
-        self.mesh.apply(due.iter().map(|p| &p.mesh));
-        for patch in due {
-            self.imprints.apply(std::mem::take(&mut patch.imprints));
-            for (mine, tread) in self.treads.iter_mut().zip(patch.treads.drain(..)) {
-                refresh(mine, tread);
+        self.moving
+            .apply(&mut self.mesh, due.iter().map(|p| &p.mesh), jumped);
+        let count = due.len();
+        for (i, patch) in due.iter_mut().enumerate() {
+            self.marks.apply(
+                &mut self.imprints,
+                std::mem::take(&mut patch.imprints),
+                !jumped && i + 1 == count,
+            );
+            for ((lugs, mine), tread) in self
+                .lugs
+                .iter_mut()
+                .zip(&mut self.treads)
+                .zip(patch.treads.drain(..))
+            {
+                lugs.refresh(mine, tread, !jumped && i + 1 == count);
             }
             // Whatever nobody shows any more goes back to the world.
             self.particles = std::mem::take(&mut patch.particles);
@@ -218,6 +291,13 @@ impl Picture for Stream {
             self.poses[0] = self.poses[1];
             self.clock = self.lately.clock;
         }
+    }
+    fn sample(&mut self, blend: f64) {
+        self.moving.sample(&mut self.mesh, blend as f32);
+        for (lugs, mine) in self.lugs.iter_mut().zip(&mut self.treads) {
+            lugs.sample(mine, blend as f32);
+        }
+        self.marks.sample(&mut self.imprints, blend as f32);
     }
 }
 

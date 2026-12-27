@@ -548,6 +548,82 @@ pub struct ImprintPatch {
     pub(super) revision: u64,
     tiles: Vec<(Key, Option<TilePatch>)>,
 }
+/// Sparse endpoints only for the cells pressed during the newest tick.
+/// Render revisions are local to the copy. The sender still uses solver revisions.
+#[derive(Default)]
+pub(crate) struct MovingPrints {
+    changes: Vec<(Key, usize, [[Texel; TEXELS]; 2])>,
+    blend: f32,
+}
+impl MovingPrints {
+    pub fn apply(&mut self, prints: &mut super::Imprints, mut patch: ImprintPatch, blend: bool) {
+        self.sample(prints, 1.);
+        self.changes.clear();
+        self.blend = 1.;
+        let same = prints.owner == patch.owner;
+        let revision = prints
+            .revision
+            .wrapping_add(u64::from(!patch.tiles.is_empty() || !same));
+        patch.revision = revision;
+        for (key, update) in &mut patch.tiles {
+            let Some(tile) = update else {
+                continue;
+            };
+            tile.stamp = revision;
+            tile.turned = revision;
+            let mut kept = tile.kept.iter().enumerate();
+            for c in &mut tile.cells {
+                c.stamp = revision;
+                if !same || !blend {
+                    continue;
+                }
+                let old = prints
+                    .store
+                    .tiles
+                    .get(key)
+                    .and_then(|t| t.find(c.held.host, usize::from(c.at)));
+                let start = old.map_or([Texel::default(); TEXELS], |p| p.texels);
+                if start == c.texels {
+                    continue;
+                }
+                let (i, _) = kept
+                    .find(|&(_, k)| *k == (c.at, c.held.host))
+                    .expect("a changed cell is kept");
+                self.changes.push((*key, i, [start, c.texels]));
+            }
+        }
+        prints.apply(patch);
+    }
+    pub fn sample(&mut self, prints: &mut super::Imprints, t: f32) {
+        if self.changes.is_empty() || self.blend == t {
+            return;
+        }
+        self.blend = t;
+        prints.revision = prints.revision.wrapping_add(1);
+        for (key, i, [a, b]) in &self.changes {
+            let tile = prints
+                .store
+                .tiles
+                .get_mut(key)
+                .expect("kept until the next patch");
+            let c = &mut tile.cells[*i];
+            let mix = |x: f32, y: f32| x + (y - x) * t;
+            c.texels = if t == 1. {
+                *b
+            } else {
+                std::array::from_fn(|i| {
+                    Texel::new(
+                        mix(a[i].height(), b[i].height()),
+                        mix(a[i].mark(), b[i].mark()),
+                    )
+                })
+            };
+            c.measure();
+            c.stamp = prints.revision;
+            tile.stamp = prints.revision;
+        }
+    }
+}
 struct TilePatch {
     stamp: u64,
     turned: u64,
@@ -755,4 +831,24 @@ fn beside<T: Copy + Default>(wide: &[T; WIDE * WIDE], at: usize, join: impl Fn(T
     rows.into_iter()
         .flat_map(|row| wide[row - 1..=row + 1].iter().copied())
         .fold(T::default(), join)
+}
+
+#[test]
+fn a_print_keeps_time_with_the_wheel() {
+    use super::Imprints;
+    let mut marks = MovingPrints::default();
+    let mut shown = Imprints::default();
+    let mut original = Store::default();
+    let travel = (15. * crate::systems::TICK) as f32;
+    original.press([0, 0], &GroundCell::default(), 0., 1, |c| {
+        c.texels[0] = Texel::new(-travel, 1.);
+        true
+    });
+    let patch = original.patch(shown.owner, 1, 0);
+    marks.apply(&mut shown, patch, true);
+    for t in [0., 0.25, 0.5, 0.75, 1.] {
+        marks.sample(&mut shown, t);
+        let gap = shown.store.texel([0, 0]).height() + t * travel;
+        assert!(gap.abs() <= Texel::STEP * 0.5, "{t}: {gap} m");
+    }
 }

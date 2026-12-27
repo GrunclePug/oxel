@@ -141,6 +141,8 @@ pub trait Picture: 'static {
     /// Go on by the ticks that a frame has reached, oldest first. `jumped` as
     /// in [`Frame::jumped`].
     fn apply(&mut self, due: &mut [Self::Patch], jumped: bool);
+    /// Sample the same interval as the two states, even on a second draw of one tick.
+    fn sample(&mut self, _blend: f64) {}
 }
 impl Picture for () {
     type View<'a> = Mark;
@@ -495,9 +497,10 @@ impl<S: Simulation> Live<S> {
             self.due.push(patch);
             self.earlier = std::mem::replace(&mut self.latest, tick).state;
         }
-        let tick = &self.latest;
+        let tick = &mut self.latest;
         let jumped = run != tick.mark.run;
         if jumped {
+            tick.moved = false;
             self.earlier = tick.state.clone();
         }
         if due > 0 {
@@ -506,7 +509,12 @@ impl<S: Simulation> Live<S> {
         for patch in self.due.drain(..) {
             let _ = self.spare.send(patch);
         }
-        let blend = ((shown - tick.stamp) / tick.gap + 1.).clamp(0., 1.);
+        let blend = if jumped || !tick.moved {
+            1.
+        } else {
+            ((shown - tick.stamp) / tick.gap + 1.).clamp(0., 1.)
+        };
+        self.picture.sample(blend);
         let lag_s = if tick.moved {
             tick.length * (1. - blend)
         } else {

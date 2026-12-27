@@ -85,6 +85,7 @@ pub struct Game {
     pub diagnostics: Diagnostics,
     time: f64,
     lag_s: f64,
+    cut: bool,
 }
 /// Turns parameters now, those of the window and those of the world.
 fn turn(order: Order, desk: &mut Desk, field: &mut Field) -> Vec<Fault> {
@@ -134,6 +135,7 @@ impl Game {
             diagnostics: Diagnostics::default(),
             time: 0.,
             lag_s: 0.,
+            cut: true,
         };
         game.watch(field, 0.);
         game
@@ -190,6 +192,7 @@ impl Game {
         self.pose = field.world.pose();
         self.diagnostics = field.world.diagnostics();
         (self.time, self.lag_s) = (self.diagnostics.time, 0.);
+        self.cut = false;
         self.lately = field.world.lately();
         let report = field.state();
         self.crafts = report.crafts.to_vec();
@@ -384,6 +387,7 @@ impl Game {
     /// Show a moment between two ticks, and let the camera keep up with it. That one is in the
     /// hands of the player, so it takes the seconds of the wall, also in slow motion and pause.
     pub fn show(&mut self, frame: &Frame<'_, Field>, seconds: f64) {
+        self.cut = frame.jumped;
         self.pose = frame.picture.pose(frame.blend);
         self.diagnostics = frame.picture.diagnostics;
         (self.time, self.lag_s) = (frame.time, frame.lag_s);
@@ -596,6 +600,7 @@ impl Game {
             },
             time: self.time,
             lag_s: self.lag_s,
+            cut: self.cut,
             gravity: self.gravity,
             picture: *d.picture,
             ..Settings::default()

@@ -82,9 +82,200 @@ impl Mesh {
     }
 }
 
+/// Only vertices that changed on the last step, in slots that still cover the same place.
+/// Keep both endpoints: drawing at another fraction must not compound the first blend.
+#[derive(Default)]
+pub(crate) struct MovingPosts {
+    posts: Vec<(usize, [Vertex; 2])>,
+    slots: Vec<Option<Piece>>,
+    touched: Vec<Range<usize>>,
+    blend: f32,
+    fresh: bool,
+}
+impl MovingPosts {
+    pub fn apply<'a>(
+        &mut self,
+        mesh: &mut Mesh,
+        patches: impl DoubleEndedIterator<Item = &'a MeshPatch>,
+        jumped: bool,
+    ) {
+        let mut patches = patches;
+        let Some(last) = patches.next_back() else {
+            return;
+        };
+        let revision = mesh.revision;
+        self.touched.clear();
+        if self.blend != 1. {
+            for &(i, [_, end]) in &self.posts {
+                mesh.vertices[i] = end;
+                push_joined(&mut self.touched, i..i + 1);
+            }
+        }
+        self.posts.clear();
+        self.fresh = true;
+        self.blend = 1.;
+        mesh.apply(patches);
+        if revision != mesh.revision {
+            self.touched.extend_from_slice(&mesh.changed);
+        }
+        if !jumped && mesh.owner == last.owner && !last.spans.is_empty() {
+            let shift = mesh.anchor.relative_to(last.anchor).map(|x| x as f32);
+            self.slots.clear();
+            self.slots.resize(mesh.vertices.len() / crate::POSTS, None);
+            for p in &mesh.pieces {
+                self.slots[p.slot as usize] = Some(*p);
+            }
+            for p in &last.pieces {
+                if let Some(old) = self.slots.get_mut(p.slot as usize) {
+                    *old = old.filter(|q| {
+                        q.level == p.level
+                            && q.corner[0] + shift[0] == p.corner[0]
+                            && q.corner[1] + shift[2] == p.corner[1]
+                    });
+                }
+            }
+            for (i, &end) in last.spans.iter().cloned().flatten().zip(&last.vertices) {
+                if self
+                    .slots
+                    .get(i / crate::POSTS)
+                    .is_some_and(Option::is_some)
+                {
+                    let mut start = mesh.vertices[i];
+                    start.position[1] += shift[1];
+                    if start != end {
+                        self.posts.push((i, [start, end]));
+                    }
+                }
+            }
+        }
+        let was = mesh.revision;
+        mesh.apply([last]);
+        if self.touched.is_empty() {
+            return;
+        }
+        if was != mesh.revision {
+            self.touched.extend_from_slice(&mesh.changed);
+        }
+        self.touched.sort_unstable_by_key(|r| r.start);
+        mesh.changed.clear();
+        for r in self.touched.drain(..) {
+            let end = r.end.min(mesh.vertices.len());
+            if r.start < end {
+                push_joined(&mut mesh.changed, r.start..end);
+            }
+        }
+        mesh.revision = revision.wrapping_add(1);
+    }
+    pub fn sample(&mut self, mesh: &mut Mesh, blend: f32) {
+        let fresh = std::mem::take(&mut self.fresh);
+        if self.posts.is_empty() || self.blend == blend {
+            return;
+        }
+        self.blend = blend;
+        for &(i, [a, b]) in &self.posts {
+            mesh.vertices[i] = between_posts(a, b, blend);
+        }
+        if !fresh {
+            mesh.revision = mesh.revision.wrapping_add(1);
+        }
+    }
+}
+fn between_posts(a: Vertex, b: Vertex, t: f32) -> Vertex {
+    if t == 0. {
+        return a;
+    }
+    if t == 1. {
+        return b;
+    }
+    let mix = |x: f32, y: f32| x + (y - x) * t;
+    let mut v = b;
+    v.position[1] = mix(a.position[1], b.position[1]);
+    v.water = mix(a.water, b.water);
+    v.rut = mix(a.rut, b.rut);
+    v.liquid = mix(a.liquid, b.liquid);
+    v.snow = mix(a.snow, b.snow);
+    v.snow_swe = mix(a.snow_swe, b.snow_swe);
+    v.compaction = mix(a.compaction, b.compaction);
+    v.moisture = mix(a.moisture, b.moisture);
+    v.overburden = mix(a.overburden, b.overburden);
+    v.bedrock = mix(a.bedrock, b.bedrock);
+    v.weather = mix(a.weather, b.weather);
+    macro_rules! lanes {
+        ($($field:ident),*) => {$(
+            v.$field=std::array::from_fn(|i|mix(a.$field[i],b.$field[i]));
+        )*};
+    }
+    lanes!(
+        flow,
+        transport,
+        snow_transport,
+        soil,
+        sediment,
+        material,
+        normal,
+        water_normal,
+        substrate
+    );
+    v
+}
+
 #[cfg(test)]
 mod tests {
     use crate::divide::Scenario;
+
+    #[test]
+    fn a_rut_and_water_follow_the_contact_between_draws() {
+        use super::MovingPosts;
+        use crate::{TruckPose, between, systems::TICK};
+        let world = crate::divide::open(Scenario::ProvingGround, 42);
+        let mut mesh = Mesh::default();
+        world.mesh(world.pose().position, 10., 0, &mut mesh);
+        let mut shown = Mesh::default();
+        let mut moving = MovingPosts::default();
+        let mut patch = MeshPatch::default();
+        let i = mesh.pieces[0].slot as usize * crate::POSTS;
+        mesh.vertices[i].position[1] = 0.;
+        mesh.vertices[i].water = 0.;
+        mesh.write_patch(&mut patch);
+        moving.apply(&mut shown, [&patch].into_iter(), true);
+        let a = TruckPose::default();
+        let mut b = a;
+        b.wheels[0].position = a.position.translated([15. * TICK, 0., 0.]);
+        b.position = a.position.translated([6. * TICK, 0., 0.]);
+        mesh.vertices[i].position[1] = -(15. * TICK) as f32;
+        mesh.vertices[i].water = (6. * TICK) as f32;
+        mesh.changed.clear();
+        mesh.changed.push(i..i + 1);
+        mesh.revision += 1;
+        mesh.write_patch(&mut patch);
+        moving.apply(&mut shown, [&patch].into_iter(), false);
+        for t in [0., 0.25, 0.5, 0.75, 1.] {
+            moving.sample(&mut shown, t as f32);
+            let pose = between(&a, &b, TICK, t);
+            let v = shown.vertices[i];
+            let wheel =
+                pose.wheels[0].position.relative_to(a.position)[0] + f64::from(v.position[1]);
+            let hull = pose.position.relative_to(a.position)[0] - f64::from(v.water);
+            println!(
+                "blend {t} wheel {:.6} cm {:.6} ms, hull {:.6} cm {:.6} ms",
+                wheel * 100.,
+                wheel * 1000. / 15.,
+                hull * 100.,
+                hull * 1000. / 6.
+            );
+            assert!(wheel.abs() < 1e-6 && hull.abs() < 1e-6);
+        }
+        // Skip a tick, then draw the same interval twice.
+        let mut next = MeshPatch::default();
+        mesh.vertices[i].position[1] = -0.5;
+        mesh.revision += 1;
+        mesh.write_patch(&mut next);
+        moving.apply(&mut shown, [&patch, &next].into_iter(), false);
+        moving.sample(&mut shown, 0.5);
+        assert_eq!(shown.vertices[i].position[1], -0.375);
+        moving.sample(&mut shown, 0.5);
+        assert_eq!(shown.vertices[i].position[1], -0.375);
+    }
     use crate::{Brush, Controls, Domain, Location, Mesh, MeshPatch, Tool};
 
     #[test]

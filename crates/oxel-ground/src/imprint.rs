@@ -16,6 +16,7 @@ mod held;
 mod pattern;
 mod stamp;
 mod store;
+pub(crate) use store::MovingPrints;
 mod way;
 use crate::{
     CELL, Location,
