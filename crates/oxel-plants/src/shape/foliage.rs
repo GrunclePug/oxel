@@ -10,7 +10,7 @@ pub const UP: V3 = [0., 1., 0.];
 /// Golden angle.
 const TURN: f64 = 2.399_963;
 /// One twig in the tree, m.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tuft {
     /// Its foot, on wood.
     pub at: V3,

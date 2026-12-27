@@ -340,6 +340,29 @@ fn plan(tree: &Tree, detail: Detail) -> Plan {
 /// The same arguments give the same mesh, and all details of one tree have
 /// the same limbs.
 pub fn mesh(tree: &Tree, seed: u32, detail: Detail, dress: Dress) -> Vec<Part> {
+    build_mesh(tree, seed, detail, dress, None)
+}
+
+/// Same as [`mesh`], also returning the selected and enlarged leafy [`Tuft`]s at the
+/// `foliage::card` call in emitted order so renderers can instance shoots on the same limbs.
+pub fn mesh_with_tufts(
+    tree: &Tree,
+    seed: u32,
+    detail: Detail,
+    dress: Dress,
+) -> (Vec<Part>, Vec<Tuft>) {
+    let mut emitted = Vec::new();
+    let parts = build_mesh(tree, seed, detail, dress, Some(&mut emitted));
+    (parts, emitted)
+}
+
+fn build_mesh(
+    tree: &Tree,
+    seed: u32,
+    detail: Detail,
+    dress: Dress,
+    mut emitted: Option<&mut Vec<Tuft>>,
+) -> Vec<Part> {
     let stand = Stand::new(tree, seed);
     let shape = tree.kind.shape;
     let (dead, palm) = (tree.dead > 0., shape == "palm");
@@ -472,6 +495,11 @@ pub fn mesh(tree: &Tree, seed: u32, detail: Detail, dress: Dress) -> Vec<Part> {
             };
             let cards = surface::cards(shape);
             foliage::card(skin, cards, kind, &t, plan.cut);
+            if kind == Kind::Leafy
+                && let Some(out) = emitted.as_deref_mut()
+            {
+                out.push(t);
+            }
             // Where the sky is over it.
             if lies < pads && t.open > 0.3 {
                 lies += 1;
