@@ -3432,10 +3432,10 @@ impl Renderer {
                             volume.max_ring + f64::from(crate::rt::RT_AO_RADIUS) + cache.ao_margin;
                         let rect = crate::foliage::Columns::cover([a - pad, a + pad]);
                         for key in rect.keys() {
-                            let cx0 = f64::from(key.0) * oxel_core::chunk::CHUNK_SIZE;
-                            let cz0 = f64::from(key.1) * oxel_core::chunk::CHUNK_SIZE;
-                            let cx1 = cx0 + oxel_core::chunk::CHUNK_SIZE;
-                            let cz1 = cz0 + oxel_core::chunk::CHUNK_SIZE;
+                            let cx0 = f64::from(key.0) * oxel_core::scene::EDGE;
+                            let cz0 = f64::from(key.1) * oxel_core::scene::EDGE;
+                            let cx1 = cx0 + oxel_core::scene::EDGE;
+                            let cz1 = cz0 + oxel_core::scene::EDGE;
                             if cx1 <= min[0] || cx0 >= max[0] || cz1 <= min[1] || cz0 >= max[1] {
                                 continue;
                             }

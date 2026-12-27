@@ -136,7 +136,7 @@ fn a_raster_triangle_payload_does_not_cover_a_neighbour_texel() {
     );
 }
 
-struct Island(oxel_terrain::World);
+struct Island(oxel_landscape::World);
 
 impl TerrainField for Island {
     fn sea_level(&self) -> Option<f64> {
@@ -178,11 +178,11 @@ impl TerrainField for Island {
 fn real_island_payload_accuracy() {
     use oxel_core::glam::{DQuat, DVec2};
     let recipe =
-        oxel_terrain::Recipe::parse(include_str!("../../../oxel-terrain/recipes/small.ron"))
+        oxel_landscape::Recipe::parse(include_str!("../../../oxel-landscape/recipes/small.ron"))
             .expect("committed walk recipe");
-    let field = Island(oxel_terrain::World::generate(
+    let field = Island(oxel_landscape::World::generate(
         &recipe,
-        oxel_terrain::default_threads(),
+        oxel_landscape::default_threads(),
     ));
     let street = field
         .0

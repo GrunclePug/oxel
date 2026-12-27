@@ -2982,7 +2982,7 @@ dependencies = [
  "oxel-asset",
  "oxel-core",
  "oxel-experimental",
- "oxel-terrain",
+ "oxel-landscape",
  "oxel-ui",
  "oxel-water",
  "png",

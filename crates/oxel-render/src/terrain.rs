@@ -1052,8 +1052,7 @@ impl TerrainState {
         loop {
             let ao_margin = self.clutter.ao_margin;
             let radius = if self.rt {
-                (((f64::from(crate::rt::RING) + ao_margin) / oxel_core::chunk::CHUNK_SIZE).ceil()
-                    as i32)
+                (((f64::from(crate::rt::RING) + ao_margin) / oxel_core::scene::EDGE).ceil() as i32)
                     .max(2)
             } else {
                 2
