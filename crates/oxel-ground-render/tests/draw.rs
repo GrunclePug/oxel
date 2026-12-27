@@ -595,6 +595,12 @@ fn clouds_are_a_number_from_orbit() {
             let up=3.14159265*(uv.x-0.5);
             let ray=vec3f(cos(up),sin(up),0.);
             let far=pow(10.,2.+4.5*uv.y);
+            // Moving the same bank from one pass to the other leaves
+            // the light through it unchanged, even at a thin edge.
+            let cut=bank_cut(fract(17.*uv.y));
+            let near=uv.x*uv.y*cut;
+            let both=near+(1.-near)*bank_remainder(uv.x,uv.y,cut)*cut;
+            if !(abs(both-uv.x*cut)<1e-5) { return vec3f(1.,0.,1.); }
             let clear=deck_clear(frame.globe.y,ray,far);
             if no_number(clear) { return vec3f(1.,0.,0.); }
             if any(clear<vec3f(0.)) || any(clear>vec3f(1.)) { return vec3f(0.,0.,1.); }

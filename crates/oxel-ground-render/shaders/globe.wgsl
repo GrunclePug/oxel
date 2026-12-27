@@ -20,6 +20,13 @@ const GLOBE_DARK=vec3f(0.09,0.16,0.34);
 const GLOBE_RETURNED=3.;
 const GLOBE_HEIGHTS=vec2f(8000.,1200.);
 const GLOBE_SUN=vec3f(4.4577179,3.9674786,3.8311790);
+/// White drops reflect the incident spectrum. Account for the air
+/// below the top still included in the path to the ground.
+fn bank_white(c:f32, high:f32)->vec3f {
+    let daylight=smoothstep(0.,0.38,c);
+    let below=1.-exp(-high/GLOBE_HEIGHTS.x);
+    return mix(vec3f(1.),GLOBE_SUN.b/GLOBE_SUN*exp(below*GLOBE_MOLECULES),daylight);
+}
 /// No air above this, in metres.
 const GLOBE_TOP=9e4;
 

@@ -121,6 +121,44 @@ fn billows_weight(through:f32,passes:f32,t:f32)->f32 {
     let taken=through-max(through*passes,BILLOWS_LEFT);
     return taken*cloud_volume(t)/(1.-BILLOWS_LEFT);
 }
+/// When looking down on a whole column, the forecast gives its
+/// coverage and incident light. The march resolves holes and folds
+/// inside that footprint. Do not put a second cloud under the first.
+fn bank_resolved(ray:vec3f, end:f32, heaps:Billows, face:f32)->Billows {
+    let chart=bank_share(ray);
+    if chart<=0. { return heaps; }
+    let t=bank_range(ray);
+    if t<=0. || t>=end { return heaps; }
+    let weight=cloud_volume(t);
+    let up=bank_up(ray,t);
+    let bank=bank_column(frame.eye.xyz+ray*t,up);
+    let seen=1.-heaps.through;
+    let detail=1.-smoothstep(9e3,6.2e4,t);
+    // The march already includes its share of the transition. Its
+    // gaps cut through the thinner edges before the core of a bank.
+    let wet=saturate(seen/max(weight,1e-5));
+    let holes=detail*mix(1.,0.38,smoothstep(0.16,0.74,bank.y));
+    let cover=weight*bank.x*mix(1.,wet,holes);
+    let cut=cover*bank_cut(bank.y);
+    let local=(1.-chart)*seen;
+    let blocked=chart*cut+local;
+    if blocked<=1e-6 { return Billows(vec3f(0.),1.,1e9); }
+    if cut<=0. { return Billows((1.-chart)*heaps.light,1.-local,heaps.far); }
+    let c=dot(up,frame.sun.xyz);
+    let beam=GLOBE_SUN*globe_sunlight(bank.z,c)*max(c,0.);
+    let white=bank_white(c,bank.z);
+    let sent=bank.y*white*0.318309886*(beam+globe_daylight(c));
+    // Use the contrast of the resolved towers before atmospheric haze.
+    // Thin edges do not receive the full contrast of an opaque face.
+    let crest=smoothstep(0.,0.75,wet);
+    let folds=1.+detail*(0.85*crest*face+0.18*(crest-0.65));
+    globe_below=vec4f(bank.y*white,smoothstep(0.,0.3,-dot(ray,up)));
+    let air=globe_air(ray,min(deck_pass(frame.deck[0].w,ray,0.).x,end));
+    globe_below=vec4f(0.);
+    let light=cover*sent*folds*air.through+cut*air.light;
+    let depth=mix(heaps.far,t,chart*cut/blocked);
+    return Billows(mix(heaps.light,light,chart),1.-blocked,depth);
+}
 /// The clouds on a ray that ends at `end`. `dice` is a number of its own for each pixel.
 fn billows_dry(ray:vec3f, end:f32, dice:f32)->Billows {
     var out=Billows(vec3f(0.),1.,1e9);
@@ -273,13 +311,15 @@ fn billows_dry(ray:vec3f, end:f32, dice:f32)->Billows {
         }
         t+=fine;
     }
-    if seen<=0. { return Billows(vec3f(0.),1.,1e9); }
+    if seen<=0. { return bank_resolved(ray,end,Billows(vec3f(0.),1.,1e9),0.); }
+    let mean=seen*(above.g+frame.deck[4].g*deck_sunlit(turns,1.));
+    let face=(out.light.g-mean)/max(out.light.g+mean,1e-6);
     far/=seen;
     out.through=1.-saturate(seen);
     out.far=far;
     let clear=deck_clear(frame.deck[0].w,ray,far);
     out.light=out.light*clear+style_sky(vec3f(ray.x,max(ray.y,0.02),ray.z))*((1.-clear)*(1.-out.through));
-    return out;
+    return bank_resolved(ray,end,out,face);
 }
 
 const RAIN_STEPS=32;

@@ -483,16 +483,53 @@ fn shroud_rise(over:vec3f, fine:vec3f)->vec3f {
     return 0.65*smoothstep(vec3f(-0.58),vec3f(2.1),over)
         +0.35*smoothstep(vec3f(-1.5),vec3f(1.5),fine);
 }
-/// The clouds of the whole planet, for an eye high above, where those of the box end: how much
-/// of the land at `p` they cover, and the share of light that they send back. `up` is straight
-/// up there. The last number is the height of the cloud top in metres.
+/// Project both views onto the same column in the wind chart. Far
+/// from the air box the weather texture follows the planet again.
+fn bank_range(ray:vec3f)->f32 {
+    return deck_pass(frame.deck[0].w,ray,0.5*(frame.deck[3].x+frame.deck[3].y)).x;
+}
+fn bank_up(ray:vec3f, t:f32)->vec3f {
+    return normalize(vec3f(ray.x*t,frame.globe.x+frame.globe.y+ray.y*t,ray.z*t));
+}
+/// The resolved cloud and its distant image share one opacity. If the
+/// front pass blocks w*a*cut, the other reflects (1-w)*a of the original
+/// beam, out of the 1-w*a*cut left to it. A second alpha fade opens a hole.
+fn bank_remainder(cover:f32, weight:f32, cut:f32)->f32 {
+    return cover*(1.-weight)/max(1.-cover*weight*cut,1e-6);
+}
+/// Light passes through the cloud twice on its way back from the land.
+fn bank_cut(reflection:f32)->f32 { return reflection*(2.-reflection); }
+fn bank_share(ray:vec3f)->f32 {
+    // A downward ray sees the whole bank long before the eye needs
+    // a texture on the horizon. Near the towers keep tracing the air.
+    let above=smoothstep(4.5e3,1.45e4,frame.globe.y);
+    return frame.deck[12].z*above*smoothstep(0.06,0.19,-ray.y);
+}
+/// Cover, reflected share and height left to draw on the planet.
 fn shroud_on(p:vec3f, up:vec3f)->vec3f {
     let there=cloud_planet();
     if there<=0. { return vec3f(0.); }
+    let ray=normalize(p-frame.eye.xyz);
+    var weight=0.;
+    var point=p;
+    var axis=up;
+    if frame.deck[2].w>0. {
+        let t=bank_range(ray);
+        if t>0. && t<min(1.85e5,distance(p,frame.eye.xyz)) {
+            weight=cloud_volume(t);
+            if weight>=1. { return vec3f(0.); }
+            let along=1.-smoothstep(8e4,1.85e5,t);
+            point=mix(p,frame.eye.xyz+t*ray,along);
+            axis=normalize(mix(up,bank_up(ray,t),along));
+        }
+    }
+    let bank=bank_column(point,axis);
+    let cover=bank_remainder(bank.x,weight,bank_cut(bank.y)*bank_share(ray));
+    return vec3f(there*cover,bank.yz);
+}
+/// Cover, reflection and cloud top in metres, before choosing a resolution.
+fn bank_column(p:vec3f, up:vec3f)->vec3f {
     let far=distance(p,frame.eye.xyz);
-    var share=there;
-    if frame.deck[2].w>0. { share=min(there,1.-cloud_volume(far)); }
-    if share<=0. { return vec3f(0.); }
     let q=rotate_frame(up,vec4f(-frame.planet.xyz,frame.planet.w));
     let at=shroud_place(q);
     let some=mix(textureSampleLevel(cloud_shroud,pack_sampler,at,0,0.),
@@ -633,5 +670,5 @@ fn shroud_on(p:vec3f, up:vec3f)->vec3f {
     // Two streams, as in Stephens 1978.
     let thin=mix(1.,smoothstep(-blur,0.45,over),groups);
     let thick=depth*thin;
-    return vec3f(share*smoothstep(-blur,blur,over),min(light*thick/(thick+13.3),0.98),high);
+    return vec3f(smoothstep(-blur,blur,over),min(light*thick/(thick+13.3),0.98),high);
 }
