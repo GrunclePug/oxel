@@ -2429,27 +2429,46 @@ pub(crate) mod tests {
         (0..150).for_each(|_| assert!(field.step(DT)));
         ahead.helm.controls.throttle = 1.;
         field.command(vec![Command::Orders(ahead), Command::Tree(None)]);
+        let tied = field
+            .woods
+            .as_mut()
+            .unwrap()
+            .see(&field.world, false)
+            .line
+            .expect("a cable")
+            .ends[0];
         (0..480).for_each(|_| assert!(field.step(DT)));
         let seen = field.state().woods.unwrap();
         let line = seen.line.expect("a cable");
         assert!(line.state != "Holds" && line.most > 1e3, "{line:?}");
-        // Its stem breaks on the way. No piece lies on the bed, though a crown hangs
-        // below the surface by most of its width.
-        let mut wet = 0;
+        // The cable stays on the butt. The crown can break away and float
+        // over the shallows, so its links do not measure how far we towed.
+        let [x, _, z] = line.ends[0].relative_to(tied);
+        let distance = x.hypot(z);
+        assert!(distance > 40., "towed the birch only {distance} m");
+        assert!(field.world.sample(line.ends[0]).water > 1.8, "{line:?}");
+        assert!(!seen.pieces.is_empty());
+        // Even a crown submerged by most of its width must clear the bed.
         for piece in seen.pieces.iter() {
+            let mut afloat = false;
             for link in &piece.links {
                 let at = piece.origin.translated(link.at.to_array());
                 let here = field.world.sample(at);
                 let above = at.local[1] - here.height - here.water;
-                wet += u32::from(here.water > 1.8);
+                let near_surface = (-1.1..0.8).contains(&above);
+                afloat |= here.water > 0. && near_surface;
                 assert!(
-                    here.water <= 1.8 || (-1.1..0.8).contains(&above),
+                    at.local[1] > here.height && (here.water <= 1.8 || near_surface),
                     "{above} m above {} m of water",
                     here.water
                 );
             }
+            assert!(
+                afloat,
+                "piece {:?} has sunk or left the water",
+                piece.span()
+            );
         }
-        assert!(wet > 5, "{wet} links over deep water");
     }
     /// Sand that a blast throws at a boat and at a person ends at them. It used to fly
     /// through all but the pickup.
