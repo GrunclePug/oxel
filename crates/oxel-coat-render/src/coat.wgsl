@@ -84,12 +84,6 @@ fn coat_drops(q: vec2f, film: f32, wide: f32, salt: u32) -> Drops {
     return d;
 }
 
-/// Compact C1 isotropic radial kernel: 1 at the texel centre, 0 with zero slope at radius 1.
-fn coat_radial(d: vec2f) -> f32 {
-    let r = max(0., 1. - length(d));
-    return r * r * (f32(3) - 2. * r);
-}
-
 struct CoatSurface {
     finish: Material,
     there: f32,
@@ -109,78 +103,98 @@ fn coat_surface(s: CoatOut, front: bool) -> CoatSurface {
     let near = 1. - smoothstep(0.0015, 0.006, pixel);
     let mid = 1. - smoothstep(0.018, 0.075, pixel);
 
-    // Up close, blend the 2x2 texel neighbourhood on partial-coverage edge pixels with an
-    // isotropic radial kernel weighted by thickness so mud edges form rounded organic lobes
-    // instead of square texel lines or axis-aligned crosses, and wet mud keeps its colour.
-    let edge = (more.y > 0. && more.y < 0.98) || (body.w > 0. && body.w < 0.98);
+    // Reconstruct thickness, water and wetness smoothly with a 4-tap rotated bilinear kernel
+    // (RGSS offsets <= 0.44 texel so every tap stays strictly inside the 1-texel chart alias
+    // border). Unlike cubic Hermite weights, shifted bilinear taps have no flat texel plateaus
+    // and no C0/C1 seams at cell edges, turning the 2 cm grid into an isotropic continuous field.
+    let edge = (body.x > 0. && body.x < 0.004) || (body.w > 0. && body.w < 0.98);
     if mid > 0. && edge {
-        let p = s.uv - vec2f(0.5);
-        let base = floor(p);
-        let f = p - base;
-        let w00 = coat_radial(f);
-        let w10 = coat_radial(f - vec2f(1., 0.));
-        let w01 = coat_radial(f - vec2f(0., 1.));
-        let w11 = coat_radial(f - vec2f(1., 1.));
-        let u0 = (base + vec2f(0.5)) * thing.size.xy;
-        let u1 = (base + vec2f(1. + 0.5)) * thing.size.xy;
-        let b00 = textureSampleLevel(coat_maps, coat_sampler, vec2f(u0.x, u0.y), 0, 0.);
-        let b10 = textureSampleLevel(coat_maps, coat_sampler, vec2f(u1.x, u0.y), 0, 0.);
-        let b01 = textureSampleLevel(coat_maps, coat_sampler, vec2f(u0.x, u1.y), 0, 0.);
-        let b11 = textureSampleLevel(coat_maps, coat_sampler, vec2f(u1.x, u1.y), 0, 0.);
-        let m00 = textureSampleLevel(coat_maps, coat_sampler, vec2f(u0.x, u0.y), 2, 0.);
-        let m10 = textureSampleLevel(coat_maps, coat_sampler, vec2f(u1.x, u0.y), 2, 0.);
-        let m01 = textureSampleLevel(coat_maps, coat_sampler, vec2f(u0.x, u1.y), 2, 0.);
-        let m11 = textureSampleLevel(coat_maps, coat_sampler, vec2f(u1.x, u1.y), 2, 0.);
+        let t = thing.size.xy;
+        let b0 = textureSampleLevel(coat_maps, coat_sampler, uv + vec2f(0.44, 0.18) * t, 0, 0.);
+        let b1 = textureSampleLevel(coat_maps, coat_sampler, uv + vec2f(-0.18, 0.44) * t, 0, 0.);
+        let b2 = textureSampleLevel(coat_maps, coat_sampler, uv + vec2f(-0.44, -0.18) * t, 0, 0.);
+        let b3 = textureSampleLevel(coat_maps, coat_sampler, uv + vec2f(0.18, -0.44) * t, 0, 0.);
 
-        // Thickness-weighted wetness avoids dry/faded halos at mud rims (soil shares cancel clean
-        // neighbours automatically when normalized by dot(soil, 1.)).
-        let tw00 = w00 * (b00.x + 1e-4 * m00.y + 1e-6);
-        let tw10 = w10 * (b10.x + 1e-4 * m10.y + 1e-6);
-        let tw01 = w01 * (b01.x + 1e-4 * m01.y + 1e-6);
-        let tw11 = w11 * (b11.x + 1e-4 * m11.y + 1e-6);
-        let tw_sum = max(tw00 + tw10 + tw01 + tw11, 1e-6);
-        let wet_t = (b00.z * tw00 + b10.z * tw10 + b01.z * tw01 + b11.z * tw11) / tw_sum;
+        let deep_t = 0.25 * (b0.x + b1.x + b2.x + b3.x);
+        let water_t = 0.25 * (b0.y + b1.y + b2.y + b3.y);
+        let snow_t = 0.25 * (b0.w + b1.w + b2.w + b3.w);
 
-        // Thicker texels bulge smoothly outward across the cell into circular organic lobes.
-        let hb00 = w00 * (0.4 + 0.6 * smoothstep(0., 0.0025, b00.x) + min(b00.x, 0.01) * 140.);
-        let hb10 = w10 * (0.4 + 0.6 * smoothstep(0., 0.0025, b10.x) + min(b10.x, 0.01) * 140.);
-        let hb01 = w01 * (0.4 + 0.6 * smoothstep(0., 0.0025, b01.x) + min(b01.x, 0.01) * 140.);
-        let hb11 = w11 * (0.4 + 0.6 * smoothstep(0., 0.0025, b11.x) + min(b11.x, 0.01) * 140.);
-        let hb_sum = max(hb00 + hb10 + hb01 + hb11, 1e-6);
-        let deep_t = (b00.x * hb00 + b10.x * hb10 + b01.x * hb01 + b11.x * hb11) / hb_sum;
-        let snow_t = (b00.w * hb00 + b10.w * hb10 + b01.w * hb01 + b11.w * hb11) / hb_sum;
-        let cov_t = (m00.y * hb00 + m10.y * hb10 + m01.y * hb01 + m11.y * hb11) / hb_sum;
+        // Thickness-weighted wetness keeps wet mud dark and glossy right to its height-blended edge.
+        let tw0 = b0.x + 1e-6;
+        let tw1 = b1.x + 1e-6;
+        let tw2 = b2.x + 1e-6;
+        let tw3 = b3.x + 1e-6;
+        let wet_t = (b0.z * tw0 + b1.z * tw1 + b2.z * tw2 + b3.z * tw3) / (tw0 + tw1 + tw2 + tw3);
 
         body.x = mix(body.x, deep_t, mid);
+        body.y = mix(body.y, water_t, mid);
         body.z = mix(body.z, wet_t, mid);
         body.w = mix(body.w, snow_t, mid);
-        more.y = mix(more.y, cov_t, mid);
     }
 
-    let lumps = coat_noise(s.own, 0.011, 3.);
-    let clods = coat_noise(s.own, 0.037, 17.);
-    let grit = coat_noise(s.own, 0.0032, 31.);
-    let pitch_n = coat_noise(s.own, max(thing.size.w, 0.01) * 1.25, f32(7));
-    let rough_n = (0.62 * lumps.w * mid + 0.66 * clods.w + 0.42 * grit.w * near);
-    let edge_n = 1.05 * pitch_n.w * mid + 0.8 * clods.w + 0.55 * lumps.w * mid + 0.35 * grit.w * near;
+    // Gently domain-warped, rotated 3D object-space mud height texture so splatter outlines form
+    // smooth rounded clods and droplets instead of texel squares or scratchy shear filaments.
+    let warp = coat_noise(s.own, 0.055, 11.).xyz * 0.007;
+    let warped = s.own + warp;
+    // Rotate octaves by distinct angles so the 3D noise lattice never aligns with panel axes.
+    let q_macro = vec3f(
+        0.866 * warped.x - 0.5 * warped.y,
+        0.5 * warped.x + 0.866 * warped.y,
+        warped.z,
+    );
+    let q_clod = vec3f(
+        warped.x,
+        0.707 * warped.y - 0.707 * warped.z,
+        0.707 * warped.y + 0.707 * warped.z,
+    );
+    let q_speck = vec3f(
+        0.809 * warped.x + 0.588 * warped.z,
+        warped.y,
+        -0.588 * warped.x + 0.809 * warped.z,
+    );
+    let macro_n = coat_noise(q_macro, 0.042, 17.);
+    let clods = coat_noise(q_clod, 0.017, 3.);
+    let specks = select(vec4f(0.), coat_noise(q_speck, 0.0065, 29.), mid > 0.);
+    let grit = select(vec4f(0.), coat_noise(s.own, 0.0032, 31.), near > 0.);
+    let rough_n = 0.62 * clods.w * mid + 0.66 * macro_n.w + 0.42 * grit.w * near;
+    let edge_n = 0.85 * macro_n.w + 0.65 * clods.w * mid + 0.35 * grit.w * near;
 
-    // Soil lies in patches where there is little of it, and closed where there is much. Dust
-    // has no crumbs to make patches: thinner than a hair it is a veil.
-    let crumbs = smoothstep(0.00004, 0.0004, body.x);
-    let rim_gate = mix(1., smoothstep(0.008, 0.03, more.y), crumbs);
-    let hidden = coat_cover(clamp(more.y, 0., 1.), mix(rough_n, edge_n, crumbs), mix(0.12, 0.94 * mid, crumbs)) * rim_gate;
-    let white = coat_cover(clamp(body.w, 0., 1.), -edge_n, 0.8 * mid);
+    // Separate soil thickness when snow or ice shares the same texel.
+    let soil_share = select(
+        1.,
+        more.y / max(more.y + body.w + min(more.x, 1.), 1e-5),
+        body.w > 0. || more.x > 0.,
+    );
+    let soil_deep = body.x * soil_share;
+
+    // Height blending for mud: compare smoothly reconstructed thickness against the rounded mud
+    // height texture so thin splatter breaks into round specks and thick patches form crisp rounded
+    // rims. Genuine dry dust (< 0.05 mm and dry) stays a smooth translucent veil without bleeding
+    // square halos around wet mud splats.
+    let dry_dust = (1. - smoothstep(0.00003, 0.00010, soil_deep)) * (1. - smoothstep(0.05, 0.25, body.z));
+    let crumbs = 1. - dry_dust;
+    let thick_h = 1. - exp(-soil_deep * 1200.);
+    let mud_grain = clamp(0.5 + 0.30 * (0.48 * macro_n.w + 0.36 * clods.w + 0.16 * specks.w), 0., 1.);
+    let grain_amp = 0.62 * smoothstep(0.00002, 0.00012, soil_deep);
+    let mud_excess = thick_h + grain_amp * mud_grain - 0.56;
+    let aa = max(fwidth(mud_excess), 0.014);
+    let mud_mask = smoothstep(0., aa * 1.4, mud_excess);
+    let veil = coat_cover(clamp(more.y, 0., 1.), rough_n, 0.12);
+    let hidden = mix(veil, mud_mask, crumbs * mid);
+    let white = coat_cover(clamp(body.w, 0., 1.), -0.55 * edge_n, 0.65 * mid);
     let kinds = soil / max(1e-5, dot(soil, vec4f(1.)));
-    let firm = 1. - 0.45 * body.z;
-    let rim = smoothstep(0.05, 0.65, hidden);
-    var high = body.x * mix(1., rim, crumbs * mid);
+    let firm = 1. - 0.65 * body.z;
+    let above = max(mud_excess, 0.);
+    let bevel = above / (0.10 + above);
+    // Keep clean paint strictly flat (`high == 0`) wherever neither mud nor dust covers it.
+    var high = soil_deep * mix(veil, bevel, crumbs * mid);
     // Its face is as lumpy as it is thick, and slurry is smooth.
-    high += min(body.x, 0.02) * hidden * (0.28 * clods.w + 0.24 * lumps.w * mid) * firm;
-    high += min(body.x, 0.004) * hidden * 0.14 * grit.w * near * firm * (0.4 + kinds.x + kinds.y);
-    // The edge of a patch stands up from the surface with a physical mud rim.
-    high += min(body.x, 0.008) * (hidden - more.y);
+    high += min(soil_deep, 0.02) * bevel * (0.26 * clods.w + 0.22 * macro_n.w * mid) * firm;
+    high += min(soil_deep, 0.004) * bevel * 0.14 * grit.w * near * firm * (0.4 + kinds.x + kinds.y);
+    // The rounded rim of a mud clod rises steeply from the height-blended boundary for a 3D bevel normal.
+    high += min(soil_deep, 0.006) * bevel * 0.35 * crumbs * mid;
 
-    var colour = mix(thing.paint.rgb, mineral_albedo(kinds, 0.) * (1. + 0.12 * clods.w + 0.10 * lumps.w * mid), hidden);
+    var colour = mix(thing.paint.rgb, mineral_albedo(kinds, 0.) * (1. + 0.12 * macro_n.w + 0.10 * clods.w * mid), hidden);
     let dark = mix(vec3f(1.), vec3f(0.41, 0.37, 0.34), clamp(body.z, 0., 1.));
     colour = mix(colour, colour * dark, hidden);
     var rough = mix(thing.paint.w, 0.93, hidden);
@@ -212,7 +226,7 @@ fn coat_surface(s: CoatOut, front: bool) -> CoatSurface {
         rough = mix(rough, 0.86, white);
         metal *= 1. - white;
         film *= 1. - white;
-        high += white * 0.0015 * (lumps.w * mid + 0.4 * grit.w * near);
+        high += white * 0.0015 * (clods.w * mid + 0.4 * grit.w * near);
     }
     if more.x > 0. {
         // Ice of a millimetre is clear, thicker or with air in it is white.
@@ -220,10 +234,11 @@ fn coat_surface(s: CoatOut, front: bool) -> CoatSurface {
         colour = mix(colour, vec3f(0.55, 0.60, 0.63), 0.35 * ice);
         rough = mix(rough, 0.14, ice * (1. - white));
         film = max(film, 0.8 * ice * (1. - white));
-        high += 0.0006 * ice * (lumps.w * mid + clods.w);
+        high += 0.0006 * ice * (clods.w * mid + macro_n.w);
     }
-    // Water on top, metres.
-    let water = max(body.y, 0.) * 1e-3;
+    // Water on top, metres. Keep free water carried by wet mud inside the mud outline so it does
+    // not cast a square wet halo onto clean neighbouring paint, while rain on clean paint stays intact.
+    let water = max(body.y, 0.) * 1e-3 * mix(1., hidden, smoothstep(0.000005, 0.00004, soil_deep));
     if water > 2e-6 {
         let joined = smoothstep(0.00035, 0.0009, water) ;
         let open = 1. - max(hidden, white);
@@ -241,7 +256,7 @@ fn coat_surface(s: CoatOut, front: bool) -> CoatSurface {
         // Water between grains or on dull paint takes the light in.
         colour *= 1. - 0.30 * covers * smoothstep(0.3, 0.9, rough) * (1. - 0.5 * open);
         film = max(film, covers);
-        rough = mix(rough, 0.1, covers);
+        rough = mix(rough, mix(0.1, 0.34, hidden), covers);
     }
 
     // Bend the normal by the slope of all that (Mikkelsen 2010).
@@ -267,8 +282,8 @@ fn coat_surface(s: CoatOut, front: bool) -> CoatSurface {
     var m = material(clamp(colour / max(there, 0.06), vec3f(0.), vec3f(0.95)), rough, metal, n);
     m.outer = normalize(mix(outer, n, 0.5));
     m.owner = OCCLUDERS;
-    m.open = clamp(1. + 0.18 * min(0., rough_n) * hidden * smoothstep(0., 0.004, body.x), 0.6, 1.);
-    m.coat = 0.9 * film;
+    m.open = clamp(1. + 0.18 * min(0., rough_n) * hidden * smoothstep(0., 0.004, soil_deep), 0.6, 1.);
+    m.coat = mix(0.85, 0.22, hidden) * film;
     return CoatSurface(m, there, select(1., max(solid, 0.12 * film), over));
 }
 
