@@ -231,13 +231,13 @@ impl Woods {
         }
     }
     /// Find the nearest tree stem within arm's reach to saw, returning the cut spot in world
-    /// coordinates along with the stem handle and cut height.
+    /// coordinates along with the stem handle, cut height, and stem diameter (dbh).
     pub fn find_saw(
         &self,
         world: &Domain,
         from: Location,
         aim: Option<(Location, [f64; 3])>,
-    ) -> Option<(Location, oxel_plants::forest::Which, f64)> {
+    ) -> Option<(Location, oxel_plants::forest::Which, f64, f64)> {
         let near = |at: Location| {
             let [x, y, z] = at.relative_to(from);
             (x.hypot(z) < SAW_ARMS && (-0.5..SAW_HIGH).contains(&y)).then_some(())
@@ -246,8 +246,17 @@ impl Woods {
             .and_then(|(eye, way)| winch::pointed(world, &self.forest, eye, way, 0.))
             .filter(|(at, _)| near(*at).is_some());
         const MIN_CUT: f64 = 0.15;
-        if let Some((at, Found { which, height, .. })) = seen {
-            return Some((at, which, height.max(MIN_CUT)));
+        if let Some((
+            at,
+            Found {
+                which,
+                height,
+                tree,
+                ..
+            },
+        )) = seen
+        {
+            return Some((at, which, height.max(MIN_CUT), tree.dbh));
         }
         let mut knee = from;
         knee.local[1] = world.sample(from).height + 0.6;
@@ -270,7 +279,7 @@ impl Woods {
                 .last(slot)
                 .map_or(knee, |b| b[0].at),
         };
-        Some((at, found.which, cut_h))
+        Some((at, found.which, cut_h, found.tree.dbh))
     }
     /// Whether `at` is still within chainsaw reach of `from`.
     pub fn in_reach(&self, from: Location, at: Location) -> bool {

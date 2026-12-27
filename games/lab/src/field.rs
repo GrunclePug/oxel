@@ -336,7 +336,7 @@ pub struct Field {
     /// Which news of `nature` and `marks` the worlds have.
     weighed: [u64; 2],
     /// Tree stem currently being sawed by the person's chainsaw: `(target, which, height, heading)`.
-    pending_cut: Option<(Location, oxel_plants::forest::Which, f64, f64)>,
+    pending_cut: Option<(Location, oxel_plants::forest::Which, f64, f64, f64)>,
     /// What sticks to the crafts, and the time of a tick that has not acted on it yet, s.
     wardrobe: Option<Box<Wardrobe>>,
     habits: Tuned<oxel_coat::Habits>,
@@ -1026,12 +1026,12 @@ impl Field {
                         return vec![];
                     }
                     // Near a tree: swing the chainsaw in both hands and cut when the bar sweeps through.
-                    if let Some((at, which, height)) = self
+                    if let Some((at, which, height, dbh)) = self
                         .woods
                         .as_ref()
                         .and_then(|w| w.find_saw(&self.world, here.at, aim))
                     {
-                        self.pending_cut = Some((at, which, height, here.heading()));
+                        self.pending_cut = Some((at, which, height, dbh, here.heading()));
                         self.crafts[self.helm]
                             .1
                             .tree_tool(crate::craft::TreeTool::Saw(at));
@@ -1271,12 +1271,13 @@ impl Simulation for Field {
                 }
             }
             if out.sawed
-                && let Some((cut_at, which, height, heading)) = self.pending_cut.take()
+                && let Some((cut_at, which, height, dbh, heading)) = self.pending_cut.take()
                 && let Some(woods) = &self.woods
             {
                 let here = self.crafts[self.helm].1.show(&self.world);
                 if woods.in_reach(here.at, cut_at) {
                     woods.cut(&mut self.world, which, height, heading);
+                    self.sound.saw(Some((cut_at, dbh)));
                 }
             }
         }
