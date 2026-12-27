@@ -67,18 +67,61 @@ brush can refine a sheet, so the reference must cover the same contact grid.
 Run `cargo run --locked --profile play -p oxel-server -- --restart` to check
 the cut and the next 120 ticks in a second process.
 
-For persistent terrain, enable the `store` feature and call
-`open_store(path, world, seed, generator)` before the first tick. Increment the generator revision whenever the authored site
-changes. The lab selects a separate file per map, starting place and seed
-under `oxel-lab/worlds/<map>/<site>/<seed>.redb` in the configuration directory.
-In F2, open **ground** and enable **world kept in the store**. It starts off.
-Experiments keep their own measured initial conditions.
-An edit already made in the running world wins over that tile on disk.
+## Which cells run
+
+The default simulation centre asks for these square rings, measured between
+the centres of 2.25 m tiles. Each row includes its boundary.
+
+| Row | Half-width on X and Z | Step in cells | Sample spacing |
+| --- | ---: | ---: | ---: |
+| Fine | 6.75 m | 1 | 0.140625 m |
+| Half | 11.25 m | 2 | 0.28125 m |
+| Quarter | 15.75 m | 4 | 0.5625 m |
+| Eighth | 20.25 m | 8 | 1.125 m |
+
+Use `Domain::set_resolution` to replace the rows live. Each has separate
+`x` and `z` half-widths up to 36 m and separate `above` and `below`
+distances from the observer to the authored tile elevation. The default
+10,000 m on either vertical slider removes that restriction. The finest
+matching row wins. Switch `adaptive` off for full resolution throughout
+the union of the rows. Outside it demand can still come from other
+centres, contacts, recent edits and moving matter. A camera alone
+has no say in transfer rates. Closed boxes keep their authored pitch.
+
+`Domain::set_resolution_zones` takes up to 64 local tables. In chart zero
+a half-open box or closed sphere selects tiles by their centres at authored
+height. The last matching zone wins. A pin holds the entire selected area
+fine without a nearby player. Pinned search windows together may cover at
+most 1,024 tiles. Invalid settings leave the live table intact. A change
+replans the solver with its existing fine residuals and face exchanges.
+Checkpoints v4 include the tables and centre heights. A v3 checkpoint
+restores the default rings.
+
+The lab applies the game, world and scene layers of `oxel-systems` per field.
+See [script paths and the Lake pad](../../games/lab/REPLAY.md) and
+[resolution tests](tests/resolution.rs).
+
+## Keeping ground
+
+Enable the `store` feature and call `open_store(path, world, seed, generator)`
+before the first tick for a strict open. For a local save use
+`open_slot(path, world, seed, generator, limit_bytes)`. It returns the
+path of any incompatible world preserved on opening. Increment the generator
+revision whenever the authored site changes. An edit already made in the
+running world wins over that tile on disk.
+
+The [lab](../../games/lab/README.md) opens a slot for each map by default.
+Each file has a 2 GB starting limit. Use `set_store_limit` to change it and
+`store_error` to surface failures from either worker. Only local slots prune
+intermediate roots under pressure. They retain the generator and current
+terrain. A host decides which roots its readers still need.
 
 - A move to another tile submits the latest edits even before they
   retire. Retirement captures retiring sheets and live changes together.
   Unchanged live sheets keep their previous revision. A leaf also follows
-  changes to the neighbours that set its slope. Each batch includes
+  changes to the neighbours that set its slope. The tick shares its fine
+  columns and captures the surrounding ring. The writer reconstructs the
+  smooth surface and encodes the difference. Each batch includes
   the other side of a transfer even when the neighbouring
   sheet is still active. If a dirty tile is awaiting its old detail, the
   retiring sheets stay readable in memory until the whole set can go to
@@ -118,9 +161,11 @@ follow the nested order of `oxel_chunks::Layout`. Each changed value carries
 its one-byte index and eight little-endian bytes. Missing samples come from
 the generator. `WorldStore::read_prefix(root, address, 8)` opens just
 steps 16 and 8. Their four samples supply the actual material, rut,
-temperature and contact values. Quantity 0 at step 8 holds a stock
+temperature and contact values. Quantity `0x4700 + GROUND_ROW_VERSION` at step 8 holds a stock
 account for each quarter in cubic metres plus the time and weather
-record. A cold solver divides those volumes by the quarter's area.
+record. Its new number distinguishes the header from the earlier one
+that included tyre stocks. Old local slots move aside before any tile
+is decoded. A cold solver divides those volumes by the quarter's area.
 The signed volume of surface change lets the distant mesh integrate
 holes between lattice points over each vertex's footprint. Step 1 holds
 fine reliefs and, for fully refined boxes, the author's fine cells.
@@ -145,7 +190,7 @@ Depends on optional `oxel-chunks` (world commits and tile layout), `postcard` an
 ## Tests and examples
 
 - `cargo test --profile play -p oxel-ground --features store --test ground_store -- --exact excavated_ground_changes_a_distant_mesh_after_restart --nocapture` checks the emitted triangles at a fixed eye 2 km away. It measures an off-grid brush stroke and a 56 m crater while live and after reopening.
-- `cargo test --profile play -p oxel-ground --features store --test ground_store -- --ignored --test-threads=1 --nocapture` runs the same route with both archives. For process memory comparisons run each test separately. A pickup makes four ruts first. A vehicle-free simulation centre then travels 5 km each way at 300 m/s, cutting a mark every 10 m on the way out. The timings cover the moving simulation ticks. They exclude the brush, turnaround, restart and rendering. The disk run checks every mark again after reopening.
+- `cargo test --profile play -p oxel-ground --features store --test ground_store -- --ignored --test-threads=1 --nocapture` measures two minutes of walking with and without cuts, then the long route with both archives. For process memory comparisons run each test separately. A pickup makes four ruts first. A vehicle-free simulation centre then travels 5 km each way at 300 m/s, cutting a mark every 10 m on the way out. The timings cover the moving simulation ticks. They exclude the brush, turnaround, restart and rendering. The disk run checks every mark again after reopening.
 - `cargo test -p oxel-ground` (unit and integration tests; `#[ignore]` marks slow or profiling runs)
 - `cargo run --release -p oxel-ground --example tour -- divide` (also `drive_bench`, `throw_bench`, `imprint_map`, `sky_drive`)
 

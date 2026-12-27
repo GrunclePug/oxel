@@ -6,7 +6,7 @@ use oxel_systems::state;
 use std::io;
 
 const KIND: [u8; 4] = *b"OXGD";
-const VERSION: u16 = 3;
+use crate::GROUND_ROW_VERSION as VERSION;
 const SEPARATE: &[&str] = &["ground", "pickup", "faces", "orders"];
 
 // The session owns every slot in these ports and restores complete contact
@@ -89,7 +89,9 @@ impl Domain {
     }
 
     fn write_dynamics(&self, out: Vec<u8>) -> io::Result<Vec<u8>> {
-        postcard::to_extend(&**self.tick.graph.look(&self.tick.dynamics), out).map_err(invalid)
+        let out = postcard::to_extend(&**self.tick.graph.look(&self.tick.dynamics), out)
+            .map_err(invalid)?;
+        postcard::to_extend(&self.bed.map.resolution, out).map_err(invalid)
     }
 
     fn can_snapshot(&self) -> io::Result<()> {
@@ -120,7 +122,10 @@ impl Domain {
                 "close the ground store before replacing the world",
             ));
         }
-        let mut input = state::payload(KIND, VERSION, bytes)?;
+        let (mut input, legacy) = match state::payload(KIND, VERSION, bytes) {
+            Ok(data) => (data, false),
+            Err(_) => (state::payload(KIND, 3, bytes)?, true),
+        };
         let site = &self.bed.map.site;
         let (walls, fine, pickup): (Option<[Location; 2]>, bool, bool) = take(&mut input)?;
         let (
@@ -153,7 +158,16 @@ impl Domain {
         bed.map.reindex()?;
         bed.map.parked.resume(&truck);
         bed.map.imprints.guest = !pickup;
+        bed.map.pickup = pickup;
         let dynamics: Dynamics = take(&mut input)?;
+        if legacy {
+            bed.map.resolution.heights.resize(bed.map.centres.len(), 0.);
+        } else {
+            bed.map.resolution = take(&mut input)?;
+            if !bed.map.resolution.valid(bed.map.centres.len()) {
+                return Err(invalid("invalid ground step table or centres"));
+            }
+        }
         if !input.is_empty() {
             return Err(invalid("trailing ground checkpoint bytes"));
         }
@@ -192,5 +206,33 @@ impl Domain {
         self.safe = safe;
         self.air_law = air_law;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn version_three_had_default_rings_and_no_altitudes() {
+        let mut world =
+            Domain::new_box(|_: [f64; 2]| crate::Column::default(), [[0., 0.], [1., 1.]]);
+        world.set_centres(&[Location::at_cell(64, 32)]);
+        world.step_empty(1. / 60., Location::ZERO);
+        let current = world.checkpoint().unwrap();
+        let body = state::payload(KIND, VERSION, &current).unwrap();
+        let appendix = postcard::to_allocvec(&world.bed.map.resolution).unwrap();
+        let old =
+            state::envelope(KIND, 3, body.strip_suffix(appendix.as_slice()).unwrap()).unwrap();
+        world.set_centres(&[]);
+        world.set_resolution(crate::Resolution {
+            adaptive: false,
+            ..Default::default()
+        });
+        world.restore(&old).unwrap();
+        assert_eq!(world.resolution(), crate::Resolution::default());
+        assert!(world.resolution_zones().is_empty());
+        assert_eq!(world.bed.map.resolution.heights, [0.]);
+        assert!(world.checkpoint().unwrap() == current);
     }
 }

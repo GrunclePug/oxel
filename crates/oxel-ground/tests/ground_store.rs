@@ -23,7 +23,7 @@ fn ground(_: [f64; 2]) -> Column {
 
 fn open(world: &mut Domain, path: &Path) -> io::Result<()> {
     assert!(!world.store_enabled());
-    world.open_store(path, 77, 42, 1)?;
+    assert!(world.open_slot(path, 77, 42, 1, 2_000_000_000)?.is_none());
     assert!(world.store_enabled());
     Ok(())
 }
@@ -161,6 +161,7 @@ fn trip(metres: usize, report: bool, disk: bool) -> io::Result<()> {
 
     // Stop marking outside the final centre's 21 m active radius.
     let mark_here = |m: usize| m > 0 && m.is_multiple_of(10) && m + 30 <= metres;
+    let start_bytes = std::fs::metadata(&path)?.len();
     let before = world.loading();
     let mut handoffs = Vec::with_capacity(2 * metres / STEP_M);
     let mut activation = Vec::with_capacity(2 * metres / STEP_M);
@@ -239,6 +240,14 @@ fn trip(metres: usize, report: bool, disk: bool) -> io::Result<()> {
     }
     if disk {
         world.flush_store()?;
+        if report {
+            let size = std::fs::metadata(&path)?.len();
+            let seconds = ticks.len() as f64 * DT;
+            let per_hour = size.saturating_sub(start_bytes) as f64 * 3600. / seconds;
+            eprintln!(
+                "drive file before={start_bytes} after={size} moving_seconds={seconds:.2} extrapolated_bytes_per_hour={per_hour:.0}"
+            );
+        }
         // This last change is active and newer than the most recent explicit flush.
         let last = cut(&mut world, Location::new(-3., 0., 0.), 1.);
         drop(world);
@@ -475,4 +484,71 @@ fn flood(slope: f64) -> io::Result<()> {
     }
     assert!((world.inventory().water_equivalent_m3() - water).abs() < 1e-10);
     world.close_store()
+}
+
+#[test]
+fn a_lower_limit_protects_the_previous_save_and_keeps_playing() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("slot");
+    let mut world = Domain::new_empty(ground);
+    open(&mut world, &path)?;
+    let saved = cut(&mut world, Location::ZERO, 1.);
+    world.flush_store()?;
+    let before = std::fs::metadata(&path)?.len();
+    world.set_store_limit(before - 1)?;
+    let later = cut(&mut world, Location::new(3., 0., 0.), 1.);
+    assert!(world.flush_store().is_err());
+    assert!(world.store_error().is_some());
+    assert!(world.loading().pending_writes > 0);
+    later.check(&world);
+    drop(world);
+    assert!(std::fs::metadata(&path)?.len() <= before);
+    let mut restored = Domain::new_empty(ground);
+    open(&mut restored, &path)?;
+    saved.check(&restored);
+    assert_ne!(Mark::read(&restored, later.at).layer, later.layer);
+    Ok(())
+}
+
+/// File length is lumpy because redb reserves space in pages. Measure two
+/// minutes of continuous walking and a new excavation once per second.
+#[test]
+#[ignore = "disk growth per simulated hour"]
+fn terrain_growth() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    for digging in [false, true] {
+        let path = dir.path().join(if digging { "cuts" } else { "walk" });
+        let mut world = Domain::new_empty(ground);
+        open(&mut world, &path)?;
+        let before = std::fs::metadata(&path)?.len();
+        let mut marks = vec![];
+        for second in 0..120 {
+            for frame in 1..=15 {
+                let time = f64::from(second) + f64::from(frame) / 15.;
+                let at = Location::new(0., 0., 2. * time);
+                world.step_empty(1. / 15., at);
+                if digging && frame == 15 {
+                    marks.push(cut(&mut world, at, 1.));
+                }
+            }
+        }
+        world.flush_store()?;
+        drop(world);
+        let after = std::fs::metadata(&path)?.len();
+        eprintln!(
+            "walked 240 m in 120 s, cuts={}, before={before}, after={after}, extrapolated bytes/h={}",
+            marks.len(),
+            after.saturating_sub(before) * 30
+        );
+        if !digging {
+            assert!(after <= before);
+        }
+        let mut restored = Domain::new_empty(ground);
+        open(&mut restored, &path)?;
+        for mark in &marks {
+            restored.step_empty(DT, mark.at);
+            assert!(restored.sample(mark.at).height < ground([0., 0.]).height - 0.001);
+        }
+    }
+    Ok(())
 }

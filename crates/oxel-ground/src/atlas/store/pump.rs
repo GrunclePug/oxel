@@ -118,7 +118,7 @@ impl Drop for Reads {
 
 impl Writer {
     fn load(&self, key: Key) -> io::Result<Tile> {
-        let data = self.db.read_cube(self.db.head()?.root, address(key))?;
+        let data = self.db.read_head_cube(address(key))?;
         bands::decode(&self.site, key, data)
     }
 }
@@ -132,9 +132,14 @@ impl Store {
 
     /// Sweep the active window forward by half a second of travel at
     /// this speed. Reserve half the reader queue for unpredicted turns.
-    pub(in crate::atlas) fn ahead(&mut self, was: Key, now: Key, live: &KeyMap<usize>) {
+    pub(in crate::atlas) fn ahead(
+        &mut self,
+        was: Key,
+        now: Key,
+        live: &KeyMap<usize>,
+        radius: [i128; 2],
+    ) {
         const LOOK: i128 = 30;
-        const RADIUS: i128 = 9;
         const RESERVE: usize = 32;
         let start = std::time::Instant::now();
         let along = |i: usize| {
@@ -144,8 +149,8 @@ impl Store {
                 .clamp(-72, 72)
         };
         let end = add(now, along(0), along(1));
-        let low = std::array::from_fn(|i| now[i].min(end[i]) - RADIUS);
-        let high = std::array::from_fn(|i| now[i].max(end[i]) + RADIUS);
+        let low = std::array::from_fn(|i| now[i].min(end[i]) - radius[i]);
+        let high = std::array::from_fn(|i| now[i].max(end[i]) + radius[i]);
         let window = &mut self.reads.preview;
         window.retain(|k, _| {
             (0..2).all(|i| (low[i]..=high[i]).contains(&k[i])) && !live.contains_key(k)
@@ -292,7 +297,7 @@ impl Atlas {
             t.adapt(level);
             t.touch(self.serial);
             self.reliefs
-                .extend(tile.reliefs.iter().map(|(&k, v)| (k, v.clone())));
+                .extend(tile.reliefs.resolve().iter().map(|(&k, v)| (k, v.clone())));
             store.reads.active.remove(&key);
             store.stats.completed += 1;
             self.geometry += 1;

@@ -17,7 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const CLOUD: Band = Band {
+pub(super) const CLOUD: Band = Band {
     quantity: 0x4300,
     step: 1,
 };
@@ -32,6 +32,15 @@ fn address(key: Key) -> Address {
 pub(super) fn owns(a: Address) -> bool {
     a == CLOCK
         || (a == Address::flat(1, a.ijh()) && a.ijh().iter().all(|i| i.unsigned_abs() <= 1 << 48))
+}
+
+pub(super) fn schema() -> Vec<Quantity> {
+    let mut schema = bands::schema();
+    schema.push(Quantity {
+        id: CLOUD.quantity,
+        merge: Merge::Replace,
+    });
+    schema
 }
 
 pub(super) fn open(
@@ -50,11 +59,7 @@ pub(super) fn open(
             super::PAGE_CACHE_BYTES,
         )
     };
-    let mut schema = bands::schema();
-    schema.push(Quantity {
-        id: CLOUD.quantity,
-        merge: Merge::Replace,
-    });
+    let mut schema = schema();
     match open(&schema) {
         Ok(db) => Ok((db, CLOUD)),
         // A schema is part of an immutable world identity. In a pre-cloud

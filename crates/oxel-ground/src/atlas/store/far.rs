@@ -5,8 +5,11 @@ use super::*;
 use oxel_chunks::Band;
 use std::sync::OnceLock;
 
+// The header excludes the stocks now carried by the vehicle. Give each
+// incompatible header its own quantity so the slot probe sees the change
+// before it opens any tile. V1 shared quantity 0 with the fine metadata.
 pub(super) const BAND: Band = Band {
-    quantity: 0,
+    quantity: 0x4700 + crate::GROUND_ROW_VERSION,
     step: 8,
 };
 const WIDTH: i128 = BAND.step as i128;

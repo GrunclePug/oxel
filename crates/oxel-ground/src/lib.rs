@@ -10,6 +10,9 @@ mod cargo;
 #[cfg(test)]
 mod census;
 mod checkpoint;
+/// Shared revision of the serialized ground row. Advance it on incompatible
+/// changes so hosts and local slots select a new identity before decoding.
+pub const GROUND_ROW_VERSION: u16 = 4;
 mod coats;
 mod contact;
 mod coverage;
@@ -29,6 +32,8 @@ mod pressure;
 #[cfg(test)]
 mod profile;
 mod projection;
+mod resolution;
+pub use resolution::{Reach, Resolution, ResolutionShape, ResolutionZone};
 mod shared;
 mod site;
 mod view;
@@ -109,5 +114,7 @@ pub use atlas::store::{GroundQuantity, Loading, SheetBands};
 pub use geology::{Column, Geology, Heightmap, Inlet};
 pub use ground::GroundCell;
 pub use imprint::{IMPRINT_TEXELS, ImprintPatch, Imprints, Texel};
+#[cfg(feature = "store")]
+pub use oxel_chunks::put_aside_store;
 
 pub use frame::{CELL, PAGE_CELLS, recenter};

@@ -257,6 +257,7 @@ impl Domain {
         let mut map = Atlas::new(site);
         map.split = split;
         map.imprints.guest = !pickup;
+        map.pickup = pickup;
         map.activate_around(p);
         let origin = chart(p);
         let bed = Coupling::new(map, origin);
@@ -307,6 +308,8 @@ impl Domain {
         let mut fresh = Self::build_split(site, self.pickup, self.bed.map.split);
         fresh.bed.map.water = self.bed.map.water;
         fresh.set_water_reach(self.bed.map.water_reach);
+        fresh.set_resolution(self.resolution());
+        fresh.set_resolution_zones(self.resolution_zones());
         std::mem::swap(&mut fresh.tick, &mut self.tick);
         *fresh.tick.graph.edit(&fresh.tick.dynamics) = tick::Held(Dynamics::default());
         *self = fresh;
@@ -543,7 +546,7 @@ impl Domain {
     /// a [first wheel](Guest::first_wheel) run in that order. All other
     /// guests retain their places in the supplied slice.
     ///
-    /// The ground runs in full around the pickup, and within 21 m of `focus`
+    /// The ground runs around the pickup and around `focus` (21 m by default)
     /// too, which is where the player is when they are not in the pickup. Other
     /// guests keep local patches around their [supports](Guest::supports).
     pub fn step_among(
@@ -791,6 +794,47 @@ impl Domain {
     }
     pub fn has_pickup(&self) -> bool {
         self.pickup
+    }
+    /// The current game, world or scene table for open ground.
+    pub fn resolution(&self) -> crate::Resolution {
+        self.bed.map.resolution.table
+    }
+    /// Change the step and extent in place between ticks. Contact and moving
+    /// matter can require finer cells. A closed box retains its authored grid.
+    /// Returns false without changing the world if a distance is out of range.
+    pub fn set_resolution(&mut self, table: crate::Resolution) -> bool {
+        if !table.valid() {
+            return false;
+        }
+        if table != self.resolution() {
+            self.bed.map.resolution.table = table;
+            self.apply_resolution();
+        }
+        true
+    }
+    /// Local overrides in order of increasing priority.
+    pub fn resolution_zones(&self) -> &[crate::ResolutionZone] {
+        &self.bed.map.resolution.zones
+    }
+    /// Replace local tables. Each tests the tile centre at its authored ground
+    /// elevation in chart 0. Pins keep a site fine even without a player.
+    /// Reject invalid shapes, more than 64 zones or pinned search windows
+    /// totalling more than 1024 tiles, leaving the previous settings intact.
+    pub fn set_resolution_zones(&mut self, zones: &[crate::ResolutionZone]) -> bool {
+        if !crate::resolution::Coverage::accepts(zones) {
+            return false;
+        }
+        if zones != self.resolution_zones() {
+            self.bed.map.resolution.zones = zones.to_vec();
+            self.apply_resolution();
+        }
+        true
+    }
+    fn apply_resolution(&mut self) {
+        // A reader may have drawn the old sheets already, even while paused.
+        self.bed.map.serial += 1;
+        self.bed.map.replan = true;
+        self.activate();
     }
     /// Surface flow settings in effect in this world.
     pub fn water(&self) -> WaterSettings {

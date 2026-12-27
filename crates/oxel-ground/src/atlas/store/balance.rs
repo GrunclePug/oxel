@@ -64,7 +64,7 @@ impl Atlas {
         &self,
         live: &[usize],
         retiring: impl Iterator<Item = (Key, crate::Inventory)>,
-    ) -> Frame {
+    ) -> (Frame, Vec<Arc<Archive>>) {
         let store = self.store.as_ref().expect("attached");
         let mut frame: Frame = store
             .staged
@@ -72,21 +72,18 @@ impl Atlas {
             .map(|(&k, t)| (k, t.archive.difference()))
             .collect();
         frame.extend(retiring);
+        let mut sheets = Vec::with_capacity(live.len());
         for &i in live {
-            let t = &self.patches[i];
-            let mut fine;
-            let data = if t.level == 0 {
-                &t.data
-            } else {
-                fine = t.clone();
-                fine.adapt(0);
-                &fine.data
-            };
-            let mut stocks = crate::Inventory::from_cells(data, CELL * CELL);
-            stocks.offset_bed(&t.baseline, -1.);
-            frame.insert(t.key, stocks);
+            // Expand once. Measure before choosing bands and hand the very
+            // same columns to the writer, which counts them independently.
+            let mut columns = self.patches[i].clone();
+            columns.adapt(0);
+            let mut stocks = crate::Inventory::from_cells(&columns.data, CELL * CELL);
+            stocks.offset_bed(&columns.baseline, -1.);
+            frame.insert(columns.key, stocks);
+            sheets.push(Archive::exact(&mut columns));
         }
-        frame
+        (frame, sheets)
     }
 }
 

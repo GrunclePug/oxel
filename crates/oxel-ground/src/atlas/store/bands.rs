@@ -97,6 +97,10 @@ pub(super) fn schema() -> Vec<Quantity> {
             merge: Merge::Replace,
         })
         .chain(balance::schema())
+        .chain([Quantity {
+            id: far::BAND.quantity,
+            merge: Merge::Replace,
+        }])
         .collect()
 }
 
@@ -278,7 +282,7 @@ pub(super) fn encode(site: &Site, key: Key, saved: &Tile) -> io::Result<Bands> {
         .ok_or_else(|| invalid("expected exact ground"))?;
     let base = site.tile(key);
     let mut bands = encode_columns(&base, &exact.data, &exact.rubble, SIDE);
-    let meta = postcard::to_allocvec(&(&saved.reliefs, &saved.fine)).map_err(invalid)?;
+    let meta = postcard::to_allocvec(&(&saved.reliefs.resolve(), &saved.fine)).map_err(invalid)?;
     // The writer receives a separately measured inventory with the patch.
     // Count the actual cells here to catch a changed or dropped column.
     let mut stocks = crate::Inventory::from_cells(&exact.data, CELL * CELL);
@@ -326,7 +330,10 @@ pub(super) fn decode(site: &Site, key: Key, mut bands: Bands) -> io::Result<Tile
     Ok(Tile {
         page: Arc::new(OnceLock::from(overview)),
         archive,
-        reliefs,
+        reliefs: Shapes {
+            stored: reliefs,
+            ..Default::default()
+        },
         fine,
     })
 }

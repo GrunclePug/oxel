@@ -9,6 +9,7 @@ mod bands;
 mod clouds;
 mod far;
 mod pump;
+mod slot;
 pub use bands::{GroundQuantity, SheetBands};
 pub(crate) use far::{Active, quarter};
 pub use pump::Loading;
@@ -17,8 +18,29 @@ pub use pump::Loading;
 struct Tile {
     page: far::Page,
     archive: Arc<Archive>,
-    reliefs: leaf::Reliefs,
+    reliefs: Shapes,
     fine: Option<Arc<FineBox>>,
+}
+
+// The tick captures neighbours and shares fine columns. Reconstruction
+// and quantisation run on the writer. An early wake can do its own work
+// without waiting for an encoder that might be blocked on disk.
+#[derive(Clone, Default)]
+struct Shapes {
+    stored: leaf::Reliefs,
+    live: Arc<[(Key, leaf::Slope)]>,
+}
+
+impl Shapes {
+    fn resolve(&self) -> leaf::Reliefs {
+        let mut result = self.stored.clone();
+        for (key, slope) in self.live.iter() {
+            if let Some(shape) = slope.relief(*key) {
+                result.insert(*key, Arc::new(shape));
+            }
+        }
+        result
+    }
 }
 
 /// In a permanently refined box the author supplies the fine cells themselves.
@@ -75,6 +97,7 @@ struct Writer {
     disk: Mutex<()>,
     db: WorldStore,
     cloud_band: oxel_chunks::Band,
+    collected_at: std::sync::atomic::AtomicU64,
     site: Site,
     state: Mutex<State>,
 }
@@ -153,7 +176,9 @@ impl Writer {
             None
         };
         if !edits.is_empty() || !sources.is_empty() {
-            self.db.commit(parent, &edits, &sources)?;
+            let root = self.db.prepare(parent, &edits, &sources)?;
+            self.make_room(parent.version, root.bytes())?;
+            self.db.publish(root)?;
         }
         if let Some((cursor, next)) = advance {
             *cursor = next;
@@ -231,6 +256,7 @@ impl From<&Patch> for Revision {
 
 pub(super) struct Store {
     writer: Arc<Writer>,
+    close_error: Option<Box<dyn FnOnce(io::Error) + Send + Sync>>,
     tx: Option<mpsc::SyncSender<Work>>,
     task: Option<thread::JoinHandle<()>>,
     far: far::Index,
@@ -240,6 +266,7 @@ pub(super) struct Store {
     staged: KeyMap<Tile>,
     amounts: KeyMap<balance::Amounts>,
     captured: KeyMap<Revision>,
+    pub(super) candidates: Vec<usize>,
     reads: pump::Reads,
     stats: Loading,
     waits: std::sync::atomic::AtomicU64,
@@ -251,11 +278,16 @@ impl Store {
             std::fs::create_dir_all(parent)?;
         }
         let (db, cloud_band) = clouds::open(path, world, seed, generator)?;
+        Self::from_db(site, db, cloud_band)
+    }
+
+    fn from_db(site: Site, db: WorldStore, cloud_band: oxel_chunks::Band) -> io::Result<Self> {
         let writer = Arc::new(Writer {
             #[cfg(test)]
             disk: Mutex::new(()),
             db,
             cloud_band,
+            collected_at: Default::default(),
             site,
             state: Mutex::new(State {
                 pending: KeyMap::default(),
@@ -284,6 +316,7 @@ impl Store {
             .spawn(move || reader.run(rx))?;
         Ok(Self {
             writer,
+            close_error: None,
             tx: Some(tx),
             task: Some(task),
             far,
@@ -291,6 +324,7 @@ impl Store {
             staged: Default::default(),
             amounts,
             captured: Default::default(),
+            candidates: Vec::new(),
             reads,
             stats: Loading::default(),
             waits: Default::default(),
@@ -316,7 +350,7 @@ impl Store {
         self.waits
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let db = &self.writer.db;
-        let data = db.read_cube(db.head()?.root, address(key))?;
+        let data = db.read_head_cube(address(key))?;
         if data.is_empty() {
             return Ok(None);
         }
@@ -480,29 +514,42 @@ impl Atlas {
         store.stats.load_time += start.elapsed();
         let tile = tile?;
         self.reliefs
-            .extend(tile.reliefs.iter().map(|(&k, v)| (k, v.clone())));
+            .extend(tile.reliefs.resolve().iter().map(|(&k, v)| (k, v.clone())));
         Some(tile.archive)
     }
 
-    fn shapes(&self, key: Key) -> leaf::Reliefs {
-        let mut shapes = leaf::Reliefs::default();
+    fn shapes(&self, key: Key) -> Shapes {
+        let mut stored = leaf::Reliefs::default();
+        let mut live = Vec::new();
         let span = 1 << self.split.0;
         for z in 0..span {
             for x in 0..span {
                 let k = add(key.map(|v| v << self.split.0), x, z);
                 if let Some(&i) = self.leaf_ids.get(&k) {
-                    if let Some(shape) = self.shape_of(&self.leaves[i]) {
-                        shapes.insert(k, Arc::new(shape));
-                    }
+                    live.push((k, self.snapshot_shape(&self.leaves[i])));
                 } else if let Some(shape) = self.reliefs.get(&k) {
-                    shapes.insert(k, shape.clone());
+                    stored.insert(k, shape.clone());
                 }
             }
         }
-        shapes
+        Shapes {
+            stored,
+            live: live.into(),
+        }
     }
 
-    pub(super) fn sleep_tiles(&mut self, tiles: Vec<(Key, Arc<Archive>)>, moved: bool) {
+    // The sky can trigger a save between movement passes. Visit all
+    // patches then, including ground altered since the last move.
+    fn sleep_tiles(&mut self, tiles: Vec<(Key, Arc<Archive>)>, moved: bool) {
+        self.save_tiles(tiles, moved, 0..self.patches.len());
+    }
+
+    pub(super) fn save_tiles(
+        &mut self,
+        tiles: Vec<(Key, Arc<Archive>)>,
+        moved: bool,
+        candidates: impl Iterator<Item = usize>,
+    ) {
         // A cut stays awake for seconds. Submit changes as the driver moves
         // so the first retirement does not have to copy that entire trail.
         if !moved
@@ -532,14 +579,18 @@ impl Atlas {
                 let t = &self.patches[self.ids[k]];
                 read.dirty(t)
             });
-        let live = if blocked { vec![] } else { self.changed_live() };
-        let frame = (!blocked)
+        let live = if blocked {
+            vec![]
+        } else {
+            self.changed_slots(candidates)
+        };
+        let measured = (!blocked)
             .then(|| self.measure(&live, tiles.iter().map(|(k, a)| (*k, a.difference()))));
         let batch: Vec<_> = tiles
             .into_iter()
             .map(|(key, archive)| {
                 let reliefs = self.shapes(key);
-                for k in reliefs.keys() {
+                for k in reliefs.stored.keys() {
                     self.reliefs.remove(k);
                 }
                 (
@@ -557,10 +608,10 @@ impl Atlas {
         for (key, _) in &batch {
             store.captured.remove(key);
         }
-        if let Some(frame) = frame {
+        if let Some((frame, sheets)) = measured {
             // The neighbour receiving a retiring tile's water can still
             // be live. Publish both sheets in the same root.
-            self.publish(&live, batch, frame);
+            self.publish(&live, batch, frame, sheets);
         } else {
             for (key, tile) in batch {
                 store.far.put(key, tile.page.clone());
@@ -597,7 +648,7 @@ impl Atlas {
                     && let Some(t) = store.read(key)?
                 {
                     dormant.insert(key, t.archive);
-                    reliefs.extend(t.reliefs.iter().map(|(&k, v)| (k, v.clone())));
+                    reliefs.extend(t.reliefs.resolve().iter().map(|(&k, v)| (k, v.clone())));
                 }
             }
         }
@@ -605,15 +656,18 @@ impl Atlas {
     }
 
     fn changed_live(&self) -> Vec<usize> {
+        self.changed_slots(0..self.patches.len())
+    }
+
+    fn changed_slots(&self, slots: impl Iterator<Item = usize>) -> Vec<usize> {
         let store = self.store.as_ref().expect("attached");
         let changed =
             |t: &Patch| t.altered && store.captured.get(&t.key) != Some(&Revision::from(t));
-        self.patches
-            .iter()
-            .enumerate()
-            .filter_map(|(i, t)| {
+        slots
+            .filter(|&i| {
+                let t = &self.patches[i];
                 if !t.altered || store.reads.active.contains_key(&t.key) {
-                    return None;
+                    return false;
                 }
                 // A leaf stores its shape relative to the neighbouring slope.
                 // Rebuild it also when a neighbour changed or just retired.
@@ -627,15 +681,21 @@ impl Atlas {
                                     .is_none_or(|&j| changed(&self.patches[j]))
                             })
                 };
-                (changed(t) || new_slope()).then_some(i)
+                changed(t) || new_slope()
             })
             .collect()
     }
 
-    fn publish(&mut self, live: &[usize], mut batch: Vec<(Key, Tile)>, frame: balance::Frame) {
-        for &i in live {
+    fn publish(
+        &mut self,
+        live: &[usize],
+        mut batch: Vec<(Key, Tile)>,
+        frame: balance::Frame,
+        sheets: Vec<Arc<Archive>>,
+    ) {
+        batch.reserve(live.len());
+        for (&i, archive) in live.iter().zip(sheets) {
             let t = &self.patches[i];
-            let archive = Archive::exact(&mut t.clone());
             let fine = self.site.is_fine().then(|| {
                 Arc::new(FineBox {
                     baseline: t.baseline,
@@ -693,8 +753,8 @@ impl Atlas {
         store.captured.clear();
         store.air.force();
         let live = self.changed_live();
-        let frame = self.measure(&live, std::iter::empty());
-        self.publish(&live, Vec::new(), frame);
+        let (frame, sheets) = self.measure(&live, std::iter::empty());
+        self.publish(&live, Vec::new(), frame, sheets);
         self.store.as_ref().expect("attached").flush()
     }
 }
@@ -718,6 +778,11 @@ impl crate::Domain {
             ));
         }
         let store = Store::open(map.site.clone(), path.as_ref(), world, seed, generator)?;
+        self.attach_store(store)
+    }
+
+    fn attach_store(&mut self, store: Store) -> io::Result<()> {
+        let map = &mut self.bed.map;
         let mut found = Vec::new();
         for (i, t) in map.patches.iter().enumerate() {
             if !t.altered
@@ -763,7 +828,7 @@ impl crate::Domain {
                 next.since(serial);
                 *t = next;
                 map.reliefs
-                    .extend(tile.reliefs.iter().map(|(&k, v)| (k, v.clone())));
+                    .extend(tile.reliefs.resolve().iter().map(|(&k, v)| (k, v.clone())));
             }
             for i in 0..map.leaves.len() {
                 let k = map.leaves[i].key;
@@ -787,7 +852,7 @@ impl crate::Domain {
             let mut archive = Archive::exact(&mut t);
             Arc::get_mut(&mut archive).expect("fresh").sky = a.sky.clone();
             let reliefs = map.shapes(key);
-            for k in reliefs.keys() {
+            for k in reliefs.stored.keys() {
                 map.reliefs.remove(k);
             }
             prior.push((
@@ -805,11 +870,11 @@ impl crate::Domain {
         map.serial += 1;
         if !prior.is_empty() {
             let live = map.changed_live();
-            let frame = map.measure(
+            let (frame, sheets) = map.measure(
                 &live,
                 prior.iter().map(|(k, t)| (*k, t.archive.difference())),
             );
-            map.publish(&live, prior, frame);
+            map.publish(&live, prior, frame, sheets);
         }
         self.id = Self::next_id();
         Ok(())
@@ -845,6 +910,9 @@ impl Drop for Atlas {
     fn drop(&mut self) {
         if let Err(e) = self.flush() {
             eprintln!("Could not finish saving ground: {e}");
+            if let Some(report) = self.store.as_mut().and_then(|s| s.close_error.take()) {
+                report(e);
+            }
         }
     }
 }

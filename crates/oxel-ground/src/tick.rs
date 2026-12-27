@@ -215,10 +215,9 @@ impl Orders {
             {
                 (player, None)
             }
-            _ => (self.driver(bed, truck), self.focus.map(|f| tile(f.cell))),
+            _ => (self.driver(bed, truck), self.focus),
         };
-        bed.map.replan |= bed.map.focus != focus;
-        bed.map.focus = focus;
+        bed.map.set_focus(focus);
         bed.map.activate_around(p);
     }
 }

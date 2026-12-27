@@ -32,7 +32,61 @@ const STANDS: f64 = 0.5;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Split(pub u32);
 
+/// Freeze the same ring of neighbours as the live slope. The save worker
+/// can then reconstruct the smooth surface after those neighbours have left.
+#[cfg(feature = "store")]
+pub(super) struct Slope {
+    split: Split,
+    data: Shared<Vec<GroundCell>>,
+    // The exact archive already keeps the host alive. Copy only samples
+    // from outside it, in ring order. A retiring leaf can lack a host.
+    host: Option<Shared<Vec<GroundCell>>>,
+    border: Vec<GroundCell>,
+}
+
+#[cfg(feature = "store")]
+impl Slope {
+    fn around(&self, key: Key) -> Vec<GroundCell> {
+        let home = self.split.host(key);
+        let mut edge = self.border.iter();
+        self.split
+            .ring(key)
+            .map(|c| match &self.host {
+                Some(data) if super::tile(c) == home => data[super::local(c)],
+                _ => *edge.next().expect("one saved value per outside cell"),
+            })
+            .collect()
+    }
+
+    pub(super) fn relief(&self, key: Key) -> Option<Relief> {
+        Relief::of(
+            &self.data,
+            &self.split.surface_from_ring(&self.around(key), None),
+        )
+    }
+}
+
 impl Split {
+    fn ring(self, key: Key) -> impl Iterator<Item = Key> {
+        let (first, side) = (self.first(key), self.across() + 2);
+        (0..side * side).map(move |k| add(first, (k % side) as i128 - 1, (k / side) as i128 - 1))
+    }
+
+    fn surface_from_ring(self, around: &[GroundCell], shape: Option<&Relief>) -> Vec<GroundCell> {
+        let side = self.across() + 2;
+        let mut data = vec![GroundCell::default(); N];
+        let mut fold = Fold::default();
+        for k in 0..self.count() {
+            let at = (k % self.across() + 1) + side * (k / self.across() + 1);
+            let beside = [at - 1, at + 1, at - side, at + side].map(|j| &around[j]);
+            self.unfold_in(&mut fold, shape, k, &around[at], beside);
+            for (i, c) in self.below(k).zip(&fold.group) {
+                data[i] = *c;
+            }
+        }
+        data
+    }
+
     /// Cells of 70 mm. A tyre is five of them wide. With cells of 35 mm a tick
     /// takes nearly twice as long at full throttle, and mud that a tyre presses
     /// out stands beside it as a wall 20 cm high for a moment.
@@ -428,26 +482,37 @@ impl Atlas {
         self.unfold_with(key, self.reliefs.get(&key).map(|r| &**r))
     }
     #[cfg(feature = "store")]
-    pub(super) fn shape_of(&self, t: &Patch) -> Option<Relief> {
-        Relief::of(&t.data, &self.unfold_with(t.key, None))
-    }
-    fn unfold_with(&self, key: Key, shape: Option<&Relief>) -> Vec<GroundCell> {
-        let split = self.split;
-        let (first, side) = (split.first(key), split.across() + 2);
-        let around: Vec<_> = (0..side * side)
-            .map(|k| self.full(add(first, (k % side) as i128 - 1, (k / side) as i128 - 1)))
-            .collect();
-        let mut data = vec![GroundCell::default(); N];
-        let mut fold = Fold::default();
-        for k in 0..split.count() {
-            let at = (k % split.across() + 1) + side * (k / split.across() + 1);
-            let beside = [at - 1, at + 1, at - side, at + side].map(|j| &around[j]);
-            split.unfold_in(&mut fold, shape, k, &around[at], beside);
-            for (i, c) in split.below(k).zip(&fold.group) {
-                data[i] = *c;
+    pub(super) fn snapshot_shape(&self, t: &Patch) -> Slope {
+        let home = self.split.host(t.key);
+        let host = self
+            .ids
+            .get(&home)
+            .map(|&i| &self.patches[i])
+            .filter(|p| p.active && p.level == 0)
+            .map(|p| p.data.clone());
+        let width = self.split.across();
+        let mut border = Vec::with_capacity(if host.is_some() {
+            4 * (width + 1)
+        } else {
+            (width + 2).pow(2)
+        });
+        for c in self.split.ring(t.key) {
+            if host.is_none() || super::tile(c) != home {
+                border.push(self.full(c));
             }
         }
-        data
+        Slope {
+            split: self.split,
+            data: t.data.clone(),
+            host,
+            border,
+        }
+    }
+    fn around_leaf(&self, key: Key) -> Vec<GroundCell> {
+        self.split.ring(key).map(|c| self.full(c)).collect()
+    }
+    fn unfold_with(&self, key: Key, shape: Option<&Relief>) -> Vec<GroundCell> {
+        self.split.surface_from_ring(&self.around_leaf(key), shape)
     }
     /// Give a box finer cells everywhere, with the ground of the project at
     /// each of them.
@@ -1274,6 +1339,25 @@ mod tests {
                 &below,
                 "after a trace",
             );
+        }
+    }
+
+    #[cfg(feature = "store")]
+    #[test]
+    fn a_frozen_slope_keeps_the_neighbours_of_each_leaf() {
+        let mut world = Domain::new_empty(rolling(0.5));
+        let map = &mut world.bed.map;
+        for bits in 1..=Split::FINEST {
+            map.split = Split(bits);
+            for key in [[-1, -1], [0, 0], [1, 0], [1, 1]] {
+                let leaf = map.make_leaf(key);
+                let expected = map.around_leaf(key);
+                let slope = map.snapshot_shape(&leaf);
+                assert!(slope.border.len() < expected.len());
+                let tile = map.ids[&map.split.host(key)];
+                map.patches[tile].data[map.split.above(key, 0)].layer.bed += 1.;
+                assert_eq!(slope.around(key), expected);
+            }
         }
     }
 

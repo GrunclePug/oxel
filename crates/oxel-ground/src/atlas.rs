@@ -4,6 +4,7 @@ use crate::shared::Shared;
 use crate::{
     CELL, Location, TerrainSample,
     ground::{GroundCell, Residual, compress},
+    resolution::{Coverage, height},
     site::Site,
     surface::{Corner, falls, level_between},
     view::Look,
@@ -1035,8 +1036,12 @@ pub struct Atlas {
     pub driver: Key,
     /// Time of the last crossing of a tile by the main simulation centre.
     travelling: Option<f64>,
+    pub(crate) pickup: bool,
+    pub(crate) resolution: Coverage,
+    /// Scratch for non-square demand. Never used to choose load order.
+    footprint: KeyMap<()>,
     /// Extra places with the same support as the primary simulation centre.
-    centres: Vec<Key>,
+    pub(crate) centres: Vec<Key>,
     /// Read-only caches, independent of the physical graph.
     observers: Vec<Key>,
     /// Another place that runs in full, for whatever the player is in.
@@ -1104,6 +1109,9 @@ impl Atlas {
             now: 0.,
             driver: [0; 2],
             travelling: Some(0.),
+            pickup: false,
+            resolution: Coverage::default(),
+            footprint: KeyMap::default(),
             observers: Vec::new(),
             centres: Vec::new(),
             focus: None,
@@ -1419,8 +1427,33 @@ impl Atlas {
     pub fn set_observers(&mut self, locations: &[Location]) {
         self.replan |= Self::replace(&mut self.observers, locations);
     }
+    pub fn set_focus(&mut self, focus: Option<Location>) {
+        let key = focus.map(|p| tile(p.cell));
+        let y = focus.map_or(0., height);
+        self.replan |=
+            self.focus != key || (self.resolution.focus_y != y && self.resolution.uses_height());
+        self.focus = key;
+        self.resolution.focus_y = y;
+    }
     pub fn set_centres(&mut self, locations: &[Location]) {
-        self.replan |= Self::replace(&mut self.centres, locations);
+        let points = locations.iter().map(|&p| (tile(p.cell), height(p)));
+        if self
+            .centres
+            .iter()
+            .copied()
+            .zip(self.resolution.heights.iter().copied())
+            .eq(points.clone())
+        {
+            return;
+        }
+        let mut next: Vec<_> = points.collect();
+        next.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
+        next.dedup();
+        let (keys, heights): (Vec<_>, Vec<_>) = next.into_iter().unzip();
+        self.replan |= self.centres != keys
+            || (heights != self.resolution.heights && self.resolution.uses_height());
+        self.centres = keys;
+        self.resolution.heights = heights;
     }
     #[cfg(test)]
     pub fn activate(&mut self, centre: Location, observer: Location) {
@@ -1458,10 +1491,12 @@ impl Atlas {
             self.finish_reads();
             self.activate_tiles(centre);
             if self.driver != previous {
-                self.store
-                    .as_mut()
-                    .expect("attached")
-                    .ahead(previous, self.driver, &self.ids);
+                self.store.as_mut().expect("attached").ahead(
+                    previous,
+                    self.driver,
+                    &self.ids,
+                    self.resolution.extent(),
+                );
             }
             self.store
                 .as_mut()
@@ -1474,6 +1509,9 @@ impl Atlas {
     fn activate_tiles(&mut self, centre: Location) {
         let a = tile(centre.cell);
         let moved = self.driver != a;
+        let y = height(centre);
+        self.replan |= self.resolution.driver_y != y && self.resolution.uses_height();
+        self.resolution.driver_y = y;
         if moved {
             self.travelling = Some(self.now);
         }
@@ -1526,20 +1564,37 @@ impl Atlas {
             .iter()
             .filter(|t| t.forcing_site && t.key != a)
             .map(|t| t.key);
-        for c in std::iter::once(a)
-            .chain(self.focus)
-            .chain(self.centres.iter().copied())
-            .chain(sources)
+        // Record an irregular footprint only for custom tables. A camera
+        // never counts towards wave travel or the choice of physical pitch.
+        let policy = &self.resolution;
+        let custom = policy.table != crate::Resolution::default() || !policy.zones.is_empty();
+        self.footprint.clear();
         {
-            // Keep the approach and the entire near wake while a body
-            // pushes water here. After it passes, a smooth ring outside
-            // the contact halo needs only the pitch its curvature asks for.
-            let receding =
-                c == a && self.travelling.is_none() && !self.restless && !self.site.is_fine();
-            for z in -REACH..=REACH {
-                for x in -REACH..=REACH {
-                    let r = x.abs().max(z.abs());
-                    let key = add(c, x, z);
+            let mut demand = |key, level| {
+                set(key, level);
+                if custom {
+                    self.footprint.insert(key, ());
+                }
+            };
+            policy.pins(&self.site, &mut demand);
+            for (c, y) in std::iter::once((a, y))
+                .chain(self.focus.map(|c| (c, policy.focus_y)))
+                .chain(
+                    self.centres
+                        .iter()
+                        .copied()
+                        .zip(policy.heights.iter().copied()),
+                )
+            {
+                // On the default table a smooth water wake can widen
+                // after its return journey. Explicit rows still win.
+                let receding = !custom
+                    && c == a
+                    && self.travelling.is_none()
+                    && !self.restless
+                    && !self.site.is_fine();
+                policy.around(&self.site, c, y, &mut |key, requested| {
+                    let r = distance(key, c);
                     let level = if receding
                         && r > 1
                         && let Some(&i) = ids.get(&key)
@@ -1552,16 +1607,22 @@ impl Atlas {
                             .all(|c| c.env.water.depth > crate::dynamics::FILM)
                     {
                         water::pitch(r, TILE, t.level, if t.pace.smooth { 3 } else { 2 })
-                    } else if r <= 3 {
-                        0
-                    } else if r <= 5 {
-                        1
-                    } else if r <= 7 {
-                        2
                     } else {
-                        3
+                        requested
                     };
-                    set(key, level);
+                    demand(key, level);
+                });
+            }
+        }
+        for c in sources {
+            policy.around(&self.site, c, 0., &mut set);
+        }
+        // A table can shrink to one tile or end below a flying centre.
+        // Keep a pickup's contact stencil independent of that choice.
+        if self.pickup && custom {
+            for z in -2..=2 {
+                for x in -2..=2 {
+                    set(add(a, x, z), 0);
                 }
             }
         }
@@ -1712,6 +1773,13 @@ impl Atlas {
                 self.reset_before = self.serial;
             }
         }
+        // The loop already visits every retained patch. Keep just the
+        // altered slots so saving need not walk the whole hot window again.
+        #[cfg(feature = "store")]
+        let mut candidates = self
+            .store
+            .as_mut()
+            .map(|s| std::mem::take(&mut s.candidates));
         let mut retired = Vec::new();
         let mut i = 0;
         while i < self.patches.len() {
@@ -1721,6 +1789,12 @@ impl Atlas {
             // its physical columns below. This expires front travel, contact
             // masks and hull occupancy in the same way as an actual eviction.
             if plan.known[i].is_some_and(|(_, active)| active || !self.patches[i].active) {
+                #[cfg(feature = "store")]
+                if let Some(slots) = &mut candidates
+                    && self.patches[i].altered
+                {
+                    slots.push(i);
+                }
                 i += 1;
                 continue;
             }
@@ -1810,6 +1884,15 @@ impl Atlas {
         if let (Some(start), Some(store)) = (saving, &mut self.store) {
             store.record_retirement(start.elapsed());
         }
+        #[cfg(feature = "store")]
+        {
+            self.save_tiles(sleeping, moved, candidates.iter().flatten().copied());
+            if let (Some(store), Some(mut slots)) = (&mut self.store, candidates) {
+                slots.clear();
+                store.candidates = slots;
+            }
+        }
+        #[cfg(not(feature = "store"))]
         self.sleep_tiles(sleeping, moved);
         let mut fresh = Vec::new();
         let Plan { known, new } = plan;
@@ -1902,7 +1985,11 @@ impl Atlas {
                 .map(|c| distance(t.key, c))
                 .min()
                 .unwrap_or(0);
-            let driven = away <= REACH;
+            let driven = if custom {
+                self.footprint.contains_key(&t.key)
+            } else {
+                away <= REACH
+            };
             let far = crate::dynamics::faded(away as f64 * TILE);
             // Ripples that its leaves passed over from afar count once somebody comes closer.
             if far.log2().floor() < t.far.log2().floor() {
