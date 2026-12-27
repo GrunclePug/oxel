@@ -479,6 +479,16 @@ params! {
     /// What helps the driver.
     #[derive(Clone, Copy, Debug, PartialEq)]
     pub struct Aids {
+        /// How long an unattended vehicle must stay still. Zero keeps it awake.
+        pub sleep_after: f64 = 1.5, "park after" [0.0..=10., "s", 0.1];
+        /// Maximum drift in m/s or rotation in rad/s while settling.
+        pub still: f64 = 0.01, "parking speed" [0.001..=0.05, "m/s", 0.001];
+        /// Rise or fall of a support or depth of water that wakes it.
+        pub wake_depth: f64 = 0.002, "wake depth" [0.0001..=0.01, "m", 0.0001];
+        /// Change of moisture under a tyre that wakes it.
+        pub wake_moisture: f64 = 0.01, "wake moisture" [0.001..=0.2, unit::PERCENT, 0.001];
+        /// Change of load on a tyre that wakes it.
+        pub wake_mass: f64 = 0.1, "wake load" [0.01..=1., "kg", 0.01];
         /// They let go of a wheel that is about to lock.
         pub holds_free: bool = true, "anti-lock brakes";
         /// They let go of a wheel at the first slip, and at so much more once it has sunk in:

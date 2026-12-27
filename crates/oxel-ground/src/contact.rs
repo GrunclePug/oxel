@@ -1346,6 +1346,13 @@ impl Ground for Coupling {
     }
 }
 impl Road for Coupling {
+    fn revision(&self) -> u64 {
+        // A later guest can still disturb a tile during this tick.
+        self.map.serial.saturating_sub(1)
+    }
+    fn unchanged(&self, v: &rig::Vehicle, reach: f64, since: u64) -> bool {
+        crate::parked::untouched(self, v, reach, since)
+    }
     fn turns(&mut self, vehicle: &rig::Vehicle, dt: f64) {
         let holder = pressure::Holder {
             first: vehicle.first,

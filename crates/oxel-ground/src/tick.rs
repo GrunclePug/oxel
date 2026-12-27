@@ -58,7 +58,7 @@ pub trait Guest {
     }
     /// Whether nothing needs to be integrated this tick. Check for new
     /// loads and changes in the ground before saying yes.
-    fn rests(&self, _ground: &dyn Ground, _origin: Location) -> bool {
+    fn rests(&mut self, _road: &dyn Road, _origin: Location) -> bool {
         false
     }
     /// Move on by `dt` seconds. Read heights, strength and water from `ground`,

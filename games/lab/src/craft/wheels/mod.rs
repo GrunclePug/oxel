@@ -20,7 +20,7 @@ use oxel_ground::{
 };
 use oxel_vehicle::{
     Build, Vehicle, fleet,
-    rigid::{GRAVITY, Lent, Power},
+    rigid::{Lent, Parking, Power},
     tuning::Tuning,
 };
 use rig::Rig;
@@ -227,15 +227,8 @@ struct Rolls {
     solid: Pieces,
     /// Seconds of the last step.
     dt: f64,
-    /// Seconds for which it has not moved, and how high the ground lay under its wheels.
-    still: f64,
-    beds: [f64; 8],
+    parking: Parking,
 }
-/// It sleeps after so many seconds, once it is slower than this in m/s and rad/s, and wakes
-/// up when the ground under a wheel moves by so many metres.
-const SLEEPS: f64 = 1.5;
-const CREEPS: f64 = 0.01;
-const SHIFTS: f64 = 0.002;
 impl Rolls {
     fn new(kind: &'static Kind) -> Self {
         let build = (kind.sort.build)();
@@ -255,30 +248,13 @@ impl Rolls {
             placed: 0,
             solid,
             dt: 1. / 60.,
-            still: 0.,
-            beds: [0.; 8],
+            parking: Parking::default(),
         }
     }
-    /// Count how long it has stood still with nobody in it.
-    fn settle(&mut self, road: &mut dyn Road, dt: f64) {
-        let v = &mut self.with;
-        let moves = v
-            .speed()
-            .max(oxel_ground::systems::math::norm(v.angular_velocity));
-        let falls = !v.chassis_grounded && v.wheels.iter().all(|w| !w.grounded);
-        if self.manned || moves > CREEPS || falls {
-            self.still = 0.;
-            return;
-        }
-        self.still += dt;
-        if self.still >= SLEEPS {
-            (v.velocity, v.angular_velocity) = ([0.; 3], [0.; 3]);
-            for (w, bed) in v.wheels.iter_mut().zip(&mut self.beds) {
-                (w.velocity, w.omega, w.travel_rate) = ([0.; 3], 0., 0.);
-                let here = road.sample(w.position[0], w.position[2]);
-                *bed = here.height + self.origin.local[1];
-            }
-        }
+    /// Give its place in metres from here.
+    fn stand(&mut self, origin: Location) {
+        self.with.translate(self.origin.relative_to(origin));
+        self.origin = origin;
     }
     fn at(&self) -> Location {
         self.origin.translated(self.with.position)
@@ -305,7 +281,7 @@ impl Craft for Rolls {
         self.with.relocate(0., 0., heading, &Lies(world, at));
         world.let_go(self.with.first);
         self.placed += 1;
-        self.still = 0.;
+        self.parking.wake();
     }
     fn recover(&mut self, world: &mut Domain, _: Location, heading: f64) {
         let [x, z] = self.with.dry(&Lies(world, self.origin));
@@ -314,7 +290,7 @@ impl Craft for Rolls {
     fn steer(&mut self, helm: Option<&Helm>, _: f64) {
         self.manned = helm.is_some();
         if self.manned {
-            self.still = 0.;
+            self.parking.wake();
         }
         // Whoever gets out pulls the brake.
         self.controls = match helm {
@@ -331,7 +307,10 @@ impl Craft for Rolls {
         self.dt = dt;
         if self.tuned.news(&mut self.fitted) {
             self.with.rebuild(self.tuned.build());
-            self.still = 0.;
+            self.parking.wake();
+        }
+        if self.parking.asleep() {
+            return;
         }
         let at = self.at();
         let above = (at.local[1] - world.sample(at).height).max(0.);
@@ -411,30 +390,19 @@ impl Guest for Rolls {
             hold(self.origin.translated(wheel.position));
         }
     }
-    fn rests(&self, ground: &dyn Ground, origin: Location) -> bool {
-        if self.still < SLEEPS {
-            return false;
-        }
-        self.with.wheels.iter().zip(&self.beds).all(|(w, bed)| {
-            let [x, _, z] = self.origin.translated(w.position).relative_to(origin);
-            let here = ground.sample(x, z);
-            let rose = here.height + origin.local[1] - bed;
-            here.water_depth < SHIFTS && rose.abs() < SHIFTS
-        })
+    fn rests(&mut self, road: &dyn Road, origin: Location) -> bool {
+        self.stand(origin);
+        self.parking.rests(&self.with, road)
     }
     fn meet(&mut self, _: &mut dyn Ground, _: Location, _: f64) {
         unreachable!("it asks for the road in `drive`")
     }
     fn drive(&mut self, road: &mut dyn Road, origin: Location, dt: f64) {
-        let moved = self.origin.relative_to(origin);
-        self.with.translate(moved);
-        self.origin = origin;
-        if self.still >= SLEEPS {
-            // Something woke it up.
-            self.still = 0.;
-        }
+        self.stand(origin);
         self.with.step(dt, self.controls.into(), &mut Lent(road));
-        self.settle(road, dt);
+        if !self.manned {
+            self.parking.settle(&mut self.with, road, dt);
+        }
     }
 }
 impl Mover for Rolls {
@@ -449,7 +417,7 @@ impl Mover for Rolls {
             mobility: v.mobility(),
             free: [
                 0.,
-                if falls { -GRAVITY * self.dt } else { 0. },
+                if falls { -v.gravity * self.dt } else { 0. },
                 0.,
                 0.,
                 0.,
@@ -459,7 +427,10 @@ impl Mover for Rolls {
         vec![(body, self.solid.clone())]
     }
     fn shove(&mut self, _: usize, push: Push) {
-        self.still = 0.;
+        if push.six == [0.; 6] {
+            return;
+        }
+        self.parking.wake();
         let [x, y, z, a, b, c] = push.six;
         self.with.apply_wrench([x, y, z], [a, b, c]);
     }
@@ -486,7 +457,7 @@ mod tests {
             };
             let name = craft.with.build.name;
             run(&mut craft, 8.);
-            assert!(craft.still >= SLEEPS, "{name} finds no rest");
+            assert!(craft.parking.asleep(), "{name} finds no rest");
             let at = craft.at();
             run(&mut craft, 1.);
             assert_eq!(craft.at(), at, "{name} moves in its sleep");
@@ -501,10 +472,18 @@ mod tests {
             run(&mut craft, 0.1);
             assert!(craft.with.speed() > 0.1, "{name} sleeps through a push");
             run(&mut craft, 8.);
-            assert!(craft.still >= SLEEPS, "{name} finds no rest again");
-            craft.beds[0] -= 0.01;
-            run(&mut craft, DT);
-            assert!(craft.still < SLEEPS, "{name} hangs over a hole");
+            assert!(craft.parking.asleep(), "{name} finds no rest again");
+            let wheel = craft.origin.translated(craft.with.wheels[0].position);
+            world.brush(
+                wheel,
+                oxel_ground::Brush {
+                    tool: oxel_ground::Tool::PourSoil,
+                    ..Default::default()
+                },
+                0.25,
+            );
+            world.step_among(DT, Controls::default(), Some(craft.at()), &mut [&mut craft]);
+            assert!(!craft.parking.asleep(), "{name} sleeps under a mound");
         }
     }
 }

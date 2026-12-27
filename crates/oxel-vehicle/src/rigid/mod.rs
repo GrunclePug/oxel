@@ -16,6 +16,8 @@ mod planing;
 pub use planing::{SLIDE, planing};
 mod telemetry;
 pub use telemetry::{PatchSpeed, Telemetry, WheelReading};
+mod park;
+pub use park::Parking;
 mod power;
 pub use power::Power;
 mod rider;

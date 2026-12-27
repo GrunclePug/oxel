@@ -176,10 +176,7 @@ fn speed(truck: &Vehicle, reach: f64) -> f64 {
 fn halt(bed: &mut Coupling, truck: &mut Vehicle) {
     let [x, y, z] = truck.momenta().0;
     bear(bed, [x, y, z, 0., 0., 0.]);
-    (truck.velocity, truck.angular_velocity) = ([0.; 3], [0.; 3]);
-    for w in &mut truck.wheels {
-        (w.velocity, w.omega, w.travel_rate) = ([0.; 3], 0., 0.);
-    }
+    truck.halt();
 }
 
 fn momenta_six(truck: &Vehicle) -> [f64; 6] {
@@ -549,7 +546,7 @@ fn ground_intact(
 }
 
 /// Whether all ground around it is as it was in that tick.
-fn untouched(bed: &Coupling, truck: &Vehicle, reach: f64, serial: u64) -> bool {
+pub(crate) fn untouched(bed: &Coupling, truck: &Vehicle, reach: f64, serial: u64) -> bool {
     let corner = |r: f64| {
         tile(
             bed.origin

@@ -812,6 +812,86 @@ fn backing_up_takes_boots_on_the_ground_and_no_reverse_gear() {
 }
 
 #[test]
+fn telemetry_follows_the_drive_and_clears_sliding_when_parked() {
+    for build in fleet::all() {
+        let mut g = Plain::default();
+        let mut v = stands(&build, &g);
+        drive(&mut v, &mut g, TICK, 2., go(0.5, 0.));
+        let tick = v.telemetry();
+        assert_eq!(tick.crank, v.power.drive.crank);
+        assert_eq!(tick.made, v.power.drive.made);
+        assert!(tick.gear > 0 && tick.ratio > 0. && tick.fires);
+        assert_eq!(tick.wheels().len(), build.mounts.len());
+        assert!(
+            tick.wheels()
+                .iter()
+                .any(|w| w.load > 0. && w.speed.hub > 0.)
+        );
+        v.halt();
+        for (now, then) in v.telemetry().wheels().iter().zip(tick.wheels()) {
+            assert_eq!(now.load, then.load);
+            assert_eq!(now.speed, Default::default());
+            assert_eq!(now.slip, 0.);
+        }
+    }
+}
+
+#[test]
+fn an_unchanged_parking_place_needs_no_samples_or_steps() {
+    use oxel_vehicle::rigid::Parking;
+    use std::cell::Cell;
+    #[derive(Default)]
+    struct Lot {
+        samples: Cell<usize>,
+        changed: bool,
+    }
+    impl Ground for Lot {
+        fn sample(&self, _: f64, _: f64) -> Surface {
+            self.samples.set(self.samples.get() + 1);
+            Surface {
+                height: if self.changed { -0.1 } else { 0. },
+                ..Surface::default()
+            }
+        }
+    }
+    impl Road for Lot {
+        fn revision(&self) -> u64 {
+            1
+        }
+        fn unchanged(&self, _: &Vehicle, _: f64, since: u64) -> bool {
+            !self.changed && since == 1
+        }
+        fn turns(&mut self, _: &Vehicle, _: f64) {
+            panic!("a parked vehicle ran the solver");
+        }
+    }
+    let mut road = Lot::default();
+    let mut parking = Parking::default();
+    let mut g = Plain::default();
+    let mut v = stands(&fleet::buggy(), &g);
+    drive(&mut v, &mut g, TICK, 3., brake());
+    let after = v.build.aids.sleep_after;
+    parking.settle(&mut v, &road, after);
+    assert!(parking.asleep());
+    road.samples.set(0);
+    for _ in 0..60 {
+        if !parking.rests(&v, &road) {
+            v.step(TICK, brake(), &mut road);
+        }
+    }
+    assert_eq!(road.samples.get(), 0);
+    road.changed = true;
+    assert!(!parking.rests(&v, &road));
+    assert!(!parking.asleep());
+
+    // On a ridge the wheels alone give no warning of a change underneath.
+    v.chassis_grounded = true;
+    parking.settle(&mut v, &road, after);
+    assert!(parking.asleep());
+    assert!(!parking.rests(&v, &road));
+}
+
+#[test]
 fn rider_and_motorcycle_keep_their_combined_spin_during_a_jump() {
     let mut g = Plain::default();
     let mut v = stands(&fleet::motorcycle(), &g);

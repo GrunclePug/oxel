@@ -46,6 +46,14 @@ pub struct Rolling {
 /// A [`Ground`] with wheels on it. Everything here has an answer for a road that
 /// is hard, dry and clean.
 pub trait Road: Ground {
+    /// Last completed revision. A road without change tracking samples the supports.
+    fn revision(&self) -> u64 {
+        0
+    }
+    /// True only if no ground or water within reach changed since that revision.
+    fn unchanged(&self, _v: &Vehicle, _reach: f64, _since: u64) -> bool {
+        false
+    }
     /// How the vehicle stands and its wheels turn, once in every step of at most
     /// [`MAX_STEP`](super::MAX_STEP) and before they meet the ground in it.
     fn turns(&mut self, _vehicle: &Vehicle, _dt: f64) {}
@@ -198,6 +206,12 @@ impl Ground for Lent<'_> {
     }
 }
 impl Road for Lent<'_> {
+    fn revision(&self) -> u64 {
+        self.0.revision()
+    }
+    fn unchanged(&self, v: &Vehicle, reach: f64, since: u64) -> bool {
+        self.0.unchanged(v, reach, since)
+    }
     fn turns(&mut self, vehicle: &Vehicle, dt: f64) {
         self.0.turns(vehicle, dt)
     }
