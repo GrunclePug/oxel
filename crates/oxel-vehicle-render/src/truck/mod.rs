@@ -2,10 +2,13 @@
 pub mod pickup;
 mod tyre;
 
-use crate::craft::Shape;
+use crate::{
+    Shape,
+    seat::{Seat, sit},
+};
 use anyhow::Result;
 use bytemuck::{Pod, Zeroable};
-use glam::{Affine3A, Mat4, Quat, Vec3};
+use glam::{Affine3A, DQuat, DVec3, Mat4, Quat, Vec3};
 use oxel_ground::{Location, TruckPose};
 use oxel_ground_render::{
     Actors, Ball, Caster, Casters, Corners, DEPTH, GBUFFER_TARGETS, Gpu, HDR, Kit, OCCLUDERS,
@@ -14,6 +17,31 @@ use oxel_ground_render::{
 use pickup::{Pickup, Point};
 use std::sync::Arc;
 use wgpu::{util::DeviceExt, *};
+
+/// Its driver, in the axes of its drawn body. The steering wheel is part of that and does
+/// not turn yet, so they hold it still and look where they steer.
+pub const SEAT: Seat = Seat {
+    hips: DVec3::new(0.435, 0.33, -0.04),
+    leans: [-0.2, 0.],
+    // At ten to two on the rim.
+    hands: [DVec3::new(0.62, 0.603, 0.4), DVec3::new(0.262, 0.603, 0.4)],
+    palms: [
+        DVec3::new(-0.87, -0.46, -0.18),
+        DVec3::new(0.87, -0.46, -0.18),
+    ],
+    feet: [DVec3::new(0.54, 0.06, 0.62), DVec3::new(0.35, 0.1, 0.66)],
+    toes: [-0.6, -0.7],
+    gaze: DVec3::Z,
+};
+
+/// The driver turns their head with the steering input.
+pub fn driver(pose: &TruckPose, steer: f64) -> oxel_walker::skeleton::Pose {
+    let seat = Seat {
+        gaze: DQuat::from_rotation_y(0.5 * steer) * DVec3::Z,
+        ..SEAT
+    };
+    sit(pose.position, DQuat::from_array(pose.orientation), &seat)
+}
 
 /// The body in the axes of its physics, without what moves with a wheel, for what sticks
 /// to it. Its triangles from that number on are windows.
@@ -62,6 +90,46 @@ pub fn wheel() -> Result<Shape> {
 /// How that is turned on the wheel of this number.
 pub fn wheel_turn(wheel: usize, turn: [f64; 4]) -> [f64; 4] {
     wheel_rotation(wheel, turn).to_array().map(f64::from)
+}
+
+/// Apply each coat in its wheel's physics axes. The body is part zero,
+/// then one part per hub in the order of the pickup build.
+pub fn wears(
+    world: &mut oxel_ground::Domain,
+    coat: impl Fn(usize) -> Option<(oxel_coat::Load, f64)>,
+) {
+    let body = coat(0)
+        .map(|(load, _)| oxel_vehicle::CoatLoad {
+            kg: load.kg,
+            first: load.first,
+            second: load.second,
+        })
+        .unwrap_or_default();
+    world.body_wears(body);
+    for wheel in 0..4 {
+        let (coat, full) = match coat(wheel + 1) {
+            Some((load, full)) => {
+                // Even wheels flip around Y in `wheel_turn` (x -> -x, z -> -z).
+                let [x, y, z] = load.first;
+                let [xx, yy, zz, xy, yz, zx] = load.second;
+                let (first, second) = if wheel % 2 == 0 {
+                    ([-x, y, -z], [xx, yy, zz, -xy, -yz, zx])
+                } else {
+                    (load.first, load.second)
+                };
+                (
+                    oxel_vehicle::CoatLoad {
+                        kg: load.kg,
+                        first,
+                        second,
+                    },
+                    full,
+                )
+            }
+            None => (oxel_vehicle::CoatLoad::default(), 0.),
+        };
+        world.wheel_wears(wheel, coat, full);
+    }
 }
 
 /// Ambient light blocked by the body and by one wheel, baked from the model.
@@ -151,7 +219,7 @@ struct Pipelines {
     shadow: RenderPipeline,
 }
 
-/// What the lab tells the pickup before each frame.
+/// What the game tells the pickup before each frame.
 pub struct State {
     pub pose: TruckPose,
     pub brake: bool,
@@ -622,6 +690,10 @@ impl Truck {
 }
 
 impl Actors for Truck {
+    fn access(&self) -> Option<&'static [u8]> {
+        Some(ACCESS)
+    }
+
     fn restyle(&mut self, kit: &Kit<'_>) -> Result<()> {
         if !kit.rays {
             self.casters = None;

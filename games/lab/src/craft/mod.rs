@@ -27,7 +27,7 @@ use oxel_ground::{
     burn::blast::Blast,
     systems::{Look, Port, Slot, params::Params},
 };
-use oxel_ground_render::{Flame, Light, Part, SolidVertex};
+use oxel_ground_render::{Flame, Light, Part};
 use oxel_validation_scenes::scene::Seen;
 use oxel_walker::skeleton::{Placed, Pose};
 use std::{collections::BTreeSet, sync::Arc};
@@ -118,43 +118,7 @@ pub struct Eye {
     /// How far down it looks by itself, rad, to have the instruments in view.
     pub down: f64,
 }
-/// Triangles in the craft's own axes: +Z ahead, +X to the left, +Y up.
-#[derive(Clone, Debug, Default)]
-pub struct Shape {
-    pub corners: Vec<SolidVertex>,
-    pub indices: Vec<u32>,
-    /// Unseen, but the water behind it is not drawn. For an open hull.
-    pub lid: bool,
-    /// Panes. The mean of their colour is the share of light that they let through.
-    pub glass: bool,
-    /// A wheel with its tyre.
-    pub rubber: bool,
-}
-impl Shape {
-    /// Adds a box, given by its middle and half its size.
-    pub fn block(&mut self, middle: DVec3, half: DVec3, colour: [f32; 3], rough: f32) {
-        for axis in 0..3 {
-            for side in [-1., 1.] {
-                let mut normal = DVec3::ZERO;
-                normal[axis] = side;
-                let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
-                let first = self.corners.len() as u32;
-                for (a, b) in [(-1., -1.), (side, -side), (1., 1.), (-side, side)] {
-                    let mut corner = normal;
-                    (corner[u], corner[v]) = (a, b);
-                    self.corners.push(SolidVertex {
-                        position: (middle + corner * half).as_vec3().to_array(),
-                        normal: normal.as_vec3().to_array(),
-                        colour,
-                        rough,
-                        ..Default::default()
-                    });
-                }
-                self.indices.extend([0, 1, 2, 0, 2, 3].map(|i| first + i));
-            }
-        }
-    }
-}
+pub use oxel_vehicle_render::Shape;
 
 impl Card {
     pub fn find(key: &str) -> Option<&'static Card> {

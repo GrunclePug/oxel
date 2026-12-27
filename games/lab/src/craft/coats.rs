@@ -1,49 +1,23 @@
 //! What sticks to the crafts: mud, dust, snow and water. Every part that a craft shows wears
 //! a coat over all of its surface, and no craft has code for that.
-use super::{Card, FLEET, Shape, Shown};
-use crate::truck;
-use glam::{DQuat, DVec3, Vec3};
-use oxel_coat::{Base, Coat, Load, Motion, Patch, Settings, Spot, Surface, shapes::Mesh, touch};
+use super::{Card, FLEET, Shown};
+use glam::{DQuat, DVec3};
+use oxel_coat::{Base, Coat, Motion, Patch, Settings, Surface, shapes::Mesh, touch};
 use oxel_coat_render::{Sample, Snapshot};
 use oxel_ground::{Domain, Location, Worn, systems::Slot};
 use oxel_plants::{
     forest::{Drawn, Held},
     woods,
 };
+pub use oxel_vehicle_render::coats::{Coated, Parts};
+use oxel_vehicle_render::coats::{Cut, Cuts, recut};
 use std::{
     collections::HashMap,
     f64::consts::TAU,
-    hash::{DefaultHasher, Hash, Hasher},
     sync::Arc,
     thread::{self, JoinHandle},
 };
 
-/// A shape with the texture that lies over it.
-#[derive(Debug)]
-pub struct Cut {
-    pub mesh: Mesh,
-    pub surface: Arc<Surface>,
-    /// Its triangles from here on are glass.
-    pub glass: usize,
-    base: Base,
-    /// The texels on the tread of a wheel.
-    tread: Vec<u32>,
-    /// Tells shapes apart.
-    mark: u64,
-}
-/// Texels for one shape and for all of a craft, and the least and the greatest width of
-/// one, cm.
-const TEXELS: [u32; 2] = [40_000, 150_000];
-const PITCH: [u32; 2] = [1, 32];
-/// The same on the body of the pickup, which one looks at most, and on its wheels.
-const BODY: u32 = 2;
-const WHEEL: u32 = 4;
-/// What is smaller than this wears none, cm²: bolts, and the pieces that springs are drawn from.
-const SMALL: u32 = 100;
-/// The voids of a tread are as deep as this many mm on the mean of all of it.
-const VOIDS: u32 = 5;
-/// The tread is what lies at least so far out, as a share of the radius.
-const OUT: f32 = 1. - 0.1;
 /// Index of the head and left/right hand segments in [`oxel_walker::draw::SEGMENTS`].
 pub const PERSON_HEAD: usize = 14;
 const PERSON_HANDS: [usize; 2] = [12, 13];
@@ -54,105 +28,14 @@ const TRUNK_PITCH: u32 = 5;
 /// Sides around a trunk bark cylinder for tree coats.
 const TRUNK_SIDES: usize = 12;
 
-fn mark(shape: &Shape) -> u64 {
-    let mut hash = DefaultHasher::new();
-    for corner in &shape.corners {
-        (
-            corner.position.map(f32::to_bits),
-            corner.normal.map(f32::to_bits),
-        )
-            .hash(&mut hash);
-    }
-    shape.indices.hash(&mut hash);
-    (shape.lid, shape.glass, shape.rubber).hash(&mut hash);
-    hash.finish()
-}
-fn place(shape: &Shape, corner: u32) -> Vec3 {
-    Vec3::from(shape.corners[corner as usize].position)
-}
-/// The normal of a triangle by its corners, twice as long as its area in m².
-fn across(shape: &Shape, [a, b, c]: [u32; 3]) -> Vec3 {
-    let [a, b, c] = [a, b, c].map(|i| place(shape, i));
-    (b - a).cross(c - a)
-}
-/// What of it could wear a coat, m².
-fn area(shape: &Shape) -> f64 {
-    if shape.lid {
-        return 0.;
-    }
-    let all = shape.indices.as_chunks::<3>().0.iter();
-    all.map(|t| 0.5 * f64::from(across(shape, *t).length()))
-        .sum()
-}
 fn metres(cm: u32) -> f64 {
     0.01 * f64::from(cm)
 }
-impl Cut {
-    /// With texels of this width, m.
-    fn new(shape: &Shape, pitch: f64) -> Option<Self> {
-        if 1e4 * area(shape) < f64::from(SMALL) {
-            return None;
-        }
-        let normal = |i: u32| Vec3::from(shape.corners[i as usize].normal);
-        let triangles = shape.indices.as_chunks::<3>().0.iter().map(|&[a, b, c]| {
-            // Outside is where its normals look.
-            let out: Vec3 = [a, b, c].map(normal).iter().sum();
-            if across(shape, [a, b, c]).dot(out) < 0. {
-                [a, c, b]
-            } else {
-                [a, b, c]
-            }
-        });
-        let mesh = Mesh {
-            triangles: triangles.collect(),
-            corners: shape.corners.iter().map(|c| c.position).collect(),
-            normals: shape.corners.iter().map(|c| c.normal).collect(),
-        };
-        let metal: f32 = shape.corners.iter().map(|c| c.metal).sum();
-        let surface = Arc::new(Surface::new(&mesh.corners, &mesh.triangles, pitch));
-        let far = |[_, y, z]: [f32; 3]| y.hypot(z);
-        let rim = surface.spots.iter().map(|s| far(s.at)).fold(0., f32::max);
-        let on_tread = |s: &Spot| {
-            let [_, y, z] = s.out;
-            s.area > 0. && far(s.at) > OUT * rim && y.hypot(z) > OUT
-        };
-        let texels = (0..).zip(&surface.spots);
-        let tread = texels.filter(|(_, s)| shape.rubber && on_tread(s));
-        Some(Self {
-            tread: tread.map(|(i, _)| i).collect(),
-            surface,
-            glass: if shape.glass { 0 } else { mesh.triangles.len() },
-            mesh,
-            mark: mark(shape),
-            base: if shape.glass {
-                Base::GLASS
-            } else if shape.rubber {
-                Base::RUBBER
-            } else if metal > 0.5 * shape.corners.len() as f32 {
-                Base::STEEL
-            } else {
-                Base::PAINT
-            },
-        })
-    }
-}
-
-/// By place in the list of shapes.
-type Cuts = Arc<[Option<Arc<Cut>>]>;
 /// Those of the shapes of a card.
 fn cuts(craft: usize) -> Cuts {
     let card = &FLEET[craft];
     if card.is_pickup() {
-        let body = truck::body().ok();
-        let cut = body.and_then(|(body, glass)| {
-            Some(Cut {
-                glass,
-                ..Cut::new(&body, metres(BODY))?
-            })
-        });
-        let wheel = truck::wheel().ok();
-        let wheel = wheel.and_then(|w| Cut::new(&w, metres(WHEEL)));
-        return Arc::new([cut, wheel].map(|c| c.map(Arc::new)));
+        return oxel_vehicle_render::coats::pickup();
     }
     if card.is_person() {
         return person_cuts();
@@ -248,25 +131,6 @@ fn trunk_cut(drawn: &Drawn, link: &Held) -> Option<Arc<Cut>> {
         mark: link.span[0].to_bits() ^ link.span[1].to_bits().rotate_left(1),
     }))
 }
-/// The same for any shapes, with the old ones of those that stay as they are. Two that are
-/// alike, such as a lamp that is on and one that is off, have the same.
-fn recut(shapes: &[Shape], old: &[Option<Arc<Cut>>]) -> Cuts {
-    let mut new: Vec<Option<Arc<Cut>>> = Vec::with_capacity(shapes.len());
-    let [one, all] = TEXELS.map(f64::from);
-    let [least, most] = PITCH.map(metres);
-    // The larger the craft, the coarser, also what is small on it.
-    let whole: f64 = shapes.iter().map(area).sum();
-    for shape in shapes {
-        let pitch = (area(shape) / one).max(whole / all).sqrt();
-        let pitch = pitch.clamp(least, most);
-        let same = mark(shape);
-        let known = old.iter().chain(&new).flatten().find(|c| c.mark == same);
-        let cut = known.cloned();
-        new.push(cut.or_else(|| Cut::new(shape, pitch).map(Arc::new)));
-    }
-    new.into()
-}
-
 /// The cuts of a craft that has shapes of its own on, and those that are being made for
 /// others, each with the number of its shapes.
 struct Fitted {
@@ -274,46 +138,6 @@ struct Fitted {
     cuts: Cuts,
     making: Option<(u64, JoinHandle<Cuts>)>,
 }
-
-/// What a tick reports for one part. Only the wardrobe can touch the live coat.
-#[derive(Clone, Debug)]
-pub struct Coated {
-    pub cut: Arc<Cut>,
-    /// Stays the same while this part keeps this coat, even as its tiles change.
-    pub layer: Arc<()>,
-    snapshot: Snapshot,
-    load: Load,
-    fill: f64,
-}
-impl Coated {
-    /// Mass, first moment and second moments of what sticks to it, plus share of tread voids filled.
-    pub fn weigh(&self) -> (Load, f64) {
-        (self.load, self.fill)
-    }
-    fn update(&mut self, coat: &mut Coat) {
-        self.snapshot = self.snapshot.next(coat);
-        self.load = coat.load();
-        let tread = &self.cut.tread;
-        self.fill = if tread.is_empty() || self.load.kg <= 0. {
-            0.
-        } else {
-            let deep: f64 = tread.iter().map(|i| f64::from(coat.deep(*i))).sum();
-            let voids = 1e-3 * f64::from(VOIDS) * tread.len() as f64;
-            (deep / voids.max(1e-9)).min(1.)
-        };
-    }
-    pub fn sample(&self, from: Option<&(Parts, f32)>, part: usize) -> Sample {
-        if let Some((parts, t)) = from
-            && let Some(Some(old)) = parts.get(part)
-            && Arc::ptr_eq(&self.layer, &old.layer)
-        {
-            return old.snapshot.towards(&self.snapshot, *t);
-        }
-        self.snapshot.sample()
-    }
-}
-
-pub type Parts = Arc<[Option<Arc<Coated>>]>;
 
 /// What sticks to one moved or fallen tree trunk link.
 #[derive(Clone, Debug)]
@@ -518,13 +342,12 @@ impl Wardrobe {
                 {
                     return Some(part.clone());
                 }
-                Some(Arc::new(Coated {
-                    cut: cut.clone(),
-                    layer: before.map(|p| p.layer.clone()).unwrap_or_default(),
-                    snapshot: Snapshot::from_stains(&cut.surface, bins, bytes),
-                    load: Load::default(),
-                    fill: 0.,
-                }))
+                let mut shown = Coated::new(cut.clone());
+                if let Some(part) = before {
+                    shown.layer = part.layer.clone();
+                }
+                shown.snapshot = Snapshot::from_stains(&cut.surface, bins, bytes);
+                Some(Arc::new(shown))
             })
             .collect();
         self.visitors.insert(craft.placed, (finish, parts.clone()));
@@ -643,13 +466,7 @@ impl Wardrobe {
                 let entry = self.trees.entry(key).or_insert_with(|| {
                     let cut = trunk_cut(piece, link)?;
                     let worn = Worn::new(Coat::new(cut.surface.clone(), cut.base));
-                    let coated = Arc::new(Coated {
-                        cut,
-                        layer: Arc::new(()),
-                        snapshot: Snapshot::default(),
-                        load: Load::default(),
-                        fill: 0.,
-                    });
+                    let coated = Arc::new(Coated::new(cut));
                     Some((worn, coated))
                 });
                 let Some((worn, coated)) = entry else {
@@ -816,13 +633,7 @@ impl Wardrobe {
                     return (Some(coat), Some(worn));
                 }
                 let worn = Worn::new(Coat::new(cut.surface.clone(), cut.base));
-                let coat = Arc::new(Coated {
-                    cut: cut.clone(),
-                    layer: Arc::new(()),
-                    snapshot: Snapshot::default(),
-                    load: Load::default(),
-                    fill: 0.,
-                });
+                let coat = Arc::new(Coated::new(cut.clone()));
                 (Some(coat), Some(worn))
             })
             .unzip();
@@ -994,6 +805,7 @@ impl Wardrobe {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use oxel_vehicle_render::{Shape, coats::area};
 
     fn block(half: f64) -> Shape {
         let mut shape = Shape::default();

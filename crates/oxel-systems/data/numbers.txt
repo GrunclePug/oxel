@@ -364,6 +364,12 @@
    5 crates/oxel-systems/src/shared.rs
    2 crates/oxel-systems/src/skin/form.rs
    4 crates/oxel-systems/src/skin/meet.rs
+   5 crates/oxel-vehicle-render/src/model.rs
+  63 crates/oxel-vehicle-render/src/rig.rs
+  16 crates/oxel-vehicle-render/src/seat.rs
+  28 crates/oxel-vehicle-render/src/truck/mod.rs
+  34 crates/oxel-vehicle-render/src/truck/pickup.rs
+   9 crates/oxel-vehicle-render/src/truck/tyre.rs
   24 crates/oxel-vehicle/src/build.rs
  149 crates/oxel-vehicle/src/fleet/buggy.rs
  164 crates/oxel-vehicle/src/fleet/motorcycle.rs
@@ -426,7 +432,7 @@
   55 games/lab/src/craft/hands.rs
    2 games/lab/src/craft/mod.rs
   26 games/lab/src/craft/person.rs
-  34 games/lab/src/craft/pickup.rs
+  11 games/lab/src/craft/pickup.rs
   17 games/lab/src/craft/poles.rs
    7 games/lab/src/craft/ship/aloft.rs
   10 games/lab/src/craft/ship/ground.rs
@@ -435,9 +441,6 @@
 1198 games/lab/src/craft/ship/look.rs
   32 games/lab/src/craft/ship/mod.rs
   34 games/lab/src/craft/wheels/mod.rs
-   5 games/lab/src/craft/wheels/model.rs
-  63 games/lab/src/craft/wheels/rig.rs
-  16 games/lab/src/craft/wheels/seat.rs
    1 games/lab/src/desktop.rs
   14 games/lab/src/drive.rs
    6 games/lab/src/field.rs
@@ -475,9 +478,5 @@
    2 games/lab/src/sound.rs
    2 games/lab/src/stage.rs
    8 games/lab/src/stage/hall.rs
-   5 games/lab/src/truck/mod.rs
-  34 games/lab/src/truck/pickup.rs
-  10 games/lab/src/truck/tread.rs
-   9 games/lab/src/truck/tyre.rs
    2 games/lab/src/tuning.rs
   22 games/lab/src/weather.rs

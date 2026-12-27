@@ -88,7 +88,7 @@ cargo test --profile play -p oxel-ground --lib distant_on_the_map -- --ignored -
 
 ## Models
 
-`assets/*.glb` are the drawn vehicles, cut into the parts that move by `tools/vehicles/convert.py`, which also says in each part how it moves. This crate does not read them; the lab does. See [assets/ATTRIBUTION.md](assets/ATTRIBUTION.md).
+The matching [vehicle models](../oxel-vehicle-render/assets/fleet/ATTRIBUTION.md) and their moving parts live in [`oxel-vehicle-render`](../oxel-vehicle-render).
 
 ## Dependencies, data, and limits
 

@@ -102,7 +102,7 @@ def export():
             fixed.extend(p for p in part.pieces if p.clear is None)
     shade(fixed)
     write(
-        ROOT / "crates/oxel-vehicle/assets/sedan.glb",
+        ROOT / "crates/oxel-vehicle-render/assets/fleet/sedan.glb",
         None,
         model,
         generator="tools/vehicles/sedan/build.py",

@@ -53,6 +53,7 @@ const LAWS: &[&str] = &[
     "crates/oxel-space",
     "crates/oxel-systems",
     "crates/oxel-vehicle",
+    "crates/oxel-vehicle-render",
     "crates/oxel-walker",
     "crates/oxel-whitewater",
     "games/lab",

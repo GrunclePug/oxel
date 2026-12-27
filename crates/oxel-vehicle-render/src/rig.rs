@@ -5,10 +5,10 @@ use super::{
     model::{Model, Node},
     seat,
 };
-use crate::craft::Shape;
+use crate::Shape;
 use glam::{DQuat, DVec3};
 use oxel_ground::Location;
-use oxel_ground_render::{Light, Part, SolidVertex};
+use oxel_ground_render::{Gpu, Light, Part, SolidVertex, Solids};
 use oxel_vehicle::{Build, Vehicle};
 use oxel_walker::skeleton::Pose;
 use serde_json::{Value, json};
@@ -120,6 +120,27 @@ fn three(v: &Value) -> DVec3 {
 }
 
 impl Rig {
+    /// One vehicle in a landscape. For a fleet, upload the shapes once per
+    /// kind and combine [Self::parts] with keys unique to each vehicle.
+    pub fn solids(&self, gpu: &Gpu) -> Solids {
+        let mut solids = Solids::default();
+        for shape in &self.shapes {
+            shape.upload(gpu, &mut solids);
+        }
+        solids
+    }
+
+    /// Update the shapes returned by [Self::solids] before a draw. The number
+    /// of each part stays the same as links move and lamps turn on and off.
+    pub fn show(&self, solids: &mut Solids, v: &Vehicle, shows: Shows, at: Location) {
+        let mut parts = self.parts(v, shows, at);
+        for (i, part) in parts.iter_mut().enumerate() {
+            part.key = i as u64 + 1;
+        }
+        solids.show(parts);
+        solids.lights = self.lights(v, at, shows.manned);
+    }
+
     /// `middle` is where the build counts from in the axes of the model.
     pub fn new(build: &Build, middle: [f64; 3], model: Option<&[u8]>) -> Self {
         let middle = vec(middle);
@@ -380,7 +401,7 @@ impl Rig {
         &self,
         v: &Vehicle,
         shows: Shows,
-        coats: &[Option<std::sync::Arc<crate::craft::coats::Coated>>],
+        coat: impl Fn(usize) -> Option<(oxel_coat::Load, f64)>,
     ) -> (oxel_coat::Load, [(oxel_coat::Load, f64); 8]) {
         let mut body = oxel_coat::Load::default();
         let mut wheels = [(oxel_coat::Load::default(), 0f64); 8];
@@ -389,10 +410,9 @@ impl Rig {
             let count = link.coil.as_ref().map_or(1, |c| c.pieces);
             for k in 0..count {
                 let part = next + k;
-                let Some(coat) = coats.get(part).and_then(Option::as_ref) else {
+                let Some((load, full)) = coat(part) else {
                     continue;
                 };
-                let (load, full) = coat.weigh();
                 if load.kg <= 0. && full <= 0. {
                     continue;
                 }
@@ -653,9 +673,8 @@ mod tests {
 
     #[test]
     fn a_vehicle_at_rest_is_drawn_as_its_model_was_made() {
-        for kind in super::super::kinds() {
-            let sort = kind.sort;
-            let build = (sort.build)();
+        for kind in crate::kinds() {
+            let build = kind.build();
             let rig = &kind.rig;
             let v = Vehicle::new(build);
             let manned = Shows { manned: true };
@@ -672,7 +691,7 @@ mod tests {
     }
     #[test]
     fn sedan_lenses_instruments_and_wheels_follow_the_chassis() {
-        let rig = &super::super::SALOON.rig;
+        let rig = &crate::SEDAN.rig;
         let mut car = Vehicle::new(fleet::sedan());
         assert!((rig.rack - 14.).abs() < 1e-5);
         car.orientation = DQuat::from_rotation_y(TAU / 4.).to_array();
@@ -702,10 +721,9 @@ mod tests {
     /// Lean and steering do not take the bars or the wheel out of the hands of anybody.
     #[test]
     fn every_driver_holds_on_to_the_wheel_however_it_is_turned() {
-        let mut seats = vec![("pickup", crate::craft::pickup::SEAT)];
-        for kind in super::super::kinds() {
-            let sort = kind.sort;
-            let build = (sort.build)();
+        let mut seats = vec![("pickup", crate::truck::SEAT)];
+        for kind in crate::kinds() {
+            let build = kind.build();
             let rig = &kind.rig;
             let most = build.steering.lock;
             let name = build.name;
@@ -714,7 +732,7 @@ mod tests {
                 for w in &mut v.wheels {
                     w.steer = share * most * w.mount.steers;
                 }
-                seats.push((name, rig.seat(&v, sort.sits)));
+                seats.push((name, rig.seat(&v, kind.sits)));
             }
         }
         for (name, seat) in seats {

@@ -2,11 +2,7 @@
 pub mod hall;
 
 use crate::{
-    craft::{
-        Card, FLEET, Shape, Shown,
-        coats::{Coated, Cut, TrunkCoat},
-        poles,
-    },
+    craft::{Card, FLEET, Shown, coats::TrunkCoat, poles},
     drive::Desk,
     field::Report,
     film::Eye,
@@ -17,7 +13,6 @@ use crate::{
 };
 use anyhow::Result;
 use glam::Mat4;
-use oxel_coat_render::Coats;
 use oxel_ground::{
     Location, TruckPose,
     sky::{Lately, wind::Flow},
@@ -30,12 +25,13 @@ use oxel_ground_render::{
 use oxel_plants::woods::{self, Seen};
 use oxel_plants_render::{Ahead, Carpet, Grown, Moment, Nursery};
 use oxel_props_render::Props;
+use oxel_vehicle_render::coats::Layers;
 use oxel_walker::draw::{Figure, Look};
 use oxel_whitewater::churn::ACROSS;
 use std::{
     collections::BTreeMap,
     panic::resume_unwind,
-    sync::{Arc, Weak, mpsc::Receiver},
+    sync::mpsc::Receiver,
     thread::{self, ScopedJoinHandle},
 };
 use wgpu::{CommandEncoder, RenderPass, TextureFormat, TextureView};
@@ -64,13 +60,6 @@ struct Cast {
     /// What sticks to the crafts, drawn over them.
     layers: Option<Box<Layers>>,
     props: Props,
-}
-#[derive(Default)]
-struct Layers {
-    coats: Coats,
-    /// Its shape for each cut that is still in use, and the layer of each coat.
-    cuts: Vec<(Weak<Cut>, usize)>,
-    layers: Vec<(Arc<()>, usize)>,
 }
 /// Actors that every scene needs. Coats and the forest floor come with the first report.
 const COMPILE: usize = 5;
@@ -114,14 +103,7 @@ impl Cast {
         *self.first[craft].get_or_insert_with(|| {
             let numbers: Vec<_> = (FLEET[craft].shapes)()
                 .iter()
-                .map(|shape| {
-                    let (corners, indices) = (&shape.corners, &shape.indices);
-                    match shape {
-                        Shape { lid: true, .. } => self.solids.lid(gpu, corners, indices),
-                        Shape { glass: true, .. } => self.solids.glass(gpu, corners, indices),
-                        _ => self.solids.shape(gpu, corners, indices),
-                    }
-                })
+                .map(|shape| shape.upload(gpu, &mut self.solids))
                 .collect();
             // Some have none, as the pickup, and then no part asks for one.
             numbers.first().copied().unwrap_or_default()
@@ -147,93 +129,51 @@ impl Cast {
         Ok(())
     }
 }
-impl Layers {
-    /// Show what sticks to them.
-    fn coat(
-        &mut self,
-        gpu: &Gpu,
-        crafts: &[Shown],
-        visitors: &[Shown],
-        tree_coats: &[TrunkCoat],
-        within: Option<&Card>,
-    ) {
-        let all = crafts
-            .iter()
-            .map(|c| (c, within))
-            .chain(visitors.iter().map(|c| (c, None)));
-        let worn = all
-            .clone()
-            .flat_map(|(craft, inside)| {
-                let hide_head = craft.card.is_person() && inside == Some(craft.card);
-                craft
-                    .coats
-                    .as_deref()
-                    .unwrap_or_default()
-                    .iter()
-                    .enumerate()
-                    .filter_map(move |(part, coated)| {
-                        (!(hide_head && part == crate::craft::coats::PERSON_HEAD))
-                            .then_some(coated.as_ref())
-                    })
-            })
-            .flatten()
-            .chain(tree_coats.iter().map(|t| &t.coated));
-        let coats = &mut self.coats;
-        self.layers.retain(|(old, layer)| {
-            let stays = worn.clone().any(|new| Arc::ptr_eq(old, &new.layer));
-            if !stays {
-                coats.forget(*layer);
-            }
-            stays
-        });
-        self.cuts.retain(|(cut, shape)| {
-            let stays = cut.strong_count() > 0;
-            if !stays {
-                coats.forget_shape(*shape);
-            }
-            stays
-        });
-        let mut draw_one = |coated: &Arc<Coated>,
-                            sample: oxel_coat_render::Sample,
-                            at: Location,
-                            turn: [f64; 4]| {
-            let known = self
-                .layers
+/// Show what sticks to the crafts and fallen trunks.
+fn coat(
+    layers: &mut Layers,
+    gpu: &Gpu,
+    crafts: &[Shown],
+    visitors: &[Shown],
+    tree_coats: &[TrunkCoat],
+    within: Option<&Card>,
+) {
+    let all = crafts
+        .iter()
+        .map(|c| (c, within))
+        .chain(visitors.iter().map(|c| (c, None)));
+    let worn = all
+        .clone()
+        .flat_map(|(craft, inside)| {
+            let hide_head = craft.card.is_person() && inside == Some(craft.card);
+            craft
+                .coats
+                .as_deref()
+                .unwrap_or_default()
                 .iter()
-                .find(|(c, _)| Arc::ptr_eq(c, &coated.layer));
-            let layer = if let Some((_, layer)) = known {
-                *layer
-            } else {
-                let own = Arc::downgrade(&coated.cut);
-                let known = self.cuts.iter().find(|(cut, _)| cut.ptr_eq(&own));
-                let shape = known.map(|(_, shape)| *shape).unwrap_or_else(|| {
-                    let cut = &coated.cut;
-                    let shape = coats.shape(gpu, &cut.mesh, &cut.surface);
-                    coats.glaze(shape, cut.glass);
-                    self.cuts.push((own, shape));
-                    shape
-                });
-                let layer = coats.layer(gpu, shape);
-                self.layers.push((coated.layer.clone(), layer));
-                layer
-            };
-            coats.show_sample(gpu, layer, sample, at, turn);
-        };
-        for (craft, within) in all {
-            let hide_head = craft.card.is_person() && within == Some(craft.card);
-            for (part, coated) in craft.coats.iter().flat_map(|c| c.iter()).enumerate() {
-                if hide_head && part == crate::craft::coats::PERSON_HEAD {
-                    continue;
-                }
-                let Some(coated) = coated else { continue };
-                let (at, turn) = craft.place(part);
-                let sample = coated.sample(craft.coat_from.as_ref(), part);
-                draw_one(coated, sample, at, turn);
+                .enumerate()
+                .filter_map(move |(part, coated)| {
+                    (!(hide_head && part == crate::craft::coats::PERSON_HEAD))
+                        .then_some(coated.as_ref())
+                })
+        })
+        .flatten()
+        .chain(tree_coats.iter().map(|t| &t.coated));
+    layers.retain(worn);
+    for (craft, within) in all {
+        let hide_head = craft.card.is_person() && within == Some(craft.card);
+        for (part, coated) in craft.coats.iter().flat_map(|c| c.iter()).enumerate() {
+            if hide_head && part == crate::craft::coats::PERSON_HEAD {
+                continue;
             }
+            let Some(coated) = coated else { continue };
+            let (at, turn) = craft.place(part);
+            let sample = coated.sample(craft.coat_from.as_ref(), part);
+            layers.show(gpu, coated, sample, at, turn);
         }
-        for trunk in tree_coats {
-            draw_one(&trunk.coated, trunk.sample(), trunk.at, trunk.turn);
-        }
+    }
+    for trunk in tree_coats {
+        layers.show(gpu, &trunk.coated, trunk.sample(), trunk.at, trunk.turn);
     }
 }
 impl Cast {
@@ -874,7 +814,8 @@ impl Stage {
         if let Some(layers) = &mut self.cast.layers {
             let within = desk.in_a_head().then_some(desk.craft);
             let tree_coats = if woods.is_some() { tree_coats } else { &[] };
-            layers.coat(
+            coat(
+                layers,
                 gpu,
                 crafts,
                 report
@@ -1075,17 +1016,22 @@ mod tests {
     /// geometry predicts, within 0.1 pixel, while the ground around it stays still.
     #[test]
     fn truck_moving_at_10_m_s_gives_geometric_motion() {
-        moving_actor(false, None);
-        moving_actor(true, None);
-        moving_actor(false, Some(&things::kinds::ROCK_A));
+        moving_actor(false, false, None);
+        moving_actor(false, true, None);
+        moving_actor(false, false, Some(&things::kinds::ROCK_A));
     }
 
     #[test]
     fn a_broken_sign_plate_follows_the_last_drawing_of_the_whole() {
-        moving_actor(false, Some(&things::kinds::PARKING_SIGN));
+        moving_actor(false, false, Some(&things::kinds::PARKING_SIGN));
     }
 
-    fn moving_actor(walker: bool, prop: Option<&'static things::Kind>) {
+    #[test]
+    fn another_pickup_has_its_own_motion() {
+        moving_actor(true, false, None);
+    }
+
+    fn moving_actor(guest: bool, walker: bool, prop: Option<&'static things::Kind>) {
         use oxel_ground::{Column, Domain, Mesh};
         use oxel_ground_render::{Settings, camera::Orbit, motion_known, offscreen};
 
@@ -1103,6 +1049,7 @@ mod tests {
         .unwrap();
         let mut truck = Truck::new(&gpu).unwrap();
         truck.restyle(&renderer.kit(&gpu)).unwrap();
+        let mut visitor = guest.then(|| truck.another(&gpu));
 
         let mut world = Domain::new_empty(|_: [f64; 2]| Column {
             height: 0.,
@@ -1211,7 +1158,18 @@ mod tests {
             );
             look.key = 1;
             person.show(&[look]);
-            truck.update(truck::State {
+            // The local truck stays still. A visitor must have its own history.
+            if visitor.is_some() {
+                truck.update(truck::State {
+                    pose: pose_at(0.),
+                    brake: true,
+                    paint: [0.5; 3],
+                    laden: 0.,
+                    whole: true,
+                });
+            }
+            let shown = visitor.as_mut().unwrap_or(&mut truck);
+            shown.update(truck::State {
                 pose: pose_at(x),
                 brake: false,
                 paint: [0.6, 0.15, 0.12],
@@ -1241,7 +1199,7 @@ mod tests {
                 } else if walker {
                     &mut person
                 } else {
-                    &mut truck
+                    shown
                 },
             );
             gpu.queue.submit([cmd.finish()]);

@@ -2908,7 +2908,6 @@ dependencies = [
  "egui-wgpu",
  "egui-winit",
  "glam 0.33.12",
- "gltf",
  "image",
  "oxel-audio",
  "oxel-boat",
@@ -2937,6 +2936,7 @@ dependencies = [
  "oxel-space",
  "oxel-validation-scenes",
  "oxel-vehicle",
+ "oxel-vehicle-render",
  "oxel-walker",
  "oxel-whitewater",
  "oxel-window",
@@ -3346,6 +3346,24 @@ dependencies = [
  "oxel-soil",
  "oxel-systems",
  "serde",
+]
+
+[[package]]
+name = "oxel-vehicle-render"
+version = "0.164.2"
+dependencies = [
+ "anyhow",
+ "bytemuck",
+ "glam 0.33.12",
+ "image",
+ "oxel-coat",
+ "oxel-coat-render",
+ "oxel-ground",
+ "oxel-ground-render",
+ "oxel-vehicle",
+ "oxel-walker",
+ "serde_json",
+ "wgpu",
 ]
 
 [[package]]

@@ -52,6 +52,10 @@ pub struct Kit<'a> {
     reason = "the names tell an implementer what each default leaves out"
 )]
 pub trait Actors {
+    /// Baked visibility for the occluders, when building a landscape.
+    fn access(&self) -> Option<&'static [u8]> {
+        None
+    }
     /// Build pipelines. Runs once and again for every style. On an error,
     /// for example from [`checked`](super::checked), keep the previous ones:
     /// the renderer then keeps its previous style too.

@@ -27,7 +27,7 @@ ground-render camera coat experimental ground hydro path upscale
 hydro soil systems
 input
 inventory asset core
-lab audio boat bodies bolts camera capture chunks chunks-render coat coat-render divide drift ground ground-render input machine-sound planet plants plants-render props props-render replay roads-render server space validation-scenes vehicle walker whitewater window
+lab audio boat bodies bolts camera capture chunks chunks-render coat coat-render divide drift ground ground-render input machine-sound planet plants plants-render props props-render replay roads-render server space validation-scenes vehicle vehicle-render walker whitewater window
 landscape chunks core water
 lifeskill asset core inventory water
 machine-sound audio burn systems vehicle
@@ -58,6 +58,7 @@ upscale
 validation boat bodies bolts burn cloth divide drift ground hydro matter planet plants sea sky soil space systems validation-scenes vehicle walker whitewater
 validation-scenes boat bodies bolts cloth ground hydro matter plants sea soil vehicle
 vehicle burn systems
+vehicle-render coat coat-render ground ground-render vehicle walker
 walker ground hydro systems
 water
 weather asset

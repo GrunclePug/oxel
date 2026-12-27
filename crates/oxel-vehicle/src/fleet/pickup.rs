@@ -1,5 +1,5 @@
 //! The off-road pickup: four sprung wheels, a 4.3 L engine, six gears and four driven
-//! wheels. Its shape is that of the model in `games/lab/assets`.
+//! wheels. Its shape is that of the model in `crates/oxel-vehicle-render/assets`.
 use super::mirrored;
 use crate::{build::*, rigid::*};
 use oxel_burn::{gas::Gas, gears::Gears, piston::Make};

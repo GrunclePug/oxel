@@ -31,7 +31,14 @@ impl Landscape {
         radius: f64,
         actors: &mut dyn Actors,
     ) -> Result<Self> {
-        let renderer = Renderer::new(&gpu, size, format, Style::natural(), Sun::default(), None)?;
+        let renderer = Renderer::new(
+            &gpu,
+            size,
+            format,
+            Style::natural(),
+            Sun::default(),
+            actors.access(),
+        )?;
         actors.restyle(&renderer.kit(&gpu))?;
         Ok(Self {
             gpu,

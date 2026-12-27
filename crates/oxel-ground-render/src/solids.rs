@@ -94,6 +94,8 @@ struct Pipelines {
 /// [`Actors`], or from inside an `Actors` of your own that draws more than this.
 #[derive(Default)]
 pub struct Solids {
+    /// Lights attached to the parts in the current picture.
+    pub lights: Vec<crate::Light>,
     path: bool,
     shapes: Vec<Shape>,
     parts: Vec<Part>,
@@ -342,6 +344,9 @@ impl Solids {
 }
 
 impl Actors for Solids {
+    fn lights(&self, out: &mut Vec<crate::Light>) {
+        out.extend_from_slice(&self.lights);
+    }
     fn restyle(&mut self, kit: &Kit<'_>) -> Result<()> {
         let device = &kit.gpu.device;
         let occluders = format!("const OCCLUDERS={}u;", crate::OCCLUDERS);

@@ -23,7 +23,7 @@ mod sound;
 mod stage;
 mod stamp;
 mod trace;
-mod truck;
+use oxel_vehicle_render::truck;
 mod tuning;
 mod weather;
 
@@ -43,7 +43,7 @@ fn main() -> anyhow::Result<()> {
     if opts.credits {
         let own = [
             truck::pickup::CREDIT,
-            craft::wheels::CREDIT,
+            oxel_vehicle_render::CREDIT,
             oxel_walker::draw::CREDIT,
         ];
         println!("{}", own.join("\n"));

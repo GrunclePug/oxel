@@ -1,7 +1,7 @@
 //! Reads the models of vehicles, which `tools/vehicles/convert.py` has written: a list of
 //! nodes, each at its joint, with one mesh and with a word on how it moves. They come with
 //! the program, so this knows no more of glTF than what is in them.
-use crate::craft::Shape;
+use crate::Shape;
 use anyhow::{Context, Result, bail, ensure};
 use glam::DVec3;
 use oxel_ground_render::SolidVertex;
