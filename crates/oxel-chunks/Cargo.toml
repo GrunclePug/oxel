@@ -12,6 +12,7 @@ repository.workspace = true
 disk = ["dep:blake3", "dep:redb"]
 
 [dependencies]
+thiserror.workspace = true
 blake3 = { workspace = true, optional = true }
 redb = { workspace = true, optional = true }
 crc32fast.workspace = true

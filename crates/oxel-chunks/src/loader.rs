@@ -1,4 +1,4 @@
-//! Bounded ownership transfer. Only workers receive blocking operations.
+//! Bounded ownership transfer. Tier work uses nonblocking submission and polling.
 //! Construction, shutdown (which joins workers) and pool sizing belong off the tick.
 use crate::Budget;
 use std::{
@@ -6,7 +6,7 @@ use std::{
     ops::{Deref, DerefMut},
     sync::{
         Arc,
-        mpsc::{Receiver, SyncSender, TrySendError, sync_channel},
+        mpsc::{Receiver, SyncSender, TryRecvError, TrySendError, sync_channel},
     },
     thread::{Builder, JoinHandle},
 };
@@ -146,7 +146,23 @@ impl<R: Send + 'static, P: Send + 'static, T: Send + 'static> Loader<R, P, T> {
 
     /// Results are unordered. The caller publishes by address and version.
     pub fn poll(&self) -> Option<Loaded<R, P, T>> {
-        self.ready.try_recv().ok()
+        self.receive(false).ok().flatten()
+    }
+
+    /// Residency can wait at a simulation barrier and must detect a dead worker.
+    pub(crate) fn receive(&self, wait: bool) -> Result<Option<Loaded<R, P, T>>, TryRecvError> {
+        if wait {
+            return self
+                .ready
+                .recv()
+                .map(Some)
+                .map_err(|_| TryRecvError::Disconnected);
+        }
+        match self.ready.try_recv() {
+            Ok(done) => Ok(Some(done)),
+            Err(TryRecvError::Empty) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 }
 impl<R, P, T> Drop for Loader<R, P, T> {

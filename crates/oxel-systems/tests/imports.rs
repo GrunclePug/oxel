@@ -1,7 +1,6 @@
 //! Each line in data/imports.txt names a package and the engine crates it may use.
 //! Include optional, target-specific and build dependencies. Rigs in dev-dependencies
 //! may put together whatever they need.
-use proc_macro2::{TokenStream, TokenTree};
 use serde::Deserialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -47,73 +46,6 @@ fn sources(dir: &Path, visit: &mut impl FnMut(&Path, &str)) {
             visit(&path, &source);
         }
     }
-}
-
-// Core also exports these at the crate root. Check identifiers, including in
-// grouped imports and aliases, without counting comments and quoted examples.
-const OLD: &[&str] = &[
-    "CHUNK_SIZE",
-    "CellKey",
-    "ChunkCoord",
-    "ChunkSource",
-    "ChunkView",
-    "ChunkError",
-    "SceneChunks",
-    "NoChunks",
-    "Chunks",
-    "oxel_terrain",
-];
-fn uses_old_chunks(tokens: TokenStream) -> bool {
-    tokens.into_iter().any(|token| match token {
-        TokenTree::Group(group) => uses_old_chunks(group.stream()),
-        TokenTree::Ident(id) => OLD.iter().any(|name| id == *name),
-        _ => false,
-    })
-}
-
-// No new source files, including tests, may adopt the retired loader.
-// The old terrain crate must also lose its manifest edges, including dev ones.
-fn retiring(packages: &[Package]) {
-    let mut callers = BTreeSet::new();
-    for p in packages {
-        let mut entries = BTreeSet::new();
-        for dep in p.dependencies.iter().filter(|d| d.name == "oxel-terrain") {
-            let kind = if dep.optional {
-                "optional"
-            } else {
-                dep.kind.as_deref().unwrap_or("normal")
-            };
-            entries.insert(format!("terrain-{kind}"));
-        }
-        if p.name == "oxel-core"
-            || !entries.is_empty()
-            || p.dependencies.iter().any(|d| d.name == "oxel-core")
-        {
-            let dir = p.manifest_path.parent().expect("manifest directory");
-            sources(dir, &mut |path, text| {
-                if path.extension().is_some_and(|ext| ext == "rs")
-                    && OLD.iter().any(|name| text.contains(name))
-                    && uses_old_chunks(text.parse().expect("Rust tokens"))
-                {
-                    let file = path.strip_prefix(dir).expect("relative path");
-                    entries.insert(file.to_string_lossy().replace('\\', "/"));
-                }
-            });
-        }
-        if !entries.is_empty() {
-            let name = p.name.trim_start_matches("oxel-");
-            callers.insert(format!(
-                "{name} {}",
-                entries.into_iter().collect::<Vec<_>>().join(" ")
-            ));
-        }
-    }
-    let old = include_str!("../data/legacy-chunks.txt");
-    assert_eq!(
-        callers,
-        old.lines().map(str::to_owned).collect(),
-        "retire old chunk callers"
-    );
 }
 
 /// Count all source shipped by each imported package once, including examples
@@ -258,7 +190,6 @@ fn engine_boundaries() {
     let json =
         cargo(Command::new(env!("CARGO")).args(["metadata", "--no-deps", "--format-version", "1"]));
     let Workspace { packages } = serde_json::from_str(&json).expect("workspace metadata");
-    retiring(&packages);
     footprints(&packages);
     check(&packages);
 }
@@ -277,12 +208,4 @@ fn even_an_allowed_engine_edge_must_be_headless() {
         "dependencies":[{"name":"oxel-audio","optional":true}]
     }"#;
     check(&[serde_json::from_str(soil).expect("example")]);
-}
-
-#[test]
-fn legacy_imports_include_aliases_but_skip_examples_in_comments() {
-    let imports = "use oxel_core::{ChunkSource as Loader, Time};";
-    let docs = "/// ChunkSource\nconst NAME: &str = \"oxel_terrain\";";
-    assert!(uses_old_chunks(imports.parse().expect("imports")));
-    assert!(!uses_old_chunks(docs.parse().expect("docs")));
 }

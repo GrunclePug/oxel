@@ -72,6 +72,12 @@ impl Address {
         self.ijh
     }
 
+    /// The cell at the reference height on the same chart and level.
+    pub const fn surface(mut self) -> Self {
+        self.ijh[2] = 0;
+        self
+    }
+
     pub fn parent(self) -> Option<Self> {
         Some(Self {
             level: self.level.checked_sub(1)?,

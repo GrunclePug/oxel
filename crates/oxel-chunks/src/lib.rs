@@ -5,6 +5,7 @@ mod diff;
 mod format;
 mod loader;
 mod record;
+mod residency;
 mod slice;
 mod tiers;
 
@@ -14,6 +15,7 @@ pub use format::*;
 pub use loader::*;
 pub use oxel_systems::{Border, Span, Time};
 pub use record::*;
+pub use residency::{CubeSource, Empty, LoadError, Residency, View};
 pub use slice::*;
 pub use tiers::*;
 
