@@ -64,9 +64,10 @@ fn haze_above(ray: vec3f) -> vec3f {
     return sky_above(vec3f(across.x,up,across.y));
 }
 fn ground_flux()->vec3f {
-    // Lambertian lower hemisphere with a fixed gravel reflectance, some of it in the
-    // shade of clouds.
-    return (frame.ambient.rgb+frame.insolation.rgb*(max(frame.sun.y,0.)*frame.ambient.w))*vec3f(0.183,0.166,0.144);
+    // Lambertian lower hemisphere of gravel and snow, some of it in the shade of clouds,
+    // see `land` in `deck.rs`.
+    let land=mix(vec3f(0.183,0.166,0.144),vec3f(0.83,0.85,0.87),frame.deck[7].z);
+    return (frame.ambient.rgb+frame.insolation.rgb*(max(frame.sun.y,0.)*frame.ambient.w))*land;
 }
 // Real angular moments of luminance times the clamped cosine response.
 // The RGB irradiance and the moments are blended before normalisation.
@@ -76,8 +77,9 @@ struct Incident {
 }
 fn irradiance_term(uv:vec2f, layer:i32)->vec4f {
     let a=textureSampleLevel(sky_integral,optical_sampler,uv,layer,0.);
-    if frame.ambient.w==1. { return a; }
-    return mix(textureSampleLevel(sky_integral,optical_sampler,uv,layer+3,0.)*frame.extinction.w,a,frame.ambient.w);
+    let closed=frame.deck[7].w;
+    if closed==0. { return a; }
+    return mix(a,textureSampleLevel(sky_integral,optical_sampler,uv,layer+3,0.)*frame.extinction.w,closed);
 }
 fn incident_uv(n:vec3f)->vec2f {
     var oct=n.xz/max(1.e-8,dot(abs(n),vec3f(1.)));

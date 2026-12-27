@@ -51,6 +51,7 @@ mod tests {
             Over {
                 cover: 0.25,
                 lit: f64::from(open),
+                ..Over::default()
             },
         );
         let down = light.veiled + light.level * f32::from(u8::from(sunny));
@@ -91,7 +92,10 @@ mod tests {
             elevation: 6.,
         });
         for cover in [0., 0.25, 0.7, 0.85] {
-            let light = conditions(&survey, Over { cover, lit: 1. });
+            let light = conditions(&survey, Over {
+                    cover,
+                    ..Over::default()
+                });
             let gain = gains(&light, 1., &Finish::default());
             let off = (gain / gain.y - 1.).abs().max_element();
             assert!(off < 1e-3, "{cover}: {gain}");

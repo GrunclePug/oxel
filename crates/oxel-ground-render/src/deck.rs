@@ -53,7 +53,13 @@ const CLOSED: f64 = 0.95;
 const VEILED: f32 = 0.5;
 
 /// Share of the daylight that land sends back up, by channel, as `ground_flux` has it.
-pub(crate) const LAND: Vec3 = Vec3::new(0.183, 0.166, 0.144);
+const LAND: Vec3 = Vec3::new(0.183, 0.166, 0.144);
+/// And land under snow that has lain for some days (Warren 1982).
+const SNOWY: Vec3 = Vec3::new(0.83, 0.85, 0.87);
+/// The same for land of which snow covers a share.
+pub(crate) fn land(snow: f64) -> Vec3 {
+    LAND.lerp(SNOWY, snow as f32)
+}
 /// From so far below the lowest cloud on they may stand before land, m.
 pub(crate) const NEAR: f64 = 400.;
 /// Copies of the clouds, each with cells twice as wide as the one before, for mirrors that
@@ -107,10 +113,25 @@ pub(crate) struct Over {
     pub cover: f64,
     /// Share of the sunlight that gets past them to the eye.
     pub lit: f64,
+    /// Share of the sunlight that is missing on the land around the eye.
+    pub shade: f64,
+    /// Share of the land around that is white.
+    pub snow: f64,
+}
+impl Over {
+    /// No clouds.
+    pub fn none(snow: f64) -> Self {
+        Self {
+            cover: 0.,
+            lit: 1.,
+            shade: 0.,
+            snow,
+        }
+    }
 }
 impl Default for Over {
     fn default() -> Self {
-        Self { cover: 0., lit: 1. }
+        Self::none(0.)
     }
 }
 
@@ -147,6 +168,8 @@ struct Made {
     cover: Vec<f32>,
     /// Heights over the land between which they are, m.
     heights: [f64; 2],
+    /// How much of the sky is behind clouds that are higher than the box.
+    higher: f64,
 }
 
 /// What a maker needs again each time.
@@ -193,6 +216,7 @@ impl Maker {
         close(&shape, thick, near);
         soften(&shape, thick, soft);
         made.heights = heights(&shape, thick);
+        made.higher = order.higher();
         made.cover.clear();
         made.cover.extend(covers(&shape, thick));
         let lights = made.shade.iter().zip(up.iter()).zip(near.iter());
@@ -408,7 +432,7 @@ impl Deck {
     /// The clouds of a moment, and the sun towards `sun` in the axes of the picture.
     pub fn update(&mut self, gpu: &Gpu, s: &Skylight, sun: [f64; 3], wait: bool) {
         let clouds = &s.clouds;
-        (self.now, self.over) = (None, Over::default());
+        (self.now, self.over) = (None, Over::none(s.snow));
         self.holds = f64::from(s.look.shade);
         let (clock, eye) = (clouds.pattern.age(), clouds.within(s.eye));
         let sun = clouds.towards(sun);
@@ -514,13 +538,14 @@ impl Deck {
     fn look(&mut self, s: &Skylight, eye: [f64; 2], clouds: &Clouds) {
         let shape = &self.shape;
         let high = s.eye.local[1];
-        let [mut cover, mut depth] = [0.; 2];
+        let [mut cover, mut depth, mut higher] = [0.; 3];
         let mut heights = [f64::INFINITY, 0f64];
         for (made, share) in self.shown() {
             let coarse = [0, 1].map(|k| eye[k] / (shape.cell * COARSE as f64) - 0.5);
             let side = shape.side / COARSE;
             cover += share * flat(&made.cover, side, coarse);
             depth += share * made.depth(shape, eye, high);
+            higher += share * made.higher;
             if made.heights[1] > 0. {
                 heights = [
                     heights[0].min(made.heights[0]),
@@ -531,9 +556,8 @@ impl Deck {
         if heights[1] <= 0. {
             return;
         }
-        let [cover, depth] = [cover, depth].map(|all| all * self.turns.left);
+        let [cover, depth, higher] = [cover, depth, higher].map(|all| all * self.turns.left);
         // A closed layer has single gaps, and none when higher clouds are over it.
-        let higher = clouds.order().higher() * self.turns.left;
         let cover = (cover / CLOSED).min(1.);
         let cover = cover + (1. - cover) * higher;
         // Whoever is above them has the whole sky.
@@ -541,6 +565,8 @@ impl Deck {
         self.over = Over {
             cover: under * cover.clamp(0., 1.),
             lit: (-self.holds * depth).exp() * (1. - higher),
+            shade: 0.,
+            snow: s.snow,
         };
         let [sine, cosine] = clouds.north();
         let place = eye.map(|e| (e / shape.width()).rem_euclid(1.) as f32);
@@ -563,7 +589,7 @@ impl Deck {
             1.,
         );
         all[3] = Vec4::new(heights[0] as f32, heights[1] as f32, boils, s.look.shade);
-        all[7] = Vec4::new(under as f32, self.over.lit as f32, 0., 0.);
+        all[7] = Vec4::new(under as f32, self.over.lit as f32, s.snow as f32, 0.);
         let look = &s.look;
         all[8] = Vec4::new(look.dense, 1. / look.full, look.ragged, look.crisp);
         all[9] = Vec4::new(look.trims, look.far, look.near_step, look.step);
@@ -642,6 +668,7 @@ impl Deck {
         eye: Location,
         [aloft, above, all, below]: [Vec3; 4],
     ) {
+        frame.deck[7].z = self.over.snow as f32;
         let Some((mut now, asked)) = self.now else {
             return;
         };
@@ -655,6 +682,7 @@ impl Deck {
         now[4] = (aloft * (1. - higher)).extend(0.);
         now[5] = above.lerp(all * VEILED, higher).extend(0.);
         now[6] = below.extend(0.);
+        now[7].w = frame.deck[7].w;
         frame.deck = now;
     }
     /// Whether there are any in the picture.

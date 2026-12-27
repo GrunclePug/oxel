@@ -498,6 +498,7 @@ pub struct Renderer {
     /// compile that it only happens once somebody wants rays.
     follows: bool,
     survey: Survey,
+    standing: irradiance::Standing,
     /// The light of a sky that somebody has it follow.
     moving: Option<skylight::Moving>,
     falls: falls::Falls,
@@ -627,6 +628,7 @@ impl Renderer {
             laid: rays::laid_layout(device),
         };
         let survey = Survey::new(sun);
+        let standing = irradiance::Standing::new(gpu, &survey);
         let prints = prints::Prints::new(device);
         let wakes = wakes::Wakes::new(device);
         let churns = churn::Churns::new(device);
@@ -647,7 +649,7 @@ impl Renderer {
             &uniform,
             &layouts.cascade,
             pack::texture(gpu, &style.maps)?,
-            &survey,
+            (&survey, &standing),
             access,
             {
                 let [shapes, veils, tracks] = prints.views();
@@ -734,6 +736,7 @@ impl Renderer {
             shadows,
             style,
             survey,
+            standing,
             moving: None,
             falls: Default::default(),
             weathered,
@@ -838,7 +841,8 @@ impl Renderer {
     }
     fn relight(&mut self, gpu: &Gpu) {
         self.tables.sky = daylight::table(gpu, &self.survey);
-        self.tables.irradiance = irradiance::table(gpu, &self.survey);
+        self.standing = irradiance::Standing::new(gpu, &self.survey);
+        self.tables.irradiance = self.standing.view();
         self.bind(gpu);
     }
     /// Take the clouds over the land before each frame, and the light of a sun that
@@ -863,7 +867,10 @@ impl Renderer {
         }
         let sun = day.map_or(self.survey.sun.as_dvec3().to_array(), |d| d.sun);
         deck.update(gpu, sky, sun, wait);
-        self.open = deck.lit_around(&sky.clouds, sky.eye) as f32;
+        let open = deck.lit_around(&sky.clouds, sky.eye);
+        deck.over.shade = 1. - open;
+        self.open = open as f32;
+        self.standing.over(gpu, sky.snow);
         if let Some(day) = day {
             let moving = self
                 .moving
@@ -989,7 +996,8 @@ impl Renderer {
             light = globe.light(light);
         }
         let level = light.aloft * light.solar.y.max(0.);
-        let below = (light.above + level * light.clear) * deck::LAND;
+        let falls = light.diffuse + light.direct * (light.solar.y.max(0.) * light.clear);
+        let below = falls * deck::land(over.snow);
         let aloft = [light.aloft, light.above, light.above + level, below];
         let sun = light.sun;
         let mut frame = Frame::new(lens, light, gains, s.settings, self.style.tuning);

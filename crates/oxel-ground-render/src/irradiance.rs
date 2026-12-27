@@ -1,10 +1,13 @@
 //! Directional moments of the incident diffuse field. The sky and ground
 //! illuminate tilted faces as well as an upward-facing patch. The irradiance
 //! and directional weights are linear in the two weather end points.
-use super::{daylight::Survey, gpu::Gpu};
-use glam::{DVec3, Vec3, Vec3Swizzles, Vec4};
+use super::{daylight::Survey, deck::land, gpu::Gpu};
+use glam::{DVec3, Vec3, Vec3Swizzles, Vec4, Vec4Swizzles};
 use half::f16;
-use std::f64::consts::{PI, TAU};
+use std::{
+    f64::consts::{PI, TAU},
+    sync::LazyLock,
+};
 use wgpu::*;
 
 pub(super) const SIZE: usize = 33;
@@ -12,8 +15,6 @@ pub(super) const AREA: usize = SIZE * SIZE;
 /// Three moment textures for a clear and for an overcast sky.
 const LAYERS: usize = 3 * 2;
 pub(super) const LUMA: Vec3 = Vec3::new(0.2126, 0.7152, 0.0722);
-const BED: DVec3 = DVec3::new(0.183, 0.166, 0.144);
-
 /// RGB irradiance of a face, and the first and second moments of its light by
 /// brightness: x of the first, then y, z, xx and yy, then xy, xz and yz.
 pub(super) type Moments = [Vec4; 3];
@@ -27,7 +28,7 @@ struct Source {
 }
 
 fn directions(ground: DVec3, radiance: impl Fn(DVec3) -> DVec3, rings: usize) -> Vec<Source> {
-    let opposite = ground * BED / PI;
+    let opposite = ground * land(0.).as_dvec3() / PI;
     let sectors = 2 * rings;
     let subtended = TAU / (rings * sectors) as f64;
     let mut result = Vec::with_capacity(2 * rings * sectors);
@@ -121,62 +122,97 @@ pub(super) fn level(radiance: impl Fn(DVec3) -> DVec3) -> DVec3 {
         .sum()
 }
 
-fn pixels(site: &Survey) -> Vec<[u16; 4]> {
-    let mut out = vec![[0; 4]; AREA * LAYERS];
-    for cloud in [false, true] {
-        let rays = if cloud {
-            directions(
-                site.cloud,
-                |w| site.cloud * (3. * (1. + 2. * w.y) / (7. * PI)),
-                RINGS,
-            )
-        } else {
-            let ground = site.sky + site.column.beam() * f64::from(site.sun.y);
-            directions(
-                ground,
-                |w| {
-                    site.column
-                        .sky(w.y, w.dot(site.sun.as_dvec3()).clamp(-1., 1.))
-                },
-                RINGS,
-            )
-        };
-        let start = usize::from(cloud) * 3;
-        for i in 0..AREA {
-            for (slot, pixel) in integrate(&rays, oct(i)).into_iter().enumerate() {
-                out[(start + slot) * AREA + i] =
-                    pixel.to_array().map(|x| f16::from_f32(x).to_bits());
-            }
-        }
+/// Light of another colour. The moments are weighed by its brightness.
+pub(super) fn tinted(m: &Moments, by: DVec3) -> Moments {
+    let was = m[0].xyz();
+    let rgb = was * by.as_vec3();
+    let share = rgb.dot(LUMA) / was.dot(LUMA).max(1e-12);
+    [rgb.extend(m[0].w * share), m[1] * share, m[2] * share]
+}
+/// Below such light the land around is bare. This is what more of it comes up from the
+/// snow that covers a share of it, where `falls` comes down.
+pub(super) fn snowed(k: usize, falls: DVec3, snow: f64) -> Moments {
+    /// Over ground that sends back one unit.
+    static BELOW: LazyLock<Vec<Moments>> =
+        LazyLock::new(|| moments(land(0.).as_dvec3().recip(), |_| DVec3::ZERO));
+    if snow <= 0. {
+        return Default::default();
     }
-    out
+    tinted(&BELOW[k], falls * (land(snow) - land(0.)).as_dvec3())
 }
 
-pub(super) fn table(gpu: &Gpu, survey: &Survey) -> TextureView {
-    let size = Extent3d {
+/// The light under a sun that stands still.
+pub(super) struct Standing {
+    texture: Texture,
+    /// Under a clear sky and under a closed one that lets everything through, and how
+    /// much falls on level ground there.
+    bare: [Vec<Moments>; 2],
+    falls: [DVec3; 2],
+    snow: f64,
+}
+impl Standing {
+    pub fn new(gpu: &Gpu, site: &Survey) -> Self {
+        let clear = site.sky + site.column.beam() * f64::from(site.sun.y);
+        let sun = site.sun.as_dvec3();
+        let made = Self {
+            texture: gpu.device.create_texture(&TextureDescriptor {
+                label: Some("Incident irradiance and angular moments"),
+                size: Self::SIZE,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format: TextureFormat::Rgba16Float,
+                usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+                view_formats: &[],
+            }),
+            bare: [
+                moments(clear, |w| site.column.sky(w.y, w.dot(sun).clamp(-1., 1.))),
+                moments(site.cloud, |w| {
+                    site.cloud * (3. * (1. + 2. * w.y) / (7. * PI))
+                }),
+            ],
+            falls: [clear, site.cloud],
+            snow: 0.,
+        };
+        made.write(gpu);
+        made
+    }
+    const SIZE: Extent3d = Extent3d {
         width: SIZE as u32,
         height: SIZE as u32,
         depth_or_array_layers: LAYERS as u32,
     };
-    let tex = gpu.device.create_texture(&TextureDescriptor {
-        label: Some("Incident irradiance and angular moments"),
-        size,
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: TextureDimension::D2,
-        format: TextureFormat::Rgba16Float,
-        usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
-        view_formats: &[],
-    });
-    gpu.queue.write_texture(
-        tex.as_image_copy(),
-        bytemuck::cast_slice(&pixels(survey)),
-        TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(SIZE as u32 * 8),
-            rows_per_image: Some(SIZE as u32),
-        },
-        size,
-    );
-    tex.create_view(&Default::default())
+    pub fn view(&self) -> TextureView {
+        self.texture.create_view(&Default::default())
+    }
+    /// Over land of which snow covers so much.
+    pub fn over(&mut self, gpu: &Gpu, snow: f64) {
+        if (snow - self.snow).abs() > 0.004 {
+            self.snow = snow;
+            self.write(gpu);
+        }
+    }
+    fn write(&self, gpu: &Gpu) {
+        let mut out = vec![[0; 4]; AREA * LAYERS];
+        for (sky, (bare, falls)) in self.bare.iter().zip(self.falls).enumerate() {
+            for (i, bare) in bare.iter().enumerate() {
+                let more = snowed(i, falls, self.snow);
+                for (slot, (bare, more)) in bare.iter().zip(more).enumerate() {
+                    out[(3 * sky + slot) * AREA + i] = (*bare + more)
+                        .to_array()
+                        .map(|x| f16::from_f32(x).to_bits());
+                }
+            }
+        }
+        gpu.queue.write_texture(
+            self.texture.as_image_copy(),
+            bytemuck::cast_slice(&out),
+            TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(SIZE as u32 * 8),
+                rows_per_image: Some(SIZE as u32),
+            },
+            Self::SIZE,
+        );
+    }
 }

@@ -71,8 +71,9 @@ struct Frame {
                        // count, and 1 or 0 without any. The lowest and the highest cloud, how far their small
                        // shapes have turned over, and what they hold back of the light behind them. Sunlight
                        // up there, light of the sky above and of the land below. Last how much the eye is
-                       // under them, and the share of the sunlight that they let through to it. From 8 on
-                       // how they are drawn, see `CloudLook` and the names in billows.wgsl
+                       // under them, the share of the sunlight that they let through to it, how much of the
+                       // land is white, and the share of a closed sky in the light of the sky at the eye.
+                       // From 8 on how they are drawn, see `CloudLook` and the names in billows.wgsl
     weather: array<vec4f,15>, // places in the table of the moments before and after the one that shows, and
                        // how far it is between, 0 without weather, 1 for damp ground alone. Height of the lowest
                        // stations, rows per metre, rows less one, count of moments. Then the clock that

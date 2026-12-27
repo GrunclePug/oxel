@@ -8,10 +8,10 @@
 //! time.
 use super::{
     column,
-    daylight::{Conditions, WHITE, disc, dulls, luma, used, veils},
+    daylight::{Conditions, WHITE, again, disc, dulls, luma, overhead, used, veils},
     deck::{CloudLook, Over},
     gpu::Gpu,
-    irradiance::{self, AREA, LUMA, Moments, SIZE},
+    irradiance::{self, AREA, LUMA, Moments, SIZE, tinted},
 };
 use glam::{DVec3, Vec3, Vec4, Vec4Swizzles};
 use half::f16;
@@ -48,6 +48,8 @@ pub struct Skylight {
     /// How they grow, and how they are drawn.
     pub habit: Habit,
     pub look: CloudLook,
+    /// Share of the land around that is white. Snow lights the clouds, and they light it.
+    pub snow: f64,
     pub eye: Location,
     /// Any clock in seconds, by which new air and new clouds fade in.
     pub time: f64,
@@ -86,6 +88,9 @@ const NIGHTS: DVec3 = DVec3::new(0.78, 0.97, 1.3);
 /// hour would look painted.
 const TINTS: f64 = 0.25;
 const TINTED: [f64; 2] = [0., -3.];
+/// Over the same way the rods of the eye join in. They see blue-green best, so a blue hour
+/// is less violet than its light (Kirk and O'Brien 2011).
+const RODS: DVec3 = DVec3::new(0.88, 1.1, 1.);
 /// `oxel_ground::sky::light::COLOURS` are single waves. Ozone catches most around
 /// 600 nm, so in the bands of a screen, 600 to 650, 510 to 570 and 440 to 480 nm,
 /// this much more of it than there (means of Serdyuchenko and others 2014). It is
@@ -234,7 +239,7 @@ impl Shade {
 
 /// What the textures hold: tables by number and share, brightness, direction of the
 /// sun and light of the clouds.
-type Shown = ([usize; 2], [f64; 8]);
+type Shown = ([usize; 2], [f64; 9]);
 
 pub(super) struct Moving {
     maker: Sender<(Arc<Shade>, usize)>,
@@ -359,14 +364,19 @@ impl Moving {
                 )
             })
             .sum();
-        let cloud = (level + beam * up + night) * WHITE * dulls(over.cover);
         let veils = veils(over.cover);
+        let bare = (level + beam * up + night) * WHITE * dulls(over.cover);
+        let around = beam * (up * (1. - veils)) + (level + night).lerp(bare, veils);
+        let cloud = bare * again(over, luma(around), luma(bare));
         let diffuse = (level + night).lerp(cloud, veils);
+        let [here, paler] = overhead(over, luma(level + night), luma(cloud), luma(diffuse));
+        let diffuse = (level + night).lerp(cloud * paler, here);
         let around = beam * (up * (1. - veils)) + diffuse;
         let all = luma(around);
-        let tints = TINTS * ease(-all.log10(), TINTED.map(|p| -p));
+        let dark = ease(-all.log10(), TINTED.map(|p| -p));
         let gained = used(all);
-        let gain = (around / all).map(|c| c.powf(-tints)) * gained;
+        let gain = (around / all).map(|c| c.powf(-TINTS * dark)) * DVec3::ONE.lerp(RODS, dark);
+        let gain = gain * gained;
 
         let solar = DVec3::from_array(s.sun).as_vec3().normalize();
         self.light = Some(Conditions {
@@ -378,8 +388,9 @@ impl Moving {
             aloft: (aloft * gain).as_vec3(),
             above: ((level + night) * gain).as_vec3(),
             clear: (1. - veils) as f32,
-            // The tables below have it in them.
-            dulls: 1.,
+            here: here as f32,
+            // The tables below have the rest in them.
+            dulls: paler as f32,
             level: (beam * up).as_vec3(),
             veiled: diffuse.as_vec3(),
             gained: gained as f32,
@@ -403,6 +414,7 @@ impl Moving {
                 f64::from(azimuth),
                 luma(cloud).ln(),
                 (cloud.x / cloud.z).ln(),
+                over.snow,
             ],
         );
         let same = self.shown.is_some_and(|was| {
@@ -412,9 +424,9 @@ impl Moving {
             self.upload(
                 gpu,
                 i,
-                airs.map(|a| a.1.cloned()),
-                parts,
+                [0, 1].map(|k| (airs[k].1.cloned(), parts[k])),
                 (gain, night * gain, cloud),
+                ((level + night + beam * up) * gain, over.snow),
                 azimuth,
             );
             self.shown = Some(now);
@@ -424,12 +436,12 @@ impl Moving {
         &mut self,
         gpu: &Gpu,
         i: usize,
-        airs: [Option<Arc<Shade>>; 2],
-        parts: [[f64; 2]; 2],
+        airs: [(Option<Arc<Shade>>, [f64; 2]); 2],
         (gain, night, cloud): (DVec3, DVec3, DVec3),
+        (falls, snow): (DVec3, f64),
         azimuth: f32,
     ) {
-        let tables = airs.iter().zip(parts).flat_map(|(air, part)| {
+        let tables = airs.iter().flat_map(|(air, part)| {
             air.iter()
                 .flat_map(move |a| [(a.key(i), part[0]), (a.key(i + 1), part[1])])
         });
@@ -453,18 +465,18 @@ impl Moving {
             });
             let clear = tinted(&clear, gain);
             let glow = tinted(&self.cloudy[k], night);
-            *mixed = std::array::from_fn(|m| clear[m] + glow[m]);
+            let snowed = irradiance::snowed(k, falls, snow);
+            *mixed = std::array::from_fn(|m| clear[m] + glow[m] + snowed[m]);
         }
         self.texels.clear();
         self.texels.resize(6 * AREA, [f16::ZERO; 4]);
         let turn = azimuth.sin_cos();
         for k in 0..AREA {
             let clear = turned(&self.mixed, irradiance::oct(k), turn);
-            for (layer, v) in clear
-                .into_iter()
-                .chain(tinted(&self.cloudy[k], cloud))
-                .enumerate()
-            {
+            let closed = tinted(&self.cloudy[k], cloud);
+            let snowed = irradiance::snowed(k, cloud, snow);
+            let closed = std::array::from_fn::<_, 3, _>(|m| closed[m] + snowed[m]);
+            for (layer, v) in clear.into_iter().chain(closed).enumerate() {
                 self.texels[layer * AREA + k] = half(v);
             }
         }
@@ -507,13 +519,6 @@ fn shines(sun: Vec3) -> Vec3 {
     let up = (0.5 * (sun.y + DISC)).max(1e-3);
     let across = (1. - up * up).sqrt() / sun.x.hypot(sun.z).max(1e-6);
     Vec3::new(sun.x * across, up, sun.z * across)
-}
-/// Light of another colour. The moments are weighed by its brightness.
-fn tinted(m: &Moments, by: DVec3) -> Moments {
-    let was = m[0].xyz();
-    let rgb = was * by.as_vec3();
-    let share = rgb.dot(LUMA) / was.dot(LUMA).max(1e-12);
-    [rgb.extend(m[0].w * share), m[1] * share, m[2] * share]
 }
 /// What a face that looks along `n` gets when the sun stands elsewhere than over +Z.
 fn turned(table: &[Moments], n: Vec3, (s, c): (f32, f32)) -> Moments {

@@ -261,7 +261,10 @@ impl Frame {
             falls: [Vec4::ZERO; 12],
             roofs: [[Vec4::ZERO; 3]; 2],
             // No clouds, and the eye in the sun.
-            deck: std::array::from_fn(|i| if i == 7 { Vec4::Y } else { Vec4::ZERO }),
+            deck: std::array::from_fn(|i| match i {
+                7 => Vec4::new(0., 1., 0., light.here),
+                _ => Vec4::ZERO,
+            }),
             weather: [Vec4::ZERO; crate::weathered::BLOCK],
             lights_info: [0; 4],
             lights: [crate::lights::GpuLight::default(); crate::lights::LIGHTS],

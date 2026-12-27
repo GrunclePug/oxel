@@ -1,7 +1,13 @@
 //! Clear daylight reduced from spectral scans. The same angular radiance
 //! feeds the background, reflections, atmospheric perspective and diffuse
 //! lighting.
-use super::{column::Column, deck::Over, gpu::Gpu, irradiance::LUMA, skylight::ease};
+use super::{
+    column::Column,
+    deck::{Over, land},
+    gpu::Gpu,
+    irradiance::LUMA,
+    skylight::ease,
+};
 use glam::{DVec3, Vec3};
 use half::f16;
 use std::f64::consts::TAU;
@@ -46,6 +52,32 @@ pub(super) fn veils(cover: f64) -> f64 {
 /// them shine, many are dark.
 pub(super) fn dulls(cover: f64) -> f64 {
     1. - 0.75 * cover.powf(1.4)
+}
+/// Share of the light from the land that a closed layer of clouds sends down again. The
+/// rest of what does not come through [`dulls`] they keep.
+const BACK: f64 = 0.7;
+/// Light goes up and down between snow and clouds many times (Bird and Hulstrom 1981),
+/// so there is more of it than over the bare land where one measured [`dulls`]: twice as
+/// much under a closed sky. It comes from the clouds, so this is how much brighter they
+/// have to be, where `around` falls on level ground and `cloud` where they close the sky.
+pub(super) fn again(over: Over, around: f64, cloud: f64) -> f64 {
+    let all = |snow| 1. / (1. - BACK * over.cover * luma(land(snow).as_dvec3()));
+    let more = all(over.snow) / all(0.) - 1.;
+    1. + more * around / (veils(over.cover).max(1e-3) * cloud)
+}
+/// Whoever stands in the shade of a cloud has it over them, and it takes so much of their
+/// blue sky.
+const OVERHEAD: f64 = 0.5;
+/// Share of the light at the eye that is that of a closed sky, and how bright this one is
+/// beside `cloud`: shade is as bright as ever, but paler. All are light on level ground:
+/// of the clear sky, of a closed one, and of the mean of both for all of the land.
+pub(super) fn overhead(over: Over, sky: f64, cloud: f64, mean: f64) -> [f64; 2] {
+    let veils = veils(over.cover);
+    if over.shade <= 0. {
+        return [veils, 1.];
+    }
+    let here = veils + (1. - veils) * OVERHEAD * over.shade;
+    [here, (mean - (1. - here) * sky) / (here * cloud)]
 }
 pub(super) fn used(light: f64) -> f64 {
     (1. + (DIM / light).powi(2)).powf(0.5 * USED)
@@ -109,7 +141,9 @@ pub struct Conditions {
     pub above: Vec3,
     /// Share of the light that is as if there were no clouds, see [`veils`].
     pub clear: f32,
-    /// Share of the light in the table for a closed sky that comes through this one.
+    /// What lights things at the eye, see [`overhead`]: the share of a closed sky in it,
+    /// and what its light is over that in the table for one.
+    pub here: f32,
     pub dulls: f32,
     /// On level ground, before any gain: of the sun without clouds, and of the sky with them.
     pub level: Vec3,
@@ -134,9 +168,14 @@ pub(super) fn conditions(survey: &Survey, over: Over) -> Conditions {
         cloud,
     } = *survey;
     let (direct, level) = (column.beam(), column.beam() * column.sine);
-    let cloud = cloud * dulls(over.cover);
     let veils = veils(over.cover);
-    let diffuse = sky.lerp(cloud, veils);
+    let bare = cloud * dulls(over.cover);
+    let around = luma(level * (1. - veils) + sky.lerp(bare, veils));
+    let dulls = dulls(over.cover) * again(over, around, luma(bare));
+    let cloud = cloud * dulls;
+    let mean = luma(sky.lerp(cloud, veils));
+    let [here, paler] = overhead(over, luma(sky), luma(cloud), mean);
+    let diffuse = sky.lerp(cloud * paler, here);
     Conditions {
         sun,
         solar: sun,
@@ -146,7 +185,8 @@ pub(super) fn conditions(survey: &Survey, over: Over) -> Conditions {
         aloft: direct.as_vec3(),
         above: sky.as_vec3(),
         clear: (1. - veils) as f32,
-        dulls: dulls(over.cover) as f32,
+        here: here as f32,
+        dulls: (dulls * paler) as f32,
         level: level.as_vec3(),
         veiled: diffuse.as_vec3(),
         gained: 1.,
@@ -229,6 +269,8 @@ mod tests {
                 Over {
                     cover,
                     lit: 1. - cover,
+                    shade: 0.,
+                    snow: 0.,
                 },
             );
             let level = c.direct * (c.clear * c.sun.y) + c.diffuse;
@@ -244,5 +286,71 @@ mod tests {
                 "{cover}: {light}"
             );
         }
+    }
+    /// Snow and a closed sky hand the light to each other. Under a clear one nothing comes
+    /// back, and under a few clouds some of it, all of it from the sky.
+    #[test]
+    fn a_closed_sky_is_brighter_over_snow() {
+        let survey = Survey::new(Sun::default());
+        let all = |cover: f64, snow: f64| {
+            let c = conditions(
+                &survey,
+                Over {
+                    cover,
+                    lit: 1.,
+                    shade: 0.,
+                    snow,
+                },
+            );
+            assert!((c.diffuse - c.cloud.lerp(c.above, c.clear)).length() < 1e-4);
+            luma((c.direct * (c.clear * c.sun.y) + c.diffuse).as_dvec3())
+        };
+        let gains = [0., 1e-3, 0.25, 0.6, 1.].map(|cover| all(cover, 1.) / all(cover, 0.));
+        assert!(
+            (gains[0] - 1.).abs() < 1e-6 && gains[1] < 1.001,
+            "{gains:?}"
+        );
+        assert!((1.1..1.2).contains(&gains[2]), "{gains:?}");
+        assert!(gains[3] > gains[2] && gains[3] < gains[4], "{gains:?}");
+        assert!((2. ..2.4).contains(&gains[4]), "{gains:?}");
+        // Half as bright as a fair day (Hamburg without snow: a quarter).
+        let dull = all(1., 1.) / all(0., 1.);
+        assert!((0.45..0.65).contains(&dull), "{dull}");
+    }
+    /// In the shade of a cloud there is as much light of the sky as beside it, but that
+    /// sky is not all blue.
+    #[test]
+    fn shade_under_a_cloud_is_paler() {
+        let survey = Survey::new(Sun::default());
+        let all = |cover: f64, shade: f64| {
+            conditions(
+                &survey,
+                Over {
+                    cover,
+                    lit: 1. - shade,
+                    shade,
+                    snow: 0.,
+                },
+            )
+        };
+        let blue = |c: &Conditions| f64::from(c.diffuse.z / c.diffuse.x);
+        for cover in [0.05, 0.25, 0.7, 1.] {
+            let (sun, shade) = (all(cover, 0.), all(cover, 1.));
+            let bright = [&sun, &shade].map(|c| luma(c.diffuse.as_dvec3()));
+            assert!(
+                (bright[1] / bright[0] - 1.).abs() < 1e-4,
+                "{cover}: {bright:?}"
+            );
+            assert!((sun.clear, sun.cloud) == (shade.clear, shade.cloud));
+            // What the shaders put together from the two tables.
+            let table = shade.above * (1. - shade.here)
+                + survey.cloud.as_vec3() * (shade.dulls * shade.here);
+            assert!((table - shade.diffuse).length() < 1e-4, "{cover}: {table}");
+        }
+        let [sun, shade] = [0., 1.].map(|shade| blue(&all(0.25, shade)));
+        assert!(
+            shade < 0.93 * sun && shade > 1.,
+            "blue over red {sun} and {shade}"
+        );
     }
 }

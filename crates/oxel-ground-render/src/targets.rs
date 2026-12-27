@@ -130,7 +130,7 @@ impl Tables {
         frame: &Buffer,
         cascade: &BindGroupLayout,
         packs: TextureView,
-        survey: &super::daylight::Survey,
+        (survey, standing): (&super::daylight::Survey, &super::irradiance::Standing),
         access: Option<&[u8]>,
         [
             imprints,
@@ -229,7 +229,7 @@ impl Tables {
             lookup,
             sky: super::daylight::table(gpu, survey),
             access: super::access::table(gpu, access)?,
-            irradiance: super::irradiance::table(gpu, survey),
+            irradiance: standing.view(),
             noise,
             imprints,
             veils,

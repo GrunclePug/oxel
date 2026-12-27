@@ -84,6 +84,48 @@ params! {
     }
 }
 
+/// How much of the land around somebody is white. It looks at one place in each tick.
+#[derive(Default)]
+pub struct Whites {
+    places: Vec<f64>,
+    next: usize,
+    /// What it tells, for where, and when it looked, s.
+    now: f64,
+    at: Location,
+    since: f64,
+}
+impl Whites {
+    const PLACES: usize = 48;
+    /// Half of the places lie within half of this, m. The light that clouds send down
+    /// again is from as far away as they are high.
+    const REACH: f64 = 600.;
+    /// Seconds in which it follows.
+    const FOLLOWS: f64 = 2.;
+
+    pub fn look(&mut self, world: &Domain, at: Location) -> f64 {
+        let time = world.graph().now().seconds();
+        let white = |k: usize| {
+            const GOLDEN: f64 = 2.399_963_229_728_653;
+            let far = Self::REACH * (k as f64 + 0.5) / Self::PLACES as f64;
+            let (z, x) = (GOLDEN * k as f64).sin_cos();
+            world.white(at.translated([far * x, 0., far * z]))
+        };
+        let mean = |places: &[f64]| places.iter().sum::<f64>() / Self::PLACES as f64;
+        let [x, _, z] = at.relative_to(self.at);
+        if self.places.is_empty() || x.hypot(z) > Self::REACH {
+            self.places = (0..Self::PLACES).map(white).collect();
+            self.now = mean(&self.places);
+        } else {
+            self.places[self.next] = white(self.next);
+            self.next = (self.next + 1) % Self::PLACES;
+            let part = (time - self.since) / Self::FOLLOWS;
+            self.now += (mean(&self.places) - self.now) * part.clamp(0., 1.);
+        }
+        (self.at, self.since) = (at, time);
+        self.now
+    }
+}
+
 /// The sky of a tick, for the frames.
 #[derive(Clone)]
 pub struct Seen {
@@ -111,8 +153,8 @@ impl Seen {
             cloud: now.cloud,
         }
     }
-    /// Its light for somebody at a place.
-    pub fn light(&self, eye: Location, lag: f64, tuned: &Tuning) -> Skylight {
+    /// Its light for somebody at a place, in land of which so much is white.
+    pub fn light(&self, (eye, snow): (Location, f64), lag: f64, tuned: &Tuning) -> Skylight {
         let t = self.at(lag);
         let now = self.sky.at(t);
         let day = Day {
@@ -126,6 +168,7 @@ impl Seen {
             blows: Vec::new(),
             habit: tuned.habit,
             look: tuned.look,
+            snow,
             eye,
             time: t.seconds(),
         }
@@ -151,7 +194,7 @@ pub fn by_hand(
     mut clouds: Clouds,
     climate: &Climate,
     tuned: &Tuning,
-    eye: Location,
+    (eye, snow): (Location, f64),
     time: f64,
 ) -> Skylight {
     clouds.base = tuned.base;
@@ -165,6 +208,7 @@ pub fn by_hand(
         blows: Vec::new(),
         habit: tuned.habit,
         look: tuned.look,
+        snow,
         eye,
         time,
     }

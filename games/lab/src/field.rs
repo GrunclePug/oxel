@@ -183,6 +183,8 @@ pub struct Report {
     pub falling: Falling,
     pub clouds: Clouds,
     pub heaven: weather::Tuning,
+    /// Share of the land around the player that is white.
+    pub white: f64,
     /// Snow on the pickup, kg/m2.
     pub laden: f64,
     /// Whatever is solid around the player.
@@ -266,6 +268,7 @@ pub struct Field {
     /// Snow and sand that the wind carries, but not in an experiment.
     drifts: Option<Drifts>,
     overhead: Overhead,
+    whites: weather::Whites,
     /// Wait for whatever is made beside the ticks, so that each run goes the same way.
     pub patient: bool,
     /// Say in each report what the systems of the tick took.
@@ -338,6 +341,7 @@ impl Field {
                 falling: Falling::default(),
                 clouds: Clouds::default(),
                 heaven: Default::default(),
+                white: 0.,
                 laden: 0.,
                 obstacles: Arc::default(),
                 took: Arc::default(),
@@ -354,6 +358,7 @@ impl Field {
             seed,
             drifts: None,
             overhead: Overhead::default(),
+            whites: weather::Whites::default(),
             patient: true,
             measured: false,
             sees: (1800., 2),
@@ -559,6 +564,7 @@ impl Field {
         self.weigh();
         self.retune();
         self.strokes.0.clear();
+        self.whites = weather::Whites::default();
         self.look();
     }
     fn enter(&mut self, card: &'static Card) {
@@ -634,6 +640,8 @@ impl Field {
         self.report.sky = self.overhead.see(&self.world);
         (self.report.falling, self.report.clouds) = (self.world.falling(), self.world.clouds());
         self.report.heaven = *self.heaven;
+        let here = self.report.crafts[self.helm].at;
+        self.report.white = self.whites.look(&self.world, here);
         self.report.laden = self.world.laden();
         self.report.obstacles = self.obstacles();
         if !self.orders.is_some_and(|o| o.tuning) {

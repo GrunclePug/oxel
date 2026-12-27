@@ -333,6 +333,8 @@ fn clouds_shade_the_ground_that_they_hide_from_the_sun() {
             blows: vec![],
             habit: Default::default(),
             look: Default::default(),
+            snow: 0.,
+            shroud: None,
             eye: camera.eye(),
             time: 0.,
         };
@@ -415,6 +417,8 @@ fn mirrored_clouds_have_no_slices_and_no_grain() {
                 blows: vec![],
                 habit: Default::default(),
                 look: Default::default(),
+                snow: 0.,
+                shroud: None,
                 eye: camera.eye(),
                 time: 0.,
             };
@@ -457,6 +461,42 @@ fn mirrored_clouds_have_no_slices_and_no_grain() {
         // smeared it, 4e-1 were dots and 3e-2 rims.
         assert!(rims < 3e-3, "{rims:.1e} of the smeared picture are rims");
         assert!(grain < 5e-3, "{grain:.1e} of the smeared picture are grain");
+    }
+}
+
+/// Haze on the way to a cloud never overflows at high altitude, which made the planet black at
+/// 250 km.
+#[test]
+fn clouds_are_a_number_from_orbit() {
+    let mut stage = Stage::new();
+    let style = Style {
+        name: "Orbit clouds".into(),
+        finish: "fn no_number(v:vec3f)->bool {
+            let bits=bitcast<vec3u>(v)&vec3u(0x7f800000u);
+            return any(bits==vec3u(0x7f800000u));
+        }
+        fn style_finish(uv:vec2f)->vec3f {
+            let up=3.14159265*(uv.x-0.5);
+            let ray=vec3f(cos(up),sin(up),0.);
+            let far=pow(10.,2.+4.5*uv.y);
+            let clear=deck_clear(frame.globe.y,ray,far);
+            if no_number(clear) { return vec3f(1.,0.,0.); }
+            if any(clear<vec3f(0.)) || any(clear>vec3f(1.)) { return vec3f(0.,0.,1.); }
+            return vec3f(0.,1.,0.);
+        }"
+        .into(),
+        ..Style::natural()
+    };
+    let (gpu, skin) = (stage.gpu.clone(), std::sync::Arc::new(Ball));
+    stage.renderer.set_style(&gpu, style, &mut ()).unwrap();
+    for over in [0., 2e3, 2e4, 1e5, 2.5e5, 4e5, 1e6, 6e6] {
+        stage.above = Some((skin.clone(), over));
+        let image = stage.image();
+        let good = image
+            .pixels()
+            .filter(|p| p.0[0] < 2 && p.0[1] > 253 && p.0[2] < 2)
+            .count();
+        assert_eq!(good, image.pixels().len(), "from {over} m");
     }
 }
 
@@ -583,6 +623,7 @@ fn haze_lies_once_over_stones_and_drops() {
         .unwrap();
     let camera = Orbit::chase(stage.world.pose());
     let haze = cloud(&camera, 0.4, 1.);
+    let clear = stage.shown(SIZE, &[]).unwrap();
     let bare = stage.shown(SIZE, &[haze]).unwrap();
     let (stone, drop) = (0.25_f32, 0.1);
     let stone = Particle {
@@ -608,10 +649,11 @@ fn haze_lies_once_over_stones_and_drops() {
         let off = (x - 5..x + 5)
             .flat_map(|x| (y - 5..y + 5).map(move |y| (x, y)))
             .map(|(x, y)| bare.get_pixel(x, y)[1].abs_diff(image.get_pixel(x, y)[1]));
-        let (off, dark) = (off.max().unwrap(), bare.get_pixel(x, y)[1]);
+        let off = off.max().unwrap();
+        let [white, dark] = [&clear, &bare].map(|image| image.get_pixel(x, y)[1]);
         assert!(
-            dark < 190 && off < 12,
-            "{off} levels off {dark}, water {}",
+            dark + 25 < white && off < 12,
+            "{off} levels off {dark}, {white} without haze, water {}",
             piece.water
         );
     }
@@ -1678,6 +1720,8 @@ fn snow_is_white_on_the_screen_and_soil_is_not() {
             blows: vec![],
             habit: Default::default(),
             look: Default::default(),
+            snow: 0.,
+            shroud: None,
             eye: camera.eye(),
             time: 0.,
         };

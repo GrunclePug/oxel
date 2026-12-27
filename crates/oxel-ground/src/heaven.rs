@@ -144,6 +144,12 @@ impl Domain {
         self.bed.map.begin_weather(first);
         self.bed.map.under_sky = true;
     }
+    /// Share of the land at a place that is white for somebody high above it: snow lies
+    /// there, and no trees stand in front of it (Betts and Ball 1997).
+    pub fn white(&self, at: Location) -> f64 {
+        let s = self.sample(at);
+        oxel_soil::snow::opacity(s.snow_swe) * (1. - 0.8 * s.crowns)
+    }
     /// The lowest and the highest ground around, m.
     fn heights(&self) -> [f64; 2] {
         let site = &self.bed.map.site;

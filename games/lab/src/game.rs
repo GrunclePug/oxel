@@ -58,6 +58,8 @@ pub struct Game {
     clouds: Clouds,
     /// What the player turned about them.
     heaven: weather::Tuning,
+    /// Share of the land around that is white.
+    white: f64,
     /// What the weather did to the ground, as of the moment that shows.
     pub lately: Lately,
     /// The planet around a ship.
@@ -100,6 +102,7 @@ impl Game {
             falling: Falling::default(),
             clouds: Clouds::default(),
             heaven: Default::default(),
+            white: 0.,
             lately: Lately::default(),
             aloft: Aloft::default(),
             patient: false,
@@ -163,6 +166,7 @@ impl Game {
         self.falling = report.falling;
         self.clouds.clone_from(&report.clouds);
         self.heaven = report.heaven;
+        self.white = report.white;
         if self.falling.roofs[0].is_some() {
             // It is drawn between two ticks.
             self.falling.roofs = self.pose.roofs();
@@ -486,7 +490,7 @@ impl Game {
     }
     /// Its clouds and its light at the camera.
     pub fn light(&self) -> Skylight {
-        let eye = self.view().eye();
+        let eye = (self.view().eye(), self.white);
         let mut light = match &self.sky {
             Some(sky) => sky.light(eye, self.lag_s, &self.heaven),
             None => {
