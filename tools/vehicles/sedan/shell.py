@@ -97,6 +97,50 @@ def side(k, s, h, extra=0):
     return k * (width(s, h) + extra), s, h
 
 
+def moulding(k, start, end):
+    # Lay a constant-height strip on the door. Return the rolled edge
+    # into the skin, even where the sill curves in under the crease.
+    def raised(s, h, lift):
+        d = 0.0005
+        along = (width(s + d, h) - width(s - d, h)) / (2 * d)
+        up = (width(s, h + d) - width(s, h - d)) / (2 * d)
+        step = lift / sqrt(1 + along**2 + up**2)
+        return k * (width(s, h) + step), s - along * step, h - up * step
+
+    rows = []
+    shoulder = [0, 0.002, 0.005, 0.01, 0.016]
+    stations = (
+        [start + d for d in shoulder]
+        + span(start + 0.023, end - 0.023, 32)
+        + [end - d for d in reversed(shoulder)]
+    )
+    for s in stations:
+        edge = min(s - start, end - s)
+        radius = 0.017
+        half = 0.039 - radius + sqrt(radius**2 - max(0, radius - edge) ** 2)
+        row = []
+        for t in [
+            -1,
+            -0.96,
+            -0.89,
+            -0.78,
+            -0.55,
+            -0.3,
+            0,
+            0.3,
+            0.55,
+            0.78,
+            0.89,
+            0.96,
+            1,
+        ]:
+            bevel = min(1, edge / 0.009, (1 - abs(t)) * half / 0.009)
+            lift = 0.011 - 0.014 * (1 - bevel) ** 3
+            row.append(raised(s, 0.408 + half * t, lift))
+        rows.append(row)
+    sheet("Door moulding", dark, rows, (k, 0, 0))
+
+
 def edge(s):
     d = abs(abs(s) - 1.35)
     if d >= 0.376:
@@ -237,6 +281,8 @@ def panels(k):
             0.0022,
             True,
         )
+    moulding(k, -0.918, -0.268)
+    moulding(k, -0.245, 0.816)
     for h in [0.217, 0.248]:
         path(
             "Rocker return",
@@ -708,11 +754,25 @@ def exterior():
     box("Foot well", dark, (0, -0.02, 0.231), (1.66, 1.99, 0.089), 0.032)
     box("Power unit", black, (0, 1.45, 0.399), (1.25, 1.24, 0.42), 0.067)
     box("Luggage well", dark, (0, -1.693, 0.499), (1.24, 1.12, 0.514), 0.05)
+    box("Silencer", steel, (-0.433, -2.012, 0.235), (0.26, 0.353, 0.138), 0.062)
+    path(
+        "Hanger",
+        steel,
+        [(-0.531, -2.143, 0.23), (-0.572, -2.194, 0.237), (-0.572, -2.194, 0.294)],
+        0.011,
+    )
+    box("Isolator", black, (-0.572, -2.194, 0.289), (0.052, 0.045, 0.091), 0.013)
     path(
         "Tailpipe",
         steel,
-        [(-0.23, -1.58, 0.175), (-0.46, -1.95, 0.219), (-0.46, -2.336, 0.26)],
+        [
+            (-0.23, -1.58, 0.175),
+            (-0.46, -1.95, 0.219),
+            (-0.46, -2.165, 0.254),
+            (-0.46, -2.336, 0.26),
+        ],
         0.039,
+        sides=24,
     )
     oval("Outlet", black, (-0.46, -2.342, 0.26), (0.034, 0.007, 0.034))
 
