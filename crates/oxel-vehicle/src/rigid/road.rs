@@ -46,6 +46,17 @@ pub struct Rolling {
 /// A [`Ground`] with wheels on it. Everything here has an answer for a road that
 /// is hard, dry and clean.
 pub trait Road: Ground {
+    /// Just the surface fields a sliding chassis needs: height, normal
+    /// and snow cover. Other fields need not be reconstructed.
+    fn chassis(&self, x: f64, z: f64) -> Surface {
+        self.sample(x, z)
+    }
+    /// Whether the whole box of half-width `reach` around a hub is
+    /// above the ground. A road without a bound keeps the exact search.
+    fn in_air(&self, _hub: Vec3, _reach: f64) -> bool {
+        false
+    }
+
     /// A just-promoted vehicle or a rejected far step needs fine supports
     /// before immersion and wheel contacts, even on a dormant patch.
     fn support(&mut self, _vehicle: &Vehicle) {}
@@ -278,6 +289,12 @@ impl Ground for Lent<'_> {
     }
 }
 impl Road for Lent<'_> {
+    fn chassis(&self, x: f64, z: f64) -> Surface {
+        self.0.chassis(x, z)
+    }
+    fn in_air(&self, hub: Vec3, reach: f64) -> bool {
+        self.0.in_air(hub, reach)
+    }
     fn coarse(
         &self,
         x: f64,

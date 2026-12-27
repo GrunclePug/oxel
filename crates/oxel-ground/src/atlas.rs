@@ -2164,6 +2164,56 @@ impl Atlas {
         s.label_normal = unit_or(cross(dz, dx), s.normal);
         s
     }
+    fn face_normal(h: [f64; 4], [x, z]: [f64; 2], pitch: f64) -> [f64; 3] {
+        let nx = ((1. - z) * (h[0] - h[1]) + z * (h[2] - h[3])) / pitch;
+        let nz = ((1. - x) * (h[0] - h[2]) + x * (h[1] - h[3])) / pitch;
+        let inv = 1. / (nx * nx + nz * nz + 1.).sqrt();
+        [nx * inv, inv, nz * inv]
+    }
+
+    /// The chassis can slide on snow but does not use tyre grip,
+    /// water flux, mineral fractions or the material coordinates.
+    pub(crate) fn chassis(&self, p: Location) -> (f64, [f64; 3], f64) {
+        if p.local[0] == CELL * 0.5 && p.local[2] == CELL * 0.5 {
+            let s = self.center(p);
+            return (s.height, s.normal, s.snow);
+        }
+        self.between_cells(p, |v, [x, z]| {
+            let h = v.map(|s| s.env.water.bed);
+            let weights = [(1. - x) * (1. - z), x * (1. - z), (1. - x) * z, x * z];
+            let mix = |a: [f64; 4]| a.into_iter().zip(weights).map(|(value, w)| value * w).sum();
+            (
+                mix(h),
+                Self::face_normal(h, [x, z], CELL),
+                mix(v.map(|s| s.env.snow_depth)),
+            )
+        })
+    }
+
+    /// On the active lattice, bilinear interpolation never exceeds
+    /// the highest corner. Loose cover can only give way downwards.
+    pub(crate) fn in_air(&self, p: Location, reach: f64) -> bool {
+        if !(0. ..=TILE).contains(&reach) {
+            return false;
+        }
+        let bottom = p.local[1] - reach;
+        let [lo, hi] = [-reach, reach].map(|d| lower(p.translated([d, 0., d])).cell);
+        for z in lo[1]..=hi[1] + 1 {
+            for x in lo[0]..=hi[0] + 1 {
+                #[cfg(feature = "work")]
+                oxel_vehicle::work::AIR_CORNERS.add(1);
+                let Some((t, i)) = self.index([x, z]) else {
+                    return false;
+                };
+                let tile = &self.patches[t];
+                if !tile.active || tile.level != 0 || tile.data[i].env.water.bed >= bottom {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
     pub fn sample(&self, p: Location) -> TerrainSample {
         if p.local[0] == CELL * 0.5 && p.local[2] == CELL * 0.5 {
             return self.center(p);
@@ -2445,12 +2495,7 @@ impl Atlas {
             q.flow = [mx / liquid, mz / liquid];
             q.sediment = q.sediment.map(|a| a / liquid);
         }
-        let normal = |h: [f64; 4]| {
-            let nx = ((1. - z) * (h[0] - h[1]) + z * (h[2] - h[3])) / pitch;
-            let nz = ((1. - x) * (h[0] - h[2]) + x * (h[1] - h[3])) / pitch;
-            let inv = 1. / (nx * nx + nz * nz + 1.).sqrt();
-            [nx * inv, inv, nz * inv]
-        };
+        let normal = |h| Self::face_normal(h, [x, z], pitch);
         q.normal = normal(v.map(|s| s.env.water.bed));
         let corners = Self::corners(v, rise);
         let (water, tops) = level_between(&corners, weights, pitch);
@@ -2893,7 +2938,9 @@ mod tests {
                         for f in [0., 0.05, 0.5, 0.99] {
                             let p = Location::at_cell(16 * (k + l as i128) + i, 16 * k + j)
                                 .translated([f * CELL, 0., (1. - f) * CELL]);
-                            assert_eq!(m.height(p), m.sample(p).height, "{p:?}");
+                            let s = m.sample(p);
+                            assert_eq!(m.height(p), s.height, "{p:?}");
+                            assert_eq!(m.chassis(p), (s.height, s.normal, s.snow), "{p:?}");
                         }
                     }
                 }

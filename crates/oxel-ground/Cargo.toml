@@ -10,6 +10,11 @@ repository.workspace = true
 
 [features]
 store = ["dep:oxel-chunks"]
+work = ["oxel-vehicle/work"]
+
+[[test]]
+name = "pickup_work"
+required-features = ["work"]
 
 [[test]]
 name = "ground_store"

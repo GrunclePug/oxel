@@ -13,3 +13,6 @@ pub use rigid::{
     Cargo, CoatLoad, Controls, Detail, DrivingHelp, PatchPlane, Road, Rolling, Tread, TreadCell,
     TyreKind, Vehicle, Wheel,
 };
+
+#[cfg(feature = "work")]
+pub mod work;

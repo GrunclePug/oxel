@@ -95,11 +95,19 @@ pub(super) fn draw(
     const BINS: f64 = 12.;
     let [fx, fz] = Coupling::direction(c);
     let pitch = grid.pitch();
-    let reach = (0.5 * c.width.hypot(c.length) / pitch).ceil() as i128 + 2;
-    let wide = 2 * reach + 1;
-    let first = grid.at(centre).map(|k| k - reach);
+    // Only centres bracketing a bin of the rotated print can carry
+    // pressure. Include both ends of every bilinear interval.
+    let [x, z] = [fx.abs(), fz.abs()];
+    let dx = 0.5 * (c.width * z + c.length * x);
+    let dz = 0.5 * (c.width * x + c.length * z);
+    let [first, last] = [-1., 1.].map(|sign| {
+        grid.at(centre.translated([sign * dx - pitch / 2., 0., sign * dz - pitch / 2.]))
+    });
+    let [wide, high] = [0, 1].map(|k| last[k] - first[k] + 2);
     reached.clear();
-    reached.resize((wide * wide) as usize, Bearing::default());
+    reached.resize((wide * high) as usize, Bearing::default());
+    #[cfg(feature = "work")]
+    oxel_vehicle::work::STENCIL.add(reached.len());
     // A sample of a wide footprint stands for several cells.
     let [across, along] = [c.width, c.length].map(|v| (v / BINS / pitch).ceil().max(1.));
     let part = 1. / (across * along);

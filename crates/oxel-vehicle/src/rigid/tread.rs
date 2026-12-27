@@ -190,6 +190,7 @@ impl Rolling {
         // read once for both.
         let mut rows = [(usize::MAX, [0.; LIMIT * 8]); 2];
         let mut presses = [0.; LIMIT * 8];
+        let presses = &mut presses[..sites.len()];
         for j in 0..nz {
             for b in 0..sz {
                 let along = load.length * centre(j * sz + b, nz * sz);
@@ -214,7 +215,7 @@ impl Rolling {
                     let gap = unfilled * (a * (1. - blend) + b * blend);
                     *press = (deflection - gap).max(0.);
                 }
-                for (i, presses) in presses[..nx * sx].chunks_exact(sx).enumerate() {
+                for (i, presses) in presses.chunks_exact(sx).enumerate() {
                     for press in presses {
                         weights[j * nx + i] += press;
                     }

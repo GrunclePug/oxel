@@ -27,3 +27,7 @@ allow_attributes_without_reason = "deny"
 disallowed_methods = "allow"
 disallowed_types = "allow"
 unwrap_used = "warn"
+
+[features]
+# Operation counters for the isolated pickup_work rig.
+work = []

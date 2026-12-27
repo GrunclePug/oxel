@@ -4,6 +4,8 @@
 //! cells hundreds of times, and what snow or wet soil bears takes powers and exponentials
 //! to answer.
 use crate::ground::GroundCell;
+use oxel_soil::{Layer, SoilParams};
+use oxel_vehicle::rigid::bed::Bed;
 use std::cell::RefCell;
 
 /// More than the cells that a wheel can reach. A power of two.
@@ -88,9 +90,82 @@ pub(crate) fn answer(
     }
 }
 
+// A tile's edit epoch can cover several tyre steps. A cell address
+// can even be reused in a different world. Keep an exact stamp of the
+// interpolated plate inputs instead. Moving within the same four cells
+// can change the answer without a single edit.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct Plate {
+    pub layer: Layer,
+    pub substrate: [f64; 2],
+    pub width: f64,
+    pub thin: f64,
+}
+
+#[derive(Default)]
+struct Fits {
+    law: SoilParams,
+    next: usize,
+    // Enough for two patches on each of the largest vehicle's wheels.
+    recent: [Option<(Plate, Option<Bed>)>; 16],
+}
+
+pub(crate) fn fit(
+    plate: Plate,
+    law: &SoilParams,
+    ask: impl FnOnce() -> Option<Bed>,
+) -> Option<Bed> {
+    thread_local! { static FITS: RefCell<Fits> = RefCell::default(); }
+    FITS.with_borrow_mut(|f| {
+        if f.law != *law {
+            f.law = *law;
+            f.recent.fill(None);
+        }
+        if let Some((_, answer)) = f.recent.iter().flatten().find(|(p, _)| *p == plate) {
+            return *answer;
+        }
+        let answer = ask();
+        f.recent[f.next] = Some((plate, answer));
+        f.next = (f.next + 1) % f.recent.len();
+        answer
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plate_fit_tracks_material_load_and_live_law() {
+        let calls = std::cell::Cell::new(0);
+        let read = |p, law: &SoilParams| {
+            fit(p, law, || {
+                calls.set(calls.get() + 1);
+                None
+            })
+        };
+        let mut p = Plate {
+            layer: Layer::default(),
+            substrate: [0.; 2],
+            width: 0.3,
+            thin: 0.5,
+        };
+        let mut law = SoilParams::default();
+        read(p, &law);
+        look(|| read(p, &law));
+        assert_eq!(calls.get(), 1);
+        p.width = p.width.next_up();
+        read(p, &law);
+        p.layer.rut = 0.001;
+        read(p, &law);
+        p.substrate[1] = 0.5;
+        read(p, &law);
+        p.thin = 0.7;
+        read(p, &law);
+        law.bearing.mud *= 1.2;
+        read(p, &law);
+        assert_eq!(calls.get(), 6);
+    }
 
     #[test]
     fn quad_holds_for_one_look_one_place_and_one_load() {

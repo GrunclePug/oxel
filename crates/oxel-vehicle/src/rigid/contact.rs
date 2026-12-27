@@ -155,10 +155,11 @@ impl<const W: usize> Patch<W> {
         let mount = hit.wheel.map(|i| v.wheels[i].mount);
         let tyre = mount.map_or(pickup::TYRE, |m| m.tyre);
         let (radius, wide) = (tyre.radius, tyre.width);
-        let normal = Constraint::new(m, constraint(v, &hit, hit.n, false));
-        if hit.gap > 0. && hit.gap + h * normal.speed(m) > 0. {
+        let row = constraint(v, &hit, hit.n, false);
+        if hit.gap > 0. && hit.gap + h * product(&row, &m.q) > 0. {
             return None;
         }
+        let normal = Constraint::new(m, row);
         let rolling_hub = Constraint::new(m, constraint(v, &hit, hit.f, true));
         let long = Constraint::new(m, constraint(v, &hit, hit.f, false));
         let side = Constraint::new(m, constraint(v, &hit, lat, false));
@@ -304,6 +305,8 @@ impl<const W: usize> Patch<W> {
         })
     }
     fn solve(&mut self, m: &mut Motion<W>, guides: &mut [Guide<W>; W], g: &impl Road, h: f64) {
+        #[cfg(feature = "work")]
+        crate::work::PATCH_STEPS.add(1);
         let Tyre {
             radius,
             width,
@@ -626,7 +629,19 @@ impl<const W: usize> Contacts<W> {
         let mut patches = Vec::with_capacity(2 * W + 4);
         let bench = v.carriage.is_some();
         let wheels: [[_; 2]; W] = g.wheels(|g, i| {
-            let hits = if bench && i > 0 {
+            let w = &v.wheels[i];
+            let clear = || {
+                let [x, y, z, a, b, c] = m.q.body;
+                let tyre = &w.mount.tyre;
+                // The furthest rubber plus a whole step of hub and
+                // suspension motion. Spin cannot extend the envelope.
+                let reach = tyre.radius.hypot(0.5 * tyre.width);
+                let speed = norm([x, y, z])
+                    + m.q.guide[i].abs()
+                    + norm([a, b, c]) * (norm(w.local_position()) + reach);
+                g.in_air(w.position, reach + h * speed)
+            };
+            let hits = if (bench && i > 0) || (!w.grounded && clear()) {
                 [None; 2]
             } else {
                 wheel_hits(v, i, g)
@@ -646,7 +661,7 @@ impl<const W: usize> Contacts<W> {
         }
         for (k, &at) in v.build.body.points.iter().enumerate() {
             let p = add(v.position, rotate(v.orientation, at));
-            let bed = g.sample(p[0], p[2]);
+            let bed = g.chassis(p[0], p[2]);
             let n = normal(bed);
             let gap = (p[1] - bed.height) * n[1];
             let hit = Hit {

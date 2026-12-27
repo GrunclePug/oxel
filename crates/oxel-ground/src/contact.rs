@@ -877,6 +877,8 @@ impl Coupling {
         ))
     }
     fn loaded_cell(&self, c: &GroundCell, pressure: f64, width: f64) -> f64 {
+        #[cfg(feature = "work")]
+        oxel_vehicle::work::CELLS.add(1);
         c.env.water.bed
             - if c.env.snow_depth > 0.004 {
                 c.env
@@ -891,6 +893,11 @@ impl Coupling {
                 c.layer
                     .slurry_yield_with(pressure, width, &self.soil.bearing)
             }
+    }
+    fn wheel_sample(&self, x: f64, z: f64) -> TerrainSample {
+        #[cfg(feature = "work")]
+        oxel_vehicle::work::SAMPLES.add(1);
+        self.map.sample(self.origin.translated([x, 0., z]))
     }
     fn surface(s: TerrainSample) -> ground::Surface {
         ground::Surface {
@@ -907,8 +914,23 @@ impl Coupling {
         }
     }
     fn wheel_bed(&self, s: TerrainSample, width: f64) -> Option<rig::rigid::bed::Bed> {
-        use rig::rigid::{PLATE_PRESSURES, bed::Bed};
         let (soil, substrate) = Self::soil(s)?;
+        // The absolute elevation of this column plays no part in bearing.
+        let stamp = crate::sunk::Plate {
+            layer: Layer { bed: 0., ..soil },
+            substrate,
+            width,
+            thin: self.marks.thin,
+        };
+        crate::sunk::fit(stamp, &self.soil, || self.fit_bed(soil, substrate, width))
+    }
+    fn fit_bed(
+        &self,
+        soil: Layer,
+        substrate: [f64; 2],
+        width: f64,
+    ) -> Option<rig::rigid::bed::Bed> {
+        use rig::rigid::{PLATE_PRESSURES, bed::Bed};
         // Mud with its pores full runs back behind the wheel. No wheel has been
         // measured in it here, and the law for solid ground stops a pickup dead.
         if soil.slurry() > 0.5 {
@@ -927,6 +949,8 @@ impl Coupling {
         };
         let plates = PLATE_PRESSURES
             .map(|p| plate(self.marks.strength(&first, p, width, substrate, &self.soil)));
+        #[cfg(feature = "work")]
+        oxel_vehicle::work::PLATES.add(PLATE_PRESSURES.len());
         // The cone test precedes the pass. Packing in the rut itself
         // already enters through the depth left by earlier wheels.
         let sand = soil.dry_sand();
@@ -1564,6 +1588,8 @@ impl Ground for Coupling {
         self.map.height(self.origin.translated([x, 0., z]))
     }
     fn loaded(&self, x: f64, z: f64, pressure: f64, width: f64) -> f64 {
+        #[cfg(feature = "work")]
+        oxel_vehicle::work::HEIGHTS.add(1);
         let height = |c: &GroundCell| self.loaded_cell(c, pressure, width);
         self.map.mix(
             self.map.weather.as_ref(),
@@ -1579,11 +1605,11 @@ impl Ground for Coupling {
         )
     }
     fn sample(&self, x: f64, z: f64) -> ground::Surface {
-        let s = self.map.sample(self.origin.translated([x, 0., z]));
+        let s = self.wheel_sample(x, z);
         Self::surface(s)
     }
     fn strength(&self, x: f64, z: f64, pressure: f64, width: f64) -> Option<ground::Strength> {
-        let (l, substrate) = Self::soil(self.map.sample(self.origin.translated([x, 0., z])))?;
+        let (l, substrate) = Self::soil(self.wheel_sample(x, z))?;
         Some(plate(
             self.marks
                 .strength(&l, pressure, width, substrate, &self.soil),
@@ -1720,6 +1746,18 @@ impl Ground for Coupling {
     }
 }
 impl Road for Coupling {
+    fn chassis(&self, x: f64, z: f64) -> ground::Surface {
+        let (height, normal, snow_depth) = self.map.chassis(self.origin.translated([x, 0., z]));
+        ground::Surface {
+            height,
+            normal,
+            snow_depth,
+            ..Default::default()
+        }
+    }
+    fn in_air(&self, hub: [f64; 3], reach: f64) -> bool {
+        self.map.in_air(self.origin.translated(hub), reach)
+    }
     fn support(&mut self, v: &rig::Vehicle) {
         if self.guest.is_some() {
             self.support_on_return(v);
@@ -1789,7 +1827,7 @@ impl Road for Coupling {
         crate::wade::all(self, first, meet)
     }
     fn gravel_d50(&self, x: f64, z: f64) -> f64 {
-        let s = self.map.sample(self.origin.translated([x, 0., z]));
+        let s = self.wheel_sample(x, z);
         s.gravel_d50()
     }
     fn mineral_density(&self) -> [f64; 4] {
@@ -1808,7 +1846,7 @@ impl Road for Coupling {
         })
     }
     fn mineral_fractions(&self, x: f64, z: f64) -> Option<[f64; 4]> {
-        let s = self.map.sample(self.origin.translated([x, 0., z]));
+        let s = self.wheel_sample(x, z);
         Some(if s.snow > 0.004 || s.overburden <= 0. || s.asphalt > 0.5 {
             [0.; 4]
         } else {
@@ -1819,7 +1857,9 @@ impl Road for Coupling {
         self.cargo(r)
     }
     fn bed(&self, x: f64, z: f64, width: f64) -> Option<rig::rigid::bed::Bed> {
-        self.wheel_bed(self.map.sample(self.origin.translated([x, 0., z])), width)
+        #[cfg(feature = "work")]
+        oxel_vehicle::work::BEDS.add(1);
+        self.wheel_bed(self.wheel_sample(x, z), width)
     }
     fn coarse(
         &self,
@@ -1933,6 +1973,8 @@ impl Coupling {
         let mut shoves = std::mem::take(&mut self.shoves);
         let mut footprint = std::mem::take(&mut self.footprint);
         for bearing in &mut footprint {
+            #[cfg(feature = "work")]
+            oxel_vehicle::work::PRESS.add(1);
             let Bearing {
                 key,
                 share: w,
@@ -1945,13 +1987,19 @@ impl Coupling {
             let Some(Spot { sheet: t, cell: i }) = self.spot(key) else {
                 continue;
             };
-            let reach = self.reach(&wheel, Spot { sheet: t, cell: i });
-            let tile = self.map.sheet_mut(t);
-            let area = tile.area();
-            let s = &mut tile.data[i];
+            let s = &self.map.sheet(t).data[i];
             if s.layer.loose_depth() == 0. && s.env.snow_depth == 0. {
                 continue;
             }
+            let on_snow = wheel.on_snow || s.env.snow_depth > 0.004;
+            let reach = if on_snow {
+                None
+            } else {
+                self.reach(&wheel, Spot { sheet: t, cell: i })
+            };
+            let tile = self.map.sheet_mut(t);
+            let area = tile.area();
+            let s = &mut tile.data[i];
             let covered = patch.min(area);
             let fraction = covered / area;
             let pressure = c.normal_load * w / covered;
@@ -1962,7 +2010,6 @@ impl Coupling {
             };
             let mut berm = [0.; 4];
             let mut aside = rig::Cargo::default();
-            let on_snow = wheel.on_snow || s.env.snow_depth > 0.004;
             if on_snow {
                 let passes = if c.length > 0. {
                     c.hub_speed.abs() * c.dt / c.length
@@ -2072,11 +2119,13 @@ impl Coupling {
                 tile.disturb(i);
             }
             let asleep = std::mem::replace(&mut tile.awake, 1.) <= 0.;
-            let (point, slope) = (tile.point(i), tile.data[i].layer.rest_slope());
+
+            let changed = berm != [0.; 4] || aside.snow_kg > 0.;
+            let displaced = changed.then(|| (tile.point(i), tile.data[i].layer.rest_slope()));
             self.map.replan |= asleep;
-            if berm == [0.; 4] && aside.snow_kg == 0. {
+            let Some((point, slope)) = displaced else {
                 continue;
-            }
+            };
             let arm = point.relative_to(centre);
             let [middle, half] = sides(&c, &wheel);
             let side = arm[0] * axle[0] + arm[2] * axle[1] + middle;
@@ -2150,6 +2199,18 @@ mod tests {
     use super::*;
     use crate::Domain;
     use crate::divide::Scenario;
+
+    #[test]
+    fn a_high_corner_at_the_edge_of_an_airborne_wheel_keeps_the_search() {
+        let mut world = Domain::on_test_bed(crate::TestBed::default());
+        let bed = &mut world.bed;
+        let hub = [0., 2., 0.];
+        assert!(bed.in_air(hub, 0.5));
+        let corner = bed.origin.translated([0.5, 0., 0.5]);
+        let (t, i) = bed.map.index(corner.cell).expect("active corner");
+        bed.map.patches[t].data[i].env.water.bed = 2.;
+        assert!(!bed.in_air(hub, 0.5));
+    }
 
     #[test]
     fn a_turning_rim_wakes_water_even_if_the_hub_is_over_land() {
