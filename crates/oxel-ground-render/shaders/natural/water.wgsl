@@ -29,10 +29,10 @@ fn style_water(w:Water) -> vec3f {
     let bed_g=-w.bed.xz/max(w.bed.y,0.05);
     let grad=water_g-bed_g;
     let slope=max(length(grad),1e-6);
-    // Young-Laplace capillary length of water at 20 °C. Pixel footprint
-    // attenuates the bank curl before it becomes smaller than one sample.
+    // Young-Laplace capillary length sqrt(sigma / (rho * g)) of water at 20 °C.
+    // Pixel footprint attenuates the bank curl before it becomes smaller than one sample.
     // On gentle ramps and beaches the capillary rise is microscopic; keep the curl for steep walls.
-    let lc=0.002724;
+    let lc=0.002724/max(frame.ripples[2].w,0.05);
     let pixel=w.edge/slope;
     let rise=exp(-d/(lc*slope))*lc/(lc+pixel)*smoothstep(0.25,1.0,slope);
     let ripples=water_ripples(w);

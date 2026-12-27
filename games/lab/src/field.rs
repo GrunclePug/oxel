@@ -204,6 +204,8 @@ pub struct Report {
     pub white: f64,
     /// Snow on the pickup, kg/m2.
     pub laden: f64,
+    /// Downward gravity at the player, m/s².
+    pub gravity: f64,
     /// Whatever is solid around the player.
     pub obstacles: Arc<[Obstacle]>,
     /// Milliseconds of each system of this tick, where somebody [measures](Field::measured).
@@ -372,6 +374,7 @@ impl Field {
                 heaven: Default::default(),
                 white: 0.,
                 laden: 0.,
+                gravity: systems::STANDARD_GRAVITY,
                 obstacles: Arc::default(),
                 took: Arc::default(),
                 board: None,
@@ -746,6 +749,11 @@ impl Field {
         let here = self.report.crafts[self.helm].at;
         self.report.white = self.whites.look(&self.world, here);
         self.report.laden = self.world.laden();
+        self.report.gravity = self
+            .world
+            .graph()
+            .look(&self.world.ports().gravity)
+            .down(here, self.world.graph().now());
         self.report.obstacles = self.obstacles();
         if !self.orders.is_some_and(|o| o.tuning) {
             (self.report.board, self.stale) = (None, true);

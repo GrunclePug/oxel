@@ -336,16 +336,22 @@ fn ripple_wind()->f32 {
 fn ripple_height(k:i32, speed:f32)->f32 {
     return (0.011*frame.picture.water_ripples*ripple_wind()+0.05*smoothstep(0.1,2.,speed))*exp2(0.22*f32(k));
 }
-/// Gravity, m/s², until the picture knows that of the place.
-const EARTH=9.81;
+/// Phase-continuous drift distance (m) of ripple octave `k` (`-3..=1`) under the place's gravity.
+fn ripple_way(k:i32)->vec2f {
+    switch k {
+        case -3: { return frame.ripples[0].xy; }
+        case -2: { return frame.ripples[0].zw; }
+        case -1: { return frame.ripples[1].xy; }
+        case 0: { return frame.ripples[1].zw; }
+        default: { return frame.ripples[2].xy; }
+    }
+}
 /// Slope and height of ripples of height one, as in `noise_at`, at a place in `fine`
 /// coordinates. They run in two trains that cross each other, half a radian to each side
-/// of the wind, at the speed of waves twice as long as an octave is wide.
+/// of the wind, at the speed of waves twice as long as an octave is wide under the place's gravity.
 fn ripple_at(q:vec3f, k:i32)->vec4f {
     let l=CELL*exp2(f32(k));
-    // Gravity and the tension of the surface, 0.0728 N/m.
-    let speed=sqrt(EARTH*2.*l*(1./6.2831853)+0.0000728*6.2831853/(2.*l));
-    let way=frame.falls[11].zw*speed;
+    let way=ripple_way(k);
     let turn=vec2f(0.87758,0.47943);
     let a=way*turn.x+vec2f(-way.y,way.x)*turn.y;
     let b=way*turn.x-vec2f(-way.y,way.x)*turn.y;
@@ -438,22 +444,27 @@ fn drops_ring(p:vec3f, depth:f32, pixel:f32)->Ripples {
     if rate<=0. || fall_misses(p-frame.eye.xyz,frame.falls[2].w) { return out; }
     // A film as thin as the drops has no waves.
     let free=smoothstep(0.0005,0.003,depth);
-    let seen=smoothstep(1.4,3.5,RING_M/pixel);
+    let g_root=max(frame.ripples[2].w,0.05);
+    let ring_m=RING_M/g_root;
+    let ring_mps=RING_MPS*sqrt(g_root);
+    let seen=smoothstep(1.4,3.5,ring_m/pixel);
     const LAYERS=4;
     let odds=rate*DROPS_CELL*DROPS_CELL*RING_S/f32(LAYERS);
     if seen>0. {
         let q=fine(p).xz;
         let base=floor(q/DROPS_CELL-0.5);
+        let spread=0.014/g_root;
+        let reach=0.035/g_root;
         for(var layer=0;layer<LAYERS;layer++) { for(var k=0;k<4;k++) {
             let drop=drop_lands(base+vec2f(f32(k&1),f32(k>>1u)),u32(layer),RING_S,odds);
             if drop.w>=1. { continue; }
             let off=q-drop.xy;
             let r=length(off);
-            let x=r-RING_MPS*RING_S*drop.z;
-            if abs(x)>0.035 { continue; }
+            let x=r-ring_mps*RING_S*drop.z;
+            if abs(x)>reach { continue; }
             let left=1.-drop.z;
-            let steep=RING_STEEP*left*sqrt(left)*smoothstep(0.,0.06,drop.z)*exp(-x*x*(1./(0.014*0.014)));
-            out.slope+=(steep*cos(6.2832/RING_M*x)/max(r,1e-4))*off;
+            let steep=RING_STEEP*left*sqrt(left)*smoothstep(0.,0.06,drop.z)*exp(-x*x/(spread*spread));
+            out.slope+=(steep*cos(6.2832/ring_m*x)/max(r,1e-4))*off;
         } }
         out.slope*=free*seen;
     }
@@ -709,7 +720,7 @@ fn water_foam(w:Water)->vec4f {
     let pace=length(w.flow);
     let still=1.-smoothstep(0.02,0.06,pace);
     if still>0. { sum+=still*foam_at(w.p.xz,share,w.steps,1.,0.); }
-    let calm=1.-smoothstep(FOAM_SHOOTS.x,FOAM_SHOOTS.y,pace/sqrt(EARTH*max(w.depth,0.01)));
+    let calm=1.-smoothstep(FOAM_SHOOTS.x,FOAM_SHOOTS.y,pace/sqrt(max(frame.ripples[2].z,1e-3)*max(w.depth,0.01)));
     // Each step halves the time, and two of them go over into each other. A copy shows
     // most within a third of its time.
     let steps=calm*clamp(log2(0.35*FOAM_PERIOD*pace/FOAM_WAY_M),0.,3.);

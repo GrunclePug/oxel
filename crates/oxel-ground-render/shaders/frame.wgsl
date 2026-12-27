@@ -92,6 +92,7 @@ struct Frame {
                        // rain, and of land under single drops, and in the end the clock and the place of two moments each, see weathered.wgsl
     lights_info: vec4u, // count of active local lights in x
     lights: array<LocalLight,MAX_LIGHTS>,
+    ripples: array<vec4f,3>, // drift xz in m of ripple octaves -3..=1, then gravity (m/s^2) and sqrt(g/g0)
     tuning: array<vec4f,8>, // free parameters of the active style
     picture: Picture,       // numbers that a player can turn, by name, see picture.rs
 }

@@ -63,6 +63,8 @@ pub struct Game {
     heaven: weather::Tuning,
     /// Share of the land around that is white.
     white: f64,
+    /// Downward gravity of the place, m/s².
+    gravity: f64,
     /// What the weather did to the ground, as of the moment that shows.
     pub lately: Lately,
     /// The planet around a ship.
@@ -108,6 +110,7 @@ impl Game {
             show_clouds: true,
             heaven: Default::default(),
             white: 0.,
+            gravity: oxel_ground::systems::STANDARD_GRAVITY,
             lately: Lately::default(),
             aloft: Aloft::default(),
             patient: false,
@@ -202,6 +205,7 @@ impl Game {
         self.clouds.clone_from(&report.clouds);
         self.heaven = report.heaven;
         self.white = report.white;
+        self.gravity = report.gravity;
         if self.falling.roofs[0].is_some() {
             // It is drawn between two ticks.
             self.falling.roofs = self.pose.roofs();
@@ -585,6 +589,7 @@ impl Game {
             },
             time: self.time,
             lag_s: self.lag_s,
+            gravity: self.gravity,
             picture: *d.picture,
             ..Settings::default()
         }

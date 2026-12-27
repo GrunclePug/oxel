@@ -6,8 +6,9 @@
 //! makes them from numbers alone.
 use crate::{camera::Lens, frame::Frame, gpu::*};
 use glam::{DVec3, Vec3, Vec4};
-use oxel_ground::{CELL, Falling, Location, Roof};
-use std::f64::consts::PI;
+use oxel_ground::{CELL, Falling, Location, Roof, systems::STANDARD_GRAVITY};
+use oxel_hydro::SURFACE_TENSION;
+use std::f64::consts::{PI, TAU};
 use wgpu::*;
 
 /// Sides of the boxes, m. Whole cells, and shares of the length after which
@@ -79,14 +80,27 @@ fn turn(a: DVec3, b: DVec3) -> DVec3 {
     let round = (side(b) - side(a) + PI).rem_euclid(2. * PI) - PI;
     DVec3::Y * round + b.cross(DVec3::Y).normalize_or_zero() * (b.y.asin() - a.y.asin())
 }
+/// Ripple octaves tracked with phase-continuous drift for the place's gravity (`k = -3..=1`).
+const RIPPLE_OCTAVES: usize = 5;
+const RIPPLE_FIRST: i32 = -3;
+
+/// Phase speed of gravity-capillary ripples of wavelength `2 * CELL * 2^k` at `gravity` m/s².
+fn ripple_speed(k: i32, gravity: f64) -> f64 {
+    let wave = 2. * CELL * 2_f64.powi(k);
+    (gravity * wave / TAU + SURFACE_TENSION * TAU / (1000. * wave)).sqrt()
+}
+
 #[derive(Default)]
 pub(crate) struct Falls {
     /// mm/h of rain and snow, how far the air and their fall took each size, and the
     /// speed of the air along X and Z.
     rate: [f64; 2],
-    /// Which way ripples run, and for how many seconds along x and z they have.
+    /// Which way ripples run, for how many seconds along x and z they have, and
+    /// how many metres each octave has drifted under the place's gravity.
     heads: [f64; 2],
     ran: [f64; 2],
+    ripples: [[f64; 2]; RIPPLE_OCTAVES],
+    gravity: f64,
     drift: [DVec3; 6],
     wind: [f64; 2],
     from: f64,
@@ -102,7 +116,9 @@ pub(crate) struct Falls {
     goes: Option<[DVec3; 2]>,
 }
 impl Falls {
-    pub fn go_on(&mut self, falling: &Falling, time: f64) {
+    pub fn go_on(&mut self, falling: &Falling, gravity: f64, time: f64) {
+        let gravity = gravity.max(1e-3);
+        self.gravity = gravity;
         let wants = rates(falling);
         // After a break they are somewhere else, and nobody can tell.
         self.took = self.last.map_or(0., |t| (time - t).clamp(0., 0.25));
@@ -123,6 +139,12 @@ impl Falls {
         }
         for (ran, heads) in self.ran.iter_mut().zip(self.heads) {
             *ran += heads * self.took;
+        }
+        for (i, way) in self.ripples.iter_mut().enumerate() {
+            let speed = ripple_speed(RIPPLE_FIRST + i as i32, gravity);
+            for (coord, heads) in way.iter_mut().zip(self.heads) {
+                *coord += heads * speed * self.took;
+            }
         }
         for (drift, speed) in self.drift.iter_mut().zip(SPEEDS) {
             let way = DVec3::new(self.wind[0], -speed, self.wind[1]) * self.took;
@@ -179,6 +201,20 @@ impl Falls {
         frame.falls[11].x = flake(self.rate[1]) as f32;
         frame.falls[11].y = (self.rate[0] * below) as f32;
         [frame.falls[11].z, frame.falls[11].w] = self.ran.map(|v| v as f32);
+        let g = if self.gravity > 0. {
+            self.gravity
+        } else {
+            STANDARD_GRAVITY
+        };
+        let r = self.ripples;
+        frame.ripples[0] = Vec4::new(r[0][0] as f32, r[0][1] as f32, r[1][0] as f32, r[1][1] as f32);
+        frame.ripples[1] = Vec4::new(r[2][0] as f32, r[2][1] as f32, r[3][0] as f32, r[3][1] as f32);
+        frame.ripples[2] = Vec4::new(
+            r[4][0] as f32,
+            r[4][1] as f32,
+            g as f32,
+            (g / STANDARD_GRAVITY).sqrt() as f32,
+        );
     }
     /// Into a pass that has the scene bound.
     pub fn draw<'a>(&self, pass: &mut RenderPass<'a>, look: &'a RenderPipeline) {
@@ -297,8 +333,10 @@ mod tests {
         };
         let [slow, fast] = [15, 240].map(|rate| {
             let mut falls = Falls::default();
-            (0..=2 * rate).for_each(|i| falls.go_on(&falling, f64::from(i) / f64::from(rate)));
-            (falls.drift, falls.ran)
+            (0..=2 * rate).for_each(|i| {
+                falls.go_on(&falling, STANDARD_GRAVITY, f64::from(i) / f64::from(rate))
+            });
+            (falls.drift, falls.ran, falls.ripples)
         });
         for (a, b) in slow.0.iter().zip(fast.0) {
             assert!((*a - b).length() < 1e-9, "{a} and {b}");
@@ -306,10 +344,41 @@ mod tests {
         for (a, b) in slow.1.iter().zip(fast.1) {
             assert!((a - b).abs() < 1e-9, "ripples ran {a} s and {b} s");
         }
+        for (a, b) in slow.2.iter().zip(fast.2) {
+            assert!((a[0] - b[0]).abs() < 1e-9 && (a[1] - b[1]).abs() < 1e-9);
+        }
         assert!(
             (slow.1[0].hypot(slow.1[1]) - 2.).abs() < 1e-9,
             "{:?}",
             slow.1
         );
+    }
+
+    /// Gravity-dominated ripples run slower under lunar gravity and do not jump if gravity changes.
+    #[test]
+    fn ripples_follow_place_gravity_without_jumping() {
+        let falling = Falling {
+            wind: [5., 0.],
+            ..Falling::default()
+        };
+        let mut earth = Falls::default();
+        let mut moon = Falls::default();
+        for i in 0..=20 {
+            let t = 0.1 * f64::from(i);
+            earth.go_on(&falling, 9.81, t);
+            moon.go_on(&falling, 1.62, t);
+        }
+        // Longest octave (k = 1, wavelength 0.5 m) is gravity-dominated: moon speed is ~41% of Earth.
+        let ratio = moon.ripples[4][0] / earth.ripples[4][0];
+        let expected = ripple_speed(1, 1.62) / ripple_speed(1, 9.81);
+        assert!((ratio - expected).abs() < 1e-9 && ratio < 0.45, "{ratio} vs {expected}");
+        // Shortest octave (k = -3, wavelength 3.1 cm) is capillary-dominated: still runs, slower than Earth.
+        assert!(moon.ripples[0][0] > 0. && moon.ripples[0][0] < earth.ripples[0][0]);
+        // Switching gravity mid-run advances smoothly by a single step rather than jumping.
+        let before = earth.ripples[4][0];
+        earth.go_on(&falling, 1.62, 2.05);
+        let step = earth.ripples[4][0] - before;
+        let expected_step = ripple_speed(1, 1.62) * 0.05;
+        assert!((step - expected_step).abs() < 1e-9, "{step} vs {expected_step}");
     }
 }

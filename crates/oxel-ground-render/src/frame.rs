@@ -12,7 +12,7 @@ use crate::{
 };
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3, Vec4};
-use oxel_ground::{CELL, Falling, Location};
+use oxel_ground::{CELL, Falling, Location, systems::STANDARD_GRAVITY};
 
 // One texel per physical lattice point, spanning 9 m around a support.
 pub(super) const TRACK_SIZE: u32 = 64;
@@ -44,6 +44,8 @@ pub struct Settings {
     /// from zero to one tick. Everything that moves is drawn where it was
     /// then: a particle at `position - pace * lag_s`.
     pub lag_s: f64,
+    /// Downward gravity of the place, m/s², for ripples and waves on water.
+    pub gravity: f64,
     /// What a player may turn of it.
     pub picture: Picture,
 }
@@ -60,6 +62,7 @@ impl Default for Settings {
             falling: Falling::default(),
             time: 0.,
             lag_s: 0.,
+            gravity: STANDARD_GRAVITY,
             picture: Picture::default(),
         }
     }
@@ -115,6 +118,7 @@ pub struct Frame {
     pub(super) weather: [Vec4; crate::weathered::BLOCK],
     pub(super) lights_info: [u32; 4],
     pub(super) lights: [crate::lights::GpuLight; crate::lights::LIGHTS],
+    pub(super) ripples: [Vec4; 3],
     tuning: [[f32; 4]; 8],
 }
 
@@ -270,6 +274,14 @@ impl Frame {
             weather: [Vec4::ZERO; crate::weathered::BLOCK],
             lights_info: [0; 4],
             lights: [crate::lights::GpuLight::default(); crate::lights::LIGHTS],
+            ripples: {
+                let g = settings.gravity.max(1e-3);
+                [
+                    Vec4::ZERO,
+                    Vec4::ZERO,
+                    Vec4::new(0., 0., g as f32, (g / STANDARD_GRAVITY).sqrt() as f32),
+                ]
+            },
             settings: Vec4::new(
                 settings.view as f32,
                 settings.quality as f32,

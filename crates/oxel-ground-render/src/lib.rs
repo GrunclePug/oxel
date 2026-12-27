@@ -1172,7 +1172,8 @@ impl Renderer {
             self.murk.clear();
         }
         frame.fine.w = self.haze.presence();
-        self.falls.go_on(&s.settings.falling, s.settings.time);
+        self.falls
+            .go_on(&s.settings.falling, s.settings.gravity, s.settings.time);
         self.falls.describe(&mut frame, lens);
         frame.weather = self.weathered.block();
         frame.deck[7].z = over.snow as f32;
