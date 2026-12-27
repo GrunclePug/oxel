@@ -252,7 +252,7 @@ fn people(crafts: &[Shown], within: Option<&Card>) -> impl Iterator<Item = Look>
     let seats = crafts.iter().enumerate().flat_map(move |(ci, craft)| {
         craft.seated.iter().enumerate().map(move |(n, pose)| Look {
             key: ((craft.placed.wrapping_add(1)) << 32) | ((n as u64 + 1) << 16) | (ci as u64 + 1),
-            first_person: first_person(craft),
+            first_person: n == 0 && first_person(craft),
             ..Look::new(*pose)
         })
     });
@@ -923,6 +923,17 @@ mod tests {
         assert_eq!(hidden(Some(&FLEET[0])), [true]);
         let other = Card::find("boat").unwrap();
         assert_eq!(hidden(Some(other)), [false]);
+        let mut crew = crafts
+            .iter()
+            .find(|c| !c.seated.is_empty())
+            .unwrap()
+            .clone();
+        crew.card = Card::find("skiff").unwrap();
+        crew.seated = vec![crew.seated[0]; 3];
+        let heads = people(std::slice::from_ref(&crew), Some(crew.card))
+            .map(|look| look.first_person)
+            .collect::<Vec<_>>();
+        assert_eq!(heads, [true, false, false]);
     }
     fn noop() -> Gpu {
         let instance = Instance::new(InstanceDescriptor {

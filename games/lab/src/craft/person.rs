@@ -185,6 +185,9 @@ impl Craft for Walk {
         );
         delta.length()
     }
+    fn walker(&mut self) -> Option<&mut Person> {
+        Some(&mut self.who)
+    }
     fn launch(&mut self, _: &mut Domain, bodies: &Bodies) {
         self.hands.launch(bodies);
         self.feet.launch(bodies);

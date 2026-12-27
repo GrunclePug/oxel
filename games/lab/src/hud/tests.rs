@@ -545,6 +545,37 @@ fn weather_passes_when_the_player_asks_for_it() {
     assert_eq!(test.field.world.wind(), test.game.desk.map.wind);
 }
 #[test]
+fn board_the_skiff_from_the_jetty_and_fill_the_spare_seats() {
+    let mut d = Driver::with(&["--map", "lake", "--site", "slip", "--craft", "skiff"]);
+    let step = |d: &mut Driver, events| {
+        d.input(events);
+        d.advance();
+        d.show();
+    };
+    step(&mut d, vec![]);
+    assert_eq!(d.game.here().seated.len(), 1);
+    step(&mut d, tap(Key::E));
+    assert!(d.game.here().card.is_person());
+    let at = d.game.here().at;
+    assert!(d.field.world.sample(at).water < 0.1, "{at:?}");
+    assert_eq!(d.game.desk.near.unwrap().key, "skiff");
+    assert!(
+        d.game
+            .crafts
+            .iter()
+            .find(|s| s.card.key == "skiff")
+            .unwrap()
+            .seated
+            .is_empty()
+    );
+    for (n, key) in [Key::E, Key::N, Key::Y].into_iter().enumerate() {
+        step(&mut d, tap(key));
+        assert_eq!(d.game.here().card.key, "skiff");
+        assert_eq!(d.game.here().seated.len(), n + 1);
+    }
+}
+
+#[test]
 fn a_key_gets_out_and_into_what_is_near_and_the_pickup_stays_behind_braked() {
     let mut d = Driver::new();
     let step = |d: &mut Driver, event: Vec<Event>| {

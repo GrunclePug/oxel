@@ -21,7 +21,6 @@ pub struct Seat {
     pub gaze: DVec3,
 }
 
-#[cfg(test)]
 impl Seat {
     /// How far the middle of each hand stays away from what it is to hold.
     pub fn gaps(&self) -> [f64; 2] {

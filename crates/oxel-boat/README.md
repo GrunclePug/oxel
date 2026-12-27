@@ -59,14 +59,30 @@ Use `Boat::crew` for held orders and `Boat::controls` for the motor. The port
 and starboard oars finish their strokes when released. Standing or shifting
 to the side moves the combined centre of mass. A positive `side` moves to
 port. Hold `right` to apply a righting moment limited by the rower's weight
-on an oar, then bail at 5 L/s. The rower stays part of the hull's mass
-throughout. The well models retained water as a weight, with a single
-surface for drawing it.
+on an oar, then bail at 5 L/s. By default the weight in the plan stays
+aboard throughout. The well carries the weight of the water it holds.
+
+A game that supplies its own people calls `boat.load_crew(Some(loads))?`.
+Set `skiff::Loads::rower` and the two `passengers` to the occupied masses
+in kg, with zero on an empty thwart. The spare seats count from the stern,
+skipping the rowing seat. `Skiff::hip`, `passenger`, `grip` and `rail_at`
+give the targets for the game's skeleton. When the rower falls out, take
+their mass off the seat. Set `swimmer` to their mass only while they have
+a grip on the rail. This lets them right the boat from the water. Only
+someone on board can row and bail. Pass `None` to restore the plan's weight.
+
+In the lab, walk to the end of the Lake jetty and press E. N and Y toggle
+the aft and forward passengers. J and K work the oars, I stands up and U
+and O shift the rower across the boat. Swim with the movement keys. Hold B
+to swim back, reach for the rail, pull, climb in and empty the well.
+The boat and walker meet in the lab. Neither crate depends on the other.
 
 Build the meshes with `look::skiff::shapes(&boat)` and place them each frame
 with `look::skiff::parts(&boat)`. The full solver runs at every distance.
 The usual `state` functions store the design, crew and stroke in the BOAT
-and HULL rows, so a save needs no path back to the file.
+and HULL rows, so a save needs no path back to the file. Rows with separate
+loads use revision 5. Ordinary hulls and fixed rowers keep revisions 3 and 4.
+The game saves its own people.
 
 ## Example and tests
 

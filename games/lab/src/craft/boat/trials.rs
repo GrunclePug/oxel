@@ -126,7 +126,7 @@ fn stand_at_the_rail_ship_water_capsize_and_right() -> std::io::Result<()> {
     drive(&mut craft, 75, &[Key::I]);
     assert!(craft.with.boat.gauges().heel.abs() < 1.);
     let mut most: f64 = 0.;
-    for _ in 0..200 {
+    for _ in 0..260 {
         drive(&mut craft, 1, &[Key::I, Key::U]);
         let b = &craft.with.boat;
         if most <= 0.01 && b.gauges().aboard > 0.01 {
@@ -149,9 +149,67 @@ fn stand_at_the_rail_ship_water_capsize_and_right() -> std::io::Result<()> {
     }
     assert!(most > 0.01, "{most} m³");
     assert!(craft.with.boat.gauges().heel.abs() > 140.);
-    drive(&mut craft, 190, &[Key::B]);
+    let crew = craft.crew.as_ref().unwrap();
+    let swimmer = crew.swimmer().expect("over the rail");
+    assert!(swimmer.swims());
+    assert_eq!(craft.with.boat.body().mass, 118.);
+    assert_ne!(
+        crew.poses(&craft.with.boat)[0],
+        poses::row(&craft.with.boat)
+    );
+    drive(&mut craft, 210, &[Key::B]);
+    let retained = craft.with.boat.gauges().aboard;
+    assert!(retained > 0.01, "{retained}");
+    let crew = craft.crew.as_ref().unwrap();
+    assert!(crew.bailing.is_some());
+    drive(&mut craft, 60, &[Key::B]);
+    assert!(craft.with.boat.gauges().aboard <= retained - 0.0049);
+    assert!(craft.crew.as_ref().unwrap().swimmer().is_none());
+    assert_eq!(craft.with.boat.body().mass, 198.);
     assert!(craft.with.boat.gauges().heel.abs() < 6.);
     drive(&mut craft, 60, &[]);
     assert!(craft.with.boat.gauges().heel.abs() < 8.);
     Ok(())
+}
+
+#[test]
+fn both_spare_thwarts_take_weight_and_change_the_waterline() {
+    let mut craft = launch();
+    drive(&mut craft, 180, &[]);
+    let mut displaced = craft.with.boat.vessel.wet.volume;
+    for (i, key) in [Key::N, Key::Y].into_iter().enumerate() {
+        let helm = Helm {
+            tapped: [key].into_iter().collect(),
+            ..Helm::default()
+        };
+        craft.steer(Some(&helm), DT);
+        drive(&mut craft, 180, &[]);
+        let b = &craft.with.boat;
+        assert_eq!(b.body().mass, 198. + 80. * (i + 1) as f64);
+        assert_eq!(craft.crew.as_ref().unwrap().poses(b).len(), 2 + i);
+        assert!(b.gauges().heel < -0.5, "{}", b.gauges().heel);
+        // The stern passenger lowers the transom and lifts the bow.
+        // Displacement sees the whole hull even while it pitches.
+        assert!(b.vessel.wet.volume > displaced + 0.05);
+        displaced = b.vessel.wet.volume;
+    }
+    craft.steer(None, DT);
+    assert_eq!(craft.with.boat.body().mass, 278.);
+}
+
+#[test]
+fn the_walker_brings_their_weight_in_and_takes_it_back_out() {
+    let mut craft = launch();
+    let mut person = oxel_walker::Person::new(Location::ZERO, 0.);
+    person.build.mass = 95.;
+    craft.exchange(&mut person, true);
+    drive(&mut craft, 2, &[]);
+    assert_eq!(craft.with.boat.body().mass, 213.);
+    craft.with.boat.vessel.wells[0].volume = 0.08;
+    drive(&mut craft, 60, &[Key::B]);
+    assert!(craft.with.boat.gauges().aboard <= 0.0751);
+    craft.exchange(&mut person, false);
+    assert_eq!(person.build.mass, 95.);
+    craft.steer(None, DT);
+    assert_eq!(craft.with.boat.body().mass, 118.);
 }

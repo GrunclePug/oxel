@@ -1,5 +1,5 @@
 //! The open boat. The hull carries the thwarts and rowlocks. The oars, engine
-//! and person move about them, all in the same axes as the simulation.
+//! and screw move about them, all in the same axes as the simulation.
 use super::{
     BOTTOM, COWL, Paint, Part, RUBBER, STEEL, Shape, WHITE, engine, lid, mirror, propeller, wheel,
 };
@@ -8,17 +8,13 @@ use crate::{
     skiff::Skiff,
     vessel::{Drive, Well},
 };
-use glam::{DQuat, DVec3, dvec2, dvec3};
+use glam::{DQuat, DVec3, dvec3};
 use std::f64::consts::TAU;
 
 const TEAL: Paint = Paint([0.018, 0.19, 0.21], 0.33, 0.);
 const LINER: Paint = Paint([0.55, 0.63, 0.59], 0.57, 0.);
 const ASH: Paint = Paint([0.66, 0.38, 0.13], 0.43, 0.);
 const OAK: Paint = Paint([0.33, 0.125, 0.035], 0.46, 0.);
-const ORANGE: Paint = Paint([0.96, 0.19, 0.015], 0.62, 0.);
-const NAVY: Paint = Paint([0.024, 0.049, 0.093], 0.83, 0.);
-const SKIN: Paint = Paint([0.48, 0.22, 0.105], 0.75, 0.);
-
 fn hull(skiff: &Skiff) -> Shape {
     let mut s = Shape::default();
     let d = &skiff.design;
@@ -197,153 +193,26 @@ fn oar(skiff: &Skiff) -> Shape {
     s
 }
 
-fn rower() -> Shape {
-    let mut s = Shape::default();
-    let section = |[y, x, z]: [f64; 3]| (DVec3::Y * y, dvec2(x, z), 2.6);
-    let hips = [[-0.075, 0.13, 0.09], [0., 0.17, 0.12], [0.18, 0.15, 0.11]];
-    s.stack(&hips.map(section), |_| NAVY);
-    // Flotation vest with a waist belt, reflective shoulder patches and zip.
-    let vest = [
-        [0.12, 0.17, 0.135],
-        [0.15, 0.18, 0.14],
-        [0.19, 0.18, 0.14],
-        [0.20, 0.18, 0.14],
-        [0.39, 0.206, 0.145],
-        [0.485, 0.205, 0.125],
-        [0.535, 0.115, 0.078],
-    ];
-    s.stack(&vest.map(section), |p| {
-        if (0.145..0.2).contains(&p.y) {
-            NAVY
-        } else {
-            ORANGE
-        }
-    });
-    for x in [-0.1, 0.1] {
-        s.block(
-            dvec3(x, 0.46, 0.),
-            dvec3(0.03, 0.023, 0.131),
-            0.009,
-            DQuat::IDENTITY,
-            WHITE,
-        );
-    }
-    let zip = [(0.12, -0.14), (0.4, -0.145), (0.52, -0.092)];
-    s.tube(&zip.map(|(y, z)| dvec3(0., y, z)), 0.008, NAVY);
-    // Neck and head, with a peaked cap facing the transom.
-    s.tube(&[DVec3::Y * 0.5, DVec3::Y * 0.62], 0.064, SKIN);
-    let head = [
-        [0.555, 0.052, 0.072],
-        [0.59, 0.079, 0.094],
-        [0.69, 0.093, 0.106],
-        [0.76, 0.08, 0.09],
-    ];
-    s.stack(&head.map(section), |p| if p.z > 0.045 { OAK } else { SKIN });
-    s.block(
-        dvec3(0., 0.689, -0.081),
-        dvec3(0.089, 0.022, 0.029),
-        0.015,
-        DQuat::IDENTITY,
-        super::GLASS,
-    );
-    let cap = [
-        [0.729, 0.1, 0.114],
-        [0.78, 0.095, 0.102],
-        [0.818, 0.044, 0.05],
-    ];
-    s.stack(&cap.map(section), |_| NAVY);
-    s.block(
-        dvec3(0., 0.734, -0.119),
-        dvec3(0.088, 0.007, 0.063),
-        0.006,
-        DQuat::IDENTITY,
-        NAVY,
-    );
-    s
-}
-
-const ARM: f64 = 0.36;
-const LEG: f64 = 0.445;
-
-fn limb(length: f64, radius: f64, colour: Paint) -> Shape {
-    let mut s = Shape::default();
-    let bone = [
-        [-radius, 0.],
-        [-0.7 * radius, 0.72 * radius],
-        [0., radius],
-        [0.8 * length, 0.86 * radius],
-        [length, 0.75 * radius],
-        [length + radius * 0.6, 0.],
-    ];
-    s.turned(DVec3::ZERO, DVec3::Y, &bone, colour);
-    s
-}
-
-/// Meshes shared between frames and between the two sides of the boat.
 pub fn shapes(boat: &Boat) -> Vec<Shape> {
     let skiff = boat.skiff().expect("a skiff has a design");
     let drive = &boat.vessel.drives[0];
-    let mut boot = Shape::default();
-    boot.block(
-        dvec3(0., -0.024, -0.054),
-        dvec3(0.057, 0.051, 0.127),
-        0.028,
-        DQuat::IDENTITY,
-        RUBBER,
-    );
-    let mut forearm = limb(ARM, 0.047, SKIN);
-    forearm.block(
-        DVec3::Y * ARM,
-        dvec3(0.04, 0.055, 0.038),
-        0.027,
-        DQuat::IDENTITY,
-        SKIN,
-    );
     vec![
         hull(skiff),
         outboard(drive),
         propeller(&drive.prop),
         lid(&skiff.design.lines),
         oar(skiff),
-        rower(),
-        limb(ARM, 0.066, NAVY),
-        forearm,
-        limb(LEG, 0.085, NAVY),
-        limb(LEG, 0.066, NAVY),
-        boot,
         water(skiff, &boat.vessel.wells[0]),
     ]
-}
-
-/// Elbow or knee on the circle midway between two equally long bones.
-fn joint(start: DVec3, end: DVec3, length: f64, bend: DVec3) -> DVec3 {
-    let half = 0.5 * (end - start);
-    let axis = half.normalize_or(DVec3::Y);
-    let out = (bend - axis * bend.dot(axis)).normalize_or(axis.any_orthonormal_vector());
-    start + half + out * (length * length - half.length_squared()).max(0.).sqrt()
 }
 
 /// Articulation for the meshes in [`shapes`]. All positions include the current
 /// centre of mass, which moves as the person changes seats or water comes aboard.
 pub fn parts(boat: &Boat) -> Vec<Part> {
-    let ids: [usize; 12] = std::array::from_fn(|i| i);
-    let [
-        shell,
-        motor,
-        screw,
-        cover,
-        oar,
-        torso,
-        sleeve,
-        forearm,
-        thigh,
-        shin,
-        boot,
-        surface,
-    ] = ids;
+    let [shell, motor, screw, cover, oar, surface] = std::array::from_fn(|i| i);
     let pose = boat.pose();
     let skiff = boat.skiff().expect("a skiff has a design");
-    let mut parts = Vec::with_capacity(18);
+    let mut parts = Vec::with_capacity(7);
     let mut put = |shape, at, turn| {
         parts.push(Part {
             shape,
@@ -380,46 +249,9 @@ pub fn parts(boat: &Boat) -> Vec<Part> {
         }
     }
 
-    let hip = skiff.hip();
-    let reach = |side| {
-        let (lock, turn) = skiff.oar(side);
-        lock - turn * DVec3::X * skiff.design.oars.inboard
-    };
-    // Rock from the hips as the grips come aft. Let go when standing up or
-    // moving across the seat beyond the reach of the arms.
-    let pull = (reach(1.).z + reach(-1.).z) * 0.5 - hip.z;
-    let pitch = (pull + 0.28).clamp(-0.55, 0.26) * (1. - skiff.rise);
-    let body = DQuat::from_rotation_x(pitch);
-    put(torso, hip, body);
     for side in [-1., 1.] {
         let (lock, turn) = skiff.oar(side);
         put(oar, lock, turn);
-        let shoulder = hip + body * dvec3(side * 0.196, 0.45, 0.);
-        let grip = reach(side);
-        let release = ((grip.distance(shoulder) - 2. * ARM) / 0.14).clamp(0., 1.);
-        let rest = hip + dvec3(side * 0.23, -0.05, -0.25);
-        let hand = shoulder + (grip.lerp(rest, release) - shoulder).clamp_length_max(2. * ARM);
-        let elbow = joint(shoulder, hand, ARM, dvec3(side * 0.55, -1., 0.45));
-        let pelvis = hip + DVec3::X * side * 0.103;
-        let foot = dvec3(
-            0.7 * hip.x + side * 0.15,
-            skiff.design.floor + 0.075,
-            hip.z - 0.56 + 0.36 * skiff.rise,
-        );
-        let knee = joint(pelvis, foot, LEG, DVec3::NEG_Z);
-        for (shape, start, end) in [
-            (sleeve, shoulder, elbow),
-            (forearm, elbow, hand),
-            (thigh, pelvis, knee),
-            (shin, knee, foot),
-        ] {
-            put(
-                shape,
-                start,
-                DQuat::from_rotation_arc(DVec3::Y, (end - start).normalize()),
-            );
-        }
-        put(boot, foot, DQuat::IDENTITY);
     }
     parts
 }
@@ -452,11 +284,6 @@ mod tests {
                     .iter()
                     .any(|p| p.at == pose.place(lock) && p.turn == pose.turn * turn)
             );
-            let grip = pose.place(lock - turn * DVec3::X * skiff.design.oars.inboard);
-            assert!(placed.iter().any(|p| {
-                let hand = p.at.translated((p.turn * DVec3::Y * ARM).to_array());
-                DVec3::from(hand.relative_to(grip)).length() < 1e-7
-            }));
         }
         boat.vessel.body.turn = DQuat::from_rotation_z(TAU * 0.5);
         let capsized = parts(&boat);

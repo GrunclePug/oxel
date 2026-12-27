@@ -815,6 +815,7 @@ impl Field {
         if !self.report.map.takes(card) || here.sealed() || jumps {
             return;
         }
+        let leaving = self.helm;
         let known = self.crafts.iter().position(|(c, _)| *c == card);
         self.helm = known.unwrap_or_else(|| {
             let (from, craft) = &self.crafts[self.helm];
@@ -850,6 +851,13 @@ impl Field {
                 .unwrap_or(sides[0]);
             self.put(card, at, here.heading())
         });
+        if let Ok([(_, from), (_, into)]) = self.crafts.get_disjoint_mut([leaving, self.helm]) {
+            if let Some(person) = from.walker() {
+                into.exchange(person, true);
+            } else if let Some(person) = into.walker() {
+                from.exchange(person, false);
+            }
+        }
         // Nobody stays behind when the player gets into a vehicle,
         // but a person who steps up to a bench stays there and holds its tools.
         if !card.is_person()
@@ -1549,10 +1557,10 @@ impl Simulation for Field {
             }
         }
         let helmed = &mut self.crafts[self.helm].1;
-        let focus = match helmed.moves() {
+        let focus = helmed.here(&self.world).or_else(|| match helmed.moves() {
             Moves::Itself(craft) => Some(craft.at()),
-            Moves::World | Moves::Away => helmed.here(&self.world),
-        };
+            Moves::World | Moves::Away => None,
+        });
         let player = focus.or_else(|| self.world.has_pickup().then(|| self.world.pose().position));
         let tied = self.woods.as_ref().and_then(|woods| woods.tied());
         for (card, craft) in &mut self.crafts {

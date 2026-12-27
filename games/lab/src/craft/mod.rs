@@ -152,6 +152,11 @@ pub trait Craft: Send {
     fn follow(&mut self, _pose: &oxel_server::Pose, _age: f64, _amount: f64) -> f64 {
         0.
     }
+    /// A craft that carries the walker can take them along and bring them back.
+    fn walker(&mut self) -> Option<&mut oxel_walker::Person> {
+        None
+    }
+    fn exchange(&mut self, _who: &mut oxel_walker::Person, _entering: bool) {}
     /// Once in every world, before it is first there. For systems of its own in the
     /// graph of the world, and for the rigid bodies there.
     fn launch(&mut self, _world: &mut Domain, _bodies: &Bodies) {}
@@ -172,7 +177,7 @@ pub trait Craft: Send {
     /// Who moves it, and with that how all that is solid in the world runs into it.
     /// Every craft has to say so, or people would walk through the next one.
     fn moves(&mut self) -> Moves<'_>;
-    /// Where one is that is made of bodies of the world.
+    /// Where the player is if the craft has no guest or the player has left its hull.
     fn here(&self, _world: &Domain) -> Option<Location> {
         None
     }
@@ -455,7 +460,13 @@ impl Shown {
                 .as_ref()
                 .map(|f| (f.chart, std::ptr::from_ref(f.home)))
         };
-        if self.placed != next.placed || self.card != next.card || chart(self) != chart(next) {
+        // Changing passengers can change both the order of seats and the
+        // point the hull counts from. The next picture already has both.
+        if self.placed != next.placed
+            || self.card != next.card
+            || chart(self) != chart(next)
+            || self.seated.len() != next.seated.len()
+        {
             return out;
         }
         if let (Some(a), Some(b)) = (&self.exhibit, &next.exhibit)
@@ -570,11 +581,26 @@ impl Shown {
     pub fn speed(&self) -> f64 {
         DVec3::from_array(self.velocity).length()
     }
+    /// The rower can turn, stand, leave the boat and swim. Follow the
+    /// interpolated skeleton across all of those movements.
+    pub fn rower_eye(&self) -> Option<(Location, DQuat)> {
+        if self.card != &boat::SKIFF {
+            return None;
+        }
+        let pose = self.seated.first()?;
+        let head = pose.joints[oxel_walker::skeleton::Joint::Head as usize];
+        let turn = DQuat::from_array(head.turn);
+        let at = DVec3::from_array(head.at) + turn * DVec3::new(0., 0.043, 0.1);
+        Some((pose.place.translated(at.to_array()), turn))
+    }
     /// What the camera follows. It looks a little above the place it is given.
     pub fn subject(&self) -> TruckPose {
         const EYE: f64 = 0.38;
         TruckPose {
-            position: self.at.translated([0., self.card.camera.lift - EYE, 0.]),
+            position: self.rower_eye().map_or_else(
+                || self.at.translated([0., self.card.camera.lift - EYE, 0.]),
+                |(at, _)| at.translated([0., -EYE, 0.]),
+            ),
             orientation: self.turn,
             velocity: self.velocity,
             ..Default::default()

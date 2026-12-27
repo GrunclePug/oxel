@@ -322,10 +322,17 @@ impl Game {
         d.look_from(d.eye.filter(|e| here.card.eyes.contains(e)));
         if let Some(eye) = d.looks_out() {
             // As it is drawn, and that is how the ground stream has the pickup.
-            let (at, turn) = if here.card.is_pickup() {
-                (self.pose.position, self.pose.orientation)
+            let moving;
+            let (at, turn, eye) = if let Some((at, turn)) = here.rower_eye() {
+                moving = crate::craft::Eye {
+                    at: [0.; 3],
+                    ..*eye
+                };
+                (at, turn.to_array(), &moving)
+            } else if here.card.is_pickup() {
+                (self.pose.position, self.pose.orientation, eye)
             } else {
-                (here.at, here.turn)
+                (here.at, here.turn, eye)
             };
             let turn = DQuat::from_array(turn).normalize();
             let on = Mount {
