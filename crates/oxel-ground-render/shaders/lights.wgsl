@@ -38,7 +38,7 @@ fn local_light_at(l: LocalLight, p: vec3f) -> LocalHit {
 /// Radiance reflected by an opaque surface (ground, solids, vehicles, trees) from all local lights.
 /// Clamps against both shading normal `n` and geometric normal `m.outer` so no light leaks through
 /// the ground or back of a wall.
-fn local_lights_surface(m: Material, p: vec3f, n: vec3f) -> vec3f {
+fn local_lights_surface(m: Material, p: vec3f, n: vec3f, matte:f32) -> vec3f {
     let count = min(frame.lights_info.x, MAX_LIGHTS);
     if count == 0u {
         return vec3f(0.);
@@ -68,7 +68,7 @@ fn local_lights_surface(m: Material, p: vec3f, n: vec3f) -> vec3f {
                 );
                 let f = fresnel_schlick(lv, f0);
                 let diffuse = m.albedo * (1. - m.metal) * (1. - f) * 0.318309886;
-                sum += (diffuse + d * smith * f) * nl * hit.irr;
+                sum += (matte * diffuse + d * smith * f) * nl * hit.irr;
             } else if crown && has_through && nl < 0. {
                 sum += m.through * (0.318309886 * 0.6 * (-nl)) * hit.irr;
             }

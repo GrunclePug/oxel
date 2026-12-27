@@ -211,6 +211,22 @@ fn cascade_radii(range: f32) -> [f32; CASCADES] {
 }
 
 impl Frame {
+    pub(super) fn sources(&self) -> oxel_path::Sources {
+        // The same photometric conversion as local_light_at in lights.wgsl.
+        let unit = Vec4::new(0.0259, 0.0266, 0.0234, 1.);
+        oxel_path::Sources {
+            lights: self.lights.map(|light| oxel_path::Emitter {
+                position: light.place.to_array(),
+                intensity: (light.light * unit).to_array(),
+                aim: light.aim.to_array(),
+            }),
+            count: self.lights_info[0],
+            rebased: u32::from(self.previous_origin.truncate() != Vec3::ZERO),
+            radius: 0.00465045,
+            clear: self.ambient.w,
+        }
+    }
+
     pub(super) fn bounce(&self, samples: u32) -> oxel_path::View {
         oxel_path::View {
             clip: self.view_proj.to_cols_array_2d(),
@@ -218,7 +234,7 @@ impl Frame {
             eye: self.eye.truncate().to_array(),
             reach: crate::rays::REACH,
             sun: self.sun.truncate().to_array(),
-            direct: (self.insolation.truncate() * self.ambient.w).to_array(),
+            direct: self.insolation.truncate().to_array(),
             diffuse: self.ambient.truncate().to_array(),
             samples,
             seed: 0,

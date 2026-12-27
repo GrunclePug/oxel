@@ -6,6 +6,7 @@
 // diffuse light to the path pass. Styles without a diffuse term offer none.
 var<private> path_share: f32;
 var<private> path_weight: vec3f;
+var<private> path_sun: f32;
 
 fn globe_light(m: Material, p: vec3f) -> vec3f {
     let share = frame.globe.w;
@@ -85,7 +86,9 @@ fn light_with(raw: Material, p: vec3f, vis: f32) -> vec3f {
     let outer = m.outer;
     let env = from_sky(p, n, outer, m.owner) * m.open;
     let at = select(p, frame.eye.xyz - n, m.kind == SURFACE_CROWN);
+    path_weight=vec3f(0.);
     var light = style_light(m, at, n, vis * m.sun, env);
+    let replaced=select(0.,path_share,any(path_weight>vec3f(0.)));
     path_share = 0.;
     keep_sky(m, at, n, env);
     if m.kind == SURFACE_SKIN {
@@ -94,7 +97,7 @@ fn light_with(raw: Material, p: vec3f, vis: f32) -> vec3f {
         let deep = normalize(mix(n, outer, 0.5) + 0.06 * frame.sun.xyz);
         light.r = min(mix(light.r, style_light(m, p, deep, vis * m.sun, env).r, 0.5), 1.5 * light.r);
     }
-    light += local_lights_surface(m, p, n);
+    light += local_lights_surface(m, p, n,1.-replaced);
     if any(m.through != vec3f(0.)) {
         let pass_m = material(m.through, 1., 0., frame.sun.xyz);
         light += style_light(pass_m, frame.eye.xyz - frame.sun.xyz, frame.sun.xyz, vis * m.through_sun, vec3f(0.));
@@ -174,8 +177,10 @@ fn motion_sky_px(clip_xy: vec2f, ray: vec3f) -> vec2f {
 /// Lit colour, motion, world normal and base colour + roughness for an opaque surface.
 fn gbuffer_out(m: Material, p: vec3f, prev_p: vec3f, clip_xy: vec2f, known: bool, alpha: f32) -> GbufferOut {
     let resolved = surface_material(m);
-    // Keep direct light, including cutout shadows and transmission through
-    // foliage. Reserve only the near diffuse sky contribution for rays.
+    // Near opaque receivers leave diffuse light to the path pass.
+    // Transmission, glints and the distant blend still use the material shader.
+    path_share=0.;
+    path_sun=0.;
     var share = 1.;
     var coverage = alpha;
     if frame.lens.w < 0. && m.kind != SURFACE_CROWN && m.kind != SURFACE_TREE
@@ -187,6 +192,9 @@ fn gbuffer_out(m: Material, p: vec3f, prev_p: vec3f, clip_xy: vec2f, known: bool
     if frame.lens.w < 0. {
         // One scalar channel for the material and air transmission.
         share = dot(path_weight * transmission(p-frame.eye.xyz),vec3f(0.2126,0.7152,0.0722));
+        if share>0. {
+            path_sun=resolved.sun*(1.-cloud_shade(p))*sun_dimmed(p,resolved.outer,0.);
+        }
         // No second screen-space occlusion. Keep the brush above one.
         if share > 0. && alpha == 1. { coverage = 1. - fraction; }
     }

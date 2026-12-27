@@ -2066,17 +2066,13 @@ impl Renderer {
                         depth: &screen.covered.depth,
                     };
                     let shader = include_str!("../shaders/bounce.wgsl");
-                    if filter {
-                        oxel_path::Bounce::filtered(
-                            &gpu.device,
-                            scene,
-                            shader,
-                            guides,
-                            &screen.resolved.view,
-                        )
-                    } else {
-                        oxel_path::Bounce::guided(&gpu.device, scene, shader, guides)
-                    }
+                    oxel_path::Bounce::combined(
+                        &gpu.device,
+                        scene,
+                        shader,
+                        guides,
+                        filter.then_some(&screen.resolved.view),
+                    )
                 });
                 if let Some(filter) = bounce.filter() {
                     normal = filter.geometry();
@@ -2262,8 +2258,9 @@ impl Renderer {
                 actors.opaque(&mut p);
             }
             let bounce = self.bounce.as_mut().expect("prepared with geometry");
+            bounce.illuminate(frame.sources());
             let mut p = if let Some(filter) = bounce.filter() {
-                filter.begin(cmd, self.meter.pass("Diffuse bounce"))
+                filter.begin(cmd, &screen.opaque.view, self.meter.pass("Diffuse bounce"))
             } else {
                 pass(
                     cmd,
@@ -2291,15 +2288,8 @@ impl Renderer {
             drop(p);
             if let Some(filter) = bounce.filter() {
                 for stage in filter.stages(&screen.opaque.view) {
-                    let mut p = pass(
-                        cmd,
-                        &mut self.meter,
-                        stage.label,
-                        Some(stage.target),
-                        None,
-                        false,
-                    );
-                    stage.draw(&mut p);
+                    let time = self.meter.pass(stage.label);
+                    stage.draw(cmd, time);
                 }
             }
         } else if let Some(bounce) = &mut self.bounce {
