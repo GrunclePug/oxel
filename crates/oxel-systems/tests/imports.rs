@@ -111,7 +111,7 @@ fn client(name: &str) -> bool {
             || matches!(engine, "app" | "lab" | "demo" | "drive" | "tool")
             || matches!(
                 engine,
-                "render" | "path" | "gpu" | "ui" | "window" | "experimental"
+                "render" | "path" | "upscale" | "gpu" | "ui" | "window" | "experimental"
             )
             || matches!(engine, "audio" | "sound");
     }

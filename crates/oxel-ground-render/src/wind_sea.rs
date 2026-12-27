@@ -27,13 +27,9 @@ pub(crate) fn describe(
         && lee.side == LEE_SIDE
         && lee.shelter.len() == LEE_SIDE * LEE_SIDE
     {
-        for (i, chunk) in lee.shelter.chunks_exact(16).enumerate() {
-            frame.lee_grid[i] = [
-                u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]),
-                u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]),
-                u32::from_le_bytes([chunk[8], chunk[9], chunk[10], chunk[11]]),
-                u32::from_le_bytes([chunk[12], chunk[13], chunk[14], chunk[15]]),
-            ];
+        let words = lee.shelter.as_chunks::<4>().0.as_chunks::<4>().0;
+        for (row, four) in frame.lee_grid.iter_mut().zip(words) {
+            *row = four.map(u32::from_le_bytes);
         }
         let [ox, _, oz] = lee.origin.relative_to(anchor);
         let width = lee.side as f64 * lee.spacing_m;

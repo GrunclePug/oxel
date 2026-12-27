@@ -272,7 +272,7 @@ mod tests {
             assert!(bays()[own].kind != Bay::Aisle && !taken.contains(&own));
             taken.push(own);
         }
-        assert_eq!(taken.len(), 4);
+        assert_eq!(taken.len(), 5);
     }
 
     #[test]

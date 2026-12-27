@@ -874,7 +874,7 @@ mod tests {
         let bulk_m0 = (sea.state.significant_height_m * 0.25).powi(2);
         assert!(sea.resolved_m0 > 0. && sea.resolved_m0 <= bulk_m0 + 1e-12);
         // Cutoff wavelength strictly exceeds the finest terrain mesh Nyquist (2 * CELL = 0.28125 m).
-        assert!(CUTOFF_WAVELENGTH_M > 2. * CELL);
+        const { assert!(CUTOFF_WAVELENGTH_M > 2. * CELL) };
     }
 
     #[test]

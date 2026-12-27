@@ -907,7 +907,7 @@ mod tests {
             };
             world.mesh(target, 500., 1, &mut mesh);
             let lens = camera.lens(mesh.anchor, [1280, 720], -10.);
-            let Dip { above, below, .. } = Dip::new(&lens, &mesh, &[], &[], None, 0.);
+            let Dip { above, below, .. } = Dip::new(&lens, &mesh, &[], &[], None, None, 0.);
             [above, below]
         };
         assert_eq!(dip(0., 0.05, 0.), [true, false]);

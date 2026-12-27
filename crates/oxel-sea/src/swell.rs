@@ -534,7 +534,6 @@ impl Swell {
             (self.time, self.span) = (0., 0.);
             return;
         }
-        let g = gravity.max(1e-3);
         self.tick = dt;
         if self.open() {
             // Always the same, or its waves would need laws of their own each time.
@@ -823,7 +822,6 @@ impl Layer {
         l: usize,
         plans: &Plans,
         dt: f64,
-        gravity: f64,
         rests: [f32; 2],
         waking: &[Key],
         field: impl Fn(&Key) -> Option<&'a Vec<Pair>> + Sync,
@@ -941,7 +939,6 @@ impl Layer {
                 l,
                 plans,
                 0.5 * BEAT,
-                gravity,
                 [0.; 2],
                 &around,
                 |k| given.get(k).map(|g| &**g),
@@ -972,7 +969,6 @@ impl Layer {
             l,
             plans,
             span,
-            gravity,
             RESTS,
             &waking,
             |k| fields.get(k).map(|f| &**f),
