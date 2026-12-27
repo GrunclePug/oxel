@@ -44,15 +44,18 @@ Rig rewind, contact replay, towing and collisions remain untested.
 Each client stages a whole publication and verifies the resulting root
 before switching. After both leave, the new server builds a ground domain
 from the saved strip. It samples all 6,144 heights again and compares them
-with the observer's bytes across the process boundary. In these runs the
-two deepest tracks were 60–68 mm deep. The saved surface has millimetre
-precision. Soil layers, pore water and the rig itself still need checkpoints.
+with the observer's bytes across the process boundary. The server and both
+client disks must also contain the same OXCB records for the last commit,
+regardless of delivery order. The deepest ruts here were 60–68 mm deep.
+The saved surface has millimetre precision. Soil layers, pore water and
+the rig itself still need checkpoints.
 
 ## Two players digging
 
 Eight cubes each contain a coarse band and a finer suffix. A player opens
 the coarse view, closes the cache and then requests only the eight finer
-bands. That player leaves again. Two digs move 5 kg across a boundary.
+bands (3,444 B down in one round trip). That player leaves again.
+Two digs move 5 kg across a boundary.
 The returning player requests two changed bands (262 B up and 1,798 B
 down). A fresh player needs 16 bands (1,030 B up and 7,230 B down).
 
@@ -68,7 +71,9 @@ The synthetic world starts with 1,024 distinct 512 B bands. Each of eight
 players moves one unit a second among 16 adjacent cubes in a separate area.
 One publication per simulated second gives 3,600 commits, 28,800 edits
 and 128 changed cubes. This measures storage and joining at that edit rate.
-There are no vehicle physics steps in this workload.
+There are no vehicle physics steps in this workload. The hour and burst
+measurements used tree-only commits with `oxel-chunks` at `cca56a1`. Live
+driving and digging also save the exact OXCB frames with `prepare_live`.
 
 Two offline caches close before play. After the hour the server removes
 the original root, keeps the last ten seconds and one root per minute,
@@ -94,9 +99,11 @@ objects for reuse. The file stayed at its high-water mark after close.
 
 ## Can every publication wait for disk?
 
-**No on this host.** The rig offers a new batch every 50 ms. Each changes
-one 512 B band per cube. After five warmups, 100 samples include building
-and hashing the tree, checking stock totals, writing the objects and head,
+**This disk missed the target.** The rig schedules a deadline every 50 ms.
+It processes one batch at a time, waiting for all eight readers before
+starting the next. Each changes one 512 B band per cube. After five
+warmups, 100 samples include building and hashing the tree, checking
+stock totals, writing the objects and head,
 syncing and waking eight readers. Each reader verifies one changed band.
 The deadline includes any accumulated backlog. The table gives one monitored
 run on a shared 16-processor Linux VM with ext4. CPU idle stayed at or above
@@ -109,7 +116,7 @@ run on a shared 16-processor Linux VM with ext4. CPU idle stayed at or above
 | 1,000 | 14.14 / 22.96 | 182.98 / 363.51 | 0.29 / 0.53 | 198.55 / 379.93 | 100/100 |
 
 The disk was variable. In an earlier run median totals were 251, 251 and
-333 ms. The process spent time waiting for the filesystem journal. These
-are observations on one worker. The proof synchronously commits each
-batch. A playable host needs a bounded background writer, a separately
+333 ms. The writer was sampled in `jbd2_log_wait_commit`, waiting for the
+filesystem journal. These are observations on one worker. The proof commits
+each batch synchronously. A playable host needs a bounded writer, a separately
 acknowledged durable root and tests of recovery from a lost write.

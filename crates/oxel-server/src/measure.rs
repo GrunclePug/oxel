@@ -227,7 +227,7 @@ fn burst(count: u32) -> Result<()> {
             }
         }
         println!(
-            "{count} cubes x 512 B at 20 Hz, {misses}/100 late, 8 readers. p50 / p95 / max ms"
+            "{count} cubes x 512 B against 20 Hz deadlines, {misses}/100 late, 8 readers. p50 / p95 / max ms"
         );
         for (name, sample) in ["prepare", "publish", "wake + read", "total"]
             .into_iter()

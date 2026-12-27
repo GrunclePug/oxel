@@ -98,8 +98,9 @@ diff carries world, cube, quantity, box, step, before and after versions, rule
 and values. Push slices to nearby holders. For partial views include changed
 ancestor hashes and proofs of the relevant bands. Stage all changes before
 switching. On a gap pause that view and fetch the tree. Retire the guess.
-Disk stores the resulting bands and changed keys. A short-lived slice list
-can feed both the network and card.
+The store commits the exact OXCB bytes alongside the changed keys and
+resulting bands. Use the same slices for network and upload. An older
+client can always recover from a snapshot without replaying them.
 
 **History and durability.** Aim for 20 publications/s at contact, 10 nearby,
 2 medium, 0.5 far and none asleep (3, 6, 30 or 120 steps at 60 Hz). Publish
@@ -110,10 +111,11 @@ At 20 Hz, 10 new 512 B bands per commit cost 368.64 MB/h before deduplication
 and metadata. [One simulated hour](../crates/oxel-server/README.md#return-after-an-hour)
 at eight changed bands/s grew the file by 140.38 MB before reuse.
 
-Durable writes missed 50 ms deadlines on the test disk. Use a bounded writer
-off the simulation thread. Group flushes up to 2 s apart and drain on stop.
+Durable writes missed 50 ms deadlines on the test disk. Run the
+[bounded writer](../crates/oxel-chunks/src/writer.rs) off the simulation
+thread. Coalesce dirty changes, flush every second and drain on stop.
 Label live roots pending until synced. Acknowledge purchases and transfers
-only after durability. Pause edits if the queue or disk fills. Save identities,
+only after durability. Pause edits at 2 s of lag or on disk failure. Save identities,
 entities, joints, clock, allocator and game schema with the root. Sync the
 manifest last and retain its predecessor. After rollback change epoch. Rejoin
 by stable identity. Preserve unknown minor fields and migrate major changes
@@ -202,4 +204,5 @@ owner so a dig never depends on two databases committing together.
   replay counter in `replay.rs` out of world time.
 - App `session.rs`, `router.rs` and `saves.rs` select local or remote play
   and route saves to the host. Core `save.rs` can import legacy RON entities,
-  which lack chunk contents. Deprecate core `chunk.rs` and migrate terrain generators to cube addresses.
+  which lack chunk contents. Deprecate core `chunk.rs` and migrate terrain
+  generators to cube addresses.
