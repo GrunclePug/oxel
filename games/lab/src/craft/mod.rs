@@ -270,6 +270,8 @@ pub enum TreeTool {
     PickHook(oxel_ground::systems::Slot, [f64; 3]),
     /// Release the carried winch hook (after tying to a tree or dropping it).
     DropHook,
+    /// Visibly put away a carried forestry tool (such as the chainsaw).
+    Stow,
 }
 
 /// What the player's hands do.

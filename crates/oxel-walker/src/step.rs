@@ -591,7 +591,7 @@ impl Person {
         for k in 0..2 {
             self.pull[k] += (a[2 * k] - self.pull[k]) * (h / 0.15).min(1.);
         }
-        let brace_s = (h / crate::pose::brace_tau()).min(1.);
+        let brace_s = (h / self.reach.brace_tau.max(h)).min(1.);
         for k in 0..2 {
             self.brace_now[k] += (self.brace[k] - self.brace_now[k]) * brace_s;
         }

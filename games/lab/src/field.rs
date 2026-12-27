@@ -1273,6 +1273,10 @@ impl Field {
                         self.crafts[self.helm]
                             .1
                             .tree_tool(crate::craft::TreeTool::PickHook(slot, best));
+                    } else {
+                        self.crafts[self.helm]
+                            .1
+                            .tree_tool(crate::craft::TreeTool::Stow);
                     }
                     return vec![];
                 }
@@ -2940,6 +2944,41 @@ pub(crate) mod tests {
         assert!(
             pieces_after >= 2,
             "pine should be felled after bar-in-wood cut, got {pieces_after}"
+        );
+        // Chainsaw stays visibly in the hands well past saw_linger until put away.
+        for _ in 0..140 {
+            assert!(field.step(DT));
+        }
+        let held_after = field.state().crafts[field.helm]
+            .parts
+            .iter()
+            .any(|p| p.shape == 0);
+        assert!(
+            held_after,
+            "chainsaw disappeared after cutting instead of staying in hand"
+        );
+        // Putting it away animates visibly over draw_time before emptying the hands.
+        field.crafts[field.helm]
+            .1
+            .tree_tool(crate::craft::TreeTool::Stow);
+        let mut stow_frames = 0;
+        for _ in 0..40 {
+            assert!(field.step(DT));
+            if field.state().crafts[field.helm]
+                .parts
+                .iter()
+                .any(|p| p.shape == 0)
+            {
+                stow_frames += 1;
+            }
+        }
+        let still_held = field.state().crafts[field.helm]
+            .parts
+            .iter()
+            .any(|p| p.shape == 0);
+        assert!(
+            stow_frames > 0 && !still_held,
+            "saw should stow visibly then leave hands"
         );
     }
 }

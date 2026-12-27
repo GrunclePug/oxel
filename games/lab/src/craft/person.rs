@@ -21,7 +21,9 @@ use oxel_ground::{
     },
 };
 use oxel_ground_render::{Part as DrawnPart, SolidVertex};
-use oxel_walker::{Intent, Person, ToolKind, ToolSpec, ToolTuning, Touch, Wield, skeleton::Placed};
+use oxel_walker::{
+    Intent, Person, SawRig, ToolKind, ToolSpec, ToolTuning, Touch, Wield, skeleton::Placed,
+};
 use std::sync::{Arc, LazyLock};
 
 pub const CARD: Card = Card {
@@ -56,9 +58,11 @@ pub const CARD: Card = Card {
             feet: Feet::default(),
             wield: Wield::default(),
             tool_tuning: Tuned::default(),
+            saw_rig: Tuned::default(),
             attending: None,
             tool_pose: None,
             saw_job: None,
+            saw_carried: false,
             saw_timer: 0.,
             saw_watch_yaw: None,
             dig_click: None,
@@ -151,13 +155,16 @@ struct Walk {
     feet: Feet,
     wield: Wield,
     tool_tuning: Tuned<ToolTuning>,
+    saw_rig: Tuned<SawRig>,
     /// Active bench pose while the player works at a bolt bench.
     attending: Option<Worker>,
     /// Latest world-relative tool pose for drawing chainsaw / hook / rope.
     tool_pose: Option<Placed>,
     /// Active chainsaw approach and bar-in-wood cut job.
     saw_job: Option<SawJob>,
-    /// Seconds to keep the chainsaw out after a cut completes, and yaw to keep facing.
+    /// Chainsaw remains visibly carried in both hands until stowed or replaced.
+    saw_carried: bool,
+    /// Seconds to keep facing the falling trunk after a cut completes.
     saw_timer: f64,
     saw_watch_yaw: Option<f64>,
     /// Single-click shovel stroke waiting for the blade to bite.
@@ -201,6 +208,7 @@ impl Craft for Walk {
         self.attending = None;
         self.tool_pose = None;
         self.saw_job = None;
+        self.saw_carried = false;
         self.saw_timer = 0.;
         self.saw_watch_yaw = None;
         self.dig_click = None;
@@ -239,11 +247,10 @@ impl Craft for Walk {
         let player_moves = wants.go != [0.; 2] || wants.jump || wants.crouch;
         if let Some(job) = self.saw_job {
             if player_moves {
-                // Player movement cancels walk-up or cutting immediately.
+                // Player movement cancels walk-up or cutting while keeping the saw in hand.
                 self.saw_job = None;
-                self.wield.set_saw_cut(None);
-                self.wield.clear();
-                self.tool_pose = None;
+                self.saw_carried = true;
+                self.wield.stop_stroke();
             } else {
                 let rel = job.at.relative_to(self.who.at());
                 let dist = rel[0].hypot(rel[2]);
@@ -300,6 +307,7 @@ impl Craft for Walk {
             self.wield.clear();
             self.tool_pose = None;
             self.saw_job = None;
+            self.saw_carried = false;
             self.saw_timer = 0.;
             self.saw_watch_yaw = None;
             self.dig_click = None;
@@ -321,6 +329,7 @@ impl Craft for Walk {
                 self.wield.set_anchor(None);
                 self.wield.equip(Some(ToolSpec::chainsaw()));
                 self.wield.set_saw_cut(None);
+                self.saw_carried = true;
                 self.saw_job = Some(SawJob {
                     at,
                     radius,
@@ -340,6 +349,7 @@ impl Craft for Walk {
             TreeTool::PickHook(slot, local) => {
                 self.rigging = Some((slot, local));
                 self.saw_job = None;
+                self.saw_carried = false;
                 self.saw_timer = 0.;
                 self.saw_watch_yaw = None;
                 self.wield.set_saw_cut(None);
@@ -349,8 +359,16 @@ impl Craft for Walk {
                 self.rigging = None;
                 self.wield.set_anchor(None);
                 if self.wield.kind() == Some(ToolKind::Hook) {
-                    self.wield.clear();
-                    self.tool_pose = None;
+                    self.wield.stow();
+                }
+            }
+            TreeTool::Stow => {
+                self.saw_job = None;
+                self.saw_carried = false;
+                self.saw_timer = 0.;
+                self.saw_watch_yaw = None;
+                if self.wield.kind() == Some(ToolKind::Chainsaw) {
+                    self.wield.stow();
                 }
             }
         }
@@ -360,11 +378,13 @@ impl Craft for Walk {
     }
     fn use_tool(&mut self, world: &Domain, order: ToolOrder, dt: f64) -> ToolOut {
         if self.attending.is_some() || self.hands.holds().is_some() {
+            self.saw_carried = false;
             self.who.shovel = None;
             self.tool_pose = None;
             return ToolOut::default();
         }
         self.wield.tuning = *self.tool_tuning;
+        self.wield.saw_rig = *self.saw_rig;
         if let Some((slot, local)) = self.rigging {
             let ports = world.ports();
             let bodies = world.graph().look(&ports.bodies);
@@ -398,12 +418,11 @@ impl Craft for Walk {
                 job.cutting = true;
                 self.wield.trigger(job.at);
             }
-            // Abort without cutting if forced out of cutting range while sawing.
+            // Abort cutting without severing if forced out of range; keep saw in carry pose.
             if job.cutting && dist > want + self.tool_tuning.saw_abort_far {
                 self.saw_job = None;
+                self.saw_carried = true;
                 self.wield.stop_stroke();
-                self.wield.clear();
-                self.tool_pose = None;
                 return ToolOut {
                     saw_cancelled: true,
                     ..ToolOut::default()
@@ -444,6 +463,7 @@ impl Craft for Walk {
                         let span = b1.relative_to(b0);
                         let bar_mid = b0.translated([0.5 * span[0], 0.5 * span[1], 0.5 * span[2]]);
                         self.saw_job = None;
+                        self.saw_carried = true;
                         self.saw_timer = self.tool_tuning.saw_linger;
                         self.saw_watch_yaw = Some(yaw);
                         self.wield.stop_stroke();
@@ -455,9 +475,8 @@ impl Craft for Walk {
                     }
                     // Bar finished feeding without crossing a too-thick trunk; abort without severing.
                     self.saw_job = None;
+                    self.saw_carried = true;
                     self.wield.stop_stroke();
-                    self.wield.clear();
-                    self.tool_pose = None;
                     return ToolOut {
                         saw_cancelled: true,
                         ..ToolOut::default()
@@ -468,27 +487,44 @@ impl Craft for Walk {
             return ToolOut::default();
         }
         if self.saw_timer > 0. {
-            let bite = self.wield.step(&mut self.who, None, false, dt);
-            self.tool_pose = bite.filter(|b| b.visible).map(|b| b.pose);
             self.saw_timer = (self.saw_timer - dt).max(0.);
             if self.saw_timer <= 0. {
-                self.wield.clear();
-                self.tool_pose = None;
                 self.saw_watch_yaw = None;
             }
-            return ToolOut::default();
         }
-
         let shovel_tool = matches!(
             order.tool,
             BrushTool::Excavate | BrushTool::Grade | BrushTool::PourSoil
         );
+        // Keep the chainsaw visibly carried in both hands until stowed or actively digging.
+        if self.saw_carried {
+            let dig_now = shovel_tool && (order.click.is_some() || order.stroke.is_some());
+            if dig_now {
+                self.saw_carried = false;
+                self.saw_timer = 0.;
+                self.saw_watch_yaw = None;
+            } else {
+                self.wield.equip(Some(ToolSpec::chainsaw()));
+                let bite = self.wield.step(&mut self.who, None, false, dt);
+                self.tool_pose = bite.filter(|b| b.visible).map(|b| b.pose);
+                return ToolOut::default();
+            }
+        }
+        if self.wield.is_stowing() {
+            let dig_now = shovel_tool && (order.click.is_some() || order.stroke.is_some());
+            if !dig_now {
+                let bite = self.wield.step(&mut self.who, None, false, dt);
+                self.tool_pose = bite.filter(|b| b.visible).map(|b| b.pose);
+                return ToolOut::default();
+            }
+        }
+
         if !shovel_tool {
             if self.wield.kind().is_some() {
-                self.wield.clear();
-                self.who.shovel = None;
-                self.tool_pose = None;
+                self.wield.stow();
                 self.dig_click = None;
+                let bite = self.wield.step(&mut self.who, None, false, dt);
+                self.tool_pose = bite.filter(|b| b.visible).map(|b| b.pose);
             }
             return ToolOut::default();
         }
@@ -711,7 +747,10 @@ impl Params for Walk {
         self.who.params(to);
         to.group("arms", |to| self.hands.params(to));
         to.group("kick", |to| self.feet.params(to));
-        to.group("tools", |to| self.tool_tuning.params(to));
+        to.group("tools", |to| {
+            self.tool_tuning.params(to);
+            to.group("saw", |to| self.saw_rig.params(to));
+        });
     }
 }
 impl Guest for Walk {

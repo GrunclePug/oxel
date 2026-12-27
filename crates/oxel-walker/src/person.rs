@@ -158,6 +158,8 @@ pub struct Person {
     pub effort: Effort,
     /// Buoyancy and hydrodynamic drag properties of the body in water.
     pub water_body: WaterBody,
+    /// Trunk lean, knee bend and hand-grip posture adaptation parameters.
+    pub reach: crate::pose::ReachPose,
     pub intent: Intent,
     /// Metres per second squared, straight down.
     pub gravity: f64,
@@ -347,6 +349,10 @@ impl Params for Person {
         to.group("water", |to| {
             self.water_body.walk(&WaterBody::default(), &GROUP, to);
         });
+        to.group("reach", |to| {
+            self.reach
+                .walk(&crate::pose::ReachPose::default(), &GROUP, to);
+        });
     }
 }
 impl Person {
@@ -359,6 +365,7 @@ impl Person {
             habit: Habit::default(),
             effort: Effort::default(),
             water_body: WaterBody::default(),
+            reach: crate::pose::ReachPose::default(),
             intent: Intent::default(),
             gravity: GRAVITY,
             wind: [0.; 3],
