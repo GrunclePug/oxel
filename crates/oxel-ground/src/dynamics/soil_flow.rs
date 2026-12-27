@@ -571,6 +571,17 @@ impl Dynamics {
             if std::mem::replace(&mut stale, true) {
                 rouse(alert, map);
             }
+            // Fading loads and newly released banks still need their turn,
+            // even when no face has anything to carry.
+            if alert.busy.is_empty()
+                && !map
+                    .patches
+                    .iter()
+                    .chain(&map.leaves)
+                    .any(|t| t.soil_active || t.fading)
+            {
+                break;
+            }
             let on = Scene { map, net, alert };
             let busy = &alert.busy[..];
             if work.len() < busy.len() {

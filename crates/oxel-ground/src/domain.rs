@@ -1151,6 +1151,25 @@ mod tread_tests {
         }
     }
     #[test]
+    fn settled_tiles_take_no_steps() {
+        let mut world = Domain::new_empty(|_: [f64; 2]| crate::Column {
+            water_level: Some(0.2),
+            ..Default::default()
+        });
+        for _ in 0..60 {
+            world.step_empty(1. / 60., Location::ZERO);
+        }
+        for dt in [1. / 240., 1. / 60., 1. / 15.] {
+            world.step_empty(dt, Location::ZERO);
+            let d = world.diagnostics();
+            assert_eq!(world.guest_steps(), 0);
+            assert_eq!(
+                [d.soil_steps, d.snow_steps, d.substeps, d.water_cells],
+                [0; 4]
+            );
+        }
+    }
+    #[test]
     fn guests_keep_only_the_ground_they_stand_on() {
         use std::sync::{
             Arc,
