@@ -705,11 +705,8 @@ impl Carrier {
                 let (pull, slope) = if soil {
                     // Shear builds up exponentially with displacement.
                     let roll = pace + excess;
-                    let left = (-excess / (width * roll)).exp();
-                    (
-                        limit * (1. - left),
-                        limit * left * pace / (width * roll * roll),
-                    )
+                    let (held, slope) = shear_response(excess / (width * roll));
+                    (limit * held, limit * slope * pace / (width * roll * roll))
                 } else {
                     // On a rigid bed a scrubbing tandem can only deliver
                     // the longitudinal component of its sliding friction.
@@ -731,6 +728,25 @@ impl Carrier {
         let speed = moving - moving.clamp(-h * self.drag / m, h * self.drag / m);
         [speed, free - h * thrust / inertia, thrust]
     }
+}
+
+/// Fraction of the shaft's available pull and its slope with respect to
+/// mean shear displacement in units of the bed's shear length. The tread
+/// enters the patch with no displacement. Using just the mean overstates
+/// pull because the back saturates while the front still slips freely.
+/// Integrate from zero to twice the mean at three Gauss points, preserving
+/// the small-slip stiffness given by the axle's pressure centroid.
+fn shear_response(mean: f64) -> (f64, f64) {
+    let offset = (3_f64 / 5.).sqrt();
+    let a = 1. - offset;
+    let b = 1. + offset;
+    let first = (-a * mean).exp();
+    let last = (-b * mean).exp();
+    let middle = 8. * (-mean).exp();
+    (
+        1. - (5. * (first + last) + middle) / 18.,
+        (5. * (a * first + b * last) + middle) / 18.,
+    )
 }
 
 /// Single-track cornering, summed over any number of axles. Solve side

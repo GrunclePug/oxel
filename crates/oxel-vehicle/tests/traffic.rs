@@ -258,11 +258,13 @@ fn powered_mud_turn() {
 }
 
 #[test]
-#[ignore = "60 s powered bend from rest with a driven tandem"]
+#[ignore = "60 s powered bend from rest with a driven tandem on snow and mud"]
 fn powered_tandem_turn() {
-    let v = Vehicle::new(fleet::sixwheeler());
-    let road = lane(5, &v);
-    compare_powered(v, road);
+    for material in [5, 4] {
+        let v = Vehicle::new(fleet::sixwheeler());
+        let road = lane(material, &v);
+        compare_powered(v, road);
+    }
 }
 
 #[test]
