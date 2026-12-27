@@ -117,7 +117,7 @@ params! {
         /// How fast they get dense from the edge inwards.
         pub crisp: f32 = 3., "crisp" [0.5..=8., "", 0.1];
         /// How much of their thin edges is not shown.
-        pub trims: f32 = 1.1, "thin edges off" [0.0..=3., "", 0.05];
+        pub trims: f32 = 1.35, "thin edges off" [0.0..=3., "", 0.05];
         /// None are drawn farther away.
         pub far: f32 = 8e4, "distance" [1e4..=2e5, unit::KILOMETRE, 5e3];
         /// Steps of a ray in a cloud next to the eye. Finer ones cost more.
@@ -131,9 +131,9 @@ params! {
         /// How much sunlight leaks through thick ones.
         pub leaks: f32 = 0.22, "light that leaks through" [0.0..=0.4, "", 0.01];
         /// How fast that light gets less with depth.
-        pub deepens: f32 = 0.25, "shade within" [0.02..=1., "", 0.01];
+        pub deepens: f32 = 0.55, "shade within" [0.02..=1., "", 0.01];
         /// How much darker the creases between their bulges are.
-        pub creases: f32 = 1.5, "dark creases" [0.0..=6., "", 0.1];
+        pub creases: f32 = 2.4, "dark creases" [0.0..=6., "", 0.1];
         /// How much the light of the sky counts in them.
         pub sky: f32 = 1., "light of the sky" [0.0..=3., "", 0.05];
         /// Share of the light they stop that is missing on the land. The rest goes on
@@ -182,8 +182,9 @@ struct Wish {
     habit: Habit,
     /// So long after the last state, s.
     seconds: f64,
-    /// Where the eye is in the pattern, m to the east and north.
+    /// Reference in the moving weather, metres east and north.
     eye: [f64; 2],
+    shared: bool,
     /// Towards the sun: east, north and up.
     sun: [f64; 3],
     gusts: Vec<Gust>,
@@ -236,9 +237,14 @@ impl Maker {
     fn make(&mut self, wish: Wish) -> Made {
         let mut made = wish.spare.unwrap_or_default();
         let (shape, wide) = (*self.flock.shape(), self.flock.shape().width());
-        // The box repeats itself. What counts is the land where the eye sees it nearest.
         let nearby = Nearby::new(wish.eye);
-        let moist = |at: [f64; 2]| wish.clouds.moist(nearby.place(at, wide));
+        let shared = wish.shared.then(|| wish.clouds.thermals(wish.eye, wide));
+        let moist = |at: [f64; 2]| {
+            let place = nearby.place(at, wide);
+            shared
+                .as_ref()
+                .map_or_else(|| wish.clouds.moist(place), |read| read(place))
+        };
         let Self {
             flock,
             thick,
@@ -939,24 +945,21 @@ impl Studio<Made> for Sky<'_> {
         let sun = [0, 1, 2].map(|k| deck.sun.0[k] + deck.course[k] * ahead);
         let long = sun.iter().map(|v| v * v).sum::<f64>().sqrt();
         let sun = sun.map(|v| v / long);
-        let mut clouds = self.s.clouds.clone();
-        if deck.store.is_some() {
-            // Fields already applies the broad weather at each place.
-            // A distant dry front must not stop showers everywhere.
-            clouds.pattern = oxel_ground::sky::Pattern::fair([0.; 2], clouds.pattern.age());
-        }
+        // Sample the moisture of the home chart even after the eye
+        // has left it. Moving the camera must not reseed convection.
+        let clouds = self.s.clouds.clone();
+        let eye = if deck.store.is_some() {
+            clouds.within(Default::default())
+        } else {
+            self.eye
+        };
         // The thread only ends with the deck.
         let _ = deck.maker.send(Wish {
             clouds,
             habit: self.s.habit,
             seconds: lives,
-            // In the store the land feeds each region through Fields. Do
-            // not let a travelling camera reseed the convection underneath.
-            eye: if deck.store.is_some() {
-                [0.; 2]
-            } else {
-                self.eye
-            },
+            eye,
+            shared: deck.store.is_some(),
             sun,
             gusts: gusts.collect(),
             spare,

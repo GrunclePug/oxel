@@ -50,6 +50,8 @@ fn cirrus(layers: &[Layer]) -> [f64; 2] {
 struct Large {
     /// Wind that takes the clouds along, m/s, in the axes of the planet.
     wind: [f32; 3],
+    /// Relative sea-level pressure deficit in units of 1.5 percent.
+    lift: f32,
     /// Air so many deviations moister than usual makes a cloud.
     edge: f32,
     /// Optical depth of one, its top over the sea in m, and how much of it is heaped, 0 to 1.
@@ -78,7 +80,8 @@ pub struct Shroud {
 pub struct Shown {
     pub wide: usize,
     pub places: Vec<[u8; 4]>,
-    /// Ice cloud edge in deviations, and vertical optical depth where present.
+    /// Ice cloud edge in deviations, vertical optical depth, then the
+    /// east and north wind carrying the tracer, -40 to 40 m/s.
     pub ice: Vec<[u8; 4]>,
 }
 impl std::fmt::Debug for Shown {
@@ -250,6 +253,7 @@ impl Shroud {
             let [ice, ice_depth] = cirrus(&aloft.layers);
             Large {
                 wind: from_fn(|k| (u * e[k] + v * n[k]) as f32),
+                lift: aloft.sea_level as f32,
                 edge: crate::pattern::quantile(1. - cover) as f32,
                 depth: (DEPTH * water / cover) as f32,
                 top: (top / (1. - clear).max(1e-9)) as f32,
@@ -263,6 +267,19 @@ impl Shroud {
         self.large.clear();
         self.large
             .par_extend((0..wide * wide / 2).into_par_iter().map(one));
+
+        // The pressure of the planet itself cancels. Use the sea-level
+        // value so that a range of mountains does not make a permanent low.
+        let (mut pressure, mut area) = (0., 0.);
+        for (j, row) in self.large.chunks(wide).enumerate() {
+            let weight = ((j as f64 + 0.5) * TAU / wide as f64).sin();
+            pressure += weight * row.iter().map(|v| f64::from(v.lift)).sum::<f64>();
+            area += weight * wide as f64;
+        }
+        let mean = (pressure / area) as f32;
+        for cell in &mut self.large {
+            cell.lift = ((mean - cell.lift) / (0.015 * mean)).clamp(-2., 2.);
+        }
     }
 
     fn goes(&mut self, dt: f64) {
@@ -311,17 +328,39 @@ impl Shroud {
             .into_par_iter()
             .map(|i| {
                 let large = self.large([i % wide, i / wide]);
+                // Across a front lifted moist air and sinking dry air
+                // are neighbours. Resolve their contrast inside the
+                // broad mean of a weather cell, about 400 km across.
+                let (x, y) = ((i % wide) as i32, (i / wide) as i32);
+                let d = (wide / 200).max(1) as i32;
+                let mean = [(d, 0), (-d, 0), (0, d), (0, -d)]
+                    .map(|(u, v)| self.moist[index(wide, x + u, y + v)])
+                    .iter()
+                    .sum::<f32>()
+                    * 0.25;
+                let local = self.moist[i] - mean;
+                let moist = self.moist[i] + 1.2 * local;
                 let [edge, depth] = large.ice;
+                let (lat, lon) = (self.lat(i / wide), self.lon(i % wide));
+                let wind = |axis: V3| {
+                    let speed = (0..3).map(|k| large.wind[k] * axis[k] as f32).sum::<f32>();
+                    byte(0.5 + speed / 80.)
+                };
                 let pack = |over| byte(0.5 + 0.5 * over / Shown::DEVIATIONS);
                 (
                     [
-                        pack(self.moist[i] - large.edge),
+                        pack(moist - large.edge),
                         byte(large.depth.max(1.).ln() / Shown::DEEPEST.ln()),
                         byte(large.top / Shown::HIGHEST),
                         byte(large.heaped),
                     ],
                     // The same moving fronts supply the moisture of the high clouds.
-                    [pack(0.65 * self.moist[i] - edge), byte(depth), 0, 0],
+                    [
+                        pack(0.65 * moist - edge),
+                        byte(depth),
+                        wind(east(lon)),
+                        wind(north(lat, lon)),
+                    ],
                 )
             })
             .unzip();
@@ -373,6 +412,7 @@ impl Shroud {
             let mix = |a: f32, b: f32| a + (b - a) * s;
             Large {
                 wind: from_fn(|k| mix(a.wind[k], b.wind[k])),
+                lift: mix(a.lift, b.lift),
                 edge: mix(a.edge, b.edge),
                 depth: mix(a.depth, b.depth),
                 top: mix(a.top, b.top),
@@ -389,13 +429,18 @@ impl Shroud {
         let far = time / CHANGES;
         let one = |i: usize| {
             let up = at(self.lat(i / wide), self.lon(i % wide));
-            let (mut sum, mut per, mut high) = (0., 5., 1.);
+            // Start the tracer on the fronts of the forecast. Low pressure
+            // favours ascent, but dry air still has to reach saturation.
+            // Wind then stretches the contrast across the front into bands.
+            let air = self.large([i % wide, i / wide]);
+            let wet = 0.23 * air.lift - 0.22 * air.edge.clamp(-2., 2.);
+            let (mut sum, mut per, mut high) = (wet, 14., 1.);
             for octave in 0..5 {
                 // Each one goes its own way through the noise.
                 let way = [0.9, 0.31, -0.44].map(|k| k * far * (1. + f64::from(octave)));
                 sum += high * noise(from_fn(|k| (up[k] * per + way[k]) as f32));
                 per *= 2.03;
-                high *= 0.75;
+                high *= 0.65;
             }
             sum
         };
@@ -480,6 +525,24 @@ mod tests {
             [0.; 2]
         );
         assert_eq!(cirrus(&[Layer { water: 0., ..cloud }]), [0.25, 0.]);
+    }
+
+    #[test]
+    fn low_pressure_feeds_the_front_and_wind_sets_its_streets() {
+        let wide = WIDE / COARSE;
+        let mut sky = Shroud::blank(wide, 6.371e6, 0.);
+        sky.large = vec![Large::default(); wide * wide / 2];
+        let i = wide * (wide / 4) + wide / 2;
+        let dry = sky.source(0.);
+        sky.large[i].lift = 1.;
+        sky.large[i].wind = [0., 5., -12.];
+        let wet = sky.source(0.);
+        assert!(wet[i] > dry[i]);
+        assert_eq!(wet[i + 1], dry[i + 1]);
+        let [_, _, u, v] = sky.shown().ice[i];
+        let unpack = |byte: u8| f64::from(byte) * 80. / 255. - 40.;
+        assert!((unpack(u) - 12.).abs() < 0.2);
+        assert!((unpack(v) - 5.).abs() < 0.2);
     }
 
     /// As much of the planet is under clouds as the weather says, and they lie in bands and

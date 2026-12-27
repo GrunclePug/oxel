@@ -197,9 +197,10 @@ fn deck_wide_at(quilt:Quilt, place:vec3f, copy:f32)->vec3f {
 /// with clouds of its own they hand over to those.
 fn deck_far()->f32 { return frame.deck[9].y; }
 fn deck_ends(t:f32)->f32 {
-    let far=1.-smoothstep(0.6,1.,t/deck_far());
-    let high=1.-frame.deck[12].z*smoothstep(3e4,8e4,frame.deck[0].w);
-    return far*high;
+    // Keep the same weather in view on descent. The range of the
+    // atlas also limits the vertical view. A second fade by altitude
+    // would replace a whole local field at once.
+    return 1.-smoothstep(0.6,1.,t/deck_far());
 }
 /// Share of the sunlight on its way to a point that clouds hold back, as
 /// `Deck::lit` has it for the eye.
@@ -465,32 +466,60 @@ fn shroud_place(q:vec3f)->vec2f {
 }
 /// The clouds of the whole planet, for an eye high above, where those of the box end: how much
 /// of the land at `p` they cover, and the share of light that they send back. `up` is straight
-/// up there. The map of `shroud.rs` has places of 40 km, and what is smaller is noise.
-fn shroud_on(p:vec3f, up:vec3f)->vec2f {
+/// up there. The last number is the height of the cloud top in metres.
+fn shroud_on(p:vec3f, up:vec3f)->vec3f {
     let there=frame.deck[12].z*smoothstep(8e3,2e4,frame.globe.y);
-    if there<=0. { return vec2f(0.); }
+    if there<=0. { return vec3f(0.); }
     let far=distance(p,frame.eye.xyz);
     let share=there*select(1.,1.-deck_ends(far),frame.deck[2].w>0.);
-    if share<=0. { return vec2f(0.); }
+    if share<=0. { return vec3f(0.); }
     let q=rotate_frame(up,vec4f(-frame.planet.xyz,frame.planet.w));
     let at=shroud_place(q);
     let some=mix(textureSampleLevel(cloud_shroud,pack_sampler,at,0,0.),
         textureSampleLevel(cloud_shroud,pack_sampler,at,1,0.),frame.deck[12].w);
-    let pixel=0.89*frame.focus.w*frame.viewport.w*far;
+    // Project a pixel onto the layer. At the limb the same pixel sees
+    // many more clouds. Unresolved cells contribute their mean cover.
+    let down=max(abs(dot(normalize(frame.eye.xyz-p),up)),0.08);
+    let pixel=0.89*frame.focus.w*frame.viewport.w*far/sqrt(down);
+    let flow=mix(textureSampleLevel(cloud_shroud,pack_sampler,at,2,0.).ba,
+        textureSampleLevel(cloud_shroud,pack_sampler,at,3,0.).ba,frame.deck[12].w)*80.-40.;
+    let east=vec3f(-q.y,q.x,0.)/max(length(q.xy),1e-4);
+    let wind=east*flow.x+cross(q,east)*flow.y;
+    let along=wind/max(length(wind),12.);
+    let front=6.*some.r-3.;
+    // The rising part of a field makes separate heaps. In the stable
+    // air of a sheet the same fluctuations mostly change its thickness.
+    let broken=mix(0.28,1.,some.a)*(1.-0.65*smoothstep(0.3,1.6,front));
+    let sun=rotate_frame(frame.sun.xyz,vec4f(-frame.planet.xyz,frame.planet.w));
+    let across=sun-q*dot(q,sun);
+    var slope=0.;
     var size=5e4;
-    var weight=0.4;
+    var weight=mix(0.10,0.38,broken);
     var fine=0.;
     for(var i=0;i<6;i++) {
         let shows=smoothstep(1.5*pixel,4.*pixel,size);
         if shows<=0. { break; }
         let place=q*(frame.globe.x/(32.*size))+vec3f(0.37,0.11,0.73)*f32(i);
-        fine+=weight*shows*textureSampleLevel(noise_volume,pack_sampler,place,0.).w;
-        size*=0.45;
-        // Heaps are as different from one to the next as fields of them.
-        weight*=mix(0.6,0.9,some.a);
+        // A short average along the actual flow stretches the wet
+        // pockets without unwinding them at a change of wind direction.
+        var cell=textureSampleLevel(noise_volume,pack_sampler,place,0.);
+        if i<3 {
+            let d=along*(0.56/32.);
+            let sides=textureSampleLevel(noise_volume,pack_sampler,place+d,0.)
+                +textureSampleLevel(noise_volume,pack_sampler,place-d,0.);
+            cell=mix(cell,0.5*sides,0.6*length(along));
+        }
+        fine+=weight*shows*cell.w;
+        // The table gives the slope of each bulge as well as its
+        // height. The face turned away from the sun sees less light.
+        slope+=shows*dot(across,cell.xyz)*min(0.16,180./size);
+        size*=0.43;
+        weight*=mix(0.56,0.85,broken);
     }
-    let over=6.*some.r-3.+fine;
-    let depth=pow(200.,some.g)*exp(0.5*fine+0.4*clamp(over,-1.,2.));
+    let over=front+fine;
+    let blur=mix(0.24,0.60,smoothstep(1e3,3e4,pixel));
+    let depth=pow(200.,some.g)*exp(0.65*fine+0.85*clamp(over,-1.5,1.));
     // Two streams, as in Stephens 1978.
-    return vec2f(share*smoothstep(-0.2,0.3,over),depth/(depth+13.3));
+    let light=clamp(1.-slope*(0.23+0.27*broken),0.5,1.2);
+    return vec3f(share*smoothstep(-blur,blur,over),min(light*depth/(depth+13.3),0.98),some.b*16000.);
 }

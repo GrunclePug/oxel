@@ -16,8 +16,11 @@ fn billows_wide()->f32 { return 1./frame.deck[0].z; }
 const BILLOWS_WIDE=7e4;
 /// `left` steps have to last to the end of the ray.
 fn billows_step(t:f32, end:f32, left:i32)->f32 {
-    let share=max(frame.deck[9].w,log(max(end/max(t,1000.),1.))/f32(left));
-    return max(frame.deck[9].z,share*t);
+    // Above full HD trade some samples along each ray for the extra
+    // rays across a cloud. The entry search still takes quarter steps.
+    let spacing=clamp(sqrt(frame.viewport.x*frame.viewport.y/2073600.),1.,1.8);
+    let share=max(spacing*frame.deck[9].w,log(max(end/max(t,1000.),1.))/f32(left));
+    return max(spacing*frame.deck[9].z,share*t);
 }
 const RELIEF_LIMIT=1.5;
 /// A pair of octaves at each fetch, 400 m down to 12.5 m. Keep the
@@ -112,6 +115,12 @@ struct Billows {
     through:f32,  // share of what lies behind them that gets to the eye
     far:f32,      // how far away they are, m
 }
+// Fade each contribution where it lies. A bank leaving the far edge
+// must not change the weight or depth of a cloud in front of it.
+fn billows_weight(through:f32,passes:f32,t:f32)->f32 {
+    let taken=through-max(through*passes,BILLOWS_LEFT);
+    return taken*deck_ends(t)/(1.-BILLOWS_LEFT);
+}
 /// The clouds on a ray that ends at `end`. `dice` is a number of its own for each pixel.
 fn billows_dry(ray:vec3f, end:f32, dice:f32)->Billows {
     var out=Billows(vec3f(0.),1.,1e9);
@@ -149,7 +158,7 @@ fn billows_dry(ray:vec3f, end:f32, dice:f32)->Billows {
         wakes=vec2f(min(wakes.x,along-sqrt(half)),max(wakes.y,along+sqrt(half)));
     }
     for(var i=0;i<BILLOWS_STEPS;i++) {
-        if t>=span.y || out.through<BILLOWS_LEFT { break; }
+        if t>=span.y || out.through<=BILLOWS_LEFT { break; }
         var fine=billows_step(t,span.y,BILLOWS_STEPS-i);
         if slow>0 { fine*=0.25; slow-=1; }
         if first { t+=dice*fine; first=false; }
@@ -178,16 +187,17 @@ fn billows_dry(ray:vec3f, end:f32, dice:f32)->Billows {
             // Each cell counts for the step around it, and some are in any cloud.
             fine=min(fine,0.125*(span.y-span.x));
             let some=deck_wide_at(quilt,place,clamp(log2(2.*t/BILLOWS_WIDE),1.,DECK_COPY));
+            let distance=t;
             was=0.;
             since=0.;
             t+=fine;
             if some.r<1e-4 { continue; }
             let depths=some.gb/some.r;
-            let passes=exp(-deck_lumpy(some.r)*deck_ends(t)*fine);
-            let weight=out.through*(1.-passes);
+            let passes=exp(-deck_lumpy(some.r)*fine);
+            let weight=billows_weight(out.through,passes,distance);
             out.light+=weight*(frame.deck[4].rgb*deck_sunlit(turns,depths.x)
                 +above/(1.+0.3*depths.y)+below*0.25);
-            far+=weight*t;
+            far+=weight*distance;
             seen+=weight;
             out.through*=passes;
             continue;
@@ -217,7 +227,6 @@ fn billows_dry(ray:vec3f, end:f32, dice:f32)->Billows {
             thick=trail_thick(-trail.dries.y)*clamp(1.+0.8*torn,0.2,1.);
         }
         let fill=saturate(thick/deck_dense());
-        thick*=deck_ends(t);
         if thick>1e-5 && was<=0. && since>0. && slow==0 {
             // Back to where it began.
             t-=0.75*since;
@@ -250,12 +259,12 @@ fn billows_dry(ray:vec3f, end:f32, dice:f32)->Billows {
             // droplets also intercept diffuse light from the sun.
             let recess=saturate(cell.r*deck_full())*(1.-fill)*(1.-smoothstep(3e4,BILLOWS_WIDE,t));
             let visible=1./(1.+deck_creases()*recess);
-            let open=visible/(1.+0.3*cell.b);
+            let open=visible/(1.+0.55*cell.b);
             let deep=max(high-frame.deck[3].x,0.);
             let sent=frame.deck[4].rgb*deck_sunlit(turns,depth)*visible
-                +above*open+below*(0.55*exp(-deep/350.)+0.08);
+                +above*open+below*(0.33*exp(-deep/350.)+0.06);
             let passes=exp(-takes);
-            let weight=out.through*(1.-passes);
+            let weight=billows_weight(out.through,passes,t);
             out.light+=weight*sent;
             far+=weight*t;
             seen+=weight;
@@ -263,12 +272,9 @@ fn billows_dry(ray:vec3f, end:f32, dice:f32)->Billows {
         }
         t+=fine;
     }
-    if seen<=0. { return out; }
-    // The ray gave up there. What is left of it would show the sun, and is cloud as well.
-    let ends=max(out.through-BILLOWS_LEFT,0.)/(1.-BILLOWS_LEFT);
-    out.light*=(1.-ends)/(1.-out.through);
-    out.through=ends;
+    if seen<=0. { return Billows(vec3f(0.),1.,1e9); }
     far/=seen;
+    out.through=1.-saturate(seen);
     out.far=far;
     let clear=deck_clear(frame.deck[0].w,ray,far);
     out.light=out.light*clear+style_sky(vec3f(ray.x,max(ray.y,0.02),ray.z))*((1.-clear)*(1.-out.through));

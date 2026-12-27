@@ -96,9 +96,9 @@ impl Store {
     pub fn follow(&mut self, gpu: &Gpu, s: &Skylight, eye: [f64; 2]) -> bool {
         // Keep one planetary sample for the entire weather interval. A
         // newly visible strip must agree with its already resident border.
-        // Passing weather already has a geographic phase in the wind
-        // chart. Keep its fronts in place. Hand-set weather has none.
-        self.phase = if s.clouds.pattern.largest() == 0 {
+        // On a planet the wind chart locates the rising air, even when
+        // cover is prescribed. Use the same shifts as Nearby::place.
+        self.phase = if s.shroud.is_some() || s.clouds.pattern.largest() == 0 {
             0
         } else {
             self.seed

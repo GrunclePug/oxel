@@ -104,11 +104,25 @@ impl Fields {
             if snapshot.cover <= 0. {
                 return 0.;
             }
-            let there = planet.map(|read| read([at[0] - origin[0], at[1] - origin[1]]));
+            let offset = [0, 1].map(|k| at[k] - origin[k]);
+            let there = planet.map(|read| read(offset));
             let p = [0, 1].map(|k| at[k] + self.seed[k]);
             // Keep the long waves in the same place as the rain. Only
             // the variation inside a weather system uses the local seed.
-            let far = if there.is_some() { 135e3 } else { 45e3 };
+            // A local override belongs to its chart, not to the observer.
+            // Out beyond the chart a front is the same one from any height.
+            let radius = offset[0].hypot(offset[1]);
+            let far = if there.is_some() {
+                if weather.largest == 0 {
+                    205e3 + radius
+                } else {
+                    // Keep the requested fraction throughout the local
+                    // chart. Across the next 75 km the forecast wins.
+                    135e3 + (radius - 45e3).max(0.) * (115. / 75.)
+                }
+            } else {
+                45e3
+            };
             let much = snapshot.at_large(at, far, there);
             if much < 0.06 {
                 return 0.;
@@ -116,7 +130,15 @@ impl Fields {
             let local = snapshot.pattern.rolls(p, wind);
             // Dry downdrafts open gaps between neighbouring streets.
             // In overcast weather they cannot break the whole layer.
-            let swing = (1. - snapshot.cover) * 1.4;
+            // Close to the chart origin the convection already resolves
+            // individual streets. Farther out, leave room between banks
+            // even where the planetary layer fills in a whole sheet.
+            let resolved = if weather.largest > 0 {
+                ((radius - 5e3) / 20e3).clamp(0., 1.)
+            } else {
+                1.
+            };
+            let swing = (1. - snapshot.cover) * (0.42 + 1.38 * resolved);
             (much * (1. + swing * local.tanh())).clamp(0., 2.) as f32
         };
         let low = centre.map(|v| v - TILES as i64 / 2);
@@ -249,6 +271,20 @@ mod tests {
         for i in -3..=3 {
             let p = [f64::from(i) * WIDTH, 0.];
             assert_eq!(a.at(p), b.at(p));
+        }
+    }
+
+    #[test]
+    fn a_front_is_in_the_same_place_on_descent() {
+        let mut sky = Clouds::default();
+        sky.cover = 0.5;
+        let mut fields = Fields::new(8);
+        let front = |[x, _]: [f64; 2]| if x < 0. { 0. } else { 1. };
+        fields.follow([0.; 2], &sky, Some(&front), |_, _| {});
+        for j in -8..=8 {
+            let y = f64::from(j) * WIDTH;
+            assert_eq!(fields.at([-120e3, y]), 0.);
+            assert!(fields.at([120e3, y]) > 0.);
         }
     }
 

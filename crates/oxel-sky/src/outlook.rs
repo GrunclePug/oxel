@@ -165,6 +165,29 @@ impl Clouds {
         // Each sample includes the condensation threshold. Count it once.
         (0.37 * local + 0.37 * along + 0.26 * pockets).tanh()
     }
+    /// Moisture for the one box shared between wet and dry regions.
+    /// The long waves already determine where the regions are. When a
+    /// wave would dry the entire box, keep its wettest tenth available
+    /// for showers elsewhere. Likewise keep downdrafts in a wet region.
+    pub fn thermals(&self, centre: [f64; 2], width: f64) -> impl Fn([f64; 2]) -> f64 + '_ {
+        let raw = move |at| self.pattern.favours(at, self.cover, self.showers);
+        let mut shift = 0.;
+        if self.pattern.largest() == 0 {
+            let mut sample: [f64; 64] = std::array::from_fn(|i| {
+                let at = [i % 8, i / 8];
+                raw([0, 1].map(|k| centre[k] + (at[k] as f64 - 3.5) * width / 8.))
+            });
+            sample.sort_unstable_by(f64::total_cmp);
+            shift = sample[6].max(0.) + sample[57].min(0.);
+        }
+        move |at: [f64; 2]| {
+            if self.pattern.largest() > 0 {
+                self.moist(at)
+            } else {
+                (raw(at) - shift).tanh()
+            }
+        }
+    }
     /// How much of the clouds in a box of them the land around such a place has, 0 to 1. Where
     /// it has more than in the mean, this goes on to 2 for as many others between them.
     ///
@@ -483,6 +506,35 @@ impl Outlook {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dry_home_chart_does_not_stop_showers_in_every_region() {
+        let sky = Clouds {
+            cover: 0.23,
+            showers: 1.,
+            ..Clouds::default()
+        };
+        let mut dry = 0;
+        for x in -16..16 {
+            let centre = [x as f64 * 32e3, 0.];
+            let moisture = sky.thermals(centre, 12800.);
+            let mut wet = 0;
+            let mut raw = 0;
+            for j in -4..4 {
+                for i in -4..4 {
+                    let at = [
+                        centre[0] + (i as f64 + 0.5) * 1600.,
+                        (j as f64 + 0.5) * 1600.,
+                    ];
+                    wet += usize::from(moisture(at) >= 0.);
+                    raw += usize::from(sky.moist(at) >= 0.);
+                }
+            }
+            dry += usize::from(raw == 0);
+            assert!(wet >= 7);
+        }
+        assert!(dry > 0);
+    }
 
     #[test]
     fn fair_weather_feeds_thermals_along_the_wind() {

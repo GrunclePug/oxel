@@ -102,7 +102,16 @@ fn globe_material(f:GlobeOut)->Material {
     if clouds.x>0. {
         // Light goes up and down between them and the land.
         let past=1.-clouds.y;
-        m.albedo=mix(m.albedo,clouds.y+past*past*m.albedo/(1.-clouds.y*m.albedo),clouds.x);
+        // In daylight balance white drops against the incident solar
+        // spectrum. Preserve the warm beam near the terminator.
+        let daylight=smoothstep(0.,0.38,dot(up,frame.sun.xyz));
+        m.height=mix(m.height,max(m.height,clouds.z),clouds.x);
+        // The view still runs to the land. Remove the molecular path
+        // beneath the reflecting layer from the returning beam.
+        let below=1.-exp(-clouds.z/GLOBE_HEIGHTS.x);
+        let white=mix(vec3f(1.),GLOBE_SUN.b/GLOBE_SUN*exp(below*GLOBE_MOLECULES),daylight);
+        let returned=clouds.y*white+past*past*m.albedo/(1.-clouds.y*m.albedo);
+        m.albedo=mix(m.albedo,returned,clouds.x);
         m.n=normalize(mix(m.n,up,clouds.x));
         m.roughness=mix(m.roughness,1.,clouds.x);
         m.ink*=1.-clouds.x;

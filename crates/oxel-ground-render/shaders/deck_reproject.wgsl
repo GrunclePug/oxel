@@ -68,9 +68,7 @@ const REPROJ_SUB = array<vec2i, 4>(vec2i(0, 0), vec2i(1, 1), vec2i(1, 0), vec2i(
 fn reproj_far() -> f32 { return frame.deck[9].y; }
 
 fn reproj_ends(t: f32) -> f32 {
-    let far = 1. - smoothstep(0.6, 1., t / reproj_far());
-    let high = 1. - frame.deck[12].z * smoothstep(3e4, 8e4, frame.deck[0].w);
-    return far * high;
+    return 1. - smoothstep(0.6, 1., t / reproj_far());
 }
 
 fn reproj_pass(here: f32, ray: vec3f, high: f32) -> vec2f {
