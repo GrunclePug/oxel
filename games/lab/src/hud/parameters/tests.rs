@@ -828,6 +828,25 @@ fn water_detail_follows_the_saved_game_world_and_scene() {
 }
 
 #[test]
+fn preparing_rays_is_visible_only_until_ready_or_cancelled() {
+    let folder = Folder::new("preparing");
+    let mut d = open(&folder);
+    d.hud.menu.search("ray traced light");
+    run(&mut d, vec![]);
+    press(&mut d, "On");
+    d.game.desk.learns = true;
+    assert!(shows(&mut d, "Preparing…"));
+    d.game.desk.learns = false;
+    assert!(!shows(&mut d, "Preparing…"));
+    d.game.desk.learns = true;
+    ask(
+        &mut d,
+        Order::Set("drawing/ray traced light".into(), Value::Switch(false)),
+    );
+    assert!(!shows(&mut d, "Preparing…"));
+}
+
+#[test]
 fn quality_is_a_set_of_edits_and_never_opts_in_to_rays() {
     let folder = Folder::new("presets");
     let mut d = open(&folder);

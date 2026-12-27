@@ -587,7 +587,7 @@ impl Hud {
                 let mut last = row(9);
                 if d.traces {
                     let label = if d.drawing.rays && d.learns {
-                        "Rays in a moment"
+                        "Preparing rays…"
                     } else {
                         "Ray traced light"
                     };
