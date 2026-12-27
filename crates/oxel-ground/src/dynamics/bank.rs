@@ -300,7 +300,7 @@ impl Bank {
         let land = &*map;
         crate::workers::each(above, 8, |_, (l, [runs, wakes])| {
             let woken = alert.cells[land.patches.len() + *l];
-            *runs = land.cells_above(*l, |t, i| t.rubble.runs(i) > 0.);
+            *runs = land.cells_above(*l, full_rubble);
             if woken.any() {
                 *wakes = land.cells_above(*l, |_, i| woken.contains(i));
             }
@@ -617,7 +617,7 @@ impl Look {
     /// Ask one column whether it stands. If it asked for itself, so do those around it.
     fn column(&mut self, map: &Atlas, (k, i): (usize, usize), own: bool, fails: f64) {
         let t = &map.patches[k];
-        if t.rubble.runs(i) > 0. {
+        if full_rubble(t, i) {
             return;
         }
         if map.site.corners().is_some_and(|walls| !within(walls, t, i)) {
@@ -648,6 +648,7 @@ impl Look {
             if let Some(depth) = (!stands)
                 .then(|| ground.slab(|depth| lean(map, (k, i), flat, &ground, depth)))
                 .flatten()
+                && deepens_rubble(t, i, depth)
             {
                 self.failed.push((k, i, depth));
             }
@@ -732,7 +733,9 @@ impl Look {
         let flat = t.level == 0;
         if able && !stands {
             let ground = self.ground(map, at);
-            if let Some(depth) = ground.slab(|depth| lean(map, at, flat, &ground, depth)) {
+            if let Some(depth) = ground.slab(|depth| lean(map, at, flat, &ground, depth))
+                && deepens_rubble(t, at.1, depth)
+            {
                 self.failed.push((at.0, at.1, depth));
             }
         }
@@ -904,18 +907,33 @@ impl Look {
         };
         for (n, &(k, i)) in columns.iter().enumerate().take(wedge.count.min(count)) {
             let depth = slices[n].top - wedge.under(slices, low, width, n);
-            if depth > 0. {
+            if depth > 0. && deepens_rubble(&map.patches[k], i, depth) {
                 self.failed.push((k, i, depth));
             }
         }
     }
 }
-/// Whether a column has soil that does not run yet, nor in the finer cells below it, and
-/// lies between the walls.
+/// Whether the entire soil column is already running as rubble.
+#[inline]
+fn full_rubble(t: &Patch, i: usize) -> bool {
+    let deep = t.data[i].layer.depth();
+    deep > 0. && t.rubble.runs(i) >= deep * (1. - 1e-6)
+}
+/// Whether a newly found slip surface reaches below what is already running on a column.
+/// A thin sliding skin must not mask a deeper slab or wedge failure underneath it.
+#[inline]
+fn deepens_rubble(t: &Patch, i: usize, depth: f64) -> bool {
+    let runs = t.rubble.runs(i);
+    runs <= 0.
+        || depth > runs + 0.01 * t.spacing()
+        || depth >= t.data[i].layer.depth() * (1. - 1e-6)
+}
+/// Whether a column has firm soil left below what runs, nor fully running in the finer
+/// cells below it, and lies between the walls.
 fn may_ask(map: &Atlas, runs: &[bool], (k, i): (usize, usize)) -> bool {
     let t = &map.patches[k];
     !runs[t.first + i]
-        && t.rubble.runs(i) <= 0.
+        && !full_rubble(t, i)
         && t.data[i].layer.loose_depth() > 0.
         && map.site.corners().is_none_or(|walls| within(walls, t, i))
 }
@@ -1891,6 +1909,50 @@ mod tests {
         assert!(
             standing > crumbled + 0.01,
             "Order::Set on BankParams::peak had no observable effect: crumbled={crumbled:.4} m, standing={standing:.4} m"
+        );
+    }
+
+    /// A thin skin of rubble sliding over a column must not prevent a deeper saturated
+    /// slab underneath from failing and running full-depth.
+    #[test]
+    fn thin_sliding_skin_does_not_mask_full_depth_slab_failure() {
+        const FALL: f64 = 0.600860619;
+        let ground = |[x, _]: [f64; 2]| {
+            let bed = -x * FALL;
+            let soil = if (0. ..4.6).contains(&x) { 0.65 } else { 0. };
+            Column {
+                height: if (4.6..4.9).contains(&x) {
+                    bed + 0.65
+                } else if x > 4.9 {
+                    bed - 2.
+                } else {
+                    bed + soil
+                },
+                soil: [0., 0.89, 0.06, 0.05].map(|s| s * soil),
+                compaction: 0.,
+                moisture: 1.,
+                water_level: (soil > 0.).then_some(bed + 0.55),
+                ..Column::default()
+            }
+        };
+        let mut w = Domain::new_box(ground, [[0., -0.14], [6., 0.14]]);
+        let middle = Location::new(2.3, 0., 0.);
+        // Seed a 1 cm sliding rubble skin across the slope before stepping so Bank::judge
+        // sees partial running rubble on every saturated column.
+        for t in &mut w.bed.map.patches {
+            for i in 0..t.data.len() {
+                if t.data[i].layer.depth() > 0.1 {
+                    t.loosen(i, 0.01);
+                }
+            }
+        }
+        w.step_empty(1. / 60., Location::ZERO);
+        let (k, i) = w.bed.map.index(middle.cell).expect("middle cell");
+        let runs = w.bed.map.patches[k].rubble.runs(i);
+        let deep = w.bed.map.patches[k].data[i].layer.depth();
+        assert!(
+            runs > 0.5 * deep,
+            "full-depth slab stayed masked under 1 cm skin: runs={runs:.4} m, depth={deep:.4} m"
         );
     }
 }
