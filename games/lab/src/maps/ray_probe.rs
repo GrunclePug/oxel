@@ -1,5 +1,9 @@
 //! Time the resident first-hit pass alone. Sampling the real generators,
 //! producing camera rays, reading back and checking them are outside the pass.
+mod bounds;
+mod stream;
+mod world;
+
 use oxel_chunks::{Address, ColumnSample, RayBrick, RayScene};
 use oxel_divide::{Divide, Scenario};
 use oxel_ground::{CELL, Geology};

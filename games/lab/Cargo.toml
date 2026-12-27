@@ -13,6 +13,9 @@ default = ["pads"]
 pads = ["oxel-input/pads"]
 ray-probe = ["dep:oxel-chunks", "dep:oxel-chunks-render"]
 
+[dev-dependencies]
+tempfile.workspace = true
+
 [dependencies]
 oxel-window.workspace = true
 oxel-input.workspace = true
