@@ -608,6 +608,11 @@ impl Game {
         if !self.show_clouds {
             return light;
         }
+        if light.look.mode == oxel_ground_render::CloudMode::Store
+            && let Some(air) = &self.changes
+        {
+            air.align(&mut light.clouds);
+        }
         match self.aloft.carried() {
             Some((turned, middle)) => {
                 light.clouds = light.clouds.carried(turned, middle);

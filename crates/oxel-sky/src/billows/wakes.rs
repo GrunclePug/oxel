@@ -49,7 +49,7 @@ impl Around {
 }
 
 /// A part of a row.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct Puff {
     /// Metres to the east, to the north and up, as [`Blow::at`].
     pub at: [f64; 3],
@@ -129,14 +129,14 @@ impl Puff {
 }
 
 /// Everything that engines left behind and that is still finer than a cell.
-#[derive(Clone, Debug, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default)]
 pub struct Wakes {
     /// From the oldest on, row after row.
     rows: Vec<Row>,
     /// What has got as wide as a cell, or was too much.
     spent: Vec<Puff>,
 }
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 struct Row {
     puffs: Vec<Puff>,
     /// Where the engine is, and for how long it blew into the last puff.
@@ -187,6 +187,34 @@ fn takes_up(t: f64, vapour: f64, pressure: f64) -> f64 {
 }
 
 impl Wakes {
+    /// Only snapshots taken after draining spent puffs can be resumed.
+    pub(super) fn valid(&self) -> bool {
+        self.spent.is_empty()
+            && self.rows.len() <= MOST
+            && self.puffs().count() <= MOST
+            && self.rows.iter().all(|r| {
+                !r.puffs.is_empty()
+                    // Only the first puff can precede a row's first fill.
+                    && r.puffs.iter().skip(1).all(|p| p.mass > 0.)
+                    && r.from.into_iter().all(f64::is_finite)
+                    && r.filled.is_finite()
+                    && r.filled >= 0.
+            })
+            && self.puffs().all(|p| {
+                p.at.into_iter()
+                    .chain(p.dries)
+                    .chain(p.push)
+                    .chain([p.wide, p.mass, p.heat, p.vapour, p.age])
+                    .all(f64::is_finite)
+                    // Row::fill leaves an empty puff above the atmosphere.
+                    && (p.mass > 0. && p.wide > 0.
+                        || p.mass == 0. && p.wide >= 0. && p.push == [0.; 3]
+                            && p.heat == 0. && p.vapour == 0.)
+                    && p.age >= 0.
+                    && p.fades.is_none_or(|f| (0. ..=1.).contains(&f))
+            })
+    }
+
     /// There are never more puffs.
     pub const MOST: usize = MOST;
 
@@ -446,6 +474,25 @@ mod tests {
             vapour: 0.,
         }
     }
+    #[test]
+    fn empty_exhaust_in_thin_air_can_resume() {
+        let mut wakes = Wakes::default();
+        let jet = engine([0., 0., 80_000.], [0., 0., -4e6]);
+        wakes.feel(0.1, &[jet], |_| Around {
+            pressure: 0.,
+            ..fair(0.)
+        });
+        wakes.live(0.1, fair);
+        assert_eq!(wakes.puffs().next().unwrap().mass, 0.);
+        assert!(wakes.valid());
+        let empty = wakes.rows[0].puffs[0];
+        wakes.rows[0].puffs.push(empty);
+        assert!(!wakes.valid());
+        wakes.rows[0].puffs.pop();
+        wakes.rows[0].puffs[0].heat = f64::NAN;
+        assert!(!wakes.valid());
+    }
+
     /// Flies up at a speed and blows down behind it.
     fn climb(speed: f64, blow: Blow, dt: f64, until: f64) -> Wakes {
         let mut wakes = Wakes::default();

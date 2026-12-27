@@ -827,16 +827,9 @@ impl Field {
         if self.jets.is_empty() && self.report.changes.is_none() {
             return;
         }
-        let mut clouds = self.world.clouds();
-        if self.world.outlook().is_none() {
-            clouds = weather::by_hand(
-                Some(clouds),
-                &self.report.map.climate,
-                &self.heaven,
-                (Location::default(), 0.),
-                0.,
-            )
-            .clouds;
+        let mut clouds = weather::local(&self.world, &self.report.map.climate, &self.heaven);
+        if let Some(air) = &self.report.changes {
+            air.align(&mut clouds);
         }
         self.blows.clear();
         self.blows.extend(
@@ -849,7 +842,9 @@ impl Field {
             .report
             .changes
             .get_or_insert_with(|| Arc::new(Changes::new(clouds.pattern.age() - dt)));
-        Arc::make_mut(local).step(&clouds, &self.heaven.habit, dt, &self.blows);
+        self.world.update_clouds(local, |air| {
+            air.step(&clouds, &self.heaven.habit, dt, &self.blows);
+        });
     }
     /// See what frames will see.
     fn look(&mut self) {
@@ -1231,9 +1226,20 @@ impl Field {
             passes,
             self.patient,
         );
-        // Choosing another sky changes the origin and clock of the wind.
+        // The first forecast can arrive after the saved world. Choosing
+        // another sky later changes the origin and clock of the wind.
         if before != self.overhead.turn() {
-            self.report.changes = None;
+            if self.overhead.restoring
+                && let Some(air) = &mut self.report.changes
+            {
+                Arc::make_mut(air).anchor(&self.world.clouds());
+            } else {
+                self.report.changes = None;
+                self.world.save_clouds(None);
+            }
+        }
+        if passes.is_none() || self.overhead.turn().is_some() {
+            self.overhead.restoring = false;
         }
         // Under a sky only the tide listens.
         self.world

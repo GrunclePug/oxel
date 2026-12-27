@@ -1,4 +1,4 @@
-//! One ground save for each map, starting place and seed.
+//! One world save for each map, starting place and seed.
 use super::*;
 use crate::making::Making;
 use std::{io, path::PathBuf};
@@ -6,7 +6,7 @@ use std::{io, path::PathBuf};
 params! {
     #[derive(Clone, Debug)]
     pub(super) struct Storage {
-        /// Save ground changes on disk and read them when you return to this map, site and seed.
+        /// Save ground and cloud changes on disk and read them when you return to this map, site and seed.
         /// Turning this off leaves the current tracks in memory and the last save on disk.
         pub keep: bool = false, "world kept in the store";
     }
@@ -98,13 +98,35 @@ impl Field {
         let (map, site) = (self.report.map, self.report.site);
         // Experiments always run on their measured bed. Away from the map
         // the visitor's temporary landing ground has no save of its own.
-        let world = self.home.as_mut().map_or(&mut self.world, |h| &mut h.world);
+        let (world, changes, overhead) = match &mut self.home {
+            Some(h) => (&mut h.world, &mut h.changes, &mut h.overhead),
+            None => (
+                &mut self.world,
+                &mut self.report.changes,
+                &mut self.overhead,
+            ),
+        };
         if site.show.is_some() || self.storage.keep == world.store_enabled() {
             return;
         }
         let (file, id) = identity(map, site, self.seed);
         let result = if self.storage.keep {
-            files.open(world, &file, id, self.seed)
+            files.open(world, &file, id, self.seed).map(|()| {
+                if let Some(air) = changes.as_ref() {
+                    world.save_clouds(Some(air));
+                } else {
+                    let sky = weather::local(world, &map.climate, &self.heaven);
+                    match world.load_clouds(&sky) {
+                        Ok(saved) => {
+                            *changes = saved;
+                            overhead.restoring = changes.is_some() && overhead.turn().is_none();
+                        }
+                        Err(e) => eprintln!(
+                            "Clouds in {file} could not be read, keeping them on disk: {e}"
+                        ),
+                    }
+                }
+            })
         } else {
             world.close_store()
         };
@@ -161,6 +183,80 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn store_keeps_a_rocket_trail_and_a_dig_on_the_same_map() -> io::Result<()> {
+        let dir = tempdir()?;
+        let map = maps::find("grounds").unwrap();
+        let site = &map.sites[0];
+        let mut field = Field::pending(map, site, 42, None, Configuration::default());
+        field.arrive(Files::at(dir.path(), None));
+        let on = Order::Set(STORE.into(), Value::Switch(true));
+        assert!(field.tune(&on).is_empty());
+        let at = field.world.pose().position.translated([6., 0., 6.]);
+        let before = field.world.sample(at).height;
+        field.world.brush(
+            at,
+            Brush {
+                tool: Tool::Excavate,
+                ..Brush::default()
+            },
+            STEP,
+        );
+        let dug = field.world.sample(at).height;
+        assert!(dug < before - 1e-4);
+        let clouds = weather::local(&field.world, &map.climate, &field.heaven);
+        let jet = clouds.blow(
+            Location::new(-2000., 3000., 0.),
+            [0., -4e6, 0.],
+            60.,
+            [9e10, 1500.],
+        );
+        let mut air = Changes::new(clouds.pattern.age() - 21.);
+        air.step(&clouds, &field.heaven.habit, 1., &[jet]);
+        let key = air.bricks.keys().next().unwrap();
+        let mut saved = Vec::new();
+        assert!(air.bricks.write(key, &mut saved));
+        field.report.changes = Some(Arc::new(air));
+        field.stir_clouds(STEP);
+        field.reset(map, &map.sites[1]);
+        assert!(field.report.changes.is_none());
+        field.reset(map, site);
+        let mut reloaded = Vec::new();
+        assert!(
+            field
+                .report
+                .changes
+                .as_ref()
+                .unwrap()
+                .bricks
+                .write(key, &mut reloaded)
+        );
+        assert_eq!(saved, reloaded);
+        assert!((field.world.sample(at).height - dug).abs() < 1e-4);
+        // The forecast arrives after the map. Only a later choice of sky
+        // should replace the weather that owns this trail.
+        let Command::Orders(mut orders) = crate::field::tests::orders(false) else {
+            unreachable!()
+        };
+        orders.passes = Some(Passes {
+            day: 123.,
+            hour: 12.,
+            pace: 1.,
+            turn: 1,
+        });
+        field.patient = true;
+        field.orders = Some(orders);
+        field.obey();
+        assert_eq!(field.overhead.turn(), Some(1));
+        assert!(field.report.changes.is_some());
+        field.orders.as_mut().unwrap().passes = None;
+        field.obey();
+        assert!(field.report.changes.is_none());
+        field.reset(map, site);
+        assert!(field.report.changes.is_none());
+        Ok(())
     }
 
     #[test]

@@ -26,6 +26,8 @@ oxel-upscale.workspace = true
 wgpu = { workspace = true, features = ["metal", "dx12", "noop"] }
 
 [dev-dependencies]
+oxel-ground = { workspace = true, features = ["store"] }
+tempfile.workspace = true
 oxel-divide.workspace = true
 
 # The simulation uses the platform's math and reads the clock, so it drops the

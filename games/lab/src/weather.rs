@@ -208,6 +208,16 @@ pub fn blow(clouds: &Clouds, blast: &Blast) -> Blow {
     let wide = plume.exit + 0.15 * far;
     clouds.blow(at, force, wide, [heat, VAPOUR * plume.flow])
 }
+/// Wind chart for both the first restored sample and subsequent jet positions.
+pub fn local(world: &Domain, climate: &Climate, tuned: &Tuning) -> Clouds {
+    let clouds = world.clouds();
+    if world.outlook().is_some() {
+        clouds
+    } else {
+        by_hand(Some(clouds), climate, tuned, (Location::default(), 0.), 0.).clouds
+    }
+}
+
 /// The clouds of weather that somebody set by hand, under the sun of the map, which lies
 /// in such a `climate`.
 pub fn by_hand(
@@ -246,6 +256,8 @@ pub fn by_hand(
 /// The sky over the world of a [`Field`](crate::field::Field).
 #[derive(Default)]
 pub struct Overhead {
+    /// A restored trail is waiting for the first weather selection.
+    pub restoring: bool,
     /// What is there or on its way.
     asked: Option<Passes>,
     making: Option<JoinHandle<(Sky, Passing)>>,

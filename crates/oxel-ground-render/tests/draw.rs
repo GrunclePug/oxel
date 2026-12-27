@@ -5961,6 +5961,7 @@ fn cloud_store_keeps_a_hole_on_a_forty_km_trip() {
     let mut clouds = stage.world.clouds();
     clouds.cover = 0.95;
     clouds.base = 2800.;
+    let fresh_clouds = clouds.clone();
     let camera = |x| Orbit {
         target: Location::new(x, 3000., 0.),
         pitch: -1.55,
@@ -6014,6 +6015,18 @@ fn cloud_store_keeps_a_hole_on_a_forty_km_trip() {
     sky.changes = Some(std::sync::Arc::new(local));
     let hole = draw(&mut sky, 0.);
     sky.blows.clear();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("world");
+    let open = || {
+        let mut world = Domain::new_empty(|_: [f64; 2]| Column::default());
+        world.open_store(&path, 77, 42, 1).unwrap();
+        world
+    };
+    {
+        let mut world = open();
+        world.save_clouds(sky.changes.as_ref());
+        world.flush_store().unwrap();
+    }
     if std::env::var_os("CLOUD_TRIP").is_some() {
         for i in 1..25 {
             draw(&mut sky, 40_000. * (f64::from(i) / 25.).powi(2));
@@ -6049,11 +6062,21 @@ fn cloud_store_keeps_a_hole_on_a_forty_km_trip() {
     sky.look.mode = CloudMode::Store;
     let restored = draw(&mut sky, 0.);
     assert!(change(&restored, &back) < 1.);
-    let saved = sky.changes.take();
+    sky.changes = None;
     let clear = draw(&mut sky, 0.);
     println!("clear {}", change(&clear, &back));
     assert!(change(&clear, &back) > 5.);
     assert!(change(&before, &hole) > 5.);
+    // The old writer, cubes and renderer cache have all gone away.
+    let mut fresh = fresh_clouds;
+    sky.changes = open().load_clouds(&fresh).unwrap();
+    sky.changes.as_ref().unwrap().align(&mut fresh);
+    sky.clouds = fresh;
+    let loaded = draw(&mut sky, 0.);
+    println!("reload {}", change(&loaded, &hole));
+    assert!(change(&loaded, &hole) < 1.);
+    assert!(change(&loaded, &clear) > 5.);
+    let saved = sky.changes.take();
     // Wind carries the same cube 1.6 km. The old location closes.
     let [east, north, _] = sky.clouds.towards([80., 0., 0.]);
     sky.clouds.pattern.drift([east, north], 20.);

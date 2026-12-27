@@ -6,6 +6,7 @@ use oxel_chunks::{Address, Edit, WorldStore};
 use std::{io, path::Path, sync::mpsc, thread};
 mod balance;
 mod bands;
+mod clouds;
 mod far;
 mod pump;
 pub use bands::{GroundQuantity, SheetBands};
@@ -35,6 +36,7 @@ const PAGE_CACHE_BYTES: usize = 4 * 1024 * 1024;
 
 struct State {
     pending: KeyMap<Tile>,
+    air: Option<clouds::Snapshot>,
     ledger: balance::Transfer,
     recent: std::collections::VecDeque<(Key, Tile)>,
     error: Option<String>,
@@ -52,6 +54,7 @@ impl State {
     fn fail(&mut self, error: io::Error) {
         if self.error.is_none() {
             eprintln!("Ground store stopped writing: {error}");
+            self.air = None;
             self.error = Some(error.to_string());
         }
     }
@@ -71,6 +74,7 @@ struct Writer {
     #[cfg(test)]
     disk: Mutex<()>,
     db: WorldStore,
+    cloud_band: oxel_chunks::Band,
     site: Site,
     state: Mutex<State>,
 }
@@ -87,6 +91,9 @@ impl Writer {
             .at(0)?
             .ok_or_else(|| invalid("missing first world commit"))?;
         self.db.walk(start.root, self.db.head()?.root, |a| {
+            if clouds::owns(a) {
+                return Ok(());
+            }
             let [x, z, _] = a.ijh();
             if a != address([x, z]) {
                 return Err(invalid("foreign ground tile"));
@@ -99,7 +106,12 @@ impl Writer {
         Ok(keys)
     }
 
-    fn commit(&self, dirty: &[(Key, Tile)], ledger: balance::Transfer) -> io::Result<()> {
+    fn commit(
+        &self,
+        dirty: &[(Key, Tile)],
+        ledger: balance::Transfer,
+        air: Option<(&mut clouds::Cursor, clouds::Snapshot)>,
+    ) -> io::Result<()> {
         let parent = self.db.head()?;
         let sources = ledger.supplies();
         let saved: Vec<_> = dirty
@@ -128,30 +140,48 @@ impl Writer {
                 }
             }
         }
+        let mut writes = Vec::new();
+        let advance = if let Some((cursor, snapshot)) = air {
+            let next = self.cloud_edits(parent.root, cursor, snapshot, &mut writes)?;
+            edits.extend(writes.iter().map(|(address, bytes)| Edit {
+                address: *address,
+                band: self.cloud_band,
+                values: bytes.as_deref(),
+            }));
+            Some((cursor, next))
+        } else {
+            None
+        };
         if !edits.is_empty() || !sources.is_empty() {
             self.db.commit(parent, &edits, &sources)?;
+        }
+        if let Some((cursor, next)) = advance {
+            *cursor = next;
         }
         Ok(())
     }
 
     fn run(&self, rx: mpsc::Receiver<Work>) {
+        let mut cursor = clouds::Cursor::default();
         for job in rx {
             #[cfg(test)]
             let _gate = self.disk.lock().expect("disk gate");
             // A signal covers all current dirty keys. Another change while
             // this snapshot is being written leaves its own signal behind.
-            let (mut dirty, ledger) = {
+            let (mut dirty, ledger, air) = {
                 let mut state = self.state.lock().expect("store lock");
                 let dirty = if state.error.is_some() {
                     vec![]
                 } else {
                     state.pending.iter().map(|(&k, t)| (k, t.clone())).collect()
                 };
-                (dirty, std::mem::take(&mut state.ledger))
+                let air = state.air.take().filter(|_| state.error.is_none());
+                (dirty, std::mem::take(&mut state.ledger), air)
             };
             dirty.sort_unstable_by_key(|(k, _)| *k);
-            if !dirty.is_empty() {
-                let result = self.commit(&dirty, ledger);
+            if !dirty.is_empty() || air.is_some() {
+                let result =
+                    self.commit(&dirty, ledger, air.map(|snapshot| (&mut cursor, snapshot)));
                 let mut state = self.state.lock().expect("store lock");
                 if let Err(error) = result {
                     state.fail(error);
@@ -204,6 +234,7 @@ pub(super) struct Store {
     tx: Option<mpsc::SyncSender<Work>>,
     task: Option<thread::JoinHandle<()>>,
     far: far::Index,
+    air: clouds::Air,
     // Sheets that left while a dirty neighbour was waiting for its detail.
     // They can be read immediately, but cannot be published on their own.
     staged: KeyMap<Tile>,
@@ -219,20 +250,16 @@ impl Store {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
+        let (db, cloud_band) = clouds::open(path, world, seed, generator)?;
         let writer = Arc::new(Writer {
             #[cfg(test)]
             disk: Mutex::new(()),
-            db: WorldStore::open_bounded(
-                path,
-                world,
-                seed,
-                generator,
-                &bands::schema(),
-                PAGE_CACHE_BYTES,
-            )?,
+            db,
+            cloud_band,
             site,
             state: Mutex::new(State {
                 pending: KeyMap::default(),
+                air: None,
                 ledger: Default::default(),
                 recent: Default::default(),
                 error: None,
@@ -260,6 +287,7 @@ impl Store {
             tx: Some(tx),
             task: Some(task),
             far,
+            air: clouds::Air::default(),
             staged: Default::default(),
             amounts,
             captured: Default::default(),
@@ -309,7 +337,7 @@ impl Store {
     // Keep the solver's balance independently of the writer's encoded
     // stock. Coalescing A -> B and B -> C also combines both transfers.
     fn batch(&mut self, tiles: Vec<(Key, Tile)>, frame: balance::Frame) {
-        if tiles.is_empty() && self.staged.is_empty() && frame.is_empty() {
+        if tiles.is_empty() && self.staged.is_empty() && frame.is_empty() && !self.air.due() {
             return;
         }
         let mut ledger = balance::Transfer::default();
@@ -345,6 +373,10 @@ impl Store {
         {
             let mut state = self.writer.state.lock().expect("store lock");
             state.ledger.include(ledger);
+            // A notification covers the ground and wind from the same frame.
+            if let Some(air) = self.air.take().filter(|_| state.error.is_none()) {
+                state.air = Some(air);
+            }
             for (key, tile) in batch {
                 self.far.put(key, tile.page.clone());
                 state.recent.retain(|(k, _)| *k != key);
@@ -473,7 +505,13 @@ impl Atlas {
     pub(super) fn sleep_tiles(&mut self, tiles: Vec<(Key, Arc<Archive>)>, moved: bool) {
         // A cut stays awake for seconds. Submit changes as the driver moves
         // so the first retirement does not have to copy that entire trail.
-        if !moved && tiles.is_empty() && self.store.as_ref().is_none_or(|s| s.staged.is_empty()) {
+        if !moved
+            && tiles.is_empty()
+            && self
+                .store
+                .as_ref()
+                .is_none_or(|s| s.staged.is_empty() && !s.air.due())
+        {
             return;
         }
         if self.store.is_none() {
@@ -651,7 +689,9 @@ impl Atlas {
             return Ok(());
         }
         self.arrive(true)?;
-        self.store.as_mut().expect("attached").captured.clear();
+        let store = self.store.as_mut().expect("attached");
+        store.captured.clear();
+        store.air.force();
         let live = self.changed_live();
         let frame = self.measure(&live, std::iter::empty());
         self.publish(&live, Vec::new(), frame);
