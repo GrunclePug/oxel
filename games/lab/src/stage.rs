@@ -563,6 +563,7 @@ impl Stage {
             sky,
             lately,
         } = picture;
+        self.renderer.meter.lap("scene");
         self.dress(gpu, desk, report, (crafts, woods, things), pose, treads)?;
         // Until the driver has the shaders at hand, the old look stays.
         if self.look != desk.look && self.knows(gpu, desk.look, self.renderer.follows_rays()) {
