@@ -23,7 +23,7 @@ params! {
         /// What both arms lift, carry and hold with. What weighs more is dragged or rolled.
         lift: f64 = 600., "strength to lift" [50.0..=5e4, "N", 10.];
         /// What they push and pull heavy things with, as far as the feet hold.
-        push: f64 = 450., "strength to push" [50.0..=5e4, "N", 10.];
+        push: f64 = 600., "strength to push" [50.0..=5e4, "N", 10.];
         /// The work of a throw. What is light flies further, up to the fastest throw.
         work: f64 = 220., "work of a throw" [10.0..=1e5, "J", 10.];
         /// No arm throws faster than this, however light the thing is.
@@ -57,6 +57,12 @@ enum Way {
     /// It stays on the ground, held by one place.
     Dragged,
 }
+#[derive(Clone, Copy)]
+struct Swing {
+    share: f64,
+    elapsed: f64,
+    speed: f64,
+}
 #[derive(Default)]
 pub struct Hands {
     arms: Tuned<Arms>,
@@ -70,6 +76,10 @@ pub struct Hands {
     takes: bool,
     throws: Option<f64>,
     wound: f64,
+    swinging: Option<Swing>,
+    /// What they threw has left. So many s their hands stay where they let go of it, which
+    /// is from the hips, ahead of them along Z.
+    after: (f64, [Touch; 2]),
     look: [f64; 2],
     own_eyes: bool,
     /// Length of the tick, s.
@@ -91,6 +101,20 @@ const ARM: f64 = 1.25;
 const TURNS: f64 = 0.7;
 /// Hands are this far apart where a thing is wider, m.
 const APART: f64 = 0.25;
+/// Before a throw a load goes down by this much, and leaves the hands so much higher and
+/// further ahead, m.
+const DIPS: DVec3 = dvec3(0., -0.2, -0.07);
+const LEAVES: DVec3 = dvec3(0., 0.2, 0.18);
+/// What is no bigger than this to each side, m, and no heavier, kg, goes over the head and
+/// leaves from there, as a throw-in does.
+const HANDY: [f64; 2] = [0.2, 3.];
+const OVER: [DVec3; 2] = [dvec3(0., 0.85, 0.30), dvec3(0., 0.75, 0.5)];
+/// The swing takes this long, s. Then the hands stay ahead for a moment.
+const SWING: f64 = 0.15;
+const STAYS: f64 = 0.2;
+/// Whoever carries something aims to turn no further ahead than this, rad, and waits for a
+/// load that has come so far behind.
+const LEADS: f64 = 0.35;
 /// The feet hold against a throw for so many s.
 const BRACE: f64 = 0.3;
 /// Arms that hold something heavy are stretched by this at most, m. Whoever pulls more stops.
@@ -114,6 +138,13 @@ impl Hands {
     pub fn holds(&self) -> Option<Slot> {
         self.load.as_ref().map(|load| load.body)
     }
+    pub fn relocate(&mut self) {
+        (self.load, self.near, self.takes, self.after.0) = (None, None, false, 0.);
+        self.cancel_throw();
+    }
+    fn cancel_throw(&mut self) {
+        (self.throws, self.wound, self.swinging) = (None, 0., None);
+    }
     /// The part of what pushes them in this tick, N s, that comes from what they drag.
     pub fn pulls(&self, push: DVec3) -> DVec3 {
         if self.load.as_ref().is_none_or(|l| l.way != Way::Dragged) {
@@ -135,20 +166,21 @@ impl Hands {
         dt: f64,
     ) -> Intent {
         let Some(helm) = helm else {
-            (self.takes, self.throws, self.wound) = (false, None, 0.);
+            self.takes = false;
+            self.cancel_throw();
             return intent;
         };
         (self.look, self.own_eyes) = (helm.look, helm.own_eyes);
         self.takes |= helm.tapped.has(Key::F);
-        if helm.held.has(Key::T) || helm.tapped.has(Key::T) {
-            self.wound += dt / self.arms.winds;
-        } else if self.wound > 0. {
-            self.throws = Some(self.wound.min(1.));
-            self.wound = 0.;
-        }
         let Some(load) = &self.load else {
             return intent;
         };
+        if helm.held.has(Key::T) || helm.tapped.has(Key::T) {
+            self.wound = (self.wound + dt / self.arms.winds).min(1.);
+        } else if self.wound > 0. {
+            self.throws = Some(self.wound);
+            self.wound = 0.;
+        }
         match load.way {
             Way::Lifted { .. } => {
                 // Slower the more it is of what they can lift.
@@ -156,7 +188,7 @@ impl Hands {
                 intent.go = intent.go.map(|v| v * (1. - 0.4 * part));
                 intent.run &= part < 0.5;
                 intent.crouch |= load.to.y < -0.3;
-                if self.wound > 0. {
+                if self.wound > 0. || self.throws.is_some() || self.swinging.is_some() {
                     // They turn to where it is to fly.
                     intent.face = Some(helm.look[0]);
                 }
@@ -183,9 +215,13 @@ impl Hands {
         let (Some(bodies), Some(own)) = (self.bodies.clone(), self.own) else {
             return;
         };
-        let (takes, throws) = (std::mem::take(&mut self.takes), self.throws.take());
+        let takes = std::mem::take(&mut self.takes);
         let free = !who.lies() && !who.swims();
         self.near = None;
+        if takes || !free {
+            self.cancel_throw();
+            self.after.0 = 0.;
+        }
         if self.load.is_some() && (takes || !free) {
             self.load = None;
         } else if free && self.load.is_none() {
@@ -196,18 +232,29 @@ impl Hands {
             }
         }
         self.follow(world, who, &bodies);
-        if let (Some(load), Some(share)) = (&self.load, throws)
-            && !bodies.stands(world, load.body)
+        self.swing(world, who, &bodies, dt);
+        if let (Some(load), Some(swing)) = (&self.load, self.swinging)
+            && (swing.elapsed >= SWING || load.way == Way::Dragged)
         {
-            self.throw(world, who, &bodies, load, share);
+            let back = DQuat::from_rotation_y(-who.yaw());
+            let turned = |v: [f64; 3]| (back * DVec3::from_array(v)).to_array();
+            if let [Some(left), Some(right)] = self.touches(world, who, &bodies) {
+                let stay = [left, right].map(|t| Touch {
+                    at: turned(t.at),
+                    palm: turned(t.palm),
+                });
+                self.after = (STAYS, stay);
+            }
+            self.throw(world, who, &bodies, load, swing.share);
             self.load = None;
+            self.cancel_throw();
         }
         let yaw = DQuat::from_rotation_y(who.yaw());
         let arms = &self.arms;
         let grip = self.load.as_mut().and_then(|load| {
             let state = bodies.state(world, load.body)?;
             let com = bodies.solid(world, load.body)?.centre_of_mass();
-            let turn = hold(load, &state, world, who, dt)?;
+            let turn = hold(load, &state, world, who, (self.wound, self.swinging), dt)?;
             Some(Grip {
                 body: load.body,
                 at: (load.at + DVec3::from_array(com)).to_array(),
@@ -221,9 +268,51 @@ impl Hands {
         });
         if grip.is_none() {
             self.load = None;
+            self.cancel_throw();
         }
+        who.hip_turn = self.load.as_ref().and_then(|load| {
+            if load.way == Way::Dragged {
+                return None;
+            }
+            // Use the missing sideways travel, even when the ball is up by the head.
+            let lag = (load.now.x - load.to.x) / load.to.z.max(0.4);
+            Some([
+                (lag - LEADS).clamp(-LEADS, 0.),
+                (lag + LEADS).clamp(0., LEADS),
+            ])
+        });
         bodies.grip(world, own, grip);
         who.hands = self.touches(world, who, &bodies);
+        self.after.0 = (self.after.0 - dt).max(0.);
+        if self.load.is_none() && self.after.0 > 0. && free {
+            let turned = |v: [f64; 3]| (yaw * DVec3::from_array(v)).to_array();
+            who.hands = self.after.1.map(|t| {
+                Some(Touch {
+                    at: turned(t.at),
+                    palm: turned(t.palm),
+                })
+            });
+        }
+    }
+    /// Once T is let go the arms swing for a moment, and then it flies.
+    fn swing(&mut self, world: &Domain, who: &Person, bodies: &Bodies, dt: f64) {
+        let throws = self.throws.take();
+        let Some(load) = &self.load else { return };
+        if self.swinging.is_none() && throws.is_none() {
+            return;
+        }
+        if bodies.stands(world, load.body) {
+            self.cancel_throw();
+        } else if let Some(swing) = &mut self.swinging {
+            swing.elapsed += dt;
+        } else if let Some(share) = throws {
+            let speed = self.throw_impulse(who, load, share) / load.mass;
+            self.swinging = Some(Swing {
+                share,
+                elapsed: 0.,
+                speed,
+            });
+        }
     }
     /// What they held has broken: they go on with the part that is in their hands.
     fn follow(&mut self, world: &Domain, who: &Person, bodies: &Bodies) {
@@ -240,6 +329,7 @@ impl Hands {
         self.load = bodies
             .state(world, held.body)
             .and_then(|state| self.take(world, who, (held.body, state), mass));
+        self.cancel_throw();
     }
     /// The thing that is closest to the hands, and what it weighs.
     fn find(&self, world: &Domain, who: &Person, bodies: &Bodies) -> Option<((Slot, Body), f64)> {
@@ -288,9 +378,17 @@ impl Hands {
         let from = back * DVec3::from_array(state.at.relative_to(who.hips()));
         let stands = self.bodies.as_ref().is_some_and(|b| b.stands(world, body));
         if stands || mass * who.gravity > 0.9 * self.arms.lift {
-            // Half a metre over the ground, or as high as it goes. Higher up it would tip over.
-            let hand = dvec3(0., -0.45, 0.5);
-            let at = nearest(forms.get(body)?, turn.inverse() * (hand - from));
+            // As high over the ground as it does not tip over, and as arms go down.
+            let form = forms.get(body)?;
+            let deep = (DMat3::from_quat(turn).abs() * extent(form).1).z;
+            // What stands in the ground they take at the height of their chest.
+            let high = if stands {
+                1.25
+            } else {
+                (1.3 * deep).clamp(0.42, 0.9)
+            };
+            let hand = dvec3(0., high - 0.95, 0.5);
+            let at = nearest(form, turn.inverse() * (hand - from));
             return Some(Load {
                 body,
                 mass,
@@ -337,16 +435,42 @@ impl Hands {
         };
         let yaw = who.yaw();
         let way = dvec3(yaw.sin() * up.cos(), up.sin(), yaw.cos() * up.cos());
-        let gives = heave(
+        let gives = self.throw_impulse(who, load, share);
+        // The swing gave it a part of that already.
+        let had = if load.way == Way::Dragged {
+            0.
+        } else {
+            let [x, y, z, ..] = state.twist;
+            (dvec3(x, y, z) - DVec3::from_array(who.velocity())).dot(way) * load.mass
+        };
+        let gives = way * (gives - had.clamp(0., gives));
+        bodies.grip(world, self.own.expect("only who is there throws"), None);
+        // What stays on the ground they shove as high up as their chest is, so a drum falls.
+        let at = if load.way == Way::Dragged {
+            let chest = dvec3(yaw.sin(), 0., yaw.cos()) * 0.4 + DVec3::Y * 0.25;
+            let from = DVec3::from_array(state.at.relative_to(who.hips()));
+            let turn = DQuat::from_array(state.turn);
+            let ports = world.ports();
+            let forms = world.graph().look(&ports.pieces);
+            let near = forms.get(load.body);
+            near.map_or(DVec3::ZERO, |f| {
+                turn * nearest(f, turn.inverse() * (chest - from))
+            })
+        } else {
+            DVec3::ZERO
+        };
+        let at = state.at.translated(at.to_array());
+        bodies.push(world, load.body, at, gives.to_array());
+        let left = who.brace((-gives).to_array(), BRACE);
+        who.shove(left, 0.);
+    }
+    fn throw_impulse(&self, who: &Person, load: &Load, share: f64) -> f64 {
+        heave(
             self.arms.work * share,
             [load.mass, who.mass()],
             who.withstands(BRACE),
-        );
-        let gives = way * gives.min(self.arms.fastest * load.mass);
-        bodies.grip(world, self.own.expect("only who is there throws"), None);
-        bodies.push(world, load.body, state.at, gives.to_array());
-        let left = who.brace((-gives).to_array(), BRACE);
-        who.shove(left, 0.);
+        )
+        .min(self.arms.fastest * load.mass)
     }
     /// Where each hand is on what they hold, from the hips.
     fn touches(&self, world: &Domain, who: &Person, bodies: &Bodies) -> [Option<Touch>; 2] {
@@ -443,6 +567,7 @@ fn hold(
     state: &Body,
     world: &Domain,
     who: &Person,
+    (wound, swinging): (f64, Option<Swing>),
     dt: f64,
 ) -> Option<Option<DQuat>> {
     let yaw = DQuat::from_rotation_y(who.yaw());
@@ -450,12 +575,28 @@ fn hold(
     let from = yaw.inverse() * DVec3::from_array(state.at.relative_to(who.hips()));
     let now = from + yaw.inverse() * turn * load.at;
     match load.way {
-        Way::Lifted { to, lies, .. } => {
+        Way::Lifted { to, lies, half } => {
             if now.distance(load.to) > SLIPS {
                 return None;
             }
-            let way = to - load.to;
-            load.to += way.clamp_length_max(RAISE * dt);
+            let handy = half.max_element() < HANDY[0] && load.mass < HANDY[1];
+            let [back, ahead] = if handy {
+                OVER
+            } else {
+                [to + DIPS, to + LEAVES]
+            };
+            let (to, fast) = match swinging {
+                Some(swing) => {
+                    let to = to.lerp(ahead, swing.share.sqrt());
+                    // A light load must still be moving when the hands open.
+                    let left = (SWING - swing.elapsed).max(dt);
+                    let pace = (to - load.to).length() / left;
+                    (to, pace.min(swing.speed))
+                }
+                None if wound > 0. => (to.lerp(back, wound.sqrt()), 1.5 * RAISE),
+                None => (to, RAISE),
+            };
+            load.to += (to - load.to).clamp_length_max(fast * dt);
             let lies = yaw * lies;
             let off = turn.angle_between(lies);
             let share = if off > TURNS { TURNS / off } else { 1. };
@@ -581,7 +722,7 @@ mod tests {
         Column, Controls, Guest, Location,
         systems::{Push, pieces::Piece},
     };
-    use std::f64::consts::FRAC_PI_2;
+    use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
     /// Somebody at the origin who looks along Z, with one thing before them.
     struct Play {
@@ -592,6 +733,8 @@ mod tests {
         thing: Slot,
         dt: f64,
         fell: bool,
+        /// The furthest that the thing was from straight ahead of them, rad.
+        askew: f64,
     }
     impl Play {
         fn new(solid: Solid, pose: Pose, rate: f64) -> Self {
@@ -615,6 +758,7 @@ mod tests {
                 thing,
                 dt: 1. / rate,
                 fell: false,
+                askew: 0.,
             };
             play.go(0., &[], 0.5);
             play
@@ -642,6 +786,9 @@ mod tests {
                     met.iter_mut().map(|m| m as _).collect();
                 self.world
                     .step_among(self.dt, Controls::default(), Some(focus), &mut guests);
+                let off = self.thing() - self.who();
+                let angle = (off.x.atan2(off.z) - self.yaw() + PI).rem_euclid(TAU) - PI;
+                self.askew = self.askew.max(angle.abs());
                 self.fell |= self.gauge("Gait").as_deref() == Some("down");
                 if std::env::var_os("TRACE").is_some()
                     && tick % ((0.1 / self.dt).round() as usize).max(1) == 0
@@ -713,6 +860,34 @@ mod tests {
         }
     }
     #[test]
+    fn who_turns_waits_for_the_load() {
+        for rate in RATES {
+            for mass in [0.43, 12., 45.] {
+                let at = Pose::at(Location::new(0., 0.141, 0.6));
+                let mut play = Play::new(crate_of(mass, [0.25, 0.14, 0.18]), at, rate);
+                play.go(0., &[Key::F], 0.1);
+                play.go(0., &[], 1.2);
+                for (direction, keys) in [(-1., &[][..]), (1., &[Key::ShiftLeft][..])] {
+                    play.askew = 0.;
+                    play.go(direction, keys, 2.);
+                    let aim = if direction < 0. { PI } else { 0. };
+                    let first = (play.yaw().abs() - aim).abs();
+                    play.go(direction, keys, 1.);
+                    let final_aim = (play.yaw().abs() - aim).abs();
+                    assert!(
+                        first < FRAC_PI_2 && final_aim < PI - 3.,
+                        "{mass} kg at {rate} Hz: {first} rad after 2 s, {final_aim} after 3 s"
+                    );
+                    assert!(
+                        play.askew < 0.5 && !play.fell && play.gauge("Carries").is_some(),
+                        "{mass} kg come {} rad behind at {rate} Hz",
+                        play.askew
+                    );
+                }
+            }
+        }
+    }
+    #[test]
     fn they_come_to_rest_before_a_crate_that_stands_askew() {
         for rate in RATES {
             let at = Pose::at(Location::new(0.25, 0.301, 0.85)).turned([0., 1., 0.], 0.5);
@@ -757,6 +932,8 @@ mod tests {
                 play.gauge("Pushes").is_some(),
                 "they do not hold it at {rate} Hz"
             );
+            play.go(0., &[Key::T], 0.15);
+            play.go(0., &[], 0.3);
             play.go(-1., &[], 3.);
             let part = play
                 .gauge("Carries")
@@ -847,6 +1024,50 @@ mod tests {
         println!("{far:.2?} m");
         assert!(far.iter().all(|f| (3.5..7.).contains(f)), "{far:?} m");
         assert!((far[0] / far[2] - 1.).abs() < 0.1, "{far:?} m");
+    }
+    #[test]
+    fn the_ball_goes_overhead_before_it_flies() {
+        for rate in RATES {
+            let ball = Solid::new(Shape::ball(0.11), 1.).weighing(0.43);
+            let at = Pose::at(Location::new(0., 0.111, 0.62));
+            let mut play = Play::new(ball, at, rate);
+            play.go(0., &[Key::F], 0.1);
+            play.go(0., &[], 1.2);
+            let carried = play.thing();
+            play.go(0., &[Key::T], 0.8);
+            let overhead = play.thing();
+            assert!(
+                overhead.y > carried.y + 0.4,
+                "at {rate} Hz the ball went from {carried} to {overhead}"
+            );
+            assert!(play.gauge("Carries").is_some());
+            play.go(0., &[], 0.4);
+            assert!(
+                play.thing().z > overhead.z + 1. && play.gauge("Carries").is_none(),
+                "at {rate} Hz the ball went from {overhead} to {}",
+                play.thing()
+            );
+        }
+    }
+    #[test]
+    fn a_heavy_crate_leaves_the_hands_on_a_short_or_long_throw() {
+        for rate in RATES {
+            for seconds in [0.07, 0.8] {
+                let at = Pose::at(Location::new(0., 0.251, 0.7));
+                let mut play = Play::new(crate_of(45., [0.4, 0.25, 0.4]), at, rate);
+                play.go(0., &[Key::F], 0.1);
+                play.go(0., &[], 1.2);
+                play.go(0., &[Key::T], seconds);
+                let wound = play.thing();
+                assert!(play.gauge("Carries").is_some());
+                play.go(0., &[], 0.4);
+                assert!(
+                    play.thing().z > wound.z + 0.05 && play.gauge("Carries").is_none(),
+                    "at {rate} Hz after winding for {seconds} s it went from {wound} to {}",
+                    play.thing()
+                );
+            }
+        }
     }
     #[test]
     fn they_drag_what_is_too_heavy_and_roll_a_drum() {

@@ -108,6 +108,7 @@ impl Craft for Walk {
     fn place(&mut self, world: &mut Domain, mut at: Location, heading: f64) {
         at.local[1] = world.sample(at).height;
         self.who.relocate(at, heading);
+        self.hands.relocate();
         self.placed += 1;
     }
     fn steer(&mut self, helm: Option<&Helm>, dt: f64) {
