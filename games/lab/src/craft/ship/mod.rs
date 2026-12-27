@@ -258,6 +258,8 @@ struct Vessel {
     fitted: u64,
     /// What is solid of it and of what fell off.
     hulls: Vec<hull::Kept>,
+    /// Last flight clock time applied to hull coats, s.
+    last_wear_s: Option<f64>,
 }
 const NOSES: [Nose; 5] = [Nose::Free, Nose::Ahead, Nose::Back, Nose::Up, Nose::Down];
 
@@ -315,6 +317,7 @@ impl Vessel {
             applied_parts: PartsParams::default(),
             fitted: 0,
             hulls: vec![],
+            last_wear_s: None,
         }
     }
     fn sync_params(&mut self) {
@@ -983,8 +986,16 @@ impl Craft for Vessel {
             out.extend(f.ship.jets().map(|jet| blast(&pose, jet)));
         }
     }
-    fn mark(&mut self, coats: &mut [Option<&mut oxel_coat::Coat>], dt: f64) {
+    fn mark(&mut self, coats: &mut [Option<&mut oxel_coat::Coat>]) {
         let Some(f) = &self.flight else { return };
+        let now = f.time.seconds();
+        let dt = self
+            .last_wear_s
+            .replace(now)
+            .map_or(0., |prev| (now - prev).max(0.));
+        if dt <= 0. {
+            return;
+        }
         let onset = f64::from(700u16);
         let mut idx = 0;
         for ship in std::iter::once(&f.ship).chain(f.others()) {

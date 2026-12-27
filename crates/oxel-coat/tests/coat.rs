@@ -577,4 +577,59 @@ fn soot_clings_and_heat_marks_persist() {
     assert_eq!(hull.sear_at(top_spot), hot);
     hull.clean_sear();
     assert_eq!(hull.sear_at(top_spot), 0.);
+    // Repeated 60 Hz ticks accumulate thermal marks smoothly instead of rounding to zero.
+    for _ in 0..60 {
+        hull.sear(|_, out| if out[1] > 0.5 { 1400. } else { 400. }, 1. / 60.);
+    }
+    let after_1s = hull.sear_at(top_spot);
+    assert!(
+        after_1s > 0.05,
+        "60 Hz reentry ticks must accumulate sear: {after_1s}"
+    );
+}
+
+/// A dried-out tile whose weathering deadline reached infinity wakes up again when new
+/// water lands or when the air temperature changes, and a dusted coat sleeps again once
+/// pending doses drain.
+#[test]
+fn dried_tile_wakes_on_new_water_and_dusted_coat_sleeps() {
+    let mut coat = Coat::new(plate(), Base::PAINT);
+    coat.spread(Stuff::Dirt, 0.05, 0.5, |p| p[1] > 0.004);
+    let calm = Motion::default();
+    let dry_air = Air {
+        humidity: 0.2,
+        ..Air::default()
+    };
+    let mut gone = vec![];
+    for _ in 0..240 {
+        coat.step(&calm, &dry_air, 1. / 60., &mut gone);
+    }
+    assert!(coat.is_calm(&calm, &dry_air, 1. / 60.));
+    // Wet the sleeping tile again and verify water actually evaporates rather than freezing forever.
+    coat.spread(Stuff::Water, 0.08, 1., |p| p[1] > 0.004);
+    let water_before = coat.by_stuff()[Stuff::Water as usize];
+    for _ in 0..2400 {
+        coat.step(&calm, &dry_air, 1. / 60., &mut gone);
+    }
+    let water_after = coat.by_stuff()[Stuff::Water as usize];
+    assert!(
+        water_after < 0.98 * water_before,
+        "newly wetted dry tile must resume drying: before={water_before:.5}, after={water_after:.5}"
+    );
+    // Dust settling drains its doses vector and returns to whole-coat sleep.
+    let mut dusted = Coat::new(plate(), Base::PAINT);
+    let puff = oxel_coat::Puff {
+        at: [0., 0.1, 0.],
+        sigma: 0.5,
+        wind: [0.; 3],
+        kg: [0., 0., 0.02, 0., 0., 0., 0., 0.],
+    };
+    oxel_coat::settle(&mut dusted, &calm, &puff, [0.1, 0.1, 0.1]);
+    for _ in 0..600 {
+        dusted.step(&calm, &dry_air, 1. / 60., &mut gone);
+    }
+    assert!(
+        dusted.is_calm(&calm, &dry_air, 1. / 60.),
+        "dusted coat should return to whole-coat sleep once doses drain"
+    );
 }

@@ -321,8 +321,8 @@ struct Tile {
     heaps: [[u32; TEXELS]; STUFFS],
     /// Share of the fines that were wet together, 0 to 255.
     set: [u8; TEXELS],
-    /// Permanent thermal heat discoloration, 0 (pristine) to 255 (charred). Not matter.
-    sear: [u8; TEXELS],
+    /// Permanent thermal heat discoloration, 0 (pristine) to 1 (charred). Not matter.
+    sear: [f32; TEXELS],
     /// How firmly each texel holds, from what lies there and its warmth.
     states: [State; TEXELS],
     celsius: f32,
@@ -370,7 +370,7 @@ impl Tile {
             place,
             heaps: [[0; TEXELS]; STUFFS],
             set: [0; TEXELS],
-            sear: [0; TEXELS],
+            sear: [0.; TEXELS],
             states: [State::default(); TEXELS],
             celsius,
             since: 0.,
@@ -412,7 +412,7 @@ impl Tile {
         stock
     }
     fn is_bare(&self) -> bool {
-        self.heaps.iter().flatten().all(|h| weight(*h) == 0) && self.sear.iter().all(|s| *s == 0)
+        self.heaps.iter().flatten().all(|h| weight(*h) == 0) && self.sear.iter().all(|s| *s <= 0.)
     }
     /// Put so many steps on a texel. Returns those that found no room.
     fn put(&mut self, i: usize, k: usize, steps: u32, pack: u32) -> u32 {
@@ -438,6 +438,9 @@ impl Tile {
         self.heaps[k][i] = (old + new) | pack << 24;
         self.stale |= 1 << i;
         self.still = None;
+        if self.waits.is_infinite() {
+            self.waits = 0.;
+        }
         steps - new
     }
     fn take(&mut self, i: usize, k: usize, steps: u32) -> u32 {
@@ -578,6 +581,8 @@ pub struct Coat {
     pub(crate) dipped_at: Option<(Vec3, Quat, [f64; 2])>,
     /// Cumulative linear + rotational surface drift since the last full `dip` scan, m.
     pub(crate) dipped_drift: f64,
+    /// Seconds elapsed since the last full `dip` scan (forces periodic checks for flooding).
+    pub(crate) dipped_age: f64,
     /// Whether any tile was in ground contact at the last `dip` scan.
     pub(crate) any_ground: bool,
     /// What groups of tiles have saved up from the air. Empty before anything came.
@@ -623,6 +628,7 @@ impl Coat {
             dipped: vec![],
             dipped_at: None,
             dipped_drift: 0.,
+            dipped_age: 0.,
             any_ground: false,
             lays: 0,
             doses: vec![],
@@ -666,14 +672,19 @@ impl Coat {
     pub fn stats(&self) -> Stats {
         self.stats
     }
+    /// Whether any group still holds pending dust doses waiting to be laid down.
+    pub(crate) fn has_doses(&self) -> bool {
+        self.doses.iter().any(|d| d.steps.iter().any(|&s| s > 0))
+    }
     /// Whether nothing lies on it and nothing from the air waits to land.
     pub fn is_empty(&self) -> bool {
-        self.tiles.is_empty() && self.doses.is_empty()
+        self.tiles.is_empty() && !self.has_doses()
     }
     /// Forget where it last dipped, after an instantaneous move.
     pub fn moved(&mut self) {
         self.dipped_at = None;
         self.dipped_drift = 0.;
+        self.dipped_age = 0.;
         self.any_ground = false;
         self.calm = None;
     }
@@ -685,6 +696,7 @@ impl Coat {
     /// Advance the rest timer of a clean stationary coat without scanning or stepping.
     pub fn rest_step(&mut self, dt: f64) {
         self.rests += dt;
+        self.dipped_age += dt;
         self.stats = Stats::default();
     }
     /// Whether `step` has enough coated tiles to benefit from parallel workers.
@@ -693,7 +705,7 @@ impl Coat {
     }
     /// Whether nothing can happen on this step.
     pub fn is_calm(&self, motion: &Motion, air: &Air, dt: f64) -> bool {
-        if !air.clouds.is_empty() || !self.doses.is_empty() {
+        if !air.clouds.is_empty() || self.has_doses() {
             return false;
         }
         if self.tiles.is_empty() {
@@ -783,7 +795,7 @@ impl Coat {
         let (place, i) = (spot as usize / TEXELS, spot as usize % TEXELS);
         match self.of[place] {
             NONE => 0.,
-            t => f32::from(self.tiles[t as usize].sear[i]) / f32::from(u8::MAX),
+            t => self.tiles[t as usize].sear[i],
         }
     }
     /// Let skin heat in K leave permanent thermal marks over `dt` seconds. Above 700 K
@@ -808,14 +820,12 @@ impl Coat {
             let goal = ((temp - onset) / 1000.).clamp(0., 1.);
             let (place, i) = (spot_i / TEXELS, spot_i % TEXELS);
             let tile = self.tile(place, self.celsius);
-            let old = f32::from(tile.sear[i]) / f32::from(u8::MAX);
+            let old = tile.sear[i];
             if goal <= old {
                 continue;
             }
-            let next = ((old + (goal - old) * rate) * f32::from(u8::MAX))
-                .round()
-                .clamp(0., f32::from(u8::MAX)) as u8;
-            if next > tile.sear[i] {
+            let next = (old + (goal - old) * rate).clamp(0., 1.);
+            if next > old {
                 tile.sear[i] = next;
                 tile.revision = next_rev;
                 changed = true;
@@ -829,8 +839,8 @@ impl Coat {
     pub fn clean_sear(&mut self) {
         let mut changed = false;
         for tile in &mut self.tiles {
-            if tile.sear.iter().any(|s| *s != 0) {
-                tile.sear = [0; TEXELS];
+            if tile.sear.iter().any(|s| *s > 0.) {
+                tile.sear = [0.; TEXELS];
                 tile.emptier = true;
                 tile.revision = self.revision + 1;
                 changed = true;
@@ -1008,6 +1018,7 @@ impl Coat {
         let every = (1. / (f64::from(self.habits.looks) * dt)).round().max(1.);
         let span = every * dt;
         let felt = Felt::new(motion, air.wind, dt, span);
+        let temp_changed = (air.celsius - self.celsius).abs() > 0.1;
         self.celsius = air.celsius;
         self.tick = self.tick.wrapping_add(1);
         let elapsed = dt as f32 + slept;
@@ -1017,6 +1028,9 @@ impl Coat {
             let drowned = self.dips.get(tile.place as usize);
             let drowned = drowned.is_some_and(|d| d.water != 0);
             tile.since = if drowned { 0. } else { tile.since + elapsed };
+            if temp_changed && tile.waits.is_infinite() {
+                tile.waits = 0.;
+            }
             if tile.still.is_some_and(|s| s.rests == f32::INFINITY) {
                 // What holds still does not save up time.
                 tile.idle = tile.idle.min(span as f32);
@@ -1051,7 +1065,7 @@ impl Coat {
     /// If every coated tile sleeps and no dose waits, remember how long the whole coat can rest.
     fn rests_whole(&self, motion: &Motion, felt: &Felt, air: &Air) -> Option<Calm> {
         if !self.going.is_empty()
-            || !self.doses.is_empty()
+            || self.has_doses()
             || !air.clouds.is_empty()
             || self.tiles.is_empty()
         {

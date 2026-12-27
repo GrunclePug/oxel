@@ -857,9 +857,7 @@ impl Field {
             let wardrobe = self.wardrobe.get_or_insert_default();
             wardrobe.dress(&mut self.world, &mut crafts, &settings, due, self.patient);
             for ((_, craft), shown) in self.crafts.iter_mut().zip(&mut crafts) {
-                if let Some(dt) = due {
-                    wardrobe.mark(shown, |coats| craft.mark(coats, dt));
-                }
+                wardrobe.mark(shown, |coats| craft.mark(coats));
                 if let Some(coats) = &shown.coats {
                     craft.wears(&mut self.world, coats);
                 }

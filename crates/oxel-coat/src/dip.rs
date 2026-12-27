@@ -83,15 +83,21 @@ pub(crate) struct Dip {
 pub fn dip(coat: &mut Coat, motion: &Motion, bed: &mut impl Bed, dt: f64) -> Dipped {
     let mut books = Dipped::default();
     let surface = coat.surface().clone();
-    if dt <= 0. || !coat.wakes(motion, dt, RESTS) {
+    if dt <= 0. {
         return books;
     }
-    // If the body barely moved since the last full scan and the ground/water surface under its
-    // middle did not move either, nothing new can enter or leave contact (unless sliding in the
-    // ground or dirty tiles are washing in moving water).
     let speed = norm(motion.velocity) + norm(motion.spin) * surface.reach;
-    if let Some((_, was_turn, was_under)) = coat.dipped_at {
+    if coat.dipped_at.is_some() {
         coat.dipped_drift += speed * dt;
+        coat.dipped_age += dt;
+    }
+    if !coat.wakes(motion, dt, RESTS) {
+        return books;
+    }
+    // If the body barely moved since the last full scan, has not aged past the periodic full
+    // check (catching flooding at one end of a long stationary hull), and the ground/water
+    // surface under its middle did not move either, skip rescanning all tiles.
+    if let Some((_, was_turn, was_under)) = coat.dipped_at {
         let dot_q = (0..4)
             .map(|k| motion.turn[k] * was_turn[k])
             .sum::<f64>()
@@ -99,7 +105,7 @@ pub fn dip(coat: &mut Coat, motion: &Motion, bed: &mut impl Bed, dt: f64) -> Dip
             .min(1.);
         let turned = 2. * (1. - dot_q * dot_q).max(0.).sqrt() * surface.reach;
         let sliding = coat.any_ground && speed >= 0.01;
-        if !sliding && coat.dipped_drift + turned < 0.25 * surface.pitch {
+        if !sliding && coat.dipped_age < 2. && coat.dipped_drift + turned < 0.25 * surface.pitch {
             let now = bed.under(motion.at);
             let levels = now.map_or([f64::NEG_INFINITY; 2], |u| {
                 [motion.at[1] + u.ground, motion.at[1] + u.water]
@@ -152,6 +158,7 @@ pub fn dip(coat: &mut Coat, motion: &Motion, bed: &mut impl Bed, dt: f64) -> Dip
     });
     coat.dipped_at = Some((end.at, end.turn, levels));
     coat.dipped_drift = 0.;
+    coat.dipped_age = 0.;
     coat.any_ground = coat.dips.iter().any(|d| d.ground != 0);
     (coat.floor, coat.dipped) = (floor, dipped);
     books

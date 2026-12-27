@@ -582,7 +582,10 @@ impl Yard {
         let entry = self.entries.get_mut(slot)?;
         let delta_kg = (kg - entry.coat.0).abs();
         let delta_first = norm(sub(first, entry.coat.1));
-        if delta_kg < 1e-6 && delta_first < 1e-6 {
+        let delta_second = (0..6)
+            .map(|i| (second[i] - entry.coat.2[i]).abs())
+            .fold(0., f64::max);
+        if delta_kg < 1e-6 && delta_first < 1e-6 && delta_second < 1e-6 {
             return None;
         }
         let bare = entry.solid.bare_weight();
@@ -596,6 +599,10 @@ impl Yard {
         entry.weight = combined;
         entry.com = new_com;
         entry.bases = seat::bases(&entry.solid, new_com);
+        if norm(shift) > 0. {
+            // Buoyancy slices, digging pit and seat cache are relative to the previous COM.
+            (entry.foot.seat, entry.dig, entry.cuts) = (None, None, OnceLock::new());
+        }
         let bubble_id = entry.bubble;
         let handle = entry.handle;
         let pieces = entry.solid.pieces_about(new_com);
@@ -603,14 +610,19 @@ impl Yard {
             .bubbles
             .get_mut(&bubble_id)
             .expect("every body is in a bubble");
-        let wake = delta_kg > 1e-4 || norm(shift) > 1e-4;
+        let wake = delta_kg > 1e-4 || norm(shift) > 1e-4 || delta_second > 1e-4;
         let mut weight = combined;
         weight.local_com = engine::Vector::ZERO;
         let body = &mut home.world.bodies[handle];
         if norm(shift) > 0. {
             let turn = body.rotation().to_array();
-            let pos = add(body.translation().to_array(), rotate(turn, shift));
+            let by = rotate(turn, shift);
+            let pos = add(body.translation().to_array(), by);
             body.set_translation(engine::Vector::from_array(pos), wake);
+            // Keep material point velocities unchanged when shifting the COM of a spinning body.
+            let spin = body.angvel().to_array();
+            let vel = add(body.linvel().to_array(), cross(spin, by));
+            body.set_linvel(engine::Vector::from_array(vel), wake);
         }
         body.set_additional_mass_properties(weight, wake);
         let colliders: Vec<_> = body.colliders().to_vec();

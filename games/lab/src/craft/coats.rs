@@ -424,8 +424,7 @@ impl Wardrobe {
             };
             let pickup = craft.card.is_pickup();
             let person = craft.card.is_person() && craft.person.is_some();
-            if craft.away() || (pickup && !whole) || (!pickup && !person && craft.parts.is_empty())
-            {
+            if (pickup && !whole) || (!pickup && !person && craft.parts.is_empty()) {
                 continue;
             }
             let Some(cuts) = self.cuts(craft, n, wait) else {
@@ -434,12 +433,16 @@ impl Wardrobe {
             let i = self.fits(craft, &cuts);
             let dress = &mut self.dresses[i];
             let moved = std::mem::replace(&mut dress.placed, craft.placed) != craft.placed;
+            // Craft away in high-altitude flight keep their coats attached so reentry thermal
+            // marks and engine soot accumulate, while skipping ground/local-atmosphere wear.
             for (part, worn) in dress.worn.iter_mut().enumerate() {
                 let Some(worn) = worn else { continue };
                 if moved {
                     worn.moved();
                 }
-                if let Some(dt) = dt {
+                if !craft.away()
+                    && let Some(dt) = dt
+                {
                     let (at, turn) = craft.place(part);
                     let base = *worn.coat.base();
                     worn.coat.tune(&base, &settings.habits);

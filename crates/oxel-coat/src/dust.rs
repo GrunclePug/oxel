@@ -227,6 +227,9 @@ impl Coat {
             let dose = *dose;
             self.doses[g] = self.lay_group(surface, (up, most), g, dose, tick);
         }
+        if !self.has_doses() {
+            self.doses.clear();
+        }
     }
     /// Returns what found no hold.
     fn lay_group(

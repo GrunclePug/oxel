@@ -221,7 +221,7 @@ pub trait Craft: Send {
     /// What sticks to its parts now, which it carries around.
     fn wears(&mut self, _world: &mut Domain, _coats: &[Option<Arc<coats::Coated>>]) {}
     /// Apply self-generated exhaust soot or thermal marks to live coats in the wardrobe.
-    fn mark(&mut self, _coats: &mut [Option<&mut oxel_coat::Coat>], _dt: f64) {}
+    fn mark(&mut self, _coats: &mut [Option<&mut oxel_coat::Coat>]) {}
     /// What the pickup is told to do.
     fn drive(&self) -> Option<Controls> {
         None

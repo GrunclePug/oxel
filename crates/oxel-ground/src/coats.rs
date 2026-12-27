@@ -15,6 +15,7 @@ type Vec3 = [f64; 3];
 const SNOW: usize = Stuff::Snow as usize;
 const ICE: usize = Stuff::Ice as usize;
 const WATER: usize = Stuff::Water as usize;
+const SOOT: usize = Stuff::Soot as usize;
 /// Water shallower than this is only wet ground, m.
 const FILM: f64 = 1e-3;
 /// Fines that have been wetter than this hang together, as a share of their pores.
@@ -340,7 +341,7 @@ impl Coupling {
     /// Send on its way what has left a thing. Pieces that leave from one place fly together: a
     /// wheel lets go of hundreds in a step.
     fn scatter(&mut self, origin: Location, pieces: &mut [Piece]) {
-        let solid = |p: &Piece| p.steps[..=ICE].iter().any(|s| *s > 0);
+        let solid = |p: &Piece| p.steps[..=ICE].iter().any(|s| *s > 0) || p.steps[SOOT] > 0;
         let cell = |p: &Piece| p.at.map(|v| (v / CROWD).floor() as i64);
         let whole = |p: &Piece| p.at.map(f64::to_bits);
         pieces.sort_unstable_by_key(|p| (solid(p), cell(p), whole(p)));
@@ -378,7 +379,10 @@ impl Coupling {
     }
     fn loose(&mut self, origin: Location, crowd: &Crowd) {
         self.debris.emission_offset = crowd.when;
-        let kg = crowd.by_stuff;
+        let mut kg = crowd.by_stuff;
+        // Account for shed carbon soot with fine clay/mud grains so it never vanishes or turns to water.
+        kg[3] += kg[SOOT];
+        kg[SOOT] = 0.;
         let volumes: [f64; 4] = std::array::from_fn(|n| kg[n] / BULK_DENSITY[n]);
         let soil: f64 = kg[..4].iter().sum();
         let pores = volumes.iter().sum::<f64>() - soil / GRAIN_KG_M3;
@@ -649,8 +653,11 @@ impl Bed for Reach<'_> {
         }
         came
     }
-    fn give(&mut self, at: Vec3, velocity: Vec3, kg: [f64; STUFFS]) {
+    fn give(&mut self, at: Vec3, velocity: Vec3, mut kg: [f64; STUFFS]) {
         let Some(under) = self.under(at) else { return };
+        // Fold washed carbon soot into fine mineral mud so mass is conserved in ground/water.
+        kg[3] += kg[SOOT];
+        kg[SOOT] = 0.;
         if under.water > 0. && under.ground <= 0. {
             // It clouds the water, or sinks by itself.
             self.change(at, |cell, area| {

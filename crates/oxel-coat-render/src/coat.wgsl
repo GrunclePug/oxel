@@ -107,7 +107,7 @@ fn coat_surface(s: CoatOut, front: bool) -> CoatSurface {
     }
     var soil = textureSampleLevel(coat_maps, coat_sampler, uv, 1, 0.);  // shares of the area by mineral
     let near = 1. - smoothstep(0.0015, 0.006, pixel);
-    let mid = 1. - smoothstep(0.006, 0.03, pixel);
+    let mid = 1. - smoothstep(0.018, 0.075, pixel);
 
     // Up close, blend the 2x2 texel neighbourhood on partial-coverage edge pixels with an
     // isotropic radial kernel weighted by thickness so mud edges form rounded organic lobes
@@ -162,12 +162,13 @@ fn coat_surface(s: CoatOut, front: bool) -> CoatSurface {
     let grit = coat_noise(s.own, 0.0032, 31.);
     let pitch_n = coat_noise(s.own, max(thing.size.w, 0.01) * 1.25, f32(7));
     let rough_n = (0.62 * lumps.w * mid + 0.66 * clods.w + 0.42 * grit.w * near);
-    let edge_n = 0.75 * pitch_n.w * mid + 0.65 * clods.w + 0.55 * lumps.w * mid + 0.35 * grit.w * near;
+    let edge_n = 1.05 * pitch_n.w * mid + 0.8 * clods.w + 0.55 * lumps.w * mid + 0.35 * grit.w * near;
 
     // Soil lies in patches where there is little of it, and closed where there is much. Dust
     // has no crumbs to make patches: thinner than a hair it is a veil.
     let crumbs = smoothstep(0.00004, 0.0004, body.x);
-    let hidden = coat_cover(clamp(more.y, 0., 1.), mix(rough_n, edge_n, crumbs), mix(0.12, 0.94 * mid, crumbs));
+    let rim_gate = mix(1., smoothstep(0.008, 0.03, more.y), crumbs);
+    let hidden = coat_cover(clamp(more.y, 0., 1.), mix(rough_n, edge_n, crumbs), mix(0.12, 0.94 * mid, crumbs)) * rim_gate;
     let white = coat_cover(clamp(body.w, 0., 1.), -edge_n, 0.8 * mid);
     let kinds = soil / max(1e-5, dot(soil, vec4f(1.)));
     let firm = 1. - 0.45 * body.z;
@@ -205,7 +206,7 @@ fn coat_surface(s: CoatOut, front: bool) -> CoatSurface {
         metal *= 1. - mask;
     }
     // Paste that is full of water has a skin of it.
-    var film = hidden * smoothstep(0.55, 0.95, body.z);
+    var film = hidden * smoothstep(0.68, 0.98, body.z);
     if white > 0. {
         colour = mix(colour, FRESH_SNOW * mix(1., 0.82, clamp(body.z, 0., 1.)), white);
         rough = mix(rough, 0.86, white);
@@ -262,8 +263,8 @@ fn coat_surface(s: CoatOut, front: bool) -> CoatSurface {
     // and water shows it through.
     let solid = max(max(hidden, white), scorch);
     let there = select(1., max(solid, film), over);
-    if there < 0.004 { discard; }
-    var m = material(clamp(colour / there, vec3f(0.), vec3f(0.95)), rough, metal, n);
+    if there < 0.015 { discard; }
+    var m = material(clamp(colour / max(there, 0.06), vec3f(0.), vec3f(0.95)), rough, metal, n);
     m.outer = normalize(mix(outer, n, 0.5));
     m.owner = OCCLUDERS;
     m.open = clamp(1. + 0.18 * min(0., rough_n) * hidden * smoothstep(0., 0.004, body.x), 0.6, 1.);

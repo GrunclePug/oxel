@@ -447,7 +447,10 @@ impl Boat {
         };
         let delta_kg = (kg - self.coat.0).abs();
         let delta_first = (first - self.coat.1).length();
-        if delta_kg < 1e-6 && delta_first < 1e-6 {
+        let delta_second = (0..6)
+            .map(|i| (second[i] - self.coat.2[i]).abs())
+            .fold(0., f64::max);
+        if delta_kg < 1e-6 && delta_first < 1e-6 && delta_second < 1e-6 {
             return;
         }
         let (m0, c0, i0) = self.bare;
@@ -466,12 +469,17 @@ impl Boat {
         let sz = (zz - 2. * first.z * centre.z + kg * centre.z * centre.z).max(0.);
         let coat_i = DVec3::new(sy + sz, sz + sx, sx + sy);
         let old = self.vessel.centre;
-        self.vessel.body.at += self.vessel.body.turn * (centre - old);
+        let by = self.vessel.body.turn * (centre - old);
+        self.vessel.body.at += by;
+        self.vessel.body.velocity += self.vessel.body.spin.cross(by);
+        if let Some(p) = &mut self.vessel.patch {
+            p.shift(by);
+        }
         self.vessel.centre = centre;
         self.vessel.body.mass = mass;
         self.vessel.body.inertia = bare_i + coat_i;
         self.coat = (kg, first, second);
-        if delta_kg > 1e-3 || (centre - old).length() > 1e-4 {
+        if delta_kg > 1e-3 || (centre - old).length() > 1e-4 || delta_second > 1e-3 {
             self.still = 0.;
         }
     }

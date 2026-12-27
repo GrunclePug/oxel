@@ -148,7 +148,19 @@ impl Layers {
     ) {
         let worn = crafts
             .iter()
-            .flat_map(|c| c.coats.as_deref().unwrap_or_default())
+            .flat_map(|craft| {
+                let hide_head = craft.card.is_person() && within == Some(craft.card);
+                craft
+                    .coats
+                    .as_deref()
+                    .unwrap_or_default()
+                    .iter()
+                    .enumerate()
+                    .filter_map(move |(part, coated)| {
+                        (!(hide_head && part == crate::craft::coats::PERSON_HEAD))
+                            .then_some(coated.as_ref())
+                    })
+            })
             .flatten()
             .chain(tree_coats.iter().map(|t| &t.coated));
         let coats = &mut self.coats;
