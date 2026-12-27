@@ -28,6 +28,7 @@ use std::{
 use turns::{Moment, Studio, Turns};
 use wgpu::*;
 
+pub(super) mod cells;
 mod quilt;
 mod turns;
 

@@ -11,10 +11,10 @@ const CELL: usize = 4;
 pub const PERIOD: usize = 32;
 const SIDE: usize = CELL * PERIOD;
 
-fn hash(x: usize, y: usize, z: usize) -> Vec3 {
+fn hash(x: usize, y: usize, z: usize, period: usize) -> Vec3 {
     // PCG3D on wrapped lattice coordinates.
     let mut v = [x, y, z].map(|a| {
-        ((a % PERIOD) as u32)
+        ((a % period) as u32)
             .wrapping_mul(1664525)
             .wrapping_add(1013904223)
     });
@@ -33,17 +33,19 @@ fn hash(x: usize, y: usize, z: usize) -> Vec3 {
 }
 
 /// Gradient in lattice units, then the value.
-fn sample(p: Vec3) -> Vec4 {
+pub(super) fn sample(p: Vec3, period: usize) -> Vec4 {
     let base = p.floor();
     let f = p - base;
-    let [i, j, k] = base.to_array().map(|v| v as usize);
+    let [i, j, k] = base
+        .to_array()
+        .map(|v| (v as i32).rem_euclid(period as i32) as usize);
     let u = f * f * f * (f * (f * 6. - 15.) + 10.);
     let du = 30. * f * f * (f * (f - 2.) + 1.);
     let mut value = 0.;
     let mut gradient = Vec3::ZERO;
     for corner in 0..8_usize {
         let o = [corner & 1, (corner >> 1) & 1, corner >> 2];
-        let g = hash(i + o[0], j + o[1], k + o[2]);
+        let g = hash(i + o[0], j + o[1], k + o[2], period);
         let d = f - Vec3::from_array(o.map(|v| v as f32));
         let side = |a: usize| {
             if o[a] == 1 {
@@ -64,7 +66,10 @@ pub fn table(gpu: &Gpu) -> TextureView {
     let mut texels: Vec<Vec4> = (0..SIDE * SIDE * SIDE)
         .map(|i| {
             let at = [i % SIDE, i / SIDE % SIDE, i / (SIDE * SIDE)];
-            sample(Vec3::from_array(at.map(|v| (v as f32 + 0.5) / CELL as f32)))
+            sample(
+                Vec3::from_array(at.map(|v| (v as f32 + 0.5) / CELL as f32)),
+                PERIOD,
+            )
         })
         .collect();
     // Unit variance lets a style reason about thresholds in deviations.
@@ -138,13 +143,15 @@ mod tests {
             Vec3::new(8., 9.5, 30.01),
         ] {
             let e = 1e-2;
-            let fd = Vec3::from_array(
-                [Vec3::X, Vec3::Y, Vec3::Z]
-                    .map(|a| (sample(p + a * e).w - sample(p - a * e).w) / (2. * e)),
-            );
-            assert!((fd - sample(p).truncate()).length() < 2e-2);
-            let far = sample(p + Vec3::splat(PERIOD as f32));
-            assert!((far - sample(p)).length() < 1e-3);
+            let fd =
+                Vec3::from_array([Vec3::X, Vec3::Y, Vec3::Z].map(|a| {
+                    (sample(p + a * e, PERIOD).w - sample(p - a * e, PERIOD).w) / (2. * e)
+                }));
+            assert!((fd - sample(p, PERIOD).truncate()).length() < 2e-2);
+            let far = sample(p + Vec3::splat(PERIOD as f32), PERIOD);
+            assert!((far - sample(p, PERIOD)).length() < 1e-3);
         }
+        let p = Vec3::new(-1.39, 7.33, -9.53);
+        assert!((sample(p, 4) - sample(p + Vec3::splat(12.), 4)).length() < 1e-4);
     }
 }

@@ -3,6 +3,8 @@
 // light of the sky from above and of the land from below. The cells are 100 m wide.
 // What is smaller comes from noise that eats into the edges, where the air mixes.
 
+@group(3) @binding(0) var cloud_cells: texture_3d<f32>;
+
 const BILLOWS_STEPS=400;
 /// A ray gives up when so little gets through.
 const BILLOWS_LEFT=0.015;
@@ -17,48 +19,49 @@ fn billows_step(t:f32, end:f32, left:i32)->f32 {
     let share=max(frame.deck[9].w,log(max(end/max(t,1000.),1.))/f32(left));
     return max(frame.deck[9].z,share*t);
 }
-/// How far bulges stand out, around 0: round heaps with creases between them, from
-/// `count` sizes of 400 m and less. Smaller ones than `least` would only flicker. `how`
-/// the air moves, 0.1 to 1, tells whether they are bulges of air that shoots up or wisps
-/// of air that sinks and dries. Below `few` or above `many` nobody cares by how much.
-fn billows_bulges(place:vec3f, high:f32, least:f32, count:i32, how:f32, few:f32, many:f32)->f32 {
-    let wisps=frame.deck[12].x*(1.-smoothstep(0.1,0.55,how));
-    // The least and the most that one of them can be. The noise is in deviations, and the
-    // few places beyond 2.5 count as that.
-    let ends=mix(vec2f(-1.,2.125),vec2f(-2.125,1.),wisps);
+/// Draw deep round turrets where the air rises and streaks where it dries.
+fn billows_bulges(place:vec3f, high:f32, least:f32, how:f32)->f32 {
+    let wide=billows_wide();
+    let p=vec3f(place.xy,high/wide);
+    let footprint=64.*least/wide;
+    let cells=textureSampleLevel(cloud_cells,pack_sampler,p,max(log2(footprint),0.));
+    let top=smoothstep(frame.deck[1].w,frame.deck[1].w+1500.,high);
+    let wisps=frame.deck[12].x*(1.-smoothstep(0.1,0.55,how))*(1.-0.55*top);
     let finer=deck_finer();
-    // Shares of all, which are 1 together.
-    var weight=select((1.-finer)/(1.-pow(finer,f32(count))),1./f32(count),finer>0.999);
-    let q=vec3f(place.xy*billows_wide(),high);
-    var sum=0.;
-    var left=1.;
-    // One period of it is as wide as the box, so its edges fit.
-    var size=400.;
-    for(var i=0;i<count;i++) {
-        let shows=smoothstep(0.7*least,1.6*least,size);
-        // This one is too small, and so are all that follow.
-        if shows<=0. || sum+left*ends.y<=few || sum+left*ends.x>=many { break; }
-        let period=32.*size;
-        // Small ones rise and turn over.
-        let at=q/period-vec3f(0.,0.,frame.deck[3].z*f32(i));
-        let n=textureSampleLevel(noise_volume,pack_sampler,at+vec3f(0.37,0.11,0.73)*f32(i),0.).w;
-        let bulge=1.25*min(abs(n),2.5)-1.;
-        sum+=weight*shows*mix(bulge,-bulge,wisps);
-        left-=weight;
-        size*=0.5;
-        weight*=finer;
+    let centre=128./255.;
+    let body=6.*(cells.r-centre);
+    let hill=2.6*(mix(cells.g,cells.b,wisps)-centre);
+    var edges=3.0*(cells.a-centre);
+    var scale=4.;
+    var weight=1.6*finer;
+    for(var i=0;i<3;i++) {
+        let size=wide/(8.*scale);
+        let shows=1.-smoothstep(0.5*size,1.5*size,least);
+        if shows<=0. { break; }
+        let drift=vec3f(0.27,0.53,0.19-frame.deck[3].z)*f32(i+1);
+        let q=scale*p+drift;
+        let fine=textureSampleLevel(cloud_cells,pack_sampler,q,max(log2(scale*footprint),0.));
+        let small=1.-smoothstep(0.25*size,0.75*size,least);
+        edges+=3.2*weight*(shows*(mix(fine.g,fine.b,wisps)-centre)
+            +finer*small*(fine.a-centre));
+        scale*=4.;
+        weight*=finer*finer;
     }
-    return sum;
+    // Exposed tops have more little scallops. The broad water-bearing core
+    // is set by the simulation and keeps its density.
+    return clamp(body+hill+(0.8+0.35*top)*edges,-1.,1.);
 }
 /// What a place takes out of a ray, 1/m, where the cells around it have `thick`.
-fn billows_thick(thick:f32, place:vec3f, high:f32, least:f32, count:i32, how:f32)->f32 {
+fn billows_thick(thick:f32, place:vec3f, high:f32, least:f32, how:f32)->f32 {
     let full=thick*deck_full();
     if full<=0.02 { return 0.; }
-    // Deep within and far out the bulges change nothing.
     let base=deck_crisp()*full-deck_trims();
-    let ragged=max(deck_ragged(),1e-3);
-    let bulges=billows_bulges(place,high,least,count,how,-base/ragged,(1.-base)/ragged);
-    return deck_dense()*saturate(base+ragged*bulges)*smoothstep(0.02,0.2,full);
+    let ragged=deck_ragged();
+    if base<=-ragged { return 0.; }
+    let dense=deck_dense()*smoothstep(0.02,0.2,full);
+    if base>=1.+ragged { return dense; }
+    let bulges=billows_bulges(place,high,least,how);
+    return dense*saturate(base+ragged*bulges);
 }
 /// What the wakes of engines do at a place on a ray. `groups` are those that it passes, one
 /// bit for each.
@@ -193,9 +196,9 @@ fn billows_dry(ray:vec3f, end:f32, dice:f32)->Billows {
             since=0.;
             continue;
         }
-        var thick=billows_thick(cell.r,place,high,0.7*fine,7,cell.a);
+        var thick=billows_thick(cell.r,place,high,0.7*fine,cell.a);
         if trail.dries.y<-1e-6 && cell.r<=0. {
-            let torn=billows_bulges(place,high,0.7*fine,5,0.1,-1.25,4.);
+            let torn=billows_bulges(place,high,0.7*fine,0.1);
             thick=trail_thick(-trail.dries.y)*saturate(1.+0.8*torn);
         }
         thick*=deck_ends(t);
@@ -222,7 +225,7 @@ fn billows_dry(ray:vec3f, end:f32, dice:f32)->Billows {
                     let at=vec3f(ray.x*t+sun.x*away,up,ray.z*t+sun.z*away);
                     full=trail_thick(trail_water(full)-trail_at(groups,at,trail_torn(there,up)).dries.x);
                 }
-                depth+=billows_thick(full,there,up,max(25.,fine),4,cell.a)*(0.8*away+10.);
+                depth+=billows_thick(full,there,up,max(25.,fine),cell.a)*(0.8*away+10.);
             }
             let beyond=deck_at(quilt,deck_place(ray.xz*t+sun.xz*190.,high+sun.y*190.));
             depth+=beyond.g;

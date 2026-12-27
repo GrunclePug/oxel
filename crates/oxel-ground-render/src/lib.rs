@@ -145,6 +145,7 @@ struct PrevCamera {
 
 struct Layouts {
     scene: BindGroupLayout,
+    cloud_cells: BindGroupLayout,
     cascade: BindGroupLayout,
     behind: BindGroupLayout,
     covered: BindGroupLayout,
@@ -268,7 +269,7 @@ impl Pipelines {
                 .create_for(device, &gbuf_formats),
                 clouds: Pipeline {
                     label: "Clouds",
-                    layouts: &[Some(&at.scene)],
+                    layouts: &[Some(&at.scene), None, None, Some(&at.cloud_cells)],
                     buffers: &[],
                     vertex: "full_vs",
                     fragment: Some("billows_fs"),
@@ -280,7 +281,12 @@ impl Pipelines {
                 .create(device),
                 clouds_over: Pipeline {
                     label: "Clouds before the land",
-                    layouts: &[Some(&at.scene), Some(&at.behind)],
+                    layouts: &[
+                        Some(&at.scene),
+                        Some(&at.behind),
+                        None,
+                        Some(&at.cloud_cells)
+                    ],
                     buffers: &[],
                     vertex: "full_vs",
                     fragment: Some("billows_over_fs"),
@@ -511,6 +517,7 @@ pub struct Renderer {
     falls: falls::Falls,
     weathered: weathered::Weathered,
     deck: Option<deck::Deck>,
+    cloud_cells: BindGroup,
     shroud: shroud::Shroud,
     pipelines: Pipelines,
     resolve: RenderPipeline,
@@ -609,6 +616,7 @@ impl Renderer {
             .write_buffer(&uniform, size_of::<Frame>() as u64, shown.bytes());
         let layouts = Layouts {
             scene: scene_layout(gpu),
+            cloud_cells: deck::cells::layout(device),
             cascade: cascade_layout(device),
             behind: device.create_bind_group_layout(&BindGroupLayoutDescriptor {
                 label: Some("Image and depth behind"),
@@ -749,6 +757,7 @@ impl Renderer {
             falls: Default::default(),
             weathered,
             deck: None,
+            cloud_cells: deck::cells::group(gpu, &layouts.cloud_cells),
             shroud: shroud::Shroud::new(),
             resolve,
             debug,
@@ -1368,6 +1377,7 @@ impl Renderer {
                 true,
             );
             p.set_bind_group(0, plain_light, &[]);
+            p.set_bind_group(3, &self.cloud_cells, &[]);
             p.set_pipeline(&look.clouds);
             p.draw(0..3, 0..1);
         }
@@ -1555,6 +1565,7 @@ impl Renderer {
                 );
                 p.set_bind_group(0, plain_light, &[]);
                 p.set_bind_group(1, &screen.billowed, &[]);
+                p.set_bind_group(3, &self.cloud_cells, &[]);
                 p.set_pipeline(&look.clouds_over);
                 p.draw(0..3, 0..1);
                 drop(p);
