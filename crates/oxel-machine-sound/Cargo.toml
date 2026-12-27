@@ -1,0 +1,23 @@
+[package]
+name = "oxel-machine-sound"
+description = "Running engines, exhausts and tyres for Oxel"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+glam.workspace = true
+libm.workspace = true
+oxel-audio.workspace = true
+oxel-burn.workspace = true
+oxel-systems.workspace = true
+oxel-vehicle.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+allocation-counter = "0.8.1"

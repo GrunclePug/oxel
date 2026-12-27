@@ -31,6 +31,7 @@ oxel-physics = { path = "crates/oxel-physics" }
 oxel-anim = { path = "crates/oxel-anim" }
 oxel-experimental = { path = "crates/oxel-experimental" }
 oxel-audio = { path = "crates/oxel-audio" }
+oxel-machine-sound = { path = "crates/oxel-machine-sound" }
 oxel-ground = { path = "crates/oxel-ground" }
 oxel-soil = { path = "crates/oxel-soil" }
 oxel-hydro = { path = "crates/oxel-hydro" }

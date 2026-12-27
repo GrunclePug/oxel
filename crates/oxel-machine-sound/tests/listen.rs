@@ -1,0 +1,163 @@
+//! Quantitative checks on the same interleaved stream the device consumes.
+use glam::DVec3;
+use oxel_audio::{
+    Listener, SAMPLE_RATE,
+    live::{Mix, Path, Playback},
+    weather::Weather,
+};
+use oxel_machine_sound::{Drive, Machine, Tick, Traffic};
+use oxel_vehicle::{Vehicle, fleet};
+
+const RATE: usize = SAMPLE_RATE as usize;
+
+fn running() -> Machine {
+    let mut v = Vehicle::new(fleet::pickup());
+    v.power.drive.crank = 50. * std::f64::consts::TAU;
+    v.power.drive.motor.p = 90_000.;
+    let path = Path::new(&Listener::default(), -DVec3::Z * 3., DVec3::ZERO, false);
+    Machine::vehicle(path, &v)
+}
+
+fn mix() -> Mix {
+    Mix {
+        volume: 0.5,
+        speed: 1.,
+        level: true,
+        ..Default::default()
+    }
+}
+
+fn render(hz: usize, speed: f32, change: impl Fn(f32, &mut Machine)) -> Vec<f32> {
+    let (mut tx, mut play) = Playback::new(Traffic::<1>::default());
+    let mut pcm = vec![0.; 4 * RATE];
+    let mut machine = running();
+    for (i, block) in pcm.chunks_mut(2 * RATE / hz).enumerate() {
+        change(i as f32 / hz as f32, &mut machine);
+        let tick = Tick {
+            machines: [machine],
+            ..Default::default()
+        };
+        tx.write((tick, Mix { speed, ..mix() }));
+        play.fill(block);
+    }
+    pcm.into_iter().step_by(2).collect()
+}
+
+fn rms(pcm: &[f32]) -> f32 {
+    (pcm.iter().map(|s| s * s).sum::<f32>() / pcm.len() as f32).sqrt()
+}
+
+// One second. Search the harmonics too, so that a pipe resonance an octave
+// above the expected note can actually fail the test.
+fn strongest(pcm: &[f32]) -> usize {
+    let power = |hz: &usize| {
+        let step = std::f64::consts::TAU * *hz as f64 / RATE as f64;
+        let (sin, cos) = (libm::sin(step), libm::cos(step));
+        let (mut x, mut y) = (1., 0.);
+        let (mut a, mut b) = (0., 0.);
+        for &s in &pcm[RATE..] {
+            a += x * f64::from(s);
+            b += y * f64::from(s);
+            (x, y) = (cos * x - sin * y, sin * x + cos * y);
+        }
+        a * a + b * b
+    };
+    (5..=600)
+        .max_by(|a, b| power(a).total_cmp(&power(b)))
+        .expect("non-empty frequency range")
+}
+
+#[test]
+fn six_cylinders_at_3000_rpm_and_four_octaves_lower() {
+    let machine = running();
+    assert_eq!(machine.drive.hz, 150.);
+    for (speed, expected) in [(1., 150), (0.0625, 9)] {
+        let pcm = render(60, speed, |_, _| {});
+        let tone = strongest(&pcm);
+        assert!(tone.abs_diff(expected) <= 1, "{tone} Hz");
+    }
+}
+
+#[test]
+fn tick_rate_and_a_pedal_step_do_not_click_or_change_loudness() {
+    let mut levels = Vec::new();
+    for hz in [30, 60, 250] {
+        let pcm = render(hz, 1., |t, m| {
+            m.drive.load = if t < 0.5 { 0. } else { 1. };
+            m.drive.hz = 110. + 40. * t;
+        });
+        let step = pcm
+            .windows(2)
+            .map(|p| (p[1] - p[0]).abs())
+            .fold(0., f32::max);
+        let loud = rms(&pcm[RATE..]);
+        let quiet = rms(&pcm[RATE / 4..RATE / 2]);
+        println!("{hz} ticks/s, RMS {loud:.6}, largest adjacent change {step:.6}");
+        assert!(step < 0.07 && loud > quiet * 1.5);
+        levels.push(loud);
+    }
+    for loud in &levels {
+        assert!((20. * libm::log10f(loud / levels[0])).abs() < 1.);
+    }
+}
+
+#[test]
+fn a_passing_source_drops_in_pitch() {
+    for speed in [-34.3, 34.3] {
+        let pcm = render(60, 1., |t, m| {
+            m.path = Path::new(
+                &Listener::default(),
+                -DVec3::Z * (88. + speed * f64::from(t)),
+                -DVec3::Z * speed,
+                false,
+            );
+        });
+        let tone = strongest(&pcm);
+        let expected = 150. * 343. / (343. + speed);
+        assert!(
+            (tone as f64 - expected).abs() < 1.5,
+            "{tone} Hz, expected {expected}"
+        );
+    }
+}
+
+#[test]
+fn several_engines_in_rain_take_no_memory_and_cannot_overload() {
+    let (mut tx, mut play) = Playback::new(Traffic::<12>::default());
+    let mut tick = Tick {
+        machines: [running(); 12],
+        weather: Weather {
+            wind: 25.,
+            rain: 0.02,
+            roof: true,
+            water: false,
+        },
+        ..Default::default()
+    };
+    let mut output = [0.; 514];
+    let mut peak = 0_f32;
+    let stats = allocation_counter::measure(|| {
+        for i in 0..100 {
+            tick.machines[0].drive = Drive {
+                marine: true,
+                gear: i / 20,
+                ..tick.machines[0].drive
+            };
+            tx.write((
+                tick,
+                Mix {
+                    volume: 1.,
+                    level: false,
+                    ..mix()
+                },
+            ));
+            play.fill(&mut output);
+            for s in output {
+                assert!(s.abs() < 1.);
+                peak = peak.max(s.abs());
+            }
+        }
+    });
+    assert!(peak > 0.85);
+    assert_eq!(stats.count_total, 0);
+}
