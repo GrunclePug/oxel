@@ -5,7 +5,7 @@ use oxel_ground::systems::{GRAVITY, params};
 use std::sync::OnceLock;
 
 params! {
-    #[derive(Clone, Debug)]
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
     pub(super) struct Detail {
         /// Off keeps every boat at full detail.
         pub enabled: bool = true, "vary by distance";
@@ -67,7 +67,7 @@ fn loads(speed: f64, throttle: f64, wheel: f64) -> Row {
 
 /// The sample and the fraction of its interval still to run travel with a
 /// checkpoint. The only position, attitude and velocities live on the vessel.
-#[derive(Clone, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Default)]
 pub(super) struct Course {
     left: f64,
     loads: Row,

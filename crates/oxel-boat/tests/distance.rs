@@ -38,6 +38,36 @@ fn launch() -> Boat {
 const DT: f64 = 1. / 60.;
 
 #[test]
+fn a_saved_boat_sails_on_from_afar_and_returns() -> std::io::Result<()> {
+    use oxel_boat::state::{decode, encode, encode_vessel};
+    let mut lake = Lake::default();
+    let mut live = launch();
+    live.vessel.body.velocity.z = 11.;
+    let from = live.at();
+    // Ten steps end between two readings of the table.
+    for _ in 0..10 {
+        live.observe(&[], false);
+        live.meet(&mut lake, from, DT);
+    }
+    assert!(live.is_distant());
+    let mut resumed = decode(&encode(&live)?)?;
+    assert!(resumed.is_distant());
+    for i in 0..40 {
+        let near = [live.at()];
+        let players = if i < 20 { &near[..0] } else { &near };
+        for b in [&mut live, &mut resumed] {
+            b.observe(players, false);
+            b.meet(&mut lake, from, DT);
+        }
+        assert_eq!(live.is_distant(), i < 20);
+        // Each names its new wake for itself, so ask the hulls.
+        let [a, b] = [&live, &resumed].map(|b| encode_vessel(&b.vessel));
+        assert!(a? == b?, "they part at step {i}");
+    }
+    Ok(())
+}
+
+#[test]
 fn approach() {
     let mut lake = Lake::default();
     let mut boat = launch();
