@@ -94,27 +94,20 @@ oxel_systems::params! {
         /// Bearing stiffness ratio of fully compacted sand over loose sand.
         pub sand: f64 = 3.5, "packed sand bearing" [1.0..=15.0, "", 0.5];
         /// Bearing stiffness ratio of fully compacted dirt over loose dirt.
-        pub dirt: f64 = 11., "packed dirt bearing" [1.0..=30.0, "", 0.5];
+        pub dirt: f64 = 10., "packed dirt bearing" [1.0..=30.0, "", 0.5];
         /// Bearing stiffness ratio of fully compacted mud over loose mud.
-        pub mud: f64 = 11., "packed mud bearing" [1.0..=30.0, "", 0.5];
-        /// Linear share of cohesive soil compaction stiffening (remainder is cubic void closure).
-        pub linear_share: f64 = 0.16, "cohesive compaction linear share" [0.0..=1.0, "", 0.02];
+        pub mud: f64 = 10., "packed mud bearing" [1.0..=30.0, "", 0.5];
     }
 }
 
 /// The share of the pressure that sinks into ground which was packed before, as it would into
 /// loose ground. What pressed soil before holds a load up to about that one, and a heavier
-/// one sinks in nearly as far as if it were loose. Cohesive dirt and mud stiffen mildly at
-/// light packing (preserving tilled loam stiffness) and sharply once pores close past half
-/// compaction (so half-firm dirt still takes a clear boot heel print while packed paths hold).
+/// one sinks in nearly as far as if it were loose. So ground that is half firm still takes a
+/// print of a centimetre, and firm ground hardly any. The square is a fit to that.
 fn sinks_in(part: usize, packed: f64) -> f64 {
     let b = PackingBearing::default();
     let bears = [b.gravel, b.sand, b.dirt, b.mud][part];
-    let firm = match part {
-        1 => packed,
-        0 => packed * packed,
-        _ => b.linear_share * packed + (1. - b.linear_share) * packed * packed * packed,
-    };
+    let firm = if part == 1 { packed } else { packed * packed };
     bears.powf(-firm)
 }
 /// Bearing capacity from cohesion over the cohesion, for the friction of loose sand, 32°
