@@ -9,7 +9,6 @@ crates/oxel-character/tests/terrain.rs 18
 crates/oxel-combat/tests/duel.rs 12
 crates/oxel-core/src/lib.rs 8
 crates/oxel-core/src/save.rs 1
-crates/oxel-lifeskill/src/gather.rs 1
 crates/oxel-nav/Cargo.toml 1
 crates/oxel-nav/src/evidence.rs 6
 crates/oxel-render/Cargo.toml 1

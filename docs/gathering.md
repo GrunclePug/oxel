@@ -40,7 +40,7 @@ game resource state and keep entries on chunk unload; `load` reuses saved state
 and catches up the clock. Its dump includes unloaded nodes in key order.
 `gather::register` supports component saves and `gather::dump` component dumps.
 
-`oxel_terrain::scatter::scatter` samples the simulation's immutable `World`, never
+`oxel_landscape::scatter::scatter` samples the simulation's immutable `World`, never
 renderer foliage. Use `Rule<oxel_lifeskill::gather::KindId>` to get placements keyed by
 `NodeKey`. Supply probabilities by biome and a minimum upward
 normal component. Its fixed 8 m lattice assigns cells to floor-divided 64 m chunks
