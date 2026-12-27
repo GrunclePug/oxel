@@ -13,11 +13,15 @@ use oxel_vehicle::{Road, Tread};
 /// Columns in one piece of memory. The laws tell columns apart by where they lie, so
 /// none may move while a wheel is at work.
 const ROOM: usize = 64;
+const SLOTS: usize = crate::atlas::SIDE * crate::atlas::SIDE;
 
 /// A column for one wheel.
 struct Cell {
     /// Tile and cell in there.
     place: (usize, usize),
+    /// Earlier column in this slot, if the wheel straddles a tile boundary.
+    previous: usize,
+    changed: bool,
     area: f64,
     /// It had water when somebody looked.
     stirred: bool,
@@ -33,6 +37,9 @@ struct Shallows<'a> {
     wheel: usize,
     memory: WheelMemory,
     rooms: Vec<Vec<Cell>>,
+    /// Most wheels reach less than a tile. Start at the known column
+    /// in that position on any tile, then check the complete address.
+    slots: [usize; SLOTS],
     thrown: Vec<Thrown>,
     did: Option<(Immersion, Plunge)>,
 }
@@ -40,8 +47,8 @@ struct Shallows<'a> {
 struct Wake {
     memory: WheelMemory,
     /// Each column that it looked at, with what it holds now if that is something else.
-    cells: Vec<Cell>,
-    /// Where those that changed lie, in order.
+    rooms: Vec<Vec<Cell>>,
+    /// Cells changed, in order of first access.
     changed: Vec<(usize, usize)>,
     thrown: Vec<Thrown>,
     did: Option<(Immersion, Plunge)>,
@@ -51,25 +58,34 @@ impl WaterDomain for Shallows<'_> {
     fn water_cell(&mut self, x: f64, z: f64) -> Option<(&mut Column, f64)> {
         let at = self.bed.origin.translated([x, 0., z]);
         let place = self.bed.map.index(at.cell)?;
-        let known = self
-            .rooms
-            .iter()
-            .enumerate()
-            .find_map(|(r, room)| Some((r, room.iter().position(|c| c.place == place)?)));
-        let (r, i) = known.unwrap_or_else(|| {
+        let slot = &mut self.slots[place.1];
+        let mut found = *slot;
+        while found != usize::MAX {
+            let c = &self.rooms[found / ROOM][found % ROOM];
+            if c.place == place {
+                break;
+            }
+            found = c.previous;
+        }
+        let (r, i) = if found != usize::MAX {
+            (found / ROOM, found % ROOM)
+        } else {
             if self.rooms.last().is_none_or(|room| room.len() == ROOM) {
                 self.rooms.push(Vec::with_capacity(ROOM));
             }
             let tile = &self.bed.map.patches[place.0];
             let r = self.rooms.len() - 1;
+            let i = self.rooms[r].len();
             self.rooms[r].push(Cell {
                 place,
+                previous: std::mem::replace(slot, r * ROOM + i),
+                changed: false,
                 area: tile.area(),
                 stirred: false,
                 column: tile.data[place.1].env,
             });
-            (r, self.rooms[r].len() - 1)
-        });
+            (r, i)
+        };
         let c = &mut self.rooms[r][i];
         c.stirred |= c.column.water.depth > 0.;
         Some((&mut c.column, c.area))
@@ -125,18 +141,17 @@ impl Road for Shallows<'_> {
     }
 }
 impl Shallows<'_> {
-    fn leave(self) -> Wake {
-        let was = |c: &Cell| &self.bed.map.patches[c.place.0].data[c.place.1].env;
-        let cells: Vec<_> = self.rooms.into_iter().flatten().collect();
-        let mut changed: Vec<_> = cells
-            .iter()
-            .filter(|c| c.column != *was(c))
-            .map(|c| c.place)
-            .collect();
-        changed.sort_unstable();
+    fn leave(mut self) -> Wake {
+        let mut changed = Vec::new();
+        for c in self.rooms.iter_mut().flatten() {
+            c.changed = c.column != self.bed.map.patches[c.place.0].data[c.place.1].env;
+            if c.changed {
+                changed.push(c.place);
+            }
+        }
         Wake {
             memory: self.memory,
-            cells,
+            rooms: self.rooms,
             changed,
             thrown: self.thrown,
             did: self.did,
@@ -146,17 +161,17 @@ impl Shallows<'_> {
 
 impl Wake {
     fn write(self, wheel: usize, bed: &mut Coupling) {
-        for c in self.cells {
+        for c in self.rooms.into_iter().flatten() {
             let (t, i) = c.place;
+            bed.water_contact(t);
             let tile = &mut bed.map.patches[t];
-            tile.contacted = true;
             if c.stirred {
                 // Reading a wet column is not a wave. Patch::moor compares
                 // the final displacement once all wheels have passed.
                 tile.stir_cell(bed.map.serial, i);
                 tile.wet = true;
             }
-            if self.changed.binary_search(&c.place).is_ok() {
+            if c.changed {
                 tile.data[i].env = c.column;
             }
         }
@@ -190,6 +205,7 @@ pub(crate) fn all<T: Send, const N: usize>(
             wheel: first + i,
             memory: bed.memory.get(first + i).copied().unwrap_or_default(),
             rooms: vec![],
+            slots: [usize::MAX; SLOTS],
             thrown: vec![],
             did: None,
         };
@@ -266,6 +282,38 @@ mod tests {
             .flat_map(|t| t.data.iter().map(|c| c.env))
             .collect();
         (columns, pushed, bed.debris.water())
+    }
+
+    #[test]
+    fn columns_keep_their_addresses_across_rooms_and_tile_edges() {
+        let world = open(Scenario::Rollover, 42);
+        let mut pool = Shallows {
+            bed: &world.bed,
+            wheel: 0,
+            memory: WheelMemory::default(),
+            rooms: vec![],
+            slots: [usize::MAX; SLOTS],
+            thrown: vec![],
+            did: None,
+        };
+        let points = (0..3).flat_map(|z| {
+            (-16..17).map(move |x| [(f64::from(x) + 0.5) * CELL, (f64::from(z) + 0.5) * CELL])
+        });
+        let addresses: Vec<_> = points
+            .clone()
+            .enumerate()
+            .map(|(i, [x, z])| {
+                let (column, _) = pool.water_cell(x, z).unwrap();
+                column.water.depth = i as f64;
+                std::ptr::from_ref(&*column)
+            })
+            .collect();
+        assert!(pool.rooms.len() > 1);
+        for (i, [x, z]) in points.enumerate() {
+            let (column, _) = pool.water_cell(x, z).unwrap();
+            assert_eq!(addresses[i], std::ptr::from_ref(&*column));
+            assert_eq!(column.water.depth, i as f64);
+        }
     }
 
     #[test]
