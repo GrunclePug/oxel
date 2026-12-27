@@ -90,15 +90,27 @@ fn solid_material(s:SolidOut, front:bool)->Material {
 }
 // A pane. What is behind it shows, in the share of light that the mean of `colour` lets
 // through. A tint would need a target that takes a share for each colour.
+fn glass_mirrors(once:f32)->f32 { return 2.*once/(1.+once); }
+fn glass_held(colour:vec3f,mirrors:f32)->f32 {
+    return 1.-(1.-mirrors)*saturate(dot(colour,vec3f(1./3.)));
+}
 @fragment fn solid_glass_fs(s:SolidOut,@builtin(front_facing) front:bool)->@location(0) vec4f {
     let n=solid_normal(s,front);
     let view=normalize(frame.eye.xyz-s.p);
     // Both of its faces mirror.
     let once=fresnel_schlick(max(dot(view,n),0.),vec3f(0.04)).x;
-    let mirrors=2.*once/(1.+once);
-    let held=1.-(1.-mirrors)*saturate(dot(s.colour,vec3f(1./3.)));
+    let mirrors=glass_mirrors(once);
+    let held=glass_held(s.colour,mirrors);
     var clear=material(vec3f(0.),s.finish.x,0.,n);
     clear.owner=OCCLUDERS;
     let light=style_sky(reflect(-view,n))*mirrors+mirrors/once*film_sun(n,s.p,sun_on(clear,s.p),GLASS_WAVES);
     return vec4f(style_air(s.p,light/held)*held,held);
+}
+
+@fragment fn solid_motion_fs(s:SolidGbufOut,@builtin(front_facing) front:bool)->@location(0) vec2f {
+    let base=SolidOut(s.clip,s.p,s.normal,s.colour,s.finish,s.at);
+    let n=solid_normal(base,front);
+    let once=fresnel_schlick(max(dot(normalize(frame.eye.xyz-s.p),n),0.),vec3f(0.04)).x;
+    if glass_held(s.colour,glass_mirrors(once))<0.5 { discard; }
+    return motion_px(s.clip.xy,s.prev_p,s.has_prev>0.5);
 }

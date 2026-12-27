@@ -98,6 +98,8 @@ struct Before {
     outfit: usize,
     level: usize,
     hairs: bool,
+    shovel: bool,
+    first_person: bool,
     joints: [Screw; PALETTE],
 }
 
@@ -626,10 +628,13 @@ impl Actors for Figure {
         Ok(())
     }
 
+    fn finish_picture(&mut self, _: &mut CommandEncoder) {
+        self.before.swap(0, 1);
+    }
     fn prepare(&mut self, gpu: &Gpu, scene: &Scene<'_>) {
         self.shown.clear();
         if self.looks.is_empty() {
-            self.before[0].clear();
+            self.before[1].clear();
             return;
         }
         let wants_targets = scene.settings.wants_targets();
@@ -645,6 +650,7 @@ impl Actors for Figure {
         people.clear();
         prev_out.clear();
         let [before, next] = &mut self.before;
+        next.clear();
         for look in &self.looks {
             let pose = &look.pose;
             let Some(place) = near(pose.place) else {
@@ -677,32 +683,9 @@ impl Actors for Figure {
                 .then(|| before.get(&look.key))
                 .flatten()
                 .filter(|was| was.outfit == look.outfit.0);
-            if wants_targets {
-                prev_out.push(was.map_or_else(Person::zeroed, |was| {
-                    let [x, y, z] = was.place.relative_to(scene.mesh.anchor).map(|v| v as f32);
-                    Person {
-                        place: [x, y, z, 1.],
-                        ground: [0.; 4],
-                        slope: [0.; 4],
-                        joints: was.joints,
-                    }
-                }));
-            }
             let level = past(pixel, &LEVELS_M, was.map_or(0, |was| was.level));
             let bald = was.is_some_and(|was| !was.hairs);
             let hairs = past(pixel, &[HAIRS_M], usize::from(bald)) == 0;
-            if look.key != 0 {
-                next.insert(
-                    look.key,
-                    Before {
-                        place: pose.place,
-                        outfit: look.outfit.0,
-                        level,
-                        hairs,
-                        joints,
-                    },
-                );
-            }
             let mut bounds = Ball::default();
             if cull {
                 bounds.centre = DVec3::from(pose.joints[0].at).as_vec3();
@@ -716,11 +699,43 @@ impl Actors for Figure {
                 radius: 2.,
             }
             .placed(glam::Quat::IDENTITY, place.as_vec3());
+            let seen = !cull || eye.sees(bounds);
+            let was = was.filter(|w| {
+                w.level == level
+                    && w.hairs == hairs
+                    && w.shovel == look.shovel.is_some()
+                    && w.first_person == look.first_person
+            });
+            if wants_targets {
+                prev_out.push(was.map_or_else(Person::zeroed, |was| {
+                    let [x, y, z] = was.place.relative_to(scene.mesh.anchor).map(|v| v as f32);
+                    Person {
+                        place: [x, y, z, 1.],
+                        ground: [0.; 4],
+                        slope: [0.; 4],
+                        joints: was.joints,
+                    }
+                }));
+            }
+            if seen && look.key != 0 {
+                next.insert(
+                    look.key,
+                    Before {
+                        place: pose.place,
+                        outfit: look.outfit.0,
+                        level,
+                        hairs,
+                        shovel: look.shovel.is_some(),
+                        first_person: look.first_person,
+                        joints,
+                    },
+                );
+            }
             self.shown.push(Shown {
                 outfit: look.outfit.0,
                 level,
                 hairs,
-                seen: !cull || eye.sees(bounds),
+                seen,
                 bounds,
                 shadow: [true; 4],
                 first_person: look.first_person,
@@ -729,8 +744,6 @@ impl Actors for Figure {
                 place: place.as_vec3(),
             });
         }
-        before.clear();
-        self.before.swap(0, 1);
         if people.len() > self.room {
             self.room = people.len().next_power_of_two();
             self.people = buffer(&gpu.device, self.room);

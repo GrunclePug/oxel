@@ -55,6 +55,7 @@ pub struct Hall {
     used: usize,
     /// What they show now.
     shown: Option<Arc<Seen>>,
+    blended: Vec<bool>,
     look: Look,
     /// Epoch and meadow specification currently loaded into the shared `Floor` renderer.
     meadow: Option<(u64, Meadow)>,
@@ -89,14 +90,36 @@ impl Hall {
             .as_ref()
             .is_some_and(|before| Arc::ptr_eq(before, seen));
         let start = middle(seen);
-        if !same {
+        if !same || craft.exhibit_from.is_some() || self.blended.contains(&true) {
+            self.blended.resize(seen.bodies.len(), false);
             let before = self.shown.as_deref();
             for (i, body) in seen.bodies.iter().enumerate() {
-                if before
-                    .and_then(|b| b.bodies.get(i))
-                    .is_none_or(|b| b.form != body.form)
+                // A sail can bow several times between ticks. Move its actual
+                // vertices before either the drawing or the ray geometry is built.
+                let pair = craft.exhibit_from.as_ref().and_then(|(first, t)| {
+                    let (Form::Skin(a), Form::Skin(b)) = (&first.bodies.get(i)?.form, &body.form)
+                    else {
+                        return None;
+                    };
+                    (a != b && a.0.corners.len() == b.0.corners.len() && a.0.indices == b.0.indices)
+                        .then_some((&a.0.corners, *t))
+                });
+                let restore = std::mem::replace(&mut self.blended[i], pair.is_some());
+                if restore
+                    || pair.is_some()
+                    || before
+                        .and_then(|b| b.bodies.get(i))
+                        .is_none_or(|b| b.form != body.form)
                 {
-                    let shape = form(&body.form, &self.look);
+                    let mut shape = form(&body.form, &self.look);
+                    if let Some((from, t)) = pair {
+                        for (v, old) in shape.corners.iter_mut().zip(from) {
+                            let blend =
+                                |a: [f32; 3], b: [f32; 3]| glam::Vec3::from(a).lerp(b.into(), t);
+                            v.position = blend(old.at, v.position).to_array();
+                            v.normal = blend(old.normal, v.normal).normalize_or_zero().to_array();
+                        }
+                    }
                     solids.reshape(gpu, self.bodies[i], &shape.corners, &shape.indices);
                 }
             }

@@ -53,8 +53,9 @@ struct Shape {
     vertices: Buffer,
     prev_positions: Buffer,
     curr_positions: Vec<[f32; 3]>,
+    topology: Vec<u32>,
     prev_vert_valid: bool,
-    reshaped: bool,
+    drawn: Option<(Vec<[f32; 3]>, Vec<u32>)>,
     dirty_prev: bool,
     indices: Buffer,
     count: u32,
@@ -86,6 +87,7 @@ struct Pipelines {
     lid_gbuf: RenderPipeline,
     shadow: RenderPipeline,
     glass: RenderPipeline,
+    glass_motion: RenderPipeline,
 }
 
 /// Upload shapes once, then say before each frame where they are. As
@@ -94,6 +96,7 @@ struct Pipelines {
 pub struct Solids {
     shapes: Vec<Shape>,
     parts: Vec<Part>,
+    next_parts: HashMap<u64, (usize, Location, [f64; 4])>,
     prev_parts: HashMap<u64, (usize, Location, [f64; 4])>,
     /// What of them is near enough, in the order of `draws`.
     placed: Vec<Instance>,
@@ -149,16 +152,19 @@ impl Solids {
     }
     /// Gives a shape other triangles, for one that changes now and then.
     pub fn reshape(&mut self, gpu: &Gpu, shape: usize, vertices: &[SolidVertex], indices: &[u32]) {
-        let old = &self.shapes[shape];
-        let same_topology = !vertices.is_empty() && vertices.len() == old.curr_positions.len();
-        let prev = if same_topology {
-            Some(old.curr_positions.as_slice())
-        } else {
-            None
-        };
+        let old = &mut self.shapes[shape];
+        let drawn = old.drawn.take().unwrap_or_else(|| {
+            (
+                std::mem::take(&mut old.curr_positions),
+                std::mem::take(&mut old.topology),
+            )
+        });
+        let same_topology =
+            !vertices.is_empty() && vertices.len() == drawn.0.len() && indices == drawn.1;
+        let prev = same_topology.then_some(drawn.0.as_slice());
         let mut next = upload(gpu, vertices, indices, old.sort, prev);
         next.prev_vert_valid = same_topology;
-        next.reshaped = true;
+        next.drawn = Some(drawn);
         next.dirty_prev = true;
         self.shapes[shape] = next;
     }
@@ -245,6 +251,7 @@ fn upload(
             some => bytemuck::cast_slice(some),
         },
     );
+    let topology = indices.to_vec();
     let grouped;
     let (indices, exterior) = if sort == Sort::Solid {
         let (all, n) = crate::enclosed::partition(vertices, indices);
@@ -268,8 +275,9 @@ fn upload(
         prev_positions,
         bounds: crate::Ball::enclosing(&curr_positions),
         curr_positions,
+        topology,
         prev_vert_valid: true,
-        reshaped: false,
+        drawn: None,
         dirty_prev: false,
         indices: make(
             "Solid triangles",
@@ -332,8 +340,9 @@ impl Actors for Solids {
                     gbuf: bool| {
             // Glass covers a part of what is behind it and does not hide what comes after it.
             let glass = fragment == Some("solid_glass_fs");
+            let motion = fragment == Some("solid_motion_fs");
             let one = [Some(ColorTargetState {
-                format: HDR,
+                format: if motion { MOTION } else { HDR },
                 blend: glass.then_some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
                 write_mask: mask,
             })];
@@ -413,7 +422,7 @@ impl Actors for Solids {
                 fragment: fragment.map(|entry| FragmentState {
                     module: &module,
                     entry_point: Some(entry),
-                    targets: if gbuf { &four } else { &one },
+                    targets: if gbuf && !motion { &four } else { &one },
                     compilation_options: Default::default(),
                 }),
                 multiview_mask: None,
@@ -485,6 +494,17 @@ impl Actors for Solids {
                 raised,
                 false,
             ),
+            glass_motion: make(
+                "Pane motion",
+                kit.scene,
+                "solid_gbuf_vs",
+                Some("solid_motion_fs"),
+                ColorWrites::ALL,
+                1,
+                GreaterEqual,
+                level,
+                true,
+            ),
             glass: make(
                 "Panes",
                 kit.scene,
@@ -505,6 +525,13 @@ impl Actors for Solids {
         Ok(())
     }
 
+    fn finish_picture(&mut self, _: &mut CommandEncoder) {
+        std::mem::swap(&mut self.prev_parts, &mut self.next_parts);
+        for shape in &mut self.shapes {
+            shape.drawn = None;
+        }
+    }
+
     fn prepare(&mut self, gpu: &Gpu, scene: &Scene<'_>) {
         for shape in &mut self.shapes {
             shape.shown = if scene.settings.culling.faces {
@@ -512,9 +539,7 @@ impl Actors for Solids {
             } else {
                 shape.count
             };
-            if shape.reshaped {
-                shape.reshaped = false;
-            } else if shape.dirty_prev {
+            if shape.drawn.is_none() && shape.dirty_prev {
                 if !shape.curr_positions.is_empty() {
                     gpu.queue.write_buffer(
                         &shape.prev_positions,
@@ -534,7 +559,8 @@ impl Actors for Solids {
         } else {
             Vec::new()
         };
-        let mut next_prev = HashMap::with_capacity(self.parts.len());
+        self.next_parts.clear();
+        let view = crate::View::new(&scene.lens.view_proj);
         self.draws.clear();
         for part in &self.parts {
             let at = part.at.relative_to(scene.mesh.anchor);
@@ -573,11 +599,14 @@ impl Actors for Solids {
                 };
                 prev_out.push(prev);
             }
-            if part.key != 0 {
-                next_prev.insert(part.key, (part.shape, part.at, part.turn));
+            if part.key != 0
+                && (!scene.settings.culling.view
+                    || view.sees(instances[i as usize].ball(&self.shapes[part.shape])))
+            {
+                self.next_parts
+                    .insert(part.key, (part.shape, part.at, part.turn));
             }
         }
-        self.prev_parts = next_prev;
         let bytes: &[u8] = bytemuck::cast_slice(&instances);
         if self
             .instances
@@ -617,7 +646,6 @@ impl Actors for Solids {
             let v = self.visible.get_or_insert_with(Default::default);
             v.eye.clear();
             v.mapped = false;
-            let view = crate::View::new(&scene.lens.view_proj);
             for &(shape, ref range) in &self.draws {
                 let mesh = &self.shapes[shape];
                 for i in range.clone() {
@@ -815,6 +843,11 @@ impl Actors for Solids {
                 if gbuf { &l.opaque_gbuf } else { &l.opaque }
             },
         );
+    }
+    fn transparent_motion(&self, pass: &mut RenderPass<'_>) {
+        self.draw(pass, None, self.eye(), Some(Sort::Glass), true, |look| {
+            &look.glass_motion
+        });
     }
     fn transparent(&self, pass: &mut RenderPass<'_>) {
         self.draw(pass, None, self.eye(), Some(Sort::Glass), false, |look| {

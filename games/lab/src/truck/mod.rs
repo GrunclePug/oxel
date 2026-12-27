@@ -146,6 +146,7 @@ struct Pipelines {
     holes: RenderPipeline,
     holes_gbuf: RenderPipeline,
     glass: RenderPipeline,
+    glass_motion: RenderPipeline,
     shadow: RenderPipeline,
 }
 
@@ -664,7 +665,9 @@ impl Actors for Truck {
                 fragment: fragment.map(|entry| FragmentState {
                     module: &module,
                     entry_point: Some(entry),
-                    targets: if gbuf {
+                    targets: if entry=="model_motion_fs" {
+                        &GBUFFER_TARGETS[1..2]
+                    } else if gbuf {
                         &GBUFFER_TARGETS
                     } else if glass {
                         const { &[Some(ColorTargetState {
@@ -749,6 +752,17 @@ impl Actors for Truck {
                 true,
                 true,
             ),
+            glass_motion: make(
+                "Window motion",
+                kit.scene,
+                "model_gbuf_vs",
+                Some("model_motion_fs"),
+                1,
+                depth(true, GreaterEqual, flat),
+                true,
+                false,
+                true,
+            ),
             glass: make(
                 "Windows",
                 kit.scene,
@@ -816,7 +830,10 @@ impl Actors for Truck {
             gpu.queue
                 .write_buffer(&self.prev_instances, 0, bytemuck::cast_slice(&prev));
         }
-        self.prev_pose = self.visible.then_some((self.pose, self.whole));
+    }
+    fn finish_picture(&mut self, _: &mut CommandEncoder) {
+        self.prev_pose =
+            (self.visible && self.eye.iter().any(|&v| v)).then_some((self.pose, self.whole));
     }
 
     fn cast(&mut self, gpu: &Gpu, cmd: &mut CommandEncoder, _: &Scene<'_>, casters: &mut Casters) {
@@ -953,6 +970,12 @@ impl Actors for Truck {
         }
     }
 
+    fn transparent_motion(&self, pass: &mut RenderPass<'_>) {
+        if self.visible && self.eye.contains(&true) {
+            self.bind(pass, |p| &p.glass_motion, true);
+            self.draw_parts(pass, |p| p.clear, None);
+        }
+    }
     // Draw clear materials above the resolved water and test its depth.
     fn transparent(&self, pass: &mut RenderPass<'_>) {
         if self.visible && self.eye.contains(&true) {

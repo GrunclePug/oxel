@@ -214,6 +214,8 @@ struct Own {
     goes: bool,
     /// Whether its parts are drawn instead.
     gone: bool,
+    picture: u64,
+    dirty: bool,
     /// Its place among the groups.
     group: usize,
 }
@@ -256,6 +258,7 @@ pub struct Props {
     parts: BTreeMap<Slot, Part>,
     /// Those that went somewhere in the last frame.
     went: Vec<u32>,
+    picture: u64,
     snow: f32,
     shared: Option<Shared>,
     look: Option<Pipelines>,
@@ -331,12 +334,8 @@ impl Props {
             self.stand(gpu, &seen.stood);
         }
         self.load(gpu, wait);
-        // One that came to rest is written once more, or it would seem to go on.
         for i in std::mem::take(&mut self.went) {
-            let row = &mut self.rows[i as usize];
-            (row.was_turn, row.was_place) = (row.turn, row.place);
             self.own[i as usize].goes = false;
-            self.write(gpu, i);
         }
         let same =
             known && (self.seen.as_ref()).is_some_and(|s| Arc::ptr_eq(&s.moved, &seen.moved));
@@ -362,6 +361,7 @@ impl Props {
         self.groups.clear();
         self.rows.clear();
         self.went.clear();
+        self.picture = 0;
         self.draws.iter_mut().for_each(Vec::clear);
     }
     /// Drop all per-world GPU buffers and models when disabled while keeping pipelines
@@ -404,6 +404,8 @@ impl Props {
                 radius: 0.,
                 goes: false,
                 gone: false,
+                picture: 0,
+                dirty: false,
             });
         }
         self.lay_out(gpu);
@@ -426,7 +428,7 @@ impl Props {
     }
     /// Draw the parts of those that came apart, and no longer the whole.
     fn part(&mut self, gpu: &Gpu, seen: &Seen) {
-        // Those that broke off now were part of another one a frame ago.
+        // Those that broke off now were part of another one in the last picture.
         let mut before = Vec::with_capacity(seen.apart.len());
         for piece in &*seen.apart {
             let known = self.parts.get(&piece.slot);
@@ -441,7 +443,7 @@ impl Props {
         for (piece, before) in seen.apart.iter().zip(before) {
             let thing = &seen.stood[piece.which as usize];
             let mut row = self.row(thing, piece.at, piece.turn, &dirt(thing, piece));
-            (row.was_turn, row.was_place) = (before.turn, before.place);
+            (row.was_turn, row.was_place) = (before.was_turn, before.was_place);
             let i = if let Some(part) = self.parts.get_mut(&piece.slot) {
                 part.was = piece.clone();
                 part.row
@@ -563,7 +565,7 @@ impl Props {
             turn,
             place,
             was_turn: turn,
-            was_place: place,
+            was_place: [0.; 4],
             ground: bed.up.as_vec3().extend(bed.deep as f32).to_array(),
             soil: bed.soil.map(|s| s as f32),
             more: [bed.asphalt as f32, bed.moisture as f32, water, 0.],
@@ -574,7 +576,7 @@ impl Props {
         let i = moved.which as usize;
         let was = self.rows[i];
         let mut row = self.row(stood, moved.at, moved.turn, &moved.bed);
-        (row.was_turn, row.was_place) = (was.turn, was.place);
+        (row.was_turn, row.was_place) = (was.was_turn, was.was_place);
         row.more[3] = was.more[3];
         if row == was {
             return;
@@ -895,6 +897,35 @@ impl Actors for Props {
             let inside = |p: &Vec4| p.truncate().dot(middle) + p.w > -radius;
             borders.iter().all(inside).then_some(0)
         });
+        if scene.settings.wants_targets() {
+            for id in &self.ids {
+                let i = id & 0x00ff_ffff;
+                let own = &mut self.own[i as usize];
+                let row = &mut self.rows[i as usize];
+                if own.picture != self.picture && row.was_place[3] != 0. {
+                    row.was_place[3] = 0.;
+                    own.dirty = true;
+                }
+                if std::mem::take(&mut own.dirty) {
+                    self.write(gpu, i);
+                }
+            }
+        }
+    }
+
+    fn finish_picture(&mut self, _: &mut CommandEncoder) {
+        // Only the eye contributes history. The shadow lists follow it in ids.
+        self.picture += 1;
+        let end = self.draws[0].last().map_or(0, |(_, r)| r.end as usize);
+        for id in &self.ids[..end] {
+            let i = (id & 0x00ff_ffff) as usize;
+            self.own[i].picture = self.picture;
+            let row = &mut self.rows[i];
+            if (row.was_turn, row.was_place) != (row.turn, row.place) {
+                (row.was_turn, row.was_place) = (row.turn, row.place);
+                self.own[i].dirty = true;
+            }
+        }
     }
 
     fn light(&mut self, gpu: &Gpu, scene: &Scene<'_>, maps: &[Mat4; CASCADES]) {

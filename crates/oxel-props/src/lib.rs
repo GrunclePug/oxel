@@ -17,7 +17,7 @@ pub mod frame;
 pub mod kinds;
 pub mod model;
 #[cfg(test)]
-mod sample;
+pub(crate) mod sample;
 pub mod splinter;
 mod strewn;
 #[cfg(test)]
@@ -176,7 +176,7 @@ impl Stood {
     /// Where a thing lies on the ground as it is now, and the plane that cuts off what is
     /// below. That goes through the highest ground under it: nothing of the ground gets
     /// into its foot, and so nothing pushes it out.
-    fn find(world: &Domain, thing: &Thing) -> (Self, Cut) {
+    pub(crate) fn find(world: &Domain, thing: &Thing) -> (Self, Cut) {
         let [x, z] = thing.at;
         let middle = Location::new(x, 0., z);
         let wide = thing.kind.body().wide * thing.scale;

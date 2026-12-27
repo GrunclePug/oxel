@@ -316,6 +316,7 @@ pub struct Shown {
     pub dots: Vec<Dot>,
     /// The experiment that this is.
     pub exhibit: Option<Arc<Seen>>,
+    pub exhibit_from: Option<(Arc<Seen>, f32)>,
     /// Waves it makes, finer than the water of the world can carry.
     pub wake: Option<Wake>,
     /// Water that it stirs, finer still.
@@ -361,6 +362,7 @@ impl Shown {
             engine: None,
             dots: vec![],
             exhibit: None,
+            exhibit_from: None,
             wake: None,
             churn: None,
             person: None,
@@ -400,6 +402,12 @@ impl Shown {
         };
         if self.placed != next.placed || self.card != next.card || chart(self) != chart(next) {
             return out;
+        }
+        if let (Some(a), Some(b)) = (&self.exhibit, &next.exhibit)
+            && t < 1.
+            && !Arc::ptr_eq(a, b)
+        {
+            out.exhibit_from = Some((a.clone(), t as f32));
         }
         (out.at, out.turn) = between((self.at, self.turn), (next.at, next.turn), t);
         if let (Some(a), Some(b)) = (&self.person, &next.person) {

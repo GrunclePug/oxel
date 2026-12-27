@@ -284,15 +284,30 @@ fn model_material(s:ModelOut, front:bool)->Material {
     let base=ModelOut(s.clip,s.p,s.normal,s.uv,s.color,s.finish,s.transfer,s.wheel,s.displacement,s.object);
     return gbuffer_out(model_material(base,front),s.p,s.prev_p,s.clip.xy,s.has_prev>0.5,1.);
 }
+fn pane_alpha(tint:f32,snow:f32,reflection:f32)->f32 {
+    return mix(mix(tint,1.,snow),1.,reflection);
+}
+fn pane_reflection(view:vec3f,n:vec3f)->f32 {
+    return 0.045+0.955*pow(1.-clamp(dot(view,n),0.,1.),5.);
+}
 @fragment fn model_glass_fs(s:ModelOut,@builtin(front_facing) front:bool)->@location(0) vec4f {
     var m=model_material(s,front);
     let burst=m.burst;
     m.burst=0.;
     var light=light_material(m,s.p);
     let view=normalize(frame.eye.xyz-s.p);
-    let f=0.045+0.955*pow(1.-clamp(dot(view,m.n),0.,1.),5.);
+    let f=pane_reflection(view,m.n);
     light=mix(light,style_sky(reflect(-view,m.n)),f*(1.-m.snow));
-    let alpha=mix(mix(s.color.w,1.,m.snow),1.,f);
+    let alpha=pane_alpha(s.color.w,m.snow,f);
     if burst>0. { light=mix(light,drops_light(),burst*drops_burst(s.p,view,length(frame.eye.xyz-s.p))); }
     return vec4f(style_air(s.p,light),alpha);
+}
+
+@fragment fn model_motion_fs(s:ModelGbufOut,@builtin(front_facing) front:bool)->@location(0) vec2f {
+    // One vector per pixel. Keep the view through a clear pane.
+    let base=ModelOut(s.clip,s.p,s.normal,s.uv,s.color,s.finish,s.transfer,s.wheel,s.displacement,s.object);
+    let m=model_material(base,front);
+    let f=pane_reflection(normalize(frame.eye.xyz-s.p),m.n);
+    if pane_alpha(s.color.w,m.snow,f)<0.5 { discard; }
+    return motion_px(s.clip.xy,s.prev_p,s.has_prev>0.5);
 }
