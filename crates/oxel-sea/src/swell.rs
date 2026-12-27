@@ -524,7 +524,7 @@ impl Waves for Swell {
     }
 }
 impl Swell {
-    /// Lets `dt` seconds pass.
+    /// Lets `dt` seconds pass under Earth's gravity.
     pub fn follow(&mut self, dt: f64, depth: &Depth<'_>) {
         self.follow_in(dt, depth, &|_| G);
     }
@@ -534,6 +534,7 @@ impl Swell {
             (self.time, self.span) = (0., 0.);
             return;
         }
+        let g = gravity.max(1e-3);
         self.tick = dt;
         if self.open() {
             // Always the same, or its waves would need laws of their own each time.
@@ -822,6 +823,7 @@ impl Layer {
         l: usize,
         plans: &Plans,
         dt: f64,
+        gravity: f64,
         rests: [f32; 2],
         waking: &[Key],
         field: impl Fn(&Key) -> Option<&'a Vec<Pair>> + Sync,
@@ -939,6 +941,7 @@ impl Layer {
                 l,
                 plans,
                 0.5 * BEAT,
+                gravity,
                 [0.; 2],
                 &around,
                 |k| given.get(k).map(|g| &**g),
@@ -969,6 +972,7 @@ impl Layer {
             l,
             plans,
             span,
+            gravity,
             RESTS,
             &waking,
             |k| fields.get(k).map(|f| &**f),
@@ -1515,6 +1519,58 @@ mod tests {
         println!(
             "{:.1} us of all threads for a square and a beat",
             (spent() - before) * 1e4 / 120. / count as f64
+        );
+    }
+
+    /// Lower gravity slows far-field swell dispersion by `sqrt(g / g_earth)`.
+    #[test]
+    fn lower_gravity_slows_swell_by_sqrt_g() {
+        let travel = |g: f64| {
+            let mut swell = Swell::default();
+            let depth = 10.;
+            let long = 6.;
+            let wide = 8.;
+            let k = 2. * PI / long;
+            let omega = (g * k * (k * depth).tanh()).sqrt();
+            let n = 64;
+            let mut cells = vec![[0f32; 2]; n * n];
+            for j in 0..n {
+                for i in 0..n {
+                    let x = (i as f64 - 0.5 * n as f64) * CELLS[0];
+                    let z = (j as f64 - 0.5 * n as f64) * CELLS[0];
+                    let hill = 0.1 * (-(x * x + z * z) / (wide * wide)).exp();
+                    cells[j * n + i] = [
+                        (hill * (k * x).cos()) as f32,
+                        (hill * (k * x).sin() * g / omega) as f32,
+                    ];
+                }
+            }
+            swell.give(&Gift {
+                chart: 0,
+                corner: [-(n as i128 / 2), -(n as i128 / 2)],
+                size: [n, n],
+                cells: &cells,
+            });
+            for _ in 0..120 {
+                swell.follow_in(1. / 15., &|_| depth, &|_| g);
+            }
+            // Energy centroid along +X after 8 s.
+            let (mut num, mut den) = (0., 0.);
+            for idx in -60..=160 {
+                let x = 0.25 * f64::from(idx);
+                let h = swell.at(Location::new(x, 0., 0.)).height;
+                num += x * h * h;
+                den += h * h;
+            }
+            num / den.max(1e-12)
+        };
+        let earth = travel(G);
+        let moon = travel(1.62);
+        let ratio = moon / earth.max(1e-6);
+        let expected = (1.62 / G).sqrt();
+        assert!(
+            (ratio - expected).abs() < 0.04,
+            "earth={earth:.2} m moon={moon:.2} m ratio={ratio:.3} expected={expected:.3}"
         );
     }
 }
