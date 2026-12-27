@@ -803,6 +803,9 @@ fn sound_is_searchable_and_follows_the_player() {
     d.hud.menu.search("sound");
     run(&mut d, vec![]);
     assert!(shows(&mut d, "Volume") && shows(&mut d, "Mute"));
+    d.hud.menu.search("loud mute");
+    run(&mut d, vec![]);
+    assert!(shows(&mut d, "Volume"));
     for (path, value) in [
         ("sound/mute", Value::Switch(true)),
         ("sound/volume", Value::Number(0.25)),

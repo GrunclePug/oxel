@@ -22,7 +22,7 @@ params! {
         pub enabled: bool = true, "enabled";
         /// Keep playing silently. Unmute to hear what happens now.
         pub mute: bool = false, "mute";
-        /// Master volume. Start here before adjusting individual sounds.
+        /// How loud everything is. Mute silences it without losing this setting.
         pub volume: f64 = 0.45, "volume" [0.0..=1., unit::PERCENT, 0.01];
         /// Lower the pitch in slow motion, down to four octaves at 1/16 speed.
         pub deepen: bool = true, "deeper in slow motion";
