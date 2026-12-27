@@ -177,6 +177,8 @@ impl Plan {
             design: self.clone(),
             loads: None,
             orders: Orders::default(),
+            riders: Default::default(),
+            targets: Default::default(),
             rise: 0.,
             across: 0.,
             phase: [0.; 2],
@@ -245,12 +247,34 @@ impl Loads {
     }
 }
 
+/// The positions of the people and blades between strokes. Occupancy and
+/// controls live with the people. A viewer needs only their current motion.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Stroke {
+    phase: [f64; 2],
+    rower: Stance,
+    riders: [Stance; 2],
+    centre: [f64; 3],
+    water: f64,
+    wheel: f64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+struct Stance {
+    rise: f64,
+    across: f64,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Skiff {
     pub(crate) design: Plan,
     #[serde(skip)]
     pub(crate) loads: Option<Loads>,
     pub(crate) orders: Orders,
+    #[serde(skip)]
+    riders: [Stance; 2],
+    #[serde(skip)]
+    targets: [Stance; 2],
     pub(crate) rise: f64,
     across: f64,
     phase: [f64; 2],
@@ -270,17 +294,76 @@ impl Boat {
         if loads.is_some_and(|l| !l.fits(s)) {
             return Err(invalid("invalid skiff loads"));
         }
-        if s.loads != loads {
+        let changed = s.loads != loads;
+        if changed {
             s.loads = loads;
+            for i in 0..2 {
+                if loads.is_none_or(|l| l.passengers[i] == 0.) {
+                    s.riders[i] = Stance::default();
+                    s.targets[i] = Stance::default();
+                }
+            }
             if !s.aboard() {
                 s.rise = 0.;
                 s.across = 0.;
                 s.phase = [0.; 2];
                 s.orders = Orders::default();
             }
-            self.reweigh(true);
+        }
+        // Guest saves keep the place but release the controls. On return
+        // a seated passenger can weigh the same as one who stood up.
+        if changed || loads.is_some_and(|l| l.passengers.iter().any(|&kg| kg > 0.)) {
+            self.reweigh(changed);
         }
         Ok(())
+    }
+
+    /// Each passenger can stand or lean independently of the helm.
+    pub fn passengers(&mut self, orders: [Orders; 2]) {
+        let Some(s) = &mut self.vessel.skiff else {
+            return;
+        };
+        for (i, order) in orders.into_iter().enumerate() {
+            if s.loads.is_some_and(|l| l.passengers[i] > 0.) {
+                s.targets[i] = Stance {
+                    rise: f64::from(order.stand),
+                    across: if order.side.is_finite() {
+                        order.side.clamp(-1., 1.)
+                    } else {
+                        0.
+                    },
+                };
+            }
+        }
+    }
+
+    pub fn stroke(&self) -> Option<Stroke> {
+        let s = self.skiff()?;
+        Some(Stroke {
+            phase: s.phase,
+            rower: Stance {
+                rise: s.rise,
+                across: s.across,
+            },
+            riders: s.riders,
+            centre: self.vessel.centre.to_array(),
+            water: self.vessel.wells[0].volume,
+            wheel: self.vessel.wheel,
+        })
+    }
+
+    /// Place a display model's oars and seats relative to the observed
+    /// centre of mass. The display model does not advance the simulation.
+    pub fn show_stroke(&mut self, stroke: Stroke) {
+        if let Some(s) = &mut self.vessel.skiff {
+            s.phase = stroke.phase;
+            s.rise = stroke.rower.rise;
+            s.across = stroke.rower.across;
+            s.riders = stroke.riders;
+            self.vessel.centre = stroke.centre.into();
+            self.vessel.wells[0].volume = stroke.water;
+            self.vessel.wheel = stroke.wheel;
+        }
     }
 
     pub fn crew(&mut self, mut orders: Orders) {
@@ -332,7 +415,16 @@ impl Skiff {
         let offset: f64 = *[0.18, -0.10].get(i)?;
         let [z, y] = *d.seats.get(i + usize::from(i >= d.rowing_seat))?;
         let half = (d.lines.section(z).side[1][0] - 0.18).max(0.);
-        Some(dvec3(offset.clamp(-half, half), y + 0.09, z))
+        let Stance { rise, across } = self.riders[i];
+        let rail = d.lines.section(z).side[2][0] - 0.08;
+        // Stand beside the thwart, one foot ahead of the other.
+        let sit = offset.clamp(-half, half);
+        let x = sit + (rail * across - sit * across.abs());
+        Some(dvec3(
+            x,
+            y + 0.09 + rise * (d.floor + 0.9 - y - 0.09),
+            z + rise * 0.19,
+        ))
     }
     pub(crate) fn aboard(&self) -> bool {
         self.loads.is_none_or(|l| l.rower > 0.)
@@ -368,7 +460,8 @@ impl Skiff {
         for (i, kg) in loads.passengers.into_iter().enumerate() {
             if kg > 0. {
                 weights[i + 3] = (
-                    self.passenger(i).expect("checked seat") + DVec3::Y * 0.17,
+                    self.passenger(i).expect("checked seat")
+                        + DVec3::Y * (0.17 - 0.07 * self.riders[i].rise),
                     kg,
                 );
             }
@@ -427,16 +520,21 @@ impl Skiff {
         self.orders.right
             || self.orders.row.contains(&true)
             || self.phase != [0.; 2]
+            || self.riders != self.targets
             || self.target() != (self.rise, self.across)
     }
 
     pub(crate) fn move_crew(&mut self, body: &mut Body, centre: &mut DVec3, coat: &Coat, h: f64) {
         let (rise, across) = self.target();
-        if (rise, across) == (self.rise, self.across) {
+        if (rise, across) == (self.rise, self.across) && self.riders == self.targets {
             return;
         }
         self.rise += (rise - self.rise).clamp(-h * 1.4, h * 1.4);
         self.across += (across - self.across).clamp(-h * 1.6, h * 1.6);
+        for (r, target) in self.riders.iter_mut().zip(self.targets) {
+            r.rise += (target.rise - r.rise).clamp(-h * 1.4, h * 1.4);
+            r.across += (target.across - r.across).clamp(-h * 1.6, h * 1.6);
+        }
         // An internal move shifts the hull under the common centre of mass.
         // It changes neither linear nor angular momentum of the assembly.
         let moment = body.moment();
@@ -578,6 +676,54 @@ mod tests {
             forward += h * k[2];
         }
         assert!(forward > 50.);
+    }
+
+    #[test]
+    fn two_passengers_can_move_without_adding_momentum() -> io::Result<()> {
+        let mut b = Design::example().launch(Location::ZERO, 0.);
+        b.load_crew(Some(Loads {
+            rower: 80.,
+            passengers: [91., 65.],
+            swimmer: 0.,
+        }))?;
+        b.passengers([
+            Orders {
+                stand: true,
+                side: 0.5,
+                ..Default::default()
+            },
+            Orders {
+                side: -0.2,
+                ..Default::default()
+            },
+        ]);
+        let v = &mut b.vessel;
+        v.body.spin = dvec3(0.1, -0.2, 0.3);
+        v.body.velocity = dvec3(-2., 1., 3.);
+        let before = v.momentum();
+        let s = v.skiff.as_mut().unwrap();
+        let aft = s.passenger(0).unwrap();
+        let rower = s.hip();
+        for _ in 0..100 {
+            s.move_crew(&mut v.body, &mut v.centre, &v.coat, 0.01);
+        }
+        assert_eq!(s.hip(), rower);
+        assert!(s.passenger(0).unwrap().y > aft.y + 0.45);
+        assert!(s.passenger(1).unwrap().x < -0.15);
+        for (now, then) in v.momentum().into_iter().zip(before) {
+            assert!((now - then).abs() < 1e-9);
+        }
+        let mut model = Design::example().launch(Location::ZERO, 0.);
+        model.show_stroke(b.stroke().unwrap());
+        assert_eq!(model.stroke(), b.stroke());
+        let mut back = crate::state::decode(&crate::state::encode(&b)?)?;
+        let loads = b.skiff().unwrap().loads;
+        back.load_crew(loads)?;
+        let mut seated = Design::example().launch(Location::ZERO, 0.);
+        seated.load_crew(loads)?;
+        assert_eq!(back.vessel.centre, seated.vessel.centre);
+        assert_eq!(back.body().inertia, seated.body().inertia);
+        Ok(())
     }
 
     #[test]

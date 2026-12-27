@@ -78,7 +78,17 @@ to swim back, reach for the rail, pull, climb in and empty the well.
 On a pad LB and RB row, X stands up and B recovers the boat. The left
 stick shifts weight at idle and steers under power. The triggers run the
 motor. D-pad up and down tilt it, left and right toggle the passengers.
-The boat and walker meet in the lab. Neither crate depends on the other.
+The lab and host combine the people with the boat. Neither crate depends on the other.
+
+On a shared Lake, start one lab with `--map lake --together --craft skiff`
+and the other with `--map lake --together --craft person`. Walk down the
+jetty and press E near the skiff. The host gives the walker the nearest
+free passenger seat. I stands up, U and O lean to either side, and E
+steps onto the jetty or into the lake. The helm keeps both oars. N and Y
+are for single-player practice only. The host takes each person's mass
+from the walker and calls `Boat::passengers` for the two spare thwarts.
+To draw the same people on another machine, apply `Boat::stroke` with
+`show_stroke` on a display model and use the seats on the person rows.
 
 Build the meshes with `look::skiff::shapes(&boat)` and place them each frame
 with `look::skiff::parts(&boat)`. The full solver runs at every distance.
@@ -86,6 +96,23 @@ The usual `state` functions store the design, crew and stroke in the BOAT
 and HULL rows, so a save needs no path back to the file. Rows with separate
 loads use revision 5. Ordinary hulls and fixed rowers keep revisions 3 and 4.
 The game saves its own people.
+
+### Why the skiff can roll again
+
+With the lab's 80 kg rower seated and 103 L left after bailing, the skiff
+displaces 301 kg. On an even keel that water is only 19 mm deep, but it can
+move across a 1.57 m wide well. In [the inclining trial](tests/free_surface.rs)
+we hold the trim level and heel the hull 0.1°. The initial metacentric height
+falls from +1.63 m with the water held in place to −2.00 m with it free
+to move. The negative value means a small lean grows when the rower stops
+bracing. The [free surface correction (MCA, MSIS 43, Annex 1 §2.1.1)](https://assets.publishing.service.gov.uk/government/uploads/system/uploads/attachment_data/file/1151745/MSIS43_Intact_Stability_R05.23.pdf#page=103)
+is `ρ L B³ / (12 m)` = 3.63 m for the 3.385 m long rectangular well.
+
+The high edge of the floor dries at just 1.4° of heel. At 6.3° the water
+forms a wedge whose centre is 0.538 m off the centreline, still 0.247 m
+inboard of the low side. The righting arm is still negative (−31 mm),
+but by 10° it is positive (+6.5 mm). The model assumes a level pool at
+each step. Trim and waves change how far the boat rolls.
 
 ## Example and tests
 
@@ -125,6 +152,12 @@ The plots and raw CSV files go to `target/captures/boat`. At zero seconds the he
 Larger outboards add their full mass. Above stock power, `helm/assist under power` trims in as the bow lifts, limits sideways thrust at launch and eases the throttle in a tight turn. The wheel can open as the boat slows. For scale, [Planing Craft, Naval Engineers Journal, p. 99](https://foils.org/wp-content/uploads/2017/12/Naval-Engineers-Journal-Modern-Ships-and-Craft-71242.pdf#page=99) gives a high-speed turning diameter of order ten boat lengths. For 9.6 m at 18 m/s that implies about 21°/s in a steady circle. The published estimate is for the class of craft.
 
 ## Contact and rest
+
+Keep a `solid::Hull` for each boat. Its `solid` method supplies the body
+and pieces for `oxel_bodies::bumps::Mover`. Pass the resulting wrench
+to `Boat::shove` before the water step. The rail, thwarts and floor follow
+the keel even as someone walking across the boat moves its centre of mass.
+A swimmer has their own body and takes their own impulse.
 
 `slipway/hard surface` selects concrete, wood or ice for the bare hard bed under the hull. The world currently has one hard-bed material. Sand covers the selected material locally, according to its share of the loose layer. Each face uses the water depth in its contact column, interpolating from dry to wet friction over `slipway/water film`. These are adjustable estimates for a smooth painted hull. The [US Navy Salvor’s Handbook, Table 4-1](https://www.navsea.navy.mil/Portals/103/Documents/SUPSALV/Salvage%20Docs/Salvors%20Handbook_Rev2.pdf#page=111) gives 0.3–0.4 for freeing a hull on sand. The measured pull includes the bank the hull has to climb and the buried outboards. The sand settings are calibrated against this whole-boat result. `slipway/smooth hull` switches the contact law off for comparison. Propellers and legs always use the original soil law.
 
