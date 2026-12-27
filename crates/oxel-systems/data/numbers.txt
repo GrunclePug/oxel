@@ -361,18 +361,19 @@
   12 crates/oxel-vehicle/src/rigid/water.rs
    4 crates/oxel-vehicle/src/tuning.rs
    1 crates/oxel-walker/src/deck.rs
-  20 crates/oxel-walker/src/draw/coat.rs
-   8 crates/oxel-walker/src/draw/mod.rs
+  11 crates/oxel-walker/src/draw/asset.rs
+  23 crates/oxel-walker/src/draw/coat.rs
+  11 crates/oxel-walker/src/draw/mod.rs
   26 crates/oxel-walker/src/draw/skin.rs
   34 crates/oxel-walker/src/effort.rs
  103 crates/oxel-walker/src/fall.rs
-  84 crates/oxel-walker/src/footing.rs
+  92 crates/oxel-walker/src/footing.rs
   28 crates/oxel-walker/src/gait.rs
-  67 crates/oxel-walker/src/limbs.rs
-  26 crates/oxel-walker/src/person.rs
-  89 crates/oxel-walker/src/pose.rs
-  78 crates/oxel-walker/src/skeleton.rs
- 259 crates/oxel-walker/src/step.rs
+  65 crates/oxel-walker/src/limbs.rs
+  27 crates/oxel-walker/src/person.rs
+  90 crates/oxel-walker/src/pose.rs
+  79 crates/oxel-walker/src/skeleton.rs
+ 260 crates/oxel-walker/src/step.rs
    3 crates/oxel-walker/src/stride/mod.rs
  434 crates/oxel-walker/src/stride/table.rs
  255 crates/oxel-walker/src/swim.rs
