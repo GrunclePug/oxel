@@ -68,11 +68,6 @@
    3 crates/oxel-sea/src/surf.rs
    6 crates/oxel-sea/src/swell.rs
    6 crates/oxel-sea/src/wind.rs
-   3 crates/oxel-sky/src/billows.rs
-   3 crates/oxel-sky/src/billows/order.rs
-   1 crates/oxel-sky/src/ground.rs
-   1 crates/oxel-sky/src/planet.rs
-   1 crates/oxel-sky/src/weather/climate.rs
    4 crates/oxel-soil/src/bank.rs
    2 crates/oxel-soil/src/contact.rs
    4 crates/oxel-soil/src/depth.rs
