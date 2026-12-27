@@ -1508,9 +1508,23 @@ impl Road for Coupling {
         let first = Layer { passes: 0., ..soil };
         let plates =
             PLATE_PRESSURES.map(|p| plate(self.marks.strength(&first, p, width, substrate)));
+        // The cone test precedes the pass. Packing in the rut itself
+        // already enters through the depth left by earlier wheels.
+        let sand = soil.dry_sand();
+        let loose = soil.loose_depth();
+        let packed = (loose - soil.depth() - soil.rut).max(0.);
         Some(Bed {
             rut: soil.rut,
-            sand: soil.dry_sand(),
+            sand,
+            // Yuma sand at 1590 and 1610 kg/m³, about 8 and 12.6 psi/in
+            // (Turnage 1972, plate 6 and Smith and Turnage 1975, table II).
+            // Full packing removes 1/16 of the loose volume.
+            packing: if loose > 0. {
+                // Use the sand law only where sand forms the majority of the bed.
+                ((sand - 0.5) / 0.4).clamp(0., 1.) * (packed / (0.0125 * loose)).min(1.)
+            } else {
+                0.
+            },
             ..Bed::from_plates(PLATE_PRESSURES, plates)?
         })
     }

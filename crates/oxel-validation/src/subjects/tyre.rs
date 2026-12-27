@@ -183,7 +183,7 @@ fn pull_and_tow_on_dry_sand(bench: &mut Bench) {
     }
 }
 
-const SOFT_SAND: &str = "all dry sand is as soft as the loosest, whatever its density";
+const SOFT_SAND: &str = "the plate law on loose dry sand misses the large truck tyre";
 
 /// The rows of one large tyre, 11.00-20, 1.05 m across and 0.29 m wide, that lie
 /// closest to ours: soft tyre, deflection 35 % of the sidewall, a cone index of
@@ -267,26 +267,21 @@ fn braked_on_dry_sand(bench: &mut Bench) {
         let got = [-read.drawbar / load, read.sinkage / DIAMETER];
         drags.push([skid, got[0]]);
         depths.push([skid, got[1]]);
-        bench
-            .near(
-                &format!("drag over load, skid {skid}"),
-                "1",
-                got[0],
-                drag,
-                0.1,
-            )
-            .gap = (skid < 0.25)
-            .then_some("the wheel lies too deep at little skid and ploughs sand ahead");
+        bench.near(
+            &format!("drag over load, skid {skid}"),
+            "1",
+            got[0],
+            drag,
+            0.1,
+        );
         // Another run at 0.78 sank a tenth more than this one.
-        bench
-            .near(
-                &format!("sinkage over diameter, skid {skid}"),
-                "1",
-                got[1],
-                depth,
-                0.005 + 0.1 * depth,
-            )
-            .gap = (skid < 0.5).then_some(SOFT_SAND);
+        bench.near(
+            &format!("sinkage over diameter, skid {skid}"),
+            "1",
+            got[1],
+            depth,
+            0.005 + 0.1 * depth,
+        );
     }
     bench.curve("drag", ["skid", "drag over load"], drags);
     bench.curve("sinkage", ["skid", "sinkage over diameter"], depths);

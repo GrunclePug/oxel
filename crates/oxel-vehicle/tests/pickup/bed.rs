@@ -165,3 +165,28 @@ fn only_the_horizontal_part_of_shear_brakes_the_axle() {
         );
     }
 }
+
+#[test]
+fn firm_sand_supports_a_rolling_wheel_until_it_ploughs() {
+    let mut loose = Track::new(Bed { sand: 1., ..sand() }, 1.5, &TYRE);
+    let mut firm = Track::new(
+        Bed {
+            sand: 1.,
+            packing: 1.,
+            ..sand()
+        },
+        1.5,
+        &TYRE,
+    );
+    let load = 9205.;
+    let rolls = firm.footing(load, 0.).sinkage;
+    let skids = firm.footing(load, -0.2).sinkage;
+    assert!(rolls < skids && skids < loose.footing(load, -0.2).sinkage);
+    assert!(firm.footing(load, -1.).sinkage >= loose.footing(load, -1.).sinkage);
+    for slip in [0.3, 1.] {
+        assert_eq!(firm.footing(load, slip), loose.footing(load, slip));
+    }
+    for slip in [-1e-8, 1e-8] {
+        assert!((firm.footing(load, slip).sinkage - rolls).abs() < 1e-7);
+    }
+}

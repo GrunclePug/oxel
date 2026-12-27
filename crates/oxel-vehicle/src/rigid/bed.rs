@@ -43,11 +43,11 @@ fn dug(slip: f64) -> f64 {
 /// Turnage 1975, AFWL-TR-74-315, table II). The factor is fitted to the angles at which a
 /// braked rigid wheel met loose dry sand at 5 to 74 % of skid (AD0451678, 1964, figures 27 to
 /// 37). They are read to some 1.5 degrees, which gives 4 to 5. The nearly locked pneumatic
-/// tyre in table II still sinks farther. Use the high end at lock, keeping the mean
-/// through the measured arc angles. Other soils were not measured.
-fn shoved(skid: f64) -> f64 {
+/// tyre in table II still sinks farther. Keep the mean through the measured arc
+/// angles. Fit the last part of the wedge to that tyre on the denser bed.
+fn shoved(skid: f64, packed: f64) -> f64 {
     let locking = ((skid - 0.74) / (1. - 0.74)).max(0.);
-    1. + (4.5 + 0.5 * locking) * skid * skid
+    1. + (4.5 + (0.5 + 0.25 * packed) * locking) * skid * skid
 }
 
 /// Dry sand carries a wheel better at speed. The sand number of the same pull at
@@ -72,6 +72,8 @@ pub struct Bed {
     pub shear: [f64; 2],
     /// Share of dry sand, which carries more at speed.
     pub sand: f64,
+    /// Relative packing of sand under a cone test, from loose to firm.
+    pub packing: f64,
     /// How far earlier wheels have already pressed the ground down, m.
     pub rut: f64,
 }
@@ -108,6 +110,7 @@ impl Bed {
             friction: friction.max(0.),
             shear: [a.shear_length - growth * a.sinkage, growth],
             sand: 0.,
+            packing: 0.,
             rut: 0.,
         })
     }
@@ -285,6 +288,16 @@ impl Track {
         let first = z;
         let give_way = (shear[0] + shear[1] * first).max(1e-4);
         let z = deeper(rut, first);
+        // Smith and Turnage (1975), AFWL-TR-74-315, eq. 6 and fig. 14.
+        // On compacted sand the grains hold a rolling wheel near the surface
+        // until shear destroys their support. The ordinary plate law for loose
+        // soil misses this. The mean curve falls from 0.16 diameters at lock
+        // to 0.06 at a sand numeric of 10 and 0.024 at 20.
+        let diameter = 2. * radius;
+        // Cone index gradient from 8 to 12.6 psi/in in Pa/m.
+        let gradient = lerp(2.17e6, 3.42e6, self.bed.packing);
+        let number = gradient * (width * diameter).powf(1.5) / load;
+        let packed = self.bed.sand * self.bed.packing;
         let row: Row = std::array::from_fn(|i| {
             let slip = SLIPS[i];
             // Grip and drag over the load at a depth.
@@ -314,10 +327,34 @@ impl Track {
                 }
                 [grip, drag].map(|f| f * width / load)
             };
-            let digs = if braked { shoved(slip) } else { dug(slip) };
-            let depth = (z * digs).min(radius);
+            let digs = if braked {
+                shoved(slip, packed)
+            } else {
+                dug(slip)
+            };
+            let mut depth = (z * digs).min(radius);
+            let mut pressed = lerp(z, depth, ASIDE);
+            if packed > 0. {
+                // Rolling joins the two branches. As a driven tread breaks
+                // the crust, return to the measured pull curve by peak slip.
+                let skid = if braked { slip } else { 0. };
+                let share = if braked {
+                    packed
+                } else {
+                    packed * (1. - slip / SLIPS[DEAREST - 1]).max(0.)
+                };
+                let revised = number * (1. - skid.sqrt());
+                let sunk = deeper(rut, diameter * 0.16 * (-revised / 10.5).exp());
+                // From the peak of traction until near lock the sheared
+                // tread breaks up the packed surface. At lock the wheel
+                // pushes a wedge of loose grains ahead of itself.
+                let peak_slip = SLIPS[DEAREST - 1];
+                let loosened = ((skid - peak_slip) / (2. * peak_slip)).clamp(0., 1.);
+                let less = (pressed - sunk).max(0.) * share * (1. - loosened);
+                pressed -= less;
+                depth -= less;
+            }
             let [grip, deep] = forces(depth);
-            let pressed = lerp(z, depth, ASIDE);
             let drag = forces(pressed)[1];
             Footing {
                 grip,
