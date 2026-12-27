@@ -143,7 +143,7 @@ fn surface(coat: &Coat) -> Vec<Vec<u8>> {
 pub fn weaves(gpu: &Gpu, files: &[&[u8]]) -> Result<TextureView> {
     let tiles = files
         .iter()
-        .map(|file| Ok(image::load_from_memory(file)?.to_rgba8()))
+        .map(|file| Ok(image::load_from_memory(file)?.into_rgba8()))
         .collect::<Result<Vec<_>>>()?;
     let side = tiles.first().map_or(0, |t| t.width());
     ensure!(
@@ -249,8 +249,10 @@ pub fn upload(gpu: &Gpu, coats: &[Coat]) -> Result<[TextureView; 2]> {
     std::thread::scope(|s| {
         for (layer, coat) in coats.iter().enumerate() {
             let [colour, bumps] = &textures;
-            s.spawn(move || write(gpu, colour, layer, &base(coat, layer == 1)));
-            s.spawn(move || write(gpu, bumps, layer, &surface(coat)));
+            s.spawn(move || {
+                write(gpu, colour, layer, &base(coat, layer == 1));
+                write(gpu, bumps, layer, &surface(coat));
+            });
         }
     });
     Ok(textures.each_ref().map(layered))
