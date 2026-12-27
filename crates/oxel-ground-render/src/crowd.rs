@@ -1620,6 +1620,19 @@ impl Actors for Crowd {
         self.bend(gpu, cmd, casters, hanging);
     }
 
+    fn counts(&self) -> crate::Visibility {
+        let mut count = crate::Visibility::default();
+        let [eye, shadow] = self.triangles();
+        let [main, maps @ ..] = &self.draws;
+        let pieces = |d: &Draw| d.1.len() as u64;
+        count
+            .eye
+            .record(true, main.iter().map(pieces).sum(), eye as u64);
+        count
+            .shadow
+            .record(true, maps.iter().flatten().map(pieces).sum(), shadow as u64);
+        count
+    }
     fn shadow(&self, pass: &mut RenderPass<'_>, cascade: usize) {
         self.draw(pass, cascade + 1, |look| &look.shadow);
     }

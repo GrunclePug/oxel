@@ -378,6 +378,46 @@ impl Ground {
         });
         Seen(draws)
     }
+    /// A partial patch may use several quarter draws. Count the submitted pieces.
+    pub fn count(
+        &self,
+        out: &mut crate::Visibility,
+        pieces: &[Piece],
+        eye: [&Seen; 2],
+        shadows: &[Seen],
+    ) {
+        let mut all = crate::Amount::default();
+        for p in pieces {
+            all.pieces += if p.quarters == 15 {
+                1
+            } else {
+                u64::from(p.quarters.count_ones())
+            };
+            all.triangles += u64::from(p.quarters.count_ones() * QUARTER / 3);
+        }
+        let amounts = |s: &Seen| {
+            let whole = s.0[0].len() as u64;
+            let parts = s.0[1..].iter().map(|r| r.len() as u64).sum::<u64>();
+            crate::Amount {
+                pieces: whole + parts,
+                triangles: (4 * whole + parts) * u64::from(QUARTER / 3),
+            }
+        };
+        let record = |count: &mut crate::Count, drew: crate::Amount| {
+            count.drawn += drew;
+            count.record(
+                false,
+                all.pieces - drew.pieces,
+                all.triangles - drew.triangles,
+            );
+        };
+        let mut main = amounts(eye[0]);
+        main += amounts(eye[1]);
+        record(&mut out.eye, main);
+        for shadow in shadows {
+            record(&mut out.shadow, amounts(shadow));
+        }
+    }
     /// Hand what all passes see to the card.
     pub fn finish(&mut self, gpu: &Gpu) {
         self.placed.write(gpu, bytemuck::cast_slice(&self.room));

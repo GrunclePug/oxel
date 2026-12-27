@@ -21,12 +21,12 @@
 
 use anyhow::Result;
 use bytemuck::{Pod, Zeroable};
-use glam::{Affine3A, Quat, Vec3};
+use glam::{Affine3A, Mat4, Quat, Vec3};
 use oxel_coat::{Coat, STUFFS, Stuff, Surface, TEXELS, TILE, shapes::Mesh};
 use oxel_ground::Location;
 use oxel_ground_render::{
-    Actors, Caster, Casters, Corners, DEPTH, Gpu, HDR, Kit, OCCLUDERS, SAMPLES, Scene, camera::FAR,
-    checked,
+    Actors, Ball, Caster, Casters, Corners, DEPTH, Gpu, HDR, Kit, OCCLUDERS, SAMPLES, Scene, View,
+    Visibility, camera::FAR, checked,
 };
 use std::{collections::HashMap, sync::Arc};
 use wgpu::{util::DeviceExt, *};
@@ -60,6 +60,7 @@ const LAYERS: u32 = 3;
 type Texel = [half::f16; 4];
 
 struct Shape {
+    bounds: Ball,
     surface: Arc<Surface>,
     corners: Buffer,
     indices: Buffer,
@@ -74,6 +75,12 @@ struct Shape {
     beside: HashMap<u32, Vec<u32>>,
 }
 struct Thing {
+    /// Largest lift in each uploaded tile, including aliases and half-float rounding.
+    depth: Vec<f32>,
+    lift: f32,
+    bounds: Ball,
+    eye: bool,
+    shadow: [bool; 4],
     shape: usize,
     /// Somebody else draws the thing itself.
     over: bool,
@@ -165,6 +172,7 @@ impl Coats {
             })
         };
         let new = Shape {
+            bounds: Ball::enclosing(&corners.iter().map(|c| c.position).collect::<Vec<_>>()),
             surface: surface.clone(),
             corners: make(
                 "Coated corners",
@@ -248,6 +256,11 @@ impl Coats {
             contents: bytemuck::cast_slice(&numbers),
         });
         let new = Thing {
+            depth: vec![0.; surface.tiles()],
+            lift: 0.,
+            bounds: Ball::default(),
+            eye: true,
+            shadow: [true; 4],
             shape,
             over,
             maps,
@@ -317,6 +330,10 @@ impl Coats {
                     }
                 }
             }
+            thing.depth[place as usize] = texels[0]
+                .iter()
+                .map(|t| t[0].to_f32().abs())
+                .fold(0., f32::max);
             gpu.queue.write_texture(
                 TexelCopyTextureInfo {
                     origin: Origin3d {
@@ -339,12 +356,14 @@ impl Coats {
                 },
             );
         }
+        thing.lift = thing.depth.iter().copied().fold(0., f32::max);
     }
     fn draw(
         &self,
         pass: &mut RenderPass<'_>,
         over: bool,
         glass: bool,
+        cascade: Option<usize>,
         pipeline: impl Fn(&Pipelines) -> &RenderPipeline,
     ) {
         let (Some(look), Some(places)) = (&self.look, &self.places) else {
@@ -356,6 +375,9 @@ impl Coats {
             let Some(thing) = self.things[*i].as_ref().filter(|t| t.over == over) else {
                 continue;
             };
+            if !cascade.map_or(thing.eye, |k| thing.shadow[k]) {
+                continue;
+            }
             let shape = self.shapes[thing.shape].as_ref().expect(KNOWN);
             pass.set_bind_group(1, &thing.group, &[]);
             pass.set_vertex_buffer(0, shape.corners.slice(..));
@@ -595,6 +617,7 @@ impl Actors for Coats {
         };
         self.placed.clear();
         self.drawn.clear();
+        let eye = View::new(&scene.lens.view_proj);
         for (i, thing) in self.things.iter_mut().enumerate() {
             let Some(thing) = thing else { continue };
             let Some((at, turn)) = thing.at else {
@@ -625,12 +648,18 @@ impl Actors for Coats {
                     ],
                 })
             });
+            let turn = Quat::from_array(turn.map(|v| v as f32)).normalize();
+            let offset = at.map(|v| v as f32);
+            let shape = self.shapes[thing.shape].as_ref().expect(KNOWN);
+            thing.bounds = shape.bounds.placed(turn, offset.into());
+            // coat_place samples a bilinear depth and biases overlays outwards.
+            thing.bounds.radius += thing.lift + if thing.over { 0.001 } else { 0. };
+            thing.eye = !scene.settings.culling.view || eye.sees(thing.bounds);
+            thing.shadow = [true; 4];
             self.drawn.push(i);
             self.placed.push(Place {
-                turn: Quat::from_array(turn.map(|v| v as f32))
-                    .normalize()
-                    .to_array(),
-                offset: at.map(|v| v as f32),
+                turn: turn.to_array(),
+                offset,
             });
         }
         let bytes: &[u8] = bytemuck::cast_slice(&self.placed);
@@ -672,14 +701,43 @@ impl Actors for Coats {
             );
         }
     }
-    fn shadow(&self, pass: &mut RenderPass<'_>, _: usize) {
-        self.draw(pass, false, false, |look| &look.shadow);
+    fn light(&mut self, _: &Gpu, scene: &Scene<'_>, maps: &[Mat4; 4]) {
+        if !scene.settings.culling.view {
+            return;
+        }
+        let views = maps.each_ref().map(View::new);
+        let water = std::cell::LazyCell::new(|| scene.mesh.pieces.iter().any(|p| p.wet != 0));
+        for &i in &self.drawn {
+            let Some(t) = self.things[i].as_mut().filter(|t| !t.over) else {
+                continue;
+            };
+            t.shadow = std::array::from_fn(|k| views[k].lit(t.bounds, *water));
+        }
+    }
+    fn counts(&self) -> Visibility {
+        let mut counts = Visibility::default();
+        for &i in &self.drawn {
+            let Some(t) = &self.things[i] else { continue };
+            let shape = self.shapes[t.shape].as_ref().expect(KNOWN);
+            let triangles = u64::from(shape.count / 3);
+            let split = t.over && shape.glass > 0 && shape.glass < shape.count;
+            counts.eye.record(t.eye, 1 + u64::from(split), triangles);
+            if !t.over {
+                for visible in t.shadow {
+                    counts.shadow.record(visible, 1, triangles);
+                }
+            }
+        }
+        counts
+    }
+    fn shadow(&self, pass: &mut RenderPass<'_>, cascade: usize) {
+        self.draw(pass, false, false, Some(cascade), |look| &look.shadow);
     }
     fn opaque(&self, pass: &mut RenderPass<'_>) {
-        self.draw(pass, false, false, |look| &look.opaque);
-        self.draw(pass, true, false, |look| &look.layer);
+        self.draw(pass, false, false, None, |look| &look.opaque);
+        self.draw(pass, true, false, None, |look| &look.layer);
     }
     fn transparent(&self, pass: &mut RenderPass<'_>) {
-        self.draw(pass, true, true, |look| &look.glass);
+        self.draw(pass, true, true, None, |look| &look.glass);
     }
 }

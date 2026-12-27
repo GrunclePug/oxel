@@ -376,8 +376,8 @@ impl Hud {
             }
             Panel::Help => (guides[0].0, 66. + pitch * lines),
             Panel::Setup => ("Conditions and look", 48. + 10. * rows),
-            Panel::Telemetry if d.craft.is_pickup() => ("Telemetry", 340.),
-            Panel::Telemetry => ("Telemetry", 218.),
+            Panel::Telemetry if d.craft.is_pickup() => ("Telemetry", 432.),
+            Panel::Telemetry => ("Telemetry", 310.),
             Panel::Tyres => ("Tyre selection", 221.),
             Panel::Parameters => {
                 // Down to the view, which stays in sight.
@@ -654,6 +654,23 @@ impl Hud {
                     "Snow water / particles",
                     format!("{:.2} m³  /  {}", diag.snow_swe_m3, diag.particles),
                 );
+                let v = d.visibility;
+                for (i, (name, n)) in [
+                    ("View pieces / triangles", v.eye.drawn),
+                    ("Outside view", v.eye.outside),
+                    ("Shadow pieces / triangles", v.shadow.drawn),
+                    ("Outside shadow maps", v.shadow.outside),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    row(
+                        ui,
+                        line(138. + 23. * i as f32),
+                        name,
+                        format!("{}  /  {}", n.pieces, n.triangles),
+                    );
+                }
                 let target = d.camera.target;
                 text(
                     &p.with_clip_rect(r.shrink(6.)),
@@ -667,7 +684,7 @@ impl Hud {
                 if !d.craft.is_pickup() {
                     return;
                 }
-                let head = top + 181.;
+                let head = top + 273.;
                 for (dx, title) in [
                     (0., "Wheel"),
                     (59., "Load"),

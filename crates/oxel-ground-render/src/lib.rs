@@ -47,6 +47,7 @@ mod style;
 mod swells;
 mod targets;
 mod thrown;
+mod visibility;
 mod wakes;
 mod water;
 mod weathered;
@@ -74,6 +75,7 @@ pub use shroud::Shrouding;
 pub use skylight::{Day, Skylight};
 pub use solids::{Part, SolidVertex, Solids};
 pub use style::{MINERALS, Style};
+pub use visibility::{Amount, Ball, Count, Culling, View, Visibility};
 pub use wakes::{WAKE_SIDE, WAKES, Wake};
 pub use water::{Water, WaterLook};
 
@@ -685,6 +687,7 @@ pub struct Renderer {
     under: Option<crowd_floor::Under>,
     /// Replace it with [`Meter::start`] to measure each pass.
     pub meter: Meter,
+    pub visibility: Visibility,
     /// Cloud and snow cover for the current light, even when only snow is present.
     over: deck::Over,
 }
@@ -910,6 +913,7 @@ impl Renderer {
             port: Default::default(),
             under: None,
             meter: Meter::default(),
+            visibility: Visibility::default(),
             over: Default::default(),
         })
     }
@@ -1491,6 +1495,8 @@ impl Renderer {
             .as_mut()
             .map(|under| under.follow(gpu, (&frame, self.shown.bytes()), &s, ground, pieces));
         ground.finish(gpu);
+        self.visibility = actors.counts();
+        ground.count(&mut self.visibility, pieces, [&printed, &plain], &shades);
         self.meter.lap("ground lists");
         let ground = &self.ground;
         if let Some((under, around)) = self.under.as_mut().zip(around) {

@@ -69,6 +69,86 @@ const LIMBS: [Limb; 6] = {
     ]
 };
 
+/// All points whose strongest weight is on the same joint.
+#[derive(Default)]
+pub struct Reach {
+    others: f32,
+    radii: Vec<(usize, f32)>,
+}
+
+fn root(i: usize) -> usize {
+    if i < JOINTS {
+        i
+    } else {
+        LIMBS[i - JOINTS].joint as usize
+    }
+}
+
+impl Reach {
+    pub fn of(points: &[Point], heads: &[[f32; 3]; JOINTS]) -> [Self; PALETTE] {
+        let mut all = std::array::from_fn(|_| Self::default());
+        for p in points {
+            let group = &mut all[p.joints[0][0] as usize];
+            group.others = group
+                .others
+                .max(1. - f32::from(p.weights[0][0]) / f32::from(u8::MAX));
+            for (&i, &w) in p.joints.iter().flatten().zip(p.weights.iter().flatten()) {
+                if w == 0 {
+                    break;
+                }
+                let i = usize::from(i);
+                let at = if i == HELD {
+                    Vec3::ZERO
+                } else {
+                    heads[root(i)].into()
+                };
+                let r = at.distance(p.position.into());
+                if let Some((_, radius)) = group.radii.iter_mut().find(|(j, _)| *j == i) {
+                    *radius = radius.max(r);
+                } else {
+                    group.radii.push((i, r));
+                }
+            }
+        }
+        all
+    }
+
+    pub fn radius(
+        all: &[Self; PALETTE],
+        pose: &Pose,
+        held: Option<Placed>,
+        joints: &[Screw; PALETTE],
+    ) -> f32 {
+        let pelvis = DVec3::from(pose.joints[0].at);
+        let distance: [f32; PALETTE] = std::array::from_fn(|i| {
+            let at = if i == HELD {
+                held.map_or(pelvis, |p| p.at.into())
+            } else {
+                pose.joints[root(i)].at.into()
+            };
+            pelvis.distance(at) as f32
+        });
+        let turn = |i: usize| glam::Vec4::from(joints[i].turn);
+        let mut radius = 0_f32;
+        for (i, group) in all.iter().enumerate() {
+            if i == HELD && held.is_none() {
+                continue;
+            }
+            // Relative to the pelvis the blend is the vector part of
+            // sum(w_i p_i q_i) / sum(w_i q_i). Bound the numerator by the
+            // largest reach and the denominator by its projection onto the
+            // first turn. figure_bend_at flips every other turn to that side.
+            let (mut far, mut dot) = (0_f32, 1_f32);
+            for &(j, r) in &group.radii {
+                far = far.max(distance[j] + r);
+                dot = dot.min(turn(i).dot(turn(j)).abs());
+            }
+            radius = radius.max(far / (1. - group.others * (1. - dot)));
+        }
+        radius
+    }
+}
+
 fn turn(p: &Placed) -> DQuat {
     let q = DQuat::from_array(p.turn);
     if q.length_squared() > 1e-10 {
@@ -253,6 +333,26 @@ mod tests {
         let q = glam::Quat::from_array(s.turn);
         let shift = glam::Quat::from_array(s.dual) * q.conjugate() * 2.;
         q * p + shift.xyz()
+    }
+
+    #[test]
+    fn a_blended_sleeve_can_reach_past_both_joints() {
+        let mut pose = rest();
+        let pelvis = DVec3::from(pose.joints[0].at);
+        pose.joints[1].at = (pelvis + DVec3::X).into();
+        pose.joints[2].at = (pelvis - DVec3::Z).into();
+        pose.joints[2].turn = [0., 1., 0., 0.];
+        let mut p = Point::zeroed();
+        p.joints[0] = [1, 2, 0, 0];
+        p.weights[0] = [128, 127, 0, 0];
+        let mut bind = heads();
+        bind[1..3].fill([0.; 3]);
+        let reach = Reach::of(&[p], &bind);
+        let joints = palette(&pose, None, &bind);
+        let radius = Reach::radius(&reach, &pose, None, &joints);
+        // Both transformed offsets times their respective turns equal +X.
+        let blended = 255. / 128_f32.hypot(127.);
+        assert!((blended..=2.).contains(&radius));
     }
 
     #[test]

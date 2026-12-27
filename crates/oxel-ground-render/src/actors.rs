@@ -74,6 +74,10 @@ pub trait Actors {
         casters: &mut Casters,
     ) {
     }
+    /// Submissions and omissions in the current picture, after `light`.
+    fn counts(&self) -> crate::Visibility {
+        crate::Visibility::default()
+    }
     fn occluders(&self) -> [Option<Occluder>; OCCLUDERS] {
         [None; OCCLUDERS]
     }

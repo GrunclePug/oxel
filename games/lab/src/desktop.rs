@@ -631,6 +631,7 @@ impl Play {
         };
         self.stage
             .draw(gpu, encoder, target, &self.game.desk, picture)?;
+        self.game.desk.visibility = self.stage.renderer.visibility;
         self.game.desk.learns = self.stage.learns();
         let record = (self.log.as_ref().zip(elapsed))
             .map(|(_, elapsed)| crate::trace::desktop(&self.game, &frame, elapsed));

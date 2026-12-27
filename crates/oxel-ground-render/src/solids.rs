@@ -49,6 +49,7 @@ enum Sort {
     Glass,
 }
 struct Shape {
+    bounds: crate::Ball,
     vertices: Buffer,
     prev_positions: Buffer,
     curr_positions: Vec<[f32; 3]>,
@@ -98,7 +99,29 @@ pub struct Solids {
     prev_instances: Option<Buffer>,
     /// Shapes in view and their instances.
     draws: Vec<(usize, Range<u32>)>,
+    // Slice the instance buffer without renumbering rays or motion history.
+    visible: Option<Box<Visible>>,
+    counts: crate::Visibility,
     look: Option<Pipelines>,
+}
+
+type Draw = (usize, Range<u32>);
+#[derive(Default)]
+struct Visible {
+    eye: Vec<Draw>,
+    shadows: [Vec<Draw>; crate::targets::CASCADES],
+    mapped: bool,
+}
+
+fn keep(list: &mut Vec<Draw>, shape: usize, i: u32) {
+    if let Some((last, span)) = list.last_mut()
+        && *last == shape
+        && span.end == i
+    {
+        span.end += 1;
+    } else {
+        list.push((shape, i..i + 1));
+    }
 }
 
 impl Solids {
@@ -151,6 +174,7 @@ impl Solids {
     fn draw(
         &self,
         pass: &mut RenderPass<'_>,
+        list: &[Draw],
         sort: Sort,
         gbuf: bool,
         pipeline: impl Fn(&Pipelines) -> &RenderPipeline,
@@ -161,8 +185,7 @@ impl Solids {
         if gbuf && self.prev_instances.is_none() {
             return;
         }
-        let mut wanted = self
-            .draws
+        let mut wanted = list
             .iter()
             .filter(|d| self.shapes[d.0].sort == sort)
             .peekable();
@@ -220,6 +243,7 @@ fn upload(
             },
         ),
         prev_positions,
+        bounds: crate::Ball::enclosing(&curr_positions),
         curr_positions,
         prev_vert_valid: true,
         reshaped: false,
@@ -235,6 +259,19 @@ fn upload(
         count: indices.len() as u32,
         sort,
         caster: None,
+    }
+}
+
+impl Instance {
+    fn ball(&self, mesh: &Shape) -> crate::Ball {
+        mesh.bounds
+            .placed(Quat::from_array(self.turn), self.offset.into())
+    }
+}
+
+impl Solids {
+    fn eye(&self) -> &[Draw] {
+        self.visible.as_ref().map_or(&self.draws, |v| &v.eye)
     }
 }
 
@@ -523,6 +560,31 @@ impl Actors for Solids {
             gpu.queue.write_buffer(buffer, 0, bytes);
         }
         self.placed = instances;
+        self.counts = crate::Visibility::default();
+        if scene.settings.culling.view {
+            let v = self.visible.get_or_insert_with(Default::default);
+            v.eye.clear();
+            v.mapped = false;
+            let view = crate::View::new(&scene.lens.view_proj);
+            for &(shape, ref range) in &self.draws {
+                let mesh = &self.shapes[shape];
+                for i in range.clone() {
+                    let seen = view.sees(self.placed[i as usize].ball(mesh));
+                    self.counts.eye.record(seen, 1, u64::from(mesh.count / 3));
+                    if seen {
+                        keep(&mut v.eye, shape, i);
+                    }
+                }
+            }
+        } else {
+            self.visible = None;
+            for (shape, range) in &self.draws {
+                let n = range.len() as u64;
+                self.counts
+                    .eye
+                    .record(true, n, n * u64::from(self.shapes[*shape].count / 3));
+            }
+        }
         if wants_targets {
             let pbytes: &[u8] = bytemuck::cast_slice(&prev_out);
             if self
@@ -539,6 +601,42 @@ impl Actors for Solids {
             }
             if let Some(buffer) = &self.prev_instances {
                 gpu.queue.write_buffer(buffer, 0, pbytes);
+            }
+        }
+    }
+
+    fn counts(&self) -> crate::Visibility {
+        self.counts
+    }
+
+    fn light(&mut self, _: &Gpu, scene: &Scene<'_>, maps: &[glam::Mat4; 4]) {
+        self.counts.shadow = Default::default();
+        let wet = scene.mesh.pieces.iter().any(|p| p.wet != 0);
+        let views = maps.each_ref().map(crate::View::new);
+        if let Some(v) = &mut self.visible {
+            v.mapped = true;
+            v.shadows.iter_mut().for_each(Vec::clear);
+        }
+        for (shape, range) in &self.draws {
+            let mesh = &self.shapes[*shape];
+            if mesh.sort != Sort::Solid {
+                continue;
+            }
+            let triangles = u64::from(mesh.count / 3);
+            if let Some(v) = &mut self.visible {
+                for i in range.clone() {
+                    let ball = self.placed[i as usize].ball(mesh);
+                    for (view, list) in views.iter().zip(&mut v.shadows) {
+                        let lit = view.lit(ball, wet);
+                        self.counts.shadow.record(lit, 1, triangles);
+                        if lit {
+                            keep(list, *shape, i);
+                        }
+                    }
+                }
+            } else {
+                let n = (range.len() * maps.len()) as u64;
+                self.counts.shadow.record(true, n, n * triangles);
             }
         }
     }
@@ -570,21 +668,31 @@ impl Actors for Solids {
         }
     }
 
-    fn shadow(&self, pass: &mut RenderPass<'_>, _: usize) {
-        self.draw(pass, Sort::Solid, false, |look| &look.shadow);
+    fn touch(&self, pass: &mut RenderPass<'_>, _: bool) {
+        self.draw(pass, &self.draws, Sort::Solid, false, |look| &look.shadow);
+    }
+    fn shadow(&self, pass: &mut RenderPass<'_>, cascade: usize) {
+        let list = self
+            .visible
+            .as_ref()
+            .filter(|v| v.mapped)
+            .map_or(&self.draws, |v| &v.shadows[cascade]);
+        self.draw(pass, list, Sort::Solid, false, |look| &look.shadow);
     }
 
     fn opaque(&self, pass: &mut RenderPass<'_>) {
-        self.draw(pass, Sort::Solid, false, |look| &look.opaque);
-        self.draw(pass, Sort::Lid, false, |look| &look.lid);
+        self.draw(pass, self.eye(), Sort::Solid, false, |look| &look.opaque);
+        self.draw(pass, self.eye(), Sort::Lid, false, |look| &look.lid);
     }
 
     fn opaque_gbuffer(&self, pass: &mut RenderPass<'_>) {
-        self.draw(pass, Sort::Solid, true, |look| &look.opaque_gbuf);
-        self.draw(pass, Sort::Lid, true, |look| &look.lid_gbuf);
+        self.draw(pass, self.eye(), Sort::Solid, true, |look| {
+            &look.opaque_gbuf
+        });
+        self.draw(pass, self.eye(), Sort::Lid, true, |look| &look.lid_gbuf);
     }
 
     fn transparent(&self, pass: &mut RenderPass<'_>) {
-        self.draw(pass, Sort::Glass, false, |look| &look.glass);
+        self.draw(pass, self.eye(), Sort::Glass, false, |look| &look.glass);
     }
 }

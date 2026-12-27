@@ -6,11 +6,11 @@ mod tyre;
 use crate::craft::Shape;
 use anyhow::Result;
 use bytemuck::{Pod, Zeroable};
-use glam::{Affine3A, Quat, Vec3};
+use glam::{Affine3A, Mat4, Quat, Vec3};
 use oxel_ground::{Location, Tread, TruckPose};
 use oxel_ground_render::{
-    Actors, Caster, Casters, Corners, DEPTH, GBUFFER_TARGETS, Gpu, HDR, Kit, OCCLUDERS, Occluder,
-    SAMPLES, Scene, SolidVertex, camera::FAR, checked,
+    Actors, Ball, Caster, Casters, Corners, DEPTH, GBUFFER_TARGETS, Gpu, HDR, Kit, OCCLUDERS,
+    Occluder, SAMPLES, Scene, SolidVertex, View, Visibility, camera::FAR, checked,
 };
 use pickup::{Pickup, Point};
 use tread::Films;
@@ -112,6 +112,34 @@ struct Part {
     holes: bool,
 }
 
+/// Reach from the body origin and from a hub, before travel and wheel scaling.
+fn reach(model: &Pickup) -> [f32; 2] {
+    use oxel_vehicle::rigid::{HALF_TRACK, HALF_WHEELBASE};
+    let hub = Vec3::new(HALF_TRACK as f32, 0., HALF_WHEELBASE as f32);
+    let mut reach = [0_f32; 2];
+    for part in &model.pieces {
+        let radius = &mut reach[usize::from(part.wheel)];
+        for i in part.original.clone() {
+            let point = model.points[model.indices[i as usize] as usize];
+            let p = Vec3::from(point.position);
+            let r = if part.arcs.is_some() {
+                // rubber_point caps bulge at a quarter stroke and shift at one.
+                // Refined vertices are midpoints, so neither maximum grows.
+                // The measured rim radius exceeds a quarter metre.
+                let stroke = (p.y.hypot(p.z) - 0.25).max(0.);
+                p.length() + stroke + 0.25 * stroke
+            } else if point.rides[1] > 0. {
+                // Any steering angle about the upright through the hub.
+                hub.length() + (p.abs() - hub).length()
+            } else {
+                p.length()
+            };
+            *radius = radius.max(r);
+        }
+    }
+    reach
+}
+
 struct Pipelines {
     opaque: RenderPipeline,
     opaque_gbuf: RenderPipeline,
@@ -158,6 +186,9 @@ pub struct Truck {
     instances: Buffer,
     /// The body and the four wheels in this frame.
     placed: [InstanceData; 5],
+    reach: [f32; 2],
+    eye: [bool; 5],
+    shadow: [[bool; 5]; 4],
     corners: u32,
     casters: Option<[Caster; 2]>,
     prev_instances: Buffer,
@@ -290,6 +321,9 @@ impl Truck {
         });
         let pure = |v| image::RgbaImage::from_pixel(1, 1, image::Rgba(v));
         Self {
+            reach: reach(&model),
+            eye: [true; 5],
+            shadow: [[true; 5]; 4],
             pose: TruckPose::default(),
             prev_pose: None,
             paint: [0.5; 3],
@@ -477,12 +511,45 @@ impl Truck {
         }
     }
 
-    fn draw_parts(&self, pass: &mut RenderPass<'_>, wanted: impl Fn(&Part) -> bool, shadow: bool) {
-        let there = |part: &&Part| (self.whole || part.wheel) && wanted(part);
+    fn bounds(&self, i: usize) -> Ball {
+        let at = &self.placed[i];
+        let radius = if i == 0 {
+            self.reach[0] + at.suspension.iter().map(|v| v.abs()).fold(0., f32::max)
+        } else {
+            self.reach[1] * at.offset[3].abs()
+        };
+        Ball {
+            centre: Vec3::ZERO,
+            radius,
+        }
+        .placed(Quat::IDENTITY, Vec3::from_slice(&at.offset))
+    }
+
+    fn draw_parts(
+        &self,
+        pass: &mut RenderPass<'_>,
+        wanted: impl Fn(&Part) -> bool,
+        shadow: Option<[bool; 5]>,
+    ) {
+        let visible = shadow.unwrap_or(self.eye);
+        let wheels = visible[1..].contains(&true);
+        let there = |part: &&Part| {
+            wanted(part)
+                && if part.wheel {
+                    wheels
+                } else {
+                    self.whole && visible[0]
+                }
+        };
         for part in self.parts.iter().filter(there) {
             pass.set_bind_group(1, &part.material, &[]);
-            if !shadow && let Some(arcs) = &part.arcs {
+            if shadow.is_none()
+                && let Some(arcs) = &part.arcs
+            {
                 for (k, &mask) in self.loaded.iter().enumerate() {
+                    if !visible[k + 1] {
+                        continue;
+                    }
                     let i = k as u32 + 1;
                     arcs.ranges(self.level[k], mask, &part.original, |indices, _| {
                         pass.draw_indexed(indices, 0, i..i + 1)
@@ -492,12 +559,24 @@ impl Truck {
             }
             // The original tread geometry resolves the shadow map texels.
             // The colour and depth pass also resolves subcell contact.
-            let indices = if shadow {
+            let indices = if shadow.is_some() {
                 &part.original
             } else {
                 &part.indices
             };
-            pass.draw_indexed(indices.clone(), 0, if part.wheel { 1..5 } else { 0..1 });
+            if part.wheel {
+                // Keep the original instance numbers for motion and ambient occlusion.
+                let mut start = 1;
+                for run in visible[1..].chunk_by(|a, b| a == b) {
+                    let end = start + run.len() as u32;
+                    if run[0] {
+                        pass.draw_indexed(indices.clone(), 0, start..end);
+                    }
+                    start = end;
+                }
+            } else {
+                pass.draw_indexed(indices.clone(), 0, 0..1);
+            }
         }
     }
 }
@@ -713,6 +792,10 @@ impl Actors for Truck {
         );
         let [a, b, c, d] = [0, 1, 2, 3].map(|i| self.wheel_data(i, scene));
         self.placed = [body, a, b, c, d];
+        let eye = View::new(&scene.lens.view_proj);
+        self.eye =
+            std::array::from_fn(|i| !scene.settings.culling.view || eye.sees(self.bounds(i)));
+        self.shadow = [[true; 5]; 4];
         gpu.queue
             .write_buffer(&self.instances, 0, bytemuck::cast_slice(&self.placed));
         if scene.settings.wants_targets() {
@@ -798,36 +881,83 @@ impl Actors for Truck {
         down.then_some(self.pose.position)
     }
 
-    fn shadow(&self, pass: &mut RenderPass<'_>, _: usize) {
+    fn light(&mut self, _: &Gpu, scene: &Scene<'_>, maps: &[Mat4; 4]) {
+        if self.visible && scene.settings.culling.view {
+            let water = scene.mesh.pieces.iter().any(|p| p.wet != 0);
+            self.shadow = maps.each_ref().map(|map| {
+                let view = View::new(map);
+                std::array::from_fn(|i| view.lit(self.bounds(i), water))
+            });
+        }
+    }
+
+    fn counts(&self) -> Visibility {
+        let mut counts = Visibility::default();
+        if !self.visible {
+            return counts;
+        }
+        for part in self.parts.iter().filter(|p| self.whole || p.wheel) {
+            for i in if part.wheel { 1..5 } else { 0..1 } {
+                let mut triangles = part.indices.len() / 3;
+                if let Some(arcs) = &part.arcs {
+                    triangles = 0;
+                    arcs.ranges(
+                        self.level[i - 1],
+                        self.loaded[i - 1],
+                        &part.original,
+                        |range, _| triangles += range.len() / 3,
+                    );
+                }
+                counts.eye.record(self.eye[i], 1, triangles as u64);
+                if !part.clear {
+                    for map in &self.shadow {
+                        counts
+                            .shadow
+                            .record(map[i], 1, (part.original.len() / 3) as u64);
+                    }
+                }
+            }
+        }
+        counts
+    }
+
+    fn touch(&self, pass: &mut RenderPass<'_>, _: bool) {
         if self.visible {
             self.bind(pass, |p| &p.shadow, false);
-            self.draw_parts(pass, |p| !p.clear, true);
+            self.draw_parts(pass, |p| !p.clear, Some([true; 5]));
+        }
+    }
+
+    fn shadow(&self, pass: &mut RenderPass<'_>, cascade: usize) {
+        if self.visible && self.shadow[cascade].contains(&true) {
+            self.bind(pass, |p| &p.shadow, false);
+            self.draw_parts(pass, |p| !p.clear, Some(self.shadow[cascade]));
         }
     }
 
     fn opaque(&self, pass: &mut RenderPass<'_>) {
-        if self.visible {
+        if self.visible && self.eye.contains(&true) {
             self.bind(pass, |p| &p.opaque, false);
-            self.draw_parts(pass, |p| !p.clear && !p.holes, false);
+            self.draw_parts(pass, |p| !p.clear && !p.holes, None);
             self.bind(pass, |p| &p.holes, false);
-            self.draw_parts(pass, |p| p.holes, false);
+            self.draw_parts(pass, |p| p.holes, None);
         }
     }
 
     fn opaque_gbuffer(&self, pass: &mut RenderPass<'_>) {
-        if self.visible {
+        if self.visible && self.eye.contains(&true) {
             self.bind(pass, |p| &p.opaque_gbuf, true);
-            self.draw_parts(pass, |p| !p.clear && !p.holes, false);
+            self.draw_parts(pass, |p| !p.clear && !p.holes, None);
             self.bind(pass, |p| &p.holes_gbuf, true);
-            self.draw_parts(pass, |p| p.holes, false);
+            self.draw_parts(pass, |p| p.holes, None);
         }
     }
 
     // Draw clear materials above the resolved water and test its depth.
     fn transparent(&self, pass: &mut RenderPass<'_>) {
-        if self.visible {
+        if self.visible && self.eye.contains(&true) {
             self.bind(pass, |p| &p.glass, false);
-            self.draw_parts(pass, |p| p.clear, false);
+            self.draw_parts(pass, |p| p.clear, None);
         }
     }
 }

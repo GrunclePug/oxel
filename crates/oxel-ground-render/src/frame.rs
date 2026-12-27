@@ -21,6 +21,7 @@ const FINE_PERIOD: f64 = 9.;
 
 #[derive(Clone, Copy)]
 pub struct Settings {
+    pub culling: crate::Culling,
     /// 0 to 2. Lower levels drop octaves of detail and screen-space effects.
     pub quality: u8,
     /// 0 is the image, 1 shows materials, 2 water and traffic, 3 motion,
@@ -53,6 +54,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            culling: Default::default(),
             quality: 2,
             view: 0,
             targets: false,

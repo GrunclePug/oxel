@@ -788,6 +788,22 @@ impl Actors for Props {
         }
     }
 
+    fn counts(&self) -> oxel_ground_render::Visibility {
+        let mut count = oxel_ground_render::Visibility::default();
+        for (i, draws) in self.draws.iter().enumerate() {
+            let bucket = if i == 0 {
+                &mut count.eye
+            } else {
+                &mut count.shadow
+            };
+            for (key, range) in draws {
+                let level = &self.models[key / PARTS].levels[key % PARTS / 2];
+                let n = range.len() as u64;
+                bucket.record(true, n, n * (level.indices.len() / 3) as u64);
+            }
+        }
+        count
+    }
     fn shadow(&self, pass: &mut RenderPass<'_>, cascade: usize) {
         if let Some(look) = &self.look {
             self.draw(pass, cascade + 1, [&look.shadow; 2]);

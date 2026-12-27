@@ -121,6 +121,7 @@ pub struct Desk {
     /// Simulated seconds per real second.
     pub rate: f32,
     pub sim_ms: f32,
+    pub visibility: oxel_ground_render::Visibility,
     /// Ticks a second that the player wants, None for what the machine can do, and
     /// how many there are.
     pub ticks: Option<f64>,
@@ -420,6 +421,7 @@ impl Desk {
             debt: 0,
             rate: 1.,
             sim_ms: 0.,
+            visibility: Default::default(),
             ticks: opts.ticks,
             ran: opts.ticks.unwrap_or(1. / STEP),
             picture: Tuned::default(),

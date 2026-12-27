@@ -276,8 +276,25 @@ impl Actors for Cast {
         self.grown.crowd.prepare(gpu, scene);
     }
     fn light(&mut self, gpu: &Gpu, scene: &Scene<'_>, maps: &[Mat4; 4]) {
+        self.solids.light(gpu, scene, maps);
+        self.truck.light(gpu, scene, maps);
+        self.people.light(gpu, scene, maps);
+        if let Some(layers) = &mut self.layers {
+            layers.coats.light(gpu, scene, maps);
+        }
         self.props.light(gpu, scene, maps);
         self.grown.crowd.light(gpu, scene, maps);
+    }
+    fn counts(&self) -> oxel_ground_render::Visibility {
+        let mut count = self.solids.counts();
+        count += self.truck.counts();
+        count += self.people.counts();
+        count += self.props.counts();
+        count += self.grown.crowd.counts();
+        if let Some(layers) = &self.layers {
+            count.eye += layers.coats.counts().eye;
+        }
+        count
     }
     fn lights(&self, out: &mut Vec<Light>) {
         self.truck.lights(out);
@@ -303,9 +320,9 @@ impl Actors for Cast {
         self.carpet.as_ref().is_some_and(|c| c.floor.floored())
     }
     fn touch(&self, pass: &mut RenderPass<'_>, far: bool) {
-        self.truck.shadow(pass, 0);
-        self.people.shadow(pass, 0);
-        self.solids.shadow(pass, 0);
+        self.truck.touch(pass, far);
+        self.people.touch(pass, far);
+        self.solids.touch(pass, far);
         // Those that fell press where they lie, and it is enough to see that near by.
         if !far {
             self.grown.crowd.shadow(pass, 0);
@@ -585,6 +602,9 @@ impl Stage {
         let (wakes, churns, flames) = (wakes(crafts), churns(crafts), flames(crafts));
         let settings = Settings {
             rays,
+            culling: oxel_ground_render::Culling {
+                view: report.features.cull_view,
+            },
             ..scene.settings
         };
         let scene = Scene {

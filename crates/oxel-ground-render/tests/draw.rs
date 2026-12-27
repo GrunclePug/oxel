@@ -24,6 +24,7 @@ struct Stage {
     gravity: f64,
     /// Shadows of the sun by rays.
     rays: bool,
+    culling: oxel_ground_render::Culling,
     picture: Picture,
     /// 0 for the picture, others as in the lab.
     view: u8,
@@ -69,6 +70,7 @@ impl Stage {
             wind: [0.; 2],
             gravity: oxel_ground::systems::STANDARD_GRAVITY,
             rays: false,
+            culling: Default::default(),
             picture: Default::default(),
             view: 0,
             observer: None,
@@ -155,6 +157,7 @@ impl Stage {
                     time: self.time,
                     gravity: self.gravity,
                     rays: self.rays,
+                    culling: self.culling,
                     picture: self.picture,
                     falling: Falling {
                         wind: self.wind,
@@ -5799,4 +5802,37 @@ fn cloud_store_keeps_a_hole_on_a_forty_km_trip() {
         .follow_clouds(&stage.gpu, Some(&sky), true, true);
     let again = stage.seen(&camera(0.), SIZE, &[]).expect("clouds restored");
     assert!(change(&off, &again) > 5.);
+}
+
+/// Objects in a batch can be on opposite sides of the camera. A turn must show
+/// them at once, and a hidden one can still cast a shadow into view.
+#[test]
+fn a_turn_shows_the_other_half_of_a_batch_at_once() {
+    let mut stage = Stage::new();
+    stage.world = Domain::new_empty(|_: [f64; 2]| Column::default());
+    let target = Location::default().translated([0., 1., 0.]);
+    let mut camera = Orbit {
+        target,
+        yaw: 0.,
+        pitch: 0.,
+        range: 2.,
+        ..Orbit::default()
+    };
+    let mut objects = blocks(
+        &stage,
+        [0.5; 3],
+        [1., 0., 0.],
+        [-5., 0., 5., -11., 11.].map(|z| target.translated([0., 0., z])),
+    );
+    for yaw in [0., PI, 0.] {
+        camera.yaw = yaw;
+        stage.culling.view = true;
+        let got = stage.among(&camera, SIZE, &[], &mut objects).unwrap();
+        assert_eq!(objects.counts().eye.outside.pieces, 2);
+        stage.culling.view = false;
+        let full = stage.among(&camera, SIZE, &[], &mut objects).unwrap();
+        assert_eq!(objects.counts().eye.outside.pieces, 0);
+        assert!(got == full);
+        assert_eq!(objects.counts().shadow.drawn.pieces, 20);
+    }
 }

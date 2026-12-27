@@ -17,11 +17,11 @@ use crate::skeleton::{JOINTS, PERSON, Placed, Pose};
 use anyhow::Result;
 use asset::{Asset, Kind, Mesh, Point};
 use bytemuck::{Pod, Zeroable};
-use glam::{Affine3A, DVec3, Vec3, Vec4, Vec4Swizzles};
+use glam::{Affine3A, DVec3, Mat4, Vec3};
 use oxel_ground::Location;
 use oxel_ground_render::{
-    Actors, Caster, Casters, Corners, DEPTH, GBUFFER_TARGETS, Gpu, HDR, Kit, SAMPLES, Scene,
-    camera::FAR, checked,
+    Actors, Ball, Caster, Casters, Corners, DEPTH, GBUFFER_TARGETS, Gpu, HDR, Kit, SAMPLES, Scene,
+    View, Visibility, camera::FAR, checked,
 };
 use skin::{HELD, PALETTE, Screw};
 use std::collections::HashMap;
@@ -40,8 +40,6 @@ const LEVELS_M: [f32; 2] = [0.0065, 0.022];
 const BACK: f32 = 0.9;
 /// Nobody sees a person or a shadow that is smaller than this many pixels.
 const LEAST_PIXELS: f32 = 0.7;
-/// Radius of a ball around anybody, about the pelvis, with a shovel.
-const REACH_M: f32 = 2.2;
 
 /// What somebody wears: an index into the meshes of a [`Figure`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -110,10 +108,27 @@ struct Shown {
     level: usize,
     hairs: bool,
     seen: bool,
+    bounds: Ball,
+    shadow: [bool; 4],
     first_person: bool,
     shovel: bool,
-    grounded: bool,
+    shade: Option<bool>,
     place: Vec3,
+}
+
+impl Shown {
+    fn parts<'a>(&self, wear: &'a Wardrobe, shadow: bool) -> impl Iterator<Item = &'a asset::Part> {
+        let own_eyes = self.first_person && !shadow;
+        std::iter::once(&wear.levels[self.level])
+            .chain(self.shovel.then_some(&wear.shovel))
+            .flat_map(|m| &m.parts)
+            .filter(move |part| match part.kind {
+                Kind::Body => true,
+                Kind::Head | Kind::Hair => !own_eyes,
+                Kind::Strand => !own_eyes && !shadow && self.hairs,
+                Kind::Lid => own_eyes,
+            })
+    }
 }
 
 struct Pipelines {
@@ -137,6 +152,7 @@ struct Skin {
 
 /// One outfit on the graphics card.
 struct Wardrobe {
+    reach: [skin::Reach; PALETTE],
     heads: [[f32; 3]; JOINTS],
     levels: [Mesh; 3],
     shovel: Mesh,
@@ -232,6 +248,7 @@ impl Wardrobe {
         }
         let coats = coat::upload(gpu, &asset.coats)?;
         Ok(Self {
+            reach: skin::Reach::of(&asset.points, &asset.heads),
             points: d.create_buffer_init(&util::BufferInitDescriptor {
                 label: Some("Points of a person"),
                 usage: BufferUsages::VERTEX | gpu.traced(),
@@ -380,9 +397,15 @@ impl Figure {
     }
 
     /// Everybody, outfit by outfit, first what is solid and then hair.
-    fn parts(&self, pass: &mut RenderPass<'_>, shadow: bool, pipelines: [&RenderPipeline; 2]) {
+    fn parts(
+        &self,
+        pass: &mut RenderPass<'_>,
+        shadow: bool,
+        pipelines: [&RenderPipeline; 2],
+        visible: impl Fn(&Shown) -> bool,
+    ) {
         for (outfit, wear) in self.outfits.iter().enumerate() {
-            let mine = |s: &Shown| s.outfit == outfit && (shadow || s.seen);
+            let mine = |s: &Shown| s.outfit == outfit && visible(s);
             if !self.shown.iter().any(mine) {
                 continue;
             }
@@ -392,17 +415,8 @@ impl Figure {
             for (hair, pipeline) in [false, true].into_iter().zip(pipelines) {
                 pass.set_pipeline(pipeline);
                 for (who, s) in (0..).zip(&self.shown).filter(|(_, s)| mine(s)) {
-                    let body = &wear.levels[s.level];
-                    let held = s.shovel.then_some(&wear.shovel);
-                    for part in std::iter::once(body).chain(held).flat_map(|m| &m.parts) {
-                        let own_eyes = s.first_person && !shadow;
-                        let hidden = match part.kind {
-                            Kind::Body => false,
-                            Kind::Head | Kind::Hair => own_eyes,
-                            Kind::Strand => own_eyes || shadow || !s.hairs,
-                            Kind::Lid => !own_eyes,
-                        };
-                        if !hidden && (part.kind == Kind::Hair) == hair {
+                    for part in s.parts(wear, shadow) {
+                        if (part.kind == Kind::Hair) == hair {
                             pass.draw_indexed(part.indices.clone(), 0, who..who + 1);
                         }
                     }
@@ -418,20 +432,6 @@ fn past(pixel: f32, limits: &[f32], was: usize) -> usize {
         .zip(limits)
         .filter(|&(i, limit)| pixel > limit * if i < was { BACK } else { 1. })
         .count()
-}
-
-/// Whether a ball reaches into the image.
-fn in_view(view_proj: &glam::Mat4, centre: Vec3, radius: f32) -> bool {
-    let row = |i| view_proj.row(i);
-    [
-        row(3) + row(0),
-        row(3) - row(0),
-        row(3) + row(1),
-        row(3) - row(1),
-        row(3),
-    ]
-    .into_iter()
-    .all(|plane: Vec4| plane.dot(centre.extend(1.)) > -radius * plane.xyz().length())
 }
 
 impl Actors for Figure {
@@ -633,6 +633,8 @@ impl Actors for Figure {
             return;
         }
         let wants_targets = scene.settings.wants_targets();
+        let eye = View::new(&scene.lens.view_proj);
+        let cull = scene.settings.culling.view;
         let near = |p: Location| {
             let at = p.relative_to(scene.mesh.anchor);
             at.into_iter()
@@ -701,14 +703,29 @@ impl Actors for Figure {
                     },
                 );
             }
+            let mut bounds = Ball::default();
+            if cull {
+                bounds.centre = DVec3::from(pose.joints[0].at).as_vec3();
+                bounds.radius =
+                    skin::Reach::radius(&wear.reach, pose, look.shovel, &joints) + 0.001;
+                bounds = bounds.placed(glam::Quat::IDENTITY, place.as_vec3());
+            }
+            // figure_shade_vs draws a separate 2.2 m square raised by up to 2 cm.
+            let shade = Ball {
+                centre: Vec3::new(gx as f32, gy as f32, gz as f32),
+                radius: 2.,
+            }
+            .placed(glam::Quat::IDENTITY, place.as_vec3());
             self.shown.push(Shown {
                 outfit: look.outfit.0,
                 level,
                 hairs,
-                seen: in_view(&scene.lens.view_proj, centre, REACH_M),
+                seen: !cull || eye.sees(bounds),
+                bounds,
+                shadow: [true; 4],
                 first_person: look.first_person,
                 shovel: look.shovel.is_some(),
-                grounded: slope.y > 0.2,
+                shade: (slope.y > 0.2).then(|| !cull || eye.sees(shade)),
                 place: place.as_vec3(),
             });
         }
@@ -822,27 +839,73 @@ impl Actors for Figure {
         }
     }
 
-    fn shadow(&self, pass: &mut RenderPass<'_>, _: usize) {
+    fn light(&mut self, _: &Gpu, scene: &Scene<'_>, maps: &[Mat4; 4]) {
+        if scene.settings.culling.view && !self.shown.is_empty() {
+            let views = maps.each_ref().map(View::new);
+            let water = scene.mesh.pieces.iter().any(|p| p.wet != 0);
+            for s in &mut self.shown {
+                s.shadow = std::array::from_fn(|k| views[k].lit(s.bounds, water));
+            }
+        }
+    }
+
+    fn counts(&self) -> Visibility {
+        let mut counts = Visibility::default();
+        for s in &self.shown {
+            let wear = &self.outfits[s.outfit];
+            if let Some(seen) = s.shade {
+                counts.eye.record(seen, 1, 2);
+            }
+            for part in s.parts(wear, false) {
+                counts
+                    .eye
+                    .record(s.seen, 1, (part.indices.len() / 3) as u64);
+            }
+            for part in s.parts(wear, true) {
+                for visible in s.shadow {
+                    counts
+                        .shadow
+                        .record(visible, 1, (part.indices.len() / 3) as u64);
+                }
+            }
+        }
+        counts
+    }
+
+    fn touch(&self, pass: &mut RenderPass<'_>, _: bool) {
         if let Some(look) = &self.look {
-            self.parts(pass, true, [&look.solid_shadow, &look.hair_shadow]);
+            self.parts(pass, true, [&look.solid_shadow, &look.hair_shadow], |_| {
+                true
+            });
+        }
+    }
+
+    fn shadow(&self, pass: &mut RenderPass<'_>, cascade: usize) {
+        if let Some(look) = &self.look {
+            self.parts(pass, true, [&look.solid_shadow, &look.hair_shadow], |s| {
+                s.shadow[cascade]
+            });
         }
     }
 
     fn opaque(&self, pass: &mut RenderPass<'_>) {
         if let Some(look) = &self.look {
-            self.parts(pass, false, [&look.solid, &look.hair]);
+            self.parts(pass, false, [&look.solid, &look.hair], |s| s.seen);
         }
     }
 
     fn opaque_gbuffer(&self, pass: &mut RenderPass<'_>) {
         if let Some(look) = &self.look {
-            self.parts(pass, false, [&look.solid_gbuf, &look.hair_gbuf]);
+            self.parts(pass, false, [&look.solid_gbuf, &look.hair_gbuf], |s| s.seen);
         }
     }
 
     fn transparent(&self, pass: &mut RenderPass<'_>) {
         let Some(look) = &self.look else { return };
-        for (who, s) in (0..).zip(&self.shown).filter(|(_, s)| s.seen && s.grounded) {
+        for (who, s) in (0..)
+            .zip(&self.shown)
+            .filter(|(_, s)| s.shade == Some(true))
+        {
             pass.set_pipeline(&look.shade);
             pass.set_bind_group(1, &self.outfits[s.outfit].bound, &[]);
             pass.draw(0..6, who..who + 1);
