@@ -293,10 +293,10 @@ fn still_ford(bench: &mut Bench) {
     ford_curves(bench, trace);
 }
 
-/// The pickup goes round in water of 20 cm for 20 s, stops, and rests for 60 s.
+/// The pickup goes round in water of 20 cm for 20 s, stops, and rests for three minutes.
 fn rests(bench: &mut Bench) {
-    let trace = ford_run(20, 60);
-    let after = &trace.means[2..];
+    let trace = ford_run(20, 180);
+    let after = &trace.means[2..8];
     // The outgoing wave reaches more, wider tiles before it dies.
     // Count work in cells, and compare with the last ten seconds of driving.
     let rise = after
@@ -315,19 +315,38 @@ fn rests(bench: &mut Bench) {
     for (i, unit) in ["tiles", "cells"].into_iter().enumerate() {
         bench
             .within(
-                &format!("{unit} per tick in the last ten seconds of resting"),
+                &format!("{unit} per tick 50 to 60 s after braking"),
                 unit,
                 last[i],
                 0. ..=trace.means[1][i],
             )
             .assumed();
     }
+    // JOIN 16 measured 18,142 cells/tick here. Keep the same ten-second
+    // window and also measure the tail, when the surface has stopped.
+    bench
+        .within(
+            "water cells per tick after one minute",
+            "cells",
+            last[1],
+            0. ..=18_142. / 3.,
+        )
+        .assumed();
+    bench
+        .near(
+            "water cells per tick after three minutes",
+            "cells",
+            trace.means[19][1],
+            0.,
+            0.,
+        )
+        .assumed();
     // The outward ring can grow in area without growing in energy.
     // An isolated free vortex loses peak speed as 1/(1/U0 + Cf t/h).
     // Use this as a drag-only comparison, not a measured lifetime of
     // a pickup wake. Mixing and radiation remove even more energy here.
-    let energy = trace.energy.last().expect("final current")[1];
-    let drag = trace.drag.last().expect("drag after a minute")[1];
+    let energy = trace.energy[6][1];
+    let drag = trace.drag[6][1];
     bench
         .within(
             "wake energy after 60 s, compared with bed drag alone",

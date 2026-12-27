@@ -33,6 +33,7 @@ rayon.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+oxel-chunks.workspace = true
 oxel-divide.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]

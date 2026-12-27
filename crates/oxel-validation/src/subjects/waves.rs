@@ -11,9 +11,15 @@ use std::f64::consts::{PI, TAU};
 
 mod band;
 mod rough;
+mod valley;
 mod vortex;
 
 pub const RIGS: &[Rig] = &[
+    Rig::new(
+        "water/flood-down-a-valley",
+        "The same flood down a rock valley, fine throughout and with wider cells beyond 100 m",
+        valley::flood,
+    ).slow(),
     Rig::new(
         "wake/rough-bed",
         "Shallow mixing layers over a rough bed, JFM doi:10.1017/jfm.2026.12237, fig. 4",

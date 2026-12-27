@@ -560,10 +560,12 @@ impl End {
                     tile.snow_released[i] = true;
                 }
             }
+            // The full-resolution receiving faces follow the loose rim.
+            self.replan |= tile.pool.is_some() && tile.released[i] == rests;
             tile.released[i] = !rests;
             tile.soil_active |= !rests;
         }
-        self.replan = active_before != tile.soil_active;
+        self.replan |= active_before != tile.soil_active;
         if changed.any() {
             self.replan |= tile.awake <= 0.;
             tile.awake = 1.;

@@ -1637,6 +1637,7 @@ impl Ground for Coupling {
         };
         let tile = &mut self.map.patches[t];
         let area = tile.area();
+        let old = tile.data[i].env.water;
         let [x, z] = tile.data[i].env.add_impulse(area, [impulse[0], impulse[2]]);
         if x != 0. || z != 0. {
             tile.stir_cell(self.map.serial, i);
@@ -1644,7 +1645,15 @@ impl Ground for Coupling {
             // What runs off from here goes on when whoever made it has left, in
             // cells as wide as other waves get. Too little for a wave wakes nobody.
             let w = &tile.data[i].env.water;
-            if crate::dynamics::carries_wave(w.depth, w.vx.hypot(w.vz), tile.far, || {
+            // A stationary tyre can take momentum from a quiet current.
+            // Judge the disturbance by the change it made, not the
+            // whole current. A moving tread also wakes its footprint in book.
+            let speed = if tile.pace.trail.free {
+                (w.vx - old.vx).hypot(w.vz - old.vz)
+            } else {
+                w.vx.hypot(w.vz)
+            };
+            if crate::dynamics::carries_wave(w.depth, speed, tile.far, || {
                 crate::dynamics::falls(tile, i, |_, _| true)
             }) {
                 self.map.replan |= tile.rouse();

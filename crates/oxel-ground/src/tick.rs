@@ -291,6 +291,7 @@ impl Tick {
                 bed.gravity_field = Some(((*field).clone(), over.from));
                 bed.map.serial += 1;
                 bed.map.now = bed.trace.time;
+                bed.map.pass_wake(bed.gravity);
                 (bed.elapsed, bed.debris.emission_offset) = (0., 0.);
                 bed.map.begin_climate(orders.forcing);
                 let truck = io.read(&truck);
@@ -467,7 +468,9 @@ impl Tick {
                 };
                 let (b, dynamics, dt): (_, &mut Dynamics, _) =
                     (&mut land.0, &mut dynamics, orders.dt);
-                crate::workers::inside(|| dynamics.sources(&mut b.map, env, dt, &mut b.trace));
+                crate::workers::inside(|| {
+                    dynamics.sources_in(&mut b.map, env, dt, &mut b.trace, b.gravity)
+                });
                 Next::Again
             })
         });

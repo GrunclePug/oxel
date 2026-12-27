@@ -299,6 +299,7 @@ impl Domain {
         let mut imprints = std::mem::take(&mut self.bed.map.imprints);
         let mut fresh = Self::build_split(site, self.pickup, self.bed.map.split);
         fresh.bed.map.water = self.bed.map.water;
+        fresh.set_water_reach(self.bed.map.water_reach);
         std::mem::swap(&mut fresh.tick, &mut self.tick);
         *fresh.tick.graph.edit(&fresh.tick.dynamics) = tick::Held(Dynamics::default());
         *self = fresh;
@@ -771,6 +772,7 @@ impl Domain {
             self.tick.flow(on);
             if !on {
                 map.floats.stop();
+                map.drifts = Default::default();
                 self.bed.foam.release();
                 self.bed.swell.release();
             }
@@ -790,6 +792,18 @@ impl Domain {
         }
         map.water = settings;
     }
+    /// Keep wet tiles fine this far from each simulation centre, in metres.
+    /// Beyond it a closed basin can use wider cells too. None restores the
+    /// site's own plan. A camera alone never changes the water grid.
+    pub fn set_water_reach(&mut self, metres: Option<f64>) {
+        assert!(metres.is_none_or(|m| m.is_finite() && m >= 0.));
+        let map = &mut self.bed.map;
+        if map.water_reach != metres {
+            map.water_reach = metres;
+            map.replan = true;
+        }
+    }
+
     /// Let the water go on into a sea. After each tick `meet` leads the cells at the
     /// edge to what the sea does there, as `oxel_sea::rim` does it, for so many
     /// seconds. It gives the water that came in, m³, which adds up in

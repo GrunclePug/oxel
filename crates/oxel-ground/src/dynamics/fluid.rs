@@ -31,6 +31,7 @@ pub(crate) struct Pace {
     bend: f64,
     /// Whether the coarsest cells show its waves as well as smaller ones.
     pub(crate) smooth: bool,
+    pub(crate) trail: super::Trail,
     /// Fine cells that somebody else touched since the water last ran.
     stirred: CellMask,
     /// What it holds, unless somebody touched it since that was counted.
@@ -70,6 +71,7 @@ impl Default for Pace {
         Self {
             bend: 0.,
             smooth: true,
+            trail: Default::default(),
             stirred: CellMask::ALL,
             holds: None,
             waits: 0.,
@@ -118,6 +120,7 @@ impl Patch {
         self.pace.holds = None;
         self.pace.hurries = false;
         self.wake = None;
+        self.pace.trail = Default::default();
         self.awake = 0.;
         self.runs = false;
         self.jostled = false;
@@ -359,7 +362,7 @@ impl Fluid {
         map.patches.iter_mut().for_each(Patch::moor);
         for s in &network.spans {
             let (a, b) = (&map.patches[s.a], &map.patches[s.b]);
-            if !a.rests() || !b.rests() {
+            if !a.water_rests() || !b.water_rests() {
                 self.runs[s.a] = true;
                 self.runs[s.b] = true;
             }
@@ -370,8 +373,16 @@ impl Fluid {
             }
         }
         for ((t, block), &runs) in map.patches.iter_mut().zip(&mut self.blocks).zip(&self.runs) {
-            if std::mem::replace(&mut t.runs, runs) && !runs && t.stop() {
-                t.touch_water(map.serial, CellMask::ALL);
+            if std::mem::replace(&mut t.runs, runs) && !runs {
+                // The ordinary wave test can retire a neighbour before
+                // it has observed a full swing. Its residual circulation
+                // belongs to the columns too.
+                if t.pool.is_some() && map.sea.is_none() {
+                    t.pace.holds = None;
+                    t.coast();
+                } else if t.stop() {
+                    t.touch_water(map.serial, CellMask::ALL);
+                }
             }
             block.runs &= runs && t.active;
         }
