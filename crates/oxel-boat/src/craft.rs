@@ -9,7 +9,7 @@ use crate::{
     contact::Contact,
     designs, limbs,
     tuning::{Hull, MOST, Steps, Tuning},
-    vessel::Vessel,
+    vessel::{Coat, Vessel},
     waves::Patch,
 };
 use glam::{DQuat, DVec2, DVec3};
@@ -275,8 +275,6 @@ pub struct Boat {
     fit: u64,
     /// Bare mass, centre of mass in hull axes and diagonal inertia before coats.
     bare: (f64, DVec3, DVec3),
-    /// Extra coat mass, first moment and second moments in hull axes.
-    coat: (f64, DVec3, [f64; 6]),
 }
 static NAMES: AtomicU64 = AtomicU64::new(0);
 static FITS: AtomicU64 = AtomicU64::new(0);
@@ -328,7 +326,6 @@ impl Boat {
             breath: vec![],
             fit: 0,
             bare,
-            coat: (0., DVec3::ZERO, [0.; 6]),
             skins,
             name: NAMES.fetch_add(1, Relaxed),
             near: false,
@@ -397,7 +394,7 @@ impl Boat {
             self.vessel.centre,
             self.vessel.body.inertia,
         );
-        self.coat = (0., DVec3::ZERO, [0.; 6]);
+        self.vessel.coat = Coat::default();
         self.fitted();
         self.draw();
     }
@@ -428,8 +425,8 @@ impl Boat {
             self.vessel.centre,
             self.vessel.body.inertia,
         );
-        let (kg, first, second) = self.coat;
-        self.coat = (0., DVec3::ZERO, [0.; 6]);
+        let Coat { kg, first, second } = self.vessel.coat;
+        self.vessel.coat = Coat::default();
         if kg > 0. {
             self.wear(kg, first.to_array(), second);
         }
@@ -440,34 +437,31 @@ impl Boat {
     /// at the transom): kg, first moment in kg m and second moments `xx, yy, zz, xy, yz, zx`
     /// in kg m². Shifts mass, centre of mass, inertia and trim without teleporting the hull.
     pub fn wear(&mut self, kg: f64, first: [f64; 3], second: [f64; 6]) {
-        let (kg, first, second) = if kg > 0. {
-            (kg, DVec3::from_array(first), second)
+        let coat = if kg > 0. {
+            Coat {
+                kg,
+                first: DVec3::from_array(first),
+                second,
+            }
         } else {
-            (0., DVec3::ZERO, [0.; 6])
+            Coat::default()
         };
-        let delta_kg = (kg - self.coat.0).abs();
-        let delta_first = (first - self.coat.1).length();
+        let was = self.vessel.coat;
+        let delta_kg = (coat.kg - was.kg).abs();
+        let delta_first = (coat.first - was.first).length();
         let delta_second = (0..6)
-            .map(|i| (second[i] - self.coat.2[i]).abs())
+            .map(|i| (coat.second[i] - was.second[i]).abs())
             .fold(0., f64::max);
         if delta_kg < 1e-6 && delta_first < 1e-6 && delta_second < 1e-6 {
             return;
         }
-        let (m0, c0, i0) = self.bare;
-        let mass = m0 + kg;
-        let centre = (c0 * m0 + first) / mass;
-        let d0 = c0 - centre;
-        let bare_i = i0
-            + DVec3::new(
-                d0.y * d0.y + d0.z * d0.z,
-                d0.z * d0.z + d0.x * d0.x,
-                d0.x * d0.x + d0.y * d0.y,
-            ) * m0;
-        let [xx, yy, zz, ..] = second;
-        let sx = (xx - 2. * first.x * centre.x + kg * centre.x * centre.x).max(0.);
-        let sy = (yy - 2. * first.y * centre.y + kg * centre.y * centre.y).max(0.);
-        let sz = (zz - 2. * first.z * centre.z + kg * centre.z * centre.z).max(0.);
-        let coat_i = DVec3::new(sy + sz, sz + sx, sx + sy);
+        // A rower moves about, so what an open boat weighs without mud is asked anew.
+        let bare = self
+            .vessel
+            .skiff
+            .as_ref()
+            .map_or(self.bare, |s| s.balance());
+        let (mass, centre, inertia) = coat.on(bare);
         let old = self.vessel.centre;
         let by = self.vessel.body.turn * (centre - old);
         self.vessel.body.at += by;
@@ -477,8 +471,8 @@ impl Boat {
         }
         self.vessel.centre = centre;
         self.vessel.body.mass = mass;
-        self.vessel.body.inertia = bare_i + coat_i;
-        self.coat = (kg, first, second);
+        self.vessel.body.inertia = inertia;
+        self.vessel.coat = coat;
         if delta_kg > 1e-3 || (centre - old).length() > 1e-4 || delta_second > 1e-3 {
             self.still = 0.;
         }
@@ -1329,7 +1323,49 @@ impl Boat {
 #[cfg(test)]
 mod coat_tests {
     use super::*;
-    use crate::body::Sea;
+    use crate::{
+        body::Sea,
+        skiff::{Design, Orders},
+    };
+
+    /// Mud and the rower move the same centre of mass. Neither may forget the other.
+    #[test]
+    fn a_rower_leans_in_a_muddy_boat() {
+        let mut boat = Design::example().launch(Location::ZERO, 0.);
+        let mud = |kg: f64| {
+            let p = DVec3::new(0., 0.3, 3.6);
+            let second = [0., p.y * p.y, p.z * p.z, 0., p.y * p.z, 0.].map(|s| kg * s);
+            (kg, (p * kg).to_array(), second)
+        };
+        let (kg, first, second) = mud(30.);
+        boat.wear(kg, first, second);
+        let middle = boat.vessel.centre;
+        boat.crew(Orders {
+            side: 1.,
+            ..Orders::default()
+        });
+        for _ in 0..90 {
+            boat.vessel.step(&Sea::default(), 1. / 60.);
+        }
+        let leaning = boat.vessel.centre;
+        let rower = boat.skiff().expect("a skiff").balance();
+        let both = boat.vessel.coat.on(rower);
+        assert!(leaning.x > middle.x + 0.05, "{middle} to {leaning}");
+        assert!(
+            (leaning - both.1).length() < 1e-9,
+            "{leaning}, not {}",
+            both.1
+        );
+        assert!(
+            (leaning.z - middle.z).abs() < 1e-9,
+            "the mud came off the bow"
+        );
+        // A handful more must not put the rower back on the seat.
+        let (kg, first, second) = mud(30.1);
+        boat.wear(kg, first, second);
+        assert!((boat.vessel.centre - leaning).length() < 2e-3);
+        assert!((boat.vessel.body.mass - rower.0 - kg).abs() < 1e-9);
+    }
 
     #[test]
     fn bow_coat_shifts_mass_centre_inertia_and_trim() {

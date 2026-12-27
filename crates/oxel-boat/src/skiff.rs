@@ -7,7 +7,7 @@ use crate::{
     fin::Fin,
     shapes::Workboat,
     tuning::Tuning,
-    vessel::{Exchange, Vessel, Well},
+    vessel::{Coat, Exchange, Vessel, Well},
 };
 use glam::{DQuat, DVec3, dvec3};
 use oxel_ground::{Location, systems::state::invalid};
@@ -260,7 +260,8 @@ impl Skiff {
         )
     }
 
-    fn balance(&self) -> (f64, DVec3, DVec3) {
+    /// Mass, centre and inertia of hull, engine and rower as they sit now, without mud.
+    pub(crate) fn balance(&self) -> (f64, DVec3, DVec3) {
         let d = &self.design;
         let hull = dvec3(0., d.centre[0], d.centre[1]);
         let motor = dvec3(0., d.lines.depth, -designs::PIN - 0.13);
@@ -316,7 +317,7 @@ impl Skiff {
             || self.target() != (self.rise, self.across)
     }
 
-    pub(crate) fn move_crew(&mut self, body: &mut Body, centre: &mut DVec3, h: f64) {
+    pub(crate) fn move_crew(&mut self, body: &mut Body, centre: &mut DVec3, coat: &Coat, h: f64) {
         let (rise, across) = self.target();
         if (rise, across) == (self.rise, self.across) {
             return;
@@ -326,7 +327,7 @@ impl Skiff {
         // An internal move shifts the hull under the common centre of mass.
         // It changes neither linear nor angular momentum of the assembly.
         let moment = body.moment();
-        (_, *centre, body.inertia) = self.balance();
+        (_, *centre, body.inertia) = coat.on(self.balance());
         body.spin = body.turn * (body.turn.inverse() * moment / body.inertia);
     }
 

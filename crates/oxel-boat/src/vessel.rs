@@ -144,11 +144,40 @@ impl Well {
     }
 }
 
+/// What sticks to a hull, in its axes: kg, first moment in kg m and second moments
+/// `xx, yy, zz, xy, yz, zx` in kg m².
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Default)]
+pub(crate) struct Coat {
+    pub kg: f64,
+    pub first: DVec3,
+    pub second: [f64; 6],
+}
+
+impl Coat {
+    /// Mass, centre and diagonal inertia of a hull, given without mud, and this together.
+    pub fn on(&self, bare: (f64, DVec3, DVec3)) -> (f64, DVec3, DVec3) {
+        if self.kg <= 0. {
+            return bare;
+        }
+        let (m0, c0, i0) = bare;
+        let (kg, first) = (self.kg, self.first);
+        let mass = m0 + kg;
+        let centre = (c0 * m0 + first) / mass;
+        let about = |r: DVec3| DVec3::splat(r.length_squared()) - r * r;
+        let [xx, yy, zz, ..] = self.second;
+        let s =
+            (DVec3::new(xx, yy, zz) - 2. * first * centre + kg * centre * centre).max(DVec3::ZERO);
+        let coat = DVec3::new(s.y + s.z, s.z + s.x, s.x + s.y);
+        (mass, centre, i0 + about(c0 - centre) * m0 + coat)
+    }
+}
+
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
 pub struct Vessel {
-    // Stored alongside the solver in revision 2 of the HULL and BOAT rows.
+    // Stored alongside the solver in the form `WITH_CREW` of the HULL and BOAT rows.
     #[serde(skip)]
     pub(crate) skiff: Option<Box<crate::skiff::Skiff>>,
+    pub(crate) coat: Coat,
     pub body: Body,
     pub hull: Hull,
     /// Centre of mass in axes of the hull.
@@ -472,6 +501,7 @@ impl Vessel {
     pub fn new(body: Body, hull: Hull, centre: DVec3) -> Self {
         Self {
             skiff: None,
+            coat: Coat::default(),
             body,
             hull,
             centre,
@@ -546,7 +576,7 @@ impl Vessel {
         sample: &dyn Fn(DVec3) -> Option<(f64, DVec3)>,
     ) {
         if let Some(s) = &mut self.skiff {
-            s.move_crew(&mut self.body, &mut self.centre, h);
+            s.move_crew(&mut self.body, &mut self.centre, &self.coat, h);
         }
         let body = &self.body;
         let gravity = body.gravity;

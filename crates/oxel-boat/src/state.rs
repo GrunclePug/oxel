@@ -9,8 +9,9 @@ pub(crate) fn plans() -> [Arc<dyn Fft<f32>>; 2] {
     [p.plan_fft_forward(1), p.plan_fft_inverse(1)]
 }
 
-const VERSION: u16 = 1;
-const WITH_CREW: u16 = 2;
+// 1 and 2 had no mud on the hull.
+const VERSION: u16 = 3;
+const WITH_CREW: u16 = 4;
 
 fn check(v: &Vessel) -> io::Result<()> {
     if let Some(s) = &v.skiff {
