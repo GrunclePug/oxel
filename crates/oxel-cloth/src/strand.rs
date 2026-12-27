@@ -465,6 +465,26 @@ impl Strands {
     pub fn reset_motion(&mut self) {
         self.v.fill(Vec3A::ZERO);
     }
+    /// Replaces node positions of `strand` in place, zeroing their velocities while preserving
+    /// per-node wetness, pins and revision continuity.
+    ///
+    /// # Panics
+    /// If `strand` does not exist or `pts.len()` does not match its node count.
+    pub fn set_positions(&mut self, strand: usize, pts: &[DVec3]) {
+        let nodes = self.all[strand].nodes.clone();
+        assert_eq!(
+            pts.len(),
+            nodes.len(),
+            "strand {strand} expects {} points, got {}",
+            nodes.len(),
+            pts.len()
+        );
+        self.x[nodes.clone()].copy_from_slice(pts);
+        self.before[nodes.clone()].copy_from_slice(pts);
+        self.aim[nodes.clone()].copy_from_slice(pts);
+        self.v[nodes].fill(Vec3A::ZERO);
+        self.revision = self.revision.wrapping_add(1);
+    }
 
     /// Where nodes would get with what they have, gravity and air.
     fn predict(

@@ -2,6 +2,7 @@
 pub mod air;
 pub mod cloth;
 pub mod cord;
+pub mod garment;
 pub mod mesh;
 pub mod near;
 pub mod params;
@@ -15,9 +16,10 @@ pub mod wet;
 pub mod wide;
 
 pub use cloth::{Cloth, Pin, Scrap};
+pub use garment::{Outfit, OutfitEnv, OutfitLod, OutfitMesh};
 pub use mesh::Net;
 pub use params::{
-    ClothParams, CordSpec, Physics, Solver, TearParams, Tuning, WetParams, WorldParams,
+    ClothParams, CordSpec, OutfitSpec, Physics, Solver, TearParams, Tuning, WetParams, WorldParams,
 };
 pub use place::{Clothes, To};
 pub use rig::{Bone, Frame, Rig};

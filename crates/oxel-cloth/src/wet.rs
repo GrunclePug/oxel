@@ -155,9 +155,8 @@ impl Wet {
         }
     }
 
-    /// Advances soaking, evaporation and capillary wicking over `dt` (s).
-    /// Returns `true` when any vertex's wetness changed enough (`> 1e-4`) to refresh
-    /// vertex masses or bending stiffness.
+    /// Advances soaking, evaporation and capillary wicking over `dt` (s) in shade (`sun_wm2 = 0`).
+    /// Returns `true` when any vertex's wetness changed enough to refresh masses or bending.
     #[expect(
         clippy::too_many_arguments,
         reason = "standalone cloth wetness kernel takes physical state without coupling to Cloth"
@@ -173,6 +172,29 @@ impl Wet {
         humidity: f32,
         temp_k: f32,
     ) -> bool {
+        self.step_with_sun(
+            dt, edges, cell, fabric, params, wind_speed, humidity, temp_k, 0.,
+        )
+    }
+
+    /// Advances soaking, wind/solar evaporation and capillary wicking over `dt` (s).
+    /// Direct sunlight (`sun_wm2`, W/m², `1000` = clear noon sun) boosts evaporation over shade.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "standalone cloth wetness kernel takes physical state without coupling to Cloth"
+    )]
+    pub fn step_with_sun(
+        &mut self,
+        dt: f32,
+        edges: &[[u32; 2]],
+        cell: f32,
+        fabric: &Fabric,
+        params: &WetParams,
+        wind_speed: f32,
+        humidity: f32,
+        temp_k: f32,
+        sun_wm2: f32,
+    ) -> bool {
         if !self.active || !dt.is_finite() || dt <= 0. {
             return false;
         }
@@ -185,10 +207,12 @@ impl Wet {
         let temp_factor =
             ((temp_k - atm.zero_c) / atm.ref_c).clamp(atm.min_temp_factor, atm.max_temp_factor);
         let still = params.still_air_dry.clamp(0., 1.);
+        let sun_scale = sun_evap_factor(sun_wm2, params);
         let evap = params.dry_rate.max(0.)
             * (still + (1. - still) * wind_speed.max(0.).sqrt())
             * (1.0 - rh).max(atm.min_rh_gap)
-            * temp_factor;
+            * temp_factor
+            * sun_scale;
         let soak_k = params.soak_rate.max(0.) * hydrophilic;
 
         let mut max_se = 0.0f32;
@@ -366,6 +390,16 @@ impl Wet {
     }
 }
 
+/// Solar radiation drying multiplier (`>= 1.0`) shared by cloth and strands.
+pub(crate) fn sun_evap_factor(sun_wm2: f32, params: &WetParams) -> f32 {
+    if !sun_wm2.is_finite() || sun_wm2 <= 0. {
+        return 1.;
+    }
+    let ref_wm2 = params.sun_ref_wm2.max(1.);
+    let norm = (sun_wm2 / ref_wm2).min(params.sun_max_norm.max(0.));
+    1. + params.sun_dry_boost.max(0.) * norm
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -528,5 +562,25 @@ mod tests {
 
         wet.set_submerged(0, 1.0, Vec3A::ZERO);
         assert_eq!(wet.cling_force(0, area, &cotton, &params), 0.0);
+    }
+
+    #[test]
+    fn sunlight_accelerates_drying_over_shade() {
+        let cotton = Fabric::cotton();
+        let params = WetParams::default();
+        let mut sun = Wet::new(1);
+        let mut shade = Wet::new(1);
+        sun.set(0, 1.0);
+        shade.set(0, 1.0);
+        for _ in 0..30 {
+            sun.step_with_sun(1.0, &[], 0.05, &cotton, &params, 1.5, 0.006, 293.15, 900.0);
+            shade.step_with_sun(1.0, &[], 0.05, &cotton, &params, 1.5, 0.006, 293.15, 0.0);
+        }
+        assert!(
+            sun.level[0] < shade.level[0] - 0.15,
+            "900 W/m² sun ({}) should dry markedly faster than shade ({})",
+            sun.level[0],
+            shade.level[0]
+        );
     }
 }

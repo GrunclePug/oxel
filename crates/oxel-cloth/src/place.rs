@@ -331,6 +331,39 @@ impl Clothes {
     pub fn lay_wet(&self, world: &Domain, cloth: Slot, net: &Net, wet: &mut Vec<f32>) -> bool {
         self.see(world, cloth, |c, _| net.lay_wet(c, wet)).is_some()
     }
+    /// Synchronizes `net` with any fabric or eyelet tears on `cloth`. Returns `true` when
+    /// `net` rebuilt its triangles and `hem_edges()`, `false` on an O(1) intact no-op.
+    pub fn sync_net(&self, world: &Domain, cloth: Slot, net: &mut Net) -> bool {
+        self.see(world, cloth, |c, _| net.sync(c)).unwrap_or(false)
+    }
+    /// Soaks every vertex of a world cloth to `wetness` (`[0, 1]`), waking it if needed.
+    pub fn soak(&self, world: &mut Domain, cloth: Slot, wetness: f32) -> bool {
+        self.edit(world, cloth, |c| c.soak(wetness)).is_some()
+    }
+    /// Deposits rainfall (`rate_mm_s`, mm/s) over `dt` (s) onto a world cloth.
+    pub fn rain(&self, world: &mut Domain, cloth: Slot, rate_mm_s: f32, dt: f32) -> bool {
+        self.edit(world, cloth, |c| c.rain(rate_mm_s, dt)).is_some()
+    }
+    /// Sets direct solar irradiance (W/m²) on a world cloth for sun-accelerated drying
+    /// without waking dry sleeping cloth or reallocating sleep state.
+    pub fn set_sun(&self, world: &mut Domain, cloth: Slot, sun_wm2: f32) -> bool {
+        if !sun_wm2.is_finite() {
+            return false;
+        }
+        let target = sun_wm2.max(0.);
+        let unchanged = self
+            .see(world, cloth, |c, _| c.env_sun_wm2 == target)
+            .unwrap_or(false);
+        if unchanged {
+            return true;
+        }
+        let mut yard = world.graph_mut().edit(&self.yard);
+        let Some(laid) = yard.cloths.get_mut(cloth) else {
+            return false;
+        };
+        laid.cloth.set_sun(target);
+        true
+    }
     /// The ports of its world.
     pub fn ports(&self) -> &Ports {
         &self.ports

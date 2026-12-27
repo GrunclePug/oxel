@@ -57,6 +57,8 @@ pub struct Cloth {
     gives: Vec<f32>,
     quickest: Vec<f32>,
     far: Vec<f32>,
+    pt_seen: Vec<(u32, f32, Vec3A)>,
+    corner_close: Vec<bool>,
     old_rests: Vec<Rest>,
     contact_mask: Vec<f32>,
     contact_vel: Trio,
@@ -68,8 +70,10 @@ pub struct Cloth {
     /// the last one was, s.
     split: usize,
     step: f32,
-    /// For how long fewer would do, s.
+    /// For how long fewer would do, s, adaptive hold backoff, and time since last drop.
     calm: f32,
+    split_hold: f32,
+    since_drop: f32,
     /// Seconds of the last tick.
     pub last: f32,
     /// Incremented whenever vertex positions change (not while sleeping).
@@ -78,9 +82,10 @@ pub struct Cloth {
     pub(crate) topology_revision: u64,
     /// Whether vertex wetness changed since `Weave::apply_wet` last ran.
     wet_dirty: bool,
-    /// Ambient air specific humidity (kg/kg) and temperature (K) for evaporation.
+    /// Ambient air specific humidity (kg/kg), temperature (K) and solar irradiance (W/m²).
     pub(crate) env_humidity: f32,
     pub(crate) env_temp_k: f32,
+    pub(crate) env_sun_wm2: f32,
     rest: Rests,
 }
 /// What holds a point of a cloth to a body: a hook in an eyelet, or a cord from it.
@@ -346,9 +351,9 @@ impl Job for Settle<'_> {
 }
 struct End<'a>(&'a mut Weave, f32);
 impl Job for End<'_> {
-    type Out = (f32, f32);
+    type Out = f32;
     #[inline(always)]
-    fn run<W: Wide>(self) -> (f32, f32) {
+    fn run<W: Wide>(self) -> f32 {
         self.0.end::<W>(self.1)
     }
 }
@@ -422,6 +427,8 @@ impl Cloth {
             gives: vec![],
             quickest: vec![0.; x_len],
             far: vec![0.; x_len],
+            pt_seen: vec![(u32::MAX, 0., Vec3A::ZERO); x_len],
+            corner_close: vec![false; x_len],
             old_rests: vec![],
             contact_mask: vec![0.; n],
             contact_vel: Trio::new(n),
@@ -436,11 +443,14 @@ impl Cloth {
             wet_dirty: false,
             env_humidity: WetParams::default().ambient_humidity,
             env_temp_k: WetParams::default().ambient_temp_k,
+            env_sun_wm2: 0.,
             rest: Rests::default(),
             odd: false,
             split: 1,
             step: 0.,
             calm: 0.,
+            split_hold: 0.,
+            since_drop: f32::INFINITY,
         }
     }
     /// Monotonic counter incremented whenever vertex positions change (unchanged while asleep).
@@ -645,18 +655,26 @@ impl Cloth {
     pub fn set_wet(&mut self, k: usize, w: f32) {
         self.wet.set(k, w);
         self.wet_dirty = true;
-        self.wake();
+        if self.rest.asleep {
+            self.wake();
+        }
         self.revision = self.revision.wrapping_add(1);
     }
     /// Sets every vertex's wetness saturation to `w` (`[0, 1]`), updating mass and waking the cloth.
     pub fn soak(&mut self, w: f32) {
         self.wet.soak(w);
         self.wet_dirty = true;
-        self.wake();
+        if self.rest.asleep {
+            self.wake();
+        }
         self.revision = self.revision.wrapping_add(1);
     }
     /// Absorbs rainfall (`rate_mm_s`, mm/s) on upward-facing cloth vertices over `dt` (s).
     pub fn rain(&mut self, rate_mm_s: f32, dt: f32) {
+        if self.first {
+            // Populate geometry normals before tick 1 without consuming initial rest-bend setup.
+            self.weave.begin(&self.x, false);
+        }
         self.rain_normals.clear();
         for k in 0..self.x.len() {
             self.rain_normals.push(self.weave.normal.get(k));
@@ -671,20 +689,38 @@ impl Cloth {
         );
         if self.wet.is_active() || was_active {
             self.wet_dirty = true;
-            self.wake();
+            if self.rest.asleep {
+                self.wake();
+            }
             self.revision = self.revision.wrapping_add(1);
         }
     }
     /// Records submersion fraction `[0, 1]` and water velocity (m/s) at vertex `k`.
     pub fn set_submerged(&mut self, k: usize, frac: f32, flow: Vec3A) {
         self.wet.set_submerged(k, frac, flow);
-        if frac > 0. {
+        if frac > 0. && self.rest.asleep {
             self.wake();
         }
     }
     /// Clears submersion and water flow before a fresh world water query.
     pub fn clear_submersion(&mut self) {
         self.wet.clear_submersion();
+    }
+    /// Sets direct solar irradiance (W/m², e.g. `900` in clear sun, `0` in shade) for drying.
+    pub fn set_sun(&mut self, wm2: f32) {
+        if wm2.is_finite() {
+            self.env_sun_wm2 = wm2.max(0.);
+        }
+    }
+    /// Sets ambient specific humidity (kg/kg), air temperature (K) and solar irradiance (W/m²).
+    pub fn set_environment(&mut self, humidity: f32, temp_k: f32, sun_wm2: f32) {
+        if humidity.is_finite() {
+            self.env_humidity = humidity.max(0.);
+        }
+        if temp_k.is_finite() && temp_k > 0. {
+            self.env_temp_k = temp_k;
+        }
+        self.set_sun(sun_wm2);
     }
     /// Enables or disables cloth self-collision.
     pub fn set_self_collide(&mut self, on: bool) {
@@ -732,10 +768,14 @@ impl Cloth {
         self.rests.clear();
         self.touches.clear();
         self.leans.clear();
+        self.split = 1;
         self.calm = 0.;
+        self.split_hold = 0.;
+        self.since_drop = f32::INFINITY;
         self.step = 0.;
         self.first = true;
         self.wake();
+        self.revision = self.revision.wrapping_add(1);
     }
     /// The mean place of all points.
     pub fn middle(&self) -> DVec3 {
@@ -760,7 +800,7 @@ impl Cloth {
             if !self.disturbed(dt, g, solids) {
                 if self.wet.is_active() {
                     let wind_speed = self.gust().length();
-                    let changed = self.wet.step(
+                    let changed = self.wet.step_with_sun(
                         dt,
                         &self.edges,
                         self.near.cell,
@@ -769,6 +809,7 @@ impl Cloth {
                         wind_speed,
                         self.env_humidity,
                         self.env_temp_k,
+                        self.env_sun_wm2,
                     );
                     if changed {
                         self.weave
@@ -909,7 +950,14 @@ impl Cloth {
         self.rest.asleep
     }
     pub fn wake(&mut self) {
-        self.rest = Rests::default();
+        self.rest.asleep = false;
+        self.rest.since = 0.;
+        self.rest.looks = 0;
+        self.rest.mark.clear();
+        self.rest.poses.clear();
+        self.rest.gave.clear();
+        self.rest.wind = Vec3A::ZERO;
+        self.rest.gravity = Vec3A::ZERO;
     }
     /// Mean wind over the cloth, m/s.
     fn gust(&self) -> Vec3A {
@@ -960,7 +1008,9 @@ impl Cloth {
                     - s.form.reach()
                     - 0.5 * wide
                     - s.speed.length() * dt;
-                let moved = s.at.distance(*at) + s.turn.angle_between(*turn) * round as f64;
+                let moved = s.at.distance(*at)
+                    + s.turn.angle_between(*turn) * round as f64
+                    + f64::from(s.speed.length() + s.spin.length() * round) * f64::from(dt);
                 (pinned || away < 0.) && moved > 0.25 * thick
             })
     }
@@ -1041,7 +1091,7 @@ impl Cloth {
         self.sync_fixed_pins();
         if self.wet.is_active() || self.wet_dirty {
             let wind_speed = self.gust().length();
-            let changed = self.wet.step(
+            let changed = self.wet.step_with_sun(
                 dt,
                 &self.edges,
                 self.near.cell,
@@ -1050,6 +1100,7 @@ impl Cloth {
                 wind_speed,
                 self.env_humidity,
                 self.env_temp_k,
+                self.env_sun_wm2,
             );
             if changed || self.wet_dirty {
                 self.weave
@@ -1061,6 +1112,8 @@ impl Cloth {
         for t in [&mut self.weave.warp, &mut self.weave.weft] {
             t.buckle_strain = self.physics.buckle_strain;
             t.crush_cubic = self.physics.crush_cubic;
+            t.turns = self.solver.thread_turns;
+            t.tol = self.solver.thread_tol;
         }
         let (min_step, max_step) = self.solver.step_bounds();
         let most = if most > 0. && most.is_finite() {
@@ -1073,10 +1126,8 @@ impl Cloth {
         self.split = self.split.clamp(1, max_split);
         // What is longer by a rounding is not longer.
         let base = (dt / most * (1. - 1e-4)).ceil().max(1.) as usize;
-        // Cap adaptive subdivision without violating the required base timestep.
-        let cap =
-            base.max(max_split.saturating_mul((dt / (max_step * 2. * 2.)).ceil().max(1.) as usize));
-        let steps = base.saturating_mul(self.split).clamp(base, cap);
+        let base_h = dt / base as f32;
+        let steps = base.saturating_mul(self.split).max(base);
         let h = dt / steps as f32;
         if self.step > 0. && self.step != h {
             let ratio = h / self.step;
@@ -1197,15 +1248,17 @@ impl Cloth {
                 self.pending_tears.extend(newly_torn);
             }
             self.press(solids, count, h);
+            let press_moved = !self.touches.is_empty();
             solids.iter_mut().for_each(|s| s.go(h));
             let w = &mut self.weave;
             with(Add(&self.start, &w.go, &mut self.place));
-            self.near.gate(
+            self.near.gate_with(
                 &self.start,
                 &mut self.place,
                 &mut w.go,
                 &w.light,
                 &self.from,
+                press_moved,
             );
             self.from.clone_from(&self.place);
             // Damp only vertices touching or leaning on a solid (relative to that solid's
@@ -1214,10 +1267,12 @@ impl Cloth {
             let settling = self.rest.looks > 0;
             self.contact_mask.fill(0.);
             self.contact_vel.fill(0.);
+            let mut any_contact = false;
             for t in &self.touches[count..] {
                 if t.load <= 0. {
                     continue;
                 }
+                any_contact = true;
                 let (mut v_pos, mut w_pos, mut v_neg, mut w_neg) =
                     (Vec3A::ZERO, 0f32, Vec3A::ZERO, 0f32);
                 for i in 0..4 {
@@ -1260,6 +1315,7 @@ impl Cloth {
                 if t.body == NONE || t.load <= 0. {
                     continue;
                 }
+                any_contact = true;
                 let solid = &solids[t.body];
                 let bv = solid.speed + solid.spin.cross(t.arm);
                 for i in 0..3 {
@@ -1274,25 +1330,28 @@ impl Cloth {
                 if self.rests[l.from as usize].firm <= 0. {
                     continue;
                 }
+                any_contact = true;
                 let k = self.rests[l.from as usize].at[0] as usize;
                 let solid = &solids[l.body];
                 let bv = solid.speed + solid.spin.cross(l.arm);
                 self.contact_mask[k] = 1.;
                 self.contact_vel.set(k, bv);
             }
-            // Spread contact settling across a small local neighborhood (3 edges) around
-            // active contacts so loaded cloth patches (e.g. a hammock around a resting body)
-            // settle without damping distant free-hanging cloth tails.
-            for _ in 0..3 {
-                for &[a, c] in &self.edges {
-                    let (a, c) = (a as usize, c as usize);
-                    let (ma, mc) = (self.contact_mask[a], self.contact_mask[c]);
-                    if ma * 0.5 > mc {
-                        self.contact_mask[c] = ma * 0.5;
-                        self.contact_vel.set(c, self.contact_vel.get(a));
-                    } else if mc * 0.5 > ma {
-                        self.contact_mask[a] = mc * 0.5;
-                        self.contact_vel.set(a, self.contact_vel.get(c));
+            if any_contact {
+                // Spread contact settling across a small local neighborhood (3 edges) around
+                // active contacts so loaded cloth patches (e.g. a hammock around a resting body)
+                // settle without damping distant free-hanging cloth tails.
+                for _ in 0..3 {
+                    for &[a, c] in &self.edges {
+                        let (a, c) = (a as usize, c as usize);
+                        let (ma, mc) = (self.contact_mask[a], self.contact_mask[c]);
+                        if ma * 0.5 > mc {
+                            self.contact_mask[c] = ma * 0.5;
+                            self.contact_vel.set(c, self.contact_vel.get(a));
+                        } else if mc * 0.5 > ma {
+                            self.contact_mask[a] = mc * 0.5;
+                            self.contact_vel.set(a, self.contact_vel.get(c));
+                        }
                     }
                 }
             }
@@ -1344,22 +1403,36 @@ impl Cloth {
                 }
             }
         }
-        // Evaluate excess link strain against the base substep `dt / base` so adaptive
-        // splitting does not oscillate on heavy hanging loads, while decaying calm time
-        // smoothly so momentary spikes step back down promptly.
-        let h_base = dt / base as f32;
-        let (over_now, over_coarse) = with(End(&mut self.weave, h_base));
+        // Evaluate excess link strain on links heavily loaded at the base substep `base_h`,
+        // with smooth `dt`-based calm decay and exponential hold backoff when stepping down
+        // immediately re-triggers, so heavy loads at 15 Hz settle without oscillating while
+        // momentary storm gusts return promptly once calm.
+        let over = with(End(&mut self.weave, base_h));
         let (calm_strain, split_strain) = self.solver.strain_bounds();
-        if over_coarse < calm_strain {
+        let base_hold = self.solver.calm_hold.max(dt);
+        if self.split_hold < base_hold {
+            self.split_hold = base_hold;
+        }
+        self.since_drop = (self.since_drop + dt).min(100.);
+        if self.since_drop > 2. * self.split_hold {
+            self.split_hold = base_hold;
+        }
+        if over > split_strain {
+            self.calm = 0.;
+        } else if over < calm_strain {
             self.calm += dt;
         } else {
-            self.calm = (self.calm - 2. * dt).max(0.);
+            self.calm = (self.calm - dt).max(0.);
         }
-        if over_now > split_strain && h > min_step && self.split < max_split {
+        if over > split_strain && h > min_step && self.split < max_split {
+            if self.since_drop < 2. * self.split_hold {
+                let max_hold = self.solver.split_hold_max.max(1.) * base_hold;
+                self.split_hold = (2. * self.split_hold).min(max_hold);
+            }
             self.split = (self.split * 2).min(max_split);
             self.calm = 0.;
-        } else if self.calm > self.solver.calm_hold && self.split > 1 {
-            (self.split, self.calm) = (self.split / 2, 0.);
+        } else if self.calm > self.split_hold && self.split > 1 {
+            (self.split, self.calm, self.since_drop) = (self.split / 2, 0., 0.);
         }
         for k in 0..self.x.len() {
             self.x[k] += self.weave.go.get(k).as_dvec3();
@@ -1435,23 +1508,43 @@ impl Cloth {
             if over_edges {
                 let far = &self.far;
                 let near = |k: &u32| far[*k as usize] < side;
-                for &[a, c] in self.edges.iter().filter(|e| e.iter().all(near)) {
+                // By 1-Lipschitz convexity of solid SDFs, the minimum gap along `[a, c]` is at
+                // least `(gap(a) + gap(c) - |c - a|) / 2`. Since `far[k] = gap(k) - room(k)`
+                // already subtracts each endpoint's velocity-expanded margin, requiring
+                // `far[a] + far[c] < |c - a| + 2 * thick` is exact even on triangle diagonals.
+                for &[a, c] in self.edges.iter().filter(|e| {
+                    if !near(&e[0]) || !near(&e[1]) {
+                        return false;
+                    }
+                    let edge_len =
+                        (self.from.get(e[1] as usize) - self.from.get(e[0] as usize)).length();
+                    far[e[0] as usize] + far[e[1] as usize] < edge_len + 2. * thick
+                }) {
                     self.rests.push(Rest::new(b, Part::Edge, [a, c, c]));
                 }
+                self.corner_close.resize(self.x.len(), false);
+                let corner_base = 2. * self.near.cell + thick;
                 for i in 0..s.form.corners() {
                     let corner = at + turn * s.form.corner(i);
-                    let close = |k: &u32| {
-                        let off = self.from.get(*k as usize) - corner;
-                        off.length()
-                            < 2. * self.near.cell
-                                + thick
-                                + quick(*k as usize, s, corner - at) * (1. + 0.5) * dt
-                    };
-                    for t in self
-                        .sides
-                        .iter()
-                        .filter(|t| t.iter().all(|k| near(k) && close(k)))
-                    {
+                    let mut any_close = false;
+                    for k in 0..self.x.len() {
+                        if far[k] < side {
+                            let off = self.from.get(k) - corner;
+                            let lim = corner_base + quick(k, s, corner - at) * (1. + 0.5) * dt;
+                            let ok = off.length_squared() < lim * lim;
+                            self.corner_close[k] = ok;
+                            any_close |= ok;
+                        } else {
+                            self.corner_close[k] = false;
+                        }
+                    }
+                    if !any_close {
+                        continue;
+                    }
+                    let close = &self.corner_close;
+                    for t in self.sides.iter().filter(|t| {
+                        close[t[0] as usize] && close[t[1] as usize] && close[t[2] as usize]
+                    }) {
                         self.rests.push(Rest::new(b, Part::Corner(i as u32), *t));
                     }
                 }
@@ -1634,6 +1727,11 @@ impl Cloth {
         }
         self.poses.clear();
         self.poses.extend(solids.iter().map(|s| s.pose(mid)));
+        self.pt_seen
+            .resize(self.x.len(), (u32::MAX, 0., Vec3A::ZERO));
+        for entry in &mut self.pt_seen {
+            entry.0 = u32::MAX;
+        }
         // Threads count on what contacts pushed in the last step. One that ends pushes
         // no more, and what holds the point from now on has to find that load at once.
         let ends = |r: &Rest, w: &mut Weave, pushed: &mut Trio| {
@@ -1650,25 +1748,72 @@ impl Cloth {
             let ks = r.at.map(|k| k as usize);
             let from = |k: usize| self.start.get(k) + w.gone.get(k);
             let back = turn.inverse();
-            let own = ks.map(|k| back * (from(k) - at));
             let found = match r.part {
                 Part::Point => {
-                    let (gap, n) = s.form.gap(own[0], thick);
-                    Some((Vec3A::X, gap, n))
+                    let p0 = back * (from(ks[0]) - at);
+                    let (gap, n) = s.form.gap(p0, thick);
+                    self.pt_seen[ks[0]] = (r.body, gap, n);
+                    Some((Vec3A::X, gap, n, [p0, p0, p0]))
                 }
-                Part::Edge => s.form.over([own[0], own[1]], thick).map(|(share, gap, n)| {
-                    // Where it touches moves gently: along an edge all is as deep.
-                    let share = if r.load > 0. {
-                        0.5 * (share + r.by.y)
+                Part::Edge => {
+                    let s0 = self.pt_seen[ks[0]];
+                    let s1 = self.pt_seen[ks[1]];
+                    // On `Form::Box`, an exact cardinal-axis normal (`|n|_inf == 1`) means the
+                    // closest point lies strictly in the planar interior of that face (not on a
+                    // rounded edge or corner). If both endpoints share that exact planar face,
+                    // convexity guarantees the segment never dips closer than its endpoints.
+                    let same_box_face = matches!(s.form, Form::Box(_))
+                        && s0.0 == r.body
+                        && s1.0 == r.body
+                        && s0.2 == s1.2
+                        && s0.2.abs().max_element() >= 1. - 1e-6;
+                    if same_box_face && r.load == 0. {
+                        None
                     } else {
-                        share
-                    };
-                    (Vec3A::new(1. - share, share, 0.), gap, n)
-                }),
-                Part::Corner(i) => s.form.through(i as usize, own, thick),
+                        let own = [back * (from(ks[0]) - at), back * (from(ks[1]) - at)];
+                        let too_far = if s0.0 == r.body && s1.0 == r.body && r.load == 0. {
+                            let c0 = (w.go.get(ks[0]) - self.pushed.get(ks[0]) - w.gone.get(ks[0]))
+                                .length();
+                            let c1 = (w.go.get(ks[1]) - self.pushed.get(ks[1]) - w.gone.get(ks[1]))
+                                .length();
+                            let b_move = (s.speed.length() + s.spin.length() * s.form.reach()) * h;
+                            let d_move = c0.max(c1) + b_move;
+                            (s0.1 + s1.1 - (own[1] - own[0]).length()) * 0.5
+                                > 2. * thick + near + d_move
+                        } else {
+                            false
+                        };
+                        if too_far {
+                            None
+                        } else {
+                            s.form.over(own, thick).map(|(share, gap, n)| {
+                                // Where it touches moves gently: along an edge all is as deep.
+                                let share = if r.load > 0. {
+                                    0.5 * (share + r.by.y)
+                                } else {
+                                    share
+                                };
+                                (
+                                    Vec3A::new(1. - share, share, 0.),
+                                    gap,
+                                    n,
+                                    [own[0], own[1], own[1]],
+                                )
+                            })
+                        }
+                    }
+                }
+                Part::Corner(ci) => {
+                    let own = ks.map(|k| back * (from(k) - at));
+                    s.form
+                        .through(ci as usize, own, thick)
+                        .map(|(by, gap, n)| (by, gap, n, own))
+                }
             };
-            let Some((by, gap, n)) = found else {
-                ends(r, w, &mut self.pushed);
+            let Some((by, gap, n, own)) = found else {
+                if r.load != 0. || r.rub != Vec3A::ZERO {
+                    ends(r, w, &mut self.pushed);
+                }
                 (r.load, r.rub, r.firm) = (0., Vec3A::ZERO, 0.);
                 r.beside = None;
                 continue;

@@ -118,6 +118,16 @@ impl Rig {
             .collect();
         Self::new(bones)
     }
+    /// Shifts floating-origin coordinates of rig history and solids by `by` without
+    /// triggering velocity spikes or a teleport snap on the next [`Rig::advance`].
+    pub fn rebase(&mut self, by: DVec3) {
+        for p in &mut self.prev {
+            p.at += by;
+        }
+        for s in &mut self.solids {
+            s.at += by;
+        }
+    }
     /// Number of bones in this rig.
     pub fn bone_count(&self) -> usize {
         self.bones.len()

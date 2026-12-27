@@ -52,6 +52,8 @@ pub struct Threads {
     pub crimp: f32,
     pub buckle_strain: f32,
     pub crush_cubic: f32,
+    pub turns: usize,
+    pub tol: f32,
     loss: [f32; 2],
     /// 1/kg. What is held counts as this light: enough for f32.
     least: f32,
@@ -304,8 +306,6 @@ const LEAST: f64 = 1e-3;
 fn across_cell(sheet: &Sheet, f: &Fabric) -> f64 {
     (sheet.mass.iter().sum::<f64>() / f.weight / sheet.count().max(1) as f64).sqrt()
 }
-/// Rounds that threads get at most when they whip.
-const TURNS: usize = 8;
 pub fn pad(n: usize) -> usize {
     n.div_ceil(N) * N
 }
@@ -474,12 +474,15 @@ impl Threads {
             std::array::from_fn(|_| Trio::default())
         };
         let defaults = Physics::default();
+        let solver = Solver::default();
         let mut t = Self {
             rows,
             wide,
             crimp: f.crimp as f32,
             buckle_strain: defaults.buckle_strain,
             crush_cubic: defaults.crush_cubic,
+            turns: solver.thread_turns,
+            tol: solver.thread_tol,
             loss: f.loss.map(|l| l as f32),
             least: (1e-4 * light.iter().fold(0f32, |a, l| a.max(*l))).max(1e-12),
             // A missing link has a length, or it would be divided by 0.
@@ -825,10 +828,11 @@ impl Threads {
     #[inline(always)]
     fn stretch<W: Wide>(&mut self, go: &mut Trio, gone: &Trio, h: f32) {
         without::<W>(go, &mut self.pushed);
-        let tol = Solver::default().thread_tol;
+        let tol = self.tol;
+        let turns = self.turns.max(1);
         for lane in (0..self.wide).step_by(N) {
             let mut last = W::all(0.);
-            for turn in 0..TURNS {
+            for turn in 0..turns {
                 let worst = self.solve::<W>(go, gone, h, lane, turn);
                 if most(worst) < tol {
                     break;
@@ -1361,10 +1365,10 @@ impl Threads {
     /// `2 * h` (to decide whether stepping down is safe). Only links whose pull moves a
     /// point far enough count.
     #[inline(always)]
-    fn over<W: Wide>(&self, go: &Trio, h: f32) -> (W, W) {
+    fn over<W: Wide>(&self, go: &Trio, h: f32) -> W {
         let zero = W::all(0.);
-        let (mut now, mut coarse) = (zero, zero);
-        let (hh, hh4) = (W::all(h * h), W::all(2. * 2. * h * h));
+        let mut worst = zero;
+        let hh = W::all(h * h);
         for at in (0..self.wide * (self.rows - 1)).step_by(N) {
             let (a, b) = (Way::<W>::read(go, at), Way::read(go, at + self.wide));
             let d = Way::read(&self.was, at) + b - a;
@@ -1372,10 +1376,8 @@ impl Threads {
             let pull = W::read(&self.pull, at).max(zero);
             let long = rest * W::all(1. + self.crimp) + pull / stiff.max(W::all(1e-9));
             let over = (d.dot(d).root() - long) / rest;
-            let pl = pull * W::read(&self.light, at);
-            let cut = rest * W::all(0.3);
-            now = now.max(cut.below(pl * hh, over, zero));
-            coarse = coarse.max(cut.below(pl * hh4, over, zero));
+            let moves = pull * W::read(&self.light, at) * hh;
+            worst = worst.max((rest * W::all(0.3)).below(moves, over, zero));
         }
         if self.closed {
             let last_row = (self.rows - 1) * self.wide;
@@ -1387,13 +1389,11 @@ impl Threads {
                 let pull = W::read(&self.pull, at).max(zero);
                 let long = rest * W::all(1. + self.crimp) + pull / stiff.max(W::all(1e-9));
                 let over = (d.dot(d).root() - long) / rest;
-                let pl = pull * W::read(&self.light, at);
-                let cut = rest * W::all(0.25);
-                now = now.max(cut.below(pl * hh, over, zero));
-                coarse = coarse.max(cut.below(pl * hh4, over, zero));
+                let moves = pull * W::read(&self.light, at) * hh;
+                worst = worst.max((rest * W::all(0.25)).below(moves, over, zero));
             }
         }
-        (now, coarse)
+        worst
     }
     /// The friction between yarns that they hold on to when a tick ends.
     #[inline(always)]
@@ -2326,16 +2326,17 @@ impl Weave {
             all.write(&mut self.pushed, at);
         }
     }
-    /// Ends a tick. Returns `(over_now, over_coarse)`: excess link strain at step `h`
-    /// and at the next coarser step `2 * h`.
+    /// Ends a tick. Returns the worst excess link strain on links heavily loaded at step `h`.
     #[inline(always)]
-    pub fn end<W: Wide>(&mut self, h: f32) -> (f32, f32) {
+    pub fn end<W: Wide>(&mut self, h: f32) -> f32 {
         let spare = std::mem::take(&mut self.warp.apart);
         let go = Self::to_warp::<W>(&self.go, spare, self.rows, self.wide);
         self.warp.hold::<W>(&go);
-        let (wn, wc) = self.warp.over::<W>(&go, h);
-        let (fn_, fc) = self.weft.over::<W>(&self.go, h);
-        let over = (most(wn.max(fn_)), most(wc.max(fc)));
+        let over = most(
+            self.warp
+                .over::<W>(&go, h)
+                .max(self.weft.over::<W>(&self.go, h)),
+        );
         self.warp.apart = go;
         self.weft.hold::<W>(&self.go);
         over

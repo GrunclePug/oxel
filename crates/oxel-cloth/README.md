@@ -8,7 +8,8 @@ Real-time simulation of woven cloth and sheets (tarpaulins, flags, canvas, rubbe
 - **Air** (`src/air.rs`): flat-plate normal drag and turbulent skin friction (Hoerner), plus advected added-mass air along the sheet to capture flag flutter.
 - **Contacts and self-collision** (`src/near.rs`, `src/touch.rs`): coupled cloth-body (point, edge, box/hull corner) and cloth-cloth contacts with Coulomb friction, followed by a separating-plane gate that prevents edge-triangle crossings.
 - **Pins, fabric tearing and torn cords** (`src/cloth.rs`, `src/cord.rs`, `src/weave.rs`): eyelets and cords tear when averaged load exceeds strength, seeding hem notches; fabric links tear progressively along high-tension paths with notch concentration, splitting `Net` into ragged zero-pop flaps; `Clothes::hang` replaces a torn cord with a jointed capsule chain on its peg.
-- **Wet cloth** (`src/wet.rs`): per-vertex water absorption, capillary wicking, wind/humidity evaporation, rain uptake, wet mass increase and bending softening, Laplace capillary cling, Archimedes buoyancy and semi-implicit underwater drag.
+- **Wet cloth** (`src/wet.rs`): per-vertex water absorption, capillary wicking, wind/humidity/sunlight evaporation, rain uptake, wet mass increase and bending softening, Laplace capillary cling, Archimedes buoyancy and semi-implicit underwater drag.
+- **Character garments** (`src/garment.rs`, `src/rig.rs`, `src/strand.rs`): `Outfit` bundles an elliptical flared jacket hem (`Sheet::skirt`), open-rim resting hood (`Sheet::hood`), and dangling pack straps and boot laces (`Strands`) with `OutfitLod::{Player, Nearby, Far}`, swim-to-sun drying, rigid relocation, and motion-vector mesh buffers (`OutfitMesh`).
 - **Surface mesh** (`src/mesh.rs`): `Net` subdivides the cloth with a smooth bicubic patch clamped against nearby body and self-collision clearances, interpolates per-vertex wetness (`Net::lay_wet`), and splits torn cells cleanly on `Net::sync`.
 - **Time step**: tested at tick rates from 15 to 240 Hz; ticks subdivide internally into substeps of at most `place::MOST` (`1/240` s), halving adaptively down to `1.5/960` s under sudden loads.
 
@@ -17,8 +18,8 @@ Real-time simulation of woven cloth and sheets (tarpaulins, flags, canvas, rubbe
 - `Fabric` and `Sheet` (`src/sheet.rs`): material parameters (`Fabric::canvas`, `cotton`, `nylon`, `shell`, `knit`, `sailcloth`, `woven`, `rubber`) and flat or tubular mesh patterns (`Sheet::rectangle`, `disc`, `tube`, `skirt`, `hood`, `cut`).
 - `Weave` (`src/weave.rs`): thread and cell solver state built from a `Sheet` and `Fabric`.
 - `Cloth` (`src/cloth.rs`): standalone solver (`Cloth::new`, `tick`, `pins`, `Pin::fixed`, `Pin::fixed_blended`, `soak`, `rain`, `tear_link`, `cut_segment`, `rests`, `wake`, `revision`, `topology_revision`) interacting with `Solid` / `Form`.
-- `Rig` and `Strands` (`src/rig.rs`, `src/strand.rs`): articulated body collider rigs and lightweight 1D strand chains (with wetness, bend damping, and blended pins) for straps and laces.
-- `Clothes` (`src/place.rs`): `oxel_ground::Domain` system (`Clothes::join`, `params`, `add`, `lie_on`, `meet`, `tie`, `untie`, `hang`, `lay`, `lay_wet`).
+- `Outfit`, `OutfitLod`, `OutfitEnv`, `OutfitMesh`, `Rig`, `Strands` (`src/garment.rs`, `src/rig.rs`, `src/strand.rs`): high-level dynamic person garments (`Outfit::person`, `tick`, `lay_hem`, `lay_hood`), articulated body collider rigs, and lightweight 1D strand chains.
+- `Clothes` (`src/place.rs`): `oxel_ground::Domain` system (`Clothes::join`, `params`, `add`, `lie_on`, `meet`, `tie`, `untie`, `hang`, `sync_net`, `lay`, `lay_wet`, `soak`, `rain`, `set_sun`).
 - `Net` (`src/mesh.rs`): smooth render mesh (`Net::new`, `sync`, `lay`, `lay_with_tangents`, `lay_wet`, `uvs`, `hem_edges`).
 
 ## Dependencies

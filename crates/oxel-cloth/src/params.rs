@@ -73,6 +73,99 @@ params! {
         pub ambient_humidity: f32 = 0.006, "air humidity" [0.0..=0.05, "kg/kg", 0.001];
         /// Ambient air temperature used by standalone wet cloth, K.
         pub ambient_temp_k: f32 = 288.15, "air temperature" [220.0..=340., "K", 1.];
+        /// Extra evaporation multiplier under 1000 W/m² direct sunlight.
+        pub sun_dry_boost: f32 = 1.8, "sun drying boost" [0.0..=10., "", 0.1];
+        /// Reference clear-sky direct solar irradiance for drying normalization, W/m².
+        pub sun_ref_wm2: f32 = 1000., "sun reference" [100.0..=2000., "W/m²", 50.];
+        /// Maximum normalized solar irradiance cap for drying rate.
+        pub sun_max_norm: f32 = 1.5, "sun max factor" [0.5..=5., "", 0.1];
+        /// Vertical transition band width across a water surface for partial submersion, m.
+        pub submerge_band: f64 = 0.02, "submerge band" [1e-3..=0.2, "m"];
+    }
+}
+
+params! {
+    /// Default outdoor person jacket hem, hood and strap geometry matching `PERSON` in `oxel-walker`.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct OutfitSpec {
+        /// Waist-ring height above boot soles, m.
+        pub hem_top_y: f64 = 1.05, "hem waist height" [0.5..=2., "m"];
+        /// Jacket hem drop below waist ring, m.
+        pub hem_height: f64 = 0.21, "hem drop" [0.05..=0.8, "m"];
+        /// Waist ellipse semi-axis along X (side-to-side), m.
+        pub hem_top_rx: f64 = 0.185, "waist half-width" [0.05..=0.5, "m"];
+        /// Waist ellipse semi-axis along Z (front-to-back), m.
+        pub hem_top_rz: f64 = 0.145, "waist half-depth" [0.05..=0.5, "m"];
+        /// Bottom hem flare semi-axis along X, m.
+        pub hem_bot_rx: f64 = 0.220, "hem half-width" [0.05..=0.6, "m"];
+        /// Bottom hem flare semi-axis along Z, m.
+        pub hem_bot_rz: f64 = 0.175, "hem half-depth" [0.05..=0.6, "m"];
+        /// Waist center Z offset in person rest frame, m.
+        pub hem_center_z: f64 = -0.010, "waist center z" [-0.2..=0.2, "m"];
+        /// Hood collar attachment height above boot soles, m.
+        pub hood_collar_y: f64 = 1.50, "hood collar height" [0.8..=2.2, "m"];
+        /// Hood collar Z offset behind chest center, m.
+        pub hood_collar_z: f64 = -0.145, "hood collar z" [-0.4..=0.2, "m"];
+        /// Hood flat width across crown, m.
+        pub hood_width: f64 = 0.34, "hood width" [0.1..=0.8, "m"];
+        /// Hood resting drape depth down back, m.
+        pub hood_depth: f64 = 0.25, "hood depth" [0.08..=0.6, "m"];
+        /// Hood vertical drape ratio when resting behind shoulders.
+        pub hood_drape_y: f64 = 0.65, "hood drape y" [0.0..=1., ""];
+        /// Hood backward drape ratio when resting behind shoulders.
+        pub hood_drape_z: f64 = 0.75, "hood drape z" [0.0..=1., ""];
+        /// Dangling backpack strap length, m.
+        pub strap_len: f32 = 0.28, "pack strap length" [0.05..=1., "m"];
+        /// Boot lace loop perimeter length, m.
+        pub lace_len: f32 = 0.24, "boot lace length" [0.05..=1., "m"];
+        /// Body capsule surface friction against clothing.
+        pub body_grip: f32 = 0.3, "body cloth grip" [0.0..=2., ""];
+        /// Maximum substep for player dynamic garments, s.
+        pub player_max_step: f32 = 1. / 240., "player cloth step" [1e-4..=1. / 60., "s"];
+        /// Maximum substep for nearby non-player garments, s.
+        pub nearby_max_step: f32 = 1. / 120., "nearby cloth step" [1e-4..=1. / 30., "s"];
+        /// Pelvis capsule radius, m.
+        pub pelvis_radius: f32 = 0.125, "pelvis radius" [0.05..=0.3, "m"];
+        /// Torso/chest capsule radius, m.
+        pub chest_radius: f32 = 0.135, "chest radius" [0.05..=0.35, "m"];
+        /// Head/neck capsule radius, m.
+        pub head_radius: f32 = 0.090, "head radius" [0.04..=0.2, "m"];
+        /// Upper thigh capsule radius, m.
+        pub thigh_radius: f32 = 0.078, "thigh radius" [0.03..=0.2, "m"];
+        /// Lower shin capsule radius, m.
+        pub shin_radius: f32 = 0.058, "shin radius" [0.02..=0.15, "m"];
+        /// Boot/foot capsule radius, m.
+        pub foot_radius: f32 = 0.052, "boot radius" [0.02..=0.15, "m"];
+        /// Shoulder strap lateral X offset on chest, m.
+        pub strap_x: f64 = 0.11, "strap offset x" [0.02..=0.3, "m"];
+        /// Shoulder strap vertical height above soles, m.
+        pub strap_y: f64 = 1.24, "strap height" [0.5..=2., "m"];
+        /// Shoulder strap forward Z offset on chest, m.
+        pub strap_z: f64 = 0.12, "strap offset z" [-0.3..=0.3, "m"];
+        /// Boot lace attachment height above soles, m.
+        pub lace_y: f64 = 0.11, "lace height" [0.02..=0.4, "m"];
+        /// Boot lace forward Z offset, m.
+        pub lace_z: f64 = 0.04, "lace offset z" [-0.2..=0.3, "m"];
+        /// Boot lateral X offset from center, m.
+        pub foot_x: f64 = 0.118, "foot offset x" [0.04..=0.3, "m"];
+        /// Rest-pose pelvis height above boot soles, m.
+        pub pelvis_y: f64 = 0.99, "pelvis height" [0.4..=1.8, "m"];
+        /// Rest-pose spine height above boot soles, m.
+        pub spine_y: f64 = 1.06, "spine height" [0.4..=1.9, "m"];
+        /// Rest-pose chest height above boot soles, m.
+        pub chest_y: f64 = 1.19, "chest height" [0.5..=2.0, "m"];
+        /// Rest-pose neck height above boot soles, m.
+        pub neck_y: f64 = 1.53, "neck height" [0.7..=2.2, "m"];
+        /// Rest-pose head height above boot soles, m.
+        pub head_y: f64 = 1.63, "head height" [0.8..=2.4, "m"];
+        /// Rest-pose knee/shin height above boot soles, m.
+        pub shin_y: f64 = 0.55, "shin height" [0.2..=1.2, "m"];
+        /// Rest-pose foot/ankle height above boot soles, m.
+        pub foot_y: f64 = 0.10, "foot height" [0.02..=0.4, "m"];
+        /// Pelvis/chest capsule end extension margin, m.
+        pub torso_cap_pad: f64 = 0.05, "torso capsule pad" [0.0..=0.2, "m"];
+        /// Head/foot capsule end extension margin, m.
+        pub limb_cap_pad: f64 = 0.10, "limb capsule pad" [0.0..=0.3, "m"];
     }
 }
 
@@ -209,6 +302,8 @@ params! {
         pub calm_strain: f32 = 0.0015, "calm strain" [0.0..=0.1, ""];
         /// Calm duration required before halving the adaptive substep count, s.
         pub calm_hold: f32 = 0.5, "calm hold" [0.0..=60., "s"];
+        /// Maximum exponential hold backoff multiplier when stepping down immediately re-triggers.
+        pub split_hold_max: f32 = 8., "split hold backoff" [1.0..=32., "", 1.];
         /// Maximum Newton iterations per thread solve.
         pub thread_turns: usize = 8, "thread turns" [1.0..=64., "", 1.];
         /// Relative link error below which a thread solve stops early.
@@ -572,6 +667,12 @@ mod tests {
             },
             {
                 let mut t = Tuned::new(FabricWetPresets::default());
+                let mut bd = Board::default();
+                bd.read(&mut t);
+                bd
+            },
+            {
+                let mut t = Tuned::new(OutfitSpec::default());
                 let mut bd = Board::default();
                 bd.read(&mut t);
                 bd

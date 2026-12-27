@@ -3,7 +3,8 @@
 //! `Sheet::hood`, `Pin::fixed_blended`, `Rig::from_capsules`, wet/damped `Strands`).
 use glam::{DQuat, DVec3, Vec3A};
 use oxel_cloth::{
-    Cloth, Clothes, Fabric, Form, Frame, Net, Pin, Rig, Sheet, Solid, StrandSpec, Strands, Weave,
+    Cloth, Clothes, Fabric, Form, Frame, Net, Outfit, OutfitEnv, OutfitLod, OutfitSpec, Pin, Rig,
+    Sheet, Solid, StrandSpec, Strands, Weave, garment::standing_person_frames,
 };
 use oxel_ground::{Column, Domain, Location};
 
@@ -580,4 +581,156 @@ fn net_sync_through_rip_and_tip_closure_stay_consistent() {
             );
         }
     }
+}
+
+#[test]
+fn clothes_sync_net_rebuilds_torn_world_cloth_and_sun_dries_faster_than_shade() {
+    let flat = |_: [f64; 2]| Column {
+        height: 0.,
+        ..Column::default()
+    };
+    let mut world = Domain::new_box(flat, [[-2.0; 2], [2.0; 2]]);
+    let clothes = Clothes::join(&mut world);
+    let f = Fabric::cotton();
+    let make = |x: f64| {
+        let mut c = Cloth::new(Weave::new(Sheet::rectangle([9, 9], 0.08, &f), f), |p| {
+            DVec3::new(p.x + x, 0.08, p.y)
+        });
+        c.wet_params.dry_rate = 0.15;
+        c
+    };
+    let c_sun = make(-0.6);
+    let c_shade = make(0.6);
+    let mut net = Net::new(&c_sun, 2);
+    let slot_sun = clothes.add(&mut world, c_sun, Location::ZERO);
+    let slot_shade = clothes.add(&mut world, c_shade, Location::ZERO);
+
+    assert!(
+        !clothes.sync_net(&world, slot_sun, &mut net),
+        "intact cloth sync_net should be an O(1) no-op"
+    );
+    // Rain works even before the first world tick (normals initialized on demand).
+    clothes.rain(&mut world, slot_sun, 0.04, 2.0);
+    let rained = clothes
+        .see(&world, slot_sun, |c, _| {
+            c.wetness().iter().copied().fold(0.0f32, f32::max)
+        })
+        .expect("cloth present");
+    assert!(
+        rained > 0.1,
+        "world Clothes::rain before first tick must soak upward cloth (got {rained:.3})"
+    );
+    // Soak both equally, then compare sun vs shade drying through `Clothes` world hooks.
+    clothes.soak(&mut world, slot_sun, 0.9);
+    clothes.soak(&mut world, slot_shade, 0.9);
+    clothes.set_sun(&mut world, slot_sun, 950.0);
+    clothes.set_sun(&mut world, slot_shade, 0.0);
+
+    // Tear a slit in the world cloth and verify `Clothes::sync_net` rebuilds `Net` once.
+    clothes.edit(&mut world, slot_sun, |c| {
+        assert!(c.tear_link(4, 3, 0));
+        assert!(c.tear_link(4, 4, 0));
+    });
+    assert!(
+        clothes.sync_net(&world, slot_sun, &mut net),
+        "sync_net must rebuild after world cloth tears"
+    );
+    assert!(
+        !clothes.sync_net(&world, slot_sun, &mut net),
+        "second sync_net with same topology must be a no-op"
+    );
+    let (mut places, mut normals, mut wet) = (vec![], vec![], vec![]);
+    assert!(
+        clothes
+            .lay(&world, slot_sun, &net, &mut places, &mut normals)
+            .is_some()
+    );
+    assert!(clothes.lay_wet(&world, slot_sun, &net, &mut wet));
+    assert_eq!(wet.len(), places.len());
+    assert!(places.iter().all(|p| p.is_finite()));
+
+    for _ in 0..180 {
+        world.step_empty(1. / 60., Location::ZERO);
+    }
+    let mean_wet = |slot| {
+        clothes
+            .see(&world, slot, |c, _| {
+                let mut sum = 0.0f32;
+                let mut n = 0usize;
+                for k in 0..c.x.len() {
+                    if c.weave.area[k] > 0. {
+                        sum += c.wetness()[k];
+                        n += 1;
+                    }
+                }
+                sum / n.max(1) as f32
+            })
+            .expect("cloth present")
+    };
+    let w_sun = mean_wet(slot_sun);
+    let w_shade = mean_wet(slot_shade);
+    let lost_sun = 0.9 - w_sun;
+    let lost_shade = 0.9 - w_shade;
+    assert!(
+        lost_sun > 2.0 * lost_shade && w_sun < w_shade,
+        "sunlit world cloth should dry >2x faster than shaded (sun={w_sun:.3} lost={lost_sun:.3} vs shade={w_shade:.3} lost={lost_shade:.3})"
+    );
+}
+
+#[test]
+fn outfit_person_handles_swim_sun_lods_and_relocation() {
+    let rest = standing_person_frames(DVec3::ZERO, 0.);
+    let mut outfit = Outfit::person(&rest, Fabric::cotton(), OutfitSpec::default());
+    outfit.hem.wet_params.dry_rate = 0.25;
+    outfit.hood.wet_params.dry_rate = 0.25;
+
+    // Swim submerged -> emerges soaked.
+    let swim = OutfitEnv {
+        wind: Vec3A::new(1.5, 0., 0.),
+        water_level: Some(1.55),
+        water_flow: Vec3A::new(0.2, 0., 0.),
+        ..OutfitEnv::default()
+    };
+    for _ in 0..60 {
+        outfit.tick(&rest, DT, &swim, OutfitLod::Player);
+    }
+    assert!(outfit.hem_wetness() > 0.6 && outfit.hood_wetness() > 0.5);
+    let m1 = outfit.lay_hem(0.);
+    assert_eq!(m1.places.len(), m1.prev_places.len());
+    assert_eq!(m1.places.len(), m1.wet.len());
+    assert!(m1.wet.iter().any(|&w| w > 0.6));
+
+    // Dry in sun + breeze -> wetness drops sharply.
+    let sun = OutfitEnv {
+        wind: Vec3A::new(4.5, 0., 0.),
+        humidity: 0.003,
+        temp_k: 298.15,
+        sun_wm2: 950.0,
+        ..OutfitEnv::default()
+    };
+    let wet_start = outfit.hem_wetness();
+    for _ in 0..180 {
+        outfit.tick(&rest, DT, &sun, OutfitLod::Player);
+    }
+    assert!(outfit.hem_wetness() < wet_start * 0.3);
+
+    // Nearby LOD ticks hem/hood without ticking strands; Far LOD is a strict no-op.
+    let step_pose = standing_person_frames(DVec3::new(0.05, 0., 0.), 0.05);
+    let srev = outfit.strands.revision();
+    let hrev = outfit.hem.revision();
+    outfit.tick(&step_pose, DT, &sun, OutfitLod::Nearby);
+    assert!(outfit.hem.revision() > hrev);
+    assert_eq!(outfit.strands.revision(), srev);
+    let hrev2 = outfit.hem.revision();
+    outfit.tick(&step_pose, DT, &sun, OutfitLod::Far);
+    assert_eq!(outfit.hem.revision(), hrev2);
+
+    // Relocate 300 m away cleanly.
+    let moved = standing_person_frames(DVec3::new(300., 0., -150.), 0.9);
+    outfit.tick(&moved, DT, &sun, OutfitLod::Player);
+    assert!(outfit.hem.x.iter().all(|p| p.is_finite()));
+    assert!(outfit.hood.x.iter().all(|p| p.is_finite()));
+    let m2 = outfit.lay_hem(0.);
+    assert!(m2.places.iter().all(|p| p.is_finite()));
+    assert_eq!(m2.prev_places.len(), m2.places.len());
 }

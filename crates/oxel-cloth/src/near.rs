@@ -1134,9 +1134,9 @@ impl Job for Search<'_> {
         near.shift = Vec3A::ZERO;
         for k in 0..n {
             let way = (to.get(k) - from.get(k) - shift).length();
-            // Cap velocity lookahead so fast whipping flaps do not inflate cell boxes
-            // across the entire crumpled cloth and explode broad-phase candidate counts.
-            let extra = (way * AHEAD).min(way * (2. + 0.5) + 0.5 * near.cell);
+            // Cap velocity lookahead so runaway whip spikes do not inflate cell boxes
+            // across the entire cloth, while giving ordinary storm flapping 5-8 substeps.
+            let extra = (way * AHEAD).min(way * (2. * 2. + 1.) + (1. - 0.25) * near.cell);
             near.room[k] = extra.max(way * (1. + 0.5)) + SLACK * near.cell;
         }
         let mut folded = std::mem::take(&mut near.folded);
@@ -1354,15 +1354,35 @@ impl Near {
         light: &[f32],
         from: &Trio,
     ) {
+        self.gate_with(start, place, go, light, from, true);
+    }
+    /// Like [`Near::gate`], skipping the redundant round-0 `fresh`+`widen` pass when
+    /// `press` left `place` identical to what [`Near::look`] just measured.
+    pub(crate) fn gate_with(
+        &mut self,
+        start: &Trio,
+        place: &mut Trio,
+        go: &mut Trio,
+        light: &[f32],
+        from: &Trio,
+        place_changed: bool,
+    ) {
         if !self.enabled {
             return;
         }
-        for (k, to) in self.will.iter_mut().enumerate() {
-            *to = quad(place.get(k));
+        if place_changed {
+            for (k, to) in self.will.iter_mut().enumerate() {
+                *to = quad(place.get(k));
+            }
         }
         let mut wrong = std::mem::take(&mut self.wrongs);
         for round in 0.. {
-            self.wrong(from, place, &mut wrong);
+            if round == 0 && !place_changed {
+                with(Wrong(self, &mut wrong));
+                wrong.retain(|&w| self.crosses(w));
+            } else {
+                self.wrong(from, place, &mut wrong);
+            }
             if wrong.is_empty() || round == ROUNDS {
                 break;
             }
