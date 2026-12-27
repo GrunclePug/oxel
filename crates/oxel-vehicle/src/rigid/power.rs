@@ -33,6 +33,8 @@ pub(super) struct Around {
     pub air: Air,
     /// It would draw water.
     pub drowns: bool,
+    /// A motorcycle has no reverse gear. The rider pushes it in neutral.
+    pub walking_back: bool,
     /// Mean speed of the driven wheels, rad/s.
     pub wheels: f64,
     /// See [`Aids::dries`](crate::build::Aids::dries).
@@ -108,12 +110,14 @@ impl Power {
         } else {
             (self.wet - dt).max(0.)
         };
-        let asked = if input.brake {
+        let asked = if input.brake || around.walking_back {
             0.
         } else {
             input.throttle.clamp(-1., 1.)
         };
-        let sign = if asked == 0. {
+        let sign = if around.walking_back {
+            0.
+        } else if asked == 0. {
             f64::from(self.drive.gear)
         } else {
             asked

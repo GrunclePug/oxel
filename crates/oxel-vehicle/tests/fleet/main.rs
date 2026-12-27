@@ -4,7 +4,11 @@ use oxel_systems::ground::{Contact, Ground, Surface};
 use oxel_systems::math::*;
 use oxel_systems::params::{Board, Configuration, Kind, Order, Params, Tuned, Value};
 use oxel_vehicle::{
-    Build, Controls, Road, Vehicle, build::Bar, fleet, rigid::GRAVITY, tuning::Tuning,
+    Build, Controls, Road, Vehicle,
+    build::Bar,
+    fleet,
+    rigid::{GRAVITY, Lent},
+    tuning::Tuning,
 };
 use std::sync::Arc;
 
@@ -14,6 +18,8 @@ struct Plain {
     material: u32,
     moisture: f64,
     borne: Vec3,
+    /// That of the Earth where nothing is said.
+    gravity: Option<f64>,
 }
 impl Ground for Plain {
     fn sample(&self, _: f64, _: f64) -> Surface {
@@ -23,11 +29,16 @@ impl Ground for Plain {
             ..Surface::default()
         }
     }
+    fn gravity(&self) -> f64 {
+        self.gravity.unwrap_or(GRAVITY)
+    }
     fn apply(&mut self, contact: Contact) {
         self.borne = add(self.borne, contact.impulse);
     }
 }
 impl Road for Plain {}
+
+const MOON: f64 = 1.62;
 
 const TICK: f64 = 1. / 60.;
 fn stands(build: &Arc<Build>, ground: &Plain) -> Vehicle {
@@ -160,6 +171,134 @@ fn each_turns_to_the_side_it_is_steered_to_at_any_length_of_a_step() {
     }
 }
 
+/// The springs were made on the Earth, so they lift each one higher where it weighs less.
+/// Nothing breaks while gravity changes under it, and a rider stays up.
+#[test]
+fn each_stands_on_the_moon_too_and_under_five_times_the_weight() {
+    for build in fleet::all() {
+        let name = build.name;
+        let mut g = Plain::default();
+        let mut v = stands(&build, &g);
+        drive(&mut v, &mut g, TICK, 3., brake());
+        let earth = v.position[1];
+        let mut high = [0.; 2];
+        for (gravity, high) in [MOON, 5. * GRAVITY].into_iter().zip(&mut high) {
+            g.gravity = Some(gravity);
+            drive(&mut v, &mut g, TICK, 6., brake());
+            g.borne = [0.; 3];
+            drive(&mut v, &mut g, TICK, 1., brake());
+            let weight = -v.mass() * gravity;
+            assert!(
+                (g.borne[1] / weight - 1.).abs() < 0.01,
+                "{name}: {} for {weight} N",
+                g.borne[1]
+            );
+            assert!(v.up()[1] > 0.99, "{name} fell over");
+            *high = v.position[1] - earth;
+        }
+        let [moon, heavy] = high;
+        assert!((0.03..0.3).contains(&moon), "{name} rises {moon} m");
+        assert!((-0.4..-0.03).contains(&heavy), "{name} sinks {heavy} m");
+    }
+}
+/// Whoever drives as a guest gets a road that somebody lends. That weighs the same.
+#[test]
+fn a_road_that_is_lent_has_the_gravity_of_its_place() {
+    let mut g = Plain {
+        gravity: Some(MOON),
+        ..Plain::default()
+    };
+    let mut v = Vehicle::new(fleet::buggy());
+    v.step(TICK, brake(), &mut Lent(&mut g));
+    assert_eq!(v.gravity, MOON);
+}
+/// Nobody plays there, but a game may pass through it.
+#[test]
+fn without_any_gravity_it_floats_and_nothing_breaks() {
+    for build in fleet::all() {
+        let mut g = Plain::default();
+        let mut v = stands(&build, &g);
+        drive(&mut v, &mut g, TICK, 3., go(0.3, 0.));
+        g.gravity = Some(0.);
+        drive(&mut v, &mut g, TICK, 3., go(1., 0.5));
+        assert!(v.feet().iter().all(|f| f.is_finite()) && v.speed() < 40.);
+        g.gravity = None;
+        drive(&mut v, &mut g, TICK, 3., go(0., 0.));
+    }
+}
+/// A rider on a machine that weighs less than they do, on the Moon, where their push would
+/// lift it.
+#[test]
+fn a_rider_heavier_than_the_machine_keeps_it_on_the_ground() {
+    let mut build = fleet::motorcycle();
+    let light = Arc::make_mut(&mut build);
+    light.body.mass = 20.;
+    let rider = light.rider.as_mut().expect("a rider");
+    (rider.weighs, rider.paddles) = (200., 600.);
+    // Mud without any grip to speak of, so that they walk.
+    let mut g = Plain {
+        material: 4,
+        moisture: 1.,
+        gravity: Some(MOON),
+        ..Plain::default()
+    };
+    let mut v = stands(&build, &g);
+    drive(&mut v, &mut g, TICK, 4., Controls::default());
+    let high = v.position[1];
+    for _ in 0..60 * 4 {
+        drive(&mut v, &mut g, TICK, TICK, go(1., 0.));
+        assert!(v.position[1] < high + 0.15, "{} m up", v.position[1] - high);
+        assert!(v.speed() < 15., "{} m/s", v.speed());
+    }
+}
+#[test]
+fn on_the_moon_it_takes_six_times_the_way_to_stop() {
+    for build in fleet::all() {
+        let way = |gravity: f64| {
+            let mut g = Plain {
+                gravity: Some(gravity),
+                ..Plain::default()
+            };
+            let mut v = stands(&build, &g);
+            // Start rolling upright. With the brakes fully applied,
+            // measure from the same speed on both worlds. This leaves
+            // out the driver's reaction and the time the brakes take.
+            v.velocity = [0., 0., 9.];
+            for w in &mut v.wheels {
+                w.omega = 9. / (w.mount.tyre.radius - w.deflection);
+            }
+            v.sync_wheels();
+            drive(&mut v, &mut g, TICK, 1., Controls::default());
+            for _ in 0..600 {
+                if v.speed() <= 6. {
+                    break;
+                }
+                drive(&mut v, &mut g, TICK, TICK, brake());
+            }
+            assert!(
+                (5.7..=6.).contains(&v.speed()),
+                "{} at {} m/s",
+                build.name,
+                v.speed()
+            );
+            let from = v.position;
+            for _ in 0..600 {
+                if v.speed() <= 0.5 {
+                    break;
+                }
+                drive(&mut v, &mut g, TICK, TICK, brake());
+            }
+            assert!(
+                !v.fallen && v.speed() <= 0.5,
+                "{} did not stop upright",
+                build.name
+            );
+            norm(sub(v.position, from))
+        };
+        let more = way(MOON) / way(GRAVITY);
+        assert!((4.5..8.).contains(&more), "{}: {more} times", build.name);
+    }
+}
 /// On asphalt a pickup holds 0.7 to 0.85 g in a steady bend and a car with soft slicks
 /// not much more than 0.95. All of them push over the front wheels in the end, and need a
 /// slip angle before they hold at all.
@@ -649,6 +788,40 @@ fn a_stronger_engine_pulls_harder_and_less_grip_brakes_later() {
     assert!(strong > 1.1 * made, "{strong} m/s beside {made}");
     let [_, slides] = on("grip/road", 0.45);
     assert!(slides > 1.6 * stops, "{slides} beside {stops}");
+}
+
+#[test]
+fn backing_up_takes_boots_on_the_ground_and_no_reverse_gear() {
+    for dt in [1. / 15., 1. / 60., 1. / 240.] {
+        let mut g = Plain::default();
+        let mut v = stands(&fleet::motorcycle(), &g);
+        drive(&mut v, &mut g, dt, 2., go(-1., 0.));
+        assert_eq!(v.power.drive.gear, 0);
+        assert!(v.feet().iter().all(|&foot| foot > 0.9));
+        assert!((-1.1..-0.4).contains(&ahead(&v)), "{}", ahead(&v));
+        let mut build = fleet::motorcycle();
+        Arc::make_mut(&mut build)
+            .rider
+            .as_mut()
+            .expect("rider")
+            .paddles = 0.;
+        let mut v = stands(&build, &g);
+        drive(&mut v, &mut g, dt, 2., go(-1., 0.));
+        assert!(ahead(&v).abs() < 0.02, "{}", ahead(&v));
+    }
+}
+
+#[test]
+fn rider_and_motorcycle_keep_their_combined_spin_during_a_jump() {
+    let mut g = Plain::default();
+    let mut v = stands(&fleet::motorcycle(), &g);
+    v.translate([0., 15., 0.]);
+    v.air.pressure = 0.;
+    v.apply_wrench([0.; 3], [0., 12., 18.]);
+    let before = v.momenta().1;
+    drive(&mut v, &mut g, TICK, 0.25, go(0., 0.));
+    assert!(v.feels.swing.abs() > 1.);
+    assert!(norm(sub(v.momenta().1, before)) < 1e-7);
 }
 
 #[test]

@@ -335,7 +335,8 @@ impl Rig {
                 let ground = -v.build.height();
                 let out = v.feet();
                 for (i, side) in [1., -1.].into_iter().enumerate() {
-                    feet[i] = feet[i].lerp(DVec3::new(0.29 * side, ground, -0.13), out[i]);
+                    let sole = v.feels.soles[i].map_or(DVec3::new(0.29 * side, ground, -0.13), vec);
+                    feet[i] = feet[i].lerp(sole, out[i]);
                     toes[i] = 0.25 * out[i];
                 }
                 let speed = v.speed();

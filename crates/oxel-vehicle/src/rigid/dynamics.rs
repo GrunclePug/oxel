@@ -143,6 +143,8 @@ impl<const W: usize> Motion<W> {
         [guide, spin]: [[f64; W]; 2],
     ) {
         let mut torque = add(l, cross(v.local_com(), force));
+        // The rider stores the opposite angular impulse about the machine's nose.
+        torque[2] += v.feels.swing;
         let mut rhs = Row::ZERO;
         for (i, w) in v.wheels.iter().enumerate() {
             rhs.guide[i] = w.mass() * guide[i];
@@ -391,6 +393,9 @@ impl Vehicle {
                 l,
                 add(cross(rotate(self.orientation, w.local_position()), j), spin),
             );
+        }
+        if self.feels.swing != 0. {
+            l = sub(l, scale(self.forward(), self.feels.swing));
         }
         (p, sub(l, cross(self.com_offset(), p)))
     }

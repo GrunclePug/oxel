@@ -236,19 +236,25 @@ fn build() -> Build {
         governed: 52.,
         rider: Some(Rider {
             leans: 0.75,
-            trusts: 0.7,
+            trusts: 0.75,
             // From upright to 30 degrees in 0.5 to 1 s (Cossalter 2006).
             quick: 4.5,
             calm: 0.9,
             lifts: 0.25,
             spins: [0.15, 0.6],
+            minds: 1.,
+            throws: 15.,
             stands: 2.5,
-            dabs: 6.,
+            // Riders on loose ground put a foot out at up to about 30 km/h.
+            dabs: 9.,
             foot: place([0.38, 0., -0.1]),
-            leg: 900.,
+            // Peak force in a catch, about twice the rider's weight.
+            leg: 1600.,
+            weighs: 75.,
             paddles: 300.,
             falls: 1.1,
             backs: 1.,
+            ..Rider::default()
         }),
     }
 }

@@ -216,7 +216,27 @@ impl Part for Tuning {
         to.group("grip", |to| now.grips.walk(&made.grips, spec, to));
         to.group("driver aids", |to| now.aids.walk(&made.aids, spec, to));
         if let (Some(now), Some(made)) = (&mut now.rider, &made.rider) {
-            to.group("rider", |to| now.walk(made, spec, to));
+            to.group("rider", |to| {
+                now.walk(made, spec, to);
+                // Keep the two thresholds ordered even when both are turned to an end.
+                static EASE: Spec = Spec::new(
+                    "ease at wheelspin",
+                    "Slip at which the rider starts closing the throttle.",
+                )
+                .within(&(0.01..=0.35))
+                .shown(unit::PERCENT, 0.01);
+                static CUT: Spec = Spec::new(
+                    "cut at wheelspin",
+                    "Slip at which they pull the clutch all the way.",
+                )
+                .within(&(0.36..=1.5))
+                .shown(unit::PERCENT, 0.01);
+                for (i, threshold) in [&EASE, &CUT].into_iter().enumerate() {
+                    to.group(threshold.name, |to| {
+                        now.spins[i].walk(&made.spins[i], threshold, to)
+                    });
+                }
+            });
         }
     }
 }

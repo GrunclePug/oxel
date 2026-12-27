@@ -254,6 +254,7 @@ impl Vehicle {
                 air: self.air,
                 // A switch turns the engine of a motorcycle off when it lies down.
                 drowns: self.fallen || self.drowns(ground),
+                walking_back: build.rider.is_some() && hands.controls.throttle < 0.,
                 eases: hands.eases,
                 bears: hands.bears,
                 wheels: mean,
@@ -329,6 +330,7 @@ impl Vehicle {
             brakes: 1.,
             eases: 1.,
             bears: f64::INFINITY,
+            leans: 0.,
         }
     }
     /// Whether nothing holds a wheel up, neither the ground nor a body that lies on it. The
@@ -359,9 +361,12 @@ impl Vehicle {
         super::water::exchange(self, &mut motion, ground, h);
         super::drag::exchange(self, &mut motion, h);
         if let Some(rider) = &build.rider {
-            self.stands_by(rider, &mut motion, ground, h);
             let gas = if input.brake { 0. } else { input.throttle };
-            self.paddles(rider, &mut motion, gas.clamp(0., 1.), ground, h);
+            self.stands_by(rider, &mut motion, gas.clamp(-1., 1.), ground, h);
+            // Both sides of the internal impulse must act at the same orientation.
+            self.feels.swing += hands.leans;
+            let turn = scale(self.forward(), hands.leans);
+            motion.impulse(&body_row([0.; 3], inverse(self.orientation, turn)));
         }
         let shafts: [Row<W>; W] = from_fn(|i| spin_row(i, &self.wheels[i]));
         let pulls = |a: &&Axle| a.pulls(input.four_wheel_drive);
