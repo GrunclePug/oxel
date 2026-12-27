@@ -1008,8 +1008,9 @@ impl Debris {
         chart: Location,
         truck: &mut oxel_vehicle::Vehicle,
         trace: &mut crate::Diagnostics,
+        centre: Option<Location>,
     ) {
-        self.focus = chart.translated(truck.position);
+        self.focus = centre.unwrap_or_else(|| chart.translated(truck.position));
         self.particles.begin();
         if !self.grounding.is_empty() {
             let mut grounding = std::mem::take(&mut self.grounding);
@@ -1026,11 +1027,14 @@ impl Debris {
         crate::workers::each(&mut laid, 16, |_, p| p.lie(map, dt));
         laid.retain(|p| p.left > 0.);
         let gusts = std::mem::take(&mut self.gusts);
-        let (shell, sweep) = (
+        let (mut shell, sweep) = (
             Shell::new(truck, chart, dt).stood(self.stood),
             Sweep::among(truck, self.others.around(chart, dt)),
         );
-        self.stood = Some((chart.translated(truck.position), truck.orientation));
+        if centre.is_some() {
+            shell.omit();
+        }
+        self.stood = centre.is_none().then_some((self.focus, truck.orientation));
         let mut reactions = Reactions::default();
         let sky = haze::Weather {
             flow: self.flow,
@@ -1048,7 +1052,17 @@ impl Debris {
             && self.film.is_empty()
             && self.clouds.is_empty())
         {
-            let air = Air::of(&self.flow, chart, truck, &gusts);
+            let air = match centre {
+                Some(at) => {
+                    let (bed, water) = map.bed_and_water(at);
+                    Air {
+                        breeze: self.flow.over(at),
+                        floor: bed + water,
+                        gusts: &gusts,
+                    }
+                }
+                None => Air::of(&self.flow, chart, truck, &gusts),
+            };
             snow::fly(
                 &mut self.flakes,
                 map,
@@ -1731,6 +1745,7 @@ mod solid_tests {
             bed.origin,
             &mut w.truck,
             &mut bed.trace,
+            None,
         );
         let particle = &bed.debris.particles[0];
         let endpoint = particle.position.relative_to(bed.origin);
@@ -1786,8 +1801,14 @@ mod solid_tests {
         let p0 = w.truck.momenta().0;
         let b = &mut w.bed;
         assert!(b.debris.splash(b.origin, s));
-        b.debris
-            .step(&mut b.map, 1. / 60., b.origin, &mut w.truck, &mut b.trace);
+        b.debris.step(
+            &mut b.map,
+            1. / 60.,
+            b.origin,
+            &mut w.truck,
+            &mut b.trace,
+            None,
+        );
         assert_eq!(b.trace.spray_hits, 1);
         assert!((b.debris.water() + b.debris.haze.vapour_m3 - s.volume).abs() < 1e-16);
         // One path has ended on the door, and the other flies on.
@@ -1834,8 +1855,14 @@ mod solid_tests {
         s.cargo[4] = 1.2e-7;
         assert!(b.debris.splash(p, s));
         for k in 0..12 {
-            b.debris
-                .step(&mut b.map, 1. / 60., b.origin, &mut w.truck, &mut b.trace);
+            b.debris.step(
+                &mut b.map,
+                1. / 60.,
+                b.origin,
+                &mut w.truck,
+                &mut b.trace,
+                None,
+            );
             let bed = b.map.full(p.cell).env.water;
             let landed = (bed.depth - old.water.depth) * crate::CELL.powi(2);
             let mineral = (bed.cargo[4] - old.water.cargo[4]) * crate::CELL.powi(2);
@@ -1881,6 +1908,7 @@ mod solid_tests {
             bed.origin,
             &mut w.truck,
             &mut bed.trace,
+            None,
         );
         let axis = rotate(w.truck.wheels[1].orientation, [1., 0., 0.]);
         let [a, b] = &bed.debris.particles[..] else {

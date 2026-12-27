@@ -1,4 +1,4 @@
-//! The active set is the union of the vehicle, observer and disturbed sites.
+//! The active set is the union of simulation centres, observers and disturbed sites.
 use crate::archive::Archive;
 use crate::shared::Shared;
 use crate::{
@@ -944,7 +944,10 @@ pub struct Atlas {
     /// Time of this tick in s, for what ages while it rests.
     pub now: f64,
     pub driver: Key,
-    pub observer: Key,
+    /// Extra places with the same support as the primary simulation centre.
+    centres: Vec<Key>,
+    /// Read-only caches, independent of the physical graph.
+    observers: Vec<Key>,
     /// Another place that runs in full, for whatever the player is in.
     pub focus: Option<Key>,
     /// Whether the tide of [`crate::Geology::inlet`] runs.
@@ -998,7 +1001,8 @@ impl Atlas {
             refreshed: 0,
             now: 0.,
             driver: [0; 2],
-            observer: [0; 2],
+            observers: Vec::new(),
+            centres: Vec::new(),
             focus: None,
             replan: true,
             restless: false,
@@ -1195,14 +1199,42 @@ impl Atlas {
             t.awake = 3.;
         }
     }
-    pub fn activate(&mut self, driver: Location, observer: Location) {
-        let a = tile(driver.cell);
-        let b = tile(observer.cell);
-        if self.driver == a && self.observer == b && !self.replan {
+    /// Canonical tile order keeps the plan independent of client order and
+    /// moving within the same tile does not invalidate it.
+    fn replace(keys: &mut Vec<Key>, locations: &[Location]) -> bool {
+        if keys
+            .iter()
+            .copied()
+            .eq(locations.iter().map(|p| tile(p.cell)))
+        {
+            return false;
+        }
+        let mut next: Vec<_> = locations.iter().map(|p| tile(p.cell)).collect();
+        next.sort_unstable();
+        next.dedup();
+        if next == *keys {
+            return false;
+        }
+        *keys = next;
+        true
+    }
+    pub fn set_observers(&mut self, locations: &[Location]) {
+        self.replan |= Self::replace(&mut self.observers, locations);
+    }
+    pub fn set_centres(&mut self, locations: &[Location]) {
+        self.replan |= Self::replace(&mut self.centres, locations);
+    }
+    #[cfg(test)]
+    pub fn activate(&mut self, centre: Location, observer: Location) {
+        self.set_observers(&[observer]);
+        self.activate_around(centre);
+    }
+    pub fn activate_around(&mut self, centre: Location) {
+        let a = tile(centre.cell);
+        if self.driver == a && !self.replan {
             return;
         }
         self.driver = a;
-        self.observer = b;
         self.replan = false;
         while let Some(k) = self.climate.due() {
             let i = self.ensure(k, 0);
@@ -1242,7 +1274,11 @@ impl Atlas {
             .iter()
             .filter(|t| t.forcing_site && t.key != a)
             .map(|t| t.key);
-        for c in std::iter::once(a).chain(self.focus).chain(sources) {
+        for c in std::iter::once(a)
+            .chain(self.focus)
+            .chain(self.centres.iter().copied())
+            .chain(sources)
+        {
             for z in -9i128..=9 {
                 for x in -9i128..=9 {
                     let r = x.abs().max(z.abs());
@@ -1333,7 +1369,7 @@ impl Atlas {
         // its fine residuals. Never change the flux graph or replace its chosen
         // pitch as a side effect of panning. Contact, edits and parcel arrivals
         // promote a prefetched tile to physical support before any solver pass.
-        if b != a {
+        for &b in self.observers.iter().filter(|&&b| b != a) {
             for z in -9i128..=9 {
                 for x in -9i128..=9 {
                     // Cache canonical fine columns. An inactive tile has neither a
@@ -1483,6 +1519,7 @@ impl Atlas {
         for t in &mut self.patches {
             let away = std::iter::once(a)
                 .chain(self.focus)
+                .chain(self.centres.iter().copied())
                 .map(|c| distance(t.key, c))
                 .min()
                 .unwrap_or(0);
@@ -1493,7 +1530,7 @@ impl Atlas {
                 t.news = CellMask::ALL;
             }
             t.far = far;
-            let near = driven || distance(t.key, b) <= 9;
+            let near = driven || self.observers.iter().any(|&b| distance(t.key, b) <= 9);
             // Travel of an incident wave is a physical time integral. A camera
             // crossing cannot restart it while a guard is approaching release.
             t.near = near;
@@ -2094,6 +2131,34 @@ impl Pyramid {
 mod tests {
     use super::*;
     use crate::divide::Scenario;
+
+    #[test]
+    fn several_observers_and_centres_need_no_pickup() {
+        let mut world = crate::Domain::new_empty(|_: [f64; 2]| crate::Column::default());
+        let [a, b] = [-1200, 1200].map(|x| Location::at_cell(x, 300));
+        world.set_observers(&[b, a, a]);
+        let keys = [a, b].map(|at| tile(at.cell));
+        assert_eq!(world.bed.map.observers, keys);
+        let ids = keys.map(|key| world.bed.map.ids[&key]);
+        world.set_observers(&[a, b]);
+        assert_eq!(keys.map(|key| world.bed.map.ids[&key]), ids);
+        for p in [a, b] {
+            assert_eq!(world.active_pitch(p), None);
+        }
+        world.set_centres(&[b, a, b]);
+        world.follow();
+        world.step_empty(1. / 60., Location::ZERO);
+        for p in [a, b, Location::ZERO] {
+            assert_eq!(world.active_pitch(p), Some(CELL));
+        }
+        world.set_observers(&[a, b]);
+        world.set_centres(&[]);
+        for p in [a, b] {
+            assert_eq!(world.active_pitch(p), None);
+        }
+        world.follow();
+        assert!(keys.iter().all(|key| !world.bed.map.ids.contains_key(key)));
+    }
 
     #[test]
     fn flight_reads_the_same_bed_and_water_even_at_seams() {

@@ -556,6 +556,9 @@ impl Sweep {
     }
     /// Whether something can meet the pickup at all.
     fn near(&self, shell: &Shell, start: Vec3, end: Vec3, r: f64, dt: f64) -> bool {
+        if !shell.present() {
+            return false;
+        }
         let broad = 3.5 + r + norm(sub(end, start)) + dt * shell.speed();
         let delta = sub(end, self.centre);
         dot(delta, delta) <= broad * broad

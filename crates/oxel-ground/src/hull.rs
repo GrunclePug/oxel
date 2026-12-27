@@ -268,6 +268,14 @@ pub struct Shell {
     m0: [Vec3; 3],
 }
 impl Shell {
+    /// Disable panel tests for a world with only guest bodies.
+    pub(crate) fn omit(&mut self) {
+        self.valid = false;
+        self.before = None;
+    }
+    pub(crate) fn present(&self) -> bool {
+        self.valid
+    }
     pub(crate) fn speed(&self) -> f64 {
         norm(self.velocity)
     }
@@ -1351,8 +1359,14 @@ mod tests {
         let before = w.inventory();
         for _ in 0..90 {
             let b = &mut w.bed;
-            b.debris
-                .step(&mut b.map, 1. / 60., b.origin, &mut w.truck, &mut b.trace);
+            b.debris.step(
+                &mut b.map,
+                1. / 60.,
+                b.origin,
+                &mut w.truck,
+                &mut b.trace,
+                None,
+            );
         }
         let after = w.inventory();
         assert_eq!(w.diagnostics().spray_hits, 1);

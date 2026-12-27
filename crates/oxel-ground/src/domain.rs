@@ -75,7 +75,6 @@ pub struct Domain {
     pub(crate) bed: Coupling,
     pub(crate) truck: Vehicle,
     pub(crate) tick: Tick,
-    observer: Option<Location>,
     pub(crate) forcing: Forcing,
     tide: bool,
     /// The sky, once somebody put one over it.
@@ -222,15 +221,16 @@ impl Domain {
         let mut map = Atlas::new(site);
         map.split = split;
         map.imprints.guest = !pickup;
-        map.activate(p, p);
+        map.activate_around(p);
         let origin = chart(p);
         let bed = Coupling::new(map, origin);
         let [x, _, z] = p.relative_to(origin);
-        let mut truck = Vehicle::spawn(x, z, 0., &bed);
-        // Nothing that flies ever reaches an absent pickup.
-        if !pickup {
-            truck.translate([0., 1e7, 0.]);
-        }
+        let truck = if pickup {
+            Vehicle::spawn(x, z, 0., &bed)
+        } else {
+            // The graph retains a slot for the optional pickup.
+            Vehicle::default()
+        };
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let mut world = Self {
@@ -238,7 +238,6 @@ impl Domain {
             bed,
             truck,
             tick,
-            observer: None,
             forcing: Forcing {
                 air_temp_c: air,
                 heat_transfer_wm2k: 10.,
@@ -345,12 +344,25 @@ impl Domain {
             self.show_air();
         }
     }
-    pub fn set_observer(&mut self, target: Location) {
-        self.observer = Some(target);
+    /// Replace all camera caches. These places can be inspected without
+    /// changing the resolution or extent of the physical simulation.
+    pub fn set_observers(&mut self, targets: &[Location]) {
+        self.bed.map.set_observers(targets);
         self.activate();
     }
+    /// Retain a single camera cache.
+    pub fn set_observer(&mut self, target: Location) {
+        self.set_observers(&[target]);
+    }
+    /// Drop all additional camera caches.
     pub fn follow(&mut self) {
-        self.observer = None;
+        self.set_observers(&[]);
+    }
+    /// Replace the additional places to simulate in full, e.g. the positions
+    /// of other players. They persist across ticks until replaced, including
+    /// in worlds without a pickup. An empty slice removes all of them.
+    pub fn set_centres(&mut self, centres: &[Location]) {
+        self.bed.map.set_centres(centres);
         self.activate();
     }
     /// What holds until the next change, for the time between two ticks.
@@ -360,7 +372,6 @@ impl Domain {
             controls: Default::default(),
             centre: (!self.pickup).then_some(self.centre),
             focus: self.focus,
-            observer: self.observer,
             forcing: self.forcing,
             tide: self.tide,
         }
@@ -435,7 +446,7 @@ impl Domain {
         self.placements += 1;
         self.bed.leave_water();
         self.bed.origin = chart(at);
-        self.bed.map.activate(at, self.observer.unwrap_or(at));
+        self.bed.map.activate_around(at);
         let [x, _, z] = at.relative_to(self.bed.origin);
         self.truck.relocate(x, z, yaw, &self.bed);
         self.show_pickup();

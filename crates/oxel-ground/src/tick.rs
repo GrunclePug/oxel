@@ -164,7 +164,6 @@ pub(crate) struct Orders {
     pub centre: Option<Location>,
     /// Another place where it is, for whatever the player is in.
     pub focus: Option<Location>,
-    pub observer: Option<Location>,
     pub forcing: Forcing,
     pub tide: bool,
 }
@@ -179,8 +178,7 @@ impl Orders {
         let focus = self.focus.map(|f| tile(f.cell));
         bed.map.replan |= bed.map.focus != focus;
         bed.map.focus = focus;
-        bed.map
-            .activate(p, self.observer.or(self.focus).unwrap_or(p));
+        bed.map.activate_around(p);
     }
 }
 
@@ -210,7 +208,6 @@ impl Tick {
             controls: Controls::default(),
             centre: None,
             focus: None,
-            observer: None,
             forcing: Forcing::default(),
             tide: false,
         };
@@ -329,8 +326,14 @@ impl Tick {
                 b.debris
                     .others
                     .look(&io.read(&solids), &io.read(&bodies), PICKUP, (over.to, dt));
-                b.debris
-                    .step(&mut b.map, dt, b.origin, &mut truck, &mut b.trace);
+                b.debris.step(
+                    &mut b.map,
+                    dt,
+                    b.origin,
+                    &mut truck,
+                    &mut b.trace,
+                    io.read(&orders).centre,
+                );
                 let mut pushes = io.give(&pushes);
                 for (slot, blow) in b.debris.others.blows.drain(..) {
                     pushes.give(slot, 0, blow, over);

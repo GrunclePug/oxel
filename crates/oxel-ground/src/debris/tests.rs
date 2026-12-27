@@ -18,9 +18,16 @@ fn field() -> (Domain, Location) {
     (w, at)
 }
 fn tick(w: &mut Domain) {
+    let centre = (!w.has_pickup()).then_some(w.bed.origin);
     let bed = &mut w.bed;
-    bed.debris
-        .step(&mut bed.map, DT, bed.origin, &mut w.truck, &mut bed.trace);
+    bed.debris.step(
+        &mut bed.map,
+        DT,
+        bed.origin,
+        &mut w.truck,
+        &mut bed.trace,
+        centre,
+    );
 }
 fn tyre(speed: f64) -> TreadRelease {
     TreadRelease {
@@ -1610,4 +1617,23 @@ fn complete_pickup_keeps_the_next_parcels_scatter() {
     assert_eq!(cloud.grains.len(), 1);
     assert_eq!(cloud.meta[0].scatter_mps, 2.);
     assert_eq!(cloud.meta.len(), 1);
+}
+
+#[test]
+fn empty_world_uses_the_ground_for_wind_and_has_no_hull() {
+    let mut w = Domain::new_empty(|_: [f64; 2]| crate::Column::default());
+    w.set_wind(crate::Wind {
+        speed: 10.,
+        towards: 0.5 * PI,
+        ..Default::default()
+    });
+    let at = Location::at_cell(800, -500);
+    let mut g = Grain::new([0., 1., 0.], [0.; 3], [0., 1e-6, 0., 0.]);
+    g.crumble(0.0005, g.mass() / g.volume());
+    w.bed.debris.throw(at, g);
+    w.step_empty(DT, at);
+    assert_eq!(w.bed.debris.focus, at);
+    assert!(w.bed.debris.stood.is_none());
+    let velocity = w.bed.debris.clouds[0].grains[0].velocity;
+    assert!(velocity[0] > 0.01, "{velocity:?}");
 }
