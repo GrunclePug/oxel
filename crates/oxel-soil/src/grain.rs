@@ -36,7 +36,7 @@ impl Default for Ground {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Grain {
     pub position: [f64; 3],
     pub velocity: [f64; 3],

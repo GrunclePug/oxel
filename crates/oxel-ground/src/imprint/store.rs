@@ -32,7 +32,7 @@ const FRESH_S: f64 = 0.5;
 
 /// One point of a print: its height against the smooth surface of the cell in
 /// steps of a quarter millimetre, and how strongly the ground was worked.
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Texel(u16);
 
 impl Texel {
@@ -71,7 +71,7 @@ impl std::fmt::Debug for Texel {
 }
 
 /// The print in one cell, in one material.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct Cell {
     pub held: Held,
     /// Position in the tile, row by row.
@@ -84,6 +84,7 @@ pub(super) struct Cell {
     veiled: u64,
     /// How deep and how high the shape goes, in steps of [`SPAN_M`].
     span: [u8; 2],
+    #[serde(with = "oxel_hydro::flow::snapshot::array")]
     pub texels: [Texel; TEXELS],
     /// It is what a shape left, measured from the cell of 0.14 m.
     pub shape: bool,
@@ -113,8 +114,14 @@ pub(super) const SPAN_M: f32 = 2e-3;
 /// place in `cells`.
 type Slots = [[u16; CELLS]; 2];
 
+fn empty_slots() -> Box<Slots> {
+    Box::new([[0; CELLS]; 2])
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Tile {
     pub cells: Vec<Cell>,
+    #[serde(skip, default = "empty_slots")]
     slots: Box<Slots>,
     /// Cells where the print in the snow shows, not the one in the ground.
     front: [u64; 4],
@@ -135,7 +142,7 @@ impl Tile {
     fn new(time: f64, rained: f64) -> Self {
         Self {
             cells: Vec::new(),
-            slots: Box::new([[0; CELLS]; 2]),
+            slots: empty_slots(),
             front: [0; 4],
             stamp: 0,
             turned: 0,
@@ -290,8 +297,9 @@ impl Tile {
 
 /// Sparse prints, keyed like the atlas: tile `[x, z]` covers cells
 /// 16x..16x+15 by 16z..16z+15.
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Store {
+    #[serde(deserialize_with = "indexed")]
     pub tiles: BTreeMap<Key, Tile>,
     pub removed: BTreeMap<Key, u64>,
     /// Cells in all tiles.
@@ -309,6 +317,21 @@ pub(super) struct Store {
     passed: u64,
     /// Where shapes lay in tiles that went away since the atlas was last told.
     bared: Vec<(Key, CellMask)>,
+}
+
+fn indexed<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<Key, Tile>, D::Error> {
+    use serde::{Deserialize, de::Error};
+    let mut tiles = BTreeMap::<Key, Tile>::deserialize(d)?;
+    for tile in tiles.values_mut() {
+        if tile.cells.len() > 2 * CELLS {
+            return Err(D::Error::custom("too many prints in one tile"));
+        }
+        tile.index();
+        if tile.slots.iter().flatten().filter(|&&s| s != 0).count() != tile.cells.len() {
+            return Err(D::Error::custom("duplicate print in one layer"));
+        }
+    }
+    Ok(tiles)
 }
 
 impl Store {

@@ -40,7 +40,7 @@ pub(crate) fn diameter_pair(d10: f64, ordinate: Option<f64>) -> [(f64, f64); 2] 
     [(fine, weight), (coarse, 1. - weight)]
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Spray {
     pub position: [f64; 3],
     pub velocity: [f64; 3],

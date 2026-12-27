@@ -5,7 +5,7 @@ use std::f64::consts::TAU;
 
 /// The wind of a whole map: a mean at 10 m above open ground, what the ground
 /// does to it below, and its gusts. A weather system may change it every tick.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Wind {
     /// Mean speed 10 m above the ground in m/s. 3 is a usual day on land, 6 a
     /// fresh one, 10 moves sand and snow, 17 is a gale.
@@ -67,7 +67,7 @@ pub struct Breeze {
 /// The wind of a world at this moment. Its gusts are fixed in the air, and the
 /// air has come `drift` from where it was, so a change of the wind changes how
 /// they move on and not where they are.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Flow {
     wind: Wind,
     drift: Location,

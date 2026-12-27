@@ -195,6 +195,7 @@ pub fn risen(air: f64, diameter: f64) -> Froth {
 type Key = (u32, i128, i128);
 type Sheet = Vec<f32>;
 
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Tile {
     sheet: Arc<Sheet>,
     /// Changes with whatever is in it.
@@ -242,7 +243,7 @@ impl Shown {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct Foam {
     tiles: BTreeMap<Key, Tile>,
     /// Seconds since the last beat.
@@ -250,9 +251,11 @@ pub struct Foam {
     beat: u64,
     stamp: u64,
     /// Sheets that nobody uses any more.
+    #[serde(skip)]
     spare: Vec<Arc<Sheet>>,
     /// Room for one disc after the other: the share of each cell around it, and those that
     /// get some by their tile.
+    #[serde(skip)]
     disc: (Vec<f64>, Vec<(Key, usize, f32)>),
 }
 

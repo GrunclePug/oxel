@@ -62,7 +62,7 @@ const SHORE: [f64; 2] = [0.1, 0.6];
 type Key = (u32, i128, i128);
 
 /// One square of a layer.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Square {
     /// The water at the last beat and at the next one, if nobody gives anything.
     now: Arc<Vec<Pair>>,
@@ -76,7 +76,7 @@ struct Square {
     was: u64,
     /// Mean depth where there is water, and depths across it if it has a shore.
     depth: f64,
-    shore: Option<Arc<[f32; NODES * NODES]>>,
+    shore: Option<Arc<[[f32; NODES]; NODES]>>,
     /// Beats until somebody has to look at them again.
     sounded: u32,
 }
@@ -86,10 +86,12 @@ const NODES: usize = 9;
 /// it comes near a shore, about ten.
 const SOUNDED: [u32; 2] = [32, 160];
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 struct Layer {
     squares: BTreeMap<Key, Square>,
-    /// What a time does to each wave, by log depth, time in ns and log gravity.
+    /// What a time does to each wave, by log depth, the exact step and log gravity, so that a
+    /// cold cache after a restart gives the same wave.
+    #[serde(skip)]
     laws: BTreeMap<(i32, u64, i32), Arc<Law>>,
 }
 
@@ -177,7 +179,7 @@ impl Picture {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct Swell {
     layers: [Layer; 2],
     /// Seconds since the last beat, less than none before it, and from there to the next
@@ -187,6 +189,7 @@ pub struct Swell {
     /// Length of the last tick, s.
     tick: f64,
     stamp: u64,
+    #[serde(skip)]
     plans: Option<Plans>,
 }
 #[derive(Clone)]
@@ -775,7 +778,7 @@ impl Layer {
         // Same lower limit [m/s²] as Field::down.
         let pull = (down.max(1e-3).log2() * bins).round() as i32;
         let gravity = (f64::from(pull) / bins).exp2();
-        let time = (dt * 1e9).round() as u64;
+        let time = dt.to_bits();
         // Ticks of many lengths would fill the memory.
         if self.laws.len() > 256 {
             self.laws.clear();
@@ -1003,26 +1006,30 @@ impl Layer {
             .for_each(|((chart, x, z), square)| {
                 if square.sounded == 0 {
                     let from = [*x, *z].map(|v| v * HOP as i128 * wide);
-                    let nodes: [f32; NODES * NODES] = std::array::from_fn(|n| {
-                        depth(corner(
-                            *chart,
-                            [
-                                from[0] + (n % NODES) as i128 * step,
-                                from[1] + (n / NODES) as i128 * step,
-                            ],
-                        )) as f32
+                    let nodes: [[f32; NODES]; NODES] = std::array::from_fn(|z| {
+                        std::array::from_fn(|x| {
+                            depth(corner(
+                                *chart,
+                                [from[0] + x as i128 * step, from[1] + z as i128 * step],
+                            )) as f32
+                        })
                     });
                     let wet = nodes
+                        .as_flattened()
                         .iter()
                         .map(|d| f64::from(*d))
                         .filter(|d| *d > SHORE[0]);
                     let (sum, count) = wet.fold((0., 0.), |(s, n), d| (s + d, n + 1.));
                     square.depth = if count > 0. { sum / count } else { SHORE[0] };
                     square.shore = nodes
+                        .as_flattened()
                         .iter()
                         .any(|d| f64::from(*d) < SHORE[1])
                         .then(|| Arc::new(nodes));
-                    let deep = nodes.iter().all(|d| f64::from(*d) > 2. * SHORE[1]);
+                    let deep = nodes
+                        .as_flattened()
+                        .iter()
+                        .all(|d| f64::from(*d) > 2. * SHORE[1]);
                     // Not all of them at the same beat.
                     let beats = SOUNDED[usize::from(deep)];
                     square.sounded = beats + (x + 3 * z).rem_euclid(8) as u32 * beats / 32;
@@ -1035,7 +1042,7 @@ impl Layer {
                         .map(|v| (v as f32 + 0.5) * (NODES - 1) as f32 / HOP as f32);
                     let (a, b) = (px as usize, pz as usize);
                     let (s, t) = (px - a as f32, pz - b as f32);
-                    let at = |a: usize, b: usize| nodes[b * NODES + a];
+                    let at = |a: usize, b: usize| nodes[b][a];
                     let here = (at(a, b) * (1. - s) + at(a + 1, b) * s) * (1. - t)
                         + (at(a, b + 1) * (1. - s) + at(a + 1, b + 1) * s) * t;
                     // Gone within a second at the shore, and slower before it.

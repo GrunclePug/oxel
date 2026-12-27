@@ -64,7 +64,7 @@ struct Note {
 
 /// What a tyre does to the ground at one moment. On the way to the next one
 /// all of it changes evenly.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 struct Touch {
     patch: Rect,
     /// Seconds of the world.
@@ -139,7 +139,7 @@ impl Touch {
 }
 
 /// One wheel between flushes.
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 struct Track {
     /// Index in the notes of this tick before dropping old ones.
     last: Option<usize>,
@@ -152,7 +152,9 @@ struct Track {
     /// Its tread. A guest's wheel has none and prints smooth.
     pattern: Option<Pattern>,
     /// Room for what it prints in a tick, one way after the other, and how many there are.
+    #[serde(skip)]
     prints: Vec<Painting>,
+    #[serde(skip)]
     count: usize,
 }
 
@@ -240,8 +242,10 @@ type Print = ([f64; 3], [f64; 2]);
 
 /// Everything that is printed into the ground of a world, and how it shows.
 /// The tile `[x, z]` covers cells 16x..16x+15 by 16z..16z+15.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Imprints {
     /// Tells the prints of two worlds apart.
+    #[serde(skip, default = "fresh_owner")]
     owner: u64,
     enabled: bool,
     paused: bool,
@@ -250,11 +254,14 @@ pub struct Imprints {
     revision: u64,
     capacity: usize,
     store: Store,
+    #[serde(skip)]
     notes: Vec<Note>,
     tracks: BTreeMap<usize, Track>,
     /// Which notes of a shape are where, counted from the first one of the tick, and how
     /// many of all notes of the tick are gone.
+    #[serde(skip)]
     noted: Places,
+    #[serde(skip)]
     dropped: usize,
     /// Shapes that touch the ground, and where. All of them are some between two ticks.
     pressed: Vec<Option<Pressed>>,
@@ -263,25 +270,36 @@ pub struct Imprints {
     levels: Levels,
     /// Room for the shapes of a tick, for the shapes around each cell, for what
     /// presses near each tile, and for some heights.
+    #[serde(skip)]
     shapes: Vec<Note>,
+    #[serde(skip)]
     presses: Vec<Press>,
+    #[serde(skip)]
     areas: Places,
+    #[serde(skip)]
     guarded: Places,
+    #[serde(skip)]
     heights: Vec<f64>,
     /// Room for what the box of a hull leaves.
+    #[serde(skip)]
     box_print: Painting,
     #[cfg(test)]
+    #[serde(skip)]
     spent: std::time::Duration,
     #[cfg(test)]
     wheel_reads: usize,
 }
 
+fn fresh_owner() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 impl Default for Imprints {
     fn default() -> Self {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static NEXT: AtomicU64 = AtomicU64::new(1);
         Self {
-            owner: NEXT.fetch_add(1, Ordering::Relaxed),
+            owner: fresh_owner(),
             enabled: true,
             paused: false,
             guest: false,

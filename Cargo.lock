@@ -2830,6 +2830,7 @@ dependencies = [
  "oxel-soil",
  "oxel-systems",
  "oxel-vehicle",
+ "postcard",
  "rayon",
  "rustix 1.1.6",
  "serde",
@@ -3173,6 +3174,7 @@ dependencies = [
  "oxel-systems",
  "rayon",
  "rustfft",
+ "serde",
 ]
 
 [[package]]
@@ -3204,6 +3206,7 @@ dependencies = [
  "oxel-systems",
  "rayon",
  "rustfft",
+ "serde",
 ]
 
 [[package]]

@@ -68,7 +68,7 @@ struct Bearing {
 
 oxel_systems::params! {
     /// How wheels, boots and hulls shape the ground that they press on.
-    #[derive(Clone, Copy, Debug, PartialEq)]
+    #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
     pub struct Marks {
         /// How far out the soil beside a rut swells, in half widths of the tyre or boot.
         /// Small makes steep walls, large a low and broad swell.
@@ -287,7 +287,7 @@ pub struct Coupling {
     /// Of each wheel by its number, and of each part of a hull by the number of the
     /// first wheel of its vehicle and its own.
     pub(crate) memory: Vec<WheelMemory>,
-    hulls: BTreeMap<[usize; 2], WheelMemory>,
+    pub(crate) hulls: BTreeMap<[usize; 2], WheelMemory>,
     /// Whose parts meet the water now, by its first wheel, and how many have.
     pub(crate) party: usize,
     /// During consecutive borrowed vehicles, index their holders once and
@@ -296,7 +296,7 @@ pub struct Coupling {
     slots: std::collections::HashMap<usize, usize>,
     #[cfg(test)]
     pub(crate) searched: usize,
-    hull: usize,
+    pub(crate) hull: usize,
     /// The tile where a guest is while it moves.
     pub(crate) guest: Option<Key>,
     /// Mechanical time elapsed within one finite-volume tick, in seconds.

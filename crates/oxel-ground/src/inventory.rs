@@ -3,7 +3,7 @@
 use crate::{Domain, ground::GroundCell};
 use oxel_soil::BULK_DENSITY;
 
-#[derive(Clone, Copy, Debug, PartialEq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct Inventory {
     /// Signed free, frozen, pore and retained-liquid differences, m³ water.
     pub water_m3: f64,

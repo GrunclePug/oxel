@@ -24,7 +24,19 @@ impl<A: Linear> Blend for A {
 }
 
 /// Names a tile, a body, a rope. Once it has left, its slot fits nothing.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    serde::Serialize,
+    serde::Deserialize,
+)]
 pub struct Slot {
     pub(crate) index: u32,
     pub(crate) born: u32,

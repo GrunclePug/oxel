@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 const AHEAD_S: f64 = 0.5;
 
 /// The part of the weather that warms dry snow.
-#[derive(Clone, Copy, Default, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Air {
     solar: f64,
     carries: f64,
@@ -103,7 +103,7 @@ impl Interval {
 
 /// One entry per *stored* snow patch independent of observer residence.
 /// A change of the weather ends this interval, a change of the tick does not.
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Clock {
     air: Air,
     /// Seconds of all ticks so far.

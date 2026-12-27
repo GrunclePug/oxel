@@ -943,24 +943,31 @@ fn hurries(c: &crate::ground::GroundCell, speed: f64, dx: f64) -> bool {
         || w.depth > 0. && c.env.stress_pa > PRESSES
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct Dynamics {
     #[cfg(test)]
+    #[serde(skip)]
     pub(crate) durations: [std::time::Duration; 5],
+    #[serde(skip)]
     network: Network,
     fluid: Option<Box<fluid::Fluid>>,
     paused: oxel_systems::Time,
+    #[serde(skip)]
     totals: Vec<Totals>,
+    #[serde(skip)]
     soil: soil_flow::Solver,
     bank: bank::Bank,
+    #[serde(skip)]
     snow: snow::Solver,
     seepage: seepage::Seepage,
     /// The weather of the last tick.
     weather: Option<Forcing>,
     #[cfg(test)]
+    #[serde(skip)]
     pub(crate) asks: Asks,
     /// Tiles that the last tick did not have to ask.
     #[cfg(test)]
+    #[serde(skip)]
     pub(crate) spared: std::sync::atomic::AtomicUsize,
 }
 impl Dynamics {

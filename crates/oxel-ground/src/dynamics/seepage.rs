@@ -89,10 +89,11 @@ struct Table {
     moves: bool,
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Seepage {
     clock: f64,
     pass: u64,
+    #[serde(skip)]
     tables: Vec<Table>,
     /// Tiles to ask before the next pass, each at its own share of the way there.
     due: Vec<(f64, Key)>,

@@ -58,7 +58,7 @@ const RUNS_OFF: f64 = 1.;
 
 /// Identity and age of a grain in flight. A new one starts `birth` seconds
 /// into the running tick, while the others were already under way.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct Tag {
     id: u32,
     age: f64,
@@ -67,14 +67,14 @@ struct Tag {
     free: Vacuum,
 }
 /// Launch scatter speed (m/s) and size band (0 lone, 1 coarse, 2 fine) for a cloud parcel.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 struct ParcelMeta {
     scatter_mps: f64,
     band: u8,
 }
 /// Seconds that something has spent on the truck. After a moment it falls through the
 /// next gap, or a ford and every drive in snow would leave more of it there for ever.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 struct Ride(f64);
 impl Ride {
     /// One more step, that touched the truck or did not. True once it runs off.
@@ -101,7 +101,7 @@ impl Leaves {
 }
 /// The path without air since the launch or the last blow. What separates a
 /// body from it is the work of drag.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct Vacuum {
     at: [f64; 3],
     velocity: [f64; 3],
@@ -184,6 +184,7 @@ fn gust(gusts: &[Reach], at: Location) -> [f64; 3] {
         .iter()
         .fold([0.; 3], |sum, jet| add(sum, jet.wind(at)))
 }
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Cloud {
     origin: Location,
     grains: Vec<Grain>,
@@ -193,12 +194,14 @@ struct Cloud {
 /// The part of a population still above the surface its centre has reached.
 /// Its mass is booked. What is left to see keeps falling and is hidden by
 /// the ground or the water, one body after the other.
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Tail {
     seen: Particle,
     left: f64,
 }
 /// A single piece on the ground that has its mass now. It lies there, moves
 /// with the surface and is swallowed bit by bit.
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Laid {
     seen: Particle,
     left: f64,
@@ -213,7 +216,7 @@ oxel_systems::params! {
     /// clouds while preserving full 3D velocity spread. Sustained driving holds
     /// near `steady`, while short blasts may use up to `burst` parcels so a
     /// one-second blast stays dense and below ~8 ms a tick.
-    #[derive(Clone, Copy, Debug, PartialEq)]
+    #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
     pub struct SoilBudget {
         /// Flying soil parcels above which wheel spray coarsens into fewer parcels.
         pub taper: usize = 6_000, "soil taper count" [100.0..=50_000.0, "", 100.0];
@@ -435,7 +438,7 @@ fn merge_grain(dst: &mut Grain, dst_scatter: f64, src: &Grain, src_scatter: f64)
     *dst = out;
     scatter
 }
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct Debris {
     pub budget: SoilBudget,
     pub roost: roost::RoostParams,
@@ -447,7 +450,9 @@ pub struct Debris {
     /// Excess soil queued to lay directly onto the ground at the start of the next tick.
     grounding: Vec<(Location, Grain)>,
     /// Reusable scratch buffers for `Cloud::fly` to avoid per-frame allocations.
+    #[serde(skip)]
     flown: Vec<Flown>,
+    #[serde(skip)]
     sums: Vec<(Reactions, [f64; 3])>,
     /// Last known focus point (vehicle position) for retiring distant tail parcels.
     focus: Location,
@@ -456,6 +461,7 @@ pub struct Debris {
     pub(crate) haze: Haze,
     pub(crate) flow: Flow,
     /// The jets that blow during this tick.
+    #[serde(skip)]
     pub(crate) gusts: Vec<Reach>,
     /// Of each vehicle, by the number of its first wheel.
     wakes: BTreeMap<usize, haze::Wake>,
@@ -464,6 +470,7 @@ pub struct Debris {
     laid: Vec<Laid>,
     /// What the wheels hold between two lumps, by their numbers.
     scoops: Vec<roost::Scoop>,
+    #[serde(skip)]
     reactions: Vec<Reactions>,
     /// Where the body of the truck stood at the end of the last tick, and how.
     stood: Option<(Location, [f64; 4])>,

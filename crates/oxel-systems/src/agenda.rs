@@ -27,7 +27,7 @@ pub struct Border {
     pub both: bool,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Part<K> {
     born: u32,
     /// None once it has left.
@@ -65,7 +65,7 @@ struct Part<K> {
 /// agenda.wake(calm, now);
 /// assert_eq!(agenda.turn(now)[0].over, Span { from: Time(0), to: now });
 /// ```
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Agenda<K> {
     parts: Vec<Part<K>>,
     /// Who is due when. Whoever is due at another time by now is still in it.

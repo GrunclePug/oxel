@@ -109,7 +109,7 @@ impl Default for HazeParams {
 }
 const LAW: HazeParams = HazeParams::FITTED;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(super) struct Puff {
     pub origin: Location,
     pub at: Vec3,
@@ -148,7 +148,7 @@ pub(super) struct Puff {
 
 /// Eddies as large as the truck carry what its wheels raise, and these lift
 /// it in bursts. Both follow the way the wheels have rolled.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Wake {
     rolled: f64,
     /// Speed of the truck in m/s.
@@ -183,7 +183,7 @@ impl Wake {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Haze {
     pub(super) puffs: Vec<Puff>,
     /// Those that still form, with the time at which they began. Nobody has seen
@@ -197,6 +197,7 @@ pub(crate) struct Haze {
     pub vapour_m3: f64,
     /// How far the wind a metre up has moved the air of the world, in m.
     come: Vec3,
+    #[serde(skip)]
     near: Near,
 }
 

@@ -25,7 +25,7 @@ const BEND: f64 = 8. * 5e-4 / (COARSE * COARSE);
 const COARSE: f64 = 8. * crate::CELL;
 
 /// What the water of a tile does.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Pace {
     /// Greatest change of its lean per metre [1/m] in about the last second.
     bend: f64,
@@ -45,7 +45,7 @@ pub(crate) struct Pace {
     pub(crate) stirs: crate::unrest::Stirs,
 }
 /// Water, snow and sediment of a tile, m³.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Holds {
     pub sums: [f64; 3],
     /// Air, snow, water and soil exchange nothing more by themselves, see
@@ -187,16 +187,21 @@ impl Crew for Pool {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Fluid {
+    #[serde(with = "oxel_hydro::flow::snapshot")]
     flow: Flow,
     /// Its steps, from the ticks that it gets.
     ladder: Ladder,
     /// Tiles whose water is in it, with their levels.
+    #[serde(with = "crate::checkpoint::members")]
     members: KeyMap<usize>,
+    #[serde(skip)]
     blocks: Vec<Block>,
     /// Chunks that may not wait for longer than a tick.
     short: Vec<Place>,
     /// Scratch of `settle`.
+    #[serde(skip)]
     runs: Vec<bool>,
     /// How the water pushed on what stands in it in the last tick that it ran there, in
     /// each second. It goes on like that while both rest.
@@ -818,6 +823,40 @@ mod tests {
         for (a, b) in before.into_iter().zip(total(&map)) {
             assert!((a - b).abs() < 1e-14, "{a} to {b}");
         }
+    }
+
+    #[test]
+    fn release_the_short_step_after_contact_on_restart() {
+        let site = Site::new(std::sync::Arc::new(|_: [f64; 2]| crate::Column {
+            water_level: Some(0.1),
+            ..Default::default()
+        }));
+        let mut map = Atlas::new(site);
+        map.ensure([0, 0], 0);
+        map.ensure([0, 1], 0);
+        map.restless = true;
+        let mut network = Network::default();
+        network.build(&mut map);
+        let mut flow = Fluid::new(Time(0));
+        flow.settle(&mut map, &network);
+        flow.enter(&map);
+        map.patches[0].contacted = true;
+        flow.give(&mut map, 1. / 60.);
+        assert!(!flow.short.is_empty());
+        let mut other: Fluid =
+            postcard::from_bytes(&postcard::to_allocvec(&flow).unwrap()).unwrap();
+        assert_eq!(flow.short, other.short);
+        map.patches[0].contacted = false;
+        for f in [&mut flow, &mut other] {
+            f.settle(&mut map, &network);
+            f.enter(&map);
+            f.give(&mut map, 1. / 60.);
+            assert!(f.short.is_empty());
+        }
+        assert_eq!(
+            postcard::to_allocvec(&flow).unwrap(),
+            postcard::to_allocvec(&other).unwrap()
+        );
     }
 
     #[test]

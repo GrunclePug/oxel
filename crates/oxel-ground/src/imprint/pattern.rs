@@ -3,9 +3,14 @@ use super::PITCH_ROWS;
 use oxel_vehicle::Tread;
 
 /// The unrolled ring of one wheel: open groove depth below the lug crest.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Pattern {
+    // If a tyre lifts on the next tick its last relief still prints. As soon as we
+    // see its tread again, rebuild the sector cache from the new allocation.
+    #[serde(skip)]
     source: (usize, u64),
     /// Tread revision of each lug sector when it was last read.
+    #[serde(skip)]
     sectors: Vec<u64>,
     pub around: usize,
     pub across: usize,
@@ -15,9 +20,11 @@ pub(super) struct Pattern {
 }
 
 /// One value for each cell of a tread, and what they come to.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Relief {
     around: usize,
     across: usize,
+    #[serde(skip)]
     pub gap: Vec<f32>,
     /// The same as wide as the texels need it. They are longer than a row, and a picture
     /// goes straight from one to the next: a narrower groove looks like a row of beads.
@@ -25,7 +32,9 @@ pub(super) struct Relief {
     /// Shallowest groove of each lateral column around the whole ring.
     ring: Vec<f32>,
     pub mean: f64,
+    #[serde(skip)]
     sums: Vec<f64>,
+    #[serde(skip)]
     minima: Vec<f32>,
 }
 

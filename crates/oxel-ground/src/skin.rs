@@ -1054,14 +1054,16 @@ impl Medium for Bed<'_> {
 }
 
 /// Who has a skin in the ground: a guest or a body by its slot.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub(crate) enum Who {
     Guest(u64),
     Slot(u64),
 }
 
 /// What is known about a body from the last time.
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 struct Record {
     /// Tick in which it was here last.
     seen: u64,
@@ -1107,8 +1109,9 @@ impl Record {
 }
 
 /// All bodies that the ground meets by their skin.
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Skins {
+    #[serde(skip)]
     work: Work,
     records: BTreeMap<Who, Record>,
 }

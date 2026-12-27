@@ -16,6 +16,7 @@ mod keys;
 pub(crate) mod leaf;
 mod places;
 pub(crate) mod rubble;
+mod snapshot;
 pub(crate) mod weathering;
 pub(crate) use keys::KeyMap;
 use places::Places;
@@ -38,7 +39,7 @@ pub fn local(c: Key) -> usize {
 }
 
 /// Membership in one tile on the physical 16 by 16 lattice.
-#[derive(Clone, Copy, Default, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct CellMask([u64; SIDE * SIDE / 64]);
 /// The L0 cells of a sub-volume runoff front. Only a support mask,
 /// with all liquid inventory in the columns.
@@ -153,6 +154,7 @@ impl CellMask {
 /// The first cell of each row in a word of a mask.
 const COLUMN: u64 = 0x0001_0001_0001_0001;
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Patch {
     pub baseline: crate::Inventory,
     pub key: Key,
@@ -281,7 +283,7 @@ pub struct Patch {
 
 /// Cells that changed since somebody last looked, for each who keeps what follows from
 /// them: the slides the loads, and the banks the heights.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Fresh {
     pub loads: CellMask,
     pub heights: CellMask,
@@ -300,7 +302,7 @@ impl Fresh {
 
 /// When something last changed, and in which fine cells. The first number is the
 /// revision before that. None means a change of unknown extent.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 struct Revision {
     stamp: u64,
     source: Option<(u64, CellMask)>,
@@ -927,6 +929,7 @@ impl Plan {
     }
 }
 pub struct Atlas {
+    pub(crate) parked: crate::parked::Parked,
     climate: climate::Clock,
     pub(crate) dormant: Places<Arc<Archive>>,
     pub stamps: Mutex<Shared<StampIndex>>,
@@ -988,6 +991,7 @@ impl Atlas {
     pub fn new(site: Site) -> Self {
         Self {
             site,
+            parked: Default::default(),
             climate: Default::default(),
             dormant: Default::default(),
             stamps: Default::default(),

@@ -18,9 +18,12 @@ const FILM: f64 = 0.025;
 
 /// Water that came over a border while its cell waited for its own faces, over the
 /// area of the cell. Nothing waits while it is not `open`.
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Came {
     open: bool,
+    #[serde(with = "crate::flow::snapshot::array")]
     volume: [f64; CELLS],
+    #[serde(with = "crate::flow::snapshot::pair")]
     push: Pair,
 }
 
@@ -31,6 +34,7 @@ struct Came {
 /// between two steps would push the way the water runs anyway, and long waves would
 /// grow (Osher and Sanders 1983). So `depth` and `speed` are those of the moment
 /// at which its step began, and what came since then lies beside them.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Chunk {
     pub place: Place,
     pub(super) mine: Cells,
@@ -38,9 +42,11 @@ pub struct Chunk {
     pub(super) rows: Rows,
     came: Option<Box<Came>>,
     /// What drifts in the water, once anything does.
+    #[serde(with = "crate::flow::snapshot::optional")]
     pub(super) cargo: Option<Box<[Cargo; CELLS]>>,
     /// Bodies that stand in the water, once any do: height over the area of a cell
     /// and the level that was read there. The bed includes them.
+    #[serde(with = "crate::flow::snapshot::optional")]
     pub(super) bodies: Option<Box<[Body; CELLS]>>,
     ground: Option<Box<Ground>>,
     /// Once waves have speeds of their own here.
@@ -51,15 +57,20 @@ pub struct Chunk {
     pub(super) moved: Cells,
 }
 /// The ground under wide cells.
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Ground {
     /// For each square of 16 x 16 finest cells.
     relief: Vec<Option<Arc<Relief>>>,
+    #[serde(with = "crate::flow::snapshot::array")]
     bed: [f64; CELLS],
     /// Depth that covers the bumps, see [`Field::bump`].
+    #[serde(with = "crate::flow::snapshot::array")]
     bump: [f64; CELLS],
     /// Depth above which no part of a cell is dry.
+    #[serde(with = "crate::flow::snapshot::array")]
     top: [f64; CELLS],
     /// How much deeper the water is at the lowest place of a cell.
+    #[serde(with = "crate::flow::snapshot::array")]
     sag: [f64; CELLS],
 }
 impl Ground {

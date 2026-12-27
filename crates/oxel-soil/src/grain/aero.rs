@@ -16,7 +16,7 @@ pub struct TreadRelease {
     pub stress_pa: f64,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Packet {
     pub(super) radius: f64,
     pub(super) count: f64,

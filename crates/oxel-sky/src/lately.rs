@@ -10,7 +10,7 @@ use std::sync::Arc;
 const LEAST: f64 = 0.01;
 
 /// What became of a few kinds of land that nobody touched, by some moment.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Tracks {
     /// Snow that fell on soil and on rock: its ice, kg/m2, and how deep it lies, m.
     pub fresh: [[f32; 2]; 2],
@@ -149,7 +149,7 @@ fn part(x: f64, a: f64, b: f64) -> f64 {
 }
 
 /// What the weather changes of a place that anybody can see.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Seen {
     /// Ice in the snow, kg/m2, and how deep it lies, m.
     pub snow: f64,

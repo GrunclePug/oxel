@@ -52,14 +52,14 @@ const SKIN: f64 = 1e-3;
 /// Parts of an edge that may lie before different things.
 const PARTS: usize = 4;
 /// What ends the side beyond one edge of a patch.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct Rim {
     end: f64,
     next: [Next; PARTS],
 }
 
 /// The wet patch of one side of a panel of the truck.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct Wet {
     face: Face,
     /// From its lower to its upper corner along the two axes of the side, m.
@@ -93,7 +93,7 @@ struct Pour {
 }
 
 /// Every side that water has reached.
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Film {
     pub patches: Vec<Wet>,
     /// How fast the body went and turned at the end of the last tick.

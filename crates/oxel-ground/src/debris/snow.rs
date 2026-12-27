@@ -181,6 +181,7 @@ impl Debris {
 }
 
 /// One lump, or many equal ones that share a path.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Flakes {
     origin: Location,
     pub cargo: Cargo,

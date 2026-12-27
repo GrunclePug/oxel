@@ -2,7 +2,7 @@
 use crate::{Domain, Location};
 
 /// What keeps the water of a tile awake.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum Stirs {
     /// Something touched it.
     #[default]

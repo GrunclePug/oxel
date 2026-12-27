@@ -9,6 +9,7 @@ mod atlas;
 mod cargo;
 #[cfg(test)]
 mod census;
+mod checkpoint;
 mod coats;
 mod contact;
 mod coverage;

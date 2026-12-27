@@ -41,6 +41,12 @@ struct Target {
     foot: f64,
 }
 
+impl Default for Target {
+    fn default() -> Self {
+        Self::CLEAR
+    }
+}
+
 impl Target {
     const CLEAR: Self = Self {
         patch: LAND_NONE,
@@ -115,7 +121,7 @@ impl Target {
 
 /// Water that comes down. Its lowest drops have touched the ground, and the highest
 /// are still on their way.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(super) struct Fall {
     origin: Location,
     /// What is not down yet.
@@ -285,7 +291,7 @@ impl Footprint {
 
 /// The two nodes have equal initial volume, diameter, emission period and
 /// composition. Only the flight state differs after striking a surface.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct Path {
     position: Vec3,
     velocity: Vec3,
@@ -316,7 +322,7 @@ impl Path {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(super) struct DropItem {
     origin: Location,
     pub(super) spray: Spray,
@@ -328,10 +334,12 @@ pub(super) struct DropItem {
     /// Its place in the splash, until a blow takes it out of there.
     seam: Seam,
     /// How well it hung together at the start of the tick.
+    #[serde(skip)]
     held: f64,
     /// The air that its drops take along, while they are dense.
     wake: Option<Wake>,
     /// Set in the tick in which the sheet has torn.
+    #[serde(skip)]
     torn: bool,
     birth: f64,
     id: u32,
@@ -347,8 +355,11 @@ pub(super) struct DropItem {
     /// Second half of the drops, once the first has landed.
     upper: bool,
     arc_deviation: Vec3,
+    /// Patch indices only last from advance to landing in one tick.
+    #[serde(skip)]
     targets: [Target; 2],
     /// Where each node was at the start of the tick.
+    #[serde(skip)]
     was: [Vec3; 2],
     rides: [Ride; 2],
     /// Path of each node without air. Both share the first while they fly as

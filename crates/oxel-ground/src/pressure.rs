@@ -9,7 +9,7 @@ use oxel_systems::{ground::Reaction, math::cross};
 
 /// What the bodies of a system of its own displace in one cell, in m over the
 /// whole cell, and the level in m of the water that they displace.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Afloat {
     pub cell: Key,
     pub depth: f64,
@@ -18,7 +18,7 @@ pub struct Afloat {
 
 /// The water under bodies that take their turn after the pickup. The pickup
 /// starts every pass of its own with a clean slate, and these stay on it.
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Floats {
     /// In the order of their cells.
     cells: Vec<Afloat>,
@@ -125,7 +125,7 @@ impl Floats {
 }
 /// Who drives through the water, by the number of the first wheel, and where. What a cell
 /// holds back belongs to the nearest of them, for no two of them can be in one place.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Holder {
     pub first: usize,
     pub at: Location,
@@ -236,7 +236,7 @@ fn footprint(map: &Atlas, centre: Location, first: usize) -> Load {
 
 /// Sum of the pressure reactions already paid, about the *initial* local
 /// chart origin of this tick. This avoids forming absolute float positions.
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Prediction(Reaction);
 impl Prediction {
     /// The push of the water on a vehicle for `dt` seconds. That on the pickup, whose

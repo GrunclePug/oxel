@@ -29,7 +29,7 @@ const MOST_MOVING: usize = 256;
 const STANDS: f64 = 0.5;
 
 /// How finely a world splits its cells: how often it halves them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Split(pub u32);
 
 impl Split {
@@ -948,16 +948,19 @@ fn fill(room: &mut [f64], sorted: &mut Vec<f64>, mean: f64) {
 /// What the finer cells of a leaf at rest show beyond the cells above: rock
 /// that was cut, depth and packing of the soil, depth and density of the snow.
 /// Everything else follows from the cells above.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct Relief([Option<Lane>; 5]);
 
 /// Differences in steps of a common size.
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Lane {
     step: f32,
     values: Steps,
 }
+#[derive(serde::Serialize, serde::Deserialize)]
 enum Steps {
-    Small(Box<[i8; N]>),
-    Large(Box<[i16; N]>),
+    Small(#[serde(with = "crate::checkpoint::fixed")] Box<[i8; N]>),
+    Large(#[serde(with = "crate::checkpoint::fixed")] Box<[i16; N]>),
 }
 
 impl Lane {

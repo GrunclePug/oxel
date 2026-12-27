@@ -1,0 +1,128 @@
+//! A server checkpoint describes a tick boundary. The surrounding world supplies
+//! the same authored site, attached systems, and vehicle build on both machines.
+use super::*;
+use crate::checkpoint::{fields, invalid, take};
+use oxel_systems::state;
+use std::io;
+
+const KIND: [u8; 4] = *b"OXGD";
+const VERSION: u16 = 1;
+const SEPARATE: &[&str] = &["ground", "pickup", "faces", "orders"];
+
+fields!(
+    Coupling, origin, marks, trace, debris, shots, murk, foam, swell, pressure, memory, hulls,
+    party, hull, guest, elapsed, wet_near, skins
+);
+
+impl Domain {
+    /// Exact state between ticks, including the graph timeline, active solver
+    /// surfaces, sleeping ground, contacts, airborne matter and reference pickup.
+    /// The caller must checkpoint its own drivers and externally owned laws too.
+    pub fn checkpoint(&self) -> io::Result<Vec<u8>> {
+        self.can_snapshot()?;
+        let graph = self.tick.graph.save_except(SEPARATE).map_err(invalid)?;
+        // The Domain's load-bearing rest state lives in the atlas. Only a
+        // free-standing server rig uses the separate vehicle parking aid.
+        let vehicle = self.pickup.then(|| rig::state::encode(&self.truck, &rig::rigid::Parking::default())).transpose()?;
+        let mut out = postcard::to_extend(
+            &(
+                self.bed.map.site.corners(),
+                self.bed.map.site.is_fine(),
+                self.pickup,
+                (self.forcing, self.air_law),
+                self.tide,
+                &self.laden,
+                self.centre,
+                self.focus,
+                self.placements,
+                self.safe,
+                self.tick.guest_steps,
+                vehicle,
+                graph,
+            ),
+            Vec::new(),
+        )
+        .map_err(invalid)?;
+        out = self.bed.write_fields(out)?;
+        out = self.bed.map.write_fields(out)?;
+        out = postcard::to_extend(&**self.tick.graph.look(&self.tick.dynamics), out)
+            .map_err(invalid)?;
+        state::envelope(KIND, VERSION, &out)
+    }
+
+    fn can_snapshot(&self) -> io::Result<()> {
+        if self.above.is_some() || self.counted.is_some() || self.bed.map.sea.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "checkpoint the external sky or open sea with its owner",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Resume a trusted checkpoint from the same generator and system set.
+    /// The version and digest are checked before anything is decoded.
+    pub fn restore(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.can_snapshot()?;
+        let mut input = state::payload(KIND, VERSION, bytes)?;
+        let site = &self.bed.map.site;
+        let (walls, fine, pickup): (Option<[Location; 2]>, bool, bool) = take(&mut input)?;
+        let ((forcing, air_law), tide, laden, centre, focus, placements, safe, guest_steps) =
+            take(&mut input)?;
+        let (vehicle, graph): (Option<&[u8]>, &[u8]) = take(&mut input)?;
+        if site.corners() != walls
+            || site.is_fine() != fine
+            || self.pickup != pickup
+            || vehicle.is_some() != pickup
+        {
+            return Err(invalid("ground checkpoint belongs to another domain"));
+        }
+        let truck = match vehicle {
+            Some(bytes) => rig::state::decode(bytes)?.0,
+            None => self.truck.clone(),
+        };
+        let mut bed = Coupling::new(Atlas::new(site.clone()), Location::ZERO);
+        bed.read_fields(&mut input)?;
+        bed.map.read_fields(&mut input)?;
+        bed.map.reindex()?;
+        bed.map.parked.resume(&truck);
+        bed.map.imprints.guest = !pickup;
+        let dynamics: Dynamics = take(&mut input)?;
+        if !input.is_empty() {
+            return Err(invalid("trailing ground checkpoint bytes"));
+        }
+        // Preserve existing public port handles and installed guest systems.
+        let old = self.tick.graph.save_except(SEPARATE).map_err(invalid)?;
+        let water = self.bed.map.water.detail != WaterDetail::Off;
+        let previous = std::mem::take(&mut **self.tick.graph.edit(&self.tick.dynamics));
+        self.tick.flow(bed.map.water.detail != WaterDetail::Off);
+        let previous_air = std::mem::replace(
+            &mut *self.tick.graph.edit(&self.tick.ports.air),
+            Self::air_field(air_law),
+        );
+        if let Err(error) = self.tick.graph.load_except(graph, SEPARATE) {
+            self.tick.flow(water);
+            *self.tick.graph.edit(&self.tick.ports.air) = previous_air;
+            **self.tick.graph.edit(&self.tick.dynamics) = previous;
+            self.tick
+                .graph
+                .load_except(&old, SEPARATE)
+                .map_err(invalid)?;
+            return Err(invalid(error));
+        }
+        **self.tick.graph.edit(&self.tick.dynamics) = dynamics;
+        self.tick.guest_steps = guest_steps;
+        self.id = Self::next_id();
+        self.bed = bed;
+        self.truck = truck;
+        self.forcing = forcing;
+        self.tide = tide;
+        self.laden = laden;
+        self.centre = centre;
+        self.focus = focus;
+        self.placements = placements;
+        self.safe = safe;
+        self.air_law = air_law;
+        Ok(())
+    }
+}

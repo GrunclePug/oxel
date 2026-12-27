@@ -6,7 +6,7 @@ use std::sync::Arc;
 /// for the writer, so whoever else holds it never sees the change. Without a
 /// second holder a write costs one uncontended atomic operation: take the
 /// reference once in front of a loop over cells.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Shared<T>(Arc<T>);
 
 impl<T> Clone for Shared<T> {

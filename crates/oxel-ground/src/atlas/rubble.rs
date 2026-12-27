@@ -17,11 +17,15 @@ use oxel_soil::{LODGED_M, fade};
 ///
 /// The third row is how a column stood when it was last let go for being too steep. If it
 /// still stands like that, then its neighbours hold it.
-#[derive(Clone, Debug)]
-pub struct Rubble(Vec<f64>, Vec<f64>, Vec<Stand>);
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct Rubble(
+    pub(super) Vec<f64>,
+    pub(super) Vec<f64>,
+    pub(super) Vec<Stand>,
+);
 /// How steeply a column stands, how steep its soil can lie, how deep that is, and how much
 /// of it came loose, m.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Stand {
     pub steep: f32,
     pub rest: f32,
@@ -30,6 +34,9 @@ pub struct Stand {
 }
 
 impl Rubble {
+    pub(super) fn fits(&self, count: usize) -> bool {
+        self.0.len() == count && self.1.len() == count && self.2.len() == count
+    }
     pub fn new(cells: usize) -> Self {
         Self(
             vec![0.; cells],

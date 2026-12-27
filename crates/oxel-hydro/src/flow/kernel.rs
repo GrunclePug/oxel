@@ -600,14 +600,21 @@ pub struct Gain<'a> {
 }
 
 /// The water of a chunk, one row of cells after the other, and what it runs over.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Rows {
     /// Where its water sees it, see [`Field::bump`].
+    #[serde(with = "crate::flow::snapshot::array")]
     pub bed: [f64; CELLS],
+    #[serde(with = "crate::flow::snapshot::array")]
     pub depth: [f64; CELLS],
+    #[serde(with = "crate::flow::snapshot::pair")]
     pub speed: Pair,
     /// What pushed it in its last own step, m/s².
+    #[serde(with = "crate::flow::snapshot::pair")]
     pub pull: Pair,
+    #[serde(with = "crate::flow::snapshot::array")]
     pub rough: [f64; CELLS],
+    #[serde(with = "crate::flow::snapshot::array")]
     pub dunes: [f64; CELLS],
 }
 impl Default for Rows {

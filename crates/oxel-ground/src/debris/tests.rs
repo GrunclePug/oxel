@@ -47,6 +47,82 @@ fn mud(position: [f64; 3], velocity: [f64; 3]) -> Grain {
     g.moisture = 0.8;
     g
 }
+
+#[test]
+fn restart_in_flight_keeps_the_picture_and_the_next_throws() {
+    let (mut live, at) = field();
+    let (mut back, _) = field();
+    let spray = Spray {
+        position: [0., 3., 0.],
+        velocity: [-0., 1., 3.],
+        volume: 1e-4,
+        diameter: 0.003,
+        spray_velocity_spread: [0., 1.5, 0.],
+        ..Default::default()
+    };
+    live.bed.debris.splash(at, spray);
+    live.bed
+        .debris
+        .tear(at, mud([0., 2., 0.], [0., 4., 2.]), tyre(5.), 0.02);
+    tick(&mut live);
+    assert!(!live.bed.debris.drops.is_empty() && live.bed.debris.soil_in_flight() > 0);
+    // A fresh clod uses NaN until it has sampled the bed.
+    live.bed.debris.laid.push(Laid::new(Particle {
+        position: at,
+        ..Particle::default()
+    }));
+    let saved = postcard::to_allocvec(&live.bed.debris).unwrap();
+    back.bed.debris = postcard::from_bytes(&saved).unwrap();
+    assert!(back.bed.debris.laid.last().unwrap().bed.is_nan());
+    assert!(!back.particles().is_empty());
+    assert!(saved == postcard::to_allocvec(&back.bed.debris).unwrap());
+    for world in [&mut live, &mut back] {
+        world.bed.debris.splash(at, spray);
+        tick(world);
+    }
+    assert!(
+        postcard::to_allocvec(&live.bed.debris).unwrap()
+            == postcard::to_allocvec(&back.bed.debris).unwrap()
+    );
+}
+
+#[test]
+fn restart_between_wave_beats_keeps_the_shore_and_drifting_foam() {
+    use crate::{
+        foam::Foam,
+        swell::{Gift, Swell, Waves},
+    };
+    let mut sea = (Swell::default(), Foam::default());
+    let gift = Gift {
+        chart: 0,
+        corner: [-1; 2],
+        size: [2; 2],
+        cells: &[[0.1, -0.02]; 4],
+    };
+    sea.0.give(&gift);
+    sea.0.follow(DT, &|_| 0.4);
+    sea.0.give(&gift);
+    sea.1.add(
+        Location::ZERO,
+        Location::ZERO,
+        0.3,
+        crate::foam::risen(0.001, 0.002),
+    );
+    sea.1.follow(DT, &|_| [0.1, 0., 0.4]);
+    assert!(!sea.0.is_empty() && !sea.1.is_empty());
+    let saved = postcard::to_allocvec(&sea).unwrap();
+    let mut back: (Swell, Foam) = postcard::from_bytes(&saved).unwrap();
+    assert!(saved == postcard::to_allocvec(&back).unwrap());
+    // The bed has changed since the last sounding. Both must use the old depths.
+    for (waves, foam) in [&mut sea, &mut back] {
+        for dt in [0.03, 0.027, 0.05] {
+            waves.follow(dt, &|_| 1.5);
+            foam.follow(dt, &|_| [0.1, 0., 1.5]);
+        }
+    }
+    assert!(postcard::to_allocvec(&sea).unwrap() == postcard::to_allocvec(&back).unwrap());
+}
+
 #[test]
 fn a_clod_gives_a_trace_of_rubble_no_more_than_a_walking_pace() {
     // Its momentum goes to the whole column, of which the rubble takes all. A tick

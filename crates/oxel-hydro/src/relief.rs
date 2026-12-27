@@ -9,16 +9,21 @@ const N: usize = SPAN * SPAN;
 
 /// The fine beds under `n` x `n` wide cells. A changed bed of a wide cell shifts
 /// all the fine ones under it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Relief {
     /// Fine cells along a side of a wide one.
     side: usize,
     /// Row by row over the whole square, and sorted within each wide cell.
+    #[serde(with = "crate::flow::snapshot::array")]
     floor: [f64; N],
+    #[serde(with = "crate::flow::snapshot::array")]
     ranked: [f64; N],
+    #[serde(with = "crate::flow::snapshot::array")]
     mean: [f64; N / 4],
     /// Lowest and highest of them.
+    #[serde(with = "crate::flow::snapshot::array")]
     low: [f64; N / 4],
+    #[serde(with = "crate::flow::snapshot::array")]
     high: [f64; N / 4],
 }
 

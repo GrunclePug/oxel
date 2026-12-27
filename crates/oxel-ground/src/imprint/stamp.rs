@@ -35,6 +35,9 @@ const STEP: f64 = 1e-3;
 /// an edge that runs almost along the grid still waves by a millimetre.
 const SEES: f64 = 0.625 * TEXEL;
 
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Heights(#[serde(with = "oxel_hydro::flow::snapshot::array")] [f32; N * N]);
+
 /// How high the cells of 0.14 m stood when prints were last drawn on them, metres, for all
 /// that lie around a shape on the ground.
 ///
@@ -43,11 +46,11 @@ const SEES: f64 = 0.625 * TEXEL;
 /// middles. So a print is measured from the cells that every picture has, and
 /// each shows those where one lies, see [`Atlas::shaped`]. Heel and toes of two boots
 /// share many of them, and each cell has gone down only once for all of them.
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Levels {
     heights: BTreeMap<Key, f64>,
     /// What the steps of a texel left out as prints followed the cells, metres.
-    rest: BTreeMap<Key, [f32; N * N]>,
+    rest: BTreeMap<Key, Heights>,
 }
 impl Levels {
     pub fn clear(&mut self) {
@@ -60,11 +63,12 @@ impl Levels {
     }
 }
 /// Where things are, by tile. With many of them each place asks only those near it.
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Places {
     tiles: BTreeMap<Key, Vec<usize>>,
     /// How many of them were asked.
     #[cfg(test)]
+    #[serde(skip)]
     pub asked: std::sync::atomic::AtomicUsize,
 }
 impl Places {
@@ -105,7 +109,7 @@ impl Places {
 }
 
 /// The cells that something can move, and one more on each side.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Area {
     corner: Key,
     side: [i128; 2],
@@ -164,6 +168,7 @@ fn texels(cell: Key, at: impl Fn(Key) -> f64) -> [f32; N * N] {
 }
 
 /// A shape on the ground, from one tick to the next.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Pressed {
     wheel: Option<usize>,
     pub shape: Underside,
@@ -173,7 +178,7 @@ pub(super) struct Pressed {
     /// How high the ground stood at each texel around it before the shape came near, with
     /// the prints that were there and the rim since, metres above `base`. Beside the hole
     /// it still does.
-    before: BTreeMap<Key, [f32; N * N]>,
+    before: BTreeMap<Key, Heights>,
     base: f64,
     /// Height of the rim that was raised so far, metres.
     rim: f64,
@@ -337,7 +342,7 @@ pub(super) fn settle(
             }
         }
         for k in places.at(cell) {
-            if let Some(before) = all[k].was.before.get_mut(&cell) {
+            if let Some(Heights(before)) = all[k].was.before.get_mut(&cell) {
                 (0..N * N).for_each(|t| before[t] += up[t] + lift[t]);
             }
         }
@@ -348,7 +353,7 @@ pub(super) fn settle(
         let (old, [height, mark]) = store
             .below(cell, &ground)
             .map_or(([Texel::default(); N * N], [1.; 2]), |(t, s)| (*t, s));
-        let rest = levels.rest.entry(cell).or_insert([0.; N * N]);
+        let Heights(rest) = levels.rest.entry(cell).or_insert(Heights([0.; N * N]));
         let new: [Texel; N * N] = std::array::from_fn(|t| {
             let up = old[t].height() * height + lift[t] + rest[t];
             let new = Texel::new(up, old[t].mark() * mark);
@@ -512,7 +517,7 @@ pub(super) fn draw(
             }
             let top = f64::from(shown[t] + top);
             let was = match known {
-                Some(row) => row[t],
+                Some(Heights(row)) => row[t],
                 None => {
                     let value = (top - lift) as f32;
                     d.first.as_mut().expect("a new cell")[t] = value;
@@ -541,7 +546,7 @@ pub(super) fn draw(
     });
     for d in &mut drafts {
         if let Some(first) = d.first.take() {
-            before.insert(d.cell, *first);
+            before.insert(d.cell, Heights(*first));
         }
         deepest = deepest.max(d.deepest);
         for h in d.height {
@@ -576,7 +581,7 @@ pub(super) fn draw(
     rim += more;
     for mut d in drafts {
         if more > 0. {
-            let before = before
+            let Heights(before) = before
                 .get_mut(&d.cell)
                 .expect("the cell was under the shape");
             for ((base, high), share) in before.iter_mut().zip(&mut d.height).zip(d.outside) {

@@ -11,7 +11,7 @@ use oxel_vehicle::Cargo;
 
 oxel_systems::params! {
     /// How spinning and rolling wheels throw stones, clods and dust.
-    #[derive(Clone, Copy, Debug, PartialEq)]
+    #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
     pub struct RoostParams {
         /// Sweeping slower than this only smears the ground, m/s.
         pub drag_only_mps: f64 = 0.5, "min fling slip" [0.05..=5.0, "m/s", 0.05];
@@ -111,7 +111,7 @@ const LUMP_S: f64 = 1. / 60.;
 pub(super) const TRACE: f64 = 1e-7;
 
 /// Stones that a wheel flings, by loose volume in m³.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 struct Stones {
     /// What it would have flung by now if stones came as a powder.
     owed: f64,
@@ -144,7 +144,7 @@ impl Stones {
 }
 
 /// What the lugs of one wheel hold until the next lump is full.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 struct Load {
     /// Loose volumes in m³ and the first moment of their moisture.
     soil: [f64; 4],
@@ -155,7 +155,7 @@ struct Load {
     cut: f64,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Scoop {
     load: Load,
     /// Seconds since the last lump left, and how much of the next one is there.

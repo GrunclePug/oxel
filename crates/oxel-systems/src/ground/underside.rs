@@ -4,15 +4,15 @@ use std::sync::Arc;
 /// The lower side of a shape: how high each of its points lies above the plane
 /// through the contact point, across the normal of the contact. A sole, the side
 /// of a crate and a keel all press with one. It is cheap to clone.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Underside(Form);
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 enum Form {
     Block { half: [f64; 2] },
     Grid(Arc<Grid>),
 }
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Grid {
     /// The first point, metres ahead and aside.
     first: [f64; 2],
@@ -23,7 +23,7 @@ struct Grid {
 }
 
 /// One point below or beside a shape, in metres.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Under {
     /// Distance to the outline, below zero inside.
     pub away: f32,

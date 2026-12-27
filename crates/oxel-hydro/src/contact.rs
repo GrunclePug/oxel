@@ -50,7 +50,7 @@ fn friction(q: &Immersion) -> f64 {
 }
 
 /// Memory remains in world X,Z under a change of tile.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct WheelMemory {
     pub momentum_ns: [f64; 2],
     /// Advances only on actual discharge, independent of the camera

@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 oxel_systems::params! {
     /// Thresholds for letting a standing vehicle sleep and waking it up.
-    #[derive(Clone, Copy, Debug, PartialEq)]
+    #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
     pub struct RestLimits {
         /// Seconds of stillness before sleeping.
         pub window_s: f64 = 0.28, "sleep window" [0.05..=2.0, "s", 0.01];
@@ -83,7 +83,7 @@ fn reach(truck: &Vehicle, margin: f64) -> f64 {
 }
 
 /// Where all of its parts are.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Pose {
     origin: Location,
     position: [f64; 3],
@@ -192,9 +192,11 @@ fn held_by_brakes(ext: [f64; 6], mass: f64, reach: f64, limits: &RestLimits) -> 
     horiz < cap && ext[1].abs() < 2. * cap && torque < cap * reach
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Watch {
     /// Any change makes it move again.
     controls: Controls,
+    #[serde(skip, default = "default_build")]
     build: Arc<Build>,
     pose: Pose,
     /// Seconds since, ground and water impulses in N s,
@@ -213,6 +215,7 @@ struct Watch {
     has_ext: bool,
     parked: Option<Rest>,
 }
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Rest {
     /// The last tick that it took part in, by the world's count.
     tick: u64,
@@ -243,7 +246,7 @@ fn bear(bed: &mut Coupling, load: [f64; 6]) {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Parked {
     pub(crate) limits: RestLimits,
     watch: Option<Watch>,
@@ -256,7 +259,20 @@ pub(crate) struct Parked {
     /// Kept across wake cycles so sleeping never allocates.
     cells: Vec<(Key, [f64; 3])>,
 }
+fn default_build() -> Arc<Build> {
+    Vehicle::default().build
+}
+
 impl Parked {
+    pub(crate) fn resume(&mut self, truck: &Vehicle) {
+        for watch in self
+            .watch
+            .iter_mut()
+            .chain(self.patient.iter_mut().map(|p| &mut p.0))
+        {
+            watch.build = truck.build.clone();
+        }
+    }
     /// Whether it can stay as it is in this tick. The ground then bears it, and has let go
     /// of the water that it held back before, or the vehicle holds it back anew.
     pub fn stays(

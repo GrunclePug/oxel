@@ -35,7 +35,6 @@ use crate::{
     atlas::tile,
     contact::Coupling,
     dynamics::{Dynamics, Environment},
-    parked::Parked,
     recenter,
 };
 use oxel_hydro::Forcing;
@@ -143,8 +142,8 @@ impl Land {
     }
 }
 impl Keep for Land {
-    fn keep(&mut self, _: &mut Tape) {
-        panic!("the ground of a Domain cannot be saved yet")
+    fn keep(&mut self, tape: &mut Tape) {
+        tape.refuse("save the enclosing ground with Domain::checkpoint")
     }
 }
 
@@ -159,12 +158,12 @@ pub(crate) const MEET: i32 = GUESTS + 1;
 /// The slot of the reference pickup.
 pub(crate) const PICKUP: Slot = Slot::fixed(0);
 
-/// State that a save does not hold yet.
+/// Ports whose real state the enclosing Domain saves separately.
 #[derive(Clone, PartialEq)]
 pub(crate) struct Held<T>(pub T);
 impl<T: Send + Sync + 'static> Keep for Held<T> {
-    fn keep(&mut self, _: &mut Tape) {
-        panic!("the pickup of a Domain cannot be saved yet")
+    fn keep(&mut self, tape: &mut Tape) {
+        tape.refuse("save the enclosing ground with Domain::checkpoint")
     }
 }
 impl<T> Deref for Held<T> {
@@ -296,7 +295,6 @@ impl Tick {
                     w.takes(&ports.pushes),
                     w.reads(&ports.air),
                 );
-                let mut parked = Parked::default();
                 Box::new(move |io, over| {
                     let (orders, mut land, mut truck) =
                         (io.read(&orders), io.write(&ground), io.write(&truck));
@@ -309,6 +307,7 @@ impl Tick {
                     }
                     let (bed, dt, controls) = (&mut land.0, orders.dt, orders.controls);
                     bed.elapsed = 0.;
+                    let mut parked = std::mem::take(&mut bed.map.parked);
                     if !parked.stays(bed, &mut truck, controls, dt) {
                         let at = truck.position;
                         let above = (at[1] - bed.sample(at[0], at[2]).height).max(0.);
@@ -318,6 +317,7 @@ impl Tick {
                         truck.step(dt, controls, bed);
                         parked.watch(bed, &mut truck, controls, dt);
                     }
+                    bed.map.parked = parked;
                     *io.write(&waded) = truck.position;
                     Next::Again
                 })

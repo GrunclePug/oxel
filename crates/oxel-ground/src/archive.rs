@@ -380,7 +380,7 @@ fn alike(a: &[GroundCell], b: &[GroundCell]) -> bool {
 }
 
 /// What most of the snow in a tile has in common.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 struct Snowpack {
     /// Time in s up to which it has aged.
     now: f64,
@@ -607,7 +607,7 @@ fn read(bytes: &[u8], at: usize, k: usize, width: usize) -> u32 {
     (u64::from_le_bytes(word) >> (bit % 8) & ((1 << width) - 1)) as u32
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Archive {
     /// Lanes with steps, and which of them go below the generated ground.
     /// Labels follow after the stocks.

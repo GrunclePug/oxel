@@ -83,7 +83,7 @@ impl TruckPose {
 }
 
 /// What rain does to the top of all land.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Damp {
     /// Water in the top centimetre under weather that somebody makes by hand, 0 to 1.
     /// Under a sky its stations count that.
@@ -122,7 +122,7 @@ impl Damp {
 }
 
 /// Snow on whatever is open to the sky at the pickup.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Laden {
     snow: Seen,
     /// What the stations said when it was last seen, and by which clock.

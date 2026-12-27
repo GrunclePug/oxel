@@ -47,7 +47,7 @@ const UNDER: f64 = 5.;
 static START: LazyLock<Reading> = LazyLock::new(Reading::start);
 
 /// How a cell lies, and how it was before the weather came.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Lie {
     rise: [f32; 2],
     height: f32,
@@ -253,7 +253,7 @@ fn lay(c: &mut GroundCell, now: &Cover, clock: f64) {
 }
 
 /// The weather that archived ground had when it was put away.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Kept {
     reading: Reading,
     lie: Lie,
@@ -269,7 +269,7 @@ impl Kept {
 }
 
 /// Until when a tile knows the weather.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 enum Until {
     Start,
     /// And at which second of the world.
@@ -277,7 +277,7 @@ enum Until {
     /// Cells that came out of an archive, and the others as authored.
     Kept(Box<Reading>, CellMask),
 }
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Since {
     lies: Arc<[Lie]>,
     mean: Lie,
@@ -452,7 +452,7 @@ impl Known<'_> {
 }
 
 /// The weather over the whole map.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Weathering {
     /// What land takes in when it is its turn.
     now: Readings,
@@ -835,12 +835,12 @@ fn matters(a: &Reading, b: &Reading) -> bool {
 }
 
 /// Land that only the weather changed is drawn again block by block.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Paint {
     now: Coat,
     before: Coat,
 }
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
 struct Coat {
     /// Revision with which it began, 0 for bare land.
     begun: u64,

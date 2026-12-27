@@ -131,7 +131,7 @@ pub(crate) fn same(a: u32, b: u32) -> u32 {
 }
 
 /// An impulse on a body, about its centre of mass.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Push {
     pub axes: u32,
     pub six: Six,

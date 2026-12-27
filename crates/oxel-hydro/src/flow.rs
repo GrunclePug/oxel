@@ -11,6 +11,7 @@
 mod chunk;
 mod kernel;
 mod lift;
+pub mod snapshot;
 #[cfg(test)]
 mod speed;
 mod ties;
@@ -41,7 +42,19 @@ const DRAIN: f64 = 0.9;
 const FASTEST: f64 = 15.;
 
 /// Where a chunk is.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    Hash,
+    PartialOrd,
+    Ord,
+    serde::Serialize,
+    serde::Deserialize,
+)]
 pub struct Place {
     /// Its cells are 2^level times as wide as the finest ones.
     pub level: u8,
@@ -50,7 +63,7 @@ pub struct Place {
 }
 
 /// Cells of a chunk, one bit each, in rows along X.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Cells(pub [u16; SIDE]);
 impl Cells {
     pub const ALL: Self = Self([u16::MAX; SIDE]);
@@ -71,7 +84,7 @@ impl Cells {
 /// was read there.
 pub type Body = (f64, Option<f64>);
 /// Push of the water on what stands in it, over one face in one step.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Press {
     /// The cell behind the face, counted in cells of the finer side.
     pub level: u8,
@@ -190,7 +203,7 @@ struct Lists {
     works: usize,
 }
 /// What the water did, to see what it costs.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Done {
     /// Cells solved, once for each step.
     pub cells: u64,

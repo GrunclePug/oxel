@@ -15,7 +15,7 @@ pub(crate) const PARTS: i64 = 1 << RUNGS;
 /// A law says up to which step it holds, and takes the longest one of the
 /// ladder below that, however long the tick is: [`Step::within`]. What belongs
 /// to the tick itself is on a rung of its own: [`Step::new`].
-#[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize)]
 pub struct Step {
     most: f64,
     rung: Option<i8>,
@@ -50,7 +50,7 @@ impl Keep for Step {
 }
 
 /// The tick of a graph and the moment from which its steps count.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Ladder {
     part: i64,
     from: i64,

@@ -817,7 +817,7 @@ pub fn compress(src: &[GroundCell], n: usize) -> Vec<GroundCell> {
         .collect()
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Residual {
     pub pixels: Shared<Vec<GroundCell>>,
     pub mean: Shared<Vec<GroundCell>>,

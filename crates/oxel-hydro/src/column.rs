@@ -92,7 +92,7 @@ pub(crate) fn dunes(depth: f64, speed: f64) -> f64 {
 /// table 3. We found no measurement of water on snow alone.
 const ICE_ROUGH: f64 = 1.3e-2;
 
-#[derive(Default, Debug, Clone, Copy, PartialEq)]
+#[derive(Default, Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Forcing {
     pub air_temp_c: f64,
     pub rain_mps: f64,

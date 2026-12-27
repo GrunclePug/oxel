@@ -6,7 +6,7 @@ use oxel_systems::math::*;
 use oxel_vehicle::rigid::HULL_BOXES;
 
 /// One side of a panel.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Face {
     pub panel: u8,
     pub axis: u8,
@@ -14,7 +14,7 @@ pub(crate) struct Face {
     pub up: bool,
 }
 /// What water finds at an edge.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) enum Next {
     Open,
     /// A side that goes on as this one does.

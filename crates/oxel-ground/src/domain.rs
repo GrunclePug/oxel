@@ -1,5 +1,6 @@
 //! The live simulation. Body addresses are independent of both the render
 //! mesh and the moving rigid frame. Only the rig integrates in a local chart.
+mod snapshot;
 use crate::{
     Brush, Controls, Diagnostics, Geology, GroundCell, Location, Material, Particle, TerrainSample,
     TruckPose, TyreKind, WheelPose,
@@ -30,7 +31,7 @@ pub enum Cells {
 
 oxel_systems::params! {
     /// What moves the surface water of a world.
-    #[derive(Debug)]
+    #[derive(Debug, serde::Serialize, serde::Deserialize)]
     pub enum WaterDetail {
         /// Keep the water in its columns at rest. No flow, pressure or sea boundary.
         Off = "off",
@@ -43,7 +44,7 @@ oxel_systems::params! {
 
 oxel_systems::params! {
     /// Surface flow and the smallest currents worth following.
-    #[derive(Clone, Copy, Debug, PartialEq)]
+    #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
     pub struct WaterSettings {
         /// Surface flow, with optional dispersion at open sea boundaries.
         pub detail: WaterDetail = WaterDetail::Surf, "detail";
@@ -78,6 +79,8 @@ pub struct Domain {
     pub(crate) truck: Vehicle,
     pub(crate) tick: Tick,
     pub(crate) forcing: Forcing,
+    /// The initial values captured by the current air law, before gusts drift.
+    air_law: (crate::wind::Flow, f64, i64),
     tide: bool,
     /// The sky, once somebody put one over it.
     pub(crate) above: Option<crate::heaven::Overhead>,
@@ -214,6 +217,11 @@ impl Domain {
     fn build(site: Site, pickup: bool) -> Self {
         Self::build_split(site, pickup, Split::usual())
     }
+    pub(crate) fn next_id() -> u64 {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    }
     fn build_split(site: Site, pickup: bool, split: Split) -> Self {
         let p = site.spawn();
         let air = site.temperature();
@@ -235,13 +243,12 @@ impl Domain {
             // The graph retains a slot for the optional pickup.
             Vehicle::default()
         };
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static NEXT: AtomicU64 = AtomicU64::new(1);
         let mut world = Self {
-            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            id: Self::next_id(),
             bed,
             truck,
             tick,
+            air_law: Default::default(),
             forcing: Forcing {
                 air_temp_c: air,
                 heat_transfer_wm2k: 10.,
@@ -400,14 +407,18 @@ impl Domain {
         if self.above.is_some() {
             return;
         }
-        let (flow, air_c, since) = (
+        self.air_law = (
             self.bed.debris.flow,
             self.forcing.air_temp_c,
-            self.tick.graph.now(),
+            self.tick.graph.now().0,
         );
+        *self.tick.graph.edit(&self.tick.ports.air) = Self::air_field(self.air_law);
+    }
+
+    fn air_field((flow, air_c, since): (crate::wind::Flow, f64, i64)) -> Field<Air> {
         let law = move |at: Location, above: f64, t: Time| {
             let mut flow = flow;
-            flow.pass(Time(t.0 - since.0).seconds());
+            flow.pass(Time(t.0 - since).seconds());
             let kelvin = 273.15 + air_c;
             // As much of it as rests on this height, all equally warm.
             let still = Air::earth(1., kelvin, 0.);
@@ -418,7 +429,7 @@ impl Domain {
                 ..still
             }
         };
-        *self.tick.graph.edit(&self.tick.ports.air) = Field::new(law);
+        Field::new(law)
     }
     /// Sets the pickup on its wheels, out of the water if it lies in a lake.
     pub fn rescue(&mut self) {
@@ -794,7 +805,7 @@ impl Domain {
     /// pickup through the tick, and its pushes arrive in the next.
     ///
     /// A tick is as long as the world steps, up to [`LONGEST_TICK`], and it may
-    /// change between two steps. The graph of a world cannot be saved yet.
+    /// change between two steps. Save the enclosing world with [`Self::checkpoint`].
     pub fn graph_mut(&mut self) -> &mut Graph {
         &mut self.tick.graph
     }

@@ -31,7 +31,7 @@ const MOST: usize = 500;
 
 oxel_systems::params! {
     /// Underwater silt clouds, bubble plumes and smooth handoff to the water pool.
-    #[derive(Clone, Copy, Debug, PartialEq)]
+    #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
     pub struct MurkParams {
         /// Plume deviation growth per metre travelled (Fischer et al. 1979).
         pub widens: f64 = 0.076, "plume growth per metre" [0.01..=0.3, "", 0.005];
@@ -95,7 +95,7 @@ pub(crate) fn submerged(depth: f64) -> f64 {
 }
 
 /// A round cloud. All plain numbers, so that it can run elsewhere one day.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct Parcel {
     origin: Location,
     at: Vec3,
@@ -128,7 +128,7 @@ struct Parcel {
 }
 
 /// What one wheel has done since its last parcel.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct Wheel {
     origin: Location,
     at: Vec3,
@@ -175,7 +175,7 @@ impl Default for Wheel {
 
 /// Something that lets go of air under water, and what it has let go of since its
 /// last parcel.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct Vent {
     origin: Location,
     at: Vec3,
@@ -185,7 +185,7 @@ struct Vent {
     since: f64,
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Murk {
     pub params: MurkParams,
     parcels: Vec<Parcel>,
@@ -196,7 +196,9 @@ pub(crate) struct Murk {
     breathed: f64,
     surfaced: f64,
     /// Work space of [`Murk::meet`].
+    #[serde(skip)]
     rows: Vec<Row>,
+    #[serde(skip)]
     meets: Vec<(f64, f64)>,
 }
 
@@ -1281,6 +1283,32 @@ mod tests {
             dt,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn restart_keeps_both_rising_bubbles_and_air_waiting_to_leave() {
+        let mut live = pool();
+        let mut back = pool();
+        for dt in [BEAT_S, BEAT_S / 2.] {
+            live.bed
+                .murk
+                .breathe(Location::ZERO, [0., 1., 0.], [0.; 3], 1e-4, 0.002);
+            live.bed.murk.step(&mut live.bed.map, dt, &mut Vec::new());
+        }
+        assert!(live.bed.murk.air() > 0. && live.bed.murk.vents[0].air > 0.);
+        let saved = postcard::to_allocvec(&live.bed.murk).unwrap();
+        back.bed.murk = postcard::from_bytes(&saved).unwrap();
+        for world in [&mut live, &mut back] {
+            world
+                .bed
+                .murk
+                .step(&mut world.bed.map, BEAT_S / 2., &mut Vec::new());
+        }
+        assert!(back.bed.murk.breathed > 1e-4);
+        assert!(
+            postcard::to_allocvec(&live.bed.murk).unwrap()
+                == postcard::to_allocvec(&back.bed.murk).unwrap()
+        );
     }
 
     #[test]

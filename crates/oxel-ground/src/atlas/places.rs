@@ -96,6 +96,23 @@ impl<V: Clone> Places<V> {
     }
 }
 
+impl<V: serde::Serialize> serde::Serialize for Places<V> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_seq(self.iter())
+    }
+}
+impl<'de, V: serde::Deserialize<'de> + Clone> serde::Deserialize<'de> for Places<V> {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let mut places = Self::default();
+        for (key, value) in Vec::<(Key, V)>::deserialize(d)? {
+            if places.insert(key, value).is_some() {
+                return Err(serde::de::Error::custom("duplicate ground tile"));
+            }
+        }
+        Ok(places)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

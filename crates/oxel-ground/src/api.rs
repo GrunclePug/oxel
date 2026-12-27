@@ -6,6 +6,7 @@ use std::ops::Range;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u32)]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub enum Material {
     Asphalt,
     Gravel,
@@ -139,7 +140,7 @@ pub struct TruckPose {
     pub wheels: [WheelPose; 4],
 }
 /// What surrounds a parcel.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Medium {
     #[default]
     Air,
@@ -175,7 +176,7 @@ pub enum Medium {
 /// `position` is where the parcel is at the end of the latest tick. A frame
 /// drawn `s` seconds before that shows it at `position - pace * s`, with the
 /// drift `drift - breeze * s` and the scatter `scatter - widens * s`.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Particle {
     pub within: Medium,
     /// Radius of one piece in metres and how many of them the parcel stands
@@ -248,7 +249,7 @@ pub struct Particle {
 
 /// What has gone into the air since the start. None of it depends on how often a
 /// second the world steps, which a rig compares.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Aloft {
     /// Soil and snow that slipping lugs flung, kg.
     pub flung_kg: [f64; 2],
@@ -260,7 +261,7 @@ pub struct Aloft {
     pub puffs: u64,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Diagnostics {
     /// Cumulative solid impacts on the vehicle, including the subset on
     /// wheels. Signed vehicle recoil and momentum transferred to air (N s).

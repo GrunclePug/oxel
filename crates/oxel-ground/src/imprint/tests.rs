@@ -417,6 +417,28 @@ fn plain() -> Domain {
     })
 }
 
+#[test]
+fn restart_keeps_the_track_under_a_tyre_that_lifts_next_tick() {
+    let d = crate::divide::open(Scenario::ProvingGround, 42);
+    let mut live = Imprints::default();
+    roll(&d, &mut live, Location::ZERO, 2., 0., 7, |_| DIRT);
+    assert!(!live.is_empty());
+    let saved = postcard::to_allocvec(&live).unwrap();
+    let mut back: Imprints = postcard::from_bytes(&saved).unwrap();
+    assert_ne!(back.owner(), live.owner());
+    assert!(saved == postcard::to_allocvec(&back).unwrap());
+    let (mut a, mut b) = (vec![Texel::default(); AREA], vec![Texel::default(); AREA]);
+    for &key in live.store.tiles.keys() {
+        assert!(live.read(key, &mut a) && back.read(key, &mut b) && a == b);
+    }
+    let before = texels(&live);
+    for im in [&mut live, &mut back] {
+        im.update(&d.bed.map, |_| None, |_| DIRT, [1. / 60.; 2], 0.);
+    }
+    assert!(before != texels(&live));
+    assert!(postcard::to_allocvec(&live).unwrap() == postcard::to_allocvec(&back).unwrap());
+}
+
 /// Texels were cut hard where a wall ran through them, and a sole had stairs of 9 mm.
 #[test]
 fn the_edge_of_a_sole_is_as_smooth_as_the_sole() {

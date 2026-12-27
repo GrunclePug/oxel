@@ -17,7 +17,7 @@ const KEEP: f64 = 0.02;
 pub const LENDS: f64 = 2.5;
 
 /// Water in the air that the deep still counts as its own.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Loan {
     /// All of it, m³.
     pub out: f64,

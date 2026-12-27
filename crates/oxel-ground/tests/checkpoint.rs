@@ -1,0 +1,153 @@
+use oxel_ground::{Brush, Column, Controls, Domain, Location, Tool};
+
+fn pool() -> Domain {
+    Domain::new_box(
+        |[x, z]: [f64; 2]| Column {
+            soil: [0.01, 0.2, 0.1, 0.03],
+            water_level: Some(if x < 0. { 0.21 } else { 0.03 }),
+            height: z * 0.001,
+            moisture: 0.8,
+            ..Default::default()
+        },
+        [[-1.2, -0.6], [1.2, 0.6]],
+    )
+}
+
+fn equal(a: &Domain, b: &Domain, tick: usize) {
+    assert_eq!(a.graph().now(), b.graph().now());
+    assert_eq!(a.inventory(), b.inventory(), "tick {tick}");
+    let (x, y) = (
+        a.checkpoint().expect("reference world"),
+        b.checkpoint().expect("restored world"),
+    );
+    let first = x.iter().zip(&y).position(|(a, b)| a != b);
+    assert!(
+        x == y,
+        "tick {tick}, lengths {:?}, first difference {first:?}",
+        (x.len(), y.len())
+    );
+}
+
+#[test]
+fn running_water_after_120_ticks_is_identical() {
+    let mut a = pool();
+    a.set_weather(1.0e-5, -3., false);
+    for _ in 0..9 {
+        a.step_empty(1. / 60., Location::ZERO);
+    }
+    let mut b = pool();
+    b.restore(&a.checkpoint().unwrap()).unwrap();
+    for i in 0..=120 {
+        equal(&a, &b, i);
+        if i == 120 {
+            break;
+        }
+        for w in [&mut a, &mut b] {
+            if i == 20 {
+                w.set_weather(0., 5., false);
+            }
+            w.step_empty(if i % 3 == 1 { 1. / 90. } else { 1. / 60. }, Location::ZERO);
+        }
+    }
+}
+
+#[test]
+fn corrupt_checkpoint_does_not_consume_the_running_world() {
+    let mut w = pool();
+    w.step_empty(1. / 60., Location::ZERO);
+    let original = w.checkpoint().unwrap();
+    let mut damaged = original.clone();
+    damaged[43] ^= 1;
+    for bad in [
+        &damaged[..],
+        &original[..original.len() - 1],
+        &original[..8],
+        &[],
+    ] {
+        assert!(w.restore(bad).is_err());
+        assert_eq!(w.checkpoint().unwrap(), original);
+    }
+    assert!(w.graph_mut().save().is_err());
+}
+
+#[test]
+fn pickup_contacts_refinement_and_ejecta_continue() {
+    let make = || {
+        Domain::new_with_pickup(|_: [f64; 2]| Column {
+            soil: [0.04, 0.2, 0.1, 0.03],
+            steepest: 0.,
+            ..Default::default()
+        })
+    };
+    let (mut a, mut b) = (make(), make());
+    let drive = Controls {
+        throttle: 0.75,
+        steer: 0.12,
+        ..Default::default()
+    };
+    for _ in 0..25 {
+        a.step(1. / 60., drive);
+    }
+    a.brush(
+        Location::new(2., 0., 1.),
+        Brush {
+            tool: Tool::Blast,
+            radius: 0.32,
+            ..Default::default()
+        },
+        1. / 30.,
+    );
+    a.step(1. / 60., drive);
+    assert!(!a.particles().is_empty());
+    b.restore(&a.checkpoint().unwrap()).unwrap();
+    equal(&a, &b, 0);
+    for i in 1..=120 {
+        for w in [&mut a, &mut b] {
+            w.step(1. / 60., drive);
+        }
+        assert_eq!(a.inventory(), b.inventory(), "tick {i}");
+        assert_eq!(a.pickup(), b.pickup(), "tick {i}");
+        assert_eq!(a.graph().now(), b.graph().now());
+    }
+    equal(&a, &b, 120);
+}
+
+#[test]
+fn checkpoint_with_a_live_reader_returns_an_error() {
+    let world = pool();
+    let ports = world.ports();
+    let guard = world.graph().look(&ports.air);
+    assert!(world.checkpoint().is_err());
+    drop(guard);
+    world.checkpoint().unwrap();
+}
+
+#[test]
+fn restoring_the_air_law_does_not_wake_a_sleeping_system() {
+    use oxel_systems::{Io, Next, Span, Step};
+    let make = || {
+        let mut world = pool();
+        let air = world.ports().air;
+        world.graph_mut().add("weather vane", Step::new(0), |w| {
+            let _air = w.reads(&air);
+            move |_: &Io, _: Span| Next::Sleep
+        });
+        world
+    };
+    let (mut a, mut b) = (make(), make());
+    a.set_weather(0., -8., false);
+    a.step_empty(1. / 60., Location::ZERO);
+    b.restore(&a.checkpoint().unwrap()).unwrap();
+    for w in [&mut a, &mut b] {
+        w.step_empty(1. / 60., Location::ZERO);
+        let vane = w
+            .graph()
+            .systems()
+            .into_iter()
+            .find(|i| i.name == "weather vane")
+            .unwrap();
+        assert!(vane.asleep);
+        assert_eq!(vane.steps, 1);
+    }
+    equal(&a, &b, 1);
+}

@@ -13,7 +13,7 @@ use oxel_soil::{self as soil, Grip, Layer, STARTS, Slice, Strata};
 
 oxel_systems::params! {
     /// Stability thresholds for cohesive banks, ridges and isolated soil peaks.
-    #[derive(Clone, Copy, Debug, PartialEq)]
+    #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
     pub struct BankParams {
         /// A column with a lower safety than this has failed. The rest is for rounding.
         pub fails: f64 = 0.999, "wedge failure safety" [0.5..=1.0, "", 0.001];
@@ -198,10 +198,13 @@ const WAYS: [[i128; 2]; 8] = [
 
 /// What a bank has to know of a tile at full resolution, as plain rows. It stays with
 /// the tile, because most ground does not change from one tick to the next.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Lay {
     /// Height of each column, NaN beyond the wall of a box, and how deep its soil is.
     /// That is negative where there is none.
+    #[serde(with = "oxel_hydro::flow::snapshot::array")]
     heights: [f64; SIDE * SIDE],
+    #[serde(with = "oxel_hydro::flow::snapshot::array")]
     deep: [f64; SIDE * SIDE],
     /// By way the cells from which the next one is so much lower that a wedge could
     /// break off, and those with such a step within reach.
@@ -210,8 +213,10 @@ pub(crate) struct Lay {
     /// The friction of each column, infinite where there is no soil, but for those that
     /// changed since a wet tile asked. And how much the ground leans there at most for a
     /// slab of any thickness.
+    #[serde(with = "oxel_hydro::flow::snapshot::array")]
     rubs: [f64; SIDE * SIDE],
     stale: CellMask,
+    #[serde(with = "oxel_hydro::flow::snapshot::array")]
     leans: [f64; SIDE * SIDE],
     /// The least friction that the soil of any column here had at its loosest. Steps are
     /// preselected by that, and whoever follows one compares it with the real friction.
@@ -232,7 +237,7 @@ const NOWHERE: u32 = u32::MAX;
 
 /// Asks about columns. It goes in rounds: whoever stands beside a column that fails is
 /// asked in the next one. Within a round nothing changes, so the threads share it.
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Bank {
     pub(crate) params: BankParams,
     /// Columns that came to lie in another place and want to know, by their tile.
@@ -240,19 +245,29 @@ pub(super) struct Bank {
     /// Tiles whose ground got wetter.
     pub soaked: Vec<Key>,
     /// The columns of this round, and whether each asked for itself.
+    #[serde(skip)]
     round: Vec<(usize, usize, bool)>,
+    #[serde(skip)]
     seen: Vec<bool>,
+    #[serde(skip)]
     looks: Vec<Look>,
+    #[serde(skip)]
     failed: Vec<(usize, usize, f64)>,
     /// The tiles of a round, and what is found out about them.
+    #[serde(skip)]
     tiles: Vec<usize>,
+    #[serde(skip)]
     rows: Vec<(usize, [[u16; SIDE]; 8])>,
+    #[serde(skip)]
     leans: Vec<(usize, [f64; SIDE * SIDE])>,
     /// By leaf the cells above that have something that runs, and something that woke.
+    #[serde(skip)]
     above: Vec<(usize, [CellMask; 2])>,
     /// By sheet the cells that took part in a step of this tick, and what stands free
     /// there, see [`Bank::crumble`].
+    #[serde(skip)]
     pub woken: Vec<CellMask>,
+    #[serde(skip)]
     lumps: Vec<(usize, Vec<Lump>)>,
     /// Counts how often it was asked.
     turn: u64,

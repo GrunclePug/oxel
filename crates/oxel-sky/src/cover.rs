@@ -151,7 +151,7 @@ pub struct Cover {
 /// Ground that nobody touched since the start goes the way of the tracks of the
 /// stations, so that everyone who asks about it gets the same, whether it was
 /// looked at in the meantime or not.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Began {
     /// Snow, kg/m2 and m.
     pub snow: f32,

@@ -17,7 +17,7 @@ pub use underside::{Under, Underside};
 /// Sliding friction of a smooth skin against a hard bed and against sand.
 /// Each pair gives the coefficient dry and under a film of water. The bed
 /// still sets the normal load and the resistance to ploughing.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Sliding {
     pub hard: [f64; 2],
     pub sand: [f64; 2],
@@ -257,7 +257,7 @@ pub struct Immersion {
     pub dt: f64,
 }
 /// An impulse on a body in N s, and one that turns it about the middle in N m s.
-#[derive(Default, Clone, Copy, Debug, PartialEq)]
+#[derive(Default, Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Reaction {
     pub impulse: Vec3,
     pub moment: Vec3,
