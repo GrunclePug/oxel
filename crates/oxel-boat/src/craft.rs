@@ -491,7 +491,7 @@ impl Boat {
         self.swept.clear();
         self.breath.clear();
     }
-    /// Another number whenever [`look::shapes_of`](crate::look::shapes_of) gives others.
+    /// Another number whenever `look::shapes_of` gives others.
     pub fn fit(&self) -> u64 {
         self.fit
     }

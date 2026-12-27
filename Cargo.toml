@@ -58,6 +58,7 @@ oxel-bodies = { path = "crates/oxel-bodies" }
 oxel-vehicle = { path = "crates/oxel-vehicle" }
 oxel-vehicle-render = { path = "crates/oxel-vehicle-render" }
 oxel-boat = { path = "crates/oxel-boat" }
+oxel-mesh = { path = "crates/oxel-mesh" }
 oxel-walker = { path = "crates/oxel-walker" }
 oxel-cloth = { path = "crates/oxel-cloth" }
 oxel-bolts = { path = "crates/oxel-bolts" }

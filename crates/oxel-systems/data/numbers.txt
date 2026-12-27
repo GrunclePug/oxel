@@ -4,7 +4,7 @@
   10 crates/oxel-boat/src/foil.rs
   16 crates/oxel-boat/src/hull.rs
   45 crates/oxel-boat/src/limbs.rs
- 424 crates/oxel-boat/src/look.rs
+ 423 crates/oxel-boat/src/look.rs
   23 crates/oxel-boat/src/prop.rs
    4 crates/oxel-boat/src/race.rs
   12 crates/oxel-boat/src/shapes.rs
@@ -209,6 +209,7 @@
    6 crates/oxel-hydro/src/tread_data.rs
  120 crates/oxel-matter/src/coating.rs
   43 crates/oxel-matter/src/soft.rs
+   1 crates/oxel-mesh/src/lib.rs
   18 crates/oxel-planet/src/check.rs
   36 crates/oxel-planet/src/climate.rs
  244 crates/oxel-planet/src/cover.rs

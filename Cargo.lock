@@ -2567,6 +2567,7 @@ dependencies = [
  "num-complex",
  "oxel-divide",
  "oxel-ground",
+ "oxel-mesh",
  "oxel-whitewater",
  "rustfft",
  "serde",
@@ -2996,6 +2997,13 @@ name = "oxel-matter"
 version = "0.164.2"
 dependencies = [
  "oxel-systems",
+]
+
+[[package]]
+name = "oxel-mesh"
+version = "0.164.2"
+dependencies = [
+ "glam 0.33.12",
 ]
 
 [[package]]

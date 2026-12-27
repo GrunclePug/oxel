@@ -13,6 +13,8 @@ pub mod fin;
 pub mod foil;
 pub mod hull;
 pub mod limbs;
+/// Painted hulls and moving parts, available with the `draw` feature.
+#[cfg(any(feature = "draw", test))]
 pub mod look;
 pub mod prop;
 pub mod race;

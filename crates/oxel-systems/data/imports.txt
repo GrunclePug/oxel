@@ -2,7 +2,7 @@ anim asset core
 app asset audio core input landscape render ui water window
 asset
 audio
-boat ground whitewater
+boat ground mesh whitewater
 bodies ground hydro soil systems
 bolts bodies ground matter systems
 burn systems
@@ -32,6 +32,7 @@ landscape chunks core water
 lifeskill asset core inventory water
 machine-sound audio burn systems vehicle
 matter systems
+mesh
 nav asset core world
 net
 npc asset character combat core nav physics world

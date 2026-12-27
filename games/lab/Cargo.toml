@@ -38,7 +38,7 @@ oxel-capture.workspace = true
 oxel-audio = { workspace = true, features = ["device"] }
 oxel-machine-sound.workspace = true
 oxel-ground = { workspace = true, features = ["store"] }
-oxel-boat.workspace = true
+oxel-boat = { workspace = true, features = ["draw"] }
 oxel-bodies.workspace = true
 oxel-bolts.workspace = true
 oxel-coat.workspace = true
