@@ -50,14 +50,7 @@ fn mirror(p: DVec3, side: f64) -> DVec3 {
     dvec3(p.x * side, p.y, p.z)
 }
 
-/// Radius of the rubber rubbing strake, m. The same rail meets other bodies.
-pub const FENDER_RADIUS: f64 = 0.062;
-
-/// Centre of the rubber on the port sheer, in hull axes.
-pub fn fender(lines: &Workboat, z: f64) -> DVec3 {
-    let [x, y] = lines.section(z).side[2];
-    dvec3(x + 0.035, y - 0.05, z)
-}
+pub use crate::solid::{FENDER_RADIUS, fender};
 
 /// The hull with everything that is welded to it. Its engines stand up to `reach` from
 /// the middle and `hang` behind the transom.

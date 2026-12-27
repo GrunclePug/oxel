@@ -8,15 +8,15 @@ use rapier3d_f64::prelude as engine;
 use std::collections::BTreeMap;
 
 #[derive(Default)]
-pub(super) struct Cars(BTreeMap<(u32, u32), Car>);
-struct Car {
+pub(super) struct Pairs(BTreeMap<(u32, u32), End>);
+struct End {
     slot: Slot,
     at: Location,
     travel: Vec3,
     push: [Six; 2],
     hit: bool,
 }
-impl Car {
+impl End {
     fn give(&mut self, arm: Vec3, impulse: Vec3, couple: Vec3, left: f64, travel: Vec3) {
         // The mean kick moves the owners through this tick in their
         // moving frame. The complete moment is about their original
@@ -33,11 +33,11 @@ impl Car {
         }
     }
 }
-impl Cars {
+impl Pairs {
     pub fn enter(&mut self, handle: engine::RigidBodyHandle, slot: Slot, at: Location) {
         self.0.insert(
             handle.into_raw_parts(),
-            Car {
+            End {
                 slot,
                 at,
                 travel: [0.; 3],
@@ -53,7 +53,7 @@ impl Cars {
         for c in self.0.values().filter(|c| c.hit) {
             guests
                 .get_mut(c.slot)
-                .expect("a car in this bubble")
+                .expect("a guest in this bubble")
                 .strike(c.at, c.push);
         }
     }
@@ -61,11 +61,11 @@ impl Cars {
         if self.0.len() < 2 {
             return;
         }
-        for (&(i, generation), car) in &mut self.0 {
+        for (&(i, generation), end) in &mut self.0 {
             let handle = engine::RigidBodyHandle::from_raw_parts(i, generation);
-            car.travel = sub(
+            end.travel = sub(
                 world.bodies[handle].translation().to_array(),
-                car.at.relative_to(origin),
+                end.at.relative_to(origin),
             );
         }
     }
@@ -87,14 +87,14 @@ impl Cars {
             {
                 continue;
             }
-            // A vehicle can hit a third body in the same step. Keep its
+            // A guest can hit a third body in the same step. Keep its
             // impulse too, but use the ordinary stand-in path unless the
-            // vehicle actually met another vehicle.
+            // guest actually met another guest.
             // A separating contact may have zero impulse. Even then,
             // inferring a blow from the free rotation would add torque.
             let delta = a.zip(b).map(|(x, y)| {
-                self.0.get_mut(&x).expect("first car").hit = true;
-                self.0.get_mut(&y).expect("second car").hit = true;
+                self.0.get_mut(&x).expect("first guest").hit = true;
+                self.0.get_mut(&y).expect("second guest").hit = true;
                 self.0[&y].at.relative_to(self.0[&x].at)
             });
             let travel = match (a, b) {
@@ -129,11 +129,11 @@ impl Cars {
                         right = sub(left, span);
                     }
                     if let Some(x) = a {
-                        let c = self.0.get_mut(&x).expect("first car");
+                        let c = self.0.get_mut(&x).expect("first guest");
                         c.give(left, impulse, moment, remaining, travel);
                     }
                     if let Some(y) = b {
-                        let c = self.0.get_mut(&y).expect("second car");
+                        let c = self.0.get_mut(&y).expect("second guest");
                         c.give(
                             right,
                             scale(impulse, -1.),

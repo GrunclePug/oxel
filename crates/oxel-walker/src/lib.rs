@@ -11,6 +11,7 @@ mod limbs;
 mod person;
 mod pose;
 pub mod skeleton;
+mod solid;
 pub mod state;
 mod step;
 pub mod stride;

@@ -211,7 +211,16 @@ impl Person {
             }
         };
         self.way.rough = if s.snow_depth > 0.004 { 0.3 } else { 0. };
-        let on_deck = self.feet.iter().any(|f| f.down && f.deck.is_some());
+        let deck = self
+            .feet
+            .iter()
+            .filter(|f| f.down && f.deck.is_some())
+            .map(|f| f.at[1])
+            .reduce(f64::min);
+        if let Some(floor) = deck {
+            // Water below the planks does not slow a walker on top.
+            self.wet.depth = self.wet.depth.min((self.wet.top - floor).max(0.));
+        }
         // Who wants to go somewhere swims once the water is at their chest, where
         // legs hardly hold them any more. Who stands waits until it is at the neck.
         // Nobody has measured where people change over.
@@ -231,7 +240,7 @@ impl Person {
             };
         // Who loses their balance there falls first.
         let falls = !was && self.sway[0].hypot(self.sway[1]) > self.habit.lost;
-        self.floating = s.water_depth > deep && !on_deck && sunk && !falls;
+        self.floating = s.water_depth > deep && deck.is_none() && sunk && !falls;
         if self.fall.is_none() {
             if self.floating && !was {
                 self.swim = Swim::default();

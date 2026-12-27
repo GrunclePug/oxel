@@ -361,7 +361,7 @@ impl Bubble {
     ) {
         let dt = out.over.dt();
         let mut visits = Vec::new();
-        let mut cars = crate::collision::Cars::default();
+        let mut pairs = crate::collision::Pairs::default();
         for (slot, guest) in guests.iter_mut() {
             let far = out
                 .motion
@@ -382,11 +382,14 @@ impl Bubble {
                 self.before.enter(handle, slot);
                 visits.push((slot, handle, grips_here));
             }
-            if guest.wheeled
+            // Use the same solved impulse at both ends of a guest pair.
+            // A joint also transmits forces outside the contact manifolds,
+            // so its owner still needs the full change in motion.
+            if !grips_here
                 && let Some(handle) = guest.stand(name)
                 && let Some(body) = state
             {
-                cars.enter(handle, slot, body.at);
+                pairs.enter(handle, slot, body.at);
             }
         }
         for (holder, held) in grips.iter_mut() {
@@ -669,10 +672,10 @@ impl Bubble {
                 air: out.air,
                 time: out.over.from,
             };
-            cars.before(&self.world, self.origin);
+            pairs.before(&self.world, self.origin);
             self.world.step_with_events(&hooks, &());
             // The solver kicks before drifting through this part.
-            cars.collect(&self.world, (parts - step as f64) / parts);
+            pairs.collect(&self.world, (parts - step as f64) / parts);
             if let Some(hits) = &mut out.impacts {
                 self.before
                     .report(&self.world, self.origin, entries, guests, hits);
@@ -787,9 +790,9 @@ impl Bubble {
                 }
             }
         }
-        cars.deliver(guests);
+        pairs.deliver(guests);
         for (slot, handle, touched) in visits {
-            if cars.struck(handle) {
+            if pairs.struck(handle) {
                 continue;
             }
             if !touched {
