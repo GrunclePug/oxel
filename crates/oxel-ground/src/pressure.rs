@@ -201,10 +201,16 @@ fn footprint(map: &Atlas, fleet: &mut Fleet, centre: Location, first: usize) -> 
             }
             let arm = p.relative_to(centre);
             for (dx, dz, axis) in [(-1, 0, 0), (1, 0, 0), (0, -1, 1), (0, 1, 1)] {
-                let Some((j, k)) = map.index(add(p.cell, dx, dz)) else {
+                // Most faces are inside this tile. Only the outer ring
+                // needs the map, including a change of pitch at a seam.
+                let neighbour = add(p.cell, dx, dz);
+                let other = if crate::atlas::tile(neighbour) == t.key {
+                    &t.data[t.index(neighbour)].env
+                } else if let Some((j, k)) = map.index(neighbour) {
+                    &map.patches[j].data[k].env
+                } else {
                     continue;
                 };
-                let other = &map.patches[j].data[k].env;
                 let plus = dx + dz > 0;
                 if !plus && other.displacement != 0. {
                     continue;
@@ -220,7 +226,7 @@ fn footprint(map: &Atlas, fleet: &mut Fleet, centre: Location, first: usize) -> 
                 }
                 let own = 1.
                     - map.floats.share(
-                        [p.cell, add(p.cell, dx, dz)],
+                        [p.cell, neighbour],
                         [c.env.displacement, other.displacement],
                     );
                 let (f, m) = (f * own, m * own);

@@ -324,6 +324,11 @@ impl Fluid {
             pushes,
             ..
         } = self;
+        // In a wholly running domain no face can keep yesterday's
+        // pressure. Avoid two atlas lookups per displaced face.
+        if blocks.iter().all(|b| b.runs) {
+            pushes.clear();
+        }
         pushes.retain(|p| {
             let mut front = p.cell;
             front[p.axis] -= 1;

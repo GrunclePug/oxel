@@ -1810,9 +1810,10 @@ impl Road for Coupling {
         meet: impl Fn(&mut dyn Road, usize) -> T + Sync,
     ) -> [T; N] {
         self.begin_wheels(first, dt);
-        // A guest used to meet the columns through a borrowed road, in order.
-        // Keep that order even when it lends its wheels for the contact search.
-        if self.guest.is_some() {
+        // Independent wheels can sample together. The wake is committed
+        // in wheel order, including a guest's probes of an earlier wake.
+        // Stage wet reads even on one core so the saved edit counts agree.
+        if self.guest.is_some() && !self.wet_near {
             return std::array::from_fn(|i| meet(self, i));
         }
         crate::wade::all(self, first, meet)

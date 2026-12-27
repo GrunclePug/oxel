@@ -48,8 +48,6 @@ struct Wake {
     memory: WheelMemory,
     /// Each column that it looked at, with what it holds now if that is something else.
     rooms: Vec<Vec<Cell>>,
-    /// Cells changed, in order of first access.
-    changed: Vec<(usize, usize)>,
     thrown: Vec<Thrown>,
     did: Option<(Immersion, Plunge)>,
 }
@@ -142,17 +140,12 @@ impl Road for Shallows<'_> {
 }
 impl Shallows<'_> {
     fn leave(mut self) -> Wake {
-        let mut changed = Vec::new();
         for c in self.rooms.iter_mut().flatten() {
             c.changed = c.column != self.bed.map.patches[c.place.0].data[c.place.1].env;
-            if c.changed {
-                changed.push(c.place);
-            }
         }
         Wake {
             memory: self.memory,
             rooms: self.rooms,
-            changed,
             thrown: self.thrown,
             did: self.did,
         }
@@ -191,9 +184,8 @@ impl Wake {
 }
 
 /// Let each wheel `meet` the water by its place on the vehicle, whose first one has the
-/// number `first`. Two wheels that change the same column
-/// both take from it or push it, so the later one of them meets it again after the other,
-/// and so does whoever comes after that one.
+/// number `first`. From the first wheel that reads a previous wheel's
+/// changes, run in order. Its new path can touch different columns.
 pub(crate) fn all<T: Send, const N: usize>(
     bed: &mut Coupling,
     first: usize,
@@ -217,16 +209,32 @@ pub(crate) fn all<T: Send, const N: usize>(
     } else {
         std::array::from_fn(wheel)
     };
-    let mut taken: Vec<(usize, usize)> = vec![];
+    // A gauge can read a column without changing it. A later wheel
+    // that reads an earlier one's work must see its new velocity too.
+    let mut taken = Vec::<(usize, crate::atlas::CellMask)>::new();
     let mut again = false;
     let mut wheels = met.into_iter().enumerate();
     std::array::from_fn(|_| {
         let (i, (answer, wake)) = wheels.next().expect("as many as there are answers");
-        again |= wake.changed.iter().any(|place| taken.contains(place));
+        again |= wake.rooms.iter().flatten().any(|c| {
+            let (tile, cell) = c.place;
+            taken
+                .iter()
+                .any(|(k, mask)| *k == tile && mask.contains(cell))
+        });
         if again {
             return meet(bed, i);
         }
-        taken.extend(&wake.changed);
+        for c in wake.rooms.iter().flatten().filter(|c| c.changed) {
+            let (tile, cell) = c.place;
+            if let Some((_, mask)) = taken.iter_mut().find(|(k, _)| *k == tile) {
+                mask.mark(cell);
+            } else {
+                let mut mask = crate::atlas::CellMask::default();
+                mask.mark(cell);
+                taken.push((tile, mask));
+            }
+        }
         wake.write(first + i, bed);
         answer
     })
@@ -314,6 +322,53 @@ mod tests {
             assert_eq!(addresses[i], std::ptr::from_ref(&*column));
             assert_eq!(column.water.depth, i as f64);
         }
+    }
+
+    #[test]
+    fn a_later_gauge_reads_the_wake_even_if_it_pushes_nothing() {
+        let gauge = |parallel| {
+            let mut world = open(Scenario::Rollover, 42);
+            let tread = world.tread(0).clone();
+            let bed = &mut world.bed;
+            for tile in &mut bed.map.patches {
+                tile.wet = true;
+                for cell in &mut tile.data {
+                    *cell = Default::default();
+                    cell.env.water.depth = 0.5;
+                }
+            }
+            let dt = 1. / 240.;
+            bed.wades(4, dt);
+            let meet = |road: &mut dyn Road, i| {
+                let mut request = Immersion {
+                    wheel: Some(4 + i),
+                    position: [0., 0.4, 0.],
+                    velocity: [0., 0., 6.],
+                    axle: [1., 0., 0.],
+                    up: [0., 1., 0.],
+                    forward: [0., 0., 1.],
+                    dt,
+                    radius: 0.44,
+                    width: 0.34,
+                    ..Default::default()
+                };
+                if i == 0 {
+                    road.immerse_tread(request, &tread, 0.);
+                    return [0.; 2];
+                }
+                request.position[2] = -(request.radius + 2. * CELL);
+                road.oncoming_water(request)
+            };
+            let readings: [_; 2] = if parallel {
+                all(bed, 4, meet)
+            } else {
+                std::array::from_fn(|i| meet(bed, i))
+            };
+            readings[1]
+        };
+        let serial = gauge(false);
+        assert!(serial[1] < 6. && serial[1] > 0., "{serial:?}");
+        assert_eq!(gauge(true), serial);
     }
 
     #[test]
