@@ -25,7 +25,7 @@ pub fn play(drive: Drive) -> Result<()> {
         let (screen, format) =
             Screen::linear(window, &instance, &gpu.adapter, &gpu.device, surface)?;
         let queue = gpu.queue.clone();
-        let picture = Picture::new(gpu, format, screen.size().into())?;
+        let picture = Picture::new(gpu, format, screen.size().into(), drive.sedan)?;
         let sound = Device::play(Traffic::default())
             .map_err(|e| eprintln!("No sound. {e:#}"))
             .ok();

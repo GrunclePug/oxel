@@ -1,6 +1,6 @@
 [package]
 name = "oxel-drive"
-description = "Drive a pickup in a mountain pass with the Oxel crates"
+description = "Drive a pickup or sedan in a mountain pass with the Oxel crates"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -22,6 +22,8 @@ oxel-ground.workspace = true
 oxel-ground-render.workspace = true
 oxel-input = { workspace = true, features = ["pads"] }
 oxel-machine-sound.workspace = true
+oxel-vehicle.workspace = true
+oxel-vehicle-render.workspace = true
 oxel-window.workspace = true
 wgpu.workspace = true
 winit.workspace = true

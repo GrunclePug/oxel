@@ -1,87 +1,62 @@
-//! A pickup made of coloured blocks, with the four spinning wheels of the simulation.
+//! The window and recorder share one view of the car.
 use super::Drive;
 use anyhow::Result;
-use oxel_ground_render::{Gpu, Landscape, Part, Shape, Solids};
+use oxel_ground_render::{Actors, Gpu, Landscape, Solids};
+use oxel_vehicle_render::{
+    SEDAN,
+    rig::Shows,
+    truck::{State, Truck},
+};
 use wgpu::{Texture, TextureFormat};
 
 pub struct Picture {
     pub view: Landscape,
-    solids: Solids,
-    body: usize,
-    wheel: usize,
+    car: Car,
+}
+
+enum Car {
+    Pickup(Box<Truck>),
+    Sedan(Box<Solids>),
+}
+
+impl Car {
+    fn actors(&mut self) -> &mut dyn Actors {
+        match self {
+            Self::Pickup(truck) => truck.as_mut(),
+            Self::Sedan(parts) => parts.as_mut(),
+        }
+    }
 }
 
 impl Picture {
-    pub fn new(gpu: Gpu, format: TextureFormat, size: [u32; 2]) -> Result<Self> {
-        let mut solids = Solids::default();
-        let block = |size| Shape::block(size, 5.);
-        let paint = [0.82, 0.16, 0.035];
-        let dark = [0.026, 0.036, 0.046];
-        let mut panels = vec![
-            (block([1.92, 0.51, 4.7]), [0., 0.12, -0.09], paint),
-            (block([1.83, 0.23, 2.85]), [0., 0.48, 0.79], paint),
-            (
-                block([1.71, 0.64, 1.35]),
-                [0., 0.89, -0.04],
-                [0.038, 0.085, 0.12],
-            ),
-            (block([1.81, 0.09, 1.5]), [0., 1.25, -0.04], paint),
-            (block([1.69, 0.07, 1.5]), [0., 0.39, -1.61], dark),
-            (block([1.9, 0.25, 0.12]), [0., 0.48, -2.38], paint),
-            (block([1.96, 0.14, 0.18]), [0., -0.12, -2.4], dark),
-            (
-                block([0.5, 0.14, 0.02]),
-                [0., 0.08, -2.45],
-                [0.87, 0.76, 0.43],
-            ),
-        ];
-        for side in [-1., 1.] {
-            panels.extend([
-                (block([0.12, 0.23, 1.69]), [side * 0.89, 0.48, -1.58], paint),
-                (block([0.17, 0.69, 0.13]), [side * 0.8, 0.89, -0.68], paint),
-                (
-                    block([0.18, 0.32, 0.08]),
-                    [side * 0.82, 0.24, -2.45],
-                    [0.65, 0.007, 0.003],
-                ),
-                (block([0.22, 0.16, 0.09]), [side * 1.01, 0.79, 0.51], dark),
-            ]);
-        }
-        let body = solids.compound(&gpu, 0.54, panels);
-        let wheel = solids.compound(
-            &gpu,
-            0.54,
-            [
-                (Shape::drum(0.44, 0.34, 0.09), [0.; 3], [0.016; 3]),
-                (Shape::drum(0.26, 0.35, 0.08), [0.; 3], [0.38; 3]),
-                (block([0.36, 0.08, 0.4]), [0.; 3], dark),
-            ],
-        );
-        let view = Landscape::new(gpu, size, format, 1200., &mut solids)?;
-        Ok(Self {
-            view,
-            solids,
-            body,
-            wheel,
-        })
+    pub fn new(gpu: Gpu, format: TextureFormat, size: [u32; 2], sedan: bool) -> Result<Self> {
+        let mut car = if sedan {
+            Car::Sedan(Box::new(SEDAN.rig().solids(&gpu)))
+        } else {
+            Car::Pickup(Box::new(Truck::new(&gpu)?))
+        };
+        let view = Landscape::new(gpu, size, format, 1200., car.actors())?;
+        Ok(Self { view, car })
     }
 
     pub fn draw(&mut self, drive: &Drive, target: &Texture) {
         let pose = drive.world.pose();
-        let body = Part {
-            key: 1,
-            shape: self.body,
-            at: pose.position,
-            turn: pose.orientation,
-        };
-        let wheels = pose.wheels.iter().enumerate().map(|(i, w)| Part {
-            key: 2 + i as u64,
-            shape: self.wheel,
-            at: w.position,
-            turn: w.orientation,
-        });
-        self.solids.show(std::iter::once(body).chain(wheels));
+        let car = drive.world.pickup().expect("the pass has a car");
+        match &mut self.car {
+            Car::Pickup(truck) => truck.update(State {
+                pose,
+                brake: car.braking > 0.,
+                paint: [0.82, 0.16, 0.035],
+                laden: 0.,
+                whole: true,
+            }),
+            Car::Sedan(parts) => {
+                SEDAN
+                    .rig()
+                    .show(parts, car, Shows { manned: true }, pose.position)
+            }
+        }
         self.view
-            .draw(&drive.world, &drive.camera, &mut self.solids, target);
+            .draw(&drive.world, &drive.camera, self.car.actors(), target);
     }
 }

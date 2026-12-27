@@ -2798,6 +2798,8 @@ dependencies = [
  "oxel-ground-render",
  "oxel-input",
  "oxel-machine-sound",
+ "oxel-vehicle",
+ "oxel-vehicle-render",
  "oxel-window",
  "wgpu",
  "winit",

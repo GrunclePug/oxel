@@ -42,11 +42,16 @@ fn pass([x, z]: [f64; 2]) -> Column {
 struct Drive {
     world: Domain,
     camera: Orbit,
+    sedan: bool,
 }
 
 impl Drive {
-    fn new() -> Self {
+    fn new(sedan: bool) -> Self {
         let mut world = Domain::new_with_pickup(pass);
+        if sedan {
+            world.rebuild(oxel_vehicle::fleet::sedan());
+            world.relocate(Location::ZERO, 0.);
+        }
         let spell = Spell {
             cloud: 0.45,
             ..Spell::fair(0., -3.)
@@ -61,7 +66,11 @@ impl Drive {
             range: 9.6,
             ..Orbit::chase(world.pose())
         };
-        Self { world, camera }
+        Self {
+            world,
+            camera,
+            sedan,
+        }
     }
 
     // Follow the centre of the pass. Aim one wheelbase plus one second
@@ -88,7 +97,7 @@ impl Drive {
         let pose = self.world.pose();
         self.camera.follow(pose, dt);
         let eye = self.camera.eye();
-        let car = self.world.pickup().expect("the pass has a pickup");
+        let car = self.world.pickup().expect("the pass has a car");
         Tick::following(
             car,
             pose.position.relative_to(eye).into(),
@@ -99,6 +108,9 @@ impl Drive {
 
 #[derive(Parser)]
 struct Options {
+    /// Take the sedan up the same pass.
+    #[arg(long)]
+    sedan: bool,
     /// Drive straight up the hill for ten seconds without opening any devices.
     #[arg(long)]
     headless: bool,
@@ -111,7 +123,7 @@ struct Options {
 
 fn main() -> Result<()> {
     let opts = Options::parse();
-    let mut drive = Drive::new();
+    let mut drive = Drive::new(opts.sedan);
     if !opts.headless {
         return window::play(drive);
     }
@@ -119,7 +131,7 @@ fn main() -> Result<()> {
         let shots = oxel_capture::Sequence::new(dir, 0, opts.frames, TICK_HZ)?;
         let gpu = Gpu::new(&wgpu::Instance::default(), None)?;
         let target = offscreen(&gpu.device, SIZE);
-        let mut picture = Picture::new(gpu, target.format(), SIZE)?;
+        let mut picture = Picture::new(gpu, target.format(), SIZE, drive.sedan)?;
         picture.view.wait = true;
         Some((shots, picture, target))
     } else {
@@ -157,10 +169,11 @@ fn main() -> Result<()> {
         opts.frames
     );
     if opts.frames == 10 * TICK_HZ {
-        ensure!(
-            metres > 35. && peak > 0.,
-            "expected a moving, audible pickup"
-        );
+        ensure!(metres > 35. && peak > 0., "expected a moving, audible car");
+    }
+    if film.is_some() {
+        drop(film);
+        oxel_capture::finish_headless()?;
     }
     Ok(())
 }
