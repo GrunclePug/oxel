@@ -84,11 +84,15 @@ A moving view exposes fresh pages after its first complete picture. All three vi
 * [Horizon](src/horizon.rs) covers generated land and open water. Give it an i128 anchor in fine cells, metres per cell, a radius in powers of two cells, the eye (or an eye box for travel), and the narrowest pixel cone. The tree works in offsets from the anchor. Only the generator and `Tile::cell` deal in absolute coordinates. A page has 16 × 16 columns. A column holds the bits of its top in metres with the low bit reserved for water. It is solid below its top. Trees, caves, edits, snow and volume extinction are outside this surface probe.
 * A node splits while its sample pitch exceeds the narrowest footprint at the closest possible surface. The walk can increase the stride again at page entry using the actual ray width. Strides are powers of two on one lattice. They pick the low sample of an aligned block. A hit or miss describes that sampling level. Subpixel peaks can disappear. The higher-resolution bounds remain conservative, even for an unloaded page.
 * [Orbit](src/orbit.rs) takes a planet-centred eye and direction in cube axes. One enclosing shell skips empty space. Plane crossings move between equiangular cells and all six faces. The walk can change stride within a cell. It checks radial walls and the far side of closest approach. The probe uses the actual level 8 Globe means, about 39 km per nominal cell. That is the finest available data in this run. A finer ray cannot recover the missing terrain detail.
-* Input is eight f32s in order, eye xyz in metres, angular width, direction xyz, exclusive range in metres. The output starts with tile ID plus one (or face plus one), i, j, material (1 land, 255 water), distance bits in metres, stride in fine cells (or globe level), requested tile plus one, and packed node and sample counts. A zero hit with a nonzero request is **unknown**. A clear path has both zero. A query never runs the generator.
+* Input is eight f32s in order, eye xyz in metres, angular width, direction xyz, exclusive range in metres. The output starts with tile ID plus one (or face plus one), i, j, material (1 land, 255 water), distance bits in metres, stride in fine cells (or globe level), requested tile plus one, and packed node and sample counts. A nonzero request without bit 31 is **unknown**. With bit 31 set, the walk used a coarse prefix and the answer is valid. The low bits name the first such tile. A zero hit on a valid walk means clear sky. A query never runs the generator.
 
 [Generator bounds](../../games/lab/src/maps/ray_probe/bounds.rs) enclose the lowest soil and highest visible surface over the square footprint. This interval also classifies any vertical cube above or below it. Lake propagates shore and noise slope bounds through the terrain blends and includes the river, graded pads and cuts. Divide encloses survey posts in the contributing Catmull–Rom stencils, expands by the tensor filter's maximum negative weight (0.28125 of the span), and includes road and pool modifications. Large rectangles use outward bounds for entire survey grids. Both charts add the spherical drop at the nearest and farthest radii and round outwards. The generators own these assumptions. Change the guards and formulas together when changing a generator.
 
 All shader walks have finite bounds. The terrain walk visits each node at most once and at most 31 columns per page (15 crossings on each axis plus the first column). The globe admits at most 14 subdivisions per face axis. Within a face a ray crosses each grid line at most once and the stride can double at most 14 times. Run the renderer's loop guard before dispatching a changed shader.
+
+At a grazing orbital crossing, floating-point evaluation of the chord can put a sea hit on the opposite side of a wall. Close to the wall the two walks test the squared radius there using the same fixed-point coordinates. With wall parameter N/D they compare the squared length of D times the eye plus N times the direction against the squared cap radius scaled by D². The card uses pairs of 32-bit words. Nearly parallel crossings use the computed wall parameter directly to avoid amplifying error in a small numerator. Equality belongs to the next angular cell. The walk starts outside the roundoff interval so the test also covers a planet whose highest cap is the sea.
+
+On the earlier explicit-ray probe an RTX 5090 returned row 182 for pixel 1,913,243 and the CPU returned 183. With the original inputs a double-precision reference puts the wall 0.235 m below sea level, so the ray hits row 182 first. The regression checks both camera formulations and neighbouring rays against the reference. It compares cell and material without any tolerance.
 
 ### Reproduce the whole picture
 
@@ -101,24 +105,68 @@ cargo test --locked --profile play -p oxel-lab --features ray-probe --bin oxel-l
 
 The first command warms three times and times 40 dispatches per case. It reports minimum, median and p95, excluding setup, transfers, readback and shading. `OXEL_RAY_SMALL=1` uses 160 × 90 and three measured passes. `OXEL_RAY_ONCE=1` uses one untimed dispatch per case. The full untimed run below used software Vulkan (llvmpipe, LLVM 20.1.2). Check the 2 ms goal on hardware.
 
+An earlier run with explicit rays on the RTX 5090, driver 620.85.02, 40 passes with other work paused, measured median times of 22.4, 19.4 and 5.30 ms with generated bounds at Lake, Divide and the aircraft. With measured bounds these fell to 3.47, 3.75 and 1.99 ms. Only the aircraft reached 2 ms at the median. Orbit stopped on the disagreement above. Rerun the new camera and crossing rule on the card.
+
 The resident benchmark first follows CPU feedback to materialise exactly the requested pages offline. It runs the GPU once with the generator bounds, then refits just the frozen index using the extrema of the loaded pages. Unloaded leaves keep their original bounds. All 3,686,400 CPU answers per terrain view agree before and after refitting, including distance bits. Each pass also checks every 997th GPU answer against the CPU for identity, material, stride and feedback. There are no outstanding requests. Real-time loading is measured separately below.
 
 | Eye | Hits | Loaded / slots | Scene B | Mean excess m | Steps per ray, mean | Median ray | Median tile | Worst tile |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Lake driver | 2,530,864 | 43,941 / 48,000 | 60,071,496 | 26.840 | 154.52 → 40.09 | 76 → 37 | 76.00 → 37.00 | 7,481.49 → 721.28 |
-| Divide driver | 2,809,858 | 11,407 / 12,000 | 23,192,936 | 56.804 | 293.89 → 55.66 | 227 → 51 | 228.68 → 51.40 | 2,107.61 → 395.89 |
+| Lake driver | 2,530,864 | 43,941 / 48,000 | 60,071,496 | 26.840 | 155.01 → 40.29 | 76 → 37 | 76.00 → 37.00 | 7,498.67 → 725.26 |
+| Divide driver | 2,809,858 | 11,407 / 12,000 | 23,192,936 | 56.804 | 295.66 → 56.38 | 229 → 51 | 231.27 → 51.50 | 2,164.30 → 416.64 |
 | Lake at 3 km | 2,170,050 | 103,356 / 110,000 | 119,809,860 | 230.138 | 66.26 → 26.58 | 76 → 33 | 81.12 → 36.48 | 284.33 → 189.71 |
 | Orbit at 400 km | 1,712,237 | six faces | 1,573,952 | — | 2.40 | 1 | 1.00 | 11.71 |
 
-Arrows go from analytical to refitted. Excess is the mean extra vertical span per loaded page, including terrain between sampled points and soil below water. One step is one node or shell/face test or one column sample. Tile costs are the mean steps per ray in each 16 × 16 screen tile. Lake's worst rays graze the horizon. Scene bytes count the GPU index, directory and entire reserved page arena, or the globe table and cells. Add 235,929,600 B for the probe's explicit input and result arrays and 117,964,800 B for its readback copy, plus small query buffers and driver overhead. An integrated renderer can generate camera rays in the shader.
+Arrows go from analytical to refitted. Excess is the mean extra vertical span per loaded page, including terrain between sampled points and soil below water. One step is one node or shell/face test or one column sample. Tile costs are the mean steps per ray in each 16 × 16 screen tile. Lake's worst rays graze the horizon. Scene bytes count the GPU index, directory and entire reserved page arena, or the globe table and cells. The [camera shader](../oxel-chunks-render/src/camera.wgsl) generates rays from a 64 B uniform and writes one 16 B texel per pixel. The GPU now holds 58,982,464 B for the camera and result image at 2,560 × 1,440. Explicit ray and result buffers previously used 235,929,600 B. The headless check adds a 58,982,400 B GPU readback buffer for the final picture, CPU reference arrays, small query buffers and driver overhead.
 
 Both driver eyes are 1.65 m above the local surface. The tangent views use the ground's actual 9/64 m pitch, follow curvature to a 400 km limit and hit strides up to 8, 32 and 512 respectively. Orbit looks down 20 degrees along the +X/+Y seam. Both faces contribute. These pictures test the query in isolation. The game still draws its usual scene.
 
-### Publication during travel
+### Keeping an answer while travelling
 
-[Pages](src/surface.rs) owns a fixed directory and a circular arena. Begin a picture after submitting the previous reads on the same queue. Pin every page the last walk read, including intervening pages, with `visit` and `touch`. A full pinned set defers replacements. A free slot costs 1,024 B plus a 4 B mapping. Reuse clears another 4 B mapping. Rewriting a resident page costs only its payload, or zero for identical data. `SurfaceBuffer::upload` coalesces changed ranges and submits them in queue order. It never repacks the window. The directory and conservative index cover the entire planned route. A new region, changed generator or edits beyond those bounds need a new index. Never stream new heights under the diagnostic frozen refit.
+[Pages](src/surface.rs) can hold one ordered array per leaf in two parts. Its first samples remain in place for the life of the window. A detail slot holds only the rest. Evicting a slot clears one directory word. Reading the same leaf then takes a larger stride through the prefix. The initial upload includes every prefix and both tables. For immutable terrain, `Horizon::tighten_page` measures both parts on the first complete arrival and refits ancestors. The publisher includes each changed pair of heights exactly once with the new data. The eight bytes already in each node stay valid after eviction because the remaining samples are a subset. The CPU uses an extra four bytes per leaf and four per group of siblings for lookup. Replace the index when the terrain itself changes.
 
-The [moving Lake experiment](../../games/lab/src/maps/ray_probe/stream.rs) starts cold, looks forward while travelling sideways for 120 pictures at a target of 60 Hz, and casts 96 × 54 CPU rays per picture. It precomputes the camera track and one conservative index for up to 600 m of travel. The arena holds 512 of 4,357 tiles. Six workers share 24 pooled pages. At most 24 requests and 24 completions enter one picture, with the most requested pages first. The hard publication limit is 24,768 B per picture. There is no lookahead.
+The [Lake probe](../../games/lab/src/maps/ray_probe/stream.rs) prepares a corridor 601 m long and a view out to 400 km. It keeps step 16 within 96 m of the eye box, step 32 to 192 m and step 64 farther away. Where the leaf spacing is already large, it keeps at least one column per 4 × 4 group. All steps count cells of 9/64 m. The directory and prefixes take 159,868 B for 4,737 leaves. There are also 2,048 replaceable slots of 1,024 B each and a separate conservative tree.
+
+[Travel](src/travel.rs) uses velocity and signed camera turn to predict which leaves might enter the picture within 0.4 s. It orders them by earliest arrival, distance and tile ID. A nearer arrival can displace a distant resident. These are conservative visibility requests, so some may lie behind intervening terrain. Six workers share twelve buffers. Each job groups up to 32 nearby pages. The worker checks interest on pickup and again after the imposed delay. Even IDs read the missing words from a prepared file, which the OS may cache. Odd IDs evaluate Lake columns. The tick checks interest again before installing any result.
+
+[Calibration](../oxel-chunks-render/src/limits.rs) replaces permuted pages in a full arena, from one to 4,096 per batch, 21 readings per size after warmup, with one leaf envelope per replacement. Travel also charges for remeasuring new pages and propagating parent changes. Select the largest batch with p95 installation and packing below 0.25 ms and p95 transfer below 0.27 ms. This reserves time for planning and variation. On a card the transfer includes waiting for completion. On software Vulkan the quota uses host submission time and the test also prints the full wait. If no batch fits, the probe reports the failure and measures one page at a time.
+
+The tick checks the clock before scheduling each job and accepting each page. It stops launching new work at 0.3 ms. When processing completions it leaves 0.1 ms plus 0.5 µs per installed page for packing and handoff. The [publisher](../oxel-chunks-render/src/scatter.rs) packs the changed words and destination spans into one write. A separate thread submits one compute dispatch and waits for the queue. While the only packet is busy, the next tick can still update demand. The timing lines count all pictures above 0.5 ms on the tick, 0.3 ms through submission, 0.3 ms through completion and 1 ms on the tick. A percentile does not guarantee any individual deadline.
+
+The camera moves sideways for 120 pictures at 60 Hz, turning through a sinusoid of amplitude 0.12 radians. Workers sleep 2, 8 or 30 ms per job before the actual work. The tick records installations and acknowledgements. Replay casts 96 × 54 rays per picture using only transfers completed before that tick. This keeps CPU ray tracing outside the loading budget. Replay must reproduce the final arena byte for byte. The final view and jumps also check every pixel against the shader.
+
+The first 60 pictures count as cold. For the next 60, exact and within two compare the step at a terrain hit with the requested step on that leaf. Within two allows up to four times the requested spacing. Sky and unknown have separate counts. A coarse sample anywhere along the path counts separately, even for a ray that ends on a fine hit or clear sky. The widest sample is the maximum hit spacing divided by the product of distance and camera cone, in pixels at the probe resolution.
+
+On a shared Xeon E5-2680 virtual machine, eight logical CPUs available, play profile and llvmpipe, the five runs chose 256, 128, 128, 256, 256 pages. Exact and within two count terrain hits. Coarse path counts all rays, including sky. All five runs shared the worker with builds and simulations. Other jobs used more than eight logical CPUs in at least one one-second sample in each run. The deadline counts show what happened under contention. No run qualified for an isolated timing estimate. Quality and deadline counts include all runs and all quiet pictures.
+
+| m/s | Delay ms | Exact % | Within two % | Widest px | Unknown | Coarse path % |
+|---:|---:|---:|---:|---:|---:|---:|
+| 0 | 2 | 100.000 | 100.000 | 2.435 | 0 | 0.000 |
+| 0 | 8 | 100.000 | 100.000 | 2.435 | 0 | 0.000 |
+| 0 | 30 | 100.000 | 100.000 | 2.435 | 0 | 0.000 |
+| 40 | 2 | 100.000 | 100.000 | 2.502 | 0 | 0.000 |
+| 40 | 8 | 100.000 | 100.000 | 2.502 | 0 | 0.000 |
+| 40 | 30 | 100.000 | 100.000 | 2.502 | 0 | 0.000 |
+| 300 | 2 | 100.000 | 100.000 | 4.14 | 0 | 3.667 |
+| 300 | 8 | 100.000 | 100.000 | 4.14 | 0 | 4.667 |
+| 300 | 30 | 100.000 | 100.000 | 4.14 | 0 | 6.667 |
+
+Over all 5,400 pictures, 233 ticks exceeded 0.5 ms and 86 exceeded 1 ms. Submission took over 0.3 ms on 203 pictures. Waiting through completion took over 0.3 ms on 3,448. That wait ran on the publication worker. At 300 m/s, 47 of 1,800 ticks exceeded 1 ms. The busiest picture sent 217,360 B. Run the same command on a physical card to measure the bus and check the limits there.
+
+A jump within the corridor uses the pinned prefixes immediately. An unannounced move 1,152 m outside it keeps the previous picture until a worker has built the new tree, generated all prefixes, uploaded them and waited for completion. The experiment checks the old view during loading and the destination at first use. Time to readiness excludes rendering that first picture.
+
+The first picture after each of 45 in-window jumps had zero unknowns. The widest hit was 51.666 pixels. For five jumps per delay outside the chart the corresponding figures were zero and 44.049 pixels.
+
+| Delay ms | Median ready ms | Max ready ms | Unknown | Widest px |
+|---:|---:|---:|---:|---:|
+| 2 | 106.68 | 235.508 | 0 | 44.049 |
+| 8 | 114.697 | 180.701 | 0 | 44.049 |
+| 30 | 136.156 | 163.801 | 0 | 44.049 |
+
+### Earlier travel baseline
+
+The following figures describe the earlier moving Lake probe at revision `21dc3b1`. It used explicit rays and stopped on a missing page. Its CPU time included casting. The current command above measures the work of loading separately.
+
+The earlier experiment starts cold, looks forward while travelling sideways for 120 pictures at a target of 60 Hz, and casts 96 × 54 CPU rays per picture. It precomputes the camera track and one conservative index for up to 600 m of travel. The arena holds 512 of 4,357 tiles. Six workers share 24 pooled pages. At most 24 requests and 24 completions enter one picture, with the most requested pages first. The hard publication limit is 24,768 B per picture. There is no lookahead.
 
 Each worker actually sleeps for the listed delay, then reads one uncompressed page from a prepared file for even IDs or evaluates all 256 Lake columns for odd IDs. The OS may cache the file. Queueing adds to the specified delay. The camera polls once per batch and leaves missing samples unknown until a later picture. A completed picture may become incomplete as the eye moves.
 
