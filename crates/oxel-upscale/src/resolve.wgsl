@@ -13,6 +13,20 @@
 
 fn peak(c: vec3f) -> f32 { return max(max(c.x,c.y),c.z); }
 
+// Jitter can alternate between a leaf and the sky. The other side must
+// still be here and moving with this edge, not leaving a trail behind it.
+fn shared_edge(pixel: vec2i, last: vec2i, previous: f32, velocity: vec2f) -> bool {
+    for (var n = 0; n < 9; n++) {
+        let at = clamp(pixel+vec2i(n%3,n/3)-1,vec2i(0),last);
+        let z = textureLoad(depth,at,0);
+        if abs(z-previous) <= 0.04*max(z,previous) &&
+            length(textureLoad(flow,at,0).xy-velocity)<0.75 {
+            return true;
+        }
+    }
+    return false;
+}
+
 @compute @workgroup_size(8,8)
 fn resolve(@builtin(global_invocation_id) id: vec3u) {
     let size = textureDimensions(result);
@@ -80,7 +94,9 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
                 let stopped = speed < 0.03 && prior.y < 0.;
                 let change = peak(abs(value.rgb-colour.rgb));
                 let close = change < 0.08*max(0.001,peak(max(value.rgb,colour.rgb)));
-                if match_z && (!stopped || close) {
+                let compatible = match_z || (reactive<0.1 &&
+                    shared_edge(pixel,last,prior.x,velocity));
+                if compatible && (!stopped || close) {
                     old += value*weight;
                     support += weight;
                     mass += weight*abs(prior.y);

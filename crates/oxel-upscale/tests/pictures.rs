@@ -13,6 +13,7 @@ struct Card {
     queue: Queue,
     temporal: Temporal,
     depth: f32,
+    foreground: Option<(RenderPipeline, u32)>,
     alpha_mask: bool,
 }
 impl Card {
@@ -29,6 +30,7 @@ impl Card {
             queue,
             temporal,
             depth: 0.25,
+            foreground: None,
             alpha_mask: false,
         }
     }
@@ -107,7 +109,7 @@ impl Card {
         }
         let view = |texture: &Texture| texture.create_view(&Default::default());
         let mut commands = self.device.create_command_encoder(&Default::default());
-        drop(commands.begin_render_pass(&RenderPassDescriptor {
+        let mut pass = commands.begin_render_pass(&RenderPassDescriptor {
             label: Some("Known distance"),
             depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
                 view: &view(&depth),
@@ -118,7 +120,13 @@ impl Card {
                 stencil_ops: None,
             }),
             ..Default::default()
-        }));
+        });
+        if let Some((pipeline, edge)) = &self.foreground {
+            pass.set_pipeline(pipeline);
+            pass.set_scissor_rect(0, 0, *edge, height);
+            pass.draw(0..3, 0..1);
+        }
+        drop(pass);
         let mask_view = view(&mask);
         let result = self.temporal.resolve(
             &self.device,
@@ -175,6 +183,61 @@ impl Card {
             .map(|p| f16::from_le_bytes([p[0], p[1]]).to_f32())
             .collect()
     }
+}
+
+/// The same output pixel sees a dark leaf at some sample positions and
+/// bright sky at the others. Both surfaces stay still throughout.
+#[test]
+fn a_silhouette_keeps_its_subpixel_coverage() {
+    let mut card = Card::new();
+    card.depth = 0.;
+    let shader = card.device.create_shader_module(ShaderModuleDescriptor {
+        label: None,
+        source: ShaderSource::Wgsl(
+            "@vertex fn vs(@builtin(vertex_index) i:u32)->@builtin(position) vec4f {
+                let p=array(vec2f(-1.,-1.),vec2f(3.,-1.),vec2f(-1.,3.));
+                return vec4f(p[i],0.75,1.);
+            }"
+            .into(),
+        ),
+    });
+    let pipeline = card
+        .device
+        .create_render_pipeline(&RenderPipelineDescriptor {
+            label: None,
+            layout: None,
+            vertex: VertexState {
+                module: &shader,
+                entry_point: Some("vs"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: None,
+            primitive: Default::default(),
+            multisample: Default::default(),
+            depth_stencil: Some(DepthStencilState {
+                format: TextureFormat::Depth32Float,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(CompareFunction::Always),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+    let mut picture = vec![];
+    for i in 0..16 {
+        let offset = jitter(i);
+        card.foreground = Some((pipeline.clone(), 64 + u32::from(offset[0] > 0.)));
+        picture = card.draw(SIZE, offset, false, 1., |x, _| {
+            [f32::from(u8::from(x > 64.5)), 0., 0.]
+        });
+    }
+    assert!((picture[64] - 0.5).abs() < 0.04, "coverage {}", picture[64]);
+    assert_eq!((picture[63], picture[65]), (0., 1.));
+    card.foreground = None;
+    let sky = card.draw(SIZE, [0.; 2], false, 1., |_, _| [1., 0., 0.]);
+    assert_eq!(sky[64], 1., "departed silhouette");
 }
 
 // A slanted fence with wire narrower than a pixel above leaning blades.
