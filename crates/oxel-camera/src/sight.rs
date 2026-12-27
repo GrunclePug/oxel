@@ -470,7 +470,7 @@ mod tests {
             yaw: 0.,
             pitch: 0.,
             range: 4.5,
-            ..Orbit::chase(TruckPose::default())
+            ..view()
         };
         let like = Clear::default();
         let mut sight = Sight::default();

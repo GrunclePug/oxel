@@ -2613,6 +2613,7 @@ dependencies = [
  "glam 0.33.12",
  "oxel-ground",
  "oxel-systems",
+ "oxel-vehicle",
 ]
 
 [[package]]
