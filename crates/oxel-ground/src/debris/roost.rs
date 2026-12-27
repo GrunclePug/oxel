@@ -9,10 +9,49 @@ use oxel_soil::{BULK_DENSITY, throw_of_dice};
 use oxel_systems::math::{cross, dot, norm, rotate};
 use oxel_vehicle::Cargo;
 
-/// Sweeping slower than this only smears the ground, m/s.
-const DRAG_ONLY: f64 = 0.5;
+oxel_systems::params! {
+    /// How spinning and rolling wheels throw stones, clods and dust.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct RoostParams {
+        /// Sweeping slower than this only smears the ground, m/s.
+        pub drag_only_mps: f64 = 0.5, "min fling slip" [0.05..=5.0, "m/s", 0.05];
+        /// Lugs that would lift the ground by less than this push it aside, m.
+        pub lug_m: f64 = 0.02, "lug lift clearance" [0.005..=0.1, "m", 0.005];
+        /// Dust comes out from under the tyre behind it, this far around the rim, rad.
+        pub lee_rad: f64 = 0.9, "dust lee angle" [0.2..=1.8, "rad", 0.05];
+        /// Angle around the rim for thrown dust wake, rad.
+        pub leaves_rad: f64 = 0.5, "wake fling angle" [0.1..=1.2, "rad", 0.05];
+        /// Share of rim speed given to the dust wake.
+        pub leaves_share: f64 = 0.85, "wake rim share" [0.1..=1.0, "", 0.05];
+        /// Max sine of rear exit angle behind bottom dead center (Wong and Reece 1967, SAE J682).
+        pub rear_exit_sin: f64 = 0.35, "max rear exit sine" [0.1..=0.8, "", 0.02];
+        /// Stopping distance in loose soil piled behind a buried tyre, m.
+        pub plow_drag_m: f64 = 0.25, "mound plow drag length" [0.02..=1.0, "m", 0.01];
+        /// Angular step when searching above a mound behind the tyre, rad.
+        pub clearance_step: f64 = 0.11, "clearance step" [0.02..=0.3, "rad", 0.01];
+        /// Upper angle limit of the rear clearance search, rad.
+        pub clearance_max: f64 = 1.0, "max clearance angle" [0.3..=1.5, "rad", 0.05];
+        /// Mean share of rim speed kept by cohesive lumps leaving the lugs.
+        pub launch_speed: f64 = 0.75, "lug launch share" [0.2..=1.0, "", 0.05];
+        /// Mean share of rim speed kept by loose gravel stones kicked by lugs (Bless et al. 1983).
+        pub stone_launch_speed: f64 = 0.55, "stone launch share" [0.2..=1.0, "", 0.05];
+        /// Half-width of random speed spread around `launch_speed`.
+        pub launch_spread: f64 = 0.15, "lug speed spread" [0.0..=0.4, "", 0.02];
+        /// Speed scale of stones squeezed sideways by a rolling tyre (Bless et al. 1983), m/s.
+        pub squeezed_mps: f64 = 0.9, "squeezed stone speed" [0.1..=5.0, "m/s", 0.1];
+        /// Mass of stones squeezed per metre of rolling on gravel (Paige-Green 1989), kg/m.
+        pub squeezed_kg_per_m: f64 = 5e-4, "squeezed gravel rate" [0.0..=5e-3, "kg/m", 1e-4];
+        /// Minimum stone mass accumulated before a rolling tyre flings a handful, kg.
+        pub handful_kg: f64 = 0.002, "stone handful mass" [2e-4..=0.05, "kg", 2e-4];
+        /// Tread arc length that merges into one lump under a slow wheel, m.
+        pub lump_m: f64 = 0.02, "tread lump length" [0.005..=0.1, "m", 0.005];
+    }
+}
+
+const ROOST_LUG_M: f64 = 0.02;
+
 /// Lugs that would lift the ground by less than this push it aside, m.
-pub(super) const LUG_M: f64 = 0.02;
+pub(super) const LUG_M: f64 = ROOST_LUG_M;
 /// Diameters of road dust in m and how much of each a wheel raises for every
 /// kg below 30 µm. 31 % of that is below 10 µm and 3 % below 2.5 (AP-42, table
 /// 13.2.2-2). Each diameter is the one that gives its class the right surface,
@@ -20,12 +59,6 @@ pub(super) const LUG_M: f64 = 0.02;
 /// they fall within some metres of the truck and samplers beside a road miss
 /// them.
 pub(crate) const DUST: [(f64, f64); 3] = [(3.8e-6, 0.31), (1.65e-5, 0.69), (5.2e-5, 0.5)];
-/// Dust comes out from under the tyre behind it, this far around the rim from
-/// the contact in radians.
-const LEE: f64 = 0.9;
-/// Ground that lugs throw leaves the tyre this far around, in radians, which is
-/// 29 degrees up, with this share of their speed.
-const LEAVES: (f64, f64) = (0.5, 0.85);
 /// Loose silt and clay in the four mineral stocks by mass. Most of what the
 /// soil holds stays in crumbs: freshly graded dirt roads have 18 to 29 % when
 /// sieved dry (table 13.2.2-1), and 35 % is the most the fit has seen. Roads
@@ -64,33 +97,16 @@ pub(crate) fn dust_kg_per_m(silt: f64, water: f64, speed: f64, kg: f64) -> f64 {
 /// grows less and stops early. A larger one digs in the truck of `drive_bench` faster
 /// than drivers find, while stones that fly farther change neither its grip nor its hole.
 /// Stones of a wheel that only rolls are another matter, see [`SQUEEZED_KG_PER_M`].
-fn flung(slip: f64) -> [f64; 4] {
-    let grows = (slip / DRAG_ONLY).ln().max(0.);
+fn flung(slip: f64, drag_only: f64) -> [f64; 4] {
+    let grows = (slip / drag_only).ln().max(0.);
     let fine = (0.12 * grows).min(0.15);
     [(0.15 * grows).min(0.6), fine, fine, fine]
 }
 
-/// A rolling tyre squeezes stones out from under its edges, however little it slips. They
-/// go off to the side, and how fast has nothing to do with how fast it rolls: of a thousand
-/// that rose over 75 mm beside a tyre at 11 to 18 m/s, nine in ten were slower than 2.5 m/s
-/// and most within 40° of the axle (Bless and others 1983, section VIII B). Two chances
-/// alike with this deviation in m/s give that, if they go up at 30 to 75 degrees and up to
-/// 50 off the axle.
-const SQUEEZED_MPS: f64 = 0.9;
-/// Mass in kg of them for every metre that a wheel rolls on nothing but stones. Four wheels
-/// make the 1 to 3 g of gravel per metre that roads lose to a rolling car (Paige-Green
-/// 1989, Indiana 1960).
-const SQUEEZED_KG_PER_M: f64 = 5e-4;
-
-/// A rolling tyre flings a stone now and then and not a trace all the time.
-/// About this much in kg comes together first.
-const HANDFUL_KG: f64 = 0.002;
 /// What leaves a tread within this time in s flies as one lump, however short
 /// the steps are. Its pieces leave one after the other, so that nobody sees
-/// where one lump ends. A slow wheel waits until this much of its tread in m has
-/// gone by.
+/// where one lump ends.
 const LUMP_S: f64 = 1. / 60.;
-const LUMP_M: f64 = 0.02;
 /// A wheel that stirs up less than this in kg/s leaves no dust to be seen, while
 /// a puff of it costs as much as any.
 pub(super) const TRACE: f64 = 1e-7;
@@ -109,12 +125,12 @@ struct Stones {
 impl Stones {
     /// What flies out of `here`, if `due` of that does on average.
     /// `dice` tells those of one wheel and kind from all others.
-    fn fling(&mut self, dice: usize, due: f64, here: f64) -> f64 {
+    fn fling(&mut self, dice: usize, due: f64, here: f64, handful_kg: f64) -> f64 {
         self.owed += due;
         let waits = *self.waits.get_or_insert_with(|| {
             self.drawn += 1;
             let part = 0.5 - 0.5 * throw_of_dice(self.drawn, 60 + dice as u32);
-            -part.ln() * HANDFUL_KG / BULK_DENSITY[0]
+            -part.ln() * handful_kg / BULK_DENSITY[0]
         });
         if self.owed < waits {
             return 0.;
@@ -167,10 +183,10 @@ impl Scoop {
     /// Turn on by `dt` seconds with the tread at `speed`, and let go of the lump
     /// that is full, or of all there is once the wheel flings nothing any more.
     /// Returns it with the time over which it left.
-    fn turn(&mut self, dt: f64, speed: f64, share: [f64; 4]) -> Option<(Load, f64)> {
+    fn turn(&mut self, dt: f64, speed: f64, share: [f64; 4], lump_m: f64) -> Option<(Load, f64)> {
         self.share = share;
         self.since += dt;
-        self.full += dt * (1. / LUMP_S).min(speed / LUMP_M);
+        self.full += dt * (1. / LUMP_S).min(speed / lump_m);
         let flings = share != [0.; 4];
         if flings && self.full < 1. - 1e-9 {
             return None;
@@ -209,6 +225,7 @@ impl Debris {
         moisture: f64,
         snow: Cargo,
     ) -> ([f64; 4], Cargo) {
+        let handful = self.roost.handful_kg;
         let Some((wheel, s)) = wheel
             .and_then(|w| Some((w, self.scoops.get_mut(w)?)))
             .filter(|(_, s)| s.share[3] > 0.)
@@ -217,7 +234,7 @@ impl Debris {
         };
         let mut gone: [f64; 4] = std::array::from_fn(|k| s.share[k] * soil[k]);
         if soil[0] > 0. {
-            gone[0] = s.stones.fling(wheel, gone[0], soil[0]);
+            gone[0] = s.stones.fling(wheel, gone[0], soil[0], handful);
         }
         let powder = s.share[3];
         s.dug += gone.iter().sum::<f64>();
@@ -269,11 +286,27 @@ impl Debris {
         if self.scoops.len() < count {
             self.scoops.resize(count, Scoop::default());
         }
+        let roost = self.roost;
         for (i, w) in (truck.first..).zip(&truck.wheels) {
             let radius = w.mount.tyre.radius;
             self.emission_offset = now;
             let axle = rotate(w.orientation, [1., 0., 0.]);
-            let up = if w.grounded { w.normal } else { [0., 1., 0.] };
+            let surface_up = if w.grounded { w.normal } else { [0., 1., 0.] };
+            let surface_ahead = cross(axle, surface_up);
+            let up = if w.grounded {
+                // Project gravity vertical into the wheel plane so rear exit angles
+                // stay relative to horizontal rather than tilting skyward in a dug pit
+                // or downward under suspension squat on a hill.
+                let proj = sub([0., 1., 0.], scale(axle, axle[1]));
+                let len = norm(proj);
+                if len > 1e-6 {
+                    scale(proj, 1. / len)
+                } else {
+                    [0., 1., 0.]
+                }
+            } else {
+                [0., 1., 0.]
+            };
             let ahead = cross(axle, up);
             // Measured from the contact toward the side that lifts off.
             let way = -w.omega.signum();
@@ -292,10 +325,10 @@ impl Debris {
             if w.grounded && w.normal_load > 0. && rolls > 1. {
                 let burst = wake.burst((i & 1) as u32);
                 // The air behind the tyre follows it part of the way.
-                let lee = add(w.position, rim(LEE).0);
+                let lee = add(w.position, rim(roost.lee_rad).0);
                 let share = slip / rolls.max(slip);
-                let spin = sub(rim(LEAVES.0).1, w.velocity);
-                let flung = scale(spin, share * LEAVES.1);
+                let spin = sub(rim(roost.leaves_rad).1, w.velocity);
+                let flung = scale(spin, share * roost.leaves_share);
                 let drags = add(scale(w.velocity, 0.35), scale(up, 0.6));
                 let puff = Puff {
                     velocity: add(drags, flung),
@@ -303,7 +336,7 @@ impl Debris {
                     ride: wake.ride(),
                     ..Puff::new(chart, lee, [0.; 3], seed)
                 };
-                let fanned = puff.blown(0., share * share * LUG_M * w.width);
+                let fanned = puff.blown(0., share * share * roost.lug_m * w.width);
                 self.dust_from(map, dt, (i, w), rolls, burst, fanned);
                 let side = if i & 1 == 0 { -1. } else { 1. };
                 // From under the truck to as far outside the wheel.
@@ -321,17 +354,31 @@ impl Debris {
                 );
             }
             if w.grounded {
-                let rolled = (w.omega * radius).abs().min(dot(w.velocity, ahead).abs());
-                self.squeeze(map, chart, (i, w), [axle, up, ahead], rolled * dt, trace);
+                let rolled = (w.omega * radius)
+                    .abs()
+                    .min(dot(w.velocity, surface_ahead).abs());
+                self.squeeze(
+                    map,
+                    chart,
+                    (i, w),
+                    [axle, surface_up, surface_ahead],
+                    rolled * dt,
+                    trace,
+                );
             }
-            // Where the tyre clears the ground behind the contact.
-            let mut angle = (0.5 * w.length / radius).clamp(0.05, 0.9).asin();
+            // Where the tyre clears the ground behind the contact. Deep sinkage lies
+            // ahead of bottom dead center; the rear exit stays low (Wong and Reece
+            // 1967, SAE J682).
+            let edge = (0.5 * w.length / radius)
+                .clamp(0.05, roost.rear_exit_sin)
+                .asin();
+            let mut angle = edge;
             for _ in 0..7 {
                 let p = chart.translated(add(w.position, rim(angle).0));
-                if p.local[1] > map.height(p) || angle > 1. {
+                if p.local[1] > map.height(p) || angle > roost.clearance_max {
                     break;
                 }
-                angle += 0.11;
+                angle += roost.clearance_step;
             }
             let (arm, speed) = rim(angle);
             // The ground lay still and is not glued to the tread. The back of a lug
@@ -339,10 +386,19 @@ impl Debris {
             // no faster than the lug comes at it. So a wheel that rolls lifts the
             // ground as little as it drags it.
             let tangent = scale(cross(axle, arm), 1. / radius);
-            let speed = scale(tangent, dot(speed, tangent));
-            let clears = speed[1] > (2. * G * LUG_M).sqrt();
-            let share = if clears { flung(slip) } else { [0.; 4] };
-            let Some((load, over)) = self.scoops[i].turn(dt, travel, share) else {
+            let raw_speed = scale(tangent, dot(speed, tangent));
+            // Past the normal rear-exit arc the lugs push through piled loose soil,
+            // which brakes the emerging lump over a few clod diameters.
+            let buried = (angle - roost.leaves_rad).max(0.);
+            let through = (-buried * radius / roost.plow_drag_m).exp();
+            let speed = scale(raw_speed, through);
+            let clears = raw_speed[1] > (2. * G * roost.lug_m).sqrt();
+            let share = if clears {
+                flung(slip, roost.drag_only_mps)
+            } else {
+                [0.; 4]
+            };
+            let Some((load, over)) = self.scoops[i].turn(dt, travel, share, roost.lump_m) else {
                 continue;
             };
             // Half of it left before this moment and half after it.
@@ -352,11 +408,23 @@ impl Debris {
                 over,
                 hub: w.velocity,
             };
-            // Ground pressed into the lugs leaves with nine tenths of their
-            // speed at most and lags behind when it slides over them.
-            let velocity = scale(speed, 0.75 + 0.15 * throw_of_dice(seed, 5));
-            let extent = [(travel * over).max(LUMP_M), w.width];
+            let extent = [(travel * over).max(roost.lump_m), w.width];
             let volume: f64 = load.soil.iter().sum();
+            let gravel = if volume > 0. {
+                load.soil[0] / volume
+            } else {
+                0.
+            };
+            let spread = roost.launch_spread * throw_of_dice(seed, 5);
+            // Cohesive clods packed between lugs leave near three quarters of rim
+            // speed; loose stones slip against rubber and leave slower (Bless et al. 1983).
+            let soil_velocity = scale(
+                speed,
+                roost.launch_speed
+                    + (roost.stone_launch_speed - roost.launch_speed) * gravel
+                    + spread,
+            );
+            let snow_velocity = scale(speed, roost.launch_speed + spread);
             // Part of the contact flies as whole chunks, not all of it as a
             // film.
             let flown = (volume + load.snow[1]) / load.cut.max(f64::MIN_POSITIVE);
@@ -364,11 +432,11 @@ impl Debris {
             if volume > 0. {
                 let mass: f64 = load.soil.iter().zip(BULK_DENSITY).map(|(v, d)| v * d).sum();
                 self.aloft.flung_kg[0] += mass;
-                let mut lump = Grain::new(place, velocity, load.soil);
+                let mut lump = Grain::new(place, soil_velocity, load.soil);
                 lump.moisture = load.wet / volume;
-                trace.thrown_ns = add(trace.thrown_ns, scale(velocity, lump.mass()));
+                trace.thrown_ns = add(trace.thrown_ns, scale(soil_velocity, lump.mass()));
                 let tread = TreadRelease {
-                    omega: w.omega,
+                    omega: w.omega * through,
                     radius,
                     extent,
                     axle,
@@ -380,19 +448,19 @@ impl Debris {
             let [kg, bulk, heat, bond, grain] = load.snow;
             if kg > 0. {
                 self.aloft.flung_kg[1] += kg;
-                trace.thrown_ns = add(trace.thrown_ns, scale(velocity, kg));
+                trace.thrown_ns = add(trace.thrown_ns, scale(snow_velocity, kg));
                 self.shed_snow_from(
                     chart,
                     Cargo {
                         wheel: i,
                         point: place,
-                        velocity,
+                        velocity: snow_velocity,
                         snow_kg: kg,
                         snow_density: kg / bulk,
                         snow_temperature: heat / kg,
                         snow_bond: bond / kg,
                         snow_grain: grain / kg,
-                        source_omega: w.omega,
+                        source_omega: w.omega * through,
                         source_radius: radius,
                         source_extent: extent,
                         source_axle: axle,
@@ -423,16 +491,18 @@ impl Debris {
         let tile = &mut map.patches[t];
         let area = tile.area();
         let cell = &mut tile.data[k];
-        let covered = cell.env.snow_depth > 0.004 || cell.env.water.depth > LUG_M;
+        let roost = self.roost;
+        let covered = cell.env.snow_depth > 0.004 || cell.env.water.depth > roost.lug_m;
         let loose = cell.layer.soil;
         if covered || loose[0] <= 0. {
             return;
         }
         let share = loose[0] / loose.iter().sum::<f64>();
-        let due = share * rolled * SQUEEZED_KG_PER_M / BULK_DENSITY[0];
-        let volume = self.scoops[wheel]
-            .squeezed
-            .fling(4 + wheel, due, loose[0] * area);
+        let due = share * rolled * roost.squeezed_kg_per_m / BULK_DENSITY[0];
+        let volume =
+            self.scoops[wheel]
+                .squeezed
+                .fling(4 + wheel, due, loose[0] * area, roost.handful_kg);
         if volume <= 0. {
             return;
         }
@@ -443,7 +513,7 @@ impl Debris {
 
         let seed = self.number();
         let chance = |k: u32| 0.5 - 0.5 * throw_of_dice(seed, k);
-        let speed = SQUEEZED_MPS * (-2. * chance(1).ln()).sqrt();
+        let speed = roost.squeezed_mps * (-2. * chance(1).ln()).sqrt();
         let out = scale(axle, if chance(2) < 0.5 { -1. } else { 1. });
         let [rises, turns] = [30. + 45. * chance(3), 100. * chance(4) - 50.].map(f64::to_radians);
         let level = add(scale(out, turns.cos()), scale(ahead, turns.sin()));
@@ -452,14 +522,14 @@ impl Debris {
             speed,
         );
         // Just beside the rubber and above the ground there.
-        let mut at = add(w.point, scale(out, 0.5 * w.width + LUG_M));
+        let mut at = add(w.point, scale(out, 0.5 * w.width + roost.lug_m));
         let there = chart.translated(at);
-        at[1] += (map.height(there) + LUG_M - there.local[1]).max(0.);
+        at[1] += (map.height(there) + roost.lug_m - there.local[1]).max(0.);
         let mut lump = Grain::new(at, velocity, [volume, 0., 0., 0.]);
         lump.moisture = moisture;
         self.aloft.flung_kg[0] += lump.mass();
         trace.thrown_ns = add(trace.thrown_ns, scale(velocity, lump.mass()));
-        let extent = [w.length.max(0.1), LUG_M];
+        let extent = [w.length.max(0.1), roost.lug_m];
         let edge = TreadRelease {
             extent,
             axle,
@@ -470,7 +540,7 @@ impl Debris {
             chart,
             lump,
             edge,
-            volume / LUG_M,
+            volume / roost.lug_m,
             Self::LETS_GO,
             Leaves::default(),
         );

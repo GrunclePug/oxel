@@ -1661,3 +1661,38 @@ fn empty_world_uses_the_ground_for_wind_and_has_no_hull() {
     let velocity = w.bed.debris.clouds[0].grains[0].velocity;
     assert!(velocity[0] > 0.01, "{velocity:?}");
 }
+
+#[test]
+fn stones_from_gravel_spin_against_a_wall_stay_below_the_roof() {
+    let mut w = Domain::on_test_bed(crate::TestBed {
+        material: crate::Material::Gravel,
+        depth: 0.35,
+        moisture: 0.04,
+        step_z: 3.0,
+        step: 3.0,
+        ..Default::default()
+    });
+    let mut peak = f64::NEG_INFINITY;
+    let mut thrown = 0_usize;
+    for _ in 0..60 * 5 {
+        w.step(
+            DT,
+            Controls {
+                throttle: 1.,
+                ..Default::default()
+            },
+        );
+        let roof = w.pose().position.local[1] + 1.15;
+        for p in w.particles() {
+            if !p.haze && !p.water {
+                thrown += 1;
+                peak = peak.max(p.position.local[1] - roof);
+            }
+        }
+    }
+    assert!(thrown > 10, "expected thrown gravel stones, got {thrown}");
+    assert!(
+        peak < 1.5,
+        "gravel stones reached {peak:.2} m over the roof (limit 1.5 m)"
+    );
+}

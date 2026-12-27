@@ -228,6 +228,12 @@ oxel_systems::params! {
         pub coarse_m: f64 = 0.004, "coarse crumb split" [0.001..=0.02, "m", 0.001];
         /// Maximum resting clods kept visible on the ground after landing.
         pub laid: usize = 2_000, "resting clod count" [100.0..=20_000.0, "", 100.0];
+        /// Crumb size when a soil clod bursts against a vehicle panel, m.
+        pub burst_crumb_m: f64 = 0.003, "panel burst crumb size" [0.001..=0.02, "m", 0.001];
+        /// Tangential friction coefficient when a bursting clod scrapes a panel.
+        pub burst_friction: f64 = 0.5, "panel burst friction" [0.0..=1.0, "", 0.05];
+        /// Velocity scatter share of normal impact speed when a clod bursts on a panel.
+        pub burst_scatter: f64 = 0.25, "panel burst scatter" [0.0..=1.0, "", 0.05];
     }
 }
 
@@ -431,6 +437,7 @@ fn merge_grain(dst: &mut Grain, dst_scatter: f64, src: &Grain, src_scatter: f64)
 #[derive(Default)]
 pub struct Debris {
     pub budget: SoilBudget,
+    pub roost: roost::RoostParams,
     flakes: Vec<Flakes>,
     pub emission_offset: f64,
     drops: Vec<DropItem>,
@@ -1081,6 +1088,7 @@ impl Debris {
             }
             let mut flown = std::mem::take(&mut self.flown);
             let mut sums = std::mem::take(&mut self.sums);
+            let budget = self.budget;
             for cloud in &mut self.clouds {
                 cloud.fly(
                     map,
@@ -1088,6 +1096,7 @@ impl Debris {
                     &air,
                     &shell,
                     &sweep,
+                    &budget,
                     &mut reactions,
                     trace,
                     &mut self.particles,
@@ -1191,6 +1200,7 @@ impl Cloud {
         air: &Air,
         shell: &Shell,
         sweep: &Sweep,
+        budget: &SoilBudget,
         reactions: &mut Reactions,
         trace: &mut crate::Diagnostics,
         particles: &mut Vec<Particle>,
@@ -1235,6 +1245,7 @@ impl Cloud {
                     air,
                     shell,
                     sweep,
+                    budget,
                     reactions: &mut out.0,
                     drag: &mut out.1,
                     struck: false,
@@ -1269,6 +1280,7 @@ impl Cloud {
                         air,
                         shell,
                         sweep,
+                        budget,
                         reactions,
                         drag: &mut trace.solid_air_ns,
                         struck: false,
@@ -1357,6 +1369,7 @@ struct Way<'a> {
     air: &'a Air<'a>,
     shell: &'a Shell,
     sweep: &'a Sweep,
+    budget: &'a SoilBudget,
     reactions: &'a mut Reactions,
     /// Impulse given to the air.
     drag: &'a mut [f64; 3],
@@ -1424,7 +1437,8 @@ impl Way<'_> {
         }
     }
     fn strike(&mut self, grain: &mut Grain, previous: [f64; 3]) -> bool {
-        let free = grain.position;
+        let (free, came) = (grain.position, grain.velocity);
+        let hits = self.reactions.hits();
         let (mass, radius) = (grain.mass(), grain.solid_radius());
         // Of a crowd the crumbs that bounce meet those that still come. So it comes to
         // lie, and its `Ride` counts on.
@@ -1449,6 +1463,13 @@ impl Way<'_> {
         if hit {
             grain.travel = add(grain.travel, sub(grain.position, free));
             self.struck = true;
+            // A clod that hits sheet metal harder than it is strong bursts into
+            // crumbs and scrapes along the panel. Hard stones stay whole.
+            let at = add(grain.position, self.origin.relative_to(self.shell.origin));
+            let arm = sub(at, self.shell.centre());
+            let panel = (self.reactions.hits() > hits).then(|| self.shell.carries(arm));
+            let rubs = burst_on(grain, sub(grain.velocity, came), panel, self.budget);
+            self.reactions.rub(arm, rubs);
         }
         hit
     }
@@ -1602,6 +1623,42 @@ fn settle(grain: &mut Grain, at: Location, map: &mut Atlas) {
     map.replan = true;
 }
 
+/// A clod that something solid gave this much velocity change. Hit harder than
+/// it is strong, it bursts into crumbs which spread and scrape along a panel.
+/// Returns the tangential friction impulse imparted to the panel.
+fn burst_on(
+    grain: &mut Grain,
+    given: [f64; 3],
+    panel: Option<[f64; 3]>,
+    budget: &SoilBudget,
+) -> [f64; 3] {
+    let blow = norm(given);
+    let volume = grain.volume();
+    let density = if volume > 0. {
+        grain.mass() / volume
+    } else {
+        0.
+    };
+    let holds = crush_pressure(grain.volumes, grain.moisture);
+    let whole = grain.solid_count() <= 1. && 2. * grain.solid_radius() > budget.burst_crumb_m;
+    if !whole || blow <= 0. || 0.5 * density * blow * blow <= holds {
+        return [0.; 3];
+    }
+    let slows = panel.map_or([0.; 3], |panel| {
+        let (out, past) = (scale(given, 1. / blow), sub(grain.velocity, panel));
+        let along = sub(past, scale(out, dot(past, out)));
+        scale(
+            along,
+            (budget.burst_friction * blow / norm(along).max(f64::MIN_POSITIVE)).min(1.),
+        )
+    });
+    grain.velocity = sub(grain.velocity, slows);
+    let rubs = scale(slows, grain.mass());
+    grain.crumble(budget.burst_crumb_m, density);
+    *grain = grain.over([0.; 3], [0.; 3], budget.burst_scatter * blow);
+    rubs
+}
+
 /// Stop where the path from `previous` met the surface.
 fn lay(grain: &mut Grain, previous: [f64; 3], origin: Location, map: &mut Atlas) {
     let radius = grain.solid_radius();
@@ -1647,6 +1704,35 @@ fn lay(grain: &mut Grain, previous: [f64; 3], origin: Location, map: &mut Atlas)
         rest.velocity = [0.; 3];
         settle(&mut rest, at, map);
         grain.travel = rest.travel;
+    }
+}
+
+#[cfg(test)]
+mod burst_tests {
+    use super::*;
+
+    /// A clod of dirt bursts on sheet metal and slides on slower, giving the metal
+    /// what it lost. A slow one stays whole, and so does a stone.
+    #[test]
+    fn a_clod_bursts_on_a_panel_and_a_stone_does_not() {
+        let budget = SoilBudget::default();
+        let hit = |volumes: [f64; 4], speed: f64| {
+            let mut g = Grain::new([0.; 3], [0., speed, 0.], volumes);
+            g.moisture = 0.12;
+            let mass = g.mass();
+            let rubs = burst_on(&mut g, [0., 0., -speed], Some([0.; 3]), &budget);
+            assert!((g.mass() - mass).abs() < 1e-12);
+            assert!((mass * (speed - g.velocity[1]) - rubs[1]).abs() < 1e-9);
+            (g.solid_count(), g.velocity[1] / speed)
+        };
+        let (clod, stone) = ([0., 0., 4e-6, 0.], [4e-6, 0., 0., 0.]);
+        let (pieces, keeps) = hit(clod, 12.);
+        assert!(
+            pieces > 100. && (keeps - 0.5).abs() < 1e-9,
+            "{pieces} {keeps}"
+        );
+        assert_eq!(hit(clod, 0.5), (1., 1.));
+        assert_eq!(hit(stone, 12.), (1., 1.));
     }
 }
 
@@ -2084,6 +2170,7 @@ mod solid_tests {
             fresh_s: 1.0,
             coarse_m: 0.004,
             laid: 20,
+            ..SoilBudget::default()
         };
         let at = Location::new(0., 0., 0.);
         let start = w.inventory();
