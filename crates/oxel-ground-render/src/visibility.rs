@@ -68,6 +68,7 @@ pub struct Culling {
     pub view: bool,
     pub occlusion: bool,
     pub faces: bool,
+    pub near_first: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

@@ -5898,4 +5898,20 @@ fn occlusion_rechecks_a_wall_before_hiding_the_crowd() {
     let got = stage.among(&camera, SIZE, &[], &mut alone).unwrap();
     stage.culling.occlusion = false;
     assert!(got == stage.among(&camera, SIZE, &[], &mut alone).unwrap());
+
+    // The same switch can also change depth formats between frames.
+    camera.yaw = 0.;
+    stage.view = 4;
+    let expected = stage.among(&camera, SIZE, &[], &mut alone).unwrap();
+    stage.culling = oxel_ground_render::Culling {
+        view: true,
+        occlusion: true,
+        faces: true,
+        near_first: true,
+    };
+    for _ in 0..2 {
+        stage.among(&camera, SIZE, &[], &mut with_wall).unwrap();
+    }
+    assert!(stage.renderer.counts().eye.hidden.pieces >= 16);
+    assert!(expected == stage.among(&camera, SIZE, &[], &mut alone).unwrap());
 }

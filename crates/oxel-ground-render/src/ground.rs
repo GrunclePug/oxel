@@ -381,6 +381,22 @@ impl Ground {
         });
         Seen(draws)
     }
+    /// Preserve the quarter and material batches. The post index breaks ties.
+    pub fn near_first(&mut self, pieces: &[Piece], seen: &Seen, eye: Vec3) {
+        for range in &seen.0 {
+            self.room[range.start as usize..range.end as usize].sort_unstable_by_key(|placed| {
+                let i = placed.goes();
+                let p = &pieces[i];
+                let half = QUADS as f32 * p.step * 0.5;
+                let middle = Vec3::new(
+                    p.corner[0] + half,
+                    (p.reach[0] + p.reach[1]) * 0.5,
+                    p.corner[1] + half,
+                );
+                (eye.distance_squared(middle).to_bits(), i)
+            });
+        }
+    }
     /// A partial patch may use several quarter draws. Count the submitted pieces.
     pub fn count(
         &self,

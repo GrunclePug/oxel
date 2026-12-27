@@ -50,6 +50,8 @@ params! {
         pub occlusion: bool = false, "occlusion culling";
         /// Skip triangles sealed inside a solid while the camera is outside.
         pub hidden_faces: bool = true, "hidden faces";
+        /// Draw nearby opaque batches first to avoid shading what they hide.
+        pub near_first: bool = false, "near first";
         /// Simulate and draw clouds and their shadows. Rain and daylight keep going.
         pub clouds: bool = true, "clouds";
         /// Grass, ferns and other small plants on the forest floor.

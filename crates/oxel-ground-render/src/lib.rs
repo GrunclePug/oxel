@@ -1485,6 +1485,11 @@ impl Renderer {
         let [printed, plain] = [true, false]
             .map(|with| ground.see(pieces, eyes, |i| s.mesh.lies_on(&pieces[i], &deep) == with));
         let wet_seen = water_on.then(|| ground.see_wet(pieces, eyes));
+        if s.settings.culling.near_first {
+            for group in [&printed, &plain] {
+                ground.near_first(pieces, group, lens.eye);
+            }
+        }
         let shades = frame.light.map(|sun| ground.shade(pieces, &sun));
         let charts = frame.pools.map(|c| {
             ground.see(

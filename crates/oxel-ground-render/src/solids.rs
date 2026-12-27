@@ -613,7 +613,7 @@ impl Actors for Solids {
                 }
             }
         }
-        if scene.settings.culling.view {
+        if scene.settings.culling.view || scene.settings.culling.near_first {
             let v = self.visible.get_or_insert_with(Default::default);
             v.eye.clear();
             v.mapped = false;
@@ -621,12 +621,26 @@ impl Actors for Solids {
             for &(shape, ref range) in &self.draws {
                 let mesh = &self.shapes[shape];
                 for i in range.clone() {
-                    let seen = view.sees(self.placed[i as usize].ball(mesh));
+                    let seen = !scene.settings.culling.view
+                        || view.sees(self.placed[i as usize].ball(mesh));
                     self.counts.eye.record(seen, 1, u64::from(mesh.count / 3));
                     if seen {
                         keep(&mut v.eye, shape, i);
                     }
                 }
+            }
+            // Keep each range batched and the original relative order of glass and lids.
+            if scene.settings.culling.near_first {
+                v.eye.sort_unstable_by_key(|(k, r)| {
+                    let shape = &self.shapes[*k];
+                    let distance = if shape.sort == Sort::Solid {
+                        let ball = self.placed[r.start as usize].ball(shape);
+                        (scene.lens.eye.distance(ball.centre) - ball.radius).max(0.)
+                    } else {
+                        f32::INFINITY
+                    };
+                    (distance.to_bits(), r.start)
+                });
             }
         } else {
             self.visible = None;
@@ -677,7 +691,11 @@ impl Actors for Solids {
         self.counts.shadow = Default::default();
         let wet = scene.mesh.pieces.iter().any(|p| p.wet != 0);
         let views = maps.each_ref().map(crate::View::new);
-        if let Some(v) = &mut self.visible {
+        let mut visible = self
+            .visible
+            .as_mut()
+            .filter(|_| scene.settings.culling.view);
+        if let Some(v) = &mut visible {
             v.mapped = true;
             v.shadows.iter_mut().for_each(Vec::clear);
         }
@@ -687,7 +705,7 @@ impl Actors for Solids {
                 continue;
             }
             let triangles = u64::from(mesh.count / 3);
-            if let Some(v) = &mut self.visible {
+            if let Some(v) = &mut visible {
                 for i in range.clone() {
                     let ball = self.placed[i as usize].ball(mesh);
                     for (view, list) in views.iter().zip(&mut v.shadows) {

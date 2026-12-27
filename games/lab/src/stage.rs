@@ -635,6 +635,7 @@ impl Stage {
                 view: report.features.cull_view,
                 occlusion: report.features.occlusion,
                 faces: report.features.hidden_faces,
+                near_first: report.features.near_first,
             },
             ..scene.settings
         };
