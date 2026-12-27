@@ -115,7 +115,7 @@ struct Ready {
     until: f32,
     whole: f32,
     least: f32,
-    faces: [Vec<u32>; 2],
+    faces: [u32; 2],
     crowned: bool,
 }
 /// A shape that waits for [`Crowd::add`]. To make one of a large tree takes over a
@@ -410,7 +410,11 @@ impl Page {
                 room[0] * size_of::<Packed>() as u64,
                 BufferUsages::VERTEX | gpu.traced(),
             ),
-            indices: make("Triangles of a crowd", room[1] * 4, BufferUsages::INDEX),
+            indices: make(
+                "Triangles of a crowd",
+                room[1] * 4,
+                BufferUsages::INDEX | (gpu.traced() & BufferUsages::STORAGE),
+            ),
             taken: [0; 2],
         }
     }
@@ -432,7 +436,7 @@ struct Layer {
     /// How many corners it has, and its triangles for rays: those that are in the way of the sun,
     /// and those of a crown. Snow is not among them. Then what those find.
     corners: u32,
-    faces: [Vec<u32>; 2],
+    faces: [u32; 2],
     /// Whether the maps of [`Actors::crowns`] have some of it.
     crowned: bool,
     casters: Option<[Option<Caster>; 2]>,
@@ -448,6 +452,32 @@ struct BentCopy {
     more: [f32; 4],
     corners: [u32; 4],
 }
+impl Layer {
+    fn shadows(
+        &self,
+        page: &Page,
+        casters: &mut Casters,
+        gpu: &Gpu,
+        corners: Corners<'_>,
+        moving: bool,
+    ) -> [Option<Caster>; 2] {
+        std::array::from_fn(|i| {
+            let kept = self.faces[i];
+            (kept != 0).then(|| {
+                let triangles = crate::rays::Triangles {
+                    indices: &page.indices,
+                    vertices: &page.corners,
+                    first: self.first,
+                    count: self.cuts[0][CUTS] + self.cuts[1][CUTS],
+                    part: i as u32 + 1,
+                    kept,
+                };
+                casters.mesh_caster(gpu, "Level of a crowd", corners, triangles, moving)
+            })
+        })
+    }
+}
+
 /// A copy on joints as rays find it: the shape and level that it is of, and how it hung when
 /// it was bent last.
 struct Bent {
@@ -489,7 +519,7 @@ struct Pipelines {
     opaque: Steps<3>,
     gbuffer: Steps<3>,
     shadow: Steps<2>,
-    crowns: Steps<2>,
+    crowns: Option<Steps<2>>,
     layout: BindGroupLayout,
     sampler: Sampler,
     bent: Option<(ComputePipeline, BindGroupLayout)>,
@@ -830,9 +860,7 @@ impl Crowd {
                     first: 0,
                     count: layer.corners,
                 };
-                let casters = layer.faces.each_ref().map(|faces| {
-                    (!faces.is_empty()).then(|| Casters::moving(gpu, "Bent copy", corners, faces))
-                });
+                let casters = layer.shadows(&self.pages[layer.page], casters, gpu, corners, true);
                 Bent {
                     of,
                     copy,
@@ -1079,6 +1107,17 @@ fn put(
 fn ready(level: &Level, plant: bool, rays: bool) -> Ready {
     // What rays towards the sun find. The maps of crowns have the rest.
     let solid = |c: &Corner| c.core || !plant && !c.lies;
+    // Which of the two sets casts shadows. Snow is absent and only half
+    // of the cutout cards block the sun. See caster.wgsl.
+    let shadow = |c: &Corner| -> u32 {
+        if !rays || c.lies || (c.cut && c.tone >= 0.5) {
+            0
+        } else if solid(c) {
+            1
+        } else {
+            2
+        }
+    };
     let part = |v: f32| (v.clamp(0., 1.) * 255.).round() as u8;
     let pack = |c: &Corner| {
         let n = Vec3::from(c.normal).normalize_or(Vec3::Y);
@@ -1102,7 +1141,8 @@ fn ready(level: &Level, plant: bool, rays: bool) -> Ready {
                 | u32::from(c.cut) << 10
                 | u32::from(c.second) << 11
                 | u32::from(solid(c)) << 12
-                | u32::from(c.firm) << 13,
+                | u32::from(c.firm) << 13
+                | shadow(c) << 14,
         }
     };
     let corners: Vec<Packed> = level.corners.iter().map(pack).collect();
@@ -1116,21 +1156,19 @@ fn ready(level: &Level, plant: bool, rays: bool) -> Ready {
             3 * faces.partition_point(|f| rank(f) <= i as f32 / CUTS as f32) as u32
         })
     };
-    let part = |sunny| {
-        let part = |f: &&[u32; 3]| {
-            let c = &level.corners[f[0] as usize];
-            // Rays do not see what is cut out of a page. Half of the cards are in the way of as
-            // much light.
-            rays && !c.lies && solid(c) == sunny && (!c.cut || c.tone < 0.5)
-        };
-        faces.iter().filter(part).flatten().copied().collect()
-    };
+    let mut counts = [0; 2];
+    for face in &faces {
+        let part = corners[face[0] as usize].kind >> 14;
+        if part != 0 {
+            counts[part as usize - 1] += 3;
+        }
+    }
     Ready {
         cuts: [below(solids), below(cuts)],
         until: level.until,
         whole: level.whole,
         least: level.least,
-        faces: [true, false].map(part),
+        faces: counts,
         crowned: level.corners.iter().any(|c| !solid(c)),
         corners,
         triangles: faces,
@@ -1325,10 +1363,12 @@ impl Actors for Crowd {
                 1,
             ),
             shadow: shades("crowd_shadow", "crowd_shadow_cut"),
-            crowns: shades("crowd_crown_shadow", "crowd_crown_shadow_cut"),
+            crowns: kit
+                .rays
+                .then(|| shades("crowd_crown_shadow", "crowd_crown_shadow_cut")),
             layout: layout.clone(),
             sampler: crate::pack::sampler(device),
-            bent: kit.gpu.rays.then(|| {
+            bent: kit.rays.then(|| {
                 let entry = |binding, ty| BindGroupLayoutEntry {
                     binding,
                     visibility: ShaderStages::COMPUTE,
@@ -1359,6 +1399,12 @@ impl Actors for Crowd {
                 )
             }),
         })?);
+        if !kit.rays {
+            self.bent = Vec::new();
+            for layer in self.shapes.iter_mut().flat_map(|s| &mut s.levels) {
+                layer.casters = None;
+            }
+        }
         self.group = None;
         Ok(())
     }
@@ -1525,16 +1571,8 @@ impl Actors for Crowd {
                     let groups = begun..ends;
                     begun = ends;
                     let crown = most == Some(level);
-                    let Layer {
-                        page,
-                        first,
-                        corners,
-                        faces,
-                        casters: parts,
-                        ..
-                    } = &mut shape.levels[level];
-                    // Nothing of it is in the way of rays, such as roots that hang around a plate.
-                    if faces.iter().all(Vec::is_empty) {
+                    let layer = &mut shape.levels[level];
+                    if layer.faces == [0; 2] {
                         continue;
                     }
                     if !copy.joints.is_empty() {
@@ -1552,7 +1590,7 @@ impl Actors for Crowd {
                                 copy.bows,
                             ],
                             more: [held.start as f32, held.len() as f32, copy.tint, copy.sky],
-                            corners: [first[0], *corners, 0, 0],
+                            corners: [layer.first[0], layer.corners, 0, 0],
                         };
                         hanging.push(Hanging {
                             far: foot.distance_squared(lens.eye),
@@ -1564,18 +1602,17 @@ impl Actors for Crowd {
                         });
                         continue;
                     }
-                    let parts = parts.get_or_insert_with(|| {
+                    if layer.casters.is_none() {
+                        let page = &self.pages[layer.page];
                         let corners = Corners {
-                            buffer: &self.pages[*page].corners,
+                            buffer: &page.corners,
                             stride: size_of::<Packed>(),
-                            first: first[0],
-                            count: *corners,
+                            first: layer.first[0],
+                            count: layer.corners,
                         };
-                        faces.each_ref().map(|faces| {
-                            (!faces.is_empty())
-                                .then(|| casters.shape(gpu, "Level of a crowd", corners, faces))
-                        })
-                    });
+                        layer.casters = Some(layer.shadows(page, casters, gpu, corners, false));
+                    }
+                    let parts = layer.casters.as_ref().expect("just made");
                     put(casters, parts, &at, groups, crown);
                 }
             }
@@ -1588,7 +1625,9 @@ impl Actors for Crowd {
     }
 
     fn crowns(&self, pass: &mut RenderPass<'_>, cascade: usize) {
-        self.draw(pass, cascade + 1, |look| &look.crowns);
+        self.draw(pass, cascade + 1, |look| {
+            look.crowns.as_ref().expect("a pass only with rays")
+        });
     }
 
     fn opaque(&self, pass: &mut RenderPass<'_>) {

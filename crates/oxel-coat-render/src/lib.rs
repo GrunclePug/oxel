@@ -67,7 +67,6 @@ struct Shape {
     /// Those from here on lie on glass.
     glass: u32,
     vertices: u32,
-    faces: Vec<u32>,
     caster: Option<Caster>,
     /// The texel that each place of the picture shows, or none.
     shows: Vec<u32>,
@@ -174,13 +173,12 @@ impl Coats {
             ),
             indices: make(
                 "Coated triangles",
-                BufferUsages::INDEX,
+                BufferUsages::INDEX | (gpu.traced() & BufferUsages::STORAGE),
                 bytemuck::cast_slice(&indices),
             ),
             count: indices.len() as u32,
             glass: indices.len() as u32,
             vertices: corners.len() as u32,
-            faces: indices,
             caster: None,
             shows,
             beside,
@@ -400,6 +398,11 @@ fn texel(coat: &Coat, spot: u32) -> [Texel; LAYERS as usize] {
 
 impl Actors for Coats {
     fn restyle(&mut self, kit: &Kit<'_>) -> Result<()> {
+        if !kit.rays {
+            for shape in self.shapes.iter_mut().flatten() {
+                shape.caster = None;
+            }
+        }
         let device = &kit.gpu.device;
         let occluders = format!("const OCCLUDERS={OCCLUDERS}u;");
         let code = [kit.prelude, &occluders, include_str!("coat.wgsl")].join("\n");
@@ -660,7 +663,7 @@ impl Actors for Coats {
                     first: 0,
                     count: shape.vertices,
                 };
-                casters.shape(gpu, "Coated", corners, &std::mem::take(&mut shape.faces))
+                casters.indexed(gpu, "Coated", corners, &shape.indices, shape.count)
             });
             let turn = Quat::from_array(place.turn);
             casters.place(

@@ -99,8 +99,181 @@ impl Caster {
     }
 }
 
+/// Select triangles from the buffers already used for drawing. Crowds split
+/// them into two parts, the rest keep them all.
+pub(crate) struct Triangles<'a> {
+    pub indices: &'a Buffer,
+    pub vertices: &'a Buffer,
+    pub first: [u32; 2],
+    pub count: u32,
+    pub part: u32,
+    pub kept: u32,
+}
+
+struct Expand {
+    pipeline: ComputePipeline,
+    layout: BindGroupLayout,
+    pending: Vec<(BindGroup, u32)>,
+}
+impl Expand {
+    fn new(device: &Device) -> Self {
+        let label = "Two sides for rays";
+        let module = shader(device, label, &[include_str!("../shaders/caster.wgsl")]);
+        let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some(label),
+            entries: &std::array::from_fn::<_, 4, _>(|i| BindGroupLayoutEntry {
+                binding: i as u32,
+                visibility: ShaderStages::COMPUTE,
+                ty: BindingType::Buffer {
+                    ty: BufferBindingType::Storage { read_only: i < 2 },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }),
+        });
+        let pipeline = compute(device, &module, label, "expand", &[Some(&layout)]);
+        Self {
+            pipeline,
+            layout,
+            pending: vec![],
+        }
+    }
+
+    fn run(&mut self, cmd: &mut CommandEncoder) {
+        if self.pending.is_empty() {
+            return;
+        }
+        let mut pass = cmd.begin_compute_pass(&ComputePassDescriptor {
+            label: Some("Two sides for rays"),
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(&self.pipeline);
+        for (group, work) in self.pending.drain(..) {
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(work, 1, 1);
+        }
+    }
+}
+
+impl Casters {
+    /// A solid with an existing storage-readable buffer of u32 indices.
+    pub fn indexed(
+        &mut self,
+        gpu: &Gpu,
+        label: &str,
+        corners: Corners<'_>,
+        indices: &Buffer,
+        count: u32,
+    ) -> Caster {
+        let triangles = Triangles {
+            indices,
+            vertices: corners.buffer,
+            first: [0; 2],
+            count,
+            part: 0,
+            kept: count,
+        };
+        self.mesh_caster(gpu, label, corners, triangles, false)
+    }
+
+    /// Gather the pieces that cast shadows from the existing raster index
+    /// buffer (COPY_SRC). A moving shape must be submitted with again().
+    pub fn parts(
+        &mut self,
+        gpu: &Gpu,
+        cmd: &mut CommandEncoder,
+        corners: Corners<'_>,
+        indices: &Buffer,
+        ranges: impl IntoIterator<Item = std::ops::Range<u32>>,
+        moving: bool,
+    ) -> Caster {
+        let ranges: Vec<_> = ranges.into_iter().filter(|r| !r.is_empty()).collect();
+        let count: u32 = ranges.iter().map(|r| r.end - r.start).sum();
+        let kept = gpu.device.create_buffer(&BufferDescriptor {
+            label: Some("Opaque triangles"),
+            size: 4 * u64::from(count.max(1)),
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut offset = 0;
+        for range in ranges {
+            let bytes = 4 * u64::from(range.end - range.start);
+            cmd.copy_buffer_to_buffer(indices, 4 * u64::from(range.start), &kept, offset, bytes);
+            offset += bytes;
+        }
+        let triangles = Triangles {
+            indices: &kept,
+            vertices: corners.buffer,
+            first: [0; 2],
+            count,
+            part: 0,
+            kept: count,
+        };
+        self.mesh_caster(gpu, "Opaque parts", corners, triangles, moving)
+    }
+
+    pub(crate) fn mesh_caster(
+        &mut self,
+        gpu: &Gpu,
+        label: &str,
+        corners: Corners<'_>,
+        triangles: Triangles<'_>,
+        moving: bool,
+    ) -> Caster {
+        let Triangles {
+            indices,
+            vertices,
+            first: [corner, first],
+            count,
+            part,
+            kept,
+        } = triangles;
+        let device = &gpu.device;
+        let len = (kept * 2).max(3);
+        let faces = device.create_buffer(&BufferDescriptor {
+            label: Some(label),
+            size: u64::from(len) * 4,
+            usage: BufferUsages::STORAGE | BufferUsages::BLAS_INPUT,
+            mapped_at_creation: false,
+        });
+        if count != 0 {
+            let pick = util::DeviceExt::create_buffer_init(
+                device,
+                &util::BufferInitDescriptor {
+                    label: Some(label),
+                    contents: bytemuck::cast_slice(&[first, count, corner, part, 0]),
+                    usage: BufferUsages::STORAGE,
+                },
+            );
+            let bindings = [indices, vertices, &pick, &faces].map(Buffer::as_entire_binding);
+            self.expand.pending.push((
+                group(device, &self.expand.layout, &bindings),
+                count.div_ceil(3 * 64),
+            ));
+        }
+        let flags = if moving {
+            AccelerationStructureFlags::PREFER_FAST_BUILD
+        } else {
+            AccelerationStructureFlags::PREFER_FAST_TRACE
+        };
+        let caster = Caster::new(
+            device,
+            label,
+            corners,
+            Some((faces, IndexFormat::Uint32, len)),
+            flags,
+        );
+        if !moving {
+            self.builds.push((caster.clone(), 0));
+        }
+        caster
+    }
+}
+
 /// Where actors put what throws a shadow.
 pub struct Casters {
+    expand: Expand,
     scene: Option<BindGroup>,
     builds: Vec<(Caster, u32)>,
     places: Vec<TlasInstance>,
@@ -424,6 +597,7 @@ impl Rays {
         };
         let mut rays = Self {
             casters: Casters {
+                expand: Expand::new(&gpu.device),
                 scene: None,
                 builds: Vec::new(),
                 places: Vec::new(),
@@ -510,7 +684,8 @@ impl Rays {
             self.forget();
         }
         let changes = self.last.step(mesh);
-        if self.ground.len() != count {
+        // The first frame with rays can be in orbit, with no pieces yet.
+        if self.places.is_none() || self.ground.len() != count {
             let places = gpu.device.create_buffer(&BufferDescriptor {
                 label: Some("Ground for rays"),
                 size: 16 * ((count + TURNING) * POSTS) as u64,
@@ -660,6 +835,7 @@ impl Rays {
     }
     /// Build what is new and put all in its place. Tells whether the shaders need another group.
     pub fn build(&mut self, gpu: &Gpu, cmd: &mut CommandEncoder) -> bool {
+        self.casters.expand.run(cmd);
         let Casters { builds, places, .. } = &mut self.casters;
         let count = places.len();
         let grown = count > self.tlas.get().len();

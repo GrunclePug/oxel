@@ -140,7 +140,3 @@ fn map(device: &Device, side: u32) -> Texture {
         view_formats: &[],
     })
 }
-/// One texel for pictures without a planet.
-pub(crate) fn nothing(device: &Device) -> TextureView {
-    map(device, 1).create_view(&view())
-}

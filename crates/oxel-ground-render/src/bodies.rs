@@ -556,14 +556,14 @@ pub struct Pipelines {
     crumbs_gbuf: RenderPipeline,
     shadow: RenderPipeline,
     grains: RenderPipeline,
-    places: Option<ComputePipeline>,
+    places: Option<(ComputePipeline, BindGroupLayout)>,
 }
 
 impl Pipelines {
     pub fn new(
         device: &Device,
         module: &ShaderModule,
-        [scene, cascade, behind, air, dark, shaped]: [&BindGroupLayout; 6],
+        [scene, cascade, behind, air, dark]: [&BindGroupLayout; 5],
         rays: bool,
     ) -> Self {
         let buffers = [Some(VertexBufferLayout {
@@ -592,13 +592,15 @@ impl Pipelines {
             &[Some(scene), Some(dark)],
         );
         let places = rays.then(|| {
-            compute(
+            let shaped = shaped_layout(device);
+            let pipeline = compute(
                 device,
                 module,
                 "Bodies for rays",
                 "crumb_places_cs",
-                &[None, Some(shaped), Some(air)],
-            )
+                &[None, Some(&shaped), Some(air)],
+            );
+            (pipeline, shaped)
         });
         Self {
             sky,
@@ -696,6 +698,9 @@ impl Bodies {
     }
     pub fn reset(&mut self) {
         self.prev.clear();
+    }
+    pub fn forget_rays(&mut self) {
+        self.caster = None;
     }
     pub fn buffers(&self) -> [&Buffer; 4] {
         [
@@ -867,11 +872,12 @@ impl Bodies {
         gpu: &Gpu,
         cmd: &mut CommandEncoder,
         look: &Pipelines,
-        layout: &BindGroupLayout,
         air: &BindGroup,
         casters: &mut Casters,
     ) {
-        let Some(pipeline) = &look.places else { return };
+        let Some((pipeline, layout)) = &look.places else {
+            return;
+        };
         let mut left = TRACED;
         let [single, crowds, _] = self.counts;
         // The nearest come last among those of a kind.

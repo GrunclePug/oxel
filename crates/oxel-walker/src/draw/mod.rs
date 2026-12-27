@@ -142,8 +142,6 @@ struct Wardrobe {
     shovel: Mesh,
     points: Buffer,
     indices: Buffer,
-    /// Its triangles again if the card follows rays, and how many points they have.
-    faces: Vec<u32>,
     count: u32,
     skin: Option<Skin>,
     coats: [TextureView; 2],
@@ -243,10 +241,9 @@ impl Wardrobe {
             skin: None,
             indices: d.create_buffer_init(&util::BufferInitDescriptor {
                 label: Some("Triangles of a person"),
-                usage: BufferUsages::INDEX,
+                usage: BufferUsages::INDEX | BufferUsages::COPY_SRC,
                 contents: bytemuck::cast_slice(&asset.indices),
             }),
-            faces: if gpu.rays { asset.indices } else { vec![] },
             bound: bind(d, layout, people, prev_people, &coats, cloth),
             heads: asset.heads,
             levels: [asset.near, asset.middle, asset.far],
@@ -439,6 +436,11 @@ fn in_view(view_proj: &glam::Mat4, centre: Vec3, radius: f32) -> bool {
 
 impl Actors for Figure {
     fn restyle(&mut self, kit: &Kit<'_>) -> Result<()> {
+        if !kit.rays {
+            for wear in &mut self.outfits {
+                wear.skin = None;
+            }
+        }
         let d = &kit.gpu.device;
         let code = [kit.prelude, include_str!("figure.wgsl"), &skin::shape()].join("\n");
         let module = checked(kit.gpu, "People", || {
@@ -591,7 +593,7 @@ impl Actors for Figure {
                 None,
                 false,
             ),
-            skin: kit.gpu.rays.then(|| {
+            skin: kit.rays.then(|| {
                 let buffer = |binding, read_only| BindGroupLayoutEntry {
                     binding,
                     visibility: ShaderStages::COMPUTE,
@@ -790,18 +792,23 @@ impl Actors for Figure {
                         .chain(held)
                         .flat_map(|m| &m.parts)
                         .filter(|p| matches!(p.kind, Kind::Body | Kind::Head));
-                    let faces: Vec<u32> = parts
-                        .flat_map(|p| &wear.faces[p.indices.start as usize..p.indices.end as usize])
-                        .copied()
-                        .collect();
                     let corners = Corners {
                         buffer: &skin.places,
                         stride: 16,
                         first: who as u32 * wear.count,
                         count: wear.count,
                     };
-                    skin.casters[who] =
-                        Some((kind, Casters::moving(gpu, "Person", corners, &faces)));
+                    skin.casters[who] = Some((
+                        kind,
+                        casters.parts(
+                            gpu,
+                            cmd,
+                            corners,
+                            &wear.indices,
+                            parts.map(|p| p.indices.clone()),
+                            true,
+                        ),
+                    ));
                 }
                 if let Some((_, caster)) = &skin.casters[who] {
                     casters.again(caster);

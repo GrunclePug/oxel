@@ -58,8 +58,6 @@ struct Shape {
     indices: Buffer,
     count: u32,
     sort: Sort,
-    /// Its triangles until rays need them, and what they find then.
-    faces: Vec<u32>,
     caster: Option<Caster>,
 }
 
@@ -228,7 +226,7 @@ fn upload(
         dirty_prev: false,
         indices: make(
             "Solid triangles",
-            BufferUsages::INDEX,
+            BufferUsages::INDEX | (gpu.traced() & BufferUsages::STORAGE),
             match indices {
                 [] => &[0; 4],
                 some => bytemuck::cast_slice(some),
@@ -236,11 +234,6 @@ fn upload(
         ),
         count: indices.len() as u32,
         sort,
-        faces: if gpu.rays && sort == Sort::Solid {
-            indices.to_vec()
-        } else {
-            Vec::new()
-        },
         caster: None,
     }
 }
@@ -437,6 +430,11 @@ impl Actors for Solids {
                 false,
             ),
         })?);
+        if !kit.rays {
+            for shape in &mut self.shapes {
+                shape.caster = None;
+            }
+        }
         Ok(())
     }
 
@@ -558,7 +556,7 @@ impl Actors for Solids {
                     first: 0,
                     count: shape.curr_positions.len() as u32,
                 };
-                casters.shape(gpu, "Solid", corners, &std::mem::take(&mut shape.faces))
+                casters.indexed(gpu, "Solid", corners, &shape.indices, shape.count)
             });
             for part in &self.placed[range.start as usize..range.end as usize] {
                 casters.place(

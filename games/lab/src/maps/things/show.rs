@@ -91,8 +91,7 @@ struct Model {
     ball: (Vec3, f32),
     images: [TextureView; 2],
     group: Option<BindGroup>,
-    /// The triangles of each detail until rays need them, and what they find then.
-    faces: Vec<Vec<u32>>,
+    /// Only for levels that have cast a shadow by rays.
     casters: Vec<Option<Caster>>,
 }
 impl Model {
@@ -105,14 +104,6 @@ impl Model {
                 contents,
             })
         };
-        let faces = mesh.levels.iter().map(|level| {
-            let own = level.indices.start as usize..level.indices.end as usize;
-            if gpu.rays {
-                mesh.indices[own].to_vec()
-            } else {
-                vec![]
-            }
-        });
         Self {
             kind,
             corners: make(
@@ -122,11 +113,10 @@ impl Model {
             ),
             indices: make(
                 "Triangles of a thing",
-                BufferUsages::INDEX,
+                BufferUsages::INDEX | BufferUsages::COPY_SRC,
                 bytemuck::cast_slice(&mesh.indices),
             ),
-            faces: faces.collect(),
-            casters: mesh.levels.iter().map(|_| None).collect(),
+            casters: vec![],
             levels: mesh.levels,
             ball: mesh.ball,
             images: [
@@ -533,6 +523,11 @@ fn borders(lens: &Lens) -> [Vec4; 4] {
 
 impl Actors for Props {
     fn restyle(&mut self, kit: &Kit<'_>) -> Result<()> {
+        if !kit.rays {
+            for model in &mut self.models {
+                model.casters = vec![];
+            }
+        }
         let d = &kit.gpu.device;
         let shared = self.shared.get_or_insert_with(|| Shared::new(d));
         let occluders = format!("const OCCLUDERS={}u;", oxel_ground_render::OCCLUDERS);
@@ -738,7 +733,7 @@ impl Actors for Props {
     fn cast(
         &mut self,
         gpu: &Gpu,
-        _: &mut CommandEncoder,
+        cmd: &mut CommandEncoder,
         scene: &Scene<'_>,
         casters: &mut Casters,
     ) {
@@ -762,6 +757,9 @@ impl Actors for Props {
                 }
                 let model = &mut self.models[m];
                 let level = Self::level(model, pixels);
+                if model.casters.is_empty() {
+                    model.casters.resize(model.levels.len(), None);
+                }
                 let caster = model.casters[level].get_or_insert_with(|| {
                     let Level { corners, .. } = &model.levels[level];
                     let corners = Corners {
@@ -770,8 +768,15 @@ impl Actors for Props {
                         first: corners.start,
                         count: corners.len() as u32,
                     };
-                    let faces = std::mem::take(&mut model.faces[level]);
-                    casters.shape(gpu, "Thing", corners, &faces)
+                    let own = model.levels[level].indices.clone();
+                    casters.parts(
+                        gpu,
+                        cmd,
+                        corners,
+                        &model.indices,
+                        std::iter::once(own),
+                        false,
+                    )
                 });
                 let at = Affine3A::from_scale_rotation_translation(
                     Vec3::splat(row.place[3]),

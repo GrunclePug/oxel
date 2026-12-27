@@ -803,7 +803,6 @@ impl Deck {
         [aloft, above, all, below]: [Vec3; 4],
         dims: f64,
     ) {
-        frame.deck[7].z = self.over.snow as f32;
         let Some((mut now, asked)) = self.now else {
             return;
         };
@@ -1055,22 +1054,6 @@ fn volume(
         view_formats: &[],
     })
 }
-/// Empty texels for pictures without such a sky.
-pub(crate) fn nothing(device: &Device) -> [TextureView; 3] {
-    let [air, rain] = [TextureFormat::Rgba16Float, TextureFormat::Rgba8Unorm].map(|format| {
-        volume(
-            device,
-            "No clouds",
-            [1; 3],
-            format,
-            TextureUsages::COPY_DST,
-            1,
-        )
-        .create_view(&Default::default())
-    });
-    [air, rain, quilt::nothing(device)]
-}
-
 /// The picture of the clouds, half as fine as the others. They are soft.
 pub(crate) fn picture(device: &Device, size: [u32; 2]) -> (Texture, TextureView) {
     let tex = crate::gpu::texture(

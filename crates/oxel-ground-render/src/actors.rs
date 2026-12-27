@@ -1,11 +1,6 @@
 //! Objects drawn by the application inside the terrain's image: vehicles,
 //! characters, props. They share its light, shadows, water and haze.
-use super::{
-    Scene,
-    crowd_floor::{Growth, Under},
-    gpu::Gpu,
-    rays::Casters,
-};
+use super::{Scene, crowd_floor::Growth, gpu::Gpu, rays::Casters};
 use crate::targets::CASCADES;
 use anyhow::Result;
 use glam::{Mat4, Quat};
@@ -48,8 +43,8 @@ pub struct Kit<'a> {
     pub cascade: &'a BindGroupLayout,
     /// Height of the drawn ground under `Actors::support`, for tyres.
     pub support: &'a TextureView,
-    /// The ground around the eye and what presses there, for [`Floor`](crate::Floor).
-    pub under: &'a Under,
+    /// Whether the current shaders follow rays. Release cached casters when this turns off.
+    pub rays: bool,
 }
 
 #[expect(

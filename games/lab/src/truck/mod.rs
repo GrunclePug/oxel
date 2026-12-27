@@ -158,9 +158,6 @@ pub struct Truck {
     instances: Buffer,
     /// The body and the four wheels in this frame.
     placed: [InstanceData; 5],
-    /// Triangles of the body and of a wheel until rays need them, and what they find then.
-    /// A wheel is round there, and the arms that carry it stand still.
-    faces: [Vec<u32>; 2],
     corners: u32,
     casters: Option<[Caster; 2]>,
     prev_instances: Buffer,
@@ -291,16 +288,6 @@ impl Truck {
             let normal = model.pieces.iter().any(|p| p.coating[1] == Some(i));
             map(gpu, img, normal)
         });
-        let faces = [false, true].map(|wheel| {
-            let parts = model
-                .pieces
-                .iter()
-                .filter(|p| gpu.rays && p.wheel == wheel && !p.clear);
-            parts
-                .flat_map(|p| &model.indices[p.original.start as usize..p.original.end as usize])
-                .copied()
-                .collect()
-        });
         let pure = |v| image::RgbaImage::from_pixel(1, 1, image::Rgba(v));
         Self {
             pose: TruckPose::default(),
@@ -316,7 +303,7 @@ impl Truck {
             }),
             indices: d.create_buffer_init(&util::BufferInitDescriptor {
                 label: Some("Rigid triangles"),
-                usage: BufferUsages::INDEX,
+                usage: BufferUsages::INDEX | BufferUsages::COPY_SRC,
                 contents: bytemuck::cast_slice(&model.indices),
             }),
             parts: model
@@ -354,7 +341,6 @@ impl Truck {
                 mapped_at_creation: false,
             }),
             placed: [InstanceData::zeroed(); 5],
-            faces,
             corners: model.points.len() as u32,
             casters: None,
             prev_instances,
@@ -518,6 +504,9 @@ impl Truck {
 
 impl Actors for Truck {
     fn restyle(&mut self, kit: &Kit<'_>) -> Result<()> {
+        if !kit.rays {
+            self.casters = None;
+        }
         let d = &kit.gpu.device;
         let film = self.films.view();
         for part in &mut self.parts {
@@ -747,7 +736,7 @@ impl Actors for Truck {
         self.prev_pose = self.visible.then_some((self.pose, self.whole));
     }
 
-    fn cast(&mut self, gpu: &Gpu, _: &mut CommandEncoder, _: &Scene<'_>, casters: &mut Casters) {
+    fn cast(&mut self, gpu: &Gpu, cmd: &mut CommandEncoder, _: &Scene<'_>, casters: &mut Casters) {
         if !self.visible {
             return;
         }
@@ -758,8 +747,16 @@ impl Actors for Truck {
                 first: 0,
                 count: self.corners,
             };
-            [("Body", 0), ("Wheel", 1)].map(|(label, i)| {
-                casters.shape(gpu, label, corners, &std::mem::take(&mut self.faces[i]))
+            [false, true].map(|wheel| {
+                let parts = self.parts.iter().filter(|p| p.wheel == wheel && !p.clear);
+                casters.parts(
+                    gpu,
+                    cmd,
+                    corners,
+                    &self.indices,
+                    parts.map(|p| p.original.clone()),
+                    false,
+                )
             })
         });
         for (i, at) in self

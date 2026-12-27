@@ -242,6 +242,7 @@ impl Pipelines {
     }
 }
 
+#[derive(Clone)]
 pub struct Layouts {
     /// Only the frame parameters. The full scene holds the shadow itself.
     frame: BindGroupLayout,

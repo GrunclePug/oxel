@@ -517,12 +517,10 @@ struct Pipelines {
     sort: ComputePipeline,
     layouts: [BindGroupLayout; 3],
     sampler: Sampler,
-    ground: TextureView,
-    pressed: [TextureView; 2],
-    trodden: Buffer,
-    maps: Buffer,
 }
 struct Groups {
+    /// Rebind after the floor was hidden and the renderer released its maps.
+    maps: Buffer,
     /// By which map of what is pressed is the new one.
     around: [BindGroup; 2],
     picks: BindGroup,
@@ -682,6 +680,9 @@ impl Floor {
         self.free.push([first, end - first]);
     }
     pub fn clear(&mut self) {
+        self.groups = None;
+        self.kept = None;
+        self.chunks = None;
         self.tiles.clear();
         self.lists.clear();
         (self.changed, self.base, self.last) = (true, None, None);
@@ -698,7 +699,7 @@ impl Floor {
     fn shows(&self) -> bool {
         !self.hidden && !self.tiles.is_empty() && !self.lists.is_empty() && self.groups.is_some()
     }
-    fn bind(&mut self, gpu: &Gpu) {
+    fn bind(&mut self, gpu: &Gpu, under: &Under) {
         let (Some(look), Some(shapes), Some(pictures), Some(kept), Some(chunks)) = (
             &self.look,
             &self.shapes,
@@ -713,17 +714,18 @@ impl Floor {
         let view = BindingResource::TextureView;
         let [_, _, colours, slopes] = &pictures.views;
         self.groups = Some(Groups {
-            around: look.pressed.each_ref().map(|pressed| {
+            maps: under.maps.clone(),
+            around: under.pressed.each_ref().map(|pressed| {
                 group(
                     device,
                     around,
                     &[
-                        look.maps.as_entire_binding(),
+                        under.maps.as_entire_binding(),
                         kept.sight.as_entire_binding(),
                         shapes.kinds.as_entire_binding(),
-                        view(&look.ground),
+                        view(&under.ground),
                         view(pressed),
-                        look.trodden.as_entire_binding(),
+                        under.trodden.as_entire_binding(),
                     ],
                 )
             }),
@@ -1032,10 +1034,6 @@ impl Actors for Floor {
                 count: step("Counting plants", "floor_count"),
                 sort: step("Sorting plants", "floor_sort"),
                 sampler: crate::pack::sampler(device),
-                ground: kit.under.ground.clone(),
-                pressed: kit.under.pressed.clone(),
-                trodden: kit.under.trodden.clone(),
-                maps: kit.under.maps.clone(),
                 layouts: layouts.clone(),
             }
         })?);
@@ -1087,8 +1085,12 @@ impl Actors for Floor {
             }
             chunks.write(gpu, bytemuck::cast_slice(&self.lists));
         }
-        if self.groups.is_none() {
-            self.bind(gpu);
+        if self
+            .groups
+            .as_ref()
+            .is_none_or(|groups| groups.maps != on.under.maps)
+        {
+            self.bind(gpu, on.under);
         }
         if !self.shows() {
             return;

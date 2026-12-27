@@ -10,7 +10,7 @@ fn whole(texture: &Texture) -> TextureView {
 }
 
 /// The layout of group 0 in every pass that shades a surface.
-pub fn scene_layout(gpu: &Gpu) -> BindGroupLayout {
+pub fn scene_layout(gpu: &Gpu, traced: bool) -> BindGroupLayout {
     // Airborne matter is lit in compute passes by the same light.
     let everywhere = |entry| BindGroupLayoutEntry {
         visibility: ShaderStages::VERTEX_FRAGMENT | ShaderStages::COMPUTE,
@@ -63,8 +63,8 @@ pub fn scene_layout(gpu: &Gpu) -> BindGroupLayout {
         super::marks::entry(29),
         rays,
     ];
-    // Only a card that follows rays knows of the last one.
-    let entries = &entries[..entries.len() - usize::from(!gpu.rays)];
+    // Only shaders that follow rays take the last binding.
+    let entries = &entries[..entries.len() - usize::from(!traced)];
     gpu.device
         .create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("Frame and lighting"),
@@ -119,8 +119,8 @@ pub struct Tables {
     swells: TextureView,
     pub marks: TextureView,
     /// Their air with its light, and its rain.
-    pub clouds: [TextureView; 3],
-    pub shroud: TextureView,
+    pub clouds: Option<[TextureView; 3]>,
+    pub shroud: Option<TextureView>,
     weather: TextureView,
 }
 
@@ -129,6 +129,45 @@ pub struct Shadows {
     /// The same with crowns alone, on a card that follows rays, see [`Actors::crowns`](crate::Actors::crowns).
     pub crowns: Vec<TextureView>,
     pub groups: [BindGroup; CASCADES],
+}
+
+impl Shadows {
+    fn maps(
+        device: &Device,
+        rays: bool,
+    ) -> (TextureView, [TextureView; CASCADES], Vec<TextureView>) {
+        let map = device.create_texture(&TextureDescriptor {
+            label: Some("Solar visibility"),
+            size: Extent3d {
+                width: SHADOW_SIZE,
+                height: SHADOW_SIZE,
+                depth_or_array_layers: (CASCADES * if rays { 2 } else { 1 }) as u32,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: DEPTH,
+            usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let view = |layer| {
+            map.create_view(&TextureViewDescriptor {
+                dimension: Some(TextureViewDimension::D2),
+                base_array_layer: layer as u32,
+                array_layer_count: Some(1),
+                ..Default::default()
+            })
+        };
+        let views = std::array::from_fn(view);
+        let crowns = (CASCADES..map.depth_or_array_layers() as usize)
+            .map(view)
+            .collect();
+        (whole(&map), views, crowns)
+    }
+
+    pub fn trace(&mut self, device: &Device, tables: &mut Tables, rays: bool) {
+        (tables.shadow, self.views, self.crowns) = Self::maps(device, rays);
+    }
 }
 
 impl Tables {
@@ -155,32 +194,7 @@ impl Tables {
         ]: [TextureView; 12],
     ) -> anyhow::Result<(Self, Shadows)> {
         let device = &gpu.device;
-        let map = device.create_texture(&TextureDescriptor {
-            label: Some("Solar visibility"),
-            size: Extent3d {
-                width: SHADOW_SIZE,
-                height: SHADOW_SIZE,
-                depth_or_array_layers: (CASCADES * if gpu.rays { 2 } else { 1 }) as u32,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: TextureDimension::D2,
-            format: DEPTH,
-            usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        });
-        let view = |layer| {
-            map.create_view(&TextureViewDescriptor {
-                dimension: Some(TextureViewDimension::D2),
-                base_array_layer: layer as u32,
-                array_layer_count: Some(1),
-                ..Default::default()
-            })
-        };
-        let views = std::array::from_fn(view);
-        let crowns = (CASCADES..map.depth_or_array_layers() as usize)
-            .map(view)
-            .collect();
+        let (shadow, views, crowns) = Shadows::maps(device, false);
         let linear = SamplerDescriptor {
             mag_filter: FilterMode::Linear,
             min_filter: FilterMode::Linear,
@@ -225,7 +239,7 @@ impl Tables {
         });
         let tables = Self {
             frame: frame.clone(),
-            shadow: whole(&map),
+            shadow,
             compare: device.create_sampler(&SamplerDescriptor {
                 compare: Some(CompareFunction::LessEqual),
                 ..linear
@@ -248,8 +262,8 @@ impl Tables {
             churns,
             sheets,
             swells,
-            clouds: super::deck::nothing(device),
-            shroud: super::shroud::nothing(device),
+            clouds: None,
+            shroud: None,
             marks: super::marks::upload(gpu, &[]),
             weather,
         };
@@ -295,6 +309,13 @@ impl Tables {
         casters: Option<&Tlas>,
     ) -> BindGroup {
         let view = BindingResource::TextureView;
+        // In clear weather the shader skips these. Share compatible bindings.
+        let [air, rain, fields] = self
+            .clouds
+            .as_ref()
+            .map_or([&self.noise, &self.noise, &self.reflectance], |views| {
+                views.each_ref()
+            });
         let mut entries = vec![
             (0, self.frame.as_entire_binding()),
             (1, view(&self.shadow)),
@@ -315,10 +336,10 @@ impl Tables {
             (18, view(&self.chart)),
             (19, view(&self.net)),
             (20, view(&self.churns)),
-            (21, view(&self.clouds[0])),
-            (26, view(&self.clouds[1])),
-            (27, view(&self.clouds[2])),
-            (28, view(&self.shroud)),
+            (21, view(air)),
+            (26, view(rain)),
+            (27, view(fields)),
+            (28, view(self.shroud.as_ref().unwrap_or(&self.packs))),
             (22, view(&self.weather)),
             (23, view(&self.sheets)),
             (24, view(&self.swells)),

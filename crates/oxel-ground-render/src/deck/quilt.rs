@@ -286,11 +286,6 @@ fn map(device: &Device, side: u32) -> Texture {
         view_formats: &[],
     })
 }
-/// One texel for pictures without clouds.
-pub(super) fn nothing(device: &Device) -> TextureView {
-    map(device, 1).create_view(&Default::default())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
