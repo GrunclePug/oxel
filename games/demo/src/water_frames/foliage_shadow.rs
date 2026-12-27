@@ -3,7 +3,7 @@
 use super::*;
 use crate::assets::model;
 use oxel_asset::{AssetSet, MeshData, ModelId};
-use oxel_core::chunk::CHUNK_SIZE;
+use oxel_core::scene::EDGE;
 use oxel_core::snapshot::Sky;
 use oxel_core::{CameraState, Environment};
 use oxel_render::foliage::Plant;
@@ -75,12 +75,7 @@ impl TerrainField for Bank {
             .filter_map(|i| {
                 let x = -37.0 + f64::from(i % 3) * 0.9;
                 let z = 18.5 + f64::from(i) * 2.6;
-                if (cx, cz)
-                    != (
-                        (x / CHUNK_SIZE).floor() as i32,
-                        (z / CHUNK_SIZE).floor() as i32,
-                    )
-                {
+                if (cx, cz) != ((x / EDGE).floor() as i32, (z / EDGE).floor() as i32) {
                     return None;
                 }
                 Some(Plant {

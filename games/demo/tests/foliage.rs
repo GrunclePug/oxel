@@ -4,10 +4,10 @@
 #![cfg(feature = "client")]
 use oxel_core::{Snapshot, glam::DVec3};
 use oxel_demo::walk::{self, Shot, View};
+use oxel_landscape::{Biome, World, foliage::Kind};
 use oxel_render::{
     AdapterChoice, CrawlCount, CrawlFrame, Gpu, Image, RenderConfig, Renderer, crawl,
 };
-use oxel_terrain::{Biome, World, foliage::Kind};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 

@@ -20,6 +20,7 @@ sound = ["client", "oxel-app/audio-device"]
 client = ["dep:oxel-app", "dep:oxel-render"]
 
 [dependencies]
+oxel-chunks.workspace = true
 anyhow.workspace = true
 oxel-app = { workspace = true, optional = true }
 oxel-render = { workspace = true, optional = true }
@@ -36,7 +37,7 @@ oxel-combat = { workspace = true, features = ["physics"] }
 oxel-water.workspace = true
 oxel-world.workspace = true
 ron.workspace = true
-oxel-terrain.workspace = true
+oxel-landscape.workspace = true
 serde.workspace = true
 
 [build-dependencies]

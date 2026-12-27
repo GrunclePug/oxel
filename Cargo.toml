@@ -24,7 +24,6 @@ oxel-world = { path = "crates/oxel-world" }
 oxel-core = { path = "crates/oxel-core" }
 oxel-chunks = { path = "crates/oxel-chunks" }
 oxel-chunks-render = { path = "crates/oxel-chunks-render" }
-oxel-terrain = { path = "crates/oxel-terrain" }
 oxel-landscape = { path = "crates/oxel-landscape" }
 oxel-inventory = { path = "crates/oxel-inventory", default-features = false }
 oxel-lifeskill = { path = "crates/oxel-lifeskill" }

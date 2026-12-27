@@ -14,7 +14,7 @@ coat matter systems
 coat-render coat ground ground-render
 combat core physics
 core asset chunks water weather
-demo anim app asset character combat core inventory lifeskill nav npc physics quests render terrain water world
+demo anim app asset character chunks combat core inventory landscape lifeskill nav npc physics quests render water world
 divide ground soil
 drift ground systems vehicle
 engine-bake
@@ -42,7 +42,6 @@ sky soil systems
 soil
 space burn ground sky systems
 systems
-terrain landscape
 tool asset core render
 ui asset core
 validation boat bodies bolts burn cloth divide drift ground hydro matter planet plants sea sky soil space systems validation-scenes vehicle walker whitewater

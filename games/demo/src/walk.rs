@@ -16,13 +16,13 @@ use oxel_core::snapshot::Sky;
 use oxel_core::{
     AnimState, Clip, EntityKey, Environment, Instance, InstanceFlags, Skinned, Snapshot, Tick,
 };
-use oxel_terrain::{CellKind, Recipe, Surface, WaterKind, World};
+use oxel_landscape::{CellKind, Recipe, Surface, WaterKind, World};
 
 use crate::assets::{anim, body, material, scene};
 pub use crate::look_at;
 
 /// The island's recipe: the generator's small test world.
-pub const RECIPE: &str = include_str!("../../../crates/oxel-terrain/recipes/small.ron");
+pub const RECIPE: &str = include_str!("../../../crates/oxel-landscape/recipes/small.ron");
 
 /// Morning and dusk, local solar time.
 pub const MORNING: f64 = 9.0;
@@ -497,7 +497,7 @@ mod tests {
 
     #[test]
     fn spots_are_a_beach_a_valley_and_a_ridge() {
-        let w = world(oxel_terrain::default_threads());
+        let w = world(oxel_landscape::default_threads());
         let s = Spots::find(&w);
         let sea = w.recipe.sea_level_m;
         let h = |p: [f64; 2]| ground(&w, p[0], p[1]);

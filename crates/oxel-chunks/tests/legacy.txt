@@ -1,16 +1,1 @@
-crates/oxel-core/src/lib.rs 8
 crates/oxel-core/src/save.rs 1
-crates/oxel-terrain/Cargo.toml 1
-games/demo/Cargo.toml 1
-games/demo/src/foliage.rs 1
-games/demo/src/island.rs 14
-games/demo/src/lib.rs 22
-games/demo/src/stairs.rs 12
-games/demo/src/village.rs 5
-games/demo/src/walk.rs 2
-games/demo/src/water_frames.rs 18
-games/demo/src/water_frames/foliage_shadow.rs 4
-games/demo/tests/foliage.rs 1
-games/demo/tests/simulation/building.rs 2
-games/demo/tests/simulation/gather.rs 1
-games/demo/tests/terrain.rs 2

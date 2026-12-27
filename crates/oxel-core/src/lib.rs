@@ -8,15 +8,6 @@
 pub mod anim_state;
 pub mod audio;
 pub mod camera;
-#[deprecated(note = "Use oxel_chunks for loading and oxel_core::scene for authored assets")]
-pub mod chunk {
-    pub use crate::scene::{CellKey, EDGE as CHUNK_SIZE, SceneSource as SceneChunks};
-    pub use oxel_chunks::{
-        Address as ChunkCoord, CubeSource as ChunkSource, Empty as NoChunks, LoadError as ChunkError,
-        Residency as Chunks, View as ChunkView,
-    };
-}
-pub use chunk::*;
 pub mod dump;
 pub mod flicker;
 pub mod game;

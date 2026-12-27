@@ -2689,16 +2689,17 @@ dependencies = [
  "oxel-app",
  "oxel-asset",
  "oxel-character",
+ "oxel-chunks",
  "oxel-combat",
  "oxel-core",
  "oxel-inventory",
+ "oxel-landscape",
  "oxel-lifeskill",
  "oxel-nav",
  "oxel-npc",
  "oxel-physics",
  "oxel-quests",
  "oxel-render",
- "oxel-terrain",
  "oxel-water",
  "oxel-world",
  "ron",
@@ -3057,13 +3058,6 @@ dependencies = [
  "rustix 1.1.6",
  "serde",
  "serde_json",
-]
-
-[[package]]
-name = "oxel-terrain"
-version = "0.164.2"
-dependencies = [
- "oxel-landscape",
 ]
 
 [[package]]

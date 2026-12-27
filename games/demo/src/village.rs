@@ -4,13 +4,14 @@
 //! The scene (`assets/scene/village.ron`) holds the walls, props and lamps;
 //! this module adds what a scene can't say: the door and the interior.
 
+use oxel_chunks::Address;
 use oxel_core::glam::DVec3;
-use oxel_core::{CHUNK_SIZE, ChunkCoord, EntityKey, Sim};
+use oxel_core::{EntityKey, Sim, scene::EDGE};
 use oxel_physics::Physics;
 use oxel_world::{Door, Doorway, EnvironmentOverride, Hinge, IndoorFog, InteriorSpace};
 
 /// The chunk the village fills, two kilometres east of the gallery.
-pub const CHUNK: ChunkCoord = oxel_core::scene::address(32, 0, 0);
+pub const CHUNK: Address = oxel_core::scene::address(32, 0, 0);
 
 /// How far from the middle of a doorway, horizontally, the player can
 /// reach to open or close its door, in metres.
@@ -18,7 +19,7 @@ pub const USE_RANGE: f64 = 1.6;
 
 /// The village chunk's corner in realm coordinates.
 fn origin() -> DVec3 {
-    DVec3::new(32.0 * CHUNK_SIZE, 0.0, 0.0)
+    DVec3::new(32.0 * EDGE, 0.0, 0.0)
 }
 
 /// The cottage's front door, closed: hinged on the west side of the doorway
@@ -111,7 +112,7 @@ pub fn place_building(
 /// The same platform transform is used for props and collision.
 fn spawn_halls(sim: &mut Sim, physics: &mut Physics) {
     let o = origin();
-    let platform = oxel_terrain::Site {
+    let platform = oxel_landscape::Site {
         name: "green".into(),
         kind: "village".into(),
         centre: (o.x + 48.0, 40.0),

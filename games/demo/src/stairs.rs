@@ -1,12 +1,12 @@
 //! Hall stair walk, shown in cutaway with the complete hall collision fixture.
 use crate::{Act, assets, sole_markers};
 use oxel_character::{Gaits, Stride, Walker};
+use oxel_chunks::{Address, CubeSource, Empty, View};
 use oxel_core::anim_state::{GroundPose, GroundingRequest, StairHistory};
 use oxel_core::glam::{DQuat, DVec3};
 use oxel_core::{
-    AnimState, ChunkCoord, ChunkSource, ChunkView, Clip, Dump, DumpError, EntityKey, Game,
-    GameState, InputFrame, Instance, InstanceFlags, NoChunks, SaveError, SaveKind, Sim, Skinned,
-    Snapshot, TICK_DT, Tick, libm,
+    AnimState, Clip, Dump, DumpError, EntityKey, Game, GameState, InputFrame, Instance,
+    InstanceFlags, SaveError, SaveKind, Sim, Skinned, Snapshot, TICK_DT, Tick, libm,
 };
 use oxel_physics::{Capsule, Physics};
 use serde::{Deserialize, Serialize};
@@ -137,14 +137,14 @@ impl<const HEIGHT: u32> Game for Stairs<HEIGHT> {
     const WEATHER: bool = true;
     type Action = Act;
     type Chunk = ();
-    fn chunk_source() -> Box<dyn ChunkSource<()>> {
-        Box::new(NoChunks)
+    fn chunk_source() -> Box<dyn CubeSource<()>> {
+        Box::new(Empty)
     }
-    fn start_chunks() -> Vec<ChunkCoord> {
+    fn start_chunks() -> Vec<Address> {
         Vec::new()
     }
-    fn required_chunks(&self, _: &Sim, _: &mut Vec<ChunkCoord>) {}
-    fn new(_: &mut Sim, _: &ChunkView<'_, ()>) -> anyhow::Result<Self> {
+    fn required_chunks(&self, _: &Sim, _: &mut Vec<Address>) {}
+    fn new(_: &mut Sim, _: &View<'_, ()>) -> anyhow::Result<Self> {
         anyhow::ensure!(
             [14, 18, 21].contains(&HEIGHT),
             "stair height must be 14, 18 or 21 decimetres"
@@ -174,7 +174,7 @@ impl<const HEIGHT: u32> Game for Stairs<HEIGHT> {
     fn tick(
         &mut self,
         sim: &mut Sim,
-        _: &ChunkView<'_, ()>,
+        _: &View<'_, ()>,
         input: &InputFrame<Act>,
     ) -> anyhow::Result<()> {
         self.step(Tick(sim.tick.0 + 1), input)
@@ -241,7 +241,7 @@ impl<const HEIGHT: u32> Game for Stairs<HEIGHT> {
     fn save(&self, _: &Sim, out: &mut GameState) -> Result<(), SaveError> {
         out.put("stairs", &self.state)
     }
-    fn load(_: &mut Sim, _: &ChunkView<'_, ()>, state: &GameState) -> anyhow::Result<Self> {
+    fn load(_: &mut Sim, _: &View<'_, ()>, state: &GameState) -> anyhow::Result<Self> {
         Ok(Self {
             physics: physics()?,
             state: state.get("stairs")?,

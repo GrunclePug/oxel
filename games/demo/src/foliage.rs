@@ -2,8 +2,8 @@
 use crate::assets::model;
 use oxel_app::WorldField;
 use oxel_core::{EntityKey, glam::DVec3};
+use oxel_landscape::{World, foliage::Kind};
 use oxel_render::{TerrainField, TerrainSamples, foliage::Plant};
-use oxel_terrain::{World, foliage::Kind};
 use std::sync::Arc;
 
 pub struct Field(pub WorldField);
