@@ -766,7 +766,13 @@ impl Haze {
         }
     }
     /// Let go of the puffs whose interval is over, one interval after the other.
-    fn release(&mut self, map: &mut Atlas, dt: f64, sky: &Weather<'_>, out: &mut Sink<'_>) {
+    fn release(
+        &mut self,
+        map: &mut Atlas,
+        [elapsed, remaining]: [f64; 2],
+        sky: &Weather<'_>,
+        out: &mut Sink<'_>,
+    ) {
         // The ends of an interval and of the tick may differ by rounding alone.
         let ready = interval(self.clock + 1e-6);
         let mut ripe = Vec::new();
@@ -786,21 +792,21 @@ impl Haze {
             let ends = ((interval(born) + 1) as f64 * FORMS_S).min(clock);
             let late = clock - ends;
             if ends > then {
-                fresh.retain_mut(|f| f.puff.pass(map, [ends - then, late], sky, out));
+                fresh.retain_mut(|f| f.puff.pass(map, [ends - then, late + remaining], sky, out));
             }
             then = ends;
             puff.way = sub(self.come, scale(sky.flow.wind().mean(1.), clock - born));
             let from = puff.stand();
-            if puff.pass(map, [(ends - born).max(0.), late], sky, out) {
+            if puff.pass(map, [(ends - born).max(0.), late + remaining], sky, out) {
                 self.meet(&mut fresh, Fresh { born, from, puff }, late);
             }
         }
         if clock > then {
-            fresh.retain_mut(|f| f.puff.pass(map, [clock - then, 0.], sky, out));
+            fresh.retain_mut(|f| f.puff.pass(map, [clock - then, remaining], sky, out));
         }
         for mut f in fresh {
             // One that is older than the tick has come farther than in it.
-            f.puff.came(f.from, dt.max(clock - f.born));
+            f.puff.came(f.from, elapsed.max(clock - f.born));
             self.place(f.puff);
         }
     }
@@ -827,6 +833,26 @@ impl Haze {
         reactions: &mut Reactions,
         out: &mut Vec<Particle>,
     ) {
+        // Pass and merge the existing trail each time another generation
+        // forms. Otherwise the first puffs of a long tick join the last
+        // before they have had their turn to settle or disperse.
+        let steps = (dt / FORMS_S - 1e-6).ceil().max(1.) as u32;
+        let h = dt / f64::from(steps);
+        for i in 0..steps {
+            let elapsed = f64::from(i) * h;
+            let remaining = f64::from(steps - i - 1) * h;
+            self.advance(map, [h, elapsed, remaining], sky, reactions);
+        }
+        let laps = self.come.map(|m| (m / PATTERN_M).round() * PATTERN_M);
+        out.extend(self.puffs.iter().map(|p| p.picture(laps)));
+    }
+    fn advance(
+        &mut self,
+        map: &mut Atlas,
+        [dt, elapsed, remaining]: [f64; 3],
+        sky: &Weather<'_>,
+        reactions: &mut Reactions,
+    ) {
         self.clock += dt;
         self.come = add(self.come, scale(sky.flow.wind().mean(1.), dt));
         let mut vapour = 0.;
@@ -838,16 +864,21 @@ impl Haze {
             if p.floor.is_nan() {
                 p.way = self.come;
             }
-            let from = p.stand();
-            let stays = p.pass(map, [dt, 0.], sky, &mut sink);
-            p.came(from, dt);
+            // The picture interpolates over the whole tick. Carry the
+            // displacement from earlier intervals into the mean speeds.
+            let mut from = p.stand();
+            if elapsed > 0. {
+                from.at = sub(from.at, scale(p.pace, elapsed));
+                from.way = sub(from.way, scale(p.breeze, elapsed));
+                from.sigma -= p.widens * elapsed;
+            }
+            let stays = p.pass(map, [dt, remaining], sky, &mut sink);
+            p.came(from, elapsed + dt);
             stays
         });
-        self.release(map, dt, sky, &mut sink);
+        self.release(map, [elapsed + dt, remaining], sky, &mut sink);
         self.vapour_m3 += vapour;
         self.join(dt);
-        let laps = self.come.map(|m| (m / PATTERN_M).round() * PATTERN_M);
-        out.extend(self.puffs.iter().map(|p| p.picture(laps)));
     }
     /// Neighbours in a trail grow into each other. Follow them as one, the
     /// sooner the older they are. Each looks for one now and then, among those

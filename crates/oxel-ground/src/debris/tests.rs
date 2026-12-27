@@ -18,11 +18,14 @@ fn field() -> (Domain, Location) {
     (w, at)
 }
 fn tick(w: &mut Domain) {
+    tick_at(w, DT);
+}
+fn tick_at(w: &mut Domain, dt: f64) {
     let centre = (!w.has_pickup()).then_some(w.bed.origin);
     let bed = &mut w.bed;
     bed.debris.step(
         &mut bed.map,
-        DT,
+        dt,
         bed.origin,
         &mut w.truck,
         &mut bed.trace,
@@ -1356,6 +1359,26 @@ fn a_cloud_of_snow_comes_down_as_a_thin_cover() {
 }
 
 #[test]
+fn a_late_puff_rewinds_only_as_far_as_its_birth() {
+    for birth in [1.5 * DT, 3.5 * DT] {
+        let mut w = Domain::new_empty(|_: [f64; 2]| dry_dirt(1.));
+        w.set_wind(crate::Wind {
+            speed: 6.,
+            ..Default::default()
+        });
+        let at = Location::new(1., 0.6, 0.);
+        let grain = puff(at, 0.3, 1e-5, [0., 0., 1e-3, 0.], 1);
+        w.bed.debris.haze.add(grain, birth);
+        let dt = 4. * DT;
+        tick_at(&mut w, dt);
+        let p = w.particles().iter().find(|p| p.haze).unwrap();
+        let back = p.position.translated(p.pace.map(|v| -f64::from(v) * dt));
+        assert!(norm(back.relative_to(at.translated([0., 0.3, 0.]))) < 1e-6);
+        assert!((p.scatter - p.widens * dt as f32 - 0.3).abs() < 1e-5);
+    }
+}
+
+#[test]
 fn a_puff_tells_what_it_was_a_tick_before() {
     // A frame between two ticks takes everything back by its own pace. The
     // pattern in a cloud used to go back with the puff and not with the air.
@@ -1374,15 +1397,16 @@ fn a_puff_tells_what_it_was_a_tick_before() {
                 .haze
                 .place(puff(at, 0.3, 1e-5, [0., 0., 1e-3, 0.], t));
         }
-        tick(&mut w);
+        let dt = if t % 4 == 0 { 4. * DT } else { DT };
+        tick_at(&mut w, dt);
         let now: Vec<_> = w.particles().iter().filter(|p| p.haze).copied().collect();
         for p in &now {
             let Some(q) = last.iter().find(|q| q.id == p.id) else {
                 continue;
             };
-            assert!((p.scatter - p.widens * DT as f32 - q.scatter).abs() < 1e-5);
+            assert!((p.scatter - p.widens * dt as f32 - q.scatter).abs() < 1e-5);
             for k in 0..3 {
-                assert!((p.drift[k] - p.breeze[k] * DT as f32 - q.drift[k]).abs() < 1e-4);
+                assert!((p.drift[k] - p.breeze[k] * dt as f32 - q.drift[k]).abs() < 1e-4);
             }
         }
         last = now;
