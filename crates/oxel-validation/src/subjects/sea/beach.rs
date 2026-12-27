@@ -22,11 +22,7 @@ pub fn waves(bench: &mut Bench) {
     let best = (FOOT as usize..LONG as usize)
         .max_by(|&a, &b| ends.high(a).total_cmp(&ends.high(b)))
         .expect("a wave");
-    bench.target(
-        &TARGETS,
-        "spill.place",
-        ((best - FOOT as usize) as f64 + 0.5) * 0.05 - 0.7,
-    );
+    bench.target(&TARGETS, "spill.place", station(best));
     bench.target(&TARGETS, "spill.height", ends.high(best) / SCALE);
     for [x, high] in GAUGES {
         let range = &TARGETS.get(&format!("spill.{x}")).range;

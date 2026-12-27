@@ -23,7 +23,7 @@ pub const DEEP: f64 = 0.4 * SCALE;
 pub const SLOPE: f64 = 1. / 35.;
 pub const HIGH: f64 = 0.125 * SCALE;
 pub const SIDE: i128 = 16;
-/// Tiles across, and cells along X where the slope begins and where the tank ends.
+/// Tiles across, and cells along Z where the slope begins and where the tank ends.
 pub const WIDE: i128 = 2;
 pub const FOOT: i128 = 128;
 pub const LONG: i128 = 33 * SIDE;
@@ -79,9 +79,11 @@ fn beach_with_rims(sand: bool, rims: [[bool; 2]; 2], ramp_periods: f64) -> Domai
     });
     world
 }
-/// Level of the water and depth of it `i` cells from the sea, beside the crate.
+/// Level and depth beside the crate at the face `i` cells from the sea.
+/// All four gauges fall on faces. Sample there each tick, before taking
+/// extremes, since a crest reaches the two cell centres at different times.
 pub fn level(world: &Domain, i: i128) -> [f64; 2] {
-    let s = world.sample(Location::new(-1.9, 0., (i as f64 + 0.5) * CELL));
+    let s = world.sample(Location::new(-1.9, 0., i as f64 * CELL));
     [s.height + s.liquid, s.liquid]
 }
 /// Highest and lowest level by cell.
@@ -106,9 +108,16 @@ impl Ends {
         self.0[i][0] - self.0[i][1]
     }
 }
-/// The cell at `x` metres of theirs, which they count from 0.7 m behind the foot.
+/// Metres from the foot of the slope to the datum of the gauges.
+const DATUM: f64 = 0.7;
+/// Nearest face at `x` metres in the laboratory tank. Truncating 8.7 / 0.05
+/// puts the 8 m gauge one cell too early.
 pub fn cell(x: f64) -> usize {
-    FOOT as usize + ((x + 0.7) / 0.05) as usize
+    FOOT as usize + ((x + DATUM) / 0.05).round() as usize
+}
+/// Distance of that face from the datum, in laboratory metres.
+pub fn station(i: usize) -> f64 {
+    (i as f64 - FOOT as f64) * 0.05 - DATUM
 }
 /// Where they measured, and how high the waves stood there, m of theirs.
 pub const GAUGES: [[f64; 2]; 4] = [[8., 0.094], [9., 0.0757], [10., 0.0572], [11., 0.0395]];
@@ -155,7 +164,7 @@ pub fn surf() -> Scene {
             .iter()
             .zip(lows)
             .map(|(&[x, high], &low)| {
-                let z = (cell(x) as f64 + 0.5) * CELL;
+                let z = cell(x) as f64 * CELL;
                 let corner = |a: f64, h: f64| Location::new(a * side, low + h, z);
                 vec![
                     corner(-1., 0.),
@@ -173,7 +182,7 @@ pub fn surf() -> Scene {
     let sample_curve = move |e: &Ends| -> Vec<[f64; 2]> {
         (cell(0.)..cell(13.))
             .step_by(4)
-            .map(|i| [along((i as f64 - cell(0.) as f64) * 0.05), e.high(i)])
+            .map(|i| [along(station(i)), e.high(i)])
             .collect()
     };
     let mut scene = Scene::new(
@@ -218,4 +227,14 @@ pub fn surf() -> Scene {
     scene.play.seen.bodies = first;
     scene.play.seen.outlines = first_outlines;
     scene
+}
+
+#[test]
+fn the_frames_and_the_gauges_agree_on_distance() {
+    for [x, _] in GAUGES {
+        let z = cell(x) as f64 * CELL;
+        let start = FOOT as f64 * CELL;
+        assert!(((z - start) / SCALE - 0.7 - x).abs() < 1e-12);
+        assert!((station(cell(x)) - x).abs() < 1e-12);
+    }
 }
