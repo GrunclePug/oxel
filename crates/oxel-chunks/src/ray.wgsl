@@ -135,7 +135,7 @@ fn walk(r:Ray)->Result {
                     if material!=0u && side==6u && above==0. {side=4u;}
                     if material==0u && r.dir.z<0. && top>0. {
                         let dt=above/(-r.dir.z);
-                        if dt>=0. && dt<end-t {
+                        if dt>=0. && gap(h,top,r.dir.z*end)<0. {
                             t+=dt;
                             side=4u;
                             material=select(value&255u,255u,water>ground);

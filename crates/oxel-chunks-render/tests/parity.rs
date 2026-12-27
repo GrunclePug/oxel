@@ -126,3 +126,38 @@ fn shallow_column_tops_belong_to_the_cell_below_the_integer_level() {
         }
     }
 }
+
+#[test]
+fn a_top_exactly_on_a_horizontal_exit_belongs_to_the_next_column() {
+    for drop in [false, true] {
+        let mut scene = RayScene::new(a(0, 0, 0), 1., 1);
+        scene.insert(
+            a(0, 0, 0),
+            RayBrick::columns(|i, j| ColumnSample {
+                height: if j > 0 {
+                    16.
+                } else if drop && i >= 5 {
+                    0.
+                } else {
+                    1.
+                },
+                water: 0.,
+                material: 8,
+            }),
+        );
+        let view = scene.snapshot();
+        let ray = view.input(
+            [-155., 0.5, f32::from_bits(0x408acfca)],
+            [1., 0., f32::from_bits(0xbcaae610)],
+            0.,
+            200.,
+        );
+        let gpu = oxel_chunks_render::dispatch(view.nodes(), view.words(), &[ray], 0).unwrap();
+        for result in [view.walk(ray), gpu.results[0]] {
+            assert_eq!(
+                view.decode(ray, result).hit.map(|h| h.cell),
+                (!drop).then_some([5, 0, 0])
+            );
+        }
+    }
+}

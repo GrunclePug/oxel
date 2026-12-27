@@ -548,7 +548,7 @@ impl RaySnapshot {
                         // layers. Near a surface subtract its height before
                         // adding the small displacement of a grazing ray.
                         let h = r[2] - base[2];
-                        let gap = |level: f32| {
+                        let gap = |level: f32, t: f32| {
                             if h.abs() > 32. {
                                 (h + r[6] * t) - level
                             } else {
@@ -556,7 +556,7 @@ impl RaySnapshot {
                             }
                         };
                         let within = |level: f32| {
-                            level > 0. && (gap(level) < 0. || (gap(level) == 0. && r[6] < 0.))
+                            level > 0. && (gap(level, t) < 0. || (gap(level, t) == 0. && r[6] < 0.))
                         };
                         material = if within(ground) {
                             value & 255
@@ -565,12 +565,14 @@ impl RaySnapshot {
                         } else {
                             0
                         };
-                        if material != 0 && side == 6 && gap(top) == 0. {
+                        if material != 0 && side == 6 && gap(top, t) == 0. {
                             side = 4;
                         }
                         if material == 0 && r[6] < 0. && top > 0. {
-                            let dt = gap(top) / (-r[6]);
-                            if dt >= 0. && dt < end - t {
+                            let dt = gap(top, t) / (-r[6]);
+                            // Test the ray against the top at the open exit.
+                            // Adding dt can round a thin remote layer out of existence.
+                            if dt >= 0. && gap(top, end) < 0. {
                                 t += dt;
                                 side = 4;
                                 material = if water > ground {
