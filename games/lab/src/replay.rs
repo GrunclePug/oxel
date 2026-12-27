@@ -201,7 +201,29 @@ pub fn run(opts: &Options) -> Result<()> {
     let (mut game, mut field) = Game::start(opts, site, None)?;
     let mut mesh = Mesh::default();
     game.desk.traces = gpu.rays;
-    let mut stage = Stage::new(&gpu, size, target.format(), &game.desk)?;
+    let mut stage = if opts.impatient {
+        let nursery = oxel_plants_render::Nursery::default();
+        let (send, recv) = std::sync::mpsc::channel();
+        let ahead = crate::stage::begin(
+            (opts.map, field.report.woods.as_ref()),
+            game.view().eye(),
+            game.desk.picture.woods.far,
+            &nursery,
+        );
+        let _ = send.send(ahead);
+        let mut stage = Stage::open(
+            &gpu,
+            size,
+            target.format(),
+            (game.desk.look, game.desk.map),
+            (nursery, &recv),
+            &crate::making::Steps::default(),
+        )?;
+        stage.stand(&gpu, Instant::now() + crate::making::PATIENCE);
+        stage
+    } else {
+        Stage::new(&gpu, size, target.format(), &game.desk)?
+    };
     stage.patient = !opts.impatient;
     if let Some(path) = &opts.capture {
         fs::create_dir_all(path)?;
