@@ -1272,11 +1272,16 @@ impl Renderer {
         let mut prev_camera_valid = false;
         let eye_world = lens.anchor.translated(lens.eye.as_dvec3().to_array());
         let forward = (lens.focus - lens.eye).as_dvec3().normalize_or_zero();
-        if !s.settings.cut
-            && let Some(prev) = &self.prev_camera
+        // A turn or a jump of the eye invalidates reprojection, but the
+        // pressed grass still heals by the time between these pictures.
+        let previous = self
+            .prev_camera
+            .as_ref()
+            .filter(|p| !s.settings.cut && s.settings.time >= p.seconds);
+        frame.previous_origin.w = previous.map_or(0., |p| (s.settings.time - p.seconds) as f32);
+        if let Some(prev) = previous
             && prev.size == lens.size
             && prev.output == s.settings.output_size.unwrap_or(lens.size)
-            && s.settings.time >= prev.seconds
         {
             let move_m = glam::DVec3::from_array(eye_world.relative_to(prev.eye)).length();
             let jump_m = 5.0_f64.max(0.5 * f64::from(lens.range));
@@ -1289,8 +1294,7 @@ impl Renderer {
                 frame.prev_info =
                     glam::Vec4::new(1., prev.time, f32::from(u8::from(prev.has_globe)), 0.);
                 frame.prev_planet = prev.planet;
-                frame.previous_origin =
-                    (-shift.as_vec3()).extend((s.settings.time - prev.seconds) as f32);
+                frame.previous_origin = (-shift.as_vec3()).extend(frame.previous_origin.w);
                 prev_camera_valid = true;
             }
         }

@@ -322,7 +322,7 @@ impl Under {
         let at = middle.relative_to(lens.anchor);
         let at = Vec2::new(at[0] as f32, at[2] as f32);
         let (moved, dt, counts) = match self.last {
-            Some(was) if was.chart == middle.chart && frame.prev_info.x > 0. => {
+            Some(was) if was.chart == middle.chart && !scene.settings.cut => {
                 let [dx, _, dz] = middle.relative_to(was);
                 let far = PRESS_FINE.map(|fine| {
                     [dx, dz].map(|v| (v / CELL * fine).round().clamp(-1e6, 1e6) as i32)
