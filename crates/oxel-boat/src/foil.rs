@@ -3,6 +3,7 @@
 use std::f64::consts::PI;
 
 pub const RHO: f64 = 1000.;
+/// Earth reference for standalone tests and measurements.
 pub use oxel_ground::systems::GRAVITY as G;
 pub const NU: f64 = 1.1e-6;
 

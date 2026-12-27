@@ -168,7 +168,12 @@ const SINKS: f64 = 0.065;
 /// What breaking water leaves that lost `energy` in J and threw its air this deep, m.
 /// Large bubbles are up again at once and count as foam.
 pub fn broken(energy: f64, deep: f64) -> Froth {
-    let fine = SINKS * energy / (oxel_hydro::WATER_DENSITY * GRAVITY * deep)
+    broken_under(energy, deep, GRAVITY)
+}
+
+/// The same in water where the downward acceleration is `gravity` m/s².
+pub fn broken_under(energy: f64, deep: f64, gravity: f64) -> Froth {
+    let fine = SINKS * energy / (oxel_hydro::WATER_DENSITY * gravity * deep)
         * bubble::share_below(2. * Froth::SIZES[1]);
     Froth {
         foam: energy / COVERS,

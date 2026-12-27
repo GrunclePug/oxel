@@ -23,6 +23,8 @@ const RUB: f64 = 0.1;
 pub struct Patch {
     pub n: usize,
     pub cell: f64,
+    /// Downward acceleration for both the loads and the waves they make, m/s².
+    pub gravity: f64,
     /// Lowest cell of the window. Cells keep their place in memory (a torus).
     corner: [i64; 2],
     /// Surface height with the hollow under a resting hull filled up, and
@@ -67,7 +69,7 @@ pub struct Patch {
     fade: Vec<f32>,
     /// The waves go on outside, so the window only moves when it shares them.
     shared: bool,
-    planned: (f64, f64),
+    planned: (f64, f64, f64),
     work: [Vec<Complex32>; 2],
     scratch: Vec<Complex32>,
     fft: [Arc<dyn Fft<f32>>; 2],
@@ -84,6 +86,7 @@ impl Patch {
         let mut patch = Self {
             n,
             cell,
+            gravity: G,
             corner: [0; 2],
             height: zero.clone(),
             potential: zero.clone(),
@@ -107,7 +110,7 @@ impl Patch {
             reached: 0.,
             fade: vec![],
             shared: false,
-            planned: (0., 0.),
+            planned: (0., 0., 0.),
             work: [empty.clone(), empty],
             scratch: vec![
                 Complex32::default();
@@ -127,6 +130,7 @@ impl Patch {
     /// The same with cells of a given size.
     pub fn under(hull: &mut Hull, body: &Body, centre: DVec3, n: usize, cell: f64) -> Self {
         let mut patch = Self::new(n, cell, body.at);
+        patch.gravity = body.gravity;
         patch.point([body.turn * DVec3::Z; 2]);
         (patch.ways, patch.way) = ([patch.points; 4], DVec2::ZERO);
         let mut still = *body;
@@ -144,7 +148,11 @@ impl Patch {
     /// Time between two steps: a tick times a power of two, short beside the
     /// waves of one cell.
     pub fn period(&self) -> f64 {
-        (60. * PACE * (self.cell / G).sqrt()).log2().floor().exp2() / 60.
+        (60. * PACE * (self.cell / self.gravity).sqrt())
+            .log2()
+            .floor()
+            .exp2()
+            / 60.
     }
     fn around(&self, p: DVec3) -> [i64; 2] {
         [p.x, p.z].map(|v| (v / self.cell).floor() as i64 - self.n as i64 / 2)
@@ -162,7 +170,7 @@ impl Patch {
     /// the part from floating alone.
     pub fn press(&mut self, centre: DVec3, half: DVec3, load: [f64; 2]) {
         let count = self.across(centre, half).count() as f64;
-        let each = load.map(|l| l / (count * RHO * G * self.cell * self.cell));
+        let each = load.map(|l| l / (count * RHO * self.gravity * self.cell * self.cell));
         for p in self.across(centre, half) {
             let (x, z) = (p.x / self.cell - 0.5, p.z / self.cell - 0.5);
             let (i, k) = (x.floor(), z.floor());
@@ -248,19 +256,19 @@ impl Patch {
         height + on * (height - h) + still + (0.5 + on) * (still - s)
     }
     fn plan(&mut self, dt: f64, depth: f64) {
-        if self.planned == (dt, depth) {
+        if self.planned == (dt, depth, self.gravity) {
             return;
         }
-        self.planned = (dt, depth);
+        self.planned = (dt, depth, self.gravity);
         let n = self.n;
         let rim = 0.12 * n as f64;
-        let rate = 18. * (G / (n as f64 * self.cell)).sqrt();
+        let rate = 18. * (self.gravity / (n as f64 * self.cell)).sqrt();
         self.fade = (0..rim as usize + 1)
             .map(|i| (-(1. - i as f64 / rim).max(0.).powi(2) * rate * dt).exp() as f32)
             .collect();
         let own = self.period();
         let one = |k: f64| {
-            let speed = (G * k * (k * depth).tanh()).sqrt();
+            let speed = (self.gravity * k * (k * depth).tanh()).sqrt();
             // The hull reads on by a straight line, which misses the turn of
             // a wave by the cube of its angle. A little friction outweighs it,
             // the same in a second however long the steps are.
@@ -269,8 +277,8 @@ impl Patch {
             let (s, c) = angle.sin_cos();
             let (s, c) = (s * less, c * less);
             // height' = c height + s speed/g potential; potential' = ...
-            let ratio = if k > 0. { speed / G } else { 0. };
-            let back = if k > 0. { s / ratio } else { G * dt };
+            let ratio = if k > 0. { speed / self.gravity } else { 0. };
+            let back = if k > 0. { s / ratio } else { self.gravity * dt };
             [c as f32, (s * ratio) as f32, back as f32]
         };
         let mut known = vec![];
@@ -457,7 +465,7 @@ impl Patch {
             }
             self.corner = corner;
         }
-        let kick = 0.5 * (G * dt) as f32;
+        let kick = 0.5 * (self.gravity * dt) as f32;
         self.was = [self.sum * share, centre, self.was[0], self.was[1]];
         let [mean, end, ..] = self.ways;
         self.ways = [self.way.normalize_or(self.points), self.points, mean, end];
@@ -602,6 +610,34 @@ impl Water for Among<'_> {
 mod tests {
     use super::*;
     use oxel_ground::swell::Swell;
+
+    #[test]
+    fn a_wake_already_planned_for_earth_slows_on_the_moon() {
+        let (dt, depth) = (1. / 15., 4.);
+        let [earth, moon] = [G, 1.62].map(|gravity| {
+            let mut p = Patch::new(16, 0.5, DVec3::ZERO);
+            p.plan(dt, depth);
+            p.gravity = gravity;
+            // One standing wave in a periodic square, without the absorbing rim.
+            p.shared = true;
+            for (i, h) in p.height.iter_mut().enumerate() {
+                *h = (2. * PI * (i % p.n) as f64 / p.n as f64).cos() as f32;
+            }
+            for step in 0..60 {
+                let before = p.height[0];
+                p.follow(DVec3::ZERO, DVec3::ZERO, dt, depth);
+                if p.height[0] <= 0. {
+                    let part = before / (before - p.height[0]);
+                    return (f64::from(step) + f64::from(part)) * dt;
+                }
+            }
+            panic!("no crossing in {gravity} m/s²");
+        });
+        assert!(
+            (earth / moon - (1.62 / G).sqrt()).abs() < 0.002,
+            "{earth}, {moon}"
+        );
+    }
 
     /// A blow on a disc of so many metres of radius.
     fn strike(patch: &mut Patch, radius: f64) {

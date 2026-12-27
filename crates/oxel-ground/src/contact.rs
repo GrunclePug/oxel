@@ -17,7 +17,7 @@ use oxel_soil::{
     snow::{Press, Snow},
 };
 use oxel_systems::{
-    Body, Froth, GRAVITY, Push,
+    Body, Field, Froth, GRAVITY, Push, Time,
     ground::{self, Contact, Ground, Immersion, Reaction},
     params::unit,
     skin::Skin,
@@ -264,6 +264,9 @@ impl Spoil {
 pub struct Coupling {
     pub map: Atlas,
     pub origin: Location,
+    /// The law at the start of this tick, sampled anew wherever a guest meets it.
+    pub(crate) gravity_field: Option<(Field<[f64; 3]>, Time)>,
+    pub(crate) gravity: f64,
     pub marks: Marks,
     pub trace: Diagnostics,
     pub debris: Debris,
@@ -308,6 +311,8 @@ impl Coupling {
         Self {
             map,
             origin,
+            gravity_field: None,
+            gravity: GRAVITY,
             marks: Marks::default(),
             trace: Diagnostics::default(),
             memory: Vec::new(),
@@ -1202,6 +1207,9 @@ pub(crate) fn plunge(
 }
 
 impl Ground for Coupling {
+    fn gravity(&self) -> f64 {
+        self.gravity
+    }
     fn rut(&self, x: f64, z: f64) -> f64 {
         self.map.rut(self.origin.translated([x, 0., z]))
     }

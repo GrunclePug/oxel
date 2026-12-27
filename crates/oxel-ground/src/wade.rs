@@ -88,6 +88,9 @@ impl SplashDomain for Shallows<'_> {
     }
 }
 impl Ground for Shallows<'_> {
+    fn gravity(&self) -> f64 {
+        self.bed.gravity()
+    }
     fn sample(&self, x: f64, z: f64) -> Surface {
         self.bed.sample(x, z)
     }

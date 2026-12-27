@@ -1,7 +1,6 @@
 //! One rigid body, and the port through which water reaches it. World axes:
 //! Y up. Body axes: +Z forward, +Y up, +X to port, as the pickup has them.
 use glam::{DMat3, DQuat, DVec3};
-use oxel_ground::systems::GRAVITY;
 use oxel_ground::systems::tumble;
 
 /// Newtons and newton metres, their impulses, or metres and radians per
@@ -51,6 +50,8 @@ pub struct Body {
     pub velocity: DVec3,
     pub spin: DVec3,
     pub mass: f64,
+    /// Downward acceleration where the boat is, m/s².
+    pub gravity: f64,
     /// About the body's own axes.
     pub inertia: DVec3,
     /// Directions and turns that the body is free to follow.
@@ -65,9 +66,14 @@ impl Body {
             velocity: DVec3::ZERO,
             spin: DVec3::ZERO,
             mass,
+            gravity: oxel_ground::systems::GRAVITY,
             inertia,
             free: [1.; 6],
         }
+    }
+    /// Speed of motions driven by gravity, relative to their speed on Earth.
+    pub(crate) fn pace(&self) -> f64 {
+        (self.gravity / oxel_ground::systems::GRAVITY).sqrt()
     }
     pub fn twist(&self) -> Six {
         let (v, w) = (self.velocity, self.spin);
@@ -143,27 +149,61 @@ pub struct Sea {
     pub time: f64,
 }
 impl Sea {
-    fn phase(&self, x: f64, z: f64) -> f64 {
-        let along = x * self.heading.sin() + z * self.heading.cos();
-        self.number * along - (GRAVITY * self.number).sqrt() * self.time
+    /// Start a running wave train after `time` seconds in this gravity.
+    pub fn under(self, gravity: f64) -> Train {
+        Train {
+            sea: self,
+            gravity,
+            phase: (gravity * self.number).sqrt() * self.time,
+        }
+    }
+    fn earth(self) -> Train {
+        self.under(oxel_ground::systems::GRAVITY)
     }
 }
 impl Water for Sea {
     fn level(&self, x: f64, z: f64) -> f64 {
-        if self.amplitude == 0. {
+        self.earth().level(x, z)
+    }
+    fn velocity(&self, at: DVec3) -> DVec3 {
+        self.earth().velocity(at)
+    }
+}
+
+/// A regular sea whose crests keep their places when gravity changes.
+#[derive(Clone, Copy)]
+pub struct Train {
+    sea: Sea,
+    pub gravity: f64,
+    phase: f64,
+}
+impl Train {
+    fn frequency(&self) -> f64 {
+        (self.gravity * self.sea.number).sqrt()
+    }
+    pub fn advance(&mut self, dt: f64) {
+        self.phase += self.frequency() * dt;
+    }
+    fn angle(&self, x: f64, z: f64) -> f64 {
+        let along = x * self.sea.heading.sin() + z * self.sea.heading.cos();
+        self.sea.number * along - self.phase
+    }
+}
+impl Water for Train {
+    fn level(&self, x: f64, z: f64) -> f64 {
+        if self.sea.amplitude == 0. {
             0.
         } else {
-            self.amplitude * self.phase(x, z).cos()
+            self.sea.amplitude * self.angle(x, z).cos()
         }
     }
     fn velocity(&self, at: DVec3) -> DVec3 {
-        if self.amplitude == 0. {
+        if self.sea.amplitude == 0. {
             return DVec3::ZERO;
         }
-        let speed =
-            self.amplitude * (GRAVITY * self.number).sqrt() * (self.number * at.y.min(0.)).exp();
-        let (s, c) = self.phase(at.x, at.z).sin_cos();
-        DVec3::new(c * self.heading.sin(), s, c * self.heading.cos()) * speed
+        let speed = self.sea.amplitude * self.frequency() * (self.sea.number * at.y.min(0.)).exp();
+        let (s, c) = self.angle(at.x, at.z).sin_cos();
+        DVec3::new(c * self.sea.heading.sin(), s, c * self.sea.heading.cos()) * speed
     }
 }
 

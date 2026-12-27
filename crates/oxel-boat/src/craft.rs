@@ -2,9 +2,7 @@
 //! pushes it, and digs itself into its bed.
 use crate::{
     body::{Body, Six, Water, wrench},
-    designs,
-    foil::G,
-    limbs,
+    designs, limbs,
     tuning::{Hull, MOST, Steps, Tuning},
     vessel::Vessel,
     waves::Patch,
@@ -12,7 +10,7 @@ use crate::{
 use glam::{DQuat, DVec2, DVec3};
 use oxel_ground::{
     CELL, Ground, Guest, Jet, Location,
-    foam::broken,
+    foam::broken_under,
     swell,
     systems::{
         params::{Params, Tuned, Walk},
@@ -301,7 +299,9 @@ impl Boat {
     /// Puts it somewhere else, afloat, at rest and dry.
     pub fn place(&mut self, at: Location, heading: f64) {
         let v = &mut self.vessel;
+        let gravity = v.body.gravity;
         *v = designs::first(false);
+        v.body.gravity = gravity;
         let made = (v.body.mass, v.centre);
         designs::first_hull(v, &self.tuning);
         if (v.body.mass, v.centre) != made {
@@ -531,7 +531,7 @@ impl Boat {
         let v = &self.vessel;
         let mut leave = |at: DVec3, time: f64, radius: f64, energy: f64, deep: f64| {
             let [from, to] = [at - v.body.velocity * time, at].map(|p| (p + shift).to_array());
-            ground.froth(from, to, radius, broken(energy, deep));
+            ground.froth(from, to, radius, broken_under(energy, deep, v.body.gravity));
         };
         // What covers less than a hand waits until the hull is a spot further on.
         let pace = v.body.velocity.length();
@@ -942,6 +942,7 @@ impl Boat {
             && near(now[3], self.calm[3], cfg.level)
             && now[4] == self.calm[4];
         let tilt = self.tuning.helm.raised * self.controls.tilt.clamp(0., 1.);
+        let pace = v.body.pace().min(1.);
         let idle = self.controls.throttle.abs() < self.tuning.helm.neutral
             && near(
                 v.wheel,
@@ -951,8 +952,8 @@ impl Boat {
             && v.drives
                 .iter()
                 .all(|d| d.motor.fires && d.spin.abs() < cfg.shaft && near(d.tilt, tilt, 1e-3))
-            && v.body.velocity.length() < cfg.speed
-            && v.body.spin.length() < cfg.spin;
+            && v.body.velocity.length() < cfg.speed * pace
+            && v.body.spin.length() < cfg.spin * pace;
         if !same || !idle || self.pushed != [0.; 6] {
             self.still = 0.;
             self.calm = now;
@@ -962,7 +963,7 @@ impl Boat {
             || v.wet.volume == 0.
             || v.patch.as_ref().is_none_or(|p| p.roughest() < cfg.wake)
         {
-            self.still += dt;
+            self.still += dt * pace;
         } else {
             self.still = 0.;
         }
@@ -980,6 +981,22 @@ impl Guest for Boat {
         self.pose().at
     }
     fn meet(&mut self, ground: &mut dyn Ground, origin: Location, dt: f64) {
+        let gravity = ground.gravity();
+        if gravity != self.vessel.body.gravity {
+            if self.rests() && self.near {
+                // The bed predicts contact from the last tick's loads. At rest
+                // weight, buoyancy and support all change in the same ratio.
+                let v = &mut self.vessel;
+                let ratio = gravity / v.body.gravity;
+                v.gains = v.gains.map(|a| a * ratio);
+                v.borne = v.borne.map(|f| f * ratio);
+                for drive in &mut v.drives {
+                    drive.struck = drive.struck.map(|f| f * ratio);
+                }
+            }
+            self.still = 0.;
+            self.vessel.body.gravity = gravity;
+        }
         self.refit();
         let shift = DVec3::from(self.origin.relative_to(origin));
         self.followed = self.span > 0. && self.race.is_empty();
@@ -1012,7 +1029,8 @@ impl Guest for Boat {
         }
         self.share(ground, false);
         let sheet = Sheet::read(ground, shift, &self.vessel, dt);
-        let n = (dt * self.tuning.steps.rate).round().max(1.);
+        let rate = self.tuning.steps.rate * self.vessel.body.pace().max(1.);
+        let n = (dt * rate).round().max(1.);
         let h = dt / n;
         let v = &mut self.vessel;
         // Steps of a tenth, so that the waves plan their speeds anew only
@@ -1048,7 +1066,7 @@ impl Guest for Boat {
                 }
                 let hub = v.body.at
                     + v.body.turn * (d.pivot + d.lean(v.wheel) * (d.hub - d.pivot) - v.centre);
-                self.breath[i] += d.exhaust(sheet.level(hub.x, hub.z) - hub.y) * h;
+                self.breath[i] += d.exhaust(sheet.level(hub.x, hub.z) - hub.y, gravity) * h;
             }
             self.fuel += v.drives.iter().map(|d| d.made.fuel).sum::<f64>() * h;
         }
@@ -1103,7 +1121,7 @@ impl Boat {
     }
     /// Weight that keeps it down, N.
     pub fn weight(&self) -> f64 {
-        self.vessel.mass() * G
+        self.vessel.mass() * self.vessel.body.gravity
     }
     pub fn body(&self) -> &Body {
         &self.vessel.body

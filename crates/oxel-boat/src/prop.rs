@@ -49,6 +49,8 @@ params! {
 
 #[derive(Clone, Debug)]
 pub struct Propeller {
+    /// Downward acceleration over the disc, m/s², which sets cavitation pressure.
+    pub gravity: f64,
     pub diameter: f64,
     pub blades: f64,
     /// 1 turns clockwise seen from behind, -1 the other way.
@@ -142,6 +144,7 @@ impl Propeller {
             })
             .collect();
         Self {
+            gravity: G,
             diameter,
             blades,
             hand: 1.,
@@ -221,7 +224,7 @@ impl Propeller {
                     (past * sin - axial * cos) / speed,
                     (past * cos + axial * sin) / speed,
                 );
-                let head = RHO * G * depth;
+                let head = RHO * self.gravity * depth;
                 let gap = axial.abs() / (speed * crowd);
                 let full = foil.force(a, b, (AIR - VAPOUR + head) / q, gap);
                 let open = if wake.air > 1e-3 {

@@ -3,7 +3,7 @@
 //! passes aft from station to station and keeps what a facet gave it. Planing
 //! lift, slamming, side force and roll damping all come from that one term.
 use crate::body::*;
-use crate::foil::{G, NU, RHO, friction};
+use crate::foil::{NU, RHO, friction};
 use glam::DVec3;
 use oxel_ground::systems::params;
 use std::f64::consts::PI;
@@ -385,12 +385,12 @@ impl Hull {
         let mut out = Wet::default();
         let (mut a, mut b) = ([[0.; 6]; 6], [0.; 6]);
         let fresh = self.held.len() != n;
-        let slow = 1. - (-h / (SPREAD * (self.beam() / G).sqrt())).exp();
+        let slow = 1. - (-h / (SPREAD * (self.beam() / body.gravity).sqrt())).exp();
         if fresh {
             self.held = vec![[[f64::NAN; 2]; 4]; n];
         }
         let beam = 2. * self.stations[0].half;
-        let gap = self.law.transom * speed.max(0.) * (beam / G).sqrt();
+        let gap = self.law.transom * speed.max(0.) * (beam / body.gravity).sqrt();
         let mut now: Vec<[Moved; 4]> = Vec::with_capacity(n);
         let mut buoyant = vec![0.; n];
         let mut spray = vec![];
@@ -413,7 +413,7 @@ impl Hull {
                 let flat = |v: DVec3| DVec3::new(v.x, 0., v.z).normalize_or_zero();
                 let lift = DVec3::Y - flat(port) * tilt - flat(ahead) * rise;
                 let at = arm(DVec3::new(c[0], c[1], s.z));
-                let weight = RHO * G * area * self.dz * ease;
+                let weight = RHO * body.gravity * area * self.dz * ease;
                 // Where the water leaves a dry transom it is at the pressure of
                 // the air, so the bottom loses load there.
                 let full = lift * (weight / ease);
@@ -472,7 +472,8 @@ impl Hull {
                     // Water piles up beside a bottom that comes down faster
                     // than gravity can level it (Wagner).
                     let push = first.max(0.).powi(2);
-                    let pile = 1. + (0.5 * PI - 1.) * push / (push + 0.1 * G * deep.max(1e-3));
+                    let pile =
+                        1. + (0.5 * PI - 1.) * push / (push + 0.1 * body.gravity * deep.max(1e-3));
                     let reach = wide * pile / whole;
                     apart = ((reach - 1.) / self.law.settle).clamp(0., 1.);
                     wide = whole * reach.min(1.);
@@ -493,7 +494,8 @@ impl Hull {
                     if first > 0.05 && apart < 1. && rise > 0. {
                         let rise = rise.max(0.05);
                         let run = 0.5 * PI * first / rise;
-                        let part = push / (push + 0.1 * G * deep.max(1e-3)) * (1. - apart);
+                        let part =
+                            push / (push + 0.1 * body.gravity * deep.max(1e-3)) * (1. - apart);
                         let thick = PI * wide * (first / run).powi(2) / 8.;
                         let bow = turn * DVec3::Z;
                         let slant =
@@ -582,9 +584,9 @@ impl Hull {
         let (area, c) = below(&stern.outline, base.y - middle(0), port.y, up.y);
         if self.transom && area > 0. && speed > 0. {
             let depth = middle(0) - (base + turn * DVec3::new(c[0], c[1], 0.)).y;
-            let reach = speed * speed / (G * 2. * depth);
+            let reach = speed * speed / (body.gravity * 2. * depth);
             let dry = 1. - (-reach / self.law.leave).exp();
-            let pull = -ahead * (RHO * G * area * depth * dry);
+            let pull = -ahead * (RHO * body.gravity * area * depth * dry);
             add(&mut b, h, &wrench(arm(DVec3::new(c[0], c[1], 0.)), pull));
             // Where the speed in it grows with the distance from the bottom to the power
             // of 1/7, a seventh of the work of the friction is still on its way.

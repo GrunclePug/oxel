@@ -2,7 +2,7 @@
 //! came aboard and its own waves. Nothing here sets a thrust or a speed.
 use crate::body::*;
 use crate::fin::Fin;
-use crate::foil::{G, RHO};
+use crate::foil::RHO;
 use crate::hull::{Hull, Wet};
 use crate::prop::{Inflow, Propeller, Wake};
 use crate::tuning::{Engine, Helm, Mount};
@@ -288,9 +288,9 @@ impl Drive {
     /// it. Astern a hook holds it while it is all the way down, and thrust holds one up that
     /// the ground has kicked up: the valves of the shock absorber only open to a blow, by
     /// assumption.
-    fn bears(&self) -> [f64; 2] {
+    fn bears(&self, gravity: f64) -> [f64; 2] {
         let arm = (self.pivot - self.hub).y;
-        let most = self.mount.weight * G * self.mount.lever + self.thrust.max(0.) * arm;
+        let most = self.mount.weight * gravity * self.mount.lever + self.thrust.max(0.) * arm;
         let least = if self.kick[0] > 0. {
             // Over the pin it holds nothing up.
             most + self.thrust.min(0.) * arm.max(0.)
@@ -300,18 +300,18 @@ impl Drive {
         [least, most]
     }
     /// What it bears of a moment about the pin. The rest swings it.
-    pub(crate) fn borne(&self, moment: f64) -> f64 {
-        let [least, most] = self.bears();
+    pub(crate) fn borne(&self, moment: f64, gravity: f64) -> f64 {
+        let [least, most] = self.bears(gravity);
         moment.clamp(least, most)
     }
     /// Whether it swings while the ground turns it with this moment, or as soon as the ground
     /// lets go.
-    pub(crate) fn swings(&self, moment: f64) -> bool {
-        self.kick != [0.; 2] && [0., moment].iter().any(|m| self.borne(*m) != *m)
+    pub(crate) fn swings(&self, moment: f64, gravity: f64) -> bool {
+        self.kick != [0.; 2] && [0., moment].iter().any(|m| self.borne(*m, gravity) != *m)
     }
     /// The ground turns the leg on its pin with this moment for `h` seconds.
-    pub(crate) fn kicked(&mut self, moment: f64, h: f64) {
-        let turns = moment - self.borne(moment);
+    pub(crate) fn kicked(&mut self, moment: f64, h: f64, gravity: f64) {
+        let turns = moment - self.borne(moment, gravity);
         let mount = &self.mount;
         let rate = (mount.inertia * self.kick[1] + h * turns) / (mount.inertia + h * mount.damper);
         let most = (1.2 - mount.trim - self.tilt).max(0.);
@@ -422,11 +422,11 @@ impl Drive {
     }
     /// Exhaust in m3/s that leaves through the hub, which lies `depth` below the water.
     /// What the opening above the water takes at the pressure of that depth does not.
-    pub fn exhaust(&self, depth: f64) -> f64 {
+    pub fn exhaust(&self, depth: f64, gravity: f64) -> f64 {
         let air = &self.motor.air;
         let all = (self.made.air + self.made.fuel) * air.gas * self.hot / air.pressure;
         let dense = air.pressure / (air.gas * self.hot);
-        let above = self.mount.relief * (2. * RHO * G * depth.max(0.) / dense).sqrt();
+        let above = self.mount.relief * (2. * RHO * gravity * depth.max(0.) / dense).sqrt();
         (all - above).max(0.)
     }
     /// The lowest point of the leg, in axes of the hull.
@@ -513,7 +513,7 @@ impl Vessel {
         let [force, moment] = d.struck;
         let own = moment.dot(pin);
         let m = if d.steers {
-            moment - pin * (own - d.borne(own))
+            moment - pin * (own - d.borne(own, self.body.gravity))
         } else {
             moment
         };
@@ -527,6 +527,7 @@ impl Vessel {
             patch: self.patch.as_ref(),
         };
         let body = &self.body;
+        let gravity = body.gravity;
         let turn = body.turn;
         let about = |p: DVec3| turn * (p - self.centre);
         // A propeller or fin aft of the transom sees the hollow that the hull
@@ -557,6 +558,7 @@ impl Vessel {
                 down: [-up.y, side.y],
                 cover: if depth > d.plate[0] { d.plate[1] } else { 0. },
             };
+            d.prop.gravity = gravity;
             let load = d.prop.step(&mut d.wake, d.spin, &inflow, h);
             let force = axis * load.thrust + up * load.side[0] - side * load.side[1];
             add(&mut out, 1., &wrench(arm, force));
@@ -643,7 +645,7 @@ impl Vessel {
             * 0.6;
         add(&mut out, 1., &wrench(turn * DVec3::Y * 0.6, air));
         // Water that came aboard weighs where it lies.
-        let mut weight = [0., -body.mass * G, 0., 0., 0., 0.];
+        let mut weight = [0., -body.mass * gravity, 0., 0., 0., 0.];
         for w in &mut self.wells {
             let side = 0.5 * (w.front - w.back);
             for (x, z) in [
@@ -655,7 +657,7 @@ impl Vessel {
                 let p = body.at + about(DVec3::new(x, w.rim, z));
                 let head = level(p) - p.y;
                 if head > 0. {
-                    let more = 0.385 * (2. * G).sqrt() * head.powf(1.5) * side * h;
+                    let more = 0.385 * (2. * gravity).sqrt() * head.powf(1.5) * side * h;
                     w.volume += more;
                     self.exchange.taken.push((p, more));
                 }
@@ -665,7 +667,7 @@ impl Vessel {
             let head = foot.y + deep - level(foot);
             if deep > 0. && head > 0. {
                 // A sharp opening lets 0.6 of its area through.
-                let off = 0.6 * w.drains * (2. * G * head.min(deep)).sqrt() * h;
+                let off = 0.6 * w.drains * (2. * gravity * head.min(deep)).sqrt() * h;
                 w.volume = (w.volume - off).max(0.);
             }
             if w.volume > 1e-6 {
@@ -678,7 +680,7 @@ impl Vessel {
                 add(
                     &mut weight,
                     1.,
-                    &wrench(arm, DVec3::NEG_Y * (RHO * G * w.volume)),
+                    &wrench(arm, DVec3::NEG_Y * (RHO * gravity * w.volume)),
                 );
             }
         }
@@ -687,7 +689,7 @@ impl Vessel {
         (0..self.drives.len()).for_each(|i| add(&mut struck, 1., &self.carried(i)));
         for d in self.drives.iter_mut().filter(|d| d.steers) {
             let lift = d.struck[1].dot(turn * d.lean(self.wheel) * DVec3::X);
-            d.kicked(lift, h);
+            d.kicked(lift, h, gravity);
         }
         add(&mut out, 1., &struck);
         let mut free = out;
@@ -706,7 +708,7 @@ impl Vessel {
         let now = self.body.twist();
         self.gains = std::array::from_fn(|i| (now[i] - was[i]) / h - ground[i]);
         let bears: f64 = self.drives.iter().map(|d| d.struck[0].y).sum();
-        self.aground = (self.borne[1] + bears) / (self.body.mass * G);
+        self.aground = (self.borne[1] + bears) / (self.body.mass * gravity);
         // Friction and side force stay in the water that the hull leaves.
         let count = wet.loads.len() as f64;
         for (at, ..) in &wet.loads {
@@ -714,6 +716,7 @@ impl Vessel {
         }
         self.wet = wet;
         if let Some(p) = &mut self.patch {
+            p.gravity = gravity;
             p.sunk = self.wet.sunk;
             for (at, half, load) in &self.wet.loads {
                 p.press(*at, *half, *load);

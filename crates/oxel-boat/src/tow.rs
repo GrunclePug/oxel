@@ -4,7 +4,6 @@ use crate::body::*;
 use crate::hull::{Hull, Wet};
 use crate::waves::{Among, Patch};
 use glam::{DQuat, DVec3};
-use oxel_ground::systems::GRAVITY;
 
 pub struct Tank {
     pub hull: Hull,
@@ -73,15 +72,15 @@ impl Tank {
         let count = (time / self.step) as usize;
         let mut sum = Reading::default();
         let mut taken = 0.;
-        let mut sea = self.sea;
+        let mut sea = self.sea.under(body.gravity);
         for i in 0..count {
             let water = Among {
                 sea: &sea,
                 patch: patch.as_ref(),
             };
-            let free = [0., -GRAVITY * self.step * body.free[1], 0., 0., 0., 0.];
+            let free = [0., -body.gravity * self.step * body.free[1], 0., 0., 0., 0.];
             let wet = self.hull.step(&body, self.centre, &free, &water, self.step);
-            let w = self.mass * GRAVITY;
+            let w = self.mass * body.gravity;
             let mut all = wet.impulse;
             all[1] -= w * self.step;
             body.push(&all);
@@ -96,7 +95,7 @@ impl Tank {
             if let Some(p) = patch.as_mut().filter(|p| p.fresh()) {
                 p.read(self.hull.lines(&body, self.centre));
             }
-            sea.time += self.step;
+            sea.advance(self.step);
             watch(i as f64 * self.step, &body, &wet, patch.as_ref());
             if i >= count * 3 / 4 {
                 let f = DVec3::new(wet.impulse[0], wet.impulse[1], wet.impulse[2]) / self.step;

@@ -77,7 +77,7 @@ impl Fin {
             let steep = ((s / speed).abs() / foil.stall[usize::from(c < 0.)]).min(1.);
             let pierced =
                 self.span.length() * 0.2 > level - (body.at + turn * (self.root - centre)).y;
-            let head = RHO * G * depth;
+            let head = RHO * body.gravity * depth;
             let sigma = if pierced && steep > 0.6 {
                 head / q
             } else {

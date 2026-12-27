@@ -109,10 +109,15 @@ impl Land {
         let bed = &mut self.0;
         // The pickup lives in its own frame and goes on from there.
         let home = (bed.origin, bed.elapsed, bed.wet_near, bed.guest, bed.party);
+        let gravity = bed.gravity;
+        if let Some((field, now)) = &bed.gravity_field {
+            bed.gravity = field.down(at, *now);
+        }
         let place = tile(at.cell);
         (bed.origin, bed.elapsed) = (chart(at), 0.);
         (bed.wet_near, bed.guest) = (bed.wet_around(place), Some(place));
         let result = contact(bed, chart(at));
+        bed.gravity = gravity;
         (bed.origin, bed.elapsed, bed.wet_near, bed.guest, bed.party) = home;
         result
     }
@@ -242,13 +247,17 @@ impl Tick {
 
         pass(&mut graph, &mut count, "detail", &|w| {
             let (orders, ground, truck) = (w.reads(&orders), w.writes(&ground), w.reads(&truck));
-            Box::new(move |io, _| {
+            let gravity = w.reads(&ports.gravity);
+            Box::new(move |io, over| {
                 let (orders, mut land) = (io.read(&orders), io.write(&ground));
                 let bed = &mut land.0;
                 assert!(
                     orders.dt > 0.,
                     "advance the graph of a Domain with step, step_with or step_empty"
                 );
+                let field = io.read(&gravity);
+                bed.gravity = field.down(orders.driver(bed, &io.read(&truck)), over.from);
+                bed.gravity_field = Some(((*field).clone(), over.from));
                 bed.map.serial += 1;
                 bed.map.now = bed.trace.time;
                 (bed.elapsed, bed.debris.emission_offset) = (0., 0.);

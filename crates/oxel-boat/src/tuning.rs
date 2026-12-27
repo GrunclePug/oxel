@@ -2,7 +2,6 @@
 use crate::{
     Controls,
     designs::{INCH, PIN, RPM},
-    foil::G,
     hull,
     prop::Law,
     vessel::{GEARS, Vessel},
@@ -306,7 +305,7 @@ params! {
         pub aside: f64 = 0.15, "pushes the stern aside with" [0.05..=5., unit::PERCENT, 0.05];
         /// Start helping at this much installed power, fully at twice this much.
         pub steer_from: f64 = 2. * MADE, "assist from a power of" [10e3..=10e6, unit::KILOWATT];
-        /// Above this speed the hull is planing and the launch limit is gone.
+        /// Planing speed on Earth. Elsewhere the launch limit lets go at the same Froude number.
         pub plane: f64 = 18., "free of launch limit at" [1.0..=50., "m/s", 1.];
         /// Available engine power per unit mass at full wheel, before losses at the propellers.
         pub corner: f64 = 120., "power in a tight turn" [50.0..=3000., "W/kg", 10.];
@@ -414,9 +413,12 @@ impl Tuning {
             // Limit the sideways component of thrust at launch. Release the
             // limit progressively between half and full planing speed.
             let speed = v.speed().max(0.);
-            let launch = (2. - 2. * speed / helm.plane).clamp(0., 1.);
+            let plane = helm.plane * v.body.pace();
+            let launch = (2. - 2. * speed / plane).clamp(0., 1.);
             let thrust = v.drives.iter().map(|d| d.thrust).sum::<f64>();
-            let aside = (helm.aside * v.mass() * G / thrust.max(1.)).min(1.).asin();
+            let aside = (helm.aside * v.mass() * v.body.gravity / thrust.max(1.))
+                .min(1.)
+                .asin();
             let stop = 1. - launch * (1. - aside / helm.stop).max(0.);
             // Side force on a leg grows with speed squared, its power with the cube.
             let high = (helm.fast / speed.max(helm.fast)).powi(3);

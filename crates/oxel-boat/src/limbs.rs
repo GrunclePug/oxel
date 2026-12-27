@@ -222,7 +222,7 @@ impl Vessel {
         let pin = lean * DVec3::X;
         // A push on the pin moves the hull, and one about it the leg alone once it
         // hangs free there.
-        let swings = d.swings(d.struck[1].dot(pin));
+        let swings = d.swings(d.struck[1].dot(pin), b.gravity);
         let mobility = b.mobility();
         let mut rows = [[0.; 6]; 6];
         for k in 0..6 {
@@ -243,7 +243,7 @@ impl Vessel {
         let gained = self.gained(Some(i), dt);
         let [v, w] = [vector(&gained, 0), vector(&gained, 3)];
         let back = if swings {
-            -pin * (d.borne(0.) / d.mount.inertia * dt)
+            -pin * (d.borne(0., b.gravity) / d.mount.inertia * dt)
         } else {
             DVec3::ZERO
         };
@@ -412,14 +412,14 @@ mod tests {
             let left = [0., -4000.].map(|thrust| {
                 let mut d = designs::first(false).drives.swap_remove(0);
                 (d.kick, d.thrust) = ([0.6, 0.], thrust);
-                (0..(2. * rate) as usize).for_each(|_| d.kicked(0., 1. / rate));
+                (0..(2. * rate) as usize).for_each(|_| d.kicked(0., 1. / rate, crate::foil::G));
                 d.kick[0]
             });
             assert_eq!(left, [0., 0.6], "at {rate} steps a second");
             // Sand that pushes harder than the thrust still presses it down.
             let mut d = designs::first(false).drives.swap_remove(0);
             (d.kick, d.thrust) = ([0.6, 0.], -4000.);
-            (0..rate as usize).for_each(|_| d.kicked(-6000., 1. / rate));
+            (0..rate as usize).for_each(|_| d.kicked(-6000., 1. / rate, crate::foil::G));
             assert!(d.kick[0] < 0.1, "{:?}", d.kick);
         }
     }
@@ -432,7 +432,7 @@ mod tests {
         let mut d = designs::first_drives(&tuning).swap_remove(0);
         assert!(d.hub.y > d.pivot.y);
         (d.kick, d.thrust) = ([0.3, 0.], -4000.);
-        (0..120).for_each(|_| d.kicked(0., 1. / 60.));
+        (0..120).for_each(|_| d.kicked(0., 1. / 60., crate::foil::G));
         assert_eq!(d.kick[0], 0.);
     }
 
