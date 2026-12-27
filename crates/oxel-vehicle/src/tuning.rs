@@ -212,9 +212,17 @@ impl Part for Tuning {
                 }
             });
         }
-        to.group("steering", |to| now.steering.walk(&made.steering, spec, to));
+        to.group("steering", |to| {
+            now.steering.walk(&made.steering, spec, to);
+            if now.rider.is_none() {
+                speeds(&mut now.steering.walks, &made.steering.walks, &STEERING, to);
+            }
+        });
         to.group("grip", |to| now.grips.walk(&made.grips, spec, to));
-        to.group("driver aids", |to| now.aids.walk(&made.aids, spec, to));
+        to.group("driver aids", |to| {
+            now.aids.walk(&made.aids, spec, to);
+            speeds(&mut now.aids.walks, &made.aids.walks, &ABS, to);
+        });
         if let (Some(now), Some(made)) = (&mut now.rider, &made.rider) {
             to.group("rider", |to| {
                 now.walk(made, spec, to);
@@ -238,6 +246,41 @@ impl Part for Tuning {
                 }
             });
         }
+    }
+}
+
+// Non-overlapping ranges keep both ramps rising even at the ends of the sliders.
+static STEERING: [Spec; 2] = [
+    Spec::new(
+        "full lock below",
+        "Until here the driver uses all the available steering.",
+    )
+    .within(&(0.1..=8.))
+    .shown(unit::KMH, 1. / 3.6),
+    Spec::new(
+        "limit above",
+        "Here the steering reaches its limit for a fast road.",
+    )
+    .within(&(8.1..=60.))
+    .shown(unit::KMH, 1. / 3.6),
+];
+static ABS: [Spec; 2] = [
+    Spec::new(
+        "anti-lock starts",
+        "Slower than this the brakes can hold a wheel still.",
+    )
+    .within(&(0.1..=3.))
+    .shown(unit::KMH, 1. / 3.6),
+    Spec::new(
+        "anti-lock fully on",
+        "From here the valve enforces the whole slip limit.",
+    )
+    .within(&(3.1..=15.))
+    .shown(unit::KMH, 1. / 3.6),
+];
+fn speeds(now: &mut [f64; 2], made: &[f64; 2], pair: &'static [Spec; 2], to: &mut Walk<'_>) {
+    for (i, spec) in pair.iter().enumerate() {
+        to.group(spec.name, |to| now[i].walk(&made[i], spec, to));
     }
 }
 

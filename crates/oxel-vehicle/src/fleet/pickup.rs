@@ -184,7 +184,10 @@ fn build() -> Build {
             walks: [4., 12.],
             slips: 0.22,
         },
-        aids: Aids::default(),
+        aids: Aids {
+            fitted: Equipment::Traction,
+            ..Aids::default()
+        },
         gears: Arc::new(Gears {
             // From one gear to the next, as the 6L80 does it under load.
             takes: 0.3,

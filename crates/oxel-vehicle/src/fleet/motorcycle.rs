@@ -218,7 +218,10 @@ fn build() -> Build {
             walks: [1e3, 2e3],
             slips: 1.,
         },
-        aids: Aids::default(),
+        aids: Aids {
+            fitted: Equipment::Abs,
+            ..Aids::default()
+        },
         gears: Arc::new(Gears {
             ratios: vec![2.846, 2.125, 1.632, 1.3, 1.091, 0.964],
             // It has none. This is somebody who pushes it back with their feet.

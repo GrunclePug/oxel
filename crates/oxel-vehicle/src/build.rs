@@ -476,9 +476,27 @@ impl Steering {
     }
 }
 params! {
+    /// Systems fitted to the actual vehicle. See DRIVING.md.
+    #[derive(Debug, Default)]
+    pub enum Equipment {
+        #[default]
+        Mechanical = "mechanical",
+        Abs = "anti-lock brakes",
+        Traction = "anti-lock and traction control",
+    }
+}
+params! {
     /// What helps the driver.
     #[derive(Clone, Copy, Debug, PartialEq)]
     pub struct Aids {
+        /// What remains with driving help set to some.
+        pub fitted: Equipment = Equipment::Mechanical, "factory equipment";
+        /// Time from the first full press to the second. Zero disables the gesture.
+        pub double_tap: f64 = 0.4, "double tap" [0.0..=1., "s", 0.01];
+        /// The pedal counts as floored from here.
+        pub floor: f64 = 0.95, "full pedal" [0.6..=1., unit::PERCENT, 0.01];
+        /// Lift this far back towards idle between taps.
+        pub lifted: f64 = 0.15, "pedal released" [0.0..=0.5, unit::PERCENT, 0.01];
         /// How long an unattended vehicle must stay still. Zero keeps it awake.
         pub sleep_after: f64 = 1.5, "park after" [0.0..=10., "s", 0.1];
         /// Maximum drift in m/s or rotation in rad/s while settling.
@@ -515,6 +533,10 @@ params! {
         pub overspeed: f64 = 0.3, "drive slip" [0.05..=1., unit::PERCENT, 0.01];
         /// Share of sideslip the driver steers into while running straight.
         pub corrects: f64 = 0.8, "countersteer on loose ground" [0.0..=1., unit::PERCENT, 0.05];
+        /// Forward speed below which lateral motion needs less correction.
+        pub slide_speed: f64 = 2., "countersteer speed floor" [0.1..=10., "m/s", 0.1];
+        /// Times idle speed below which an engine without gas stops creeping.
+        pub idle_release: f64 = 1.5, "release at idle" [1.0..=3., "×", 0.05];
         /// Until the brakes take hold all the way, and let go.
         pub bites: f64 = 0.15, "brake delay" [0.0..=2., "s", 0.05];
         /// Up to this speed it takes a gear against the way that it rolls. Above it the pedal
@@ -616,6 +638,12 @@ params! {
         pub rolls: f64 = 3., "wheelspin reference speed" [0.1..=10., "m/s", 0.05];
         /// Share of brakes dragging when the machine lies on its side.
         pub drags: f64 = 0.03, "fallen brake drag" [0.0..=1., unit::PERCENT, 0.01];
+        /// How far ahead the rider anticipates a rising front wheel.
+        pub anticipation: f64 = 0.2, "wheelie reaction" [0.0..=1., "s", 0.01];
+        /// How much of the spare pull to try before closing the throttle.
+        pub reserve: f64 = 0.9, "target pull" [0.1..=1., unit::PERCENT, 0.01];
+        /// Minimum opening before accounting for a spinning or lifted wheel.
+        pub opening: f64 = 0.05, "minimum opening" [0.0..=1., unit::PERCENT, 0.01];
         /// How quickly the rider opens.
         pub opens: f64 = 3., "opens" [0.1..=30., "1/s", 0.1];
         /// How quickly the rider closes.
@@ -716,6 +744,14 @@ impl Build {
         let Aids { ploughs, walks, .. } = self.aids;
         if !(ploughs > 0. && rises(walks)) {
             return Err("the anti-lock valve has a depth and two speeds");
+        }
+        let aids = self.aids;
+        if !(aids.lifted >= 0.
+            && aids.lifted < aids.floor
+            && aids.floor <= 1.
+            && aids.double_tap >= 0.)
+        {
+            return Err("the second press needs a release below full throttle and a time");
         }
         if !(self.aids.launch > 0. && self.aids.overspeed > 0.) {
             return Err("traction control needs positive launch and rolling slip");
