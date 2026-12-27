@@ -1754,11 +1754,11 @@ impl Coat {
                 let share = off / state.mass;
                 self.tiles[t].loose &= !(1 << i);
                 let stock = self.tiles[t].stock(i, per);
-                for k in 0..STUFFS {
+                for (k, &kg) in stock.kg.iter().enumerate() {
                     let all = if k == Stuff::Water as usize {
-                        stock.kg[k] - state.free
+                        kg - state.free
                     } else {
-                        stock.kg[k]
+                        kg
                     };
                     if all > 0. {
                         leave(

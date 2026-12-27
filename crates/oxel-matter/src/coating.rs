@@ -39,7 +39,7 @@ const STANDARD: f32 = oxel_systems::STANDARD_GRAVITY as f32;
 const GRAIN: f32 = 2650.;
 const ICE: f32 = 917.;
 const WATER: f32 = 1000.;
-const SOOT: f32 = 1800 as f32;
+const SOOT: f32 = 1800.;
 /// Surface tension of water, N/m, and its viscosity at 15 °C, Pa s.
 const TENSION: f32 = 0.0735;
 const VISCOSITY: f32 = 1.14e-3;
