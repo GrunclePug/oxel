@@ -150,18 +150,18 @@ impl Guest {
         // Transfer the remaining impulse to the new origin before the
         // stand-in and the owner take it. Both still act at the same
         // world point even after a glancing blow or a change of origin.
-        self.shift = self
-            .tail
-            .take()
-            .zip(state)
-            .filter(|((at, _), now)| at.chart == now.at.chart)
-            .map_or([0.; 3], |((at, tail), now)| {
-                cross(at.relative_to(now.at), tail)
-            });
+        self.shift = state.map_or([0.; 3], |now| self.shift_to(now.at));
+        self.tail = None;
         for (turn, shift) in self.due[3..].iter_mut().zip(self.shift) {
             *turn += shift;
         }
     }
+    pub fn shift_to(&self, now: Location) -> Vec3 {
+        self.tail
+            .filter(|(at, _)| at.chart == now.chart)
+            .map_or([0.; 3], |(at, tail)| cross(at.relative_to(now), tail))
+    }
+
     /// What its owner is to get, N s and N m s: on average over the tick, and all.
     pub fn gets(&self) -> [Six; 2] {
         self.gets.map(|mut push| {

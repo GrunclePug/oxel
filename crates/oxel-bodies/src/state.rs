@@ -261,10 +261,46 @@ fn capture(bodies: &Bodies, world: &Domain, slot: Slot) -> io::Result<Loose> {
     Ok(loose)
 }
 
-fn solver(home: &Bubble, yard: &Yard) -> io::Result<Vec<u8>> {
-    if home.world.bodies.len() != home.members.len() {
-        return Err(invalid("body group has guests"));
+/// The undelivered part of the last blow, about the saved centre.
+/// On restart the stand-in has no record of the previous centre. Apply
+/// exactly the shift it would have made at the start of the next tick.
+pub fn pending(bodies: &Bodies, world: &Domain, slot: Slot, at: Location) -> Push {
+    let due = Time(world.graph().now().0 + 1);
+    let mut push = world.graph().look(&world.ports().pushes).due(slot, 0, due);
+    if let Some(guest) = world.graph().look(&bodies.yard).guests.get(slot) {
+        for (turn, shift) in push.six[3..].iter_mut().zip(guest.shift_to(at)) {
+            *turn += shift;
+        }
     }
+    push
+}
+
+fn solver(id: u32, yard: &Yard, external: &[Slot]) -> io::Result<Vec<u8>> {
+    let home = &yard.bubbles[&id];
+    // A session saves registered vehicles separately. Their temporary
+    // colliders must never survive as extra vehicles on restart. Remove
+    // them only from a copy, keeping the live contact graph untouched.
+    let mut copy: engine::PhysicsWorld;
+    let physics = if home.world.bodies.len() == home.members.len() {
+        &home.world
+    } else {
+        let transient: Vec<_> = yard
+            .guests
+            .iter()
+            .filter(|(slot, _)| external.contains(slot))
+            .filter_map(|(_, guest)| guest.stand(id))
+            .collect();
+        if home.world.bodies.len() != home.members.len() + transient.len() {
+            return Err(invalid("body group has guests"));
+        }
+        let snapshot = state::encode(*b"COPY", 1, &home.world)?;
+        copy = state::decode(*b"COPY", 1, &snapshot)?;
+        for handle in transient {
+            copy.remove_body(handle)
+                .ok_or_else(|| invalid("missing stand-in"))?;
+        }
+        &copy
+    };
     let handles: Vec<_> = home
         .members
         .iter()
@@ -273,7 +309,7 @@ fn solver(home: &Bubble, yard: &Yard) -> io::Result<Vec<u8>> {
     state::encode(
         *b"RAPI",
         VERSION,
-        &(home.origin, handles, &home.world, &home.floor),
+        &(home.origin, handles, physics, &home.floor),
     )
 }
 
@@ -281,11 +317,11 @@ pub fn encode(bodies: &Bodies, world: &Domain, slot: Slot) -> io::Result<Vec<u8>
     let mut row = capture(bodies, world, slot)?;
     if row.over != 0. || row.pit.is_some() || row.plate.is_some() || row.dig.is_some() {
         let yard = world.graph().look(&bodies.yard);
-        let home = &yard.bubbles[&yard.entries.get(slot).expect("captured").bubble];
-        if home.members.len() != 1 {
+        let id = yard.entries.get(slot).expect("captured").bubble;
+        if yard.bubbles[&id].members.len() != 1 {
             return Err(invalid("save contacting bodies together"));
         }
-        row.solver = Some(solver(home, &yard)?);
+        row.solver = Some(solver(id, &yard, &[])?);
     }
     row.encode()
 }
@@ -303,6 +339,17 @@ pub fn group(bodies: &Bodies, world: &Domain, member: Slot) -> io::Result<Vec<Sl
 
 /// A bubble in contact must be restored together. Rows follow slot order.
 pub fn encode_group(bodies: &Bodies, world: &Domain, member: Slot) -> io::Result<Vec<u8>> {
+    encode_group_with_movers(bodies, world, member, &[])
+}
+
+/// As [`encode_group`], when the caller saves these externally driven
+/// bodies in their own rows and registers them again before the next step.
+pub fn encode_group_with_movers(
+    bodies: &Bodies,
+    world: &Domain,
+    member: Slot,
+    external: &[Slot],
+) -> io::Result<Vec<u8>> {
     let yard = world.graph().look(&bodies.yard);
     let e = yard
         .entries
@@ -310,7 +357,7 @@ pub fn encode_group(bodies: &Bodies, world: &Domain, member: Slot) -> io::Result
         .ok_or_else(|| invalid("missing member"))?;
     let home = &yard.bubbles[&e.bubble];
     let members = home.members.clone();
-    let solver = solver(home, &yard)?;
+    let solver = solver(e.bubble, &yard, external)?;
     drop(yard);
     let rows = members
         .iter()
