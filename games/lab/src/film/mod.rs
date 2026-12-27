@@ -269,7 +269,7 @@ fn depth_style() -> Style {
             return select(pow((code+0.055)/1.055,vec3f(2.4)),code/12.92,code<=vec3f(0.04045));
         }"
         .into(),
-        maps: vec![],
+        maps: oxel_ground_render::Maps::Layers(vec![]),
         tuning: [[0.; 4]; 8],
     }
 }

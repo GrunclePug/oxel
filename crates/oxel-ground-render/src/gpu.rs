@@ -59,11 +59,13 @@ pub struct Gpu {
     pub adapter: Adapter,
     /// Whether the card follows rays through the scene by itself.
     pub rays: bool,
-    /// Each copy has one.
-    users: Arc<()>,
+    /// Shared by the game and the renderer that prepares ray tracing.
+    pub(crate) scans: Arc<Mutex<Option<TextureView>>>,
     pub compiling: Arc<Compiling>,
     /// The same for [`Gpu::beside`].
     aside: Arc<Compiling>,
+    /// Drop last so shutdown waits for the cached texture as well.
+    users: Arc<()>,
 }
 
 /// Shaders that the driver compiles side by side, and how many of them are done. It takes
@@ -183,6 +185,7 @@ impl Gpu {
             adapter,
             rays,
             users: Arc::default(),
+            scans: Arc::default(),
             // The window and the rest of the machine go on meanwhile.
             compiling: Compiling::on(cores().saturating_sub(2)),
             aside: Compiling::on(cores() / 4),

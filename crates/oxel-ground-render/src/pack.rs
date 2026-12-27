@@ -1,9 +1,17 @@
 //! Periodic texture layers owned by the active style, with mips of their mean.
-use super::gpu::Gpu;
+use super::{gpu::Gpu, scans};
 use anyhow::{Result, ensure};
 use image::RgbaImage;
 use std::{borrow::Cow, sync::Arc};
 use wgpu::*;
+
+/// The built-in scans are decoded only while making the texture. A style
+/// can be cloned or used to compile shaders without holding those pixels.
+#[derive(Clone)]
+pub enum Maps {
+    Scans,
+    Layers(Vec<Map>),
+}
 
 /// One periodic layer of a style.
 #[derive(Clone)]
@@ -68,7 +76,27 @@ fn upload(gpu: &Gpu, texture: &Texture, layer: u32, map: &Map) {
 }
 
 /// Upload every layer. A style without maps still gets one white texel.
-pub fn texture(gpu: &Gpu, maps: &[Map]) -> Result<TextureView> {
+pub fn texture(gpu: &Gpu, maps: &Maps) -> Result<TextureView> {
+    match maps {
+        Maps::Scans => {
+            let mut scans = gpu
+                .scans
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(view) = &*scans {
+                return Ok(view.clone());
+            }
+            let texture = array(gpu, scans::SIDE, scans::LAYERS)?;
+            scans::each(|layer, map| upload(gpu, &texture, layer as u32, &map));
+            let view = layered(&texture);
+            *scans = Some(view.clone());
+            Ok(view)
+        }
+        Maps::Layers(maps) => layers(gpu, maps),
+    }
+}
+
+fn layers(gpu: &Gpu, maps: &[Map]) -> Result<TextureView> {
     let blank = [Map {
         image: Arc::new(RgbaImage::from_pixel(1, 1, image::Rgba([255; 4]))),
         roots: false,
@@ -79,20 +107,31 @@ pub fn texture(gpu: &Gpu, maps: &[Map]) -> Result<TextureView> {
         side.is_power_of_two() && maps.iter().all(|m| m.image.dimensions() == (side, side)),
         "style maps must be square, equally large, and a power of two wide"
     );
+    let texture = array(gpu, side, maps.len())?;
+    std::thread::scope(|threads| {
+        for (layer, map) in maps.iter().enumerate() {
+            let texture = &texture;
+            threads.spawn(move || upload(gpu, texture, layer as u32, map));
+        }
+    });
+    Ok(layered(&texture))
+}
+
+fn array(gpu: &Gpu, side: u32, layers: usize) -> Result<Texture> {
     let limits = gpu.device.limits();
     ensure!(
         side <= limits.max_texture_dimension_2d
-            && maps.len() <= limits.max_texture_array_layers as usize,
+            && layers <= limits.max_texture_array_layers as usize,
         "style maps are limited to {} pixels a side and {} layers here",
         limits.max_texture_dimension_2d,
         limits.max_texture_array_layers
     );
-    let texture = gpu.device.create_texture(&TextureDescriptor {
+    Ok(gpu.device.create_texture(&TextureDescriptor {
         label: Some("Style maps"),
         size: Extent3d {
             width: side,
             height: side,
-            depth_or_array_layers: maps.len() as u32,
+            depth_or_array_layers: layers as u32,
         },
         mip_level_count: side.ilog2() + 1,
         sample_count: 1,
@@ -100,17 +139,14 @@ pub fn texture(gpu: &Gpu, maps: &[Map]) -> Result<TextureView> {
         format: TextureFormat::Rgba8Unorm,
         usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
         view_formats: &[],
-    });
-    std::thread::scope(|threads| {
-        for (layer, map) in maps.iter().enumerate() {
-            let texture = &texture;
-            threads.spawn(move || upload(gpu, texture, layer as u32, map));
-        }
-    });
-    Ok(texture.create_view(&TextureViewDescriptor {
+    }))
+}
+
+fn layered(texture: &Texture) -> TextureView {
+    texture.create_view(&TextureViewDescriptor {
         dimension: Some(TextureViewDimension::D2Array),
         ..Default::default()
-    }))
+    })
 }
 
 pub fn sampler(device: &Device) -> Sampler {
@@ -130,6 +166,14 @@ pub fn sampler(device: &Device) -> Sampler {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn natural_ground_is_uploaded_once_per_device() {
+        let gpu = Gpu::new(&Instance::default(), None).unwrap();
+        let first = texture(&gpu, &crate::Style::natural().maps).unwrap();
+        let other = texture(&gpu.beside(), &crate::Style::natural().maps).unwrap();
+        assert_eq!(first, other);
+    }
+
     /// A half black and half white ground is as bright from afar as from near.
     #[test]
     fn far_ground_has_the_mean_light_of_near_ground() {

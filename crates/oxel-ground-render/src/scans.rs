@@ -5,9 +5,9 @@
 //! colours. `tools/ground/scans.py` makes the files.
 use crate::pack::Map;
 use image::{GrayImage, ImageFormat, RgbImage, RgbaImage};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
-const SIDE: u32 = 2048;
+pub const SIDE: u32 = 2048;
 macro_rules! scan {
     ($name:literal) => {
         (
@@ -69,45 +69,35 @@ fn picture(texels: impl Iterator<Item = [u8; 4]>) -> Arc<RgbaImage> {
     let texels: Vec<[u8; 4]> = texels.collect();
     Arc::new(RgbaImage::from_raw(SIDE, SIDE, texels.into_flattened()).expect("a texel per pixel"))
 }
-fn load() -> Vec<Map> {
-    let scans: Vec<(Map, [Vec<u8>; 2])> = std::thread::scope(|threads| {
-        FILES
-            .map(|files| {
-                threads.spawn(move || {
-                    let scan = Scan::read(files);
-                    let height = scan.plane(2);
-                    let image = picture(
-                        scan.colour
-                            .pixels()
-                            .zip(&height)
-                            .map(|(c, &h)| [c[0], c[1], c[2], h]),
-                    );
-                    (Map { image, roots: true }, [scan.plane(0), scan.plane(1)])
-                })
-            })
-            .into_iter()
-            .map(|thread| thread.join().expect("a readable scan"))
-            .collect()
-    });
-    let slopes = scans.as_chunks::<2>().0.iter().map(|[a, b]| {
-        let [[ax, ay], [bx, by]] = [&a.1, &b.1];
-        let image = picture((0..ax.len()).map(|i| [ax[i], ay[i], bx[i], by[i]]));
-        Map {
-            image,
-            roots: false,
-        }
-    });
-    let slopes: Vec<_> = slopes.collect();
-    scans
-        .into_iter()
-        .map(|(map, _)| map)
-        .chain(slopes)
-        .collect()
-}
+pub const LAYERS: usize = FILES.len() + FILES.len() / 2;
 
-pub fn maps() -> Vec<Map> {
-    static MAPS: OnceLock<Vec<Map>> = OnceLock::new();
-    MAPS.get_or_init(load).clone()
+/// Two colours share one slope layer. Hand off each image immediately so
+/// neither a style nor the remaining uploads need to hold on to its pixels.
+pub fn each(mut send: impl FnMut(usize, Map)) {
+    for (pair, files) in FILES.as_chunks::<2>().0.iter().enumerate() {
+        let mut colour = |index: usize| {
+            let scan = Scan::read(files[index]);
+            let height = scan.plane(2);
+            let image = picture(
+                scan.colour
+                    .pixels()
+                    .zip(&height)
+                    .map(|(c, &h)| [c[0], c[1], c[2], h]),
+            );
+            send(2 * pair + index, Map { image, roots: true });
+            [scan.plane(0), scan.plane(1)]
+        };
+        let [ax, ay] = colour(0);
+        let [bx, by] = colour(1);
+        let image = picture((0..ax.len()).map(|i| [ax[i], ay[i], bx[i], by[i]]));
+        send(
+            FILES.len() + pair,
+            Map {
+                image,
+                roots: false,
+            },
+        );
+    }
 }
 
 #[cfg(test)]
@@ -116,7 +106,11 @@ mod tests {
     /// The mean colours of the ground are laws of their own. A scan may not change them.
     #[test]
     fn scans_keep_the_mean_colour_and_lie_level() {
-        for (k, map) in maps().iter().enumerate() {
+        let mut seen = [false; LAYERS];
+        each(|k, map| {
+            assert!(!seen[k]);
+            seen[k] = true;
+            assert_eq!(map.roots, k < FILES.len());
             let mut sum = [0f64; 4];
             for p in map.image.pixels() {
                 for (s, &v) in sum.iter_mut().zip(&p.0) {
@@ -137,6 +131,7 @@ mod tests {
             } else {
                 assert!(mean.iter().all(|m| m.abs() < 0.03), "{k}: {mean:?}");
             }
-        }
+        });
+        assert!(seen.into_iter().all(|yes| yes));
     }
 }

@@ -373,10 +373,10 @@ fn a_refused_look_leaves_the_whole_current_one() {
         ..Style::natural()
     };
     let odd = Style {
-        maps: vec![oxel_ground_render::Map {
+        maps: oxel_ground_render::Maps::Layers(vec![oxel_ground_render::Map {
             image: std::sync::Arc::new(image::RgbaImage::new(3, 3)),
             roots: false,
-        }],
+        }]),
         ..magenta.clone()
     };
     assert!(stage.renderer.set_style(&stage.gpu, odd, &mut ()).is_err());

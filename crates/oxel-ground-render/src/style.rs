@@ -17,7 +17,7 @@
 //! Hooks may define helper functions. Their names share one module, so prefix
 //! them. `shaders/surface.wgsl` documents every field of `Ground` and `Water`,
 //! and `shaders/water.wgsl` holds ripples, foam and reflections to build on.
-use crate::pack::Map;
+use crate::pack::Maps;
 use std::{borrow::Cow, path::PathBuf, sync::LazyLock};
 
 type Wgsl = Cow<'static, str>;
@@ -70,7 +70,7 @@ pub struct Style {
     pub finish: Wgsl,
     /// Periodic RGBA8 layers, sampled as `packs` with `pack_sampler`. All are
     /// square with the same power-of-two side.
-    pub maps: Vec<Map>,
+    pub maps: Maps,
     /// Free parameters, readable in every hook as `frame.tuning` and cheap to
     /// change between frames.
     pub tuning: [[f32; 4]; 8],
@@ -114,7 +114,7 @@ impl Style {
             grain: wgsl!("natural/grain.wgsl"),
             spray: wgsl!("natural/spray.wgsl"),
             finish: wgsl!("natural/finish.wgsl"),
-            maps: crate::scans::maps(),
+            maps: Maps::Scans,
             tuning: [[0.; 4]; 8],
         }
     }
