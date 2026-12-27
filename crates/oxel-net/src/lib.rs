@@ -284,3 +284,52 @@ impl SaveLag {
         Some(Self(u32::from_le_bytes([a, b, c, d])))
     }
 }
+
+/// The interval just simulated, and how long it took on the host's clock.
+/// Announce both on the reliable stream, including a return to normal speed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pace {
+    pub time_us: u64,
+    pub step_us: u32,
+    pub wall_us: u32,
+}
+
+impl Pace {
+    pub fn slow(self) -> bool {
+        self.wall_us > self.step_us
+    }
+
+    pub fn encode(self) -> [u8; 17] {
+        let mut bytes = [6; 17];
+        bytes[1..9].copy_from_slice(&self.time_us.to_le_bytes());
+        bytes[9..13].copy_from_slice(&self.step_us.to_le_bytes());
+        bytes[13..].copy_from_slice(&self.wall_us.to_le_bytes());
+        bytes
+    }
+
+    pub fn parse(bytes: &[u8]) -> Option<Self> {
+        let [6, tail @ ..] = bytes else { return None };
+        let (at, tail) = tail.split_first_chunk()?;
+        let (step, wall) = tail.split_first_chunk()?;
+        let rate = Self {
+            time_us: u64::from_le_bytes(*at),
+            step_us: u32::from_le_bytes(*step),
+            wall_us: u32::from_le_bytes(wall.try_into().ok()?),
+        };
+        (rate.step_us > 0 && rate.wall_us > 0).then_some(rate)
+    }
+}
+
+#[test]
+fn a_clock_sample_needs_both_intervals() {
+    let pace = Pace {
+        time_us: 200_000,
+        step_us: 66_667,
+        wall_us: 130_000,
+    };
+    let data = pace.encode();
+    assert_eq!(Pace::parse(&data), Some(pace));
+    assert!(pace.slow());
+    assert_eq!(Pace::parse(&data[..16]), None);
+    assert_eq!(Pace::parse(&Pace { wall_us: 0, ..pace }.encode()), None);
+}
