@@ -1,7 +1,9 @@
 //! Sounds made by the running gear. One place in the mix per vehicle or outboard.
 //! A game hands in the same slot on successive ticks, even if it changes drivers.
+mod contacts;
 mod fire;
 mod gravel;
+mod knocks;
 mod motor;
 pub mod tools;
 pub use fire::Fire;
@@ -11,10 +13,7 @@ pub use water::{Surf, Water};
 
 use glam::DVec3;
 use oxel_audio::{
-    live::{
-        Path, Scene, Voice,
-        impacts::{Events, Impacts},
-    },
+    live::{Path, Scene, Voice, impacts::Events},
     weather::{Air, Weather},
 };
 use oxel_burn::piston::{Make, Motor as Piston};
@@ -231,7 +230,7 @@ pub struct Traffic<const N: usize> {
     air: Air,
     gains: [f32; 6],
     target: [f32; 6],
-    knocks: Impacts,
+    knocks: knocks::Knocks,
     water: Voice,
     surf: Surf,
     fires: [fire::Roar; 3],
@@ -254,7 +253,7 @@ impl<const N: usize> Default for Traffic<N> {
             air: Air::default(),
             gains: [0.; 6],
             target: [0.; 6],
-            knocks: Impacts::default(),
+            knocks: knocks::Knocks::default(),
             water: Voice::default(),
             surf: Surf::default(),
             fires: Default::default(),

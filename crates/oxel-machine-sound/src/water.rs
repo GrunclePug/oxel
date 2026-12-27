@@ -1,4 +1,5 @@
 //! Hull wash, spray and the bubbles left astern.
+use super::contacts::{Contact, Impact, Material};
 use super::motor::{RATE, Ring, follow, noise};
 use oxel_audio::live::Path;
 
@@ -22,6 +23,8 @@ pub struct Surf {
     seed: u32,
     bands: [f32; 4],
     steady: f32,
+    chine: Option<Impact>,
+    loaded: bool,
     foam: f32,
     large: Ring,
     small: Ring,
@@ -80,11 +83,29 @@ impl Surf {
         if self.foam < 1e-7 {
             self.foam = 0.;
         }
+        // Detect re-entry on the smoothed bow force, independent of how
+        // often the simulation reports it. Re-arm after the crest passes.
+        let slap = (bow - self.steady).max(0.);
+        if slap < 0.055 {
+            self.loaded = false;
+        } else if !self.loaded && slap > 0.18 {
+            self.loaded = true;
+            let chine = self.chine.get_or_insert_with(|| Impact::new(self.seed));
+            // Approximate a 12 ms pressure pulse on the forward panels.
+            let impulse = 0.012 * 5000. * bow / (1. - bow).max(0.05);
+            chine.strike(Contact {
+                materials: [Material::Hull, Material::Water],
+                impulse,
+                speed: 0.45 + 2. * speed,
+                wetness: 1.,
+                ..Contact::default()
+            });
+        }
+        let transient = self.chine.as_mut().map_or(0., Impact::sample);
         if speed + bow + spray + wash == 0. && self.foam < 1e-5 {
             self.foam = 0.;
-            return 0.;
+            return transient;
         }
-        let slap = (bow - self.steady).max(0.);
         let splash = spray + 0.5 * slap;
         let roughness = noise(&mut self.seed);
         for (band, pole) in self.bands.iter_mut().zip([0.006, 0.032, 0.12, 0.48]) {
@@ -94,7 +115,7 @@ impl Surf {
         let hull = (0.65 * speed + 0.72 * bow + 1.1 * slap) * (low - slow);
         let wake = (0.18 * speed + 0.38 * self.foam) * (mid - low);
         let hiss = 0.24 * splash * (high - mid);
-        hull + wake + hiss + self.bubbles(splash)
+        libm::tanhf(transient + hull + wake + hiss + self.bubbles(splash))
     }
 }
 
