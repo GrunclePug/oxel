@@ -24,10 +24,16 @@ pub fn speed_on_bed(rim: f64, gap: f64, radius: f64) -> f64 {
     rim.abs() / (1. + gap.max(0.) / (REACH * radius))
 }
 
+/// Stress in Pa that soft mud bears, at a liquidity index of 2 (Wroth and Wood 1978).
+/// Under more it no longer comes off as silt but in lumps (Winterwerp and van Kesteren
+/// 2004), which fall back at once. Sand ends there too, by assumption: nobody
+/// measured it below a wheel at more than 0.8 m/s.
+const LUMPS: f64 = 17.;
+
 /// Mass in kg that leaves a square metre of the bed in a second under water that runs
 /// over it at this speed, for sand and for dirt or mud.
 pub fn picked_up(speed: f64) -> [f64; 2] {
-    let stress = SHEAR * 1000. * speed * speed;
+    let stress = (SHEAR * 1000. * speed * speed).min(LUMPS);
     let (from, rate) = MUD;
     [grains(stress, SAND), rate * (stress / from - 1.).max(0.)]
 }

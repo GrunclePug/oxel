@@ -59,6 +59,10 @@ const JOINS_S: f64 = 0.5;
 const POOLS: (f64, f64) = (0.1, 0.3);
 /// Water deeper than this over a contact holds what the lugs cut, m.
 pub(crate) const COVERS_M: f64 = 0.15;
+/// Least depth for a wheel cloud to mix into the pool, m.
+const WETS_M: f64 = 0.02;
+/// Depth from which a wheel stirs the full amount into the pool, m, by assumption.
+const FULL_STIR_M: f64 = 0.3;
 /// Share of the ground that lugs cut under water that the water takes along. The rest
 /// falls back to the bed in lumps at once. Dredges that grab the bed lose 2.1 % of it to
 /// the water on average (US Army Corps of Engineers, after Hayes and Wu 2001).
@@ -354,14 +358,15 @@ impl Parcel {
             let tile = &mut map.patches[t];
             let area = tile.area();
             let cell = &mut tile.data[i];
-            if pool && cell.env.water.depth > 0.02 {
+            if pool && cell.env.water.depth > WETS_M {
                 cell.env.stir_in(bit.map(|v| v / area));
+                tile.stir_cell(map.serial, i);
             } else {
                 let soil = std::array::from_fn(|j| bit[3 * j..3 * j + 3].iter().sum());
                 cell.layer.deposit_moist(soil, area, [0.; 2], [0.; 3], 1.);
                 cell.sync();
+                tile.touch_cell(map.serial, i);
             }
-            tile.touch_cell(map.serial, i);
         }
     }
     fn picture(&self) -> Particle {
@@ -772,8 +777,9 @@ impl Murk {
         let speed = (w.spin * w.radius - along)
             .abs()
             .max(0.5 * norm(w.velocity));
-        // Films have no room for a cloud.
-        let room = ((pool.head - pool.bed - 0.1) / 0.2).clamp(0., 1.);
+        // The shallower the water is, the less of it a wheel moves over the bed.
+        let deep = pool.head - pool.bed;
+        let room = ((deep - WETS_M) / (FULL_STIR_M - WETS_M)).clamp(0., 1.);
         let [sand, mud] = picked_up(speed_on_bed(speed, floor, w.radius));
         if room > 0. && sand + mud > 0. {
             // The holes in that sand are 4.8 radii long and 1.2 wheels wide, and
@@ -808,8 +814,13 @@ impl Murk {
             let id = self.number();
             let mut origin = w.origin;
             at[1] += std::mem::take(&mut origin.local[1]);
-            let cloud = Parcel::new(origin, at, scale(stir, 0.6), sigma, id);
-            self.parcels.push(cloud.load(grains));
+            let mut cloud = Parcel::new(origin, at, scale(stir, 0.6), sigma, id).load(grains);
+            if deep < COVERS_M {
+                // Fine grains mix through the puddle at once. Sand goes back to the bed.
+                cloud.settle(1., map, fine);
+            } else {
+                self.parcels.push(cloud);
+            }
         }
     }
 
@@ -846,7 +857,7 @@ impl Murk {
                     }
                 }
             }
-            if deep <= 0.02 {
+            if deep <= WETS_M {
                 surfaced += p.air;
                 foams(map, place, p.sigma, p.risen + p.air);
                 p.settle(1., map, true);
@@ -1193,6 +1204,87 @@ mod tests {
         for (a, b) in start.iter().zip(end) {
             assert!((a - b).abs() < 1e-9, "{start:?} {end:?}");
         }
+    }
+
+    /// A wheel that turns in a puddle of 6 cm makes it brown, as much at every rate, and three
+    /// minutes later one sees the bottom again. No grain gets lost.
+    #[test]
+    fn a_wheel_makes_a_puddle_brown_and_it_clears() {
+        const DEEP: f64 = 0.06;
+        let brown_at_each_rate = [15., 60., 240.].map(|rate| {
+            let puddle = |_: [f64; 2]| Column {
+                soil: [0., 0., 0.25, 0.25],
+                moisture: 1.,
+                water_level: Some(DEEP),
+                ..Column::default()
+            };
+            let mut world = Domain::new_box(puddle, [[-1.5, -1.5], [1.5, 1.5]]);
+            let start = world.inventory().minerals_m3;
+            // Mean and peak fine concentration, peak of all sizes (g/l), and clay mass (kg).
+            let murky = |world: &Domain| {
+                let cells = world.bed.map.patches.iter();
+                let sums = cells.flat_map(|t| t.data.iter().map(|c| (t.area(), &c.env.water)));
+                let [fine, water, fine_peak, peak, clay] = sums.fold(
+                    [0.; 5],
+                    |[fine, water, fine_peak, peak, clay], (area, w)| {
+                        let [sand, silt, clay_here] = [0, 1, 2].map(|size| {
+                            w.cargo[4 + size..]
+                                .iter()
+                                .step_by(3)
+                                .zip(BULK_DENSITY)
+                                .map(|(load, density)| load * density)
+                                .sum::<f64>()
+                        });
+                        let load = silt + clay_here;
+                        let local = |mass| if w.depth > WETS_M { mass / w.depth } else { 0. };
+                        [
+                            fine + area * load,
+                            water + area * w.depth,
+                            f64::max(fine_peak, local(load)),
+                            f64::max(peak, local(sand + load)),
+                            clay + area * clay_here,
+                        ]
+                    },
+                );
+                [fine / water, fine_peak, peak, clay]
+            };
+            let mut after = |seconds: f64, rate: f64, turns: bool| {
+                for _ in 0..(seconds * rate) as usize {
+                    if turns {
+                        let origin = world.bed.origin;
+                        let r = turning(0.44, 20., 1. / rate);
+                        world.bed.murk.turned(0, origin, &r, 0.);
+                    }
+                    world.step_empty(1. / rate, Location::ZERO);
+                }
+                murky(&world)
+            };
+            let [brown, fine_peak, peak, clay] = after(2., rate, true);
+            let [left, _, clear, clay_left] = after(180., rate.min(60.), false);
+            // Water 6 cm deep hides the bottom from some 0.1 g/l on.
+            assert!(fine_peak > 0.2, "{fine_peak} g/l at {rate} steps");
+            assert!(peak < 20., "{peak} g/l at {rate} steps");
+            assert!(clear < 0.1, "{clear} g/l at {rate} steps");
+            assert!(
+                left < (0.1 * brown).min(0.1),
+                "{left} of {brown} g/l at {rate} steps"
+            );
+            assert!(clay_left < 0.1 * clay, "{clay_left} of {clay} kg of clay");
+            let end = world.inventory().minerals_m3;
+            for (a, b) in start.iter().zip(end) {
+                assert!((a - b).abs() < 1e-9, "{start:?} {end:?}");
+            }
+            brown
+        });
+        let [low, high] = [f64::min, f64::max].map(|f| {
+            brown_at_each_rate
+                .into_iter()
+                .fold(brown_at_each_rate[0], f)
+        });
+        assert!(
+            high < 1.3 * low,
+            "{brown_at_each_rate:?} g/l at 15, 60 and 240 steps"
+        );
     }
 
     /// A tyre rolls through a ford with the same air in its roll at every rate. The air

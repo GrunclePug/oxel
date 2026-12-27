@@ -514,11 +514,12 @@ pub fn fall_speed(diameter: f64, kinematic_viscosity: f64) -> f64 {
     rg * d * d / (18. * kinematic_viscosity + (0.75 * rg * d * d * d).sqrt())
 }
 
-/// Size of the flocs that clay forms in a lake, m, by assumption. Microflocs reach about
-/// this, and larger ones break in water that runs.
-const FLOC: f64 = 1e-4;
+/// Size of the flocs that clay forms in water that comes to rest, m, by assumption: a
+/// little above the 0.16 mm from which on one speaks of large ones (Manning and Dyer 1999).
+/// They sink at 1.2 mm/s, and those of fresh water at 0.3 to 2.
+const FLOC: f64 = 1.8e-4;
 /// Speed in m/s at which each of [`DIAMETER`] sinks in still water. Grains of clay stick
-/// to each other and sink as flocs, eleven times as fast as one by one (Strom and
+/// to each other and sink as flocs, twenty times as fast as one by one (Strom and
 /// Keyvani 2011, for flocs of fractal dimension 2, with 20 for their shape where a single
 /// grain has 18).
 pub fn settling() -> [f64; 3] {
