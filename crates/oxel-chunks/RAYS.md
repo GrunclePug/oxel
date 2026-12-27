@@ -150,7 +150,7 @@ On a shared Xeon E5-2680 virtual machine, eight logical CPUs available, play pro
 | 300 | 8 | 100.000 | 100.000 | 4.14 | 0 | 4.667 |
 | 300 | 30 | 100.000 | 100.000 | 4.14 | 0 | 6.667 |
 
-Over all 5,400 pictures, 233 ticks exceeded 0.5 ms and 86 exceeded 1 ms. Submission took over 0.3 ms on 203 pictures. Waiting through completion took over 0.3 ms on 3,448. That wait ran on the publication worker. At 300 m/s, 47 of 1,800 ticks exceeded 1 ms. The busiest picture sent 217,360 B. Run the same command on a physical card to measure the bus and check the limits there.
+Over all 5,400 pictures, 233 ticks exceeded 0.5 ms and 86 exceeded 1 ms. Submission took over 0.3 ms on 203 pictures. Waiting through completion took over 0.3 ms on 3,448. That wait ran on the publication worker. At 300 m/s, 47 of 1,800 ticks exceeded 1 ms. The busiest picture sent 217,360 B. The physical card run below also measures the bus.
 
 A jump within the corridor uses the pinned prefixes immediately. An unannounced move 1,152 m outside it keeps the previous picture until a worker has built the new tree, generated all prefixes, uploaded them and waited for completion. The experiment checks the old view during loading and the destination at first use. Time to readiness excludes rendering that first picture.
 
@@ -161,6 +161,20 @@ The first picture after each of 45 in-window jumps had zero unknowns. The widest
 | 2 | 106.68 | 235.508 | 0 | 44.049 |
 | 8 | 114.697 | 180.701 | 0 | 44.049 |
 | 30 | 136.156 | 163.801 | 0 | 44.049 |
+
+### Moving Lake on an RTX 5090
+
+The card run of `maps::ray_probe::stream::moving_lake` at `1ce99e1` passed all nine cases. The host was busy. Treat the maxima as observations under load. No picture blocked or refused work. The initial base took 18–50 ms and the destination after a jump took 60–81 ms.
+
+| Speed (m/s), 30 ms delay | Main thread median (ms) | p95 | Max |
+|---:|---:|---:|---:|
+| 0 | 0.063 | 0.088 | 0.293 |
+| 40 | 0.068 | 0.100 | 0.245 |
+| 300 | 0.077 | 0.170 | 0.794 |
+
+At 300 m/s with 30 ms delay the upload took 0.16/0.27/0.82 ms (median/p95/max) for 3.75 kB on average and 4.3 kB at most. Fence waits took 0.33/0.74/1.57 ms. No rays were unknown. A coarse sample lay on 4.5% of paths cold, 9.9% warm and 12.3% after a jump.
+
+Of 2,080 requests, 936 expired and 330 arrived stale. The planner computes both entry and exit from the moving field of view but ranks only by entry and distance. A nearby page about to leave can outrank one visible for the next several frames. Compare the remaining time in view against measured worker latency before choosing which detail to request first.
 
 ### Earlier travel baseline
 
