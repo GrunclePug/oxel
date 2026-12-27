@@ -12,7 +12,6 @@ use oxel_net::{Drive, Mover, Request, Snapshot};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
 
 /// Charge before decoding, including invalid input. Each seat has its own budget.
 #[derive(Default)]
@@ -98,6 +97,7 @@ pub struct Host {
     left: [bool; 2],
     pub disk: Arc<WorldStore>,
     pub frame: oxel_chunks::Commit,
+    pub live: WorldStore,
     pub saves: Saves,
     warned: bool,
     drive: Drive,
@@ -108,10 +108,12 @@ impl Host {
     pub fn new(path: &Path) -> Result<Self> {
         let disk = Arc::new(strip::open(path)?);
         let strip = Strip::load(&disk, disk.head()?)?;
+        let live = strip.live()?;
         Ok(Self {
             world: Domain::new_with_pickup(strip.clone()),
-            frame: strip.frame(0, [0; 32]),
-            saves: Saves::new(disk.clone(), Duration::ZERO)?,
+            frame: live.head()?,
+            live,
+            saves: Saves::new(disk.clone())?,
             warned: false,
             strip,
             left: [false; 2],
@@ -176,12 +178,12 @@ impl Host {
             self.strip.apply(base.version, version, records())? == next,
             "live heights differ from bands"
         );
+        let batch = next.prepare(&self.strip, &self.live, base, records())?;
+        let size = batch.bytes();
+        let head = self.live.publish(batch)?;
         next.queue(&self.strip, now, &mut self.saves);
-        let head = next.frame(version, base.root);
         self.frame = head;
-        for (_, bytes) in &changes {
-            self.saves.remember(bytes);
-        }
+        self.saves.remember(head, size);
         let header = publication(head, changes.len()).encode();
         for (id, wire) in wires.iter_mut().enumerate() {
             if self.left[id] {
@@ -201,6 +203,9 @@ impl Host {
         }
         self.strip = next;
         let lag = self.saves.tick(now);
+        if head.version.is_multiple_of(20) {
+            self.live.collect(&self.saves.pins())?;
+        }
         if (lag > 5000) != self.warned {
             self.warned = lag > 5000;
             for (i, wire) in wires.iter_mut().enumerate() {

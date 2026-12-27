@@ -10,6 +10,7 @@ mod measure;
 mod rig;
 mod save;
 mod strip;
+mod sync;
 
 use anyhow::{Context, Result, ensure};
 use client::{Coverage, Driver, Viewer};
@@ -63,27 +64,9 @@ impl Session {
             if let Coverage::MissingParent = v.receive(wire, now)? {
                 // A gap during live play needs the latest volatile state.
                 // The durable tree may still represent an older frame.
-                let snapshot =
-                    self.host
-                        .strip
-                        .changes(&Strip::default(), 0, self.host.frame.version, now)?;
-                let mut received = Vec::new();
-                let mut recovery = join::connection()?;
-                for (_, record) in snapshot {
-                    received.push(join::exchange(&mut recovery.places, &record)?);
-                }
-                let newest = Strip::default().apply(
-                    0,
-                    self.host.frame.version,
-                    received.iter().map(|p| p.bytes()),
-                )?;
-                ensure!(
-                    newest.frame(self.host.frame.version, self.host.frame.parent)
-                        == self.host.frame,
-                    "damaged live reset"
-                );
-                v.strip = newest;
-                v.frame = self.host.frame;
+                join::fetch(&self.host.live, &v.live, 4)?;
+                v.frame = v.live.head()?;
+                v.strip = Strip::load(&v.live, v.frame)?;
             }
         }
         Ok(())
@@ -106,7 +89,8 @@ impl Session {
             if self.host.empty() {
                 let saved = self.host.saves.drain()?;
                 ensure!(
-                    Strip::load(&self.host.disk, saved)? == self.host.strip,
+                    saved.root == target.root
+                        && Strip::load(&self.host.disk, saved)? == self.host.strip,
                     "drain missed changes"
                 );
                 for viewer in &self.viewers {

@@ -18,6 +18,7 @@ pub struct Viewer {
     pub strip: Strip,
     pub disk: WorldStore,
     pub frame: oxel_chunks::Commit,
+    pub live: WorldStore,
     pub save_lag: u32,
     pending: Option<Publication>,
     batch: Vec<Datagram>,
@@ -31,9 +32,11 @@ impl Viewer {
     pub fn new(path: &Path) -> Result<Self> {
         let disk = strip::open(path)?;
         let strip = Strip::load(&disk, disk.head()?)?;
+        let live = strip.live()?;
         Ok(Self {
             disk,
-            frame: strip.frame(0, [0; 32]),
+            frame: live.head()?,
+            live,
             save_lag: 0,
             strip,
             pending: None,
@@ -76,7 +79,10 @@ impl Viewer {
                     {
                         return Ok(Coverage::MissingParent);
                     }
-                    self.frame = self.strip.frame(h.version, h.parent);
+                    self.frame = self.live.commit(self.frame, &[], &[])?;
+                    if self.frame.version.is_multiple_of(20) {
+                        self.live.collect(&[])?;
+                    }
                     continue;
                 }
                 self.pending = Some(h);
@@ -101,12 +107,21 @@ impl Viewer {
                 header.version,
                 self.batch.iter().map(Datagram::bytes),
             )?;
-            let head = next.frame(header.version, parent.root);
+            let batch = next.prepare(
+                &self.strip,
+                &self.live,
+                parent,
+                self.batch.iter().map(Datagram::bytes),
+            )?;
+            let head = batch.result();
             ensure!(
                 head.root == header.root && head.version == header.version,
                 "different height root"
             );
-            self.frame = head;
+            self.frame = self.live.publish(batch)?;
+            if head.version.is_multiple_of(20) {
+                self.live.collect(&[])?;
+            }
             self.strip = next;
             self.batch.clear();
             if self.first_rut.is_none() && self.strip.ruts().iter().all(|&d| d >= 10) {

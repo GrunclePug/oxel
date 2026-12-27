@@ -2990,6 +2990,7 @@ dependencies = [
  "oxel-ground",
  "oxel-net",
  "oxel-vehicle",
+ "redb",
  "tempfile",
 ]
 

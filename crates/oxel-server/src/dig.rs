@@ -36,6 +36,21 @@ pub fn open(root: &Path) -> Result<WorldStore> {
     Ok(WorldStore::open(root, WORLD, 71, GENERATOR, &SCHEMA)?)
 }
 
+pub fn instrumented(
+    path: &Path,
+    delay: std::time::Duration,
+) -> Result<(WorldStore, std::sync::Arc<crate::sync::Probe>)> {
+    let file = redb::backends::FileBackend::new(std::fs::File::create_new(path)?);
+    let probe = std::sync::Arc::new(crate::sync::Probe::default());
+    let backend = crate::sync::Slow {
+        file,
+        delay,
+        probe: probe.clone(),
+    };
+    let store = WorldStore::open_with_backend(backend, WORLD, 71, GENERATOR, &SCHEMA)?;
+    Ok((store, probe))
+}
+
 pub fn address(handle: u32) -> Address {
     Address::flat(12, [i128::from(handle), 0, 0])
 }
@@ -240,16 +255,19 @@ struct Seat {
 }
 
 struct Site {
-    store: std::sync::Arc<WorldStore>,
+    store: WorldStore,
     seats: [Seat; 2],
 }
 
 impl Site {
     fn new(path: &Path) -> Result<Self> {
-        let store = open(path)?;
+        Self::from_store(open(path)?)
+    }
+
+    fn from_store(store: WorldStore) -> Result<Self> {
         prepare(&store)?;
         Ok(Self {
-            store: std::sync::Arc::new(store),
+            store,
             seats: std::array::from_fn(|_| Seat {
                 can_dig: true,
                 at: PIT,
@@ -299,7 +317,7 @@ impl Site {
         }
     }
 
-    // Storage conformance case. Deliberately retain and reopen every root.
+    // Live play uses the in-memory store. The disk conformance test retains every root.
     fn commit(&mut self, packets: [Option<(u8, Datagram)>; 2]) -> Result<(Commit, Movement)> {
         let parent = self.store.head()?;
         let [stock, _] = balance(&self.store, parent)?;
@@ -355,13 +373,13 @@ fn live(
 /// The same rights and transfer law in play. Only startup and shutdown
 /// touch the store directly. Three transfers overlap the first publication.
 fn during_save(path: &Path) -> Result<()> {
-    let mut site = Site::new(path)?;
-    let mut saves =
-        crate::save::Saves::new(site.store.clone(), std::time::Duration::from_millis(50))?;
-    let start = saves.durable;
+    let mut site = Site::from_store(WorldStore::memory(WORLD, 71, GENERATOR, &SCHEMA)?)?;
+    let (disk, probe) = instrumented(path, std::time::Duration::from_millis(50))?;
+    let start = prepare(&disk)?;
+    ensure!(site.store.head()? == start, "different initial worlds");
+    let mut saves = crate::save::Saves::new(std::sync::Arc::new(disk))?;
+    probe.arm();
     let mut head = start;
-    let mut pit = band(&site.store, start, PIT)?;
-    let mut pile = band(&site.store, start, PILE)?;
     let mut a = connection()?;
     let mut b = crate::join::seat(1)?;
     for action in 1..=4 {
@@ -370,27 +388,18 @@ fn during_save(path: &Path) -> Result<()> {
             Some((a.seat, exchange(&mut a.up, &slices(head, action, 3000)?)?)),
             Some((b.seat, exchange(&mut b.up, &slices(head, action, 2000)?)?)),
         ];
-        let stock = MASS.checked_add(change(&pit, PIT)).context("overflow")?;
-        let (grams, ids) = site.decide(head, stock, packets)?;
-        let (mut debit, mut credit) = (pit.clone(), pile.clone());
-        transfer(&mut debit, &mut credit, grams)?;
-        ensure!(
-            change(&debit, PIT) + change(&credit, PILE) == 0,
-            "imbalance"
-        );
-        (pit, pile) = (debit, credit);
-        head = Commit {
-            version: head.version + 1,
-            parent: head.root,
-            root: oxel_chunks::digest(&[pit.as_slice(), pile.as_slice()].concat()),
-        };
-        site.accept(ids);
-        saves.change(now, address(PIT), FINE, pit.clone());
-        saves.change(now, address(PILE), FINE, pile.clone());
+        (head, _) = site.commit(packets)?;
+        for cube in [PIT, PILE] {
+            saves.change(now, address(cube), FINE, band(&site.store, head, cube)?);
+        }
         saves.tick(now);
     }
     let durable = saves.drain()?;
-    drop(site);
+    let syncs = probe.finish();
+    ensure!(
+        syncs > 0 && durable.root == head.root,
+        "different live and durable worlds"
+    );
     let disk = open(path)?;
     ensure!(
         durable.version == start.version + 2

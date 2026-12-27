@@ -96,14 +96,22 @@ impl Strip {
         Ok(next)
     }
 
-    // A live frame has its own sequence and checksum. It can advance
-    // through hundreds of ticks while one durable root is still pending.
-    pub fn frame(&self, version: u64, parent: oxel_chunks::Digest) -> Commit {
-        Commit {
-            version,
-            parent,
-            root: oxel_chunks::digest(&self.bytes()),
+    /// Seed the volatile tree once, before ticks start. Every later frame,
+    /// even one without a height change, advances its own sequence.
+    pub fn live(&self) -> Result<WorldStore> {
+        let live = WorldStore::memory(WORLD, 71, GENERATOR, &[HEIGHT])?;
+        let initial = Strip::default();
+        if *self != initial {
+            let frames = self.changes(&initial, 0, 1, 0)?;
+            let batch = self.prepare(
+                &initial,
+                &live,
+                live.head()?,
+                frames.iter().map(|(_, v)| v.as_slice()),
+            )?;
+            live.publish(batch)?;
         }
+        Ok(live)
     }
 
     pub fn queue(&self, old: &Self, now: u32, saves: &mut crate::save::Saves) {
@@ -155,7 +163,10 @@ impl Strip {
                 (s, bytes)
             })
             .collect();
-        ensure!(!bands.is_empty(), "empty height batch");
+        if bands.is_empty() {
+            ensure!(records.count() == 0, "unexpected slices");
+            return Ok(disk.prepare(base, &[], &[])?);
+        }
         let edits: Vec<_> = bands
             .iter()
             .map(|(s, bytes)| Edit {
@@ -359,7 +370,13 @@ mod tests {
         next.0[4][0] = -20;
         next.0[5][0] = 20;
         let changes = next.changes(&session.host.strip, first.version, first.version + 1, 0)?;
-        let head = next.frame(first.version + 1, first.root);
+        let live = &session.host.live;
+        let head = live.publish(next.prepare(
+            &session.host.strip,
+            live,
+            first,
+            changes.iter().map(|(_, b)| b.as_slice()),
+        )?)?;
         session.host.frame = head;
         session.host.strip = next.clone();
         session.wires[0]
@@ -378,7 +395,13 @@ mod tests {
         let mut final_strip = next.clone();
         final_strip.0[4][1] = -30;
         let changes = final_strip.changes(&next, head.version, head.version + 1, 50)?;
-        let last = final_strip.frame(head.version + 1, head.root);
+        let live = &session.host.live;
+        let last = live.publish(final_strip.prepare(
+            &next,
+            live,
+            head,
+            changes.iter().map(|(_, b)| b.as_slice()),
+        )?)?;
         session.host.frame = last;
         session.host.strip = final_strip.clone();
         session.wires[1]

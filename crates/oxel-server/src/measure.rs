@@ -261,9 +261,11 @@ pub fn saves() -> Result<()> {
     for delay in [0, 50, 200, 1000, 1000, 200, 50, 0] {
         let dir = tempfile::tempdir_in(".")?;
         let path = dir.path().join("store");
-        let disk = Arc::new(open(&path)?);
+        let (disk, probe) = crate::dig::instrumented(&path, Duration::from_millis(delay))?;
+        let disk = Arc::new(disk);
         let mut world = oxel_ground::Domain::new_with_pickup(crate::strip::bed());
-        let mut saves = Saves::new(disk.clone(), Duration::from_millis(delay))?;
+        let mut saves = Saves::new(disk.clone())?;
+        probe.arm();
         let mut times = Vec::new();
         let mut last = 0;
         let mut max_lag = 0;
@@ -295,6 +297,8 @@ pub fn saves() -> Result<()> {
         let stopped = clock();
         let head = saves.drain()?;
         let drain = stopped.elapsed().as_secs_f64() * 1e3;
+        let syncs = probe.finish();
+        ensure!(syncs > 0, "no sync measured");
         drop(disk);
         let disk = open(&path)?;
         ensure!(head == disk.head()?, "drain head lost");
@@ -310,7 +314,7 @@ pub fn saves() -> Result<()> {
             }
         }
         println!(
-            "sync +{delay} ms | step p50 {:.3} p99 {:.3} ms | {late}/80 late frames | durable {before} -> {} | oldest {max_lag} ms | stop {drain:.1} ms | verified 128 bands",
+            "sync +{delay} ms x {syncs} | step p50 {:.3} p99 {:.3} ms | {late}/80 late frames | durable {before} -> {} | oldest {max_lag} ms | stop {drain:.1} ms | verified 128 bands",
             percent(&times, 50),
             percent(&times, 99),
             head.version

@@ -5,7 +5,6 @@ use oxel_chunks::{Address, Band, Commit, Edit, WorldStore};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
 
 type Key = (Address, u16, u32);
 #[derive(Default)]
@@ -20,7 +19,7 @@ impl Dirty {
         self.bands.values().map(Vec::len).sum()
     }
 
-    fn save(&self, store: &WorldStore, delay: Duration) -> Result<Commit> {
+    fn save(&self, store: &WorldStore) -> Result<Commit> {
         let head = store.head()?;
         let mut edits = Vec::new();
         for (&(address, quantity, step), bytes) in &self.bands {
@@ -42,11 +41,6 @@ impl Dirty {
         } else {
             store.prepare(head, &edits, &[])?
         };
-        // Inject one delay per durable publication. Real filesystem syncs
-        // still run inside publish, and their cost is additional.
-        if !delay.is_zero() {
-            thread::sleep(delay);
-        }
         Ok(store.publish(prepared)?)
     }
 }
@@ -61,14 +55,14 @@ pub struct Saves {
     worker: JoinHandle<()>,
     next: u32,
     failure: Option<anyhow::Error>,
-    history: VecDeque<Vec<u8>>,
+    history: VecDeque<(Commit, usize)>,
     history_bytes: usize,
     budget: usize,
     pub durable: Commit,
 }
 
 impl Saves {
-    pub fn new(store: Arc<WorldStore>, delay: Duration) -> Result<Self> {
+    pub fn new(store: Arc<WorldStore>) -> Result<Self> {
         let durable = store.head()?;
         let (send, queue) = mpsc::sync_channel::<Dirty>(1);
         let (ack, done) = mpsc::sync_channel(1);
@@ -76,7 +70,7 @@ impl Saves {
             .name("world save".into())
             .spawn(move || {
                 for batch in queue {
-                    let result = batch.save(&store, delay);
+                    let result = batch.save(&store);
                     if ack.send((batch, result)).is_err() {
                         break;
                     }
@@ -107,9 +101,13 @@ impl Saves {
             .insert((address, band.quantity, band.step), bytes);
     }
 
-    pub fn remember(&mut self, bytes: &[u8]) {
-        self.history.push_back(bytes.to_vec());
-        self.history_bytes += bytes.len();
+    pub fn remember(&mut self, frame: Commit, bytes: usize) {
+        self.history.push_back((frame, bytes));
+        self.history_bytes += bytes;
+    }
+
+    pub fn pins(&self) -> Vec<Commit> {
+        self.history.iter().map(|&(head, _)| head).collect()
     }
 
     fn bytes(&self) -> usize {
@@ -159,8 +157,8 @@ impl Saves {
             self.submit(now);
         }
         let room = self.budget.saturating_sub(self.bytes());
-        while self.history_bytes > room {
-            self.history_bytes -= self.history.pop_front().expect("counted history").len();
+        while self.history_bytes > room || self.history.len() > 200 {
+            self.history_bytes -= self.history.pop_front().expect("counted history").1;
         }
         self.flight
             .map(|(at, _)| at)
@@ -194,6 +192,7 @@ impl Saves {
 mod tests {
     use super::*;
     use crate::dig::{address, open};
+    use std::time::Duration;
     const BAND: Band = Band {
         quantity: 2,
         step: 1,
@@ -202,11 +201,23 @@ mod tests {
     #[test]
     fn one_hour_without_an_ack_has_bounded_dirty_values() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let store = Arc::new(open(&dir.path().join("store"))?);
-        let mut saves = Saves::new(store.clone(), Duration::ZERO)?;
+        let path = dir.path().join("store");
+        let (store, probe) = crate::dig::instrumented(&path, Duration::ZERO)?;
+        let mut saves = Saves::new(Arc::new(store))?;
         saves.budget = 65536;
-        // Prevent submission to model a stopped disk independently of wall time.
-        saves.next = u32::MAX;
+        // Hold the previous snapshot inside a real sync until the whole hour
+        // has run. Any wait on the disk in tick would time out the gate.
+        let (entered, wait) = mpsc::channel();
+        let (resume, gate) = mpsc::channel();
+        *probe.gate.lock().expect("sync gate") = Some((entered, gate));
+        probe.arm();
+        for player in 0..8 {
+            for slot in 0..16 {
+                saves.change(0, address(player * 128 + slot), BAND, vec![0; 512]);
+            }
+        }
+        saves.submit(0);
+        wait.recv_timeout(Duration::from_secs(10))?;
         for second in 0..3600 {
             for player in 0..8 {
                 let cube = player * 128 + second % 16;
@@ -216,13 +227,18 @@ mod tests {
                 data[8..16].copy_from_slice(&(-n).to_le_bytes());
                 saves.change(second * 1000, address(cube), BAND, data);
             }
-            saves.remember(&[1; 512]);
+            saves.remember(saves.durable, 512);
             assert_eq!(saves.tick(second * 1000), second * 1000);
         }
-        assert_eq!(saves.bytes(), 65536);
+        assert_eq!(saves.pending.bytes(), 65536);
+        assert_eq!(saves.bytes(), 131072);
         assert_eq!(saves.history_bytes, 0);
+        assert_eq!(saves.durable.version, 0);
+        resume.send(())?;
         let head = saves.drain()?;
-        assert_eq!(head.version, 1);
+        assert_eq!(head.version, 2);
+        let store = open(&path)?;
+        assert_eq!(store.head()?, head);
         for player in 0..8 {
             for slot in 0..16 {
                 let bytes = store
@@ -238,7 +254,7 @@ mod tests {
     fn a_late_ack_cannot_erase_a_newer_value() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let store = Arc::new(open(&dir.path().join("store"))?);
-        let mut saves = Saves::new(store.clone(), Duration::from_millis(5))?;
+        let mut saves = Saves::new(store.clone())?;
         saves.change(10, address(1), BAND, vec![0; 16]);
         saves.tick(1000);
         let bytes = [1_i64, -1].map(i64::to_le_bytes).as_flattened().to_vec();
@@ -286,6 +302,28 @@ mod tests {
             assert!(viewer.strip == rig.host.strip);
         }
         assert_eq!(rig.host.saves.drain()?.version, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn a_sync_error_keeps_the_latest_band_and_fails_shutdown() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (disk, probe) = crate::dig::instrumented(&dir.path().join("file"), Duration::ZERO)?;
+        let mut saves = Saves::new(Arc::new(disk))?;
+        probe.arm();
+        probe.fail.store(true, std::sync::atomic::Ordering::SeqCst);
+        saves.change(10, address(0), BAND, vec![0; 16]);
+        saves.tick(1000);
+        let bytes = [2_i64, -2].map(i64::to_le_bytes).as_flattened().to_vec();
+        saves.change(1050, address(0), BAND, bytes.clone());
+        let ack = saves.done.recv_timeout(Duration::from_secs(10))?;
+        saves.complete(ack);
+        assert!(saves.failure.is_some());
+        assert_eq!(saves.tick(6500), 6490);
+        assert_eq!(saves.pending.bands[&(address(0), 2, 1)], bytes);
+        assert_eq!(saves.durable.version, 0);
+        assert!(probe.finish() > 0);
+        assert!(saves.drain().is_err());
         Ok(())
     }
 }
