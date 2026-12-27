@@ -441,7 +441,7 @@ pub fn column(at: [f64; 2]) -> Column {
         } else if x >= 1. {
             asphalt = 0.;
             // Dredged, with a slope of blocks towards the beach.
-            let side = -2.1 + (x - 9.8).max(0.) * 0.62;
+            let side = -1.9 + (x - 9.8).max(0.) * 0.62;
             let beyond = (1. - smooth(1., 6., x)) * smooth(17.3, 19., z);
             let pit = mix(side, height, smooth(24., 34., z).max(beyond));
             if pit < height {
