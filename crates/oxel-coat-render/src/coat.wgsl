@@ -101,18 +101,19 @@ fn coat_surface(s: CoatOut, front: bool) -> CoatSurface {
     let range = distance(s.p, frame.eye.xyz);
     let pixel = max(length(fwidth(s.own)), 1e-5);
     var body = textureSampleLevel(coat_maps, coat_sampler, uv, 0, 0.);  // thickness, water on top, wet, snow
-    var soil = textureSampleLevel(coat_maps, coat_sampler, uv, 1, 0.);  // shares of the area by mineral
     var more = textureSampleLevel(coat_maps, coat_sampler, uv, 2, 0.);  // ice, soil cover, soot cover, heat sear
     if over && body.x <= 0. && body.y <= 0. && body.w <= 0. && more.x <= 0. && more.y <= 0. && more.z <= 0. && more.w <= 0. {
         discard;
     }
+    var soil = textureSampleLevel(coat_maps, coat_sampler, uv, 1, 0.);  // shares of the area by mineral
     let near = 1. - smoothstep(0.0015, 0.006, pixel);
     let mid = 1. - smoothstep(0.006, 0.03, pixel);
 
-    // Up close, blend the 2x2 texel neighbourhood with an isotropic radial kernel weighted
-    // by thickness so mud edges form rounded organic lobes instead of square texel lines or
-    // axis-aligned crosses, and wet mud keeps its colour all the way to the rim.
-    if mid > 0. && (more.y > 0. || body.w > 0.) {
+    // Up close, blend the 2x2 texel neighbourhood on partial-coverage edge pixels with an
+    // isotropic radial kernel weighted by thickness so mud edges form rounded organic lobes
+    // instead of square texel lines or axis-aligned crosses, and wet mud keeps its colour.
+    let edge = (more.y > 0. && more.y < 0.98) || (body.w > 0. && body.w < 0.98);
+    if mid > 0. && edge {
         let p = s.uv - vec2f(0.5);
         let base = floor(p);
         let f = p - base;
@@ -126,22 +127,18 @@ fn coat_surface(s: CoatOut, front: bool) -> CoatSurface {
         let b10 = textureSampleLevel(coat_maps, coat_sampler, vec2f(u1.x, u0.y), 0, 0.);
         let b01 = textureSampleLevel(coat_maps, coat_sampler, vec2f(u0.x, u1.y), 0, 0.);
         let b11 = textureSampleLevel(coat_maps, coat_sampler, vec2f(u1.x, u1.y), 0, 0.);
-        let s00 = textureSampleLevel(coat_maps, coat_sampler, vec2f(u0.x, u0.y), 1, 0.);
-        let s10 = textureSampleLevel(coat_maps, coat_sampler, vec2f(u1.x, u0.y), 1, 0.);
-        let s01 = textureSampleLevel(coat_maps, coat_sampler, vec2f(u0.x, u1.y), 1, 0.);
-        let s11 = textureSampleLevel(coat_maps, coat_sampler, vec2f(u1.x, u1.y), 1, 0.);
         let m00 = textureSampleLevel(coat_maps, coat_sampler, vec2f(u0.x, u0.y), 2, 0.);
         let m10 = textureSampleLevel(coat_maps, coat_sampler, vec2f(u1.x, u0.y), 2, 0.);
         let m01 = textureSampleLevel(coat_maps, coat_sampler, vec2f(u0.x, u1.y), 2, 0.);
         let m11 = textureSampleLevel(coat_maps, coat_sampler, vec2f(u1.x, u1.y), 2, 0.);
 
-        // Thickness-weighted material shares avoid dry/faded halos at mud rims.
+        // Thickness-weighted wetness avoids dry/faded halos at mud rims (soil shares cancel clean
+        // neighbours automatically when normalized by dot(soil, 1.)).
         let tw00 = w00 * (b00.x + 1e-4 * m00.y + 1e-6);
         let tw10 = w10 * (b10.x + 1e-4 * m10.y + 1e-6);
         let tw01 = w01 * (b01.x + 1e-4 * m01.y + 1e-6);
         let tw11 = w11 * (b11.x + 1e-4 * m11.y + 1e-6);
         let tw_sum = max(tw00 + tw10 + tw01 + tw11, 1e-6);
-        let soil_t = (s00 * tw00 + s10 * tw10 + s01 * tw01 + s11 * tw11) / tw_sum;
         let wet_t = (b00.z * tw00 + b10.z * tw10 + b01.z * tw01 + b11.z * tw11) / tw_sum;
 
         // Thicker texels bulge smoothly outward across the cell into circular organic lobes.
@@ -157,7 +154,6 @@ fn coat_surface(s: CoatOut, front: bool) -> CoatSurface {
         body.x = mix(body.x, deep_t, mid);
         body.z = mix(body.z, wet_t, mid);
         body.w = mix(body.w, snow_t, mid);
-        soil = mix(soil, soil_t, mid);
         more.y = mix(more.y, cov_t, mid);
     }
 
