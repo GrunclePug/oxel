@@ -40,6 +40,43 @@ fn halve(from: &[Texel], side: usize) -> Vec<Texel> {
         .collect()
 }
 
+/// Emit each mip in scan order. One row of partial sums per smaller level
+/// replaces the full floating-point images of every coat loading in parallel.
+fn mips<const N: usize>(
+    side: usize,
+    texels: impl Iterator<Item = [f32; N]>,
+    pack: impl Fn([f32; N]) -> [u8; 4],
+) -> Vec<Vec<u8>> {
+    let widths = (0..=side.ilog2()).map(|level| side >> level);
+    let mut bytes: Vec<_> = widths
+        .clone()
+        .map(|w| Vec::with_capacity(4 * w * w))
+        .collect();
+    let mut rows: Vec<_> = widths.map(|w| vec![[0.; N]; w / 2]).collect();
+    for (i, mut value) in texels.enumerate() {
+        let (mut x, mut y) = (i % side, i / side);
+        for (out, row) in bytes.iter_mut().zip(&mut rows) {
+            out.extend_from_slice(&pack(value));
+            if row.is_empty() {
+                break;
+            }
+            let sum = &mut row[x / 2];
+            for k in 0..N {
+                sum[k] += value[k];
+            }
+            // Only the lower right texel completes a 2 by 2 block.
+            if x % 2 == 0 || y % 2 == 0 {
+                break;
+            }
+            value = sum.map(|v| 0.25 * v);
+            *sum = [0.; N];
+            x /= 2;
+            y /= 2;
+        }
+    }
+    bytes
+}
+
 /// Colour in linear light with metal or coverage, which weighs the colour
 /// where it cuts holes.
 fn base(coat: &Coat, holes: bool) -> Vec<Vec<u8>> {
@@ -48,92 +85,58 @@ fn base(coat: &Coat, holes: bool) -> Vec<Vec<u8>> {
     let back: Vec<u8> = (0..=STEPS)
         .map(|i| encode(i as f32 / STEPS as f32))
         .collect();
-    let mut side = coat.base.width() as usize;
-    let mut level: Vec<Texel> = coat
-        .base
-        .pixels()
-        .zip(coat.finish.pixels())
-        .map(|(b, f)| {
-            let a = f32::from(f[2]) / 255.;
-            let w = if holes { a.max(1e-3) } else { 1. };
-            [
-                table[b[0] as usize] * w,
-                table[b[1] as usize] * w,
-                table[b[2] as usize] * w,
-                a,
-            ]
-        })
-        .collect();
-    let mut out = vec![];
-    loop {
-        out.push(
-            level
-                .iter()
-                .flat_map(|t| {
-                    let w = if holes { t[3].max(1e-3) } else { 1. };
-                    [
-                        quick(&back, t[0] / w),
-                        quick(&back, t[1] / w),
-                        quick(&back, t[2] / w),
-                        (t[3] * 255.).round() as u8,
-                    ]
-                })
-                .collect(),
-        );
-        if side == 1 {
-            return out;
-        }
-        level = halve(&level, side);
-        side /= 2;
-    }
+    let texels = coat.base.pixels().zip(coat.finish.pixels()).map(|(b, f)| {
+        let a = f32::from(f[2]) / 255.;
+        let w = if holes { a.max(1e-3) } else { 1. };
+        [
+            table[b[0] as usize] * w,
+            table[b[1] as usize] * w,
+            table[b[2] as usize] * w,
+            a,
+        ]
+    });
+    mips(coat.base.width() as usize, texels, |t| {
+        let w = if holes { t[3].max(1e-3) } else { 1. };
+        [
+            quick(&back, t[0] / w),
+            quick(&back, t[1] / w),
+            quick(&back, t[2] / w),
+            (t[3] * 255.).round() as u8,
+        ]
+    })
 }
 
-/// The slope of the normal, occlusion and roughness. Bumps that a smaller
-/// level no longer shows make it rougher instead, so that nothing glitters.
+/// Average the normal, occlusion and fourth power of roughness together.
+/// Bumps that a smaller level no longer shows make it rougher instead.
 fn surface(coat: &Coat) -> Vec<Vec<u8>> {
     let unit = |v: u8| f32::from(v) / 255.;
-    let mut side = coat.normal.width() as usize;
-    let mut normal: Vec<Texel> = coat
+    let texels = coat
         .normal
         .pixels()
-        .map(|n| {
+        .zip(coat.finish.pixels())
+        .map(|(n, f)| {
             let [x, y] = [n[0], n[1]].map(|v| (f32::from(v) - 128.) / 127.);
             let z = (1. - x * x - y * y).max(0.).sqrt();
             let l = (x * x + y * y + z * z).sqrt();
-            [x / l, y / l, z / l, 0.]
-        })
-        .collect();
-    // Occlusion and the fourth power of the roughness, which adds up.
-    let mut finish: Vec<Texel> = coat
-        .finish
-        .pixels()
-        .map(|f| [unit(f[0]), unit(f[1]).powi(4), 0., 0.])
-        .collect();
-    let mut out = vec![];
-    loop {
-        let level = normal.iter().zip(&finish).flat_map(|(n, f)| {
-            let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2])
-                .sqrt()
-                .clamp(1e-3, 1.);
+            [x / l, y / l, z / l, unit(f[0]), unit(f[1]).powi(4)]
+        });
+    mips(
+        coat.normal.width() as usize,
+        texels,
+        |[x, y, z, occlusion, roughness]| {
+            let l = (x * x + y * y + z * z).sqrt().clamp(1e-3, 1.);
             // Width of the lobe of the averaged normals (Toksvig).
             let spread = (1. - l) / l;
-            let rough = (f[1] + 2. * spread).clamp(0., 1.).sqrt().sqrt();
+            let rough = (roughness + 2. * spread).clamp(0., 1.).sqrt().sqrt();
             let code = |v: f32| (v * 255.).round().clamp(0., 255.) as u8;
             [
-                code(n[0] / l * 0.5 + 0.5),
-                code(n[1] / l * 0.5 + 0.5),
-                code(f[0]),
+                code(x / l * 0.5 + 0.5),
+                code(y / l * 0.5 + 0.5),
+                code(occlusion),
                 code(rough),
             ]
-        });
-        out.push(level.collect());
-        if side == 1 {
-            return out;
-        }
-        normal = halve(&normal, side);
-        finish = halve(&finish, side);
-        side /= 2;
-    }
+        },
+    )
 }
 
 /// The weaves that the shader adds near the eye, one layer each.
@@ -251,4 +254,26 @@ pub fn upload(gpu: &Gpu, coats: &[Coat]) -> Result<[TextureView; 2]> {
         }
     });
     Ok(textures.each_ref().map(layered))
+}
+
+#[test]
+fn streamed_mips_match_whole_images_at_every_level() {
+    // Include signed values like those in a normal map. Compare the float
+    // bits before quantisation, one channel at a time.
+    for side in [1, 2, 4, 16, 64] {
+        let mut level: Vec<Texel> = (0..side * side)
+            .map(|i| std::array::from_fn(|k| ((i * 37 + k * 11) % 251) as f32 / 127. - 1.))
+            .collect();
+        let channels: [_; 4] =
+            std::array::from_fn(|k| mips(side, level.iter().copied(), |v| v[k].to_le_bytes()));
+        let mut width = side;
+        for i in 0..=side.ilog2() as usize {
+            for (k, chain) in channels.iter().enumerate() {
+                let expected: Vec<_> = level.iter().flat_map(|t| t[k].to_le_bytes()).collect();
+                assert_eq!(chain[i], expected);
+            }
+            level = halve(&level, width);
+            width /= 2;
+        }
+    }
 }
