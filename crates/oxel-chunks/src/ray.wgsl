@@ -138,7 +138,12 @@ fn walk(r:Ray)->Result {
                     }
                 }
                 if material!=0u {
-                    let q=cell(r,base,t);
+                    var q=p;
+                    if column && side==4u {
+                        if edge!=1u {q=cell(r,base,t);}
+                        let level=max((value>>8u)&4095u,value>>20u);
+                        q.z=(level-1u)/128u;
+                    }
                     out.hit=vec4u(slot,q.x|(q.y<<4u)|(q.z<<8u),material,side);
                     out.distance=t;
                     return out;

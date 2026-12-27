@@ -582,7 +582,16 @@ impl RaySnapshot {
                         }
                     }
                     if material != 0 {
-                        let [x, y, z] = cell(&r, base, t);
+                        // A top belongs to the filled cell immediately below it.
+                        // Reprojecting the rounded ray time can move that cell up.
+                        // On horizontal ties take the interval entered by the ray.
+                        let [x, y, z] = if column && side == 4 {
+                            let xy = if edge == 1 { at } else { cell(&r, base, t) };
+                            let level = ((value >> 8) & 4095).max(value >> 20);
+                            [xy[0], xy[1], (level - 1) / 128]
+                        } else {
+                            at
+                        };
                         out[..5].copy_from_slice(&[
                             slot,
                             x | (y << 4) | (z << 8),

@@ -90,3 +90,39 @@ fn distant_fractional_surface_keeps_its_local_height() {
         answer
     );
 }
+
+#[test]
+fn shallow_column_tops_belong_to_the_cell_below_the_integer_level() {
+    let mut scene = RayScene::new(a(0, 0, 0), 1., 1);
+    scene.insert(
+        a(0, 0, 0),
+        RayBrick::columns(|_, j| ColumnSample {
+            height: if j % 2 == 0 { (j + 1) as f32 } else { j as f32 },
+            water: if j % 2 == 0 { 0. } else { (j + 1) as f32 },
+            material: 8,
+        }),
+    );
+    let view = scene.snapshot();
+    let mut rays = vec![];
+    let mut expected = vec![];
+    for j in 0..16 {
+        for n in 1..128 {
+            let x = (n % 14) as f32 + 0.35;
+            let slope = n as f32 / 4096. + 0.0123;
+            let from = [
+                -155.75,
+                j as f32 + 0.5,
+                (j + 1) as f32 + slope * (155.75 + x),
+            ];
+            rays.push(view.input(from, [1., 0., -slope], 0., 200.));
+            expected.push([x as u32, j, j]);
+        }
+    }
+    let gpu = oxel_chunks_render::dispatch(view.nodes(), view.words(), &rays, 0).unwrap();
+    for ((r, card), target) in rays.into_iter().zip(gpu.results).zip(expected) {
+        for packed in [view.walk(r), card] {
+            let hit = view.decode(r, packed).hit.expect("column top");
+            assert_eq!((hit.cell, hit.side), (target, Some(Side::Up)), "{r:?}");
+        }
+    }
+}
