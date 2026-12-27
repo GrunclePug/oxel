@@ -100,7 +100,9 @@ fn trail_at(groups:u32, p:vec3f, torn:f32)->Trail {
             let offset=p-(a.xyz+way*s);
             let far=length(offset);
             let load=mix(has.w,other.w,s);
-            let step=select(max(0.3*wide,4.),clamp(0.14*wide,0.2,2.),load!=0.);
+            // A dispersed plume must leave steps for the cloud behind it.
+            // Sample in proportion to its radius even after it grows wide.
+            let step=select(max(0.3*wide,4.),max(0.14*wide,0.2),load!=0.);
             out.away=min(out.away,max(step,0.7*(far-1.9*wide)));
             // Most in the middle, and next to nothing at twice the radius.
             let out_there=far/wide*torn;

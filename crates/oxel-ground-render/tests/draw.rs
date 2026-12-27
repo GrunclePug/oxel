@@ -6416,4 +6416,26 @@ fn cloud_store_keeps_smoke_local_to_its_column() {
             "{name} moved the sky or disappeared"
         );
     }
+    // A trace of dust in a broad gust must leave enough samples for
+    // the distant cloud deck. Keep the gust and its bounds identical.
+    let (s, c) = camera.yaw.sin_cos();
+    let from = at.translated([1200. * s, 0., 1200. * c]);
+    let broad = sky.clouds.blow(from, [0., 5e10, 0.], 400., [0.; 2]);
+    let mut gust = |kg, name| {
+        let mut local = Changes::new(sky.clouds.pattern.age() - 1.);
+        local.stir(
+            &sky.clouds,
+            &sky.habit,
+            1.,
+            std::iter::once((broad, Cargo::Dust(kg))),
+        );
+        assert!(local.wakes.puffs().any(|p| p.wide > 300.));
+        sky.changes = Some(std::sync::Arc::new(local));
+        draw(&sky, name)
+    };
+    let plain = gust(0., "broad");
+    let trace = gust(1e-5, "trace");
+    let change = differ(&plain, &trace);
+    println!("trace of dust over a broad front {change:.3}");
+    assert!(change < 1., "faint dust hid the clouds behind it");
 }
