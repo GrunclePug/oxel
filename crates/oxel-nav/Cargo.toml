@@ -20,7 +20,7 @@ thiserror.workspace = true
 
 [dev-dependencies]
 ron.workspace = true
-oxel-terrain.workspace = true
+oxel-landscape.workspace = true
 png.workspace = true
 
 [lints]

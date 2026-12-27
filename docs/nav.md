@@ -82,7 +82,7 @@ each request and scans the source. Use the prepared view for large worlds.
   a slab extending below the bake range remains solid.
 * Triangles steeper than `max_slope_deg` are solid but not walkable.
 
-Terrain chunks from `oxel-terrain` become a grid of two triangles per
+Terrain chunks from `oxel-landscape` become a grid of two triangles per
 sample square, plus a water quad at the water level over every wet
 square, as the `evidence` test in `crates/oxel-nav/src/evidence.rs` does.
 

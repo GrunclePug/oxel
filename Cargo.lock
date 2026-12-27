@@ -2886,7 +2886,7 @@ dependencies = [
  "log",
  "oxel-asset",
  "oxel-core",
- "oxel-terrain",
+ "oxel-landscape",
  "oxel-world",
  "png",
  "ron",
