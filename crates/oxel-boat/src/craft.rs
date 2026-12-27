@@ -330,7 +330,7 @@ impl Boat {
         }
         v.drives = designs::first_drives(&self.tuning);
         self.origin = Location {
-            chart: 0,
+            chart: at.chart,
             cell: at.cell.map(|c| c.div_euclid(LATTICE) * LATTICE),
             local: [0.; 3],
         };
