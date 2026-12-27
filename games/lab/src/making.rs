@@ -147,7 +147,7 @@ impl Errand {
         if idle() {
             return None;
         }
-        let mut field = Field::tuned(map, site, self.seed, stays(self.craft, site), tuned);
+        let mut field = Field::pending(map, site, self.seed, stays(self.craft, site), tuned);
         (field.patient, field.measured) = (false, self.measured);
         (field.sees, field.report.epoch) = (self.sees, self.number << 32);
         if idle() {
@@ -392,6 +392,68 @@ mod tests {
             }
             thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    fn store_switch_loads_the_starting_wheel_before_the_first_contact() {
+        use crate::{field::Files, tuning::STORE};
+        use oxel_ground::{Brush, Tool};
+
+        let dir = tempfile::tempdir().unwrap();
+        let files = |previous| Files::at(dir.path(), previous);
+        let (mut game, mut field) = start();
+        let home = (game.desk.map, game.desk.site);
+        let on = Order::Set(STORE.into(), Value::Switch(true));
+        field.command(vec![Command::Arrive(files(None)), Command::Tune(on)]);
+        assert!(field.world.store_enabled());
+        let wheel = field.world.pose().wheels[0].position;
+        let before = field.world.sample(wheel).height;
+        let brush = Brush {
+            tool: Tool::Excavate,
+            ..Brush::default()
+        };
+        field.world.brush(wheel, brush, 0.25);
+        let dug = field.world.sample(wheel).height;
+        assert!(dug < before - 0.01);
+
+        // Leave the map and come back through the desktop's real background builder.
+        let away = place("hall", "dam-break-box");
+        field.command(vec![Command::Reset(away.0, away.1)]);
+        game.arrive(away);
+        let (old, heard) = channel();
+        let mut travels = travels();
+        game.desk.reset = Some(home);
+        travels.set_out(&mut game.desk, &old);
+        field.command(heard.recv().unwrap());
+        let mut new = wait(&mut travels, &mut game.desk);
+        assert_eq!(new.live.frame().picture.diagnostics.time, 0.);
+        let farewell = Making::start("test-farewell", move || drop(field));
+        new.news.push(Command::Arrive(files(Some(farewell))));
+        let (sent, ready) = channel();
+        new.news.push(Command::Pack(sent));
+        new.live.send(new.news);
+
+        // Frames release the simulation thread when it gets ahead of the window.
+        let end = Instant::now() + Duration::from_secs(30);
+        let tuned = loop {
+            new.live.frame();
+            match ready.recv_timeout(Duration::from_millis(16)) {
+                Ok(config) => break config,
+                Err(e) => assert!(
+                    e == std::sync::mpsc::RecvTimeoutError::Timeout && Instant::now() < end,
+                    "{e}"
+                ),
+            }
+        };
+        drop(new.live);
+        let mut reopened = Field::pending(home.0, home.1, 42, None, tuned);
+        reopened.command(vec![Command::Arrive(files(None))]);
+        assert!(reopened.world.store_enabled());
+        let saved = reopened.world.sample(wheel).height;
+        assert!(
+            saved < (before + dug) * 0.5,
+            "{before} to {dug}, reopened at {saved}"
+        );
     }
 
     #[test]

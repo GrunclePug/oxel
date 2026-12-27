@@ -272,6 +272,8 @@ impl Default for Habits {
         }
     }
 }
+pub(crate) const STORE: &str = "ground/world kept in the store";
+
 /// What of the desk the player likes. Weather and slow motion belong to a game.
 fn comfort(desk: &mut Desk) -> Configuration {
     let mut all = if desk.settings.worlds.is_empty() {
@@ -290,14 +292,31 @@ fn comfort(desk: &mut Desk) -> Configuration {
             all.values.insert(path.into(), Value::Switch(false));
         }
     }
+    // Keep the switch at the chosen scope, including explicit opt-outs.
+    if let Some(value) = desk.settings.values.get(STORE) {
+        all.values.insert(STORE.into(), value.clone());
+    }
+    if !desk.settings.worlds.is_empty() {
+        let mut storage = Configuration {
+            worlds: desk.settings.worlds.clone(),
+            ..Configuration::default()
+        };
+        storage.visit(|values| values.retain(|path, _| path == STORE));
+        all.worlds = storage.worlds;
+    }
     all
 }
 impl Habits {
     pub fn features(&self) -> Configuration {
         let mut settings = Configuration::read(&self.comfort).unwrap_or_default();
-        settings
-            .values
-            .retain(|k, _| matches!(k.as_str(), "features/clouds" | "features/undergrowth"));
+        settings.visit(|values| {
+            values.retain(|k, _| {
+                matches!(
+                    k.as_str(),
+                    "features/clouds" | "features/undergrowth" | STORE
+                )
+            });
+        });
         settings
     }
     pub fn of(desk: &mut Desk) -> Self {
@@ -351,7 +370,13 @@ impl Habits {
     pub fn take_up(&self, desk: &mut Desk, options: &Options) {
         desk.look = self.look(options);
 
-        if let Ok(comfort) = Configuration::read(&self.comfort) {
+        if let Ok(mut comfort) = Configuration::read(&self.comfort) {
+            // A named configuration decides this before a world reads any saved ground.
+            if options.configuration.is_some() {
+                comfort.visit(|values| {
+                    values.remove(STORE);
+                });
+            }
             // One from an older game may have others.
             let _ = desk.turn(Order::Add(comfort.moved(MOVED).0));
         }
@@ -394,7 +419,7 @@ fn absolute(name: &str) -> Option<PathBuf> {
         .filter(|p| p.is_absolute())
 }
 /// Where the game keeps what is for this player alone.
-fn config() -> Option<PathBuf> {
+pub(crate) fn config() -> Option<PathBuf> {
     absolute("XDG_CONFIG_HOME")
         .or_else(|| absolute("HOME").map(|h| h.join(".config")))
         .or_else(|| absolute("APPDATA"))
@@ -654,6 +679,34 @@ mod tests {
                 ..Habits::default()
             }
         );
+    }
+    #[test]
+    fn store_switch_remembers_scope_and_explicit_opt_out_on_restart() {
+        use clap::Parser;
+        use oxel_ground::systems::params::Layer;
+        let mut options = Options::parse_from(["test", "--map", "grounds"]);
+        let map = options.map;
+        let site = &map.sites[0];
+        let mut field = crate::field::Field::new(map, site, 42, None);
+        let mut desk = crate::game::Game::new(&options, site, &mut field).desk;
+        let switch = |on| Order::Set(STORE.into(), Value::Switch(on));
+        assert!(desk.turn_at(Layer::World, switch(true)).is_empty());
+        assert!(desk.turn_at(Layer::Scene, switch(false)).is_empty());
+        let json = serde_json::to_string(&Habits::of(&mut desk)).unwrap();
+        let saved: Habits = serde_json::from_str(&json).unwrap();
+        let choices = saved.features();
+        let value = |map: &Map, site| choices.resolved(map.scope(site)).values.get(STORE).cloned();
+        assert_eq!(value(map, site), Some(Value::Switch(false)));
+        assert_eq!(value(map, &map.sites[1]), Some(Value::Switch(true)));
+        assert_eq!(value(crate::maps::find("lake").unwrap(), site), None);
+
+        let mut next = crate::game::Game::new(&options, site, &mut field).desk;
+        saved.take_up(&mut next, &options);
+        assert_eq!(Habits::of(&mut next).features(), choices);
+        options.configuration = Some("fresh ground".into());
+        let mut fresh = crate::game::Game::new(&options, site, &mut field).desk;
+        saved.take_up(&mut fresh, &options);
+        assert!(Habits::of(&mut fresh).features().is_empty());
     }
     #[test]
     fn configurations_survive_a_restart_and_never_run_over_each_other() {

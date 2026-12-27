@@ -2,7 +2,7 @@
 //! frame draws the moment between two ticks that is due now.
 use crate::{
     display::Display,
-    field::{Command, Field},
+    field::{Command, Field, Files},
     game::Game,
     making::{Making, PATIENCE, Place, Step, Steps, Travels},
     options::Options,
@@ -496,8 +496,10 @@ impl Play {
         self.orders = new.live.sender();
         let old = replace(&mut self.live, new.live);
         // Its last tick may take a while.
-        drop(Making::start("lab-farewell", move || drop(old)));
-        let _ = self.orders.send(new.news);
+        let farewell = Making::start("lab-farewell", move || drop(old));
+        let mut news = new.news;
+        news.push(Command::Arrive(Files::new(Some(farewell))));
+        let _ = self.orders.send(news);
         self.game.arrive(new.place);
     }
     /// Draws the moment that is due now, `elapsed` seconds after the last one. Nobody sees or

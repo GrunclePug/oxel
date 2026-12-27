@@ -1,5 +1,6 @@
 //! The world and what acts on it each tick. The window runs it on its own
 //! thread, and a replay runs it in step with its frames.
+mod store;
 use crate::{
     craft::{
         Card, Craft, FLEET, Helm, Shown,
@@ -40,6 +41,7 @@ use std::{
     sync::{Arc, mpsc::Sender},
     time::Instant,
 };
+pub(crate) use store::Files;
 
 params! {
     #[derive(Clone, Copy, Debug, PartialEq)]
@@ -178,6 +180,8 @@ pub enum Command {
     /// one the player leaves.
     Enter(&'static Card),
     Reset(&'static Map, &'static Site),
+    /// A prepared world may use its save once the old one lets go of it.
+    Arrive(Files),
     /// Tie a cable from the craft to the tree on this line of sight, or to the
     /// nearest one, or let go of it. On foot, saw it through.
     Tree(Option<(Location, [f64; 3])>),
@@ -337,6 +341,8 @@ pub struct Field {
     covered: u64,
     nature: Tuned<Nature>,
     marks: Tuned<Marks>,
+    storage: Tuned<store::Storage>,
+    files: Option<store::Files>,
     /// Which news of `nature` and `marks` the worlds have.
     weighed: [u64; 2],
     /// Tree stem currently being sawed by the person's chainsaw: `(target, which, height, heading)`.
@@ -360,6 +366,18 @@ impl Field {
     }
     /// The same, with parameters that were tuned before.
     pub fn tuned(
+        map: &'static Map,
+        site: &'static Site,
+        seed: u32,
+        craft: Option<&'static Card>,
+        tuned: Configuration,
+    ) -> Self {
+        let mut field = Self::pending(map, site, seed, craft, tuned);
+        field.arrive(store::Files::new(None));
+        field
+    }
+    /// The window can still cancel this world or be playing the very same save.
+    pub fn pending(
         map: &'static Map,
         site: &'static Site,
         seed: u32,
@@ -433,6 +451,8 @@ impl Field {
             covered: 0,
             nature: Tuned::default(),
             marks: Tuned::default(),
+            storage: Tuned::default(),
+            files: None,
             weighed: [0; 2],
             pending_cut: None,
             wardrobe: None,
@@ -447,6 +467,10 @@ impl Field {
     /// One tick before anybody looks. All that lies in a new world wakes in its first one,
     /// and that takes as long as ten others. A replay does without, or it would be a tick late.
     pub fn warm(&mut self) {
+        // The first contact can dirty a tile and hide its saved copy.
+        if self.files.is_none() && self.storage.keep {
+            return;
+        }
         if self.report.site.show.is_none() {
             let here = self.here().at;
             self.weigh();
@@ -473,6 +497,7 @@ impl Field {
         self.report.epoch += 1;
         (self.report.map, self.report.site) = (map, site);
         self.settle(site, craft);
+        self.keep_ground();
     }
     /// Fill the berths of a new world.
     fn settle(&mut self, site: &'static Site, craft: Option<&'static Card>) {
@@ -582,6 +607,7 @@ impl Field {
     }
     /// Turn parameters now, and on whatever comes into the world later.
     pub fn tune(&mut self, order: &Order) -> Vec<Fault> {
+        let kept = self.storage.keep;
         let here = self.report.map.scope(self.report.site);
         let applied = match order {
             Order::Load(all) => Order::Load(all.resolved(here)),
@@ -603,6 +629,9 @@ impl Field {
         self.cover();
         self.features_changed();
         self.report.features = *self.features;
+        if self.storage.keep != kept {
+            self.keep_ground();
+        }
         faults
     }
     /// Before the next map begins, which may be the planet.
@@ -1019,6 +1048,7 @@ impl Field {
                 }
             }
             Command::Reset(map, site) => self.reset(map, site),
+            Command::Arrive(files) => self.finish_arrival(files),
             Command::Tune(order) => return self.tune(&order),
             // Perhaps they want to go somewhere else by now.
             Command::Pack(to) => drop(to.send(self.tuned.clone())),
@@ -1158,6 +1188,7 @@ impl Params for Field {
         }
         to.group("clouds", |to| self.heaven.params(to));
         to.group("ground", |to| {
+            self.storage.params(to);
             to.group("ruts", |to| self.marks.params(to));
         });
         for card in FLEET {
@@ -1195,6 +1226,9 @@ impl Simulation for Field {
     }
 
     fn step(&mut self, dt: f64) -> bool {
+        if self.files.is_none() && self.storage.keep {
+            return false;
+        }
         self.obey();
         self.weigh();
         self.report.applied = None;
