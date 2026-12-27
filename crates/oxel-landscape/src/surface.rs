@@ -7,7 +7,7 @@
 //! shared edge are identical in both chunks.
 
 use oxel_core::glam::{DVec2, DVec3};
-use oxel_core::{CHUNK_SIZE, libm};
+use oxel_core::{libm, scene::EDGE};
 use oxel_water::{River, RiverPoint};
 
 use crate::flow::{Grid, fu};
@@ -156,10 +156,7 @@ pub struct Chunk {
 impl Chunk {
     /// World `(x, z)` of the chunk's first sample.
     pub fn origin(&self) -> (f64, f64) {
-        (
-            f64::from(self.cx) * CHUNK_SIZE,
-            f64::from(self.cz) * CHUNK_SIZE,
-        )
+        (f64::from(self.cx) * EDGE, f64::from(self.cz) * EDGE)
     }
 
     /// FNV-1a hash of every field, for determinism checks.
@@ -845,7 +842,7 @@ impl World {
     pub(crate) fn shore_lattice(&self, cx: i32, cz: i32) -> ShoreLattice {
         let step = self.recipe.sample_m.max(0.25);
         let pad_cells = (SHORE_REFINE_RAD_M / step).ceil() as i64 + 2;
-        let col_cells = (CHUNK_SIZE / step).round() as i64;
+        let col_cells = (EDGE / step).round() as i64;
         let x0_idx = i64::from(cx) * col_cells - pad_cells;
         let z0_idx = i64::from(cz) * col_cells - pad_cells;
         let side = (col_cells + 1 + 2 * pad_cells) as usize;
@@ -1116,22 +1113,22 @@ impl World {
 
     /// Chunk indices `lo..hi` covering the world along the east-west (X) axis.
     pub fn chunk_range_x(&self) -> (i32, i32) {
-        let k = (self.half_x / CHUNK_SIZE) as i32;
+        let k = (self.half_x / EDGE) as i32;
         (-k, k)
     }
 
     /// Chunk indices `lo..hi` covering the world along the north-south (Z) axis.
     pub fn chunk_range_z(&self) -> (i32, i32) {
-        let k = (self.half_z / CHUNK_SIZE) as i32;
+        let k = (self.half_z / EDGE) as i32;
         (-k, k)
     }
 
     /// Samples chunk `(cx, cz)`.
     pub fn chunk(&self, cx: i32, cz: i32) -> Chunk {
         let s = self.recipe.sample_m;
-        let per = (CHUNK_SIZE / s) as usize;
-        let x0 = f64::from(cx) * CHUNK_SIZE;
-        let z0 = f64::from(cz) * CHUNK_SIZE;
+        let per = (EDGE / s) as usize;
+        let x0 = f64::from(cx) * EDGE;
+        let z0 = f64::from(cz) * EDGE;
         self.sample_block(cx, cz, x0, z0, s, per + 1)
     }
 
@@ -1146,8 +1143,8 @@ impl World {
     /// If `side` is less than 2.
     pub fn patch(&self, x0: f64, z0: f64, spacing: f64, side: usize) -> Chunk {
         assert!(side >= 2, "a patch needs at least two samples per side");
-        let cx = libm::floor(x0 / CHUNK_SIZE) as i32;
-        let cz = libm::floor(z0 / CHUNK_SIZE) as i32;
+        let cx = libm::floor(x0 / EDGE) as i32;
+        let cz = libm::floor(z0 / EDGE) as i32;
         self.sample_block(cx, cz, x0, z0, spacing, side)
     }
 

@@ -610,7 +610,7 @@ fn hydrology(
         sites,
         roads: Vec::new(),
         bridges: Vec::new(),
-        derived: crate::chunk::Derived::default(),
+        derived: crate::surface::Derived::default(),
     };
     (w, bad_pins)
 }

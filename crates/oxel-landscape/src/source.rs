@@ -7,7 +7,7 @@ use std::error::Error;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use oxel_core::{ChunkCoord, ChunkSource, ChunkView};
+use oxel_chunks::{Address, CubeSource, View};
 use oxel_core::glam::{DVec2, DVec3};
 use oxel_core::scene::EDGE;
 use oxel_water::{Area, Pool, River, Water, WaterBody};
@@ -177,7 +177,7 @@ impl World {
 /// The chunks the simulation requires for characters at `points`: the
 /// `(2 * radius + 1)²` block of columns around each one's chunk, ascending
 /// and without repeats. A point too far out for a chunk coordinate adds none.
-pub fn required_around(points: &[DVec3], radius: i32) -> Vec<ChunkCoord> {
+pub fn required_around(points: &[DVec3], radius: i32) -> Vec<Address> {
     let mut out = Vec::new();
     for &p in points {
         let Some([cx, _, cz]) = oxel_core::scene::containing(p).and_then(oxel_core::scene::indices)
@@ -201,7 +201,7 @@ pub fn required_around(points: &[DVec3], radius: i32) -> Vec<ChunkCoord> {
 /// pools, chunk by chunk in ascending order, then each river course once,
 /// ascending by id. The same chunks give the same `Water`, body for body,
 /// whatever order they loaded in.
-pub fn water(view: &ChunkView<'_, TerrainChunk>, coords: &[ChunkCoord]) -> Water {
+pub fn water(view: &View<'_, TerrainChunk>, coords: &[Address]) -> Water {
     let mut coords = coords.to_vec();
     coords.sort_unstable();
     coords.dedup();
@@ -231,7 +231,7 @@ enum Source {
     },
 }
 
-/// A [`ChunkSource`] of terrain chunks sampled from a generated world.
+/// A [`CubeSource`] of terrain chunks sampled from a generated world.
 pub struct TerrainSource {
     source: Source,
 }
@@ -284,8 +284,8 @@ impl TerrainSource {
     }
 }
 
-impl ChunkSource<TerrainChunk> for TerrainSource {
-    fn load(&mut self, coord: ChunkCoord) -> Result<TerrainChunk, Box<dyn Error + Send + Sync>> {
+impl CubeSource<TerrainChunk> for TerrainSource {
+    fn load(&mut self, coord: Address) -> Result<TerrainChunk, Box<dyn Error + Send + Sync>> {
         let Some([x, 0, z]) = oxel_core::scene::indices(coord) else {
             return Err(format!("outside the landscape's surface chart: {coord:?}").into());
         };

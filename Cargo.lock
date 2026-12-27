@@ -2832,6 +2832,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxel-landscape"
+version = "0.164.2"
+dependencies = [
+ "oxel-chunks",
+ "oxel-core",
+ "oxel-water",
+ "png",
+ "ron",
+ "serde",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "oxel-lifeskill"
 version = "0.164.2"
 dependencies = [
@@ -3045,13 +3059,7 @@ dependencies = [
 name = "oxel-terrain"
 version = "0.164.2"
 dependencies = [
- "oxel-core",
- "oxel-water",
- "png",
- "ron",
- "serde",
- "tempfile",
- "thiserror 2.0.21",
+ "oxel-landscape",
 ]
 
 [[package]]

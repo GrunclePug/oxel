@@ -419,7 +419,7 @@ pub fn scatter_column(
     excluded: impl Fn(usize, f64, f64) -> bool,
 ) -> Vec<EcoPlacement> {
     let mut out = Vec::new();
-    let mut shore_lattice: Option<crate::chunk::ShoreLattice> = None;
+    let mut shore_lattice: Option<crate::surface::ShoreLattice> = None;
     for (stratum_idx, stratum) in config.strata.iter().enumerate() {
         let needs_shore = stratum.domain == WaterDomain::Shoreline
             || stratum.rules.iter().any(|r| r.shore_dist.is_some());

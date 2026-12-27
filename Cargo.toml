@@ -25,6 +25,7 @@ oxel-core = { path = "crates/oxel-core" }
 oxel-chunks = { path = "crates/oxel-chunks" }
 oxel-chunks-render = { path = "crates/oxel-chunks-render" }
 oxel-terrain = { path = "crates/oxel-terrain" }
+oxel-landscape = { path = "crates/oxel-landscape" }
 oxel-inventory = { path = "crates/oxel-inventory", default-features = false }
 oxel-lifeskill = { path = "crates/oxel-lifeskill" }
 oxel-quests = { path = "crates/oxel-quests" }
@@ -154,7 +155,7 @@ debug = false
 incremental = false
 
 # Keep island generation and repeated NPC save round trips in routine tests.
-[profile.test.package.oxel-terrain]
+[profile.test.package.oxel-landscape]
 opt-level = 2
 
 [profile.test.package.oxel-npc]

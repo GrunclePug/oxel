@@ -4,9 +4,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::chunk::Fnv;
 use crate::road::{Bridge, Road, RoadKind};
 use crate::settlement::Site;
+use crate::surface::Fnv;
 use crate::{Biome, CellKind, GENERATOR_VERSION, Lake, Recipe, TerrainError, World};
 
 const MAGIC: &[u8; 8] = b"OXTERRA\0";
@@ -379,6 +379,6 @@ fn decode(data: &[u8], r: &Recipe) -> Option<World> {
         sites,
         roads,
         bridges,
-        derived: crate::chunk::Derived::default(),
+        derived: crate::surface::Derived::default(),
     })
 }

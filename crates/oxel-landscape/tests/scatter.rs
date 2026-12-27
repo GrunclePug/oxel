@@ -1,4 +1,4 @@
-use oxel_terrain::{
+use oxel_landscape::{
     Biome, Recipe, WaterKind, World,
     scatter::{Rule, scatter},
 };

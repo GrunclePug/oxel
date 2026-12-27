@@ -233,5 +233,4 @@ owner so a dig never depends on two databases committing together.
   replay counter in `replay.rs` out of world time.
 - App `session.rs`, `router.rs` and `saves.rs` select local or remote play
   and route saves to the host. Core `save.rs` can import legacy RON entities,
-  which lack chunk contents. Deprecate core `chunk.rs` and migrate terrain
-  generators to cube addresses.
+  which lack cube contents. The landscape source regenerates clean cubes by address.

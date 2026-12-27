@@ -17,7 +17,7 @@ fn small() -> &'static World {
 const HASHED: [(i32, i32); 6] = [(0, 0), (-25, 4), (-3, -14), (11, 11), (-8, 9), (-31, 30)];
 
 fn combined(w: &World, threads: usize) -> u64 {
-    let mut h = crate::chunk::Fnv::new();
+    let mut h = crate::surface::Fnv::new();
     h.bytes(&w.hash().to_le_bytes());
     for c in w.chunks(&HASHED, threads) {
         h.bytes(&c.hash().to_le_bytes());
@@ -283,10 +283,10 @@ fn wet_chunks(w: &World) -> [(i32, i32); 2] {
 
 #[test]
 fn streamed_chunks_are_the_same_whatever_order_they_load_in() {
-    use oxel_core::{ChunkCoord, ChunkSource};
+    use oxel_chunks::{Address, CubeSource};
     let w = std::sync::Arc::new(small().clone());
     let [lake, sea] = wet_chunks(&w);
-    let coords: Vec<ChunkCoord> = [lake, sea, (0, 0), (11, 11), (lake.0 + 1, lake.1)]
+    let coords: Vec<Address> = [lake, sea, (0, 0), (11, 11), (lake.0 + 1, lake.1)]
         .iter()
         .map(|&(x, z)| oxel_core::scene::address(x, 0, z))
         .collect();
@@ -372,11 +372,11 @@ fn pools_cover_exactly_the_lake_and_sea_samples() {
 
 #[test]
 fn the_required_set_is_the_block_around_each_character() {
-    use oxel_core::ChunkCoord;
+    use oxel_chunks::Address;
     use oxel_core::glam::DVec3;
     let one = crate::required_around(&[DVec3::new(10.0, 300.0, -10.0)], 1);
     // Ascending chunk order: by x, then z.
-    let want: Vec<ChunkCoord> = [-1, 0, 1]
+    let want: Vec<Address> = [-1, 0, 1]
         .iter()
         .flat_map(|&x| [-2, -1, 0].map(|z| oxel_core::scene::address(x, 0, z)))
         .collect();
@@ -392,22 +392,22 @@ fn the_required_set_is_the_block_around_each_character() {
 
 #[test]
 fn water_over_resident_chunks_does_not_depend_on_their_order() {
-    use oxel_core::{ChunkCoord, Chunks};
+    use oxel_chunks::{Address, Residency};
     let w = std::sync::Arc::new(small().clone());
     let [lake, _] = wet_chunks(&w);
-    let coords: Vec<ChunkCoord> = (-1..=1)
+    let coords: Vec<Address> = (-1..=1)
         .flat_map(|dz| {
             (-1..=1).map(move |dx| oxel_core::scene::address(lake.0 + dx, 0, lake.1 + dz))
         })
         .collect();
     let mut chunks =
-        Chunks::new(crate::TerrainSource::new(std::sync::Arc::clone(&w))).expect("loader");
+        Residency::new(crate::TerrainSource::new(std::sync::Arc::clone(&w))).expect("loader");
     let mut reversed = coords.clone();
     reversed.reverse();
     chunks.require(&reversed).expect("loads");
     let view = chunks.view();
-    let a = crate::stream::water(&view, &coords);
-    let b = crate::stream::water(&view, &reversed);
+    let a = crate::water(&view, &coords);
+    let b = crate::water(&view, &reversed);
     assert_eq!(a, b);
     assert!(!a.bodies.is_empty());
     // Each river course once, though several chunks can list it.
@@ -424,12 +424,12 @@ fn water_over_resident_chunks_does_not_depend_on_their_order() {
     assert!(rivers <= listed);
     // A chunk not resident adds nothing.
     let far = [oxel_core::scene::address(lake.0 + 9, 0, lake.1)];
-    assert!(crate::stream::water(&view, &far).bodies.is_empty());
+    assert!(crate::water(&view, &far).bodies.is_empty());
 }
 
 #[test]
 fn a_course_crossing_two_columns_keeps_its_id_and_ribbon() {
-    use oxel_core::{ChunkCoord, Chunks};
+    use oxel_chunks::{Address, Residency};
     use oxel_core::glam::DVec2;
     use oxel_water::WaterBody;
     let w = std::sync::Arc::new(small().clone());
@@ -442,14 +442,14 @@ fn a_course_crossing_two_columns_keeps_its_id_and_ribbon() {
                 .sections()
                 .iter()
                 .filter_map(|s| oxel_core::scene::containing(s.center))
-                .map(ChunkCoord::surface)
+                .map(Address::surface)
                 .collect();
             coords.sort_unstable();
             coords.dedup();
             (coords.len() >= 2).then_some((id, river, coords))
         })
         .expect("a river crossing chunk boundaries");
-    let mut chunks = Chunks::new(crate::TerrainSource::new(w)).unwrap();
+    let mut chunks = Residency::new(crate::TerrainSource::new(w)).unwrap();
     let reverse: Vec<_> = coords.iter().rev().copied().collect();
     chunks.require(&reverse).unwrap();
     let view = chunks.view();
@@ -463,7 +463,7 @@ fn a_course_crossing_two_columns_keeps_its_id_and_ribbon() {
             .expect("course across the boundary");
         assert!(from_chunk.shares_course(&river));
     }
-    let water = crate::stream::water(&view, &coords);
+    let water = crate::water(&view, &coords);
     assert_eq!(
         water
             .bodies
@@ -472,7 +472,7 @@ fn a_course_crossing_two_columns_keeps_its_id_and_ribbon() {
             .count(),
         1
     );
-    assert_eq!(water, crate::stream::water(&view, &reverse));
+    assert_eq!(water, crate::water(&view, &reverse));
 }
 
 #[test]

@@ -12,7 +12,7 @@ example-inventory: sweep
 	$(CARGO) run --locked -p oxel-inventory --no-default-features --example inventory
 
 example-terrain: sweep
-	$(CARGO) run --locked -p oxel-terrain --example terrain
+	$(CARGO) run --locked -p oxel-landscape --example terrain
 
 .PHONY: crate-map crate-map-check
 crate-map crate-map-check:
@@ -270,27 +270,27 @@ modules:
 	check_deps oxel-asset 'png|gltf'; \
 	check_deps oxel-asset 'png|gltf' normal,build runtime; \
 	check_deps oxel-anim 'png|gltf'; \
-	check_deps oxel-core "$$gameplay|$$client|$$physics|oxel-(nav|terrain|weather|water)|gltf|png"; \
+	check_deps oxel-core "$$gameplay|$$client|$$physics|oxel-(nav|landscape|weather|water)|gltf|png"; \
 	check_deps oxel-nav "gltf|png|$$client|$$physics|$$gameplay"; \
-	check_deps oxel-physics "gltf|png|$$gameplay|$$client|oxel-(nav|water|terrain)"; \
+	check_deps oxel-physics "gltf|png|$$gameplay|$$client|oxel-(nav|water|landscape)"; \
 	check_deps oxel-combat "$$client|$$physics|oxel-(npc|character|nav|world)"; \
 	check_deps oxel-npc "$$client|$$physics|oxel-(character|nav|combat|world)"; \
 	check_deps oxel-npc "$$client|$$physics|oxel-(character|nav|world)" normal,build hostile; \
 	check_deps oxel-npc "$$client|oxel-combat" normal,build movement; \
-	check_deps oxel-character "gltf|png|$$client|oxel-(combat|npc|nav|world|water|terrain)"; \
-	check_deps oxel-world "$$client|$$physics|oxel-(character|npc|combat|nav|terrain)"; \
-	check_deps oxel-weather 'oxel-(core|terrain|water)|gltf|png'; \
-	check_deps oxel-water 'oxel-(core|terrain|physics|weather)|wgpu|winit'; \
+	check_deps oxel-character "gltf|png|$$client|oxel-(combat|npc|nav|world|water|landscape)"; \
+	check_deps oxel-world "$$client|$$physics|oxel-(character|npc|combat|nav|landscape)"; \
+	check_deps oxel-weather 'oxel-(core|landscape|water)|gltf|png'; \
+	check_deps oxel-water 'oxel-(core|landscape|physics|weather)|wgpu|winit'; \
 	check_deps oxel-ui "gltf|png|$$gameplay|$$physics|oxel-(app|render)|wgpu|winit"; \
 	check_deps oxel-render "$$gameplay"; \
-	check_deps oxel-terrain "$$gameplay"; \
+	check_deps oxel-landscape "$$gameplay"; \
 	check_deps oxel-app 'cpal|alsa|alsa-sys' normal,build audio,generated-terrain; \
-	check_deps oxel-app "cpal|alsa|alsa-sys|gltf|$$gameplay|oxel-(terrain|audio)|$$physics"; \
+	check_deps oxel-app "cpal|alsa|alsa-sys|gltf|$$gameplay|oxel-(landscape|audio)|$$physics"; \
 	check_deps oxel-inventory 'oxel-(core|asset|lifeskill|quests|combat|character|world|npc)|gltf|png'; \
 	check_deps oxel-inventory 'oxel-(lifeskill|quests|combat|character|world|npc)|gltf|png' normal,build events,visuals; \
 	check_deps oxel-quests 'oxel-(inventory|lifeskill|core|asset)'; \
-	check_deps oxel-lifeskill 'oxel-(quests|terrain|water)|gltf|png'; \
-	check_deps oxel-lifeskill 'oxel-(quests|terrain)|gltf|png' normal,build fishing; \
+	check_deps oxel-lifeskill 'oxel-(quests|landscape|water)|gltf|png'; \
+	check_deps oxel-lifeskill 'oxel-(quests|landscape)|gltf|png' normal,build fishing; \
 	check_deps oxel-demo 'cpal|alsa|alsa-sys' normal,build client; \
 	check_deps oxel-demo 'oxel-(app|render)|wgpu|winit|cpal|alsa|alsa-sys' normal,build,dev
 
@@ -337,4 +337,4 @@ uninstall:
 
 # Regenerate the terrain maps in target/terrain-maps/ from the default recipe.
 terrain-maps: sweep
-	$(CARGO) run --locked --release -p oxel-terrain --example maps
+	$(CARGO) run --locked --release -p oxel-landscape --example maps

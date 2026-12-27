@@ -1,4 +1,6 @@
 ["Foundation"]
+oxel-chunks = "Cube addresses, loading and world saves"
+oxel-net = "Player input and world snapshots"
 oxel-core = "60 Hz simulation, ECS, input, saves and replay"
 oxel-asset = "Typed IDs, scenes, meshes and textures"
 oxel-app = "Windowed and headless game runners"
@@ -6,7 +8,7 @@ oxel-physics = "Rapier collisions, casts and movement"
 oxel-systems = "Systems with their own steps and ports"
 
 ["World"]
-oxel-terrain = "Terrain generation, biomes and streaming"
+oxel-landscape = "Continents, rivers, roads and settlements"
 oxel-water = "Pools, rivers, currents and waves"
 oxel-weather = "Seeded weather and climate transitions"
 oxel-world = "Doors, interiors and lighting transitions"
@@ -37,6 +39,7 @@ oxel-sky = "Air, light, weather and ground heat"
 oxel-plants = "Trees that bend, break and float"
 
 ["Simulated things"]
+oxel-coat = "Material sticking to any surface"
 oxel-vehicle = "A pickup, from tyres to gearbox"
 oxel-boat = "A boat driven by its propellers"
 oxel-walker = "A person who walks, swims and digs"
@@ -47,6 +50,9 @@ oxel-burn = "Rocket and piston engines"
 oxel-matter = "Measured rubber, cork and wood"
 
 ["Presentation"]
+oxel-chunks-render = "Trace the visible cubes of a world"
+oxel-coat-render = "Draw layers of surface material"
+oxel-machine-sound = "Engines, exhausts and tyres"
 oxel-render = "3D pixel art, lighting, shadows and effects"
 oxel-ui = "HUD, menus, widgets and draw lists"
 oxel-audio = "Positional sound, mixing and synthesis"
@@ -54,6 +60,7 @@ oxel-ground-render = "Drawing for the simulation, with styles"
 oxel-experimental = "wgpu ray query opt-in for ray tracing"
 
 ["Tools & demo"]
+oxel-server = "Headless multiplayer host"
 oxel-tool = "Asset previews, animation tools and image diffs"
 oxel-demo = "Playable demo and headless replay tests"
 oxel-lab = "Drive, sail, walk and fly in the simulation"

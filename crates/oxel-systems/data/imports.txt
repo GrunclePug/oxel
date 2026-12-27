@@ -24,6 +24,7 @@ ground-render experimental ground hydro
 hydro soil systems
 inventory asset core
 lab audio boat bodies bolts chunks chunks-render coat coat-render divide drift ground ground-render machine-sound planet plants space validation-scenes vehicle walker whitewater
+landscape chunks core water
 lifeskill asset core inventory water
 machine-sound audio burn systems vehicle
 matter systems
@@ -41,7 +42,7 @@ sky soil systems
 soil
 space burn ground sky systems
 systems
-terrain core water
+terrain landscape
 tool asset core render
 ui asset core
 validation boat bodies bolts burn cloth divide drift ground hydro matter planet plants sea sky soil space systems validation-scenes vehicle walker whitewater

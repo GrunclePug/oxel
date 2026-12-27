@@ -9,19 +9,7 @@ publish.workspace = true
 repository.workspace = true
 
 [dependencies]
-oxel-water.workspace = true
-oxel-core.workspace = true
-ron.workspace = true
-serde.workspace = true
-thiserror.workspace = true
-
-[dev-dependencies]
-png.workspace = true
-tempfile.workspace = true
+oxel-landscape.workspace = true
 
 [lints]
 workspace = true
-
-[[example]]
-name = "terrain"
-path = "../../examples/terrain.rs"

@@ -23,14 +23,7 @@ crates/oxel-render/src/terrain.rs 2
 crates/oxel-render/src/terrain/attribute_probe.rs 4
 crates/oxel-render/tests/flight.rs 2
 crates/oxel-terrain/Cargo.toml 1
-crates/oxel-terrain/examples/maps.rs 9
-crates/oxel-terrain/src/chunk.rs 11
-crates/oxel-terrain/src/scatter.rs 1
-crates/oxel-terrain/src/stream.rs 8
-crates/oxel-terrain/src/tests.rs 15
-crates/oxel-terrain/tests/scatter.rs 1
 crates/oxel-world/tests/door.rs 12
-examples/terrain.rs 1
 games/demo/Cargo.toml 1
 games/demo/src/foliage.rs 1
 games/demo/src/island.rs 14

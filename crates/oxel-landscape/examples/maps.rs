@@ -1,16 +1,16 @@
 //! Builds a world and writes its maps: shaded relief, water, biomes and
 //! chunk previews, plus timings and statistics on stdout.
 //!
-//! cargo run --release -p oxel-terrain --example maps -- [recipe.ron] [out dir] [--fresh] [--edit 'old|new']...
+//! cargo run --release -p oxel-landscape --example maps -- [recipe.ron] [out dir] [--fresh] [--edit 'old|new']...
 //!
 //! Defaults: `recipes/isle.ron`, `target/terrain-maps/`. The global grid is cached
-//! in `target/oxel-terrain/`; `--fresh` regenerates it and times that.
+//! in `target/oxel-landscape/`; `--fresh` regenerates it and times that.
 //! `--edit` replaces text in the recipe first, to try variants.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use oxel_terrain::{Biome, CellKind, RoadKind, WaterKind, World};
+use oxel_landscape::{Biome, CellKind, RoadKind, WaterKind, World};
 
 #[expect(
     clippy::disallowed_methods,
@@ -49,9 +49,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         text = text.replacen(old, new, 1);
     }
-    let recipe = oxel_terrain::Recipe::parse(&text)?;
-    let threads = oxel_terrain::default_threads();
-    let cache = root.join("target/oxel-terrain");
+    let recipe = oxel_landscape::Recipe::parse(&text)?;
+    let threads = oxel_landscape::default_threads();
+    let cache = root.join("target/oxel-landscape");
 
     let t = now();
     let world = if fresh {
@@ -203,7 +203,7 @@ fn stats(w: &World) {
             } else {
                 format!("at least {dry:.2} m above water")
             },
-            oxel_terrain::switchbacks(r).len()
+            oxel_landscape::switchbacks(r).len()
         );
     }
 }
@@ -223,7 +223,7 @@ fn chunk_timing(w: &World) {
     }
     let one = t.elapsed() / u32::try_from(coords.len()).expect("64 chunks");
     let t = now();
-    let many = w.chunks(&coords, oxel_terrain::default_threads());
+    let many = w.chunks(&coords, oxel_landscape::default_threads());
     let par = t.elapsed();
     println!(
         "chunk: {:.2} ms each on one thread ({} samples), {} chunks in {:.1} ms on all threads",
@@ -518,7 +518,7 @@ fn overview(w: &World) -> Vec<u8> {
     out
 }
 
-const SURFACE_RGB: [[f64; 3]; oxel_terrain::SURFACES] = [
+const SURFACE_RGB: [[f64; 3]; oxel_landscape::SURFACES] = [
     [125.0, 118.0, 110.0], // rock
     [160.0, 150.0, 135.0], // scree
     [100.0, 140.0, 62.0],  // grass
@@ -539,7 +539,7 @@ fn tile(w: &World, cx: i32, cz: i32) -> (usize, Vec<u8>) {
     let coords: Vec<(i32, i32)> = (0..4)
         .flat_map(|j| (0..4).map(move |i| (cx + i, cz + j)))
         .collect();
-    let chunks = w.chunks(&coords, oxel_terrain::default_threads());
+    let chunks = w.chunks(&coords, oxel_landscape::default_threads());
     let per = chunks[0].side - 1;
     let size = per * 4;
     let mut img = vec![0u8; size * size * 3];
@@ -619,13 +619,13 @@ fn tile(w: &World, cx: i32, cz: i32) -> (usize, Vec<u8>) {
     (size, img)
 }
 
-/// The switchback to frame: of every switchback `oxel_terrain::switchbacks`
+/// The switchback to frame: of every switchback `oxel_landscape::switchbacks`
 /// finds, the one with the largest climb. Prints how many there are and the
 /// framed one's heading change and climb.
 fn find_switchback(w: &World) -> Option<(f64, f64)> {
     let mut all = Vec::new();
     for (k, r) in w.roads.iter().enumerate() {
-        for s in oxel_terrain::switchbacks(r) {
+        for s in oxel_landscape::switchbacks(r) {
             all.push((k, s));
         }
     }
@@ -729,7 +729,7 @@ fn previews(w: &World, out: &Path) -> Result<(), Box<dyn std::error::Error>> {
     }
     write_png(&out.join("chunks.png"), width, size, &img)?;
     if switchback_at.is_none() {
-        return Err("no road has a switchback (oxel_terrain::switchbacks found none)".into());
+        return Err("no road has a switchback (oxel_landscape::switchbacks found none)".into());
     }
     Ok(())
 }

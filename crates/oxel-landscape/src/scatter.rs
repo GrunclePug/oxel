@@ -1,7 +1,7 @@
 //! Simulation resource placement on a fixed eight-metre lattice.
 use crate::noise::{hash2, mix, signed_unit};
 use crate::{Biome, WaterKind, World};
-use oxel_core::chunk::CellKey;
+use oxel_core::CellKey;
 use oxel_core::glam::DVec3;
 
 /// Per-kind placement settings supplied by the game.

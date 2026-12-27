@@ -1,18 +1,18 @@
 # Terrain generation
 
-`crates/oxel-terrain` turns a recipe (a small RON file) and its seed into a world: a global height grid with its drainage, lakes, sea, climate, biomes, settlement platforms and routed roads, then fine samples per 64 m chunk for rendering and physics. Generation is deterministic: f64 arithmetic with transcendentals through `libm`, no hash maps, seeded noise and PCG32 streams, and threads that each write their own rows, so the output is bit-identical across runs, machines and thread counts.
+`crates/oxel-landscape` turns a recipe (a small RON file) and its seed into a world: a global height grid with its drainage, lakes, sea, climate, biomes, settlement platforms and routed roads, then fine samples per 64 m chunk for rendering and physics. Generation is deterministic: f64 arithmetic with transcendentals through `libm`, no hash maps, seeded noise and PCG32 streams, and threads that each write their own rows, so the output is bit-identical across runs, machines and thread counts.
 
 ## Use
 
-Try `make example-terrain` to sample the [small island recipe](../crates/oxel-terrain/recipes/small.ron).
+Try `make example-terrain` to sample the [small island recipe](../crates/oxel-landscape/recipes/small.ron).
 
 ```rust
-let recipe = oxel_terrain::Recipe::parse(&text)?;
-let (world, from_cache) = oxel_terrain::World::load_or_generate(&recipe, cache_dir, threads)?;
+let recipe = oxel_landscape::Recipe::parse(&text)?;
+let (world, from_cache) = oxel_landscape::World::load_or_generate(&recipe, cache_dir, threads)?;
 let chunk = world.chunk(cx, cz); // the chunk spanning x in [cx*64, cx*64+64], z likewise
 ```
 
-`World::generate` builds without a cache; `World::try_generate` does the same but fails with `TerrainError::BadPin { name, problem }` when a pinned site's footprint, blend or terrace covers sea, lake or river (or its blend can't be made walkable), and with `TerrainError::Unreachable(name)` when a pinned site has no road to the others (cut off by sea, cliffs or a river too wide to bridge); `load_or_generate` and the streaming source use it. `World::chunks` samples many chunks in parallel, in input order. `World::height_at(x, z)` gives the fine ground height anywhere, `World::ground_height_at(x, z)` the same without road beds, and `World::water_surface_at(x, z)` the surface of any sea, lake or river there. `oxel_terrain::switchbacks(&road)` lists a road's switchbacks: points off bridges where the heading 30 m of arc either side turns by 120° or more and the road climbs at least 15 m within 100 m of arc either side. Spatial queries `world.sites_in(x0, z0, x1, z1)` and `world.bridges_in(x0, z0, x1, z1)` return settlement sites and bridges touching an area.
+`World::generate` builds without a cache; `World::try_generate` does the same but fails with `TerrainError::BadPin { name, problem }` when a pinned site's footprint, blend or terrace covers sea, lake or river (or its blend can't be made walkable), and with `TerrainError::Unreachable(name)` when a pinned site has no road to the others (cut off by sea, cliffs or a river too wide to bridge); `load_or_generate` and the streaming source use it. `World::chunks` samples many chunks in parallel, in input order. `World::height_at(x, z)` gives the fine ground height anywhere, `World::ground_height_at(x, z)` the same without road beds, and `World::water_surface_at(x, z)` the surface of any sea, lake or river there. `oxel_landscape::switchbacks(&road)` lists a road's switchbacks: points off bridges where the heading 30 m of arc either side turns by 120° or more and the road climbs at least 15 m within 100 m of arc either side. Spatial queries `world.sites_in(x0, z0, x1, z1)` and `world.bridges_in(x0, z0, x1, z1)` return settlement sites and bridges touching an area.
 
 ## The recipe
 
@@ -62,9 +62,9 @@ Every sample depends only on its world position and the global grid, never on th
 
 ## Streaming
 
-`oxel_terrain::stream` puts the world into a game's simulation:
+The demo uses `oxel_landscape` to generate terrain for `oxel_chunks`.
 
-* `TerrainSource::new(Arc<World>)`, or `TerrainSource::from_recipe(recipe, cache, threads)` to generate on the loader thread, is the `ChunkSource` of `TerrainChunk`s: a chunk's samples, its sea and lake water as `Pool` rectangles, the whole river courses reaching it (`River`), with stable upstream cell ids, and the settlement sites, road pieces and bridges touching it. Coordinates are columns at `y = 0`.
+* `TerrainSource::new(Arc<World>)`, or `TerrainSource::from_recipe(recipe, cache, threads)` to generate on the loader thread, is the `oxel_chunks::CubeSource` of `TerrainChunk`s: a chunk's samples, its sea and lake water as `Pool` rectangles, the whole river courses reaching it (`River`), with stable upstream cell ids, and the settlement sites, road pieces and bridges touching it. The authored surface uses level-zero flat addresses `[x, z, 0]`. The cube loader accepts addresses on any chart and level.
 * `required_around(&feet, COLLISION_RADIUS)` is the set each tick requires: the 3 x 3 chunk columns around every character, ascending.
 * The physics world is `Physics::with_floating_origin()`. Each tick: `physics.follow(player_feet)`, then `physics.sync_terrain(...)` with a `Heightfield { side, heights }` per resident required chunk, and `water(view, &coords)` for the water bodies.
 
@@ -85,4 +85,4 @@ Enable `generated-terrain` on `oxel-app` for `WorldField`. Pass a terrain factor
 
 ## Maps
 
-Run `make terrain-maps` to render the default recipe under `target/terrain-maps/`. The [maps example](../crates/oxel-terrain/examples/maps.rs) accepts a recipe and output directory, plus `--fresh` to skip the cache or `--edit 'old|new'` to try a change in memory.
+Run `make terrain-maps` to render the default recipe under `target/terrain-maps/`. The [maps example](../crates/oxel-landscape/examples/maps.rs) accepts a recipe and output directory, plus `--fresh` to skip the cache or `--edit 'old|new'` to try a change in memory.
