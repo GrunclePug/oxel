@@ -292,6 +292,7 @@ pub struct Coupling {
     pub(crate) party: usize,
     /// During consecutive borrowed vehicles, index their holders once and
     /// remember whether any column can still have water to give back.
+    pub(crate) fleet: pressure::Fleet,
     unheld: Option<bool>,
     slots: std::collections::HashMap<usize, usize>,
     #[cfg(test)]
@@ -329,6 +330,7 @@ impl Coupling {
             memory: Vec::new(),
             hulls: BTreeMap::new(),
             party: 0,
+            fleet: Default::default(),
             unheld: None,
             slots: Default::default(),
             #[cfg(test)]
@@ -391,7 +393,7 @@ impl Coupling {
                     .enumerate()
                     .map(|(i, h)| (h.first, i)),
             );
-            self.unheld = Some(!self.map.patches.iter().any(|t| t.contacted));
+            self.unheld = Some(self.fleet.start(&self.map));
             #[cfg(test)]
             {
                 self.searched += self.map.patches.len();
@@ -399,13 +401,28 @@ impl Coupling {
         }
     }
     pub(crate) fn water_contact(&mut self, tile: usize) {
-        self.map.patches[tile].contacted = true;
-        if let Some(unheld) = &mut self.unheld {
+        let t = &mut self.map.patches[tile];
+        if !std::mem::replace(&mut t.contacted, true)
+            && let Some(unheld) = &mut self.unheld
+        {
             *unheld = false;
+            self.fleet.contact(t.key, tile);
         }
     }
     pub(crate) fn end_vehicles(&mut self) {
         self.unheld = None;
+    }
+    fn contact_tiles(&mut self, first: usize) {
+        let slot = self.unheld.and_then(|_| self.slots.get(&first).copied());
+        self.fleet.select(&self.map, slot);
+        #[cfg(test)]
+        {
+            self.searched += if slot.is_some() {
+                self.fleet.tiles.len()
+            } else {
+                self.map.patches.len()
+            };
+        }
     }
     /// Lets go of the water that the vehicle whose turn it is held back in its last step.
     fn begin_pass(&mut self) {
@@ -415,11 +432,11 @@ impl Coupling {
         if self.unheld == Some(true) {
             return;
         }
-        #[cfg(test)]
-        {
-            self.searched += self.map.patches.len();
-        }
         let party = self.party;
+        if self.unheld.is_some() {
+            self.fleet.release(&mut self.map);
+        }
+        self.contact_tiles(party);
         let Atlas {
             patches,
             floats,
@@ -427,11 +444,23 @@ impl Coupling {
             serial,
             ..
         } = &mut self.map;
-        let shared = holders.iter().any(|h| h.first != party);
-        for t in patches {
-            if !std::mem::take(&mut t.contacted) {
-                continue;
+        // In a world without a pickup the initial pass has no holder.
+        // Only empty contact flags can change, regardless of who is nearest.
+        let missing = if self.unheld.is_some() {
+            !self.slots.contains_key(&party)
+        } else {
+            !holders.iter().any(|h| h.first == party)
+        };
+        if !holders.is_empty() && missing {
+            for &k in &self.fleet.tiles {
+                pressure::check_contact(&mut patches[k]);
             }
+            return;
+        }
+        for j in 0..self.fleet.tiles.len() {
+            let t = &mut patches[self.fleet.tiles[j]];
+            let holders = self.fleet.holders(t.key, holders);
+            let shared = holders.iter().any(|h| h.first != party);
             let mut changed = CellMask::default();
             for i in 0..t.data.len() {
                 let c = &t.data[i].env;
@@ -439,7 +468,7 @@ impl Coupling {
                 if held == [0.; 2] {
                     continue;
                 }
-                if shared && owner(holders, t.point(i)) != party {
+                if shared && !self.fleet.owns(holders, t.point(i), party) {
                     continue;
                 }
                 // What floats stays where its own turn has put it.
@@ -461,10 +490,10 @@ impl Coupling {
                 c.displacement = depth;
                 c.displacement_level_m = float.map(|f| f.level);
             }
-            t.contacted = t
-                .data
-                .iter()
-                .any(|c| c.env.displacement != 0. || c.env.previous_displacement != 0.);
+            pressure::check_contact(t);
+            if !t.contacted {
+                self.fleet.forget(t.key);
+            }
             if changed.any() {
                 t.touch_water(*serial, changed);
             }
@@ -1459,15 +1488,19 @@ impl Road for Coupling {
             at: self.origin.translated(vehicle.position),
             tick: self.trace.tick,
         };
-        let holders = &mut self.map.holders;
+        let holders = &self.map.holders;
         let slot = if self.unheld.is_some() {
-            *self.slots.entry(vehicle.first).or_insert(holders.len())
+            let slot = *self.slots.entry(vehicle.first).or_insert(holders.len());
+            self.fleet
+                .moved(&self.map, slot, crate::atlas::tile(holder.at.cell));
+            slot
         } else {
             holders
                 .iter()
                 .position(|h| h.first == vehicle.first)
                 .unwrap_or(holders.len())
         };
+        let holders = &mut self.map.holders;
         if let Some(known) = holders.get_mut(slot) {
             *known = holder;
         } else {
@@ -1811,7 +1844,9 @@ impl Road for Coupling {
             return Reaction::default();
         }
         let (at, first) = (vehicle.position, vehicle.first);
-        self.pressure.predict(&self.map, self.origin, at, first, dt)
+        self.contact_tiles(first);
+        self.pressure
+            .predict(&self.map, &mut self.fleet, self.origin, at, first, dt)
     }
 }
 impl WaterDomain for Coupling {
@@ -2262,6 +2297,28 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn an_empty_borrow_ends_when_a_distant_car_starts() {
+        let mut world = Domain::new_empty(crate::TestBed::default());
+        let b = &mut world.bed;
+        let k = b.map.ensure([0, 0], 0);
+        let mut car = rig::Vehicle {
+            first: 4,
+            ..Default::default()
+        };
+        let dt = 1. / 240.;
+        b.start_vehicles();
+        b.origin = Location::ZERO;
+        b.turns(&car, dt);
+        b.begin_wheels(car.first, dt);
+        b.water_contact(k);
+        car.first = 8;
+        b.origin = Location::at_cell(1024, 0);
+        b.turns(&car, dt);
+        b.begin_wheels(car.first, dt);
+        assert!(!b.map.patches[k].contacted);
+    }
+
     #[test]
     fn disappearing_film_releases_the_last_hull_footprint() {
         let mut w = crate::divide::open(Scenario::ProvingGround, 42);

@@ -1,10 +1,12 @@
 //! Horizontal pressure on the excluded body. The mechanical contact solve
 //! needs a prediction before braking and support. The hydraulic update owns
 //! the final impulse. Differences are reconciled about a common world point.
+mod fleet;
 use crate::{
     CELL, Location,
     atlas::{Atlas, Key, add},
 };
+pub(crate) use fleet::{Fleet, check_contact};
 use oxel_systems::{ground::Reaction, math::cross};
 
 /// What the bodies of a system of its own displace in one cell, in m over the
@@ -179,25 +181,22 @@ impl Load {
 /// These cells and their immediate neighbours use the finest truck spacing.
 /// Visit each occupied/occupied face once, including across chart seams.
 /// Only what the vehicle with this first wheel holds back counts.
-fn footprint(map: &Atlas, centre: Location, first: usize) -> Load {
+fn footprint(map: &Atlas, fleet: &mut Fleet, centre: Location, first: usize) -> Load {
     let mut load = Load::default();
     // The tiles lie in the order they were loaded in, which an observer has
     // a part in. A sum in that order would let the truck feel the camera.
-    let mut tiles = map
-        .patches
-        .iter()
-        .filter(|t| t.contacted)
-        .collect::<Vec<_>>();
-    tiles.sort_unstable_by_key(|t| t.key);
-    let shared = map.holders.iter().any(|h| h.first != first);
-    for t in tiles {
+    fleet.tiles.sort_unstable_by_key(|&k| map.patches[k].key);
+    for &k in &fleet.tiles {
+        let t = &map.patches[k];
+        let holders = fleet.holders(t.key, &map.holders);
+        let shared = holders.iter().any(|h| h.first != first);
         for (i, c) in t.data.iter().enumerate() {
             if c.env.displacement == 0. {
                 continue;
             }
             debug_assert_eq!(t.level, 0);
             let p = t.point(i);
-            if shared && owner(&map.holders, p) != first {
+            if shared && !fleet.owns(holders, p, first) {
                 continue;
             }
             let arm = p.relative_to(centre);
@@ -244,12 +243,13 @@ impl Prediction {
     pub fn predict(
         &mut self,
         map: &Atlas,
+        fleet: &mut Fleet,
         origin: Location,
         point: [f64; 3],
         first: usize,
         dt: f64,
     ) -> Reaction {
-        let load = footprint(map, origin.translated(point), first);
+        let load = footprint(map, fleet, origin.translated(point), first);
         let r = Reaction {
             impulse: load.force.map(|f| dt * f),
             moment: load.torque.map(|m| dt * m),
@@ -318,7 +318,9 @@ mod tests {
                     c.env.displacement = 0.01 * ((7 * k + 3 * i) % 11) as f64;
                 }
             }
-            let l = footprint(&map, Location::new(0.7, 1.3, 0.9), 0);
+            let mut fleet = Fleet::default();
+            fleet.select(&map, None);
+            let l = footprint(&map, &mut fleet, Location::new(0.7, 1.3, 0.9), 0);
             [l.force, l.torque].map(|v| v.map(f64::to_bits))
         };
         let first = load(&[0, 1, 2, 3, 4]);

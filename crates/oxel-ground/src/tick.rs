@@ -308,6 +308,11 @@ impl Tick {
                     let (bed, dt, controls) = (&mut land.0, orders.dt, orders.controls);
                     bed.elapsed = 0.;
                     let mut parked = std::mem::take(&mut bed.map.parked);
+                    // Previous guests can still be holding water. Keep the
+                    // pickup's search local too, even when parked and wading.
+                    if !bed.map.guests.is_empty() || bed.map.holders.len() > 1 {
+                        bed.start_vehicles();
+                    }
                     if !parked.stays(bed, &mut truck, controls, dt) {
                         let at = truck.position;
                         let above = (at[1] - bed.sample(at[0], at[2]).height).max(0.);
@@ -318,6 +323,7 @@ impl Tick {
                         parked.watch(bed, &mut truck, controls, dt);
                     }
                     bed.map.parked = parked;
+                    bed.end_vehicles();
                     *io.write(&waded) = truck.position;
                     Next::Again
                 })
@@ -637,15 +643,14 @@ impl Tick {
             if !pickup {
                 land.0.begin_guests();
             }
-            let many = guests.len() > 1;
             for guest in guests.iter_mut() {
                 land.on_road(guest.at(), |road, origin| {
                     if !guest.undisturbed(road, origin) {
                         if let Some((vehicle, controls)) = guest.vehicle(origin) {
                             assert!(vehicle.first >= 4, "guest wheels start at four");
-                            if many {
-                                road.start_vehicles();
-                            }
+                            // Even one guest can share water with the pickup
+                            // or vehicles that left since the last tick.
+                            road.start_vehicles();
                             vehicle.step(dt, controls, road);
                         } else {
                             road.end_vehicles();
@@ -751,5 +756,66 @@ mod tests {
         assert_eq!(bed.map.holders.len(), cars.len());
         // Once when the previous tick lets go, once when the first car comes.
         assert!(bed.searched > 0 && bed.searched <= 2 * bed.map.patches.len());
+    }
+
+    #[test]
+    fn distant_cars_in_water_visit_only_nearby_contacts() {
+        for (n, pickup) in [1, 2, 4, 8]
+            .into_iter()
+            .flat_map(|n| [(n, true), (n, false)])
+        {
+            let site = crate::TestBed {
+                water: 0.3,
+                ..Default::default()
+            };
+            let mut world = if pickup {
+                crate::Domain::new_with_pickup(site)
+            } else {
+                crate::Domain::new_empty(site)
+            };
+            let mut cars: Vec<_> = (0..n)
+                .map(|i| {
+                    Driver(
+                        Location::at_cell(1024 * (i + 1) as i128, 0),
+                        Vehicle {
+                            first: 4 + 4 * i,
+                            ..Vehicle::default()
+                        },
+                    )
+                })
+                .collect();
+            let mut guests: Vec<_> = cars
+                .iter_mut()
+                .map(|car| car as &mut (dyn Guest + Send))
+                .collect();
+            for tick in 0..3 {
+                // Departed guests still hold water until the end of the tick.
+                if tick == 2 {
+                    guests.truncate(1);
+                }
+                let n = guests.len();
+                world.bed.searched = 0;
+                world.step_among(1. / 60., crate::Controls::default(), None, &mut guests);
+                let bed = &world.bed;
+                let held = bed.map.patches.iter().filter(|t| t.contacted).count();
+                assert!(held >= n, "only {held} wet tiles for {n} cars");
+                // At this spacing every wet cell has just one candidate.
+                // Even the pickup must never compare two holders.
+                assert_eq!(
+                    bed.fleet
+                        .comparisons
+                        .load(std::sync::atomic::Ordering::Relaxed),
+                    0,
+                    "{n} guests, pickup {pickup}"
+                );
+                let vehicles = n + usize::from(pickup);
+                let limit = 2 * bed.map.patches.len() + vehicles * 4 * 2 * 9;
+                assert!(
+                    bed.searched <= limit,
+                    "{n} guests, pickup {pickup} visited {} tiles, limit {limit}",
+                    bed.searched
+                );
+            }
+        }
     }
 }
