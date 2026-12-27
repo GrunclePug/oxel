@@ -25,27 +25,22 @@ pub trait Mover: Guest {
 
 /// Persistent correspondence between an owner's key and its body slots.
 pub struct Bumps<K> {
-    known: Vec<Known<K>>,
+    known: BTreeMap<(K, usize), Slot>,
     given: Given,
     collects: bool,
 }
 impl<K> Default for Bumps<K> {
     fn default() -> Self {
         Self {
-            known: Vec::new(),
+            known: BTreeMap::new(),
             given: Given::default(),
             collects: false,
         }
     }
 }
-struct Known<K> {
-    key: K,
-    which: usize,
-    slot: Slot,
-}
 type Given = Arc<Mutex<BTreeMap<Slot, Push>>>;
 
-impl<K: Copy + Eq> Bumps<K> {
+impl<K: Copy + Ord> Bumps<K> {
     /// Register the collector before saving or restoring a world timeline.
     /// Safe to call again. Worlds without saves can wait for the first body.
     pub fn attach(&mut self, world: &mut Domain) {
@@ -56,39 +51,42 @@ impl<K: Copy + Eq> Bumps<K> {
     }
 
     /// Publish all movers present this tick. Keep the key for as long
-    /// as the mover lives. Omitted movers leave the collision world.
+    /// as the mover lives. Keys must be unique. Omitted movers leave the collision world.
     pub fn meet<'a>(
         &mut self,
         world: &mut Domain,
         movers: impl IntoIterator<Item = (K, &'a mut (dyn Mover + Send))>,
     ) {
-        let mut here = vec![];
+        let mut away = std::mem::take(&mut self.known);
+        // Collider insertion and the contact solver must see the same
+        // order even when the caller lends the fleet in a different order.
+        let mut movers: Vec<_> = movers.into_iter().collect();
+        movers.sort_unstable_by_key(|m| m.0);
         for (key, mover) in movers {
             for (which, (body, pieces)) in mover.solid().into_iter().enumerate() {
-                let slot = self.show(world, (key, which), body, pieces);
+                let slot = self.show(world, away.remove(&(key, which)), body, pieces);
+                self.known.insert((key, which), slot);
                 mover.known(which, slot);
-                here.push(slot);
             }
         }
         // Somebody got into another craft, or a ship left this ground.
         let ports = world.ports();
-        for gone in self.known.extract_if(.., |k| !here.contains(&k.slot)) {
+        for gone in away.into_values() {
             let graph = world.graph_mut();
-            graph.edit(&ports.bodies).leave(gone.slot);
-            graph.edit(&ports.pushes).leave(gone.slot);
-            graph.edit(&ports.pieces).leave(gone.slot);
+            graph.edit(&ports.bodies).leave(gone);
+            graph.edit(&ports.pushes).leave(gone);
+            graph.edit(&ports.pieces).leave(gone);
             self.given
                 .lock()
                 .expect("no holder of the lock panicked")
-                .remove(&gone.slot);
+                .remove(&gone);
         }
     }
     /// The slots of all its parts, in the order they were registered.
     pub fn slots(&self, key: K) -> impl Iterator<Item = (usize, Slot)> + '_ {
         self.known
-            .iter()
-            .filter(move |k| k.key == key)
-            .map(|k| (k.which, k.slot))
+            .range((key, 0)..=(key, usize::MAX))
+            .map(|(&(_, which), &slot)| (which, slot))
     }
     /// Wrap a registered mover for the ground step.
     pub fn guest<'a>(&self, key: K, mover: &'a mut (dyn Mover + Send)) -> Met<'a> {
@@ -101,16 +99,11 @@ impl<K: Copy + Eq> Bumps<K> {
     fn show(
         &mut self,
         world: &mut Domain,
-        (key, which): (K, usize),
+        known: Option<Slot>,
         body: Body,
         pieces: Pieces,
     ) -> Slot {
         let ports = world.ports();
-        let known = self
-            .known
-            .iter()
-            .find(|k| k.key == key && k.which == which)
-            .map(|k| k.slot);
         let slot = known.unwrap_or_else(|| {
             self.attach(world);
             let slot = world.graph_mut().edit(&ports.bodies).enter(vec![body]);
@@ -118,7 +111,6 @@ impl<K: Copy + Eq> Bumps<K> {
                 .lock()
                 .expect("no holder of the lock panicked")
                 .insert(slot, Push::default());
-            self.known.push(Known { key, which, slot });
             slot
         });
         // One that lies still changes nothing, and wakes nobody.

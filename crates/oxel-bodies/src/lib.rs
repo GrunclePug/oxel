@@ -28,6 +28,7 @@
 //! origin of its own.
 mod bubble;
 pub mod bumps;
+mod collision;
 mod dig;
 mod floor;
 mod friction;

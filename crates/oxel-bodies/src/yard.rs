@@ -840,19 +840,17 @@ impl Yard {
                 ))
             })
             .collect();
-        for (i, &(a, size, far)) in all.iter().enumerate() {
-            for &(b, other, reach) in &all[i + 1..] {
-                if norm(a.relative_to(b)) < far + reach + GAP {
-                    let name = self.bubble([a, b]);
-                    let home = self
-                        .bubbles
-                        .get_mut(&name)
-                        .expect("the bubble was just found or made");
-                    home.expect(a, size);
-                    home.expect(b, other);
-                }
-            }
-        }
+        crate::collision::nearby(&all, GAP, |i, j| {
+            let (a, size, _) = all[i];
+            let (b, other, _) = all[j];
+            let name = self.bubble([a, b]);
+            let home = self
+                .bubbles
+                .get_mut(&name)
+                .expect("the bubble was just found or made");
+            home.expect(a, size);
+            home.expect(b, other);
+        });
         let idle: Vec<u32> = self
             .bubbles
             .iter()

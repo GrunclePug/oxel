@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 /// neighbouring bays that reach into each other take alternate lanes (`LANES`), so each
 /// bay meets itself, vehicles, ground and other bodies without pinching the next bay.
 pub(crate) const OURS: engine::Group = engine::Group::GROUP_1;
-const THEIRS: engine::Group = engine::Group::GROUP_2;
+pub(crate) const THEIRS: engine::Group = engine::Group::GROUP_2;
 const FLOOR: engine::Group = engine::Group::GROUP_3;
 pub(crate) const LANES: [engine::Group; 3] = [
     engine::Group::GROUP_4,
@@ -58,6 +58,7 @@ pub(crate) struct Guest {
     pub pieces: Pieces,
     /// No part of it is farther from there, m.
     pub size: f64,
+    pub wheeled: bool,
     /// The stand-in in each bubble that the body is close to.
     here: BTreeMap<u32, Stand>,
     /// What the contacts give it in this tick, N s and N m s, as
@@ -69,6 +70,9 @@ pub(crate) struct Guest {
     lasts: Six,
     /// What is on its way to its owner and not in its speed yet, N s and N m s.
     due: Six,
+    /// The delayed part of a vehicle impact was measured at the old origin.
+    tail: Option<(Location, Vec3)>,
+    shift: Vec3,
     /// How it would have gone on from the start of the last tick with nothing but
     /// what its owner had told, m/s and rad/s.
     went: Option<Six>,
@@ -92,10 +96,15 @@ impl Guest {
         Some(Self {
             pieces: pieces.clone(),
             size,
+            wheeled: pieces
+                .iter()
+                .any(|p| p.meets.bodies && p.gives == oxel_systems::pieces::Gives::TYRE),
             here: BTreeMap::new(),
             gets: [[0.; 6]; 2],
             lasts: [0.; 6],
             due: [0.; 6],
+            tail: None,
+            shift: [0.; 3],
             went: None,
             stands: false,
         })
@@ -105,6 +114,7 @@ impl Guest {
     pub fn after(self, old: &Self) -> Self {
         Self {
             lasts: old.lasts,
+            tail: old.tail,
             ..self
         }
     }
@@ -137,10 +147,29 @@ impl Guest {
             std::array::from_fn(|k| self.lasts[k] + (bore[k] / dt - self.lasts[k]) * share);
         self.went = goes;
         self.due = due;
+        // Transfer the remaining impulse to the new origin before the
+        // stand-in and the owner take it. Both still act at the same
+        // world point even after a glancing blow or a change of origin.
+        self.shift = self
+            .tail
+            .take()
+            .zip(state)
+            .filter(|((at, _), now)| at.chart == now.at.chart)
+            .map_or([0.; 3], |((at, tail), now)| {
+                cross(at.relative_to(now.at), tail)
+            });
+        for (turn, shift) in self.due[3..].iter_mut().zip(self.shift) {
+            *turn += shift;
+        }
     }
     /// What its owner is to get, N s and N m s: on average over the tick, and all.
     pub fn gets(&self) -> [Six; 2] {
-        self.gets
+        self.gets.map(|mut push| {
+            for (turn, shift) in push[3..].iter_mut().zip(self.shift) {
+                *turn += shift;
+            }
+            push
+        })
     }
     /// Put it where it is now into a bubble, or take it out when there is none for
     /// it. False if it is not there or sleeps. Whoever `holds` something stays awake.
@@ -193,6 +222,14 @@ impl Guest {
                         ALL_OURS | THEIRS,
                         engine::InteractionTestMode::And,
                     ));
+                // Only a pair of body panels has the vehicle impact law.
+                // Leave the default material pair for tyres and loose props.
+                let collider = if self.wheeled && piece.gives == oxel_systems::pieces::Gives::SHEET
+                {
+                    collider.active_hooks(engine::ActiveHooks::MODIFY_SOLVER_CONTACTS)
+                } else {
+                    collider
+                };
                 world.insert_collider(collider, Some(handle));
             }
             world.bodies[handle].recompute_mass_properties_from_colliders(&world.colliders);
@@ -264,6 +301,11 @@ impl Guest {
         for (gets, more) in self.gets.iter_mut().zip([mean, all]) {
             (0..6).for_each(|k| gets[k] += more[k] + dt * self.lasts[k]);
         }
+    }
+    pub fn strike(&mut self, at: Location, [mean, all]: [Six; 2]) {
+        self.gets = [mean, all];
+        let tail = std::array::from_fn(|i| all[i] - mean[i]);
+        self.tail = (tail != [0.; 3]).then_some((at, tail));
     }
     pub fn forget(&mut self, bubble: u32) {
         self.here.remove(&bubble);

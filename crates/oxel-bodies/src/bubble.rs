@@ -361,6 +361,7 @@ impl Bubble {
     ) {
         let dt = out.over.dt();
         let mut visits = Vec::new();
+        let mut cars = crate::collision::Cars::default();
         for (slot, guest) in guests.iter_mut() {
             let far = out
                 .motion
@@ -380,6 +381,12 @@ impl Bubble {
                 let handle = guest.stand(name).expect("it entered this bubble");
                 self.before.enter(handle, slot);
                 visits.push((slot, handle, grips_here));
+            }
+            if guest.wheeled
+                && let Some(handle) = guest.stand(name)
+                && let Some(body) = state
+            {
+                cars.enter(handle, slot, body.at);
             }
         }
         for (holder, held) in grips.iter_mut() {
@@ -645,7 +652,10 @@ impl Bubble {
                 air: out.air,
                 time: out.over.from,
             };
+            cars.before(&self.world, self.origin);
             self.world.step_with_events(&hooks, &());
+            // The solver kicks before drifting through this part.
+            cars.collect(&self.world, (parts - step as f64) / parts);
             if let Some(hits) = &mut out.impacts {
                 self.before
                     .report(&self.world, self.origin, entries, guests, hits);
@@ -760,7 +770,11 @@ impl Bubble {
                 }
             }
         }
-        for (slot, _, touched) in visits {
+        cars.deliver(guests);
+        for (slot, handle, touched) in visits {
+            if cars.struck(handle) {
+                continue;
+            }
             if !touched {
                 continue;
             }

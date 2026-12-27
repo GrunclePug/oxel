@@ -1,0 +1,5 @@
+[
+  {"tick":0,"relocate":[-12.7,0,-22.4],"craft":"sixwheeler","watch":{"from":[-3.8,-19.4],"height":2.2},"brake":true},
+  {"tick":120,"brake":false,"throttle":-0.7},
+  {"tick":225,"throttle":0,"brake":true}
+]

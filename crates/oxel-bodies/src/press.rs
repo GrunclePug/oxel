@@ -404,13 +404,23 @@ impl Holds<'_> {
         context: &mut engine::ContactModificationContext,
         bodies: [engine::RigidBodyHandle; 2],
     ) {
-        // Guests have no slot in Entries. Leave their friction and all restitution alone.
+        // Guests have no slot in Entries. Only their sheet panels opt in.
         let [a, b] = [context.collider1, context.collider2].map(|c| {
             context.colliders[c]
                 .active_hooks()
                 .contains(engine::ActiveHooks::MODIFY_SOLVER_CONTACTS)
         });
-        if !(self.law.enabled && a && b) {
+        if !a || !b {
+            return;
+        }
+        let guests = [context.collider1, context.collider2]
+            .map(|c| context.colliders[c].collision_groups().memberships == crate::guest::THEIRS);
+        if guests == [true, true]
+            && let Some(m) = context.rigid_mut()
+        {
+            *m.restitution = self.law.panels;
+        }
+        if !self.law.enabled || guests.contains(&true) {
             return;
         }
         let [Some(a), Some(b)] =
