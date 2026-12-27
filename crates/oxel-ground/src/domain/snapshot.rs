@@ -6,7 +6,7 @@ use oxel_systems::state;
 use std::io;
 
 const KIND: [u8; 4] = *b"OXGD";
-const VERSION: u16 = 1;
+const VERSION: u16 = 2;
 const SEPARATE: &[&str] = &["ground", "pickup", "faces", "orders"];
 
 fields!(
@@ -23,7 +23,10 @@ impl Domain {
         let graph = self.tick.graph.save_except(SEPARATE).map_err(invalid)?;
         // The Domain's load-bearing rest state lives in the atlas. Only a
         // free-standing server rig uses the separate vehicle parking aid.
-        let vehicle = self.pickup.then(|| rig::state::encode(&self.truck, &rig::rigid::Parking::default())).transpose()?;
+        let vehicle = self
+            .pickup
+            .then(|| rig::state::encode(&self.truck, &rig::rigid::Parking::default()))
+            .transpose()?;
         let mut out = postcard::to_extend(
             &(
                 self.bed.map.site.corners(),
@@ -45,6 +48,7 @@ impl Domain {
         .map_err(invalid)?;
         out = self.bed.write_fields(out)?;
         out = self.bed.map.write_fields(out)?;
+        out = self.bed.map.write_sleeping(out)?;
         out = postcard::to_extend(&**self.tick.graph.look(&self.tick.dynamics), out)
             .map_err(invalid)?;
         state::envelope(KIND, VERSION, &out)
@@ -61,9 +65,15 @@ impl Domain {
     }
 
     /// Resume a trusted checkpoint from the same generator and system set.
-    /// The version and digest are checked before anything is decoded.
+    /// The version and checksum are checked before anything is decoded.
     pub fn restore(&mut self, bytes: &[u8]) -> io::Result<()> {
         self.can_snapshot()?;
+        #[cfg(feature = "store")]
+        if self.store_enabled() {
+            return Err(io::Error::other(
+                "close the ground store before replacing the world",
+            ));
+        }
         let mut input = state::payload(KIND, VERSION, bytes)?;
         let site = &self.bed.map.site;
         let (walls, fine, pickup): (Option<[Location; 2]>, bool, bool) = take(&mut input)?;
@@ -84,6 +94,7 @@ impl Domain {
         let mut bed = Coupling::new(Atlas::new(site.clone()), Location::ZERO);
         bed.read_fields(&mut input)?;
         bed.map.read_fields(&mut input)?;
+        bed.map.read_sleeping(&mut input)?;
         bed.map.reindex()?;
         bed.map.parked.resume(&truck);
         bed.map.imprints.guest = !pickup;

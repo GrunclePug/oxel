@@ -635,7 +635,7 @@ impl Weathering {
         let (raw, rise) = map.site.lying(c);
         let lie = Lie::new(&raw, rise);
         let mut s = raw;
-        if let Some(a) = map.dormant.get(&key)
+        if let Some(a) = map.archived(key)
             && a.holds(i)
         {
             s = a.point(raw, i);

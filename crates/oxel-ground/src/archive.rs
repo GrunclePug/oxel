@@ -609,6 +609,7 @@ fn read(bytes: &[u8], at: usize, k: usize, width: usize) -> u32 {
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Archive {
+    pub(crate) exact: Option<Box<Exact>>,
     /// Lanes with steps, and which of them go below the generated ground.
     /// Labels follow after the stocks.
     coded: u64,
@@ -634,7 +635,42 @@ pub(crate) struct Archive {
     bytes: Box<[u8]>,
 }
 
+/// A store-backed patch keeps every bit until its columns have reached disk.
+/// A sleeping patch in the ordinary in-memory archive uses the rounded form.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Exact {
+    pub data: crate::shared::Shared<Vec<GroundCell>>,
+    pub rubble: crate::atlas::rubble::Rubble,
+    pub difference: Inventory,
+}
+
 impl Archive {
+    pub(crate) fn exact(t: &mut Patch) -> Arc<Self> {
+        t.adapt(0);
+        let mut difference = Inventory::from_cells(&t.data, CELL * CELL);
+        difference.offset_bed(&t.baseline, -1.);
+        Arc::new(Self {
+            exact: Some(Box::new(Exact {
+                data: t.data.clone(),
+                rubble: t.rubble.clone(),
+                difference,
+            })),
+            coded: 0,
+            signed: 0,
+            films: 0,
+            spots: 0,
+            books: 0,
+            has_snow: t
+                .data
+                .iter()
+                .any(|c| c.env.snow_swe > 0. || c.env.snow_liquid > 0.),
+            stamp: t.stamp,
+            cells: CellMask::ALL,
+            snow: Snowpack::default(),
+            sky: t.sky.as_ref().and_then(|s| s.keep()).map(Box::new),
+            bytes: Default::default(),
+        })
+    }
     /// Puts a tile away at the time `now` in s and leaves in it what will come
     /// back. `next` is the revision of ground that had to be rounded for it.
     /// Nothing remains of a tile that is as generated.
@@ -727,6 +763,7 @@ impl Archive {
     fn rounded(base: &[GroundCell], real: &[GroundCell], cells: CellMask, now: f64) -> Self {
         let snow = Snowpack::of(base, real, cells, now);
         let mut a = Self {
+            exact: None,
             coded: 0,
             signed: 0,
             films: 0,
@@ -826,6 +863,9 @@ impl Archive {
     }
 
     pub fn difference(&self) -> Inventory {
+        if let Some(e) = &self.exact {
+            return e.difference;
+        }
         let mut inv = Inventory::default();
         let mut from = self.bytes[self.bytes.len() - 8 * self.books.count_ones() as usize..]
             .as_chunks::<8>()
@@ -841,6 +881,10 @@ impl Archive {
     /// Lays what is stored of cell `i` over the generated one.
     #[inline]
     fn lay(&self, c: &mut GroundCell, i: usize) {
+        if let Some(e) = &self.exact {
+            *c = e.data[i];
+            return;
+        }
         if !self.cells.contains(i) {
             return;
         }
@@ -963,11 +1007,16 @@ impl Archive {
     /// The way back into a patch of generated ground.
     pub fn restore(self: Arc<Self>, t: &mut Patch) {
         debug_assert_eq!(t.level, 0);
-        self.apply(&mut t.data);
+        if let Some(e) = &self.exact {
+            t.data = e.data.clone();
+            t.rubble = e.rubble.clone();
+        } else {
+            self.apply(&mut t.data);
+        }
         t.wet = t.data.iter().any(|c| c.env.water.depth > 0.);
         t.since(self.stamp);
         t.altered = true;
-        t.saved = Some(self);
+        t.saved = self.exact.is_none().then_some(self);
     }
     /// How many cells it stores.
     #[cfg(test)]

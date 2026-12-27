@@ -404,7 +404,7 @@ impl Atlas {
     }
     /// The finer cells of a place as the cells around it and the record of
     /// its shape have them.
-    fn make_leaf(&self, key: Key) -> Patch {
+    pub(super) fn make_leaf(&self, key: Key) -> Patch {
         let (first, across) = (self.split.first(key), self.split.across());
         let above = (0..across * across)
             .map(|k| self.full(add(first, (k % across) as i128, (k / across) as i128)))
@@ -425,12 +425,18 @@ impl Atlas {
     }
     /// As [`Self::make_leaf`], for someone who only looks.
     pub fn unfold(&self, key: Key) -> Vec<GroundCell> {
+        self.unfold_with(key, self.reliefs.get(&key).map(|r| &**r))
+    }
+    #[cfg(feature = "store")]
+    pub(super) fn shape_of(&self, t: &Patch) -> Option<Relief> {
+        Relief::of(&t.data, &self.unfold_with(t.key, None))
+    }
+    fn unfold_with(&self, key: Key, shape: Option<&Relief>) -> Vec<GroundCell> {
         let split = self.split;
         let (first, side) = (split.first(key), split.across() + 2);
         let around: Vec<_> = (0..side * side)
             .map(|k| self.full(add(first, (k % side) as i128 - 1, (k / side) as i128 - 1)))
             .collect();
-        let shape = self.reliefs.get(&key).map(|r| &**r);
         let mut data = vec![GroundCell::default(); N];
         let mut fold = Fold::default();
         for k in 0..split.count() {

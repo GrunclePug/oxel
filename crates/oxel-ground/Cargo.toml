@@ -8,9 +8,17 @@ license.workspace = true
 publish.workspace = true
 repository.workspace = true
 
+[features]
+store = ["dep:oxel-chunks"]
+
+[[test]]
+name = "ground_store"
+required-features = ["store"]
+
 [dependencies]
 serde.workspace = true
 postcard.workspace = true
+oxel-chunks = { workspace = true, features = ["disk"], optional = true }
 bytemuck.workspace = true
 glam = { version = "0.33.12", features = ["bytemuck"] }
 oxel-burn.workspace = true
@@ -24,6 +32,7 @@ oxel-vehicle.workspace = true
 rayon.workspace = true
 
 [dev-dependencies]
+tempfile.workspace = true
 oxel-divide.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]

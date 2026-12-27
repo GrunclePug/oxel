@@ -22,7 +22,7 @@ drift ground systems vehicle
 drive audio capture ground ground-render input machine-sound window
 engine-bake
 experimental
-ground burn coat hydro sea sky soil systems
+ground burn chunks coat hydro sea sky soil systems
 ground-render camera coat experimental ground hydro path
 hydro soil systems
 input

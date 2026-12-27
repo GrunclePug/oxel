@@ -5,9 +5,9 @@ use std::io;
 
 fields!(
     Atlas,
+    exact_retirement,
     parked,
     climate,
-    dormant,
     patches,
     serial,
     geometry,
@@ -30,13 +30,19 @@ fields!(
     split,
     leaves,
     weave,
-    reliefs,
     weather,
     damp,
     under_sky
 );
 
 impl Atlas {
+    pub(crate) fn write_sleeping(&self, out: Vec<u8>) -> io::Result<Vec<u8>> {
+        postcard::to_extend(&self.sleeping()?, out).map_err(invalid)
+    }
+    pub(crate) fn read_sleeping(&mut self, input: &mut &[u8]) -> io::Result<()> {
+        (self.dormant, self.reliefs) = crate::checkpoint::take(input)?;
+        Ok(())
+    }
     pub(crate) fn reindex(&mut self) -> io::Result<()> {
         if self.split.0 > leaf::Split::FINEST {
             return Err(invalid("ground refinement"));

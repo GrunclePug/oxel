@@ -641,11 +641,11 @@ impl<'a> Look<'a> {
         let (map, weather) = (self.map, self.weather?);
         let tile = found.or_else(|| map.ids.get(&key).map(|&i| &map.patches[i]));
         let stored = if tile.is_none() {
-            map.dormant.get(&key)
+            map.archived(key)
         } else {
             None
         };
-        Some(weather.known(tile, stored.map(|a| &**a)))
+        Some(weather.known(tile, stored.as_deref()))
     }
 }
 

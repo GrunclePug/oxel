@@ -1,0 +1,319 @@
+//! Stable identifiers in declaration order. New columns go at the end.
+//! Each changed scalar is stored once, in the band that first samples it.
+//! A sample is a Morton prefix index and eight little-endian bits-preserving
+//! bytes. An absent sample gets the value at the site's signed generator key.
+use super::*;
+use oxel_chunks::{Band, Layout, Merge, Quantity};
+use std::sync::OnceLock;
+
+type Bands = BTreeMap<Band, Vec<u8>>;
+const N: usize = SIDE * SIDE;
+const META: Band = Band {
+    quantity: 0,
+    step: 1,
+};
+const STEPS: [u32; 5] = [16, 8, 4, 2, 1];
+
+macro_rules! quantities {
+    ($c:ident, $r:ident, $i:ident, $($name:ident = $field:expr),+ $(,)?) => {
+        #[repr(u16)]
+        #[derive(Clone,Copy)]
+        pub enum GroundQuantity {
+            DisplacementPresent = 1, DisplacementLevel,
+            SlopeAndRest, BrokenDepthAndLoose, $($name,)+
+        }
+
+        fn values($c:&GroundCell, $r:&Rubble, $i:usize) -> [u64; COUNT] {
+            let stand = $r.2[$i];
+            [
+                u64::from($c.env.displacement_level_m.is_some()),
+                $c.env.displacement_level_m.unwrap_or_default().to_bits(),
+                pair(stand.steep, stand.rest), pair(stand.deep, stand.loose),
+                $($field.to_bits(),)+
+            ]
+        }
+
+        fn restore($c:&mut GroundCell, $r:&mut Rubble, $i:usize, words:[u64; COUNT]) -> io::Result<()> {
+            let [present, level, slope, depth, rest @ ..] = words;
+            let mut lanes = rest.into_iter();
+            $c.env.displacement_level_m = match present {
+                0 if level == 0 => None, 1 => Some(f64::from_bits(level)),
+                _ => return Err(invalid("ground displacement")),
+            };
+            let s = &mut $r.2[$i];
+            (s.steep,s.rest) = unpair(slope);
+            (s.deep,s.loose) = unpair(depth);
+            $($field = f64::from_bits(lanes.next().expect("declared quantity"));)+
+            Ok(())
+        }
+    };
+}
+
+fn pair(a: f32, b: f32) -> u64 {
+    u64::from(a.to_bits()) | (u64::from(b.to_bits()) << 32)
+}
+fn unpair(word: u64) -> (f32, f32) {
+    (
+        f32::from_bits(word as u32),
+        f32::from_bits((word >> 32) as u32),
+    )
+}
+
+quantities! { c,r,i,
+    Rock = c.substrate[0], Joints = c.substrate[1],
+    Bed = c.layer.bed,
+    Gravel = c.layer.soil[0], Sand = c.layer.soil[1],
+    Dirt = c.layer.soil[2], Mud = c.layer.soil[3],
+    SoilX = c.layer.velocity[0], SoilZ = c.layer.velocity[1],
+    TravelX = c.layer.travel[0], TravelY = c.layer.travel[1], TravelZ = c.layer.travel[2],
+    Moisture = c.layer.moisture, Compaction = c.layer.compaction, Passes = c.layer.passes,
+    Rut = c.layer.rut, Confinement = c.layer.confinement,
+    WaterBed = c.env.water.bed, Water = c.env.water.depth,
+    WaterX = c.env.water.vx, WaterZ = c.env.water.vz,
+    Air = c.env.water.cargo[0], VisibleSand = c.env.water.cargo[1],
+    VisibleSilt = c.env.water.cargo[2], VisibleClay = c.env.water.cargo[3],
+    GravelSand = c.env.water.cargo[4], GravelSilt = c.env.water.cargo[5], GravelClay = c.env.water.cargo[6],
+    SandSand = c.env.water.cargo[7], SandSilt = c.env.water.cargo[8], SandClay = c.env.water.cargo[9],
+    DirtSand = c.env.water.cargo[10], DirtSilt = c.env.water.cargo[11], DirtClay = c.env.water.cargo[12],
+    MudSand = c.env.water.cargo[13], MudSilt = c.env.water.cargo[14], MudClay = c.env.water.cargo[15],
+    Displacement = c.env.displacement, PreviousDisplacement = c.env.previous_displacement,
+    PoreGravel = c.env.soil[0], PoreSand = c.env.soil[1], PoreDirt = c.env.soil[2], PoreMud = c.env.soil[3],
+    PoreWater = c.env.pore_water, Soak = c.env.soak, Front = c.env.front, Damp = c.env.damp,
+    SnowDepth = c.env.snow_depth, Ice = c.env.snow_swe, Liquid = c.env.snow_liquid,
+    Temperature = c.env.snow_temp_c, SnowX = c.env.snow_velocity[0], SnowZ = c.env.snow_velocity[1],
+    Pressed = c.env.snow_pressed_m, Bond = c.env.snow_bond, Rested = c.env.snow_rested_s,
+    Grain = c.env.snow_grain_m, Stress = c.env.stress_pa, PoreCompaction = c.env.compaction,
+    Roughness = c.env.bare_rough, Asphalt = c.asphalt,
+    Turf0 = c.turf[0], Turf1 = c.turf[1], Turf2 = c.turf[2], Turf3 = c.turf[3],
+    Crowns = c.crowns, DriftX = c.snow_drift[0], DriftZ = c.snow_drift[1],
+    Loose = r.0[i], BrokenBase = r.1[i],
+}
+const COUNT: usize = GroundQuantity::BrokenBase as usize;
+
+pub(super) fn schema() -> Vec<Quantity> {
+    (0..=COUNT as u16)
+        .map(|id| Quantity {
+            id,
+            merge: Merge::Replace,
+        })
+        .collect()
+}
+
+fn cells() -> &'static [(usize, u32); N] {
+    static ORDER: OnceLock<[(usize, u32); N]> = OnceLock::new();
+    ORDER.get_or_init(|| {
+        let layout = Layout::new([16, 16, 1], 16, 1).expect("ground layout");
+        let mut result = [(0, 0); N];
+        for i in 0..N {
+            let index = layout
+                .index([(i % SIDE) as u32, (i / SIDE) as u32, 0])
+                .expect("in tile");
+            let step = STEPS
+                .into_iter()
+                .find(|&s| layout.band_range(s).expect("band").contains(&index))
+                .expect("covered");
+            result[index] = (i, step);
+        }
+        result
+    })
+}
+
+pub(super) fn encode(site: &Site, key: Key, saved: &Tile) -> io::Result<Bands> {
+    let exact = saved
+        .archive
+        .exact
+        .as_ref()
+        .ok_or_else(|| invalid("expected exact ground"))?;
+    let base = site.tile(key);
+    let rubble = Rubble::new(N);
+    let mut bands = Bands::new();
+    for (index, &(i, step)) in cells().iter().enumerate() {
+        let old = values(&base[i], &rubble, i);
+        for (q, word) in values(&exact.data[i], &exact.rubble, i)
+            .into_iter()
+            .enumerate()
+        {
+            if word == old[q] {
+                continue;
+            }
+            let bytes = bands
+                .entry(Band {
+                    quantity: q as u16 + 1,
+                    step,
+                })
+                .or_default();
+            bytes.push(index as u8);
+            bytes.extend(word.to_le_bytes());
+        }
+    }
+    let meta = postcard::to_allocvec(&(
+        saved.archive.stamp,
+        &saved.archive.sky,
+        exact.difference,
+        &saved.reliefs,
+        &saved.fine,
+    ))
+    .map_err(invalid)?;
+    bands.insert(META, meta);
+    Ok(bands)
+}
+
+pub(super) fn decode(site: &Site, key: Key, mut bands: Bands) -> io::Result<Tile> {
+    let meta = bands
+        .remove(&META)
+        .ok_or_else(|| invalid("ground tile header missing"))?;
+    let mut input = &meta[..];
+    let (stamp, sky, amounts, reliefs): (_, _, crate::Inventory, leaf::Reliefs) =
+        crate::checkpoint::take(&mut input)?;
+    let fine: Option<Arc<FineBox>> = crate::checkpoint::take(&mut input)?;
+    if fine.is_some() != site.is_fine() {
+        return Err(invalid("different ground refinement"));
+    }
+    if !input.is_empty() {
+        return Err(invalid("trailing ground tile header"));
+    }
+    let mut t = Patch::new(key, site, 0);
+    if let Some(f) = &fine {
+        t.baseline = f.baseline;
+    }
+    let mut rows: Vec<_> = t
+        .data
+        .iter()
+        .enumerate()
+        .map(|(i, c)| values(c, &t.rubble, i))
+        .collect();
+    for (band, bytes) in bands {
+        if !(1..=COUNT as u16).contains(&band.quantity)
+            || bytes.is_empty()
+            || !bytes.len().is_multiple_of(9)
+        {
+            return Err(invalid("invalid ground band"));
+        }
+        let mut previous = None;
+        for chunk in bytes.as_chunks::<9>().0 {
+            let index = chunk[0];
+            let (i, step) = cells()[usize::from(index)];
+            if step != band.step || previous.is_some_and(|p| index <= p) {
+                return Err(invalid("ground sample in wrong order or band"));
+            }
+            previous = Some(index);
+            rows[i][band.quantity as usize - 1] =
+                u64::from_le_bytes(chunk[1..].try_into().expect("eight bytes"));
+        }
+    }
+    for (i, row) in rows.into_iter().enumerate() {
+        restore(&mut t.data[i], &mut t.rubble, i, row)?;
+    }
+    t.stamp = stamp;
+    let mut archive = Archive::exact(&mut t);
+    Arc::get_mut(&mut archive).expect("new archive").sky = sky;
+    if archive.difference() != amounts {
+        return Err(invalid(
+            "ground tile amounts disagree with regenerated site",
+        ));
+    }
+    Ok(Tile {
+        archive,
+        reliefs,
+        fine,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn signed_tile_preserves_all_columns_and_amounts() -> io::Result<()> {
+        let site = Site::new(Arc::new(|_: [f64; 2]| crate::Column::default()));
+        let key = [-502, 1 << 80];
+        let mut t = Patch::new(key, &site, 0);
+        for i in 0..N {
+            let mut row = std::array::from_fn(|q| ((COUNT * i + q + 1) as f64 / 65536.).to_bits());
+            row[0] = u64::from(i % 2 == 1);
+            row[1] = if i % 2 == 1 { (-0.0_f64).to_bits() } else { 0 };
+            row[2] = pair(-1.0, 2.0);
+            row[3] = pair(3.0, -0.0);
+            restore(&mut t.data[i], &mut t.rubble, i, row)?;
+        }
+        let saved = Tile {
+            archive: Archive::exact(&mut t),
+            reliefs: Default::default(),
+            fine: None,
+        };
+        let bands = encode(&site, key, &saved)?;
+        for step in STEPS {
+            let band = Band {
+                step,
+                quantity: GroundQuantity::Ice as u16,
+            };
+            assert_eq!(
+                bands[&band].len() / 9,
+                cells().iter().filter(|(_, s)| *s == step).count()
+            );
+        }
+        let back = decode(&site, key, bands.clone())?;
+        let e = back.archive.exact.as_ref().unwrap();
+        assert_eq!(
+            postcard::to_allocvec(&(&t.data, &t.rubble)).unwrap(),
+            postcard::to_allocvec(&(&e.data, &e.rubble)).unwrap()
+        );
+        assert_eq!(back.archive.difference(), saved.archive.difference());
+        assert_eq!(encode(&site, key, &back)?, bands);
+        let mut corrupt = bands;
+        let band = Band {
+            step: 1,
+            quantity: GroundQuantity::Ice as u16,
+        };
+        let wrong = corrupt.remove(&band).unwrap();
+        assert!(decode(&site, key, corrupt.clone()).is_err());
+        corrupt.insert(band, [wrong.as_slice(), wrong.as_slice()].concat());
+        assert!(decode(&site, key, corrupt).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn returning_a_quantity_to_the_site_removes_its_old_bands() -> io::Result<()> {
+        let site = Site::new(Arc::new(|_: [f64; 2]| crate::Column::default()));
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("world");
+        let mut store = Store::open(site.clone(), &path, 37, 42, 1)?;
+        let key = [-1, -2];
+        let mut t = Patch::new(key, &site, 0);
+        let initial = t.data[0];
+        let mut last = initial;
+        for i in 1..=32 {
+            last.layer.rut = i as f64 / 1000.;
+            last.env.water.depth = if i == 32 {
+                initial.env.water.depth
+            } else {
+                0.5
+            };
+            t.data[0] = last;
+            store.save(
+                key,
+                Tile {
+                    archive: Archive::exact(&mut t),
+                    reliefs: Default::default(),
+                    fine: None,
+                },
+            );
+            assert_eq!(store.read(key)?.unwrap().archive.point(initial, 0), last);
+        }
+        store.flush()?;
+        drop(store);
+        assert!(Store::open(site.clone(), &path, 37, 43, 1).is_err());
+        let store = Store::open(site, &path, 37, 42, 1)?;
+        let db = &store.writer.db;
+        let head = db.head()?;
+        assert_eq!(head.version, 32);
+        let water = Band {
+            step: 16,
+            quantity: GroundQuantity::Water as u16,
+        };
+        assert!(db.read(head.root, address(key), water)?.is_none());
+        assert!(db.read(head.parent, address(key), water)?.is_some());
+        assert_eq!(store.read(key)?.unwrap().archive.point(initial, 0), last);
+        Ok(())
+    }
+}

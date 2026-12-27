@@ -104,6 +104,7 @@ impl Cover {
 enum Source<'a> {
     Patch(&'a Patch),
     Dormant(&'a Archive),
+    Stored,
     Terrain,
 }
 
@@ -119,7 +120,7 @@ impl Source<'_> {
     }
     #[inline(never)]
     fn generated(self, a: Look, c: Key) -> Cover {
-        if a.weather.is_some() {
+        if a.weather.is_some() || matches!(self, Self::Stored) {
             return Cover::of(&a.full(c));
         }
         let mut raw = a.map.site.initial(c);
@@ -135,6 +136,8 @@ impl<'a> Look<'a> {
         let map = self.map;
         if let Some(&i) = map.ids.get(&k) {
             Source::Patch(&map.patches[i])
+        } else if map.stored(k) {
+            Source::Stored
         } else if map.dormant.is_empty() {
             Source::Terrain
         } else {

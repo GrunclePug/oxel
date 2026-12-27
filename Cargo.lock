@@ -2822,6 +2822,7 @@ dependencies = [
  "bytemuck",
  "glam 0.33.12",
  "oxel-burn",
+ "oxel-chunks",
  "oxel-coat",
  "oxel-divide",
  "oxel-hydro",
@@ -2834,6 +2835,7 @@ dependencies = [
  "rayon",
  "rustix 1.1.6",
  "serde",
+ "tempfile",
 ]
 
 [[package]]

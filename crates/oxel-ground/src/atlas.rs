@@ -17,6 +17,8 @@ pub(crate) mod leaf;
 mod places;
 pub(crate) mod rubble;
 mod snapshot;
+#[cfg_attr(not(feature = "store"), path = "atlas/memory.rs")]
+pub(crate) mod store;
 pub(crate) mod weathering;
 pub(crate) use keys::KeyMap;
 use places::Places;
@@ -929,12 +931,17 @@ impl Plan {
     }
 }
 pub struct Atlas {
+    store: Option<store::Store>,
+    /// Portable checkpoints keep the same rule after losing their file handle.
+    exact_retirement: bool,
     pub(crate) parked: crate::parked::Parked,
     climate: climate::Clock,
     pub(crate) dormant: Places<Arc<Archive>>,
     pub stamps: Mutex<Shared<StampIndex>>,
     /// Tiles put away since the last look at `stamps`, with their revisions.
     retired: Mutex<KeyMap<u64>>,
+    /// A renderer that missed more changes than fit must refresh its grid.
+    pub(crate) reset_before: u64,
     /// The cells of tiles as they were given to the archive.
     #[cfg(test)]
     pub given: KeyMap<Vec<GroundCell>>,
@@ -991,11 +998,14 @@ impl Atlas {
     pub fn new(site: Site) -> Self {
         Self {
             site,
+            store: None,
+            exact_retirement: false,
             parked: Default::default(),
             climate: Default::default(),
             dormant: Default::default(),
             stamps: Default::default(),
             retired: Default::default(),
+            reset_before: 0,
             #[cfg(test)]
             given: Default::default(),
             patches: Vec::new(),
@@ -1045,8 +1055,7 @@ impl Atlas {
             Some(&k) => self.patches[k].fine(local(c)),
             None => {
                 let virgin = self.site.initial(c);
-                self.dormant
-                    .get(&key)
+                self.archived(key)
                     .map_or(virgin, |a| a.point(virgin, local(c)))
             }
         };
@@ -1083,11 +1092,12 @@ impl Atlas {
             }
             return i;
         }
+        let cold = self.wake_tile(id);
         let mut t = Patch::load(
             id,
             &self.site,
             lev,
-            self.dormant.remove(&id),
+            cold,
             self.climate.resume(id),
             self.weather.as_ref(),
             true,
@@ -1119,9 +1129,9 @@ impl Atlas {
             }
         }
         let cold: Vec<_> = self
-            .dormant
-            .iter()
-            .filter_map(|(k, a)| a.has_snow.then_some(k))
+            .sleeping_keys()
+            .into_iter()
+            .filter(|&k| self.archived(k).is_some_and(|a| a.has_snow))
             .collect();
         for k in cold {
             let i = self.ensure(k, 0);
@@ -1386,6 +1396,13 @@ impl Atlas {
         self.retire_leaves(|tile| plan.known[tile] == Some((0, true)));
         // Only the hot working set participates in the next pressure, flow
         // and vehicle passes. Remap ids after swaps before attaching face arrays.
+        if self.store.is_some() {
+            let old = self.retired.get_mut().expect("retired tiles");
+            if old.len() >= MAX_CHANGES {
+                old.clear();
+                self.reset_before = self.serial;
+            }
+        }
         let mut retired = Vec::new();
         let mut i = 0;
         while i < self.patches.len() {
@@ -1426,13 +1443,20 @@ impl Atlas {
         // have drawn this moment, so what changes belongs to the next one.
         let (next, now) = (self.serial + 1, self.now);
         #[cfg(test)]
-        self.given.extend(retired.iter_mut().map(|(t, _)| {
-            // Waves go on in the finer cells, see `ground::refill`.
-            t.adapt(0);
-            (t.key, (0..SIDE * SIDE).map(|i| t.fine(i)).collect())
-        }));
+        if self.store.is_none() {
+            self.given.extend(retired.iter_mut().map(|(t, _)| {
+                // Waves go on in the finer cells, see `ground::refill`.
+                t.adapt(0);
+                (t.key, (0..SIDE * SIDE).map(|i| t.fine(i)).collect())
+            }));
+        }
+        let exact = self.exact_retirement;
         crate::workers::each(&mut retired, 2, |_, (t, archive)| {
-            *archive = Archive::encode(t, site, next, now)
+            *archive = if exact {
+                Some(Archive::exact(t))
+            } else {
+                Archive::encode(t, site, next, now)
+            }
         });
         for (t, a) in retired {
             let last = self
@@ -1446,7 +1470,7 @@ impl Atlas {
                 if t.active && a.has_snow {
                     self.climate.retire(&t);
                 }
-                self.dormant.insert(t.key, a);
+                self.sleep_tile(t.key, a);
             } else if let (Some(w), Some(s)) = (&mut self.weather, &t.sky) {
                 w.lost += s.gave;
             }
@@ -1485,7 +1509,7 @@ impl Atlas {
             } else {
                 climate::Interval::default()
             };
-            fresh.push((key, l, active, self.dormant.remove(&key), age, None));
+            fresh.push((key, l, active, self.wake_tile(key), age, None));
         }
         let serial = self.serial;
         crate::workers::each(&mut self.patches, 16, |i, t| {
@@ -1496,6 +1520,7 @@ impl Atlas {
                 }
             }
         });
+        let site = &self.site;
         let weather = self.weather.as_ref();
         crate::workers::each(&mut fresh, 2, |_, (key, l, active, cold, age, t)| {
             *t = Some(Patch::load(
@@ -1956,6 +1981,8 @@ impl Atlas {
 /// without asking all the others.
 #[derive(Clone, Default)]
 pub(crate) struct StampIndex {
+    pub(crate) reset_before: u64,
+    stored: bool,
     last: u64,
     all: Pyramid,
     /// Without what only moved water.
@@ -1967,6 +1994,7 @@ struct Pyramid {
     levels: [Places<u64>; 18],
     cells: Places<Shared<[u64; SIDE * SIDE]>>,
 }
+const MAX_CHANGES: usize = 1024;
 impl StampIndex {
     /// A tile that changed long ago.
     #[cfg(test)]
@@ -1981,6 +2009,15 @@ impl StampIndex {
         self.last
     }
     pub fn refresh(&mut self, map: &Atlas) {
+        if map.store.is_some()
+            && (self.all.levels[0].len() >= MAX_CHANGES || self.last < map.reset_before)
+        {
+            *self = Self {
+                reset_before: map.serial,
+                ..Self::default()
+            };
+        }
+        self.stored = map.store.is_some();
         if let Some(w) = &map.weather {
             self.land = w.paint;
         }
@@ -2011,7 +2048,7 @@ impl StampIndex {
     }
     /// Whether no tile has ever changed so many metres around.
     pub fn untouched(&self, p: Location, r: f64) -> bool {
-        !tells_all() && self.all.touched(p, r) == 0
+        !self.stored && !tells_all() && self.all.touched(p, r) == 0
     }
     /// Take from another one what concerns land without tiles.
     pub fn follow(&mut self, other: &Self) {

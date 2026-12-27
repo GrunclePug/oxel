@@ -130,8 +130,29 @@ impl WorldStore {
         generator: u32,
         schema: &[Quantity],
     ) -> io::Result<Self> {
-        Self::start(path.as_ref(), world, seed, generator, schema, false)
+        Self::start(path.as_ref(), world, seed, generator, schema, false, None)
     }
+
+    /// Use a fixed page-cache budget even when a world grows on every tick.
+    pub fn open_bounded(
+        path: impl AsRef<Path>,
+        world: u64,
+        seed: u64,
+        generator: u32,
+        schema: &[Quantity],
+        cache_bytes: usize,
+    ) -> io::Result<Self> {
+        Self::start(
+            path.as_ref(),
+            world,
+            seed,
+            generator,
+            schema,
+            false,
+            Some(cache_bytes),
+        )
+    }
+
     pub fn open_checked(
         path: impl AsRef<Path>,
         world: u64,
@@ -139,7 +160,7 @@ impl WorldStore {
         generator: u32,
         schema: &[Quantity],
     ) -> io::Result<Self> {
-        Self::start(path.as_ref(), world, seed, generator, schema, true)
+        Self::start(path.as_ref(), world, seed, generator, schema, true, None)
     }
     fn start(
         path: &Path,
@@ -148,17 +169,22 @@ impl WorldStore {
         generator: u32,
         schema: &[Quantity],
         check: bool,
+        cache_bytes: Option<usize>,
     ) -> io::Result<Self> {
         Self::connect(world, seed, generator, schema, check, || {
+            let mut builder = Database::builder();
+            if let Some(bytes) = cache_bytes {
+                builder.set_cache_size(bytes);
+            }
             if check || path.try_exists()? {
-                let db = Database::builder()
+                let db = builder
                     .set_check_integrity_on_open(check)
                     .open(path)
                     .map_err(io::Error::other)?;
                 Ok((db, false))
             } else {
                 let file = File::create_new(path)?;
-                let db = Database::builder()
+                let db = builder
                     .create_with_backend(redb::backends::FileBackend::new(file))
                     .map_err(io::Error::other)?;
                 Ok((db, true))
@@ -274,6 +300,23 @@ impl WorldStore {
     }
     pub fn read(&self, root: Digest, address: Address, band: Band) -> io::Result<Option<Vec<u8>>> {
         self.with_band(root, address, band, <[u8]>::to_vec)
+    }
+    /// Read the complete set of quantities at one address in a single transaction.
+    /// An untouched address has no bands and is supplied by the generator.
+    pub fn read_cube(&self, root: Digest, address: Address) -> io::Result<BTreeMap<Band, Vec<u8>>> {
+        let tx = self.db.begin_read().map_err(io::Error::other)?;
+        let table = tx.open_table(OBJECTS).map_err(io::Error::other)?;
+        let bands = tree::bands(|id| load(&table, id), &self.root(&table, root)?, address)?;
+        bands
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(band, id)| {
+                let Object::Values(bytes) = load(&table, id)? else {
+                    return Err(invalid("expected band values"));
+                };
+                Ok((band, bytes))
+            })
+            .collect()
     }
     /// Borrow the verified payload straight from the read transaction.
     /// A renderer may fill its upload allocation here with no staging Vec.

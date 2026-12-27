@@ -151,3 +151,46 @@ fn restoring_the_air_law_does_not_wake_a_sleeping_system() {
     }
     equal(&a, &b, 1);
 }
+
+#[cfg(feature = "store")]
+#[test]
+fn a_portable_world_keeps_exact_retirement_after_leaving_its_store() -> std::io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let make = || {
+        Domain::new_empty(|_: [f64; 2]| Column {
+            soil: [0., 0.4, 0., 0.],
+            steepest: 0.,
+            ..Default::default()
+        })
+    };
+    let mut a = make();
+    a.open_store(dir.path().join("world"), 1, 2, 3)?;
+    a.brush(
+        Location::ZERO,
+        Brush {
+            tool: Tool::Excavate,
+            radius: 0.42,
+            strength: 1.113,
+            ..Default::default()
+        },
+        1. / 60.,
+    );
+    let mut b = make();
+    b.restore(&a.checkpoint()?)?;
+    for _ in 0..60 {
+        for w in [&mut a, &mut b] {
+            w.step_empty(1. / 15., Location::new(-200., 0., 100.));
+        }
+        if a.active_pitch(Location::ZERO).is_none() {
+            break;
+        }
+    }
+    assert!(a.active_pitch(Location::ZERO).is_none());
+    a.flush_store()?;
+    equal(&a, &b, 60);
+    for w in [&mut a, &mut b] {
+        w.step_empty(1. / 60., Location::ZERO);
+    }
+    equal(&a, &b, 61);
+    Ok(())
+}

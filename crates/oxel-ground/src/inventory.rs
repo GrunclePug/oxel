@@ -77,7 +77,10 @@ impl Domain {
             inv.offset_bed(&a, 1.);
             inv.sky_m3 -= t.sky.as_ref().map_or(0., |s| s.gave);
         }
-        for t in self.bed.map.dormant.values() {
+        for key in self.bed.map.sleeping_keys() {
+            let Some(t) = self.bed.map.archived(key) else {
+                continue;
+            };
             inv.offset_bed(&t.difference(), 1.);
             inv.sky_m3 -= t.sky.as_ref().map_or(0., |s| s.gave);
         }

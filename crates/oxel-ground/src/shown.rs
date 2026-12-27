@@ -40,7 +40,10 @@ impl Domain {
             index.clone()
         };
         out.draw();
-        if out.owner != self.id || out.cache.serial() > map.serial {
+        if out.owner != self.id
+            || out.cache.serial() > map.serial
+            || out.cache.serial() < index.reset_before
+        {
             out.invalidate();
             out.owner = self.id;
         }

@@ -41,17 +41,60 @@ pickup and give each guest a distinct range of four with `Vehicle::first`.
 Workers search for wheel support and prepare prints together. Vehicles apply
 loads, displace water and throw material in guest order.
 
+## Saving a world
+
+Use `Domain::checkpoint()` between ticks to move a simulation to another process.
+Create the same site, walls, pickup build and graph systems there, then call
+`restore(&bytes)`. The versioned record contains the full solver cells and
+residuals, clocks, fluxes, weather forcing, reference pickup, contact history,
+particles, imprints and sleeping terrain. Restore checks the shared state envelope and checksum before
+decoding. Only load records from a trusted producer with the same build.
+Save each external driver's state yourself. A live sky, retained sky stations
+or a sea boundary owned by a closure currently prevents a checkpoint.
+Release graph read guards before saving.
+
+For persistent terrain, enable the `store` feature and call
+`open_store(path, world, seed, generator)` before the first tick. Increment the generator revision whenever the authored site
+changes. The lab selects a separate file per map, starting place and seed
+under `oxel-lab/worlds/<map>/<site>/<seed>.redb` in the configuration directory.
+In F2, open **ground** and enable **world kept in the store**. It starts off.
+Experiments keep their own measured initial conditions.
+An edit already made in the running world wins over that tile on disk.
+
+- Each retiring tile enters a bounded writer queue. A returning player sees
+  the latest pending version even while an older commit is being written.
+  A cold revisit can read synchronously. A full queue makes retirement wait.
+  The queue holds 16 jobs, the read cache holds eight tiles and the database
+  page cache has a 4 MiB budget. The lookup filter occupies 512 KiB.
+  If the disk fails, writes stop and pending edits stay in memory. This
+  exceptional path can grow until the game handles the error.
+- `flush_store()` also saves the tiles still under the player and waits for
+  durable publication. Use it at a save point to handle I/O errors. Drop
+  makes the same attempt on orderly exit. A crash can lose uncommitted edits.
+- `close_store()` brings the sleeping terrain into memory. It keeps the file.
+  A checkpoint includes every sleeping tile and resumes without the original
+  file, retaining exact retirement. Close any attached store before restore.
+
+Each tile has flat address `[tile_x, tile_z, 0]` at level 0. Each
+`GroundQuantity` uses replace semantics. Samples at steps 16, 8, 4, 2 and 1
+follow the nested order of `oxel_chunks::Layout`. Each changed value carries
+its one-byte index and eight little-endian bytes. Missing samples come from
+the generator. The tile header in quantity 0 holds its revision, weather,
+fine relief and balance. Loading recomputes that balance from the reconstructed
+cells. This checks tile amounts, including sediment, independently of the
+checkpoint checksum.
+
 ## Dependencies and data
 
-Depends on `oxel-soil` (soil/snow laws), `oxel-hydro` (shallow water, seepage, sediment, heat, spray drag), `oxel-vehicle` (pickup and what tyres need of a ground), `oxel-systems` (system graph, clock and `Ground`/`Contact` contract), `oxel-sky` (wind and weather), `oxel-sea` (waves and foam), `oxel-burn` (gas jets), `glam`, and `rayon`; tests and examples use `oxel-divide`. No external data files are bundled in this crate; empirical constants cite their published sources in comments.
+Depends on optional `oxel-chunks` (world commits and tile layout), `postcard` and `serde` (checkpoint records), `oxel-soil` (soil/snow laws), `oxel-hydro` (shallow water, seepage, sediment, heat, spray drag), `oxel-vehicle` (pickup and what tyres need of a ground), `oxel-systems` (system graph, clock and `Ground`/`Contact` contract), `oxel-sky` (wind and weather), `oxel-sea` (waves and foam), `oxel-burn` (gas jets), `glam`, and `rayon`; tests and examples use `oxel-divide`. No external data files are bundled in this crate; empirical constants cite their published sources in comments.
 
 ## Tests and examples
 
+- `cargo test --profile play -p oxel-ground --features store --test ground_store -- --ignored --test-threads=1 --nocapture` runs the same route with both archives. For process memory comparisons run each test separately. A pickup makes four ruts first. A vehicle-free simulation centre then travels 5 km each way at 300 m/s, cutting a mark every 10 m on the way out. The timings cover the moving simulation ticks. They exclude the brush, turnaround, restart and rendering. The disk run checks every mark again after reopening.
 - `cargo test -p oxel-ground` (unit and integration tests; `#[ignore]` marks slow or profiling runs)
 - `cargo run --release -p oxel-ground --example tour -- divide` (also `drive_bench`, `throw_bench`, `imprint_map`, `sky_drive`)
 
 ## Known limits
 
-- World state and the system graph cannot be serialized yet.
 - Ground laws use fixed 9.81 m/s^2 gravity; wind is clamped to 50 m/s and 0.01 mm-0.5 m roughness; mesh addressing clamps beyond `|cell| <= 2^120`.
 - Saturated mud under wheels stays on 0.14 m cells rather than 70 mm leaves; imprints are display-only and never feed back into forces.
