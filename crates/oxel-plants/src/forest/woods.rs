@@ -311,6 +311,161 @@ struct Hit {
     /// How much of the turn it had behind it when it was settled last, s.
     since: f64,
 }
+/// Impulses collected while stepping colliding trees during a tick.
+#[derive(Default)]
+struct HitOut {
+    pushed: BTreeMap<Slot, f64>,
+    slept_gives: BTreeMap<Slot, Vec<(f64, [DVec3; 2])>>,
+}
+/// One disjoint contact island stepped on its own thread and at its own substep.
+struct HitIsland {
+    hits: Vec<Hit>,
+    bodies: BTreeMap<Slot, (Moving, Location)>,
+    visitor_indices: Vec<usize>,
+    visitors: Vec<Visitor>,
+    parts: usize,
+    meet_enabled: bool,
+    touched_pairs: Vec<(Slot, Slot)>,
+    pushed: BTreeMap<Slot, f64>,
+    other_gives: BTreeMap<Slot, Vec<(f64, [DVec3; 2])>>,
+    stopped_part: Option<usize>,
+}
+impl HitIsland {
+    fn step(&mut self, dt: f64) {
+        let active_slots: BTreeSet<Slot> = self.bodies.keys().copied().collect();
+        let step_dt = dt / self.parts as f64;
+        let mut guests: Vec<Guest> = vec![];
+        let mut gives: Vec<(Slot, f64, [DVec3; 2])> = vec![];
+        for part in 1..=self.parts {
+            self.touched_pairs.clear();
+            for Hit {
+                slot, around, near, ..
+            } in &self.hits
+            {
+                let (body, origin) = self.bodies.get_mut(slot).expect("island slot");
+                let origin = *origin;
+                guests.clear();
+                for &i in near {
+                    let v = &mut self.visitors[i];
+                    let shift = DVec3::from_array(v.origin.relative_to(origin));
+                    let shapes = std::mem::take(&mut v.guest.shapes);
+                    guests.push(Guest {
+                        at: v.guest.at + shift,
+                        shapes,
+                        name: match v.of {
+                            Some((other, _)) if other < *slot && active_slots.contains(&other) => {
+                                v.guest.name | Guest::LIMBS
+                            }
+                            _ => v.guest.name,
+                        },
+                        ..v.guest.clone()
+                    });
+                }
+                body.once(step_dt, around, &mut guests, &mut []);
+                if self.meet_enabled {
+                    let owner = |i: usize| self.visitors[near[i]].of.map(|of| of.0);
+                    for other in body.touched(&guests).filter_map(owner) {
+                        self.touched_pairs.push((*slot, other));
+                    }
+                }
+                gives.clear();
+                for (&i, guest) in near.iter().zip(guests.drain(..)) {
+                    let v = &mut self.visitors[i];
+                    let shift = DVec3::from_array(v.origin.relative_to(origin));
+                    v.guest = Guest {
+                        at: guest.at - shift,
+                        name: v.guest.name,
+                        ..guest
+                    };
+                    if let Some((other, mid)) = v.of {
+                        let got = std::mem::take(&mut v.guest.got);
+                        gives.push((other, mid, got));
+                    }
+                }
+                for (other, mid, got) in gives.drain(..) {
+                    *self.pushed.entry(other).or_default() += got[0].length();
+                    if let Some((mate, _)) = self.bodies.get_mut(&other) {
+                        mate.give(mid, got);
+                    } else if got[0].length_squared() > 0. || got[1].length_squared() > 0. {
+                        self.other_gives.entry(other).or_default().push((mid, got));
+                    }
+                }
+            }
+            for v in &mut self.visitors {
+                if let Some((slot, mid)) = v.of {
+                    if let Some((body, origin)) = self.bodies.get(&slot)
+                        && let Some(link) = body
+                            .links
+                            .iter()
+                            .find(|l| (l.from..=l.from + l.long).contains(&mid))
+                    {
+                        let [at, speed] = body.point(mid);
+                        let shift = DVec3::from_array(origin.relative_to(v.origin));
+                        v.guest.at = at + shift;
+                        v.guest.turn = link.turn;
+                        v.guest.speed = speed;
+                        v.guest.spin = link.spin;
+                    }
+                    continue;
+                }
+                for (held, got) in v.held.iter_mut().zip(v.guest.got) {
+                    *held += step_dt * got;
+                }
+                v.guest.drift(step_dt);
+            }
+            if self.bodies.values().any(|(b, _)| b.gives()) {
+                self.stopped_part = Some(part);
+                return;
+            }
+        }
+    }
+}
+/// Partition colliding hits into disjoint connected components by shared visitors and tree contacts.
+fn split_hit_islands(hits: Vec<Hit>, visitors: &[Visitor]) -> Vec<Vec<Hit>> {
+    let n = hits.len();
+    if n <= 1 {
+        return if n == 0 { vec![] } else { vec![hits] };
+    }
+    let mut parent: Vec<usize> = (0..n).collect();
+    let find = |parent: &mut [usize], mut x: usize| {
+        while parent[x] != x {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
+        }
+        x
+    };
+    let unite = |parent: &mut [usize], a: usize, b: usize| {
+        let (ra, rb) = (find(parent, a), find(parent, b));
+        if ra != rb {
+            parent[rb] = ra;
+        }
+    };
+    let mut slot_to_hit: BTreeMap<Slot, usize> = BTreeMap::new();
+    for (i, h) in hits.iter().enumerate() {
+        slot_to_hit.insert(h.slot, i);
+    }
+    let mut vis_to_hit: BTreeMap<usize, usize> = BTreeMap::new();
+    for (i, h) in hits.iter().enumerate() {
+        for &vi in &h.near {
+            if let Some(&prev) = vis_to_hit.get(&vi) {
+                unite(&mut parent, prev, i);
+            } else {
+                vis_to_hit.insert(vi, i);
+            }
+            if let Some((other_slot, _)) = visitors[vi].of
+                && let Some(&j) = slot_to_hit.get(&other_slot)
+            {
+                unite(&mut parent, i, j);
+            }
+        }
+    }
+    let mut groups: BTreeMap<usize, Vec<Hit>> = BTreeMap::new();
+    for (i, h) in hits.into_iter().enumerate() {
+        let root = find(&mut parent, i);
+        groups.entry(root).or_default().push(h);
+    }
+    groups.into_values().collect()
+}
 /// A body for the time of a tick, in metres from `origin`.
 struct Visitor {
     slot: Slot,
@@ -1074,7 +1229,6 @@ impl Woods {
                 let mid = l.from + 0.5 * l.long;
                 let radius = 0.5 * piece.body.tree.diameter(mid);
                 let bar = Piece::bar(0.5 * l.long, radius, law.crushes, law.springs, law.grip);
-                let limbs = l.limbs.longest();
                 let ease = l.mass.recip();
                 let turns =
                     f64::from(12) / (l.mass * (l.long * l.long + f64::from(6) * radius * radius));
@@ -1093,7 +1247,7 @@ impl Woods {
                             std::array::from_fn(|j| if i == j { own } else { 0. })
                         }),
                         shapes: vec![bar],
-                        size: 0.5 * l.long + radius + limbs,
+                        size: 0.5 * l.long + radius,
                         got: [DVec3::ZERO; 2],
                     },
                     held: [DVec3::ZERO; 2],
@@ -1356,6 +1510,13 @@ impl Woods {
         let mut went: Vec<(Slot, Vec<Slot>)> = vec![];
         let mut lone: Vec<Slot> = vec![];
         let mut begin: Vec<(Slot, Moving, Around, f64)> = vec![];
+        let visitor_meta: Vec<_> = visitors
+            .iter()
+            .map(|v| {
+                let reach = v.guest.size + v.guest.speed.length() * dt + 0.1;
+                (v.of, v.origin, v.guest.at, reach)
+            })
+            .collect();
         for slot in awake {
             let ropes = self
                 .ropes
@@ -1368,15 +1529,19 @@ impl Woods {
             });
             let mut near: BTreeSet<usize> = ends.collect();
             let piece = self.pieces.get(slot).expect("it is up");
+            let (piece_mid, piece_half) = piece.middle();
             let other =
                 |of: (Slot, f64)| self.pieces.get(of.0).is_some_and(|p| p.name != piece.name);
             near.extend((0..visitors.len()).filter(|&i| {
-                let v = &visitors[i];
-                if !v.of.is_none_or(other) {
+                let (of, origin, at, reach) = visitor_meta[i];
+                if !of.is_none_or(other) {
                     return false;
                 }
-                let from = DVec3::from_array(v.origin.relative_to(piece.origin)) + v.guest.at;
-                let reach = v.guest.size + v.guest.speed.length() * dt + 0.1;
+                let from = DVec3::from_array(origin.relative_to(piece.origin)) + at;
+                let bound = piece_half + reach;
+                if (from - piece_mid).length_squared() > bound * bound {
+                    return false;
+                }
                 piece.body.nears(from, reach)
             }));
             // One that nothing holds or hits begins a step as long as it bears, of one
@@ -1447,21 +1612,186 @@ impl Woods {
                 None => piece.owes = gone,
             }
         }
-        // Bodies and all that they touch go on together.
-        let holds = |h: &Hit| {
-            let body = &self.pieces.get(h.slot).expect("it is up").body;
-            body.holds(h.hard).min(BENDS)
-        };
-        let finest = hit.iter().map(holds).fold(dt, f64::min);
-        // How hard others push each tree, N s, and impulses waiting for sleepers that wake.
-        let mut pushed: BTreeMap<Slot, f64> = BTreeMap::new();
-        let mut slept_gives: BTreeMap<Slot, Vec<(f64, [DVec3; 2])>> = BTreeMap::new();
-        let parts = (dt / finest - 1e-6).ceil();
-        for part in 1..=parts as usize {
+        // Split colliding trees into disjoint contact islands so independent groups step in
+        // parallel and at their own finest substep.
+        let mut hit_out = HitOut::default();
+        let mut done_hits: Vec<Hit> = Vec::with_capacity(hit.len());
+        let islands = split_hit_islands(hit, visitors);
+        let mut parallel: Vec<HitIsland> = vec![];
+        let mut serial: Vec<Vec<Hit>> = vec![];
+        for group in islands {
+            let has_ropes = group.iter().any(|h| !h.ropes.is_empty());
+            if has_ropes {
+                serial.push(group);
+                continue;
+            }
+            let mut local_visitors_idx: Vec<usize> = vec![];
+            let mut visitor_map: BTreeMap<usize, usize> = BTreeMap::new();
+            for h in &group {
+                for &idx in &h.near {
+                    visitor_map.entry(idx).or_insert_with(|| {
+                        let k = local_visitors_idx.len();
+                        local_visitors_idx.push(idx);
+                        k
+                    });
+                }
+            }
+            let mut local_visitors: Vec<Visitor> = Vec::with_capacity(local_visitors_idx.len());
+            for &idx in &local_visitors_idx {
+                local_visitors.push(std::mem::replace(
+                    &mut visitors[idx],
+                    Visitor {
+                        slot: Slot::default(),
+                        origin: Location::ZERO,
+                        guest: Guest {
+                            name: 0,
+                            at: DVec3::ZERO,
+                            turn: DQuat::IDENTITY,
+                            speed: DVec3::ZERO,
+                            spin: DVec3::ZERO,
+                            mobility: [[0.; 6]; 6],
+                            shapes: vec![],
+                            size: 0.,
+                            got: [DVec3::ZERO; 2],
+                        },
+                        held: [DVec3::ZERO; 2],
+                        of: None,
+                    },
+                ));
+            }
+            let mut bodies: BTreeMap<Slot, (Moving, Location)> = BTreeMap::new();
+            let mut finest = dt;
+            for h in &group {
+                let piece = self.pieces.get(h.slot).expect("it is up");
+                finest = finest.min(piece.body.holds(h.hard).min(BENDS));
+                bodies.insert(h.slot, (piece.body.clone(), piece.origin));
+            }
+            let local_hits: Vec<Hit> = group
+                .into_iter()
+                .map(|mut h| {
+                    for idx in &mut h.near {
+                        *idx = visitor_map[idx];
+                    }
+                    h
+                })
+                .collect();
+            let parts = (dt / finest - 1e-6).ceil().max(1.) as usize;
+            parallel.push(HitIsland {
+                hits: local_hits,
+                bodies,
+                visitor_indices: local_visitors_idx,
+                visitors: local_visitors,
+                parts,
+                meet_enabled: self.meet.enabled,
+                touched_pairs: vec![],
+                pushed: BTreeMap::new(),
+                other_gives: BTreeMap::new(),
+                stopped_part: None,
+            });
+        }
+        parallel.par_iter_mut().for_each(|island| island.step(dt));
+        for mut island in parallel {
+            for (&orig_idx, v) in island.visitor_indices.iter().zip(island.visitors) {
+                visitors[orig_idx] = v;
+            }
+            for (slot, (body, _)) in island.bodies {
+                if let Some(piece) = self.pieces.get_mut(slot) {
+                    piece.body = body;
+                    if self.meet.enabled {
+                        piece.mates.clear();
+                    }
+                }
+            }
+            if self.meet.enabled {
+                for (a, b) in island.touched_pairs {
+                    for (one, mate) in [(a, b), (b, a)] {
+                        if let Some(piece) = self.pieces.get_mut(one)
+                            && !piece.mates.contains(&mate)
+                        {
+                            piece.mates.push(mate);
+                        }
+                    }
+                }
+            }
+            for (slot, imp) in island.pushed {
+                *hit_out.pushed.entry(slot).or_default() += imp;
+            }
+            for (slot, list) in island.other_gives {
+                if let Some(mate) = self.pieces.get_mut(slot) {
+                    if mate.asleep {
+                        hit_out.slept_gives.entry(slot).or_default().extend(list);
+                    } else {
+                        for (mid, got) in list {
+                            mate.body.give(mid, got);
+                        }
+                    }
+                }
+            }
+            // Remap hit.near back to global visitor indices.
+            for h in &mut island.hits {
+                for idx in &mut h.near {
+                    *idx = island.visitor_indices[*idx];
+                }
+            }
+            if let Some(part) = island.stopped_part {
+                let parts = island.parts;
+                self.tear(&mut island.hits, part as f64 * dt / parts as f64, out);
+                self.step_hits(
+                    &mut island.hits,
+                    visitors,
+                    dt,
+                    (part + 1)..=parts,
+                    &mut hit_out,
+                    out,
+                );
+            }
+            done_hits.extend(island.hits);
+        }
+        for mut group in serial {
+            let holds = |h: &Hit| {
+                let body = &self.pieces.get(h.slot).expect("it is up").body;
+                body.holds(h.hard).min(BENDS)
+            };
+            let finest = group.iter().map(holds).fold(dt, f64::min);
+            let parts = (dt / finest - 1e-6).ceil().max(1.) as usize;
+            self.step_hits(&mut group, visitors, dt, 1..=parts, &mut hit_out, out);
+            done_hits.extend(group);
+        }
+        if self.meet.enabled {
+            self.lean(&hit_out.pushed, &mut hit_out.slept_gives, dt);
+        }
+        for (slot, ropes) in went {
+            self.settle_after(slot, &ropes, dt, out);
+        }
+        // Nothing but a rounding is left where one broke at the very end.
+        for h in done_hits.into_iter().filter(|h| h.since < (1. - 1e-6) * dt) {
+            self.settle_after(h.slot, &h.ropes, dt - h.since, out);
+        }
+    }
+    fn step_hits(
+        &mut self,
+        hit: &mut Vec<Hit>,
+        visitors: &mut [Visitor],
+        dt: f64,
+        range: std::ops::RangeInclusive<usize>,
+        hit_out: &mut HitOut,
+        out: &mut Outside,
+    ) {
+        let parts = *range.end();
+        let mut used_visitors: Vec<usize> = vec![];
+        for h in hit.iter() {
+            for &idx in &h.near {
+                if !used_visitors.contains(&idx) {
+                    used_visitors.push(idx);
+                }
+            }
+        }
+        let step_dt = dt / parts as f64;
+        for part in range {
             let active_slots: BTreeSet<Slot> = hit.iter().map(|h| h.slot).collect();
             let mut touched_pairs: Vec<(Slot, Slot)> = vec![];
             if self.meet.enabled {
-                for h in &hit {
+                for h in hit.iter() {
                     if let Some(piece) = self.pieces.get_mut(h.slot) {
                         piece.mates.clear();
                     }
@@ -1473,11 +1803,10 @@ impl Woods {
                 near,
                 ropes,
                 ..
-            } in &hit
+            } in hit.iter()
             {
                 let mut cables = self.cables(*slot, ropes, near, visitors);
                 let piece = self.pieces.get_mut(*slot).expect("it is up");
-                // Bodies count from their own origin.
                 let shift = |v: &Visitor| DVec3::from_array(v.origin.relative_to(piece.origin));
                 let lend = |&i: &usize| {
                     let v = &mut visitors[i];
@@ -1485,8 +1814,6 @@ impl Woods {
                     Guest {
                         at: v.guest.at + shift(v),
                         shapes,
-                        // When both trees are stepping, the lower slot works out stem contact
-                        // for both; against a sleeper, this tree must solve stem contact itself.
                         name: match v.of {
                             Some((other, _)) if other < *slot && active_slots.contains(&other) => {
                                 v.guest.name | Guest::LIMBS
@@ -1497,9 +1824,7 @@ impl Woods {
                     }
                 };
                 let mut guests: Vec<Guest> = near.iter().map(lend).collect();
-                piece
-                    .body
-                    .once(dt / parts, around, &mut guests, &mut cables);
+                piece.body.once(step_dt, around, &mut guests, &mut cables);
                 if self.meet.enabled {
                     let owner = |i: usize| visitors[near[i]].of.map(|of| of.0);
                     for other in piece.body.touched(&guests).filter_map(owner) {
@@ -1520,11 +1845,15 @@ impl Woods {
                     }
                 }
                 for (other, mid, got) in gives {
-                    *pushed.entry(other).or_default() += got[0].length();
+                    *hit_out.pushed.entry(other).or_default() += got[0].length();
                     if let Some(mate) = self.pieces.get_mut(other) {
                         if mate.asleep {
                             if got[0].length_squared() > 0. || got[1].length_squared() > 0. {
-                                slept_gives.entry(other).or_default().push((mid, got));
+                                hit_out
+                                    .slept_gives
+                                    .entry(other)
+                                    .or_default()
+                                    .push((mid, got));
                             }
                         } else {
                             mate.body.give(mid, got);
@@ -1544,27 +1873,18 @@ impl Woods {
                     }
                 }
             }
-            for v in visitors.iter_mut() {
+            for &idx in &used_visitors {
+                let v = &mut visitors[idx];
                 if v.of.is_some() {
                     self.follow(v);
                     continue;
                 }
                 for (held, got) in v.held.iter_mut().zip(v.guest.got) {
-                    *held += dt / parts * got;
+                    *held += step_dt * got;
                 }
-                v.guest.drift(dt / parts);
+                v.guest.drift(step_dt);
             }
-            self.tear(&mut hit, part as f64 * dt / parts, out);
-        }
-        if self.meet.enabled {
-            self.lean(&pushed, &mut slept_gives, dt);
-        }
-        for (slot, ropes) in went {
-            self.settle_after(slot, &ropes, dt, out);
-        }
-        // Nothing but a rounding is left where one broke at the very end.
-        for h in hit.into_iter().filter(|h| h.since < (1. - 1e-6) * dt) {
-            self.settle_after(h.slot, &h.ropes, dt - h.since, out);
+            self.tear(hit, part as f64 * step_dt, out);
         }
     }
     /// Note how hard trees push each other. One that sleeps wakes under more than it slept
