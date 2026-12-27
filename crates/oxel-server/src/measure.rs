@@ -21,7 +21,7 @@ const PERIOD: Duration = Duration::from_millis(50);
 
 #[expect(
     clippy::disallowed_methods,
-    reason = "wall clock for the storage measurement only"
+    reason = "wall clock for headless performance measurements"
 )]
 pub fn clock() -> Instant {
     Instant::now()

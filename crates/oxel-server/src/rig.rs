@@ -7,7 +7,9 @@ use oxel_vehicle::{Controls, Road, Vehicle, rigid::Lent};
 
 pub const DT: f64 = 1. / 60.;
 
+#[derive(Clone)]
 pub struct Car {
+    pub calls: Option<crate::profile::Calls>,
     pub body: Vehicle,
     pub origin: Location,
     pub controls: Controls,
@@ -32,6 +34,7 @@ impl Car {
         body.translate([x, 0., z]);
         Self {
             body,
+            calls: None,
             origin: Location::ZERO,
             controls: Controls::default(),
         }
@@ -57,7 +60,17 @@ impl Guest for Car {
     fn drive(&mut self, road: &mut dyn Road, origin: Location, dt: f64) {
         self.body.translate(self.origin.relative_to(origin));
         self.origin = origin;
-        self.body.step(dt, self.controls, &mut Lent(road));
+        if let Some(calls) = &mut self.calls {
+            let mut meter = crate::profile::Meter {
+                road,
+                calls: Default::default(),
+                fitted: Default::default(),
+            };
+            self.body.step(dt, self.controls, &mut meter);
+            *calls = meter.calls.into_inner();
+        } else {
+            self.body.step(dt, self.controls, &mut Lent(road));
+        }
     }
 }
 
@@ -76,13 +89,16 @@ impl Patch {
         }
     }
     pub fn step(&mut self) {
+        self.step_for(DT);
+    }
+    pub fn step_for(&mut self, dt: f64) {
         let mut guests: Vec<_> = self
             .cars
             .iter_mut()
             .map(|c| c as &mut (dyn Guest + Send))
             .collect();
         self.world
-            .step_among(DT, Default::default(), Some(self.focus), &mut guests);
+            .step_among(dt, Default::default(), Some(self.focus), &mut guests);
     }
 }
 
@@ -95,9 +111,9 @@ pub struct Motion {
 }
 
 impl Motion {
-    pub fn snapshot(self, id: usize, time: u32, applied: u32) -> Snapshot {
+    pub fn snapshot(self, id: usize, time_us: u64, applied: u32) -> Snapshot {
         Snapshot {
-            time_us: u64::from(time) * 1000,
+            time_us,
             applied,
             mover: Mover {
                 id: id as u32,

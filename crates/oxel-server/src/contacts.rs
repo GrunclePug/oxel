@@ -349,7 +349,7 @@ fn run(case: Case, rtt: u32, out: &mut impl std::io::Write) -> Result<()> {
                         .ordered(now, [now.to_le_bytes(), mm.to_le_bytes()].as_flattened())?;
                 }
                 for id in [i, 1 - i] {
-                    let snap = truth[id].snapshot(id, now, inputs[id].seq);
+                    let snap = truth[id].snapshot(id, u64::from(now) * 1000, inputs[id].seq);
                     wire.down.send(now, &snap.encode())?;
                 }
             }

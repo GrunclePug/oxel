@@ -76,16 +76,22 @@ fn indices(s: Slice) -> impl Iterator<Item = usize> {
 
 impl Strip {
     pub fn sample(world: &Domain) -> Result<Self> {
-        Self::sample_at(world, 0)
+        Self::sample_with(0, |p| world.sample(p).height)
     }
 
+    /// Capacity runs need the physical floor only. A picture also asks for
+    /// normals, weather, imprints and relief at each one of these centres.
     pub fn sample_at(world: &Domain, offset: i128) -> Result<Self> {
+        Self::sample_with(offset, |p| world.physics_cell(p.cell).env.water.bed)
+    }
+
+    fn sample_with(offset: i128, height: impl Fn(Location) -> f64) -> Result<Self> {
         let mut next = Self::default();
         for (slot, cube) in next.0.iter_mut().enumerate() {
             for (cell, h) in cube.iter_mut().enumerate() {
                 let mut point = centre(slot, cell);
                 point.cell[0] += offset * SIDE as i128;
-                let mm = (world.sample(point).height * 1000.).round();
+                let mm = (height(point) * 1000.).round();
                 ensure!(
                     (-32768.0..=32767.0).contains(&mm),
                     "height outside strip format"
@@ -186,7 +192,7 @@ impl Strip {
         after: u64,
         now: u32,
     ) -> Result<Vec<(usize, Vec<u8>)>> {
-        self.changes_at(old, before, after, now, 0)
+        self.changes_at(old, before, after, u64::from(now) * 1000, 0)
     }
 
     pub fn changes_at(
@@ -194,7 +200,7 @@ impl Strip {
         old: &Self,
         before: u64,
         after: u64,
-        now: u32,
+        time_us: u64,
         offset: i128,
     ) -> Result<Vec<(usize, Vec<u8>)>> {
         let mut records = Vec::new();
@@ -231,7 +237,7 @@ impl Strip {
                     Address::flat(5, [x + offset, z, h])
                 },
                 version: after,
-                at: Time(0).after(f64::from(now) * 0.001),
+                at: Time(0).after(time_us as f64 / 1e6),
             };
             let brick = Brick {
                 id: BrickId {
@@ -411,6 +417,27 @@ mod tests {
         session.receive_updates(65)?;
         assert_eq!(session.viewers[1].frame, last);
         assert!(session.viewers[1].strip == final_strip);
+        Ok(())
+    }
+
+    #[test]
+    fn capacity_floor_keeps_both_sides_of_a_tile_edge() -> Result<()> {
+        let mut floor = Strip::default();
+        floor.0[0][255] = -41;
+        floor.0[1][240] = 39;
+        floor.0[2][15] = -28;
+        floor.0[3][0] = 21;
+        let world = Domain::new_empty(floor.clone());
+        assert!(Strip::sample_at(&world, 0)? == floor);
+        let changes = floor.changes_at(&Strip::default(), 0, 1, 83_333, 0)?;
+        assert_eq!(changes.len(), 4);
+        for (_, record) in changes {
+            assert_eq!(
+                Record::parse(&record).unwrap().header().at,
+                Time(0).after(0.083333)
+            );
+        }
+        assert!(Strip::sample_at(&world, 512)? == Strip::default());
         Ok(())
     }
 

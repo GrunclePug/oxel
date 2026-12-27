@@ -7,6 +7,7 @@ mod eight;
 mod host;
 mod join;
 mod measure;
+mod profile;
 mod rig;
 mod save;
 mod strip;
@@ -242,6 +243,12 @@ fn main() -> Result<()> {
     if let Some(mode) = args.next() {
         if mode == "--eight" {
             return eight::proof();
+        }
+        if mode == "--profile-eight" {
+            return eight::profile();
+        }
+        if mode == "--late" {
+            return eight::late();
         }
         if mode == "--contacts" {
             let path = args.next().context("missing output CSV")?;
