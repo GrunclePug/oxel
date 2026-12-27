@@ -576,6 +576,17 @@ impl Domain {
     pub fn sample(&self, p: Location) -> TerrainSample {
         self.bed.map.look(p)
     }
+    /// One base-resolution physics cell, including dormant or generated ground.
+    pub fn physics_cell(&self, cell: [i128; 2]) -> crate::GroundCell {
+        self.bed.map.full(cell)
+    }
+    /// Finest resident sheet under a contact, from its first cell centre.
+    /// Rows run along +X. Borrow it only between solver steps.
+    pub fn contact_patch(&self, p: Location) -> Option<(Location, f64, &[crate::GroundCell])> {
+        let map = &self.bed.map;
+        let t = map.sheet(map.spot(map.split.at(p))?.sheet);
+        Some((t.point(0), t.spacing(), &t.data))
+    }
     /// Width in metres of the finest cell at a place, whether it moves or not.
     pub fn pitch(&self, p: Location) -> f64 {
         let m = &self.bed.map;
