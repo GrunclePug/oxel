@@ -289,13 +289,17 @@ mod tests {
         };
         let p = Location::at_cell(-1602, 3202);
         let mut last = 0.;
-        for _ in 0..2 {
+        for round in 1..=2 {
             let mut d = make();
             d.open_store(&path, 77, 42, 1)?;
             d.bed.track(wheel(p.relative_to(d.bed.origin)));
             d.flush_store()?;
             let after = d.bed.map.full(p.cell).layer.passes;
-            assert!(after > last);
+            eprintln!("store round {round}, passes {last} -> {after}");
+            assert!(
+                after > last,
+                "store round {round}, passes {last} -> {after}"
+            );
             let mut resumed = make();
             resumed.restore(&d.checkpoint()?)?;
             assert_eq!(resumed.bed.map.full(p.cell).layer.passes, after);

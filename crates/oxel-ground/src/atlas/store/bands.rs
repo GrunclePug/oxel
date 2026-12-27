@@ -393,6 +393,26 @@ pub(super) fn refine(
                 }
                 changed = true;
                 let id = k + 1;
+                // A tyre may cross the preview before the detailed
+                // sheet arrives. Add its work to the history under that
+                // wheel, preserving differences within the quarter.
+                if [Q::Passes, Q::Rut, Q::Compaction, Q::Pressed, Q::TravelY]
+                    .iter()
+                    .any(|&v| v as usize == id)
+                {
+                    let detail = f64::from_bits(row[k]);
+                    let before = f64::from_bits(old[k]);
+                    let now = f64::from_bits(live[k]);
+                    row[k] = if id == Q::Compaction as usize {
+                        crate::ground::saturate(detail, before, now)
+                    } else if id == Q::TravelY as usize {
+                        detail + (now - before)
+                    } else {
+                        crate::ground::distribute(detail, before, now)
+                    }
+                    .to_bits();
+                    continue;
+                }
                 if (Q::Gravel as usize..=Q::Mud as usize).contains(&id)
                     || (Q::Air as usize..=Q::MudClay as usize).contains(&id)
                     || (Q::SnowDepth as usize..=Q::Liquid as usize).contains(&id)
@@ -438,6 +458,9 @@ pub(super) fn refine(
             restore(&mut data[i], &mut rubble, i, row)?;
             if !replaced.contains(i) && data[i] != exact.data[i] {
                 let e = &mut data[i].env;
+                if e.snow_swe == 0. {
+                    e.snow_pressed_m = 0.;
+                }
                 e.soak = e.soak.min(e.pore_water);
                 if e.soak == 0. {
                     e.front = 0.;
@@ -454,6 +477,36 @@ pub(super) fn refine(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_track_on_a_loading_tile_adds_to_history_but_a_thaw_clears_it() -> io::Result<()> {
+        let site = Site::new(Arc::new(|_: [f64; 2]| crate::Column {
+            snow_depth: 0.12,
+            snow_density: 260.,
+            steepest: 0.,
+            ..Default::default()
+        }));
+        let mut t = Patch::new([0, 0], &site, 0);
+        t.data[0].env.snow_pressed_m = 0.01;
+        for i in [2, 3] {
+            t.data[i].env.snow_pressed_m = 0.04;
+            t.data[i].layer.passes = 2.;
+        }
+        let exact = Archive::exact(&mut t);
+        let coarse = far::Far::reduce(&site.tile(t.key), &exact).land;
+        coarse.clone().restore(&mut t);
+        t.data[2].layer.passes += 0.5;
+        t.data[2].env.snow_pressed_m += 0.01;
+        t.data[3].env.snow_swe = 0.;
+        t.data[3].env.snow_depth = 0.;
+        t.data[3].env.snow_pressed_m = 0.;
+        refine(&mut t, &coarse, &exact, CellMask::default())?;
+        assert_eq!(t.data[2].layer.passes, 2.5);
+        assert!((t.data[2].env.snow_pressed_m - 0.05).abs() < 1e-12);
+        assert_eq!(t.data[3].env.snow_swe, 0.);
+        assert_eq!(t.data[3].env.snow_pressed_m, 0.);
+        Ok(())
+    }
 
     #[test]
     fn a_new_displacement_over_an_empty_cell_keeps_its_level() -> io::Result<()> {
