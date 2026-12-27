@@ -1308,6 +1308,12 @@ impl Simulation for Field {
             Moves::Itself(craft) => Some(craft.at()),
             Moves::World | Moves::Away => helmed.here(&self.world),
         };
+        let player = focus.or_else(|| self.world.has_pickup().then(|| self.world.pose().position));
+        let tied = self.woods.as_ref().and_then(|woods| woods.tied());
+        for (card, craft) in &mut self.crafts {
+            let on_line = tied.is_some() && self.bumps.slot(card) == tied;
+            craft.observe(player.as_slice(), on_line);
+        }
         self.things.gather(&mut self.world);
         let mut met = self.bumps.guests(&mut self.crafts);
         let mut guests: Vec<&mut (dyn Guest + Send)> = met.iter_mut().map(|m| m as _).collect();

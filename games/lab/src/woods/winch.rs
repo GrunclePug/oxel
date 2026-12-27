@@ -43,6 +43,7 @@ pub struct Line {
     pub state: String,
 }
 pub struct Winch {
+    pub(super) body: Slot,
     rope: Slot,
     name: Name,
     tree: Tree,
@@ -149,6 +150,7 @@ impl Winch {
         let rope = forest.tie(world, which, height, End::Body(body, hook));
         let foot = place(world, forest, name, which, 0.).unwrap_or(at);
         Some(Self {
+            body,
             rope,
             name,
             tree,

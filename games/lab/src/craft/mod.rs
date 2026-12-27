@@ -194,6 +194,8 @@ pub trait Craft: Send {
     /// Before every tick of `dt` seconds. Nobody holds the helm of a craft the
     /// player has left.
     fn steer(&mut self, helm: Option<&Helm>, dt: f64);
+    /// Player positions in the simulation, independent of the drawing camera.
+    fn observe(&mut self, _players: &[Location], _tied: bool) {}
     /// Before every tick too: what its hands do to the world.
     fn act(&mut self, _world: &mut Domain, _dt: f64) {}
     /// Who moves it, and with that how all that is solid in the world runs into it.

@@ -139,6 +139,9 @@ impl Craft for Launch {
         let lift = f64::from(helm.held.has(Key::Q)) - f64::from(helm.held.has(Key::Z));
         c.tilt = (c.tilt + lift * dt / 3.).clamp(0., 1.);
     }
+    fn observe(&mut self, players: &[Location], tied: bool) {
+        self.with.boat.observe(players, tied);
+    }
     fn moves(&mut self) -> Moves<'_> {
         Moves::Itself(self)
     }
@@ -194,6 +197,9 @@ impl Craft for Launch {
 impl Guest for Launch {
     fn at(&self) -> Location {
         self.with.at()
+    }
+    fn supports(&self, hold: &mut dyn FnMut(Location)) {
+        self.with.supports(hold);
     }
     fn meet(&mut self, ground: &mut dyn Ground, origin: Location, dt: f64) {
         self.with.meet(ground, origin, dt);
@@ -392,3 +398,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod fleet;

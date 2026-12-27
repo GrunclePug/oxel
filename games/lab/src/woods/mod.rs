@@ -214,6 +214,10 @@ impl Woods {
             self.grows = want;
         }
     }
+    /// The craft on the line, even while it is slack.
+    pub fn tied(&self) -> Option<Slot> {
+        self.winch.as_ref().map(|w| w.body)
+    }
     /// Tie a cable from one of these hooks of a body, or let go of the one that
     /// is tied.
     pub fn cable(
