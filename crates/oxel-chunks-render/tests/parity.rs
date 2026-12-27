@@ -128,6 +128,67 @@ fn shallow_column_tops_belong_to_the_cell_below_the_integer_level() {
 }
 
 #[test]
+fn a_ray_can_cross_the_limb_and_the_seam_of_two_faces() {
+    let view = orbit::Orbit::new(1000., 5, |face, i, j| {
+        (((u32::from(face) + i + j) % 3) as f32 * 4.).to_bits() | (j & 1)
+    });
+    let mut rays = vec![];
+    for i in 0..256 {
+        let u = i as f32 / 128. - 1.;
+        rays.push([1100., 0., 0., 0.01, -1., u * 3., 0.3, 3000.]);
+        rays.push([1200., 1190., 0., 0.01, -1., -0.8, u, 3000.]);
+    }
+    let gpu = oxel_chunks_render::orbit(&view, &rays, 0).unwrap();
+    let mut faces = std::collections::BTreeSet::new();
+    for (ray, result) in rays.into_iter().zip(gpu.results) {
+        let cpu = view.walk(ray);
+        assert_eq!(&cpu[..4], &result[..4], "{ray:?}");
+        assert!((f32::from_bits(cpu[4]) - f32::from_bits(result[4])).abs() < 0.05);
+        faces.insert(cpu[0]);
+    }
+    assert!(faces.is_superset(&[0, 1, 2].into_iter().collect()));
+}
+
+#[test]
+fn persistent_view_replaces_only_the_evicted_page() {
+    use oxel_chunks::{horizon::Horizon, surface::Pages};
+    let big = 1_i128 << 95;
+    let view = Horizon::new(
+        [big, -big],
+        1.,
+        8,
+        [0., 0., 10.],
+        0.125,
+        |_, _| [-1., 6.],
+        |_, _| true,
+    );
+    let rays = [
+        [1., 2., 10., 0.01, 0., 0., -1., 20.],
+        [190., 3., 10., 0.125, 0., 0., -1., 20.],
+    ];
+    let mut gpu = oxel_chunks_render::SurfaceBuffer::for_view(&view, 1).unwrap();
+    let mut pages = Pages::with_limit(1, view.tiles().len());
+    for (i, r) in rays.iter().enumerate() {
+        pages.begin();
+        let id = view.walk(&pages, *r)[6];
+        let tile = view.tiles()[(id - 1) as usize];
+        assert_eq!(tile.step == 1, i == 0);
+        let page = tile.generate(|[x, y]| {
+            assert!(x.abs_diff(big) < 256 && y.abs_diff(-big) < 256);
+            (3., false)
+        });
+        pages.install(id - 1, &page).unwrap();
+        assert_eq!(gpu.upload(&mut pages), 1028 + i * 4);
+        let run = gpu.first_hit(&rays, 0).unwrap();
+        for (r, g) in rays.iter().zip(run.results) {
+            assert_eq!(view.walk(&pages, *r), g);
+        }
+        assert_eq!(gpu.upload(&mut pages), 0);
+        assert_eq!(view.walk(&pages, *r)[0], id);
+    }
+}
+
+#[test]
 fn a_top_exactly_on_a_horizontal_exit_belongs_to_the_next_column() {
     for drop in [false, true] {
         let mut scene = RayScene::new(a(0, 0, 0), 1., 1);
@@ -160,4 +221,58 @@ fn a_top_exactly_on_a_horizontal_exit_belongs_to_the_next_column() {
             );
         }
     }
+}
+
+#[test]
+fn vertical_rays_cannot_fall_between_decimal_tile_edges() {
+    use oxel_chunks::{horizon::Horizon, surface::Pages};
+    let view = Horizon::new(
+        [0, 0],
+        0.1,
+        6,
+        [0., 0., 2.],
+        0.00001,
+        |_, _| [1., 4.],
+        |_, _| true,
+    );
+    let mut pages = Pages::with_limit(view.tiles().len(), view.tiles().len());
+    for id in 0..view.tiles().len() {
+        pages.install(id as u32, &[3_f32.to_bits(); 256]).unwrap();
+    }
+    let mut gpu = oxel_chunks_render::SurfaceBuffer::for_view(&view, view.tiles().len()).unwrap();
+    gpu.upload(&mut pages);
+    let rays = [[f32::from_bits(0xc04cccce), 0.5, 5., 0., 0., 0., -1., 10.]];
+    let run = gpu.first_hit(&rays, 0).unwrap();
+    for result in [view.walk(&pages, rays[0]), run.results[0]] {
+        assert_ne!(result[0], 0);
+        assert_eq!(result[1], 15);
+    }
+    let mut small = Pages::new(1);
+    small.install(0, &[3_f32.to_bits(); 256]).unwrap();
+    let tile = view.tiles()[16];
+    let [x, y] = tile.first.map(|i| (i as f32 + 0.5) * 0.1);
+    assert_eq!(view.walk(&small, [x, y, 5., 0., 0., 0., -1., 10.])[6], 17);
+}
+
+#[test]
+fn width_changes_the_angular_stride_before_a_seam() {
+    let g = orbit::Orbit::new(90., 3, |f, i, j| {
+        if (f, i, j) == (0, 6, 4) {
+            55f32.to_bits() | 1
+        } else {
+            0
+        }
+    });
+    let rays = [0., 2., 8.].map(|w| [100., 120., 0., w, 0., -2., 0., 100.]);
+    let gpu = oxel_chunks_render::orbit(&g, &rays, 0).unwrap();
+    for (r, got) in rays.into_iter().zip(gpu.results) {
+        let cpu = g.walk(r);
+        assert_eq!((&cpu[..4], &cpu[5..]), (&got[..4], &got[5..]));
+    }
+    assert_eq!(
+        g.walk(rays[1]),
+        [1, 3, 2, 255, 20_f32.to_bits(), 2, 0, (3 << 16) | 3]
+    );
+    assert_eq!(g.walk(rays[0])[5], 3);
+    assert_eq!(g.walk(rays[2])[0], 0);
 }

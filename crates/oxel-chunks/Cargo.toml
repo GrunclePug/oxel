@@ -16,6 +16,7 @@ thiserror.workspace = true
 blake3 = { workspace = true, optional = true }
 redb = { workspace = true, optional = true }
 crc32fast.workspace = true
+libm.workspace = true
 oxel-systems.workspace = true
 
 [dev-dependencies]

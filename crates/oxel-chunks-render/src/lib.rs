@@ -48,11 +48,11 @@ fn open(timed: bool) -> io::Result<(String, Device, Queue)> {
     Ok((name, device, queue))
 }
 
-fn pipeline(device: &Device) -> io::Result<ComputePipeline> {
+fn pipeline(device: &Device, source: &'static str) -> io::Result<ComputePipeline> {
     let validation = device.push_error_scope(ErrorFilter::Validation);
     let module = device.create_shader_module(ShaderModuleDescriptor {
         label: Some("Sparse rays"),
-        source: ShaderSource::Wgsl(oxel_chunks::RAY_WGSL.into()),
+        source: ShaderSource::Wgsl(source.into()),
     });
     let pipeline = device.create_compute_pipeline(&ComputePipelineDescriptor {
         label: Some("First hit"),
@@ -75,6 +75,28 @@ pub fn dispatch(
     words: &[u32],
     rays: &[[f32; 8]],
     repeats: u32,
+) -> io::Result<Run> {
+    trace(oxel_chunks::RAY_WGSL, nodes, words, rays, repeats, None)
+}
+
+pub fn orbit(view: &oxel_chunks::orbit::Orbit, rays: &[[f32; 8]], repeats: u32) -> io::Result<Run> {
+    trace(
+        oxel_chunks::orbit::ORBIT_WGSL,
+        view.nodes(),
+        view.words(),
+        rays,
+        repeats,
+        None,
+    )
+}
+
+fn trace(
+    source: &'static str,
+    nodes: &[[u32; 8]],
+    words: &[u32],
+    rays: &[[f32; 8]],
+    repeats: u32,
+    resident: Option<&SurfaceBuffer>,
 ) -> io::Result<Run> {
     let groups = rays.len().div_ceil(64);
     let limits = Limits::default();
@@ -107,8 +129,11 @@ pub fn dispatch(
         ));
     }
 
-    let (adapter, device, queue) = open(repeats != 0)?;
-    let pipeline = pipeline(&device)?;
+    let (adapter, device, queue) = match resident {
+        Some(g) => (g.name.clone(), g.device.clone(), g.queue.clone()),
+        None => open(repeats != 0)?,
+    };
+    let pipeline = pipeline(&device, source)?;
     let storage = |label, contents| {
         device.create_buffer_init(&util::BufferInitDescriptor {
             label: Some(label),
@@ -126,8 +151,14 @@ pub fn dispatch(
     };
     let hits_size = size_of_val(rays) as u64;
     let times_size = u64::from(2 * repeats * QUERY_SIZE);
-    let nodes = storage("Nodes", bytemuck::cast_slice(nodes));
-    let words = storage("Words", bytemuck::cast_slice(words));
+    let (nodes, words) = if let Some(g) = resident {
+        (g.index.clone(), g.buffer.clone())
+    } else {
+        (
+            storage("Nodes", bytemuck::cast_slice(nodes)),
+            storage("Words", bytemuck::cast_slice(words)),
+        )
+    };
     let rays = storage("Rays", bytemuck::cast_slice(rays));
     let hits = buffer(
         "Hits",
@@ -209,4 +240,94 @@ pub fn dispatch(
         samples_ms,
         results: bytemuck::cast_slice(hits).to_vec(),
     })
+}
+
+/// One queue orders page-table writes after the preceding picture's reads.
+pub struct SurfaceBuffer {
+    name: String,
+    index: Buffer,
+    ids: usize,
+    device: Device,
+    queue: Queue,
+    buffer: Buffer,
+}
+
+impl SurfaceBuffer {
+    pub fn for_view(view: &oxel_chunks::horizon::Horizon, slots: usize) -> io::Result<Self> {
+        let (name, device, queue) = open(true)?;
+        let ids = view.tiles().len();
+        let data = bytemuck::cast_slice(view.nodes());
+        if data.len() as u64 > device.limits().max_storage_buffer_binding_size {
+            return Err(io::Error::other(
+                "terrain index exceeds storage binding limit",
+            ));
+        }
+        let index = device.create_buffer_init(&util::BufferInitDescriptor {
+            label: Some("Terrain index"),
+            contents: data,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+        });
+        let size = (ids + slots * 256) as u64 * 4;
+        if size == 0 || size > device.limits().max_storage_buffer_binding_size {
+            return Err(io::Error::other(
+                "surface arena exceeds storage binding limit",
+            ));
+        }
+        let buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("Resident terrain pages"),
+            size,
+            usage: BufferUsages::COPY_DST | BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
+        Ok(Self {
+            name,
+            ids,
+            index,
+            device,
+            queue,
+            buffer,
+        })
+    }
+    /// One diagnostic change of bounds on a frozen view. Leave all page
+    /// addresses and samples in place. Streaming needs only upload().
+    pub fn tighten(
+        &self,
+        view: &mut oxel_chunks::horizon::Horizon,
+        pages: &oxel_chunks::surface::Pages,
+    ) -> (usize, f64) {
+        assert_eq!(view.tiles().len(), self.ids);
+        assert_eq!(size_of_val(view.nodes()) as u64, self.index.size());
+        let result = view.tighten(pages);
+        self.queue
+            .write_buffer(&self.index, 0, bytemuck::cast_slice(view.nodes()));
+        result
+    }
+    pub fn first_hit(&self, rays: &[[f32; 8]], repeats: u32) -> io::Result<Run> {
+        trace(
+            oxel_chunks::horizon::HORIZON_WGSL,
+            &[],
+            &[],
+            rays,
+            repeats,
+            Some(self),
+        )
+    }
+    pub fn upload(&mut self, pages: &mut oxel_chunks::surface::Pages) -> usize {
+        assert_eq!(pages.directory_len(), self.ids);
+        assert_eq!(size_of_val(pages.words()) as u64, self.buffer.size());
+        let changed = pages.flush(|i, data| {
+            self.queue
+                .write_buffer(&self.buffer, 4 * i as u64, bytemuck::cast_slice(data))
+        });
+        if changed > 0 {
+            self.queue.submit([]);
+        }
+        changed
+    }
+    pub fn wait(&self) -> io::Result<()> {
+        self.device
+            .poll(PollType::wait_indefinitely())
+            .map_err(io::Error::other)?;
+        Ok(())
+    }
 }

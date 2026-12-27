@@ -2596,6 +2596,7 @@ version = "0.164.2"
 dependencies = [
  "blake3",
  "crc32fast",
+ "libm",
  "oxel-systems",
  "redb",
  "stats_alloc",

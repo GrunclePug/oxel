@@ -42,3 +42,6 @@ pub mod ray_history;
 mod ray_store;
 #[cfg(feature = "disk")]
 pub use ray_store::{RayBands, RayCache};
+pub mod horizon;
+pub mod orbit;
+pub mod surface;
