@@ -10,6 +10,8 @@ struct FlameOut {
     @location(5) @interpolate(flat) spots:vec4f,
     @location(6) @interpolate(flat) tail:vec4f,
     @location(7) @interpolate(flat) mouth:vec4f,
+    @location(8) @interpolate(flat) last_at:vec4f,
+    @location(9) @interpolate(flat) last_way:vec4f,
 }
 /// Light of the sun for the picture over what it brings in W/m², which a flame
 /// counts in too: 172, 149 and 164 in its bands of red, green and blue.
@@ -71,7 +73,7 @@ fn flame_ground(e:FlameEdge, at:vec3f, way:vec3f, ground:f32)->FlameGround {
     return FlameGround(at+way*ground,up,half,spreads,1.55*(spreads+half),1.3*half+0.44*spreads);
 }
 @vertex fn flame_vs(@builtin(vertex_index) i:u32, @location(0) at:vec4f, @location(1) way:vec4f,
-    @location(2) form:vec4f, @location(3) body:vec4f, @location(4) spots:vec4f, @location(5) tail:vec4f, @location(6) mouth:vec4f)->FlameOut {
+    @location(2) form:vec4f, @location(3) body:vec4f, @location(4) spots:vec4f, @location(5) tail:vec4f, @location(6) mouth:vec4f, @location(7) last_at:vec4f, @location(8) last_way:vec4f)->FlameOut {
     // Two triangles for each side of a box, seen from outside counter-clockwise.
     let side=i/6u;
     let axis=side%3u;
@@ -99,7 +101,7 @@ fn flame_ground(e:FlameEdge, at:vec3f, way:vec3f, ground:f32)->FlameGround {
     }
     let sides=flame_sides(down);
     let p=middle+down*mix(ends.x,ends.y,0.5+0.5*c.x)+sides*(c.yz*around);
-    return FlameOut(frame.view_proj*vec4f(p,1.),p,at,way,form,body,spots,tail,mouth);
+    return FlameOut(frame.view_proj*vec4f(p,1.),p,at,way,form,body,spots,tail,mouth,last_at,last_way);
 }
 /// Eddies that go along the third axis of their pattern. Two layers of it move at once.
 /// Each starts over while only the other shows, so neither gets far from where it was
@@ -138,7 +140,22 @@ fn flame_shown(sum:vec3f)->vec4f {
     return vec4f(light*pow(1.+deep,-0.55),0.75*(1.-exp(-0.3*deep)));
 }
 fn flame_most(light:vec3f)->f32 { return max(light.r,max(light.g,light.b)); }
-@fragment fn flame_fs(f:FlameOut)->@location(0) vec4f {
+@fragment fn flame_fs(f:FlameOut)->@location(0) vec4f {return flame_colour(f);}
+/// A volume has no single depth. Track its visible core in nozzle coordinates.
+@fragment fn flame_motion_fs(f:FlameOut)->@location(0) vec2f {
+    if flame_colour(f).a<0.1 {discard;}
+    if f.last_at.w<=0. {return vec2f(MOTION_UNKNOWN);}
+    let ray=normalize(f.p-frame.eye.xyz);
+    let to=f.at.xyz-frame.eye.xyz;
+    let c=dot(f.way.xyz,ray);
+    let along=clamp((c*dot(to,ray)-dot(to,f.way.xyz))/max(1e-6,1.-c*c),0.,f.form.x);
+    let on=to+along*f.way.xyz;
+    let offset=transpose(flame_sides(f.way.xyz))*(ray*dot(ray,on)-on);
+    let was=f.last_at.xyz+f.last_way.xyz*(along/f.form.x*f.last_at.w)
+        +flame_sides(f.last_way.xyz)*offset*(f.last_way.w/f.way.w);
+    return motion_px(f.clip.xy,was,true);
+}
+fn flame_colour(f:FlameOut)->vec4f {
     let eye=frame.eye.xyz;
     let ray=normalize(f.p-eye);
     let uv=f.clip.xy*frame.viewport.zw;

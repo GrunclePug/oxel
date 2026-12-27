@@ -137,6 +137,8 @@ struct Instance {
     tail: [f32; 4],
     /// Its light, and the radius of the shock that it begins at.
     mouth: [f32; 4],
+    last_at: [f32; 4],
+    last_way: [f32; 4],
 }
 impl Instance {
     /// `None` for a jet without a shape, a way or any light.
@@ -156,6 +158,8 @@ impl Instance {
         // Spread over 0 to 1, so that neighbours are far apart.
         let seed = f.seed.wrapping_mul(0x9E37_79B9) >> 16;
         Some(Self {
+            last_at: [0.; 4],
+            last_way: [0.; 4],
             at: f.at.relative_to(anchor).map(|v| v as f32),
             exit: f.exit,
             way: f.way.map(|v| (v / long) as f32),
@@ -170,14 +174,15 @@ impl Instance {
         })
     }
 }
-const ATTRIBUTES: [VertexAttribute; 7] = vertex_attr_array![0=>Float32x4,1=>Float32x4,2=>Float32x4,3=>Float32x4,4=>Float32x4,5=>Float32x4,6=>Float32x4];
+const ATTRIBUTES: [VertexAttribute; 9] = vertex_attr_array![0=>Float32x4,1=>Float32x4,2=>Float32x4,3=>Float32x4,4=>Float32x4,5=>Float32x4,6=>Float32x4,7=>Float32x4,8=>Float32x4];
 
 pub(crate) fn pipeline(
     device: &Device,
     module: &ShaderModule,
     layouts: &[Option<&BindGroupLayout>],
+    motion: bool,
 ) -> RenderPipeline {
-    Pipeline {
+    let mut spec = Pipeline {
         label: "Flames",
         shader: module,
         layouts,
@@ -207,27 +212,55 @@ pub(crate) fn pipeline(
         // The far side of its box, so that it stays when the eye is inside.
         cull: Some(Face::Front),
         samples: 1,
+    };
+    if motion {
+        spec.fragment = Some("flame_motion_fs");
+        spec.format = crate::MOTION;
+        // Read the same scene depth as the colour pass, without replacing it.
+        return spec.create_for(device, &[(crate::MOTION, None)]);
     }
-    .create(device)
+    spec.create(device)
 }
 
 pub(crate) struct Flames {
     instances: Stream,
     scratch: Vec<Instance>,
+    last: Vec<Flame>,
+    next: Vec<Flame>,
 }
 impl Flames {
     pub fn new(device: &Device) -> Self {
         Self {
             instances: Stream::new(device, "Flames", BufferUsages::VERTEX),
             scratch: vec![],
+            last: vec![],
+            next: vec![],
         }
     }
     pub fn upload(&mut self, gpu: &Gpu, flames: &[Flame], anchor: Location) {
         self.scratch.clear();
-        self.scratch
-            .extend(flames.iter().filter_map(|f| Instance::of(f, anchor)));
+        self.next.clear();
+        for f in flames {
+            let Some(mut now) = Instance::of(f, anchor) else {
+                continue;
+            };
+            if let Some(was) = self
+                .last
+                .iter()
+                .find(|old| old.seed == f.seed)
+                .and_then(|f| Instance::of(f, anchor))
+            {
+                now.last_at = [was.at[0], was.at[1], was.at[2], was.shape[0]];
+                now.last_way = [was.way[0], was.way[1], was.way[2], was.width];
+            }
+            self.next.push(*f);
+            self.scratch.push(now);
+        }
         self.instances
             .write(gpu, bytemuck::cast_slice(&self.scratch));
+    }
+    pub fn finish_picture(&mut self) {
+        std::mem::swap(&mut self.last, &mut self.next);
     }
     /// Into a pass that has the scene and the image behind bound.
     pub fn draw<'a>(&'a self, pass: &mut RenderPass<'a>, look: &'a RenderPipeline) {

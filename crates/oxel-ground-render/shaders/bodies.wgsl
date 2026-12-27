@@ -205,6 +205,7 @@ struct GrainOut {
     @location(4) @interpolate(flat) form:vec4f,    // dice, reach in pixels, bodies in a pixel
     @location(5) @interpolate(flat) albedo:vec3f,
     @location(6) @interpolate(flat) sky:vec3f,     // irradiance from above
+    @location(7) @interpolate(flat) previous:vec4f,
 }
 /// Share of a lit ball's disc that is sunlit, times its mean cosine.
 fn ball_phase(mu:f32)->f32 {
@@ -226,6 +227,18 @@ fn crowd_at(clip:vec4f)->f32 {
     return sqrt(max(0.,mix(part.x,part.y,at.y-low.y)));
 }
 @vertex fn grain_vs(@builtin(vertex_index) v:u32, @location(0) cluster:vec2u)->GrainOut {
+    return grain_of(v,cluster);
+}
+@vertex fn grain_motion_vs(@builtin(vertex_index) v:u32,@location(0) cluster:vec2u)->GrainOut {
+    var g=grain_of(v,cluster);
+    let was=prev_parcels[cluster.x];
+    let index=cluster.y+v/3u;
+    if index<was.tag.y {
+        g.previous=vec4f(body_of(was,index).p,1.);
+    }
+    return g;
+}
+fn grain_of(v:u32,cluster:vec2u)->GrainOut {
     var out:GrainOut;
     out.clip=vec4f(0.,0.,-1.,1.);
     let index=cluster.y+v/3u;
@@ -264,7 +277,12 @@ fn crowd_at(clip:vec4f)->f32 {
     out.light=vec4f(style_air(b.p,light),r);
     return out;
 }
-@fragment fn grain_fs(s:GrainOut)->@location(0) vec4f {
+@fragment fn grain_fs(s:GrainOut)->@location(0) vec4f { return grain_colour(s); }
+@fragment fn grain_motion_fs(s:GrainOut)->@location(0) vec2f {
+    if grain_colour(s).a<0.5 {discard;}
+    return motion_px(s.clip.xy-s.offset*s.form.z,s.previous.xyz,s.previous.w>0.);
+}
+fn grain_colour(s:GrainOut)->vec4f {
     let r=s.light.w;
     var cover:f32;
     var color=s.light.rgb;

@@ -196,6 +196,7 @@ struct Pipelines {
     haze: haze::Pipelines,
     depths: depths::Pipelines,
     flames: RenderPipeline,
+    jet_motion: RenderPipeline,
     falls: RenderPipeline,
     globe: globe::Pipelines,
     murk: murk::Pipelines,
@@ -465,7 +466,8 @@ impl Pipelines {
                     [&at.scene, &at.behind, &at.air],
                     &at.haze
                 ),
-                flames: flames::pipeline(device, module, &hazy),
+                flames: flames::pipeline(device, module, &hazy, false),
+                jet_motion: flames::pipeline(device, module, &hazy, true),
                 falls: falls::pipeline(device, module, &at.scene),
                 globe: globe::Pipelines::new(device, module, &at.scene),
                 depths: depths::Pipelines::new(
@@ -2236,6 +2238,14 @@ impl Renderer {
                     false,
                 );
             }
+            if dip.above {
+                p.set_bind_group(0, plain_light, &[]);
+                p.set_bind_group(1, &screen.opaque.group, &[]);
+                self.bodies.motion(&mut p, &look.bodies, &air);
+                p.set_bind_group(2, &air, &[]);
+                self.flames.draw(&mut p, &look.jet_motion);
+                p.set_bind_group(0, lit, &[]);
+            }
             actors.transparent_motion(&mut p);
         }
         // Without the map the picture is shown as it is.
@@ -2290,6 +2300,8 @@ impl Renderer {
         if let Some(history) = &mut self.history {
             history.finish(cmd, &look.remember, lit, ground, s.mesh);
         }
+        self.bodies.finish_picture();
+        self.flames.finish_picture();
         actors.finish_picture(cmd);
         self.prev_camera = Some(drawn_camera);
         self.meter.end_frame(cmd);

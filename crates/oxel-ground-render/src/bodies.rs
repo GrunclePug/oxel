@@ -556,6 +556,7 @@ pub struct Pipelines {
     crumbs_gbuf: RenderPipeline,
     shadow: RenderPipeline,
     grains: RenderPipeline,
+    motion: RenderPipeline,
     places: Option<(ComputePipeline, BindGroupLayout)>,
 }
 
@@ -638,6 +639,16 @@ impl Pipelines {
                 ..spec
             }
             .create(device),
+            motion: Pipeline {
+                label: "Grain motion",
+                vertex: "grain_motion_vs",
+                fragment: Some("grain_motion_fs"),
+                format: MOTION,
+                cull: None,
+                samples: 1,
+                ..spec
+            }
+            .create(device),
             grains: Pipeline {
                 label: "Fine crumbs",
                 vertex: "grain_vs",
@@ -661,7 +672,8 @@ pub struct Bodies {
     /// `Cover::all` for the shader, after its size.
     layers: Stream,
     seen: Vec<Seen>,
-    prev: HashMap<u32, (Location, Parcel)>,
+    prev: HashMap<u32, (Location, Parcel, usize)>,
+    next: HashMap<u32, (Location, Parcel, usize)>,
     shade: Shade,
     /// Instances of single pieces, of crumbs with a shape and of those without
     /// one, which follow each other in one buffer.
@@ -690,6 +702,7 @@ impl Bodies {
             ),
             layers: Stream::new(device, "Layers of bodies", BufferUsages::STORAGE),
             seen: Vec::new(),
+            next: HashMap::new(),
             prev: HashMap::new(),
             shade: Shade::new(),
             counts: [0; 3],
@@ -709,6 +722,9 @@ impl Bodies {
             &self.layers.buffer,
             &self.prev_parcels.buffer,
         ]
+    }
+    pub fn finish_picture(&mut self) {
+        std::mem::swap(&mut self.prev, &mut self.next);
     }
     /// Choose what this view shows of every parcel.
     pub fn upload(
@@ -759,7 +775,7 @@ impl Bodies {
         } else {
             Vec::new()
         };
-        let mut next_prev = HashMap::with_capacity(self.seen.len());
+        self.next.clear();
         for (i, &(_, at)) in order.iter().enumerate() {
             let s = &self.seen[at as usize];
             let mut parcel = s.parcel;
@@ -778,7 +794,11 @@ impl Bodies {
                 first: k * each,
             }));
             if wants_targets {
-                let prev = if let Some(&(prev_loc, mut pp)) = self.prev.get(&parcel.tag[0]) {
+                let prev = if let Some(&(prev_loc, mut pp, old_kind)) =
+                    self.prev.get(&parcel.tag[0])
+                    && old_kind == kind
+                    && pp.tag[2] == parcel.tag[2]
+                {
                     let at = prev_loc.relative_to(lens.anchor);
                     pp.place[0] = at[0] as f32;
                     pp.place[1] = at[1] as f32;
@@ -789,17 +809,16 @@ impl Bodies {
                 };
                 prev_out.push(prev);
             }
-            if kind < 2 {
+            if wants_targets {
                 let loc = lens.anchor.translated([
                     f64::from(parcel.place[0]),
                     f64::from(parcel.place[1]),
                     f64::from(parcel.place[2]),
                 ]);
-                next_prev.insert(parcel.tag[0], (loc, parcel));
+                self.next.insert(parcel.tag[0], (loc, parcel, kind));
             }
             parcels.push(parcel);
         }
-        self.prev = next_prev;
         self.counts = clusters.each_ref().map(|c| c.len() as u32);
         self.parcels.write(gpu, bytemuck::cast_slice(&parcels));
         if wants_targets {
@@ -951,6 +970,12 @@ impl Bodies {
         caster.span(left..TRACED);
         casters.again(caster);
         casters.place(caster, &Affine3A::IDENTITY);
+    }
+    pub fn motion(&self, pass: &mut RenderPass<'_>, look: &Pipelines, air: &BindGroup) {
+        if self.counts[2] > 0 {
+            self.begin(pass, &look.motion, air);
+            self.run(pass, 2, CROWD * 3);
+        }
     }
     pub fn grains(&self, pass: &mut RenderPass<'_>, look: &Pipelines, air: &BindGroup) {
         if self.counts[2] > 0 {
