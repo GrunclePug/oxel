@@ -1,7 +1,7 @@
 //! Rolling, sliding and loose grains from the loaded contact patches.
 
 use super::gravel::{D50, Gravel};
-use super::motor::{RATE, Ring, follow, noise};
+use super::motor::{RATE, follow, noise};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct Road {
@@ -13,7 +13,7 @@ pub struct Road {
     pub weight: [f32; 6],
     /// Median exposed stone width in metres. Zero uses the vehicle road default.
     pub gravel_d50_m: f32,
-    /// Fraction of water in the gravel contact, from dry to saturated.
+    /// Fraction of water across the loaded contacts, from dry to saturated.
     pub wetness: f32,
 }
 
@@ -41,9 +41,8 @@ pub struct Tyres {
     squeal: Tone,
     gravel: Gravel,
     poles: [f32; 3],
-    stone: Ring,
-    clod: Ring,
-    snow: Ring,
+    patch: f32,
+    lumps: f32,
     filtered: f32,
     mean: f32,
 }
@@ -59,9 +58,8 @@ impl Tyres {
             squeal: Tone::default(),
             gravel: Gravel::default(),
             poles: [0.; 3],
-            stone: Ring::default(),
-            clod: Ring::default(),
-            snow: Ring::default(),
+            patch: 0.,
+            lumps: 0.,
             filtered: 0.0,
             mean: 0.0,
         }
@@ -83,8 +81,8 @@ impl Tyres {
         self.target.speed = road.speed.abs().min(150.0);
         self.target.slip = road.slip.abs().min(150.0);
         self.target.weight = road.weight.map(|w| w.clamp(0.0, 1.0));
+        self.target.wetness = road.wetness.clamp(0., 1.);
         if self.target.weight[1] > 0. {
-            self.target.wetness = road.wetness.clamp(0., 1.);
             self.target.gravel_d50_m = if road.gravel_d50_m > 0. {
                 road.gravel_d50_m.clamp(0.005, 0.08)
             } else {
@@ -97,44 +95,40 @@ impl Tyres {
             if self.road.weight[1] == 0. {
                 self.gravel = Gravel::default();
                 self.road.gravel_d50_m = self.target.gravel_d50_m;
-                self.road.wetness = self.target.wetness;
             }
         }
     }
 
     /// Four low-pass taps split a common roughness signal into rumble,
     /// scrub and hiss. Approximate corner frequencies 40, 230, 975, 3900 Hz.
-    fn texture(&mut self) -> [f32; 3] {
+    fn texture(&mut self) -> [f32; 4] {
         let roughness = noise(&mut self.seed);
         for (band, pole) in self.bands.iter_mut().zip([0.005, 0.03, 0.12, 0.4]) {
             *band += pole * (roughness - *band);
         }
         let [slow, low, mid, high] = self.bands;
-        [1.3 * (low - slow), 0.63 * (mid - low), 0.44 * (high - mid)]
+        [
+            1.3 * (low - slow),
+            0.63 * (mid - low),
+            0.44 * (high - mid),
+            0.28 * (roughness - high),
+        ]
     }
 
-    /// Random spacing in metres makes the event rate follow the ground
-    /// travelled, including the distance dug out by a spinning tyre.
-    fn grains(&mut self, travel: f32) -> f32 {
-        let [_, _, _, dirt, mud, snow] = self.road.weight;
-        let stones = 0.26 * dirt;
-        let clods = mud + 0.47 * dirt;
-        let chance = (noise(&mut self.seed) + 1.0) * 0.5;
-        let stone_end = 7.0 * stones * travel;
-        let clod_end = stone_end + 2.0 * clods * travel;
-        if chance < stone_end {
-            let hz = 1550.0 + 1120.0 * noise(&mut self.seed);
-            let force = 0.19 + 0.15 * noise(&mut self.seed);
-            self.stone.strike(hz, 0.0025, force);
-        } else if chance < clod_end {
-            let hz = 170.0 + 90.0 * noise(&mut self.seed);
-            let force = 0.17 + 0.12 * noise(&mut self.seed);
-            self.clod.strike(hz, 0.011, force);
-        } else if chance < clod_end + 4.0 * snow * travel {
-            let hz = 640.0 + 230.0 * noise(&mut self.seed);
-            self.snow.strike(hz, 0.008, 0.09);
+    // Changes in compaction across a patch modulate several bands at
+    // once. Lumps accumulate and crumble over the next few centimetres.
+    fn texture_gain(&mut self, speed: f32) -> (f32, f32) {
+        let n = noise(&mut self.seed);
+        let travel = speed / RATE;
+        let pole = (travel / 0.32).min(1.);
+        self.patch += pole * (n - self.patch);
+        let density = 12. * travel;
+        if (n + 1.) * 0.5 < density {
+            self.lumps += 1.;
         }
-        self.stone.sample() + self.clod.sample() + self.snow.sample()
+        self.lumps *= 1. - (travel / 0.055).min(1.);
+        let gain = (1. + 20. * self.patch).clamp(0.25, 2.);
+        (gain, self.lumps.min(3.))
     }
 
     /// One mono sample at 48 kHz.
@@ -151,38 +145,57 @@ impl Tyres {
         let load: f32 = r.weight.iter().sum();
         if (speed < 0.001 && slip == 0.0) || load == 0.0 {
             self.gravel = Gravel::default();
-            self.stone = Ring::default();
-            self.clod = Ring::default();
-            self.snow = Ring::default();
+            self.lumps = 0.;
+            self.patch = 0.;
             return self.output(0.0);
         }
-        let [rumble, scrub, hiss] = self.texture();
+        follow(&mut r.wetness, self.target.wetness);
+        let wet = r.wetness;
+        let [rumble, scrub, hiss, spray] = self.texture();
         let distance = speed + slip;
         let roll = 1.65 * distance / (distance + 10.0);
         let skid = slip / (slip + 3.0);
-        let grains = self.grains(distance / RATE) * load;
+        let (patch, lumps) = self.texture_gain(speed.max(slip));
         // Tread blocks 35 mm apart. Small pitch changes break up the
         // steady whine as rubber catches and releases against stone.
-        let tread = self.tread.sample(speed / 0.035 * (1.0 + 0.6 * rumble));
+        let tread = self
+            .tread
+            .sample(speed / 0.035 * (1.0 + 0.6 * rumble + 0.07 * (patch - 1.)));
         let squeal = self.squeal.sample(680.0 + 530.0 * skid + 840.0 * rumble);
-        let hard = 0.68 * rumble + 0.39 * scrub + 0.043 * tread;
+        let hard = (0.32 * rumble + 0.53 * scrub + 0.17 * spray + 0.32 * hiss + 0.011 * tread)
+            * (0.45 + 0.55 * patch)
+            + wet * patch * (0.34 * hiss + 0.74 * spray);
+        let slide =
+            (1. - 0.82 * wet) * (0.19 * squeal + 0.63 * hiss) + wet * (0.52 * spray + 0.35 * scrub);
         let loose = if gravel > 0. {
             follow(&mut self.road.gravel_d50_m, self.target.gravel_d50_m);
-            follow(&mut self.road.wetness, self.target.wetness);
             self.gravel
                 .sample(&mut self.seed, &self.road, skid, self.poles)
         } else {
             0.
         };
-        let fine = 0.21 * rumble + 0.43 * scrub + 0.55 * hiss;
-        let earth = 0.79 * rumble + 0.24 * scrub;
-        let wet = 0.44 * rumble + 0.26 * hiss;
-        let crust = 0.65 * scrub + 0.21 * hiss;
-        let rolling =
-            asphalt * hard + gravel * loose + sand * fine + dirt * earth + mud * wet + snow * crust;
-        let sliding = asphalt * (0.23 * squeal + 0.67 * hiss)
-            + (sand + dirt + mud + snow) * (0.8 * scrub + 0.54 * hiss);
-        self.output(roll * (rolling + grains) + skid * sliding)
+        // Fines shear continuously. Larger clods release in bursts, and
+        // water damps the trailing scrape. Snow fractures through the crust.
+        let shear = patch * (1. - 0.48 * wet);
+        let fine = 0.14 * rumble + 0.47 * scrub + shear * (0.59 * hiss - 0.12 * spray);
+        let earth = 0.23 * rumble
+            + (0.49 + 0.49 * lumps) * (0.39 * scrub + shear * (0.62 * hiss + 0.21 * spray));
+        let suction = (0.34 + 0.32 * lumps) * rumble
+            + patch * (0.22 * scrub + 0.33 * hiss + 0.22 * wet * spray);
+        let crust =
+            0.37 * rumble + (0.55 + 0.46 * lumps) * (0.63 * scrub + 0.18 * hiss + 0.06 * spray);
+        let rolling = asphalt * hard
+            + gravel * loose
+            + sand * fine
+            + dirt * earth
+            + mud * suction
+            + snow * crust;
+        let sliding = asphalt * slide
+            + sand * shear * (0.6 * hiss + 0.62 * spray)
+            + dirt * (0.52 * scrub + 0.56 * shear * hiss)
+            + mud * (0.58 * suction + 0.27 * patch * hiss)
+            + snow * (0.59 * crust + 0.38 * shear * spray);
+        self.output(roll * rolling + skid * sliding)
     }
 
     // Dull the very highest frequencies and remove the pressure offset
@@ -339,6 +352,53 @@ mod tests {
         });
         let step = (dry.sample() - changed.sample()).abs();
         assert!(step < 0.001, "step {step}");
+    }
+
+    #[test]
+    fn water_on_asphalt_adds_spray_and_quiets_the_skid() {
+        let render = |wetness, slip| {
+            let mut tyres = Tyres::new(123);
+            tyres.tune(Road {
+                wetness,
+                slip,
+                speed: 15.,
+                weight: [1., 0., 0., 0., 0., 0.],
+                ..Road::default()
+            });
+            let mut edge = 0.;
+            let mut sum = 0.;
+            let mut last = 0.;
+            for _ in 0..48_000 {
+                let x = tyres.sample();
+                edge += (x - last) * (x - last);
+                last = x;
+                sum += x * x;
+            }
+            (sum, edge)
+        };
+        assert!(render(1., 0.).1 > 2. * render(0., 0.).1);
+        assert!(render(1., 10.).0 < render(0., 10.).0);
+    }
+
+    #[test]
+    fn entering_wet_gravel_does_not_soak_the_other_wheels_in_one_sample() {
+        let mut tyres = Tyres::new(8);
+        tyres.tune(Road {
+            speed: 12.,
+            weight: [1., 0., 0., 0., 0., 0.],
+            ..Default::default()
+        });
+        energy(&mut tyres);
+        tyres.tune(Road {
+            speed: 12.,
+            weight: [0.5, 0.5, 0., 0., 0., 0.],
+            wetness: 0.5,
+            ..Default::default()
+        });
+        tyres.sample();
+        assert!(tyres.road.wetness < 0.01);
+        energy(&mut tyres);
+        assert!(tyres.road.wetness > 0.49);
     }
 
     #[test]

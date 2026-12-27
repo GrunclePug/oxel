@@ -262,6 +262,11 @@ impl GroundCell {
     }
 }
 impl TerrainSample {
+    /// Median diameter of exposed stones, in metres.
+    pub fn gravel_d50(&self) -> f64 {
+        oxel_soil::grading::surface(self.soil).d50
+    }
+
     pub fn dominant(self) -> Material {
         if self.snow > 0.004 {
             return Material::Snow;

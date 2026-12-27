@@ -1377,7 +1377,7 @@ impl Road for Coupling {
     }
     fn gravel_d50(&self, x: f64, z: f64) -> f64 {
         let s = self.map.sample(self.origin.translated([x, 0., z]));
-        oxel_soil::grading::surface(s.soil).d50
+        s.gravel_d50()
     }
     fn mineral_density(&self) -> [f64; 4] {
         oxel_soil::BULK_DENSITY

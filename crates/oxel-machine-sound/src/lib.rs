@@ -95,6 +95,8 @@ pub struct Footprint {
     /// Surface moisture fraction and fraction of load carried by water.
     pub wetness: f32,
     pub afloat: f32,
+    /// Median exposed stone diameter in metres, zero when unknown.
+    pub gravel_d50_m: f32,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -107,6 +109,29 @@ pub struct Machine {
 }
 
 impl Machine {
+    // The lab fills the footprints from the terrain after building the
+    // machine. Keep hand-authored roads for sources without wheel reports.
+    fn surface(&self) -> Road {
+        let mut road = self.road;
+        let (mut load, mut water, mut gravel, mut diameter) = (0., 0., 0., 0.);
+        for foot in &self.feet {
+            let force = foot.load * (1. - foot.afloat).clamp(0., 1.);
+            load += force;
+            water += force * foot.wetness.max(foot.afloat);
+            if foot.material == 1 && foot.gravel_d50_m > 0. {
+                gravel += force;
+                diameter += force * foot.gravel_d50_m;
+            }
+        }
+        if load > 0. {
+            road.wetness = water / load;
+        }
+        if gravel > 0. {
+            road.gravel_d50_m = diameter / gravel;
+        }
+        road
+    }
+
     pub fn vehicle(path: Path, v: &Vehicle) -> Self {
         let d = &v.power.drive;
         let body = &v.build.body;
@@ -130,9 +155,6 @@ impl Machine {
                 .dot(patch.forward.into())
                 .abs()
                 .max(w.omega.abs() * w.mount.tyre.radius);
-            if w.material == 1 {
-                road.wetness += (load * w.cargo.moisture.max(w.afloat)) as f32;
-            }
             road.speed += (speed * load) as f32;
             let slip = libm::hypot(speed * w.slip, side);
             road.slip += (slip * load) as f32;
@@ -146,7 +168,8 @@ impl Machine {
                     length: patch.length as f32,
                     width: patch.width as f32,
                     afloat: w.afloat as f32,
-                    wetness: 0.,
+                    wetness: w.cargo.moisture as f32,
+                    gravel_d50_m: 0.,
                 };
             }
             if let Some(weight) = road.weight.get_mut(w.material as usize) {
@@ -157,9 +180,6 @@ impl Machine {
         if total > 0. {
             road.speed /= total as f32;
             road.slip /= total as f32;
-            if road.weight[1] > 0. {
-                road.wetness /= road.weight[1];
-            }
             road.weight = road.weight.map(|w| w / standing.max(total) as f32);
         }
         Self {
@@ -278,7 +298,7 @@ impl<const N: usize> Scene for Traffic<N> {
             let mut drive = source.drive;
             drive.pipe *= sound.pipe as f32;
             slot.motor.tune(drive);
-            slot.tyres.tune(source.road);
+            slot.tyres.tune(source.surface());
         }
         self.air.tune(tick.weather);
         if self.water.aim(tick.water.path) {
@@ -309,5 +329,32 @@ impl<const N: usize> Scene for Traffic<N> {
             });
         }
         frame
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loaded_footprints_set_water_and_stone_size() {
+        let mut machine = Machine::default();
+        for (foot, (load, material, size, wetness)) in machine.feet.iter_mut().zip([
+            (1000., 1, 0.012, 0.1),
+            (3000., 1, 0.028, 0.5),
+            (1000., 0, 0., 0.),
+            (0., 1, 0.080, 1.),
+        ]) {
+            *foot = Footprint {
+                load,
+                material,
+                gravel_d50_m: size,
+                wetness,
+                ..Footprint::default()
+            };
+        }
+        let road = machine.surface();
+        assert!((road.gravel_d50_m - 0.024).abs() < 1e-6);
+        assert!((road.wetness - 0.32).abs() < 1e-6);
     }
 }

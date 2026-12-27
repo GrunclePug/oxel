@@ -204,6 +204,9 @@ impl Ears {
                                     let offset = DVec3::from(wheel.point) - DVec3::from(v.position);
                                     let patch =
                                         world.sample(shown.at.translated(offset.to_array()));
+                                    if foot.material == 1 {
+                                        foot.gravel_d50_m = patch.gravel_d50() as f32;
+                                    }
                                     foot.wetness = if patch.water > 0. {
                                         1.
                                     } else {
