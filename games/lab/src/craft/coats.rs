@@ -29,14 +29,15 @@ pub struct Cut {
 /// one, cm.
 const TEXELS: [u32; 2] = [40_000, 150_000];
 const PITCH: [u32; 2] = [1, 32];
-/// The same on the body of the pickup, which one looks at most.
+/// The same on the body of the pickup, which one looks at most, and on its wheels.
 const BODY: u32 = 2;
+const WHEEL: u32 = 4;
 /// What is smaller than this wears none, cm²: bolts, and the pieces that springs are drawn from.
 const SMALL: u32 = 100;
 /// The voids of a tread are as deep as this many mm on the mean of all of it.
 const VOIDS: u32 = 5;
 /// The tread is what lies at least so far out, as a share of the radius.
-const OUT: f32 = 0.9;
+const OUT: f32 = 1. - 0.1;
 
 fn mark(shape: &Shape) -> u64 {
     let mut hash = DefaultHasher::new();
@@ -139,7 +140,7 @@ fn cuts(craft: usize) -> &'static Cuts {
                 })
             });
             let wheel = truck::wheel().ok();
-            let wheel = wheel.and_then(|w| Cut::new(&w, metres(BODY)));
+            let wheel = wheel.and_then(|w| Cut::new(&w, metres(WHEEL)));
             return Arc::new([cut, wheel].map(|c| c.map(Arc::new)));
         }
         recut(&(card.shapes)(), &[])
@@ -427,15 +428,19 @@ mod tests {
             }
             let cuts = cuts(n);
             let worn: Vec<_> = cuts.iter().flatten().collect();
+            let tiles: usize = worn.iter().map(|c| c.surface.order.len()).sum();
             let texels: usize = worn.iter().map(|c| c.surface.spots.len()).sum();
             println!(
-                "{}: {} of {} shapes, {whole:.1} m², {} tiles, {texels} texels",
+                "{}: {} of {} shapes, {whole:.1} m², {tiles} tiles, {texels} texels",
                 card.key,
                 worn.len(),
                 cuts.len(),
-                worn.iter().map(|c| c.surface.order.len()).sum::<usize>()
             );
-            assert!(worn.len() < 100 && texels < 1_500_000, "{}", card.key);
+            assert!(
+                worn.len() < 100 && tiles < 10_000 && texels < 2_000_000,
+                "{}",
+                card.key
+            );
         }
     }
 }

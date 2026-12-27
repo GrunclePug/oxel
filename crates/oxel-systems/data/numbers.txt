@@ -64,7 +64,8 @@
    1 crates/oxel-cloth/src/touch.rs
   12 crates/oxel-cloth/src/weave.rs
   41 crates/oxel-coat/src/coat.rs
-   8 crates/oxel-coat-render/src/lib.rs
+   4 crates/oxel-coat-render/src/lib.rs
+   1 crates/oxel-coat/src/dust.rs
    1 crates/oxel-coat/src/shapes.rs
   23 crates/oxel-coat/src/surface.rs
    2 crates/oxel-coat/src/touch.rs
@@ -129,6 +130,7 @@
    5 crates/oxel-ground/src/blown.rs
    2 crates/oxel-ground/src/cargo.rs
    5 crates/oxel-ground/src/census.rs
+   3 crates/oxel-ground/src/coats.rs
   11 crates/oxel-ground/src/contact.rs
   16 crates/oxel-ground/src/debris.rs
    9 crates/oxel-ground/src/debris/blown.rs
@@ -200,7 +202,7 @@
   28 crates/oxel-hydro/src/spray.rs
   39 crates/oxel-hydro/src/submerged.rs
    6 crates/oxel-hydro/src/tread_data.rs
- 114 crates/oxel-matter/src/coating.rs
+ 120 crates/oxel-matter/src/coating.rs
   43 crates/oxel-matter/src/soft.rs
   18 crates/oxel-planet/src/check.rs
   36 crates/oxel-planet/src/climate.rs

@@ -25,6 +25,11 @@ const EVEN: u8 = 12;
 const LAST: u8 = 50;
 /// What comes in lower than this (sine) skids no further.
 const LOW: f64 = 0.25;
+/// One looks for a surface along a way in strides of so many texels, for texels as near as so
+/// many. Where the way goes through, the next stop is half a stride away at most and the next
+/// texel half a diagonal, which makes 1.03.
+const STRIDE: f64 = 1. + 0.5;
+const SEES: f64 = 1. + 0.25;
 /// A crowd that flies past is followed on so many ways.
 const WAYS: u32 = 2;
 /// More pieces than this come down as larger ones.
@@ -66,10 +71,12 @@ pub fn splash(coat: &mut Coat, motion: &Motion, lump: &Lump, within: f64) -> [f6
         let from = scale(inverse(motion.turn, comes), 1. / speed);
         let bit = way(from.map(|v| v as f32));
         // It goes on from where it is until it meets the surface.
-        let steps = (2. * within / pitch).ceil().max(1.) as usize;
+        let steps = (2. * within / (STRIDE * pitch)).ceil().max(1.) as usize;
         let hit = (0..=steps).find_map(|k| {
-            let at = add(own, scale(from, within - k as f64 * pitch));
-            let near = surface.crowds(at).then(|| surface.near(at, pitch))??;
+            let at = add(own, scale(from, within - k as f64 * STRIDE * pitch));
+            let near = surface
+                .crowds(at)
+                .then(|| surface.near(at, SEES * pitch))??;
             looks(&surface, near, from, bit).then_some(near)
         });
         (from, bit, hit)

@@ -22,7 +22,7 @@ const RARELY: u8 = 16;
 /// to all of its back.
 const LEE: f64 = 1.4;
 /// Variance of places all over a length, as a share of its square.
-const EVEN: f64 = 1. / 12.;
+const EVEN: u8 = 12;
 /// Slower air than this has no back side, m/s.
 const CALM: f64 = 0.5;
 /// Beyond so many deviations nothing is left of a cloud to speak of.
@@ -85,7 +85,7 @@ fn lees(surface: &Surface, own: Vec3, sigma: f64, flow: Vec3) -> [(usize, f64); 
             } else {
                 (slim * wide[n], 0.)
             };
-            let spread = sigma * sigma + EVEN * length * length;
+            let spread = sigma * sigma + length * length / f64::from(EVEN);
             let off = own[n] - middle[n] - shift;
             dense *= (-0.5 * off * off / spread).exp() / (std::f64::consts::TAU * spread).sqrt();
         }

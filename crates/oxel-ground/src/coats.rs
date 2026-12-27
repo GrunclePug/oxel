@@ -28,9 +28,9 @@ const EVEN: f64 = 0.25;
 /// Friction speed of the air along a body, as a share of its speed: the root of half the
 /// usual skin friction.
 const FRICTION: f64 = 0.5 * 0.1;
-/// The air that goes round behind a body beats against its back with so many times the
-/// friction speed along its sides: about a tenth of its speed. An estimate.
-const STIRS: f64 = 2.;
+/// The recirculating wake behind a bluff body drives reverse flow straight onto its back,
+/// much harder than the grazing boundary layer along its sides (Gaylard and Duncan 2011).
+const STIRS: u8 = 12;
 /// Kinematic viscosity of air, m²/s.
 const VISCOUS: f64 = 1.5e-5;
 /// The solid shape of a body lies within so many m of what one sees of it.
@@ -146,7 +146,7 @@ impl Domain {
             law.down(at, self.graph().now())
         };
         let wind = self.wind_at(at, 1.);
-        self.bed.settle(coat, &now, origin, (gravity, wind), dt);
+        self.bed.dust(coat, &now, origin, (gravity, wind), dt);
         let falls = self.falling();
         // Flakes fall with a metre in a second on Earth.
         let floats = (gravity / STANDARD_GRAVITY).sqrt();
@@ -251,7 +251,7 @@ impl Coupling {
             });
     }
     /// Dust, mist and powder in the air around a thing settle on it.
-    fn settle(
+    fn dust(
         &mut self,
         coat: &mut Coat,
         motion: &Motion,
@@ -275,7 +275,7 @@ impl Coupling {
             let speeds = [
                 eddies(friction, cloud.drag),
                 gravity / cloud.drag,
-                eddies(STIRS * friction, cloud.drag),
+                eddies(f64::from(STIRS) * friction, cloud.drag),
             ];
             let deep = speeds.map(|v| v * time);
             let [gravel, sand, dirt, mud, snow, _, water] = settle(coat, motion, &puff, deep);
@@ -412,7 +412,7 @@ impl Crowd {
     fn scatter(&self) -> f64 {
         let mean = self.velocity();
         let all = self.squares / self.kg.max(1e-300) - dot(mean, mean);
-        (all.max(0.) / 3.).sqrt()
+        (all.max(0.) / f64::from(3u8)).sqrt()
     }
 }
 

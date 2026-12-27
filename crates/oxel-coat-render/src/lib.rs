@@ -514,6 +514,16 @@ impl Actors for Coats {
             slope_scale: 1.,
             clamp: 0.,
         };
+        // Keep the alpha channel of what lies underneath, since the sky-shelter pass reads
+        // its light share there, and leave its depth alone so thin dust edges draw no lines.
+        let over = BlendState {
+            color: BlendState::PREMULTIPLIED_ALPHA_BLENDING.color,
+            alpha: BlendComponent {
+                src_factor: BlendFactor::Zero,
+                dst_factor: BlendFactor::One,
+                operation: BlendOperation::Add,
+            },
+        };
         let [opaque, layer, glass, shadow] = checked(kit.gpu, "Coats", || {
             [
                 make(
@@ -535,8 +545,8 @@ impl Actors for Coats {
                     SAMPLES,
                     CompareFunction::GreaterEqual,
                     above,
-                    Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    true,
+                    Some(over),
+                    false,
                 ),
                 make(
                     "Coats on glass",

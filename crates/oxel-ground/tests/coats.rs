@@ -249,7 +249,7 @@ impl Dressed {
         let body = Arc::new(Surface::new(&corners, &mesh.triangles, 0.04));
         let drum = Mesh::drum(0.44, 0.28, 0.04);
         let drum = Arc::new(Surface::new(&drum.corners, &drum.triangles, 0.04));
-        let mut world = Domain::new_with_pickup(move |_: [f64; 2]| ground.clone());
+        let mut world = Domain::new_with_pickup(move |_: [f64; 2]| ground);
         (0..4).for_each(|wheel| world.wheel_wears(wheel, 0., 0.));
         Self {
             world,
