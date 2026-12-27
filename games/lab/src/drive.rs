@@ -544,7 +544,9 @@ impl Desk {
     }
     /// Whether the player looks out of the eyes of the person they are.
     pub fn own_eyes(&self) -> bool {
-        self.craft.is_person() && self.camera.following && self.camera.range < EYES
+        (self.craft.is_person() || self.craft.bench)
+            && self.camera.following
+            && self.camera.range < EYES
     }
     /// The place in the craft that the player looks out from.
     pub fn looks_out(&self) -> Option<&'static Eye> {

@@ -733,7 +733,8 @@ impl Wield {
             }
         }
         person.hands = hands;
-        person.shovel = (spec.kind == ToolKind::Shovel).then_some(pose);
+        let visible = self.drawn >= 0.5;
+        person.shovel = (spec.kind == ToolKind::Shovel && visible).then_some(pose);
 
         let tip_world = hips.translated(add(world_at, rotate(world_rot, spec.tip)));
         Some(Bite {

@@ -343,7 +343,12 @@ impl Game {
             self.patient,
         );
         if d.own_eyes()
-            && let Some(who) = &here.person
+            && let Some(who) = here.person.as_ref().or_else(|| {
+                here.card
+                    .bench
+                    .then(|| self.crafts.iter().find_map(|c| c.person.as_ref()))
+                    .flatten()
+            })
         {
             // Rigid, since a view that trails its own head makes people sick.
             d.camera.target = who.eye();

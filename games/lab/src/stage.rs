@@ -219,7 +219,9 @@ impl Cast {
 /// Everybody on foot, and then whoever sits in something. `within` is the craft that the
 /// player looks out of with the eyes of whoever is there. Their head would only be in the way.
 fn people(crafts: &[Shown], within: Option<&Card>) -> impl Iterator<Item = Look> {
-    let first_person = move |craft: &Shown| within == Some(craft.card);
+    let first_person = move |craft: &Shown| {
+        within == Some(craft.card) || within.is_some_and(|w| w.bench && craft.card.is_person())
+    };
     let looks = crafts.iter().enumerate().filter_map(move |(ci, craft)| {
         let shown = craft.person.as_ref()?;
         let pose = shown.pose();

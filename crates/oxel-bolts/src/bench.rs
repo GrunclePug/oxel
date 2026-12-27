@@ -916,11 +916,13 @@ impl Works {
                     let handle_dir = w_turn * V::NEG_Z;
                     let palm_down = w_turn * V::NEG_Y;
                     let r_at = w_at.translated((w_turn * right_local).to_array());
-                    hands[1] = Some(grip_on(r_at, palm_down, handle_dir, 1, 1.));
-                    // Long ring spanner or Shift (hard) takes both hands.
-                    if k == 2 || bench.hands.hard {
-                        let l_at = w_at.translated((w_turn * left_local).to_array());
-                        hands[0] = Some(grip_on(l_at, palm_down, handle_dir, 0, 1.));
+                    if r_at.relative_to(stands)[1] > 0.45 {
+                        hands[1] = Some(grip_on(r_at, palm_down, handle_dir, 1, 1.));
+                        // Long ring spanner or Shift (hard) takes both hands.
+                        if k == 2 || bench.hands.hard {
+                            let l_at = w_at.translated((w_turn * left_local).to_array());
+                            hands[0] = Some(grip_on(l_at, palm_down, handle_dir, 0, 1.));
+                        }
                     }
                 }
             }
@@ -937,11 +939,13 @@ impl Works {
                     let grip_local = V::new(0., up + 0.108, 0.082);
                     let steady_local = V::new(0., up + 0.145, 0.005);
                     let r_at = w_at.translated((w_turn * grip_local).to_array());
-                    hands[1] = Some(grip_on(r_at, w_turn * V::NEG_Y, w_turn * V::NEG_Z, 1, 1.));
-                    if bench.hands.hard || bench.hands.turn != 0. {
-                        let l_at = w_at.translated((w_turn * steady_local).to_array());
-                        hands[0] =
-                            Some(grip_on(l_at, w_turn * V::NEG_Y, w_turn * V::NEG_Z, 0, 0.8));
+                    if r_at.relative_to(stands)[1] > 0.45 {
+                        hands[1] = Some(grip_on(r_at, w_turn * V::NEG_Y, w_turn * V::NEG_Z, 1, 1.));
+                        if bench.hands.hard || bench.hands.turn != 0. {
+                            let l_at = w_at.translated((w_turn * steady_local).to_array());
+                            hands[0] =
+                                Some(grip_on(l_at, w_turn * V::NEG_Y, w_turn * V::NEG_Z, 0, 0.8));
+                        }
                     }
                 }
             }
