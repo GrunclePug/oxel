@@ -18,7 +18,7 @@ use oxel_systems::{
 };
 
 /// What the player asks for. Set it whenever it changes.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 pub struct Intent {
     /// Where to go in world x and z, with a length up to 1.
     pub go: [f64; 2],
@@ -51,7 +51,7 @@ impl Intent {
 params! {
     /// The body. The default is an ordinary adult in outdoor clothes. All of it may change
     /// while somebody walks.
-    #[derive(Clone, Copy, Debug, PartialEq)]
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
     pub struct Build {
         /// Their weight with clothes and boots.
         pub mass: f64 = 80., "mass" [40.0..=160., "kg", 1.];
@@ -76,7 +76,7 @@ params! {
         pub clothes: f64 = WaterBody::default().clothes, "drag of clothes in water" [1.0..=3., "", 0.02];
     }
 }
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Foot {
     /// Centre of the sole at its lower side, metres from the person's origin.
     pub at: Vec3,
@@ -115,7 +115,7 @@ pub(crate) struct Foot {
 }
 
 /// A jump from the dip to the moment the feet leave.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Spring {
     pub time: f64,
     pub dip: f64,
@@ -124,7 +124,7 @@ pub(crate) struct Spring {
 }
 
 /// Where a hand is on something that it holds.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 pub struct Touch {
     /// From the middle between the hips, in the axes of the world, m.
     pub at: Vec3,
@@ -147,6 +147,7 @@ impl Touch {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Person {
     pub build: Build,
     /// How the upper body moves on top of the steps.
@@ -264,7 +265,7 @@ pub struct Person {
 }
 
 /// The water around the body in this tick.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Wet {
     /// Elevation of the surface over the origin. Meaningless without depth.
     pub top: f64,
@@ -303,7 +304,7 @@ pub struct Swimming {
 }
 
 /// Sums since the start, for whoever checks.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 pub struct Books {
     /// Impulse from the feet, water, wind and weight on this person, N s.
     pub feet: Vec3,

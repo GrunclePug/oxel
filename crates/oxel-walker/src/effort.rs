@@ -29,7 +29,7 @@ params! {
 pub const MUSCLE: f64 = 0.25;
 
 /// What the ground asks for besides the speed itself.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 pub struct Way {
     /// Rise over run along the way.
     pub grade: f64,
@@ -124,7 +124,7 @@ pub fn stroll_with(most: f64, way: Way, e: &Effort) -> f64 {
 }
 
 /// How much is left in the legs.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct Wind {
     /// 1 fresh, 0 spent.
     pub left: f64,

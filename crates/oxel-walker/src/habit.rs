@@ -3,7 +3,7 @@ use oxel_systems::{params, params::unit};
 
 params! {
     /// Numbers that shape the steps. They may change while somebody walks.
-    #[derive(Clone, Copy, Debug, PartialEq)]
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
     pub struct Habit {
         /// The highest step taken without hands.
         pub step_up: f64 = 0.5, "highest step" [0.1..=0.8, unit::CENTIMETRE, 0.01];

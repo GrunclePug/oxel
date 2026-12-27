@@ -55,7 +55,7 @@ const TREAD: f64 = 1.;
 const HEAVE: f64 = 60.;
 
 /// How a swimmer moves now.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Swim {
     /// 0 upright, a quarter turn flat on the chest, more goes down. Radians, and
     /// radians per second.
@@ -516,7 +516,7 @@ pub(crate) struct Edge {
     pub drag: f64,
 }
 /// What one of them does to the water in a tick.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Breaks {
     entry: Entry,
     /// Air that it leaves behind, m³, and the sums of its places and speeds, times that.

@@ -7,7 +7,7 @@ use oxel_systems::{GRAVITY, math::*};
 use std::f64::consts::{PI, TAU};
 
 /// The body of somebody who fell.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Fall {
     /// From upright and facing +Z, and rad/s about the axes of the world.
     pub turn: Quat,
@@ -21,7 +21,7 @@ pub(crate) struct Fall {
 }
 
 /// Getting up: from where, to which place for the soles, and which way to face.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Rise {
     pub time: f64,
     /// Seconds that all of it takes.

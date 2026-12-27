@@ -81,7 +81,7 @@ fn half(left: bool, toes: bool) -> Underside {
 }
 
 /// The ground under one sole. It yields until it bears the load.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 pub struct Bed {
     /// Elevation of the surface.
     pub top: f64,

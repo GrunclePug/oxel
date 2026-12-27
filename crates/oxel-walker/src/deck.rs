@@ -4,7 +4,7 @@ use oxel_systems::math::*;
 
 /// Flat boxes on a body that somebody else moves. Tell it where the body is
 /// before each tick, and take what the feet gave it afterwards.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub struct Deck {
     /// The point of the body that `boxes`, `velocity` and `given` refer to.
     pub at: Location,
