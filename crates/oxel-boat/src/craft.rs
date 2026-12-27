@@ -1,5 +1,7 @@
 //! The boat in a world. It floats on the water of a [`oxel_ground::Domain`],
 //! pushes it, and digs itself into its bed.
+#[path = "state.rs"]
+pub mod state;
 use crate::{
     body::{Body, Six, Water, wrench},
     contact::Contact,
@@ -25,7 +27,7 @@ use std::sync::{
 };
 
 /// What the player holds, each from -1 to 1.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 pub struct Controls {
     /// Ahead or astern. At 0 the engines idle out of gear.
     pub throttle: f64,
@@ -170,7 +172,7 @@ pub struct Section {
 
 /// A square of waves around the boat. They add to those of the world, which go on
 /// where it ends.
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 pub struct Wake {
     /// The wet bottom and the spray leaving it in this same tick.
     pub contact: Arc<HullContact>,
@@ -199,7 +201,7 @@ const WINDOW: i128 = 1280;
 /// Where the names of boats begin among all that the ground meets: "boat".
 const DOCK: u64 = 0x626f_6174 << 32;
 
-#[derive(Clone, Copy, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Default)]
 struct Gather {
     edge: oxel_whitewater::Strip,
     volume: f64,
@@ -208,7 +210,7 @@ struct Gather {
 }
 
 /// A boat in a world. Set `controls` before each tick.
-#[derive(Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
 pub struct Boat {
     pub controls: Controls,
     pub vessel: Vessel,
@@ -257,6 +259,7 @@ pub struct Boat {
     swept: Vec<Vec<[f64; 2]>>,
     breath: Vec<f64>,
     /// What the ground meets of hull and drives, and the number it knows this boat by.
+    #[serde(skip)]
     skins: (Skin, Vec<Skin>),
     name: u64,
     /// The bed comes close to the hull somewhere.

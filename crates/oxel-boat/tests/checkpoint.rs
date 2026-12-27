@@ -146,3 +146,28 @@ fn restore_the_vessel_with_unclaimed_loads() {
         same(&live, &resumed);
     }
 }
+
+#[test]
+fn portable_hull_and_guest_keep_the_wake() -> std::io::Result<()> {
+    use oxel_boat::state::*;
+    let mut live = underway();
+    let guest = encode(&live)?;
+    let hull = encode_vessel(&live.vessel)?;
+    assert!(decode_vessel(&guest).is_err() && decode(&hull).is_err());
+    let mut resumed = decode(&guest)?;
+    assert_eq!(guest, encode(&resumed)?);
+    assert_eq!(hull, encode_vessel(&decode_vessel(&hull)?)?);
+    let base = live.at();
+    for _ in 0..12 {
+        for b in [&mut live, &mut resumed] {
+            b.meet(&mut Lake::default(), base, 1. / 60.);
+        }
+        assert_eq!(
+            encode_vessel(&live.vessel)?,
+            encode_vessel(&resumed.vessel)?
+        );
+    }
+    live.vessel.drives.pop();
+    assert!(encode(&live).is_err());
+    Ok(())
+}

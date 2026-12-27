@@ -5,7 +5,7 @@ use crate::foil::*;
 use glam::DVec3;
 use std::f64::consts::PI;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug)]
 pub struct Fin {
     /// Quarter chord at the root, in axes of the hull.
     pub root: DVec3,

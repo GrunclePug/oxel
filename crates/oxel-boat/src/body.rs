@@ -42,7 +42,7 @@ pub fn solve(mut a: Matrix, mut x: Six) -> Six {
     x
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug)]
 pub struct Body {
     /// Centre of mass.
     pub at: DVec3,

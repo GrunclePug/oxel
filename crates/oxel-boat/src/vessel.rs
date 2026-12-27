@@ -16,7 +16,7 @@ use std::sync::Arc;
 pub(crate) const GEARS: f64 = 0.97;
 
 /// Engine, shaft and propeller on a leg that may turn, tilt or stay fixed.
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 pub struct Drive {
     pub make: Arc<Make>,
     /// Turns of the engine per turn of the propeller.
@@ -93,7 +93,7 @@ pub struct Drive {
 }
 
 /// A space inside the hull that holds water.
-#[derive(Clone, Copy, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug)]
 pub struct Well {
     /// Area of the scuppers in its floor, m2.
     pub drains: f64,
@@ -144,7 +144,7 @@ impl Well {
     }
 }
 
-#[derive(Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
 pub struct Vessel {
     pub body: Body,
     pub hull: Hull,
@@ -186,7 +186,7 @@ pub struct Vessel {
 
 /// The other side of what moved the boat: impulses for whoever keeps the water.
 /// The ground has booked its own.
-#[derive(Clone, Debug, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default)]
 pub struct Exchange {
     /// Place and impulse on the water, N s. The waves of the hull have theirs
     /// already.

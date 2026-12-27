@@ -14,7 +14,7 @@ use oxel_ground::{
 
 params! {
     /// Everything on the boat that has a name in the menu.
-    #[derive(Clone, Debug, PartialEq)]
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
     pub struct Tuning {
         /// All outboards are alike.
         pub engine: Engine = Engine::default(), "engine";
@@ -36,7 +36,7 @@ params! {
 }
 params! {
     /// The outboards. As they are made they are two F150 of Yamaha.
-    #[derive(Clone, Debug, PartialEq)]
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
     pub struct Engine {
         /// Of all engines together at their propellers, at the rated speed. 100 kW are 134
         /// hp. More power comes from larger engines, and then from more of them.
@@ -68,7 +68,7 @@ params! {
 }
 params! {
     /// A propeller of the Wageningen B-series.
-    #[derive(Clone, Debug, PartialEq)]
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
     pub struct Propeller {
         /// Diameter and pitch grow with the power, or a stronger engine would only
         /// reach its speed limit sooner.
@@ -96,7 +96,7 @@ params! {
 }
 params! {
     /// Seen from behind, over the top.
-    #[derive(Debug)]
+    #[derive(serde::Serialize, serde::Deserialize, Debug)]
     pub enum Turning {
         Outwards = "outwards",
         Inwards = "inwards",
@@ -105,7 +105,7 @@ params! {
 }
 params! {
     /// How an outboard hangs on the transom, and what it weighs there.
-    #[derive(Clone, Debug, PartialEq)]
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
     pub struct Mount {
         /// Under way. Swung out, the propellers lift the bow, swung in, they press it down.
         pub trim: f64 = 3. * unit::DEGREE.one, "trim" [LOWEST_TRIM..=30. * unit::DEGREE.one, unit::DEGREE, 0.5 * unit::DEGREE.one];
@@ -144,7 +144,7 @@ params! {
 }
 params! {
     /// The hull without what stands on it.
-    #[derive(Clone, Debug, PartialEq)]
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
     pub struct Hull {
         /// Of the boat without its engines.
         pub mass: f64 = 3240., "mass without engines" [500.0..=20e3, "kg", 50.];
@@ -182,7 +182,7 @@ params! {
     }
 }
 params! {
-    #[derive(Debug)]
+    #[derive(serde::Serialize, serde::Deserialize, Debug)]
     pub enum Surface {
         Concrete = "concrete",
         Wood = "wood",
@@ -192,7 +192,7 @@ params! {
 params! {
     /// Assumed friction of the smooth painted bottom. Sand on the slipway
     /// covers it where it lies. Engines and blades still cut into the bed.
-    #[derive(Clone, Debug, PartialEq)]
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
     pub struct Slip {
         /// Use the sliding properties of the paint on hard surfaces and sand.
         pub enabled: bool = true, "smooth hull";
@@ -235,7 +235,7 @@ impl Slip {
 }
 params! {
     /// Sleep thresholds. An impulse or a change at the controls wakes the boat.
-    #[derive(Clone, Debug, PartialEq)]
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
     pub struct Sleep {
         /// Let a quiet hull hand its waves back to the world and stop moving.
         pub enabled: bool = true, "enabled";
@@ -263,7 +263,7 @@ params! {
 }
 params! {
     /// Steps and limits of the sums, for power that no boat of this size ever had.
-    #[derive(Clone, Debug, PartialEq)]
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
     pub struct Steps {
         /// Of hull, engines and propellers in a second.
         pub rate: f64 = 120., "of the hull" [30.0..=2000., "Hz", 30.];
@@ -276,7 +276,7 @@ params! {
 }
 params! {
     /// Hydraulics and levers.
-    #[derive(Clone, Debug, PartialEq)]
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
     pub struct Helm {
         /// Lever travel on either side of the centre before the gearbox engages.
         pub neutral: f64 = 0.05, "neutral travel" [0.01..=0.1, unit::PERCENT, 0.01];

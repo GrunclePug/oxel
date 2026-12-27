@@ -5,7 +5,7 @@ use glam::DVec3;
 use oxel_ground::systems::params;
 use std::f64::consts::PI;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug)]
 pub struct Station {
     pub r: f64,
     pub dr: f64,
@@ -18,7 +18,7 @@ pub struct Station {
 
 params! {
     /// Constants of the method. All others are geometry.
-    #[derive(Clone, Copy, Debug, PartialEq)]
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
     pub struct Law {
         /// Lift slope of a section over 2 pi, at no chord.
         pub slope: f64 = 0.485, "lift" [0.1..=1.5, "", 0.01];
@@ -47,7 +47,7 @@ params! {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 pub struct Propeller {
     /// Downward acceleration over the disc, m/s², which sets cavitation pressure.
     pub gravity: f64,
@@ -86,7 +86,7 @@ pub struct Load {
 }
 
 /// Speed that each ring adds to the water, aft and with the turning.
-#[derive(Clone, Debug, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default)]
 pub struct Wake {
     pub aft: Vec<f64>,
     pub swirl: Vec<f64>,

@@ -20,7 +20,7 @@ const PACE: f64 = 0.1;
 /// Friction in a [`Patch::period`] over the cube of the angle that a wave turns
 /// by in it.
 const RUB: f64 = 0.1;
-#[derive(Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
 pub struct Patch {
     pub n: usize,
     pub cell: f64,
@@ -71,12 +71,52 @@ pub struct Patch {
     /// The waves go on outside, so the window only moves when it shares them.
     shared: bool,
     planned: (f64, f64, f64),
+    #[serde(skip)]
     work: [Vec<Complex32>; 2],
+    #[serde(skip)]
     scratch: Vec<Complex32>,
+    #[serde(skip, default = "crate::state::plans")]
     fft: [Arc<dyn Fft<f32>>; 2],
 }
 
 impl Patch {
+    pub(crate) fn fits(&self) -> bool {
+        let n = self.n;
+        (8..=1024).contains(&n)
+            && n.is_power_of_two()
+            && self.cell.is_finite()
+            && self.cell > 0.
+            && [
+                self.height.len(),
+                self.potential.len(),
+                self.filled.len(),
+                self.next[0].len(),
+                self.next[1].len(),
+                self.felt[0].len(),
+                self.felt[1].len(),
+                self.turn.len(),
+                self.reach.len(),
+            ]
+            .into_iter()
+            .all(|len| len == n * n)
+    }
+
+    pub(crate) fn replan(&mut self) {
+        // FFT workspace sizes depend on the machine that reads the save.
+        let mut planner = FftPlanner::new();
+        self.fft = [
+            planner.plan_fft_forward(self.n),
+            planner.plan_fft_inverse(self.n),
+        ];
+        self.work = std::array::from_fn(|_| vec![Complex32::default(); self.n * self.n]);
+        self.scratch.resize(
+            self.fft[0]
+                .get_inplace_scratch_len()
+                .max(self.fft[1].get_inplace_scratch_len()),
+            Complex32::default(),
+        );
+    }
+
     /// `n` has to be a power of two, at least 8.
     pub fn new(n: usize, cell: f64, centre: DVec3) -> Self {
         assert!(n.is_power_of_two() && n >= 8);
