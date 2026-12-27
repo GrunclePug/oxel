@@ -11,7 +11,7 @@ pub mod camera;
 pub mod dump;
 pub mod flicker;
 pub mod game;
-pub mod input;
+pub use oxel_input::input;
 pub mod save;
 pub mod scene;
 pub mod sim;

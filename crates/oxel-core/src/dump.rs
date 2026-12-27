@@ -21,16 +21,7 @@ pub enum DumpError {
     },
 }
 
-/// Writes `value` as RON on one line, with spaces after separators.
-pub(crate) fn one_line<T: Serialize + ?Sized>(value: &T) -> Result<String, ron::Error> {
-    let config = ron::ser::PrettyConfig::new()
-        .compact_arrays(true)
-        .compact_structs(true)
-        .compact_maps(true)
-        .new_line("\n".to_string())
-        .separator(" ".to_string());
-    ron::ser::to_string_pretty(value, config)
-}
+pub(crate) use oxel_input::one_line;
 
 /// A dump being built: the game registers components and resources, then calls [`Dump::finish`].
 ///

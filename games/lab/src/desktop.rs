@@ -154,7 +154,7 @@ impl ApplicationHandler for Application {
         let Some(s) = self.active.as_mut() else {
             return;
         };
-        if s.window.id() != id {
+        if s.window.id() != id || !s.focus.accepts(&event) {
             return;
         }
         let _ = s.input.on_window_event(&s.window, &event);
@@ -265,6 +265,7 @@ struct Session {
     last: Instant,
     hidden: bool,
     dirty: bool,
+    focus: oxel_input::router::Focus,
     ctrl: bool,
     pads: Reader,
     retry: Option<Instant>,
@@ -365,6 +366,7 @@ impl Session {
             last: Instant::now(),
             hidden: false,
             dirty: false,
+            focus: Default::default(),
             ctrl: false,
             pads: Reader::open(),
             retry: None,

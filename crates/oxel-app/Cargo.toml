@@ -15,6 +15,7 @@ audio-device = ["audio", "oxel-audio/device"]
 generated-terrain = ["dep:oxel-landscape"]
 
 [dependencies]
+oxel-input = { workspace = true, features = ["window"] }
 oxel-ui.workspace = true
 oxel-water.workspace = true
 anyhow.workspace = true

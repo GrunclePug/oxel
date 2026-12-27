@@ -2487,6 +2487,7 @@ dependencies = [
  "oxel-audio",
  "oxel-chunks",
  "oxel-core",
+ "oxel-input",
  "oxel-landscape",
  "oxel-render",
  "oxel-ui",
@@ -2672,6 +2673,7 @@ dependencies = [
  "oxel-asset",
  "oxel-chunks",
  "oxel-combat",
+ "oxel-input",
  "oxel-water",
  "oxel-weather",
  "ron",
@@ -2785,6 +2787,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxel-input"
+version = "0.164.2"
+dependencies = [
+ "anyhow",
+ "gilrs",
+ "libm",
+ "oxel-asset",
+ "ron",
+ "serde",
+ "thiserror 2.0.21",
+ "winit",
+]
+
+[[package]]
 name = "oxel-inventory"
 version = "0.164.2"
 dependencies = [
@@ -2805,7 +2821,6 @@ dependencies = [
  "egui",
  "egui-wgpu",
  "egui-winit",
- "gilrs",
  "glam 0.33.12",
  "gltf",
  "image",
@@ -2821,6 +2836,7 @@ dependencies = [
  "oxel-drift",
  "oxel-ground",
  "oxel-ground-render",
+ "oxel-input",
  "oxel-machine-sound",
  "oxel-planet",
  "oxel-plants",
@@ -3083,6 +3099,7 @@ dependencies = [
  "bytemuck",
  "oxel-asset",
  "oxel-core",
+ "oxel-input",
 ]
 
 [[package]]

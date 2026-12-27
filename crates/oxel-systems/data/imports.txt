@@ -1,5 +1,5 @@
 anim asset core
-app asset audio core landscape render ui water
+app asset audio core input landscape render ui water
 asset
 audio
 boat ground whitewater
@@ -13,7 +13,7 @@ cloth bodies ground systems
 coat matter systems
 coat-render coat ground ground-render
 combat core physics
-core asset chunks water weather
+core asset chunks input water weather
 demo anim app asset character chunks combat core inventory landscape lifeskill nav npc physics quests render water world
 divide ground soil
 drift ground systems vehicle
@@ -22,8 +22,9 @@ experimental
 ground burn coat hydro sea sky soil systems
 ground-render experimental ground hydro
 hydro soil systems
+input
 inventory asset core
-lab audio boat bodies bolts chunks chunks-render coat coat-render divide drift ground ground-render machine-sound planet plants space validation-scenes vehicle walker whitewater
+lab audio boat bodies bolts chunks chunks-render coat coat-render divide drift ground ground-render input machine-sound planet plants space validation-scenes vehicle walker whitewater
 landscape chunks core water
 lifeskill asset core inventory water
 machine-sound audio burn systems vehicle
@@ -43,7 +44,7 @@ soil
 space burn ground sky systems
 systems
 tool asset core render
-ui asset core
+ui asset core input
 validation boat bodies bolts burn cloth divide drift ground hydro matter planet plants sea sky soil space systems validation-scenes vehicle walker whitewater
 validation-scenes boat bodies bolts cloth ground hydro matter plants sea soil vehicle
 vehicle burn systems

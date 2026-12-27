@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use oxel_core::{Action, InputFrame};
+use crate::input::{Action, InputFrame};
 use serde::{Deserialize, Serialize};
 pub use winit::event::MouseButton;
 pub use winit::keyboard::KeyCode;
@@ -22,7 +22,7 @@ pub enum Input {
 const MAX_BINDINGS: usize = 64;
 
 /// Replace the listed actions, keeping all other bindings in their original order.
-pub(crate) fn rebound<A: Action>(
+pub fn rebound<A: Action>(
     current: &[(Input, A)],
     changes: &BTreeMap<A, Vec<Input>>,
 ) -> anyhow::Result<Vec<(Input, A)>> {
@@ -45,8 +45,8 @@ pub(crate) fn rebound<A: Action>(
 /// The most screen commands queued at once; more are dropped.
 const MAX_COMMANDS: usize = 64;
 
-/// The most wheel notches queued in one direction.
-const MAX_NOTCHES: u32 = 16;
+/// The most wheel notches waiting for a tick.
+const MAX_NOTCHES: usize = 16;
 
 /// Releases the pointer, then quits, unless a game screen claims it or the UI is open.
 pub const RELEASE_KEY: KeyCode = KeyCode::Escape;
@@ -68,12 +68,12 @@ pub struct InputState<A: Action> {
     tapped: u64,
     previous: u64,
     look: [f64; 2],
-    // Wheel notches not yet turned into ticks: away from the player, towards them.
-    notches: [u32; 2],
+    // One ordered stream. Opposite turns must not cancel within the same tick.
+    notches: std::collections::VecDeque<bool>,
     // The wheel bindings held last tick, so the next notch waits a tick.
     previous_bindings: u64,
     // Screen commands not yet given a tick, oldest first.
-    commands: std::collections::VecDeque<oxel_core::Command>,
+    commands: std::collections::VecDeque<crate::input::Command>,
 }
 
 impl<A: Action> InputState<A> {
@@ -90,14 +90,14 @@ impl<A: Action> InputState<A> {
             tapped: 0,
             previous: 0,
             look: [0.0; 2],
-            notches: [0; 2],
+            notches: std::collections::VecDeque::new(),
             previous_bindings: 0,
             commands: std::collections::VecDeque::new(),
         }
     }
 
     /// Queues a screen command: each tick takes the oldest one.
-    pub fn command(&mut self, command: oxel_core::Command) {
+    pub fn command(&mut self, command: crate::input::Command) {
         if self.commands.len() < MAX_COMMANDS {
             self.commands.push_back(command);
         }
@@ -116,8 +116,11 @@ impl<A: Action> InputState<A> {
     /// becomes one tick with the wheel's binding held, after a tick without it,
     /// so every notch is a separate press however fast the wheel spins.
     pub fn wheel(&mut self, up: bool, count: u32) {
-        let queued = &mut self.notches[usize::from(!up)];
-        *queued = queued.saturating_add(count).min(MAX_NOTCHES);
+        if self.bound(Input::Wheel(up)) != 0 {
+            let room = MAX_NOTCHES - self.notches.len();
+            self.notches
+                .extend(std::iter::repeat_n(up, room.min(count as usize)));
+        }
     }
 
     /// Records `input` going down or up. Unbound inputs are ignored.
@@ -149,11 +152,11 @@ impl<A: Action> InputState<A> {
     pub fn release_all(&mut self) {
         self.down = 0;
         self.look = [0.0; 2];
-        self.notches = [0; 2];
+        self.notches.clear();
     }
 
     /// Discard even pending taps and commands when replacing the world.
-    pub(crate) fn reset(&mut self) {
+    pub fn reset(&mut self) {
         self.release_all();
         self.tapped = 0;
         self.previous = 0;
@@ -179,15 +182,11 @@ impl<A: Action> InputState<A> {
     pub fn frame(&mut self) -> InputFrame<A> {
         let mut held = 0;
         let mut wheel = 0;
-        for (dir, up) in [(0, true), (1, false)] {
-            if self.notches[dir] == 0 {
-                continue;
-            }
+        if let Some(&up) = self.notches.front() {
             let bits = self.bound(Input::Wheel(up));
-            // A tick held, then a tick free: each notch its own press.
             if bits & self.previous_bindings == 0 {
-                wheel |= bits;
-                self.notches[dir] -= 1;
+                wheel = bits;
+                self.notches.pop_front();
             }
         }
         self.previous_bindings = wheel;
@@ -270,7 +269,7 @@ mod tests {
     #[test]
     fn screen_commands_take_a_tick_each_in_order() {
         let mut s = InputState::new(BINDINGS);
-        let c = |kind| oxel_core::Command { kind, a: 0, b: 0 };
+        let c = |kind| crate::input::Command { kind, a: 0, b: 0 };
         s.command(c(1));
         s.command(c(2));
         assert_eq!(s.frame().command, Some(c(1)));
@@ -299,6 +298,18 @@ mod tests {
         s.wheel(true, 4);
         s.release_all();
         assert!((0..4).all(|_| !s.frame().pressed(Act::Use)));
+    }
+
+    #[test]
+    fn turns_keep_their_order_when_the_wheel_reverses() {
+        let mut s = InputState::new(&[
+            (Input::Wheel(true), Act::Use),
+            (Input::Wheel(false), Act::Forward),
+        ]);
+        s.wheel(false, 2);
+        s.wheel(true, 1);
+        s.wheel(false, 1);
+        assert_eq!(std::array::from_fn(|_| s.frame().pressed), [1, 0, 1, 8, 1]);
     }
 
     #[test]

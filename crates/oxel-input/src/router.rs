@@ -1,14 +1,42 @@
 //! Where window input goes: to the game, to the UI layer, to the pointer grab, or nowhere.
 //!
-//! Kept apart from winit's event types so the rules can be tested without a window.
+//! Focus filters native events. Router works with buttons and keys without a window.
 
-use oxel_ui::UiEvent;
+use crate::UiEvent;
 
 use crate::bindings::{Input, KeyCode, MouseButton, RELEASE_KEY};
 
+/// Filter device presses before shortcuts or a UI can act on them. Focus
+/// arrives after opening on some platforms, so only an explicit loss mutes it.
+#[derive(Default)]
+pub struct Focus {
+    away: bool,
+}
+impl Focus {
+    pub fn accepts(&mut self, event: &winit::event::WindowEvent) -> bool {
+        use winit::event::{ElementState, WindowEvent};
+        match event {
+            WindowEvent::Focused(focused) => {
+                self.away = !focused;
+                true
+            }
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic,
+                ..
+            } => event.state == ElementState::Released || (!self.away && !is_synthetic),
+            WindowEvent::MouseInput { state, .. } => !self.away || *state == ElementState::Released,
+            WindowEvent::MouseWheel { .. }
+            | WindowEvent::ModifiersChanged(_)
+            | WindowEvent::Ime(_) => !self.away,
+            _ => true,
+        }
+    }
+}
+
 /// What to do with an input event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Route {
+pub enum Route {
     /// Pass it to the session.
     Game(Input, bool),
     /// Pass it to the UI layer.
@@ -44,7 +72,7 @@ impl Route {
         })
     }
 
-    pub(crate) fn ui_button(button: MouseButton, down: bool) -> Self {
+    pub fn ui_button(button: MouseButton, down: bool) -> Self {
         match button {
             MouseButton::Left => Self::Ui(UiEvent::Primary(down)),
             MouseButton::Right if down => Self::Ui(UiEvent::Secondary),
@@ -59,7 +87,7 @@ impl Route {
 /// (on X11, a grab before the window is viewable fails) the router keeps
 /// wanting it, and tries again when the window gains focus or is clicked.
 #[derive(Clone, Debug)]
-pub(crate) struct Router {
+pub struct Router {
     live: bool,
     grabbed: bool,
     wanted: bool,
@@ -71,7 +99,7 @@ pub(crate) struct Router {
 
 impl Router {
     /// A router for live play (which wants the pointer from the start) or replay.
-    pub(crate) fn new(live: bool) -> Self {
+    pub fn new(live: bool) -> Self {
         Self {
             live,
             grabbed: false,
@@ -85,12 +113,12 @@ impl Router {
 
     /// Whether cursor mode is on: the pointer is free for the game's screens
     /// while the keys still play.
-    pub(crate) fn cursor(&self) -> bool {
+    pub fn cursor(&self) -> bool {
         self.cursor
     }
 
     /// Turns cursor mode on or off. Returns the route that frees or captures the pointer.
-    pub(crate) fn set_cursor(&mut self, on: bool) -> Route {
+    pub fn set_cursor(&mut self, on: bool) -> Route {
         if self.cursor == on || !self.live {
             return Route::Ignore;
         }
@@ -106,17 +134,17 @@ impl Router {
     }
 
     /// Lets Escape open the pause menu instead of releasing the pointer and quitting.
-    pub(crate) fn set_menu(&mut self, menu: bool) {
+    pub fn set_menu(&mut self, menu: bool) {
         self.menu = menu;
     }
 
     /// Whether the UI layer currently captures input focus.
-    pub(crate) fn is_ui_focused(&self) -> bool {
+    pub fn is_ui_focused(&self) -> bool {
         self.ui_focused
     }
 
     /// Toggles or sets UI focus. Returns the route needed to adjust the pointer grab.
-    pub(crate) fn set_ui_focus(&mut self, focused: bool) -> Route {
+    pub fn set_ui_focus(&mut self, focused: bool) -> Route {
         if self.ui_focused == focused {
             return Route::Ignore;
         }
@@ -137,17 +165,17 @@ impl Router {
     }
 
     /// Whether the pointer should be captured now but isn't.
-    pub(crate) fn wants_grab(&self) -> bool {
+    pub fn wants_grab(&self) -> bool {
         !self.ui_focused && !self.cursor && self.wanted && !self.grabbed
     }
 
     /// Whether pointer motion reaches the game.
-    pub(crate) fn is_grabbed(&self) -> bool {
+    pub fn is_grabbed(&self) -> bool {
         !self.ui_focused && self.grabbed
     }
 
     /// Reports whether a grab or release left the pointer captured.
-    pub(crate) fn grabbed(&mut self, on: bool) {
+    pub fn grabbed(&mut self, on: bool) {
         self.grabbed = on;
         if !on {
             self.escape_down = false;
@@ -156,7 +184,7 @@ impl Router {
 
     /// A key event. `synthetic` presses are the ones X11 invents for keys
     /// already held when focus arrives.
-    pub(crate) fn key(
+    pub fn key(
         &mut self,
         code: KeyCode,
         down: bool,
@@ -209,7 +237,7 @@ impl Router {
     }
 
     /// A mouse button event.
-    pub(crate) fn button(&mut self, button: MouseButton, down: bool) -> Route {
+    pub fn button(&mut self, button: MouseButton, down: bool) -> Route {
         if self.ui_focused {
             return Route::ui_button(button, down);
         }
@@ -234,8 +262,8 @@ impl Router {
 
     /// Focus moving to or from the window. Losing it releases the pointer, but
     /// the router still wants it back when focus returns.
-    pub(crate) fn focus(&mut self, focused: bool) -> Route {
-        if !focused && self.grabbed {
+    pub fn focus(&mut self, focused: bool) -> Route {
+        if !focused && (self.grabbed || self.cursor) {
             Route::Release
         } else if focused && self.wants_grab() {
             Route::Grab
@@ -250,6 +278,19 @@ mod tests {
     use super::*;
 
     const W: KeyCode = KeyCode::KeyW;
+
+    #[test]
+    fn unfocused_windows_ignore_input_but_still_receive_lifecycle_events() {
+        use winit::event::{Ime, WindowEvent};
+        let mut focus = Focus::default();
+        let text = WindowEvent::Ime(Ime::Commit("w".into()));
+        assert!(focus.accepts(&text));
+        assert!(focus.accepts(&WindowEvent::Focused(false)));
+        assert!(!focus.accepts(&text));
+        assert!(focus.accepts(&WindowEvent::CloseRequested));
+        assert!(focus.accepts(&WindowEvent::Focused(true)));
+        assert!(focus.accepts(&text));
+    }
 
     /// Applies a route's effect on the pointer the way the window does, with grabs succeeding.
     fn apply(r: &mut Router, route: Route) -> Route {
@@ -414,6 +455,18 @@ mod tests {
         assert!(!r.wants_grab());
         assert_eq!(r.focus(true), Route::Ignore);
         assert_eq!(r.key(RELEASE_KEY, true, false, false, false), Route::Quit);
+    }
+
+    #[test]
+    fn focus_loss_releases_keys_even_when_the_cursor_is_free() {
+        let mut router = Router::new(true);
+        router.set_cursor(true);
+        assert_eq!(
+            router.key(KeyCode::KeyW, true, false, false, false),
+            Route::Game(Input::Key(KeyCode::KeyW), true)
+        );
+        assert_eq!(router.focus(false), Route::Release);
+        assert_eq!(router.focus(true), Route::Ignore);
     }
 
     #[test]

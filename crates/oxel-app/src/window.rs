@@ -68,6 +68,7 @@ pub(crate) fn run<'a, G: Game>(
         client,
         options,
         boot,
+        focus: Default::default(),
         router: Router::new(options.live),
         ui,
         profile,
@@ -135,6 +136,7 @@ struct App<'a, G: Game> {
     client: &'a Client<G::Action>,
     options: &'a Options<'a>,
     boot: Boot<'a, G>,
+    focus: oxel_input::router::Focus,
     router: Router,
     ui: UiContext,
     profile: Option<&'a mut Profile>,
@@ -1088,7 +1090,7 @@ impl<G: Game> ApplicationHandler for App<'_, G> {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
-        if self.error.is_some() {
+        if self.error.is_some() || !self.focus.accepts(&event) {
             return;
         }
         let route = match event {
@@ -1101,6 +1103,7 @@ impl<G: Game> ApplicationHandler for App<'_, G> {
             }
             WindowEvent::Focused(focused) => {
                 if !focused {
+                    self.ui.set_shift(false);
                     self.release_cursor_mouse();
                 }
                 self.router.focus(focused)

@@ -49,6 +49,8 @@ params! {
 params! {
     #[derive(Clone, Debug)]
     pub struct Gamepad {
+        /// Listen to controllers alongside the keyboard and mouse.
+        pub enabled: bool = true, "enabled";
         /// So far both sticks may stand from their middle and still do nothing. More of it for
         /// a worn stick that drifts.
         pub dead: f64 = 0.12, "dead zone" [0.0..=0.5, unit::PERCENT, 0.01];

@@ -9,9 +9,12 @@ publish.workspace = true
 repository.workspace = true
 
 [features]
+default = ["pads"]
+pads = ["oxel-input/pads"]
 ray-probe = ["dep:oxel-chunks", "dep:oxel-chunks-render"]
 
 [dependencies]
+oxel-input = { workspace = true, features = ["window"] }
 oxel-chunks = { workspace = true, optional = true }
 oxel-chunks-render = { workspace = true, optional = true }
 anyhow.workspace = true
@@ -20,7 +23,6 @@ clap.workspace = true
 egui.workspace = true
 egui-wgpu.workspace = true
 egui-winit.workspace = true
-gilrs = "0.11.2"
 glam = { version = "0.33.12", features = ["bytemuck"] }
 gltf.workspace = true
 image.workspace = true

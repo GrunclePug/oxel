@@ -115,8 +115,10 @@ fn client(name: &str) -> bool {
     matches!(
         name,
         "wgpu" | "wgpu-core" | "wgpu-hal" | "wgpu-types" | "ash"
-    ) || matches!(name, "winit" | "raw-window-handle" | "sdl2")
-        || matches!(name, "egui" | "egui-wgpu" | "egui-winit")
+    ) || matches!(
+        name,
+        "gilrs" | "gilrs-core" | "winit" | "raw-window-handle" | "sdl2"
+    ) || matches!(name, "egui" | "egui-wgpu" | "egui-winit")
         || matches!(name, "cpal" | "alsa" | "rodio" | "kira")
 }
 
@@ -148,8 +150,10 @@ fn check(packages: &[Package]) {
                 ("ground" | "bodies", "oxel-vehicle") => {
                     exceptions.insert(format!("{name} vehicle"));
                 }
-                // The walker may declare draw, but no simulation may enable it.
-                ("walker", "oxel-ground-render" | "wgpu") if dep.optional => {
+                // Only clients may turn on drawing or physical devices.
+                ("walker", "oxel-ground-render" | "wgpu") | ("input", "winit" | "gilrs")
+                    if dep.optional =>
+                {
                     exceptions.insert(format!("{name} {}", dep.name));
                 }
                 (_, target) => {
@@ -170,6 +174,8 @@ fn check(packages: &[Package]) {
     let expected = [
         "bodies vehicle",
         "ground vehicle",
+        "input gilrs",
+        "input winit",
         "walker oxel-ground-render",
         "walker wgpu",
     ];
@@ -196,7 +202,11 @@ fn engine_boundaries() {
 
 #[test]
 fn devices_are_client_only() {
-    assert!(["wgpu", "winit", "cpal"].into_iter().all(client));
+    assert!(
+        ["wgpu", "winit", "gilrs", "gilrs-core", "cpal"]
+            .into_iter()
+            .all(client)
+    );
     assert!(!client("oxel-server"));
 }
 

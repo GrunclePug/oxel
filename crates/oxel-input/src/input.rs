@@ -271,7 +271,7 @@ impl<A: Action> InputScript<A> {
         );
         for seg in &self.segments {
             let line =
-                crate::dump::one_line(seg).expect("segments of plain enums and integers serialize");
+                crate::one_line(seg).expect("segments of plain enums and integers serialize");
             out.push_str("        ");
             out.push_str(&line);
             out.push_str(",\n");
@@ -320,7 +320,7 @@ fn mask<A: Action>(actions: &[A]) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Rng;
+    use oxel_asset::rng::Rng;
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
     enum Act {

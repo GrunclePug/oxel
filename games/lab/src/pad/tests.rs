@@ -1,4 +1,10 @@
 use super::*;
+use oxel_ground::systems::params::Value;
+use std::{
+    sync::mpsc::{SyncSender, sync_channel},
+    time::{Duration, SystemTime},
+};
+
 use crate::{
     craft::{FLEET, exhibit},
     field::Field,
@@ -123,23 +129,6 @@ fn triggers_and_stick_drive_as_far_as_they_are_moved() {
     rig.frame(FRAME, &[Moves(BACK, 0.), Moves(Axis::LeftX, 0.), Up(South)]);
     let none = (rig.tick(), rig.tick()).1;
     assert_eq!((none.throttle, none.steer, none.brake), (0., 0., false));
-}
-#[test]
-fn a_stick_at_rest_is_quiet_and_its_way_begins_at_nothing() {
-    let like = Gamepad::default();
-    let one = |x| shape(x, like.dead, like.full, like.steers);
-    assert_eq!([one(0.), one(like.dead), one(-like.dead)], [0., 0., 0.]);
-    assert!(one(like.dead + 0.01) < 0.01);
-    assert_eq!([one(0.96), one(-1.)], [1., -1.]);
-    let mut last = 0.;
-    for i in 0..=100 {
-        let now = one(f64::from(i) / 100.);
-        assert!(now >= last && one(-f64::from(i) / 100.) == -now);
-        last = now;
-    }
-    // Aslant it is as far as straight ahead, and it keeps its way.
-    let [x, y] = round([0.6, 0.6], like.dead, like.full, like.steers);
-    assert!(x == y && (x.hypot(y) - one(0.6_f64.hypot(0.6))).abs() < 1e-9);
 }
 #[test]
 fn what_happens_between_two_ticks_reaches_the_next_one() {
@@ -451,18 +440,17 @@ fn the_panel_of_controls_shows_the_pad_while_there_is_one() {
 }
 /// Without a thread, and with the time of each event as the system gives it.
 fn reader() -> (SyncSender<(SystemTime, Event)>, Reader) {
-    let (tell, events) = sync_channel(ROOM);
-    (tell, Reader::of(events))
+    let (tell, events) = sync_channel(16);
+    (tell, Reader(pad::Reader::of(events)))
 }
 #[test]
 fn a_reader_that_ends_lets_go() {
     let mut rig = Rig::truck();
     let (tell, mut reader) = reader();
-    let later = SystemTime::now() + LOOK;
+    let later = SystemTime::now() + Duration::from_secs(1);
     for what in [Comes, Moves(GAS, 1.)] {
         tell.send((later, Event { pad: 0, what })).unwrap();
     }
-    reader.missed = SystemTime::UNIX_EPOCH;
     reader.pass(rig.desk(), true);
     rig.frame(FRAME, &[]);
     assert_eq!(rig.now()[0], 1.);
@@ -510,7 +498,7 @@ fn what_happened_behind_the_window_does_nothing_however_late_it_comes() {
     assert!(!desk.paused && desk.enter.is_none() && desk.pads.here());
     assert_eq!(rig.now()[0], 0.);
     // What the player does now counts, once the trigger was up.
-    let now = SystemTime::now() + LOOK;
+    let now = SystemTime::now() + Duration::from_secs(1);
     say(now, Moves(GAS, 0.7));
     reader.pass(rig.desk(), true);
     rig.frame(FRAME, &[]);
@@ -614,10 +602,71 @@ fn every_vehicle_has_the_layout_of_the_pickup_with_its_own_switches() {
         assert_eq!(layout.does(card, South), Some(K(Key::Space)));
     }
 }
+
 #[test]
-fn triggers_of_unknown_pads_and_sticks_on_z_are_told_apart() {
-    assert_eq!(axis(Named::RightZ, -1., true), Some((GAS, 0.)));
-    assert_eq!(axis(Named::LeftZ, 1., true), Some((BACK, 1.)));
-    assert_eq!(axis(Named::LeftZ, 0.5, false), Some((Axis::RightX, 0.5)));
-    assert_eq!(axis(Named::RightZ, 0.5, false), Some((Axis::RightY, -0.5)));
+fn switching_off_cancels_held_and_queued_pad_input_until_neutral() {
+    let mut rig = Rig::truck();
+    rig.keys(&[(Key::A, true)]);
+    rig.frame(
+        FRAME,
+        &[Comes, Down(South), Moves(GAS, 1.), Moves(Axis::RightX, 1.)],
+    );
+    assert!(rig.desk().control.brake);
+    let yaw = rig.desk().camera.yaw;
+    // No tick between that press and switching off.
+    rig.desk().set("gamepad/enabled", Value::Switch(false));
+    rig.frame(
+        FRAME,
+        &[Down(Start), Up(Start), Down(North), Moves(GAS, 0.9)],
+    );
+    let c = rig.tick();
+    assert_eq!((c.steer, c.throttle, c.brake), (1., 0., false));
+    assert!(!rig.desk().paused && !rig.desk().pads.here());
+    assert_eq!(rig.desk().camera.yaw, yaw);
+    rig.desk().set("gamepad/enabled", Value::Switch(true));
+    rig.frame(FRAME, &[Moves(GAS, 0.8), Moves(Axis::RightX, 0.8)]);
+    assert!(rig.desk().pads.here() && !rig.desk().control.brake);
+    assert_eq!(rig.now(), [0., 1.]);
+    assert_eq!(rig.desk().camera.yaw, yaw);
+    rig.frame(
+        FRAME,
+        &[Moves(GAS, 0.), Moves(GAS, 1.), Up(South), Down(South)],
+    );
+    assert_eq!(rig.now(), [1., 1.]);
+    assert!(rig.desk().control.brake);
+}
+
+#[test]
+fn disabling_an_idle_pad_keeps_a_keyboard_tap_waiting_for_the_next_tick() {
+    let mut rig = Rig::truck();
+    rig.frame(FRAME, &[Comes]);
+    rig.keys(&[(Key::Space, true), (Key::Space, false)]);
+    rig.desk().set("gamepad/enabled", Value::Switch(false));
+    rig.frame(FRAME, &[]);
+    assert!(rig.tick().brake);
+    assert!(!rig.tick().brake);
+}
+
+#[test]
+fn unplugging_a_pad_keeps_a_key_held_even_if_it_was_bound_to_the_same_button() {
+    let mut rig = Rig::truck();
+    rig.keys(&[(Key::Space, true), (Key::W, true)]);
+    rig.frame(FRAME, &[Comes, Down(South), Moves(BACK, 1.)]);
+    rig.frame(FRAME, &[Goes]);
+    let c = rig.tick();
+    assert_eq!((c.throttle, c.brake), (1., true));
+    rig.keys(&[(Key::Space, false), (Key::W, false)]);
+    let c = rig.tick();
+    assert_eq!((c.throttle, c.brake), (0., false));
+}
+
+#[test]
+fn unplug_after_using_the_pad_keeps_a_keyboard_tap_between_ticks() {
+    let mut rig = Rig::truck();
+    rig.frame(FRAME, &[Comes, Down(South), Up(South)]);
+    assert!(rig.tick().brake);
+    rig.keys(&[(Key::W, true), (Key::W, false)]);
+    rig.frame(FRAME, &[Goes]);
+    assert_eq!(rig.tick().throttle, 1.);
+    assert_eq!(rig.tick().throttle, 0.);
 }
