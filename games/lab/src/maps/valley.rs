@@ -3,11 +3,13 @@
 //! broken from the slopes and the creek has washed out.
 use super::{
     noise::{bumps, hills, smooth},
+    road::{Paint, Spot},
     things::{Strewn, Thing, kinds, strewn},
 };
 use crate::woods::{Plan, between_cells};
 use oxel_divide::{Divide, Lie, Scenario};
 use oxel_ground::{CELL, Column, Domain, Geology, GroundCell, Location};
+use oxel_ground_render::Mark;
 use oxel_plants::{
     Species,
     floor::{Crowns, Season, Site, turf},
@@ -212,6 +214,20 @@ const ROLLED: [[f64; 4]; 7] = [
     [-58., -1., 1.5, 2.8],
     [83., -1., 1.3, 2.2],
 ];
+
+/// The lane that leads up to the ramp of Divide. Its other places have no road.
+pub fn to_the_ramp(site: &super::Site) -> Vec<Mark> {
+    let mut paint = Paint::default();
+    if site.scenario == Scenario::Rollover {
+        for side in [-2.2, 2.2] {
+            paint.line(|z| [side, z], [-24., 0.5], [1., 0.], 0.7);
+        }
+        paint.stop([[-2.1, 0.3], [2.1, 0.3]], 0.75);
+        paint.arrow(Spot::new([0., -3.2], 0.), 0.7);
+        paint.patch(Spot::new([1.9, -14.], 0.05), [1.9, 3.4], 0.8);
+    }
+    paint.done()
+}
 
 pub fn things() -> Vec<Thing> {
     let large = [&kinds::BOULDER_A, &kinds::BOULDER_B, &kinds::BOULDER_C];

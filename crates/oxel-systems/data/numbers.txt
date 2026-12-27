@@ -255,6 +255,14 @@
    6 crates/oxel-plants/src/strength.rs
   26 crates/oxel-plants/src/sway.rs
    4 crates/oxel-plants/src/water.rs
+   3 crates/oxel-props/src/contact.rs
+  13 crates/oxel-props/src/kinds.rs
+   4 crates/oxel-props/src/lib.rs
+   8 crates/oxel-props/src/sample.rs
+  22 crates/oxel-props/src/strewn.rs
+   5 crates/oxel-props-render/src/finish.rs
+   8 crates/oxel-props-render/src/show.rs
+  75 crates/oxel-roads-render/src/lib.rs
   18 crates/oxel-sea/src/airy.rs
   45 crates/oxel-sea/src/far.rs
   39 crates/oxel-sea/src/foam.rs
@@ -445,18 +453,10 @@
  129 games/lab/src/maps/lakeside.rs
  147 games/lab/src/maps/mod.rs
    6 games/lab/src/maps/noise.rs
-  92 games/lab/src/maps/road.rs
  144 games/lab/src/maps/shore.rs
  232 games/lab/src/maps/snow.rs
   43 games/lab/src/maps/strips.rs
-   4 games/lab/src/maps/things.rs
-   3 games/lab/src/maps/things/contact.rs
-  13 games/lab/src/maps/things/kinds.rs
-   5 games/lab/src/maps/things/model.rs
-   8 games/lab/src/maps/things/sample.rs
-   8 games/lab/src/maps/things/show.rs
-  22 games/lab/src/maps/things/strewn.rs
- 104 games/lab/src/maps/valley.rs
+ 121 games/lab/src/maps/valley.rs
   20 games/lab/src/options.rs
   10 games/lab/src/pilot.rs
    2 games/lab/src/replay.rs

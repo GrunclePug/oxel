@@ -1,11 +1,33 @@
 //! Stones as a glacier left them.
 use super::{Kind, Thing};
-use crate::maps::noise::bumps;
 use std::{
+    array::from_fn,
     collections::BTreeMap,
     f64::consts::{PI, TAU},
     thread,
 };
+
+fn bumps([x, z]: [f64; 2], size: f64, salt: u64) -> f64 {
+    let post = |x: i64, z: i64| {
+        let mut h = (x as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+            ^ (z as u64).wrapping_mul(0xc2b2_ae3d_27d4_eb4f)
+            ^ salt;
+        h = (h ^ (h >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        h = (h ^ (h >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        (h ^ (h >> 31)) as f64 / u64::MAX as f64 * 2. - 1.
+    };
+    let smooth = |t: f64| t * t * (f64::from(3) - 2. * t);
+    let [(i, u), (j, v)] = [x, z].map(|p| {
+        let (p, whole) = (p / size, (p / size).floor());
+        (whole as i64, smooth((p - whole).clamp(0., 1.)))
+    });
+    let row = |j| {
+        let [a, b] = from_fn(|k| post(i + k as i64, j));
+        a + (b - a) * u
+    };
+    let (a, b) = (row(j), row(j + 1));
+    a + (b - a) * v
+}
 
 /// How many stones lie around a place, and how big they get.
 #[derive(Clone, Copy, Debug, PartialEq)]

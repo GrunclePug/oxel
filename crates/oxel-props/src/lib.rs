@@ -1,5 +1,5 @@
 //! Rocks, signs, benches and whatever else stands in a place. A map says what stands
-//! where with [`Map::things`](super::Map::things). Each is one body among all others, so
+//! where with [`Thing`]. Each is one body among all others, so
 //! everything runs into it, from the moment that something comes near. What nothing comes
 //! near costs the tick and the card nothing, so a map may have thousands.
 //!
@@ -14,25 +14,27 @@
 //! ```
 mod contact;
 pub mod kinds;
-mod model;
+pub mod model;
 #[cfg(test)]
 mod sample;
-mod show;
 mod strewn;
 #[cfg(test)]
 mod tests;
 
 pub use contact::{Side, sides};
 pub use kinds::Kind;
-pub use show::Props;
+pub use oxel_ground::Location;
 pub use strewn::{Strewn, strewn};
+
+/// Credits for the models embedded in `assets/things/`.
+pub const CREDIT: &str = include_str!("../assets/things/ATTRIBUTION.md");
 
 use contact::Cut;
 use glam::{DQuat, DVec3, dvec3};
 use kinds::Hold;
 use oxel_bodies::{Bodies, Pose, Solid};
 use oxel_ground::{
-    Domain, Location,
+    Domain,
     systems::{Slot, params, params::*},
 };
 use std::{collections::BTreeMap, f64::consts::TAU, sync::Arc};

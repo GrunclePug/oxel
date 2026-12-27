@@ -57,6 +57,9 @@ oxel-cloth = { path = "crates/oxel-cloth" }
 oxel-bolts = { path = "crates/oxel-bolts" }
 oxel-burn = { path = "crates/oxel-burn" }
 oxel-planet = { path = "crates/oxel-planet" }
+oxel-props = { path = "crates/oxel-props" }
+oxel-props-render = { path = "crates/oxel-props-render" }
+oxel-roads-render = { path = "crates/oxel-roads-render" }
 oxel-space = { path = "crates/oxel-space" }
 oxel-divide = { path = "crates/oxel-divide" }
 oxel-ground-render = { path = "crates/oxel-ground-render" }
@@ -197,4 +200,5 @@ oxel-cloth.opt-level = 1
 oxel-bolts.opt-level = 1
 oxel-burn.opt-level = 1
 oxel-planet.opt-level = 1
+oxel-props.opt-level = 1
 oxel-space.opt-level = 1

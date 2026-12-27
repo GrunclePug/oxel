@@ -108,7 +108,7 @@ macro_rules! kind {
     ($name:literal, $matter:expr) => {
         Kind::new(
             $name,
-            include_bytes!(concat!("../../../assets/things/", $name, ".glb")),
+            include_bytes!(concat!("../assets/things/", $name, ".glb")),
             $matter,
         )
     };
@@ -178,7 +178,6 @@ pub static PARKING_SIGN: Kind = kind!("parking_sign", SIGN);
 pub static ACCESSIBLE_SIGN: Kind = kind!("accessible_sign", SIGN);
 pub static SLIP_SIGN: Kind = kind!("slip_sign", SIGN);
 /// What people made.
-#[cfg(test)]
 pub static FURNITURE: &[&Kind] = &[
     &BOLLARD,
     &CLEAT,
@@ -198,7 +197,6 @@ pub static FURNITURE: &[&Kind] = &[
 ];
 
 /// Those that have a file.
-#[cfg(test)]
 pub fn all() -> impl Iterator<Item = &'static Kind> {
     ROCKS.iter().chain(FURNITURE).copied()
 }

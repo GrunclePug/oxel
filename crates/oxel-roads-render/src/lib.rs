@@ -5,10 +5,11 @@
 //! line of 1 m and gaps of 2 m, both 0.10 m wide, a stop line of 0.4 m. Parking after the
 //! ADA Standards (2010), 502: a space of 2.44 m for a car and beside it an aisle of
 //! 1.52 m, hatched, for who gets out into a wheelchair. Two such spaces share one aisle.
-use super::noise::bumps;
-use oxel_divide::Scenario;
 use oxel_ground_render::{Coat, Form, Mark};
-use std::f64::consts::{FRAC_PI_2, PI, TAU};
+use std::{
+    array::from_fn,
+    f64::consts::{FRAC_PI_2, PI, TAU},
+};
 
 type At = [f64; 2];
 
@@ -16,6 +17,28 @@ const WHITE: [f32; 3] = [0.74, 0.74, 0.70];
 const BLUE: [f32; 3] = [0.012, 0.085, 0.36];
 const YELLOW: [f32; 3] = [0.70, 0.36, 0.02];
 const THIN: f64 = 0.1;
+
+fn bumps([x, z]: At, size: f64, salt: u64) -> f64 {
+    let post = |x: i64, z: i64| {
+        let mut h = (x as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+            ^ (z as u64).wrapping_mul(0xc2b2_ae3d_27d4_eb4f)
+            ^ salt;
+        h = (h ^ (h >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        h = (h ^ (h >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        (h ^ (h >> 31)) as f64 / u64::MAX as f64 * 2. - 1.
+    };
+    let smooth = |t: f64| t * t * (f64::from(3) - 2. * t);
+    let [(i, u), (j, v)] = [x, z].map(|p| {
+        let (p, whole) = (p / size, (p / size).floor());
+        (whole as i64, smooth((p - whole).clamp(0., 1.)))
+    });
+    let row = |j| {
+        let [a, b] = from_fn(|k| post(i + k as i64, j));
+        a + (b - a) * u
+    };
+    let (a, b) = (row(j), row(j + 1));
+    a + (b - a) * v
+}
 
 /// A place on the map with a way ahead, as radians from +Z towards +X. What is drawn in
 /// it has +X to its right and +Y ahead.
@@ -252,20 +275,6 @@ impl Paint {
             coat: Coat::Oil(dark),
         });
     }
-}
-
-/// The lane that leads up to the ramp of Divide. Its other places have no road.
-pub fn to_the_ramp(site: &super::Site) -> Vec<Mark> {
-    let mut paint = Paint::default();
-    if site.scenario == Scenario::Rollover {
-        for side in [-2.2, 2.2] {
-            paint.line(|z| [side, z], [-24., 0.5], [1., 0.], 0.7);
-        }
-        paint.stop([[-2.1, 0.3], [2.1, 0.3]], 0.75);
-        paint.arrow(Spot::new([0., -3.2], 0.), 0.7);
-        paint.patch(Spot::new([1.9, -14.], 0.05), [1.9, 3.4], 0.8);
-    }
-    paint.done()
 }
 
 #[cfg(test)]

@@ -539,4 +539,56 @@ mod tests {
             );
         }
     }
+    /// They walk up a low boulder, and onto it.
+    #[test]
+    fn a_person_stands_on_a_boulder() {
+        use oxel_ground::{Column, Controls, Guest};
+        use oxel_props::{Thing, Things, kinds};
+        let hard = |_: [f64; 2]| Column {
+            hardness: 1.,
+            joints: 0.,
+            ..Column::default()
+        };
+        let mut world = Domain::new_box(hard, [[-6., -8.], [6., 8.]]);
+        let bodies = Bodies::join(&mut world);
+        let scale = 1.5 / kinds::BOULDER_A.body().wide;
+        let top = kinds::BOULDER_A.body().high * scale;
+        let rock = Thing::new(&kinds::BOULDER_A, [0., 0.], 0.)
+            .scaled(scale)
+            .sunk(top - 0.45);
+        let mut things = Things::lay(&world, &bodies, &[rock]);
+        let card = Card::find("person").unwrap();
+        let mut crafts: Vec<(&'static Card, Box<dyn Craft>)> = vec![(card, (card.build)())];
+        crafts[0]
+            .1
+            .place(&mut world, Location::new(0., 0., -4.), 0.);
+        let mut bumps = Bumps::default();
+        let at = |crafts: &mut Vec<(&'static Card, Box<dyn Craft>)>| {
+            let Moves::Itself(who) = crafts[0].1.moves() else {
+                unreachable!()
+            };
+            who.at().relative_to(Location::ZERO)
+        };
+        for _ in 0..480 {
+            let controls = Controls {
+                throttle: f64::from(u8::from(at(&mut crafts)[2] < -0.2)),
+                ..Controls::default()
+            };
+            let helm = Helm {
+                controls,
+                ..Helm::default()
+            };
+            crafts[0].1.steer(Some(&helm), 1. / 60.);
+            bumps.meet(&mut world, &mut crafts);
+            let mut met = bumps.guests(&mut crafts);
+            let focus = met[0].at();
+            let mut guests: Vec<&mut (dyn Guest + Send)> = met.iter_mut().map(|m| m as _).collect();
+            things.gather(&mut world);
+            world.step_among(1. / 60., Controls::default(), Some(focus), &mut guests);
+            things.follow(&mut world);
+        }
+        let [x, y, z] = at(&mut crafts);
+        assert!(x.abs() < 0.5 && z.abs() < 0.8, "they stand at {x} {z}");
+        assert!((0.30..0.55).contains(&y), "their soles are at {y}");
+    }
 }

@@ -1,19 +1,19 @@
 //! Draws all things of a map. Where each stands lies on the card, together with the ground
 //! around it, and only one that moves is written again. For each frame the card gets the
 //! numbers of those in view, and even that only when they are others than before.
-use super::{
-    Kind, Moved, Seen, Stood,
-    model::{self, Corner, Finish, Level, Mesh},
-};
+use crate::finish::{self, Finish};
 use anyhow::Result;
 use bytemuck::{Pod, Zeroable};
 use glam::{Affine3A, DQuat, DVec3, Mat4, Quat, Vec3, Vec4};
 use image::RgbaImage;
-use oxel_ground::Location;
 use oxel_ground_render::{
     Actors, Caster, Casters, Corners, DEPTH, GBUFFER_TARGETS, Gpu, HDR, Kit, SAMPLES, Scene,
     camera::{FAR, Lens},
     checked,
+};
+use oxel_props::{
+    Bed, Kind, Location, Moved, Seen, Stood,
+    model::{self, Corner, Level, Mesh},
 };
 use std::{
     collections::BTreeMap,
@@ -67,7 +67,7 @@ fn read(kinds: &[&'static Kind]) -> Vec<Read> {
     let one = |kind: &'static Kind| Read {
         kind,
         mesh: model::mesh(kind.glb).expect("an embedded model keeps the format"),
-        finish: model::finish(kind.glb).expect("an embedded model keeps the format"),
+        finish: finish::finish(kind.glb).expect("an embedded model keeps the format"),
     };
     let share = kinds.len().div_ceil(4).max(1);
     thread::scope(|all| {
@@ -370,7 +370,7 @@ impl Props {
             self.groups[own.group].takes(own);
         }
     }
-    fn row(&self, stood: &Stood, at: Location, turn: DQuat, bed: &super::Bed) -> Row {
+    fn row(&self, stood: &Stood, at: Location, turn: DQuat, bed: &Bed) -> Row {
         let turn = turn.as_quat().to_array();
         let place = arm(self.base, at).extend(stood.scale as f32).to_array();
         let water = bed.water.map_or(-1e9, |w| w as f32);
@@ -541,7 +541,7 @@ impl Actors for Props {
         let d = &kit.gpu.device;
         let shared = self.shared.get_or_insert_with(|| Shared::new(d));
         let occluders = format!("const OCCLUDERS={}u;", oxel_ground_render::OCCLUDERS);
-        let own = include_str!("../../../shaders/things.wgsl");
+        let own = include_str!("../shaders/things.wgsl");
         let code = [kit.prelude, &occluders, own].join("\n");
         let module = checked(kit.gpu, "Things", || {
             d.create_shader_module(ShaderModuleDescriptor {

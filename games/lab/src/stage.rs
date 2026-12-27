@@ -12,10 +12,7 @@ use crate::{
     film::Eye,
     looks,
     making::{Making, Step, Steps},
-    maps::{
-        Map, Site,
-        things::{self, Props},
-    },
+    maps::{Map, Site, things},
     truck::{self, Truck},
     woods::{self, Ahead, Carpet, Grown, Moment, Nursery, Seen},
 };
@@ -27,6 +24,7 @@ use oxel_ground_render::{
     Actors, Casters, Churn, Flame, Gpu, Kit, Light, MeshUpload, OCCLUDERS, Occluder, Part,
     Renderer, Scene, Settings, Skylight, Solids, Style, Sun, Wake, crowd_floor::Growth,
 };
+use oxel_props_render::Props;
 use oxel_walker::draw::{Figure, Look};
 use oxel_whitewater::churn::ACROSS;
 use std::{

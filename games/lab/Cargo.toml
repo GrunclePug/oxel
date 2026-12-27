@@ -48,6 +48,9 @@ oxel-ground-render.workspace = true
 oxel-validation-scenes.workspace = true
 oxel-space.workspace = true
 oxel-walker = { workspace = true, features = ["draw"] }
+oxel-props.workspace = true
+oxel-props-render.workspace = true
+oxel-roads-render.workspace = true
 oxel-planet.workspace = true
 oxel-vehicle.workspace = true
 wgpu = { workspace = true, features = ["metal", "dx12", "noop"] }

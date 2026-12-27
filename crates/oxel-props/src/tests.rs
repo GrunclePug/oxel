@@ -4,13 +4,9 @@ use super::{
     strewn::LEAST,
     *,
 };
-use crate::craft::{
-    Card, Craft, Helm,
-    bumps::{Bumps, Moves},
-};
 use oxel_bodies::Shape;
 use oxel_ground::{
-    Column, Controls, Guest,
+    Column, Controls,
     systems::params::{Order, Value},
 };
 
@@ -51,9 +47,10 @@ fn a_file_keeps_the_format() {
 fn check(kind: &Kind) {
     let name = kind.name;
     let mesh = model::mesh(kind.glb).unwrap_or_else(|e| panic!("{name}: {e:#}"));
-    let finish = model::finish(kind.glb).unwrap_or_else(|e| panic!("{name}: {e:#}"));
-    let wide = finish.base[0].width();
-    assert!((64..=1024).contains(&wide), "{name}: images of {wide}");
+    assert!(
+        mesh.ball.1 > 0. && !mesh.indices.is_empty(),
+        "{name}: empty mesh"
+    );
     let count: Vec<_> = mesh.levels.iter().map(|l| l.indices.len() / 3).collect();
     assert!(
         count.is_sorted_by(|a, b| a > b),
@@ -255,49 +252,6 @@ fn a_cobble_is_pushed_away() {
         "the pickup is at {z}, the cobble went {far} m"
     );
     assert_eq!(things.seen().moved.len(), 1);
-}
-
-/// They walk up a low one, and onto it.
-#[test]
-fn a_person_stands_on_a_boulder() {
-    let mut world = Domain::new_box(hard, [[-6., -8.], [6., 8.]]);
-    let bodies = Bodies::join(&mut world);
-    let rock = Thing::new(&STONE, [0., 0.], 0.).scaled(3.).sunk(1.62);
-    let mut things = Things::lay(&world, &bodies, &[rock]);
-    let card = Card::find("person").unwrap();
-    let mut crafts: Vec<(&'static Card, Box<dyn Craft>)> = vec![(card, (card.build)())];
-    crafts[0]
-        .1
-        .place(&mut world, Location::new(0., 0., -4.), 0.);
-    let mut bumps = Bumps::default();
-    let at = |crafts: &mut Vec<(&'static Card, Box<dyn Craft>)>| {
-        let Moves::Itself(who) = crafts[0].1.moves() else {
-            unreachable!()
-        };
-        who.at().relative_to(Location::ZERO)
-    };
-    for _ in 0..480 {
-        let controls = Controls {
-            throttle: f64::from(u8::from(at(&mut crafts)[2] < -0.2)),
-            ..Controls::default()
-        };
-        let helm = Helm {
-            controls,
-            ..Helm::default()
-        };
-        crafts[0].1.steer(Some(&helm), DT);
-        bumps.meet(&mut world, &mut crafts);
-        let mut met = bumps.guests(&mut crafts);
-        let focus = met[0].at();
-        let mut guests: Vec<&mut (dyn Guest + Send)> = met.iter_mut().map(|m| m as _).collect();
-        things.gather(&mut world);
-        world.step_among(DT, Controls::default(), Some(focus), &mut guests);
-        things.follow(&mut world);
-    }
-    let [x, y, z] = at(&mut crafts);
-    // Its top is 2.1 m high, and 1.62 m of that are below the ground.
-    assert!(x.abs() < 0.5 && z.abs() < 0.8, "they stand at {x} {z}");
-    assert!((0.36..0.56).contains(&y), "their soles are at {y}");
 }
 
 /// What a tick takes with so many stones around the pickup, ms: all systems that look at

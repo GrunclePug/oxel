@@ -7,11 +7,9 @@ mod grounds;
 pub mod lake;
 mod lakeside;
 mod noise;
-mod road;
 mod shore;
 mod snow;
 mod strips;
-pub mod things;
 mod valley;
 
 pub use crate::craft::poles::Pole;
@@ -22,6 +20,8 @@ use oxel_divide::{Scenario, open};
 use oxel_ground::{CELL, Column, Domain, Geology, Location, Wind};
 use oxel_ground_render::{Mark, Sun};
 use oxel_planet::places::{PLACES, Place, planet};
+pub use oxel_props as things;
+pub use oxel_roads_render as road;
 use oxel_validation_scenes::{Show, scene::Stand};
 use std::{f64::consts::FRAC_PI_2, sync::LazyLock};
 
@@ -351,7 +351,7 @@ pub static MAPS: LazyLock<Vec<Map>> = LazyLock::new(|| {
             woods: |site| site.surveyed().then_some(&valley::PLAN),
             name: None,
             poles: Vec::new,
-            marks: road::to_the_ramp,
+            marks: valley::to_the_ramp,
             things: |site| {
                 if site.surveyed() {
                     valley::things()

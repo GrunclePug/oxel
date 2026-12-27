@@ -2842,6 +2842,9 @@ dependencies = [
  "oxel-machine-sound",
  "oxel-planet",
  "oxel-plants",
+ "oxel-props",
+ "oxel-props-render",
+ "oxel-roads-render",
  "oxel-space",
  "oxel-validation-scenes",
  "oxel-vehicle",
@@ -2987,6 +2990,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxel-props"
+version = "0.164.2"
+dependencies = [
+ "anyhow",
+ "bytemuck",
+ "glam 0.33.12",
+ "gltf",
+ "image",
+ "oxel-bodies",
+ "oxel-ground",
+ "serde_json",
+]
+
+[[package]]
+name = "oxel-props-render"
+version = "0.164.2"
+dependencies = [
+ "anyhow",
+ "bytemuck",
+ "glam 0.33.12",
+ "gltf",
+ "image",
+ "oxel-ground-render",
+ "oxel-props",
+ "wgpu",
+]
+
+[[package]]
 name = "oxel-quests"
 version = "0.164.2"
 dependencies = [
@@ -3015,6 +3046,13 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "wgpu",
+]
+
+[[package]]
+name = "oxel-roads-render"
+version = "0.164.2"
+dependencies = [
+ "oxel-ground-render",
 ]
 
 [[package]]
