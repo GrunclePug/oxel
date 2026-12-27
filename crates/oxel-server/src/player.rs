@@ -214,7 +214,7 @@ fn redial_keeps_the_assigned_seat_and_drops_the_stale_view() -> Result<()> {
     let at = server.address;
     let mut file = tempfile::NamedTempFile::new_in(std::env::temp_dir())?;
     std::io::Write::write_all(&mut file, &server.certificate)?;
-    let _cert = file.into_temp_path().persist(certificate(at))?;
+    file.into_temp_path().persist(certificate(at))?;
     let run = thread::spawn(move || -> Result<()> {
         let mut index = 0;
         let mut session = None;
