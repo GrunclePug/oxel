@@ -674,6 +674,13 @@ impl Stage {
         let floor = self.cast.carpet.as_deref_mut().is_none_or(Carpet::tend);
         trees && floor
     }
+    /// Finish uploading visible props off the main thread before full-detail handover.
+    pub fn warm_props(&mut self, gpu: &Gpu, map: &Map, things: Option<&things::Seen>) {
+        let snow = if winter(map) { 0.8 } else { 0. };
+        self.cast
+            .props
+            .show_with(gpu, things, snow, true, things::Settings::default());
+    }
     /// Wait until both the wood and foreground grass/ferns stand, or until `until`.
     pub fn stand(&mut self, gpu: &Gpu, until: std::time::Instant) {
         self.cast.grown.stand(gpu, until);

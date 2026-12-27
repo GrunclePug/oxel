@@ -59,7 +59,18 @@ impl Drawing {
     pub fn rest(&mut self) {
         match self {
             Self::Full(stage) => stage.rest(),
-            Self::Near(near) => near.stop.give_up(),
+            Self::Near(near) => {
+                near.stop.give_up();
+                near.prepared = None;
+                for job in [near.opening.take(), near.warming.take()]
+                    .into_iter()
+                    .flatten()
+                {
+                    if let Ok(Ok(mut stage)) = job.take() {
+                        stage.rest();
+                    }
+                }
+            }
         }
     }
 
@@ -231,6 +242,7 @@ fn prepare(
             TextureUsages::RENDER_ATTACHMENT,
         );
         let mut commands = gpu.device.create_command_encoder(&Default::default());
+        stage.warm_props(gpu, picture.report.map, picture.things);
         stage.draw(
             gpu,
             &mut commands,
@@ -283,19 +295,16 @@ mod tests {
         drawing.advance(&gpu).expect("frame stays live");
         assert!(drawing.travel(&gpu, Some(None)));
         assert!(drawing.detail(&gpu).is_some());
-        drawing.rest();
+        let Drawing::Near(near) = &drawing else {
+            panic!("premature handover")
+        };
+        assert!(!near.stop.are_over());
         release.send(()).expect("the worker remained busy");
-        let Drawing::Near(near) = &mut drawing else {
+        drawing.rest();
+        let Drawing::Near(near) = &drawing else {
             panic!("premature handover")
         };
         assert!(near.stop.are_over());
-        assert!(
-            near.opening
-                .take()
-                .expect("one worker")
-                .take()
-                .expect("joined")
-                .is_err()
-        );
+        assert!(near.opening.is_none() && near.warming.is_none());
     }
 }

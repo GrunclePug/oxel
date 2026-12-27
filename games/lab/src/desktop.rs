@@ -402,7 +402,9 @@ impl Session {
         self.display
             .paint(&self.gpu, encoder, &target, size, overlay);
         self.screen.present(&self.gpu.queue, image);
-        play.stage.presented();
+        if play.options.start_within.is_none() {
+            play.stage.presented();
+        }
         if let (Some(file), Some(mut record)) = (&mut play.log, record) {
             // Processor time of this frame: panels, world, scene and submission.
             let marks = [now, asked, taken, drawn, Instant::now()];

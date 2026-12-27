@@ -39,14 +39,17 @@ impl Binding {
 
     fn find(device: &Device) -> Option<Arc<Self>> {
         let devices = DEVICES.lock().ok()?;
-        let mut matches = devices.iter().filter(|(d, _)| d == device);
-        let (_, binding) = matches.next()?;
+        let mut matches = devices
+            .iter()
+            .filter(|(d, _)| d == device)
+            .filter_map(|(_, binding)| binding.upgrade());
+        let binding = matches.next()?;
         // Native handles from different wgpu Instances can compare equal.
         // Leave ambiguous devices uncached.
         if matches.next().is_some() {
             return None;
         }
-        binding.upgrade()
+        Some(binding)
     }
 
     pub(super) fn remember(device: &Device, module: &ShaderModule, source: &str) {
@@ -82,10 +85,19 @@ impl Binding {
 
 impl Drop for Binding {
     fn drop(&mut self) {
-        DEVICES
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .retain(|(_, binding)| binding.strong_count() != 0);
+        // Drop any final Device clones after releasing the global registry lock.
+        let mut dead = Vec::new();
+        let mut devices = DEVICES.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut i = 0;
+        while i < devices.len() {
+            if devices[i].1.strong_count() == 0 {
+                dead.push(devices.swap_remove(i));
+            } else {
+                i += 1;
+            }
+        }
+        drop(devices);
+        drop(dead);
     }
 }
 

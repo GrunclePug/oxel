@@ -74,6 +74,9 @@ impl PipelineCaches {
         };
         let errors = [validation, internal, memory].map(|s| pollster::block_on(s.pop()));
         if errors.iter().any(Option::is_some) {
+            if data.is_some() {
+                self.disk.remove(key);
+            }
             return make(None);
         }
         let result = make(Some(&cache));
@@ -122,7 +125,11 @@ impl Disk {
         let path = settings.join("pipeline-cache.key");
         let mut secret = [0; 32];
         if path.try_exists()? {
-            let meta = path.symlink_metadata()?;
+            if path.symlink_metadata()?.file_type().is_symlink() {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            let mut file = File::open(path)?;
+            let meta = file.metadata()?;
             if !meta.is_file() || meta.len() != secret.len() as u64 {
                 return Err(io::ErrorKind::InvalidData.into());
             }
@@ -130,7 +137,7 @@ impl Disk {
             if std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o077 != 0 {
                 return Err(io::ErrorKind::PermissionDenied.into());
             }
-            File::open(path)?.read_exact(&mut secret)?;
+            file.read_exact(&mut secret)?;
         } else {
             getrandom::fill(&mut secret).map_err(|_| io::ErrorKind::Other)?;
             let mut tmp = NamedTempFile::new_in(settings)?;
@@ -169,11 +176,14 @@ impl Disk {
 
     fn read(&self, key: Hash) -> Option<Vec<u8>> {
         let path = self.path(key);
-        let meta = path.symlink_metadata().ok()?;
-        if !usable(&meta) {
+        if path.symlink_metadata().ok()?.file_type().is_symlink() {
             return None;
         }
         let mut file = File::options().read(true).write(true).open(path).ok()?;
+        let meta = file.metadata().ok()?;
+        if !usable(&meta) {
+            return None;
+        }
         let mut tag = [0; TAG];
         file.read_exact(&mut tag).ok()?;
         let mut data = vec![0; meta.len() as usize - TAG];
@@ -183,6 +193,10 @@ impl Disk {
         }
         let _ = file.set_modified(now());
         Some(data)
+    }
+
+    fn remove(&self, key: Hash) {
+        let _ = fs::remove_file(self.path(key));
     }
 
     fn write(&self, key: Hash, data: &[u8]) -> io::Result<()> {
