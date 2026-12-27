@@ -401,16 +401,34 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let file = dir.path().join("water");
         let mut game = Game::open(&file, 5, LAKE)?;
-        game.apply(0, play(0, None))?;
-        game.step();
+        let mut row = play(0, None);
+        row.crew.row = [true, true];
+        game.apply(0, row)?;
+        for _ in 0..30 {
+            game.step();
+        }
+        game.leave(0);
         game.save(true)?;
+        let saved = game.guests.view(&game.domain);
+        game.apply(0, row)?;
+        let mut live = Vec::with_capacity(120);
+        for _ in 0..120 {
+            game.step();
+            live.push(game.guests.view(&game.domain));
+        }
         game.saves.finish()?;
         let mut back = Game::open(&file, 5, LAKE)?;
-        back.apply(0, play(0, None))?;
-        back.step();
-        let rows = back.guests.view(&back.domain);
-        for kind in [Kind::Skiff, Kind::Wood, Kind::Person] {
-            assert_eq!(rows.iter().filter(|row| row.kind == kind).count(), 1);
+        assert_eq!(saved, back.guests.view(&back.domain));
+        back.apply(0, row)?;
+        for (tick, expected) in live.into_iter().enumerate() {
+            back.step();
+            let restored = back.guests.view(&back.domain);
+            assert_eq!(expected, restored, "diverged at tick {tick}");
+            if tick == 0 {
+                for kind in [Kind::Skiff, Kind::Wood, Kind::Person] {
+                    assert_eq!(restored.iter().filter(|row| row.kind == kind).count(), 1);
+                }
+            }
         }
         back.save(true)?;
         back.saves.finish()?;
