@@ -64,9 +64,13 @@ impl<const HZ: u32, G: Play, F: FnOnce(Arc<Window>) -> Result<(Screen, Queue, G)
     }
     fn input(&mut self, events: &ActiveEventLoop, event: WindowEvent) {
         if matches!(event, WindowEvent::CloseRequested) {
+            self.live = None;
             events.exit();
         } else if let Some((_, _, game)) = &mut self.live {
             game.input(events, event);
+            if events.exiting() {
+                self.live = None;
+            }
         }
     }
     fn redraw(&mut self, events: &ActiveEventLoop) {
@@ -90,7 +94,10 @@ impl<const HZ: u32, G: Play, F: FnOnce(Arc<Window>) -> Result<(Screen, Queue, G)
         }
     }
     fn failed(&mut self, events: &ActiveEventLoop, error: anyhow::Error) {
-        self.result = Err(error);
+        self.live = None;
+        if self.result.is_ok() {
+            self.result = Err(error);
+        }
         events.exit();
     }
 }

@@ -15,6 +15,7 @@ pub struct Controller {
     keys: Vec<KeyCode>,
     taps: Vec<KeyCode>,
     focused: bool,
+    hidden: bool,
 }
 
 impl Controller {
@@ -29,20 +30,15 @@ impl Controller {
             keys: Vec::new(),
             taps: Vec::new(),
             focused: true,
+            hidden: false,
         }
     }
     /// Forward the window events accepted by the focus filter.
     pub fn input(&mut self, event: &WindowEvent) {
+        let active = self.active();
         match event {
-            WindowEvent::Focused(focused) => {
-                self.focused = *focused;
-                if !focused {
-                    self.keys.clear();
-                    self.taps.clear();
-                    self.pads.overlook(&self.settings);
-                    self.reader.forget();
-                }
-            }
+            WindowEvent::Focused(focused) => self.focused = *focused,
+            WindowEvent::Occluded(hidden) => self.hidden = *hidden,
             WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(code) = event.physical_key {
                     self.key(code, event.state.is_pressed());
@@ -50,10 +46,26 @@ impl Controller {
             }
             _ => {}
         }
+        if active && !self.active() {
+            self.keys.clear();
+            self.taps.clear();
+            self.pads.overlook(&self.settings);
+        } else if !active && self.active() {
+            // A hidden window may receive no ticks between focus events.
+            self.reader.forget();
+        }
+    }
+    fn active(&self) -> bool {
+        self.focused && !self.hidden
+    }
+    /// Right stick after the dead zone and response curve.
+    pub fn look(&self) -> [f64; 2] {
+        self.pads.look(&self.settings)
     }
     fn key(&mut self, key: KeyCode, down: bool) {
-        if down && self.focused {
+        if down && self.active() {
             if !self.keys.contains(&key) {
+                self.pads.follows();
                 self.keys.push(key);
                 self.taps.push(key);
             }
@@ -70,10 +82,11 @@ impl Controller {
         actions: [(KeyCode, Button); N],
         dt: f64,
     ) -> ([f64; 2], [bool; N]) {
+        let active = self.active();
         let like = &self.settings;
-        self.reader.pass(&mut self.pads, self.focused, like);
+        self.reader.pass(&mut self.pads, active, like);
         let mut buttons = [false; N];
-        while let Some(button) = self.pads.next_press(throttle, like, self.focused, Some) {
+        while let Some(button) = self.pads.next_press(throttle, like, active, Some) {
             if self.pads.take_loss() {
                 buttons.fill(false);
             }
@@ -108,6 +121,36 @@ mod tests {
     use super::*;
     use crate::pad::{Axis, Event, What::*};
     use winit::keyboard::KeyCode::*;
+
+    #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "timestamp a pad event between focus changes"
+    )]
+    fn no_tick_is_needed_to_forget_presses_while_hidden() {
+        let (send, events) = std::sync::mpsc::channel();
+        let mut input = Controller::new(Reader::of(events));
+        input.input(&WindowEvent::Occluded(true));
+        input.input(&WindowEvent::Focused(false));
+        input.input(&WindowEvent::Focused(true));
+        assert!(!input.active());
+        send.send((
+            std::time::SystemTime::now(),
+            Event {
+                pad: 0,
+                what: Down(Button::South),
+            },
+        ))
+        .unwrap();
+        input.input(&WindowEvent::Occluded(false));
+        let (_, [brake]) = input.sample(
+            Throttle::Triggers,
+            [[KeyW, KeyS], [KeyA, KeyD]],
+            [(Space, Button::South)],
+            1. / 60.,
+        );
+        assert!(!brake);
+    }
 
     #[test]
     fn short_presses_last_one_tick_and_focus_loss_lets_go() {
