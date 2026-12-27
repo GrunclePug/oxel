@@ -106,25 +106,41 @@ pub struct Well {
     pub volume: f64,
 }
 impl Well {
-    /// Centre of the water in it, level across the tilted hull.
+    /// Centre of a level pool in the tilted rectangular well.
     pub fn centre(&self, body: &Body) -> DVec3 {
         let up = body.turn.inverse() * DVec3::Y;
-        let area = 2. * self.half * (self.front - self.back);
-        let mid = 0.5 * (self.front + self.back);
-        let deep = self.volume / area;
-        // A level surface in a box, as long as it wets the floor and no more.
-        let lean = |half: f64, slope: f64| {
-            let s = slope.clamp(-3. * deep / half, 3. * deep / half);
-            s * half * half / (3. * deep.max(1e-9))
-        };
-        let (sx, sz) = (-up.x / up.y.max(0.1), -up.z / up.y.max(0.1));
-        let long = 0.5 * (self.front - self.back);
-        let x = lean(self.half, sx).clamp(-self.half, self.half);
-        let z = lean(long, sz).clamp(-long, long);
-        let y = self.floor + 0.5 * deep + 0.5 * (x * sx + z * sz);
-        // On its side the water lies against the side, not over it.
-        let y = y.clamp(self.floor, self.rim);
-        DVec3::new(x, y, mid + z)
+        let size = DVec3::new(
+            2. * self.half,
+            self.rim - self.floor,
+            self.front - self.back,
+        );
+        let middle = DVec3::new(
+            0.,
+            0.5 * (self.floor + self.rim),
+            0.5 * (self.front + self.back),
+        );
+        let fill = (self.volume / (size.x * size.y * size.z)).clamp(0., 1.);
+        if fill == 0. {
+            return middle.with_y(self.floor);
+        }
+        if fill == 1. {
+            return middle;
+        }
+
+        // Measure from the lowest corner in fractions of each edge. Sort
+        // by vertical rise so a horizontal edge never becomes a divisor.
+        let rise = up.abs() * size;
+        let mut axes = [0, 1, 2];
+        axes.sort_unstable_by(|&i, &j| rise[j].total_cmp(&rise[i]));
+        let [a, b, c] = axes.map(|i| rise[i]);
+        // Above half full, the missing air is the reflected smaller pool.
+        let part = fill.min(1. - fill);
+        let mut centre = middle;
+        let pool = pool_centre(a, b, c, part);
+        for (i, distance) in axes.into_iter().zip(pool.to_array()) {
+            centre[i] += up[i].signum() * size[i] * (distance - 0.5) * part / fill;
+        }
+        centre
     }
     /// Depth of the water at its back end. It runs there when the stern lies lower.
     fn astern(&self, body: &Body) -> f64 {
@@ -142,6 +158,54 @@ impl Well {
             0.
         }
     }
+}
+
+/// Centroid of the part of a unit box below a plane a*x + b*y + c*z = h.
+/// The rises satisfy a >= b >= c >= 0 and the fill is at most half.
+fn pool_centre(a: f64, b: f64, c: f64, fill: f64) -> DVec3 {
+    let rises = DVec3::new(a, b, c);
+    let scale = 6. * a * b * c;
+    // A tetrahedron in one corner.
+    if c > 0. && scale * fill <= c.powi(3) {
+        return DVec3::splat((scale * fill).cbrt() / 4.) / rises;
+    }
+    // Triangular slices along the shallowest edge. Their legs change
+    // linearly with z. Integrate area and first moments over that edge.
+    let square = 2. * a * b * fill - c * c / 12.;
+    if b > 0. && square <= (b - 0.5 * c).powi(2) {
+        let mid = square.sqrt();
+        let lever = mid * (square + c * c / 4.) / (6. * a * b * fill);
+        return DVec3::new(lever / a, lever / b, 0.5 - mid * c / (12. * a * b * fill));
+    }
+    // The plane spans both short edges. Integrate its height over the
+    // square, clipping a tetrahedron from either end if it crosses a face.
+    let mut low = b;
+    let mut high = (b + c).min(0.5 * (a + b + c));
+    let mut h = a * fill + 0.5 * (b + c);
+    if c > 0. && (h < b + c || h > a) {
+        for _ in 0..40 {
+            h = 0.5 * (low + high);
+            let volume = (h - 0.5 * (b + c)) / a
+                + ((b + c - h).max(0.).powi(3) - (h - a).max(0.).powi(3)) / scale;
+            if volume < fill {
+                low = h;
+            } else {
+                high = h;
+            }
+        }
+    }
+    let mean = (h - 0.5 * (b + c)) / a;
+    let mut moment = DVec3::new(
+        0.5 * mean * mean + (b * b + c * c) / (24. * a * a),
+        0.5 * mean - b / (12. * a),
+        0.5 * mean - c / (12. * a),
+    );
+    for (cut, corner) in [(b + c - h, DVec3::new(0., 1., 1.)), (h - a, DVec3::NEG_X)] {
+        if cut > 0. && c > 0. {
+            moment += (corner - DVec3::splat(cut / 4.) / rises) * (cut.powi(3) / scale);
+        }
+    }
+    moment / fill
 }
 
 /// What sticks to a hull, in its axes: kg, first moment in kg m and second moments
