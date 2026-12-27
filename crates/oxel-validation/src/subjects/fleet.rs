@@ -757,14 +757,12 @@ fn judge_motorcycle_batch(bench: &mut Bench, throttle: f64, pct: u32) {
         falls as f64,
         0. ..=1.,
     );
-    bench
-        .within(
-            &format!("motorcycle median distance in 14 s at {pct}% throttle"),
-            "m",
-            median,
-            25. ..=140.,
-        )
-        .gap("oxel-vehicle: motorcycle stalls or digs in on rough ProvingGround crests");
+    bench.within(
+        &format!("motorcycle median distance in 14 s at {pct}% throttle"),
+        "m",
+        median,
+        25. ..=140.,
+    );
     bench.within(
         &format!("motorcycle rides reaching beyond 10 m at {pct}% throttle (of 12)"),
         "rides",

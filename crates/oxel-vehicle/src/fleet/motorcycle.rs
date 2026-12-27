@@ -241,6 +241,11 @@ fn build() -> Build {
             quick: 4.5,
             calm: 0.9,
             lifts: 0.25,
+            // Judge launch slip at walking pace. Using twice that speed let
+            // the tread run a metre per second faster than a buried hub.
+            rolls: 1.5,
+            // Keep pushing until both feet have to come up at a brisk walk.
+            pace: 2.,
             spins: [0.15, 0.6],
             minds: 1.,
             throws: 15.,
