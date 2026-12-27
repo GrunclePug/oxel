@@ -227,6 +227,27 @@ impl Grain {
         }
     }
 
+    /// Leave these fractions of each mineral in flight after interception.
+    /// Each captured fragment takes its projected area with it. The ones
+    /// that missed still have the same representative radius.
+    pub fn retain_fragments(&mut self, left: [f64; 4]) {
+        let volumes = std::array::from_fn(|i| self.volumes[i] * left[i]);
+        if volumes == self.volumes {
+            return;
+        }
+        self.volumes = volumes;
+        if self.packet.radius > 0. {
+            let area = std::array::from_fn(|i| self.packet.mineral_area[i] * left[i]);
+            let share = total(area);
+            self.packet.count *= share;
+            self.packet.mineral_area = if share > 0. {
+                area.map(|a| a / share)
+            } else {
+                [0.; 4]
+            };
+        }
+    }
+
     /// Equivalent count giving the actual projected area N*pi*r².
     pub fn solid_count(&self) -> f64 {
         if self.packet.radius > 0. {

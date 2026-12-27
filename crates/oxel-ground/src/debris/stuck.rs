@@ -1,7 +1,7 @@
 //! What flies past a body or was stopped by it, for those that wear a coat.
 use super::{Debris, haze::due};
 use crate::Location;
-use oxel_soil::{BULK_DENSITY, Grain, air_drag_rate, pores::WATER_DENSITY, throw_of_dice};
+use oxel_soil::{BULK_DENSITY, air_drag_rate, pores::WATER_DENSITY, throw_of_dice};
 use oxel_systems::math::{Vec3, norm, sub};
 
 /// What floats around a body is looked at this often, s.
@@ -97,46 +97,40 @@ impl Debris {
     ) {
         for cloud in &mut self.clouds {
             let middle = place.relative_to(cloud.origin);
-            let off = |at: Vec3| norm(sub(at, middle));
-            // Most of them are far away.
-            let near = |g: &Grain| {
-                off(g.position) <= reach + WIDEST && {
-                    let (sides, scatter) = g.patch();
-                    off(g.position) <= reach + wide(sides, scatter)
-                }
-            };
-            if !cloud.grains.iter().any(near) {
-                continue;
-            }
             let mut kept = 0;
             for i in 0..cloud.grains.len() {
-                let (mut grain, tag) = (cloud.grains[i], cloud.tags[i]);
-                if !near(&grain) {
-                    (cloud.grains[kept], cloud.tags[kept]) = (grain, tag);
-                    kept += 1;
-                    continue;
+                let grain = &mut cloud.grains[i];
+                let distance = norm(sub(grain.position, middle));
+                if distance <= reach + WIDEST {
+                    let (sides, scatter) = grain.patch();
+                    let width = wide(sides, scatter);
+                    if distance <= reach + width {
+                        let (left, _) = offer(&Thrown {
+                            at: cloud.origin.translated(grain.position),
+                            velocity: grain.velocity,
+                            wide: width,
+                            piece: 2. * grain.solid_radius(),
+                            mineral_kg: std::array::from_fn(|n| grain.volumes[n] * BULK_DENSITY[n]),
+                            moisture: grain.moisture,
+                            snow_kg: 0.,
+                            flies: cloud.tags[i].rides.0 <= 0.,
+                        });
+                        grain.retain_fragments(left);
+                        if grain.volume() <= 0. {
+                            continue;
+                        }
+                    }
                 }
-                let (sides, scatter) = grain.patch();
-                let (left, _) = offer(&Thrown {
-                    at: cloud.origin.translated(grain.position),
-                    velocity: grain.velocity,
-                    wide: wide(sides, scatter),
-                    piece: 2. * grain.solid_radius(),
-                    mineral_kg: std::array::from_fn(|n| grain.volumes[n] * BULK_DENSITY[n]),
-                    moisture: grain.moisture,
-                    snow_kg: 0.,
-                    flies: tag.rides.0 <= 0.,
-                });
-                let volumes = grain.volumes.iter_mut().zip(left);
-                volumes.for_each(|(v, share)| *v *= share);
-                if grain.volumes.iter().sum::<f64>() <= 0. {
-                    continue;
+                if kept != i {
+                    cloud.grains[kept] = cloud.grains[i];
+                    cloud.tags[kept] = cloud.tags[i];
+                    cloud.meta[kept] = cloud.meta[i];
                 }
-                (cloud.grains[kept], cloud.tags[kept]) = (grain, tag);
                 kept += 1;
             }
             cloud.grains.truncate(kept);
             cloud.tags.truncate(kept);
+            cloud.meta.truncate(kept);
         }
         self.clouds.retain(|c| !c.grains.is_empty());
         self.flakes.retain_mut(|f| {

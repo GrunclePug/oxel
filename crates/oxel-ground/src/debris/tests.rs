@@ -1582,3 +1582,32 @@ fn a_few_drops_wake_no_pond_and_a_bucket_does() {
     });
     assert!(woke, "a bucket makes no wave");
 }
+
+#[test]
+fn partial_pickup_takes_the_same_share_of_projected_area() {
+    let mut grain = Grain::new([0., 1., 0.], [2., 3., 0.], [0., 0.0001, 0., 0.]);
+    grain.from_tread(tyre(10.));
+    assert!(grain.solid_count() > 1.);
+    let mut debris = Debris::default();
+    debris.throw(Location::ZERO, grain);
+    debris.thrown((Location::ZERO, 2.), |_| ([0.25; 4], 1.));
+    let mut left = debris.clouds[0].grains[0];
+    assert_eq!(left.solid_count(), 0.25 * grain.solid_count());
+    grain.fly(DT);
+    left.fly(DT);
+    assert_eq!(left.velocity, grain.velocity);
+}
+
+#[test]
+fn complete_pickup_keeps_the_next_parcels_scatter() {
+    let mut debris = Debris::default();
+    for x in [0., 10.] {
+        debris.throw(Location::ZERO, Grain::new([x, 0., 0.], [0.; 3], [0.001; 4]));
+    }
+    debris.clouds[0].meta[1].scatter_mps = 2.;
+    debris.thrown((Location::ZERO, 1.), |_| ([0.; 4], 1.));
+    let cloud = &debris.clouds[0];
+    assert_eq!(cloud.grains.len(), 1);
+    assert_eq!(cloud.meta[0].scatter_mps, 2.);
+    assert_eq!(cloud.meta.len(), 1);
+}
