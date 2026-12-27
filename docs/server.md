@@ -98,9 +98,9 @@ diff carries world, cube, quantity, box, step, before and after versions, rule
 and values. Push slices to nearby holders. For partial views include changed
 ancestor hashes and proofs of the relevant bands. Stage all changes before
 switching. On a gap pause that view and fetch the tree. Retire the guess.
-The store commits the exact OXCB bytes alongside the changed keys and
-resulting bands. Use the same slices for network and upload. An older
-client can always recover from a snapshot without replaying them.
+For a durable frame the store can commit the exact OXCB bytes alongside
+the changed keys and resulting bands. Use the same slices for network
+and upload. An older client recovers from a snapshot without replay.
 
 **History and durability.** Aim for 20 publications/s at contact, 10 nearby,
 2 medium, 0.5 far and none asleep (3, 6, 30 or 120 steps at 60 Hz). Publish
@@ -113,10 +113,14 @@ at eight changed bands/s grew the file by 140.38 MB before reuse.
 
 Durable writes missed 50 ms deadlines on the test disk. Run the
 [bounded writer](../crates/oxel-chunks/src/writer.rs) off the simulation
-thread. Coalesce dirty changes, flush every second and drain on stop.
-Label live roots pending until synced. Acknowledge purchases and transfers
-only after durability. Pause edits at 2 s of lag or on disk failure. Save identities,
-entities, joints, clock, allocator and game schema with the root. Sync the
+thread. Number live frames separately from durable commits. Keep the last
+10 s of live frames in memory. Coalesce dirty bands and signed supplies
+against the last durable parent once a second and drain on stop. This saves
+the interval's net change. Retaining every intermediate root on disk would
+require writing several distinct commits in one transaction.
+Acknowledge purchases and transfers only after durability. Pause edits at
+2 s of lag or on disk failure. Save identities, entities, joints, clock,
+allocator and game schema with the root. Sync the
 manifest last and retain its predecessor. After rollback change epoch. Rejoin
 by stable identity. Preserve unknown minor fields and migrate major changes
 into a new generation. Refuse incompatible generators and clients.
