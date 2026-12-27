@@ -1,61 +1,130 @@
-//! One world save for each map, starting place and seed.
+//! A terrain slot per map. Starting places on the same ground share every edit.
 use super::*;
-use crate::making::Making;
+use crate::{making::Making, options::Options};
 use std::{io, path::PathBuf};
 
 params! {
     #[derive(Clone, Debug)]
     pub(super) struct Storage {
-        /// Save ground and cloud changes on disk and read them when you return to this map, site and seed.
-        /// Turning this off leaves the current tracks in memory and the last save on disk.
-        pub keep: bool = false, "world kept in the store";
+        /// Disk budget for this terrain file in decimal gigabytes.
+        pub limit: f64 = 2., "save limit" [0.016..=1000., "GB", 0.1];
     }
 }
 
 /// Raise when the generated ground changes underneath a save.
 const GENERATOR: u32 = 1;
 
-fn identity(map: &Map, site: &Site, seed: u32) -> (String, u64) {
-    // The keys come from the map catalogue. FNV-1a has the same value across
-    // compiler versions and machines, unlike the standard library's map hash.
-    let key = format!("{}/{}/{seed}", map.key, site.key);
+impl Map {
+    /// Different generators can overlap at the same coordinates. Divide's
+    /// dam and quarry, for instance, must not share the valley's edits.
+    pub(crate) fn shared_terrain(&self) -> bool {
+        !matches!(self.key, "divide" | "planet")
+    }
+}
+
+fn identity(map: &Map, site: &Site) -> (String, u64) {
+    let bed = if map.shared_terrain() {
+        "terrain"
+    } else {
+        site.key
+    };
+    let key = format!("{}/{bed}", map.key);
+    // Unlike the standard library's map hash, FNV-1a is stable across builds.
     let world = key.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
         (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
     });
     (format!("{key}.redb"), world)
 }
 
+// The generator on Planet depends on these settings as well as the seed.
+// Other maps use a fixed covering. Canonical little-endian bits keep the
+// identity stable across builds and platforms.
+fn terrain_id(map: &Map, id: u64, covering: Covering) -> u64 {
+    if map.key != "planet" {
+        return id;
+    }
+    let Covering {
+        sea,
+        relief,
+        trees,
+        snow,
+        green,
+        woods,
+        grass,
+        cliffs,
+        sand,
+    } = covering;
+    [sea, relief, trees, snow, green, woods, grass, cliffs, sand]
+        .into_iter()
+        .flat_map(f64::to_le_bytes)
+        .fold(id, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3))
+}
+
+#[derive(Debug, Default, PartialEq)]
+enum Destination {
+    #[default]
+    Temporary,
+    Directory(PathBuf),
+    Unavailable,
+}
+
+/// Each new world waits for its predecessor before reading a final error.
+#[derive(Clone, Default)]
+pub(crate) struct LastSave(Arc<std::sync::Mutex<Option<String>>>);
+
+#[derive(Default)]
 pub(crate) struct Files {
-    dir: Option<PathBuf>,
+    pub(crate) last: LastSave,
+    failed: bool,
+    dir: Destination,
     previous: Option<Making<()>>,
 }
 
 impl Files {
-    pub(crate) fn new(previous: Option<Making<()>>) -> Self {
-        let dir = crate::tuning::config()
-            .filter(|_| !cfg!(test))
-            .map(|p| p.join("worlds"));
-        Self { dir, previous }
+    pub(crate) fn new(opts: &Options, previous: Option<Making<()>>) -> Self {
+        let dir = if cfg!(test) && opts.store.is_none() {
+            Destination::Temporary
+        } else {
+            Self::directory(opts, crate::tuning::config)
+        };
+        Self {
+            dir,
+            previous,
+            last: LastSave::default(),
+            failed: false,
+        }
     }
+
+    fn directory(opts: &Options, config: impl FnOnce() -> Option<PathBuf>) -> Destination {
+        if opts.no_store || opts.join.is_some() {
+            return Destination::Temporary;
+        }
+        if let Some(path) = &opts.store {
+            return Destination::Directory(path.clone());
+        }
+        if opts.headless || opts.start_within.is_some() || opts.film.film.is_some() {
+            return Destination::Temporary;
+        }
+        match config() {
+            Some(path) => Destination::Directory(path.join("worlds")),
+            None => Destination::Unavailable,
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn at(dir: &std::path::Path, previous: Option<Making<()>>) -> Self {
         Self {
-            dir: Some(dir.to_owned()),
+            last: LastSave::default(),
+            failed: false,
+            dir: Destination::Directory(dir.to_owned()),
             previous,
         }
     }
+
     fn released(&mut self) {
         if let Some(old) = self.previous.take() {
             let _ = old.take();
         }
-    }
-    fn open(&mut self, world: &mut Domain, file: &str, id: u64, seed: u32) -> io::Result<()> {
-        self.released();
-        let dir = self
-            .dir
-            .as_ref()
-            .ok_or_else(|| io::Error::other("there is no home folder"))?;
-        world.open_store(dir.join(file), id, u64::from(seed), GENERATOR)
     }
 }
 
@@ -70,13 +139,14 @@ impl Field {
     /// The destination receives edits made during the journey before this message.
     pub(super) fn finish_arrival(&mut self, files: Files) {
         if self.link.is_none()
-            && self.storage.keep
+            && matches!(files.dir, Destination::Directory(_))
             && self.report.site.show.is_none()
             && self.world.diagnostics().time > 0.
         {
-            // Storage was switched on while a fresh, unsaved map was warming.
+            // A fresh, unsaved world was warming before a slot was chosen.
             // Discard its speculative tyre marks before opening the saved map.
             let selected = self.crafts[self.helm].0;
+            self.files = None;
             self.reset(self.report.map, self.report.site);
             self.arrive(files);
             if self.crafts[self.helm].0 != selected {
@@ -94,7 +164,42 @@ impl Field {
         self.files = Some(files);
         self.keep_ground();
     }
+
+    fn save_failed(&mut self, error: impl std::fmt::Display) {
+        let message = format!("{} terrain: {error}", self.report.map.label);
+        eprintln!("{message}");
+        if let Some(files) = &mut self.files {
+            files.failed = true;
+        }
+        self.report.save_error = Some(match &self.report.save_error {
+            Some(previous) => format!("{previous}\n{message}").into(),
+            None => message.into(),
+        });
+    }
+
+    pub(super) fn check_store(&mut self) {
+        if self.files.as_ref().is_some_and(|f| !f.failed)
+            && let Some(error) = self
+                .home
+                .as_ref()
+                .map_or(&self.world, |h| &h.world)
+                .store_error()
+        {
+            self.save_failed(error);
+        }
+    }
+
+    pub(super) fn change_limit(&mut self) {
+        let world = self.home.as_mut().map_or(&mut self.world, |h| &mut h.world);
+        if world.store_enabled()
+            && let Err(e) = world.set_store_limit((self.storage.limit * 1e9).round() as u64)
+        {
+            self.save_failed(e);
+        }
+    }
+
     pub(super) fn keep_ground(&mut self) {
+        self.report.save_error = None;
         if self.link.is_some() {
             return;
         }
@@ -102,6 +207,21 @@ impl Field {
         let (map, site) = (self.report.map, self.report.site);
         // Experiments always run on their measured bed. Away from the map
         // the visitor's temporary landing ground has no save of its own.
+        files.released();
+        files.failed = false;
+        if let Some(error) = files.last.0.lock().expect("last save").take() {
+            self.report.save_error = Some(error.into());
+        }
+        if site.show.is_some() {
+            return;
+        }
+        let dir = match &files.dir {
+            Destination::Temporary => return,
+            Destination::Directory(dir) => dir,
+            Destination::Unavailable => {
+                return self.save_failed("no configuration directory, use --store DIR");
+            }
+        };
         let (world, changes, overhead) = match &mut self.home {
             Some(h) => (&mut h.world, &mut h.changes, &mut h.overhead),
             None => (
@@ -110,12 +230,12 @@ impl Field {
                 &mut self.overhead,
             ),
         };
-        if site.show.is_some() || self.storage.keep == world.store_enabled() {
-            return;
-        }
-        let (file, id) = identity(map, site, self.seed);
-        let result = if self.storage.keep {
-            files.open(world, &file, id, self.seed).map(|()| {
+        let bytes = (self.storage.limit * 1e9).round() as u64;
+        let (file, id) = identity(map, site);
+        let id = terrain_id(map, id, self.terrain_cover);
+        let path = dir.join(&file);
+        match world.open_slot(&path, id, u64::from(self.seed), GENERATOR, bytes) {
+            Ok(previous) => {
                 if let Some(air) = changes.as_ref() {
                     world.save_clouds(Some(air));
                 } else {
@@ -130,15 +250,58 @@ impl Field {
                         ),
                     }
                 }
-            })
-        } else {
-            world.close_store()
+                let last = files.last.clone();
+                world.on_store_close_error(move |error| {
+                    *last.0.lock().expect("last save") = Some(format!(
+                        "Could not finish saving {} terrain: {error}",
+                        map.label
+                    ));
+                });
+                if let Some(old) = previous {
+                    eprintln!("Previous terrain kept at {}", old.display());
+                }
+            }
+            Err(error) => {
+                self.save_failed(format_args!("could not open {}: {error}", path.display()))
+            }
+        }
+    }
+
+    pub(crate) fn flush_ground(&mut self) -> io::Result<()> {
+        let world = self.home.as_mut().map_or(&mut self.world, |h| &mut h.world);
+        if world.store_enabled() {
+            world.flush_store()?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn start_fresh(&mut self) {
+        let (map, site) = (self.report.map, self.report.site);
+        if self.link.is_some() || site.show.is_some() || self.files.is_none() {
+            return;
+        }
+        if let Err(error) = self.flush_ground() {
+            // The confirmed reset also lets a full slot start fresh. Keep
+            // its last committed root even when unsaved edits cannot fit.
+            eprintln!("Could not save the final terrain changes before reset: {error}");
+        }
+        // Drop the old Domain before moving its file. Closing it into memory
+        // instead would first read back the entire explored world.
+        let files = self.files.take().expect("the active place has arrived");
+        self.reset(map, site);
+        let aside = match &files.dir {
+            Destination::Directory(dir) => Some(oxel_ground::put_aside_store(
+                dir.join(identity(map, site).0),
+            )),
+            _ => None,
         };
-        if let Err(error) = result {
-            eprintln!(
-                "Could not {} ground store {file}: {error}",
-                if self.storage.keep { "open" } else { "close" }
-            );
+        // The player explicitly discarded edits which could not be saved.
+        files.last.0.lock().expect("last save").take();
+        self.arrive(files);
+        match aside {
+            Some(Ok(Some(old))) => eprintln!("Previous terrain kept at {}", old.display()),
+            Some(Err(error)) => self.save_failed(format_args!("could not start fresh: {error}")),
+            _ => {}
         }
     }
 }
@@ -146,48 +309,10 @@ impl Field {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{maps, tuning::STORE};
+    use crate::{maps, tuning::STORE_LIMIT};
+    use clap::Parser;
     use oxel_ground::{Tool, systems::params::Value};
     use tempfile::tempdir;
-
-    #[test]
-    fn store_switch_during_travel_keeps_a_craft_without_a_berth() {
-        let dir = tempdir().unwrap();
-        let map = maps::find("grounds").unwrap();
-        let site = map.site(Some("sand")).unwrap();
-        let mut field = Field::pending(map, site, 42, None, Configuration::default());
-        field.warm();
-        assert!(field.world.diagnostics().time > 0.);
-        let boat = Card::find("boat").unwrap();
-        assert!(stays(boat, site).is_none());
-        field.command(vec![
-            Command::Tune(Order::Set(STORE.into(), Value::Switch(true))),
-            Command::Enter(boat),
-            Command::Arrive(Files::at(dir.path(), None)),
-        ]);
-        assert!(field.world.store_enabled());
-        assert_eq!(field.crafts[field.helm].0, boat);
-    }
-
-    #[test]
-    fn store_keys_are_stable_and_separate_maps_sites_and_seeds() {
-        let map = maps::find("grounds").unwrap();
-        let site = &map.sites[0];
-        assert_eq!(
-            identity(map, site, 42),
-            ("grounds/dirt/42.redb".into(), 0x8c22_db51_b2d5_8e08)
-        );
-        let mut paths = HashSet::new();
-        let mut ids = HashSet::new();
-        for map in maps::MAPS.iter() {
-            for site in &map.sites {
-                for seed in [42, 43] {
-                    let (path, id) = identity(map, site, seed);
-                    assert!(paths.insert(path) && ids.insert(id));
-                }
-            }
-        }
-    }
 
     #[test]
     fn store_keeps_a_rocket_trail_and_a_dig_on_the_same_map() -> io::Result<()> {
@@ -196,8 +321,6 @@ mod tests {
         let site = &map.sites[0];
         let mut field = Field::pending(map, site, 42, None, Configuration::default());
         field.arrive(Files::at(dir.path(), None));
-        let on = Order::Set(STORE.into(), Value::Switch(true));
-        assert!(field.tune(&on).is_empty());
         let at = field.world.pose().position.translated([6., 0., 6.]);
         let before = field.world.sample(at).height;
         field.world.brush(
@@ -225,7 +348,7 @@ mod tests {
         field.report.changes = Some(Arc::new(air));
         field.stir_clouds(STEP);
         field.reset(map, &map.sites[1]);
-        assert!(field.report.changes.is_none());
+        assert!(field.report.changes.is_some());
         field.reset(map, site);
         let mut reloaded = Vec::new();
         assert!(
@@ -264,54 +387,204 @@ mod tests {
     }
 
     #[test]
-    fn store_switch_keeps_tracks_across_reset_and_a_replacement_world() -> io::Result<()> {
+    fn scripts_need_an_explicit_slot() {
+        let config = || Some(PathBuf::from("user"));
+        let play = Options::parse_from(["test"]);
+        assert_eq!(
+            Files::directory(&play, config),
+            Destination::Directory(PathBuf::from("user").join("worlds"))
+        );
+        let mut field = Field::new(play.map, play.site().unwrap(), play.seed, None);
+        field.arrive(Files {
+            dir: Files::directory(&play, || None),
+            previous: None,
+            last: LastSave::default(),
+            failed: false,
+        });
+        assert!(field.report.save_error.is_some());
+        for flags in [
+            &["--headless"][..],
+            &["--no-store"],
+            &["--join", "127.0.0.1:4020"],
+        ] {
+            let opts = Options::parse_from(["test"].into_iter().chain(flags.iter().copied()));
+            assert_eq!(Files::directory(&opts, config), Destination::Temporary);
+        }
+        let opts = Options::parse_from(["test", "--headless", "--store", "film"]);
+        assert_eq!(
+            Files::new(&opts, None).dir,
+            Destination::Directory(PathBuf::from("film"))
+        );
+        assert!(Options::try_parse_from(["test", "--store", "film", "--no-store"]).is_err());
+    }
+
+    #[test]
+    fn only_planet_uses_the_covering_to_identify_terrain() {
+        let now = Covering::default();
+        let changed = Covering { sea: 20., ..now };
+        for key in ["planet", "grounds"] {
+            let map = maps::find(key).unwrap();
+            assert_eq!(
+                terrain_id(map, 1, now) != terrain_id(map, 1, changed),
+                key == "planet"
+            );
+        }
+    }
+
+    #[test]
+    fn starting_places_share_only_the_same_terrain() {
+        let mut paths = HashSet::new();
+        let mut ids = HashSet::new();
+        for map in maps::MAPS.iter() {
+            let mut beds = map.sites.iter().filter(|s| s.show.is_none());
+            let first = beds.next().expect("an interactive site");
+            let (path, id) = identity(map, first);
+            assert!(paths.insert(path) && ids.insert(id));
+            for site in beds {
+                let (path, id) = identity(map, site);
+                if matches!(map.key, "divide" | "planet") {
+                    assert!(paths.insert(path) && ids.insert(id));
+                } else {
+                    assert_eq!((path, id), identity(map, first));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn slots_survive_travel_and_restart_until_confirmed_fresh() -> io::Result<()> {
         let dir = tempdir()?;
         let files = |previous| Files::at(dir.path(), previous);
         let map = maps::find("grounds").unwrap();
         let site = &map.sites[0];
         let mut field = Field::pending(map, site, 42, None, Configuration::default());
+        field.warm();
+        assert_eq!(field.world.diagnostics().time, 0.);
         field.arrive(files(None));
-        assert!(!field.world.store_enabled());
-        assert!(dir.path().read_dir()?.next().is_none());
-        let on = Order::Set(STORE.into(), Value::Switch(true));
-        // A failed open leaves the world playable. The next opt-in can retry.
-        let blocked = dir.path().join(map.key);
-        std::fs::write(&blocked, b"occupied")?;
-        assert!(field.tune(&on).is_empty());
-        assert!(!field.world.store_enabled());
-        std::fs::remove_file(blocked)?;
-        assert!(field.tune(&Order::Reset(STORE.into())).is_empty());
-        assert!(field.tune(&on).is_empty());
         assert!(field.world.store_enabled());
+        assert_eq!(field.storage.limit, 2.);
+        assert!(
+            field
+                .tune(&Order::Set(STORE_LIMIT.into(), Value::Number(0.5)))
+                .is_empty()
+        );
+        assert!(field.report.save_error.is_none());
         let at = field.world.pose().position.translated([6., 0., 6.]);
         let original = field.world.sample(at).height;
-        let brush = Brush {
-            tool: Tool::Excavate,
-            ..Brush::default()
-        };
-        field.world.brush(at, brush, STEP);
+        field.world.brush(
+            at,
+            Brush {
+                tool: Tool::Excavate,
+                ..Brush::default()
+            },
+            0.25,
+        );
         let dug = field.world.sample(at).height;
         assert!(dug < original - 1e-4);
         let kept = |f: &Field| (f.world.sample(at).height - dug).abs() < 1e-4;
-        field.reset(map, site);
+        field.reset(map, &map.sites[1]);
         assert!(field.world.store_enabled() && kept(&field));
-        assert!(field.tune(&Order::Reset(STORE.into())).is_empty());
-        assert!(!field.world.store_enabled() && kept(&field));
-        assert!(field.tune(&on).is_empty());
-        assert!(field.world.store_enabled());
 
-        // The window builds this one while the player is still on the same ground.
-        let mut next = Field::pending(map, site, 42, None, field.tuned.clone());
-        assert!(!next.world.store_enabled());
+        // The destination began as a temporary visit. A later instruction
+        // brings a slot and a new limit while the previous map is closing.
+        let mut next = Field::tuned(map, site, 42, None, field.tuned.clone());
+        next.warm();
+        assert!(next.world.diagnostics().time > 0.);
         let old = Making::start("test-farewell", move || drop(field));
-        next.arrive(files(Some(old)));
+        next.command(vec![
+            Command::Tune(Order::Set(STORE_LIMIT.into(), Value::Number(0.75))),
+            Command::Arrive(files(Some(old))),
+        ]);
+        assert_eq!(next.storage.limit, 0.75);
+        assert!(next.report.save_error.is_none());
         assert!(next.world.store_enabled() && kept(&next));
-        next.reset(map, &map.sites[1]);
+        next.command(vec![Command::Fresh(map, &map.sites[1])]);
+        assert!(kept(&next));
+        next.world.set_store_limit(0)?;
+        next.world.brush(
+            at,
+            Brush {
+                tool: Tool::Excavate,
+                ..Brush::default()
+            },
+            0.1,
+        );
+        assert!(next.flush_ground().is_err(), "slot is at its ceiling");
+        next.command(vec![Command::Fresh(map, site)]);
         assert!(next.world.store_enabled());
-        assert!(dir.path().join("grounds/gravel/42.redb").is_file());
+        assert!((next.world.sample(at).height - original).abs() < 1e-4);
+        assert!(dir.path().join(map.key).read_dir()?.count() >= 2);
         let hall = maps::find("hall").unwrap();
         next.reset(hall, hall.site(Some("dam-break-box")).unwrap());
         assert!(!next.world.store_enabled());
+        Ok(())
+    }
+
+    #[test]
+    fn leaving_a_full_slot_reports_the_last_save_on_the_next_map() -> io::Result<()> {
+        let dir = tempdir()?;
+        let map = maps::find("grounds").unwrap();
+        let mut field = Field::new(map, &map.sites[0], 42, None);
+        let files = Files::at(dir.path(), None);
+        let last = files.last.clone();
+        field.arrive(files);
+        field.world.set_store_limit(0)?;
+        field.world.brush(
+            Location::new(35., 0., 20.),
+            Brush {
+                tool: Tool::Excavate,
+                ..Brush::default()
+            },
+            0.2,
+        );
+        let lake = maps::find("lake").unwrap();
+        let mut next = Field::new(lake, &lake.sites[0], 42, None);
+        std::fs::write(dir.path().join(lake.key), b"occupied")?;
+        let mut files = Files::at(
+            dir.path(),
+            Some(Making::start("test-farewell", move || drop(field))),
+        );
+        files.last = last;
+        next.arrive(files);
+        assert!(
+            next.report
+                .save_error
+                .as_deref()
+                .is_some_and(|s| s.contains(map.label) && s.contains(lake.label))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn foreign_files_survive_and_io_errors_leave_the_world_playable() -> io::Result<()> {
+        let dir = tempdir()?;
+        let map = maps::find("grounds").unwrap();
+        let site = &map.sites[0];
+        let mut field = Field::pending(map, site, 42, None, Configuration::default());
+        let folder = dir.path().join(map.key);
+        std::fs::write(&folder, b"occupied")?;
+        field.arrive(Files::at(dir.path(), None));
+        assert!(!field.world.store_enabled() && field.report.save_error.is_some());
+        field.warm();
+        assert!(field.world.diagnostics().time > 0.);
+        std::fs::remove_file(&folder)?;
+        assert!(
+            field
+                .tune(&Order::Set(STORE_LIMIT.into(), Value::Number(1.)))
+                .is_empty()
+        );
+        assert!(!field.world.store_enabled() && field.report.save_error.is_some());
+        assert!(!folder.exists());
+        std::fs::create_dir(&folder)?;
+        std::fs::write(dir.path().join(identity(map, site).0), b"unrelated")?;
+        field.reset(map, site);
+        assert!(field.world.store_enabled() && field.report.save_error.is_none());
+        assert!(
+            folder
+                .read_dir()?
+                .flatten()
+                .any(|f| std::fs::read(f.path()).is_ok_and(|b| b == b"unrelated"))
+        );
         Ok(())
     }
 }

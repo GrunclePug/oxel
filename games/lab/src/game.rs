@@ -5,14 +5,14 @@ use crate::{
     chase::Chase,
     craft::{Card, Shown, coats::TrunkCoat, ship::Aloft},
     drive::{Desk, NEAREST, chase},
-    field::{Command, Field, Footing, Orders, Report, Start},
+    field::{Command, Field, Files, Footing, Orders, Report, Start},
     lookout::{Lookout, Mount},
     making::{Land, Place},
     maps::Site,
     maps::things,
     moved::MOVED,
     options::{self, Options, WatchInput},
-    pilot::{Driver, Watch},
+    pilot::{Driver, Flight, Watch},
     sight::{Along, Sight},
     tuning, weather,
 };
@@ -37,6 +37,7 @@ use std::{f64::consts::TAU, iter::zip, sync::Arc};
 
 pub struct Game {
     pub desk: Desk,
+    pub(crate) last_save: crate::field::LastSave,
     pub offline: bool,
     pub notice: Option<&'static str>,
     pub anchor: Location,
@@ -48,6 +49,7 @@ pub struct Game {
     clicks: bool,
     /// Who drives and who looks on in a film.
     driver: Option<Driver>,
+    flight: Option<Flight>,
     bystander: Option<Watch>,
     /// The shown moment: the pickup in all its parts, and every craft.
     pub pose: TruckPose,
@@ -110,6 +112,7 @@ impl Game {
         let mut game = Self {
             offline: false,
             notice: None,
+            last_save: Default::default(),
             desk: Desk::new(args, site, here),
             crafts: Vec::new(),
             helm: 0,
@@ -147,6 +150,7 @@ impl Game {
             scripted: None,
             clicks: false,
             driver: None,
+            flight: None,
             bystander: None,
             pose: TruckPose::default(),
             diagnostics: Diagnostics::default(),
@@ -170,26 +174,16 @@ impl Game {
             .map(tuning::named)
             .transpose()?;
         let joining = opts.join.is_some() || opts.together;
-        let mut field = if let Some((habits, land)) = window {
-            let settings = saved.clone().unwrap_or_else(|| habits.features());
-            let mut field = Field::prepare(
-                (opts.map, site),
-                opts.seed,
-                opts.craft,
-                settings,
-                if joining {
-                    Start::Joining(land)
-                } else {
-                    Start::Local(land)
-                },
-            );
-            field.arrive(crate::field::Files::new(None));
-            field
-        } else if let Some(all) = &saved {
-            Field::tuned(opts.map, site, opts.seed, opts.craft, all.clone())
-        } else {
-            Field::new(opts.map, site, opts.seed, opts.craft)
+        let start = match window {
+            Some((_, land)) if joining => Start::Joining(land),
+            Some((_, land)) => Start::Local(land),
+            None => Start::Replay,
         };
+        let settings = saved
+            .clone()
+            .or_else(|| window.map(|(habits, _)| habits.features()))
+            .unwrap_or_default();
+        let mut field = Field::prepare((opts.map, site), opts.seed, opts.craft, settings, start);
         if joining {
             let film = if opts.headless {
                 opts.players
@@ -213,6 +207,11 @@ impl Game {
                 kind,
                 opts.together,
             )?)?;
+        }
+        // Replays read synchronously. In a window Live captures its
+        // opening picture first, then Arrive opens the slot on the tick thread.
+        if window.is_none() {
+            field.arrive(Files::new(opts, None));
         }
         let mut game = Self::new(opts, site, &mut field);
         if let Some((habits, _)) = window {
@@ -257,6 +256,7 @@ impl Game {
         self.offline = report.offline;
         self.notice = report.notice;
         self.desk.shared = report.remote.is_some() || report.offline;
+        self.desk.save_error.clone_from(&report.save_error);
         self.footing = report.footing;
         self.sky.clone_from(&report.sky);
         self.falling = report.falling;
@@ -506,6 +506,7 @@ impl Game {
         if d.map != map {
             d.move_to(map);
         }
+        d.shared = false;
         d.settle(site);
         (d.map, d.site, d.leaves) = (map, site, None);
         if !d.settings.worlds.is_empty() {
@@ -527,6 +528,9 @@ impl Game {
         }
         if std::mem::take(&mut d.together) {
             out.push(Command::Together);
+        }
+        if let Some((map, site)) = d.fresh.take() {
+            out.push(Command::Fresh(map, site));
         }
         if let Some((map, site)) = d.reset.take() {
             out.push(Command::Reset(map, site));
@@ -700,6 +704,11 @@ impl Game {
     }
     /// Let the driver of a film do their part for the next tick.
     pub fn pilot(&mut self, dt: f64) {
+        if let Some(flight) = &mut self.flight
+            && !flight.fly(&mut self.desk, dt)
+        {
+            self.flight = None;
+        }
         if let Some(driver) = &mut self.driver {
             driver.steer(&self.crafts[self.helm], &mut self.desk, dt);
         }
@@ -725,6 +734,22 @@ impl Game {
     /// Apply one line of a replay script.
     pub fn event(&mut self, field: &mut Field, e: &options::Event) -> Result<()> {
         use options::{MEDIA, TOOLS, TYRES, find};
+        // Like the first load, a place change can finish a large save and
+        // generate an entire map. Complete it between simulation ticks.
+        if e.restart || e.place.is_some() {
+            if e.restart && field.link.is_some() {
+                bail!("a joined world belongs to its server");
+            }
+            field.flush_ground()?;
+            let (map, site) = match &e.place {
+                Some(place) => place.find()?,
+                None => (self.desk.map, self.desk.site),
+            };
+            field.command(vec![Command::Reset(map, site)]);
+            self.arrive((map, site));
+            // The first frame of the replacement world can use the same shot.
+            self.watch(field, 0.);
+        }
         if let Some(origin) = &e.anchor {
             self.anchor = options::chart(origin)?;
         }
@@ -791,9 +816,6 @@ impl Game {
         for name in e.press.iter().flatten() {
             d.key(options::key(name)?, false);
         }
-        if let Some(place) = &e.place {
-            d.reset = Some(place.find()?);
-        }
         if let Some(way) = &e.drive {
             self.driver = way.as_ref().map(|w| Driver {
                 way: w.places().map(|([x, z], v)| (at([x, 0., z]), v)).collect(),
@@ -813,6 +835,9 @@ impl Game {
                 WatchInput::Beside { beside } => Watch::Beside(beside),
             });
         }
+        if e.target.is_some() || e.follow.is_some() || e.place.is_some() || e.restart {
+            self.flight = None;
+        }
         if let Some(p) = e.target {
             d.camera.target = base(&e.target_cell)?.translated(p);
             d.camera.following = false;
@@ -823,6 +848,14 @@ impl Game {
                 let report = field.state();
                 d.camera.target = chase(&report.crafts[report.helm]).target;
             }
+        }
+        if let Some(fly) = &e.fly {
+            self.flight = Some(Flight {
+                from: d.camera.target,
+                to: at(fly.to),
+                seconds: fly.seconds,
+                elapsed: 0.,
+            });
         }
         if let Some(name) = &e.camera {
             // One that they get into in this line is not there yet.

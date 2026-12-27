@@ -139,6 +139,12 @@ pub struct Options {
     /// Run scripted input and GPU rendering without a window.
     #[arg(long)]
     pub headless: bool,
+    /// Read and save terrain here. Headless runs otherwise use only memory.
+    #[arg(long, value_name = "DIR", conflicts_with_all = ["no_store", "join"])]
+    pub store: Option<PathBuf>,
+    /// Play without loading or saving terrain.
+    #[arg(long)]
+    pub no_store: bool,
     /// Number of frames, including initial frame zero.
     #[arg(long,default_value_t=1,value_parser=clap::value_parser!(u32).range(1..))]
     pub frames: u32,
@@ -201,6 +207,16 @@ impl Options {
     }
     pub fn quality(&self) -> u8 {
         self.quality.unwrap_or(2)
+    }
+    /// The catalogue can change between visits. Ignore a place that went away.
+    pub fn resume(&mut self, key: &str, site: &str, seed: u32) {
+        if let Ok(map) = maps::find(key)
+            && map.site(Some(site)).is_ok()
+        {
+            self.map = map;
+            self.scenario = Some(site.to_owned());
+            self.seed = seed;
+        }
     }
     /// Where to begin on the chosen map.
     pub fn site(&self) -> Result<&'static Site> {
@@ -305,6 +321,13 @@ pub struct Fire {
     pub heat: f64,
     pub smoke: f64,
 }
+/// Fly the detached camera to another target without changing the viewing angle.
+#[derive(Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct FlightInput {
+    pub to: [f64; 3],
+    pub seconds: f64,
+}
 /// Weather that passes over the map.
 #[derive(Deserialize, Debug)]
 #[serde(deny_unknown_fields)]
@@ -341,6 +364,9 @@ pub struct Event {
     pub keys: Option<Vec<String>>,
     pub press: Option<Vec<String>>,
     pub place: Option<PlaceInput>,
+    #[serde(default)]
+    pub restart: bool,
+    pub fly: Option<FlightInput>,
     #[serde(default, deserialize_with = "optional")]
     pub drive: Option<Option<DriveInput>>,
     #[serde(default, deserialize_with = "optional")]
@@ -496,7 +522,15 @@ impl Event {
         for name in self.keys.iter().chain(&self.press).flatten() {
             key(name)?;
         }
+        if let Some(fly) = &self.fly {
+            coordinates(fly.to)?;
+            ensure!(
+                fly.seconds.is_finite() && fly.seconds > 0.,
+                "flight needs a positive duration"
+            );
+        }
         if let Some(place) = &self.place {
+            ensure!(!self.restart, "choose a place or restart this one");
             place.find()?;
         }
         if let Some(Some(way)) = &self.drive {

@@ -955,6 +955,43 @@ fn every_place_and_craft_can_be_reached_in_a_window_of_any_height() {
     }
 }
 #[test]
+fn starting_fresh_requires_one_confirmation_for_this_place() {
+    fn click(d: &mut Driver, label: &str) {
+        let pos = texts(d, SIZE)
+            .into_iter()
+            .find(|(s, _)| s == label)
+            .unwrap()
+            .1
+            .center();
+        for pressed in [true, false] {
+            d.input(vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    pressed,
+                    button: PointerButton::Primary,
+                    modifiers: Modifiers::NONE,
+                },
+            ]);
+        }
+    }
+    let mut d = Driver::on("grounds");
+    d.hud.panel = Some(Panel::Sites);
+    let epoch = d.field.report.epoch;
+    click(&mut d, "Start this place fresh");
+    assert_eq!(d.field.report.epoch, epoch);
+    click(&mut d, "Cancel");
+    assert_eq!(d.field.report.epoch, epoch);
+    click(&mut d, "Start this place fresh");
+    d.input(tap(Key::Escape));
+    d.hud.panel = Some(Panel::Sites);
+    click(&mut d, "Start this place fresh");
+    click(&mut d, "Start fresh");
+    assert_eq!(d.field.report.epoch, epoch + 1);
+    assert_eq!(d.hud.panel, None);
+}
+
+#[test]
 fn the_panel_opens_where_the_player_is() {
     let mut d = Driver::on("divide");
     let hall = MAPS.iter().find(|m| m.key == "hall").unwrap();

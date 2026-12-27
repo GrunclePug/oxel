@@ -82,7 +82,7 @@ fn guard(joined: bool) {
 
 /// Let the hands of the script and the world do one tick, but for the first, which
 /// only puts everything in its place.
-fn advance(game: &mut Game, field: &mut Field, tick: u32, step: f64, size: [u32; 2]) {
+fn advance(game: &mut Game, field: &mut Field, tick: u32, step: f64, size: [u32; 2]) -> Result<()> {
     TICKS.fetch_add(1, Relaxed);
     game.pilot(if tick == 0 { 0. } else { step });
     let asked = game.commands(size, |p| field.world.sample(p).height);
@@ -96,6 +96,10 @@ fn advance(game: &mut Game, field: &mut Field, tick: u32, step: f64, size: [u32;
     game.watch(field, elapsed);
     game.bystand(&field.world);
     TICKS.fetch_add(1, Relaxed);
+    if let Some(error) = &field.report.save_error {
+        anyhow::bail!("could not save replay at tick {tick}: {error}");
+    }
+    Ok(())
 }
 fn note(
     file: &mut impl Write,
@@ -155,7 +159,7 @@ fn blind(opts: &Options, events: &[Event]) -> Result<()> {
             game.event(&mut field, e)?;
         }
         let begin = Instant::now();
-        advance(&mut game, &mut field, tick, step, opts.size());
+        advance(&mut game, &mut field, tick, step, opts.size())?;
         if let Some(link) = &field.link {
             link.check()?;
         }
@@ -166,6 +170,7 @@ fn blind(opts: &Options, events: &[Event]) -> Result<()> {
             note(file, opts, &game, &field, &mesh, tick)?;
         }
     }
+    field.flush_ground()?;
     for file in [&mut log, &mut timings].into_iter().flatten() {
         file.flush()?;
     }
@@ -249,7 +254,7 @@ pub fn run(opts: &Options) -> Result<()> {
                 display.hud.menu.search(words);
             }
         }
-        advance(&mut game, &mut field, tick, step, size);
+        advance(&mut game, &mut field, tick, step, size)?;
         if let Some(link) = &field.link {
             link.check()?;
         }
@@ -412,6 +417,7 @@ pub fn run(opts: &Options) -> Result<()> {
             when = Instant::now();
         }
     }
+    field.flush_ground()?;
     for file in [&mut log, &mut timings].into_iter().flatten() {
         file.flush()?;
     }
@@ -463,6 +469,83 @@ pub fn run(opts: &Options) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn terrain_film_reopens_both_digs_from_the_returning_camera() -> Result<()> {
+        use clap::Parser;
+        let dir = tempfile::tempdir()?;
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("replays/terrain.json");
+        let events = load_script(Some(&script))?;
+        let mut opts = Options::parse_from(["test", "--headless", "--map", "grounds"]);
+        for saved in [false, true] {
+            opts.store = saved.then(|| dir.path().to_owned());
+            let (mut game, mut field) = Game::start(&opts, opts.site()?, None)?;
+            let mut first = None;
+            let mut restarts = Vec::new();
+            // Play the brush strokes at their actual duration. Between shots only
+            // advance the camera, so this test needs neither a GPU nor a full film.
+            for (i, event) in events.iter().enumerate() {
+                game.event(&mut field, event)?;
+                if event.probes.is_some() {
+                    let heights: Vec<_> = game
+                        .probes
+                        .iter()
+                        .map(|&p| field.world.sample(p).height)
+                        .collect();
+                    first = Some((game.view().eye(), game.view().target, heights));
+                }
+                if let Some(fly) = &event.fly {
+                    game.pilot(fly.seconds);
+                    let eye = game.view().eye();
+                    let (start, dig, _) = first.as_ref().unwrap();
+                    let [x, _, z] = eye.relative_to(*start);
+                    let ray =
+                        glam::DVec3::from_array(game.view().target.relative_to(eye)).normalize();
+                    let aim = glam::DVec3::from_array(dig.relative_to(eye));
+                    assert!(aim.dot(ray) > 0. && aim.cross(ray).length() < 0.001);
+                    assert!((x.hypot(z) - if fly.to[1] > 100. { 2000. } else { 0. }).abs() < 1e-6);
+                }
+                if event.restart {
+                    let (eye, _, original) = first.take().unwrap();
+                    assert_eq!(eye, game.view().eye());
+                    for (&p, before) in game.probes.iter().zip(original) {
+                        let depth = before - field.world.sample(p).height;
+                        assert!(
+                            if saved {
+                                depth > 0.05
+                            } else {
+                                depth.abs() < 1e-6
+                            },
+                            "{} at {p:?}: depth {depth} with store {saved}",
+                            game.desk.map.key
+                        );
+                    }
+                    restarts.push(game.desk.map.key);
+                }
+                if let Some(Some(b)) = &event.brush {
+                    let duration = events[i + 1].tick - event.tick;
+                    let brush = oxel_ground::Brush {
+                        tool: crate::options::find(crate::options::TOOLS, &b.tool)?,
+                        radius: b.radius.unwrap(),
+                        strength: b.strength.unwrap(),
+                        ..Default::default()
+                    };
+                    field.world.brush(
+                        game.anchor.translated(b.point),
+                        brush,
+                        STEP * f64::from(duration),
+                    );
+                }
+                if let Some(place) = &event.place {
+                    let (map, site) = place.find()?;
+                    assert!(game.desk.reset.is_none());
+                    assert!(field.report.map == map && field.report.site == site);
+                }
+            }
+            assert_eq!(restarts, ["grounds", "lake"]);
+        }
+        Ok(())
+    }
+
     #[test]
     fn warm_measurements_never_invent_samples() {
         assert_eq!(stats(vec![]), Value::Null);

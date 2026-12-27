@@ -42,15 +42,18 @@ use winit::{
 /// Between two pictures of the opening, which leave the processors to those who make the world.
 const CALM: Duration = Duration::from_millis(33);
 
-pub fn run(options: Options) -> Result<()> {
+pub fn run(mut options: Options) -> Result<()> {
     // The time of the start counts from here.
     let steps = Arc::<Steps>::default();
+    let habits = Habits::last();
+    if std::env::args_os().len() == 1 {
+        habits.resume(&mut options);
+    }
     // A place that does not exist needs no window.
     options.site()?;
     let event_loop = EventLoop::new()?;
     // The world needs no card, and the driver takes longer to wake than the window to open.
     let instance = Making::start("lab-driver", Instance::default);
-    let habits = Habits::last();
     let nursery = Nursery::default();
     let (grows, wood) = channel();
     let world = Making::start("lab-world", {
@@ -77,9 +80,15 @@ pub fn run(options: Options) -> Result<()> {
         error: None,
     };
     let ran = oxel_window::run(event_loop, &mut app);
-    // Nobody opened a window. The driver must not be waking when the program ends.
+    // Even a window-system error must wait for the last ground writer. Each
+    // arrival owns the previous world's farewell until the slot is released.
+    app.leave();
+    if let Some(last) = app.farewell.take() {
+        drop(last.take());
+    }
     if let Some(begun) = app.begun.take() {
         drop(begun.instance.take());
+        drop(begun.world.take());
     }
     ran?;
     if let Some(err) = app.error {
@@ -480,9 +489,13 @@ impl Play {
         let wood = begin((opts.map, woods), eye, far, nursery);
         let _ = grows.send(crate::stage::First::new(&field.report, wood));
         land.begin(Job::Tick);
-        field.warm();
+        let mut files = Files::new(opts, None);
+        files.last = game.last_save.clone();
         land.begin(Job::Mesh);
         let live = Live::start(field, cores::near_the_cache);
+        // The opening mesh is ready. Restore the slot before the first
+        // contact, without holding back the window or its first picture.
+        live.send(vec![Command::Arrive(files)]);
         Ok((game, live, Instant::now()))
     }
     /// Sets out for where the player wants to go, and changes over to the new world in one
@@ -502,7 +515,13 @@ impl Play {
         // Its last tick may take a while.
         let farewell = Making::start("lab-farewell", move || drop(old));
         let mut news = new.news;
-        news.push(Command::Arrive(Files::new(Some(farewell))));
+        // Travel always builds a local world, even when the first visit
+        // belonged to a server.
+        self.options.join = None;
+        self.options.together = false;
+        let mut files = Files::new(&self.options, Some(farewell));
+        files.last = self.game.last_save.clone();
+        news.push(Command::Arrive(files));
         let _ = self.orders.send(news);
         self.game.arrive(new.place);
     }
@@ -596,10 +615,16 @@ impl Play {
     }
     fn note(&mut self) {
         let now = self.habits.next(&mut self.game.desk, &self.options);
-        if now != self.habits {
-            // A disk that is full does not end a game.
-            let _ = now.save();
-            self.habits = now;
+        let warning = &mut self.game.desk.resume_error;
+        match self.habits.remember(now, Habits::save) {
+            Ok(()) => *warning = None,
+            Err(e) => {
+                let message = format!("Could not remember where to resume play: {e}");
+                if warning.as_ref() != Some(&message) {
+                    eprintln!("{message}");
+                    *warning = Some(message);
+                }
+            }
         }
     }
 }

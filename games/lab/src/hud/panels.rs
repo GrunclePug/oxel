@@ -307,8 +307,7 @@ impl Hud {
                             12.,
                             DIM,
                         );
-                        res.clone()
-                            .on_hover_text(format!("Goes to {}, on fresh terrain", map.label));
+                        res.clone().on_hover_text(format!("Goes to {}", map.label));
                     }
                     if res.clicked() && *card != d.craft {
                         d.reset = elsewhere.or(d.reset);
@@ -471,15 +470,38 @@ impl Hud {
                 let list =
                     Rect::from_min_max(pos2(x, top + 21.), pos2(r.right() - 4., r.bottom() - 32.));
                 self.places(ui, d, list, w);
-                let note = "A click on a place goes there, on fresh terrain.";
-                text(
-                    p,
-                    r.left_bottom() + vec2(15., -15.),
-                    A::LEFT_CENTER,
-                    note,
-                    12.,
-                    DIM,
-                );
+                let here = (d.map, d.site);
+                let footer = bounds(x, list.bottom() + 2., w, line(0.).height());
+                let caption =
+                    |s, colour| text(p, footer.left_center(), A::LEFT_CENTER, s, 12., colour);
+                if self.browsed(d) != d.map
+                    || d.site.show.is_some()
+                    || d.leaves.is_some()
+                    || d.shared
+                {
+                    self.confirm_fresh = None;
+                    caption("Choose a place to go there.", DIM);
+                } else if self.confirm_fresh == Some(here) {
+                    let question = if d.map.shared_terrain() {
+                        "Reset the whole map?"
+                    } else {
+                        "Reset this terrain?"
+                    };
+                    caption(question, AMBER);
+                    let width = footer.width() * 0.25;
+                    let yes = bounds(footer.right() - width, footer.top(), width, footer.height());
+                    let no = yes.translate(-Vec2::X * (width + ui.spacing().item_spacing.x));
+                    if chip(ui, no, "keep terrain", "Cancel", false) {
+                        self.confirm_fresh = None;
+                    }
+                    if chip(ui, yes, "reset terrain", "Start fresh", false) {
+                        self.confirm_fresh = None;
+                        d.fresh = Some(here);
+                        self.panel = None;
+                    }
+                } else if chip(ui, footer, "fresh terrain", "Start this place fresh", false) {
+                    self.confirm_fresh = Some(here);
+                }
             }
             Panel::Setup => {
                 let row = |i: usize| line(i as f32 * rows);

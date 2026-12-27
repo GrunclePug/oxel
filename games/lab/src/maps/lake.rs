@@ -42,7 +42,7 @@ pub const ROAD: f64 = 3.2;
 /// The paved yard behind the quay: half its width, and its far end.
 pub const YARD: [f64; 2] = [14.6, -24.];
 /// How far the asphalt of the landing pad reaches.
-const APRON: f64 = 13.;
+pub const APRON: f64 = 13.;
 /// Where the asphalt ends in the hills, on a round place to turn, and its radius.
 pub const END: f64 = -660.;
 pub const TURN: f64 = 9.;

@@ -261,6 +261,8 @@ pub struct Habits {
     rays: bool,
     /// The parameters of the [`Desk`] as a configuration, as it is written.
     comfort: String,
+    place: Option<(String, String, u32)>,
+    terrain: Configuration,
 }
 impl Default for Habits {
     fn default() -> Self {
@@ -269,10 +271,21 @@ impl Default for Habits {
             look: LOOKS[0].to_owned(),
             rays: false,
             comfort: String::new(),
+            place: None,
+            terrain: Configuration::default(),
         }
     }
 }
-pub(crate) const STORE: &str = "ground/world kept in the store";
+pub(crate) const STORE_LIMIT: &str = "ground/save limit";
+
+// Read these before constructing terrain and opening a save. Keep explicit
+// overrides at the same scope, including the generator settings on Planet.
+fn terrain(path: &str) -> bool {
+    path == STORE_LIMIT
+        || path.starts_with("planet/")
+        || path.starts_with("features/resolution/")
+        || path.starts_with("features/launch pad/")
+}
 
 /// What of the desk the player likes. Weather and slow motion belong to a game.
 fn comfort(desk: &mut Desk) -> Configuration {
@@ -292,31 +305,15 @@ fn comfort(desk: &mut Desk) -> Configuration {
             all.values.insert(path.into(), Value::Switch(false));
         }
     }
-    // Keep the switch at the chosen scope, including explicit opt-outs.
-    if let Some(value) = desk.settings.values.get(STORE) {
-        all.values.insert(STORE.into(), value.clone());
-    }
-    if !desk.settings.worlds.is_empty() {
-        let mut storage = Configuration {
-            worlds: desk.settings.worlds.clone(),
-            ..Configuration::default()
-        };
-        storage.visit(|values| values.retain(|path, _| path == STORE));
-        all.worlds = storage.worlds;
-    }
     all
 }
 impl Habits {
     pub fn features(&self) -> Configuration {
         let mut settings = Configuration::read(&self.comfort).unwrap_or_default();
         settings.visit(|values| {
-            values.retain(|k, _| {
-                matches!(
-                    k.as_str(),
-                    "features/clouds" | "features/undergrowth" | STORE
-                )
-            });
+            values.retain(|k, _| matches!(k.as_str(), "features/clouds" | "features/undergrowth"));
         });
+        settings.note(&Order::Add(self.terrain.clone()));
         settings
     }
     pub fn of(desk: &mut Desk) -> Self {
@@ -331,16 +328,31 @@ impl Habits {
             }
             let _ = Order::Load(game).obey(&mut drawing);
         }
+        let mut ground = desk.settings.clone();
+        ground.name.clear();
+        ground.visit(|values| values.retain(|path, _| terrain(path)));
         Self {
+            terrain: ground,
             quality: drawing.quality,
             look: LOOKS[desk.look].to_owned(),
             rays: drawing.rays,
             comfort: comfort(desk).json(),
+            place: Some((desk.map.key.into(), desk.site.key.into(), desk.seed)),
         }
     }
     /// The same after some play. What only the command line asked for is no habit.
     pub fn next(&self, desk: &mut Desk, options: &Options) -> Self {
         let mut now = Self::of(desk);
+        if options.no_store
+            || options.join.is_some()
+            || options.together
+            || desk.shared
+            || options.start_within.is_some()
+            || options.store.is_some()
+        {
+            now.place.clone_from(&self.place);
+            now.terrain.clone_from(&self.terrain);
+        }
         if options.quality == Some(now.quality) {
             now.quality = self.quality;
         }
@@ -351,6 +363,11 @@ impl Habits {
             now.rays = self.rays;
         }
         now
+    }
+    pub fn resume(&self, options: &mut Options) {
+        if let Some((map, site, seed)) = &self.place {
+            options.resume(map, site, *seed);
+        }
     }
     fn file() -> Option<PathBuf> {
         Some(config()?.join("habits.json"))
@@ -372,10 +389,8 @@ impl Habits {
 
         if let Ok(mut comfort) = Configuration::read(&self.comfort) {
             // A named configuration decides this before a world reads any saved ground.
-            if options.configuration.is_some() {
-                comfort.visit(|values| {
-                    values.remove(STORE);
-                });
+            if options.configuration.is_none() {
+                comfort.note(&Order::Add(self.terrain.clone()));
             }
             // One from an older game may have others.
             let _ = desk.turn(Order::Add(comfort.moved(MOVED).0));
@@ -387,6 +402,14 @@ impl Habits {
         if self.rays && !desk.drawing.rays {
             desk.set("drawing/ray traced light", Value::Switch(true));
         }
+    }
+    /// A failed write must be retried even if the player changes nothing else.
+    pub fn remember(&mut self, now: Self, write: impl FnOnce(&Self) -> Result<()>) -> Result<()> {
+        if now != *self {
+            write(&now)?;
+            *self = now;
+        }
+        Ok(())
     }
     pub fn save(&self) -> Result<()> {
         let file = Self::file().context("there is no home folder")?;
@@ -681,7 +704,26 @@ mod tests {
         );
     }
     #[test]
-    fn store_switch_remembers_scope_and_explicit_opt_out_on_restart() {
+    fn reopening_the_window_remembers_the_map_place_and_seed() {
+        use clap::Parser;
+        let first =
+            Options::parse_from(["test", "--map", "grounds", "--site", "sand", "--seed", "73"]);
+        let site = first.site().unwrap();
+        let mut field = crate::field::Field::new(first.map, site, first.seed, None);
+        let mut desk = crate::game::Game::new(&first, site, &mut field).desk;
+        let saved = Habits::default().next(&mut desk, &first);
+        let mut launch = Options::parse_from(["test"]);
+        saved.resume(&mut launch);
+        assert_eq!(
+            (launch.map, launch.site().unwrap(), launch.seed),
+            (first.map, site, 73)
+        );
+        launch.resume("grounds", "gone", 12);
+        assert_eq!(launch.seed, 73);
+    }
+
+    #[test]
+    fn save_limit_remembers_its_scope_on_restart() {
         use clap::Parser;
         use oxel_ground::systems::params::Layer;
         let mut options = Options::parse_from(["test", "--map", "grounds"]);
@@ -689,24 +731,64 @@ mod tests {
         let site = &map.sites[0];
         let mut field = crate::field::Field::new(map, site, 42, None);
         let mut desk = crate::game::Game::new(&options, site, &mut field).desk;
-        let switch = |on| Order::Set(STORE.into(), Value::Switch(on));
-        assert!(desk.turn_at(Layer::World, switch(true)).is_empty());
-        assert!(desk.turn_at(Layer::Scene, switch(false)).is_empty());
+        let limit = |gb| Order::Set(STORE_LIMIT.into(), Value::Number(gb));
+        assert!(desk.turn_at(Layer::World, limit(3.)).is_empty());
+        assert!(desk.turn_at(Layer::Scene, limit(0.5)).is_empty());
+        let sea = "planet/sea level";
+        let pitch = "features/resolution/fine/x";
+        desk.set(sea, Value::Number(30.));
+        assert!(
+            desk.turn_at(Layer::Scene, Order::Set(pitch.into(), Value::Number(9.)))
+                .is_empty()
+        );
         let json = serde_json::to_string(&Habits::of(&mut desk)).unwrap();
         let saved: Habits = serde_json::from_str(&json).unwrap();
         let choices = saved.features();
-        let value = |map: &Map, site| choices.resolved(map.scope(site)).values.get(STORE).cloned();
-        assert_eq!(value(map, site), Some(Value::Switch(false)));
-        assert_eq!(value(map, &map.sites[1]), Some(Value::Switch(true)));
+        let here = choices.resolved(map.scope(site));
+        assert_eq!(here.values.get(sea), Some(&Value::Number(30.)));
+        assert_eq!(here.values.get(pitch), Some(&Value::Number(9.)));
+        assert!(
+            !choices
+                .resolved(map.scope(&map.sites[1]))
+                .values
+                .contains_key(pitch)
+        );
+        let value = |map: &Map, site| {
+            choices
+                .resolved(map.scope(site))
+                .values
+                .get(STORE_LIMIT)
+                .cloned()
+        };
+        assert_eq!(value(map, site), Some(Value::Number(0.5)));
+        assert_eq!(value(map, &map.sites[1]), Some(Value::Number(3.)));
         assert_eq!(value(crate::maps::find("lake").unwrap(), site), None);
 
         let mut next = crate::game::Game::new(&options, site, &mut field).desk;
         saved.take_up(&mut next, &options);
         assert_eq!(Habits::of(&mut next).features(), choices);
+        next.set(sea, Value::Number(50.));
+        assert!(next.turn_at(Layer::Scene, limit(1.)).is_empty());
+        for flags in [&["--no-store"][..], &["--store", "film"]] {
+            let temporary = Options::parse_from(["test"].into_iter().chain(flags.iter().copied()));
+            assert_eq!(saved.next(&mut next, &temporary).features(), choices);
+        }
         options.configuration = Some("fresh ground".into());
         let mut fresh = crate::game::Game::new(&options, site, &mut field).desk;
         saved.take_up(&mut fresh, &options);
         assert!(Habits::of(&mut fresh).features().is_empty());
+    }
+    #[test]
+    fn an_unwritable_file_does_not_acknowledge_resume_settings() {
+        let mut last = Habits::default();
+        let next = Habits {
+            place: Some(("lake".into(), "beach".into(), 9)),
+            ..last.clone()
+        };
+        assert!(last.remember(next.clone(), |_| bail!("full")).is_err());
+        assert_eq!(last, Habits::default());
+        last.remember(next.clone(), |_| Ok(())).unwrap();
+        assert_eq!(last, next);
     }
     #[test]
     fn configurations_survive_a_restart_and_never_run_over_each_other() {

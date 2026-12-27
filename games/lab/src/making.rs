@@ -168,7 +168,7 @@ impl Errand {
             field.command(vec![Command::Enter(card)]);
         }
         self.land.begin(Job::Tick);
-        field.warm();
+        // The first tyre contact must wait for Arrive to open the saved ground.
         if idle() {
             return None;
         }
@@ -413,16 +413,15 @@ mod tests {
     }
 
     #[test]
-    fn store_switch_loads_the_starting_wheel_before_the_first_contact() {
-        use crate::{field::Files, tuning::STORE};
+    fn the_starting_wheel_loads_before_the_first_contact() {
+        use crate::field::Files;
         use oxel_ground::{Brush, Tool};
 
         let dir = tempfile::tempdir().unwrap();
         let files = |previous| Files::at(dir.path(), previous);
         let (mut game, mut field) = start();
         let home = (game.desk.map, game.desk.site);
-        let on = Order::Set(STORE.into(), Value::Switch(true));
-        field.command(vec![Command::Arrive(files(None)), Command::Tune(on)]);
+        field.arrive(files(None));
         assert!(field.world.store_enabled());
         let wheel = field.world.pose().wheels[0].position;
         let before = field.world.sample(wheel).height;

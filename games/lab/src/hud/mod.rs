@@ -62,6 +62,7 @@ pub struct Hud {
     dismissing: bool,
     /// The map whose places the player looks through.
     browsed: Option<&'static Map>,
+    confirm_fresh: Option<crate::making::Place>,
     /// Seconds for which the world has been slower than time, one at most.
     late: f64,
     pub menu: Menu,
@@ -241,6 +242,7 @@ impl Hud {
             shown: None,
             dismissing: false,
             browsed: None,
+            confirm_fresh: None,
             late: 0.,
             menu: Menu::default(),
         }
@@ -306,11 +308,14 @@ impl Hud {
             self.menu.leave(ui.ctx());
         }
         d.tuning = menu;
-        if let Some(message) = if g.offline {
+        let warning = if g.offline {
             Some("Connection lost · Rejoining your seat…")
+        } else if d.hud && (d.save_error.is_some() || d.resume_error.is_some()) {
+            Some("Save failed · Hover for details")
         } else {
             g.notice
-        } {
+        };
+        if let Some(message) = warning {
             let status = Rect::from_center_size(r.center_top() + Vec2::Y * 94., vec2(355., 34.));
             ui.painter().rect_filled(status, 5, INK);
             bold(
@@ -321,6 +326,17 @@ impl Hud {
                 14.,
                 AMBER,
             );
+            if !g.offline && (d.save_error.is_some() || d.resume_error.is_some()) {
+                ui.interact(status, ui.scope_id().with("save error"), Sense::hover())
+                    .on_hover_ui(|ui| {
+                        for error in [d.save_error.as_deref(), d.resume_error.as_deref()]
+                            .into_iter()
+                            .flatten()
+                        {
+                            ui.label(error);
+                        }
+                    });
+            }
         }
         if d.hud && r.width() >= 400. && r.height() >= 230. {
             let diag = g.diagnostics;
@@ -558,6 +574,7 @@ impl Hud {
             }
             if self.panel != Some(Panel::Sites) {
                 self.browsed = None;
+                self.confirm_fresh = None;
             }
             self.shown = self.panel;
         }

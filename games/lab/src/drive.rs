@@ -57,6 +57,7 @@ oxel_ground::systems::params! {
 
 pub struct Desk {
     pub map: &'static Map,
+    pub seed: u32,
     pub look: usize,
     pub site: &'static Site,
     /// What the player is in, and what they can get into from there.
@@ -100,6 +101,9 @@ pub struct Desk {
     pub outside: Option<Outside>,
     pub together: bool,
     pub shared: bool,
+    pub save_error: Option<Arc<str>>,
+    pub resume_error: Option<String>,
+    pub fresh: Option<(&'static Map, &'static Site)>,
     pub reset: Option<(&'static Map, &'static Site)>,
     /// On the way to another place since this time of the player, while its ground is made.
     pub leaves: Option<(Instant, Place, Arc<Land>)>,
@@ -382,6 +386,7 @@ impl Desk {
     pub fn new(opts: &Options, site: &'static Site, craft: &Shown) -> Self {
         let mut desk = Self {
             map: opts.map,
+            seed: opts.seed,
             look: opts.look(),
             site,
             craft: craft.card,
@@ -408,9 +413,12 @@ impl Desk {
             hall: Tuned::default(),
             skies: 0,
             outside: None,
+            save_error: None,
+            resume_error: None,
+            fresh: None,
             reset: None,
             together: false,
-            shared: false,
+            shared: opts.join.is_some() || opts.together,
             leaves: None,
             rescue: false,
             single_step: false,

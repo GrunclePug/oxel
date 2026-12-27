@@ -33,6 +33,8 @@ done
 python3 tools/lab/compare.py old/oxel-lab target/play/oxel-lab
 ```
 
+Replays begin with generated terrain. `--store DIR` opens and updates slots under that directory. Use a new directory to record from scratch or reuse it to continue. `--no-store` explicitly disables saving. The [terrain film](README.md#watch-the-terrain-survive-a-restart) shows both runs.
+
 A script is a list of changes. Each applies before its `tick` and holds until changed again.
 
 ```json
@@ -52,6 +54,8 @@ A script is a list of changes. Each applies before its `tick` and holds until ch
 | `keys` | the keys of the craft that are held, `["ShiftLeft","B"]`. `[]` lets go |
 | `press` | taps keys of the lab once, as a finger does: `["E"]` gets out, or into what is near |
 | `place` | go to another place, as with a click in the panel of places: `{"map":"lake","site":"slip"}` |
+| `restart` | `true` saves the terrain if a store is open, rebuilds this world and reopens its slot. Set `target`, `yaw`, `pitch` and `range` in the same line for the first view |
+| `fly` | glide the detached camera to another target in seconds while keeping its viewing angle, e.g. `{"to":[0,1000,-2000],"seconds":2}`. A new target, follow command or place ends the flight |
 | `drive` | steer through places at a speed in m/s and brake at the last: `{"to":[[0,20],[12,30]],"speed":8}`. A place may name the speed on the way to it, backwards when negative: `[12,30,-2]`. On foot, walk there. `null` lets go. A drive with a fixed `throttle` and `steer` ends elsewhere after each change to the ground, this one does not |
 | `watch` | look at the craft from outside: `{"from":[20,4],"height":1.7}` stands at a place, `{"beside":[12,3,0]}` keeps to its left, above and ahead. `null` goes back behind it. The world does the same as without |
 | `set` | turn parameters, by their path and in SI: `{"boat/engine/total power":1000000}`. `null` puts one back, or all below a path. `picture/finish/exposure`, `contrast` and `colour` are those of the picture. An unknown path ends the replay. One of an older version is converted, or named on the terminal if it is gone for good |
@@ -173,3 +177,16 @@ physics everywhere. By default, an unattended car gets full detail within
 closest other awake cars within 180 m also get full detail. Change
 `extra full vehicles` to budget those slots per scene. The margin keeps cars
 from switching back and forth at the boundary. A detached camera has no vote.
+
+Ground settings use the same layers. `ground/save limit` takes decimal GB.
+`features/resolution/adaptive` selects graded or uniformly fine simulation.
+Set each reach in metres under `features/resolution/{fine,half,quarter,eighth}/{x,z,above,below}`.
+For example, `{"tick":0,"set":{"features/resolution/fine/x":9}}` extends the
+finest tier east and west. Where ranges overlap, the finest tier wins.
+
+On Lake, `{"tick":0,"set":{"features/launch pad/pin":true}}` keeps the
+26 m square around the rocket pad at full resolution even from the beach.
+Unpinned, give the pad its own rows under `features/launch pad/table`, for
+example `features/launch pad/table/half/above`. Reset the group to follow
+the map again. The [ground table](../../crates/oxel-ground/README.md)
+lists the default distances and vertical limits.

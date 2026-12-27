@@ -41,7 +41,7 @@ pub struct Map {
     pub paint: [f32; 3],
     /// Of the emblem in the panel.
     pub colour: Color32,
-    build: fn(&Site, u32) -> Domain,
+    build: fn(&Site, u32, oxel_planet::tuning::Covering) -> Domain,
     /// What grows there.
     pub woods: fn(&Site) -> Option<&'static Plan>,
     /// Whether places have names to show, such as the kind of their snow.
@@ -354,7 +354,7 @@ pub static MAPS: LazyLock<Vec<Map>> = LazyLock::new(|| {
             water: WaterKind::Muddy,
             paint: [0.52, 0.075, 0.03],
             colour: Color32::from_rgb(139, 224, 193),
-            build: |site, seed| match site.scenario {
+            build: |site, seed, _| match site.scenario {
                 Scenario::ProvingGround => valley::world(seed),
                 other => open(other, seed),
             },
@@ -381,7 +381,7 @@ pub static MAPS: LazyLock<Vec<Map>> = LazyLock::new(|| {
             water: WaterKind::HumicForest,
             paint: [0.62, 0.6, 0.52],
             colour: Color32::from_rgb(112, 169, 245),
-            build: lake::world,
+            build: |site, seed, _| lake::world(site, seed),
             woods: |_| Some(&shore::PLAN),
             name: None,
             poles: Vec::new,
@@ -399,7 +399,7 @@ pub static MAPS: LazyLock<Vec<Map>> = LazyLock::new(|| {
             water: WaterKind::Muddy,
             paint: [0.093, 0.31, 0.342],
             colour: Color32::from_rgb(255, 151, 83),
-            build: grounds::world,
+            build: |site, seed, _| grounds::world(site, seed),
             woods: |_| None,
             name: Some(grounds::name),
             poles: grounds::poles,
@@ -417,7 +417,7 @@ pub static MAPS: LazyLock<Vec<Map>> = LazyLock::new(|| {
             water: WaterKind::HumicForest,
             paint: [0.62, 0.17, 0.036],
             colour: Color32::from_rgb(204, 226, 240),
-            build: snow::world,
+            build: |site, seed, _| snow::world(site, seed),
             woods: |_| Some(&firs::PLAN),
             name: Some(snow::name),
             poles: snow::poles,
@@ -436,9 +436,10 @@ pub static MAPS: LazyLock<Vec<Map>> = LazyLock::new(|| {
             paint: [0.62, 0.6, 0.52],
             colour: Color32::from_rgb(126, 186, 160),
             // The first visit on a machine makes the planet, which takes seconds.
-            build: |site, _| {
+            build: |site, _, covering| {
                 let place = Place::find(site.key).expect("a place of the planet");
-                Domain::new_with_pickup(place.ground(&planet().expect("a planet")))
+                let local = planet().expect("a planet").with_covering(covering);
+                Domain::new_with_pickup(place.ground(&std::sync::Arc::new(local)))
             },
             woods: |_| Some(&bay::PLAN),
             name: None,
@@ -458,7 +459,7 @@ pub static MAPS: LazyLock<Vec<Map>> = LazyLock::new(|| {
             water: WaterKind::ClearMountain,
             paint: [0.52, 0.075, 0.03],
             colour: Color32::from_rgb(236, 226, 196),
-            build: |site, _| {
+            build: |site, _, _| {
                 if let Some(show) = site.show {
                     return (show.begin)().world;
                 }
@@ -508,7 +509,15 @@ impl Map {
     }
     /// The land with the pickup in the middle of it, before the berths are filled.
     pub fn world(&self, site: &Site, seed: u32) -> Domain {
-        (self.build)(site, seed)
+        self.world_with(site, seed, oxel_planet::places::covering())
+    }
+    pub fn world_with(
+        &self,
+        site: &Site,
+        seed: u32,
+        covering: oxel_planet::tuning::Covering,
+    ) -> Domain {
+        (self.build)(site, seed, covering)
     }
     /// Where a site lies on the generated planet, if it does.
     pub fn place(&self, site: &Site) -> Option<&'static Place> {

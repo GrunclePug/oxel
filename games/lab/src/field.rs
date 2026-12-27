@@ -47,7 +47,19 @@ use std::{
     sync::{Arc, mpsc::Sender},
     time::Instant,
 };
-pub(crate) use store::Files;
+pub(crate) use store::{Files, LastSave};
+
+fn landing_zone() -> oxel_ground::ResolutionZone {
+    use crate::maps::lake::{APRON, PAD};
+    let [x, z] = PAD;
+    oxel_ground::ResolutionZone {
+        centre: Location::new(x, 0., z),
+        shape: oxel_ground::ResolutionShape::Box {
+            half: [APRON, 100., APRON],
+        },
+        ..Default::default()
+    }
+}
 
 params! {
     #[derive(Clone, Copy, Debug, PartialEq)]
@@ -66,6 +78,10 @@ params! {
         pub undergrowth: bool = true, "undergrowth";
         /// Mud, water and snow sticking to moving things. Turning this off clears their coats.
         pub coats: bool = true, "coats";
+        /// Ground simulation distances along each axis, from fine to coarse.
+        pub resolution: oxel_ground::Resolution = oxel_ground::Resolution::default(), "resolution";
+        /// Lake rocket pad. Pin to keep it fine even when the rocket has left.
+        pub pad: oxel_ground::ResolutionZone = landing_zone(), "launch pad";
         /// Flow, breaking waves and transport over a sandy bed.
         pub water: WaterSettings = WaterSettings::default(), "water";
         /// Which unattended vehicles keep the full wheel solver.
@@ -189,6 +205,8 @@ pub enum Command {
     /// one the player leaves.
     Enter(&'static Card),
     Reset(&'static Map, &'static Site),
+    /// The player confirmed this particular place, even if travel is in flight.
+    Fresh(&'static Map, &'static Site),
     /// A prepared world may use its save once the old one lets go of it.
     Arrive(Files),
     /// Tie a cable from the craft to the tree on this line of sight, or to the
@@ -206,6 +224,7 @@ pub struct Report {
     pub remote: Option<Arc<crate::join::Remote>>,
     pub notice: Option<&'static str>,
     pub offline: bool,
+    pub save_error: Option<Arc<str>>,
     pub features: Features,
     pub epoch: u64,
     pub map: &'static Map,
@@ -288,6 +307,7 @@ fn begin(
     (map, site): Place,
     seed: u32,
     progress: Option<&Land>,
+    covering: Covering,
 ) -> (Domain, Crafts, Option<Woods>) {
     if let Some(show) = site.show {
         let scene = (show.begin)();
@@ -300,7 +320,7 @@ fn begin(
     if map.takes(&ship::LANDER) {
         ship::prepare();
     }
-    let mut world = map.world(site, seed);
+    let mut world = map.world_with(site, seed, covering);
     if let Some(land) = progress {
         land.begin(Job::Trees);
     }
@@ -368,6 +388,7 @@ pub struct Field {
     sources: Vec<weather::Source>,
     /// What covers the planet, and what of that it has been told.
     planet: Tuned<Covering>,
+    terrain_cover: Covering,
     covered: u64,
     nature: Tuned<Nature>,
     marks: Tuned<Marks>,
@@ -387,6 +408,7 @@ pub struct Field {
 
 impl Field {
     /// The player starts in `craft`, or in the pickup.
+    #[cfg(test)]
     pub fn new(
         map: &'static Map,
         site: &'static Site,
@@ -396,6 +418,7 @@ impl Field {
         Self::tuned(map, site, seed, craft, Configuration::default())
     }
     /// The same, with parameters that were tuned before.
+    #[cfg(test)]
     pub fn tuned(
         map: &'static Map,
         site: &'static Site,
@@ -404,10 +427,11 @@ impl Field {
         tuned: Configuration,
     ) -> Self {
         let mut field = Self::pending(map, site, seed, craft, tuned);
-        field.arrive(store::Files::new(None));
+        field.arrive(Files::default());
         field
     }
     /// The window can still cancel this world or be playing the very same save.
+    #[cfg(test)]
     pub fn pending(
         map: &'static Map,
         site: &'static Site,
@@ -434,7 +458,7 @@ impl Field {
         let mut planet = Tuned::default();
         let _ = Order::Load(tuned.resolved(map.scope(site))).obey(&mut PlanetRef(&mut planet));
         places::cover(*planet);
-        let (world, crafts, woods) = begin((map, site), seed, progress);
+        let (world, crafts, woods) = begin((map, site), seed, progress, *planet);
         let mut field = Self {
             link: None,
             pull: pull(&world),
@@ -444,6 +468,7 @@ impl Field {
                 remote: None,
                 notice: None,
                 offline: false,
+                save_error: None,
                 features: Features::default(),
                 epoch: 0,
                 map,
@@ -496,6 +521,7 @@ impl Field {
             heaven: Tuned::default(),
             fires: vec![],
             sources: vec![],
+            terrain_cover: *planet,
             planet,
             covered: 0,
             nature: Tuned::default(),
@@ -517,11 +543,11 @@ impl Field {
         }
         field
     }
-    /// One tick before anybody looks. All that lies in a new world wakes in its first one,
-    /// and that takes as long as ten others. A replay does without, or it would be a tick late.
+    /// Wake contacts after the slot opens. The window can already show the
+    /// opening mesh. A replay does without, or it would be a tick late.
     pub fn warm(&mut self) {
         // The first contact can dirty a tile and hide its saved copy.
-        if self.files.is_none() && self.storage.keep {
+        if self.files.is_none() {
             return;
         }
         if self.report.site.show.is_none() {
@@ -608,7 +634,9 @@ impl Field {
         let _ = Order::Load(self.tuned.resolved(map.scope(site)))
             .obey(&mut PlanetRef(&mut self.planet));
         self.cover();
-        (self.world, self.crafts, self.woods) = begin((map, site), self.seed, None);
+        self.terrain_cover = *self.planet;
+        (self.world, self.crafts, self.woods) =
+            begin((map, site), self.seed, None, self.terrain_cover);
         (self.pull, self.weighed) = (pull(&self.world), [0; 3]);
         self.overhead = Overhead::default();
         self.report.changes = None;
@@ -739,7 +767,7 @@ impl Field {
     }
     /// Turn parameters now, and on whatever comes into the world later.
     pub fn tune(&mut self, order: &Order) -> Vec<Fault> {
-        let kept = self.storage.keep;
+        let limit = self.storage.limit;
         let here = self.report.map.scope(self.report.site);
         let applied = match order {
             Order::Load(all) => Order::Load(all.resolved(here)),
@@ -761,8 +789,8 @@ impl Field {
         self.cover();
         self.features_changed();
         self.report.features = *self.features;
-        if self.storage.keep != kept {
-            self.keep_ground();
+        if self.storage.limit != limit {
+            self.change_limit();
         }
         faults
     }
@@ -939,8 +967,20 @@ impl Field {
     /// Apply live switches also to the map a ship left behind.
     fn features_changed(&mut self) {
         self.world.set_water(self.features.water);
+        self.world.set_resolution(self.features.resolution);
         if let Some(home) = &mut self.home {
             home.world.set_water(self.features.water);
+            home.world.set_resolution(self.features.resolution);
+        }
+        if self.report.map.key == "lake" {
+            let world = self.home.as_mut().map_or(&mut self.world, |h| &mut h.world);
+            let pad = &self.features.pad;
+            let zones = if *pad == landing_zone() {
+                &[][..]
+            } else {
+                std::slice::from_ref(pad)
+            };
+            world.set_resolution_zones(zones);
         }
         if !(self.features.coats && self.habits.on) && self.wardrobe.take().is_some() {
             self.due = None;
@@ -1258,6 +1298,11 @@ impl Field {
                 }
             }
             Command::Reset(map, site) => self.reset(map, site),
+            Command::Fresh(map, site) => {
+                if (map, site) == (self.report.map, self.report.site) {
+                    self.start_fresh();
+                }
+            }
             Command::Arrive(files) => self.finish_arrival(files),
             Command::Tune(order) => return self.tune(&order),
             // Perhaps they want to go somewhere else by now.
@@ -1493,7 +1538,7 @@ impl Simulation for Field {
     }
 
     fn step(&mut self, dt: f64) -> bool {
-        if self.files.is_none() && self.storage.keep {
+        if self.files.is_none() {
             return false;
         }
         self.obey();
@@ -1691,6 +1736,7 @@ impl Simulation for Field {
     }
 
     fn state(&mut self) -> Report {
+        self.check_store();
         self.look();
         self.sound.publish(
             &self.world,
@@ -1814,7 +1860,9 @@ pub(crate) mod tests {
     fn the_window_never_waits_for_a_coat_to_be_cut() {
         use crate::{game::Game, options::Options, tuning::Habits};
         use clap::Parser;
-        let opts = Options::parse_from(["lab", "--map", "grounds"]);
+        let dir = tempfile::tempdir().unwrap();
+        let mut opts = Options::parse_from(["lab", "--map", "grounds"]);
+        opts.store = Some(dir.path().to_owned());
         let (_, mut field) = Game::start(
             &opts,
             opts.site().unwrap(),
@@ -1832,7 +1880,16 @@ pub(crate) mod tests {
             read > 0 && read <= 76_000,
             "{read} places in the first picture"
         );
-        field.command(vec![orders(true)]);
+        // Even with a real slot, the opening mesh needs neither a file
+        // read nor a speculative tyre contact. Orders take effect on arrival.
+        field.warm();
+        assert!(!field.step(STEP));
+        assert_eq!(field.world.diagnostics().time, 0.);
+        assert!(dir.path().read_dir().unwrap().next().is_none());
+        field.command(vec![Command::Arrive(Files::new(&opts, None)), orders(true)]);
+        assert!(field.world.store_enabled());
+        assert!(field.world.diagnostics().time > 0.);
+        assert!(field.report.save_error.is_none());
         let chosen = field.view();
         assert_eq!((chosen.detail, chosen.radius_m), (1, 300.));
     }
@@ -1904,6 +1961,48 @@ pub(crate) mod tests {
         assert_eq!(details(&mut field), [Far, Full]);
         assert!(field.tune(&enabled(false)).is_empty());
         assert_eq!(details(&mut field), [Full, Full]);
+    }
+
+    #[test]
+    fn launch_pad_can_stay_fine_from_the_beach() {
+        let map = crate::maps::find("lake").unwrap();
+        let mut field = Field::new(map, map.site(Some("beach")).unwrap(), 42, None);
+        let pad = landing_zone().centre;
+        assert_eq!(field.world.active_pitch(pad), None);
+        assert!(
+            field
+                .tune(&Order::Set(
+                    "features/launch pad/pin".into(),
+                    Value::Switch(true)
+                ))
+                .is_empty()
+        );
+        assert_eq!(field.world.active_pitch(pad), Some(oxel_ground::CELL));
+        assert!(
+            field
+                .tune(&Order::Reset("features/launch pad".into()))
+                .is_empty()
+        );
+        assert_eq!(field.world.active_pitch(pad), None);
+    }
+
+    #[test]
+    fn terrain_resolution_follows_local_settings_between_sites() {
+        use oxel_ground::systems::params::Layer;
+        let mut field = grounds();
+        let (map, site) = (field.report.map, field.report.site);
+        let mut settings = Configuration::default();
+        settings.edit(
+            map.scope(site),
+            Layer::Scene,
+            &Order::Set("features/resolution/fine/x".into(), Value::Number(9.)),
+        );
+        assert!(field.tune(&Order::Load(settings)).is_empty());
+        assert_eq!(field.world.resolution().fine.x, 9.);
+        field.reset(map, &map.sites[1]);
+        assert_eq!(field.world.resolution(), oxel_ground::Resolution::default());
+        field.reset(map, site);
+        assert_eq!(field.world.resolution().fine.x, 9.);
     }
 
     #[test]
