@@ -612,6 +612,10 @@ impl Wield {
         self.anchor
     }
 
+    pub fn target(&self) -> Option<Location> {
+        self.target
+    }
+
     pub fn clear(&mut self) {
         self.spec = None;
         self.phase = 0.;

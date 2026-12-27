@@ -247,6 +247,12 @@ impl Craft for Walk {
                 self.wield.trigger(at);
                 self.saw_cutting = true;
                 self.saw_timer = 0.;
+                if self.who.intent.go == [0.; 2] {
+                    let rel = at.relative_to(self.who.at());
+                    if rel[0].hypot(rel[2]) > self.tool_tuning.face_min {
+                        self.who.intent.face = Some(rel[0].atan2(rel[2]));
+                    }
+                }
             }
             TreeTool::PickHook(slot, local) => {
                 self.rigging = Some((slot, local));
@@ -291,6 +297,16 @@ impl Craft for Walk {
             return ToolOut::default();
         }
         if self.saw_cutting || self.saw_timer > 0. {
+            // Face the tree trunk while cutting so the guide bar enters the wood.
+            if self.saw_cutting
+                && self.who.intent.go == [0.; 2]
+                && let Some(at) = self.wield.target()
+            {
+                let rel = at.relative_to(self.who.at());
+                if rel[0].hypot(rel[2]) > self.tool_tuning.face_min {
+                    self.who.intent.face = Some(rel[0].atan2(rel[2]));
+                }
+            }
             let bite = self.wield.step(&mut self.who, None, false, dt);
             self.tool_pose = bite.filter(|b| b.visible).map(|b| b.pose);
             let sawed = bite.is_some_and(|b| b.finished);
