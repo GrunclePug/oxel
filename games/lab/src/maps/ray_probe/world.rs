@@ -1,7 +1,7 @@
 //! Time first-hit only after a demand walk has brought the visible pages in.
 use super::bounds;
 use oxel_chunks::{horizon::Horizon, orbit::Orbit, surface::Pages};
-use oxel_chunks_render::{Run, SurfaceBuffer};
+use oxel_chunks_render::{Run, SurfaceBuffer, camera::Camera};
 use oxel_divide::{Divide, Scenario};
 use oxel_ground::{CELL, Geology};
 use oxel_planet::{
@@ -48,30 +48,20 @@ pub(super) fn limits(first: [i128; 2], end: [i128; 2], divide: bool) -> [f32; 2]
     ]
 }
 
-pub(super) fn camera(i: usize, w: usize, h: usize, eye: [f32; 3]) -> [f32; 8] {
-    let [u, v] = uv(i, w, h);
-    [
-        eye[0],
-        eye[1],
-        eye[2],
-        1.6 / w as f32,
-        u,
-        1.,
-        -0.1 - v,
-        400_000.,
-    ]
-}
-
-fn uv(i: usize, w: usize, h: usize) -> [f32; 2] {
-    [
-        (i % w) as f32 + 0.5 - w as f32 * 0.5,
-        (i / w) as f32 + 0.5 - h as f32 * 0.5,
-    ]
-    .map(|v| v * (1.6 / w as f32))
+pub(super) fn camera(w: usize, eye: [f32; 3], yaw: f32) -> Camera {
+    let (s, c) = yaw.sin_cos();
+    Camera {
+        eye,
+        forward: [s, c, -0.1],
+        right: [c, -s, 0.],
+        down: [0., 0., -1.],
+        cone: 1.6 / w as f32,
+        far: 400_000.,
+    }
 }
 
 // Distance in the first-hit buffer, with separate ramps for land and water.
-fn picture(label: &str, w: usize, hits: &[[u32; 8]]) {
+pub(super) fn picture(label: &str, w: usize, hits: &[[u32; 8]]) {
     let Some(dir) = std::env::var_os("OXEL_RAY_OUT") else {
         return;
     };
@@ -211,7 +201,8 @@ fn first_hit() -> io::Result<()> {
             terrain([0, -50]).0 + 1.65
         };
         let eye = [(CELL / 2.) as f32, (-49.5 * CELL) as f32, z];
-        let rays = (0..w * h).map(|i| camera(i, w, h, eye)).collect::<Vec<_>>();
+        let cam = camera(w, eye, 0.);
+        let rays = (0..w * h).map(|i| cam.ray(i, w, h)).collect::<Vec<_>>();
         let mut view = Horizon::new(
             [0; 2],
             CELL as f32,
@@ -267,7 +258,7 @@ fn first_hit() -> io::Result<()> {
             &format!("{name}-analytical"),
             w,
             &rays,
-            gpu.first_hit(&rays, repeat)?,
+            gpu.camera(&cam, w, h, repeat)?,
             |r| view.walk(&pages, r),
         );
         let (count, slack) = gpu.tighten(&mut view, &pages);
@@ -280,13 +271,13 @@ fn first_hit() -> io::Result<()> {
         }
         let bytes = size_of_val(view.nodes()) + size_of_val(pages.words());
         println!(
-            "{name} {loaded}/{slots} slots, {bytes} GPU scene B + {} ray/result B, mean excess {:.3} m, analytical {:.3} vs tight {:.3} steps/ray",
-            w * h * 64,
+            "{name} {loaded}/{slots} slots, {bytes} GPU scene B + {} camera/image B, mean excess {:.3} m, analytical {:.3} vs tight {:.3} steps/ray",
+            w * h * 16 + 64,
             slack,
             loose as f64 / (w * h) as f64,
             exact as f64 / (w * h) as f64
         );
-        stats(name, w, &rays, gpu.first_hit(&rays, repeat)?, |r| {
+        stats(name, w, &rays, gpu.camera(&cam, w, h, repeat)?, |r| {
             view.walk(&pages, r)
         });
     }
@@ -303,32 +294,25 @@ fn first_hit() -> io::Result<()> {
     // Look along the shared edge of +X and +Y, then down 20 degrees.
     let k = std::f32::consts::FRAC_1_SQRT_2;
     let eye = (RADIUS as f32 + 400_000.) * k;
-    let rays = (0..w * h)
-        .map(|i| {
-            let [u, v] = uv(i, w, h);
-            let down = 0.34202015 + v * 0.9396926;
-            [
-                eye,
-                eye,
-                0.,
-                cone,
-                (-down - u) * k,
-                (-down + u) * k,
-                0.9396926 - v * 0.34202015,
-                5_000_000.,
-            ]
-        })
-        .collect::<Vec<_>>();
+    let cam = Camera {
+        eye: [eye, eye, 0.],
+        forward: [-0.34202015 * k, -0.34202015 * k, 0.9396926],
+        right: [-k, k, 0.],
+        down: [-0.9396926 * k, -0.9396926 * k, -0.34202015],
+        cone,
+        far: 5_000_000.,
+    };
+    let rays = (0..w * h).map(|i| cam.ray(i, w, h)).collect::<Vec<_>>();
     println!(
-        "Orbit {} GPU scene B + {} ray/result B",
+        "Orbit {} GPU scene B + {} camera/image B",
         size_of_val(world.nodes()) + size_of_val(world.words()),
-        w * h * 64
+        w * h * 16 + 64
     );
     stats(
         "Orbit",
         w,
         &rays,
-        oxel_chunks_render::orbit(&world, &rays, repeat)?,
+        oxel_chunks_render::camera::orbit(&world, &cam, w, h, repeat)?,
         |r| world.walk(r),
     );
     Ok(())
