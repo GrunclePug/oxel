@@ -158,7 +158,11 @@ fn project(view: &View, lens: &Lens, p: &Particle) -> Option<Seen> {
     if d <= 0. {
         return None;
     }
-    let joined = if p.joined > 0. {
+    // Only parcels that peeled from a continuous lip (`seam.edge > 0`, e.g. hull chines or
+    // tyres) form coherent liquid sheets; isolated turbulent boils (`seam.edge == 0`, such as
+    // propeller race eruptions) break straight into drops and fine spray rather than isolated
+    // sticker quads that pinch into flat white blots across the transom and cowlings.
+    let joined = if p.joined > 0. && p.seam.edge > 0 {
         (p.joined + p.parts * lag).min(2.)
     } else {
         0.
@@ -1039,5 +1043,17 @@ mod tests {
             }])
             .is_empty()
         );
+    }
+
+    #[test]
+    fn unseamed_boil_renders_as_drops_and_veil_not_an_isolated_sheet() {
+        let boil = Particle {
+            seam: Seam::default(),
+            ..patch(0, 0, 1.5)
+        };
+        assert!(sheets(&[boil]).is_empty());
+        let projected = seen(&[boil]);
+        assert_eq!(projected[0].joined, 0.);
+        assert_eq!(projected[0].loose, 1.);
     }
 }

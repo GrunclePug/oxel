@@ -283,9 +283,9 @@ fn drop_corner(parcel:u32, i:u32, corner:u32)->ThrownOut {
 /// density is among those and among each half as wide. Read by eye from photographs of
 /// cars in fords.
 const ROPE_M=0.28;
-const ROPE_LONG=2.2;
+const ROPE_LONG=1.8;
 const ROPE_SIZES=6;
-const ROPE_DEEP=0.6;
+const ROPE_DEEP=0.35;
 /// Least depth of a torn sheet over its length. It flaps before it tears.
 const FLAPPED=0.05;
 /// Reach of the veil of a parcel over the standard deviation of its drops.
@@ -303,7 +303,7 @@ fn veil_corner(parcel:u32, corner:u32)->ThrownOut {
     let high=cross(right,ray);
     // How its drops spread across the view and along it.
     let edges=array<vec3f,4>((*d).strip.xyz/3.,(*d).arc.xyz/3.,(*d).fan.xyz/3.,(*d).drift.xyz*0.4);
-    let flaps=FLAPPED*(length((*d).strip.xyz)+length((*d).arc.xyz));
+    let flaps=FLAPPED*(length((*d).strip.xyz)+length((*d).arc.xyz))+0.015;
     let own=(*d).strip.w*(*d).strip.w+flaps*flaps;
     var spread=vec3f(own,own,0.);
     var deep=own;
@@ -349,7 +349,7 @@ fn veil_corner(parcel:u32, corner:u32)->ThrownOut {
     let uv=vec2f(aa*to.x-sa*to.y,ss*to.y-sa*to.x)/max(ss*aa-sa*sa,1e-12);
     let crest=(*d).weave.xy;
     let foot=(*d).weave.zw;
-    let longer=clamp(length((*d).arc.xyz)/max(foot.y-crest.y,1e-3),0.25,32.);
+    let longer=clamp(length((*d).arc.xyz)/max(foot.y-crest.y,1e-3),0.5,3.0);
     // How far it has strayed from the sheet counts as well. Drops without one, as from a
     // panel, have nothing else.
     let beside=flat-s2*uv.x-a2*uv.y;
@@ -470,10 +470,12 @@ fn noise_flat(q:vec2f, layer:f32)->vec4f {
     let apart=vec2f(length(vec2f(dpdx(q2.x),dpdy(q2.x))),length(vec2f(dpdx(q2.y),dpdy(q2.y))));
     let inner=max(1.-dot(s.at.xy,s.at.xy),0.);
     if s.at.z*inner*inner<0.002 { return vec4f(0.); }
-    // Only what is before the next surface counts.
+    // Only what lies strictly in front of the opaque surface counts; never let spray
+    // behind the outboard cowlings or transom bleed onto their foreground faces.
     let q=water_project(s.p);
     let z=behind_depth(q.xy);
-    let before=select(1.,clamp(0.5+(frame.phase.w/z-q.z)/(3.*s.at.w),0.,1.),z>0.);
+    let ahead=frame.phase.w/z-q.z;
+    let before=select(1.,smoothstep(0.0,0.75*s.at.w,ahead),z>0.);
     if before<=0. { return vec4f(0.); }
     let px=s.normal.x;
     let seed=s.tag.z;
@@ -482,9 +484,9 @@ fn noise_flat(q:vec2f, layer:f32)->vec4f {
     var lumps=0.;
     var uneven=0.;
     // It has been drawn out since, and they have broken up on the way.
-    let drawn_out=floor(s.arc.z);
+    let drawn_out=min(floor(s.arc.z),1.5);
     let more=smoothstep(0.,1.,s.arc.z-drawn_out);
-    let tall=exp2(drawn_out)/ROPE_LONG;
+    let tall=min(exp2(drawn_out)/ROPE_LONG,1.8);
     let bends=0.25*ROPE_M*noise_flat(vec2f(q2.x,q2.y*tall*2.)/(0.75*ROPE_M),2.).x;
     for(var k=0;k<ROPE_SIZES;k++) {
         let wide=ROPE_M*exp2(-f32(k));
@@ -501,10 +503,20 @@ fn noise_flat(q:vec2f, layer:f32)->vec4f {
         lumps+=size*here;
         uneven+=size*size;
     }
-    // Near the rim only the thick ropes are left.
-    let edge=1.+0.6*(1.-inner);
-    var thick=s.at.z*inner*inner*before*exp(edge*lumps-0.5*edge*edge*uneven);
-    // A drop hides each place on its way for a part of the exposure.
+    // Fine local breakup ensures small or stretched spray parcels stay gossamer mist
+    // rather than solid opaque white blots or zebra bars against dark cowlings.
+    let local_q=s.at.xy*2.4+own.xy*11.;
+    let wisp=0.55*noise_flat(local_q,13.).w+0.45*noise_flat(local_q*2.5+own.zw*7.,23.).w;
+    lumps+=0.45*wisp;
+    uneven+=0.20;
+    // Near the rim only the thick ropes are left. Bound the log-normal tail and keep single-parcel
+    // optical depth in the translucent mist regime; overlapping parcels still build a dense plume.
+    let edge=1.+0.45*(1.-inner);
+    let tau0=0.55*(1.-exp(-s.at.z*0.18));
+    let feather=inner*inner*inner;
+    let clump=exp(clamp(edge*lumps-0.5*edge*edge*uneven,-3.0,1.0));
+    var thick=tau0*feather*before*clump;
+    // Fine sub-pixel mist keeps mild stochastic grain without single-drop disc blowups.
     let pitch=exp2(ceil(log2(1./px)));
     let drawn=1.+min(0.6*s.normal.y/(pitch*px),2.5);
     let grid=s.strip.zw/(pitch*vec2f(drawn,1.))+64.*own.zw;
@@ -512,12 +524,10 @@ fn noise_flat(q:vec2f, layer:f32)->vec4f {
     let dice=body_dice(seed^u32(cell.x*7919),u32(cell.y)+0x51e7u);
     let expected=max(thick*pitch*pitch*drawn/s.color.w,1e-6);
     let few=exp(-0.6*expected);
-    let r=clamp(sqrt(s.color.w*0.318)*px,0.5,0.45*pitch*px);
-    let mid=0.5+(dice.zw-0.5)*(1.-2.*r/(pitch*px));
-    let e=(fract(grid)-mid)*pitch*px;
-    let disc=clamp(r+0.5-length(e),0.,1.)/(3.14159265*(r*r+0.0833)/pow(pitch*px,2.));
-    thick*=poisson(expected,dice.xy)/expected*mix(1.,disc,few);
-    let cover=1.-exp(-thick);
+    let grain=clamp(poisson(expected,dice.xy)/expected,0.,1.8);
+    thick*=mix(grain,1.,few*0.85);
+    let rim=smoothstep(0.0,0.48,inner+0.20*wisp);
+    let cover=(1.-exp(-thick))*rim;
     let deep=s.tint.w*exp(clamp(0.6*lumps,-2.,1.5));
     let above=(0.3+0.7/(1.+0.17*(s.strip.y+0.5*deep)))/(0.3+0.7/(1.+0.17*(s.strip.y+0.5*s.tint.w)));
     let light=(s.color.rgb*above+s.tint.rgb*((1.+0.17*(s.strip.x+s.tint.w))/(1.+0.17*(s.strip.x+deep))))*mix(1.,drop_glint(dice.w),few);
@@ -608,7 +618,7 @@ fn sheet_seen(s:ThrownOut)->vec4f {
     let pinch=clamp(1.-whole,0.,1.);
     half*=1.-pinch*(0.45+0.5*cos(6.2831853*border.along/(9.*thread)+20.*border.dice));
     let cover=clamp((min(border.away+0.5*pixel,half)-max(border.away-0.5*pixel,-half))/pixel,0.,1.)
-        *smoothstep(0.,0.5,whole)*s.strip.w;
+        *smoothstep(0.45,1.05,whole)*s.strip.w;
     if cover<0.003 { return vec4f(0.); }
     if inspect_material() { return vec4f(s.color.rgb*s.haze.a+s.haze.rgb,1.)*cover; }
     let along=s.strip.xyz/max(strip,1e-6);
