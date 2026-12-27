@@ -194,28 +194,18 @@ fn asphalt_braking_and_grip(bench: &mut Bench) {
     for (name, build, stop_range, grip_range) in specs {
         let stop = braking_distance(&build, SIXTY_MPH, dt);
         let lat = peak_lateral_g(&build, dt);
-        let stop_r = bench.within(
+        bench.within(
             &format!("{name} 60-0 mph braking distance on dry asphalt"),
             "m",
             stop,
             stop_range,
         );
-        if name == "six-wheeler" {
-            stop_r.gap(
-                "oxel-vehicle: all builds share uniform Coulomb road grip without load sensitivity or tyre-compound scaling",
-            );
-        }
-        let lat_r = bench.within(
+        bench.within(
             &format!("{name} steady-state lateral grip on dry asphalt"),
             "g",
             lat,
             grip_range,
         );
-        if name == "six-wheeler" {
-            lat_r.gap(
-                "oxel-vehicle: tandem rear axles and high-speed steer clamp cap six-wheeler steady-state lateral grip near 0.51 g",
-            );
-        }
     }
 }
 
@@ -381,16 +371,12 @@ fn motorcycle_lean_and_balance(bench: &mut Bench) {
             break;
         }
     }
-    bench
-        .within(
-            "speed at which rider lifts both feet while rolling straight",
-            "m/s",
-            feet_up_speed,
-            2.0..=6.0,
-        )
-        .gap(
-            "oxel-vehicle/rigid/rider.rs: feet() lifts the standing foot at 0.6 * rider.stands (~1.42 m/s), below the 2 m/s countersteer authority speed",
-        );
+    bench.within(
+        "speed at which rider lifts both feet while rolling straight",
+        "m/s",
+        feet_up_speed,
+        2.0..=6.0,
+    );
 
     // Part 3: self-balancing speed without effective leg support (rider.leg = 1e-6 N).
     let mut no_foot = Build::clone(&bike);
@@ -770,16 +756,12 @@ fn judge_motorcycle_batch(bench: &mut Bench, throttle: f64, pct: u32) {
     distances.sort_by(f64::total_cmp);
     let median = 0.5 * (distances[5] + distances[6]);
 
-    bench
-        .within(
-            &format!("motorcycle falls out of 12 rides at {pct}% throttle on Divide start map"),
-            "falls",
-            falls as f64,
-            0. ..=1.,
-        )
-        .gap(
-            "oxel-vehicle: motorcycle falls on 3 of 12 rough start-map rides (pre-slice-2 tyres and low-speed traction)",
-        );
+    bench.within(
+        &format!("motorcycle falls out of 12 rides at {pct}% throttle on Divide start map"),
+        "falls",
+        falls as f64,
+        0. ..=1.,
+    );
     bench
         .within(
             &format!("motorcycle median distance in 14 s at {pct}% throttle"),
@@ -788,14 +770,12 @@ fn judge_motorcycle_batch(bench: &mut Bench, throttle: f64, pct: u32) {
             25. ..=140.,
         )
         .gap("oxel-vehicle: motorcycle stalls or digs in on rough ProvingGround crests");
-    bench
-        .within(
-            &format!("motorcycle rides reaching beyond 10 m at {pct}% throttle (of 12)"),
-            "rides",
-            over_10m as f64,
-            10. ..=12.,
-        )
-        .gap("oxel-vehicle: most motorcycle rides stall within 10 m on rough ProvingGround crests");
+    bench.within(
+        &format!("motorcycle rides reaching beyond 10 m at {pct}% throttle (of 12)"),
+        "rides",
+        over_10m as f64,
+        10. ..=12.,
+    );
     bench.curve(
         &format!("motorcycle 14 s distance by site, {pct}% throttle"),
         ["site", "distance m"],
@@ -856,17 +836,12 @@ fn rough_start_map_cars(bench: &mut Bench) {
     others.sort_by_key(|(name, _, _)| *name);
     for (name, dist, flipped) in others {
         let value = if flipped { f64::NAN } else { dist };
-        let reading = bench.within(
+        bench.within(
             &format!("{name} distance in 14 s on Divide start map"),
             "m",
             value,
             25. ..=180.,
         );
-        if name == "buggy" {
-            reading.gap(
-                "oxel-vehicle: rear-wheel-drive buggy covers 23.7 m in 14 s on rough snow/alluvium (just under 25 m)",
-            );
-        }
     }
 }
 

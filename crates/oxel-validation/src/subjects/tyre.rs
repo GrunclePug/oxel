@@ -167,7 +167,8 @@ fn pull_and_tow_on_dry_sand(bench: &mut Bench) {
                 "torque over load and radius",
                 read.torque / (load * arm),
                 0.33..=0.45,
-                Some("a guess for road tyres takes 12 % off, and sand is too soft"),
+                (kn > 7.)
+                    .then_some("the heavier wheel still gives too little torque on loose sand"),
             ),
             (
                 "sinkage over diameter",
