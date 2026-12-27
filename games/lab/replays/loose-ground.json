@@ -1,0 +1,12 @@
+[
+  {"tick":0,"throttle":0,"tyre":"allTerrain","fourWheelDrive":true,"watch":{"beside":[4,1.2,-2]}},
+  {"tick":60,"throttle":0.6},
+  {"tick":240,"watch":null,"camera":"behind","range":7,"pitch":0.35},
+  {"tick":300,"steer":0.8},
+  {"tick":480,"steer":-0.8},
+  {"tick":660,"steer":0},
+  {"tick":840,"brake":true,"throttle":0},
+  {"tick":930,"watch":{"beside":[4,1.2,1]}},
+  {"tick":960,"brake":false,"throttle":-0.5},
+  {"tick":1140,"throttle":0}
+]
