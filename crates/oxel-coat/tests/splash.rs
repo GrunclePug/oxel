@@ -328,3 +328,73 @@ fn dust_from_below_comes_to_all_of_the_back() {
     assert!(high > 0.02 && high > 0.5 * low, "{high} above {low}");
     assert!(front < 0.1 * high, "{front} in front of {high}");
 }
+
+/// A single drop hitting between texels spreads its exact mass over overlapping cells
+/// according to its real elliptical outline (including diagonal corners, not a `+` cross).
+#[test]
+fn single_drop_spreads_by_real_footprint_and_conserves_mass() {
+    let mut coat = door();
+    let surface = coat.surface().clone();
+    // Single 1.5 cm wet mud drop hitting halfway between four 2 cm cells at a grazing 45° streak.
+    let mut kg = [0.; STUFFS];
+    kg[Stuff::Mud as usize] = 0.002;
+    kg[Stuff::Water as usize] = 0.0009;
+    let one = Lump {
+        at: [0.02, 0.01, 0.01],
+        velocity: [-2., 4., 4.],
+        wide: 0.02,
+        piece: 0.015,
+        kg,
+    };
+    let rest = splash(&mut coat, &Motion::default(), &one, 0.1);
+    let has = coat.by_stuff();
+    for k in 0..STUFFS {
+        assert!(
+            (has[k] + rest[k] - one.kg[k]).abs() < 1e-12,
+            "mass conservation broken on slot {k}: has={} rest={} in={}",
+            has[k],
+            rest[k],
+            one.kg[k]
+        );
+    }
+    let hit: Vec<(f64, f64, f64)> = surface
+        .spots
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.out[0] > 0.9)
+        .filter_map(|(i, s)| {
+            let m = f64::from(coat.stock(i as u32).kg[Stuff::Mud as usize] * s.area);
+            (m > 0.).then_some((f64::from(s.at[1]), f64::from(s.at[2]), m))
+        })
+        .collect();
+    assert!(
+        hit.len() >= 4,
+        "a drop straddling cells must spread over overlapping cells, got only {} cells",
+        hit.len()
+    );
+    // Diagonal streak (vy = vz) must produce strong positive Y-Z covariance, not an axis-aligned cross.
+    let total: f64 = hit.iter().map(|(_, _, m)| m).sum();
+    let mean_y = hit.iter().map(|(y, _, m)| y * m).sum::<f64>() / total;
+    let mean_z = hit.iter().map(|(_, z, m)| z * m).sum::<f64>() / total;
+    let var_y = hit
+        .iter()
+        .map(|(y, _, m)| (y - mean_y).powi(2) * m)
+        .sum::<f64>()
+        / total;
+    let var_z = hit
+        .iter()
+        .map(|(_, z, m)| (z - mean_z).powi(2) * m)
+        .sum::<f64>()
+        / total;
+    let cov_yz = hit
+        .iter()
+        .map(|(y, z, m)| (y - mean_y) * (z - mean_z) * m)
+        .sum::<f64>()
+        / total;
+    let corr = cov_yz / (var_y * var_z).sqrt().max(1e-12);
+    assert!(
+        corr > 0.35,
+        "diagonal grazing streak should align along its flight vector, not the grid (corr={corr:.3}, cells={})",
+        hit.len()
+    );
+}

@@ -1,7 +1,7 @@
 //! Lumps and splashes that hit a thing in one place.
 use crate::{
     coat::{Coat, Motion},
-    surface::{Surface, chance, chances, way},
+    surface::{Surface, chances, way},
     touch::velocity,
 };
 use oxel_matter::coating::{ALL, STUFFS, Stock, Stuff};
@@ -34,6 +34,8 @@ const SEES: f64 = 1. + 0.25;
 const WAYS: u32 = 2;
 /// More pieces than this come down as larger ones.
 const SPLATS: usize = 32;
+/// Sub-cells along each side of a texel when integrating a drop's real outline over the grid.
+const SUB: u32 = 4;
 
 /// Something that comes flying and meets a thing.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -100,13 +102,31 @@ pub fn splash(coat: &mut Coat, motion: &Motion, lump: &Lump, within: f64) -> [f6
     let mut due = [0.; STUFFS];
     let mut stays = [0u64; STUFFS];
     // The crowd is round around its way, so it lies in a long patch where it comes in low.
+    let mid = middle.at.map(f64::from);
     let out = middle.out.map(f64::from);
     let across = across(if speed > LIES { from } else { out });
     let slants = dot(from, out).max(LOW);
+    // Keep the continuous sub-texel impact point on the local tangent plane instead of snapping
+    // to the nearest texel centre.
+    let hit_at = {
+        let off = sub(own, mid);
+        let proj = if speed > LIES {
+            sub(off, scale(from, dot(off, out) / slants))
+        } else {
+            sub(off, scale(out, dot(off, out)))
+        };
+        let dist = norm(proj);
+        let cap = 0.5 * pitch;
+        if dist > cap {
+            add(mid, scale(proj, cap / dist))
+        } else {
+            add(mid, proj)
+        }
+    };
     for (i, dice) in dice.iter().enumerate().take(count) {
         let share = weigh(i) / sum;
         let at = if count == 1 {
-            middle.at.map(f64::from)
+            hit_at
         } else {
             // As wide as an even crowd, but without an edge (Box and Muller 1958).
             let [far, turn] = [1, 2].map(|k| f64::from(dice[k]));
@@ -115,7 +135,7 @@ pub fn splash(coat: &mut Coat, motion: &Motion, lump: &Lump, within: f64) -> [f6
             let (sin, cos) = (std::f64::consts::TAU * turn).sin_cos();
             let off = add(scale(across[0], far * cos), scale(across[1], far * sin));
             let off = sub(off, scale(from, dot(off, out) / slants));
-            add(middle.at.map(f64::from), off)
+            add(hit_at, off)
         };
         let part: [u64; STUFFS] = std::array::from_fn(|k| {
             due[k] += share * given[k] as f64;
@@ -136,25 +156,13 @@ pub fn splash(coat: &mut Coat, motion: &Motion, lump: &Lump, within: f64) -> [f6
         let heap = one * many.cbrt();
         let reach = (one * many.sqrt()).min(0.5 * lump.wide).max(heap);
         // The surface curves away from the plane that it is thrown on.
-        let near = surface.near(
-            at,
-            2. * pitch + 0.25 * norm(sub(at, middle.at.map(f64::from))),
-        );
+        let near = surface.near(at, 2. * pitch + 0.25 * norm(sub(at, hit_at)));
         let Some(near) = near.filter(|i| looks(&surface, *i, from, bit)) else {
             continue;
         };
         let volume = share * room;
         let hits = (from, bit, norm(motion.pull) as f32);
-        let salt = [tick, salt.wrapping_add(i as u32)];
-        let done = splat(
-            coat,
-            &surface,
-            near,
-            hits,
-            (reach, many, salt),
-            volume,
-            part,
-        );
+        let done = splat(coat, &surface, (near, at), hits, reach, volume, part);
         for (sum, steps) in stays.iter_mut().zip(done) {
             *sum += steps;
         }
@@ -220,51 +228,115 @@ fn across(out: Vec3) -> [Vec3; 2] {
     [first, cross(out, first)]
 }
 
-/// One piece that comes down around a texel, or as many as lie side by side there, thickest
-/// in the middle: from where, and under which gravity. Returns the steps that stay.
+/// Tangent axes aligned with the dominant chart plane of `out` so cell squares match the atlas.
+fn cell_axes(out: Vec3) -> [Vec3; 2] {
+    let major = (0..3).fold(0, |a, b| if out[b].abs() > out[a].abs() { b } else { a });
+    let mut e1 = [0.; 3];
+    e1[(major + 1) % 3] = 1.;
+    let tu = sub(e1, scale(out, dot(e1, out)));
+    let tu = scale(tu, 1. / norm(tu).max(1e-12));
+    [tu, cross(out, tu)]
+}
+
+/// One piece that comes down at continuous place `at` around `near`, spreading its mass over
+/// overlapping cells by the real area of its disc or elliptical streak along flight direction.
+/// Returns the exact steps that stay.
 fn splat(
     coat: &mut Coat,
     surface: &Surface,
-    near: u32,
+    (near, at): (u32, Vec3),
     (from, bit, gravity): (Vec3, u32, f32),
-    (reach, many, [tick, salt]): (f64, f64, [u32; 2]),
+    reach: f64,
     room: f64,
     steps: [u64; STUFFS],
 ) -> [u64; STUFFS] {
-    let middle = surface.spots[near as usize].at.map(f64::from);
+    let anchor = surface.spots[near as usize].at.map(f64::from);
     // A drop leaves a mark as long, against its width, as one over the sine of the angle at
     // which it comes in (Balthazard and others 1939), and of the same area.
     let out = surface.spots[near as usize].out.map(f64::from);
+    let middle = sub(at, scale(out, dot(sub(at, anchor), out)));
     let sine = dot(from, out).clamp(LOW, 1.);
-    let slides = sub(from, scale(out, dot(from, out)));
-    let slides = scale(slides, 1. / norm(slides).max(1e-9));
-    let round = |off: Vec3| {
-        let along = dot(off, slides);
-        let across = (dot(off, off) - along * along).max(0.).sqrt();
-        (across / sine.sqrt()).hypot(along * sine.sqrt())
+    let root = sine.sqrt();
+    let tang = sub(from, scale(out, dot(from, out)));
+    let tlen = norm(tang);
+    let (slides, side) = if tlen > 1e-9 {
+        let s = scale(tang, 1. / tlen);
+        (s, cross(out, s))
+    } else {
+        let [a, b] = across(out);
+        (a, b)
     };
-    let reach = reach.max(0.5 * surface.pitch);
-    // Some texels get more of many pieces than others.
-    let spreads = |spot: u32| {
-        let dice = f64::from(chance([tick, spot, salt, 62])).max(1e-3);
-        if many > 1. { 0.5 - 0.5 * dice.ln() } else { 1. }
-    };
-    let mut patch: Vec<(u32, f64)> = surface
-        .within(middle, reach / sine.sqrt())
+    let reach = reach.max(1e-4);
+    let r_along = reach / root;
+    let r_across = reach * root;
+    let search = r_along + surface.pitch;
+    let sub_total = f64::from(SUB * SUB);
+    let mut patch: Vec<(u32, f64, f64)> = surface
+        .within(middle, search)
         .filter(|spot| looks(surface, *spot, from, bit))
         .filter_map(|spot| {
             let here = surface.spots[spot as usize];
-            let off = round(sub(here.at.map(f64::from), middle)) / reach;
-            let area = f64::from(here.area);
-            (off <= 1.).then(|| (spot, area * (1. - off * off + 0.1) * spreads(spot)))
+            let spot_area = f64::from(here.area);
+            if spot_area <= 0. {
+                return None;
+            }
+            let spot_out = here.out.map(f64::from);
+            if dot(spot_out, out) < 0.25 {
+                return None;
+            }
+            let spot_at = here.at.map(f64::from);
+            let h = spot_area.sqrt();
+            let d0 = sub(spot_at, middle);
+            if dot(d0, slides).abs() > r_along + h || dot(d0, side).abs() > r_across + h {
+                return None;
+            }
+            let [tu, tv] = cell_axes(spot_out);
+            let step = h / f64::from(SUB);
+            let half = 0.5 * step;
+            let (mut cov_sum, mut weight_sum) = (0., 0.);
+            for iy in 0..SUB {
+                let sv = (f64::from(2 * iy + 1) - f64::from(SUB)) * half;
+                let row = add(spot_at, scale(tv, sv));
+                for ix in 0..SUB {
+                    let su = (f64::from(2 * ix + 1) - f64::from(SUB)) * half;
+                    let q = add(row, scale(tu, su));
+                    let d = sub(q, middle);
+                    let u = dot(d, slides) / r_along;
+                    let v = dot(d, side) / r_across;
+                    let r = u.hypot(v);
+                    let grad = (u / r_along).hypot(v / r_across);
+                    let inside = if grad > 1e-12 {
+                        (1. - r) / grad
+                    } else {
+                        r_across
+                    };
+                    let frac = (0.5 + inside / step).clamp(0., 1.);
+                    if frac > 0. {
+                        let r_in = (r - half * grad).max(0.);
+                        let dome = 1. - (r_in * r_in).min(1.);
+                        cov_sum += frac;
+                        weight_sum += frac * dome;
+                    }
+                }
+            }
+            (weight_sum > 0.).then(|| {
+                (
+                    spot,
+                    spot_area * (cov_sum / sub_total),
+                    spot_area * (weight_sum / sub_total),
+                )
+            })
         })
         .collect();
     if patch.is_empty() {
-        patch.push((near, 1.));
+        let own_area = f64::from(surface.spots[near as usize].area).max(1e-9);
+        patch.push((near, own_area, own_area));
     }
-    patch.sort_unstable_by_key(|(spot, _)| *spot);
-    let own = |spot: &u32| f64::from(surface.spots[*spot as usize].area);
-    let area: f64 = patch.iter().map(|(spot, _)| own(spot)).sum();
+    patch.sort_unstable_by_key(|&(spot, _, _)| spot);
+    let own = |spot: u32| f64::from(surface.spots[spot as usize].area);
+    let covered: f64 = patch.iter().map(|&(_, overlap, _)| overlap).sum();
+    let ellipse_area = std::f64::consts::PI * r_across * r_along;
+    let area = covered.min(ellipse_area).max(1e-9);
 
     // What it is like once it lies there says how much of it stays.
     let unit = surface.unit();
@@ -286,12 +358,12 @@ fn splat(
     let holds = state.sticks > HOLDS * state.mass * gravity;
     let dust = SILT * (state.clings(gravity) / state.mass.max(1e-9)).min(1.);
     if !holds {
-        // What clings by itself lies evenly.
+        // What clings by itself lies evenly over its covered footprint.
         patch
             .iter_mut()
-            .for_each(|(spot, weight)| *weight = own(spot));
+            .for_each(|(_, overlap, weight)| *weight = *overlap);
     }
-    let sum: f64 = patch.iter().map(|(_, weight)| weight).sum();
+    let sum: f64 = patch.iter().map(|&(_, _, weight)| weight).sum();
     let mut stays = [0; STUFFS];
     for (k, stuff) in ALL.into_iter().enumerate() {
         let share = match stuff {
@@ -305,26 +377,25 @@ fn splat(
         }
         // Whole steps that add up, however many texels share them.
         let (mut done, mut weight) = (0., 0.);
-        for (spot, part) in &patch {
+        for &(spot, _, part) in &patch {
             weight += part;
             let until = (steps * weight / sum + 1e-9).floor().min(steps);
             let mut due = (until - done) as u32;
             done = until;
             if !holds && stuff.is_soil() {
                 // No more clings than that, however many pieces come.
-                let has: f32 = coat.stock(*spot).kg[..4].iter().sum();
+                let has: f32 = coat.stock(spot).kg[..4].iter().sum();
                 let more = f64::from(coat.habits().dusty(gravity) - has).max(0.) * own(spot);
                 due = due.min((more / unit) as u32);
             }
             if due > 0 {
-                let over = coat.put(*spot, stuff, due, stuff.loose());
-                stays[k] += u64::from(due - over);
+                let over = coat.put(spot, stuff, due, stuff.loose());
+                let put = due - over;
+                stays[k] += u64::from(put);
+                if paste && put > 0 {
+                    coat.set(spot, 1.);
+                }
             }
-        }
-    }
-    if paste {
-        for (spot, _) in &patch {
-            coat.set(*spot, 1.);
         }
     }
     stays
