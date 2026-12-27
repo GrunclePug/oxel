@@ -70,7 +70,7 @@
    1 crates/oxel-coat/src/shapes.rs
   22 crates/oxel-coat/src/surface.rs
    2 crates/oxel-coat/src/touch.rs
- 371 crates/oxel-divide/src/alluvium.rs
+ 267 crates/oxel-divide/src/alluvium.rs
   16 crates/oxel-divide/src/cascades.rs
    2 crates/oxel-divide/src/lattice.rs
  103 crates/oxel-divide/src/lib.rs
@@ -106,6 +106,7 @@
   22 crates/oxel-ground-render/src/haze/steady.rs
    6 crates/oxel-ground-render/src/irradiance.rs
    3 crates/oxel-ground-render/src/lib.rs
+   5 crates/oxel-ground-render/src/marks.rs
   13 crates/oxel-ground-render/src/murk.rs
    5 crates/oxel-ground-render/src/noise.rs
   10 crates/oxel-ground-render/src/prints.rs
@@ -393,7 +394,7 @@
    5 games/lab/src/chase.rs
   24 games/lab/src/craft/boat.rs
    4 games/lab/src/craft/bolts.rs
-   4 games/lab/src/craft/bumps.rs
+   5 games/lab/src/craft/bumps.rs
   99 games/lab/src/craft/cargo.rs
    1 games/lab/src/craft/exhibit.rs
   55 games/lab/src/craft/hands.rs
@@ -431,17 +432,27 @@
   58 games/lab/src/maps/bay.rs
   41 games/lab/src/maps/firs.rs
   33 games/lab/src/maps/grounds.rs
- 211 games/lab/src/maps/lake.rs
- 136 games/lab/src/maps/mod.rs
+ 372 games/lab/src/maps/lake.rs
+ 129 games/lab/src/maps/lakeside.rs
+ 147 games/lab/src/maps/mod.rs
    6 games/lab/src/maps/noise.rs
- 141 games/lab/src/maps/shore.rs
+  92 games/lab/src/maps/road.rs
+ 140 games/lab/src/maps/shore.rs
  223 games/lab/src/maps/snow.rs
   43 games/lab/src/maps/strips.rs
+   4 games/lab/src/maps/things.rs
+   3 games/lab/src/maps/things/contact.rs
+  13 games/lab/src/maps/things/kinds.rs
+   5 games/lab/src/maps/things/model.rs
+   8 games/lab/src/maps/things/sample.rs
+   8 games/lab/src/maps/things/show.rs
+  22 games/lab/src/maps/things/strewn.rs
+ 104 games/lab/src/maps/valley.rs
   20 games/lab/src/options.rs
   10 games/lab/src/pilot.rs
    2 games/lab/src/replay.rs
    2 games/lab/src/sight.rs
-   1 games/lab/src/stage.rs
+   2 games/lab/src/stage.rs
    8 games/lab/src/stage/hall.rs
    5 games/lab/src/truck/mod.rs
   34 games/lab/src/truck/pickup.rs
