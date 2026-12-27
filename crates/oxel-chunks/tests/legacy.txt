@@ -28,6 +28,7 @@ crates/oxel-render/src/terrain.rs 2
 crates/oxel-render/src/terrain/attribute_probe.rs 4
 crates/oxel-render/src/water.rs 4
 crates/oxel-render/tests/flight.rs 2
+crates/oxel-systems/tests/imports.rs 10
 crates/oxel-terrain/Cargo.toml 1
 crates/oxel-terrain/examples/maps.rs 9
 crates/oxel-terrain/src/chunk.rs 11
