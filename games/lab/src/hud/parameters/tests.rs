@@ -529,6 +529,7 @@ fn a_picture_of_the_menu() {
     for (name, tab, looks, chosen) in [
         ("tree", Tab::All, "", Some(3)),
         ("search", Tab::All, "engine speed", Some(1)),
+        ("sound", Tab::All, "sound", Some(2)),
         ("changed", Tab::Changed, "", None),
         ("configurations", Tab::Saved, "", Some(0)),
     ] {
@@ -793,4 +794,24 @@ fn quality_is_a_set_of_edits_and_never_opts_in_to_rays() {
     d.game.arrive((grounds, &grounds.sites[0]));
     assert!(!d.game.desk.drawing.rays);
     assert_eq!(d.game.desk.drawing.quality, 2);
+}
+
+#[test]
+fn sound_is_searchable_and_follows_the_player() {
+    let folder = Folder::new("sound");
+    let mut d = open(&folder);
+    d.hud.menu.search("sound");
+    run(&mut d, vec![]);
+    assert!(shows(&mut d, "Volume") && shows(&mut d, "Mute"));
+    for (path, value) in [
+        ("sound/mute", Value::Switch(true)),
+        ("sound/volume", Value::Number(0.25)),
+        ("sound/deeper in slow motion", Value::Switch(false)),
+    ] {
+        assert!(crate::tuning::personal(path));
+        ask(&mut d, Order::Set(path.into(), value));
+    }
+    let settings = d.game.desk.comfort.sound;
+    assert!(settings.mute && !settings.deepen && settings.enabled);
+    assert_eq!(settings.volume, 0.25);
 }

@@ -145,6 +145,9 @@ impl Craft for Launch {
     fn params(&mut self) -> Option<&mut dyn Params> {
         Some(&mut self.with.boat)
     }
+    fn motors<'a>(&'a self, _: &'a Domain) -> Option<crate::sound::Motors<'a>> {
+        Some(crate::sound::Motors::Water(&self.with.boat))
+    }
     fn show(&self, _: &Domain) -> Shown {
         let (pose, g) = (self.with.boat.pose(), self.with.boat.gauges());
         let below = if g.aground {

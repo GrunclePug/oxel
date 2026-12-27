@@ -143,6 +143,9 @@ impl Craft for Pickup {
             world.wheel_wears(wheel, kg, full);
         }
     }
+    fn motors<'a>(&'a self, world: &'a Domain) -> Option<crate::sound::Motors<'a>> {
+        world.pickup().map(crate::sound::Motors::Road)
+    }
     fn show(&self, world: &Domain) -> Shown {
         let pose = world.pose();
         let seat = Seat {

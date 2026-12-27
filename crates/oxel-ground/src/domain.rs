@@ -810,6 +810,10 @@ impl Domain {
     pub fn tread(&self, wheel: usize) -> &rig::Tread {
         self.truck.tread(wheel)
     }
+    /// The pickup and all its contacts, except in a world with only a test wheel.
+    pub fn pickup(&self) -> Option<&Vehicle> {
+        (self.has_pickup() && self.carriage().is_none()).then_some(&self.truck)
+    }
     /// Engine and gearbox of the reference pickup, for its dashboard.
     pub fn power(&self) -> &oxel_vehicle::rigid::Power {
         &self.truck.power

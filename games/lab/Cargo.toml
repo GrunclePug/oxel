@@ -21,6 +21,8 @@ gltf.workspace = true
 image.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+oxel-audio = { workspace = true, features = ["device"] }
+oxel-machine-sound.workspace = true
 oxel-ground.workspace = true
 oxel-boat.workspace = true
 oxel-bodies.workspace = true

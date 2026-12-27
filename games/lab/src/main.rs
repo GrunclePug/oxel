@@ -18,6 +18,7 @@ mod pad;
 mod pilot;
 mod replay;
 mod sight;
+mod sound;
 mod stage;
 mod stamp;
 mod trace;

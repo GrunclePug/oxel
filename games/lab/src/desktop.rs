@@ -283,6 +283,7 @@ struct Opening {
 }
 /// The game, once there is a world to draw.
 struct Play {
+    sound: crate::sound::Output,
     stage: Stage,
     game: Game,
     live: Live<Field>,
@@ -511,6 +512,7 @@ impl Play {
         stage.grown().stand(gpu, since + PATIENCE);
         game.desk.traces = gpu.rays;
         let mut play = Self {
+            sound: Default::default(),
             stage,
             game,
             orders: live.sender(),
@@ -566,6 +568,7 @@ impl Play {
         let Some(new) = self.travels.arrive(&mut self.game.desk, stands) else {
             return;
         };
+        self.sound = Default::default();
         self.orders = new.live.sender();
         let old = replace(&mut self.live, new.live);
         // Its last tick may take a while.
@@ -590,16 +593,17 @@ impl Play {
         // Beyond the mesh there is no ground to stand on or to point at.
         let shown = frame.picture;
         let height = |p| shown.mesh.height_at(p).unwrap_or(f64::NEG_INFINITY);
-        if elapsed.is_some() {
-            let asked = self.game.commands(size, height);
-            self.travels.note(&asked);
-            // A simulation that ended reports why in the next frame.
-            let _ = self.orders.send(asked);
-        }
+        let asked = elapsed.map(|_| self.game.commands(size, height));
         let taken = Instant::now();
         let camera = &self.game.view();
         let mesh = self.game.aloft.mesh(&shown.mesh);
         let lens = camera.lens(mesh.anchor, size, self.game.floor(camera, height));
+        if let Some(mut asked) = asked {
+            self.sound.listen(&self.game, &lens, &mut asked);
+            self.travels.note(&asked);
+            // A simulation that ended reports why in the next frame.
+            let _ = self.orders.send(asked);
+        }
         let picture = Picture {
             report: frame.states[1],
             crafts: self.game.in_sight(),

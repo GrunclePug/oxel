@@ -149,12 +149,10 @@ impl<T: Copy> Brief<T> {
 }
 
 /// Everything but `Orders` happens exactly once, however frames and ticks fall.
-#[expect(
-    clippy::large_enum_variant,
-    reason = "Orders is sent every frame; boxing adds a per-frame allocation"
-)]
 pub enum Command {
     Orders(Orders),
+    Sound(Option<crate::sound::Feed>),
+    Listen(crate::sound::Ears),
     /// Keys pressed since the last frame, even if they are up again. They last for
     /// [`BRIEF_S`]. A pause forgets those that no tick has seen yet.
     Tap(Helm),
@@ -282,6 +280,7 @@ pub struct Field {
     pub woods: Option<Woods>,
     bumps: Bumps,
     orders: Option<Orders>,
+    sound: crate::sound::Link,
     taps: Brief<Helm>,
     strokes: Brief<(Location, Brush)>,
     steps: u32,
@@ -411,6 +410,7 @@ impl Field {
             habits: Tuned::default(),
             due: None,
             coats_ms: 0.,
+            sound: Default::default(),
         };
         field.settle(site, craft);
         field
@@ -880,6 +880,8 @@ impl Field {
     pub fn take(&mut self, command: Command) -> Vec<Fault> {
         match command {
             Command::Orders(orders) => self.orders = Some(orders),
+            Command::Sound(feed) => self.sound.feed = feed,
+            Command::Listen(ears) => self.sound.ears = Some(ears),
             Command::Tap(helm) => self.taps.push(helm),
             Command::Release => self.taps.0.clear(),
             Command::Stroke(at, brush) => self.strokes.push((at, brush)),
@@ -1100,6 +1102,7 @@ impl Simulation for Field {
 
     fn state(&mut self) -> Report {
         self.look();
+        self.sound.publish(&self.world, &self.crafts, &self.report);
         self.report.clone()
     }
 

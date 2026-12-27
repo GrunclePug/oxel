@@ -36,6 +36,8 @@ params! {
     /// How the game feels in the hand.
     #[derive(Clone, Debug)]
     pub struct Comfort {
+        /// Volume and sounds at the ears.
+        pub sound: oxel_machine_sound::Sound = oxel_machine_sound::Sound::default(), "sound";
         /// What the view does under the hand.
         pub camera: Camera = Camera::default(), "camera";
         /// The panels over the picture.
@@ -200,7 +202,7 @@ params! {
 /// Whether it is about the hand and the eyes of the player, whatever they play. Such a one
 /// stays as it is when a configuration does not name it.
 pub fn personal(path: &str) -> bool {
-    ["camera/", "interface/", "gamepad/"]
+    ["camera/", "interface/", "gamepad/", "sound/"]
         .iter()
         .any(|group| path.starts_with(group))
 }
