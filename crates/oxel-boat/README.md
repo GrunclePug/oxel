@@ -111,6 +111,44 @@ target/play/examples/launch --rates --slam > "$out/slam.csv"
 uv run crates/oxel-boat/examples/captive.py "$out"
 ```
 
+At 85 km/h on 2.2 MW, the changes above reduced steady pitch swing from 3.74° to 0.17°. Running draught remains 12–23% below the Savitsky prediction. Across 18 Langley tows from NACA TN 2876 the mean signed lift error fell in magnitude from −40.4% to −24.9%. The eight Celano onset cases improved from 0.97° to 0.79° RMS error. The tradeoff is that five of eleven Fridsma speed limits are bracketed within ±10%, previously seven, in both observation windows. At 110% speed the light 10° hull in figure 5 reaches only 1.96° swing. The heavy 10° hull in figure 7 already swings 3.95° at 90%. We kept the improvement in lift and Celano onset and left those two differences visible.
+
+## Several boats on one lake
+
+Before a simulation tick, call `boat.observe(&players, attached)` with the same player positions on the server and client. The lab uses the craft under the player's control. Camera changes have no effect. Pass `true` for a rope, even slack, or an external load. Without a call a new boat runs in full. An empty slice means no players. Coordinates on another chart do not count.
+
+The usual game, world and scene parameter layers set the following paths under the boat.
+
+| Path | Default | Effect |
+| --- | ---: | --- |
+| `distance/vary by distance` | on | Switch off to keep full detail everywhere. |
+| `distance/propeller wash` | 40 m | Within this radius `Racing` runs the 3D wash. Farther out the ordinary hull hands the propeller impulse to the current and deep water. |
+| `distance/open water` | 180 m | Beyond here a free stock launch can use the table. It returns to the full hull at 90% of this distance, 162 m by default. |
+| `distance/distant loads` | 10 Hz | Frequency of new loads. Motion continues over every elapsed fraction of a step. |
+
+The table holds 88 measurements from 44 towing trials in deep, still water. The commanded forward speeds range from 0 to 20 m/s in steps of 2 m/s. The full model runs at 120 Hz for six seconds straight and another six at full wheel. The last two seconds of each give mean shaft thrust, resistance from the balance of horizontal forces, heave, trim, draught, crank and shaft speed, fuel flow, heel, yaw and sway. Neutral is separate from three forward lever settings. The two screws turn opposite ways, so the other turn reflects the first. The approach to steady attitude and turn uses an estimated time constant of 0.4 s. Transients and interaction with other wakes are approximate outside the full hull radius.
+
+The vessel keeps its position, velocity, attitude, water aboard, fuel account and momentum books through a change. On departure the local waves return to the lake. The lab lets spray fall through the distant hull while keeping contact with solid bodies, so a boat cannot stay on the full solver by running into its own spray. On approach the patch starts at the existing waterline. The draught gauge blends over a quarter second as the travelling wave forms. Lift and contact use the actual sections from the first step. Refitted or loaded hulls, flooded wells, external impulses, astern running, tilted engines, other gravity, rough water and shoals keep the full hull. A sleeping boat stays asleep.
+
+### Reproduce the trials
+
+The headless Lake test starts four boats eastbound and four across their tracks, initially at 13 m/s. It checks travel and records how much of each wave is under the crossing hulls. For one boat it uses the first track. The lake's focus stays fixed across comparisons. Each run warms up for 60 ticks and times 120 ticks at 60 Hz, waiting for all wash workers at both boundaries. Totals include the world step and exclude rendering, audio, input and boat construction. The guest and summed wash times overlap. Compare the wall times of whole runs with each switch. `near` runs everything, `hull` drops 3D wash, `flat` also drops the private wave patch, and `off` disables world water detail alone.
+
+```sh
+out=target/captures/boat-7
+mkdir -p "$out"
+cargo run --profile play --locked -p oxel-boat --example cruise > "$out/cruise.csv"
+cmp "$out/cruise.csv" crates/oxel-boat/data/cruise.csv
+cargo test --profile play --locked -p oxel-boat --test distance approach -- --exact --nocapture |
+  sed -n 's/^.*trace,//p' > "$out/approach.csv"
+for mode in profile measure; do
+  echo run,count,mode,ms,guest_ms,sum_wash_ms,advance_m,crossings,sum_on_track_wave_m,strips,particles > "$out/$mode.csv"
+  OXEL_FLEET=$mode cargo test --profile play --locked -p oxel-lab craft::boat::fleet::crossing_wakes -- --exact --ignored --nocapture |
+    sed -n 's/^.*fleet,//p' >> "$out/$mode.csv"
+done
+uv run crates/oxel-boat/examples/fleet.py "$out"
+```
+
 ## Rollback
 
 At a tick boundary, keep `let saved = boat.checkpoint();` and resume with `Boat::restore(&saved)`. The same calls on `Vessel` work between substeps. These typed in-memory checkpoints preserve all simulation bits including pending exchanges, fractional wake and spray steps, engine states, and the guest's contact identity. Restore the matching world alongside the guest. The host owns its world clock and ground, external whitewater and other guests. Never register a restored copy and its original in the same world. Renderer stamps identify pictures locally and are excluded from replay comparisons. A persistent file format remains a server integration task.
