@@ -252,7 +252,9 @@ impl Ears {
                             wet,
                         );
                         if wet {
-                            slot.drive.discharge(d.exhaust(0.), d.exhaust(depth));
+                            let pull = report.gravity;
+                            slot.drive
+                                .discharge(d.exhaust(0., pull), d.exhaust(depth, pull));
                         }
                     }
                 }
