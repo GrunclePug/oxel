@@ -91,7 +91,7 @@ pub struct Written {
     pub publish: Duration,
 }
 
-type Receipt = (Dirty, Result<(Commit, Written)>);
+type Receipt = Result<(Commit, Written), (Dirty, anyhow::Error)>;
 
 pub struct Saves {
     pending: Dirty,
@@ -118,8 +118,10 @@ impl Saves {
             .name("world save".into())
             .spawn(move || {
                 for batch in queue {
-                    let result = batch.save(&store);
-                    if ack.send((batch, result)).is_err() {
+                    // Release the frozen sheets here too. Only a failed write
+                    // needs to return its data to the simulation.
+                    let result = batch.save(&store).map_err(|error| (batch, error));
+                    if ack.send(result).is_err() {
                         break;
                     }
                 }
@@ -165,8 +167,20 @@ impl Saves {
         self.pending.rows.insert(key, (bytes, Box::new(encode)));
     }
 
-    pub fn urgent(&self) -> bool {
-        self.urgent
+    #[cfg(test)]
+    pub(crate) fn await_publication(&mut self) -> Result<Commit> {
+        ensure!(self.flight.is_some(), "no save submitted");
+        let receipt = self.done.recv_timeout(Duration::from_secs(10))?;
+        self.complete(receipt);
+        ensure!(self.failure.is_none(), "save failed");
+        Ok(self.durable)
+    }
+
+    pub fn writer_ready(&mut self) -> bool {
+        if let Ok(receipt) = self.done.try_recv() {
+            self.complete(receipt);
+        }
+        self.flight.is_none() && self.failure.is_none()
     }
 
     pub fn flush_soon(&mut self) {
@@ -199,7 +213,7 @@ impl Saves {
         self.failure = Some(error);
     }
 
-    fn complete(&mut self, (batch, result): Receipt) {
+    fn complete(&mut self, result: Receipt) {
         self.flight = None;
         match result {
             Ok((head, n)) => {
@@ -212,7 +226,7 @@ impl Saves {
                 self.written.prepare += n.prepare;
                 self.written.publish += n.publish;
             }
-            Err(e) => self.failed(batch, e),
+            Err((batch, e)) => self.failed(batch, e),
         }
     }
 
@@ -237,10 +251,7 @@ impl Saves {
 
     /// Return the age of the oldest unacknowledged change for the HUD.
     pub fn tick(&mut self, now: u32) -> u32 {
-        if let Ok(receipt) = self.done.try_recv() {
-            self.complete(receipt);
-        }
-        if (self.urgent || now >= self.next) && self.flight.is_none() && self.failure.is_none() {
+        if self.writer_ready() && (self.urgent || now >= self.next) {
             self.submit(now);
         }
         let room = self.budget.saturating_sub(self.bytes());
@@ -301,9 +312,7 @@ mod tests {
                 saves.flush_soon();
             }
             saves.tick(now);
-            assert!(saves.flight.is_some());
-            let receipt = saves.done.recv_timeout(Duration::from_secs(5))?;
-            saves.complete(receipt);
+            saves.await_publication()?;
         }
         assert_eq!(saves.drain()?.version, 3);
         Ok(())
@@ -330,6 +339,7 @@ mod tests {
         saves.submit(0);
         wait.recv_timeout(Duration::from_secs(10))?;
         for second in 0..3600 {
+            assert!(!saves.writer_ready());
             for player in 0..8 {
                 let cube = player * 128 + second % 16;
                 let mut data = vec![0; 512];

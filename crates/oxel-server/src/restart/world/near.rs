@@ -1,6 +1,6 @@
 //! The live tree is a projection of the Domain for nearby pictures. Each
 //! changed band is also staged with the next exact ground checkpoint.
-use crate::{Cell, Key, Surface, Window, tile};
+use crate::{Cell, Key, Surface, Window, tile, visible::Base};
 use crate::{restart::store::*, save::Saves};
 use anyhow::{Context, Result, ensure};
 use oxel_chunks::{Address, Band, Commit, Edit, Layout, Merge, Quantity, WorldStore};
@@ -55,11 +55,12 @@ pub struct Pictures {
     empty: Commit,
     cut: Commit,
     bands: BTreeMap<Place, Samples>,
-    // Every peer that kept up compares against the same old bands. Keep
-    // that one set of samples through this turn, never a copy per peer.
-    previous: BTreeMap<Place, Samples>,
+    // A bounded working set of immutable generator values. The slot is
+    // only a hint. Verify the full coordinate, including on distant maps.
+    bases: Vec<Option<(Key, Base)>>,
+    // All peers on the previous root can use the same sorted changes.
+    delta: Vec<Cell>,
     parent: Commit,
-    cursor: u64,
     pending: BTreeMap<Place, Vec<u8>>,
     collected: u64,
 }
@@ -80,9 +81,9 @@ impl Pictures {
             tree,
             empty,
             cut: empty,
-            cursor: 0,
             bands: BTreeMap::new(),
-            previous: BTreeMap::new(),
+            bases: vec![None; 256 * 256],
+            delta: Vec::new(),
             parent: empty,
             pending: BTreeMap::new(),
             collected: 0,
@@ -117,20 +118,28 @@ impl Pictures {
         Ok(store)
     }
 
-    pub fn scan(&mut self, world: &Domain) -> Result<()> {
+    pub fn scan(&mut self, world: &mut Domain) -> Result<()> {
         self.parent = self.cut;
-        self.previous.clear();
+        self.delta.clear();
         let mut dirty = BTreeSet::new();
-        self.cursor = world.visit_edits(self.cursor, |at, cell| {
+        world.drain_edits(|world, at, cell| {
             let (key, row) = place(at);
-            let new = Surface::between(&world.generated_cell(at), &cell);
+            let slot = &mut self.bases[((at[1] & 255) * 256 + (at[0] & 255)) as usize];
+            let base = match *slot {
+                Some((point, base)) if point == at => base,
+                _ => {
+                    let base = Base::read(&world.generated_cell(at));
+                    *slot = Some((at, base));
+                    base
+                }
+            };
+            let new = base.difference(&cell);
             if self.bands.get(&key).and_then(|m| m.get(&row)).copied() == new {
                 return;
             }
             let samples = self.bands.entry(key).or_default();
-            if dirty.insert(key) {
-                self.previous.insert(key, samples.clone());
-            }
+            dirty.insert(key);
+            self.delta.push((at, new));
             if let Some(p) = new {
                 samples.insert(row, p);
             } else {
@@ -140,6 +149,7 @@ impl Pictures {
         if dirty.is_empty() {
             return Ok(());
         }
+        self.delta.sort_unstable_by_key(|c| c.0);
         for &key in &dirty {
             let samples = &self.bands[&key];
             let bytes = if samples.is_empty() {
@@ -154,19 +164,17 @@ impl Pictures {
     }
 
     fn publish(&mut self, dirty: BTreeSet<Place>) -> Result<()> {
-        let mut edits = vec![];
+        let mut edits = Vec::with_capacity(dirty.len());
         for (key, step) in dirty {
             let bytes = &self.pending[&(key, step)];
             let a = address(key);
             let b = band(step);
             let values = (!bytes.is_empty()).then_some(bytes.as_slice());
-            if self.tree.read(self.cut.root, a, b)?.as_deref() != values {
-                edits.push(Edit {
-                    address: a,
-                    band: b,
-                    values,
-                });
-            }
+            edits.push(Edit {
+                address: a,
+                band: b,
+                values,
+            });
         }
         if !edits.is_empty() {
             self.cut = self.tree.commit(self.cut, &edits, &[])?;
@@ -197,11 +205,6 @@ impl Pictures {
     }
 
     fn samples(&self, c: Commit, key: Key, step: u32) -> Result<Samples> {
-        if c == self.parent
-            && let Some(old) = self.previous.get(&(key, step))
-        {
-            return Ok(old.clone());
-        }
         Ok(match self.tree.read(c.root, address(key), band(step))? {
             Some(bytes) => state::decode(*b"SEEN", 2, &bytes)?,
             None => Samples::default(),
@@ -210,6 +213,21 @@ impl Pictures {
 
     pub fn changes(&self, seen: Option<Receipt>, area: Window) -> Result<Vec<Cell>> {
         ensure!(area.root == self.cut.root, "stale picture");
+        if let Some(old) = seen
+            && old.area.centre == area.centre
+        {
+            if old.cut == self.cut {
+                return Ok(Vec::new());
+            }
+            if old.cut == self.parent {
+                return Ok(self
+                    .delta
+                    .iter()
+                    .copied()
+                    .filter(|c| area.contains(tile(c.0)))
+                    .collect());
+            }
+        }
         let [low, high] = area.corners().map(address);
         let before = seen.map_or(self.empty, |old| old.cut);
         let mut changed = BTreeSet::new();
@@ -266,7 +284,7 @@ fn a_root_only_sends_new_or_changed_nearby_samples() -> Result<()> {
     let tiny = change(points[0], 0.01001);
     let reset = change(points[0], 0.);
     assert!(world.replace_cells(&initial));
-    images.scan(&world)?;
+    images.scan(&mut world)?;
     let here = images.receipt(Location::ZERO);
     let far = images.receipt(Location::at_cell(400, 0));
     let first = images.changes(None, here.area)?;
@@ -274,10 +292,10 @@ fn a_root_only_sends_new_or_changed_nearby_samples() -> Result<()> {
     assert!(images.changes(Some(here), here.area)?.is_empty());
     assert_eq!(images.changes(Some(here), far.area)?[0].0, points[2]);
     assert!(world.replace_cells(&[tiny]));
-    images.scan(&world)?;
+    images.scan(&mut world)?;
     assert_eq!(here.cut, images.cut);
     assert!(world.replace_cells(&[reset]));
-    images.scan(&world)?;
+    images.scan(&mut world)?;
     assert_eq!(
         images.changes(Some(here), images.receipt(Location::ZERO).area)?,
         vec![(points[0], None)]
@@ -297,7 +315,7 @@ fn parking_six_tiles_from_the_hole_leaves_it_out_until_return() -> Result<()> {
     hole.layer.bed -= 0.138;
     hole.sync();
     assert!(world.replace_cells(&[(pit.cell, hole)]));
-    pictures.scan(&world)?;
+    pictures.scan(&mut world)?;
     let parked = pictures.receipt(Location::new(-25.47086222273112, 0., 38.49642711584812));
     let near = pictures.receipt(pit);
     assert_eq!(parked.area.centre[1] - near.area.centre[1], 6);
@@ -306,5 +324,57 @@ fn parking_six_tiles_from_the_hole_leaves_it_out_until_return() -> Result<()> {
     assert_eq!(returned, pictures.changes(None, near.area)?);
     assert_eq!(returned.len(), 1);
     assert_eq!(returned[0].0, pit.cell);
+    Ok(())
+}
+
+#[test]
+fn digging_then_driving_matches_a_full_tile_scan_and_a_restart() -> Result<()> {
+    use super::{Game, Scene};
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("samples");
+    let mut game = Game::open(&file, 5, Scene::GROUNDS)?;
+    let mut seen = None;
+    let mut view = BTreeMap::new();
+    for (phase, batches) in [("warm", 2), ("dig", 5), ("drive", 20)] {
+        for k in 0..batches {
+            game.apply(0, super::traffic::command(phase, 0, k))?;
+            game.advance(3, None)?;
+            let here = game.land.receipt(game.focus(0));
+            // A peer occasionally misses two updates, then catches up.
+            if k % 7 < 2 && phase == "drive" {
+                continue;
+            }
+            view.retain(|&at, _| here.area.contains(tile(at)));
+            for (at, change) in game.land.changes(seen, here.area)? {
+                if let Some(value) = change {
+                    view.insert(at, value);
+                } else {
+                    view.remove(&at);
+                }
+            }
+            seen = Some(here);
+            let mut count = 0;
+            game.domain.visit_edits(0, |at, cell| {
+                if here.area.contains(tile(at)) {
+                    let expected = Surface::between(&game.domain.generated_cell(at), &cell);
+                    assert_eq!(
+                        view.get(&at).copied(),
+                        expected,
+                        "tick {} cell {at:?}",
+                        game.tick
+                    );
+                    count += usize::from(expected.is_some());
+                }
+            });
+            assert!(count > 0 || phase == "warm");
+            assert_eq!(view.len(), count);
+        }
+    }
+    game.save(true)?;
+    let expected = game.view(0, None)?.cells;
+    game.saves.finish()?;
+    let restored = Game::open(&file, 5, Scene::GROUNDS)?;
+    assert_eq!(restored.view(0, None)?.cells, expected);
+    restored.saves.finish()?;
     Ok(())
 }

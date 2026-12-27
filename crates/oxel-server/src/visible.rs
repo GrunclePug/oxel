@@ -47,21 +47,51 @@ pub struct Surface {
 // beach must not turn into a staircase just because a wheel passed.
 const UNITS_PER_METRE: f64 = 500.;
 const LEVELS: f64 = 32.;
-impl Surface {
-    pub fn between(base: &GroundCell, cell: &GroundCell) -> Option<Self> {
+/// Unrounded generator values used to project a cell. A host needs only
+/// these six numbers when a wheel or wave returns to the same cell.
+#[derive(Clone, Copy)]
+pub(crate) struct Base {
+    height: f64,
+    water: f64,
+    snow: f64,
+    rut: f64,
+    compaction: f64,
+    moisture: f64,
+}
+
+impl Base {
+    pub fn read(cell: &GroundCell) -> Self {
+        Self {
+            height: cell.layer.height(),
+            water: cell.env.water.depth,
+            snow: cell.env.snow_depth,
+            rut: cell.layer.rut,
+            compaction: cell.layer.compaction,
+            moisture: cell.layer.moisture,
+        }
+    }
+
+    pub fn difference(self, cell: &GroundCell) -> Option<Surface> {
         let mm = |d: f64| (d * UNITS_PER_METRE).round() as i32;
         let fraction = |d: f64| (d * LEVELS).round() as i16;
-        let p = Self {
-            bed: mm(cell.layer.height() - base.layer.height()),
-            water: mm(cell.env.water.depth - base.env.water.depth),
-            snow: mm(cell.env.snow_depth - base.env.snow_depth),
-            rut: mm(cell.layer.rut - base.layer.rut),
-            pressed: fraction(cell.layer.compaction - base.layer.compaction),
-            wet: fraction(cell.layer.moisture - base.layer.moisture),
+        let p = Surface {
+            bed: mm(cell.layer.height() - self.height),
+            water: mm(cell.env.water.depth - self.water),
+            snow: mm(cell.env.snow_depth - self.snow),
+            rut: mm(cell.layer.rut - self.rut),
+            pressed: fraction(cell.layer.compaction - self.compaction),
+            wet: fraction(cell.layer.moisture - self.moisture),
         };
         (p.bed != 0 || p.water != 0 || p.snow != 0 || p.rut != 0 || p.pressed != 0 || p.wet != 0)
             .then_some(p)
     }
+}
+
+impl Surface {
+    pub fn between(base: &GroundCell, cell: &GroundCell) -> Option<Self> {
+        Base::read(base).difference(cell)
+    }
+
     pub fn apply(self, mut base: GroundCell) -> GroundCell {
         let layer = &mut base.layer;
         let height = layer.height() + f64::from(self.bed) / UNITS_PER_METRE;

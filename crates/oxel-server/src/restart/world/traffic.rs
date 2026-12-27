@@ -17,7 +17,7 @@ pub fn measure() -> Result<()> {
     Ok(())
 }
 
-fn command(name: &str, i: usize, k: usize) -> Input {
+pub(super) fn command(name: &str, i: usize, k: usize) -> Input {
     let drive = name == "drive";
     // A server-only run has no wardrobe. Budget a changing, poorly
     // compressible picture of every moving guest at the maximum rate.
@@ -135,13 +135,13 @@ fn traffic(n: usize, mut profile: Option<&mut Timing>) -> Result<()> {
                 m.controls += begin.elapsed();
                 m.steps(&mut game);
                 let scan = Instant::now();
-                game.land.scan(&game.domain)?;
+                game.land.scan(&mut game.domain)?;
                 m.bands += scan.elapsed();
                 let save = Instant::now();
-                game.checkpoint(false)?;
+                game.checkpoint(false, None)?;
                 m.save += save.elapsed();
             } else {
-                game.advance(3)?;
+                game.advance(3, None)?;
             }
             let compare = Instant::now();
             for (i, _, call) in requests {

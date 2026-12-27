@@ -366,13 +366,14 @@ impl Roster {
         world: &Domain,
         saves: &mut Saves,
         tick: u64,
-        cadence: Cadence,
+        moving: bool,
         stop: bool,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let now = millis(tick);
         let changed = std::mem::take(&mut self.dirty);
         let force = stop || changed;
         let mut props = force;
+        let mut captured = force;
         for (id, e) in self.entries.iter_mut().enumerate() {
             let asleep = match &e.actor {
                 Actor::Rig(v) => v.park.asleep(),
@@ -382,14 +383,12 @@ impl Roster {
             };
             let settled = asleep && !e.asleep;
             e.asleep = asleep;
-            if !(force || settled || !asleep && cadence.due(tick)) {
+            if !(force || settled || !asleep && moving) {
                 continue;
             }
-            if force || settled {
-                saves.flush_soon();
-            }
+            captured = true;
             match &mut e.actor {
-                Actor::Rig(v) => cadence.capture(saves, tick, id, v, force || settled),
+                Actor::Rig(v) => Cadence::stage(saves, tick, id, v),
                 Actor::Feet(p) => {
                     let p = p.clone();
                     saves.row(now, (PERSON, id), size_of_val(&*p), move || {
@@ -419,9 +418,8 @@ impl Roster {
                 size_of_val(list.tags.as_slice()),
                 move || Ok(state::encode(*b"LIST", 1, &list)?),
             );
-            saves.flush_soon();
         }
-        Ok(())
+        Ok(captured)
     }
 
     pub fn read(

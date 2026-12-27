@@ -54,6 +54,7 @@ struct Game {
     land: Pictures,
     tick: u64,
     cadence: Cadence,
+    last_save: u64,
     guests: Roster,
     map: Map,
     dug: [u32; SEATS],
@@ -73,6 +74,8 @@ impl Game {
             (0, Cadence::new(period)?, [0; SEATS])
         } else {
             domain.restore_with_body_rows(&read(&db, head, SOIL, 0)?)?;
+            // Pictures already contains every saved sample at this root.
+            domain.drain_edits(|_, _, _| {});
             guests.read(&mut domain, &db, head)?;
             state::decode(*b"MAPS", 4, &read(&db, head, CLOCK, 0)?)?
         };
@@ -81,6 +84,7 @@ impl Game {
             land,
             tick,
             cadence,
+            last_save: tick,
             guests,
             map: scene.map,
             dug,
@@ -106,35 +110,54 @@ impl Game {
 
     // A film may have stopped on any tick, including one or two ticks
     // before a scheduled save. Keep that exact boundary in live play.
-    fn advance(&mut self, count: u32) -> Result<()> {
+    fn advance(&mut self, count: u32, deadline: Option<Instant>) -> Result<()> {
         for i in 0..count {
             self.step();
             if i + 1 < count && self.tick.is_multiple_of(u64::from(HZ)) {
-                self.save(false)?;
+                self.land.scan(&mut self.domain)?;
+                self.checkpoint(false, deadline)?;
             }
         }
-        self.save(false)
+        self.land.scan(&mut self.domain)?;
+        self.checkpoint(false, deadline)
     }
 
     fn save(&mut self, stop: bool) -> Result<()> {
-        self.land.scan(&self.domain)?;
-        self.checkpoint(stop)
+        self.land.scan(&mut self.domain)?;
+        self.checkpoint(stop, None)
     }
 
-    fn checkpoint(&mut self, stop: bool) -> Result<()> {
+    fn save_due(&self) -> bool {
+        let second = u64::from(HZ);
+        self.tick / second > self.last_save / second
+    }
+
+    fn checkpoint(&mut self, stop: bool, deadline: Option<Instant>) -> Result<()> {
         let now = millis(self.tick);
-        self.guests
-            .save(&self.domain, &mut self.saves, self.tick, self.cadence, stop)?;
-        if stop || self.tick.is_multiple_of(u64::from(HZ)) || self.saves.urgent() {
+        // Yield to physics for the entire late turn, including a save
+        // boundary in its middle. Never queue copies behind a busy writer.
+        let late = deadline.is_some_and(|end| crate::measure::clock() >= end);
+        let periodic = self.save_due() && !late && self.saves.writer_ready();
+        let moving = periodic && self.cadence.crossed(self.last_save, self.tick);
+        let captured = self
+            .guests
+            .save(&self.domain, &mut self.saves, self.tick, moving, stop)?;
+        if captured || periodic {
+            if periodic {
+                self.last_save = self.tick;
+            }
             let clock = (self.tick, self.cadence, self.dug);
-            let data = self.domain.checkpoint_with_body_rows()?;
+            let frozen = self.domain.freeze_with_body_rows()?;
             self.saves
-                .row(now, (SOIL, 0), data.len(), move || Ok(data.clone()));
+                .row(now, (SOIL, 0), size_of_val(&frozen), move || Ok(frozen()?));
             self.saves
                 .row(now, (CLOCK, 0), size_of_val(&clock), move || {
                     Ok(state::encode(*b"MAPS", 4, &clock)?)
                 });
             self.land.save(&mut self.saves, now);
+            // The session has already scheduled this complete world.
+            // Do not gate it again on the writer's generic timer.
+            self.saves.flush_soon();
         }
         self.lag = self.saves.tick(now);
         Ok(())
@@ -311,6 +334,13 @@ fn play(game: &mut Game, listener: &mut Listener, local: bool) -> Result<()> {
     let mut barrier = None;
     let mut finishing = false;
     loop {
+        // A server that overruns every turn still gets a new budget at
+        // the start of the next. Sample the last completed state before
+        // applying any input, with the matching bands already staged.
+        let end = deadline + Duration::from_millis(50);
+        if mode == Some(0) && game.save_due() {
+            game.checkpoint(false, Some(end))?;
+        }
         for seat in &mut seats {
             if seat
                 .gone
@@ -423,7 +453,10 @@ fn play(game: &mut Game, listener: &mut Listener, local: bool) -> Result<()> {
                 game.guests.brake(i as u8);
             }
         }
-        game.advance(if first { 0 } else { steps(film) })?;
+        game.advance(
+            if first { 0 } else { steps(film) },
+            (film == 0).then_some(end),
+        )?;
         first = false;
         for (i, seat) in seats.iter_mut().enumerate() {
             if let Some(call) = seat.reply.take() {
@@ -775,6 +808,113 @@ mod network_tests {
     use std::thread;
 
     #[test]
+    fn busy_writer_skips_mover_and_ground_boundaries() -> Result<()> {
+        use std::sync::mpsc;
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("stalled");
+        let mut game = Game::open(&file, 1, Scene::GROUNDS)?;
+        game.apply(0, traffic::command("drive", 0, 0))?;
+        game.save(true)?;
+        game.saves.finish()?;
+        let mut game = Game::open(&file, 1, Scene::GROUNDS)?;
+        // Keep the writer inside an encoder for three mover deadlines.
+        let (enter, started) = mpsc::channel();
+        let (release, wait) = mpsc::channel();
+        game.saves.row(0, (CLOCK, 99), 1, move || {
+            enter.send(())?;
+            wait.recv_timeout(Duration::from_secs(15))?;
+            Ok(vec![1])
+        });
+        game.saves.flush_soon();
+        game.saves.tick(0);
+        started.recv_timeout(Duration::from_secs(5))?;
+        for second in 1..=3 {
+            game.tick = second * u64::from(HZ);
+            game.checkpoint(false, None)?;
+            assert_eq!(game.last_save, 0);
+            assert_eq!(game.lag, second as u32 * 1000);
+        }
+        release.send(())?;
+        let (_, written) = game.saves.finish()?;
+        assert_eq!((written.commits, written.movers), (1, 0));
+        Ok(())
+    }
+
+    #[test]
+    fn late_turn_keeps_every_step_and_defers_both_rows() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("overrun");
+        let mut game = Game::open(&file, 1, Scene::GROUNDS)?;
+        game.apply(0, traffic::command("drive", 0, 0))?;
+        game.tick = 58;
+        game.save(true)?;
+        game.saves.finish()?;
+        let mut game = Game::open(&file, 1, Scene::GROUNDS)?;
+        let past = crate::measure::clock();
+        game.advance(3, Some(past))?;
+        assert_eq!((game.tick, game.last_save), (61, 58));
+        assert_eq!(game.saves.tick(millis(62)), 0);
+        game.advance(3, Some(past))?;
+        assert_eq!((game.tick, game.last_save), (64, 58));
+        game.advance(3, None)?;
+        assert_eq!((game.tick, game.last_save), (67, 67));
+        let expected = game.view(0, None)?;
+        let (_, written) = game.saves.finish()?;
+        assert_eq!(written.commits, 1);
+        assert!(written.movers > 0);
+        let restored = Game::open(&file, 1, Scene::GROUNDS)?;
+        assert_eq!(restored.tick, 67);
+        assert_eq!(restored.view(0, None)?.cells, expected.cells);
+        assert_eq!(restored.view(0, None)?.guests, expected.guests);
+        restored.saves.finish()?;
+        Ok(())
+    }
+
+    #[test]
+    fn delayed_leave_cannot_suppress_the_next_ground_publication() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("retry");
+        let mut game = Game::open(&file, 5, Scene::GROUNDS)?;
+        game.saves.await_publication()?;
+        // A leave from 297 only reaches the writer at the 300 boundary.
+        game.saves.row(millis(297), (CLOCK, 99), 1, || Ok(vec![1]));
+        game.saves.flush_soon();
+        game.saves.tick(millis(300));
+        let leave = game.saves.await_publication()?;
+        game.tick = 303;
+        game.checkpoint(false, None)?;
+        assert_eq!(game.saves.await_publication()?.version, leave.version + 1);
+        game.saves.finish()?;
+        let restored = Game::open(&file, 5, Scene::GROUNDS)?;
+        assert_eq!(restored.tick, 303);
+        restored.saves.finish()?;
+        Ok(())
+    }
+
+    #[test]
+    fn catches_up_on_a_new_budget_after_several_expired_turns() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("overloaded");
+        let game = Game::open(&file, 5, Scene::GROUNDS)?;
+        game.saves.finish()?;
+        let mut game = Game::open(&file, 5, Scene::GROUNDS)?;
+        let past = crate::measure::clock();
+        for tick in [60, 63, 117, 120] {
+            game.tick = tick;
+            game.checkpoint(false, Some(past))?;
+            assert_eq!(game.last_save, 0);
+        }
+        assert!(game.save_due());
+        game.checkpoint(
+            false,
+            Some(crate::measure::clock() + Duration::from_secs(5)),
+        )?;
+        assert_eq!(game.last_save, 120);
+        assert_eq!(game.saves.finish()?.1.commits, 1);
+        Ok(())
+    }
+
+    #[test]
     fn live_batch_crosses_a_film_save_boundary() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let file = dir.path().join("clocks");
@@ -783,7 +923,7 @@ mod network_tests {
         game.save(true)?;
         game.saves.finish()?;
         let mut game = Game::open(&file, 5, Scene::GROUNDS)?;
-        game.advance(3)?;
+        game.advance(3, None)?;
         assert_eq!(game.tick, 301);
         game.saves.finish()?;
         let restored = Game::open(&file, 5, Scene::GROUNDS)?;

@@ -28,11 +28,23 @@ impl Cadence {
         tick.is_multiple_of(u64::from(HZ) * u64::from(self.seconds.get()))
     }
 
+    pub fn crossed(self, last: u64, tick: u64) -> bool {
+        let period = u64::from(HZ) * u64::from(self.seconds.get());
+        tick / period > last / period
+    }
+
     pub fn capture(self, saves: &mut Saves, tick: u64, id: usize, rig: &mut Rig, stop: bool) {
         let force = rig.save_now() || stop;
         if !force && (rig.park.asleep() || !self.due(tick)) {
             return;
         }
+        Self::stage(saves, tick, id, rig);
+        if force {
+            saves.flush_soon();
+        }
+    }
+
+    pub fn stage(saves: &mut Saves, tick: u64, id: usize, rig: &Rig) {
         let ms = millis(tick);
         let rig = rig.clone();
         let size = size_of_val(&rig)
@@ -42,9 +54,6 @@ impl Cadence {
                 .map(|c| c.coat.stats().coated * size_of::<[u32; 64]>())
                 .sum::<usize>();
         saves.row(ms, (RIG, id), size, move || rig.encode());
-        if force {
-            saves.flush_soon();
-        }
     }
 }
 
