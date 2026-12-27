@@ -443,6 +443,9 @@ fn merge_grain(dst: &mut Grain, dst_scatter: f64, src: &Grain, src_scatter: f64)
 }
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct Debris {
+    #[cfg(test)]
+    #[serde(skip)]
+    sweeps: usize,
     pub budget: SoilBudget,
     pub roost: roost::RoostParams,
     pub soil: oxel_soil::SoilParams,
@@ -1047,14 +1050,29 @@ impl Debris {
         crate::workers::each(&mut laid, 16, |_, p| p.lie(map, dt));
         laid.retain(|p| p.left > 0.);
         let gusts = std::mem::take(&mut self.gusts);
+        let flying = !(self.flakes.is_empty()
+            && self.drops.is_empty()
+            && self.falls.is_empty()
+            && self.film.is_empty()
+            && self.clouds.is_empty());
+        let before = self.stood;
+        self.stood = centre.is_none().then_some((self.focus, truck.orientation));
+        if !flying && self.haze.coast(dt, self.flow) {
+            self.others.remember();
+            self.finish(tails, laid);
+            return;
+        }
+        #[cfg(test)]
+        {
+            self.sweeps += 1;
+        }
         let (mut shell, sweep) = (
-            Shell::new(truck, chart, dt).stood(self.stood),
+            Shell::new(truck, chart, dt).stood(before),
             Sweep::among(truck, self.others.around(chart, dt)),
         );
         if centre.is_some() {
             shell.omit();
         }
-        self.stood = centre.is_none().then_some((self.focus, truck.orientation));
         let mut reactions = Reactions::default();
         let sky = haze::Weather {
             flow: self.flow,
@@ -1066,12 +1084,7 @@ impl Debris {
         };
         self.haze
             .step(map, dt, &sky, &mut reactions, &mut self.particles);
-        if !(self.flakes.is_empty()
-            && self.drops.is_empty()
-            && self.falls.is_empty()
-            && self.film.is_empty()
-            && self.clouds.is_empty())
-        {
+        if flying {
             let air = match centre {
                 Some(at) => {
                     let (bed, water) = map.bed_and_water(at);
@@ -1123,13 +1136,16 @@ impl Debris {
             self.sums = sums;
             self.clouds.retain(|g| !g.grains.is_empty());
         }
+        reactions.apply(truck, trace);
+        self.others.book(&sweep.others, reactions);
+        self.finish(tails, laid);
+    }
+    fn finish(&mut self, tails: Vec<Tail>, mut laid: Vec<Laid>) {
         let keep = self.budget.laid;
         if laid.len() > keep {
             laid.select_nth_unstable_by(keep, |a, b| b.left.total_cmp(&a.left));
             laid.truncate(keep);
         }
-        reactions.apply(truck, trace);
-        self.others.book(&sweep.others, reactions);
         self.particles.extend(
             tails
                 .iter()

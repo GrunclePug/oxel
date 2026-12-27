@@ -213,6 +213,13 @@ impl Others {
         };
         self.here = self.known.iter().filter_map(there).collect();
     }
+    /// Keep both ends of the next sweep even when nothing flies this tick.
+    pub fn remember(&mut self) {
+        for (slot, body) in &self.here {
+            self.stood.insert(*slot, (body.at, body.turn));
+        }
+        self.blows.clear();
+    }
     /// Those of them that something can meet in a tick, in metres from `origin`.
     pub fn around(&mut self, origin: Location, dt: f64) -> Around {
         let mut all = vec![];
@@ -515,7 +522,7 @@ mod tests {
         let dt = 1. / 60.;
         let but = Slot::fixed(1);
         live.look(&solids, &bodies, but, (Time(1), dt));
-        live.around(Location::ZERO, dt);
+        live.remember();
         let saved = postcard::to_allocvec(&live).unwrap();
         let mut back: Others = postcard::from_bytes(&saved).unwrap();
         bodies.set(

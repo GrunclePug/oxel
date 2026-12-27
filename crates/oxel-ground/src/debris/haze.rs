@@ -826,6 +826,25 @@ impl Haze {
         };
         self.add(puff, birth);
     }
+    fn intervals(dt: f64) -> (u32, f64) {
+        let steps = (dt / FORMS_S - 1e-6).ceil().max(1.) as u32;
+        (steps, dt / f64::from(steps))
+    }
+    fn drift(&mut self, dt: f64, flow: Flow) {
+        self.clock += dt;
+        self.come = add(self.come, scale(flow.wind().mean(1.), dt));
+    }
+    /// With no puff to follow, keep the same clock and wind for the next one.
+    pub(super) fn coast(&mut self, dt: f64, flow: Flow) -> bool {
+        if self.all().next().is_some() {
+            return false;
+        }
+        let (steps, h) = Self::intervals(dt);
+        for _ in 0..steps {
+            self.drift(h, flow);
+        }
+        true
+    }
     pub(super) fn step(
         &mut self,
         map: &mut Atlas,
@@ -837,8 +856,7 @@ impl Haze {
         // Pass and merge the existing trail each time another generation
         // forms. Otherwise the first puffs of a long tick join the last
         // before they have had their turn to settle or disperse.
-        let steps = (dt / FORMS_S - 1e-6).ceil().max(1.) as u32;
-        let h = dt / f64::from(steps);
+        let (steps, h) = Self::intervals(dt);
         for i in 0..steps {
             let elapsed = f64::from(i) * h;
             let remaining = f64::from(steps - i - 1) * h;
@@ -854,8 +872,7 @@ impl Haze {
         sky: &Weather<'_>,
         reactions: &mut Reactions,
     ) {
-        self.clock += dt;
-        self.come = add(self.come, scale(sky.flow.wind().mean(1.), dt));
+        self.drift(dt, sky.flow);
         let mut vapour = 0.;
         let mut sink = Sink {
             vapour: &mut vapour,

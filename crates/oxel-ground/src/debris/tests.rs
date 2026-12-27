@@ -49,6 +49,53 @@ fn mud(position: [f64; 3], velocity: [f64; 3]) -> Grain {
 }
 
 #[test]
+fn still_air_skips_sweeps_until_a_puff_forms() {
+    let (mut w, at) = field();
+    w.bed.debris = Debris::default();
+    w.bed.debris.flow.set(crate::wind::Wind {
+        speed: 7.,
+        ..Default::default()
+    });
+    w.bed.debris.laid.push(Laid::new(Particle {
+        position: at,
+        ..Particle::default()
+    }));
+    let mut reference = Haze::default();
+    for dt in [DT, DT / 2., 4.1 * DT] {
+        let chart = w.bed.origin;
+        let sky = haze::Weather {
+            flow: w.bed.debris.flow,
+            chart,
+            truck: &w.truck,
+            gusts: &[],
+            shell: &Shell::new(&w.truck, chart, dt),
+            sweep: &Sweep::new(&w.truck),
+        };
+        reference.step(
+            &mut w.bed.map,
+            dt,
+            &sky,
+            &mut Reactions::default(),
+            &mut vec![],
+        );
+        tick_at(&mut w, dt);
+        assert_eq!(w.bed.debris.sweeps, 0);
+        assert_eq!(w.bed.debris.particles.len(), 1);
+        assert_eq!(
+            postcard::to_allocvec(&reference).unwrap(),
+            postcard::to_allocvec(&w.bed.debris.haze).unwrap()
+        );
+    }
+    w.bed
+        .debris
+        .haze
+        .add(puff(at, 0.25, 1e-5, [0., 0., 1e-5, 0.], 1), 0.);
+    tick(&mut w);
+    assert_eq!(w.bed.debris.sweeps, 1);
+    assert_eq!(w.bed.debris.aloft.puffs, 1);
+}
+
+#[test]
 fn restart_in_flight_keeps_the_picture_and_the_next_throws() {
     let (mut live, at) = field();
     let (mut back, _) = field();
