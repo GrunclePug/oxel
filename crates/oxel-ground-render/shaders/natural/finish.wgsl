@@ -34,6 +34,25 @@ fn nat_exposed(uv:vec2f, clouds:f32)->vec3f {
         frame.picture.finish_folds_in_bright_clouds));
 }
 fn nat_bright(rgb:vec3f)->f32 { return sqrt(dot(rgb,vec3f(0.2126,0.7152,0.0722))); }
+// Recover local texture contrast on the display grid, outside the feedback
+// loop. Leave silhouettes and sharp highlights alone to avoid bright rims.
+fn nat_restore_contrast(uv:vec2f, color:vec3f)->vec3f {
+    let d=1./vec2f(textureDimensions(behind));
+    let mid=nat_bright(color);
+    let x=vec2f(d.x,0.);
+    let y=vec2f(0.,d.y);
+    let a=nat_bright(max(vec3f(0.),behind_at(uv-x)));
+    let b=nat_bright(max(vec3f(0.),behind_at(uv+x)));
+    let c=nat_bright(max(vec3f(0.),behind_at(uv-y)));
+    let e=nat_bright(max(vec3f(0.),behind_at(uv+y)));
+    let centre=nat_bright(max(vec3f(0.),behind_at(uv)));
+    let low=min(centre,min(min(a,b),min(c,e)));
+    let high=max(centre,max(max(a,b),max(c,e)));
+    let detail=1.-smoothstep(0.25,0.7,(high-low)/max(high,1.e-5));
+    let change=(centre-0.25*(a+b+c+e))/max(centre,1.e-5);
+    let gain=clamp(change*1.2,-0.18,0.18)*detail;
+    return color*(1.+gain*saturate((1.-mid)*3.));
+}
 // Soften only the edges multisampling cannot see: water, glass and dust.
 fn nat_antialias(uv:vec2f, c:vec3f, clouds:f32)->vec3f {
     let d=frame.viewport.zw;
@@ -91,6 +110,7 @@ fn style_finish(uv:vec2f)->vec3f {
     let clouds=dodge_clouds(uv);
     var color=nat_exposed(uv,clouds);
     if inspect_material() { return color; }
+    if temporal { color=nat_restore_contrast(uv,color); }
     if !temporal && frame.settings.y>0.5 { color=nat_antialias(uv,color,clouds); }
     let range=distance(p,frame.eye.xyz);
     if depth>0. && frame.settings.y>1.5 && range<75. {
