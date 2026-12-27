@@ -359,7 +359,7 @@ impl Bubble {
         holds: &mut [Hold],
     ) {
         let dt = out.over.dt();
-        let mut visits: Vec<Slot> = Vec::new();
+        let mut visits = Vec::new();
         for (slot, guest) in guests.iter_mut() {
             let far = CLOSE.max(guest.size + ENDS);
             let state = out
@@ -367,9 +367,14 @@ impl Bubble {
                 .last(slot)
                 .map(|b| &b[0])
                 .filter(|b| self.is_near(b.at, far));
-            let state = (state, grips.contains_key(&slot));
-            if guest.enter(name, &mut self.world, self.origin, state, dt) {
-                visits.push(slot);
+            // A wide guest may also reach a bubble without what it holds.
+            let grips_here = grips
+                .get(&slot)
+                .and_then(|held| entries.get(held.grip.body))
+                .is_some_and(|e| e.bubble == name);
+            if guest.enter(name, &mut self.world, self.origin, (state, grips_here), dt) {
+                let handle = guest.stand(name).expect("it entered this bubble");
+                visits.push((slot, handle, grips_here));
             }
         }
         for (holder, held) in grips.iter_mut() {
@@ -413,7 +418,7 @@ impl Bubble {
         if entries.have_rods() {
             let own = (self.members.iter()).filter_map(|m| Some(entries.get(*m)?.handle));
             let own = own.filter(|h| !self.world.bodies[*h].is_sleeping());
-            let come = visits.iter().filter_map(|v| guests.get(*v)?.stand(name));
+            let come = visits.iter().map(|&(_, handle, _)| handle);
             let all: Vec<_> = own.chain(come).collect();
             all.into_iter()
                 .for_each(|body| self.warn(entries, body, dt));
@@ -570,6 +575,18 @@ impl Bubble {
                 body.add_torque(engine::Vector::new(a, b, c), false);
             }
             self.world.step_with_events(&press::Holds(holds), &());
+            // A stand-in can push its owner only through a grip or contact.
+            // Even free flight rounds its pose, which looks like a tiny blow.
+            // Remember a hit even if they part before the tick ends.
+            for (_, handle, touched) in &mut visits {
+                if !*touched {
+                    *touched = self.world.bodies[*handle].colliders().iter().any(|c| {
+                        self.world
+                            .contact_pairs_with(*c)
+                            .any(|p| p.has_any_active_contact())
+                    });
+                }
+            }
             for act in &mut acts {
                 let entry = entries
                     .get_mut(act.slot)
@@ -632,7 +649,10 @@ impl Bubble {
                 }
             }
         }
-        for slot in visits {
+        for (slot, _, touched) in visits {
+            if !touched {
+                continue;
+            }
             guests
                 .get_mut(slot)
                 .expect("no guest leaves during a step")

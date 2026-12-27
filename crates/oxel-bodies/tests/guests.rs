@@ -64,6 +64,25 @@ fn seen(world: &Domain, slot: Slot) -> Body {
         .last(slot)
         .expect("it is there")[0]
 }
+
+#[test]
+fn a_guest_that_met_nothing_gets_no_push() {
+    let mut world = road();
+    let _bodies = Bodies::join(&mut world);
+    let at = world.pose().position.translated([5., 1., 3.]);
+    let slot = block(&mut world, [0.3; 3], 80., at, None);
+    // Close enough to share a bubble, far enough never to touch.
+    block(&mut world, [0.3; 3], 90., at.translated([0., 0., 1.]), None);
+    let mut body = seen(&world, slot);
+    body.twist[0] = 0.123;
+    let ports = world.ports();
+    world.graph_mut().edit(&ports.bodies).set(slot, vec![body]);
+    for dt in [1. / 60., 1. / 15., 1. / 240.] {
+        world.step(dt, Controls::default());
+        assert_eq!(seen(&world, slot).twist, body.twist);
+    }
+}
+
 /// How deep a corner of the pickup's shell is in a block, m.
 fn depth(world: &Domain, block: Slot, half: Vec3) -> f64 {
     let (pose, at) = (world.pose(), seen(world, block).at);
