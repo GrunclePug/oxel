@@ -52,7 +52,7 @@ impl Ring {
     }
 }
 
-#[derive(Clone, Copy, Default, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Default, Debug, PartialEq)]
 pub(super) struct Sector {
     kg: [f64; 4],
     moisture_mass: f64,
@@ -68,7 +68,7 @@ pub(super) struct Sector {
     ice: Attachment,
 }
 
-#[derive(Clone, Copy, Default, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Default, Debug, PartialEq)]
 struct Attachment {
     row: f64,
     col: f64,

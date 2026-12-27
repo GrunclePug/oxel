@@ -1,0 +1,106 @@
+//! Resume a rig between steps. The moulds are immutable functions of the
+//! tyres. Loaded treads, including their sector sums, are solver state.
+use crate::{
+    Vehicle, fleet,
+    rigid::{Mould, Parking},
+};
+use oxel_systems::state::{self, invalid};
+use serde::{Deserialize, Deserializer};
+use std::{io, sync::LazyLock};
+
+const VERSION: u16 = 1;
+
+static NAMES: LazyLock<[&str; 5]> = LazyLock::new(|| fleet::all().map(|b| b.name));
+
+pub(crate) fn build_name<'de, D: Deserializer<'de>>(d: D) -> Result<&'static str, D::Error> {
+    let name = <&str>::deserialize(d)?;
+    NAMES
+        .iter()
+        .copied()
+        .find(|&n| n == name)
+        .ok_or_else(|| serde::de::Error::custom("unknown vehicle build"))
+}
+
+fn check(v: &Vehicle) -> io::Result<()> {
+    let n = v.build.mounts.len();
+    if !NAMES.contains(&v.build.name)
+        || v.build.axles.len() > n
+        || v.wheels.len() != n
+        || v.treads.len() != n
+        || v.leans.len() != v.build.body.points.len()
+        || !v.is_sound()
+        || v.first.checked_add(n).is_none()
+        || v.power.gears != v.build.gears
+        || v.power.gears.ratios.is_empty()
+        || !(-1..=v.power.gears.ratios.len() as i32).contains(&v.power.drive.gear)
+    {
+        return Err(invalid("incompatible vehicle state"));
+    }
+    v.build.check().map_err(invalid)?;
+    for (i, mount) in v.build.mounts.iter().enumerate() {
+        if v.wheels[i].mount != *mount
+            || v.treads[i].as_ref().is_some_and(|t| {
+                (t.around, t.across, t.cells.len()) != (448, 32, 448 * 32)
+                    || (t.radius, t.width) != (mount.tyre.radius, mount.tyre.width)
+            })
+        {
+            return Err(invalid("wheel or tread does not fit build"));
+        }
+    }
+    Ok(())
+}
+
+pub fn encode(v: &Vehicle, parked: &Parking) -> io::Result<Vec<u8>> {
+    check(v)?;
+    if v.moulds.len() != v.wheels.len()
+        || v.moulds
+            .iter()
+            .zip(&v.wheels)
+            .any(|(m, w)| m.tyre() != &w.mount.tyre)
+    {
+        return Err(invalid("wrong tyre mould"));
+    }
+    state::encode(*b"RIGS", VERSION, &(v, parked))
+}
+
+pub fn decode(bytes: &[u8]) -> io::Result<(Vehicle, Parking)> {
+    let (mut v, parked): (Vehicle, Parking) = state::decode(*b"RIGS", VERSION, bytes)?;
+    check(&v)?;
+    v.moulds = v.build.mounts.iter().map(|m| Mould::of(&m.tyre)).collect();
+    Ok((v, parked))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_static_name_is_rejected_before_saving() {
+        let mut build = fleet::pickup();
+        std::sync::Arc::make_mut(&mut build).name = "Farm pickup";
+        assert!(encode(&Vehicle::new(build), &Parking::default()).is_err());
+    }
+
+    #[test]
+    fn fleet_and_loaded_tread() -> io::Result<()> {
+        let park = Parking::default();
+        for build in fleet::all() {
+            let mut v = Vehicle::new(build);
+            v.velocity[0] = -0.;
+            v.treads[0] = Some(Box::new(v.tread(0).clone()));
+            let tread = v.treads[0].as_mut().unwrap();
+            tread.cells[100].mineral_kg[2] = 0.03125;
+            tread.revision = 9;
+            tread.sector_revision[0] = 9;
+            v.wheels[0].cargo.mineral_kg[2] = 0.03125;
+            let bytes = encode(&v, &park)?;
+            let (w, parked) = decode(&bytes)?;
+            assert_eq!(w.moulds, v.moulds);
+            assert_eq!(encode(&w, &parked)?, bytes);
+            v.wheels.pop();
+            let wrong = state::encode(*b"RIGS", VERSION, &(&v, &park))?;
+            assert!(decode(&wrong).is_err());
+        }
+        Ok(())
+    }
+}

@@ -8,7 +8,7 @@ use super::step::Guide;
 use super::*;
 
 /// What one motion of the wheel follows.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 pub enum Drive {
     /// Held at this speed, whatever it takes.
     Held(f64),
@@ -17,7 +17,7 @@ pub enum Drive {
 }
 
 /// The settings of a carriage, and what its load cells read in the last tick.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct Carriage {
     /// Dead weight on the axle, the wheel included, N.
     pub load: f64,

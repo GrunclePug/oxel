@@ -11,7 +11,7 @@ const ACROSS: usize = 32;
 const N: usize = AROUND * ACROSS;
 const RELIEF: &[u8; 2 * N] = include_bytes!("../../data/tyre/relief_um.bin");
 
-#[derive(Clone, Copy, Default, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Default, Debug, PartialEq)]
 pub struct TreadCell {
     /// Measured lug height above the carcass on the reference wheel.
     pub relief_m: f32,
@@ -38,7 +38,7 @@ pub struct TreadCell {
 /// Row-major ring. Bin j * across + i has centre angle (j + 0.5) TAU /
 /// around, and width coordinate ((i + 0.5) / across - 0.5) width. The
 /// negative-X wheels already include the asset's X and Z reflection.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub struct Tread {
     pub around: usize,
     pub across: usize,

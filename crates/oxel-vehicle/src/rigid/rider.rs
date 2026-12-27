@@ -11,7 +11,7 @@ use super::*;
 use crate::build::Rider;
 
 /// What a rider feels of the machine and the ground, and keeps in mind.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct Feels {
     /// How far the hand lets the throttle open, 0 to 1.
     pub eased: f64,

@@ -4,7 +4,7 @@
 //! same for one occupied bin and a completely filled casing.
 use super::*;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, Default, PartialEq)]
 pub(in crate::rigid) struct Distribution {
     pub first: Vec3,
     pub inertia: [Vec3; 3],

@@ -8,7 +8,7 @@ use oxel_burn::piston::Make;
 use oxel_systems::Air;
 use std::sync::Arc;
 
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 pub struct Power {
     pub make: Arc<Make>,
     pub gears: Arc<Gears>,

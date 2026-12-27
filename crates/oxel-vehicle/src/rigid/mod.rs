@@ -69,7 +69,7 @@ pub fn spring_energy(travel: f64) -> f64 {
 /// Longest step in s of the solver.
 pub const MAX_STEP: f64 = 1. / 240.;
 
-#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TyreKind {
     Highway,
     AllTerrain,
@@ -79,7 +79,7 @@ pub enum TyreKind {
     Chains,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct Controls {
     pub throttle: f64,
     pub steer: f64,
@@ -111,7 +111,7 @@ impl Default for Controls {
 /// gravel, sand, dirt, mud order and water-equivalent snow mass. Taking
 /// from the bed returns the source material's velocity and thermal state.
 /// Returning from a wheel carries the actual release velocity in m/s.
-#[derive(Default, Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Default, Clone, Copy, Debug, PartialEq)]
 pub struct Cargo {
     pub wheel: usize,
     pub point: Vec3,
@@ -147,7 +147,7 @@ pub struct Cargo {
 
 /// Finite contact at the last mechanical impulse in the truck's local world
 /// frame. A zero load marks an unused slot. A rebase translates the point.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 pub struct PatchPlane {
     /// Compressed surface witness in metres before any pressure centre shift.
     pub point: Vec3,
@@ -165,7 +165,7 @@ pub struct PatchPlane {
     pub load: f64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct Wheel {
     /// How it hangs on the body, as the build has it.
     pub mount: Mount,
@@ -275,7 +275,7 @@ impl Wheel {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub struct Vehicle {
     pub build: Arc<Build>,
     /// What the ground knows its first wheel by. The others count on from there. Two
@@ -290,6 +290,7 @@ pub struct Vehicle {
     /// Shared clean meshes are borrowed until a real deposit arrives.
     pub treads: Vec<Option<Box<Tread>>>,
     /// The shapes of its tyres, one for each wheel, from the build.
+    #[serde(skip)]
     pub moulds: Vec<Arc<Mould>>,
     /// Its wheels wear coats, see [`Self::wears`].
     pub coated: bool,

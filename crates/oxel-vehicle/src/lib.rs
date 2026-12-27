@@ -5,6 +5,7 @@
 pub mod build;
 pub mod fleet;
 pub mod rigid;
+pub mod state;
 pub mod tuning;
 pub use build::Build;
 pub use rigid::{

@@ -4,7 +4,7 @@ use crate::build::MOST_WHEELS;
 use oxel_burn::piston::Made;
 
 /// Signed speeds in m/s in the strongest contact's frame. Zero in the air.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 pub struct PatchSpeed {
     /// Forward speed at the hub.
     pub hub: f64,
