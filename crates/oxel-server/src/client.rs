@@ -1,15 +1,24 @@
 //! The driver runs a second pickup. Its short-term motion between snapshots
 //! supplies the prediction. Only presentation is reconciled in this proof.
 use crate::host::{Wire, controls, position};
-use crate::strip::{Strip, bed};
-use anyhow::{Result, ensure};
+use crate::strip::{self, COUNT, Strip, bed};
+use anyhow::{Context, Result, ensure};
+use oxel_chunks::WorldStore;
 use oxel_ground::Domain;
-use oxel_net::{Drive, Request, Snapshot};
+use oxel_net::{Drive, Publication, Snapshot, loopback::Datagram};
 use std::collections::VecDeque;
+use std::path::Path;
 
-#[derive(Default)]
+pub enum Coverage {
+    Current,
+    MissingParent,
+}
+
 pub struct Viewer {
     pub strip: Strip,
+    pub disk: WorldStore,
+    pending: Option<Publication>,
+    batch: Vec<Datagram>,
     pub state: Option<Snapshot>,
     pub echoes: Vec<u32>,
     pub arrivals: u32,
@@ -17,31 +26,76 @@ pub struct Viewer {
 }
 
 impl Viewer {
-    pub fn receive(&mut self, wire: &mut Wire, now: u32) -> Result<()> {
+    pub fn new(path: &Path) -> Result<Self> {
+        let disk = strip::open(path)?;
+        let strip = Strip::load(&disk, disk.head()?)?;
+        Ok(Self {
+            disk,
+            strip,
+            pending: None,
+            batch: Vec::with_capacity(COUNT),
+            state: None,
+            echoes: Vec::with_capacity(120),
+            arrivals: 0,
+            first_rut: None,
+        })
+    }
+
+    pub fn receive(&mut self, wire: &mut Wire, now: u32) -> Result<Coverage> {
         while let Some(packet) = wire.down.receive(now) {
             let bytes = packet.bytes();
-            if let Some(s) = Snapshot::parse(bytes) {
-                if self.state.is_none_or(|old| s.time_us > old.time_us) {
-                    self.state = Some(s);
-                    self.arrivals += 1;
-                    if s.applied > 0 {
-                        // In the script the sequence is send time in ms plus one.
-                        self.echoes.push(now - (s.applied - 1));
-                    }
+            let s = Snapshot::parse(bytes).context("invalid snapshot")?;
+            if self.state.is_none_or(|old| s.time_us > old.time_us) {
+                self.state = Some(s);
+                self.arrivals += 1;
+                if s.applied > 0 {
+                    // In the script the sequence is send time in ms plus one.
+                    self.echoes.push(now - (s.applied - 1));
                 }
+            }
+        }
+        while let Some(packet) = wire.places.receive(now) {
+            let Some(header) = self.pending else {
+                let h = Publication::parse(packet.bytes()).context("missing commit")?;
+                ensure!((1..=COUNT as u32).contains(&h.slices), "oversized batch");
+                self.pending = Some(h);
+                continue;
+            };
+            self.batch.push(packet);
+            if self.batch.len() < header.slices as usize {
                 continue;
             }
-            let slot = self.strip.install(bytes)?;
+            let parent = self.disk.head()?;
+            self.pending = None;
+            if header.version <= parent.version {
+                self.batch.clear();
+                continue;
+            }
+            if header.parent != parent.root || header.version != parent.version + 1 {
+                self.batch.clear();
+                return Ok(Coverage::MissingParent);
+            }
+            let next = self.strip.apply(
+                parent.version,
+                header.version,
+                self.batch.iter().map(Datagram::bytes),
+            )?;
+            let batch = next
+                .prepare(&self.strip, &self.disk, parent)?
+                .context("empty height batch")?;
+            let head = batch.result();
+            ensure!(
+                head.root == header.root && head.version == header.version,
+                "different height root"
+            );
+            self.disk.publish(batch)?;
+            self.strip = next;
+            self.batch.clear();
             if self.first_rut.is_none() && self.strip.ruts().iter().all(|&d| d >= 10) {
                 self.first_rut = Some(now);
             }
-            let have = Request::Have {
-                handle: slot as u32,
-                version: self.strip.cubes[slot].version,
-            };
-            wire.up.send(now, have.encode(&mut [0; 13]))?;
         }
-        Ok(())
+        Ok(Coverage::Current)
     }
 
     pub fn estimate(&self, now: u32) -> Option<[f64; 3]> {

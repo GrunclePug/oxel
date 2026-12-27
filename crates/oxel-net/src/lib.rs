@@ -38,11 +38,6 @@ pub trait Identity {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Request {
     Drive(Drive),
-    /// Last version installed, including zero for a missing baseline.
-    Have {
-        handle: u32,
-        version: u64,
-    },
     Leave,
 }
 
@@ -68,20 +63,14 @@ pub enum Update<'a, Address> {
 pub mod loopback;
 
 impl Request {
-    /// Little endian. The largest request is an acknowledgement.
-    pub fn encode(self, buf: &mut [u8; 13]) -> &[u8] {
+    /// Little endian.
+    pub fn encode(self, buf: &mut [u8; 8]) -> &[u8] {
         match self {
             Self::Drive(d) => {
                 buf[0] = 1;
                 buf[1..5].copy_from_slice(&d.seq.to_le_bytes());
                 buf[5..8].copy_from_slice(&[d.throttle, d.steer as u8, d.brake.into()]);
                 &buf[..8]
-            }
-            Self::Have { handle, version } => {
-                buf[0] = 2;
-                buf[1..5].copy_from_slice(&handle.to_le_bytes());
-                buf[5..].copy_from_slice(&version.to_le_bytes());
-                buf
             }
             Self::Leave => {
                 buf[0] = 3;
@@ -98,10 +87,6 @@ impl Request {
                 steer: *steer as i8,
                 brake: *brake == 1,
             }),
-            [2, a, b, c, d, rest @ ..] => Self::Have {
-                handle: u32::from_le_bytes([*a, *b, *c, *d]),
-                version: u64::from_le_bytes(rest.try_into().ok()?),
-            },
             [3] => Self::Leave,
             _ => return None,
         })
@@ -177,18 +162,11 @@ mod tests {
             brake: true,
         });
         assert_eq!(
-            drive.encode(&mut [0; 13]),
+            drive.encode(&mut [0; 8]),
             &[1, 120, 86, 52, 18, 255, 254, 1]
         );
-        for request in [
-            drive,
-            Request::Have {
-                handle: 6,
-                version: u64::MAX,
-            },
-            Request::Leave,
-        ] {
-            let mut buf = [0; 13];
+        for request in [drive, Request::Leave] {
+            let mut buf = [0; 8];
             let bytes = request.encode(&mut buf);
             assert_eq!(Request::parse(bytes), Some(request));
             for n in 0..bytes.len() {
@@ -265,4 +243,25 @@ pub struct Publication {
 pub struct Proposal<'a, Diff> {
     pub action: u64,
     pub edits: &'a [(u32, u16, Diff)],
+}
+
+impl Publication {
+    pub fn encode(self) -> [u8; 76] {
+        let mut bytes = [0; 76];
+        bytes[..8].copy_from_slice(&self.version.to_le_bytes());
+        bytes[8..40].copy_from_slice(&self.parent);
+        bytes[40..72].copy_from_slice(&self.root);
+        bytes[72..].copy_from_slice(&self.slices.to_le_bytes());
+        bytes
+    }
+
+    pub fn parse(bytes: &[u8]) -> Option<Self> {
+        let bytes: &[u8; 76] = bytes.try_into().ok()?;
+        Some(Self {
+            version: u64::from_le_bytes(bytes[..8].try_into().ok()?),
+            parent: bytes[8..40].try_into().ok()?,
+            root: bytes[40..72].try_into().ok()?,
+            slices: u32::from_le_bytes(bytes[72..].try_into().ok()?),
+        })
+    }
 }

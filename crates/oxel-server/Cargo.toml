@@ -10,7 +10,7 @@ repository.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-oxel-chunks.workspace = true
+oxel-chunks = { workspace = true, features = ["disk"] }
 oxel-ground.workspace = true
 oxel-net.workspace = true
 tempfile.workspace = true

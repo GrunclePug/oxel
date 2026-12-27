@@ -91,6 +91,32 @@ impl Link {
         Ok(())
     }
 
+    /// A separate ordered stream in the rig. Charge a full round trip for
+    /// a retry. The scripted isolated loss never drops two attempts in a row.
+    pub fn ordered(&mut self, now_ms: u32, bytes: &[u8]) -> io::Result<()> {
+        if self.conditions.lose_every.is_some_and(|n| n.get() == 1) {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+        let earliest = self.pending.back().map_or(0, |packet| packet.due);
+        let lost = self.traffic.lost;
+        self.send(now_ms, bytes)?;
+        if self.traffic.lost != lost {
+            let again = self
+                .conditions
+                .one_way_ms
+                .checked_mul(2)
+                .and_then(|delay| now_ms.checked_add(delay))
+                .ok_or(ErrorKind::InvalidInput)?;
+            self.send(again, bytes)?;
+        }
+        let packet = self
+            .pending
+            .back_mut()
+            .expect("a delivered packet or its retry");
+        packet.due = packet.due.max(earliest);
+        Ok(())
+    }
+
     pub fn receive(&mut self, now_ms: u32) -> Option<Datagram> {
         if self.pending.front()?.due > now_ms {
             return None;
@@ -102,6 +128,25 @@ impl Link {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_retry_holds_later_slices_in_order() -> io::Result<()> {
+        let mut link = Link::new(Conditions {
+            one_way_ms: 50,
+            lose_every: std::num::NonZeroU32::new(3),
+        })?;
+        for data in *b"abcd" {
+            link.ordered(0, &[data])?;
+        }
+        assert_eq!(link.receive(50).unwrap().bytes(), b"a");
+        assert_eq!(link.receive(50).unwrap().bytes(), b"b");
+        assert!(link.receive(149).is_none());
+        assert_eq!(link.receive(150).unwrap().bytes(), b"c");
+        assert_eq!(link.receive(150).unwrap().bytes(), b"d");
+        assert_eq!(link.traffic().lost, 1);
+        assert_eq!(link.traffic().bytes, 5);
+        Ok(())
+    }
 
     #[test]
     fn the_kernel_is_drained_before_another_simulated_send() -> io::Result<()> {

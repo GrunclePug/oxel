@@ -10,5 +10,6 @@ fn two_players_find_the_same_ruts_after_restart() {
         "{report}\n{}",
         String::from_utf8_lossy(&run.stderr)
     );
+    println!("{report}");
     assert_eq!(report.matches("byte-identical").count(), 3, "{report}");
 }

@@ -1,15 +1,18 @@
 //! Two seats in one patch. Only the first can drive. The proof preassigns
 //! the strip's address handles on both sides, and starts fresh links on join.
-use crate::strip::{COUNT, Strip, bed};
+use crate::join::publication;
+use crate::strip::{self, Strip};
 use anyhow::Result;
+use oxel_chunks::WorldStore;
 use oxel_ground::{Controls, Domain, Location, TruckPose, TyreKind};
 use oxel_net::loopback::{Conditions, Link};
 use oxel_net::{Drive, Mover, Request, Snapshot};
-use std::cmp::Reverse;
+use std::path::Path;
 
 pub struct Wire {
     pub up: Link,
     pub down: Link,
+    pub places: Link,
 }
 
 impl Wire {
@@ -17,53 +20,8 @@ impl Wire {
         Ok(Self {
             up: Link::new(conditions)?,
             down: Link::new(conditions)?,
+            places: Link::new(conditions)?,
         })
-    }
-}
-
-#[derive(Default)]
-struct Peer {
-    installed: [u64; COUNT],
-    sent: [(u64, u32); COUNT],
-    left: bool,
-}
-
-impl Peer {
-    fn send(&mut self, link: &mut Link, strip: &Strip, now: u32, row: i128) -> Result<()> {
-        let mut order = std::array::from_fn::<_, COUNT, _>(|s| s);
-        order.sort_unstable_by_key(|&s| {
-            (
-                row.abs_diff((s / 2) as i128 - 1),
-                Reverse(strip.cubes[s].version),
-                s,
-            )
-        });
-        let mut budget = 8;
-        for s in order {
-            let cube = &strip.cubes[s];
-            if self.installed[s] >= cube.version {
-                continue;
-            }
-            let (version, time) = self.sent[s];
-            if version == cube.version && now - time < 200 {
-                continue;
-            }
-            link.send(now, &cube.bytes)?;
-            self.sent[s] = (cube.version, now);
-            budget -= 1;
-            if budget == 0 {
-                break;
-            }
-        }
-        Ok(())
-    }
-
-    fn caught_up(&self, strip: &Strip) -> bool {
-        strip
-            .cubes
-            .iter()
-            .zip(self.installed)
-            .all(|(cube, v)| cube.version == v)
     }
 }
 
@@ -94,40 +52,34 @@ fn mover(p: &TruckPose) -> Mover {
 pub struct Host {
     pub world: Domain,
     pub strip: Strip,
-    peers: [Peer; 2],
+    left: [bool; 2],
+    pub disk: WorldStore,
     drive: Drive,
     received: u32,
 }
 
 impl Host {
-    pub fn new() -> Self {
-        Self {
-            world: Domain::on_test_bed(bed()),
-            strip: Strip::default(),
-            peers: Default::default(),
+    pub fn new(path: &Path) -> Result<Self> {
+        let disk = strip::open(path)?;
+        let strip = Strip::load(&disk, disk.head()?)?;
+        Ok(Self {
+            world: Domain::new_with_pickup(strip.clone()),
+            strip,
+            left: [false; 2],
+            disk,
             drive: Drive {
                 brake: true,
                 ..Drive::default()
             },
             received: 0,
-        }
-    }
-
-    pub fn restored(strip: Strip) -> Result<Self> {
-        Ok(Self {
-            world: strip.restored_ground()?,
-            strip,
-            peers: Default::default(),
-            drive: Drive::default(),
-            received: 0,
         })
     }
 
-    pub fn receive(&mut self, wires: &mut [Wire; 2], now: u32) -> Result<()> {
+    pub fn receive(&mut self, wires: &mut [Wire; 2], now: u32) {
         for (id, wire) in wires.iter_mut().enumerate() {
-            let peer = &mut self.peers[id];
+            let left = &mut self.left[id];
             while let Some(packet) = wire.up.receive(now) {
-                if peer.left {
+                if *left {
                     continue;
                 }
                 match Request::parse(packet.bytes()) {
@@ -135,42 +87,27 @@ impl Host {
                         self.drive = d;
                         self.received = now;
                     }
-                    Some(Request::Have { handle, version }) => {
-                        let s = handle as usize;
-                        if s < COUNT && version == peer.sent[s].0 {
-                            peer.installed[s] = version;
-                        }
-                    }
-                    Some(Request::Leave) => peer.left = true,
+                    Some(Request::Leave) => *left = true,
                     _ => {}
                 }
             }
         }
-        Ok(())
     }
 
-    pub fn step(&mut self, wires: &mut [Wire; 2], now: u32, dt: f64) -> Result<()> {
-        self.receive(wires, now)?;
+    pub fn step(&mut self, wires: &mut [Wire; 2], now: u32, dt: f64) {
+        self.receive(wires, now);
         let mut drive = self.drive;
-        if self.peers[0].left || now - self.received >= 250 {
+        if self.left[0] || now - self.received >= 250 {
             drive.throttle = 0;
             drive.brake = true;
         }
         self.world.step(dt, controls(drive));
-        Ok(())
     }
 
-    pub fn publish(&mut self, wires: &mut [Wire; 2], now: u32, driving: bool) -> Result<()> {
-        if driving && now.is_multiple_of(100) {
-            self.strip.sample(&self.world, now)?;
-        }
+    pub fn publish(&mut self, wires: &mut [Wire; 2], now: u32) -> Result<()> {
         let pose = self.world.pose();
         for (id, wire) in wires.iter_mut().enumerate() {
-            let peer = &mut self.peers[id];
-            if peer.left {
-                continue;
-            }
-            if driving {
+            if !self.left[id] {
                 let state = Snapshot {
                     time_us: u64::from(now) * 1000,
                     applied: if id == 0 { self.drive.seq } else { 0 },
@@ -178,21 +115,38 @@ impl Host {
                 };
                 wire.down.send(now, &state.encode())?;
             }
-            let row = if id == 0 {
-                pose.position.cell[1].div_euclid(16)
-            } else {
-                2
-            };
-            peer.send(&mut wire.down, &self.strip, now, row)?;
+        }
+        if now.is_multiple_of(100) {
+            let base = self.disk.head()?;
+            let next = Strip::sample(&self.world)?;
+            if let Some(batch) = next.prepare(&self.strip, &self.disk, base)? {
+                let head = self.disk.publish(batch)?;
+                let mut changes = next.changes(&self.strip, base.version, head.version, now)?;
+                let header = publication(head, changes.len()).encode();
+                for (id, wire) in wires.iter_mut().enumerate() {
+                    if self.left[id] {
+                        continue;
+                    }
+                    let row = if id == 0 {
+                        pose.position.cell[1].div_euclid(16)
+                    } else {
+                        2
+                    };
+                    changes.sort_unstable_by_key(|(slot, _)| {
+                        (row.abs_diff((*slot / 2) as i128 - 1), *slot)
+                    });
+                    wire.places.ordered(now, &header)?;
+                    for (_, bytes) in &changes {
+                        wire.places.ordered(now, bytes)?;
+                    }
+                }
+                self.strip = next;
+            }
         }
         Ok(())
     }
 
-    pub fn caught_up(&self) -> bool {
-        self.peers.iter().all(|p| p.caught_up(&self.strip))
-    }
-
     pub fn empty(&self) -> bool {
-        self.peers.iter().all(|p| p.left)
+        self.left == [true; 2]
     }
 }

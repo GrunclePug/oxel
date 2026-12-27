@@ -1,15 +1,16 @@
 //! A repeatable headless drive on real loopback sockets. The rig advances
 //! the sockets every 5 ms of simulated time, independently of physics.
 mod client;
+mod dig;
 mod host;
+mod join;
 mod strip;
 
 use anyhow::{Context, Result, ensure};
-use client::{Driver, Viewer};
+use client::{Coverage, Driver, Viewer};
 use host::{Host, Wire, position};
 use oxel_net::loopback::Conditions;
 use oxel_net::{Drive, Request};
-use std::fs::File;
 use std::num::NonZeroU32;
 use std::path::Path;
 use std::process::Command;
@@ -37,53 +38,46 @@ struct Session {
 }
 
 impl Session {
-    fn new(host: Host, rtt: u32) -> Result<Self> {
+    fn new(root: &Path, rtt: u32) -> Result<Self> {
         let conditions = Conditions {
             one_way_ms: rtt / 2,
             lose_every: NonZeroU32::new(19),
         };
         Ok(Self {
-            host,
-            viewers: Default::default(),
+            host: Host::new(&root.join("host"))?,
+            viewers: [
+                Viewer::new(&root.join("driver"))?,
+                Viewer::new(&root.join("observer"))?,
+            ],
             wires: [Wire::new(conditions)?, Wire::new(conditions)?],
         })
     }
 
     fn receive_updates(&mut self, now: u32) -> Result<()> {
         for (v, wire) in self.viewers.iter_mut().zip(&mut self.wires) {
-            v.receive(wire, now)?;
+            if let Coverage::MissingParent = v.receive(wire, now)? {
+                join::fetch(&self.host.disk, &v.disk, 4)?;
+                v.strip = Strip::load(&v.disk, v.disk.head()?)?;
+            }
         }
         Ok(())
     }
 
-    /// Stop the clock, finish outstanding records, then disconnect both peers.
-    fn leave(mut self, start: u32, save: Option<&Path>) -> Result<Strip> {
-        for now in (start..=start + 2000).step_by(5) {
-            self.host.receive(&mut self.wires, now)?;
+    /// The harness stops physics before draining the two ordered streams.
+    fn leave(mut self) -> Result<Strip> {
+        let target = self.host.disk.head()?;
+        for now in (END..=END + 2000).step_by(5) {
+            self.host.receive(&mut self.wires, now);
             self.receive_updates(now)?;
             if now.is_multiple_of(50) {
-                if self.host.caught_up() {
-                    for wire in &mut self.wires {
-                        wire.up.send(now, Request::Leave.encode(&mut [0; 13]))?;
+                for (viewer, wire) in self.viewers.iter().zip(&mut self.wires) {
+                    if viewer.disk.head()? == target {
+                        ensure!(viewer.strip == self.host.strip, "different client heights");
+                        wire.up.send(now, Request::Leave.encode(&mut [0; 8]))?;
                     }
-                } else {
-                    self.host.publish(&mut self.wires, now, false)?;
                 }
             }
             if self.host.empty() {
-                for v in &self.viewers {
-                    ensure!(
-                        v.strip.records().map(|c| &c.bytes).eq(self
-                            .host
-                            .strip
-                            .records()
-                            .map(|c| &c.bytes)),
-                        "peer missed a record"
-                    );
-                }
-                if let Some(path) = save {
-                    self.host.strip.save(path)?;
-                }
                 let [_, observer] = self.viewers;
                 return Ok(observer.strip);
             }
@@ -108,7 +102,7 @@ fn p95<T: Copy + PartialOrd>(values: &mut [T]) -> T {
 }
 
 fn drive(path: &Path, rtt: u32) -> Result<Strip> {
-    let mut session = Session::new(Host::new(), rtt)?;
+    let mut session = Session::new(path, rtt)?;
     let mut driver = Driver::new();
     let mut errors = [Vec::with_capacity(360), Vec::with_capacity(360)];
     let mut corrections = Vec::with_capacity(120);
@@ -121,9 +115,9 @@ fn drive(path: &Path, rtt: u32) -> Result<Strip> {
         if tick && now > 0 {
             let dt = f64::from(now - prev) / 1000.;
             driver.step(now, dt, script(prev));
-            session.host.step(&mut session.wires, prev, dt)?;
+            session.host.step(&mut session.wires, prev, dt);
             if now.is_multiple_of(50) {
-                session.host.publish(&mut session.wires, now, true)?;
+                session.host.publish(&mut session.wires, now)?;
                 if first_rut.is_none() && session.host.strip.ruts().iter().all(|&d| d >= 10) {
                     first_rut = Some(now);
                 }
@@ -133,7 +127,7 @@ fn drive(path: &Path, rtt: u32) -> Result<Strip> {
         if tick {
             if now < END {
                 let input = Request::Drive(script(now));
-                session.wires[0].up.send(now, input.encode(&mut [0; 13]))?;
+                session.wires[0].up.send(now, input.encode(&mut [0; 8]))?;
             }
             prev = now;
             let truth = position(&session.host.world.pose());
@@ -169,32 +163,51 @@ fn drive(path: &Path, rtt: u32) -> Result<Strip> {
     let local = p95(own);
     let distant = p95(remote);
     println!(
-        "RTT {rtt} ms | forward {z:.2} m | first pair of ruts seen after {lag} ms | applied input age p95 {} ms | error p95 driver {local:.2} cm, observer {distant:.2} cm | driver correction p95 {correction:.2} cm",
+        "RTT {rtt} ms | forward {z:.2} m | first pair of ruts seen after {lag} ms | input age at receipt p95 {} ms | error p95 driver {local:.2} cm, observer {distant:.2} cm | driver correction p95 {correction:.2} cm",
         p95(&mut driver.echoes)
     );
     for (name, wire) in ["driver", "observer"].into_iter().zip(&session.wires) {
         let (up, down) = (wire.up.traffic(), wire.down.traffic());
+        let places = wire.places.traffic();
         println!(
             "  {name} over {END} ms: {} B up, {} B down, {}/{} datagrams dropped",
             up.bytes,
-            down.bytes,
-            up.lost + down.lost,
-            up.packets + down.packets
+            down.bytes + places.bytes,
+            up.lost + down.lost + places.lost,
+            up.packets + down.packets + places.packets
         );
     }
     ensure!(
         local < 10. && correction < 10.,
         "driver drift or correction over budget"
     );
-    session.leave(END, Some(path))
+    session.leave()
 }
 
-fn rejoin(path: &Path, rtt: u32) -> Result<()> {
-    let strip = Strip::read(File::open(path)?)?;
-    let host = Host::restored(strip)?;
-    let observer = Session::new(host, rtt)?.leave(0, None)?;
-    // The parent compares the returning observer's bytes with its first visit.
-    observer.write(std::io::stdout().lock())
+fn rejoin(path: &Path) -> Result<()> {
+    ensure!(path.join("host").is_file(), "missing saved world");
+    let server = Host::new(&path.join("host"))?;
+    let head = server.disk.head()?;
+    ensure!(head.version > 0, "empty world");
+    ensure!(
+        Strip::sample(&server.world)? == server.strip,
+        "changed physical heights on reload"
+    );
+    for name in ["driver", "observer"] {
+        let viewer = Viewer::new(&path.join(name))?;
+        let transfer = join::fetch(&server.disk, &viewer.disk, 1)?;
+        ensure!(
+            transfer.rounds == 0 && transfer.bands == 0,
+            "unnecessary terrain download"
+        );
+        let received = viewer.strip;
+        ensure!(received == server.strip, "changed heights on rejoin");
+        if name == "observer" {
+            use std::io::Write;
+            std::io::stdout().lock().write_all(&received.bytes())?;
+        }
+    }
+    Ok(())
 }
 
 fn main() -> Result<()> {
@@ -202,24 +215,17 @@ fn main() -> Result<()> {
     if let Some(mode) = args.next() {
         ensure!(mode == "--rejoin", "run with no arguments for the proof");
         let path = args.next().context("missing region")?;
-        let rtt = args
-            .next()
-            .context("missing delay")?
-            .to_string_lossy()
-            .parse()?;
-        ensure!(matches!(rtt, 30 | 80 | 150), "unknown delay");
-        return rejoin(Path::new(&path), rtt);
+        return rejoin(Path::new(&path));
     }
+    dig::proof()?;
     for rtt in [30, 80, 150] {
         let dir = tempfile::tempdir()?;
-        let path = dir.path().join("mud");
-        let original = drive(&path, rtt)?;
-        let mut expected = Vec::new();
-        original.write(&mut expected)?;
+        let path = dir.path();
+        let original = drive(path, rtt)?;
+        let expected = original.bytes();
         let child = Command::new(std::env::current_exe()?)
             .arg("--rejoin")
-            .arg(&path)
-            .arg(rtt.to_string())
+            .arg(path)
             .output()?;
         ensure!(
             child.status.success(),
@@ -228,9 +234,8 @@ fn main() -> Result<()> {
         );
         ensure!(child.stdout == expected, "changed records after restart");
         println!(
-            "  restarted: {} cubes, {} B framed, deepest ruts left/right {:?} mm, byte-identical",
-            original.records().count(),
-            expected.len(),
+            "  restarted: {} heights, deepest ruts left/right {:?} mm, byte-identical",
+            expected.len() / 2,
             original.ruts()
         );
     }
@@ -243,18 +248,19 @@ mod tests {
 
     #[test]
     fn a_control_arriving_at_40_ms_cannot_change_the_step_from_35_to_50() -> Result<()> {
-        let mut session = Session::new(Host::new(), 80)?;
+        let dir = tempfile::tempdir()?;
+        let mut session = Session::new(dir.path(), 80)?;
         let input = Request::Drive(script(0));
-        session.wires[0].up.send(0, input.encode(&mut [0; 13]))?;
+        session.wires[0].up.send(0, input.encode(&mut [0; 8]))?;
         for now in (0..50).step_by(5) {
             session.receive_updates(now)?;
         }
-        session.host.step(&mut session.wires, 35, 0.015)?;
-        session.host.publish(&mut session.wires, 50, true)?;
+        session.host.step(&mut session.wires, 35, 0.015);
+        session.host.publish(&mut session.wires, 50)?;
         session.receive_updates(90)?;
         assert_eq!(session.viewers[0].state.unwrap().applied, 0);
-        session.host.step(&mut session.wires, 50, 0.015)?;
-        session.host.publish(&mut session.wires, 65, true)?;
+        session.host.step(&mut session.wires, 50, 0.015);
+        session.host.publish(&mut session.wires, 65)?;
         session.receive_updates(105)?;
         assert_eq!(session.viewers[0].state.unwrap().applied, 1);
         Ok(())

@@ -1,10 +1,11 @@
-//! The proof watches two lanes of a flat mud track. Only surface heights are
-//! persisted. The region file is temporary until the chunks writer is ready.
+//! Two lanes on a flat test bed. Each live publication contains the changed
+//! rectangles. The persisted band contains the latest heights in millimetres.
 use anyhow::{Context, Result, ensure};
-use oxel_chunks::{Address, Brick, BrickId, Header, Record, Time};
+use oxel_chunks::{
+    Address, Band, Brick, BrickId, Commit, DIFF, Diff, Edit, Header, Merge, Prepared, Quantity,
+    Record, Slice, Time, WorldStore,
+};
 use oxel_ground::{CELL, Column, Domain, Geology, Location, Material, TestBed};
-use std::fs::File;
-use std::io::{Read, Write};
 use std::path::Path;
 
 const SIDE: usize = 16;
@@ -12,12 +13,18 @@ const CELLS: usize = SIDE * SIDE;
 pub const COUNT: usize = 24;
 const WORLD: u64 = 1;
 const GENERATOR: u32 = 1;
-// The quantity and codec are local to this fixture's generator.
-const HEIGHT: BrickId = BrickId {
-    quantity: 1,
-    index: 0,
+const HEIGHT: Quantity = Quantity {
+    id: 1,
+    merge: Merge::Replace,
 };
-const MM: u16 = 1;
+const BAND: Band = Band {
+    quantity: HEIGHT.id,
+    step: 1,
+};
+
+pub fn open(path: &Path) -> Result<WorldStore> {
+    Ok(WorldStore::open(path, WORLD, 71, GENERATOR, &[HEIGHT])?)
+}
 
 pub fn bed() -> TestBed {
     TestBed {
@@ -29,7 +36,7 @@ pub fn bed() -> TestBed {
 }
 
 fn address(slot: usize) -> Address {
-    Address::flat(0, [(slot % 2) as i128 - 1, (slot / 2) as i128 - 1, 0])
+    Address::flat(5, [(slot % 2) as i128 - 1, (slot / 2) as i128 - 1, 0])
 }
 
 fn slot_of([x, z]: [i128; 2]) -> Option<(usize, usize)> {
@@ -53,64 +60,25 @@ fn centre(slot: usize, cell: usize) -> Location {
     .translated([CELL * 0.5, 0., CELL * 0.5])
 }
 
-#[derive(Clone)]
-pub struct Cube {
-    pub version: u64,
-    pub bytes: Vec<u8>,
-    heights: [i16; CELLS],
-}
-
-impl Cube {
-    fn encode(&mut self, header: Header) -> Result<()> {
-        let mut bytes = [0; 2 * CELLS];
-        for (dst, h) in bytes.as_chunks_mut::<2>().0.iter_mut().zip(self.heights) {
-            dst.copy_from_slice(&h.to_le_bytes());
-        }
-        let brick = Brick {
-            id: HEIGHT,
-            codec: MM,
-            bytes: &bytes,
-        };
-        let bricks = if self.heights == [0; CELLS] {
-            &[][..]
-        } else {
-            std::slice::from_ref(&brick)
-        };
-        Record::encode(header, bricks, &mut self.bytes)
-            .map_err(|e| anyhow::anyhow!("encode: {e:?}"))?;
-        self.version = header.version;
-        Ok(())
-    }
-}
-
-#[derive(Clone)]
-pub struct Strip {
-    pub cubes: [Cube; COUNT],
-    latest: u64,
-}
+#[derive(Clone, PartialEq, Eq)]
+pub struct Strip([[i16; CELLS]; COUNT]);
 
 impl Default for Strip {
     fn default() -> Self {
-        Self {
-            cubes: std::array::from_fn(|_| Cube {
-                version: 0,
-                bytes: Vec::with_capacity(612),
-                heights: [0; CELLS],
-            }),
-            latest: 0,
-        }
+        Self([[0; CELLS]; COUNT])
     }
 }
 
+fn indices(s: Slice) -> impl Iterator<Item = usize> {
+    (s.start[1]..s.end[1])
+        .flat_map(move |z| (s.start[0]..s.end[0]).map(move |x| z as usize * SIDE + x as usize))
+}
+
 impl Strip {
-    pub fn sample(&mut self, world: &Domain, now_ms: u32) -> Result<()> {
-        let at = Time(0).after(f64::from(now_ms) * 0.001);
-        // The two columns are interleaved in memory. Issue versions in
-        // Address order (all rows on the left before those on the right).
-        for slot in (0..COUNT).step_by(2).chain((1..COUNT).step_by(2)) {
-            let cube = &mut self.cubes[slot];
-            let mut heights = [0; CELLS];
-            for (cell, h) in heights.iter_mut().enumerate() {
+    pub fn sample(world: &Domain) -> Result<Self> {
+        let mut next = Self::default();
+        for (slot, cube) in next.0.iter_mut().enumerate() {
+            for (cell, h) in cube.iter_mut().enumerate() {
                 let mm = (world.sample(centre(slot, cell)).height * 1000.).round();
                 ensure!(
                     (-32768.0..=32767.0).contains(&mm),
@@ -118,142 +86,183 @@ impl Strip {
                 );
                 *h = mm as i16;
             }
-            if cube.heights != heights {
-                cube.heights = heights;
-                self.latest = self
-                    .latest
-                    .checked_add(1)
-                    .context("world versions exhausted")?;
-                cube.encode(Header {
-                    world: WORLD,
-                    generator: GENERATOR,
-                    address: address(slot),
-                    version: self.latest,
-                    at,
-                })?;
-            }
         }
-        Ok(())
+        Ok(next)
     }
 
-    /// A complete replacement may leap over versions lost in transit.
-    pub fn install(&mut self, bytes: &[u8]) -> Result<usize> {
-        let record = Record::parse(bytes).map_err(|e| anyhow::anyhow!("record: {e:?}"))?;
-        let h = record.header();
-        ensure!(
-            h.world == WORLD && h.generator == GENERATOR && record.minor() == 0,
-            "foreign record"
-        );
-        let slot = (0..COUNT)
-            .find(|&s| address(s) == h.address)
-            .context("outside strip")?;
-        let cube = &mut self.cubes[slot];
-        if h.version <= cube.version {
-            return Ok(slot);
+    fn changed<'a>(&'a self, old: &'a Self) -> impl Iterator<Item = usize> + 'a {
+        (0..COUNT).filter(|&s| self.0[s] != old.0[s])
+    }
+
+    pub fn prepare(&self, old: &Self, disk: &WorldStore, base: Commit) -> Result<Option<Prepared>> {
+        let bands: Vec<_> = self
+            .changed(old)
+            .map(|s| {
+                let bytes: Vec<_> = self.0[s].iter().flat_map(|h| h.to_le_bytes()).collect();
+                (s, bytes)
+            })
+            .collect();
+        if bands.is_empty() {
+            return Ok(None);
         }
-        let mut heights = [0; CELLS];
-        let mut bricks = record.bricks();
-        if let Some(b) = bricks.next() {
+        let edits: Vec<_> = bands
+            .iter()
+            .map(|(s, bytes)| Edit {
+                address: address(*s),
+                band: BAND,
+                values: (self.0[*s] != [0; CELLS]).then_some(bytes.as_slice()),
+            })
+            .collect();
+        Ok(Some(disk.prepare(base, &edits, &[])?))
+    }
+
+    pub fn changes(
+        &self,
+        old: &Self,
+        before: u64,
+        after: u64,
+        now: u32,
+    ) -> Result<Vec<(usize, Vec<u8>)>> {
+        let mut records = Vec::new();
+        for s in self.changed(old) {
+            let mut slice = Slice {
+                start: [16, 16, 0],
+                end: [0, 0, 1],
+                step: [1; 3],
+            };
+            for n in 0..CELLS {
+                if self.0[s][n] != old.0[s][n] {
+                    for (i, x) in [n % SIDE, n / SIDE].into_iter().enumerate() {
+                        slice.start[i] = slice.start[i].min(x as u32);
+                        slice.end[i] = slice.end[i].max(x as u32 + 1);
+                    }
+                }
+            }
+            let values: Vec<_> = indices(slice)
+                .flat_map(|n| self.0[s][n].to_le_bytes())
+                .collect();
+            let mut payload = Vec::new();
+            Diff {
+                before,
+                merge: HEIGHT.merge,
+                slice,
+                values: &values,
+            }
+            .encode(&mut payload)?;
+            let header = Header {
+                world: WORLD,
+                generator: GENERATOR,
+                address: address(s),
+                version: after,
+                at: Time(0).after(f64::from(now) * 0.001),
+            };
+            let brick = Brick {
+                id: BrickId {
+                    quantity: HEIGHT.id,
+                    index: 0,
+                },
+                codec: DIFF,
+                bytes: &payload,
+            };
+            let mut bytes = Vec::new();
+            Record::encode(header, &[brick], &mut bytes)
+                .map_err(|e| anyhow::anyhow!("height: {e:?}"))?;
+            records.push((s, bytes));
+        }
+        Ok(records)
+    }
+
+    /// Stage all slices on a private copy. A gap or malformed rectangle
+    /// leaves the old view intact.
+    pub fn apply<'a>(
+        &self,
+        before: u64,
+        after: u64,
+        records: impl Iterator<Item = &'a [u8]>,
+    ) -> Result<Self> {
+        let mut next = self.clone();
+        let mut seen = [false; COUNT];
+        for bytes in records {
+            let record = Record::parse(bytes).map_err(|e| anyhow::anyhow!("height: {e:?}"))?;
+            let h = record.header();
             ensure!(
-                b.id == HEIGHT
-                    && b.codec == MM
-                    && b.bytes.len() == CELLS * 2
-                    && bricks.next().is_none(),
-                "invalid height brick"
+                h.world == WORLD
+                    && h.generator == GENERATOR
+                    && h.version == after
+                    && after > before
+                    && record.minor() == 0,
+                "wrong world or version"
             );
-            for (height, pair) in heights.iter_mut().zip(b.bytes.as_chunks::<2>().0.iter()) {
-                *height = i16::from_le_bytes([pair[0], pair[1]]);
+            let slot = (0..COUNT)
+                .find(|&s| address(s) == h.address)
+                .context("outside strip")?;
+            ensure!(!seen[slot], "duplicate cube");
+            seen[slot] = true;
+            let mut bricks = record.bricks();
+            let brick = bricks.next().context("missing height")?;
+            ensure!(
+                brick.id.index == 0 && bricks.next().is_none(),
+                "bad brick count"
+            );
+            let d = HEIGHT.check(brick)?;
+            let s = d.slice;
+            ensure!(
+                d.before == before
+                    && s.step == [1; 3]
+                    && s.end[0] <= 16
+                    && s.end[1] <= 16
+                    && s.end[2] == 1
+                    && d.values.len() == 2 * indices(s).count(),
+                "wrong base or bounds"
+            );
+            for (n, pair) in indices(s).zip(d.values.as_chunks::<2>().0) {
+                next.0[slot][n] = i16::from_le_bytes(*pair);
             }
         }
-        cube.heights = heights;
-        cube.bytes.clear();
-        cube.bytes.extend_from_slice(bytes);
-        cube.version = h.version;
-        self.latest = self.latest.max(h.version);
-        Ok(slot)
+        Ok(next)
     }
 
-    pub fn records(&self) -> impl Iterator<Item = &Cube> {
-        self.cubes.iter().filter(|c| c.version > 0)
+    pub fn load(disk: &WorldStore, at: Commit) -> Result<Self> {
+        let mut strip = Self::default();
+        for (slot, cube) in strip.0.iter_mut().enumerate() {
+            if let Some(bytes) = disk.read(at.root, address(slot), BAND)? {
+                ensure!(bytes.len() == 2 * CELLS, "bad height band");
+                for (h, pair) in cube.iter_mut().zip(bytes.as_chunks::<2>().0) {
+                    *h = i16::from_le_bytes(*pair);
+                }
+            }
+        }
+        Ok(strip)
     }
 
-    /// Require evidence away from the spawn, on both sides of the track.
+    pub fn bytes(&self) -> Vec<u8> {
+        self.0
+            .iter()
+            .flatten()
+            .flat_map(|h| h.to_le_bytes())
+            .collect()
+    }
+
     pub fn ruts(&self) -> [i16; 2] {
         let mut depths = [0; 2];
-        for (slot, cube) in self.cubes.iter().enumerate().skip(4) {
-            for &h in &cube.heights {
+        for (slot, cube) in self.0.iter().enumerate().skip(4) {
+            for &h in cube {
                 depths[slot % 2] = depths[slot % 2].max(h.saturating_neg());
             }
         }
         depths
     }
-
-    pub fn restored_ground(&self) -> Result<Domain> {
-        let world = Domain::new_empty(self.clone());
-        let mut observed = Self::default();
-        observed.sample(&world, 0)?;
-        ensure!(
-            observed.ruts().iter().all(|&h| h >= 10),
-            "loaded ground has no wheel tracks"
-        );
-        let worst = self
-            .cubes
-            .iter()
-            .zip(&observed.cubes)
-            .flat_map(|(a, b)| a.heights.iter().zip(b.heights))
-            .map(|(&a, b)| a.abs_diff(b))
-            .max()
-            .unwrap_or_default();
-        ensure!(worst == 0, "ground query changed by {worst} mm on reload");
-        Ok(world)
-    }
-
-    pub fn write(&self, mut out: impl Write) -> Result<()> {
-        out.write_all(&[self.records().count() as u8])?;
-        for c in self.records() {
-            out.write_all(&(c.bytes.len() as u16).to_le_bytes())?;
-            out.write_all(&c.bytes)?;
-        }
-        Ok(())
-    }
-
-    pub fn save(&self, path: &Path) -> Result<()> {
-        let mut file = File::create_new(path)?;
-        self.write(&mut file)?;
-        file.sync_all()?;
-        Ok(())
-    }
-
-    pub fn read(mut input: impl Read) -> Result<Self> {
-        let mut strip = Self::default();
-        let mut count = [0];
-        input.read_exact(&mut count)?;
-        ensure!(usize::from(count[0]) <= COUNT, "region too large");
-        let mut buf = [0; oxel_net::loopback::MAX];
-        let mut prev = None;
-        for _ in 0..count[0] {
-            let mut len = [0; 2];
-            input.read_exact(&mut len)?;
-            let payload = buf
-                .get_mut(..usize::from(u16::from_le_bytes(len)))
-                .context("oversized record")?;
-            input.read_exact(payload)?;
-            let slot = strip.install(payload)?;
-            ensure!(prev < Some(slot), "duplicate or unordered address");
-            prev = Some(slot);
-        }
-        ensure!(input.read(&mut [0])? == 0, "trailing region data");
-        Ok(strip)
-    }
 }
 
-/// Give the next server physical terrain to query again. Reconstructing pore
-/// water and displaced mass needs the ground archive, beyond this height proof.
 impl Geology for Strip {
+    fn temperature(&self) -> f64 {
+        bed().temperature()
+    }
+
     fn column(&self, cell: [i128; 2]) -> Column {
         let mut column = bed().column(cell);
         if let Some((slot, n)) = slot_of(cell) {
-            column.height += f64::from(self.cubes[slot].heights[n]) / 1000.;
+            column.height += f64::from(self.0[slot][n]) / 1000.;
         }
         column
     }
@@ -262,63 +271,67 @@ impl Geology for Strip {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn wait_for_both_neighbours_and_recover_a_skipped_commit() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut session = crate::Session::new(dir.path(), 30)?;
+        let first = session.host.disk.head()?;
+        let mut next = Strip::default();
+        next.0[4][0] = -20;
+        next.0[5][0] = 20;
+        let disk = &session.host.disk;
+        let changes = next.changes(&session.host.strip, first.version, first.version + 1, 0)?;
+        let head = disk.publish(next.prepare(&session.host.strip, disk, first)?.unwrap())?;
+        session.wires[0]
+            .places
+            .ordered(0, &crate::join::publication(head, 2).encode())?;
+        session.wires[0].places.ordered(0, &changes[0].1)?;
+        session.receive_updates(15)?;
+        assert_eq!(session.viewers[0].disk.head()?, first);
+        assert!(session.viewers[0].strip == Strip::default());
+        session.wires[0].places.ordered(20, &changes[1].1)?;
+        session.receive_updates(35)?;
+        assert_eq!(session.viewers[0].disk.head()?, head);
+        assert!(session.viewers[0].strip == next);
 
-    fn patch(slot: usize, version: u64, mm: i16) -> Vec<u8> {
-        let mut strip = Strip::default();
-        let cube = &mut strip.cubes[slot];
-        cube.heights[0] = mm;
-        cube.encode(Header {
-            world: WORLD,
-            generator: GENERATOR,
-            address: address(slot),
-            version,
-            at: Time(0),
-        })
-        .unwrap();
-        std::mem::take(&mut cube.bytes)
+        // The second player never received that transaction.
+        let mut final_strip = next.clone();
+        final_strip.0[4][1] = -30;
+        let disk = &session.host.disk;
+        let last = disk.publish(final_strip.prepare(&next, disk, head)?.unwrap())?;
+        let changes = final_strip.changes(&next, head.version, last.version, 50)?;
+        session.wires[1]
+            .places
+            .ordered(50, &crate::join::publication(last, 1).encode())?;
+        session.wires[1].places.ordered(50, &changes[0].1)?;
+        session.receive_updates(65)?;
+        assert_eq!(session.viewers[1].disk.head()?, last);
+        assert!(session.viewers[1].strip == final_strip);
+        Ok(())
     }
 
     #[test]
-    fn strip_addresses_round_trip_across_negative_boundaries() {
+    fn negative_cells_and_rectangles_round_trip() -> Result<()> {
         for s in 0..COUNT {
             for n in 0..CELLS {
                 assert_eq!(slot_of(centre(s, n).cell), Some((s, n)));
             }
         }
-        assert!(slot_of([i128::MAX, 0]).is_none());
-    }
-
-    #[test]
-    fn a_newer_cube_does_not_hide_a_delayed_neighbour_or_revive_a_reset() -> Result<()> {
-        let mut s = Strip::default();
-        s.install(&patch(5, 812, -70))?;
-        s.install(&patch(4, 799, -50))?;
-        assert_eq!(s.ruts(), [50, 70]);
-        s.install(&patch(5, 813, 0))?;
-        s.install(&patch(5, 812, -70))?;
-        assert_eq!(s.ruts(), [50, 0]);
-        let mut data = Vec::new();
-        s.write(&mut data)?;
-        let restored = Strip::read(data.as_slice())?;
-        assert_eq!(restored.latest, 813);
-        assert_eq!(restored.ruts(), [50, 0]);
-        assert_eq!(restored.cubes[5].bytes.len(), 88);
-        Ok(())
-    }
-
-    #[test]
-    fn refuse_damaged_or_partial_regions() -> Result<()> {
-        let mut s = Strip::default();
-        s.install(&patch(4, 1, -60))?;
-        let mut data = Vec::new();
-        s.write(&mut data)?;
-        assert_eq!(data.len(), 615);
-        for n in 0..data.len() {
-            assert!(Strip::read(&data[..n]).is_err());
-        }
-        data[120] ^= 1;
-        assert!(Strip::read(data.as_slice()).is_err());
-        assert!(Strip::read(&[1, 255, 255][..]).is_err());
+        let old = Strip::default();
+        let mut next = old.clone();
+        next.0[4][33] = -63;
+        next.0[5][17] = -65;
+        let changes = next.changes(&old, 8, 9, 100)?;
+        let packets = || changes.iter().map(|(_, b)| b.as_slice());
+        assert!(old.apply(8, 9, packets())? == next);
+        assert!(old.apply(7, 9, packets()).is_err());
+        let mut damaged = changes[1].1.clone();
+        damaged[30] ^= 1;
+        assert!(
+            old.apply(8, 9, [changes[0].1.as_slice(), &damaged].into_iter())
+                .is_err()
+        );
+        assert_eq!(old.ruts(), [0; 2]);
         Ok(())
     }
 }
