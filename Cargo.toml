@@ -83,7 +83,11 @@ png = { version = "0.18.1", features = ["zlib-rs"] }
 pollster = "0.4.0"
 rapier2d-f64 = { version = "0.36.1", features = ["enhanced-determinism"] }
 rapier3d-f64 = { version = "0.36.1", features = ["enhanced-determinism"] }
+quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
 rayon = "1.12.0"
+rcgen = { version = "0.14", default-features = false, features = ["ring"] }
+rustls = { version = "0.23", default-features = false, features = ["std", "ring"] }
+tokio = { version = "1", features = ["rt", "net", "time", "macros"] }
 redb = "5.0.1"
 ron = "0.12.3"
 rustfft = "6.4"

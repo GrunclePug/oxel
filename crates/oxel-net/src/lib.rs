@@ -61,6 +61,7 @@ pub enum Update<'a, Address> {
 }
 
 pub mod loopback;
+pub mod transport;
 
 impl Request {
     /// Little endian.
@@ -263,5 +264,23 @@ impl Publication {
             root: bytes[40..72].try_into().ok()?,
             slices: u32::from_le_bytes(bytes[72..].try_into().ok()?),
         })
+    }
+}
+
+/// Reliable notice when saving falls behind. Zero clears the warning.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SaveLag(pub u32);
+
+impl SaveLag {
+    pub fn encode(self) -> [u8; 5] {
+        let [a, b, c, d] = self.0.to_le_bytes();
+        [5, a, b, c, d]
+    }
+
+    pub fn parse(data: &[u8]) -> Option<Self> {
+        let &[5, a, b, c, d] = data else {
+            return None;
+        };
+        Some(Self(u32::from_le_bytes([a, b, c, d])))
     }
 }

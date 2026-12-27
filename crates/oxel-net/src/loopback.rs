@@ -1,10 +1,9 @@
-//! A one-way UDP link for repeatable tests. Delay is in simulation time.
-//! Only one packet is ever in the kernel at once. Attach the simulated
-//! delivery time to its actual received bytes, regardless of UDP ordering.
+//! Deterministic delay, isolated loss and reordering above local QUIC.
+//! The harness attaches time to received application frames.
+use crate::transport::{Delivery, Direction, LocalIssuer, Quinn, Transport};
 use std::collections::VecDeque;
 use std::io::{self, ErrorKind};
-use std::net::{Ipv4Addr, UdpSocket};
-use std::time::Duration;
+use std::rc::Rc;
 
 pub const MAX: usize = 1200;
 const QUEUE: usize = 64;
@@ -19,6 +18,7 @@ pub struct Conditions {
 pub struct Traffic {
     pub packets: u32,
     pub lost: u32,
+    pub reordered: u32,
     pub bytes: u64,
 }
 
@@ -35,8 +35,9 @@ impl Datagram {
 }
 
 pub struct Link {
-    sender: UdpSocket,
-    receiver: UdpSocket,
+    peer: Rc<dyn Transport>,
+    way: Direction,
+    reorder: bool,
     pending: VecDeque<Datagram>,
     conditions: Conditions,
     traffic: Traffic,
@@ -44,19 +45,24 @@ pub struct Link {
 
 impl Link {
     pub fn new(conditions: Conditions) -> io::Result<Self> {
-        let bind = || UdpSocket::bind((Ipv4Addr::LOCALHOST, 0));
-        let sender = bind()?;
-        let receiver = bind()?;
-        sender.connect(receiver.local_addr()?)?;
-        receiver.connect(sender.local_addr()?)?;
-        receiver.set_read_timeout(Some(Duration::from_secs(2)))?;
-        Ok(Self {
-            sender,
-            receiver,
+        let issuer = LocalIssuer(0);
+        let (_, peer) = Quinn::connect(&issuer, &issuer.ticket())?;
+        Ok(Self::over(Rc::new(peer), Direction::ToHost, conditions))
+    }
+
+    pub fn over(peer: Rc<dyn Transport>, way: Direction, conditions: Conditions) -> Self {
+        Self {
+            peer,
+            way,
+            reorder: false,
             pending: VecDeque::with_capacity(QUEUE),
             conditions,
             traffic: Traffic::default(),
-        })
+        }
+    }
+
+    pub fn reorder(&mut self) {
+        self.reorder = true;
     }
 
     pub fn traffic(&self) -> &Traffic {
@@ -64,20 +70,23 @@ impl Link {
     }
 
     pub fn send(&mut self, now_ms: u32, packet: &[u8]) -> io::Result<()> {
+        self.transmit(now_ms, packet, Delivery::Latest)
+    }
+
+    fn transmit(&mut self, now_ms: u32, packet: &[u8], delivery: Delivery) -> io::Result<()> {
         if packet.is_empty() || packet.len() > MAX || self.pending.len() == QUEUE {
             return Err(ErrorKind::InvalidInput.into());
         }
         let due = now_ms
             .checked_add(self.conditions.one_way_ms)
             .ok_or(ErrorKind::InvalidInput)?;
-        if self.sender.send(packet)? != packet.len() {
-            return Err(ErrorKind::WriteZero.into());
-        }
-        let mut data = [0; MAX];
-        let len = self.receiver.recv(&mut data)?;
-        if &data[..len] != packet {
+        let received = self.peer.transfer(self.way, delivery, packet)?;
+        if received != packet {
             return Err(ErrorKind::InvalidData.into());
         }
+        let len = received.len();
+        let mut data = [0; MAX];
+        data[..len].copy_from_slice(&received);
         self.traffic.bytes += len as u64;
         self.traffic.packets += 1;
         let lost = self
@@ -86,7 +95,16 @@ impl Link {
             .is_some_and(|n| self.traffic.packets.is_multiple_of(n.get()));
         self.traffic.lost += u32::from(lost);
         if !lost {
-            self.pending.push_back(Datagram { due, len, data });
+            let due = if delivery == Delivery::Ordered {
+                self.pending.back().map_or(due, |last| due.max(last.due))
+            } else if self.reorder && self.traffic.packets.is_multiple_of(11) {
+                due.checked_add(65).ok_or(ErrorKind::InvalidInput)?
+            } else {
+                due
+            };
+            let index = self.pending.partition_point(|item| item.due <= due);
+            self.traffic.reordered += u32::from(index < self.pending.len());
+            self.pending.insert(index, Datagram { due, len, data });
         }
         Ok(())
     }
@@ -97,9 +115,8 @@ impl Link {
         if self.conditions.lose_every.is_some_and(|n| n.get() == 1) {
             return Err(ErrorKind::InvalidInput.into());
         }
-        let earliest = self.pending.back().map_or(0, |packet| packet.due);
         let lost = self.traffic.lost;
-        self.send(now_ms, bytes)?;
+        self.transmit(now_ms, bytes, Delivery::Ordered)?;
         if self.traffic.lost != lost {
             let again = self
                 .conditions
@@ -107,13 +124,8 @@ impl Link {
                 .checked_mul(2)
                 .and_then(|delay| now_ms.checked_add(delay))
                 .ok_or(ErrorKind::InvalidInput)?;
-            self.send(again, bytes)?;
+            self.transmit(again, bytes, Delivery::Ordered)?;
         }
-        let packet = self
-            .pending
-            .back_mut()
-            .expect("a delivered packet or its retry");
-        packet.due = packet.due.max(earliest);
         Ok(())
     }
 
@@ -149,18 +161,22 @@ mod tests {
     }
 
     #[test]
-    fn the_kernel_is_drained_before_another_simulated_send() -> io::Result<()> {
+    fn delayed_frames_keep_their_own_bytes() -> io::Result<()> {
         let mut link = Link::new(Conditions {
             one_way_ms: 40,
             lose_every: None,
         })?;
-        link.send(0, b"old")?;
-        link.receiver.set_nonblocking(true)?;
-        assert_eq!(
-            link.receiver.peek(&mut [0; MAX]).unwrap_err().kind(),
-            ErrorKind::WouldBlock
-        );
-        assert_eq!(link.receive(40).unwrap().bytes(), b"old");
+        link.reorder();
+        for i in 1..=12 {
+            link.send(i, &[i as u8])?;
+        }
+        for i in 1..=10 {
+            assert_eq!(link.receive(50).unwrap().bytes(), &[i]);
+        }
+        assert_eq!(link.receive(52).unwrap().bytes(), &[12]);
+        assert!(link.receive(115).is_none());
+        assert_eq!(link.receive(116).unwrap().bytes(), &[11]);
+        assert_eq!(link.traffic().reordered, 1);
         Ok(())
     }
 }

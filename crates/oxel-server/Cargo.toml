@@ -1,6 +1,6 @@
 [package]
 name = "oxel-server"
-description = "Headless Oxel world and two-player loopback proof"
+description = "Headless Oxel world and multiplayer loopback proof"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,9 +10,12 @@ repository.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+glam.workspace = true
+oxel-boat.workspace = true
 oxel-chunks = { workspace = true, features = ["disk"] }
 oxel-ground.workspace = true
 oxel-net.workspace = true
+oxel-vehicle.workspace = true
 tempfile.workspace = true
 
 [lints]
