@@ -144,6 +144,10 @@ impl Murk {
         );
         Gathered { group, views }
     }
+    pub fn clear(&mut self) {
+        self.count = 0;
+        self.apart = false;
+    }
     pub fn is_empty(&self) -> bool {
         self.count == 0
     }

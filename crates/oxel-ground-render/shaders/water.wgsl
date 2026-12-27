@@ -31,9 +31,9 @@ fn water_gusts(p:vec3f)->f32 {
     }
     return exp(0.35*sum);
 }
-/// What the picture shows of a point that water mirrors, `smear` metres up and down of it.
-/// Only what is about as far away counts, and the sky.
-fn water_smeared(h:vec3f,point:vec3f,smear:f32,sky:vec3f,clip_xy:vec2f)->vec3f {
+/// What the picture shows of a point that water mirrors, `smear` metres up and down of it:
+/// clear solid radiance in `rgb` and the sky share in `a`.
+fn water_smeared(h:vec3f,point:vec3f,smear:f32,clip_xy:vec2f,fast:bool)->vec4f {
     // In a gap one sees the sky.
     let solid=behind_depth(h.xy)>0.;
     let row=vec3f(frame.view_proj[0].y,frame.view_proj[1].y,frame.view_proj[2].y);
@@ -41,11 +41,14 @@ fn water_smeared(h:vec3f,point:vec3f,smear:f32,sky:vec3f,clip_xy:vec2f)->vec3f {
     let far=smoothstep(20.,60.,h.z);
     if h.z>30. { tall=max(tall,3.*frame.viewport.w); }
     if tall<1.5*frame.viewport.w {
-        if solid { return water_radiance(h.xy,point); }
-        return sky;
+        if solid { return vec4f(water_radiance(h.xy,point),0.); }
+        return vec4f(0.,0.,0.,1.);
     }
     let dice=pixel_dice(clip_xy)-0.5;
     let side=far*1.5*frame.viewport.z;
+    let taps=select(5,3,fast);
+    let step_u=select(0.6,1.0,fast);
+    let base_u=select(-1.2,-1.0,fast);
     var sum=vec4f(0.);
     var open_w=0.;
     var prev_sky=false;
@@ -54,10 +57,10 @@ fn water_smeared(h:vec3f,point:vec3f,smear:f32,sky:vec3f,clip_xy:vec2f)->vec3f {
     var cross_b=0.;
     var sky_above=true;
     var crossings=0;
-    for(var k=0;k<5;k++) {
-        let u=-1.2+0.6*f32(k)+0.25*dice;
+    for(var k=0;k<taps;k++) {
+        let u=base_u+step_u*f32(k)+0.25*dice;
         let w=exp(-0.5*u*u);
-        let sx=select(-side,side,(k&1)==0)*select(0.,1.,k!=2);
+        let sx=select(-side,side,(k&1)==0)*select(0.,1.,k!=taps/2);
         let at=vec2f(clamp(h.x+sx,frame.viewport.z,1.-frame.viewport.z),h.y+tall*u);
         let z=behind_depth(at);
         let is_sky=z<=0. && at.y>0.;
@@ -78,12 +81,12 @@ fn water_smeared(h:vec3f,point:vec3f,smear:f32,sky:vec3f,clip_xy:vec2f)->vec3f {
             if z>0. && there>0.55 && there<1.8 && water_visible(at)>0.5 { sum+=vec4f(behind_at(at)*w,w); }
         }
     }
-    if sum.w<1e-4 { return sky; }
+    if sum.w<1e-4 { return vec4f(0.,0.,0.,1.); }
     // About as much haze lies before all of them.
     let clear=water_clears(sum.rgb/sum.w,unproject(h.xy,frame.phase.w/h.z));
-    if open_w<=0. { return clear; }
+    if open_w<=0. { return vec4f(clear,0.); }
     var sky_share=open_w/(sum.w+open_w);
-    if crossings==1 && tall>3.5*frame.viewport.w {
+    if !fast && crossings==1 && tall>3.5*frame.viewport.w {
         // Pinpoint a single sky-land silhouette so wide blurs fade smoothly without ghost ridges.
         var lo=cross_a;
         var hi=cross_b;
@@ -96,7 +99,7 @@ fn water_smeared(h:vec3f,point:vec3f,smear:f32,sky:vec3f,clip_xy:vec2f)->vec3f {
         let cdf=0.5+0.5*tanh(edge_u*(0.7988+0.03528*edge_u*edge_u));
         sky_share=select(1.-cdf,cdf,sky_above);
     }
-    return mix(clear,sky,sky_share);
+    return vec4f(clear,sky_share);
 }
 /// Where the picture shows what is so far along a mirrored ray. Far land goes on beyond both
 /// sides of the picture as if folded over there, or its mirror image would end in a straight
@@ -106,47 +109,73 @@ fn water_beside(uv:vec2f)->vec2f {
     return vec2f(clamp(1.-abs(1.-abs(uv.x)),rim,1.-rim),uv.y);
 }
 /// Depth of what a mirrored ray may meet there, `far` metres on its way. Beyond the reach of
-/// single steps it is the nearest thing within two pixels, or rays would slip through every
-/// gap in a wood, but nothing closer than 30 m. What is near does not go on beside the
-/// picture.
+/// single steps check the center first and probe four neighbours only if it falls in a gap,
+/// so distant trees do not tear while keeping solid land to a single fetch.
 fn water_meets(uv:vec2f,far:f32)->f32 {
     if far<16. { return select(0.,behind_depth(uv),water_visible(uv)>0.); }
     let at=water_beside(uv);
-    var nearest=behind_depth(at);
-    for(var k=0;k<4;k++) {
-        let to=2.*vec2f(f32(k&1)*2.-1.,f32(k>>1)*2.-1.)*frame.viewport.zw;
-        let z=behind_depth(at+to);
+    let center=behind_depth(at);
+    if center>0. { return center; }
+    var nearest=0.;
+    let off=2.*frame.viewport.zw;
+    for(var i=0;i<4;i++) {
+        let s=select(-1.,1.,(i&1)==0);
+        let d=select(vec2f(0.,s*off.y),vec2f(s*off.x,0.),i<2);
+        let z=behind_depth(at+d);
         if z*30.<frame.phase.w { nearest=max(nearest,z); }
     }
     return nearest;
 }
 /// The sky that water at `p` mirrors along a ray. At a flat angle the picture shows that part
 /// of it already, with every shape of its clouds.
-fn water_sky(p:vec3f,ray:vec3f,hidden:f32,spread:f32)->vec3f {
+fn water_sky(p:vec3f,ray:vec3f,hidden:f32,spread:f32,fast:bool)->vec3f {
     let h=water_project(p+ray*2e4);
     var gusts=1.;
-    if hidden>0. { gusts=water_gusts(p); }
+    if hidden>0. && !fast { gusts=water_gusts(p); }
     let at=water_beside(h.xy);
     // Of the sun there is `water_glint`.
     let sun=smoothstep(0.9990,0.9997,dot(ray,frame.solar.xyz));
     let there=select(0.,smoothstep(0.,0.08,at.y)*(1.-sun),h.z>frame.phase.w && at.y<1. && behind_depth(at)<=0.);
-    if there<=0. { return sky_on_water(p,ray,hidden,gusts); }
+    var fallback=vec3f(0.);
+    if there<1. {
+        // Pre-filtered cloud mips (`sky_smeared`) already integrate the ripple cone in one
+        // pass; reserve `sky_on_water`'s sharp mirror raymarch for dead-calm glass.
+        if !fast && hidden<1e-4 {
+            fallback=sky_on_water(p,ray,hidden,gusts);
+        } else {
+            let wide=max(spread*sqrt(gusts),select(0.02,0.04,fast));
+            let leaned=water_leans(ray,min(hidden*gusts,0.015));
+            fallback=sky_smeared(p,leaned,wide);
+        }
+    }
+    if there<=0. { return fallback; }
     // As in `water_smeared`.
     let row=vec3f(frame.view_proj[0].y,frame.view_proj[1].y,frame.view_proj[2].y);
     let tall=max(spread*sqrt(gusts)*0.5*length(row),3.*frame.viewport.w);
     var sum=vec4f(behind_at(at),1.);
-    for(var k=-2;k<=2;k++) {
-        let q=at+vec2f(0.,0.5*tall*f32(k));
-        if k!=0 && q.y>0. && q.y<1. && behind_depth(q)<=0. { sum+=vec4f(behind_at(q),1.); }
+    for(var k=-1;k<=1;k+=2) {
+        let q=at+vec2f(0.,0.8*tall*f32(k));
+        if q.y>0. && q.y<1. && behind_depth(q)<=0. { sum+=vec4f(behind_at(q),1.); }
     }
     let seen=sum.rgb/sum.w;
     if there>=1. { return seen; }
-    return mix(sky_on_water(p,ray,hidden,gusts),seen,there);
+    return mix(fallback,seen,there);
+}
+/// Fast sky-only reflection for `WaterLook::Simple`: screen-space sky if visible, else analytic sky.
+fn water_sky_simple(p:vec3f,ray:vec3f)->vec3f {
+    let h=water_project(p+ray*2e4);
+    let at=water_beside(h.xy);
+    let sun=smoothstep(0.9990,0.9997,dot(ray,frame.solar.xyz));
+    let there=select(0.,smoothstep(0.,0.08,at.y)*(1.-sun),h.z>frame.phase.w && at.y<1. && behind_depth(at)<=0.);
+    if there>=1. { return behind_at(at); }
+    let base=mix(style_sky(ray),frame.cloud.rgb*0.31831,0.5*frame.deck[1].x*smoothstep(0.,0.25,ray.y));
+    if there<=0. { return base; }
+    return mix(base,behind_at(at),there);
 }
 // Reverse-Z crossing of the reflected ray and the opaque depth field.
 // Wide steps only locate a bracket. Never shade from a march tap. `hidden` is the slope
 // variance of ripples finer than a pixel. They smear a mirrored picture up and down.
-fn water_reflect(p:vec3f,n:vec3f,toward:vec3f,hidden:f32,clip_xy:vec2f) -> vec3f {
+fn water_reflect(p:vec3f,n:vec3f,toward:vec3f,hidden:f32,w_pixel:f32,clip_xy:vec2f) -> vec3f {
     let smears=min(hidden,MIRROR_SMEARS*frame.picture.water_blur_of_mirrors);
     let spread=2.*sqrt(smears);
     let ray=water_leans(toward,smears);
@@ -155,21 +184,26 @@ fn water_reflect(p:vec3f,n:vec3f,toward:vec3f,hidden:f32,clip_xy:vec2f) -> vec3f
     // excluding the submerged bed and the below-ground sky.
     let above=vec3f(toward.x,max(toward.y,0.),toward.z);
     let environment=above/max(length(above),1e-6);
-    let far_color=water_sky(p,environment,hidden,spread);
-    if frame.settings.y<=1.5 || ray.y<=0. {return far_color;}
-    // March close to the surface in small intervals. The near field
-    // includes thin silhouettes whose apparent elevation can be much
-    // lower than their height above the reflected ray.
+    let level=frame.picture.water_mirrors_and_shadows;
+    if level<=1u || frame.settings.y<=1.5 {
+        return water_sky_simple(p,environment);
+    }
+    let fast=level==2u;
+    if ray.y<=0. { return water_sky(p,environment,hidden,spread,fast); }
+    // Start above a fraction of the surface pixel so distant water skips sub-pixel steps.
     var start=0.;
-    var end=0.04;
+    var end=max(0.04,0.35*w_pixel);
     var weight=0.;
+    var sky_weight=0.;
     var color=vec3f(0.);
     var was_front=true;
     var wall_hit=false;
     var wall_color=vec3f(0.);
     let near=frame.phase.w;
-    // They reach 1400 m.
-    for (var j=0; j<42; j++) {
+    let steps=select(32,16,fast);
+    let refine=select(5,3,fast);
+    // Full reaches 1400 m; fast reaches ~220 m.
+    for (var j=0; j<steps; j++) {
         let q=water_project(p+ray*end);
         if q.z<=near || water_visible(water_beside(q.xy))<=0. {break;}
         let scene=water_meets(q.xy,end);
@@ -187,7 +221,7 @@ fn water_reflect(p:vec3f,n:vec3f,toward:vec3f,hidden:f32,clip_xy:vec2f) -> vec3f
         if !front && (was_front || scene*(q.z-(end-start))<=near) {
             var lo=start;
             var hi=end;
-            for (var i=0; i<6; i++) {
+            for (var i=0; i<refine; i++) {
                 let mid=(lo+hi)*0.5;
                 let v=water_project(p+ray*mid);
                 let sample_z=water_meets(v.xy,end);
@@ -221,19 +255,23 @@ fn water_reflect(p:vec3f,n:vec3f,toward:vec3f,hidden:f32,clip_xy:vec2f) -> vec3f
                 // Fade the observable radiance only once. A solid
                 // surface prevents all further intersections behind it.
                 let fade=water_visible(at)*smoothstep(0.,0.05,at.y)*smoothstep(0.,0.04,ray.y);
-                color+=(1.-weight)*coverage*mix(far_color,water_smeared(vec3f(at,h.z),sample_p,spread*hi,far_color,clip_xy),fade);
-                weight+=(1.-weight)*coverage;
+                let hit_w=(1.-weight)*coverage;
+                let smeared=water_smeared(vec3f(at,h.z),sample_p,spread*hi,clip_xy,fast);
+                color+=hit_w*fade*(1.-smeared.a)*smeared.rgb;
+                sky_weight+=hit_w*(1.-fade+fade*smeared.a);
+                weight+=hit_w;
                 if weight>=0.999 {break;}
             }
         }
         was_front=front;
         start=end;
-        end+=select(min(0.04+0.23*end,0.24+0.36*max(0.,end-3.8)),0.5*end,end>16.);
+        end+=select(min(0.05+0.28*end,0.28+0.42*max(0.,end-3.5)),select(0.45*end,0.65*end,fast),end>16.);
     }
-    if weight<0.999 && wall_hit && !was_front {
-        return color+wall_color*(1.-weight);
-    }
-    if weight<0.999 && end>16. {
+    var miss_w=1.-weight;
+    if miss_w>0.001 && wall_hit && !was_front {
+        color+=wall_color*miss_w;
+        miss_w=0.;
+    } else if miss_w>0.001 && !fast && end>16. {
         // Something before it hid the place where it ends. Then it shows what lies that way,
         // if that is land far off and no sky.
         let h=water_project(p+ray*1000.);
@@ -242,11 +280,17 @@ fn water_reflect(p:vec3f,n:vec3f,toward:vec3f,hidden:f32,clip_xy:vec2f) -> vec3f
         if h.z>near && water_visible(at)>0. && z>0. && z*30.<near {
             let there=unproject(h.xy,z);
             let fade=smoothstep(0.,0.05,at.y)*smoothstep(0.,0.04,ray.y)*smoothstep(0.,0.5,there.y-p.y);
-            let seen=water_smeared(vec3f(at,near/z),there,spread*near/z,far_color,clip_xy);
-            return color+(1.-weight)*mix(far_color,seen,fade);
+            let smeared=water_smeared(vec3f(at,near/z),there,spread*near/z,clip_xy,false);
+            color+=miss_w*fade*(1.-smeared.a)*smeared.rgb;
+            sky_weight+=miss_w*(1.-fade+fade*smeared.a);
+            miss_w=0.;
         }
     }
-    return color+far_color*(1.-weight);
+    sky_weight+=miss_w;
+    if sky_weight>1e-4 {
+        color+=sky_weight*water_sky(p,environment,hidden,spread,fast);
+    }
+    return color;
 }
 
 // Exact unpolarized dielectric reflectance for air to water.

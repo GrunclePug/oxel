@@ -69,6 +69,7 @@ struct Water {
     silt: vec3f,        // volume shares of suspended sand, silt and clay
     soil: f32,          // share of the bed under loose soil or sand
     paved: f32,         // share of asphalt in the bed
+    sky_open: f32,      // direct sun past clouds and haze before solid shadows
     sun: f32,
     uv: vec2f,          // position in `behind`
     z: f32,             // reversed depth, as stored in `behind_z`
@@ -764,7 +765,9 @@ fn water_seen(s:Wet, dx:vec3f, dy:vec3f, runs:mat2x2f, edge:f32)->Water {
     let areas=max(s.mineral,vec4f(0.));
     w.soil=clamp(dot(areas,vec4f(1.))/max(1.-clamp(s.cover.z,0.,1.),1e-4),0.,1.);
     w.paved=clamp(s.cover.y,0.,1.);
-    w.sun=visibility_at(w.p,w.n);
+    let open_sky=1.-cloud_shade(w.p);
+    w.sky_open=select(0.,open_sky*exp(-0.55*haze_towards_sun(w.p).x),open_sky>0.);
+    w.sun=select(0.,w.sky_open*unblocked_at(w.p,w.n,0.),w.sky_open>0.);
     w.uv=s.clip.xy*frame.viewport.zw;
     w.z=s.clip.z;
     return w;

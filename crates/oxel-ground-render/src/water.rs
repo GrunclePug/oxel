@@ -2,9 +2,24 @@
 use oxel_ground::systems::params;
 
 params! {
+    /// How water mirrors and shadows are drawn: off skips all water passes and memory,
+    /// simple mirrors only the sky with surface shadow, fast shortens marches, full is best.
+    #[derive(Debug)]
+    pub enum WaterLook {
+        Off = "off",
+        Simple = "simple",
+        Fast = "fast",
+        Full = "full",
+    }
+}
+
+params! {
     /// How water looks. How it flows is not in here.
     #[derive(Clone, Copy, Debug, PartialEq)]
     pub struct Water {
+        /// Quality level of water mirrors, shadows and refraction (off, simple, fast, full).
+        /// Off skips water passes and allocates nothing.
+        pub look: WaterLook = WaterLook::Full, "mirrors and shadows";
         /// What leaves and bogs dye it with. 0 is as clear and blue as the open sea, a clear
         /// lake has 0.05, a green one 0.5, and a bog is brown like tea from 3 on.
         pub dissolved: f64 = 0.05, "dissolved matter" [0.0..=10., "1/m", 0.01];

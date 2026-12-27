@@ -3,18 +3,21 @@
 /// The shadow of a thing lies in all the water that it falls through. Laid on the surface
 /// it would look like a second sheet of water over the first.
 fn water_sunlit(w:Water, ray:vec3f, path:f32, thin:f32)->f32 {
-    let clear=(1.-cloud_shade(w.p))*exp(-0.55*haze_towards_sun(w.p).x);
-    if clear<=0. { return 0.; }
+    if w.sky_open<=0. { return 0.; }
+    let level=frame.picture.water_mirrors_and_shadows;
+    // Simple level and very shallow water reuse the surface shadow directly.
+    if level<=1u || path<0.08 { return w.sun; }
     let share=1.-exp(-max(thin,1e-3)*path);
     let dice=pixel_dice(w.uv*frame.viewport.xy);
     // Where little light comes from within, nobody sees how its shadow lies.
-    let count=i32(clamp(ceil(6.*share),1.,select(2.,3.,frame.settings.y>1.5 && w.pixel<0.03)));
+    let most=select(1.,2.,level>=3u && frame.settings.y>1.5 && w.pixel<0.03);
+    let count=i32(clamp(ceil(5.*share),1.,most));
     var sum=0.;
     for(var i=0;i<count;i++) {
         let s=-log(1.-share*(f32(i)+dice)/f32(count))/max(thin,1e-3);
         sum+=unblocked_at(w.p+ray*s,frame.sun.xyz,-ray.y*s);
     }
-    return clear*sum/f32(count);
+    return w.sky_open*sum/f32(count);
 }
 // One wet interface for every level. Suspended loads are solid volume
 // fractions. All normals refer to the physical mesh.
@@ -47,17 +50,20 @@ fn style_water(w:Water) -> vec3f {
     // the bed does.
     var reach=path;
     let near=frame.phase.w;
-    if d>0.04 && w.pixel<0.05 {
+    let level=frame.picture.water_mirrors_and_shadows;
+    if level>=2u && d>0.04 && w.pixel<0.05 {
+        let march=select(3,4,level>=3u);
+        let bisect=select(2,3,level>=3u);
         var free=0.;
-        for(var i=1;i<6;i++) {
-            let t=path*f32(i)*(1./6.);
+        for(var i=1;i<=march;i++) {
+            let t=path*f32(i)/f32(march+1);
             let there=water_project(w.p+ray*t);
             let seen=behind_depth(there.xy);
             let within=there.z*seen-near;
             // Behind what the picture shows there, but not far behind.
             if within>0. && seen<w.z && there.z-near/seen<0.3+0.3*path {
                 var hit=t;
-                for(var k=0;k<4;k++) {
+                for(var k=0;k<bisect;k++) {
                     let mid=0.5*(free+hit);
                     let m=water_project(w.p+ray*mid);
                     if behind_depth(m.xy)*m.z>near { hit=mid; } else { free=mid; }
@@ -152,21 +158,25 @@ fn style_water(w:Water) -> vec3f {
     let trans=exp(-body.absorb*l_eff);
     under*=exp(-body.fade*clamp(w.p.y-bottom.y,0.,d_eff))*trans*cloud.left*cloud.left;
     let sky=sky_irradiance(w.p,vec3f(0.,1.,0.),n,9u);
-    let sun=frame.sun.w*frame.insolation.xyz*w.sun;
-    let foam=water_foam(w);
+    var foam=vec4f(0.);
+    if w.foam>0.002 || w.air>1e-4 { foam=water_foam(w); }
     let top=normalize(surface-vec3f(foam.y,0.,foam.z));
     let local_w=local_lights_water(w.p,n,top,v,2.*ripples.hidden+geo_var);
     let thin=dot(body.absorb-body.fade*ray.y,vec3f(0.3,0.5,0.2))+body.turn;
     let inside=sky+frame.sun.w*frame.insolation.xyz*(max(frame.sun.y,0.)*water_sunlit(w,ray,l,thin))+local_w.diffuse;
     let clouds=water_clouds(w,n);
     let through=(under+water_out(body.shine*(1.-trans)*(1.-cloud.sent)+cloud.sent)*inside*0.31831)*clouds.a+clouds.rgb;
-    let reflected=water_reflect(w.p,n,reflect(-v,n),ripples.hidden+0.5*geo_var,w.uv*frame.viewport.xy);
+    let reflected=water_reflect(w.p,n,reflect(-v,n),ripples.hidden+0.5*geo_var,w.pixel,w.uv*frame.viewport.xy);
     let sandy=w.soil*(1.-w.paved);
     let thin_fade=smoothstep(0.,max(0.008*sandy,w.edge*0.75),d_eff);
     let coverage=smoothstep(1e-5,1e-5+max(1e-5,w.edge*0.75),d)*stand*mix(1.,thin_fade,sandy);
-    let whole=mix(through,reflected,water_mirrors(nv,ripples.hidden+0.5*geo_var))+water_glint(w,n,2.*ripples.hidden+geo_var)+local_w.glint;
-    // Light meets some 4 mm of the water in its films before it comes back, by
-    // assumption, and takes the colour of the silt in there.
-    let white=mix(FOAM_WHITE.x,FOAM_WHITE.y,foam.w)*0.31831*water_tint(w.silt,0.004)*(sky+sun*max(dot(top,frame.sun.xyz),0.)+local_w.foam);
-    return mix(base,mix(whole,white,foam.x),coverage);
+    var whole=mix(through,reflected,water_mirrors(nv,ripples.hidden+0.5*geo_var))+water_glint(w,n,2.*ripples.hidden+geo_var)+local_w.glint;
+    if foam.x>0.001 {
+        // Light meets some 4 mm of the water in its films before it comes back, by
+        // assumption, and takes the colour of the silt in there.
+        let sun=frame.sun.w*frame.insolation.xyz*w.sun;
+        let white=mix(FOAM_WHITE.x,FOAM_WHITE.y,foam.w)*0.31831*water_tint(w.silt,0.004)*(sky+sun*max(dot(top,frame.sun.xyz),0.)+local_w.foam);
+        whole=mix(whole,white,foam.x);
+    }
+    return mix(base,whole,coverage);
 }

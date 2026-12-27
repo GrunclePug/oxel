@@ -303,14 +303,27 @@ impl Ground {
     /// The pieces that a pass can see, and of those only what `which` says by their place in
     /// the list. They keep their order, the finest first.
     pub fn see(&mut self, pieces: &[Piece], view: View, which: impl Fn(usize) -> bool) -> Seen {
-        self.pick(pieces, |i, p| which(i) && view.shows(p, 0.))
+        self.pick(pieces, |i, p| which(i) && view.shows(p, 0.), |p| p.quarters)
+    }
+    /// Only the visible quarters of pieces that actually carry water.
+    pub fn see_wet(&mut self, pieces: &[Piece], view: View) -> Seen {
+        self.pick(
+            pieces,
+            |_, p| (p.wet & p.quarters) != 0 && view.shows(p, 0.),
+            |p| p.quarters & p.wet,
+        )
     }
     /// Those that throw a shadow into a map of the sun.
     pub fn shade(&mut self, pieces: &[Piece], sun: &Mat4) -> Seen {
         let view = View::of(sun);
-        self.pick(pieces, |_, p| view.shows(p, bent(p)))
+        self.pick(pieces, |_, p| view.shows(p, bent(p)), |p| p.quarters)
     }
-    fn pick(&mut self, pieces: &[Piece], which: impl Fn(usize, &Piece) -> bool) -> Seen {
+    fn pick(
+        &mut self,
+        pieces: &[Piece],
+        which: impl Fn(usize, &Piece) -> bool,
+        mask: impl Fn(&Piece) -> u32,
+    ) -> Seen {
         self.picked.clear();
         self.picked.extend(
             (0..pieces.len())
@@ -318,17 +331,17 @@ impl Ground {
                 .map(|i| i as u32),
         );
         // Most pieces show as a whole, and those at the edge of a finer level in quarters.
-        let whole = |p: &Piece| p.quarters == 0b1111;
         let draws = std::array::from_fn(|k| {
             let first = self.room.len() as u32;
             let picked = self.picked.iter().map(|&i| &pieces[i as usize]);
             self.room.extend(
                 picked
                     .filter(|p| {
+                        let shown = mask(p);
                         if k == 0 {
-                            whole(p)
+                            shown == 0b1111
                         } else {
-                            !whole(p) && p.quarters >> (k - 1) & 1 != 0
+                            shown != 0b1111 && shown >> (k - 1) & 1 != 0
                         }
                     })
                     .map(Placed::of),

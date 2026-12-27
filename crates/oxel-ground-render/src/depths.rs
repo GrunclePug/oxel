@@ -66,6 +66,17 @@ pub struct Dip {
 }
 
 impl Dip {
+    /// When water rendering is turned off: above air, no underwater or chart passes.
+    pub fn dry() -> Self {
+        Self {
+            above: true,
+            below: false,
+            near: false,
+            charted: false,
+            line: None,
+            level: 0.,
+        }
+    }
     /// Look up how the drawn water lies over the lens.
     pub fn new(
         lens: &Lens,
@@ -481,6 +492,7 @@ pub struct SwashStep {
     pub cut: bool,
     pub dries_s: f64,
     pub sheen_s: f64,
+    pub caustics: bool,
 }
 
 pub struct Depths {
@@ -700,7 +712,7 @@ impl Depths {
             },
             extent,
         );
-        if !dip.near {
+        if !dip.near || !swash.caustics {
             return;
         }
         const NETS: [&str; NET_LAYERS] = [
@@ -781,11 +793,11 @@ impl Depths {
 
 /// What the shaders need to know about the lens and the chart. Returns the
 /// snapped world cell corner of the near chart for swash wetness tracking.
-pub fn describe(frame: &mut Frame, lens: &Lens, dip: Dip, port: &Port) -> [i128; 2] {
+pub fn describe(frame: &mut Frame, lens: &Lens, dip: Dip, port: &Port, caustics: bool) -> [i128; 2] {
     frame.lens = Vec4::new(
         GLASS as f32,
         (port.dives % 512) as f32,
-        f32::from(u8::from(dip.near)),
+        f32::from(u8::from(dip.near && caustics)),
         0.,
     );
     let ages = port.ages().map(|age| age as f32);

@@ -75,7 +75,7 @@ pub use skylight::{Day, Skylight};
 pub use solids::{Part, SolidVertex, Solids};
 pub use style::{MINERALS, Style};
 pub use wakes::{WAKE_SIDE, WAKES, Wake};
-pub use water::Water;
+pub use water::{Water, WaterLook};
 
 use anyhow::Result;
 use camera::Lens;
@@ -1151,18 +1151,26 @@ impl Renderer {
         frame.imprint = self.prints.update(gpu, s.imprints, focus);
         self.meter.lap("prints");
         let lag = s.settings.lag_s;
-        frame.wakes = self.wakes.update(gpu, s.wakes, lens.anchor, lag);
-        frame.churns = self.churns.update(gpu, s.churns, lens.anchor);
+        let water_look = s.settings.picture.water.look;
+        let water_on = water_look != WaterLook::Off;
         let eye = lens.anchor.translated(lens.eye.as_dvec3().to_array());
-        frame.sheets = self.sheets.update(gpu, s.foam, lens.anchor, eye);
-        frame.swells = self.swells.update(gpu, s.swell, lens.anchor, eye, lag);
+        if water_on {
+            frame.wakes = self.wakes.update(gpu, s.wakes, lens.anchor, lag);
+            frame.churns = self.churns.update(gpu, s.churns, lens.anchor);
+            frame.sheets = self.sheets.update(gpu, s.foam, lens.anchor, eye);
+            frame.swells = self.swells.update(gpu, s.swell, lens.anchor, eye, lag);
+        }
         self.haze
             .upload(gpu, &self.layouts.haze, lens, s.particles, lag);
         self.bodies
             .upload(gpu, lens, sun, s.particles, lag, wants_targets);
         self.thrown.upload(gpu, lens, sun, s.particles, lag);
         self.flames.upload(gpu, s.flames, lens.anchor);
-        self.murk.upload(gpu, lens, s.particles, lag);
+        if water_on {
+            self.murk.upload(gpu, lens, s.particles, lag);
+        } else {
+            self.murk.clear();
+        }
         frame.fine.w = self.haze.presence();
         self.falls.go_on(&s.settings.falling, s.settings.time);
         self.falls.describe(&mut frame, lens);
@@ -1178,11 +1186,17 @@ impl Renderer {
         }
         self.shroud.describe(&mut frame);
         self.meter.lap("particles");
-        let dip = Dip::new(lens, s.mesh, s.wakes, s.churns, s.swell, lag);
-        self.meter.lap("dip");
-        self.port.see(&dip, s.settings.time);
-        let dewy = dip.below || self.port.is_wet();
-        let swash_corner = depths::describe(&mut frame, lens, dip, &self.port);
+        let caustics = water_look != WaterLook::Simple;
+        let (dip, dewy, swash_corner) = if water_on {
+            let dip = Dip::new(lens, s.mesh, s.wakes, s.churns, s.swell, lag);
+            self.meter.lap("dip");
+            self.port.see(&dip, s.settings.time);
+            let dewy = dip.below || self.port.is_wet();
+            let corner = depths::describe(&mut frame, lens, dip, &self.port, caustics);
+            (dip, dewy, corner)
+        } else {
+            (Dip::dry(), false, [0; 2])
+        };
         frame.lens.w = if traced { rays::REACH } else { 0. };
         // Targets have one sample for each pixel, and are for whoever has a way of their own.
         let sheltered = traced && !wants_targets;
@@ -1341,12 +1355,13 @@ impl Renderer {
         let eyes = ground::View::of(&lens.view_proj);
         let [printed, plain] = [true, false]
             .map(|with| ground.see(pieces, eyes, |i| s.mesh.lies_on(&pieces[i], &deep) == with));
+        let wet_seen = water_on.then(|| ground.see_wet(pieces, eyes));
         let shades = frame.light.map(|sun| ground.shade(pieces, &sun));
         let charts = frame.pools.map(|c| {
             ground.see(
                 pieces,
                 ground::View::over(c.xy(), c.xy() + 1. / c.z),
-                |_| c.z > 0.,
+                |_| water_on && c.z > 0.,
             )
         });
         let half = 0.5 * frame.track.w / frame.track.z.max(1e-9);
@@ -1383,7 +1398,6 @@ impl Renderer {
             actors.grow(gpu, cmd, &s, &mut on);
         }
         self.meter.lap("grow");
-        let seen = |p: &mut RenderPass<'_>| [&printed, &plain].map(|seen| ground.draw(p, seen));
         let plain_light = &self.plain;
         let lit = if traced { &self.lit } else { plain_light };
         let look = &self.pipelines;
@@ -1393,6 +1407,7 @@ impl Renderer {
             cut: s.settings.cut,
             dries_s: s.settings.picture.water.dries,
             sheen_s: s.settings.picture.water.sheen,
+            caustics,
         };
         self.depths.survey(
             gpu,
@@ -1694,7 +1709,9 @@ impl Renderer {
             let groups = [lit, &screen.resolved.group];
             self.depths
                 .draw(cmd, &mut self.meter, &look.depths, groups, &wet.sunk, |p| {
-                    _ = seen(p)
+                    if let Some(seen) = &wet_seen {
+                        ground.draw(p, seen);
+                    }
                 });
             if let Some(gathered) = &screen.gathered {
                 let [_, behind] = groups;
@@ -1768,9 +1785,11 @@ impl Renderer {
             // Haze ends at the solid surface behind it. Water that lies in
             // front of that covers it and brings its own.
             self.haze.draw(&mut p, &look.haze);
-            p.set_bind_group(0, lit, &[]);
-            p.set_pipeline(&look.water);
-            seen(&mut p);
+            if let Some(seen) = &wet_seen {
+                p.set_bind_group(0, lit, &[]);
+                p.set_pipeline(&look.water);
+                ground.draw(&mut p, seen);
+            }
             self.planet.over(&mut p, &look.globe);
             // Somebody up there has them before the land, and whoever sees rain far away.
             if let Some(clouds) = clouds.filter(|_| cloud_over_land) {
