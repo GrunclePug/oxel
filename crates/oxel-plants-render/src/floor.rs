@@ -326,9 +326,12 @@ impl Hands {
     fn waiting(&self) -> usize {
         self.open.0.lock().expect("no hand has failed").waiting
     }
+    fn failed(&self) -> bool {
+        self.open.0.lock().expect("no hand has failed").failed
+    }
     fn stands(&self) -> bool {
         let open = self.open.0.lock().expect("no hand has failed");
-        open.failed || (open.soon == 0 && open.done.is_empty())
+        !open.failed && open.soon == 0 && open.done.is_empty()
     }
 }
 impl Drop for Hands {
@@ -444,6 +447,9 @@ impl Carpet {
         };
         let done = next.hands.drain();
         self.keep(&mut next, done);
+        if next.hands.failed() {
+            return true;
+        }
         let stands = next.stands();
         self.next = Some(next);
         stands
@@ -459,7 +465,9 @@ impl Carpet {
             (done, more) = next.hands.wait_soon(until);
             self.keep(&mut next, done);
         }
-        self.next = Some(next);
+        if !next.hands.failed() {
+            self.next = Some(next);
+        }
     }
     fn keep(&mut self, next: &mut FloorAhead, done: Vec<Done>) {
         for done in done {
@@ -495,7 +503,9 @@ impl Carpet {
                 .shapes(gpu, models.corners, &models.indices, &looks(moment.winter));
             let grows = (seen.lush, moment.winter);
             let ours = |n: &mut FloorAhead| std::ptr::eq(n.plan, seen.plan) && n.grows == grows;
-            if let Some(next) = self.next.take_if(ours) {
+            if let Some(next) = self.next.take_if(ours)
+                && !next.hands.failed()
+            {
                 for (tile, level) in next.asked {
                     self.tiles.insert(tile, level);
                 }
@@ -555,11 +565,14 @@ impl Carpet {
         self.hands = Some(hands);
         let blows = seen.air.at(moment.eye, 1.5, seen.time).wind;
         self.floor.wind = [blows[0], blows[2]].map(|v| (tuned.wind * v) as f32);
-        self.floor.blast = seen
+        let mut blasts: Vec<_> = seen
             .blasts
             .iter()
-            .max_by(|a, b| a.speed.total_cmp(&b.speed))
-            .map(|b| (b.at, b.speed as f32, b.reach as f32));
+            .map(|b| (b.at, b.speed as f32, b.reach as f32))
+            .collect();
+        blasts.sort_by(|a, b| b.1.total_cmp(&a.1));
+        blasts.truncate(4);
+        self.floor.blasts = blasts;
     }
     /// The tiles that are missing or have too little for how near they are.
     fn ask(&mut self, hands: &mut Hands, eye: Location) {

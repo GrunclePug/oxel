@@ -378,12 +378,12 @@ impl Bits {
                 continue;
             }
             let falls = bit.kind.falls(bit.size);
-            let local = if blasts.is_empty() {
-                wind
-            } else {
-                wind + blast_wind(blasts, origin.translated(bit.at.to_array()))
-            };
             for _ in 0..steps as usize {
+                let local = if blasts.is_empty() {
+                    wind
+                } else {
+                    wind + blast_wind(blasts, origin.translated(bit.at.to_array()))
+                };
                 bit.age += part;
                 let past = local - bit.speed;
                 // Drag by the square of the speed, implicit, so that no step is too long.

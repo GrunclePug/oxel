@@ -1119,3 +1119,98 @@ fn rocket_exhaust_does_nothing_when_switched_off() {
     assert_eq!(forest.awake(&world), 0);
     assert!(forest.moved(&world).is_empty());
 }
+
+/// Integrated radial momentum flux of a canopy exhaust wave never exceeds the jet's thrust.
+#[test]
+fn rocket_exhaust_canopy_conserves_momentum() {
+    let mut world = Domain::new_empty(loam);
+    let forest = Forest::join(&mut world);
+    let pad = at(0., 0.);
+    let blast = rocket_blast(pad);
+    let mut look = Look::default();
+    let slot = look.enter(vec![blast]);
+    let jets = world.graph_mut().port("rocket blasts", "N", look);
+    forest.blow(&mut world, &jets, slot);
+    world.step_empty(TICK, pad);
+    let waves = forest.blasts(&world);
+    assert_eq!(waves.len(), 1);
+    let wave = &waves[0];
+    let dz = 0.25;
+    for r in [10., 14., 28., 50.] {
+        let mut flux = 0.;
+        let mut z = 0.5 * dz;
+        while z < 80. {
+            let p = pad.translated([r, z, 0.]);
+            let w = wave.wind_at(p);
+            let radial = w.x.hypot(w.z);
+            flux += 2. * PI * r * AIR * radial * radial * dz;
+            z += dz;
+        }
+        assert!(
+            flux <= 1.05 * blast.plume.force,
+            "at r={r} m integrated radial momentum flux {flux:.0} N exceeds thrust {:.0} N",
+            blast.plume.force
+        );
+    }
+}
+
+/// Removing a supporting tree wakes a lodged log resting on it regardless of slot order.
+#[test]
+fn lodged_log_falls_when_support_is_cut_in_both_slot_orders() {
+    for support_first in [false, true] {
+        let mut world = Domain::new_empty(loam);
+        let forest = Forest::join(&mut world);
+        let fell = forest.plant(&mut world, Tree::new(&SPRUCE, 0.26, 20.), at(0., 0.), 0.);
+        let catch = forest.plant(&mut world, Tree::new(&PINE, 0.42, 24.), at(8., 0.), 0.);
+        if support_first {
+            // Wake the catcher first so it owns the lower piece slot while `fell` falls onto it.
+            let pull = forest.tie(&mut world, catch, 6., End::Place(at(25., 0.)));
+            forest.wind(&mut world, pull, 1., 1e3);
+            world.step_empty(TICK, at(0., 0.));
+            forest.untie(&mut world, pull);
+        }
+        forest.saw(&mut world, Which::Stem(fell), 0.3, [1., 0., 0.]);
+        for _ in 0..60 * 25 {
+            world.step_empty(TICK, at(0., 0.));
+            if forest.awake(&world) == 0 {
+                break;
+            }
+        }
+        let moved = forest.moved(&world);
+        let fell_piece = moved
+            .iter()
+            .find(|d| d.name == fell && d.span()[1] > 10.)
+            .expect("felled trunk");
+        let catch_piece = moved
+            .iter()
+            .find(|d| d.name == catch)
+            .expect("supporting tree");
+        assert_eq!(
+            catch_piece.slot < fell_piece.slot,
+            support_first,
+            "expected slot order support_first={support_first}, got catch={:?} fell={:?}",
+            catch_piece.slot,
+            fell_piece.slot
+        );
+        let lodged_y = top(fell_piece).y;
+        assert!(
+            lodged_y > 2.5,
+            "support_first={support_first}: felled tree did not lodge on catcher (top y={lodged_y:.2})"
+        );
+        // Now fell the supporting pine away from the lodged log; the lodged log must wake and drop.
+        forest.saw(&mut world, Which::Stem(catch), 0.3, [1., 0., 0.]);
+        for _ in 0..60 * 15 {
+            world.step_empty(TICK, at(0., 0.));
+        }
+        let after_y = forest
+            .moved(&world)
+            .into_iter()
+            .filter(|d| d.name == fell && d.span()[1] > 10.)
+            .map(|d| top(&d).y)
+            .fold(0.0f64, f64::max);
+        assert!(
+            after_y < lodged_y - 1.0,
+            "support_first={support_first}: lodged log stayed suspended after support was cut (before={lodged_y:.2}, after={after_y:.2})"
+        );
+    }
+}

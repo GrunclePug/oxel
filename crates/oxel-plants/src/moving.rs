@@ -2189,9 +2189,12 @@ impl Moving {
             && let Some(roots) = &mut plate.roots
         {
             let (moved, turn) = (p.foot[0] - plate.home, DMat3::from_quat(p.turn[0]));
-            let a = roots.answer(moved, &turn);
-            books.roots += dt * a.force;
-            books.roots_moment += dt * (a.moment + moved.cross(a.force));
+            let (a, k) = roots.answer_and_slope(moved, &turn);
+            let extra = if self.calming { lag(self.lag, dt) } else { 0. };
+            let f = a.force - extra * (k.moves * p.speed[0] + k.across * p.spin[0]);
+            let m = a.moment - extra * (k.across.transpose() * p.speed[0] + k.turns * p.spin[0]);
+            books.roots += dt * f;
+            books.roots_moment += dt * (m + moved.cross(f));
             roots.keep(moved, &turn);
             let left = roots.strayed(moved, &turn) > LEAVES * plate.radius;
             if left || p.turn[0].mul_vec3(DVec3::Y).y < TIPS.cos() {

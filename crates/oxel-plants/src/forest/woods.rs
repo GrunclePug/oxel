@@ -161,11 +161,14 @@ pub struct BlastWave {
     pub reach: f64,
     /// Distance along the jet from nozzle to ground impact, m.
     away: f64,
+    /// Total jet thrust feeding the radial outflow, N.
+    force: f64,
     jet: Arc<Reach>,
 }
 impl BlastWave {
     /// Effective wind velocity at `place`, m/s. Combines the direct ground wall jet with its
-    /// momentum-conserving canopy mixing layer so tall crowns feel hot buoyant outflow.
+    /// momentum-conserving canopy mixing layer so tall crowns feel hot buoyant outflow without
+    /// exceeding the jet's radial momentum flux.
     pub fn wind_at(&self, place: Location) -> DVec3 {
         let [dx, dy, dz] = place.relative_to(self.at);
         let run = dx.hypot(dz);
@@ -182,14 +185,14 @@ impl BlastWave {
             return direct;
         }
         let core = DVec3::from_array(self.jet.wind(ground.translated([0., 0.25 * delta, 0.])));
-        let depth = (0.5 * run + self.away).max(delta);
+        let radial = dvec3(core.x, 0., core.z);
+        let depth = (0.25 * run + self.away).max(delta);
         let h = dy.max(0.) / depth;
-        let canopy = core * (-0.5 * h * h).exp();
-        if canopy.length_squared() > direct.length_squared() {
-            canopy
-        } else {
-            direct
-        }
+        // ∫_0^∞ 2π r ρ (v_0 exp(-h²/2))² dz = π^(3/2) r ρ v_0² depth <= F.
+        let flux_cap = (self.force / (PI * PI.sqrt() * run * depth * AIR)).sqrt();
+        let peak = radial.length().min(flux_cap);
+        let horizontal = radial.normalize_or_zero() * peak * (-0.5 * h * h).exp();
+        dvec3(horizontal.x, direct.y, horizontal.z)
     }
     /// Convective heat flux into ambient-temperature foliage at `place`, W/m².
     pub fn heat_at(&self, place: Location) -> f64 {
@@ -203,9 +206,11 @@ impl BlastWave {
         if delta <= 0. {
             return 0.;
         }
-        let depth = (0.5 * run + self.away).max(delta);
+        let depth = (0.25 * run + self.away).max(delta);
         let h = dy.max(0.) / depth;
-        self.jet.on(ground).heat(f64::from(300)).max(0.) * (-0.5 * h * h).exp()
+        self.jet.on(ground).heat(f64::from(300)).max(0.)
+            * (delta / depth).min(1.)
+            * (-0.5 * h * h).exp()
     }
     /// Wall-jet velocity at `at`, `above` m off the ground, m/s.
     pub fn wind(&self, at: Location, above: f64) -> DVec3 {
@@ -278,6 +283,8 @@ struct Stand {
     known: bool,
     /// Last `Land::serial` at which this stand's ground was checked.
     checked: u64,
+    /// `Land::serial` captured when the current multi-tick scan of this stand began.
+    scan_serial: u64,
 }
 /// What the strength of a stem in the wind depends on, in coarse steps.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -347,9 +354,9 @@ pub struct Woods {
     /// All tiles around the bodies, the nearest first.
     around: Vec<Tile>,
     /// Tiles holding the bodies and watched point when the last idle round finished,
-    /// and the ground serial then.
+    /// and the queue of `(tile, chunk_row)` pairs polled while idle.
     checked_from: Vec<Tile>,
-    checked_serial: u64,
+    idle_probe: Vec<(Tile, usize)>,
     /// Contacts that may still press the ground in this turn.
     presses: usize,
     /// The sleeper that looked last.
@@ -456,6 +463,7 @@ impl Woods {
                 used: 0.,
                 known: false,
                 checked: 0,
+                scan_serial: 0,
             };
             self.stands.insert(tile, stand);
         }
@@ -567,16 +575,14 @@ impl Woods {
         }
     }
     /// True when the round finished, wind is calm, nobody sleeps, no body changed tiles,
-    /// and the ground has not changed since.
-    fn is_idle(&self, visitors: &[Visitor], land: &Land, windy: bool) -> bool {
+    /// and neither the ground around bodies nor the probed chunk row changed since.
+    fn is_idle(&mut self, visitors: &[Visitor], land: &Land, windy: bool) -> bool {
         if windy
             || !self.round.is_empty()
             || !self.asleep.is_empty()
             || self.checked_from.is_empty()
+            || self.around.is_empty()
         {
-            return false;
-        }
-        if land.serial() != self.checked_serial {
             return false;
         }
         let mut now: Vec<Tile> = visitors
@@ -586,7 +592,40 @@ impl Woods {
             .collect();
         now.sort_unstable();
         now.dedup();
-        now == self.checked_from
+        if now != self.checked_from {
+            return false;
+        }
+        for at in visitors.iter().map(|v| v.origin).chain(self.watched) {
+            let since = self.stands.get(&tile_of(at)).map_or(0, |s| s.checked);
+            let [cx, cz] = at.cell.map(|c| c >> 4);
+            if [
+                (cx - 1, cz - 1),
+                (cx + 1, cz - 1),
+                (cx - 1, cz + 1),
+                (cx + 1, cz + 1),
+            ]
+            .into_iter()
+            .any(|(x, z)| land.stamp([x, z]) > since)
+            {
+                return false;
+            }
+        }
+        if self.idle_probe.is_empty() {
+            let rows = ((SIDE >> 4) / 2 + 1) as usize;
+            self.idle_probe.extend(
+                self.around
+                    .iter()
+                    .rev()
+                    .flat_map(|&t| (0..rows).map(move |row| (t, row))),
+            );
+        }
+        if let Some((tile, row)) = self.idle_probe.pop() {
+            let since = self.stands.get(&tile).map_or(0, |s| s.checked);
+            if tile_row_changed(land, tile, row, since) {
+                return false;
+            }
+        }
+        true
     }
     /// Ask the place for its gravity. Where it has changed nothing holds any more of what
     /// was worked out before, and whoever sleeps may lie or stand otherwise now.
@@ -701,6 +740,9 @@ impl Woods {
             self.awake.insert(slot);
             if let Some(there) = self.asleep.get_mut(&tile) {
                 there.remove(&slot);
+                if there.is_empty() {
+                    self.asleep.remove(&tile);
+                }
             }
             if self.meet.enabled {
                 // What leans on it may have to follow.
@@ -1129,17 +1171,17 @@ impl Woods {
             self.round = all.into_iter().map(|t| t.1).collect();
             self.around.clear();
             self.around.extend(self.round.iter().rev());
+            self.idle_probe.clear();
             self.through = 0;
             self.checked_from = from.iter().map(|at| tile_of(*at)).collect();
             self.checked_from.sort_unstable();
             self.checked_from.dedup();
-            self.checked_serial = out.land.serial();
         }
         let Some(&tile) = self.round.last() else {
             return;
         };
         let serial = out.land.serial();
-        if !windy && self.asleep.get(&tile).is_none_or(BTreeSet::is_empty) {
+        if self.through == 0 && !windy && self.asleep.get(&tile).is_none_or(BTreeSet::is_empty) {
             let since = self.stands.get(&tile).map_or(0, |s| s.checked);
             if since == serial || !tile_changed(out.land, tile, since) {
                 if let Some(stand) = self.stands.get_mut(&tile) {
@@ -1153,6 +1195,9 @@ impl Woods {
         }
         self.ensure(tile);
         let mut stand = std::mem::take(self.stands.get_mut(&tile).expect("a stand"));
+        if self.through == 0 {
+            stand.scan_serial = serial;
+        }
         let mut looks = 0;
         let mut up = vec![];
         let mut felt: Vec<(f64, Name)> = vec![];
@@ -1203,7 +1248,7 @@ impl Woods {
             }
         }
         if self.through == 0 || self.through >= stand.kept.len() {
-            stand.checked = serial;
+            stand.checked = stand.scan_serial;
             self.through = 0;
             self.round.pop();
         }
@@ -1387,6 +1432,9 @@ impl Woods {
         }
         for slot in lone {
             let piece = self.pieces.get_mut(slot).expect("it is up");
+            if self.meet.enabled {
+                piece.mates.clear();
+            }
             let gone = piece.owes + dt;
             match piece.next.take_if(|next| gone > next.1 - 1e-9) {
                 Some((body, long)) => {
@@ -1405,11 +1453,20 @@ impl Woods {
             body.holds(h.hard).min(BENDS)
         };
         let finest = hit.iter().map(holds).fold(dt, f64::min);
-        // How hard others push each tree, N s.
+        // How hard others push each tree, N s, and impulses waiting for sleepers that wake.
         let mut pushed: BTreeMap<Slot, f64> = BTreeMap::new();
+        let mut slept_gives: BTreeMap<Slot, Vec<(f64, [DVec3; 2])>> = BTreeMap::new();
         let parts = (dt / finest - 1e-6).ceil();
         for part in 1..=parts as usize {
             let active_slots: BTreeSet<Slot> = hit.iter().map(|h| h.slot).collect();
+            let mut touched_pairs: Vec<(Slot, Slot)> = vec![];
+            if self.meet.enabled {
+                for h in &hit {
+                    if let Some(piece) = self.pieces.get_mut(h.slot) {
+                        piece.mates.clear();
+                    }
+                }
+            }
             for Hit {
                 slot,
                 around,
@@ -1445,9 +1502,9 @@ impl Woods {
                     .once(dt / parts, around, &mut guests, &mut cables);
                 if self.meet.enabled {
                     let owner = |i: usize| visitors[near[i]].of.map(|of| of.0);
-                    piece.mates = piece.body.touched(&guests).filter_map(owner).collect();
-                    piece.mates.sort_unstable();
-                    piece.mates.dedup();
+                    for other in piece.body.touched(&guests).filter_map(owner) {
+                        touched_pairs.push((*slot, other));
+                    }
                 }
                 let mut gives: Vec<(Slot, f64, [DVec3; 2])> = vec![];
                 for (&i, guest) in near.iter().zip(guests) {
@@ -1464,12 +1521,28 @@ impl Woods {
                 }
                 for (other, mid, got) in gives {
                     *pushed.entry(other).or_default() += got[0].length();
-                    let mate = self.pieces.get_mut(other).filter(|p| !p.asleep);
-                    if let Some(mate) = mate {
-                        mate.body.give(mid, got);
+                    if let Some(mate) = self.pieces.get_mut(other) {
+                        if mate.asleep {
+                            if got[0].length_squared() > 0. || got[1].length_squared() > 0. {
+                                slept_gives.entry(other).or_default().push((mid, got));
+                            }
+                        } else {
+                            mate.body.give(mid, got);
+                        }
                     }
                 }
                 self.wound(ropes, cables);
+            }
+            if self.meet.enabled {
+                for (a, b) in touched_pairs {
+                    for (one, mate) in [(a, b), (b, a)] {
+                        if let Some(piece) = self.pieces.get_mut(one)
+                            && !piece.mates.contains(&mate)
+                        {
+                            piece.mates.push(mate);
+                        }
+                    }
+                }
             }
             for v in visitors.iter_mut() {
                 if v.of.is_some() {
@@ -1484,7 +1557,7 @@ impl Woods {
             self.tear(&mut hit, part as f64 * dt / parts, out);
         }
         if self.meet.enabled {
-            self.lean(&pushed, dt);
+            self.lean(&pushed, &mut slept_gives, dt);
         }
         for (slot, ropes) in went {
             self.settle_after(slot, &ropes, dt, out);
@@ -1495,8 +1568,13 @@ impl Woods {
         }
     }
     /// Note how hard trees push each other. One that sleeps wakes under more than it slept
-    /// under.
-    fn lean(&mut self, pushed: &BTreeMap<Slot, f64>, dt: f64) {
+    /// under, keeping the blow's full impulse and moment.
+    fn lean(
+        &mut self,
+        pushed: &BTreeMap<Slot, f64>,
+        slept_gives: &mut BTreeMap<Slot, Vec<(f64, [DVec3; 2])>>,
+        dt: f64,
+    ) {
         let law = self.meet;
         for &slot in &self.awake {
             let push = pushed.get(&slot).map_or(0., |j| j / dt);
@@ -1510,7 +1588,16 @@ impl Woods {
             (j / dt > bears).then_some(*slot)
         };
         let up: Vec<Slot> = pushed.iter().filter_map(wakes).collect();
-        up.into_iter().for_each(|slot| self.wake(slot));
+        for slot in up {
+            self.wake(slot);
+            if let Some(impulses) = slept_gives.remove(&slot)
+                && let Some(piece) = self.pieces.get_mut(slot)
+            {
+                for (mid, got) in impulses {
+                    piece.body.give(mid, got);
+                }
+            }
+        }
     }
     /// Break what a body has bent too far in the step that has just ended, `now` into
     /// the turn. A stem that held on to the end of the turn would stop a fast body the
@@ -1854,24 +1941,31 @@ pub(super) fn build_blasts(
                 speed,
                 reach: outer,
                 away,
+                force: b.plume.force,
                 jet: Arc::new(reach),
             })
         })
         .collect()
 }
 
-/// Whether any ground chunk under or bordering a plant tile changed after `since`.
-fn tile_changed(land: &Land, tile: Tile, since: u64) -> bool {
+/// Whether one 2-chunk-tall row of ground chunks under or bordering a plant tile changed.
+fn tile_row_changed(land: &Land, tile: Tile, row: usize, since: u64) -> bool {
     let chunks = SIDE >> 4;
     let [x0, z0] = tile.map(|t| t * chunks);
-    for z in (z0 - 1)..=(z0 + chunks) {
-        for x in (x0 - 1)..=(x0 + chunks) {
-            if land.stamp([x, z]) > since {
-                return true;
-            }
+    let z = z0 - 1 + 2 * row as i128;
+    let mut x = x0 - 1;
+    while x < x0 + chunks {
+        if land.stamp([x, z]) > since {
+            return true;
         }
+        x += 2;
     }
     false
+}
+/// Whether any ground chunk under or bordering a plant tile changed after `since`.
+fn tile_changed(land: &Land, tile: Tile, since: u64) -> bool {
+    let rows = ((SIDE >> 4) / 2 + 1) as usize;
+    (0..rows).any(|row| tile_row_changed(land, tile, row, since))
 }
 /// Tiles within so many metres.
 fn tiles(at: Location, far: f64) -> impl Iterator<Item = Tile> {

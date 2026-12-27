@@ -6,7 +6,7 @@ struct FloorPrevious {
     base: vec4f,
     wind: vec4f,
     eye: vec4f, // w = 1 if this floor was drawn
-    blast: vec4f,
+    blasts: array<vec4f,4>,
 }
 struct FloorView {
     sides: array<vec4f,4>, // of the picture, their normals inwards
@@ -15,7 +15,7 @@ struct FloorView {
     more: vec4f,   // spare, share of all plants that is wanted, metres of detail that count
                    // as one, count of chunks
     previous: FloorPrevious,
-    blast: vec4f,  // xz where a jet hits, radial speed scale m/s, outer reach m
+    blasts: array<vec4f,4>, // xz where a jet hits, radial speed scale m/s, outer reach m
 }
 struct FloorKind {
     size: vec4f,   // radius, height, 0 for plants 1 for cloths 2 for stiff things, its first cut
@@ -356,7 +356,7 @@ fn floor_waves(p:vec2f)->f32 {
 const FLOOR_SPREADS=0.75;
 struct FloorPlace { p:vec3f, n:vec3f, laid:vec2f }
 fn floor_place_at(a:FloorIn, own:Picked, maps:FloorMaps, ground_map:texture_2d_array<f32>,
-                  pressure:texture_2d_array<f32>, base:vec2f, air:vec4f, blast:vec4f, time:f32, eye:vec3f)->FloorPlace {
+                  pressure:texture_2d_array<f32>, base:vec2f, air:vec4f, blasts:array<vec4f,4>, time:f32, eye:vec3f)->FloorPlace {
     let kind=floor_kinds[own.bits&FLOOR_KIND];
     let turn=vec2f(cos(own.more.x),sin(own.more.x));
     let raw=vec3f(a.place.xyz)*(1./8192.);
@@ -424,7 +424,9 @@ fn floor_place_at(a:FloorIn, own:Picked, maps:FloorMaps, ground_map:texture_2d_a
         n=normalize(mix(n,vec3f(-0.25*press.y,1.,-0.25*press.z),0.8*laid));
         // Gusts run across it with the wind, and each piece trembles in them.
         var local_wind=air.xy;
-        if blast.z>0. {
+        for (var i=0u; i<4u; i++) {
+            let blast=blasts[i];
+            if blast.z<=0. { break; }
             let from_hit=own.at.xz-blast.xy;
             let run=length(from_hit);
             let reach=max(blast.w,1.);
@@ -483,7 +485,7 @@ fn floor_place_at(a:FloorIn, own:Picked, maps:FloorMaps, ground_map:texture_2d_a
 }
 fn floor_place(a:FloorIn, own:Picked)->FloorPlace {
     return floor_place_at(a,own,floor_maps,floor_ground,floor_pressed,
-                          floor_view.base.xy,floor_view.wind,floor_view.blast,frame.settings.z,frame.eye.xyz);
+                          floor_view.base.xy,floor_view.wind,floor_view.blasts,frame.settings.z,frame.eye.xyz);
 }
 fn floor_own(i:u32)->Picked { return floor_shown[floor_sorted[floor_firsts[8u+FLOOR_BINS+floor_bin.x]+i]]; }
 fn floor_corner(a:FloorIn, own:Picked)->FloorOut {
@@ -510,7 +512,7 @@ fn floor_corner(a:FloorIn, own:Picked)->FloorOut {
     let old=floor_poses[id-1u];
     if old.bin!=own.bin || floor_piece(old.more.z,f32(a.place.w)/32767.)<=0. { return o; }
     let place=floor_place_at(a,old,prev.maps,floor_old_ground,floor_old_pressed,
-                             prev.base.xy,prev.wind,prev.blast,frame.prev_info.y,prev.eye.xyz);
+                             prev.base.xy,prev.wind,prev.blasts,frame.prev_info.y,prev.eye.xyz);
     o.previous=vec4f(place.p+frame.previous_origin.xyz,1.);
     return o;
 }
