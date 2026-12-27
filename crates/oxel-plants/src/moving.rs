@@ -1780,10 +1780,16 @@ impl Moving {
                 let cover = ((reach + bar_r - dist) / (0.5 * reach).max(0.25)).clamp(0., 1.);
                 (-DVec3::Y, cover * v_deep, 1.)
             } else if (turn * DVec3::Y).y > 0.5 {
-                // Branches of a falling crown catch and hang on an upright neighbour's stem.
+                // Branches of a falling crown sweep an upright neighbour in the fall direction
+                // while moving, and hang vertically once the crown slows down.
+                let v_rel = g_vel - self.speed_before(i, arm);
+                let speed = v_rel.length();
+                let sweep = (speed / 0.25).clamp(0., 1.);
                 let cover = ((reach + bar_r - dist) / (0.5 * reach).max(0.25)).clamp(0., 1.);
-                let deep = (0.25 * bar_r * cover).min(0.25 * half_rung);
-                (DVec3::Y, deep, 0.5)
+                let way = (DVec3::Y + sweep * v_rel.normalize_or_zero()).normalize_or(DVec3::Y);
+                let rest = (0.25 * bar_r * cover).min(0.25 * half_rung);
+                let hit = (0.25 * (reach + bar_r - dist)).min(half_rung);
+                (way, rest + sweep * (hit - rest), 0.5)
             } else {
                 // Branches of a falling crown oppose their motion through a fallen log.
                 let v_rel = g_vel - self.speed_before(i, arm);
