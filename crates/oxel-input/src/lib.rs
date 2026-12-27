@@ -4,6 +4,10 @@ use serde::Serialize;
 
 #[cfg(feature = "window")]
 pub mod bindings;
+#[cfg(feature = "window")]
+mod controller;
+#[cfg(feature = "window")]
+pub use controller::Controller;
 pub mod input;
 pub mod pad;
 #[cfg(feature = "window")]

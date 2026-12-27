@@ -1,17 +1,7 @@
 use super::*;
 use What::{Comes, Down, Goes, Moves, Up};
 
-pub(super) const SETTINGS: Settings = Settings {
-    dead: 0.12,
-    full: 0.95,
-    slack: 0.04,
-    steers: 1.5,
-    pulls: 1.2,
-    looks: 1.8,
-    press: 0.5,
-    takes: 0.1,
-    hands: 0.1,
-};
+pub(super) const SETTINGS: Settings = Settings::STANDARD;
 
 fn feed(pads: &mut Pads<Button>, events: &[What]) {
     for &what in events {

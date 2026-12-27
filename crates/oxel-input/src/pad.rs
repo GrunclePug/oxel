@@ -53,6 +53,26 @@ pub struct Settings {
     pub hands: f64,
 }
 
+impl Settings {
+    /// Starting point for a pair of sticks and analogue triggers.
+    pub const STANDARD: Self = Self {
+        dead: 0.12,
+        full: 0.95,
+        slack: 0.04,
+        steers: 1.5,
+        pulls: 1.2,
+        looks: 1.8,
+        press: 0.5,
+        takes: 0.1,
+        hands: 0.1,
+    };
+}
+impl Default for Settings {
+    fn default() -> Self {
+        Self::STANDARD
+    }
+}
+
 /// What drives ahead and back, as W and S do. The left stick steers in any case.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Throttle {
