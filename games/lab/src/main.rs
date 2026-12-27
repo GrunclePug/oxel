@@ -53,6 +53,7 @@ fn main() -> anyhow::Result<()> {
         // The tick runs on this thread. In the window it has its own.
         oxel_ground::systems::cores::near_the_cache();
     }
+    let offscreen = opts.headless && !opts.blind;
     memory::end(|| {
         if opts.headless {
             replay::run(&opts)
@@ -63,5 +64,9 @@ fn main() -> anyhow::Result<()> {
             oxel_ground::mend::forgive();
             desktop::run(opts)
         }
-    })
+    })?;
+    if offscreen {
+        oxel_capture::finish_headless()?;
+    }
+    Ok(())
 }
