@@ -10,7 +10,8 @@ cargo test --profile play -p oxel-drive
 cargo run --profile play -p oxel-drive -- --headless --capture pass
 ```
 
-The test runs each car for 600 ticks at 60 Hz. It checks that each one
+The headless driver aims at the lane centre 12 m ahead. The test runs
+each car for 600 ticks at 60 Hz. It checks that each one
 stays upright, remains in its lane, travels up the hill and makes sound in
 memory. It opens no display, GPU, controller or audio device. Adding
 `--capture pass` uses a GPU offscreen and writes the starting picture, one PNG
