@@ -188,7 +188,6 @@ impl Coated {
     pub fn rides(&self) -> [f64; 2] {
         [self.load.kg, self.fill]
     }
-
     fn update(&mut self, coat: &mut Coat) {
         self.snapshot = self.snapshot.next(coat);
         self.load = coat.load();
@@ -308,6 +307,37 @@ impl Wardrobe {
                     coated.update(&mut worn.coat);
                 }
             }
+            craft.coats = Some(dress.coats.clone());
+        }
+    }
+    /// Let a craft apply its own exhaust soot or thermal marks directly to live coats in
+    /// the wardrobe, refreshing snapshots for any part whose revision changed.
+    pub fn mark(&mut self, craft: &mut Shown, work: impl FnOnce(&mut [Option<&mut Coat>])) {
+        let Some(dress) = self.dresses.iter_mut().find(|d| d.card == craft.card) else {
+            return;
+        };
+        let mut live: Vec<Option<&mut Coat>> = dress
+            .worn
+            .iter_mut()
+            .map(|w| w.as_mut().map(|w| &mut w.coat))
+            .collect();
+        work(&mut live);
+        drop(live);
+        let mut changed = false;
+        for (part, worn) in dress.worn.iter_mut().enumerate() {
+            let Some(worn) = worn else { continue };
+            let Some(old) = &dress.coats[part] else {
+                continue;
+            };
+            if !old.snapshot.current(&worn.coat) {
+                let slot = Arc::make_mut(&mut dress.coats)[part]
+                    .as_mut()
+                    .expect("a coat");
+                Arc::make_mut(slot).update(&mut worn.coat);
+                changed = true;
+            }
+        }
+        if changed {
             craft.coats = Some(dress.coats.clone());
         }
     }

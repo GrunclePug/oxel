@@ -94,25 +94,83 @@ fn coat_surface(s: CoatOut, front: bool) -> CoatSurface {
     let uv = s.uv * thing.size.xy;
     let range = distance(s.p, frame.eye.xyz);
     let pixel = max(length(fwidth(s.own)), 1e-5);
-    let body = textureSampleLevel(coat_maps, coat_sampler, uv, 0, 0.);  // thickness, water on top, wet, snow
-    let soil = textureSampleLevel(coat_maps, coat_sampler, uv, 1, 0.);  // shares of the area by mineral
-    let more = textureSampleLevel(coat_maps, coat_sampler, uv, 2, 0.);  // ice, share of the area under soil
+    var body = textureSampleLevel(coat_maps, coat_sampler, uv, 0, 0.);  // thickness, water on top, wet, snow
+    var soil = textureSampleLevel(coat_maps, coat_sampler, uv, 1, 0.);  // shares of the area by mineral
+    var more = textureSampleLevel(coat_maps, coat_sampler, uv, 2, 0.);  // ice, soil cover, soot cover, heat sear
+    if over && body.x <= 0. && body.y <= 0. && body.w <= 0. && more.x <= 0. && more.y <= 0. && more.z <= 0. && more.w <= 0. {
+        discard;
+    }
     let near = 1. - smoothstep(0.0015, 0.006, pixel);
     let mid = 1. - smoothstep(0.006, 0.03, pixel);
+
+    // Up close, blend the 2x2 texel neighbourhood by thickness so mud edges follow its
+    // depth instead of square texel lines, and wet mud keeps its colour to the rim.
+    if mid > 0. && (more.y > 0. || body.w > 0.) {
+        let p = s.uv - vec2f(0.5);
+        let base = floor(p);
+        let f = p - base;
+        let sf = f * f * (vec2f(f32(3)) - 2. * f);
+        let w00 = (1. - sf.x) * (1. - sf.y);
+        let w10 = sf.x * (1. - sf.y);
+        let w01 = (1. - sf.x) * sf.y;
+        let w11 = sf.x * sf.y;
+        let u0 = (base + vec2f(0.5)) * thing.size.xy;
+        let u1 = (base + vec2f(1. + 0.5)) * thing.size.xy;
+        let b00 = textureSampleLevel(coat_maps, coat_sampler, vec2f(u0.x, u0.y), 0, 0.);
+        let b10 = textureSampleLevel(coat_maps, coat_sampler, vec2f(u1.x, u0.y), 0, 0.);
+        let b01 = textureSampleLevel(coat_maps, coat_sampler, vec2f(u0.x, u1.y), 0, 0.);
+        let b11 = textureSampleLevel(coat_maps, coat_sampler, vec2f(u1.x, u1.y), 0, 0.);
+        let s00 = textureSampleLevel(coat_maps, coat_sampler, vec2f(u0.x, u0.y), 1, 0.);
+        let s10 = textureSampleLevel(coat_maps, coat_sampler, vec2f(u1.x, u0.y), 1, 0.);
+        let s01 = textureSampleLevel(coat_maps, coat_sampler, vec2f(u0.x, u1.y), 1, 0.);
+        let s11 = textureSampleLevel(coat_maps, coat_sampler, vec2f(u1.x, u1.y), 1, 0.);
+        let m00 = textureSampleLevel(coat_maps, coat_sampler, vec2f(u0.x, u0.y), 2, 0.);
+        let m10 = textureSampleLevel(coat_maps, coat_sampler, vec2f(u1.x, u0.y), 2, 0.);
+        let m01 = textureSampleLevel(coat_maps, coat_sampler, vec2f(u0.x, u1.y), 2, 0.);
+        let m11 = textureSampleLevel(coat_maps, coat_sampler, vec2f(u1.x, u1.y), 2, 0.);
+
+        // Thickness-weighted material shares avoid dry/faded halos at mud rims.
+        let tw00 = w00 * (b00.x + 1e-4 * m00.y + 1e-6);
+        let tw10 = w10 * (b10.x + 1e-4 * m10.y + 1e-6);
+        let tw01 = w01 * (b01.x + 1e-4 * m01.y + 1e-6);
+        let tw11 = w11 * (b11.x + 1e-4 * m11.y + 1e-6);
+        let tw_sum = tw00 + tw10 + tw01 + tw11;
+        let soil_t = (s00 * tw00 + s10 * tw10 + s01 * tw01 + s11 * tw11) / tw_sum;
+        let wet_t = (b00.z * tw00 + b10.z * tw10 + b01.z * tw01 + b11.z * tw11) / tw_sum;
+
+        // Thicker texels bulge slightly further across the cell boundary into rounded lobes.
+        let hb00 = w00 * (1. + min(b00.x, 0.01) * 100.);
+        let hb10 = w10 * (1. + min(b10.x, 0.01) * 100.);
+        let hb01 = w01 * (1. + min(b01.x, 0.01) * 100.);
+        let hb11 = w11 * (1. + min(b11.x, 0.01) * 100.);
+        let hb_sum = hb00 + hb10 + hb01 + hb11;
+        let deep_t = (b00.x * hb00 + b10.x * hb10 + b01.x * hb01 + b11.x * hb11) / hb_sum;
+        let snow_t = (b00.w * hb00 + b10.w * hb10 + b01.w * hb01 + b11.w * hb11) / hb_sum;
+        let cov_t = (m00.y * hb00 + m10.y * hb10 + m01.y * hb01 + m11.y * hb11) / hb_sum;
+
+        body.x = mix(body.x, deep_t, mid);
+        body.z = mix(body.z, wet_t, mid);
+        body.w = mix(body.w, snow_t, mid);
+        soil = mix(soil, soil_t, mid);
+        more.y = mix(more.y, cov_t, mid);
+    }
 
     let lumps = coat_noise(s.own, 0.011, 3.);
     let clods = coat_noise(s.own, 0.037, 17.);
     let grit = coat_noise(s.own, 0.0032, 31.);
+    let pitch_n = coat_noise(s.own, max(thing.size.w, 0.01), f32(7));
     let rough_n = (0.62 * lumps.w * mid + 0.66 * clods.w + 0.42 * grit.w * near);
+    let edge_n = rough_n + 0.5 * pitch_n.w * mid;
 
     // Soil lies in patches where there is little of it, and closed where there is much. Dust
     // has no crumbs to make patches: thinner than a hair it is a veil.
     let crumbs = smoothstep(0.00004, 0.0004, body.x);
-    let hidden = coat_cover(clamp(more.y, 0., 1.), rough_n, mix(0.12, 0.85 * mid, crumbs));
-    let white = coat_cover(clamp(body.w, 0., 1.), -rough_n, 0.7 * mid);
+    let hidden = coat_cover(clamp(more.y, 0., 1.), mix(rough_n, edge_n, crumbs), mix(0.12, 0.85 * mid, crumbs));
+    let white = coat_cover(clamp(body.w, 0., 1.), -edge_n, 0.7 * mid);
     let kinds = soil / max(1e-5, dot(soil, vec4f(1.)));
     let firm = 1. - 0.45 * body.z;
-    var high = body.x;
+    let rim = smoothstep(0., 0.5, hidden);
+    var high = body.x * mix(1., rim, crumbs * mid);
     // Its face is as lumpy as it is thick, and slurry is smooth.
     high += min(body.x, 0.02) * hidden * (0.26 * clods.w + 0.22 * lumps.w * mid) * firm;
     high += min(body.x, 0.004) * hidden * 0.12 * grit.w * near * firm * (0.4 + kinds.x + kinds.y);
@@ -124,6 +182,26 @@ fn coat_surface(s: CoatOut, front: bool) -> CoatSurface {
     colour = mix(colour, colour * dark, hidden);
     var rough = mix(thing.paint.w, 0.93, hidden);
     var metal = max(thing.size.z, 0.) * (1. - hidden);
+    // Permanent reentry heat marks and exhaust soot sit on the skin beneath snow and water.
+    let sear = clamp(more.w, 0., 1.);
+    let soot = clamp(more.z, 0., 1.);
+    let scorch = max(sear, soot);
+    if sear > 0. {
+        let temper = vec3f(0.25, 0.1, 0.01) * (1. + 0.1 * clods.w);
+        let char_col = vec3f(0.01, 0.01, 0.01) * (2. + clods.w);
+        let burnt = mix(temper, char_col, smoothstep(0.25, 1., sear));
+        let mark = sear * (1. - hidden);
+        colour = mix(colour, burnt, mark);
+        rough = mix(rough, 1. - 0.1, mark);
+        metal *= 1. - mark;
+    }
+    if soot > 0. {
+        let carbon = vec3f(0.01, 0.01, 0.01) * (2. + 0.5 * clods.w);
+        let mask = soot * (1. - hidden);
+        colour = mix(colour, carbon, mask);
+        rough = mix(rough, 1. - 0.1, mask);
+        metal *= 1. - mask;
+    }
     // Paste that is full of water has a skin of it.
     var film = hidden * smoothstep(0.55, 0.95, body.z);
     if white > 0. {
@@ -180,7 +258,7 @@ fn coat_surface(s: CoatOut, front: bool) -> CoatSurface {
 
     // What lies on a thing that somebody else has drawn leaves holes where that is clean,
     // and water shows it through.
-    let solid = max(hidden, white);
+    let solid = max(max(hidden, white), scorch);
     let there = select(1., max(solid, film), over);
     if there < 0.004 { discard; }
     var m = material(clamp(colour / there, vec3f(0.), vec3f(0.95)), rough, metal, n);

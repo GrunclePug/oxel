@@ -502,7 +502,8 @@ impl Hand<'_> {
         for (i, want) in wants.iter_mut().enumerate() {
             let spot = (place * TEXELS + i) as u32;
             let stock = self.coat.stock(spot);
-            let dry: f32 = stock.kg[..Stuff::Ice as usize].iter().sum();
+            let dry: f32 = stock.kg[..Stuff::Ice as usize].iter().sum::<f32>()
+                + stock.kg[Stuff::Soot as usize];
             if which >> i & 1 == 0 || dry <= 0. {
                 continue;
             }
@@ -522,6 +523,16 @@ impl Hand<'_> {
                 let off = steps((share * stock.kg[k]).min(stock.kg[k]), k as u32);
                 if off > 0 && share > 0. {
                     gone[k] += u64::from(self.coat.take(spot, stuff, off));
+                }
+            }
+            let soot = Stuff::Soot as usize;
+            if stock.kg[soot] > 0. && share > 0. {
+                let off = steps(
+                    (0.25 * share * stock.kg[soot]).min(stock.kg[soot]),
+                    soot as u32,
+                );
+                if off > 0 {
+                    gone[soot] += u64::from(self.coat.take(spot, Stuff::Soot, off));
                 }
             }
         }

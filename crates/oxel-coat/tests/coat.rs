@@ -519,3 +519,62 @@ fn a_still_dry_coat_sleeps_without_work() {
     assert!(!coat.is_calm(&calm, &wet, 1. / 60.));
     assert!(!Settings::OFF.on && Settings::default().on);
 }
+
+/// Exhaust soot clings strongly and resists washing; reentry heat marks weigh nothing,
+/// never wash off, and clear on repair.
+#[test]
+fn soot_clings_and_heat_marks_persist() {
+    let mut coat = Coat::new(plate(), Base::STEEL);
+    coat.spread(Stuff::Soot, 0.005, 0.25, |p| p[1] > 0.004);
+    let soot_laid = coat.by_stuff()[Stuff::Soot as usize];
+    assert!(soot_laid > 0.);
+    // Light wind and tilt keep soot in place.
+    let motion = Motion {
+        turn: turn(X, 1.2),
+        ..Motion::default()
+    };
+    let windy = Air {
+        wind: [10., 0., 0.],
+        ..DAMP
+    };
+    let mut gone = vec![];
+    for _ in 0..120 {
+        coat.step(&motion, &windy, 1. / 60., &mut gone);
+    }
+    let soot_after = coat.by_stuff()[Stuff::Soot as usize];
+    assert!(
+        soot_after > 0.9 * soot_laid,
+        "soot blew off: {soot_after} of {soot_laid}"
+    );
+    // Heat marks weigh nothing, only grow on hot faces, survive rain, and clear on repair.
+    let mut hull = Coat::new(plate(), Base::STEEL);
+    hull.sear(|_, out| if out[1] > 0.5 { 1400. } else { 400. }, 10.);
+    assert_eq!(hull.kg(), 0., "heat marks add no mass");
+    let top_spot = hull
+        .surface()
+        .spots
+        .iter()
+        .position(|s| s.area > 0. && s.out[1] > 0.9)
+        .unwrap() as u32;
+    let bot_spot = hull
+        .surface()
+        .spots
+        .iter()
+        .position(|s| s.area > 0. && s.out[1] < -0.9)
+        .unwrap() as u32;
+    let hot = hull.sear_at(top_spot);
+    assert!(hot > 0.3, "top should be seared: {hot}");
+    assert_eq!(hull.sear_at(bot_spot), 0., "cool side stays pristine");
+    // Heavy rain does not wash away heat marks.
+    let rain = [Cloud::rain(60., [0.; 3], 9.81)];
+    let storm = Air {
+        clouds: &rain,
+        ..DAMP
+    };
+    for _ in 0..120 {
+        hull.step(&motion, &storm, 1. / 60., &mut gone);
+    }
+    assert_eq!(hull.sear_at(top_spot), hot);
+    hull.clean_sear();
+    assert_eq!(hull.sear_at(top_spot), 0.);
+}

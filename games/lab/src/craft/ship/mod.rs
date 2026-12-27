@@ -10,6 +10,7 @@ mod look;
 use super::{
     Camera, Card, Craft, Helm, Shape, Shown,
     bumps::{Mover, Moves},
+    coats::Coated,
 };
 pub use aloft::Aloft;
 use egui::Key;
@@ -980,6 +981,67 @@ impl Craft for Vessel {
         if let Some(f) = &self.flight {
             let pose = f.pose();
             out.extend(f.ship.jets().map(|jet| blast(&pose, jet)));
+        }
+    }
+    fn mark(&mut self, coats: &mut [Option<&mut oxel_coat::Coat>], dt: f64) {
+        let Some(f) = &self.flight else { return };
+        let onset = f64::from(700u16);
+        let mut idx = 0;
+        for ship in std::iter::once(&f.ship).chain(f.others()) {
+            let shown = ship.shown();
+            let hot = shown.iter().map(|p| p.heat).fold(0f64, f64::max);
+            let jets: Vec<_> = ship.jets().filter(|j| j.plume.force > 0.).collect();
+            let pieces = places(&self.made.pieces, ship).count();
+            if hot <= onset && jets.is_empty() {
+                idx += pieces;
+                continue;
+            }
+            let vel = ship.at.q.inverse() * ship.at.v;
+            let windward = vel.normalize_or_zero().as_vec3();
+            for (shape, at, turn) in places(&self.made.pieces, ship) {
+                let Some(coat) = coats.get_mut(idx).and_then(Option::as_deref_mut) else {
+                    idx += 1;
+                    continue;
+                };
+                idx += 1;
+                let part_heat = self
+                    .made
+                    .pieces
+                    .get(shape)
+                    .and_then(|p| shown.iter().find(|s| s.part == p.part))
+                    .map_or(0., |p| p.heat);
+                if part_heat > onset {
+                    let back = turn.inverse();
+                    let into = (back * windward.as_dvec3()).as_vec3().to_array();
+                    let temp = part_heat as f32;
+                    coat.sear(
+                        |_, out| {
+                            let face = (out[0] * into[0] + out[1] * into[1] + out[2] * into[2])
+                                .max(0.);
+                            // Windward faces take full stagnation heat; leeward stays cooler.
+                            temp * (0.25 + (1. - 0.25) * face)
+                        },
+                        dt,
+                    );
+                }
+                if !jets.is_empty() {
+                    let back = turn.inverse();
+                    let rest = oxel_coat::Motion::default();
+                    for jet in &jets {
+                        let local = (back * (jet.at - at)).to_array();
+                        let mut kg = [0.; oxel_coat::STUFFS];
+                        // Trace exhaust carbon proportional to thrust (kg/s * dt).
+                        kg[oxel_coat::Stuff::Soot as usize] = 1e-9 * jet.plume.force * dt;
+                        let puff = oxel_coat::Puff {
+                            at: local,
+                            sigma: (2. * jet.plume.exit).max(1.),
+                            wind: [0.; 3],
+                            kg,
+                        };
+                        oxel_coat::settle(coat, &rest, &puff, [1., 1., 1.]);
+                    }
+                }
+            }
         }
     }
     fn show(&self, world: &Domain) -> Shown {

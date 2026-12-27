@@ -26,7 +26,7 @@ pub use snapshot::{Sample, Snapshot};
 use anyhow::Result;
 use bytemuck::{Pod, Zeroable};
 use glam::{Affine3A, Mat4, Quat, Vec3};
-use oxel_coat::{Coat, STUFFS, Stuff, Surface, TEXELS, TILE, shapes::Mesh};
+use oxel_coat::{Coat, Stuff, Surface, TEXELS, TILE, shapes::Mesh};
 use oxel_ground::Location;
 use oxel_ground_render::{
     Actors, Ball, Caster, Casters, Corners, DEPTH, GBUFFER_TARGETS, Gpu, HDR, Kit, MOTION,
@@ -445,8 +445,9 @@ impl Coats {
 /// What one texel of a coat looks like.
 fn texel(coat: &Coat, spot: u32) -> [Texel; LAYERS as usize] {
     let stock = coat.stock(spot);
+    let sear = coat.sear_at(spot);
     let mass = stock.mass();
-    if mass <= 0. {
+    if mass <= 0. && sear <= 0. {
         return [[half::f16::ZERO; 4]; LAYERS as usize];
     }
     let state = stock.state(coat.base(), coat.habits(), 0.);
@@ -454,14 +455,19 @@ fn texel(coat: &Coat, spot: u32) -> [Texel; LAYERS as usize] {
     let soil: f32 = minerals.iter().sum();
     let cover = |depth: f32| -(-depth).exp_m1();
     let solid: f32 = stock.kg[..4].iter().sum();
-    let water = stock.kg[STUFFS - 1] - state.free;
+    let water = stock.kg[Stuff::Water as usize] - state.free;
     let wet = (water / (0.3 * solid + 0.07 * stock.kg[Stuff::Snow as usize]).max(1e-6)).min(1.);
     let share = cover(soil) / soil.max(1e-9);
     let [g, s, d, m] = minerals.map(|v| v * share);
     [
         [state.deep, state.free, wet, cover(snow)],
         [g, s, d, m],
-        [stock.kg[Stuff::Ice as usize], cover(soil), 0., 0.],
+        [
+            stock.kg[Stuff::Ice as usize],
+            cover(soil),
+            cover(stock.hides_soot()),
+            sear,
+        ],
     ]
     .map(|texel| texel.map(half::f16::from_f32))
 }

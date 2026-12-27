@@ -70,7 +70,7 @@ fn skirt_band(temp_k: f64) -> usize {
 
 /// One rigid piece of the picture, in the axes of the ship.
 pub struct Piece {
-    part: usize,
+    pub(super) part: usize,
     moves: Moves,
     /// For radiative engine bells: `(motor_index, band_index)` selected in `places`.
     glow: Option<(usize, usize)>,

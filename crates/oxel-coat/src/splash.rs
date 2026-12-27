@@ -295,7 +295,7 @@ fn splat(
     let mut stays = [0; STUFFS];
     for (k, stuff) in ALL.into_iter().enumerate() {
         let share = match stuff {
-            _ if holds || stuff == Stuff::Water => 1.,
+            _ if holds || stuff == Stuff::Water || stuff == Stuff::Soot => 1.,
             Stuff::Dirt | Stuff::Mud => f64::from(dust),
             _ => 0.,
         };

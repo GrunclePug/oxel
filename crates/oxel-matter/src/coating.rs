@@ -19,8 +19,9 @@ pub enum Stuff {
     Snow,
     Ice,
     Water,
+    Soot,
 }
-pub const STUFFS: usize = 7;
+pub const STUFFS: usize = 8;
 pub const ALL: [Stuff; STUFFS] = [
     Stuff::Gravel,
     Stuff::Sand,
@@ -29,14 +30,16 @@ pub const ALL: [Stuff; STUFFS] = [
     Stuff::Snow,
     Stuff::Ice,
     Stuff::Water,
+    Stuff::Soot,
 ];
 
 /// That in which drops, films and dust were measured.
 const STANDARD: f32 = oxel_systems::STANDARD_GRAVITY as f32;
-/// Quartz, ice and water without any voids, kg/m³.
+/// Quartz, ice, water and amorphous carbon soot without voids, kg/m³.
 const GRAIN: f32 = 2650.;
 const ICE: f32 = 917.;
 const WATER: f32 = 1000.;
+const SOOT: f32 = 1800 as f32;
 /// Surface tension of water, N/m, and its viscosity at 15 °C, Pa s.
 const TENSION: f32 = 0.0735;
 const VISCOSITY: f32 = 1.14e-3;
@@ -48,6 +51,7 @@ impl Stuff {
             Self::Gravel | Self::Sand | Self::Dirt | Self::Mud => GRAIN,
             Self::Snow | Self::Ice => ICE,
             Self::Water => WATER,
+            Self::Soot => SOOT,
         }
     }
     /// Width of its grains, m. For soils with crumbs that of the grains in them.
@@ -57,6 +61,7 @@ impl Stuff {
             Self::Sand => 0.00085,
             Self::Dirt | Self::Mud => 0.000_075,
             Self::Snow => 0.0005,
+            Self::Soot => 1e-6,
             Self::Ice | Self::Water => 0.,
         }
     }
@@ -68,11 +73,15 @@ impl Stuff {
             Self::Dirt => 0.532,
             Self::Mud => 0.483,
             Self::Snow => 0.11,
+            Self::Soot => 0.25,
             Self::Ice | Self::Water => 1.,
         }
     }
     pub const fn is_soil(self) -> bool {
         (self as u8) < Self::Snow as u8
+    }
+    pub const fn is_soot(self) -> bool {
+        matches!(self, Self::Soot)
     }
 }
 
@@ -109,6 +118,8 @@ params! {
         pub slips: f32 = 0.6, "mud lets go at" [0.05..=20., "m/s", 0.1];
         /// Dust that no wind and no turning takes off.
         pub dust: f32 = 1., "dust clings" [0.0..=20., unit::PERCENT, 0.1];
+        /// How strongly exhaust soot clings to paint and steel.
+        pub soot: f32 = 1., "soot clings" [0.0..=10., unit::PERCENT, 0.1];
         /// How fast dust and mist out of the air settle on things.
         pub settles: f32 = 1., "dust settles" [0.0..=50., unit::PERCENT, 0.1];
         /// How firmly snow holds on to things.
@@ -310,12 +321,17 @@ impl Stock {
             of(Stuff::Snow, 5e-4),
         ]
     }
+    /// Area of soot grains against the light on each m². Carbon soot is much finer and darker
+    /// than road dust, so a fraction of a gram visibly darkens white paint.
+    pub fn hides_soot(&self) -> f32 {
+        self.kg[Stuff::Soot as usize] * 2. / (Stuff::Soot.density() * Stuff::Soot.grain())
+    }
     /// What it is like on this surface at this temperature in °C.
     pub fn state(&self, base: &Base, habits: &Habits, celsius: f32) -> State {
-        let [gravel, sand, dirt, mud, snow, ice, water] = self.kg;
+        let [gravel, sand, dirt, mud, snow, ice, water, soot] = self.kg;
         let (coarse, fines) = (gravel + sand, dirt + mud);
         let soil = coarse + fines;
-        let dry = soil + snow + ice;
+        let dry = soil + snow + ice + soot;
         if dry <= 0. {
             return State {
                 free: water,
@@ -334,15 +350,16 @@ impl Stock {
         let in_soil = held.min(pores.max(takes));
         let free = water - held;
         let wet = in_soil / WATER;
-        let deep = (self.soil).max(solid + wet) + self.snow + ice / ICE;
+        let soot_deep = soot / (SOOT * Stuff::Soot.loose());
+        let deep = (self.soil).max(solid + wet) + self.snow + ice / ICE + soot_deep;
         let filled = if pores > 0. {
             (in_soil / pores).min(1.)
         } else {
             0.
         };
 
-        // Shares of the layer: paste of fines, coarse grains, snow and ice.
-        let volume = (solid + wet + self.snow + ice / ICE).max(1e-12);
+        // Shares of the layer: paste of fines, coarse grains, snow, ice and soot.
+        let volume = (solid + wet + self.snow + ice / ICE + soot_deep).max(1e-12);
         let paste = if fines > 0. {
             (fines / GRAIN + wet * (fines / soil).max(filled.min(0.9))) / volume
         } else {
@@ -351,6 +368,7 @@ impl Stock {
         let grit = (coarse / GRAIN) / volume;
         let packed = self.snow / volume;
         let frozen = (ice / ICE) / volume;
+        let carbon = soot_deep / volume;
 
         let index = if fines > 0. {
             (in_soil / fines - plastic) / (liquid - plastic)
@@ -381,8 +399,10 @@ impl Stock {
         let peels = (PEELS_M / deep).powi(2).min(1.);
         let crust = joined * CRUST_PA * smooth(0.3, -0.6, index) * peels;
         let mud = (joined * base.sticks * pull_off_pa(index, share)).max(crust);
-        let stuck =
-            habits.sticks * (paste * mud + grit * bridge) + habits.snow * packed * snow_sticks;
+        let soot_holds = habits.soot * carbon * CRUST_PA;
+        let stuck = habits.sticks * (paste * mud + grit * bridge)
+            + habits.snow * packed * snow_sticks
+            + soot_holds;
         let ices = if ice > 0. {
             ice_pa(celsius) * frozen.min(1.)
         } else {
@@ -395,7 +415,7 @@ impl Stock {
             mass: dry + held,
             free,
             deep,
-            stays: own + cement,
+            stays: own + cement + soot_holds,
             rubs: base.rubs * (1. - floats).max(0.) * (1. - 0.4 * packed),
             thick: if flows {
                 habits.thick * paste_viscosity(index)
@@ -403,8 +423,8 @@ impl Stock {
                 0.
             },
             sticks: stuck + habits.ice * ices,
-            tears: 2. * own + cement,
-            dust: habits.dust * fines / dry,
+            tears: 2. * own + cement + soot_holds,
+            dust: (habits.dust * fines + habits.soot * 10. * soot) / dry,
         }
     }
 }

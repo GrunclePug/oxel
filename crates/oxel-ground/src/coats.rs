@@ -309,7 +309,7 @@ impl Coupling {
                 at,
                 sigma: cloud.sigma,
                 wind,
-                kg: [gravel, sand, dirt, mud, snow, 0., water],
+                kg: [gravel, sand, dirt, mud, snow, 0., water, 0.],
             };
             let speeds = [
                 eddies(friction, cloud.drag),
@@ -317,7 +317,7 @@ impl Coupling {
                 eddies(f64::from(STIRS) * friction, cloud.drag),
             ];
             let deep = speeds.map(|v| v * time);
-            let [gravel, sand, dirt, mud, snow, _, water] = settle(coat, motion, &puff, deep);
+            let [gravel, sand, dirt, mud, snow, _, water, _] = settle(coat, motion, &puff, deep);
             [gravel, sand, dirt, mud, water, snow]
         });
     }

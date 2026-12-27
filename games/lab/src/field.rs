@@ -848,14 +848,12 @@ impl Field {
         };
         if settings.on {
             let start = Instant::now();
-            self.wardrobe.get_or_insert_default().dress(
-                &mut self.world,
-                &mut crafts,
-                &settings,
-                due,
-                self.patient,
-            );
-            for ((_, craft), shown) in self.crafts.iter_mut().zip(&crafts) {
+            let wardrobe = self.wardrobe.get_or_insert_default();
+            wardrobe.dress(&mut self.world, &mut crafts, &settings, due, self.patient);
+            for ((_, craft), shown) in self.crafts.iter_mut().zip(&mut crafts) {
+                if let Some(dt) = due {
+                    wardrobe.mark(shown, |coats| craft.mark(coats, dt));
+                }
                 if let Some(coats) = &shown.coats {
                     craft.wears(&mut self.world, coats);
                 }

@@ -226,6 +226,7 @@ impl Settings {
             thick: 1.,
             slips: 1.,
             dust: 1.,
+            soot: 1.,
             settles: 1.,
             snow: 1.,
             ice: 1.,
@@ -281,6 +282,8 @@ struct Tile {
     heaps: [[u32; TEXELS]; STUFFS],
     /// Share of the fines that were wet together, 0 to 255.
     set: [u8; TEXELS],
+    /// Permanent thermal heat discoloration, 0 (pristine) to 255 (charred). Not matter.
+    sear: [u8; TEXELS],
     /// How firmly each texel holds, from what lies there and its warmth.
     states: [State; TEXELS],
     celsius: f32,
@@ -328,6 +331,7 @@ impl Tile {
             place,
             heaps: [[0; TEXELS]; STUFFS],
             set: [0; TEXELS],
+            sear: [0; TEXELS],
             states: [State::default(); TEXELS],
             celsius,
             since: 0.,
@@ -369,7 +373,7 @@ impl Tile {
         stock
     }
     fn is_bare(&self) -> bool {
-        self.heaps.iter().flatten().all(|h| weight(*h) == 0)
+        self.heaps.iter().flatten().all(|h| weight(*h) == 0) && self.sear.iter().all(|s| *s == 0)
     }
     /// Put so many steps on a texel. Returns those that found no room.
     fn put(&mut self, i: usize, k: usize, steps: u32, pack: u32) -> u32 {
@@ -715,6 +719,69 @@ impl Coat {
         match self.of[place] {
             NONE => Stock::default(),
             t => self.tiles[t as usize].stock(i, self.per(spot as usize)),
+        }
+    }
+    /// Permanent heat discoloration on a texel, 0 to 1.
+    pub fn sear_at(&self, spot: u32) -> f32 {
+        let (place, i) = (spot as usize / TEXELS, spot as usize % TEXELS);
+        match self.of[place] {
+            NONE => 0.,
+            t => f32::from(self.tiles[t as usize].sear[i]) / f32::from(u8::MAX),
+        }
+    }
+    /// Let skin heat in K leave permanent thermal marks over `dt` seconds. Above 700 K
+    /// paint and TPS oxidize and char; marks never wash off until repaired.
+    pub fn sear(&mut self, kelvin: impl Fn([f32; 3], [f32; 3]) -> f32, dt: f64) {
+        if dt <= 0. {
+            return;
+        }
+        let onset = f32::from(700u16);
+        let rate = (1. - (-dt / 10.).exp()) as f32;
+        let next_rev = self.revision + 1;
+        let surface = self.surface.clone();
+        let mut changed = false;
+        for (spot_i, spot) in surface.spots.iter().enumerate() {
+            if spot.area <= 0. {
+                continue;
+            }
+            let temp = kelvin(spot.at, spot.out);
+            if temp <= onset {
+                continue;
+            }
+            let goal = ((temp - onset) / 1000.).clamp(0., 1.);
+            let (place, i) = (spot_i / TEXELS, spot_i % TEXELS);
+            let tile = self.tile(place, self.celsius);
+            let old = f32::from(tile.sear[i]) / f32::from(u8::MAX);
+            if goal <= old {
+                continue;
+            }
+            let next = ((old + (goal - old) * rate) * f32::from(u8::MAX))
+                .round()
+                .clamp(0., f32::from(u8::MAX)) as u8;
+            if next > tile.sear[i] {
+                tile.sear[i] = next;
+                tile.revision = next_rev;
+                changed = true;
+            }
+        }
+        if changed {
+            self.revision = next_rev;
+        }
+    }
+    /// Clear all thermal heat marks, as after a hull repair.
+    pub fn clean_sear(&mut self) {
+        let mut changed = false;
+        for tile in &mut self.tiles {
+            if tile.sear.iter().any(|s| *s != 0) {
+                tile.sear = [0; TEXELS];
+                tile.emptier = true;
+                tile.revision = self.revision + 1;
+                changed = true;
+            }
+        }
+        if changed {
+            self.revision += 1;
+            self.sweep();
         }
     }
     /// The tiles that changed after some revision: their place in the picture and the
@@ -1432,9 +1499,10 @@ impl Coat {
                     continue;
                 }
                 // Of what creeps with the layer and of what the water takes along.
-                let [creeping, running] = match k {
-                    2 | 3 => [1., carries],
-                    6 => [1. - loose, loose],
+                let [creeping, running] = match ALL[k] {
+                    Stuff::Dirt | Stuff::Mud => [1., carries],
+                    Stuff::Soot => [1., 0.25 * carries],
+                    Stuff::Water => [1. - loose, loose],
                     _ => [1., 0.],
                 };
                 let all = weight(heap) as f32;
@@ -1622,7 +1690,7 @@ impl Coat {
             leave(
                 self,
                 &mut lumps[1],
-                6,
+                Stuff::Water as usize,
                 (state.free - 0.3 * firm * hangs) * part,
                 wide,
                 0,
@@ -1648,8 +1716,8 @@ impl Coat {
                 self.tiles[t].loose &= !(1 << i);
                 let stock = self.tiles[t].stock(i, per);
                 for k in 0..STUFFS {
-                    let all = if k == 6 {
-                        stock.kg[6] - state.free
+                    let all = if k == Stuff::Water as usize {
+                        stock.kg[k] - state.free
                     } else {
                         stock.kg[k]
                     };
@@ -1842,8 +1910,12 @@ impl Coat {
 /// Thickness of all that lies on a texel, m.
 fn thick(stock: &Stock) -> f32 {
     let soil: f32 = stock.kg[..4].iter().sum::<f32>() / Stuff::Dirt.density();
-    let water = stock.kg[6] / Stuff::Water.density();
-    stock.soil.max(soil + water) + stock.snow + stock.kg[5] / Stuff::Ice.density()
+    let water = stock.kg[Stuff::Water as usize] / Stuff::Water.density();
+    let soot = stock.kg[Stuff::Soot as usize] / (Stuff::Soot.density() * Stuff::Soot.loose());
+    stock.soil.max(soil + water)
+        + stock.snow
+        + stock.kg[Stuff::Ice as usize] / Stuff::Ice.density()
+        + soot
 }
 
 /// How many come if `due` do on average (Poisson, or its limit for many).
