@@ -32,7 +32,8 @@ pub struct Chase {
 }
 impl Chase {
     /// Moves a view that follows and stays behind. `dt` is in seconds of the player.
-    pub fn go(&mut self, camera: &mut Orbit, pose: &Subject, like: &Follow, dt: f64) {
+    pub fn go(&mut self, camera: &mut Orbit, pose: impl Into<Subject>, like: &Follow, dt: f64) {
+        let pose = pose.into();
         let front = DQuat::from_array(pose.orientation) * DVec3::Z;
         let speed = DVec3::from_array(pose.velocity).dot(front);
         let flat = front.x.hypot(front.z);
@@ -101,7 +102,7 @@ mod tests {
         [30., 60., 240.].map(|rate: f64| {
             let (mut chase, mut camera) = (Chase::default(), view(&pose));
             for _ in 0..(seconds * rate).round() as u32 {
-                chase.go(&mut camera, &pose, &Follow::default(), 1. / rate);
+                chase.go(&mut camera, pose, &Follow::default(), 1. / rate);
             }
             (camera.yaw, camera.pitch)
         })
@@ -122,7 +123,7 @@ mod tests {
         for frame in 0..600 {
             let speed = if frame < 18 { 6. } else { 0.7 };
             let pose = going(speed, 0., 1.5);
-            chase.go(&mut camera, &pose, &Follow::default(), 1. / 60.);
+            chase.go(&mut camera, pose, &Follow::default(), 1. / 60.);
             assert!(camera.yaw < 1.5 + 1e-6, "past it: {}", camera.yaw);
         }
         assert!(camera.yaw > 1.4, "{}", camera.yaw);
@@ -135,7 +136,7 @@ mod tests {
         for slope in [0.5, 0.] {
             for _ in 0..600 {
                 let pose = going(8., slope, 0.);
-                chase.go(&mut camera, &pose, &Follow::default(), 1. / 60.);
+                chase.go(&mut camera, pose, &Follow::default(), 1. / 60.);
             }
         }
         assert!((camera.pitch + 1.1).abs() < 0.01, "{}", camera.pitch);
@@ -150,7 +151,7 @@ mod tests {
         let (mut chase, mut camera, mut last) = (Chase::default(), view(&pose), 0.);
         let mut most = 0_f64;
         for frame in 0..240 {
-            chase.go(&mut camera, &pose, &Follow::default(), 1. / 60.);
+            chase.go(&mut camera, pose, &Follow::default(), 1. / 60.);
             let rate = 60. * (camera.yaw - last);
             if frame == 0 {
                 assert!(rate < 0.4, "it leaps off at {rate} rad/s");
@@ -176,7 +177,7 @@ mod tests {
         let (mut chase, mut camera) = (Chase::default(), view(&pose));
         camera.glance = 1.;
         let before = (camera.yaw, camera.pitch);
-        chase.go(&mut camera, &pose, &Follow::default(), 0.1);
+        chase.go(&mut camera, pose, &Follow::default(), 0.1);
         assert_eq!((camera.yaw, camera.pitch), before);
     }
 }

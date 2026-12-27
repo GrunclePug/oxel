@@ -32,7 +32,7 @@ gltf.workspace = true
 image.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-oxel-camera.workspace = true
+oxel-camera = { workspace = true, features = ["ground"] }
 oxel-replay.workspace = true
 oxel-capture.workspace = true
 oxel-audio = { workspace = true, features = ["device"] }
