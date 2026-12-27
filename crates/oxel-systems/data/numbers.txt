@@ -259,7 +259,7 @@
    5 crates/oxel-props-render/src/finish.rs
    8 crates/oxel-props-render/src/show.rs
    3 crates/oxel-props/src/contact.rs
-   3 crates/oxel-props/src/frame.rs
+   2 crates/oxel-props/src/frame.rs
   53 crates/oxel-props/src/kinds.rs
    4 crates/oxel-props/src/lib.rs
    8 crates/oxel-props/src/sample.rs
@@ -451,7 +451,7 @@
  114 games/lab/src/hud/parameters.rs
   74 games/lab/src/maps/bay.rs
   41 games/lab/src/maps/firs.rs
-  98 games/lab/src/maps/grounds.rs
+ 127 games/lab/src/maps/grounds.rs
  380 games/lab/src/maps/lake.rs
  132 games/lab/src/maps/lakeside.rs
  147 games/lab/src/maps/mod.rs

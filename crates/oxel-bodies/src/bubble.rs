@@ -72,9 +72,9 @@ pub(crate) struct Outside<'a, 'p> {
 /// The ground under a sleeper, and the water around one that swims.
 struct Under {
     bed: [f64; 5],
-    /// Whether the body rests on or stands in the ground. A hanging rail or sign plate
-    /// well above the soil does not wake when a wheel ruts the dirt underneath it.
-    resting: bool,
+    /// Lowest point of the sleeping body, m above the world origin. Used to ignore small
+    /// ground changes far beneath a suspended rail while still waking it if ground rises up.
+    low: f64,
     water: Option<(Cell, f64)>,
     /// Of one that is dry: the cells under its middle and its corners, and how high the
     /// water has to rise in each to wake it.
@@ -630,28 +630,6 @@ impl Bubble {
             };
             let all = (&*entries, &self.world);
             snap::share((&mut *ties, &strung), all, moves, h, &mut pulls);
-            for &tie in &strung {
-                let Some(tie) = ties.get(tie) else { continue };
-                let Some(joint) = self.world.impulse_joints.get(tie.handle) else {
-                    continue;
-                };
-                let stretched = tie.joint.engine.locked_axes.is_empty()
-                    && tie.joint.strength[0].is_finite()
-                    && {
-                        let p1 = self.world.bodies[joint.body1()].position()
-                            * joint.data.local_frame1.translation;
-                        let p2 = self.world.bodies[joint.body2()].position()
-                            * joint.data.local_frame2.translation;
-                        (p2 - p1).length() > 2. * TOUCH
-                    };
-                if stretched
-                    || tie
-                        .pull
-                        .is_some_and(|[_, most]| most > tie.joint.strength[0])
-                {
-                    self.world.remove_impulse_joint(tie.handle);
-                }
-            }
             for act in &mut acts {
                 let entry = entries
                     .get_mut(act.slot)
@@ -675,6 +653,29 @@ impl Bubble {
                 let held = pulls.iter().filter(|p| p.0 == act.slot).map(|p| p.1);
                 let breaks = snap::breaks(entry, &self.world, step, held, &mut loads);
                 act.breaks = act.breaks.or(breaks);
+            }
+            // Retire overloaded rod ties after bending has seen their impulse for this step.
+            for &tie in &strung {
+                let Some(tie) = ties.get(tie) else { continue };
+                let Some(joint) = self.world.impulse_joints.get(tie.handle) else {
+                    continue;
+                };
+                let stretched = tie.joint.engine.locked_axes.is_empty()
+                    && tie.joint.strength[0].is_finite()
+                    && {
+                        let p1 = self.world.bodies[joint.body1()].position()
+                            * joint.data.local_frame1.translation;
+                        let p2 = self.world.bodies[joint.body2()].position()
+                            * joint.data.local_frame2.translation;
+                        (p2 - p1).length() > 2. * TOUCH
+                    };
+                if stretched
+                    || tie
+                        .pull
+                        .is_some_and(|[_, most]| most > tie.joint.strength[0])
+                {
+                    self.world.remove_impulse_joint(tie.handle);
+                }
             }
             self.feel(entries, &awake);
             // Only once all have felt what touched them in this step. The water knows the
@@ -1103,13 +1104,11 @@ impl Bubble {
             })
         });
         let ground = bed(self.origin, land, low, high);
-        let top = ground.iter().copied().fold(f64::NEG_INFINITY, f64::max) - self.origin.local[1];
-        let resting = entry.root().is_some() || low.y <= top + 0.05;
         self.beds.insert(
             slot,
             Under {
                 bed: ground,
-                resting,
+                low: low.y + self.origin.local[1],
                 water,
                 dry,
             },
@@ -1160,9 +1159,6 @@ impl Bubble {
         stirred.sort_unstable();
         stirred.dedup();
         for slot in stirred {
-            if !self.beds[&slot].resting {
-                continue;
-            }
             let entry = entries.get(slot).expect("only members are watched");
             let body = &self.world.bodies[entry.handle];
             let boxes = body
@@ -1173,11 +1169,14 @@ impl Bubble {
                 .reduce(|a, b| engine::BoundingVolume::merged(&a, &b))
                 .expect("a body without a form is not watched");
             let now = bed(self.origin, land, all.mins, all.maxs);
-            if now
+            let under = &self.beds[&slot];
+            let moved = now
                 .iter()
-                .zip(&self.beds[&slot].bed)
-                .any(|(a, b)| (a - b).abs() > STIR)
-            {
+                .zip(&under.bed)
+                .any(|(a, b)| (a - b).abs() > STIR);
+            let near_ground = entry.root().is_some()
+                || under.bed.iter().chain(&now).any(|&h| under.low <= h + 0.05);
+            if moved && near_ground {
                 self.world.wake_up(entry.handle, true);
             }
         }

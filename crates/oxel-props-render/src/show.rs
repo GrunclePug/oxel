@@ -297,12 +297,16 @@ impl Props {
             ..Self::default()
         }
     }
-    /// What the next frames show, or nothing. With `wait` its models are there in the next
-    /// one, else as soon as they have been read. `snow` lies on level tops, kg/m².
+    /// What the next frames show, or nothing. Keeps the [`Settings`] configured on this
+    /// renderer. With `wait` its models are there in the next frame, else as soon as they
+    /// have been read. `snow` lies on level tops, kg/m².
     pub fn show(&mut self, gpu: &Gpu, seen: Option<&Seen>, snow: f32, wait: bool) {
-        self.show_with(gpu, seen, snow, wait, Settings::default());
+        self.show_with(gpu, seen, snow, wait, self.settings);
     }
-    /// The same with explicit [`Settings`].
+    /// The same with explicit [`Settings`]. Turning off releases all prop buffers and
+    /// models while keeping any already-built pipelines so re-enabling works without
+    /// another `restyle`. Constructing with [`Props::new(Settings::OFF)`] skips pipeline
+    /// creation entirely in `restyle`.
     pub fn show_with(
         &mut self,
         gpu: &Gpu,
@@ -360,14 +364,13 @@ impl Props {
         self.went.clear();
         self.draws.iter_mut().for_each(Vec::clear);
     }
-    /// Drop all GPU resources and CPU state when disabled.
+    /// Drop all per-world GPU buffers and models when disabled while keeping pipelines
+    /// (if built) so re-enabling works without waiting for another `restyle`.
     fn release(&mut self) {
         self.reset();
         self.models.clear();
         self.reads = None;
         self.table = None;
-        self.shared = None;
-        self.look = None;
         self.bins.clear();
         self.ids.clear();
         self.sent.clear();

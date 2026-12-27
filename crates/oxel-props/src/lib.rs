@@ -41,7 +41,11 @@ use oxel_ground::{
     Domain,
     systems::{params, params::*},
 };
-use std::{collections::BTreeMap, f64::consts::TAU, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    f64::consts::TAU,
+    sync::{Arc, LazyLock},
+};
 
 /// Switches for props and breaking structures. With [`Settings::OFF`] nothing is allocated,
 /// no bodies are created, no ticks run, and nothing is drawn.
@@ -327,6 +331,13 @@ impl Seen {
     }
 }
 
+/// Shared empty snapshot so disabled [`Things`] perform zero heap allocations.
+static EMPTY_SEEN: LazyLock<Seen> = LazyLock::new(|| Seen {
+    stood: Arc::new([]),
+    moved: Arc::new([]),
+    apart: Arc::new([]),
+});
+
 /// The body of one, and how far it has come out of its bed.
 struct Held {
     /// While something is near enough to run into it.
@@ -335,6 +346,8 @@ struct Held {
     /// Metres of `cut` that it still has below the ground.
     left: f64,
     now: (Location, DQuat),
+    /// Cyclic collision lane for modular bays whose rods overlap neighbours.
+    lane: Option<u8>,
 }
 /// The rods of one that breaks.
 #[derive(Default)]
@@ -428,11 +441,7 @@ impl Default for Things {
             rules: Tuned::new(Rules::default()),
             settings: Settings::default(),
             bodies: None,
-            seen: Seen {
-                stood: Arc::new([]),
-                moved: Arc::new([]),
-                apart: Arc::new([]),
-            },
+            seen: EMPTY_SEEN.clone(),
             held: vec![],
             which: BTreeMap::new(),
             raised: BTreeMap::new(),
@@ -491,16 +500,54 @@ impl Things {
                 cut,
                 left: cut.deep.max(0.),
                 now: (own.at, own.turn),
+                lane: None,
             });
             stood.push(own);
+        }
+        // Assign cyclic lanes (0..3) relative to each modular row's origin so adjacent bays
+        // never tie-break to the same lane across world-coordinate half-integer boundaries.
+        if settings.breakable {
+            let mut rows: Vec<(&'static str, DVec3, DVec3, f64, f64)> = Vec::new();
+            for (own, h) in stood.iter().zip(&mut held) {
+                let Some(pitch) = own.built().and_then(|b| b.frame.pitch) else {
+                    continue;
+                };
+                let step = pitch * own.scale;
+                let axis = own.turn * DVec3::X;
+                let pos = DVec3::from_array(own.at.relative_to(Location::ZERO));
+                let along = pos.dot(axis);
+                let origin = rows
+                    .iter()
+                    .find_map(|&(name, r_axis, r_pos, r_step, r_along)| {
+                        if name != own.kind.name || (r_step - step).abs() > 1e-3 {
+                            return None;
+                        }
+                        let align = r_axis.dot(axis);
+                        if 1. - align.abs() > 1e-2 {
+                            return None;
+                        }
+                        let delta = pos - r_pos;
+                        let perp = (delta - r_axis * delta.dot(r_axis)).length();
+                        (perp < 0.5 * step).then_some((r_axis, r_along))
+                    });
+                let (ref_axis, ref_along) = match origin {
+                    Some(found) => found,
+                    None => {
+                        rows.push((own.kind.name, axis, pos, step, along));
+                        (axis, along)
+                    }
+                };
+                let idx = ((pos.dot(ref_axis) - ref_along) / step).round() as i64;
+                h.lane = Some(idx.rem_euclid(3) as u8);
+            }
         }
         Self {
             settings,
             bodies: Some(bodies.clone()),
             seen: Seen {
                 stood: stood.into(),
-                moved: Arc::new([]),
-                apart: Arc::new([]),
+                moved: EMPTY_SEEN.moved.clone(),
+                apart: EMPTY_SEEN.apart.clone(),
             },
             held,
             squares,
@@ -595,7 +642,7 @@ impl Things {
             if self.settings.breakable
                 && let Some(built) = stood.built()
             {
-                let slots = built.raise(world, &bodies, (which, stood), &rules);
+                let slots = built.raise(world, &bodies, (which, stood, held.lane), &rules);
                 held.slot = slots.first().copied();
                 self.which.extend(slots.iter().map(|slot| (*slot, which)));
                 let apart = false;
@@ -750,14 +797,21 @@ impl Things {
             let Some((which, member)) = marked(rod.mark) else {
                 continue;
             };
-            let stood = &self.seen.stood[which as usize];
-            let (Some(raised), Some(built), Some(pose)) = (
+            if self.which.get(&slot).is_some_and(|&owner| owner != which) {
+                continue;
+            }
+            let (Some(stood), Some(raised)) = (
+                self.seen.stood.get(which as usize),
                 self.raised.get_mut(&which),
-                stood.built(),
-                bodies.pose(world, slot),
             ) else {
                 continue;
             };
+            let (Some(built), Some(pose)) = (stood.built(), bodies.pose(world, slot)) else {
+                continue;
+            };
+            if usize::from(member) >= built.frame.members.len() {
+                continue;
+            }
             let (at, turn) = built.whole(usize::from(member), stood.scale, &pose);
             let way = away(at, stood.at) + stood.reach() * turn.angle_between(stood.turn);
             raised.apart |= way > STILL || rod.torn != [false; 2];

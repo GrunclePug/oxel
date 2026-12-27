@@ -133,13 +133,37 @@ pub fn things() -> Vec<Thing> {
                 .sunk(0.28 * kind.body().high * scale),
         );
     }
+    // Rock-crawl course beyond the kerbs on the west apron, clear of all strips and poles.
+    let crawlers = [&kinds::ROCK_A, &kinds::ROCK_B, &kinds::ROCK_C];
+    for (k, (at, across)) in [
+        ([-53.6, 75.], 0.72),
+        ([-50.5, 78.], 0.85),
+        ([-52.8, 82.], 0.65),
+        ([-49.8, 86.], 0.95),
+        ([-54.4, 89.], 0.80),
+        ([-51.4, 93.], 0.70),
+        ([-53.5, 98.], 1.05),
+        ([-50.2, 103.], 0.78),
+        ([-52.6, 108.], 0.90),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let kind = crawlers[k % crawlers.len()];
+        let scale = across / (2. * kind.body().wide);
+        all.push(
+            Thing::new(kind, at, 1.9 * k as f64)
+                .scaled(scale)
+                .sunk(0.22 * kind.body().high * scale),
+        );
+    }
     let rocks = strewn(kinds::ROCKS, 11, [[-170., -110.], [160., 290.]], |at| {
         let [x, z] = at;
         // A rock-crawl patch on the west apron past the kerbs.
-        if (-58. ..-47.).contains(&x) && (76. ..150.).contains(&z) {
+        if (-58. ..-47.).contains(&x) && (72. ..148.).contains(&z) {
             return Some(Strewn {
-                stones: 7.,
-                largest: 1.1,
+                stones: 24.,
+                largest: 1.3,
             });
         }
         let out = beyond(at);

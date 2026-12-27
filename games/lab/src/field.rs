@@ -470,10 +470,15 @@ impl Field {
         self.poles = (self.bodies.as_ref()).map_or_else(Poles::default, |bodies| {
             Poles::plant(&mut self.world, bodies, &(self.report.map.poles)())
         });
-        let all = (self.report.map.things)(site);
-        self.things = (self.bodies.as_ref()).map_or_else(Things::default, |bodies| {
-            Things::lay_with(&self.world, bodies, &all, things::Settings::default())
-        });
+        let props = things::Settings::default();
+        self.things = if props.enabled {
+            (self.bodies.as_ref()).map_or_else(Things::default, |bodies| {
+                let all = (self.report.map.things)(site);
+                Things::lay_with(&self.world, bodies, &all, props)
+            })
+        } else {
+            Things::default()
+        };
         self.helm = 0;
         for (card, at, heading) in site.crafts() {
             self.put(card, at, heading);

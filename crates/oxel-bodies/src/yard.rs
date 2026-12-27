@@ -396,7 +396,11 @@ impl Yard {
         };
         let (first, second) = (home(a), home(b));
         self.merge(first, second);
-        if joint.engine.locked_axes == engine::JointAxesMask::LOCKED_SPHERICAL_AXES
+        let rod_tie = [a, b]
+            .into_iter()
+            .any(|s| self.entries.get(s).is_some_and(|e| e.frail.is_some()));
+        if rod_tie
+            && joint.engine.locked_axes == engine::JointAxesMask::LOCKED_SPHERICAL_AXES
             && joint.strength[0].is_finite()
         {
             let [ma, mb] = [a, b].map(|s| {
@@ -958,19 +962,6 @@ impl Yard {
                 }
                 continue;
             }
-            if let Some([_, most]) = tie.pull {
-                let home = self
-                    .entries
-                    .get(tie.ends[0])
-                    .expect("both ends of a tie are there")
-                    .bubble;
-                let world = &self.bubbles[&home].world;
-                let gone = world.impulse_joints.get(tie.handle).is_none();
-                if gone || most > tie.joint.strength[0] {
-                    broken.push(Link(slot));
-                }
-                continue;
-            }
             let home = self
                 .entries
                 .get(tie.ends[0])
@@ -978,8 +969,15 @@ impl Yard {
                 .bubble;
             let world = &self.bubbles[&home].world;
             let Some(joint) = world.impulse_joints.get(tie.handle) else {
+                broken.push(Link(slot));
                 continue;
             };
+            if let Some([_, most]) = tie.pull {
+                if most > tie.joint.strength[0] {
+                    broken.push(Link(slot));
+                }
+                continue;
+            }
             let (force, moment) = joint_load(joint, world.integration_parameters.dt / FIRM as f64);
             if force > tie.joint.strength[0] || moment > tie.joint.strength[1] {
                 broken.push(Link(slot));

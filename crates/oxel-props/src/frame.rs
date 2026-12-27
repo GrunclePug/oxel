@@ -190,7 +190,7 @@ impl Built {
         &self,
         world: &mut Domain,
         bodies: &Bodies,
-        (which, stood): (u32, &Stood),
+        (which, stood, lane): (u32, &Stood, Option<u8>),
         rules: &Rules,
     ) -> Vec<Slot> {
         let scale = stood.scale;
@@ -201,11 +201,6 @@ impl Built {
             }),
             _ => None,
         };
-        let lane = self.frame.pitch.map(|pitch| {
-            let axis = stood.turn * DVec3::X;
-            let along = DVec3::from_array(stood.at.relative_to(Location::ZERO)).dot(axis);
-            (along / (pitch * scale)).round().rem_euclid(3.) as u8
-        });
         let one = |(k, member): (usize, &Member)| {
             let (seat, turn) = self.seats[k];
             let mut section = member.section;

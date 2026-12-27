@@ -237,21 +237,31 @@ pub(crate) fn share(
         let ends = tie.ends.map(|end| entries.get(end).map(|e| e.handle));
         (ends == [Some(joint.body1()), Some(joint.body2())]).then_some(())
     };
+    // Only active ties need force sharing; sleeping bays do no work.
     let mut open: Vec<(Slot, [Slot; 2])> = (strung.iter())
         .filter_map(|slot| {
             let tie = ties.get(*slot)?;
-            known(tie).map(|()| (*slot, tie.ends))
+            known(tie)?;
+            let active = tie.ends.into_iter().any(|end| {
+                entries
+                    .get(end)
+                    .is_some_and(|e| !world.bodies[e.handle].is_sleeping())
+            });
+            active.then_some((*slot, tie.ends))
         })
         .collect();
     loop {
         let next = open.iter().flat_map(|t| t.1).find_map(|slot| {
+            let (was, took) = moves(slot)?;
             let entry = entries.get(slot)?;
+            let free = entry.root().is_none() && entry.led.is_none();
+            if !free {
+                return None;
+            }
             let unknown = open.iter().filter(|t| t.1.contains(&slot)).count();
             let found = loads.iter().filter(|l| l.0 == slot).count();
             let all = world.impulse_joints.attached_joints(entry.handle).count();
-            let free = entry.root().is_none() && entry.led.is_none();
-            (free && unknown <= 2 && unknown + found == all).then_some(())?;
-            Some((slot, entry, moves(slot)?))
+            (unknown <= 2 && unknown + found == all).then_some((slot, entry, (was, took)))
         });
         let Some((slot, entry, (was, took))) = next else {
             return;
@@ -493,7 +503,10 @@ impl Bubble {
                 body.set_additional_solver_iterations(crate::yard::ROD_FIRM - 1);
             }
             let new = (self.world).insert_impulse_joint(ends[0], ends[1], joint);
-            let known = ties.iter().find(|t| t.1.handle == old).map(|t| t.0);
+            let known = ties
+                .iter()
+                .find(|t| t.1.handle == old && t.1.ends.contains(&slot))
+                .map(|t| t.0);
             if let Some(tie) = known.and_then(|t| ties.get_mut(t)) {
                 tie.handle = new;
             }

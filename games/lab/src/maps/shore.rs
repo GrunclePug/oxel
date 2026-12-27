@@ -100,11 +100,11 @@ pub fn grown(at: [f64; 2]) -> Column {
     land
 }
 fn on(at: [f64; 2], land: &Column) -> Site {
-    // The yard and the plots are kept clear by whoever works there.
+    // The yard, the plots and the sandy landing beach stay clear of turf.
     let [x, z] = at;
     let kept = smooth(26., 18., x.abs()) * smooth(-30., -22., z) * smooth(16., 6., z);
     Site {
-        trodden: kept,
+        trodden: kept.max(landing(at)),
         ..Site::of(land, WARM)
     }
 }
