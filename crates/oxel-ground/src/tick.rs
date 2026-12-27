@@ -700,6 +700,7 @@ pub(crate) fn body(bed: &Coupling, truck: &Vehicle, dt: f64) -> Body {
 mod tests {
     use super::*;
 
+    #[derive(Clone)]
     struct Driver(Location, Vehicle);
 
     impl Guest for Driver {
@@ -756,6 +757,39 @@ mod tests {
         assert_eq!(bed.map.holders.len(), cars.len());
         // Once when the previous tick lets go, once when the first car comes.
         assert!(bed.searched > 0 && bed.searched <= 2 * bed.map.patches.len());
+    }
+
+    #[test]
+    fn wet_fleet_rebuilds_its_search_after_restore() {
+        let world = || {
+            crate::Domain::new_with_pickup(crate::TestBed {
+                water: 0.3,
+                ..Default::default()
+            })
+        };
+        let step = |w: &mut crate::Domain, guest: &mut Driver| {
+            w.step_among(1. / 60., crate::Controls::default(), None, &mut [guest]);
+        };
+        let mut running = world();
+        let mut car = Driver(
+            Location::at_cell(128, 0),
+            Vehicle {
+                first: 4,
+                ..Vehicle::default()
+            },
+        );
+        step(&mut running, &mut car);
+        assert_eq!(running.bed.map.holders.len(), 2);
+        assert!(running.bed.map.patches.iter().any(|t| t.contacted));
+        // Drivers outside the domain save their own state at the same tick.
+        let mut resumed = world();
+        resumed.restore(&running.checkpoint().unwrap()).unwrap();
+        let mut other = car.clone();
+        step(&mut running, &mut car);
+        step(&mut resumed, &mut other);
+        assert_eq!(car.at(), other.at());
+        assert_eq!(car.1, other.1);
+        assert!(running.checkpoint().unwrap() == resumed.checkpoint().unwrap());
     }
 
     #[test]
