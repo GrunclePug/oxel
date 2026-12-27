@@ -1,7 +1,7 @@
 //! Durable snapshots for the world authority and partial local caches.
 //! Every call here belongs on a worker. All readers use a single read transaction.
 use crate::{
-    Address, Band, Commit, Digest, Edit, Object, Quantity, Supply, Version, digest,
+    Address, Band, Commit, Digest, Edit, Object, Quantity, Record, Supply, Version, base, digest,
     object::{chart, invalid},
     tree::{self, Objects},
 };
@@ -15,6 +15,10 @@ use std::{
 
 const OBJECTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("objects-v1");
 const ROOTS: TableDefinition<u64, &[u8]> = TableDefinition::new("roots-v1");
+
+// An old tree-only row has a plain edit count and no source count.
+// No slice can contain 2^63 edits. Tag rows carrying a live frame.
+const LIVE: u64 = 1 << 63;
 
 fn bytes(
     table: &impl ReadableTable<&'static [u8], &'static [u8]>,
@@ -188,6 +192,16 @@ impl WorldStore {
         Ok(trees)
     }
 
+    pub(crate) fn rule(&self, quantity: u16) -> io::Result<crate::Merge> {
+        let Object::Root { schema, .. } = &self.identity else {
+            unreachable!()
+        };
+        let i = schema
+            .binary_search_by_key(&quantity, |q| q.id)
+            .map_err(|_| invalid("unknown quantity"))?;
+        Ok(schema[i].merge)
+    }
+
     pub fn head(&self) -> io::Result<Commit> {
         let tx = self.db.begin_read().map_err(io::Error::other)?;
         head(&tx.open_table(ROOTS).map_err(io::Error::other)?)
@@ -214,14 +228,32 @@ impl WorldStore {
         bytes(&tx.open_table(OBJECTS).map_err(io::Error::other)?, id)
     }
     pub fn read(&self, root: Digest, address: Address, band: Band) -> io::Result<Option<Vec<u8>>> {
+        self.with_band(root, address, band, <[u8]>::to_vec)
+    }
+    /// Borrow the verified payload straight from the read transaction.
+    /// A renderer may fill its upload allocation here with no staging Vec.
+    pub fn with_band<T>(
+        &self,
+        root: Digest,
+        address: Address,
+        band: Band,
+        read: impl FnOnce(&[u8]) -> T,
+    ) -> io::Result<Option<T>> {
         let tx = self.db.begin_read().map_err(io::Error::other)?;
         let table = tx.open_table(OBJECTS).map_err(io::Error::other)?;
-        tree::lookup(
-            |id| load(&table, id),
-            &self.root(&table, root)?,
-            address,
-            band,
-        )
+        let Some(id) = tree::bands(|id| load(&table, id), &self.root(&table, root)?, address)?
+            .and_then(|bands| bands.get(&band).copied())
+        else {
+            return Ok(None);
+        };
+        let row = table
+            .get(id.as_slice())
+            .map_err(io::Error::other)?
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "missing band"))?;
+        if digest(row.value()) != id {
+            return Err(invalid("damaged band"));
+        }
+        Ok(Some(read(Object::payload(row.value())?)))
     }
     pub fn walk(
         &self,
@@ -246,6 +278,15 @@ impl WorldStore {
         edits: &[Edit<'_>],
         sources: &[Supply],
     ) -> io::Result<Prepared> {
+        self.stage(parent, edits, sources, false)
+    }
+    fn stage(
+        &self,
+        parent: Commit,
+        edits: &[Edit<'_>],
+        sources: &[Supply],
+        live: bool,
+    ) -> io::Result<Prepared> {
         let tx = self.db.begin_read().map_err(io::Error::other)?;
         if head(&tx.open_table(ROOTS).map_err(io::Error::other)?)? != parent {
             return Err(invalid("stale parent"));
@@ -266,7 +307,7 @@ impl WorldStore {
             root: tree::stage(&mut objects, next),
         };
         let mut metadata = header(result);
-        metadata.extend((edits.len() as u64).to_le_bytes());
+        metadata.extend((edits.len() as u64 | if live { LIVE } else { 0 }).to_le_bytes());
         for edit in edits {
             metadata.extend(chart(edit.address));
             for v in edit.address.ijh() {
@@ -274,6 +315,9 @@ impl WorldStore {
             }
             metadata.extend(edit.band.quantity.to_le_bytes());
             metadata.extend(edit.band.step.to_le_bytes());
+        }
+        if live {
+            metadata.extend((sources.len() as u64).to_le_bytes());
         }
         for s in sources {
             metadata.extend(s.quantity.to_le_bytes());
@@ -287,6 +331,153 @@ impl WorldStore {
             metadata,
         })
     }
+    /// Also retain the server's small, law-validated slice deltas. These
+    /// must cover exactly the edited cube/quantity pairs in this commit.
+    /// Older or distant readers can always join by comparing roots instead.
+    pub fn prepare_live(
+        &self,
+        parent: Commit,
+        edits: &[Edit<'_>],
+        sources: &[Supply],
+        records: &[&[u8]],
+    ) -> io::Result<Prepared> {
+        let mut p = self.stage(parent, edits, sources, true)?;
+        let mut removals = BTreeMap::<Address, BTreeSet<Band>>::new();
+        for e in edits {
+            if e.values.is_none() {
+                removals.entry(e.address).or_default().insert(e.band);
+            }
+        }
+        let mut resets = BTreeSet::new();
+        let Object::Root {
+            world,
+            generator,
+            schema,
+            ..
+        } = &self.identity
+        else {
+            unreachable!()
+        };
+        let changed = edits
+            .iter()
+            .map(|e| (e.address, e.band.quantity))
+            .collect::<BTreeSet<_>>();
+        let mut seen = BTreeSet::new();
+        let mut addresses = BTreeSet::new();
+        let mut time = None;
+        for &bytes in records {
+            let r = Record::parse(bytes).map_err(|_| invalid("invalid live record"))?;
+            let h = r.header();
+            if h.world != *world
+                || h.generator != *generator
+                || h.version != p.result.version
+                || (r.bricks().next().is_some() && base(r)? != parent.version)
+                || time.is_some_and(|at| at != h.at)
+                || !addresses.insert(h.address)
+            {
+                return Err(invalid("mixed live commits"));
+            }
+            time = Some(h.at);
+            if r.bricks().next().is_none() {
+                resets.insert(h.address);
+            }
+            for b in r.bricks() {
+                let i = schema
+                    .binary_search_by_key(&b.id.quantity, |q| q.id)
+                    .map_err(|_| invalid("unknown live quantity"))?;
+                schema[i].check(b)?;
+                seen.insert((h.address, b.id.quantity));
+            }
+            let length = u32::try_from(bytes.len()).map_err(|_| invalid("record too large"))?;
+            p.metadata.extend(length.to_le_bytes());
+            p.metadata.extend(bytes);
+        }
+        if !resets.is_empty() {
+            let tx = self.db.begin_read().map_err(io::Error::other)?;
+            let table = tx.open_table(OBJECTS).map_err(io::Error::other)?;
+            let trees = self.root(&table, parent.root)?;
+            if edits
+                .iter()
+                .any(|e| e.values.is_some() && resets.contains(&e.address))
+            {
+                return Err(invalid("reset with values"));
+            }
+            for a in resets {
+                let old = tree::bands(|id| load(&table, id), &trees, a)?
+                    .ok_or_else(|| invalid("reset of absent cube"))?;
+                let removed = removals
+                    .get(&a)
+                    .ok_or_else(|| invalid("expected deletions"))?;
+                if !old.keys().eq(removed) {
+                    return Err(invalid("incomplete reset"));
+                }
+                seen.extend(removed.iter().map(|b| (a, b.quantity)));
+            }
+        }
+        if seen != changed {
+            return Err(invalid("incomplete live commit"));
+        }
+        Ok(p)
+    }
+
+    /// Visit the exact OXCB buffers used to publish a step. False means
+    /// there is no live frame, so a reader needs the tree.
+    pub fn live(
+        &self,
+        c: Commit,
+        mut visit: impl FnMut(Record<'_>) -> io::Result<()>,
+    ) -> io::Result<bool> {
+        let tx = self.db.begin_read().map_err(io::Error::other)?;
+        let roots = tx.open_table(ROOTS).map_err(io::Error::other)?;
+        let row = roots
+            .get(c.version)
+            .map_err(io::Error::other)?
+            .ok_or_else(|| invalid("missing commit"))?;
+        let data = row.value();
+        if commit_at(c.version, data)? != c {
+            return Err(invalid("wrong live commit"));
+        }
+        let mut tail = &data[64..];
+        if tail.is_empty() {
+            return Ok(false);
+        }
+        for width in [56, 20] {
+            let (count, rest) = tail
+                .split_first_chunk()
+                .ok_or_else(|| invalid("short change list"))?;
+            let mut n = u64::from_le_bytes(*count);
+            if width == 56 {
+                if n & LIVE == 0 {
+                    return Ok(false);
+                }
+                n &= !LIVE;
+            }
+            tail = usize::try_from(n)
+                .ok()
+                .and_then(|n| n.checked_mul(width))
+                .and_then(|n| rest.get(n..))
+                .ok_or_else(|| invalid("change list length"))?;
+        }
+        let present = !tail.is_empty();
+        while !tail.is_empty() {
+            let (length, rest) = tail
+                .split_first_chunk()
+                .ok_or_else(|| invalid("record length"))?;
+            let (bytes, next) = rest
+                .split_at_checked(u32::from_le_bytes(*length) as usize)
+                .ok_or_else(|| invalid("short record"))?;
+            let r = Record::parse(bytes).map_err(|_| invalid("broken live record"))?;
+            if r.header().version != c.version
+                || (r.bricks().next().is_some() && base(r)?.checked_add(1) != Some(c.version))
+            {
+                return Err(invalid("wrong record version"));
+            }
+            visit(r)?;
+            tail = next;
+        }
+        Ok(present)
+    }
+
     /// On I/O error close all owners and reopen. Check the prepared receipt
     /// at its version before retrying. The final sync may have lost its reply.
     pub fn publish(&self, p: Prepared) -> io::Result<Commit> {

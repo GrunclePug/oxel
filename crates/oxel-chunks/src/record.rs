@@ -229,6 +229,10 @@ impl Changes {
         {
             return Err(Invalid::Version);
         }
+        if h.version != self.current() + 1 {
+            self.floor = h.version - 1;
+            self.recent.clear();
+        }
         for &row in step {
             if self.recent.len() == self.recent.capacity() {
                 self.floor = self.recent.pop_front().expect("nonempty journal").version;

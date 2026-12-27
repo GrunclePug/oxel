@@ -232,12 +232,11 @@ pub(crate) fn build(
     Ok(b.objects)
 }
 
-pub(crate) fn lookup(
+pub(crate) fn bands(
     load: impl Fn(Digest) -> io::Result<Object>,
     trees: &Forest,
     a: Address,
-    b: Band,
-) -> io::Result<Option<Vec<u8>>> {
+) -> io::Result<Option<BTreeMap<Band, Digest>>> {
     let mut link = trees.get(&chart(a)).copied();
     let mut limit = 128;
     while let Some(id) = link {
@@ -246,13 +245,7 @@ pub(crate) fn lookup(
             if t.at != a.ijh() {
                 return Ok(None);
             }
-            let Some(&id) = t.bands.get(&b) else {
-                return Ok(None);
-            };
-            return match load(id)? {
-                Object::Values(v) => Ok(Some(v)),
-                _ => Err(invalid("expected band")),
-            };
+            return Ok(Some(t.bands));
         }
         limit = t.height - 1;
         let bit = limit as u8;

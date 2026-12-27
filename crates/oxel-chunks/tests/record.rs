@@ -151,3 +151,12 @@ fn a_missing_half_of_a_commit_requires_root_comparison() {
     assert!(journal.since(0).is_none());
     assert_eq!(journal.since(1).unwrap().count(), 1);
 }
+
+#[test]
+fn skipping_a_world_step_forces_old_readers_to_compare_roots() {
+    let mut journal = Changes::new(0, 4);
+    journal.push(header(1)).unwrap();
+    journal.push(header(3)).unwrap();
+    assert!(journal.since(1).is_none());
+    assert_eq!(journal.since(2).unwrap().count(), 1);
+}

@@ -102,6 +102,12 @@ fn point(b: &mut &[u8]) -> io::Result<[i128; 3]> {
 }
 
 impl Object {
+    pub(crate) fn payload(bytes: &[u8]) -> io::Result<&[u8]> {
+        bytes
+            .strip_prefix(b"OXO\x01\x03")
+            .filter(|b| !b.is_empty())
+            .ok_or_else(|| invalid("expected band"))
+    }
     pub fn links(&self) -> Vec<Digest> {
         match self {
             Self::Root { trees, .. } => trees.values().copied().collect(),

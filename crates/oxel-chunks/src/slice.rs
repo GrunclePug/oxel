@@ -115,6 +115,16 @@ impl Layout {
         Some(m)
     }
 
+    /// Byte interval of just one immutable band of the full array. Steps
+    /// block, block/2, ..., 1 partition the file with no repeated samples.
+    pub fn band_range(self, step: u32) -> io::Result<std::ops::Range<usize>> {
+        if step == self.block {
+            let axes = if self.extent[2] == 1 { 2 } else { 3 };
+            return Ok(0..self.cells / (step as usize).pow(axes) * self.width);
+        }
+        self.between(step.checked_mul(2).ok_or_else(invalid)?, step)
+    }
+
     /// Byte range to append when refining a whole aligned field already
     /// held at the same version. A different version invalidates the prefix.
     pub fn between(self, held: u32, wanted: u32) -> io::Result<std::ops::Range<usize>> {
@@ -130,6 +140,46 @@ impl Layout {
         Ok(len(held)..len(wanted))
     }
 
+    fn prefix(self, q: Slice, len: usize) -> io::Result<bool> {
+        let axes = if self.extent[2] == 1 { 2 } else { 3 };
+        let mut samples = 1usize;
+        for i in 0..3 {
+            if q.step[i] == 0 || q.end[i] > self.extent[i] || q.start[i] > q.end[i] {
+                return Err(invalid());
+            }
+            samples *= (q.end[i] - q.start[i]).div_ceil(q.step[i]) as usize;
+        }
+        if len != samples * self.width {
+            return Err(invalid());
+        }
+        if samples == 0 {
+            return Ok(false);
+        }
+        let stride = q.step[0];
+        let prefix = q.start == [0; 3]
+            && q.end == self.extent
+            && stride.is_power_of_two()
+            && stride <= self.block
+            && q.step[..axes].iter().all(|&s| s == stride);
+        Ok(prefix)
+    }
+    fn visit(
+        q: Slice,
+        mut sample: impl FnMut([u32; 3], usize) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let range = |i: usize| (q.start[i]..q.end[i]).step_by(q.step[i] as usize);
+        let mut row = 0;
+        for h in range(2) {
+            for j in range(1) {
+                for i in range(0) {
+                    sample([i, j, h], row)?;
+                    row += 1;
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Supply the final upload buffer. A whole aligned slice uses one
     /// sequential read. Arbitrary strides seek directly to the chosen cells.
     pub fn slice(
@@ -140,50 +190,26 @@ impl Layout {
         q: Slice,
         out: &mut [u8],
     ) -> io::Result<Order> {
-        let axes = if self.extent[2] == 1 { 2 } else { 3 };
-        let mut samples = 1usize;
-        for i in 0..3 {
-            if q.step[i] == 0 || q.end[i] > self.extent[i] || q.start[i] > q.end[i] {
-                return Err(invalid());
-            }
-            samples *= (q.end[i] - q.start[i]).div_ceil(q.step[i]) as usize;
-        }
-        if out.len() != samples * self.width {
-            return Err(invalid());
-        }
-        if samples == 0 {
+        let prefix = self.prefix(q, out.len())?;
+        if out.is_empty() {
             return Ok(Order::Rows);
         }
-        let stride = q.step[0];
-        let prefix = q.start == [0; 3]
-            && q.end == self.extent
-            && stride.is_power_of_two()
-            && stride <= self.block
-            && q.step[..axes].iter().all(|&s| s == stride);
         let mut reader = source.open(region, quantity)?;
         if prefix && let Some(file) = &mut reader {
             file.rewind()?;
             file.read_exact(out)?;
         } else {
-            let range = |i: usize| (q.start[i]..q.end[i]).step_by(q.step[i] as usize);
-            let mut next = 0;
-            for h in range(2) {
-                for j in range(1) {
-                    for i in range(0) {
-                        let at = [i, j, h];
-                        let index = self.index(at).expect("validated region");
-                        let offset = if prefix { index * self.width } else { next };
-                        let cell = &mut out[offset..offset + self.width];
-                        if let Some(file) = &mut reader {
-                            file.seek(SeekFrom::Start((index * self.width) as u64))?;
-                            file.read_exact(cell)?;
-                        } else {
-                            source.generate(region, quantity, at, q.step, cell)?;
-                        }
-                        next += self.width;
-                    }
+            Self::visit(q, |at, row| {
+                let index = self.index(at).expect("validated region");
+                let offset = (if prefix { index } else { row }) * self.width;
+                let cell = &mut out[offset..offset + self.width];
+                if let Some(file) = &mut reader {
+                    file.seek(SeekFrom::Start((index * self.width) as u64))?;
+                    file.read_exact(cell)
+                } else {
+                    source.generate(region, quantity, at, q.step, cell)
                 }
-            }
+            })?;
         }
         source.edits(region, quantity, q, |at, bytes| {
             let index = self.index(at).ok_or_else(invalid)?;
@@ -211,3 +237,140 @@ impl Layout {
         })
     }
 }
+
+#[cfg(feature = "disk")]
+mod stored {
+    use super::*;
+    use crate::{Band, Digest, Merge, WorldStore};
+
+    /// One quantity at a pinned world root. Keep the pin until upload finishes.
+    pub struct Field<'a> {
+        store: &'a WorldStore,
+        root: Digest,
+        address: Address,
+        quantity: u16,
+        layout: Layout,
+    }
+    impl WorldStore {
+        pub fn field(
+            &self,
+            root: Digest,
+            address: Address,
+            quantity: u16,
+            layout: Layout,
+        ) -> Field<'_> {
+            Field {
+                store: self,
+                root,
+                address,
+                quantity,
+                layout,
+            }
+        }
+    }
+    impl Field<'_> {
+        /// Only intersected bands are opened. Verify one bounded cube band
+        /// at a time, copying selected bytes straight to their final positions.
+        /// Missing cache objects return NotFound. Add quantities combine a
+        /// generated i64 and the stored offset. Other bands replace generation.
+        /// Discard the whole output on any error.
+        pub fn slice(
+            &self,
+            q: Slice,
+            out: &mut [u8],
+            mut generate: impl FnMut([u32; 3], [u32; 3], &mut [u8]) -> io::Result<()>,
+        ) -> io::Result<Order> {
+            let l = self.layout;
+            let aligned = l.prefix(q, out.len())?;
+            let additive = self.store.rule(self.quantity)? == Merge::Add;
+            if additive && l.width != 8 {
+                return Err(invalid());
+            }
+            if out.is_empty() {
+                return Ok(Order::Rows);
+            }
+            let step_at =
+                |[x, y, h]: [u32; 3]| 1u32 << (x | y | h).trailing_zeros().min(l.block.ilog2());
+            let mut needed = 0u32;
+            if aligned {
+                let mut s = l.block;
+                while s >= q.step[0] {
+                    needed |= s;
+                    s >>= 1;
+                }
+            } else {
+                Layout::visit(q, |at, _| {
+                    needed |= step_at(at);
+                    Ok(())
+                })?;
+            }
+            let mut absent = 0;
+            while needed != 0 {
+                let step = 1 << needed.ilog2();
+                needed ^= step;
+                let range = l.band_range(step)?;
+                let band = Band {
+                    quantity: self.quantity,
+                    step,
+                };
+                let read = self
+                    .store
+                    .with_band(self.root, self.address, band, |band| {
+                        if band.len() != range.len() {
+                            return Err(invalid());
+                        }
+                        if aligned {
+                            out[range].copy_from_slice(band);
+                            return Ok(());
+                        }
+                        Layout::visit(q, |at, row| {
+                            if step_at(at) == step {
+                                let src =
+                                    l.index(at).expect("validated box") * l.width - range.start;
+                                let dst = row * l.width;
+                                out[dst..dst + l.width].copy_from_slice(&band[src..src + l.width]);
+                            }
+                            Ok(())
+                        })
+                    })?;
+                if read.transpose()?.is_none() {
+                    absent |= step;
+                }
+            }
+            if additive || absent != 0 {
+                Layout::visit(q, |at, row| {
+                    let missing = step_at(at) & absent != 0;
+                    if additive || missing {
+                        let index = if aligned {
+                            l.index(at).expect("validated box")
+                        } else {
+                            row
+                        };
+                        let dst = index * l.width;
+                        let cell = &mut out[dst..dst + l.width];
+                        if missing {
+                            generate(at, q.step, cell)?;
+                        } else {
+                            let mut initial = [0; 8];
+                            generate(at, q.step, &mut initial)?;
+                            let offset =
+                                i64::from_le_bytes(cell.first_chunk().copied().expect("i64 width"));
+                            let value = i64::from_le_bytes(initial)
+                                .checked_add(offset)
+                                .ok_or_else(invalid)?;
+                            cell.copy_from_slice(&value.to_le_bytes());
+                        }
+                    }
+                    Ok(())
+                })?;
+            }
+            Ok(if aligned {
+                Order::Hierarchical
+            } else {
+                Order::Rows
+            })
+        }
+    }
+}
+#[cfg(feature = "disk")]
+pub use stored::Field;

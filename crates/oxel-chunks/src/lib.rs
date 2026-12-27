@@ -27,3 +27,7 @@ mod tree;
 mod world;
 #[cfg(feature = "disk")]
 pub use world::{Prepared, WorldStore};
+#[cfg(feature = "disk")]
+mod writer;
+#[cfg(feature = "disk")]
+pub use writer::{Completion, Writer};
