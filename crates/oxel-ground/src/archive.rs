@@ -348,9 +348,7 @@ fn books(inv: &mut Inventory) -> [&mut f64; 12] {
         sediment_m3: [e, f, g, h],
         spray_m3: _,
         airborne_snow_m3: _,
-        tyre_snow_m3: _,
         vapour_m3: _,
-        tyre_m3: _,
         sky_m3: _,
     } = inv;
     [

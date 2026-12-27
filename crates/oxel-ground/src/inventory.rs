@@ -11,17 +11,15 @@ pub struct Inventory {
     pub snow_liquid_m3: f64,
     pub spray_m3: f64,
     pub airborne_snow_m3: f64,
-    pub tyre_snow_m3: f64,
     /// Mist that dried in flight and left the ground's budget.
     pub vapour_m3: f64,
     /// Water that this ground gave to the sky, less what it got, since it was
     /// first touched.
     pub sky_m3: f64,
-    /// Total mineral balance including bed, sediment, particles and tyres.
+    /// Total mineral balance including bed, sediment and particles.
     pub minerals_m3: [f64; 4],
     /// Suspended loose volumes only. Already included in minerals_m3.
     pub sediment_m3: [f64; 4],
-    pub tyre_m3: [f64; 4],
 }
 impl Inventory {
     pub fn water_equivalent_m3(&self) -> f64 {
@@ -31,7 +29,6 @@ impl Inventory {
             + self.snow_liquid_m3
             + self.spray_m3
             + self.airborne_snow_m3
-            + self.tyre_snow_m3
             + self.vapour_m3
             + self.sky_m3
     }

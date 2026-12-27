@@ -163,8 +163,8 @@ pub fn inventory(world: &Domain) -> Value {
     let i = world.inventory();
     json!({"water_equivalent_m3":i.water_equivalent_m3(),"minerals_m3":i.minerals_m3,
            "surface_water_m3":i.water_m3,"snow_swe_m3":i.snow_swe_m3,"pore_m3":i.pore_m3,
-           "snow_liquid_m3":i.snow_liquid_m3,"spray_m3":i.spray_m3,"tyre_snow_m3":i.tyre_snow_m3,
-           "airborne_snow_m3":i.airborne_snow_m3,"tyre_m3":i.tyre_m3,"sediment_m3":i.sediment_m3})
+           "snow_liquid_m3":i.snow_liquid_m3,"spray_m3":i.spray_m3,
+           "airborne_snow_m3":i.airborne_snow_m3,"sediment_m3":i.sediment_m3})
 }
 /// What moves of the trees, what hangs on their roots, and the cable.
 pub fn trees(woods: &Woods, seen: &Seen, world: &Domain) -> Value {
