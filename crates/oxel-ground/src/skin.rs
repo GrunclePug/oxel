@@ -37,6 +37,8 @@ type Vec3 = [f64; 3];
 
 /// A body rests on a column whose mean height is this close to its underside, m.
 const NEAR: f64 = 0.004;
+/// Least height a solid occupies in a soil column, m.
+pub(crate) const STAND: f64 = 1e-6;
 /// Snow this thin does not count, m, as everywhere here.
 const DUSTING: f64 = 0.004;
 /// Friction of snow on what slides through it. Skis and sledges have 0.05 to 0.1,
@@ -1332,7 +1334,7 @@ impl Bed<'_> {
                 0.
             };
             let up = (spot.level - height).max(wall * (beside.min(spot.top) - height));
-            if up > 1e-6 {
+            if up > STAND {
                 stand.push((self.key(at), up as f32));
             }
         }

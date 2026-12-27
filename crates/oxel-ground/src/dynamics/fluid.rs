@@ -571,6 +571,16 @@ impl Fluid {
                 if volume == 0. {
                     continue;
                 }
+                // A current can scour around a buried body, but cannot pack
+                // sand into the space it occupies. Leave that sand upstream.
+                let (k, i) = ends[usize::from(volume > 0.)];
+                if map.patches[k]
+                    .stands
+                    .get(i)
+                    .is_some_and(|&up| f64::from(up) > crate::skin::STAND)
+                {
+                    continue;
+                }
                 for ((k, i), v) in ends.into_iter().zip([-volume, volume]) {
                     let block = &mut blocks[k];
                     let tile = &map.patches[k];
@@ -729,6 +739,37 @@ mod tests {
     use super::*;
     use crate::divide::Scenario;
     use crate::{CELL, atlas::Patch, site::Site};
+
+    #[test]
+    fn rolling_sand_cannot_fill_a_column_occupied_by_a_body() {
+        let mut map = Atlas::new(Site::divide(Scenario::Rollover, 42));
+        let k = map.ensure([0, 0], 0);
+        let tile = &mut map.patches[k];
+        for c in &mut tile.data {
+            *c = Default::default();
+            c.env.water.depth = 0.02;
+        }
+        // The same current towards two neighbours, one behind a buried face.
+        let i = SIDE + 1;
+        tile.stands = vec![0.; tile.data.len()];
+        tile.stands[i + 1] = 0.1;
+        let donor = &mut tile.data[i];
+        donor.layer.soil[1] = 0.01;
+        donor.sync();
+        donor.env.water.vx = 3.;
+        donor.env.water.vz = 3.;
+        let mut network = Network::default();
+        network.build(&mut map);
+        let mut flow = Fluid::new(Time(0));
+        flow.blocks.resize_with(map.patches.len(), Block::default);
+        flow.blocks[k].runs = true;
+        flow.blocks[k].rolls = true;
+        flow.roll(&mut map, &network, 1. / 60.);
+        let sand = |j: usize| map.patches[k].data[j].env.soil[1];
+        assert!(sand(i + SIDE) > 0.);
+        assert_eq!(sand(i + 1), 0.);
+        assert!((sand(i) + sand(i + SIDE) - 0.01).abs() < 1e-14);
+    }
 
     #[test]
     fn a_wide_cell_shares_its_last_sand_across_a_split_face() {
