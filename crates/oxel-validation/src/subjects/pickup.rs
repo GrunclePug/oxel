@@ -17,6 +17,12 @@ pub const RIGS: &[Rig] = &[
     )
     .slow(),
     Rig::new(
+        "pickup/still-ford",
+        "A stationary pickup displaces water once. Its tyres do not pump the saturated bed.",
+        still_ford,
+    )
+    .slow(),
+    Rig::new(
         "pickup/a-ford-comes-to-rest",
         "Waves lose their height to the bed and to each other, so water that nobody stirs ends still",
         rests,
@@ -138,6 +144,8 @@ fn mirrored(bench: &mut Bench) {
 }
 
 struct FordTrace {
+    before: usize,
+    after: usize,
     means: Vec<[f64; 2]>,
     why: BTreeMap<&'static str, Vec<[f64; 2]>>,
 }
@@ -168,6 +176,7 @@ fn ford_run(drives: usize, stands: usize) -> FordTrace {
     };
     let mut means: Vec<[f64; 2]> = vec![];
     let mut why: BTreeMap<&'static str, Vec<[f64; 2]>> = BTreeMap::new();
+    let before = world.unrest().len();
     for part in 0..(drives + stands) / LONG {
         let mut sum = [0.; 2];
         for _ in 0..60 * LONG {
@@ -190,7 +199,12 @@ fn ford_run(drives: usize, stands: usize) -> FordTrace {
                 .push([(LONG * (part + 1)) as f64, tiles]);
         }
     }
-    FordTrace { means, why }
+    FordTrace {
+        before,
+        after: world.unrest().len(),
+        means,
+        why,
+    }
 }
 
 fn ford_curves(bench: &mut Bench, trace: FordTrace) {
@@ -229,6 +243,30 @@ fn ford_bounded(bench: &mut Bench) {
     ford_curves(bench, trace);
 }
 
+/// Control for the crossing. The initial displacement launches a wave too.
+fn still_ford(bench: &mut Bench) {
+    let trace = ford_run(0, 60);
+    bench
+        .near(
+            "tiles still awake after 60 s",
+            "tiles",
+            trace.after as f64,
+            0.,
+            0.,
+        )
+        .must();
+    bench
+        .near(
+            "water cells per tick in the last 10 s",
+            "cells",
+            trace.means[5][1],
+            0.,
+            0.,
+        )
+        .must();
+    ford_curves(bench, trace);
+}
+
 /// The pickup goes round in water of 20 cm for 20 s, stops, and rests for 60 s.
 fn rests(bench: &mut Bench) {
     let trace = ford_run(20, 60);
@@ -247,6 +285,16 @@ fn rests(bench: &mut Bench) {
             f64::MIN..=5.,
         )
         .must();
+    const WAKE: &str = "currents along the track persist after the outward wave has passed";
+    bench
+        .within(
+            "tiles still awake after 60 s",
+            "tiles",
+            trace.after as f64,
+            0. ..=trace.before as f64,
+        )
+        .must()
+        .gap(WAKE);
     bench
         .within(
             "moving tiles in the last ten seconds of resting",
@@ -255,8 +303,6 @@ fn rests(bench: &mut Bench) {
             0. ..=50.,
         )
         .must()
-        .gap(
-            "oxel-ground/dynamics/water.rs: ~230 wave/current tiles and ~10 parked-pickup contact tiles remain awake 60 s after stopping in an unbounded 20 cm ford",
-        );
+        .gap(WAKE);
     ford_curves(bench, trace);
 }

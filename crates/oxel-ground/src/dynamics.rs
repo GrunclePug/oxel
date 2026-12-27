@@ -450,7 +450,7 @@ fn list(beside: &mut [(Vec<u32>, usize)], spans: &[Span], first: usize) {
 }
 /// Whether a cell lies between the walls of a box, whose finest cells may be
 /// smaller than this one.
-fn within([low, high]: [Location; 2], t: &Patch, i: usize) -> bool {
+pub(crate) fn within([low, high]: [Location; 2], t: &Patch, i: usize) -> bool {
     let c = t.point(i);
     let ([x, _, z], [u, _, v]) = (c.relative_to(low), high.relative_to(c));
     [x, z, u, v].iter().all(|&d| d > 0.)

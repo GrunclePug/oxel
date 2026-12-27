@@ -1153,9 +1153,23 @@ impl Coupling {
         if f.drag_ns > 0. || f.entry_ns > 0. || f.tread_ns > 0. {
             // A tyre can leave an active wake when the player departs.
             let p = self.origin.translated(r.position);
-            if let Some((k, _)) = self.map.index(p.cell) {
+            if let Some((k, i)) = self.map.index(p.cell) {
                 let t = &mut self.map.patches[k];
-                self.map.replan |= t.wake_water();
+                let e = &t.data[i].env;
+                // A stationary tyre resisting a current adds no new wave.
+                // The body's rotation and the extra spin about the axle
+                // together give the rotation of the tread.
+                let norm = |v: [f64; 3]| v.into_iter().map(|u| u * u).sum::<f64>().sqrt();
+                let spin = std::array::from_fn(|k| r.angular_velocity[k] + r.omega * r.axle[k]);
+                let speed = norm(r.velocity) + norm(spin) * r.radius;
+                let depth = e.water.depth + e.displacement;
+                // The rim can strike water while its centre is over dry
+                // land. The actual impulse above establishes wet contact.
+                if speed > 0.
+                    && (depth == 0. || crate::dynamics::carries_wave(depth, speed, t.far, || 0.))
+                {
+                    self.map.replan |= t.wake_water();
+                }
             }
         }
         let d = &mut self.trace;
@@ -1700,9 +1714,9 @@ impl WaterDomain for Coupling {
         let area = tile.area();
         tile.contacted = true;
         if tile.data[i].env.water.depth > 0. {
-            self.map.replan |= tile.awake <= 0.;
+            // Reading a wet column is not a wave. Patch::moor compares
+            // the final displacement once all wheels have passed.
             tile.stir_cell(self.map.serial, i);
-            tile.awake = 1.;
             tile.wet = true;
         }
         Some((&mut tile.data[i].env, area))
@@ -1727,6 +1741,28 @@ mod tests {
     use super::*;
     use crate::Domain;
     use crate::divide::Scenario;
+
+    #[test]
+    fn a_turning_rim_wakes_water_even_if_the_hub_is_over_land() {
+        let mut world = crate::divide::open(Scenario::Rollover, 42);
+        let b = &mut world.bed;
+        let (k, i) = b.map.index(b.origin.cell).unwrap();
+        b.map.patches[k].data[i].env = Column::default();
+        b.map.patches[k].wake = None;
+        let mut hit = Immersion {
+            radius: 0.4,
+            axle: [1., 0., 0.],
+            ..Default::default()
+        };
+        let mut done = Plunge::default();
+        done.0.drag_ns = 1.;
+        b.book(&hit, &done);
+        assert_eq!(b.map.patches[k].wake, None);
+        hit.angular_velocity[0] = 4.;
+        b.book(&hit, &done);
+        assert_eq!(b.map.patches[k].wake, Some(0.));
+    }
+
     #[test]
     fn water_uses_loaded_recess_at_the_exit_angle() {
         let lifted = |blocked: bool, phase: f64| {

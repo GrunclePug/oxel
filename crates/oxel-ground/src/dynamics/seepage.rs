@@ -38,10 +38,22 @@ impl Stand {
         // Full to the top, it meets the water on the ground. So it does where that
         // water is about to fill what a neighbour has just drawn off.
         let missing = e.pore_capacity() - e.pore_water;
-        let open =
-            depth <= 0. || water >= depth * (1. - 1e-9) || e.soak <= 0. && e.water.depth > missing;
+        let speed = if depth > 0. {
+            pores::conductivity(c.layer.fractions())
+        } else {
+            0.
+        };
+        // Even without suction the pool can fill this much in one pass.
+        // A trace of water on its way down must not switch the head back
+        // and forth by the whole depth of the pool.
+        let joins = e.soak <= 0. || missing <= speed * STEP;
+        let open = depth <= 0. || water >= depth * (1. - 1e-9) || joins && e.water.depth > missing;
         let head = if open {
-            e.water.bed + e.water.depth
+            // Below a standing wheel the water still presses on the
+            // pores up to the incident surface. Counting liquid alone
+            // would pump water out of the ground under every wheel.
+            e.displacement_level_m
+                .map_or_else(|| e.head(), |h| h.min(e.head()))
         } else {
             floor + water
         };
@@ -57,7 +69,7 @@ impl Stand {
             floor,
             water,
             head,
-            speed: pores::conductivity(c.layer.fractions()),
+            speed,
             pores: e.pore_capacity() / depth,
         }
     }
@@ -256,6 +268,35 @@ mod tests {
     fn table(w: &Domain, x: f64) -> f64 {
         let at = Location::new(x, 0., 0.1);
         w.sample(at).height - w.soil_at(at).table
+    }
+
+    #[test]
+    fn a_wetting_front_one_drop_from_full_keeps_the_head_of_the_pool() {
+        let mut c = Column {
+            soil: [0., 0.8, 0., 0.],
+            height: -0.2,
+            moisture: 0.3,
+            water_level: Some(0.),
+            ..Column::default()
+        }
+        .cell(10.);
+        let full = super::Stand::of(&c);
+        c.env.water.depth -= 0.19;
+        c.env.displacement = 0.19;
+        c.env.displacement_level_m = Some(0.);
+        assert!((super::Stand::of(&c).head - full.head).abs() < 1e-9);
+        c.env.displacement = 0.;
+        c.env.displacement_level_m = None;
+        c.env.water.depth += 0.19;
+        c.env.pore_water -= 1e-6;
+        c.env.soak = 1e-6;
+        c.env.front = 1e-5;
+        let almost = super::Stand::of(&c);
+        assert!((almost.head - full.head).abs() < 1e-9, "{}", almost.head);
+
+        // A substantial dry gap still separates the table and the pool.
+        c.env.pore_water -= 0.02;
+        assert!(super::Stand::of(&c).head < -0.2);
     }
 
     #[test]

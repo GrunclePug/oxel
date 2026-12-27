@@ -151,9 +151,9 @@ impl Wake {
             let tile = &mut bed.map.patches[t];
             tile.contacted = true;
             if c.stirred {
-                bed.map.replan |= tile.awake <= 0.;
+                // Reading a wet column is not a wave. Patch::moor compares
+                // the final displacement once all wheels have passed.
                 tile.stir_cell(bed.map.serial, i);
-                tile.awake = 1.;
                 tile.wet = true;
             }
             if self.changed.binary_search(&c.place).is_ok() {

@@ -24,6 +24,8 @@ pub struct Unrest {
     /// Its deepest and its fastest water, m and m/s.
     pub depth: f64,
     pub speed: f64,
+    /// Steepest fall of the surface between adjacent cells here, m/m.
+    pub slope: f64,
     /// Cells of the solver.
     pub cells: usize,
 }
@@ -34,6 +36,9 @@ impl Domain {
     /// [`Diagnostics::dynamic_tiles`](crate::Diagnostics::dynamic_tiles) also counts
     /// those that did so in the last tick.
     pub fn unrest(&self) -> Vec<Unrest> {
+        let walls = self.bed.map.site.corners();
+        let inside =
+            |t: &crate::atlas::Patch, i| walls.is_none_or(|w| crate::dynamics::within(w, t, i));
         let moves = |t: &&crate::atlas::Patch| {
             t.active && (t.awake > 0. || t.jostled || t.thermal || t.conducting || t.draining)
         };
@@ -67,6 +72,10 @@ impl Domain {
                 why,
                 depth: most(|e| e.water.depth),
                 speed: most(|e| e.water.vx.hypot(e.water.vz)),
+                slope: (0..t.data.len())
+                    .filter(|&i| t.data[i].env.water.depth > 0. && inside(t, i))
+                    .map(|i| crate::dynamics::falls(t, i, inside))
+                    .fold(0., f64::max),
                 cells: t.data.len(),
             }
         };
