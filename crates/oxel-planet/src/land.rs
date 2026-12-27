@@ -120,8 +120,25 @@ impl Land {
     pub fn new(globe: Globe) -> Self {
         Self::share(Arc::new(globe))
     }
-    fn share(globe: Arc<Globe>) -> Self {
+    fn next_id() -> u64 {
         static COUNT: AtomicU64 = AtomicU64::new(1);
+        COUNT.fetch_add(1, Relaxed)
+    }
+
+    /// Share the generated terrain and its caches, but keep a separate
+    /// covering for a simulation and its background save worker.
+    pub fn with_covering(&self, rule: Covering) -> Self {
+        Self {
+            core: self.core.clone(),
+            news: Mutex::new(self.news.lock().expect("scout sender").clone()),
+            number: Self::next_id(),
+            highest: self.highest,
+            rule: RwLock::new(rule),
+            turned: AtomicU64::new(1),
+        }
+    }
+
+    fn share(globe: Arc<Globe>) -> Self {
         let top = (0..globe.len())
             .into_par_iter()
             .map(|k| globe.mean(k))
@@ -141,7 +158,7 @@ impl Land {
         Self {
             core,
             news: Mutex::new(news),
-            number: COUNT.fetch_add(1, Relaxed),
+            number: Self::next_id(),
             highest: f64::from(top) + 2500.,
             rule: RwLock::default(),
             turned: AtomicU64::new(1),
@@ -510,6 +527,21 @@ mod tests {
             .find(|&k| (300. ..900.).contains(&g.mean(k)) && k % 256 > 40)
             .expect("land");
         DVec3::from(g.sphere.centre(id_of(g.level, k)))
+    }
+
+    #[test]
+    fn changing_the_globe_keeps_a_save_workers_generator() {
+        let land = small();
+        let up = dry(&land);
+        let saved = land.with_covering(land.covering());
+        let height = saved.column(up).height;
+        land.cover(Covering {
+            sea: 12.,
+            ..Default::default()
+        });
+        assert_eq!(land.column(up).height, height - 12.);
+        assert_eq!(saved.column(up).height, height);
+        assert!(Arc::ptr_eq(&land.core, &saved.core));
     }
 
     #[test]
