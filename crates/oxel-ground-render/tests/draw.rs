@@ -417,8 +417,14 @@ fn clouds_shade_the_ground_that_they_hide_from_the_sun() {
         .unwrap();
     let clouds = stage.world.clouds();
     let mut lit = Vec::new();
-    for i in 0..16 {
-        let target = Location::new(f64::from(i) * 500. - 4000., 0.5, 6000.);
+    // A whole line can lie between two cloud streets. Cross them as
+    // well, keeping the original line and the same light limits.
+    for i in 0..64 {
+        let target = Location::new(
+            f64::from(i % 16) * 500. - 4000.,
+            0.5,
+            6000. - f64::from(i / 16) * 4000.,
+        );
         let camera = Orbit {
             target,
             yaw: 0.4,

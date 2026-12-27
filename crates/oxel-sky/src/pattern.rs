@@ -143,6 +143,28 @@ impl Pattern {
         n - (1. - showers) * edge(cover) - showers * edge(cover.min(WET))
     }
 
+    /// Patches of thermals about 8 km across, with rolls roughly 3 km
+    /// apart between them. Average along the wind instead of turning the
+    /// noise around the chart origin when the wind changes.
+    pub(crate) fn rolls(&self, [x, y]: [f64; 2], [u, v]: [f64; 2]) -> f64 {
+        let group = self.lattice([x / 8000., y / 8000., self.age / 4000.], 3);
+        let speed = u.hypot(v);
+        if speed == 0. {
+            return 0.65 * group + 0.8 * self.lattice([x / 3000., y / 3000., self.age / 2000.], 4);
+        }
+        let step = 2150. / speed.max(4.);
+        let lines = (-2..=2)
+            .map(|i| {
+                let d = f64::from(i) * step;
+                self.lattice(
+                    [(x + d * u) / 3000., (y + d * v) / 3000., self.age / 2000.],
+                    4,
+                )
+            })
+            .sum::<f64>();
+        0.65 * group + (0.16 + 0.15 * (speed / 4.).min(1.)) * lines
+    }
+
     /// Share of the sky covered over the land around such a place, by the waves of 16 km and
     /// more. They count by `swing`, 0 to 1. A pattern of fair weather has none of them for
     /// anybody else.
@@ -278,6 +300,28 @@ pub(crate) fn quantile(p: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn neighbouring_thermals_line_up_along_the_wind() {
+        let pattern = Pattern::default();
+        for wind in [[8., 0.], [0., 8.]] {
+            let mut along = 0.;
+            let mut across = 0.;
+            for k in 0..1024 {
+                let x = f64::from(k % 32) * 5777.;
+                let y = f64::from(k / 32) * 5167.;
+                let sample = |x, y| pattern.rolls([x, y], wind);
+                let here = sample(x, y);
+                let [u, v] = wind.map(|s| s * 300.);
+                along += (sample(x + u, y + v) - here).powi(2);
+                across += (sample(x - v, y + u) - here).powi(2);
+            }
+            assert!(
+                across > 2. * along,
+                "{wind:?}: {along} along, {across} across"
+            );
+        }
+    }
 
     #[test]
     fn shares_come_back() {

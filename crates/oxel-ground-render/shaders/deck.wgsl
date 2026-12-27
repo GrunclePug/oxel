@@ -26,7 +26,8 @@ struct Quilt {
     much:vec2f,
 }
 const DECK_OTHERS=vec2f(4700.,7900.);
-fn quilt_moved(hexagon:vec2i)->vec2f {
+fn quilt_moved(first:vec2i, corner:vec2i, s:vec2f)->vec2f {
+    let hexagon=first+corner;
     let by=1664525u;
     var v=vec2u(hexagon&vec2i(65535))*by+1013904223u;
     for(var i=0;i<2;i++) {
@@ -34,7 +35,19 @@ fn quilt_moved(hexagon:vec2i)->vec2f {
         v.y+=v.x*by;
         v^=v>>vec2u(16u);
     }
-    return vec2f(v>>vec2u(16u))/65536.*(12800.*frame.deck[0].z);
+    var shift=vec2f(v>>vec2u(16u))*(12800./65536.);
+    if frame.deck[15].z<0. {
+        // See region in quilt.rs. Use the fraction before adding the
+        // integer address, so the shift keeps its precision far from home.
+        let d=s-vec2f(corner);
+        let offset=vec2f(d.x+0.5*d.y,0.8660254*d.y)/frame.deck[14].w;
+        let random=vec2f(v&vec2u(65535u))/65536.;
+        let scale=0.42-0.88*random.x*random.x;
+        let turn=(random.y-0.5)*0.60;
+        let lean=frame.deck[14].xy;
+        shift+=(scale*offset+turn*vec2f(-offset.y,offset.x))/(1.+0.70*dot(lean,lean));
+    }
+    return shift*frame.deck[0].z;
 }
 /// Its edge is where eddies of 100 and 50 m tear it to: so many times as far from its middle.
 fn trail_torn(place:vec3f, high:f32)->f32 {
@@ -43,13 +56,13 @@ fn trail_torn(place:vec3f, high:f32)->f32 {
     let fine=textureSampleLevel(noise_volume,pack_sampler,2.*q+vec3f(0.13,0.79,0.),0.).w;
     return clamp(1.+0.3*wide+0.2*fine,0.4,1.9);
 }
-/// Wind-relative positions in 800 m cubes. Each 8 by 8 tile has two
+/// Wind-relative positions in 800 m cubes. Each 8 by 8 tile has four
 /// weather intervals along each axis. Its last row and
 /// column belong to the next tile too. See deck/store.rs.
 fn field_at(p:vec2f)->f32 {
     let tile=floor(p/8.);
-    let start=vec2i(0,1024)+(vec2i(tile)&vec2i(63))*3;
-    let uv=(vec2f(start)+(p-8.*tile)*0.25+0.5)/vec2f(4096.,2048.);
+    let start=vec2i(0,1024)+(vec2i(tile)&vec2i(63))*5;
+    let uv=(vec2f(start)+(p-8.*tile)*0.5+0.5)/vec2f(4096.,2048.);
     return textureSampleLevel(cloud_fields,pack_sampler,uv,0.).r;
 }
 
@@ -69,7 +82,7 @@ fn brick_dry(p:vec3f, distance:f32)->f32 {
     if coarse {
         let page=abs(brick_at(vec3i(floor(p))));
         if page==0 {return 0.;}
-        return textureLoad(cloud_fields,vec2i(255+page,1024),0).r;
+        return textureLoad(cloud_fields,vec2i(319+page,1024),0).r;
     }
     let at=p*16.-0.5;
     let low=vec3i(floor(at));
@@ -87,7 +100,7 @@ fn brick_dry(p:vec3f, distance:f32)->f32 {
         if page==0 {continue;}
         let weight=select(1.-part,part,offset!=vec3i(0));
         if page<0 {
-            dry+=weight.x*weight.y*weight.z*textureLoad(cloud_fields,vec2i(255-page,1024),0).r;
+            dry+=weight.x*weight.y*weight.z*textureLoad(cloud_fields,vec2i(319-page,1024),0).r;
             continue;
         }
         let slot=page-1;
@@ -125,9 +138,9 @@ fn quilt_at(level:vec2f, high:f32)->Quilt {
     let near=select(vec3f(1.-s.x-s.y,s),vec3f(s.x+s.y-1.,1.-s),upper);
     let other=max(near.yzx,near.zxy);
     out.shares=smoothstep(vec3f(-1.),vec3f(0.75),(near-other)/abs(map.w));
-    if out.shares.x>0. { out.moved[0]=quilt_moved(first+select(vec2i(0),vec2i(1),upper)); }
-    if out.shares.y>0. { out.moved[1]=quilt_moved(first+select(vec2i(1,0),vec2i(0,1),upper)); }
-    if out.shares.z>0. { out.moved[2]=quilt_moved(first+select(vec2i(0,1),vec2i(1,0),upper)); }
+    if out.shares.x>0. { out.moved[0]=quilt_moved(first,select(vec2i(0),vec2i(1),upper),s); }
+    if out.shares.y>0. { out.moved[1]=quilt_moved(first,select(vec2i(1,0),vec2i(0,1),upper),s); }
+    if out.shares.z>0. { out.moved[2]=quilt_moved(first,select(vec2i(0,1),vec2i(1,0),upper),s); }
     return out;
 }
 /// How much thinner clouds are of which only a share is there. The small ones are gone first.
@@ -348,9 +361,9 @@ fn sky_mirrored(p:vec3f, ray:vec3f)->vec3f {
         step=wide;
         if cell.a>0.01 {
             step=max(70.,0.012*t);
-        } else if step>150. && deck_wide_at(quilt,place,2.).r>1e-4 {
-            // A cloud whose rim a wide step would leap over, here and there.
-            step=150.;
+        } else if step>100. && deck_wide_at(quilt,place,2.).r>1e-4 {
+            // A compressed region can cross 1.46 cells per 100 m.
+            step=min(step,select(150.,100.,frame.deck[15].z<0.));
         }
         // Short ones where little light gets through.
         if takes>0. { step=clamp(0.7/takes,10.,step); }

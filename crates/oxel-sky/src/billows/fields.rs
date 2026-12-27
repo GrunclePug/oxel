@@ -2,12 +2,14 @@
 //! The same column is shared by all levels of a convective cloud. Disturbances
 //! inside it have their own height and resolution (see [`super::bricks`]).
 use crate::outlook::Clouds;
+use rayon::prelude::*;
 
 /// 409.6 km across, beyond even the farthest view of the low clouds.
 pub const TILES: usize = 64;
-pub const SIDE: usize = 2;
+pub const SIDE: usize = 4;
 pub const STRIDE: usize = SIDE + 1;
-const STEP: f64 = super::bricks::WIDTH * 4.;
+const NODES: usize = TILES * SIDE + 1;
+const STEP: f64 = super::bricks::WIDTH * 2.;
 pub const WIDTH: f64 = STEP * SIDE as f64;
 pub type Tile = [i64; 2];
 pub type Patch = [f32; STRIDE * STRIDE];
@@ -18,13 +20,23 @@ struct Entry {
     wet: Option<Box<Patch>>,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct Weather {
+    phase: i64,
+    cover: i32,
+    planet: bool,
+    largest: usize,
+    wind: [i8; 2],
+}
+
 /// Only visible tiles need weather. The window uses Euclidean remainders,
 /// including across zero. A clear tile has no column allocation.
 pub struct Fields {
     tiles: Vec<Entry>,
     centre: Option<Tile>,
-    weather: Option<(i64, i32, bool, usize)>,
+    weather: Option<Weather>,
     seed: [f64; 2],
+    nodes: Vec<f32>,
 }
 
 fn index([i, j]: Tile) -> usize {
@@ -40,6 +52,7 @@ impl Fields {
             tiles: (0..TILES * TILES).map(|_| Entry::default()).collect(),
             centre: None,
             weather: None,
+            nodes: vec![0.; NODES * NODES],
             seed: [seed & 65535, seed >> 16].map(|s| f64::from(s) * 7919.),
         }
     }
@@ -55,32 +68,38 @@ impl Fields {
         &mut self,
         eye: [f64; 2],
         clouds: &Clouds,
-        planet: Option<&dyn Fn([f64; 2]) -> f64>,
+        planet: Option<&(dyn Fn([f64; 2]) -> f64 + Sync)>,
         mut upload: impl FnMut(Tile, Option<&Patch>),
     ) {
         let centre = tile(eye);
         let age = clouds.pattern.age();
-        let weather = (
-            (age / 300.).floor() as i64,
-            if clouds.cover > 0. {
+        // Stronger winds advect faster but do not stretch the rolls any
+        // farther. The key and the samples must use the same direction.
+        let [u, v] = clouds.order().drift;
+        let speed = u.hypot(v).max(4.);
+        let weather = Weather {
+            phase: (age / 300.).floor() as i64,
+            cover: if clouds.cover > 0. {
                 (clouds.cover * 20.).round().max(1.) as i32
             } else {
                 0
             },
-            planet.is_some(),
-            clouds.pattern.largest(),
-        );
+            planet: planet.is_some(),
+            largest: clouds.pattern.largest(),
+            wind: [u, v].map(|s| (8. * s / speed).round() as i8),
+        };
         let fresh = self.weather != Some(weather);
         if !fresh && self.centre == Some(centre) {
             return;
         }
+        let wind = weather.wind.map(|v| f64::from(v) * 0.5);
         self.weather = Some(weather);
         self.centre = Some(centre);
         // Hold the phase fixed within the weather interval. The origin
         // continues to drift every frame in Clouds::within.
         let mut snapshot = clouds.clone().ago(age.rem_euclid(300.));
         let origin = snapshot.within(oxel_systems::Location::default());
-        snapshot.cover = f64::from(weather.1) / 20.;
+        snapshot.cover = f64::from(weather.cover) / 20.;
         let sample = |at: [f64; 2]| {
             if snapshot.cover <= 0. {
                 return 0.;
@@ -94,11 +113,28 @@ impl Fields {
             if much < 0.06 {
                 return 0.;
             }
-            let local = crate::pattern::below(snapshot.pattern.favours(p, 0.5, 0.));
-            let swing = (1. - snapshot.cover) * 0.85;
-            (much * (1. + swing * (local - 0.5))).clamp(0., 2.) as f32
+            let local = snapshot.pattern.rolls(p, wind);
+            // Dry downdrafts open gaps between neighbouring streets.
+            // In overcast weather they cannot break the whole layer.
+            let swing = (1. - snapshot.cover) * 1.4;
+            (much * (1. + swing * local.tanh())).clamp(0., 2.) as f32
         };
         let low = centre.map(|v| v - TILES as i64 / 2);
+        // A full rebuild shares every edge and corner. When the eye
+        // crosses one border, sample just the incoming strip as before.
+        if fresh {
+            self.nodes
+                .par_chunks_mut(NODES)
+                .enumerate()
+                .for_each(|(y, row)| {
+                    for (x, v) in row.iter_mut().enumerate() {
+                        let at = [x, y];
+                        *v = sample(
+                            [0, 1].map(|k| (low[k] * SIDE as i64 + at[k] as i64) as f64 * STEP),
+                        );
+                    }
+                });
+        }
         for j in 0..TILES as i64 {
             for i in 0..TILES as i64 {
                 let key = [low[0] + i, low[1] + j];
@@ -108,7 +144,15 @@ impl Fields {
                 }
                 let patch = std::array::from_fn(|n| {
                     let offset = [n % STRIDE, n / STRIDE];
-                    sample([0, 1].map(|k| (key[k] * SIDE as i64 + offset[k] as i64) as f64 * STEP))
+                    if fresh {
+                        self.nodes[(j as usize * SIDE + offset[1]) * NODES
+                            + i as usize * SIDE
+                            + offset[0]]
+                    } else {
+                        sample(
+                            [0, 1].map(|k| (key[k] * SIDE as i64 + offset[k] as i64) as f64 * STEP),
+                        )
+                    }
                 });
                 entry.key = Some(key);
                 if patch.iter().any(|v| *v > 0.) {
@@ -171,6 +215,26 @@ mod tests {
             cleared += usize::from(p.is_none())
         });
         assert_eq!(wet, cleared);
+    }
+
+    #[test]
+    fn a_weather_change_reads_shared_nodes_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let calls = AtomicUsize::new(0);
+        let mut sky = Clouds::default();
+        sky.cover = 0.5;
+        let mut fields = Fields::new(11);
+        let read = |_| {
+            calls.fetch_add(1, Ordering::Relaxed);
+            0.5
+        };
+        fields.follow([0.; 2], &sky, Some(&read), |_, _| {});
+        assert_eq!(calls.load(Ordering::Relaxed), NODES * NODES);
+        fields.follow([WIDTH, 0.], &sky, Some(&read), |_, _| {});
+        assert_eq!(
+            calls.load(Ordering::Relaxed),
+            NODES * NODES + TILES * STRIDE * STRIDE
+        );
     }
 
     #[test]

@@ -15,14 +15,15 @@ const ROW: u32 = 4096;
 const HALF: u32 = 1024;
 const RING: i64 = 512;
 const START: u32 = 640;
+const MEANS: usize = TILES * STRIDE;
 const CELLS: usize = SIDE * SIDE * SIDE;
 const _: () = assert!(TILES <= 64 && TILES * STRIDE * STRIDE <= CELLS);
 const _: () = assert!(ROW as usize * HALF as usize * 4 <= VRAM);
-const _: () =
-    assert!(MAX_KEYS <= 13 * 64 && TILES * STRIDE <= 256 && 256 + MAX_KEYS <= START as usize);
+const _: () = assert!(MAX_KEYS <= 13 * 64 && MEANS + MAX_KEYS <= START as usize);
 
 pub(super) struct Store {
     pub seed: u32,
+    pub phase: u32,
     pub fields: Fields,
     pub view: TextureView,
     atlas: Texture,
@@ -79,6 +80,7 @@ impl Store {
         });
         Self {
             seed,
+            phase: seed,
             fields: Fields::new(seed),
             view: atlas.create_view(&Default::default()),
             atlas,
@@ -94,6 +96,13 @@ impl Store {
     pub fn follow(&mut self, gpu: &Gpu, s: &Skylight, eye: [f64; 2]) -> bool {
         // Keep one planetary sample for the entire weather interval. A
         // newly visible strip must agree with its already resident border.
+        // Passing weather already has a geographic phase in the wind
+        // chart. Keep its fronts in place. Hand-set weather has none.
+        self.phase = if s.clouds.pattern.largest() == 0 {
+            0
+        } else {
+            self.seed
+        };
         let phase = (s.clouds.pattern.age() / 300.).floor() as i64;
         if let Some(shroud) = &s.shroud {
             if self
@@ -121,7 +130,7 @@ impl Store {
             &s.clouds,
             s.shroud
                 .as_ref()
-                .map(|_| &planet as &dyn Fn([f64; 2]) -> f64),
+                .map(|_| &planet as &(dyn Fn([f64; 2]) -> f64 + Sync)),
             |tile, patch| {
                 let [x, y] = tile.map(|i| i.rem_euclid(TILES as i64) as usize);
                 dirty[y] |= 1 << x;
@@ -219,7 +228,7 @@ impl Store {
             write(
                 gpu,
                 &self.atlas,
-                [256 + i as u32, HALF],
+                [(MEANS + i) as u32, HALF],
                 1,
                 &[f16::from_f32(mean.clamp(-1., 1.))],
             );

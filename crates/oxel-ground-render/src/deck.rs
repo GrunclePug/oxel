@@ -795,6 +795,9 @@ impl Deck {
             // Negative scale selects the sparse map. The magnitude of the
             // seam width is unchanged while its sign flags local jets.
             let [x, y] = eye.map(|v| (v / 800.).rem_euclid(512.) as f32);
+            let [i, j] = quilt::salt(store.phase);
+            all[13].z += i as f32;
+            all[13].w += j as f32;
             let seam = all[15].w;
             all[15] = Vec4::new(x, y, -1. / 800., if store.active() { -seam } else { seam });
         }
@@ -936,12 +939,24 @@ impl Studio<Made> for Sky<'_> {
         let sun = [0, 1, 2].map(|k| deck.sun.0[k] + deck.course[k] * ahead);
         let long = sun.iter().map(|v| v * v).sum::<f64>().sqrt();
         let sun = sun.map(|v| v / long);
+        let mut clouds = self.s.clouds.clone();
+        if deck.store.is_some() {
+            // Fields already applies the broad weather at each place.
+            // A distant dry front must not stop showers everywhere.
+            clouds.pattern = oxel_ground::sky::Pattern::fair([0.; 2], clouds.pattern.age());
+        }
         // The thread only ends with the deck.
         let _ = deck.maker.send(Wish {
-            clouds: self.s.clouds.clone(),
+            clouds,
             habit: self.s.habit,
             seconds: lives,
-            eye: self.eye,
+            // In the store the land feeds each region through Fields. Do
+            // not let a travelling camera reseed the convection underneath.
+            eye: if deck.store.is_some() {
+                [0.; 2]
+            } else {
+                self.eye
+            },
             sun,
             gusts: gusts.collect(),
             spare,

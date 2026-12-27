@@ -8,7 +8,7 @@
 const BILLOWS_STEPS=400;
 /// A ray gives up when so little gets through.
 const BILLOWS_LEFT=0.015;
-/// Width of the box in m. Every pattern in it repeats with it.
+/// Width of the convection volume in m.
 fn billows_wide()->f32 { return 1./frame.deck[0].z; }
 // What a player may turn is in `CloudLook` in `deck.rs`.
 /// So far away a pixel is as wide as a cell, m, and from there on a ray goes through copies of
@@ -25,7 +25,13 @@ const RELIEF_LIMIT=1.5;
 /// Otherwise the cutoff in liquid water makes a smooth skin over it.
 fn billows_bulges(place:vec3f, high:f32, least:f32, how:f32)->f32 {
     let wide=billows_wide();
-    let p=vec3f(place.xy,high/wide);
+    var p=vec3f(place.xy,high/wide);
+    if frame.deck[15].z<0. {
+        // The edge noise used to repeat four times inside the convection
+        // volume. Turn it on the wind map, with whole cycles at the wrap.
+        let xy=(frame.deck[15].xy+(place.xy-frame.deck[0].xy)*(wide/800.))/512.;
+        p=vec3f((127.*xy+11.*vec2f(-xy.y,xy.x))*0.25,p.z);
+    }
     let top=smoothstep(frame.deck[1].w,frame.deck[1].w+500.,high);
     let wisps=frame.deck[12].x*(1.-smoothstep(0.1,0.55,how))*(1.-0.8*top);
     let finer=deck_finer();
@@ -157,13 +163,13 @@ fn billows_dry(ray:vec3f, end:f32, dice:f32)->Billows {
             let sizes=frame.deck[14];
             let compass=deck_compass(ray.xz);
             let at=compass*t+sizes.xy*(sizes.z-high);
-            let p=(frame.deck[15].xy-at*frame.deck[15].z)*0.25;
+            let p=(frame.deck[15].xy-at*frame.deck[15].z)*0.5;
             let velocity=compass-sizes.xy*(ray.y+(1.-ray.y*ray.y)*t/DECK_EARTH);
-            let margin=abs(sizes.xy)*(1.-ray.y*ray.y)*3200./DECK_EARTH;
+            let margin=abs(sizes.xy)*(1.-ray.y*ray.y)*1600./DECK_EARTH;
             let next=(1.-fract(p))/max(velocity+margin,vec2f(1e-5));
             let prev=fract(p)/max(margin-velocity,vec2f(1e-5));
             let to=min(next,prev);
-            t+=clamp(3200.*min(to.x,to.y),1.,3200.);
+            t+=clamp(1600.*min(to.x,to.y),1.,1600.);
             was=0.;
             since=0.;
             continue;
@@ -198,9 +204,11 @@ fn billows_dry(ray:vec3f, end:f32, dice:f32)->Billows {
         if cell.a<=0.01 && trail.dries.y>=-1e-6 {
             var next=t+min(max(140.,2.*fine),trail.away);
             if t<wakes.x { next=min(next,max(wakes.x,t+1.)); }
+            // Keep the last gap for the entry search. A compressed
+            // region can reach the rim in a single empty step.
+            since=select(0.,next-t,frame.deck[15].z<0.);
             t=next;
             was=0.;
-            since=0.;
             continue;
         }
         var thick=billows_thick(cell.r,place,high,0.7*fine,cell.a);

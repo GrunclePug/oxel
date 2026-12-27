@@ -1,6 +1,7 @@
 //! The clouds at large. The box in which they live is some 13 km wide and repeats itself,
 //! which nobody misses who looks at it from a rocket. So the land is laid out in hexagons,
-//! and each shows another part of the box (Heitz and Neyret 2018). The borders lean
+//! and each shows another part of the box (Heitz and Neyret 2018). In stored weather
+//! the seed of the world also sets their phase, scale and turn. The borders lean
 //! towards the sun, so a cloud and its shadow always belong to the same one. How much cloud
 //! there is in a part of the land comes from the wide waves of the weather, by a map that is
 //! made anew a few rows at a time.
@@ -192,7 +193,10 @@ impl Quilt {
         let much = store.map_or_else(|| f64::from(self.much(place)), |s| s.fields.at(place));
         let mut all = [([0.; 2], 0.); 6];
         for (k, (hexagon, share)) in hexagons(lattice(place)).into_iter().enumerate() {
-            let shift = shifts(hexagon);
+            let shift = match store {
+                Some(s) => region(hexagon, place, s.phase, self.leans),
+                None => shifts(hexagon),
+            };
             all[2 * k] = (shift, share * much.min(1.));
             let other = [shift[0] + OTHERS[0], shift[1] + OTHERS[1]];
             all[2 * k + 1] = (other, share * (much - 1.).max(0.));
@@ -286,9 +290,9 @@ fn hexagons(at: [f64; 2]) -> [([i64; 2], f64); 3] {
         ([low[0] as i64 + i, low[1] as i64 + j], share)
     })
 }
-/// By how much one of them has the box moved, m to the east and north: any numbers that have
-/// nothing to do with each other (`pcg2d` of Jarzynski and Olano 2020).
-fn shifts([i, j]: [i64; 2]) -> [f64; 2] {
+/// Two independent numbers per region (pcg2d of Jarzynski and Olano 2020).
+/// The high halves move the volume, the low halves set the scale and turn.
+fn phase([i, j]: [i64; 2]) -> [u32; 2] {
     const BY: u32 = 1_664_525;
     let stir = |v: u32| v.wrapping_mul(BY).wrapping_add(1_013_904_223);
     let [mut x, mut y] = [i, j].map(|v| stir(v.rem_euclid(65_536) as u32));
@@ -298,7 +302,33 @@ fn shifts([i, j]: [i64; 2]) -> [f64; 2] {
         x ^= x >> 16;
         y ^= y >> 16;
     }
-    [x, y].map(|v| f64::from(v >> 16) / 65_536. * SHIFTED)
+    [x, y]
+}
+
+fn shifts(hexagon: [i64; 2]) -> [f64; 2] {
+    phase(hexagon).map(|v| f64::from(v >> 16) / 65_536. * SHIFTED)
+}
+
+pub(super) fn salt(seed: u32) -> [i64; 2] {
+    [seed & 65535, seed >> 16].map(i64::from)
+}
+
+/// Scale and turn about the centre, on the plane normal to the vertical at
+/// cloud base. All points along a sunlight ray use the same displacement.
+/// Ease it near sunset, when a small change there would tip a tower far over.
+fn region([i, j]: [i64; 2], place: [f64; 2], seed: u32, lean: [f64; 2]) -> [f64; 2] {
+    let [a, b] = salt(seed);
+    let hash = phase([i + a, j + b]);
+    let [u, v] = hash.map(|x| f64::from(x & 65535) / 65536.);
+    let [x, y] = [
+        place[0] - (i as f64 + 0.5 * j as f64) * SIDE,
+        place[1] - 0.5 * 3f64.sqrt() * j as f64 * SIDE,
+    ];
+    let ease = 1. / (1. + 0.70 * (lean[0] * lean[0] + lean[1] * lean[1]));
+    let scale = (0.42 - 0.88 * u * u) * ease;
+    let turn = (v - 0.5) * 0.60 * ease;
+    let [east, north] = hash.map(|x| f64::from(x >> 16) / 65536. * SHIFTED);
+    [east + scale * x - turn * y, north + scale * y + turn * x]
 }
 /// As wide as the box is at least, so that each part of it has its turn, m.
 const SHIFTED: f64 = 12_800.;
@@ -410,6 +440,28 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn regions_have_their_own_phase_and_size() {
+        let mut large = 0;
+        let mut small = 0;
+        for i in -100..100 {
+            let at = [i as f64 * SIDE, 0.];
+            let read = |p, seed| region([i, 0], p, seed, [0.; 2]);
+            let a = read(at, 42);
+            assert_ne!(a, read(at, 43));
+            let b = read([at[0] + 100., 0.], 42);
+            let scale = (100. + b[0] - a[0]).hypot(b[1] - a[1]) / 100.;
+            large += usize::from(scale < 0.7);
+            small += usize::from(scale > 1.25);
+            let next = region([i + 1, 0], [at[0] + SHIFTED, 0.], 42, [0.; 2]);
+            assert_ne!(a, next);
+        }
+        assert!(
+            large > 10 && small > large * 2,
+            "{large} large and {small} small"
+        );
+    }
+
     /// What the land gives to a cell of the box comes from where that cell is to be seen.
     #[test]
     fn a_cell_knows_the_land_below_it() {
