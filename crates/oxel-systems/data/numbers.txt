@@ -416,7 +416,7 @@
  120 games/lab/src/hud/flight.rs
  323 games/lab/src/hud/icons.rs
  153 games/lab/src/hud/mod.rs
-  14 games/lab/src/hud/opening.rs
+  16 games/lab/src/hud/opening.rs
  147 games/lab/src/hud/panels.rs
  128 games/lab/src/hud/parameters.rs
   58 games/lab/src/maps/bay.rs
