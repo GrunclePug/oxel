@@ -159,7 +159,8 @@ struct Chart {
     deep: f64,
     low: [i64; 2],
     high: [i64; 2],
-    cells: HashMap<[i64; 2], Cell>,
+    // Slivers add their areas and moments to the same texel. Sum in grid order.
+    cells: BTreeMap<[i64; 2], Cell>,
     faces: Vec<usize>,
     /// Where its lowest cell is in the picture.
     corner: [usize; 2],
@@ -301,7 +302,8 @@ impl Surface {
             })
             .collect();
         // Neighbours over each edge.
-        let mut edges: HashMap<[u32; 2], Vec<usize>> = HashMap::new();
+        // Several edges can add to the same link between texels.
+        let mut edges: BTreeMap<[u32; 2], Vec<usize>> = BTreeMap::new();
         for (f, &i) in kept.iter().enumerate() {
             let t = triangles[i].map(|c| welded[c as usize]);
             for k in 0..3 {
@@ -401,7 +403,7 @@ impl Surface {
         owner: &HashMap<(usize, [i64; 2]), u32>,
         faces: &[Face],
         of: &[usize],
-        edges: &HashMap<[u32; 2], Vec<usize>>,
+        edges: &BTreeMap<[u32; 2], Vec<usize>>,
         pitch: f64,
     ) {
         let mut wide: HashMap<[u32; 2], f64> = HashMap::new();
@@ -776,7 +778,7 @@ impl Cells {
 
 /// Which cell each one belongs to, so that none has less than `least`: a sliver goes to
 /// the largest beside it, as often as it takes.
-fn whole(cells: &HashMap<[i64; 2], Cell>, least: f64) -> HashMap<[i64; 2], [i64; 2]> {
+fn whole(cells: &BTreeMap<[i64; 2], Cell>, least: f64) -> HashMap<[i64; 2], [i64; 2]> {
     let mut of: HashMap<_, _> = cells.keys().map(|c| (*c, *c)).collect();
     let mut areas: HashMap<_, _> = cells.iter().map(|(c, cell)| (*c, cell.area)).collect();
     let mut small: Vec<_> = areas

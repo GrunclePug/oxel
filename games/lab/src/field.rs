@@ -1779,6 +1779,24 @@ pub(crate) mod tests {
             f.world.particles().iter().map(|p| p.position).collect(),
         )
     }
+    #[test]
+    fn dirt_drive_repeats_with_fresh_coats() {
+        let map = crate::maps::find("grounds").unwrap();
+        let [mut a, mut b] = [(); 2].map(|_| grounds());
+        for tick in 0..50 {
+            for field in [&mut a, &mut b] {
+                field.command(vec![driving(map)]);
+                assert!(field.step(DT));
+            }
+            assert_eq!(
+                a.world.diagnostics().solid_air_ns,
+                b.world.diagnostics().solid_air_ns,
+                "drag at {tick}"
+            );
+            assert!(places(&a) == places(&b), "truck or debris at {tick}");
+        }
+        assert!(!a.world.particles().is_empty());
+    }
     /// The view stays out of the pickup, but not out of what one drives oneself.
     #[test]
     fn whatever_is_solid_is_an_obstacle_and_only_the_own_craft_is_ones_own() {
