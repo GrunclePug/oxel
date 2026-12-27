@@ -35,6 +35,18 @@ fn run(
         watch(boat);
     }
 }
+#[test]
+fn the_lake_rests_with_the_boat_and_wakes_when_it_leaves() {
+    // At 2 m the propellers stir the columns. In deeper water the boat
+    // carries its wake on a separate patch.
+    let (mut world, mut boat) = (lake(2.), Boat::landing_craft(Location::ZERO, 0.));
+    run(&mut world, &mut boat, 10., IDLE, |_| {});
+    let d = world.diagnostics();
+    assert_eq!((d.dynamic_tiles, d.substeps, d.water_cells), (0, 0, 0));
+    run(&mut world, &mut boat, 1., AHEAD, |_| {});
+    assert!(world.diagnostics().water_cells > 0);
+}
+
 fn say(what: &str, boat: &Boat) {
     let (p, g) = (boat.pose(), boat.gauges());
     let [x, y, z] = p.at.relative_to(Location::ZERO);
