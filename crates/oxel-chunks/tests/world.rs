@@ -189,6 +189,16 @@ fn a_partial_cache_only_needs_the_missing_bands() {
     );
     assert_eq!(client.read(c.root, address, band).unwrap().unwrap(), [9]);
     assert_eq!(
+        client.read_prefix(c.root, address, 64).unwrap(),
+        [(band, vec![9])].into()
+    );
+    assert!(client.read_prefix(c.root, address, 128).unwrap().is_empty());
+    assert!(client.read_prefix(c.root, address, 3).is_err());
+    assert_eq!(
+        client.read_prefix(c.root, address, 32).unwrap_err().kind(),
+        io::ErrorKind::NotFound
+    );
+    assert_eq!(
         client.read(c.root, address, fine).unwrap_err().kind(),
         io::ErrorKind::NotFound
     );

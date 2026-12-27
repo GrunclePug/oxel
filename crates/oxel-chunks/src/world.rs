@@ -305,12 +305,26 @@ impl WorldStore {
     /// Read the complete set of quantities at one address in a single transaction.
     /// An untouched address has no bands and is supplied by the generator.
     pub fn read_cube(&self, root: Digest, address: Address) -> io::Result<BTreeMap<Band, Vec<u8>>> {
+        self.read_prefix(root, address, 1)
+    }
+    /// Read the bands at the requested step and all wider steps. Missing
+    /// finer objects in a partial cache do not prevent this read.
+    pub fn read_prefix(
+        &self,
+        root: Digest,
+        address: Address,
+        step: u32,
+    ) -> io::Result<BTreeMap<Band, Vec<u8>>> {
+        if !step.is_power_of_two() {
+            return Err(invalid("invalid prefix step"));
+        }
         let tx = self.db.begin_read().map_err(io::Error::other)?;
         let table = tx.open_table(OBJECTS).map_err(io::Error::other)?;
         let bands = tree::bands(|id| load(&table, id), &self.root(&table, root)?, address)?;
         bands
             .unwrap_or_default()
             .into_iter()
+            .filter(|(band, _)| band.step >= step)
             .map(|(band, id)| {
                 let Object::Values(bytes) = load(&table, id)? else {
                     return Err(invalid("expected band values"));
