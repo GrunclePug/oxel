@@ -276,3 +276,30 @@ fn width_changes_the_angular_stride_before_a_seam() {
     assert_eq!(g.walk(rays[0])[5], 3);
     assert_eq!(g.walk(rays[2])[0], 0);
 }
+
+#[test]
+fn the_last_of_31_columns_in_a_page_can_stop_the_ray() {
+    use oxel_chunks::{horizon::Horizon, surface::Pages};
+    let view = Horizon::new(
+        [0; 2],
+        1.,
+        4,
+        [0.25, 0., 1.],
+        0.001,
+        |_, _| [0., 2.],
+        |_, hi| hi[0] > 0. && hi[1] > 0.,
+    );
+    assert_eq!(view.tiles().len(), 1);
+    let page = view.tiles()[0].generate(|ij| (if ij == [15, 15] { 2. } else { 0. }, false));
+    let mut pages = Pages::with_limit(1, 1);
+    pages.install(0, &page).unwrap();
+    let mut gpu = oxel_chunks_render::SurfaceBuffer::for_view(&view, 1).unwrap();
+    gpu.upload(&mut pages);
+    // Offset the diagonal so it crosses each of 15 x and 15 y planes separately.
+    let ray = [0.25, 0., 1., 0.001, 1., 1., 0., 24.];
+    let run = gpu.first_hit(&[ray], 0).unwrap();
+    for hit in [view.walk(&pages, ray), run.results[0]] {
+        assert_eq!(hit[..4], [1, 15, 15, 1]);
+        assert_eq!(hit[7] & 65535, 31);
+    }
+}

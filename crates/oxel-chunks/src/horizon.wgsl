@@ -17,7 +17,9 @@ fn walk(r:Ray)->Result {
     let order=u32(r.d.x<0.) | (u32(r.d.y<0.)<<1u);
     var stack:array<u32,64>;
     var size=1u;
-    while size>0u {
+    // A valid tree visits each node at most once, including culled children.
+    for(var turn=0u;turn<arrayLength(&nodes);turn++) {
+        if size==0u {break;}
         size--;
         let node=nodes[stack[size]];
         if node.stride==0u {continue;}
@@ -42,8 +44,8 @@ fn walk(r:Ray)->Result {
         else if r.eye.z>node.high {continue;}
         if near>=last {continue;}
         if node.child!=0u {
-            for(var q=4u;q>0u;q--) {
-                stack[size]=node.child+((q-1u)^order);
+            for(var q=0u;q<4u;q++) {
+                stack[size]=node.child+((3u-q)^order);
                 size++;
             }
             continue;
@@ -52,7 +54,10 @@ fn walk(r:Ray)->Result {
         if ptr0==0u {out.want=node.id;return out;}
         let dx=node.pitch*f32(node.stride);
         var s=1;
-        while s<16 && f32(2*s)*dx<=horizontal_entry*norm*r.width {s*=2;}
+        for(var power=0u;power<4u;power++) {
+            if f32(2*s)*dx>horizontal_entry*norm*r.width {break;}
+            s*=2;
+        }
         let edge=f32(s)*dx;
         let cells=16/s;
         var ij=vec2i(0);
@@ -63,7 +68,9 @@ fn walk(r:Ray)->Result {
             ij[k]=clamp(select(i32(floor(p)),i32(ceil(p))-1,d<0.),0,cells-1);
             if d!=0. {next[k]=(plane(node,k,(ij[k]+i32(d>0.))*s)-r.eye[k])/d;}
         }
-        loop {
+        // Each step crosses an x or y line. At most 15 in each direction
+        // lie inside a page, plus the final cell.
+        for(var visit=0u;visit<31u;visit++) {
             let end=min(last,min(next.x,next.y));
             if (out.steps&65535u)<65535u {out.steps++;}
             let uv=vec2u(ij*s);

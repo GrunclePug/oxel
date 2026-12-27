@@ -22,7 +22,9 @@ fn edge(k:u32)->f32 {
 fn locate(u:f32,w:f32,n:u32)->u32 {
     var lo=0u;
     var hi=n;
-    while hi-lo>1u {
+    // Orbit admits at most 2^14 cells per axis.
+    for(var bisect=0u;bisect<14u;bisect++) {
+        if hi-lo<=1u {break;}
         let mid=(lo+hi)/2u;
         if u<edge(mid)*w {hi=mid;} else {lo=mid;}
     }
@@ -73,8 +75,12 @@ fn walk(r:Ray)->Result {
             cell[k]=locate(a[u]+t*d[u],a[face]+t*d[face],n);
             forward[k]=d[u]*a[face]>a[u]*d[face];
         }
-        loop {
-            while stride<n && t>=widen {
+        // Within a face the angular coordinates are monotone. Each turn
+        // crosses one of at most 2n grid lines or doubles the stride.
+        let turns=2u*min(n,16384u)+14u;
+        for(var turn=0u;turn<turns;turn++) {
+            for(var power=0u;power<14u;power++) {
+                if stride>=n || t<widen {break;}
                 stride*=2u;
                 level--;
                 widen*=2.;
