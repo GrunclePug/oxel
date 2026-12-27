@@ -19,37 +19,32 @@ fn billows_step(t:f32, end:f32, left:i32)->f32 {
     let share=max(frame.deck[9].w,log(max(end/max(t,1000.),1.))/f32(left));
     return max(frame.deck[9].z,share*t);
 }
-/// Draw deep round turrets where the air rises and streaks where it dries.
+const RELIEF_LIMIT=1.5;
+/// A pair of octaves at each fetch, 400 m down to 12.5 m. Keep the
+/// displacement of a broad lobe below the width of the mixing layer.
+/// Otherwise the cutoff in liquid water makes a smooth skin over it.
 fn billows_bulges(place:vec3f, high:f32, least:f32, how:f32)->f32 {
     let wide=billows_wide();
     let p=vec3f(place.xy,high/wide);
-    let footprint=64.*least/wide;
-    let cells=textureSampleLevel(cloud_cells,pack_sampler,p,max(log2(footprint),0.));
-    let top=smoothstep(frame.deck[1].w,frame.deck[1].w+1500.,high);
-    let wisps=frame.deck[12].x*(1.-smoothstep(0.1,0.55,how))*(1.-0.55*top);
+    let top=smoothstep(frame.deck[1].w,frame.deck[1].w+500.,high);
+    let wisps=frame.deck[12].x*(1.-smoothstep(0.1,0.55,how))*(1.-0.8*top);
     let finer=deck_finer();
-    let centre=128./255.;
-    let body=6.*(cells.r-centre);
-    let hill=2.6*(mix(cells.g,cells.b,wisps)-centre);
-    var edges=3.0*(cells.a-centre);
-    var scale=4.;
-    var weight=1.6*finer;
+    var size=wide/32.;
+    var weight=1.;
+    var relief=0.;
     for(var i=0;i<3;i++) {
-        let size=wide/(8.*scale);
-        let shows=1.-smoothstep(0.5*size,1.5*size,least);
-        if shows<=0. { break; }
+        if size<=0.65*least { break; }
         let drift=vec3f(0.27,0.53,0.19-frame.deck[3].z)*f32(i+1);
-        let q=scale*p+drift;
-        let fine=textureSampleLevel(cloud_cells,pack_sampler,q,max(log2(scale*footprint),0.));
-        let small=1.-smoothstep(0.25*size,0.75*size,least);
-        edges+=3.2*weight*(shows*(mix(fine.g,fine.b,wisps)-centre)
-            +finer*small*(fine.a-centre));
-        scale*=4.;
+        let q=p*(4.*exp2(2.*f32(i)))+drift;
+        let pair=textureSampleLevel(cloud_cells,pack_sampler,q,max(log2(6.*least/size),0.));
+        let shows=smoothstep(vec2f(0.65),vec2f(1.6),vec2f(size,0.5*size)/least);
+        let round=mix(pair.g,pair.b,wisps)-128./255.;
+        let small=pair.a-128./255.;
+        relief+=weight*dot(shows,vec2f(round,finer*small));
+        size*=0.25;
         weight*=finer*finer;
     }
-    // Exposed tops have more little scallops. The broad water-bearing core
-    // is set by the simulation and keeps its density.
-    return clamp(body+hill+(0.8+0.35*top)*edges,-1.,1.);
+    return clamp(relief*mix(1.6,2.1,top),-RELIEF_LIMIT,RELIEF_LIMIT);
 }
 /// What a place takes out of a ray, 1/m, where the cells around it have `thick`.
 fn billows_thick(thick:f32, place:vec3f, high:f32, least:f32, how:f32)->f32 {
@@ -57,9 +52,10 @@ fn billows_thick(thick:f32, place:vec3f, high:f32, least:f32, how:f32)->f32 {
     if full<=0.02 { return 0.; }
     let base=deck_crisp()*full-deck_trims();
     let ragged=deck_ragged();
-    if base<=-ragged { return 0.; }
+    if base<=-RELIEF_LIMIT*ragged { return 0.; }
     let dense=deck_dense()*smoothstep(0.02,0.2,full);
-    if base>=1.+ragged { return dense; }
+    if base>=1.+RELIEF_LIMIT*ragged { return dense; }
+    if ragged==0. { return dense*saturate(base); }
     let bulges=billows_bulges(place,high,least,how);
     return dense*saturate(base+ragged*bulges);
 }
@@ -199,8 +195,9 @@ fn billows_dry(ray:vec3f, end:f32, dice:f32)->Billows {
         var thick=billows_thick(cell.r,place,high,0.7*fine,cell.a);
         if trail.dries.y<-1e-6 && cell.r<=0. {
             let torn=billows_bulges(place,high,0.7*fine,0.1);
-            thick=trail_thick(-trail.dries.y)*saturate(1.+0.8*torn);
+            thick=trail_thick(-trail.dries.y)*clamp(1.+0.8*torn,0.2,1.);
         }
+        let fill=saturate(thick/deck_dense());
         thick*=deck_ends(t);
         if thick>1e-5 && was<=0. && since>0. && slow==0 {
             // Back to where it began.
@@ -214,25 +211,29 @@ fn billows_dry(ray:vec3f, end:f32, dice:f32)->Billows {
         since=fine;
         if takes>1e-5 {
             // The way to the sun: its bulges nearby, and all else from the cells.
-            let step_sun=vec2f(35.,110.);
+            let step_sun=vec3f(16.,54.,128.);
             var depth=0.;
-            for(var k=0;k<2;k++) {
+            for(var k=0;k<3;k++) {
                 let away=step_sun[k];
                 let up=high+sun.y*away;
                 let there=deck_place(ray.xz*t+sun.xz*away,up);
-                var full=deck_at(quilt,there).r;
+                let neighbour=deck_at(quilt,there);
+                var full=neighbour.r;
                 if near && full>0. {
                     let at=vec3f(ray.x*t+sun.x*away,up,ray.z*t+sun.z*away);
                     full=trail_thick(trail_water(full)-trail_at(groups,at,trail_torn(there,up)).dries.x);
                 }
-                depth+=billows_thick(full,there,up,max(25.,fine),cell.a)*(0.8*away+10.);
+                depth+=billows_thick(full,there,up,max(0.32*away,0.7*fine),neighbour.a)*vec3f(30.,56.,90.)[k];
             }
             let beyond=deck_at(quilt,deck_place(ray.xz*t+sun.xz*190.,high+sun.y*190.));
             depth+=beyond.g;
-            // Creases between the bulges see less of the sky.
-            let open=1./((1.+0.3*cell.b)*(1.+deck_creases()*saturate(cell.r*deck_full())));
+            // A thin patch inside a wet cell is recessed. The surrounding
+            // droplets also intercept diffuse light from the sun.
+            let recess=saturate(cell.r*deck_full())*(1.-fill)*(1.-smoothstep(3e4,BILLOWS_WIDE,t));
+            let visible=1./(1.+deck_creases()*recess);
+            let open=visible/(1.+0.3*cell.b);
             let deep=max(high-frame.deck[3].x,0.);
-            let sent=frame.deck[4].rgb*deck_sunlit(turns,depth)
+            let sent=frame.deck[4].rgb*deck_sunlit(turns,depth)*visible
                 +above*open+below*(0.55*exp(-deep/350.)+0.08);
             let passes=exp(-takes);
             let weight=out.through*(1.-passes);

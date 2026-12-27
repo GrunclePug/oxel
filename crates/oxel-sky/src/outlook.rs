@@ -138,9 +138,32 @@ impl Clouds {
     /// Whether the land around a place of [`Self::within`] has more moisture for them, 1,
     /// or less, -1.
     pub fn moist(&self, within: [f64; 2]) -> f64 {
-        self.pattern
-            .favours(within, self.cover, self.showers)
-            .tanh()
+        let local = self.pattern.favours(within, self.cover, self.showers);
+        if self.pattern.largest() == 0 {
+            return local.tanh();
+        }
+        // Rolls in a mixed layer line up with the wind. Feed neighbouring
+        // thermals along a roll from the same strip, with smaller wet pockets
+        // between them. Sample along the flow so turning it never rotates
+        // the whole field around the origin.
+        let [u, v] = self.drifts;
+        let span = 800. / u.hypot(v).max(4.);
+        let strip = |s: f64| {
+            let at = [within[0] + s * span * u, within[1] + s * span * v];
+            self.pattern.favours(at, self.cover, self.showers)
+        };
+        let along = if u == 0. && v == 0. {
+            local
+        } else {
+            0.5 * (strip(-1.) + strip(1.))
+        };
+        let pockets = self.pattern.favours(
+            [2. * within[0] + 13700., 2. * within[1] - 29300.],
+            self.cover,
+            self.showers,
+        );
+        // Each sample includes the condensation threshold. Count it once.
+        (0.37 * local + 0.37 * along + 0.26 * pockets).tanh()
     }
     /// How much of the clouds in a box of them the land around such a place has, 0 to 1. Where
     /// it has more than in the mean, this goes on to 2 for as many others between them.
@@ -460,6 +483,34 @@ impl Outlook {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fair_weather_feeds_thermals_along_the_wind() {
+        let mut clouds = Clouds {
+            pattern: Pattern::fair([0.; 2], 200.),
+            cover: 0.4,
+            ..Clouds::default()
+        };
+        for axis in 0..2 {
+            clouds.drifts = [[9., 0.], [0., 9.]][axis];
+            let mut difference = [0.; 2];
+            for j in -50..50 {
+                for i in -50..50 {
+                    let here = [f64::from(i * 410), f64::from(j * 410)];
+                    let centre = clouds.moist(here);
+                    for (k, sum) in difference.iter_mut().enumerate() {
+                        let mut there = here;
+                        there[k] += 800.;
+                        *sum += (clouds.moist(there) - centre).powi(2);
+                    }
+                }
+            }
+            assert!(
+                difference[axis] < 0.8 * difference[1 - axis],
+                "{difference:?}"
+            );
+        }
+    }
 
     /// A pilot leaves the map for the next one, and the clouds do not jump.
     #[test]

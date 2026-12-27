@@ -95,7 +95,7 @@ params! {
         /// How deep dry air eats into their edges.
         pub ragged: f32 = 1.4, "ragged" [0.0..=4., "", 0.05];
         /// How much small bulges stand out over ones twice as wide.
-        pub finer: f32 = 0.55, "small bulges" [0.0..=1., "", 0.05];
+        pub finer: f32 = 0.72, "small bulges" [0.0..=1., "", 0.05];
         /// Air that sinks draws the edges out to wisps instead of bulges.
         pub wisps: f32 = 1., "wisps" [0.0..=1., unit::PERCENT, 0.05];
         /// How much ice clouds take from light in the weather of a whole planet.
