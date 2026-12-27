@@ -2,6 +2,8 @@
 //! its physics, the blades the same table as the propeller. Everything else is
 //! built on it from plates, tubes and turned parts. Axes of the hull: +Z ahead
 //! of the stern, +Y up from the keel, +X to port, metres.
+pub mod skiff;
+
 use crate::{
     craft::Pose,
     designs,
@@ -928,7 +930,10 @@ mod tests {
     /// Whatever faces away from what it encloses is lit from the wrong side.
     #[test]
     fn shapes_are_sound() {
-        for (i, s) in shapes().iter().enumerate() {
+        let boat = crate::skiff::Design::example().launch(Location::ZERO, 0.);
+        let all = shapes().into_iter().chain(skiff::shapes(&boat));
+        for (i, s) in all.enumerate() {
+            assert!(!s.triangles.is_empty() && s.triangles.len().is_multiple_of(3));
             assert!(s.triangles.iter().all(|&t| (t as usize) < s.corners.len()));
             assert!(
                 s.corners

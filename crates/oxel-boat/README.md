@@ -24,6 +24,50 @@ For a standalone vessel or a tow, set `Body::gravity` in m/s² on the vessel or 
 - `prop::Propeller` and `tow::Tank` — standalone propeller and towing-tank harnesses.
 - `look::{shapes, parts}` — procedural meshes and transforms from a `Pose`.
 
+## Build an open boat from a file
+
+A game can ship its own copy of [the skiff plan](data/skiff.json). Read
+the text into `skiff::Design::parse(&text)?` and call `launch` on that
+design for each boat. The bundled 4.1 m example has three thwarts, a
+4.4 kW tiller outboard and an 82 kg rower. Its dry mass with the rower
+is 200 kg.
+
+```rust
+use oxel_boat::skiff::{Design, Orders};
+use oxel_ground::Location;
+
+let mut boat = Design::example().launch(Location::ZERO, 0.);
+boat.crew(Orders { row: [true, true], ..Orders::default() });
+```
+
+Lengths are metres and masses are kilograms. The origin is the keel at the
+transom. X points to port, Y up and Z forward. The hull uses the ten fields
+of `shapes::Workboat`, with angles in degrees. The bare hull's `centre` is
+[height, distance forward] and its `gyration` is [pitch radius, roll radius].
+Seats are [distance forward, height] from stern to bow. `rowing_seat` counts
+from zero. `floor` is a height and `drains` is the combined opening in m².
+The engine gives its mass, shaft watts, reduction ratio, screw diameter and
+pitch, and the depth of the plate below the keel.
+
+The port rowlock is [X, Y, Z]. The other mirrors it. Measure the grip and
+tip from the lock, and the blade by length and width. `strokes` counts cycles
+per minute. `sweep` is the angle each way from abeam and `dip` the angle below
+horizontal on the pull, both in degrees. The moving strips feel the relative
+flow only where immersed. Each returns the opposite impulse to the water.
+
+Use `Boat::crew` for held orders and `Boat::controls` for the motor. The port
+and starboard oars finish their strokes when released. Standing or shifting
+to the side moves the combined centre of mass. A positive `side` moves to
+port. Hold `right` to apply a righting moment limited by the rower's weight
+on an oar, then bail at 5 L/s. The rower stays part of the hull's mass
+throughout. The well models retained water as a weight, with a single
+surface for drawing it.
+
+Build the meshes with `look::skiff::shapes(&boat)` and place them each frame
+with `look::skiff::parts(&boat)`. The full solver runs at every distance.
+The usual `state` functions store the design, crew and stroke in the BOAT
+and HULL rows, so a save needs no path back to the file.
+
 ## Example and tests
 
 ```rust
