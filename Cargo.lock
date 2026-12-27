@@ -2820,6 +2820,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxel-server"
+version = "0.164.2"
+dependencies = [
+ "anyhow",
+ "oxel-chunks",
+ "oxel-ground",
+ "oxel-net",
+ "tempfile",
+]
+
+[[package]]
 name = "oxel-sky"
 version = "0.164.2"
 dependencies = [

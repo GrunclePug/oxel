@@ -15,6 +15,7 @@ oxel-asset = { path = "crates/oxel-asset", default-features = false }
 oxel-character = { path = "crates/oxel-character" }
 oxel-combat = { path = "crates/oxel-combat" }
 oxel-nav = { path = "crates/oxel-nav" }
+oxel-net = { path = "crates/oxel-net" }
 oxel-npc = { path = "crates/oxel-npc" }
 oxel-ui = { path = "crates/oxel-ui" }
 oxel-water = { path = "crates/oxel-water" }
