@@ -12,7 +12,7 @@ use crate::{
     targets::{CASCADES, SHADOW_SIZE},
 };
 mod pictures;
-pub use pictures::{Picture, Pictures};
+pub use pictures::{Picture, Pictures, SurfaceMean};
 
 use anyhow::Result;
 use bytemuck::{Pod, Zeroable};

@@ -556,14 +556,16 @@ fn floor_material(s:FloorOut)->Material {
     let down=across*du.y+along*dv.y;
     let side=select(-1.,1.,dot(cross(dx,dy),n)>0.);
     let scale=side*inverseSqrt(max(max(dot(right,right),dot(down,down)),1e-20));
-    let slope=2.*textureSample(floor_slopes,floor_sampler,s.uv,page).xy-1.;
+    let leaf=textureSample(floor_pages,floor_sampler,s.uv,page);
+    let solid=max(leaf.a,1./255.);
+    let slope=clamp((255.*textureSample(floor_slopes,floor_sampler,s.uv,page).xy-128.)/(127.*solid),vec2f(-1.),vec2f(1.));
     let relief=mix(1.,0.35,smoothstep(8.,40.,far));
     n=normalize(n+relief*scale*(slope.x*right-slope.y*down));
     let tint=f32((s.bits>>8u)&255u)*(1./255.);
     let sky=f32((s.bits>>16u)&255u)*(1./255.);
     let damp=f32(s.bits>>24u)*(1./255.);
     let piece=f32(s.page>>8u)*(1./255.);
-    var colour=textureSample(floor_pages,floor_sampler,s.uv,page).rgb;
+    var colour=leaf.rgb/solid;
     colour*=mix(kind.dyes[0].rgb,kind.dyes[1].rgb,saturate(tint+0.35*(piece-0.5)));
     colour*=mix(vec3f(1.),kind.lush.rgb,damp);
     // As on a mown lawn: blades that lie away from the eye show it their shiny faces, and those

@@ -29,7 +29,7 @@ struct PrevCrowdInstance {
 @group(1) @binding(1) var<storage,read> crowd_joints: array<Joint>;
 @group(1) @binding(2) var<storage,read> prev_crowd_instances: array<PrevCrowdInstance>;
 @group(1) @binding(3) var<storage,read> prev_crowd_joints: array<Joint>;
-// Colour and height, or on pages what is covered. Then slopes to the right and up, 0.5 is level.
+// Colour and height, or on pages what is covered. Then slopes to the right and up, 128/255 is level.
 @group(1) @binding(4) var crowd_tiles: texture_2d_array<f32>;
 @group(1) @binding(5) var crowd_tile_slopes: texture_2d_array<f32>;
 @group(1) @binding(6) var crowd_pages: texture_2d_array<f32>;
@@ -326,15 +326,22 @@ fn crowd_ways(p:vec3f, uv:vec2f, flat:vec3f)->CrowdWays {
     return CrowdWays(right*size,up*size);
 }
 /// Bark at a place: colour, height from 0 in a crack to 1, and slopes to the right and up.
-struct CrowdBark { colour:vec3f, high:f32, slope:vec2f }
+// Keep the second moment through interpolation. Subtract the square of
+// the mean only at the final footprint, including along an oblique view.
+fn crowd_rough(rough:f32, slope:vec2f, square:f32, scale:f32)->f32 {
+    let spread=max(0.,square-dot(slope,slope));
+    let a=rough*rough;
+    return sqrt(sqrt(min(1.,a*a+0.5*scale*scale*spread)));
+}
+struct CrowdBark { colour:vec3f, high:f32, slope:vec2f, square:f32, shadow:f32 }
 fn crowd_tile(at:vec2f, dx:vec2f, dy:vec2f, tile:i32, wide:f32)->CrowdBark {
     let size=vec2f(1.,-1.)/wide;
     let c=textureSampleGrad(crowd_tiles,crowd_sampler,at*size,tile,dx*size,dy*size);
-    let n=textureSampleGrad(crowd_tile_slopes,crowd_sampler,at*size,tile,dx*size,dy*size).xy;
-    return CrowdBark(c.rgb,c.a,2.*n-1.);
+    let n=textureSampleGrad(crowd_tile_slopes,crowd_sampler,at*size,tile,dx*size,dy*size);
+    return CrowdBark(c.rgb,c.a,(255.*n.xy-128.)/127.,2.*n.z,n.w);
 }
 fn crowd_blend(a:CrowdBark, b:CrowdBark, t:f32)->CrowdBark {
-    return CrowdBark(mix(a.colour,b.colour,t),mix(a.high,b.high,t),mix(a.slope,b.slope,t));
+    return CrowdBark(mix(a.colour,b.colour,t),mix(a.high,b.high,t),mix(a.slope,b.slope,t),mix(a.square,b.square,t),mix(a.shadow,b.shadow,t));
 }
 /// The bark of the foot, which goes over to that of the stem from its highest places on.
 /// `turned` is how far that is, 0 to 1.
@@ -358,11 +365,13 @@ fn crowd_round(s:CrowdOut, coat:Coat)->vec3f {
 }
 /// Colour of what is cut out of a page, and how much of the pixel that covers.
 fn crowd_page(uv:vec2f, kind:u32, haze:f32)->vec4f {
-    // A pixel has four samples, so it can show more than its own size of the page.
-    let c=textureSampleBias(crowd_pages,crowd_sampler,uv,i32(coats[kind&255u].skin.x),-0.6);
+    // Four samples can resolve a sharp edge. Once a pixel spans
+    // several texels it needs the full footprint: all four samples
+    // get their colour and coverage from this one lookup.
+    let c=textureSampleBias(crowd_pages,crowd_sampler,uv,i32(coats[kind&255u].skin.x),mix(-0.6,0.,haze));
     // Close by an edge is as sharp as the pixels.
     let edge=saturate((c.a-0.5)/max(fwidth(c.a),0.05)+0.5);
-    return vec4f(c.rgb,mix(edge,c.a,haze));
+    return vec4f(saturate(c.rgb/max(c.a,1./255.)),mix(edge,c.a,haze));
 }
 /// Only where leaves are. Those that are hidden behind others are never lit after that.
 @fragment fn crowd_cover_fs(s:CrowdOut)->@builtin(sample_mask) u32 {
@@ -425,7 +434,12 @@ fn crowd_material(s:CrowdOut, page:vec3f)->Material {
         albedo=mix(coat.low.rgb,coat.high.rgb,turned)*(0.85+0.3*s.more.x);
     }
     if cut {
-        let slope=2.*textureSampleGrad(crowd_page_slopes,crowd_sampler,s.uv,i32(coat.skin.x),dx,dy).xy-1.;
+        let layer=i32(coat.skin.x);
+        let solid=max(textureSampleGrad(crowd_pages,crowd_sampler,s.uv,layer,dx,dy).a,1./255.);
+        let detail=textureSampleGrad(crowd_page_slopes,crowd_sampler,s.uv,layer,dx,dy);
+        let slope=clamp((255.*detail.xy-128.)/(127.*solid),vec2f(-1.),vec2f(1.));
+        rough=crowd_rough(rough,slope,2.*detail.z/solid,0.7);
+        env*=1.-saturate(detail.w/solid);
         n=normalize(n+0.7*(slope.x*ways.right-slope.y*ways.up));
     } else if coat.skin.x>=0. {
         // No two trees show the same places, and tiles above one another do not either.
@@ -464,7 +478,8 @@ fn crowd_material(s:CrowdOut, page:vec3f)->Material {
         }
         albedo*=bark.colour;
         n=normalize(n+1.2*(bark.slope.x*ways.right+bark.slope.y*ways.up));
-        env*=mix(0.45,1.,bark.high);
+        rough=crowd_rough(rough,bark.slope,bark.square,1.2);
+        env*=1.-bark.shadow;
         // Moss climbs from the ground, higher where it is shady, in cushions between the
         // ridges first. The foot is damp.
         let shady=0.5+0.5*dot(outer,vec3f(-0.6,0.2,-0.77));

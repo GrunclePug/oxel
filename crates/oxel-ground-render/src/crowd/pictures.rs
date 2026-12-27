@@ -49,27 +49,122 @@ fn shown(v: f32) -> u8 {
     })[(v.clamp(0., 1.) * STEPS) as usize]
 }
 
-/// One level of a picture: light, height or cover, and slopes.
-type Texel = [f32; 6];
-/// The next smaller version. On a page of cut-outs what is cut away counts for nothing in
-/// colour and slope, else leaves would take on the colour of the gaps from afar.
-fn halve(texels: &[Texel], side: usize, cut: bool) -> Vec<Texel> {
-    let half = side / 2;
-    (0..half * half)
-        .map(|i| {
-            let (x, y) = (2 * (i % half), 2 * (i / half));
-            let four =
-                [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(a, b)| texels[(y + b) * side + x + a]);
-            let cover: f32 = four.iter().map(|t| t[3]).sum();
-            std::array::from_fn(|k| {
-                if cut && k != 3 && cover > 0. {
-                    four.iter().map(|t| t[3] * t[k]).sum::<f32>() / cover
+/// What shows on one side of a surface. Colours are linear and, like the
+/// other properties, describe the solid part only. The default is a hole.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SurfaceMean {
+    pub colour: [f32; 3],
+    pub coverage: f32,
+    pub slope: [f32; 2],
+    /// Mean squared length. Keep the raw moment so it can be filtered again.
+    pub square: f32,
+    /// Share of diffuse light blocked by relief within the material.
+    pub shadow: f32,
+    pub height: f32,
+}
+
+impl SurfaceMean {
+    /// Isotropic part of the slope distribution (Olano and Baker, 2010).
+    pub fn spread(self) -> f32 {
+        (self.square - self.slope.iter().map(|x| x * x).sum::<f32>()).max(0.)
+    }
+
+    fn combine<const N: usize>(parts: [Self; N], weights: [f32; N], area: f32) -> Self {
+        let sum: f32 = weights.iter().sum();
+        if sum == 0. {
+            return Self::default();
+        }
+        let fractions = weights.map(|w| w / sum);
+        let mean = |values: [f32; N]| values.into_iter().zip(fractions).map(|(x, w)| x * w).sum();
+        Self {
+            coverage: sum / area,
+            colour: std::array::from_fn(|i| mean(parts.map(|p| p.colour[i]))),
+            slope: std::array::from_fn(|i| mean(parts.map(|p| p.slope[i]))),
+            square: mean(parts.map(|p| p.square)),
+            shadow: mean(parts.map(|p| p.shadow)),
+            height: mean(parts.map(|p| p.height)),
+        }
+    }
+
+    /// Along a ray, only the gaps in front show what lies behind. Composite
+    /// each column in viewing order BEFORE averaging neighbouring columns
+    /// (Crassin et al., 2011). Do the opposite side in reverse order.
+    pub fn over(self, back: Self) -> Self {
+        Self::combine(
+            [self, back],
+            [self.coverage, (1. - self.coverage) * back.coverage],
+            1.,
+        )
+    }
+
+    /// Four equal areas beside one another, seen from the same side.
+    pub fn quarters(four: [Self; 4]) -> Self {
+        Self::combine(four, four.map(|p| p.coverage), 4.)
+    }
+}
+
+impl Picture {
+    /// Visit the same levels uploaded by [`Pictures`], finest first. Each
+    /// slice is row major, one square with the given side in texels.
+    /// With `cut`, blue is coverage. Otherwise it is the height of solid bark.
+    ///
+    /// # Errors
+    /// Colour and relief must be equal squares with a power-of-two side.
+    pub fn averages(
+        &self,
+        cut: bool,
+        mut visit: impl FnMut(u32, usize, &[SurfaceMean]),
+    ) -> Result<()> {
+        let width = self.colour.width();
+        ensure!(
+            width.is_power_of_two()
+                && self.colour.height() == width
+                && self.relief.dimensions() == (width, width),
+            "expected square colour and relief with a power-of-two side"
+        );
+        let mut texels: Vec<_> = self
+            .colour
+            .pixels()
+            .zip(self.relief.pixels())
+            .map(|(c, r)| {
+                let [x, y, b] = r.0.map(|v| f32::from(v) / 255.);
+                let slope = [x, y].map(|v| ((255. * v - 128.) / 127.).max(-1.));
+                let square = slope[0] * slope[0] + slope[1] * slope[1];
+                // For a cut-out, the tangent plane hides part of a cosine
+                // hemisphere tilted by the normal. Bark has measured height,
+                // with the bottom of a crack receiving 45% of open sky.
+                let shadow = if cut {
+                    0.5 * (1. - (1. - square).max(0.).sqrt())
                 } else {
-                    0.25 * four.iter().map(|t| t[k]).sum::<f32>()
+                    0.55 * (1. - b)
+                };
+                SurfaceMean {
+                    colour: c.0.map(light),
+                    coverage: if cut { b } else { 1. },
+                    height: if cut { 0. } else { b },
+                    slope,
+                    square,
+                    shadow,
                 }
             })
-        })
-        .collect()
+            .collect();
+        for level in 0..=width.ilog2() {
+            let side = (width >> level) as usize;
+            visit(level, side, &texels);
+            if side > 1 {
+                // The output is always behind the next unread pair of rows.
+                for i in 0..texels.len() / 4 {
+                    let half = side / 2;
+                    let j = 2 * ((i / half) * side + i % half);
+                    texels[i] = SurfaceMean::quarters(
+                        [j, j + 1, j + side, j + side + 1].map(|k| texels[k]),
+                    );
+                }
+                texels.truncate(texels.len() / 4);
+            }
+        }
+        Ok(())
+    }
 }
 
 fn upload(
@@ -79,55 +174,62 @@ fn upload(
     picture: &Picture,
     cut: bool,
 ) {
-    let side = colours.width() as usize;
-    let mut texels: Vec<Texel> = picture
-        .colour
-        .pixels()
-        .zip(picture.relief.pixels())
-        .map(|(c, r)| {
-            let [red, green, blue] = c.0.map(light);
-            let [x, y, high] = r.0.map(|v| f32::from(v) / 255.);
-            [red, green, blue, high, x, y]
-        })
-        .collect();
-    for level in 0..colours.mip_level_count() {
-        let side = side >> level;
-        let byte = |v: f32| (255. * v.clamp(0., 1.)).round() as u8;
-        let colour: Vec<[u8; 4]> = texels
-            .iter()
-            .map(|t| [shown(t[0]), shown(t[1]), shown(t[2]), byte(t[3])])
-            .collect();
-        let relief: Vec<[u8; 2]> = texels.iter().map(|t| [byte(t[4]), byte(t[5])]).collect();
-        let write = |texture: &Texture, bytes: &[u8]| {
-            queue.write_texture(
-                TexelCopyTextureInfo {
-                    mip_level: level,
-                    origin: Origin3d {
-                        x: 0,
-                        y: 0,
-                        z: layer,
+    picture
+        .averages(cut, |level, side, texels| {
+            let byte = |v: f32| (255. * v.clamp(0., 1.)).round() as u8;
+            // Multiply in linear light before hardware interpolation. Even a
+            // full-resolution texel may have a transparent neighbour.
+            let colour: Vec<[u8; 4]> = texels
+                .iter()
+                .map(|t| {
+                    let [r, g, b] = t.colour.map(|v| shown(v * t.coverage));
+                    [r, g, b, byte(if cut { t.coverage } else { t.height })]
+                })
+                .collect();
+            let relief: Vec<[u8; 4]> = texels
+                .iter()
+                .map(|t| {
+                    // Neutral must be exact, even in the empty space
+                    // beside a needle: decoding divides by coverage.
+                    let [x, y] = t
+                        .slope
+                        .map(|v| (128. + 127. * v * t.coverage).round() as u8);
+                    [
+                        x,
+                        y,
+                        byte(0.5 * t.square * t.coverage),
+                        byte(t.shadow * t.coverage),
+                    ]
+                })
+                .collect();
+            let write = |texture: &Texture, bytes: &[u8]| {
+                queue.write_texture(
+                    TexelCopyTextureInfo {
+                        mip_level: level,
+                        origin: Origin3d {
+                            x: 0,
+                            y: 0,
+                            z: layer,
+                        },
+                        ..texture.as_image_copy()
                     },
-                    ..texture.as_image_copy()
-                },
-                bytes,
-                TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some((bytes.len() / side) as u32),
-                    rows_per_image: None,
-                },
-                Extent3d {
-                    width: side as u32,
-                    height: side as u32,
-                    depth_or_array_layers: 1,
-                },
-            );
-        };
-        write(colours, bytemuck::cast_slice(&colour));
-        write(reliefs, bytemuck::cast_slice(&relief));
-        if side > 1 {
-            texels = halve(&texels, side, cut);
-        }
-    }
+                    bytes,
+                    TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some((bytes.len() / side) as u32),
+                        rows_per_image: None,
+                    },
+                    Extent3d {
+                        width: side as u32,
+                        height: side as u32,
+                        depth_or_array_layers: 1,
+                    },
+                );
+            };
+            write(colours, bytemuck::cast_slice(&colour));
+            write(reliefs, bytemuck::cast_slice(&relief));
+        })
+        .expect("the array dimensions have been checked");
 }
 
 impl Pictures {
@@ -161,22 +263,23 @@ impl Pictures {
                 side.is_power_of_two() && all.iter().all(fits),
                 "pictures of a kind must be squares of one size, a power of two"
             );
-            let textures = [TextureFormat::Rgba8UnormSrgb, TextureFormat::Rg8Unorm].map(|format| {
-                device.create_texture(&TextureDescriptor {
-                    label: Some("Pictures of a crowd"),
-                    size: Extent3d {
-                        width: side,
-                        height: side,
-                        depth_or_array_layers: all.len().max(1) as u32,
-                    },
-                    mip_level_count: side.ilog2() + 1,
-                    sample_count: 1,
-                    dimension: TextureDimension::D2,
-                    format,
-                    usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
-                    view_formats: &[],
-                })
-            });
+            let textures =
+                [TextureFormat::Rgba8UnormSrgb, TextureFormat::Rgba8Unorm].map(|format| {
+                    device.create_texture(&TextureDescriptor {
+                        label: Some("Pictures of a crowd"),
+                        size: Extent3d {
+                            width: side,
+                            height: side,
+                            depth_or_array_layers: all.len().max(1) as u32,
+                        },
+                        mip_level_count: side.ilog2() + 1,
+                        sample_count: 1,
+                        dimension: TextureDimension::D2,
+                        format,
+                        usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+                        view_formats: &[],
+                    })
+                });
             std::thread::scope(|threads| {
                 for (layer, picture) in all.iter().enumerate() {
                     let to = textures.each_ref();
@@ -204,24 +307,71 @@ mod tests {
     /// Needles stay green and cover as much, however small the picture is.
     #[test]
     fn small_versions_keep_colour_and_cover() {
-        let side = 64;
-        let needle = |i: usize| (i % side).is_multiple_of(7);
-        let mut texels: Vec<Texel> = (0..side * side)
-            .map(|i| match needle(i) {
-                true => [0., 1., 0., 1., 0.5, 0.5],
-                false => [1., 1., 1., 0., 0.5, 0.5],
-            })
-            .collect();
-        let cover =
-            |texels: &[Texel]| texels.iter().map(|t| t[3]).sum::<f32>() / texels.len() as f32;
-        let first = cover(&texels);
-        for level in 0..5 {
-            texels = halve(&texels, side >> level, true);
-            assert!((cover(&texels) - first).abs() < 1e-3);
-            for t in texels.iter().filter(|t| t[3] > 0.) {
-                assert!(t[0] < 1e-6 && t[1] > 0.999, "{t:?} at {level}");
+        let needle = |x: u32| x.is_multiple_of(7);
+        let page = Picture {
+            colour: RgbImage::from_fn(64, 64, |x, _| {
+                image::Rgb(if needle(x) { [0, 255, 0] } else { [255; 3] })
+            }),
+            relief: RgbImage::from_fn(64, 64, |x, _| {
+                image::Rgb([128, 128, if needle(x) { 255 } else { 0 }])
+            }),
+        };
+        let mut last = 0;
+        page.averages(true, |level, side, texels| {
+            let cover = texels.iter().map(|t| t.coverage).sum::<f32>() / (side * side) as f32;
+            assert!((cover - 10. / 64.).abs() < 1e-6);
+            for t in texels.iter().filter(|t| t.coverage > 0.) {
+                assert_eq!(t.slope, [0.; 2]);
+                assert!(
+                    t.colour[0] < 1e-6 && t.colour[1] > 0.999,
+                    "{t:?} at {level}"
+                );
             }
-        }
+            last = level;
+        })
+        .unwrap();
+        assert_eq!(last, 6);
+    }
+
+    #[test]
+    fn steep_facets_keep_their_spread_and_shadow() {
+        let bark = Picture {
+            colour: RgbImage::from_fn(2, 2, |x, _| image::Rgb([if x == 0 { 0 } else { 255 }; 3])),
+            relief: RgbImage::from_fn(2, 2, |x, _| {
+                image::Rgb(if x == 0 { [0, 128, 0] } else { [255, 128, 255] })
+            }),
+        };
+        bark.averages(false, |_, side, texels| {
+            if side == 1 {
+                let t = texels[0];
+                assert_eq!(t.coverage, 1.);
+                assert_eq!(t.colour, [0.5; 3]);
+                assert!((t.spread() - 1.).abs() < 1e-5);
+                assert!((t.shadow - 0.275).abs() < 1e-6);
+            }
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_wall_keeps_its_own_side_and_a_gap_shows_the_back() {
+        let a = SurfaceMean {
+            coverage: 1.,
+            colour: [1., 0., 0.],
+            ..Default::default()
+        };
+        let b = SurfaceMean {
+            colour: [0., 0., 1.],
+            ..a
+        };
+        assert_eq!(a.over(b).colour, a.colour);
+        assert_eq!(b.over(a).colour, b.colour);
+        let half = SurfaceMean { coverage: 0.5, ..a };
+        assert_eq!(half.over(b).colour, [0.5, 0., 0.5]);
+        assert_eq!(half.over(half).coverage, 0.75);
+        let gap = SurfaceMean::default();
+        let wall = SurfaceMean::quarters([a.over(gap), gap.over(b), a.over(gap), gap.over(b)]);
+        assert_eq!(wall.coverage, 1.);
     }
     #[test]
     fn colours_come_back_as_they_were() {
