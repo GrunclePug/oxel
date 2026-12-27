@@ -28,13 +28,8 @@ pub struct Grip {
     /// Whether both still run into each other. What lies in the arms does not.
     pub meets: bool,
 }
-/// So far from where it is to be it gets all that the arms have, m and rad.
-const GIVES: [f64; 2] = [0.06, 0.3];
 /// Marks a joint that is somebody's hands.
 const MARK: u128 = 0x6861_6e64;
-
-/// The two hands are so far from the middle between them, m.
-const APART: f64 = 0.15;
 
 /// Where hands pull at a rod as it goes now, from its centre of mass in its axes, and how
 /// hard, N in the axes of the world. What turns it is one hand against the other.
@@ -72,11 +67,12 @@ pub(crate) fn pulls(
         let askew = (one.0.rotation * two.0.rotation.inverse()).to_scaled_axis();
         let moment = spring(3, askew, one.2 - two.2);
         let along = rotate(world.bodies[rod].rotation().to_array(), Y);
-        let pair = scale(cross(moment, along), 0.5 / APART);
+        let apart = crate::tuning::Motion::default().hand_span;
+        let pair = scale(cross(moment, along), 0.5 / apart);
         let at = data.local_frame2.translation.to_array();
         [1., -1.].map(|side| {
             (
-                add(at, [0., side * APART, 0.]),
+                add(at, [0., side * apart, 0.]),
                 add(scale(force, 0.5), scale(pair, side)),
             )
         })
@@ -163,10 +159,11 @@ impl Hands {
         };
         use engine::JointAxis::{AngX, AngY, AngZ, LinX, LinY, LinZ};
         let mass = entry.weight.mass();
-        spring([LinX, LinY, LinZ], [push, lift, push], GIVES[0], mass);
+        let m = crate::tuning::Motion::default();
+        spring([LinX, LinY, LinZ], [push, lift, push], m.grip_give, mass);
         if turn.is_some() {
             let inertia = entry.weight.principal_inertia().max_element();
-            spring([AngX, AngY, AngZ], [twist; 3], GIVES[1], inertia);
+            spring([AngX, AngY, AngZ], [twist; 3], m.grip_twist, inertia);
         }
         joint
     }

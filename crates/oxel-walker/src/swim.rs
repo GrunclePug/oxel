@@ -612,7 +612,7 @@ pub(crate) fn feel(was: &Swim, now: &Swim, velocity: Vec3, a: &Around, h: f64) -
     let (old, new) = (was.body(a.yaw), now.body(a.yaw));
     let [x, z] = side(a.yaw, 0);
     let left = [x, 0., z];
-    let all = a.mass / water::DENSITY;
+    let all = a.mass / water::WaterBody::default().density;
     let (from, to) = (pieces(was), pieces(now));
     let others: f64 = to
         .iter()
@@ -711,7 +711,10 @@ pub(crate) fn feel(was: &Swim, now: &Swim, velocity: Vec3, a: &Around, h: f64) -
     let long = rotate(new, Y);
     let along = dot(sub(a.flow, velocity), long);
     let wet = ((a.over - 0.25 * long[1] + 0.2) / 0.4).clamp(0., 1.);
-    let slide = scale(long, wet * a.cloth * water::GLIDE * along * along.abs());
+    let slide = scale(
+        long,
+        wet * a.cloth * water::WaterBody::default().glide * along * along.abs(),
+    );
     felt.force = add(felt.force, slide);
     felt.moment += dot(cross(rotate(new, [0., 0.25, 0.]), slide), left);
     felt.parts[0].1 = add(felt.parts[0].1, slide);

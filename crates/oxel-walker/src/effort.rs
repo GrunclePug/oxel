@@ -1,21 +1,30 @@
 //! What moving costs a person, and how fast they choose to go for it. Powers are
 //! metabolic, in W per kg of body mass.
-use oxel_systems::GRAVITY;
+use oxel_systems::{GRAVITY, params};
 
-/// Standing (Looney et al. 2019).
-pub const STANDING: f64 = 1.44;
-/// What people hardly go beyond when they walk uphill, through snow or on sand
-/// without a hurry. From the pace on a grade of +20 %, between Tobler 1993 and
-/// the median of Campbell et al. 2022.
-const HIKING: f64 = 9.8;
-/// What the legs take up from the weight, W per kg, when somebody walks downhill
-/// at their own pace. From the pace on a grade of -20 %, in the middle between
-/// Tobler 1993 and the median of Campbell et al. 2022.
-const BRAKING: f64 = 2.45;
-/// The highest power that lasts.
-const LASTING: f64 = 13.;
-/// What can be spent beyond that before the legs give up, J per kg.
-const RESERVE: f64 = 720.;
+params! {
+    /// Metabolic power limits and reserve that shape walking, hiking and sprinting pace.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Effort {
+        /// Standing metabolic power (Looney et al. 2019).
+        pub standing: f64 = 1.44, "standing power" [0.5..=4.0, "W/kg", 0.05];
+        /// Sustainable hiking power without hurry (Tobler 1993; Campbell et al. 2022).
+        pub hiking: f64 = 9.8, "hiking power" [4.0..=20.0, "W/kg", 0.2];
+        /// Downhill eccentric braking power absorbed comfortably by the legs.
+        pub braking: f64 = 2.45, "downhill braking" [0.5..=8.0, "W/kg", 0.05];
+        /// Highest metabolic power that lasts indefinitely.
+        pub lasting: f64 = 13., "sustainable power" [6.0..=25.0, "W/kg", 0.5];
+        /// Anaerobic energy reserve above sustainable power.
+        pub reserve: f64 = 720., "sprint reserve" [100.0..=2000., "J/kg", 20.];
+        /// Extra sprint power available while the reserve is above the fade threshold.
+        pub extra: f64 = 24., "sprint burst" [5.0..=60.0, "W/kg", 1.];
+        /// Reserve fraction below which sprint burst fades smoothly.
+        pub fade: f64 = 0.2, "reserve fade" [0.05..=0.5, "", 0.05];
+        /// Time constant for smoothing reported metabolic power.
+        pub smooth_tau: f64 = 4., "power smoothing" [0.5..=15.0, "s", 0.5];
+    }
+}
+
 /// Work of muscles that shorten, over the energy they burn.
 pub const MUSCLE: f64 = 0.25;
 
@@ -42,14 +51,16 @@ pub fn walking(v: f64, way: Way) -> f64 {
     let slope = 0.34 * v * g * (1. - 1.05_f64.powf(1. - 1.1_f64.powf(g + 32.)));
     let level = 1.94 * v.powf(0.43) + 0.24 * v.powi(4);
     let level = level * (1. + way.rough);
-    STANDING + ((level + slope) * way.weight.min(1.5) + way.drag * v / MUSCLE) * (1. + way.load)
+    Effort::default().standing
+        + ((level + slope) * way.weight.min(1.5) + way.drag * v / MUSCLE) * (1. + way.load)
 }
 
 /// Power of running: Minetti et al. 2002, cost per metre against grade.
 pub fn running(v: f64, way: Way) -> f64 {
     let i = way.grade.clamp(-0.45, 0.45);
     let cost = ((((155.4 * i - 30.4) * i - 43.3) * i + 46.3) * i + 19.5) * i + 3.6;
-    STANDING + (cost * way.weight.min(1.5) + way.drag / MUSCLE) * v * (1. + way.load)
+    Effort::default().standing
+        + (cost * way.weight.min(1.5) + way.drag / MUSCLE) * v * (1. + way.load)
 }
 
 /// Power in deep water at `v` m/s through it. Somebody who treads water in the
@@ -59,7 +70,8 @@ pub fn running(v: f64, way: Way) -> f64 {
 pub fn swimming(v: f64, flat: f64) -> f64 {
     const OXYGEN: f64 = 0.349;
     let still = 23.2 * OXYGEN;
-    let gone = STANDING + (2.56e3 / 78.5 * OXYGEN - STANDING) / 0.4 * v;
+    let standing = Effort::default().standing;
+    let gone = standing + (2.56e3 / 78.5 * OXYGEN - standing) / 0.4 * v;
     still + (gone.max(0.6 * still) - still) * flat
 }
 
@@ -82,14 +94,15 @@ fn within(power: f64, most: f64, cost: impl Fn(f64) -> f64) -> f64 {
 
 /// Speed a person walks at who would do `most` where nothing hinders them.
 pub fn stroll(most: f64, way: Way) -> f64 {
+    let e = Effort::default();
     let down = GRAVITY * way.weight * -way.grade;
-    let most = if down * most > BRAKING {
-        BRAKING / down
+    let most = if down * most > e.braking {
+        e.braking / down
     } else {
         most
     };
     // Hard going slows people long before it is all they can do.
-    let hard = within(HIKING, 4., |v| walking(v, way));
+    let hard = within(e.hiking, 4., |v| walking(v, way));
     if most <= 0. || hard <= 0. {
         0.
     } else {
@@ -109,24 +122,26 @@ impl Default for Wind {
     fn default() -> Self {
         Self {
             left: 1.,
-            power: STANDING,
+            power: Effort::default().standing,
         }
     }
 }
 impl Wind {
     pub fn spend(&mut self, power: f64, dt: f64) {
-        self.power += (power - self.power) * -(-dt / 4.).exp_m1();
-        let over = power - LASTING;
+        let e = Effort::default();
+        self.power += (power - self.power) * -(-dt / e.smooth_tau).exp_m1();
+        let over = power - e.lasting;
         // Rest fills the reserve again at about half the pace at which hard work
         // empties it (Skiba et al. 2012).
         let rate = if over > 0. { over } else { 0.5 * over };
-        self.left = (self.left - rate * dt / RESERVE).clamp(0., 1.);
+        self.left = (self.left - rate * dt / e.reserve).clamp(0., 1.);
     }
     /// Speed a person runs at who would do `most` when fresh.
     pub fn run(&self, most: f64, way: Way) -> f64 {
+        let e = Effort::default();
         // The last fifth of the reserve fades instead of ending at once.
-        let extra = 24. * (self.left / 0.2).min(1.);
-        within(LASTING + extra, most, |v| running(v, way))
+        let extra = e.extra * (self.left / e.fade).min(1.);
+        within(e.lasting + extra, most, |v| running(v, way))
     }
 }
 
@@ -156,7 +171,7 @@ mod tests {
             "{tired} m/s after four minutes"
         );
         for _ in 0..300 {
-            wind.spend(STANDING, 1.);
+            wind.spend(Effort::default().standing, 1.);
         }
         assert_eq!(wind.run(6., FLAT), 6.);
     }

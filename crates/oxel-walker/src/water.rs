@@ -1,8 +1,25 @@
 //! A body in water: lift, drag and swimming.
-use oxel_systems::math::*;
+use oxel_systems::{math::*, params};
 
-/// Density of a person with half-full lungs and wet clothes, kg/m³.
-pub const DENSITY: f64 = 985.;
+params! {
+    /// Hydrodynamic body properties for wading, buoyancy and swimming.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct WaterBody {
+        /// Density of a person with half-full lungs and wet clothes.
+        pub density: f64 = 985., "body density" [900.0..=1100., "kg/m³", 5.];
+        /// Drag coefficient of upright legs and trunk in a current.
+        pub drag: f64 = 1.1, "wading drag" [0.4..=2.5, "", 0.05];
+        /// Flat swimming drag coefficient in a swimsuit (Toussaint et al. 1988).
+        pub glide: f64 = 28.9, "swim glide drag" [10.0..=60.0, "N s²/m²", 0.5];
+        /// Multiplier for outdoor clothes over a swimsuit (Barwood et al. 2016).
+        pub clothes: f64 = 1.56, "clothes water drag" [1.0..=3.0, "", 0.02];
+        /// Forward lean lever arm when wading into a current.
+        pub lean: f64 = 0.2, "wading lean lever" [0.05..=0.5, "m", 0.02];
+        /// Reference stature height for buoyancy and wading area.
+        pub stature: f64 = 1.78, "reference stature" [1.4..=2.1, "m", 0.02];
+    }
+}
+
 pub(crate) const WATER: f64 = 1000.;
 
 /// Volume of an upright person below a height over the soles, as a share of all.
@@ -32,21 +49,14 @@ pub fn front(level: f64) -> f64 {
     let l = level.clamp(0., 1.75);
     0.40 * l.min(0.85) + 0.45 * (l - 0.85).max(0.)
 }
-/// Drag coefficient of that area. Cylinders of this size at these speeds.
-pub const DRAG: f64 = 1.1;
-/// Drag of somebody who swims flat in a swimsuit is this times speed squared,
-/// N s²/m²: 28.9 +- 5.1 N at 1 m/s for men (Toussaint et al. 1988).
-pub const GLIDE: f64 = 28.9;
-/// How much more it is in outdoor clothes. Men who chose a pace for an hour went
-/// at 0.4 instead of 0.5 m/s with the same oxygen (Barwood et al. 2016), which is
-/// the square of that ratio for the same push.
-pub const CLOTHES: f64 = 1.56;
-
 pub fn drag(area: f64, flow: Vec3) -> Vec3 {
-    scale(flow, 0.5 * WATER * DRAG * area * norm(flow))
+    scale(
+        flow,
+        0.5 * WATER * WaterBody::default().drag * area * norm(flow),
+    )
 }
 pub fn lift(mass: f64, share: f64, gravity: f64) -> f64 {
-    mass / DENSITY * WATER * share * gravity
+    mass / WaterBody::default().density * WATER * share * gravity
 }
 /// The fastest that a body, which weighs `all` with its load, wades through water of this
 /// depth: it leans against the drag, 0.2 m before its feet, and the water carries a part
@@ -54,11 +64,11 @@ pub fn lift(mass: f64, share: f64, gravity: f64) -> f64 {
 /// made 1.49 and 1.08 m/s in the first two (Li et al. 2026, Acta Polytech CTU Proc 57,
 /// table 1).
 pub fn wade(body: f64, all: f64, depth: f64, gravity: f64) -> f64 {
-    const LEANS: f64 = 0.2;
     if depth <= 0. {
         return f64::INFINITY;
     }
-    let level = depth.min(1.78);
+    let w = WaterBody::default();
+    let level = depth.min(w.stature);
     let stands = (all * gravity - lift(body, sunk(level), gravity)).max(0.);
-    (LEANS * stands / (0.25 * WATER * DRAG * level * front(level))).sqrt()
+    (w.lean * stands / (0.25 * WATER * w.drag * level * front(level))).sqrt()
 }

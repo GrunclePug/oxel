@@ -7,7 +7,7 @@ use crate::{
     habit::Habit,
     limbs::{Limbs, Manner},
     swim::{Breaks, CRAWL, EDGES, PARTS, Swim},
-    water::CLOTHES,
+    water::WaterBody,
 };
 use oxel_ground::Location;
 use oxel_systems::{
@@ -73,7 +73,7 @@ params! {
         /// The same as hard as they can, with the key for running.
         pub strokes_run: f64 = CRAWL[1], "swims, strokes in a hurry" [0.2..=2., "1/s", 0.01];
         /// Drag of the clothes in water over that of a swimsuit.
-        pub clothes: f64 = CLOTHES, "drag of clothes in water" [1.0..=3., "", 0.02];
+        pub clothes: f64 = WaterBody::default().clothes, "drag of clothes in water" [1.0..=3., "", 0.02];
     }
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

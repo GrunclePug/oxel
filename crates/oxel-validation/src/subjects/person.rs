@@ -552,7 +552,7 @@ fn sand(bench: &mut Bench) {
             ..Default::default()
         },
     );
-    let rest = oxel_walker::effort::STANDING;
+    let rest = oxel_walker::effort::Effort::default().standing;
     bench
         .within(
             "effort of a walk on sand, over that on a floor",

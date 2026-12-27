@@ -41,6 +41,8 @@ params! {
         /// How fast a hand takes a loose nut off to the side. Slowly, it falls onto the
         /// flange.
         pub aside: f64 = 0.5, "nut thrown aside" [0.0..=3., "m/s", 0.05];
+        /// Axial pull of fingers drawing a loosened nut off its thread.
+        pub draw: f64 = 3., "nut draw pull" [0.5..=20., "N", 0.5];
     }
 }
 params! {
@@ -49,6 +51,18 @@ params! {
     pub struct Machine {
         /// How often its hammer hits. More blows also hit harder.
         pub blows: f64 = 30., "blows" [5.0..=80., "1/s", 1.];
+        /// Hammer rotational inertia.
+        pub hammer: f64 = 100e-6, "hammer inertia" [20e-6..=500e-6, "kg m²", 5e-6];
+        /// Anvil and socket rotational inertia.
+        pub anvil: f64 = 18.5e-6, "anvil inertia" [5e-6..=100e-6, "kg m²", 1e-6];
+        /// Torsional stiffness of dogs, square drive and socket.
+        pub stiff: f64 = 7.2e3, "anvil stiffness" [1e3..=30e3, "N m/rad", 200.];
+        /// Torque at which the ball cam lets the hammer jump.
+        pub jumps: f64 = 3., "cam jump torque" [0.5..=15., "N m", 0.5];
+        /// Maximum catch-up lag before a busy bench slows down.
+        pub max_lag: f64 = 0.75, "solver lag cap" [0.1..=2.0, "s", 0.05];
+        /// Catch-up pace multiplier when nuts or rings are free to fall.
+        pub fall_pace: f64 = 1.05, "free catch-up pace" [1.0..=2.0, "", 0.05];
     }
 }
 impl Exhibit {
@@ -58,6 +72,7 @@ impl Exhibit {
             rub: self.joint().rub[0],
             driver: Machine {
                 blows: self.driver().rate,
+                ..Machine::default()
             },
             ..Tuning::default()
         }

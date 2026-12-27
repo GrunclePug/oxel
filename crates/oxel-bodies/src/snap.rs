@@ -16,13 +16,6 @@ use oxel_systems::{Six, Slot, Store, Vec3};
 use rapier3d_f64::prelude as engine;
 use std::sync::Arc;
 
-/// Cosine of the lean at which a foot comes out of the ground: 45°, a guess.
-const OUT: f64 = 0.7;
-/// A foot that is less deep than this holds nothing, m.
-const LOOSE: f64 = 0.03;
-/// How far a fold turns before it gives way for good, rad.
-const FOLD: f64 = 0.02;
-
 /// The upper part of a rod that broke in this tick. It has no slot yet.
 pub(crate) struct Born {
     pub from: Slot,
@@ -105,7 +98,8 @@ pub(crate) fn stand(
     };
     let sample = land.sample(root.toe);
     let depth = sample.height - origin.local[1] - root.toe.relative_to(origin)[1];
-    if upright < OUT || depth < LOOSE {
+    let m = crate::tuning::Motion::default();
+    if upright < m.root_out || depth < m.root_loose {
         let clear = low + (depth.max(0.) + 1.5 * thick) / upright.max(0.1);
         let clear = clear.min(high - 4. * thick);
         world.remove_body(root.socket);
@@ -155,7 +149,7 @@ pub(crate) fn dress(world: &mut engine::PhysicsWorld, entry: &Entry) {
 /// Whether a rod leans so far that its foot comes out.
 pub(crate) fn falls(entry: &Entry, world: &engine::PhysicsWorld) -> bool {
     let up = || *world.bodies[entry.handle].rotation() * engine::Vector::Y;
-    entry.root().is_some() && up().y < OUT
+    entry.root().is_some() && up().y < crate::tuning::Motion::default().root_out
 }
 /// The soil in which a rod leans gives way for good.
 pub(crate) fn yields(entry: &mut Entry, world: &mut engine::PhysicsWorld) {
@@ -521,7 +515,8 @@ impl Bubble {
             let mut joint = Joint::ball(point, point);
             let short = low.length().min(high.length());
             let heavy = low.line() * short.powi(3) / 3.;
-            rod::spring(&mut joint.engine, most / FOLD, most, (stuff.damping, heavy));
+            let fold = crate::tuning::Motion::default().crease_fold;
+            rod::spring(&mut joint.engine, most / fold, most, (stuff.damping, heavy));
             let handle = self.world.insert_impulse_joint(
                 entry.handle,
                 upper.handle,
@@ -531,7 +526,7 @@ impl Bubble {
                 self.world.bodies[body].set_additional_solver_iterations(crate::yard::ROD_FIRM - 1);
             }
             let crease = Crease {
-                stiff: most / FOLD,
+                stiff: most / crate::tuning::Motion::default().crease_fold,
                 most,
                 left: stuff.tears,
             };

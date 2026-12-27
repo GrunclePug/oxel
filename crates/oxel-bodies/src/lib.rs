@@ -40,6 +40,7 @@ mod rod;
 mod seat;
 mod snap;
 mod solid;
+mod tuning;
 mod water;
 mod yard;
 pub use friction::{Surface, friction};
@@ -49,6 +50,7 @@ pub use joint::Joint;
 pub use rapier3d_f64 as rapier;
 pub use rod::{Foot, Rod, Section, Stuff};
 pub use solid::{Part, Shape, Solid};
+pub use tuning::Motion;
 
 use oxel_ground::{Domain, Location};
 use oxel_systems::math::{IDENTITY, Y, rotate, scale, turn};
@@ -112,10 +114,12 @@ impl Bodies {
         });
         Self { yard, ports }
     }
-    /// Contact settings for this world.
+    /// Contact and motion settings for this world.
     pub fn params(&self, world: &mut Domain, to: &mut oxel_systems::params::Walk<'_>) {
         use oxel_systems::params::Params;
-        world.graph_mut().edit(&self.yard).friction.params(to);
+        let mut yard = world.graph_mut().edit(&self.yard);
+        yard.friction.params(to);
+        to.group("motion", |to| yard.motion.params(to));
     }
     /// Put a body at rest somewhere. It has the same slot in [`Ports::bodies`].
     pub fn add(&self, world: &mut Domain, solid: Solid, pose: Pose) -> Slot {

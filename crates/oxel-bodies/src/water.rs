@@ -28,9 +28,9 @@ const AREA: f64 = CELL * CELL;
 const RING: i64 = 3;
 /// Water thinner than this, in m, is squeezed out from under a body. Then the
 /// level around it presses there.
-pub(crate) const FILM: f64 = 2e-3;
-/// That close to the bottom of a body the bed has to be for this, m.
-const CLOSE: f64 = 0.05;
+pub(crate) fn film() -> f64 {
+    crate::tuning::Motion::default().water_film
+}
 
 /// What a body keeps of the water from tick to tick.
 #[derive(Clone, Debug, Default)]
@@ -301,7 +301,7 @@ impl Basin {
                 ..Pool::default()
             });
             pool.bed -= origin.local[1];
-            let passes = if pool.depth > FILM {
+            let passes = if pool.depth > film() {
                 land.wave(cell)
             } else {
                 Wave::default()
@@ -367,7 +367,7 @@ impl Basin {
             })
             .collect();
         // The level of the open water around it.
-        let open = |s: &&Spot| s.held == 0. && s.pool.others == 0. && s.pool.depth > FILM;
+        let open = |s: &&Spot| s.held == 0. && s.pool.others == 0. && s.pool.depth > film();
         let around = spots.iter().map(|&i| &self.spots[i as usize]).filter(open);
         let (sum, waves, count) = around.fold((0., 0., 0), |(sum, waves, n), s| {
             (
@@ -744,8 +744,9 @@ impl Raft {
                 } = &spots[self.spots[place] as usize];
                 let head = pool.bed + pool.depth + pool.others + held;
                 // Nothing is squeezed out over a bed that lies far below.
-                let far = ((low - pool.bed) / CLOSE - 1.).clamp(0., 1.);
-                let open = (pool.depth / FILM).min(1.).max(far);
+                let close = crate::tuning::Motion::default().bed_close;
+                let far = ((low - pool.bed) / close - 1.).clamp(0., 1.);
+                let open = (pool.depth / film()).min(1.).max(far);
                 let head = if open > 0. {
                     self.level + (head - self.level) * open
                 } else {

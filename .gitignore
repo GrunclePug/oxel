@@ -2,3 +2,5 @@
 /out
 .env
 /.scratch/
+crates/oxel-walker/assets/build/__pycache__/
+__pycache__/

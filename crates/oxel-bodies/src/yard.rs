@@ -152,6 +152,7 @@ pub(crate) struct Yard {
     pub entries: Entries,
     pub impacts: Option<crate::impact::Impacts>,
     pub friction: oxel_systems::params::Tuned<crate::friction::Friction>,
+    pub motion: oxel_systems::params::Tuned<crate::tuning::Motion>,
     pub ties: Store<Tie>,
     /// Bodies that others move and these run into.
     pub guests: Seen<Guest>,
@@ -423,7 +424,7 @@ impl Yard {
                 ma.min(mb)
             };
             let most = joint.strength[0];
-            let stiff = most / crate::bubble::TOUCH;
+            let stiff = most / crate::bubble::touch();
             // Only soft ties (like wooden withies) use a force-limited spring motor; stiff bolted
             // joints (like steel sign clamps) stay locked so they do not overshoot and catapult.
             if stiff <= 250_000. * mass.max(1e-3) {
@@ -841,6 +842,7 @@ pub(crate) fn system(
             waves: &waves,
             look: &mut look,
             friction: &yard.friction,
+            motion: &yard.motion,
             gravity: &gravity,
             air: &air,
             over,

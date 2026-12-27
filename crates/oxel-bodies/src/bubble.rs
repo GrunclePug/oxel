@@ -9,7 +9,7 @@ use crate::{
     seat::{Cell, Held, Rect, Seat, middle, up},
     snap::{self, Born},
     solid,
-    water::{Basin, Cuts, FILM, Motion, Raft},
+    water::{Basin, Cuts, Motion, Raft, film},
     yard::{Entries, Entry, Tie, place},
 };
 use oxel_ground::{Land, Location, Waves};
@@ -28,35 +28,19 @@ use std::{
 /// How close bubbles come before they are one, and how far a new body may be
 /// from the others, in m.
 pub(crate) const NEAR: f64 = 30.;
-/// How close a body that another system moves comes before the engine knows it, m,
-/// and how much closer than that its nearest end may be.
-const CLOSE: f64 = 10.;
-const ENDS: f64 = 5.;
 /// The bounds of nothing.
 const NOWHERE: [[f64; 2]; 2] = [[f64::INFINITY; 2], [f64::NEG_INFINITY; 2]];
 /// Ground that moved less than this under a sleeper does not wake it, m.
 const STIR: f64 = 1e-3;
-/// The same for the surface of the water, m, and for its flow, m/s.
-const SWELL: f64 = 4e-3;
-const DRIFT: f64 = 0.03;
 /// How far a blow throws a part of a rod within a tick, m.
 const THROWN: f64 = 1.;
-/// How slow a body has to be at its fastest point, in m/s, and for how long, in s,
-/// until it falls asleep on the ground and in the water. What swims turns round slowly
-/// at the top of each swing, so it has to be slow for longer than half of one.
-const STILL: [f64; 2] = [0.04, 0.5];
-const CALM: [f64; 2] = [0.02, 2.5];
-/// What it takes to roll over ground that does not give way, over the load. A steel barrel
-/// takes 0.01 to 0.02 on a road, a tyre as much. Without it a round stick would roll for ever.
-const ROLLS: f64 = 0.015;
 /// Closer than this a body stands on the ground, m.
-pub(crate) const TOUCH: f64 = 2e-3;
+pub(crate) fn touch() -> f64 {
+    crate::tuning::Motion::default().touch
+}
 /// The longest step of the engine, s. With one round of the solver for each, a
 /// tower of eight crates stands on this one and leans on twice as much.
 const STEP: f64 = 1. / 240.;
-/// The ground feels a load as long as this, s, however short the blow. A body that
-/// stops from 0.3 m/s in 3 mm takes 20 ms.
-const FELT: f64 = 1. / 60.;
 
 /// What a bubble needs from the world for a step.
 pub(crate) struct Outside<'a, 'p> {
@@ -65,6 +49,7 @@ pub(crate) struct Outside<'a, 'p> {
     /// What the water did to the bodies since their last step, see [`Land::waves`].
     pub waves: &'a Waves,
     pub friction: &'a crate::friction::Friction,
+    pub motion: &'a crate::tuning::Motion,
     pub look: &'a mut Writing<'p, Look<Body>>,
     pub gravity: &'a Field<Vec3>,
     pub air: &'a Field<Air>,
@@ -372,7 +357,10 @@ impl Bubble {
         let dt = out.over.dt();
         let mut visits = Vec::new();
         for (slot, guest) in guests.iter_mut() {
-            let far = CLOSE.max(guest.size + ENDS);
+            let far = out
+                .motion
+                .guest_close
+                .max(guest.size + out.motion.guest_margin);
             let state = out
                 .look
                 .last(slot)
@@ -508,7 +496,11 @@ impl Bubble {
                 dt,
             );
             self.stirred |= swims || raft.is_some();
-            let [mut slow, mut long] = if raft.is_some() { CALM } else { STILL };
+            let [mut slow, mut long] = if raft.is_some() {
+                [out.motion.water_sleep_speed, out.motion.water_sleep_time]
+            } else {
+                [out.motion.sleep_speed, out.motion.sleep_time]
+            };
             if raft.is_some() {
                 // Where it pulls less all swings take longer.
                 let longer = (GRAVITY / pull).sqrt();
@@ -599,7 +591,8 @@ impl Bubble {
                 }
                 // What it takes to roll on soft ground.
                 let spin = norm([now.twist[3], now.twist[4], now.twist[5]]);
-                let holds = entry.foot.roll.max(ROLLS) * entry.round * act.stands[1].max(0.);
+                let holds =
+                    entry.foot.roll.max(out.motion.rolling) * entry.round * act.stands[1].max(0.);
                 if holds > 0. && spin > 0. {
                     let least = act.heavy[3].min(act.heavy[4]).min(act.heavy[5]);
                     (3..6).for_each(|k| {
@@ -687,7 +680,7 @@ impl Bubble {
                             * joint.data.local_frame1.translation;
                         let p2 = self.world.bodies[joint.body2()].position()
                             * joint.data.local_frame2.translation;
-                        (p2 - p1).length() > 2. * TOUCH
+                        (p2 - p1).length() > 2. * touch()
                     };
                 if stretched
                     || tie
@@ -846,10 +839,10 @@ impl Bubble {
         }
         let swing = (speed - linvel.length()).max(0.) * dt;
         let goes = linvel * dt;
-        let pad = swing + TOUCH;
+        let pad = swing + touch();
         all.mins += goes.min(engine::Vector::ZERO) - engine::Vector::splat(pad);
         all.maxs += goes.max(engine::Vector::ZERO) + engine::Vector::splat(pad);
-        let max_dist = speed * dt + TOUCH;
+        let max_dist = speed * dt + touch();
         let by_pos = body.position().translation;
         let by_colliders: Vec<_> = body
             .colliders()
@@ -906,7 +899,7 @@ impl Bubble {
                         }
                         let v_at = linvel + angvel.cross(p1 - by_pos);
                         let toward = v_at.dot(gap / dist);
-                        toward > 0. && dist <= toward * dt + TOUCH
+                        toward > 0. && dist <= toward * dt + touch()
                     }
                     rapier3d_f64::parry::query::ClosestPoints::Disjoint => false,
                 }
@@ -1053,7 +1046,8 @@ impl Bubble {
                 .map(|t| dot(t.1.impulse, t.1.normal))
                 .sum::<f64>()
                 / dt;
-            entry.foot.bears += (now - entry.foot.bears) * (dt / FELT).min(1.);
+            let felt = out.motion.load_span;
+            entry.foot.bears += (now - entry.foot.bears) * (dt / felt).min(1.);
             let felt = if now > 0. { entry.foot.bears / now } else { 1. };
             let gave = if now > 0. {
                 std::mem::take(&mut entry.foot.gave)
@@ -1064,7 +1058,7 @@ impl Bubble {
                 origin: self.origin,
                 land,
                 felt,
-                most: gave + 0.5 * norm(entry.fall) * dt.max(FELT) * dt,
+                most: gave + 0.5 * norm(entry.fall) * dt.max(out.motion.load_span) * dt,
             };
             let base = entry
                 .foot
@@ -1136,7 +1130,8 @@ impl Bubble {
                 let at = low_at(spot);
                 // A puddle beside it is there already.
                 let now = flood(land, at.cell).unwrap_or(f64::NEG_INFINITY);
-                (at.cell, SWELL + at.local[1].max(now))
+                let swell = crate::tuning::Motion::default().wake_swell;
+                (at.cell, swell + at.local[1].max(now))
             })
         });
         let ground = bed(self.origin, land, low, high);
@@ -1177,10 +1172,12 @@ impl Bubble {
                     });
                     floods
                         || under.water.is_some_and(|(cell, was)| {
+                            let m = crate::tuning::Motion::default();
                             let fast = land
                                 .pool(cell)
-                                .is_none_or(|p| p.flow[0].hypot(p.flow[1]) > DRIFT);
-                            fast || surface(land, cell).is_none_or(|now| (now - was).abs() > SWELL)
+                                .is_none_or(|p| p.flow[0].hypot(p.flow[1]) > m.wake_drift);
+                            fast || surface(land, cell)
+                                .is_none_or(|now| (now - was).abs() > m.wake_swell)
                         })
                 }));
             }
@@ -1284,7 +1281,7 @@ pub(crate) fn touches(
             );
             for c in all {
                 let (data, arm) = (data(c), arm(c));
-                if data.impulse <= 0. && c.dist > TOUCH {
+                if data.impulse <= 0. && c.dist > crate::tuning::Motion::default().touch {
                     continue;
                 }
                 let long = |[x, y]: [f64; 2]| x.hypot(y);
@@ -1575,7 +1572,7 @@ fn surface(land: &Land, cell: Cell) -> Option<f64> {
 }
 /// The same where there is more than a film of it.
 fn flood(land: &Land, cell: Cell) -> Option<f64> {
-    surface(land, cell).filter(|_| land.pool(cell).is_some_and(|p| p.depth > FILM))
+    surface(land, cell).filter(|_| land.pool(cell).is_some_and(|p| p.depth > film()))
 }
 /// The ground under the middle and the corners of a box.
 fn bed(origin: Location, land: &mut Land, low: engine::Vector, high: engine::Vector) -> [f64; 5] {

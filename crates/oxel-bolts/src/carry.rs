@@ -31,8 +31,6 @@ const LANDS: f64 = 0.5;
 /// which a tool finds its nut. After this much solver work a tick ends, and the
 /// next ones catch up. Work is counted and not timed, so every run is the same.
 const BUDGET: usize = 2800;
-/// It never lags by more than this, s. Past that it goes in slow motion.
-const LAGS: f64 = 0.75;
 
 impl Carried {
     pub fn new(mut all: Assembly, own: (V, Q)) -> Self {
@@ -90,12 +88,13 @@ impl Carried {
         self.all.all.gravity = down;
         let steps = steps_in(dt);
         let h = dt / steps as f64;
-        self.owes = (self.owes + dt).min(LAGS.max(dt));
+        let m = crate::tuning::Machine::default();
+        self.owes = (self.owes + dt).min(m.max_lag.max(dt));
         let stop = self.all.all.cost + BUDGET;
         let (mut push, mut about) = (V::ZERO, V::ZERO);
         // Gently when a nut or ring can fall, or it would be seen to fall
         // faster than gravity. Tightening can catch up faster within budget.
-        let pace = if self.all.tightens() { 2. } else { 1.05 };
+        let pace = if self.all.tightens() { 2. } else { m.fall_pace };
         let mut left = self.owes.min(dt * pace);
         while left > 1e-12 && self.all.all.cost < stop {
             let want = h.min(left);

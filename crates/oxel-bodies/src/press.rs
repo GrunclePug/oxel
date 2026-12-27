@@ -30,9 +30,10 @@ pub(crate) struct Footing {
 }
 impl Default for Footing {
     fn default() -> Self {
+        let m = crate::tuning::Motion::default();
         Self {
-            sunk: 0.002,
-            grip: 0.6,
+            sunk: m.init_sink,
+            grip: m.init_grip,
             bears: 0.,
             gave: 0.,
             roll: 0.,
@@ -57,7 +58,8 @@ pub(crate) fn alike<S>(touches: &mut [(S, Touch)]) -> usize {
     let Some(&(_, Touch { normal, .. })) = touches.first() else {
         return 0;
     };
-    let on = |t: &(S, Touch)| dot(t.1.normal, normal) >= 0.95;
+    let cos = crate::tuning::Motion::default().plane_cos;
+    let on = |t: &(S, Touch)| dot(t.1.normal, normal) >= cos;
     touches.sort_by_key(|t| !on(t));
     touches.partition_point(on).max(1)
 }

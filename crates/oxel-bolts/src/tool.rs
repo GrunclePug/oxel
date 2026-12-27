@@ -11,8 +11,6 @@ use std::f64::consts::{PI, TAU};
 /// One arm across a spanner, N. Thirty men reached 39.5 N m, SD 13.3, on one
 /// of 241 mm (Mital and Channaveeraiah 1988, as a review quotes it).
 pub const ARM: f64 = 165.;
-/// How hard fingers draw a nut off that a tool turns loose, N.
-const DRAWS: f64 = 3.;
 /// How fast a hand moves with it, m/s.
 pub const HAND: f64 = 0.4;
 
@@ -92,13 +90,14 @@ impl Driver {
     /// long. The hammer is fitted to one reading, the torque that the lowest
     /// step reaches on M12. Where the cam lets go is a guess.
     pub fn new(flats: f64) -> Self {
+        let m = crate::tuning::Machine::default();
         Self {
             wide: 1.01 * flats,
-            hammer: 100e-6,
-            anvil: 10.5e-6 + 8e-6,
-            stiff: 7.2e3,
-            rate: 30.,
-            jumps: 3.,
+            hammer: m.hammer,
+            anvil: m.anvil,
+            stiff: m.stiff,
+            rate: m.blows,
+            jumps: m.jumps,
         }
     }
     pub fn at(self, rate: f64) -> Self {
@@ -554,7 +553,13 @@ impl Assembly {
         }
         // Somebody who turns a nut loose also draws it off. The last thread
         // only lifts it to the end of the bolt.
-        let up = base.turn * V::Y * if self.loosens() { DRAWS } else { 0. };
+        let up = base.turn
+            * V::Y
+            * if self.loosens() {
+                crate::tuning::Hand::default().draw
+            } else {
+                0.
+            };
         self.all.parts[self.nuts[nut].bolt.nut].force = crate::part::six(up, V::ZERO);
         // The hand bears the weight, or the tool would hang on the nut.
         let down = self.all.gravity;

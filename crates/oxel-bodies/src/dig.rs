@@ -17,11 +17,6 @@ use oxel_systems::{Six, Vec3};
 use rapier3d_f64::{parry::query::Ray, prelude as engine};
 use std::collections::BTreeMap;
 
-/// Slower than this, m/s, the engine stops a body on the ground as it is. A fall of
-/// 1.3 cm ends with it.
-const FAST: f64 = 0.5;
-/// Slower than this at all its points, m/s, it has come to rest in its pit.
-const DONE: f64 = 0.2;
 /// Steps within one of the engine.
 const PARTS: usize = 8;
 
@@ -83,7 +78,7 @@ impl Dig {
             if y - fast.max(0.) * dt < top {
                 // Something that does not give way stops it.
                 soil?;
-                hits |= fast > FAST;
+                hits |= fast > crate::tuning::Motion::default().dig_entry;
             }
         }
         hits.then_some(dig)
@@ -173,7 +168,8 @@ impl Dig {
     pub fn done(&self, cuts: &Cuts, now: Motion) -> bool {
         let slow = |s: &Placed| {
             let [x, y, z] = speed(now.twist, s.low);
-            y > -DONE && x.hypot(z) < FAST
+            let m = crate::tuning::Motion::default();
+            y > -m.dig_rest && x.hypot(z) < m.dig_entry
         };
         self.hard || self.time > 4. || slices(cuts, now).iter().all(slow)
     }
