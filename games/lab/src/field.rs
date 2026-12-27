@@ -517,7 +517,7 @@ impl Field {
         self.report.changes = None;
         self.report.epoch += 1;
         self.pull = pull(&self.world);
-        self.weighed = [0; 2];
+        self.weighed = [0; 3];
         self.drifts = Some(Drifts::join(&mut self.world));
         let bodies = Bodies::join(&mut self.world);
         let mut craft = (card.build)();
