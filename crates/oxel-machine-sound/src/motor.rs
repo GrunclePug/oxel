@@ -1,10 +1,9 @@
 //! Follow the crank through the dyno recordings and the adjustable pipe.
 
-use super::Engine;
+use super::{Engine, head::Head, pipe::Pipe};
 use std::f32::consts::TAU;
 
 pub(super) const RATE: f32 = oxel_audio::SAMPLE_RATE as f32;
-const ROUND_TRIP: f32 = 2.0 * RATE / 480.0;
 
 /// A 10 ms time constant, settling to exactly zero before subnormal values.
 pub(super) fn follow(value: &mut f32, target: f32) {
@@ -87,8 +86,6 @@ impl Smoother {
     }
 }
 
-const HISTORY: usize = 2048;
-
 pub struct Motor {
     target: Drive,
     speed: Smoother,
@@ -99,11 +96,9 @@ pub struct Motor {
     gain: f32,
     shift: f32,
     phase: f64,
-    mean: f32,
-    delay: f32,
-    exhaust: [f32; HISTORY],
-    cursor: usize,
-    echo: f32,
+    mean: [f32; 3],
+    head: Head,
+    pipe: Pipe,
     marine: f32,
     bubble: Ring,
     submerged: f32,
@@ -122,11 +117,9 @@ impl Motor {
             shift: 0.0,
             // Give identical engines on the same hull separate crank positions.
             phase: 192. * f64::from(seed.wrapping_mul(0x9e37_79b9)) / f64::from(u32::MAX),
-            mean: 0.0,
-            delay: 1.0,
-            exhaust: [0.0; HISTORY],
-            cursor: 0,
-            echo: 0.0,
+            mean: [0.; 3],
+            head: Head::new(Engine::Pickup, seed.max(1)),
+            pipe: Pipe::new(),
             marine: 0.0,
             bubble: Ring::default(),
             submerged: 0.0,
@@ -141,25 +134,13 @@ impl Motor {
         if self.target.hz > 0.0 && self.target.gear != drive.gear {
             self.shift = 1.0;
         }
+        if self.target.engine != drive.engine {
+            self.head = Head::new(drive.engine, self.seed);
+        }
         self.target = drive;
         self.target.hz = drive.hz.clamp(0.0, 1000.0);
         self.target.load = drive.load.clamp(0.0, 1.0);
         self.target.pipe = drive.pipe.clamp(0.1, 10.0);
-    }
-
-    /// Pressure release at the open end reverses the sign. The round trip
-    /// assumes 480 m/s in hot gas. Interpolate as the pipe length changes.
-    fn pipe(&mut self, puff: f32) -> f32 {
-        self.delay += (self.target.pipe * ROUND_TRIP - self.delay) * 0.001;
-        let whole = self.delay as usize;
-        let i = (self.cursor + HISTORY - whole) % HISTORY;
-        let a = self.exhaust[i];
-        let b = self.exhaust[(i + HISTORY - 1) % HISTORY];
-        let reflected = a + (b - a) * (self.delay - whole as f32);
-        self.echo += 0.23 * (reflected - self.echo);
-        self.exhaust[self.cursor] = puff - 0.42 * self.echo;
-        self.cursor = (self.cursor + 1) % HISTORY;
-        puff - 0.21 * self.echo
     }
 
     fn fire(&mut self) {
@@ -171,17 +152,16 @@ impl Motor {
         }
     }
 
-    /// One sample at 48 kHz. The clock follows firing rate independently
+    /// Tailpipe, intake mouth and block at 48 kHz. The clock follows firing rate independently
     /// of variations in pressure and valve duration.
-    pub fn sample(&mut self) -> f32 {
+    pub fn sample(&mut self) -> [f32; 3] {
         if self.gain == 0.0 {
             if self.target.hz == 0.0 {
-                return 0.0;
+                return [0.; 3];
             }
             self.hz = self.target.hz;
             self.load = self.target.load;
             self.marine = f32::from(self.target.marine);
-            self.delay = self.target.pipe * ROUND_TRIP;
         }
         let running = self.target.hz > 0.;
         if running {
@@ -192,7 +172,6 @@ impl Motor {
         // The clutch unloads the engine briefly. The actual gear ratio and
         // crank acceleration are already reflected in the incoming rate.
         self.shift = (self.shift - 1.0 / (0.11 * RATE)).max(0.0);
-        let running = self.target.hz > 0.0;
         // More gas passes the pipe per second as the crank speeds up.
         let flow = 0.88 + 0.34 * (self.hz / 280.).min(1.);
         let level = flow * (0.34 + 0.78 * self.load) * (1.0 - 0.74 * self.shift);
@@ -201,12 +180,12 @@ impl Motor {
             self.gain = 0.0;
             // No pressure or clutch transient should survive a long stop.
             self.shift = 0.0;
-            self.mean = 0.0;
-            self.echo = 0.0;
-            self.exhaust.fill(0.0);
+            self.mean = [0.; 3];
+            self.pipe.reset();
+            self.head = Head::new(self.target.engine, self.seed);
             self.bubble = Ring::default();
             self.submerged = 0.0;
-            return 0.0;
+            return [0.; 3];
         }
 
         let previous = self.phase;
@@ -214,13 +193,20 @@ impl Motor {
         if self.phase as u64 != previous as u64 {
             self.fire();
         }
-        let gas = self.target.engine.sample(self.hz, self.load, self.phase);
-        let pressure = self.pipe(gas);
+        let (phase, charge, mouth, block) = self.head.sample(previous, self.phase, self.load);
+        let gas = self.target.engine.sample(self.hz, self.load, phase);
+        let pressure = self.pipe.sample(gas * charge, self.target.pipe);
         self.submerged += 0.065 * (pressure - self.submerged);
         let water = self.submerged + self.bubble.sample();
         let sound = pressure + self.marine * (water - pressure);
-        self.mean += 0.0014 * (sound - self.mean);
-        self.gain * (sound - self.mean)
+        // Repeated forces can bias the displacement of the head and
+        // intake. Remove static pressure before the three paths diverge.
+        let mut emitted = [sound, mouth, block];
+        for (x, mean) in emitted.iter_mut().zip(&mut self.mean) {
+            *mean += 0.0026 * (*x - *mean);
+            *x = self.gain * (*x - *mean);
+        }
+        emitted
     }
 }
 
@@ -229,27 +215,7 @@ mod tests {
     use super::*;
 
     fn pressure(motor: &mut Motor) -> f32 {
-        (0..1600).map(|_| motor.sample().abs()).sum::<f32>() / 1600.0
-    }
-
-    #[test]
-    fn changing_the_pipe_only_changes_the_wave_after_the_first_round_trip() {
-        let mut short = Motor::new(4);
-        let mut long = Motor::new(4);
-        let drive = Drive {
-            hz: 150.0,
-            pipe: 1.0,
-            ..Drive::default()
-        };
-        short.tune(drive);
-        long.tune(Drive { pipe: 2.0, ..drive });
-        let first = short.sample();
-        assert_eq!(first, long.sample());
-        for _ in 1..200 {
-            assert_eq!(short.sample(), long.sample());
-        }
-        // The polarity of the recorded pressure depends on crank position.
-        assert!((short.sample() - long.sample()) * first < 0.);
+        (0..1600).map(|_| motor.sample()[0].abs()).sum::<f32>() / 1600.0
     }
 
     #[test]
@@ -281,6 +247,6 @@ mod tests {
         for _ in 0..3 {
             pressure(&mut motor);
         }
-        assert_eq!(motor.sample(), 0.0);
+        assert_eq!(motor.sample(), [0.; 3]);
     }
 }

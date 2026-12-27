@@ -192,12 +192,13 @@ impl Ears {
                 Some(Source::Bench(wrench)) => contacts.wrench(card, wrench, path(shown.at, false)),
                 Some(Source::Road(v)) => {
                     if let Some(i) = FLEET.iter().position(|c| c == *card) {
-                        let exhaust = shown.at.translated(
-                            (glam::DQuat::from_array(shown.turn) * DVec3::from(v.build.body.pipe))
-                                .to_array(),
-                        );
-                        let route = path(shown.at, submerged(world, exhaust));
+                        let route = path(shown.at, false);
                         let mut machine = Machine::vehicle(route, v);
+                        let turn = glam::DQuat::from_array(shown.turn);
+                        machine.engine_paths = Some(Machine::engine_offsets(v).map(|offset| {
+                            let point = shown.at.translated((turn * offset).to_array());
+                            path(point, submerged(world, point))
+                        }));
                         if route.audible() {
                             for (foot, wheel) in machine.feet.iter_mut().zip(&v.wheels) {
                                 if foot.load > 0. {
@@ -231,7 +232,15 @@ impl Ears {
                         let leg = d.hub - d.pivot;
                         let hub = pose.place(d.pivot + d.lean(boat.vessel.wheel) * leg);
                         let wet = submerged(world, hub);
-                        slot.path = path(pose.place(d.pivot), wet);
+                        let up = -(d.lean(boat.vessel.wheel) * leg).normalize_or_zero();
+                        let mouth = pose.place(d.pivot + up * 0.42);
+                        let head = pose.place(d.pivot + up * 0.22);
+                        slot.path = path(pose.place(d.pivot), false);
+                        slot.engine_paths = Some([
+                            path(hub, wet),
+                            path(mouth, submerged(world, mouth)),
+                            path(head, submerged(world, head)),
+                        ]);
                         slot.drive = Drive::piston(
                             Engine::Outboard,
                             &d.make,

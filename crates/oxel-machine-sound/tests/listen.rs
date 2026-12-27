@@ -307,8 +307,9 @@ fn idle_has_overtones_and_load_keeps_detail_without_hiss() {
     let (_, high) = spectrum(&pull);
     println!("Idle centre {centre:.1} Hz, loaded power above 2 kHz {high:.1} dB");
     assert!(centre > 125.);
-    // Broad envelope of two-second windows of the pickup reference in engines/README.md.
-    assert!((-37. ..=-17.).contains(&high));
+    // Stay near the V6 acceleration median in engines/README.md. A
+    // single low firing tone can pass a check based on idle alone.
+    assert!((-23. ..=-17.).contains(&high));
 }
 
 #[test]
@@ -354,4 +355,46 @@ fn the_starter_and_waterline_do_not_select_the_load_or_bank() {
     assert_eq!(wet.engine, dry.engine);
     assert_eq!(wet.load, dry.load);
     assert!((0. ..1.).contains(&dry.load), "{}", dry.load);
+}
+
+#[test]
+fn each_engine_source_has_its_own_path_and_no_static_pressure() {
+    let mut levels = [[0.; 3]; 2];
+    for (i, load) in [0., 1.].into_iter().enumerate() {
+        for source in 0..3 {
+            let pcm = render(60, 1., |_, machine| {
+                machine.drive.load = load;
+                let mut paths = [Path::default(); 3];
+                paths[source] = machine.path;
+                machine.engine_paths = Some(paths);
+            });
+            let steady = &pcm[RATE..];
+            let mean = steady.iter().sum::<f32>() / RATE as f32;
+            let level = rms(steady);
+            assert!(
+                level > 0.0005 && mean.abs() < 0.01 * level,
+                "{source} {level} {mean}"
+            );
+            levels[i][source] = level;
+        }
+    }
+    // The open throttle admits the pressure pulse at the intake mouth.
+    assert!(levels[1][1] > 8. * levels[0][1], "{levels:?}");
+}
+
+#[test]
+fn a_wheel_entering_range_cannot_restart_an_audible_motor() {
+    let path = running().path;
+    let render_paths = |bring_centre_in: bool| {
+        render(60, 1., |t, machine| {
+            machine.engine_paths = Some([path; 3]);
+            machine.path = path;
+            if !bring_centre_in || t < 0.8 {
+                machine.path = Path::default();
+            }
+        })
+    };
+    let motor_only = render_paths(false);
+    assert!(rms(&motor_only[RATE..]) > 0.01);
+    assert_eq!(motor_only, render_paths(true));
 }

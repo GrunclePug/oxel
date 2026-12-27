@@ -1,11 +1,13 @@
-//! Sounds made by the running gear. One place in the mix per vehicle or outboard.
+//! Sounds made by the running gear. One slot per vehicle or outboard.
 //! A game hands in the same slot on successive ticks, even if it changes drivers.
 mod bank;
 mod contacts;
 mod fire;
 mod gravel;
+mod head;
 mod knocks;
 mod motor;
+mod pipe;
 pub mod tools;
 pub use fire::Fire;
 mod tyres;
@@ -127,6 +129,9 @@ pub struct Footprint {
 pub struct Machine {
     pub path: Path,
     pub drive: Drive,
+    /// Paths to the tailpipe, intake mouth and cylinder head. When absent,
+    /// all three follow the machine centre (e.g. a small distant source).
+    pub engine_paths: Option<[Path; 3]>,
     pub road: Road,
     /// Wheel order is stable. Unloaded and absent wheels have zero load.
     pub feet: [Footprint; 6],
@@ -154,6 +159,15 @@ impl Machine {
             road.gravel_d50_m = diameter / gravel;
         }
         road
+    }
+
+    /// Offsets from the centre of mass in body axes, in the order of
+    /// engine_paths. Estimate the head just inboard of the air box.
+    pub fn engine_offsets(v: &Vehicle) -> [DVec3; 3] {
+        let body = &v.build.body;
+        let mouth = DVec3::from(body.intake);
+        let head = DVec3::new(0., mouth.y - 0.12, mouth.z * 0.8);
+        [DVec3::from(body.pipe), mouth, head]
     }
 
     pub fn vehicle(path: Path, v: &Vehicle) -> Self {
@@ -217,6 +231,7 @@ impl Machine {
         Self {
             path,
             drive,
+            engine_paths: None,
             road,
             feet,
         }
@@ -249,12 +264,13 @@ fn motor(i: usize) -> motor::Motor {
     motor::Motor::new(0xdec4_051b ^ i as u32)
 }
 
-fn generators(i: usize) -> (motor::Motor, tyres::Tyres) {
-    (motor(i), tyres::Tyres::new(0xf109_0d41 ^ i as u32))
+fn tyres(i: usize) -> tyres::Tyres {
+    tyres::Tyres::new(0xf109_0d41 ^ i as u32)
 }
 
 struct Running {
     voice: Voice,
+    paths: [Voice; 3],
     motor: motor::Motor,
     tyres: tyres::Tyres,
 }
@@ -273,13 +289,11 @@ pub struct Traffic<const N: usize> {
 impl<const N: usize> Default for Traffic<N> {
     fn default() -> Self {
         let slots = (0..N)
-            .map(|i| {
-                let (motor, tyres) = generators(i);
-                Running {
-                    voice: Voice::default(),
-                    motor,
-                    tyres,
-                }
+            .map(|i| Running {
+                voice: Voice::default(),
+                paths: std::array::from_fn(|_| Voice::default()),
+                motor: motor(i),
+                tyres: tyres(i),
             })
             .collect();
         Self {
@@ -322,13 +336,25 @@ impl<const N: usize> Scene for Traffic<N> {
             }
             for slot in &mut self.slots {
                 slot.voice.reset();
+                for path in &mut slot.paths {
+                    path.reset();
+                }
             }
         }
         for (i, (slot, source)) in self.slots.iter_mut().zip(&tick.machines).enumerate() {
+            let paths = source.engine_paths.unwrap_or([source.path; 3]);
+            // An offset source may enter range before the centre.
+            // Restart only if no audible path carried over from last tick.
+            let (mut starts, mut continues) = (false, false);
+            for (voice, path) in slot.paths.iter_mut().zip(paths) {
+                let new = voice.aim(path);
+                starts |= new;
+                continues |= path.audible() && !new;
+            }
             if slot.voice.aim(source.path) {
-                (slot.motor, slot.tyres) = generators(i);
-            } else if self.gains[0] == 0. && self.target[0] > 0. {
-                // The muted engine stopped advancing. Start at the current speed.
+                slot.tyres = tyres(i);
+            }
+            if (starts && !continues) || (self.gains[0] == 0. && self.target[0] > 0.) {
                 slot.motor = motor(i);
             }
             let mut drive = source.drive;
@@ -363,14 +389,18 @@ impl<const N: usize> Scene for Traffic<N> {
             flame.mix(&mut frame, fire);
         }
         for slot in &mut self.slots {
-            slot.voice.mix(&mut frame, || {
-                let motor = if engine > 0. {
-                    engine * slot.motor.sample()
-                } else {
-                    0.
-                };
-                motor + road * slot.tyres.sample()
-            });
+            slot.voice.mix(&mut frame, || road * slot.tyres.sample());
+            // A shared crank advances once, even if one of the three paths
+            // falls out of earshot. A distant engine does no synthesis.
+            let mut emitted = None;
+            for (i, voice) in slot.paths.iter_mut().enumerate() {
+                voice.mix(&mut frame, || {
+                    if engine == 0. {
+                        return 0.;
+                    }
+                    engine * emitted.get_or_insert_with(|| slot.motor.sample())[i]
+                });
+            }
         }
         frame
     }
