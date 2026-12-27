@@ -9,10 +9,11 @@ publish.workspace = true
 repository.workspace = true
 
 [features]
-ray-probe = ["dep:oxel-chunks"]
+ray-probe = ["dep:oxel-chunks", "dep:oxel-chunks-render"]
 
 [dependencies]
-oxel-chunks = { workspace = true, features = ["ray-gpu"], optional = true }
+oxel-chunks = { workspace = true, optional = true }
+oxel-chunks-render = { workspace = true, optional = true }
 anyhow.workspace = true
 bytemuck.workspace = true
 clap.workspace = true

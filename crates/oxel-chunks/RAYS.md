@@ -40,7 +40,7 @@ Run from the workspace root with the play profile.
 ```sh
 cargo run --locked --profile play -p oxel-chunks --features disk --example ray_cost
 cargo run --locked --profile play -p oxel-chunks --example flicker
-cargo nextest run --locked --cargo-profile play --profile sim --all-features -p oxel-chunks
+cargo nextest run --locked --cargo-profile play --profile sim --all-features -p oxel-chunks -p oxel-chunks-render
 ```
 
 [Spatial cost](examples/ray_cost.rs) counts each reachable encoded object once by digest, including the root. The denominator is the exposed interior voxel face area at 25 cm pitch. The 32 m through tunnel has radius 1.25 m. The cave has ellipsoid radii 6.5, 3.25 and 2.5 m. Database pages, retained history and working memory are separate.
@@ -82,7 +82,7 @@ The [lab probe](../../games/lab/src/maps/ray_probe.rs) uses real Lake and Divide
 cargo test --locked --profile play -p oxel-lab --features ray-probe --bin oxel-lab -- maps::ray_probe::first_hit --exact --ignored --nocapture
 ```
 
-The command casts 2,560 × 1,440 rays per map, warms up three times and reports minimum, median and p95 over 40 resident passes. It excludes generation, uploads, camera ray construction, readback and shading. Every 997th result checks the CPU hit slot, cell, material and face. With `OXEL_RAY_SMALL=1`, software Vulkan (llvmpipe, LLVM 20.1.2) returned 11,823, 12,130 and 14,400 hits out of 14,400 in map order. The [parity test](tests/rays.rs) separately checked 16,384 rays including all 4,096 cells, feedback and counters, with absolute tolerance 0.0001 on the two packed floats. Hardware timing remains open.
+The command casts 2,560 × 1,440 rays per map, warms up three times and reports minimum, median and p95 over 40 resident passes. It excludes generation, uploads, camera ray construction, readback and shading. Every 997th result checks the CPU hit slot, cell, material and face. With `OXEL_RAY_SMALL=1`, software Vulkan (llvmpipe, LLVM 20.1.2) returned 11,823, 12,130 and 14,400 hits out of 14,400 in map order. The [parity test](../oxel-chunks-render/tests/parity.rs) separately checked 16,384 rays including all 4,096 cells, feedback and counters, with absolute tolerance 0.0001 on the two packed floats. Hardware timing remains open.
 
 For the game, use a common drawn time and jitter across raster and ray passes. Vehicles, people and trees keep their triangles. Unproject the nearest opaque triangle depth to a ray distance, cap the query there and project a closer world hit back into the same reversed depth buffer. Write the winning normal, material and motion together. Integrate clouds only up to the winner. A water hit marks the interface. Transmission needs another path starting beyond it.
 

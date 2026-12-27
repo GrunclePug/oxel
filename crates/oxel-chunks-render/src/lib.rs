@@ -52,7 +52,7 @@ fn pipeline(device: &Device) -> io::Result<ComputePipeline> {
     let validation = device.push_error_scope(ErrorFilter::Validation);
     let module = device.create_shader_module(ShaderModuleDescriptor {
         label: Some("Sparse rays"),
-        source: ShaderSource::Wgsl(crate::RAY_WGSL.into()),
+        source: ShaderSource::Wgsl(oxel_chunks::RAY_WGSL.into()),
     });
     let pipeline = device.create_compute_pipeline(&ComputePipelineDescriptor {
         label: Some("First hit"),

@@ -2437,13 +2437,20 @@ name = "oxel-chunks"
 version = "0.164.2"
 dependencies = [
  "blake3",
- "bytemuck",
  "crc32fast",
  "oxel-systems",
- "pollster",
  "redb",
  "stats_alloc",
  "tempfile",
+]
+
+[[package]]
+name = "oxel-chunks-render"
+version = "0.164.2"
+dependencies = [
+ "bytemuck",
+ "oxel-chunks",
+ "pollster",
  "wgpu",
 ]
 
@@ -2639,6 +2646,7 @@ dependencies = [
  "oxel-bodies",
  "oxel-bolts",
  "oxel-chunks",
+ "oxel-chunks-render",
  "oxel-coat",
  "oxel-coat-render",
  "oxel-divide",

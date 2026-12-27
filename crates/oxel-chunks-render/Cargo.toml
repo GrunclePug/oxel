@@ -1,0 +1,18 @@
+[package]
+name = "oxel-chunks-render"
+description = "Trace Oxel world snapshots with wgpu"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+bytemuck.workspace = true
+oxel-chunks.workspace = true
+pollster.workspace = true
+wgpu.workspace = true
+
+[lints]
+workspace = true

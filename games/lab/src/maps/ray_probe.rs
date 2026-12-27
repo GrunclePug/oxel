@@ -1,6 +1,6 @@
 //! Time the resident first-hit pass alone. Sampling the real generators,
 //! producing camera rays, reading back and checking them are outside the pass.
-use oxel_chunks::{Address, ColumnSample, RayBrick, RayScene, ray_device};
+use oxel_chunks::{Address, ColumnSample, RayBrick, RayScene};
 use oxel_divide::{Divide, Scenario};
 use oxel_ground::{CELL, Geology};
 use oxel_planet::{
@@ -90,7 +90,7 @@ fn first_hit() -> std::io::Result<()> {
                 rays.push(view.input(eye, dir, 1.6 / width as f32, far));
             }
         }
-        let mut run = ray_device::dispatch(view.nodes(), view.words(), &rays, repeats)?;
+        let mut run = oxel_chunks_render::dispatch(view.nodes(), view.words(), &rays, repeats)?;
         let mut hits = 0;
         for (i, r) in run.results.iter().enumerate() {
             hits += usize::from(r[0] != 0);
