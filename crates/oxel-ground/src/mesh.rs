@@ -69,6 +69,10 @@ pub(crate) trait Land {
     fn finer(&self) -> usize {
         0
     }
+    /// Only speculative pictures may be abandoned before all rows are ready.
+    fn cancelled(&self) -> bool {
+        false
+    }
     /// Someone who reads many places one after the other, best along rows.
     fn reader(&self) -> impl Reads;
     /// The latest revision of all.
@@ -623,6 +627,9 @@ pub(crate) fn draw(out: &mut Mesh, later: &(impl Land + Sync)) {
         return;
     }
     read::read(&mut cache.levels, &mut cache.found, later, true);
+    if later.cancelled() {
+        return;
+    }
     pieces::show(cache, &mut out.vertices, &mut out.changed);
     if pieces::list(cache, out.anchor, &mut out.pieces) || !out.changed.is_empty() {
         out.revision = out.revision.wrapping_add(1);

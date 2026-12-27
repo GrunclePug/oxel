@@ -9,7 +9,10 @@ use crate::{
     view::{Look, Reader, Wet},
 };
 use news::News;
-use std::sync::Mutex;
+use std::sync::{
+    Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 mod news;
 
 impl Domain {
@@ -72,6 +75,7 @@ impl Domain {
             },
             index: &index,
             waits: true,
+            stop: None,
             finer,
             news: &news,
             #[cfg(feature = "store")]
@@ -88,11 +92,25 @@ impl Mesh {
     /// Make triangles of what [`Domain::look`] has read. It does nothing without
     /// that. No tick waits for the threads that it takes.
     pub fn draw(&mut self) {
+        self.finish(None);
+    }
+    /// Like [`Self::draw`], leaving the workers that finish live pictures free.
+    /// Run this on a background thread when refining a view that is still in use.
+    /// Consumes the grid so a cancelled picture cannot escape half drawn.
+    pub fn draw_background(mut self, stop: &AtomicBool) -> Option<Self> {
+        self.finish(Some(stop));
+        (!stop.load(Ordering::Relaxed)).then_some(self)
+    }
+    /// Whether this grid was sampled from that world.
+    pub fn belongs_to(&self, world: &Domain) -> bool {
+        self.owner == world.id
+    }
+    fn finish(&mut self, stop: Option<&AtomicBool>) {
         if !self.cache.begun() {
             return;
         }
         let fresh = self.fresh.take().expect("whoever looks leaves it here");
-        crate::workers::beside(|| {
+        crate::workers::beside(stop.is_some(), || {
             let map = &fresh.map;
             let news = Default::default();
             mesh::draw(
@@ -104,6 +122,7 @@ impl Mesh {
                     },
                     index: &fresh.index,
                     waits: false,
+                    stop,
                     finer: fresh.finer,
                     news: &news,
                     #[cfg(feature = "store")]
@@ -132,12 +151,16 @@ struct Shown<'a> {
     index: &'a StampIndex,
     /// Whether what nobody has touched can wait.
     waits: bool,
+    stop: Option<&'a AtomicBool>,
     finer: usize,
     /// Room for what has changed.
     news: &'a Mutex<News>,
 }
 impl mesh::Land for Shown<'_> {
     type News = News;
+    fn cancelled(&self) -> bool {
+        self.stop.is_some_and(|flag| flag.load(Ordering::Relaxed))
+    }
     fn finer(&self) -> usize {
         self.finer
     }

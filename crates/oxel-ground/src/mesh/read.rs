@@ -51,6 +51,9 @@ impl Part<'_> {
         for k in 0..self.asks.len() {
             let (row, columns) = (&self.asks[k], self.columns);
             if late {
+                if land.cancelled() {
+                    return;
+                }
                 row.late
                     .and(columns)
                     .into_iter()
@@ -273,6 +276,9 @@ pub(super) fn read(
             p.iter_mut().for_each(|p| p.read(land, late));
         },
     );
+    if late && land.cancelled() {
+        return;
+    }
     let count = parts.iter().flatten().map(|p| p.found.len()).sum();
     for Found {
         level,
