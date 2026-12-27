@@ -228,7 +228,9 @@ const LAKE: [Site; 8] = [
         "Boat at the quay",
         &[
             berth("pickup", [-3.4, -2.7], 0.),
-            berth("boat", [3.15, 8.], 0.),
+            // Allow for a six-engine refit in place. The outer cowling
+            // reaches 2.05 m from centre and the timber face is at x = 1.5.
+            berth("boat", [3.75, 8.], 0.),
             berth("crate", [-11., 21.], 0.5),
             RALLY,
             MOTORCYCLE,

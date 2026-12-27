@@ -6,7 +6,7 @@ use super::{
 };
 use egui::Key;
 use glam::{DQuat, DVec3};
-use oxel_boat::{Boat, Controls, look, race::Racing, vessel::Vessel};
+use oxel_boat::{Boat, Controls, designs::FIRST, look, race::Racing, vessel::Vessel};
 use oxel_ground::{
     Domain, Ground, Guest, Location,
     systems::{
@@ -259,13 +259,40 @@ fn solid(boat: &Vessel) -> Pieces {
         [[-100, 50, 780], [100, 135, 950]],
         [[-78, 115, 55], [78, 229, 195]],
     ];
+    // The painted side steps in towards the bow. A square corner there can
+    // catch a timber on the quay. The rubber outside it is one smooth rail.
+    let rails = [-1., 1.].into_iter().flat_map(|side| {
+        let at = move |z| {
+            let p = look::fender(&FIRST, z);
+            DVec3::new(side * p.x, p.y, p.z) - centre
+        };
+        let bow = FIRST.length;
+        let ends = [
+            0.,
+            FIRST.shoulder * bow,
+            0.82 * bow,
+            0.94 * bow,
+            0.98 * bow,
+            bow,
+        ];
+        (1..ends.len()).map(move |i| {
+            let (a, b) = (at(ends[i - 1]), at(ends[i]));
+            Piece::new(Form::Capsule {
+                radius: look::FENDER_RADIUS,
+                half: 0.5 * a.distance(b),
+            })
+            .turned(DQuat::from_rotation_arc(DVec3::Y, (b - a).normalize()).to_array())
+            .at(((a + b) * 0.5).to_array())
+            .meets(Meets::BODIES)
+        })
+    });
     let open = open
         .into_iter()
         .map(block)
         .chain([climbs])
         .map(|p| p.meets(Meets::BODIES.and(Meets::GRAINS)));
     let closed = closed.map(|ends| block(ends.map(place)).meets(Meets::TRUNKS));
-    Pieces::new(open.chain(closed))
+    Pieces::new(open.chain(closed).chain(rails))
 }
 fn shapes() -> Vec<Shape> {
     look::shapes().into_iter().map(shown).collect()
@@ -292,6 +319,41 @@ fn shown(shape: look::Shape) -> Shape {
 mod tests {
     use super::*;
     use oxel_ground::Column;
+
+    /// The timber projects 15 cm from the 2 m concrete blocks centred at
+    /// x = 0.35 m. The ladder reaches equally far (tools/places/furniture.py).
+    #[test]
+    fn the_outboards_clear_the_fenders_on_the_way_past_the_quay() {
+        use oxel_ground::systems::params::{Order, Value};
+        let slip = crate::maps::find("lake")
+            .unwrap()
+            .site(Some("slip"))
+            .unwrap();
+        let berth = slip.berths.iter().find(|b| b.craft == CARD.key).unwrap();
+        let face = 0.35 + 1. + 0.15;
+        for power in [220e3, 2.2e6, 4.4e6, 10e6] {
+            let mut boat = Boat::landing_craft(Location::ZERO, 0.);
+            let set = Order::Set("engine/total power".into(), Value::Number(power));
+            assert!(set.obey(&mut boat).is_empty());
+            boat.place(Location::ZERO, 0.);
+            let shape = solid(&boat.vessel);
+            let gap = shape
+                .iter()
+                .filter(|p| p.meets.bodies)
+                .map(|p| {
+                    let left = match p.shape {
+                        Form::Capsule { radius, half } => {
+                            let axis = DQuat::from_array(p.turn) * DVec3::Y;
+                            -radius - half * axis.x.abs()
+                        }
+                        _ => p.shape.bounds()[0][0],
+                    };
+                    berth.at[0] + p.at[0] + left - face
+                })
+                .fold(f64::INFINITY, f64::min);
+            assert!(gap > 0.05, "{power} W leaves {gap:.3} m");
+        }
+    }
 
     #[test]
     fn the_engines_come_up_in_three_seconds_at_any_step() {
