@@ -4,7 +4,7 @@ use crate::{
     display::Display,
     field::{Command, Field, Files},
     game::Game,
-    making::{Making, PATIENCE, Place, Step, Steps, Travels},
+    making::{Job, Land, Making, PATIENCE, Place, Step, Steps, Travels},
     options::Options,
     pad::Reader,
     stage::{Picture, Stage, begin},
@@ -17,7 +17,7 @@ use oxel_ground::systems::{
     params::{Order, Value},
 };
 use oxel_ground_render::{Gpu, texture};
-use oxel_plants_render::{Ahead, Nursery};
+use oxel_plants_render::Nursery;
 use oxel_window::{Pace, Screen};
 use std::{
     fs::File,
@@ -57,7 +57,7 @@ pub fn run(options: Options) -> Result<()> {
         let (options, habits, steps) = (options.clone(), habits.clone(), steps.clone());
         let nursery = nursery.clone();
         move || {
-            let world = Play::world(&options, &habits, &nursery, &grows);
+            let world = Play::world(&options, &habits, &nursery, &grows, &steps.land);
             steps.done(Step::Ground);
             world
         }
@@ -91,7 +91,7 @@ pub fn run(options: Options) -> Result<()> {
 /// With when its ground was there.
 type World = (Game, Live<Field>, Instant);
 /// Tells of the first wood, or that there is none, long before its world is there.
-type Wood = Receiver<Option<Ahead>>;
+type Wood = Receiver<crate::stage::First>;
 /// What goes on before there is a window.
 struct Begun {
     instance: Making<Instance>,
@@ -430,9 +430,9 @@ impl Play {
         let look = (habits.look(&options), options.map);
         let stage = Stage::open(gpu, size, format, look, (nursery.clone(), &wood), steps);
         // Also if nobody waits any more, or its hands would go on as the program ends.
-        let world = world.take().unwrap_or_else(|panic| resume_unwind(panic));
+        let world = world.take().unwrap_or_else(|panic| resume_unwind(panic))?;
         anyhow::ensure!(!steps.are_over(), "nobody waits for this world");
-        let (mut stage, (mut game, live, since)) = (stage?, world?);
+        let (mut stage, (mut game, live, since)) = (stage?, world);
         stage.stand(gpu, since + PATIENCE);
         game.desk.traces = gpu.rays;
         let mut play = Self {
@@ -464,20 +464,24 @@ impl Play {
         opts: &Options,
         habits: &Habits,
         nursery: &Nursery,
-        grows: &Sender<Option<Ahead>>,
+        grows: &Sender<crate::stage::First>,
+        land: &Land,
     ) -> Result<World> {
         let site = opts.site()?;
-        let (game, mut field) = Game::start(opts, site, Some(habits))?;
+        let (game, mut field) = Game::start(opts, site, Some((habits, land)))?;
         field.measured = opts.session_log.is_some();
-        // The first orders will want the same.
+        // Keep the chosen sight distance even in the first, coarser picture.
         field.sees = (game.desk.sees(), game.desk.drawing.quality);
         field.grow();
         let woods = field.report.woods.as_ref();
         let woods = woods.filter(|_| !game.aloft.abroad());
         let (eye, far) = (game.desk.camera.eye(), game.desk.picture.woods.far);
         // Nobody hears it if there is no window.
-        let _ = grows.send(begin((opts.map, woods), eye, far, nursery));
+        let wood = begin((opts.map, woods), eye, far, nursery);
+        let _ = grows.send(crate::stage::First::new(&field.report, wood));
+        land.begin(Job::Tick);
         field.warm();
+        land.begin(Job::Mesh);
         let live = Live::start(field, cores::near_the_cache);
         Ok((game, live, Instant::now()))
     }

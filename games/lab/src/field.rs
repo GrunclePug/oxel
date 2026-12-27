@@ -1,5 +1,6 @@
 //! The world and what acts on it each tick. The window runs it on its own
 //! thread, and a replay runs it in step with its frames.
+mod refine;
 mod store;
 use crate::{
     craft::{
@@ -11,6 +12,7 @@ use crate::{
         ship::{self, Move},
     },
     drive::STEP,
+    making::{Job, Land, Place},
     maps::{
         Map, Site,
         things::{self, Things},
@@ -22,7 +24,7 @@ use glam::{DMat3, DQuat, DVec3};
 use oxel_bodies::Bodies;
 use oxel_drift::Drifts;
 use oxel_ground::{
-    Brush, Domain, Falling, Guest, Location, Marks, SoilTuning, Stream, View, WaterSettings, Wind,
+    Brush, Domain, Falling, Guest, Location, Marks, SoilTuning, View, WaterSettings, Wind,
     sky::{billows::bricks::Changes, outlook::Clouds},
     systems::{
         self, Body,
@@ -281,7 +283,11 @@ pub fn stays(craft: &'static Card, site: &Site) -> Option<&'static Card> {
 }
 /// A new world and what is in it from the first moment, the pickup or an
 /// experiment.
-fn begin(map: &'static Map, site: &'static Site, seed: u32) -> (Domain, Crafts, Option<Woods>) {
+fn begin(
+    (map, site): Place,
+    seed: u32,
+    progress: Option<&Land>,
+) -> (Domain, Crafts, Option<Woods>) {
     if let Some(show) = site.show {
         let scene = (show.begin)();
         return (
@@ -294,12 +300,24 @@ fn begin(map: &'static Map, site: &'static Site, seed: u32) -> (Domain, Crafts, 
         ship::prepare();
     }
     let mut world = map.world(site, seed);
+    if let Some(land) = progress {
+        land.begin(Job::Trees);
+    }
     let woods = (map.woods)(site).map(|plan| Woods::new(&mut world, plan));
     (world, vec![(&FLEET[0], (FLEET[0].build)())], woods)
 }
 
 fn pull(world: &Domain) -> Pull {
     world.graph().look(&world.ports().gravity).clone()
+}
+
+/// A window can show the world before all of its surface maps are ready.
+/// A shared game replaces the local berths before anybody sees them.
+#[derive(Clone, Copy)]
+pub enum Start<'a> {
+    Replay,
+    Local(&'a Land),
+    Joining(&'a Land),
 }
 
 pub struct Field {
@@ -396,11 +414,26 @@ impl Field {
         craft: Option<&'static Card>,
         tuned: Configuration,
     ) -> Self {
+        Self::prepare((map, site), seed, craft, tuned, Start::Replay)
+    }
+    /// Only replays wait for every coat. The first report already dresses
+    /// the crafts, before a window could change that choice.
+    pub fn prepare(
+        (map, site): Place,
+        seed: u32,
+        craft: Option<&'static Card>,
+        tuned: Configuration,
+        start: Start<'_>,
+    ) -> Self {
+        let progress = match start {
+            Start::Replay => None,
+            Start::Local(land) | Start::Joining(land) => Some(land),
+        };
         // The land is made by it.
         let mut planet = Tuned::default();
         let _ = Order::Load(tuned.resolved(map.scope(site))).obey(&mut PlanetRef(&mut planet));
         places::cover(*planet);
-        let (world, crafts, woods) = begin(map, site, seed);
+        let (world, crafts, woods) = begin((map, site), seed, progress);
         let mut field = Self {
             link: None,
             pull: pull(&world),
@@ -447,7 +480,7 @@ impl Field {
             drifts: None,
             overhead: Overhead::default(),
             whites: weather::Whites::default(),
-            patient: true,
+            patient: progress.is_none(),
             measured: false,
             sees: (1800., 2),
             bodies: None,
@@ -477,7 +510,10 @@ impl Field {
             coats_ms: 0.,
             sound: Default::default(),
         };
-        field.settle(site, craft);
+        field.settle(site, craft, progress);
+        if !matches!(start, Start::Joining(_)) {
+            field.grow();
+        }
         field
     }
     /// One tick before anybody looks. All that lies in a new world wakes in its first one,
@@ -569,7 +605,7 @@ impl Field {
         let _ = Order::Load(self.tuned.resolved(map.scope(site)))
             .obey(&mut PlanetRef(&mut self.planet));
         self.cover();
-        (self.world, self.crafts, self.woods) = begin(map, site, self.seed);
+        (self.world, self.crafts, self.woods) = begin((map, site), self.seed, None);
         (self.pull, self.weighed) = (pull(&self.world), [0; 3]);
         self.overhead = Overhead::default();
         self.report.changes = None;
@@ -578,11 +614,20 @@ impl Field {
         self.strokes.0.clear();
         self.report.epoch += 1;
         (self.report.map, self.report.site) = (map, site);
-        self.settle(site, craft);
+        self.settle(site, craft, None);
+        self.grow();
         self.keep_ground();
     }
     /// Fill the berths of a new world.
-    fn settle(&mut self, site: &'static Site, craft: Option<&'static Card>) {
+    fn settle(
+        &mut self,
+        site: &'static Site,
+        craft: Option<&'static Card>,
+        progress: Option<&Land>,
+    ) {
+        if let Some(land) = progress {
+            land.begin(Job::Props);
+        }
         self.weigh();
         self.drifts = site.show.is_none().then(|| Drifts::join(&mut self.world));
         self.bodies = site.show.is_none().then(|| Bodies::join(&mut self.world));
@@ -600,6 +645,9 @@ impl Field {
             Things::default()
         };
         self.helm = 0;
+        if let Some(land) = progress {
+            land.begin(Job::Craft);
+        }
         for (card, at, heading) in site.crafts() {
             self.put(card, at, heading);
         }
@@ -611,7 +659,6 @@ impl Field {
             self.enter(card);
         }
         self.ensure_bench_worker();
-        self.grow();
     }
     /// Ensure a person is standing at the active bench so its tools are held in their hands.
     fn ensure_bench_worker(&mut self) {
@@ -1422,7 +1469,7 @@ impl Simulation for Field {
     /// All that one frame asks for. No tick starts between two parts of it.
     type Command = Vec<Command>;
     type State = Report;
-    type Picture = Stream;
+    type Picture = refine::Landscape;
 
     fn command(&mut self, frame: Vec<Command>) {
         for command in frame {
@@ -1637,7 +1684,15 @@ impl Simulation for Field {
                 world,
                 centre: here,
                 radius_m: self.sees.0,
-                detail: self.sees.1,
+                // Before the first orders, cover the whole horizon with the
+                // smallest grid. The first orders carry the chosen detail.
+                // Saved ground must be read on the world thread. Read
+                // it just once rather than at both resolutions.
+                detail: if self.patient || world.store_enabled() {
+                    self.sees.1
+                } else {
+                    0
+                },
             },
             |o| View {
                 world,
@@ -1670,6 +1725,46 @@ pub(crate) mod tests {
         field.report.changes = Some(Arc::new(Changes::new(0.)));
         field.reset(field.report.map, field.report.site);
         assert!(field.report.changes.is_none());
+    }
+
+    #[test]
+    fn the_window_never_waits_for_a_coat_to_be_cut() {
+        use crate::{game::Game, options::Options, tuning::Habits};
+        use clap::Parser;
+        let opts = Options::parse_from(["lab", "--map", "grounds"]);
+        let (_, mut field) = Game::start(
+            &opts,
+            opts.site().unwrap(),
+            Some((&Habits::default(), &Land::default())),
+        )
+        .unwrap();
+        assert_eq!(field.wardrobe.as_ref().unwrap().blocking_cuts, 0);
+        let view = field.view();
+        let mut mesh = oxel_ground::Mesh::default();
+        view.world
+            .look(view.centre, view.radius_m, view.detail, &mut mesh);
+        // 75,985 samples including the overlap between levels and the outer edges.
+        let read = mesh.places_read();
+        assert!(
+            read > 0 && read <= 76_000,
+            "{read} places in the first picture"
+        );
+        field.command(vec![orders(true)]);
+        let chosen = field.view();
+        assert_eq!((chosen.detail, chosen.radius_m), (1, 300.));
+    }
+
+    #[test]
+    fn a_shared_game_does_not_start_coats_for_the_discarded_local_fleet() {
+        let map = crate::maps::find("grounds").unwrap();
+        let field = Field::prepare(
+            (map, &map.sites[0]),
+            42,
+            None,
+            Configuration::default(),
+            Start::Joining(&Land::default()),
+        );
+        assert!(field.wardrobe.is_none());
     }
 
     fn grounds() -> Field {

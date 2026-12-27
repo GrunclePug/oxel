@@ -202,7 +202,7 @@ pub fn run(opts: &Options) -> Result<()> {
             game.desk.picture.woods.far,
             &nursery,
         );
-        let _ = send.send(ahead);
+        let _ = send.send(crate::stage::First::new(&field.report, ahead));
         let mut stage = Stage::open(
             &gpu,
             size,

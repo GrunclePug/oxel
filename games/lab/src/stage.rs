@@ -31,7 +31,7 @@ use oxel_whitewater::churn::ACROSS;
 use std::{
     collections::BTreeMap,
     panic::resume_unwind,
-    sync::mpsc::Receiver,
+    sync::{OnceLock, mpsc::Receiver},
     thread::{self, ScopedJoinHandle},
 };
 use wgpu::{CommandEncoder, RenderPass, TextureFormat, TextureView};
@@ -589,6 +589,24 @@ pub struct Picture<'a> {
     /// Fetch-limited wind waves and drifting gust field from the active simulation.
     pub sea: (&'a WindSea, Flow),
 }
+/// The first report says which optional shaders to start with the others.
+/// A replay brings its own report on the first draw.
+pub struct First {
+    wood: Option<Ahead>,
+    coats: bool,
+    undergrowth: bool,
+}
+
+impl First {
+    pub fn new(report: &Report, wood: Option<Ahead>) -> Self {
+        Self {
+            wood,
+            coats: report.features.coats,
+            undergrowth: report.features.undergrowth,
+        }
+    }
+}
+
 impl Stage {
     pub fn new(gpu: &Gpu, size: [u32; 2], format: TextureFormat, desk: &Desk) -> Result<Self> {
         Self::in_style(gpu, size, format, desk, looks::style(desk.look))
@@ -599,23 +617,48 @@ impl Stage {
         size: [u32; 2],
         format: TextureFormat,
         (look, map): (usize, &'static Map),
-        (nursery, wood): (Nursery, &Receiver<Option<Ahead>>),
+        (nursery, wood): (Nursery, &Receiver<First>),
         steps: &Steps,
     ) -> Result<Self> {
         nursery.opens(gpu.rays);
-        let (stage, wood) = thread::scope(|s| {
-            let stage =
-                s.spawn(|| Self::make(gpu, size, format, (look, map), looks::style(look), steps));
-            // A world that has failed says so later.
-            let mut wood = wood.recv().ok().flatten();
-            if let Some(wood) = &mut wood {
+        let enabled = OnceLock::new();
+        let (stage, first) = thread::scope(|s| {
+            let stage = s.spawn(|| {
+                Self::make(
+                    gpu,
+                    size,
+                    format,
+                    (look, map),
+                    looks::style(look),
+                    steps,
+                    &enabled,
+                )
+            });
+            let Ok(mut first) = wood.recv() else {
+                // The world reports why when both workers have joined.
+                steps.give_up();
+                return (joined(stage), None);
+            };
+            let _ = enabled.set([first.coats, first.undergrowth]);
+            if !steps.are_over()
+                && let Some(wood) = &mut first.wood
+            {
+                if !first.undergrowth {
+                    drop(wood.take_floor());
+                }
                 wood.dress(gpu);
             }
-            (joined(stage), wood)
+            (joined(stage), Some(first))
         });
         let mut stage = stage?;
+        anyhow::ensure!(!steps.are_over(), "nobody waits for this world");
+        let first = first.expect("the world sent its features");
+        // Slow worlds may have missed the parallel shader batch.
+        stage
+            .cast
+            .features(&stage.renderer.kit(gpu), first.coats, first.undergrowth)?;
         stage.cast.grown.share(nursery);
-        stage.sow(gpu, wood);
+        stage.sow(gpu, first.wood);
         Ok(stage)
     }
     /// Hand over the warmed wood and floor of the next world.
@@ -646,7 +689,15 @@ impl Stage {
         style: Style,
     ) -> Result<Self> {
         let place = (desk.look, desk.map);
-        Self::make(gpu, size, format, place, style, &Steps::default())
+        Self::make(
+            gpu,
+            size,
+            format,
+            place,
+            style,
+            &Steps::default(),
+            &OnceLock::new(),
+        )
     }
     fn make(
         gpu: &Gpu,
@@ -655,6 +706,7 @@ impl Stage {
         (look, map): (usize, &'static Map),
         style: Style,
         steps: &Steps,
+        features: &OnceLock<[bool; 2]>,
     ) -> Result<Self> {
         gpu.compiling.expect(COMPILE as u32);
         let (renderer, cast) = thread::scope(|s| {
@@ -664,6 +716,11 @@ impl Stage {
             (renderer, joined(cast))
         });
         let (renderer, mut cast) = (renderer?, cast?);
+        let [coats, undergrowth] = features.get().copied().unwrap_or_default();
+        gpu.compiling
+            .expect(u32::from(coats) + u32::from(undergrowth));
+        cast.layers = coats.then(Box::default);
+        cast.carpet = undergrowth.then(Box::default);
         // The driver would go on for seconds after the window is gone.
         anyhow::ensure!(!steps.are_over(), "nobody waits for this picture");
         cast.restyle(&renderer.kit(gpu))?;

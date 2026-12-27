@@ -439,12 +439,15 @@ impl Hud {
                     Self::footing(ui, under, pos2(r.center().x, y));
                     y += 35.;
                 }
-                if let Some((since, (map, _))) = d.leaves
+                if let Some((since, (map, _), land)) = &d.leaves
                     && since.elapsed().as_secs_f32() > 0.3
                 {
                     let note = bounds(r.center().x - 190., y, 380., 29.);
                     panel(ui, note, "on the way");
-                    let caption = opening::ground(map);
+                    let (caption, part) = opening::ground(map, land);
+                    let inner = note.shrink(2.);
+                    let bar = bounds(inner.left(), inner.bottom() - 2., inner.width() * part, 2.);
+                    p.rect_filled(bar, 1., map.colour);
                     bold(p, note.center(), A::CENTER_CENTER, caption, 12., AMBER);
                 } else if (late || slowed) && !d.paused {
                     let note = bounds(r.center().x - 160., y, 320., 29.);

@@ -1,5 +1,6 @@
 //! What takes longer than a frame is made beside the frames, so that the window always
 //! answers: the first world with the picture of it, and each world after that.
+mod land;
 use crate::{
     craft::{Card, ship::Aloft},
     drive::{Desk, chase},
@@ -8,6 +9,7 @@ use crate::{
     stage,
 };
 use anyhow::{Result, ensure};
+pub use land::{Job, Land};
 use oxel_ground::systems::{
     clock::{Live, Simulation},
     cores,
@@ -56,6 +58,7 @@ impl Step {
 }
 /// Which of them are done, and when they were, in milliseconds from the start.
 pub struct Steps {
+    pub land: Land,
     done: AtomicU8,
     at: [AtomicU32; Step::ALL.len()],
     start: Instant,
@@ -63,6 +66,7 @@ pub struct Steps {
 impl Default for Steps {
     fn default() -> Self {
         Self {
+            land: Land::default(),
             done: AtomicU8::new(0),
             at: Default::default(),
             start: Instant::now(),
@@ -116,6 +120,7 @@ pub type Place = (&'static Map, &'static Site);
 
 /// Where somebody goes, and what they take along.
 struct Errand {
+    land: Arc<Land>,
     place: Place,
     seed: u32,
     /// What they are in, and what they get into there.
@@ -147,8 +152,14 @@ impl Errand {
         if idle() {
             return None;
         }
-        let mut field = Field::pending(map, site, self.seed, stays(self.craft, site), tuned);
-        (field.patient, field.measured) = (false, self.measured);
+        let mut field = Field::prepare(
+            (map, site),
+            self.seed,
+            stays(self.craft, site),
+            tuned,
+            crate::field::Start::Local(&self.land),
+        );
+        field.measured = self.measured;
         (field.sees, field.report.epoch) = (self.sees, self.number << 32);
         if idle() {
             return None;
@@ -156,6 +167,7 @@ impl Errand {
         if let Some(card) = self.enter {
             field.command(vec![Command::Enter(card)]);
         }
+        self.land.begin(Job::Tick);
         field.warm();
         if idle() {
             return None;
@@ -171,7 +183,10 @@ impl Errand {
         let begin = |nursery| stage::begin((map, woods), camera.eye(), self.far, nursery);
         // Nobody hears it who wants to go elsewhere by now.
         let _ = self.wood.send(self.nursery.as_ref().and_then(begin));
-        Some(Live::start(field, cores::near_the_cache))
+        self.land.begin(Job::Mesh);
+        let live = Live::start(field, cores::near_the_cache);
+        self.land.begin(Job::Woods);
+        Some(live)
     }
 }
 
@@ -184,6 +199,7 @@ pub struct Arrival {
 }
 type World = Making<Option<Live<Field>>>;
 struct Journey {
+    land: Arc<Land>,
     place: Place,
     enter: Option<&'static Card>,
     /// Not begun while too many others still end.
@@ -230,9 +246,10 @@ impl Travels {
             // Somebody who presses the key again does not have to wait from the start again.
             let same = |j: &Journey| j.place == place && (enter.is_none() || j.enter == enter);
             if !self.journey.as_ref().is_some_and(same) {
-                desk.leave(place);
+                let land = desk.leave(place);
                 self.last.fetch_add(1, Ordering::Relaxed);
                 let journey = Journey {
+                    land,
                     place,
                     enter,
                     world: None,
@@ -257,6 +274,7 @@ impl Travels {
             // It tells all of them.
             j.turns.clear();
             let errand = Errand {
+                land: j.land.clone(),
                 place: j.place,
                 seed: self.seed,
                 craft: desk.craft,

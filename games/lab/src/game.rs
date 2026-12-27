@@ -5,9 +5,9 @@ use crate::{
     chase::Chase,
     craft::{Card, Shown, coats::TrunkCoat, ship::Aloft},
     drive::{Desk, NEAREST, chase},
-    field::{Command, Field, Footing, Orders, Report},
+    field::{Command, Field, Footing, Orders, Report, Start},
     lookout::{Lookout, Mount},
-    making::Place,
+    making::{Land, Place},
     maps::Site,
     maps::things,
     moved::MOVED,
@@ -162,25 +162,35 @@ impl Game {
     pub fn start(
         opts: &Options,
         site: &'static Site,
-        habits: Option<&tuning::Habits>,
+        window: Option<(&tuning::Habits, &Land)>,
     ) -> Result<(Self, Field)> {
         let saved = opts
             .configuration
             .as_deref()
             .map(tuning::named)
             .transpose()?;
-        let mut field = match &saved {
-            Some(all) => Field::tuned(opts.map, site, opts.seed, opts.craft, all.clone()),
-            None if habits.is_some() => Field::tuned(
-                opts.map,
-                site,
+        let joining = opts.join.is_some() || opts.together;
+        let mut field = if let Some((habits, land)) = window {
+            let settings = saved.clone().unwrap_or_else(|| habits.features());
+            let mut field = Field::prepare(
+                (opts.map, site),
                 opts.seed,
                 opts.craft,
-                habits.map(tuning::Habits::features).unwrap_or_default(),
-            ),
-            None => Field::new(opts.map, site, opts.seed, opts.craft),
+                settings,
+                if joining {
+                    Start::Joining(land)
+                } else {
+                    Start::Local(land)
+                },
+            );
+            field.arrive(crate::field::Files::new(None));
+            field
+        } else if let Some(all) = &saved {
+            Field::tuned(opts.map, site, opts.seed, opts.craft, all.clone())
+        } else {
+            Field::new(opts.map, site, opts.seed, opts.craft)
         };
-        if opts.join.is_some() || opts.together {
+        if joining {
             let film = if opts.headless {
                 opts.players
                     .unwrap_or(if opts.seat.is_some() { 2 } else { 1 })
@@ -204,15 +214,14 @@ impl Game {
                 opts.together,
             )?)?;
         }
-        field.patient = habits.is_none();
         let mut game = Self::new(opts, site, &mut field);
-        if let Some(habits) = habits {
+        if let Some((habits, _)) = window {
             habits.take_up(&mut game.desk, opts);
         }
         if let Some(all) = saved {
             let name = opts.configuration.as_deref().expect("loaded by name");
             for fault in turn(Order::Load(all), &mut game.desk, &mut field) {
-                if habits.is_none() {
+                if window.is_none() {
                     bail!("configuration {name:?}: {fault}");
                 }
                 eprintln!("Configuration {name:?}: {fault}");

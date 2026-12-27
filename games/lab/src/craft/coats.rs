@@ -247,6 +247,8 @@ pub(crate) fn finish(own: &Shown) -> oxel_server::Finish {
 /// All coats of a world.
 #[derive(Default)]
 pub struct Wardrobe {
+    #[cfg(test)]
+    pub blocking_cuts: usize,
     dresses: Vec<Dress>,
     parked: HashMap<usize, Dress>,
     visitors: HashMap<u64, (oxel_server::Finish, Parts)>,
@@ -529,6 +531,10 @@ impl Wardrobe {
     /// tick. Never display the old cut over a shape that has already changed.
     fn cuts(&mut self, craft: &Shown, n: usize, wait: bool) -> Option<Cuts> {
         if let std::collections::hash_map::Entry::Vacant(slot) = self.ready.entry(n) {
+            #[cfg(test)]
+            if wait {
+                self.blocking_cuts += 1;
+            }
             if !wait
                 && !self
                     .asked

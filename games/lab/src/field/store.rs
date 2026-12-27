@@ -90,7 +90,7 @@ impl Field {
         }
     }
 
-    pub(super) fn arrive(&mut self, files: Files) {
+    pub(crate) fn arrive(&mut self, files: Files) {
         self.files = Some(files);
         self.keep_ground();
     }

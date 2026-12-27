@@ -2,6 +2,7 @@
 use crate::{
     craft::{Card, Eye, Helm, Keys, Shown, person::CARD as PERSON},
     field::Tunings,
+    making::{Land, Place},
     maps::{Map, Site},
     options::{Options, TOOLS, TYRES},
     pad::{Pads, rear_brake},
@@ -101,7 +102,7 @@ pub struct Desk {
     pub shared: bool,
     pub reset: Option<(&'static Map, &'static Site)>,
     /// On the way to another place since this time of the player, while its ground is made.
-    pub leaves: Option<(Instant, (&'static Map, &'static Site))>,
+    pub leaves: Option<(Instant, Place, Arc<Land>)>,
     pub rescue: bool,
     pub single_step: bool,
     pub pointer: Option<[f64; 2]>,
@@ -533,13 +534,16 @@ impl Desk {
         self.ticks.map_or(REAL, Rate::Fixed)
     }
     /// Sets out for another place.
-    pub fn leave(&mut self, place: (&'static Map, &'static Site)) {
-        self.leaves = Some((Instant::now(), place));
+    pub fn leave(&mut self, place: Place) -> Arc<Land> {
+        let land = Arc::<Land>::default();
+        self.leaves = Some((Instant::now(), place, land.clone()));
+        land
     }
     /// Where the player is or already goes to, so that two steps in a row lead two places on.
     pub fn bound(&self) -> (&'static Map, &'static Site) {
         self.leaves
-            .map_or((self.map, self.site), |(_, place)| place)
+            .as_ref()
+            .map_or((self.map, self.site), |(_, place, _)| *place)
     }
     /// The experiment before or after this one in the hall.
     pub fn step_aside(&mut self, step: isize) {
