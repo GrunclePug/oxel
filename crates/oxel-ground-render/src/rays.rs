@@ -276,7 +276,7 @@ pub struct Casters {
     expand: Expand,
     scene: Option<BindGroup>,
     builds: Vec<(Caster, u32)>,
-    places: Vec<TlasInstance>,
+    places: Vec<(u64, TlasInstance)>,
     anchor: Location,
     /// Where each shape was a frame ago, by its name and which one of them it is.
     was: HashMap<(u64, u32), Affine3A>,
@@ -417,7 +417,7 @@ impl Casters {
         let [x, y, z] = [0, 1, 2].map(|k| Mat4::from(*at).row(k).to_array());
         let rows = std::array::from_fn(|i| [x, y, z][i / 4][i % 4]);
         self.places
-            .push(TlasInstance::new(&shape.blas, rows, with, mask));
+            .push((shape.name, TlasInstance::new(&shape.blas, rows, with, mask)));
     }
 }
 
@@ -531,6 +531,7 @@ pub(crate) struct Layer<'a> {
     pub weather: f64,
     /// Of the look and of the picture, which give the ground its colours.
     pub tuning: Tuning,
+    pub path: oxel_path::Settings,
 }
 /// The pieces to lay, and where their vertices go.
 pub(crate) fn laid_layout(device: &Device) -> BindGroupLayout {
@@ -555,9 +556,9 @@ pub(crate) struct Rays {
     casters: Casters,
     tlas: Tlas,
     nothing: Tlas,
-    /// How many places it had last.
-    filled: usize,
-    ground: Vec<Laid>,
+    /// Shape names in TLAS order, since instances keep the BLAS handle private.
+    names: Vec<u64>,
+    ground: Vec<Option<Laid>>,
     faces: Buffer,
     /// Where each vertex of the ground shows, from the corner of its piece, and its mean colour.
     places: Option<Buffer>,
@@ -571,6 +572,7 @@ pub(crate) struct Rays {
     last: Last,
     tuning: Tuning,
     ages: Vec<u32>,
+    pub complete: bool,
 }
 
 impl Rays {
@@ -610,7 +612,7 @@ impl Rays {
             },
             tlas: room(&gpu.device, 1024),
             nothing: room(&gpu.device, 1),
-            filled: 0,
+            names: Vec::new(),
             ground: Vec::new(),
             faces: triangles("Triangles of a piece for rays", &faces),
             places: None,
@@ -621,6 +623,7 @@ impl Rays {
             last: Last::default(),
             tuning: Default::default(),
             ages: Vec::new(),
+            complete: false,
         };
         // A shader may not even look at one that was never built.
         let mut cmd = gpu.device.create_command_encoder(&Default::default());
@@ -638,9 +641,27 @@ impl Rays {
     /// Whether everything is where it was a frame ago. Ask before [`Self::build`].
     pub fn rests(&self) -> bool {
         self.casters.moves.len() == 1
-            && self.casters.places.len() == self.filled
+            && self.same_instances()
             && self.casters.builds.is_empty()
             && self.anew.is_empty()
+    }
+    // A stationary camera alone says nothing about a moved or replaced instance.
+    fn same_instances(&self) -> bool {
+        self.casters.places.len() == self.names.len()
+            && self
+                .casters
+                .places
+                .iter()
+                .zip(&self.names)
+                .zip(self.tlas.get())
+                .all(|(((name, now), was), slot)| {
+                    name == was
+                        && slot.as_ref().is_some_and(|old| {
+                            now.transform == old.transform
+                                && now.mask == old.mask
+                                && now.custom_data == old.custom_data
+                        })
+                })
     }
     /// Whether an actor has something for the maps of crowns.
     pub fn crowned(&self) -> bool {
@@ -666,6 +687,9 @@ impl Rays {
     pub fn forget(&mut self) {
         self.last = Last::default();
     }
+    pub fn resizes(&self, mesh: &Mesh) -> bool {
+        self.places.is_none() || self.ground.len() != mesh.vertices.len() / POSTS
+    }
     /// The ground as it is drawn, also where a piece turns into a coarser one: a shape that
     /// goes over to the next at once would throw another shadow from one frame to the next.
     /// Only what shows or throws a shadow on something that does, when the light goes `down`,
@@ -686,7 +710,7 @@ impl Rays {
         }
         let changes = self.last.step(mesh);
         // The first frame with rays can be in orbit, with no pieces yet.
-        if self.places.is_none() || self.ground.len() != count {
+        if self.resizes(mesh) {
             let places = gpu.device.create_buffer(&BufferDescriptor {
                 label: Some("Ground for rays"),
                 size: 16 * ((count + TURNING) * POSTS) as u64,
@@ -694,25 +718,7 @@ impl Rays {
                 mapped_at_creation: false,
             });
             self.ground.clear();
-            self.ground.extend((0..count).map(|slot| {
-                let corners = Corners {
-                    buffer: &places,
-                    stride: 16,
-                    first: (slot * POSTS) as u32,
-                    count: POSTS as u32,
-                };
-                let faces = Some((self.faces.clone(), IndexFormat::Uint16, FACES as u32));
-                Laid {
-                    caster: Caster::new(
-                        &gpu.device,
-                        "Piece of the ground",
-                        corners,
-                        faces,
-                        AccelerationStructureFlags::PREFER_FAST_BUILD,
-                    ),
-                    shown: None,
-                }
-            }));
+            self.ground.resize_with(count, || None);
             let corners = Corners {
                 buffer: &places,
                 stride: 16,
@@ -747,6 +753,7 @@ impl Rays {
                 .for_each(|slot| ages[slot as usize] = ages[slot as usize].wrapping_add(1)),
             Changes::All => ages.iter_mut().for_each(|age| *age = age.wrapping_add(1)),
         }
+        let mut budget = oxel_path::Budget::new(layer.path);
         self.anew.clear();
         let turning = self.turning.as_mut().expect("made beside the ground");
         std::mem::swap(&mut turning.pieces, &mut turning.had);
@@ -769,8 +776,27 @@ impl Rays {
                 turning.pieces.push((piece.corner, shown));
                 continue;
             }
-            let laid = &mut self.ground[piece.slot as usize];
-            if laid.shown != Some(shown) {
+            let slot = &mut self.ground[piece.slot as usize];
+            let changed = slot.as_ref().and_then(|l| l.shown) != Some(shown);
+            if changed && !budget.take() {
+                continue;
+            }
+            let laid = slot.get_or_insert_with(|| Laid {
+                caster: Caster::new(
+                    &gpu.device,
+                    "Piece of the ground",
+                    Corners {
+                        buffer: self.places.as_ref().expect("ground vertices"),
+                        stride: 16,
+                        first: piece.slot * POSTS as u32,
+                        count: POSTS as u32,
+                    },
+                    Some((self.faces.clone(), IndexFormat::Uint16, FACES as u32)),
+                    AccelerationStructureFlags::PREFER_FAST_BUILD,
+                ),
+                shown: None,
+            });
+            if changed {
                 laid.shown = Some(shown);
                 self.anew.push(Placed::to(piece, piece.slot as usize));
                 self.casters
@@ -785,6 +811,7 @@ impl Rays {
                 GROUND,
             );
         }
+        self.complete = budget.complete();
         let Turning {
             caster,
             pieces,
@@ -837,20 +864,29 @@ impl Rays {
     /// Build what is new and put all in its place. Tells whether the shaders need another group.
     pub fn build(&mut self, gpu: &Gpu, cmd: &mut CommandEncoder) -> bool {
         self.casters.expand.run(cmd);
+        if !self.names.is_empty() && self.casters.builds.is_empty() && self.same_instances() {
+            self.casters.places.clear();
+            return false;
+        }
         let Casters { builds, places, .. } = &mut self.casters;
         let count = places.len();
         let grown = count > self.tlas.get().len();
         if grown {
             self.tlas = room(&gpu.device, count.next_power_of_two() as u32);
-            self.filled = 0;
+            self.names.clear();
         }
         let slots = self
             .tlas
-            .get_mut_slice(0..count.max(self.filled))
+            .get_mut_slice(0..count.max(self.names.len()))
             .expect("room for all places");
+        self.names.clear();
         let mut places = places.drain(..);
-        slots.iter_mut().for_each(|slot| *slot = places.next());
-        self.filled = count;
+        for slot in slots {
+            *slot = places.next().map(|(name, instance)| {
+                self.names.push(name);
+                instance
+            });
+        }
         let entries: Vec<_> = builds
             .iter()
             .map(|(c, first)| BlasBuildEntry {

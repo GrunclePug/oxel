@@ -79,7 +79,7 @@ impl Default for Settings {
 impl Settings {
     /// Whether this frame needs the G-buffer and motion targets.
     pub fn wants_targets(&self) -> bool {
-        self.targets || self.view >= 3
+        self.targets || self.view >= 3 || (self.rays && self.view == 0 && self.picture.bounce != 0)
     }
 }
 #[repr(C)]
@@ -207,6 +207,21 @@ fn cascade_radii(range: f32) -> [f32; CASCADES] {
 }
 
 impl Frame {
+    pub(super) fn bounce(&self, samples: u32) -> oxel_path::View {
+        oxel_path::View {
+            clip: self.view_proj.to_cols_array_2d(),
+            inverse: self.inv.to_cols_array_2d(),
+            eye: self.eye.truncate().to_array(),
+            reach: crate::rays::REACH,
+            sun: self.sun.truncate().to_array(),
+            direct: (self.insolation.truncate() * self.ambient.w).to_array(),
+            diffuse: self.ambient.truncate().to_array(),
+            samples,
+            seed: 0,
+            bias: 0.006,
+        }
+    }
+
     pub fn new(
         lens: &Lens,
         light: Conditions,

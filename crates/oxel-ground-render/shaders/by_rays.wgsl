@@ -60,7 +60,7 @@ const SUN_EACH = 4. / f32(SUN_FIRST);
 /// The same for the triangle that is drawn here, over all of the pixel. Four pixels see
 /// together with the first few rays whether all is in light or all in shade.
 fn sun_across(m: Material, p: vec3f) -> f32 {
-    if frame.lens.w == 0. { return sun_on(m, p); }
+    if frame.lens.w <= 0. { return sun_on(m, p); }
     // Derivatives need all four pixels, so they come before any choice.
     let far = distance(p, frame.eye.xyz);
     var wide = array<vec3f, 2>(dpdxFine(p), dpdyFine(p));

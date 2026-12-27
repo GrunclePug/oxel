@@ -112,6 +112,26 @@ impl Meter {
             end_of_pass_write_index: end,
         })
     }
+    /// Builds are encoder commands outside render and compute passes.
+    pub(crate) fn start_builds(&mut self, gpu: &Gpu, cmd: &mut CommandEncoder) -> Option<u32> {
+        if !gpu
+            .device
+            .features()
+            .contains(Features::TIMESTAMP_QUERY_INSIDE_ENCODERS)
+        {
+            return None;
+        }
+        let (set, [begin, end]) = self.slots("Ray scene")?;
+        cmd.write_timestamp(set, begin?);
+        end
+    }
+
+    pub(crate) fn end_builds(&self, cmd: &mut CommandEncoder, end: Option<u32>) {
+        if let (Some(q), Some(end)) = (&self.queries, end) {
+            cmd.write_timestamp(&q.set, end);
+        }
+    }
+
     pub(crate) fn end_frame(&self, cmd: &mut CommandEncoder) {
         if let Some(q) = &self.queries
             && !self.labels.is_empty()

@@ -2,6 +2,11 @@
 // sky light, corner shade, wetness, raindrop crowns, clearcoat, translucency
 // and haze.
 
+// Only the first material evaluation in a G-buffer fragment can offer
+// diffuse light to the path pass. Styles without a diffuse term offer none.
+var<private> path_share: f32;
+var<private> path_weight: vec3f;
+
 fn globe_light(m: Material, p: vec3f) -> vec3f {
     let share = frame.globe.w;
     let up = m.outer;
@@ -81,6 +86,7 @@ fn light_with(raw: Material, p: vec3f, vis: f32) -> vec3f {
     let env = from_sky(p, n, outer, m.owner) * m.open;
     let at = select(p, frame.eye.xyz - n, m.kind == SURFACE_CROWN);
     var light = style_light(m, at, n, vis * m.sun, env);
+    path_share = 0.;
     keep_sky(m, at, n, env);
     if m.kind == SURFACE_SKIN {
         // Red light travels millimetres under skin. It comes out beyond the
@@ -105,6 +111,7 @@ fn light_with(raw: Material, p: vec3f, vis: f32) -> vec3f {
         // Paint is never as even as glass.
         let mirrored = sky_smeared(p, reflect(-view, outer), 0.02);
         light = mix(light, mirrored, clearcoat * m.coat);
+        path_weight *= 1. - clearcoat * m.coat;
         keep_mirror(mirrored, clearcoat * m.coat);
         light += m.coat * film_sun(outer, p, vis * m.sun, PAINT_WAVES);
     }
@@ -163,7 +170,23 @@ fn motion_sky_px(clip_xy: vec2f, ray: vec3f) -> vec2f {
 /// Lit colour, motion, world normal and base colour + roughness for an opaque surface.
 fn gbuffer_out(m: Material, p: vec3f, prev_p: vec3f, clip_xy: vec2f, known: bool, alpha: f32) -> GbufferOut {
     let resolved = surface_material(m);
-    let colour = vec4f(shade_material(m, p), alpha);
+    // Keep direct light, including cutout shadows and transmission through
+    // foliage. Reserve only the near diffuse sky contribution for rays.
+    var share = 1.;
+    var coverage = alpha;
+    if frame.lens.w < 0. && m.kind != SURFACE_CROWN && m.kind != SURFACE_TREE
+        && m.kind != SURFACE_GLOBE && m.kind != SURFACE_SKIN && water_down(p) <= 0. {
+        path_share = 1. - smoothstep(0.65,1.,distance(p,frame.eye.xyz)/(-frame.lens.w));
+    }
+    let fraction = path_share;
+    let light = shade_material(m, p);
+    if frame.lens.w < 0. {
+        // One scalar channel for the material and air transmission.
+        share = dot(path_weight * transmission(p-frame.eye.xyz),vec3f(0.2126,0.7152,0.0722));
+        // No second screen-space occlusion. Keep the brush above one.
+        if share > 0. && alpha == 1. { coverage = 1. - fraction; }
+    }
+    let colour = vec4f(light, coverage);
     let motion = motion_px(clip_xy, prev_p, known);
-    return GbufferOut(colour, motion, vec4f(resolved.n, 1.), vec4f(resolved.albedo, resolved.roughness));
+    return GbufferOut(colour, motion, vec4f(resolved.n, share), vec4f(resolved.albedo, resolved.roughness));
 }

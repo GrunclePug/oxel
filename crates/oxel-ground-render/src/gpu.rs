@@ -144,7 +144,9 @@ impl Gpu {
             ..Default::default()
         };
         let open = |rays: bool| {
-            let mut wanted = Features::TIMESTAMP_QUERY | Features::SHADER_EARLY_DEPTH_TEST;
+            let mut wanted = Features::TIMESTAMP_QUERY
+                | Features::TIMESTAMP_QUERY_INSIDE_ENCODERS
+                | Features::SHADER_EARLY_DEPTH_TEST;
             wanted |= Features::INDIRECT_FIRST_INSTANCE;
             wanted.set(Features::EXPERIMENTAL_RAY_QUERY, rays);
             pollster::block_on(adapter.request_device(&DeviceDescriptor {

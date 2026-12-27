@@ -17,6 +17,7 @@ image.workspace = true
 pollster.workspace = true
 rayon.workspace = true
 oxel-experimental.workspace = true
+oxel-path.workspace = true
 oxel-ground.workspace = true
 oxel-hydro.workspace = true
 wgpu = { workspace = true, features = ["metal", "dx12", "noop"] }

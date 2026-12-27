@@ -719,6 +719,7 @@ pub struct Renderer {
     ground: ground::Ground,
     history: Option<ground::History>,
     rays: Option<rays::Rays>,
+    bounce: Option<oxel_path::Bounce>,
     /// Since its shaders follow rays.
     shelter: Option<shelter::Shelter>,
     /// Where the first occluder was in the last frame.
@@ -957,6 +958,7 @@ impl Renderer {
             ground: ground::Ground::new(gpu, &layouts.ground),
             history: None,
             rays: None,
+            bounce: None,
             shelter: None,
             carrier: None,
             layouts,
@@ -1031,6 +1033,7 @@ impl Renderer {
         self.layouts = layouts;
         self.pipelines = pipelines;
         self.screen.shelter = None;
+        self.bounce = None;
         if let Some(clouds) = &mut self.screen.billows {
             clouds.history.invalidate();
         }
@@ -1231,14 +1234,31 @@ impl Renderer {
         if lens.size != self.screen.size {
             self.pyramid = None;
             self.screen = Screen::new(&gpu.device, &self.layouts, lens.size);
+            self.bounce = None;
             self.prev_camera = None;
         }
+        let mut s = s;
+        s.settings.rays &= gpu.rays;
+        let path = oxel_path::Settings {
+            samples: if s.settings.rays && s.settings.view == 0 {
+                s.settings.picture.bounce.min(256)
+            } else {
+                0
+            },
+            ..Default::default()
+        };
         let wants_targets = s.settings.wants_targets();
+        if path.samples == 0 {
+            self.bounce = None;
+        }
+        if !wants_targets {
+            self.screen.gbuffer = None;
+        }
         assert_eq!(
             lens.anchor, s.mesh.anchor,
             "camera and mesh must share a coordinate frame"
         );
-        let traced = s.settings.rays && gpu.rays;
+        let traced = s.settings.rays;
         if traced != self.follows_rays() {
             // Before actors prepare, since new shaders take away what those have so far.
             self.restyle(gpu, self.style.clone(), traced, actors)
@@ -1386,7 +1406,13 @@ impl Renderer {
         } else {
             (Dip::dry(), false, [0; 2])
         };
-        frame.lens.w = if traced { rays::REACH } else { 0. };
+        // The reference shades the whole near field. Use maps during rasterization
+        // so a deferred patch cannot leak light through a partial ray scene.
+        frame.lens.w = if traced && path.samples == 0 {
+            rays::REACH
+        } else {
+            0.
+        };
         // Targets have one sample for each pixel, and are for whoever has a way of their own.
         let sheltered = traced && !wants_targets;
         let time = s.settings.time.rem_euclid(3600.) as f32;
@@ -1473,6 +1499,7 @@ impl Renderer {
                 planet: _,
                 water: _,
                 road,
+                bounce: _,
             } = s.settings.picture;
             let layer = rays::Layer {
                 pipeline,
@@ -1482,7 +1509,13 @@ impl Renderer {
                 mesh: s.mesh,
                 weather: self.weathered.ahead(),
                 tuning: (self.style.tuning, ground, road),
+                path,
             };
+            self.meter.lap("cloud mix");
+            let end = self.meter.start_builds(gpu, cmd);
+            if rays.resizes(s.mesh) {
+                self.bounce = None;
+            }
             rays.lay(
                 gpu,
                 cmd,
@@ -1497,10 +1530,17 @@ impl Renderer {
                 .cast(gpu, cmd, &self.pipelines.bodies, &air, casters);
             let rests = same && rays.rests();
             if rays.build(gpu, cmd) {
+                self.bounce = None;
                 self.lit = self
                     .tables
                     .group(&gpu.device, &self.layouts.scene, Some(rays.tlas()));
             }
+            // Negative reach reserves the diffuse sky term for the bounce.
+            if path.samples != 0 && rays.complete {
+                frame.lens.w = -rays::REACH;
+            }
+            self.meter.end_builds(cmd, end);
+            self.meter.lap("Ray scene");
             if sheltered {
                 let shelter = self
                     .shelter
@@ -2000,6 +2040,34 @@ impl Renderer {
                 }
             }
         }
+        if path.samples != 0
+            && let Some(rays) = self.rays.as_ref().filter(|r| r.complete)
+            && let Some(gbuf) = &screen.gbuffer
+        {
+            let bounce = self.bounce.get_or_insert_with(|| {
+                oxel_path::Bounce::new(
+                    &gpu.device,
+                    oxel_path::Scene {
+                        instances: rays.tlas(),
+                        materials: rays.laid(),
+                        depth: &screen.opaque.z,
+                        normals: &gbuf.normal_view,
+                        albedo: &gbuf.albedo_view,
+                    },
+                    include_str!("../shaders/bounce.wgsl"),
+                    oxel_path::Lighting::Indirect,
+                )
+            });
+            let mut p = pass(
+                cmd,
+                &mut self.meter,
+                "Diffuse bounce",
+                Some(&screen.opaque.view),
+                None,
+                false,
+            );
+            bounce.draw(&gpu.queue, &mut p, &frame.bounce(path.samples));
+        }
         let picked = actors.picked_totals();
         let skipped = self.pyramid.as_ref().map(|p| &p.totals);
         if picked.is_some() || skipped.is_some() {
@@ -2384,12 +2452,13 @@ mod switches {
         }
         // Turn rays on before the first terrain arrives, as in orbit.
         let empty = Mesh::default();
-        for (enabled, mesh, reuse) in [
-            (false, &empty, false),
-            (true, &empty, false),
-            (true, &mesh, true),
-            (false, &mesh, false),
-            (true, &mesh, false),
+        for (enabled, mesh, reuse, samples) in [
+            (false, &empty, false, 0),
+            (true, &empty, false, 0),
+            (true, &mesh, true, 0),
+            (false, &mesh, false, 0),
+            (true, &mesh, false, 1),
+            (false, &mesh, false, 1),
         ] {
             renderer.follow_clouds(&gpu, Some(&sky), true, enabled);
             assert!(renderer.moving.as_ref().unwrap().light.is_some());
@@ -2408,6 +2477,10 @@ mod switches {
                 lens: &lens,
                 settings: Settings {
                     rays: enabled,
+                    picture: Picture {
+                        bounce: samples,
+                        ..Default::default()
+                    },
                     ..Default::default()
                 },
             };
@@ -2423,7 +2496,10 @@ mod switches {
             let rays = enabled && gpu.rays;
             assert_eq!(renderer.rays.is_some(), rays);
             assert_eq!(renderer.shelter.is_some(), rays);
-            assert_eq!(renderer.screen.shelter.is_some(), rays);
+            let path = rays && samples > 0;
+            assert_eq!(renderer.bounce.is_some(), path);
+            assert_eq!(renderer.screen.gbuffer.is_some(), path);
+            assert_eq!(renderer.screen.shelter.is_some(), rays && !path);
             assert_eq!(renderer.pipelines.laid.is_some(), rays);
             assert_eq!(
                 renderer.shadows.crowns.len(),
@@ -2437,7 +2513,8 @@ mod switches {
                 let times = renderer.meter.read(&gpu).unwrap();
                 let ran = |pass| times.iter().any(|&(label, _)| label == pass);
                 assert_eq!(ran("Clouds"), enabled);
-                assert_eq!(ran("Cloud depth (MSAA)"), enabled);
+                assert_eq!(ran("Cloud depth (MSAA)"), enabled && !path);
+                assert_eq!(ran("Diffuse bounce"), path);
                 assert_eq!(ran("Clouds reproject"), reuse);
                 assert_eq!(ran("Ground for rays"), rays && !mesh.pieces.is_empty());
                 assert_eq!(ran("Pressing plants"), enabled);

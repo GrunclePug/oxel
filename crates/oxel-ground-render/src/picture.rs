@@ -30,6 +30,8 @@ params! {
         pub water: Water = Water::default(), "water";
         /// Asphalt and the paint on it.
         pub road: Road = Road::default(), "road";
+        /// Diffuse reference with ray traced light. Zero keeps normal shading.
+        pub bounce: u32 = 0, "bounce samples" [0.0..=256.];
     }
 }
 params! {

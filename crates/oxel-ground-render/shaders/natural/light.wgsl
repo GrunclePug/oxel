@@ -46,6 +46,10 @@ fn style_light(m:Material, p:vec3f, n:vec3f, visibility:f32, env:vec3f) -> vec3f
     if r<0.5 { seen=mix(sky_smeared(p,reflection,r*r),seen,smoothstep(0.3,0.5,r)); }
     let spec_light=mix(seen,env*0.318309886,r);
     let indirect=env*albedo*(1.-metal)*(1.-reflectance)*0.318309886;
+    if path_share > 0. {
+        path_weight = path_share*m.open*(1.-metal)*(1.-reflectance);
+        return direct + indirect*(1.-path_share) + spec_light*reflectance;
+    }
     return direct + indirect + spec_light*reflectance;
 }
 

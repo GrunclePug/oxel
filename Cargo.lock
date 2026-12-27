@@ -2809,6 +2809,7 @@ dependencies = [
  "oxel-experimental",
  "oxel-ground",
  "oxel-hydro",
+ "oxel-path",
  "pollster",
  "rayon",
  "wgpu",
