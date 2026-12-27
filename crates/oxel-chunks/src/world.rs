@@ -91,6 +91,36 @@ impl Prepared {
 }
 
 impl WorldStore {
+    /// A live world with the same commits and balance checks as a file.
+    /// Its acknowledgements carry no persistence guarantee.
+    pub fn memory(world: u64, seed: u64, generator: u32, schema: &[Quantity]) -> io::Result<Self> {
+        Self::open_with_backend(
+            redb::backends::InMemoryBackend::new(),
+            world,
+            seed,
+            generator,
+            schema,
+        )
+    }
+
+    /// Supply exclusive storage, for example to delay or fail syncs in a rig.
+    /// Only an empty backend receives a new world. Existing roots must match.
+    pub fn open_with_backend(
+        backend: impl redb::StorageBackend,
+        world: u64,
+        seed: u64,
+        generator: u32,
+        schema: &[Quantity],
+    ) -> io::Result<Self> {
+        Self::connect(world, seed, generator, schema, false, || {
+            let empty = backend.len()? == 0;
+            let db = Database::builder()
+                .create_with_backend(backend)
+                .map_err(io::Error::other)?;
+            Ok((db, empty))
+        })
+    }
+
     /// A fast open trusts a locally maintained file. Run open_checked on a
     /// copy after external damage, before trying to read or repair it.
     pub fn open(
@@ -119,6 +149,30 @@ impl WorldStore {
         schema: &[Quantity],
         check: bool,
     ) -> io::Result<Self> {
+        Self::connect(world, seed, generator, schema, check, || {
+            if check || path.try_exists()? {
+                let db = Database::builder()
+                    .set_check_integrity_on_open(check)
+                    .open(path)
+                    .map_err(io::Error::other)?;
+                Ok((db, false))
+            } else {
+                let file = File::create_new(path)?;
+                let db = Database::builder()
+                    .create_with_backend(redb::backends::FileBackend::new(file))
+                    .map_err(io::Error::other)?;
+                Ok((db, true))
+            }
+        })
+    }
+    fn connect(
+        world: u64,
+        seed: u64,
+        generator: u32,
+        schema: &[Quantity],
+        check: bool,
+        open: impl FnOnce() -> io::Result<(Database, bool)>,
+    ) -> io::Result<Self> {
         let mut schema = schema.to_vec();
         schema.sort_by_key(|q| q.id);
         let identity = Object::Root {
@@ -129,19 +183,10 @@ impl WorldStore {
             trees: BTreeMap::new(),
         };
         let encoded = identity.encode()?;
-        let db = if check || path.try_exists()? {
-            Database::builder()
-                .set_check_integrity_on_open(check)
-                .open(path)
-                .map_err(io::Error::other)?
-        } else {
-            let file = File::create_new(path)?;
-            let db = Database::builder()
-                .create_with_backend(redb::backends::FileBackend::new(file))
-                .map_err(io::Error::other)?;
+        let (db, empty) = open()?;
+        if empty {
             Self::initialise(&db, &encoded)?;
-            db
-        };
+        }
         let store = Self { db, identity };
         let tx = store.db.begin_read().map_err(io::Error::other)?;
         let roots = tx.open_table(ROOTS).map_err(io::Error::other)?;
@@ -662,20 +707,11 @@ mod tests {
                 file: FileBackend::new(File::create_new(&path).unwrap()),
                 full: full.clone(),
             };
-            let db = Database::builder().create_with_backend(backend).unwrap();
             let schema = [Quantity {
                 id: 1,
                 merge: Merge::Replace,
             }];
-            let identity = Object::Root {
-                world: 11,
-                seed: 0,
-                generator: 12,
-                schema: schema.to_vec(),
-                trees: BTreeMap::new(),
-            };
-            WorldStore::initialise(&db, &identity.encode().unwrap()).unwrap();
-            let store = WorldStore { db, identity };
+            let store = WorldStore::open_with_backend(backend, 11, 0, 12, &schema).unwrap();
             let address = Address::flat(2, [0; 3]);
             let band = Band {
                 quantity: 1,

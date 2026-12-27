@@ -28,6 +28,8 @@ OXCB v1 is little endian. Its 84-byte header holds magic, major, minor, face (25
 
 ### Saving during play
 
+With the `disk` feature, `WorldStore::memory(world, seed, generator, schema)` runs the live tree entirely in RAM. It checks the same balances and produces the same roots as a file. Its commits last only for this session. Use a separate file-backed `Writer` for durable acknowledgements. Tests can pass a redb backend with delayed or failing syncs to `WorldStore::open_with_backend(backend, world, seed, generator, schema)`.
+
 Play never pauses for disk. The host keeps one merged dirty state per band touched since the last durable commit. Submit a pooled snapshot to `Writer` at most once a second initially. On a durable acknowledgement, clear only the changes that snapshot covered. Keep newer edits to the same band.
 
 When save lag exceeds five seconds, notify the host so it can warn players and keep play running. Under memory pressure, thin retained history first. Only purchases and account transfers that require durability wait for confirmation.

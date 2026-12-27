@@ -28,6 +28,41 @@ fn edit(address: Address, data: &[u8]) -> Edit<'_> {
 }
 
 #[test]
+fn live_and_durable_worlds_share_balanced_snapshots() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("world");
+    let live = WorldStore::memory(3, 42, 1, &[Q[1], Q[0]])?;
+    let disk = open(&path);
+    let initial = disk.head()?;
+    assert_eq!(live.head()?, initial);
+    let a = Address::flat(0, [-1, 0, 0]);
+    let b = Address::flat(0, [0; 3]);
+    let debit = (-5i64).to_le_bytes();
+    let credit = 5i64.to_le_bytes();
+    let transfer = [edit(a, &debit), edit(b, &credit)];
+    assert!(live.commit(initial, &transfer[..1], &[]).is_err());
+    let next = live.commit(initial, &transfer, &[])?;
+    assert_eq!(disk.head()?, initial);
+    assert_eq!(live.read(initial.root, a, B)?, None);
+    assert_eq!(
+        live.read(next.root, a, B)?.as_deref(),
+        Some(debit.as_slice())
+    );
+    assert_eq!(disk.commit(initial, &transfer, &[])?, next);
+    drop(disk);
+    let reopen = |seed| {
+        let file = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open(&path)?;
+        WorldStore::open_with_backend(redb::backends::FileBackend::new(file), 3, seed, 1, &Q)
+    };
+    assert!(reopen(99).is_err());
+    assert_eq!(reopen(42)?.head()?, next);
+    Ok(())
+}
+
+#[test]
 fn an_unbalanced_border_is_invisible_even_after_restart() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("data");
