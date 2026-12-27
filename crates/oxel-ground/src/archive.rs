@@ -1692,7 +1692,9 @@ mod tests {
                         .zip(books(&mut stored))
                         .zip(books(&mut held))
                     {
-                        let bits = CELLS as f64 * f64::EPSILON / 2. * *held;
+                        // The least step between two numbers is all that a trace near zero has.
+                        let step = (f64::EPSILON / 2. * *held).max(f64::from_bits(1));
+                        let bits = CELLS as f64 * step;
                         assert!(
                             (*b - *a).abs() <= bits,
                             "{air} °C {k:?}: {a:e} became {b:e} of {held:e} m3"

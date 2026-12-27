@@ -23,7 +23,7 @@ drive audio capture ground ground-render input machine-sound window
 engine-bake
 experimental
 ground burn chunks coat hydro sea sky soil systems
-ground-render camera coat experimental ground hydro path
+ground-render camera coat experimental ground hydro path upscale
 hydro soil systems
 input
 inventory asset core
@@ -54,6 +54,7 @@ space burn ground sky systems
 systems
 tool asset core render
 ui asset core input
+upscale
 validation boat bodies bolts burn cloth divide drift ground hydro matter planet plants sea sky soil space systems validation-scenes vehicle walker whitewater
 validation-scenes boat bodies bolts cloth ground hydro matter plants sea soil vehicle
 vehicle burn systems
