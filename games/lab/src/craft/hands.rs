@@ -653,7 +653,7 @@ fn hold(
 }
 /// The place on the surface of something, or in it, that is closest to a point. Both count
 /// from its centre of mass in its axes.
-fn nearest(form: &Pieces, to: DVec3) -> DVec3 {
+pub(super) fn nearest(form: &Pieces, to: DVec3) -> DVec3 {
     let spots = form.iter().map(|piece| {
         let (at, turn) = (DVec3::from_array(piece.at), DQuat::from_array(piece.turn));
         let p = turn.inverse() * (to - at);
@@ -715,7 +715,7 @@ fn lay(turn: DQuat, half: DVec3) -> (DQuat, DVec3) {
     (lies, size)
 }
 /// Whether it rolls on the ground as it lies.
-fn rolls(form: &Pieces, turn: DQuat) -> bool {
+pub(super) fn rolls(form: &Pieces, turn: DQuat) -> bool {
     let sizes = form.iter().max_by(|a, b| {
         let [a, b] = [a, b].map(|p| p.shape.reach());
         a.total_cmp(&b)

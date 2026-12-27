@@ -4,6 +4,7 @@
 use super::{
     Camera, Card, Craft, Helm, Shape as DrawShape, Shown, ToolOrder, ToolOut, TreeTool,
     bumps::{Floor, Mover, Moves},
+    feet::Feet,
     hands::Hands,
 };
 use egui::Key;
@@ -51,6 +52,7 @@ pub const CARD: Card = Card {
         Box::new(Walk {
             who: Person::new(Location::ZERO, 0.),
             hands: Hands::default(),
+            feet: Feet::default(),
             wield: Wield::default(),
             tool_tuning: Tuned::default(),
             attending: None,
@@ -133,6 +135,7 @@ type Rigging = (Slot, [f64; 3], &'static [[f64; 3]]);
 struct Walk {
     who: Person,
     hands: Hands,
+    feet: Feet,
     wield: Wield,
     tool_tuning: Tuned<ToolTuning>,
     /// Active bench pose while the player works at a bolt bench.
@@ -153,11 +156,13 @@ struct Walk {
 impl Craft for Walk {
     fn launch(&mut self, _: &mut Domain, bodies: &Bodies) {
         self.hands.launch(bodies);
+        self.feet.launch(bodies);
     }
     fn place(&mut self, world: &mut Domain, mut at: Location, heading: f64) {
         at.local[1] = world.sample(at).height;
         self.who.relocate(at, heading);
         self.hands.relocate();
+        self.feet.jump();
         self.wield.clear();
         self.attending = None;
         self.tool_pose = None;
@@ -213,6 +218,7 @@ impl Craft for Walk {
             return;
         }
         self.hands.act(world, &mut self.who, dt);
+        self.feet.act(world, &mut self.who, self.hands.holds(), dt);
     }
     fn attend(&mut self, worker: Option<Worker>) {
         self.attending = worker;
@@ -422,6 +428,7 @@ impl Params for Walk {
     fn params(&mut self, to: &mut Tour<'_>) {
         self.who.params(to);
         to.group("arms", |to| self.hands.params(to));
+        to.group("kick", |to| self.feet.params(to));
         to.group("tools", |to| self.tool_tuning.params(to));
     }
 }
