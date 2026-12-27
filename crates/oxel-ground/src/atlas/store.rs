@@ -1013,6 +1013,45 @@ fn a_leaf_made_before_the_read_gets_its_saved_rut() -> io::Result<()> {
 }
 
 #[test]
+fn a_coasting_current_survives_a_cancelled_visit_during_a_read() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let site = Site::new(Arc::new(|_: [f64; 2]| crate::Column {
+        height: -1.,
+        water_level: Some(0.),
+        ..Default::default()
+    }));
+    let key = [40, 0];
+    let at = Location::at_cell(key[0] * SIDE as i128, 0);
+    let mut map = Atlas::new(site.clone());
+    map.store = Some(Store::open(site, &dir.path().join("lake"), 7, 42, 1)?);
+    map.exact_retirement = true;
+    let k = map.ensure(key, 0);
+    let t = &mut map.patches[k];
+    for c in &mut t.data {
+        c.env.water.vx = 0.04;
+    }
+    t.pace.trail.free = true;
+    t.calm = Patch::AWAKE;
+    t.touch_water(1, CellMask::ALL);
+    map.activate_around(Location::ZERO);
+    assert!(map.drifts.get(&key).is_some());
+    map.flush()?;
+    let writer = map.store.as_ref().unwrap().writer.clone();
+    writer.state.lock().unwrap().recent.clear();
+    let gate = writer.disk.lock().unwrap();
+    map.set_centres(&[at]);
+    map.activate_around(Location::ZERO);
+    assert!(map.store.as_ref().unwrap().reads.active.contains_key(&key));
+    map.set_centres(&[]);
+    map.activate_around(Location::ZERO);
+    drop(gate);
+    map.flush()?;
+    let k = map.ensure(key, 0);
+    assert!((map.patches[k].data[0].env.water.vx - 0.04).abs() < 1e-12);
+    Ok(())
+}
+
+#[test]
 fn clean_reads_leave_the_window_even_if_the_disk_stops() -> io::Result<()> {
     let dir = tempfile::tempdir()?;
     let site = Site::new(Arc::new(|_: [f64; 2]| crate::Column::default()));

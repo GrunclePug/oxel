@@ -1221,7 +1221,7 @@ impl Atlas {
                 }
                 t.adapt(lev);
                 if let Some(drift) = self.drifts.remove(&id) {
-                    drift.resume(t, self.now);
+                    drift.resume(t, self.now, self.serial);
                 }
                 t.active = true;
                 t.comes(self.serial);
@@ -1241,7 +1241,7 @@ impl Atlas {
             true,
         );
         if let Some(drift) = self.drifts.remove(&id) {
-            drift.resume(&mut t, self.now);
+            drift.resume(&mut t, self.now, self.serial);
         }
         self.mark_wake(&mut t);
         t.comes(self.serial);
@@ -1860,7 +1860,7 @@ impl Atlas {
                 && !self.drifts.is_empty()
                 && let Some(drift) = self.drifts.remove(&t.key)
             {
-                drift.resume(t, self.now);
+                drift.resume(t, self.now, self.serial);
             }
             if t.forcing_site || driven {
                 t.front = TILE;

@@ -167,14 +167,15 @@ impl Drift {
         (w.vx, w.vz) = (u * scale, v * scale);
     }
 
-    pub(super) fn resume(self, t: &mut Patch, now: f64) {
+    pub(super) fn resume(self, t: &mut Patch, now: f64, serial: u64) {
         for c in &mut t.data {
             self.apply(c, now);
         }
         t.pace.trail.free = true;
-        t.altered = true;
         t.coast();
-        t.pace.stir(CellMask::ALL);
+        // The disk holds the resting columns. Until their detail arrives,
+        // this preview owns the only copy of the resumed momentum.
+        t.touch_water(serial, CellMask::ALL);
     }
 }
 
