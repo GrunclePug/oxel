@@ -92,7 +92,7 @@
   14 crates/oxel-ground-render/src/daylight.rs
   29 crates/oxel-ground-render/src/deck.rs
   14 crates/oxel-ground-render/src/deck/cells.rs
-  16 crates/oxel-ground-render/src/deck/quilt.rs
+  23 crates/oxel-ground-render/src/deck/quilt.rs
   16 crates/oxel-ground-render/src/deck/reproject.rs
    1 crates/oxel-ground-render/src/deck/store.rs
    3 crates/oxel-ground-render/src/deck/turns.rs
@@ -268,7 +268,7 @@
   39 crates/oxel-sky/src/billows.rs
    5 crates/oxel-sky/src/billows/bricks.rs
    2 crates/oxel-sky/src/billows/carry.rs
-  10 crates/oxel-sky/src/billows/fields.rs
+  11 crates/oxel-sky/src/billows/fields.rs
   12 crates/oxel-sky/src/billows/flock.rs
   29 crates/oxel-sky/src/billows/order.rs
    2 crates/oxel-sky/src/billows/shape.rs
@@ -285,7 +285,7 @@
   18 crates/oxel-sky/src/outlook.rs
    9 crates/oxel-sky/src/passing.rs
    4 crates/oxel-sky/src/past.rs
-  21 crates/oxel-sky/src/pattern.rs
+  38 crates/oxel-sky/src/pattern.rs
   58 crates/oxel-sky/src/place.rs
  123 crates/oxel-sky/src/planet.rs
    7 crates/oxel-sky/src/plot.rs
@@ -373,7 +373,7 @@
    1 crates/oxel-walker/src/deck.rs
   11 crates/oxel-walker/src/draw/asset.rs
   23 crates/oxel-walker/src/draw/coat.rs
-  11 crates/oxel-walker/src/draw/mod.rs
+  10 crates/oxel-walker/src/draw/mod.rs
   26 crates/oxel-walker/src/draw/skin.rs
   34 crates/oxel-walker/src/effort.rs
  103 crates/oxel-walker/src/fall.rs
@@ -436,7 +436,7 @@
  323 games/lab/src/hud/icons.rs
  153 games/lab/src/hud/mod.rs
   16 games/lab/src/hud/opening.rs
- 147 games/lab/src/hud/panels.rs
+ 143 games/lab/src/hud/panels.rs
  114 games/lab/src/hud/parameters.rs
   74 games/lab/src/maps/bay.rs
   41 games/lab/src/maps/firs.rs
