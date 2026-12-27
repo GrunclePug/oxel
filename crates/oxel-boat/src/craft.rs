@@ -1,7 +1,9 @@
 //! The boat in a world. It floats on the water of a [`oxel_ground::Domain`],
 //! pushes it, and digs itself into its bed.
+mod cruise;
 #[path = "state.rs"]
 pub mod state;
+
 use crate::{
     body::{Body, Six, Water, wrench},
     contact::Contact,
@@ -215,6 +217,11 @@ pub struct Boat {
     pub controls: Controls,
     pub vessel: Vessel,
     tuning: Tuned<Tuning>,
+    detail: Tuned<cruise::Detail>,
+    distance: f64,
+    cruising: Option<cruise::Course>,
+    /// Gauge reading and time left while the new local wave field forms.
+    soundings: Option<(f64, f64)>,
     /// What of it is built into the vessel.
     seen: u64,
     /// Its coordinates count from here.
@@ -281,6 +288,10 @@ impl Boat {
             controls: Controls::default(),
             vessel,
             tuning: Tuned::default(),
+            detail: Tuned::default(),
+            distance: 0.,
+            cruising: None,
+            soundings: None,
             seen: 0,
             origin: at,
             shafts: vec![],
@@ -317,6 +328,9 @@ impl Boat {
     /// Puts it somewhere else, afloat, at rest and dry.
     pub fn place(&mut self, at: Location, heading: f64) {
         let v = &mut self.vessel;
+        self.distance = 0.;
+        self.cruising = None;
+        self.soundings = None;
         let gravity = v.body.gravity;
         *v = designs::first(false);
         v.body.gravity = gravity;
@@ -433,7 +447,7 @@ impl Boat {
             stalled: v.drives.iter().any(|d| !d.motor.fires),
             trim: v.trim(),
             heel: v.heel(),
-            draught: v.wet.draught,
+            draught: self.soundings.map_or(v.wet.draught, |s| s.0),
             clearance: self.clearance,
             tilt: mean(&|d| (d.tilt + d.kick[0]).to_degrees()),
             air: mean(&|d| d.wake.air),
@@ -1008,14 +1022,37 @@ impl Boat {
     }
 }
 
+fn clearance(v: &Vessel, bed: impl Fn(DVec3) -> f64) -> f64 {
+    let above = |p: DVec3| {
+        let p = v.body.at + v.body.turn * (p - v.centre);
+        p.y - bed(p)
+    };
+    // The keel at the stern and the middle, and the skegs of the engines.
+    let legs = v.drives.iter().map(|d| {
+        let foot = d.hub - DVec3::Y * (limbs::SKEG * d.prop.diameter);
+        d.pivot + d.lean(v.wheel) * (foot - d.pivot)
+    });
+    [DVec3::ZERO, DVec3::Z * v.centre.z]
+        .into_iter()
+        .chain(legs)
+        .map(above)
+        .fold(f64::MAX, f64::min)
+}
+
 impl Params for Boat {
     fn params(&mut self, to: &mut Walk<'_>) {
         self.tuning.params(to);
+        to.group("distance", |to| self.detail.params(to));
     }
 }
 impl Guest for Boat {
     fn at(&self) -> Location {
         self.pose().at
+    }
+    fn supports(&self, hold: &mut dyn FnMut(Location)) {
+        if !self.is_distant() || !self.outside() {
+            hold(self.at());
+        }
     }
     fn meet(&mut self, ground: &mut dyn Ground, origin: Location, dt: f64) {
         let gravity = ground.gravity();
@@ -1048,6 +1085,10 @@ impl Guest for Boat {
             );
         }
         self.span = 0.;
+        let free = self.free();
+        if !free {
+            self.resume();
+        }
         let asleep = self.rests();
         if self.sleep(ground, shift, dt) {
             // The ground forgets whoever does not stand on it any more.
@@ -1073,6 +1114,10 @@ impl Guest for Boat {
                 return;
             }
             self.still = 0.;
+        }
+        if free && self.cruise(ground, shift, dt) {
+            self.rebase();
+            return;
         }
         self.share(ground, false);
         self.picture = None;
@@ -1121,20 +1166,14 @@ impl Guest for Boat {
             self.fuel += v.drives.iter().map(|d| d.made.fuel).sum::<f64>() * h;
         }
         let v = &self.vessel;
-        let above = |p: DVec3| {
-            let p = v.body.at + v.body.turn * (p - v.centre);
-            p.y - sheet.at(p.x, p.z, |s| s.bed)
-        };
-        // The keel at the stern and the middle, and the skegs of the engines.
-        let legs = v.drives.iter().map(|d| {
-            let foot = d.hub - DVec3::Y * (limbs::SKEG * d.prop.diameter);
-            d.pivot + d.lean(v.wheel) * (foot - d.pivot)
-        });
-        self.clearance = [DVec3::ZERO, DVec3::Z * v.centre.z]
-            .into_iter()
-            .chain(legs)
-            .map(above)
-            .fold(f64::MAX, f64::min);
+        self.clearance = clearance(v, |p| sheet.at(p.x, p.z, |s| s.bed));
+        // A freshly rebuilt wave patch starts with the depression of a
+        // stationary hull. Blend the gauge until the travelling wave takes
+        // its place. Contact and lift always use the actual wet sections.
+        if let Some((reading, left)) = self.soundings {
+            self.soundings = (left > dt)
+                .then_some((reading + (v.wet.draught - reading) * (dt / left), left - dt));
+        }
         self.contact
             .finish(&self.pose(), dt, v.wet.keel, v.hull.spacing());
         self.pay(ground, &sheet, shift, dt);
