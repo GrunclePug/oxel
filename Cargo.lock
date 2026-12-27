@@ -2982,6 +2982,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxel-path"
+version = "0.164.2"
+dependencies = [
+ "bytemuck",
+ "half",
+ "oxel-experimental",
+ "pollster",
+ "wgpu",
+]
+
+[[package]]
 name = "oxel-physics"
 version = "0.164.2"
 dependencies = [

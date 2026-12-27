@@ -1,0 +1,323 @@
+//! A white floor beside a red wall. Look straight down through an orthographic
+//! camera. The wall is out of view, so a screen-space approximation cannot pass.
+use oxel_path::{Bounce, Scene, View};
+use wgpu::{util::DeviceExt, *};
+
+const SIZE: Extent3d = Extent3d {
+    width: 32,
+    height: 1,
+    depth_or_array_layers: 1,
+};
+const MATERIAL: &str = "
+@group(0) @binding(5) var<storage,read> colours: array<vec4f>;
+fn surface(hit: RayIntersection, p: vec3f, incoming: vec3f) -> Surface {
+    return Surface(vec3f(-1.,0.,0.),colours[hit.instance_custom_data].rgb);
+}
+fn mask(dice: f32) -> u32 { return 255u; }
+";
+
+fn card() -> Option<(Device, Queue)> {
+    let instance = Instance::default();
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
+    if !adapter
+        .features()
+        .contains(Features::EXPERIMENTAL_RAY_QUERY)
+    {
+        return None;
+    }
+    Some(
+        pollster::block_on(adapter.request_device(&DeviceDescriptor {
+            required_features: Features::EXPERIMENTAL_RAY_QUERY,
+            experimental_features: oxel_experimental::ray_query_opt_in(),
+            required_limits:
+                Limits::default().using_minimum_supported_acceleration_structure_values(),
+            ..Default::default()
+        }))
+        .expect("open the ray adapter"),
+    )
+}
+
+fn wall(device: &Device, cmd: &mut CommandEncoder) -> Tlas {
+    let vertices = device.create_buffer_init(&util::BufferInitDescriptor {
+        label: None,
+        usage: BufferUsages::BLAS_INPUT,
+        contents: bytemuck::cast_slice(&[
+            [1.1_f32, 0., -4.],
+            [1.1, 4., -4.],
+            [1.1, 4., 4.],
+            [1.1, 0., -4.],
+            [1.1, 4., 4.],
+            [1.1, 0., 4.],
+        ]),
+    });
+    let size = BlasTriangleGeometrySizeDescriptor {
+        vertex_format: VertexFormat::Float32x3,
+        vertex_count: 6,
+        index_format: None,
+        index_count: None,
+        flags: AccelerationStructureGeometryFlags::OPAQUE,
+    };
+    let blas = device.create_blas(
+        &CreateBlasDescriptor {
+            label: None,
+            flags: AccelerationStructureFlags::empty(),
+            update_mode: AccelerationStructureUpdateMode::Build,
+        },
+        BlasGeometrySizeDescriptors::Triangles {
+            descriptors: vec![size.clone()],
+        },
+    );
+    let mut tlas = device.create_tlas(&CreateTlasDescriptor {
+        label: None,
+        flags: AccelerationStructureFlags::empty(),
+        update_mode: AccelerationStructureUpdateMode::Build,
+        max_instances: 1,
+    });
+    tlas[0] = Some(TlasInstance::new(
+        &blas,
+        [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.],
+        0,
+        255,
+    ));
+    let build = BlasBuildEntry {
+        blas: &blas,
+        geometry: BlasGeometries::TriangleGeometries(vec![BlasTriangleGeometry {
+            size: &size,
+            vertex_buffer: &vertices,
+            first_vertex: 0,
+            vertex_stride: 12,
+            index_buffer: None,
+            first_index: None,
+            transform_buffer: None,
+            transform_buffer_offset: None,
+        }]),
+    };
+    cmd.build_acceleration_structures([&build], [&tlas]);
+    tlas
+}
+
+fn draw(
+    device: &Device,
+    queue: &Queue,
+    bounce: &Bounce,
+    output: &Texture,
+    view: &View,
+) -> Vec<[f32; 3]> {
+    let mut cmd = device.create_command_encoder(&Default::default());
+    let attachment = RenderPassColorAttachment {
+        view: &output.create_view(&Default::default()),
+        depth_slice: None,
+        resolve_target: None,
+        ops: Operations {
+            load: LoadOp::Clear(Color::BLACK),
+            store: StoreOp::Store,
+        },
+    };
+    {
+        let mut pass = cmd.begin_render_pass(&RenderPassDescriptor {
+            color_attachments: &[Some(attachment)],
+            ..Default::default()
+        });
+        bounce.draw(queue, &mut pass, view);
+    }
+    let buffer = device.create_buffer(&BufferDescriptor {
+        label: None,
+        size: 256,
+        usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    cmd.copy_texture_to_buffer(
+        output.as_image_copy(),
+        TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: TexelCopyBufferLayout::default(),
+        },
+        SIZE,
+    );
+    queue.submit([cmd.finish()]);
+    buffer
+        .slice(..)
+        .map_async(MapMode::Read, |r| r.expect("read colours"));
+    device
+        .poll(PollType::wait_indefinitely())
+        .expect("complete the bounce");
+    buffer
+        .slice(..)
+        .get_mapped_range()
+        .expect("one row")
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|p| {
+            std::array::from_fn(|i| half::f16::from_le_bytes([p[2 * i], p[2 * i + 1]]).to_f32())
+        })
+        .collect()
+}
+
+#[test]
+fn only_the_near_side_picks_up_strong_red_light() {
+    let Some((device, queue)) = card() else {
+        eprintln!("No ray adapter. Skipping the wall.");
+        return;
+    };
+    let mut cmd = device.create_command_encoder(&Default::default());
+    let mut tlas = wall(&device, &mut cmd);
+    let texture = |format| {
+        device.create_texture(&TextureDescriptor {
+            label: None,
+            size: SIZE,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format,
+            usage: TextureUsages::TEXTURE_BINDING
+                | TextureUsages::RENDER_ATTACHMENT
+                | TextureUsages::COPY_SRC,
+            view_formats: &[],
+        })
+    };
+    let depth = texture(TextureFormat::Depth32Float).create_view(&Default::default());
+    let output = texture(TextureFormat::Rgba16Float);
+    let [normals, albedo] = std::array::from_fn(|_| {
+        texture(TextureFormat::Rgba16Float).create_view(&Default::default())
+    });
+    let colours = [
+        (
+            &normals,
+            Color {
+                r: 0.,
+                g: 1.,
+                b: 0.,
+                a: 0.5,
+            },
+        ),
+        (&albedo, Color::WHITE),
+    ]
+    .map(|(view, c)| {
+        Some(RenderPassColorAttachment {
+            view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: Operations {
+                load: LoadOp::Clear(c),
+                store: StoreOp::Store,
+            },
+        })
+    });
+    drop(cmd.begin_render_pass(&RenderPassDescriptor {
+        color_attachments: &colours,
+        depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+            view: &depth,
+            depth_ops: Some(Operations {
+                load: LoadOp::Clear(0.5),
+                store: StoreOp::Store,
+            }),
+            stencil_ops: None,
+        }),
+        ..Default::default()
+    }));
+    queue.submit([cmd.finish()]);
+    let materials = device.create_buffer_init(&util::BufferInitDescriptor {
+        label: None,
+        usage: BufferUsages::STORAGE,
+        contents: bytemuck::cast_slice(&[1_f32, 0., 0., 1.]),
+    });
+    let bounce = Bounce::new(
+        &device,
+        Scene {
+            instances: &tlas,
+            materials: &materials,
+            depth: &depth,
+            normals: &normals,
+            albedo: &albedo,
+        },
+        MATERIAL,
+        oxel_path::Lighting::Diffuse,
+    );
+    let mut view = View {
+        clip: [
+            [1., 0., 0., 0.],
+            [0., 0., 1., 0.],
+            [0., 1., 0., 0.],
+            [0., 0., 0.5, 1.],
+        ],
+        inverse: [
+            [1., 0., 0., 0.],
+            [0., 0., 1., 0.],
+            [0., 1., 0., 0.],
+            [0., -0.5, 0., 1.],
+        ],
+        eye: [0., 2., 0.],
+        reach: 10.,
+        sun: [-0.8, 0.6, 0.],
+        seed: 0,
+        direct: [1.; 3],
+        samples: 256,
+        diffuse: [0.; 3],
+        bias: 0.001,
+    };
+    let reference = draw(&device, &queue, &bounce, &output, &view);
+    view.samples = 4096;
+    let many = draw(&device, &queue, &bounce, &output, &view);
+    let error = reference
+        .iter()
+        .zip(many)
+        .map(|(a, b)| (a[0] - b[0]).abs())
+        .sum::<f32>()
+        / 32.;
+    eprintln!(
+        "far {:?} near {:?} mean error {error}",
+        reference[0], reference[31]
+    );
+    assert!(error < 0.008);
+    assert!(reference[31][0] > reference[0][0] + 0.035);
+    assert!(
+        reference
+            .iter()
+            .all(|p| (p[1] - 0.6 / std::f32::consts::PI).abs() < 0.001 && p[1] == p[2])
+    );
+    // Reuse the binding. The very next picture must have no reflected red.
+    tlas[0].as_mut().expect("wall").transform[3] = 20.;
+    let mut cmd = device.create_command_encoder(&Default::default());
+    cmd.build_acceleration_structures([], [&tlas]);
+    queue.submit([cmd.finish()]);
+    view.samples = 1;
+    assert!(
+        draw(&device, &queue, &bounce, &output, &view)
+            .iter()
+            .all(|p| p[0] == p[1] && p[1] > 0.)
+    );
+    view.direct = [0.; 3];
+    assert!(
+        draw(&device, &queue, &bounce, &output, &view)
+            .iter()
+            .all(|p| *p == [0.; 3])
+    );
+
+    let indirect = Bounce::new(
+        &device,
+        Scene {
+            instances: &tlas,
+            materials: &materials,
+            depth: &depth,
+            normals: &normals,
+            albedo: &albedo,
+        },
+        MATERIAL,
+        oxel_path::Lighting::Indirect,
+    );
+    // The sun belongs to the raster pass. Half the sky goes into this one.
+    view.direct = [4.; 3];
+    view.diffuse = [std::f32::consts::PI; 3];
+    assert!(
+        draw(&device, &queue, &indirect, &output, &view)
+            .iter()
+            .all(|p| (p[0] - 0.5).abs() < 0.001)
+    );
+    view.samples = 0;
+    assert!(
+        draw(&device, &queue, &indirect, &output, &view)
+            .iter()
+            .all(|p| *p == [0.; 3])
+    );
+}
