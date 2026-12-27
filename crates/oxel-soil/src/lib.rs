@@ -46,7 +46,7 @@ pub const LODGED_M: f64 = 1e-4;
 /// correspond to quartz solids fractions 0.60 and 0.64.
 const PACKING: [f64; 4] = [0.055, 0.0625, 0.17, 0.23];
 
-#[derive(Debug, Default, Copy, Clone, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Default, Copy, Clone, PartialEq)]
 pub struct Layer {
     pub bed: f64,
     pub soil: [f64; 4],

@@ -220,6 +220,9 @@ name = "arrayvec"
 version = "0.7.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d3fb67a6e08acf24fdeccbac2cb6ac4305825bd1f117462e0e6f2f193345ad56"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "as-raw-xcb-connection"
@@ -503,6 +506,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6972a9d60fcd316c19fb3fd476a164a844692b6941f705552e4787a66217f44c"
 dependencies = [
  "error-code",
+]
+
+[[package]]
+name = "cobs"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0fa961b519f0b462e3a3b4a34b64d119eeaca1d59af726fe450bbba07a9fc0a1"
+dependencies = [
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -882,6 +894,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "embedded-io"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ef1a6892d9eef45c8fa6b9e0086428a2cca8491aca8f787c534a3d6d0bcb3ced"
+
+[[package]]
+name = "embedded-io"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "edd0f118536f44f5ccd48bcb8b111bdc3de888b58c74639dfb034a357d0f206d"
+
+[[package]]
 name = "ena"
 version = "0.14.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1237,6 +1261,7 @@ dependencies = [
  "glam 0.33.12",
  "nalgebra",
  "num-traits",
+ "serde",
  "simba",
 ]
 
@@ -1377,6 +1402,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
 dependencies = [
  "foldhash 0.2.0",
+ "serde",
+ "serde_core",
 ]
 
 [[package]]
@@ -1852,6 +1879,7 @@ dependencies = [
  "num-complex",
  "num-rational",
  "num-traits",
+ "serde",
  "simba",
  "typenum",
 ]
@@ -1951,6 +1979,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "73f88a1307638156682bada9d7604135552957b7818057dcef22705b4d509495"
 dependencies = [
  "num-traits",
+ "serde",
 ]
 
 [[package]]
@@ -2535,10 +2564,12 @@ name = "oxel-boat"
 version = "0.164.2"
 dependencies = [
  "glam 0.33.12",
+ "num-complex",
  "oxel-divide",
  "oxel-ground",
  "oxel-whitewater",
  "rustfft",
+ "serde",
 ]
 
 [[package]]
@@ -2552,6 +2583,7 @@ dependencies = [
  "oxel-vehicle",
  "rapier2d-f64",
  "rapier3d-f64",
+ "serde",
 ]
 
 [[package]]
@@ -2571,6 +2603,7 @@ name = "oxel-burn"
 version = "0.164.2"
 dependencies = [
  "oxel-systems",
+ "serde",
 ]
 
 [[package]]
@@ -2760,6 +2793,7 @@ dependencies = [
  "oxel-vehicle",
  "rayon",
  "rustix 1.1.6",
+ "serde",
 ]
 
 [[package]]
@@ -2786,6 +2820,7 @@ version = "0.164.2"
 dependencies = [
  "oxel-soil",
  "oxel-systems",
+ "serde",
 ]
 
 [[package]]
@@ -3095,9 +3130,10 @@ dependencies = [
 [[package]]
 name = "oxel-soil"
 version = "0.164.2"
+]
 dependencies = [
  "oxel-systems",
-]
+ "serde",
 
 [[package]]
 name = "oxel-space"
@@ -3114,7 +3150,9 @@ dependencies = [
 name = "oxel-systems"
 version = "0.164.2"
 dependencies = [
+ "crc32fast",
  "oxel-hydro",
+ "postcard",
  "proc-macro2",
  "rayon",
  "rustix 1.1.6",
@@ -3208,6 +3246,7 @@ version = "0.164.2"
 dependencies = [
  "oxel-burn",
  "oxel-systems",
+ "serde",
 ]
 
 [[package]]
@@ -3222,6 +3261,7 @@ dependencies = [
  "oxel-ground-render",
  "oxel-hydro",
  "oxel-systems",
+ "serde",
  "serde_json",
  "wgpu",
 ]
@@ -3254,6 +3294,7 @@ dependencies = [
  "oxel-boat",
  "oxel-ground",
  "rayon",
+ "serde",
 ]
 
 [[package]]
@@ -3350,6 +3391,8 @@ dependencies = [
  "num-traits",
  "ordered-float",
  "rstar",
+ "serde",
+ "serde_arrays",
  "simba",
  "slab",
  "smallvec",
@@ -3480,6 +3523,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "10ab3eb7f3becc3a1cbc4f2c6f20267996cfc1a6467a873763411b136a122715"
 dependencies = [
  "portable-atomic",
+]
+
+[[package]]
+name = "postcard"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5431b3dcfdf6d1985c87d11f267a171c0dec0a8cd544c6727b747d36365f1fca"
+dependencies = [
+ "cobs",
+ "embedded-io 0.4.0",
+ "embedded-io 0.6.1",
+ "serde",
 ]
 
 [[package]]
@@ -4075,6 +4130,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "serde_arrays"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "94a16b99c5ea4fe3daccd14853ad260ec00ea043b2708d1fd1da3106dcd8d9df"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "serde_core"
 version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4226,6 +4290,7 @@ dependencies = [
  "hashbrown 0.16.1",
  "num-traits",
  "robust",
+ "serde",
  "smallvec",
 ]
 

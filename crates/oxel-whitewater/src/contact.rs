@@ -2,7 +2,7 @@
 //! This is a report of work already booked by the hull, never another push.
 use oxel_ground::Location;
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct HullContact {
     /// Wetted keel length at the last sample, m.
     pub length: f64,
@@ -20,7 +20,7 @@ pub struct HullContact {
 
 /// A half-section of wetted bottom. Positions follow the hull at the end of the
 /// tick. Rates are means over the entire tick, including any dry substeps.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 pub struct Strip {
     pub station: usize,
     /// +1 to port, -1 to starboard.

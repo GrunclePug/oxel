@@ -13,6 +13,7 @@ repository.workspace = true
 draw = ["dep:anyhow", "dep:bytemuck", "dep:glam", "dep:image", "dep:serde_json", "dep:oxel-ground-render", "dep:wgpu"]
 
 [dependencies]
+serde.workspace = true
 anyhow = { workspace = true, optional = true }
 bytemuck = { workspace = true, optional = true }
 glam = { version = "0.33.12", features = ["bytemuck"], optional = true }

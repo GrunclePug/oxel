@@ -9,7 +9,9 @@ publish.workspace = true
 repository.workspace = true
 
 [dependencies]
-glam = { version = "0.33.12", features = ["bytemuck"] }
+serde.workspace = true
+glam = { version = "0.33.12", features = ["bytemuck", "serde"] }
+num-complex = { version = "0.4.6", features = ["serde"] }
 rustfft.workspace = true
 oxel-ground.workspace = true
 oxel-whitewater.workspace = true

@@ -9,6 +9,8 @@ publish.workspace = true
 repository.workspace = true
 
 [dependencies]
+crc32fast.workspace = true
+postcard.workspace = true
 rayon.workspace = true
 serde.workspace = true
 # To read numbers to the last bit.

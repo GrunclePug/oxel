@@ -9,6 +9,7 @@ publish.workspace = true
 repository.workspace = true
 
 [dependencies]
+serde.workspace = true
 oxel-systems.workspace = true
 
 # The simulation uses the platform's math and reads the clock, so it drops the

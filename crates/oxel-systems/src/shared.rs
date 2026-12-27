@@ -23,7 +23,7 @@ pub const CELL: f64 = 9. / 64.;
 pub const ANY: u32 = u32::MAX;
 
 /// An exact place: a chart or a bubble, a signed cell in it, metres in that cell.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 pub struct Location {
     pub chart: u32,
     pub cell: [i128; 2],
@@ -222,7 +222,7 @@ impl Linear for Froth {
 
 /// One body at the start of a step, as its engine sees it. Its axes are those
 /// of the chart in `at`.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct Body {
     pub at: Location,
     pub turn: Quat,

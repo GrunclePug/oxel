@@ -14,7 +14,7 @@ use oxel_systems::GRAVITY as G;
 /// stocks are extensive depths [m] per horizontal area. cargo[0..4] is air
 /// and optically active sand/silt/clay grain volume. cargo[4..16] is
 /// mineral-major loose-equivalent depth by size. Only the latter adds mass.
-#[derive(Clone, Copy, Default, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Default, Debug, PartialEq)]
 pub struct Column {
     pub water: Cell<16>,
     /// Immersed solid volume per area [m]. Add to water.bed for the

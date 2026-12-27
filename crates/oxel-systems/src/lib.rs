@@ -54,6 +54,7 @@ mod shared;
 pub mod skin;
 mod slots;
 mod spin;
+pub mod state;
 mod types;
 pub use agenda::{Agenda, Border, Due};
 pub use exchange::*;

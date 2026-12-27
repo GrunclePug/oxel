@@ -21,7 +21,7 @@ const THROWS: f64 = 0.3;
 const RISES: f64 = 1.2;
 
 /// What goes through the surface, and the hole that it leaves there.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct Entry {
     /// How far it has gone since it last came out of the water, m, endless once the
     /// water has closed over it.

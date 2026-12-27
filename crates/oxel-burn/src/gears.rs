@@ -26,7 +26,7 @@ const SLIPS: [[f64; 3]; 11] = [
 const AXLE: f64 = 0.96;
 
 /// What slips between a crank and its gears while the car moves off.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub struct Coupling {
     /// Whether fluid couples the shafts, independent of the shift schedule.
     pub converter: bool,
@@ -107,7 +107,7 @@ fn slips(table: &[[f64; 3]], crank: f64, out: f64) -> [f64; 2] {
 }
 
 /// A gearbox and an axle.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub struct Gears {
     /// Turns of the converter's far side for one of the axle's shaft.
     pub ratios: Vec<f64>,
@@ -185,7 +185,7 @@ impl From<f64> for Feel {
 /// Torque on all driven wheels together at their mean speed: `torque` N m at `at`
 /// rad/s, and `slope` more for each rad/s faster, never above 0. Settle a step
 /// with the slope, or a stiff clutch swings.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 pub struct Pull {
     pub torque: f64,
     pub slope: f64,
@@ -198,7 +198,7 @@ impl Pull {
 }
 
 /// An engine with its gearbox, as they stand.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct Drive {
     pub motor: Motor,
     /// rad/s

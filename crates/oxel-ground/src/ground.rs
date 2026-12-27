@@ -8,7 +8,7 @@ use oxel_soil::{Layer, Profile, Strata};
 use std::{borrow::Borrow, sync::Arc};
 type Water = oxel_hydro::Cell<16>;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 pub struct GroundCell {
     pub substrate: [f64; 2],
     pub layer: Layer,

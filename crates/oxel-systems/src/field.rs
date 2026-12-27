@@ -43,7 +43,7 @@ impl<T: 'static> Keep for Field<T> {
 }
 
 /// The air at a place, on any planet.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct Air {
     /// Velocity in m/s, in the axes of this chart.
     pub axes: u32,

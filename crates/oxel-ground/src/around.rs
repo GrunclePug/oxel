@@ -236,7 +236,7 @@ impl Land {
 }
 
 /// How soil stands against something that digs into it.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct Bearing {
     /// Elevation of its surface and of the rock under it, m.
     pub top: f64,

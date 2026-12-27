@@ -14,7 +14,7 @@ use std::sync::{
 };
 
 /// A form without hollows around its own origin, m. Round ones stand along their Y axis.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub enum Shape {
     Ball {
         radius: f64,
