@@ -10,7 +10,9 @@ Propeller-driven boat physics, wave generation, ground contact, and procedural g
 - **Own waves (`waves::Patch`)**: 2D FFT linear dispersive wave window around the hull that feeds wave slope back as wave resistance and shares waves with `oxel_ground::swell::Swell`.
 - **Whole craft (`vessel`, `designs`, `limbs`, `look`, `craft`, `race`)**: piston outboards (`oxel_ground::burn`), kick-up legs and closed contact skins for grounding, procedural meshes, and optional 3D propeller-wash coupling (`race::Racing`).
 
-`Boat` substeps its hull at 120 Hz. `waves::Patch` tests check matching waves from 15 to 240 steps/s; beaching and stern-foam tests check 30–120 Hz and 30–240 Hz.
+`Boat` reads `Ground::gravity()` at its own position each tick. The default hull rate is 120 Hz on Earth and rises with the square root of gravity in stronger fields. At rest, weight and buoyancy change together, so the draught stays the same. The boat's wave patch follows local gravity. Waves that leave the patch follow the world's `Swell` solver, which still uses Earth gravity.
+
+For a standalone vessel or a tow, set `Body::gravity` in m/s² on the vessel or starting body. A propeller tested alone uses `Propeller::gravity`. For regular waves, `Sea::under(gravity)` starts a wave train. Change `Train::gravity` and call `Train::advance(dt)` to keep crests in phase across a switch. `tests/gravity.rs` compares draught, heave, planing and drainage on Earth and the Moon. `waves::Patch` tests check matching waves from 15 to 240 steps/s. Beaching and stern-foam tests check 30–120 Hz and 30–240 Hz.
 
 ## Where to start
 
@@ -63,4 +65,4 @@ Larger outboards add their full mass. Above stock power, `helm/assist under powe
 
 `slipway/hard surface` selects concrete, wood or ice for the bare hard bed under the hull. The world currently has one hard-bed material. Sand covers the selected material locally, according to its share of the loose layer. Each face uses the water depth in its contact column, interpolating from dry to wet friction over `slipway/water film`. These are adjustable estimates for a smooth painted hull. The [US Navy Salvor’s Handbook, Table 4-1](https://www.navsea.navy.mil/Portals/103/Documents/SUPSALV/Salvage%20Docs/Salvors%20Handbook_Rev2.pdf#page=111) gives 0.3–0.4 for freeing a hull on sand. The measured pull includes the bank the hull has to climb and the buried outboards. The sand settings are calibrated against this whole-boat result. `slipway/smooth hull` switches the contact law off for comparison. Propellers and legs always use the original soil law.
 
-A boat at rest hands its waves back to the world. `sleep` controls the quiet interval and wake thresholds. The hull still listens for impulses, a change of immersion or current, passing waves, controls and changes to the bed. Exhaust temperature is shown in °C and stored in kelvin.
+A boat at rest hands its waves back to the world. `sleep` controls the quiet interval and wake thresholds. The hull still listens for impulses, a change of gravity, immersion or current, passing waves, controls and changes to the bed. Exhaust temperature is shown in °C and stored in kelvin.

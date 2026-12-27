@@ -522,12 +522,17 @@ impl Vessel {
         all
     }
     pub fn step(&mut self, sea: &dyn Water, h: f64) {
+        let body = &self.body;
+        let gravity = body.gravity;
+        if let Some(p) = &mut self.patch
+            && p.set_gravity(gravity, body.at, self.depth)
+        {
+            p.read(self.hull.lines(body, self.centre));
+        }
         let water = Among {
             sea,
             patch: self.patch.as_ref(),
         };
-        let body = &self.body;
-        let gravity = body.gravity;
         let turn = body.turn;
         let about = |p: DVec3| turn * (p - self.centre);
         // A propeller or fin aft of the transom sees the hollow that the hull
@@ -716,7 +721,6 @@ impl Vessel {
         }
         self.wet = wet;
         if let Some(p) = &mut self.patch {
-            p.gravity = gravity;
             p.sunk = self.wet.sunk;
             for (at, half, load) in &self.wet.loads {
                 p.press(*at, *half, *load);

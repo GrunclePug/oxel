@@ -24,7 +24,7 @@ pub struct Patch {
     pub n: usize,
     pub cell: f64,
     /// Downward acceleration for both the loads and the waves they make, m/s².
-    pub gravity: f64,
+    gravity: f64,
     /// Lowest cell of the window. Cells keep their place in memory (a torus).
     corner: [i64; 2],
     /// Surface height with the hollow under a resting hull filled up, and
@@ -153,6 +153,20 @@ impl Patch {
             .floor()
             .exp2()
             / 60.
+    }
+    /// Change gravity between steps of the hull. Finish any partial step
+    /// under the old gravity, since those pressures were divided by it.
+    /// Returns true when the hull must read the new surface.
+    pub fn set_gravity(&mut self, gravity: f64, centre: DVec3, depth: f64) -> bool {
+        if gravity == self.gravity {
+            return false;
+        }
+        let pending = !self.fresh();
+        if pending {
+            self.step(centre, depth);
+        }
+        self.gravity = gravity;
+        pending
     }
     fn around(&self, p: DVec3) -> [i64; 2] {
         [p.x, p.z].map(|v| (v / self.cell).floor() as i64 - self.n as i64 / 2)
@@ -610,6 +624,25 @@ impl Water for Among<'_> {
 mod tests {
     use super::*;
     use oxel_ground::swell::Swell;
+
+    #[test]
+    fn a_change_of_gravity_preserves_the_impulse_of_a_pending_load() {
+        let mut v = crate::designs::first(false);
+        let mut p = Patch::new(32, 0.5, v.body.at);
+        let dt = 1. / 240.;
+        let load = 500.;
+        p.press(v.body.at, DVec3::ZERO, [load, 0.]);
+        assert!(!p.follow(v.body.at, DVec3::ZERO, dt, v.depth));
+        v.patch = Some(p);
+        v.body.gravity = 1.62;
+        v.step(&Sea::default(), dt);
+        let p = v.patch.expect("the wake");
+        // The zero mode integrates pressure without dispersion. Only the
+        // earlier load has reached the water at this point.
+        let impulse =
+            -p.potential.iter().copied().map(f64::from).sum::<f64>() * RHO * p.cell.powi(2);
+        assert!((impulse - load * dt).abs() < 1e-5, "{impulse} N s");
+    }
 
     #[test]
     fn a_wake_already_planned_for_earth_slows_on_the_moon() {
