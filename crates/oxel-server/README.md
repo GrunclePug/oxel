@@ -654,7 +654,52 @@ the prepared tree before reuse of objects already on disk. Neither measure
 includes database allocation, journaling or device traffic. These short
 runs measure storage volume. They do not establish a sustained save rate.
 
-## Two pickups on Grounds
+## Play together on this computer
+
+Choose Grounds or Lake in **Places**, then **Play together on this computer**.
+Repeat in the other window on the same map. The first window starts a
+background copy of the lab. Either window can leave first. Choose **Leave
+the local game** to return to your own map. The first free seat is yours.
+For a particular parking space pass `--seat 0` through `--seat 7`. This
+is a game between local windows with no accounts. Any process with the
+same access to the local files can take an unoccupied seat.
+
+The equivalent commands for two windows on Lake are
+
+```sh
+target/play/oxel-lab --together --map lake --craft skiff --seat 0 &
+target/play/oxel-lab --together --map lake --craft person --seat 1 &
+wait
+```
+
+J and K row the skiff. On foot, F takes or drops a board within 1.7 m.
+T cuts a held board in two and releases both pieces. A player gets a
+board on first going on foot. Get out with E and use E beside a parked
+vehicle to get back in. The vehicle menu also lets you change craft.
+The six road builds are pickup, sedan, motorcycle, sixwheeler, buggy and
+rally. The landing craft and rowing skiff need Lake. Space experiments,
+the cargo demo and workshop displays stay in single player.
+
+The lab keeps a separate `together/<map>.world` under its settings folder.
+A startup lock elects one host per map and the host advertises a temporary
+loopback address there. Reconnection reads the address again. The save
+contains the map identity, the exact Domain checkpoint, the visible bands
+and one ordered list of guest IDs, owners and builds. The rows belong to
+the same world commit. Moving guests normally save every five simulated
+seconds. Parking, changing the list and stopping force a save. A crash can
+roll movement back to that last row. The ground follows its own one-second
+schedule. Storage stalls can extend both intervals.
+
+Vehicles carry the wheel coats and their physical loads. Loose boards
+restore in contact groups with fresh solver slots. A board held at the
+last save is released on restart. Remote controls are never restored.
+The server takes the input of the connection assigned to each seat in
+seat order and steps all the guests in one Domain. Vehicle-to-vehicle
+body contacts and remote animations of hands, oars and tyre coats are
+outside this demonstration. The remote meshes follow the body poses.
+Only the driver predicts, and the driver gets gradual corrections in play.
+
+### Film two pickups on Grounds
 
 Start with a fresh file for each film. The world format has changed since
 the first two-seat experiment. Use the same path again to resume play.
@@ -695,10 +740,10 @@ using a local reservation held for 30 seconds. A normal leave parks the
 vehicle immediately. The host drains its saves on shutdown.
 
 The exact `Domain` checkpoint and the guests share one durable world
-root. Each client sees a square of 25 by 25 tiles centred on its own
+root. Each client sees a square of 11 by 11 tiles centred on its own
 guest. A tile covers 16 by 16 cells. Five bands group samples by step.
-Heights, snow, ruts and water are millimetre offsets from the generator.
-Compaction and moisture use 64 steps per unit. A cleared sample restores
+Heights, snow, ruts and water use 2 mm offsets from the generator.
+Compaction and moisture use 32 steps per unit. A cleared sample restores
 the generated column. These values are only for drawing and prediction.
 
 The server keeps the latest compact bands in a memory store. The next
@@ -707,3 +752,101 @@ equal hashes and distant branches. Within a changed band the host sends
 only samples that differ. Entering a new area also asks for the newly
 visible strip even if its root is unchanged. Each compressed page has
 at most 8,192 changes. Both poses and edits belong to the same tick.
+
+Wheel centres use millimetre offsets from their exact chassis position.
+Wheel orientations use four signed 16-bit components, normalised on
+receipt. The durable rows stay unrounded. The trace records guest ID,
+kind, driver (−1 if unoccupied) and board length in `joined.guests`.
+`joined.tick` counts host ticks and `joined.correction_m` measures the
+translation applied during one local update. Unavailable positions are
+omitted. The local seat number determines who can drive a parked vehicle.
+
+### Film a skiff and a person on Lake
+
+Use a fresh settings directory so the board starts at the player's feet.
+The host starts automatically. Both cameras must use the same directory.
+The boat starts offshore and the person starts on the quay. Substitute
+`--blind` for the capture arguments to verify the traces on a CPU.
+
+```sh
+(
+  export XDG_CONFIG_HOME="$(mktemp -d)"
+  for i in 0 1; do
+    if [ "$i" = 0 ]; then craft=skiff; script=lake-join; else craft=person; script=lake-board; fi
+    target/play/oxel-lab --headless --together --map lake --craft "$craft" \
+      --seat "$i" --players 2 --frames 181 --trace "target/lake-$i.jsonl" \
+      --script "games/lab/replays/$script.json" --capture "target/lake-$i" --every 2 &
+  done
+  wait
+)
+```
+
+### Measure the session
+
+Run `target/play/oxel-server --traffic` for 2, 4 and 8 clients on the mud
+strip in pairs 8 m apart. Every client uses the real Quinn link. Each run
+starts with half a second of settling, one second with the brake held,
+one second with 20 digs per person and three seconds at 65% throttle.
+The harness checks every acknowledged tick and dig and rejects a stationary
+drive. Rates count compressed application payloads per simulated second,
+excluding QUIC, TLS, UDP, IP and admission. Each of 20 batches per second
+covers three 60 Hz steps. Timing runs from receipt of a complete batch
+through the handoff of all replies, including preparation of the ground
+checkpoint. Compression, network transit and disk sync run separately.
+A batch over 50 ms is late. Costs below are batch times divided by three.
+
+One run on the shared Linux worker with a Xeon E5-2680, play profile and six Rayon threads.
+The ranges cover all seats. Times are milliseconds per simulation step.
+
+| Seats | Activity | Down B/s each | Up B/s each | Median | p95 | Worst | Late batches |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2 | idle | 6,933–6,940 | 2,140 | 13.07 | 15.70 | 108.30 | 1/20 |
+| 2 | dig | 11,090–11,119 | 2,460 | 19.80 | 22.86 | 123.83 | 16/20 |
+| 2 | drive | 31,049–31,057 | 2,140 | 69.88 | 94.72 | 231.05 | 60/60 |
+| 4 | idle | 11,558–11,570 | 2,140 | 26.02 | 29.49 | 126.05 | 20/20 |
+| 4 | dig | 18,945–18,955 | 2,460 | 41.65 | 52.57 | 232.28 | 20/20 |
+| 4 | drive | 57,650–59,929 | 2,140 | 110.40 | 149.52 | 310.68 | 60/60 |
+| 8 | idle | 20,445–20,541 | 2,140 | 44.55 | 52.57 | 207.72 | 20/20 |
+| 8 | dig | 27,889–31,195 | 2,460 | 67.76 | 79.80 | 353.89 | 20/20 |
+| 8 | drive | 68,896–93,757 | 2,140 | 222.62 | 263.93 | 527.92 | 60/60 |
+
+The eight drivers travelled 6.76 to 7.36 m. Each completed all 20 digs.
+The busiest seat was within the 100 kB/s driving and 300 kB/s digging
+budgets. The worker missed real time in every driving batch. Ground
+checkpoint creation still runs on the host thread. Across this short
+run the three hosts handed 34.1, 48.0 and 75.6 MB of compressed rows
+and bands to storage, including startup and drain. These totals include
+the complete checkpoint and are separate from client traffic.
+
+For live corrections start a fresh host with `--serve` as above, then run
+
+```sh
+OXEL_TEST_SERVER=127.0.0.1:40860 cargo test --locked --profile play \
+  -p oxel-server -p oxel-lab --lib --bins join::tests::live_correction \
+  -- --exact --ignored --nocapture
+```
+
+This drives two local predicted pickups on the interactive clock for
+eight wall seconds and sums the actual correction distances in successive
+one-second windows. The film mode corrects directly to each host tick,
+so its traces answer a different question.
+
+| Interactive run | Seat | Pictures in 8 s | Host distance | Median m/s | Worst m/s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | 0 | 235 | 2.97 m | 0.276 | 0.487 |
+| 1 | 1 | 235 | 2.94 m | 0.244 | 0.577 |
+| 2 | 0 | 254 | 4.38 m | 0.369 | 0.756 |
+| 2 | 1 | 254 | 3.99 m | 0.395 | 0.631 |
+
+Both predictors share a thread in this measurement. Neither run kept
+up with 60 Hz. The median over all 32 driver-seconds was about 0.32 m
+of cumulative correction, the worst 0.76 m. This measures many small
+moves, including vertical motion. A single snap would be a separate measure.
+
+The 241-picture CPU film checked both views at every tick from 0 to 240.
+The positions shown by each remote camera matched the other driver's
+host position on all 241 frames. The two players each dug 15 times.
+Their view payloads were 204,272 and 204,269 B in four simulated seconds.
+A separate `--grounds` run compared 52 shared pictures, a 142 mm hole and
+889 rut cells. The host restarted at tick 489 with both parked pickups
+and all 5,288 nearby samples identical.
