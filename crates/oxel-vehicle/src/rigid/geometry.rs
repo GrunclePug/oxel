@@ -1121,7 +1121,11 @@ impl<G: Ground> WheelQuery<'_, G> {
 struct Pressed<'a, G>(&'a G, &'a Tyre);
 impl<G: Ground> Ground for Pressed<'_, G> {
     fn height(&self, x: f64, z: f64) -> f64 {
-        self.0.loaded(x, z, self.1.presses, self.1.width)
+        let presses = self.1.pressing(self.gravity());
+        self.0.loaded(x, z, presses, self.1.width)
+    }
+    fn gravity(&self) -> f64 {
+        self.0.gravity()
     }
     fn sample(&self, x: f64, z: f64) -> Surface {
         const STEP: f64 = 1e-4;

@@ -230,6 +230,7 @@ impl Vehicle {
         ground: &mut impl Road,
     ) {
         let build = self.build.clone();
+        self.gravity = ground.gravity();
         let mut m = Motion::<W>::from_body(self);
         m.stop_limits(self, self.travels());
         m.store(self);
@@ -330,6 +331,12 @@ impl Vehicle {
             bears: f64::INFINITY,
         }
     }
+    /// Whether nothing holds a wheel up, neither the ground nor a body that lies on it. The
+    /// weight of wheels on a body that lies upside down has to reach the ground in the same
+    /// step, or it sinks in.
+    pub(super) fn hangs(&self, i: usize) -> bool {
+        !(self.wheels[i].grounded || self.chassis_grounded)
+    }
     fn substep<const W: usize>(
         &mut self,
         h: f64,
@@ -345,7 +352,7 @@ impl Vehicle {
         // time as the normal impulse, keeping static equilibrium exact.
         let bites = self.braking * hands.brakes * h;
         let mut brakes: [f64; W] = from_fn(|i| self.wheels[i].mount.brake * bites);
-        let free_guides: [bool; W] = from_fn(|i| !self.wheels[i].grounded);
+        let free_guides: [bool; W] = from_fn(|i| self.hangs(i));
         self.drift(0.5 * h, &mut brakes, free_guides);
         let mut motion = self.steer(hands.angle, h);
         ground.turns(self, h);
@@ -382,11 +389,13 @@ impl Vehicle {
             }
         }
         let mut contacts = super::contact::Contacts::build(self, &motion, &initial, ground, h);
+        contacts.recall(&mut motion, self, h);
         let forward = dot(self.velocity, rotate(self.orientation, Z));
         let mut guides: [Guide<W>; W] = from_fn(|i| {
             let w = &self.wheels[i];
             let hold = release_speed(&build.aids, forward, w);
-            Guide::new(i, w, &motion, h, contacts.supported(i), [brakes[i], hold])
+            let holds = contacts.supported(i) || !free_guides[i];
+            Guide::new(i, w, &motion, h, holds, [brakes[i], hold])
         });
         // An open differential applies equal torques and senses the mean
         // relative shaft speed. The carrier also receives engine drag.
@@ -414,7 +423,9 @@ impl Vehicle {
         let slow = |v: f64| v.abs() < super::contact::REST;
         let rolls = |w: &Wheel| slow(w.omega * w.mount.tyre.radius);
         let stands = slow(norm(self.velocity)) && self.wheels.iter().all(rolls);
-        let passes = if stands && contacts.in_ruts() {
+        // So do the places of a body that lies on the ground, with wheels that lean on it.
+        let lies = self.chassis_grounded && slow(norm(self.velocity));
+        let passes = if lies || stands && contacts.in_ruts() {
             192
         } else if contacts.bottoming(h, &motion) {
             48

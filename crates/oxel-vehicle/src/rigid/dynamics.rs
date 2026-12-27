@@ -268,7 +268,7 @@ impl<const W: usize> Motion<W> {
         self.kick(&change, 1.);
     }
     pub fn gravity(&mut self, v: &Vehicle, h: f64) {
-        self.translate_velocity(v, inverse(v.orientation, scale(DOWN, GRAVITY * h)));
+        self.translate_velocity(v, inverse(v.orientation, scale(DOWN, v.gravity * h)));
     }
     pub fn store(&self, v: &mut Vehicle) {
         let q = &self.q;

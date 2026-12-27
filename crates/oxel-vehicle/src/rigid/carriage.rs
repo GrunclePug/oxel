@@ -59,7 +59,7 @@ impl Carriage {
         }
     }
     fn mass(&self) -> f64 {
-        self.load / GRAVITY
+        self.load / STANDARD_GRAVITY
     }
 }
 
@@ -78,6 +78,7 @@ impl Vehicle {
     pub fn on_carriage(x: f64, z: f64, carriage: Carriage, ground: &impl Road) -> Self {
         let mut v = Self {
             carriage: Some(carriage),
+            gravity: ground.gravity(),
             ..Self::default()
         };
         for (i, w) in v.wheels.iter_mut().enumerate() {
@@ -108,7 +109,8 @@ impl Vehicle {
         motion.q.spin[0] = omega;
         super::water::exchange_wheel(self, &mut motion, ground, h);
         let initial = motion.q;
-        motion.q.guide[0] += GRAVITY * h;
+        self.gravity = ground.gravity();
+        motion.q.guide[0] += self.gravity * h;
         let mut contacts = Contacts::build(self, &motion, &initial, ground, h);
         let mut guides = std::array::from_fn(|i| Guide::loose(i, &self.wheels[i], &motion));
         for pass in 0..24 {

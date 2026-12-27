@@ -6,7 +6,7 @@
 use crate::{TyreKind, fleet::pickup};
 use oxel_burn::{gears::Gears, piston::Make};
 use oxel_systems::{
-    GRAVITY,
+    STANDARD_GRAVITY,
     math::*,
     params,
     params::{Ranged, Spec, Walk, unit},
@@ -155,6 +155,13 @@ params! {
         pub arch: f64 = 1., "wheel arch" [0.0..=1., unit::PERCENT, 0.05];
     }
 }
+impl Tyre {
+    /// What it presses the ground with in Pa under this gravity: its patch grows with the root
+    /// of the load, and so does the pressure.
+    pub(crate) fn pressing(&self, gravity: f64) -> f64 {
+        self.presses * (gravity / STANDARD_GRAVITY).sqrt()
+    }
+}
 impl Mount {
     fn check(&self) -> Result<(), &'static str> {
         let unit = |v: Vec3| (norm(v) - 1.).abs() < 1e-6;
@@ -168,7 +175,18 @@ impl Mount {
         }
         let t = &self.tyre;
         let [round, wide] = [0, 1].map(|k| t.rim[0][k] + t.rim[1][k]);
-        let sizes = [t.stiffness, t.inflation, t.presses, t.core, round, wide];
+        let sizes = [
+            t.stiffness,
+            t.inflation,
+            t.presses,
+            t.corners,
+            t.pulls,
+            t.relaxes,
+            t.light,
+            t.core,
+            round,
+            wide,
+        ];
         let within = t.core < t.radius && round < t.radius && wide < 0.5 * t.width;
         if !(sizes.iter().all(|&v| v > 0.) && within && (0. ..0.5 * t.width).contains(&t.flat)) {
             return Err("a tyre has air, and its rim inside it");
@@ -178,7 +196,7 @@ impl Mount {
     /// Newtons on the ground below it while the vehicle stands.
     pub fn load(&self) -> f64 {
         // A fork that leans also bears on its sides.
-        (self.spring.carries / -self.way[1] + self.mass) * GRAVITY
+        (self.spring.carries / -self.way[1] + self.mass) * STANDARD_GRAVITY
     }
     /// How far its tyre is pressed flat then, m.
     pub fn squeezed(&self) -> f64 {
@@ -241,7 +259,7 @@ params! {
 impl Spring {
     /// Newtons that push the wheel down.
     pub fn force(&self, travel: f64) -> f64 {
-        let held = self.carries * GRAVITY;
+        let held = self.carries * STANDARD_GRAVITY;
         held + self.rate * (self.stands - travel) + self.rubber * self.squeezed(travel)
     }
     fn squeezed(&self, travel: f64) -> f64 {
@@ -249,7 +267,7 @@ impl Spring {
     }
     /// Travel at which it pushes no more.
     pub fn free(&self) -> f64 {
-        self.stands + self.carries * GRAVITY / self.rate
+        self.stands + self.carries * STANDARD_GRAVITY / self.rate
     }
     /// J in the coil and its rubber, zero when it hangs free.
     pub fn energy(&self, travel: f64) -> f64 {
@@ -287,6 +305,22 @@ params! {
         /// What it presses the ground with under the load that it stands with. Less of it
         /// sinks in less.
         pub presses: f64 = pickup::TYRE.presses, "ground pressure" [5e3..=1e6, unit::KILOPASCAL, 1e3];
+        /// How hard it pushes sideways on a hard road for each radian of slip angle, over its
+        /// load. With little of it the steering feels soft.
+        pub corners: f64 = pickup::TYRE.corners, "cornering stiffness" [2.0..=60., "1/rad", 0.5];
+        /// The same along, for each share of the speed by which it slips.
+        pub pulls: f64 = pickup::TYRE.pulls, "pulling stiffness" [2.0..=80., "", 0.5];
+        /// Damping relative to critical damping when the tread is at rest.
+        pub calms: f64 = pickup::TYRE.calms, "tread damping" [0.0..=1., unit::PERCENT, 0.01];
+        /// Minimum gravity used to scale the damping near weightlessness.
+        pub light: f64 = pickup::TYRE.light, "damping gravity floor" [0.01..=2., "m/s²", 0.01];
+        /// The way that it rolls until most of that push is there.
+        pub relaxes: f64 = pickup::TYRE.relaxes, "relaxation length" [0.05..=2., "m", 0.05];
+        /// Push to the side of a wheel that leans, over its load and the tangent of its lean.
+        pub cambers: f64 = pickup::TYRE.cambers, "camber thrust" [0.0..=1.5, unit::PERCENT, 0.05];
+        /// How much of its grip it loses under more than the load that it stands with: twice
+        /// the load divides it by two to the power of this.
+        pub tires: f64 = pickup::TYRE.tires, "loses grip under load" [0.0..=0.6, "", 0.01];
         /// What rolling on a hard road takes, as a share of the load.
         pub loss: f64 = pickup::TYRE.loss, "rolling resistance" [0.0..=0.3, unit::PERCENT, 0.001];
     }
@@ -312,8 +346,11 @@ params! {
     /// shear it bears, that counts instead.
     #[derive(Clone, Copy, Debug, PartialEq)]
     pub struct Grips {
-        /// On a dry road.
-        pub road: f64 = 0.92, "road" [0.02..=3., "", 0.02];
+        /// Bend the tread on a hard road before it begins to slide.
+        pub compliant: bool = true, "tyre flex";
+        /// On a dry road. With it the pickup stops from 60 mph in 141 ft and holds 0.78 g,
+        /// where testers of such trucks on off-road tyres find 130 to 145 ft and 0.72 to 0.77 g.
+        pub road: f64 = 0.88, "road" [0.02..=3., "", 0.02];
         /// How much less it is on a wet road.
         pub wet: f64 = 0.2, "lost on a wet road" [0.0..=0.9, unit::PERCENT, 0.02];
         /// On gravel.
@@ -331,7 +368,7 @@ params! {
         /// Of chains, on snow and on ice alike.
         pub chains: f64 = 0.53, "chains" [0.02..=3., "", 0.02];
         /// What rolling takes as a share of the load, on gravel, sand, dirt, mud and snow.
-        pub drag: Grounds = Grounds([0.04, 0.11, 0.045, 0.13, 0.04]), "rolling resistance" [0.0..=0.6, unit::PERCENT, 0.005];
+        pub drag: Grounds = Grounds([0.04, 0.11, 0.045, 0.13, 0.]), "rolling resistance" [0.0..=0.6, unit::PERCENT, 0.005];
         /// Grip of each [`TyreKind`] relative to the off-road tyre on the same ground:
         /// road, dry soil, wet soil, snow. A smooth highway tread holds best on a hard
         /// road, where tall blocks squirm, and worst in mud, where only open lugs reach

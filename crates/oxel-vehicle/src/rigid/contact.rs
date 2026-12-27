@@ -2,6 +2,7 @@
 //! at the points that its build names.
 use super::dynamics::*;
 use super::geometry::*;
+use super::rubber::Rubber;
 use super::sizes::*;
 use super::step::Guide;
 use super::*;
@@ -34,7 +35,8 @@ pub(super) fn holds(grips: &Grips, kind: TyreKind, tyre: &Tyre, bed: &Surface) -
         } else {
             (grips.snow - grips.ice * frozen) * tread
         };
-        return [mu.max(0.), grips.drag[4]];
+        // What pressing it down takes comes on top, from the snow itself.
+        return [mu.max(0.), grips.drag[4] + tyre.loss];
     }
     let (mu, rolling) = match bed.material {
         0 => (grips.road - grips.wet * bed.moisture, tyre.loss),
@@ -92,6 +94,8 @@ struct Patch<const W: usize> {
     /// of the cells and goes back.
     level: f64,
     spared: f64,
+    /// Which point of the body it is, if it is one.
+    spot: Option<usize>,
     /// How much deeper the rut is under the wheel than ahead of it, m.
     hole: f64,
     reference_pressure: f64,
@@ -101,6 +105,10 @@ struct Patch<const W: usize> {
     /// stands on both shoulders, and the bed under it bears the whole wheel.
     beside: f64,
     initial: [f64; 3],
+    /// On hard ground, where the tyre is what gives way.
+    rubber: Option<Rubber>,
+    /// The load that it stands with, N.
+    usual: f64,
     length: f64,
     width: f64,
     /// Middle of the rubber that bears, from the middle of the tyre, m.
@@ -115,6 +123,7 @@ impl<const W: usize> Patch<W> {
     fn new(
         v: &Vehicle,
         hit: Hit,
+        spot: Option<usize>,
         h: f64,
         m: &Motion<W>,
         incoming: &Row<W>,
@@ -139,7 +148,7 @@ impl<const W: usize> Patch<W> {
         // along the contact normal when predicting rim closure.
         let rim_limit = hit.wheel.map_or(f64::NEG_INFINITY, |i| {
             let w = &v.wheels[i];
-            let a = if w.grounded || v.carriage.is_some() {
+            let a = if !v.hangs(i) || v.carriage.is_some() {
                 0.
             } else {
                 v.pushes::<W>()[i] * normal.row.guide[i] / w.mass()
@@ -183,8 +192,9 @@ impl<const W: usize> Patch<W> {
         let ahead = add(hit.point, scale(hit.f, ahead));
         if wheel && on_snow {
             let [x, _, z] = ahead;
-            sunk = g.height(x, z) - g.loaded(x, z, tyre.presses, wide);
-            compaction_n = g.loading(x, z, tyre.presses, wide) * wide;
+            let presses = tyre.pressing(g.gravity());
+            sunk = g.height(x, z) - g.loaded(x, z, presses, wide);
+            compaction_n = g.loading(x, z, presses, wide) * wide;
         }
         let tread = if wheel {
             bite(grips, v.tyre, &hit.bed)
@@ -223,7 +233,17 @@ impl<const W: usize> Patch<W> {
             product(&rolling_hub.row, incoming),
         ];
         let hub_term = product(&rolling_hub.row, &long.delta);
+        // Soil and snow give way before the tyre bends much.
+        let rubber = hit
+            .wheel
+            .filter(|_| grips.compliant && !soft && !on_snow)
+            .map(|i| {
+                let rolls = speed - long.speed(m);
+                Rubber::new(&tyre, v.wheels[i].bent, rolls, lean, [g.gravity(), h])
+            });
         Some(Self {
+            rubber,
+            usual: mount.map_or(1., |m| m.load()),
             initial,
             reference_pressure: -1.,
             beside: 0.,
@@ -235,6 +255,7 @@ impl<const W: usize> Patch<W> {
             paid,
             level,
             spared: 0.,
+            spot,
             hole,
             hub_term,
             lat,
@@ -345,8 +366,16 @@ impl<const W: usize> Patch<W> {
         // gives all of it at any speed. Soil gives it by and by, as it is moved
         // along, and a wheel that leaves it soon moves it less.
         let hub = self.hub.speed(m) - self.hub_term * self.long.impulse;
-        let (grip, tread, hub_term) = (self.grip, self.tread, self.hub_term);
+        let (mut grip, tread, hub_term) = (self.grip, self.tread, self.hub_term);
         let borne = j * self.dry;
+        let (mut a, mut d, mut u, mut v) = (a, d, u, v);
+        if let Some(rubber) = &self.rubber {
+            // It is the pressure that tires the rubber, so what floats counts as well. Below
+            // half of its load it gains no more.
+            grip *= (self.usual / (j / h).max(0.5 * self.usual)).powf(self.tyre.tires);
+            let [soft, slips] = rubber.gives(borne / h, h);
+            (a, d, u, v) = (a + soft[0], d + soft[1], u + slips[0], v + slips[1]);
+        }
         let whole = (j + self.beside) * self.dry / h;
         let track = &mut self.track;
         let mut cap = |impulse: [f64; 2], slip: [f64; 2]| match track {
@@ -396,6 +425,10 @@ impl<const W: usize> Patch<W> {
         };
         self.long.set(m, result[0]);
         self.side.set(m, result[1]);
+        let slip = [self.long.speed(m), self.side.speed(m)];
+        if let Some(rubber) = &mut self.rubber {
+            rubber.bends(slip, grip, h);
+        }
         // The drag comes last. A wheel at rest is then held by its grip, and the two
         // do not push against each other.
         if self.rolling > 0. || self.compaction_n > 0. || self.hub.impulse != 0. {
@@ -479,6 +512,7 @@ impl<const W: usize> Patch<W> {
                 w.sinkage = sinkage;
                 w.length = length;
                 w.width = self.tyre.width;
+                w.bent = self.rubber.map_or([0.; 2], |r| r.bent());
                 w.pressure = pressure;
                 w.material = hit.bed.material;
             } else {
@@ -568,13 +602,13 @@ impl<const W: usize> Contacts<W> {
     pub fn build(v: &Vehicle, m: &Motion<W>, incoming: &Row<W>, g: &impl Road, h: f64) -> Self {
         let mut patches = Vec::with_capacity(2 * W + 4);
         let bench = v.carriage.is_some();
-        let wheels: [_; W] = g.wheels(|g, i| {
+        let wheels: [[_; 2]; W] = g.wheels(|g, i| {
             let hits = if bench && i > 0 {
                 [None; 2]
             } else {
                 wheel_hits(v, i, g)
             };
-            hits.map(|hit| Patch::new(v, hit?, h, m, incoming, g))
+            hits.map(|hit| Patch::new(v, hit?, None, h, m, incoming, g))
         });
         patches.extend(wheels.into_iter().flatten().flatten());
         for k in 1..patches.len() {
@@ -587,7 +621,7 @@ impl<const W: usize> Contacts<W> {
         if bench {
             return Self(patches);
         }
-        for &at in &v.build.body.points {
+        for (k, &at) in v.build.body.points.iter().enumerate() {
             let p = add(v.position, rotate(v.orientation, at));
             let bed = g.sample(p[0], p[2]);
             let n = normal(bed);
@@ -601,9 +635,20 @@ impl<const W: usize> Contacts<W> {
                 f: flat_forward(n),
                 gap,
             };
-            patches.extend(Patch::new(v, hit, h, m, incoming, g));
+            patches.extend(Patch::new(v, hit, Some(k), h, m, incoming, g));
         }
         Self(patches)
+    }
+    /// Begin with what each place bore in the last step. The solver finds the rest in a
+    /// few passes, and what lies still stays where it is.
+    pub fn recall(&mut self, m: &mut Motion<W>, v: &Vehicle, h: f64) {
+        for p in &mut self.0 {
+            let Some(spot) = p.spot else { continue };
+            let [normal, long, side] = v.leans[spot].map(|force| force * h);
+            p.normal.set(m, normal);
+            p.long.set(m, long);
+            p.side.set(m, side);
+        }
     }
     pub fn bottoming(&self, h: f64, m: &Motion<W>) -> bool {
         self.0
@@ -649,13 +694,18 @@ impl<const W: usize> Contacts<W> {
             w.lateral_force = 0.;
             w.slip = 0.;
             w.patch_speed = PatchSpeed::default();
+            w.bent = [0.; 2];
             w.sinkage = 0.;
             w.length = 0.;
             w.pressure = 0.;
             w.torque = 0.;
         }
         let mut reports = [WheelReport::default(); W];
+        v.leans.fill([0.; 3]);
         for p in &self.0 {
+            if let Some(spot) = p.spot {
+                v.leans[spot] = [&p.normal, &p.long, &p.side].map(|c| c.impulse / h);
+            }
             p.send(m, v, g, h, &mut reports);
         }
         for (w, report) in v.wheels.iter_mut().zip(reports) {

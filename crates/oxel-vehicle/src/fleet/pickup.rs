@@ -45,6 +45,14 @@ pub const TYRE: Tyre = Tyre {
     // sheet 1.
     inflation: 2.4e5,
     presses: 46_000.,
+    // Tall soft blocks: most grip at 14 degrees, as light truck tyres have it at 10 to 18.
+    corners: 11.,
+    pulls: 16.,
+    relaxes: 0.5,
+    calms: 0.1,
+    light: 0.1,
+    cambers: 0.1,
+    tires: 0.2,
     // Of the flexing tyre itself, on any ground, with that of the shafts. Five pickups
     // lose 0.007 to 0.010 of their weight at 22 mph (EPA, see `areas`).
     loss: 0.01,
@@ -158,7 +166,13 @@ fn build() -> Build {
                 rate,
             })
             .to_vec(),
-        grips: Grips::default(),
+        grips: Grips {
+            // Preserve the reference pickup's rigid contact and measured losses.
+            compliant: false,
+            road: 0.92,
+            drag: Grounds([0.04, 0.11, 0.045, 0.13, 0.04 - TYRE.loss]),
+            ..Grips::default()
+        },
         steering: Steering {
             lock: 0.56,
             // Drivers of cars reach 500 to 1000 degrees a second at the steering wheel, and

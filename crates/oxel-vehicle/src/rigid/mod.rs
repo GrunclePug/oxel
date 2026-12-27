@@ -21,6 +21,7 @@ pub use power::Power;
 mod rider;
 pub use rider::Feels;
 mod road;
+mod rubber;
 use road::DEFAULT_GRAVEL_D50;
 pub use road::{Lent, PLATE_PRESSURES, Road, Rolling};
 mod sizes;
@@ -49,13 +50,14 @@ pub const HUB_MASS: f64 = 40.;
 pub const SPIN_INERTIA: f64 = 2.4;
 pub const INERTIA: Vec3 = [2200., 2850., 950.];
 pub use oxel_systems::GRAVITY;
+use oxel_systems::STANDARD_GRAVITY;
 pub const STATIC_TRAVEL: f64 = 0.28;
 pub const MIN_TRAVEL: f64 = 0.10;
 pub const MAX_TRAVEL: f64 = 0.48;
 pub const TYRE_STIFFNESS: f64 = 210_000.;
-pub const CORNER_WEIGHT: f64 = (SPRUNG_MASS / 4. + HUB_MASS) * GRAVITY;
+pub const CORNER_WEIGHT: f64 = (SPRUNG_MASS / 4. + HUB_MASS) * STANDARD_GRAVITY;
 /// Travel in m at which an unloaded wheel of the pickup hangs.
-pub const FREE_TRAVEL: f64 = STATIC_TRAVEL + SPRUNG_MASS * GRAVITY / 4. / 24_000.;
+pub const FREE_TRAVEL: f64 = STATIC_TRAVEL + SPRUNG_MASS * STANDARD_GRAVITY / 4. / 24_000.;
 /// J in one spring of the pickup.
 pub fn spring_energy(travel: f64) -> f64 {
     pickup::SPRING.energy(travel)
@@ -176,6 +178,8 @@ pub struct Wheel {
     pub travel_rate: f64,
     pub deflection: f64,
     pub normal_load: f64,
+    /// How far its rubber is bent along and across on a hard road, m.
+    pub bent: [f64; 2],
     pub slip: f64,
     pub patch_speed: PatchSpeed,
     pub coating_kg: f64,
@@ -215,6 +219,7 @@ impl Wheel {
             steer: 0.,
             travel: mount.spring.stands,
             travel_rate: 0.,
+            bent: [0.; 2],
             deflection: 0.,
             normal_load: 0.,
             slip: 0.,
@@ -281,6 +286,8 @@ pub struct Vehicle {
     /// Its wheels wear coats, see [`Self::wears`].
     pub coated: bool,
     pub chassis_grounded: bool,
+    /// N that each point of the body bears along the normal, ahead and aside.
+    pub leans: Vec<Vec3>,
     /// How far its brakes have taken hold, 0 to 1.
     pub braking: f64,
     /// What a [`Rider`](crate::build::Rider) has felt so far.
@@ -296,6 +303,8 @@ pub struct Vehicle {
     /// The air around it, in which it burns its petrol and which holds it back.
     /// Whoever moves the pickup up a mountain or into the wind sets it.
     pub air: Air,
+    /// How strongly the ground pulls on which it was last, m/s².
+    pub gravity: f64,
 }
 impl Default for Vehicle {
     fn default() -> Self {
@@ -323,6 +332,7 @@ impl Vehicle {
             moulds: build.mounts.iter().map(|m| Mould::of(&m.tyre)).collect(),
             coated: false,
             chassis_grounded: false,
+            leans: vec![[0.; 3]; build.body.points.len()],
             braking: 0.,
             feels: Feels::default(),
             fallen: false,
@@ -330,6 +340,7 @@ impl Vehicle {
             carriage: None,
             power: Power::new(&build, air),
             air,
+            gravity: GRAVITY,
             build,
         };
         v.sync_wheels();
@@ -361,7 +372,11 @@ impl Vehicle {
             } = mount.spring;
             w.travel = w.travel.clamp(shortest, longest);
         }
-        self.fallen &= build.rider.is_some();
+        self.leans = vec![[0.; 3]; build.body.points.len()];
+        if build.rider.is_none() {
+            self.fallen = false;
+            self.feels = Feels::default();
+        }
         self.power.refit(&build);
         self.build = build;
         self.sync_wheels();
@@ -371,6 +386,7 @@ impl Vehicle {
     }
     /// Stand it on the ground of a place.
     pub fn put(mut self, x: f64, z: f64, yaw: f64, ground: &impl Road) -> Self {
+        self.gravity = ground.gravity();
         self.position = [x, self.build.height(), z];
         self.orientation = turn(Y, yaw);
         self.sync_wheels();

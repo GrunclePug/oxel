@@ -160,6 +160,51 @@ fn each_turns_to_the_side_it_is_steered_to_at_any_length_of_a_step() {
     }
 }
 
+/// On asphalt a pickup holds 0.7 to 0.85 g in a steady bend and a car with soft slicks
+/// not much more than 0.95. All of them push over the front wheels in the end, and need a
+/// slip angle before they hold at all.
+#[test]
+fn cars_hold_as_much_as_testers_find_and_push_wide_beyond_it() {
+    for build in fleet::all().iter().filter(|b| b.rider.is_none()) {
+        let name = build.name;
+        let mut g = Plain::default();
+        let mut build = build.clone();
+        Arc::make_mut(&mut build).grips.compliant = true;
+        let mut v = stands(&build, &g);
+        drive(&mut v, &mut g, TICK, 10., go(0.35, 0.));
+        // The angle in rad between where a wheel points and where it goes.
+        let slides = |v: &Vehicle, i: usize| {
+            let left = rotate(v.wheels[i].orientation, X);
+            let aside = dot(v.wheels[i].velocity, left);
+            -aside.atan2(dot(v.wheels[i].velocity, cross(left, Y)))
+        };
+        let (mut most, mut pull, mut soft) = (0_f64, 0_f64, None);
+        for i in 0..60 * 20 {
+            let gas = ((14. - ahead(&v)) * 0.3).clamp(0., 1.);
+            let was = v.velocity;
+            drive(&mut v, &mut g, TICK, TICK, go(gas, 0.05 * TICK * i as f64));
+            // How much its way bends, over a third of a second. How fast it turns says
+            // more than that while its tail comes round.
+            let left = unit_or([v.velocity[2], 0., -v.velocity[0]], X);
+            let now = dot(sub(v.velocity, was), left) / TICK / GRAVITY;
+            pull += (now - pull) * 0.05;
+            most = most.max(pull);
+            if pull > 0.3 && soft.is_none() {
+                soft = Some(slides(&v, 0).to_degrees());
+            }
+        }
+        assert!((0.6..0.95).contains(&most), "{name} holds {most:.2} g");
+        let soft = soft.expect("a bend of 0.3 g");
+        assert!(
+            (1. ..4.).contains(&soft),
+            "{name}: {soft:.1} degrees at 0.3 g"
+        );
+        let (front, rear) = (slides(&v, 0), slides(&v, v.wheels.len() - 1));
+        assert!(front > rear && rear > 0., "{name}: {front} and {rear} rad");
+        assert!(v.up()[1] > 0.95, "{name} fell over");
+    }
+}
+
 #[test]
 fn a_motorcycle_steers_the_other_way_first_and_then_leans_into_the_bend() {
     let mut g = Plain::default();

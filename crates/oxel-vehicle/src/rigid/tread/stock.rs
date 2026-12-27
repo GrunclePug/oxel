@@ -512,7 +512,7 @@ impl Passage {
         let start = (self.phase / DTHETA - span).floor() as isize;
         let end = (self.phase / DTHETA + span).ceil() as isize;
         let contact_rate = (-dot(w.velocity, w.normal)).max(0.) * self.dt;
-        let demand = GRAVITY + radius * w.omega.powi(2);
+        let demand = g.gravity() + radius * w.omega.powi(2);
         let h = self.tyre.tread().0;
         for i in 0..BANDS {
             let x = width * ((i as f64 + 0.5) / BANDS as f64 - 0.5);
@@ -563,8 +563,8 @@ impl Passage {
             // Do not take more than the layer can carry at the bottom.
             let pull_limit = traction / (rho * demand);
             let load_limit = w.normal_load / stiffness;
-            let probability =
-                traction / (traction + rho * GRAVITY * h) * w.pressure / (w.pressure + traction);
+            let probability = traction / (traction + rho * g.gravity() * h) * w.pressure
+                / (w.pressure + traction);
             let dose = probability * (self.turns + contact_rate / h);
             if dose <= 0. {
                 continue;
@@ -655,7 +655,7 @@ impl Passage {
             let mean_radial = rotate(w.orientation, [0., -cs, -sn]);
             let radial = w.omega.powi(2) * radius
                 + if w.grounded {
-                    GRAVITY * dot(mean_radial, DOWN)
+                    g.gravity() * dot(mean_radial, DOWN)
                 } else {
                     0.
                 };

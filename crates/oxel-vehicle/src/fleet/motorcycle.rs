@@ -35,6 +35,14 @@ const FRONT: Tyre = Tyre {
     damping: 0.3,
     inflation: 2.25e5,
     presses: 1.2e5,
+    // Sideslip and camber stiffness of motorcycle tyres (Cossalter, Motorcycle Dynamics, 2006).
+    corners: 15.,
+    pulls: 20.,
+    relaxes: 0.2,
+    calms: 0.1,
+    light: 0.1,
+    cambers: 0.95,
+    tires: 0.05,
     // 0.015 to 0.03 on asphalt (Cossalter 2006).
     loss: 0.02,
 };

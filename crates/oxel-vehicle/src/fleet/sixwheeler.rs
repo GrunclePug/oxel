@@ -33,6 +33,14 @@ const TYRE: Tyre = Tyre {
     damping: 0.28,
     inflation: 2e5,
     presses: 1e5,
+    // Estimates between those of the pickup and of lorries.
+    corners: 9.,
+    pulls: 14.,
+    relaxes: 0.7,
+    calms: 0.1,
+    light: 0.1,
+    cambers: 0.1,
+    tires: 0.2,
     loss: 0.012,
 };
 

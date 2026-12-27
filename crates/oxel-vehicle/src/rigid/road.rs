@@ -141,6 +141,9 @@ pub trait Road: Ground {
 /// meet the ground one after the other.
 pub struct Lent<'a>(pub &'a mut dyn Road);
 impl Ground for Lent<'_> {
+    fn gravity(&self) -> f64 {
+        self.0.gravity()
+    }
     fn sample(&self, x: f64, z: f64) -> Surface {
         self.0.sample(x, z)
     }

@@ -38,6 +38,14 @@ fn build() -> Build {
         // Off the road they run with a bar or less.
         inflation: 1e5,
         presses: 3.5e4,
+        // Estimates for paddles with little air.
+        corners: 8.,
+        pulls: 12.,
+        relaxes: 0.6,
+        calms: 0.1,
+        light: 0.1,
+        cambers: 0.2,
+        tires: 0.15,
         loss: 0.014,
     };
     let rear = Tyre {

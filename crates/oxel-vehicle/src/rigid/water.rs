@@ -4,9 +4,10 @@ use super::dynamics::*;
 use super::sizes::*;
 use super::*;
 
-/// Exhaust in m³/kg once water has cooled it, at 290 K and the pressure half a metre
-/// down.
-const COLD_GAS: f64 = 287. * 290. / 1.06e5;
+/// Exhaust once water has cooled it to 290 K, in J/kg, and how far down it comes out, as kg
+/// of water over each square metre.
+const COLD_GAS: f64 = 287. * 290.;
+const DOWN_THERE: f64 = 500.;
 
 impl TyreKind {
     /// Mechanical tread geometry (height in metres, plan void fraction).
@@ -131,7 +132,8 @@ pub(super) fn exchange<const W: usize>(
         accumulated.take(1., &k);
     }
     let arm = rotate(orientation, v.build.body.pipe);
-    let gas = (v.power.drive.made.air + v.power.drive.made.fuel) * COLD_GAS * dt;
+    let presses = v.air.pressure.max(1e3) + DOWN_THERE * g.gravity();
+    let gas = (v.power.drive.made.air + v.power.drive.made.fuel) * COLD_GAS / presses * dt;
     // It leaves so fast that it breaks up like a wave.
     g.breathe(
         add(v.position, arm),
