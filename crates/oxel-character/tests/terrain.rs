@@ -10,18 +10,21 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use oxel_character::{Gaits, Stride, Stroke, Swimmer, Swims, Walker, WaterMode};
+use oxel_core::{ChunkCoord, ChunkSource, ChunkView};
 use oxel_core::glam::{DVec2, DVec3};
 use oxel_core::{
-    Action, ChunkCoord, ChunkSource, ChunkView, Dump, DumpError, EntityKey, Game, InputFrame,
-    InputScript, Sim, SimRunner, Snapshot, libm,
+    Action, Dump, DumpError, EntityKey, Game, InputFrame, InputScript, Sim, SimRunner, Snapshot,
+    libm,
+};
+use oxel_terrain::stream::water;
+use oxel_terrain::{
+    COLLISION_RADIUS, Recipe, TerrainChunk, TerrainSource, World, required_around,
 };
 use oxel_physics::{Capsule, Heightfield, HitFilter, Physics};
-use oxel_terrain::stream::water;
-use oxel_terrain::{COLLISION_RADIUS, Recipe, TerrainChunk, TerrainSource, World, required_around};
 use oxel_water::Water;
 use serde::{Deserialize, Serialize};
 
-const TREK: &str = include_str!("../../oxel-terrain/recipes/trek.ron");
+const TREK: &str = include_str!("../../oxel-landscape/recipes/trek.ron");
 
 fn world() -> &'static Arc<World> {
     static W: OnceLock<Arc<World>> = OnceLock::new();
@@ -72,7 +75,7 @@ struct Timed {
 impl ChunkSource<TerrainChunk> for Timed {
     fn load(&mut self, c: ChunkCoord) -> Result<TerrainChunk, Box<dyn Error + Send + Sync>> {
         if self.slow {
-            let ms = (c.x * 7 + c.z * 3).rem_euclid(5);
+            let ms = (c.ijh()[0] * 7 + c.ijh()[1] * 3).rem_euclid(5);
             std::thread::sleep(Duration::from_millis(u64::try_from(ms).expect("0 to 4")));
         }
         self.terrain.load(c)
@@ -200,7 +203,7 @@ impl Game for Trek {
 
     fn dump(&self, sim: &Sim, out: &mut Dump) -> Result<(), DumpError> {
         out.resource("next", &self.next)?;
-        let colliders: Vec<ChunkCoord> = self.physics.terrain_chunks().collect();
+        let colliders = oxel_core::scene::dump_positions(self.physics.terrain_chunks());
         out.resource("terrain", &colliders)?;
         out.resource("water_bodies", &self.water.bodies.len())?;
         out.component::<Swimmer>(sim, "Swimmer")
@@ -243,7 +246,9 @@ fn play(slow_loads: bool) -> Run {
         if slow_loads && i % 7 == 0 {
             // Render-side wants arrive in their own order and are evicted
             // again: the simulation must not see them.
-            let far: Vec<ChunkCoord> = (0..3).map(|k| ChunkCoord::new(20 - k, 0, -5 + k)).collect();
+            let far: Vec<ChunkCoord> = (0..3)
+                .map(|k| oxel_core::scene::address(20 - k, 0, -5 + k))
+                .collect();
             runner.chunks_mut().want(&far).expect("wants");
         }
         runner.step(frame).expect("trek ticks");
@@ -343,8 +348,11 @@ fn the_walker_stays_on_the_ground_across_chunk_boundaries() {
         }
         if i > 0 {
             let (p, q) = (a.feet[i - 1], feet);
-            let (cp, cq) = (ChunkCoord::containing(p), ChunkCoord::containing(q));
-            if on_land && (cp.map(|c| (c.x, c.z)) != cq.map(|c| (c.x, c.z))) {
+            let (cp, cq) = (
+                oxel_core::scene::containing(p),
+                oxel_core::scene::containing(q),
+            );
+            if on_land && (cp.map(ChunkCoord::surface) != cq.map(ChunkCoord::surface)) {
                 crossings += 1;
                 let grade = (q.y - p.y).abs() / DVec2::new(q.x - p.x, q.z - p.z).length();
                 steepest = steepest.max(grade);
@@ -395,7 +403,7 @@ fn walking_into_the_valley_lake_swims_at_its_level() {
 fn isle_chunk_and_collider_timings() {
     use std::time::Instant;
     let recipe =
-        Recipe::parse(include_str!("../../oxel-terrain/recipes/isle.ron")).expect("parses");
+        Recipe::parse(include_str!("../../oxel-landscape/recipes/isle.ron")).expect("parses");
     let t = Instant::now();
     let world = World::generate(&recipe, oxel_terrain::default_threads());
     println!("isle generated in {:.2} s", t.elapsed().as_secs_f64());
@@ -420,7 +428,7 @@ fn isle_chunk_and_collider_timings() {
         };
         let t = Instant::now();
         physics
-            .add_terrain(ChunkCoord::new(x, 0, z), field)
+            .add_terrain(oxel_core::scene::address(x, 0, z), field)
             .expect("valid");
         collide.push(t.elapsed().as_secs_f64() * 1e3);
     }
@@ -469,7 +477,7 @@ fn synthetic(cx: i32, cz: i32, side: usize) -> Vec<f32> {
 /// origin.
 fn walk_from(base: i32, floating: bool) -> Vec<DVec3> {
     const SIDE: usize = 65;
-    let origin = ChunkCoord::new(base, 0, base).origin();
+    let origin = oxel_core::scene::origin(oxel_core::scene::address(base, 0, base));
     let ly = f64::from(synthetic(0, 0, SIDE)[24 * SIDE + 20]) + 0.05;
     let start = DVec3::new(origin.x + 20.0, ly, origin.z + 24.0);
     let mut physics = if floating {
@@ -484,7 +492,7 @@ fn walk_from(base: i32, floating: bool) -> Vec<DVec3> {
         .into_iter()
         .map(|(dx, dz)| {
             (
-                ChunkCoord::new(base + dx, 0, base + dz),
+                oxel_core::scene::address(base + dx, 0, base + dz),
                 synthetic(dx, dz, SIDE),
             )
         })

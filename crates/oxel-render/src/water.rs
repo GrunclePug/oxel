@@ -721,14 +721,16 @@ pub(crate) fn frame(
 ) -> WaterFrame {
     let (whole, subtick) = WaterWaves::clock(tick);
     let center = mesh_center(eye);
-    let size = oxel_core::chunk::CHUNK_SIZE;
+    let size = oxel_core::scene::EDGE;
     let chunk = if debug == WaterDebug::Domain {
-        oxel_core::ChunkCoord::containing(eye).unwrap_or_default()
+        oxel_core::scene::containing(eye)
+            .and_then(oxel_core::scene::indices)
+            .unwrap_or_default()
     } else {
-        oxel_core::ChunkCoord::default()
+        [0; 3]
     };
     let local = if debug == WaterDebug::Domain {
-        eye - chunk.origin()
+        eye - DVec3::from_array(chunk.map(f64::from)) * size
     } else {
         DVec3::ZERO
     };
@@ -774,9 +776,9 @@ pub(crate) fn frame(
         ],
         domain_eye: [local.x as f32, local.y as f32, local.z as f32, size as f32],
         domain_chunk_mode: [
-            chunk.x.cast_unsigned(),
-            chunk.y.cast_unsigned(),
-            chunk.z.cast_unsigned(),
+            chunk[0].cast_unsigned(),
+            chunk[1].cast_unsigned(),
+            chunk[2].cast_unsigned(),
             debug as u32,
         ],
         ocean_domain: [0.0; 4],

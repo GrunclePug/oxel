@@ -13,7 +13,7 @@ cloth bodies ground systems
 coat matter systems
 coat-render coat ground ground-render
 combat core physics
-core asset water weather
+core asset chunks water weather
 demo anim app asset character combat core inventory lifeskill nav npc physics quests render terrain water world
 divide ground soil
 drift ground systems vehicle

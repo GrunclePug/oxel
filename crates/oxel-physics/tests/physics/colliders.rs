@@ -33,7 +33,7 @@ fn sync_gives_the_same_colliders_in_any_order() {
     let coords = [(1, 0), (-1, 2), (0, 0), (1, 1), (0, 1)];
     let fields: Vec<(ChunkCoord, Vec<f32>)> = coords
         .iter()
-        .map(|&(x, z)| (ChunkCoord::new(x, 3, z), ramp(x)))
+        .map(|&(x, z)| (oxel_core::scene::address(x, 3, z), ramp(x)))
         .collect();
     fn field((c, h): &(ChunkCoord, Vec<f32>)) -> (ChunkCoord, Heightfield<'_>) {
         (
@@ -61,7 +61,7 @@ fn sync_gives_the_same_colliders_in_any_order() {
     // Ascending, as columns at y = 0.
     let mut want: Vec<ChunkCoord> = coords
         .iter()
-        .map(|&(x, z)| ChunkCoord::new(x, 0, z))
+        .map(|&(x, z)| oxel_core::scene::address(x, 0, z))
         .collect();
     want.sort();
     assert_eq!(listed, want);
@@ -77,8 +77,8 @@ fn sync_gives_the_same_colliders_in_any_order() {
         }
     );
     assert_eq!(a.terrain_chunks().count(), 3);
-    assert!(a.remove_terrain(ChunkCoord::new(0, 0, 0)));
-    assert!(!a.remove_terrain(ChunkCoord::new(0, 0, 0)));
+    assert!(a.remove_terrain(oxel_core::scene::address(0, 0, 0)));
+    assert!(!a.remove_terrain(oxel_core::scene::address(0, 0, 0)));
 }
 
 #[test]
@@ -86,7 +86,7 @@ fn the_collider_lies_on_the_samples() {
     let mut p = Physics::new();
     for x in 0..2 {
         p.add_terrain(
-            ChunkCoord::new(x, 0, 0),
+            oxel_core::scene::address(x, 0, 0),
             Heightfield {
                 side: SIDE,
                 heights: &ramp(x),
@@ -105,7 +105,7 @@ fn the_collider_lies_on_the_samples() {
 #[test]
 fn bad_heightfields_are_refused() {
     let mut p = Physics::new();
-    let at = ChunkCoord::new(0, 0, 0);
+    let at = oxel_core::scene::address(0, 0, 0);
     for (side, heights) in [
         (1, vec![0.0]),
         (3, vec![0.0; 8]),
@@ -132,7 +132,7 @@ fn recentring_keeps_everything_where_it_was() {
         DVec3::splat(0.5),
     );
     p.add_terrain(
-        ChunkCoord::new(0, 0, 0),
+        oxel_core::scene::address(0, 0, 0),
         Heightfield {
             side: SIDE,
             heights: &ramp(0),
@@ -171,7 +171,7 @@ fn sliding_along_a_chunk_seam_never_catches() {
     for z in 0..2 {
         for x in 0..2 {
             p.add_terrain(
-                ChunkCoord::new(x, 0, z),
+                oxel_core::scene::address(x, 0, z),
                 Heightfield {
                     side: SIDE,
                     heights: &ramp(x),
@@ -215,7 +215,7 @@ fn sync_chunk_boxes_adds_and_evicts_oriented_colliders() {
         glam::DQuat::IDENTITY,
         DVec3::new(4.0, 0.5, 4.0),
     )];
-    let c0 = ChunkCoord::new(0, 0, 0);
+    let c0 = oxel_core::scene::address(0, 0, 0);
     let sync = p.sync_chunk_boxes([(c0, &deck[..])]);
     assert_eq!(
         sync,
@@ -306,7 +306,7 @@ fn sync_chunk_shapes_scales_meshes_hulls_and_stops_characters() {
         DQuat::IDENTITY,
         DVec3::new(30.0, 0.5, 30.0),
     );
-    let c0 = ChunkCoord::new(0, 0, 0);
+    let c0 = oxel_core::scene::address(0, 0, 0);
     let placed = vec![
         PlacedShape {
             shape: scaled_mesh,

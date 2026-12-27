@@ -28,7 +28,7 @@ impl Action for Act {
 struct Source;
 impl ChunkSource<Water> for Source {
     fn load(&mut self, c: ChunkCoord) -> Result<Water, Box<dyn std::error::Error + Send + Sync>> {
-        Ok(if c.x == 1 {
+        Ok(if c.ijh()[0] == 1 {
             Water {
                 bodies: vec![WaterBody::River(River::straight(
                     DVec3::new(0.0, 0.3, 15.0),
@@ -48,7 +48,7 @@ struct World {
 }
 impl World {
     fn coord(tick: u64) -> ChunkCoord {
-        ChunkCoord::new(if (1..4).contains(&tick) { 1 } else { 0 }, 0, 0)
+        oxel_core::scene::address(if (1..4).contains(&tick) { 1 } else { 0 }, 0, 0)
     }
     fn resident(chunks: &ChunkView<'_, Water>, tick: u64) -> Self {
         Self {

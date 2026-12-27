@@ -9,6 +9,10 @@
 //! render section ([`with_render`]), which the simulation never reads. Entities are written archetype by archetype in the world's
 //! iteration order, and loading spawns them in that order, so queries visit
 //! them in the same order after a load as before it.
+//!
+//! [Disk slots](write_file) pin their own root in a world store shared by
+//! game and seed. The required addresses also travel with the RON so a slot
+//! copied on its own still works. Its source regenerates the clean cubes.
 
 use std::any::TypeId;
 use std::fs::File;
@@ -16,17 +20,62 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use hecs::{Archetype, ColumnBatchType, Component, EntityBuilder, TypeInfo};
+use oxel_chunks::Address;
 use ron::value::RawValue;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::Rng;
-use crate::chunk::ChunkCoord;
 use crate::dump::one_line;
 use crate::sim::{EntityKey, Sim, Tick};
 
+mod cubes;
+
 /// The save format this build writes and reads.
 pub const FORMAT: u32 = 1;
+
+#[derive(Deserialize, Serialize)]
+struct Cube {
+    face: Option<u8>,
+    level: u8,
+    ijh: [i128; 3],
+}
+
+fn write_cubes<S: serde::Serializer>(addresses: &[Address], out: S) -> Result<S::Ok, S::Error> {
+    out.collect_seq(addresses.iter().map(|address| Cube {
+        face: address.face(),
+        level: address.level(),
+        ijh: address.ijh(),
+    }))
+}
+
+fn read_cubes<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Vec<Address>, D::Error> {
+    // Compact RON omits struct names. Decode by the fields of each format.
+    #[derive(Deserialize)]
+    #[serde(rename = "ChunkCoord")]
+    struct Scene {
+        x: i32,
+        y: i32,
+        z: i32,
+    }
+
+    let raw = <&RawValue>::deserialize(input)?;
+    if let Ok(coords) = ron::from_str::<Vec<Scene>>(raw.get_ron()) {
+        return Ok(coords
+            .into_iter()
+            .map(|c| crate::scene::address(c.x, c.y, c.z))
+            .collect());
+    }
+    ron::from_str::<Vec<Cube>>(raw.get_ron())
+        .map_err(serde::de::Error::custom)?
+        .into_iter()
+        .map(|cube| match cube.face {
+            None => Ok(Address::flat(cube.level, cube.ijh)),
+            Some(face) => Address::planet(face, cube.level, cube.ijh)
+                .ok_or_else(|| serde::de::Error::custom("invalid planet cube")),
+        })
+        .collect()
+}
 
 /// Which game a save belongs to, and the version of that game's save data.
 ///
@@ -182,7 +231,11 @@ pub struct SaveFile {
     /// The key the next spawn gets.
     pub next_key: u64,
     /// The chunks the next tick needs, loaded again from their source.
-    pub chunks: Vec<ChunkCoord>,
+    #[serde(serialize_with = "write_cubes", deserialize_with = "read_cubes")]
+    pub chunks: Vec<Address>,
+    /// Immutable world root for disk saves. The inline list travels with copied slots.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cube_root: Option<oxel_chunks::Digest>,
     /// The entities, one group per archetype, in the world's order.
     pub groups: Vec<Group>,
     /// The game's own state.
@@ -463,7 +516,7 @@ pub fn write(
     kind: SaveKind,
     registry: &Registry,
     sim: &Sim,
-    chunks: &[ChunkCoord],
+    chunks: &[Address],
     state: GameState,
 ) -> Result<String, SaveError> {
     to_text(&capture(kind, registry, sim, chunks, state)?)
@@ -473,7 +526,7 @@ pub(crate) fn capture(
     kind: SaveKind,
     registry: &Registry,
     sim: &Sim,
-    chunks: &[ChunkCoord],
+    chunks: &[Address],
     state: GameState,
 ) -> Result<SaveFile, SaveError> {
     let key_id = TypeId::of::<EntityKey>();
@@ -529,6 +582,7 @@ pub(crate) fn capture(
         weather: None,
         next_key: sim.key_counter(),
         chunks: chunks.to_vec(),
+        cube_root: None,
         groups,
         state: state.values,
         render: None,
@@ -611,7 +665,7 @@ pub struct Restored {
     /// The game's own state.
     pub state: GameState,
     /// The chunks the next tick needs.
-    pub chunks: Vec<ChunkCoord>,
+    pub chunks: Vec<Address>,
 }
 
 /// Rebuilds the simulation a save holds.
@@ -747,16 +801,73 @@ pub fn render_of(text: &str) -> Result<Option<String>, SaveError> {
     Ok(file.render.map(|r| r.get_ron().to_string()))
 }
 
-/// Reads a save file's text.
+/// Writes a game slot atomically, recording its required cubes in the world store.
+/// On the first overwrite of an old save, keep the original beside it as `.legacy`.
 ///
 /// # Errors
 ///
-/// Returns [`SaveError::Io`] if it can't be read.
-pub fn read_file(path: &Path) -> Result<String, SaveError> {
-    std::fs::read_to_string(path).map_err(|source| SaveError::Io {
-        path: path.to_path_buf(),
+/// Returns the store or file error if the save cannot be published.
+pub fn write_file(path: &Path, text: &str) -> Result<(), SaveError> {
+    let io = |source| SaveError::Io {
+        path: path.to_owned(),
         source,
-    })
+    };
+    preserve_original(path).map_err(io)?;
+    // A slot manager can also write opaque text, including unreadable slots.
+    let Ok(mut file) = ron::from_str::<SaveFile>(text) else {
+        return write_atomic(path, text);
+    };
+    if file.format != FORMAT {
+        return write_atomic(path, text);
+    }
+    if let Some(root) = file.cube_root {
+        file.chunks = cubes::load(path, &file, root).map_err(io)?;
+    }
+    // A failed rename can leave a newer head, but old slots still pin their own roots.
+    file.cube_root = Some(cubes::publish(path, &file).map_err(io)?);
+    let saved = to_text(&file)?;
+    write_atomic(path, &saved)
+}
+
+fn preserve_original(path: &Path) -> std::io::Result<()> {
+    let previous = match std::fs::read(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    if let Ok(file) = ron::de::from_bytes::<SaveFile>(&previous)
+        && file.cube_root.is_none()
+    {
+        let backup = path.with_added_extension("legacy");
+        if let Err(e) = std::fs::hard_link(path, &backup) {
+            // A retry after a failed rename may already have made this backup.
+            if e.kind() != std::io::ErrorKind::AlreadyExists || std::fs::read(backup)? != previous {
+                return Err(e);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Reads a slot as portable text, restoring the exact required set at its saved root.
+///
+/// # Errors
+///
+/// Returns the file or store error if the slot cannot be read.
+pub fn read_file(path: &Path) -> Result<String, SaveError> {
+    let io = |source| SaveError::Io {
+        path: path.to_owned(),
+        source,
+    };
+    let text = std::fs::read_to_string(path).map_err(io)?;
+    let Ok(mut file) = ron::from_str::<SaveFile>(&text) else {
+        return Ok(text);
+    };
+    let Some(root) = file.cube_root.take() else {
+        return Ok(text);
+    };
+    file.chunks = cubes::load(path, &file, root).map_err(io)?;
+    to_text(&file)
 }
 
 #[cfg(test)]
@@ -771,6 +882,119 @@ mod tests {
         let mut registry = Registry::engine();
         registry.component::<Health>("Health");
         registry
+    }
+
+    #[test]
+    fn a_scene_save_migrates_once_and_reopens_at_its_own_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let slot = dir.path().join("slot.ron");
+        let original = include_str!("../tests/fixtures/scene-v1.ron");
+        std::fs::write(&slot, original).unwrap();
+        let kind = SaveKind {
+            game: "test",
+            version: 1,
+        };
+        let file = read(&read_file(&slot).unwrap(), kind).unwrap();
+        let first = Address::flat(0, [-7, 5, 2]);
+        assert_eq!(file.chunks, [first, Address::flat(0, [8, 0, 0]), first]);
+        let migrated = to_text(&file).unwrap();
+        write_file(&slot, &migrated).unwrap();
+        let backup = slot.with_added_extension("legacy");
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), original);
+        let saved = read(&std::fs::read_to_string(&slot).unwrap(), kind).unwrap();
+        assert_eq!(saved.rng.seed(), 5);
+        let root = saved.cube_root.unwrap();
+        let store = cubes::open(&slot, &saved).unwrap();
+        assert_eq!(store.head().unwrap().root, root);
+        assert_eq!(cubes::required(&store, root).unwrap(), file.chunks);
+        // Another writer already holds the database.
+        assert_eq!(read_file(&slot).unwrap(), migrated);
+        drop(store);
+
+        let mut newer = file.clone();
+        newer.chunks = vec![
+            Address::planet(2, 4, [1, 8, -3]).unwrap(),
+            Address::flat(9, [i128::MAX, i128::MIN, 5]),
+        ];
+        let second = dir.path().join("later.ron");
+        write_file(&second, &to_text(&newer).unwrap()).unwrap();
+        assert_eq!(
+            read(&read_file(&second).unwrap(), kind).unwrap().chunks,
+            newer.chunks
+        );
+        let reopened = read_file(&slot).unwrap();
+        assert_eq!(reopened, migrated);
+        assert_eq!(summary(&reopened).unwrap(), summary(original).unwrap());
+        assert_eq!(render_of(&reopened).unwrap(), render_of(original).unwrap());
+        let restored = restore(read(&reopened, kind).unwrap(), &test_registry()).unwrap();
+        assert_eq!(restored.sim.rng, file.rng);
+        assert_eq!(restored.state.get::<u32>("score").unwrap(), 17);
+        let entity = restored.sim.entity(EntityKey(2)).unwrap();
+        assert_eq!(
+            restored.sim.world.get::<&Health>(entity).unwrap().current,
+            3
+        );
+        let mut resident = oxel_chunks::Residency::new(oxel_chunks::Empty).unwrap();
+        resident.require(&restored.chunks).unwrap();
+        assert!(resident.get(first).is_some());
+
+        let other = tempfile::tempdir().unwrap();
+        let copy = other.path().join("portable.ron");
+        std::fs::copy(&slot, &copy).unwrap();
+        assert_eq!(read_file(&copy).unwrap(), migrated);
+        // In the original directory the world can supply the entire list.
+        let mut thin = saved;
+        thin.chunks.clear();
+        let thin_text = to_text(&thin).unwrap();
+        write_atomic(&copy, &thin_text).unwrap();
+        assert!(read_file(&copy).is_err());
+        write_atomic(&slot, &thin_text).unwrap();
+        assert_eq!(read_file(&slot).unwrap(), migrated);
+        let tagged = with_meta(&thin_text, thin.meta.as_ref().unwrap()).unwrap();
+        write_file(&slot, &tagged).unwrap();
+        assert_eq!(read_file(&slot).unwrap(), migrated);
+        assert_eq!(std::fs::read_to_string(backup).unwrap(), original);
+    }
+
+    #[test]
+    fn compact_scene_records_migrate_without_struct_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let slot = dir.path().join("slot.ron");
+        let compact = include_str!("../tests/fixtures/scene-compact.ron");
+        std::fs::write(&slot, compact).unwrap();
+        write_file(&slot, compact).unwrap();
+        let file: SaveFile = ron::from_str(&read_file(&slot).unwrap()).unwrap();
+        assert_eq!(file.chunks[0], Address::flat(0, [-7, 5, 2]));
+        assert_eq!(
+            std::fs::read_to_string(slot.with_added_extension("legacy")).unwrap(),
+            compact
+        );
+    }
+
+    #[test]
+    fn migration_never_overwrites_a_different_backup_and_can_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let slot = dir.path().join("slot.ron");
+        let original = include_str!("../tests/fixtures/scene-v1.ron");
+        std::fs::write(&slot, original).unwrap();
+        let backup = slot.with_added_extension("legacy");
+        std::fs::write(&backup, "unrelated").unwrap();
+        assert!(write_file(&slot, "broken").is_err());
+        assert!(write_file(&slot, original).is_err());
+        assert_eq!(std::fs::read_to_string(&slot).unwrap(), original);
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), "unrelated");
+        std::fs::write(&backup, original).unwrap();
+        write_file(&slot, original).unwrap();
+        assert!(read_file(&slot).unwrap().contains("Cube("));
+    }
+
+    #[test]
+    fn an_unreadable_autosave_slot_can_be_reused() {
+        let dir = tempfile::tempdir().unwrap();
+        let slot = dir.path().join("autosave.ron");
+        std::fs::write(&slot, [0xff]).unwrap();
+        write_file(&slot, include_str!("../tests/fixtures/scene-v1.ron")).unwrap();
+        assert!(read_file(&slot).unwrap().contains("Cube("));
     }
 
     #[test]

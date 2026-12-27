@@ -1,18 +1,15 @@
-//! Streaming terrain into the simulation: a [`ChunkSource`] that
-//! samples chunks from a generated [`World`], the policy that names the
-//! chunks a tick requires, and the water bodies of the resident chunks.
-//!
-//! Terrain chunks are columns: coordinates with `y = 0`. Every chunk is a
-//! pure function of the world and its coordinate, so what the simulation sees
-//! never depends on the order or speed chunks load in.
+//! Sample the generated world for a simulation cube, including water, roads
+//! and settlements. The demo requests surface cells of its flat chart.
+//! Loading order never affects the samples.
 
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use oxel_core::{ChunkCoord, ChunkSource, ChunkView};
 use oxel_core::glam::{DVec2, DVec3};
-use oxel_core::{CHUNK_SIZE, ChunkCoord, ChunkSource, ChunkView};
+use oxel_core::scene::EDGE;
 use oxel_water::{Area, Pool, River, Water, WaterBody};
 
 use crate::road::{Bridge, RoadPiece};
@@ -48,8 +45,8 @@ impl TerrainChunk {
         let chunk = world.chunk(cx, cz);
         let pools = pools(&chunk);
         let (x0, z0) = chunk.origin();
-        let x1 = x0 + CHUNK_SIZE;
-        let z1 = z0 + CHUNK_SIZE;
+        let x1 = x0 + EDGE;
+        let z1 = z0 + EDGE;
         let rivers = world.river_courses_in(DVec2::new(x0, z0), DVec2::new(x1, z1));
         let sites = world.sites_in(x0, z0, x1, z1);
         let roads = world.road_pieces_in(x0, z0, x1, z1);
@@ -74,7 +71,7 @@ fn pools(c: &Chunk) -> Vec<Pool> {
     let s = c.spacing;
     let edge = |k: usize, lo: f64| {
         let v = lo + crate::flow::fu(k) * s;
-        ((v - s / 2.0).max(lo), (v + s / 2.0).min(lo + CHUNK_SIZE))
+        ((v - s / 2.0).max(lo), (v + s / 2.0).min(lo + EDGE))
     };
     // (first col, last col, level bits) of each run in a row.
     let runs = |row: usize| {
@@ -183,13 +180,14 @@ impl World {
 pub fn required_around(points: &[DVec3], radius: i32) -> Vec<ChunkCoord> {
     let mut out = Vec::new();
     for &p in points {
-        let Some(c) = ChunkCoord::containing(p) else {
+        let Some([cx, _, cz]) = oxel_core::scene::containing(p).and_then(oxel_core::scene::indices)
+        else {
             continue;
         };
         for dz in -radius..=radius {
             for dx in -radius..=radius {
-                if let (Some(x), Some(z)) = (c.x.checked_add(dx), c.z.checked_add(dz)) {
-                    out.push(ChunkCoord::new(x, 0, z));
+                if let (Some(x), Some(z)) = (cx.checked_add(dx), cz.checked_add(dz)) {
+                    out.push(oxel_core::scene::address(x, 0, z));
                 }
             }
         }
@@ -288,10 +286,9 @@ impl TerrainSource {
 
 impl ChunkSource<TerrainChunk> for TerrainSource {
     fn load(&mut self, coord: ChunkCoord) -> Result<TerrainChunk, Box<dyn Error + Send + Sync>> {
-        if coord.y != 0 {
-            return Err(format!("terrain chunks are columns at y = 0, not y = {}", coord.y).into());
-        }
-        let world = self.world()?;
-        Ok(TerrainChunk::build(world, coord.x, coord.z))
+        let Some([x, 0, z]) = oxel_core::scene::indices(coord) else {
+            return Err(format!("outside the landscape's surface chart: {coord:?}").into());
+        };
+        Ok(TerrainChunk::build(self.world()?, x, z))
     }
 }

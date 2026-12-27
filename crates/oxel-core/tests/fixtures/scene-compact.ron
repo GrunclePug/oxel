@@ -1,0 +1,1 @@
+(format:1,game:"test",version:1,tick:(120),rng:(seed:5,stream:0,state:2432932228765971415,inc:1),next_key:3,chunks:[(x:-7,y:2,z:5),(x:8,y:0,z:0),(x:-7,y:2,z:5)],groups:[(components:["Health"],entities:[(key:2,values:[Health(current: 3, max: 7)])])],state:[("score",17)],render:Some(Render(version:1,anchor:None)),meta:Some((saved_at:1794000000,label:"Ada")))

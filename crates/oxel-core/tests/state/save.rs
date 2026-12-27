@@ -2,10 +2,11 @@
 //! allocator, query order and its own state continues after a save and load
 //! exactly as the run that never stopped; bad saves fail with clear errors.
 
+use oxel_chunks::{Address, CubeSource, Empty, View};
 use oxel_combat::{Damages, Health};
 use oxel_core::{
-    Action, ChunkCoord, ChunkSource, ChunkView, Dump, DumpError, EntityKey, Game, GameState,
-    InputFrame, NoChunks, Registry, SaveError, SaveFile, SaveKind, Sim, SimRunner, Snapshot,
+    Action, Dump, DumpError, EntityKey, Game, GameState, InputFrame, Registry, SaveError, SaveFile,
+    SaveKind, Sim, SimRunner, Snapshot,
 };
 use serde::{Deserialize, Serialize};
 
@@ -58,15 +59,15 @@ impl Game for Bugs {
 
     const SAVES: Option<SaveKind> = Some(KIND);
 
-    fn chunk_source() -> Box<dyn ChunkSource<()>> {
-        Box::new(NoChunks)
+    fn chunk_source() -> Box<dyn CubeSource<()>> {
+        Box::new(Empty)
     }
 
-    fn start_chunks() -> Vec<ChunkCoord> {
+    fn start_chunks() -> Vec<Address> {
         Vec::new()
     }
 
-    fn new(sim: &mut Sim, _: &ChunkView<'_, ()>) -> anyhow::Result<Self> {
+    fn new(sim: &mut Sim, _: &View<'_, ()>) -> anyhow::Result<Self> {
         for i in 0..6 {
             let x = f64::from(i);
             sim.spawn((Pos(x, -x), Health::new(60), Memory { seen: 0, last: 0 }));
@@ -77,17 +78,17 @@ impl Game for Bugs {
         })
     }
 
-    fn required_chunks(&self, sim: &Sim, out: &mut Vec<ChunkCoord>) {
+    fn required_chunks(&self, sim: &Sim, out: &mut Vec<Address>) {
         // One chunk under the first bug, so saves carry a chunk list.
         if let Some(p) = sim.world.query::<&Pos>().iter().next() {
-            out.push(ChunkCoord::new(i32::from(p.0 > 0.0), 0, 0));
+            out.push(oxel_core::scene::address(i32::from(p.0 > 0.0), 0, 0));
         }
     }
 
     fn tick(
         &mut self,
         sim: &mut Sim,
-        _: &ChunkView<'_, ()>,
+        _: &View<'_, ()>,
         input: &InputFrame<Act>,
     ) -> anyhow::Result<()> {
         let t = sim.tick.0;
@@ -172,7 +173,7 @@ impl Game for Bugs {
         out.put("damages", &self.damages)
     }
 
-    fn load(sim: &mut Sim, _: &ChunkView<'_, ()>, state: &GameState) -> anyhow::Result<Self> {
+    fn load(sim: &mut Sim, _: &View<'_, ()>, state: &GameState) -> anyhow::Result<Self> {
         let _ = sim;
         Ok(Self {
             score: state.get("score")?,
@@ -408,24 +409,19 @@ impl Game for Leaky {
         game: "leaky",
         version: 1,
     });
-    fn chunk_source() -> Box<dyn ChunkSource<()>> {
-        Box::new(NoChunks)
+    fn chunk_source() -> Box<dyn CubeSource<()>> {
+        Box::new(Empty)
     }
-    fn start_chunks() -> Vec<ChunkCoord> {
+    fn start_chunks() -> Vec<Address> {
         Vec::new()
     }
-    fn new(sim: &mut Sim, _: &ChunkView<'_, ()>) -> anyhow::Result<Self> {
+    fn new(sim: &mut Sim, _: &View<'_, ()>) -> anyhow::Result<Self> {
         sim.spawn((Pos(0.0, 0.0),));
         sim.spawn((Pos(1.0, 0.0), Marked(1)));
         Ok(Self)
     }
-    fn required_chunks(&self, _: &Sim, _: &mut Vec<ChunkCoord>) {}
-    fn tick(
-        &mut self,
-        _: &mut Sim,
-        _: &ChunkView<'_, ()>,
-        _: &InputFrame<Act>,
-    ) -> anyhow::Result<()> {
+    fn required_chunks(&self, _: &Sim, _: &mut Vec<Address>) {}
+    fn tick(&mut self, _: &mut Sim, _: &View<'_, ()>, _: &InputFrame<Act>) -> anyhow::Result<()> {
         Ok(())
     }
     fn extract(&self, _: &Sim, _: &mut Snapshot) {}

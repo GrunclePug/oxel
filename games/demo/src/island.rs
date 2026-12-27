@@ -16,19 +16,19 @@ use std::sync::{Arc, OnceLock};
 use anyhow::Context;
 use oxel_asset::ModelId;
 use oxel_character::{Gaits, Stride, Stroke, Swimmer, Swims, WaterMode};
+use oxel_core::{ChunkCoord, ChunkSource, ChunkView};
 use oxel_core::glam::{DQuat, DVec3};
 use oxel_core::snapshot::Sky;
 use oxel_core::{
-    AnimState, BodyView, CameraState, ChunkCoord, ChunkSource, ChunkView, Clip, Dump, DumpError,
-    EntityKey, Environment, Game, InputFrame, Instance, InstanceFlags, Sim, Skinned, Snapshot,
-    SoundEvent, TICK_DT, Tick, libm,
+    AnimState, BodyView, CameraState, Clip, Dump, DumpError, EntityKey, Environment, Game,
+    InputFrame, Instance, InstanceFlags, Sim, Skinned, Snapshot, SoundEvent, TICK_DT, Tick, libm,
 };
-use oxel_physics::{Heightfield, Physics};
 use oxel_terrain::stream::water;
 use oxel_terrain::{
     COLLISION_RADIUS, CellKind, Recipe, TerrainChunk, TerrainError, TerrainSource, World,
     required_around,
 };
+use oxel_physics::{Heightfield, Physics};
 use oxel_water::Water;
 use serde::Serialize;
 
@@ -38,7 +38,7 @@ use crate::{
 };
 
 /// The island's recipe: the generator's small test world.
-pub const RECIPE: &str = include_str!("../../../crates/oxel-terrain/recipes/small.ron");
+pub const RECIPE: &str = include_str!("../../../crates/oxel-landscape/recipes/small.ron");
 
 /// How far inland of the beach she starts, in metres.
 const INLAND: f64 = 10.0;
@@ -547,7 +547,8 @@ impl Game for Island {
 
     fn dump(&self, sim: &Sim, out: &mut Dump) -> Result<(), DumpError> {
         out.resource("Clock", &self.clock)?;
-        out.resource("terrain", &self.colliders())?;
+        let colliders = oxel_core::scene::dump_positions(self.physics.terrain_chunks());
+        out.resource("terrain", &colliders)?;
         out.resource("water_bodies", &self.water.bodies.len())?;
         out.component::<Islander>(sim, "Islander")
     }

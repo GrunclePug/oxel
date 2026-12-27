@@ -1,3 +1,4 @@
+#![deprecated(note = "Use oxel_chunks for residency and oxel_landscape for generation")]
 //! Seeded open-world terrain for Oxel.
 //!
 //! A [`Recipe`] (RON text) and its seed fix a whole landscape: a continent

@@ -227,9 +227,9 @@ const LOOK_PER_COUNT: f64 = 0.002;
 /// How fast the body turns toward the walk in third person, in radians per second.
 const TURN_SPEED: f64 = 8.0;
 /// The one chunk the gallery fills.
-const GALLERY: ChunkCoord = ChunkCoord::new(0, 0, 0);
+const GALLERY: ChunkCoord = oxel_core::scene::address(0, 0, 0);
 /// The chunk the yard outside fills, a kilometre east.
-const YARD: ChunkCoord = ChunkCoord::new(16, 0, 0);
+const YARD: ChunkCoord = oxel_core::scene::address(16, 0, 0);
 /// Ticks over which the player's animation crossfades when the gait changes.
 pub const ANIM_FADE: u32 = 8;
 

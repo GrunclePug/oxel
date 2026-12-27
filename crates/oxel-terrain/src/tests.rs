@@ -12,7 +12,7 @@ fn small() -> &'static World {
     W.get_or_init(|| World::generate(&Recipe::parse(SMALL).expect("small recipe parses"), 4))
 }
 
-/// Chunks hashed by the determinism test: centre, west coast, range,
+/// Surface patches hashed by the determinism test: centre, west coast, range,
 /// volcano, plain, and open sea in the south-west corner.
 const HASHED: [(i32, i32); 6] = [(0, 0), (-25, 4), (-3, -14), (11, 11), (-8, 9), (-31, 30)];
 
@@ -270,7 +270,7 @@ fn wet_chunks(w: &World) -> [(i32, i32); 2] {
     let cell = (0..w.lake.len()).find(|&i| w.lake[i] > 0).expect("a lake");
     let (x, z) = w.cell_centre(cell);
     let at = |v: f64| {
-        let c = (v / oxel_core::CHUNK_SIZE).floor();
+        let c = (v / oxel_core::scene::EDGE).floor();
         #[expect(
             clippy::cast_possible_truncation,
             reason = "a chunk index of a 4 km world"
@@ -288,7 +288,7 @@ fn streamed_chunks_are_the_same_whatever_order_they_load_in() {
     let [lake, sea] = wet_chunks(&w);
     let coords: Vec<ChunkCoord> = [lake, sea, (0, 0), (11, 11), (lake.0 + 1, lake.1)]
         .iter()
-        .map(|&(x, z)| ChunkCoord::new(x, 0, z))
+        .map(|&(x, z)| oxel_core::scene::address(x, 0, z))
         .collect();
     let mut forward = crate::TerrainSource::new(std::sync::Arc::clone(&w));
     let mut backward = crate::TerrainSource::new(std::sync::Arc::clone(&w));
@@ -304,14 +304,15 @@ fn streamed_chunks_are_the_same_whatever_order_they_load_in() {
     b.reverse();
     assert!(a == b, "chunks differ by load order");
     for (c, t) in coords.iter().zip(&a) {
-        assert_eq!(*t, crate::TerrainChunk::build(&w, c.x, c.z));
+        let [x, _, z] = oxel_core::scene::indices(*c).expect("column");
+        assert_eq!(*t, crate::TerrainChunk::build(&w, x, z));
     }
     // Generated lazily from a recipe on the loader thread: the same chunks.
     let mut lazy =
         crate::TerrainSource::from_recipe(Recipe::parse(SMALL).expect("parses"), None, 2);
     assert!(lazy.load(coords[0]).expect("loads") == a[0]);
     // Terrain chunks are columns.
-    assert!(forward.load(ChunkCoord::new(0, 1, 0)).is_err());
+    assert!(forward.load(oxel_core::scene::address(0, 1, 0)).is_err());
 }
 
 #[test]
@@ -377,7 +378,7 @@ fn the_required_set_is_the_block_around_each_character() {
     // Ascending chunk order: by x, then z.
     let want: Vec<ChunkCoord> = [-1, 0, 1]
         .iter()
-        .flat_map(|&x| [-2, -1, 0].map(|z| ChunkCoord::new(x, 0, z)))
+        .flat_map(|&x| [-2, -1, 0].map(|z| oxel_core::scene::address(x, 0, z)))
         .collect();
     assert_eq!(one, want);
     // Two characters a chunk apart share six; the order they come in doesn't matter.
@@ -395,7 +396,9 @@ fn water_over_resident_chunks_does_not_depend_on_their_order() {
     let w = std::sync::Arc::new(small().clone());
     let [lake, _] = wet_chunks(&w);
     let coords: Vec<ChunkCoord> = (-1..=1)
-        .flat_map(|dz| (-1..=1).map(move |dx| ChunkCoord::new(lake.0 + dx, 0, lake.1 + dz)))
+        .flat_map(|dz| {
+            (-1..=1).map(move |dx| oxel_core::scene::address(lake.0 + dx, 0, lake.1 + dz))
+        })
         .collect();
     let mut chunks =
         Chunks::new(crate::TerrainSource::new(std::sync::Arc::clone(&w))).expect("loader");
@@ -420,14 +423,14 @@ fn water_over_resident_chunks_does_not_depend_on_their_order() {
         .count();
     assert!(rivers <= listed);
     // A chunk not resident adds nothing.
-    let far = [ChunkCoord::new(lake.0 + 9, 0, lake.1)];
+    let far = [oxel_core::scene::address(lake.0 + 9, 0, lake.1)];
     assert!(crate::stream::water(&view, &far).bodies.is_empty());
 }
 
 #[test]
 fn a_course_crossing_two_columns_keeps_its_id_and_ribbon() {
-    use oxel_core::glam::DVec2;
     use oxel_core::{ChunkCoord, Chunks};
+    use oxel_core::glam::DVec2;
     use oxel_water::WaterBody;
     let w = std::sync::Arc::new(small().clone());
     let half = DVec2::new(w.half_x, w.half_z);
@@ -438,8 +441,8 @@ fn a_course_crossing_two_columns_keeps_its_id_and_ribbon() {
             let mut coords: Vec<_> = river
                 .sections()
                 .iter()
-                .filter_map(|s| ChunkCoord::containing(s.center))
-                .map(|c| ChunkCoord::new(c.x, 0, c.z))
+                .filter_map(|s| oxel_core::scene::containing(s.center))
+                .map(ChunkCoord::surface)
                 .collect();
             coords.sort_unstable();
             coords.dedup();
@@ -939,17 +942,18 @@ fn check_platforms(w: &World) -> usize {
         // No step between neighbouring samples may exceed a walker's step height.
         let r_bound = site.radius_m + site.blend_m;
         let corner = |offset| {
-            oxel_core::ChunkCoord::containing(oxel_core::glam::DVec3::new(
+            oxel_core::scene::containing(oxel_core::glam::DVec3::new(
                 site.centre.0 + offset,
                 0.0,
                 site.centre.1 + offset,
             ))
+            .and_then(oxel_core::scene::indices)
             .expect("test platform lies inside the chunk grid")
         };
         let min = corner(-r_bound);
         let max = corner(r_bound);
-        for cz in min.z..=max.z {
-            for cx in min.x..=max.x {
+        for cz in min[2]..=max[2] {
+            for cx in min[0]..=max[0] {
                 let chunk = w.chunk(cx, cz);
                 let (x0, z0) = chunk.origin();
                 let side = chunk.side;

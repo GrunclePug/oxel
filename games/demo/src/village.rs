@@ -10,7 +10,7 @@ use oxel_physics::Physics;
 use oxel_world::{Door, Doorway, EnvironmentOverride, Hinge, IndoorFog, InteriorSpace};
 
 /// The chunk the village fills, two kilometres east of the gallery.
-pub const CHUNK: ChunkCoord = ChunkCoord::new(32, 0, 0);
+pub const CHUNK: ChunkCoord = oxel_core::scene::address(32, 0, 0);
 
 /// How far from the middle of a doorway, horizontally, the player can
 /// reach to open or close its door, in metres.

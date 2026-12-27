@@ -359,7 +359,7 @@ impl Physics {
     /// Positions in and out of every call stay realm coordinates; only
     /// rapier's own numbers change, so they stay small near the origin.
     pub fn recenter(&mut self, coord: ChunkCoord) {
-        let corner = coord.origin();
+        let corner = oxel_core::scene::origin(coord);
         let origin = DVec3::new(corner.x, 0.0, corner.z);
         let shift = origin - self.origin;
         if shift == DVec3::ZERO {
@@ -383,7 +383,7 @@ impl Physics {
         if off.x.abs() <= RECENTER_DISTANCE && off.z.abs() <= RECENTER_DISTANCE {
             return false;
         }
-        let Some(coord) = ChunkCoord::containing(point) else {
+        let Some(coord) = oxel_core::scene::containing(point) else {
             return false;
         };
         self.recenter(coord);

@@ -388,7 +388,7 @@ impl Physics {
 
 /// Terrain chunks are columns: keyed with `y = 0`.
 fn column(c: ChunkCoord) -> ChunkCoord {
-    ChunkCoord::new(c.x, 0, c.z)
+    c.surface()
 }
 
 fn heightfield_collider(
@@ -419,7 +419,7 @@ fn heightfield_collider(
     let heights = Array2::new(side, side, data);
     // The shape spans [-scale/2, scale/2] in x and z around its position:
     // centre it on the chunk, so its samples land on the chunk's grid.
-    let centre = coord.origin() + DVec3::new(CHUNK_SIZE / 2.0, 0.0, CHUNK_SIZE / 2.0);
+    let centre = oxel_core::scene::origin(coord) + DVec3::new(CHUNK_SIZE / 2.0, 0.0, CHUNK_SIZE / 2.0);
     let centre = DVec3::new(centre.x, 0.0, centre.z) - origin;
     let scale = DVec3::new(CHUNK_SIZE, 1.0, CHUNK_SIZE);
     // Fixed internal edges: a capsule sliding across the grid doesn't catch on

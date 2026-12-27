@@ -2667,6 +2667,7 @@ dependencies = [
  "hecs",
  "libm",
  "oxel-asset",
+ "oxel-chunks",
  "oxel-combat",
  "oxel-water",
  "oxel-weather",
