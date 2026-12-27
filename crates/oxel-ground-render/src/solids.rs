@@ -130,6 +130,33 @@ fn keep(list: &mut Vec<Draw>, shape: usize, i: u32) {
 }
 
 impl Solids {
+    /// Upload coloured primitives as one rigid shape. Each mesh has a local
+    /// translation in metres and a colour in linear RGB. For other materials
+    /// or different normals use [Self::shape] directly.
+    pub fn compound(
+        &mut self,
+        gpu: &Gpu,
+        rough: f32,
+        pieces: impl IntoIterator<Item = (crate::Shape, [f32; 3], [f32; 3])>,
+    ) -> usize {
+        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+        for (mesh, offset, colour) in pieces {
+            let first = vertices.len() as u32;
+            indices.extend(mesh.triangles.into_iter().flatten().map(|i| i + first));
+            for (point, normal) in mesh.corners.into_iter().zip(mesh.normals) {
+                let position = (Vec3::from(point) + Vec3::from(offset)).to_array();
+                vertices.push(SolidVertex {
+                    position,
+                    normal,
+                    colour,
+                    rough,
+                    ..SolidVertex::default()
+                });
+            }
+        }
+        self.shape(gpu, &vertices, &indices)
+    }
+
     /// Keeps the triangles on the graphics card. Both sides of them show.
     pub fn shape(&mut self, gpu: &Gpu, vertices: &[SolidVertex], indices: &[u32]) -> usize {
         self.shapes

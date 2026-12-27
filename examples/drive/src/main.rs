@@ -5,17 +5,14 @@ mod window;
 use anyhow::{Result, ensure};
 use clap::Parser;
 use glam::DVec3;
-use oxel_audio::{
-    Listener,
-    live::{Mix, Path, Playback},
-};
+use oxel_audio::live::{Mix, Playback};
 
 use oxel_ground::{
     Column, Controls, Domain, Location,
     sky::{Planet, Site, Sky, Spell},
 };
 use oxel_ground_render::{Gpu, camera::Orbit, offscreen};
-use oxel_machine_sound::{Machine, Tick, Traffic};
+use oxel_machine_sound::{Tick, Traffic};
 use picture::Picture;
 use std::path::PathBuf;
 
@@ -71,30 +68,12 @@ impl Drive {
         let pose = self.world.pose();
         self.camera.follow(pose, dt);
         let eye = self.camera.eye();
-        let forward = DVec3::from(self.camera.target.relative_to(eye)).normalize();
-        let ears = Listener {
-            pos: DVec3::ZERO,
-            forward,
-            right: forward.cross(DVec3::Y).normalize(),
-        };
-        let path = Path::new(
-            &ears,
-            pose.position.relative_to(eye).into(),
-            DVec3::ZERO,
-            false,
-        );
         let car = self.world.pickup().expect("the pass has a pickup");
-        let tick = Tick {
-            machines: [Machine::vehicle(path, car)],
-            ..Tick::default()
-        };
-        let mix = Mix {
-            volume: tick.sound.volume as f32,
-            level: true,
-            speed: 1.,
-            ..Mix::default()
-        };
-        (tick, mix)
+        Tick::following(
+            car,
+            pose.position.relative_to(eye).into(),
+            self.camera.target.relative_to(eye).into(),
+        )
     }
 }
 
@@ -120,7 +99,9 @@ fn main() -> Result<()> {
         let shots = oxel_capture::Sequence::new(dir, 0, opts.frames, TICK_HZ)?;
         let gpu = Gpu::new(&wgpu::Instance::default(), None)?;
         let target = offscreen(&gpu.device, SIZE);
-        Some((shots, Picture::new(gpu, target.format())?, target))
+        let mut picture = Picture::new(gpu, target.format(), SIZE)?;
+        picture.view.wait = true;
+        Some((shots, picture, target))
     } else {
         None
     };

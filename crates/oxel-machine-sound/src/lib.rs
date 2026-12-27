@@ -314,6 +314,35 @@ impl<const N: usize> Default for Tick<N> {
     }
 }
 
+impl Tick<1> {
+    /// One vehicle followed by a level camera. The source travels with the
+    /// listener, so the Doppler shift is zero. Use [Machine::vehicle] with a
+    /// relative velocity for a pass-by, or separate paths for a cab.
+    pub fn following(
+        car: &Vehicle,
+        from_eye: DVec3,
+        forward: DVec3,
+    ) -> (Self, oxel_audio::live::Mix) {
+        let ears = oxel_audio::Listener {
+            pos: DVec3::ZERO,
+            forward: forward.normalize_or_zero(),
+            right: forward.cross(DVec3::Y).normalize_or_zero(),
+        };
+        let path = Path::new(&ears, from_eye, DVec3::ZERO, false);
+        let tick = Self {
+            machines: [Machine::vehicle(path, car)],
+            ..Self::default()
+        };
+        let mix = oxel_audio::live::Mix {
+            volume: tick.sound.volume as f32,
+            level: tick.sound.level,
+            speed: 1.,
+            ..Default::default()
+        };
+        (tick, mix)
+    }
+}
+
 fn motor(i: usize) -> motor::Motor {
     motor::Motor::new(0xdec4_051b ^ i as u32)
 }

@@ -1,9 +1,7 @@
 //! A pickup made of coloured blocks, with the four spinning wheels of the simulation.
-use super::{Drive, SIZE};
+use super::Drive;
 use anyhow::Result;
-use glam::Vec3;
-use oxel_coat::shapes::Mesh as Shape;
-use oxel_ground_render::{Gpu, Landscape, Part, SolidVertex, Solids};
+use oxel_ground_render::{Gpu, Landscape, Part, Shape, Solids};
 use wgpu::{Texture, TextureFormat};
 
 pub struct Picture {
@@ -13,31 +11,8 @@ pub struct Picture {
     wheel: usize,
 }
 
-fn shape(
-    gpu: &Gpu,
-    solids: &mut Solids,
-    pieces: impl IntoIterator<Item = (Shape, [f32; 3], [f32; 3])>,
-) -> usize {
-    let (mut vertices, mut indices) = (Vec::new(), Vec::new());
-    for (mesh, offset, colour) in pieces {
-        let first = vertices.len() as u32;
-        indices.extend(mesh.triangles.into_iter().flatten().map(|i| i + first));
-        for (point, normal) in mesh.corners.into_iter().zip(mesh.normals) {
-            let position = (Vec3::from(point) + Vec3::from(offset)).to_array();
-            vertices.push(SolidVertex {
-                position,
-                normal,
-                colour,
-                rough: 0.54,
-                ..SolidVertex::default()
-            });
-        }
-    }
-    solids.shape(gpu, &vertices, &indices)
-}
-
 impl Picture {
-    pub fn new(gpu: Gpu, format: TextureFormat) -> Result<Self> {
+    pub fn new(gpu: Gpu, format: TextureFormat, size: [u32; 2]) -> Result<Self> {
         let mut solids = Solids::default();
         let block = |size| Shape::block(size, 5.);
         let paint = [0.82, 0.16, 0.035];
@@ -72,18 +47,23 @@ impl Picture {
                 (block([0.22, 0.16, 0.09]), [side * 1.01, 0.79, 0.51], dark),
             ]);
         }
-        let body = shape(&gpu, &mut solids, panels);
-        let wheel = shape(
+        let body = solids.compound(&gpu, 0.54, panels);
+        let wheel = solids.compound(
             &gpu,
-            &mut solids,
+            0.54,
             [
                 (Shape::drum(0.44, 0.34, 0.09), [0.; 3], [0.016; 3]),
                 (Shape::drum(0.26, 0.35, 0.08), [0.; 3], [0.38; 3]),
                 (block([0.36, 0.08, 0.4]), [0.; 3], dark),
             ],
         );
-        let view = Landscape::new(gpu, SIZE, format, &mut solids)?;
-        Ok(Self {view, solids, body, wheel})
+        let view = Landscape::new(gpu, size, format, &mut solids)?;
+        Ok(Self {
+            view,
+            solids,
+            body,
+            wheel,
+        })
     }
 
     pub fn draw(&mut self, drive: &Drive, target: &Texture) {
@@ -101,6 +81,7 @@ impl Picture {
             turn: w.orientation,
         });
         self.solids.show(std::iter::once(body).chain(wheels));
-        self.view.draw(&drive.world, &drive.camera, &mut self.solids, target);
+        self.view
+            .draw(&drive.world, &drive.camera, &mut self.solids, target);
     }
 }

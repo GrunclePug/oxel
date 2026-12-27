@@ -73,6 +73,7 @@ pub use lights::{LIGHTS, Light};
 pub use marks::{Coat, Form, Mark};
 pub use meter::Meter;
 pub use occlusion::{Candidates, Indirect};
+pub use oxel_coat::shapes::Mesh as Shape;
 pub use pack::Map;
 pub use picture::Picture;
 pub use rays::{Caster, Casters, Corners};
