@@ -18,7 +18,7 @@ pub use ground::Move;
 use ground::{Below, Firm};
 use home::Home;
 pub use home::prepare;
-use look::{Piece, pieces, places};
+use look::{Piece, lamps, pieces, places};
 use oxel_bodies::Bodies;
 use oxel_ground::{
     Domain, Ground, Guest, Location,
@@ -29,7 +29,7 @@ use oxel_ground::{
         pieces::Pieces,
     },
 };
-use oxel_ground_render::{Flame, Part, SolidVertex};
+use oxel_ground_render::{Flame, Light, Part, SolidVertex};
 use oxel_space::{
     Auto, Bubble, CREEP, Controls, Design, Flight, Free, Instruments, Jet, Kind, Motion, News,
     Nose, PartsParams, Pose, Power, Set, Ship, SpaceParams, VACUUM, compass,
@@ -742,6 +742,22 @@ impl Vessel {
         }
         all
     }
+    fn lights(&self, f: &Flight, away: bool) -> Vec<Light> {
+        let pose = f.pose();
+        let origin = pose.place.on(0);
+        lamps(&f.ship, f.instruments().height, away)
+            .into_iter()
+            .map(|l| {
+                let at = origin.translated((pose.turn * l.at).to_array());
+                if l.cone > 0. {
+                    let way = (pose.turn * l.way).as_vec3().to_array();
+                    Light::spot(at, l.light, l.reach, l.size, way, l.cone)
+                } else {
+                    Light::point(at, l.light, l.reach, l.size)
+                }
+            })
+            .collect()
+    }
     fn dials(&self, f: &Flight) -> Dials {
         let mut i = f.instruments();
         if self.ground_capped {
@@ -981,13 +997,16 @@ impl Craft for Vessel {
             .on(0)
             .translated((pose.turn * f.ship.weighed.centre).to_array());
         let axes = f.sky.planet(f.about()).globe.axes(pose.place);
+        let dials = self.dials(f);
+        let lights = self.lights(f, dials.away);
         Shown {
             turn: pose.turn.to_array(),
             velocity: (axes.inverse() * f.fixed().1).to_array(),
             placed: self.placed,
             parts,
-            flight: Some(Arc::new(self.dials(f))),
+            flight: Some(Arc::new(dials)),
             flames: self.flames(f, world),
+            lights,
             blasts: f.ship.jets().map(|jet| blast(&pose, jet)).collect(),
             ..Shown::new(card, com)
         }
@@ -1502,5 +1521,46 @@ mod tests {
             (after_thrust / base_thrust - 2.).abs() < 1e-6,
             "expected 2x thrust: {base_thrust} -> {after_thrust}"
         );
+    }
+
+    #[test]
+    fn ship_emits_landing_and_cabin_lights_near_ground() {
+        let h = Hands::on("meadow", "lander");
+        let shown = &h.field.report.crafts[h.field.report.helm];
+        assert_eq!(
+            shown.lights.len(),
+            3,
+            "expected 2 landing spots + 1 cabin light"
+        );
+        let spots: Vec<_> = shown.lights.iter().filter(|l| l.cone > 0.).collect();
+        let points: Vec<_> = shown.lights.iter().filter(|l| l.cone <= 0.).collect();
+        assert_eq!(spots.len(), 2);
+        assert_eq!(points.len(), 1);
+        for s in spots {
+            assert!(
+                s.way[1] < -0.4,
+                "landing lamp should aim downward: {:?}",
+                s.way
+            );
+            assert!(s.light[0] > 100. && s.reach > 30.);
+        }
+        let mut f = Flight::standing(
+            home::home().sky.clone(),
+            LANDER_MADE.design.clone(),
+            home::home().morning,
+            Location::ZERO.on(home::home().chart.id),
+            0.,
+        );
+        assert_eq!(lamps(&f.ship, 120., false).len(), 1);
+        assert!(lamps(&f.ship, 0., true).is_empty());
+        let cabin = f
+            .ship
+            .design
+            .parts
+            .iter()
+            .position(|p| p.name == "cabin")
+            .expect("lander has cabin");
+        f.ship.has[cabin] = false;
+        assert!(lamps(&f.ship, 0., false).is_empty());
     }
 }

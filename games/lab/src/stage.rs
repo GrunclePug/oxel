@@ -16,8 +16,8 @@ use anyhow::Result;
 use glam::Mat4;
 use oxel_ground::{Location, Tread, TruckPose, sky::Lately};
 use oxel_ground_render::{
-    Actors, Casters, Churn, Flame, Gpu, Kit, MeshUpload, OCCLUDERS, Occluder, Part, Renderer,
-    Scene, Settings, Skylight, Solids, Style, Sun, Wake, crowd_floor::Growth,
+    Actors, Casters, Churn, Flame, Gpu, Kit, Light, MeshUpload, OCCLUDERS, Occluder, Part,
+    Renderer, Scene, Settings, Skylight, Solids, Style, Sun, Wake, crowd_floor::Growth,
 };
 use oxel_walker::draw::{Figure, Look};
 use oxel_whitewater::churn::ACROSS;
@@ -48,6 +48,7 @@ struct Cast {
     grown: Grown,
     carpet: Carpet,
     poles: poles::Drawn,
+    lights: Vec<Light>,
 }
 /// Those among them that have shaders of their own.
 const COMPILE: usize = 5;
@@ -74,6 +75,7 @@ impl Cast {
             grown: Default::default(),
             carpet: Default::default(),
             poles: Default::default(),
+            lights: Vec::new(),
         }
     }
     /// The first shape of a craft of the fleet. Only what is in the world gets to the card.
@@ -119,6 +121,9 @@ impl Cast {
             }
         }
         self.solids.show(parts);
+        self.lights.clear();
+        self.lights
+            .extend(crafts.iter().flat_map(|c| c.lights.iter().copied()));
         let within = desk.in_a_head().then_some(desk.craft);
         self.people
             .show(&people(crafts, within).collect::<Vec<_>>());
@@ -174,6 +179,10 @@ impl Actors for Cast {
     }
     fn light(&mut self, gpu: &Gpu, scene: &Scene<'_>, maps: &[Mat4; 4]) {
         self.grown.crowd.light(gpu, scene, maps);
+    }
+    fn lights(&self, out: &mut Vec<Light>) {
+        self.truck.lights(out);
+        out.extend_from_slice(&self.lights);
     }
     fn cast(
         &mut self,

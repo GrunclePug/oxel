@@ -22,7 +22,7 @@ use oxel_bodies::Bodies;
 use oxel_ground::{
     Controls, Domain, Location, TruckPose, burn::blast::Blast, systems::params::Params,
 };
-use oxel_ground_render::{Flame, Part, SolidVertex};
+use oxel_ground_render::{Flame, Light, Part, SolidVertex};
 use oxel_validation_scenes::scene::Seen;
 use oxel_walker::skeleton::{Placed, Pose};
 use std::{collections::BTreeSet, sync::Arc};
@@ -317,6 +317,8 @@ pub struct Shown {
     pub flight: Option<Arc<ship::Dials>>,
     /// What burns behind its engines, and which of them each comes from.
     pub flames: Vec<(usize, Flame)>,
+    /// Local lamps and floodlights carried by the craft.
+    pub lights: Vec<Light>,
     /// How its engines blow at the air behind them.
     pub blasts: Vec<Blast>,
     /// The dry ground below them and its normal.
@@ -351,6 +353,7 @@ impl Shown {
             rolls: false,
             flight: None,
             flames: vec![],
+            lights: vec![],
             blasts: vec![],
             ground: None,
         }
@@ -413,6 +416,26 @@ impl Shown {
             };
         }
         out.flames = self.burns(next, (out.at, out.turn), t);
+        if self.lights.len() == next.lights.len() {
+            let back_a = DQuat::from_array(self.turn).inverse();
+            let back_b = DQuat::from_array(next.turn).inverse();
+            let s = t as f32;
+            for (now, was) in out.lights.iter_mut().zip(&self.lights) {
+                let pa = back_a * DVec3::from_array(was.at.relative_to(self.at));
+                let pb = back_b * DVec3::from_array(now.at.relative_to(next.at));
+                now.at = out.at.translated((turn * pa.lerp(pb, t)).to_array());
+                if now.cone > 0. && was.cone > 0. {
+                    let wa = back_a * DVec3::from_array(was.way.map(f64::from));
+                    let wb = back_b * DVec3::from_array(now.way.map(f64::from));
+                    now.way = (turn * wa.lerp(wb, t).normalize_or_zero())
+                        .as_vec3()
+                        .to_array();
+                }
+                for k in 0..3 {
+                    now.light[k] = was.light[k] + (now.light[k] - was.light[k]) * s;
+                }
+            }
+        }
         out
     }
     /// Its flames on the way to `next`, once it is there. Each stays at its nozzle, and

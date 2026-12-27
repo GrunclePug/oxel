@@ -77,6 +77,61 @@ pub struct Piece {
     pub shape: Shape,
 }
 
+/// One local lamp mounted on the ship, in the ship's own axes.
+pub struct Lamp {
+    pub at: DVec3,
+    pub way: DVec3,
+    /// Radiant intensity in W/sr, linear sRGB.
+    pub light: [f32; 3],
+    pub reach: f32,
+    pub size: f32,
+    /// Half-angle in radians; zero or less shines in all directions.
+    pub cone: f32,
+}
+
+/// Active landing floodlights and cabin work light on `ship` at `height_m` above ground.
+pub fn lamps(ship: &Ship, height_m: f64, away: bool) -> Vec<Lamp> {
+    if away {
+        return vec![];
+    }
+    let has_cabin = ship
+        .design
+        .parts
+        .iter()
+        .enumerate()
+        .any(|(i, p)| p.name == "cabin" && ship.has[i]);
+    if !has_cabin {
+        return vec![];
+    }
+    let mut out = Vec::with_capacity(3);
+    // Fade landing spotlights smoothly between 60 m and 100 m AGL so high ships save light slots.
+    let fade = ((100. - height_m) / 40.).clamp(0., 1.) as f32;
+    if fade > 1e-3 {
+        let way = dvec3(0., -0.6, 0.8).normalize();
+        let rgb = LAMP.0.map(|c| c * 240. * fade);
+        for x in [-0.75, 0.75] {
+            out.push(Lamp {
+                at: dvec3(x, 3.6, 3.93) + way * 0.13,
+                way,
+                light: rgb,
+                reach: 60.,
+                size: 0.12,
+                cone: 0.55,
+            });
+        }
+    }
+    // Warm work light outside the cabin door and ladder.
+    out.push(Lamp {
+        at: dvec3(0., 4.55, 4.02),
+        way: DVec3::Z,
+        light: [28., 23., 15.4],
+        reach: 16.,
+        size: 0.25,
+        cone: 0.,
+    });
+    out
+}
+
 /// All pieces of a design. Their order is that of the shapes on its card.
 pub fn pieces(d: &Design) -> Vec<Piece> {
     let mut all = vec![];
