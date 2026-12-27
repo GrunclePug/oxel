@@ -69,7 +69,7 @@ pub struct Dipped {
 /// ground it has been, m.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Dip {
-    ground: u64,
+    pub(crate) ground: u64,
     pub(crate) water: u64,
     deep: f32,
 }
@@ -87,11 +87,14 @@ pub fn dip(coat: &mut Coat, motion: &Motion, bed: &mut impl Bed, dt: f64) -> Dip
         return books;
     }
     let speed = norm(motion.velocity) + norm(motion.spin) * surface.reach;
+    let shifted = coat
+        .dipped_at
+        .map_or(0., |(was_at, _, _)| norm(sub(motion.at, was_at)));
     if coat.dipped_at.is_some() {
         coat.dipped_drift += speed * dt;
         coat.dipped_age += dt;
     }
-    if !coat.wakes(motion, dt, RESTS) {
+    if shifted < 0.25 * surface.pitch && !coat.wakes(motion, dt, RESTS) {
         return books;
     }
     // If the body barely moved since the last full scan, has not aged past the periodic full
@@ -105,7 +108,10 @@ pub fn dip(coat: &mut Coat, motion: &Motion, bed: &mut impl Bed, dt: f64) -> Dip
             .min(1.);
         let turned = 2. * (1. - dot_q * dot_q).max(0.).sqrt() * surface.reach;
         let sliding = coat.any_ground && speed >= 0.01;
-        if !sliding && coat.dipped_age < 2. && coat.dipped_drift + turned < 0.25 * surface.pitch {
+        if !sliding
+            && coat.dipped_age < 2.
+            && shifted.max(coat.dipped_drift) + turned < 0.25 * surface.pitch
+        {
             let now = bed.under(motion.at);
             let levels = now.map_or([f64::NEG_INFINITY; 2], |u| {
                 [motion.at[1] + u.ground, motion.at[1] + u.water]

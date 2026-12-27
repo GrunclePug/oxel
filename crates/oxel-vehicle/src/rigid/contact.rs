@@ -537,6 +537,7 @@ impl<const W: usize> Patch<W> {
                 w.bent = self.rubber.map_or([0.; 2], |r| r.bent());
                 w.pressure = pressure;
                 w.material = hit.bed.material;
+                w.moisture = hit.bed.moisture;
             } else {
                 w.patches[1] = plane;
             }

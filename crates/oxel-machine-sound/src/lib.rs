@@ -268,7 +268,7 @@ impl Machine {
                     length: patch.length as f32,
                     width: patch.width as f32,
                     afloat: w.afloat as f32,
-                    wetness: w.cargo.moisture as f32,
+                    wetness: w.moisture as f32,
                     gravel_d50_m: 0.,
                 };
             }

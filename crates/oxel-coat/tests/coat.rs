@@ -633,3 +633,77 @@ fn dried_tile_wakes_on_new_water_and_dusted_coat_sleeps() {
         "dusted coat should return to whole-coat sleep once doses drain"
     );
 }
+
+/// Texels pressed in ground contact cannot shed into the air while still under the tyre;
+/// once contact clears, the same pull tears off the excess by rate.
+#[test]
+fn grounded_texels_do_not_shed_until_contact_clears() {
+    struct FlatBed(f64);
+    impl oxel_coat::Bed for FlatBed {
+        fn under(&self, at: [f64; 3]) -> Option<oxel_coat::Under> {
+            Some(oxel_coat::Under {
+                ground: self.0 - at[1],
+                water: -10.,
+                flow: [0.; 3],
+                murk: [0.; 4],
+            })
+        }
+        fn top(&self, _: [f64; 3], deep: f32) -> (oxel_coat::Stock, f32) {
+            let mut kg = [0.; STUFFS];
+            kg[Stuff::Snow as usize] = 350. * deep;
+            (
+                oxel_coat::Stock {
+                    kg,
+                    soil: 0.,
+                    snow: deep,
+                    set: 0.,
+                },
+                -5.,
+            )
+        }
+        fn take(&mut self, _: [f64; 3], want: [f64; STUFFS]) -> [f64; STUFFS] {
+            want
+        }
+        fn give(&mut self, _: [f64; 3], _: [f64; 3], _: [f64; STUFFS]) {}
+    }
+    let mut coat = Coat::new(plate(), Base::RUBBER);
+    // Coat the underside (-Y face) heavily so outward pull exceeds adhesion.
+    coat.spread(Stuff::Snow, 12.0, 0.4, |p| p[1] < -0.004);
+    let motion = Motion {
+        at: [0., 0., 0.],
+        pull: [0., -200., 0.],
+        ..Motion::default()
+    };
+    let air = Air {
+        celsius: -5.,
+        ..Air::default()
+    };
+    // Press the underside into the ground (ground height above bottom face at y = -0.005).
+    let mut buried = FlatBed(0.0);
+    oxel_coat::dip(&mut coat, &motion, &mut buried, 1. / 60.);
+    let mut gone = vec![];
+    for _ in 0..10 {
+        coat.step(&motion, &air, 1. / 60., &mut gone);
+    }
+    assert!(
+        gone.is_empty(),
+        "grounded texels must not shed while pressed in contact: shed {} pieces",
+        gone.len()
+    );
+    // Lift clear of the ground and confirm the same pull sheds pieces immediately.
+    let mut clear = FlatBed(-1.0);
+    let lifted = Motion {
+        at: [0., 0.2, 0.],
+        pull: [0., -200., 0.],
+        ..Motion::default()
+    };
+    oxel_coat::dip(&mut coat, &lifted, &mut clear, 1. / 60.);
+    coat.spread(Stuff::Snow, 12.0, 0.4, |p| p[1] < -0.004);
+    for _ in 0..20 {
+        coat.step(&lifted, &air, 1. / 60., &mut gone);
+    }
+    assert!(
+        !gone.is_empty(),
+        "texels should shed once they clear ground contact"
+    );
+}

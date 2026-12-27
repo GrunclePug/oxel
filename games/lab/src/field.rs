@@ -787,7 +787,7 @@ impl Field {
         if let Some(home) = &mut self.home {
             home.world.set_water(self.features.water);
         }
-        if !self.features.coats && self.wardrobe.take().is_some() {
+        if !(self.features.coats && self.habits.on) && self.wardrobe.take().is_some() {
             self.due = None;
             self.coats_ms = 0.;
             let home = self.home.iter_mut().map(|h| (&mut h.world, &mut h.crafts));
@@ -1505,7 +1505,14 @@ pub(crate) mod tests {
             Arc::downgrade(&body.cut)
         };
         let cut = pickup(&field);
-        field.world.wheel_wears(0, 1., 0.5);
+        field.world.wheel_wears(
+            0,
+            oxel_vehicle::CoatLoad {
+                kg: 1.,
+                ..Default::default()
+            },
+            0.5,
+        );
         assert!(field.tune(&coats(false)).is_empty());
         assert_eq!(field.world.pose().wheels[0].coating, 0.);
         field.command(vec![drives(0.)]);

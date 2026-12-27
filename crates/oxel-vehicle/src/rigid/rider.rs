@@ -399,6 +399,7 @@ impl Vehicle {
                 TyreKind::OffRoad,
                 &self.wheels[0].mount.tyre,
                 &bed,
+                0.,
             );
             let force = add(
                 scale(Y, load),

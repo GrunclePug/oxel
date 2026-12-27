@@ -1728,6 +1728,14 @@ impl Coat {
         if self.deep[spot] <= 0. {
             return;
         }
+        // A patch still pressed against the ground cannot fly off until it clears contact.
+        if self
+            .dips
+            .get(spot / TEXELS)
+            .is_some_and(|d| d.ground & (1 << i) != 0)
+        {
+            return;
+        }
         let here = surface.spots[spot];
         let pull = felt.at(here.at);
         let out = dot3(pull, here.out);
