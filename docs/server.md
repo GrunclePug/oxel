@@ -18,9 +18,21 @@ replaceable motion, at most 1,200 B or the negotiated limit. Keep reliable
 action, checkpoint and bulk streams independent. Announce each origin
 change reliably. Extend the velocity field before exceeding ±327.67 m/s.
 
-Step physics at 1/240 to 1/15 s, splitting long gaps. Sample held controls
-at 60 Hz. Ignore older sequences, renew the seat before wrap and brake after
-250 ms without input. Number one-shot actions and apply once. At 20 Hz send
+Aim for 60 simulation steps per second. Take the last wall interval, up
+to 1/15 s. Vehicle still integrates at 1/240 s or finer. If a step takes
+longer than the cap, slow the whole world together and discard the excess
+wall time. Never accumulate catch-up steps. Send a reliable 17 B `Pace`
+with each publication (tag 6, simulation time as u64 µs, step and observed
+wall interval as u32 µs). Report the ratio to the players and clear the
+warning at normal speed. Keep 20 Hz as a simulation-time target, publishing
+once when a step crosses one or more deadlines.
+
+Each seat has one latest command and one pending view. Its worker owns
+the connection, sends the difference from its last installed view and
+checks the result. The host takes available inputs at the start of each
+step and never waits for a client to finish a frame. Ignore older sequences,
+renew the seat before wrap and brake after 250 ms of simulation without
+input. Number one-shot actions and apply once. At 20 Hz send
 time, last applied input and newest mover state as a difference from the
 last acknowledged pose. On a missing base send an absolute pose. Keep movers
 out of terrain history. Estimate clock offset from round trips. Interpolate
@@ -39,9 +51,10 @@ At 100 km/h a 30, 80 or 150 ms round trip covers 0.83, 2.22 or 4.17 m,
 plus up to 1.39 m between snapshots.
 
 One solver owns both impulses and all shared soil for touching cars, pushing,
-towing and riding on deck. Predict against remote proxies. Send a joint
-correction on contact or release. Show passengers relative to the deck at
-the same time. Only the host attaches, breaks, damages or transfers control.
+towing and riding on deck. Predict against remote proxies, or replay both
+rigs from a common checkpoint when they push. Send a joint correction on
+contact or release. Show passengers relative to the deck at the same time.
+Only the host attaches, breaks, damages or transfers control.
 
 ### Traffic per interested peer
 
@@ -219,8 +232,9 @@ owner so a dig never depends on two databases committing together.
 
 - Ground `domain.rs` already accepts guest rigs through `step_among`.
   The [eight-driver test](../crates/oxel-server/README.md#eight-drivers)
-  misses the deadline even before publication. Profile guest contact at
-  rank 25 in `tick.rs`. Extend `atlas.rs` beyond one driver and observer.
+  measures contact and the rest of the guest pass separately. Both layouts
+  miss the deadline before publication. Expose independent wheel work for
+  guests at rank 25 in `tick.rs`. Extend `atlas.rs` beyond one driver and observer.
   The ground and pickup save hooks panic. Add active state to `archive.rs`.
   Vehicle needs a full rig checkpoint. Bodies owns joints.
 - Ground `workers.rs` must budget its process pools across worlds. Keep
