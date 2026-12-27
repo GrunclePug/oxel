@@ -140,6 +140,10 @@ impl Touch {
 /// One wheel between flushes.
 #[derive(Default)]
 struct Track {
+    /// Index in the notes of this tick before dropping old ones.
+    last: Option<usize>,
+    /// In time order after separating the shapes.
+    notes: Vec<usize>,
     /// The last bit of its way, as long as its patch, until it lifts off. What lies
     /// under the end of it is not printed yet, unless it is `shown`.
     way: Vec<Touch>,
@@ -267,6 +271,8 @@ pub struct Imprints {
     box_print: Painting,
     #[cfg(test)]
     spent: std::time::Duration,
+    #[cfg(test)]
+    wheel_reads: usize,
 }
 
 impl Default for Imprints {
@@ -296,6 +302,8 @@ impl Default for Imprints {
             box_print: Painting::default(),
             #[cfg(test)]
             spent: Default::default(),
+            #[cfg(test)]
+            wheel_reads: 0,
         }
     }
 }
@@ -449,17 +457,17 @@ impl Imprints {
         if let Some(w) = contact.wheel.filter(|&w| self.guest || w >= TRUCK) {
             // The pickup hands out its treads at the end of a tick. A guest's
             // is only here now.
-            let slot = &mut self.tracks.entry(w).or_default().pattern;
+            let track = self.tracks.entry(w).or_default();
+            let slot = &mut track.pattern;
             match tread {
                 Some(t) => Pattern::keep(slot, t),
                 None => *slot = None,
             }
-            let last = self
-                .notes
-                .iter()
-                .rev()
-                .find(|n| n.shape.is_none() && n.contact.wheel == Some(w));
+            let last = track.last.replace(self.dropped + self.notes.len());
             if !rolls {
+                let last = last
+                    .and_then(|i| i.checked_sub(self.dropped))
+                    .map(|i| &self.notes[i]);
                 at = last.map_or(contact.dt, |n| {
                     if is_beside(&wheel, contact.dt, n) {
                         n.at
@@ -565,7 +573,7 @@ impl Imprints {
         &mut self,
         map: &Atlas,
         tread: impl Fn(usize) -> Option<&'t Tread>,
-        respond: impl Fn(Location) -> Response,
+        respond: impl Fn(Location) -> Response + Sync,
         [time, dt]: [f64; 2],
         rain: f64,
     ) {
@@ -575,20 +583,39 @@ impl Imprints {
         shapes.extend(notes.extract_if(.., |n| n.shape.is_some()));
         self.noted.clear();
         self.dropped = 0;
-        for w in notes.iter().filter_map(|n| n.contact.wheel) {
-            self.tracks.entry(w).or_default();
+        // A wheel only looks at its own contacts, including when several
+        // vehicles give their loads in the same tick.
+        for (i, note) in notes.iter().enumerate() {
+            if let Some(w) = note.contact.wheel {
+                self.tracks.entry(w).or_default().notes.push(i);
+            }
         }
         let mut tracks = std::mem::take(&mut self.tracks);
         let mut guards = Vec::with_capacity(notes.len());
-        // Where each wheel stood in this tick, one after the other.
-        let mut wheels = Vec::with_capacity(tracks.len());
-        for (&w, track) in &mut tracks {
-            let rolls = |n: &Note| n.contact.wheel == Some(w) && n.wheel.axle != [0.; 3];
-            let own = !self.guest && w < TRUCK || notes.iter().any(rolls);
-            let moments = moments(&notes, w, own, dt);
-            if !moments.is_empty()
-                && let Some(t) = tread(w)
-            {
+        // Wheels of different vehicles can find and paint their tracks
+        // together. Even where two tracks cross, only the last step below
+        // sees the other's marks, always in wheel order.
+        let mut jobs: Vec<_> = tracks
+            .iter_mut()
+            .map(|(&w, track)| {
+                let rubber = (!track.notes.is_empty()).then(|| tread(w)).flatten();
+                (w, track, rubber, None)
+            })
+            .collect();
+        #[cfg(test)]
+        let reads = std::sync::atomic::AtomicUsize::new(0);
+        let guest = self.guest;
+        crate::workers::each(&mut jobs, 1, |_, (w, track, rubber, guard)| {
+            track.last = None;
+            let mine = track.notes.iter().map(|&i| &notes[i]);
+            let own = !guest && *w < TRUCK || mine.clone().any(|n| n.wheel.axle != [0.; 3]);
+            #[cfg(test)]
+            let mine = mine.inspect(|_| {
+                reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            });
+            let moments = moments(mine, own, dt);
+            track.notes.clear();
+            if let Some(t) = *rubber {
                 Pattern::keep(&mut track.pattern, t);
             }
             let touches: Vec<Touch> = moments
@@ -609,29 +636,8 @@ impl Imprints {
                 let reach = was
                     .map(|t| (t.patch.half[0] + LIP).hypot(t.patch.half[1]) + t.way_from(end)[0])
                     .fold(0., f64::max);
-                guards.push((end.patch.centre, reach + CELL));
+                *guard = Some((end.patch.centre, reach + CELL));
             }
-            wheels.push((moments, touches, own));
-        }
-        for n in notes.iter().filter(|n| n.contact.wheel.is_none()) {
-            guards.push((n.centre, hull_reach(&n.contact) + CELL));
-        }
-        for n in &shapes {
-            let reach = n.shape.as_ref().map_or(0., |s| s.0.reach());
-            guards.push((n.centre, reach + 3. * CELL));
-        }
-        self.guarded.clear();
-        for (i, &(at, reach)) in guards.iter().enumerate() {
-            let ends = [-reach, reach].map(|r| at.translated([r, 0., r]).cell);
-            self.guarded.add(ends, i);
-        }
-        self.store
-            .follow(map, time, rain, &guards, &self.guarded, next);
-        let sheet = Sheet { map, time, next };
-        // What a wheel does follows from its way alone, so all of them do it at once.
-        // Then one after the other presses it into the ground.
-        let mut jobs: Vec<_> = wheels.into_iter().zip(tracks.values_mut()).collect();
-        crate::workers::each(&mut jobs, 1, |_, ((moments, touches, own), track)| {
             track.count = 0;
             let (pattern, prints, count) =
                 (track.pattern.as_ref(), &mut track.prints, &mut track.count);
@@ -648,10 +654,10 @@ impl Imprints {
             let mut first = path.len().saturating_sub(1);
             let mut shown = std::mem::take(&mut track.shown);
             let mut landed = false;
-            for (n, &(mut t)) in moments.iter().zip(&*touches) {
+            for (n, &(mut t)) in moments.iter().zip(&touches) {
                 // The pickup touches the ground in each of its steps or has lifted off. A
                 // guest may leave out the speed, and has until the end of the next tick.
-                let (longest, leap) = if *own {
+                let (longest, leap) = if own {
                     (1.5 * n.contact.dt, 0.02)
                 } else {
                     (1.5 * dt, 1.)
@@ -689,7 +695,26 @@ impl Imprints {
                 (track.way, track.shown) = (path, landed);
             }
         });
-        drop(jobs);
+        #[cfg(test)]
+        {
+            self.wheel_reads += reads.into_inner();
+        }
+        guards.extend(jobs.into_iter().filter_map(|(_, _, _, guard)| guard));
+        for n in notes.iter().filter(|n| n.contact.wheel.is_none()) {
+            guards.push((n.centre, hull_reach(&n.contact) + CELL));
+        }
+        for n in &shapes {
+            let reach = n.shape.as_ref().map_or(0., |s| s.0.reach());
+            guards.push((n.centre, reach + 3. * CELL));
+        }
+        self.guarded.clear();
+        for (i, &(at, reach)) in guards.iter().enumerate() {
+            let ends = [-reach, reach].map(|r| at.translated([r, 0., r]).cell);
+            self.guarded.add(ends, i);
+        }
+        self.store
+            .follow(map, time, rain, &guards, &self.guarded, next);
+        let sheet = Sheet { map, time, next };
         for track in tracks.values() {
             for print in &track.prints[..track.count] {
                 self.press(&sheet, print, tread_on);
@@ -1069,11 +1094,8 @@ fn forget(path: &mut Vec<Touch>) {
 }
 
 /// The contacts of a wheel in a tick of `dt` seconds, one for each moment.
-fn moments(notes: &[Note], w: usize, own: bool, dt: f64) -> Vec<Note> {
-    let mut mine = notes
-        .iter()
-        .filter(|n| n.contact.wheel == Some(w))
-        .peekable();
+fn moments<'a>(notes: impl Iterator<Item = &'a Note>, own: bool, dt: f64) -> Vec<Note> {
+    let mut mine = notes.peekable();
     let mut all = Vec::new();
     while let Some(first) = mine.next() {
         let mut same = vec![first];

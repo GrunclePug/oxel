@@ -145,7 +145,7 @@ impl Area {
     }
 }
 fn height(map: &Atlas, cell: Key) -> f64 {
-    map.full(cell).env.water.bed
+    map.read(cell, |c| c.env.water.bed)
 }
 /// What a cell and those beside it show at the middles of its texels.
 fn texels(cell: Key, at: impl Fn(Key) -> f64) -> [f32; N * N] {
@@ -367,8 +367,8 @@ pub(super) fn settle(
 
 /// How the lower side of a shape moved over the ground in a tick.
 struct Way<'a> {
-    /// The contact point before.
-    from: Location,
+    /// Previous contact point relative to the current one, metres.
+    back: [f64; 3],
     now: &'a Pressed,
     /// Places in between that are drawn as well, so that a sole that slips
     /// leaves no comb.
@@ -378,7 +378,7 @@ impl Way<'_> {
     /// Distance beside the shape and height of its lower side above the level of
     /// `now`, for each place on the way.
     fn over(&self, x: f64, z: f64, plastic: f64) -> impl Iterator<Item = [f64; 2]> + '_ {
-        let back = self.from.relative_to(self.now.centre);
+        let back = self.back;
         (1..=self.parts).filter_map(move |k| {
             let left = 1. - k as f64 / self.parts as f64;
             let [x, z] = [x - left * back[0], z - left * back[2]];
@@ -424,6 +424,8 @@ struct Draft {
     mark: [f32; N * N],
     /// How far each point lies outside the edge of the hole, metres.
     outside: [f32; N * N],
+    deepest: f64,
+    first: Option<Box<[f32; N * N]>>,
 }
 
 /// Draw the print of a shape that has moved, on cells that [`settle`] has followed.
@@ -449,7 +451,6 @@ pub(super) fn draw(
     if !due && way.max(moved[1].abs()).max(turned) < STEP {
         return was;
     }
-    let from = was.centre;
     let mut now = Pressed {
         centre: n.centre,
         forward,
@@ -462,14 +463,14 @@ pub(super) fn draw(
     let mut before = std::mem::take(&mut now.before);
     before.retain(|&cell, _| area.has(cell));
     let on = Way {
-        from,
+        back: moved,
         now: &now,
         parts: ((way / TEXEL).ceil() as usize).clamp(1, 12),
     };
     let (mark, flank) = (0.3 + 0.4 * r.plastic.min(1.), 1. / r.wall);
     let lift = now.base - n.centre.local[1];
 
-    let mut drafts: Vec<Draft> = Vec::new();
+    let mut drafts = Vec::new();
     // Sum of the heights that the print adds to the cells.
     let (mut over, mut deepest, mut rim) = (0., 0_f64, now.rim);
     for cell in area.cells().filter(|&c| !area.is_rim(c)) {
@@ -478,20 +479,28 @@ pub(super) fn draw(
         if gap(corner[0]).hypot(gap(corner[2])) >= reach + way + Underside::AROUND {
             continue;
         }
-        let shown = texels(cell, |c| levels.heights[&c] - n.centre.local[1]);
-        let ground = sheet.map.full(cell);
-        let below = store.below(cell, &ground);
-        let [none, far] = [[0.; N * N], [f32::INFINITY; N * N]];
-        let mut d = Draft {
+        drafts.push(Draft {
             cell,
-            ground,
+            ground: sheet.map.full(cell),
             old: [Texel::default(); N * N],
-            height: none,
-            mark: none,
-            outside: far,
-        };
-        let known = before.contains_key(&cell);
-        let before = before.entry(cell).or_insert([0.; N * N]);
+            height: [0.; N * N],
+            mark: [0.; N * N],
+            outside: [f32::INFINITY; N * N],
+            deepest: 0.,
+            first: None,
+        });
+    }
+    // All cells see the same shape and the surface before it came down.
+    // Only the rim needs the sum over the whole print, in cell order.
+    crate::workers::each(&mut drafts, 4, |_, d| {
+        let cell = d.cell;
+        let corner = Location::at_cell(cell[0], cell[1]).relative_to(n.centre);
+        let shown = texels(cell, |c| levels.heights[&c] - n.centre.local[1]);
+        let below = store.below(cell, &d.ground);
+        let known = before.get(&cell);
+        if known.is_none() {
+            d.first = Some(Box::new([0.; N * N]));
+        }
         for t in 0..N * N {
             let (mut top, mut worked) = (0., 0.);
             if let Some((texels, [height, mark])) = below {
@@ -502,14 +511,19 @@ pub(super) fn draw(
                 );
             }
             let top = f64::from(shown[t] + top);
-            if !known {
-                before[t] = (top - lift) as f32;
-            }
-            let level = f64::from(before[t]) + lift;
+            let was = match known {
+                Some(row) => row[t],
+                None => {
+                    let value = (top - lift) as f32;
+                    d.first.as_mut().expect("a new cell")[t] = value;
+                    value
+                }
+            };
+            let level = f64::from(was) + lift;
             let [x, z] = [t % N, t / N].map(|v| (v as f64 + 0.5) * TEXEL);
             let (mut low, mut outside) = (top, f64::INFINITY);
             for [away, under] in on.over(corner[0] + x, corner[2] + z, r.plastic) {
-                deepest = deepest.max(top - under);
+                d.deepest = d.deepest.max(top - under);
                 outside = outside.min(away - (top - under).max(0.) * flank);
                 let deep = (level - under).max(0.);
                 low = low.min(under + stands(away, r.wall, deep));
@@ -523,9 +537,16 @@ pub(super) fn draw(
             d.outside[t] = outside as f32;
             d.height[t] = low as f32 - shown[t];
             d.mark[t] = worked;
-            over += f64::from(d.height[t]);
         }
-        drafts.push(d);
+    });
+    for d in &mut drafts {
+        if let Some(first) = d.first.take() {
+            before.insert(d.cell, *first);
+        }
+        deepest = deepest.max(d.deepest);
+        for h in d.height {
+            over += f64::from(h);
+        }
     }
     // Snow gives way inside itself, and soil has to go somewhere.
     let most = (r.rim * deepest - rim).max(0.);
@@ -538,23 +559,33 @@ pub(super) fn draw(
         };
         (std::f32::consts::PI * part).sin().powi(2)
     };
-    let ring: f64 = drafts
-        .iter()
-        .flat_map(|d| d.outside)
-        .map(|v| f64::from(ridge(v)))
-        .sum();
+    let mut ring = 0.;
+    if most > 0. && over < 0. {
+        for d in &mut drafts {
+            for v in &mut d.outside {
+                *v = ridge(*v);
+                ring += f64::from(*v);
+            }
+        }
+    }
     let more = if ring > 0. {
         (-over / ring).clamp(0., most)
     } else {
         0.
     };
     rim += more;
-    for d in drafts {
-        let raised = |t: usize| more as f32 * ridge(d.outside[t]);
-        let texel = |t: usize| Texel::new(d.height[t] + raised(t), d.mark[t]);
-        if let Some(before) = before.get_mut(&d.cell).filter(|_| more > 0.) {
-            (0..N * N).for_each(|t| before[t] += raised(t));
+    for mut d in drafts {
+        if more > 0. {
+            let before = before
+                .get_mut(&d.cell)
+                .expect("the cell was under the shape");
+            for ((base, high), share) in before.iter_mut().zip(&mut d.height).zip(d.outside) {
+                let raised = more as f32 * share;
+                *base += raised;
+                *high += raised;
+            }
         }
+        let texel = |t: usize| Texel::new(d.height[t], d.mark[t]);
         if (0..N * N).all(|t| texel(t) == d.old[t]) {
             continue;
         }

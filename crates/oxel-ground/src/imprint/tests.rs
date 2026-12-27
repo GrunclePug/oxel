@@ -33,6 +33,23 @@ fn contact(forward: [f64; 2], speed: f64, slip: f64, angle: f64) -> (Contact, Ro
         },
     )
 }
+#[test]
+fn an_evicted_load_no_longer_sets_the_time_of_a_wheel() {
+    let (mut c, roll) = contact([0., 1.], 2., 0., 0.);
+    let mut im = Imprints::default();
+    c.wheel = Some(TRUCK);
+    im.note(c, roll, Location::ZERO, 0., None);
+    c.wheel = None;
+    for _ in 0..NOTES {
+        im.note(c, roll, Location::ZERO, 0., None);
+    }
+    c.wheel = Some(TRUCK);
+    for expected in [c.dt, 2. * c.dt] {
+        im.note(c, roll, Location::ZERO, 0., None);
+        assert_eq!(im.notes.last().unwrap().at, expected);
+    }
+}
+
 /// Roll wheel 0 along +z at 60 Hz. Without slip the contact angle
 /// turns back by the distance travelled over the radius.
 /// The rolling ends at the domain's current time.
@@ -43,7 +60,7 @@ fn roll(
     speed: f64,
     slip: f64,
     ticks: usize,
-    respond: impl Fn(Location) -> Response,
+    respond: impl Fn(Location) -> Response + Sync,
 ) {
     let tread = d.tread(0);
     let end = d.diagnostics().time;
@@ -1680,4 +1697,31 @@ fn cost_while_driving_and_at_rest() {
         start.elapsed().as_secs_f64() * 1e3,
         im.store.waiting()
     );
+}
+
+#[test]
+fn distant_vehicles_read_only_their_own_wheel_contacts() {
+    let reads = |vehicles: usize| {
+        let d = Domain::new_empty(crate::TestBed::default());
+        let mut im = Imprints::default();
+        for step in 1..=4 {
+            for car in 0..vehicles {
+                for wheel in 0..4 {
+                    let (mut c, mut rubber) = contact([0., 1.], 1., 0., 0.);
+                    c.wheel = Some(TRUCK + 4 * car + wheel);
+                    rubber.axle = [1., 0., 0.];
+                    let at = Location::at_cell(1024 * car as i128, wheel as i128 * 16);
+                    im.note(c, rubber, at, step as f64 / 240., None);
+                }
+            }
+        }
+        im.update(&d.bed.map, |_| None, |_| DIRT, [1., 1. / 60.], 0.);
+        assert_eq!(im.tracks.len(), 4 * vehicles);
+        im.wheel_reads
+    };
+    let one = reads(1);
+    assert!(one >= 16);
+    for cars in [2, 4, 8, 16] {
+        assert_eq!(reads(cars), cars * one, "{cars} cars");
+    }
 }
