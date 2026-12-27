@@ -1,0 +1,13 @@
+[
+  {"tick":0,"craft":"sedan","set":{"driving help":"some"},"tyre":"highway","watch":{"beside":[3.8,1.2,4.7]}},
+  {"tick":60,"throttle":0.73,"steer":-0.46},
+  {"tick":100,"watch":null,"camera":"cab","pitch":0.13},
+  {"tick":160,"steer":0.39},
+  {"tick":205,"steer":0},
+  {"tick":230,"camera":"bonnet"},
+  {"tick":270,"throttle":0,"watch":{"beside":[3.8,1.35,-4.8]}},
+  {"tick":295,"brake":true},
+  {"tick":410,"watch":null,"camera":"behind","range":6,"pitch":0.27,"brake":false,"press":["E"]},
+  {"tick":480,"press":["E"]},
+  {"tick":495,"camera":"cab","throttle":0.45}
+]

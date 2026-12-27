@@ -47,7 +47,7 @@ A script is a list of changes. Each applies before its `tick` and holds until ch
 
 | Field | Meaning |
 | --- | --- |
-| `craft` | get into pickup, crate, boat, person, and on Lake lander, rocket or orbiter. One that is not on the map yet appears beside the last. The person looks out of their own eyes at a `range` below 0.5 |
+| `craft` | get into pickup, sedan, rally, buggy, sixwheeler, motorcycle, crate, boat, person, and on Lake lander, rocket or orbiter. One that is not on the map yet appears beside the last. The person looks out of their own eyes at a `range` below 0.5 |
 | `throttle`, `steer` | −1 to 1, in every craft |
 | `keys` | the keys of the craft that are held, `["ShiftLeft","B"]`. `[]` lets go |
 | `press` | taps keys of the lab once, as a finger does: `["E"]` gets out, or into what is near |
@@ -58,7 +58,7 @@ A script is a list of changes. Each applies before its `tick` and holds until ch
 | `brake`, `fourWheelDrive`, `diffLock`, `lowGear` | true or false |
 | `tyre` | highway, allTerrain, offRoad, mud, chains |
 | `yaw`, `pitch`, `range` | camera angles in radians and distance in metres |
-| `camera` | where to look from, by the name in the panel: `behind`, `orbit`, which does not turn behind, or out of the craft, `bonnet` and `cab` of the pickup, `bow` and `helm` of the boat. Out of it `yaw` counts from straight ahead and `pitch` from where the eye looks by itself, and `range` says nothing. A new `craft` or `place` starts looking ahead, so turn the view in a later line |
+| `camera` | where to look from, by the name in the panel: `behind`, `orbit`, which does not turn behind, or out of the craft, `bonnet` and `cab` of the pickup and sedan, `bow` and `helm` of the boat. Out of it `yaw` counts from straight ahead and `pitch` from where the eye looks by itself, and `range` says nothing. A new `craft` or `place` starts looking ahead, so turn the view in a later line |
 | `aboveWater` | hold the eye this many metres above the water, or below it when negative, on the side where `yaw` puts it. Over land it counts from the ground. `null` lets go |
 | `target`, `follow` | detach the camera to a point, or follow the truck again |
 | `brush` | tool (drive, excavate, soil, water, blast, grade) at a point, held until null, or one click of it with `"click":true` |
@@ -86,6 +86,16 @@ and the brake in `input.handbrake`. A held handbrake or a double press of
 the throttle suspends help without changing the selection. See
 [the rally drive](replays/driving-help.json) and [the equipment on each
 vehicle](../../crates/oxel-vehicle/DRIVING.md).
+
+At `--map grounds --site gravel --craft sedan`, [the sedan drive](replays/sedan.json)
+starts on road tyres with factory aids. It shows the gauges and bonnet, then
+the brake lights as the car stops. The driver gets out and back in. Take 541
+frames. At the same site [the night views](replays/sedan-lamps.json) show the
+low beams from outside and inside, then the three stop lamps (241 frames).
+For the engine sound from the cab and behind, set
+`OXEL_SOUND` to an existing directory and run the lab test
+`the_sedan_is_audible_from_the_cab_and_behind`. Its four-second drive records
+`sedan.wav` independently of the silent replay.
 
 At `--map divide --site route`, use `loose-ground.json` for the buggy
 and motorcycle. They back away from the snow-covered rock and turn

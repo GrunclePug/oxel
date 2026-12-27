@@ -7,12 +7,12 @@ Neither build finds a planet that the game has saved, so both fly over the same 
 """
 
 import argparse
-from concurrent.futures import ThreadPoolExecutor
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -21,6 +21,8 @@ OUT = ROOT / "target/compare"
 # Script, map and sites. Whatever is not named here drives the route of the valley.
 PLACES = {
     "column": ("divide", ["quarry"]),
+    "sedan": ("grounds", ["gravel"]),
+    "sedan-lamps": ("grounds", ["gravel"]),
     "sand-light": ("grounds", ["sand"]),
     "boat": ("lake", ["slip"]),
     "rocket": ("lake", ["pad"]),
@@ -53,7 +55,7 @@ def play(lab, side, drive, pictures):
     else:
         command += ["--blind"]
     with TemporaryDirectory() as empty:
-        run = subprocess.run(command, capture_output=True, text=True, env=os.environ | {"XDG_CACHE_HOME": empty})
+        run = subprocess.run(command, check=False, capture_output=True, text=True, env=os.environ | {"XDG_CACHE_HOME": empty})
     if run.returncode:
         sys.exit(f"{name} failed on {lab}: {run.stderr.strip()[-400:]}")
     return base.with_suffix(".jsonl").read_text().splitlines(), sorted(base.glob("*.png")) if pictures else []
