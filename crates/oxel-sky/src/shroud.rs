@@ -6,8 +6,8 @@
 //! That is a tracer that follows the wind in half hours (Staniforth and Côté 1991), gets
 //! new differences all the time and forgets old ones in a day or two, as in the
 //! experiments of Pierrehumbert and Yang (1993).
-use crate::weather::Weather;
 use crate::weather::grid::{V3, at, east};
+use crate::weather::{Layer, Weather};
 use rayon::prelude::*;
 use std::array::from_fn;
 use std::f64::consts::{PI, TAU};
@@ -27,6 +27,23 @@ const CHANGES: f64 = 2. * 86_400.;
 const COOLS: f64 = 0.0098;
 /// Optical depth of a kg/m2 of drops 10 micrometres in radius (Stephens 1978).
 const DEPTH: f64 = 150.;
+/// Optical depth of a kg/m2 of ice crystals with a 30 micrometre effective radius.
+const ICE_DEPTH: f64 = 50.;
+
+/// How much cold upper air holds ice, and its optical depth inside the cloud.
+fn cirrus(layers: &[Layer]) -> [f64; 2] {
+    let (mut clear, mut depth) = (1., 0.);
+    for layer in layers.iter().rev() {
+        if layer.height < 5000. || layer.temperature > 235.15 {
+            continue;
+        }
+        let share = clear * layer.cover;
+        depth += layer.cover * ICE_DEPTH * layer.water;
+        clear -= share;
+    }
+    let cover = 1. - clear;
+    [cover, (depth / cover.max(1e-6)).min(1.)]
+}
 
 /// What the weather says about a place, by which all in between is drawn.
 #[derive(Clone, Copy, Default)]
@@ -39,6 +56,7 @@ struct Large {
     depth: f32,
     top: f32,
     heaped: f32,
+    ice: [f32; 2],
 }
 
 /// The tracer, by rows from the south pole and from 180 degrees west.
@@ -60,6 +78,8 @@ pub struct Shroud {
 pub struct Shown {
     pub wide: usize,
     pub places: Vec<[u8; 4]>,
+    /// Ice cloud edge in deviations, and vertical optical depth where present.
+    pub ice: Vec<[u8; 4]>,
 }
 impl std::fmt::Debug for Shown {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -227,12 +247,17 @@ impl Shroud {
             let [low, high] = [1, 2].map(|k| aloft.layers[k].wind);
             let [u, v] = [0, 1].map(|k| 0.5 * (low[k] + high[k]));
             let (e, n) = (east(lon), north(lat, lon));
+            let [ice, ice_depth] = cirrus(&aloft.layers);
             Large {
                 wind: from_fn(|k| (u * e[k] + v * n[k]) as f32),
                 edge: crate::pattern::quantile(1. - cover) as f32,
                 depth: (DEPTH * water / cover) as f32,
                 top: (top / (1. - clear).max(1e-9)) as f32,
                 heaped: crate::passing::showers(&aloft, COOLS).1 as f32,
+                ice: [
+                    crate::pattern::quantile(1. - ice.clamp(0.001, 0.999)) as f32,
+                    ice_depth as f32,
+                ],
             }
         };
         self.large.clear();
@@ -282,20 +307,25 @@ impl Shroud {
     pub fn shown(&self) -> Shown {
         let wide = self.wide;
         let byte = |share: f32| (share.clamp(0., 1.) * 255.).round() as u8;
-        let places = (0..wide * wide / 2).into_par_iter().map(|i| {
-            let large = self.large([i % wide, i / wide]);
-            let over = self.moist[i] - large.edge;
-            [
-                byte(0.5 + 0.5 * over / Shown::DEVIATIONS),
-                byte(large.depth.max(1.).ln() / Shown::DEEPEST.ln()),
-                byte(large.top / Shown::HIGHEST),
-                byte(large.heaped),
-            ]
-        });
-        Shown {
-            wide,
-            places: places.collect(),
-        }
+        let (places, ice) = (0..wide * wide / 2)
+            .into_par_iter()
+            .map(|i| {
+                let large = self.large([i % wide, i / wide]);
+                let [edge, depth] = large.ice;
+                let pack = |over| byte(0.5 + 0.5 * over / Shown::DEVIATIONS);
+                (
+                    [
+                        pack(self.moist[i] - large.edge),
+                        byte(large.depth.max(1.).ln() / Shown::DEEPEST.ln()),
+                        byte(large.top / Shown::HIGHEST),
+                        byte(large.heaped),
+                    ],
+                    // The same moving fronts supply the moisture of the high clouds.
+                    [pack(0.65 * self.moist[i] - edge), byte(depth), 0, 0],
+                )
+            })
+            .unzip();
+        Shown { wide, places, ice }
     }
 
     fn lat(&self, j: usize) -> f64 {
@@ -347,6 +377,7 @@ impl Shroud {
                 depth: mix(a.depth, b.depth),
                 top: mix(a.top, b.top),
                 heaped: mix(a.heaped, b.heaped),
+                ice: from_fn(|k| mix(a.ice[k], b.ice[k])),
             }
         };
         let [low, high] = [j, j + 1.].map(|j| mix(get(i, j), get(i + 1., j), s));
@@ -422,6 +453,34 @@ mod tests {
     use super::*;
     use crate::weather::{Climate, earth};
     use crate::{Planet, passing};
+
+    #[test]
+    fn ice_comes_from_cold_water_high_up() {
+        let cloud = Layer {
+            temperature: 225.,
+            height: 9000.,
+            cover: 0.25,
+            water: 0.01,
+            ..Layer::default()
+        };
+        assert_eq!(cirrus(&[cloud]), [0.25, 0.5]);
+        assert_eq!(cirrus(&[cloud, cloud]), [0.4375, 4. / 7.]);
+        assert_eq!(
+            cirrus(&[Layer {
+                temperature: 250.,
+                ..cloud
+            }]),
+            [0.; 2]
+        );
+        assert_eq!(
+            cirrus(&[Layer {
+                height: 1500.,
+                ..cloud
+            }]),
+            [0.; 2]
+        );
+        assert_eq!(cirrus(&[Layer { water: 0., ..cloud }]), [0.25, 0.]);
+    }
 
     /// As much of the planet is under clouds as the weather says, and they lie in bands and
     /// around lows of some hundred kilometres, not in the cells of the weather.

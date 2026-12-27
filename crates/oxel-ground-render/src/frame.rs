@@ -258,7 +258,7 @@ impl Frame {
             stars: Vec4::W,
             hole: Vec4::ZERO,
             solar: light.solar.extend(light.near),
-            gains: gains.extend(0.),
+            gains: gains.extend(light.gained),
             falls: [Vec4::ZERO; 12],
             roofs: [[Vec4::ZERO; 3]; 2],
             // No clouds, and the eye in the sun.

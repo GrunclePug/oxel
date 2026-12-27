@@ -98,6 +98,8 @@ params! {
         pub finer: f32 = 0.55, "small bulges" [0.0..=1., "", 0.05];
         /// Air that sinks draws the edges out to wisps instead of bulges.
         pub wisps: f32 = 1., "wisps" [0.0..=1., unit::PERCENT, 0.05];
+        /// How much ice clouds take from light in the weather of a whole planet.
+        pub cirrus: f32 = 0.7, "cirrus" [0.0..=2., "", 0.05];
         /// How fast they get dense from the edge inwards.
         pub crisp: f32 = 3., "crisp" [0.5..=8., "", 0.1];
         /// How much of their thin edges is not shown.

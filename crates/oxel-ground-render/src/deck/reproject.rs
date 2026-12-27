@@ -74,6 +74,7 @@ pub(crate) struct FrameInput {
     pub deck_boils: f32,
     pub deck_look: [Vec4; 4],
     pub wisps: f32,
+    pub ice: (f32, u64),
     pub motion: CloudMotion,
 }
 
@@ -99,6 +100,7 @@ struct PrevState {
     deck_boils: f32,
     deck_look: [Vec4; 4],
     wisps: f32,
+    ice: (f32, u64),
     motion: CloudMotion,
 }
 
@@ -161,6 +163,7 @@ impl Tracker {
             && prev.motion.rainy == input.motion.rainy
             && prev.motion.reset_gen == input.motion.reset_gen
             && same_look(prev.deck_look, input.deck_look)
+            && prev.ice == input.ice
             && (prev.wisps - input.wisps).abs() < 1e-5
             && (prev.fov - input.fov).abs() <= FOV_CUT_RAD
             && (prev.deck_cover - input.deck_cover).abs() <= 0.05
@@ -231,6 +234,7 @@ impl Tracker {
             deck_boils: input.deck_boils,
             deck_look: input.deck_look,
             wisps: input.wisps,
+            ice: input.ice,
             motion: input.motion,
         });
 
@@ -668,6 +672,7 @@ mod tests {
             deck_boils: 0.1,
             deck_look: [Vec4::ONE; 4],
             wisps: 1.0,
+            ice: (0., 0),
             motion: CloudMotion {
                 origin: [100.0, 200.0],
                 north: [0.0, 1.0],

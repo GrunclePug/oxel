@@ -56,7 +56,7 @@ struct Frame {
                        // over the land below
     solar: vec4f,      // where the sun stands, also when it has set, while sun is where shadows come from.
                        // Sine of the height in the sky that near haze has its light from after sunset
-    gains: vec4f,      // what the picture multiplies each colour of light by, see exposure.rs
+    gains: vec4f,      // picture gain by colour, then the light gain used in dim air, see exposure.rs
     falls: array<vec4f,12>, // three sizes of drops and three of flakes: how far they came from the eye in m, and
                        // their fall in m/s. Then the air as it goes past the eye in m/s, and the width of a
                        // pixel a metre away. How many of each drop are in a m3, and of each flake, and the
@@ -70,7 +70,8 @@ struct Frame {
                        // from +Z towards +X, height of their base. Two numbers for its levels (deck.wgsl), their
                        // count, and 1 or 0 without any. The lowest and the highest cloud, how far their small
                        // shapes have turned over, and what they hold back of the light behind them. Sunlight
-                       // up there, light of the sky above and of the land below. Last how much the eye is
+                       // up there, light of the sky above and of the land below (and the ice cloud strength).
+                       // Last how much the eye is
                        // under them, the share of the sunlight that they let through to it, how much of the
                        // land is white, and the share of a closed sky in the light of the sky at the eye.
                        // From 8 on how they are drawn, see `CloudLook` and the names in billows.wgsl, and
@@ -174,3 +175,35 @@ fn unproject(uv: vec2f, depth: f32) -> vec3f {
 fn coarse(q:vec3f)->vec3f { return q+frame.phase.xzy; }
 /// World coordinates that repeat every 9 m, for detail finer than that.
 fn fine(q:vec3f)->vec3f { return q+frame.fine.xyz; }
+
+/// Distances to both sides of a sphere at this height. Use the product of the
+/// roots for the near side so that looking along the horizon loses no precision.
+fn ice_pass(ray:vec3f, high:f32)->vec2f {
+    let radius=frame.globe.x+frame.globe.y;
+    let shell=frame.globe.x+high;
+    let b=radius*ray.y;
+    let c=(frame.globe.y-high)*(radius+shell);
+    let square=b*b-c;
+    if square<=0. { return vec2f(1e9,-1e9); }
+    let root=-b-select(-sqrt(square),sqrt(square),b>=0.);
+    let other=c/root;
+    return vec2f(min(root,other),max(root,other));
+}
+/// The near and far parts of the shell, clipped at the surface in view.
+fn ice_span(ray:vec3f, end:f32)->vec4f {
+    if frame.deck[6].w<=0. || frame.globe.x<=0. { return vec4f(0.); }
+    let outer=ice_pass(ray,9500.);
+    let inner=ice_pass(ray,8500.);
+    let begins=max(0.,outer.x);
+    let to=min(end,outer.y);
+    if to<=begins { return vec4f(0.); }
+    // At the inner tangent the gap shrinks to a point. Both samples survive
+    // across that point, so the ice does not jump tens of kilometres sideways.
+    let tangent=-(frame.globe.x+frame.globe.y)*ray.y;
+    let gaps=select(vec2f(tangent),inner,inner.x<inner.y);
+    return vec4f(begins,clamp(gaps,vec2f(begins),vec2f(to)),to);
+}
+/// How far a cloud ray is allowed to look even when there is no local deck.
+fn cloud_limit()->f32 {
+    return select(frame.deck[9].y,1e9,frame.deck[6].w>0. && frame.globe.x>0.);
+}

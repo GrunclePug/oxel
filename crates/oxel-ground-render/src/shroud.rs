@@ -7,6 +7,9 @@ use oxel_ground::sky::shroud::Shown;
 use std::sync::Arc;
 use wgpu::*;
 
+/// Lower edge of the ice shell in `frame.wgsl`, m above sea level.
+pub(crate) const ICE_BASE: f32 = 8500.;
+
 /// What a picture has to know of them.
 #[derive(Clone, Debug)]
 pub struct Shrouding {
@@ -33,6 +36,8 @@ pub(crate) struct Shroud {
     holds: [Option<Arc<Shown>>; 2],
     /// Of the last picture: how much of the second layer shows.
     share: Option<f64>,
+    ice: f32,
+    revision: u64,
 }
 impl Shroud {
     pub fn new() -> Self {
@@ -40,12 +45,15 @@ impl Shroud {
             texture: None,
             holds: [None, None],
             share: None,
+            ice: 0.,
+            revision: 0,
         }
     }
     /// Takes them to the card. Then it may have another texture, which comes back.
-    pub fn follow(&mut self, gpu: &Gpu, of: Option<&Shrouding>) -> Option<TextureView> {
-        self.share = None;
+    pub fn follow(&mut self, gpu: &Gpu, of: Option<&Shrouding>, ice: f32) -> Option<TextureView> {
+        self.clear();
         let of = of?;
+        self.ice = ice;
         let side = of.ends[0].wide as u32;
         let new = self.texture.as_ref().is_none_or(|t| t.width() != side);
         if new {
@@ -65,6 +73,7 @@ impl Shroud {
                 let layer = usize::from(is(&self.holds[0], other));
                 upload(gpu, texture, layer as u32, end);
                 self.holds[layer] = Some(end.clone());
+                self.revision = self.revision.wrapping_add(1);
                 layer
             });
         }
@@ -78,7 +87,15 @@ impl Shroud {
     pub fn describe(&self, frame: &mut Frame) {
         if let Some(share) = self.share {
             (frame.deck[12].z, frame.deck[12].w) = (1., share as f32);
+            frame.deck[6].w = self.ice;
         }
+    }
+    pub fn clear(&mut self) {
+        self.share = None;
+        self.ice = 0.;
+    }
+    pub fn ice(&self) -> (f32, u64) {
+        (self.ice, self.revision)
     }
 }
 fn upload(gpu: &Gpu, texture: &Texture, layer: u32, shown: &Shown) {
@@ -95,8 +112,11 @@ fn upload(gpu: &Gpu, texture: &Texture, layer: u32, shown: &Shown) {
         height,
         depth_or_array_layers: 1,
     };
-    let texels = bytemuck::cast_slice(&shown.places);
-    gpu.queue.write_texture(to, texels, layout, size);
+    gpu.queue
+        .write_texture(to, bytemuck::cast_slice(&shown.places), layout, size);
+    to.origin.z += 2;
+    gpu.queue
+        .write_texture(to, bytemuck::cast_slice(&shown.ice), layout, size);
 }
 fn view() -> TextureViewDescriptor<'static> {
     TextureViewDescriptor {
@@ -110,7 +130,7 @@ fn map(device: &Device, side: u32) -> Texture {
         size: Extent3d {
             width: side,
             height: (side / 2).max(1),
-            depth_or_array_layers: 2,
+            depth_or_array_layers: 4,
         },
         mip_level_count: 1,
         sample_count: 1,

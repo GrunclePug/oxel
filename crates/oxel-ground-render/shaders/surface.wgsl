@@ -818,7 +818,9 @@ struct Fullscreen {
 fn sky_at(f:Fullscreen, ray:vec3f)->vec3f {
     if frame.deck[2].w<=0. {
         let sky=style_sky(ray);
-        return sky+solar_disc(ray)+globe_stars(ray,sky);
+        let clear=sky+solar_disc(ray)+globe_stars(ray,sky);
+        if frame.deck[6].w<=0. || frame.globe.x<=0. { return clear; }
+        return style_clouds(ray,clear,billows_sky_at(f.uv));
     }
     let around=style_sky(ray);
     sky_clear=1.;

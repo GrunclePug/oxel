@@ -281,7 +281,7 @@ fn rain_bow(angle:f32)->vec3f {
     return 0.055*near*smoothstep(0.,30.,angle)+0.018*wide*(1.-smoothstep(60.,90.,angle));
 }
 /// The same ray through the rain below the clouds.
-fn billows_on(ray:vec3f, end:f32, dice:f32)->Billows {
+fn billows_rain(ray:vec3f, end:f32, dice:f32)->Billows {
     let clouds=billows_dry(ray,end,dice);
     if frame.deck[4].w<=0. { return clouds; }
     let here=frame.deck[0].w;
@@ -357,6 +357,56 @@ fn billows_on(ray:vec3f, end:f32, dice:f32)->Billows {
     light+=arcs*frame.deck[4].rgb*bow;
     return Billows(clouds.light*before+light,through,min(clouds.far,far));
 }
+/// Thin ice crystals at the jet level. Their long veils follow the weather fronts.
+fn ice_light(ray:vec3f, begins:f32, to:f32)->Billows {
+    let none=Billows(vec3f(0.),1.,1e9);
+    if to<=begins { return none; }
+    let far=0.5*(begins+to);
+    let radius=frame.globe.x+frame.globe.y;
+    let up=normalize(ray*far+vec3f(0.,radius,0.));
+    let q=rotate_frame(up,vec4f(-frame.planet.xyz,frame.planet.w));
+    let at=shroud_place(q);
+    let ice=mix(textureSampleLevel(cloud_shroud,pack_sampler,at,2,0.).rg,
+        textureSampleLevel(cloud_shroud,pack_sampler,at,3,0.).rg,frame.deck[12].w);
+    if ice.r<0.06 || ice.g<0.004 { return none; }
+    let pixel=0.89*frame.viewport.w*frame.focus.w*far/max(abs(dot(ray,up)),0.13);
+    let grain=q*vec3f(0.22,0.22,1.)*(frame.globe.x/96000.);
+    let blur=max(log2(max(pixel/750.,1.)),0.);
+    let broad=textureSampleLevel(noise_volume,pack_sampler,grain,blur);
+    let streak=textureSampleLevel(noise_volume,pack_sampler,grain*2.7+0.055*broad.xyz,blur+1.43).w;
+    let shows=1.-smoothstep(vec2f(1000.,400.),vec2f(3500.,1350.),vec2f(pixel));
+    let noise=dot(clamp(vec2f(broad.w,streak),vec2f(-2.5),vec2f(2.5)),shows*vec2f(0.7,0.3));
+    let cloud=noise+6.*ice.r-3.;
+    let filled=smoothstep(-0.08,0.85,cloud);
+    let depth=filled*ice.g*frame.deck[6].w*min((to-begins)/1000.,4.);
+    if depth<=0.001 { return none; }
+    let sun_up=dot(up,frame.solar.xyz);
+    let gain=mix(frame.gains.w,1.,frame.globe.w);
+    let sun=gain*GLOBE_SUN*globe_sunlight(9000.,sun_up);
+    let forward=deck_turn(dot(ray,frame.solar.xyz),0.67);
+    let sky=mix(frame.ambient.rgb,globe_daylight(sun_up),frame.globe.w);
+    let sent=sun*(0.6*forward+0.065)+0.12*sky;
+    let through=exp(-depth);
+    let clear=deck_clear(frame.globe.y,ray,far);
+    let air=style_sky(vec3f(ray.x,max(ray.y,0.02),ray.z));
+    return Billows(mix(air,sent,clear)*(1.-through),through,far);
+}
+fn billows_on(ray:vec3f, end:f32, dice:f32)->Billows {
+    let wet=billows_rain(ray,end,dice);
+    let span=ice_span(ray,end);
+    let near=ice_light(ray,span.x,span.y);
+    let far=ice_light(ray,span.z,span.w);
+    var out=wet;
+    if far.far<wet.far {
+        out=Billows(far.light+far.through*wet.light,far.through*wet.through,far.far);
+    } else {
+        out=Billows(wet.light+wet.through*far.light,wet.through*far.through,wet.far);
+    }
+    if near.far<out.far {
+        return Billows(near.light+near.through*out.light,near.through*out.through,near.far);
+    }
+    return Billows(out.light+out.through*near.light,out.through*near.through,out.far);
+}
 /// Temporal reprojection and depth-aware entry points.
 struct CloudReproj {
     drift_and_over: vec4f, // world wind drift (x, 0, z), over_land flag in w
@@ -376,8 +426,8 @@ struct BillowsOut {
 }
 
 fn billows_end_dist(uv: vec2f, z: f32) -> f32 {
-    if z <= 0. { return deck_far(); }
-    return min(length(unproject(uv, z) - frame.eye.xyz), deck_far());
+    if z <= 0. { return cloud_limit(); }
+    return min(length(unproject(uv, z) - frame.eye.xyz), cloud_limit());
 }
 
 fn billows_encode_km(z: f32, dist: f32) -> f32 {
@@ -386,8 +436,10 @@ fn billows_encode_km(z: f32, dist: f32) -> f32 {
 }
 
 fn billows_can_hit(ray: vec3f, z: f32, end_dist: f32, over_land: bool) -> bool {
-    if frame.deck[2].w <= 0. { return false; }
     if z > 0. && !over_land { return false; }
+    let ice=ice_span(ray,end_dist);
+    if ice.x<ice.y || ice.z<ice.w { return true; }
+    if frame.deck[2].w <= 0. { return false; }
     let here = frame.deck[0].w;
     if frame.deck[4].w > 0. {
         let top = deck_pass(here, ray, frame.deck[3].y);
@@ -508,7 +560,7 @@ fn billows_sky_at(uv: vec2f) -> vec4f {
     let to = unproject(f.uv, depth) - frame.eye.xyz;
     let far = length(to);
     let ray = to / max(far, 1e-6);
-    let clamped_far = min(far, deck_far());
+    let clamped_far = min(far, cloud_limit());
     if !billows_can_hit(ray, depth, clamped_far, true) { discard; }
 
     let full_dim=vec2i(textureDimensions(cloud_land_depth));

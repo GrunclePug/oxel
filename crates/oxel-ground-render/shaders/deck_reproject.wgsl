@@ -96,8 +96,10 @@ fn reproj_span(here: f32, ray: vec3f) -> vec2f {
 }
 
 fn reproj_can_hit(ray: vec3f, z: f32, end_dist: f32, over_land: bool) -> bool {
-    if frame.deck[2].w <= 0. { return false; }
     if z > 0. && !over_land { return false; }
+    let ice=ice_span(ray,end_dist);
+    if ice.x<ice.y || ice.z<ice.w { return true; }
+    if frame.deck[2].w <= 0. { return false; }
     let here = frame.deck[0].w;
     if frame.deck[4].w > 0. {
         let top = reproj_pass(here, ray, frame.deck[3].y);
@@ -111,8 +113,8 @@ fn reproj_can_hit(ray: vec3f, z: f32, end_dist: f32, over_land: bool) -> bool {
 }
 
 fn reproj_end_dist(uv: vec2f, z: f32) -> f32 {
-    if z <= 0. { return reproj_far(); }
-    return min(length(unproject(uv, z) - frame.eye.xyz), reproj_far());
+    if z <= 0. { return cloud_limit(); }
+    return min(length(unproject(uv, z) - frame.eye.xyz), cloud_limit());
 }
 
 fn reproj_encode_km(z: f32, dist: f32) -> f32 {

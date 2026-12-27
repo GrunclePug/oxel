@@ -363,6 +363,10 @@ fn sky_on_water(p:vec3f, ray:vec3f, hidden:f32, gusts:f32)->vec3f {
     }
     return light;
 }
+/// Place in the weather map for a unit direction in the planet's axes.
+fn shroud_place(q:vec3f)->vec2f {
+    return vec2f(atan2(q.y,q.x)/6.2831853+0.5,clamp(asin(clamp(q.z,-1.,1.))/3.14159265+0.5,0.001,0.999));
+}
 /// The clouds of the whole planet, for an eye high above, where those of the box end: how much
 /// of the land at `p` they cover, and the share of light that they send back. `up` is straight
 /// up there. The map of `shroud.rs` has places of 40 km, and what is smaller is noise.
@@ -373,7 +377,7 @@ fn shroud_on(p:vec3f, up:vec3f)->vec2f {
     let share=there*select(1.,1.-deck_ends(far),frame.deck[2].w>0.);
     if share<=0. { return vec2f(0.); }
     let q=rotate_frame(up,vec4f(-frame.planet.xyz,frame.planet.w));
-    let at=vec2f(atan2(q.y,q.x)/6.2831853+0.5,clamp(asin(clamp(q.z,-1.,1.))/3.14159265+0.5,0.001,0.999));
+    let at=shroud_place(q);
     let some=mix(textureSampleLevel(cloud_shroud,pack_sampler,at,0,0.),
         textureSampleLevel(cloud_shroud,pack_sampler,at,1,0.),frame.deck[12].w);
     let pixel=0.89*frame.focus.w*frame.viewport.w*far;

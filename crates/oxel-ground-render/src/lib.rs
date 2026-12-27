@@ -940,6 +940,7 @@ impl Renderer {
         self.open = 1.;
         let Some(sky) = sky else {
             self.deck = None;
+            self.shroud.clear();
             self.cloud_history.invalidate();
             return;
         };
@@ -948,7 +949,10 @@ impl Renderer {
         if new {
             self.tables.clouds = deck.views();
         }
-        if let Some(view) = self.shroud.follow(gpu, sky.shroud.as_ref()) {
+        if let Some(view) = self
+            .shroud
+            .follow(gpu, sky.shroud.as_ref(), sky.look.cirrus)
+        {
             self.tables.shroud = view;
             new = true;
         }
@@ -1178,6 +1182,8 @@ impl Renderer {
         if let Some(globe) = &s.globe {
             globe.describe(&mut frame, hole);
         }
+        // From orbit the weather map already includes the high clouds.
+        frame.deck[6].w *= (1. - skylight::ease(f64::from(frame.globe.y), [30e3, 80e3])) as f32;
         self.planet
             .prepare(gpu, s.globe.as_ref(), lens, hole, wants_targets);
         if wants_targets && self.screen.gbuffer.is_none() {
@@ -1431,8 +1437,11 @@ impl Renderer {
         }
         let wet = screen.wet.as_ref().filter(|_| dewy);
         let billows = self.deck.as_ref().filter(|deck| deck.shows());
-        let cloud_over_land = billows.is_some_and(|deck| eye.local[1] > deck.lowest() - deck::NEAR);
-        let cloud_step = if let Some(deck) = billows {
+        let ice = frame.deck[6].w > 0. && frame.globe.x > 0.;
+        let ice_over_land = ice && frame.globe.y > shroud::ICE_BASE - deck::NEAR as f32;
+        let cloud_over_land =
+            ice_over_land || billows.is_some_and(|deck| eye.local[1] > deck.lowest() - deck::NEAR);
+        let cloud_step = if ice || billows.is_some() {
             let step = self.cloud_history.step(deck::reproject::FrameInput {
                 size: lens.size,
                 forward,
@@ -1447,7 +1456,8 @@ impl Renderer {
                 deck_boils: frame.deck[3].z,
                 deck_look: [frame.deck[8], frame.deck[9], frame.deck[10], frame.deck[11]],
                 wisps: frame.deck[12].x,
-                motion: deck.motion(),
+                ice: self.shroud.ice(),
+                motion: billows.map_or_else(Default::default, deck::Deck::motion),
             });
             self.cloud_reproj.upload(gpu, &step.uniform);
             Some(step)
