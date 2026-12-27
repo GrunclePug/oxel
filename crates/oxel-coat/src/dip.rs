@@ -31,8 +31,8 @@ const WEARS: [f32; 2] = [1., 1e-3];
 const SOAKS: f32 = 0.5;
 /// Side of the squares in which a thing first looks for the ground below, m, and how many of
 /// them lie along its longest side at most.
-const SQUARE: f64 = 0.25;
-const SQUARES: u8 = 32;
+const SQUARE: f64 = 0.5;
+const SQUARES: u8 = 16;
 
 /// Where a place is: how far the surface of the ground with its snow, and that of the
 /// water, lie above it, m. In the air both are below zero.
@@ -86,6 +86,40 @@ pub fn dip(coat: &mut Coat, motion: &Motion, bed: &mut impl Bed, dt: f64) -> Dip
     if dt <= 0. || !coat.wakes(motion, dt, RESTS) {
         return books;
     }
+    // If the body barely moved since the last look and the surface under its middle did not
+    // move either, nothing new can enter or leave contact (unless dirty tiles are washing in
+    // moving water).
+    if let Some((was_at, was_turn, was_under)) = coat.dipped_at {
+        let shift = norm(sub(motion.at, was_at));
+        let dot_q = (0..4)
+            .map(|k| motion.turn[k] * was_turn[k])
+            .sum::<f64>()
+            .abs()
+            .min(1.);
+        let turned = 2. * (1. - dot_q * dot_q).max(0.).sqrt() * surface.reach;
+        let calm = shift + turned < 0.25 * surface.pitch
+            && norm(motion.velocity) + norm(motion.spin) * surface.reach < 0.01;
+        if calm {
+            let now = bed.under(motion.at);
+            let levels = now.map_or([f64::NEG_INFINITY; 2], |u| {
+                [motion.at[1] + u.ground, motion.at[1] + u.water]
+            });
+            let same = (0..2).all(|k| {
+                (levels[k] == was_under[k])
+                    || (levels[k] - was_under[k]).abs() < 0.25 * surface.pitch
+            });
+            let flow = now.map_or(0., |u| norm(u.flow));
+            let washes = (flow > 0.01 || coat.stats().coated > 0)
+                && coat
+                    .dips
+                    .iter()
+                    .enumerate()
+                    .any(|(p, d)| d.water != 0 && !coat.is_clean(p));
+            if same && !washes {
+                return books;
+            }
+        }
+    }
     coat.dips.resize(surface.tiles(), Dip::default());
     let mut floor = std::mem::take(&mut coat.floor);
     let mut dipped = std::mem::take(&mut coat.dipped);
@@ -114,6 +148,11 @@ pub fn dip(coat: &mut Coat, motion: &Motion, bed: &mut impl Bed, dt: f64) -> Dip
             }
         }
     }
+    let end = later(motion, dt);
+    let levels = bed.under(end.at).map_or([f64::NEG_INFINITY; 2], |u| {
+        [end.at[1] + u.ground, end.at[1] + u.water]
+    });
+    coat.dipped_at = Some((end.at, end.turn, levels));
     (coat.floor, coat.dipped) = (floor, dipped);
     books
 }

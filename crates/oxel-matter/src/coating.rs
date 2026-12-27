@@ -95,6 +95,8 @@ params! {
     /// is 100 %.
     #[derive(Clone, Copy, Debug, PartialEq)]
     pub struct Habits {
+        /// Turn coats on or off. Off keeps no texture, runs no tick and draws no pass.
+        pub on: bool = true, "coats";
         /// How firmly mud holds on to things. At nothing it falls off whatever is not flat.
         pub sticks: f32 = 1., "mud sticks" [0.0..=20., unit::PERCENT, 0.1];
         /// Strength of mud in itself. Weak mud runs, strong mud lies thick and comes off in

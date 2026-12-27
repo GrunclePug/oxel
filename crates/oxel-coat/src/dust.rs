@@ -188,6 +188,9 @@ pub fn settle(
         let leans = all * dense * (beside + above) / puff.sigma.powi(2);
         dose.leans = add(dose.leans, scale(away, leans));
     }
+    if stays != [0.; STUFFS] {
+        coat.wake_calm();
+    }
     stays
 }
 

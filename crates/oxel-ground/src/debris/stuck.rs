@@ -37,6 +37,12 @@ pub(crate) struct Floating {
 }
 
 impl Debris {
+    pub(crate) fn has_thrown(&self) -> bool {
+        !self.clouds.is_empty() || !self.flakes.is_empty()
+    }
+    pub(crate) fn has_floating(&self) -> bool {
+        !self.haze.puffs.is_empty()
+    }
     /// Offer what floats in the air to somebody, who answers with the kg that they keep. In
     /// each tick that is only a part of the clouds.
     pub(crate) fn floating(&mut self, dt: f64, mut offer: impl FnMut(&Floating) -> [f64; 6]) {

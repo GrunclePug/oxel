@@ -3,7 +3,7 @@
 use super::{Card, FLEET, Shape, Shown};
 use crate::truck;
 use glam::Vec3;
-use oxel_coat::{Base, Coat, Habits, Spot, Surface, shapes::Mesh};
+use oxel_coat::{Base, Coat, Load, Settings, Spot, Surface, shapes::Mesh};
 use oxel_coat_render::{Sample, Snapshot};
 use oxel_ground::{Domain, Worn};
 use std::{
@@ -176,20 +176,30 @@ pub struct Coated {
     /// Stays the same while this part keeps this coat, even as its tiles change.
     pub layer: Arc<()>,
     snapshot: Snapshot,
-    rides: [f64; 2],
+    load: Load,
+    fill: f64,
 }
 impl Coated {
+    /// Mass, first moment and second moments of what sticks to it, plus share of tread voids filled.
+    pub fn weigh(&self) -> (Load, f64) {
+        (self.load, self.fill)
+    }
     /// What it weighs, kg, and which share of the voids it fills if it lies on a tread.
     pub fn rides(&self) -> [f64; 2] {
-        self.rides
+        [self.load.kg, self.fill]
     }
 
     fn update(&mut self, coat: &mut Coat) {
         self.snapshot = self.snapshot.next(coat);
+        self.load = coat.load();
         let tread = &self.cut.tread;
-        let deep: f64 = tread.iter().map(|i| f64::from(coat.deep(*i))).sum();
-        let voids = 1e-3 * f64::from(VOIDS) * tread.len() as f64;
-        self.rides = [coat.load().kg, (deep / voids.max(1e-9)).min(1.)];
+        self.fill = if tread.is_empty() || self.load.kg <= 0. {
+            0.
+        } else {
+            let deep: f64 = tread.iter().map(|i| f64::from(coat.deep(*i))).sum();
+            let voids = 1e-3 * f64::from(VOIDS) * tread.len() as f64;
+            (deep / voids.max(1e-9)).min(1.)
+        };
     }
 
     pub fn sample(&self, from: Option<&(Parts, f32)>, part: usize) -> Sample {
@@ -236,15 +246,26 @@ impl Drop for Wardrobe {
 }
 impl Wardrobe {
     /// Let `dt` seconds of the world act on what sticks to these crafts, which are there
-    /// now, and give each its coats to show.
+    /// now, and give each its coats to show. With [`Settings::OFF`] it frees all coats and
+    /// costs nothing.
     pub fn dress(
         &mut self,
         world: &mut Domain,
         crafts: &mut [Shown],
+        settings: &Settings,
         dt: Option<f64>,
         wait: bool,
-        habits: &Habits,
     ) {
+        if !settings.on {
+            self.dresses.clear();
+            self.ready.clear();
+            self.fitted.clear();
+            self.asked.clear();
+            for craft in crafts {
+                craft.coats = None;
+            }
+            return;
+        }
         self.dresses
             .retain(|d| crafts.iter().any(|c| c.card == d.card));
         let whole = world.has_pickup() && world.carriage().is_none();
@@ -270,7 +291,7 @@ impl Wardrobe {
                 if let Some(dt) = dt {
                     let (at, turn) = craft.place(part);
                     let base = *worn.coat.base();
-                    worn.coat.tune(&base, habits);
+                    worn.coat.tune(&base, &settings.habits);
                     world.wear(worn, at, turn, dt);
                 }
                 let Some(old) = &dress.coats[part] else {
@@ -394,7 +415,8 @@ impl Wardrobe {
                     cut: cut.clone(),
                     layer: Arc::new(()),
                     snapshot: Snapshot::default(),
-                    rides: [0.; 2],
+                    load: Load::default(),
+                    fill: 0.,
                 });
                 (Some(coat), Some(worn))
             })
@@ -510,6 +532,45 @@ mod tests {
                 assert!(same, "part {i} of {shapes:?}");
             }
         }
+    }
+
+    /// Turning coats off drops all coats and keeps none.
+    #[test]
+    fn off_keeps_no_coats() {
+        let mut world = Domain::new_empty(|_| Default::default());
+        let n = FLEET.iter().position(|c| c.key == "boat").unwrap();
+        let mut crafts = vec![Shown::new(&FLEET[n], Default::default())];
+        crafts[0].parts = vec![oxel_ground_render::Part {
+            key: 0,
+            shape: 0,
+            at: Default::default(),
+            turn: [0., 0., 0., 1.],
+        }];
+        let mut wardrobe = Wardrobe::default();
+        wardrobe.dress(
+            &mut world,
+            &mut crafts,
+            &Settings::OFF,
+            Some(1. / 60.),
+            true,
+        );
+        assert!(crafts[0].coats.is_none() && wardrobe.dresses.is_empty());
+        wardrobe.dress(
+            &mut world,
+            &mut crafts,
+            &Settings::default(),
+            Some(1. / 60.),
+            true,
+        );
+        assert!(crafts[0].coats.is_some() && !wardrobe.dresses.is_empty());
+        wardrobe.dress(
+            &mut world,
+            &mut crafts,
+            &Settings::OFF,
+            Some(1. / 60.),
+            true,
+        );
+        assert!(crafts[0].coats.is_none() && wardrobe.dresses.is_empty());
     }
 
     /// Whatever one drives wears coats, and no more than the memory and a tick can bear.

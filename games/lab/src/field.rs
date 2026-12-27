@@ -841,14 +841,19 @@ impl Field {
             .iter()
             .map(|(_, craft)| craft.show(&self.world))
             .collect();
-        if self.features.coats {
+        let due = self.due.take();
+        let settings = oxel_coat::Settings {
+            on: self.features.coats && self.habits.on,
+            habits: *self.habits,
+        };
+        if settings.on {
             let start = Instant::now();
             self.wardrobe.get_or_insert_default().dress(
                 &mut self.world,
                 &mut crafts,
-                self.due.take(),
+                &settings,
+                due,
                 self.patient,
-                &self.habits,
             );
             for ((_, craft), shown) in self.crafts.iter_mut().zip(&crafts) {
                 if let Some(coats) = &shown.coats {
@@ -856,6 +861,9 @@ impl Field {
                 }
             }
             self.coats_ms = start.elapsed().as_secs_f64() * 1000.;
+        } else {
+            self.wardrobe = None;
+            self.coats_ms = 0.;
         }
         self.report.crafts = crafts.into();
         self.report.poles = self.poles.see(&self.world, self.bodies.as_ref());

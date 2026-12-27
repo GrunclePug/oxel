@@ -46,7 +46,7 @@ pub mod shapes;
 mod splash;
 mod surface;
 mod touch;
-pub use coat::{Air, Cloud, Coat, Load, Motion, Piece, Stats};
+pub use coat::{Air, Cloud, Coat, Load, Motion, Piece, Settings, Stats};
 pub use dip::{Bed, Dipped, Under, dip};
 pub use dust::{Puff, settle};
 pub use oxel_matter::coating::{Base, Habits, STUFFS, Stock, Stuff};

@@ -335,9 +335,13 @@ fn no_parameter_breaks_it() {
         board.read(tuned);
         assert!(board.rows.len() > 3 && board.astray().next().is_none());
         for row in &board.rows {
-            for end in row.spec.range {
+            let values: Vec<Value<String>> = match row.now {
+                Value::Switch(_) => vec![Value::Switch(false), Value::Switch(true)],
+                _ => row.spec.range.into_iter().map(Value::Number).collect(),
+            };
+            for val in values {
                 assert!(
-                    Order::Set(row.path.clone(), Value::Number(end))
+                    Order::Set(row.path.clone(), val.clone())
                         .obey(tuned)
                         .is_empty()
                 );
@@ -361,7 +365,7 @@ fn no_parameter_breaks_it() {
                 assert_eq!(
                     left + total(&gone).iter().sum::<u64>(),
                     laid,
-                    "{} at {end}",
+                    "{} at {val:?}",
                     row.path
                 );
                 let load = coat.load();
@@ -478,4 +482,40 @@ fn a_brief_jolt_shakes_all_tiles_equally() {
         even < 2. && odd < 2. && (even - odd).abs() < 0.5,
         "even {even:.3} kg/m², odd {odd:.3} kg/m²"
     );
+}
+
+/// A dry stationary coat with nothing incoming sleeps whole and does zero work until
+/// motion, rain or new matter arrives.
+#[test]
+fn a_still_dry_coat_sleeps_without_work() {
+    let mut coat = Coat::new(plate(), Base::PAINT);
+    coat.spread(Stuff::Dirt, 0.05, 0.5, |p| p[1] > 0.004);
+    let calm = Motion::default();
+    let air = Air::default();
+    let mut gone = vec![];
+    // Let initial weather equilibrium and tile sleep settle.
+    for _ in 0..180 {
+        coat.step(&calm, &air, 1. / 60., &mut gone);
+    }
+    assert!(coat.is_calm(&calm, &air, 1. / 60.));
+    assert!(!coat.may_parallel(&calm, &air, 1. / 60.));
+    let mut rounds = 0;
+    for _ in 0..600 {
+        coat.step(&calm, &air, 1. / 60., &mut gone);
+        rounds += coat.stats().rounds;
+    }
+    assert_eq!(rounds, 0, "still dry coat woke up {rounds} times");
+    // A jolt or rain wakes it at once.
+    let jolt = Motion {
+        pull: [0., 400., 0.],
+        ..calm
+    };
+    assert!(!coat.is_calm(&jolt, &air, 1. / 60.));
+    let rain = [Cloud::rain(20., [0.; 3], 9.81)];
+    let wet = Air {
+        clouds: &rain,
+        ..air
+    };
+    assert!(!coat.is_calm(&calm, &wet, 1. / 60.));
+    assert!(!Settings::OFF.on && Settings::default().on);
 }

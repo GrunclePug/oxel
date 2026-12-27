@@ -69,6 +69,7 @@ impl Worn {
     /// It comes to another place without a way between the two.
     pub fn moved(&mut self) {
         self.last = None;
+        self.coat.moved();
     }
     /// How it came here from where it was `dt` seconds ago, and from where places count.
     fn came(&mut self, at: Location, turn: Quat, gravity: Vec3, dt: f64) -> (Motion, Location) {
@@ -148,15 +149,25 @@ impl Domain {
         bed.finish();
         // The world has moved already.
         let now = motion.after(dt);
-        self.bed.stick(coat, &now, origin, dt);
+        if self.bed.debris.has_thrown() {
+            self.bed.stick(coat, &now, origin, dt);
+        }
         let at = origin.translated(motion.at);
-        let gravity = {
-            let law = self.graph().look(&self.tick.ports.gravity);
-            law.down(at, self.graph().now())
-        };
-        let wind = self.wind_at(at, 1.);
-        self.bed.dust(coat, &now, origin, (gravity, wind), dt);
+        let has_floating = self.bed.debris.has_floating();
         let falls = self.falling();
+        let has_clouds = falls.rain > 0. || falls.snow > 0.;
+        let (gravity, wind) = if has_floating || has_clouds || !coat.is_empty() {
+            let gravity = {
+                let law = self.graph().look(&self.tick.ports.gravity);
+                law.down(at, self.graph().now())
+            };
+            (gravity, self.wind_at(at, 1.))
+        } else {
+            (STANDARD_GRAVITY, [0.; 3])
+        };
+        if has_floating {
+            self.bed.dust(coat, &now, origin, (gravity, wind), dt);
+        }
         // Flakes fall with a metre in a second on Earth.
         let floats = (gravity / STANDARD_GRAVITY).sqrt();
         let clouds = [
@@ -175,10 +186,14 @@ impl Domain {
             [false, false] => &[],
         };
         let usual = Air::default();
-        let humidity = self.outlook().map_or(usual.humidity, |sky| {
-            let now = sky.at(self.graph().now());
-            (now.q[0] / saturated(now.t[0], now.pressure)) as f32
-        });
+        let humidity = if !coat.is_empty() || has_clouds {
+            self.outlook().map_or(usual.humidity, |sky| {
+                let now = sky.at(self.graph().now());
+                (now.q[0] / saturated(now.t[0], now.pressure)) as f32
+            })
+        } else {
+            usual.humidity
+        };
         let air = Air {
             wind,
             celsius: self.forcing.air_temp_c as f32,
@@ -188,13 +203,15 @@ impl Domain {
             clouds,
         };
         let mut gone = std::mem::take(&mut self.bed.shed);
-        if clouds.is_empty() && coat.stats().coated == 0 {
-            coat.step(motion, &air, dt, &mut gone);
-        } else {
+        if coat.may_parallel(motion, &air, dt) {
             crate::workers::inside(|| coat.step(motion, &air, dt, &mut gone));
+        } else {
+            coat.step(motion, &air, dt, &mut gone);
         }
-        self.bed.scatter(origin, &mut gone);
-        gone.clear();
+        if !gone.is_empty() {
+            self.bed.scatter(origin, &mut gone);
+            gone.clear();
+        }
         self.bed.shed = gone;
     }
     /// Let things trade soil, snow and water with this world through [`oxel_coat::dip`].

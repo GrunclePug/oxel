@@ -410,6 +410,13 @@ impl Coats {
         let (Some(look), Some(places)) = (&self.look, &self.places) else {
             return;
         };
+        if !self
+            .drawn
+            .iter()
+            .any(|i| self.things[*i].as_ref().is_some_and(|t| t.over == over))
+        {
+            return;
+        }
         pass.set_pipeline(pipeline(look));
         pass.set_vertex_buffer(1, places.slice(..));
         for (n, i) in self.drawn.iter().enumerate() {
@@ -788,6 +795,9 @@ impl Actors for Coats {
                 place.prev_offset = [x, y, z, 1.];
             }
             self.placed.push(place);
+        }
+        if self.placed.is_empty() {
+            return;
         }
         let bytes: &[u8] = bytemuck::cast_slice(&self.placed);
         if self
