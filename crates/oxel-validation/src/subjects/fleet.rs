@@ -37,9 +37,21 @@ pub const RIGS: &[Rig] = &[
         motorcycle_lean_and_balance,
     ),
     Rig::new(
-        "fleet/rough-start-map",
-        "Divide ProvingGround rough start map: 24 motorcycle rides of 14 s across 12 headings and 30%/60% throttle, plus 14 s runs for buggy, rally car and six-wheeler",
-        rough_start_map,
+        "fleet/rough-start-map-60",
+        "Divide ProvingGround rough start map: 12 motorcycle rides of 14 s across 12 headings at 60% throttle",
+        rough_start_map_60,
+    )
+    .slow(),
+    Rig::new(
+        "fleet/rough-start-map-30",
+        "Divide ProvingGround rough start map: 12 motorcycle rides of 14 s across 12 headings at 30% throttle",
+        rough_start_map_30,
+    )
+    .slow(),
+    Rig::new(
+        "fleet/rough-start-map-cars",
+        "Divide ProvingGround rough start map: 14 s runs at 60% throttle for buggy, rally car and six-wheeler",
+        rough_start_map_cars,
     )
     .slow(),
 ];
@@ -495,9 +507,86 @@ impl Guest for GuestVehicle {
     }
 }
 
+/// Per-ride telemetry on the Divide ProvingGround rough start map so stuck
+/// rides can be classified by what a rider sees (fallen over, buried wheel,
+/// bellied on a crest, or no drive).
+#[derive(Clone, Copy, Debug)]
+struct RideOutcome {
+    dist: f64,
+    fell: bool,
+    front_sink_max: f64,
+    rear_sink_max: f64,
+    chassis_ground_s: f64,
+    rear_load_end: f64,
+    rear_rim_end: f64,
+    end_speed: f64,
+    #[cfg(test)]
+    fell_at: Option<f64>,
+    #[cfg(test)]
+    max_speed: f64,
+    #[cfg(test)]
+    rear_torque_end: f64,
+    #[cfg(test)]
+    rear_tract_end: f64,
+    #[cfg(test)]
+    rear_grounded_frac: f64,
+    #[cfg(test)]
+    rpm_end: f64,
+    #[cfg(test)]
+    gear_end: i32,
+    #[cfg(test)]
+    eased_end: f64,
+    #[cfg(test)]
+    material_end: u32,
+    #[cfg(test)]
+    lean_max_deg: f64,
+}
+
+impl RideOutcome {
+    /// Classify a ride into what a rider sees.
+    fn cause(&self) -> &'static str {
+        if self.fell {
+            "fallen over"
+        } else if self.dist > 10. {
+            "clear"
+        } else if self.rear_sink_max >= 0.08 || self.front_sink_max >= 0.08 {
+            "buried wheel"
+        } else if self.chassis_ground_s >= 2.0 && self.rear_load_end < 400. {
+            "bellied on crest"
+        } else {
+            "no drive"
+        }
+    }
+
+    fn cause_code(&self) -> f64 {
+        match self.cause() {
+            "clear" => 0.,
+            "fallen over" => 1.,
+            "buried wheel" => 2.,
+            "bellied on crest" => 3.,
+            _ => 4.,
+        }
+    }
+}
+
+/// 12 rough start-map sites and headings around the Divide ProvingGround spawn.
+const ROUGH_PLACES: [(f64, f64, f64); 12] = [
+    (6., 0., 0.),
+    (6., 0., 1.6),
+    (6., 0., 3.1),
+    (6., 0., -1.6),
+    (-6., 10., 0.),
+    (-6., 10., 1.6),
+    (0., 25., 0.),
+    (0., 25., 3.1),
+    (15., -20., 0.8),
+    (15., -20., -2.4),
+    (-20., -10., 0.4),
+    (-20., -10., 2.),
+];
+
 /// Run one 14 s ride on the Divide ProvingGround start map from `(dx, dz)` off
 /// the map spawn at `heading` and `throttle`, with straight + left/right S-bends.
-/// Returns `(horizontal_distance_m, fell_or_flipped)`.
 fn ride_start_map(
     build: Arc<Build>,
     dx: f64,
@@ -505,14 +594,43 @@ fn ride_start_map(
     heading: f64,
     throttle: f64,
     dt: f64,
-) -> (f64, bool) {
+) -> RideOutcome {
     let map = Divide::new(Scenario::ProvingGround, 42);
     let start = Location::new(dx, 0., -4. + dz);
     let mut world = Domain::new_empty(map);
     let four_wd = build.rider.is_none();
     let mut guest = GuestVehicle::spawn(build, &world, start, heading);
     let steps = (14. / dt).round() as usize;
+    let tail_start = (11. / dt).round() as usize;
     let mut fell = false;
+    let mut front_sink_max = 0_f64;
+    let mut rear_sink_max = 0_f64;
+    let mut chassis_ground_s = 0_f64;
+    let mut tail_n = 0_f64;
+    let mut end_speed = 0_f64;
+    let mut rear_rim_end = 0_f64;
+    let mut rear_load_end = 0_f64;
+    #[cfg(test)]
+    let mut fell_at = None;
+    #[cfg(test)]
+    let mut max_speed = 0_f64;
+    #[cfg(test)]
+    let mut lean_max_deg = 0_f64;
+    #[cfg(test)]
+    let mut rear_torque_end = 0_f64;
+    #[cfg(test)]
+    let mut rear_tract_end = 0_f64;
+    #[cfg(test)]
+    let mut rear_grounded_n = 0_f64;
+    #[cfg(test)]
+    let mut rpm_end = 0_f64;
+    #[cfg(test)]
+    let mut eased_end = 0_f64;
+    #[cfg(test)]
+    let mut material_end = 0_u32;
+    #[cfg(test)]
+    let mut gear_end = 0_i32;
+
     for k in 0..steps {
         let t = k as f64 * dt;
         guest.controls = GroundControls {
@@ -533,124 +651,187 @@ fn ride_start_map(
             Some(focus),
             &mut [&mut guest],
         );
-        if !guest.vehicle.is_sound() || guest.vehicle.fallen || guest.vehicle.up()[1] < 0.35 {
+        let v = &guest.vehicle;
+        let spd = ahead(v);
+        #[cfg(test)]
+        {
+            max_speed = max_speed.max(spd);
+            lean_max_deg = lean_max_deg.max(v.lean()[0].abs().to_degrees());
+        }
+        if t >= 1. && v.chassis_grounded {
+            chassis_ground_s += dt;
+        }
+        let rear_idx = v.wheels.len() - 1;
+        let front = &v.wheels[0];
+        let rear = &v.wheels[rear_idx];
+        front_sink_max = front_sink_max.max(front.sinkage);
+        rear_sink_max = rear_sink_max.max(rear.sinkage);
+        #[cfg(test)]
+        {
+            material_end = rear.material;
+            gear_end = v.power.drive.gear;
+        }
+
+        if k >= tail_start {
+            tail_n += 1.;
+            end_speed += spd;
+            rear_rim_end += rear.omega * rear.mount.tyre.radius;
+            rear_load_end += rear.normal_load;
+            #[cfg(test)]
+            {
+                rear_torque_end += rear.torque;
+                rear_tract_end += rear.tractive_force;
+                if rear.grounded {
+                    rear_grounded_n += 1.;
+                }
+                rpm_end += v.power.drive.crank * 30. / std::f64::consts::PI;
+                eased_end += v.feels.eased;
+            }
+        }
+
+        if !v.is_sound() || v.fallen || v.up()[1] < 0.35 {
             fell = true;
+            #[cfg(test)]
+            {
+                fell_at = Some(t);
+            }
             break;
         }
     }
     let delta = guest.location().relative_to(start);
-    (delta[0].hypot(delta[2]), fell)
+    let div = tail_n.max(1.);
+    RideOutcome {
+        dist: delta[0].hypot(delta[2]),
+        fell,
+        front_sink_max,
+        rear_sink_max,
+        chassis_ground_s,
+        rear_load_end: rear_load_end / div,
+        rear_rim_end: rear_rim_end / div,
+        end_speed: end_speed / div,
+        #[cfg(test)]
+        fell_at,
+        #[cfg(test)]
+        max_speed,
+        #[cfg(test)]
+        rear_torque_end: rear_torque_end / div,
+        #[cfg(test)]
+        rear_tract_end: rear_tract_end / div,
+        #[cfg(test)]
+        rear_grounded_frac: rear_grounded_n / div,
+        #[cfg(test)]
+        rpm_end: rpm_end / div,
+        #[cfg(test)]
+        gear_end,
+        #[cfg(test)]
+        eased_end: eased_end / div,
+        #[cfg(test)]
+        material_end,
+        #[cfg(test)]
+        lean_max_deg,
+    }
 }
 
-fn rough_start_map(bench: &mut Bench) {
-    let dt = tick();
+/// Run the 12 Divide rough-start-map motorcycle rides at one throttle setting on 4 OS threads.
+fn run_motorcycle_batch(throttle: f64, dt: f64) -> Vec<(usize, RideOutcome)> {
     let bike = fleet::motorcycle();
-
-    // 24 rides: 12 rough start-map sites/headings x 2 throttle levels (60% and 30%).
-    const PLACES: [(f64, f64, f64); 12] = [
-        (6., 0., 0.),
-        (6., 0., 1.6),
-        (6., 0., 3.1),
-        (6., 0., -1.6),
-        (-6., 10., 0.),
-        (-6., 10., 1.6),
-        (0., 25., 0.),
-        (0., 25., 3.1),
-        (15., -20., 0.8),
-        (15., -20., -2.4),
-        (-20., -10., 0.4),
-        (-20., -10., 2.),
-    ];
-    let jobs: Vec<(usize, f64, f64, f64, f64)> = PLACES
+    let jobs: Vec<(usize, f64, f64, f64)> = ROUGH_PLACES
         .iter()
         .enumerate()
-        .flat_map(|(site, &(x, z, yaw))| [(site, x, z, yaw, 0.6), (site, x, z, yaw, 0.3)])
+        .map(|(site, &(x, z, yaw))| (site, x, z, yaw))
         .collect();
-
     // Use OS threads rather than nested Rayon so Domain's internal worker pool never deadlocks.
     let next = AtomicUsize::new(0);
     let out = Mutex::new(Vec::with_capacity(jobs.len()));
     thread::scope(|s| {
         for _ in 0..4 {
             s.spawn(|| {
-                while let Some(&(site, x, z, yaw, gas)) =
-                    jobs.get(next.fetch_add(1, Ordering::Relaxed))
+                while let Some(&(site, x, z, yaw)) = jobs.get(next.fetch_add(1, Ordering::Relaxed))
                 {
-                    let (dist, fell) = ride_start_map(bike.clone(), x, z, yaw, gas, dt);
+                    let outcome = ride_start_map(bike.clone(), x, z, yaw, throttle, dt);
                     out.lock()
                         .expect("ride collector mutex poisoned")
-                        .push((site, gas, dist, fell));
+                        .push((site, outcome));
                 }
             });
         }
     });
-    let results = out.into_inner().expect("ride collector mutex poisoned");
+    let mut results = out.into_inner().expect("ride collector mutex poisoned");
+    results.sort_by_key(|(site, _)| *site);
+    results
+}
 
-    let mut distances = Vec::with_capacity(24);
-    let mut falls = 0usize;
-    let mut over_10m = 0usize;
-    let mut curve_30 = Vec::with_capacity(12);
-    let mut curve_60 = Vec::with_capacity(12);
-    for (site, gas, dist, fell) in results {
-        if fell {
-            falls += 1;
-        }
-        if dist > 10. {
-            over_10m += 1;
-        }
-        distances.push(dist);
-        if gas < 0.5 {
-            curve_30.push([site as f64, dist]);
-        } else {
-            curve_60.push([site as f64, dist]);
-        }
-    }
-    curve_30.sort_by(|a, b| a[0].total_cmp(&b[0]));
-    curve_60.sort_by(|a, b| a[0].total_cmp(&b[0]));
+fn judge_motorcycle_batch(bench: &mut Bench, throttle: f64, pct: u32) {
+    let dt = tick();
+    let results = run_motorcycle_batch(throttle, dt);
+    let mut distances: Vec<f64> = results.iter().map(|(_, r)| r.dist).collect();
+    let falls = results.iter().filter(|(_, r)| r.fell).count();
+    let over_10m = results.iter().filter(|(_, r)| r.dist > 10.).count();
     distances.sort_by(f64::total_cmp);
-    let median = 0.5 * (distances[11] + distances[12]);
+    let median = 0.5 * (distances[5] + distances[6]);
 
     bench
         .within(
-            "motorcycle falls out of 24 rides of 14 s on Divide start map",
+            &format!("motorcycle falls out of 12 rides at {pct}% throttle on Divide start map"),
             "falls",
             falls as f64,
-            0. ..=2.,
+            0. ..=1.,
         )
         .gap(
-            "oxel-vehicle: motorcycle falls on 3 of 24 rough start-map rides (pre-slice-2 tyres and low-speed traction)",
+            "oxel-vehicle: motorcycle falls on 3 of 12 rough start-map rides (pre-slice-2 tyres and low-speed traction)",
         );
     bench
         .within(
-            "motorcycle median distance in 14 s across 24 rides",
+            &format!("motorcycle median distance in 14 s at {pct}% throttle"),
             "m",
             median,
             25. ..=140.,
         )
-        .gap(
-            "oxel-vehicle: motorcycle bellies or digs in on rough crests (median 6.4 m across 24 rides)",
-        );
+        .gap("oxel-vehicle: motorcycle stalls or digs in on rough ProvingGround crests");
     bench
         .within(
-            "motorcycle rides reaching beyond 10 m (of 24)",
+            &format!("motorcycle rides reaching beyond 10 m at {pct}% throttle (of 12)"),
             "rides",
             over_10m as f64,
-            20. ..=24.,
+            10. ..=12.,
         )
-        .gap(
-            "oxel-vehicle: 16 of 24 motorcycle rides stall within 10 m on rough ProvingGround crests",
-        );
+        .gap("oxel-vehicle: most motorcycle rides stall within 10 m on rough ProvingGround crests");
     bench.curve(
-        "motorcycle 14 s distance by site, 30% throttle",
+        &format!("motorcycle 14 s distance by site, {pct}% throttle"),
         ["site", "distance m"],
-        curve_30,
+        results.iter().map(|&(site, r)| [site as f64, r.dist]),
     );
     bench.curve(
-        "motorcycle 14 s distance by site, 60% throttle",
-        ["site", "distance m"],
-        curve_60,
+        &format!("motorcycle max wheel sinkage by site, {pct}% throttle"),
+        ["site", "sinkage m"],
+        results
+            .iter()
+            .map(|&(site, r)| [site as f64, r.front_sink_max.max(r.rear_sink_max)]),
     );
+    bench.curve(
+        &format!("motorcycle stuck cause code by site (0=clear,1=fell,2=buried,3=bellied,4=no-drive), {pct}% throttle"),
+        ["site", "cause"],
+        results
+            .iter()
+            .map(|&(site, r)| [site as f64, r.cause_code()]),
+    );
+    bench.curve(
+        &format!("motorcycle tail rear-rim vs forward speed by site, {pct}% throttle"),
+        ["forward m/s", "rear rim m/s"],
+        results.iter().map(|&(_, r)| [r.end_speed, r.rear_rim_end]),
+    );
+}
 
+fn rough_start_map_60(bench: &mut Bench) {
+    judge_motorcycle_batch(bench, 0.6, 60);
+}
+
+fn rough_start_map_30(bench: &mut Bench) {
+    judge_motorcycle_batch(bench, 0.3, 30);
+}
+
+fn rough_start_map_cars(bench: &mut Bench) {
+    let dt = tick();
     // Baseline 14 s rough-map runs (site 0, 60% throttle) for the other three new vehicles.
     let others = Mutex::new(Vec::with_capacity(3));
     let specs = [
@@ -662,11 +843,12 @@ fn rough_start_map(bench: &mut Bench) {
         for (name, build) in specs {
             let others = &others;
             s.spawn(move || {
-                let (dist, flipped) = ride_start_map(build, 6., 0., 0., 0.6, dt);
-                others
-                    .lock()
-                    .expect("other vehicles mutex poisoned")
-                    .push((name, dist, flipped));
+                let outcome = ride_start_map(build, 6., 0., 0., 0.6, dt);
+                others.lock().expect("other vehicles mutex poisoned").push((
+                    name,
+                    outcome.dist,
+                    outcome.fell,
+                ));
             });
         }
     });
@@ -684,6 +866,68 @@ fn rough_start_map(bench: &mut Bench) {
             reading.gap(
                 "oxel-vehicle: rear-wheel-drive buggy covers 23.7 m in 14 s on rough snow/alluvium (just under 25 m)",
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Run all 24 motorcycle rides and print a per-ride diagnostic table of
+    /// what a rider sees on each stuck ride.
+    #[test]
+    #[ignore = "slow 24-ride diagnostic (~6 min); run with --ignored --nocapture"]
+    fn diagnose_motorcycle_24() {
+        let dt = tick();
+        println!(
+            "{:<4} {:>4} {:>6} {:>4} {:>5} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6} {:>5} {:>4} {:>5} {:>4} {:<16}",
+            "site",
+            "gas%",
+            "dist",
+            "fell",
+            "at_s",
+            "vmax",
+            "vend",
+            "fsink",
+            "rsink",
+            "ch_s",
+            "rim_v",
+            "trq",
+            "tract",
+            "rload",
+            "rgrd",
+            "rpm",
+            "ease",
+            "cause"
+        );
+        for (throttle, pct) in [(0.6, 60_u32), (0.3, 30_u32)] {
+            for (site, r) in run_motorcycle_batch(throttle, dt) {
+                let at_s = r
+                    .fell_at
+                    .map_or_else(|| "-".to_string(), |t| format!("{t:.1}"));
+                println!(
+                    "{site:<4} {pct:>4} {:>6.2} {:>4} {at_s:>5} {:>6.2} {:>6.2} {:>6.3} {:>6.3} {:>6.2} {:>6.2} {:>6.1} {:>6.0} {:>5.0} {:>4.2} {:>5.0} {:>4.2} {:<16} mat={} g={} lean={:.0}",
+                    r.dist,
+                    if r.fell { "Y" } else { "N" },
+                    r.max_speed,
+                    r.end_speed,
+                    r.front_sink_max,
+                    r.rear_sink_max,
+                    r.chassis_ground_s,
+                    r.rear_rim_end,
+                    r.rear_torque_end,
+                    r.rear_tract_end,
+                    r.rear_load_end,
+                    r.rear_grounded_frac,
+                    r.rpm_end,
+                    r.eased_end,
+                    r.cause(),
+                    r.material_end,
+                    r.gear_end,
+                    r.lean_max_deg,
+                );
+            }
         }
     }
 }
