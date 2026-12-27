@@ -28,13 +28,17 @@ fn style_water(w:Water) -> vec3f {
     let slope=max(length(grad),1e-6);
     // Young-Laplace capillary length of water at 20 °C. Pixel footprint
     // attenuates the bank curl before it becomes smaller than one sample.
+    // On gentle ramps and beaches the capillary rise is microscopic; keep the curl for steep walls.
     let lc=0.002724;
     let pixel=w.edge/slope;
-    let rise=exp(-d/(lc*slope))*lc/(lc+pixel);
+    let rise=exp(-d/(lc*slope))*lc/(lc+pixel)*smoothstep(0.25,1.0,slope);
     let ripples=water_ripples(w);
     let g=water_g-grad/max(1.,slope)*rise+ripples.slope;
     let surface=normalize(vec3f(-g.x,1.,-g.y));
     let n=normalize(surface+v*max(0.,0.001-dot(v,surface)));
+    let dndx=dpdx(n);
+    let dndy=dpdy(n);
+    let geo_var=min(0.25*(dot(dndx,dndx)+dot(dndy,dndy)),0.08);
     let nv=clamp(dot(v,n),0.,1.);
     let ray=refract(-v,n,1./1.333);
     let cosine=max(0.06,-dot(ray,w.bed));
@@ -148,14 +152,14 @@ fn style_water(w:Water) -> vec3f {
     let sun=frame.sun.w*frame.insolation.xyz*w.sun;
     let foam=water_foam(w);
     let top=normalize(surface-vec3f(foam.y,0.,foam.z));
-    let local_w=local_lights_water(w.p,n,top,v,2.*ripples.hidden);
+    let local_w=local_lights_water(w.p,n,top,v,2.*ripples.hidden+geo_var);
     let thin=dot(body.absorb-body.fade*ray.y,vec3f(0.3,0.5,0.2))+body.turn;
     let inside=sky+frame.sun.w*frame.insolation.xyz*(max(frame.sun.y,0.)*water_sunlit(w,ray,l,thin))+local_w.diffuse;
     let clouds=water_clouds(w,n);
     let through=(under+water_out(body.shine*(1.-trans)*(1.-cloud.sent)+cloud.sent)*inside*0.31831)*clouds.a+clouds.rgb;
-    let reflected=water_reflect(w.p,n,reflect(-v,n),ripples.hidden);
+    let reflected=water_reflect(w.p,n,reflect(-v,n),ripples.hidden+0.5*geo_var,w.uv*frame.viewport.xy);
     let coverage=smoothstep(1e-5,1e-5+max(1e-5,w.edge*0.75),d)*water_stands(w.p,d,w.pixel);
-    let whole=mix(through,reflected,water_mirrors(nv,ripples.hidden))+water_glint(w,n,2.*ripples.hidden)+local_w.glint;
+    let whole=mix(through,reflected,water_mirrors(nv,ripples.hidden+0.5*geo_var))+water_glint(w,n,2.*ripples.hidden+geo_var)+local_w.glint;
     // Light meets some 4 mm of the water in its films before it comes back, by
     // assumption, and takes the colour of the silt in there.
     let white=mix(FOAM_WHITE.x,FOAM_WHITE.y,foam.w)*0.31831*water_tint(w.silt,0.004)*(sky+sun*max(dot(top,frame.sun.xyz),0.)+local_w.foam);

@@ -692,8 +692,8 @@ fn style_ground(g:Ground)->Material {
     let coarse=(1.-smoothstep(0.25,0.6,g.mineral.w+0.5*g.mineral.z))*g.soil;
     let wide=max(coarse,smoothstep(0.4,1.2,g.spacing));
     let open=1.-smoothstep(0.002,0.012,g.water);
-    // Drops beat it rough, see below.
-    var film=0.85*smoothstep(mix(0.7,0.97,wide),1.,g.wet)*open*(1.-g.rained)*(1.-mat);
+    // Drops beat it rough, see below. Only porous soil draws a capillary sheen above the waterline.
+    var film=0.85*g.soil*smoothstep(mix(0.7,0.97,wide),1.,g.wet)*open*(1.-g.rained)*(1.-mat);
     layer.rough=mix(layer.rough,0.27,film);
     if g.rained>0. {
         // What rain has filled to the top shines, near and far. The film goes up and down
