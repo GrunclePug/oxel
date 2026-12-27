@@ -23,6 +23,22 @@ const P1: [[f64; 2]; 11] = [
     [100., 0.516],
 ];
 
+// Approximate crest discharge [L/s per m] and reservoir stage [m] at
+// the same times, Water 15 (2023), 3094, fig. 7, C1 (top row).
+const HYDRAULICS: [[f64; 2]; 11] = [
+    [1.05, 0.830],
+    [7.7, 0.829],
+    [10.7, 0.828],
+    [13.4, 0.824],
+    [17.8, 0.815],
+    [28.1, 0.802],
+    [32.4, 0.787],
+    [42.6, 0.764],
+    [43.3, 0.746],
+    [39.4, 0.725],
+    [38.4, 0.709],
+];
+
 pub fn sand_dike(bench: &mut Bench) {
     // Seven cells across the metre-wide flume. Preserve discharge per width.
     // Replace the open outlet with a sump that can hold the entire reservoir.
@@ -68,6 +84,8 @@ pub fn sand_dike(bench: &mut Bench) {
         ..Brush::default()
     };
     let mut curve = vec![];
+    let mut discharge = vec![];
+    let mut storage = vec![];
     let mut error = 0.;
     let mut step = 0;
     for [time, target] in P1 {
@@ -78,6 +96,15 @@ pub fn sand_dike(bench: &mut Bench) {
         }
         let level = world.sample(Location::new(width / 2., 0., 0.)).height;
         curve.push([time, level]);
+        // Like the raft test, follow the highest point as the crest
+        // retreats. P1 above stays at the original measuring station.
+        let crest = (-16..=4)
+            .map(|i| world.sample(Location::new(width / 2., 0., (f64::from(i) + 0.5) * CELL)))
+            .max_by(|a, b| a.height.total_cmp(&b.height))
+            .expect("a crest");
+        discharge.push([time, 1000. * crest.liquid * crest.flow[1]]);
+        let pool = world.sample(Location::new(width / 2., 0., -9.));
+        storage.push([time, pool.height + pool.water]);
         if time > 0. {
             error += (level - target).powi(2);
         }
@@ -91,6 +118,17 @@ pub fn sand_dike(bench: &mut Bench) {
     bench
         .near("water beyond the inlet", "m³", water, 0., 1e-8)
         .must();
+    for (i, name, unit, values) in [
+        (0, "crest discharge", "L/s/m", discharge),
+        (1, "reservoir stage", "m", storage),
+    ] {
+        bench.curve(
+            &format!("{name} experiment"),
+            ["s", unit],
+            P1.iter().zip(HYDRAULICS).map(|(p, h)| [p[0], h[i]]),
+        );
+        bench.curve(name, ["s", unit], values);
+    }
     bench.curve("P1 experiment", ["s", "m"], P1.to_vec());
     bench.curve("P1", ["s", "m"], curve);
     // Allow one horizontal cell of retreat on the steeper (1:3) face.
