@@ -725,12 +725,14 @@ impl<const W: usize> Contacts<W> {
         }
         let mut reports = [WheelReport::default(); W];
         v.leans.fill([0.; 3]);
-        for p in &self.0 {
-            if let Some(spot) = p.spot {
-                v.leans[spot] = [&p.normal, &p.long, &p.side].map(|c| c.impulse / h);
+        g.contacts(v, |v, g| {
+            for p in &self.0 {
+                if let Some(spot) = p.spot {
+                    v.leans[spot] = [&p.normal, &p.long, &p.side].map(|c| c.impulse / h);
+                }
+                p.send(m, v, g, h, &mut reports);
             }
-            p.send(m, v, g, h, &mut reports);
-        }
+        });
         for (w, report) in v.wheels.iter_mut().zip(reports) {
             w.tractive_force = dot(report.shear, report.forward) / h;
             w.lateral_force = dot(report.shear, cross(w.normal, report.forward)) / h;

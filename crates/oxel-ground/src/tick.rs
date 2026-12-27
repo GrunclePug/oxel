@@ -51,6 +51,13 @@ use std::ops::{Deref, DerefMut};
 pub trait Guest {
     /// Where it is. Its forces are best given within a few metres of here.
     fn at(&self) -> Location;
+    /// Stable identity of an ordinary vehicle, including while parked. Give
+    /// its first wheel number, unique within the world. Consecutive vehicles
+    /// take their turns in wheel order. A custom guest keeps its place and
+    /// separates the vehicles before it from those after it.
+    fn first_wheel(&self) -> Option<usize> {
+        None
+    }
     /// Keep the tile under each support and its neighbours in full detail.
     /// A long vehicle can name its axles, a craft in flight can name none.
     fn supports(&self, hold: &mut dyn FnMut(Location)) {
@@ -228,6 +235,7 @@ pub(crate) struct Tick {
     pub ports: Ports,
     /// The turn of what the project simulates itself.
     guests: (Node, Write<Land>),
+    order: Vec<(Option<usize>, usize)>,
     pub guest_steps: usize,
     pickup: bool,
 }
@@ -574,6 +582,7 @@ impl Tick {
             dynamics,
             ports,
             guests,
+            order: Vec::new(),
             guest_steps: 0,
             pickup,
         };
@@ -651,6 +660,14 @@ impl Tick {
     /// The land is planned before anybody moves. Keep the same buffer across
     /// ticks, and replan only when a support crosses a tile or comes or goes.
     pub fn visit<G: Guest + ?Sized>(&mut self, dt: f64, guests: &mut [&mut G]) {
+        // Sort indices, never the caller's slice. The support plan, water
+        // holders, contact writes and particle births must all see one order.
+        let order = &mut self.order;
+        order.clear();
+        order.extend(guests.iter().enumerate().map(|(i, g)| (g.first_wheel(), i)));
+        for vehicles in order.split_mut(|(wheel, _)| wheel.is_none()) {
+            vehicles.sort_unstable();
+        }
         {
             let map = &mut self.graph.edit(&self.ground).0.map;
             let mut n = 0;
@@ -663,8 +680,8 @@ impl Tick {
                 }
                 n += 1;
             };
-            for guest in &*guests {
-                guest.supports(&mut hold);
+            for &(_, i) in order.iter() {
+                guests[i].supports(&mut hold);
             }
             if n < map.guests.len() {
                 map.guests.truncate(n);
@@ -682,10 +699,19 @@ impl Tick {
             if !pickup {
                 land.0.begin_guests();
             }
-            for guest in guests.iter_mut() {
-                land.on_road(guest.at(), |road, origin| {
+            land.0.map.prepare_roads(
+                order
+                    .iter()
+                    .filter_map(|&(first, i)| first.map(|_| tile(guests[i].at().cell))),
+            );
+            for &(first, i) in order.iter() {
+                let guest = &mut *guests[i];
+                let at = guest.at();
+                land.0.map.select_road(first.map(|_| tile(at.cell)));
+                land.on_road(at, |road, origin| {
                     if !guest.undisturbed(road, origin) {
                         if let Some((vehicle, controls)) = guest.vehicle(origin) {
+                            debug_assert!(first.is_none_or(|n| n == vehicle.first));
                             assert!(vehicle.first >= 4, "guest wheels start at four");
                             // Even one guest can share water with the pickup
                             // or vehicles that left since the last tick.
@@ -699,6 +725,7 @@ impl Tick {
                     }
                 });
             }
+            land.0.map.select_road(None);
             land.0.end_vehicles();
         });
     }
@@ -740,9 +767,12 @@ mod tests {
     use super::*;
 
     #[derive(Clone)]
-    struct Driver(Location, Vehicle);
+    struct Driver(Location, Vehicle, Controls);
 
     impl Guest for Driver {
+        fn first_wheel(&self) -> Option<usize> {
+            Some(self.1.first)
+        }
         fn at(&self) -> Location {
             self.0.translated(self.1.position)
         }
@@ -752,7 +782,156 @@ mod tests {
         fn vehicle(&mut self, origin: Location) -> Option<(&mut Vehicle, Controls)> {
             self.1.translate(self.0.relative_to(origin));
             self.0 = origin;
-            Some((&mut self.1, Controls::default()))
+            Some((&mut self.1, self.2))
+        }
+    }
+
+    #[test]
+    fn sleeping_vehicle_keeps_its_turn_and_custom_guests_keep_their_place() {
+        struct Visitor<'a>(Option<usize>, &'a std::sync::Mutex<Vec<Option<usize>>>);
+        impl Guest for Visitor<'_> {
+            fn first_wheel(&self) -> Option<usize> {
+                self.0
+            }
+            fn at(&self) -> Location {
+                Location::ZERO
+            }
+            fn undisturbed(&mut self, _: &dyn Road, _: Location) -> bool {
+                self.1.lock().unwrap().push(self.0);
+                self.0 == Some(12)
+            }
+            fn meet(&mut self, _: &mut dyn Ground, _: Location, _: f64) {
+                assert_ne!(self.0, Some(12));
+            }
+        }
+        let calls = std::sync::Mutex::new(Vec::new());
+        let input = [Some(16), Some(8), Some(12), None, Some(4)];
+        let mut visitors = input.map(|n| Visitor(n, &calls));
+        let mut guests = visitors.each_mut().map(|v| v as &mut (dyn Guest + Send));
+        let mut world = crate::Domain::new_empty(crate::TestBed::default());
+        world.step_among(1. / 60., crate::Controls::default(), None, &mut guests);
+        assert_eq!(guests.map(|g| g.first_wheel()), input);
+        assert_eq!(
+            *calls.lock().unwrap(),
+            [Some(8), Some(12), Some(16), None, Some(4)]
+        );
+    }
+
+    #[test]
+    fn trucks_sharing_wet_mud_keep_their_turn() {
+        let world = || {
+            crate::Domain::new_empty(crate::TestBed {
+                material: crate::Material::Mud,
+                depth: 0.3,
+                moisture: 0.85,
+                water: 0.12,
+                ..Default::default()
+            })
+        };
+        let (mut a, mut b) = (world(), world());
+        let mut drivers = std::array::from_fn::<_, 3, _>(|i| {
+            Driver(
+                Location::at_cell([1, 7, 14][i], 8),
+                Vehicle {
+                    first: 4 + i * 4,
+                    velocity: [0., 0., [2., -1., 0.][i]],
+                    ..Vehicle::default()
+                },
+                Controls {
+                    throttle: [0.8, -0.4, 0.][i],
+                    brake: i == 2,
+                    ..Controls::default()
+                },
+            )
+        });
+        assert!(
+            drivers
+                .iter()
+                .all(|d| tile(d.at().cell) == tile(drivers[0].at().cell))
+        );
+        let mut others = drivers.clone();
+        let mut wet = [false; 2];
+        for tick in 0..12 {
+            let mut forward = drivers.each_mut().map(|d| d as &mut (dyn Guest + Send));
+            let mut mixed = others.each_mut().map(|d| d as &mut (dyn Guest + Send));
+            mixed.rotate_left(1 + tick % 2);
+            a.step_among(1. / 60., crate::Controls::default(), None, &mut forward);
+            b.step_among(1. / 60., crate::Controls::default(), None, &mut mixed);
+            for (touched, driver) in wet.iter_mut().zip(&drivers) {
+                let first = driver.1.first;
+                *touched |= a.bed.memory[first..first + 4]
+                    .iter()
+                    .any(|m| *m != Default::default());
+            }
+            for (x, y) in drivers.iter().zip(&others) {
+                assert_eq!(x.at(), y.at());
+                assert!(x.1 == y.1, "different truck {} at tick {tick}", x.1.first);
+            }
+        }
+        assert!(
+            drivers
+                .iter()
+                .all(|d| d.1.wheels.iter().any(|w| w.normal_load > 0.))
+        );
+        assert_eq!(wet, [true; 2]);
+        for driver in &drivers[..2] {
+            let first = driver.1.first;
+            assert!((first..first + 4).any(|w| a.bed.map.imprints.has_track(w)));
+        }
+        assert_eq!(a.bed.map.holders.len(), 3);
+        assert!(a.bed.map.patches.iter().any(|p| p.contacted));
+        assert!(!a.bed.map.imprints.is_empty());
+        assert!(a.checkpoint().unwrap() == b.checkpoint().unwrap());
+    }
+
+    #[test]
+    fn dry_guest_prints_match_immediate_loads_on_mud_and_snow() {
+        struct Immediate(Driver);
+        impl Guest for Immediate {
+            fn at(&self) -> Location {
+                self.0.at()
+            }
+            fn meet(&mut self, _: &mut dyn Ground, _: Location, _: f64) {
+                unreachable!()
+            }
+            fn drive(&mut self, road: &mut dyn Road, origin: Location, dt: f64) {
+                let (vehicle, controls) = self.0.vehicle(origin).unwrap();
+                vehicle.step(dt, controls, &mut oxel_vehicle::rigid::Lent(road));
+            }
+        }
+
+        for material in [crate::Material::Mud, crate::Material::Snow] {
+            let world = || {
+                crate::Domain::new_empty(crate::TestBed {
+                    material,
+                    depth: 0.3,
+                    moisture: 0.85,
+                    snow_density: 200.,
+                    ..Default::default()
+                })
+            };
+            let (mut a, mut b) = (world(), world());
+            let mut car = Driver(
+                Location::at_cell(-1, 16),
+                Vehicle {
+                    first: 4,
+                    velocity: [0., 0., 3.],
+                    ..Default::default()
+                },
+                Controls {
+                    throttle: 0.7,
+                    steer: 0.3,
+                    ..Default::default()
+                },
+            );
+            let mut immediate = Immediate(car.clone());
+            for _ in 0..12 {
+                a.step_among(1. / 60., Default::default(), None, &mut [&mut car]);
+                b.step_among(1. / 60., Default::default(), None, &mut [&mut immediate]);
+                assert!(car.1 == immediate.0.1);
+            }
+            assert!(!a.bed.map.imprints.is_empty());
+            assert!(a.checkpoint().unwrap() == b.checkpoint().unwrap());
         }
     }
 
@@ -788,6 +967,7 @@ mod tests {
                     first: 4 + 4 * i,
                     ..Vehicle::default()
                 },
+                Controls::default(),
             )
         });
         let mut guests = cars.each_mut().map(|car| car as &mut (dyn Guest + Send));
@@ -816,6 +996,7 @@ mod tests {
                 first: 4,
                 ..Vehicle::default()
             },
+            Controls::default(),
         );
         step(&mut running, &mut car);
         assert_eq!(running.bed.map.holders.len(), 2);
@@ -854,6 +1035,7 @@ mod tests {
                             first: 4 + 4 * i,
                             ..Vehicle::default()
                         },
+                        Controls::default(),
                     )
                 })
                 .collect();

@@ -417,6 +417,10 @@ impl Imprints {
         }
         sum / weights * f64::from(relief) / 255.
     }
+    #[cfg(test)]
+    pub(crate) fn has_track(&self, wheel: usize) -> bool {
+        self.tracks.contains_key(&wheel)
+    }
     /// Tiles with prints.
     pub fn len(&self) -> usize {
         self.store.tiles.len()

@@ -335,6 +335,9 @@ impl oxel_bodies::bumps::Mover for Rig {
 }
 
 impl oxel_ground::Guest for Rig {
+    fn first_wheel(&self) -> Option<usize> {
+        Some(self.body.first)
+    }
     fn at(&self) -> Location {
         self.seat.origin.translated(self.body.position)
     }

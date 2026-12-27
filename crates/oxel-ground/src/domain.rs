@@ -539,7 +539,9 @@ impl Domain {
     }
     /// Advance by `dt` seconds with the pickup, if this world has one, and with
     /// anything of your own beside it. The guests meet the ground once per tick,
-    /// see [`LONGEST_TICK`], in this order and after the pickup.
+    /// see [`LONGEST_TICK`], after the pickup. Consecutive vehicles that give
+    /// a [first wheel](Guest::first_wheel) run in that order. All other
+    /// guests retain their places in the supplied slice.
     ///
     /// The ground runs in full around the pickup, and within 21 m of `focus`
     /// too, which is where the player is when they are not in the pickup. Other

@@ -1,6 +1,7 @@
 //! Rigid-body exchange with the same mineral and liquid columns used by
 //! the finite-volume solver. Positions presented to the rig are frame-local.
 mod coarse;
+mod dry;
 
 use crate::{
     CELL, Diagnostics, Location, Material, TerrainSample,
@@ -340,6 +341,7 @@ pub struct Coupling {
     /// Mechanical time elapsed within one finite-volume tick, in seconds.
     pub elapsed: f64,
     batch: coarse::Batch,
+    dry: dry::Batch,
     footprint: Vec<Bearing>,
     /// How finely the ground under the latest footprint is split.
     grid: Split,
@@ -379,6 +381,7 @@ impl Coupling {
             hull: 0,
             elapsed: 0.,
             batch: Default::default(),
+            dry: Default::default(),
             footprint: Vec::with_capacity(32),
             grid: Split(0),
             reached: Vec::new(),
@@ -497,16 +500,7 @@ impl Coupling {
     }
     /// Whether there is water near a tile.
     pub(crate) fn wet_around(&self, key: Key) -> bool {
-        // Many bodies ask, each for its own place, and a land has thousands of tiles.
-        (-3..=3).any(|x| {
-            (-3..=3).any(|z| {
-                self.map
-                    .ids
-                    .get(&add(key, x, z))
-                    .map(|&i| &self.map.patches[i])
-                    .is_some_and(|t| t.active && t.wet)
-            })
-        })
+        self.map.wet_around(key)
     }
     /// The order of holders still breaks ties. The index only finds a
     /// vehicle's own entry. No outside guest can change it during the batch.
@@ -677,9 +671,8 @@ impl Coupling {
             self.let_go(h.first);
         }
     }
-    /// Get finer cells for a contact with loose ground, and for as much around
-    /// it as it pushes up. Firm ground has nothing finer to show.
-    fn split_ground(&mut self, c: &Contact, centre: Location, [fx, fz]: [f64; 2]) {
+    /// A contact on firm or kneaded ground uses the whole solver cell.
+    fn pitch_for(&self, c: &Contact, centre: Location, [fx, fz]: [f64; 2]) -> Split {
         let half = [0.5 * c.width, 0.5 * c.length];
         let (mut loose, mut kneaded) = (false, false);
         for [u, v] in [[0., 0.], [1., 1.], [1., -1.], [-1., 1.], [-1., -1.]] {
@@ -695,11 +688,15 @@ impl Coupling {
             // where it should get through.
             kneaded |= c.wheel.is_some() && ground.env.snow_depth <= 0. && ground.is_soaked();
         }
-        self.grid = if loose && !kneaded {
+        if loose && !kneaded {
             self.map.split
         } else {
             Split(0)
-        };
+        }
+    }
+    /// Refine the footprint and its shoulders only when it takes its turn.
+    fn split_ground(&mut self, c: &Contact, centre: Location, [fx, fz]: [f64; 2]) {
+        let half = [0.5 * c.width, 0.5 * c.length];
         if self.grid.0 == 0 {
             return;
         }
@@ -715,74 +712,47 @@ impl Coupling {
     fn spot_at(&self, p: Location) -> Option<Spot> {
         self.spot(self.grid.at(p))
     }
-    /// A moving tread integrates to one normal load, with first moment at the
-    /// contact centre. Quadrature is bilinearly distributed to four centres.
-    fn stencil(&mut self, c: &Contact, wheel: &Rolling, tread: Option<&Tread>) -> [f64; 2] {
-        /// Samples along each side of a footprint, at most.
-        const BINS: f64 = 12.;
+    fn direction(c: &Contact) -> [f64; 2] {
         let d = c.forward[0].hypot(c.forward[2]);
         let (fx, fz) = if d > 1e-12 {
             (c.forward[0] / d, c.forward[2] / d)
         } else {
             (0., 1.)
         };
+        [fx, fz]
+    }
+
+    #[cfg(test)]
+    fn stencil(&mut self, c: &Contact, wheel: &Rolling, tread: Option<&Tread>) -> [f64; 2] {
+        self.set_print(c, wheel, tread, None)
+    }
+
+    fn set_print(
+        &mut self,
+        c: &Contact,
+        wheel: &Rolling,
+        tread: Option<&Tread>,
+        prepared: Option<&mut dry::Print>,
+    ) -> [f64; 2] {
         let centre = self.origin.translated(c.point);
+        let [fx, fz] = Self::direction(c);
+        self.grid = self.pitch_for(c, centre, [fx, fz]);
         self.split_ground(c, centre, [fx, fz]);
-        let (grid, pitch) = (self.grid, self.grid.pitch());
-        let reach = (0.5 * c.width.hypot(c.length) / pitch).ceil() as i128 + 2;
-        let wide = 2 * reach + 1;
-        let first = grid.at(centre).map(|k| k - reach);
-        let reached = &mut self.reached;
-        reached.clear();
-        reached.resize((wide * wide) as usize, Bearing::default());
-        // A sample of a wide footprint stands for several cells.
-        let [across, along] = [c.width, c.length].map(|v| (v / BINS / pitch).ceil().max(1.));
-        let part = 1. / (across * along);
-        let step = [c.width, c.length].map(|v| v / BINS);
-        wheel.footprint(c, pitch, tread, |a, b, share, area| {
-            for n in 0..(across * along) as usize {
-                let (i, j) = (n % across as usize, n / across as usize);
-                let a = a + if across > 1. {
-                    ((i as f64 + 0.5) / across - 0.5) * step[0]
-                } else {
-                    0.
-                };
-                let b = b + if along > 1. {
-                    ((j as f64 + 0.5) / along - 0.5) * step[1]
-                } else {
-                    0.
-                };
-                let p = centre.translated([
-                    a * fz + b * fx - pitch / 2.,
-                    0.,
-                    b * fz - a * fx - pitch / 2.,
-                ]);
-                let k = grid.at(p);
-                let inside = |axis: usize| {
-                    let sub = (k[axis] - (p.cell[axis] << grid.0)) as f64;
-                    (p.local[2 * axis] - sub * pitch) / pitch
-                };
-                let (x, z) = (inside(0), inside(1));
-                for (dx, dz, u) in [
-                    (0, 0, (1. - x) * (1. - z)),
-                    (1, 0, x * (1. - z)),
-                    (0, 1, (1. - x) * z),
-                    (1, 1, x * z),
-                ] {
-                    if u <= 0. {
-                        continue;
-                    }
-                    let key = add(k, dx, dz);
-                    let v = &mut reached[(key[0] - first[0] + wide * (key[1] - first[1])) as usize];
-                    v.key = key;
-                    v.share += u * share * part;
-                    v.area += u * area * part;
-                }
-            }
-        });
-        self.footprint.clear();
-        self.footprint
-            .extend(reached.iter().filter(|v| v.area > 0. || v.share > 0.));
+        // The pitch is the only input read from the ground. If another
+        // wheel changed it, rasterize again on the live grid.
+        if let Some(print) = prepared.filter(|p| p.grid == self.grid) {
+            std::mem::swap(&mut self.footprint, &mut print.cells);
+        } else {
+            dry::draw(
+                c,
+                wheel,
+                tread,
+                centre,
+                self.grid,
+                &mut self.reached,
+                &mut self.footprint,
+            );
+        }
         [fz, -fx]
     }
     /// Bring the leaves under the footprint up to date before they change.
@@ -1893,10 +1863,54 @@ impl Road for Coupling {
     fn tracks(&mut self, prints: &mut dyn Iterator<Item = (Contact, bool)>) {
         self.leave_tracks(prints);
     }
+    fn contacts(
+        &mut self,
+        vehicle: &mut rig::Vehicle,
+        send: impl FnOnce(&mut rig::Vehicle, &mut Self),
+    ) {
+        if self.guest.is_none() {
+            return send(vehicle, self);
+        }
+        self.collect_contacts(vehicle, send);
+    }
     fn roll(&mut self, c: Contact, wheel: Rolling, tread: Option<&Tread>) {
         if !sound(&c) {
             return;
         }
+        if self.dry.collect {
+            self.dry.add(c, wheel, tread.is_some());
+            return;
+        }
+        self.press_print(c, wheel, tread, None);
+    }
+    fn immerse_tread(&mut self, r: Immersion, tread: &Tread, spin: f64) -> Reaction {
+        self.immersion_pass(r, Some((tread, spin)))
+    }
+    fn oncoming_water(&mut self, r: Immersion) -> [f64; 2] {
+        if self.wet_near {
+            water::oncoming(&r, self)
+        } else {
+            [0.; 2]
+        }
+    }
+    fn finish_immersion(&mut self, vehicle: &rig::Vehicle, dt: f64) -> Reaction {
+        if self.map.water.detail == crate::WaterDetail::Off || self.trace.displaced_m3 == 0. {
+            return Reaction::default();
+        }
+        let (at, first) = (vehicle.position, vehicle.first);
+        self.contact_tiles(first);
+        self.pressure
+            .predict(&self.map, &mut self.fleet, self.origin, at, first, dt)
+    }
+}
+impl Coupling {
+    fn press_print(
+        &mut self,
+        c: Contact,
+        wheel: Rolling,
+        tread: Option<&Tread>,
+        prepared: Option<&mut dry::Print>,
+    ) {
         self.map.imprints.note(
             c,
             wheel,
@@ -1905,7 +1919,7 @@ impl Road for Coupling {
             tread,
         );
         let tangent = self.count_contact(&c, None);
-        let axle = self.stencil(&c, &wheel, tread);
+        let axle = self.set_print(&c, &wheel, tread, prepared);
         // A hull has no lugs and scrapes as deep as the best of them.
         let lug = if c.wheel.is_some() {
             wheel.tyre.tread().0
@@ -2099,26 +2113,8 @@ impl Road for Coupling {
         self.dig(c, wheel, axle);
         self.close_ground();
     }
-    fn immerse_tread(&mut self, r: Immersion, tread: &Tread, spin: f64) -> Reaction {
-        self.immersion_pass(r, Some((tread, spin)))
-    }
-    fn oncoming_water(&mut self, r: Immersion) -> [f64; 2] {
-        if self.wet_near {
-            water::oncoming(&r, self)
-        } else {
-            [0.; 2]
-        }
-    }
-    fn finish_immersion(&mut self, vehicle: &rig::Vehicle, dt: f64) -> Reaction {
-        if self.map.water.detail == crate::WaterDetail::Off || self.trace.displaced_m3 == 0. {
-            return Reaction::default();
-        }
-        let (at, first) = (vehicle.position, vehicle.first);
-        self.contact_tiles(first);
-        self.pressure
-            .predict(&self.map, &mut self.fleet, self.origin, at, first, dt)
-    }
 }
+
 impl WaterDomain for Coupling {
     fn water_cell(&mut self, x: f64, z: f64) -> Option<(&mut Column, f64)> {
         let at = self.origin.translated([x, 0., z]);

@@ -106,6 +106,16 @@ pub trait Road: Ground {
     /// [`MAX_STEP`](super::MAX_STEP) and before they meet the ground in it.
     fn turns(&mut self, _vehicle: &Vehicle, _dt: f64) {}
 
+    /// Deliver the solved contacts of one substep, in order. The solver
+    /// calls only `roll` with this vehicle's treads and `apply` for its hull
+    /// until it returns. The road can prepare those loads together.
+    fn contacts(&mut self, vehicle: &mut Vehicle, send: impl FnOnce(&mut Vehicle, &mut Self))
+    where
+        Self: Sized,
+    {
+        send(vehicle, self);
+    }
+
     /// The load of a wheel, whose tread is as it was before the ground takes from it
     /// and gives to it. A clean one gives none.
     fn roll(&mut self, contact: Contact, _rolling: Rolling, _tread: Option<&Tread>) {

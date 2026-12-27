@@ -27,6 +27,8 @@ enum Weft {
     Leaves,
     /// All that a sheet of 16 by 16 cells has inside.
     Whole,
+    /// A complete side shared by two equally fine 16 by 16 sheets.
+    Joint(u8),
 }
 struct Span {
     a: usize,
@@ -188,7 +190,11 @@ impl Network {
                     length: dx.min(dy),
                     distance: 0.5 * (dx + dy),
                     edges,
-                    weft: Weft::Tiles,
+                    weft: if tile.level == 0 && other.level == 0 && walls.is_none() {
+                        Weft::Joint(axis as u8)
+                    } else {
+                        Weft::Tiles
+                    },
                 });
             }
         }
@@ -280,7 +286,11 @@ impl Network {
                                 length: pitch,
                                 distance: pitch,
                                 edges,
-                                weft: Weft::Leaves,
+                                weft: if walls.is_none() {
+                                    Weft::Joint(axis as u8)
+                                } else {
+                                    Weft::Leaves
+                                },
                             });
                         }
                         continue;
@@ -373,6 +383,7 @@ impl Network {
             Weft::Tiles => &self.edges[s.edges.clone()],
             Weft::Leaves => &self.threads[s.edges.clone()],
             Weft::Whole => &self.edges[self.inner[0].clone()],
+            Weft::Joint(axis) => &self.edges[self.joint[axis as usize][0][0].clone()],
         }
     }
     /// The spans of a sheet, in their order.
@@ -405,6 +416,14 @@ impl Network {
                         f(id, s, &edges[at + across]);
                     }
                 }
+                continue;
+            }
+            // A slide usually occupies only the middle of a sheet. Skip
+            // the whole seam before loading either of its neighbours.
+            if let Weft::Joint(axis) = s.weft
+                && !p.any.reaches(axis as usize, true)
+                && !q.any.reaches(axis as usize, false)
+            {
                 continue;
             }
             let (a, b) = (map.sheet(s.a), map.sheet(s.b));
@@ -841,6 +860,11 @@ impl Alert {
                         .into_iter()
                         .fold(CellMask::default(), CellMask::or);
                     cells[k].extend(around.without(t.covered));
+                    continue;
+                }
+                if let Weft::Joint(axis) = s.weft
+                    && !open.reaches(axis as usize, s.a == k)
+                {
                     continue;
                 }
                 let (a, b) = (map.sheet(s.a), map.sheet(s.b));
@@ -1739,6 +1763,21 @@ mod tests {
     use crate::divide::Scenario;
     use crate::{CELL, site::Site};
     use oxel_soil::Layer;
+    #[test]
+    fn slide_seams_match_every_face_of_a_full_sheet() {
+        let mut net = Network::default();
+        net.draw();
+        for axis in [0, 1] {
+            let edges = &net.edges[net.joint[axis][0][0].clone()];
+            for i in 0..SIDE * SIDE {
+                let mut mask = CellMask::default();
+                mask.mark(i);
+                assert_eq!(mask.reaches(axis, true), edges.iter().any(|e| e.a == i));
+                assert_eq!(mask.reaches(axis, false), edges.iter().any(|e| e.b == i));
+            }
+        }
+    }
+
     #[test]
     fn shedding_soil_does_not_saturate_the_rest() {
         let mut c = crate::ground::GroundCell::default();

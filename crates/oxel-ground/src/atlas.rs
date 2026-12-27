@@ -15,6 +15,7 @@ mod climate;
 mod keys;
 pub(crate) mod leaf;
 mod places;
+mod roads;
 pub(crate) mod rubble;
 mod snapshot;
 #[cfg_attr(not(feature = "store"), path = "atlas/memory.rs")]
@@ -68,6 +69,16 @@ impl CellMask {
     #[inline]
     pub fn row(self, z: usize) -> u16 {
         (self.0[z / 4] >> (16 * (z % 4))) as u16
+    }
+    /// Does a full-resolution sheet have a marked cell along this side?
+    #[inline]
+    pub fn reaches(self, axis: usize, high: bool) -> bool {
+        let last = if high { SIDE - 1 } else { 0 };
+        if axis == 1 {
+            self.row(last) != 0
+        } else {
+            self.0.into_iter().any(|word| word & (COLUMN << last) != 0)
+        }
     }
     pub fn contains(self, i: usize) -> bool {
         self.0[i / 64] & (1 << (i % 64)) != 0
@@ -1043,6 +1054,7 @@ pub struct Atlas {
     pub held: Vec<Key>,
     /// Ground under guests, independent of the holds of rigid bodies.
     pub(crate) guests: Vec<Key>,
+    roads: roads::Roads,
     /// The same for those that the ground meets by their skin.
     pub(crate) dug: Vec<Key>,
     /// The vehicles, each of which holds back its own water.
@@ -1102,6 +1114,7 @@ impl Atlas {
             sea: None,
             held: Vec::new(),
             guests: Vec::new(),
+            roads: Default::default(),
             dug: Vec::new(),
             holders: vec![],
             floats: Default::default(),
@@ -1976,7 +1989,7 @@ impl Atlas {
                 _ => channel(&self.full_in(weather, c), false),
             }
         };
-        let gather = || match self.ids.get(&tile(a.cell)).map(|&i| &self.patches[i]) {
+        let gather = || match self.road_index(tile(a.cell)).map(|i| &self.patches[i]) {
             Some(t)
                 if t.level == 0
                     && (t.active || weather.is_none())
@@ -2156,7 +2169,7 @@ impl Atlas {
         let a = lower(p);
         let x = a.local[0] / CELL;
         let z = a.local[2] / CELL;
-        match self.ids.get(&tile(a.cell)).map(|&k| &self.patches[k]) {
+        match self.road_index(tile(a.cell)).map(|i| &self.patches[i]) {
             Some(t)
                 if t.active && t.level == 0 && (a.cell[0] & 15) < 15 && (a.cell[1] & 15) < 15 =>
             {

@@ -159,6 +159,9 @@ impl Car {
 }
 
 impl Guest for Car {
+    fn first_wheel(&self) -> Option<usize> {
+        Some(self.body.first)
+    }
     fn at(&self) -> Location {
         self.origin.translated(self.body.position)
     }
@@ -217,7 +220,16 @@ impl Patch {
             .collect();
         self.world
             .step_among(dt, Default::default(), Some(self.focus), &mut guests);
-        for car in &mut self.cars {
+        // Coatings can return material to the same cells too.
+        if self.cars.is_sorted_by_key(|car| car.body.first) {
+            for car in &mut self.cars {
+                car.wear(&mut self.world, dt);
+            }
+            return;
+        }
+        let mut cars: Vec<_> = self.cars.iter_mut().collect();
+        cars.sort_unstable_by_key(|car| car.body.first);
+        for car in cars {
             car.wear(&mut self.world, dt);
         }
     }
@@ -304,7 +316,10 @@ mod tests {
                 };
                 old.0.controls = car.controls;
             }
+            // Scramble the input without changing which controls belong to whom.
+            direct.cars.reverse();
             direct.step();
+            direct.cars.reverse();
             // A custom driver between two ordinary cars ends a batch.
             let [a, b, c] = &mut borrowed;
             let mut guests: [&mut (dyn Guest + Send); 3] = if mixed {

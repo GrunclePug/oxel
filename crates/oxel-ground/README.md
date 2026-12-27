@@ -34,12 +34,17 @@ assert!(world.sample(Location::new(3., 0., 0.)).height > 0.);
 ## Vehicles
 
 Use `Domain::step_regions` to advance independent regions on the same worker pool.
-Within one domain, pass guests to `step_among` in a stable order. A guest can
-implement `Guest::vehicle` to lend a `Vehicle` and its `VehicleControls` after
-translating it to the supplied origin. Reserve wheels 0 through 3 for the
-pickup and give each guest a distinct range of four with `Vehicle::first`.
-Workers search for wheel support and prepare prints together. Vehicles apply
-loads, displace water and throw material in guest order.
+Within one domain, a guest can implement `Guest::vehicle` to lend a `Vehicle`
+and its `VehicleControls` after translating it to the supplied origin. Reserve
+wheels 0 through 3 for the pickup and give each guest its own range starting
+at `Vehicle::first`. Return that number from `Guest::first_wheel` even when
+parked. Within each consecutive group of numbered guests, `step_among` plans
+supports and applies loads, water displacement and thrown material in wheel
+order. Guests without a number keep their place and separate the groups.
+Workers look up distinct neighbourhoods in parallel. Within each vehicle
+step they prepare the wheel footprints together. Each load checks the live
+ground again and redraws its footprint if an earlier load changed the cell
+size. The wheels always press the ground in contact order.
 
 ## Saving a world
 
