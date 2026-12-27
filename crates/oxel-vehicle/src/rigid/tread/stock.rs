@@ -235,6 +235,27 @@ impl TreadCell {
 }
 
 impl Tread {
+    /// The five dimensions implied by the mould and this bin's inventory.
+    /// Use exactly the same arithmetic as rebuild, without touching sector sums.
+    pub(crate) fn surface(
+        &self,
+        mould: &Mould,
+        right: bool,
+        i: usize,
+        mut c: TreadCell,
+    ) -> [f32; 5] {
+        let clean = &mould.clean(self.kind, right).cells[i];
+        c.recess_m = clean.recess_m;
+        c.refresh(self.bulk, &mut Sector::default(), i, self.bin_area());
+        [
+            clean.relief_m,
+            clean.recess_m,
+            c.depth_m,
+            c.film_m,
+            c.coverage,
+        ]
+    }
+
     fn ring(&self) -> Ring {
         Ring {
             radius: self.radius,

@@ -13,7 +13,7 @@ struct Support {
 
 /// Keep one beside each vehicle that can be parked. Wake it on a push,
 /// relocation, change of build or when someone takes the controls.
-#[derive(serde::Serialize, serde::Deserialize, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Default)]
 pub struct Parking {
     still: f64,
     asleep: bool,
