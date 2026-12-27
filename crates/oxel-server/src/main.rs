@@ -66,10 +66,13 @@ impl Session {
             if let Coverage::MissingParent = v.receive(wire, now)? {
                 // A gap during live play needs the latest volatile state.
                 // The durable tree may still represent an older frame.
-                join::fetch(&self.host.live, &v.live, 4)?;
+                let transfer = join::fetch(&self.host.live, &v.live, 4)?;
+                wire.recovery[0] += transfer.up;
+                wire.recovery[1] += transfer.down;
                 v.frame = v.live.head()?;
                 v.strip = Strip::load(&v.live, v.frame)?;
             }
+            wire.flush(now)?;
         }
         Ok(())
     }
@@ -195,11 +198,15 @@ fn drive(path: &Path, rtt: u32) -> Result<Strip> {
         let places = wire.places.traffic();
         println!(
             "  {name} over {END} ms: {} B up, {} B down, {}/{} frames dropped, {} reordered",
-            up.bytes,
-            down.bytes + places.bytes,
+            up.bytes + wire.recovery[0],
+            down.bytes + places.bytes + wire.recovery[1],
             up.lost + down.lost + places.lost,
             up.packets + down.packets + places.packets,
             up.reordered + down.reordered
+        );
+        println!(
+            "  deferred {} publications, recovery bytes {:?}",
+            wire.deferred, wire.recovery
         );
     }
     ensure!(

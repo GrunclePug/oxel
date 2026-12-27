@@ -40,6 +40,10 @@ pub struct Wire {
     pub up: Link,
     pub down: Link,
     pub places: Link,
+    pending: Option<Vec<Vec<u8>>>,
+    warning: Option<oxel_net::SaveLag>,
+    pub deferred: usize,
+    pub recovery: [u64; 2],
 }
 
 impl Wire {
@@ -63,7 +67,51 @@ impl Wire {
             up,
             down,
             places: Link::over(peer, Direction::ToPlayer, conditions),
+            pending: None,
+            warning: None,
+            deferred: 0,
+            recovery: [0; 2],
         })
+    }
+
+    /// The link never holds half a publication for lack of room. A newer
+    /// unsent frame supersedes the old one. A skipped parent uses the
+    /// existing tree walk when the receiver gets the next complete batch.
+    fn post(&mut self, now: u32, header: &[u8], changes: &[(usize, Vec<u8>)]) -> Result<()> {
+        self.pending = None;
+        if self.places.remaining() <= changes.len() {
+            self.deferred += 1;
+            self.pending = Some(
+                std::iter::once(header.to_vec())
+                    .chain(changes.iter().map(|(_, row)| row.clone()))
+                    .collect(),
+            );
+            return Ok(());
+        }
+        self.places.ordered(now, header)?;
+        for (_, bytes) in changes {
+            self.places.ordered(now, bytes)?;
+        }
+        Ok(())
+    }
+
+    pub fn flush(&mut self, now: u32) -> Result<()> {
+        if self.places.remaining() > 0
+            && let Some(warning) = self.warning.take()
+        {
+            self.places.ordered(now, &warning.encode())?;
+        }
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|v| v.len() <= self.places.remaining())
+            && let Some(batch) = self.pending.take()
+        {
+            for bytes in batch {
+                self.places.ordered(now, &bytes)?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -196,10 +244,7 @@ impl Host {
             };
             changes
                 .sort_unstable_by_key(|(slot, _)| (row.abs_diff((*slot / 2) as i128 - 1), *slot));
-            wire.places.ordered(now, &header)?;
-            for (_, bytes) in &changes {
-                wire.places.ordered(now, bytes)?;
-            }
+            wire.post(now, &header, &changes)?;
         }
         self.strip = next;
         let lag = self.saves.tick(now);
@@ -210,10 +255,8 @@ impl Host {
             self.warned = lag > 5000;
             for (i, wire) in wires.iter_mut().enumerate() {
                 if !self.left[i] {
-                    wire.places.ordered(
-                        now,
-                        &oxel_net::SaveLag(if self.warned { lag } else { 0 }).encode(),
-                    )?;
+                    wire.warning = Some(oxel_net::SaveLag(if self.warned { lag } else { 0 }));
+                    wire.flush(now)?;
                 }
             }
         }
@@ -228,6 +271,30 @@ impl Host {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_full_ordered_link_defers_whole_publications() -> Result<()> {
+        let mut wire = Wire::new(Conditions {
+            one_way_ms: 75,
+            lose_every: None,
+        })?;
+        while wire.places.remaining() > 1 {
+            wire.places.ordered(0, b"prior")?;
+        }
+        wire.post(0, b"first", &[(0, vec![1])])?;
+        wire.post(50, b"second", &[(0, vec![2])])?;
+        assert_eq!(wire.places.remaining(), 1);
+        assert_eq!(wire.deferred, 2);
+        while let Some(packet) = wire.places.receive(75) {
+            assert_eq!(packet.bytes(), b"prior");
+        }
+        wire.flush(75)?;
+        assert!(wire.places.receive(149).is_none());
+        assert_eq!(wire.places.receive(150).unwrap().bytes(), b"second");
+        assert_eq!(wire.places.receive(150).unwrap().bytes(), &[2]);
+        assert!(wire.places.receive(150).is_none());
+        Ok(())
+    }
 
     #[test]
     fn per_seat_budget_counts_malformed_frames_before_decoding() -> Result<()> {

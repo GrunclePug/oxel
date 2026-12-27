@@ -65,6 +65,12 @@ impl Link {
         self.reorder = true;
     }
 
+    /// Each ordered message occupies one slot, including after an isolated
+    /// loss. Check the whole publication fits before sending its header.
+    pub fn remaining(&self) -> usize {
+        QUEUE - self.pending.len()
+    }
+
     pub fn traffic(&self) -> &Traffic {
         &self.traffic
     }
