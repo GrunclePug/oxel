@@ -156,8 +156,17 @@ impl Bed {
             for (a, l) in p.lifts.iter().enumerate() {
                 add(&mut self.cross[a], &rise, l);
                 let rise = l.map(|x| x * k);
-                for (b, l) in p.lifts.iter().enumerate() {
-                    add(&mut self.own[a * rows + b], &rise, l);
+                for b in a..rows {
+                    add(&mut self.own[a * rows + b], &rise, &p.lifts[b]);
+                }
+            }
+        }
+        if SLOPES {
+            for a in 0..rows {
+                for b in a + 1..rows {
+                    let upper = self.own[a * rows + b];
+                    self.own[b * rows + a] =
+                        std::array::from_fn(|r| std::array::from_fn(|s| upper[s][r]));
                 }
             }
         }

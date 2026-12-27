@@ -17,6 +17,7 @@ struct Shop {
     world: Domain,
     works: Works,
     nuts: usize,
+    gravity: f64,
     last: Vec<Piece>,
 }
 impl Shop {
@@ -33,6 +34,7 @@ impl Shop {
             world,
             works,
             nuts,
+            gravity,
             last: vec![],
         }
     }
@@ -57,12 +59,18 @@ impl Shop {
             assert_eq!(nuts.count(), self.nuts);
             // What has the same shape at the same place of the list is the same
             // thing. From one bolt to the next are 73 mm, and nothing goes that
-            // far to the side in a tick. What falls from the top lands with 4 m/s.
+            // far to the side in a tick. What falls from the top lands with
+            // 4 m/s on Earth, and scales with the square root of gravity.
+            let scale = (self.gravity.max(9.81) / 9.81).sqrt();
             for (a, b) in self.last.iter().zip(&now) {
                 let went = V::from_array(b.at.relative_to(a.at));
                 let went = went.with_y(0.8 * went.y).length();
                 let same = a.shape == b.shape && (is_nut(a.shape) || a.shape % EACH < 5);
-                assert!(!same || went < 0.065, "shape {} went {went} m", a.shape);
+                assert!(
+                    !same || went < 0.065 * scale,
+                    "shape {} went {went} m",
+                    a.shape
+                );
             }
             self.last = now;
             self.works.hands(&mut self.world, on);
@@ -154,8 +162,15 @@ fn what_comes_off_goes_on_again() {
         let on = shop.high(plate)[0];
         let left: Vec<_> = {
             let bench = shop.works.bench(&shop.world);
-            let nuts = bench.on.all.nuts.iter().filter(|n| !n.gone);
-            nuts.map(|n| n.turned).collect()
+            bench
+                .on
+                .all
+                .nuts
+                .iter()
+                .enumerate()
+                .filter(|(_, n)| !n.gone)
+                .map(|(i, n)| (i, n.turned))
+                .collect()
         };
         assert!(left.is_empty(), "{kind:?}: {left:?}");
         shop.go(Hands { pull: true, ..IDLE }, 1.);
@@ -413,6 +428,42 @@ fn a_change_of_mind_loses_no_tool() {
     let before = turned(&shop);
     shop.go(Hands { hard: true, ..on }, 2.);
     assert!(turned(&shop) < before - 1e-3, "it turns the nut again");
+}
+
+/// The driver takes every nut off that it has tightened, wherever the bench
+/// stands. Its hammer once chased a loose nut for ever and never struck again.
+fn driver_takes_all_off(kind: Exhibit) {
+    for gravity in [1.62, 9.81, 25.] {
+        let mut shop = Shop::on(kind, gravity);
+        let (on, off) = (Hands { turn: 1., ..IDLE }, Hands { turn: -1., ..IDLE });
+        for nut in 0..kind.bolts() {
+            let [tool, next] = if nut == 0 { [2, 0] } else { [0, 1] };
+            shop.go(Hands { tool, next, ..on }, 1.5);
+        }
+        shop.go(Hands { next: 1, ..IDLE }, 0.5);
+        for nut in 0..kind.bolts() {
+            let next = i32::from(nut > 0);
+            shop.go(Hands { next, ..off }, 0.);
+            let gone = |shop: &Shop| shop.works.bench(&shop.world).on.all.nuts[nut].gone;
+            let mut ticks = 0;
+            while !gone(&shop) {
+                shop.go(off, TICK);
+                ticks += 1;
+                assert!(
+                    ticks < 480,
+                    "{kind:?} nut {nut} at {gravity} m/s^2 after 8 s"
+                );
+            }
+        }
+    }
+}
+#[test]
+fn the_driver_empties_the_flange() {
+    driver_takes_all_off(Exhibit::Flange);
+}
+#[test]
+fn the_driver_empties_the_wheel() {
+    driver_takes_all_off(Exhibit::Wheel);
 }
 
 /// On the moon the lower flange takes the time of the moon to come down, and a

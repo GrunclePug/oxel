@@ -22,6 +22,18 @@ pub fn steps_in(span: f64) -> usize {
 const HALVES: u32 = 5;
 const FAIR: u32 = 3;
 
+/// Buffers reused across steps and Newton rounds so solving allocates nothing.
+#[derive(Default)]
+struct Scratch {
+    twist: Vec<Six>,
+    cand: Vec<Six>,
+    next: Vec<Six>,
+    left: Vec<Six>,
+    change: Vec<Six>,
+    counts: Vec<usize>,
+    end: Vec<Six>,
+}
+
 /// Newton rounds of all steps, those of the worst, and steps that did not end.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Work {
@@ -39,6 +51,11 @@ pub struct Cluster {
     pub flex: Option<Flex>,
     pub gravity: V,
     pub work: Work,
+    /// Deterministic work units spent so far (rounds weighted by active blocks,
+    /// plus prepares), used to keep every frame under budget.
+    pub(crate) cost: usize,
+    /// Remaining `(h, left)` substeps of a step paused by a budget.
+    pub(crate) pending: Vec<(f64, u32)>,
     /// Place of each part among the equations, those with the fewest links
     /// first. The bending comes last.
     row: Vec<Option<usize>>,
@@ -47,6 +64,7 @@ pub struct Cluster {
     mass: Vec<Mat6>,
     now: Blocks,
     spare: Blocks,
+    scratch: Scratch,
 }
 
 impl Cluster {
@@ -78,18 +96,62 @@ impl Cluster {
     /// Goes on by any span, in as many steps as it needs.
     pub fn step(&mut self, span: f64) {
         let n = steps_in(span);
-        (0..n).for_each(|_| self.halve(span / n as f64, HALVES));
+        let h = span / n as f64;
+        for _ in 0..n {
+            self.pending.push((h, HALVES));
+            self.drain(usize::MAX);
+        }
     }
-    /// Nothing changes before the balance is found. If there is none, two
-    /// half steps find it, or halves of them.
-    fn halve(&mut self, h: f64, left: u32) {
-        let mut twist: Vec<Six> = self.parts.iter().map(Part::twist).collect();
+    /// Runs queued halved substeps until `pending` is empty or `self.cost >= stop`.
+    pub(crate) fn drain(&mut self, stop: usize) -> f64 {
+        let mut done = 0.;
+        while self.cost < stop
+            && let Some((h, left)) = self.pending.pop()
+        {
+            if self.try_step(h, left) {
+                done += h;
+            } else {
+                self.pending.push((0.5 * h, left - 1));
+                self.pending.push((0.5 * h, left - 1));
+            }
+        }
+        done
+    }
+    /// Goes on by up to `span`, stopping before starting a new substep once
+    /// `self.cost >= stop`. Returns how much time was advanced.
+    pub(crate) fn step_budget(&mut self, span: f64, stop: usize) -> f64 {
+        if !self.pending.is_empty() {
+            return self.drain(stop);
+        }
+        let n = steps_in(span);
+        let h = span / n as f64;
+        let mut done = 0.;
+        for _ in 0..n {
+            self.pending.push((h, HALVES));
+            done += self.drain(stop);
+            if !self.pending.is_empty() || self.cost >= stop {
+                break;
+            }
+        }
+        if self.pending.is_empty() && done + 1e-12 >= span {
+            span
+        } else {
+            done
+        }
+    }
+    /// Nothing changes before the balance is found. Returns whether the step
+    /// succeeded; otherwise the caller splits it in two.
+    fn try_step(&mut self, h: f64, left: u32) -> bool {
+        self.cost += if self.flex.is_some() { 15 } else { 8 };
+        let mut scratch = std::mem::take(&mut self.scratch);
+        scratch.twist.clear();
+        scratch.twist.extend(self.parts.iter().map(Part::twist));
         self.gall();
         let bends: &[Six] = self.flex.as_ref().map_or(&[], |f| &f.now);
         for l in Self::awake(&mut self.links) {
             let (on, from) = (&self.parts[l.on], &self.parts[l.from]);
             debug_assert!(!on.off && !from.off, "a link to a body that is not there");
-            let twist = [&twist[l.on], &twist[l.from]];
+            let twist = [&scratch.twist[l.on], &scratch.twist[l.from]];
             let lift = dot(&l.lifts, bends);
             l.law.find(&Two {
                 on,
@@ -100,9 +162,9 @@ impl Cluster {
                 lift,
             });
         }
-        self.sort();
+        self.sort(&mut scratch.counts);
         if let Some(flex) = &self.flex {
-            twist.extend(&flex.speed);
+            scratch.twist.extend(&flex.speed);
         }
         // Momentum at the end of the step without links.
         self.goal.clear();
@@ -117,20 +179,22 @@ impl Cluster {
                 .push(std::array::from_fn(|k| p.momentum[k] + h * more[k]));
             self.mass.push(p.matrix());
         }
-        let found = self.balance(&mut twist, h);
+        let found = self.balance(h, left > 0, &mut scratch);
         if left > found.map_or(0, |fair| if fair { u32::MAX } else { HALVES - FAIR }) {
-            self.halve(0.5 * h, left - 1);
-            self.halve(0.5 * h, left - 1);
-            return;
+            self.scratch = scratch;
+            return false;
         }
         self.work.open += usize::from(found.is_none());
         if let Some(flex) = &mut self.flex {
-            flex.speed.copy_from_slice(&twist[self.parts.len()..]);
+            flex.speed
+                .copy_from_slice(&scratch.twist[self.parts.len()..]);
             for (now, v) in flex.now.iter_mut().zip(&flex.speed) {
                 (0..6).for_each(|i| now[i] += h * v[i]);
             }
         }
+        self.scratch = scratch;
         self.finish(h);
+        true
     }
 
     /// A bolt that yields wears the seat of its nut.
@@ -150,17 +214,18 @@ impl Cluster {
     }
 
     /// Bodies with few links go first, so that few blocks fill up.
-    fn sort(&mut self) {
-        let mut links = vec![0; self.parts.len()];
+    fn sort(&mut self, counts: &mut Vec<usize>) {
+        counts.clear();
+        counts.resize(self.parts.len(), 0);
         for l in Self::awake(&mut self.links) {
-            links[l.on] += 1;
-            links[l.from] += 1;
+            counts[l.on] += 1;
+            counts[l.from] += 1;
         }
         self.order.clear();
         self.order.extend(
             (0..self.parts.len()).filter(|i| !self.parts[*i].off && !self.parts[*i].is_told()),
         );
-        self.order.sort_by_key(|i| (links[*i], *i));
+        self.order.sort_by_key(|i| (counts[*i], *i));
         self.row.clear();
         self.row.resize(self.parts.len(), None);
         for (row, i) in self.order.iter().enumerate() {
@@ -170,9 +235,8 @@ impl Cluster {
 
     /// Find the twists at which momentum balances, if there are any, and say
     /// whether friction there follows its load. Leaves the force of each
-    /// contact in its link.
-    fn balance(&mut self, u: &mut Vec<Six>, h: f64) -> Option<bool> {
-        let mut left = vec![];
+    /// contact in its link. Who can still `halve` the step gives up early.
+    fn balance(&mut self, h: f64, halve: bool, s: &mut Scratch) -> Option<bool> {
         let mut rounds = 0;
         let (mut done, mut fair) = (false, true);
         for attempt in 0..3 {
@@ -180,13 +244,15 @@ impl Cluster {
             // end here after a few rounds. It has no bottom to walk down to,
             // so it may only go on while its strides shrink.
             if attempt < 2 {
-                let (mut v, mut before, mut slack) = (u.clone(), f64::MAX, 2);
+                s.cand.clear();
+                s.cand.extend_from_slice(&s.twist);
+                let (mut before, mut slack) = (f64::MAX, 2);
                 while !done && slack > 0 {
-                    self.gap::<true>(false, &v, &mut left, h);
+                    self.gap::<true>(false, &s.cand, &mut s.left, &mut s.end, h);
                     rounds += 1;
-                    let change = self.solve(&left);
-                    self.walk(&mut v, &change, 1.);
-                    let far = self.stride(&change);
+                    self.solve(&s.left, &mut s.change);
+                    self.walk(&mut s.cand, &s.change, 1.);
+                    let far = self.stride(&s.change);
                     done = far < CLOSE;
                     slack -= i32::from(far > 0.5 * before) + i32::from(far > 2. * before);
                     before = far;
@@ -194,8 +260,8 @@ impl Cluster {
                 if done {
                     // The momentum follows from the forces, and steel turns the
                     // last small stride into a large one. So look once more.
-                    *u = v;
-                    self.gap::<false>(false, u, &mut left, h);
+                    std::mem::swap(&mut s.twist, &mut s.cand);
+                    self.gap::<false>(false, &s.twist, &mut s.left, &mut s.end, h);
                     rounds += 1;
                     fair = true;
                     break;
@@ -205,44 +271,49 @@ impl Cluster {
             // convex energy, and there is always a way down. Those limits come
             // from the last balance, first of all from the last step.
             let mut far = f64::MAX;
-            self.gap::<true>(true, u, &mut left, h);
+            self.gap::<true>(true, &s.twist, &mut s.left, &mut s.end, h);
             rounds += 1;
             let mut looks = 0;
             while far > if attempt < 2 { 1e-4 } else { CLOSE } && looks < 100 {
-                let change = self.solve(&left);
-                far = self.stride(&change);
-                let along = |g: &[Six]| -> f64 {
+                self.solve(&s.left, &mut s.change);
+                far = self.stride(&s.change);
+                let along = |g: &[Six], change: &[Six]| -> f64 {
                     g.iter()
                         .flatten()
                         .zip(change.iter().flatten())
                         .map(|(a, b)| a * b)
                         .sum()
                 };
-                let downhill = along(&left);
+                let downhill = along(&s.left, &s.change);
                 let (mut low, mut high, mut share) = (0., 1., 1.);
                 loop {
-                    let mut next = u.clone();
-                    self.walk(&mut next, &change, share);
-                    self.gap::<true>(true, &next, &mut left, h);
+                    s.next.clear();
+                    s.next.extend_from_slice(&s.twist);
+                    self.walk(&mut s.next, &s.change, share);
+                    self.gap::<true>(true, &s.next, &mut s.left, &mut s.end, h);
                     looks += 1;
-                    let rest = along(&left);
+                    let rest = along(&s.left, &s.change);
                     // Either far enough down, or not past the bottom at all.
                     if rest.abs() <= 0.5 * downhill
                         || (share == 1. && rest > 0.)
                         || looks >= 100
                         || far < CLOSE
                     {
-                        *u = next;
+                        std::mem::swap(&mut s.twist, &mut s.next);
                         break;
                     }
                     *(if rest > 0. { &mut low } else { &mut high }) = share;
-                    share += rest / self.now.bend(&change);
+                    share += rest / self.now.bend(&s.change);
                     if share <= low || share >= high {
                         share = 0.5 * (low + high);
                     }
                 }
             }
             rounds += looks;
+            if halve && far > 1e-4 {
+                // It is stuck, and would be again. Half a step rarely is.
+                break;
+            }
             done = attempt == 2 && far < CLOSE;
             let [sum, off] = Self::awake(&mut self.links).fold([0.; 2], |sums, l| {
                 let more = l.law.limit();
@@ -250,16 +321,24 @@ impl Cluster {
             });
             fair = off <= 0.1 * sum + 0.1;
         }
+        let active: usize = Self::awake(&mut self.links).map(|l| l.law.active()).sum();
+        let rows = self.order.len() + self.flex.as_ref().map_or(0, Flex::rows);
+        let per = if self.flex.is_some() {
+            2 + rows * rows / 24 + active / 24
+        } else {
+            2 + rows / 3 + active / 30
+        };
+        self.cost += rounds * per;
         self.work.steps += 1;
         self.work.rounds += rounds;
         self.work.worst = self.work.worst.max(rounds);
         done.then_some(fair)
     }
-    fn solve(&mut self, left: &[Six]) -> Vec<Six> {
-        let mut change = left.to_vec();
-        self.spare.clone_from(&self.now);
-        self.spare.solve(&mut change);
-        change
+    fn solve(&mut self, left: &[Six], change: &mut Vec<Six>) {
+        change.clear();
+        change.extend_from_slice(left);
+        self.spare.copy(&self.now);
+        self.spare.solve(change);
     }
     fn walk(&self, u: &mut [Six], change: &[Six], share: f64) {
         let rows = self.order.iter().copied().chain(self.parts.len()..);
@@ -280,7 +359,14 @@ impl Cluster {
     /// What is missing in the momentum balance of each row, and with `SLOPES`
     /// how that changes with the twists. The limits of friction are those of
     /// the last balance with `hold`, or follow the load.
-    fn gap<const SLOPES: bool>(&mut self, hold: bool, u: &[Six], left: &mut Vec<Six>, h: f64) {
+    fn gap<const SLOPES: bool>(
+        &mut self,
+        hold: bool,
+        u: &[Six],
+        left: &mut Vec<Six>,
+        end: &mut Vec<Six>,
+        h: f64,
+    ) {
         left.clear();
         let (first_bend, bent) = (self.order.len(), self.parts.len());
         for (row, i) in self.order.iter().enumerate() {
@@ -289,10 +375,11 @@ impl Cluster {
         }
         let bends = self.flex.as_ref().map_or(0, Flex::rows);
         if let Some(flex) = &self.flex {
-            let end: Vec<Six> = (0..bends)
-                .map(|r| std::array::from_fn(|k| flex.now[r][k] + h * u[bent + r][k]))
-                .collect();
-            left.extend((0..bends).map(|r| flex.pull(r, &end).map(|x| h * x)));
+            end.clear();
+            end.extend(
+                (0..bends).map(|r| std::array::from_fn(|k| flex.now[r][k] + h * u[bent + r][k])),
+            );
+            left.extend((0..bends).map(|r| flex.pull(r, end).map(|x| h * x)));
         }
         if SLOPES {
             self.now.clear(first_bend + bends);
@@ -307,6 +394,10 @@ impl Cluster {
             }
         }
         for l in Self::awake(&mut self.links) {
+            if l.law.is_empty() {
+                l.force = [0.; 6];
+                continue;
+            }
             let mut twist: Six = std::array::from_fn(|k| u[l.on][k] - u[l.from][k]);
             // The plate lifts this place by its bending too.
             let out = match &self.flex {
@@ -321,6 +412,12 @@ impl Cluster {
             };
             let (force, slope) = l.law.pull::<SLOPES>(&twist, &u[bent..], hold, h);
             l.force = force;
+            // Most of them touch nothing. Their zeros would only fill blocks that
+            // the elimination can skip.
+            let idle = force == [0.; 6] && (!SLOPES || slope == [[0.; 6]; 6]);
+            if idle && !matches!(l.law, Law::Bed(_)) {
+                continue;
+            }
             let rows = [self.row[l.on], self.row[l.from]];
             for (row, sign) in [(rows[0], -h), (rows[1], h)] {
                 let Some(row) = row else { continue };
@@ -356,24 +453,35 @@ impl Cluster {
                 continue;
             }
             let along = one(&out, &force);
-            for (r, lift) in l.lifts.iter().enumerate() {
-                (0..6).for_each(|k| left[first_bend + r][k] -= h * lift[k] * along);
+            if along != 0. {
+                for (r, lift) in l.lifts.iter().enumerate() {
+                    (0..6).for_each(|k| left[first_bend + r][k] -= h * lift[k] * along);
+                }
             }
             if SLOPES {
                 // Force on the parts for a push along `out`, and the push along
                 // it for a motion of the parts.
                 let to = times(&slope, &out);
                 let back: Six = std::array::from_fn(|s| (0..6).map(|r| out[r] * slope[r][s]).sum());
+                if to == [0.; 6] && back == [0.; 6] {
+                    continue;
+                }
                 let stiff = one(&out, &to);
                 for (r, lift) in l.lifts.iter().enumerate() {
                     for (row, by) in sides.iter().filter_map(|(row, by)| Some(((*row)?, by))) {
-                        self.now.add(row, first_bend + r, &outer(&to, lift), *by);
-                        self.now.add(first_bend + r, row, &outer(lift, &back), *by);
+                        if to != [0.; 6] {
+                            self.now.add(row, first_bend + r, &outer(&to, lift), *by);
+                        }
+                        if back != [0.; 6] {
+                            self.now.add(first_bend + r, row, &outer(lift, &back), *by);
+                        }
                     }
-                    for (s, other) in l.lifts.iter().enumerate() {
-                        let own = outer(lift, other);
-                        self.now
-                            .add(first_bend + r, first_bend + s, &own, h * h * stiff);
+                    if stiff != 0. {
+                        for (s, other) in l.lifts.iter().enumerate() {
+                            let own = outer(lift, other);
+                            self.now
+                                .add(first_bend + r, first_bend + s, &own, h * h * stiff);
+                        }
                     }
                 }
             }

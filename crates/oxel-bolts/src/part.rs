@@ -307,6 +307,13 @@ impl Blocks {
         self.full.clear();
         self.full.resize(n * n, false);
     }
+    /// The same as another one. Most blocks are empty and need no copy.
+    pub fn copy(&mut self, from: &Self) {
+        self.clear(from.n);
+        for (at, _) in from.full.iter().enumerate().filter(|(_, full)| **full) {
+            (self.a[at], self.full[at]) = (from.a[at], true);
+        }
+    }
     pub fn add(&mut self, r: usize, s: usize, k: &Mat6, by: f64) {
         let at = r * self.n + s;
         if !std::mem::replace(&mut self.full[at], true) {

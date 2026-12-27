@@ -14,6 +14,8 @@ pub struct Carried {
     pub own: (V, Q),
     /// How fast the base went in the last step.
     was: Option<V>,
+    /// Time that it still has to catch up with, s.
+    owes: f64,
     /// The gravity in the world that it knows.
     felt: Option<V>,
     /// How long it still counts as being put down, s.
@@ -25,6 +27,13 @@ const JOLT: f64 = 1.;
 /// bench down does so gently, so for this long that jolt wakes nothing, s.
 const LANDS: f64 = 0.5;
 
+/// Some moments cost a hundred times as much as all others, such as the one in
+/// which a tool finds its nut. After this much solver work a tick ends, and the
+/// next ones catch up. Work is counted and not timed, so every run is the same.
+const BUDGET: usize = 2800;
+/// It never lags by more than this, s. Past that it goes in slow motion.
+const LAGS: f64 = 0.75;
+
 impl Carried {
     pub fn new(mut all: Assembly, own: (V, Q)) -> Self {
         // What pressed on the base before it had a body is nobody's.
@@ -33,6 +42,7 @@ impl Carried {
             all,
             own,
             was: None,
+            owes: 0.,
             felt: None,
             lands: LANDS,
         }
@@ -71,19 +81,36 @@ impl Carried {
             self.all.stir();
         }
         if self.all.is_asleep() {
+            self.owes = 0.;
+            self.all.all.pending.clear();
             return None;
         }
         // Seen from the base, which goes its own way.
         let down = axes.conjugate() * (gravity - jolt);
         self.all.all.gravity = down;
-        let steps = steps_in(dt) as f64;
+        let steps = steps_in(dt);
+        let h = dt / steps as f64;
+        self.owes = (self.owes + dt).min(LAGS.max(dt));
+        let stop = self.all.all.cost + BUDGET;
         let (mut push, mut about) = (V::ZERO, V::ZERO);
-        for _ in 0..steps as usize {
-            self.all.step(dt / steps);
-            let got = std::mem::take(&mut self.all.all.parts[self.all.base].got);
-            let weight = self.all.weight();
-            push += first(&got) - down * weight.1 * dt / steps;
-            about += last(&got) - weight.0.cross(down) * dt / steps;
+        // Gently when a nut or ring can fall, or it would be seen to fall
+        // faster than gravity. Tightening can catch up faster within budget.
+        let pace = if self.all.tightens() { 2. } else { 1.05 };
+        let mut left = self.owes.min(dt * pace);
+        while left > 1e-12 && self.all.all.cost < stop {
+            let want = h.min(left);
+            let got = self.all.step_budget(want, stop);
+            left -= got;
+            self.owes = (self.owes - got).max(0.);
+            if got > 0. {
+                let got_push = std::mem::take(&mut self.all.all.parts[self.all.base].got);
+                let weight = self.all.weight();
+                push += first(&got_push) - down * weight.1 * got;
+                about += last(&got_push) - weight.0.cross(down) * got;
+            }
+            if !self.all.all.pending.is_empty() || self.all.all.cost >= stop {
+                break;
+            }
         }
         let (push, about) = (axes * push, axes * about);
         let about = about + arm.cross(push);

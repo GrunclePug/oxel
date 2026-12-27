@@ -90,7 +90,7 @@ impl Hex {
     }
     pub(crate) fn find(&mut self, two: &Two) {
         let near = two.near();
-        self.pile.touches.clear();
+        self.pile.clear();
         let (nut, tool) = (M3::from_quat(two.on.turn), M3::from_quat(two.from.turn));
         let half = 0.5 * self.jaws.wide;
         let [low, high] = self.jaws.tall;
@@ -160,7 +160,9 @@ pub struct Dogs {
     pub gives: f64,
     pub most: f64,
     pub blows: u32,
-    /// Time since it last flew off, and since it landed, s.
+    /// How far the hammer has turned since it last flew off, rad.
+    went: f64,
+    /// Time since then, and since it landed, s.
     since: f64,
     landed: f64,
     axis: V,
@@ -171,6 +173,10 @@ pub struct Dogs {
 }
 /// A blow is over by then, s.
 const BLOW: f64 = 4e-3;
+/// The spring throws the hammer over half a turn. If the anvil has run away so
+/// far that the hammer makes a full turn without catching it, it drops back
+/// into the dogs and turns with the motor.
+const SPENT: f64 = 2. * PI;
 /// The nut swings on its bolt for this long after one. What it does then
 /// decides how far the next blow gets it: with coarser steps here, or a shorter
 /// time, the torque after 3 s changes by a sixth with the step of the caller.
@@ -189,6 +195,7 @@ impl Dogs {
             gives: 0.,
             most: 0.,
             blows: 0,
+            went: 0.,
             since: 0.,
             landed: 0.,
             axis: V::Y,
@@ -208,7 +215,7 @@ impl Dogs {
     /// A blow is over in a third of a millisecond, and an implicit spring would
     /// swallow most of it. So a blow gets the force at the start of the step,
     /// which keeps the energy as long as the steps are short.
-    pub(crate) fn pull(&mut self, twist: &Six, h: f64) -> (Six, Mat6) {
+    pub(crate) fn pull<const SLOPES: bool>(&mut self, twist: &Six, h: f64) -> (Six, Mat6) {
         let row = six(V::ZERO, self.axis * self.way);
         let mut hard = 0.;
         if !self.flies {
@@ -216,7 +223,11 @@ impl Dogs {
             self.gives = self.stiff * (-self.gap - more).max(0.);
             hard = if self.gives > 0. { self.stiff } else { 0. };
         }
-        let slope = row.map(|a| row.map(|b| a * b * hard));
+        let slope = if SLOPES && hard > 0. {
+            row.map(|a| row.map(|b| a * b * hard))
+        } else {
+            [[0.; 6]; 6]
+        };
         (row.map(|x| x * self.gives), slope)
     }
     pub(crate) fn finish(&mut self, two: &Two) {
@@ -241,14 +252,20 @@ impl Dogs {
                 self.fly();
             }
         }
-        if self.landed > BLOW {
+        self.went += self.way * self.axis.dot(two.from.spin()) * two.h;
+        let missed = self.gap > 0. && self.went > SPENT;
+        if self.landed > BLOW || self.flies && missed {
             // The nut turns easily again.
+            if self.flies && missed {
+                self.gap = 0.;
+            }
             (self.flies, self.most, self.landed) = (false, 0., 0.);
         }
     }
     fn fly(&mut self) {
         self.gap = self.gap.max(0.) + PI;
-        (self.flies, self.most, self.since, self.landed) = (true, 0., 0., 0.);
+        (self.flies, self.most, self.landed) = (true, 0., 0.);
+        (self.went, self.since) = (0., 0.);
     }
     /// The longest step that sees a blow as it is, s.
     pub(crate) fn wants(&self, anvil: &Part, hammer: &Part) -> f64 {

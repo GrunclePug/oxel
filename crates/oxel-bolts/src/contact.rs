@@ -75,9 +75,17 @@ pub struct Touch {
     held: V,
     /// Stiffness sideways, as a share. As hard as at the start of the step.
     side: f64,
-    /// The most friction it bears, and what that was at the last balance.
-    most: f64,
+    /// The most friction it bore at the last balance.
     held_most: f64,
+}
+/// Depth of four contacts, and how it shrinks with the six parts of a twist.
+/// Most points only come close, and to see that is all they need.
+#[derive(Clone, Copy, Debug)]
+struct Four {
+    deep: [f64; 4],
+    row: [[f64; 4]; 6],
+    /// Bit `i` is set if contact `i` had friction at the last balance.
+    held: u8,
 }
 /// One kind of contact between two bodies.
 #[derive(Clone, Debug)]
@@ -87,6 +95,9 @@ pub struct Pile {
     /// Stiffness of one point, N/m.
     pub stiff: f64,
     pub rub: f64,
+    fours: Vec<Four>,
+    /// Those of the touches that bear something, or could with friction held.
+    live: Vec<usize>,
 }
 impl Pile {
     pub fn new(points: impl IntoIterator<Item = V>, stiff: f64, rub: f64) -> Self {
@@ -95,13 +106,39 @@ impl Pile {
             touches: vec![],
             stiff,
             rub,
+            fours: vec![],
+            live: vec![],
         }
+    }
+    /// A step begins, and nobody touches yet.
+    pub(crate) fn clear(&mut self) {
+        self.touches.clear();
+        self.fours.clear();
+        self.live.clear();
     }
     /// Point `i` can touch in this step. `held` is its friction in the axes of
     /// the cluster.
     #[inline]
     pub(crate) fn touch(&mut self, i: usize, at: V, normal: V, depth: f64, held: V) {
         let p = &self.points[i];
+        let lane = self.touches.len() % 4;
+        let held_most = self.rub * p.load;
+        if lane == 0 {
+            self.fours.push(Four {
+                deep: [f64::NEG_INFINITY; 4],
+                row: [[0.; 4]; 6],
+                held: 0,
+            });
+        }
+        if let Some(four) = self.fours.last_mut() {
+            four.deep[lane] = depth - p.worn;
+            if held_most > 0. {
+                four.held |= 1 << lane;
+            }
+            for (all, x) in four.row.iter_mut().zip(six(normal, at.cross(normal))) {
+                all[lane] = x;
+            }
+        }
         self.touches.push(Touch {
             point: i,
             at,
@@ -111,18 +148,26 @@ impl Pile {
             held,
             force: V::ZERO,
             side: sideways(depth - p.worn),
-            most: 0.,
-            held_most: self.rub * p.load,
+            held_most,
         });
     }
     /// Friction limits from the balance that was just found. Returns the sum
     /// of them, and how far they are from those that it was found with, N.
     pub(crate) fn limit(&mut self) -> [f64; 2] {
         let mut sums = [0.; 2];
-        for t in &mut self.touches {
-            let most = self.rub * t.force.dot(t.normal);
-            sums = [sums[0] + most, sums[1] + (most - t.held_most).abs()];
-            t.held_most = most;
+        for (k, four) in self.fours.iter_mut().enumerate() {
+            let mut mask = 0u8;
+            let base = 4 * k;
+            let end = (base + 4).min(self.touches.len());
+            for (lane, t) in self.touches[base..end].iter_mut().enumerate() {
+                let most = self.rub * t.force.dot(t.normal);
+                sums = [sums[0] + most, sums[1] + (most - t.held_most).abs()];
+                t.held_most = most;
+                if most > 0. {
+                    mask |= 1 << lane;
+                }
+            }
+            four.held = mask;
         }
         sums
     }
@@ -143,6 +188,10 @@ impl Pile {
     }
     pub fn count(&self) -> usize {
         self.touches.iter().filter(|t| t.force != V::ZERO).count()
+    }
+    /// Candidate contacts that entered the inner loop of the last `pull`.
+    pub(crate) fn active(&self) -> usize {
+        self.live.len()
     }
     /// Energy that lies in squeezed steel.
     pub fn energy(&self) -> f64 {
@@ -168,32 +217,54 @@ impl Pile {
         hold: bool,
         h: f64,
     ) -> (Six, Mat6) {
+        for i in self.live.drain(..) {
+            self.touches[i].force = V::ZERO;
+        }
+        let hv = twist.map(|v| h * v);
+        let len = self.touches.len();
+        for (k, four) in self.fours.iter().enumerate() {
+            let mut deep = four.deep;
+            for (row, &v) in four.row.iter().zip(&hv) {
+                (0..4).for_each(|i| deep[i] -= v * row[i]);
+            }
+            let mask = if hold { four.held } else { 0 };
+            let base = 4 * k;
+            let end = (len - base).min(4);
+            for (i, &d) in deep.iter().enumerate().take(end) {
+                if d > 0. || (mask & (1 << i)) != 0 {
+                    self.live.push(base + i);
+                }
+            }
+        }
+        if self.live.is_empty() {
+            return ([0.; 6], [[0.; 6]; 6]);
+        }
         let mut force = [0.; 6];
         let mut matrix = [[0.; 6]; 6];
         let (stiff, rub) = (self.stiff, self.rub);
         // The part that is alike in all directions: sum, first and second moment.
         let (mut k0, mut k1, mut k2) = (0., V::ZERO, [V::ZERO; 3]);
-        for t in &mut self.touches {
+        for &i in &self.live {
+            let t = &mut self.touches[i];
             let n = t.normal;
             let speed = speed_at(twist, t.at);
             let (load, slope) = skin.press(t.depth - h * n.dot(speed), t.worn);
             let (push, hard) = (stiff * load, stiff * slope);
             // A limit that is held stays when the contact opens for a round, or
             // friction would begin with a jump.
-            t.most = if hold { t.held_most } else { rub * push };
-            if push <= 0. && t.most <= 0. {
-                t.force = V::ZERO;
+            let most = if hold { t.held_most } else { rub * push };
+            if push <= 0. && most <= 0. {
                 continue;
             }
             let side = stiff * t.side;
             let reach = t.held - speed * (side * h);
             let trial = reach - n * n.dot(reach);
             let long = trial.length_squared();
-            let slides = long > t.most * t.most;
+            let slides = long > most * most;
             // One over the length.
             let short = if slides { 1. / long.sqrt() } else { 0. };
             let way = trial * short;
-            t.force = n * push + if slides { way * t.most } else { trial };
+            t.force = n * push + if slides { way * most } else { trial };
             let turn = t.at.cross(t.force);
             for (sum, x) in force
                 .iter_mut()
@@ -206,7 +277,7 @@ impl Pile {
             }
             // Stiffness: `even` in all directions, `hard` instead of it along the
             // normal, none along the way it slides, and friction follows the load.
-            let even = if slides { t.most * short * side } else { side };
+            let even = if slides { most * short * side } else { side };
             k0 += even;
             k1 += t.at * even;
             for (r, sum) in k2.iter_mut().enumerate() {
@@ -231,7 +302,7 @@ impl Pile {
                 }
             }
         }
-        if SLOPES {
+        if SLOPES && k0 > 0. {
             let c = cross_matrix(k1);
             let far = k2[0].x + k2[1].y + k2[2].z;
             for r in 0..3 {

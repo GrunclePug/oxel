@@ -502,6 +502,15 @@ impl Assembly {
         }
     }
 
+    /// Whether the hand turns the tool into a right-hand thread now.
+    pub(crate) fn tightens(&self) -> bool {
+        let Some(held) = &self.held else { return false };
+        match (held.tool, &self.all.links[held.hand].law) {
+            (Tool::Driver(_), _) => held.trigger < 0.,
+            (_, Law::Turn(hand)) => hand.most > 0. && hand.speed < 0.,
+            _ => false,
+        }
+    }
     /// Whether the hand turns the tool out of a right-hand thread now.
     fn loosens(&self) -> bool {
         let Some(held) = &self.held else { return false };
@@ -562,6 +571,12 @@ impl Assembly {
         let Some(held) = &self.held else { return };
         let Tool::Driver(d) = held.tool else { return };
         let how = held.trigger;
+        if how == 0. {
+            if let Law::Turn(motor) = &mut self.all.links[held.hand].law {
+                (motor.speed, motor.most) = (0., 0.);
+            }
+            return;
+        }
         let hammer = held.hammer.map_or(V::ZERO, |h| self.all.parts[h].spin());
         let back = how * hammer.dot(self.all.parts[held.part].turn * V::Y) < 0.;
         let Law::Dogs(dogs) = &mut self.all.links[held.dogs].law else {
@@ -569,9 +584,7 @@ impl Assembly {
         };
         let rate = d.rate * how.abs().max(1e-3);
         let flight = (1. / rate - DWELL).max(DWELL);
-        if how != 0. {
-            dogs.way = how.signum();
-        }
+        dogs.way = how.signum();
         let (speed, most) = if !dogs.flies {
             (PI * rate, 1.5 * d.jumps)
         } else if dogs.gap <= 0. {
@@ -594,12 +607,21 @@ impl Assembly {
         let Some(held) = &self.held else {
             return f64::INFINITY;
         };
+        let spin = self.all.parts[self.nuts[held.nut].bolt.nut].spin().length();
+        // A nut flung free by a blow turns fast enough to overshoot the thread
+        // crest in a full step.
+        let turn = if self.loosens() && spin > 160. {
+            0.3 / spin
+        } else {
+            f64::INFINITY
+        };
         let (Some(hammer), Some(link)) = (held.hammer, self.all.links.get(held.dogs)) else {
-            return f64::INFINITY;
+            return turn;
         };
         let Law::Dogs(dogs) = &link.law else {
-            return f64::INFINITY;
+            return turn;
         };
         dogs.wants(&self.all.parts[held.part], &self.all.parts[hammer])
+            .min(turn)
     }
 }

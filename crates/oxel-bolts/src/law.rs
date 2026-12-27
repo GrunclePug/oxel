@@ -102,7 +102,7 @@ impl Engaged {
         let Self {
             thread, pile, ways, ..
         } = self;
-        pile.touches.clear();
+        pile.clear();
         // All in the frame of the bolt. The nut's angle is one arctangent, and
         // each point lies close to where that puts it.
         let out = M3::from_quat(two.from.turn);
@@ -201,7 +201,7 @@ pub fn galls(spent: f64) -> f64 {
 impl Face {
     fn find(&mut self, two: &Two) {
         let near = two.near() + two.pushed();
-        self.pile.touches.clear();
+        self.pile.clear();
         let up = two.from.turn * self.up;
         let middle = two.from.place(self.at) + up * two.lift;
         let out = M3::from_quat(two.from.turn);
@@ -269,7 +269,7 @@ impl Posts {
     }
     fn find(&mut self, two: &Two) {
         let near = two.near();
-        self.pile.touches.clear();
+        self.pile.clear();
         for i in 0..self.pile.points.len() {
             let p = self.pile.points[i];
             let at = two.on.place(p.at);
@@ -445,6 +445,8 @@ pub struct Still {
     turn: Q,
     place: V,
     whole: Spring,
+    /// Stiffness with rows 0, 1, 2, 4 zeroed (no pull, no friction), cached per step.
+    bare: Option<Box<(Mat6, bool)>>,
     held: [f64; 2],
 }
 impl Still {
@@ -465,13 +467,16 @@ impl Still {
             stiff: carried(&turned(&self.stiff, self.turn), self.place),
         };
         self.whole = whole;
+        if let Some(bare) = &mut self.bare {
+            bare.1 = false;
+        }
         self.held = self.holds.map(|x| x * self.pull);
     }
     /// From the axes of `from` to those of the cluster.
     fn out(&self, force: &Six) -> Six {
         six(self.turn * first(force), self.turn * last(force))
     }
-    fn pull(&mut self, twist: &Six, hold: bool, h: f64) -> (Six, Mat6) {
+    fn pull<const SLOPES: bool>(&mut self, twist: &Six, hold: bool, h: f64) -> (Six, Mat6) {
         let back = self.turn.conjugate();
         let v = six(back * speed_at(twist, self.place), back * last(twist));
         let more = crate::part::times(&self.stiff, &v);
@@ -495,12 +500,49 @@ impl Still {
         });
         self.share = share[0];
         if self.pull > 0. && share == [1.; 2] {
-            return (self.whole.at(twist, h), self.whole.stiff);
+            return (
+                self.whole.at(twist, h),
+                if SLOPES {
+                    self.whole.stiff
+                } else {
+                    [[0.; 6]; 6]
+                },
+            );
+        }
+        if self.pull <= 0. {
+            force[1] = 0.;
+        }
+        if !SLOPES {
+            for (k, rows) in [(0, &[0, 2][..]), (1, &[4])] {
+                if share[k] < 1. {
+                    rows.iter().for_each(|&i| force[i] *= share[k]);
+                }
+            }
+            self.twist = -force[4];
+            return (moved(&self.out(&force), self.place), [[0.; 6]; 6]);
+        }
+        if self.pull <= 0. && share == [0.; 2] {
+            for i in [0, 2, 4] {
+                force[i] = 0.;
+            }
+            self.twist = 0.;
+            let slot = self
+                .bare
+                .get_or_insert_with(|| Box::new(([[0.; 6]; 6], false)));
+            if !slot.1 {
+                let mut bare = self.stiff;
+                for i in [0, 1, 2, 4] {
+                    bare[i] = [0.; 6];
+                }
+                slot.0 = carried(&turned(&bare, self.turn), self.place);
+                slot.1 = true;
+            }
+            let stiff = slot.0;
+            return (moved(&self.out(&force), self.place), stiff);
         }
         let mut stiff = self.stiff;
         if self.pull <= 0. {
             stiff[1] = [0.; 6];
-            force[1] = 0.;
         }
         // Where the seat slides, the force only turns with the way it slides, and
         // a limit that follows the pull makes it follow the pull too.
@@ -600,11 +642,22 @@ impl Hold {
             }
         }
     }
-    fn pull(&mut self, twist: &Six, h: f64) -> (Six, Mat6) {
+    fn pull<const SLOPES: bool>(&mut self, twist: &Six, h: f64) -> (Six, Mat6) {
         let v = six(speed_at(twist, self.place), last(twist));
         let ahead = h + self.damps;
         let end: Six = std::array::from_fn(|i| self.away[i] + ahead * v[i]);
         let mut pull = crate::part::times(&self.now, &end).map(|x| -x);
+        if !SLOPES {
+            for (from, most) in [(0, self.most[0]), (3, self.most[1])] {
+                let size = (0..3).map(|i| pull[from + i].powi(2)).sum::<f64>().sqrt();
+                if size > most {
+                    let scale = most / size;
+                    (0..3).for_each(|i| pull[from + i] *= scale);
+                }
+            }
+            self.gives = pull;
+            return (moved(&pull, self.place), [[0.; 6]; 6]);
+        }
         // Per way in this step, and it answers to more than that.
         let mut slope = self.now.map(|row| row.map(|x| x * ahead / h));
         // No more than the hand can do. Past that the force only turns with
@@ -666,16 +719,16 @@ impl Turn {
             Some((at, way)) => moved(&six(on.turn * way, V::ZERO), on.place(at)),
         };
     }
-    fn pull(&mut self, twist: &Six) -> (Six, Mat6) {
+    fn pull<const SLOPES: bool>(&mut self, twist: &Six) -> (Six, Mat6) {
         let now: f64 = (0..6).map(|i| self.row[i] * twist[i]).sum();
         let pull = self.most / Self::SOFT * (self.speed - now);
         self.gives = pull.clamp(-self.most, self.most);
-        let hard = if pull.abs() < self.most {
-            self.most / Self::SOFT
+        let slope = if SLOPES && pull.abs() < self.most {
+            let hard = self.most / Self::SOFT;
+            self.row.map(|a| self.row.map(|b| a * b * hard))
         } else {
-            0.
+            [[0.; 6]; 6]
         };
-        let slope = self.row.map(|a| self.row.map(|b| a * b * hard));
         (self.row.map(|x| x * self.gives), slope)
     }
 }
@@ -695,6 +748,27 @@ impl Law {
             Law::Posts(l) => l.find(two),
         }
     }
+    /// Active contacts that entered the inner loop of the last `pull`.
+    pub(crate) fn active(&self) -> usize {
+        match self {
+            Law::Thread(l) => l.pile.active(),
+            Law::Face(l) => l.pile.active(),
+            Law::Hex(l) => l.pile.active(),
+            Law::Posts(l) => l.pile.active(),
+            Law::Bed(l) => l.pieces.len(),
+            _ => 0,
+        }
+    }
+    /// No point can touch in this step, so force and slope are both zero.
+    pub(crate) fn is_empty(&self) -> bool {
+        match self {
+            Law::Thread(l) => l.pile.touches.is_empty(),
+            Law::Face(l) => l.pile.touches.is_empty(),
+            Law::Hex(l) => l.pile.touches.is_empty(),
+            Law::Posts(l) => l.pile.touches.is_empty(),
+            _ => false,
+        }
+    }
     /// Force on `on` about the fixed point when it moves against `from` with
     /// `twist`, and how much less it gets, N per metre and turn.
     pub(crate) fn pull<const SLOPES: bool>(
@@ -707,17 +781,27 @@ impl Law {
         match self {
             Law::Thread(l) => l.pile.pull::<SLOPES, _>(Steel, twist, hold, h),
             Law::Face(l) => l.pile.pull::<SLOPES, _>(Steel, twist, hold, h),
-            Law::Shank(l) => (l.spring.at(twist, h), l.spring.stiff),
-            Law::Hold(l) => l.pull(twist, h),
+            Law::Shank(l) => (
+                l.spring.at(twist, h),
+                if SLOPES { l.spring.stiff } else { [[0.; 6]; 6] },
+            ),
+            Law::Hold(l) => l.pull::<SLOPES>(twist, h),
             Law::Turn(l) => {
-                let (force, slope) = l.pull(twist);
+                let (force, slope) = l.pull::<SLOPES>(twist);
                 // Per speed, not per way.
-                (force, slope.map(|row| row.map(|x| x / h)))
+                (
+                    force,
+                    if SLOPES {
+                        slope.map(|row| row.map(|x| x / h))
+                    } else {
+                        slope
+                    },
+                )
             }
-            Law::Still(l) => l.pull(twist, hold, h),
+            Law::Still(l) => l.pull::<SLOPES>(twist, hold, h),
             Law::Bed(l) => l.pull::<SLOPES>(twist, bends, h),
             Law::Hex(l) => l.pull::<SLOPES>(twist, hold, h),
-            Law::Dogs(l) => l.pull(twist, h),
+            Law::Dogs(l) => l.pull::<SLOPES>(twist, h),
             Law::Posts(l) => l.pile.pull::<SLOPES, _>(Steel, twist, hold, h),
         }
     }

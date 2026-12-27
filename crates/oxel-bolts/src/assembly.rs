@@ -785,21 +785,58 @@ impl Assembly {
 
     /// Goes on by any span, in as many steps as it needs.
     pub fn step(&mut self, span: f64) {
-        let n = steps_in(span);
-        (0..n).for_each(|_| self.advance(span / n as f64));
+        self.step_budget(span, usize::MAX);
     }
-    fn advance(&mut self, h: f64) {
+    /// Goes on by up to `span`, stopping before starting a new substep once
+    /// `self.all.cost >= stop`. Returns how much time was advanced.
+    pub(crate) fn step_budget(&mut self, span: f64, stop: usize) -> f64 {
+        let n = steps_in(span);
+        let h = span / n as f64;
+        let mut done = 0.;
+        for _ in 0..n {
+            let got = self.advance(h, stop);
+            done += got;
+            if got + 1e-12 < h || self.all.cost >= stop {
+                break;
+            }
+        }
+        if done + 1e-12 >= span { span } else { done }
+    }
+    fn advance(&mut self, h: f64, stop: usize) -> f64 {
         if self.is_asleep() {
-            return;
+            return h;
+        }
+        if !self.all.pending.is_empty() {
+            let done = self.all.drain(stop);
+            if self.all.pending.is_empty() {
+                self.trigger();
+                self.settle_after(done);
+            }
+            return done;
         }
         self.follow();
-        let mut left = h;
-        while left > 0. {
+        let (mut left, mut done) = (h, 0.);
+        while left > 1e-12 {
             let now = self.stride().min(left);
-            self.all.step(now);
-            left -= now;
-            self.trigger();
+            let got = self.all.step_budget(now, stop);
+            done += got;
+            left -= got;
+            if self.all.pending.is_empty() {
+                self.trigger();
+            }
+            if !self.all.pending.is_empty() || self.all.cost >= stop {
+                break;
+            }
         }
+        if left <= 1e-12 && self.all.pending.is_empty() {
+            done = h;
+        }
+        if done > 0. {
+            self.settle_after(done);
+        }
+        done
+    }
+    fn settle_after(&mut self, done: f64) {
         self.let_go();
         let base = self.all.parts[self.base].twist();
         let moves = |p: &Part| {
@@ -832,7 +869,7 @@ impl Assembly {
                 nut.turned += (now - nut.last + PI).rem_euclid(TAU) - PI;
                 nut.last = now;
                 let still = !moves(&self.all.parts[nut.bolt.nut]);
-                nut.calm = if still { nut.calm + h } else { 0. };
+                nut.calm = if still { nut.calm + done } else { 0. };
                 calm &= still;
                 if nut.calm >= NUT_RESTS && !self.is_held(i) {
                     self.settle(i);
@@ -847,6 +884,6 @@ impl Assembly {
             }
         }
         calm &= !(0..self.nuts.len()).any(|i| self.is_awake(i));
-        self.calm = if calm { self.calm + h } else { 0. };
+        self.calm = if calm { self.calm + done } else { 0. };
     }
 }
