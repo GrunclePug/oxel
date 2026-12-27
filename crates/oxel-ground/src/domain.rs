@@ -887,6 +887,51 @@ impl Domain {
     pub fn set_marks(&mut self, marks: crate::Marks) {
         self.bed.marks = marks;
     }
+    /// How spinning and rolling wheels throw stones, clods and dust.
+    pub fn roost_params(&self) -> &crate::RoostParams {
+        &self.bed.debris.roost
+    }
+    /// Apply wheel-throw parameters from now on.
+    pub fn set_roost_params(&mut self, params: crate::RoostParams) {
+        self.bed.debris.roost = params;
+    }
+    /// How underwater silt clouds and bubble plumes mix into the pool.
+    pub fn murk_params(&self) -> &crate::MurkParams {
+        &self.bed.murk.params
+    }
+    /// Apply underwater murk parameters from now on.
+    pub fn set_murk_params(&mut self, params: crate::MurkParams) {
+        self.bed.murk.params = params;
+    }
+    /// Stability thresholds for cohesive banks, ridges and isolated peaks.
+    pub fn bank_params(&self) -> crate::BankParams {
+        *self.tick.graph.look(&self.tick.dynamics).0.bank_params()
+    }
+    /// Apply cohesive bank stability parameters from now on.
+    pub fn set_bank_params(&mut self, params: crate::BankParams) {
+        self.tick
+            .graph
+            .edit(&self.tick.dynamics)
+            .0
+            .set_bank_params(params);
+    }
+    /// Rest-arrest thresholds for sliding soil films and rubble creeps.
+    pub fn soil_flow_params(&self) -> crate::SoilFlowParams {
+        *self
+            .tick
+            .graph
+            .look(&self.tick.dynamics)
+            .0
+            .soil_flow_params()
+    }
+    /// Apply sliding soil rest-arrest parameters from now on.
+    pub fn set_soil_flow_params(&mut self, params: crate::SoilFlowParams) {
+        self.tick
+            .graph
+            .edit(&self.tick.dynamics)
+            .0
+            .set_soil_flow_params(params);
+    }
     /// Waves that run on over the water when whoever made them has gone. Its
     /// [`wave`](Self::wave) lifts the water of a place over what the cells tell.
     pub fn swell(&self) -> &oxel_sea::swell::Swell {

@@ -126,6 +126,7 @@ impl Profile {
     /// by far more than it has to, or has nothing that sticks, and then this is quick.
     pub fn sticks(&self) -> bool {
         let p = DepthParams::default();
+        let sticks_pa = bank::BankLaws::default().sticks_pa;
         let (h, parts, rubs) = (self.layer.depth(), self.layer.fractions(), pores::LOOSEST);
         let (mut top, mut most) = (0., 0_f64);
         for end in self.edges(h) {
@@ -135,7 +136,7 @@ impl Profile {
                 let least = (0..4)
                     .map(|i| parts[i] * pulls[i] * rubs[i])
                     .fold(parts[3] * p.clay_pa, f64::max);
-                if least > 1.01 * bank::STICKS {
+                if least > 1.01 * sticks_pa {
                     return true;
                 }
                 // No soil rubs with more than its own weight.
@@ -143,7 +144,7 @@ impl Profile {
             }
             top = end;
         }
-        most > bank::STICKS && self.strata().sticks()
+        most > sticks_pa && self.strata().sticks()
     }
     /// The same with the part worked out that all depths share, for many of them.
     pub fn strata(&self) -> Strata {

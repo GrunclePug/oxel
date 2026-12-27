@@ -6,7 +6,7 @@
 //! share a path, or as haze too fine to fall. The ground or the water gets
 //! a piece's mass at the moment it lands.
 use crate::hull::{Crowd, Shell};
-use crate::solid::{Met, Reactions, Sweep};
+use crate::solid::{Met, PanelContact, Reactions, Sweep};
 use crate::{
     Location, Particle,
     atlas::{Atlas, Key, local, tile},
@@ -34,6 +34,7 @@ mod water;
 pub(crate) use blown::{GRAIN_M, LOOSE, Launch, fines};
 pub use film::{WETS_M, Wet};
 use haze::Haze;
+pub use roost::RoostParams;
 pub(crate) use roost::{DUST, dust_kg_per_m};
 use snow::Flakes;
 use water::{DropItem, Fall};
@@ -1437,8 +1438,7 @@ impl Way<'_> {
         }
     }
     fn strike(&mut self, grain: &mut Grain, previous: [f64; 3]) -> bool {
-        let (free, came) = (grain.position, grain.velocity);
-        let hits = self.reactions.hits();
+        let free = grain.position;
         let (mass, radius) = (grain.mass(), grain.solid_radius());
         // Of a crowd the crumbs that bounce meet those that still come. So it comes to
         // lie, and its `Ride` counts on.
@@ -1447,29 +1447,35 @@ impl Way<'_> {
         } else {
             grain.panel_restitution()
         };
-        let hit = self.sweep.constrain(
+        let budget = self.budget;
+        let mut position = grain.position;
+        let mut velocity = grain.velocity;
+        let hit = self.sweep.constrain_with_panel(
             self.shell,
             self.origin,
             previous,
-            &mut grain.position,
-            &mut grain.velocity,
+            &mut position,
+            &mut velocity,
             mass,
             radius,
             bounce,
             self.dt,
             self.reactions,
             |_, _| false,
+            |contact, vel| {
+                // A clod that hits sheet metal harder than it is strong bursts into
+                // crumbs and scrapes along the panel. Hard stones stay whole.
+                grain.velocity = *vel;
+                let rubs = burst_on(grain, contact, budget);
+                *vel = grain.velocity;
+                rubs
+            },
         );
         if hit {
+            grain.position = position;
+            grain.velocity = velocity;
             grain.travel = add(grain.travel, sub(grain.position, free));
             self.struck = true;
-            // A clod that hits sheet metal harder than it is strong bursts into
-            // crumbs and scrapes along the panel. Hard stones stay whole.
-            let at = add(grain.position, self.origin.relative_to(self.shell.origin));
-            let arm = sub(at, self.shell.centre());
-            let panel = (self.reactions.hits() > hits).then(|| self.shell.carries(arm));
-            let rubs = burst_on(grain, sub(grain.velocity, came), panel, self.budget);
-            self.reactions.rub(arm, rubs);
         }
         hit
     }
@@ -1623,16 +1629,11 @@ fn settle(grain: &mut Grain, at: Location, map: &mut Atlas) {
     map.replan = true;
 }
 
-/// A clod that something solid gave this much velocity change. Hit harder than
-/// it is strong, it bursts into crumbs which spread and scrape along a panel.
-/// Returns the tangential friction impulse imparted to the panel.
-fn burst_on(
-    grain: &mut Grain,
-    given: [f64; 3],
-    panel: Option<[f64; 3]>,
-    budget: &SoilBudget,
-) -> [f64; 3] {
-    let blow = norm(given);
+/// A clod that strikes a rigid panel with normal velocity change `contact.blow`.
+/// Hit harder than it is strong, it bursts into crumbs which spread and scrape
+/// along the panel. Returns the tangential friction impulse imparted to the panel.
+fn burst_on(grain: &mut Grain, contact: PanelContact, budget: &SoilBudget) -> [f64; 3] {
+    let blow = contact.blow;
     let volume = grain.volume();
     let density = if volume > 0. {
         grain.mass() / volume
@@ -1644,14 +1645,12 @@ fn burst_on(
     if !whole || blow <= 0. || 0.5 * density * blow * blow <= holds {
         return [0.; 3];
     }
-    let slows = panel.map_or([0.; 3], |panel| {
-        let (out, past) = (scale(given, 1. / blow), sub(grain.velocity, panel));
-        let along = sub(past, scale(out, dot(past, out)));
-        scale(
-            along,
-            (budget.burst_friction * blow / norm(along).max(f64::MIN_POSITIVE)).min(1.),
-        )
-    });
+    let past = sub(grain.velocity, contact.velocity);
+    let along = sub(past, scale(contact.normal, dot(past, contact.normal)));
+    let slows = scale(
+        along,
+        (budget.burst_friction * blow / norm(along).max(f64::MIN_POSITIVE)).min(1.),
+    );
     grain.velocity = sub(grain.velocity, slows);
     let rubs = scale(slows, grain.mass());
     grain.crumble(budget.burst_crumb_m, density);
@@ -1720,7 +1719,15 @@ mod burst_tests {
             let mut g = Grain::new([0.; 3], [0., speed, 0.], volumes);
             g.moisture = 0.12;
             let mass = g.mass();
-            let rubs = burst_on(&mut g, [0., 0., -speed], Some([0.; 3]), &budget);
+            let rubs = burst_on(
+                &mut g,
+                PanelContact {
+                    normal: [0., 0., -1.],
+                    velocity: [0.; 3],
+                    blow: speed,
+                },
+                &budget,
+            );
             assert!((g.mass() - mass).abs() < 1e-12);
             assert!((mass * (speed - g.velocity[1]) - rubs[1]).abs() < 1e-9);
             (g.solid_count(), g.velocity[1] / speed)

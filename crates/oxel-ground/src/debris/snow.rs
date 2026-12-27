@@ -119,7 +119,7 @@ impl Debris {
                 ride: wake.ride(),
                 ..Puff::new(origin, r.point, r.velocity, 0)
             }
-            .blown(kg / length.max(0.02), roost::LUG_M * width);
+            .blown(kg / length.max(0.02), self.roost.lug_m * width);
             self.powder(puff, kg, r.snow_temperature);
         }
         r
@@ -464,7 +464,7 @@ pub(super) fn fly(
         }
         let p = f.origin.translated(f.cargo.point);
         let pace = scale(sub(f.cargo.point, previous), 1. / dt.max(flight));
-        let off = f.count != 1. && f.tag.rides.on(struck, flight);
+        let off = f.tag.rides.on(struck, flight);
         let hit = off
             || f.cargo.velocity[1] <= 0.
                 && landing(map, p, f.cargo.point[1] - f.radius, false).is_some();

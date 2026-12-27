@@ -9,8 +9,8 @@ oxel_systems::params! {
         pub rolls: f64 = 0.18, "snow drift Bagnold factor" [0.05..=0.5, "", 0.01];
         /// Reference cold air density for snow lofting, kg/m³.
         pub air_kg_m3: f64 = 1.3, "snow loft air density" [0.8..=1.6, "kg/m³", 0.05];
-        /// Hardness-to-friction-speed divisor for bonded snow (Liston et al. 2007), Pa s/m.
-        pub holds_on: f64 = 267e3, "snow hardness drag scale" [50e3..=1e6, "Pa", 5e3];
+        /// Hardness-to-friction-speed divisor for bonded snow (Liston et al. 2007), Pa·s/m.
+        pub holds_on: f64 = 267e3, "snow hardness drag scale" [50e3..=1e6, "Pa·s/m", 5e3];
         /// Temperature above which snow clings into balls (Steinkogler et al. 2015), °C.
         pub clings_c: f64 = -1., "snow clinging temp" [-5.0..=0.0, "°C", 0.1];
         /// Temperature transition width for snow clinging, °C.

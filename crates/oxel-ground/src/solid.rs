@@ -47,6 +47,7 @@ impl Reactions {
         }
     }
     /// How often something hit the body of the pickup.
+    #[cfg(test)]
     pub fn hits(&self) -> u64 {
         self.body.hits
     }
@@ -341,6 +342,17 @@ pub(crate) struct Sweep {
     centre: Vec3,
     pub others: Around,
 }
+/// Exact geometry and normal velocity change of a panel contact on the pickup body.
+#[derive(Clone, Copy)]
+pub(crate) struct PanelContact {
+    /// Outward panel normal at contact.
+    pub normal: Vec3,
+    /// Panel surface velocity at the contact point, m/s.
+    pub velocity: Vec3,
+    /// Magnitude of normal velocity change imparted to the projectile, m/s.
+    pub blow: f64,
+}
+
 impl Sweep {
     #[cfg(test)]
     pub(crate) fn tyre_gap(&self, p: Vec3) -> f64 {
@@ -509,26 +521,69 @@ impl Sweep {
         restitution: f64,
         dt: f64,
         out: &mut Reactions,
-        mut on_hit: impl FnMut(bool, Vec3) -> bool,
+        on_hit: impl FnMut(bool, Vec3) -> bool,
     ) -> bool {
-        let truck =
-            |position: &mut Vec3, velocity: &mut Vec3, out: &mut Reactions, on_hit: &mut _| {
-                self.at_truck(
-                    shell,
-                    origin,
-                    previous,
-                    position,
-                    velocity,
-                    mass,
-                    r,
-                    restitution,
-                    dt,
-                    out,
-                    on_hit,
-                )
-            };
+        self.constrain_with_panel(
+            shell,
+            origin,
+            previous,
+            position,
+            velocity,
+            mass,
+            r,
+            restitution,
+            dt,
+            out,
+            on_hit,
+            |_, _| [0.; 3],
+        )
+    }
+
+    /// As [`Self::constrain`], additionally invoking `on_panel` immediately after each
+    /// pickup-panel contact (never for tyre-only contacts) with the exact impact point,
+    /// normal, panel velocity and normal impulse magnitude, applying the returned
+    /// tangential friction impulse to the body at the impact point.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each one is a different part of the world, and they are lent apart"
+    )]
+    pub(crate) fn constrain_with_panel(
+        &self,
+        shell: &Shell,
+        origin: Location,
+        previous: Vec3,
+        position: &mut Vec3,
+        velocity: &mut Vec3,
+        mass: f64,
+        r: f64,
+        restitution: f64,
+        dt: f64,
+        out: &mut Reactions,
+        mut on_hit: impl FnMut(bool, Vec3) -> bool,
+        mut on_panel: impl FnMut(PanelContact, &mut Vec3) -> Vec3,
+    ) -> bool {
+        let truck = |position: &mut Vec3,
+                     velocity: &mut Vec3,
+                     out: &mut Reactions,
+                     on_hit: &mut _,
+                     on_panel: &mut _| {
+            self.at_truck_with_panel(
+                shell,
+                origin,
+                previous,
+                position,
+                velocity,
+                mass,
+                r,
+                restitution,
+                dt,
+                out,
+                on_hit,
+                on_panel,
+            )
+        };
         if self.others.is_empty() {
-            return truck(position, velocity, out, &mut on_hit);
+            return truck(position, velocity, out, &mut on_hit, &mut on_panel);
         }
         let offset = origin.relative_to(shell.origin);
         let (from, to) = (add(previous, offset), add(*position, offset));
@@ -543,14 +598,14 @@ impl Sweep {
             late: 0.,
         };
         let Some((share, _)) = self.others.first(&flying, &[]) else {
-            return truck(position, velocity, out, &mut on_hit);
+            return truck(position, velocity, out, &mut on_hit, &mut on_panel);
         };
         // Whoever is in front of the other gets it.
         let truck_first = self.near(shell, from, to, r, dt)
             && self
                 .first(shell, from, to, r, dt)
                 .is_some_and(|c| c.hit.fraction < share);
-        let mut hit = truck_first && truck(position, velocity, out, &mut on_hit);
+        let mut hit = truck_first && truck(position, velocity, out, &mut on_hit, &mut on_panel);
         (flying.to, flying.velocity) = (add(*position, offset), *velocity);
         if self.others.stop(&mut flying, out, |n| {
             on_hit(false, n);
@@ -559,7 +614,7 @@ impl Sweep {
             hit = true;
         }
         if !truck_first {
-            hit |= truck(position, velocity, out, &mut on_hit);
+            hit |= truck(position, velocity, out, &mut on_hit, &mut on_panel);
         }
         hit
     }
@@ -589,7 +644,42 @@ impl Sweep {
         restitution: f64,
         dt: f64,
         out: &mut Reactions,
+        on_hit: impl FnMut(bool, Vec3) -> bool,
+    ) -> bool {
+        self.at_truck_with_panel(
+            shell,
+            origin,
+            previous,
+            position,
+            velocity,
+            mass,
+            r,
+            restitution,
+            dt,
+            out,
+            on_hit,
+            |_, _| [0.; 3],
+        )
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each one is a different part of the world, and they are lent apart"
+    )]
+    fn at_truck_with_panel(
+        &self,
+        shell: &Shell,
+        origin: Location,
+        previous: Vec3,
+        position: &mut Vec3,
+        velocity: &mut Vec3,
+        mass: f64,
+        r: f64,
+        restitution: f64,
+        dt: f64,
+        out: &mut Reactions,
         mut on_hit: impl FnMut(bool, Vec3) -> bool,
+        mut on_panel: impl FnMut(PanelContact, &mut Vec3) -> Vec3,
     ) -> bool {
         let offset = origin.relative_to(shell.origin);
         let mut end = add(*position, offset);
@@ -599,6 +689,28 @@ impl Sweep {
         if !self.near(shell, start, end, r, dt) {
             return false;
         }
+        let mut react_panel = |wheel: Option<usize>,
+                               h: SprayHit,
+                               velocity: &mut Vec3,
+                               e: f64,
+                               out: &mut Reactions|
+         -> f64 {
+            let before = *velocity;
+            let rebound = self.react(wheel, h, velocity, mass, e, out);
+            if wheel.is_none() {
+                let blow = dot(sub(*velocity, before), h.normal);
+                if blow > 0. {
+                    let contact = PanelContact {
+                        normal: h.normal,
+                        velocity: h.velocity,
+                        blow,
+                    };
+                    let rubs = on_panel(contact, velocity);
+                    out.rub(sub(h.point, self.centre), rubs);
+                }
+            }
+            rebound
+        };
         let mut duration = dt;
         let mut changed = false;
         for _ in 0..4 {
@@ -608,7 +720,9 @@ impl Sweep {
             changed = true;
             let stays = on_hit(c.wheel.is_none(), c.normal_end);
             let remaining = (1. - c.hit.fraction) * duration;
-            let rebound = self.react(c.wheel, c.hit, velocity, mass, restitution, out);
+            let before_panel = *velocity;
+            let rebound = react_panel(c.wheel, c.hit, velocity, restitution, out);
+            let panel_dv = sub(*velocity, before_panel);
             if stays {
                 // In a corner it may touch a second panel as well.
                 let rests = add(c.point_end, scale(c.normal_end, r));
@@ -619,6 +733,9 @@ impl Sweep {
                 );
                 return true;
             }
+            // Carry panel friction deceleration into the remaining chord of this step.
+            let tangent_dv = sub(panel_dv, scale(c.hit.normal, dot(panel_dv, c.hit.normal)));
+            end = add(end, scale(tangent_dv, remaining));
             let gap = dot(sub(end, c.point_end), c.normal_end) - r;
             let correction = rebound * remaining - gap.min(0.);
             if correction > 0. {
@@ -634,7 +751,7 @@ impl Sweep {
         }
         if let Some((free, wheel, h)) = self.out_of(shell, end, r) {
             let stays = on_hit(wheel.is_none(), h.normal);
-            self.react(wheel, h, velocity, mass, 0., out);
+            react_panel(wheel, h, velocity, 0., out);
             end = free;
             changed = true;
             if stays {
@@ -644,7 +761,7 @@ impl Sweep {
         }
         if let Some((free, from, h)) = shell.bars(add(previous, offset), end, dt) {
             let stays = on_hit(true, h.normal);
-            self.react(None, h, velocity, mass, 0., out);
+            react_panel(None, h, velocity, 0., out);
             end = free;
             changed = true;
             if stays {
@@ -665,11 +782,11 @@ impl Sweep {
                 if far < norm(back) {
                     end = add(end, scale(dir, far));
                     on_hit(false, h.normal);
-                    self.react(Some(i), h, velocity, mass, 0., out);
+                    react_panel(Some(i), h, velocity, 0., out);
                 } else if let Some((free, wheel, h)) = self.out_of(shell, end, r) {
                     end = free;
                     on_hit(wheel.is_none(), h.normal);
-                    self.react(wheel, h, velocity, mass, 0., out);
+                    react_panel(wheel, h, velocity, 0., out);
                 }
             }
         }

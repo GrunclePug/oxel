@@ -519,8 +519,10 @@ fn blocked([a, b]: [&Patch; 2], [i, j]: [usize; 2], [mut l, mut r]: [Layer; 2]) 
 mod fluid;
 mod seepage;
 mod soil_flow;
+pub use bank::BankParams;
 pub(crate) use bank::Lay;
 pub(crate) use fluid::Pace;
+pub use soil_flow::SoilFlowParams;
 // Specific discharge [m²/s] used by the long-distance wave clock.
 const WAVE_DISCHARGE: f64 = 1e-6;
 // Height [m] of the lowest wave that keeps a pool computed, and that over its
@@ -960,6 +962,18 @@ pub struct Dynamics {
     pub(crate) spared: std::sync::atomic::AtomicUsize,
 }
 impl Dynamics {
+    pub(crate) fn bank_params(&self) -> &bank::BankParams {
+        &self.bank.params
+    }
+    pub(crate) fn set_bank_params(&mut self, params: bank::BankParams) {
+        self.bank.params = params;
+    }
+    pub(crate) fn soil_flow_params(&self) -> &soil_flow::SoilFlowParams {
+        &self.soil.params
+    }
+    pub(crate) fn set_soil_flow_params(&mut self, params: soil_flow::SoilFlowParams) {
+        self.soil.params = params;
+    }
     /// All three passes of a tick, one after the other.
     #[cfg(test)]
     pub fn step(&mut self, map: &mut Atlas, env: Environment, dt: f64, d: &mut Diagnostics) {

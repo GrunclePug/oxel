@@ -81,6 +81,8 @@ oxel_systems::params! {
         pub mix_span: f64 = 0.5, "mix ramp span" [0.1..=1.5, "", 0.05];
         /// Cutoff radius in parcel standard deviations for deterministic Gaussian splatting.
         pub splat_sigmas: f64 = 2.2, "splat cutoff sigmas" [1.0..=3.5, "", 0.1];
+        /// Maximum suspended solid volume fraction in water before excess deposits to the bed.
+        pub max_solid_frac: f64 = 0.6, "max suspended solid fraction" [0.1..=0.75, "", 0.05];
     }
 }
 
@@ -366,18 +368,53 @@ impl Parcel {
         if given.iter().sum::<f64>() <= 0. {
             return;
         }
+        let apply = |map: &mut Atlas, t: usize, i: usize, bit: [f64; 12]| {
+            let tile = &mut map.patches[t];
+            let area = tile.area();
+            let mut deposit = bit;
+            let mut stirred = false;
+            {
+                let cell = &mut tile.data[i];
+                if pool && cell.env.water.depth > params.pool_min_m {
+                    let existing: f64 = cell.env.water.cargo[4..16].iter().sum();
+                    let room_m = (params.max_solid_frac * cell.env.water.depth - existing).max(0.);
+                    let want_m = bit.iter().sum::<f64>() / area;
+                    let keep = if want_m > 0. {
+                        (room_m / want_m).clamp(0., 1.)
+                    } else {
+                        0.
+                    };
+                    if keep > 0. {
+                        cell.env.stir_in(bit.map(|v| v * keep / area));
+                        stirred = true;
+                    }
+                    deposit = bit.map(|v| v * (1. - keep));
+                }
+            }
+            if stirred {
+                tile.stir_cell(map.serial, i);
+            }
+            if deposit.iter().sum::<f64>() > 0. {
+                let cell = &mut tile.data[i];
+                let cap_before = cell.env.pore_capacity();
+                let soil = std::array::from_fn(|j| deposit[3 * j..3 * j + 3].iter().sum());
+                cell.layer.deposit_moist(soil, area, [0.; 2], [0.; 3], 1.);
+                cell.sync();
+                cell.env.absorb_deposit_pores(cap_before);
+                tile.touch_cell(map.serial, i);
+            }
+        };
         let center = self.origin.translated(self.at);
         let sigma = self.sigma.max(0.5 * CELL);
         let cut = params.splat_sigmas * sigma;
-        let rad = ((cut / CELL).ceil() as i128).clamp(0, 8);
+        let rad = ((cut / CELL).ceil() as i128).clamp(0, 24);
         let cut2 = cut * cut;
         let inv2 = 0.5 / (sigma * sigma);
         let mut cells: Vec<(usize, usize, f64)> = Vec::new();
-        let mut wet_cells: Vec<(usize, usize, f64)> = Vec::new();
         for oz in -rad..=rad {
-            let dz = oz as f64 * CELL - center.local[2];
+            let dz = (oz as f64 + 0.5) * CELL - center.local[2];
             for ox in -rad..=rad {
-                let dx = ox as f64 * CELL - center.local[0];
+                let dx = (ox as f64 + 0.5) * CELL - center.local[0];
                 let r2 = dx * dx + dz * dz;
                 if r2 > cut2 && (ox != 0 || oz != 0) {
                     continue;
@@ -388,52 +425,18 @@ impl Parcel {
                 };
                 let w = (-r2 * inv2).exp();
                 cells.push((t, i, w));
-                if pool && map.patches[t].data[i].env.water.depth > params.pool_min_m {
-                    wet_cells.push((t, i, w));
-                }
             }
         }
-        let targets = if pool && !wet_cells.is_empty() {
-            &wet_cells
-        } else {
-            &cells
-        };
-        if targets.is_empty() {
+        if cells.is_empty() {
             let (t, i) = receiver(map, center);
-            let tile = &mut map.patches[t];
-            let area = tile.area();
-            let cell = &mut tile.data[i];
-            if pool && cell.env.water.depth > params.pool_min_m {
-                cell.env.stir_in(given.map(|v| v / area));
-                tile.stir_cell(map.serial, i);
-            } else {
-                let cap_before = cell.env.pore_capacity();
-                let soil = std::array::from_fn(|j| given[3 * j..3 * j + 3].iter().sum());
-                cell.layer.deposit_moist(soil, area, [0.; 2], [0.; 3], 1.);
-                cell.sync();
-                cell.env.absorb_deposit_pores(cap_before);
-                tile.touch_cell(map.serial, i);
-            }
+            apply(map, t, i, given);
             return;
         }
-        let total_w: f64 = targets.iter().map(|(_, _, w)| *w).sum();
-        for &(t, i, w) in targets {
+        let total_w: f64 = cells.iter().map(|(_, _, w)| *w).sum();
+        for &(t, i, w) in &cells {
             let frac = w / total_w;
             let bit = given.map(|v| v * frac);
-            let tile = &mut map.patches[t];
-            let area = tile.area();
-            let cell = &mut tile.data[i];
-            if pool && cell.env.water.depth > params.pool_min_m {
-                cell.env.stir_in(bit.map(|v| v / area));
-                tile.stir_cell(map.serial, i);
-            } else {
-                let cap_before = cell.env.pore_capacity();
-                let soil = std::array::from_fn(|j| bit[3 * j..3 * j + 3].iter().sum());
-                cell.layer.deposit_moist(soil, area, [0.; 2], [0.; 3], 1.);
-                cell.sync();
-                cell.env.absorb_deposit_pores(cap_before);
-                tile.touch_cell(map.serial, i);
-            }
+            apply(map, t, i, bit);
         }
     }
     fn picture(&self, apart_m: f64) -> Particle {
@@ -892,9 +895,8 @@ impl Murk {
             let mut origin = w.origin;
             at[1] += std::mem::take(&mut origin.local[1]);
             let mut cloud = Parcel::new(origin, at, scale(stir, 0.6), sigma, id).load(grains);
-            if deep < COVERS_M {
-                // Fine grains mix through the puddle at once. Sand goes back to the bed.
-                cloud.settle(1., map, fine, &params);
+            if deep <= WETS_M {
+                cloud.settle(1., map, false, &params);
             } else {
                 self.parcels.push(cloud);
             }
@@ -938,7 +940,12 @@ impl Murk {
             if deep <= WETS_M {
                 surfaced += p.air;
                 foams(map, place, p.sigma, p.risen + p.air);
-                p.settle(1., map, true, &params);
+                if p.down > 0. {
+                    p.settle(p.down, map, false, &params);
+                    p.down = 0.;
+                }
+                let coarse = p.solid()[0] > 0.;
+                p.settle(1., map, !coarse, &params);
                 return false;
             }
             // Water turns aside below the surface and above the bed.
@@ -1011,11 +1018,19 @@ impl Murk {
                 .clamp(0., 1.);
             let ready = by_width.max(by_age);
             if ready > 0. {
+                if p.down > 0. {
+                    p.settle(p.down, map, false, &params);
+                    p.down = 0.;
+                }
                 let transfer = -(-ready * dt / params.pool_tau_s).exp_m1();
                 p.settle(transfer, map, true, &params);
             }
             // Its sand lies down, and the rest goes into the pool.
             if p.unseen(&params) {
+                if p.down > 0. {
+                    p.settle(p.down, map, false, &params);
+                    p.down = 0.;
+                }
                 p.settle(1., map, !coarse, &params);
                 return false;
             }
@@ -1885,6 +1900,258 @@ mod tests {
         assert!(
             (peaks[0] / peaks[2] - 1.).abs() < 0.15,
             "rate-dependent handoff peaks: {peaks:?}"
+        );
+    }
+
+    #[test]
+    fn gaussian_splat_is_centred_and_accurate_for_wide_clouds() {
+        let bed = |_: [f64; 2]| Column {
+            soil: [0., 0.2, 0.1, 0.2],
+            moisture: 1.,
+            water_level: Some(1.5),
+            ..Column::default()
+        };
+        let mut w = Domain::new_box(bed, [[-4.5, -4.5], [4.5, 4.5]]);
+        let params = w.bed.murk.params;
+        // 1. A parcel centred on cell [0, 0] (local = [0.5*CELL, y, 0.5*CELL]) must
+        //    splat symmetrically to [-1, 0] vs [1, 0] and [0, -1] vs [0, 1].
+        let vol = 2e-4;
+        let mut grains = [0.; 12];
+        grains[11] = vol;
+        let mut p = Parcel::new(
+            Location::ZERO,
+            [0.5 * CELL, 0.4, 0.5 * CELL],
+            [0.; 3],
+            0.45,
+            1,
+        )
+        .load(grains);
+        p.settle(1., &mut w.bed.map, true, &params);
+        let at = |cell: [i128; 2]| {
+            let (t, i) = w.bed.map.index(cell).expect("cell in box");
+            w.bed.map.patches[t].data[i].env.water.cargo[15]
+        };
+        assert!(
+            (at([-1, 0]) - at([1, 0])).abs() < 1e-12 && (at([0, -1]) - at([0, 1])).abs() < 1e-12,
+            "asymmetric Gaussian splat: x=({}, {}), z=({}, {})",
+            at([-1, 0]),
+            at([1, 0]),
+            at([0, -1]),
+            at([0, 1]),
+        );
+        // 2. A wide cloud at sigma = 1.2 m must match analytical central density V / (2 pi sigma^2).
+        let mut w2 = Domain::new_box(bed, [[-4.5, -4.5], [4.5, 4.5]]);
+        let sigma = 1.2;
+        let expected = vol / (TAU * sigma * sigma);
+        let mut wide = Parcel::new(
+            Location::ZERO,
+            [0.5 * CELL, 0.5, 0.5 * CELL],
+            [0.; 3],
+            sigma,
+            2,
+        )
+        .load(grains);
+        wide.settle(1., &mut w2.bed.map, true, &params);
+        let (t, i) = w2.bed.map.index([0, 0]).expect("center");
+        let got = w2.bed.map.patches[t].data[i].env.water.cargo[15];
+        assert!(
+            (got / expected - 1.).abs() < 0.12,
+            "wide cloud central density {got:.6e} vs analytical {expected:.6e} (ratio {:.2})",
+            got / expected
+        );
+    }
+
+    #[test]
+    fn pool_handoff_never_restores_settled_grains() {
+        let bed = |_: [f64; 2]| Column {
+            soil: [0., 0.2, 0.1, 0.2],
+            moisture: 1.,
+            water_level: Some(0.8),
+            ..Column::default()
+        };
+        let mut w = Domain::new_box(bed, [[-2.5, -2.5], [2.5, 2.5]]);
+        let vol = 4e-4;
+        let mut grains = [0.; 12];
+        grains[11] = vol;
+        let mut p = Parcel::new(
+            Location::ZERO,
+            [0.5 * CELL, 0.4, 0.5 * CELL],
+            [0.; 3],
+            0.55,
+            9,
+        )
+        .load(grains);
+        // Half of the cloud has already sunk to the bed (unbooked) before pool transfer begins.
+        p.down = 0.5;
+        w.bed.murk.parcels.push(p);
+        let before = w.inventory().minerals_m3[3];
+        for _ in 0..180 {
+            w.bed.murk.drift(&mut w.bed.map, 1. / 60.);
+        }
+        let in_pool: f64 = w
+            .bed
+            .map
+            .patches
+            .iter()
+            .map(|t| {
+                t.data
+                    .iter()
+                    .map(|c| c.env.water.cargo[13..16].iter().sum::<f64>())
+                    .sum::<f64>()
+                    * t.area()
+            })
+            .sum();
+        assert!(
+            (w.inventory().minerals_m3[3] - before).abs() < 1e-12,
+            "mineral not conserved"
+        );
+        // At most the suspended half (~50%) may enter the pool; settled grains stay on the bed.
+        assert!(
+            in_pool <= 0.52 * vol && in_pool > 0.35 * vol,
+            "pool received {:.1}% of parcel instead of ~50%",
+            100. * in_pool / vol
+        );
+    }
+
+    #[test]
+    fn shoreline_splat_respects_packing_limit_and_does_not_dump_into_one_cell() {
+        let bed = |[x, z]: [f64; 2]| Column {
+            soil: [0., 0.2, 0.1, 0.2],
+            moisture: 1.,
+            water_level: (x.abs() < 0.07 && z.abs() < 0.07).then_some(0.002),
+            ..Column::default()
+        };
+        let mut w = Domain::new_box(bed, [[-1.5, -1.5], [1.5, 1.5]]);
+        let vol = 2e-3;
+        let mut grains = [0.; 12];
+        grains[11] = vol;
+        let mut p = Parcel::new(
+            Location::ZERO,
+            [0.5 * CELL, 0.01, 0.5 * CELL],
+            [0.; 3],
+            0.35,
+            3,
+        )
+        .load(grains);
+        let before = w.inventory().minerals_m3[3] + vol;
+        let params = w.bed.murk.params;
+        p.settle(1., &mut w.bed.map, true, &params);
+        let after = w.inventory().minerals_m3[3];
+        assert!(
+            (after - before).abs() < 1e-12,
+            "shoreline splat lost mineral: {before} -> {after}"
+        );
+        for patch in &w.bed.map.patches {
+            for c in &patch.data {
+                let solids: f64 = c.env.water.cargo[4..16].iter().sum();
+                if c.env.water.depth > 0. {
+                    assert!(
+                        solids <= 0.6 * c.env.water.depth + 1e-12,
+                        "cell exceeded close-packing limit: {solids} in {} m water",
+                        c.env.water.depth
+                    );
+                } else {
+                    assert_eq!(solids, 0.);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn shallow_puddle_suspension_is_continuous_across_covers_boundary() {
+        let suspended_at = |depth: f64| {
+            let bed = move |_: [f64; 2]| Column {
+                soil: [0., 0.2, 0.1, 0.2],
+                moisture: 1.,
+                water_level: Some(depth),
+                ..Column::default()
+            };
+            let mut w = Domain::new_box(bed, [[-2.0, -2.0], [2.0, 2.0]]);
+            let origin = w.bed.origin;
+            let dt = 1. / 60.;
+            for _ in 0..30 {
+                w.bed.murk.turned(0, origin, &turning(0.4, 8., dt), 0.);
+                w.bed.murk.cut(0, [0., 0., 0., 5e-4]);
+                w.step_empty(dt, Location::ZERO);
+            }
+            let in_pool: f64 = w
+                .bed
+                .map
+                .patches
+                .iter()
+                .map(|t| {
+                    t.data
+                        .iter()
+                        .map(|c| c.env.water.cargo[4..16].iter().sum::<f64>())
+                        .sum::<f64>()
+                        * t.area()
+                })
+                .sum();
+            let in_parcels: f64 = w.bed.murk.minerals().iter().sum();
+            (in_pool, in_parcels)
+        };
+        let (pool_below, parcels_below) = suspended_at(0.14);
+        let (pool_above, parcels_above) = suspended_at(0.16);
+        assert!(
+            pool_below > 0. && pool_above > 0. && parcels_below > 0. && parcels_above > 0.,
+            "expected smooth parcel+pool suspension on both sides of 15 cm: 14 cm=({pool_below:.3e}, {parcels_below:.3e}), 16 cm=({pool_above:.3e}, {parcels_above:.3e})"
+        );
+        let ratio = (pool_above + parcels_above) / (pool_below + parcels_below);
+        assert!(
+            (0.75..=1.35).contains(&ratio),
+            "discontinuity across 15 cm: ratio {ratio:.3}"
+        );
+    }
+
+    #[test]
+    fn murk_params_order_changes_handoff_rate() {
+        use oxel_systems::params::{Board, Order, Tuned, Value};
+        let pool_after = |tau: f64| {
+            let bed = |_: [f64; 2]| Column {
+                soil: [0., 0.2, 0.1, 0.2],
+                moisture: 1.,
+                water_level: Some(0.8),
+                ..Column::default()
+            };
+            let mut w = Domain::new_box(bed, [[-2.5, -2.5], [2.5, 2.5]]);
+            let mut tuned = Tuned::new(*w.murk_params());
+            let mut board = Board::default();
+            board.read(&mut tuned);
+            let order = Order::Set("pool handoff time".into(), Value::Number(tau));
+            assert_eq!(order.obey(&mut tuned), []);
+            w.set_murk_params(*tuned);
+            let mut grains = [0.; 12];
+            grains[11] = 2e-4;
+            let p = Parcel::new(
+                Location::ZERO,
+                [0.5 * CELL, 0.4, 0.5 * CELL],
+                [0.; 3],
+                0.55,
+                11,
+            )
+            .load(grains);
+            w.bed.murk.parcels.push(p);
+            for _ in 0..15 {
+                w.bed.murk.drift(&mut w.bed.map, 1. / 60.);
+            }
+            w.bed
+                .map
+                .patches
+                .iter()
+                .map(|t| {
+                    t.data
+                        .iter()
+                        .map(|c| c.env.water.cargo[13..16].iter().sum::<f64>())
+                        .sum::<f64>()
+                        * t.area()
+                })
+                .sum::<f64>()
+        };
+        let fast = pool_after(0.1);
+        let slow = pool_after(1.5);
+        assert!(
+            fast > 3. * slow && slow > 0.,
+            "Order::Set on MurkParams::pool_tau_s must change simulation handoff: fast={fast:.3e}, slow={slow:.3e}"
         );
     }
 }

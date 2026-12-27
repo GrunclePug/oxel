@@ -61,7 +61,7 @@ pub(super) struct Mover {
     pub grip: Grip,
 }
 impl Mover {
-    pub fn of(c: &GroundCell, rubble: f64) -> Self {
+    pub fn of(c: &GroundCell, rubble: f64, runs_away: f64) -> Self {
         let layer = c.layer;
         // Dry grains, the most common case by far where much is moving.
         let dry = layer.soil[2] == 0.
@@ -90,7 +90,7 @@ impl Mover {
         let top = layer.top(rubble);
         // Nothing here falls as fast as this. A thin top that seems to has not got that
         // momentum by itself: a tyre gave it to the whole column, which it drags along.
-        if rubble > 0. && top.velocity[0].hypot(top.velocity[1]) < BankParams::default().runs_away {
+        if rubble > 0. && top.velocity[0].hypot(top.velocity[1]) < runs_away {
             return Self {
                 kind: Kind::Rubble,
                 layer: top,
@@ -234,6 +234,7 @@ const NOWHERE: u32 = u32::MAX;
 /// asked in the next one. Within a round nothing changes, so the threads share it.
 #[derive(Default)]
 pub(super) struct Bank {
+    pub(crate) params: BankParams,
     /// Columns that came to lie in another place and want to know, by their tile.
     pub asked: Vec<(Key, usize)>,
     /// Tiles whose ground got wetter.
@@ -273,6 +274,7 @@ impl Bank {
             return false;
         }
         let Self {
+            params,
             asked,
             soaked,
             round,
@@ -286,6 +288,7 @@ impl Bank {
             turn,
             ..
         } = self;
+        let fails = params.fails;
         *turn += 1;
         let turn = *turn;
         seen.clear();
@@ -317,7 +320,9 @@ impl Bank {
         tiles.extend(wet.iter().copied().filter(|&k| map.patches[k].level == 0));
         survey(map, tiles, rows, turn);
         lean_all(map, &wet, leans, turn);
-        share(looks, turn, &wet, 1, |look, &k| look.soaks(map, seen, k));
+        share(looks, turn, &wet, 1, |look, &k| {
+            look.soaks(map, seen, k, fails)
+        });
         round.clear();
         let mut ask = |map: &Atlas,
                        round: &mut Vec<(usize, usize, bool)>,
@@ -363,7 +368,7 @@ impl Bank {
             survey(map, tiles, rows, turn);
             let land = &*map;
             share(looks, turn, round, SHARE, |look, &(k, i, own)| {
-                look.column(land, (k, i), own)
+                look.column(land, (k, i), own, fails)
             });
             round.clear();
             for look in &mut *looks {
@@ -415,8 +420,9 @@ impl Bank {
             count += 1;
         }
         let land = &*map;
+        let params = self.params;
         crate::workers::each(&mut self.lumps[..count], 4, |_, (k, found)| {
-            lumps(land, *k, woken[*k], found)
+            lumps(land, *k, woken[*k], params, found)
         });
         for (k, found) in &self.lumps[..count] {
             map.replan |= !found.is_empty();
@@ -429,7 +435,7 @@ impl Bank {
     }
 }
 /// The cells of a sheet among some whose soil sticks and stands free, and how high.
-fn lumps(map: &Atlas, k: usize, among: CellMask, found: &mut Vec<Lump>) {
+fn lumps(map: &Atlas, k: usize, among: CellMask, params: BankParams, found: &mut Vec<Lump>) {
     let t = map.sheet(k);
     let (n, wide) = (t.n(), t.spacing());
     let walls = map.site.corners();
@@ -456,7 +462,8 @@ fn lumps(map: &Atlas, k: usize, among: CellMask, found: &mut Vec<Lump>) {
         }
         let mut c = add(corner, at[0] as i128, at[1] as i128);
         c[axis] += way;
-        if beyond(map.site.walls(), c) {
+        let wall_key = t.split.map_or(c, |split| split.cell(c));
+        if beyond(map.site.walls(), wall_key) {
             return None;
         }
         let spot = if t.split.is_some() {
@@ -510,7 +517,6 @@ fn lumps(map: &Atlas, k: usize, among: CellMask, found: &mut Vec<Lump>) {
             .flatten()
             .try_fold(f64::INFINITY, |a, s| Some(a.min((*s)?.0)))
             .unwrap_or(0.);
-        let params = BankParams::default();
         let over = if ridge > params.lump * wide {
             ridge.min(deep)
         } else if peak > params.peak * wide {
@@ -609,7 +615,7 @@ impl Look {
         known.2
     }
     /// Ask one column whether it stands. If it asked for itself, so do those around it.
-    fn column(&mut self, map: &Atlas, (k, i): (usize, usize), own: bool) {
+    fn column(&mut self, map: &Atlas, (k, i): (usize, usize), own: bool, fails: f64) {
         let t = &map.patches[k];
         if t.rubble.runs(i) > 0. {
             return;
@@ -646,7 +652,7 @@ impl Look {
                 self.failed.push((k, i, depth));
             }
             if sticks {
-                self.faces(map, (k, i), ground.friction, flat, ways);
+                self.faces(map, (k, i), ground.friction, flat, ways, fails);
             }
         }
         // Two columns may only hold because each stands in the way of the other,
@@ -660,7 +666,7 @@ impl Look {
     }
     /// Ask the columns of a tile that got wetter, where that can bring them down. Their
     /// shape is as it was, so none has to ask for another one.
-    fn soaks(&mut self, map: &Atlas, runs: &[bool], k: usize) {
+    fn soaks(&mut self, map: &Atlas, runs: &[bool], k: usize, fails: f64) {
         let t = &map.patches[k];
         if t.level == 0 {
             let lay = lay(map, k);
@@ -675,6 +681,7 @@ impl Look {
                     (k, i),
                     stands,
                     ways(&lay.drops, i) & !out | ways(&lay.near, i) & out,
+                    fails,
                 );
             }
             return;
@@ -703,7 +710,7 @@ impl Look {
             });
             let stands = c.layer.loose_depth() <= 0.
                 || steepest(h, dx, c.layer.depth(), &mut top) < stands(c, c.friction());
-            self.soaked_column(map, runs, (k, i), stands, steps | leaves(i, t.n()));
+            self.soaked_column(map, runs, (k, i), stands, steps | leaves(i, t.n()), fails);
         }
     }
     /// Ask one of them for a slab, unless it `stands`, and for the wedges that end at a step
@@ -716,6 +723,7 @@ impl Look {
         at: (usize, usize),
         stands: bool,
         ways: u8,
+        fails: f64,
     ) {
         if stands && ways == 0 {
             return;
@@ -781,7 +789,7 @@ impl Look {
                     break;
                 };
                 if may_ask(map, runs, to) && self.ground(map, to).sticks() {
-                    self.faces(map, to, rubs, flat && n == 0, 1 << d);
+                    self.faces(map, to, rubs, flat && n == 0, 1 << d, fails);
                     break;
                 }
             }
@@ -789,7 +797,15 @@ impl Look {
     }
     /// Look for faces steeper than some friction along some ways around a column, whose
     /// wedge may reach it.
-    fn faces(&mut self, map: &Atlas, (k, i): (usize, usize), friction: f64, flat: bool, ways: u8) {
+    fn faces(
+        &mut self,
+        map: &Atlas,
+        (k, i): (usize, usize),
+        friction: f64,
+        flat: bool,
+        ways: u8,
+        fails: f64,
+    ) {
         let t = &map.patches[k];
         let (here, level) = (place(t, i), t.level);
         let mut walk = Walk::new(map);
@@ -816,19 +832,19 @@ impl Look {
                     && drop < 0.8 * last
                     && let Some(foot) = walk.at(place(foot), level)
                 {
-                    self.cut(map, foot, d, width);
+                    self.cut(map, foot, d, width, fails);
                 }
                 (high, last, foot) = (low, drop, n);
             }
             if last > friction
                 && let Some(foot) = walk.at(place(foot), level)
             {
-                self.cut(map, foot, d, width);
+                self.cut(map, foot, d, width, fails);
             }
         }
     }
     /// Try the planes that rise from a foot against a way.
-    fn cut(&mut self, map: &Atlas, (k, i): (usize, usize), d: usize, width: f64) {
+    fn cut(&mut self, map: &Atlas, (k, i): (usize, usize), d: usize, width: f64, fails: f64) {
         let t = &map.patches[k];
         let node = t.first + i;
         let foot = &mut self.feet[node % KNOWN];
@@ -882,8 +898,7 @@ impl Look {
         }
         let slices = &slices[..count + usize::from(ends)];
         let own = |k: usize| self.ground(map, columns[k]);
-        let Some(wedge) = soil::wedge(slices, own, low, pond, width)
-            .filter(|w| w.safety < BankParams::default().fails)
+        let Some(wedge) = soil::wedge(slices, own, low, pond, width).filter(|w| w.safety < fails)
         else {
             return;
         };
@@ -1688,7 +1703,7 @@ mod tests {
                         turn,
                     );
                     lean_all(map, &[k], &mut vec![], turn);
-                    look.soaks(map, &runs, k);
+                    look.soaks(map, &runs, k, BankParams::default().fails);
                 } else {
                     for i in 0..map.patches[k].data.len() {
                         if !may_ask(map, &runs, (k, i)) {
@@ -1702,7 +1717,14 @@ mod tests {
                         }
                         let slabs = look.failed.len();
                         if ground.sticks() {
-                            look.faces(map, (k, i), ground.friction, false, u8::MAX);
+                            look.faces(
+                                map,
+                                (k, i),
+                                ground.friction,
+                                false,
+                                u8::MAX,
+                                BankParams::default().fails,
+                            );
                         }
                         steps += look.failed.len() - slabs;
                     }
@@ -1819,5 +1841,56 @@ mod tests {
                 "{label}: isolated peak {max_peak:.4} m above all four neighbours"
             );
         }
+    }
+
+    /// Changing `BankParams::peak` through a `Board` order changes whether an isolated
+    /// four-sided peak on the border of a refined leaf in the outer half of a box crumbles.
+    #[test]
+    fn bank_params_order_changes_peak_crumbling_in_outer_leaf() {
+        use oxel_systems::params::{Board, Order, Tuned, Value};
+        let run = |peak_aspect: f64| {
+            let ground = |_: [f64; 2]| Column {
+                soil: [0., 0.5, 0.1, 0.],
+                moisture: 0.25,
+                compaction: 0.,
+                ..Default::default()
+            };
+            let mut w = Domain::new_box(ground, [[-2.5, -2.5], [2.5, 2.5]]);
+            let mut tuned = Tuned::new(w.bank_params());
+            let mut board = Board::default();
+            board.read(&mut tuned);
+            let order = Order::Set("peak crumble aspect".into(), Value::Number(peak_aspect));
+            assert_eq!(order.obey(&mut tuned), []);
+            w.set_bank_params(*tuned);
+            // Refine leaf [1, 1] in the outer half of the box (leaf keys 16..32, coarse 8..16).
+            // Cell (15, 8) sits on the leaf's +X border so its +X neighbour leaf key is [32, 24],
+            // outside the coarse [-18, 18) bounds unless converted through split.cell.
+            let leaf_key = w.bed.map.split.leaf(Location::new(1.6, 0., 1.6).cell);
+            w.bed.map.refine([leaf_key]);
+            let leaf_idx = w.bed.map.leaf_ids[&leaf_key];
+            let sheet = w.bed.map.patches.len() + leaf_idx;
+            let n = w.bed.map.leaves[leaf_idx].n();
+            let cell = (n - 1) + (n / 2) * n;
+            let wide = w.bed.map.leaves[leaf_idx].spacing();
+            let serial = w.bed.map.serial;
+            let leaf = &mut w.bed.map.leaves[leaf_idx];
+            // Raise by 1.15 * wide: below ridge (1.25) and between peak = 0.5 and peak = 1.45.
+            let add_h = 1.15 * wide;
+            let share = 1. + add_h / leaf.data[cell].layer.depth();
+            leaf.data[cell].layer.soil = leaf.data[cell].layer.soil.map(|v| v * share);
+            leaf.data[cell].sync();
+            leaf.disturb(cell);
+            leaf.touch_cell(serial, cell);
+            w.bed.map.close(sheet);
+            wait(&mut w, 3.);
+            let leaf = &w.bed.map.leaves[leaf_idx];
+            leaf.data[cell].layer.height() - leaf.data[cell - 1].layer.height()
+        };
+        let crumbled = run(0.5);
+        let standing = run(1.45);
+        assert!(
+            standing > crumbled + 0.01,
+            "Order::Set on BankParams::peak had no observable effect: crumbled={crumbled:.4} m, standing={standing:.4} m"
+        );
     }
 }

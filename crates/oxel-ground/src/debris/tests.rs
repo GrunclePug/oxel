@@ -1696,3 +1696,96 @@ fn stones_from_gravel_spin_against_a_wall_stay_below_the_roof() {
         "gravel stones reached {peak:.2} m over the roof (limit 1.5 m)"
     );
 }
+
+#[test]
+fn pure_rolling_on_a_steep_grade_produces_no_lug_fling() {
+    let slope = 30.0_f64.to_radians();
+    let (s, c) = slope.sin_cos();
+    let mut w = Domain::new_box(
+        move |[_, z]: [f64; 2]| crate::Column {
+            height: z * slope.tan(),
+            soil: [0., 0.3, 0., 0.],
+            moisture: 0.1,
+            ..Default::default()
+        },
+        [[-2.5, -2.5], [2.5, 2.5]],
+    );
+    let mut truck = w.truck.clone();
+    let speed = 10.0;
+    let normal = [0., c, -s];
+    let ahead = [0., s, c];
+    for wheel in &mut truck.wheels {
+        let r = wheel.mount.tyre.radius;
+        wheel.grounded = true;
+        wheel.normal = normal;
+        wheel.normal_load = 4000.;
+        wheel.orientation = [0., 0., 0., 1.];
+        wheel.position = [0., r + 0.3, 0.];
+        wheel.point = add(wheel.position, scale(normal, -r));
+        wheel.velocity = scale(ahead, speed);
+        // Pure rolling in the contact frame: axle = +X, cross(+X, -r*normal) = -r*ahead.
+        wheel.omega = speed / r;
+    }
+    let mut trace = crate::Diagnostics::default();
+    let origin = w.bed.origin;
+    w.bed
+        .debris
+        .raise(&mut w.bed.map, &truck, origin, [0., DT], &mut trace);
+    let (kept, _) = w.bed.debris.scoop(
+        Some(truck.first),
+        [0., 1e-3, 0., 0.],
+        0.1,
+        Default::default(),
+    );
+    assert!(
+        (kept[1] - 1e-3).abs() < 1e-12,
+        "pure rolling on a 30 deg grade flung soil: kept {} of 1e-3",
+        kept[1]
+    );
+}
+
+#[test]
+fn tyre_only_impact_does_not_crumble_a_clod() {
+    let mut w = Domain::on_test_bed(crate::TestBed {
+        material: crate::Material::Dirt,
+        depth: 0.3,
+        moisture: 0.5,
+        ..Default::default()
+    });
+    w.step(DT, Controls::default());
+    let origin = w.bed.origin;
+    let wheel = &w.truck.wheels[0];
+    let r = wheel.mount.tyre.radius;
+    // Shoot a cohesive mud clod directly into the front of the tyre, away from body panels.
+    let start = add(wheel.position, [0., -0.25 * r, r + 0.15]);
+    let mut clod = Grain::new(start, [0., 0., -15.], [0., 0., 4e-4, 0.]);
+    clod.moisture = 0.5;
+    let mut next = clod;
+    next.position = add(start, scale(clod.velocity, DT));
+    let sweep = Sweep::new(&w.truck);
+    let shell = crate::hull::Shell::new(&w.truck, origin, DT);
+    let mut reactions = crate::solid::Reactions::default();
+    let budget = SoilBudget::default();
+    let air = Air::of(&Flow::default(), origin, &w.truck, &[]);
+    let mut drag = [0.; 3];
+    let mut way = Way {
+        origin,
+        dt: DT,
+        air: &air,
+        shell: &shell,
+        sweep: &sweep,
+        budget: &budget,
+        reactions: &mut reactions,
+        drag: &mut drag,
+        struck: false,
+        aside: [0.; 3],
+    };
+    let hit = way.strike(&mut next, start);
+    assert!(hit, "expected clod to strike tyre");
+    assert_eq!(reactions.hits(), 0, "impact should be tyre-only, not panel");
+    assert!(
+        next.solid_count() <= 1.,
+        "tyre-only impact crumbled clod into {} pieces",
+        next.solid_count()
+    );
+}

@@ -21,8 +21,6 @@ oxel_systems::params! {
     }
 }
 
-/// Below this cohesion [Pa] soil counts as loose grains. It holds a step of 5 mm.
-pub(super) const STICKS: f64 = 20.;
 /// How many times as steep as it came to lie a heap has to be before it slides again. Dry
 /// sand starts at 34° and stops at 31°.
 pub const STARTS: f64 = 1.1;
@@ -235,7 +233,7 @@ pub fn wedge(
 impl Strata {
     /// Whether it sticks at all. A skin that has dried does not count.
     pub fn sticks(&self) -> bool {
-        self.stickiest() > STICKS
+        self.stickiest() > BankLaws::default().sticks_pa
     }
     /// The slope at which a layer of it as deep as this stands on a plane that
     /// goes far in both directions, when its water lies level. Infinite if its
