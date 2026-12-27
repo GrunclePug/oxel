@@ -629,7 +629,9 @@ impl<'a> Look<'a> {
     #[inline]
     fn tile(self, key: Key) -> Option<&'a Patch> {
         let t = self.map.ids.get(&key).map(|&i| &self.map.patches[i])?;
-        (t.active || self.weather.is_none()).then_some(t)
+        // Prefetching for a camera restores the resting columns only.
+        // An archived current still needs the drag applied by full_in.
+        (t.active || self.weather.is_none() && self.map.drifts.get(&key).is_none()).then_some(t)
     }
     /// One cell of all the other land.
     pub fn full(self, c: Key) -> GroundCell {

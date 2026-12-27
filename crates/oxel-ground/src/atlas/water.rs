@@ -15,6 +15,16 @@ pub(super) fn pitch(away: i128, reach: f64, current: usize, widest: usize) -> us
 }
 
 impl Atlas {
+    /// Switching off can happen between pictures with no intervening tick.
+    /// After this last revision the mesh can stop following archived drag.
+    pub(crate) fn stop_currents(&mut self) {
+        self.serial += 1;
+        let retired = self.retired.get_mut().expect("the stamp lock is sound");
+        for key in std::mem::take(&mut self.drifts).keys() {
+            retired.insert(key, self.serial);
+        }
+    }
+
     pub(super) fn away(&self, key: Key) -> i128 {
         std::iter::once(self.driver)
             .chain(self.focus)

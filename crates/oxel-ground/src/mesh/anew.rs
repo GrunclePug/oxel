@@ -229,6 +229,57 @@ fn in_rain_with_an_eye_of_its_own() {
     }
 }
 
+/// A stored current slows under bed drag with no edits to the stored water.
+#[test]
+fn the_mesh_keeps_up_with_an_archived_current() {
+    use crate::atlas::{Patch, TILE};
+    let mut w = Domain::new_empty(|_: [f64; 2]| Column {
+        height: -1.,
+        water_level: Some(0.),
+        ..Default::default()
+    });
+    let mut eye = Watcher::new(40., 2);
+    let map = &mut w.bed.map;
+    let key = [-1, 0];
+    let i = map.ensure(key, 0);
+    let t = &mut map.patches[i];
+    t.pace.trail.free = true;
+    t.calm = Patch::AWAKE;
+    for c in &mut t.data {
+        c.env.water.vx = 0.04;
+    }
+    t.touch(map.serial);
+    map.activate_around(Location::new(40. * TILE, 0., 0.));
+    assert!(map.drifts.contains_key(&key));
+    let at = Location::new(-0.5 * TILE, 0., 0.5 * TILE);
+    let before = w.sample(at).flow[0];
+    eye.look(&w, at);
+    w.bed.map.now += 10.;
+    w.bed.map.serial += 1;
+    assert!(w.sample(at).flow[0] < before);
+    eye.compare(&w, at, "ten seconds of bed drag");
+    assert!(!w.bed.map.ids.contains_key(&key));
+
+    // A camera can prefetch those columns without rejoining the solver.
+    let map = &mut w.bed.map;
+    map.serial += 1;
+    map.set_observers(&[at]);
+    map.activate_around(Location::new(40. * TILE, 0., 0.));
+    assert!(!map.patches[map.ids[&key]].active);
+    let view = crate::view::Look { map, weather: None };
+    let shown = crate::view::Reader::new(view).wet(at);
+    assert_eq!(shown.flow, w.sample(at).flow);
+    assert!(shown.flow[0] > 0.);
+    eye.compare(&w, at, "camera over the current");
+
+    w.set_water(crate::WaterSettings {
+        detail: crate::WaterDetail::Off,
+        ..w.water()
+    });
+    assert_eq!(w.sample(at).flow, [0.; 2]);
+    eye.compare(&w, at, "turn off water without another tick");
+}
+
 /// Snow falls out of a sky and melts again, on ground that somebody drives over and
 /// on all that nobody touches.
 #[test]

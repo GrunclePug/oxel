@@ -45,6 +45,39 @@ impl<V> Places<V> {
     pub fn contains_key(&self, key: &Key) -> bool {
         self.get(key).is_some()
     }
+    /// Visit occupied tiles in a picture without sorting the whole archive.
+    /// The caller sets bits, so the order of regions does not matter.
+    pub fn within(&self, lo: Key, hi: Key, mut visit: impl FnMut(Key)) {
+        let [first, last] = [lo, hi].map(|k| split(k).0);
+        let inside = |a: Key, b: Key, k: Key| (0..2).all(|i| a[i] <= k[i] && k[i] <= b[i]);
+        let mut region = |key: Key, tiles: &[Option<V>; TILES]| {
+            for (i, tile) in tiles.iter().enumerate() {
+                if tile.is_some() {
+                    let [x, z] = key.map(|k| k << REGION);
+                    let at = [x + (i % (1 << REGION)) as i128, z + (i >> REGION) as i128];
+                    if inside(lo, hi, at) {
+                        visit(at);
+                    }
+                }
+            }
+        };
+        let [w, h] = [0, 1].map(|a| last[a] - first[a] + 1);
+        if w.saturating_mul(h) < self.regions.len() as i128 {
+            for z in first[1]..=last[1] {
+                for x in first[0]..=last[0] {
+                    if let Some(tiles) = self.regions.get(&[x, z]) {
+                        region([x, z], tiles);
+                    }
+                }
+            }
+        } else {
+            for (&key, tiles) in self.regions.iter() {
+                if inside(first, last, key) {
+                    region(key, tiles);
+                }
+            }
+        }
+    }
     /// All of them in the order of their addresses.
     pub fn iter(&self) -> impl Iterator<Item = (Key, &V)> {
         let mut regions: Vec<_> = self.regions.iter().collect();
@@ -139,6 +172,27 @@ mod tests {
         assert!(table.iter().eq(map.iter().map(|(k, v)| (*k, v))));
         map.keys().for_each(|k| assert!(table.remove(k).is_some()));
         assert!(table.is_empty() && table.regions.is_empty());
+    }
+
+    #[test]
+    fn a_window_clips_partial_regions_on_both_sides_of_zero() {
+        let mut table = Places::default();
+        for z in -20..20 {
+            for x in -20..20 {
+                if (x + z) % 3 == 0 {
+                    table.insert([x, z], ());
+                }
+            }
+        }
+        for r in [2, 12, 50] {
+            let mut found = vec![];
+            table.within([-r; 2], [r; 2], |p| found.push(p));
+            found.sort_unstable();
+            let wanted = table
+                .keys()
+                .filter(|p| p.iter().all(|v| (-r..=r).contains(v)));
+            assert!(wanted.eq(found));
+        }
     }
 
     #[test]

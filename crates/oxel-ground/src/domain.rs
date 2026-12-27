@@ -805,7 +805,7 @@ impl Domain {
             self.tick.flow(on);
             if !on {
                 map.floats.stop();
-                map.drifts = Default::default();
+                map.stop_currents();
                 self.bed.foam.release();
                 self.bed.swell.release();
             }
