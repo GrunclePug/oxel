@@ -6,7 +6,7 @@ use oxel_systems::state;
 use std::io;
 
 const KIND: [u8; 4] = *b"OXGD";
-const VERSION: u16 = 2;
+const VERSION: u16 = 3;
 const SEPARATE: &[&str] = &["ground", "pickup", "faces", "orders"];
 
 fields!(
@@ -37,6 +37,7 @@ impl Domain {
                 &self.laden,
                 self.centre,
                 self.focus,
+                self.tick.graph.look(&self.tick.orders).detail == Detail::Far,
                 self.placements,
                 self.safe,
                 self.tick.guest_steps,
@@ -77,8 +78,17 @@ impl Domain {
         let mut input = state::payload(KIND, VERSION, bytes)?;
         let site = &self.bed.map.site;
         let (walls, fine, pickup): (Option<[Location; 2]>, bool, bool) = take(&mut input)?;
-        let ((forcing, air_law), tide, laden, centre, focus, placements, safe, guest_steps) =
-            take(&mut input)?;
+        let (
+            (forcing, air_law),
+            tide,
+            laden,
+            centre,
+            focus,
+            distant,
+            placements,
+            safe,
+            guest_steps,
+        ) = take(&mut input)?;
         let (vehicle, graph): (Option<&[u8]>, &[u8]) = take(&mut input)?;
         if site.corners() != walls
             || site.is_fine() != fine
@@ -131,6 +141,8 @@ impl Domain {
         self.laden = laden;
         self.centre = centre;
         self.focus = focus;
+        self.tick.graph.edit(&self.tick.orders).detail =
+            if distant { Detail::Far } else { Detail::Full };
         self.placements = placements;
         self.safe = safe;
         self.air_law = air_law;

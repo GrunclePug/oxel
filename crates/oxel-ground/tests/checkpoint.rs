@@ -209,3 +209,71 @@ fn a_portable_world_keeps_exact_retirement_after_leaving_its_store() -> std::io:
     equal(&a, &b, 61);
     Ok(())
 }
+
+#[test]
+fn distant_pickup_keeps_coats_fuel_and_tracks_across_a_save() {
+    use oxel_vehicle::{CoatLoad, Detail};
+    let make = || {
+        Domain::new_with_pickup(|_: [f64; 2]| Column {
+            soil: [0.45, 0., 0., 0.],
+            moisture: 0.05,
+            ..Default::default()
+        })
+    };
+    let mut a = make();
+    let player = a.pose().position.translated([175., 0., 0.]);
+    let coat = CoatLoad {
+        kg: 16.,
+        first: [1., 2., 8.],
+        second: [4., 2., 8., 0., 0., 0.],
+    };
+    let wheel = CoatLoad::mass(1.5);
+    a.body_wears(coat);
+    a.wheel_wears(1, wheel, 0.55);
+    let mass = a.pickup().unwrap().mass();
+    let drive = |w: &mut Domain, i: usize| {
+        let dt = [0.014, 0.021, 0.015][i % 3];
+        w.step_among_at(
+            Detail::Far,
+            dt,
+            Controls {
+                throttle: 0.6,
+                ..Default::default()
+            },
+            Some(player),
+            &mut [],
+        );
+        let v = w.pickup().unwrap();
+        assert_eq!(v.detail(), Detail::Far);
+        assert_eq!(v.body_coat, coat);
+        assert_eq!(v.wheels[1].coat, wheel);
+        assert_eq!(v.wheels[1].coverage, 0.55);
+        assert_eq!(v.mass(), mass);
+        assert!(
+            (v.wheels.iter().map(|w| w.normal_load).sum::<f64>() - mass * v.gravity).abs() < 1e-6
+        );
+    };
+    for i in 0..12 {
+        drive(&mut a, i);
+    }
+    let mut b = make();
+    b.restore(&a.checkpoint().unwrap()).unwrap();
+    assert!(b.pickup().unwrap().power.fuel_kg > 0.);
+    for w in [&mut a, &mut b] {
+        w.follow();
+        assert_eq!(w.active_pitch(w.pose().position), None);
+    }
+    equal(&a, &b, 0);
+    for i in 0..120 {
+        drive(&mut a, i);
+        drive(&mut b, i);
+    }
+    equal(&a, &b, 120);
+    for w in [&mut a, &mut b] {
+        w.step(1. / 60., Controls::default());
+        let v = w.pickup().unwrap();
+        assert_eq!(v.detail(), Detail::Full);
+        assert_eq!(v.mass(), mass);
+    }
+    equal(&a, &b, 121);
+}

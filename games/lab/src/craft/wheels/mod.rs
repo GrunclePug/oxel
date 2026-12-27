@@ -19,8 +19,9 @@ use oxel_ground::{
     },
 };
 use oxel_vehicle::{
-    Build, Vehicle, fleet,
+    Build, Detail, Vehicle, fleet,
     rigid::{Lent, Parking, Power},
+    traffic::Candidate,
     tuning::Tuning,
 };
 use rig::Rig;
@@ -195,6 +196,7 @@ struct Rolls {
     /// Seconds of the last step.
     dt: f64,
     parking: Parking,
+    detail: Detail,
 }
 impl Rolls {
     fn new(kind: &'static Kind) -> Self {
@@ -215,6 +217,7 @@ impl Rolls {
             solid,
             dt: 1. / 60.,
             parking: Parking::default(),
+            detail: Detail::Full,
         }
     }
     /// Give its place in metres from here.
@@ -254,6 +257,7 @@ impl Craft for Rolls {
         self.place(world, self.origin.translated([x, 0., z]), heading);
     }
     fn steer(&mut self, helm: Option<&Helm>, _: f64) {
+        self.detail = Detail::Full;
         self.manned = helm.is_some();
         if self.manned {
             self.parking.wake();
@@ -283,6 +287,17 @@ impl Craft for Rolls {
         let above = (at.local[1] - world.sample(at).height).max(0.);
         let graph = world.graph();
         self.with.air = graph.look(&world.ports().air).at(at, above, graph.now());
+    }
+    fn traffic(&mut self) -> Option<Candidate<'_>> {
+        if self.manned {
+            return None;
+        }
+        Some(Candidate {
+            at: self.at(),
+            vehicle: &self.with,
+            asleep: self.parking.asleep(),
+            next: &mut self.detail,
+        })
     }
     fn moves(&mut self) -> Moves<'_> {
         Moves::Itself(self)
@@ -352,20 +367,29 @@ impl Guest for Rolls {
         Rolls::at(self)
     }
     fn supports(&self, hold: &mut dyn FnMut(Location)) {
+        if self.detail == Detail::Far {
+            return;
+        }
         for wheel in &self.with.wheels {
             hold(self.origin.translated(wheel.position));
         }
     }
     fn undisturbed(&mut self, road: &dyn Road, origin: Location) -> bool {
         self.stand(origin);
-        self.parking.rests(&self.with, road)
+        let asleep = self.parking.asleep();
+        let rests = self.parking.rests(&self.with, road);
+        if asleep && !rests {
+            self.detail = Detail::Full;
+        }
+        rests
     }
     fn meet(&mut self, _: &mut dyn Ground, _: Location, _: f64) {
         unreachable!("it asks for the road in `drive`")
     }
     fn drive(&mut self, road: &mut dyn Road, origin: Location, dt: f64) {
         self.stand(origin);
-        self.with.step(dt, self.controls.into(), &mut Lent(road));
+        self.with
+            .step_at(self.detail, dt, self.controls.into(), &mut Lent(road));
         if !self.manned {
             self.parking.settle(&mut self.with, road, dt);
         }
@@ -396,6 +420,7 @@ impl Mover for Rolls {
         if push.six == [0.; 6] {
             return;
         }
+        self.detail = Detail::Full;
         self.parking.wake();
         let [x, y, z, a, b, c] = push.six;
         self.with.apply_wrench([x, y, z], [a, b, c]);
@@ -406,6 +431,45 @@ impl Mover for Rolls {
 mod tests {
     use super::*;
     use oxel_ground::Column;
+
+    #[test]
+    fn distant_sleeper_skips_fine_ground_and_wakes_in_full_on_a_push() {
+        const DT: f64 = 1. / 60.;
+        let mut world = Domain::new_empty(|_: [f64; 2]| Column::default());
+        let mut car = Rolls::new(&SALOON);
+        let at = Location::new(100., 0., 0.);
+        car.place(&mut world, at, 0.);
+        let step = |world: &mut Domain, car: &mut Rolls| {
+            world.step_among(DT, Controls::default(), Some(Location::ZERO), &mut [car]);
+        };
+        for _ in 0..480 {
+            car.steer(None, DT);
+            car.act(&mut world, DT);
+            car.detail = Detail::Far;
+            step(&mut world, &mut car);
+            if car.parking.asleep() {
+                break;
+            }
+        }
+        assert!(car.parking.asleep());
+        assert_eq!(car.with.detail(), Detail::Far);
+        assert_eq!(world.active_pitch(at), None);
+        step(&mut world, &mut car);
+        assert_eq!(world.guest_steps(), 0);
+        car.detail = Detail::Full;
+        step(&mut world, &mut car);
+        assert_eq!(world.guest_steps(), 0);
+        car.shove(
+            0,
+            Push {
+                six: [0., 0., car.with.mass(), 0., 0., 0.],
+                ..Default::default()
+            },
+        );
+        step(&mut world, &mut car);
+        assert_eq!(car.with.detail(), Detail::Full);
+        assert!(car.with.speed() > 0.1);
+    }
 
     #[test]
     fn a_parked_one_sleeps_until_somebody_pushes_it_or_the_ground_gives_way() {

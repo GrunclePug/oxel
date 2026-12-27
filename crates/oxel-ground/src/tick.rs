@@ -43,7 +43,7 @@ use oxel_systems::{
     Wires, Write,
     ground::{Ground, Reaction},
 };
-use oxel_vehicle::{Controls, Road, Vehicle, rigid::GRAVITY};
+use oxel_vehicle::{Controls, Detail, Road, Vehicle, rigid::GRAVITY};
 use std::ops::{Deref, DerefMut};
 
 /// Something that you simulate yourself and that meets the ground and the water
@@ -184,6 +184,7 @@ pub(crate) struct Orders {
     /// Seconds, 0 while no tick runs.
     pub dt: f64,
     pub controls: Controls,
+    pub detail: Detail,
     /// Where the ground is simulated in full when there is no pickup.
     pub centre: Option<Location>,
     /// Another place where it is, for whatever the player is in.
@@ -198,8 +199,17 @@ impl Orders {
             .unwrap_or_else(|| bed.origin.translated(truck.position))
     }
     pub fn activate(&self, bed: &mut Coupling, truck: &Vehicle) {
-        let p = self.driver(bed, truck);
-        let focus = self.focus.map(|f| tile(f.cell));
+        // Keep both patches through the handover and on any solver fallback.
+        let (p, focus) = match self.focus {
+            Some(player)
+                if self.detail == Detail::Far
+                    && (truck.detail() == Detail::Far
+                        || bed.trace.pickup_asleep && bed.trace.displaced_m3 == 0.) =>
+            {
+                (player, None)
+            }
+            _ => (self.driver(bed, truck), self.focus.map(|f| tile(f.cell))),
+        };
         bed.map.replan |= bed.map.focus != focus;
         bed.map.focus = focus;
         bed.map.activate_around(p);
@@ -231,6 +241,7 @@ impl Tick {
         let nobody = Orders {
             dt: 0.,
             controls: Controls::default(),
+            detail: Detail::Full,
             centre: None,
             focus: None,
             forcing: Forcing::default(),
@@ -313,15 +324,36 @@ impl Tick {
                     if !bed.map.guests.is_empty() || bed.map.holders.len() > 1 {
                         bed.start_vehicles();
                     }
+                    // The map can follow somebody else. Check water at the truck itself.
+                    if orders.detail == Detail::Far || truck.detail() == Detail::Far {
+                        bed.guest = Some(tile(bed.origin.translated(truck.position).cell));
+                    }
+                    let asleep = parked.asleep();
                     if !parked.stays(bed, &mut truck, controls, dt) {
                         let at = truck.position;
                         let above = (at[1] - bed.sample(at[0], at[2]).height).max(0.);
                         truck.air = io
                             .read(&air)
                             .at(bed.origin.translated(at), above, over.from);
-                        truck.step(dt, controls, bed);
+                        let detail = if asleep || push.six != [0.; 6] {
+                            Detail::Full
+                        } else {
+                            orders.detail
+                        };
+                        let before = truck.detail();
+                        truck.step_at(detail, dt, controls, bed);
+                        if truck.detail() == Detail::Far {
+                            // Guests release their water automatically when absent.
+                            // Clear the pickup's holder once and reset the shared gauge every tick.
+                            if before == Detail::Full {
+                                bed.leave_water();
+                            }
+                            bed.trace.displaced_m3 = 0.;
+                        }
                         parked.watch(bed, &mut truck, controls, dt);
                     }
+                    bed.guest = None;
+                    bed.trace.pickup_asleep = parked.asleep();
                     bed.map.parked = parked;
                     bed.end_vehicles();
                     *io.write(&waded) = truck.position;

@@ -160,3 +160,10 @@ Low, Medium, High and Ultra set `drawing/detail` from 0 through 3, enable
 `drawing/ray traced light` and `features/coats` alone. Rays require hardware support.
 Turning coats off clears the material carried on vehicles. Turning clouds off leaves
 rain and the day cycle running.
+
+Under `features/distant vehicles`, set `enabled` to false to keep full wheel
+physics everywhere. By default, an unattended car gets full detail within
+60 m of a player or when it will come that close in the next second. The two
+closest other awake cars within 180 m also get full detail. Change
+`extra full vehicles` to budget those slots per scene. The margin keeps cars
+from switching back and forth at the boundary. A detached camera has no vote.

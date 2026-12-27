@@ -13,7 +13,7 @@ use crate::{
 use oxel_hydro::Forcing;
 use oxel_systems::ground::Ground;
 use oxel_systems::{Air, Field, GRAVITY, Graph, Port, Ports, Slot, Time};
-use oxel_vehicle::{self as rig, Vehicle};
+use oxel_vehicle::{self as rig, Detail, Vehicle};
 
 /// The longest step in seconds that a world takes in one tick. A longer one
 /// becomes ticks of 1/60 s.
@@ -401,6 +401,8 @@ impl Domain {
         Orders {
             dt: 0.,
             controls: Default::default(),
+            // A sleeper has not integrated since the last request.
+            detail: self.tick.graph.look(&self.tick.orders).detail,
             centre: (!self.pickup).then_some(self.centre),
             focus: self.focus,
             forcing: self.forcing,
@@ -496,7 +498,9 @@ impl Domain {
             "this world has no pickup, use step_with or step_empty"
         );
         self.focus = None;
-        crate::workers::inside(|| self.advance::<dyn Guest>(dt, controls.into(), &mut []));
+        crate::workers::inside(|| {
+            self.advance::<dyn Guest>(Detail::Full, dt, controls.into(), &mut [])
+        });
     }
     /// Advance by `dt` seconds with a vehicle of your own, centred at `at`.
     /// `contact` runs once per tick, see [`LONGEST_TICK`]. It receives the ground,
@@ -516,7 +520,12 @@ impl Domain {
             "this world already has the reference pickup, use step_among"
         );
         self.centre = at;
-        self.advance::<dyn Guest + '_>(dt, Default::default(), &mut [&mut Contacts(at, contact)]);
+        self.advance::<dyn Guest + '_>(
+            Detail::Full,
+            dt,
+            Default::default(),
+            &mut [&mut Contacts(at, contact)],
+        );
     }
     /// Advance by `dt` seconds with the pickup, if this world has one, and with
     /// anything of your own beside it. The guests meet the ground once per tick,
@@ -532,12 +541,24 @@ impl Domain {
         focus: Option<Location>,
         guests: &mut [&mut (dyn Guest + Send)],
     ) {
+        self.step_among_at(Detail::Full, dt, controls, focus, guests);
+    }
+    /// As [`Self::step_among`], with a choice of wheel solver for an unattended
+    /// pickup. A push or disturbance can still require full detail.
+    pub fn step_among_at(
+        &mut self,
+        detail: Detail,
+        dt: f64,
+        controls: Controls,
+        focus: Option<Location>,
+        guests: &mut [&mut (dyn Guest + Send)],
+    ) {
         if self.pickup {
             self.focus = focus;
         } else if let Some(at) = focus {
             self.centre = at;
         }
-        crate::workers::inside(|| self.advance(dt, controls.into(), guests));
+        crate::workers::inside(|| self.advance(detail, dt, controls.into(), guests));
     }
     /// Step independent regions on the same workers that solve their ground.
     /// Each region owns its domain and guests. This lets the workers move on
@@ -551,10 +572,11 @@ impl Domain {
     pub fn step_empty(&mut self, dt: f64, at: Location) {
         debug_assert!(!self.pickup, "use step for a world with a pickup");
         self.centre = at;
-        self.advance::<dyn Guest>(dt, Default::default(), &mut []);
+        self.advance::<dyn Guest>(Detail::Full, dt, Default::default(), &mut []);
     }
     fn advance<G: Guest + ?Sized>(
         &mut self,
+        detail: Detail,
         dt: f64,
         controls: rig::Controls,
         guests: &mut [&mut G],
@@ -576,6 +598,7 @@ impl Domain {
         }
         self.follow_sky();
         let orders = Orders {
+            detail,
             dt,
             controls,
             ..self.orders()
@@ -1532,6 +1555,64 @@ mod tread_tests {
             );
         }
     }
+    #[test]
+    fn distant_pickup_yields_the_ground_to_the_player_until_they_return() {
+        let mut world = Domain::new_with_pickup(|_: [f64; 2]| crate::Column::default());
+        let truck = world.pose().position;
+        let player = truck.translated([100., 0., 0.]);
+        let dt = 1. / 60.;
+        let controls = Controls {
+            brake: true,
+            ..Default::default()
+        };
+        for _ in 0..3 {
+            world.step_among_at(Detail::Far, dt, controls, Some(player), &mut []);
+        }
+        assert_eq!(world.truck.detail(), Detail::Far);
+        assert_eq!(world.active_pitch(player), Some(CELL));
+        assert_eq!(world.active_pitch(truck), None);
+        // The lab refreshes its observer cache between ticks.
+        world.follow();
+        assert_eq!(world.active_pitch(truck), None);
+        world.step_among(dt, controls, Some(truck), &mut []);
+        assert_eq!(world.truck.detail(), Detail::Full);
+        assert_eq!(world.active_pitch(truck), Some(CELL));
+    }
+    #[test]
+    fn distant_sleeping_pickup_stays_unloaded_when_the_camera_moves() {
+        let mut world = Domain::new_with_pickup(|_: [f64; 2]| crate::Column::default());
+        let truck = world.pose().position;
+        let controls = Controls {
+            brake: true,
+            ..Default::default()
+        };
+        let dt = 1. / 60.;
+        for _ in 0..120 {
+            world.step(dt, controls);
+            if world.bed.trace.pickup_asleep {
+                break;
+            }
+        }
+        assert!(world.bed.trace.pickup_asleep);
+        let player = truck.translated([100., 0., 0.]);
+        world.step_among_at(Detail::Far, dt, controls, Some(player), &mut []);
+        assert_eq!(world.truck.detail(), Detail::Full);
+        assert!(world.bed.trace.pickup_asleep);
+        world.set_observer(truck);
+        assert_eq!(world.active_pitch(truck), None);
+        assert!(!crate::parked::untouched(
+            &world.bed,
+            &world.truck,
+            1.,
+            u64::MAX
+        ));
+        world.follow();
+        assert_eq!(world.active_pitch(truck), None);
+        world.step_among(dt, controls, Some(truck), &mut []);
+        assert!(world.bed.trace.pickup_asleep);
+        assert_eq!(world.active_pitch(truck), Some(CELL));
+    }
+
     #[test]
     fn guests_keep_only_the_ground_they_stand_on() {
         use std::sync::{

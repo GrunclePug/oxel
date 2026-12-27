@@ -34,6 +34,10 @@ use oxel_ground::{
 };
 use oxel_planet::{places, tuning::Covering};
 use oxel_plants::woods::{self, Woods};
+use oxel_vehicle::{
+    Detail,
+    traffic::{Candidate, Traffic},
+};
 use std::{
     collections::{BTreeMap, HashSet, VecDeque},
     f64::consts::PI,
@@ -62,6 +66,8 @@ params! {
         pub coats: bool = true, "coats";
         /// Flow, breaking waves and transport over a sandy bed.
         pub water: WaterSettings = WaterSettings::default(), "water";
+        /// Which unattended vehicles keep the full wheel solver.
+        pub traffic: Traffic = Traffic::default(), "distant vehicles";
     }
 }
 
@@ -1163,6 +1169,47 @@ impl Field {
         }
         vec![]
     }
+    /// Use the player and the bodies about to move, even with the camera detached.
+    fn traffic(&mut self, focus: Option<Location>) -> Detail {
+        let mut pickup = Detail::Full;
+        if !self.features.traffic.enabled || self.crafts.len() < 2 {
+            return pickup;
+        }
+        let card = self.crafts[self.helm].0;
+        let ports = self.world.ports();
+        let bodies = self.world.graph().look(&ports.bodies);
+        let truck = bodies.last(Domain::PICKUP).and_then(|b| b.first());
+        let driver = if card.is_pickup() {
+            truck
+        } else {
+            self.bumps
+                .slot(card)
+                .and_then(|slot| bodies.last(slot)?.first())
+        };
+        let Some(at) = focus.or_else(|| driver.map(|b| b.at)) else {
+            return pickup;
+        };
+        let velocity = driver.map_or([0.; 3], |b| b.speed([0.; 3]));
+        let guests = self.crafts.iter_mut().filter_map(|(_, c)| c.traffic());
+        let reference = if card.is_pickup() {
+            None
+        } else {
+            self.world
+                .pickup()
+                .zip(truck)
+                .map(|(vehicle, body)| Candidate {
+                    at: body.at,
+                    vehicle,
+                    asleep: self.world.diagnostics().pickup_asleep,
+                    next: &mut pickup,
+                })
+        };
+        // One live craft per card, including the reference pickup.
+        let mut live = reference.into_iter().chain(guests);
+        let mut cars: [_; FLEET.len()] = std::array::from_fn(|_| live.next());
+        self.features.traffic.choose(&[(at, velocity)], &mut cars);
+        pickup
+    }
     /// Pass the held orders on to the world.
     pub fn obey(&mut self) {
         self.cover();
@@ -1402,10 +1449,12 @@ impl Simulation for Field {
             let on_line = tied.is_some() && self.bumps.slot(card) == tied;
             craft.observe(player.as_slice(), on_line);
         }
+        let pickup = self.traffic(focus);
         self.things.gather(&mut self.world);
         let mut met = self.bumps.guests(&mut self.crafts);
         let mut guests: Vec<&mut (dyn Guest + Send)> = met.iter_mut().map(|m| m as _).collect();
-        self.world.step_among(dt, drive, focus, &mut guests);
+        self.world
+            .step_among_at(pickup, dt, drive, focus, &mut guests);
         if let Some(link) = &mut self.link {
             let shown = link.step(&mut self.world, drive, dt);
             self.report.offline = link.offline();
@@ -1494,6 +1543,57 @@ pub(crate) mod tests {
     fn grounds() -> Field {
         let map = crate::maps::find("grounds").unwrap();
         Field::new(map, &map.sites[0], 42, None)
+    }
+
+    #[test]
+    fn distant_vehicles_follow_the_player_and_the_scene_budget() {
+        use oxel_ground::systems::params::Layer;
+        let mut field = grounds();
+        let site = field.report.map.scope(field.report.site);
+        let mut settings = Configuration::default();
+        let enabled = |on| {
+            Order::Set(
+                "features/distant vehicles/enabled".into(),
+                Value::Switch(on),
+            )
+        };
+        settings.edit(site, Layer::Game, &enabled(true));
+        settings.edit(site, Layer::World, &enabled(false));
+        assert!(field.tune(&Order::Load(settings.clone())).is_empty());
+        assert!(!field.features.traffic.enabled);
+        settings.edit(site, Layer::Scene, &enabled(true));
+        settings.edit(
+            site,
+            Layer::Scene,
+            &Order::Set(
+                "features/distant vehicles/extra full vehicles".into(),
+                Value::Number(0.),
+            ),
+        );
+        assert!(field.tune(&Order::Load(settings)).is_empty());
+        let at = field.world.pose().position.translated([0., 0., 100.]);
+        let sedan = Card::find("sedan").unwrap();
+        let guest = field.put(sedan, at, 0.);
+        let Command::Orders(mut held) = orders(false) else {
+            unreachable!()
+        };
+        held.observer = Some(at);
+        field.command(vec![Command::Orders(held)]);
+        let details = |f: &mut Field| {
+            for _ in 0..3 {
+                assert!(f.step(DT));
+            }
+            let Some(crate::sound::Source::Road(car)) = f.crafts[guest].1.source(&f.world) else {
+                unreachable!()
+            };
+            [f.world.pickup().unwrap().detail(), car.detail()]
+        };
+        use Detail::{Far, Full};
+        assert_eq!(details(&mut field), [Full, Far]);
+        field.enter(sedan);
+        assert_eq!(details(&mut field), [Far, Full]);
+        assert!(field.tune(&enabled(false)).is_empty());
+        assert_eq!(details(&mut field), [Full, Full]);
     }
 
     #[test]

@@ -222,6 +222,10 @@ pub trait Craft: Send {
     fn wears(&mut self, _world: &mut Domain, _coats: &[Option<Arc<coats::Coated>>]) {}
     /// Apply self-generated exhaust soot or thermal marks to live coats in the wardrobe.
     fn mark(&mut self, _coats: &mut [Option<&mut oxel_coat::Coat>]) {}
+    /// An unattended wheeled guest whose solver the scene can choose.
+    fn traffic(&mut self) -> Option<oxel_vehicle::traffic::Candidate<'_>> {
+        None
+    }
     /// What the pickup is told to do.
     fn drive(&self) -> Option<Controls> {
         None

@@ -263,6 +263,8 @@ pub struct Aloft {
 
 #[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Diagnostics {
+    /// The reference pickup is resting and needs no solver slot.
+    pub pickup_asleep: bool,
     /// Cumulative solid impacts on the vehicle, including the subset on
     /// wheels. Signed vehicle recoil and momentum transferred to air (N s).
     pub solid_hits: u64,
