@@ -1180,8 +1180,11 @@ impl Atlas {
             Some(&k) => self.patches[k].fine(local(c)),
             None => {
                 let virgin = self.site.initial(c);
-                self.archived(key)
-                    .map_or(virgin, |a| a.point(virgin, local(c)))
+                self.archived(key).map_or(virgin, |a| {
+                    let mut cell = self.stored_column(&a, c, virgin);
+                    a.apply_track(&mut cell, local(c));
+                    cell
+                })
             }
         };
         if let Some(drift) = self.drifts.get(&key) {
@@ -1191,6 +1194,18 @@ impl Atlas {
             self.climate.interval(key).advance(&mut s);
         }
         s
+    }
+    fn stored_column(&self, a: &Archive, c: Key, raw: GroundCell) -> GroundCell {
+        let mut cell = raw;
+        a.restore_cell(&mut cell, local(c));
+        #[cfg(feature = "store")]
+        if cell.env.water.depth > 0.
+            && a.exact.as_ref().is_some_and(|e| e.data.len() == 4)
+            && let Some(store) = &self.store
+        {
+            store.shore(c, raw.env.water.bed, &mut cell);
+        }
+        cell
     }
     /// Read a few numbers of a cell. It is copied only where it does not lie there as it is.
     pub(crate) fn read<T>(&self, c: Key, numbers: impl FnOnce(&GroundCell) -> T) -> T {
@@ -1550,6 +1565,19 @@ impl Atlas {
                 set(t.key, 2);
             }
             if t.awake <= 0. && !solid && !t.draining {
+                // The donor may sleep before an incoming pulse has
+                // crossed its guard. Keep the receiver itself until the
+                // wave clock reaches the next face or the pulse dies.
+                // Requesting neighbours here would outrun the front.
+                if t.active
+                    && t.altered
+                    && t.wet
+                    && t.front > 0.
+                    && t.front < TILE
+                    && !t.water_rests()
+                {
+                    set(t.key, t.level);
+                }
                 continue;
             }
             if let Some(travel) = t.wake {

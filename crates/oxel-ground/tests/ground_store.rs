@@ -413,3 +413,66 @@ fn excavated_ground_changes_a_distant_mesh_after_restart() -> io::Result<()> {
     eprintln!("56 m crater at 2 km lowered the mesh by {live:.6} m, active and reopened");
     Ok(())
 }
+
+#[test]
+fn five_minutes_away_from_a_flood() -> io::Result<()> {
+    flood(0.)?;
+    flood(0.1)
+}
+
+fn flood(slope: f64) -> io::Result<()> {
+    // A finite flume on an open map. The driver leaves with the leading
+    // edge still inside the first tile. Nobody holds the channel open.
+    let dir = tempfile::tempdir()?;
+    let mut world = Domain::new_empty(move |[x, z]: [f64; 2]| Column {
+        height: if (0. ..9.).contains(&x) && (0. ..2.25).contains(&z) {
+            -slope * x
+        } else {
+            2.
+        },
+        hardness: 1.,
+        ..Default::default()
+    });
+    open(&mut world, &dir.path().join("flood"))?;
+    let at = |x| Location::new(x, 0., 1.125);
+    let dt = oxel_ground::LONGEST_TICK;
+    let tap = Brush {
+        tool: Tool::PourWater,
+        radius: 1.,
+        strength: 2.,
+        ..Brush::default()
+    };
+    for _ in 0..4 {
+        world.brush(at(1.125), tap, dt);
+        world.step_empty(dt, at(1.125));
+    }
+    let water = world.inventory().water_equivalent_m3();
+    let gauge = at(8.);
+    assert!(water > 0.9 && world.sample(gauge).liquid == 0.);
+    let mut crest = 0_f64;
+    for _ in 0..(300. / dt).round() as usize {
+        world.step_empty(dt, at(300.));
+        if world.active_pitch(gauge).is_some() {
+            crest = crest.max(world.sample(gauge).liquid);
+        }
+    }
+    assert!(crest > 0.05, "no flood reached the far end: {crest}");
+    assert_eq!(world.active_pitch(gauge), None);
+    assert_eq!(world.diagnostics().water_cells, 0);
+    world.flush_store()?;
+    // The third tile straddles the shore of the pool on the slope.
+    let gauges = [at(1.125), at(3.375), at(5.625), at(7.875), gauge];
+    let stored = gauges.map(|p| world.sample(p).liquid);
+    let mean = water / (9. * 2.25);
+    world.step_empty(dt, at(1.125));
+    world.flush_store()?;
+    for (p, depth) in gauges.into_iter().zip(stored) {
+        if slope == 0. {
+            assert!((depth - mean).abs() < 0.002, "depth {depth} at {p:?}");
+        }
+        let back = world.sample(p).liquid;
+        assert!((back - depth).abs() < 0.002, "{depth} to {back} at {p:?}");
+    }
+    assert!((world.inventory().water_equivalent_m3() - water).abs() < 1e-10);
+    world.close_store()
+}

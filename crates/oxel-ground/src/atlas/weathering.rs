@@ -659,7 +659,7 @@ impl Weathering {
         let archive = map.archived(key);
         let stored = archive.as_ref();
         if let Some(a) = stored {
-            a.restore_cell(&mut s, i);
+            s = map.stored_column(a, c, raw);
         }
         if let Some(kept) = stored.filter(|a| a.holds(i)).and_then(|a| a.sky.as_ref()) {
             kept.read(&mut s, &lie, self.today());

@@ -15,6 +15,9 @@ const AREA: f64 = CELL * CELL * (WIDTH * WIDTH) as f64;
 pub(super) struct Far {
     // Signed displacement of the surface in metres, by quarter tile.
     rise: [f64; 4],
+    // Water levels on the generated beds, before the mean change.
+    // Derived only for a wet query. No fine columns or disk reads retained.
+    levels: OnceLock<[f64; 4]>,
     pub(super) land: Arc<Archive>,
 }
 
@@ -124,6 +127,7 @@ impl Header {
             v.apply(c);
         }
         Far {
+            levels: OnceLock::new(),
             rise: self.volumes.map(|v| v.surface_change / AREA),
             land: Archive::from_columns(
                 crate::archive::Exact {
@@ -140,6 +144,64 @@ impl Header {
 }
 
 impl Far {
+    /// A sleeping pool covers the low end of a sloping quarter. Spreading
+    /// its mean depth up the bank makes the shoreline jump on reactivation.
+    /// Use the same volume inversion as a live wide cell. The stored change
+    /// in bed height is uniform over each quarter, so it shifts both levels.
+    fn fill(&self, q: usize, bed: f64, cell: &mut GroundCell, levels: &[f64; 4]) {
+        cell.layer.bed += bed + self.rise[q] - cell.env.water.bed;
+        cell.sync();
+        let water = &mut cell.env.water;
+        // A residual film stays in the hollows of the bed. Pooling
+        // it all on the lowest row would invent a ridge at each seam.
+        if water.depth <= crate::dynamics::STRIKES {
+            return;
+        }
+        let depth = (levels[q] - bed).max(0.);
+        water.cargo = water.cargo.map(|v| v * (depth / water.depth));
+        water.depth = depth;
+    }
+
+    fn levels(&self, base: &[GroundCell]) -> [f64; 4] {
+        use oxel_hydro::Relief;
+        let floor = |i: usize| base[i].env.water.bed;
+        let origin = floor(0);
+        let zero = |_| 0.;
+        let two = Relief::reduce(SIDE / 2, |i| floor(i) - origin, zero, None);
+        let four = Relief::reduce(SIDE / 4, zero, zero, Some(&two));
+        let eight = Relief::reduce(SIDE / 8, zero, zero, Some(&four));
+        let cells = &self.land.exact.as_ref().expect("four columns").data;
+        std::array::from_fn(|i| origin + eight.level(i, cells[i].env.water.depth))
+    }
+
+    /// The temporary solver sheet and the edits against it must start
+    /// with the same shoreline as a query while the tile slept.
+    pub(super) fn preview(&self, site: &Site, key: Key) -> Arc<Archive> {
+        let coarse = self.land.exact.as_ref().expect("four columns");
+        if coarse.data.iter().all(|c| c.env.water.depth == 0.) {
+            return self.land.clone();
+        }
+        let mut data = site.tile(key);
+        let levels = self.levels.get_or_init(|| self.levels(&data));
+        for (i, cell) in data.iter_mut().enumerate() {
+            let bed = cell.env.water.bed;
+            *cell = coarse.data[quarter(i)];
+            if cell.env.water.depth > 0. {
+                self.fill(quarter(i), bed, cell, levels);
+            }
+        }
+        Archive::from_columns(
+            crate::archive::Exact {
+                data: data.into(),
+                rubble: Rubble::new(SIDE * SIDE),
+                difference: coarse.difference,
+            },
+            self.land.has_snow,
+            self.land.stamp,
+            self.land.sky.clone(),
+        )
+    }
+
     pub(super) fn reduce(base: &[GroundCell], a: &Archive) -> Self {
         Header::measure(base, a).sample(a)
     }
@@ -217,6 +279,16 @@ impl Store {
             let tile = pending.expect("writer publishes the overview before releasing the sheet");
             Far::reduce(&self.writer.site.tile(key), &tile.archive)
         })
+    }
+
+    pub(in crate::atlas) fn shore(&self, c: Key, bed: f64, cell: &mut GroundCell) {
+        let key = tile(c);
+        let page = self.far.get(key).expect("a stored quarter has a page");
+        let far = self.overview(key, page);
+        let levels = far
+            .levels
+            .get_or_init(|| far.levels(&self.writer.site.tile(key)));
+        far.fill(quarter(local(c)), bed, cell, levels);
     }
 
     pub(super) fn distant(&self, key: Key) -> Option<Arc<Archive>> {

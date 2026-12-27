@@ -1217,7 +1217,7 @@ impl Dynamics {
                 if tile.calm == 0. {
                     tile.mark = None;
                 }
-                tile.calm += dt;
+                row.replan |= tile.rest_for(dt, false);
                 tile.still += dt;
                 tile.coasts += dt;
                 return;
@@ -1267,7 +1267,7 @@ impl Dynamics {
             }
             if let Some(Holds { sums, .. }) = known {
                 [row.water, row.snow, row.sediment] = sums;
-                tile.calm = if precipitating { 0. } else { tile.calm + dt };
+                row.replan |= tile.rest_for(dt, precipitating);
                 tile.still += dt;
                 tile.coasts += dt;
                 row.active = !settled && (tile.thermal || tile.conducting);
@@ -1545,11 +1545,7 @@ impl Dynamics {
                 tile.awake = Patch::AWAKE;
                 tile.pace.stirs = stirs;
             }
-            tile.calm = if signal > 0. || creeps || precipitating || inlet {
-                0.
-            } else {
-                tile.calm + dt
-            };
+            row.replan |= tile.rest_for(dt, signal > 0. || creeps || precipitating || inlet);
             if tile.awake > 0. || tile.thermal || tile.conducting || tile.draining {
                 row.active = true;
                 if !tile.near {

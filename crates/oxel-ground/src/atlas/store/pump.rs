@@ -11,6 +11,7 @@ pub(in crate::atlas) struct Read {
     sent: bool,
     weather_joined: bool,
     replaced: CellMask,
+    initial: Option<Arc<Archive>>,
     reply: Reply,
 }
 impl Read {
@@ -195,7 +196,7 @@ impl Store {
                 return Some(t.clone());
             }
         }
-        let request = if let Some(request) = ahead {
+        let mut request = if let Some(request) = ahead {
             if let Some(Ok(tile)) = request.reply.get() {
                 self.stats.prefetched += 1;
                 self.stats.completed += 1;
@@ -208,9 +209,11 @@ impl Store {
             self.stats.requests += 1;
             request
         };
+        let archive = self.overview(key, page).preview(&self.writer.site, key);
+        request.initial = Some(archive.clone());
         self.reads.active.insert(key, request);
         Some(Tile {
-            archive: self.overview(key, page).land.clone(),
+            archive,
             page: page.clone(),
             reliefs: Default::default(),
             fine: None,
@@ -279,10 +282,11 @@ impl Atlas {
                 return Err(invalid("loading tile retired before arrival"));
             };
             let t = &mut self.patches[slot];
-            let coarse = store.distant(key).expect("loading from this overview");
+            let request = &store.reads.active[&key];
+            let coarse = request.initial.as_ref().expect("active read has a preview");
             let level = t.level;
             t.adapt(0);
-            bands::refine(t, &coarse, &tile.archive, store.reads.active[&key].replaced)?;
+            bands::refine(t, coarse, &tile.archive, request.replaced)?;
             t.wet = t.data.iter().any(|c| c.env.water.depth > 0.);
             t.seeping = t.data.iter().any(|c| c.env.pore_water > 0.);
             t.adapt(level);

@@ -346,12 +346,16 @@ pub(super) fn refine(
     let exact = fine.exact.as_ref().expect("fine read");
     let mut data = exact.data.clone();
     let mut rubble = exact.rubble.clone();
+    let before = |i| {
+        &preview.data[if preview.data.len() == 4 {
+            quarter(i)
+        } else {
+            i
+        }]
+    };
     // Clean stand-ins need no per-column merge.
     if !replaced.any()
-        && t.data
-            .iter()
-            .enumerate()
-            .all(|(i, c)| *c == preview.data[quarter(i)])
+        && t.data.iter().enumerate().all(|(i, c)| c == before(i))
         && t.rubble.0.iter().all(|&v| v == 0.)
         && t.rubble.1.iter().all(|v| v.is_infinite())
         && t.rubble
@@ -365,13 +369,13 @@ pub(super) fn refine(
     }
     let mut rows = Vec::new();
     let neutral = Rubble::new(1);
-    for (q, initial) in preview.data.iter().enumerate() {
+    for q in 0..4 {
         let index = |j: usize| (q / 2 * 8 + j / 8) * SIDE + q % 2 * 8 + j % 8;
-        let old = values(initial, &neutral, 0);
         rows.clear();
         let mut deficit = [0.; COUNT];
         let mut changed = false;
         for i in (0..64).map(index) {
+            let old = values(before(i), &neutral, 0);
             let mut row = values(&data[i], &rubble, i);
             let live = values(&t.data[i], &t.rubble, i);
             if replaced.contains(i) {

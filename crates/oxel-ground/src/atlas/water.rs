@@ -80,6 +80,14 @@ impl Atlas {
     }
 }
 impl Patch {
+    /// A pulse on a guard can die before it reaches the opposite face.
+    /// Give the tile back even when the last source sums were cached.
+    pub(crate) fn rest_for(&mut self, dt: f64, disturbed: bool) -> bool {
+        let before = self.calm;
+        self.calm = if disturbed { 0. } else { before + dt };
+        before < Self::AWAKE && self.calm >= Self::AWAKE && self.front > 0. && self.front < TILE
+    }
+
     pub(super) fn reaches(&self, x: i128, z: i128) -> bool {
         let near = |d, k| match d {
             -1 => k < 2,

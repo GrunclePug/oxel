@@ -1194,3 +1194,95 @@ fn a_cut_during_loading_keeps_the_slope_across_a_late_neighbour() -> io::Result<
     assert!((data[0].layer.bed - (8. - 0.25) / 8. + 0.125).abs() < 1e-8);
     Ok(())
 }
+
+#[test]
+fn a_flood_keeps_crossing_a_guard_when_the_last_donor_sleeps() -> io::Result<()> {
+    use crate::{Column, Domain, LONGEST_TICK};
+    let dir = tempfile::tempdir()?;
+    let mut world = Domain::new_empty(|[x, z]: [f64; 2]| Column {
+        height: if (0. ..4. * TILE).contains(&x) && (0. ..TILE).contains(&z) {
+            0.
+        } else {
+            2.
+        },
+        hardness: 1.,
+        ..Default::default()
+    });
+    world.open_store(dir.path().join("channel"), 7, 42, 1)?;
+    // A pulse has just entered the first half of a previously dry
+    // receiver. Its upstream neighbour no longer requests this guard.
+    let map = &mut world.bed.map;
+    let key = [0, 0];
+    let k = map.ensure(key, 0);
+    let t = &mut map.patches[k];
+    for row in t.data.chunks_mut(SIDE) {
+        for c in &mut row[..SIDE / 2] {
+            c.env.water.depth = 0.25;
+            c.env.water.vx = 1.;
+        }
+    }
+    t.wet = true;
+    t.front = TILE / 2.;
+    t.touch_water(1, CellMask::ALL);
+    let volume = world.inventory().water_equivalent_m3();
+    let away = Location::new(300., 0., 0.);
+    let gauge = Location::new(2.5 * TILE, 0., 0.5 * TILE);
+    assert_eq!(world.sample(gauge).liquid, 0.);
+    world.step_empty(LONGEST_TICK, away);
+    assert!(world.active_pitch(Location::ZERO).is_some());
+    let mut passed = false;
+    for _ in 1..75 {
+        world.step_empty(LONGEST_TICK, away);
+        passed |= world.sample(gauge).liquid > 0.01;
+    }
+    assert!(passed, "the pulse stopped when its donor left");
+    assert!((world.inventory().water_equivalent_m3() - volume).abs() < 1e-10);
+    world.close_store()
+}
+
+#[test]
+fn a_cold_shore_keeps_its_level_while_the_reader_is_busy() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("slope");
+    let site = Site::new(Arc::new(|[x, _]: [f64; 2]| crate::Column {
+        height: 0.1 * x,
+        hardness: 1.,
+        ..Default::default()
+    }));
+    let key = [-1, 0];
+    let mut t = Patch::new(key, &site, 0);
+    for cell in &mut t.data {
+        let w = &mut cell.env.water;
+        w.depth = (-0.06 - w.bed).max(0.);
+        w.cargo[5] = w.depth / 8.;
+    }
+    let mut map = Atlas::new(site.clone());
+    map.store = Some(Store::open(site.clone(), &path, 7, 42, 1)?);
+    map.sleep_tiles(vec![(key, Archive::exact(&mut t))], false);
+    map.flush()?;
+    drop(map);
+    let mut map = Atlas::new(site.clone());
+    map.store = Some(Store::open(site, &path, 7, 42, 1)?);
+    let writer = map.store.as_ref().unwrap().writer.clone();
+    let gate = writer.disk.lock().unwrap();
+    let check = |map: &Atlas| {
+        for (i, c) in t.data.iter().enumerate() {
+            let w = map.full(t.point(i).cell).env.water;
+            let expected = &c.env.water;
+            assert!((w.depth - expected.depth).abs() < 1e-12, "cell {i}: {w:?}");
+            assert!((w.cargo[5] - expected.cargo[5]).abs() < 1e-12);
+        }
+    };
+    check(&map);
+    let k = map.ensure(key, 0);
+    check(&map);
+    // An edit while loading is relative to that same sloping preview.
+    map.patches[k].data[0].env.water.depth += 0.02;
+    map.patches[k].touch_cell(map.serial, 0);
+    drop(gate);
+    map.flush()?;
+    let actual = &map.patches[k].data;
+    assert!((actual[0].env.water.depth - t.data[0].env.water.depth - 0.02).abs() < 1e-12);
+    assert_eq!(actual[1..], t.data[1..]);
+    Ok(())
+}
