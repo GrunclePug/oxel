@@ -634,6 +634,7 @@ impl Stage {
             culling: oxel_ground_render::Culling {
                 view: report.features.cull_view,
                 occlusion: report.features.occlusion,
+                faces: report.features.hidden_faces,
             },
             ..scene.settings
         };

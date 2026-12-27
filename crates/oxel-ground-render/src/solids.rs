@@ -58,6 +58,8 @@ struct Shape {
     dirty_prev: bool,
     indices: Buffer,
     count: u32,
+    exterior: u32,
+    shown: u32,
     sort: Sort,
     caster: Option<Caster>,
 }
@@ -176,7 +178,7 @@ impl Solids {
         pass: &mut RenderPass<'_>,
         mut indirect: Option<&mut crate::Indirect<'_>>,
         list: &[Draw],
-        sort: Sort,
+        camera: Option<Sort>,
         gbuf: bool,
         pipeline: impl Fn(&Pipelines) -> &RenderPipeline,
     ) {
@@ -186,6 +188,7 @@ impl Solids {
         if gbuf && self.prev_instances.is_none() {
             return;
         }
+        let sort = camera.unwrap_or(Sort::Solid);
         let mut wanted = list
             .iter()
             .filter(|d| self.shapes[d.0].sort == sort)
@@ -208,7 +211,12 @@ impl Solids {
             if let Some(draws) = &mut indirect {
                 draws.draw(pass, range.len());
             } else {
-                pass.draw_indexed(0..shape.count, 0, range.clone());
+                let count = if camera.is_some() {
+                    shape.shown
+                } else {
+                    shape.count
+                };
+                pass.draw_indexed(0..count, 0, range.clone());
             }
         }
     }
@@ -237,7 +245,17 @@ fn upload(
             some => bytemuck::cast_slice(some),
         },
     );
+    let grouped;
+    let (indices, exterior) = if sort == Sort::Solid {
+        let (all, n) = crate::enclosed::partition(vertices, indices);
+        grouped = all;
+        (grouped.as_slice(), n)
+    } else {
+        (indices, indices.len() as u32)
+    };
     Shape {
+        exterior,
+        shown: indices.len() as u32,
         // An empty shape draws nothing, but a buffer has to hold something.
         vertices: make(
             "Solid corners",
@@ -489,6 +507,11 @@ impl Actors for Solids {
 
     fn prepare(&mut self, gpu: &Gpu, scene: &Scene<'_>) {
         for shape in &mut self.shapes {
+            shape.shown = if scene.settings.culling.faces {
+                shape.exterior
+            } else {
+                shape.count
+            };
             if shape.reshaped {
                 shape.reshaped = false;
             } else if shape.dirty_prev {
@@ -573,6 +596,23 @@ impl Actors for Solids {
         }
         self.placed = instances;
         self.counts = crate::Visibility::default();
+        // Keep the interior for every copy sharing a draw if the near plane
+        // may cut one open. Shadow maps, contact maps and rays use all faces.
+        if scene.settings.culling.faces {
+            let w = scene.lens.view_proj.row(3);
+            for (k, range) in &self.draws {
+                let shape = &mut self.shapes[*k];
+                if shape.shown != shape.count
+                    && range.clone().any(|i| {
+                        let ball = self.placed[i as usize].ball(shape);
+                        (w.dot(ball.centre.extend(1.)) - crate::camera::NEAR as f32).abs()
+                            <= ball.radius
+                    })
+                {
+                    shape.shown = shape.count;
+                }
+            }
+        }
         if scene.settings.culling.view {
             let v = self.visible.get_or_insert_with(Default::default);
             v.eye.clear();
@@ -596,6 +636,18 @@ impl Actors for Solids {
                     .eye
                     .record(true, n, n * u64::from(self.shapes[*shape].count / 3));
             }
+        }
+        if scene.settings.culling.faces {
+            let enclosed = self
+                .eye()
+                .iter()
+                .map(|(k, r)| {
+                    let m = &self.shapes[*k];
+                    u64::from((m.count - m.shown) / 3) * r.len() as u64
+                })
+                .sum::<u64>();
+            self.counts.eye.enclosed = enclosed;
+            self.counts.eye.drawn.triangles -= enclosed;
         }
         if wants_targets {
             let pbytes: &[u8] = bytemuck::cast_slice(&prev_out);
@@ -681,9 +733,7 @@ impl Actors for Solids {
     }
 
     fn touch(&self, pass: &mut RenderPass<'_>, _: bool) {
-        self.draw(pass, None, &self.draws, Sort::Solid, false, |look| {
-            &look.shadow
-        });
+        self.draw(pass, None, &self.draws, None, false, |look| &look.shadow);
     }
     fn shadow(&self, pass: &mut RenderPass<'_>, cascade: usize) {
         let list = self
@@ -691,21 +741,23 @@ impl Actors for Solids {
             .as_ref()
             .filter(|v| v.mapped)
             .map_or(&self.draws, |v| &v.shadows[cascade]);
-        self.draw(pass, None, list, Sort::Solid, false, |look| &look.shadow);
+        self.draw(pass, None, list, None, false, |look| &look.shadow);
     }
 
     fn opaque(&self, pass: &mut RenderPass<'_>) {
-        self.draw(pass, None, self.eye(), Sort::Solid, false, |look| {
+        self.draw(pass, None, self.eye(), Some(Sort::Solid), false, |look| {
             &look.opaque
         });
-        self.draw(pass, None, self.eye(), Sort::Lid, false, |look| &look.lid);
+        self.draw(pass, None, self.eye(), Some(Sort::Lid), false, |look| {
+            &look.lid
+        });
     }
 
     fn opaque_gbuffer(&self, pass: &mut RenderPass<'_>) {
-        self.draw(pass, None, self.eye(), Sort::Solid, true, |look| {
+        self.draw(pass, None, self.eye(), Some(Sort::Solid), true, |look| {
             &look.opaque_gbuf
         });
-        self.draw(pass, None, self.eye(), Sort::Lid, true, |look| {
+        self.draw(pass, None, self.eye(), Some(Sort::Lid), true, |look| {
             &look.lid_gbuf
         });
     }
@@ -720,7 +772,7 @@ impl Actors for Solids {
                 continue;
             }
             for i in range.clone() {
-                list.push(self.placed[i as usize].ball(shape), 0..shape.count, 0, i);
+                list.push(self.placed[i as usize].ball(shape), 0..shape.shown, 0, i);
             }
         }
     }
@@ -739,7 +791,7 @@ impl Actors for Solids {
             pass,
             Some(draws),
             self.eye(),
-            Sort::Solid,
+            Some(Sort::Solid),
             gbuf,
             |l| {
                 if gbuf { &l.opaque_gbuf } else { &l.opaque }
@@ -747,7 +799,7 @@ impl Actors for Solids {
         );
     }
     fn transparent(&self, pass: &mut RenderPass<'_>) {
-        self.draw(pass, None, self.eye(), Sort::Glass, false, |look| {
+        self.draw(pass, None, self.eye(), Some(Sort::Glass), false, |look| {
             &look.glass
         });
     }

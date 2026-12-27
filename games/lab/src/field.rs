@@ -48,6 +48,8 @@ params! {
         pub cull_view: bool = true, "view culling";
         /// Test opaque geometry against depth, rechecking it when the view changes.
         pub occlusion: bool = false, "occlusion culling";
+        /// Skip triangles sealed inside a solid while the camera is outside.
+        pub hidden_faces: bool = true, "hidden faces";
         /// Simulate and draw clouds and their shadows. Rain and daylight keep going.
         pub clouds: bool = true, "clouds";
         /// Grass, ferns and other small plants on the forest floor.

@@ -376,8 +376,8 @@ impl Hud {
             }
             Panel::Help => (guides[0].0, 66. + pitch * lines),
             Panel::Setup => ("Conditions and look", 48. + 10. * rows),
-            Panel::Telemetry if d.craft.is_pickup() => ("Telemetry", 455.),
-            Panel::Telemetry => ("Telemetry", 333.),
+            Panel::Telemetry if d.craft.is_pickup() => ("Telemetry", 478.),
+            Panel::Telemetry => ("Telemetry", 356.),
             Panel::Tyres => ("Tyre selection", 221.),
             Panel::Parameters => {
                 // Down to the view, which stays in sight.
@@ -605,9 +605,10 @@ impl Hud {
                 }
             }
             Panel::Telemetry => {
+                let line = |index: usize| line(23. * index as f32);
                 row(
                     ui,
-                    line(0.),
+                    line(0),
                     "Simulated",
                     format!(
                         "{:.2} s    /    {} steps, now {:.1} ms",
@@ -626,10 +627,10 @@ impl Hud {
                 } else {
                     "Fixed steps".to_owned()
                 };
-                row(ui, line(23.), "Timing", rate);
+                row(ui, line(1), "Timing", rate);
                 row(
                     ui,
-                    line(46.),
+                    line(2),
                     "Active / moving / offscreen",
                     format!(
                         "{}  /  {}  /  {}",
@@ -638,19 +639,19 @@ impl Hud {
                 );
                 row(
                     ui,
-                    line(69.),
+                    line(3),
                     "Water / sediment",
                     format!("{:.2}  /  {:.3} m³", diag.water_m3, diag.sediment_m3),
                 );
                 row(
                     ui,
-                    line(92.),
+                    line(4),
                     "Dry / wet contact",
                     format!("{:.1}  /  {:.1} N·s", diag.dry_ns, diag.wet_ns),
                 );
                 row(
                     ui,
-                    line(115.),
+                    line(5),
                     "Snow water / particles",
                     format!("{:.2} m³  /  {}", diag.snow_swe_m3, diag.particles),
                 );
@@ -667,11 +668,17 @@ impl Hud {
                 {
                     row(
                         ui,
-                        line(138. + 23. * i as f32),
+                        line(6 + i),
                         name,
                         format!("{}  /  {}", n.pieces, n.triangles),
                     );
                 }
+                row(
+                    ui,
+                    line(11),
+                    "Enclosed triangles",
+                    v.eye.enclosed.to_string(),
+                );
                 let target = d.camera.target;
                 text(
                     &p.with_clip_rect(r.shrink(6.)),
@@ -685,7 +692,7 @@ impl Hud {
                 if !d.craft.is_pickup() {
                     return;
                 }
-                let head = top + 296.;
+                let head = top + 319.;
                 for (dx, title) in [
                     (0., "Wheel"),
                     (59., "Load"),

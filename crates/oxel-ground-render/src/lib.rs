@@ -16,6 +16,7 @@ mod daylight;
 mod deck;
 mod depths;
 mod dodge;
+mod enclosed;
 mod exposure;
 mod falls;
 mod flames;

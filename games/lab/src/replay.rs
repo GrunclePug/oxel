@@ -353,7 +353,7 @@ pub fn run(opts: &Options) -> Result<()> {
             }
             let mut row = effort(&field, tick, physics);
             let amount = |a: oxel_ground_render::Amount| [a.pieces, a.triangles];
-            let counts = |c: oxel_ground_render::Count| json!({"drawn":amount(c.drawn),"outside":amount(c.outside),"hidden":amount(c.hidden)});
+            let counts = |c: oxel_ground_render::Count| json!({"drawn":amount(c.drawn),"outside":amount(c.outside),"hidden":amount(c.hidden),"enclosed":c.enclosed});
             let visibility = stage.renderer.counts();
             row["visibility"] =
                 json!({"eye":counts(visibility.eye),"shadow":counts(visibility.shadow)});

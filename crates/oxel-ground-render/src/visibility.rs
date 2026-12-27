@@ -67,6 +67,7 @@ impl View {
 pub struct Culling {
     pub view: bool,
     pub occlusion: bool,
+    pub faces: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -87,6 +88,7 @@ pub struct Count {
     pub drawn: Amount,
     pub outside: Amount,
     pub hidden: Amount,
+    pub enclosed: u64,
 }
 
 impl Count {
@@ -105,6 +107,7 @@ impl std::ops::AddAssign for Count {
         self.drawn += other.drawn;
         self.outside += other.outside;
         self.hidden += other.hidden;
+        self.enclosed += other.enclosed;
     }
 }
 
