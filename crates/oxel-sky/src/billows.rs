@@ -13,7 +13,9 @@
 //! [`Billows::step`] takes any length and splits what is longer than
 //! [`Billows::LONGEST`]. Where wind is too fast for a part of that, it is carried in
 //! shorter ones, see `carry.rs`.
+pub mod bricks;
 mod carry;
+pub mod fields;
 mod flock;
 mod order;
 mod press;
