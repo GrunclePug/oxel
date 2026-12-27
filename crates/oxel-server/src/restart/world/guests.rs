@@ -1,5 +1,6 @@
 //! A row keeps its number across parking, changing craft and reconnecting.
 //! Solver slots and connections only mean something in the current process.
+pub mod impact;
 mod timber;
 use super::*;
 use crate::{GuestRow, Kind, Map, Pose, SEATS};

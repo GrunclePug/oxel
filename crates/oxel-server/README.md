@@ -695,9 +695,60 @@ Vehicles carry the wheel coats and their physical loads. Loose boards
 restore in contact groups with fresh solver slots. A board held at the
 last save is released on restart. Remote controls are never restored.
 The server takes the input of the connection assigned to each seat in
-seat order and steps all the guests in one Domain. Vehicle-to-vehicle
-body contacts and remote hand and oar animation are outside this
-demonstration. Only the driver predicts and gets gradual corrections.
+seat order and steps all the guests in one Domain. The server solves vehicle
+contacts once. Only the driver predicts and gets gradual corrections.
+Remote hand and oar animation are outside this demonstration.
+
+### Two pickups collide
+
+```sh
+RAYON_NUM_THREADS=6 cargo run --locked --profile play -p oxel-server -- --bumps
+```
+
+The [host](src/restart/world/guests.rs) registers the vehicle solids in
+stable guest order before each step. The ground calls the contact collector
+before the wheels. A hit wakes a parked chassis. Registering the collector
+before restoring the clock also keeps a saved system list in order. Older
+MAPS 4 worlds acquire the collector after loading. SEAT 4 carries the
+remainder of a blow about the saved centre of mass. SEAT 3 had no such
+blows. Boards keep their own solver groups. A copied group drops registered
+vehicle stand-ins so that restarting cannot add a second truck. The solver
+rebuilds contacts with those stand-ins on the next step.
+
+The [proof](src/restart/world/guests/impact.rs) uses two Quinn clients
+on loopback, flat ground, 96 host steps and 33 snapshots at 20 Hz. One
+driver gets out and the second truck goes to sleep in the push case.
+In the other case both start at 30 km/h. The host holds the approaching
+driver's reply across the blow for 12 steps (200 ms of simulation time).
+The other driver gets all 33 replies. The delayed driver gets 29 and
+cannot request a new frame during the stall. The 29 common snapshots
+agree on both clients. Chassis position, rotation, velocity and sleep
+match the host exactly. Hubs use the usual millimetre and quaternion
+quantisation.
+
+Replay follows the delivery schedule through the lab's
+[prediction and drawing code](src/presentation.rs) at 60 pictures/s.
+The local pickup keeps moving during the stall. At close range both
+trucks share its remaining offset from the interpolated host frame.
+As updates resume, the neighbour moves from its last displayed position.
+The local correction is capped at half a picture of travel at 30 km/h
+(6.94 cm). The neighbour can travel a picture at the approach speed plus
+that correction (20.83 cm at 30 km/h). A faster vehicle can travel at its
+own speed. Initial placement and clocked films use the host pose directly.
+
+| Case | Speed before impact, km/h | Minimum centres on host / delayed screen, m | Worst driver error, m | Final driver error, m |
+| --- | --- | --- | --- | --- |
+| Push | 29.76 and 0 | 4.774 / 4.774 | 0.448 | 0.037 |
+| Head-on | 29.85 each | 4.623 / 4.965 | 1.366 | <0.001 |
+
+The parked truck woke and moved 2.735 m. Both trucks reversed velocity
+in the head-on. The checks compare signed longitudinal separation at
+every tick with the straight pickup shells, 4.77 m nose to tail and
+4.56 m nose to nose. A driver who missed the hit can see the other
+truck turn back with about 40 cm still between bumpers. Smoothing cannot
+recreate missed pictures. These are straight passes and a single blocked
+reply, measured on the simulation clock. They do not bound arbitrary
+driving angles or a sustained network outage.
 
 ### What the other window draws
 

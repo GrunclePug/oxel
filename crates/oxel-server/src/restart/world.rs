@@ -1,6 +1,7 @@
 //! One authoritative Grounds domain. Each network turn serves one complete
 //! view per peer. Nobody can write a cell, choose a clock or move a guest.
 mod guests;
+pub use guests::impact::proof as bumps;
 mod near;
 pub mod traffic;
 use super::{

@@ -1,8 +1,11 @@
 //! The lab still integrates the local pickup each tick. Quinn and decoding
 //! run beside it. Never drop a ground delta or wait for a slow peer to draw.
 use anyhow::{Context, Result, ensure};
-use glam::{DQuat, DVec3};
+#[cfg(test)]
+use glam::DQuat;
+use glam::DVec3;
 use oxel_ground::{Controls, Domain, Location, Tool};
+use oxel_server::presentation::{Neighbours, between, blend, correct};
 use oxel_server::{Client, Input, Player};
 use std::{net::SocketAddrV4, time::Instant};
 
@@ -88,6 +91,7 @@ pub struct Game {
     failed: Option<String>,
     pub target: GuestRow,
     previous: Vec<GuestRow>,
+    neighbours: Neighbours,
     latest: Vec<GuestRow>,
     models: BTreeMap<usize, Box<dyn Craft>>,
     received: Instant,
@@ -141,6 +145,7 @@ impl Game {
             film,
             target,
             previous: vec![],
+            neighbours: Neighbours::default(),
             latest: view.guests,
             models: BTreeMap::new(),
             ground: GroundView::default(),
@@ -216,7 +221,8 @@ impl Game {
         }
         craft.place(world, self.target.pose.at, 0.);
         self.correct(world, craft, 0., 1.);
-        Ok(self.draw(world, 1.))
+        self.neighbours = Neighbours::default();
+        Ok(self.draw(world, 1., 0.))
     }
     pub fn trace(&self, shown: Option<&Remote>) -> serde_json::Value {
         // Numeric telemetry reserves JSON null for non-finite samples.
@@ -320,6 +326,7 @@ impl Game {
                 world.replace_cells(&old);
                 self.ground = GroundView::default();
                 self.latest.clear();
+                self.neighbours = Neighbours::default();
                 self.next_coat = 0;
                 self.models.clear();
             }
@@ -345,13 +352,13 @@ impl Game {
         self.correction = 0.;
         if self.film.is_some() {
             self.correct(world, craft, 0., 1.);
-            return self.draw(world, 1.);
+            return self.draw(world, 1., dt);
         }
         let age = self.received.elapsed().as_secs_f64();
         if age < 0.25 {
-            self.correct(world, craft, age, 1. - (-dt / 0.1).exp());
+            self.correct(world, craft, age, blend(dt));
         }
-        self.draw(world, (age / self.interval).min(1.))
+        self.draw(world, (age / self.interval).min(1.), dt)
     }
 
     fn correct(&mut self, world: &mut Domain, craft: &mut dyn Craft, age: f64, amount: f64) {
@@ -363,27 +370,34 @@ impl Game {
         };
     }
 
-    fn draw(&mut self, world: &Domain, t: f64) -> Arc<Remote> {
+    fn draw(&mut self, world: &Domain, t: f64, dt: f64) -> Arc<Remote> {
         let mut picture = Remote {
             seat: self.input.seat,
             ..Default::default()
         };
+        let reference = (self.target.kind == Kind::Pickup
+            && self.film.is_none()
+            && world.has_pickup())
+        .then(|| {
+            let previous = self.previous.iter().find(|row| row.id == self.target.id);
+            let from = previous.map_or(self.target.pose.at, |p| p.pose.at);
+            let at = from.translated(self.target.pose.at.relative_to(from).map(|x| x * t));
+            (at, world.pose().position)
+        });
         for row in &self.latest {
-            if row.id == self.target.id
-                || (row.kind == Kind::Person && row.driver.is_none())
-                || row.kind != Kind::Wood
-                    && row.driver.is_none()
-                    && !self.latest.iter().any(|g| {
-                        g.driver.is_some() && g.driver == row.owner && g.kind != Kind::Wood
-                    })
-            {
+            if row.id == self.target.id || (row.kind == Kind::Person && row.driver.is_none()) {
                 continue;
             }
-            let pose = self
+            let mut pose = self
                 .previous
                 .iter()
                 .find(|p| p.id == row.id)
                 .map_or_else(|| row.pose.clone(), |p| between(&p.pose, &row.pose, t));
+            if let Some((at, local)) = reference
+                && row.trim.is_some()
+            {
+                self.neighbours.show(row.id, &mut pose, at, local, dt);
+            }
             if row.kind != Kind::Wood && row.driver.is_some() {
                 picture.leader.get_or_insert(pose.at);
             }
@@ -450,44 +464,6 @@ impl Drop for Game {
                 ..self.input
             });
         }
-    }
-}
-
-fn correct(world: &mut Domain, target: &Pickup, age: f64, amount: f64) -> f64 {
-    let mut distance = 0.;
-    world.correct_pickup(|origin, car| {
-        let velocity = DVec3::from(target.velocity);
-        let offset =
-            DVec3::from(target.at.relative_to(origin)) + velocity * age - DVec3::from(car.position);
-        distance = offset.length() * amount;
-        car.translate((offset * amount).to_array());
-        car.velocity = DVec3::from(car.velocity).lerp(velocity, amount).to_array();
-        car.orientation = turn(car.orientation, target.turn, amount);
-        car.sync_wheels();
-    });
-    distance
-}
-
-fn turn(a: [f64; 4], b: [f64; 4], t: f64) -> [f64; 4] {
-    DQuat::from_array(a)
-        .slerp(DQuat::from_array(b), t)
-        .to_array()
-}
-
-fn between(a: &Pickup, b: &Pickup, t: f64) -> Pickup {
-    let at = |p: Location, q: Location| p.translated(q.relative_to(p).map(|x| x * t));
-    Pickup {
-        at: at(a.at, b.at),
-        turn: turn(a.turn, b.turn, t),
-        hubs: (0..b.hubs.len())
-            .map(|i| {
-                (
-                    at(a.hubs[i].0, b.hubs[i].0),
-                    turn(a.hubs[i].1, b.hubs[i].1, t),
-                )
-            })
-            .collect(),
-        ..b.clone()
     }
 }
 
@@ -736,7 +712,7 @@ mod tests {
         };
         let mut error = 1.;
         for _ in 0..60 {
-            correct(&mut world, &target, 0., 1. - (-1_f64 / 6.).exp());
+            correct(&mut world, &target, 0., blend(1. / 60.));
             let next = target.at.relative_to(world.pose().position)[0];
             assert!(next > 0. && next < error);
             error = next;

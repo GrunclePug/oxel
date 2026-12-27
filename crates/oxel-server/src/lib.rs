@@ -1,5 +1,6 @@
 //! The same session runs in a standalone server and a headless lab host.
 pub mod grounds;
+pub mod presentation;
 mod visible;
 pub use visible::*;
 mod player;
@@ -269,6 +270,9 @@ pub fn run() -> Result<()> {
         }
         if mode == "--resume" {
             return restart::resume(Path::new(&args.next().context("missing save")?));
+        }
+        if mode == "--bumps" {
+            return restart::world::bumps();
         }
         if mode == "--profile-traffic" {
             return restart::world::traffic::profile();
