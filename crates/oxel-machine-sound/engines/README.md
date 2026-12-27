@@ -1,16 +1,25 @@
 # Engine recordings
 
-Each bank contains only sound generated on a simulated dyno. See
-[NOTICES.md](NOTICES.md) for the simulator, solver and header licences.
-The simulation uses engine-sim at `85f7c3b959a908ed5232ede4f1a4ac7eafe6b630`
-and simple-2d-constraint-solver at `e009f4ff1c9c4c5874e865e893cdb62e208fb2b3`.
+Generate all six dry exhaust banks from the workspace root with
 
-[bake.py](bake.py) lists the stock road engines and the 2.785 L outboard.
-[common.json](common.json) supplies the shared petrol, flow, cam, ignition
-and acoustic settings. Displacement, cylinders, compression, crank inertia,
-idle, redline and manifold volume come from the simulator designs in Oxel.
-The following acoustic layouts are estimates where the designs omit details.
-Cylinder numbers start at one. Opposite heads carry odd and even numbers.
+```sh
+cargo run --locked --profile play -p oxel-engine-bake
+```
+
+Append `-- DIRECTORY` to write to an existing comparison directory.
+The tool needs no audio device, recordings or external simulator.
+
+The [Rust dyno](../../oxel-engine-bake/src/dyno.rs) uses the gas model,
+flame front, valve flow and pressure pickup adapted from engine-sim
+at `85f7c3b959a908ed5232ede4f1a4ac7eafe6b630` (MIT).
+[NOTICES.md](NOTICES.md) includes its licence and the notices for the
+solver and headers used for the original C++ reference captures.
+
+The [fleet](../../oxel-engine-bake/src/fleet.rs) uses displacement,
+compression, crank inertia and speed ranges from the stock road and
+marine designs. The exhaust dimensions and filling differences are
+estimates. Cylinder numbers start at one. Opposite heads carry odd
+and even numbers.
 
 | Engine | Layout | Firing order |
 | --- | --- | --- |
@@ -21,49 +30,61 @@ Cylinder numbers start at one. Opposite heads carry odd and even numbers.
 | Six-wheeler | Cross-plane V8 | 1 8 7 2 6 5 4 3 |
 | Outboard | Inline four | 1 3 4 2 |
 
-The dyno solves pistons in one equivalent row, with journal and cam angles
-relative to each bore. Each physical head has its own exhaust collector.
-The runner lengths and losses differ before the merge. Bore and stroke
-are equal. Estimated filling differences of up to 8% scale the pressure
-contribution of each cylinder. They do not change the car's torque.
-The player varies strength and timing at each ignition. Its idle strength
-spread of 5.5% RMS uses the scale of [measured charge variation at idle](https://doi.org/10.1016/S0082-0784(98)80059-3).
+## What the dyno solves
 
-The dyno's air noise and jitter are zero. The one-microsecond decay in
-[common.json](common.json) leaves just one nonzero tap after quantization.
-The game computes the exhaust response at 48 kHz from travelling waves in
-the pipe, two expansion chambers and an open end. Separate damped modes
-radiate induction at the air box and combustion, valve and injector impacts
-at the head. All estimates describe stock vehicles. The lab places the
-three sounds independently and applies the cabin filter only inside.
+Each cylinder has a square bore and a rod 1.6 strokes long. Slider-crank
+geometry sets volume. The indicated work left after the dyno absorbs the
+mean torque changes flywheel speed within each cycle. The dyno estimates
+this ripple once during warm-up and holds the mean speed exactly.
+Each time step contributes pressure for the fraction of each audio frame
+it covers, so a constant pressure stays constant through speed changes.
 
-## Rebuilding
+[Gas volumes](../../oxel-engine-bake/src/gas.rs) exchange mass and
+enthalpy through ports with choked flow and backflow. The cam curves
+set effective area. The flame grows across the bore and towards the
+moving piston. Wall heat transfer and the work of expansion cool the gas.
+The two intake boundaries hold 38% and 100% of atmospheric pressure.
+These approximate light and full load. Each primary feeds a collector
+shared by its head. Runner pressure reaches the merge with a delay
+based on length and an estimated hot-gas sound speed of 530 m/s.
+The dry pickup combines pressure with 0.4 ms times its rate of change.
+The game adds the downstream pipe, intake and mechanical sounds at 48 kHz.
+The dyno does not set vehicle torque.
 
-The offline dyno executable is external and is not distributed here. With
-that executable, Python 3 and NumPy, run the following from this directory.
-Use fresh input filenames and a new output directory within the baker's
-configured roots. Omit the `--bake` pair to repack existing captures.
+## Loops
 
-```sh
-python3 -I bake.py "$CAPTURES" --bake "$BAKER" "$INPUTS"
-```
+The [packer](../../oxel-engine-bake/src/main.rs) discards eight complete
+cycles before recording. Combustion efficiency varies slightly from spark
+to spark with a fixed seed. The last cycle fades into the cycle preceding
+the first at matching crank angles. Filtering and resampling happen on
+the entire periodic trace. Both loads and all speeds share the same
+firing phase. Of the possible whole-firing shifts, the packer picks the
+pair that best preserves half orders across load and speed blends.
 
-Each speed holds two mono tracks, throttle closed and open. The packer takes
-whole cycles after at least a second of ignition, checks the pressure
-level cycle by cycle, crossfades at matching crank angles and lines up
-the firing fundamental across speeds. Of the possible whole-firing shifts
-it picks the pair that best preserves the other orders across load and
-speed blends. This gives relative phase. The external recorder supplies
-no absolute crank reference for the first cylinder.
-
-Each dry track stores about 1.5 s at 11.025 kHz. A weak cycle in either
-take shortens both layers together, leaving at least one second of steady
-pressure. The player uses the exact length in firings to recover the speed
-at 48 kHz, including between anchor speeds.
+Each dry track stores about 1.5 s at 11.025 kHz. The player uses the
+exact length in firings to recover the speed between anchor speeds.
 
 Each record starts with rpm (u16), cycles (u8), cylinders (u8) and frame
 count (u16), followed by pairs of signed 16-bit samples, closed then open.
 All multi-byte values are little-endian. Records are in ascending speed order.
+
+## Comparison with the C++ dyno
+
+Medians over the same 43 speeds and two loads, before the player adds
+the exhaust pipe and other sources. The spectrum uses whole loops.
+Firing power is the share at the bin for cycles times cylinders.
+
+| Dry track | C++ | Rust |
+| --- | ---: | ---: |
+| RMS relative to full scale | 0.190 | 0.190 |
+| Firing power | 52.6% | 51.7% |
+| Power-weighted mean frequency | 169 Hz | 158 Hz |
+| Power above 2 kHz relative to total | −39.2 dB | −35.5 dB |
+| Half-order power divided by whole-order power | 0.103 | 0.227 |
+
+The Rust banks have more energy above 2 kHz and a stronger difference
+between successive revolutions. The largest step at a loop boundary was
+3.37 times the RMS step within its track, against 3.45 for the reference.
 
 ## Listening check
 

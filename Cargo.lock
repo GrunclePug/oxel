@@ -2719,6 +2719,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxel-engine-bake"
+version = "0.164.2"
+dependencies = [
+ "libm",
+ "rustfft",
+]
+
+[[package]]
 name = "oxel-experimental"
 version = "0.164.2"
 dependencies = [
