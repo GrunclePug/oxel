@@ -48,13 +48,6 @@
    1 crates/oxel-hydro/src/relief.rs
    5 crates/oxel-hydro/src/silt.rs
   11 crates/oxel-hydro/src/spray.rs
-   2 crates/oxel-plants/src/beam.rs
-   1 crates/oxel-plants/src/math.rs
-  11 crates/oxel-plants/src/moving.rs
-   6 crates/oxel-plants/src/roots.rs
-   1 crates/oxel-plants/src/species.rs
-   2 crates/oxel-plants/src/strength.rs
-   1 crates/oxel-plants/src/sway.rs
    7 crates/oxel-sea/src/airy.rs
    9 crates/oxel-sea/src/far.rs
    2 crates/oxel-sea/src/foam.rs
@@ -93,4 +86,5 @@
    3 games/lab/src/craft/wheels/mod.rs
    2 games/lab/src/film/scenes.rs
    1 games/lab/src/hud/flight.rs
+   1 games/lab/src/maps/bay.rs
    1 games/lab/src/woods/show.rs
