@@ -355,3 +355,24 @@ fn a_bank_that_stands_does_not_push_the_loose_snow_at_its_foot() {
         }) > 3.
     );
 }
+
+#[test]
+fn cold_dry_snow_drifts_sooner_than_warmer_dry_snow() {
+    let dry = |temperature: f64| Snow {
+        depth: 0.2,
+        swe: 0.03,
+        temperature,
+        liquid: 0.,
+        ..Snow::default()
+    };
+    let cold = dry(-25.).drifts_at();
+    let mild = dry(-12.).drifts_at();
+    let warm = dry(-2.).drifts_at();
+    let wet = Snow {
+        liquid: 0.005,
+        ..dry(-2.)
+    }
+    .drifts_at();
+    assert!(cold < mild && mild < warm, "{cold} < {mild} < {warm}");
+    assert!(wet > warm, "wet {wet} > dry warm {warm}");
+}
