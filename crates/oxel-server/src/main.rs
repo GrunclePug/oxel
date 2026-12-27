@@ -4,6 +4,7 @@ mod client;
 mod dig;
 mod host;
 mod join;
+mod measure;
 mod strip;
 
 use anyhow::{Context, Result, ensure};
@@ -213,6 +214,16 @@ fn rejoin(path: &Path) -> Result<()> {
 fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
     if let Some(mode) = args.next() {
+        if mode == "--measure" {
+            measure::bursts()?;
+            return measure::hour();
+        }
+        if mode == "--hour" {
+            return measure::hour();
+        }
+        if mode == "--bursts" {
+            return measure::bursts();
+        }
         ensure!(mode == "--rejoin", "run with no arguments for the proof");
         let path = args.next().context("missing region")?;
         return rejoin(Path::new(&path));
