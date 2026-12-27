@@ -108,7 +108,7 @@ fn client(name: &str) -> bool {
         return engine.ends_with("-render")
             || engine.ends_with("-audio")
             || engine.ends_with("-sound")
-            || matches!(engine, "app" | "lab" | "demo" | "tool" | "experimental")
+            || matches!(engine, "app" | "lab" | "demo" | "drive" | "tool" | "experimental")
             || matches!(engine, "render" | "gpu" | "ui" | "window")
             || matches!(engine, "audio" | "sound");
     }

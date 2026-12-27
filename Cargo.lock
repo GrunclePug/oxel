@@ -2762,6 +2762,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxel-drive"
+version = "0.164.2"
+dependencies = [
+ "anyhow",
+ "clap",
+ "glam 0.33.12",
+ "oxel-app",
+ "oxel-audio",
+ "oxel-coat",
+ "oxel-core",
+ "oxel-ground",
+ "oxel-ground-render",
+ "oxel-input",
+ "oxel-machine-sound",
+ "oxel-window",
+ "wgpu",
+ "winit",
+]
+
+[[package]]
 name = "oxel-engine-bake"
 version = "0.164.2"
 dependencies = [
