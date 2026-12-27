@@ -97,6 +97,7 @@ enum Done {
     Plate(torn::Kind, Box<(Model, Vec<Coat>)>),
 }
 struct Made {
+    shoots: Vec<oxel_ground_render::crowd::Shoot>,
     model: Model,
     coats: Vec<Coat>,
     sway: Sway,
@@ -306,6 +307,7 @@ impl Table {
 impl Made {
     fn new(class: &Class, levels: Levels, rays: bool) -> Self {
         let Drawing {
+            shoots,
             levels,
             coats,
             sway,
@@ -313,6 +315,7 @@ impl Made {
             middle,
         } = class.draw(levels);
         Self {
+            shoots,
             model: Model::new(&levels, rays),
             coats,
             sway,
@@ -620,6 +623,7 @@ pub struct Grown {
     roots: Option<[usize; torn::LOOKS]>,
     ends: HashMap<torn::End, usize>,
     bits: Bits,
+    pines: crate::shoots::Pines,
     cable: Option<usize>,
     /// How strongly the place pulls down for which the shapes sway, m/s².
     gravity: f64,
@@ -1068,6 +1072,7 @@ impl Grown {
             }
             Done::Class(class, levels, made) => {
                 let Made {
+                    shoots,
                     model,
                     coats,
                     sway,
@@ -1085,6 +1090,8 @@ impl Grown {
                         return;
                     }
                     self.crowd.refine(gpu, shape.number, model, &coats);
+                    self.pines
+                        .attach(gpu, &mut self.crowd, shape.number, shoots);
                 } else {
                     assert!(
                         matches!(levels, Levels::Most | Levels::Afar),

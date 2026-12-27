@@ -117,14 +117,48 @@ impl Class {
         let sheds = matches!(tree.kind.shape, "birch" | "oak" | "hazel");
         let bow = Bow::new(&tree, looks);
         let mut coats = vec![];
+        let mut shoots = vec![];
+        let pine_live = tree.kind.shape == "pine" && tree.dead == 0.;
         let mut level = |detail, until, whole, least| {
             // As much snow as it can hold. Less of it shows less.
             let dress = Dress {
                 leaves: if winter && sheds { 0. } else { 1. },
                 snow: if winter { 0.12 } else { 0. },
             };
-            let parts = mesh(&tree, looks, detail, dress);
-            let (corners, indices) = corners(&parts, &mut coats, Some(&bow));
+            let (parts, baked) = if pine_live {
+                let (parts, tufts) =
+                    oxel_plants::shape::mesh_with_tufts(&tree, looks, detail, dress);
+                if detail == Detail::Near
+                    && let Some(number) = parts
+                        .iter()
+                        .position(|p| p.material.surface == Surface::Leaf)
+                {
+                    shoots = tufts
+                        .iter()
+                        .enumerate()
+                        .map(|(i, t)| {
+                            crate::shoots::place(t, sheet_rank(number, i), limb_rank(t.limb))
+                        })
+                        .collect();
+                }
+                let crossed = matches!(detail, Detail::Near | Detail::Middle | Detail::Far);
+                let inflate = match detail {
+                    Detail::Near => 1.0,
+                    Detail::Middle => 1.06,
+                    Detail::Far | Detail::Distant => 1.15,
+                };
+                (parts, Some((tufts, crossed, inflate)))
+            } else {
+                (mesh(&tree, looks, detail, dress), None)
+            };
+            let (corners, indices) = corners_with_baked(
+                &parts,
+                &mut coats,
+                Some(&bow),
+                baked
+                    .as_ref()
+                    .map(|(t, crossed, inflate)| (t.as_slice(), *crossed, *inflate)),
+            );
             Level {
                 corners,
                 indices,
@@ -145,6 +179,7 @@ impl Class {
             levels.push(level(Detail::Distant, f32::INFINITY, 1., 0.25));
         }
         Drawing {
+            shoots,
             levels,
             coats,
             sway: Sway::of(&tree, STANDARD_GRAVITY),
@@ -165,6 +200,7 @@ pub enum Levels {
 }
 /// What goes to the graphics card. The corners count through these coats.
 pub struct Drawing {
+    pub shoots: Vec<oxel_ground_render::crowd::Shoot>,
     pub levels: Vec<Level>,
     pub coats: Vec<Coat>,
     /// On Earth.
@@ -195,8 +231,13 @@ pub fn pictures(gpu: &Gpu) -> Result<Pictures> {
                 .collect()
         })
     };
-    let tiles = all(BARK.iter().collect())?;
-    let pages = all(LEAVES.iter().map(|(page, _)| page).collect())?;
+    let (tiles, pages) = std::thread::scope(|threads| -> Result<(Vec<Picture>, Vec<Picture>)> {
+        let baked = threads.spawn(crate::shoots::bake::page);
+        let tiles = all(BARK.iter().collect())?;
+        let mut pages = all(LEAVES.iter().map(|(page, _)| page).collect())?;
+        pages.push(baked.join().expect("baking pine shoots does not panic"));
+        Ok((tiles, pages))
+    })?;
     Pictures::new(&gpu.device, &gpu.queue, &tiles, &pages)
 }
 /// Whether a surface is cut out of a page.
@@ -234,6 +275,12 @@ fn dice(n: u32) -> f32 {
     h = (h ^ (h >> 15)).wrapping_mul(0x85eb_ca6b);
     (h ^ (h >> 13)) as f32 / u32::MAX as f32
 }
+pub(crate) fn sheet_rank(number: usize, piece: usize) -> f32 {
+    dice(piece as u32 + 7919 * number as u32)
+}
+pub(crate) fn limb_rank(limb: u16) -> f32 {
+    dice(u32::from(limb) + 0x1_0000)
+}
 /// Cuts parts into their pieces. Those of a tree have the bow of its stem, along which that is
 /// cut off.
 pub fn corners(
@@ -241,8 +288,25 @@ pub fn corners(
     coats: &mut Vec<Coat>,
     tree: Option<&Bow>,
 ) -> (Vec<Corner>, Vec<u32>) {
+    corners_with_baked(parts, coats, tree, None)
+}
+fn corners_with_baked(
+    parts: &[Part],
+    coats: &mut Vec<Coat>,
+    tree: Option<&Bow>,
+    baked_pine: Option<(&[oxel_plants::shape::Tuft], bool, f64)>,
+) -> (Vec<Corner>, Vec<u32>) {
     let (mut out, mut indices) = (Vec::new(), Vec::new());
-    let pieces: Vec<_> = parts.iter().map(pieces).collect();
+    let pieces: Vec<_> = parts
+        .iter()
+        .map(|part| {
+            if baked_pine.is_some() && part.material.surface == Surface::Leaf {
+                Vec::new()
+            } else {
+                pieces(part)
+            }
+        })
+        .collect();
     let count = |piece: &Vec<usize>| piece.iter().max().map_or(0, |n| n + 1);
     // Limbs are tubes, the thickest first, and go on from the bark to the twigs. One
     // count for both, or a limb would go before those that it carries.
@@ -255,11 +319,28 @@ pub fn corners(
         .sum();
     let mut before = 0;
     for (number, part) in parts.iter().enumerate() {
-        let own = coat(&part.material);
+        let is_baked_leaf = baked_pine.is_some() && part.material.surface == Surface::Leaf;
+        let own = if is_baked_leaf {
+            crate::shoots::baked_coat()
+        } else {
+            coat(&part.material)
+        };
         let coat = coats.iter().position(|c| *c == own).unwrap_or_else(|| {
             coats.push(own);
             coats.len() - 1
         }) as u8;
+        if let Some((tufts, crossed, inflate)) = baked_pine.filter(|_| is_baked_leaf) {
+            crate::shoots::baked_corners(
+                tufts,
+                number,
+                coat,
+                crossed,
+                inflate,
+                &mut out,
+                &mut indices,
+            );
+            continue;
+        }
         let piece = &pieces[number];
         let count = count(piece);
         // Snow on limbs is counted by itself.
@@ -312,7 +393,7 @@ pub fn corners(
                 },
                 rank: match () {
                     () if still => 0.,
-                    () if sheet => dice(k as u32 + 7919 * number as u32),
+                    () if sheet => sheet_rank(number, k),
                     () => 0.05 + 0.95 * (since + k) as f32 / all as f32,
                 },
                 grows: sheet && !still && !lies,
@@ -326,7 +407,7 @@ pub fn corners(
                 limb: if firm || still && !(soil && v.limb > 0) {
                     0.
                 } else {
-                    dice(u32::from(v.limb) + 0x1_0000)
+                    limb_rank(v.limb)
                 },
                 coat,
                 core: core.is_some(),

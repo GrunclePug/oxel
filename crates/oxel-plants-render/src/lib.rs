@@ -2,6 +2,7 @@
 pub mod bits;
 pub mod class;
 pub mod floor;
+mod shoots;
 pub mod show;
 pub mod torn;
 
