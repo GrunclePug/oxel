@@ -107,3 +107,33 @@ Run `cargo run --profile play -p oxel-machine-sound --example drive -- OUTPUT`
 to render five pickup drives and an isolated sweep to stereo float WAV offline. For
 listening comparisons, match whole takes to −20 dBFS RMS with a 0.97 peak
 ceiling before converting to 16-bit PCM.
+
+## Between firings
+
+Use the file-only engine stand to isolate starting, stalling, a governor
+cut, an unloaded flare, rich lift-off, engine braking, immersion and a
+full pull.
+
+```sh
+cargo run --locked --profile play -p oxel-machine-sound --example transients -- OUTPUT
+```
+
+The stand supplies a speed trace except where the starter, applied load
+or unloaded crank sets the speed. It holds ignition off briefly while
+cranking. The missed shift is a scripted neutral interval. There is no
+gear rejection signal in the automatic transmission.
+
+The player keeps turning the cam and ring gear when the crank turns
+without firing. The fuel and air flows give an estimate of how many
+charges to skip. A rich charge can leave fuel in the exhaust. A short
+pressure front needs fresh oxygen and a hot header as well. The residence
+time, wall cooling and ignition threshold are estimates. Under water the
+boat splits the cooled gas between the hub and an above-water relief.
+
+A fast pull drives short-lived structures in the jet leaving the pipe.
+The pressure amplitude follows the fourth power of estimated discharge
+speed, based on [subsonic jet power scaling](https://ntrs.nasa.gov/api/citations/19670024131/downloads/19670024131.pdf#page=14).
+The [Strouhal number](https://ntrs.nasa.gov/citations/19790050524)
+sets their rate. The effective shear layer scale of 18 mm, outlet area
+and radiation gain are estimates. The model describes a turbulent
+source at the outlet and leaves the rest of the mix alone.

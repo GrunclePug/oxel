@@ -1,7 +1,7 @@
 //! Crank-timed induction, combustion and contact forces on the head.
 //! The two outputs radiate from the air box and the block respectively.
 use super::{
-    Engine,
+    Cycle, Engine,
     motor::{RATE, noise},
 };
 use std::f32::consts::TAU;
@@ -42,6 +42,15 @@ impl Mode {
     }
 }
 
+pub(super) struct Stroke {
+    pub phase: f64,
+    pub charge: f32,
+    pub opening: bool,
+    pub pumping: f32,
+    pub mouth: f32,
+    pub block: f32,
+}
+
 pub(super) struct Head {
     engine: Engine,
     cylinders: f64,
@@ -51,6 +60,11 @@ pub(super) struct Head {
     injector: [Mode; 2],
     seed: u32,
     burn: f32,
+    skipped: f32,
+    fired: [bool; 8],
+    pumping: Mode,
+    starter: [Mode; 2],
+    pinion: f64,
     offset: f32,
     timing: f32,
     pressure: f32,
@@ -74,6 +88,11 @@ impl Head {
             cylinders,
             seed,
             burn: 1.,
+            skipped: 0.,
+            fired: [true; 8],
+            pumping: Mode::new(174., 2.4, 0.55),
+            starter: [Mode::new(820., 1.8, 0.085), Mode::new(2170., 0.82, 0.06)],
+            pinion: 0.,
             pressure: 1.,
             timing: 0.,
             offset: 0.,
@@ -135,13 +154,29 @@ impl Head {
         (a < n as f64).then(|| (n % self.cylinders as u64) as usize)
     }
 
-    pub fn sample(&mut self, start: f64, phase: f64, load: f32) -> (f64, f32, f32, f32) {
+    pub fn prime(&mut self, cycle: Cycle) {
+        self.burn = 1. - cycle.cut;
+        self.pressure = self.burn;
+        self.fired.fill(self.burn > 0.);
+    }
+
+    pub fn sample(&mut self, start: f64, phase: f64, load: f32, cycle: Cycle) -> Stroke {
         let mut thrust = 0.;
+        let mut compression = 0.;
         if let Some(index) = self.crossing(start, phase, 0.) {
             // Idle has greater residual-gas and charge variation. Draw
             // one burn strength and one timing error per firing, never
             // add a broadband signal to the output.
-            self.burn = 1. + (0.095 - 0.052 * load) * noise(&mut self.seed);
+            // Distribute the governor's mean cut across individual charges.
+            self.skipped += cycle.cut;
+            self.fired[index] = self.skipped < 1.;
+            self.skipped -= f32::from(!self.fired[index]);
+            self.burn = f32::from(self.fired[index])
+                * (1. + (0.095 - 0.052 * load) * noise(&mut self.seed));
+            if !self.fired[index] {
+                compression = self.visibility(index)
+                    * (0.24 + 2.8 * cycle.brake + 0.7 * f32::from(cycle.starter));
+            }
             self.offset = (2.5 - 1.3 * load) * noise(&mut self.seed) * self.cylinders as f32 / 720.;
             thrust = self.burn * self.visibility(index) * (1. + 0.1 * load);
         }
@@ -150,8 +185,11 @@ impl Head {
         let step = (phase - start) as f32;
         let previous = self.timing;
         self.timing += step * (self.offset - self.timing);
-        self.pressure += 8. * step * (self.burn - self.pressure);
+        self.pressure += (8. * step).max(0.01) * (self.burn - self.pressure);
 
+        if self.pressure < 1e-10 {
+            self.pressure = 0.;
+        }
         // Crank speed fluctuates through a power stroke. The cam sees a
         // fraction of the burn timing error. Advance both interval ends
         // by their respective offsets so a seat can never strike twice.
@@ -160,7 +198,9 @@ impl Head {
         // Approximate events after firing TDC. The seat of the exhaust
         // valve closes near overlap. The intake shuts after bottom centre.
         let induction = if let Some(index) = self.crossing(cam_start, cam_end, 370.) {
-            self.visibility(index) * (0.22 + 1.45 * load) * (1. + 0.23 * noise(&mut self.seed))
+            self.visibility(index)
+                * (0.22 + 1.45 * (load + cycle.induction).min(1.))
+                * (1. + 0.23 * noise(&mut self.seed))
         } else {
             0.
         };
@@ -171,7 +211,16 @@ impl Head {
         if let Some(index) = self.crossing(cam_start, cam_end, 571.) {
             contact += self.visibility(index) * (0.73 + 0.16 * noise(&mut self.seed));
         }
-        let needle = if let Some(index) = self.crossing(cam_start, cam_end, 302.) {
+        // A cylinder without a burn draws a rarefaction into the header
+        // on opening. The pressure difference rises under engine braking.
+        let opening = self.crossing(cam_start, cam_end, 130.);
+        let vacuum = opening
+            .filter(|&i| !self.fired[i])
+            .map_or(0., |i| -self.visibility(i) * (0.10 + 3.0 * cycle.brake));
+        let pumping = self.pumping.excite(vacuum);
+        let needle = if let Some(index) = self.crossing(cam_start, cam_end, 302.)
+            && self.fired[index]
+        {
             self.visibility(index) * (0.8 + 0.25 * noise(&mut self.seed))
         } else {
             0.
@@ -186,8 +235,28 @@ impl Head {
         let mouth = scale * sum(&mut self.intake, induction);
         let steel = sum(&mut self.seats, contact) + sum(&mut self.injector, needle);
         let impact = 0.55 + 1.10 * (rate / 150.).min(1.);
-        let block = scale * (sum(&mut self.casting, thrust) + impact * steel);
-        (phase + f64::from(self.timing), self.pressure, mouth, block)
+        // Approximate a 120-tooth ring gear. Pinion impacts slow down
+        // on each compression and stop as the overrunning clutch releases.
+        let mut tooth = 0.;
+        if cycle.starter {
+            let last = self.pinion;
+            let t = phase.fract() as f32 - 0.5;
+            let drag = 1.08 - 0.96 * t * t;
+            self.pinion += 240. * f64::from(step * drag) / self.cylinders;
+            if self.pinion as u64 != last as u64 {
+                tooth = 0.8 + 0.15 * noise(&mut self.seed);
+            }
+        }
+        let block = scale * (sum(&mut self.casting, thrust + compression) + impact * steel)
+            + sum(&mut self.starter, tooth);
+        Stroke {
+            phase: phase + f64::from(self.timing),
+            charge: self.pressure,
+            opening: opening.is_some(),
+            pumping,
+            mouth,
+            block,
+        }
     }
 }
 
@@ -209,6 +278,50 @@ mod tests {
     }
 
     #[test]
+    fn pinion_drives_the_block_before_the_first_combustion() {
+        let mut cycle = Cycle {
+            cut: 1.,
+            starter: true,
+            ..Cycle::default()
+        };
+        let mut head = Head::new(Engine::Pickup, 11);
+        head.prime(cycle);
+        let mut block = 0.;
+        let step = 16. / f64::from(RATE);
+        for i in 0..24000 {
+            let stroke = head.sample(f64::from(i) * step, f64::from(i + 1) * step, 0., cycle);
+            assert_eq!(stroke.charge, 0.);
+            block += stroke.block * stroke.block;
+        }
+        assert!(block > 10.);
+        cycle.cut = 0.;
+        cycle.starter = false;
+        for i in 24000..28000 {
+            head.sample(f64::from(i) * step, f64::from(i + 1) * step, 0., cycle);
+        }
+        assert!(head.pressure > 0.8);
+    }
+
+    #[test]
+    fn a_half_cut_skips_alternate_charges_without_stopping_the_valves() {
+        let cycle = Cycle {
+            cut: 0.5,
+            ..Cycle::default()
+        };
+        let mut head = Head::new(Engine::Pickup, 37);
+        let mut openings = 0;
+        let mut burns = 0;
+        for i in 0..48000 {
+            let stroke = head.sample(f64::from(i) / 200., f64::from(i + 1) / 200., 0., cycle);
+            openings += usize::from(stroke.opening);
+            if i % 200 == 199 && head.burn > 0. {
+                burns += 1;
+            }
+        }
+        assert_eq!((openings, burns), (240, 120));
+    }
+
+    #[test]
     fn successive_burns_vary_without_a_pitch_jump() {
         let mut head = Head::new(Engine::SixWheeler, 41);
         let step = 47. / f64::from(RATE);
@@ -216,8 +329,16 @@ mod tests {
         let mut min = 1_f32;
         let mut max = 1_f32;
         for i in 0..48000 {
-            let (phase, strength, _, _) =
-                head.sample(f64::from(i) * step, f64::from(i + 1) * step, 0.);
+            let Stroke {
+                phase,
+                charge: strength,
+                ..
+            } = head.sample(
+                f64::from(i) * step,
+                f64::from(i + 1) * step,
+                0.,
+                Cycle::default(),
+            );
             let rate = (phase - last) / step;
             assert!((0.94..=1.06).contains(&rate));
             min = min.min(strength);

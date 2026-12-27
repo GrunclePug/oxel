@@ -231,7 +231,8 @@ impl Ears {
                     {
                         let leg = d.hub - d.pivot;
                         let hub = pose.place(d.pivot + d.lean(boat.vessel.wheel) * leg);
-                        let wet = submerged(world, hub);
+                        let depth = immersion(world, hub);
+                        let wet = depth > 0.;
                         let up = -(d.lean(boat.vessel.wheel) * leg).normalize_or_zero();
                         let mouth = pose.place(d.pivot + up * 0.42);
                         let head = pose.place(d.pivot + up * 0.22);
@@ -250,6 +251,9 @@ impl Ears {
                             leg.length(),
                             wet,
                         );
+                        if wet {
+                            slot.drive.discharge(d.exhaust(0.), d.exhaust(depth));
+                        }
                     }
                 }
                 None => {}
@@ -272,8 +276,16 @@ impl Ears {
 }
 
 fn submerged(world: &Domain, point: Location) -> bool {
+    immersion(world, point) > 0.
+}
+
+fn immersion(world: &Domain, point: Location) -> f64 {
     let ground = world.sample(point);
-    ground.water > 0. && ground.height + ground.water > point.local[1]
+    if ground.water > 0. {
+        (ground.height + ground.water - point.local[1]).max(0.)
+    } else {
+        0.
+    }
 }
 
 #[derive(Default)]

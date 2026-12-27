@@ -2,6 +2,7 @@
 //! A game hands in the same slot on successive ticks, even if it changes drivers.
 mod bank;
 mod contacts;
+mod exhaust;
 mod fire;
 mod gravel;
 mod head;
@@ -24,7 +25,7 @@ use oxel_systems::{params, params::unit};
 use oxel_vehicle::Vehicle;
 
 pub use bank::Engine;
-pub use motor::Drive;
+pub use motor::{Cycle, Drive};
 pub use tyres::Road;
 
 params! {
@@ -71,9 +72,20 @@ impl Engine {
 }
 
 impl Drive {
+    /// Split the outboard's discharge between the propeller and the bypass
+    /// on the leg. Both flows in m³/s at the cooled exhaust temperature.
+    pub fn discharge(&mut self, total: f64, through_hub: f64) {
+        self.cycle.hub = through_hub as f32;
+        self.cycle.relief = if total > 0. {
+            (1. - through_hub / total) as f32
+        } else {
+            0.
+        };
+    }
+
     /// Each cylinder fires once every two turns. Positive brake torque as a
-    /// fraction of full charge at this speed sets the load. Overrun stays on
-    /// the closed-throttle track while the crank is still turning.
+    /// fraction of full charge at this speed sets the load. The crank keeps
+    /// driving the pistons and valves when the governor cuts fuel.
     pub fn piston(
         engine: Engine,
         make: &Make,
@@ -87,17 +99,57 @@ impl Drive {
         // Neither the starter nor the limiter belongs in the full-load reference.
         let mut reference = *motor;
         reference.pedal.starter = false;
-        let torque = reference.torque(make, crank);
-        reference.pedal.gas = 1.;
+        let made = reference.at(make, crank);
+        let torque = made.torque;
+        reference.fires = true;
         reference.p = motor.air.pressure;
-        let full = reference.torque(make, crank.min(0.99 * make.limit));
+        // Near the governor, compare fuel per kg of air with the same
+        // pedal just below the cut. Enrichment otherwise hides skipped
+        // charges. The closed pedal uses the stoichiometric ratio.
+        let governed = 0.99 * make.limit;
+        let air_fuel = if crank > governed && motor.pedal.gas > 0. {
+            let uncut = reference.at(make, governed);
+            uncut.air / uncut.fuel.max(1e-12)
+        } else {
+            oxel_burn::piston::FULL
+        };
+        reference.pedal.gas = 1.;
+        let full = reference.at(make, crank.abs().min(governed));
+        let cut = (1. - made.fuel * air_fuel / made.air.max(1e-12)).clamp(0., 1.);
+        let fuel = made.fuel * oxel_burn::piston::FULL;
+        let volume =
+            (made.air + made.fuel) * motor.air.gas * made.exhaust / motor.air.pressure.max(1.);
+        // Estimate a single 52 mm outlet on the 4.3 L, area scaled with size.
+        let area = 0.002124 * make.size / 0.0043;
         Self {
-            hz: if motor.fires {
-                (crank * make.cylinders / (2. * std::f64::consts::TAU)) as f32
-            } else {
-                0.
+            hz: (crank.abs() * make.cylinders / (2. * std::f64::consts::TAU)) as f32,
+            cycle: Cycle {
+                cut: cut as f32,
+                // Throttle can stay wide open through a limiter cut.
+                induction: if motor.pedal.gas > 0. {
+                    (cut * made.air / full.air.max(1e-12)) as f32
+                } else {
+                    0.
+                },
+                starter: motor.pedal.starter && crank < make.starter[1],
+                brake: if gear != 0 {
+                    (-torque / full.torque.max(1.)).clamp(0., 1.) as f32
+                } else {
+                    0.
+                },
+                // Fuel equivalent in kg/s. Exclude governor cuts from overrun.
+                surplus: ((fuel - made.air * (1. - cut)).max(0.) / oxel_burn::piston::FULL) as f32,
+                oxygen: if motor.pedal.gas <= 0. && motor.pedal.on {
+                    ((made.air - fuel).max(0.) / oxel_burn::piston::FULL) as f32
+                } else {
+                    0.
+                },
+                kelvin: made.exhaust as f32,
+                jet: (volume / area.max(1e-6)) as f32,
+                hub: if marine { volume as f32 } else { 0. },
+                relief: 0.,
             },
-            load: (torque / full.max(1.)).clamp(0., 1.) as f32,
+            load: (torque / full.torque.max(1.)).clamp(0., 1.) as f32,
             engine,
             gear,
             pipe: pipe as f32,

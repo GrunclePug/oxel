@@ -34,6 +34,7 @@ fn main() {
                 gear: 2,
                 pipe: 2.7,
                 marine: i == 0,
+                ..Default::default()
             },
             road: Road {
                 speed: 20.,

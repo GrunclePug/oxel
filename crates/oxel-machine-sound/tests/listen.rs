@@ -263,7 +263,7 @@ fn knocks_rain_wake_and_rockets_share_the_callback_without_allocating() {
 }
 
 /// Integrate one-sided power in 25 Hz bins over the settled second.
-fn spectrum(pcm: &[f32]) -> (f64, f64) {
+fn spectrum(pcm: &[f32]) -> (f64, f64, f64) {
     const N: usize = RATE / 25;
     let windowed: Vec<_> = pcm[RATE..]
         .iter()
@@ -275,6 +275,7 @@ fn spectrum(pcm: &[f32]) -> (f64, f64) {
         .collect();
     let mut total = 0_f64;
     let mut high = 0.;
+    let mut presence = 0.;
     let mut moment = 0.;
     for bin in 1..=N / 2 {
         let hz = (bin * 25) as f64;
@@ -288,23 +289,31 @@ fn spectrum(pcm: &[f32]) -> (f64, f64) {
             let power = a * a + b * b;
             if hz > 2000. {
                 high += power;
+                if hz <= 4000. {
+                    presence += power;
+                }
             }
             moment += power * hz;
             total += power;
         }
     }
-    (moment / total, 10. * libm::log10(high / total))
+    (
+        moment / total,
+        10. * libm::log10(high / total),
+        10. * libm::log10(presence / total),
+    )
 }
 
 #[test]
 fn idle_has_overtones_and_load_keeps_detail_without_hiss() {
     let idle = render(60, 1., |_, m| {
         m.drive.hz = 30.;
+        m.drive.cycle = Default::default();
         m.drive.load = 0.;
     });
     let pull = render(60, 1., |_, m| m.drive.load = 1.);
-    let (centre, _) = spectrum(&idle);
-    let (_, high) = spectrum(&pull);
+    let (centre, _, _) = spectrum(&idle);
+    let (_, high, _) = spectrum(&pull);
     println!("Idle centre {centre:.1} Hz, loaded power above 2 kHz {high:.1} dB");
     assert!(centre > 125.);
     // Stay near the V6 acceleration median in engines/README.md. A
@@ -397,4 +406,55 @@ fn a_wheel_entering_range_cannot_restart_an_audible_motor() {
     let motor_only = render_paths(false);
     assert!(rms(&motor_only[RATE..]) > 0.01);
     assert_eq!(motor_only, render_paths(true));
+}
+
+#[test]
+fn starter_overrun_and_limiter_follow_fuel_without_losing_speed() {
+    use oxel_burn::piston::rpm;
+    use oxel_machine_sound::Engine;
+    let v = Vehicle::new(fleet::pickup());
+    let make = &v.power.make;
+    let mut motor = v.power.drive.motor;
+    let drive = |motor, w, gear| Drive::piston(Engine::Pickup, make, &motor, w, gear, 4., false);
+    motor.pedal.starter = true;
+    motor.fires = false;
+    let start = drive(motor, rpm(150.), 0);
+    assert!(start.hz > 0. && start.cycle.starter);
+    assert_eq!(start.cycle.cut, 1.);
+    assert_eq!(start.load, 0.);
+    let stalled = drive(motor, rpm(350.), 1);
+    assert!(stalled.cycle.brake > 0. && stalled.cycle.brake < 0.5);
+    motor.fires = true;
+    motor.pedal.starter = false;
+    motor.pedal.gas = 1.;
+    motor.p = motor.air.pressure;
+    let rich = drive(motor, rpm(4400.), 2);
+    assert!(rich.cycle.surplus > 0. && rich.cycle.oxygen == 0.);
+    assert!(rich.cycle.jet > 200.);
+    let limit = drive(motor, make.limit, 2);
+    assert!((limit.cycle.cut - 0.5).abs() < 1e-5);
+    let beyond = drive(motor, make.limit * 1.02, 2);
+    assert_eq!(beyond.cycle.cut, 1.);
+    assert_eq!(beyond.cycle.oxygen, 0.);
+    assert!(beyond.cycle.induction > 0.8);
+    assert_eq!(beyond.cycle.surplus, 0.);
+    motor.pedal.gas = 0.;
+    let brake = drive(motor, rpm(4400.), 2);
+    assert_eq!(brake.hz, rich.hz);
+    assert_eq!(brake.cycle.cut, 1.);
+    assert!(brake.cycle.brake > 0. && brake.cycle.oxygen > 0.);
+    assert_eq!(drive(motor, rpm(4400.), 0).cycle.brake, 0.);
+}
+
+#[test]
+fn fast_pull_has_exhaust_energy_between_two_and_four_khz() {
+    let mut v = Vehicle::new(fleet::pickup());
+    v.power.drive.crank = oxel_burn::piston::rpm(4800.);
+    v.power.drive.motor.p = 0.94 * v.power.drive.motor.air.pressure;
+    v.power.drive.motor.pedal.gas = 1.;
+    let drive = Machine::vehicle(Path::default(), &v).drive;
+    let pull = render(60, 1., |_, m| m.drive = drive);
+    let (_, _, band) = spectrum(&pull);
+    println!("Fast pull 2–4 kHz {band:.1} dB");
+    assert!((-16. ..=-8.).contains(&band), "{band}");
 }
