@@ -1,13 +1,7 @@
    3 crates/oxel-boat/src/body.rs
-   2 crates/oxel-boat/src/craft.rs
-   1 crates/oxel-boat/src/fin.rs
    2 crates/oxel-boat/src/foil.rs
-   8 crates/oxel-boat/src/hull.rs
    1 crates/oxel-boat/src/prop.rs
-   3 crates/oxel-boat/src/tow.rs
-   2 crates/oxel-boat/src/tuning.rs
-   8 crates/oxel-boat/src/vessel.rs
-   8 crates/oxel-boat/src/waves.rs
+   2 crates/oxel-boat/src/waves.rs
    2 crates/oxel-bodies/src/bubble.rs
    1 crates/oxel-burn/src/nozzle.rs
    2 crates/oxel-ground/src/atlas.rs
@@ -31,7 +25,6 @@
    2 crates/oxel-ground/src/parked.rs
    2 crates/oxel-ground/src/skin.rs
    2 crates/oxel-ground/src/tick.rs
-   1 crates/oxel-ground/src/wade.rs
    6 crates/oxel-hydro/src/bubble.rs
    5 crates/oxel-hydro/src/column.rs
    3 crates/oxel-hydro/src/contact.rs
