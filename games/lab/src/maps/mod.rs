@@ -18,7 +18,7 @@ use oxel_divide::{Scenario, open};
 use oxel_ground::{CELL, Column, Domain, Geology, Location, Wind};
 use oxel_ground_render::Sun;
 use oxel_planet::places::{PLACES, Place, planet};
-use oxel_validation_scenes::Show;
+use oxel_validation_scenes::{Show, scene::Stand};
 use std::{f64::consts::FRAC_PI_2, sync::LazyLock};
 
 pub struct Map {
@@ -385,11 +385,14 @@ pub static MAPS: LazyLock<Vec<Map>> = LazyLock::new(|| {
                 if let Some(show) = site.show {
                     return (show.begin)().world;
                 }
-                Domain::new_with_pickup(|_: [f64; 2]| Column {
+                // The benches stand on the same yard as the experiments.
+                let pad = |_: [f64; 2]| Column {
                     asphalt: 1.,
                     hardness: 1.,
+                    joints: 0.,
                     ..Column::default()
-                })
+                };
+                Domain::new_with_pickup(Stand::new(pad, [[-1.5; 2], [1.5; 2]], 0.))
             },
             woods: None,
             name: None,
