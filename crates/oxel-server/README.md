@@ -767,17 +767,40 @@ using a local reservation held for 30 seconds. A normal leave parks the
 vehicle immediately. The host drains its saves on shutdown.
 
 The exact `Domain` checkpoint and the guests share one durable world
-root. Each client sees a square of 11 by 11 tiles centred on its own
+root. The host freezes the ground between steps. It shares large cell
+arrays until the next write, copies the remaining sheet state and encodes
+the graph, clocks and dynamics at that boundary. The save worker encodes
+the sheets, compresses and compares pages, publishes the root and releases
+the snapshot. The session keeps the live atlas in memory. A caller with a
+separate attached terrain store must still materialise its distant tiles
+when making a portable checkpoint.
+
+A late live turn skips the scheduled capture. The next turn can retry
+before taking inputs, when it has a fresh time budget. If a sync is
+outstanding the host keeps stepping and
+merging changed bands until the writer is free. It captures any overdue
+moving guests with that same ground. Parking, leaving and a clean stop
+always capture both. A power loss returns to the last published root.
+While the disk stalls, the unsaved interval can exceed the usual one
+second of ground and five seconds of driving.
+
+Each client sees a square of 11 by 11 tiles centred on its own
 guest. A tile covers 16 by 16 cells. Five bands group samples by step.
 Heights, snow, ruts and water use 2 mm offsets from the generator.
 Compaction and moisture use 32 steps per unit. A cleared sample restores
 the generated column. These values are only for drawing and prediction.
 
-The server keeps the latest compact bands in a memory store. The next
-request acknowledges the last complete view. `WorldStore::changes` skips
-equal hashes and distant branches. Within a changed band the host sends
-only samples that differ. Entering a new area also asks for the newly
-visible strip even if its root is unchanged. Each compressed page has
+The solver marks base cells as it writes. One 256-bit mask per tile
+accumulates those writes across all steps of a turn. A tile that leaves
+memory gets a final check against the archive. These marks are independent
+of the solver and renderer cursors and never enter saved state.
+
+Once per picture the host rounds marked cells and publishes only bands
+with visible changes to its memory store. A peer that acknowledges the
+previous root without changing tiles gets the sorted changes inside its
+window. Other peers catch up through `WorldStore::changes`, which skips
+equal hashes and distant branches. Entering a new area also asks for the
+newly visible strip even if its root is unchanged. Each compressed page has
 at most 8,192 changes. The connection worker uses zlib level 6. Both
 poses and edits belong to the same tick.
 
@@ -906,7 +929,7 @@ Run on a quiet machine when possible. This uses the same Grounds mud,
 digging, controls and tyre loads as `--traffic`. For one pickup and then
 eight it drives directly and through the loopback server. Each measured
 drive lasts 180 physics ticks. The direct run needs no sockets and skips
-views, band scans and saves during the drive. Both runs must dig 20 times
+views, ground updates for clients and saves during the drive. Both runs must dig 20 times
 per driver, move forward and agree on all chassis and wheel poses after
 each of the 60 batches.
 
@@ -927,3 +950,32 @@ inputs, including loopback transport, clients and input parsing. It uses
 the 59 gaps inside the drive and can overlap packing. The save worker
 reports the mean preparation and durable publish time per commit over
 the whole run, including initialisation and shutdown.
+
+#### Cost of hosting on the shared Xeon
+
+One pass before and one after, six Rayon workers, in ms per physics tick.
+The host column adds controls, band updates, checkpoint capture and views.
+It excludes simulation work shared by both runs, in particular the tyre
+loads, and the parallel reply workers. The generator cache holds at most
+65,536 six-value references, about 6 MiB including their cell keys.
+
+| Drivers | Run | Ground except guests | Guests | Wear | Loads | Bands | Capture | Views | Host | Pack | Wait | Mean tick |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | Direct before | 13.41 | 5.52 | 11.38 | 0.09 | — | — | — | — | — | — | 30.42 |
+| 1 | Hosted before | 14.19 | 5.93 | 11.71 | 0.08 | 4.72 | 6.39 | 0.08 | 11.19 | 0.07 | 0.50 | 43.14 |
+| 8 | Direct before | 45.41 | 47.62 | 98.46 | 0.79 | — | — | — | — | — | — | 192.32 |
+| 8 | Hosted before | 45.67 | 47.84 | 99.12 | 0.82 | 17.92 | 12.13 | 1.99 | 32.04 | 1.95 | 0.45 | 225.55 |
+| 1 | Direct after | 81.44 | 18.70 | 30.92 | 0.21 | — | — | — | — | — | — | 131.33 |
+| 1 | Hosted after | 41.37 | 19.42 | 24.58 | 0.21 | 1.00 | 0.38 | 0.24 | 1.62 | 0.07 | 2.51 | 87.30 |
+| 8 | Direct after | 91.97 | 71.03 | 129.58 | 1.04 | — | — | — | — | — | — | 293.66 |
+| 8 | Hosted after | 66.12 | 60.00 | 110.96 | 0.95 | 2.71 | 0.72 | 0.68 | 4.11 | 2.11 | 1.30 | 242.20 |
+
+Concurrent builds and simulations varied considerably during these passes.
+The one-driver direct p95 went from 42 to 431 ms. Subtracting separate
+wall times would give a misleading cost of hosting. Both hosted runs after
+the change missed all 60 driving deadlines. The profiler charges all the
+scheduled checkpoints, with no live deadline to defer them. Both driver
+counts published eight durable commits over the complete run. All 60 sets
+of chassis and wheel poses agreed with direct play. Every seat received
+the same number of driving edits as before, including 8,107 for a single
+driver and 35,780 to 58,395 per seat with eight.
