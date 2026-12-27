@@ -59,10 +59,12 @@ params! {
 }
 
 impl Engine {
-    /// The two road fours differ in compression even with a tuned limiter.
+    /// The road fours retain their compression ratios (10, 12.5, 13)
+    /// even when the player changes power, inertia or the limiter.
     pub fn road(make: &Make) -> Self {
         match make.cylinders as u32 {
             1 | 2 => Self::Motorcycle,
+            3 | 4 if make.cycle.ratio >= 12.75 => Self::Sedan,
             3 | 4 if make.cycle.ratio >= 11. => Self::Rally,
             3 | 4 => Self::Buggy,
             5 | 6 => Self::Pickup,

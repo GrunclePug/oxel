@@ -330,6 +330,7 @@ fn fleet_selects_the_dyno_and_tracks_brake_torque() {
         (fleet::buggy(), Engine::Buggy),
         (fleet::sixwheeler(), Engine::SixWheeler),
         (fleet::rally(), Engine::Rally),
+        (fleet::sedan(), Engine::Sedan),
     ] {
         let mut v = Vehicle::new(build);
         let d = &mut v.power.drive;

@@ -75,6 +75,7 @@ impl Head {
         // Estimated mouth-to-plenum length (m) and plenum volume (L).
         let (cylinders, duct, litres) = match engine {
             Engine::Pickup => (6., 0.43, 6.02),
+            Engine::Sedan => (4., 0.48, 2.80),
             Engine::Rally => (4., 0.28, 2.80),
             Engine::Motorcycle => (2., 0.21, 0.96),
             Engine::Buggy => (4., 0.36, 3.44),
@@ -129,7 +130,7 @@ impl Head {
             Engine::Pickup => [0., 2., 2., 1., 1., 0.][index],
             Engine::SixWheeler => [0., 3., 3., 0., 2., 2., 1., 1.][index],
             Engine::Buggy => [0., 1., 0., 1.][index],
-            Engine::Rally | Engine::Outboard => [0., 2., 3., 1.][index],
+            Engine::Rally | Engine::Sedan | Engine::Outboard => [0., 2., 3., 1.][index],
             Engine::Motorcycle => index as f32,
         };
         1.15 - 0.11 * gap

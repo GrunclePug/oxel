@@ -56,12 +56,34 @@ fn the_fleet_fits_the_bank_budget() {
         assert_eq!(engine.primaries.len(), count);
         assert_eq!(engine.filling.len(), count);
         assert!((1..=count).all(|i| engine.firing.contains(&i)));
+        let file = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../oxel-machine-sound/engines")
+            .join(format!("{}.pcm", engine.name));
+        let bank = fs::read(file).unwrap();
+        let mut rest = bank.as_slice();
         for &rpm in engine.speeds {
-            let cycles = (f64::from(rpm) / 80.).round() as usize;
+            let cycles = engine.cycles(rpm);
             let period = dyno::RATE * 120 / usize::from(rpm);
             assert_eq!(period * usize::from(rpm), dyno::RATE * 120);
-            bytes += 6 + 4 * (period * cycles).div_ceil(4);
+            let frames = (period * cycles).div_ceil(4);
+            let [a, b, c, d, e, f] = rest.first_chunk::<6>().expect("bank header");
+            assert_eq!(u16::from_le_bytes([*a, *b]), rpm, "{}", engine.name);
+            assert_eq!(
+                (usize::from(*c), usize::from(*d)),
+                (cycles, count),
+                "{}",
+                engine.name
+            );
+            assert_eq!(
+                usize::from(u16::from_le_bytes([*e, *f])),
+                frames,
+                "{}",
+                engine.name
+            );
+            rest = &rest[6 + 4 * frames..];
         }
+        assert!(rest.is_empty(), "trailing data in {}", engine.name);
+        bytes += bank.len();
     }
     assert!(bytes < 3_000_000, "{bytes} bytes");
 }

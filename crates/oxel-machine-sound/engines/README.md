@@ -1,6 +1,6 @@
 # Engine recordings
 
-Generate all six dry exhaust banks from the workspace root with
+Generate all seven dry exhaust banks from the workspace root with
 
 ```sh
 cargo run --locked --profile play -p oxel-engine-bake
@@ -24,6 +24,7 @@ and even numbers.
 | Engine | Layout | Firing order |
 | --- | --- | --- |
 | Pickup | Even-fire V6 | 1 6 5 4 3 2 |
+| Sedan | Inline four | 1 3 4 2 |
 | Rally | Inline four | 1 3 4 2 |
 | Motorcycle | Parallel twin | 1 2 at 0° and 270° |
 | Buggy | Opposed four | 1 3 2 4 |
@@ -61,7 +62,9 @@ the entire periodic trace. Both loads and all speeds share the same
 firing phase. Of the possible whole-firing shifts, the packer picks the
 pair that best preserves half orders across load and speed blends.
 
-Each dry track stores about 1.5 s at 11.025 kHz. The player uses the
+The dry tracks sample at 11.025 kHz. The sedan stores roughly 0.375 s per
+track to fit eight speeds and both loads within the 3 MB fleet budget. The
+other six banks keep their original 1.5 s tracks. The player uses the
 exact length in firings to recover the speed between anchor speeds.
 
 Each record starts with rpm (u16), cycles (u8), cylinders (u8) and frame

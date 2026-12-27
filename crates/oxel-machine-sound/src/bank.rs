@@ -8,6 +8,7 @@ pub enum Engine {
     #[default]
     Pickup,
     Rally,
+    Sedan,
     Motorcycle,
     Buggy,
     SixWheeler,
@@ -19,6 +20,7 @@ impl Engine {
         match self {
             Self::Pickup => &PICKUP,
             Self::Rally => &RALLY,
+            Self::Sedan => &SEDAN,
             Self::Motorcycle => &MOTORCYCLE,
             Self::Buggy => &BUGGY,
             Self::SixWheeler => &SIX_WHEELER,
@@ -111,6 +113,7 @@ const fn index<const N: usize>(mut bytes: &'static [u8]) -> [Band; N] {
 }
 
 static PICKUP: [Band; 8] = index(include_bytes!("../engines/pickup.pcm"));
+static SEDAN: [Band; 8] = index(include_bytes!("../engines/sedan.pcm"));
 static RALLY: [Band; 7] = index(include_bytes!("../engines/rally.pcm"));
 static MOTORCYCLE: [Band; 7] = index(include_bytes!("../engines/motorcycle.pcm"));
 static BUGGY: [Band; 7] = index(include_bytes!("../engines/buggy.pcm"));
@@ -138,6 +141,7 @@ mod tests {
             Engine::Buggy,
             Engine::Motorcycle,
             Engine::Rally,
+            Engine::Sedan,
             Engine::SixWheeler,
             Engine::Outboard,
         ] {
@@ -210,6 +214,7 @@ mod tests {
         for engine in [
             Engine::Pickup,
             Engine::Rally,
+            Engine::Sedan,
             Engine::Motorcycle,
             Engine::Buggy,
             Engine::SixWheeler,
