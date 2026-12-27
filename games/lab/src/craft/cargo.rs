@@ -31,7 +31,16 @@ pub const CARD: Card = Card {
     reach: 3.5,
     only: None,
     build: || Box::<Cargo>::default(),
-    shapes: || vec![planks(HALF), drum(), planks(SMALL), planks(BOX), ball()],
+    shapes: || {
+        vec![
+            planks(HALF, OLD_WOOD),
+            drum(),
+            planks(SMALL, OLD_WOOD),
+            planks(BOX, OLD_WOOD),
+            ball(),
+            planks(HALF, [0.53, 0.38, 0.21]),
+        ]
+    },
     hooks: &[],
     switches: &[],
     bench: false,
@@ -41,6 +50,9 @@ pub const CARD: Card = Card {
 /// water.
 const HALF: DVec3 = dvec3(0.75, 0.55, 0.75);
 const MASS: f64 = 350.;
+/// The same with nothing in it: 11 m² of pine planks, 15 mm thick. One person drags it.
+const BARE: f64 = 80.;
+const OLD_WOOD: [f32; 3] = [0.30, 0.185, 0.095];
 /// The same of one that goes onto the bed of the pickup, between the wheels.
 const SMALL: DVec3 = dvec3(0.4, 0.25, 0.4);
 const LIGHT: f64 = 45.;
@@ -56,7 +68,7 @@ const DRUM: [f64; 2] = [0.29, 0.44];
 const EMPTY: f64 = 20.;
 const WATER: f64 = 50.;
 /// Which shape, how many metres to the left of the first crate, and how high on others.
-const SET: [(usize, f64, f64); 7] = [
+const SET: [(usize, f64, f64); 8] = [
     (0, 0., 0.),
     (0, 2.1, 0.),
     (1, -1.7, 0.),
@@ -64,6 +76,7 @@ const SET: [(usize, f64, f64); 7] = [
     (3, 3.5, 0.),
     (3, 3.52, 2. * BOX.y + 0.005),
     (4, -2.6, 0.),
+    (5, -4.4, 0.),
 ];
 /// A few people against it, N, enough to slide it over dry ground. Nobody pushes
 /// what runs from them this fast, m/s. And one of them jumping onto it, N s. All
@@ -92,6 +105,7 @@ fn thing(shape: usize) -> (Solid, DVec3, f64) {
         0 => block(HALF, MASS),
         2 => block(SMALL, LIGHT),
         3 => block(BOX, APPLES),
+        5 => block(HALF, BARE),
         4 => {
             let [radius, mass, bounce] = BALL;
             let ball = Solid::new(Form::ball(radius), 1.).weighing(mass);
@@ -235,9 +249,9 @@ impl Craft for Cargo {
 }
 
 /// Planks on a frame, with a brace across each side and steel on the corners.
-fn planks(size: DVec3) -> Shape {
+fn planks(size: DVec3, colour: [f32; 3]) -> Shape {
     let mut all = Shape::default();
-    let wood = |k: usize| [0.30, 0.185, 0.095].map(|c| c * [1., 0.82, 0.93, 0.76][k % 4]);
+    let wood = |k: usize| colour.map(|c| c * [1., 0.82, 0.93, 0.76][k % 4]);
     let (dark, steel) = ([0.2, 0.12, 0.06], [0.24, 0.24, 0.25]);
     // Thickness of the frame.
     let beam = 0.09 * size.y;
