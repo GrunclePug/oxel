@@ -44,6 +44,7 @@ mod shade;
 mod sheets;
 mod shelter;
 mod shroud;
+pub mod sides;
 mod skylight;
 mod solids;
 mod style;
