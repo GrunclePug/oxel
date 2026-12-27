@@ -487,7 +487,10 @@ mod tests {
             ..Default::default()
         }));
         let mut t = Patch::new([0, 0], &site, 0);
-        t.data[0].env.snow_pressed_m = 0.01;
+        // The preview misses the tracks. Make the thawed patch thinner
+        // than its quarter mean so no ice remains after redistribution.
+        t.data[3].env.snow_depth *= 0.5;
+        t.data[3].env.snow_swe *= 0.5;
         for i in [2, 3] {
             t.data[i].env.snow_pressed_m = 0.04;
             t.data[i].layer.passes = 2.;
