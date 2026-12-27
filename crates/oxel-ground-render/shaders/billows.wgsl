@@ -119,7 +119,7 @@ struct Billows {
 // must not change the weight or depth of a cloud in front of it.
 fn billows_weight(through:f32,passes:f32,t:f32)->f32 {
     let taken=through-max(through*passes,BILLOWS_LEFT);
-    return taken*deck_ends(t)/(1.-BILLOWS_LEFT);
+    return taken*cloud_volume(t)/(1.-BILLOWS_LEFT);
 }
 /// The clouds on a ray that ends at `end`. `dice` is a number of its own for each pixel.
 fn billows_dry(ray:vec3f, end:f32, dice:f32)->Billows {
@@ -127,7 +127,8 @@ fn billows_dry(ray:vec3f, end:f32, dice:f32)->Billows {
     if frame.deck[2].w<=0. { return out; }
     var span=deck_span(frame.deck[0].w,ray);
     span.y=min(span.y,min(end,deck_far()));
-    if span.x>=span.y || deck_ends(span.x)<=0. { return out; }
+    if cloud_planet()>=1. { span.y=min(span.y,CLOUD_TEXTURE_RANGE); }
+    if span.x>=span.y || cloud_volume(span.x)<=0. { return out; }
     let sun=frame.solar.xyz;
     let turns=deck_turns(dot(ray,sun));
     // Light on a cloud from all sides, for each unit of what it takes.
@@ -475,7 +476,7 @@ fn billows_can_hit(ray: vec3f, z: f32, end_dist: f32, over_land: bool) -> bool {
     }
     let span = deck_span(here, ray);
     let end = min(span.y, min(end_dist, deck_far()));
-    return span.x < end && deck_ends(span.x) > 0.;
+    return span.x < end && cloud_volume(span.x) > 0.;
 }
 
 fn billows_dice(h: vec2i, beat: u32) -> f32 {

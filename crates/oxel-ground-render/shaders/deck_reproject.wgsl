@@ -67,10 +67,6 @@ const REPROJ_SUB = array<vec2i, 4>(vec2i(0, 0), vec2i(1, 1), vec2i(1, 0), vec2i(
 
 fn reproj_far() -> f32 { return frame.deck[9].y; }
 
-fn reproj_ends(t: f32) -> f32 {
-    return 1. - smoothstep(0.6, 1., t / reproj_far());
-}
-
 fn reproj_pass(here: f32, ray: vec3f, high: f32) -> vec2f {
     let a = max((1. - ray.y * ray.y) / (2. * REPROJ_EARTH), 1e-12);
     let c = here - high;
@@ -107,7 +103,7 @@ fn reproj_can_hit(ray: vec3f, z: f32, end_dist: f32, over_land: bool) -> bool {
     }
     let span = reproj_span(here, ray);
     let end = min(span.y, min(end_dist, reproj_far()));
-    return span.x < end && reproj_ends(span.x) > 0.;
+    return span.x < end && cloud_volume(span.x) > 0.;
 }
 
 fn reproj_end_dist(uv: vec2f, z: f32) -> f32 {

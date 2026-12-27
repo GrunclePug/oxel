@@ -207,6 +207,18 @@ fn ice_span(ray:vec3f, end:f32)->vec4f {
     let gaps=select(vec2f(tangent),inner,inner.x<inner.y);
     return vec4f(begins,clamp(gaps,vec2f(begins),vec2f(to)),to);
 }
+const CLOUD_TEXTURE_RANGE=7.5e4;
+fn cloud_planet()->f32 {
+    return frame.deck[12].z*smoothstep(8e3,2e4,frame.globe.y);
+}
+/// At a distance individual heaps become texture within a bank. The
+/// volume, its shadows and the planet material share this one transition.
+/// A world without a weather map still draws to the full local range.
+fn cloud_volume(t:f32)->f32 {
+    let sky=cloud_planet();
+    let local=1.-smoothstep(0.6,1.,t/frame.deck[9].y);
+    return local*(1.-sky*smoothstep(2.5e4,CLOUD_TEXTURE_RANGE,t));
+}
 /// How far a cloud ray is allowed to look even when there is no local deck.
 fn cloud_limit()->f32 {
     return select(frame.deck[9].y,1e9,frame.deck[6].w>0. && frame.globe.x>0.);
