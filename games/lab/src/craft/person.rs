@@ -240,7 +240,8 @@ impl Mover for Walk {
 mod tests {
     use super::*;
     use crate::craft::{Helm, Keys, bumps::Bumps};
-    use oxel_bodies::{Bodies, Part, Pose, Solid};
+    use oxel_bodies::{Bodies, Pose, Solid};
+    use oxel_bolts::Exhibit;
     use oxel_ground::{Column, Controls};
     use std::f64::consts::{FRAC_PI_4, TAU};
 
@@ -328,28 +329,19 @@ mod tests {
         let on = |x: f64, y: f64, z: f64| Pose::at(Location::new(x, y, z));
         let cuboid = |half: [f64; 3]| Solid::new(Shape::cuboid(half), heavy);
         let drum = |radius: f64, half: f64| Solid::new(Shape::Cylinder { radius, half }, heavy);
-        // A plate on the floor, a pipe and the ring of a flange on it.
-        let flange = Solid::of([
-            Part::new(Shape::cuboid([0.35, 0.02, 0.35]), heavy).at([0., 0.02, 0.]),
-            Part::new(
-                Shape::Cylinder {
-                    radius: 0.09,
-                    half: 0.5,
-                },
-                heavy,
-            )
-            .at([0., 0.54, 0.]),
-            Part::new(
-                Shape::Cylinder {
-                    radius: 0.17,
-                    half: 0.04,
-                },
-                heavy,
-            )
-            .at([0., 0.95, 0.]),
-        ]);
+        // The benches as they stand there: with their braces, and with the lower
+        // flange on its nuts or down on the braces.
+        let bench = |kind: Exhibit, sunk: f64| {
+            let all = kind.ready(9.81);
+            let plate = all.all.parts[all.plate].at;
+            let nuts = if sunk > 0. { 0 } else { kind.bolts() };
+            let solid = kind.stand(kind.weighs(&all), Some(plate), sunk, nuts);
+            vec![(solid, on(0., 0., 0.))]
+        };
         vec![
-            ("flange", vec![(flange, on(0., 0., 0.))]),
+            ("flange", bench(Exhibit::Flange, 0.)),
+            ("flange that is down", bench(Exhibit::Flange, 0.38)),
+            ("wheel", bench(Exhibit::Wheel, 0.)),
             ("box", vec![(cuboid([0.6, 0.5, 0.6]), on(0., 0.5, 0.))]),
             (
                 "knee-high box",
@@ -439,9 +431,11 @@ mod tests {
                 gone = way * ((to[0] - at[0]) * sin + (to[2] - at[2]) * cos);
             }
         }
+        // The braces of the flange stand at the shin, and whoever runs trips over them.
+        let trips = *how == How::Jump || *how == How::Run && name.starts_with("flange");
         let what = match () {
             () if !to.iter().all(|x| x.is_finite()) => "they are nowhere",
-            () if fell && *how != How::Jump => "they fell",
+            () if fell && !trips => "they fell",
             () if lies => "they still lie",
             () if gone < 1.5 => "they did not get away",
             () if to[1].abs() > 0.1 && to[0].hypot(to[2]) > 2. => "they are not on the ground",
