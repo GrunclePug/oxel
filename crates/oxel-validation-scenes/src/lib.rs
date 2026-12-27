@@ -9,9 +9,11 @@ use oxel_ground::Location;
 use std::{collections::BTreeMap, sync::Arc};
 
 pub mod beach;
+pub mod bike;
 pub mod cargo;
 pub mod cases;
 pub mod dam;
+pub mod flange;
 pub mod hand;
 pub mod joint;
 pub mod pace;
@@ -42,12 +44,18 @@ pub const SHOWS: &[Show] = &[
         "Ball into sand",
         cases::ball_into_sand,
     ),
+    Show::new("bolts/pipe-flange", "Pipe flange", flange::pipe_flange),
     Show::new(
         "cloth/tarpaulin-in-a-storm",
         "Tarpaulin in a storm",
         tarp::scene,
     ),
     Show::new("dust/puff-in-wind", "Puff in wind", cases::puff_in_wind),
+    Show::new(
+        "fleet/motorcycle-lean-and-balance",
+        "Motorcycle lean",
+        bike::lean_and_balance,
+    ),
     Show::new(
         "prints/ridges-under-snowfall",
         "Print under new snow",

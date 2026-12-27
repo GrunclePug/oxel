@@ -14,6 +14,7 @@ use oxel_bolts::{
     thread::{FLANK, limits},
     tool::HAND,
 };
+use oxel_validation_scenes::scene::Scene;
 use std::{f64::consts::TAU, sync::LazyLock};
 
 pub const RIGS: &[Rig] = &[
@@ -71,6 +72,11 @@ pub const RIGS: &[Rig] = &[
         "bolts/driver",
         "Makita DTW300, leaflet; Fukuoka 2023, J. JIME 58(5), fig. 5",
         driver,
+    ),
+    Rig::new(
+        "bolts/pipe-flange",
+        "ASME B16.5 class 150, lap joint, NPS 4",
+        pipe_flange,
     ),
     Rig::new("bolts/steps", "Every law takes the step it is given", steps),
     Rig::new("bolts/rest", "The cheap form against the contacts", rest),
@@ -1131,6 +1137,41 @@ fn driver(bench: &mut Bench) {
                 bench.target(&TARGETS, id, blows[n - 1] / blows[0]);
             }
         }
+    }
+}
+
+/// A driver takes the eight nuts off one by one. The lower flange hangs on whatever nuts
+/// are left, and then goes down to its braces. The hall shows it.
+fn pipe_flange(bench: &mut Bench) {
+    for rate in [30., 60., 144.] {
+        let Scene {
+            mut world,
+            mut play,
+        } = oxel_validation_scenes::flange::pipe_flange();
+        while play.step(&mut world, 1. / rate) {}
+        let graph = &play.seen.graph;
+        let braces = graph.measured[0][0][1];
+        let drop = graph.ours.last().map_or(f64::NAN, |p| p[1]);
+        bench.within(
+            &format!("way down to the braces against the drawing, {rate} Hz"),
+            "",
+            drop / braces,
+            0.97..=1.03,
+        );
+        let falls = graph.ours.iter().find(|p| p[1] > 0.25 * braces);
+        let falls = falls.map_or(0., |p| p[0]);
+        let hangs = graph.ours.iter().filter(|p| p[0] < falls - 0.3);
+        bench.within(
+            &format!("hangs lower while a nut is left, {rate} Hz"),
+            "mm",
+            1e3 * hangs.map(|p| p[1]).fold(0., f64::max),
+            0.0..=40.,
+        );
+        bench.curve(
+            &format!("{rate} Hz"),
+            ["seconds", "drop m"],
+            graph.ours.iter().copied(),
+        );
     }
 }
 
