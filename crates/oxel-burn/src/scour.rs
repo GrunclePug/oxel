@@ -92,6 +92,35 @@ pub fn damp(water: f64, clay: f64) -> f64 {
     1. + 1.21 * (water - held).max(0.).powf(0.68)
 }
 
+/// Pa of shear that intact root-bound meadow turf bears before tearing (`turf` in `0..=1`,
+/// calibrated smoothly from 0 on bare dirt to 300 Pa for dense grass sod; Temple 1987, Prosser 1995).
+pub fn turf_onset(turf: f64) -> f64 {
+    if !turf.is_finite() {
+        return 0.;
+    }
+    let cover = turf.clamp(0., 1.);
+    (1. + 2.) * 1e2 * cover * cover
+}
+
+/// `[along, up]` launch velocity in m/s for fine dust lifted from a surface into a radial
+/// wall jet of speed `gas_speed` m/s, shear `shear` Pa, and gas density `dense` kg/m³.
+/// Keeps entrained ejecta in a shallow ~2° sheet along the ground (Metzger et al. 2011)
+/// rather than launching nearly vertically on `TAKES`. Returns `[0., 0.]` for non-positive
+/// or non-finite flow inputs.
+pub fn eject(shear: f64, dense: f64, gas_speed: f64) -> [f64; 2] {
+    if !(shear > 0. && dense > 0. && gas_speed > 0.)
+        || !shear.is_finite()
+        || !dense.is_finite()
+        || !gas_speed.is_finite()
+    {
+        return [0., 0.];
+    }
+    let along = 0.5 * gas_speed;
+    let shakes = RISES * (shear / dense).sqrt();
+    let tilt = 2.0_f64.to_radians().tan();
+    [along, shakes.min(tilt * along)]
+}
+
 /// Degrees from which gas that comes up out of a hollow lets go of the ground
 /// behind the rim. Over hills it stays at 10 and leaves at 20, over dunes at 14.
 /// This and the share below were fitted to the craters of `data/craters.tsv`.
@@ -291,5 +320,25 @@ mod tests {
             v.is_finite() && (0.0..=2.).contains(&v),
             "slow gas flung at {v}"
         );
+    }
+
+    #[test]
+    fn eject_stays_flat_along_wall_jet_and_turf_onset_scales_smoothly() {
+        assert_eq!(eject(0., 1.2, 80.), [0., 0.]);
+        assert_eq!(eject(500., f64::NAN, 120.), [0., 0.]);
+        assert_eq!(eject(500., 0., 120.), [0., 0.]);
+        assert_eq!(eject(500., -1., 120.), [0., 0.]);
+        assert_eq!(eject(500., 1.2, 0.), [0., 0.]);
+        assert_eq!(eject(500., 1.2, -5.), [0., 0.]);
+        let [along, up] = eject(500., 0.4, 120.);
+        assert!(along >= 50., "fast horizontal wall jet carry: {along}");
+        assert!(
+            up > 0. && up / along <= 0.04,
+            "shallow ~2 deg sheet: along={along} up={up}"
+        );
+        assert_eq!(turf_onset(0.), 0.);
+        assert_eq!(turf_onset(f64::NAN), 0.);
+        assert!((turf_onset(1.) - 300.).abs() < 1e-9);
+        assert!(turf_onset(0.5) > 0. && turf_onset(0.5) < turf_onset(1.));
     }
 }

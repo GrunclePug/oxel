@@ -216,6 +216,31 @@ impl Reach {
     pub fn radius(&self) -> f64 {
         self.fan.reach
     }
+    /// Half-thickness in m of the radial wall jet running along the ground below `place`
+    /// (`0.09 * run + 0.01 * away`, Poreh 1967 / Launder & Rodi 1983), or 0 when the jet
+    /// is off. `run` is measured along the ground plane from the jet's virtual origin
+    /// projection, matching [`Self::wind`].
+    pub fn sheet_thickness(&self, place: Location) -> f64 {
+        if self.fan.reach <= 0. {
+            return 0.;
+        }
+        let up = self.up;
+        let hit = place.relative_to(
+            self.blast
+                .from
+                .translated(self.blast.way.map(|v| v * self.away)),
+        );
+        let above = (dot(hit, up) - self.rises).max(0.);
+        let Some((ray, _)) = self.seen(place.translated(up.map(|v| -v * above))) else {
+            return 0.;
+        };
+        let meets = -dot(ray, up);
+        if meets <= 0. {
+            return 0.;
+        }
+        let slide: Vec3 = std::array::from_fn(|i| ray[i] + up[i] * meets);
+        TAKES_IN * size(slide) + 1e-2 * self.away
+    }
     /// A place seen from the point that the jet seems to come from, and how far
     /// down the jet it is.
     fn seen(&self, place: Location) -> Option<(Vec3, f64)> {
@@ -488,5 +513,48 @@ mod tests {
         let dent = reach.dents(close);
         assert!(load.p.is_finite() && load.p <= 25.01 * reach.top());
         assert!(dent.is_finite() && dent <= 25.01 * DENTS * reach.top());
+    }
+
+    #[test]
+    fn sheet_thickness_grows_linearly_with_wall_jet_run() {
+        let blast = Blast {
+            from: Location::default().translated([0., 5., 0.]),
+            way: [0., -1., 0.],
+            plume: PLUME,
+        };
+        let reach = Reach::new(&blast, 5., &Air::default(), 1e-4, 0.01);
+        let near = reach.sheet_thickness(Location::default().translated([2., 0., 0.]));
+        let far = reach.sheet_thickness(Location::default().translated([10., 0., 0.]));
+        assert!((near - (0.09 * 2. + 0.01 * 5.)).abs() < 1e-9, "near={near}");
+        assert!((far - (0.09 * 10. + 0.01 * 5.)).abs() < 1e-9, "far={far}");
+        let above = reach.sheet_thickness(Location::default().translated([0., 8., 0.]));
+        assert!((above - 0.01 * 5.).abs() < 1e-9, "above={above}");
+        let off = Reach::new(
+            &Blast {
+                way: [0., -1., 0.],
+                ..Blast::default()
+            },
+            5.,
+            &Air::default(),
+            1e-4,
+            0.01,
+        );
+        assert_eq!(off.sheet_thickness(Location::default()), 0.);
+        // Tilted jet stays finite and grows monotonically with distance from its virtual origin.
+        let tilt = 0.25_f64;
+        let tilted = Reach::new(
+            &Blast {
+                from: Location::default().translated([0., 5., 0.]),
+                way: [tilt.sin(), -tilt.cos(), 0.],
+                plume: PLUME,
+            },
+            5. / tilt.cos(),
+            &Air::default(),
+            1e-4,
+            0.01,
+        );
+        let t_near = tilted.sheet_thickness(Location::default().translated([2., 0., 0.]));
+        let t_far = tilted.sheet_thickness(Location::default().translated([10., 0., 0.]));
+        assert!(t_near > 0. && t_far > t_near, "tilted: {t_near} -> {t_far}");
     }
 }
