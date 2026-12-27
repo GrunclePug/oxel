@@ -114,10 +114,6 @@ const GAPS: &[(&str, &[&str])] = &[
         &["turn.peak_20", "turn.peak_60"],
     ),
     (
-        "packed soil bears more since the last fit of the root law, which wants another",
-        &["pull.birch", "pull.oak_23", "break.scots"],
-    ),
-    (
         "twice as strong as the one tree pulled, reason unknown, a smaller oak fits",
         &["pull.oak_37"],
     ),
