@@ -1,0 +1,541 @@
+//! Durable snapshots for the world authority and partial local caches.
+//! Every call here belongs on a worker. All readers use a single read transaction.
+use crate::{
+    Address, Band, Commit, Digest, Edit, Object, Quantity, Supply, Version, digest,
+    object::{chart, invalid},
+    tree::{self, Objects},
+};
+use redb::{Database, ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::File,
+    io,
+    path::Path,
+};
+
+const OBJECTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("objects-v1");
+const ROOTS: TableDefinition<u64, &[u8]> = TableDefinition::new("roots-v1");
+
+fn bytes(
+    table: &impl ReadableTable<&'static [u8], &'static [u8]>,
+    id: Digest,
+) -> io::Result<Option<Vec<u8>>> {
+    let Some(row) = table.get(id.as_slice()).map_err(io::Error::other)? else {
+        return Ok(None);
+    };
+    if digest(row.value()) != id {
+        return Err(invalid("object digest mismatch"));
+    }
+    Ok(Some(row.value().to_vec()))
+}
+fn load(
+    table: &impl ReadableTable<&'static [u8], &'static [u8]>,
+    id: Digest,
+) -> io::Result<Object> {
+    Object::decode(
+        &bytes(table, id)?
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "missing object"))?,
+    )
+}
+
+fn commit_at(version: u64, data: &[u8]) -> io::Result<Commit> {
+    let (head, _) = data
+        .split_first_chunk::<64>()
+        .ok_or_else(|| invalid("missing commit"))?;
+    let [parent, root] = *head.as_chunks::<32>().0.first_chunk().expect("two digests");
+    Ok(Commit {
+        version,
+        parent,
+        root,
+    })
+}
+fn head(table: &impl ReadableTable<u64, &'static [u8]>) -> io::Result<Commit> {
+    let (v, data) = table
+        .last()
+        .map_err(io::Error::other)?
+        .ok_or_else(|| invalid("missing world head"))?;
+    commit_at(v.value(), data.value())
+}
+fn header(c: Commit) -> Vec<u8> {
+    [c.parent, c.root].as_flattened().to_vec()
+}
+
+pub struct WorldStore {
+    db: Database,
+    identity: Object,
+}
+/// Staged work contains only the paths and values touched by this step.
+/// Recheck its parent in the write transaction before making any of it visible.
+pub struct Prepared {
+    base: Commit,
+    result: Commit,
+    objects: Objects,
+    metadata: Vec<u8>,
+}
+impl Prepared {
+    pub fn result(&self) -> Commit {
+        self.result
+    }
+    /// Compare at the same version after an uncertain disk write. This
+    /// distinguishes equal end states with different sources or changed bands.
+    pub fn receipt(&self) -> Digest {
+        digest(&self.metadata)
+    }
+    pub fn bytes(&self) -> usize {
+        self.metadata.len() + self.objects.values().map(Vec::len).sum::<usize>()
+    }
+}
+
+impl WorldStore {
+    /// A fast open trusts a locally maintained file. Run open_checked on a
+    /// copy after external damage, before trying to read or repair it.
+    pub fn open(
+        path: impl AsRef<Path>,
+        world: u64,
+        seed: u64,
+        generator: u32,
+        schema: &[Quantity],
+    ) -> io::Result<Self> {
+        Self::start(path.as_ref(), world, seed, generator, schema, false)
+    }
+    pub fn open_checked(
+        path: impl AsRef<Path>,
+        world: u64,
+        seed: u64,
+        generator: u32,
+        schema: &[Quantity],
+    ) -> io::Result<Self> {
+        Self::start(path.as_ref(), world, seed, generator, schema, true)
+    }
+    fn start(
+        path: &Path,
+        world: u64,
+        seed: u64,
+        generator: u32,
+        schema: &[Quantity],
+        check: bool,
+    ) -> io::Result<Self> {
+        let mut schema = schema.to_vec();
+        schema.sort_by_key(|q| q.id);
+        let identity = Object::Root {
+            world,
+            seed,
+            generator,
+            schema,
+            trees: BTreeMap::new(),
+        };
+        let encoded = identity.encode()?;
+        let db = if check || path.try_exists()? {
+            Database::builder()
+                .set_check_integrity_on_open(check)
+                .open(path)
+                .map_err(io::Error::other)?
+        } else {
+            let file = File::create_new(path)?;
+            let db = Database::builder()
+                .create_with_backend(redb::backends::FileBackend::new(file))
+                .map_err(io::Error::other)?;
+            Self::initialise(&db, &encoded)?;
+            db
+        };
+        let store = Self { db, identity };
+        let tx = store.db.begin_read().map_err(io::Error::other)?;
+        let roots = tx.open_table(ROOTS).map_err(io::Error::other)?;
+        let table = tx.open_table(OBJECTS).map_err(io::Error::other)?;
+        store.root(&table, head(&roots)?.root)?;
+        if check {
+            for entry in table.iter().map_err(io::Error::other)? {
+                let (k, v) = entry.map_err(io::Error::other)?;
+                if digest(v.value()) != k.value() {
+                    return Err(invalid("damaged object"));
+                }
+                Object::decode(v.value())?;
+            }
+        }
+        Ok(store)
+    }
+    fn initialise(db: &Database, encoded: &[u8]) -> io::Result<()> {
+        let c = Commit {
+            version: 0,
+            parent: [0; 32],
+            root: digest(encoded),
+        };
+        let mut tx = db.begin_write().map_err(io::Error::other)?;
+        tx.set_two_phase_commit(true);
+        tx.open_table(OBJECTS)
+            .map_err(io::Error::other)?
+            .insert(c.root.as_slice(), encoded)
+            .map_err(io::Error::other)?;
+        tx.open_table(ROOTS)
+            .map_err(io::Error::other)?
+            .insert(0, header(c).as_slice())
+            .map_err(io::Error::other)?;
+        tx.commit().map_err(io::Error::other)
+    }
+    fn root(
+        &self,
+        table: &impl ReadableTable<&'static [u8], &'static [u8]>,
+        id: Digest,
+    ) -> io::Result<BTreeMap<[u8; 2], Digest>> {
+        let mut object = load(table, id)?;
+        let Object::Root { trees, .. } = &mut object else {
+            return Err(invalid("wrong root type"));
+        };
+        let trees = std::mem::take(trees);
+        if object != self.identity {
+            return Err(invalid("world, seed, generator or schema mismatch"));
+        }
+        Ok(trees)
+    }
+
+    pub fn head(&self) -> io::Result<Commit> {
+        let tx = self.db.begin_read().map_err(io::Error::other)?;
+        head(&tx.open_table(ROOTS).map_err(io::Error::other)?)
+    }
+    pub fn at(&self, v: Version) -> io::Result<Option<Commit>> {
+        let tx = self.db.begin_read().map_err(io::Error::other)?;
+        let roots = tx.open_table(ROOTS).map_err(io::Error::other)?;
+        roots
+            .get(v)
+            .map_err(io::Error::other)?
+            .map(|row| commit_at(v, row.value()))
+            .transpose()
+    }
+    pub fn receipt(&self, version: Version) -> io::Result<Option<Digest>> {
+        let tx = self.db.begin_read().map_err(io::Error::other)?;
+        let roots = tx.open_table(ROOTS).map_err(io::Error::other)?;
+        Ok(roots
+            .get(version)
+            .map_err(io::Error::other)?
+            .map(|v| digest(v.value())))
+    }
+    pub fn object(&self, id: Digest) -> io::Result<Option<Vec<u8>>> {
+        let tx = self.db.begin_read().map_err(io::Error::other)?;
+        bytes(&tx.open_table(OBJECTS).map_err(io::Error::other)?, id)
+    }
+    pub fn read(&self, root: Digest, address: Address, band: Band) -> io::Result<Option<Vec<u8>>> {
+        let tx = self.db.begin_read().map_err(io::Error::other)?;
+        let table = tx.open_table(OBJECTS).map_err(io::Error::other)?;
+        tree::lookup(
+            |id| load(&table, id),
+            &self.root(&table, root)?,
+            address,
+            band,
+        )
+    }
+    pub fn walk(
+        &self,
+        old: Digest,
+        new: Digest,
+        visit: impl FnMut(Address) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let tx = self.db.begin_read().map_err(io::Error::other)?;
+        let table = tx.open_table(OBJECTS).map_err(io::Error::other)?;
+        tree::difference(
+            |id| load(&table, id),
+            &self.root(&table, old)?,
+            &self.root(&table, new)?,
+            visit,
+        )
+    }
+    /// Compute the new root without holding a writer lock. The changes list
+    /// names bands in the resulting snapshot, without duplicating their bytes.
+    pub fn prepare(
+        &self,
+        parent: Commit,
+        edits: &[Edit<'_>],
+        sources: &[Supply],
+    ) -> io::Result<Prepared> {
+        let tx = self.db.begin_read().map_err(io::Error::other)?;
+        if head(&tx.open_table(ROOTS).map_err(io::Error::other)?)? != parent {
+            return Err(invalid("stale parent"));
+        }
+        let table = tx.open_table(OBJECTS).map_err(io::Error::other)?;
+        let mut next = self.identity.clone();
+        let Object::Root { schema, trees, .. } = &mut next else {
+            unreachable!()
+        };
+        *trees = self.root(&table, parent.root)?;
+        let mut objects = tree::build(|id| load(&table, id), schema, trees, edits, sources)?;
+        let result = Commit {
+            version: parent
+                .version
+                .checked_add(1)
+                .ok_or_else(|| invalid("version full"))?,
+            parent: parent.root,
+            root: tree::stage(&mut objects, next),
+        };
+        let mut metadata = header(result);
+        metadata.extend((edits.len() as u64).to_le_bytes());
+        for edit in edits {
+            metadata.extend(chart(edit.address));
+            for v in edit.address.ijh() {
+                metadata.extend(v.to_le_bytes());
+            }
+            metadata.extend(edit.band.quantity.to_le_bytes());
+            metadata.extend(edit.band.step.to_le_bytes());
+        }
+        for s in sources {
+            metadata.extend(s.quantity.to_le_bytes());
+            metadata.extend(s.source.to_le_bytes());
+            metadata.extend(s.amount.to_le_bytes());
+        }
+        Ok(Prepared {
+            base: parent,
+            result,
+            objects,
+            metadata,
+        })
+    }
+    /// On I/O error close all owners and reopen. Check the prepared receipt
+    /// at its version before retrying. The final sync may have lost its reply.
+    pub fn publish(&self, p: Prepared) -> io::Result<Commit> {
+        let mut tx = self.db.begin_write().map_err(io::Error::other)?;
+        tx.set_two_phase_commit(true);
+        {
+            let mut roots = tx.open_table(ROOTS).map_err(io::Error::other)?;
+            if head(&roots)? != p.base {
+                return Err(invalid("stale parent"));
+            }
+            let mut table = tx.open_table(OBJECTS).map_err(io::Error::other)?;
+            for (id, data) in p.objects {
+                let exists = table
+                    .get(id.as_slice())
+                    .map_err(io::Error::other)?
+                    .map(|v| v.value() == data);
+                if exists == Some(false) {
+                    return Err(invalid("damaged existing object"));
+                }
+                if exists.is_none() {
+                    table
+                        .insert(id.as_slice(), data.as_slice())
+                        .map_err(io::Error::other)?;
+                }
+            }
+            roots
+                .insert(p.result.version, p.metadata.as_slice())
+                .map_err(io::Error::other)?;
+        }
+        tx.commit().map_err(io::Error::other)?;
+        Ok(p.result)
+    }
+    pub fn commit(
+        &self,
+        parent: Commit,
+        edits: &[Edit<'_>],
+        sources: &[Supply],
+    ) -> io::Result<Commit> {
+        self.publish(self.prepare(parent, edits, sources)?)
+    }
+
+    pub fn import(&self, id: Digest, data: &[u8]) -> io::Result<()> {
+        self.import_many(&[(id, data)])
+    }
+    /// Batch received objects to share a sync. A partial cache is fine.
+    pub fn import_many(&self, objects: &[(Digest, &[u8])]) -> io::Result<()> {
+        let mut tx = self.db.begin_write().map_err(io::Error::other)?;
+        tx.set_two_phase_commit(true);
+        {
+            let mut table = tx.open_table(OBJECTS).map_err(io::Error::other)?;
+            for &(id, data) in objects {
+                if digest(data) != id {
+                    return Err(invalid("bad object digest"));
+                }
+                Object::decode(data)?;
+                table
+                    .insert(id.as_slice(), data)
+                    .map_err(io::Error::other)?;
+            }
+        }
+        tx.commit().map_err(io::Error::other)
+    }
+    /// Only for a client cache after the server has authenticated the commit.
+    /// Missing descendants cause NotFound on access, never generated values.
+    pub fn adopt(&self, c: Commit) -> io::Result<()> {
+        let mut tx = self.db.begin_write().map_err(io::Error::other)?;
+        tx.set_two_phase_commit(true);
+        {
+            let mut roots = tx.open_table(ROOTS).map_err(io::Error::other)?;
+            let old = head(&roots)?;
+            if old == c {
+                return Ok(());
+            }
+            if c.version <= old.version || (c.version == old.version + 1 && c.parent != old.root) {
+                return Err(invalid("wrong cache head"));
+            }
+            self.root(&tx.open_table(OBJECTS).map_err(io::Error::other)?, c.root)?;
+            roots
+                .insert(c.version, header(c).as_slice())
+                .map_err(io::Error::other)?;
+        }
+        tx.commit().map_err(io::Error::other)
+    }
+
+    /// Run off the tick, between import batches. Keep the current head and
+    /// every explicit pin. A parent reference alone does not pin history.
+    pub fn collect(&self, keep: &[Commit]) -> io::Result<usize> {
+        let mut tx = self.db.begin_write().map_err(io::Error::other)?;
+        tx.set_two_phase_commit(true);
+        let removed = {
+            let mut roots = tx.open_table(ROOTS).map_err(io::Error::other)?;
+            let mut table = tx.open_table(OBJECTS).map_err(io::Error::other)?;
+            let current = head(&roots)?;
+            let mut todo = vec![current.root];
+            let mut versions = BTreeSet::from([current.version]);
+            for &c in keep {
+                let v = roots
+                    .get(c.version)
+                    .map_err(io::Error::other)?
+                    .ok_or_else(|| invalid("unknown pin"))?;
+                if commit_at(c.version, v.value())? != c {
+                    return Err(invalid("wrong pin"));
+                }
+                versions.insert(c.version);
+                todo.push(c.root);
+            }
+            let mut seen = BTreeSet::new();
+            while let Some(id) = todo.pop() {
+                if seen.insert(id)
+                    && let Some(row) = bytes(&table, id)?
+                {
+                    todo.extend(Object::decode(&row)?.links());
+                }
+            }
+            roots
+                .retain(|v, _| versions.contains(&v))
+                .map_err(io::Error::other)?;
+            let n = table.len().map_err(io::Error::other)?;
+            table
+                .retain(|k, _| k.first_chunk().is_some_and(|k: &Digest| seen.contains(k)))
+                .map_err(io::Error::other)?;
+            n - table.len().map_err(io::Error::other)?
+        };
+        tx.commit().map_err(io::Error::other)?;
+        Ok(removed as usize)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Merge;
+    use redb::{BackendError, StorageBackend, backends::FileBackend};
+    use std::{
+        fs::File,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+        },
+    };
+
+    #[derive(Debug)]
+    struct Limited {
+        file: FileBackend,
+        full: Arc<AtomicBool>,
+        syncs: Arc<AtomicUsize>,
+    }
+    impl StorageBackend for Limited {
+        fn len(&self) -> Result<u64, BackendError> {
+            self.file.len()
+        }
+        fn read(&self, off: u64, out: &mut [u8]) -> Result<(), BackendError> {
+            self.file.read(off, out)
+        }
+        fn set_len(&self, len: u64) -> Result<(), BackendError> {
+            self.file.set_len(len)
+        }
+        fn sync_data(&self) -> Result<(), BackendError> {
+            self.file.sync_data()?;
+            if self.syncs.fetch_sub(1, Ordering::Relaxed) == 1 {
+                return Err(io::Error::other("lost sync acknowledgement").into());
+            }
+            Ok(())
+        }
+        fn write(&self, off: u64, bytes: &[u8]) -> Result<(), BackendError> {
+            if self.full.load(Ordering::Relaxed) {
+                return Err(io::Error::from(io::ErrorKind::StorageFull).into());
+            }
+            self.file.write(off, bytes)
+        }
+    }
+
+    #[test]
+    fn failed_commit_reopens_at_an_atomic_boundary() {
+        for lost_ack in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("world");
+            let full = Arc::new(AtomicBool::new(false));
+            let syncs = Arc::new(AtomicUsize::new(usize::MAX));
+            let backend = Limited {
+                syncs: syncs.clone(),
+                file: FileBackend::new(File::create_new(&path).unwrap()),
+                full: full.clone(),
+            };
+            let db = Database::builder().create_with_backend(backend).unwrap();
+            let schema = [Quantity {
+                id: 1,
+                merge: Merge::Replace,
+            }];
+            let identity = Object::Root {
+                world: 11,
+                seed: 0,
+                generator: 12,
+                schema: schema.to_vec(),
+                trees: BTreeMap::new(),
+            };
+            WorldStore::initialise(&db, &identity.encode().unwrap()).unwrap();
+            let store = WorldStore { db, identity };
+            let address = Address::flat(2, [0; 3]);
+            let band = Band {
+                quantity: 1,
+                step: 1,
+            };
+            let one = store
+                .commit(
+                    store.head().unwrap(),
+                    &[Edit {
+                        address,
+                        band,
+                        values: Some(&[1]),
+                    }],
+                    &[],
+                )
+                .unwrap();
+            let two = store
+                .prepare(
+                    one,
+                    &[Edit {
+                        address,
+                        band,
+                        values: Some(&[2]),
+                    }],
+                    &[],
+                )
+                .unwrap();
+            let receipt = two.receipt();
+            let expected = if lost_ack {
+                syncs.store(2, Ordering::Relaxed);
+                two.result()
+            } else {
+                full.store(true, Ordering::Relaxed);
+                one
+            };
+            assert!(store.publish(two).is_err());
+            drop(store);
+            let recovered = WorldStore::open(&path, 11, 0, 12, &schema).unwrap();
+            assert_eq!(recovered.head().unwrap(), expected);
+            assert_eq!(recovered.receipt(2).unwrap(), lost_ack.then_some(receipt));
+            assert_eq!(
+                recovered.read(one.root, address, band).unwrap().unwrap(),
+                [1]
+            );
+            assert_eq!(
+                recovered
+                    .read(expected.root, address, band)
+                    .unwrap()
+                    .unwrap(),
+                [expected.version as u8]
+            );
+        }
+    }
+}

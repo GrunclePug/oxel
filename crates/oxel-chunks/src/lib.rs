@@ -21,3 +21,9 @@ pub use tiers::*;
 mod object;
 #[cfg(feature = "disk")]
 pub use object::*;
+#[cfg(feature = "disk")]
+mod tree;
+#[cfg(feature = "disk")]
+mod world;
+#[cfg(feature = "disk")]
+pub use world::{Prepared, WorldStore};
