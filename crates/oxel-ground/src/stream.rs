@@ -91,7 +91,6 @@ pub struct StreamPatch {
 #[derive(Default)]
 pub struct Sent {
     imprints: [u64; 2],
-    world: u64,
 }
 
 impl Picture for Stream {

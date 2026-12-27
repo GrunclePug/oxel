@@ -178,30 +178,32 @@ impl Layers {
             }
             stays
         });
-        let mut draw_one =
-            |coated: &Arc<Coated>, sample: oxel_coat_render::Sample, at: Location, turn: [f64; 4]| {
-                let known = self
-                    .layers
-                    .iter()
-                    .find(|(c, _)| Arc::ptr_eq(c, &coated.layer));
-                let layer = if let Some((_, layer)) = known {
-                    *layer
-                } else {
-                    let own = Arc::downgrade(&coated.cut);
-                    let known = self.cuts.iter().find(|(cut, _)| cut.ptr_eq(&own));
-                    let shape = known.map(|(_, shape)| *shape).unwrap_or_else(|| {
-                        let cut = &coated.cut;
-                        let shape = coats.shape(gpu, &cut.mesh, &cut.surface);
-                        coats.glaze(shape, cut.glass);
-                        self.cuts.push((own, shape));
-                        shape
-                    });
-                    let layer = coats.layer(gpu, shape);
-                    self.layers.push((coated.layer.clone(), layer));
-                    layer
-                };
-                coats.show_sample(gpu, layer, sample, at, turn);
+        let mut draw_one = |coated: &Arc<Coated>,
+                            sample: oxel_coat_render::Sample,
+                            at: Location,
+                            turn: [f64; 4]| {
+            let known = self
+                .layers
+                .iter()
+                .find(|(c, _)| Arc::ptr_eq(c, &coated.layer));
+            let layer = if let Some((_, layer)) = known {
+                *layer
+            } else {
+                let own = Arc::downgrade(&coated.cut);
+                let known = self.cuts.iter().find(|(cut, _)| cut.ptr_eq(&own));
+                let shape = known.map(|(_, shape)| *shape).unwrap_or_else(|| {
+                    let cut = &coated.cut;
+                    let shape = coats.shape(gpu, &cut.mesh, &cut.surface);
+                    coats.glaze(shape, cut.glass);
+                    self.cuts.push((own, shape));
+                    shape
+                });
+                let layer = coats.layer(gpu, shape);
+                self.layers.push((coated.layer.clone(), layer));
+                layer
             };
+            coats.show_sample(gpu, layer, sample, at, turn);
+        };
         for craft in crafts {
             let hide_head = craft.card.is_person() && within == Some(craft.card);
             for (part, coated) in craft.coats.iter().flat_map(|c| c.iter()).enumerate() {

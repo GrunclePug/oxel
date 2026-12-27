@@ -10,7 +10,6 @@ mod look;
 use super::{
     Camera, Card, Craft, Helm, Shape, Shown,
     bumps::{Mover, Moves},
-    coats::Coated,
 };
 pub use aloft::Aloft;
 use egui::Key;
@@ -1027,8 +1026,8 @@ impl Craft for Vessel {
                     let temp = part_heat as f32;
                     coat.sear(
                         |_, out| {
-                            let face = (out[0] * into[0] + out[1] * into[1] + out[2] * into[2])
-                                .max(0.);
+                            let face =
+                                (out[0] * into[0] + out[1] * into[1] + out[2] * into[2]).max(0.);
                             // Windward faces take full stagnation heat; leeward stays cooler.
                             temp * (0.25 + (1. - 0.25) * face)
                         },

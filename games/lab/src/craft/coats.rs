@@ -290,10 +290,6 @@ impl Coated {
     pub fn weigh(&self) -> (Load, f64) {
         (self.load, self.fill)
     }
-    /// What it weighs, kg, and which share of the voids it fills if it lies on a tread.
-    pub fn rides(&self) -> [f64; 2] {
-        [self.load.kg, self.fill]
-    }
     fn update(&mut self, coat: &mut Coat) {
         self.snapshot = self.snapshot.next(coat);
         self.load = coat.load();
@@ -368,6 +364,9 @@ struct Dress {
     coats: Parts,
     worn: Vec<Option<Worn>>,
 }
+type TreeKey = (Slot, u64, u64);
+type TreeCoat = Option<(Worn, Arc<Coated>)>;
+
 /// All coats of a world.
 #[derive(Default)]
 pub struct Wardrobe {
@@ -377,7 +376,7 @@ pub struct Wardrobe {
     asked: HashMap<usize, JoinHandle<Cuts>>,
     fitted: HashMap<usize, Fitted>,
     /// Coats for moved/fallen tree trunk links, keyed by `(slot, span[0], span[1])`.
-    trees: HashMap<(Slot, u64, u64), Option<(Worn, Arc<Coated>)>>,
+    trees: HashMap<TreeKey, TreeCoat>,
 }
 impl Drop for Wardrobe {
     fn drop(&mut self) {
@@ -754,10 +753,7 @@ impl Wardrobe {
             let mut person_changed = false;
             let mut other_changed = false;
             for &hand_idx in &PERSON_HANDS {
-                let Some(hand_worn) = person_dress
-                    .worn
-                    .get_mut(hand_idx)
-                    .and_then(Option::as_mut)
+                let Some(hand_worn) = person_dress.worn.get_mut(hand_idx).and_then(Option::as_mut)
                 else {
                     continue;
                 };
@@ -907,13 +903,14 @@ mod tests {
         let now = Arc::make_mut(&mut dress.coats)[0].as_mut().unwrap();
         Arc::make_mut(now).update(coat);
         let clean = before[0].as_ref().unwrap();
-        assert_eq!(clean.rides(), [0.; 2]);
-        let kg = now.rides()[0];
+        assert_eq!(clean.weigh().0.kg, 0.);
+        assert_eq!(clean.weigh().1, 0.);
+        let kg = now.weigh().0.kg;
         assert!(kg > 0. && Arc::ptr_eq(&clean.layer, &now.layer));
         craft.parts.swap(0, 1);
         let i = wardrobe.fits(&craft, &cuts);
         let moved = wardrobe.dresses[i].coats[1].as_ref().unwrap();
-        assert_eq!(kg, moved.rides()[0]);
+        assert_eq!(kg, moved.weigh().0.kg);
         assert!(!Arc::ptr_eq(&clean.layer, &moved.layer));
     }
 
@@ -1250,7 +1247,10 @@ mod tests {
         let mut world = Domain::new_box(mud_column, [[-10., -10.], [10., 10.]]);
         let mut woods = Woods::new(&mut world, &MUD_PLAN);
         world.step_among(1. / 60., Controls::default(), Some(Location::ZERO), &mut []);
-        woods.saw(&mut world, Location::new(0., 0., -0.5), 0., None);
+        let (_, which, height, _) = woods
+            .find_saw(&world, Location::new(0., 0., -0.5), None)
+            .unwrap();
+        woods.cut(&mut world, which, height, 0.);
 
         let mut wardrobe = Wardrobe::default();
         let settings = Settings::default();
