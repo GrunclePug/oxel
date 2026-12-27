@@ -1642,7 +1642,7 @@ impl Moving {
             let way = l.long * l.axis();
             let mid = foot + 0.5 * way;
             let plate = self.plate.as_ref().filter(|p| {
-                let out = p.roots.is_none() || self.plate_lift() > 0.1 * p.radius;
+                let out = p.roots.is_none() || self.plate_lift() > p.depth;
                 i == 0 && out && p.radius > 0.
             });
             for (guest, g) in guests.iter().enumerate() {
@@ -1692,7 +1692,11 @@ impl Moving {
                 if let Some(plate) = plate.filter(|p| near(foot, p.radius.max(p.depth))) {
                     let middle = foot + l.turn * dvec3(0., -0.4 * plate.depth, 0.);
                     for k in 0..RIM - 1 {
-                        let to = foot + l.turn * plate.corner(k) - middle;
+                        let corner = foot + l.turn * plate.corner(k);
+                        if plate.roots.is_some() && corner.y <= plate.home.y + plate.depth {
+                            continue;
+                        }
+                        let to = corner - middle;
                         hold(
                             &mut combs,
                             None,
@@ -1825,7 +1829,14 @@ impl Moving {
         let (_, v) = p.point(c.link, c.arm);
         let past = v - c.speed;
         let deep = (c.deep - dt * past.dot(c.out)).max(0.);
-        let lag = lag(TWIGS, dt);
+        // Limbs damp with TWIGS; a soil clod scales with its own mass (quarter-critical) so a
+        // light stump does not meet an overdamped wall on a fast grazing touch.
+        let tau = if c.limbs.is_some() {
+            TWIGS
+        } else {
+            0.5 * (self.mass() / CLOD[0]).sqrt()
+        };
+        let lag = lag(tau, dt);
         let felt = (deep - lag * past.dot(c.out)).max(0.);
         let [push, hard] = match c.limbs {
             Some([rung, way]) if c.lever > 0. => self.links[c.link]
@@ -1851,7 +1862,13 @@ impl Moving {
         } else {
             (push, 0.)
         };
-        let grip = if c.lever > 0. { 0.5 * HOOKS } else { HOOKS };
+        let grip = if c.lever > 0. {
+            0.5 * HOOKS
+        } else if c.limbs.is_none() {
+            SLIDES
+        } else {
+            HOOKS
+        };
         let (f, falls) = rub(dt, c.out, push, grip, hard, DVec3::ZERO, past);
         let hard = if felt > 0. { (dt + lag) * hard } else { 0. } + creaks;
         let force = Force {
