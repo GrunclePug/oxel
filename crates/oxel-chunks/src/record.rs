@@ -1,4 +1,4 @@
-//! A snapshot of all differences from the generator in one cube. Unknown
+//! Changed slices in one cube of a world commit. Unknown
 //! quantities can be forwarded without decoding them. An empty body is a reset.
 use crate::{Address, Time};
 use std::collections::VecDeque;
@@ -9,8 +9,7 @@ const HEADER: usize = 84;
 const FIELD: usize = 12;
 const CRC: usize = 4;
 
-/// Zero is generated. The single world writer assigns one increasing number
-/// per replacement. The last number assigned to a cube is its version.
+/// Zero is generated. All records of a world commit share its number.
 pub type Version = u64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -199,8 +198,7 @@ impl<'a> Record<'a> {
     }
 }
 
-/// Bounded journal of addresses. Readers behind the retained window must
-/// rescan their interest set. They always fetch the latest complete record.
+/// Bounded hints for live readers. A gap requires comparing world roots.
 pub struct Changes {
     floor: Version,
     recent: VecDeque<Header>,
@@ -218,13 +216,25 @@ impl Changes {
         self.recent.back().map_or(self.floor, |h| h.version)
     }
     pub fn push(&mut self, h: Header) -> Result<(), Invalid> {
-        if h.version <= self.current() {
+        self.publish(&[h])
+    }
+    /// Publish an entire step at once. If even one header is missing
+    /// from the window, readers will have to compare roots.
+    pub fn publish(&mut self, step: &[Header]) -> Result<(), Invalid> {
+        let h = step.first().ok_or(Invalid::Length)?;
+        if h.version <= self.current()
+            || step.iter().any(|r| {
+                (r.world, r.generator, r.version, r.at) != (h.world, h.generator, h.version, h.at)
+            })
+        {
             return Err(Invalid::Version);
         }
-        if self.recent.len() == self.recent.capacity() {
-            self.floor = self.recent.pop_front().expect("nonempty journal").version;
+        for &row in step {
+            if self.recent.len() == self.recent.capacity() {
+                self.floor = self.recent.pop_front().expect("nonempty journal").version;
+            }
+            self.recent.push_back(row);
         }
-        self.recent.push_back(h);
         Ok(())
     }
     pub fn since(&self, after: Version) -> Option<impl Iterator<Item = &Header>> {

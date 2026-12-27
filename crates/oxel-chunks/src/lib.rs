@@ -1,8 +1,18 @@
 //! One address for every representation of a place.
 //! A missing cube is a function of its address and the world's generator.
 mod address;
+mod diff;
+mod format;
+mod loader;
 mod record;
+mod slice;
+mod tiers;
 
 pub use address::*;
+pub use diff::*;
+pub use format::*;
+pub use loader::*;
 pub use oxel_systems::{Border, Span, Time};
 pub use record::*;
+pub use slice::*;
+pub use tiers::*;

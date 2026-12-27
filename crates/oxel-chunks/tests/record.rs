@@ -137,3 +137,17 @@ fn client_and_saver_have_independent_cursors() {
     assert!(journal.push(header(812)).is_err());
     assert_eq!(journal.since(815).unwrap().count(), 0);
 }
+
+#[test]
+fn a_missing_half_of_a_commit_requires_root_comparison() {
+    let mut journal = Changes::new(0, 2);
+    let b = Header {
+        address: Address::flat(1, [1; 3]),
+        ..header(1)
+    };
+    journal.publish(&[header(1), b]).unwrap();
+    assert_eq!(journal.since(0).unwrap().count(), 2);
+    journal.push(header(2)).unwrap();
+    assert!(journal.since(0).is_none());
+    assert_eq!(journal.since(1).unwrap().count(), 1);
+}
