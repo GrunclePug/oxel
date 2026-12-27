@@ -134,8 +134,8 @@ pub struct Flow {
     presses: Vec<Press>,
     /// Bodies stand in the water somewhere.
     crowded: bool,
-    /// Whether bed friction and its turbulent mixing slow the currents.
-    /// Waves also lose energy through breaking.
+    /// Whether bed friction slows the currents. Shallow channels also
+    /// mix momentum laterally. Dispersive waves lose energy by breaking.
     pub brakes: bool,
     /// Whether each wave has the speed of its length and breaks where it is too
     /// steep. Without it every wave runs as a long one does. Bodies do not feel this
@@ -512,7 +512,10 @@ impl Flow {
             ties: &self.ties,
             kernel: self.kernel,
             waves: self.waves,
-            brakes: self.brakes,
+            // The straight-channel exchange law needs a mean current.
+            // With dispersion the instantaneous speed includes orbital
+            // motion. Applying that law to it damps the surf and drift.
+            shear: self.brakes && !self.waves,
         };
         crew.each(turns, |turn| turn.work(world, None));
         if self.crowded {

@@ -101,7 +101,7 @@ fn time_each_part() {
         ties: &flow.ties,
         kernel: run,
         waves: false,
-        brakes: true,
+        shear: true,
     };
     let mut turn = Turn::default();
     turn.begin(14, true, None);

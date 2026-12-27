@@ -787,7 +787,7 @@ fn sum(
 pub struct Mixing<'a> {
     pub flux: &'a [f64; FACES],
     pub aside: &'a mut [f64; FACES],
-    pub brakes: bool,
+    pub shear: bool,
     /// Seconds that each face runs times its width.
     pub time: &'a [f64; FACES],
     /// Between the middles of the cells beside it.
@@ -837,7 +837,7 @@ fn stir<const NEXT: usize, const LONG: usize, const LINES: usize>(
         // is in the 0.1 to 0.2 range for straight uniform channels,
         // USGS OFR 85-96, §7, before eq. 7.22. With no bed stress the
         // inviscid tests retain their contact discontinuity.
-        if m.brakes {
+        if m.shear {
             let aside = &mut m.aside[to.clone()];
             for i in 0..LONG {
                 aside[i] += stress[i] * (along[0][i] - along[1][i]);
@@ -1038,7 +1038,7 @@ fn diagonal_advection_does_not_cancel_the_tangential_stress() {
     let mut m = Mixing {
         flux: &[0.2 * 0.1 * 0.01 * 0.14; FACES],
         aside: &mut aside,
-        brakes: true,
+        shear: true,
         time: &[0.01 * 0.14; FACES],
         apart: &[0.14; FACES],
         open: &[f64::NAN; FACES],
