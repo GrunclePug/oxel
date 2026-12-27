@@ -1541,6 +1541,26 @@ impl Atlas {
     }
 }
 
+/// Lower left of the four cell centres around a point. Once in the cell,
+/// the shift can only cross one boundary. Keep the rounding of Location.
+fn lower(mut p: Location) -> Location {
+    let original = p;
+    for k in 0..2 {
+        let d = p.local[2 * k] - 0.5 * CELL;
+        if !(-0.5 * CELL..0.5 * CELL).contains(&d) {
+            // Locations supplied by a host can be outside the usual range.
+            return original.translated([-0.5 * CELL, 0., -0.5 * CELL]);
+        }
+        p.cell[k] -= i128::from(d < 0.);
+        p.local[2 * k] = if d < 0. {
+            (d + CELL).min(CELL.next_down())
+        } else {
+            d
+        };
+    }
+    p
+}
+
 /// Bilinear reconstruction at the same body-anchored cell centres used by
 /// contacts, particles and probes. No render camera enters the interpolation.
 impl Atlas {
@@ -1562,16 +1582,19 @@ impl Atlas {
         p: Location,
         channel: impl Fn(&GroundCell) -> f64,
     ) -> f64 {
-        self.mix(weather, p, |c, _| channel(c))
+        self.mix(weather, p, None, |c, _| channel(c))
     }
     /// The same, and it tells `channel` whether a cell lies in the map or was made up for this.
+    /// Only `loaded` may pass a load. Within one look the weather and
+    /// channel must stay fixed, since the cache keys only on cell and load.
     pub(crate) fn mix(
         &self,
         weather: Option<&Weathering>,
         p: Location,
+        load: Option<[f64; 2]>,
         channel: impl Fn(&GroundCell, bool) -> f64,
     ) -> f64 {
-        let a = p.translated([-CELL * 0.5, 0., -CELL * 0.5]);
+        let a = lower(p);
         let x = a.local[0] / CELL;
         let z = a.local[2] / CELL;
         let h = |i: usize| {
@@ -1581,7 +1604,7 @@ impl Atlas {
                 _ => channel(&self.full_in(weather, c), false),
             }
         };
-        let values = match self.ids.get(&tile(a.cell)).map(|&i| &self.patches[i]) {
+        let gather = || match self.ids.get(&tile(a.cell)).map(|&i| &self.patches[i]) {
             Some(t)
                 if t.level == 0
                     && (t.active || weather.is_none())
@@ -1592,6 +1615,10 @@ impl Atlas {
                 [0, 1, SIDE, SIDE + 1].map(|j| channel(&t.data[i + j], true))
             }
             _ => std::array::from_fn(h),
+        };
+        let values = match load {
+            Some(load) => crate::sunk::quad(a.cell, load, gather),
+            None => gather(),
         };
         let weights = [(1. - x) * (1. - z), x * (1. - z), (1. - x) * z, x * z];
         values.into_iter().zip(weights).map(|(h, w)| h * w).sum()
@@ -1696,7 +1723,7 @@ impl Atlas {
         p: Location,
         blend: impl FnOnce([&GroundCell; 4], [f64; 2]) -> T,
     ) -> T {
-        let a = p.translated([-CELL * 0.5, 0., -CELL * 0.5]);
+        let a = lower(p);
         let x = a.local[0] / CELL;
         let z = a.local[2] / CELL;
         match self.ids.get(&tile(a.cell)).map(|&k| &self.patches[k]) {
@@ -2129,6 +2156,34 @@ impl Pyramid {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn lower_centre_rounds_like_a_translation() {
+        let half = CELL * 0.5;
+        let values = [
+            0.,
+            f64::MIN_POSITIVE,
+            half.next_down(),
+            half,
+            half.next_up(),
+            CELL.next_down(),
+            CELL,
+            3.1,
+            -0.15,
+        ];
+        for x in values {
+            for z in values {
+                let mut at = Location::at_cell(-(1 << 87), 1 << 91);
+                at.local = [x, 11., z];
+                let was = at.translated([-half, 0., -half]);
+                assert_eq!(lower(at), was);
+                assert_eq!(
+                    lower(at).local.map(f64::to_bits),
+                    was.local.map(f64::to_bits)
+                );
+            }
+        }
+    }
+
     use super::*;
     use crate::divide::Scenario;
 

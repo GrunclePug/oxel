@@ -41,15 +41,7 @@ fn make(together: bool) -> Vec<Patch> {
 }
 
 fn advance(patches: &mut [Patch], dt: f64) {
-    if let [p] = patches {
-        p.step_for(dt);
-        return;
-    }
-    thread::scope(|scope| {
-        for patch in patches {
-            scope.spawn(|| patch.step_for(dt));
-        }
-    });
+    oxel_ground::Domain::step_regions(patches, |patch| patch.step_for(dt));
 }
 
 #[derive(Default)]

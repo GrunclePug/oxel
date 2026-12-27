@@ -285,6 +285,12 @@ pub struct Coupling {
     hulls: BTreeMap<[usize; 2], WheelMemory>,
     /// Whose parts meet the water now, by its first wheel, and how many have.
     pub(crate) party: usize,
+    /// During consecutive borrowed vehicles, index their holders once and
+    /// remember whether any column can still have water to give back.
+    unheld: Option<bool>,
+    slots: std::collections::HashMap<usize, usize>,
+    #[cfg(test)]
+    pub(crate) searched: usize,
     hull: usize,
     /// The tile where a guest is while it moves.
     pub(crate) guest: Option<Key>,
@@ -318,6 +324,10 @@ impl Coupling {
             memory: Vec::new(),
             hulls: BTreeMap::new(),
             party: 0,
+            unheld: None,
+            slots: Default::default(),
+            #[cfg(test)]
+            searched: 0,
             guest: None,
             pressure: Default::default(),
             hull: 0,
@@ -364,11 +374,46 @@ impl Coupling {
             })
         })
     }
+    /// The order of holders still breaks ties. The index only finds a
+    /// vehicle's own entry. No outside guest can change it during the batch.
+    pub(crate) fn start_vehicles(&mut self) {
+        if self.unheld.is_none() {
+            self.slots.clear();
+            self.slots.extend(
+                self.map
+                    .holders
+                    .iter()
+                    .enumerate()
+                    .map(|(i, h)| (h.first, i)),
+            );
+            self.unheld = Some(!self.map.patches.iter().any(|t| t.contacted));
+            #[cfg(test)]
+            {
+                self.searched += self.map.patches.len();
+            }
+        }
+    }
+    pub(crate) fn water_contact(&mut self, tile: usize) {
+        self.map.patches[tile].contacted = true;
+        if let Some(unheld) = &mut self.unheld {
+            *unheld = false;
+        }
+    }
+    pub(crate) fn end_vehicles(&mut self) {
+        self.unheld = None;
+    }
     /// Lets go of the water that the vehicle whose turn it is held back in its last step.
     fn begin_pass(&mut self) {
         self.hull = 0;
         self.trace.displaced_m3 = 0.;
         self.wet_near = self.wet_around(self.guest.unwrap_or(self.map.driver));
+        if self.unheld == Some(true) {
+            return;
+        }
+        #[cfg(test)]
+        {
+            self.searched += self.map.patches.len();
+        }
         let party = self.party;
         let Atlas {
             patches,
@@ -1242,6 +1287,7 @@ impl Ground for Coupling {
         self.map.mix(
             self.map.weather.as_ref(),
             self.origin.translated([x, 0., z]),
+            Some([pressure, width]),
             |c, lies| {
                 if lies {
                     crate::sunk::answer(c, [pressure, width], height)
@@ -1382,9 +1428,18 @@ impl Road for Coupling {
             tick: self.trace.tick,
         };
         let holders = &mut self.map.holders;
-        match holders.iter_mut().find(|h| h.first == vehicle.first) {
-            Some(known) => *known = holder,
-            None => holders.push(holder),
+        let slot = if self.unheld.is_some() {
+            *self.slots.entry(vehicle.first).or_insert(holders.len())
+        } else {
+            holders
+                .iter()
+                .position(|h| h.first == vehicle.first)
+                .unwrap_or(holders.len())
+        };
+        if let Some(known) = holders.get_mut(slot) {
+            *known = holder;
+        } else {
+            holders.push(holder);
         }
         self.debris.raise(
             &mut self.map,
@@ -1407,6 +1462,11 @@ impl Road for Coupling {
         meet: impl Fn(&mut dyn Road, usize) -> T + Sync,
     ) -> [T; N] {
         self.begin_wheels(first, dt);
+        // A guest used to meet the columns through a borrowed road, in order.
+        // Keep that order even when it lends its wheels for the contact search.
+        if self.guest.is_some() {
+            return std::array::from_fn(|i| meet(self, i));
+        }
         crate::wade::all(self, first, meet)
     }
     fn gravel_d50(&self, x: f64, z: f64) -> f64 {
@@ -1710,9 +1770,9 @@ impl WaterDomain for Coupling {
     fn water_cell(&mut self, x: f64, z: f64) -> Option<(&mut Column, f64)> {
         let at = self.origin.translated([x, 0., z]);
         let (t, i) = self.map.index(at.cell)?;
+        self.water_contact(t);
         let tile = &mut self.map.patches[t];
         let area = tile.area();
-        tile.contacted = true;
         if tile.data[i].env.water.depth > 0. {
             // Reading a wet column is not a wave. Patch::moor compares
             // the final displacement once all wheels have passed.

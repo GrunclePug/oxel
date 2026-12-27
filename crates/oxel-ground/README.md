@@ -31,6 +31,16 @@ world.step_empty(1. / 60., Location::ZERO);
 assert!(world.sample(Location::new(3., 0., 0.)).height > 0.);
 ```
 
+## Vehicles
+
+Use `Domain::step_regions` to advance independent regions on the same worker pool.
+Within one domain, pass guests to `step_among` in a stable order. A guest can
+implement `Guest::vehicle` to lend a `Vehicle` and its `VehicleControls` after
+translating it to the supplied origin. Reserve wheels 0 through 3 for the
+pickup and give each guest a distinct range of four with `Vehicle::first`.
+Workers search for wheel support and prepare prints together. Vehicles apply
+loads, displace water and throw material in guest order.
+
 ## Dependencies and data
 
 Depends on `oxel-soil` (soil/snow laws), `oxel-hydro` (shallow water, seepage, sediment, heat, spray drag), `oxel-vehicle` (pickup and what tyres need of a ground), `oxel-systems` (system graph, clock and `Ground`/`Contact` contract), `oxel-sky` (wind and weather), `oxel-sea` (waves and foam), `oxel-burn` (gas jets), `glam`, and `rayon`; tests and examples use `oxel-divide`. No external data files are bundled in this crate; empirical constants cite their published sources in comments.

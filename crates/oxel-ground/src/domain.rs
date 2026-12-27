@@ -504,6 +504,13 @@ impl Domain {
         }
         crate::workers::inside(|| self.advance(dt, controls.into(), guests));
     }
+    /// Step independent regions on the same workers that solve their ground.
+    /// Each region owns its domain and guests. This lets the workers move on
+    /// to wheels or tiles in another region as soon as theirs finish, without
+    /// starting an operating system thread per region on every tick.
+    pub fn step_regions<R: Send>(regions: &mut [R], step: impl Fn(&mut R) + Sync) {
+        crate::workers::each(regions, 1, |_, region| step(region));
+    }
     /// Advance by `dt` seconds with nothing on the ground. Everything near
     /// `at` runs in full, and what is already moving elsewhere goes on.
     pub fn step_empty(&mut self, dt: f64, at: Location) {

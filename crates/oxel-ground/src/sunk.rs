@@ -13,7 +13,10 @@ const ROOM: usize = 512;
 /// the answer.
 type Answer = (usize, [u64; 2], u64, f64);
 
+type Quad = ([i128; 2], [u64; 2], u64, [f64; 4]);
+
 struct Known {
+    quads: Box<[Quad]>,
     /// Counts the looks. Answers of an earlier one do not hold any more.
     look: u64,
     open: bool,
@@ -21,7 +24,7 @@ struct Known {
 }
 thread_local! {
     static KNOWN: RefCell<Known> =
-        RefCell::new(Known { look: 0, open: false, answers: vec![(0, [0; 2], 0, 0.); ROOM].into() });
+        RefCell::new(Known { quads: vec![([0;2],[0;2],0,[0.;4]); crate::atlas::SIDE * crate::atlas::SIDE].into(), look: 0, open: false, answers: vec![(0, [0; 2], 0, 0.); ROOM].into() });
 }
 
 /// Look at ground that stays as it is until this ends. The borrow of the ground sees to
@@ -36,6 +39,27 @@ pub(crate) fn look<T>(body: impl FnOnce() -> T) -> T {
     KNOWN.with_borrow_mut(|k| (k.look, k.open) = (k.look + 1, true));
     let _ends = Ends;
     body()
+}
+
+/// Nearby probes on one tyre usually interpolate the very same four
+/// heights. Only the weights change. The look holds one immutable road.
+pub(crate) fn quad(cell: [i128; 2], load: [f64; 2], gather: impl FnOnce() -> [f64; 4]) -> [f64; 4] {
+    let slot = crate::atlas::local(cell);
+    let load = load.map(f64::to_bits);
+    let found = KNOWN.with_borrow(|k| {
+        let (at, p, look, values) = k.quads[slot];
+        k.open
+            .then(|| (k.look, (at, p, look) == (cell, load, k.look), values))
+    });
+    match found {
+        None => gather(),
+        Some((_, true, values)) => values,
+        Some((look, false, _)) => {
+            let values = gather();
+            KNOWN.with_borrow_mut(|k| k.quads[slot] = (cell, load, look, values));
+            values
+        }
+    }
 }
 
 /// The answer of `ask` for a cell of the ground under a load of this pressure and width, or
@@ -67,6 +91,28 @@ pub(crate) fn answer(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quad_holds_for_one_look_one_place_and_one_load() {
+        let asked = std::cell::Cell::new(0);
+        let read = |x, pressure| {
+            quad([x, 0], [pressure, 0.3], || {
+                asked.set(asked.get() + 1);
+                [pressure; 4]
+            })
+        };
+        look(|| {
+            assert_eq!(read(1, 1.), read(1, 1.));
+            assert_eq!(asked.get(), 1);
+            assert_eq!(read(1, 2.), [2.; 4]);
+            read(17, 2.);
+            read(1, 2.);
+            assert_eq!(asked.get(), 4);
+        });
+        look(|| read(1, 2.));
+        read(1, 2.);
+        assert_eq!(asked.get(), 6);
+    }
 
     #[test]
     fn an_answer_holds_for_one_look_and_one_load() {

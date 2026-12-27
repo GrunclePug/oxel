@@ -66,6 +66,14 @@ pub trait Guest {
     /// and [`Ground::stir`], so that ruts, spray and currents follow from it.
     /// Beside the pickup, wheels count from 4.
     fn meet(&mut self, ground: &mut dyn Ground, origin: Location, dt: f64);
+    /// Lend an ordinary vehicle, already in metres from `origin`, for the ground
+    /// to step in place of [`Guest::drive`]. Its wheels can then look for support
+    /// in parallel. As with [`Guest::drive`], this comes after [`Guest::undisturbed`].
+    /// Give each guest four distinct wheel numbers starting at `Vehicle::first`.
+    /// The first four belong to the pickup, even in a world without one.
+    fn vehicle(&mut self, _origin: Location) -> Option<(&mut Vehicle, crate::VehicleControls)> {
+        None
+    }
     /// What is asked of it instead of [`Guest::meet`]. Only something on tyres of its
     /// own needs it, to press treads into the ground and to throw what sticks to them.
     fn drive(&mut self, road: &mut dyn Road, origin: Location, dt: f64) {
@@ -105,6 +113,13 @@ impl Land {
         &mut self,
         at: Location,
         contact: impl FnOnce(&mut dyn Road, Location) -> R,
+    ) -> R {
+        self.on_road(at, |road, origin| contact(road, origin))
+    }
+    fn on_road<R>(
+        &mut self,
+        at: Location,
+        contact: impl FnOnce(&mut Coupling, Location) -> R,
     ) -> R {
         let bed = &mut self.0;
         // The pickup lives in its own frame and goes on from there.
@@ -598,14 +613,25 @@ impl Tick {
             if !pickup {
                 land.0.begin_guests();
             }
+            let many = guests.len() > 1;
             for guest in guests.iter_mut() {
-                land.drive(guest.at(), |road, origin| {
+                land.on_road(guest.at(), |road, origin| {
                     if !guest.undisturbed(road, origin) {
-                        guest.drive(road, origin, dt);
+                        if let Some((vehicle, controls)) = guest.vehicle(origin) {
+                            assert!(vehicle.first >= 4, "guest wheels start at four");
+                            if many {
+                                road.start_vehicles();
+                            }
+                            vehicle.step(dt, controls, road);
+                        } else {
+                            road.end_vehicles();
+                            guest.drive(road, origin, dt);
+                        }
                         self.guest_steps += 1;
                     }
                 });
             }
+            land.0.end_vehicles();
         });
     }
 }
@@ -638,5 +664,68 @@ pub(crate) fn body(bed: &Coupling, truck: &Vehicle, dt: f64) -> Body {
         twist: [x, y, z, a, b, c],
         mobility: truck.mobility(),
         free: [0., if falls { -GRAVITY * dt } else { 0. }, 0., 0., 0., 0.],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Driver(Location, Vehicle);
+
+    impl Guest for Driver {
+        fn at(&self) -> Location {
+            self.0.translated(self.1.position)
+        }
+        fn meet(&mut self, _: &mut dyn Ground, _: Location, _: f64) {
+            unreachable!()
+        }
+        fn vehicle(&mut self, origin: Location) -> Option<(&mut Vehicle, Controls)> {
+            self.1.translate(self.0.relative_to(origin));
+            self.0 = origin;
+            Some((&mut self.1, Controls::default()))
+        }
+    }
+
+    #[test]
+    fn regions_at_the_same_coordinates_match_serial_steps() {
+        let worlds = || {
+            [0., 0.3].map(|water| {
+                crate::Domain::new_with_pickup(crate::TestBed {
+                    water,
+                    ..Default::default()
+                })
+            })
+        };
+        let (mut serial, mut together) = (worlds(), worlds());
+        let step = |world: &mut crate::Domain| world.step(1. / 60., crate::Controls::default());
+        for _ in 0..3 {
+            serial.iter_mut().for_each(step);
+            crate::Domain::step_regions(&mut together, step);
+            for (a, b) in serial.iter().zip(&together) {
+                assert_eq!(a.truck, b.truck);
+                assert_eq!(a.inventory(), b.inventory());
+            }
+        }
+    }
+
+    #[test]
+    fn a_dry_fleet_checks_for_displaced_water_once() {
+        let mut world = crate::Domain::new_empty(crate::TestBed::default());
+        let mut cars: [_; 8] = std::array::from_fn(|i| {
+            Driver(
+                Location::at_cell(1024 * i as i128, 0),
+                Vehicle {
+                    first: 4 + 4 * i,
+                    ..Vehicle::default()
+                },
+            )
+        });
+        let mut guests = cars.each_mut().map(|car| car as &mut (dyn Guest + Send));
+        world.step_among(1. / 60., crate::Controls::default(), None, &mut guests);
+        let bed = &world.bed;
+        assert_eq!(bed.map.holders.len(), cars.len());
+        // Once when the previous tick lets go, once when the first car comes.
+        assert!(bed.searched > 0 && bed.searched <= 2 * bed.map.patches.len());
     }
 }
