@@ -36,6 +36,7 @@ struct Stage {
     above: Option<(std::sync::Arc<dyn Skin>, f64)>,
     /// Whether every patch of it has to be there.
     whole: bool,
+    targets: bool,
 }
 /// A planet without any land.
 struct Ball;
@@ -77,6 +78,7 @@ impl Stage {
             flames: vec![],
             above: None,
             whole: false,
+            targets: false,
         }
     }
     /// With shadow maps, and with rays where the card can.
@@ -164,6 +166,7 @@ impl Stage {
                         ..Falling::default()
                     },
                     view: self.view,
+                    targets: self.targets,
                     ..Settings::default()
                 },
             },
@@ -3718,6 +3721,17 @@ fn draw_settings(
     actors: &mut dyn Actors,
 ) -> (image::RgbaImage, oxel_ground_render::camera::Lens) {
     stage.world.mesh(camera.target, 1800., 2, &mut stage.mesh);
+    draw_prepared(stage, camera, size, settings, actors, &[])
+}
+
+fn draw_prepared(
+    stage: &mut Stage,
+    camera: &Orbit,
+    size: [u32; 2],
+    settings: Settings,
+    actors: &mut dyn Actors,
+    particles: &[Particle],
+) -> (image::RgbaImage, oxel_ground_render::camera::Lens) {
     let floor = stage.world.sample(camera.eye()).height;
     let lens = camera.lens(stage.mesh.anchor, size, floor);
     let target = offscreen(&stage.gpu.device, size);
@@ -3728,13 +3742,13 @@ fn draw_settings(
         &target.create_view(&Default::default()),
         Scene {
             mesh: &stage.mesh,
-            particles: &[],
+            particles,
             imprints: Some(stage.world.imprints()),
             foam: &[],
             swell: None,
             wakes: &[],
             churns: &[],
-            flames: &[],
+            flames: &stage.flames,
             globe: None,
             lens: &lens,
             settings,
@@ -3792,6 +3806,178 @@ fn unproject_px(inv_vp: glam::DMat4, x: u32, y: u32, z: f32, size: [u32; 2]) -> 
     let ndc_y = 1. - (f64::from(y) + 0.5) / f64::from(size[1]) * 2.;
     let w = inv_vp * glam::DVec4::new(ndc_x, ndc_y, f64::from(z), 1.);
     w.truncate() / w.w
+}
+
+#[test]
+fn airborne_motion_returns_to_the_previous_picture() {
+    let mut stage = Stage::new();
+    stage.world = Domain::new_empty(|_: [f64; 2]| Column::default());
+    let camera = Orbit {
+        target: Location::new(0., 2., 0.),
+        yaw: 0.,
+        pitch: 0.,
+        range: 8.,
+        following: false,
+        align: false,
+        ..Default::default()
+    };
+    let settings = Settings {
+        targets: true,
+        ..Settings::default()
+    };
+    stage.world.mesh(camera.target, 1800., 2, &mut stage.mesh);
+    for (kind, r) in [("stone", 0.4), ("grains", 0.02), ("flame", 0.)] {
+        let mut first = None;
+        for x in [-0.25, 0.25] {
+            let particle = Particle {
+                position: Location::new(x, 2., 0.),
+                id: 7,
+                solid_radius: r,
+                radius: r,
+                solid_count: if r < 0.1 { 100. } else { 1. },
+                scatter: if r < 0.1 { 0.25 } else { 0. },
+                orientation: [0., 0., 0., 1.],
+                ..Default::default()
+            };
+            stage.flames.clear();
+            if r == 0. {
+                stage.flames.push(Flame {
+                    at: Location::new(x, 3., 0.),
+                    way: [0., -1., 0.],
+                    exit: 0.5,
+                    width: 0.6,
+                    length: 2.,
+                    opens: 0.05,
+                    mouth: [30., 20., 10.],
+                    body: [20., 10., 5.],
+                    tail: [10., 5., 2.],
+                    seed: 7,
+                    ..Default::default()
+                });
+            }
+            let (now, lens) = draw_prepared(
+                &mut stage,
+                &camera,
+                SIZE,
+                settings,
+                &mut (),
+                if r == 0. {
+                    &[]
+                } else {
+                    std::slice::from_ref(&particle)
+                },
+            );
+            let Some(old): Option<image::RgbaImage> = first.take() else {
+                first = Some(now);
+                continue;
+            };
+            let motion = read_motion(&stage.gpu, stage.renderer.targets().unwrap().motion);
+            let centre = |x| project_px(lens.view_proj_f64, glam::dvec3(x, 2., 0.), SIZE).unwrap();
+            let travel = (centre(x) - centre(-x)).x as f32;
+            let mut count = 0;
+            let mut hit = 0;
+            for ((x, y, p), v) in now.enumerate_pixels().zip(motion) {
+                if !oxel_ground_render::motion_known(v) || v[0].abs() < 1. {
+                    continue;
+                }
+                count += 1;
+                let [u, vv] = (glam::vec2(x as f32, y as f32) - glam::Vec2::from(v))
+                    .round()
+                    .as_uvec2()
+                    .to_array();
+                let err = |q: &image::Rgba<u8>| {
+                    (0..3).map(|i| u32::from(p[i].abs_diff(q[i]))).sum::<u32>()
+                };
+                if let Some(was) = old.get_pixel_checked(u, vv)
+                    && (v[0] - travel).abs() < travel.abs() * 0.2
+                    && err(was) <= err(old.get_pixel(x, y)) + 30
+                {
+                    hit += 1;
+                }
+            }
+            assert!(
+                count >= 4 && hit * 2 > count,
+                "{kind}: {hit}/{count} returned to the old picture, expected {travel} px"
+            );
+        }
+    }
+}
+
+#[test]
+fn drawn_ruts_and_waves_remove_jitter_at_half_resolution() {
+    let mut stage = Stage::new();
+    let camera = Orbit {
+        target: Location::ZERO,
+        yaw: 0.,
+        pitch: 0.55,
+        range: 12.,
+        following: false,
+        align: false,
+        ..Default::default()
+    };
+    for wet in [false, true] {
+        stage.world = Domain::new_empty(move |_: [f64; 2]| Column {
+            height: if wet { -3. } else { 0. },
+            water_level: wet.then_some(0.),
+            ..Default::default()
+        });
+        let settings = Settings {
+            targets: true,
+            output_size: Some(SIZE.map(|x| 2 * x)),
+            jitter: [-0.25, 0.25],
+            ..Default::default()
+        };
+        let (_, before) = draw_settings(&mut stage, &camera, SIZE, settings, &mut ());
+        let rise = if wet { 0.25 } else { -0.25 };
+        for v in &mut stage.mesh.vertices {
+            if wet {
+                v.water += rise;
+            } else {
+                v.position[1] += rise;
+            }
+        }
+        stage.mesh.changed.clear();
+        stage.mesh.changed.push(0..stage.mesh.vertices.len());
+        stage.mesh.revision += 1;
+        for held in [false, true] {
+            let settings = Settings {
+                jitter: [0.25, -0.25],
+                ..settings
+            };
+            let (_, after) = draw_prepared(&mut stage, &camera, SIZE, settings, &mut (), &[]);
+            let got = read_motion(&stage.gpu, stage.renderer.targets().unwrap().motion);
+            // Intersect the unjittered ray with the new plane, then trace
+            // that patch of the plane back to its old pixel.
+            let inv = after.view_proj_f64.inverse();
+            let eye = after.eye.as_dvec3();
+            let mut worst = 0_f64;
+            for y in (100..200).step_by(5) {
+                for x in (140..340).step_by(5) {
+                    let pixel = glam::dvec2(x as f64 + 0.25, y as f64 + 0.75);
+                    let ndc = pixel / glam::dvec2(SIZE[0] as f64, SIZE[1] as f64)
+                        * glam::dvec2(2., -2.)
+                        + glam::dvec2(-1., 1.);
+                    let ray = inv.project_point3(ndc.extend(0.5)) - eye;
+                    let mut point = eye + ray * ((f64::from(rise) - eye.y) / ray.y);
+                    if !held {
+                        point.y -= f64::from(rise);
+                    }
+                    let old = project_px(before.view_proj_f64, point, SIZE).unwrap();
+                    let m = got[(y * SIZE[0] + x) as usize];
+                    assert!(
+                        oxel_ground_render::motion_known(m),
+                        "wet {wet}, held {held}, {x},{y}: {m:?}"
+                    );
+                    worst =
+                        worst.max((pixel - glam::Vec2::from(m).as_dvec2() * 0.5 - old).length());
+                }
+            }
+            assert!(
+                worst < 0.1,
+                "wet {wet}, held {held}: reprojection missed by {worst} px"
+            );
+        }
+    }
 }
 
 #[test]
@@ -4735,7 +4921,19 @@ fn land_beside_a_narrow_inlet_keeps_its_colour() {
         align: false,
         ..Orbit::default()
     };
+    stage.targets = true;
     let image = stage.seen(&camera, SIZE, &[]).unwrap();
+    let turned = stage
+        .seen(
+            &Orbit {
+                yaw: 0.01,
+                ..camera
+            },
+            SIZE,
+            &[],
+        )
+        .unwrap();
+    check_flow(&stage, &image, &turned, false);
     let linear = |c: u8| ((f64::from(c) / 255. + 0.055) / 1.055).powf(2.4);
     let mut most = 0f64;
     let mut seen = 0;
@@ -4776,6 +4974,37 @@ fn region_diff(
     (sum / count.max(1) as f64, max_d)
 }
 
+fn check_flow(stage: &Stage, before: &image::RgbaImage, image: &image::RgbaImage, sky: bool) {
+    let flow = read_motion(
+        &stage.gpu,
+        stage
+            .renderer
+            .targets()
+            .expect("motion was requested")
+            .motion,
+    );
+    let (mut count, mut good) = (0, 0);
+    for ((x, y, p), m) in image.enumerate_pixels().zip(flow) {
+        if (sky && y >= SIZE[1] / 2)
+            || !oxel_ground_render::motion_known(m)
+            || glam::Vec2::from(m).length() < 0.01
+        {
+            continue;
+        }
+        let q = (glam::vec2(x as f32, y as f32) - glam::Vec2::from(m))
+            .round()
+            .as_uvec2();
+        if let Some(prev) = before.get_pixel_checked(q.x, q.y) {
+            count += 1;
+            good += usize::from(p[1].abs_diff(prev[1]) < 25);
+        }
+    }
+    assert!(
+        count > 100 && good * 10 > count * 8,
+        "{good}/{count} reprojected pixels"
+    );
+}
+
 /// Reprojected clouds match a fresh half-res march, reject foreground disocclusion behind a
 /// moving solid blocker without ghosts, and stay clean across fast camera turns and cuts.
 #[test]
@@ -4810,6 +5039,30 @@ fn cloud_reprojection_matches_fresh_and_clears_disocclusions() {
         time,
     };
 
+    // Check the motion delivered to a consumer, independently of the
+    // cloud pass's own temporal filter.
+    let mut old = None;
+    for time in [0., 0.5] {
+        let mut sky = sky_for(&camera, time);
+        sky.clouds.cover = 0.8;
+        sky.clouds.pattern.drift([12., 0.], time);
+        stage.renderer.follow(&stage.gpu, Some(&sky), true);
+        let (image, _) = draw_settings(
+            &mut stage,
+            &camera,
+            SIZE,
+            Settings {
+                targets: true,
+                time,
+                ..Default::default()
+            },
+            &mut (),
+        );
+        if let Some(before) = old.as_ref() {
+            check_flow(&stage, before, &image, true);
+        }
+        old = Some(image);
+    }
     // 1. Fresh baseline reference without any blocker.
     stage.renderer.reset();
     stage

@@ -900,6 +900,12 @@ mod tests {
     /// geometry predicts, within 0.1 pixel, while the ground around it stays still.
     #[test]
     fn truck_moving_at_10_m_s_gives_geometric_motion() {
+        moving_actor(false, false);
+        moving_actor(true, false);
+        moving_actor(false, true);
+    }
+
+    fn moving_actor(walker: bool, stone: bool) {
         use oxel_ground::{Column, Domain, Mesh};
         use oxel_ground_render::{Settings, camera::Orbit, motion_known, offscreen};
 
@@ -966,7 +972,39 @@ mod tests {
         };
         let step = 10.0 / 60.0;
 
+        let mut person = Figure::new(&gpu).unwrap();
+        person.restyle(&renderer.kit(&gpu)).unwrap();
+        let mut props = Props::default();
+        let mut seen = if stone {
+            props.restyle(&renderer.kit(&gpu)).unwrap();
+            let thing = things::Thing::new(&things::sample::STONE, [0.; 2], 0.).scaled(2.);
+            Some(things::Seen {
+                stood: [things::Stood::find(&world, &thing).0].into(),
+                moved: [].into(),
+            })
+        } else {
+            None
+        };
+        let mut old = None;
         for x in [0.0, step] {
+            if let Some(seen) = &mut seen {
+                let start = &seen.stood[0];
+                seen.moved = [things::Moved {
+                    which: 0,
+                    at: start.at.translated([x, 0., 0.]),
+                    turn: start.turn,
+                    bed: start.bed,
+                }]
+                .into();
+                props.show(&gpu, Some(seen), 0., true);
+            }
+            let mut look = Look::new(
+                oxel_walker::Person::new(Location::new(x, 0., 0.), 0.)
+                    .shown()
+                    .pose(),
+            );
+            look.key = 1;
+            person.show(&[look]);
             truck.update(
                 &gpu,
                 truck::State {
@@ -996,11 +1034,23 @@ mod tests {
                     lens: &lens,
                     settings,
                 },
-                &mut truck,
+                if stone {
+                    &mut props
+                } else if walker {
+                    &mut person
+                } else {
+                    &mut truck
+                },
             );
             gpu.queue.submit([cmd.finish()]);
+            if x == 0. {
+                old = Some(gpu.screenshot(&target).unwrap());
+            }
         }
 
+        let old = old.unwrap();
+        let image = gpu.screenshot(&target).unwrap();
+        let mut matched = 0;
         let snap = renderer.targets().expect("targets should exist");
         let motion_raw = gpu.read_pixels(snap.motion).unwrap();
         let depth_raw = gpu.read_pixels(snap.depth).unwrap();
@@ -1035,6 +1085,16 @@ mod tests {
                         .length();
                     max_truck_err = max_truck_err.max(err);
                     max_truck_mag = max_truck_mag.max(expected.length());
+                    let q = (glam::vec2(x as f32, y as f32) - glam::Vec2::from(got))
+                        .round()
+                        .as_uvec2();
+                    let now = image.get_pixel(x, y);
+                    matched += usize::from(old.get_pixel_checked(q.x, q.y).is_some_and(|was| {
+                        (0..3)
+                            .map(|i| u32::from(now[i].abs_diff(was[i])))
+                            .sum::<u32>()
+                            < 90
+                    }));
                     truck_px += 1;
                 } else if p.x.abs() > 2.5 || p.z.abs() > 3.0 {
                     let err = glam::DVec2::new(f64::from(got[0]), f64::from(got[1])).length();
@@ -1042,7 +1102,14 @@ mod tests {
                 }
             }
         }
-        assert!(truck_px > 4000, "only {truck_px} pickup pixels");
+        assert!(
+            matched * 2 > truck_px,
+            "{matched}/{truck_px} reprojected colours, walker {walker}"
+        );
+        assert!(
+            truck_px > if walker || stone { 200 } else { 4000 },
+            "only {truck_px} moving pixels, walker {walker}"
+        );
         assert!(
             max_truck_mag > 5.,
             "pickup motion too small: {max_truck_mag:.3} px"
