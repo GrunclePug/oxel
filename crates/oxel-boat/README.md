@@ -75,6 +75,9 @@ In the lab, walk to the end of the Lake jetty and press E. N and Y toggle
 the aft and forward passengers. J and K work the oars, I stands up and U
 and O shift the rower across the boat. Swim with the movement keys. Hold B
 to swim back, reach for the rail, pull, climb in and empty the well.
+On a pad LB and RB row, X stands up and B recovers the boat. The left
+stick shifts weight at idle and steers under power. The triggers run the
+motor. D-pad up and down tilt it, left and right toggle the passengers.
 The boat and walker meet in the lab. Neither crate depends on the other.
 
 Build the meshes with `look::skiff::shapes(&boat)` and place them each frame

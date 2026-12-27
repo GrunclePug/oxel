@@ -464,7 +464,7 @@ fn shoulders_row_and_the_stick_shifts_weight_until_a_trigger_steers() {
             .iter()
             .any(|(_, keys)| keys.contains("Left stick left at idle"))
     );
-    assert!(labels.iter().any(|(_, keys)| keys == "D-pad up, down"));
+    assert!(labels.iter().any(|(_, keys)| keys == "D-pad left, right"));
 }
 
 #[test]

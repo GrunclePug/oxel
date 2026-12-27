@@ -64,6 +64,8 @@ const SKIFF: Layout = Layout {
         (Button::South, K(Key::Space)),
         (Button::DPadUp, K(Key::Q)),
         (Button::DPadDown, K(Key::Z)),
+        (Button::DPadLeft, K(Key::N)),
+        (Button::DPadRight, K(Key::Y)),
     ],
 };
 /// On foot, and with the hands against a crate.
