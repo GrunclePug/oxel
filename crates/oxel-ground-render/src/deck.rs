@@ -20,6 +20,7 @@ use oxel_ground::{
     },
     systems::{params, params::unit},
 };
+use quilt::{Nearby, Patches, Quilt};
 use std::{
     f64::consts::TAU,
     sync::mpsc::{Receiver, Sender, channel},
@@ -27,6 +28,7 @@ use std::{
 use turns::{Moment, Studio, Turns};
 use wgpu::*;
 
+mod quilt;
 mod turns;
 
 /// Threads for the air of the clouds.
@@ -54,6 +56,10 @@ const FULLEST: f32 = 0.0675;
 /// Air that rises or sinks faster than this makes no other shapes, m/s.
 const FASTEST: f32 = 3.;
 const AROUND: f64 = 2500.;
+/// They are drawn farther away from high up, by so much for each metre, but never beyond
+/// this, m.
+const ALOFT: f64 = 4.;
+const FARTHEST: f64 = 2e5;
 /// A sky of which so much is covered is a closed one.
 const CLOSED: f64 = 0.95;
 /// Rain that takes this much out of a ray is as bright as its texture gets, 1/m. The
@@ -212,11 +218,9 @@ impl Maker {
     fn make(&mut self, wish: Wish) -> Made {
         let mut made = wish.spare.unwrap_or_default();
         let (shape, wide) = (*self.flock.shape(), self.flock.shape().width());
-        // The box repeats itself. What counts is the land below the copy next to the eye.
-        let moist = |at: [f64; 2]| {
-            let copy = [0, 1].map(|k| at[k] + wide * ((wish.eye[k] - at[k]) / wide).round());
-            wish.clouds.moist(copy)
-        };
+        // The box repeats itself. What counts is the land where the eye sees it nearest.
+        let nearby = Nearby::new(wish.eye);
+        let moist = |at: [f64; 2]| wish.clouds.moist(nearby.place(at, wide));
         let Self {
             flock,
             thick,
@@ -376,7 +380,7 @@ fn covers(shape: &Shape, thick: &[f32]) -> Vec<f32> {
 }
 
 /// As many as `Frame::deck` has.
-pub(crate) const WORDS: usize = 13;
+pub(crate) const WORDS: usize = 16;
 
 /// What engines left in the air, as `Frame` has it.
 #[repr(C)]
@@ -388,6 +392,7 @@ pub(crate) struct Trails {
 
 pub(crate) struct Deck {
     shape: Shape,
+    quilt: Quilt,
     maker: Sender<Wish>,
     made: Receiver<Made>,
     /// Both ends of the way that the picture is on lie on the card.
@@ -459,6 +464,7 @@ impl Deck {
         });
         let mixes = Mixes::new(gpu, &states, size);
         Self {
+            quilt: Quilt::new(&gpu.device),
             shape,
             maker,
             made,
@@ -481,8 +487,9 @@ impl Deck {
         }
     }
     /// Of the air with its light, and of its rain.
-    pub fn views(&self) -> [TextureView; 2] {
-        self.mixes.views.clone()
+    pub fn views(&self) -> [TextureView; 3] {
+        let [air, rain] = self.mixes.views.clone();
+        [air, rain, self.quilt.view.clone()]
     }
 
     /// The clouds of a moment, and the sun towards `sun` in the axes of the picture.
@@ -492,6 +499,9 @@ impl Deck {
         self.holds = f64::from(s.look.shade);
         let (clock, eye) = (clouds.pattern.age(), clouds.within(s.eye));
         let sun = clouds.towards(sun);
+        let from = (eye, s.eye.local[1]);
+        self.quilt
+            .follow(gpu, clouds, from, sun, s.shroud.as_ref(), wait);
         self.follow(sun, clock);
         self.feel(s, clock);
         let blown = !self.gusts.is_empty();
@@ -551,7 +561,13 @@ impl Deck {
             self.wakes.feel(lasts, &s.blows, around);
         }
         self.wakes.live(passed, around);
-        self.gusts.extend(self.wakes.spent(clock));
+        let quilt = &self.quilt;
+        self.gusts.extend(self.wakes.spent(clock).map(|mut gust| {
+            let [east, north, high] = gust.blow.at;
+            let [x, y] = quilt.shift([east, north], high);
+            gust.blow.at = [east + x, north + y, high];
+            gust
+        }));
         let many = self.gusts.len().saturating_sub(WAITING);
         self.gusts.drain(..many);
     }
@@ -629,12 +645,11 @@ impl Deck {
         let [mut cover, mut depth, mut higher] = [0.; 3];
         let mut heights = [f64::INFINITY, 0f64];
         let mut rainy = false;
+        let patches = self.quilt.at(eye, high);
         for (made, share) in self.shown() {
             rainy |= made.rainy;
-            let coarse = [0, 1].map(|k| eye[k] / (shape.cell * COARSE as f64) - 0.5);
-            let side = shape.side / COARSE;
-            cover += share * flat(&made.cover, side, coarse);
-            depth += share * made.depth(shape, eye, high);
+            cover += share * made.covers(shape, eye, &patches);
+            depth += share * made.depth(shape, eye, high, &patches);
             higher += share * made.higher;
             if made.heights[1] > 0. {
                 heights = [
@@ -690,18 +705,22 @@ impl Deck {
         all[4].w = f32::from(u8::from(rainy));
         all[7] = Vec4::new(under as f32, self.over.lit as f32, s.snow as f32, 0.);
         all[8] = Vec4::new(look.dense, 1. / look.full, look.ragged, look.crisp);
-        all[9] = Vec4::new(look.trims, look.far, look.near_step, look.step);
+        // From high up the land goes on far beyond the haze of the ground.
+        let far = (f64::from(look.far) + ALOFT * high.max(0.)).min(FARTHEST);
+        all[9] = Vec4::new(look.trims, far as f32, look.near_step, look.step);
         all[10] = Vec4::new(look.forward, look.back, look.leaks, look.sky);
         all[11] = Vec4::new(look.deepens, look.creases, higher as f32, look.finer);
         all[12] = Vec4::new(look.wisps, puffs as f32, 0., 0.);
+        all[13..].copy_from_slice(&self.quilt.block(eye));
         self.now = Some((all, s.eye));
     }
     /// Share of the sunlight that gets past them to a place: the same as in the picture.
     pub fn lit(&self, clouds: &Clouds, at: Location) -> f64 {
         let (at, high) = (clouds.within(at), at.local[1]);
+        let patches = self.quilt.at(at, high);
         let depths = self
             .shown()
-            .map(|(made, share)| share * made.depth(&self.shape, at, high));
+            .map(|(made, share)| share * made.depth(&self.shape, at, high, &patches));
         let depth = self.turns.left * depths.sum::<f64>();
         (-self.holds * depth).exp()
     }
@@ -776,8 +795,9 @@ impl Deck {
         let [x, y, z] = eye.relative_to(asked).map(|v| v as f32);
         let [_, sine, cosine, _] = now[1].to_array();
         // East and north, see `Site::compass`.
-        let way = Vec2::new(z * sine - x * cosine, x * sine + z * cosine) * now[0].z;
-        now[0] += Vec4::new(way.x, way.y, 0., y);
+        let way = Vec2::new(z * sine - x * cosine, x * sine + z * cosine);
+        now[0] += (way * now[0].z).extend(0.).extend(y);
+        quilt::moved(&mut now[13..], way);
         // The higher clouds of a rainy day make one grey light of sun and sky.
         let higher = now[11].z;
         now[4] = (aloft * (1. - higher)).extend(now[4].w);
@@ -854,14 +874,28 @@ impl Studio<Made> for Sky<'_> {
     }
 }
 impl Made {
-    /// Optical depth on the way to the sun, at a place in the pattern.
-    fn depth(&self, shape: &Shape, at: [f64; 2], high: f64) -> f64 {
+    /// Optical depth on the way to the sun, at a place in the pattern that shows `patches`.
+    fn depth(&self, shape: &Shape, at: [f64; 2], high: f64, patches: &Patches) -> f64 {
         let area = shape.side * shape.side;
         let k = (shape.level(high) - 0.5).clamp(0., (shape.levels - 1) as f64);
         let low = (k as usize).min(shape.levels - 2);
-        let place = at.map(|v| v / shape.cell - 0.5);
-        let read = |k: usize| flat(&self.shade[k * area..][..area], shape.side, place);
-        read(low) + (read(low + 1) - read(low)) * (k - low as f64)
+        let some = patches.iter().filter(|(_, share)| *share > 0.);
+        some.map(|(shift, share)| {
+            let place = [0, 1].map(|k| (at[k] + shift[k]) / shape.cell - 0.5);
+            let read = |k: usize| flat(&self.shade[k * area..][..area], shape.side, place);
+            share * (read(low) + (read(low + 1) - read(low)) * (k - low as f64))
+        })
+        .sum()
+    }
+    /// Share of the sky that they cover there.
+    fn covers(&self, shape: &Shape, at: [f64; 2], patches: &Patches) -> f64 {
+        let coarse = shape.cell * COARSE as f64;
+        let clear = patches.iter().filter(|(_, share)| *share > 0.);
+        let clear = clear.map(|(shift, share)| {
+            let place = [0, 1].map(|k| (at[k] + shift[k]) / coarse - 0.5);
+            1. - share * flat(&self.cover, shape.side / COARSE, place)
+        });
+        1. - clear.product::<f64>()
     }
 }
 /// Between four numbers of a map that repeats itself.
@@ -1003,11 +1037,19 @@ fn volume(
     })
 }
 /// Empty texels for pictures without such a sky.
-pub(crate) fn nothing(device: &Device) -> [TextureView; 2] {
-    [TextureFormat::Rgba16Float, TextureFormat::Rgba8Unorm].map(|format| {
-        volume(device, "No clouds", [1; 3], format, TextureUsages::COPY_DST, 1)
-            .create_view(&Default::default())
-    })
+pub(crate) fn nothing(device: &Device) -> [TextureView; 3] {
+    let [air, rain] = [TextureFormat::Rgba16Float, TextureFormat::Rgba8Unorm].map(|format| {
+        volume(
+            device,
+            "No clouds",
+            [1; 3],
+            format,
+            TextureUsages::COPY_DST,
+            1,
+        )
+        .create_view(&Default::default())
+    });
+    [air, rain, quilt::nothing(device)]
 }
 
 /// The picture of the clouds, half as fine as the others. They are soft.

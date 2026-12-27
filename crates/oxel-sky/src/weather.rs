@@ -19,7 +19,7 @@
 mod climate;
 mod column;
 mod flow;
-mod grid;
+pub(crate) mod grid;
 mod lanes;
 
 pub use climate::{Climate, Site, earth};

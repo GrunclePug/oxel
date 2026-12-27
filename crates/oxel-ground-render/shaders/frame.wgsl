@@ -65,7 +65,7 @@ struct Frame {
                        // rain in mm/h
     roofs: array<vec4f,6>,  // boxes that keep them off: middle from the eye and 1 if it is there, half its
                        // sides, and the turn from axes here into its own
-    deck: array<vec4f,13>,  // the box of the clouds: where the eye is in it to the east and north as shares,
+    deck: array<vec4f,16>,  // the box of the clouds: where the eye is in it to the east and north as shares,
                        // 1/width, height of the eye over the land. Mean cover, sine and cosine of the way north
                        // from +Z towards +X, height of their base. Two numbers for its levels (deck.wgsl), their
                        // count, and 1 or 0 without any. The lowest and the highest cloud, how far their small
@@ -74,7 +74,12 @@ struct Frame {
                        // under them, the share of the sunlight that they let through to it, how much of the
                        // land is white, and the share of a closed sky in the light of the sky at the eye.
                        // From 8 on how they are drawn, see `CloudLook` and the names in billows.wgsl, and
-                       // in 12 how much shreds they leave and the count of puffs below
+                       // in 12 how much shreds they leave, the count of puffs below, 1 with the clouds of the
+                       // whole planet, and how much of their second map shows. From 13 on where the
+                       // eye is among the hexagons of `deck/quilt.rs`, as a share of one and as whole numbers.
+                       // How their borders lean to the east and north, m for each m, the height where they do
+                       // not, and 1/side. Where the eye is in the map of the clouds at large, 1/width, and how
+                       // wide the seams are as a share
     trail_groups: array<vec4f,16>, // balls around each 8 of the puffs that engines left: middle, and radius
     trail_puffs: array<vec4f,256>, // where they are, metres from the eye along x and z and height over the
                        // land, and their radius. Then how much water they can take up in a cloud and beside
@@ -124,6 +129,8 @@ struct Frame {
 // Clouds over the land, see deck.wgsl.
 @group(0) @binding(21) var cloud_air: texture_3d<f32>;
 @group(0) @binding(26) var cloud_rain: texture_3d<f32>;
+@group(0) @binding(27) var cloud_fields: texture_2d<f32>;
+@group(0) @binding(28) var cloud_shroud: texture_2d_array<f32>;
 // Bindings 18 and 19 are the chart of the water around the lens and the
 // sunlight below ripples, see pool.wgsl.
 // Waves of boats: height, its slope along x and z.

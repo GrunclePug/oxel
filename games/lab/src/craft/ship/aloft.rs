@@ -3,10 +3,18 @@
 use super::home::{Around, Home, REACH};
 use crate::craft::Shown;
 use glam::{DQuat, DVec3};
-use oxel_ground::{Location, Mesh, systems::Time};
-use oxel_ground_render::{Globe, MESH_ENDS, Scene, camera::Orbit};
+use oxel_ground::{
+    Location, Mesh,
+    sky::{
+        passing,
+        shroud::{Shown as Clouds, Shrouded},
+    },
+    systems::Time,
+};
+use oxel_ground_render::{Globe, MESH_ENDS, Scene, Shrouding, camera::Orbit};
 use oxel_planet::places::{Place, SHAPE};
 use oxel_space::{Chart, degrees};
+use std::sync::Arc;
 
 /// Metres between the places that the frame rests at. Far from it a number for
 /// the graphics card is too coarse for a ship.
@@ -15,6 +23,18 @@ const REST: f64 = 512.;
 /// share of its height it moves before somebody asks again.
 const COARSE: f64 = 50.;
 const NEAR: f64 = 0.02;
+/// From so high on somebody soon sees the clouds of the whole planet, m over the land.
+const FAR: f64 = 1500.;
+/// Clouds over a chart that a ship enters so high above the land are where they are for the
+/// map, as long as this is near enough to be flat, m. Lower ones stay where they were.
+const HIGH: f64 = 5e4;
+const FLAT: f64 = 1.5e6;
+/// The weather at large of a clock begins a day before it, s.
+const BEFORE: f64 = 86_400.;
+
+/// By how much the axes of a chart are turned on those of the map, from +Z towards +X, and
+/// where its origin lies there, m along x and z.
+type Carried = (f64, [f64; 2]);
 
 #[derive(Default)]
 pub struct Aloft {
@@ -33,6 +53,29 @@ pub struct Aloft {
     now: f64,
     /// Without any ground.
     void: Mesh,
+    /// How the clouds of the map go on over the chart that the camera is in.
+    carried: Carried,
+    /// The clouds of the planet, for one of the skies that the player asked for, and those of
+    /// this moment.
+    shrouded: Option<(Shrouded, Option<u32>)>,
+    clouds: Option<([Arc<Clouds>; 2], f64)>,
+}
+
+fn flat(at: Location) -> [f64; 2] {
+    let [x, _, z] = at.relative_to(Location::ZERO.on(at.chart));
+    [x, z]
+}
+/// The chart in which a point of another one lies at `here` and `there`, seen from the one that
+/// `last` was for. `turn` takes axes of that one into its own.
+fn carry((turned, middle): Carried, here: [f64; 2], there: [f64; 2], turn: DQuat) -> Carried {
+    let spin = |by: f64, [x, z]: [f64; 2]| {
+        let (s, c) = by.sin_cos();
+        [x * c + z * s, z * c - x * s]
+    };
+    let way = turn.inverse() * DVec3::Z;
+    let now = turned + way.x.atan2(way.z);
+    let (was, is) = (spin(turned, here), spin(now, there));
+    (now, [0, 1].map(|k| middle[k] + was[k] - is[k]))
 }
 
 fn chart(home: &Home, id: u32) -> Chart {
@@ -92,6 +135,8 @@ impl Aloft {
                 asked: self.asked,
                 now: self.now,
                 void: std::mem::take(&mut self.void),
+                shrouded: self.shrouded.take(),
+                clouds: self.clouds.take(),
                 ..Self::default()
             };
             return;
@@ -123,14 +168,73 @@ impl Aloft {
                     let turn = next.axes(to).inverse() * over * last.axes(from);
                     let way = turn * DVec3::new(camera.yaw.sin(), 0., camera.yaw.cos());
                     (camera.target, camera.yaw) = (to.on(0), way.x.atan2(way.z));
+                    let point = next.point(to);
+                    let map = home.chart.place(point);
+                    let [x, z] = flat(map);
+                    self.carried = if to.local[1] > HIGH && x.hypot(z) < FLAT {
+                        let turn = next.axes(to).inverse() * home.chart.axes(map);
+                        carry(Carried::default(), [x, z], flat(to), turn)
+                    } else {
+                        carry(self.carried, flat(from), flat(to), turn)
+                    };
                 }
                 next
             }
         };
         self.here = Some((now, flight.unwrap_or(any).time, home));
     }
-    /// After it did, `elapsed` seconds after the last time.
-    pub fn settle(&mut self, camera: &Orbit, elapsed: f64) {
+    /// How the clouds of the map go on over the chart that the camera is in. Another planet
+    /// has none of them.
+    pub fn carried(&self) -> Option<Carried> {
+        let same = self.here.is_none_or(|(chart, _, home)| {
+            home.sky.owner(chart.id) == home.sky.owner(home.chart.id)
+        });
+        same.then_some(self.carried)
+    }
+    /// The clouds of the whole planet around what the camera looks at.
+    pub fn shrouding(&self, camera: &Orbit) -> Option<Shrouding> {
+        self.carried()?;
+        let (ends, share) = self.clouds.clone()?;
+        let around = self.around.as_ref().map(|a| a.chart);
+        let chart = self.here.map(|h| h.0).or(around)?;
+        // Its north pole is z, and that of the weather is y.
+        let poles = DQuat::from_rotation_x(-std::f64::consts::FRAC_PI_2);
+        Some(Shrouding {
+            ends,
+            share,
+            turn: (poles * chart.axes(camera.eye().on(chart.id))).normalize(),
+            radius: SHAPE.radius,
+        })
+    }
+    /// After it did, `elapsed` seconds after the last time. The `clock` of the planet is that of
+    /// one of the skies that the player asked for, and pictures that are the same each time
+    /// `wait` for its clouds.
+    pub fn settle(
+        &mut self,
+        camera: &Orbit,
+        elapsed: f64,
+        clock: Option<(f64, Option<u32>)>,
+        wait: bool,
+    ) {
+        self.settles(camera, elapsed);
+        let planet = self.here.is_some() || self.around.is_some();
+        let high = camera.eye().local[1] - self.land > FAR;
+        let Some((clock, sky)) = clock.filter(|_| planet) else {
+            return;
+        };
+        if self.shrouded.as_ref().is_some_and(|s| s.1 != sky) {
+            (self.shrouded, self.clouds) = (None, None);
+        }
+        if self.shrouded.is_none() && high {
+            let weather = passing::earth(clock).starting(clock - BEFORE);
+            let some = Shrouded::new(weather, SHAPE.radius, clock);
+            self.shrouded = Some((some, sky));
+        }
+        if let Some((some, _)) = &mut self.shrouded {
+            self.clouds = some.at(clock, wait);
+        }
+    }
+    fn settles(&mut self, camera: &Orbit, elapsed: f64) {
         self.now += elapsed;
         self.away = match (&self.here, &self.around) {
             (Some((chart, ..)), _) => {
@@ -237,7 +341,21 @@ mod tests {
     use super::super::{Below, LANDER, LANDER_MADE, ORBITER, ORBITER_MADE, Vessel, orbiting};
     use super::*;
     use oxel_space::Flight;
-    use std::sync::Arc;
+
+    /// A chart that lies 100 m east and 50 m north of the last one, a quarter turned.
+    #[test]
+    fn clouds_stay_where_they_are_from_chart_to_chart() {
+        let quarter = DQuat::from_rotation_y(std::f64::consts::FRAC_PI_2);
+        // What is +Z there is -X here, so a way along +X there is one along +Z here.
+        let next = carry((0., [0.; 2]), [100., 50.], [0.; 2], quarter);
+        assert!((next.1[0] - 100.).hypot(next.1[1] - 50.) < 1e-9);
+        let (s, c) = next.0.sin_cos();
+        let z = quarter.inverse() * DVec3::Z;
+        assert!((z.x - s).abs() < 1e-9 && (z.z - c).abs() < 1e-9);
+        // And back again.
+        let (turned, middle) = carry(next, [0.; 2], [100., 50.], quarter.inverse());
+        assert!(turned.abs() < 1e-9 && middle[0].hypot(middle[1]) < 1e-9);
+    }
 
     /// Day and night went by the first ship of the world.
     #[test]
@@ -295,7 +413,7 @@ mod tests {
             let mut camera = Orbit::chase(Default::default());
             camera.target = Location::ZERO.translated([0., height, 0.]);
             aloft.follow(&crafts, 0, &mut camera, Some(place));
-            aloft.settle(&camera, 0.);
+            aloft.settle(&camera, 0., None, false);
             assert_eq!(aloft.away(), away, "at {height} m");
             // Its weather and its woods stay.
             assert!(!aloft.abroad());

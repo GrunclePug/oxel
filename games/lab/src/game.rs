@@ -285,7 +285,14 @@ impl Game {
             }
             self.chase.go(&mut d.camera, &subject, like, elapsed);
         }
-        self.aloft.settle(&d.camera, elapsed);
+        // Weather by hand is that of the season of the map.
+        let season = 86_400. * d.map.climate.day + self.time;
+        let clock = self
+            .sky
+            .as_ref()
+            .map_or((season, None), |sky| (sky.clock().0, Some(sky.clock().1)));
+        self.aloft
+            .settle(&d.camera, elapsed, Some(clock), self.patient);
         if d.own_eyes()
             && let Some(who) = &here.person
         {
@@ -504,15 +511,19 @@ impl Game {
                 )
             }
         };
+        match self.aloft.carried() {
+            Some((turned, middle)) => {
+                light.clouds = light.clouds.carried(turned, middle);
+                light.shroud = self.aloft.shrouding(&self.desk.camera);
+            }
+            // Over another planet.
+            None => light.clouds.cover = 0.,
+        }
         let blasts = self.crafts.iter().flat_map(|c| &c.blasts);
         light.blows = blasts
             .filter(|b| b.plume.force > 0.)
             .map(|b| weather::blow(&light.clouds, b))
             .collect();
-        if self.aloft.abroad() {
-            // The clouds are those of the map.
-            light.clouds.cover = 0.;
-        }
         light
     }
     pub fn settings(&self) -> Settings {

@@ -12,6 +12,7 @@ use super::{
     deck::{CloudLook, Over},
     gpu::Gpu,
     irradiance::{self, AREA, LUMA, Moments, SIZE, tinted},
+    shroud::Shrouding,
 };
 use glam::{DVec3, Vec3, Vec4, Vec4Swizzles};
 use half::f16;
@@ -50,6 +51,8 @@ pub struct Skylight {
     pub look: CloudLook,
     /// Share of the land around that is white. Snow lights the clouds, and they light it.
     pub snow: f64,
+    /// The clouds of the whole planet, for an eye that sees far.
+    pub shroud: Option<Shrouding>,
     pub eye: Location,
     /// Any clock in seconds, by which new air and new clouds fade in.
     pub time: f64,

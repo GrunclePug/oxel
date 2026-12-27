@@ -19,6 +19,7 @@ pub mod pattern;
 pub mod place;
 pub mod planet;
 pub mod plot;
+pub mod shroud;
 pub mod stations;
 pub mod weather;
 pub mod wind;

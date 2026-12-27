@@ -1772,6 +1772,8 @@ fn bright_clouds_show_their_folds_and_snow_stays_as_bright() {
             blows: vec![],
             habit: Default::default(),
             look: Default::default(),
+            snow: 0.,
+            shroud: None,
             eye: camera.eye(),
             time: 0.,
         };

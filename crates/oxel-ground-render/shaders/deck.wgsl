@@ -2,28 +2,118 @@
 // has what it takes out of a ray, 1/m, the optical depth of the clouds between it and
 // the sun and between it and the sky, and whether a cloud is near.
 
-/// The place in the box above or below a point `level` metres along x and z from the
-/// eye, and `high` metres over the land.
-fn deck_place(level:vec2f, high:f32)->vec3f {
-    // East and north, see `Site::compass`.
+/// Metres to the east and north for some along x and z, see `Site::compass`.
+fn deck_compass(level:vec2f)->vec2f {
     let n=frame.deck[1].yz;
-    let at=vec2f(level.y*n.x-level.x*n.y,level.x*n.x+level.y*n.y);
+    return vec2f(level.y*n.x-level.x*n.y,level.x*n.x+level.y*n.y);
+}
+/// The place in the box above or below a point `level` metres along x and z from the
+/// eye, and `high` metres over the land, if all of the land showed the same part of it.
+fn deck_place(level:vec2f, high:f32)->vec3f {
+    let at=deck_compass(level);
     // Its levels get higher and higher.
     let levels=frame.deck[2].z;
     let k=log(1.+max(high,0.)/frame.deck[2].x)*frame.deck[2].y;
     return vec3f(frame.deck[0].xy+at*frame.deck[0].z,clamp(k,0.5,levels-0.5)/levels);
 }
-fn deck_at(place:vec3f)->vec4f { return textureSampleLevel(cloud_air,pack_sampler,place,0.); }
+/// Which parts of the box show at a place: how far they are moved, as shares of its width, and
+/// how much of each there is. All that lies on the way to the sun has the same ones. See
+/// `deck/quilt.rs`.
+struct Quilt {
+    moved:array<vec2f,3>,
+    shares:vec3f,
+    // How much of the clouds in the box there are, and how much of as many others between them.
+    much:vec2f,
+}
+const DECK_OTHERS=vec2f(4700.,7900.);
+fn quilt_moved(hexagon:vec2i)->vec2f {
+    let by=1664525u;
+    var v=vec2u(hexagon&vec2i(65535))*by+1013904223u;
+    for(var i=0;i<2;i++) {
+        v.x+=v.y*by;
+        v.y+=v.x*by;
+        v^=v>>vec2u(16u);
+    }
+    return vec2f(v>>vec2u(16u))/65536.*(12800.*frame.deck[0].z);
+}
+/// For a point `level` metres along x and z from the eye, and `high` metres over the land.
+fn quilt_at(level:vec2f, high:f32)->Quilt {
+    var out:Quilt;
+    let sizes=frame.deck[14];
+    let at=deck_compass(level)+sizes.xy*(sizes.z-high);
+    let map=frame.deck[15];
+    let much=textureSampleLevel(cloud_fields,pack_sampler,map.xy+at*map.z,0.).r;
+    out.much=vec2f(min(much,1.),max(much-1.,0.));
+    let up=at.y*0.577350269;
+    let place=frame.deck[13].xy+vec2f(at.x-up,2.*up)*sizes.w;
+    let low=floor(place);
+    let s=place-low;
+    let first=vec2i(frame.deck[13].zw)+vec2i(low);
+    // The nearest three, and how near each is.
+    let upper=s.x+s.y>=1.;
+    let near=select(vec3f(1.-s.x-s.y,s),vec3f(s.x+s.y-1.,1.-s),upper);
+    let other=max(near.yzx,near.zxy);
+    out.shares=smoothstep(vec3f(-1.),vec3f(0.75),(near-other)/map.w);
+    if out.shares.x>0. { out.moved[0]=quilt_moved(first+select(vec2i(0),vec2i(1),upper)); }
+    if out.shares.y>0. { out.moved[1]=quilt_moved(first+select(vec2i(1,0),vec2i(0,1),upper)); }
+    if out.shares.z>0. { out.moved[2]=quilt_moved(first+select(vec2i(0,1),vec2i(1,0),upper)); }
+    return out;
+}
+/// How much thinner clouds are of which only a share is there. The small ones are gone first.
+fn quilt_thins(share:f32)->f32 { return smoothstep(0.,0.15,share)*mix(0.35,1.,share); }
+fn quilt_one(all:vec4f, place:vec3f, share:f32)->vec4f {
+    let one=textureSampleLevel(cloud_air,pack_sampler,place,0.);
+    return vec4f(max(all.r,one.r*quilt_thins(share)),all.gb+one.gb*share,max(all.a,one.a));
+}
+/// The cell at a place of `deck_place`.
+fn deck_at(quilt:Quilt, place:vec3f)->vec4f {
+    var all=vec4f(0.);
+    for(var i=0;i<3;i++) {
+        let share=quilt.shares[i];
+        if share<=0. { continue; }
+        let there=place+vec3f(quilt.moved[i],0.);
+        all=quilt_one(all,there,share*quilt.much.x);
+        if quilt.much.y>0. {
+            all=quilt_one(all,there+vec3f(DECK_OTHERS*frame.deck[0].z,0.),share*quilt.much.y);
+        }
+    }
+    return all;
+}
+/// The same in a copy with wider cells: the share of them that is cloud, and that times its
+/// depths below the sun and the sky.
+fn deck_wide_at(quilt:Quilt, place:vec3f, copy:f32)->vec3f {
+    var all=vec3f(0.);
+    for(var i=0;i<3;i++) {
+        let share=quilt.shares[i];
+        if share<=0. { continue; }
+        let there=place+vec3f(quilt.moved[i],0.);
+        let one=textureSampleLevel(cloud_air,pack_sampler,there,copy).rgb*(share*quilt.much.x);
+        all=vec3f(all.r+one.r-all.r*one.r,all.gb+one.gb);
+        if quilt.much.y>0. {
+            let next=there+vec3f(DECK_OTHERS*frame.deck[0].z,0.);
+            let one=textureSampleLevel(cloud_air,pack_sampler,next,copy).rgb*(share*quilt.much.y);
+            all=vec3f(all.r+one.r-all.r*one.r,all.gb+one.gb);
+        }
+    }
+    return all;
+}
+/// Clouds end so far from the eye, m, and their shadows with them. High above a planet
+/// with clouds of its own they hand over to those.
+fn deck_far()->f32 { return frame.deck[9].y; }
+fn deck_ends(t:f32)->f32 {
+    let far=1.-smoothstep(0.6,1.,t/deck_far());
+    let high=1.-frame.deck[12].z*smoothstep(3e4,8e4,frame.deck[0].w);
+    return far*high;
+}
 /// Share of the sunlight on its way to a point that clouds hold back, as
 /// `Deck::lit` has it for the eye.
 fn cloud_shade(p:vec3f)->f32 {
     if frame.deck[2].w<=0. { return 0.; }
     let high=frame.deck[0].w+p.y-frame.eye.y;
-    // Clouds are drawn so far from the eye, see `billows_on`, and their shadows end with them.
-    // From an orbit the same few covered the whole planet.
-    let drawn=1.-smoothstep(0.6,1.,length(p-frame.eye.xyz)/frame.deck[9].y);
+    let drawn=deck_ends(distance(p,frame.eye.xyz));
     if high>=frame.deck[3].y || drawn<=0. { return 0.; }
-    let depth=deck_at(deck_place(p.xz-frame.eye.xz,high)).g;
+    let level=p.xz-frame.eye.xz;
+    let depth=deck_at(quilt_at(level,high),deck_place(level,high)).g;
     return drawn*(1.-exp(-frame.deck[3].w*depth));
 }
 
@@ -94,8 +184,9 @@ fn deck_sunlit(turns:vec3f, depth:f32)->f32 {
 fn deck_clear(from_high:f32, ray:vec3f, far:f32)->vec3f {
     let here=max(from_high,0.);
     let there=max(deck_height(from_high,ray,far),0.);
-    let rise=(there-here)/1500.;
-    let mean=exp(-here/1500.)*select((1.-exp(-rise))/rise,1.-0.5*rise,abs(rise)<1e-3);
+    let lo=min(here,there);
+    let drop=(max(here,there)-lo)/1500.;
+    let mean=exp(-lo/1500.)*select((1.-exp(-drop))/drop,1.-0.5*drop,drop<1e-3);
     return exp(-frame.extinction.rgb*(far*mean));
 }
 
@@ -144,8 +235,11 @@ fn sky_mirrored(p:vec3f, ray:vec3f)->vec3f {
     var was=0.;
     var shone=vec3f(0.);
     for(var i=0;i<DECK_MIRROR_STEPS && t<end && through>DECK_MIRROR_LEFT;i++) {
-        let place=deck_place(off.xz+ray.xz*t,deck_height(here,ray,t));
-        var cell=deck_at(place);
+        let level=off.xz+ray.xz*t;
+        let high=deck_height(here,ray,t);
+        let place=deck_place(level,high);
+        let quilt=quilt_at(level,high);
+        var cell=deck_at(quilt,place);
         var takes=deck_soft(cell.r);
         if was<=0. && takes>0. {
             // Back to where it begins, and all steps in it count from there. Those of the
@@ -153,7 +247,7 @@ fn sky_mirrored(p:vec3f, ray:vec3f)->vec3f {
             var clear_at=t-step;
             for(var k=0;k<6 && step>0.;k++) {
                 let middle=0.5*(clear_at+t);
-                let at=deck_at(deck_place(off.xz+ray.xz*middle,deck_height(here,ray,middle)));
+                let at=deck_at(quilt,deck_place(off.xz+ray.xz*middle,deck_height(here,ray,middle)));
                 let some=deck_soft(at.r);
                 if some>0. { t=middle; takes=some; cell=at; } else { clear_at=middle; }
             }
@@ -171,7 +265,7 @@ fn sky_mirrored(p:vec3f, ray:vec3f)->vec3f {
         step=wide;
         if cell.a>0.01 {
             step=max(70.,0.012*t);
-        } else if step>150. && textureSampleLevel(cloud_air,pack_sampler,place,2.).r>1e-4 {
+        } else if step>150. && deck_wide_at(quilt,place,2.).r>1e-4 {
             // A cloud whose rim a wide step would leap over, here and there.
             step=150.;
         }
@@ -191,6 +285,8 @@ const DECK_SMEAR_FROM=50.;
 const DECK_COPY=4.;
 /// How wide the lumps of a cloud are, m. Light gets through between them.
 const DECK_LUMPS=40.;
+/// What a wide cell takes out of a ray, 1/m, of which a share is cloud.
+fn deck_lumpy(share:f32)->f32 { return deck_dense()*share/(1.+DECK_LUMPS*deck_dense()*(1.-share)); }
 /// The same for a mirror that spreads each ray by `wide` radians to all sides: a walk through
 /// copies of the clouds with wider and wider cells. Nothing in it is left to chance, so it
 /// has no grain and stands still in the world.
@@ -216,13 +312,15 @@ fn sky_smeared(p:vec3f, ray:vec3f, wide:f32)->vec3f {
         t+=step;
         // Cells that are as wide as what the ray spreads to, and that no step leaps over.
         let copy=clamp(log2(max(max(1.3*wide*middle,0.3*step)/cell,1.)),1.,DECK_COPY);
-        var place=deck_place(off.xz+ray.xz*middle,deck_height(here,ray,middle));
+        let level=off.xz+ray.xz*middle;
+        let high=deck_height(here,ray,middle);
+        var place=deck_place(level,high);
         // The volume repeats upwards, too, but the sky does not.
         let rim=0.5*exp2(copy)/frame.deck[2].z;
         place.z=clamp(place.z,rim,1.-rim);
-        let some=textureSampleLevel(cloud_air,pack_sampler,place,copy).rgb;
+        let some=deck_wide_at(quilt_at(level,high),place,copy);
         if some.r<1e-4 { continue; }
-        let takes=deck_dense()*some.r/(1.+DECK_LUMPS*deck_dense()*(1.-some.r));
+        let takes=deck_lumpy(some.r);
         let depths=some.gb/some.r;
         let weight=through*(1.-exp(-takes*step));
         light+=weight*(frame.deck[4].rgb*deck_sunlit(turns,depths.x)
@@ -264,4 +362,35 @@ fn sky_on_water(p:vec3f, ray:vec3f, hidden:f32, gusts:f32)->vec3f {
         light+=smears/3.*sky_smeared(p,normalize(vec3f(way.x*cos(up),sin(up),way.y*cos(up))),0.6*wide);
     }
     return light;
+}
+/// The clouds of the whole planet, for an eye high above, where those of the box end: how much
+/// of the land at `p` they cover, and the share of light that they send back. `up` is straight
+/// up there. The map of `shroud.rs` has places of 40 km, and what is smaller is noise.
+fn shroud_on(p:vec3f, up:vec3f)->vec2f {
+    let there=frame.deck[12].z*smoothstep(8e3,2e4,frame.globe.y);
+    if there<=0. { return vec2f(0.); }
+    let far=distance(p,frame.eye.xyz);
+    let share=there*select(1.,1.-deck_ends(far),frame.deck[2].w>0.);
+    if share<=0. { return vec2f(0.); }
+    let q=rotate_frame(up,vec4f(-frame.planet.xyz,frame.planet.w));
+    let at=vec2f(atan2(q.y,q.x)/6.2831853+0.5,clamp(asin(clamp(q.z,-1.,1.))/3.14159265+0.5,0.001,0.999));
+    let some=mix(textureSampleLevel(cloud_shroud,pack_sampler,at,0,0.),
+        textureSampleLevel(cloud_shroud,pack_sampler,at,1,0.),frame.deck[12].w);
+    let pixel=0.89*frame.focus.w*frame.viewport.w*far;
+    var size=5e4;
+    var weight=0.4;
+    var fine=0.;
+    for(var i=0;i<6;i++) {
+        let shows=smoothstep(1.5*pixel,4.*pixel,size);
+        if shows<=0. { break; }
+        let place=q*(frame.globe.x/(32.*size))+vec3f(0.37,0.11,0.73)*f32(i);
+        fine+=weight*shows*textureSampleLevel(noise_volume,pack_sampler,place,0.).w;
+        size*=0.45;
+        // Heaps are as different from one to the next as fields of them.
+        weight*=mix(0.6,0.9,some.a);
+    }
+    let over=6.*some.r-3.+fine;
+    let depth=pow(200.,some.g)*exp(0.5*fine+0.4*clamp(over,-1.,2.));
+    // Two streams, as in Stephens 1978.
+    return vec2f(share*smoothstep(-0.2,0.3,over),depth/(depth+13.3));
 }

@@ -140,7 +140,7 @@ impl Gpu {
             info.name, info.backend, info.driver, info.driver_info
         );
         let limits = Limits {
-            max_sampled_textures_per_shader_stage: 24,
+            max_sampled_textures_per_shader_stage: 26,
             ..Default::default()
         };
         let open = |rays: bool| {

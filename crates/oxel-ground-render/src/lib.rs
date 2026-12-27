@@ -38,6 +38,7 @@ mod scans;
 mod shade;
 mod sheets;
 mod shelter;
+mod shroud;
 mod skylight;
 mod solids;
 mod style;
@@ -65,6 +66,7 @@ pub use meter::Meter;
 pub use pack::Map;
 pub use picture::Picture;
 pub use rays::{Caster, Casters, Corners};
+pub use shroud::Shrouding;
 pub use skylight::{Day, Skylight};
 pub use solids::{Part, SolidVertex, Solids};
 pub use style::{MINERALS, Style};
@@ -504,6 +506,7 @@ pub struct Renderer {
     falls: falls::Falls,
     weathered: weathered::Weathered,
     deck: Option<deck::Deck>,
+    shroud: shroud::Shroud,
     pipelines: Pipelines,
     resolve: RenderPipeline,
     debug: RenderPipeline,
@@ -741,6 +744,7 @@ impl Renderer {
             falls: Default::default(),
             weathered,
             deck: None,
+            shroud: shroud::Shroud::new(),
             resolve,
             debug,
             murk: murk::Murk::new(device, &layouts.murk[1]),
@@ -864,6 +868,10 @@ impl Renderer {
         let deck = self.deck.get_or_insert_with(|| deck::Deck::new(gpu));
         if new {
             self.tables.clouds = deck.views();
+        }
+        if let Some(view) = self.shroud.follow(gpu, sky.shroud.as_ref()) {
+            self.tables.shroud = view;
+            new = true;
         }
         let sun = day.map_or(self.survey.sun.as_dvec3().to_array(), |d| d.sun);
         deck.update(gpu, sky, sun, wait);
@@ -1051,6 +1059,7 @@ impl Renderer {
                 dims,
             );
         }
+        self.shroud.describe(&mut frame);
         let dip = Dip::new(lens, s.mesh, s.wakes, s.churns, s.swell, lag);
         self.port.see(&dip, s.settings.time);
         let dewy = dip.below || self.port.is_wet();

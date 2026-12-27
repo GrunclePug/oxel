@@ -115,8 +115,7 @@ impl Passing {
         let t = near - LAPSE * higher;
         let [low, next] = [0, 1].map(|i| &aloft.layers[i]);
         let rise = next.height - low.height;
-        let firm = (next.temperature - low.temperature) / rise + self.cools;
-        let showers = ((SHOWERS[1] - firm) / (SHOWERS[1] - SHOWERS[0])).clamp(0., 1.);
+        let (firm, showers) = showers(aloft, self.cools);
         let rain = aloft.rain + aloft.snow;
         let up = ((aloft.ground + FREE - low.height) / rise).clamp(0., 1.);
         Spell {
@@ -131,6 +130,14 @@ impl Passing {
             dust: 0.,
         }
     }
+}
+/// How much warmer the lowest air is for each metre up than air that rises, K/m, and how much
+/// of its rain falls in showers. Such air cools by `cools`, K/m.
+pub(crate) fn showers(aloft: &Aloft, cools: f64) -> (f64, f64) {
+    let [low, next] = [0, 1].map(|i| &aloft.layers[i]);
+    let firm = (next.temperature - low.temperature) / (next.height - low.height) + cools;
+    let share = (SHOWERS[1] - firm) / (SHOWERS[1] - SHOWERS[0]);
+    (firm, share.clamp(0., 1.))
 }
 /// Share of the sky under the clouds of so much rain, kg/(m2 s). The weather of the
 /// planet makes some rain without a cloud, and no rain falls without one. Slingo 1987,

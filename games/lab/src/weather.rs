@@ -142,6 +142,10 @@ impl Seen {
     fn at(&self, lag: f64) -> Time {
         self.now.after(-lag)
     }
+    /// The clock of the planet, s, and which of the skies that the player asked for this is.
+    pub fn clock(&self) -> (f64, u32) {
+        (self.sky.at(self.now).clock, self.turn)
+    }
     pub fn outside(&self) -> Outside {
         let now = self.sky.at(self.now);
         let days = now.clock / DAY + self.sky.site().longitude / 360.;
@@ -172,6 +176,7 @@ impl Seen {
             habit: tuned.habit,
             look: tuned.look,
             snow,
+            shroud: None,
             eye,
             time: t.seconds(),
         }
@@ -218,6 +223,7 @@ pub fn by_hand(
         habit: tuned.habit,
         look: tuned.look,
         snow,
+        shroud: None,
         eye,
         time,
     }

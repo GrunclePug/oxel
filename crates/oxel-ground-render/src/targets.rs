@@ -58,6 +58,8 @@ pub fn scene_layout(gpu: &Gpu) -> BindGroupLayout {
         coloured(texture_entry(23, FLOAT, TextureViewDimension::D2Array)),
         everywhere(texture_entry(24, FLOAT, TextureViewDimension::D2Array)),
         everywhere(texture_entry(26, FLOAT, TextureViewDimension::D3)),
+        everywhere(texture_entry(27, FLOAT, TextureViewDimension::D2)),
+        coloured(texture_entry(28, FLOAT, TextureViewDimension::D2Array)),
         rays,
     ];
     // Only a card that follows rays knows of the last one.
@@ -115,7 +117,8 @@ pub struct Tables {
     sheets: TextureView,
     swells: TextureView,
     /// Their air with its light, and its rain.
-    pub clouds: [TextureView; 2],
+    pub clouds: [TextureView; 3],
+    pub shroud: TextureView,
     weather: TextureView,
 }
 
@@ -244,6 +247,7 @@ impl Tables {
             sheets,
             swells,
             clouds: super::deck::nothing(device),
+            shroud: super::shroud::nothing(device),
             weather,
         };
         Ok((
@@ -310,6 +314,8 @@ impl Tables {
             (20, view(&self.churns)),
             (21, view(&self.clouds[0])),
             (26, view(&self.clouds[1])),
+            (27, view(&self.clouds[2])),
+            (28, view(&self.shroud)),
             (22, view(&self.weather)),
             (23, view(&self.sheets)),
             (24, view(&self.swells)),

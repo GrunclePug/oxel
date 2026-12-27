@@ -9,8 +9,9 @@ const BILLOWS_LEFT=0.015;
 /// Width of the box in m. Every pattern in it repeats with it.
 fn billows_wide()->f32 { return 1./frame.deck[0].z; }
 // What a player may turn is in `CloudLook` in `deck.rs`.
-/// Clouds are drawn so far away, m. The haze has them there.
-fn billows_end()->f32 { return frame.deck[9].y; }
+/// So far away a pixel is as wide as a cell, m, and from there on a ray goes through copies of
+/// the clouds with wider ones.
+const BILLOWS_WIDE=7e4;
 /// `left` steps have to last to the end of the ray.
 fn billows_step(t:f32, end:f32, left:i32)->f32 {
     let share=max(frame.deck[9].w,log(max(end/max(t,1000.),1.))/f32(left));
@@ -76,7 +77,7 @@ fn trail_at(groups:u32, p:vec3f, torn:f32)->Trail {
     var out=Trail(vec2f(0.),1e6);
     let count=u32(frame.deck[12].y);
     var left=groups;
-    loop {
+    for(var n=0u;n<16u;n++) {
         if left==0u { break; }
         let group=firstTrailingBit(left);
         left&=left-1u;
@@ -118,8 +119,8 @@ fn billows_dry(ray:vec3f, end:f32, dice:f32)->Billows {
     var out=Billows(vec3f(0.),1.,1e9);
     if frame.deck[2].w<=0. { return out; }
     var span=deck_span(frame.deck[0].w,ray);
-    span.y=min(span.y,min(end,billows_end()));
-    if span.x>=span.y { return out; }
+    span.y=min(span.y,min(end,deck_far()));
+    if span.x>=span.y || deck_ends(span.x)<=0. { return out; }
     let sun=frame.solar.xyz;
     let turns=deck_turns(dot(ray,sun));
     // Light on a cloud from all sides, for each unit of what it takes.
@@ -139,7 +140,8 @@ fn billows_dry(ray:vec3f, end:f32, dice:f32)->Billows {
     var groups=0u;
     var wakes=vec2f(1e9,0.);
     let here=vec3f(0.,frame.deck[0].w,0.);
-    for(var i=0u;8u*i<u32(frame.deck[12].y);i++) {
+    let count=u32(frame.deck[12].y);
+    for(var i=0u;i<16u && i*8u<count;i++) {
         let ball=frame.trail_groups[i];
         let to=ball.xyz-here;
         let along=dot(to,ray);
@@ -155,7 +157,26 @@ fn billows_dry(ray:vec3f, end:f32, dice:f32)->Billows {
         if first { t+=dice*fine; first=false; }
         let high=deck_height(frame.deck[0].w,ray,t);
         let place=deck_place(ray.xz*t,high);
-        var cell=deck_at(place);
+        let quilt=quilt_at(ray.xz*t,high);
+        if t>BILLOWS_WIDE*(1.+0.4*dice) {
+            // Each cell counts for the step around it, and some are in any cloud.
+            fine=min(fine,0.125*(span.y-span.x));
+            let some=deck_wide_at(quilt,place,clamp(log2(2.*t/BILLOWS_WIDE),1.,DECK_COPY));
+            was=0.;
+            since=0.;
+            t+=fine;
+            if some.r<1e-4 { continue; }
+            let depths=some.gb/some.r;
+            let passes=exp(-deck_lumpy(some.r)*deck_ends(t)*fine);
+            let weight=out.through*(1.-passes);
+            out.light+=weight*(frame.deck[4].rgb*deck_sunlit(turns,depths.x)
+                +above/(1.+0.3*depths.y)+below*0.25);
+            far+=weight*t;
+            seen+=weight;
+            out.through*=passes;
+            continue;
+        }
+        var cell=deck_at(quilt,place);
         let near=groups!=0u && t>=wakes.x && t<=wakes.y;
         var trail=Trail(vec2f(0.),1e6);
         if near {
@@ -177,7 +198,7 @@ fn billows_dry(ray:vec3f, end:f32, dice:f32)->Billows {
             let torn=billows_bulges(place,high,0.7*fine,5,0.1,-1.25,4.);
             thick=trail_thick(-trail.dries.y)*saturate(1.+0.8*torn);
         }
-        thick*=1.-smoothstep(0.6,1.,t/billows_end());
+        thick*=deck_ends(t);
         if thick>1e-5 && was<=0. && since>0. && slow==0 {
             // Back to where it began.
             t-=0.75*since;
@@ -196,14 +217,14 @@ fn billows_dry(ray:vec3f, end:f32, dice:f32)->Billows {
                 let away=step_sun[k];
                 let up=high+sun.y*away;
                 let there=deck_place(ray.xz*t+sun.xz*away,up);
-                var full=deck_at(there).r;
+                var full=deck_at(quilt,there).r;
                 if near && full>0. {
                     let at=vec3f(ray.x*t+sun.x*away,up,ray.z*t+sun.z*away);
                     full=trail_thick(trail_water(full)-trail_at(groups,at,trail_torn(there,up)).dries.x);
                 }
                 depth+=billows_thick(full,there,up,max(25.,fine),4,cell.a)*(0.8*away+10.);
             }
-            let beyond=deck_at(deck_place(ray.xz*t+sun.xz*190.,high+sun.y*190.));
+            let beyond=deck_at(quilt,deck_place(ray.xz*t+sun.xz*190.,high+sun.y*190.));
             depth+=beyond.g;
             // Creases between the bulges see less of the sky.
             let open=1./((1.+0.3*cell.b)*(1.+deck_creases()*saturate(cell.r*deck_full())));
@@ -235,9 +256,15 @@ const RAIN_STEPS=32;
 /// The end of rain, m. Farther away it is one with the haze.
 const RAIN_FAR=5e4;
 /// What rain takes out of a ray at a place, 1/m.
-fn rain_at(place:vec3f)->f32 {
-    let r=textureSampleLevel(cloud_rain,pack_sampler,place,0.).r;
-    return 6e-3*r*r;
+fn rain_at(quilt:Quilt, place:vec3f)->f32 {
+    var all=0.;
+    for(var i=0;i<3;i++) {
+        let share=quilt.shares[i]*quilt.much.x;
+        if share<=0. { continue; }
+        let r=textureSampleLevel(cloud_rain,pack_sampler,place+vec3f(quilt.moved[i],0.),0.).r;
+        all+=share*r*r;
+    }
+    return 6e-3*all;
 }
 /// Sunlight that drops send back after they mirrored it once or twice within, by the angle
 /// from the point across from the sun, in degrees (Descartes 1637). No ray turns by less
@@ -287,9 +314,10 @@ fn billows_on(ray:vec3f, end:f32, dice:f32)->Billows {
         let high=deck_height(here,ray,middle);
         if high<0. { break; }
         let place=deck_place(ray.xz*middle,high);
-        let all=rain_at(place);
+        let quilt=quilt_at(ray.xz*middle,high);
+        let all=rain_at(quilt,place);
         if all>1e-6 {
-            let cell=deck_at(place);
+            let cell=deck_at(quilt,place);
             let sun=exp(-cell.g);
             // Drops send most of the light on nearly the way it came.
             let sent=frame.deck[4].rgb*(deck_turn(c,0.8)*sun+0.05/(1.+deck_deepens()*cell.g))
@@ -329,7 +357,7 @@ fn billows_on(ray:vec3f, end:f32, dice:f32)->Billows {
 /// Before the sky, half as fine as the picture.
 @fragment fn billows_fs(f:Fullscreen)->@location(0) vec4f {
     let ray=normalize(unproject(f.uv,0.001)-frame.eye.xyz);
-    let clouds=billows_on(ray,billows_end(),pixel_dice(f.clip.xy));
+    let clouds=billows_on(ray,deck_far(),pixel_dice(f.clip.xy));
     return vec4f(clouds.light,clouds.through);
 }
 /// Before whatever stands or lies in them or beyond them.

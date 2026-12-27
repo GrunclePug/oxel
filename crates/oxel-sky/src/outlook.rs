@@ -23,6 +23,15 @@ const FADES: f64 = 3000.;
 /// (drag law of Rossby, Garratt 1992, with 0.03 for its friction speed).
 const FREE: f64 = 1.6;
 
+/// How much the wide waves of the weather count in [`Clouds::at_large`]. All of it would make
+/// one closed field here and an empty land there of any cover.
+const SWING: f64 = 0.75;
+/// Around somebody who set the clouds by hand they begin to count, and do, m.
+const HAND: [f64; 2] = [10e3, 45e3];
+
+/// Between so far away the clouds of the map become those of its planet, m.
+const PLANET: [f64; 2] = [80e3, 250e3];
+
 /// Cheap to clone and to hand to other threads.
 #[derive(Clone)]
 pub struct Outlook(Arc<Ahead>);
@@ -108,6 +117,15 @@ impl Clouds {
         self.pattern.shift(far);
         self
     }
+    /// The same clouds for somebody on another map of the same planet, where a way along +Z is
+    /// one that is `turned` on theirs, from +Z towards +X, and whose origin lies there at
+    /// `middle`, m along x and z.
+    pub fn carried(mut self, turned: f64, [x, z]: [f64; 2]) -> Self {
+        let [east, _, north] = self.site.compass([x, 0., z]);
+        self.pattern.shift([-east, -north]);
+        self.site.north -= turned;
+        self
+    }
     /// The weather in which they grow, for [`Flock`](crate::billows::Flock).
     pub fn order(&self) -> Order {
         Order {
@@ -123,6 +141,31 @@ impl Clouds {
         self.pattern
             .favours(within, self.cover, self.showers)
             .tanh()
+    }
+    /// How much of the clouds in a box of them the land around such a place has, 0 to 1. Where
+    /// it has more than in the mean, this goes on to 2 for as many others between them.
+    ///
+    /// Clouds that somebody set by hand have fields and gaps only `far` away, m. Nobody who
+    /// asks for some wants a clear sky. Farther away the clouds of the `planet` begin, if they
+    /// are known: the share of the sky that those cover there.
+    pub fn at_large(&self, within: [f64; 2], far: f64, planet: Option<f64>) -> f64 {
+        let mean = self.cover.clamp(1e-3, 1.);
+        let ease = |[from, to]: [f64; 2]| {
+            let s = ((far - from) / (to - from)).clamp(0., 1.);
+            s * s * (3. - 2. * s)
+        };
+        let near = if self.pattern.largest() > 0 {
+            ease(HAND)
+        } else {
+            1.
+        };
+        let there = planet.map_or(mean, |cover| mix(mean, cover, ease(PLANET)));
+        let here = self.pattern.fields(within, there, SWING * near);
+        if here <= mean {
+            here / mean
+        } else {
+            1. + ((here - mean) / (mean * (1. - mean))).min(1.)
+        }
     }
     /// Something that blows at a place of the map with a force in its axes, N, and brings
     /// heat, W, and vapour, kg/s. `wide` is how far around it works, m.
@@ -411,5 +454,34 @@ impl Outlook {
     pub fn field(&self) -> Field<Air> {
         let sky = self.clone();
         Field::new(move |at, above, t| sky.air(at, above, t))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A pilot leaves the map for the next one, and the clouds do not jump.
+    #[test]
+    fn clouds_are_the_same_from_two_maps() {
+        let clouds = Clouds {
+            site: Site {
+                north: 0.7,
+                ..Site::default()
+            },
+            ..Clouds::default()
+        };
+        let (turned, middle) = (0.4f64, [3000., -500.]);
+        let there = clouds.clone().carried(turned, middle);
+        for at in [[0., 0.], [120., 40.], [-3e3, 7e3]] {
+            let (s, c) = turned.sin_cos();
+            let here = [
+                middle[0] + at[0] * c + at[1] * s,
+                middle[1] - at[0] * s + at[1] * c,
+            ];
+            let on = |[x, z]: [f64; 2]| Location::default().translated([x, 0., z]);
+            let [a, b] = [clouds.within(on(here)), there.within(on(at))];
+            assert!((a[0] - b[0]).hypot(a[1] - b[1]) < 1e-6, "{a:?} {b:?}");
+        }
     }
 }

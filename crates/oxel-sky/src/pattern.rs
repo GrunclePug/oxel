@@ -21,6 +21,8 @@ const WET: f64 = 0.23;
 pub(crate) const LEAST: f64 = 0.01;
 /// The largest wave of [`Pattern::fair`], of 2 km. As many larger ones are left out.
 const FAIR: usize = 5;
+/// So many waves are 16 km long and more, and make the fields that somebody sees from above.
+const FIELDS: usize = 3;
 /// So many waves are a km long and more.
 const BROAD: usize = 7;
 
@@ -141,6 +143,15 @@ impl Pattern {
         n - (1. - showers) * edge(cover) - showers * edge(cover.min(WET))
     }
 
+    /// Share of the sky covered over the land around such a place, by the waves of 16 km and
+    /// more. They count by `swing`, 0 to 1. A pattern of fair weather has none of them for
+    /// anybody else.
+    pub(crate) fn fields(&self, within: [f64; 2], cover: f64, swing: f64) -> f64 {
+        let (n, left) = self.waves(within, 0, FIELDS);
+        let rest = (1. - swing * swing * (1. - left * left)).sqrt();
+        below((swing * n - quantile(1. - cover.clamp(0., 1.))) / rest)
+    }
+
     /// What falls on a place over the mean of the cell, 0 or more, where so much of it
     /// comes in showers. The rest falls evenly out of all of the clouds, and nothing
     /// falls beside them.
@@ -185,12 +196,15 @@ impl Pattern {
 
     /// Normal noise from the largest `octaves`, and the spread they leave out.
     fn read(&self, place: [f64; 2], octaves: usize) -> (f64, f64) {
-        let [x, y] = [place[0] - self.moved[0], place[1] - self.moved[1]];
+        self.waves(self.within(place), self.largest, octaves)
+    }
+    /// The same at a place that drifts along, with waves from the `largest` one on.
+    fn waves(&self, [x, y]: [f64; 2], largest: usize, octaves: usize) -> (f64, f64) {
         let power = |octave: usize| FADE.powi(octave as i32);
-        let all = (power(self.largest) - power(OCTAVES)) / (1. - FADE);
+        let all = (power(largest) - power(OCTAVES)) / (1. - FADE);
         let (mut size, mut variance, mut sum, mut left) = (LARGEST, 1. / all, 0., 1.);
         for octave in 0..octaves.min(OCTAVES) {
-            if octave >= self.largest {
+            if octave >= largest {
                 let life = size / (TURNOVER * (size / LARGEST).cbrt());
                 let at = [x / size, y / size, self.age / life];
                 sum += variance.sqrt() * self.lattice(at, octave as u64);
@@ -233,7 +247,7 @@ fn expected(n: f64, edge: f64, spread: f64) -> f64 {
 }
 
 /// Share of a normal distribution below `x` (Abramowitz and Stegun 7.1.26).
-fn below(x: f64) -> f64 {
+pub(crate) fn below(x: f64) -> f64 {
     let t = 1. / (1. + 0.327_591_1 * x.abs() / 2f64.sqrt());
     let sum = [
         1.061_405_429,
@@ -250,7 +264,7 @@ fn below(x: f64) -> f64 {
 
 /// The value with a share `p` of a normal distribution below it (Abramowitz and
 /// Stegun 26.2.23). Shares come back within 2e-4.
-fn quantile(p: f64) -> f64 {
+pub(crate) fn quantile(p: f64) -> f64 {
     let t = (-2. * p.min(1. - p).ln()).sqrt();
     if t.is_infinite() {
         return if p < 0.5 { -t } else { t };
@@ -346,5 +360,21 @@ mod tests {
         let before = read(&p);
         p.drift([-20., 15.], 1.);
         assert!((read(&p) - before).abs() < 0.01);
+    }
+
+    /// Fields and gaps from place to place, and as much cloud on the whole.
+    #[test]
+    fn the_land_at_large_has_fields_and_gaps() {
+        let p = Pattern::fair([3e3, -8e3], 500.);
+        for cover in [0.1, 0.25, 0.6, 0.95] {
+            let at = |i: usize| [(i % 200) as f64 * 7100., (i / 200) as f64 * 7100.];
+            let all: Vec<f64> = (0..40_000).map(|i| p.fields(at(i), cover, 0.75)).collect();
+            let mean = all.iter().sum::<f64>() / 40_000.;
+            assert!((mean - cover).abs() < 0.03, "{cover}: {mean}");
+            let swing = all.iter().map(|c| (c - mean).powi(2)).sum::<f64>() / 40_000.;
+            assert!(swing.sqrt() > 0.35 * cover * (1. - cover).sqrt(), "{swing}");
+            assert!((p.fields(at(7), cover, 0.) - cover).abs() < 1e-3);
+        }
+        assert_eq!(p.fields([5e3; 2], 1., 0.75), 1.);
     }
 }

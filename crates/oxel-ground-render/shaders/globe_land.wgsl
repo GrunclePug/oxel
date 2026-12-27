@@ -98,6 +98,15 @@ fn globe_material(f:GlobeOut)->Material {
     m.ink=wet;
     m.height=f.p.w;
     m.kind=SURFACE_GLOBE;
+    let clouds=shroud_on(f.p.xyz,up);
+    if clouds.x>0. {
+        // Light goes up and down between them and the land.
+        let past=1.-clouds.y;
+        m.albedo=mix(m.albedo,clouds.y+past*past*m.albedo/(1.-clouds.y*m.albedo),clouds.x);
+        m.n=normalize(mix(m.n,up,clouds.x));
+        m.roughness=mix(m.roughness,1.,clouds.x);
+        m.ink*=1.-clouds.x;
+    }
     return m;
 }
 /// Nothing where the mesh is, however far a coarse patch is wrong there.
