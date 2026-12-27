@@ -22,9 +22,14 @@ pub(super) enum Drawing {
 
 pub(super) struct Near {
     first: First,
-    start: Option<(TextureFormat, Nursery, Wood)>,
+    format: TextureFormat,
+    start: Option<(Nursery, Wood)>,
     prepared: Option<Box<dyn FnOnce() -> Result<Box<Stage>> + Send>>,
-    job: Option<Making<Result<Box<Stage>>>>,
+    /// Compiles full-detail shaders while the opening view stays live.
+    opening: Option<Making<Result<Box<Stage>>>>,
+    /// Draws one offscreen frame of the current live scene (including coats,
+    /// props, woods and refined terrain) so the handover frame does not hitch.
+    warming: Option<Making<Result<Box<Stage>>>>,
     // If the player has already travelled, replace the wood brought from
     // the first world, even when the new world has no trees.
     wood: Option<Option<Ahead>>,
@@ -41,9 +46,11 @@ impl Drawing {
     pub fn new(first: First, format: TextureFormat, nursery: Nursery, wood: Wood) -> Self {
         Self::Near(Box::new(Near {
             first,
-            start: Some((format, nursery, wood)),
+            format,
+            start: Some((nursery, wood)),
             prepared: None,
-            job: None,
+            opening: None,
+            warming: None,
             wood: None,
             stop: Arc::default(),
         }))
@@ -62,14 +69,14 @@ impl Drawing {
         if let Self::Near(near) = self
             && let Some(start) = near.prepared.take()
         {
-            near.job = Some(Making::start("lab-detail", start));
+            near.opening = Some(Making::start("lab-detail", start));
         }
     }
 
     /// Poll once before laying out the HUD. Never join unfinished work from a frame.
     pub fn advance(&mut self, gpu: &Gpu) -> Result<()> {
         if let Self::Near(near) = self
-            && let Some(ready) = near.job.take_if(|job| job.is_there())
+            && let Some(ready) = near.warming.take_if(|job| job.is_there())
         {
             let mut stage = ready.take().unwrap_or_else(|panic| resume_unwind(panic))?;
             if let Some(wood) = near.wood.take() {
@@ -114,10 +121,31 @@ impl Drawing {
         picture: Picture<'_>,
     ) -> Result<()> {
         if let Self::Near(near) = self {
-            if let Some((format, nursery, wood)) = near.start.take() {
-                let start = prepare(&picture, options, desk, format);
+            if let Some((nursery, wood)) = near.start.take() {
+                let (size, format) = (picture.scene.lens.size, near.format);
+                let place = (desk.look, picture.report.map);
                 let (gpu, stop) = (gpu.clone(), near.stop.clone());
-                near.prepared = Some(Box::new(move || start(&gpu, nursery, wood, &stop)));
+                near.prepared = Some(Box::new(move || {
+                    Ok(Box::new(Stage::open(
+                        &gpu,
+                        size,
+                        format,
+                        place,
+                        (nursery, &wood),
+                        &stop,
+                    )?))
+                }));
+            }
+            if let Some(ready) = near.opening.take_if(|job| job.is_there()) {
+                let mut stage = ready.take().unwrap_or_else(|panic| resume_unwind(panic))?;
+                if let Some(wood) = near.wood.take() {
+                    stage.sow(gpu, wood);
+                }
+                let warm = prepare(&picture, options, desk, near.format);
+                let (gpu, stop) = (gpu.clone(), near.stop.clone());
+                near.warming = Some(Making::start("lab-warmup", move || {
+                    warm(stage, &gpu, &stop)
+                }));
             }
             return near
                 .first
@@ -134,15 +162,19 @@ impl Drawing {
     }
 }
 
-/// Keep one view of the opening grid. The live clock reuses its storage
-/// immediately and must never wait for the driver to give it back.
+/// Snapshot the current live scene so the offscreen warmup frame builds coat
+/// shapes, coat layers, props, woods and refined terrain off the main thread.
 fn prepare(
     picture: &Picture<'_>,
     options: &Options,
     desk: &Desk,
     format: TextureFormat,
-) -> impl FnOnce(&Gpu, Nursery, Wood, &Steps) -> Result<Box<Stage>> + use<> {
+) -> impl FnOnce(Box<Stage>, &Gpu, &Steps) -> Result<Box<Stage>> + use<> {
     let report = picture.report.clone();
+    let crafts = picture.crafts.to_vec();
+    let woods = picture.woods.cloned();
+    let tree_coats = picture.tree_coats.to_vec();
+    let things = picture.things.cloned();
     let mut view = Desk::new(options, desk.site, &report.crafts[report.helm]);
     view.camera = desk.camera.clone();
     view.look = desk.look;
@@ -159,17 +191,9 @@ fn prepare(
     let (foam, swell) = (scene.foam.to_vec(), scene.swell.cloned());
     let (pose, sky, lately) = (picture.pose, picture.sky.clone(), picture.lately.clone());
     let (sea, flow) = (picture.sea.0.clone(), picture.sea.1);
-    move |gpu, nursery, wood, steps| {
-        let size = lens.size;
-        let mut stage = Box::new(Stage::open(
-            gpu,
-            size,
-            format,
-            (view.look, report.map),
-            (nursery, &wood),
-            steps,
-        )?);
+    move |mut stage, gpu, steps| {
         anyhow::ensure!(!steps.are_over(), "the window has closed");
+        let size = lens.size;
         let prints = marks.map(|patch| {
             let mut prints = Imprints::default();
             prints.apply(patch);
@@ -177,10 +201,10 @@ fn prepare(
         });
         let picture = Picture {
             report: &report,
-            crafts: &report.crafts,
-            woods: report.woods.as_ref(),
-            tree_coats: &report.tree_coats,
-            things: Some(&report.things),
+            crafts: &crafts,
+            woods: woods.as_ref(),
+            tree_coats: &tree_coats,
+            things: things.as_ref(),
             pose,
             scene: Scene {
                 mesh: &mesh,
@@ -266,7 +290,7 @@ mod tests {
         };
         assert!(near.stop.are_over());
         assert!(
-            near.job
+            near.opening
                 .take()
                 .expect("one worker")
                 .take()

@@ -531,18 +531,15 @@ struct Billows {
     view: TextureView,
     behind: BindGroup,
     land: BindGroup,
-    cells: BindGroup,
-    reproj: deck::reproject::Pipelines,
     targets: deck::reproject::Targets,
     history: deck::reproject::Tracker,
     dodge: dodge::Dodge,
 }
 
 impl Billows {
-    fn new(gpu: &Gpu, at: &Layouts, uniform: &Buffer, screen: &Screen) -> Self {
+    fn new(gpu: &Gpu, at: &Layouts, reproj: &deck::reproject::Pipelines, screen: &Screen) -> Self {
         let device = &gpu.device;
         let size = screen.size;
-        let reproj = deck::reproject::Pipelines::new(device, uniform);
         let targets = reproj.targets(
             device,
             &at.cloud_march,
@@ -566,9 +563,7 @@ impl Billows {
                 }],
             }),
             dodge: dodge::Dodge::new(device, &at.behind, size, &screen.resolved, &view),
-            cells: deck::cells::group(gpu, &at.cloud_cells),
             history: Default::default(),
-            reproj,
             targets,
             texture,
             view,
@@ -734,6 +729,9 @@ pub struct Renderer {
     falls: falls::Falls,
     weathered: weathered::Weathered,
     deck: Option<deck::Deck>,
+    cloud_reproj: deck::reproject::Pipelines,
+    cloud_cells: BindGroup,
+    cloud_mix: deck::MixPipelines,
     shroud: shroud::Shroud,
     pipelines: Pipelines,
     resolve: RenderPipeline,
@@ -999,8 +997,20 @@ impl Renderer {
         )
         .create_view(&Default::default());
         let prelude = style.prelude(false);
-        let (pipelines, actors) = std::thread::scope(|scope| {
+        gpu.compiling.expect(1);
+        let (pipelines, clouds, actors) = std::thread::scope(|scope| {
             let terrain = scope.spawn(|| compile(gpu, &style, false, &layouts, format));
+            // Style- and size-independent cloud pipelines and 3D cellular noise compile
+            // alongside the terrain batch so the first cloudy frame or resize never hitches.
+            let clouds = scope.spawn(|| {
+                gpu.compiling.one(|| {
+                    (
+                        deck::reproject::Pipelines::new(device, &uniform),
+                        deck::cells::group(gpu, &layouts.cloud_cells),
+                        deck::MixPipelines::new(device),
+                    )
+                })
+            });
             let cast = actors(&Kit {
                 gpu,
                 prelude: &prelude,
@@ -1013,9 +1023,13 @@ impl Renderer {
                 terrain
                     .join()
                     .unwrap_or_else(|p| std::panic::resume_unwind(p)),
+                clouds
+                    .join()
+                    .unwrap_or_else(|p| std::panic::resume_unwind(p)),
                 cast,
             )
         });
+        let (cloud_reproj, cloud_cells, cloud_mix) = clouds;
         Ok((
             Self {
                 format,
@@ -1035,6 +1049,9 @@ impl Renderer {
                 falls: Default::default(),
                 weathered,
                 deck: None,
+                cloud_reproj,
+                cloud_cells,
+                cloud_mix,
                 shroud: shroud::Shroud::new(),
                 resolve,
                 debug,
@@ -1202,7 +1219,9 @@ impl Renderer {
         let mut new = false;
         if enabled {
             new = self.deck.is_none();
-            let deck = self.deck.get_or_insert_with(|| deck::Deck::new(gpu));
+            let deck = self
+                .deck
+                .get_or_insert_with(|| deck::Deck::new(gpu, self.cloud_mix.clone()));
             if deck.select(gpu, &sky.look) || new {
                 self.tables.clouds = Some(deck.views());
                 if let Some(clouds) = &mut self.screen.billows {
@@ -2001,7 +2020,7 @@ impl Renderer {
                 self.screen.billows = Some(Billows::new(
                     gpu,
                     &self.layouts,
-                    &self.uniform,
+                    &self.cloud_reproj,
                     &self.screen,
                 ));
             }
@@ -2023,7 +2042,7 @@ impl Renderer {
                 ice: self.shroud.ice(),
                 motion: billows.map_or_else(Default::default, deck::Deck::motion),
             });
-            clouds.reproj.upload(gpu, &step.uniform);
+            self.cloud_reproj.upload(gpu, &step.uniform);
             if wants_targets {
                 let drift = step
                     .uniform
@@ -2201,7 +2220,7 @@ impl Renderer {
                 }
             }
             if let Some((step, clouds)) = cloud_step.zip(clouds) {
-                clouds.reproj.record(
+                self.cloud_reproj.record(
                     cmd,
                     &mut self.meter,
                     deck::reproject::Draw {
@@ -2209,7 +2228,7 @@ impl Renderer {
                         billows_tex: &clouds.texture,
                         billows_view: &clouds.view,
                         plain_light,
-                        cloud_cells: &clouds.cells,
+                        cloud_cells: &self.cloud_cells,
                         march_pipeline: &look.clouds_march,
                         full_pipeline: &look.clouds_full,
                         msaa_depth: false,
@@ -2294,7 +2313,7 @@ impl Renderer {
                 }
             }
             if let Some((step, clouds)) = cloud_step.zip(clouds) {
-                clouds.reproj.record(
+                self.cloud_reproj.record(
                     cmd,
                     &mut self.meter,
                     deck::reproject::Draw {
@@ -2302,7 +2321,7 @@ impl Renderer {
                         billows_tex: &clouds.texture,
                         billows_view: &clouds.view,
                         plain_light,
-                        cloud_cells: &clouds.cells,
+                        cloud_cells: &self.cloud_cells,
                         march_pipeline: &look.clouds_march,
                         full_pipeline: &look.clouds_full,
                         msaa_depth: true,
