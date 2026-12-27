@@ -1,4 +1,4 @@
-//! Exercise the binary including fresh-process reload and both UDP clients.
+//! Exercise the binary including fresh-process reload and both Quinn clients.
 #[test]
 fn two_players_find_the_same_ruts_after_restart() {
     let run = std::process::Command::new(env!("CARGO_BIN_EXE_oxel-server"))

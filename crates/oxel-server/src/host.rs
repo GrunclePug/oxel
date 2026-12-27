@@ -1,15 +1,43 @@
 //! Two seats in one patch. Only the first can drive. The proof preassigns
 //! the strip's address handles on both sides, and starts fresh links on join.
 use crate::join::publication;
+use crate::save::Saves;
 use crate::strip::{self, Strip};
 use anyhow::{Context, Result, ensure};
 use oxel_chunks::WorldStore;
 use oxel_ground::{Controls, Domain, Location, TruckPose, TyreKind};
 use oxel_net::loopback::{Conditions, Link};
+use oxel_net::transport::{Direction, LocalIssuer, Quinn};
 use oxel_net::{Drive, Mover, Request, Snapshot};
 use std::path::Path;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+/// Charge before decoding, including invalid input. Each seat has its own budget.
+#[derive(Default)]
+struct Intake {
+    second: u32,
+    used: u32,
+}
+
+impl Intake {
+    fn accept(&mut self, now: u32, bytes: &[u8]) -> Option<Request> {
+        if now / 1000 > self.second {
+            self.second = now / 1000;
+            self.used = 0;
+        }
+        if self.used >= 120 {
+            return None;
+        }
+        self.used += 1;
+        Request::parse(bytes)
+    }
+}
 
 pub struct Wire {
+    intake: Intake,
+    pub seat: u8,
     pub up: Link,
     pub down: Link,
     pub places: Link,
@@ -17,10 +45,25 @@ pub struct Wire {
 
 impl Wire {
     pub fn new(conditions: Conditions) -> Result<Self> {
+        Self::admit(conditions, 0)
+    }
+
+    pub fn admit(conditions: Conditions, seat: u8) -> Result<Self> {
+        let issuer = LocalIssuer(seat);
+        let (seat, peer) = Quinn::connect(&issuer, &issuer.ticket())?;
+        let peer = Rc::new(peer);
+        let mut up = Link::over(peer.clone(), Direction::ToHost, conditions);
+        let mut down = Link::over(peer.clone(), Direction::ToPlayer, conditions);
+        if conditions.lose_every.is_some() {
+            up.reorder();
+            down.reorder();
+        }
         Ok(Self {
-            up: Link::new(conditions)?,
-            down: Link::new(conditions)?,
-            places: Link::new(conditions)?,
+            seat,
+            intake: Intake::default(),
+            up,
+            down,
+            places: Link::over(peer, Direction::ToPlayer, conditions),
         })
     }
 }
@@ -53,17 +96,23 @@ pub struct Host {
     pub world: Domain,
     pub strip: Strip,
     left: [bool; 2],
-    pub disk: WorldStore,
+    pub disk: Arc<WorldStore>,
+    pub frame: oxel_chunks::Commit,
+    pub saves: Saves,
+    warned: bool,
     drive: Drive,
     received: u32,
 }
 
 impl Host {
     pub fn new(path: &Path) -> Result<Self> {
-        let disk = strip::open(path)?;
+        let disk = Arc::new(strip::open(path)?);
         let strip = Strip::load(&disk, disk.head()?)?;
         Ok(Self {
             world: Domain::new_with_pickup(strip.clone()),
+            frame: strip.frame(0, [0; 32]),
+            saves: Saves::new(disk.clone(), Duration::ZERO)?,
+            warned: false,
             strip,
             left: [false; 2],
             disk,
@@ -82,8 +131,10 @@ impl Host {
                 if *left {
                     continue;
                 }
-                match Request::parse(packet.bytes()) {
-                    Some(Request::Drive(d)) if id == 0 && d.seq > self.drive.seq => {
+                match wire.intake.accept(now, packet.bytes()) {
+                    Some(Request::Drive(d))
+                        if wire.seat == 0 && id == 0 && d.seq > self.drive.seq =>
+                    {
                         self.drive = d;
                         self.received = now;
                     }
@@ -116,38 +167,49 @@ impl Host {
                 wire.down.send(now, &state.encode())?;
             }
         }
-        if now.is_multiple_of(100) {
-            let base = self.disk.head()?;
-            let next = Strip::sample(&self.world)?;
-            if next != self.strip {
-                let version = base.version.checked_add(1).context("version full")?;
-                let mut changes = next.changes(&self.strip, base.version, version, now)?;
-                let records = || changes.iter().map(|(_, bytes)| bytes.as_slice());
-                ensure!(
-                    self.strip.apply(base.version, version, records())? == next,
-                    "live heights differ from bands"
-                );
-                let batch = next.prepare(&self.strip, &self.disk, base, records())?;
-                let head = self.disk.publish(batch)?;
-                let header = publication(head, changes.len()).encode();
-                for (id, wire) in wires.iter_mut().enumerate() {
-                    if self.left[id] {
-                        continue;
-                    }
-                    let row = if id == 0 {
-                        pose.position.cell[1].div_euclid(16)
-                    } else {
-                        2
-                    };
-                    changes.sort_unstable_by_key(|(slot, _)| {
-                        (row.abs_diff((*slot / 2) as i128 - 1), *slot)
-                    });
-                    wire.places.ordered(now, &header)?;
-                    for (_, bytes) in &changes {
-                        wire.places.ordered(now, bytes)?;
-                    }
+        let base = self.frame;
+        let next = Strip::sample(&self.world)?;
+        let version = base.version.checked_add(1).context("version full")?;
+        let mut changes = next.changes(&self.strip, base.version, version, now)?;
+        let records = || changes.iter().map(|(_, bytes)| bytes.as_slice());
+        ensure!(
+            self.strip.apply(base.version, version, records())? == next,
+            "live heights differ from bands"
+        );
+        next.queue(&self.strip, now, &mut self.saves);
+        let head = next.frame(version, base.root);
+        self.frame = head;
+        for (_, bytes) in &changes {
+            self.saves.remember(bytes);
+        }
+        let header = publication(head, changes.len()).encode();
+        for (id, wire) in wires.iter_mut().enumerate() {
+            if self.left[id] {
+                continue;
+            }
+            let row = if id == 0 {
+                pose.position.cell[1].div_euclid(16)
+            } else {
+                2
+            };
+            changes
+                .sort_unstable_by_key(|(slot, _)| (row.abs_diff((*slot / 2) as i128 - 1), *slot));
+            wire.places.ordered(now, &header)?;
+            for (_, bytes) in &changes {
+                wire.places.ordered(now, bytes)?;
+            }
+        }
+        self.strip = next;
+        let lag = self.saves.tick(now);
+        if (lag > 5000) != self.warned {
+            self.warned = lag > 5000;
+            for (i, wire) in wires.iter_mut().enumerate() {
+                if !self.left[i] {
+                    wire.places.ordered(
+                        now,
+                        &oxel_net::SaveLag(if self.warned { lag } else { 0 }).encode(),
+                    )?;
                 }
-                self.strip = next;
             }
         }
         Ok(())
@@ -155,5 +217,30 @@ impl Host {
 
     pub fn empty(&self) -> bool {
         self.left == [true; 2]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn per_seat_budget_counts_malformed_frames_before_decoding() -> Result<()> {
+        let mut wire = crate::join::connection()?;
+        for bytes in [&[0xff][..], &[1, 0], &[1, 0, 0, 0, 0, 0, 0, 2]] {
+            let packet = crate::join::exchange(&mut wire.up, bytes)?;
+            assert!(wire.intake.accept(0, packet.bytes()).is_none());
+        }
+        let msg = Request::Drive(Drive::default());
+        let mut accepted = 0;
+        for _ in 0..240 {
+            wire.up.send(50, msg.encode(&mut [0; 8]))?;
+            let packet = wire.up.receive(50).context("missing test command")?;
+            accepted += usize::from(wire.intake.accept(50, packet.bytes()).is_some());
+        }
+        assert_eq!(accepted, 117);
+        assert_eq!(Intake::default().accept(50, &[3]), Some(Request::Leave));
+        assert_eq!(wire.intake.accept(1000, &[3]), Some(Request::Leave));
+        Ok(())
     }
 }

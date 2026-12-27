@@ -23,7 +23,7 @@ const PERIOD: Duration = Duration::from_millis(50);
     clippy::disallowed_methods,
     reason = "wall clock for the storage measurement only"
 )]
-fn clock() -> Instant {
+pub fn clock() -> Instant {
     Instant::now()
 }
 
@@ -243,6 +243,78 @@ fn burst(count: u32) -> Result<()> {
 pub fn bursts() -> Result<()> {
     for n in [10, 100, 1000] {
         burst(n)?;
+    }
+    Ok(())
+}
+
+pub fn percent(times: &[f64], percentile: usize) -> f64 {
+    let mut sorted = times.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    sorted[(times.len() * percentile).div_ceil(100) - 1]
+}
+
+/// Pace one pickup in mud against the wall clock. Only the writer sees
+/// filesystem calls. The fixed edit trace keeps work identical across runs.
+pub fn saves() -> Result<()> {
+    use crate::save::Saves;
+    use std::sync::Arc;
+    for delay in [0, 50, 200, 1000, 1000, 200, 50, 0] {
+        let dir = tempfile::tempdir_in(".")?;
+        let path = dir.path().join("store");
+        let disk = Arc::new(open(&path)?);
+        let mut world = oxel_ground::Domain::new_with_pickup(crate::strip::bed());
+        let mut saves = Saves::new(disk.clone(), Duration::from_millis(delay))?;
+        let mut times = Vec::new();
+        let mut last = 0;
+        let mut max_lag = 0;
+        let mut before = 0;
+        let mut late = 0;
+        let start = clock();
+        for tick in 1_u32..=240 {
+            let now = tick * 1000 / 60;
+            let t = clock();
+            world.step(1. / 60., crate::host::controls(crate::script(now)));
+            if tick % 3 == 0 {
+                for i in 0..READERS {
+                    let cube = i * 128 + (tick / 3 - 1) % 16;
+                    saves.change(now, address(cube), BAND, values(cube, tick).to_vec());
+                }
+                max_lag = max_lag.max(saves.tick(now));
+                before = saves.durable.version;
+            }
+            times.push(t.elapsed().as_secs_f64() * 1e3);
+            if tick % 3 == 0 {
+                late += usize::from(start.elapsed() > Duration::from_millis(u64::from(now)));
+            }
+            let target = start + Duration::from_millis(u64::from(now));
+            if let Some(wait) = target.checked_duration_since(clock()) {
+                thread::sleep(wait);
+            }
+            last = tick;
+        }
+        let stopped = clock();
+        let head = saves.drain()?;
+        let drain = stopped.elapsed().as_secs_f64() * 1e3;
+        drop(disk);
+        let disk = open(&path)?;
+        ensure!(head == disk.head()?, "drain head lost");
+        for i in 0..READERS {
+            for slot in 0..16 {
+                let cube = i * 128 + slot;
+                let end = last - (15 - slot) * 3;
+                ensure!(
+                    disk.read(head.root, address(cube), BAND)?.as_deref()
+                        == Some(values(cube, end).as_slice()),
+                    "stale final value"
+                );
+            }
+        }
+        println!(
+            "sync +{delay} ms | step p50 {:.3} p99 {:.3} ms | {late}/80 late frames | durable {before} -> {} | oldest {max_lag} ms | stop {drain:.1} ms | verified 128 bands",
+            percent(&times, 50),
+            percent(&times, 99),
+            head.version
+        );
     }
     Ok(())
 }

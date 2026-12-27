@@ -1,7 +1,8 @@
 # One world for the driver and the passenger
 
 This is the design. The [headless proof](../crates/oxel-server/README.md)
-measures a straight drive, persistent ruts, shared digging and joining.
+measures a straight drive, shared contacts, eight drivers, background saves
+and joining a changed world.
 
 ## Authority and control
 
@@ -23,7 +24,9 @@ at 60 Hz. Ignore older sequences, renew the seat before wrap and brake after
 time, last applied input and newest mover state as a difference from the
 last acknowledged pose. On a missing base send an absolute pose. Keep movers
 out of terrain history. Estimate clock offset from round trips. Interpolate
-others two snapshots behind, extrapolate up to 100 ms, then hold.
+others two snapshots behind. In the proof, extrapolate up to 200 ms
+before holding. At 150 ms RTT, two missing or reordered poses readily
+outlast a 100 ms horizon. Keep that horizon configurable per kind of mover.
 
 **Driving.** Respond within a frame. Keep 500 ms of dated controls, step
 lengths, suspension, wheel spin, drivetrain and contact bricks. Restore the
@@ -78,7 +81,10 @@ and schema. Generate absent cubes. A missing referenced object must be fetched.
 Start at the advertised root, skip complete local subtrees and request missing
 objects by hash. Batch siblings and send several tree levels together.
 Verify before import. Switch roots only after required coverage arrives.
-No chain replay or server-side client inventory.
+No chain replay or server-side client inventory. Bind one grant to the
+ticket and a server-selected subtree. Only a verified parent opens access
+to its children. A fetch at depth zero walks cached parent hashes without
+sending those objects again. Discard the grant at the end of the join.
 
 **Bands.** Cut a quantity's single ordered array into disjoint objects.
 Step 64 first, then only samples added by 32, 16 and so on. Retain the hash
@@ -113,7 +119,7 @@ at eight changed bands/s grew the file by 140.38 MB before reuse.
 
 **Play continues through a disk stall.** Number live frames at 20 Hz and
 durable commits independently. Hand one immutable snapshot at a time to
-the [writer](../crates/oxel-chunks/src/writer.rs) once a second. While it
+the [save worker](../crates/oxel-server/src/save.rs) once a second. While it
 writes, merge further changes by band. Preserve the latest replacement or
 reset and the net signed source amounts, including both sides of a transfer.
 Retire only the acknowledged prefix. Under pressure release old replay frames
@@ -123,7 +129,8 @@ For the eight-player hour, a stalled writer leaves 128 distinct changed
 bands of 512 B, or 65,536 B of pending values. At most one frozen batch
 can hold another 65,536 B, plus keys, source totals and allocator overhead.
 The bound grows with the distinct places touched, even in an infinite world.
-Warn players when unsaved changes exceed five seconds of lag. Keep driving
+Send reliable `SaveLag(age_ms: u32)` above five seconds, then zero on
+recovery. Keep driving
 and digging. Only confirm purchases and account transfers after durable
 acknowledgement. Drain on a clean stop. A power cut loses everything since
 the last successful sync, possibly the entire stall. Reopen the last verified
@@ -163,7 +170,10 @@ fetches to authorised subtrees. Reject arbitrary addresses, paths, saves,
 poses and tuning. Limit dirty space per player and world, reserve checkpoint
 space, rate-limit logs and disconnect repeat offenders.
 
-**Transport.** Start with Quinn for native play. It offers congestion control,
+**Transport.** The [local transport](../crates/oxel-net/src/transport.rs)
+uses Quinn. The proof pins a fresh certificate and checks a test ticket
+before handing out a seat. A production issuer supplies expiry, audience
+and identity. Only loopback addresses are enabled in the rig. Quinn offers congestion control,
 datagrams and independent reliable streams. Prefer renet2 if browsers are
 required at launch. The Rust entries offer MIT or Apache-2.0.
 

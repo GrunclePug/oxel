@@ -1,10 +1,14 @@
 //! A repeatable headless drive on real loopback sockets. The rig advances
 //! the sockets every 5 ms of simulated time, independently of physics.
 mod client;
+mod contacts;
 mod dig;
+mod eight;
 mod host;
 mod join;
 mod measure;
+mod rig;
+mod save;
 mod strip;
 
 use anyhow::{Context, Result, ensure};
@@ -50,15 +54,36 @@ impl Session {
                 Viewer::new(&root.join("driver"))?,
                 Viewer::new(&root.join("observer"))?,
             ],
-            wires: [Wire::new(conditions)?, Wire::new(conditions)?],
+            wires: [Wire::admit(conditions, 0)?, Wire::admit(conditions, 1)?],
         })
     }
 
     fn receive_updates(&mut self, now: u32) -> Result<()> {
         for (v, wire) in self.viewers.iter_mut().zip(&mut self.wires) {
             if let Coverage::MissingParent = v.receive(wire, now)? {
-                join::fetch(&self.host.disk, &v.disk, 4)?;
-                v.strip = Strip::load(&v.disk, v.disk.head()?)?;
+                // A gap during live play needs the latest volatile state.
+                // The durable tree may still represent an older frame.
+                let snapshot =
+                    self.host
+                        .strip
+                        .changes(&Strip::default(), 0, self.host.frame.version, now)?;
+                let mut received = Vec::new();
+                let mut recovery = join::connection()?;
+                for (_, record) in snapshot {
+                    received.push(join::exchange(&mut recovery.places, &record)?);
+                }
+                let newest = Strip::default().apply(
+                    0,
+                    self.host.frame.version,
+                    received.iter().map(|p| p.bytes()),
+                )?;
+                ensure!(
+                    newest.frame(self.host.frame.version, self.host.frame.parent)
+                        == self.host.frame,
+                    "damaged live reset"
+                );
+                v.strip = newest;
+                v.frame = self.host.frame;
             }
         }
         Ok(())
@@ -66,19 +91,31 @@ impl Session {
 
     /// The harness stops physics before draining the two ordered streams.
     fn leave(mut self) -> Result<Strip> {
-        let target = self.host.disk.head()?;
+        let target = self.host.frame;
         for now in (END..=END + 2000).step_by(5) {
             self.host.receive(&mut self.wires, now);
             self.receive_updates(now)?;
             if now.is_multiple_of(50) {
                 for (viewer, wire) in self.viewers.iter().zip(&mut self.wires) {
-                    if viewer.disk.head()? == target {
+                    if viewer.frame == target {
                         ensure!(viewer.strip == self.host.strip, "different client heights");
                         wire.up.send(now, Request::Leave.encode(&mut [0; 8]))?;
                     }
                 }
             }
             if self.host.empty() {
+                let saved = self.host.saves.drain()?;
+                ensure!(
+                    Strip::load(&self.host.disk, saved)? == self.host.strip,
+                    "drain missed changes"
+                );
+                for viewer in &self.viewers {
+                    join::fetch(&self.host.disk, &viewer.disk, 4)?;
+                    ensure!(
+                        Strip::load(&viewer.disk, saved)? == viewer.strip,
+                        "client cache differs"
+                    );
+                }
                 let [_, observer] = self.viewers;
                 return Ok(observer.strip);
             }
@@ -171,11 +208,12 @@ fn drive(path: &Path, rtt: u32) -> Result<Strip> {
         let (up, down) = (wire.up.traffic(), wire.down.traffic());
         let places = wire.places.traffic();
         println!(
-            "  {name} over {END} ms: {} B up, {} B down, {}/{} datagrams dropped",
+            "  {name} over {END} ms: {} B up, {} B down, {}/{} frames dropped, {} reordered",
             up.bytes,
             down.bytes + places.bytes,
             up.lost + down.lost + places.lost,
-            up.packets + down.packets + places.packets
+            up.packets + down.packets + places.packets,
+            up.reordered + down.reordered
         );
     }
     ensure!(
@@ -194,17 +232,16 @@ fn rejoin(path: &Path) -> Result<()> {
         Strip::sample(&server.world)? == server.strip,
         "changed physical heights on reload"
     );
-    let records = join::logged(&server.disk, head)?;
+    ensure!(
+        !join::logged(&server.disk, head)?.is_empty(),
+        "missing saved slices"
+    );
     for name in ["driver", "observer"] {
         let viewer = Viewer::new(&path.join(name))?;
         let transfer = join::fetch(&server.disk, &viewer.disk, 1)?;
         ensure!(
             transfer.rounds == 0 && transfer.bands == 0,
             "unnecessary terrain download"
-        );
-        ensure!(
-            join::logged(&viewer.disk, head)? == records,
-            "changed live records on disk"
         );
         let received = viewer.strip;
         ensure!(received == server.strip, "changed heights on rejoin");
@@ -219,6 +256,16 @@ fn rejoin(path: &Path) -> Result<()> {
 fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
     if let Some(mode) = args.next() {
+        if mode == "--eight" {
+            return eight::proof();
+        }
+        if mode == "--contacts" {
+            let path = args.next().context("missing output CSV")?;
+            return contacts::proof(Path::new(&path));
+        }
+        if mode == "--saves" {
+            return measure::saves();
+        }
         if mode == "--measure" {
             measure::bursts()?;
             return measure::hour();

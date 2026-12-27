@@ -76,10 +76,16 @@ fn indices(s: Slice) -> impl Iterator<Item = usize> {
 
 impl Strip {
     pub fn sample(world: &Domain) -> Result<Self> {
+        Self::sample_at(world, 0)
+    }
+
+    pub fn sample_at(world: &Domain, offset: i128) -> Result<Self> {
         let mut next = Self::default();
         for (slot, cube) in next.0.iter_mut().enumerate() {
             for (cell, h) in cube.iter_mut().enumerate() {
-                let mm = (world.sample(centre(slot, cell)).height * 1000.).round();
+                let mut point = centre(slot, cell);
+                point.cell[0] += offset * SIDE as i128;
+                let mm = (world.sample(point).height * 1000.).round();
                 ensure!(
                     (-32768.0..=32767.0).contains(&mm),
                     "height outside strip format"
@@ -88,6 +94,47 @@ impl Strip {
             }
         }
         Ok(next)
+    }
+
+    // A live frame has its own sequence and checksum. It can advance
+    // through hundreds of ticks while one durable root is still pending.
+    pub fn frame(&self, version: u64, parent: oxel_chunks::Digest) -> Commit {
+        Commit {
+            version,
+            parent,
+            root: oxel_chunks::digest(&self.bytes()),
+        }
+    }
+
+    pub fn queue(&self, old: &Self, now: u32, saves: &mut crate::save::Saves) {
+        for slot in self.changed(old) {
+            let values = if self.0[slot] == [0; CELLS] {
+                Vec::new()
+            } else {
+                self.0[slot].iter().flat_map(|h| h.to_le_bytes()).collect()
+            };
+            saves.change(now, address(slot), BAND, values);
+        }
+    }
+
+    pub fn save(disk: &WorldStore, base: Commit, edits: &[Edit<'_>], now: u32) -> Result<Prepared> {
+        let old = Self::load(disk, base)?;
+        let mut next = old.clone();
+        for edit in edits {
+            let slot = (0..COUNT)
+                .find(|&s| address(s) == edit.address)
+                .context("unknown height cube")?;
+            ensure!(edit.band == BAND, "unknown height band");
+            let data = edit.values.unwrap_or(&[0; CELLS * 2]);
+            ensure!(data.len() == CELLS * 2, "wrong height size");
+            next.0[slot] = data
+                .as_chunks::<2>()
+                .0
+                .try_into()
+                .map(|a: &[[u8; 2]; CELLS]| a.map(i16::from_le_bytes))?;
+        }
+        let frames = next.changes(&old, base.version, base.version + 1, now)?;
+        next.prepare(&old, disk, base, frames.iter().map(|(_, b)| b.as_slice()))
     }
 
     fn changed<'a>(&'a self, old: &'a Self) -> impl Iterator<Item = usize> + 'a {
@@ -128,6 +175,17 @@ impl Strip {
         after: u64,
         now: u32,
     ) -> Result<Vec<(usize, Vec<u8>)>> {
+        self.changes_at(old, before, after, now, 0)
+    }
+
+    pub fn changes_at(
+        &self,
+        old: &Self,
+        before: u64,
+        after: u64,
+        now: u32,
+        offset: i128,
+    ) -> Result<Vec<(usize, Vec<u8>)>> {
         let mut records = Vec::new();
         for s in self.changed(old) {
             let mut slice = Slice {
@@ -157,7 +215,10 @@ impl Strip {
             let header = Header {
                 world: WORLD,
                 generator: GENERATOR,
-                address: address(s),
+                address: {
+                    let [x, z, h] = address(s).ijh();
+                    Address::flat(5, [x + offset, z, h])
+                },
                 version: after,
                 at: Time(0).after(f64::from(now) * 0.001),
             };
@@ -185,6 +246,16 @@ impl Strip {
         after: u64,
         records: impl Iterator<Item = &'a [u8]>,
     ) -> Result<Self> {
+        self.apply_at(before, after, records, 0)
+    }
+
+    pub fn apply_at<'a>(
+        &self,
+        before: u64,
+        after: u64,
+        records: impl Iterator<Item = &'a [u8]>,
+        offset: i128,
+    ) -> Result<Self> {
         let mut next = self.clone();
         let mut seen = [false; COUNT];
         for bytes in records {
@@ -199,7 +270,10 @@ impl Strip {
                 "wrong world or version"
             );
             let slot = (0..COUNT)
-                .find(|&s| address(s) == h.address)
+                .find(|&s| {
+                    let [x, z, h0] = address(s).ijh();
+                    Address::flat(5, [x + offset, z, h0]) == h.address
+                })
                 .context("outside strip")?;
             ensure!(!seen[slot], "duplicate cube");
             seen[slot] = true;
@@ -280,47 +354,39 @@ mod tests {
     fn wait_for_both_neighbours_and_recover_a_skipped_commit() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let mut session = crate::Session::new(dir.path(), 30)?;
-        let first = session.host.disk.head()?;
+        let first = session.host.frame;
         let mut next = Strip::default();
         next.0[4][0] = -20;
         next.0[5][0] = 20;
-        let disk = &session.host.disk;
         let changes = next.changes(&session.host.strip, first.version, first.version + 1, 0)?;
-        let head = disk.publish(next.prepare(
-            &session.host.strip,
-            disk,
-            first,
-            changes.iter().map(|(_, bytes)| bytes.as_slice()),
-        )?)?;
+        let head = next.frame(first.version + 1, first.root);
+        session.host.frame = head;
+        session.host.strip = next.clone();
         session.wires[0]
             .places
             .ordered(0, &crate::join::publication(head, 2).encode())?;
         session.wires[0].places.ordered(0, &changes[0].1)?;
         session.receive_updates(15)?;
-        assert_eq!(session.viewers[0].disk.head()?, first);
+        assert_eq!(session.viewers[0].frame, first);
         assert!(session.viewers[0].strip == Strip::default());
         session.wires[0].places.ordered(20, &changes[1].1)?;
         session.receive_updates(35)?;
-        assert_eq!(session.viewers[0].disk.head()?, head);
+        assert_eq!(session.viewers[0].frame, head);
         assert!(session.viewers[0].strip == next);
 
         // The second player never received that transaction.
         let mut final_strip = next.clone();
         final_strip.0[4][1] = -30;
-        let disk = &session.host.disk;
         let changes = final_strip.changes(&next, head.version, head.version + 1, 50)?;
-        let last = disk.publish(final_strip.prepare(
-            &next,
-            disk,
-            head,
-            changes.iter().map(|(_, bytes)| bytes.as_slice()),
-        )?)?;
+        let last = final_strip.frame(head.version + 1, head.root);
+        session.host.frame = last;
+        session.host.strip = final_strip.clone();
         session.wires[1]
             .places
             .ordered(50, &crate::join::publication(last, 1).encode())?;
         session.wires[1].places.ordered(50, &changes[0].1)?;
         session.receive_updates(65)?;
-        assert_eq!(session.viewers[1].disk.head()?, last);
+        assert_eq!(session.viewers[1].frame, last);
         assert!(session.viewers[1].strip == final_strip);
         Ok(())
     }

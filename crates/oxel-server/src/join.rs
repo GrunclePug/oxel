@@ -11,19 +11,25 @@ use std::collections::{BTreeMap, BTreeSet};
 const HOP_MS: u32 = 50;
 
 pub fn connection() -> Result<Wire> {
-    Wire::new(Conditions {
-        one_way_ms: 0,
-        lose_every: None,
-    })
+    seat(0)
+}
+pub fn seat(id: u8) -> Result<Wire> {
+    Wire::admit(
+        Conditions {
+            one_way_ms: 0,
+            lose_every: None,
+        },
+        id,
+    )
 }
 
 pub fn exchange(link: &mut Link, bytes: &[u8]) -> Result<Datagram> {
-    link.send(0, bytes)?;
+    link.ordered(0, bytes)?;
     link.receive(0).context("lost ordered message")
 }
 
 fn hop(link: &mut Link, now: u32, bytes: &[u8]) -> Result<Datagram> {
-    link.send(now, bytes)?;
+    link.ordered(now, bytes)?;
     ensure!(link.receive(now + HOP_MS - 1).is_none(), "early packet");
     link.receive(now + HOP_MS).context("lost join packet")
 }
@@ -68,32 +74,76 @@ pub struct Transfer {
     pub bands: usize,
 }
 
-/// The scripted peers have access to the entire test world. In production
-/// issue capabilities for visible subtrees before serving any object.
+/// A short-lived grant starts at one server-selected subtree. Learn links
+/// only from its verified descendants. No scan of unrelated tree branches.
+struct Grant {
+    seat: u8,
+    visible: BTreeSet<Digest>,
+    remaining: usize,
+}
+
+impl Grant {
+    fn issue(seat: u8, root: Digest) -> Self {
+        Self {
+            seat,
+            visible: BTreeSet::from([root]),
+            remaining: 8192,
+        }
+    }
+
+    fn read(&mut self, store: &WorldStore, id: Digest) -> Result<(Vec<u8>, Object)> {
+        ensure!(self.visible.contains(&id), "outside grant");
+        self.remaining = self
+            .remaining
+            .checked_sub(1)
+            .context("join allowance exhausted")?;
+        let raw = store.object(id)?.context("missing object")?;
+        let object = Object::decode(&raw)?;
+        self.visible.extend(object.links());
+        ensure!(self.visible.len() <= 65_536, "oversized grant");
+        Ok((raw, object))
+    }
+}
+
 fn respond(
     server: &WorldStore,
     request: &[u8],
-    down: &mut Link,
+    grant: &mut Grant,
+    wire: &mut Wire,
     received: &mut BTreeMap<Digest, Vec<u8>>,
     now: u32,
 ) -> Result<()> {
+    ensure!(
+        request.len() <= MAX && wire.seat == grant.seat,
+        "invalid session"
+    );
     let (&levels, hashes) = request.split_first().context("empty fetch")?;
     let (ids, tail) = hashes.as_chunks::<32>();
     ensure!(
-        tail.is_empty() && !ids.is_empty() && (1..=4).contains(&levels),
+        tail.is_empty() && !ids.is_empty() && levels <= 4,
         "invalid fetch"
+    );
+    // Zero asks to follow a cached path without returning its metadata.
+    if levels == 0 {
+        for &id in ids {
+            grant.read(server, id)?;
+        }
+        return Ok(());
+    }
+    ensure!(
+        ids.iter().all(|id| grant.visible.contains(id)),
+        "outside grant"
     );
     let mut stack: Vec<_> = ids.iter().map(|&id| (id, levels)).collect();
     while let Some((id, depth)) = stack.pop() {
-        let raw = server.object(id)?.context("missing object")?;
-        let object = Object::decode(&raw)?;
+        let (raw, object) = grant.read(server, id)?;
         if depth > 1 && matches!(object, Object::Root { .. } | Object::Node { .. }) {
             stack.extend(object.links().into_iter().map(|child| (child, depth - 1)));
         }
         let mut message = id.to_vec();
         message.extend(raw);
         ensure!(message.len() <= MAX, "test object exceeds packet budget");
-        let packet = hop(down, now, &message)?;
+        let packet = hop(&mut wire.down, now, &message)?;
         let (id, bytes) = packet
             .bytes()
             .split_first_chunk::<32>()
@@ -137,7 +187,11 @@ fn download(
         one_way_ms: HOP_MS,
         lose_every: None,
     })?;
-    let advertisement = publication(server.head()?, 0).encode();
+    let pinned = server.head()?;
+    let advertisement = publication(pinned, 0).encode();
+    let mut grant = Grant::issue(wire.seat, pinned.root);
+    let mut parents = BTreeMap::new();
+    let mut followed = BTreeSet::new();
     let target = read_head(&hop(&mut wire.down, 0, &advertisement)?, 0)?;
     let mut now = HOP_MS;
     let mut need = BTreeSet::from([target.root]);
@@ -153,7 +207,12 @@ fn download(
             }
             match cache.object(id)? {
                 None => missing.push(id),
-                Some(raw) if step.is_some() => need.extend(links(&Object::decode(&raw)?, step)),
+                Some(raw) if step.is_some() => {
+                    for child in links(&Object::decode(&raw)?, step) {
+                        parents.insert(child, id);
+                        need.insert(child);
+                    }
+                }
                 Some(_) => {}
             }
         }
@@ -162,6 +221,32 @@ fn download(
         }
         stats.rounds += 1;
         let mut wave = BTreeMap::new();
+        let mut paths = Vec::new();
+        for &id in &missing {
+            let mut path = Vec::new();
+            let mut node = id;
+            while let Some(&parent) = parents.get(&node) {
+                if !followed.insert(parent) {
+                    break;
+                }
+                path.push(parent);
+                node = parent;
+            }
+            paths.extend(path.into_iter().rev());
+        }
+        for batch in paths.chunks((MAX - 1) / 32) {
+            let mut path = vec![0];
+            path.extend(batch.as_flattened());
+            let packet = hop(&mut wire.up, now, &path)?;
+            respond(
+                server,
+                packet.bytes(),
+                &mut grant,
+                &mut wire,
+                &mut wave,
+                now + HOP_MS,
+            )?;
+        }
         for batch in missing.chunks((MAX - 1) / 32) {
             let fetch = Fetch {
                 objects: batch,
@@ -173,7 +258,8 @@ fn download(
             respond(
                 server,
                 packet.bytes(),
-                &mut wire.down,
+                &mut grant,
+                &mut wire,
                 &mut wave,
                 now + HOP_MS,
             )?;
@@ -201,4 +287,40 @@ fn download(
     stats.up = wire.up.traffic().bytes;
     stats.down = wire.down.traffic().bytes;
     Ok(stats)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_root_is_still_on_disk_but_outside_the_grant() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = crate::dig::open(&dir.path().join("server"))?;
+        let old = store.head()?;
+        let new = store.commit(
+            old,
+            &[oxel_chunks::Edit {
+                address: crate::dig::address(7),
+                band: oxel_chunks::Band {
+                    quantity: 2,
+                    step: 1,
+                },
+                values: Some(&[0; 512]),
+            }],
+            &[],
+        )?;
+        let mut grant = Grant::issue(0, new.root);
+        let mut wire = connection()?;
+        let mut wave = BTreeMap::new();
+        let mut bytes = vec![4];
+        bytes.extend(new.root);
+        bytes.extend(old.root);
+        let packet = exchange(&mut wire.up, &bytes)?;
+        assert!(respond(&store, packet.bytes(), &mut grant, &mut wire, &mut wave, 0).is_err());
+        assert!(wave.is_empty());
+        assert_eq!(wire.down.traffic().bytes, 0);
+        assert!(store.object(old.root)?.is_some());
+        Ok(())
+    }
 }

@@ -102,13 +102,9 @@ fn prepare(store: &WorldStore) -> Result<Commit> {
     Ok(store.commit(store.head()?, &edits, &[])?)
 }
 
-/// Both halves are staged at one parent. Chunks also checks the sum of all
-/// Add edits per quantity, including transfers across the boundary.
-fn stage(store: &WorldStore, parent: Commit, grams: i64) -> Result<(Prepared, Movement)> {
+fn transfer(pit: &mut [u8], pile: &mut [u8], grams: i64) -> Result<()> {
     ensure!(grams > 0, "empty shovel");
-    let mut pit = band(store, parent, PIT)?;
-    let mut pile = band(store, parent, PILE)?;
-    for (handle, bytes, delta) in [(PIT, &mut pit, -grams), (PILE, &mut pile, grams)] {
+    for (handle, bytes, delta) in [(PIT, pit, -grams), (PILE, pile, grams)] {
         let next = change(bytes, handle)
             .checked_add(delta)
             .context("soil overflow")?;
@@ -118,6 +114,16 @@ fn stage(store: &WorldStore, parent: Commit, grams: i64) -> Result<(Prepared, Mo
         );
         bytes.as_chunks_mut::<8>().0[cell(handle)] = next.to_le_bytes();
     }
+    Ok(())
+}
+
+/// Both halves are staged at one parent. Chunks also checks the sum of all
+/// Add edits per quantity, including transfers across the boundary.
+fn stage(store: &WorldStore, parent: Commit, grams: i64) -> Result<(Prepared, Movement)> {
+    ensure!(grams > 0, "empty shovel");
+    let mut pit = band(store, parent, PIT)?;
+    let mut pile = band(store, parent, PILE)?;
+    transfer(&mut pit, &mut pile, grams)?;
     let edits = [
         Edit {
             address: address(PIT),
@@ -234,7 +240,7 @@ struct Seat {
 }
 
 struct Site {
-    store: WorldStore,
+    store: std::sync::Arc<WorldStore>,
     seats: [Seat; 2],
 }
 
@@ -243,7 +249,7 @@ impl Site {
         let store = open(path)?;
         prepare(&store)?;
         Ok(Self {
-            store,
+            store: std::sync::Arc::new(store),
             seats: std::array::from_fn(|_| Seat {
                 can_dig: true,
                 at: PIT,
@@ -252,13 +258,21 @@ impl Site {
         })
     }
 
-    fn commit(&mut self, packets: [Option<Datagram>; 2]) -> Result<(Commit, Movement)> {
-        let parent = self.store.head()?;
-        let [stock, _] = balance(&self.store, parent)?;
+    fn decide(
+        &self,
+        parent: Commit,
+        stock: i64,
+        packets: [Option<(u8, Datagram)>; 2],
+    ) -> Result<(i64, [Option<u64>; 2])> {
         let mut moved = 0;
         let mut ids = [None; 2];
         for (i, request) in packets.iter().enumerate() {
-            let Some(request) = request else { continue };
+            let Some((sender, request)) = request else {
+                continue;
+            };
+            if usize::from(*sender) != i {
+                continue;
+            }
             let seat = &self.seats[i];
             // A bad proposal cannot veto another seat's valid transfer.
             if !seat.can_dig || seat.at != PIT {
@@ -274,19 +288,34 @@ impl Site {
             moved += grams;
         }
         ensure!(moved > 0, "no accepted proposal");
-        let (batch, update) = stage(&self.store, parent, moved)?;
-        let head = self.store.publish(batch)?;
+        Ok((moved, ids))
+    }
+
+    fn accept(&mut self, ids: [Option<u64>; 2]) {
         for (seat, id) in self.seats.iter_mut().zip(ids) {
             if let Some(id) = id {
                 seat.last = id;
             }
         }
+    }
+
+    // Storage conformance case. Deliberately retain and reopen every root.
+    fn commit(&mut self, packets: [Option<(u8, Datagram)>; 2]) -> Result<(Commit, Movement)> {
+        let parent = self.store.head()?;
+        let [stock, _] = balance(&self.store, parent)?;
+        let (moved, ids) = self.decide(parent, stock, packets)?;
+        let (batch, update) = stage(&self.store, parent, moved)?;
+        let head = self.store.publish(batch)?;
+        self.accept(ids);
         Ok((head, update))
     }
 }
 
-fn propose(wire: &mut Wire, cache: &WorldStore, action: u64, grams: i64) -> Result<Datagram> {
-    exchange(&mut wire.up, &slices(cache.head()?, action, grams)?)
+fn propose(wire: &mut Wire, cache: &WorldStore, action: u64, grams: i64) -> Result<(u8, Datagram)> {
+    Ok((
+        wire.seat,
+        exchange(&mut wire.up, &slices(cache.head()?, action, grams)?)?,
+    ))
 }
 
 fn live(
@@ -323,9 +352,60 @@ fn live(
     Ok(())
 }
 
+/// The same rights and transfer law in play. Only startup and shutdown
+/// touch the store directly. Three transfers overlap the first publication.
+fn during_save(path: &Path) -> Result<()> {
+    let mut site = Site::new(path)?;
+    let mut saves =
+        crate::save::Saves::new(site.store.clone(), std::time::Duration::from_millis(50))?;
+    let start = saves.durable;
+    let mut head = start;
+    let mut pit = band(&site.store, start, PIT)?;
+    let mut pile = band(&site.store, start, PILE)?;
+    let mut a = connection()?;
+    let mut b = crate::join::seat(1)?;
+    for action in 1..=4 {
+        let now = 950 + action as u32 * 50;
+        let packets = [
+            Some((a.seat, exchange(&mut a.up, &slices(head, action, 3000)?)?)),
+            Some((b.seat, exchange(&mut b.up, &slices(head, action, 2000)?)?)),
+        ];
+        let stock = MASS.checked_add(change(&pit, PIT)).context("overflow")?;
+        let (grams, ids) = site.decide(head, stock, packets)?;
+        let (mut debit, mut credit) = (pit.clone(), pile.clone());
+        transfer(&mut debit, &mut credit, grams)?;
+        ensure!(
+            change(&debit, PIT) + change(&credit, PILE) == 0,
+            "imbalance"
+        );
+        (pit, pile) = (debit, credit);
+        head = Commit {
+            version: head.version + 1,
+            parent: head.root,
+            root: oxel_chunks::digest(&[pit.as_slice(), pile.as_slice()].concat()),
+        };
+        site.accept(ids);
+        saves.change(now, address(PIT), FINE, pit.clone());
+        saves.change(now, address(PILE), FINE, pile.clone());
+        saves.tick(now);
+    }
+    let durable = saves.drain()?;
+    drop(site);
+    let disk = open(path)?;
+    ensure!(
+        durable.version == start.version + 2
+            && disk.head()? == durable
+            && balance(&disk, durable)? == [0, 2 * MASS],
+        "incomplete dig after drain"
+    );
+    println!("Background dig: four live transfers, two durable saves, 0 + 40000 g on restart");
+    Ok(())
+}
+
 pub fn proof() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
+    during_save(&root.join("background"))?;
     let mut server = Site::new(&root.join("host"))?;
     let a = open(&root.join("a"))?;
     let mut first = connection()?;
@@ -372,7 +452,7 @@ pub fn proof() -> Result<()> {
         "Rejoin: {} B up + {} B down for {} bands vs {} B up + {} B down cold ({} bands)",
         warm.up, warm.down, warm.bands, cold.up, cold.down, cold.bands
     );
-    let mut second = connection()?;
+    let mut second = crate::join::seat(1)?;
     let one = propose(&mut first, &a, 3, 3000)?;
     let two = propose(&mut second, &b, 1, 2000)?;
     let (head, update) = server.commit([Some(one), Some(two)])?;
@@ -456,14 +536,15 @@ mod tests {
         let mut wire = connection()?;
         fetch(&host.store, &cache, 1)?;
         let bad = propose(&mut wire, &cache, 1, 5001)?;
-        let good = propose(&mut wire, &cache, 1, 3000)?;
+        let mut second = crate::join::seat(1)?;
+        let good = propose(&mut second, &cache, 1, 3000)?;
         let (mut head, update) = host.commit([Some(bad), Some(good)])?;
         assert_eq!([host.seats[0].last, host.seats[1].last], [0, 1]);
         let old = cache.head()?;
         head.root[0] ^= 1;
         assert!(live(&mut wire, &cache, head, &update, &host.store).is_err());
         assert_eq!(cache.head()?, old);
-        let good = propose(&mut wire, &host.store, 2, 2000)?;
+        let good = propose(&mut second, &host.store, 2, 2000)?;
         let (head, update) = host.commit([None, Some(good)])?;
         live(&mut wire, &cache, head, &update, &host.store)?;
         assert_eq!(cache.head()?, head);

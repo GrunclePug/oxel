@@ -17,6 +17,8 @@ pub enum Coverage {
 pub struct Viewer {
     pub strip: Strip,
     pub disk: WorldStore,
+    pub frame: oxel_chunks::Commit,
+    pub save_lag: u32,
     pending: Option<Publication>,
     batch: Vec<Datagram>,
     pub state: Option<Snapshot>,
@@ -31,6 +33,8 @@ impl Viewer {
         let strip = Strip::load(&disk, disk.head()?)?;
         Ok(Self {
             disk,
+            frame: strip.frame(0, [0; 32]),
+            save_lag: 0,
             strip,
             pending: None,
             batch: Vec::with_capacity(COUNT),
@@ -56,8 +60,25 @@ impl Viewer {
         }
         while let Some(packet) = wire.places.receive(now) {
             let Some(header) = self.pending else {
+                if let Some(lag) = oxel_net::SaveLag::parse(packet.bytes()) {
+                    self.save_lag = lag.0;
+                    continue;
+                }
                 let h = Publication::parse(packet.bytes()).context("missing commit")?;
-                ensure!((1..=COUNT as u32).contains(&h.slices), "oversized batch");
+                ensure!(h.slices <= COUNT as u32, "oversized batch");
+                if h.slices == 0 {
+                    if h.version <= self.frame.version {
+                        continue;
+                    }
+                    if self.frame.root != h.parent
+                        || h.version != self.frame.version + 1
+                        || h.root != h.parent
+                    {
+                        return Ok(Coverage::MissingParent);
+                    }
+                    self.frame = self.strip.frame(h.version, h.parent);
+                    continue;
+                }
                 self.pending = Some(h);
                 continue;
             };
@@ -65,7 +86,7 @@ impl Viewer {
             if self.batch.len() < header.slices as usize {
                 continue;
             }
-            let parent = self.disk.head()?;
+            let parent = self.frame;
             self.pending = None;
             if header.version <= parent.version {
                 self.batch.clear();
@@ -80,18 +101,12 @@ impl Viewer {
                 header.version,
                 self.batch.iter().map(Datagram::bytes),
             )?;
-            let batch = next.prepare(
-                &self.strip,
-                &self.disk,
-                parent,
-                self.batch.iter().map(Datagram::bytes),
-            )?;
-            let head = batch.result();
+            let head = next.frame(header.version, parent.root);
             ensure!(
                 head.root == header.root && head.version == header.version,
                 "different height root"
             );
-            self.disk.publish(batch)?;
+            self.frame = head;
             self.strip = next;
             self.batch.clear();
             if self.first_rut.is_none() && self.strip.ruts().iter().all(|&d| d >= 10) {
@@ -103,7 +118,7 @@ impl Viewer {
 
     pub fn estimate(&self, now: u32) -> Option<[f64; 3]> {
         let s = self.state?;
-        let dt = age(s, now).min(0.1);
+        let dt = age(s, now).min(0.2);
         Some(std::array::from_fn(|i| {
             f64::from(s.mover.position_mm[i]) / 1000.
                 + f64::from(s.mover.velocity_cm_s[i]) * dt / 100.
