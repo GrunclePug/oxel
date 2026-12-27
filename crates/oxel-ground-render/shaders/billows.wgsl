@@ -164,7 +164,11 @@ fn bank_resolved(ray:vec3f, end:f32, heaps:Billows, face:f32)->Billows {
     // gaps cut through the thinner edges before the core of a bank.
     let wet=saturate(seen/max(weight,1e-5));
     let holes=detail*mix(1.,0.38,smoothstep(0.16,0.74,bank.y));
-    let cover=weight*bank.x*mix(1.,wet,holes);
+    // Sharpen the rims of resolved towers without cutting new
+    // gaps through the column where the march sees few drops.
+    let near=1.-smoothstep(1.4e4,3.8e4,t);
+    let rim=max(wet,smoothstep(0.,0.55,wet));
+    let cover=weight*bank.x*mix(1.,mix(wet,rim,0.65*near),holes);
     let cut=cover*bank_cut(bank.y);
     let local=(1.-chart)*seen;
     let blocked=chart*cut+local;
@@ -177,7 +181,10 @@ fn bank_resolved(ray:vec3f, end:f32, heaps:Billows, face:f32)->Billows {
     // Use the contrast of the resolved towers before atmospheric haze.
     // Thin edges do not receive the full contrast of an opaque face.
     let crest=smoothstep(0.,0.75,wet);
-    let folds=1.+detail*(0.85*crest*face+0.18*(crest-0.65));
+    // Most faces point away from the beam. Deepening every shadow
+    // would make a whole bank go dark as the eye approaches it.
+    let relief=clamp(0.72*(face+0.5),0.,0.24);
+    let folds=1.+detail*(crest*(0.85*face+near*relief)+0.18*(crest-0.65));
     globe_below=vec4f(bank.y*white,smoothstep(0.,0.3,-dot(ray,up)));
     let air=globe_air(ray,min(deck_pass(frame.deck[0].w,ray,0.).x,end));
     globe_below=vec4f(0.);
