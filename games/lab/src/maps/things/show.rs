@@ -480,7 +480,13 @@ impl Props {
             }
         }
     }
-    fn draw(&self, pass: &mut RenderPass<'_>, which: usize, pipeline: [&RenderPipeline; 2]) {
+    fn draw(
+        &self,
+        pass: &mut RenderPass<'_>,
+        which: usize,
+        pipeline: [&RenderPipeline; 2],
+        mut indirect: Option<&mut oxel_ground_render::Indirect<'_>>,
+    ) {
         let Some(numbers) = &self.numbers else { return };
         pass.set_vertex_buffer(1, numbers.slice(..));
         let mut last = None;
@@ -496,7 +502,11 @@ impl Props {
             pass.set_vertex_buffer(0, model.corners.slice(..));
             pass.set_index_buffer(model.indices.slice(..), IndexFormat::Uint32);
             let Level { corners, indices } = &model.levels[level];
-            pass.draw_indexed(indices.clone(), corners.start as i32, range.clone());
+            if let Some(d) = &mut indirect {
+                d.draw(pass, range.len());
+            } else {
+                pass.draw_indexed(indices.clone(), corners.start as i32, range.clone());
+            }
         }
     }
     fn shift(&self, scene: &Scene<'_>) -> Vec3 {
@@ -806,19 +816,64 @@ impl Actors for Props {
     }
     fn shadow(&self, pass: &mut RenderPass<'_>, cascade: usize) {
         if let Some(look) = &self.look {
-            self.draw(pass, cascade + 1, [&look.shadow; 2]);
+            self.draw(pass, cascade + 1, [&look.shadow; 2], None);
         }
     }
 
+    fn candidates(&self, list: &mut oxel_ground_render::Candidates) {
+        let Some(common) = &self.common else { return };
+        if self.look.is_none() || self.numbers.is_none() {
+            return;
+        }
+        let shift = Vec3::from_slice(&common.base);
+        for (key, range) in &self.draws[0] {
+            let model = &self.models[key / PARTS];
+            if model.group.is_none() {
+                continue;
+            }
+            let level = &model.levels[key % PARTS / 2];
+            for i in range.clone() {
+                let own = &self.own[(self.ids[i as usize] & 0x00ff_ffff) as usize];
+                list.push(
+                    oxel_ground_render::Ball {
+                        centre: own.middle + shift,
+                        radius: own.radius,
+                    },
+                    level.indices.clone(),
+                    level.corners.start as i32,
+                    i,
+                );
+            }
+        }
+    }
+    fn selected(
+        &self,
+        pass: &mut RenderPass<'_>,
+        draws: &mut oxel_ground_render::Indirect<'_>,
+        gbuf: bool,
+    ) {
+        if let Some(look) = &self.look {
+            self.draw(
+                pass,
+                0,
+                if gbuf {
+                    [&look.gbuffer; 2]
+                } else {
+                    [&look.opaque, &look.part]
+                },
+                Some(draws),
+            );
+        }
+    }
     fn opaque(&self, pass: &mut RenderPass<'_>) {
         if let Some(look) = &self.look {
-            self.draw(pass, 0, [&look.opaque, &look.part]);
+            self.draw(pass, 0, [&look.opaque, &look.part], None);
         }
     }
 
     fn opaque_gbuffer(&self, pass: &mut RenderPass<'_>) {
         if let Some(look) = &self.look {
-            self.draw(pass, 0, [&look.gbuffer; 2]);
+            self.draw(pass, 0, [&look.gbuffer; 2], None);
         }
     }
 }

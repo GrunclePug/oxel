@@ -43,6 +43,17 @@ impl Actors for Meadow {
     ) {
         self.floor.grow(gpu, cmd, scene, on);
     }
+    fn candidates(&self, list: &mut oxel_ground_render::Candidates) {
+        self.floor.candidates(list);
+    }
+    fn selected(
+        &self,
+        pass: &mut RenderPass<'_>,
+        draws: &mut oxel_ground_render::Indirect<'_>,
+        gbuffer: bool,
+    ) {
+        self.floor.selected(pass, draws, gbuffer);
+    }
     fn opaque(&self, pass: &mut RenderPass<'_>) {
         self.floor.opaque(pass);
     }
@@ -100,6 +111,7 @@ struct Stage {
     mesh: Mesh,
     around: Option<Location>,
     meadow: Meadow,
+    occlusion: bool,
     time: f64,
 }
 impl Stage {
@@ -178,6 +190,7 @@ impl Stage {
             mesh: Mesh::default(),
             around: None,
             meadow,
+            occlusion: false,
             time: 0.,
         }
     }
@@ -212,6 +225,10 @@ impl Stage {
             churns: &[],
             lens: &lens,
             settings: Settings {
+                culling: oxel_ground_render::Culling {
+                    occlusion: self.occlusion,
+                    ..Default::default()
+                },
                 time: self.time,
                 ..Settings::default()
             },
@@ -909,4 +926,20 @@ fn a_walk_stays_a_walk_and_a_track_a_track() {
         track_back > 0.45 * track && track_back < 1.3 * track,
         "{told}"
     );
+}
+
+/// Multiple waves of one camera bin compact without losing the last blades.
+#[test]
+fn occlusion_keeps_every_visible_blade() {
+    let row: Vec<_> = (0..159)
+        .map(|i| at(2.5 + 0.025 * f64::from(i), 4.5, 0.1))
+        .collect();
+    let mut stage = Stage::new(&row, [100., 200.], 0..1);
+    let camera = stage.beside();
+    assert!(stage.green(&camera) > 0.02);
+    let full = stage.picture(&camera);
+    stage.occlusion = true;
+    for _ in 0..2 {
+        assert!(stage.picture(&camera) == full);
+    }
 }

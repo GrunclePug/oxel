@@ -361,10 +361,13 @@ impl Ground {
         // Most pieces show as a whole, and those at the edge of a finer level in quarters.
         let draws = std::array::from_fn(|k| {
             let first = self.room.len() as u32;
-            let picked = self.picked.iter().map(|&i| &pieces[i as usize]);
+            let picked = self
+                .picked
+                .iter()
+                .map(|&i| (i as usize, &pieces[i as usize]));
             self.room.extend(
                 picked
-                    .filter(|p| {
+                    .filter(|(_, p)| {
                         let shown = mask(p);
                         if k == 0 {
                             shown == 0b1111
@@ -372,7 +375,7 @@ impl Ground {
                             shown != 0b1111 && shown >> (k - 1) & 1 != 0
                         }
                     })
-                    .map(Placed::of),
+                    .map(|(i, p)| Placed::to(p, i)),
             );
             first..self.room.len() as u32
         });
@@ -422,7 +425,36 @@ impl Ground {
     pub fn finish(&mut self, gpu: &Gpu) {
         self.placed.write(gpu, bytemuck::cast_slice(&self.room));
     }
+    pub fn candidates(&self, list: &mut crate::Candidates, pieces: &[Piece], seen: &Seen) {
+        for (k, range) in seen.0.iter().enumerate() {
+            let indices = if k == 0 {
+                0..4 * QUARTER
+            } else {
+                (k as u32 - 1) * QUARTER..k as u32 * QUARTER
+            };
+            for i in range.clone() {
+                let piece = &pieces[self.room[i as usize].goes()];
+                let half = 0.5 * QUADS as f32 * piece.step;
+                let [low, high] = piece.reach;
+                let centre = Vec3::new(
+                    piece.corner[0] + half,
+                    0.5 * (low + high),
+                    piece.corner[1] + half,
+                );
+                let extent = Vec3::new(half, 0.5 * (high - low) + MORE, half);
+                list.add(centre, extent, indices.clone(), 0, i);
+            }
+        }
+    }
     pub fn draw(&self, p: &mut RenderPass<'_>, seen: &Seen) {
+        self.selected(p, seen, None);
+    }
+    pub fn selected(
+        &self,
+        p: &mut RenderPass<'_>,
+        seen: &Seen,
+        mut draws: Option<&mut crate::Indirect<'_>>,
+    ) {
         p.set_bind_group(3, &self.group, &[]);
         p.set_vertex_buffer(0, self.placed.buffer.slice(..));
         p.set_index_buffer(self.corners.slice(..), IndexFormat::Uint16);
@@ -432,7 +464,11 @@ impl Ground {
             .zip(&seen.0)
             .filter(|(_, pieces)| !pieces.is_empty())
         {
-            p.draw_indexed(corners, 0, pieces.clone());
+            if let Some(d) = &mut draws {
+                d.draw(p, pieces.len());
+            } else {
+                p.draw_indexed(corners, 0, pieces.clone());
+            }
         }
     }
 }

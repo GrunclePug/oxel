@@ -376,8 +376,8 @@ impl Hud {
             }
             Panel::Help => (guides[0].0, 66. + pitch * lines),
             Panel::Setup => ("Conditions and look", 48. + 10. * rows),
-            Panel::Telemetry if d.craft.is_pickup() => ("Telemetry", 432.),
-            Panel::Telemetry => ("Telemetry", 310.),
+            Panel::Telemetry if d.craft.is_pickup() => ("Telemetry", 455.),
+            Panel::Telemetry => ("Telemetry", 333.),
             Panel::Tyres => ("Tyre selection", 221.),
             Panel::Parameters => {
                 // Down to the view, which stays in sight.
@@ -658,6 +658,7 @@ impl Hud {
                 for (i, (name, n)) in [
                     ("View pieces / triangles", v.eye.drawn),
                     ("Outside view", v.eye.outside),
+                    ("Behind surfaces", v.eye.hidden),
                     ("Shadow pieces / triangles", v.shadow.drawn),
                     ("Outside shadow maps", v.shadow.outside),
                 ]
@@ -684,7 +685,7 @@ impl Hud {
                 if !d.craft.is_pickup() {
                     return;
                 }
-                let head = top + 273.;
+                let head = top + 296.;
                 for (dx, title) in [
                     (0., "Wheel"),
                     (59., "Load"),

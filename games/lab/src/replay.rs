@@ -305,7 +305,7 @@ pub fn run(opts: &Options) -> Result<()> {
                 lately: &game.lately,
             },
         )?;
-        game.desk.visibility = stage.renderer.visibility;
+        game.desk.visibility = stage.renderer.counts();
         if let Some(display) = display.as_mut() {
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
@@ -353,8 +353,8 @@ pub fn run(opts: &Options) -> Result<()> {
             }
             let mut row = effort(&field, tick, physics);
             let amount = |a: oxel_ground_render::Amount| [a.pieces, a.triangles];
-            let counts = |c: oxel_ground_render::Count| json!({"drawn":amount(c.drawn),"outside":amount(c.outside)});
-            let visibility = stage.renderer.visibility;
+            let counts = |c: oxel_ground_render::Count| json!({"drawn":amount(c.drawn),"outside":amount(c.outside),"hidden":amount(c.hidden)});
+            let visibility = stage.renderer.counts();
             row["visibility"] =
                 json!({"eye":counts(visibility.eye),"shadow":counts(visibility.shadow)});
             for (key, value) in [

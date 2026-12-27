@@ -30,6 +30,7 @@ mod marks;
 mod meter;
 mod murk;
 mod noise;
+mod occlusion;
 mod pack;
 pub mod picture;
 mod prints;
@@ -68,6 +69,7 @@ pub use gpu::{
 pub use lights::{LIGHTS, Light};
 pub use marks::{Coat, Form, Mark};
 pub use meter::Meter;
+pub use occlusion::{Candidates, Indirect};
 pub use pack::Map;
 pub use picture::Picture;
 pub use rays::{Caster, Casters, Corners};
@@ -687,7 +689,9 @@ pub struct Renderer {
     under: Option<crowd_floor::Under>,
     /// Replace it with [`Meter::start`] to measure each pass.
     pub meter: Meter,
-    pub visibility: Visibility,
+    visibility: Visibility,
+    totals: Option<occlusion::Counters>,
+    pyramid: Option<occlusion::Pyramid>,
     /// Cloud and snow cover for the current light, even when only snow is present.
     over: deck::Over,
 }
@@ -722,6 +726,14 @@ fn compile(
 }
 
 impl Renderer {
+    /// Latest complete GPU counters when using indirect draws.
+    pub fn counts(&self) -> Visibility {
+        self.totals
+            .as_ref()
+            .and_then(|c| c.counts())
+            .unwrap_or(self.visibility)
+    }
+
     /// `access` is the baked ambient occluder volume of the project's
     /// vehicle, see [`Actors::occluders`].
     pub fn new(
@@ -914,6 +926,8 @@ impl Renderer {
             under: None,
             meter: Meter::default(),
             visibility: Visibility::default(),
+            totals: None,
+            pyramid: None,
             over: Default::default(),
         })
     }
@@ -1098,6 +1112,8 @@ impl Renderer {
     }
     /// Upload everything again. Another world does this by itself.
     pub fn reset(&mut self) {
+        self.pyramid = None;
+        self.totals = None;
         self.ground.reset();
         self.prev_camera = None;
         if let Some(clouds) = &mut self.screen.billows {
@@ -1160,6 +1176,7 @@ impl Renderer {
             return MeshUpload::default();
         }
         if lens.size != self.screen.size {
+            self.pyramid = None;
             self.screen = Screen::new(&gpu.device, &self.layouts, lens.size);
             self.prev_camera = None;
         }
@@ -1673,6 +1690,64 @@ impl Renderer {
         let clouds = screen.billows.as_ref();
         let billowed = clouds.map_or(&screen.resolved.group, |b| &b.behind);
         self.meter.lap("sky");
+        // The first pass is a prediction. Recheck every withheld instance
+        // against the actual multisample depths before finishing the picture.
+        let samples = if wants_targets { 1 } else { SAMPLES };
+        let enabled = s.settings.culling.occlusion
+            && gpu
+                .device
+                .features()
+                .contains(Features::INDIRECT_FIRST_INSTANCE);
+        if !enabled || self.pyramid.as_ref().is_some_and(|p| p.samples != samples) {
+            self.pyramid = None;
+        }
+        if enabled {
+            let depth = if wants_targets {
+                &screen.opaque.z
+            } else {
+                &screen.covered.depth
+            };
+            let pyramid = self.pyramid.get_or_insert_with(|| {
+                occlusion::Pyramid::new(
+                    &gpu.device,
+                    lens.size,
+                    samples,
+                    depth,
+                    include_str!("../shaders/occlusion_floor.wgsl"),
+                )
+            });
+            pyramid.list.clear();
+            actors.candidates(&mut pyramid.list);
+            for seen in [&printed, &plain] {
+                ground.candidates(&mut pyramid.list, pieces, seen);
+            }
+            pyramid.predict(gpu, cmd, &mut self.meter, lens);
+        }
+        let draw_opaque =
+            |p: &mut RenderPass<'_>, pyramid: Option<&occlusion::Pyramid>, late: bool| {
+                let mut selected = pyramid.map(|p| p.draws(late));
+                p.set_bind_group(0, lit, &[]);
+                if let Some(draws) = &mut selected {
+                    actors.selected(p, draws, wants_targets);
+                } else if wants_targets {
+                    actors.opaque_gbuffer(p);
+                } else {
+                    actors.opaque(p);
+                }
+                p.set_bind_group(0, lit, &[]);
+                let pipelines = if wants_targets {
+                    [&look.printed_gbuf, &look.ground_gbuf]
+                } else {
+                    [&look.printed, &look.ground]
+                };
+                for (pipeline, seen) in pipelines.into_iter().zip([&printed, &plain]) {
+                    p.set_pipeline(pipeline);
+                    ground.selected(p, seen, selected.as_mut());
+                }
+                if let (Some(pyramid), Some(draws)) = (pyramid, selected) {
+                    pyramid.finish(draws);
+                }
+            };
         if let Some(gbuf) = screen.gbuffer.as_ref().filter(|_| wants_targets) {
             let gbuf_views = [
                 &screen.opaque.view,
@@ -1689,15 +1764,26 @@ impl Renderer {
                     &screen.opaque.z,
                     true,
                 );
-                p.set_bind_group(0, lit, &[]);
-                actors.opaque_gbuffer(&mut p);
-                p.set_bind_group(0, lit, &[]);
-                p.set_pipeline(&look.printed_gbuf);
-                ground.draw(&mut p, &printed);
-                p.set_pipeline(&look.ground_gbuf);
-                ground.draw(&mut p, &plain);
+                draw_opaque(&mut p, self.pyramid.as_ref(), false);
                 self.bodies.opaque_gbuffer(&mut p, &look.bodies, &air);
                 self.planet.land_gbuffer(&mut p, &look.globe);
+                if cloud_step.is_none() && !enabled {
+                    p.set_pipeline(&look.sky_gbuf);
+                    p.set_bind_group(1, billowed, &[]);
+                    p.draw(0..3, 0..1);
+                }
+            }
+            if let Some(pyramid) = &mut self.pyramid {
+                pyramid.confirm(cmd, &mut self.meter);
+                let mut p = pass_gbuffer(
+                    cmd,
+                    &mut self.meter,
+                    "Revealed",
+                    gbuf_views,
+                    &screen.opaque.z,
+                    false,
+                );
+                draw_opaque(&mut p, Some(pyramid), true);
                 if cloud_step.is_none() {
                     p.set_pipeline(&look.sky_gbuf);
                     p.set_bind_group(1, billowed, &[]);
@@ -1743,16 +1829,26 @@ impl Renderer {
                     Some(&screen.covered.depth),
                     true,
                 );
-                p.set_bind_group(0, lit, &[]);
-                // Nearest first, so that hidden ground is never shaded.
-                actors.opaque(&mut p);
-                p.set_bind_group(0, lit, &[]);
-                p.set_pipeline(&look.printed);
-                ground.draw(&mut p, &printed);
-                p.set_pipeline(&look.ground);
-                ground.draw(&mut p, &plain);
+                draw_opaque(&mut p, self.pyramid.as_ref(), false);
                 self.bodies.opaque(&mut p, &look.bodies, &air);
                 self.planet.land(&mut p, &look.globe);
+                if cloud_step.is_none() && !enabled {
+                    p.set_pipeline(&look.sky);
+                    p.set_bind_group(1, billowed, &[]);
+                    p.draw(0..3, 0..1);
+                }
+            }
+            if let Some(pyramid) = &mut self.pyramid {
+                pyramid.confirm(cmd, &mut self.meter);
+                let mut p = pass(
+                    cmd,
+                    &mut self.meter,
+                    "Revealed",
+                    Some(&screen.covered.color),
+                    Some(&screen.covered.depth),
+                    false,
+                );
+                draw_opaque(&mut p, Some(pyramid), true);
                 if cloud_step.is_none() {
                     p.set_pipeline(&look.sky);
                     p.set_bind_group(1, billowed, &[]);
@@ -1813,6 +1909,21 @@ impl Renderer {
                     p.draw(0..3, 0..1);
                 }
             }
+        }
+        let picked = actors.picked_totals();
+        let skipped = self.pyramid.as_ref().map(|p| &p.totals);
+        if picked.is_some() || skipped.is_some() {
+            self.totals
+                .get_or_insert_with(|| occlusion::Counters::new(&gpu.device))
+                .report(
+                    cmd,
+                    self.visibility,
+                    skipped,
+                    picked,
+                    if crowned { 4 } else { 2 },
+                );
+        } else {
+            self.totals = None;
         }
         self.meter.lap("opaque");
         if let (Some(water), Some(wet)) = (&self.water, wet.filter(|_| dip.below)) {

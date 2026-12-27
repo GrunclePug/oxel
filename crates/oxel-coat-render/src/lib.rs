@@ -737,6 +737,22 @@ impl Actors for Coats {
         self.draw(pass, false, false, None, |look| &look.opaque);
         self.draw(pass, true, false, None, |look| &look.layer);
     }
+    fn selected(
+        &self,
+        pass: &mut RenderPass<'_>,
+        draws: &mut oxel_ground_render::Indirect<'_>,
+        gbuffer: bool,
+    ) {
+        if gbuffer {
+            return;
+        }
+        // Blend an overlay once, after even a newly revealed base is present.
+        if draws.late {
+            self.draw(pass, true, false, None, |look| &look.layer);
+        } else {
+            self.draw(pass, false, false, None, |look| &look.opaque);
+        }
+    }
     fn transparent(&self, pass: &mut RenderPass<'_>) {
         self.draw(pass, true, true, None, |look| &look.glass);
     }

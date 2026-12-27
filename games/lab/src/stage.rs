@@ -361,6 +361,35 @@ impl Actors for Cast {
             carpet.floor.crowns(pass, cascade);
         }
     }
+    fn picked_totals(&self) -> Option<&wgpu::Buffer> {
+        self.carpet.as_ref()?.floor.picked_totals()
+    }
+    fn candidates(&self, list: &mut oxel_ground_render::Candidates) {
+        self.solids.candidates(list);
+        self.props.candidates(list);
+        self.grown.crowd.candidates(list);
+        if let Some(carpet) = &self.carpet {
+            carpet.floor.candidates(list);
+        }
+    }
+    fn selected(
+        &self,
+        pass: &mut RenderPass<'_>,
+        draws: &mut oxel_ground_render::Indirect<'_>,
+        gbuf: bool,
+    ) {
+        self.truck.selected(pass, draws, gbuf);
+        self.people.selected(pass, draws, gbuf);
+        self.solids.selected(pass, draws, gbuf);
+        if !gbuf && let Some(layers) = &self.layers {
+            layers.coats.selected(pass, draws, gbuf);
+        }
+        self.props.selected(pass, draws, gbuf);
+        self.grown.crowd.selected(pass, draws, gbuf);
+        if let Some(carpet) = &self.carpet {
+            carpet.floor.selected(pass, draws, gbuf);
+        }
+    }
     fn opaque(&self, pass: &mut RenderPass<'_>) {
         self.truck.opaque(pass);
         self.people.opaque(pass);
@@ -604,6 +633,7 @@ impl Stage {
             rays,
             culling: oxel_ground_render::Culling {
                 view: report.features.cull_view,
+                occlusion: report.features.occlusion,
             },
             ..scene.settings
         };

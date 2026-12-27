@@ -124,7 +124,53 @@ pub struct Model {
     levels: Vec<Ready>,
     middle: f32,
     radius: f32,
+    motion: MotionBounds,
     high: f32,
+}
+/// Extremes over the source mesh, including leaves shrinking to their roots.
+#[derive(Clone, Copy, Default)]
+struct MotionBounds {
+    arm: f32,
+    hang: f32,
+}
+impl MotionBounds {
+    fn around(self, shape: &Shape, at: &Instance) -> Option<crate::Ball> {
+        // Joints may have fallen or been pressed any distance from the foot.
+        if at.more[1] > 0. {
+            return None;
+        }
+        let up = at.offset[3];
+        let scale = up.max(at.show[0]);
+        let middle = shape.middle * up;
+        let centre = Vec3::from_slice(&at.offset) + Quat::from_array(at.turn) * (Vec3::Y * middle);
+        let size_delta = (at.show[2] - 1.).max(1.);
+        let mut radius = (shape.radius + self.arm * size_delta) * scale;
+        let sway = at.sway[0].hypot(at.sway[1]);
+        if sway > 0. {
+            let inv = at.sway[2];
+            let power = at.sway[3].max(1.);
+            let t = (self.hang * up * inv).max(1.);
+            let bend = sway * t.powf(power);
+            // Bound the cross product with the arm, bend and vertical drop
+            // in crowd_place_at. An arbitrarily tilted core may also lean.
+            radius += bend * inv * power * (radius + middle + self.hang * up)
+                + bend
+                + sway * sway * inv * t * t * t;
+        }
+        let wind = at.breeze[0].hypot(at.breeze[1]);
+        if wind > 0. {
+            let out = shape.radius * scale + middle + self.hang * up;
+            // Bound the shader's yield by w²/(w²+200): its numerator
+            // factor is below one and its denominator uses 290. Flutter
+            // and limb motion together stay below 0.011 m per m/s.
+            let w = wind / 10.;
+            radius += w * w / (w * w + 2.) * out + std::f32::consts::SQRT_2 * 0.01 * wind;
+        }
+        radius.is_finite().then_some(crate::Ball {
+            centre,
+            radius: radius * (1. + f16::EPSILON.to_f32()) + 0.01,
+        })
+    }
 }
 impl Model {
     /// Of its levels, finest first. With `rays` for a card that follows them, see [`Gpu::rays`].
@@ -144,12 +190,20 @@ impl Model {
         let radius = all()
             .map(|p| (p - middle * Vec3::Y).length())
             .fold(0., f32::max);
+        let mut motion = MotionBounds::default();
+        for c in levels.iter().flat_map(|level| &level.corners) {
+            motion.arm = motion
+                .arm
+                .max(Vec3::from(c.arm.map(|x| f16::from_f32(x).to_f32())).length());
+            motion.hang = motion.hang.max(c.hangs.abs());
+        }
         let plant = levels
             .iter()
             .flat_map(|l| &l.corners)
             .any(|c| c.core || c.grows);
         Self {
             levels: levels.iter().map(|l| ready(l, plant, rays)).collect(),
+            motion,
             middle,
             radius,
             high,
@@ -505,6 +559,7 @@ struct Shape {
     /// Middle and radius of a ball around it, and its height.
     middle: f32,
     radius: f32,
+    motion: MotionBounds,
     high: f32,
 }
 /// One draw in one number, see [`key`], and its instances.
@@ -716,7 +771,11 @@ impl Crowd {
         let finer = model.levels.into_iter();
         let finer: Vec<_> = finer.map(|l| layer(gpu, &mut self.pages, l)).collect();
         own.levels.splice(..0, finer);
-        own.radius = own.radius.max(model.radius);
+        own.radius = own
+            .radius
+            .max(model.radius + (model.middle - own.middle).abs());
+        own.motion.arm = own.motion.arm.max(model.motion.arm);
+        own.motion.hang = own.motion.hang.max(model.motion.hang);
         // Its levels have other numbers now.
         self.bent.retain(|b| b.of[0] != shape);
     }
@@ -733,6 +792,7 @@ impl Crowd {
             middle,
             radius,
             high,
+            motion,
         } = model;
         let levels = levels
             .into_iter()
@@ -743,6 +803,7 @@ impl Crowd {
             middle,
             radius,
             high,
+            motion,
         });
         self.shapes.len() - 1
     }
@@ -763,6 +824,7 @@ impl Crowd {
         &self,
         pass: &mut RenderPass<'_>,
         which: usize,
+        mut indirect: Option<&mut crate::Indirect<'_>>,
         steps: impl Fn(&Pipelines) -> &[(bool, RenderPipeline)],
     ) {
         let (Some(look), Some(instances), Some(group)) = (&self.look, &self.instances, &self.group)
@@ -775,7 +837,16 @@ impl Crowd {
         pass.set_bind_group(1, group, &[]);
         pass.set_vertex_buffer(1, instances.buffer.slice(..));
         let mut page = None;
-        for (cut_out, pipeline) in steps(look) {
+        // The cover and colour of leaves use the same instances.
+        let start = indirect.as_ref().map_or(0, |d| d.mark());
+        let mut end = None;
+        for (step, (cut_out, pipeline)) in steps(look).iter().enumerate() {
+            if step == 2
+                && let Some(draws) = &mut indirect
+            {
+                end = Some(draws.mark());
+                draws.rewind(start);
+            }
             let part = usize::from(*cut_out);
             pass.set_pipeline(pipeline);
             for (key, range) in &self.draws[which] {
@@ -793,8 +864,15 @@ impl Crowd {
                 }
                 let [corners, indices] = level.first;
                 let from = indices + part as u32 * level.cuts[0][CUTS];
-                pass.draw_indexed(from..from + count, corners as i32, range.clone());
+                if let Some(draws) = &mut indirect {
+                    draws.draw(pass, range.len());
+                } else {
+                    pass.draw_indexed(from..from + count, corners as i32, range.clone());
+                }
             }
+        }
+        if let (Some(draws), Some(end)) = (indirect, end) {
+            draws.rewind(end);
         }
     }
     /// Put copies that hang on joints in the way of rays, each in its true shape.
@@ -1620,11 +1698,46 @@ impl Actors for Crowd {
         self.bend(gpu, cmd, casters, hanging);
     }
 
+    fn candidates(&self, list: &mut crate::Candidates) {
+        if self.group.is_none() || self.look.is_none() {
+            return;
+        }
+        for part in [1, 0] {
+            for (key, range) in &self.draws[0] {
+                let (level, k, cut) = unkey(*key);
+                let shape = &self.shapes[k];
+                let level = &shape.levels[level];
+                let count = level.cuts[part][cut];
+                if count == 0 {
+                    continue;
+                }
+                let [base, indices] = level.first;
+                let from = indices + part as u32 * level.cuts[0][CUTS];
+                for i in range.clone() {
+                    let at = &self.ready[i as usize];
+                    if let Some(ball) = shape.motion.around(shape, at) {
+                        list.push(ball, from..from + count, base as i32, i);
+                    } else {
+                        list.always(from..from + count, base as i32, i);
+                    }
+                }
+            }
+        }
+    }
+    fn selected(&self, pass: &mut RenderPass<'_>, draws: &mut crate::Indirect<'_>, gbuf: bool) {
+        self.draw(pass, 0, Some(draws), |l| {
+            if gbuf { &l.gbuffer } else { &l.opaque }
+        });
+    }
     fn counts(&self) -> crate::Visibility {
         let mut count = crate::Visibility::default();
         let [eye, shadow] = self.triangles();
         let [main, maps @ ..] = &self.draws;
-        let pieces = |d: &Draw| d.1.len() as u64;
+        let pieces = |d: &Draw| {
+            let (level, k, cut) = unkey(d.0);
+            let parts = &self.shapes[k].levels[level].cuts;
+            d.1.len() as u64 * parts.iter().filter(|p| p[cut] != 0).count() as u64
+        };
         count
             .eye
             .record(true, main.iter().map(pieces).sum(), eye as u64);
@@ -1634,20 +1747,20 @@ impl Actors for Crowd {
         count
     }
     fn shadow(&self, pass: &mut RenderPass<'_>, cascade: usize) {
-        self.draw(pass, cascade + 1, |look| &look.shadow);
+        self.draw(pass, cascade + 1, None, |look| &look.shadow);
     }
 
     fn crowns(&self, pass: &mut RenderPass<'_>, cascade: usize) {
-        self.draw(pass, cascade + 1, |look| {
+        self.draw(pass, cascade + 1, None, |look| {
             look.crowns.as_ref().expect("a pass only with rays")
         });
     }
 
     fn opaque(&self, pass: &mut RenderPass<'_>) {
-        self.draw(pass, 0, |look| &look.opaque);
+        self.draw(pass, 0, None, |look| &look.opaque);
     }
 
     fn opaque_gbuffer(&self, pass: &mut RenderPass<'_>) {
-        self.draw(pass, 0, |look| &look.gbuffer);
+        self.draw(pass, 0, None, |look| &look.gbuffer);
     }
 }

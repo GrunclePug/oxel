@@ -3075,7 +3075,7 @@ fn a_solid_shows_and_a_lid_hides_only_what_lies_behind_it() {
             turn: turn.to_array(),
         }
     };
-    let mut image = |parts: Vec<Part>| {
+    let mut image = |parts: Vec<Part>, occlusion| {
         solids.show(parts);
         let target = offscreen(&stage.gpu.device, SIZE);
         let mut commands = stage.gpu.device.create_command_encoder(&Default::default());
@@ -3092,7 +3092,13 @@ fn a_solid_shows_and_a_lid_hides_only_what_lies_behind_it() {
             flames: &[],
             globe: None,
             lens: &lens,
-            settings: Settings::default(),
+            settings: Settings {
+                culling: oxel_ground_render::Culling {
+                    occlusion,
+                    ..Default::default()
+                },
+                ..Settings::default()
+            },
         };
         let view = target.create_view(&Default::default());
         stage
@@ -3101,17 +3107,24 @@ fn a_solid_shows_and_a_lid_hides_only_what_lies_behind_it() {
         stage.gpu.queue.submit([commands.finish()]);
         stage.gpu.screenshot(&target).unwrap()
     };
-    let alone = image(vec![part(green, 0.4)]);
+    let alone = image(vec![part(green, 0.4)], false);
     assert!(greens(&alone) > 1500, "{} green pixels", greens(&alone));
     // The lid hides neither the green square behind it nor shows itself.
-    let covered = image(vec![part(green, 0.4), part(lid, 0.5)]);
+    let covered = image(vec![part(green, 0.4), part(lid, 0.5)], false);
     assert!(
         greens(&covered).abs_diff(greens(&alone)) < 30,
         "{} green pixels under a lid",
         greens(&covered)
     );
-    let empty = image(vec![]);
-    let lidded = image(vec![part(lid, 0.5)]);
+    // Reuse a near lid's depth twice. Its invisible plane must never
+    // suppress a newly revealed patch of the solid behind it.
+    let hidden = vec![part(green, 0.4), part(lid, 0.85)];
+    let reference = image(hidden.clone(), false);
+    for _ in 0..2 {
+        assert!(image(hidden.clone(), true) == reference);
+    }
+    let empty = image(vec![], false);
+    let lidded = image(vec![part(lid, 0.5)], false);
     let changed = empty
         .pixels()
         .zip(lidded.pixels())
@@ -5835,4 +5848,54 @@ fn a_turn_shows_the_other_half_of_a_batch_at_once() {
         assert!(got == full);
         assert_eq!(objects.counts().shadow.drawn.pieces, 20);
     }
+}
+
+#[test]
+fn occlusion_rechecks_a_wall_before_hiding_the_crowd() {
+    let mut stage = Stage::new();
+    if !stage
+        .gpu
+        .device
+        .features()
+        .contains(wgpu::Features::INDIRECT_FIRST_INSTANCE)
+    {
+        return;
+    }
+    stage.world = Domain::new_empty(|_: [f64; 2]| Column::default());
+    let target = Location::new(0., 4., 0.);
+    let mut camera = Orbit {
+        target,
+        yaw: 0.,
+        pitch: 0.,
+        range: 4.,
+        ..Orbit::default()
+    };
+    let crowd = (1..=24)
+        .map(|i| target.translated([0., 0., i as f64 * 3.]))
+        .collect::<Vec<_>>();
+    let mut with_wall = blocks(
+        &stage,
+        [1.; 3],
+        [1., 0., 0.],
+        std::iter::once(target).chain(crowd.iter().copied()),
+    );
+    let mut alone = blocks(&stage, [1.; 3], [0., 1., 0.], crowd);
+    let expected = stage.among(&camera, SIZE, &[], &mut alone).unwrap();
+    let wall = stage.among(&camera, SIZE, &[], &mut with_wall).unwrap();
+    stage.culling.occlusion = true;
+    for _ in 0..2 {
+        let got = stage.among(&camera, SIZE, &[], &mut with_wall).unwrap();
+        assert!(got == wall);
+    }
+    assert!(
+        stage.renderer.counts().eye.hidden.pieces >= 16,
+        "{:?}",
+        stage.renderer.counts()
+    );
+    let got = stage.among(&camera, SIZE, &[], &mut alone).unwrap();
+    assert!(got == expected);
+    camera.yaw = PI;
+    let got = stage.among(&camera, SIZE, &[], &mut alone).unwrap();
+    stage.culling.occlusion = false;
+    assert!(got == stage.among(&camera, SIZE, &[], &mut alone).unwrap());
 }

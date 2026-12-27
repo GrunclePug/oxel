@@ -119,6 +119,23 @@ pub trait Actors {
     fn opaque(&self, pass: &mut RenderPass<'_>) {}
     /// Same opaque shapes writing [`super::GBUFFER_TARGETS`] and [`super::DEPTH`], 1 sample.
     fn opaque_gbuffer(&self, pass: &mut RenderPass<'_>) {}
+    /// GPU totals of camera and shadow instances and triangles after picking.
+    fn picked_totals(&self) -> Option<&Buffer> {
+        None
+    }
+    /// Register occludable draws before drawing the first opaque pass.
+    fn candidates(&self, list: &mut crate::Candidates) {}
+    /// Consume candidates in registration order on each pass. Objects without
+    /// conservative bounds draw only in the first pass.
+    fn selected(&self, pass: &mut RenderPass<'_>, draws: &mut crate::Indirect<'_>, gbuffer: bool) {
+        if !draws.late {
+            if gbuffer {
+                self.opaque_gbuffer(pass)
+            } else {
+                self.opaque(pass)
+            }
+        }
+    }
     /// Glass, after water and before the finish. One sample, no depth write.
     fn transparent(&self, pass: &mut RenderPass<'_>) {}
 }

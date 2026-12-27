@@ -66,6 +66,7 @@ impl View {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Culling {
     pub view: bool,
+    pub occlusion: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -85,6 +86,7 @@ impl std::ops::AddAssign for Amount {
 pub struct Count {
     pub drawn: Amount,
     pub outside: Amount,
+    pub hidden: Amount,
 }
 
 impl Count {
@@ -102,6 +104,7 @@ impl std::ops::AddAssign for Count {
     fn add_assign(&mut self, other: Self) {
         self.drawn += other.drawn;
         self.outside += other.outside;
+        self.hidden += other.hidden;
     }
 }
 

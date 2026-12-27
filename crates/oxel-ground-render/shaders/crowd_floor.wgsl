@@ -251,6 +251,10 @@ fn floor_put(p:Picked) {
         if many>0u {
             let cut=floor_cuts[u32(kind.size.w)+(i&3u)];
             draw=FloorDraw(cut.count,many,cut.first,cut.base,0u);
+            // Only the single lane of floor_count writes these totals.
+            let slot=select(0u,2u,i>=FLOOR_VIEW);
+            floor_counts.spare[slot]+=many;
+            floor_counts.spare[slot+1u]+=many*(cut.count/3u);
         }
         floor_draws[i]=draw;
         sum+=many;

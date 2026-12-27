@@ -174,6 +174,7 @@ impl Solids {
     fn draw(
         &self,
         pass: &mut RenderPass<'_>,
+        mut indirect: Option<&mut crate::Indirect<'_>>,
         list: &[Draw],
         sort: Sort,
         gbuf: bool,
@@ -204,7 +205,11 @@ impl Solids {
                 pass.set_vertex_buffer(2, shape.prev_positions.slice(..));
             }
             pass.set_index_buffer(shape.indices.slice(..), IndexFormat::Uint32);
-            pass.draw_indexed(0..shape.count, 0, range.clone());
+            if let Some(draws) = &mut indirect {
+                draws.draw(pass, range.len());
+            } else {
+                pass.draw_indexed(0..shape.count, 0, range.clone());
+            }
         }
     }
 }
@@ -270,6 +275,13 @@ impl Instance {
 }
 
 impl Solids {
+    // A depth-only lid conceals water and terrain, but it must be drawn
+    // after all solids inside the hull. Keep that batch together.
+    fn lidded(&self) -> bool {
+        self.eye()
+            .iter()
+            .any(|(k, _)| self.shapes[*k].sort == Sort::Lid)
+    }
     fn eye(&self) -> &[Draw] {
         self.visible.as_ref().map_or(&self.draws, |v| &v.eye)
     }
@@ -669,7 +681,9 @@ impl Actors for Solids {
     }
 
     fn touch(&self, pass: &mut RenderPass<'_>, _: bool) {
-        self.draw(pass, &self.draws, Sort::Solid, false, |look| &look.shadow);
+        self.draw(pass, None, &self.draws, Sort::Solid, false, |look| {
+            &look.shadow
+        });
     }
     fn shadow(&self, pass: &mut RenderPass<'_>, cascade: usize) {
         let list = self
@@ -677,22 +691,64 @@ impl Actors for Solids {
             .as_ref()
             .filter(|v| v.mapped)
             .map_or(&self.draws, |v| &v.shadows[cascade]);
-        self.draw(pass, list, Sort::Solid, false, |look| &look.shadow);
+        self.draw(pass, None, list, Sort::Solid, false, |look| &look.shadow);
     }
 
     fn opaque(&self, pass: &mut RenderPass<'_>) {
-        self.draw(pass, self.eye(), Sort::Solid, false, |look| &look.opaque);
-        self.draw(pass, self.eye(), Sort::Lid, false, |look| &look.lid);
+        self.draw(pass, None, self.eye(), Sort::Solid, false, |look| {
+            &look.opaque
+        });
+        self.draw(pass, None, self.eye(), Sort::Lid, false, |look| &look.lid);
     }
 
     fn opaque_gbuffer(&self, pass: &mut RenderPass<'_>) {
-        self.draw(pass, self.eye(), Sort::Solid, true, |look| {
+        self.draw(pass, None, self.eye(), Sort::Solid, true, |look| {
             &look.opaque_gbuf
         });
-        self.draw(pass, self.eye(), Sort::Lid, true, |look| &look.lid_gbuf);
+        self.draw(pass, None, self.eye(), Sort::Lid, true, |look| {
+            &look.lid_gbuf
+        });
     }
 
+    fn candidates(&self, list: &mut crate::Candidates) {
+        if self.look.is_none() || self.lidded() {
+            return;
+        }
+        for (k, range) in self.eye() {
+            let shape = &self.shapes[*k];
+            if shape.sort != Sort::Solid {
+                continue;
+            }
+            for i in range.clone() {
+                list.push(self.placed[i as usize].ball(shape), 0..shape.count, 0, i);
+            }
+        }
+    }
+    fn selected(&self, pass: &mut RenderPass<'_>, draws: &mut crate::Indirect<'_>, gbuf: bool) {
+        if self.lidded() {
+            if !draws.late {
+                if gbuf {
+                    self.opaque_gbuffer(pass)
+                } else {
+                    self.opaque(pass)
+                }
+            }
+            return;
+        }
+        self.draw(
+            pass,
+            Some(draws),
+            self.eye(),
+            Sort::Solid,
+            gbuf,
+            |l| {
+                if gbuf { &l.opaque_gbuf } else { &l.opaque }
+            },
+        );
+    }
     fn transparent(&self, pass: &mut RenderPass<'_>) {
-        self.draw(pass, self.eye(), Sort::Glass, false, |look| &look.glass);
+        self.draw(pass, None, self.eye(), Sort::Glass, false, |look| {
+            &look.glass
+        });
     }
 }

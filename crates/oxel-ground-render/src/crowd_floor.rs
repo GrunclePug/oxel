@@ -819,7 +819,11 @@ impl Kept {
             ),
             picked: make("Plants in sight", SHOWN * PICKED, storage),
             order: make("Order of plants", SHOWN * 4, storage),
-            counts: make("Counts of plants", COUNTS, storage | to),
+            counts: make(
+                "Counts of plants",
+                COUNTS,
+                storage | to | BufferUsages::COPY_SRC,
+            ),
             draws: make(
                 "Draws of plants",
                 BINS as u64 * DRAW,
@@ -1157,6 +1161,37 @@ impl Actors for Floor {
     }
     fn crowns(&self, pass: &mut RenderPass<'_>, cascade: usize) {
         self.shade(pass, cascade);
+    }
+    fn picked_totals(&self) -> Option<&Buffer> {
+        self.kept
+            .as_ref()
+            .filter(|_| self.shows())
+            .map(|k| &k.counts)
+    }
+    fn candidates(&self, list: &mut crate::Candidates) {
+        if self.shows()
+            && let (Some(kept), Some(shapes)) = (&self.kept, &self.shapes)
+        {
+            list.1 = Some(
+                [
+                    &kept.picked,
+                    &shapes.kinds,
+                    &kept.counts,
+                    &kept.order,
+                    &kept.draws,
+                ]
+                .map(Clone::clone),
+            );
+        }
+    }
+    fn selected(&self, pass: &mut RenderPass<'_>, draws: &mut crate::Indirect<'_>, gbuf: bool) {
+        if draws.late {
+            if gbuf {
+                self.opaque_gbuffer(pass)
+            } else {
+                self.opaque(pass)
+            }
+        }
     }
     fn opaque(&self, pass: &mut RenderPass<'_>) {
         let Some(look) = self.look.as_ref().filter(|_| self.shows()) else {

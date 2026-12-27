@@ -46,6 +46,8 @@ params! {
     pub struct Features {
         /// Leave out solids beyond the camera or a shadow map.
         pub cull_view: bool = true, "view culling";
+        /// Test opaque geometry against depth, rechecking it when the view changes.
+        pub occlusion: bool = false, "occlusion culling";
         /// Simulate and draw clouds and their shadows. Rain and daylight keep going.
         pub clouds: bool = true, "clouds";
         /// Grass, ferns and other small plants on the forest floor.
