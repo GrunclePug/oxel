@@ -1,6 +1,6 @@
 //! A complete tick enters the same background writer as the ground. Keep
 //! each actor at a stable address even when it crosses a tile boundary.
-use crate::save::Saves;
+use crate::{rollback::road::SOIL_VERSION, save::Saves};
 use anyhow::{Result, ensure};
 use miniz_oxide::{deflate::compress_to_vec_zlib, inflate::decompress_to_vec_zlib_with_limit};
 use oxel_chunks::{Address, Band, Commit, Digest, Merge, Quantity, WorldStore, digest};
@@ -68,7 +68,15 @@ pub fn open(path: &Path) -> Result<WorldStore> {
         id,
         merge: Merge::Replace,
     });
-    Ok(WorldStore::open(path, 2, 71, 1, &schema)?)
+    // Domain checkpoints and road sheets both embed Inventory. Check its
+    // revision in the generated root before reading either kind of row.
+    Ok(WorldStore::open(
+        path,
+        2,
+        71,
+        u32::from(SOIL_VERSION),
+        &schema,
+    )?)
 }
 
 fn address(kind: u16, slot: usize, page: usize) -> Address {
@@ -196,5 +204,42 @@ fn changing_one_byte_rewrites_one_page_even_when_its_length_changes() -> Result<
     assert!(written.payload < PAGE);
     assert_eq!(read(&db, first, RIG, 5)?, old.0[&(RIG, 5)]);
     assert_eq!(read(&db, second, RIG, 5)?, next.0[&(RIG, 5)]);
+    Ok(())
+}
+
+#[test]
+fn reject_the_old_inventory_before_reading_any_pages() -> Result<()> {
+    // The same generator covered both sizes of Inventory. Reproduce the
+    // original identity, including the old quantity numbers.
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("old");
+    let old = || {
+        WorldStore::open(
+            &path,
+            2,
+            71,
+            1,
+            &[2, 3, 4, 5, 6, 7, 8].map(|id| Quantity {
+                id,
+                merge: Merge::Replace,
+            }),
+        )
+    };
+    let db = old()?;
+    let cut = db.commit(
+        db.head()?,
+        &[oxel_chunks::Edit {
+            address: address(SOIL, 0, 0),
+            band: band(SOIL),
+            values: Some(b"unreadable ground page"),
+        }],
+        &[],
+    )?;
+    drop(db);
+    assert!(
+        open(&path).is_err(),
+        "opened a world with unversioned inventory"
+    );
+    assert_eq!(old()?.head()?, cut);
     Ok(())
 }

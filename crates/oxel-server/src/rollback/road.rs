@@ -10,6 +10,10 @@ use oxel_ground::{
 use oxel_soil::Load;
 use std::{cell::Cell, sync::Arc};
 
+// Revision 2 covered two incompatible Inventory layouts. The current one
+// omits the five amounts formerly held on tyres.
+pub(crate) const SOIL_VERSION: u16 = 3;
+
 // A leaf is half the width of a regular tile on the open mud bed.
 const BLOCK: f64 = CELL * 8.;
 type Key = [i32; 2];
@@ -143,7 +147,7 @@ impl Track {
         }
         Ok(oxel_ground::systems::state::encode(
             *b"SOIL",
-            2,
+            SOIL_VERSION,
             &(self.displaced, changed),
         )?)
     }
@@ -151,7 +155,7 @@ impl Track {
     pub fn decode(bytes: &[u8], generated: &Self) -> Result<Self> {
         type Sheets = Vec<(usize, SheetBands)>;
         let (displaced, changed): ([f64; 4], Sheets) =
-            oxel_ground::systems::state::decode(*b"SOIL", 2, bytes)?;
+            oxel_ground::systems::state::decode(*b"SOIL", SOIL_VERSION, bytes)?;
         let mut track = generated.clone();
         track.displaced = displaced;
         let mut last = None;
@@ -366,5 +370,18 @@ fn the_last_cell_below_zero_belongs_to_the_previous_sheet() -> Result<()> {
     assert_ne!(east, id);
     let n = track.sheets[east].n;
     assert_eq!(k, (n - 1) * n);
+    Ok(())
+}
+
+#[test]
+fn reject_the_old_inventory_even_on_an_unchanged_road() -> Result<()> {
+    let world = Domain::new_empty(crate::strip::bed());
+    let track = Track::capture(&world, &[Car::new(0, 0., 0.)])?;
+    // Without changed sheets, the old and new payloads are identical.
+    let empty = Vec::<(usize, SheetBands)>::new();
+    let old = oxel_ground::systems::state::encode(*b"SOIL", 2, &(track.displaced, empty))?;
+    assert!(Track::decode(&old, &track).is_err());
+    let current = track.encode(&track)?;
+    assert!(Track::decode(&current, &track)? == track);
     Ok(())
 }

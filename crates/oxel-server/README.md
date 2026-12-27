@@ -552,6 +552,13 @@ world root. An unchanged save leaves the head alone. Load every row through
 the same pinned root. A power cut can lose the latest unsaved seconds of
 both truck and ruts together.
 
+The host uses the SOIL row revision (3) as the generator number in the
+world root. Both the full ground checkpoint and the road sheets store
+`Inventory`. Generator 1 covered saves from before and after the removal
+of five tyre amounts. The host refuses all of those saves at open and
+leaves them in place. Use a new path for a new world. There is no
+automatic migration.
+
 This is a fixed roster with private tracks, a flat lake and a separate floor
 for loose objects. The loopback drive still shares sampled heights. Running
 a general lab world still needs these parts of the same cut.
@@ -716,10 +723,11 @@ RAYON_NUM_THREADS=6 cargo run --locked --profile play -p oxel-server -- --bumps
 The [host](src/restart/world/guests.rs) registers the vehicle solids in
 stable guest order before each step. The ground calls the contact collector
 before the wheels. A hit wakes a parked chassis. Registering the collector
-before restoring the clock also keeps a saved system list in order. Older
-MAPS 4 worlds acquire the collector after loading. SEAT 4 carries the
-remainder of a blow about the saved centre of mass. SEAT 3 had no such
-blows. Boards keep their own solver groups. A copied group drops registered
+before restoring the clock also keeps a saved system list in order. Within
+a compatible store, MAPS 4 worlds acquire the collector after loading.
+SEAT 4 carries the remainder of a blow about the saved centre of mass.
+SEAT 3 had no such blows. Boards keep their own solver groups.
+A copied group drops registered
 vehicle stand-ins so that restarting cannot add a second truck. The solver
 rebuilds contacts with those stand-ins on the next step.
 
