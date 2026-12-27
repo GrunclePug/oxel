@@ -151,6 +151,7 @@ struct PrevCamera {
     view: u8,
     planet: glam::Vec4,
     has_globe: bool,
+    above: bool,
 }
 
 #[derive(Clone)]
@@ -718,7 +719,7 @@ pub struct Renderer {
     debug: RenderPipeline,
     screen: Screen,
     prev_camera: Option<PrevCamera>,
-    temporal: Option<(bool, oxel_upscale::Temporal)>,
+    temporal: Option<oxel_upscale::Temporal>,
     phase: u32,
     targets_ready: bool,
     track_view: TextureView,
@@ -1067,6 +1068,9 @@ impl Renderer {
     /// Move the sun. Takes tens of milliseconds, so not every frame.
     pub fn set_sun(&mut self, gpu: &Gpu, sun: Sun) {
         self.temporal = None;
+        if let Some(bounce) = &mut self.bounce {
+            bounce.forget();
+        }
         self.phase = 0;
         self.survey = Survey::new(sun);
         if self.moving.is_none() {
@@ -1201,6 +1205,8 @@ impl Renderer {
     /// when `Settings::targets` or a geometry debug view was active.
     /// Motion and depth follow the nearest dominant surface, including reflective glass.
     /// Normal and base colour describe the opaque surface behind it.
+    /// Normal.w holds previous reverse depth (zero when unknown) for
+    /// raster and filtered draws. Raw bounce draws reserve it for weight.
     pub fn targets(&self) -> Option<Snapshot<'_>> {
         if !self.targets_ready {
             return None;
@@ -1304,7 +1310,17 @@ impl Renderer {
             ..Default::default()
         };
         let wants_targets = s.settings.wants_targets();
-        if path.samples == 0 {
+        let reuse = path.samples == 1 && s.settings.picture.reuse;
+        if reuse && s.settings.picture.filter && !oxel_path::Filter::fits(&gpu.device, lens.size) {
+            s.settings.picture.filter = false;
+        }
+        let filter = reuse && s.settings.picture.filter;
+        if path.samples == 0
+            || self
+                .bounce
+                .as_ref()
+                .is_some_and(|b| b.reuses() != reuse || b.filter().is_some() != filter)
+        {
             self.bounce = None;
         }
         if !wants_targets {
@@ -1532,6 +1548,7 @@ impl Renderer {
             view: s.settings.view,
             planet: frame.planet,
             has_globe: s.globe.is_some(),
+            above: dip.above,
         };
         self.meter.lap("planet");
         let air = self.air(gpu);
@@ -1565,6 +1582,7 @@ impl Renderer {
                 road,
                 bounce: _,
                 reuse: _,
+                filter: _,
             } = s.settings.picture;
             let layer = rays::Layer {
                 pipeline,
@@ -1963,11 +1981,51 @@ impl Renderer {
                     pyramid.finish(draws);
                 }
             };
+        let reset_history = !prev_camera_valid
+            || self
+                .prev_camera
+                .as_ref()
+                .is_some_and(|c| c.above != dip.above);
         if let Some(gbuf) = screen.gbuffer.as_ref().filter(|_| wants_targets) {
+            let mut normal = &gbuf.normal_view;
+            if path.samples != 0
+                && let Some(rays) = self.rays.as_ref().filter(|r| r.complete)
+            {
+                let bounce = self.bounce.get_or_insert_with(|| {
+                    let scene = oxel_path::Scene {
+                        instances: rays.tlas(),
+                        materials: rays.laid(),
+                        depth: &screen.opaque.z,
+                        normals: &gbuf.normal_view,
+                        albedo: &gbuf.albedo_view,
+                    };
+                    let guides = oxel_path::Guides {
+                        motion: reuse.then_some((&gbuf.motion_view, lens.size)),
+                        paint: rays.paint(),
+                        colour: &screen.covered.color,
+                        depth: &screen.covered.depth,
+                    };
+                    let shader = include_str!("../shaders/bounce.wgsl");
+                    if filter {
+                        oxel_path::Bounce::filtered(
+                            &gpu.device,
+                            scene,
+                            shader,
+                            guides,
+                            &screen.resolved.view,
+                        )
+                    } else {
+                        oxel_path::Bounce::guided(&gpu.device, scene, shader, guides)
+                    }
+                });
+                if let Some(filter) = bounce.filter() {
+                    normal = filter.geometry();
+                }
+            }
             let gbuf_views = [
                 &screen.opaque.view,
                 &gbuf.motion_view,
-                &gbuf.normal_view,
+                normal,
                 &gbuf.albedo_view,
             ];
             {
@@ -2126,8 +2184,8 @@ impl Renderer {
             }
         }
         if path.samples != 0
-            && let Some(rays) = self.rays.as_ref().filter(|r| r.complete)
-            && let Some(gbuf) = &screen.gbuffer
+            && self.rays.as_ref().is_some_and(|r| r.complete)
+            && screen.gbuffer.is_some()
         {
             {
                 // The single centre sample can fall in a millimetre-wide gap.
@@ -2143,44 +2201,26 @@ impl Renderer {
                 p.set_bind_group(0, lit, &[]);
                 actors.opaque(&mut p);
             }
-            let reuse = path.samples == 1 && s.settings.picture.reuse;
-            if self.bounce.as_ref().is_some_and(|b| b.reuses() != reuse) {
-                self.bounce = None;
-            }
-            let bounce = self.bounce.get_or_insert_with(|| {
-                oxel_path::Bounce::guided(
-                    &gpu.device,
-                    oxel_path::Scene {
-                        instances: rays.tlas(),
-                        materials: rays.laid(),
-                        depth: &screen.opaque.z,
-                        normals: &gbuf.normal_view,
-                        albedo: &gbuf.albedo_view,
-                    },
-                    include_str!("../shaders/bounce.wgsl"),
-                    oxel_path::Guides {
-                        motion: reuse.then_some((&gbuf.motion_view, lens.size)),
-                        paint: rays.paint(),
-                        colour: &screen.covered.color,
-                        depth: &screen.covered.depth,
-                    },
+            let bounce = self.bounce.as_mut().expect("prepared with geometry");
+            let mut p = if let Some(filter) = bounce.filter() {
+                filter.begin(cmd, self.meter.pass("Diffuse bounce"))
+            } else {
+                pass(
+                    cmd,
+                    &mut self.meter,
+                    "Diffuse bounce",
+                    Some(&screen.opaque.view),
+                    None,
+                    false,
                 )
-            });
-            let mut p = pass(
-                cmd,
-                &mut self.meter,
-                "Diffuse bounce",
-                Some(&screen.opaque.view),
-                None,
-                false,
-            );
+            };
             let [w, h] = s.settings.output_size.unwrap_or(lens.size);
             bounce.frame(
                 &gpu.queue,
                 &mut p,
                 frame.bounce(path.samples),
                 oxel_path::Motion {
-                    previous: prev_camera_valid.then(|| frame.prev_view_proj.to_cols_array_2d()),
+                    previous: (!reset_history).then(|| frame.prev_view_proj.to_cols_array_2d()),
                     jitter: s.settings.jitter,
                     render_per_output: [
                         lens.size[0] as f32 / w as f32,
@@ -2188,6 +2228,20 @@ impl Renderer {
                     ],
                 },
             );
+            drop(p);
+            if let Some(filter) = bounce.filter() {
+                for stage in filter.stages(&screen.opaque.view) {
+                    let mut p = pass(
+                        cmd,
+                        &mut self.meter,
+                        stage.label,
+                        Some(stage.target),
+                        None,
+                        false,
+                    );
+                    stage.draw(&mut p);
+                }
+            }
         } else if let Some(bounce) = &mut self.bounce {
             bounce.forget();
         }
@@ -2462,11 +2516,9 @@ impl Renderer {
         let whole = if reconstruct {
             use oxel_upscale::{Guides, Input, Mask, Resolve, Temporal};
             let gbuf = screen.gbuffer.as_ref().expect("temporal motion targets");
-            let (above, temporal) = self
+            let temporal = self
                 .temporal
-                .get_or_insert_with(|| (dip.above, Temporal::new(&gpu.device)));
-            let changed_side = *above != dip.above;
-            *above = dip.above;
+                .get_or_insert_with(|| Temporal::new(&gpu.device));
             let colour = temporal.resolve(
                 &gpu.device,
                 &gpu.queue,
@@ -2484,7 +2536,7 @@ impl Renderer {
                     render_size: lens.size,
                     output_size: print_size,
                     exposure: light.gained,
-                    reset: changed_side || !prev_camera_valid,
+                    reset: reset_history,
                     timestamps: self.meter.compute("Reconstruct HDR"),
                 },
             );
@@ -2629,7 +2681,7 @@ mod switches {
             assert!(renderer.moving.as_ref().unwrap().light.is_some());
             let mut cmd = gpu.device.create_command_encoder(&Default::default());
             let lens = camera::Orbit::default().lens(mesh.anchor, size, 0.);
-            let scene = Scene {
+            let scene = || Scene {
                 mesh,
                 particles: &[],
                 imprints: None,
@@ -2653,7 +2705,7 @@ mod switches {
                 &gpu,
                 &mut cmd,
                 &target.create_view(&Default::default()),
-                scene,
+                scene(),
                 &mut Plants(enabled),
             );
             gpu.queue.submit([cmd.finish()]);
@@ -2680,10 +2732,58 @@ mod switches {
                 assert_eq!(ran("Clouds"), enabled);
                 assert_eq!(ran("Cloud depth (MSAA)"), enabled && !path);
                 assert_eq!(ran("Diffuse bounce"), path);
+                assert_eq!(ran("Diffuse finish"), path && samples == 1);
                 assert_eq!(ran("Actor coverage"), path);
                 assert_eq!(ran("Clouds reproject"), reuse);
                 assert_eq!(ran("Ground for rays"), rays && !mesh.pieces.is_empty());
                 assert_eq!(ran("Pressing plants"), enabled);
+            }
+            if path {
+                // Toggle on the same view and TLAS. The active shader and
+                // normal layout must change together on this very draw.
+                for (samples, reuse, filter, upscale, view) in [
+                    (1, true, false, Upscale::Off, 0),
+                    (1, false, true, Upscale::Off, 0),
+                    (2, true, true, Upscale::Off, 0),
+                    (1, true, true, Upscale::Calm, 0),
+                    (1, true, true, Upscale::Off, 3),
+                ] {
+                    let mut next = scene();
+                    next.settings.picture = Picture {
+                        bounce: samples,
+                        reuse,
+                        filter,
+                        upscale,
+                        ..Default::default()
+                    };
+                    next.settings.view = view;
+                    let mut cmd = gpu.device.create_command_encoder(&Default::default());
+                    renderer.draw(
+                        &gpu,
+                        &mut cmd,
+                        &target.create_view(&Default::default()),
+                        next,
+                        &mut Plants(true),
+                    );
+                    gpu.queue.submit([cmd.finish()]);
+                    gpu.wait().unwrap();
+                    let filtered = view == 0 && samples == 1 && reuse && filter;
+                    assert_eq!(renderer.bounce.is_some(), view == 0);
+                    assert_eq!(
+                        renderer
+                            .bounce
+                            .as_ref()
+                            .and_then(oxel_path::Bounce::filter)
+                            .is_some(),
+                        filtered
+                    );
+                    if timed {
+                        let times = renderer.meter.read(&gpu).unwrap();
+                        let ran = |pass| times.iter().any(|&(label, _)| label == pass);
+                        assert_eq!(ran("Diffuse finish"), filtered);
+                        assert_eq!(ran("Reconstruct HDR"), upscale != Upscale::Off);
+                    }
+                }
             }
         }
     }

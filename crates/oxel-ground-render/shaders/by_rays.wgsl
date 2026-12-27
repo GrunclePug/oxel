@@ -140,3 +140,21 @@ fn solid_share(alpha: f32) -> vec2f {
     }
     return vec2f(1., alpha - 1.);
 }
+
+// Negative tags reserve the four-sample coverage resolve for opaque actors.
+fn surface_guide(m:Material,n:vec3f,z:f32,share:f32)->vec4f {
+    if frame.lens.w>=0. {return vec4f(n,z);}
+    let plain = m.kind==SURFACE_PLAIN;
+    if frame.picture.bounce_samples==1u &&
+        frame.picture.reuse_bounce!=0u && frame.picture.filter_bounce!=0u {
+        // Temporary layout for oxel_path. The bounce expands the octahedral
+        // normal back to XYZ and passes previous Z on to reconstruction.
+        let v = n / max(dot(abs(n),vec3f(1.)),1e-6);
+        let sign_xy = select(vec2f(-1.),vec2f(1.),v.xy>=vec2f(0.));
+        let oct = select(v.xy,(1.-abs(v.yx))*sign_xy,v.z<0.);
+        let owner = select(10u+m.kind,1u+min(m.owner,9u),plain);
+        let tag = f32(owner)+0.5*saturate(share);
+        return vec4f(oct,z,select(tag,-tag,plain));
+    }
+    return vec4f(n,select(share,-1.-share,plain));
+}

@@ -62,6 +62,8 @@ params! {
         pub bounce: u32 = 0, "bounce samples" [0.0..=256.];
         /// Use matching samples from the previous draw with one ray per pixel.
         pub reuse: bool = true, "reuse bounce";
+        /// Filter the incident light before applying the surface colour.
+        pub filter: bool = true, "filter bounce";
     }
 }
 params! {

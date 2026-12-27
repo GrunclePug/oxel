@@ -150,12 +150,16 @@ struct GbufferOut {
 }
 
 /// Screen motion in pixels per frame (`current_px - prev_px`), or `MOTION_UNKNOWN`.
-fn motion_px(clip_xy: vec2f, prev_p: vec3f, known: bool) -> vec2f {
-    if !known || frame.prev_info.x < 0.5 { return vec2f(MOTION_UNKNOWN); }
+fn vertex_motion(clip_xy: vec2f, prev_p: vec3f, known: bool) -> vec3f {
+    let unknown=vec3f(MOTION_UNKNOWN,MOTION_UNKNOWN,0.);
+    if !known || frame.prev_info.x < 0.5 { return unknown; }
     let prev_clip = frame.prev_view_proj * vec4f(prev_p, 1.);
-    if prev_clip.w <= 1e-5 { return vec2f(MOTION_UNKNOWN); }
+    if prev_clip.w <= 1e-5 { return unknown; }
     let prev_px = (prev_clip.xy / prev_clip.w * vec2f(0.5, -0.5) + 0.5) * frame.viewport.xy;
-    return (clip_xy - frame.sampling.xy - prev_px) * frame.sampling.zw;
+    return vec3f((clip_xy - frame.sampling.xy - prev_px) * frame.sampling.zw,prev_clip.z/prev_clip.w);
+}
+fn motion_px(clip_xy: vec2f, prev_p: vec3f, known: bool) -> vec2f {
+    return vertex_motion(clip_xy,prev_p,known).xy;
 }
 
 /// Screen motion of a sky direction at infinity, or `MOTION_UNKNOWN`.
@@ -186,9 +190,8 @@ fn gbuffer_out(m: Material, p: vec3f, prev_p: vec3f, clip_xy: vec2f, known: bool
         // No second screen-space occlusion. Keep the brush above one.
         if share > 0. && alpha == 1. { coverage = 1. - fraction; }
     }
-    // Negative values tag solid actors for sample coverage resolution.
-    if frame.lens.w < 0. && m.kind == SURFACE_PLAIN { share = -1. - share; }
     let colour = vec4f(light, coverage);
-    let motion = motion_px(clip_xy, prev_p, known);
-    return GbufferOut(colour, motion, vec4f(resolved.n, share), vec4f(resolved.albedo, resolved.roughness));
+    let motion = vertex_motion(clip_xy,prev_p,known);
+    let guide = surface_guide(m,resolved.n,motion.z,share);
+    return GbufferOut(colour, motion.xy, guide, vec4f(resolved.albedo, resolved.roughness));
 }
