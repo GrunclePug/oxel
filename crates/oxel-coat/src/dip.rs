@@ -9,7 +9,7 @@ use oxel_systems::math::{Vec3, add, cross, dot, norm, rotate, scale, sub};
 
 /// A thing turns by no more than this between two looks, so that no part of it gets
 /// through the ground unseen, rad.
-const ARC: f64 = 0.25;
+const ARC: f64 = 0.5;
 /// Looks in one step at most.
 const LOOKS: f64 = 10.;
 /// What rests looks this often, s.
@@ -32,7 +32,7 @@ const SOAKS: f32 = 0.5;
 /// Side of the squares in which a thing first looks for the ground below, m, and how many of
 /// them lie along its longest side at most.
 const SQUARE: f64 = 0.5;
-const SQUARES: u8 = 16;
+const SQUARES: u8 = 10;
 
 /// Where a place is: how far the surface of the ground with its snow, and that of the
 /// water, lie above it, m. In the air both are below zero.
@@ -48,6 +48,10 @@ pub struct Under {
 pub trait Bed {
     /// Nothing where nobody knows the ground.
     fn under(&self, at: Vec3) -> Option<Under>;
+    /// Same as [`Self::under`], plus whether the surface holds neither loose soil, snow nor water.
+    fn bare_under(&self, at: Vec3) -> Option<(Under, bool)> {
+        self.under(at).map(|u| (u, false))
+    }
     /// What lies on a m² there down to so many m below the surface, and its warmth in °C.
     /// Thinner than asked for where something firm lies under it.
     fn top(&self, at: Vec3, deep: f32) -> (Stock, f32);
@@ -82,6 +86,7 @@ pub(crate) struct Dip {
 /// soaks and wears off.
 pub fn dip(coat: &mut Coat, motion: &Motion, bed: &mut impl Bed, dt: f64) -> Dipped {
     let mut books = Dipped::default();
+    coat.clear_dip_stats();
     let surface = coat.surface().clone();
     if dt <= 0. {
         return books;
@@ -120,33 +125,52 @@ pub fn dip(coat: &mut Coat, motion: &Motion, bed: &mut impl Bed, dt: f64) -> Dip
                 (levels[k] == was_under[k])
                     || (levels[k] - was_under[k]).abs() < 0.25 * surface.pitch
             });
-            let washes = coat
-                .dips
-                .iter()
-                .enumerate()
-                .any(|(p, d)| d.water != 0 && coat.has_washable(p));
+            let washes = coat.any_water
+                && coat
+                    .dips
+                    .iter()
+                    .enumerate()
+                    .any(|(p, d)| d.water != 0 && coat.has_washable(p));
             if same && !washes {
                 return books;
             }
         }
     }
-    coat.dips.resize(surface.tiles(), Dip::default());
     let mut floor = std::mem::take(&mut coat.floor);
+    let end = later(motion, dt);
+    let lowest = floor.look_swept(&surface, motion, &end, bed);
+    let clear = lowest - f64::from(BITES[0]) > floor.max_ceiling;
+    if (clear || (floor.all_bare && coat.is_empty())) && !coat.any_ground && !coat.any_water {
+        let levels = bed.under(end.at).map_or([f64::NEG_INFINITY; 2], |u| {
+            [end.at[1] + u.ground, end.at[1] + u.water]
+        });
+        coat.dipped_at = Some((end.at, end.turn, levels));
+        coat.dipped_drift = 0.;
+        coat.dipped_age = 0.;
+        coat.floor = floor;
+        return books;
+    }
+    coat.dips.resize(surface.tiles(), Dip::default());
     let mut dipped = std::mem::take(&mut coat.dipped);
     dipped.resize(surface.groups.len(), false);
     let looks = (norm(motion.spin) * dt / ARC).ceil().clamp(1., LOOKS);
     let span = dt / looks;
+    let mut touched = 0usize;
+    let mut state_cache: Option<(Stock, f32, oxel_matter::coating::State)> = None;
     for look in 0..looks as usize {
         let now = later(motion, span * (look as f64 + 0.5));
+        let rot = basis(now.turn);
         let mut hand = Hand {
             tick: coat.count(),
             coat: &mut *coat,
             surface: &surface,
             motion: now,
+            rot,
             span,
             books: &mut books,
+            touched: &mut touched,
+            state_cache: &mut state_cache,
         };
-        floor.look(&surface, &now, bed);
         for (group, dips) in surface.groups.iter().zip(&mut dipped) {
             let (middle, reach) = group.ball;
             if !*dips && !floor.near(hand.place(middle), f64::from(reach)) {
@@ -158,14 +182,26 @@ pub fn dip(coat: &mut Coat, motion: &Motion, bed: &mut impl Bed, dt: f64) -> Dip
             }
         }
     }
-    let end = later(motion, dt);
     let levels = bed.under(end.at).map_or([f64::NEG_INFINITY; 2], |u| {
         [end.at[1] + u.ground, end.at[1] + u.water]
     });
+    let (mut any_ground, mut any_water) = (false, false);
+    for (group, &dips) in surface.groups.iter().zip(&dipped) {
+        if !dips {
+            continue;
+        }
+        for &place in &surface.order[group.tiles.clone()] {
+            let d = coat.dips[place as usize];
+            any_ground |= d.ground != 0;
+            any_water |= d.water != 0;
+        }
+    }
     coat.dipped_at = Some((end.at, end.turn, levels));
     coat.dipped_drift = 0.;
     coat.dipped_age = 0.;
-    coat.any_ground = coat.dips.iter().any(|d| d.ground != 0);
+    coat.any_ground = any_ground;
+    coat.any_water = any_water;
+    coat.add_dipped_texels(touched);
     (coat.floor, coat.dipped) = (floor, dipped);
     books
 }
@@ -178,44 +214,106 @@ pub(crate) struct Floor {
     side: f64,
     count: [usize; 2],
     tops: Vec<f64>,
+    ceilings: Vec<f64>,
+    max_ceiling: f64,
+    all_bare: bool,
 }
 impl Floor {
-    fn look(&mut self, surface: &Surface, motion: &Motion, bed: &impl Bed) {
+    /// Sample ground and water ceilings once over the full swept footprint of the step.
+    /// Returns the lowest world Y reached by the object's bounding box during the step.
+    fn look_swept(
+        &mut self,
+        surface: &Surface,
+        start: &Motion,
+        end: &Motion,
+        bed: &impl Bed,
+    ) -> f64 {
         let half: Vec3 = std::array::from_fn(|k| 0.5 * f64::from(surface.high[k] - surface.low[k]));
-        let middle: Vec3 =
+        let center: Vec3 =
             std::array::from_fn(|k| 0.5 * f64::from(surface.high[k] + surface.low[k]));
-        let middle = add(motion.at, rotate(motion.turn, middle));
-        // The box around the box as it stands now.
-        let mut wide = [0.; 3];
-        for k in 0..3 {
-            let mut side = [0.; 3];
-            side[k] = half[k];
-            let side = rotate(motion.turn, side);
-            wide = std::array::from_fn(|n| wide[n] + side[n].abs());
+        let mut lo = [f64::INFINITY; 2];
+        let mut hi = [f64::NEG_INFINITY; 2];
+        let mut mid_y = 0.;
+        let mut lowest = f64::INFINITY;
+        for m in [start, end] {
+            let middle = add(m.at, rotate(m.turn, center));
+            mid_y += 0.5 * middle[1];
+            let mut wide = [0.; 3];
+            for k in 0..3 {
+                let mut side = [0.; 3];
+                side[k] = half[k];
+                let side = rotate(m.turn, side);
+                wide = std::array::from_fn(|n| wide[n] + side[n].abs());
+            }
+            lowest = lowest.min(middle[1] - wide[1]);
+            for (n, k) in [(0, 0), (1, 2)] {
+                lo[n] = lo[n].min(middle[k] - wide[k]);
+                hi[n] = hi[n].max(middle[k] + wide[k]);
+            }
         }
-        self.side = SQUARE.max(2. * wide[0].max(wide[2]) / f64::from(SQUARES));
-        self.low = [0, 2].map(|k| middle[k] - wide[k]);
-        self.count = [0, 2].map(|k| (2. * wide[k] / self.side) as usize + 1);
+        let span = (hi[0] - lo[0]).max(hi[1] - lo[1]);
+        self.side = SQUARE.max(span / f64::from(SQUARES));
+        self.low = lo;
+        self.count = [0, 1].map(|n| ((hi[n] - lo[n]) / self.side) as usize + 1);
         self.tops.clear();
+        let mut all_bare = true;
         for z in 0..self.count[1] {
             for x in 0..self.count[0] {
                 let [x, z] =
                     [(x, 0), (z, 1)].map(|(n, k)| self.low[k] + (n as f64 + 0.5) * self.side);
-                let under = bed.under([x, middle[1], z]);
-                let top = under.map_or(f64::NEG_INFINITY, |u| u.ground.max(u.water));
-                self.tops.push(middle[1] + top);
+                let under = bed.bare_under([x, mid_y, z]);
+                let (top, bare) = under.map_or((f64::NEG_INFINITY, true), |(u, bare)| {
+                    (u.ground.max(u.water), bare && u.water.is_infinite())
+                });
+                all_bare &= bare;
+                self.tops.push(mid_y + top);
             }
         }
+        self.all_bare = all_bare;
+        // Local ceiling over each 3x3 cell neighborhood plus sub-cell bump allowance.
+        let [nx, nz] = self.count;
+        self.ceilings.clear();
+        self.ceilings.reserve(self.tops.len());
+        let bump = 0.5 * f64::from(BITES[0]);
+        let mut max_ceiling = f64::NEG_INFINITY;
+        for z in 0..nz {
+            for x in 0..nx {
+                let mut max_top = f64::NEG_INFINITY;
+                for dz in -1isize..=1 {
+                    let zz = (z as isize + dz).clamp(0, nz as isize - 1) as usize;
+                    for dx in -1isize..=1 {
+                        let xx = (x as isize + dx).clamp(0, nx as isize - 1) as usize;
+                        let v = self.tops[zz * nx + xx];
+                        if v.is_finite() {
+                            max_top = max_top.max(v);
+                        }
+                    }
+                }
+                let c = max_top + bump;
+                max_ceiling = max_ceiling.max(c);
+                self.ceilings.push(c);
+            }
+        }
+        self.max_ceiling = max_ceiling;
+        lowest
     }
-    /// Whether what lies within `reach` of a place may be in the ground or the water, if no
-    /// slope is steeper than 45 degrees.
+    /// Whether a sphere at `at` with radius `reach` may reach the ground or water.
+    #[inline]
     fn near(&self, at: Vec3, reach: f64) -> bool {
         let [x, z] = [(0, 0), (2, 1)].map(|(k, n)| {
             (((at[k] - self.low[n]) / self.side).max(0.) as usize).min(self.count[n] - 1)
         });
-        let top = self.tops[z * self.count[0] + x];
-        at[1] - 2. * reach < top + std::f64::consts::FRAC_1_SQRT_2 * self.side
+        let ceiling = self.ceilings[z * self.count[0] + x];
+        at[1] - reach - f64::from(BITES[0]) < ceiling
     }
+}
+
+/// Rotation matrix rows for fast point and normal transforms during a sub-look.
+fn basis(turn: [f64; 4]) -> [Vec3; 3] {
+    let x = rotate(turn, [1., 0., 0.]);
+    let y = rotate(turn, [0., 1., 0.]);
+    let z = rotate(turn, [0., 0., 1.]);
+    [[x[0], y[0], z[0]], [x[1], y[1], z[1]], [x[2], y[2], z[2]]]
 }
 
 /// One look of one thing.
@@ -224,39 +322,73 @@ struct Hand<'a> {
     coat: &'a mut Coat,
     surface: &'a Surface,
     motion: Motion,
+    rot: [Vec3; 3],
     span: f64,
     books: &'a mut Dipped,
+    touched: &'a mut usize,
+    state_cache: &'a mut Option<(Stock, f32, oxel_matter::coating::State)>,
 }
 impl Hand<'_> {
+    #[inline]
     fn place(&self, at: [f32; 3]) -> Vec3 {
-        let arm = rotate(self.motion.turn, at.map(f64::from));
-        add(self.motion.at, arm)
+        let p = at.map(f64::from);
+        [
+            self.motion.at[0] + dot(self.rot[0], p),
+            self.motion.at[1] + dot(self.rot[1], p),
+            self.motion.at[2] + dot(self.rot[2], p),
+        ]
+    }
+    #[inline]
+    fn up_component(&self, v: [f32; 3]) -> f64 {
+        dot(self.rot[1], v.map(f64::from))
     }
     /// Returns whether any of it is in the ground or in water.
     fn tile(&mut self, place: usize, floor: &Floor, bed: &mut impl Bed) -> bool {
         let (middle, reach) = self.surface.balls[place];
         let was = self.coat.dips[place];
         let middle = self.place(middle);
+        let mut tile_under: Option<(Vec3, Under)> = None;
         if (was.ground | was.water) == 0 {
+            let reach = f64::from(reach);
+            if !floor.near(middle, reach) {
+                return false;
+            }
             // What lies flat reaches down less far than what stands. The ground may slope by
             // 45 degrees, and what sticks to the thing gets there first.
             let front = &self.surface.fronts[place];
-            let faces = rotate(self.motion.turn, front.out.map(f64::from))[1];
+            let faces = self.up_component(front.out);
             let stands = (1. - faces * faces).max(0.).sqrt() + f64::from(front.spread);
-            let reach = f64::from(reach);
             let deep = reach * (1. + stands.min(1.)) + f64::from(BITES[0]);
-            let near = |u: Under| u.ground.max(u.water) > -deep;
-            if !floor.near(middle, 0.5 * deep) || !bed.under(middle).is_some_and(near) {
+            let Some(u) = bed.under(middle) else {
+                return false;
+            };
+            if u.ground.max(u.water) <= -deep {
                 return false;
             }
+            tile_under = Some((middle, u));
         }
         let first = place * TEXELS;
         let mut new = Dip {
             deep: was.deep,
             ..Dip::default()
         };
+        const Q_MASKS: [u64; 4] = [
+            0x0000_0000_0F0F_0F0F,
+            0x0000_0000_F0F0_F0F0,
+            0x0F0F_0F0F_0000_0000,
+            0xF0F0_F0F0_0000_0000,
+        ];
         for quarter in 0..4 {
-            self.quarter(first, quarter, was, &mut new, bed);
+            let (q_mid, q_reach) = self.surface.quarter_balls[place * 4 + quarter];
+            if q_reach < 0. {
+                continue;
+            }
+            if ((was.ground | was.water) & Q_MASKS[quarter]) == 0
+                && !floor.near(self.place(q_mid), f64::from(q_reach))
+            {
+                continue;
+            }
+            self.quarter(first, quarter, was, &mut new, &mut tile_under, bed);
         }
         if new.ground == 0 {
             new.deep = 0.;
@@ -268,7 +400,15 @@ impl Hand<'_> {
         new.ground | new.water != 0
     }
     /// Four by four texels, which ask the ground together.
-    fn quarter(&mut self, first: usize, n: usize, was: Dip, new: &mut Dip, bed: &mut impl Bed) {
+    fn quarter(
+        &mut self,
+        first: usize,
+        n: usize,
+        was: Dip,
+        new: &mut Dip,
+        tile_under: &mut Option<(Vec3, Under)>,
+        bed: &mut impl Bed,
+    ) {
         let texels: [usize; 16] =
             std::array::from_fn(|k| n / 2 * 32 + n % 2 * 4 + k / 4 * 8 + k % 4);
         let there = |i: &&usize| self.surface.spots[first + **i].area > 0.;
@@ -276,24 +416,43 @@ impl Hand<'_> {
             return;
         };
         let start = self.surface.spots[first + start].at;
-        let middle = self.place(start);
-        let Some(under) = bed.under(middle) else {
-            return;
+        let q_middle = self.place(start);
+        let far_d = 10. * self.surface.pitch;
+        let far2 = far_d * far_d;
+        let share_d = 2. * self.surface.pitch;
+        let share2 = share_d * share_d;
+        let (middle, under) = if let Some((tm, tu)) = *tile_under {
+            let d = sub(q_middle, tm);
+            if dot(d, d) <= share2 {
+                (tm, tu)
+            } else {
+                let Some(u) = bed.under(q_middle) else {
+                    return;
+                };
+                (q_middle, u)
+            }
+        } else {
+            let Some(u) = bed.under(q_middle) else {
+                return;
+            };
+            *tile_under = Some((q_middle, u));
+            (q_middle, u)
         };
         let (mut parts, mut comes_out) = (0u64, 0u64);
         for i in texels.iter().filter(there) {
+            *self.touched += 1;
             let spot = first + i;
             let here = self.surface.spots[spot];
             let at = self.place(here.at);
             // Parts of the surface that lie far apart may share a tile.
             let apart = sub(at, middle);
-            let far = norm(apart) > 10. * self.surface.pitch;
+            let far = dot(apart, apart) > far2;
             let (under, down) = if far {
                 (bed.under(at).unwrap_or(under), 0.)
             } else {
                 (under, apart[1])
             };
-            let faces = -rotate(self.motion.turn, here.out.map(f64::from))[1];
+            let faces = -self.up_component(here.out);
             let thick = f64::from(self.coat.deep(spot as u32)) * faces.max(0.);
             let [ground, water] = [under.ground - down + thick, under.water - down];
             let bit = 1u64 << i;
@@ -343,10 +502,22 @@ impl Hand<'_> {
         let unit = self.surface.unit();
         let bites = deep.clamp(BITES[1], BITES[0]);
         let (ground, celsius) = bed.top(at, bites);
+        if ground.mass() <= 0. && self.coat.is_tile_bare(first / TEXELS) {
+            return;
+        }
         // Under a thin layer lies something firm, and it holds on to it as rubber does.
         let firm = ground.soil + ground.snow < 0.5 * bites;
         let packs = packing(&ground);
-        let alone = ground.state(self.coat.base(), self.coat.habits(), celsius);
+        let alone = if let Some((prev_g, prev_c, prev_s)) = *self.state_cache
+            && prev_g == ground
+            && prev_c == celsius
+        {
+            prev_s
+        } else {
+            let s = ground.state(self.coat.base(), self.coat.habits(), celsius);
+            *self.state_cache = Some((ground, celsius, s));
+            s
+        };
         let gravity = norm(self.motion.pull) as f32;
         // Once it is off the ground, what turns pulls at all that it took.
         let (spin, arm) = (self.motion.spin, sub(at, self.motion.at));

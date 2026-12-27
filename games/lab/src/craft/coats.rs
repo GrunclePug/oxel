@@ -575,19 +575,27 @@ impl Wardrobe {
             let moved = std::mem::replace(&mut dress.placed, craft.placed) != craft.placed;
             // Craft away in high-altitude flight keep their coats attached so reentry thermal
             // marks and engine soot accumulate, while skipping ground/local-atmosphere wear.
-            for (part, worn) in dress.worn.iter_mut().enumerate() {
-                let Some(worn) = worn else { continue };
-                if moved {
+            if moved {
+                for worn in dress.worn.iter_mut().flatten() {
                     worn.moved();
                 }
-                if !craft.away()
-                    && let Some(dt) = dt
-                {
+            }
+            if !craft.away()
+                && let Some(dt) = dt
+            {
+                let mut batch: Vec<(&mut Worn, Location, [f64; 4])> =
+                    Vec::with_capacity(dress.worn.len());
+                for (part, worn) in dress.worn.iter_mut().enumerate() {
+                    let Some(worn) = worn else { continue };
                     let (at, turn) = craft.place(part);
                     let base = *worn.coat.base();
                     worn.coat.tune(&base, &settings.habits);
-                    world.wear(worn, at, turn, dt);
+                    batch.push((worn, at, turn));
                 }
+                world.wear_many(&mut batch, dt);
+            }
+            for (part, worn) in dress.worn.iter_mut().enumerate() {
+                let Some(worn) = worn else { continue };
                 let Some(old) = &dress.coats[part] else {
                     continue;
                 };

@@ -2,7 +2,7 @@
 use super::{Debris, haze::due};
 use crate::Location;
 use oxel_soil::{BULK_DENSITY, air_drag_rate, pores::WATER_DENSITY, throw_of_dice};
-use oxel_systems::math::{Vec3, norm, sub};
+use oxel_systems::math::{Vec3, sub};
 
 /// What floats around a body is looked at this often, s.
 const LOOKS: f64 = 0.25;
@@ -43,13 +43,25 @@ impl Debris {
     pub(crate) fn has_floating(&self) -> bool {
         !self.haze.puffs.is_empty()
     }
-    /// Offer what floats in the air to somebody, who answers with the kg that they keep. In
-    /// each tick that is only a part of the clouds.
-    pub(crate) fn floating(&mut self, dt: f64, mut offer: impl FnMut(&Floating) -> [f64; 6]) {
+    /// Offer what floats in the air within range of `(place, reach)` to somebody, who answers
+    /// with the kg that they keep. In each tick that is only a part of the clouds.
+    pub(crate) fn floating(
+        &mut self,
+        (place, reach): (Location, f64),
+        dt: f64,
+        mut offer: impl FnMut(&Floating) -> [f64; 6],
+    ) {
+        let body_reach = f64::from(4u8) * reach;
         for p in &mut self.haze.puffs {
             // Each at moments of its own, or nobody would ever see a cloud younger than that.
             let phase = 0.5 + 0.5 * throw_of_dice(p.id, 70);
             if !due(p.age + phase * LOOKS, LOOKS, dt) {
+                continue;
+            }
+            let at = p.origin.translated(p.at);
+            let d = at.relative_to(place);
+            let limit = f64::from(3u8) * p.sigma + body_reach;
+            if d[0] * d[0] + d[1] * d[1] + d[2] * d[2] > limit * limit {
                 continue;
             }
             // The rest of it lies on the ground already.
@@ -61,7 +73,7 @@ impl Debris {
                 _ => p.snow[0] * aloft,
             });
             let kept = offer(&Floating {
-                at: p.origin.translated(p.at),
+                at,
                 sigma: p.sigma,
                 drag: air_drag_rate(0., 0.5 * p.diameter, p.density).max(1.),
                 seconds: LOOKS.max(dt),
@@ -101,16 +113,20 @@ impl Debris {
         (place, reach): (Location, f64),
         mut offer: impl FnMut(&Thrown) -> ([f64; 4], f64),
     ) {
+        let wide_reach = reach + WIDEST;
+        let wide_reach2 = wide_reach * wide_reach;
         for cloud in &mut self.clouds {
             let middle = place.relative_to(cloud.origin);
             let mut kept = 0;
             for i in 0..cloud.grains.len() {
                 let grain = &mut cloud.grains[i];
-                let distance = norm(sub(grain.position, middle));
-                if distance <= reach + WIDEST {
+                let d = sub(grain.position, middle);
+                let d2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+                if d2 <= wide_reach2 {
                     let (sides, scatter) = grain.patch();
                     let width = wide(sides, scatter);
-                    if distance <= reach + width {
+                    let limit = reach + width;
+                    if d2 <= limit * limit {
                         let (left, _) = offer(&Thrown {
                             at: cloud.origin.translated(grain.position),
                             velocity: grain.velocity,
@@ -140,7 +156,7 @@ impl Debris {
         }
         self.clouds.retain(|c| !c.grains.is_empty());
         self.flakes.retain_mut(|f| {
-            if f.off(place) <= reach + WIDEST {
+            if f.off(place) <= wide_reach {
                 f.cargo.snow_kg *= offer(&f.offers()).1;
             }
             f.cargo.snow_kg > 0.
@@ -149,5 +165,7 @@ impl Debris {
 }
 /// Of a crowd with these sides.
 pub(super) fn wide([a, b]: [Vec3; 2], scatter: f64) -> f64 {
-    norm(a).max(norm(b)) + 2. * scatter
+    let a2 = a[0] * a[0] + a[1] * a[1] + a[2] * a[2];
+    let b2 = b[0] * b[0] + b[1] * b[1] + b[2] * b[2];
+    a2.max(b2).sqrt() + 2. * scatter
 }

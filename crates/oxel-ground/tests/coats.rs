@@ -357,3 +357,94 @@ fn a_dusty_road_makes_it_dusty() {
     assert!(back > 0.1 && high > 0.5 * back && back > front);
     assert!(lost.abs() < 1e-3 * coat.kg(), "{lost} kg lost");
 }
+
+/// On a clean dry asphalt road a moving wheel touches zero texels in `dip` and wakes zero tiles,
+/// and in mud `dip` touches only the contact strip rather than walking the whole tyre surface.
+#[test]
+fn wheel_coat_touches_zero_texels_on_dry_road_and_only_contact_strip_in_mud() {
+    let road = Column {
+        asphalt: 1.,
+        ..Column::default()
+    };
+    let mut clean = Dressed::new(road, [-0.35, 0.45]);
+    clean.drive(10., 60);
+    let mut road_dipped = 0usize;
+    let mut road_awake = 0usize;
+    for _ in 0..60 {
+        clean.drive(10., 1);
+        for w in &clean.wheels {
+            let s = w.coat.stats();
+            road_dipped += s.dipped_texels;
+            road_awake += s.awake;
+        }
+    }
+    assert_eq!(
+        road_dipped, 0,
+        "clean wheel on dry road dipped {road_dipped} texels"
+    );
+    assert_eq!(
+        road_awake, 0,
+        "clean wheel on dry road woke {road_awake} tiles"
+    );
+
+    let mud = Column {
+        soil: [0., 0.05, 0.2, 0.5],
+        moisture: 0.85,
+        ..Column::default()
+    };
+    let mut muddy = Dressed::new(mud, [-0.35, 0.45]);
+    muddy.drive(8., 120);
+    let total_spots = muddy.wheels[0]
+        .coat
+        .surface()
+        .spots
+        .iter()
+        .filter(|s| s.area > 0.)
+        .count();
+    let mut max_dipped = 0usize;
+    let mut sum_dipped = 0usize;
+    let mut sum_awake = 0usize;
+    let ticks = 60usize;
+    for _ in 0..ticks {
+        muddy.drive(8., 1);
+        for w in &muddy.wheels {
+            let s = w.coat.stats();
+            max_dipped = max_dipped.max(s.dipped_texels);
+            sum_dipped += s.dipped_texels;
+            sum_awake += s.awake;
+        }
+    }
+    let avg_dipped = sum_dipped as f64 / (ticks * muddy.wheels.len()) as f64;
+    let avg_awake = sum_awake as f64 / (ticks * muddy.wheels.len()) as f64;
+    let total_tiles = muddy.wheels[0].coat.surface().tiles();
+    // Across all sub-looks in a tick, dip touches only the contact strip — fewer texels than one
+    // full walk of the tyre surface — and staggered scheduling keeps most tiles asleep.
+    assert!(
+        avg_dipped < total_spots as f64,
+        "rolling wheel dipped {avg_dipped:.1} texels/tick (spots={total_spots}, max={max_dipped})"
+    );
+    assert!(
+        avg_awake < 0.6 * total_tiles as f64,
+        "too many tiles awake on average: {avg_awake:.1} / {total_tiles}"
+    );
+    let before = muddy.all(3, 1280.);
+    for _ in 0..30 {
+        muddy.world.step(
+            DT,
+            Controls {
+                throttle: 0.4,
+                ..Controls::default()
+            },
+        );
+        let pose = muddy.world.pose();
+        let mut items: Vec<_> = muddy
+            .wheels
+            .iter_mut()
+            .zip(&pose.wheels)
+            .map(|(worn, w)| (worn, w.position, w.orientation))
+            .collect();
+        muddy.world.wear_many(&mut items, DT);
+    }
+    let lost = before - muddy.all(3, 1280.);
+    assert!(lost.abs() < 1e-6, "wear_many lost {lost} kg");
+}

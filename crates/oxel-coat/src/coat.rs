@@ -299,6 +299,8 @@ pub struct Stats {
     pub awake: usize,
     /// How often a tile was gone through, which is what a step costs.
     pub rounds: usize,
+    /// Texels inspected in the latest ground/water `dip` call.
+    pub dipped_texels: usize,
 }
 
 /// When a tile that holds still has to look again.
@@ -588,6 +590,12 @@ pub struct Coat {
     pub(crate) dipped_age: f64,
     /// Whether any tile was in ground contact at the last `dip` scan.
     pub(crate) any_ground: bool,
+    /// Whether any tile was in water contact at the last `dip` scan.
+    pub(crate) any_water: bool,
+    /// Reusable scratch buffer for `splash::splat` so splats do not heap-allocate.
+    pub(crate) splat_buf: Vec<(u32, f64, f64)>,
+    /// Cached aggregate mass/moments for `revision`.
+    cached_load: Option<(u64, Load)>,
     /// What groups of tiles have saved up from the air. Empty before anything came.
     pub(crate) doses: Vec<Dose>,
     /// Which of them look next.
@@ -633,6 +641,9 @@ impl Coat {
             dipped_drift: 0.,
             dipped_age: 0.,
             any_ground: false,
+            any_water: false,
+            splat_buf: Vec::new(),
+            cached_load: None,
             lays: 0,
             doses: vec![],
             rests: 0.,
@@ -689,7 +700,17 @@ impl Coat {
         self.dipped_drift = 0.;
         self.dipped_age = 0.;
         self.any_ground = false;
+        self.any_water = false;
         self.calm = None;
+    }
+    pub(crate) fn clear_dip_stats(&mut self) {
+        self.stats.dipped_texels = 0;
+    }
+    pub(crate) fn add_dipped_texels(&mut self, n: usize) {
+        self.stats.dipped_texels += n;
+    }
+    pub(crate) fn is_tile_bare(&self, place: usize) -> bool {
+        self.of[place] == NONE
     }
     /// Whether this coat is clean, already scanned, and still inside its rest window between
     /// periodic ground-level checks.
@@ -766,6 +787,11 @@ impl Coat {
     }
     /// What it adds to the mass and the inertia of its object.
     pub fn load(&mut self) -> Load {
+        if let Some((rev, load)) = self.cached_load
+            && rev == self.revision
+        {
+            return load;
+        }
         let unit = self.surface.unit();
         let mut all = Load::default();
         for tile in &mut self.tiles {
@@ -783,6 +809,7 @@ impl Coat {
             }
             all.plus(&tile.load);
         }
+        self.cached_load = Some((self.revision, all));
         all
     }
     /// What lies on a texel.
@@ -799,6 +826,19 @@ impl Coat {
         match self.of[place] {
             NONE => 0.,
             t => self.tiles[t as usize].sear[i],
+        }
+    }
+    /// Whether a texel holds neither matter nor thermal sear.
+    #[inline]
+    pub fn is_spot_empty(&self, spot: u32) -> bool {
+        let (place, i) = (spot as usize / TEXELS, spot as usize % TEXELS);
+        match self.of[place] {
+            NONE => true,
+            t => {
+                let tile = &self.tiles[t as usize];
+                let any = tile.heaps.iter().fold(0u32, |acc, h| acc | h[i]);
+                any == 0 && tile.sear[i] <= 0.
+            }
         }
     }
     /// Let skin heat in K leave permanent thermal marks over `dt` seconds. Above 700 K
@@ -864,6 +904,11 @@ impl Coat {
     pub fn places(&self) -> impl Iterator<Item = u32> + '_ {
         self.tiles.iter().map(|t| t.place)
     }
+    /// Whether this tile currently holds any coat state.
+    #[inline]
+    pub fn has_tile(&self, place: u32) -> bool {
+        self.of.get(place as usize).is_some_and(|&i| i != NONE)
+    }
     pub fn revision(&self) -> u64 {
         self.revision
     }
@@ -887,6 +932,7 @@ impl Coat {
         }
         let (place, i) = (spot as usize / TEXELS, spot as usize % TEXELS);
         self.calm = None;
+        self.cached_load = None;
         self.tile(place, self.celsius)
             .put(i, stuff as usize, steps, code(share))
     }
@@ -897,6 +943,7 @@ impl Coat {
             NONE => 0,
             t => {
                 self.calm = None;
+                self.cached_load = None;
                 let tile = &mut self.tiles[t as usize];
                 tile.still = None;
                 tile.take(i, stuff as usize, steps)
@@ -955,6 +1002,21 @@ impl Coat {
     pub fn deep(&self, spot: u32) -> f32 {
         self.deep[spot as usize]
     }
+    /// Cached `(deep, free)` from the latest `refresh`, or `None` if this texel is stale.
+    #[inline]
+    pub fn state_surface(&self, spot: u32) -> Option<(f32, f32)> {
+        let (place, i) = (spot as usize / TEXELS, spot as usize % TEXELS);
+        match self.of[place] {
+            NONE => Some((0., 0.)),
+            t => {
+                let tile = &self.tiles[t as usize];
+                (tile.stale >> i & 1 == 0).then(|| {
+                    let s = tile.states[i];
+                    (s.deep, s.free)
+                })
+            }
+        }
+    }
     /// Whether this tile holds any soil, snow or soot that water can soak into or wash off.
     pub(crate) fn has_washable(&self, place: usize) -> bool {
         let Some(tile) = self.tiles.get(self.of[place] as usize) else {
@@ -1011,6 +1073,7 @@ impl Coat {
                 coated: self.tiles.len(),
                 awake: 0,
                 rounds: 0,
+                dipped_texels: self.stats.dipped_texels,
             };
             return;
         }
@@ -1045,6 +1108,7 @@ impl Coat {
         }
         self.stats = Stats {
             coated: self.tiles.len(),
+            dipped_texels: self.stats.dipped_texels,
             ..Stats::default()
         };
         for t in 0..self.tiles.len() {
@@ -1362,10 +1426,13 @@ impl Coat {
         going.clear();
         self.turns = self.turns.wrapping_add(1);
         // A sudden jolt must reach every tile on the same step, or tiles that wait for their
-        // turn keep what their neighbours shed. Compare in world axes so steady spin stays calm.
+        // turn keep what their neighbours shed. Keep linear jolts at 2 m/s² on non-spinning
+        // bodies, while scaling with centrifugal acceleration on spinning wheels so routine
+        // suspension ripples do not defeat the staggered tile schedule.
         let strong = self.last_motion.is_some_and(|(was, swirl)| {
+            let limit = 2. + f64::from(felt.swirl) * surface.reach / f64::from(8u8);
             norm(add(pull, scale(was, -1.))) + f64::from((felt.swirl - swirl).abs()) * surface.reach
-                > 2.
+                > limit
         });
         self.last_motion = Some((pull, felt.swirl));
         for t in 0..self.tiles.len() {

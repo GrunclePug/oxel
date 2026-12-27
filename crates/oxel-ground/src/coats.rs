@@ -1,5 +1,5 @@
 //! The ground, its snow and its water as something that coated things dip into.
-use crate::{Domain, Location, contact::Coupling, ground::GroundCell, skin::BANK};
+use crate::{Domain, Location, atlas::Key, contact::Coupling, ground::GroundCell, skin::BANK};
 use oxel_coat::{
     Air, Bed, Cloud, Coat, Lump, Motion, Piece, Puff, STUFFS, Stock, Stuff, Under, dip, pass,
     settle, splash,
@@ -10,6 +10,8 @@ use oxel_soil::{BULK_DENSITY, Grain, pores::WATER_DENSITY};
 use oxel_systems::STANDARD_GRAVITY;
 use oxel_systems::math::{Quat, add, compose, dot, norm, scale, sub};
 use oxel_vehicle::Cargo;
+use rayon::prelude::*;
+use std::cell::Cell;
 
 type Vec3 = [f64; 3];
 const SNOW: usize = Stuff::Snow as usize;
@@ -126,6 +128,135 @@ impl Domain {
     /// Give back the space kept for what leaves coats when nobody wears one any more.
     pub fn release_coat_scratch(&mut self) {
         self.bed.shed = Vec::new();
+    }
+    /// Step several worn coats together: ground/debris exchange serially, coat physics in parallel,
+    /// and shed scatter serially in deterministic order.
+    pub fn wear_many(&mut self, items: &mut [(&mut Worn, Location, Quat)], dt: f64) {
+        if items.len() <= 1 {
+            if let Some((worn, at, turn)) = items.first_mut() {
+                self.wear(worn, *at, *turn, dt);
+            }
+            return;
+        }
+        let has_thrown = self.bed.debris.has_thrown();
+        let has_floating = self.bed.debris.has_floating();
+        let falls = self.falling();
+        let has_clouds = falls.rain > 0. || falls.snow > 0.;
+        let usual = Air::default();
+        let needs_humidity = has_clouds || items.iter().any(|(w, _, _)| !w.coat.is_empty());
+        let humidity = if needs_humidity {
+            self.outlook().map_or(usual.humidity, |sky| {
+                let now = sky.at(self.graph().now());
+                (now.q[0] / saturated(now.t[0], now.pressure)) as f32
+            })
+        } else {
+            usual.humidity
+        };
+        let air_humidity = if falls.rain > 0. { 1. } else { humidity };
+        let air_celsius = self.forcing.air_temp_c as f32;
+        let air_sun = self.forcing.solar_wm2 as f32;
+
+        struct Work<'a> {
+            coat: &'a mut Coat,
+            motion: Motion,
+            origin: Location,
+            wind: Vec3,
+            clouds: [Cloud; 2],
+            cloud_start: usize,
+            cloud_end: usize,
+            gone: Vec<Piece>,
+        }
+
+        let mut work: Vec<Work<'_>> = Vec::with_capacity(items.len());
+        for (worn, at, turn) in items.iter_mut() {
+            let (at, turn) = (*at, *turn);
+            if let Some(old) = worn.last
+                && worn.coat.is_idle_clean(dt)
+                && !has_thrown
+                && !has_floating
+                && !has_clouds
+            {
+                let shift = norm(at.relative_to(old.at));
+                let dot_q = (0..4).map(|k| turn[k] * old.turn[k]).sum::<f64>().abs();
+                let turned = 2. * (1. - dot_q * dot_q).max(0.).sqrt() * worn.coat.surface().reach;
+                if shift + turned < 1e-4 {
+                    worn.coat.rest_step(dt);
+                    continue;
+                }
+            }
+            let gravity = {
+                let law = self.graph().look(&self.tick.ports.gravity);
+                law.at(at, 0., self.graph().now())
+            };
+            let (motion, origin) = worn.came(at, turn, gravity, dt);
+            let mut bed = self.reach(origin);
+            bed.batch = true;
+            dip(&mut worn.coat, &motion, &mut bed, dt);
+            bed.finish();
+            let now = motion.after(dt);
+            if self.bed.debris.has_thrown() {
+                self.bed.stick(&mut worn.coat, &now, origin, dt);
+            }
+            let body_at = origin.translated(motion.at);
+            let (g_down, wind) = if has_floating || has_clouds || !worn.coat.is_empty() {
+                let g_down = {
+                    let law = self.graph().look(&self.tick.ports.gravity);
+                    law.down(body_at, self.graph().now())
+                };
+                (g_down, self.wind_at(body_at, 1.))
+            } else {
+                (STANDARD_GRAVITY, [0.; 3])
+            };
+            if has_floating {
+                self.bed
+                    .dust(&mut worn.coat, &now, origin, (g_down, wind), dt);
+            }
+            let floats = (g_down / STANDARD_GRAVITY).sqrt();
+            let clouds = [
+                Cloud::shower(falls.rain, wind, g_down),
+                Cloud {
+                    stuff: Stuff::Snow,
+                    density: falls.snow / floats,
+                    velocity: [wind[0], -floats, wind[2]],
+                    piece: 0.,
+                },
+            ];
+            let (cloud_start, cloud_end) = match [falls.rain > 0., falls.snow > 0.] {
+                [true, true] => (0, 2),
+                [true, false] => (0, 1),
+                [false, true] => (1, 2),
+                [false, false] => (0, 0),
+            };
+            work.push(Work {
+                coat: &mut worn.coat,
+                motion,
+                origin,
+                wind,
+                clouds,
+                cloud_start,
+                cloud_end,
+                gone: Vec::new(),
+            });
+        }
+        if !work.is_empty() {
+            crate::workers::inside(|| {
+                work.par_iter_mut().for_each(|w| {
+                    let air = Air {
+                        wind: w.wind,
+                        celsius: air_celsius,
+                        humidity: air_humidity,
+                        sun: air_sun,
+                        clouds: &w.clouds[w.cloud_start..w.cloud_end],
+                    };
+                    w.coat.step(&w.motion, &air, dt, &mut w.gone);
+                });
+            });
+            for w in &mut work {
+                if !w.gone.is_empty() {
+                    self.bed.scatter(w.origin, &mut w.gone);
+                }
+            }
+        }
     }
     /// The same as [`Self::act_on`] for something that is here now, whoever moved it. Call
     /// it after each step. What turns by more than half a turn in one needs `act_on`.
@@ -263,6 +394,8 @@ impl Domain {
             celsius: self.forcing.air_temp_c as f32,
             land: &mut self.bed,
             origin,
+            leaf_cache: Cell::new(None),
+            coarse_cache: Cell::new(None),
         }
     }
 }
@@ -317,7 +450,9 @@ impl Coupling {
     ) {
         let settles = f64::from(coat.habits().settles);
         let friction = FRICTION * norm(sub(wind, motion.velocity));
-        self.debris.floating(dt, |cloud| {
+        let place = origin.translated(motion.at);
+        let reach = coat.surface().reach;
+        self.debris.floating((place, reach), dt, |cloud| {
             let mut at = cloud.at.relative_to(origin);
             at[1] = cloud.at.local[1];
             let time = settles * cloud.seconds;
@@ -481,14 +616,56 @@ struct Reach<'a> {
     celsius: f32,
     batch: bool,
     opened: Vec<usize>,
+    leaf_cache: Cell<Option<(Key, Option<usize>)>>,
+    coarse_cache: Cell<Option<(Key, Option<usize>)>>,
 }
 impl Reach<'_> {
-    fn open(&mut self, place: Location) -> Option<crate::atlas::leaf::Spot> {
-        let map = &mut self.land.map;
-        if !self.batch {
-            return map.open(place);
+    #[inline]
+    fn spot_cached(&self, place: Location) -> Option<crate::atlas::leaf::Spot> {
+        let map = &self.land.map;
+        let k = map.split.at(place);
+        let leaf_key = k.map(|v| v >> 4);
+        let cached = self.leaf_cache.get();
+        let leaf_sheet = if let Some((ck, cs)) = cached
+            && ck == leaf_key
+        {
+            cs
+        } else {
+            let found = map
+                .spot(k)
+                .and_then(|s| (s.sheet >= map.patches.len()).then_some(s.sheet));
+            self.leaf_cache.set(Some((leaf_key, found)));
+            found
+        };
+        if let Some(sheet) = leaf_sheet {
+            return Some(crate::atlas::leaf::Spot {
+                sheet,
+                cell: (k[0] & 15) as usize + 16 * (k[1] & 15) as usize,
+            });
         }
-        let spot = map.spot(map.split.at(place))?;
+        let ck_cell = map.split.cell(k);
+        let coarse_key = ck_cell.map(|v| v >> 4);
+        let coarse_sheet = if let Some((ck, cs)) = self.coarse_cache.get()
+            && ck == coarse_key
+        {
+            cs
+        } else {
+            let found = map.index(ck_cell).map(|(sheet, _)| sheet);
+            self.coarse_cache.set(Some((coarse_key, found)));
+            found
+        };
+        coarse_sheet.map(|sheet| crate::atlas::leaf::Spot {
+            sheet,
+            cell: (ck_cell[0] & 15) as usize + 16 * (ck_cell[1] & 15) as usize,
+        })
+    }
+    fn open(&mut self, place: Location) -> Option<crate::atlas::leaf::Spot> {
+        let spot = if !self.batch {
+            return self.land.map.open(place);
+        } else {
+            self.spot_cached(place)?
+        };
+        let map = &mut self.land.map;
         if let Some(i) = spot.sheet.checked_sub(map.patches.len())
             && !self.opened.contains(&i)
         {
@@ -512,11 +689,14 @@ impl Reach<'_> {
         };
         self.land.cargo_at(cargo, place, spot)
     }
+    #[inline]
     fn cell(&self, at: Vec3) -> Option<(&GroundCell, f64)> {
         let place = self.origin.translated(at);
-        let map = &self.land.map;
-        let spot = map.spot(map.split.at(place))?;
-        Some((map.sheet(spot.sheet).data.get(spot.cell)?, place.local[1]))
+        let spot = self.spot_cached(place)?;
+        Some((
+            self.land.map.sheet(spot.sheet).data.get(spot.cell)?,
+            place.local[1],
+        ))
     }
     /// Change a cell and what depends on it.
     fn change(&mut self, at: Vec3, work: impl FnOnce(&mut GroundCell, f64)) {
@@ -554,19 +734,26 @@ fn murk(cell: &GroundCell) -> [f64; 4] {
 
 impl Bed for Reach<'_> {
     fn under(&self, at: Vec3) -> Option<Under> {
+        self.bare_under(at).map(|(u, _)| u)
+    }
+    fn bare_under(&self, at: Vec3) -> Option<(Under, bool)> {
         let (cell, height) = self.cell(at)?;
         let water = &cell.env.water;
         let deep = water.depth > FILM;
-        Some(Under {
-            ground: water.bed - height,
-            water: if deep {
-                water.bed + water.depth + cell.env.displacement - height
-            } else {
-                f64::NEG_INFINITY
+        let bare = !deep && cell.env.snow_depth <= 0. && cell.layer.depth() <= 0.;
+        Some((
+            Under {
+                ground: water.bed - height,
+                water: if deep {
+                    water.bed + water.depth + cell.env.displacement - height
+                } else {
+                    f64::NEG_INFINITY
+                },
+                flow: [water.vx, 0., water.vz],
+                murk: if deep { murk(cell) } else { [0.; 4] },
             },
-            flow: [water.vx, 0., water.vz],
-            murk: if deep { murk(cell) } else { [0.; 4] },
-        })
+            bare,
+        ))
     }
     fn top(&self, at: Vec3, deep: f32) -> (Stock, f32) {
         let mut stock = Stock::default();

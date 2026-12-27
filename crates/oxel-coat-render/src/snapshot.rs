@@ -30,20 +30,25 @@ impl Snapshot {
         if revision == self.0.revision {
             return self.clone();
         }
-        let tiles = coat
-            .changed(0)
-            .map(|(place, changed)| {
-                if changed <= self.0.revision
-                    && self.0.revision < revision
-                    && let Some(tile) = self.0.tiles.get(&place)
-                {
-                    return (place, tile.clone());
-                }
+        let mut tiles = if self.0.revision > 0 && self.0.revision < revision {
+            let mut tiles = self.0.tiles.clone();
+            tiles.retain(|&place, _| coat.has_tile(place));
+            for (place, _) in coat.changed(self.0.revision) {
                 let first = place * TEXELS as u32;
                 let pixels = std::array::from_fn(|i| texel(coat, first + i as u32));
-                (place, Arc::new(Tile { pixels }))
-            })
-            .collect();
+                tiles.insert(place, Arc::new(Tile { pixels }));
+            }
+            tiles
+        } else {
+            let mut tiles = HashMap::with_capacity(self.0.tiles.len().max(coat.stats().coated));
+            for (place, _) in coat.changed(0) {
+                let first = place * TEXELS as u32;
+                let pixels = std::array::from_fn(|i| texel(coat, first + i as u32));
+                tiles.insert(place, Arc::new(Tile { pixels }));
+            }
+            tiles
+        };
+        tiles.shrink_to(tiles.len() * 2);
         Self(Arc::new(Tiles { revision, tiles }))
     }
 

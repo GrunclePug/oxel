@@ -85,18 +85,30 @@ pub fn wear_wheels(
     world: &mut Domain,
     dt: f64,
 ) {
+    let mut items: Vec<(&mut Worn, Location, [f64; 4])> = coats
+        .iter_mut()
+        .enumerate()
+        .map(|(i, worn)| {
+            let w = body.wheels[i];
+            (worn, origin.translated(w.position), w.orientation)
+        })
+        .collect();
+    world.wear_many(&mut items, dt);
+    drop(items);
     for (i, worn) in coats.iter_mut().enumerate() {
         let w = body.wheels[i];
-        let at = origin.translated(w.position);
-        world.wear(worn, at, w.orientation, dt);
         let coat = &mut worn.coat;
         let load = coat.load();
-        let (_, tread) = wheel_surface(w.mount.tyre.radius, w.mount.tyre.width);
-        let full = if tread.is_empty() || load.kg <= 0. {
+        let full = if load.kg <= 0. {
             0.
         } else {
-            let deep: f64 = tread.iter().map(|&idx| f64::from(coat.deep(idx))).sum();
-            (deep / (VOIDS_M * tread.len() as f64).max(1e-9)).min(1.)
+            let (_, tread) = wheel_surface(w.mount.tyre.radius, w.mount.tyre.width);
+            if tread.is_empty() {
+                0.
+            } else {
+                let deep: f64 = tread.iter().map(|&idx| f64::from(coat.deep(idx))).sum();
+                (deep / (VOIDS_M * tread.len() as f64).max(1e-9)).min(1.)
+            }
         };
         body.wears(
             i,

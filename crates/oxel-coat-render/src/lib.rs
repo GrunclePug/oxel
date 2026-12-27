@@ -444,23 +444,29 @@ impl Coats {
 
 /// What one texel of a coat looks like.
 fn texel(coat: &Coat, spot: u32) -> [Texel; LAYERS as usize] {
+    if coat.is_spot_empty(spot) {
+        return [[half::f16::ZERO; 4]; LAYERS as usize];
+    }
     let stock = coat.stock(spot);
     let sear = coat.sear_at(spot);
     let mass = stock.mass();
     if mass <= 0. && sear <= 0. {
         return [[half::f16::ZERO; 4]; LAYERS as usize];
     }
-    let state = stock.state(coat.base(), coat.habits(), 0.);
+    let (deep, free) = coat.state_surface(spot).unwrap_or_else(|| {
+        let s = stock.state(coat.base(), coat.habits(), 0.);
+        (s.deep, s.free)
+    });
     let [minerals @ .., snow] = stock.hides();
     let soil: f32 = minerals.iter().sum();
     let cover = |depth: f32| -(-depth).exp_m1();
     let solid: f32 = stock.kg[..4].iter().sum();
-    let water = stock.kg[Stuff::Water as usize] - state.free;
+    let water = stock.kg[Stuff::Water as usize] - free;
     let wet = (water / (0.3 * solid + 0.07 * stock.kg[Stuff::Snow as usize]).max(1e-6)).min(1.);
     let share = cover(soil) / soil.max(1e-9);
     let [g, s, d, m] = minerals.map(|v| v * share);
     [
-        [state.deep, state.free, wet, cover(snow)],
+        [deep, free, wet, cover(snow)],
         [g, s, d, m],
         [
             stock.kg[Stuff::Ice as usize],
