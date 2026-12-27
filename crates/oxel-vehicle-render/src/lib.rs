@@ -109,3 +109,6 @@ impl Shape {
         }
     }
 }
+
+#[cfg(test)]
+mod panels_tests;
