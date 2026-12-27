@@ -1973,6 +1973,27 @@ pub(crate) mod tests {
     #[test]
     fn thrown_sand_stays_out_of_a_boat_and_a_person() {
         use oxel_ground::Medium;
+        // The planes through three corners that have all others behind them.
+        let faces = |points: &[[f64; 3]]| {
+            let at = |i: usize| DVec3::from_array(points[i]);
+            let n = points.len();
+            let mut faces: Vec<(DVec3, f64)> = vec![];
+            for (i, j) in (0..n).flat_map(|i| (i + 1..n).map(move |j| (i, j))) {
+                for k in j + 1..n {
+                    let up = (at(j) - at(i)).cross(at(k) - at(i)).normalize_or_zero();
+                    for up in [up, -up].into_iter().filter(|up| *up != DVec3::ZERO) {
+                        let d = up.dot(at(i));
+                        if (0..n).all(|m| up.dot(at(m)) < d + 1e-6) {
+                            faces.push((up, d));
+                        }
+                    }
+                }
+            }
+            assert!(faces.len() > 3, "a hull without faces");
+            faces
+        };
+        type Face = (DVec3, f64);
+        let mut hulls: Vec<(Vec<[f64; 3]>, Vec<Face>)> = vec![];
         let map = crate::maps::find("grounds").unwrap();
         for (kind, away) in [("boat", 4.5), ("person", 2.)] {
             let mut field = Field::new(map, map.site(Some("sand")).unwrap(), 42, Card::find(kind));
@@ -2017,7 +2038,17 @@ pub(crate) mod tests {
                                 Shape::Cylinder { radius, half } => {
                                     (p[0].hypot(p[2]) - radius).max(p[1].abs() - half)
                                 }
-                                Shape::Hull { .. } => panic!("nothing here is a hull"),
+                                // Rocks and kerbs that stand about.
+                                Shape::Hull { points } => {
+                                    let known = hulls.iter().position(|(of, _)| of == points);
+                                    let known = known.unwrap_or_else(|| {
+                                        hulls.push((points.clone(), faces(points)));
+                                        hulls.len() - 1
+                                    });
+                                    let p = DVec3::from_array(p);
+                                    let over = hulls[known].1.iter().map(|(n, d)| n.dot(p) - d);
+                                    over.fold(f64::MIN, f64::max)
+                                }
                             };
                             inside += usize::from(gap < -2e-3);
                             beside += usize::from((-2e-3..0.05).contains(&gap));
