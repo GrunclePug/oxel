@@ -138,8 +138,9 @@ impl Column {
     /// Adapted from Smart in doi:10.1080/02626660109492804, eqs. 23–24.
     /// Use the measured current in place of Manning's equilibrium speed,
     /// one grain size (diameter in m), and the published exponent 0.8
-    /// up to its limit of 18% grade. Do not extrapolate to cliffs.
-    pub fn bed_load(&self, axis: usize, fall: f64, diameter: f64) -> f64 {
+    /// up to its limit of 18% grade. Do not extrapolate to cliffs. Gravity
+    /// is that of the place, m/s².
+    pub fn bed_load(&self, axis: usize, fall: f64, diameter: f64, gravity: f64) -> f64 {
         if !diameter.is_finite() || diameter <= 0. || !fall.is_finite() {
             return 0.;
         }
@@ -149,7 +150,7 @@ impl Column {
         let relative = GRAIN_KG_M3 / WATER_DENSITY - 1.;
         // Shields number on level sand, corrected for the submerged
         // angle of repose. Only local skin friction starts the grains.
-        let critical = 0.05 * relative * G * diameter;
+        let critical = 0.05 * relative * gravity * diameter;
         if self.soil[1] <= 0. || self.snow_depth > 0. || w.depth <= 0. || u == 0. {
             return 0.;
         }
@@ -163,9 +164,9 @@ impl Column {
         // The slope drives transport once grains roll. A current on a
         // level bed still has its friction slope. In steady uniform flow
         // pull and g h S are equal. Both stresses here are per density.
-        let slope = down.max(pull / (G * w.depth)).min(0.18);
-        let stress = (G * w.depth * slope).max(pull);
-        let flux = 4. * stress * (1. - critical / pull) * slope.powf(0.8) / (relative * G);
+        let slope = down.max(pull / (gravity * w.depth)).min(0.18);
+        let stress = (gravity * w.depth * slope).max(pull);
+        let flux = 4. * stress * (1. - critical / pull) * slope.powf(0.8) / (relative * gravity);
         let packing = BULK_KG_M3[1] / GRAIN_KG_M3;
         let sand = self.soil[1] / self.soil.iter().sum::<f64>();
         u * sand * (flux / packing).min(w.depth)

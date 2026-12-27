@@ -1,4 +1,5 @@
 use oxel_hydro::{Column, Forcing, Immersion, WaterDomain, WheelMemory, advance_column, immerse};
+use oxel_systems::STANDARD_GRAVITY as G;
 
 const PITCH: f64 = 9. / 64.;
 const SIDE: usize = 16;
@@ -76,19 +77,21 @@ fn rolling_sand_needs_shear_and_follows_the_current() {
     bed.soil[1] = 1.;
     bed.water.depth = 0.02;
     let grain = 0.00086;
-    assert_eq!(bed.bed_load(0, 0.2, grain), 0.);
+    assert_eq!(bed.bed_load(0, 0.2, grain, G), 0.);
     bed.water.vx = 0.1;
-    assert_eq!(bed.bed_load(0, 0.2, grain), 0.);
+    assert_eq!(bed.bed_load(0, 0.2, grain, G), 0.);
     bed.water.vx = 1.;
     for invalid in [0., -grain, f64::NAN, f64::INFINITY] {
-        assert_eq!(bed.bed_load(0, 0.15, invalid), 0.);
+        assert_eq!(bed.bed_load(0, 0.15, invalid, G), 0.);
     }
-    let down = bed.bed_load(0, 0.15, grain);
-    assert!(down > bed.bed_load(0, 0., grain));
+    let down = bed.bed_load(0, 0.15, grain, G);
+    // The same current rolls more where the grains weigh less.
+    assert!(bed.bed_load(0, 0.15, grain, 1.62) > down);
+    assert!(down > bed.bed_load(0, 0., grain, G));
     assert!(down <= bed.water.depth * bed.water.vx);
-    assert_eq!(bed.bed_load(1, 0.15, grain), 0.);
+    assert_eq!(bed.bed_load(1, 0.15, grain, G), 0.);
     bed.water.vx = -1.;
-    assert_eq!(bed.bed_load(0, -0.15, grain), -down);
+    assert_eq!(bed.bed_load(0, -0.15, grain, G), -down);
     bed.snow_depth = 0.1;
-    assert_eq!(bed.bed_load(0, -0.15, grain), 0.);
+    assert_eq!(bed.bed_load(0, -0.15, grain, G), 0.);
 }

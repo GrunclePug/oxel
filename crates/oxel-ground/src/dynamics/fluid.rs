@@ -545,11 +545,13 @@ impl Fluid {
                 // A hull raises the hydraulic bed, not the sand beneath it.
                 let tilt = (a.water.bed - b.water.bed) / s.distance;
                 let diameter = map.water.sand_mm * 1e-3;
+                let load =
+                    |c: &oxel_hydro::Column, tilt| c.bed_load(edge.axis, tilt, diameter, GRAVITY);
                 let rate = |c: &oxel_hydro::Column, other: &oxel_hydro::Column, k: usize| {
                     if c.head() <= other.hydraulic_bed() || other.snow_depth > 0. {
                         return 0.;
                     }
-                    let rate = c.bed_load(edge.axis, tilt, diameter);
+                    let rate = load(c, tilt);
                     if rate == 0. {
                         return 0.;
                     }
@@ -558,7 +560,7 @@ impl Fluid {
                     let supply = c.soil[1] * map.patches[k].spacing() / (2. * dt);
                     // The part driven by the bed slope must not reverse it
                     // in one update. Four neighbours, two sides per face.
-                    let flat = c.bed_load(edge.axis, 0., diameter).abs();
+                    let flat = load(c, 0.).abs();
                     let fall = (c.water.bed - other.water.bed).max(0.);
                     let limit = supply.min(flat + fall * s.length / (8. * dt));
                     rate.clamp(-limit, limit)
