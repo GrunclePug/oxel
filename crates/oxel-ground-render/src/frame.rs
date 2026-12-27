@@ -224,6 +224,7 @@ impl Frame {
             rebased: u32::from(self.previous_origin.truncate() != Vec3::ZERO),
             radius: 0.00465045,
             clear: self.ambient.w,
+            pools: self.pools.map(|p| p.to_array()),
         }
     }
 

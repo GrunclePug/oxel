@@ -2,7 +2,7 @@
 // parallel compaction of a crowd into its solid pieces and cutouts.
 struct Selection {
     first: u32, count: u32, corner: u32, part: u32, taken: atomic<u32>,
-    sides: u32, material: u32, layout_id: u32, stride: u32,
+    sides: u32, material: u32, layout_id: u32, stride: u32, colours: array<u32>,
 }
 @group(0) @binding(0) var<storage,read> indices: array<u32>;
 @group(0) @binding(1) var<storage,read> packed: array<u32>;
@@ -30,7 +30,16 @@ fn write_record(face:u32, ids:vec3u) {
     switch pick.layout_id {
         case 1u: { colour=(triple(a+6)+triple(at.y+6)+triple(at.z+6))/3.; }
         case 2u: { colour=unpack4x8unorm(packed[a+8]).rgb; }
-        case 3u: { colour=triple(a+8); }
+        case 3u: {
+            colour=triple(a+8);
+            // A textured part can have a white multiplier even when
+            // the map itself is black. Use the prefiltered colour.
+            let id=u32(bitcast<f32>(packed[a+15]));
+            if id<arrayLength(&pick.colours) && pick.colours[id]!=0u {
+                let root=unpack4x8unorm(pick.colours[id]).rgb;
+                colour=root*root;
+            }
+        }
         case 4u: {
             let kind=packed[a+10];
             let coat=(kind&255u)*6u;

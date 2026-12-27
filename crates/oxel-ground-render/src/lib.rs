@@ -1090,11 +1090,11 @@ impl Renderer {
     /// Hand changed tables to the shaders.
     fn bind(&mut self, gpu: &Gpu) {
         let group = |way| self.tables.group(&gpu.device, &self.layouts.scene, way);
-        self.plain = group(self.rays.as_ref().map(|r| r.nothing()));
+        self.plain = group(self.rays.as_ref().map(|r| r.shading(false)));
         self.lit = self
             .rays
             .as_ref()
-            .map_or_else(|| self.plain.clone(), |r| group(Some(r.tlas())));
+            .map_or_else(|| self.plain.clone(), |r| group(Some(r.shading(true))));
     }
     fn relight(&mut self, gpu: &Gpu) {
         self.tables.sky = daylight::table(gpu, &self.survey);
@@ -1446,16 +1446,8 @@ impl Renderer {
             self.shadows.groups = self
                 .tables
                 .cascade_groups(&gpu.device, &self.layouts.cascade);
-            self.lit = self.tables.group(
-                &gpu.device,
-                &self.layouts.scene,
-                self.rays.as_ref().map(|r| r.tlas()),
-            );
-            self.plain = self.tables.group(
-                &gpu.device,
-                &self.layouts.scene,
-                self.rays.as_ref().map(|r| r.nothing()),
-            );
+            self.bounce = None;
+            self.bind(gpu);
         }
         // `s.settings.time` is already the interpolated render timestamp (`clock.rs` subtracts
         // `lag_s` once). Only build a fallback wind sea when water rendering is enabled.
@@ -1663,9 +1655,7 @@ impl Renderer {
             };
             self.meter.lap("cloud mix");
             let end = self.meter.start_builds(gpu, cmd);
-            if rays.resizes(s.mesh) {
-                self.bounce = None;
-            }
+            let resized = rays.resizes(s.mesh);
             rays.lay(
                 gpu,
                 cmd,
@@ -1678,15 +1668,13 @@ impl Renderer {
             actors.cast(gpu, cmd, &s, casters);
             self.bodies
                 .cast(gpu, cmd, &self.pipelines.bodies, &air, casters);
-            if rays.finish_actors(gpu, cmd) {
-                self.bounce = None;
-            }
+            let repainted = rays.finish_actors(gpu, cmd);
             let rests = same && rays.rests();
-            if rays.build(gpu, cmd) {
+            if rays.build(gpu, cmd) || resized || repainted {
                 self.bounce = None;
-                self.lit = self
-                    .tables
-                    .group(&gpu.device, &self.layouts.scene, Some(rays.tlas()));
+                self.lit =
+                    self.tables
+                        .group(&gpu.device, &self.layouts.scene, Some(rays.shading(true)));
             }
             // Negative reach reserves the diffuse sky term for the bounce.
             if path.samples != 0 && rays.complete {
@@ -1797,7 +1785,7 @@ impl Renderer {
         }
         self.meter.lap("grow");
         let plain_light = &self.plain;
-        let lit = if traced && path.samples == 0 {
+        let lit = if traced && (path.samples == 0 || frame.lens.w < 0.) {
             &self.lit
         } else {
             plain_light
@@ -2073,13 +2061,17 @@ impl Renderer {
                         colour: &screen.covered.color,
                         depth: &screen.covered.depth,
                     };
-                    let shader = include_str!("../shaders/bounce.wgsl");
+                    let shader = concat!(
+                        include_str!("../shaders/bounce.wgsl"),
+                        include_str!("../shaders/ray_ground.wgsl"),
+                    );
                     oxel_path::Bounce::combined(
                         &gpu.device,
                         scene,
                         shader,
                         guides,
                         filter.then_some(&screen.resolved.view),
+                        Some(&self.tables.chart),
                     )
                 });
                 if let Some(filter) = bounce.filter() {

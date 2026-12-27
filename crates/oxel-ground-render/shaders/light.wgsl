@@ -23,6 +23,7 @@ struct Material {
     through_sun: f32, // share of direct sun passing through it
     wet: f32,         // share wetted by a film of rain, before snow
     snow: f32,        // share under fresh snow
+    film: f32,        // exposed water film on a ground surface
     burst: f32,       // weight of raindrop splash crowns
     coat: f32,        // clearcoat sky reflection share
     ink: f32,         // contour ink share (survey) or ocean share (globe)

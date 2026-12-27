@@ -124,6 +124,7 @@ fn shade_solid(m: Material, p: vec3f, brush: f32) -> vec4f {
         // As far as rays go, and there it fades like the shadows of the sun.
         sheltered = 1. - smoothstep(0.8, 1., distance(p, frame.eye.xyz) / frame.lens.w);
     }
+    path_gloss=frame.lens.w<0. && m.kind==SURFACE_PLAIN && water_down(p)<=0.;
     let light = shade_material(m, p);
     if sheltered <= 0. { return vec4f(light, brush); }
     let bright = vec3f(0.2126, 0.7152, 0.0722);

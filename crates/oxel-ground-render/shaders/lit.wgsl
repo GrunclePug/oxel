@@ -5,6 +5,9 @@
 // Only the first material evaluation in a G-buffer fragment can offer
 // diffuse light to the path pass. Styles without a diffuse term offer none.
 var<private> path_share: f32;
+// Coverage resolves use the same glints as the centres of actor pixels,
+// but always shade diffuse light here.
+var<private> path_gloss: bool;
 var<private> path_weight: vec3f;
 var<private> path_sun: f32;
 
@@ -87,7 +90,10 @@ fn light_with(raw: Material, p: vec3f, vis: f32) -> vec3f {
     let env = from_sky(p, n, outer, m.owner) * m.open;
     let at = select(p, frame.eye.xyz - n, m.kind == SURFACE_CROWN);
     path_weight=vec3f(0.);
+    path_gloss=path_gloss || path_share>0.;
+    let primary=path_gloss;
     var light = style_light(m, at, n, vis * m.sun, env);
+    path_gloss=false;
     let replaced=select(0.,path_share,any(path_weight>vec3f(0.)));
     path_share = 0.;
     keep_sky(m, at, n, env);
@@ -112,7 +118,9 @@ fn light_with(raw: Material, p: vec3f, vis: f32) -> vec3f {
         let view = normalize(frame.eye.xyz - p);
         let clearcoat = fresnel_schlick(max(0., dot(outer, view)), vec3f(0.04));
         // Paint is never as even as glass.
-        let mirrored = sky_smeared(p, reflect(-view, outer), 0.02);
+        let way = reflect(-view, outer);
+        var mirrored = sky_smeared(p, way, 0.02);
+        if primary { mirrored = mirror_light(p, outer, way, mirrored); }
         light = mix(light, mirrored, clearcoat * m.coat);
         path_weight *= 1. - clearcoat * m.coat;
         keep_mirror(mirrored, clearcoat * m.coat);
@@ -202,4 +210,10 @@ fn gbuffer_out(m: Material, p: vec3f, prev_p: vec3f, clip_xy: vec2f, known: bool
     let motion = vertex_motion(clip_xy,prev_p,known);
     let guide = surface_guide(m,resolved.n,motion.z,share);
     return GbufferOut(colour, motion.xy, guide, vec4f(resolved.albedo, resolved.roughness));
+}
+
+fn pane_light(p:vec3f,outer:vec3f,way:vec3f)->vec3f {
+    let sky=style_sky(way);
+    if frame.lens.w>=0. || water_down(p)>0. {return sky;}
+    return mirror_light(p,outer,way,sky);
 }

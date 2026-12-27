@@ -746,6 +746,7 @@ fn style_ground(g:Ground)->Material {
     m.open=layer.open;
     m.sun=layer.sun;
     // Drops burst on what is hard or wet, and sink into the rest.
+    m.film=film*(1.-snow);
     m.burst=max(0.4,film)*(1.-snow)*open;
     m.kind=SURFACE_GROUND;
     return m;

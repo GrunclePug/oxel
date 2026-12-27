@@ -243,6 +243,33 @@ impl Casters {
         ranges: impl IntoIterator<Item = std::ops::Range<u32>>,
         moving: bool,
     ) -> Caster {
+        self.opaque_parts(gpu, cmd, corners, indices, ranges, (moving, None))
+    }
+
+    /// As [Self::parts], with linear colours indexed by the material ID
+    /// of a textured model. Each colour includes its texture and tint.
+    /// Each vehicle owns its caster even when the vertex buffer is shared.
+    pub fn painted_parts(
+        &mut self,
+        gpu: &Gpu,
+        cmd: &mut CommandEncoder,
+        corners: Corners<'_>,
+        indices: &Buffer,
+        ranges: impl IntoIterator<Item = std::ops::Range<u32>>,
+        paint: &[[f32; 3]],
+    ) -> Caster {
+        self.opaque_parts(gpu, cmd, corners, indices, ranges, (false, Some(paint)))
+    }
+
+    fn opaque_parts(
+        &mut self,
+        gpu: &Gpu,
+        cmd: &mut CommandEncoder,
+        corners: Corners<'_>,
+        indices: &Buffer,
+        ranges: impl IntoIterator<Item = std::ops::Range<u32>>,
+        (moving, paint): (bool, Option<&[[f32; 3]]>),
+    ) -> Caster {
         let ranges: Vec<_> = ranges.into_iter().filter(|r| !r.is_empty()).collect();
         let count: u32 = ranges.iter().map(|r| r.end - r.start).sum();
         let kept = gpu.device.create_buffer(&BufferDescriptor {
@@ -273,7 +300,7 @@ impl Casters {
                 _ => 0,
             },
         };
-        self.mesh_caster(gpu, "Opaque parts", corners, triangles, moving)
+        self.coloured_caster(gpu, "Opaque parts", corners, triangles, moving, paint)
     }
 
     pub(crate) fn mesh_caster(
@@ -283,6 +310,18 @@ impl Casters {
         corners: Corners<'_>,
         triangles: Triangles<'_>,
         moving: bool,
+    ) -> Caster {
+        self.coloured_caster(gpu, label, corners, triangles, moving, None)
+    }
+
+    fn coloured_caster(
+        &mut self,
+        gpu: &Gpu,
+        label: &str,
+        corners: Corners<'_>,
+        triangles: Triangles<'_>,
+        moving: bool,
+        body: Option<&[[f32; 3]]>,
     ) -> Caster {
         let Triangles {
             indices,
@@ -312,25 +351,33 @@ impl Casters {
             mapped_at_creation: false,
         });
         if count != 0 {
+            let stride = if format == 4 {
+                11
+            } else {
+                corners.stride as u32 / 4
+            };
+            // Selection ends in a runtime array, so even a shape without
+            // texture colours supplies one (absent) entry.
+            let selection = [
+                first, count, corner, part, 0, sides, material, format, stride, 0,
+            ];
+            let mut swatches;
+            let words = if let Some(palette) = body.filter(|p| !p.is_empty()) {
+                swatches = Vec::with_capacity(9 + palette.len());
+                swatches.extend_from_slice(&selection[..9]);
+                swatches.extend(palette.iter().map(|rgb| {
+                    let [r, g, b] = rgb.map(|c| (c.clamp(0., 1.).sqrt() * 255.).round() as u32);
+                    r | (g << 8) | (b << 16) | (1 << 24)
+                }));
+                swatches.as_slice()
+            } else {
+                &selection[..]
+            };
             let pick = util::DeviceExt::create_buffer_init(
                 device,
                 &util::BufferInitDescriptor {
                     label: Some(label),
-                    contents: bytemuck::cast_slice(&[
-                        first,
-                        count,
-                        corner,
-                        part,
-                        0,
-                        sides,
-                        material,
-                        format,
-                        if format == 4 {
-                            11
-                        } else {
-                            corners.stride as u32 / 4
-                        },
-                    ]),
+                    contents: bytemuck::cast_slice(words),
                     usage: BufferUsages::STORAGE,
                 },
             );
@@ -691,7 +738,7 @@ impl Rays {
                 &util::BufferInitDescriptor {
                     label: Some(label),
                     contents,
-                    usage: BufferUsages::BLAS_INPUT,
+                    usage: BufferUsages::BLAS_INPUT | BufferUsages::STORAGE,
                 },
             )
         };
@@ -790,9 +837,14 @@ impl Rays {
     pub fn laid(&self) -> &Buffer {
         self.places.as_ref().expect("laid before")
     }
-    /// The same without anything in it.
-    pub fn nothing(&self) -> &Tlas {
-        &self.nothing
+    /// Before laying the ground, or while writing these buffers, use
+    /// the empty scene and inert bindings from its immutable index table.
+    pub fn shading(&self, lit: bool) -> (&Tlas, &Buffer, &Buffer) {
+        if lit && let Some(ground) = &self.places {
+            (&self.tlas, ground, &self.paint().faces)
+        } else {
+            (&self.nothing, &self.faces, &self.faces)
+        }
     }
     /// Lay all of the ground again: it has other colours.
     pub fn forget(&mut self) {

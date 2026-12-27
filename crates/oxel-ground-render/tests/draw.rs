@@ -6283,3 +6283,65 @@ fn calm_converges_to_a_supersampled_ground_and_forgets_cuts() {
     assert!(draw(Upscale::Off, [0.; 2], false) == four);
     assert!(stage.renderer.targets().is_none());
 }
+/// The card is behind the camera. Its colour can only reach black paint and
+/// glass in a reflection. Moving it away should restore the sky on that draw.
+#[test]
+fn a_card_behind_the_camera_shows_in_paint_and_glass() {
+    let mut stage = Stage::new();
+    if !stage.gpu.rays {
+        return;
+    }
+    stage.world = Domain::new_empty(|_: [f64; 2]| Column::default());
+    stage.rays = true;
+    stage.picture.bounce = 1;
+    stage.picture.finish.adapts = 0.;
+    let camera = Orbit {
+        target: Location::new(0., 2., 0.),
+        yaw: 0.,
+        pitch: 0.,
+        range: 5.,
+        following: false,
+        align: false,
+        ..Orbit::default()
+    };
+    let side = camera.eye().relative_to(camera.target)[2].signum() as f32;
+    let panel = |a, b, z, colour, coat| {
+        [(a, 0.5), (b, 0.5), (b, 3.5), (a, 3.5)].map(|(x, y)| SolidVertex {
+            position: [x, y, z * side],
+            normal: [0., 0., if z > 0. { -side } else { side }],
+            colour,
+            coat,
+            rough: 0.6,
+            ..Default::default()
+        })
+    };
+    let two = [0, 1, 2, 0, 2, 3];
+    let mut solids = Solids::default();
+    let gpu = &stage.gpu;
+    let paint = solids.shape(gpu, &panel(-2., 0., 0., [0.; 3], 1.), &two);
+    let pane = solids.glass(gpu, &panel(0., 2., 0., [0.; 3], 0.), &two);
+    let card = solids.shape(gpu, &panel(-7., 7., 7., [0.95, 0., 0.], 0.), &two);
+    solids.restyle(&stage.renderer.kit(gpu)).unwrap();
+    let mut image = |x| {
+        solids.show([(paint, 0.), (pane, 0.), (card, x)].map(|(shape, x)| Part {
+            key: shape as u64 + 1,
+            shape,
+            at: Location::new(x, 0., 0.),
+            turn: [0., 0., 0., 1.],
+        }));
+        stage.among(&camera, SIZE, &[], &mut solids).unwrap()
+    };
+    for _ in 0..8 {
+        image(0.);
+    }
+    let red = image(0.);
+    let sky = image(30.);
+    for x in [205, 275] {
+        let [r, _, b, _] = red.get_pixel(x, 135).0;
+        let [_, _, clear, _] = sky.get_pixel(x, 135).0;
+        assert!(
+            r.saturating_sub(b) > 10 && clear.saturating_sub(b) > 10,
+            "x={x} red {r} blue {b} sky {clear}"
+        );
+    }
+}

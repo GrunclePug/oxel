@@ -21,6 +21,16 @@ pub fn scene_layout(gpu: &Gpu, traced: bool) -> BindGroupLayout {
         visibility: ShaderStages::FRAGMENT | ShaderStages::COMPUTE,
         ..entry
     };
+    let material = |binding| BindGroupLayoutEntry {
+        binding,
+        visibility: ShaderStages::FRAGMENT,
+        ty: BindingType::Buffer {
+            ty: BufferBindingType::Storage { read_only: true },
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    };
     let rays = BindGroupLayoutEntry {
         binding: 25,
         visibility: ShaderStages::FRAGMENT,
@@ -62,9 +72,11 @@ pub fn scene_layout(gpu: &Gpu, traced: bool) -> BindGroupLayout {
         coloured(texture_entry(28, FLOAT, TextureViewDimension::D2Array)),
         super::marks::entry(29),
         rays,
+        material(30),
+        material(31),
     ];
-    // Only shaders that follow rays take the last binding.
-    let entries = &entries[..entries.len() - usize::from(!traced)];
+    // The scene and both of its material buffers travel together.
+    let entries = &entries[..entries.len() - 3 * usize::from(!traced)];
     gpu.device
         .create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("Frame and lighting"),
@@ -112,7 +124,7 @@ pub struct Tables {
     tracks: TextureView,
     haze: TextureView,
     wakes: TextureView,
-    chart: TextureView,
+    pub chart: TextureView,
     net: TextureView,
     churns: TextureView,
     sheets: TextureView,
@@ -367,7 +379,7 @@ impl Tables {
         &self,
         device: &Device,
         layout: &BindGroupLayout,
-        casters: Option<&Tlas>,
+        casters: Option<(&Tlas, &Buffer, &Buffer)>,
     ) -> BindGroup {
         let view = BindingResource::TextureView;
         // In clear weather the shader skips these. Share compatible bindings.
@@ -406,7 +418,13 @@ impl Tables {
             (24, view(&self.swells)),
             (29, view(&self.marks)),
         ];
-        entries.extend(casters.iter().map(|c| (25, c.as_binding())));
+        if let Some((scene, ground, paint)) = casters {
+            entries.extend([
+                (25, scene.as_binding()),
+                (30, ground.as_entire_binding()),
+                (31, paint.as_entire_binding()),
+            ]);
+        }
         let entries: Vec<_> = entries
             .into_iter()
             .map(|(binding, resource)| BindGroupEntry { binding, resource })

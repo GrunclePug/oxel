@@ -103,7 +103,8 @@ fn glass_held(colour:vec3f,mirrors:f32)->f32 {
     let held=glass_held(s.colour,mirrors);
     var clear=material(vec3f(0.),s.finish.x,0.,n);
     clear.owner=OCCLUDERS;
-    let light=style_sky(reflect(-view,n))*mirrors+mirrors/once*film_sun(n,s.p,sun_on(clear,s.p),GLASS_WAVES);
+    let way=reflect(-view,n);
+    let light=pane_light(s.p,n,way)*mirrors+mirrors/once*film_sun(n,s.p,sun_on(clear,s.p),GLASS_WAVES);
     return vec4f(style_air(s.p,light/held)*held,held);
 }
 
