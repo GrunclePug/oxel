@@ -261,7 +261,8 @@ fn pane_reflection(view:vec3f,n:vec3f)->f32 {
     var light=light_material(m,s.p);
     let view=normalize(frame.eye.xyz-s.p);
     let f=pane_reflection(view,m.n);
-    light=mix(light,style_sky(reflect(-view,m.n)),f*(1.-m.snow));
+    let way=reflect(-view,m.n);
+    light=mix(light,pane_light(s.p,m.outer,way),f*(1.-m.snow));
     let alpha=pane_alpha(s.color.w,m.snow,f);
     if burst>0. { light=mix(light,drops_light(),burst*drops_burst(s.p,view,length(frame.eye.xyz-s.p))); }
     return vec4f(style_air(s.p,light),alpha);

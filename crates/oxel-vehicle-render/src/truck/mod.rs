@@ -172,6 +172,8 @@ fn offset(point: Location, origin: Location, scale: f32) -> [f32; 4] {
 struct Part {
     arcs: Option<Box<tyre::Arcs>>,
     coating: [Option<usize>; 2],
+    finish: usize,
+    tint: [f32; 3],
     material: Option<BindGroup>,
     indices: std::ops::Range<u32>,
     original: std::ops::Range<u32>,
@@ -264,7 +266,7 @@ pub struct Truck {
     visible: bool,
 }
 
-fn map(gpu: &Gpu, img: &image::RgbaImage, normal: bool) -> TextureView {
+fn map(gpu: &Gpu, img: &image::RgbaImage, normal: bool) -> (TextureView, [f32; 3]) {
     let mips = pickup::levels(img, normal);
     let texture = gpu.device.create_texture(&TextureDescriptor {
         label: Some("Pickup finish"),
@@ -284,6 +286,12 @@ fn map(gpu: &Gpu, img: &image::RgbaImage, normal: bool) -> TextureView {
         usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
         view_formats: &[],
     });
+    let [r, g, b, _] = mips
+        .last()
+        .expect("a map has its base level")
+        .get_pixel(0, 0)
+        .0;
+    let mean = [r, g, b].map(pickup::linear);
     for (i, m) in mips.into_iter().enumerate() {
         gpu.queue.write_texture(
             TexelCopyTextureInfo {
@@ -303,7 +311,7 @@ fn map(gpu: &Gpu, img: &image::RgbaImage, normal: bool) -> TextureView {
             },
         );
     }
-    texture.create_view(&Default::default())
+    (texture.create_view(&Default::default()), mean)
 }
 
 impl Truck {
@@ -370,6 +378,7 @@ impl Truck {
             let normal = model.pieces.iter().any(|p| p.coating[1] == Some(i));
             map(gpu, img, normal)
         });
+        let (images, means): (Vec<_>, Vec<_>) = images.into_iter().unzip();
         let pure = |v| image::RgbaImage::from_pixel(1, 1, image::Rgba(v));
         Self {
             reach: reach(&model),
@@ -394,22 +403,35 @@ impl Truck {
             parts: model
                 .pieces
                 .into_iter()
-                .map(|p| Part {
-                    coating: p.coating,
-                    material: None,
-                    indices: p.indices,
-                    arcs: p.arcs,
-                    original: p.original,
-                    wheel: p.wheel,
-                    clear: p.clear,
-                    holes: p.holes,
+                .map(|p| {
+                    let point = model.points[model.indices[p.original.start as usize] as usize];
+                    let finish = point.finish[3] as usize;
+                    let mean = p.coating[0].map_or([1.; 3], |i| means[i]);
+                    // Only the body replaces its factor with instance paint.
+                    let tint = if finish == pickup::SHELL {
+                        mean
+                    } else {
+                        std::array::from_fn(|i| point.color[i] * mean[i])
+                    };
+                    Part {
+                        finish,
+                        tint,
+                        coating: p.coating,
+                        material: None,
+                        indices: p.indices,
+                        arcs: p.arcs,
+                        original: p.original,
+                        wheel: p.wheel,
+                        clear: p.clear,
+                        holes: p.holes,
+                    }
                 })
                 .collect(),
             wheel: Arc::new(model.wheel),
             loaded: [0; 4],
             level: [0; 4],
-            white: map(gpu, &pure([255; 4]), false),
-            flat: map(gpu, &pure([128, 128, 255, 255]), true),
+            white: map(gpu, &pure([255; 4]), false).0,
+            flat: map(gpu, &pure([128, 128, 255, 255]), true).0,
             images,
             tile: d.create_sampler(&repeat),
             instances,
@@ -500,7 +522,10 @@ impl Truck {
     pub fn update(&mut self, state: State) {
         self.pose = state.pose;
         self.brake = state.brake;
-        self.paint = state.paint;
+        if self.paint != state.paint {
+            self.casters = None;
+            self.paint = state.paint;
+        }
         self.laden = state.laden;
         self.whole = state.whole;
     }
@@ -955,15 +980,24 @@ impl Actors for Truck {
                 first: 0,
                 count: self.corners,
             };
+            let count = self.parts.iter().map(|p| p.finish + 1).max().unwrap_or(0);
+            let mut colours = vec![[0.; 3]; count];
+            for part in self.parts.iter() {
+                colours[part.finish] = if part.finish == pickup::SHELL {
+                    std::array::from_fn(|i| part.tint[i] * self.paint[i])
+                } else {
+                    part.tint
+                };
+            }
             [false, true].map(|wheel| {
                 let parts = self.parts.iter().filter(|p| p.wheel == wheel && !p.clear);
-                casters.parts(
+                casters.painted_parts(
                     gpu,
                     cmd,
                     corners,
                     &self.indices,
                     parts.map(|p| p.original.clone()),
-                    false,
+                    &colours,
                 )
             })
         });

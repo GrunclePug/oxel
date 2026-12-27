@@ -69,7 +69,7 @@ fn raised(at: [f32; 3], part: usize) -> [f32; 3] {
 
 /// Materials of the model that need their own treatment.
 const GRILLE: usize = 54;
-const SHELL: usize = 59;
+pub(super) const SHELL: usize = 59;
 
 pub struct Piece {
     pub arcs: Option<Box<tyre::Arcs>>,
@@ -310,7 +310,7 @@ impl Pickup {
     }
 }
 
-fn linear(v: u8) -> f32 {
+pub(super) fn linear(v: u8) -> f32 {
     let f = v as f32 / 255.;
     if f <= 0.04045 {
         f / 12.92
