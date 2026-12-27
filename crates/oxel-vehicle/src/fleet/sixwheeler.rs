@@ -169,7 +169,6 @@ fn build() -> Build {
         },
         aids: Aids {
             limits_spin: true,
-            launch: 1.4,
             corrects: 0.,
             corner: 2.,
             ..Aids::default()
