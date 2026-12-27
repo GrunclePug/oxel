@@ -46,6 +46,15 @@ struct Known<K> {
 type Given = Arc<Mutex<BTreeMap<Slot, Push>>>;
 
 impl<K: Copy + Eq> Bumps<K> {
+    /// Register the collector before saving or restoring a world timeline.
+    /// Safe to call again. Worlds without saves can wait for the first body.
+    pub fn attach(&mut self, world: &mut Domain) {
+        if !self.collects {
+            collect(world, self.given.clone());
+            self.collects = true;
+        }
+    }
+
     /// Publish all movers present this tick. Keep the key for as long
     /// as the mover lives. Omitted movers leave the collision world.
     pub fn meet<'a>(
@@ -103,9 +112,7 @@ impl<K: Copy + Eq> Bumps<K> {
             .find(|k| k.key == key && k.which == which)
             .map(|k| k.slot);
         let slot = known.unwrap_or_else(|| {
-            if !std::mem::replace(&mut self.collects, true) {
-                collect(world, self.given.clone());
-            }
+            self.attach(world);
             let slot = world.graph_mut().edit(&ports.bodies).enter(vec![body]);
             self.given
                 .lock()
@@ -151,6 +158,10 @@ impl Guest for Met<'_> {
     fn meet(&mut self, ground: &mut dyn Ground, origin: Location, dt: f64) {
         self.shove();
         self.mover.meet(ground, origin, dt);
+    }
+    fn vehicle(&mut self, origin: Location) -> Option<(&mut Vehicle, oxel_vehicle::Controls)> {
+        self.shove();
+        self.mover.vehicle(origin)
     }
     fn drive(&mut self, road: &mut dyn Road, origin: Location, dt: f64) {
         self.shove();
