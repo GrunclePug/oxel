@@ -27,6 +27,7 @@ lifeskill asset core inventory water
 machine-sound audio burn systems vehicle
 matter systems
 nav asset core world
+net
 npc asset character combat core nav physics world
 physics asset core world
 planet ground space
@@ -34,6 +35,7 @@ plants ground soil systems
 quests
 render anim asset core experimental ui water
 sea hydro systems
+server boat chunks ground net vehicle
 sky soil systems
 soil
 space burn ground sky systems
