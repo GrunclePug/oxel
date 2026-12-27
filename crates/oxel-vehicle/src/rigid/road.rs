@@ -46,6 +46,34 @@ pub struct Rolling {
 /// A [`Ground`] with wheels on it. Everything here has an answer for a road that
 /// is hard, dry and clean.
 pub trait Road: Ground {
+    /// A just-promoted vehicle or a rejected far step needs fine supports
+    /// before immersion and wheel contacts, even on a dormant patch.
+    fn support(&mut self, _vehicle: &Vehicle) {}
+
+    /// One reading of the coarse cell, its plate law and the height under
+    /// pressure. Uniform test roads need no second representation.
+    fn coarse(
+        &self,
+        x: f64,
+        z: f64,
+        pressure: f64,
+        width: f64,
+    ) -> (Surface, Option<bed::Bed>, f64) {
+        (
+            self.sample(x, z),
+            self.bed(x, z, width),
+            self.loaded(x, z, pressure, width),
+        )
+    }
+    /// The bearing of a distant wheel on hard pavement, without edits.
+    fn pavement(&mut self, contact: Contact) {
+        self.apply(contact);
+    }
+    /// Pressure and work left by a distant wheel without a tread raster.
+    fn track(&mut self, contact: Contact) {
+        self.apply(contact);
+    }
+
     /// Last completed revision. A road without change tracking samples the supports.
     fn revision(&self) -> u64 {
         0
@@ -63,6 +91,17 @@ pub trait Road: Ground {
     fn roll(&mut self, contact: Contact, _rolling: Rolling, _tread: Option<&Tread>) {
         self.apply(contact)
     }
+    /// Integrate each member against the ground at the start of a traffic
+    /// step. Only the following serial pass can change that ground.
+    fn traffic<T: Send>(&self, entries: &mut [T], run: impl Fn(&Self, &mut T) + Sync)
+    where
+        Self: Sized,
+    {
+        for e in entries {
+            run(self, e);
+        }
+    }
+
     /// The answers of `find` for each wheel. It only reads the ground,
     /// so a ground with threads to spare can ask for all of them at once.
     fn wheels<T: Send, const W: usize>(&self, find: impl Fn(&Self, usize) -> T + Sync) -> [T; W]
@@ -206,11 +245,30 @@ impl Ground for Lent<'_> {
     }
 }
 impl Road for Lent<'_> {
+    fn coarse(
+        &self,
+        x: f64,
+        z: f64,
+        pressure: f64,
+        width: f64,
+    ) -> (Surface, Option<bed::Bed>, f64) {
+        self.0.coarse(x, z, pressure, width)
+    }
+    fn pavement(&mut self, contact: Contact) {
+        self.0.pavement(contact);
+    }
+    fn track(&mut self, contact: Contact) {
+        self.0.track(contact);
+    }
+
     fn revision(&self) -> u64 {
         self.0.revision()
     }
     fn unchanged(&self, v: &Vehicle, reach: f64, since: u64) -> bool {
         self.0.unchanged(v, reach, since)
+    }
+    fn support(&mut self, vehicle: &Vehicle) {
+        self.0.support(vehicle);
     }
     fn turns(&mut self, vehicle: &Vehicle, dt: f64) {
         self.0.turns(vehicle, dt)

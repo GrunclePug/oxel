@@ -6,6 +6,9 @@ mod carriage;
 pub use carriage::{Carriage, Drive};
 mod contact;
 mod drag;
+mod far;
+pub use far::Detail;
+pub(crate) use far::Reaction;
 mod dynamics;
 mod geometry;
 pub use geometry::{Mould, tyre_distance, tyre_support};
@@ -344,6 +347,8 @@ pub struct Vehicle {
     pub air: Air,
     /// How strongly the ground pulls on which it was last, m/s².
     pub gravity: f64,
+    /// Whether the last advance used axle mechanics.
+    pub distant: bool,
 }
 impl Default for Vehicle {
     fn default() -> Self {
@@ -380,6 +385,7 @@ impl Vehicle {
             power: Power::new(&build, air),
             air,
             gravity: GRAVITY,
+            distant: false,
             build,
         };
         v.sync_wheels();

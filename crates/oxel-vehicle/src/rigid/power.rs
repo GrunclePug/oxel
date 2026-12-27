@@ -23,7 +23,9 @@ pub struct Power {
     low: bool,
     /// Seconds until an engine that drew water runs again.
     wet: f64,
-    pull: Pull,
+    pub(super) pull: Pull,
+    /// Total mass of fuel burned since starting this engine, kg.
+    pub fuel_kg: f64,
     /// Speed of the driven wheels in the last step, rad/s.
     turned: f64,
 }
@@ -49,6 +51,7 @@ impl PartialEq for Power {
     fn eq(&self, o: &Self) -> bool {
         (self.drive, self.pull, self.governed) == (o.drive, o.pull, o.governed)
             && (self.low, self.wet) == (o.low, o.wet)
+            && self.fuel_kg == o.fuel_kg
             && Arc::ptr_eq(&self.make, &o.make)
             && Arc::ptr_eq(&self.gears, &o.gears)
     }
@@ -70,6 +73,7 @@ impl Power {
             low: false,
             wet: 0.,
             pull: Pull::default(),
+            fuel_kg: 0.,
             turned: 0.,
         }
     }
@@ -142,6 +146,7 @@ impl Power {
             wheels,
             dt,
         );
+        self.fuel_kg += self.drive.made.fuel * dt;
         let creeps = self.drive.crank < around.idle_release * self.make.idle;
         if asked == 0. && self.pull.torque * sign > 0. && creeps {
             self.pull = Pull::default();

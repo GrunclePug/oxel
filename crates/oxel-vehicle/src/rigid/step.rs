@@ -47,7 +47,7 @@ impl<const W: usize> Traction<W> {
 /// Shaft speed in rad/s at which the anti-lock valve lets go of a wheel.
 /// The wheels keep turning, so they still steer, and in the air the body
 /// does not take over their spin. Below walking pace they lock.
-fn release_speed(aids: &Aids, forward: f64, w: &Wheel) -> f64 {
+pub(super) fn release_speed(aids: &Aids, forward: f64, w: &Wheel) -> f64 {
     if !aids.holds_free {
         return 0.;
     }
@@ -189,10 +189,26 @@ impl<const W: usize> Guide<W> {
 
 impl Vehicle {
     pub fn step(&mut self, dt: f64, controls: Controls, ground: &mut impl Road) {
+        self.step_at(Detail::Full, dt, controls, ground);
+    }
+    /// Advance by elapsed seconds. Unsupported standing conditions keep full detail.
+    pub fn step_at(&mut self, detail: Detail, dt: f64, controls: Controls, ground: &mut impl Road) {
         if !dt.is_finite() || dt <= 0. {
             return;
         }
-        let mut controls = controls;
+        let decision = self.prepare(detail, dt, controls, ground);
+        self.finish(dt, decision, ground);
+    }
+
+    /// Far vehicles can read the same ground in parallel. A rejected step
+    /// keeps its processed controls so a pedal tap is counted only once.
+    pub(crate) fn prepare(
+        &mut self,
+        detail: Detail,
+        dt: f64,
+        mut controls: Controls,
+        ground: &impl Road,
+    ) -> Result<Reaction, Controls> {
         if !controls.steer.is_finite() {
             controls.steer = 0.;
         }
@@ -200,9 +216,29 @@ impl Vehicle {
             controls.throttle = 0.;
         }
         self.pedal.read(&mut controls, &self.build.aids, dt);
+        self.tyre = controls.tyre;
+        let reaction = if detail == Detail::Far && self.can_simplify() {
+            self.far(dt, controls, ground)
+        } else {
+            None
+        };
+        self.distant = reaction.is_some();
+        reaction.ok_or(controls)
+    }
+
+    pub(crate) fn finish(
+        &mut self,
+        dt: f64,
+        decision: Result<Reaction, Controls>,
+        ground: &mut impl Road,
+    ) {
+        let controls = match decision {
+            Ok(reaction) => return self.stamp(ground, dt, reaction),
+            Err(controls) => controls,
+        };
+        ground.support(self);
         let steps = (dt / MAX_STEP).ceil() as usize;
         let h = dt / steps as f64;
-        self.tyre = controls.tyre;
         if self.carriage.is_some() {
             let mut sum = [0.; 2];
             for _ in 0..steps {
@@ -271,7 +307,11 @@ impl Vehicle {
     }
     // Braking the faster half-shaft cannot catch two wheels spinning together.
     // Judge excess tread speed at each loaded patch, allowing for cornering.
-    fn limit_spin(&self, mut hands: Hands, driven: impl Iterator<Item = usize>) -> Hands {
+    pub(super) fn limit_spin(
+        &self,
+        mut hands: Hands,
+        driven: impl Iterator<Item = usize>,
+    ) -> Hands {
         let aids = self.build.aids;
         let direction = hands.controls.throttle.signum();
         let mut load = 0.;
@@ -314,7 +354,7 @@ impl Vehicle {
         s.water_depth > 0. && y < s.height + s.water_depth + ground.wave(x, z).height
     }
     /// What somebody at the wheel does with what is asked of them.
-    fn drives(&self, mut controls: Controls) -> Hands {
+    pub(super) fn drives(&self, mut controls: Controls) -> Hands {
         let ahead = dot(self.velocity, self.forward());
         // Nobody throws a gearbox into reverse on the move. In the air there is no move.
         let rolls = self.wheels.iter().any(|w| w.grounded);

@@ -56,7 +56,7 @@ pub(super) fn holds(
 }
 /// Grip relative to the off-road tyre on the same ground, reduced when mud or snow fills
 /// the grooves (`fill` in 0..=1).
-fn bite(grips: &Grips, tyre: TyreKind, bed: &Surface, fill: f64) -> f64 {
+pub(super) fn bite(grips: &Grips, tyre: TyreKind, bed: &Surface, fill: f64) -> f64 {
     let fill = if tyre == TyreKind::Chains {
         0.
     } else {

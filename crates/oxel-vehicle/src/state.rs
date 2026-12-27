@@ -8,7 +8,7 @@ use oxel_systems::state::{self, invalid};
 use serde::{Deserialize, Deserializer};
 use std::{io, sync::LazyLock};
 
-const VERSION: u16 = 4;
+const VERSION: u16 = 5;
 
 static NAMES: LazyLock<Vec<&str>> = LazyLock::new(|| fleet::all().map(|b| b.name).into());
 
@@ -34,6 +34,8 @@ fn check(v: &Vehicle) -> io::Result<()> {
         || v.wheels.len() != n
         || v.leans.len() != v.build.body.points.len()
         || !v.is_sound()
+        || !v.power.fuel_kg.is_finite()
+        || v.power.fuel_kg < 0.
         || !valid_coat(&v.body_coat)
         || v.first.checked_add(n).is_none()
         || v.power.gears != v.build.gears
@@ -48,8 +50,8 @@ fn check(v: &Vehicle) -> io::Result<()> {
         if w.mount != *mount
             || !valid_coat(&w.coat)
             || !w.coating_kg.is_finite()
-            || w.coating_kg < 0.
-            || !w.coverage.is_finite()
+            || w.coating_kg != w.coat.kg
+            || !(0. ..=1.).contains(&w.coverage)
             || !w.moisture.is_finite()
         {
             return Err(invalid("wheel does not fit build"));
