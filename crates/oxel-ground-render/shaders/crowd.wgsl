@@ -421,8 +421,8 @@ struct LeafLight {
     if cover<0.5 || page.a<=0. || page.a>=CROWD_SOLID { discard; }
     let base=CrowdOut(s.clip,s.p,s.normal,s.uv,s.height,s.kind,s.more,s.open);
     let m=surface_material(crowd_material(base,page.rgb));
-    let motion=motion_px(s.clip.xy,s.prev_p,s.has_prev>0.5);
-    return GbufferOut(vec4f(0.),motion,vec4f(m.n,0.),vec4f(m.albedo,m.roughness));
+    let motion=vertex_motion(s.clip.xy,s.prev_p,s.has_prev>0.5);
+    return GbufferOut(vec4f(0.),motion.xy,surface_guide(m,m.n,motion.z,0.),vec4f(m.albedo,m.roughness));
 }
 @fragment fn crowd_cut_fs(s:CrowdOut)->@location(0) vec4f {
     return crowd_lit(s,crowd_page(s.uv,s.kind,crowd_haze(s.uv)).rgb);
