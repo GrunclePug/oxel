@@ -576,6 +576,10 @@ pub struct Coat {
     pub(crate) dipped: Vec<bool>,
     /// Last pose where `dip` scanned the ground, and ground/water heights then.
     pub(crate) dipped_at: Option<(Vec3, Quat, [f64; 2])>,
+    /// Cumulative linear + rotational surface drift since the last full `dip` scan, m.
+    pub(crate) dipped_drift: f64,
+    /// Whether any tile was in ground contact at the last `dip` scan.
+    pub(crate) any_ground: bool,
     /// What groups of tiles have saved up from the air. Empty before anything came.
     pub(crate) doses: Vec<Dose>,
     /// Which of them look next.
@@ -618,6 +622,8 @@ impl Coat {
             floor: Floor::default(),
             dipped: vec![],
             dipped_at: None,
+            dipped_drift: 0.,
+            any_ground: false,
             lays: 0,
             doses: vec![],
             rests: 0.,
@@ -667,7 +673,19 @@ impl Coat {
     /// Forget where it last dipped, after an instantaneous move.
     pub fn moved(&mut self) {
         self.dipped_at = None;
+        self.dipped_drift = 0.;
+        self.any_ground = false;
         self.calm = None;
+    }
+    /// Whether this coat is clean, already scanned, and still inside its rest window between
+    /// periodic ground-level checks.
+    pub fn is_idle_clean(&self, dt: f64) -> bool {
+        self.is_empty() && self.dipped_at.is_some() && self.rests + dt < 0.25
+    }
+    /// Advance the rest timer of a clean stationary coat without scanning or stepping.
+    pub fn rest_step(&mut self, dt: f64) {
+        self.rests += dt;
+        self.stats = Stats::default();
     }
     /// Whether `step` has enough coated tiles to benefit from parallel workers.
     pub fn may_parallel(&self, motion: &Motion, air: &Air, dt: f64) -> bool {
@@ -924,13 +942,19 @@ impl Coat {
     pub fn deep(&self, spot: u32) -> f32 {
         self.deep[spot as usize]
     }
-    pub(crate) fn is_clean(&self, place: usize) -> bool {
-        self.of[place] == NONE
+    /// Whether this tile holds any soil, snow or soot that water can soak into or wash off.
+    pub(crate) fn has_washable(&self, place: usize) -> bool {
+        let Some(tile) = self.tiles.get(self.of[place] as usize) else {
+            return false;
+        };
+        [0, 1, 2, 3, 4, 7]
+            .into_iter()
+            .any(|k| tile.heaps[k].iter().any(|&h| weight(h) > 0))
     }
     /// Whether it has to look where it lies: always if it moves, and now and then at rest.
     pub(crate) fn wakes(&mut self, motion: &Motion, dt: f64, often: f64) -> bool {
         self.rests += dt;
-        let moves = norm(motion.velocity) + norm(motion.spin) > 1e-3;
+        let moves = norm(motion.velocity) + norm(motion.spin) * self.surface.reach > 0.01;
         if !moves && self.rests < often && !self.dips.is_empty() {
             return false;
         }

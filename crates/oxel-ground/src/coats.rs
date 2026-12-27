@@ -129,6 +129,22 @@ impl Domain {
     /// The same as [`Self::act_on`] for something that is here now, whoever moved it. Call
     /// it after each step. What turns by more than half a turn in one needs `act_on`.
     pub fn wear(&mut self, worn: &mut Worn, at: Location, turn: Quat, dt: f64) {
+        if let Some(old) = worn.last
+            && worn.coat.is_idle_clean(dt)
+            && !self.bed.debris.has_thrown()
+            && !self.bed.debris.has_floating()
+        {
+            let shift = norm(at.relative_to(old.at));
+            let dot_q = (0..4).map(|k| turn[k] * old.turn[k]).sum::<f64>().abs();
+            let turned = 2. * (1. - dot_q * dot_q).max(0.).sqrt() * worn.coat.surface().reach;
+            if shift + turned < 1e-4 {
+                let falls = self.falling();
+                if falls.rain <= 0. && falls.snow <= 0. {
+                    worn.coat.rest_step(dt);
+                    return;
+                }
+            }
+        }
         let gravity = {
             let law = self.graph().look(&self.tick.ports.gravity);
             law.at(at, 0., self.graph().now())

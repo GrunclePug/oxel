@@ -86,20 +86,20 @@ pub fn dip(coat: &mut Coat, motion: &Motion, bed: &mut impl Bed, dt: f64) -> Dip
     if dt <= 0. || !coat.wakes(motion, dt, RESTS) {
         return books;
     }
-    // If the body barely moved since the last look and the surface under its middle did not
-    // move either, nothing new can enter or leave contact (unless dirty tiles are washing in
-    // moving water).
-    if let Some((was_at, was_turn, was_under)) = coat.dipped_at {
-        let shift = norm(sub(motion.at, was_at));
+    // If the body barely moved since the last full scan and the ground/water surface under its
+    // middle did not move either, nothing new can enter or leave contact (unless sliding in the
+    // ground or dirty tiles are washing in moving water).
+    let speed = norm(motion.velocity) + norm(motion.spin) * surface.reach;
+    if let Some((_, was_turn, was_under)) = coat.dipped_at {
+        coat.dipped_drift += speed * dt;
         let dot_q = (0..4)
             .map(|k| motion.turn[k] * was_turn[k])
             .sum::<f64>()
             .abs()
             .min(1.);
         let turned = 2. * (1. - dot_q * dot_q).max(0.).sqrt() * surface.reach;
-        let calm = shift + turned < 0.25 * surface.pitch
-            && norm(motion.velocity) + norm(motion.spin) * surface.reach < 0.01;
-        if calm {
+        let sliding = coat.any_ground && speed >= 0.01;
+        if !sliding && coat.dipped_drift + turned < 0.25 * surface.pitch {
             let now = bed.under(motion.at);
             let levels = now.map_or([f64::NEG_INFINITY; 2], |u| {
                 [motion.at[1] + u.ground, motion.at[1] + u.water]
@@ -108,13 +108,11 @@ pub fn dip(coat: &mut Coat, motion: &Motion, bed: &mut impl Bed, dt: f64) -> Dip
                 (levels[k] == was_under[k])
                     || (levels[k] - was_under[k]).abs() < 0.25 * surface.pitch
             });
-            let flow = now.map_or(0., |u| norm(u.flow));
-            let washes = (flow > 0.01 || coat.stats().coated > 0)
-                && coat
-                    .dips
-                    .iter()
-                    .enumerate()
-                    .any(|(p, d)| d.water != 0 && !coat.is_clean(p));
+            let washes = coat
+                .dips
+                .iter()
+                .enumerate()
+                .any(|(p, d)| d.water != 0 && coat.has_washable(p));
             if same && !washes {
                 return books;
             }
@@ -153,6 +151,8 @@ pub fn dip(coat: &mut Coat, motion: &Motion, bed: &mut impl Bed, dt: f64) -> Dip
         [end.at[1] + u.ground, end.at[1] + u.water]
     });
     coat.dipped_at = Some((end.at, end.turn, levels));
+    coat.dipped_drift = 0.;
+    coat.any_ground = coat.dips.iter().any(|d| d.ground != 0);
     (coat.floor, coat.dipped) = (floor, dipped);
     books
 }
@@ -487,7 +487,7 @@ impl Hand<'_> {
 
     /// Water soaks into what it covers, and wears it off where it streams past.
     fn drown(&mut self, place: usize, which: u64, at: Vec3, bed: &mut impl Bed) {
-        if self.coat.is_clean(place) {
+        if !self.coat.has_washable(place) {
             return;
         }
         let Some(under) = bed.under(at) else { return };
