@@ -3,7 +3,7 @@
 use crate::{
     plate::{self, DIRT},
     prints::{self, Bed as Print},
-    scene::{Body, Corner, Form, Graph, Scene, Seen, Skin, Stand, Triangles, View},
+    scene::{Body, Corner, Form, Graph, Meadow, Scene, Seen, Skin, Stand, Triangles, View},
     skin,
     soil_bin::{Bed, SoilBin},
 };
@@ -148,7 +148,8 @@ pub fn dam_break_box() -> Scene {
     )
     .cite("Kleefsman et al. 2005 (MARIN)")
     .x_bounds(Some(0.), Some(7.))
-    .y_bounds(Some(0.), Some(0.6));
+    .y_bounds(Some(0.), Some(0.6))
+    .meadow(Meadow::around([[wall(-3), wall(-9)], [wall(4), wall(14)]], -0.1));
     scene.play.seen.bodies = vec![obstacle];
     scene.play.seen.outlines = first_outlines;
     scene
@@ -186,16 +187,65 @@ pub fn dam_break_flume() -> Scene {
             .collect()
     };
     let side = CELL;
+    // Pale laboratory backboard with 10 cm depth bands + steel release-gate frame at z = 0
+    // so the transparent wave front pops cleanly in profile without altering flume physics.
+    let mut flume_rig = mesh::Shape::default();
+    let z_lo = -0.38 * SCALE;
+    let z_hi = 1.6 * SCALE;
+    let z_mid = 0.5 * (z_lo + z_hi);
+    let z_half = 0.5 * (z_hi - z_lo);
+    let board_look = mesh::look([0.78, 0.80, 0.82], 0.85, 0.);
+    let tick_look = mesh::look([0.22, 0.25, 0.28], 0.80, 0.);
+    let gate_look = mesh::look([0.14, 0.15, 0.17], 0.45, 0.82);
+    flume_rig.block(
+        DVec3::new(-side + 0.032, 0.19, z_mid),
+        DVec3::new(0.008, 0.19, z_half),
+        0.002,
+        board_look,
+    );
+    for cm in [10, 20, 30] {
+        let y = f64::from(cm) * 0.01;
+        flume_rig.block(
+            DVec3::new(-side + 0.041, y, z_mid),
+            DVec3::new(0.002, 0.003, z_half - 0.01),
+            0.,
+            tick_look,
+        );
+    }
+    // Steel dam-gate frame spanning the flume at z = 0 (lintel well above initial water).
+    flume_rig.block(
+        DVec3::new(-side + 0.018, 0.24, 0.),
+        DVec3::new(0.014, 0.24, 0.014),
+        0.003,
+        gate_look,
+    );
+    flume_rig.block(
+        DVec3::new(side - 0.018, 0.24, 0.),
+        DVec3::new(0.014, 0.24, 0.014),
+        0.003,
+        gate_look,
+    );
+    flume_rig.block(
+        DVec3::new(0., 0.47, 0.),
+        DVec3::new(side, 0.016, 0.016),
+        0.003,
+        gate_look,
+    );
+    let rig_body = Body {
+        form: skin(&flume_rig, 1.),
+        at: Location::ZERO,
+        turn: FLAT,
+    };
     let graph = Graph {
         axes: ["metres beyond the gate", "metres of water"],
         measured: vec![],
         ours: sample_profile(&world),
     };
-    Scene::new(
+    let mut scene = Scene::new(
         world,
-        "A dam breaks over a wet floor at 2.22× Froude scale. The line is the water surface from each photograph.",
+        "A dam breaks over a wet floor at 2.22× Froude scale. The line is the water surface from each photograph against 10 cm backboard bands.",
         lasts,
-        view(at(0., 0.1, 0.9), 3.3, -1.45, 0.4),
+        view(at(0., 0.14, 0.65), 2.35, -1.32, 0.30),
         graph,
         move |world, seen, dt| {
             world.step_empty(dt, Location::ZERO);
@@ -209,6 +259,9 @@ pub fn dam_break_flume() -> Scene {
     .cite("Jánosi et al. 2004 (2.22× Froude)")
     .x_bounds(Some(0.), Some(1.5))
     .y_bounds(Some(0.), Some(0.36))
+    .meadow(Meadow::around([[-CELL, -0.38 * SCALE], [CELL, 1.6 * SCALE]], -0.1));
+    scene.play.seen.bodies = vec![rig_body];
+    scene
 }
 
 /// The column of `sand/column-collapse` that is as high as it is wide in
@@ -255,7 +308,8 @@ pub fn sand_column() -> Scene {
     .cite("Lube et al. 2004 (a = 1)")
     .legend("measured runout", "simulated")
     .x_bounds(Some(0.), Some(7. * fall))
-    .y_bounds(Some(0.), Some(3.6));
+    .y_bounds(Some(0.), Some(3.6))
+    .meadow(Meadow::around([[-reach; 2], [reach; 2]], 0.));
     scene.play.seen.outlines = vec![ring([0., 0.012, 0.], ends)];
     scene
 }
@@ -357,7 +411,8 @@ pub fn plate_on_loam() -> Scene {
     )
     .cite("Rashidi et al. 2012 (1460 kg/m³ loam)")
     .x_bounds(Some(0.), Some(0.16))
-    .y_bounds(Some(0.), Some(480.));
+    .y_bounds(Some(0.), Some(480.))
+    .meadow(Meadow::around(corners, -0.4));
     press(&mut scene.play.seen, 0., start);
     scene.play.seen.outlines = vec![first_target];
     scene
@@ -377,6 +432,7 @@ fn wheel(
     const RUN: f64 = 4.2;
     // The bin lets the wheel stand for a second first.
     let corners = [[-1.1, -1.], [1.1, 5.]];
+    let winter = bed.1 < 1.;
     let mut world =
         SoilBin::world_only(Stand::new(bed, corners, -0.3), [-1.1..1.1, -1.0..5.0], load);
     let start = world.sample(at(0.9, 0., 2.)).height;
@@ -434,7 +490,12 @@ fn wheel(
     )
     .cite(cite)
     .x_bounds(Some(0.), Some(RUN))
-    .y_bounds(Some(0.), Some(top));
+    .y_bounds(Some(0.), Some(top))
+    .meadow(if winter {
+        Meadow::around(corners, -0.3).winter()
+    } else {
+        Meadow::around(corners, -0.3)
+    });
     scene.play.seen.bodies = axle(first);
     // Above-ground arches placed where the top of the tyre should pass, clear of the 0.45 m axle.
     let side = 0.52;
@@ -603,7 +664,8 @@ pub fn ball_into_sand() -> Scene {
     )
     .cite("Calvetti & di Prisco 2012")
     .x_bounds(Some(0.), Some(2.5))
-    .y_bounds(Some(0.), Some(0.5));
+    .y_bounds(Some(0.), Some(0.5))
+    .meadow(Meadow::around(corners, -0.3));
     scene.play.seen.bodies = first;
     scene.play.seen.outlines = vec![ring([0.03, BALL - DEPTH, 0.02], BALL + 0.03)];
     scene
@@ -648,7 +710,8 @@ pub fn ball_into_water() -> Scene {
     )
     .cite("Kramer et al. 2021")
     .x_bounds(Some(0.), Some(6.))
-    .y_bounds(Some(-0.18), Some(0.18));
+    .y_bounds(Some(-0.18), Some(0.18))
+    .meadow(Meadow::around([[-20. * CELL; 2], [20. * CELL; 2]], 0.));
     scene.play.seen.bodies = first;
     scene.play.seen.outlines = vec![ring([0., DEEP + 0.055, 0.], BALL + 0.03)];
     scene
@@ -686,27 +749,35 @@ pub fn print_under_snow() -> Scene {
     let surface = world.sample(middle).height;
     let side = |i: i32| (f64::from(i) + 0.5) * CELL;
     let cells = move || (-7..7).flat_map(move |i| (-7..7).map(move |k| at(side(i), 0., side(k))));
+    let measured_curve: Vec<[f64; 2]> = [
+        [117., 28.],
+        [161., 24.],
+        [189., 21.5],
+        [215., 19.5],
+        [255., 19.5],
+    ]
+    .map(|p| [p[0], p[1] / 77.])
+    .to_vec();
+    let decay_curve: Vec<[f64; 2]> = std::iter::once([0., 1.])
+        .chain(measured_curve.iter().copied())
+        .collect();
+    let ridge_bar = move |snow_m: f64| {
+        let share = along(&decay_curve, 1e3 * snow_m);
+        let y = surface + snow_m + bare * share;
+        vec![at(0.3, y, -0.24), at(0.3, y, 0.24)]
+    };
     let graph = Graph {
         axes: ["millimetres of new snow", "share of the ridge left to see"],
-        measured: vec![
-            [
-                [117., 28.],
-                [161., 24.],
-                [189., 21.5],
-                [215., 19.5],
-                [255., 19.5],
-            ]
-            .map(|p| [p[0], p[1] / 77.])
-            .to_vec(),
-        ],
+        measured: vec![measured_curve],
         ours: vec![[0., 1.]],
     };
+    let first_outline = ridge_bar(0.);
     let mut last_sampled = 0.;
     let mut scene = Scene::new(
         world,
-        "Snow falls on a tyre print and a low ridge beside it; the curve tracks the ridge height. Dug out again, both are still there.",
+        "Snow falls on a tyre print and a ridge beside a 5 cm depth stake; the amber bar marks the measured ridge height. Dug out again, both are still there.",
         LASTS,
-        view(at(0., surface, 0.), 1.9, 0.5, 0.75),
+        view(at(0.05, surface + 0.10, 0.), 1.75, -0.82, 0.42),
         graph,
         move |world, seen, dt| {
             let [starts, ends, digs] = TIMES;
@@ -732,6 +803,8 @@ pub fn print_under_snow() -> Scene {
                 }
             }
             world.step_empty(dt, middle);
+            let now_snow = world.sample(at(0.3, 0., 0.)).snow;
+            seen.outlines = vec![ridge_bar(now_snow)];
             if falls > 0. && (seen.time - last_sampled >= 0.1 || seen.time >= ends) {
                 last_sampled = seen.time;
                 let left = prints::rise(world, 0.3, SPACING) / bare;
@@ -741,16 +814,28 @@ pub fn print_under_snow() -> Scene {
     )
     .cite("Filhol & Sturm 2019")
     .x_bounds(Some(0.), Some(260.))
-    .y_bounds(Some(0.), Some(1.05));
-    // Fixed ruler post so snow buildup stays legible against a steady camera.
+    .y_bounds(Some(0.), Some(1.05))
+    .meadow(Meadow::around(corners, 0.).winter());
+    // Graduated 5 cm snow-depth stake beside the print so snowfall and excavation read clearly.
+    let mut stake = mesh::Shape::default();
+    let dark = mesh::look([0.07, 0.08, 0.09], 0.72, 0.);
+    let pale = mesh::look([0.86, 0.84, 0.78], 0.72, 0.);
+    for band in 0..8 {
+        let look = if band % 2 == 0 { dark } else { pale };
+        let y = f64::from(band) * 0.05 + 0.025;
+        stake.block(
+            DVec3::new(0., y, 0.),
+            DVec3::new(0.018, 0.025, 0.018),
+            0.002,
+            look,
+        );
+    }
     scene.play.seen.bodies = vec![Body {
-        form: Form::Rod {
-            radius: 0.012,
-            half: 0.15,
-        },
-        at: at(0.62, surface + 0.15, 0.62),
+        form: skin(&stake, 1.),
+        at: at(0.38, surface, -0.32),
         turn: FLAT,
     }];
+    scene.play.seen.outlines = vec![first_outline];
     scene
 }
 
@@ -809,7 +894,8 @@ pub fn puff_in_wind() -> Scene {
     )
     .cite("Smith & Hay 1961 (sigma_y)")
     .x_bounds(Some(0.), Some(100.))
-    .y_bounds(Some(0.), Some(6.));
+    .y_bounds(Some(0.), Some(6.))
+    .meadow(Meadow::around(corners, 0.));
     scene.play.seen.outlines = initial_markers;
     scene
 }

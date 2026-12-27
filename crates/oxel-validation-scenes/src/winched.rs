@@ -1,7 +1,7 @@
 //! A winch pulls a tree over and drags it into a pond. Roots, soil, cable, stem
 //! and water each have their part in it.
 use crate::rope;
-use crate::scene::{Body, Corner, Form, Graph, Scene, Skin, Stand, Triangles, View};
+use crate::scene::{Body, Corner, Form, Graph, Meadow, Scene, Skin, Stand, Triangles, View};
 use glam::DVec3 as V;
 use oxel_ground::{Column, Domain, Location, systems::Slot};
 use oxel_plants::{
@@ -125,11 +125,29 @@ pub fn ends(d: &Drawn) -> (V, V) {
     let (a, b) = (&d.links[0], d.links.last().expect("a tree has links"));
     (a.put(a.span[0] * V::Y) + at, b.put(b.span[1] * V::Y) + at)
 }
+/// Linear base colour when a `Material` expects a texture page (since `Form::Skin` draws
+/// vertex colour without sampling bark or leaf atlases).
+fn surface_base(surface: Surface) -> [f32; 3] {
+    match surface {
+        Surface::Bark => [0.16, 0.095, 0.058],
+        Surface::Leaf => [0.052, 0.115, 0.038],
+        Surface::Twig | Surface::Twigs => [0.11, 0.072, 0.044],
+        Surface::Snow => [0.85, 0.88, 0.92],
+        Surface::Wood | Surface::Rings => [0.48, 0.34, 0.20],
+        Surface::Soil => [0.09, 0.065, 0.042],
+    }
+}
+
 /// The look of a stretch of the tree: triangles by the height at which they hang.
 pub fn stretch(parts: &[Part], [low, high]: [f64; 2]) -> Form {
     let mut out = Triangles::default();
     for part in parts {
         let leaf = part.material.surface == Surface::Leaf;
+        let base = if part.material.pages.is_some() {
+            surface_base(part.material.surface)
+        } else {
+            [1.; 3]
+        };
         for three in part.indices.chunks(3) {
             let hangs = f64::from(part.vertices[three[0] as usize].hangs);
             if hangs < low || hangs >= high {
@@ -157,7 +175,7 @@ pub fn stretch(parts: &[Part], [low, high]: [f64; 2]) -> Form {
                         at: v.position,
                         normal: v.normal.map(|n| side * n),
                         colour: std::array::from_fn(|k| {
-                            deep * (m.low[k] + (m.high[k] - m.low[k]) * share)
+                            base[k] * deep * (m.low[k] + (m.high[k] - m.low[k]) * share)
                         }),
                         rough: m.roughness,
                         metal: 0.,
@@ -232,11 +250,11 @@ impl Looks {
             }
         }
         let cable = match winch.forest.cable(world, winch.cable) {
-            Some((_, [a, b])) => Some(rope(a, b, 0.012)),
+            Some((_, [a, b])) => Some(rope(a, b, 0.028)),
             None if winch.phase == 0 => Some(rope(
                 Location::new(0., HOLDS, 0.),
                 Location::new(POST[0], POST[1], POST[2]),
-                0.012,
+                0.028,
             )),
             None => None,
         };
@@ -292,10 +310,10 @@ pub fn winched_tree() -> Scene {
         "A winch across the pond pulls a spruce over. The roots hold within the band if they are as strong as real ones, tear out a plate of soil, and the stem ends in the water.",
         26.,
         View {
-            middle: Location::new(9., 3.2, 0.),
-            range: 25.,
-            yaw: 0.32,
-            pitch: 0.26,
+            middle: Location::new(6.2, 2.8, 0.),
+            range: 19.5,
+            yaw: 0.40,
+            pitch: 0.24,
         },
         graph,
         move |world, seen, dt| {
@@ -309,7 +327,20 @@ pub fn winched_tree() -> Scene {
     )
     .cite("Lundström et al. 2007 (mean ± 11)")
     .x_bounds(Some(0.), Some(30.))
-    .y_bounds(Some(0.), Some(30.));
+    .y_bounds(Some(0.), Some(30.))
+    .meadow(Meadow::around(CORNERS, -2.4));
     scene.play.seen.bodies = first;
+    // Vertical plumb and 15 deg lean guide at the trunk foot connecting the tree to the graph's lean axis.
+    let tip_angle = 15_f64.to_radians();
+    let guide_h = 4.6;
+    let plumb = vec![
+        Location::new(0., 0.05, -0.6),
+        Location::new(0., guide_h, -0.6),
+    ];
+    let tipped = vec![
+        Location::new(0., 0.05, -0.6),
+        Location::new(guide_h * tip_angle.sin(), guide_h * tip_angle.cos(), -0.6),
+    ];
+    scene.play.seen.outlines = vec![plumb, tipped];
     scene
 }

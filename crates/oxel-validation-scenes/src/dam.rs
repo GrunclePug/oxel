@@ -2,7 +2,7 @@
 //! goes with the water. The dams of Schmocker 2011 were 20 cm high and lost half
 //! of that within 20 s.
 use crate::{
-    scene::{Body, Graph, Scene, Stand, View},
+    scene::{Body, Graph, Meadow, Scene, Stand, View},
     skin,
 };
 use glam::{DQuat, DVec3};
@@ -126,8 +126,8 @@ pub fn flow() -> f64 {
 }
 /// The tap runs into the pool until the water goes over the dam.
 pub fn overtopped() -> Scene {
-    // Camera sits on the +Z side (yaw = 3.09), so leave out the +Z rim.
-    let (world, flume) = flume_with_rims(ground, [[true, true], [true, false]]);
+    // Camera sits on the +X side (yaw = -1.05, 3/4 sunlit by the 165 deg sun), so leave out the +X rim.
+    let (world, flume) = flume_with_rims(ground, [[true, true], [false, true]]);
     let mut log = mesh::Shape::default();
     log.lathe(
         &[
@@ -180,10 +180,10 @@ pub fn overtopped() -> Scene {
         "Water runs over a dam of sand and takes a raft along. The orange bar and line show the crest of a dam in Zurich, as if it were this large. Ours stands far too well.",
         32.,
         View {
-            middle: Location::new(0.5, 0.3, 0.6),
-            range: 7.,
-            yaw: 3.09,
-            pitch: 0.68,
+            middle: Location::new(0., 0.55, 0.3),
+            range: 6.8,
+            yaw: -1.05,
+            pitch: 0.36,
         },
         graph,
         move |world, seen, dt| {
@@ -208,7 +208,11 @@ pub fn overtopped() -> Scene {
     )
     .cite("Schmocker 2011, test 52 (5.49×)")
     .x_bounds(Some(0.), Some(32.))
-    .y_bounds(Some(0.), Some(1.2));
+    .y_bounds(Some(0.), Some(1.2))
+    .meadow(Meadow::around(
+        [[-0.5 * ACROSS, ALONG[0]], [0.5 * ACROSS, ALONG[2]]],
+        -PIT,
+    ));
     scene.play.seen.bodies = first;
     scene.play.seen.outlines = vec![crest_bar(his(0.))];
     scene
