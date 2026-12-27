@@ -845,6 +845,18 @@ impl Field {
             let clear = |at: &Location| dry(at) && bumps::is_free(&self.world, *at, 0.35);
             let sides = [0., PI, 0.5 * PI, -0.5 * PI, 0.25 * PI, 0.75 * PI].map(beside);
             let find = |good: &dyn Fn(&Location) -> bool| sides.into_iter().find(good);
+            if card.is_person()
+                && let Some(deck) = sides
+                    .into_iter()
+                    .filter(&free)
+                    .find_map(|at| self.bumps.landing(&self.world, from, at))
+            {
+                let i = self.put(card, deck, here.heading());
+                if let Some(person) = self.crafts[i].1.walker() {
+                    person.relocate(deck, here.heading());
+                }
+                return i;
+            }
             let at = find(&|at| !card.is_person() || clear(at) && free(at))
                 .or_else(|| find(&clear))
                 .or_else(|| find(&dry))

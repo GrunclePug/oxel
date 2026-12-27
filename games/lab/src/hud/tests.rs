@@ -557,7 +557,13 @@ fn board_the_skiff_from_the_jetty_and_fill_the_spare_seats() {
     step(&mut d, tap(Key::E));
     assert!(d.game.here().card.is_person());
     let at = d.game.here().at;
-    assert!(d.field.world.sample(at).water < 0.1, "{at:?}");
+    let bed = d.field.world.sample(at);
+    let [x, y, _] = at.relative_to(oxel_ground::Location::ZERO);
+    assert!(
+        bed.water > 0.7 && y > bed.height + bed.water && (x - 31.).abs() < 0.8,
+        "off the jetty at {at:?} in {} m of water",
+        bed.water
+    );
     assert_eq!(d.game.desk.near.unwrap().key, "skiff");
     assert!(
         d.game

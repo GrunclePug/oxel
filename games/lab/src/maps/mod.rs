@@ -233,7 +233,8 @@ const LAKE: [Site; 8] = [
             // Allow for a six-engine refit in place. The outer cowling
             // reaches 2.05 m from centre and the timber face is at x = 1.5.
             berth("boat", [3.75, 8.], 0.),
-            berth("skiff", [4.12, 16.6], 0.),
+            // At the deep end of the beach jetty, clear of the launch's way out.
+            berth("skiff", [34.24, 37.], 0.),
             berth("crate", [-11., 21.], 0.5),
             RALLY,
             SEDAN,

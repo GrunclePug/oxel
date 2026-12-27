@@ -58,7 +58,7 @@ impl Deck {
         add(self.velocity, cross(self.spin, arm))
     }
     /// The highest top at or below `y` over a place, and its normal.
-    pub(crate) fn top(&self, [x, y, z]: Vec3, origin: Location, ahead: f64) -> Option<(f64, Vec3)> {
+    pub fn top(&self, [x, y, z]: Vec3, origin: Location, ahead: f64) -> Option<(f64, Vec3)> {
         let up = inverse(self.turn, Y);
         if up[1] < 0.5 {
             return None;

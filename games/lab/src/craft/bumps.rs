@@ -90,6 +90,20 @@ impl Bumps {
             }
         }
     }
+    /// The bed can be deep under a jetty. Find the same planks a boot
+    /// will meet, above the water and no more than a step up from the craft.
+    pub fn landing(&self, world: &Domain, from: &Card, at: Location) -> Option<Location> {
+        let bed = world.sample(at);
+        if bed.water <= 0. {
+            return None;
+        }
+        self.floors(world, (from, None), at)
+            .into_iter()
+            .filter_map(|floor| floor.deck.top([0., 0.7, 0.], at, 0.))
+            .map(|(rise, _)| at.translated([0., rise, 0.]))
+            .filter(|p| p.local[1] >= bed.height + bed.water)
+            .max_by(|a, b| a.local[1].total_cmp(&b.local[1]))
+    }
     /// What somebody at a place can stand on or walk against, but for themselves.
     fn floors(
         &self,
