@@ -852,7 +852,9 @@ impl Carried {
         let e = &mut c.env;
         let whole = c.layer.loose_depth() * area;
         let kept = (whole - self.gained).max(0.);
-        if whole > 0. {
+        // Losing soil leaves the same fraction of its pores damp. Multiplying
+        // and dividing it back can round a whole layer past saturation.
+        if self.gained > 0. && whole > 0. {
             e.damp = (e.damp * kept + self.damp) / (kept + self.gained).max(whole);
         }
         if self.out == [0.; 2] && self.came == 0. && e.pore_water == 0. {
@@ -1580,6 +1582,19 @@ mod tests {
     use crate::divide::Scenario;
     use crate::{CELL, site::Site};
     use oxel_soil::Layer;
+    #[test]
+    fn shedding_soil_does_not_saturate_the_rest() {
+        let mut c = crate::ground::GroundCell::default();
+        c.layer.soil[3] = 0.703;
+        c.layer.moisture = oxel_soil::Strata::FULL;
+        c.env.damp = c.layer.moisture;
+        c.sync();
+        // A slide has already removed soil. No other soil came in.
+        assert!(!c.is_soaked());
+        Carried::default().settle(&mut c, CELL * CELL, 0., 0.8, &mut false);
+        assert_eq!(c.env.damp, oxel_soil::Strata::FULL);
+        assert!(!c.is_soaked());
+    }
     #[test]
     fn a_film_and_a_channel_share_a_patch_but_not_an_activation_front() {
         // A channel runs along the lower edge of a wet bench. Both
