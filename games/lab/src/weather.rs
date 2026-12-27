@@ -7,7 +7,7 @@ use oxel_ground::{
     burn::blast::Blast,
     sky::{
         Outlook, Passing, Sky,
-        billows::{Blow, Habit},
+        billows::{Blow, Cargo, Habit},
         outlook::Clouds,
         passing,
     },
@@ -193,9 +193,48 @@ impl Seen {
         }
     }
 }
+/// A local exchange in map axes, before the cloud clock is aligned.
+/// Force is on air, in N. Heat is sensible power in W.
+#[derive(Clone, Copy, Debug)]
+pub struct Source {
+    pub at: Location,
+    pub radius: f64,
+    pub force: [f64; 3],
+    pub heat: f64,
+    pub vapour: f64,
+    pub cargo: Cargo,
+}
+impl Source {
+    pub fn fire(at: Location, radius: f64, heat: f64, smoke: f64) -> Self {
+        Self {
+            at,
+            radius,
+            force: [0.; 3],
+            heat,
+            vapour: 0.,
+            cargo: Cargo::Smoke(smoke),
+        }
+    }
+    pub fn dust(at: Location, radius: f64, push: f64, kg: f64) -> Self {
+        Self {
+            at,
+            radius,
+            force: [0., push, 0.],
+            heat: 0.,
+            vapour: 0.,
+            cargo: Cargo::Dust(kg),
+        }
+    }
+    pub fn chart(&self, clouds: &Clouds) -> (Blow, Cargo) {
+        (
+            clouds.blow(self.at, self.force, self.radius, [self.heat, self.vapour]),
+            self.cargo,
+        )
+    }
+}
 /// What the exhaust of an engine does to the air that the clouds are in. A third of it is
 /// vapour, about as much as burnt kerosene makes.
-pub fn blow(clouds: &Clouds, blast: &Blast) -> Blow {
+pub fn exhaust(blast: &Blast) -> Source {
     const VAPOUR: f64 = 0.33;
     const AIR: f64 = 280.;
     let Blast { from, way, plume } = blast;
@@ -206,7 +245,14 @@ pub fn blow(clouds: &Clouds, blast: &Blast) -> Blow {
     let far = 20. * plume.exit;
     let at = from.translated(way.map(|w| w * far));
     let wide = plume.exit + 0.15 * far;
-    clouds.blow(at, force, wide, [heat, VAPOUR * plume.flow])
+    Source {
+        at,
+        force,
+        radius: wide,
+        heat,
+        vapour: VAPOUR * plume.flow,
+        cargo: Cargo::Exhaust,
+    }
 }
 /// Wind chart for both the first restored sample and subsequent jet positions.
 pub fn local(world: &Domain, climate: &Climate, tuned: &Tuning) -> Clouds {
@@ -384,5 +430,37 @@ mod tests {
             ]
         );
         assert_eq!([0., 6.5, 23.999].map(clock), ["00:00", "06:30", "23:59"]);
+    }
+}
+
+#[cfg(test)]
+mod plume_tests {
+    use super::*;
+    use oxel_ground::{burn::plume::Plume, sky::billows::bricks::Changes};
+
+    #[test]
+    fn a_high_jet_and_a_chimney_share_one_wind_chart() {
+        let mut clouds = Clouds::default();
+        clouds.pattern.drift([9., 4.], 1.);
+        let chimney = Source::fire(Location::new(100., 25., 0.), 3., 2e6, 0.05);
+        let jet = exhaust(&Blast {
+            from: Location::new(100., 6520., 0.),
+            way: [0., -1., 0.],
+            plume: Plume {
+                force: 5e4,
+                flow: 20.,
+                t0: 3000.,
+                r: 350.,
+                gamma: 1.3,
+                exit: 1.,
+                ..Plume::default()
+            },
+        });
+        let mut air = Changes::new(0.);
+        let inputs = [jet, chimney].into_iter().map(|s| s.chart(&clouds));
+        air.stir(&clouds, &Habit::default(), 0.05, inputs);
+        let mut jets = air.wakes.puffs().filter(|p| p.cargo == Cargo::Exhaust);
+        assert!(jets.any(|p| p.at[2] > 6000. && p.dries[0] > 0.));
+        assert!(air.wakes.puffs().any(|p| p.at[2] < 100. && p.haze() > 0.));
     }
 }

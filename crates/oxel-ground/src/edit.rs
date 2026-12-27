@@ -432,7 +432,8 @@ impl Coupling {
         reach.close(&mut self.map);
     }
 
-    pub fn paint(&mut self, at: Location, b: Brush, dt: f64) {
+    pub fn paint(&mut self, at: Location, b: Brush, dt: f64) -> [f64; 2] {
+        let mut lofted = [0.; 2];
         if b.tool == Tool::Drive
             || !(dt > 0.
                 && b.radius > 0.
@@ -442,22 +443,24 @@ impl Coupling {
                 && b.strength.is_finite()
                 && at.local.iter().all(|v| v.is_finite()))
         {
-            return;
+            return lofted;
         }
         if b.tool != Tool::Blast {
-            return self.stroke(at, b, dt);
+            self.stroke(at, b, dt, &mut lofted);
+            return lofted;
         }
         let shot_s = EditParams::default().shot_s;
         self.shots += dt / shot_s;
         while self.shots > 1. - 1e-9 {
             self.shots = (self.shots - 1.).max(0.);
             self.debris.emission_offset = (dt - self.shots * shot_s).max(0.);
-            self.stroke(at, b, shot_s);
+            self.stroke(at, b, shot_s, &mut lofted);
         }
         self.debris.emission_offset = 0.;
+        lofted
     }
 
-    fn stroke(&mut self, at: Location, b: Brush, dt: f64) {
+    fn stroke(&mut self, at: Location, b: Brush, dt: f64, lofted: &mut [f64; 2]) {
         let moisture = if b.tool == Tool::PourSoil {
             if !b.moisture.is_finite() {
                 return;
@@ -563,7 +566,18 @@ impl Coupling {
                         u * (z / a * (1. + push) + x / a * turn),
                     ];
                     let p = [0., s.env.water.bed + radius, 0.];
+                    let water = crate::jets::water_of(s);
                     if let Some(g) = s.layer.detach(v, area, p, velocity) {
+                        // Track the suspended fraction of what was detached.
+                        // Debris remains the sole owner of the mineral mass.
+                        if s.env.water.depth <= 0. && s.env.snow_swe <= 0. {
+                            let fine = crate::debris::fines(water);
+                            let kg = (0..4)
+                                .map(|k| g.volumes[k] * BULK_DENSITY[k] * fine[k])
+                                .sum::<f64>();
+                            lofted[0] += kg;
+                            lofted[1] += kg * g.velocity[1];
+                        }
                         s.tear(v / area);
                         // The blast fades outward over the crater, which
                         // turns and stretches each lump at that rate.

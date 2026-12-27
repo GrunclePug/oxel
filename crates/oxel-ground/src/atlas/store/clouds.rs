@@ -4,7 +4,7 @@ use super::{WorldStore, Writer, bands, invalid};
 use oxel_chunks::{Address, Band, Merge, Quantity};
 use oxel_sky::{
     billows::{
-        Wakes,
+        Engines, Wakes,
         bricks::{Changes, Key, MAX_KEYS},
     },
     outlook::Clouds,
@@ -23,7 +23,7 @@ pub(super) const CLOUD: Band = Band {
 };
 // Outside the payload codec's signed cube range (±2^48).
 const CLOCK: Address = Address::flat(1, [0, 0, 1 << 49]);
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
 
 fn address(key: Key) -> Address {
     Address::flat(1, key.map(i128::from))
@@ -41,6 +41,21 @@ pub(super) fn schema() -> Vec<Quantity> {
         merge: Merge::Replace,
     });
     schema
+}
+
+fn clock(header: &[u8]) -> io::Result<([f64; 3], Wakes)> {
+    let ((version, stamp), body) =
+        postcard::take_from_bytes::<(u8, [f64; 3])>(header).map_err(|_| invalid("cloud clock"))?;
+    let (wakes, tail) = match version {
+        1 => postcard::take_from_bytes::<Engines>(body).map(|(jets, rest)| (jets.into(), rest)),
+        VERSION => postcard::take_from_bytes::<Wakes>(body),
+        _ => return Err(invalid("unknown cloud format")),
+    }
+    .map_err(|_| invalid("cloud trails"))?;
+    if !tail.is_empty() {
+        return Err(invalid("trailing cloud data"));
+    }
+    Ok((stamp, wakes))
 }
 
 pub(super) fn open(
@@ -126,12 +141,7 @@ impl Writer {
         if header.len() > 32 * 1024 {
             return Err(invalid("oversize cloud clock"));
         }
-        let ((VERSION, stamp, wakes), []) =
-            postcard::take_from_bytes::<(u8, [f64; 3], Wakes)>(&header)
-                .map_err(|_| invalid("cloud clock"))?
-        else {
-            return Err(invalid("unknown cloud format"));
-        };
+        let (stamp, wakes) = clock(&header)?;
         let mut air =
             Changes::resume(stamp, wakes, sky).ok_or_else(|| invalid("invalid cloud wake"))?;
         let bricks = Arc::make_mut(&mut air.bricks);
@@ -335,6 +345,33 @@ mod tests {
     }
 
     #[test]
+    fn version_one_exhaust_survives_the_addition_of_smoke() -> io::Result<()> {
+        let puff = (
+            [1_f64, 2., 3000.],
+            3_f64,
+            [0_f64; 2],
+            false,
+            5_f64,
+            [0_f64; 3],
+            10_f64,
+            0_f64,
+            1_f64,
+            None::<f64>,
+        );
+        let row = (vec![puff], [1_f64, 2., 3000.], 0.1_f64, true);
+        let mut bytes =
+            postcard::to_allocvec(&(1_u8, [0_f64; 3], vec![row], Vec::<()>::new())).unwrap();
+        let (stamp, wakes) = clock(&bytes)?;
+        let air = Changes::resume(stamp, wakes, &world().clouds()).unwrap();
+        let puff = air.wakes.puffs().next().unwrap();
+        assert_eq!(puff.at, [1., 2., 3000.]);
+        assert_eq!(puff.haze(), 0.);
+        bytes.push(0);
+        assert!(clock(&bytes).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn deferred_air_retries_at_rest_and_a_failed_writer_releases_it() -> io::Result<()> {
         let dir = tempfile::tempdir()?;
         let mut w = world();
@@ -420,7 +457,22 @@ mod tests {
         let at = Location::new(1250., 3200., -2020.);
         let jet = sky.blow(at, [0., -4e6, 0.], 25., [1.2e10, 550.]);
         sky.pattern.drift([15., -10.], 0.2);
-        Arc::make_mut(&mut a).step(&sky, &Habit::default(), 0.2, &[jet]);
+        use oxel_sky::billows::Cargo;
+        let fire = sky.blow(at, [0.; 3], 3., [1e6, 0.]);
+        let wash = sky.blow(at, [0., 500., 0.], 10., [0.; 2]);
+        Arc::make_mut(&mut a).stir(
+            &sky,
+            &Habit::default(),
+            0.2,
+            [
+                (jet, Cargo::Exhaust),
+                (fire, Cargo::Smoke(0.1)),
+                (wash, Cargo::Dust(0.4)),
+            ]
+            .into_iter(),
+        );
+        assert!(a.wakes.puffs().any(|p| p.haze() > 0.));
+        assert!(a.wakes.puffs().any(|p| p.haze() < 0.));
         assert!(a.wakes.puffs().next().is_some());
         assert!(last.due(&a));
         last.at = Instant::now();

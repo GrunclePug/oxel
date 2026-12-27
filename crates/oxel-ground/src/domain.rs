@@ -1253,7 +1253,12 @@ impl Domain {
         self.bed.map.imprints.set_enabled(enabled);
     }
     pub fn brush(&mut self, center: Location, b: Brush, dt: f64) {
-        self.bed.paint(center, b, dt);
+        self.brush_with_air(center, b, dt);
+    }
+    /// Apply the stroke and report fines (kg) and their upward impulse (N s)
+    /// for shots that actually fired during this interval.
+    pub fn brush_with_air(&mut self, center: Location, b: Brush, dt: f64) -> [f64; 2] {
+        self.bed.paint(center, b, dt)
     }
     pub fn release_column(
         &mut self,

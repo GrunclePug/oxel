@@ -984,7 +984,7 @@ impl Torn {
 }
 
 /// kg of water per kg of dry ground at the surface.
-fn water_of(cell: &GroundCell) -> f64 {
+pub(crate) fn water_of(cell: &GroundCell) -> f64 {
     let l = &cell.layer;
     let bulk = l.mass_per_area() / l.depth().max(1e-9);
     l.moisture * 1000. * (1. / bulk.max(1.) - 1. / 2650.).max(0.)

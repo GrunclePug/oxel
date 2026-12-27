@@ -6345,3 +6345,75 @@ fn a_card_behind_the_camera_shows_in_paint_and_glass() {
         );
     }
 }
+
+/// Ground smoke has no business moving the cloud base on the other side of the sky.
+#[test]
+fn cloud_store_keeps_smoke_local_to_its_column() {
+    use oxel_ground::sky::billows::{Cargo, bricks::Changes};
+    let mut stage = Stage::new();
+    let at = Location::new(0., 125., 0.);
+    let camera = Orbit {
+        target: at,
+        pitch: -0.25,
+        range: 200.,
+        following: false,
+        align: false,
+        ..Orbit::default()
+    };
+    let mut clouds = stage.world.clouds();
+    clouds.cover = 0.95;
+    clouds.base = 1800.;
+    let mut sky = Skylight {
+        day: None,
+        clouds,
+        pace: 1.,
+        blows: vec![],
+        changes: None,
+        habit: Default::default(),
+        look: Default::default(),
+        snow: 0.,
+        shroud: None,
+        eye: camera.eye(),
+        time: 0.,
+    };
+    let mut draw = |sky: &Skylight, name: &str| {
+        stage.renderer.reset();
+        stage.renderer.follow(&stage.gpu, Some(sky), true);
+        let image = stage.seen(&camera, SIZE, &[]).expect("cloud picture");
+        if let Some(dir) = std::env::var_os("CLOUD_SOURCE") {
+            image
+                .save(std::path::Path::new(&dir).join(format!("{name}.png")))
+                .unwrap();
+        }
+        image
+    };
+    let clean = draw(&sky, "clear");
+    for (name, cargo, heat) in [
+        ("smoke", Cargo::Smoke(3.), 8e7),
+        ("dust", Cargo::Dust(400.), 0.),
+    ] {
+        let mut local = Changes::new(sky.clouds.pattern.age() - 1.);
+        let source = sky.clouds.blow(at, [0., 1e5, 0.], 30., [heat, 0.]);
+        local.stir(
+            &sky.clouds,
+            &sky.habit,
+            1.,
+            std::iter::once((source, cargo)),
+        );
+        sky.changes = Some(std::sync::Arc::new(local));
+        let plume = draw(&sky, name);
+        let delta = |left, width| {
+            let part = |im: &image::RgbaImage| {
+                image::imageops::crop_imm(im, left, 0, width, SIZE[1]).to_image()
+            };
+            differ(&part(&clean), &part(&plume))
+        };
+        let middle = delta(200, 80);
+        let side = delta(0, 90);
+        println!("{name} centre {middle:.3}, outside {side:.3}");
+        assert!(
+            middle > 1. && side < 0.1,
+            "{name} moved the sky or disappeared"
+        );
+    }
+}

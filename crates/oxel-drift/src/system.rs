@@ -47,6 +47,7 @@ pub struct Drifts {
 
 pub(crate) struct State {
     pub drift: Drift,
+    storm: Option<(Location, f64, f64, f64)>,
     pub lifts: Tuned<Lifts>,
     pub picture: Tuned<Picture>,
     lifts_seen: u64,
@@ -81,6 +82,7 @@ impl Default for State {
         drift.most = Some(MOST);
         Self {
             drift,
+            storm: None,
             lifts: Tuned::default(),
             picture: Tuned::default(),
             lifts_seen: 0,
@@ -256,10 +258,53 @@ impl Drifts {
     pub fn laid(&self, world: &Domain) -> [f64; 2] {
         world.graph().look(&self.state).laid
     }
+    /// Updraft over the local sand bed, where the weather was last
+    /// sampled. Centre, radius (m), push (N) and dry tracer flux (kg/s).
+    pub fn storm(&self, world: &Domain) -> Option<(Location, f64, f64, f64)> {
+        world.graph().look(&self.state).storm
+    }
     /// Show the drift parameters in a menu or apply a saved configuration.
     pub fn params(&self, world: &mut Domain, to: &mut Walk<'_>) {
         world.graph_mut().params(&self.state, to);
     }
+}
+
+fn storm(
+    weather: &Weather,
+    g: f64,
+    lifts: &Lifts,
+    mut at: Location,
+    cover: impl FnOnce() -> Cover,
+) -> Option<(Location, f64, f64, f64)> {
+    use crate::law::{aloft_with, haze_of_sand_with};
+    let speed = weather.speeds.iter().sum::<f64>() / weather.speeds.len().max(1) as f64;
+    if speed <= lifts.dust || g <= 0. || weather.air <= 0. {
+        return None;
+    }
+    let ground = cover();
+    let Covering::Sand { dry, moisture } = ground.what else {
+        return None;
+    };
+    let sand = Surface::sand(SAND, water_percent(moisture, HEAP), weather.air, g);
+    let up = sand.friction(speed, 10., g);
+    if dry <= 0. || up < sand.start {
+        return None;
+    }
+    // A local column one wind-reference height in radius. Convert the
+    // measured extinction to a tracer density for 40 µm grains. It describes
+    // sand already in transit and never removes it from the bed a second time.
+    let radius = 10.;
+    let area = std::f64::consts::PI * radius * radius;
+    let extinction =
+        haze_of_sand_with(speed, lifts) * aloft_with(sand.grain, up, [1.5, radius], lifts);
+    let kg = area * up * extinction * 40e-6 * 2650. / 3.;
+    at.local[1] = ground.top + radius;
+    Some((
+        at,
+        radius,
+        area * weather.air * up * up,
+        kg.min(dry * area / Time(LOOK).seconds()),
+    ))
 }
 
 /// Whether anything can move at all.
@@ -298,6 +343,25 @@ impl State {
             (_, new) => new,
         };
         self.seems = Some((now, weather.clone()));
+        // Sample the footprint, not just the strip of road under a
+        // vehicle. A calm weather update makes no ground queries.
+        let at = around.first().copied().unwrap_or(Location::ZERO);
+        self.storm = None;
+        if weather.speeds.iter().any(|&speed| speed > self.lifts.dust) {
+            let probes = [[0., 0.], [8., 0.], [-8., 0.], [0., 8.], [0., -8.]];
+            for [x, z] in probes {
+                let place = at.translated([x, 0., z]);
+                if let Some((from, radius, force, dust)) =
+                    storm(&weather, self.g, &self.lifts, place, || {
+                        land.cover(place.cell)
+                    })
+                {
+                    let total = self.storm.get_or_insert((from, radius, 0., 0.));
+                    total.2 += force / probes.len() as f64;
+                    total.3 += dust / probes.len() as f64;
+                }
+            }
+        }
         let known = self.weather.take().filter(|w| windy(w, self.g));
         if !windy(&weather, self.g) {
             // It has to find out anew what changed until the wind is back.
@@ -547,5 +611,53 @@ mod tests {
             );
         }
         assert!(!touches(0., 0.));
+    }
+}
+
+#[cfg(test)]
+mod storm_tests {
+    use super::*;
+
+    #[test]
+    fn a_gale_needs_loose_sand_and_calm_never_probes() {
+        let mut weather = Weather {
+            speeds: vec![2.],
+            way: [1., 0.],
+            air: 1.2,
+            celsius: 20.,
+        };
+        let sample = |w: &Weather, c: Cover| {
+            storm(w, STANDARD_GRAVITY, &Lifts::default(), Location::ZERO, || c)
+        };
+        assert!(
+            storm(
+                &weather,
+                STANDARD_GRAVITY,
+                &Lifts::default(),
+                Location::ZERO,
+                || panic!()
+            )
+            .is_none()
+        );
+        weather.speeds[0] = 26.;
+        assert!(sample(&weather, Cover::default()).is_none());
+        assert!(
+            sample(
+                &weather,
+                Cover {
+                    what: Covering::Water,
+                    top: 3.
+                }
+            )
+            .is_none()
+        );
+        let bed = |moisture| Cover {
+            top: 3.,
+            what: Covering::Sand { dry: 12., moisture },
+        };
+        let (at, radius, force, dust) = sample(&weather, bed(0.)).unwrap();
+        assert!(force > 0. && dust > 0. && at.local[1] == 3. + radius);
+        weather.speeds[0] = 12.;
+        assert!(sample(&weather, bed(1.)).is_none());
     }
 }

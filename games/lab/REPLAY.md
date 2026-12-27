@@ -65,6 +65,7 @@ A script is a list of changes. Each applies before its `tick` and holds until ch
 | `tree` | tie the cable of the pickup or the boat to a tree, or let go of it when it is tied. On foot, saw a tree through. `null` takes the nearest tree, and `[[x,y,z],[x,y,z]]` the first one on the way from one point to the other. The `keys` Q and Z wind the cable of the pickup in and out |
 | `column` | release a cylinder of material once: point, radius, height, material |
 | `rain`, `temperature`, `tide` | mm/h, °C, true or false |
+| `fires` | replace the burning sources in this world. Each has `at` in metres from the anchor, `radius` in metres, `heat` in watts and `smoke` in kg/s. With clouds set to Store, `[{"at":[0,2,38],"radius":6,"heat":24000000,"smoke":0.3}]` starts a rising plume. Send `[]` to stop supplying it. Smoke already aloft keeps drifting |
 | `wind`, `windTowards` | m/s at 10 m above the ground, and the way it blows in radians from +Z towards +X. Each map starts with its own |
 | `sky` | weather that passes instead of the four above, but for the tide: `{"hour":17,"pace":60}` with the hour by the sun and the seconds of the planet in one of the game, and `day` since New Year unless the season of the map will do. `null` goes back |
 | `skyPace` | another pace, without a new day |

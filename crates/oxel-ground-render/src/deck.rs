@@ -659,9 +659,10 @@ impl Deck {
             let [x, high, z] = at.map(|v| v as f32);
             let [cloud, clear] = puff.dries.map(|d| d as f32);
             let linked = f32::from(u8::from(puff.linked));
+            let haze = puff.haze() as f32;
             *into = [
                 Vec4::new(x, high, z, puff.wide as f32),
-                Vec4::new(cloud, clear, linked, 0.),
+                Vec4::new(cloud, clear, linked, haze),
             ];
             if puff.dries[1] < -TRAIL {
                 let wide = 2. * puff.wide;
@@ -744,9 +745,14 @@ impl Deck {
         );
         self.motion.puffs = puffs;
         self.motion.rainy = rainy;
-        let all = [heights[0].min(trail[0]), heights[1].max(trail[1])];
+        // Keep the actual cloud base for illumination and projection.
+        // Dry plumes extend individual rays through their bounding balls.
+        let mut all = [heights[0].min(trail[0]), heights[1].max(trail[1])];
         if all[1] <= 0. {
-            return;
+            if !self.trails.puffs[..puffs].iter().any(|p| p[1].w != 0.) {
+                return;
+            }
+            all = [clouds.base; 2];
         }
         let [cover, depth, higher] = [cover, depth, higher].map(|all| all * self.turns.left);
         // A closed layer has single gaps, and none when higher clouds are over it.
@@ -914,7 +920,14 @@ impl Deck {
     /// The height of the lowest one over the land, m. That of rain is 0.
     pub fn lowest(&self) -> f64 {
         self.now.map_or(f64::INFINITY, |(all, _)| {
-            f64::from(if all[4].w > 0. { 0. } else { all[3].x })
+            let low = if all[4].w > 0. { 0. } else { all[3].x };
+            let puffs = &self.trails.puffs[..all[12].y as usize];
+            f64::from(
+                puffs
+                    .iter()
+                    .filter(|p| p[1].w != 0.)
+                    .fold(low, |y, p| y.min(p[0].y - 2.5 * p[0].w)),
+            )
         })
     }
     /// Drift, blend, and reset signals for temporal cloud reprojection.

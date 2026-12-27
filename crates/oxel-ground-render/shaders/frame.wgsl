@@ -227,3 +227,25 @@ fn cloud_volume(t:f32)->f32 {
 fn cloud_limit()->f32 {
     return select(frame.deck[9].y,1e9,frame.deck[6].w>0. && frame.globe.x>0.);
 }
+
+// The same bounds decide which rays to march and which to reproject.
+struct TrailBounds {
+    groups:u32,
+    span:vec2f,
+}
+fn trail_bounds_on(ray:vec3f)->TrailBounds {
+    var groups=0u;
+    var wakes=vec2f(1e9,0.);
+    let here=vec3f(0.,frame.deck[0].w,0.);
+    let count=u32(frame.deck[12].y);
+    for(var i=0u;i<16u && i*8u<count;i++) {
+        let ball=frame.trail_groups[i];
+        let to=ball.xyz-here;
+        let along=dot(to,ray);
+        let half=ball.w*ball.w-dot(to,to)+along*along;
+        if half<=0. || along+sqrt(half)<=0. { continue; }
+        groups|=1u<<i;
+        wakes=vec2f(min(wakes.x,along-sqrt(half)),max(wakes.y,along+sqrt(half)));
+    }
+    return TrailBounds(groups,wakes);
+}

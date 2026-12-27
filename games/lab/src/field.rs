@@ -265,6 +265,7 @@ pub struct Footing {
 type Crafts = Vec<(&'static Card, Box<dyn Craft>)>;
 /// A map with everything on it, while the player is on other ground.
 struct Left {
+    fires: Vec<weather::Source>,
     changes: Option<Arc<Changes>>,
     world: Domain,
     pull: Pull,
@@ -363,8 +364,8 @@ pub struct Field {
     exit: Tuned<Exit>,
     /// The clouds of any world.
     heaven: Tuned<weather::Tuning>,
-    jets: Vec<oxel_ground::burn::blast::Blast>,
-    blows: Vec<oxel_ground::sky::billows::Blow>,
+    pub(crate) fires: Vec<weather::Source>,
+    sources: Vec<weather::Source>,
     /// What covers the planet, and what of that it has been told.
     planet: Tuned<Covering>,
     covered: u64,
@@ -493,8 +494,8 @@ impl Field {
             stale: true,
             exit: Tuned::default(),
             heaven: Tuned::default(),
-            jets: vec![],
-            blows: vec![],
+            fires: vec![],
+            sources: vec![],
             planet,
             covered: 0,
             nature: Tuned::default(),
@@ -597,6 +598,8 @@ impl Field {
 
     /// Start over somewhere.
     fn reset(&mut self, map: &'static Map, site: &'static Site) {
+        self.fires.clear();
+        self.sources.clear();
         self.link = None;
         self.report.remote = None;
         self.report.notice = None;
@@ -810,6 +813,7 @@ impl Field {
                 let drifts = Some(Drifts::join(&mut world));
                 self.weighed = [0; 3];
                 Left {
+                    fires: vec![],
                     changes: None,
                     pull: pull(&world),
                     world: *world,
@@ -824,7 +828,9 @@ impl Field {
                 }
             }
         };
+        self.sources.clear();
         let left = Left {
+            fires: replace(&mut self.fires, next.fires),
             changes: replace(&mut self.report.changes, next.changes),
             world: replace(&mut self.world, next.world),
             pull: replace(&mut self.pull, next.pull),
@@ -951,37 +957,44 @@ impl Field {
             }
         }
     }
-    /// A jet changes the world once per tick, even with no observer.
+    /// All exchanges change one wind chart once per tick, even with no observer.
     fn stir_clouds(&mut self, dt: f64) {
         // Keep the world edits while hidden. Changes::step catches up from
         // its weather clock when the store is shown again.
         if !self.features.clouds || self.heaven.look.mode != oxel_ground_render::CloudMode::Store {
             return;
         }
-        self.jets.clear();
+        self.sources.extend_from_slice(&self.fires);
         for (_, craft) in &self.crafts {
-            craft.exhaust(&mut self.jets);
+            craft.stir(&self.world, dt, &mut self.sources);
         }
-        if self.jets.is_empty() && self.report.changes.is_none() {
+        if let Some((at, radius, push, dust)) =
+            self.drifts.as_ref().and_then(|d| d.storm(&self.world))
+        {
+            self.sources
+                .push(weather::Source::dust(at, radius, push, dust));
+        }
+        if self.sources.is_empty() && self.report.changes.is_none() {
             return;
         }
         let mut clouds = weather::local(&self.world, &self.report.map.climate, &self.heaven);
         if let Some(air) = &self.report.changes {
             air.align(&mut clouds);
         }
-        self.blows.clear();
-        self.blows.extend(
-            self.jets
-                .iter()
-                .filter(|b| b.plume.force > 0.)
-                .map(|b| weather::blow(&clouds, b)),
-        );
+        self.sources.retain(|s| {
+            s.cargo != oxel_ground::sky::billows::Cargo::Passage
+                || clouds.cover > 0. && s.at.local[1] + s.radius >= clouds.base
+        });
+        if self.sources.is_empty() && self.report.changes.is_none() {
+            return;
+        }
         let local = self
             .report
             .changes
             .get_or_insert_with(|| Arc::new(Changes::new(clouds.pattern.age() - dt)));
         self.world.update_clouds(local, |air| {
-            air.step(&clouds, &self.heaven.habit, dt, &self.blows);
+            let inputs = self.sources.drain(..).map(|s| s.chart(&clouds));
+            air.stir(&clouds, &self.heaven.habit, dt, inputs);
         });
     }
     /// See what frames will see.
@@ -1496,6 +1509,7 @@ impl Simulation for Field {
             self.taps.0.clear();
             return false;
         }
+        self.sources.clear();
         // Clicks first, and what is left of the tick for a button that is down.
         // An experiment is only for the eyes.
         let on_foot = self.crafts[self.helm].0.is_person();
@@ -1531,7 +1545,17 @@ impl Simulation for Field {
             if let Some(link) = &mut self.link {
                 link.stroke(at, brush.tool);
             } else {
-                self.world.brush(at, brush, time);
+                let [kg, push] = self.world.brush_with_air(at, brush, time);
+                if kg > 0. {
+                    let mut from = at;
+                    from.local[1] = self.world.sample(at).height + brush.radius;
+                    self.sources.push(weather::Source::dust(
+                        from,
+                        brush.radius,
+                        push / dt,
+                        kg / dt,
+                    ));
+                }
             }
             self.sound.stroke(at, brush);
             // Roots notice a hole that is dug beside them.
@@ -1720,10 +1744,69 @@ pub(crate) mod tests {
     const DT: f64 = 1. / 60.;
 
     #[test]
+    fn a_blast_feeds_the_air_only_when_a_shot_leaves_the_ground() {
+        let mut field = grounds();
+        let at = field.world.pose().position.translated([6., 0., 6.]);
+        let brush = Brush {
+            tool: Tool::Blast,
+            strength: 10.,
+            ..Brush::default()
+        };
+        let Command::Orders(mut orders) = driving(field.report.map) else {
+            unreachable!()
+        };
+        orders.stroke = Some((at, brush));
+        field.command(vec![Command::Orders(orders)]);
+        assert!(field.step(0.5 * DT));
+        assert!(field.report.changes.is_none());
+        assert!(field.step(0.5 * DT));
+        let air = field.report.changes.as_ref().unwrap();
+        assert!(air.wakes.puffs().any(|p| p.haze() < 0.));
+        assert!(air.wakes.puffs().all(|p| p.haze() <= 0.));
+    }
+
+    #[test]
+    fn only_a_live_fire_adds_smoke_to_the_world() {
+        let mut field = grounds();
+        field.stir_clouds(DT);
+        assert!(field.report.changes.is_none());
+        let at = Location::new(20., 15., 0.);
+        field.fires.push(weather::Source::fire(at, 3., 2e6, 0.2));
+        field.command(vec![driving(field.report.map)]);
+        assert!(field.step(DT));
+        let smoked = |field: &Field| {
+            field
+                .report
+                .changes
+                .as_ref()
+                .unwrap()
+                .wakes
+                .puffs()
+                .filter_map(|p| {
+                    if let oxel_ground::sky::billows::Cargo::Smoke(kg) = p.cargo {
+                        Some(kg)
+                    } else {
+                        None
+                    }
+                })
+                .sum::<f64>()
+        };
+        let kg = smoked(&field);
+        assert!((kg - DT * 0.2).abs() < 1e-9);
+        field.fires.clear();
+        assert!(field.step(DT));
+        assert_eq!(smoked(&field), kg);
+    }
+
+    #[test]
     fn cloud_store_belongs_to_one_world() {
         let mut field = grounds();
         field.report.changes = Some(Arc::new(Changes::new(0.)));
+        field
+            .fires
+            .push(weather::Source::fire(Location::ZERO, 1., 1e5, 0.01));
         field.reset(field.report.map, field.report.site);
+        assert!(field.fires.is_empty());
         assert!(field.report.changes.is_none());
     }
 

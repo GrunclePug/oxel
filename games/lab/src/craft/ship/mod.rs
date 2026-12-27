@@ -249,6 +249,7 @@ struct Vessel {
     /// Where the ground reads what its engines blow, on the map and elsewhere.
     blasts: Vec<(Port<Look<Blast>>, Slot)>,
     blasts_active: bool,
+    wash: Vec<(Port<oxel_ground::Blown>, oxel_ground::Blown)>,
     ground_capped: bool,
     /// Tunable flight, autopilot and ship parameters.
     params: Tuned<SpaceParams>,
@@ -310,6 +311,7 @@ impl Vessel {
             below: Below::home(home),
             blasts: vec![],
             blasts_active: false,
+            wash: vec![],
             ground_capped: false,
             params: Tuned::new(SpaceParams::default()),
             applied_parts: PartsParams::default(),
@@ -871,7 +873,9 @@ impl Craft for Vessel {
         let slot = look.enter(vec![Blast::default()]);
         let name = self.made.key;
         let port = world.graph_mut().port(format!("{name} blasts"), "N", look);
-        world.raise_dust(name, &port, slot);
+        let raised = world.raise_dust(name, &port, slot);
+        self.wash.truncate(1);
+        self.wash.push((raised, oxel_ground::Blown::default()));
         // The last ground away from the map is gone.
         self.blasts.truncate(1);
         self.blasts.push((port, slot));
@@ -919,6 +923,8 @@ impl Craft for Vessel {
                     way: way.to_array(),
                     plume,
                 }];
+                let (raised, before) = &mut self.wash[usize::from(!self.below.here.map)];
+                *before = *world.graph().look(raised);
                 self.blasts_active = true;
                 if world.graph().look(port).last(*slot) != Some(&jets[..]) {
                     world.graph_mut().edit(port).set(*slot, jets);
@@ -978,11 +984,71 @@ impl Craft for Vessel {
             self.hear(news);
         }
     }
-    fn exhaust(&self, out: &mut Vec<Blast>) {
-        if let Some(f) = &self.flight {
-            let pose = f.pose();
-            out.extend(f.ship.jets().map(|jet| blast(&pose, jet)));
+    fn stir(&self, world: &Domain, dt: f64, sources: &mut Vec<crate::weather::Source>) {
+        use crate::weather::Source;
+        use oxel_ground::sky::billows::Cargo;
+        let Some(f) = &self.flight else { return };
+        let pose = f.pose();
+        if pose.place.chart != self.below.here.chart {
+            return;
         }
+        sources.extend(
+            f.ship
+                .jets()
+                .filter(|j| j.plume.force > 0.)
+                .map(|jet| crate::weather::exhaust(&blast(&pose, jet))),
+        );
+        let at = pose
+            .place
+            .on(0)
+            .translated((pose.turn * f.ship.weighed.centre).to_array());
+        let radius = 0.5 * f.ship.design.width;
+        // The aerodynamic reaction already includes lift and drag, even
+        // with the engines off. Neither heat nor water is added by a hull.
+        if !f.ship.afloat
+            && !f.ship.asleep
+            && !f.ship.lies()
+            && f.ship.blown[0].length_squared() > 0.
+            && (0. ..12_800.).contains(&at.local[1])
+        {
+            sources.push(Source {
+                at,
+                radius,
+                force: (pose.turn * -f.ship.blown[0]).to_array(),
+                heat: 0.,
+                vapour: 0.,
+                cargo: Cargo::Passage,
+            });
+        }
+        if !self.blasts_active || !self.is_near() || dt <= 0. {
+            return;
+        }
+        let index = usize::from(!self.below.here.map);
+        let (raised, before) = &self.wash[index];
+        let after = world.graph().look(raised);
+        let dust = (after.dust - before.dust).max(0.) / dt;
+        let shear = (after.dragged - before.dragged).max(0.) / dt;
+        if shear <= 0. && dust <= 0. {
+            return;
+        }
+        let (port, slot) = &self.blasts[index];
+        let jets = world.graph().look(port);
+        let Some(jet) = jets.last(*slot).and_then(|jets| jets.first()) else {
+            return;
+        };
+        let ground = world.sample(jet.from);
+        let height = (jet.from.local[1] - ground.height - ground.water).max(0.);
+        let reach = height / (-jet.way[1]).max(0.15);
+        let at = jet.from.translated(jet.way.map(|s| s * reach));
+        // Only the returning wall flow acts here. The exhaust above
+        // has already accounted for the heat and the downward jet.
+        let radius = radius.max(jet.plume.exit + 0.15 * reach);
+        sources.push(Source::dust(
+            at.translated([0., radius, 0.]),
+            radius,
+            shear,
+            dust,
+        ));
     }
     fn mark(&mut self, coats: &mut [Option<&mut oxel_coat::Coat>]) {
         let Some(f) = &self.flight else { return };
@@ -1242,6 +1308,17 @@ mod tests {
         let grass = meadow(&h);
         let up = h.hold(6., true, 0., &[]);
         assert!(meadow(&h) < grass, "its jets raise no dust");
+        let air = h.field.report.changes.as_ref().unwrap();
+        assert!(
+            air.wakes.puffs().any(|p| p.haze() < 0.),
+            "no airborne landing dust"
+        );
+        assert!(
+            !air.wakes
+                .puffs()
+                .any(|p| p.cargo == oxel_ground::sky::billows::Cargo::Passage),
+            "the hull opened a lane below cloud base"
+        );
         let haze = h
             .field
             .world

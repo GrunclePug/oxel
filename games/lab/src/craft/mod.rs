@@ -236,8 +236,8 @@ pub trait Craft: Send {
     }
     /// After the tick.
     fn show(&self, world: &Domain) -> Shown;
-    /// Jets acting on the air this tick, even when no frame is drawn.
-    fn exhaust(&self, _out: &mut Vec<Blast>) {}
+    /// Exchanges with the air this tick, even when no frame is drawn.
+    fn stir(&self, _world: &Domain, _dt: f64, _sources: &mut Vec<crate::weather::Source>) {}
 }
 
 /// Handheld tool state handed to a person each tick.

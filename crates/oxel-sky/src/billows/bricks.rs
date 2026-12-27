@@ -1,7 +1,7 @@
 //! What a jet leaves in wind-relative air. Only recently stirred cubes have
 //! individual cells. Each cube keeps its totals even while its cells are in use.
 mod payload;
-use super::{Blow, Gust, Habit, VAPORISE, Wakes};
+use super::{Blow, Cargo, Gust, Habit, VAPORISE, Wakes};
 use crate::outlook::Clouds;
 pub use payload::Amounts;
 use std::sync::Arc;
@@ -67,6 +67,23 @@ impl Changes {
     /// All engines of one tick. Neither seeing a cube nor loading a finer
     /// picture of it can stir it, age it or change what another player sees.
     pub fn step(&mut self, clouds: &Clouds, habit: &Habit, seconds: f64, blows: &[Blow]) {
+        self.stir(
+            clouds,
+            habit,
+            seconds,
+            blows.iter().map(|&b| (b, Cargo::Exhaust)),
+        );
+    }
+
+    /// All sources for this tick, in one wind chart. Only engine exhaust
+    /// can be combined before mixing, since the others carry different loads.
+    pub fn stir(
+        &mut self,
+        clouds: &Clouds,
+        habit: &Habit,
+        seconds: f64,
+        sources: impl Iterator<Item = (Blow, Cargo)>,
+    ) {
         let clock = clouds.pattern.age();
         let mut passed = clock - self.stamp[2];
         // Subtracting the new origin and adding it back can round down.
@@ -80,7 +97,7 @@ impl Changes {
         let order = clouds.order();
         let around = |z| order.around(habit, z);
         if passed > 0. {
-            self.wakes.feel(seconds, blows, around);
+            self.wakes.gather(seconds, sources, around);
         }
         self.wakes.live(passed, around);
         for jet in self.wakes.spent(clock) {

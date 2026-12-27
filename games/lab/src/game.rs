@@ -673,7 +673,7 @@ impl Game {
         let blasts = self.crafts.iter().flat_map(|c| &c.blasts);
         light.blows = blasts
             .filter(|b| b.plume.force > 0.)
-            .map(|b| weather::blow(&light.clouds, b))
+            .map(|b| weather::exhaust(b).chart(&light.clouds).0)
             .collect();
         light
     }
@@ -880,6 +880,14 @@ impl Game {
         }
         if let Some(x) = e.rain {
             d.wait_with("rain", Value::Number(x / 3_600_000.));
+        }
+        if let Some(fires) = &e.fires {
+            field.fires.clear();
+            field.fires.extend(
+                fires
+                    .iter()
+                    .map(|f| weather::Source::fire(at(f.at), f.radius, f.heat, f.smoke)),
+            );
         }
         if let Some(sky) = &e.sky {
             if let Some(s) = sky {

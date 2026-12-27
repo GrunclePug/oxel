@@ -26,7 +26,7 @@ mod wakes;
 pub use flock::{Flock, Gust, Kind};
 pub use order::{Habit, Order};
 pub use shape::Shape;
-pub use wakes::{Around, Puff, Wakes};
+pub use wakes::{Around, Cargo, Engines, Puff, Wakes};
 
 use crate::{
     ground::{FUSION, SUBLIME, saturated},

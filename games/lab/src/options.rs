@@ -296,6 +296,15 @@ impl PlaceInput {
         Ok((map, map.site(self.site.as_deref())?))
     }
 }
+/// Heat in W and smoke in kg/s from burning material at a map position.
+#[derive(Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Fire {
+    pub at: [f64; 3],
+    pub radius: f64,
+    pub heat: f64,
+    pub smoke: f64,
+}
 /// Weather that passes over the map.
 #[derive(Deserialize, Debug)]
 #[serde(deny_unknown_fields)]
@@ -365,6 +374,7 @@ pub struct Event {
     #[serde(default, deserialize_with = "optional")]
     pub sky: Option<Option<SkyInput>>,
     pub sky_pace: Option<f64>,
+    pub fires: Option<Vec<Fire>>,
     pub tide: Option<bool>,
     /// A configuration by its name or file.
     pub configuration: Option<String>,
@@ -453,6 +463,17 @@ impl Event {
             self.wind_towards.is_none_or(f64::is_finite),
             "the wind blows nowhere"
         );
+        if let Some(fires) = &self.fires {
+            ensure!(
+                fires.len() <= 128
+                    && fires.iter().all(|f| f.at.iter().all(|p| p.abs() <= 1e7)
+                        && (0.1..=400.).contains(&f.radius)
+                        && (0. ..=1e12).contains(&f.heat)
+                        && (0. ..=1e5).contains(&f.smoke)
+                        && f.heat + f.smoke > 0.),
+                "invalid fire position, radius, heat, smoke or count"
+            );
+        }
         let paces = self
             .sky
             .iter()
