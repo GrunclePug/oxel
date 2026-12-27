@@ -431,6 +431,36 @@ impl Column {
         [self.front, (self.damp + added).min(1.)]
     }
 
+    /// Newly deposited underwater sediment forms inside water, so its newly added pore
+    /// capacity encloses water from the column above, symmetric with scour expelling pores.
+    /// Returns the depth of water absorbed into pores [m].
+    pub fn absorb_deposit_pores(&mut self, cap_before: f64) -> f64 {
+        let cap_after = self.pore_capacity();
+        if cap_after <= cap_before || self.water.depth <= 0. {
+            return 0.;
+        }
+        let solid = self.water.cargo[1] + self.water.cargo[2] + self.water.cargo[3];
+        let keep = solid / CLOSE_PACKING;
+        let fill = (cap_after - cap_before)
+            .min((self.water.depth - keep).max(0.))
+            .min((cap_after - self.pore_water).max(0.));
+        if fill <= 0. {
+            return 0.;
+        }
+        self.water.depth -= fill;
+        if self.water.depth == 0. {
+            self.water.vx = 0.;
+            self.water.vz = 0.;
+        }
+        self.pore_water += fill;
+        self.soak += fill;
+        let h = self.layer().depth();
+        if h > 0. && cap_after > 0. {
+            self.join(h, cap_after / h);
+        }
+        fill
+    }
+
     fn expel_pores(&mut self, capacity: f64, e: &mut Exchange) {
         if self.pore_water > capacity {
             let out = self.pore_water - capacity;
@@ -597,6 +627,8 @@ static RATES: std::sync::LazyLock<Rates> = std::sync::LazyLock::new(|| Rates {
 
 /// A share of the water that nobody can see, a gram of silt in 400 m³.
 const LAST: f64 = 1e-9;
+/// Close-packing volume fraction cap for suspended solids in water.
+const CLOSE_PACKING: f64 = 0.6;
 
 fn mineral_exchange(c: &mut Column, dt: f64, stress: f64, e: &mut Exchange) {
     let w = &mut c.water;
@@ -622,9 +654,9 @@ fn mineral_exchange(c: &mut Column, dt: f64, stress: f64, e: &mut Exchange) {
             }
         }
         // No dilute suspension law above close packing.
-        if potential > 0.6 {
+        if potential > CLOSE_PACKING {
             for t in target.iter_mut().flatten() {
-                *t *= 0.6 / potential;
+                *t *= CLOSE_PACKING / potential;
             }
         }
     }
@@ -680,8 +712,8 @@ fn mineral_exchange(c: &mut Column, dt: f64, stress: f64, e: &mut Exchange) {
     // settling velocity removes solids. Return excess grains to their
     // own bed species, with the same mixture as the remaining load.
     let solid = optical.iter().sum::<f64>();
-    if solid > 0.6 * w.depth {
-        let keep = 0.6 * w.depth / solid;
+    if solid > CLOSE_PACKING * w.depth {
+        let keep = CLOSE_PACKING * w.depth / solid;
         for j in 0..4 {
             let mut deposited = 0.;
             for lane in &mut w.cargo[4 + 3 * j..7 + 3 * j] {
@@ -771,13 +803,23 @@ fn advance(c: &mut Column, f: Forcing, dt: f64, brakes: bool) -> Exchange {
     }
     w.bed = bed0 + (c.snow_depth - snow0);
     if stress > MOVES[1] || w.cargo[1..].iter().any(|x| *x > 0.) {
+        let cap0 = c.pore_capacity();
         let initial = c.layer().depth();
         mineral_exchange(c, dt, stress, &mut e);
         c.water.bed += c.layer().depth() - initial;
-        // Scour removes pore space along with the bed. Water expelled
-        // at rest dilutes the current without changing its momentum.
-        if c.pore_water > 0. {
-            c.expel_pores(c.pore_capacity(), &mut e);
+        let cap1 = c.pore_capacity();
+        if c.pore_water > cap1 {
+            // Scour removes pore space along with the bed. Water expelled
+            // at rest dilutes the current without changing its momentum.
+            c.expel_pores(cap1, &mut e);
+        } else if cap1 > cap0 && c.water.depth > 0. && e.infiltration_m >= 0. {
+            let (vx, vz) = (c.water.vx, c.water.vz);
+            let fill = c.absorb_deposit_pores(cap0);
+            if fill > 0. {
+                e.bed_impulse_ns_m2[0] += fill * vx * WATER_DENSITY;
+                e.bed_impulse_ns_m2[1] += fill * vz * WATER_DENSITY;
+                e.infiltration_m += fill;
+            }
         }
     }
     e

@@ -22,53 +22,75 @@ use oxel_systems::math::{Vec3, add, cross, norm, scale, sub};
 use std::f64::consts::{PI, TAU};
 
 use oxel_systems::GRAVITY as G;
-/// Growth of the deviation of a plume per metre of its way (Fischer and others 1979,
-/// table 9.2: its speed falls to 1/e within 0.107 of the height).
-const WIDENS: f64 = 0.076;
-/// Growth in m/s of a cloud in water that nobody stirs, by assumption.
-const SPREADS: f64 = 0.01;
-/// Time in s between two parcels of one wheel.
-const BEAT_S: f64 = 0.05;
-/// Bubbles from this size on are drawn one by one, m.
-const APART_M: f64 = 0.003;
-/// Share of the air in the largest bubbles, and their size over that of the others.
-/// By assumption: small ones make the cloud, and a few large ones break away.
-const COARSE: (f64, f64) = (0.3, 2.2);
-/// Air in a wheel arch and in the wheel when they go under, m³, and the time in
-/// which most of it finds its way out, s. By assumption, nobody measured it.
-const POCKET: (f64, f64) = (0.01, 1.2);
-/// The narrowest cloud that air under water makes, one deviation, m.
-const NARROW: f64 = 0.06;
-/// Share of the speed of the rim that the water behind it gets, by assumption.
-const DRAGGED: f64 = 0.35;
-/// A cloud ends in the pool once its deviation is this share of the depth, or this
-/// long in m, or this old in s.
-const MIXED: (f64, f64, f64) = (0.4, 1.2, 40.);
-/// Seconds between two deposits of one cloud on the bed, and between two times that it
-/// hands over the air that has come up from it, as foam.
-const DEPOSIT_S: f64 = 0.75;
-const FOAMS_S: f64 = 0.1;
-/// What takes less of the light than this is not seen, as `clouds` in the renderer has
-/// it.
-const SEEN: f64 = 0.01;
-/// Seconds in which a cloud gives all it has to the one it joins, by assumption: at
-/// once, one would see it jump.
-const JOINS_S: f64 = 0.5;
-/// Seconds between two times that a cloud past [`MIXED`] gives to the pool, and the
-/// share of it that goes each time, by assumption for the same reason.
-const POOLS: (f64, f64) = (0.1, 0.3);
-/// Water deeper than this over a contact holds what the lugs cut, m.
+/// Water deeper than this over a contact holds all of what the lugs cut, m.
 pub(crate) const COVERS_M: f64 = 0.15;
 /// Least depth for a wheel cloud to mix into the pool, m.
 const WETS_M: f64 = 0.02;
-/// Depth from which a wheel stirs the full amount into the pool, m, by assumption.
-const FULL_STIR_M: f64 = 0.3;
-/// Share of the ground that lugs cut under water that the water takes along. The rest
-/// falls back to the bed in lumps at once. Dredges that grab the bed lose 2.1 % of it to
-/// the water on average (US Army Corps of Engineers, after Hayes and Wu 2001).
-const CLOUDS: f64 = 0.021;
 /// The most parcels at a time. The largest clouds go into the pool before that.
 const MOST: usize = 500;
+
+oxel_systems::params! {
+    /// Underwater silt clouds, bubble plumes and smooth handoff to the water pool.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct MurkParams {
+        /// Plume deviation growth per metre travelled (Fischer et al. 1979).
+        pub widens: f64 = 0.076, "plume growth per metre" [0.01..=0.3, "", 0.005];
+        /// Background plume spread rate in still water, m/s.
+        pub spreads_mps: f64 = 0.01, "still plume spread" [0.001..=0.1, "m/s", 0.002];
+        /// Interval between emitted wheel or vent parcels, s.
+        pub beat_s: f64 = 0.05, "parcel cadence" [0.01..=0.25, "s", 0.005];
+        /// Bubble diameter above which bubbles render individually, m.
+        pub apart_m: f64 = 0.003, "discrete bubble size" [0.001..=0.015, "m", 0.0005];
+        /// Share of entrained air going into the coarser bubble class.
+        pub coarse_share: f64 = 0.3, "coarse bubble share" [0.05..=0.8, "", 0.05];
+        /// Diameter ratio of coarse to fine bubble classes.
+        pub coarse_ratio: f64 = 2.2, "coarse bubble ratio" [1.2..=5.0, "", 0.1];
+        /// Trapped air volume in a submerged wheel arch, m³.
+        pub pocket_m3: f64 = 0.01, "wheel arch air pocket" [0.001..=0.1, "m³", 0.002];
+        /// Time constant for wheel arch air pocket release, s.
+        pub pocket_s: f64 = 1.2, "wheel arch air release" [0.2..=5.0, "s", 0.1];
+        /// Narrowest initial cloud deviation, m.
+        pub narrow_m: f64 = 0.06, "min cloud sigma" [0.02..=0.3, "m", 0.01];
+        /// Share of wheel rim speed imparted to wake water.
+        pub dragged: f64 = 0.35, "wheel water drag share" [0.05..=0.9, "", 0.05];
+        /// Depth fraction where a silt cloud counts as vertically mixed.
+        pub mixed_depth_share: f64 = 0.4, "mixed depth ratio" [0.1..=1.0, "", 0.05];
+        /// Maximum cloud deviation before mixing into the pool, m.
+        pub mixed_wide_m: f64 = 1.2, "max cloud sigma" [0.3..=4.0, "m", 0.1];
+        /// Maximum cloud age before mixing into the pool, s.
+        pub mixed_age_s: f64 = 40., "max cloud age" [5.0..=120.0, "s", 5.0];
+        /// Interval between bed deposit bookings from a settling cloud, s.
+        pub deposit_s: f64 = 0.75, "bed deposit cadence" [0.1..=3.0, "s", 0.05];
+        /// Interval between surfaced air foam bookings, s.
+        pub foams_s: f64 = 0.1, "foam booking cadence" [0.02..=1.0, "s", 0.02];
+        /// Minimum optical depth for a cloud to remain visible.
+        pub seen: f64 = 0.01, "cloud visibility cutoff" [0.001..=0.1, "", 0.002];
+        /// Duration over which a merging cloud transfers its contents to a neighbour, s.
+        pub joins_s: f64 = 0.5, "cloud merge duration" [0.1..=2.0, "s", 0.05];
+        /// Depth at which wheel bed stirring reaches full strength, m.
+        pub full_stir_m: f64 = 0.3, "full stir depth" [0.05..=1.0, "m", 0.02];
+        /// Share of underwater lug-cut soil suspended into clouds (Hayes & Wu 2001).
+        pub clouds: f64 = 0.021, "cut soil cloud share" [0.002..=0.1, "", 0.002];
+        /// Exponential time constant for a mixed cloud handing silt to the pool, s.
+        pub pool_tau_s: f64 = 0.28, "pool handoff time" [0.05..=2.0, "s", 0.02];
+        /// Shallowest puddle depth that holds suspended fines instead of bed deposit, m.
+        pub pool_min_m: f64 = 1e-4, "min puddle suspension depth" [1e-5..=0.02, "m", 1e-4];
+        /// Fraction of the mixing width where pool handoff begins ramping in.
+        pub mix_start: f64 = 1.0, "mix ramp start" [0.5..=1.5, "", 0.05];
+        /// Width of the mixing ramp as a fraction of the mixing threshold.
+        pub mix_span: f64 = 0.5, "mix ramp span" [0.1..=1.5, "", 0.05];
+        /// Cutoff radius in parcel standard deviations for deterministic Gaussian splatting.
+        pub splat_sigmas: f64 = 2.2, "splat cutoff sigmas" [1.0..=3.5, "", 0.1];
+    }
+}
+
+/// Smoothly partitions wheel-cut soil between airborne roost (0) and underwater murk (1)
+/// across shallow water from [`WETS_M`] to [`COVERS_M`].
+#[inline]
+pub(crate) fn submerged(depth: f64) -> f64 {
+    let t = ((depth - WETS_M) / (COVERS_M - WETS_M)).clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
 
 /// A round cloud. All plain numbers, so that it can run elsewhere one day.
 #[derive(Clone, Copy)]
@@ -163,6 +185,7 @@ struct Vent {
 
 #[derive(Default)]
 pub(crate) struct Murk {
+    pub params: MurkParams,
     parcels: Vec<Parcel>,
     wheels: Vec<Wheel>,
     vents: Vec<Vent>,
@@ -238,7 +261,7 @@ impl Parcel {
         out
     }
     /// Too thin to be seen. Large bubbles are, down to the last one.
-    fn unseen(&self) -> bool {
+    fn unseen(&self, params: &MurkParams) -> bool {
         let section = if self.murky() {
             self.solid()
                 .iter()
@@ -248,8 +271,9 @@ impl Parcel {
         } else {
             1.5 * self.air / self.bubble
         };
-        let single = self.bubble >= APART_M && self.air > 0.5 * PI / 6. * self.bubble.powi(3);
-        !single && section * self.middle() * 2.5 * self.sigma < SEEN
+        let single =
+            self.bubble >= params.apart_m && self.air > 0.5 * PI / 6. * self.bubble.powi(3);
+        !single && section * self.middle() * 2.5 * self.sigma < params.seen
     }
     /// Whether a time that comes every `beat` seconds has come in the last `dt`.
     fn due(&self, beat: f64, dt: f64) -> bool {
@@ -321,26 +345,20 @@ impl Parcel {
         }
     }
     /// The same kind of thing, close enough to look like one.
-    fn joins(&self, other: &Self, reach: f64) -> bool {
+    fn joins(&self, other: &Self, reach: f64, apart_m: f64) -> bool {
         let alike = if self.murky() {
             other.murky() && (0.4..2.5).contains(&(self.fall / other.fall.max(1e-9)))
         } else {
             !other.murky()
-                && (self.bubble < APART_M) == (other.bubble < APART_M)
+                && (self.bubble < apart_m) == (other.bubble < apart_m)
                 && (0.6..1.7).contains(&(self.bubble / other.bubble))
         };
         alike && norm(self.gap(other)) < reach * self.sigma.min(other.sigma)
     }
-    /// A place in its shadow, by a number.
-    fn under(&self, part: u32) -> Location {
-        let key =
-            (self.id ^ self.age.to_bits() as u32).wrapping_add(part.wrapping_mul(0x9e37_79b9));
-        let [x, z] =
-            [0, 1].map(|k| 0.6 * self.sigma * (throw_of_dice(key, k) + throw_of_dice(key, k + 2)));
-        self.origin.translated(add(self.at, [x, 0., z]))
-    }
-    /// Give a share of the grains to the bed, or to the pool above it.
-    fn settle(&mut self, share: f64, map: &mut Atlas, pool: bool) {
+    /// Give a share of the grains to the bed, or to the pool above it, distributed by a
+    /// deterministic normalized 2D Gaussian matching `self.sigma` so parcel-to-pool handoff
+    /// preserves column-integrated optical depth without spikes or speckles.
+    fn settle(&mut self, share: f64, map: &mut Atlas, pool: bool, params: &MurkParams) {
         let given = self.grains.map(|v| v * share.clamp(0., 1.));
         for (left, v) in self.grains.iter_mut().zip(given) {
             *left -= v;
@@ -348,28 +366,77 @@ impl Parcel {
         if given.iter().sum::<f64>() <= 0. {
             return;
         }
-        let parts = (2. * (self.sigma / CELL).powi(2)).ceil().clamp(1., 24.);
-        for part in 0..parts as u32 {
-            let bit = given.map(|v| v / parts);
-            let (t, i) = match map.index(self.under(part).cell) {
-                Some(place) => place,
-                None => receiver(map, self.origin.translated(self.at)),
-            };
+        let center = self.origin.translated(self.at);
+        let sigma = self.sigma.max(0.5 * CELL);
+        let cut = params.splat_sigmas * sigma;
+        let rad = ((cut / CELL).ceil() as i128).clamp(0, 8);
+        let cut2 = cut * cut;
+        let inv2 = 0.5 / (sigma * sigma);
+        let mut cells: Vec<(usize, usize, f64)> = Vec::new();
+        let mut wet_cells: Vec<(usize, usize, f64)> = Vec::new();
+        for oz in -rad..=rad {
+            let dz = oz as f64 * CELL - center.local[2];
+            for ox in -rad..=rad {
+                let dx = ox as f64 * CELL - center.local[0];
+                let r2 = dx * dx + dz * dz;
+                if r2 > cut2 && (ox != 0 || oz != 0) {
+                    continue;
+                }
+                let key = [center.cell[0] + ox, center.cell[1] + oz];
+                let Some((t, i)) = map.index(key) else {
+                    continue;
+                };
+                let w = (-r2 * inv2).exp();
+                cells.push((t, i, w));
+                if pool && map.patches[t].data[i].env.water.depth > params.pool_min_m {
+                    wet_cells.push((t, i, w));
+                }
+            }
+        }
+        let targets = if pool && !wet_cells.is_empty() {
+            &wet_cells
+        } else {
+            &cells
+        };
+        if targets.is_empty() {
+            let (t, i) = receiver(map, center);
             let tile = &mut map.patches[t];
             let area = tile.area();
             let cell = &mut tile.data[i];
-            if pool && cell.env.water.depth > WETS_M {
+            if pool && cell.env.water.depth > params.pool_min_m {
+                cell.env.stir_in(given.map(|v| v / area));
+                tile.stir_cell(map.serial, i);
+            } else {
+                let cap_before = cell.env.pore_capacity();
+                let soil = std::array::from_fn(|j| given[3 * j..3 * j + 3].iter().sum());
+                cell.layer.deposit_moist(soil, area, [0.; 2], [0.; 3], 1.);
+                cell.sync();
+                cell.env.absorb_deposit_pores(cap_before);
+                tile.touch_cell(map.serial, i);
+            }
+            return;
+        }
+        let total_w: f64 = targets.iter().map(|(_, _, w)| *w).sum();
+        for &(t, i, w) in targets {
+            let frac = w / total_w;
+            let bit = given.map(|v| v * frac);
+            let tile = &mut map.patches[t];
+            let area = tile.area();
+            let cell = &mut tile.data[i];
+            if pool && cell.env.water.depth > params.pool_min_m {
                 cell.env.stir_in(bit.map(|v| v / area));
                 tile.stir_cell(map.serial, i);
             } else {
+                let cap_before = cell.env.pore_capacity();
                 let soil = std::array::from_fn(|j| bit[3 * j..3 * j + 3].iter().sum());
                 cell.layer.deposit_moist(soil, area, [0.; 2], [0.; 3], 1.);
                 cell.sync();
+                cell.env.absorb_deposit_pores(cap_before);
                 tile.touch_cell(map.serial, i);
             }
         }
     }
-    fn picture(&self) -> Particle {
+    fn picture(&self, apart_m: f64) -> Particle {
         let ball = |volume: f64| (0.75 * volume / PI).cbrt() as f32;
         let single = |v: Vec3| v.map(|x| x as f32);
         let slip = [0., self.rise - self.fall, 0.];
@@ -392,7 +459,7 @@ impl Parcel {
         if !self.murky() {
             return Particle {
                 water: true,
-                haze: self.bubble < APART_M,
+                haze: self.bubble < apart_m,
                 radius: ball(self.air),
                 drop_diameter: self.bubble as f32,
                 ..shown
@@ -489,8 +556,9 @@ impl Murk {
     /// Lugs have cut this out of a bed under water, m³ of each mineral. Returns what
     /// does not float off, stones and lumps.
     pub fn cut(&mut self, i: usize, mut soil: [f64; 4]) -> [f64; 4] {
+        let clouds = self.params.clouds;
         for (sum, v) in self.wheel(i).cut.iter_mut().zip(&mut soil).skip(1) {
-            let floats = CLOUDS * *v;
+            let floats = clouds * *v;
             *sum += floats;
             *v -= floats;
         }
@@ -539,10 +607,10 @@ impl Murk {
         // Half air in the middle is as dense as it gets.
         let sigma = (0.5 * air.cbrt()).max(wide);
         let parts = if largest > 0. {
-            let (share, larger) = COARSE;
+            let (share, larger) = (self.params.coarse_share, self.params.coarse_ratio);
             [(1. - share, largest / larger), (share, largest)]
         } else {
-            let fine = bubble::share_below(APART_M);
+            let fine = bubble::share_below(self.params.apart_m);
             [
                 (fine, bubble::broken(0.5 * fine)),
                 (1. - fine, bubble::broken(0.5 + 0.5 * fine)),
@@ -596,14 +664,16 @@ impl Murk {
         self.drift(map, dt);
         self.join(dt);
         self.thin(map);
-        out.extend(self.parcels.iter().map(Parcel::picture));
+        let apart_m = self.params.apart_m;
+        out.extend(self.parcels.iter().map(|p| p.picture(apart_m)));
     }
 
     fn vent(&mut self, map: &Atlas, dt: f64) {
+        let params = self.params;
         let mut vents = std::mem::take(&mut self.vents);
         vents.retain_mut(|v| {
             v.since += dt;
-            if v.since < BEAT_S {
+            if v.since < params.beat_s {
                 return true;
             }
             let air = std::mem::take(&mut v.air);
@@ -618,7 +688,7 @@ impl Murk {
                     sub(v.velocity, pool.flow),
                     air,
                     v.largest,
-                    NARROW,
+                    params.narrow_m,
                 );
             }
             air > 0.
@@ -628,6 +698,7 @@ impl Murk {
 
     /// What a wheel does to the water around it and to the bed below.
     fn stir(&mut self, i: usize, map: &mut Atlas) {
+        let params = self.params;
         let mut w = self.wheels[i];
         let dt = std::mem::take(&mut w.now);
         let place = w.origin.translated(w.at);
@@ -640,12 +711,12 @@ impl Murk {
             let id = self.number();
             Parcel::new(w.origin, w.at, [0.; 3], 0.3 * w.radius, id)
                 .load(grains)
-                .settle(1., map, false);
+                .settle(1., map, false, &params);
             self.wheels[i] = Wheel::default();
             return;
         }
         // The arch fills with air while its rim is out of the water.
-        let (full, slow) = POCKET;
+        let (full, slow) = (params.pocket_m3, params.pocket_s);
         if under < 0.7 * w.radius {
             w.pocket = full;
         } else {
@@ -655,9 +726,9 @@ impl Murk {
         }
         w.since += dt;
         let at = w.at;
-        while w.since >= BEAT_S {
-            let share = BEAT_S / w.since;
-            w.since -= BEAT_S;
+        while w.since >= params.beat_s {
+            let share = params.beat_s / w.since;
+            w.since -= params.beat_s;
             // Where it was then, and not where the tick has left it.
             w.at = sub(at, scale(w.velocity, w.since));
             self.release(&mut w, share, map, &pool);
@@ -703,18 +774,20 @@ impl Murk {
         let stir = scale(ahead, speed * (1. - 1. / higher));
         // It is about as thick as the water is deep. That a cloud of it is narrower
         // than half the tyre is an assumption.
+        let narrow = self.params.narrow_m;
         self.blow(
             w.origin,
             at,
             stir,
             air,
             0.,
-            (0.3 * deep).clamp(NARROW, half.max(NARROW)),
+            (0.3 * deep).clamp(narrow, half.max(narrow)),
         );
     }
 
     /// One parcel each of the air and the grains that a wheel has moved.
     fn release(&mut self, w: &mut Wheel, share: f64, map: &mut Atlas, pool: &Pool) {
+        let params = self.params;
         let rim = w.spin.abs() * w.radius;
         let up = [0., 1., 0.];
         let ahead = cross(w.axle, up);
@@ -727,7 +800,7 @@ impl Murk {
                 scale(up, -c * w.radius),
                 scale(ahead, -w.spin.signum() * s * w.radius),
             );
-            let speed = scale(cross(scale(w.axle, w.spin), arm), DRAGGED);
+            let speed = scale(cross(scale(w.axle, w.spin), arm), params.dragged);
             (
                 add(w.at, scale(arm, 1.1)),
                 add(sub(w.velocity, pool.flow), speed),
@@ -747,7 +820,7 @@ impl Murk {
         w.loose -= loose;
         if loose > 1e-7 {
             let top = add(w.at, [0., 0.9 * w.radius, 0.]);
-            self.blow(w.origin, top, w.velocity, loose, 0.045, NARROW);
+            self.blow(w.origin, top, w.velocity, loose, 0.045, params.narrow_m);
         }
         let air = w.air * share;
         w.air -= air;
@@ -756,15 +829,15 @@ impl Murk {
             let (at, stir) = round(0.6 + 1.2 * dice(0));
             // Eddies as large as a quarter of the wheel, with a tenth of its speed.
             let power = (0.1 * rim).powi(3) / (0.25 * w.radius);
-            let filled = air / BEAT_S / (0.5 * rim.max(0.1) * w.radius * w.width);
+            let filled = air / params.beat_s / (0.5 * rim.max(0.1) * w.radius * w.width);
             let side = scale(w.axle, 0.4 * w.width * dice(1));
             self.blow(
                 w.origin,
                 add(at, side),
                 stir,
                 air,
-                COARSE.1 * stirred(power, filled.min(0.5)),
-                NARROW,
+                params.coarse_ratio * stirred(power, filled.min(0.5)),
+                params.narrow_m,
             );
         }
         let floor = w.at[1] + w.origin.local[1] - w.radius - pool.bed;
@@ -779,7 +852,7 @@ impl Murk {
             .max(0.5 * norm(w.velocity));
         // The shallower the water is, the less of it a wheel moves over the bed.
         let deep = pool.head - pool.bed;
-        let room = ((deep - WETS_M) / (FULL_STIR_M - WETS_M)).clamp(0., 1.);
+        let room = ((deep - WETS_M) / (params.full_stir_m - WETS_M)).clamp(0., 1.);
         let [sand, mud] = picked_up(speed_on_bed(speed, floor, w.radius));
         if room > 0. && sand + mud > 0. {
             // The holes in that sand are 4.8 radii long and 1.2 wheels wide, and
@@ -791,7 +864,11 @@ impl Murk {
                 let across = scale(w.axle, 0.6 * w.width * dice(10 + 2 * k));
                 let along = scale(ahead, back * w.radius * (0.8 + 2.4 * dice(11 + 2 * k)));
                 let spot = w.origin.translated(add(w.at, add(across, along)));
-                let taken = dig(map, spot, [sand, mud].map(|e| room * e * area * BEAT_S));
+                let taken = dig(
+                    map,
+                    spot,
+                    [sand, mud].map(|e| room * e * area * params.beat_s),
+                );
                 for (sum, v) in soil.iter_mut().zip(taken) {
                     *sum += v;
                 }
@@ -817,7 +894,7 @@ impl Murk {
             let mut cloud = Parcel::new(origin, at, scale(stir, 0.6), sigma, id).load(grains);
             if deep < COVERS_M {
                 // Fine grains mix through the puddle at once. Sand goes back to the bed.
-                cloud.settle(1., map, fine);
+                cloud.settle(1., map, fine, &params);
             } else {
                 self.parcels.push(cloud);
             }
@@ -826,6 +903,7 @@ impl Murk {
 
     /// Move everything on by `dt`.
     fn drift(&mut self, map: &mut Atlas, dt: f64) {
+        let params = self.params;
         let mut meets = std::mem::take(&mut self.meets);
         self.meet(&mut meets);
         let mut surfaced = 0.;
@@ -839,10 +917,10 @@ impl Murk {
             let deep = pool.head - pool.bed;
             // The water it takes in slows it down as much as it widens it.
             let speed = norm(p.stir);
-            let slows = alone * WIDENS * speed / p.sigma;
+            let slows = alone * params.widens * speed / p.sigma;
             p.stir[1] += lift * dt;
             p.stir = scale(p.stir, 1. / (1. + slows * dt));
-            p.widens = WIDENS * speed + SPREADS;
+            p.widens = params.widens * speed + params.spreads_mps;
             p.sigma += p.widens * dt;
             let water = add(pool.flow, p.stir);
             p.way = add(p.way, scale(water, dt));
@@ -860,7 +938,7 @@ impl Murk {
             if deep <= WETS_M {
                 surfaced += p.air;
                 foams(map, place, p.sigma, p.risen + p.air);
-                p.settle(1., map, true);
+                p.settle(1., map, true, &params);
                 return false;
             }
             // Water turns aside below the surface and above the bed.
@@ -883,12 +961,12 @@ impl Murk {
                 p.dips = p.sigma * p.sigma * passes;
                 p.over = pool.head - p.at[1] + p.dips;
                 p.pace = scale(sub(sub(p.at, [0., p.dips, 0.]), start), 1. / dt);
-                let ends = p.unseen();
+                let ends = p.unseen(&params);
                 if ends {
                     surfaced += p.air;
                     p.risen += p.air;
                 }
-                if ends || p.due(FOAMS_S, dt) {
+                if ends || p.due(params.foams_s, dt) {
                     foams(map, place, p.sigma, std::mem::take(&mut p.risen));
                 }
                 return !ends;
@@ -896,7 +974,7 @@ impl Murk {
             // A heavy cloud does not stay as tall as it is wide. On the bed it runs out at the
             // speed of a front, and what sinks faster than eddies lift it goes down along
             // with that. Its middle then lies as low as those leave it.
-            let eddies = WIDENS * speed + SPREADS;
+            let eddies = params.widens * speed + params.spreads_mps;
             let front = (-lift * p.sigma).max(0.).sqrt() * p.fall / (p.fall + eddies);
             let near = (1. - low / p.sigma).clamp(0., 1.);
             p.at[1] -= front * near * dt;
@@ -911,20 +989,34 @@ impl Murk {
                 .max(pool.bed + 0.8 * flat * p.sigma.min(0.5 * deep));
             p.over = pool.head - p.at[1];
             p.pace = scale(sub(p.at, start), 1. / dt);
-            if p.due(DEPOSIT_S, dt) || p.down > 0.99 {
-                p.settle(p.down, map, false);
+            if p.due(params.deposit_s, dt) || p.down > 0.99 {
+                p.settle(p.down, map, false, &params);
                 p.down = 0.;
             }
-            let (share, wide, old) = MIXED;
+            let (share, wide, old) = (
+                params.mixed_depth_share,
+                params.mixed_wide_m,
+                params.mixed_age_s,
+            );
             // Sand would hang in the pool as if something stirred all of it. It lies down here.
             let coarse = p.solid()[0] > 0.;
-            if (!coarse && p.sigma > (share * deep).min(wide) || p.age > old) && p.due(POOLS.0, dt)
-            {
-                p.settle(POOLS.1, map, true);
+            let limit = (share * deep).min(wide);
+            let by_width = if coarse {
+                0.
+            } else {
+                ((p.sigma - params.mix_start * limit) / (params.mix_span * limit).max(1e-3))
+                    .clamp(0., 1.)
+            };
+            let by_age = ((p.age - params.mix_start * old) / (params.mix_span * old).max(1e-3))
+                .clamp(0., 1.);
+            let ready = by_width.max(by_age);
+            if ready > 0. {
+                let transfer = -(-ready * dt / params.pool_tau_s).exp_m1();
+                p.settle(transfer, map, true, &params);
             }
             // Its sand lies down, and the rest goes into the pool.
-            if p.unseen() {
-                p.settle(1., map, !coarse);
+            if p.unseen(&params) {
+                p.settle(1., map, !coarse, &params);
                 return false;
             }
             true
@@ -1038,16 +1130,16 @@ impl Murk {
             }
             i += 1;
         }
+        let (apart_m, joins_s) = (self.params.apart_m, self.params.joins_s);
         for i in 0..self.parcels.len() {
             let p = self.parcels[i];
             if p.into.is_some() || !p.due(LOOKS_S, dt) {
                 continue;
             }
             let reach = (0.5 + 0.1 * p.age).min(1.2);
-            let Some(k) = (0..i)
-                .rev()
-                .find(|&k| self.parcels[k].into.is_none() && self.parcels[k].joins(&p, reach))
-            else {
+            let Some(k) = (0..i).rev().find(|&k| {
+                self.parcels[k].into.is_none() && self.parcels[k].joins(&p, reach, apart_m)
+            }) else {
                 continue;
             };
             let [gives, takes] = if p.holds() > self.parcels[k].holds() {
@@ -1055,7 +1147,7 @@ impl Murk {
             } else {
                 [i, k]
             };
-            self.parcels[gives].into = Some((self.parcels[takes].id, JOINS_S));
+            self.parcels[gives].into = Some((self.parcels[takes].id, joins_s));
         }
     }
 
@@ -1074,11 +1166,12 @@ impl Murk {
         });
         wide.truncate(over);
         wide.sort_unstable();
+        let params = self.params;
         for i in wide.into_iter().rev() {
             let mut p = self.parcels.remove(i);
             self.surfaced += p.air;
             foams(map, p.origin.translated(p.at), p.sigma, p.risen + p.air);
-            p.settle(1., map, true);
+            p.settle(1., map, true, &params);
         }
     }
 }
@@ -1135,7 +1228,9 @@ fn dig(map: &mut Atlas, at: Location, [sand, mud]: [f64; 2]) -> [f64; 4] {
         return taken;
     }
     cell.layer.lose(taken.map(|v| v / area));
-    cell.sync();
+    let mut wet = tile.wet;
+    crate::edit::expel_excess_pores(cell, &mut wet);
+    tile.wet = wet;
     tile.touch_cell(map.serial, i);
     tile.disturb(i);
     map.replan |= tile.awake <= 0.;
@@ -1701,5 +1796,95 @@ mod tests {
                 "one of silt and one of air at {rate} a second"
             );
         }
+    }
+
+    #[test]
+    fn submerged_ramp_is_smooth_across_shallow_water() {
+        assert_eq!(submerged(0.), 0.);
+        assert_eq!(submerged(WETS_M), 0.);
+        assert_eq!(submerged(COVERS_M), 1.);
+        assert_eq!(submerged(0.5), 1.);
+        let mut prev = 0.;
+        for k in 1..=20 {
+            let depth = WETS_M + (COVERS_M - WETS_M) * f64::from(k) / 20.;
+            let s = submerged(depth);
+            assert!(
+                s >= prev && s - prev < 0.12,
+                "step at {depth} m: {prev} -> {s}"
+            );
+            prev = s;
+        }
+    }
+
+    #[test]
+    fn parcel_handoff_preserves_column_optical_depth_and_is_smooth_across_rates() {
+        let mut peaks = [0_f64; 3];
+        for (idx, rate) in [15., 60., 240.].into_iter().enumerate() {
+            let bed = |_: [f64; 2]| Column {
+                soil: [0., 0.2, 0.1, 0.2],
+                moisture: 1.,
+                water_level: Some(0.8),
+                ..Column::default()
+            };
+            let mut w = Domain::new_box(bed, [[-2.5, -2.5], [2.5, 2.5]]);
+            let mud_vol = 2e-4;
+            let mut grains = [0.; 12];
+            grains[10] = 0.5 * mud_vol;
+            grains[11] = 0.5 * mud_vol;
+            // Water depth is 0.8 m (bed at y = 0) so mixing limit is 0.32 m; start above limit.
+            let p = Parcel::new(Location::ZERO, [0., 0.4, 0.], [0.; 3], 0.45, 7).load(grains);
+            // Analytical vertical column load at parcel center before handoff: V / (2 pi sigma^2).
+            let expected_center = mud_vol / (TAU * p.sigma * p.sigma);
+            w.bed.murk.parcels.push(p);
+            let before = w.inventory().minerals_m3[3];
+            let dt = 1. / rate;
+            let mut prev_pool = 0.;
+            let mut max_step = 0_f64;
+            for _ in 0..(2. * rate) as usize {
+                w.bed.murk.drift(&mut w.bed.map, dt);
+                let in_pool: f64 = w
+                    .bed
+                    .map
+                    .patches
+                    .iter()
+                    .map(|t| {
+                        t.data
+                            .iter()
+                            .map(|c| c.env.water.cargo[13..16].iter().sum::<f64>())
+                            .sum::<f64>()
+                            * t.area()
+                    })
+                    .sum();
+                max_step = max_step.max((in_pool - prev_pool) / mud_vol);
+                prev_pool = in_pool;
+            }
+            let after = w.inventory().minerals_m3[3];
+            assert!(
+                (after - before).abs() < 1e-12,
+                "mineral lost at {rate} Hz: {before} -> {after}"
+            );
+            // Smooth per-tick transfer (at 60 Hz a 0.28 s tau transfers ~6% per tick, never 30%).
+            if rate >= 60. {
+                assert!(
+                    max_step < 0.08,
+                    "discrete dump of {:.1}% at {rate} Hz",
+                    100. * max_step
+                );
+            }
+            let (t, i) = w.bed.map.index([0, 0]).expect("center cell");
+            let center_load: f64 = w.bed.map.patches[t].data[i].env.water.cargo[13..16]
+                .iter()
+                .sum();
+            peaks[idx] = center_load;
+            // Deterministic Gaussian splat matches parcel column density (no 4x spike).
+            assert!(
+                center_load < 1.35 * expected_center && center_load > 0.45 * expected_center,
+                "center load {center_load:.6} vs parcel column {expected_center:.6} at {rate} Hz"
+            );
+        }
+        assert!(
+            (peaks[0] / peaks[2] - 1.).abs() < 0.15,
+            "rate-dependent handoff peaks: {peaks:?}"
+        );
     }
 }

@@ -583,3 +583,48 @@ fn clay_sinks_as_flocs() {
         "{left} is left after 15 minutes"
     );
 }
+
+#[test]
+fn mud_scour_and_settling_roundtrip_leaves_no_depth_step() {
+    let mut c = Column {
+        soil: [0., 0., 0., 0.4],
+        ..Default::default()
+    };
+    c.water.bed = c.soil[3];
+    c.water.depth = 0.5;
+    c.pore_water = c.pore_capacity();
+    let head0 = c.head();
+    let water0 = c.water_equivalent();
+    let bed0 = c.water.bed;
+    // Scour mud into suspension under strong bed stress (20 s at 15 Pa).
+    for _ in 0..200 {
+        c.stress_pa = 15.;
+        advance_column(&mut c, Forcing::default(), 0.1);
+    }
+    let scoured = bed0 - c.water.bed;
+    assert!(scoured > 1e-4, "expected mud scour > 0.1 mm, got {scoured}");
+    assert!(c.water.cargo[13..16].iter().sum::<f64>() > 1e-4);
+    near(c.water_equivalent(), water0);
+    // Calm water: let the suspended mud settle back onto the bed.
+    c.stress_pa = 0.;
+    for _ in 0..3600 {
+        advance_column(&mut c, Forcing::default(), 1.);
+    }
+    near(c.water_equivalent(), water0);
+    assert!(
+        (c.water.bed - bed0).abs() < 1e-5,
+        "bed returned to {} vs {bed0}",
+        c.water.bed
+    );
+    assert!(
+        (c.head() - head0).abs() < 1e-5,
+        "water surface returned to {} vs {head0}",
+        c.head()
+    );
+    assert!(
+        (c.pore_water - c.pore_capacity()).abs() < 1e-6,
+        "settled mud stayed unsaturated: {} / {}",
+        c.pore_water,
+        c.pore_capacity()
+    );
+}

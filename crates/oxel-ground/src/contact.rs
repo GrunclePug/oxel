@@ -875,18 +875,32 @@ impl Coupling {
                 (cell.layer.travel, cell.layer.moisture, cell.snow_drift);
             cell.sync();
             tile.touch_cell(serial, i);
-            let deep = tile.data[i].env.water.depth > crate::murk::COVERS_M;
+            let wet_share = if on_snow {
+                0.
+            } else {
+                crate::murk::submerged(tile.data[i].env.water.depth)
+            };
             if on_snow {
                 tile.disturb_snow(i);
             } else {
                 tile.disturb(i);
             }
             self.map.replan |= std::mem::replace(&mut tile.awake, 1.) <= 0.;
-            // What lugs cut loose under water floats off instead of flying.
-            let floats = c.wheel.filter(|_| !on_snow && deep);
-            let soil = floats.map_or(soil, |w| self.murk.cut(w, soil));
-            let (mut soil, snow) = if floats.is_some() {
-                (soil, snow)
+            // Partition cut soil continuously between underwater murk and airborne roost
+            // across shallow water so puddles darken smoothly with depth without a step.
+            let (mut soil, snow) = if let Some(w) = c.wheel.filter(|_| wet_share > 0.) {
+                let under = soil.map(|v| v * wet_share);
+                let over = soil.map(|v| v * (1. - wet_share));
+                let stayed_under = self.murk.cut(w, under);
+                let (stayed_over, snow) = if wet_share < 1. {
+                    self.debris.scoop(c.wheel, over, moisture, snow)
+                } else {
+                    (over, snow)
+                };
+                (
+                    std::array::from_fn(|k| stayed_under[k] + stayed_over[k]),
+                    snow,
+                )
             } else {
                 self.debris.scoop(c.wheel, soil, moisture, snow)
             };
