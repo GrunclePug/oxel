@@ -38,4 +38,4 @@ After I/O errors close off-tick, reopen and compare the prepared receipt at that
 
 Read `at(version)` and pin its root across requests. On a gap, `walk` skips equal subtrees. Clients can `import_many` verified objects and `adopt` an authenticated root with partial coverage. Keep ten seconds of roots, one per minute for an hour, active readers and named saves. Between import batches, `collect` retains the head and supplied pins. Parent links alone do not retain history.
 
-See [measurements, sources and migration](MEASUREMENTS.md).
+See [measurements, sources and migration](MEASUREMENTS.md) and [ray queries, storage costs and the graphics probe](RAYS.md).
