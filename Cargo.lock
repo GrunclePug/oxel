@@ -3134,10 +3134,10 @@ dependencies = [
 [[package]]
 name = "oxel-soil"
 version = "0.164.2"
-]
 dependencies = [
  "oxel-systems",
  "serde",
+]
 
 [[package]]
 name = "oxel-space"
