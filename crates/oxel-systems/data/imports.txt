@@ -31,7 +31,7 @@ matter systems
 nav asset core world
 net
 npc asset character combat core nav physics world
-physics asset core world
+physics asset chunks core world
 planet ground space
 plants ground soil systems
 quests

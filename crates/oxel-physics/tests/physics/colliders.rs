@@ -1,18 +1,18 @@
 use glam::{DQuat, DVec3};
 use oxel_character::Character;
-use oxel_core::{CHUNK_SIZE, ChunkCoord};
+use oxel_chunks::Address;
+use oxel_core::scene::EDGE;
 use oxel_physics::*;
 
 const SIDE: usize = 17;
 
 /// A plane rising 0.3 m per metre along x, as chunk `(cx, cz)`'s samples.
 fn ramp(cx: i32) -> Vec<f32> {
-    let step = CHUNK_SIZE / 16.0;
+    let step = EDGE / 16.0;
     let mut h = Vec::new();
     for _row in 0..SIDE {
         for col in 0..SIDE {
-            let x =
-                f64::from(cx) * CHUNK_SIZE + step * f64::from(u8::try_from(col).expect("small"));
+            let x = f64::from(cx) * EDGE + step * f64::from(u8::try_from(col).expect("small"));
             #[expect(clippy::cast_possible_truncation, reason = "heights are f32")]
             h.push((0.3 * x) as f32);
         }
@@ -31,11 +31,11 @@ fn down(p: &mut Physics, x: f64, z: f64) -> Option<f64> {
 #[test]
 fn sync_gives_the_same_colliders_in_any_order() {
     let coords = [(1, 0), (-1, 2), (0, 0), (1, 1), (0, 1)];
-    let fields: Vec<(ChunkCoord, Vec<f32>)> = coords
+    let fields: Vec<(Address, Vec<f32>)> = coords
         .iter()
         .map(|&(x, z)| (oxel_core::scene::address(x, 3, z), ramp(x)))
         .collect();
-    fn field((c, h): &(ChunkCoord, Vec<f32>)) -> (ChunkCoord, Heightfield<'_>) {
+    fn field((c, h): &(Address, Vec<f32>)) -> (Address, Heightfield<'_>) {
         (
             *c,
             Heightfield {
@@ -56,10 +56,10 @@ fn sync_gives_the_same_colliders_in_any_order() {
     );
     b.sync_terrain(fields.iter().rev().map(field))
         .expect("valid");
-    let listed: Vec<ChunkCoord> = a.terrain_chunks().collect();
+    let listed: Vec<Address> = a.terrain_chunks().collect();
     assert_eq!(listed, b.terrain_chunks().collect::<Vec<_>>());
     // Ascending, as columns at y = 0.
-    let mut want: Vec<ChunkCoord> = coords
+    let mut want: Vec<Address> = coords
         .iter()
         .map(|&(x, z)| oxel_core::scene::address(x, 0, z))
         .collect();
@@ -79,6 +79,24 @@ fn sync_gives_the_same_colliders_in_any_order() {
     assert_eq!(a.terrain_chunks().count(), 3);
     assert!(a.remove_terrain(oxel_core::scene::address(0, 0, 0)));
     assert!(!a.remove_terrain(oxel_core::scene::address(0, 0, 0)));
+}
+
+#[test]
+fn a_subdivided_heightfield_covers_just_its_column() {
+    let mut p = Physics::new();
+    let at = Address::flat(1, [1, 0, 2]);
+    p.add_terrain(
+        at,
+        Heightfield {
+            side: 2,
+            heights: &[1.0; 4],
+        },
+    )
+    .expect("valid");
+    assert_eq!(p.terrain_chunks().next(), Some(at.surface()));
+    assert_eq!(down(&mut p, 48.0, 16.0), Some(1.0));
+    assert_eq!(down(&mut p, 80.0, 16.0), None);
+    assert_eq!(down(&mut p, 48.0, 40.0), None);
 }
 
 #[test]

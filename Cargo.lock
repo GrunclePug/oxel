@@ -2926,6 +2926,7 @@ dependencies = [
  "glam 0.33.12",
  "oxel-asset",
  "oxel-character",
+ "oxel-chunks",
  "oxel-combat",
  "oxel-core",
  "oxel-npc",

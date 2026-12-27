@@ -12,9 +12,6 @@ crates/oxel-core/src/save.rs 1
 crates/oxel-lifeskill/src/gather.rs 1
 crates/oxel-nav/Cargo.toml 1
 crates/oxel-nav/src/evidence.rs 6
-crates/oxel-physics/src/lib.rs 5
-crates/oxel-physics/src/terrain.rs 21
-crates/oxel-physics/tests/physics/colliders.rs 9
 crates/oxel-render/Cargo.toml 1
 crates/oxel-render/src/foliage.rs 11
 crates/oxel-render/src/renderer.rs 8
