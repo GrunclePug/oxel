@@ -607,9 +607,15 @@ fn a_tilted_cobble_slides_on_a_steep_bank() {
         let bodies = Bodies::join(&mut world);
         let start = at(0., 0.02, 0.).turned([0., 0., 1.], slope + 0.24);
         let one = bodies.throw(&mut world, stone.clone(), start, [-0.5, 0., 0.], [0.; 3]);
+        let mut twin = Domain::new_box(bank, [[-4., -1.], [1., 1.]]);
+        let other = Bodies::join(&mut twin);
+        let bytes = oxel_bodies::state::encode_group(&bodies, &world, one).unwrap();
+        let copy = oxel_bodies::state::restore_group(&other, &mut twin, &bytes).unwrap()[0];
         for _ in 0..rate {
             world.step_empty(1. / f64::from(rate), Location::ZERO);
+            twin.step_empty(1. / f64::from(rate), Location::ZERO);
             let spot = bodies.pose(&world, one).unwrap().at;
+            assert_eq!(spot, other.pose(&twin, copy).unwrap().at);
             let above = spot.local[1] - world.sample(spot).height;
             assert!(above >= 0., "centre at {above} m above rock at {rate} Hz");
         }

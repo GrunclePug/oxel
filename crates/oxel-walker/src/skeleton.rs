@@ -143,7 +143,7 @@ pub struct Skeleton {
 
 /// One joint at a moment. A point of the mesh that belongs to it alone is at
 /// `at + turn * (point - Skeleton::heads[joint])`.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct Placed {
     /// Metres from [`Pose::place`].
     pub at: [f64; 3],

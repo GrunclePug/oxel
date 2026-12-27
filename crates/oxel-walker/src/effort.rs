@@ -4,7 +4,7 @@ use oxel_systems::{GRAVITY, params};
 
 params! {
     /// Metabolic power limits and reserve that shape walking, hiking and sprinting pace.
-    #[derive(Clone, Copy, Debug, PartialEq)]
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
     pub struct Effort {
         /// Standing metabolic power (Looney et al. 2019).
         pub standing: f64 = 1.44, "standing power" [0.5..=4.0, "W/kg", 0.05];

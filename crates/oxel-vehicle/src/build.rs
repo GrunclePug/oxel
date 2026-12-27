@@ -480,7 +480,7 @@ impl Steering {
 }
 params! {
     /// Systems fitted to the actual vehicle. See DRIVING.md.
-    #[derive(Debug, Default)]
+    #[derive(serde::Serialize, serde::Deserialize, Debug, Default)]
     pub enum Equipment {
         #[default]
         Mechanical = "mechanical",

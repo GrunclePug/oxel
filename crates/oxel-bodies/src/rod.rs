@@ -167,7 +167,7 @@ pub struct Rod {
 }
 /// A round lump of concrete around the lower end of a rod, m. The soil holds it as well as
 /// it holds a pile of that width. It touches nothing until all of it is out of the ground.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct Foot {
     pub radius: f64,
     pub deep: f64,

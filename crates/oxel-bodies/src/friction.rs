@@ -22,7 +22,7 @@ use oxel_ground::{Land, Location, TerrainSample};
 use oxel_systems::params;
 
 /// The outer face of a solid, regardless of its bulk density.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Surface {
     Wood,
     Steel,

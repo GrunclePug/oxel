@@ -8,9 +8,9 @@ use oxel_systems::state::{self, invalid};
 use serde::{Deserialize, Deserializer};
 use std::{io, sync::LazyLock};
 
-const VERSION: u16 = 1;
+const VERSION: u16 = 2;
 
-static NAMES: LazyLock<[&str; 5]> = LazyLock::new(|| fleet::all().map(|b| b.name));
+static NAMES: LazyLock<Vec<&str>> = LazyLock::new(|| fleet::all().map(|b| b.name).into());
 
 pub(crate) fn build_name<'de, D: Deserializer<'de>>(d: D) -> Result<&'static str, D::Error> {
     let name = <&str>::deserialize(d)?;

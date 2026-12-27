@@ -96,9 +96,6 @@ pub(crate) struct Bubble {
 impl Bubble {
     pub fn new(near: Location) -> Self {
         let mut world = engine::PhysicsWorld::new();
-        world.narrow_phase.set_query_dispatcher(floor::Ground {
-            tolerance: world.integration_parameters.allowed_linear_error(),
-        });
         world.gravity = engine::Vector::ZERO;
         let rules = &mut world.integration_parameters;
         // Four short steps with one round each cost and hold as much as a tick
@@ -109,8 +106,19 @@ impl Bubble {
         // and it slides as if a twelfth of the friction were missing.
         rules.friction_model = engine::FrictionModel::Simplified;
         rules.normalized_max_linear_velocity = f64::MAX;
+        Self::with_solver(
+            Location::at_cell(near.cell[0] & !15, near.cell[1] & !15),
+            world,
+        )
+    }
+
+    // Rapier omits the query dispatcher from a serialized narrow phase.
+    pub(crate) fn with_solver(origin: Location, mut world: engine::PhysicsWorld) -> Self {
+        world.narrow_phase.set_query_dispatcher(floor::Ground {
+            tolerance: world.integration_parameters.allowed_linear_error(),
+        });
         Self {
-            origin: Location::at_cell(near.cell[0] & !15, near.cell[1] & !15),
+            origin,
             world,
             members: vec![],
             before: Default::default(),

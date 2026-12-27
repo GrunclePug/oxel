@@ -3,7 +3,7 @@ use crate::Person;
 use oxel_systems::state::{self, invalid};
 use std::io;
 
-const VERSION: u16 = 1;
+const VERSION: u16 = 2;
 
 fn check(p: &Person) -> io::Result<()> {
     if !p.hip.into_iter().chain(p.velocity).all(f64::is_finite)

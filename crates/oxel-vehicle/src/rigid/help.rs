@@ -2,7 +2,7 @@
 use super::Controls;
 use crate::build::{Aids, Equipment};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DrivingHelp {
     /// Direct steering and pedals, with the usual mechanical limits.
     Off,
@@ -21,7 +21,7 @@ impl DrivingHelp {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 pub struct Pedal {
     left: f64,
     pressed: bool,

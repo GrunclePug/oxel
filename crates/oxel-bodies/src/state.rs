@@ -17,7 +17,7 @@ use rapier3d_f64::{parry::transformation::try_convex_hull, prelude as engine};
 use serde::{Deserialize, Serialize};
 use std::io;
 
-const VERSION: u16 = 1;
+const VERSION: u16 = 2;
 
 #[derive(Serialize, Deserialize)]
 pub struct Loose {
@@ -33,6 +33,8 @@ pub struct Loose {
     drags: Six,
     stands: Six,
     lain: bool,
+    // The receiving graph can start at a different epoch.
+    slept_for: Option<i64>,
     dig: Option<Dig>,
     pit: Option<Pit>,
     plate: Option<Plate>,
@@ -91,7 +93,7 @@ impl Loose {
             || self
                 .frail
                 .as_ref()
-                .is_some_and(|f| f.hung || f.root.is_some() || !positive(f.rod.length()))
+                .is_some_and(|f| f.root.is_some() || !positive(f.rod.length()))
         {
             return Err(invalid("invalid loose body"));
         }
@@ -116,7 +118,7 @@ impl Loose {
         if self.dig.is_some() || self.pit.is_some() || self.plate.is_some() {
             return Err(invalid("missing contact solver"));
         }
-        let (e, body, asleep) = self.entry()?;
+        let (e, body, asleep) = self.entry(world.graph().now())?;
         let g = world.graph_mut();
         let slot = g.edit(&bodies.ports.bodies).enter(vec![body]);
         g.edit(&bodies.ports.pieces).set(slot, e.solid.pieces());
@@ -127,7 +129,7 @@ impl Loose {
         Ok(slot)
     }
 
-    fn entry(self) -> io::Result<(Entry, Body, bool)> {
+    fn entry(self, now: oxel_systems::Time) -> io::Result<(Entry, Body, bool)> {
         self.check()?;
         let mut e = Entry::new(self.solid);
         if !positive(e.weight.mass()) {
@@ -150,6 +152,14 @@ impl Loose {
         e.drags = self.drags;
         e.stands = self.stands;
         e.lain = self.lain;
+        if let Some(age) = self.slept_for {
+            let since = now
+                .0
+                .checked_sub(age)
+                .filter(|&t| t <= now.0)
+                .ok_or_else(|| invalid("invalid sleeping time"))?;
+            e.slept = Some(oxel_systems::Time(since));
+        }
         e.dig = self.dig;
         e.pit = self.pit;
         e.plate = self.plate;
@@ -170,7 +180,7 @@ fn capture(bodies: &Bodies, world: &Domain, slot: Slot) -> io::Result<Loose> {
         || yard.held(slot)
         || e.ploughs
         || yard.ties.iter().any(|(_, tie)| tie.ends.contains(&slot))
-        || e.frail.as_ref().is_some_and(|f| f.hung || f.root.is_some())
+        || e.frail.as_ref().is_some_and(|f| f.root.is_some())
     {
         return Err(invalid("expected a free body"));
     }
@@ -190,7 +200,6 @@ fn capture(bodies: &Bodies, world: &Domain, slot: Slot) -> io::Result<Loose> {
                 felt: f.felt,
                 root: None,
                 buried: f.buried,
-                hung: false,
             })
         }),
         foot: e.foot.clone(),
@@ -201,6 +210,7 @@ fn capture(bodies: &Bodies, world: &Domain, slot: Slot) -> io::Result<Loose> {
         drags: e.drags,
         stands: e.stands,
         lain: e.lain,
+        slept_for: e.slept.map(|since| world.graph().now().0 - since.0),
     };
     loose.check()?;
     Ok(loose)
@@ -281,13 +291,11 @@ fn install(
     if !handles.iter().all(|h| seen.insert(*h)) || rows.iter().any(|r| r.solver.is_some()) {
         return Err(invalid("duplicate body or solver"));
     }
-    let mut home = Bubble::new(origin);
-    home.origin = origin;
-    home.world = physics;
+    let mut home = Bubble::with_solver(origin, physics);
     home.floor = floor;
     let mut entries = vec![];
     for (row, handle) in rows.into_iter().zip(handles) {
-        let (mut e, body, asleep) = row.entry()?;
+        let (mut e, body, asleep) = row.entry(world.graph().now())?;
         if home
             .world
             .bodies
