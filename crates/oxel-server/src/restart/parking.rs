@@ -23,10 +23,14 @@ struct Seat {
     controls: Controls,
 }
 
+#[derive(Clone)]
 pub struct Rig {
     seat: Seat,
     pub body: Vehicle,
     pub park: Parking,
+    // Transient edge since the last handoff to the writer.
+    left: bool,
+    sleeping: bool,
 }
 
 #[derive(Default)]
@@ -55,6 +59,8 @@ impl Rig {
                 ..Vehicle::default()
             },
             park: Parking::default(),
+            left: false,
+            sleeping: false,
         }
     }
 
@@ -79,12 +85,20 @@ impl Rig {
     pub fn leave(&mut self, player: u64) {
         if self.seat.driver == Some(player) {
             self.seat.driver = None;
+            self.left = true;
             self.seat.controls = Controls {
                 brake: true,
                 tyre: self.seat.controls.tyre,
                 ..Controls::default()
             };
         }
+    }
+
+    pub fn save_now(&mut self) -> bool {
+        let asleep = self.park.asleep();
+        let settled = asleep && !self.sleeping;
+        self.sleeping = asleep;
+        std::mem::take(&mut self.left) || settled
     }
 
     pub fn step(&mut self, road: &mut impl Road) {
@@ -98,21 +112,30 @@ impl Rig {
     }
 
     pub fn driving_car(id: usize, car: &crate::rig::Car) -> Result<Vec<u8>> {
+        Self::from_car(id, car)?.encode()
+    }
+    pub fn from_car(id: usize, car: &crate::rig::Car) -> Result<Self> {
         let mut rig = Self::new(id);
         rig.take(id as u64, Keys::Owner)?;
-        rig.seat.origin = car.origin;
-        rig.drive(id as u64, car.controls)?;
-        rig.body = car.body.clone();
-        rig.encode()
+        let crate::rig::Car {
+            body,
+            origin,
+            controls,
+            calls: _,
+        } = car;
+        rig.seat.origin = *origin;
+        rig.drive(id as u64, *controls)?;
+        rig.body = body.clone();
+        Ok(rig)
     }
 
     pub fn encode(&self) -> Result<Vec<u8>> {
         let vehicle = oxel_vehicle::state::encode(&self.body, &self.park)?;
-        Ok(state::encode(*b"SEAT", 1, &(self.seat, vehicle))?)
+        Ok(state::encode(*b"SEAT", 2, &(self.seat, vehicle))?)
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self> {
-        let (seat, vehicle): (Seat, Vec<u8>) = state::decode(*b"SEAT", 1, bytes)?;
+        let (seat, vehicle): (Seat, Vec<u8>) = state::decode(*b"SEAT", 2, bytes)?;
         let (body, park) = oxel_vehicle::state::decode(&vehicle)?;
         ensure!(
             seat.origin.local.into_iter().all(f64::is_finite)
@@ -120,7 +143,13 @@ impl Rig {
                 && (seat.driver.is_none() || !park.asleep()),
             "invalid seat"
         );
-        Ok(Self { seat, body, park })
+        Ok(Self {
+            seat,
+            body,
+            sleeping: park.asleep(),
+            park,
+            left: false,
+        })
     }
 
     pub fn parked(id: usize) -> Result<Self> {

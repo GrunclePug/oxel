@@ -1,7 +1,8 @@
 //! Stop after a mixed cut, start a second process from its durable root,
 //! and compare each following tick against the uninterrupted simulation.
+pub mod cadence;
 mod parking;
-mod store;
+pub(crate) mod store;
 mod things;
 use things::Things;
 

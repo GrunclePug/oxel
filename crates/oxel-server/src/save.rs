@@ -6,23 +6,39 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
 
+type Row = Box<dyn Fn() -> Result<Vec<u8>> + Send>;
 type Key = (Address, u16, u32);
 #[derive(Default)]
 struct Dirty {
     bands: BTreeMap<Key, Vec<u8>>,
+    rows: BTreeMap<(u16, usize), (usize, Row)>,
     since: Option<u32>,
     time: u32,
 }
 
 impl Dirty {
     fn bytes(&self) -> usize {
-        self.bands.values().map(Vec::len).sum()
+        self.bands.values().map(Vec::len).sum::<usize>()
+            + self.rows.values().map(|(n, _)| n).sum::<usize>()
     }
 
     fn save(&self, store: &WorldStore) -> Result<(Commit, Written)> {
         let head = store.head()?;
+        let mut pages = BTreeMap::new();
+        for (&(kind, slot), (_, encode)) in &self.rows {
+            crate::restart::store::pages(
+                store,
+                head,
+                kind,
+                slot,
+                &encode()?,
+                |address, band, bytes| {
+                    pages.insert((address, band.quantity, band.step), bytes);
+                },
+            )?;
+        }
         let mut edits = Vec::new();
-        for (&(address, quantity, step), bytes) in &self.bands {
+        for (&(address, quantity, step), bytes) in self.bands.iter().chain(&pages) {
             let band = Band { quantity, step };
             let values = (!bytes.is_empty()).then_some(bytes.as_slice());
             if store.read(head.root, address, band)?.as_deref() != values {
@@ -45,6 +61,12 @@ impl Dirty {
             bands: edits.len(),
             payload: edits.iter().filter_map(|e| e.values).map(<[u8]>::len).sum(),
             staged: prepared.bytes(),
+            movers: edits
+                .iter()
+                .filter(|e| crate::restart::store::mover(e.band.quantity))
+                .filter_map(|e| e.values)
+                .map(<[u8]>::len)
+                .sum(),
         };
         Ok((store.publish(prepared)?, written))
     }
@@ -55,6 +77,7 @@ pub struct Written {
     pub bands: usize,
     pub payload: usize,
     pub staged: usize,
+    pub movers: usize,
 }
 
 type Receipt = (Dirty, Result<(Commit, Written)>);
@@ -66,6 +89,7 @@ pub struct Saves {
     done: mpsc::Receiver<Receipt>,
     worker: JoinHandle<()>,
     next: u32,
+    urgent: bool,
     failure: Option<anyhow::Error>,
     history: VecDeque<(Commit, usize)>,
     history_bytes: usize,
@@ -96,6 +120,7 @@ impl Saves {
             durable,
             written: Written::default(),
             next: 1000,
+            urgent: false,
             flight: None,
             failure: None,
             pending: Dirty::default(),
@@ -113,6 +138,24 @@ impl Saves {
         self.pending
             .bands
             .insert((address, band.quantity, band.step), bytes);
+    }
+
+    /// Keep only the newest immutable snapshot per row, even if sync stalls.
+    /// The worker owns serialization, page compression and the parent comparison.
+    pub fn row(
+        &mut self,
+        now: u32,
+        key: (u16, usize),
+        bytes: usize,
+        encode: impl Fn() -> Result<Vec<u8>> + Send + 'static,
+    ) {
+        self.pending.since.get_or_insert(now);
+        self.pending.time = now;
+        self.pending.rows.insert(key, (bytes, Box::new(encode)));
+    }
+
+    pub fn flush_soon(&mut self) {
+        self.urgent = true;
     }
 
     pub fn remember(&mut self, frame: Commit, bytes: usize) {
@@ -135,6 +178,9 @@ impl Saves {
         for (key, value) in old.bands {
             self.pending.bands.entry(key).or_insert(value);
         }
+        for (key, row) in old.rows {
+            self.pending.rows.entry(key).or_insert(row);
+        }
         self.failure = Some(error);
     }
 
@@ -146,6 +192,7 @@ impl Saves {
                 self.written.bands += n.bands;
                 self.written.payload += n.payload;
                 self.written.staged += n.staged;
+                self.written.movers += n.movers;
             }
             Err(e) => self.failed(batch, e),
         }
@@ -158,7 +205,10 @@ impl Saves {
             match self.send.try_send(batch) {
                 Ok(()) => {
                     self.flight = Some((oldest, size));
-                    self.next = now.saturating_add(1000);
+                    self.urgent = false;
+                    if now >= self.next {
+                        self.next = (now / 1000 + 1).saturating_mul(1000);
+                    }
                 }
                 Err(mpsc::TrySendError::Full(batch) | mpsc::TrySendError::Disconnected(batch)) => {
                     self.failed(batch, anyhow::anyhow!("save worker unavailable"))
@@ -172,7 +222,7 @@ impl Saves {
         if let Ok(receipt) = self.done.try_recv() {
             self.complete(receipt);
         }
-        if now >= self.next && self.flight.is_none() && self.failure.is_none() {
+        if (self.urgent || now >= self.next) && self.flight.is_none() && self.failure.is_none() {
             self.submit(now);
         }
         let room = self.budget.saturating_sub(self.bytes());
@@ -220,6 +270,26 @@ mod tests {
         quantity: 2,
         step: 1,
     };
+
+    #[test]
+    fn an_early_leave_does_not_shift_the_next_ground_save() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut saves = Saves::new(Arc::new(open(&dir.path().join("world"))?))?;
+        for now in [1000u32, 1900, 2000] {
+            let n = i64::from(now);
+            let amounts = [n, -n].into_iter().flat_map(i64::to_le_bytes).collect();
+            saves.change(now, address(0), BAND, amounts);
+            if now == 1900 {
+                saves.flush_soon();
+            }
+            saves.tick(now);
+            assert!(saves.flight.is_some());
+            let receipt = saves.done.recv_timeout(Duration::from_secs(5))?;
+            saves.complete(receipt);
+        }
+        assert_eq!(saves.drain()?.version, 3);
+        Ok(())
+    }
 
     #[test]
     fn one_hour_without_an_ack_has_bounded_dirty_values() -> Result<()> {

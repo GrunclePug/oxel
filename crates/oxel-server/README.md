@@ -524,7 +524,7 @@ tries a stranger's key again in the new process.
 [Postcard](../oxel-systems/src/state.rs) uses Serde derives, compact integer
 lengths and little-endian float bits. The files are independent of Rust
 layout, addresses, pointer width and alignment. Each row carries a four-byte
-kind, revision 1, length and CRC32 of the payload. A different kind or revision,
+kind, per-type revision, length and CRC32 of the payload. A different kind or revision,
 an incomplete or trailing payload, a row over 64 MiB and incompatible shapes
 are errors. These are local solver rows. Only the host can write them. Keep
 them out of public subtree replies. Bump the revision when field order,
@@ -540,7 +540,7 @@ continuation was tested with one build on one CPU.
 | [Track](src/rollback/road.rs) | Full changed sheets of ground cells including soil, snow, water and displaced stock. Regenerate untouched sheets with the same generator. |
 
 The [server](src/restart/store.rs) cuts the clock, policy, roster, actors and
-tracks at one tick. It compares 2,048-byte pages at stable addresses by kind,
+tracks at one tick. It compares 64 KiB vehicle pages and 2 KiB other pages by kind,
 slot and page. Each changed page has its own zlib stream so a change in
 compressed length cannot shift its neighbours. It retires old tail pages
 on a shrink or removal. The [writer](src/save.rs)
@@ -565,13 +565,50 @@ a general lab world still needs these parts of the same cut.
   and rebuild decks in saved order. Keep the allocator and input acknowledgements
   with the host clock.
 
-This proof takes and encodes snapshots on the caller, even for sleeping
-actors, and sends only changed pages to the writer. The lab host should hand
-immutable snapshots to the worker for encoding.
+The offline `--restart` comparison encodes all actors on the caller to
+fingerprint every step. Live saves below use the background worker.
 
-### Bytes saved
+### Live saves and muddy tyres
 
-`--sizes` measures four one-second saves after the initial snapshot, at
+The world stores its mover interval. Start with **5 s**. Ground and clock
+stay on the one-second deadline. A disconnect, entry to sleep or shutdown
+hands off the current pickup immediately. A forced save between deadlines
+leaves the next deadline in place. The simulation hands over owned snapshots.
+The [worker](src/save.rs) encodes, compresses, compares against the durable
+parent, retires old tail pages and publishes one root. A stalled writer has
+one cut in flight and the newest pending value per row. Only shutdown waits.
+
+On a power cut the last published root survives. A moving truck can lag the
+last saved ruts by up to one mover interval. The ground has no extra delay
+from that interval. The still-unpublished part of the current second and any
+outstanding disk lag can be lost for both. Sleep, departure and shutdown
+cost an extra snapshot when they fall between saves.
+
+In `RIGS` revision 3, each inventory is a column. A constant column needs
+one exact value. Reuse the mould and the tyre solver for the five surface
+dimensions. Keep the original bits wherever that reconstruction differs.
+Sector sums and timers stay exact. Serde derives cover new fields directly.
+Exhaustive patterns and struct literals make Rust reject an unclassified
+field in the manual body, guest and tread conversions. Reinstall the ground
+dispatcher on solver load and carry sleep age across the clock change.
+
+Run `target/play/oxel-server --cadence`. Eight pickups in one mud domain,
+60 ticks/s, 20 simulated seconds after the initial cut, 32 loaded wheels.
+All three files receive the same drive. Read each saved rig back and compare
+the uncompressed vehicle bits. The measurement waits between samples so no
+cut can coalesce. The last column includes the clock, one physical ground
+probe per driver per second and tree objects before deduplication. It is
+neither a whole-map estimate nor a measurement of device traffic.
+
+| Interval | Mover cuts | Mover B | Mover B/s | Staged B/s with probes |
+| ---: | ---: | ---: | ---: | ---: |
+| 2 s | 10 | 14,782,079 | 739,103 | 749,302 |
+| 5 s | 4 | 5,186,271 | 259,313 | 264,881 |
+| 10 s | 2 | 2,676,119 | 133,805 | 137,678 |
+
+### Previous format, reference measurements
+
+Before the new tread columns and cadence, `--sizes` measured four one-second saves after the initial snapshot, at
 60 steps/s in the play profile. These are bytes per simulated second on a
 Linux worker. The first two runs use the full ground solver and count the
 pickups alone. Every wheel picked up mud. Each pickup then held four

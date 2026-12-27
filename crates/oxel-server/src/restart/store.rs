@@ -12,7 +12,47 @@ pub const SOIL: u16 = 4;
 pub const BOAT: u16 = 5;
 pub const PERSON: u16 = 6;
 pub const THING: u16 = 7;
-const PAGE: usize = 2048;
+const PAGE: usize = 64 * 1024;
+
+pub fn mover(kind: u16) -> bool {
+    matches!(kind, RIG | BOAT | PERSON | THING)
+}
+
+fn page_size(kind: u16) -> usize {
+    if kind == RIG { PAGE } else { 2048 }
+}
+
+fn pack(kind: u16, bytes: &[u8]) -> Vec<u8> {
+    if bytes.is_empty() {
+        vec![]
+    } else {
+        compress_to_vec_zlib(bytes, if kind == RIG { 4 } else { 1 })
+    }
+}
+
+/// A shorter replacement retires *all* old tail pages, even on the first save
+/// after restarting with no previous rows in RAM.
+pub fn pages(
+    db: &WorldStore,
+    cut: Commit,
+    kind: u16,
+    slot: usize,
+    bytes: &[u8],
+    mut emit: impl FnMut(Address, Band, Vec<u8>),
+) -> Result<()> {
+    let size = page_size(kind);
+    for (i, data) in bytes.chunks(size).enumerate() {
+        emit(address(kind, slot, i), band(kind), pack(kind, data));
+    }
+    for i in bytes.len().div_ceil(size)..=(64 << 20) / size {
+        let a = address(kind, slot, i);
+        if db.read(cut.root, a, band(kind))?.is_none() {
+            break;
+        }
+        emit(a, band(kind), vec![]);
+    }
+    Ok(())
+}
 
 pub fn open(path: &Path) -> Result<WorldStore> {
     let schema = [CLOCK, RIG, SOIL, BOAT, PERSON, THING].map(|id| Quantity {
@@ -31,16 +71,17 @@ fn band(quantity: u16) -> Band {
 }
 
 pub fn read(db: &WorldStore, cut: Commit, kind: u16, slot: usize) -> Result<Vec<u8>> {
+    let size = page_size(kind);
     let mut bytes = Vec::new();
-    for i in 0..=(64 << 20) / PAGE {
+    for i in 0..=(64 << 20) / size {
         let Some(page) = db.read(cut.root, address(kind, slot, i), band(kind))? else {
             break;
         };
-        let page = decompress_to_vec_zlib_with_limit(&page, PAGE)
+        let page = decompress_to_vec_zlib_with_limit(&page, size)
             .map_err(|_| anyhow::anyhow!("invalid compressed page"))?;
         ensure!(!page.is_empty(), "empty page");
         bytes.extend_from_slice(&page);
-        if page.len() < PAGE {
+        if page.len() < size {
             break;
         }
     }
@@ -51,9 +92,9 @@ pub fn read(db: &WorldStore, cut: Commit, kind: u16, slot: usize) -> Result<Vec<
     Ok(bytes)
 }
 
-fn page(data: &[u8], i: usize) -> &[u8] {
-    let tail = data.get(i * PAGE..).unwrap_or_default();
-    &tail[..tail.len().min(PAGE)]
+fn page(data: &[u8], i: usize, size: usize) -> &[u8] {
+    let tail = data.get(i * size..).unwrap_or_default();
+    &tail[..tail.len().min(size)]
 }
 
 #[derive(Default)]
@@ -76,18 +117,15 @@ impl Rows {
         let mut sent = [0; 8];
         for (&key, data) in &self.0 {
             let (kind, slot) = key;
+            let size = page_size(kind);
             let before = old.0.get(&key).map_or(&[][..], Vec::as_slice);
-            for i in 0..data.len().max(before.len()).div_ceil(PAGE) {
-                let next = page(data, i);
-                let was = page(before, i);
+            for i in 0..data.len().max(before.len()).div_ceil(size) {
+                let next = page(data, i, size);
+                let was = page(before, i, size);
                 if next != was {
                     // Compress each changed page independently. A shorter
                     // result cannot shift a different page in the tree.
-                    let packed = if next.is_empty() {
-                        Vec::new()
-                    } else {
-                        compress_to_vec_zlib(next, 1)
-                    };
+                    let packed = pack(kind, next);
                     sent[usize::from(kind)] += packed.len();
                     saves.change(now, address(kind, slot, i), band(kind), packed);
                 }
@@ -95,8 +133,9 @@ impl Rows {
         }
         for (&key, data) in &old.0 {
             let (kind, slot) = key;
+            let size = page_size(kind);
             if !self.0.contains_key(&key) {
-                for i in 0..data.len().div_ceil(PAGE) {
+                for i in 0..data.len().div_ceil(size) {
                     saves.change(now, address(kind, slot, i), band(kind), vec![]);
                 }
             }
@@ -112,7 +151,7 @@ fn a_shorter_row_retires_tail_pages_and_keeps_the_pinned_root() -> Result<()> {
     let db = Arc::new(open(&dir.path().join("world"))?);
     let mut old = Rows::default();
     old.0.insert((RIG, 0), vec![11; PAGE * 3]);
-    old.0.insert((THING, 1), vec![23; PAGE]);
+    old.0.insert((THING, 1), vec![23; page_size(THING)]);
     let mut saves = Saves::new(db.clone())?;
     old.queue(&Rows::default(), 0, &mut saves);
     let full = saves.drain()?;

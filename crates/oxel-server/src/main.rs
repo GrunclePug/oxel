@@ -261,6 +261,9 @@ fn main() -> Result<()> {
         if mode == "--resume" {
             return restart::resume(Path::new(&args.next().context("missing save")?));
         }
+        if mode == "--cadence" {
+            return restart::cadence::measure();
+        }
         if mode == "--sizes" {
             return restart::sizes();
         }
