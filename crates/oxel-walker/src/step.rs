@@ -660,6 +660,9 @@ impl Person {
 
     pub(crate) fn turn(&mut self, speed: f64, h: f64) {
         let whole = between(self.yaw, self.hips_aim());
+        let whole = self
+            .hip_turn
+            .map_or(whole, |[low, high]| whole.clamp(low, high));
         // Nobody turns a run on the spot.
         let rate = self.habit.turns * (1. + 0.1 * speed) / (1. + 0.35 * speed);
         let mut by = (whole * (10. * h).min(1.)).clamp(-rate * h, rate * h);

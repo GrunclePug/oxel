@@ -146,6 +146,8 @@ pub struct Person {
     pub air: f64,
     /// Where the hands hold something, the left and the right one. None lets an arm swing.
     pub hands: [Option<Touch>; 2],
+    /// Signed [min, max] relative hip yaw while carrying, in radians. Unset for free turning.
+    pub hip_turn: Option<[f64; 2]>,
     /// What else there is to stand on near this person.
     pub decks: Vec<Deck>,
     /// The first of four numbers that tell the prints of this person from those
@@ -320,6 +322,7 @@ impl Person {
             wind: [0.; 3],
             air: 1.225,
             hands: [None; 2],
+            hip_turn: None,
             decks: Vec::new(),
             prints: 1000,
             grasps: [(0., Touch::default()); 2],
