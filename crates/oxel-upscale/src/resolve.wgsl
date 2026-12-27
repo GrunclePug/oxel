@@ -51,6 +51,9 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
     var hi = raw;
     var sum = vec4f(0.);
     var total = 0.;
+    var mixed_depth = false;
+    var split_motion = false;
+    var spatial = vec4f(0.);
     let offset = sample_at-(vec2f(pixel)+0.5);
     for (var y = -1; y < 2; y++) {
         for (var x = -1; x < 2; x++) {
@@ -62,10 +65,26 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
             let weight = tent.x*tent.y;
             sum += weight*colour;
             total += weight;
+            // Across a moving silhouette neither layer owns the entire
+            // output pixel. Estimate its coverage from this picture alone.
+            let d = textureLoad(depth,tap,0);
+            if abs(d-z)>0.08*max(d,z) {
+                mixed_depth = true;
+                if length(textureLoad(flow,tap,0).xy-velocity)>=0.75 {
+                    split_motion = true;
+                }
+            }
+            let distance = abs(offset-vec2f(f32(x),f32(y)));
+            let wing = max(1.5-distance,vec2f(0.));
+            let kernel = select(0.5*wing*wing,0.75-distance*distance,distance<vec2f(0.5));
+            spatial += kernel.x*kernel.y*colour;
         }
     }
     let native = all(source==size);
     var colour = select(sum/max(total,0.001),raw,native);
+    if split_motion && reactive<0.1 {
+        colour = vec4f(spatial.rgb,colour.a);
+    }
     let confidence = select(clamp(1.15-2.*dot(offset,offset),0.1,1.),1.,native);
     var age = confidence;
     let before = point-velocity;
@@ -122,7 +141,9 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
                 slack += vec4f(max(vertical.rgb,horizontal.rgb)*params.z,0.);
             }
             old = clamp(old,lo-slack,hi+slack);
-            let cap = mix(15.,4.,smoothstep(0.03,4.,speed));
+            // A stationary canopy needs more than one cycle to settle.
+            let still = select(15.,31.,mixed_depth && !split_motion && reactive==0.);
+            let cap = mix(still,4.,smoothstep(0.03,4.,speed));
             let kept = min(mass,cap)*(1.-reactive);
             age += kept;
             colour = mix(colour,old,kept/age);

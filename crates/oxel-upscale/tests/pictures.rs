@@ -238,6 +238,20 @@ fn a_silhouette_keeps_its_subpixel_coverage() {
     card.foreground = None;
     let sky = card.draw(SIZE, [0.; 2], false, 1., |_, _| [1., 0., 0.]);
     assert_eq!(sky[64], 1., "departed silhouette");
+
+    // Follow the cab while the background slides past. Neither motion
+    // vector alone can locate the whole of this half-covered pixel.
+    let mut error = 0.;
+    for i in 0..16 {
+        let offset = jitter(i);
+        card.foreground = Some((pipeline.clone(), 64 + u32::from(offset[0] > 0.)));
+        let frame = card.draw(SIZE, offset, i == 0, 1., |x, _| {
+            if x > 64.5 { [1., 3., 0.] } else { [0.; 3] }
+        });
+        error += (frame[64] - 0.5).abs() / 16.;
+        assert_eq!((frame[62], frame[66]), (0., 1.));
+    }
+    assert!(error < 0.29, "edge against moving background {error}");
 }
 
 // A slanted fence with wire narrower than a pixel above leaning blades.
