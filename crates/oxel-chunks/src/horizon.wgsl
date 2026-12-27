@@ -11,6 +11,18 @@ fn plane(node:Node,k:u32,i:i32)->f32 {
     return (node.base[k]+f32(i*i32(node.stride)))*node.pitch;
 }
 
+// Index of (x,y) in a 16-square hierarchical Z block, as in Layout.
+fn rank(uv:vec2u)->u32 {
+    var m=0u;
+    for(var b=0u;b<4u;b++) {
+        m|=(((uv.x>>b)&1u)|(((uv.y>>b)&1u)<<1u))<<(2u*b);
+    }
+    if m==0u {return 0u;}
+    let shift=countTrailingZeros(m)&~1u;
+    let child=m>>shift;
+    return (64u>>shift)+3u*(child>>2u)+(child&3u)-1u;
+}
+
 fn walk(r:Ray)->Result {
     var out:Result;
     let norm=length(r.d);
@@ -40,8 +52,7 @@ fn walk(r:Ray)->Result {
         }
         let horizontal_entry=near;
         if r.d.z<0. {near=max(near,(node.high-r.eye.z)/r.d.z);}
-        else if r.d.z>0. {last=min(last,(node.high-r.eye.z)/r.d.z);}
-        else if r.eye.z>node.high {continue;}
+        else if r.eye.z+near*r.d.z>node.high {continue;}
         if near>=last {continue;}
         if node.child!=0u {
             for(var q=0u;q<4u;q++) {
@@ -50,13 +61,28 @@ fn walk(r:Ray)->Result {
             }
             continue;
         }
-        let ptr0=words[node.id-1u];
-        if ptr0==0u {out.want=node.id;return out;}
+        let banded=(words[0]&0x80000000u)!=0u;
+        var ptr0=words[node.id-1u];
+        var base=0u;
+        var prefix=0u;
+        var minimum=1;
+        if banded {
+            let descriptor=words[node.id];
+            base=descriptor&0xfffffffu;
+            let shift=descriptor>>28u;
+            prefix=256u>>(2u*shift);
+            ptr0=words[(words[0]&0x7fffffffu)+node.id];
+            if ptr0==0u {minimum=1<<shift;}
+        } else if ptr0==0u {out.want=node.id;return out;}
         let dx=node.pitch*f32(node.stride);
         var s=1;
         for(var power=0u;power<4u;power++) {
             if f32(2*s)*dx>horizontal_entry*norm*r.width {break;}
             s*=2;
+        }
+        if s<minimum {
+            if out.want==0u {out.want=node.id|0x80000000u;}
+            s=minimum;
         }
         let edge=f32(s)*dx;
         let cells=16/s;
@@ -74,7 +100,12 @@ fn walk(r:Ray)->Result {
             let end=min(last,min(next.x,next.y));
             if (out.steps&65535u)<65535u {out.steps++;}
             let uv=vec2u(ij*s);
-            let w=words[ptr0+uv.x+16u*uv.y];
+            var address=ptr0+uv.x+16u*uv.y;
+            if banded {
+                let index=rank(uv);
+                address=select(ptr0+index-prefix,base+index,index<prefix);
+            }
+            let w=words[address];
             let top=bitcast<f32>(w & ~1u);
             var hit=last;
             if r.d.z<0. {hit=max(near,(top-r.eye.z)/r.d.z);}

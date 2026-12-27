@@ -45,3 +45,4 @@ pub use ray_store::{RayBands, RayCache};
 pub mod horizon;
 pub mod orbit;
 pub mod surface;
+pub mod travel;
