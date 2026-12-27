@@ -1,8 +1,10 @@
 # Headless multiplayer proof
 
 Run each case from the workspace root. No graphics device is required.
-During the drive each client has its own disk cache. Both share a process
-with the host until the restart. Quinn binds only to `127.0.0.1`.
+In the default drive each client has its own disk cache. Both share a
+process with the host until the restart. Quinn binds only to `127.0.0.1`.
+See [Two pickups on Grounds](#two-pickups-on-grounds) for a standalone
+host and two lab processes.
 
 ```sh
 cargo run --profile play --locked -p oxel-server
@@ -651,3 +653,141 @@ Changed pages count zlib payloads at level 1. Staged bytes come from
 the prepared tree before reuse of objects already on disk. Neither measure
 includes database allocation, journaling or device traffic. These short
 runs measure storage volume. They do not establish a sustained save rate.
+
+## Two pickups on Grounds
+
+The host uses the [same column generator](src/grounds.rs) as the lab. The
+six strips, banks and outer hills live in one `Domain`. Two pickups have
+disjoint wheel numbers. Two walkers have their own print numbers. Both
+drivers can cut the same mud within 6 m. The host decides the radius,
+strength and elapsed step. Clients supply a point, never a cell value.
+This proof starts with these four guests. The lab's decorative objects,
+other vehicles, weather controls and equipment are outside the session.
+
+`--join` selects Grounds. The optional `--seat 0` or `--seat 1` identifies a
+local parking space. Without it the first free space is assigned. No seat
+can evict an occupant. This is local testing, with no account authentication.
+Quinn binds and dials 127.0.0.1 only. A temporary public certificate in the
+local temporary directory lets the two processes trust the same host. Both
+must use the same temporary directory. A connection can have one exchange
+outstanding. Closing the game puts on the brake. The server saves on leave
+and on entry to sleep. Three simulated seconds after the last driver leaves,
+it drains the writer and exits. Run it with the same file to resume.
+The last argument sets the mover interval on creation. It defaults to five
+seconds and an existing file keeps its own interval.
+
+Build once and launch the host and two offscreen games from the workspace.
+Run the games concurrently so their drives overlap. On a CPU-only host
+replace each `--capture ... --every 2` with `--blind --trace target/seat-N.jsonl`.
+
+```sh
+cargo build --locked --profile play -p oxel-server -p oxel-lab
+target/play/oxel-server --serve 127.0.0.1:40860 target/grounds.world 5
+```
+
+In a second terminal after the host prints its address, run
+
+```sh
+for i in 0 1; do
+  target/play/oxel-lab --headless --join 127.0.0.1:40860 --seat "$i" \
+    --site mud --script games/lab/replays/grounds-join.json --frames 241 \
+    --capture "target/seat-$i" --every 2 &
+done
+wait
+```
+
+The local pickup steps immediately. Each incoming pose steers its position,
+orientation and speed toward the host with a 100 ms time constant. The
+orange pickup and its four hubs interpolate between the last two receipts.
+The other truck uses the pickup mesh through the solids renderer. Joined
+games send drive controls and excavation.
+Without `--join` there is no socket, client worker or extra mesh.
+
+Run `OXEL_GROUND_WORKERS=3 target/play/oxel-server --grounds` for the
+two-client restart check. Each turn compares each driver's accumulated
+view with the other's when they received the same tick. On shutdown it
+checks the last live solver cells, the new host before admission, and
+the first returning view. A driver taking the keys wakes the vehicle.
+
+A host turn is three fixed simulation steps. A slow host drops wall time.
+After half a second of silence the host applies the brake. A paused game
+continues reading updates and sends the brake command. Changing maps ends
+the session. The client worker keeps one ordered exchange in flight. The host holds a single
+snapshot for a reply and encodes up to 8,192 cells per page off the
+simulation thread. The client installs it only after all pages arrive
+on the same reliable stream. Each page is limited to 8 MiB, each reply
+to 128 pages or 1,048,576 cells. For larger histories the client will
+need area subscriptions or the chunk tree. A loopback regression checks
+all 65,537 received rows across the former 32 MiB limit.
+A stalled receiver gets the latest state of each cell touched since its last reply. No frame backlog
+builds up. A joined trace has a `joined` object with the host tick, each
+driver's dig count, cell count and three positions, in metres from zero.
+`own` and `other` come from the host. `shown` is the interpolated remote
+pickup sent to the renderer.
+
+The unit of exchange is a complete changed `GroundCell` and its two signed
+cell indices. A missing entry at first contact means the shared generator.
+The lab keeps a copy and puts back the host's values wherever its own
+predicted tyres made a different mark, even where the host never drove.
+On disk, each dirty 16 × 16 tile holds only its edited cells. The tile
+directory, changed tiles and any due guests enter one world commit. A
+returning client gets all edited cells for this session. The base cells
+include the mean of finer relief. The fine contact sheets themselves,
+airborne debris and water in flight are outside this save. This path
+does not attempt an exact replay of the entire terrain solver. The
+integration point is one commit with terrain bands and the exact
+`Domain` checkpoint from the ground store, plus the server's vehicle,
+boat, person and prop envelopes. The sparse base cells here are temporary
+until that store is joined.
+
+A tile stamp covers a change to the picture. A load can fade and an
+inactive tile can move to the terrain archive without such a change.
+The host therefore finds new keys by stamp and checks all previously
+edited cells against `Domain::physics_cell` before sending or saving.
+This costs a scan proportional to the area touched. On a 351-tick drive
+with both pickups and walkers, that last check reduced stale rows at
+shutdown from 421 to zero among 23,232 cells. The original errors were
+in solver values such as confinement, even where heights agreed.
+
+### How much the raw cells cost
+
+In one run of `--grounds` on the CPU worker, both drivers saw identical
+vehicles and ground on 52 common turns over 5.05 simulated seconds.
+The pickups covered 12.20 and 12.01 m along the strip. Each driver cut
+the same spot three times. The hole reached 14 cm and 1,456 cells
+beside the hole in the two wheel lanes were below grade by over 1 mm.
+
+| Per driver | Cells | Application bytes |
+|---|---:|---:|
+| 52 live replies, including initial view | 185,756 | 102,028,011 |
+| First view after restart at tick 501 | 38,928 | 21,372,896 |
+
+That is 20.20 MB per simulated second per driver, including guest poses
+and excluding transport overhead. Repeated changes count repeatedly.
+This is a local proof. The cost includes full soil and water rows for
+tiny changes. The separate 0.26 MB/s figure measures eight movers
+written to disk. Both pickups slept by shutdown. The resumed view matched
+every changed base cell and both parked poses, including all eight hubs.
+
+Two separate blind lab processes each completed the 241-frame script.
+With three ground workers, each saw two digs by each player, over 38
+distinct host views. The lab games received 17.70 and 19.31 MB. The draw poses
+for the two remote pickups advanced by 6.08 and 6.73 m.
+
+The games poll independently. In this run they received alternating host
+ticks. At the 36 observations per seat bracketed by the other game's two
+neighbouring ticks, its remote position and the midpoint of the other
+game's two reported host positions differed by at most 4.4 mm. A repeat
+with two ground workers gave the same bound in 34 comparisons per seat.
+This measures interpolation on a straight drive. The 52 paired turns
+above check exact equality separately.
+
+A third run started seat one 320 ms later. The two games received 34
+common host ticks. The two pickup positions, dig counts and edited-cell
+counts matched exactly at every common tick.
+
+After both games exited in the first run, a fresh server process opened
+their file at tick 420. A new lab process took seat zero. Its first position was identical to
+the stopped pickup's position. The game reported both pairs of digs and
+26,863 changed cells. A separate 12-frame solo run had no joined trace
+fields. Clock phases and byte counts depend on machine load.
