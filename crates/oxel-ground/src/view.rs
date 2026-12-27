@@ -2,9 +2,9 @@
 //!
 //! A tile that nobody drives over holds large cells, and what it kept of the
 //! fine ones when it grew coarse. A [`Reader`] walks from the large cell down to
-//! one fine cell and works out only what shows there. It makes no
-//! [`GroundCell`], and what it remembers goes with it before the next tick, so
-//! there is nothing to throw away when a wave passes.
+//! one fine cell. It works out only what shows there unless a moving bed
+//! needs the solver's centre of mass. What it remembers goes with it before
+//! the next tick, so there is nothing to throw away when a wave passes.
 //!
 //! - **Solid ground:** a fine cell keeps its own soil and snow and takes its
 //!   part in what its parent has gained or lost since. A solver refines a tile
@@ -393,9 +393,20 @@ impl Place<'_> {
         match self {
             Place::Tile(t, i) => {
                 let (top, walk) = t.walk(i);
-                walk.fold(Solid::of(top), |now, (mean, kept, four)| {
-                    now.under(mean, kept, Some(four))
-                })
+                let mut now = Solid::of(top);
+                for (mean, kept, four) in walk {
+                    // When moving soil also gains or loses mass, its old centre
+                    // no longer locates the material label. Use the solver's
+                    // centre after sharing the new soil among all four cells.
+                    if now.layer.travel != mean.layer.travel
+                        && (now.layer.soil != mean.layer.soil
+                            || now.layer.compaction != mean.layer.compaction)
+                    {
+                        return Solid::of(&t.fine(i));
+                    }
+                    now = now.under(mean, kept, Some(four));
+                }
+                now
             }
             Place::Stored(c) => Solid::of(c),
             Place::Finer(c, [was, now]) => Solid::of(now).under(was, c, None),
@@ -1287,6 +1298,31 @@ mod tests {
     use crate::divide::Scenario;
     use crate::{Brush, Controls, Tool};
 
+    #[test]
+    fn a_moving_bed_keeps_its_label_when_soil_is_deposited() {
+        let site = crate::site::Site::new(std::sync::Arc::new(crate::TestBed::default()));
+        let mut t = Patch::new([0, 0], &site, 0);
+        t.data[0].layer.soil[1] = 0.25;
+        t.data[0].sync();
+        t.adapt(1);
+        t.altered = true;
+        // The incoming grains move the centre of mass towards the middle.
+        // The bed itself has also moved, vertically.
+        t.data[0].layer.soil[1] += 0.0625;
+        t.data[0].layer.travel[1] += 0.01;
+        t.data[0].sync();
+        let total: f64 = [0, 1, SIDE, SIDE + 1]
+            .map(|i| t.fine(i).layer.soil[1])
+            .iter()
+            .sum();
+        assert_eq!(total, 4. * t.data[0].layer.soil[1]);
+        for i in [0, 1, SIDE, SIDE + 1] {
+            let solver = t.fine(i).layer.travel;
+            let picture = Place::Tile(&t, i).solid().layer.travel;
+            assert_eq!(picture, solver);
+        }
+    }
+
     /// A picture shows the solid ground that a solver finds when it refines the
     /// tile. Its water stands as the solver has it: one level in each large cell
     /// with the water of that cell under it.
@@ -1363,6 +1399,7 @@ mod tests {
                     }
                     let side = 1 << t.level;
                     for (k, large) in t.data.iter().enumerate() {
+                        assert!(large.is_sound(), "invalid stocks in {:?} cell {k}", t.key);
                         let n = SIDE / side;
                         let under = (0..side * side)
                             .map(|j| (k / n * side + j / side) * SIDE + k % n * side + j % side);
