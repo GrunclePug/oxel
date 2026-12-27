@@ -73,12 +73,22 @@ impl Game {
         let (tick, cadence, dug) = if head.version == 0 {
             (0, Cadence::new(period)?, [0; SEATS])
         } else {
+            let clock = read(&db, head, CLOCK, 0)?;
+            // The graph restores its complete system list. Older worlds
+            // first need their original list, then the contact collector.
+            let timeline = if let Ok(clock) = state::decode(*b"MAPS", 5, &clock) {
+                guests.attach(&mut domain);
+                clock
+            } else {
+                state::decode(*b"MAPS", 4, &clock)?
+            };
             domain.restore_with_body_rows(&read(&db, head, SOIL, 0)?)?;
             // Pictures already contains every saved sample at this root.
             domain.drain_edits(|_, _, _| {});
             guests.read(&mut domain, &db, head)?;
-            state::decode(*b"MAPS", 4, &read(&db, head, CLOCK, 0)?)?
+            timeline
         };
+        guests.attach(&mut domain);
         let mut game = Self {
             domain,
             land,
@@ -152,7 +162,7 @@ impl Game {
                 .row(now, (SOIL, 0), size_of_val(&frozen), move || Ok(frozen()?));
             self.saves
                 .row(now, (CLOCK, 0), size_of_val(&clock), move || {
-                    Ok(state::encode(*b"MAPS", 4, &clock)?)
+                    Ok(state::encode(*b"MAPS", 5, &clock)?)
                 });
             self.land.save(&mut self.saves, now);
             // The session has already scheduled this complete world.

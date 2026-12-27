@@ -5,8 +5,11 @@ use super::*;
 use crate::{GuestRow, Kind, Map, Pose, SEATS};
 use glam::DQuat;
 use oxel_boat::Boat;
-use oxel_bodies::Bodies;
-use oxel_ground::systems::state;
+use oxel_bodies::{
+    Bodies,
+    bumps::{Bumps, Met, Mover},
+};
+use oxel_ground::systems::{Push, Span, Time, state};
 use oxel_walker::{Intent, Person};
 use serde::{Deserialize, Serialize};
 use timber::Wood;
@@ -119,6 +122,7 @@ pub(super) struct Roster {
     map: Map,
     entries: Vec<Entry>,
     bodies: Bodies,
+    collisions: Bumps<usize>,
     dirty: bool,
 }
 
@@ -128,6 +132,7 @@ impl Roster {
             map,
             entries: vec![],
             bodies: Bodies::join(world),
+            collisions: Bumps::default(),
             dirty: true,
         }
     }
@@ -296,12 +301,48 @@ impl Roster {
         Ok(at)
     }
 
+    pub fn attach(&mut self, world: &mut Domain) {
+        self.collisions.attach(world);
+    }
+
+    fn register(&mut self, world: &mut Domain) {
+        self.collisions.meet(
+            world,
+            self.entries.iter_mut().enumerate().filter_map(|(id, e)| {
+                if let Actor::Rig(v) = &mut e.actor {
+                    Some((id, v.as_mut() as &mut (dyn Mover + Send)))
+                } else {
+                    None
+                }
+            }),
+        );
+    }
+
     pub fn step(&mut self, world: &mut Domain) {
-        let mut guests: Vec<_> = self
+        self.register(world);
+        // Keep registration, contact and road order identical even
+        // when somebody gets out and switches to a different vehicle.
+        enum Active<'a> {
+            Road(Met<'a>),
+            Other(&'a mut (dyn Guest + Send)),
+        }
+        let mut active: Vec<_> = self
             .entries
             .iter_mut()
-            .filter(|e| e.driver.is_some() || e.tag.kind != Kind::Person)
-            .filter_map(|e| e.actor.guest())
+            .enumerate()
+            .filter_map(|(id, e)| match &mut e.actor {
+                Actor::Rig(v) => Some(Active::Road(self.collisions.guest(id, v.as_mut()))),
+                Actor::Boat(v) => Some(Active::Other(v.as_mut())),
+                Actor::Feet(v) if e.driver.is_some() => Some(Active::Other(v.as_mut())),
+                Actor::Feet(_) | Actor::Wood(_) => None,
+            })
+            .collect();
+        let mut guests: Vec<&mut (dyn Guest + Send)> = active
+            .iter_mut()
+            .map(|entry| match entry {
+                Active::Road(rig) => rig as &mut (dyn Guest + Send),
+                Active::Other(guest) => &mut **guest,
+            })
             .collect();
         let focus = guests.first().map(|g| g.at());
         world.step_among(DT, Default::default(), focus, &mut guests);
@@ -388,7 +429,18 @@ impl Roster {
             }
             captured = true;
             match &mut e.actor {
-                Actor::Rig(v) => Cadence::stage(saves, tick, id, v),
+                Actor::Rig(v) => {
+                    // Giving::blow spreads the rest of the impulse over
+                    // one clock unit after the cut. Slots are ephemeral.
+                    let pending = self
+                        .collisions
+                        .slots(id)
+                        .next()
+                        .map_or_else(Push::default, |(_, slot)| {
+                            oxel_bodies::state::pending(&self.bodies, world, slot, v.at())
+                        });
+                    Cadence::stage(saves, tick, id, v, pending);
+                }
                 Actor::Feet(p) => {
                     let p = p.clone();
                     saves.row(now, (PERSON, id), size_of_val(&*p), move || {
@@ -478,6 +530,30 @@ impl Roster {
             self.add(tag, actor);
         }
         ensure!(wood.is_empty(), "unexpected timber");
+        // Register only after the old timeline and every loose body
+        // have been restored. Remap pending blows to the fresh slots.
+        self.register(world);
+        let from = world.graph().now();
+        let over = Span {
+            from,
+            to: Time(from.0 + 1),
+        };
+        let port = world.ports().pushes;
+        for (id, e) in self.entries.iter_mut().enumerate() {
+            if let Actor::Rig(v) = &mut e.actor
+                && v.pending != Push::default()
+            {
+                let (_, slot) = self
+                    .collisions
+                    .slots(id)
+                    .next()
+                    .context("missing chassis")?;
+                world
+                    .graph_mut()
+                    .edit(&port)
+                    .give(slot, 0, std::mem::take(&mut v.pending), over);
+            }
+        }
         self.dirty = false;
         Ok(())
     }
@@ -522,5 +598,119 @@ fn dismount_reuses_the_person_beside_the_current_vehicle() -> Result<()> {
     assert!((now.relative_to(sedan)[0].abs() - 1.8).abs() < 1e-8);
     assert!(now.relative_to(first)[0].abs() > 4.);
     assert_eq!(guests.entries.len(), 4);
+    Ok(())
+}
+
+#[test]
+fn two_pickups_exchange_a_blow_before_their_wheels_step() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("bump");
+    let mut game = Game::open(&path, 5, Scene::GROUNDS)?;
+    for seat in 0..2 {
+        game.apply(seat, Input::default())?;
+    }
+    game.leave(1);
+    let lane = game.focus(0);
+    let Actor::Rig(front) = &mut game.guests.entries[1].actor else {
+        unreachable!()
+    };
+    let shift = lane.translated([0., 0., 4.9]).relative_to(front.at());
+    front.body.translate(shift);
+    let Actor::Rig(rear) = &mut game.guests.entries[0].actor else {
+        unreachable!()
+    };
+    rear.body.velocity[2] = 5.;
+    let start = game.focus(1);
+    for _ in 0..12 {
+        game.step();
+    }
+    let after = game.guests.view(&game.domain);
+    assert!(after[1].pose.at.relative_to(start)[2] > 0.05, "{after:?}");
+    assert!(after[0].pose.velocity[2] < 4.5);
+    assert!(after[1].pose.velocity[2] > 0.2);
+    game.save(true)?;
+    game.saves.finish()?;
+    let mut back = Game::open(&path, 5, Scene::GROUNDS)?;
+    for (saved, current) in after.iter().zip(back.guests.view(&back.domain)) {
+        assert_eq!(saved.pose, current.pose);
+    }
+    back.step();
+    assert_eq!(back.guests.collisions.slots(0).count(), 1);
+    assert_eq!(back.guests.collisions.slots(1).count(), 1);
+    back.saves.finish()?;
+    Ok(())
+}
+
+#[test]
+fn first_contact_after_an_older_save_installs_the_collector_once() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("before-contacts");
+    let mut domain = Domain::new_empty(Grounds);
+    let mut guests = Roster::new(Map::Grounds, &mut domain);
+    let mut saves = Saves::new(Arc::new(open(&path)?))?;
+    guests.save(&domain, &mut saves, 0, false, true)?;
+    let plain = domain.checkpoint_with_body_rows()?;
+    saves.row(0, (SOIL, 0), plain.len(), move || Ok(plain.clone()));
+    let old = (0_u64, Cadence::new(5)?, [0_u32; SEATS]);
+    saves.row(0, (CLOCK, 0), size_of_val(&old), move || {
+        Ok(state::encode(*b"MAPS", 4, &old)?)
+    });
+    saves.finish()?;
+    for _ in 0..2 {
+        let mut game = Game::open(&path, 5, Scene::GROUNDS)?;
+        game.apply(0, Input::default())?;
+        game.step();
+        assert_eq!(
+            game.domain
+                .graph()
+                .systems()
+                .into_iter()
+                .filter(|pass| pass.name == "crafts")
+                .count(),
+            1
+        );
+        game.save(true)?;
+        game.saves.finish()?;
+    }
+    Ok(())
+}
+
+#[test]
+fn the_rest_of_a_blow_survives_one_restart_and_arrives_once() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("between-blows");
+    let mut g = Game::open(&path, 5, Scene::GROUNDS)?;
+    g.apply(0, Input::default())?;
+    g.step();
+    let (_, slot) = g.guests.collisions.slots(0).next().context("no mover")?;
+    let from = g.domain.graph().now();
+    let span = Span {
+        from,
+        to: Time(from.0 + 1),
+    };
+    let push = Push {
+        six: [1000., 0., 0., 0., 0., 0.],
+        ..Push::default()
+    };
+    let port = g.domain.ports().pushes;
+    g.domain.graph_mut().edit(&port).give(slot, 0, push, span);
+    g.save(true)?;
+    g.saves.finish()?;
+    let mut back = Game::open(&path, 5, Scene::GROUNDS)?;
+    let queued = |g: &Game| {
+        let port = g.domain.ports().pushes;
+        let at = Time(g.domain.graph().now().0 + 1);
+        g.guests
+            .collisions
+            .slots(0)
+            .next()
+            .map(|(_, s)| g.domain.graph().look(&port).due(s, 0, at))
+            .unwrap_or_default()
+    };
+    assert_eq!(queued(&back), push);
+    back.step();
+    assert_eq!(queued(&back), Push::default());
+    assert!(back.guests.view(&back.domain)[0].pose.velocity[0] > 0.1);
+    back.saves.finish()?;
     Ok(())
 }

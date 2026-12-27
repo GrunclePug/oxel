@@ -38,15 +38,22 @@ impl Cadence {
         if !force && (rig.park.asleep() || !self.due(tick)) {
             return;
         }
-        Self::stage(saves, tick, id, rig);
+        Self::stage(saves, tick, id, rig, rig.pending);
         if force {
             saves.flush_soon();
         }
     }
 
-    pub fn stage(saves: &mut Saves, tick: u64, id: usize, rig: &Rig) {
+    pub fn stage(
+        saves: &mut Saves,
+        tick: u64,
+        id: usize,
+        rig: &Rig,
+        pending: oxel_ground::systems::Push,
+    ) {
         let ms = millis(tick);
-        let rig = rig.clone();
+        let mut rig = rig.clone();
+        rig.pending = pending;
         let size = size_of_val(&rig)
             + rig
                 .coats

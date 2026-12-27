@@ -4,7 +4,7 @@ use anyhow::{Result, ensure};
 use oxel_coat::Base;
 use oxel_ground::{
     Ground, Location, Worn,
-    systems::{ground::Surface, state},
+    systems::{Push, ground::Surface, state},
 };
 use oxel_vehicle::{Controls, Road, Vehicle, rigid::Parking};
 use serde::{Deserialize, Serialize};
@@ -30,6 +30,11 @@ pub struct Rig {
     pub body: Vehicle,
     pub coats: Vec<Worn>,
     pub park: Parking,
+    // Only the saved copy owns this. Live pushes belong to the graph.
+    pub(super) pending: Push,
+    // Rebuilt once from the saved build. The solver recognises its
+    // geometry by the identity of the shared piece list.
+    solid: Option<oxel_ground::systems::pieces::Pieces>,
     // Transient edge since the last handoff to the writer.
     left: bool,
     sleeping: bool,
@@ -62,6 +67,8 @@ impl Rig {
             },
             coats: vec![],
             park: Parking::default(),
+            pending: Push::default(),
+            solid: None,
             left: false,
             sleeping: false,
         }
@@ -141,12 +148,25 @@ impl Rig {
             .iter()
             .map(|w| oxel_coat::state::encode(&w.coat))
             .collect::<std::io::Result<_>>()?;
-        Ok(state::encode(*b"SEAT", 3, &(self.seat, vehicle, coats))?)
+        Ok(state::encode(
+            *b"SEAT",
+            4,
+            &(self.seat, vehicle, coats, self.pending),
+        )?)
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self> {
-        let (seat, vehicle, raw_coats): (Seat, Vec<u8>, Vec<Vec<u8>>) =
-            state::decode(*b"SEAT", 3, bytes)?;
+        let (seat, vehicle, raw_coats, pending): (Seat, Vec<u8>, Vec<Vec<u8>>, Push) =
+            if let Ok(row) = state::decode(*b"SEAT", 4, bytes) {
+                row
+            } else {
+                let (seat, vehicle, coats) = state::decode(*b"SEAT", 3, bytes)?;
+                (seat, vehicle, coats, Push::default())
+            };
+        ensure!(
+            pending.six.into_iter().all(f64::is_finite),
+            "bad vehicle push"
+        );
         let (body, park) = oxel_vehicle::state::decode(&vehicle)?;
         ensure!(
             raw_coats.is_empty() || raw_coats.len() == body.wheels.len(),
@@ -170,8 +190,10 @@ impl Rig {
             seat,
             body,
             coats,
+            pending,
             sleeping: park.asleep(),
             park,
+            solid: None,
             left: false,
         })
     }
@@ -267,6 +289,24 @@ impl Rig {
             self.body.translate(self.seat.origin.relative_to(origin));
             self.seat.origin = origin;
         }
+    }
+}
+
+impl oxel_bodies::bumps::Mover for Rig {
+    fn solid(
+        &mut self,
+    ) -> Vec<(
+        oxel_ground::systems::Body,
+        oxel_ground::systems::pieces::Pieces,
+    )> {
+        let at = oxel_ground::Guest::at(self);
+        let body = oxel_bodies::bumps::vehicle_body(&self.body, at, DT);
+        let pieces = self.solid.get_or_insert_with(|| self.body.build.pieces());
+        vec![(body, pieces.clone())]
+    }
+
+    fn shove(&mut self, _: usize, push: oxel_ground::systems::Push) {
+        oxel_bodies::bumps::shove_vehicle(&mut self.body, &mut self.park, push);
     }
 }
 

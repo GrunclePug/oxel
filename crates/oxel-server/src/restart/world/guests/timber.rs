@@ -214,15 +214,19 @@ impl Roster {
         }
         // The local Rapier cache borrows the running world. Capture each
         // contact group once, even when several fragments touch.
+        let movers: Vec<_> = (0..self.entries.len())
+            .flat_map(|id| self.collisions.slots(id).map(|(_, slot)| slot))
+            .collect();
         while let Some((&slot, _)) = ids.first_key_value() {
             let members = body::group(&self.bodies, world, slot)?;
             let rows = members
                 .into_iter()
                 .map(|s| ids.remove(&s).context("unlisted body"))
                 .collect::<Result<Vec<_>>>()?;
-            stock
-                .groups
-                .push((rows, body::encode_group(&self.bodies, world, slot)?));
+            stock.groups.push((
+                rows,
+                body::encode_group_with_movers(&self.bodies, world, slot, &movers)?,
+            ));
         }
         let size = stock.groups.iter().map(|g| g.1.len()).sum();
         saves.row(now, (THING, 0), size, move || {
