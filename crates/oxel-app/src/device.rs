@@ -2,65 +2,26 @@
 
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 
-use anyhow::Context;
-use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{ErrorKind, FromSample, SampleFormat, SizedSample};
-use oxel_audio::{AudioError, CHANNELS, FRAMES_PER_TICK, Output, SAMPLE_RATE};
+use oxel_audio::device::Device;
+use oxel_audio::{AudioError, CHANNELS, FRAMES_PER_TICK, Output};
 
 const SAMPLES: usize = FRAMES_PER_TICK * CHANNELS;
 type Block = [f32; SAMPLES];
 
 pub(crate) struct DeviceOutput {
-    stream: Option<cpal::Stream>,
+    stream: Option<Device>,
     blocks: SyncSender<Block>,
-    errors: Receiver<cpal::Error>,
 }
 
 impl DeviceOutput {
     pub(crate) fn open() -> anyhow::Result<Self> {
-        let device = cpal::default_host()
-            .default_output_device()
-            .context("no default output device")?;
-        let config = device
-            .supported_output_configs()?
-            .filter(|c| usize::from(c.channels()) == CHANNELS)
-            .filter_map(|c| c.try_with_sample_rate(SAMPLE_RATE))
-            .filter(|c| matches!(c.sample_format(), SampleFormat::F32 | SampleFormat::I16))
-            .min_by_key(|c| c.sample_format() != SampleFormat::F32)
-            .context("device needs 48 kHz stereo f32 or i16 output")?;
-        if config.sample_format() == SampleFormat::F32 {
-            Self::start::<f32>(&device, config.config())
-        } else {
-            Self::start::<i16>(&device, config.config())
-        }
-    }
-
-    fn start<T: SizedSample + FromSample<f32>>(
-        device: &cpal::Device,
-        config: cpal::StreamConfig,
-    ) -> anyhow::Result<Self> {
         // One full catch-up frame fits. Never let a slow device delay play.
         let (blocks, receiver) = sync_channel(crate::MAX_TICKS_PER_FRAME as usize);
         let mut reader = Reader::new(receiver);
-        let (failed, errors) = sync_channel(1);
-        let stream = device.build_output_stream(
-            config,
-            move |data: &mut [T], _| reader.fill(data),
-            move |err| {
-                if !matches!(
-                    err.kind(),
-                    ErrorKind::Xrun | ErrorKind::RealtimeDenied | ErrorKind::DeviceChanged
-                ) {
-                    let _ = failed.try_send(err);
-                }
-            },
-            None,
-        )?;
-        stream.play()?;
+        let stream = Device::open(move |data| reader.fill(data))?;
         Ok(Self {
             stream: Some(stream),
             blocks,
-            errors,
         })
     }
 }
@@ -71,12 +32,13 @@ impl Output for DeviceOutput {
     }
 
     fn submit(&mut self, frames: &[f32]) -> Result<(), AudioError> {
-        if self.stream.is_none() {
+        let Some(stream) = self.stream.as_mut() else {
             return Ok(());
-        }
-        if let Ok(err) = self.errors.try_recv() {
+        };
+        if let Some(error) = stream.error() {
+            let message = error.to_string();
             self.stream = None;
-            return Err(AudioError::Output(err.to_string()));
+            return Err(AudioError::Output(message));
         }
         let block = frames
             .try_into()
@@ -107,20 +69,18 @@ impl Reader {
         }
     }
 
-    fn fill<T: SizedSample + FromSample<f32>>(&mut self, mut out: &mut [T]) {
+    fn fill(&mut self, mut out: &mut [f32]) {
         while !out.is_empty() {
             if self.offset == SAMPLES {
                 let Ok(block) = self.blocks.try_recv() else {
-                    out.fill(T::EQUILIBRIUM);
+                    out.fill(0.);
                     return;
                 };
                 self.current = block;
                 self.offset = 0;
             }
             let n = out.len().min(SAMPLES - self.offset);
-            for (dst, &src) in out[..n].iter_mut().zip(&self.current[self.offset..]) {
-                *dst = T::from_sample(src);
-            }
+            out[..n].copy_from_slice(&self.current[self.offset..self.offset + n]);
             self.offset += n;
             out = &mut out[n..];
         }
@@ -144,9 +104,5 @@ mod tests {
         reader.fill(&mut out);
         assert_eq!(&out[..4], &[0.25, -0.25, 0.5, 0.5]);
         assert_eq!(&out[SAMPLES..], &[0.5, 0.5, 0.0, 0.0]);
-        tx.try_send([0.5; SAMPLES]).unwrap();
-        let mut pcm = [0_i16; 2];
-        reader.fill(&mut pcm);
-        assert_eq!(pcm, [16384; 2]);
     }
 }

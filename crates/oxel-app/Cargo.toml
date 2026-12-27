@@ -11,7 +11,7 @@ repository.workspace = true
 [features]
 default = ["generated-terrain", "audio"]
 audio = ["dep:oxel-audio"]
-audio-device = ["audio", "dep:cpal"]
+audio-device = ["audio", "oxel-audio/device"]
 generated-terrain = ["dep:oxel-terrain"]
 
 [dependencies]
@@ -19,7 +19,6 @@ oxel-ui.workspace = true
 oxel-water.workspace = true
 anyhow.workspace = true
 clap.workspace = true
-cpal = { workspace = true, optional = true }
 env_logger.workspace = true
 log.workspace = true
 oxel-asset = { workspace = true, features = ["runtime"] }

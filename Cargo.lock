@@ -2290,7 +2290,6 @@ version = "0.164.2"
 dependencies = [
  "anyhow",
  "clap",
- "cpal",
  "env_logger",
  "log",
  "oxel-asset",
@@ -2325,6 +2324,8 @@ dependencies = [
 name = "oxel-audio"
 version = "0.164.2"
 dependencies = [
+ "anyhow",
+ "cpal",
  "glam 0.33.12",
  "libm",
  "log",
@@ -2332,6 +2333,7 @@ dependencies = [
  "serde",
  "tempfile",
  "thiserror 2.0.21",
+ "triple_buffer",
 ]
 
 [[package]]
@@ -3948,6 +3950,15 @@ dependencies = [
  "memchr",
  "nom",
  "petgraph",
+]
+
+[[package]]
+name = "triple_buffer"
+version = "9.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e875ab7068a75b74f419da453927e05527c36f0001b3c7aad3ce443640683487"
+dependencies = [
+ "crossbeam-utils",
 ]
 
 [[package]]
