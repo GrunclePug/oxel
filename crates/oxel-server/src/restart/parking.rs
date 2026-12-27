@@ -277,3 +277,43 @@ fn leave_brakes_until_still_and_only_lends_with_the_switch() -> Result<()> {
     assert!(rig.drive(8, Controls::default()).is_err());
     Ok(())
 }
+
+#[test]
+fn restored_sedan_brakes_like_the_same_rig_that_kept_driving() -> Result<()> {
+    let build = oxel_vehicle::fleet::sedan();
+    assert_ne!(build.aids.slip, oxel_vehicle::fleet::pickup().aids.slip);
+    let mut running = Rig::new(1);
+    running.body = Vehicle::new(build.clone());
+    running.body.first = 4;
+    running.take(1, Keys::Owner)?;
+    running.drive(
+        1,
+        Controls {
+            throttle: 0.75,
+            ..Controls::default()
+        },
+    )?;
+    for _ in 0..120 {
+        running.step(&mut Concrete);
+    }
+    assert!(running.body.speed() > 0.);
+    let saved = running.encode()?;
+    let mut back = Rig::decode(&saved)?;
+    assert_eq!(back.body.build.name, build.name);
+    assert_eq!(back.body.build.aids, build.aids);
+    assert_eq!(back.encode()?, saved);
+    for car in [&mut running, &mut back] {
+        car.drive(
+            1,
+            Controls {
+                brake: true,
+                ..Controls::default()
+            },
+        )?;
+        for _ in 0..120 {
+            car.step(&mut Concrete);
+        }
+    }
+    assert_eq!(back.encode()?, running.encode()?);
+    Ok(())
+}
