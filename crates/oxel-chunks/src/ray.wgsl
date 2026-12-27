@@ -55,7 +55,8 @@ fn walk(r:Ray)->Result {
     var stack:array<u32,64>;
     var n=0u;
     var index=0u;
-    loop {
+    // A walk meets each node once at most, so broken links end it too instead of hanging the card.
+    for(var turn=0u;turn<arrayLength(&nodes);turn++) {
         let node=nodes[index];
         if out.steps>>16u<65535u {out.steps+=65536u;}
         var t=0.;
@@ -89,10 +90,14 @@ fn walk(r:Ray)->Result {
             let column=(flags&32u)!=0u;
             let uniform_block=(flags&64u)!=0u;
             var wanted=1u;
-            while wanted<16u && f32(2u*wanted)<=t*r.width {wanted*=2u;}
+            for(var k=1u;k<5u;k++) {
+                if f32(1u<<k)<=t*r.width {wanted=1u<<k;}
+            }
             if out.want==0u && (step==0u || step>wanted) {out.want=(slot<<5u)|wanted;}
             let base=floor(node.lo/16.)*16.;
-            while step!=0u && t<last {
+            // A straight line crosses at most 46 of the 16^3 cells, and rounding may name one twice.
+            for(var turn=0u;turn<92u;turn++) {
+                if step==0u || t>=last {break;}
                 if (out.steps&65535u)<65535u {out.steps++;}
                 let p=cell(r,base,t);
                 var edge=select(step,16u,uniform_block);
