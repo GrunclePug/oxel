@@ -50,13 +50,16 @@ pub fn front(level: f64) -> f64 {
     0.40 * l.min(0.85) + 0.45 * (l - 0.85).max(0.)
 }
 pub fn drag(area: f64, flow: Vec3) -> Vec3 {
-    scale(
-        flow,
-        0.5 * WATER * WaterBody::default().drag * area * norm(flow),
-    )
+    drag_with(area, flow, &WaterBody::default())
+}
+pub fn drag_with(area: f64, flow: Vec3, w: &WaterBody) -> Vec3 {
+    scale(flow, 0.5 * WATER * w.drag * area * norm(flow))
 }
 pub fn lift(mass: f64, share: f64, gravity: f64) -> f64 {
-    mass / WaterBody::default().density * WATER * share * gravity
+    lift_with(mass, share, gravity, &WaterBody::default())
+}
+pub fn lift_with(mass: f64, share: f64, gravity: f64, w: &WaterBody) -> f64 {
+    mass / w.density * WATER * share * gravity
 }
 /// The fastest that a body, which weighs `all` with its load, wades through water of this
 /// depth: it leans against the drag, 0.2 m before its feet, and the water carries a part
@@ -64,11 +67,13 @@ pub fn lift(mass: f64, share: f64, gravity: f64) -> f64 {
 /// made 1.49 and 1.08 m/s in the first two (Li et al. 2026, Acta Polytech CTU Proc 57,
 /// table 1).
 pub fn wade(body: f64, all: f64, depth: f64, gravity: f64) -> f64 {
+    wade_with(body, all, depth, gravity, &WaterBody::default())
+}
+pub fn wade_with(body: f64, all: f64, depth: f64, gravity: f64, w: &WaterBody) -> f64 {
     if depth <= 0. {
         return f64::INFINITY;
     }
-    let w = WaterBody::default();
     let level = depth.min(w.stature);
-    let stands = (all * gravity - lift(body, sunk(level), gravity)).max(0.);
+    let stands = (all * gravity - lift_with(body, sunk(level), gravity, w)).max(0.);
     (w.lean * stands / (0.25 * WATER * w.drag * level * front(level))).sqrt()
 }

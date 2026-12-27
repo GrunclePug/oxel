@@ -1,7 +1,7 @@
 //! All bodies of a world and their turn in its ticks.
 use crate::{
     Link, Pose,
-    bubble::{Bubble, Grips, NEAR, Outside},
+    bubble::{Bubble, Grips, Outside},
     dig::{Dig, Pit},
     floor::Plate,
     grip::{Grip, Hands},
@@ -66,6 +66,8 @@ pub(crate) struct Entry {
     pub frail: Option<Box<Frail>>,
     /// Whether it was laid down where it is, and the ground has not been asked about it.
     pub lain: bool,
+    /// World time when this body went to sleep, so surface wetness dries while asleep.
+    pub slept: Option<oxel_systems::Time>,
 }
 impl Entry {
     pub fn new(solid: Solid) -> Self {
@@ -95,6 +97,7 @@ impl Entry {
             ploughs: false,
             frail: None,
             lain: false,
+            slept: None,
         }
     }
     /// How it stands in the ground, if it does.
@@ -267,6 +270,8 @@ impl Yard {
         );
         self.stirs += u64::from(frail.is_some());
         let mut entry = Entry::new(solid);
+        entry.foot.sunk = self.motion.init_sink;
+        entry.foot.grip = self.motion.init_grip;
         entry.frail = frail.map(Box::new);
         entry.led = fixed.then_some([0.; 6]);
         entry.lain = asleep && !fixed && entry.frail.is_none();
@@ -305,10 +310,11 @@ impl Yard {
     }
     /// The bubble that one of these places is close to, or else a new one.
     fn bubble<const N: usize>(&mut self, places: [Location; N]) -> u32 {
+        let radius = self.motion.bubble_near;
         let near = self
             .bubbles
             .iter()
-            .find(|(_, b)| places.iter().any(|at| b.is_near(*at, NEAR)))
+            .find(|(_, b)| places.iter().any(|at| b.is_near(*at, radius)))
             .map(|(k, _)| *k);
         near.unwrap_or_else(|| {
             self.named += 1;
@@ -424,7 +430,7 @@ impl Yard {
                 ma.min(mb)
             };
             let most = joint.strength[0];
-            let stiff = most / crate::bubble::touch();
+            let stiff = most / self.motion.touch;
             // Only soft ties (like wooden withies) use a force-limited spring motor; stiff bolted
             // joints (like steel sign clamps) stay locked so they do not overshoot and catapult.
             if stiff <= 250_000. * mass.max(1e-3) {
@@ -706,9 +712,10 @@ impl Yard {
         }
     }
     fn close(&self) -> Option<(u32, u32)> {
+        let radius = self.motion.bubble_near;
         let mut rest = self.bubbles.iter();
         while let Some((a, one)) = rest.next() {
-            if let Some((b, _)) = rest.clone().find(|b| one.touches(b.1)) {
+            if let Some((b, _)) = rest.clone().find(|b| one.touches(b.1, radius)) {
                 return Some((*a, *b));
             }
         }
@@ -759,7 +766,7 @@ impl Yard {
             return;
         };
         bubble.measure(&self.entries);
-        let apart = bubble.apart(&self.entries);
+        let apart = bubble.apart(&self.entries, self.motion.bubble_near);
         let tied = |t: &(Slot, &Tie)| apart.contains(&t.1.ends[0]) != apart.contains(&t.1.ends[1]);
         if apart.is_empty() || self.ties.iter().any(|t| tied(&t)) {
             return;

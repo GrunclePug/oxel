@@ -553,13 +553,7 @@ impl Assembly {
         }
         // Somebody who turns a nut loose also draws it off. The last thread
         // only lifts it to the end of the bolt.
-        let up = base.turn
-            * V::Y
-            * if self.loosens() {
-                crate::tuning::Hand::default().draw
-            } else {
-                0.
-            };
+        let up = base.turn * V::Y * if self.loosens() { self.draw } else { 0. };
         self.all.parts[self.nuts[nut].bolt.nut].force = crate::part::six(up, V::ZERO);
         // The hand bears the weight, or the tool would hang on the nut.
         let down = self.all.gravity;

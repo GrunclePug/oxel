@@ -123,6 +123,8 @@ pub struct Assembly {
     /// How hard bare fingers turn, as a share of what most people can, and how
     /// fast, rad/s.
     pub(crate) fingers: [f64; 2],
+    /// Axial pull of fingers drawing a loosened nut off its thread, N.
+    pub(crate) draw: f64,
     /// The link by which a hand holds the ring up.
     lifts: Option<usize>,
     /// Height of the ring's middle under the lip.
@@ -171,6 +173,7 @@ impl Assembly {
             loose: vec![],
             held: None,
             fingers: [1., crate::tool::SPIN],
+            draw: crate::tuning::Hand::default().draw,
             calm: 0.,
             posts: vec![],
         }

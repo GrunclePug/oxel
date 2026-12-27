@@ -120,9 +120,17 @@ impl Feet {
                 let spot = from + turn * nearest(form, turn.inverse() * (toe - from));
                 (toe, spot.distance(toe))
             };
-            // Where on their way the toes come closest to it.
-            let share = ((from + way).dot(way) / way.length_squared()).clamp(0., 1.);
-            let (_, closest) = gap_at(share);
+            // Check both the centre projection and evenly spaced samples along the sweep so
+            // oblique contacts against a lying cylinder rim are never skipped.
+            let proj = ((from + way).dot(way) / way.length_squared()).clamp(0., 1.);
+            let (mut share, mut closest) = (proj, gap_at(proj).1);
+            for k in 0..=4 {
+                let s = 0.25 * f64::from(k);
+                let g = gap_at(s).1;
+                if g < closest {
+                    (share, closest) = (s, g);
+                }
+            }
             if already {
                 if closest <= clear {
                     keep.push(slot);

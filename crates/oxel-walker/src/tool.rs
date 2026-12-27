@@ -549,6 +549,10 @@ pub struct Bite {
     pub at: Location,
     /// True during the active cutting/digging portion of the stroke.
     pub active: bool,
+    /// Rate-independent active bite duration (s) integrated across this tick.
+    pub bite_dt: f64,
+    /// True once hands have closed enough to show the tool without floating.
+    pub visible: bool,
     /// True on the single tick a discrete cut (such as sawing a trunk) completes.
     pub finished: bool,
     /// World pose of the tool relative to the person's hips.
@@ -666,11 +670,32 @@ impl Wield {
         }
 
         let mut finished = false;
+        let phase_before = self.phase;
+        let mut bite_dt = 0.;
         if self.swinging {
-            self.phase += dt / cycle;
+            let phase_end = self.phase + dt / cycle;
+            if spec.style == ActionStyle::Dig {
+                let r = ShovelRig::default();
+                let lo = r.p_wind + (r.p_entry - r.p_wind) * r.bite_start;
+                let hi = r.p_scoop;
+                let overlap = |a: f64, b: f64| (b.min(hi) - a.max(lo)).max(0.);
+                let span = if phase_end >= 1. {
+                    let first = overlap(phase_before, 1.);
+                    let wrapped = if active {
+                        overlap(0., (phase_end - 1.).min(1.))
+                    } else {
+                        0.
+                    };
+                    first + wrapped
+                } else {
+                    overlap(phase_before, phase_end)
+                };
+                bite_dt = span * cycle;
+            }
+            self.phase = phase_end;
             if self.phase >= 1. {
                 if active && spec.style == ActionStyle::Dig {
-                    self.phase -= 1.;
+                    self.phase %= 1.;
                     self.cut_done = false;
                 } else {
                     self.phase = 0.;
@@ -739,7 +764,9 @@ impl Wield {
         let tip_world = hips.translated(add(world_at, rotate(world_rot, spec.tip)));
         Some(Bite {
             at: tip_world,
-            active: biting,
+            active: biting || bite_dt > 0.,
+            bite_dt,
+            visible,
             finished,
             pose,
             phase: self.phase,
@@ -762,34 +789,43 @@ impl Wield {
         let max_r = self.tuning.shovel_reach;
         let clamp_s = if horiz > max_r { max_r / horiz } else { 1. };
         let tx = (local_target[0] * clamp_s).clamp(-r.side_max, r.side_max);
-        let tz = (local_target[2] * clamp_s).clamp(r.near_z, max_r);
+        let tz = (local_target[2] * clamp_s).clamp(r.near_z.min(max_r), max_r);
         let ty = local_target[1].clamp(r.low_y, -0.5);
 
         let p = self.phase;
         let dip = self.tuning.shovel_dip;
+        let swing = self.tuning.body_swing / ToolTuning::default().body_swing.max(0.01);
 
-        let wind_at = [tx + r.wind_x, ty + r.wind_y, (tz + r.wind_z).max(0.5)];
-        let wind_rot = euler([r.wind_rx, r.wind_ry, r.wind_rz]);
+        let wind_at = [
+            tx + r.wind_x,
+            ty + r.wind_y,
+            (tz + r.wind_z).max(0.5_f64.min(max_r)),
+        ];
+        let wind_rot = euler([r.wind_rx, r.wind_ry * swing, r.wind_rz]);
 
-        let entry_at = [tx, ty - 0.5 * dip, (tz + r.entry_z).max(r.entry_min_z)];
-        let entry_rot = euler([r.entry_rx, r.entry_ry, r.entry_rz]);
+        let entry_at = [
+            tx,
+            ty - 0.5 * dip,
+            (tz + r.entry_z).max(r.entry_min_z.min(max_r)),
+        ];
+        let entry_rot = euler([r.entry_rx, r.entry_ry * swing, r.entry_rz]);
 
         let scoop_at = [tx, ty - dip, (tz + r.scoop_z).min(max_r)];
-        let scoop_rot = euler([-0.5, r.scoop_ry, r.scoop_rz]);
+        let scoop_rot = euler([-0.5, r.scoop_ry * swing, r.scoop_rz]);
 
         let lift_at = [
             tx + r.lift_x,
             ty + r.lift_y,
-            (tz + r.lift_z).max(r.lift_min_z),
+            (tz + r.lift_z).max(r.lift_min_z.min(max_r)),
         ];
-        let lift_rot = euler([r.lift_rx, r.lift_ry, r.lift_rz]);
+        let lift_rot = euler([r.lift_rx, r.lift_ry * swing, r.lift_rz]);
 
         let toss_at = [
             tx + r.toss_x,
             ty + r.toss_y,
-            (tz + r.toss_z).max(r.toss_min_z),
+            (tz + r.toss_z).max(r.toss_min_z.min(max_r)),
         ];
-        let toss_rot = euler([r.toss_rx, r.toss_ry, r.toss_rz]);
+        let toss_rot = euler([r.toss_rx, r.toss_ry * swing, r.toss_rz]);
 
         if p < r.p_wind {
             let s = smooth(p / r.p_wind);
@@ -886,7 +922,8 @@ impl Wield {
         let mut at = spec.carry_at;
         let mut rot = euler(spec.carry_euler);
         if let Some(anchor) = self.anchor {
-            let from_anchor = rotate(inv_yaw, sub(at, rotate(inv_yaw, anchor.relative_to(hips))));
+            let anchor_local = rotate(inv_yaw, anchor.relative_to(hips));
+            let from_anchor = sub(at, anchor_local);
             let flat = [from_anchor[0], 0., from_anchor[2]];
             if norm(flat) > 0.1 {
                 let yaw = flat[0].atan2(flat[2]);
@@ -1264,6 +1301,41 @@ mod tests {
         assert!(
             worst_hand_err < 0.15,
             "hand drifted {worst_hand_err:.3} m from chainsaw handle"
+        );
+    }
+
+    #[test]
+    fn shovel_handles_menu_endpoints_and_rate_invariant_bite() {
+        for reach in [0.60, 1.40] {
+            let mut who = Person::new(Location::ZERO, 0.);
+            let mut wield = Wield::default();
+            wield.tuning.shovel_reach = reach;
+            wield.equip(Some(ToolSpec::shovel()));
+            let target = Location::new(0., 0., 0.8);
+            wield.trigger(target);
+            for _ in 0..80 {
+                let _ = wield.step(&mut who, Some(target), false, 1. / 60.);
+            }
+        }
+        let mut totals = [0.; 3];
+        for (idx, rate) in [15., 60., 240.].into_iter().enumerate() {
+            let mut who = Person::new(Location::ZERO, 0.);
+            let mut wield = Wield::default();
+            wield.tuning.shovel_cycle = 0.4;
+            wield.equip(Some(ToolSpec::shovel()));
+            let target = Location::new(0., 0., 0.78);
+            wield.trigger(target);
+            let mut sum = 0.;
+            for _ in 0..(rate as usize) {
+                if let Some(b) = wield.step(&mut who, Some(target), false, 1. / rate) {
+                    sum += b.bite_dt;
+                }
+            }
+            totals[idx] = sum;
+        }
+        assert!(
+            (totals[0] - totals[1]).abs() < 1e-6 && (totals[1] - totals[2]).abs() < 1e-6,
+            "bite_dt should be rate-invariant: {totals:?}"
         );
     }
 

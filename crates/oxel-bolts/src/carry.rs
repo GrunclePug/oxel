@@ -20,6 +20,10 @@ pub struct Carried {
     felt: Option<V>,
     /// How long it still counts as being put down, s.
     lands: f64,
+    /// Maximum catch-up lag before a busy bench slows down, s.
+    pub max_lag: f64,
+    /// Catch-up pace multiplier when nuts or rings can fall freely.
+    pub fall_pace: f64,
 }
 /// Jolts below this do not wake what sleeps, m/s^2.
 const JOLT: f64 = 1.;
@@ -36,6 +40,7 @@ impl Carried {
     pub fn new(mut all: Assembly, own: (V, Q)) -> Self {
         // What pressed on the base before it had a body is nobody's.
         all.all.parts[all.base].got = [0.; 6];
+        let m = crate::tuning::Machine::default();
         Self {
             all,
             own,
@@ -43,6 +48,8 @@ impl Carried {
             owes: 0.,
             felt: None,
             lands: LANDS,
+            max_lag: m.max_lag,
+            fall_pace: m.fall_pace,
         }
     }
     /// It is still being put down. Whoever steps it has to go on until then, or
@@ -88,13 +95,16 @@ impl Carried {
         self.all.all.gravity = down;
         let steps = steps_in(dt);
         let h = dt / steps as f64;
-        let m = crate::tuning::Machine::default();
-        self.owes = (self.owes + dt).min(m.max_lag.max(dt));
+        self.owes = (self.owes + dt).min(self.max_lag.max(dt));
         let stop = self.all.all.cost + BUDGET;
         let (mut push, mut about) = (V::ZERO, V::ZERO);
         // Gently when a nut or ring can fall, or it would be seen to fall
         // faster than gravity. Tightening can catch up faster within budget.
-        let pace = if self.all.tightens() { 2. } else { m.fall_pace };
+        let pace = if self.all.tightens() {
+            2.
+        } else {
+            self.fall_pace
+        };
         let mut left = self.owes.min(dt * pace);
         while left > 1e-12 && self.all.all.cost < stop {
             let want = h.min(left);

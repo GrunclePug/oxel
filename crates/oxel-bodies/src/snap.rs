@@ -67,6 +67,7 @@ pub(crate) fn stand(
     world: &mut engine::PhysicsWorld,
     origin: Location,
     land: &Land,
+    m: &crate::tuning::Motion,
 ) {
     let none = engine::RigidBodyHandle::invalid();
     if entry.root().is_some_and(|root| root.socket == none) {
@@ -98,7 +99,6 @@ pub(crate) fn stand(
     };
     let sample = land.sample(root.toe);
     let depth = sample.height - origin.local[1] - root.toe.relative_to(origin)[1];
-    let m = crate::tuning::Motion::default();
     if upright < m.root_out || depth < m.root_loose {
         let clear = low + (depth.max(0.) + 1.5 * thick) / upright.max(0.1);
         let clear = clear.min(high - 4. * thick);
@@ -147,9 +147,13 @@ pub(crate) fn dress(world: &mut engine::PhysicsWorld, entry: &Entry) {
 }
 
 /// Whether a rod leans so far that its foot comes out.
-pub(crate) fn falls(entry: &Entry, world: &engine::PhysicsWorld) -> bool {
+pub(crate) fn falls(
+    entry: &Entry,
+    world: &engine::PhysicsWorld,
+    m: &crate::tuning::Motion,
+) -> bool {
     let up = || *world.bodies[entry.handle].rotation() * engine::Vector::Y;
-    entry.root().is_some() && up().y < crate::tuning::Motion::default().root_out
+    entry.root().is_some() && up().y < m.root_out
 }
 /// The soil in which a rod leans gives way for good.
 pub(crate) fn yields(entry: &mut Entry, world: &mut engine::PhysicsWorld) {
@@ -361,6 +365,7 @@ pub(crate) fn breaks(
     (was, force, h): (&Six, &Six, f64),
     held: impl Iterator<Item = Load>,
     loads: &mut Vec<Load>,
+    m: &crate::tuning::Motion,
 ) -> Option<f64> {
     let com = entry.com;
     let frail = entry.frail.as_mut()?;
@@ -378,6 +383,7 @@ pub(crate) fn breaks(
     crate::bubble::touches(
         world,
         body,
+        m.touch,
         |_| true,
         |touch| {
             loads.push(Load {
@@ -387,10 +393,12 @@ pub(crate) fn breaks(
         },
     );
     // Hands that pull at it touch nothing as far as the engine knows.
-    loads.extend(grip::pulls(world, entry.handle).map(|(at, force)| Load {
-        at: add(at, com),
-        force: inverse(now.turn, force),
-    }));
+    loads.extend(
+        grip::pulls(world, entry.handle, m.hand_span).map(|(at, force)| Load {
+            at: add(at, com),
+            force: inverse(now.turn, force),
+        }),
+    );
     if loads.is_empty() && frail.root.is_none() && !frail.is_bent() {
         return None;
     }
@@ -419,6 +427,7 @@ impl Bubble {
         at: f64,
         hold: &mut Hold,
         ties: &mut Store<Tie>,
+        m: &crate::tuning::Motion,
     ) -> Option<Born> {
         let mut frail = entry.frail.take()?;
         let now = Motion::of(&self.world.bodies[entry.handle]);
@@ -515,7 +524,7 @@ impl Bubble {
             let mut joint = Joint::ball(point, point);
             let short = low.length().min(high.length());
             let heavy = low.line() * short.powi(3) / 3.;
-            let fold = crate::tuning::Motion::default().crease_fold;
+            let fold = m.crease_fold;
             rod::spring(&mut joint.engine, most / fold, most, (stuff.damping, heavy));
             let handle = self.world.insert_impulse_joint(
                 entry.handle,
@@ -526,7 +535,7 @@ impl Bubble {
                 self.world.bodies[body].set_additional_solver_iterations(crate::yard::ROD_FIRM - 1);
             }
             let crease = Crease {
-                stiff: most / crate::tuning::Motion::default().crease_fold,
+                stiff: most / fold,
                 most,
                 left: stuff.tears,
             };

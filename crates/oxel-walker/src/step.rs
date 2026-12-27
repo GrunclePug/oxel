@@ -316,12 +316,18 @@ impl Person {
         let turned = 0.65 + 0.35 * along.max(0.);
         let fast = self.build.run * weight.powf(0.25).min(1.);
         let speed = if self.intent.crouch {
-            effort::stroll(0.8 * want, self.way)
+            effort::stroll_with(0.8 * want, self.way, &self.effort)
         } else if self.intent.run {
             let most = fast * want * if along < 0.5 { 0.5 } else { 1. };
-            let runs = self.wind_left.run(most.max(0.5), self.way);
+            let runs = self
+                .wind_left
+                .run_with(most.max(0.5), self.way, &self.effort);
             if self.wades {
-                runs.min(effort::stroll(self.build.walk * want, self.way))
+                runs.min(effort::stroll_with(
+                    self.build.walk * want,
+                    self.way,
+                    &self.effort,
+                ))
             } else {
                 runs
             }
@@ -331,13 +337,22 @@ impl Person {
             // with a friction of 0.12 (Hsu et al. 2016). Steps grow with the
             // friction, and the pace with their square.
             let careful = 0.36 + 21. * self.hold * self.hold;
-            effort::stroll((self.build.walk * want).min(careful), self.way)
+            effort::stroll_with(
+                (self.build.walk * want).min(careful),
+                self.way,
+                &self.effort,
+            )
         };
         // Nobody wades faster than they can lean against the water. What flows along with
         // them does not count: they stir that themselves.
         let against = (dir[0] * self.wet.flow[0] + dir[1] * self.wet.flow[1]).min(0.);
-        let wades =
-            water::wade(self.build.mass, self.mass(), self.wet.depth, self.gravity) + against;
+        let wades = water::wade_with(
+            self.build.mass,
+            self.mass(),
+            self.wet.depth,
+            self.gravity,
+            &self.water_body,
+        ) + against;
         self.wish = dir.map(|d| d * (speed * turned).min(wades.max(0.2)));
     }
 
@@ -507,7 +522,7 @@ impl Person {
         }
         let (blow, wade, wet) = self.around();
         let lifted = if self.wet.depth > 0. {
-            water::lift(self.build.mass, water::sunk(wet), g)
+            water::lift_with(self.build.mass, water::sunk(wet), g, &self.water_body)
         } else {
             0.
         };
@@ -1592,7 +1607,7 @@ impl Person {
         ];
         (
             scale(blow, 1. - level / 1.78),
-            water::drag(water::front(level), q),
+            water::drag_with(water::front(level), q, &self.water_body),
             level,
         )
     }
@@ -1791,14 +1806,14 @@ impl Person {
         self.wading += (along.max(0.) - self.wading) * -(-dt / 0.5).exp_m1();
         let power = if self.floating {
             let [x, z] = [0, 1].map(|k| self.velocity[2 * k] - self.wet.flow[k]);
-            effort::swimming(x.hypot(z), self.swim.flat)
+            effort::swimming_with(x.hypot(z), self.swim.flat, &self.effort)
         } else if self.run {
-            effort::running(speed, self.way)
+            effort::running_with(speed, self.way, &self.effort)
         } else {
-            effort::walking(speed, self.way)
+            effort::walking_with(speed, self.way, &self.effort)
         };
         self.books.burned += power * self.build.mass * dt;
-        self.wind_left.spend(power, dt);
+        self.wind_left.spend_with(power, dt, &self.effort);
     }
 
     pub(crate) fn lay(&mut self, at: Vec3, normal: Vec3, back: Vec3) {

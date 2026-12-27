@@ -109,13 +109,28 @@ impl Bench {
         let all = &mut self.on.all;
         all.rubs(to.rub);
         all.fingers = [to.hand.grip, to.hand.spin];
+        all.draw = to.hand.draw;
         if let Some(Tool::Driver(d)) = all.held.as_mut().map(|h| &mut h.tool) {
             d.rate = to.driver.blows;
+            d.hammer = to.driver.hammer;
+            d.anvil = to.driver.anvil;
+            d.stiff = to.driver.stiff;
+            d.jumps = to.driver.jumps;
         }
+        self.on.max_lag = to.driver.max_lag;
+        self.on.fall_pace = to.driver.fall_pace;
         self.tuning = to.clone();
     }
     fn held(&self) -> Tool {
-        self.kind.tools()[self.tool].1
+        let mut tool = self.kind.tools()[self.tool].1;
+        if let Tool::Driver(d) = &mut tool {
+            d.rate = self.tuning.driver.blows;
+            d.hammer = self.tuning.driver.hammer;
+            d.anvil = self.tuning.driver.anvil;
+            d.stiff = self.tuning.driver.stiff;
+            d.jumps = self.tuning.driver.jumps;
+        }
+        tool
     }
     /// The hands do their part of a tick.
     fn work(&mut self, dt: f64) {

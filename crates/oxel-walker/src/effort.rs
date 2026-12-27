@@ -47,20 +47,26 @@ pub struct Way {
 
 /// Power of walking: Looney et al. 2019, equations for level ground and grade.
 pub fn walking(v: f64, way: Way) -> f64 {
+    walking_with(v, way, &Effort::default())
+}
+/// Power of walking using live metabolic settings.
+pub fn walking_with(v: f64, way: Way, e: &Effort) -> f64 {
     let g = 100. * way.grade.clamp(-0.6, 0.9);
     let slope = 0.34 * v * g * (1. - 1.05_f64.powf(1. - 1.1_f64.powf(g + 32.)));
     let level = 1.94 * v.powf(0.43) + 0.24 * v.powi(4);
     let level = level * (1. + way.rough);
-    Effort::default().standing
-        + ((level + slope) * way.weight.min(1.5) + way.drag * v / MUSCLE) * (1. + way.load)
+    e.standing + ((level + slope) * way.weight.min(1.5) + way.drag * v / MUSCLE) * (1. + way.load)
 }
 
 /// Power of running: Minetti et al. 2002, cost per metre against grade.
 pub fn running(v: f64, way: Way) -> f64 {
+    running_with(v, way, &Effort::default())
+}
+/// Power of running using live metabolic settings.
+pub fn running_with(v: f64, way: Way, e: &Effort) -> f64 {
     let i = way.grade.clamp(-0.45, 0.45);
     let cost = ((((155.4 * i - 30.4) * i - 43.3) * i + 46.3) * i + 19.5) * i + 3.6;
-    Effort::default().standing
-        + (cost * way.weight.min(1.5) + way.drag / MUSCLE) * v * (1. + way.load)
+    e.standing + (cost * way.weight.min(1.5) + way.drag / MUSCLE) * v * (1. + way.load)
 }
 
 /// Power in deep water at `v` m/s through it. Somebody who treads water in the
@@ -68,9 +74,13 @@ pub fn running(v: f64, way: Way) -> f64 {
 /// al. 2021, Front Physiol 12). Men of 78.5 kg in clothes take 2.56 l/min at
 /// 0.4 m/s (Barwood et al. 2016), and a metre costs about the same at any pace.
 pub fn swimming(v: f64, flat: f64) -> f64 {
+    swimming_with(v, flat, &Effort::default())
+}
+/// Power in deep water using live metabolic settings.
+pub fn swimming_with(v: f64, flat: f64, e: &Effort) -> f64 {
     const OXYGEN: f64 = 0.349;
     let still = 23.2 * OXYGEN;
-    let standing = Effort::default().standing;
+    let standing = e.standing;
     let gone = standing + (2.56e3 / 78.5 * OXYGEN - standing) / 0.4 * v;
     still + (gone.max(0.6 * still) - still) * flat
 }
@@ -94,7 +104,10 @@ fn within(power: f64, most: f64, cost: impl Fn(f64) -> f64) -> f64 {
 
 /// Speed a person walks at who would do `most` where nothing hinders them.
 pub fn stroll(most: f64, way: Way) -> f64 {
-    let e = Effort::default();
+    stroll_with(most, way, &Effort::default())
+}
+/// Speed a person walks at using live metabolic settings.
+pub fn stroll_with(most: f64, way: Way, e: &Effort) -> f64 {
     let down = GRAVITY * way.weight * -way.grade;
     let most = if down * most > e.braking {
         e.braking / down
@@ -102,7 +115,7 @@ pub fn stroll(most: f64, way: Way) -> f64 {
         most
     };
     // Hard going slows people long before it is all they can do.
-    let hard = within(e.hiking, 4., |v| walking(v, way));
+    let hard = within(e.hiking, 4., |v| walking_with(v, way, e));
     if most <= 0. || hard <= 0. {
         0.
     } else {
@@ -128,7 +141,9 @@ impl Default for Wind {
 }
 impl Wind {
     pub fn spend(&mut self, power: f64, dt: f64) {
-        let e = Effort::default();
+        self.spend_with(power, dt, &Effort::default());
+    }
+    pub fn spend_with(&mut self, power: f64, dt: f64, e: &Effort) {
         self.power += (power - self.power) * -(-dt / e.smooth_tau).exp_m1();
         let over = power - e.lasting;
         // Rest fills the reserve again at about half the pace at which hard work
@@ -138,10 +153,12 @@ impl Wind {
     }
     /// Speed a person runs at who would do `most` when fresh.
     pub fn run(&self, most: f64, way: Way) -> f64 {
-        let e = Effort::default();
+        self.run_with(most, way, &Effort::default())
+    }
+    pub fn run_with(&self, most: f64, way: Way, e: &Effort) -> f64 {
         // The last fifth of the reserve fades instead of ending at once.
         let extra = e.extra * (self.left / e.fade).min(1.);
-        within(e.lasting + extra, most, |v| running(v, way))
+        within(e.lasting + extra, most, |v| running_with(v, way, e))
     }
 }
 

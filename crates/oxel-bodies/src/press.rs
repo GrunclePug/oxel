@@ -54,11 +54,10 @@ pub(crate) struct Touch {
 
 /// Puts those that share a plane with the first one in front, and says how many they are.
 /// That is always the first at least, also where its normal is none.
-pub(crate) fn alike<S>(touches: &mut [(S, Touch)]) -> usize {
+pub(crate) fn alike<S>(touches: &mut [(S, Touch)], cos: f64) -> usize {
     let Some(&(_, Touch { normal, .. })) = touches.first() else {
         return 0;
     };
-    let cos = crate::tuning::Motion::default().plane_cos;
     let on = |t: &(S, Touch)| dot(t.1.normal, normal) >= cos;
     touches.sort_by_key(|t| !on(t));
     touches.partition_point(on).max(1)
@@ -576,7 +575,7 @@ mod tests {
             });
             let (mut rest, mut turns) = (&mut all[..], 0);
             while !rest.is_empty() && turns < 9 {
-                let count = alike(rest);
+                let count = alike(rest, crate::tuning::Motion::default().plane_cos);
                 rest = &mut rest[count..];
                 turns += 1;
             }

@@ -335,8 +335,8 @@ pub struct Field {
     marks: Tuned<Marks>,
     /// Which news of `nature` and `marks` the worlds have.
     weighed: [u64; 2],
-    /// Tree stem currently being sawed by the person's chainsaw.
-    pending_cut: Option<(oxel_plants::forest::Which, f64, f64)>,
+    /// Tree stem currently being sawed by the person's chainsaw: `(target, which, height, heading)`.
+    pending_cut: Option<(Location, oxel_plants::forest::Which, f64, f64)>,
     /// What sticks to the crafts, and the time of a tick that has not acted on it yet, s.
     wardrobe: Option<Box<Wardrobe>>,
     habits: Tuned<oxel_coat::Habits>,
@@ -495,7 +495,11 @@ impl Field {
         {
             self.enter(card);
         }
-        // When a site opens directly at a bench, place a person at it so the tools are in their hands.
+        self.ensure_bench_worker();
+        self.grow();
+    }
+    /// Ensure a person is standing at the active bench so its tools are held in their hands.
+    fn ensure_bench_worker(&mut self) {
         if self.crafts[self.helm].0.bench
             && self.crafts.iter().all(|(c, _)| !c.is_person())
             && let Some(worker) = self.crafts[self.helm].1.bench_worker(&self.world)
@@ -504,7 +508,6 @@ impl Field {
             let i = self.put(person, worker.stands, worker.heading);
             self.crafts[i].1.attend(Some(worker));
         }
-        self.grow();
     }
     /// Lets the wood of a new world be as it is tuned from the first look on.
     pub fn grow(&mut self) {
@@ -732,6 +735,7 @@ impl Field {
             self.stale = true;
             self.helm -= usize::from(self.helm > i);
         }
+        self.ensure_bench_worker();
         self.taps.0.clear();
     }
     /// Drop the surfaces and their weight, including on the map a ship left behind.
@@ -1006,10 +1010,15 @@ impl Field {
                 let card = self.crafts[self.helm].0;
                 if card.is_person() {
                     let here = self.crafts[self.helm].1.show(&self.world);
-                    // Carrying a vehicle winch hook: tie it to a nearby tree, or drop it.
-                    if let Some((slot, hooks)) = self.crafts[self.helm].1.carried_hook() {
+                    // Carrying a vehicle winch hook: tie that exact hook to a nearby tree, or drop it.
+                    if let Some((slot, hook)) = self.crafts[self.helm].1.carried_hook() {
                         if let Some(woods) = &mut self.woods {
-                            woods.cable(&mut self.world, slot, hooks, aim);
+                            let target_aim = aim.or_else(|| {
+                                let head = here.heading();
+                                Some((here.at, [head.sin(), 0., head.cos()]))
+                            });
+                            let hooks = [hook];
+                            woods.cable(&mut self.world, slot, &hooks, target_aim);
                         }
                         self.crafts[self.helm]
                             .1
@@ -1022,7 +1031,7 @@ impl Field {
                         .as_ref()
                         .and_then(|w| w.find_saw(&self.world, here.at, aim))
                     {
-                        self.pending_cut = Some((which, height, here.heading()));
+                        self.pending_cut = Some((at, which, height, here.heading()));
                         self.crafts[self.helm]
                             .1
                             .tree_tool(crate::craft::TreeTool::Saw(at));
@@ -1058,12 +1067,12 @@ impl Field {
                             .at
                             .translated((turn * DVec3::from_array(best)).to_array());
                         let dist = DVec3::from_array(at.relative_to(here.at)).length();
-                        (dist < c.reach).then_some((slot, best, c.hooks))
+                        (dist < c.reach).then_some((slot, best))
                     });
-                    if let Some((slot, best, hooks)) = found_hook {
+                    if let Some((slot, best)) = found_hook {
                         self.crafts[self.helm]
                             .1
-                            .tree_tool(crate::craft::TreeTool::PickHook(slot, best, hooks));
+                            .tree_tool(crate::craft::TreeTool::PickHook(slot, best));
                     }
                     return vec![];
                 }
@@ -1205,7 +1214,7 @@ impl Simulation for Field {
         {
             free -= time;
             if shovel_brush(brush) {
-                if orders.stroke.is_none() {
+                if person_click.is_none() {
                     person_click = Some((at, brush));
                 }
                 continue;
@@ -1262,10 +1271,13 @@ impl Simulation for Field {
                 }
             }
             if out.sawed
-                && let Some((which, height, heading)) = self.pending_cut.take()
+                && let Some((cut_at, which, height, heading)) = self.pending_cut.take()
                 && let Some(woods) = &self.woods
             {
-                woods.cut(&mut self.world, which, height, heading);
+                let here = self.crafts[self.helm].1.show(&self.world);
+                if woods.in_reach(here.at, cut_at) {
+                    woods.cut(&mut self.world, which, height, heading);
+                }
             }
         }
         self.bumps.meet(&mut self.world, &mut self.crafts);
@@ -1293,6 +1305,15 @@ impl Simulation for Field {
         let mut met = self.bumps.guests(&mut self.crafts);
         let mut guests: Vec<&mut (dyn Guest + Send)> = met.iter_mut().map(|m| m as _).collect();
         self.world.step_among(dt, drive, focus, &mut guests);
+        // Refresh bench grips after the step so rendered hands never lag moving tools by one tick.
+        if self.crafts[self.helm].0.bench {
+            let fresh = self.crafts[self.helm].1.bench_worker(&self.world);
+            for (card, craft) in &mut self.crafts {
+                if card.is_person() {
+                    craft.refresh_attend(fresh);
+                }
+            }
+        }
         self.things.follow(&mut self.world);
         if let Some(drifts) = &self.drifts {
             let eye = orders

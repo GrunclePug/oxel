@@ -26,11 +26,6 @@ const AREA: f64 = CELL * CELL;
 /// Cells around a body whose water it does not displace, where it finds the
 /// level that it swims in.
 const RING: i64 = 3;
-/// Water thinner than this, in m, is squeezed out from under a body. Then the
-/// level around it presses there.
-pub(crate) fn film() -> f64 {
-    crate::tuning::Motion::default().water_film
-}
 
 /// What a body keeps of the water from tick to tick.
 #[derive(Clone, Debug, Default)]
@@ -188,6 +183,7 @@ const SIDE: i128 = 16;
 pub(crate) struct Basin {
     /// How strongly the place pulls down, m/s².
     pub pull: f64,
+    pub motion: crate::tuning::Motion,
     step: u64,
     spots: Vec<Spot>,
     tiles: BTreeMap<Cell, u32>,
@@ -301,7 +297,7 @@ impl Basin {
                 ..Pool::default()
             });
             pool.bed -= origin.local[1];
-            let passes = if pool.depth > film() {
+            let passes = if pool.depth > self.motion.water_film {
                 land.wave(cell)
             } else {
                 Wave::default()
@@ -367,7 +363,8 @@ impl Basin {
             })
             .collect();
         // The level of the open water around it.
-        let open = |s: &&Spot| s.held == 0. && s.pool.others == 0. && s.pool.depth > film();
+        let film = self.motion.water_film;
+        let open = |s: &&Spot| s.held == 0. && s.pool.others == 0. && s.pool.depth > film;
         let around = spots.iter().map(|&i| &self.spots[i as usize]).filter(open);
         let (sum, waves, count) = around.fold((0., 0., 0), |(sum, waves, n), s| {
             (
@@ -744,9 +741,8 @@ impl Raft {
                 } = &spots[self.spots[place] as usize];
                 let head = pool.bed + pool.depth + pool.others + held;
                 // Nothing is squeezed out over a bed that lies far below.
-                let close = crate::tuning::Motion::default().bed_close;
-                let far = ((low - pool.bed) / close - 1.).clamp(0., 1.);
-                let open = (pool.depth / film()).min(1.).max(far);
+                let far = ((low - pool.bed) / basin.motion.bed_close - 1.).clamp(0., 1.);
+                let open = (pool.depth / basin.motion.water_film).min(1.).max(far);
                 let head = if open > 0. {
                     self.level + (head - self.level) * open
                 } else {

@@ -66,7 +66,14 @@ fn speed([x, y, z, a, b, c]: Six, arm: Vec3) -> Vec3 {
 
 impl Dig {
     /// Begin, if a body is about to hit soft ground.
-    pub fn begin(land: &Land, origin: Location, cuts: &Cuts, now: Motion, dt: f64) -> Option<Self> {
+    pub fn begin(
+        land: &Land,
+        origin: Location,
+        cuts: &Cuts,
+        now: Motion,
+        dt: f64,
+        motion: &crate::tuning::Motion,
+    ) -> Option<Self> {
         let mut dig = Self::default();
         let mut hits = false;
         for slice in slices(cuts, now) {
@@ -78,7 +85,7 @@ impl Dig {
             if y - fast.max(0.) * dt < top {
                 // Something that does not give way stops it.
                 soil?;
-                hits |= fast > crate::tuning::Motion::default().dig_entry;
+                hits |= fast > motion.dig_entry;
             }
         }
         hits.then_some(dig)
@@ -165,11 +172,10 @@ impl Dig {
         sum
     }
     /// Whether it has come to rest, or is gone.
-    pub fn done(&self, cuts: &Cuts, now: Motion) -> bool {
+    pub fn done(&self, cuts: &Cuts, now: Motion, motion: &crate::tuning::Motion) -> bool {
         let slow = |s: &Placed| {
             let [x, y, z] = speed(now.twist, s.low);
-            let m = crate::tuning::Motion::default();
-            y > -m.dig_rest && x.hypot(z) < m.dig_entry
+            y > -motion.dig_rest && x.hypot(z) < motion.dig_entry
         };
         self.hard || self.time > 4. || slices(cuts, now).iter().all(slow)
     }

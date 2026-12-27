@@ -9,7 +9,7 @@ use crate::{
     seat::{Cell, Held, Rect, Seat, middle, up},
     snap::{self, Born},
     solid,
-    water::{Basin, Cuts, Motion, Raft, film},
+    water::{Basin, Cuts, Motion, Raft},
     yard::{Entries, Entry, Tie, place},
 };
 use oxel_ground::{Land, Location, Waves};
@@ -25,19 +25,12 @@ use std::{
     sync::Arc,
 };
 
-/// How close bubbles come before they are one, and how far a new body may be
-/// from the others, in m.
-pub(crate) const NEAR: f64 = 30.;
 /// The bounds of nothing.
 const NOWHERE: [[f64; 2]; 2] = [[f64::INFINITY; 2], [f64::NEG_INFINITY; 2]];
 /// Ground that moved less than this under a sleeper does not wake it, m.
 const STIR: f64 = 1e-3;
 /// How far a blow throws a part of a rod within a tick, m.
 const THROWN: f64 = 1.;
-/// Closer than this a body stands on the ground, m.
-pub(crate) fn touch() -> f64 {
-    crate::tuning::Motion::default().touch
-}
 /// The longest step of the engine, s. With one round of the solver for each, a
 /// tower of eight crates stands on this one and leans on twice as much.
 const STEP: f64 = 1. / 240.;
@@ -144,13 +137,13 @@ impl Bubble {
         let [low, high] = self.land();
         x > low[0] - far && z > low[1] - far && x < high[0] + far && z < high[1] + far
     }
-    pub fn touches(&self, other: &Self) -> bool {
+    pub fn touches(&self, other: &Self, near: f64) -> bool {
         let [x, _, z] = other.origin.relative_to(self.origin);
         let ([a, b], [c, d]) = (self.land(), other.land());
-        c[0] + x < b[0] + NEAR
-            && d[0] + x > a[0] - NEAR
-            && c[1] + z < b[1] + NEAR
-            && d[1] + z > a[1] - NEAR
+        c[0] + x < b[0] + near
+            && d[0] + x > a[0] - near
+            && c[1] + z < b[1] + near
+            && d[1] + z > a[1] - near
     }
     /// Nobody meets here until somebody says so again.
     pub fn clear(&mut self) {
@@ -189,7 +182,7 @@ impl Bubble {
     }
     /// Bodies beyond a gap that no other one is in, more than twice as wide as the
     /// distance at which two bubbles become one.
-    pub fn apart(&self, entries: &Entries) -> Vec<Slot> {
+    pub fn apart(&self, entries: &Entries, near: f64) -> Vec<Slot> {
         for axis in [0, 2] {
             let mut all: Vec<_> = self
                 .members
@@ -197,7 +190,7 @@ impl Bubble {
                 .map(|m| (self.body(entries, *m).translation().to_array()[axis], *m))
                 .collect();
             all.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-            if let Some(i) = all.windows(2).position(|w| w[1].0 - w[0].0 > 2. * NEAR) {
+            if let Some(i) = all.windows(2).position(|w| w[1].0 - w[0].0 > 2. * near) {
                 // The fewer of both sides.
                 let (low, high) = all.split_at(i + 1);
                 let mut apart: Vec<Slot> = if low.len() < high.len() { low } else { high }
@@ -381,7 +374,7 @@ impl Bubble {
             let entry = entries.get(held.grip.body).filter(|e| e.bubble == name);
             let stand = guests.get(*holder).and_then(|g| g.stand(name));
             if let Some(ends) = stand.zip(entry) {
-                held.close(name, &mut self.world, ends);
+                held.close(name, &mut self.world, ends, out.motion);
             } else if held.home() == Some(name) {
                 held.open(&mut self.world);
             }
@@ -405,23 +398,24 @@ impl Bubble {
                     now.at,
                 );
             }
-            if let Some(entry) = entries.get(slot).filter(|e| {
+            if let Some(entry) = entries.get_mut(slot).filter(|e| {
                 self.world
                     .bodies
                     .get(e.handle)
                     .is_some_and(|b| b.is_sleeping())
             }) {
-                self.watch(slot, entry, out.land);
+                entry.slept.get_or_insert(out.over.from);
+                self.watch(slot, entry, out.land, out.motion);
             }
         }
-        self.listen(entries, out.land);
+        self.listen(entries, out.land, out.motion);
         if entries.have_rods() {
             let own = (self.members.iter()).filter_map(|m| Some(entries.get(*m)?.handle));
             let own = own.filter(|h| !self.world.bodies[*h].is_sleeping());
             let come = visits.iter().map(|&(_, handle, _)| handle);
             let all: Vec<_> = own.chain(come).collect();
             all.into_iter()
-                .for_each(|body| self.warn(entries, body, dt));
+                .for_each(|body| self.warn(entries, body, dt, out.motion.touch));
         }
         self.waves = false;
         let mut awake: Vec<Slot> = std::mem::take(&mut self.awake);
@@ -436,6 +430,7 @@ impl Bubble {
             return;
         }
         let mut acts: Vec<Act> = Vec::with_capacity(awake.len());
+        self.basin.motion = *out.motion;
         self.basin.begin(
             self.members
                 .iter()
@@ -446,11 +441,21 @@ impl Bubble {
         for &slot in &awake {
             self.forget(slot);
             let entry = entries.get_mut(slot).expect("every member has an entry");
+            // Decay surface wetness across the time the body spent asleep.
+            if let Some(since) = entry.slept.take()
+                && out.friction.enabled
+                && entry.solid.surface.is_some()
+                && entry.solid.wet > 0.
+                && out.friction.drying > 0.
+            {
+                let elapsed = (out.over.from.seconds() - since.seconds()).max(0.);
+                entry.solid.wet *= (-elapsed / out.friction.drying).exp();
+            }
             let body = &mut self.world.bodies[entry.handle];
             let now = Motion::of(body);
             if entry.frail.is_some() {
                 self.waves = true;
-                snap::stand(entry, &mut self.world, self.origin, out.land);
+                snap::stand(entry, &mut self.world, self.origin, out.land, out.motion);
             }
             holds[slot.index() as usize] = if entry.ploughs || entry.root().is_some() {
                 Hold {
@@ -460,7 +465,15 @@ impl Bubble {
             } else {
                 let bounce = bounce(entry, now, self.origin, out.land, dt);
                 if bounce == 0. {
-                    dig(entry, &mut self.world, now, self.origin, out.land, dt);
+                    dig(
+                        entry,
+                        &mut self.world,
+                        now,
+                        self.origin,
+                        out.land,
+                        dt,
+                        out.motion,
+                    );
                 }
                 let gone = gone(entry, &mut self.world, self.origin, out.land);
                 Hold {
@@ -655,8 +668,8 @@ impl Bubble {
                     continue;
                 }
                 snap::yields(entry, &mut self.world);
-                if snap::falls(entry, &self.world) {
-                    snap::stand(entry, &mut self.world, self.origin, out.land);
+                if snap::falls(entry, &self.world, out.motion) {
+                    snap::stand(entry, &mut self.world, self.origin, out.land, out.motion);
                     holds[act.slot.index() as usize] = Hold {
                         grip: entry.foot.grip,
                         ..Hold::default()
@@ -664,7 +677,7 @@ impl Bubble {
                 }
                 let step = (&act.was, &act.took, h);
                 let held = pulls.iter().filter(|p| p.0 == act.slot).map(|p| p.1);
-                let breaks = snap::breaks(entry, &self.world, step, held, &mut loads);
+                let breaks = snap::breaks(entry, &self.world, step, held, &mut loads, out.motion);
                 act.breaks = act.breaks.or(breaks);
             }
             // Retire overloaded rod ties after bending has seen their impulse for this step.
@@ -680,7 +693,7 @@ impl Bubble {
                             * joint.data.local_frame1.translation;
                         let p2 = self.world.bodies[joint.body2()].position()
                             * joint.data.local_frame2.translation;
-                        (p2 - p1).length() > 2. * touch()
+                        (p2 - p1).length() > 2. * out.motion.touch
                     };
                 if stretched
                     || tie
@@ -690,7 +703,7 @@ impl Bubble {
                     self.world.remove_impulse_joint(tie.handle);
                 }
             }
-            self.feel(entries, &awake);
+            self.feel(entries, &awake, out.motion.touch);
             // Only once all have felt what touched them in this step. The water knows the
             // whole of one that swims until the tick ends.
             for act in acts.iter_mut().filter(|a| a.raft.is_none()) {
@@ -702,7 +715,7 @@ impl Bubble {
                     .expect("every member has an entry");
                 let now = Motion::of(&self.world.bodies[entry.handle]);
                 let hold = &mut holds[act.slot.index() as usize];
-                if let Some(born) = self.snap(act.slot, entry, at, hold, ties) {
+                if let Some(born) = self.snap(act.slot, entry, at, hold, ties, out.motion) {
                     let weight = scale(entry.fall, entry.weight.mass());
                     act.force = [weight[0], weight[1], weight[2], 0., 0., 0.];
                     act.stands = [0.; 6];
@@ -742,7 +755,15 @@ impl Bubble {
             let entry = entries
                 .get_mut(act.slot)
                 .expect("every member has an entry");
-            settle(entry, &mut self.world, act.slot, self.origin, out.land, dt);
+            settle(
+                entry,
+                &mut self.world,
+                act.slot,
+                self.origin,
+                out.land,
+                dt,
+                out.motion,
+            );
             entry.stands = act.stands;
             entry.drags = act.raft.as_ref().map_or([0.; 6], |r| r.drags);
             if let Some(raft) = &mut act.raft {
@@ -766,7 +787,7 @@ impl Bubble {
                 let entry = entries
                     .get_mut(act.slot)
                     .expect("every member has an entry");
-                let born = self.snap(act.slot, entry, at, &mut Hold::default(), ties);
+                let born = self.snap(act.slot, entry, at, &mut Hold::default(), ties, out.motion);
                 self.born.extend(born);
             }
         }
@@ -800,16 +821,17 @@ impl Bubble {
             }
         }
         for &slot in &awake {
-            let entry = entries.get(slot).expect("every member has an entry");
+            let entry = entries.get_mut(slot).expect("every member has an entry");
             if self.world.bodies[entry.handle].is_sleeping() {
-                self.watch(slot, entry, out.land);
+                entry.slept.get_or_insert(out.over.to);
+                self.watch(slot, entry, out.land, out.motion);
             }
         }
         self.awake = awake;
     }
     /// Wakes the rods that a body can reach in this tick. Who wakes from a blow only feels it
     /// in the next one, and until then would neither bend nor break.
-    fn warn(&mut self, entries: &Entries, by: engine::RigidBodyHandle, dt: f64) {
+    fn warn(&mut self, entries: &Entries, by: engine::RigidBodyHandle, dt: f64, touch: f64) {
         let body = &self.world.bodies[by];
         let (linvel, angvel) = (body.linvel(), body.angvel());
         if linvel.length_squared() < 1e-6 && angvel.length_squared() < 1e-6 {
@@ -839,10 +861,10 @@ impl Bubble {
         }
         let swing = (speed - linvel.length()).max(0.) * dt;
         let goes = linvel * dt;
-        let pad = swing + touch();
+        let pad = swing + touch;
         all.mins += goes.min(engine::Vector::ZERO) - engine::Vector::splat(pad);
         all.maxs += goes.max(engine::Vector::ZERO) + engine::Vector::splat(pad);
-        let max_dist = speed * dt + touch();
+        let max_dist = speed * dt + touch;
         let by_pos = body.position().translation;
         let by_colliders: Vec<_> = body
             .colliders()
@@ -899,7 +921,7 @@ impl Bubble {
                         }
                         let v_at = linvel + angvel.cross(p1 - by_pos);
                         let toward = v_at.dot(gap / dist);
-                        toward > 0. && dist <= toward * dt + touch()
+                        toward > 0. && dist <= toward * dt + touch
                     }
                     rapier3d_f64::parry::query::ClosestPoints::Disjoint => false,
                 }
@@ -993,7 +1015,7 @@ impl Bubble {
         Some((grow(all.mins, -margin), grow(all.maxs, margin)))
     }
     /// What the ground carried in the last step of the engine.
-    fn feel(&mut self, entries: &Entries, awake: &[Slot]) {
+    fn feel(&mut self, entries: &Entries, awake: &[Slot], touch: f64) {
         let mut touches = std::mem::take(&mut self.touches);
         for &slot in awake {
             let body = self.body(entries, slot);
@@ -1002,7 +1024,7 @@ impl Bubble {
             }
             // Only the ground belongs to nobody.
             let ground = |parent: Option<engine::RigidBodyHandle>| parent.is_none();
-            self::touches(&self.world, body, ground, |touch| {
+            self::touches(&self.world, body, touch, ground, |touch| {
                 touches.push((slot, touch))
             });
         }
@@ -1084,7 +1106,7 @@ impl Bubble {
             }
             // Points on tiles side by side share a plane too.
             while let Some(&(_, Touch { normal, .. })) = rest.first() {
-                let count = alike(rest);
+                let count = alike(rest, out.motion.plane_cos);
                 let (same, others) = rest.split_at_mut(count);
                 let plane: Vec<Touch> = same.iter().map(|t| t.1).collect();
                 let sum = plane.iter().fold([0.; 3], |sum, t| {
@@ -1100,7 +1122,7 @@ impl Bubble {
         self.touches = touches;
     }
     /// Remember the ground under a body that falls asleep.
-    fn watch(&mut self, slot: Slot, entry: &Entry, land: &mut Land) {
+    fn watch(&mut self, slot: Slot, entry: &Entry, land: &mut Land, m: &crate::tuning::Motion) {
         // The ground does not bear what is led. A wall in a lake would wake with all that
         // leans on it whenever the water moves the mud at its foot.
         if entry.led.is_some() {
@@ -1129,9 +1151,8 @@ impl Bubble {
             spots.map(|spot| {
                 let at = low_at(spot);
                 // A puddle beside it is there already.
-                let now = flood(land, at.cell).unwrap_or(f64::NEG_INFINITY);
-                let swell = crate::tuning::Motion::default().wake_swell;
-                (at.cell, swell + at.local[1].max(now))
+                let now = flood(land, at.cell, m.water_film).unwrap_or(f64::NEG_INFINITY);
+                (at.cell, m.wake_swell + at.local[1].max(now))
             })
         });
         let ground = bed(self.origin, land, low, high);
@@ -1153,7 +1174,7 @@ impl Bubble {
         }
     }
     /// Wake those whose ground has moved.
-    fn listen(&mut self, entries: &Entries, land: &mut Land) {
+    fn listen(&mut self, entries: &Entries, land: &mut Land, m: &crate::tuning::Motion) {
         let mut stirred = Vec::new();
         let mut swept = Vec::new();
         self.watch.retain(|tile, watch| {
@@ -1167,12 +1188,13 @@ impl Bubble {
                     let under = &self.beds[s];
                     // Water that rises to it lifts it, or takes hold of it at least.
                     let floods = under.dry.is_some_and(|spots| {
-                        let rises = |(cell, most)| flood(land, cell).is_some_and(|now| now > most);
+                        let rises = |(cell, most)| {
+                            flood(land, cell, m.water_film).is_some_and(|now| now > most)
+                        };
                         spots.into_iter().any(rises)
                     });
                     floods
                         || under.water.is_some_and(|(cell, was)| {
-                            let m = crate::tuning::Motion::default();
                             let fast = land
                                 .pool(cell)
                                 .is_none_or(|p| p.flow[0].hypot(p.flow[1]) > m.wake_drift);
@@ -1221,6 +1243,7 @@ impl Bubble {
 pub(crate) fn touches(
     world: &engine::PhysicsWorld,
     body: &engine::RigidBody,
+    touch_gap: f64,
     whom: impl Fn(Option<engine::RigidBodyHandle>) -> bool,
     mut out: impl FnMut(Touch),
 ) {
@@ -1281,7 +1304,7 @@ pub(crate) fn touches(
             );
             for c in all {
                 let (data, arm) = (data(c), arm(c));
-                if data.impulse <= 0. && c.dist > crate::tuning::Motion::default().touch {
+                if data.impulse <= 0. && c.dist > touch_gap {
                     continue;
                 }
                 let long = |[x, y]: [f64; 2]| x.hypot(y);
@@ -1444,6 +1467,7 @@ fn dig(
     origin: Location,
     land: &Land,
     dt: f64,
+    motion: &crate::tuning::Motion,
 ) {
     if entry.dig.is_some()
         || entry.led.is_some()
@@ -1459,7 +1483,7 @@ fn dig(
         .map(|c| world.colliders[*c].compute_aabb().half_extents().length())
         .fold(0., f64::max);
     let fast = -y + far * norm([a, b, c]);
-    if fast < 0.5 {
+    if fast < motion.dig_entry {
         return;
     }
     // Over open ground far below there is nothing to ask for.
@@ -1470,7 +1494,7 @@ fn dig(
     let cuts = entry
         .cuts
         .get_or_init(|| Arc::new(Cuts::new(&entry.solid, entry.com)));
-    if let Some(dig) = Dig::begin(land, origin, cuts, now, dt) {
+    if let Some(dig) = Dig::begin(land, origin, cuts, now, dt, motion) {
         entry.dig = Some(dig);
         entry.foot.seat = None;
         if let Some(pit) = entry.pit.take() {
@@ -1486,13 +1510,14 @@ fn settle(
     origin: Location,
     land: &mut Land,
     dt: f64,
+    motion: &crate::tuning::Motion,
 ) {
     let (Some(dig), Some(cuts)) = (&mut entry.dig, entry.cuts.get()) else {
         return;
     };
     let now = Motion::of(&world.bodies[entry.handle]);
     dig.dent(land, origin, cuts, now, dt);
-    if dig.done(cuts, now) {
+    if dig.done(cuts, now, motion) {
         entry.pit = Pit::new(world, land, origin, entry.handle, cuts, dig, slot.index());
         entry.dig = None;
     }
@@ -1571,8 +1596,8 @@ fn surface(land: &Land, cell: Cell) -> Option<f64> {
         .map(|p| p.bed + p.depth + land.wave(cell).height)
 }
 /// The same where there is more than a film of it.
-fn flood(land: &Land, cell: Cell) -> Option<f64> {
-    surface(land, cell).filter(|_| land.pool(cell).is_some_and(|p| p.depth > film()))
+fn flood(land: &Land, cell: Cell, water_film: f64) -> Option<f64> {
+    surface(land, cell).filter(|_| land.pool(cell).is_some_and(|p| p.depth > water_film))
 }
 /// The ground under the middle and the corners of a box.
 fn bed(origin: Location, land: &mut Land, low: engine::Vector, high: engine::Vector) -> [f64; 5] {

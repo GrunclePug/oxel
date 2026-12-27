@@ -1,7 +1,7 @@
 //! One person: what they want, what they are doing and what they can be asked.
 use crate::{
     deck::Deck,
-    effort::{Way, Wind},
+    effort::{Effort, Way, Wind},
     fall::Fall,
     footing::Bed,
     habit::Habit,
@@ -153,6 +153,10 @@ pub struct Person {
     pub manner: Manner,
     /// How they set their feet and keep their balance.
     pub habit: Habit,
+    /// Metabolic power limits and sprint reserve.
+    pub effort: Effort,
+    /// Buoyancy and hydrodynamic drag properties of the body in water.
+    pub water_body: WaterBody,
     pub intent: Intent,
     /// Metres per second squared, straight down.
     pub gravity: f64,
@@ -327,6 +331,12 @@ impl Params for Person {
         to.group("posture", |to| {
             self.manner.walk(&Manner::default(), &GROUP, to);
         });
+        to.group("effort", |to| {
+            self.effort.walk(&Effort::default(), &GROUP, to);
+        });
+        to.group("water", |to| {
+            self.water_body.walk(&WaterBody::default(), &GROUP, to);
+        });
     }
 }
 impl Person {
@@ -337,6 +347,8 @@ impl Person {
             build: Build::default(),
             manner: Manner::default(),
             habit: Habit::default(),
+            effort: Effort::default(),
+            water_body: WaterBody::default(),
             intent: Intent::default(),
             gravity: GRAVITY,
             wind: [0.; 3],

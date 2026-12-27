@@ -57,6 +57,7 @@ pub const CARD: Card = Card {
             tool_tuning: Tuned::default(),
             attending: None,
             tool_pose: None,
+            saw_cutting: false,
             saw_timer: 0.,
             dig_click: None,
             rigging: None,
@@ -129,8 +130,8 @@ fn tool_shapes() -> Vec<DrawShape> {
         .collect()
 }
 
-/// Carried vehicle winch hook: `(vehicle_slot, local_hook_offset, vehicle_hooks)`.
-type Rigging = (Slot, [f64; 3], &'static [[f64; 3]]);
+/// Carried vehicle winch hook: `(vehicle_slot, local_hook_offset)`.
+type Rigging = (Slot, [f64; 3]);
 
 struct Walk {
     who: Person,
@@ -142,7 +143,9 @@ struct Walk {
     attending: Option<Worker>,
     /// Latest world-relative tool pose for drawing chainsaw / hook / rope.
     tool_pose: Option<Placed>,
-    /// Seconds to keep the chainsaw out after a cut.
+    /// Whether a chainsaw cut stroke is currently in progress.
+    saw_cutting: bool,
+    /// Seconds to keep the chainsaw out after a cut completes.
     saw_timer: f64,
     /// Single-click shovel stroke waiting for the blade to bite.
     dig_click: Option<(Location, Brush)>,
@@ -166,6 +169,7 @@ impl Craft for Walk {
         self.wield.clear();
         self.attending = None;
         self.tool_pose = None;
+        self.saw_cutting = false;
         self.saw_timer = 0.;
         self.dig_click = None;
         self.rigging = None;
@@ -204,30 +208,34 @@ impl Craft for Walk {
     }
     fn act(&mut self, world: &mut Domain, dt: f64) {
         if let Some(worker) = self.attending {
+            self.hands.drop_load(world);
+            self.feet.jump();
             self.who.shovel = None;
             self.tool_pose = None;
-            let hips = self.who.hips();
-            self.who.hands = worker.hands.map(|g| {
-                g.map(|g| Touch {
-                    at: g.at.relative_to(hips),
-                    palm: g.palm,
-                    along: g.along,
-                    curl: g.curl,
-                })
-            });
+            self.apply_worker_hands(worker);
             return;
         }
         self.hands.act(world, &mut self.who, dt);
         self.feet.act(world, &mut self.who, self.hands.holds(), dt);
     }
     fn attend(&mut self, worker: Option<Worker>) {
+        if self.attending.is_some() != worker.is_some() {
+            self.feet.jump();
+        }
         self.attending = worker;
         if worker.is_some() {
             self.wield.clear();
             self.tool_pose = None;
+            self.saw_cutting = false;
             self.saw_timer = 0.;
             self.dig_click = None;
             self.rigging = None;
+        }
+    }
+    fn refresh_attend(&mut self, worker: Option<Worker>) {
+        self.attending = worker;
+        if let Some(worker) = worker {
+            self.apply_worker_hands(worker);
         }
     }
     fn tree_tool(&mut self, action: TreeTool) {
@@ -237,10 +245,12 @@ impl Craft for Walk {
                 self.wield.set_anchor(None);
                 self.wield.equip(Some(ToolSpec::chainsaw()));
                 self.wield.trigger(at);
-                self.saw_timer = self.tool_tuning.saw_linger;
+                self.saw_cutting = true;
+                self.saw_timer = 0.;
             }
-            TreeTool::PickHook(slot, local, hooks) => {
-                self.rigging = Some((slot, local, hooks));
+            TreeTool::PickHook(slot, local) => {
+                self.rigging = Some((slot, local));
+                self.saw_cutting = false;
                 self.saw_timer = 0.;
                 self.wield.equip(Some(ToolSpec::hook()));
             }
@@ -254,8 +264,8 @@ impl Craft for Walk {
             }
         }
     }
-    fn carried_hook(&self) -> Option<(Slot, &'static [[f64; 3]])> {
-        self.rigging.map(|(slot, _, hooks)| (slot, hooks))
+    fn carried_hook(&self) -> Option<(Slot, [f64; 3])> {
+        self.rigging
     }
     fn use_tool(&mut self, world: &Domain, order: ToolOrder, dt: f64) -> ToolOut {
         if self.attending.is_some() || self.hands.holds().is_some() {
@@ -264,7 +274,7 @@ impl Craft for Walk {
             return ToolOut::default();
         }
         self.wield.tuning = *self.tool_tuning;
-        if let Some((slot, local, _)) = self.rigging {
+        if let Some((slot, local)) = self.rigging {
             let ports = world.ports();
             let bodies = world.graph().look(&ports.bodies);
             if let Some(vehicle) = bodies.last(slot).map(|b| b[0]) {
@@ -277,21 +287,24 @@ impl Craft for Walk {
             drop(bodies);
             self.wield.equip(Some(ToolSpec::hook()));
             let bite = self.wield.step(&mut self.who, None, false, dt);
-            self.tool_pose = bite.map(|b| b.pose);
+            self.tool_pose = bite.filter(|b| b.visible).map(|b| b.pose);
             return ToolOut::default();
         }
-        if self.saw_timer > 0. {
-            self.saw_timer = (self.saw_timer - dt).max(0.);
+        if self.saw_cutting || self.saw_timer > 0. {
             let bite = self.wield.step(&mut self.who, None, false, dt);
-            self.tool_pose = bite.map(|b| b.pose);
-            if self.saw_timer <= 0. {
-                self.wield.clear();
-                self.tool_pose = None;
+            self.tool_pose = bite.filter(|b| b.visible).map(|b| b.pose);
+            let sawed = bite.is_some_and(|b| b.finished);
+            if sawed {
+                self.saw_cutting = false;
+                self.saw_timer = self.tool_tuning.saw_linger;
+            } else if !self.saw_cutting {
+                self.saw_timer = (self.saw_timer - dt).max(0.);
+                if self.saw_timer <= 0. {
+                    self.wield.clear();
+                    self.tool_pose = None;
+                }
             }
-            return ToolOut {
-                bite: None,
-                sawed: bite.is_some_and(|b| b.finished),
-            };
+            return ToolOut { bite: None, sawed };
         }
 
         let shovel_tool = matches!(
@@ -312,6 +325,8 @@ impl Craft for Walk {
         if let Some((at, brush)) = order.click {
             self.dig_click = Some((at, brush));
             self.wield.trigger(at);
+        } else if let Some((at, brush)) = order.stroke {
+            self.dig_click = Some((at, brush));
         }
         let active_stroke = order.stroke.or(self.dig_click);
         let target = active_stroke.map(|(at, _)| at);
@@ -327,12 +342,12 @@ impl Craft for Walk {
             }
         }
         let bite = self.wield.step(&mut self.who, target, continuous, dt);
-        self.tool_pose = bite.map(|b| b.pose);
+        self.tool_pose = bite.filter(|b| b.visible).map(|b| b.pose);
         let mut out = ToolOut::default();
         if let (Some(b), Some((_, brush))) = (bite, active_stroke) {
-            if b.active {
-                // Deliver a realistic shovelful across the active bite phase at the blade's edge.
-                out.bite = Some((b.at, brush, self.tool_tuning.shovel_rate * dt));
+            if b.bite_dt > 0. {
+                // Deliver a rate-independent shovelful across the active bite phase at the blade.
+                out.bite = Some((b.at, brush, self.tool_tuning.shovel_rate * b.bite_dt));
             }
             if b.finished && !continuous {
                 self.dig_click = None;
@@ -390,16 +405,27 @@ impl Craft for Walk {
                         if len > self.tool_tuning.rope_min {
                             let dir = span / len;
                             let turn = DQuat::from_rotation_arc(DVec3::Z, dir).to_array();
-                            let count = (len.ceil() as usize).clamp(1, 32);
-                            let step = (len - 1.).max(0.) / (count.saturating_sub(1).max(1) as f64);
-                            for k in 0..count {
-                                let off = dir * (k as f64 * step);
+                            if len < 1. {
+                                // Start behind the vehicle anchor so the unit segment ends at the hook.
                                 parts.push(DrawnPart {
                                     key: 0,
                                     shape: 2,
-                                    at: end.translated(off.to_array()),
+                                    at: anchor.translated((-dir).to_array()),
                                     turn,
                                 });
+                            } else {
+                                let count = (len.ceil() as usize).clamp(1, 64);
+                                let step =
+                                    (len - 1.).max(0.) / (count.saturating_sub(1).max(1) as f64);
+                                for k in 0..count {
+                                    let off = dir * (k as f64 * step);
+                                    parts.push(DrawnPart {
+                                        key: 0,
+                                        shape: 2,
+                                        at: end.translated(off.to_array()),
+                                        turn,
+                                    });
+                                }
                             }
                         }
                     }
@@ -422,6 +448,19 @@ impl Craft for Walk {
         };
         self.hands.show(&mut shown);
         shown
+    }
+}
+impl Walk {
+    fn apply_worker_hands(&mut self, worker: Worker) {
+        let hips = self.who.hips();
+        self.who.hands = worker.hands.map(|g| {
+            g.map(|g| Touch {
+                at: g.at.relative_to(hips),
+                palm: g.palm,
+                along: g.along,
+                curl: g.curl,
+            })
+        });
     }
 }
 impl Params for Walk {

@@ -148,6 +148,15 @@ impl Hands {
         (self.load, self.near, self.takes, self.after.0) = (None, None, false, 0.);
         self.cancel_throw();
     }
+    /// Release any held physical load cleanly (e.g. when stepping up to a bench).
+    pub fn drop_load(&mut self, world: &mut Domain) {
+        if let (Some(bodies), Some(own)) = (&self.bodies, self.own)
+            && self.load.is_some()
+        {
+            bodies.grip(world, own, None);
+        }
+        self.relocate();
+    }
     fn cancel_throw(&mut self) {
         (self.throws, self.wound, self.swinging) = (None, 0., None);
     }

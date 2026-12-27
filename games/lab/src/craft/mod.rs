@@ -231,6 +231,8 @@ pub trait Craft: Send {
     }
     /// Stand and grip at a bench while the player holds the bench's helm.
     fn attend(&mut self, _worker: Option<oxel_bolts::Worker>) {}
+    /// Refresh rendered hand grips after the bench has stepped so they never lag one tick.
+    fn refresh_attend(&mut self, _worker: Option<oxel_bolts::Worker>) {}
     /// Equip and step handheld tools (shovel, chainsaw, winch hook) on foot.
     /// Returns a shovel bite `(at, brush, duration)` when the blade bites ground,
     /// and whether a chainsaw cut finished this tick.
@@ -239,8 +241,8 @@ pub trait Craft: Send {
     }
     /// Start a chainsaw cut at a trunk, or pick up / release a vehicle winch hook.
     fn tree_tool(&mut self, _action: TreeTool) {}
-    /// Active winch hook carried on foot `(vehicle_slot, vehicle_hooks)`, if any.
-    fn carried_hook(&self) -> Option<(oxel_ground::systems::Slot, &'static [[f64; 3]])> {
+    /// Active winch hook carried on foot `(vehicle_slot, local_hook_offset)`, if any.
+    fn carried_hook(&self) -> Option<(oxel_ground::systems::Slot, [f64; 3])> {
         None
     }
     /// After the tick.
@@ -274,7 +276,7 @@ pub enum TreeTool {
     /// Swing the chainsaw through the trunk at this world location.
     Saw(Location),
     /// Pick up the winch hook from this vehicle body and its local hook offset.
-    PickHook(oxel_ground::systems::Slot, [f64; 3], &'static [[f64; 3]]),
+    PickHook(oxel_ground::systems::Slot, [f64; 3]),
     /// Release the carried winch hook (after tying to a tree or dropping it).
     DropHook,
 }

@@ -480,6 +480,7 @@ pub(crate) struct Around {
     /// Drag of the clothes over that of a swimsuit.
     pub cloth: f64,
     pub yaw: f64,
+    pub water: water::WaterBody,
 }
 
 /// Which part of the body pushed the water: the trunk, the arms, the legs.
@@ -612,7 +613,7 @@ pub(crate) fn feel(was: &Swim, now: &Swim, velocity: Vec3, a: &Around, h: f64) -
     let (old, new) = (was.body(a.yaw), now.body(a.yaw));
     let [x, z] = side(a.yaw, 0);
     let left = [x, 0., z];
-    let all = a.mass / water::WaterBody::default().density;
+    let all = a.mass / a.water.density;
     let (from, to) = (pieces(was), pieces(now));
     let others: f64 = to
         .iter()
@@ -711,10 +712,7 @@ pub(crate) fn feel(was: &Swim, now: &Swim, velocity: Vec3, a: &Around, h: f64) -
     let long = rotate(new, Y);
     let along = dot(sub(a.flow, velocity), long);
     let wet = ((a.over - 0.25 * long[1] + 0.2) / 0.4).clamp(0., 1.);
-    let slide = scale(
-        long,
-        wet * a.cloth * water::WaterBody::default().glide * along * along.abs(),
-    );
+    let slide = scale(long, wet * a.cloth * a.water.glide * along * along.abs());
     felt.force = add(felt.force, slide);
     felt.moment += dot(cross(rotate(new, [0., 0.25, 0.]), slide), left);
     felt.parts[0].1 = add(felt.parts[0].1, slide);
@@ -877,6 +875,7 @@ impl Person {
             flow: [self.wet.flow[0], 0., self.wet.flow[1]],
             cloth: self.build.clothes,
             yaw: self.yaw,
+            water: self.water_body,
         };
         let felt = feel(&was, &self.swim, self.velocity, &around, h);
         let inertia = |s: &Swim| INERTIA[0] + (INERTIA[1] - INERTIA[0]) * s.tuck();
@@ -1021,6 +1020,7 @@ mod tests {
             flow: [0.; 3],
             cloth: 1.,
             yaw: 0.,
+            water: water::WaterBody::default(),
         };
         let felt = feel(&still, &still, [0.; 3], &around, 1. / 240.);
         assert!((-30.0..-8.0).contains(&felt.moment), "{} N m", felt.moment);
@@ -1051,6 +1051,7 @@ mod tests {
                 flow: [0.; 3],
                 cloth: 1.,
                 yaw: 0.,
+                water: water::WaterBody::default(),
             };
             let (h, hurry) = (1. / 240., (rate / 60. - CRAWL[0]) / (CRAWL[1] - CRAWL[0]));
             let mut sum = 0.;

@@ -766,3 +766,36 @@ fn surface_rubbing_override_and_bed_shear() {
     let (mu, _) = slide(60, rock, None, shoe, 10.);
     assert!((mu - 0.60).abs() < 0.01, "shear of polished rock: {mu}");
 }
+
+#[test]
+fn a_wet_body_dries_while_sleeping() {
+    use oxel_bodies::Surface;
+    let rock = |_: [f64; 2]| Column {
+        hardness: 1.,
+        joints: 0.,
+        moisture: 0.,
+        ..Column::default()
+    };
+    let mut world = Domain::new_box(rock, [[-2., -2.], [4., 2.]]);
+    let bodies = Bodies::join(&mut world);
+    let mut block = Solid::new(Shape::cuboid([0.3, 0.2, 0.3]), 500.).surface(Surface::Wood);
+    block.wet = 1.;
+    let slot = bodies.add(&mut world, block, at(0., 0.201, 0.));
+    // Let it settle and fall asleep on dry rock.
+    for _ in 0..120 {
+        world.step_empty(1. / 60., Location::ZERO);
+    }
+    assert!(bodies.rests(&world, slot), "block should sleep on dry rock");
+    // Advance several minutes of world time while asleep (default drying tau = 120 s).
+    for _ in 0..480 {
+        world.step_empty(1., Location::ZERO);
+    }
+    // Wake it with a nudge; its wetness must have decayed across the sleep interval.
+    bodies.push(&mut world, slot, Location::new(0., 0.2, 0.), [10., 0., 0.]);
+    world.step_empty(1. / 60., Location::ZERO);
+    let wet = bodies.solid(&world, slot).unwrap().wet;
+    assert!(
+        wet < 0.1,
+        "wetness should decay while sleeping, got {wet:.3}"
+    );
+}

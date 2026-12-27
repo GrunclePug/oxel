@@ -36,6 +36,7 @@ const MARK: u128 = 0x6861_6e64;
 pub(crate) fn pulls(
     world: &engine::PhysicsWorld,
     rod: engine::RigidBodyHandle,
+    apart: f64,
 ) -> impl Iterator<Item = (Vec3, Vec3)> {
     let all = world.impulse_joints.attached_joints(rod);
     let own = all.filter(move |(_, _, _, joint)| is_grip(joint) && joint.body2() == rod);
@@ -67,7 +68,6 @@ pub(crate) fn pulls(
         let askew = (one.0.rotation * two.0.rotation.inverse()).to_scaled_axis();
         let moment = spring(3, askew, one.2 - two.2);
         let along = rotate(world.bodies[rod].rotation().to_array(), Y);
-        let apart = crate::tuning::Motion::default().hand_span;
         let pair = scale(cross(moment, along), 0.5 / apart);
         let at = data.local_frame2.translation.to_array();
         [1., -1.].map(|side| {
@@ -111,8 +111,9 @@ impl Hands {
         name: u32,
         world: &mut engine::PhysicsWorld,
         (stand, entry): (engine::RigidBodyHandle, &Entry),
+        motion: &crate::tuning::Motion,
     ) {
-        let joint = self.joint(world.bodies[stand].rotation(), entry);
+        let joint = self.joint(world.bodies[stand].rotation(), entry, motion);
         let ends = [stand, entry.handle];
         ends.into_iter().for_each(|end| world.wake_up(end, true));
         if let Some((home, own, handle)) = self.joint
@@ -126,7 +127,12 @@ impl Hands {
         let handle = world.insert_impulse_joint(stand, entry.handle, joint);
         self.joint = Some((name, ends, handle));
     }
-    fn joint(&self, holder: &engine::Rotation, entry: &Entry) -> engine::GenericJoint {
+    fn joint(
+        &self,
+        holder: &engine::Rotation,
+        entry: &Entry,
+        m: &crate::tuning::Motion,
+    ) -> engine::GenericJoint {
         let Grip {
             at,
             to,
@@ -159,7 +165,6 @@ impl Hands {
         };
         use engine::JointAxis::{AngX, AngY, AngZ, LinX, LinY, LinZ};
         let mass = entry.weight.mass();
-        let m = crate::tuning::Motion::default();
         spring([LinX, LinY, LinZ], [push, lift, push], m.grip_give, mass);
         if turn.is_some() {
             let inertia = entry.weight.principal_inertia().max_element();

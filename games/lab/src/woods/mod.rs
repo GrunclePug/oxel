@@ -174,6 +174,9 @@ impl Params for Woods {
         to.group("broken trees", |to| self.flies.params(to));
     }
 }
+const SAW_ARMS: f64 = 2.8;
+const SAW_HIGH: f64 = 2.2;
+
 impl Woods {
     pub fn new(world: &mut Domain, plan: &'static Plan) -> Self {
         let forest = Forest::join(world);
@@ -235,10 +238,9 @@ impl Woods {
         from: Location,
         aim: Option<(Location, [f64; 3])>,
     ) -> Option<(Location, oxel_plants::forest::Which, f64)> {
-        const ARMS: f64 = 2.8;
         let near = |at: Location| {
             let [x, y, z] = at.relative_to(from);
-            (x.hypot(z) < ARMS && (-0.5..2.2).contains(&y)).then_some(())
+            (x.hypot(z) < SAW_ARMS && (-0.5..SAW_HIGH).contains(&y)).then_some(())
         };
         let seen = aim
             .and_then(|(eye, way)| winch::pointed(world, &self.forest, eye, way, 0.))
@@ -249,7 +251,7 @@ impl Woods {
         }
         let mut knee = from;
         knee.local[1] = world.sample(from).height + 0.6;
-        let found = self.forest.find(world, knee, ARMS)?;
+        let found = self.forest.find(world, knee, SAW_ARMS)?;
         let cut_h = found.height.max(MIN_CUT);
         let at = match found.which {
             oxel_plants::forest::Which::Stem(name) => {
@@ -262,9 +264,18 @@ impl Woods {
                 p.local[1] = world.sample(p).height + cut_h;
                 p
             }
-            oxel_plants::forest::Which::Piece(_) => knee,
+            oxel_plants::forest::Which::Piece(slot) => world
+                .graph()
+                .look(&world.ports().bodies)
+                .last(slot)
+                .map_or(knee, |b| b[0].at),
         };
         Some((at, found.which, cut_h))
+    }
+    /// Whether `at` is still within chainsaw reach of `from`.
+    pub fn in_reach(&self, from: Location, at: Location) -> bool {
+        let [x, y, z] = at.relative_to(from);
+        x.hypot(z) < SAW_ARMS && y.abs() < SAW_HIGH
     }
     /// Finish a chainsaw cut on a previously found stem.
     pub fn cut(
