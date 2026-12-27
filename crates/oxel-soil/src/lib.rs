@@ -742,14 +742,24 @@ mod tests {
             soil: [0., 0.5, 0., 0.],
             moisture: 0.,
             rut: 0.08,
+            passes: 1.,
             ..Layer::default()
         };
+        let first_pass = Layer { passes: 0.5, ..dry };
         let damp = Layer {
             moisture: 0.44,
             ..dry
         };
-        let fresh_dry = Layer { rut: 0., ..dry };
-        let fresh_damp = Layer { rut: 0., ..damp };
+        let fresh_dry = Layer {
+            rut: 0.,
+            passes: 0.,
+            ..dry
+        };
+        let fresh_damp = Layer {
+            rut: 0.,
+            passes: 0.,
+            ..damp
+        };
 
         // Nonpositive remould depth disables rut remoulding cleanly (no negative disturbance).
         let mut disabled = SoilParams::default();
@@ -768,9 +778,14 @@ mod tests {
         assert!((s_damp_rut.shear_length - s_damp_fresh.shear_length).abs() < 1e-12);
         assert!((s_damp_rut.shear_pa - s_damp_fresh.shear_pa).abs() < 1e-12);
 
-        // Dry sand with rut > 0 still increases shear length and lowers peak shear.
-        let s_dry_rut = dry.strength_with(40e3, 0.25, &default);
+        // A wheel still on its first pass (passes <= 0.5) does not soften its own rut.
+        let s_first_pass = first_pass.strength_with(40e3, 0.25, &default);
         let s_dry_fresh = fresh_dry.strength_with(40e3, 0.25, &default);
+        assert!((s_first_pass.shear_length - s_dry_fresh.shear_length).abs() < 1e-12);
+        assert!((s_first_pass.shear_pa - s_dry_fresh.shear_pa).abs() < 1e-12);
+
+        // Dry sand with a prior pass (passes >= 1) and rut > 0 increases shear length and lowers peak shear.
+        let s_dry_rut = dry.strength_with(40e3, 0.25, &default);
         assert!(s_dry_rut.shear_length > s_dry_fresh.shear_length);
         assert!(s_dry_rut.shear_pa < s_dry_fresh.shear_pa);
     }

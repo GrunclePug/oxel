@@ -944,8 +944,17 @@ impl Coupling {
         if soil.slurry() > 0.5 {
             return None;
         }
-        // The wheel takes the rut into account itself.
-        let first = Layer { passes: 0., ..soil };
+        // The wheel takes multi-pass rut growth into account itself, so cap passes at 1
+        // for single-pass plate sinkage; any rut already in the bed ahead of the tyre
+        // was left by an earlier pass and counts as a completed pass for remoulding.
+        let first = Layer {
+            passes: if soil.rut > 0. && soil.passes > 0. {
+                1.
+            } else {
+                0.
+            },
+            ..soil
+        };
         let plates = PLATE_PRESSURES
             .map(|p| plate(self.marks.strength(&first, p, width, substrate, &self.soil)));
         // The cone test precedes the pass. Packing in the rut itself

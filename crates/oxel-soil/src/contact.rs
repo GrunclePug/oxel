@@ -353,9 +353,11 @@ impl Layer {
             // undisturbed interlocking fabric is broken, increasing shear deformation
             // length K and relaxing friction toward critical state (Turnage 1972,
             // table 9; Wong section 2.4). Damp sand gets capillary cohesion instead,
-            // matching `dry_sand()`.
-            let disturbed = if i == 1 && self.rut > 0. && shear.rut_remould_m > 0. {
-                dry_share * -(-self.rut / shear.rut_remould_m).exp_m1()
+            // matching `dry_sand()`. Gate on prior passes (past half the first patch,
+            // matching `again`) so a first-pass wheel does not soften its own rut.
+            let prior = smooth((self.passes - 0.5) / 0.5);
+            let disturbed = if i == 1 && prior > 0. && self.rut > 0. && shear.rut_remould_m > 0. {
+                prior * dry_share * -(-self.rut / shear.rut_remould_m).exp_m1()
             } else {
                 0.
             };
