@@ -84,19 +84,38 @@ pub(super) const DAMP_REPOSE: [f64; 4] = [0.900404044, 0.900404044, 1.110612515,
 /// (bevameter of Seoul National University 2021).
 const SAND_GIVES: f64 = 0.55;
 
-/// How many times the pressure ground takes that is packed as densely as it gets, before it
-/// gives way as far as loose ground does. Dense LETE sand is as many times as stiff as
-/// loose dry sand (Wong, Theory of Ground Vehicles, table 2.3). In gravel, dirt and mud the
-/// pores that can close close over about one tenfold load (Larson, Gupta and Useche 1980), in
-/// gravel a little more, so that a walk leaves less than 4 mm on a path of it.
-const PACKED_BEARS: [f64; 4] = [12., 3.5, 10., 10.];
+oxel_systems::params! {
+    /// How many times the pressure fully compacted ground bears before sinking as far as
+    /// loose ground (Wong table 2.3; Larson, Gupta and Useche 1980).
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct PackingBearing {
+        /// Bearing stiffness ratio of fully compacted gravel over loose gravel.
+        pub gravel: f64 = 12., "packed gravel bearing" [1.0..=30.0, "", 0.5];
+        /// Bearing stiffness ratio of fully compacted sand over loose sand.
+        pub sand: f64 = 3.5, "packed sand bearing" [1.0..=15.0, "", 0.5];
+        /// Bearing stiffness ratio of fully compacted dirt over loose dirt.
+        pub dirt: f64 = 11., "packed dirt bearing" [1.0..=30.0, "", 0.5];
+        /// Bearing stiffness ratio of fully compacted mud over loose mud.
+        pub mud: f64 = 11., "packed mud bearing" [1.0..=30.0, "", 0.5];
+        /// Linear share of cohesive soil compaction stiffening (remainder is cubic void closure).
+        pub linear_share: f64 = 0.16, "cohesive compaction linear share" [0.0..=1.0, "", 0.02];
+    }
+}
+
 /// The share of the pressure that sinks into ground which was packed before, as it would into
 /// loose ground. What pressed soil before holds a load up to about that one, and a heavier
-/// one sinks in nearly as far as if it were loose. So ground that is half firm still takes a
-/// print of a centimetre, and firm ground hardly any. The square is a fit to that.
+/// one sinks in nearly as far as if it were loose. Cohesive dirt and mud stiffen mildly at
+/// light packing (preserving tilled loam stiffness) and sharply once pores close past half
+/// compaction (so half-firm dirt still takes a clear boot heel print while packed paths hold).
 fn sinks_in(part: usize, packed: f64) -> f64 {
-    let firm = if part == 1 { packed } else { packed * packed };
-    PACKED_BEARS[part].powf(-firm)
+    let b = PackingBearing::default();
+    let bears = [b.gravel, b.sand, b.dirt, b.mud][part];
+    let firm = match part {
+        1 => packed,
+        0 => packed * packed,
+        _ => b.linear_share * packed + (1. - b.linear_share) * packed * packed * packed,
+    };
+    bears.powf(-firm)
 }
 /// Bearing capacity from cohesion over the cohesion, for the friction of loose sand, 32°
 /// (Prandtl 1920). Water between its grains holds up a sole with it.
