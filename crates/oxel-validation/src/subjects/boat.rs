@@ -60,10 +60,6 @@ const GAPS: &[(&str, &[&str])] = &[
         &["roll.inertia"],
     ),
     (
-        "a heavy prism that only just planes porpoises up to 2 degrees of trim too early",
-        &["plane.porpoise.mean"],
-    ),
-    (
         "sits on the planing hump with an instant rpm step that ventilates the prop",
         &["boat.rpm.3000"],
     ),

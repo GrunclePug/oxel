@@ -135,6 +135,11 @@ pub trait Water {
     fn own(&self, _line: usize) -> f64 {
         0.
     }
+    /// Own level for wetting the hull, with this share of the static
+    /// displacement hollow filled in. External waves are always felt in full.
+    fn immersion(&self, line: usize, _filled: f64) -> f64 {
+        self.own(line)
+    }
     /// Velocity of the water at a point, m/s.
     fn velocity(&self, at: DVec3) -> DVec3;
 }

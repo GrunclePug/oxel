@@ -264,11 +264,14 @@ impl Patch {
     /// moves along with the hull and goes on as it did. A load that came late
     /// would feed the waves.
     pub fn own(&self, line: usize) -> f64 {
+        self.immersion(line, 1.)
+    }
+    fn immersion(&self, line: usize, filled: f64) -> f64 {
         let Some([height, still, h, s]) = self.lines.get(line) else {
             return 0.;
         };
         let on = self.since + 0.5 * self.share;
-        height + on * (height - h) + still + (0.5 + on) * (still - s)
+        height + on * (height - h) + filled * (still + (0.5 + on) * (still - s))
     }
     fn plan(&mut self, dt: f64, depth: f64) {
         if self.planned == (dt, depth, self.gravity) {
@@ -612,6 +615,9 @@ pub struct Among<'a> {
 impl Water for Among<'_> {
     fn level(&self, x: f64, z: f64) -> f64 {
         self.sea.level(x, z)
+    }
+    fn immersion(&self, line: usize, filled: f64) -> f64 {
+        self.patch.map_or(0., |p| p.immersion(line, filled))
     }
     fn own(&self, line: usize) -> f64 {
         self.patch.map_or(0., |p| p.own(line))

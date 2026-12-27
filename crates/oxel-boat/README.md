@@ -87,6 +87,30 @@ uv run crates/oxel-boat/examples/planing.py "$out/flat.csv"
 
 The planing trial compares the last six seconds at each commanded speed with [Savitsky (1964)](https://doi.org/10.5957/mt1.1964.1.4.71). The prismatic reference assumes forces through the centre of mass. The powered boat has outboard thrust below it and a rising forefoot. The strip plot instead samples the first time an accelerating boat reaches each speed. Both use 2.2 MW and the full mass of five outboards.
 
+### Captive balance and porpoising
+
+Hold all six coordinates, tow without engines and read the water's reaction at the transom keel. The CSV compares the launch on a flat surface and in its own waves with a straight 13° prism and [Savitsky's lift and pressure-centre equations](https://doi.org/10.5957/mt1.1964.1.4.71). Only the 0.31 m run includes wake feedback. The two other draughts, 0.25 and 0.37 m, show how the wetted footprint changes. The launch uses the game's 24 stations. The prism uses 48 per beam. All lengths ending in `_b` are in beams. Lift and drag are divided by dynamic pressure times beam squared. The pressure centre is the distance forward along the keel that gives the measured pitching moment under the normal force.
+
+The reference drag uses ITTC-57 friction on the principal area at tow speed. It omits spray and paint roughness. For the solver, `static_cl` gives the floating part of the load put on the waves. For the fit it gives the change in lift on adding the speed-dependent term before the deadrise correction. These diagnostics help separate buoyancy from the dynamic contribution. The smaller `NACA` prism, `model` and `fit` rows share their own dimensions and speeds. See [measurement notes](data/SOURCES.md).
+
+Two empirical settings control the transom and wetting. The pressure relief length grows with speed until it spans two beams. Otherwise a fast, short wetted bottom loses most of its lift. This relief applies to the steady pressure and the flow of momentum aft. A wet section still accelerates its local added mass. In the wave calculation a hull at rest fills back the hollow its weight makes. For immersion, the fraction filled is `1 / (1 + (Cv / 5)²)`, where `Cv = U / √(g B)`. The forward speed U is relative to the water. The complete slope still determines wave resistance. The trim assist looks ahead by an extra half of the available stroke time of the outboards. Manual tilt leaves that term off.
+
+The `response` trial imposes sinusoidal heave or bow-up pitch at 4° and 0.31 m with no wave feedback. For displacement `A cos(ωt)`, the first harmonic of each reaction divided by A is `(Mω² − K) cos(ωt) + Cω sin(ωt)`. A second balance at the same pose without the oscillating velocity or history supplies the steady stiffness K. Positive phase is lag. Entries are in SI units per metre of heave or radian of pitch, with positive lift up and moment bow up. The effective coefficients include the solver's time discretisation. The `limits` trial instead frees heave and pitch, tows through the CG and measures peak-to-peak trim over seconds 6–8 and, with `--long`, seconds 14–16. Check for a swing above 2° either side of each marked speed. The separate validation rig `boat/prism-that-porpoises` varies the CG at fixed speed against Celano's fit to Day and Haag.
+
+To reproduce the plots from a directory with the baseline CSVs, run the following commands at the repository root. The two optional trace arguments replace `lake-after.csv` and `double.csv` with the straight part of the lab replays. The `launch` example also prints the loaded centres of gravity for checking those traces.
+
+```sh
+out=target/captures/boat-6
+mkdir -p "$out"
+cargo build --profile play --locked -p oxel-boat --examples
+target/play/examples/captive --waves > "$out/captive-after.csv"
+for run in response limits planing; do target/play/examples/"$run" > "$out/$run-after.csv"; done
+target/play/examples/limits --long > "$out/limits-long-after.csv"
+target/play/examples/launch --rates > "$out/launch-after.csv" 2> "$out/centres.csv"
+target/play/examples/launch --rates --slam > "$out/slam.csv"
+uv run crates/oxel-boat/examples/captive.py "$out"
+```
+
 ## Rollback
 
 At a tick boundary, keep `let saved = boat.checkpoint();` and resume with `Boat::restore(&saved)`. The same calls on `Vessel` work between substeps. These typed in-memory checkpoints preserve all simulation bits including pending exchanges, fractional wake and spray steps, engine states, and the guest's contact identity. Restore the matching world alongside the guest. The host owns its world clock and ground, external whitewater and other guests. Never register a restored copy and its original in the same world. Renderer stamps identify pictures locally and are excluded from replay comparisons. A persistent file format remains a server integration task.

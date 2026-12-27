@@ -1028,3 +1028,50 @@ fn easing_the_lever_keeps_the_widest_neutral_in_gear() {
     helm.steer(&mut boat.vessel, AHEAD, TICK);
     assert!(boat.vessel.drives.iter().all(|d| d.gear == 1.));
 }
+
+/// Fit the engines at the quay as in boat-waterline, then open the throttle.
+#[test]
+fn the_transom_stays_in_the_water_through_the_hump() {
+    let (mut world, mut boat) = (lake(12.), Boat::landing_craft(Location::ZERO, 0.));
+    tune(&mut boat, "engine/total power", 2.2e6);
+    run(&mut world, &mut boat, 5. * TICK, IDLE, |_| {});
+    let mut fastest = 0_f64;
+    run(&mut world, &mut boat, 7., AHEAD, |b| {
+        let v = &b.vessel;
+        let speed = 3.6 * v.body.velocity.x.hypot(v.body.velocity.z);
+        fastest = fastest.max(speed);
+        if speed <= 100. {
+            let draft = (v.body.turn * v.centre).y - v.body.at.y;
+            assert!(draft > 0.05 && v.wet.keel > 0., "{draft} m at {speed} km/h");
+        }
+    });
+    assert!(fastest > 100., "reached only {fastest} km/h");
+}
+
+#[test]
+fn double_power_lands_after_being_thrown_clear() {
+    let (mut world, mut boat) = (lake(12.), Boat::landing_craft(Location::ZERO, 0.));
+    tune(&mut boat, "engine/total power", 4.4e6);
+    run(&mut world, &mut boat, 5. * TICK, IDLE, |_| {});
+    run(&mut world, &mut boat, 5. - 5. * TICK, AHEAD, |b| {
+        let v = &b.vessel;
+        let speed = 3.6 * v.body.velocity.x.hypot(v.body.velocity.z);
+        assert!(v.wet.keel > 0. || speed > 100., "airborne at {speed} km/h");
+    });
+    assert!(boat.vessel.speed() > 25. && boat.vessel.wet.keel > 0.);
+    for _ in 0..2 {
+        boat.shove(&[0., 3. * boat.vessel.mass(), 0., 0., 0., 0.]);
+        run(&mut world, &mut boat, TICK, AHEAD, |_| {});
+    }
+    let mut clear = false;
+    let mut landed = false;
+    run(&mut world, &mut boat, 5., AHEAD, |b| {
+        let v = &b.vessel;
+        clear |= v.wet.keel == 0.;
+        landed |= clear && v.wet.keel > 0.;
+        assert!(v.body.velocity.length() < 60. && v.body.spin.length() < 4.);
+        assert!(v.body.turn.is_normalized() && v.heel().abs() < 30.);
+    });
+    assert!(landed && boat.vessel.wet.keel > 0.);
+    assert!(boat.vessel.speed() > 25. && boat.vessel.body.velocity.y.abs() < 2.);
+}

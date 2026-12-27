@@ -39,6 +39,10 @@ params! {
         /// Length over which the pressure falls to nothing at a dry transom, over
         /// beam and speed coefficient (Garme 2005).
         pub transom: f64 = 0.34, "pressure at the transom" [0.0..=3., "", 0.01];
+        /// Limit of the dry transom's influence in beams. See TN 2876 in data/SOURCES.md.
+        pub reach: f64 = 2., "longest pressure relief at the stern" [0.0..=10., "", 0.05];
+        /// Beam speed coefficient at which half the static hollow is filled back in.
+        pub filling: f64 = 5., "speed coefficient for half filling" [0.1..=20., "", 0.1];
         /// Squared Froude number of the transom's draught at which most of it is dry.
         pub leave: f64 = 2., "transom runs dry" [0.1..=20., "", 0.1];
         /// Drag of the transom when it goes astern, over its area under water.
@@ -107,6 +111,8 @@ pub struct Wet {
     /// Length whose keel is under the local waterline, m. A heeled hull
     /// can have a wet side even at a station with a dry keel.
     pub keel: f64,
+    /// Mean of port and starboard lengths reached by the spray root at the chine, m.
+    pub chine: f64,
     /// Impulse of friction alone.
     pub rubbed: DVec3,
     /// Horizontal impulse from the slope of the hull's own waves. The waves
@@ -387,13 +393,23 @@ impl Hull {
         // Level on both sides of each station, at the two places that see a
         // straight slope and its square right.
         const SIDE: f64 = 0.577;
+        let own =
+            body.velocity - water.velocity(body.at + arm(DVec3::new(0., 0., 0.5 * self.length())));
+        let speed = own.dot(ahead);
+        // At rest the displacement pressure has had time to make its whole
+        // hollow. At speed a hull leaves that hollow behind. Fade only the
+        // static filling used for immersion, by the ratio of dynamic to
+        // gravity pressure. The wave slope still does its full work below.
+        let cv2 = speed.max(0.).powi(2) / (body.gravity * self.beam());
+        let filled = 1. / (1. + cv2 / self.law.filling.powi(2));
+        let level_at = |i| water.immersion(i, filled);
         let sides: Vec<[f64; 2]> = self
             .stations
             .iter()
             .enumerate()
             .map(|(i, s)| {
                 let p = body.at + arm(DVec3::new(0., 0., s.z));
-                let own = 0.5 * (water.own(i) + water.own(i + 1));
+                let own = 0.5 * (level_at(i) + level_at(i + 1));
                 [1., -1.].map(|m| {
                     let q = p + port * (m * SIDE * s.half);
                     water.level(q.x, q.z) + own
@@ -401,9 +417,6 @@ impl Hull {
             })
             .collect();
         let middle = |i: usize| 0.5 * (sides[i][0] + sides[i][1]);
-        let own =
-            body.velocity - water.velocity(body.at + arm(DVec3::new(0., 0., 0.5 * self.length())));
-        let speed = own.dot(ahead);
         let mut out = Wet::default();
         let (mut a, mut b) = ([[0.; 6]; 6], [0.; 6]);
         let fresh = self.held.len() != n;
@@ -413,6 +426,9 @@ impl Hull {
         }
         let beam = 2. * self.stations[0].half;
         let gap = self.law.transom * speed.max(0.) * (beam / body.gravity).sqrt();
+        // A relief length growing without bound eventually unloads even
+        // the leading edge of a short, fast planing surface.
+        let gap = gap.min(self.law.reach * beam);
         let mut now: Vec<[Moved; 4]> = Vec::with_capacity(n);
         let mut buoyant = vec![0.; n];
         let mut spray = vec![];
@@ -504,6 +520,9 @@ impl Hull {
                     let pile =
                         1. + (0.5 * PI - 1.) * push / (push + 0.1 * body.gravity * deep.max(1e-3));
                     let reach = wide * pile / whole;
+                    if reach >= 1. {
+                        out.chine += 0.5 * self.dz;
+                    }
                     apart = ((reach - 1.) / self.law.settle).clamp(0., 1.);
                     wide = whole * reach.min(1.);
                     let mut foot = Foot {
@@ -676,11 +695,13 @@ impl Hull {
                         }
                 };
                 now[i][f].kept = kept;
-                let own = ease * mass * (self.dz + flow);
+                // The transom relieves steady planing pressure. A wet
+                // section still accelerates its water in heave and pitch.
+                let own = mass * (self.dz + ease * flow);
                 for k in 0..6 {
                     add(&mut a[k], own * row[k], &row);
                 }
-                add(&mut b, own * past + ease * kept * self.dz, &row);
+                add(&mut b, own * past + kept * self.dz, &row);
                 let j = if speed >= 0. {
                     i + 1
                 } else {
@@ -760,7 +781,7 @@ impl Hull {
                     // solve above, including the unsteady added mass. Only the
                     // advected part goes into the travelling waves.
                     let pressure =
-                        ease * (self.dz * (new - kept) + flow * (new - brought)) + part * along;
+                        self.dz * (new - kept) + ease * flow * (new - brought) + part * along;
                     let load = DVec3::new(row[0], row[1], row[2]) * pressure;
                     if f % 2 == 1 {
                         out.other += load;

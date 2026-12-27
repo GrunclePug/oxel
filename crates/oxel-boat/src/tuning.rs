@@ -345,8 +345,11 @@ impl Helm {
         self.stop * (2. - lean.abs() / self.lean).clamp(0., 1.)
     }
     /// How far the bow will have risen when they feel it, rad.
-    fn bow(&self, v: &Vessel) -> f64 {
-        v.trim().to_radians() + self.feels * v.body.spin.cross(v.ahead()).y
+    fn bow(&self, v: &Vessel, travel: f64) -> f64 {
+        // A rate-limited change of trim takes effect halfway through the stroke.
+        // Without this lead the motors can still be lifting a rising bow.
+        let ahead = self.feels + 0.5 * travel / self.tilts;
+        v.trim().to_radians() + ahead * v.body.spin.cross(v.ahead()).y
     }
 }
 impl Engine {
@@ -394,10 +397,16 @@ impl Tuning {
         let mut rate = helm.steers;
         let share = (self.engine.total / helm.steer_from - 1.).clamp(0., 1.);
         if helm.assist && share > 0. && lever >= helm.neutral {
-            let bow = helm.bow(v);
+            let room = (self.mount.trim - LOWEST_TRIM).max(0.);
+            let travel = if tilt == 0. {
+                share * helm.tucks.min(room)
+            } else {
+                0.
+            };
+            let bow = helm.bow(v, travel);
             if tilt == 0. {
                 let tuck = helm.tucks * (bow / helm.rises - 1.).clamp(0., 1.);
-                tilt -= share * tuck.min((self.mount.trim - LOWEST_TRIM).max(0.));
+                tilt -= share * tuck.min(room);
             }
             // A low thrust line raises the bow before the bottom starts carrying
             // the load. Leave the gearbox engaged even when the bow gets away.

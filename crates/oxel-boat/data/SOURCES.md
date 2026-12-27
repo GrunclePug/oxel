@@ -39,6 +39,8 @@ Read by: **full**, **part**, **abstract** (or a search result only), or **not re
 
 | Source | Year | Used for | Read |
 |---|---|---|---|
+| Chambliss and Boyd, [NACA TN 2876](https://ntrs.nasa.gov/citations/19930083757) | 1953 | Captive tow at fixed trim, table I | part |
+| Savitsky, [Hydrodynamic Design of Planing Hulls](https://doi.org/10.5957/mt1.1964.1.4.71) | 1964 | Lift, pressure centre and wetted lengths, worked example in table 2 | part |
 | Fridsma, [Rough-water performance of planing boats](https://archive.org/details/DTIC_AD0708694), Davidson R-1275 | 1969 | Drag, trim, motion in waves of 19 forms | part |
 | Zarnick, [Nonlinear mathematical model of planing](https://archive.org/details/DTIC_ADA052039) | 1978 | The idea of strips that take up momentum | not read, through Garme |
 | Garme, Improved time domain simulation of planing hulls in waves by correction of the near-transom lift | 2005 | Pressure that falls towards the transom | abstract; its constant 0.34 from memory |
@@ -80,8 +82,16 @@ Read by: **full**, **part**, **abstract** (or a search result only), or **not re
 | `pptc_geometry.csv` | Radial blade geometry of model propeller VP1304 | SVA Potsdam (2011), [PPTC](https://www.sva-potsdam.de/en/potsdam-propeller-test-case-pptc/), Report 3752 (Barkmann / Heinke) | Free to download and use; SVA Potsdam asks to be named as the source |
 | `kca514_cavitation.csv` | Cavitation breakdown $K_T$ curves of KCA 514 ($\sigma_v = 6.3$ to $0.5$), digitised from plots reproducing Gawn and Burrill (1957) | Mitchell, Sampson and Atlar (2013), smp'13, [4A.2.pdf](https://www.marinepropulsors.com/proceedings/2013/4A.2.pdf) | Conference proceedings (no data licence stated) |
 | `fridsma_calm.csv` | Calm-water resistance ($R/\Delta$), trim and wetted length ($l_m/b$) of Fridsma's planing hull series, digitised from figs. 5–17 | Fridsma (1969), Davidson Lab Report R-1275, [Internet Archive (DTIC AD0708694)](https://archive.org/details/DTIC_AD0708694) | US Government-sponsored report, public release (Distribution A) |
+| `fridsma_limits.csv` | Upper porpoising boundaries of the trim curves in figs. 5–8, 10–11, 13 and 16–17 | Fridsma (1969), [R-1275](https://archive.org/details/DTIC_AD0708694) | Public release, Distribution A |
+| `naca_2876.csv` | 18 rows transcribed from table I, 20° deadrise | Chambliss and Boyd (1953), [TN 2876](https://ntrs.nasa.gov/citations/19930083757) | US Government work |
 | `scour.csv` | Propeller sandbed scour depths: 9 equilibrium tests (A1–C3) from tables 2–3 of Penna et al. (2019); single- and twin-propeller time series (60–1800 s) digitised/derived from Cui et al. (2019) | Penna et al. (2019), [doi:10.1016/j.oceaneng.2019.106294](https://doi.org/10.1016/j.oceaneng.2019.106294) ([PDF](https://air.unimi.it/bitstream/2434/752710/3/J.20_OE_188_2019.pdf)); Cui et al. (2019), [doi:10.3390/jmse7100339](https://doi.org/10.3390/jmse7100339) | Penna et al.: publisher copyright (no data licence stated); Cui et al.: CC BY 4.0 |
+
+### Captive measurements
+
+The 4 × 36 inch Langley model was towed at fixed trim. The selected rows span 2°, 4° and 6° and beam speed coefficients 4.58–20.65. Wet lengths and the centre of pressure forward of the trailing edge are in beams. The table gives photographed lengths. Use its keel length times the sine of trim for the computed draught (p. 5). Agreement in keel length is therefore imposed. The chine length, lift, drag and pressure centre remain comparisons. At the highest speed coefficients Savitsky's curve is an extrapolation. The two-beam maximum relief length in the solver is an empirical choice informed by these tows. The report supplies no such constant.
+
+The eleven Fridsma points are readings from the upper trim curves, excluding bars marking diving. Allow roughly 0.05 knot per square root of a foot and 0.2° for reading the plots. LCG is measured from the stem. For the nine-inch beam, VCG is 0.294 beam. Pitch inertia is held at its design-load value at each length (p. 4). The 2° simulated swing threshold and the ±10% speed bracket are diagnostic choices. The wake filling scale was chosen with the calm-water resistance check on figure 11.
 
 ## Not obtained
 
-Public DTIC reports came from the Internet Archive where the primary host was unavailable. Not obtained: Molland and Turnock on rudders in a jet, the first source of the KVLCC2 tests, Savitsky 1964, turning circles of small craft, a landing craft model under a free licence.
+Public DTIC reports came from the Internet Archive where the primary host was unavailable. Not obtained: Molland and Turnock on rudders in a jet, the first source of the KVLCC2 tests, turning circles of small craft, a landing craft model under a free licence.
