@@ -44,7 +44,7 @@ impl ShapeParams {
         slopes: [0.18, 0.12, 0.07, 0.04],
         narrows: 0.5,
         reach: [0.2, 0.6, 1.8, 5.4, 16.2],
-        lift: 3.8,
+        lift: 3.7,
         tilt: 1.55,
         most: 4.,
         deep: 100.,

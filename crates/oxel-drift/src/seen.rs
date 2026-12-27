@@ -31,7 +31,7 @@ params! {
         /// Time over which the visible wind catches up with the air.
         pub follows: f64 = 1.2, "wind follows in" [0.1..=10., "s", 0.1];
         /// Limit on storm haze thickness so nearby craft stay readable in a blizzard.
-        pub veil_cap: f64 = 0.24, "thickest haze" [0.02..=0.6, "1/m", 0.005];
+        pub veil_cap: f64 = 0.17, "thickest haze" [0.02..=0.6, "1/m", 0.005];
     }
 }
 
@@ -116,15 +116,15 @@ pub struct SeenParams {
 impl SeenParams {
     pub const CALIBRATED: Self = Self {
         snakes: LayerParams {
-            square: 28,
+            square: 36,
             far: 23.,
             lasts: 4.,
         },
-        beads: [0.09, 0.20],
+        beads: [0.13, 0.16],
         apart: 2.,
-        tapers: 0.7,
+        tapers: 0.35,
         trails: 1.4,
-        bends: [0.2, 4.5],
+        bends: [0.24, 7.5],
         sways: 0.7,
         paces: 0.15,
         low: 0.4,
@@ -140,12 +140,12 @@ impl SeenParams {
                 lasts: 15.,
             },
         ],
-        heights: [0., 6.],
+        heights: [0.4, 6.],
         balls: [1.1, 4.5],
         eye: 1.5,
         shear: 1. / 7.,
         thin: 3e-3,
-        veil_cap: 0.24,
+        veil_cap: 0.17,
         dust: 4e-5,
         follows: 1.2,
         gusts: 1.2,
@@ -167,7 +167,7 @@ impl Default for SeenParams {
 const P: SeenParams = SeenParams::CALIBRATED;
 
 /// Balls in a snake, and places along it where it looks at the ground.
-const BEADS: usize = 20;
+const BEADS: usize = 28;
 const NODES: usize = 5;
 /// Colder than this in °C snow sticks no less.
 const COLDEST: f64 = -27.;
@@ -785,8 +785,9 @@ impl Scene<'_> {
         let wave = -(TAU * along / 68.).cos();
         let crest = smooth((wave - 0.36) / 0.62);
         let air = (self.gust(at) / self.speed).clamp(0.8, 1.2);
-        let torn = 0.86 + 0.14 * (lobe + 0.6).cos();
-        0.04 + 0.96 * crest * (torn * air).min(1.)
+        let torn = (0.84 + 0.34 * (2.2 * lobe + 0.6).cos() + 0.18 * (5.3 * lobe - 1.1).sin())
+            .clamp(0.32, 1.24);
+        0.04 + 0.96 * crest * (torn * air).min(1.24)
     }
 
     /// Bend one streamline around the projected hull. Pick its side from the
@@ -848,7 +849,7 @@ impl Scene<'_> {
         let part = |k: usize| (k as f64 + 0.5) / BEADS as f64;
         let along = |part: f64| (part - 0.5) * BEADS as f64;
         let bulge: [f64; BEADS] =
-            std::array::from_fn(|k| (PI * part(k).powf(P.trails)).sin().powi(2));
+            std::array::from_fn(|k| (PI * part(k).powf(P.trails)).sin().powf(1.3));
         let whole: f64 = bulge.iter().sum();
         let layer = LayerParams {
             // Keep roughly the same number of snakes at greater draw distances.
@@ -940,8 +941,8 @@ impl Scene<'_> {
             let cap = self.picture.veil_cap;
             cap * (5. * shown / cap).tanh()
         });
-        let heights = [P.heights, [0.2, 3.8]];
-        let widths = [P.balls, [1.4, 3.2]];
+        let heights = [P.heights, [0.4, 3.6]];
+        let widths = [P.balls, [1.1, 2.0]];
         // What the balls of each part take in their middles, so that both
         // together take the prescribed amount at the eye.
         let middles: [[f64; 2]; 2] = std::array::from_fn(|which| {
@@ -953,7 +954,11 @@ impl Scene<'_> {
             let friction = on.friction(self.speed, 10., self.g);
             let high = aloft_with(on.grain, friction, [P.eye, heights[which][1]], &self.lifts)
                 * if which == 0 { self.snowfall } else { 1. };
-            [(1. - high * bell(1)) / bell(0), high].map(|share| share * hazes[which])
+            // Upper sand balls stay past the foreground so no single near-camera
+            // ball rises as a vertical column over sunny clouds; keep low sand
+            // scaled for full eye-height extinction where the upper layer clears.
+            let near_high = if which == 1 { 0. } else { high };
+            [(1. - near_high * bell(1)) / bell(0), high].map(|share| share * hazes[which])
         });
         for (part, layer) in P.veils.into_iter().enumerate() {
             let speed = if part == 0 {
@@ -973,10 +978,19 @@ impl Scene<'_> {
                 if flies.iter().all(|&share| share * square.shows < P.faint) {
                     continue;
                 }
+                let [rx, _, rz] = square.middle.relative_to(self.eye);
+                let dist = rx.hypot(rz);
                 let top = self.top(known, square.middle);
                 let band = self.front(square.middle);
                 for (which, fly) in flies.into_iter().enumerate() {
-                    let area = middles[which][part] * band * fly * square.shows * field;
+                    // Keep the upper sand veil past the foreground so no single
+                    // near-camera ball rises as a brown pillar over sunny clouds.
+                    let clear = if which == 1 && part == 1 {
+                        smooth((dist - 16.) / 12.)
+                    } else {
+                        1.
+                    };
+                    let area = middles[which][part] * band * fly * square.shows * field * clear;
                     if area <= 0. || fly * square.shows < P.faint {
                         continue;
                     }
@@ -1026,7 +1040,7 @@ impl Scene<'_> {
                 let [x, y, z] = position.relative_to(self.eye);
                 let distance = x.hypot(z).hypot(y);
                 let edge = smooth((distance - 1.5) / 1.5) * smooth((layer.far - distance) / 2.);
-                let count = strength * fly * light * edge * square.shows * (14. + 180. * band);
+                let count = strength * fly * light * edge * square.shows * (24. + 260. * band);
                 if count < 1. {
                     continue;
                 }
@@ -1043,7 +1057,7 @@ impl Scene<'_> {
                     solid_radius,
                     radius: solid_radius * count.cbrt() as f32,
                     strip: [-v as f32 * 2., 0., u as f32 * 2.],
-                    arc: [u as f32 * 3.5, 0., v as f32 * 3.5],
+                    arc: [u as f32 * 4.5, 0., v as f32 * 4.5],
                     fan: [0., 0.8, 0.],
                     material: if snow { Material::Snow } else { Material::Sand },
                     mineral_area: if snow { [0.; 4] } else { [0., 1., 0., 0.] },
