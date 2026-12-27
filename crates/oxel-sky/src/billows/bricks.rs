@@ -3,6 +3,7 @@
 mod payload;
 use super::{Blow, Gust, Habit, VAPORISE, Wakes};
 use crate::outlook::Clouds;
+pub use payload::Amounts;
 use std::sync::Arc;
 
 /// A world owns the changes. A frame may keep the previous version while
@@ -81,6 +82,7 @@ struct Cube {
     touched: f64,
     revision: u64,
     total: [f64; 3],
+    remainder: Cell,
     leaf: Option<usize>,
 }
 
@@ -250,6 +252,7 @@ impl Bricks {
             touched: 0.,
             revision: 0,
             total: [0.; 3],
+            remainder: [0.; 3],
             leaf: None,
         };
         self.heads[bucket(key)] = i as u8;
@@ -315,19 +318,32 @@ impl Bricks {
                 for a in x.keys() {
                     let index = self.stir([a, b, c], clock);
                     let cube = &mut self.cubes[index];
-                    let mut leaf = cube.leaf.map(|slot| Arc::make_mut(&mut self.leaves[slot]));
+                    // Add once per cube. Tiny tail cells can disappear when
+                    // added separately to the total of a sustained burn.
+                    let fraction = x.share(a) * y.share(b) * z.share(c);
+                    let mut deposited = [0.; 3];
+                    for (n, more) in amount.into_iter().enumerate() {
+                        // Keep the rounding error of each sum for the next
+                        // tick, including when a push reverses (Knuth 1969).
+                        let before = cube.total[n];
+                        let add = more * fraction + cube.remainder[n];
+                        let sum = before + add;
+                        let part = sum - before;
+                        cube.remainder[n] = (before - (sum - part)) + (add - part);
+                        cube.total[n] = sum;
+                        // The leaf must receive the same rounded increment,
+                        // including any remainder released on this tick.
+                        deposited[n] = part / fraction;
+                    }
+                    let Some(slot) = cube.leaf else { continue };
+                    let cells = Arc::make_mut(&mut self.leaves[slot]);
                     for (k, wz) in z.cells(c) {
                         for (j, wy) in y.cells(b) {
                             for (i, wx) in x.cells(a) {
-                                let share = amount.map(|v| v * wx * wy * wz);
-                                for (total, more) in cube.total.iter_mut().zip(share) {
-                                    *total += more;
-                                }
-                                if let Some(cells) = leaf.as_mut() {
-                                    let cell = &mut cells[(k * SIDE + j) * SIDE + i];
-                                    for (sum, more) in cell.iter_mut().zip(share) {
-                                        *sum += more;
-                                    }
+                                let share = deposited.map(|v| v * wx * wy * wz);
+                                let cell = &mut cells[(k * SIDE + j) * SIDE + i];
+                                for (sum, more) in cell.iter_mut().zip(share) {
+                                    *sum += more;
                                 }
                             }
                         }
@@ -367,6 +383,16 @@ impl Axis {
 
     fn keys(&self) -> std::ops::RangeInclusive<i64> {
         self.first.div_euclid(SIDE as i64)..=self.last.div_euclid(SIDE as i64)
+    }
+
+    fn share(&self, key: i64) -> f64 {
+        let keys = self.keys();
+        if keys.start() == keys.end() {
+            return 1.;
+        }
+        let first = *keys.start();
+        let left = self.cells(first).map(|(_, weight)| weight).sum::<f64>();
+        if key == first { left } else { 1. - left }
     }
 
     fn cells(&self, key: i64) -> impl Iterator<Item = (usize, f64)> {
