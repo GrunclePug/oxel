@@ -12,6 +12,7 @@ mod shore;
 mod snow;
 mod strips;
 pub mod things;
+mod valley;
 
 pub use crate::craft::poles::Pole;
 use crate::{craft::Card, woods::Plan};
@@ -39,14 +40,14 @@ pub struct Map {
     pub colour: Color32,
     build: fn(&Site, u32) -> Domain,
     /// What grows there.
-    pub woods: Option<&'static Plan>,
+    pub woods: fn(&Site) -> Option<&'static Plan>,
     /// Whether places have names to show, such as the kind of their snow.
     pub name: Option<fn(Location) -> &'static str>,
     pub poles: fn() -> Vec<Pole>,
     /// What is painted on its asphalt.
     pub marks: fn(&Site) -> Vec<Mark>,
     /// Rocks, signs, benches, and whatever else stands there.
-    pub things: fn() -> Vec<things::Thing>,
+    pub things: fn(&Site) -> Vec<things::Thing>,
 }
 /// A place on Earth with weather like that by hand on a map, in the season that fits.
 #[derive(Clone, Copy, Debug)]
@@ -101,6 +102,7 @@ pub struct Site {
     pub show: Option<&'static Show>,
 }
 
+#[derive(Clone, Copy)]
 pub struct Berth {
     /// The key of a craft.
     pub craft: &'static str,
@@ -314,12 +316,21 @@ pub static MAPS: LazyLock<Vec<Map>> = LazyLock::new(|| {
             climate: climate([39.6, -105.9, 2600.], 25.),
             paint: [0.52, 0.075, 0.03],
             colour: Color32::from_rgb(139, 224, 193),
-            build: |site, seed| open(site.scenario, seed),
-            woods: None,
+            build: |site, seed| match site.scenario {
+                Scenario::ProvingGround => valley::world(seed),
+                other => open(other, seed),
+            },
+            woods: |site| site.surveyed().then_some(&valley::PLAN),
             name: None,
             poles: Vec::new,
             marks: road::to_the_ramp,
-            things: Vec::new,
+            things: |site| {
+                if site.surveyed() {
+                    valley::things()
+                } else {
+                    Vec::new()
+                }
+            },
         },
         Map {
             key: "lake",
@@ -332,11 +343,11 @@ pub static MAPS: LazyLock<Vec<Map>> = LazyLock::new(|| {
             paint: [0.62, 0.6, 0.52],
             colour: Color32::from_rgb(112, 169, 245),
             build: lake::world,
-            woods: Some(&shore::PLAN),
+            woods: |_| Some(&shore::PLAN),
             name: None,
             poles: Vec::new,
             marks: lake::marks,
-            things: lakeside::things,
+            things: |_| lakeside::things(),
         },
         Map {
             key: "grounds",
@@ -349,11 +360,11 @@ pub static MAPS: LazyLock<Vec<Map>> = LazyLock::new(|| {
             paint: [0.093, 0.31, 0.342],
             colour: Color32::from_rgb(255, 151, 83),
             build: grounds::world,
-            woods: None,
+            woods: |_| None,
             name: Some(grounds::name),
             poles: grounds::poles,
             marks: |_| Vec::new(),
-            things: Vec::new,
+            things: |_| Vec::new(),
         },
         Map {
             key: "snow",
@@ -366,11 +377,11 @@ pub static MAPS: LazyLock<Vec<Map>> = LazyLock::new(|| {
             paint: [0.62, 0.17, 0.036],
             colour: Color32::from_rgb(204, 226, 240),
             build: snow::world,
-            woods: Some(&firs::PLAN),
+            woods: |_| Some(&firs::PLAN),
             name: Some(snow::name),
             poles: snow::poles,
             marks: |_| Vec::new(),
-            things: Vec::new,
+            things: |_| Vec::new(),
         },
         Map {
             key: "planet",
@@ -387,11 +398,11 @@ pub static MAPS: LazyLock<Vec<Map>> = LazyLock::new(|| {
                 let place = Place::find(site.key).expect("a place of the planet");
                 Domain::new_with_pickup(place.ground(&planet().expect("a planet")))
             },
-            woods: Some(&bay::PLAN),
+            woods: |_| Some(&bay::PLAN),
             name: None,
             poles: Vec::new,
             marks: |_| Vec::new(),
-            things: Vec::new,
+            things: |_| Vec::new(),
         },
         Map {
             key: "hall",
@@ -417,16 +428,20 @@ pub static MAPS: LazyLock<Vec<Map>> = LazyLock::new(|| {
                 };
                 Domain::new_with_pickup(Stand::new(pad, [[-1.5; 2], [1.5; 2]], 0.))
             },
-            woods: None,
+            woods: |_| None,
             name: None,
             poles: Vec::new,
             marks: |_| Vec::new(),
-            things: Vec::new,
+            things: |_| Vec::new(),
         },
     ]
 });
 
 impl Site {
+    /// Whether it lies on the measured land of Divide.
+    fn surveyed(&self) -> bool {
+        self.scenario == Scenario::ProvingGround
+    }
     /// The crafts that stand here, with their places and headings.
     pub fn crafts(&self) -> impl Iterator<Item = (&'static Card, Location, f64)> {
         let known = self

@@ -20,6 +20,7 @@ mod track;
 
 use self::lattice::{mix, smooth};
 pub use self::{
+    alluvium::Lie,
     ramp::Ramp,
     surface::{Sample, Surface},
     track::Track,
@@ -98,6 +99,14 @@ impl Divide {
     /// edges. There is none where the track has ended.
     pub fn track_at(&self, z: f64) -> Option<[f64; 2]> {
         track::middle(&self.track, z).map(|(x, _, height)| [x, height])
+    }
+    /// Level of the still water in the ford, m.
+    pub const fn water(&self) -> f64 {
+        alluvium::STAGE
+    }
+    /// How a cell of the field route lies in the valley.
+    pub fn lie(&self, cell: [i128; 2]) -> Lie {
+        alluvium::lie(cell, self.seed)
     }
     /// Only the flume between the two crests receives the imposed head
     /// difference. The unconnected regional channel crossing its alignment

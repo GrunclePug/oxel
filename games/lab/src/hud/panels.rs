@@ -139,7 +139,7 @@ fn controls(d: &Desk) -> Vec<(&'static str, &'static str)> {
     let out = Card::find(craft.key).is_some() && !d.sealed;
     all.retain(|line| !line.0.is_empty() && (line.1 != "E" || out));
     // Nor is there a cable or a saw for a tree where none grows.
-    if d.map.woods.is_none() {
+    if (d.map.woods)(d.site).is_none() {
         all.retain(|line| !line.0.to_lowercase().contains("tree") && !line.0.contains("cable"));
     }
     all

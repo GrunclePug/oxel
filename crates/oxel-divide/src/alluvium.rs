@@ -328,6 +328,49 @@ pub(crate) fn contains_water(c: [i128; 2]) -> bool {
     pool_radius_sq(x, z) <= 1.
 }
 
+/// How a place lies in the valley, for whatever grows or gathers there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Lie {
+    /// Rise over run.
+    pub slope: f64,
+    /// Share of the water that the land around sends there, 0 to 1.
+    pub wet: f64,
+    /// Above 0 on ribs and below it in hollows, in units of the usual height of both.
+    pub position: f64,
+    /// How far the ground upwind rises over it, rad.
+    pub shelter: f64,
+    /// Direct sunlight over that of level ground.
+    pub sun: f64,
+}
+pub(crate) fn lie(key: [i128; 2], seed: u32) -> Lie {
+    let h = survey::ground(key, seed);
+    let site = cascades::hillslope(key);
+    let [east, north] = h.slope;
+    let slope = east.hypot(north);
+    let position = site.position * site.weight;
+    let low = site.weight * (1. - smooth(0.06, 1.85, site.hand));
+    Lie {
+        slope,
+        wet: wetness(h.convergence, low, position),
+        position,
+        shelter: shelter(east, &site),
+        sun: sunlit(north, slope, &site),
+    }
+}
+fn wetness(convergence: f64, low: f64, position: f64) -> f64 {
+    let pocket = smooth(0., 1.9, -position);
+    (smooth(2.4, 8.8, convergence) + 0.24 * low + 0.19 * pocket).min(1.)
+}
+/// At greater ranges use the tangent plane. The local horizon includes the full hundred
+/// metres of shelter upstream.
+fn sunlit(north: f64, slope: f64, site: &Hillslope) -> f64 {
+    let plane = (1. + 1.45 * north).max(0.) / (1. + slope * slope).sqrt();
+    mix(plane, site.sun, site.weight)
+}
+fn shelter(east: f64, site: &Hillslope) -> f64 {
+    mix(-0.42 * east, site.upwind, site.weight).clamp(-0.24, 0.28)
+}
+
 /// The surveyed elevations contain the full metre-scale relief. Add
 /// only gravel bedforms below that support. Exposed rock and surface
 /// armour are real reductions and changes in the granular stock.
@@ -339,7 +382,7 @@ fn hillside(key: [i128; 2], d: Drift, seed: u32, site: Hillslope) -> (Deposit, f
     let low = site.weight * (1. - smooth(0.06, 1.85, site.hand));
     let position = site.position * site.weight;
     let pocket = smooth(0., 1.9, -position);
-    let wet = (smooth(2.4, 8.8, h.convergence) + 0.24 * low + 0.19 * pocket).min(1.);
+    let wet = wetness(h.convergence, low, position);
     let seep = (smooth(5.1, 10.8, h.convergence) + 0.42 * low).min(1.);
     // Dipping beds cut by open joints. Use the bounded local phase of
     // an integral number of beds over the addressable 576 m chart.
@@ -364,14 +407,8 @@ fn hillside(key: [i128; 2], d: Drift, seed: u32, site: Hillslope) -> (Deposit, f
     let cover = (0.23 + 0.24 * wet + 0.105 * d.bar + 0.072 * d.lens + 0.18 * pocket) * (1. - face);
     // An idealized late-season snowfall followed by melt on exposed
     // south-facing surfaces. All terms are vertical snow depth in m.
-    // At greater ranges use the tangent plane. The local horizon
-    // includes the full hundred metres of shelter upstream.
-    let sun = mix(
-        (1. + 1.45 * north).max(0.) / (1. + steep * steep).sqrt(),
-        site.sun,
-        site.weight,
-    );
-    let shelter = mix(-0.42 * east, site.upwind, site.weight).clamp(-0.24, 0.28);
+    let sun = sunlit(north, steep, &site);
+    let shelter = shelter(east, &site);
     let lift = smooth(-45., 820., h.elevation);
     let drift = d.laid + 0.33 * shelter - 0.014 * position;
     let supply = 0.172 + drift + 0.26 * lift;

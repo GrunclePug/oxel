@@ -251,7 +251,7 @@ fn begin(map: &'static Map, site: &'static Site, seed: u32) -> (Domain, Crafts, 
         ship::prepare();
     }
     let mut world = map.world(site, seed);
-    let woods = map.woods.map(|plan| Woods::new(&mut world, plan));
+    let woods = (map.woods)(site).map(|plan| Woods::new(&mut world, plan));
     (world, vec![(&FLEET[0], (FLEET[0].build)())], woods)
 }
 
@@ -429,7 +429,7 @@ impl Field {
         self.poles = (self.bodies.as_ref()).map_or_else(Poles::default, |bodies| {
             Poles::plant(&mut self.world, bodies, &(self.report.map.poles)())
         });
-        let all = (self.report.map.things)();
+        let all = (self.report.map.things)(site);
         self.things = (self.bodies.as_ref()).map_or_else(Things::default, |bodies| {
             Things::lay(&self.world, bodies, &all)
         });

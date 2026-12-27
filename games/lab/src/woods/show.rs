@@ -1175,8 +1175,12 @@ mod tests {
         time::{Duration, Instant},
     };
 
+    fn plan(map: &str) -> &'static Plan {
+        let map = maps::find(map).unwrap();
+        (map.woods)(&map.sites[0]).unwrap()
+    }
     fn lake() -> &'static Plan {
-        maps::find("lake").unwrap().woods.unwrap()
+        plan("lake")
     }
     /// A world without anything, and the wood of the lake in it.
     fn alone() -> (Gpu, Seen, Moment) {
@@ -1278,8 +1282,8 @@ mod tests {
     /// them once, most of a gigabyte.
     #[test]
     fn a_whole_wood_shares_few_shapes() {
-        for map in ["lake", "snow"] {
-            let plan = maps::find(map).unwrap().woods.unwrap();
+        for map in ["lake", "snow", "divide"] {
+            let plan = plan(map);
             let grove = plan.grove(Lush::default());
             let far = (Picture::default().woods.far / (SIDE as f64 * CELL)).ceil() as i128;
             let tiles = (-far..=far).flat_map(|x| (-far..=far).map(move |z| [x, z]));
