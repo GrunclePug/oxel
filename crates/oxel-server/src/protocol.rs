@@ -12,6 +12,10 @@ use std::{
 };
 
 pub const SEATS: usize = 8;
+/// Minimum interval between published stains on the 60 Hz simulation clock.
+pub const FINISH_TICKS: u64 = 30;
+/// Half the width and thickness of a loose square-section timber.
+pub const BOARD_HALF: f64 = 0.045;
 
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Map {
@@ -49,6 +53,21 @@ pub enum Action {
 }
 
 use crate::{Cell, Window};
+use std::collections::BTreeMap;
+
+/// A display-only sample on the axes of a guest's parts. No world addresses,
+/// material quantities or authority over loads. This fits even a full PLAY.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Finish(pub [[u8; 32]; 8]);
+
+/// Brake lamps, where the driver looks, and travel and tyre squash in mm.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Trim {
+    pub brake: bool,
+    pub gaze: i8,
+    pub travel: [i16; 4],
+    pub squash: [u8; 4],
+}
 
 /// A local seat preference is honored only on admission. The connection,
 /// never a subsequent packet, selects the truck that a player controls.
@@ -62,6 +81,8 @@ pub struct Input {
     pub film: u8,
     pub map: Map,
     pub craft: Option<Kind>,
+    /// While changing craft this can be the last picture of the departing one.
+    pub finish: Option<(Kind, Finish)>,
     pub drive: Controls,
     pub look: [f64; 2],
     pub action: Option<Action>,
@@ -76,7 +97,7 @@ pub struct Input {
 
 impl Input {
     pub fn parse(bytes: &[u8]) -> Result<Self> {
-        let input: Self = state::decode(*b"PLAY", 5, bytes)?;
+        let input: Self = state::decode(*b"PLAY", 6, bytes)?;
         ensure!(
             input.seat.is_none_or(|s| usize::from(s) < SEATS)
                 && usize::from(input.film) <= SEATS
@@ -102,9 +123,18 @@ pub struct GuestRow {
     pub owner: Option<u8>,
     pub driver: Option<u8>,
     pub length: f64,
+    pub trim: Option<Trim>,
+    pub finish: Option<Finish>,
     #[serde(with = "picture")]
     pub pose: Pose,
 }
+
+impl GuestRow {
+    pub(crate) fn shows_finish(&self, seat: u8, area: Window) -> bool {
+        self.driver != Some(seat) && area.contains(crate::tile(self.pose.at.cell))
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Pose {
     pub at: Location,
@@ -129,6 +159,20 @@ pub struct Frame {
 const PAGE_CELLS: usize = 8192;
 
 impl Frame {
+    /// Merge before the mailbox drops intermediate poses. Keep distant
+    /// entries for re-entry, but only display them inside the host window.
+    pub(crate) fn apply_finishes(&mut self, cache: &mut BTreeMap<usize, Finish>) {
+        for row in &mut self.guests {
+            if !row.shows_finish(self.seat, self.area) {
+                row.finish = None;
+            } else if let Some(f) = row.finish {
+                cache.insert(row.id, f);
+            } else {
+                row.finish = cache.get(&row.id).copied();
+            }
+        }
+    }
+
     pub fn mine(&self) -> Option<&GuestRow> {
         self.guests
             .iter()
@@ -144,7 +188,7 @@ impl Frame {
             self.cells.clear();
             self.cells.extend(cells.by_ref().take(PAGE_CELLS));
             Ok(miniz_oxide::deflate::compress_to_vec_zlib(
-                &state::encode(*b"VIEW", 5, &self)?,
+                &state::encode(*b"VIEW", 6, &self)?,
                 1,
             ))
         })
@@ -153,7 +197,7 @@ impl Frame {
     fn append(view: &mut Option<Self>, bytes: &[u8]) -> std::io::Result<()> {
         let payload = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(bytes, 8 << 20)
             .map_err(|_| state::invalid("invalid view compression"))?;
-        let page: Self = state::decode(*b"VIEW", 5, &payload)?;
+        let page: Self = state::decode(*b"VIEW", 6, &payload)?;
         if usize::from(page.seat) >= SEATS || page.cells.len() > PAGE_CELLS {
             return Err(state::invalid("invalid view page"));
         }
@@ -187,6 +231,8 @@ pub struct Client {
     pub received: usize,
     pub sent: usize,
     ack: Option<oxel_chunks::Digest>,
+    sent_finish: Option<(Kind, Finish)>,
+    finishes: BTreeMap<usize, Finish>,
 }
 
 impl Client {
@@ -202,18 +248,26 @@ impl Client {
             received: 0,
             sent: 0,
             ack: None,
+            sent_finish: None,
+            finishes: Default::default(),
         })
     }
 
     pub fn exchange(&mut self, mut input: Input) -> Result<Frame> {
         input.ack = self.ack;
-        let data = state::encode(*b"PLAY", 5, &input)?;
+        let finish = input.finish;
+        if finish == self.sent_finish {
+            input.finish = None;
+        }
+        let data = state::encode(*b"PLAY", 6, &input)?;
         self.sent += data.len();
         let mut view = None;
         self.received += self
             .link
             .exchange(&data, |page| Frame::append(&mut view, page))?;
-        let frame = view.ok_or_else(|| anyhow::anyhow!("host refused seat or input"))?;
+        let mut frame = view.ok_or_else(|| anyhow::anyhow!("host refused seat or input"))?;
+        self.sent_finish = finish;
+        frame.apply_finishes(&mut self.finishes);
         self.ack = Some(frame.area.root);
         Ok(frame)
     }
@@ -222,8 +276,21 @@ impl Client {
 #[test]
 fn only_finite_controls_and_local_seats() {
     let mut input = Input::default();
-    let valid = |p: &Input| Input::parse(&state::encode(*b"PLAY", 5, p).unwrap()).is_ok();
+    let valid = |p: &Input| Input::parse(&state::encode(*b"PLAY", 6, p).unwrap()).is_ok();
     assert!(valid(&input));
+    let full = Input {
+        seat: Some(1),
+        session: u64::MAX,
+        ack: Some([u8::MAX; 32]),
+        craft: Some(Kind::Pickup),
+        finish: Some((Kind::Pickup, Finish([[u8::MAX; 32]; 8]))),
+        dig: Some([1., 1.]),
+        action: Some(Action::Grab),
+        ..input
+    };
+    let bytes = state::encode(*b"PLAY", 6, &full).unwrap();
+    assert!(bytes.len() <= 512);
+    assert_eq!(Input::parse(&bytes).unwrap().finish, full.finish);
     input.seat = Some(SEATS as u8);
     assert!(!valid(&input));
     input.seat = Some(1);
@@ -245,6 +312,8 @@ fn large_compact_rejoin_crosses_page_boundaries() -> Result<()> {
         received: 0,
         sent: 0,
         ack: None,
+        sent_finish: None,
+        finishes: Default::default(),
     };
     let at = Location::ZERO;
     let cell = None;

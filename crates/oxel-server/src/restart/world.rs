@@ -187,6 +187,31 @@ struct Seat {
     last: Option<Instant>,
     seen: Option<Receipt>,
     reply: Option<Call>,
+    finishes: Finishes,
+}
+
+#[derive(Default)]
+struct Finishes(std::collections::BTreeMap<usize, (u64, crate::Finish)>);
+impl Finishes {
+    /// Only the adjacent window sees a coat. Reset on reconnection. The
+    /// stream accepts exactly one request at a time in order.
+    fn delta(&mut self, frame: &mut Frame) {
+        for row in &mut frame.guests {
+            let Some(f) = row.finish.take() else { continue };
+            if !row.shows_finish(frame.seat, frame.area) {
+                continue;
+            }
+            if let Some(&(tick, old)) = self.0.get(&row.id) {
+                if f == old || frame.tick.saturating_sub(tick) < crate::FINISH_TICKS {
+                    continue;
+                }
+            } else if f == Default::default() {
+                continue;
+            }
+            self.0.insert(row.id, (frame.tick, f));
+            row.finish = Some(f);
+        }
+    }
 }
 
 pub fn serve(at: SocketAddrV4, file: &Path, period: u32, scene: Scene) -> Result<()> {
@@ -343,7 +368,9 @@ fn play(game: &mut Game, listener: &mut Listener, local: bool) -> Result<()> {
             };
             if input.leave {
                 game.apply(i, input)?;
-                call.pages(game.view(i, seats[i].seen)?.pages());
+                let mut frame = game.view(i, seats[i].seen)?;
+                seats[i].finishes.delta(&mut frame);
+                call.pages(frame.pages());
                 seats[i] = Seat::default();
                 finishing = input.film != 0;
                 continue;
@@ -390,7 +417,8 @@ fn play(game: &mut Game, listener: &mut Listener, local: bool) -> Result<()> {
         first = false;
         for (i, seat) in seats.iter_mut().enumerate() {
             if let Some(call) = seat.reply.take() {
-                let frame = game.view(i, seat.seen)?;
+                let mut frame = game.view(i, seat.seen)?;
+                seat.finishes.delta(&mut frame);
                 seat.seen = Some(game.land.receipt(game.focus(i as u8)));
                 call.pages(frame.pages());
             }
@@ -774,4 +802,81 @@ mod network_tests {
         assert_eq!(end.dug[..2], [0, 1]);
         Ok(())
     }
+}
+
+#[test]
+fn coat_reaches_only_neighbours_once_and_washes_off() -> Result<()> {
+    use crate::{Finish, Kind, Window};
+    let mut world = Domain::new_empty(Grounds);
+    let mut guests = Roster::new(Map::Grounds, &mut world);
+    let dirt = Finish([[77; 32]; 8]);
+    let mut input = Input {
+        craft: Some(Kind::Pickup),
+        finish: Some((Kind::Pickup, dirt)),
+        ..Default::default()
+    };
+    input.drive.brake = true;
+    let at = guests.apply(&mut world, 0, input)?;
+    let mut frame = Frame {
+        tick: 0,
+        seat: 1,
+        guests: guests.view(&world),
+        dug: [0; SEATS],
+        lag_ms: 0,
+        cells: vec![],
+        area: Window::new(at, [0; 32]),
+    };
+    let mut seen = Finishes::default();
+    let mut distant = Finishes::default();
+    frame.area = Window::new(at.translated([1e3, 0., 0.]), [0; 32]);
+    distant.delta(&mut frame);
+    assert_eq!(frame.guests[0].finish, None);
+    frame.area = Window::new(at, [0; 32]);
+    for expected in [Some(dirt), None] {
+        frame.guests = guests.view(&world);
+        seen.delta(&mut frame);
+        assert_eq!(frame.guests[0].finish, expected);
+        assert!(frame.guests[0].trim.unwrap().brake);
+    }
+    let mut cache = std::collections::BTreeMap::from([(frame.guests[0].id, dirt)]);
+    frame.area = Window::new(at.translated([1e3, 0., 0.]), [0; 32]);
+    frame.apply_finishes(&mut cache);
+    assert_eq!(frame.guests[0].finish, None);
+    frame.area = Window::new(at, [0; 32]);
+    frame.apply_finishes(&mut cache);
+    assert_eq!(frame.guests[0].finish, Some(dirt));
+    frame.guests = guests.view(&world);
+    distant.delta(&mut frame);
+    assert_eq!(frame.guests[0].finish, Some(dirt));
+    guests.apply(
+        &mut world,
+        0,
+        Input {
+            finish: Some((Kind::Pickup, Default::default())),
+            ..input
+        },
+    )?;
+    frame.guests = guests.view(&world);
+    seen.delta(&mut frame);
+    assert_eq!(frame.guests[0].finish, None);
+    frame.tick = crate::FINISH_TICKS;
+    frame.guests = guests.view(&world);
+    seen.delta(&mut frame);
+    assert_eq!(frame.guests[0].finish, Some(Default::default()));
+    // An outstanding picture belongs to the craft being parked, even
+    // when the same input also places its driver on foot.
+    let dismount = Input {
+        craft: Some(Kind::Person),
+        ..input
+    };
+    guests.apply(&mut world, 0, dismount)?;
+    guests.apply(&mut world, 0, dismount)?;
+    let rows = guests.view(&world);
+    assert_eq!(rows[0].finish, Some(dirt));
+    assert!(
+        rows.iter()
+            .filter(|g| g.kind == Kind::Person)
+            .all(|g| g.finish.is_none())
+    );
+    Ok(())
 }

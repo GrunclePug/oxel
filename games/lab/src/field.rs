@@ -497,7 +497,11 @@ impl Field {
     }
     /// Enter with one predictive craft. Site props and the other local
     /// berths belong to single player and cannot enter the shared solver.
-    pub fn join(&mut self, mut link: crate::join::Game) -> anyhow::Result<()> {
+    pub fn join(&mut self, link: crate::join::Game) -> anyhow::Result<()> {
+        self.wardrobe = None;
+        self.mount(link)
+    }
+    fn mount(&mut self, mut link: crate::join::Game) -> anyhow::Result<()> {
         let card =
             Card::find(link.target.kind.key()).ok_or_else(|| anyhow::anyhow!("unknown craft"))?;
         self.world = link.world();
@@ -506,7 +510,6 @@ impl Field {
         self.woods = None;
         self.home = None;
         self.yard.clear();
-        self.wardrobe = None;
         self.strokes.0.clear();
         self.bumps = Bumps::default();
         self.overhead = Overhead::default();
@@ -537,6 +540,7 @@ impl Field {
             return;
         };
         let (card, craft) = &mut self.crafts[self.helm];
+        let from = link.target.id;
         let shown = link.step(&mut self.world, craft.as_mut(), helm, dt);
         self.report.offline = link.offline();
         self.report.remote = (!self.report.offline).then_some(shown);
@@ -545,7 +549,10 @@ impl Field {
             .then_some("World saves are over five seconds behind");
         if link.target.kind.key() != card.key {
             let link = self.link.take().expect("session");
-            if let Err(error) = self.join(link) {
+            if let Some(wardrobe) = &mut self.wardrobe {
+                wardrobe.switch_guest(from, link.target.id);
+            }
+            if let Err(error) = self.mount(link) {
                 self.report.notice = Some("Could not change vehicle");
                 eprintln!("Changing vehicle: {error}");
             }
@@ -864,6 +871,9 @@ impl Field {
         }
         if !(self.features.coats && self.habits.on) && self.wardrobe.take().is_some() {
             self.due = None;
+            if let Some(link) = &mut self.link {
+                link.clean();
+            }
             self.coats_ms = 0.;
             let home = self.home.iter_mut().map(|h| (&mut h.world, &mut h.crafts));
             for (world, crafts) in home.chain([(&mut self.world, &mut self.crafts)]) {
@@ -932,6 +942,16 @@ impl Field {
                     craft.wears(&mut self.world, coats);
                 }
             }
+            if let Some(link) = &mut self.link
+                && let Some(remote) = &mut self.report.remote
+            {
+                link.dress(
+                    &crafts[self.helm],
+                    wardrobe,
+                    Arc::make_mut(remote),
+                    self.patient,
+                );
+            }
             if let Some(woods) = &woods {
                 tree_coats = wardrobe.dress_woods(&mut self.world, woods, &settings, due);
             }
@@ -941,6 +961,9 @@ impl Field {
                 for (_, craft) in &mut self.crafts {
                     craft.wears(&mut self.world, &[]);
                 }
+            }
+            if let Some(link) = &mut self.link {
+                link.clean();
             }
             self.coats_ms = 0.;
         }
@@ -1120,9 +1143,11 @@ impl Field {
                     }
                 }
             }
-            Command::Enter(card) if self.link.is_some() => {
-                self.link.as_mut().expect("joined").select(card)
-            }
+            Command::Enter(card) if self.link.is_some() => self
+                .link
+                .as_mut()
+                .expect("joined")
+                .select(card, &self.report.crafts[self.helm]),
             Command::Rescue if self.link.is_some() => {}
             Command::Orders(orders) => self.orders = Some(orders),
             Command::Sound(feed) => {

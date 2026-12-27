@@ -1,10 +1,8 @@
 //! The lab still integrates the local pickup each tick. Quinn and decoding
 //! run beside it. Never drop a ground delta or wait for a slow peer to draw.
-use crate::truck;
 use anyhow::{Context, Result, ensure};
 use glam::{DQuat, DVec3};
 use oxel_ground::{Controls, Domain, Location, Tool};
-use oxel_ground_render::{Gpu, Part, Solids};
 use oxel_server::{Client, Input, Player};
 use std::{net::SocketAddrV4, time::Instant};
 
@@ -62,9 +60,18 @@ use crate::craft::{Card, Craft, Helm, Shown, poles};
 use oxel_server::{Action, GuestRow, Kind, Map, Pose as Pickup, SEATS};
 use std::{collections::BTreeMap, sync::Arc};
 
-#[derive(Default)]
+#[derive(Clone)]
+pub struct Visitor {
+    pub id: usize,
+    pub pose: oxel_ground::TruckPose,
+    pub brake: bool,
+    pub owner: Option<u8>,
+}
+
+#[derive(Clone, Default)]
 pub struct Remote {
-    pub pickups: Vec<(usize, Pickup)>,
+    pub seat: Option<u8>,
+    pub pickups: Vec<Visitor>,
     pub guests: Vec<Shown>,
     pub timber: Vec<poles::Seen>,
     pub parked: Vec<(&'static Card, Location)>,
@@ -74,6 +81,7 @@ pub struct Remote {
 pub struct Game {
     ground: GroundView,
     input: Input,
+    next_coat: u64,
     live: Option<Player>,
     film: Option<Client>,
     correction: f64,
@@ -128,6 +136,7 @@ impl Game {
         ensure!(target.kind == kind, "wrong craft");
         Ok(Self {
             input,
+            next_coat: 0,
             live,
             film,
             target,
@@ -139,16 +148,48 @@ impl Game {
             correction: 0.,
             failed: None,
             received: Instant::now(),
-            interval: 0.05,
+            interval: std::time::Duration::from_millis(50).as_secs_f64(),
             lagging: false,
             tick: view.tick,
             dug: view.dug,
         })
     }
 
-    pub fn select(&mut self, card: &Card) {
+    pub fn select(&mut self, card: &Card, own: &Shown) {
         if let Ok(kind) = menu::craft(card.key, self.input.map) {
             self.input.craft = Some(kind);
+            if own.coats.is_some() && own.card.key == self.target.kind.key() {
+                self.input.finish = Some((self.target.kind, crate::craft::coats::finish(own)));
+            }
+        }
+    }
+
+    pub fn clean(&mut self) {
+        self.input.finish = Some((self.target.kind, Default::default()));
+    }
+
+    /// The same 60 Hz clock in a film and in interactive play. A stopped
+    /// picture cannot create new material while the network keeps running.
+    pub fn dress(
+        &mut self,
+        own: &Shown,
+        wardrobe: &mut crate::craft::coats::Wardrobe,
+        remote: &mut Remote,
+        wait: bool,
+    ) {
+        if self.tick >= self.next_coat
+            && self.input.craft == Some(self.target.kind)
+            && own.coats.is_some()
+        {
+            self.input.finish = Some((self.target.kind, crate::craft::coats::finish(own)));
+            self.next_coat = self.tick + oxel_server::FINISH_TICKS;
+        }
+        for craft in &mut remote.guests {
+            if let Some(row) = self.latest.iter().find(|g| placed(g.id) == craft.placed)
+                && let Some(f) = row.finish
+            {
+                wardrobe.visit(craft, f, wait);
+            }
         }
     }
 
@@ -194,6 +235,12 @@ impl Game {
         }
         if let Some(p) = shown.and_then(|s| s.leader) {
             row["shown"] = serde_json::json!(p.relative_to(Location::ZERO));
+            if let Some(r) = shown {
+                row["drivers"] =
+                    serde_json::json!(r.guests.iter().map(|g| g.seated.len()).sum::<usize>());
+                row["coated"] =
+                    serde_json::json!(r.guests.iter().filter(|g| g.coats.is_some()).count());
+            }
         }
         row
     }
@@ -273,6 +320,7 @@ impl Game {
                 world.replace_cells(&old);
                 self.ground = GroundView::default();
                 self.latest.clear();
+                self.next_coat = 0;
                 self.models.clear();
             }
             let Some(mine) = view.mine().cloned() else {
@@ -316,11 +364,18 @@ impl Game {
     }
 
     fn draw(&mut self, world: &Domain, t: f64) -> Arc<Remote> {
-        let mut picture = Remote::default();
+        let mut picture = Remote {
+            seat: self.input.seat,
+            ..Default::default()
+        };
         for row in &self.latest {
             if row.id == self.target.id
                 || (row.kind == Kind::Person && row.driver.is_none())
-                || row.kind != Kind::Wood && row.driver.is_none() && row.owner != self.input.seat
+                || row.kind != Kind::Wood
+                    && row.driver.is_none()
+                    && !self.latest.iter().any(|g| {
+                        g.driver.is_some() && g.driver == row.owner && g.kind != Kind::Wood
+                    })
             {
                 continue;
             }
@@ -335,13 +390,30 @@ impl Game {
             if row.driver.is_none()
                 && row.owner == self.input.seat
                 && row.kind != Kind::Person
-                && DVec3::from(pose.velocity).length() <= 3.
+                && DVec3::from(pose.velocity).length() <= crate::craft::STEP_OUT
                 && let Some(card) = Card::find(row.kind.key())
             {
                 picture.parked.push((card, pose.at));
             }
             match row.kind {
-                Kind::Pickup => picture.pickups.push((row.id, pose)),
+                Kind::Pickup => {
+                    let trim = row.trim.unwrap_or_default();
+                    let Some(truck) = visitor(&pose, trim) else {
+                        continue;
+                    };
+                    picture.guests.push(crate::craft::pickup::show(
+                        &truck,
+                        f64::from(trim.gaze) / f64::from(i8::MAX),
+                        row.driver.is_some(),
+                        placed(row.id),
+                    ));
+                    picture.pickups.push(Visitor {
+                        id: row.id,
+                        pose: truck,
+                        brake: trim.brake,
+                        owner: row.owner,
+                    });
+                }
                 Kind::Wood => picture
                     .timber
                     .push(poles::Seen::board(row.id, &pose, row.length)),
@@ -350,9 +422,8 @@ impl Game {
                         continue;
                     };
                     let craft = self.models.entry(row.id).or_insert_with(|| (card.build)());
-                    craft.follow(&pose, 0., 1.);
-                    let mut shown = craft.show(world);
-                    shown.placed = (1 << 29) + row.id as u64;
+                    let mut shown = guest(craft.as_mut(), world, &pose, row.driver.is_some());
+                    shown.placed = placed(row.id);
                     picture.guests.push(shown);
                 }
             }
@@ -420,49 +491,131 @@ fn between(a: &Pickup, b: &Pickup, t: f64) -> Pickup {
     }
 }
 
-/// The local pickup has a dedicated renderer. Draw the other truck as
-/// separate rigid parts, using the same mesh and wheel axes.
-#[derive(Default)]
-pub struct Model(Option<[usize; 2]>);
-impl Model {
-    pub fn parts(&mut self, gpu: &Gpu, solids: &mut Solids, id: usize, car: &Pickup) -> [Part; 5] {
-        let [body, wheel] = *self.0.get_or_insert_with(|| {
-            let (mut shell, windows) = truck::body().expect("pickup mesh");
-            let mut tyre = truck::wheel().expect("wheel mesh");
-            for p in &mut shell.corners {
-                p.colour = [0.5, 0.1, 0.01];
-                p.rough = 0.5;
-                p.coat = 1.;
-            }
-            for &i in &shell.indices[3 * windows..] {
-                shell.corners[i as usize].colour = [0.01, 0.01, 0.01];
-            }
-            for p in &mut tyre.corners {
-                p.colour = [0.01; 3];
-                p.rough = 1.;
-            }
-            [shell, tyre].map(|s| solids.shape(gpu, &s.corners, &s.indices))
-        });
-        std::array::from_fn(|part| {
-            let (shape, at, turn) = if part == 0 {
-                (body, car.at, car.turn)
-            } else {
-                let i = part - 1;
-                (wheel, car.hubs[i].0, truck::wheel_turn(i, car.hubs[i].1))
-            };
-            Part {
-                key: u64::MAX - 8 * id as u64 - part as u64,
-                shape,
-                at,
-                turn,
-            }
-        })
+fn guest(craft: &mut dyn Craft, world: &Domain, pose: &Pickup, manned: bool) -> Shown {
+    craft.follow(pose, 0., 1.);
+    if !manned {
+        craft.steer(None, 0.);
     }
+    let mut shown = craft.show(world);
+    if !manned {
+        shown.seated.clear();
+    }
+    shown
+}
+
+fn placed(id: usize) -> u64 {
+    (1 << 29) + id as u64
+}
+
+/// Only the sheet metal takes this tint. Pick from the lab's existing paints,
+/// with the same owner colour in the driver's window and every other one.
+pub fn paint(owner: Option<u8>, map: &crate::maps::Map) -> [f32; 3] {
+    let Some(n) = owner.filter(|&n| n != 0) else {
+        return map.paint;
+    };
+    // Four existing finishes, followed by darker versions of the same
+    // four. Use the map's own paint first, whichever map the players chose.
+    let mut palette = [[0.; 3]; 4];
+    palette[0] = map.paint;
+    let mut next = 1;
+    for m in crate::maps::MAPS.iter() {
+        if !palette[..next].contains(&m.paint) {
+            palette[next] = m.paint;
+            next += 1;
+            if next == palette.len() {
+                break;
+            }
+        }
+    }
+    let i = usize::from(n);
+    let paint = palette[i % next];
+    if i < next {
+        paint
+    } else {
+        paint.map(|v| v * 0.5)
+    }
+}
+
+fn visitor(p: &Pickup, trim: oxel_server::Trim) -> Option<oxel_ground::TruckPose> {
+    let hubs: &[_; 4] = p.hubs.as_slice().try_into().ok()?;
+    let tyre = oxel_vehicle::fleet::pickup::TYRE;
+    Some(oxel_ground::TruckPose {
+        position: p.at,
+        orientation: p.turn,
+        velocity: p.velocity,
+        wheels: std::array::from_fn(|i| oxel_ground::WheelPose {
+            position: hubs[i].0,
+            orientation: hubs[i].1,
+            radius: tyre.radius,
+            width: tyre.width,
+            travel: f64::from(trim.travel[i]) * 1e-3,
+            grounded: trim.squash[i] > 0,
+            compression: f64::from(trim.squash[i]) * 1e-3,
+            normal: DVec3::Y.to_array(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_parked_sedan_has_no_lamps_or_driver() {
+        let mut sedan = (Card::find("sedan").unwrap().build)();
+        let world = Domain::new_empty(oxel_server::grounds::Grounds);
+        let pose = Pickup {
+            at: Location::ZERO,
+            turn: DQuat::IDENTITY.to_array(),
+            velocity: [0.; 3],
+            hubs: vec![],
+            asleep: false,
+        };
+        let driving = guest(sedan.as_mut(), &world, &pose, true);
+        assert!(!driving.seated.is_empty() && !driving.lights.is_empty());
+        let parked = guest(sedan.as_mut(), &world, &pose, false);
+        assert!(parked.seated.is_empty() && parked.lights.is_empty());
+    }
+
+    #[test]
+    fn pickup_uses_the_same_driver_and_wheels_from_either_seat() {
+        let world = Domain::new_with_pickup(oxel_server::grounds::Grounds);
+        let pose = world.pose();
+        let wheels = pose.wheels;
+        let p = Pickup {
+            at: pose.position,
+            turn: pose.orientation,
+            velocity: pose.velocity,
+            hubs: wheels.iter().map(|w| (w.position, w.orientation)).collect(),
+            asleep: false,
+        };
+        let trim = oxel_server::Trim {
+            brake: true,
+            gaze: 0,
+            travel: wheels.map(|w| (w.travel * 1e3).round() as i16),
+            squash: [0; 4],
+        };
+        let remote = visitor(&p, trim).unwrap();
+        let show = crate::craft::pickup::show;
+        let own = show(&pose, 0., true, 0);
+        let other = show(&remote, 0., true, placed(1));
+        assert_eq!(own.hubs, other.hubs);
+        assert!(remote.wheels.iter().all(|w| w.radius > 0.));
+        assert_eq!(other.seated.len(), 1);
+        assert!(show(&remote, 0., false, placed(1)).seated.is_empty());
+        let map = crate::maps::find("grounds").unwrap();
+        assert_eq!(paint(None, map), paint(Some(0), map));
+        for key in ["grounds", "lake"] {
+            let map = crate::maps::find(key).unwrap();
+            for i in 0..SEATS as u8 {
+                for j in 0..i {
+                    assert_ne!(paint(Some(i), map), paint(Some(j), map));
+                }
+            }
+        }
+    }
 
     /// Use a dedicated, fresh --serve process. A film pins its own pose to
     /// the host each tick and therefore cannot measure live reconciliation.

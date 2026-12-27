@@ -44,6 +44,7 @@ impl Mail {
                 session: next.session,
                 map: next.map,
                 craft: next.craft,
+                finish: next.finish,
                 leave: next.leave,
                 ..Default::default()
             };

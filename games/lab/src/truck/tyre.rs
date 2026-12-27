@@ -49,6 +49,7 @@ pub fn level(pixel_m: f32) -> usize {
 // Start of each group in the index buffer, per level of refinement. Grouping
 // before subdivision keeps the angular extent of every piece fixed through all
 // of them.
+#[derive(Clone)]
 pub struct Arcs([[[u32; SECTORS + 1]; 2]; EDGES.len()]);
 impl Arcs {
     pub fn ranges(

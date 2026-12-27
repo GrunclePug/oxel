@@ -2,6 +2,8 @@
 use super::{Coat, HashMap, LAYERS, TEXELS, Texel, texel};
 use std::sync::Arc;
 
+mod stains;
+
 type Pixel = [Texel; LAYERS as usize];
 const CLEAR: Pixel = [[half::f16::ZERO; 4]; LAYERS as usize];
 

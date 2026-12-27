@@ -12,7 +12,7 @@ pub mod exhibit;
 mod feet;
 mod hands;
 pub mod person;
-mod pickup;
+pub(crate) mod pickup;
 pub mod poles;
 pub mod ship;
 pub mod wheels;
@@ -106,7 +106,7 @@ pub struct Camera {
     pub behind: bool,
 }
 /// Speed in m/s above which nobody gets out of a vehicle.
-const STEP_OUT: f64 = 3.;
+pub(crate) const STEP_OUT: f64 = 3.;
 
 /// A place to look out from.
 #[derive(Debug, PartialEq)]

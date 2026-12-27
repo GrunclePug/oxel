@@ -12,6 +12,7 @@ use oxel_ground_render::{
     Occluder, SAMPLES, Scene, SolidVertex, View, Visibility, camera::FAR, checked,
 };
 use pickup::{Pickup, Point};
+use std::sync::Arc;
 use wgpu::{util::DeviceExt, *};
 
 /// The body in the axes of its physics, without what moves with a wheel, for what sticks
@@ -99,6 +100,7 @@ fn offset(point: Location, origin: Location, scale: f32) -> [f32; 4] {
     [x, y, z, scale]
 }
 
+#[derive(Clone)]
 struct Part {
     arcs: Option<Box<tyre::Arcs>>,
     coating: [Option<usize>; 2],
@@ -138,6 +140,7 @@ fn reach(model: &Pickup) -> [f32; 2] {
     reach
 }
 
+#[derive(Clone)]
 struct Pipelines {
     opaque: RenderPipeline,
     opaque_gbuf: RenderPipeline,
@@ -166,13 +169,13 @@ pub struct Truck {
     laden: f32,
     brake: bool,
     whole: bool,
-    wheel: tyre::Wheel,
+    wheel: Arc<tyre::Wheel>,
     loaded: [u16; 4],
     /// Refinement of each loaded tyre, from its size on screen.
     level: [usize; 4],
     vertices: Buffer,
     indices: Buffer,
-    parts: Vec<Part>,
+    parts: Arc<[Part]>,
     layout: BindGroupLayout,
     prev_layout: BindGroupLayout,
     prev_group: BindGroup,
@@ -284,20 +287,7 @@ impl Truck {
                 count: None,
             }],
         });
-        let prev_instances = d.create_buffer(&BufferDescriptor {
-            label: Some("Previous body and wheel poses"),
-            size: 5 * size_of::<InstanceData>() as u64,
-            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let prev_group = d.create_bind_group(&BindGroupDescriptor {
-            label: Some("Previous pickup poses"),
-            layout: &prev_layout,
-            entries: &[BindGroupEntry {
-                binding: 0,
-                resource: prev_instances.as_entire_binding(),
-            }],
-        });
+        let (instances, prev_instances, prev_group) = Self::poses(gpu, &prev_layout);
         let repeat = SamplerDescriptor {
             address_mode_u: AddressMode::Repeat,
             address_mode_v: AddressMode::Repeat,
@@ -347,19 +337,14 @@ impl Truck {
                     holes: p.holes,
                 })
                 .collect(),
-            wheel: model.wheel,
+            wheel: Arc::new(model.wheel),
             loaded: [0; 4],
             level: [0; 4],
             white: map(gpu, &pure([255; 4]), false),
             flat: map(gpu, &pure([128, 128, 255, 255]), true),
             images,
             tile: d.create_sampler(&repeat),
-            instances: d.create_buffer(&BufferDescriptor {
-                label: Some("Body and wheel poses"),
-                size: 5 * size_of::<InstanceData>() as u64,
-                usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }),
+            instances,
             placed: [InstanceData::zeroed(); 5],
             corners: model.points.len() as u32,
             casters: None,
@@ -369,6 +354,78 @@ impl Truck {
             prev_group,
             look: None,
             visible: true,
+        }
+    }
+
+    fn poses(gpu: &Gpu, prev_layout: &BindGroupLayout) -> (Buffer, Buffer, BindGroup) {
+        let d = &gpu.device;
+        let prev_instances = d.create_buffer(&BufferDescriptor {
+            label: Some("Previous body and wheel poses"),
+            size: 5 * size_of::<InstanceData>() as u64,
+            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let prev_group = d.create_bind_group(&BindGroupDescriptor {
+            label: Some("Previous pickup poses"),
+            layout: prev_layout,
+            entries: &[BindGroupEntry {
+                binding: 0,
+                resource: prev_instances.as_entire_binding(),
+            }],
+        });
+        let instances = d.create_buffer(&BufferDescriptor {
+            label: Some("Body and wheel poses"),
+            size: 5 * size_of::<InstanceData>() as u64,
+            usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        (instances, prev_instances, prev_group)
+    }
+
+    /// Geometry, materials and shaders are the same. Each pickup needs its own
+    /// pose buffers, including the one read for motion in the next picture.
+    pub fn another(&self, gpu: &Gpu) -> Self {
+        let (instances, prev_instances, prev_group) = Self::poses(gpu, &self.prev_layout);
+        Self {
+            instances,
+            prev_instances,
+            prev_group,
+            prev_pose: None,
+            pose: self.pose,
+            wheel: self.wheel.clone(),
+            parts: self.parts.clone(),
+            vertices: self.vertices.clone(),
+            indices: self.indices.clone(),
+            layout: self.layout.clone(),
+            prev_layout: self.prev_layout.clone(),
+            images: self.images.clone(),
+            white: self.white.clone(),
+            flat: self.flat.clone(),
+            tile: self.tile.clone(),
+            reach: self.reach,
+            corners: self.corners,
+            // Casters carry motion history by name and submission order.
+            // Never borrow another pickup's history when somebody leaves.
+            casters: None,
+            look: self.look.clone(),
+            placed: self.placed,
+            eye: self.eye,
+            shadow: self.shadow,
+            loaded: self.loaded,
+            level: self.level,
+            paint: self.paint,
+            brake: self.brake,
+            whole: true,
+            laden: self.laden,
+            visible: true,
+        }
+    }
+
+    pub fn follow_style(&mut self, model: &Self) {
+        self.parts = model.parts.clone();
+        self.look = model.look.clone();
+        if model.casters.is_none() {
+            self.casters = None;
         }
     }
 
@@ -570,7 +627,7 @@ impl Actors for Truck {
             self.casters = None;
         }
         let d = &kit.gpu.device;
-        for part in &mut self.parts {
+        for part in Arc::make_mut(&mut self.parts) {
             let [a, b] = part.coating;
             let entries = [
                 BindingResource::TextureView(a.map_or(&self.white, |i| &self.images[i])),

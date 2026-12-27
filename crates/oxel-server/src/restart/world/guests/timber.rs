@@ -7,7 +7,7 @@ use oxel_bodies::{Pose as Place, Rod, Section, Stuff, state as body};
 use oxel_ground::systems::Slot;
 use std::collections::BTreeMap;
 
-const HALF: f64 = 0.045;
+use crate::BOARD_HALF as HALF;
 const REACH: f64 = 1.7;
 const LENGTH: f64 = 1.2;
 

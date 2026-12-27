@@ -21,6 +21,7 @@ struct Entry {
     tag: Tag,
     driver: Option<u8>,
     actor: Actor,
+    finish: Option<crate::Finish>,
     asleep: bool,
 }
 
@@ -136,6 +137,7 @@ impl Roster {
         self.entries.push(Entry {
             tag,
             driver: None,
+            finish: None,
             actor,
             asleep: false,
         });
@@ -272,6 +274,17 @@ impl Roster {
             }
             e.driver = Some(seat);
         }
+        if let Some((on, f)) = input.finish {
+            // Only the guest driven before or after this command belongs
+            // to the sender. A repeated dismount cannot stain the person.
+            if on == kind {
+                self.entries[id].finish = Some(f);
+            } else if let Some(old) = previous
+                && self.entries[old].tag.kind == on
+            {
+                self.entries[old].finish = Some(f);
+            }
+        }
         let e = &mut self.entries[id];
         e.actor.steer(seat, input)?;
         let at = e.actor.guest().context("prop cannot drive")?.at();
@@ -323,6 +336,11 @@ impl Roster {
                     kind: e.tag.kind,
                     owner: e.tag.owner,
                     length,
+                    trim: match &e.actor {
+                        Actor::Rig(v) if e.tag.kind == Kind::Pickup => Some(v.trim()),
+                        _ => None,
+                    },
+                    finish: e.finish,
                     pose: e.actor.pose(&self.bodies, world),
                 }
             })

@@ -197,6 +197,20 @@ impl Rig {
 }
 
 impl Rig {
+    pub fn trim(&self) -> crate::Trim {
+        let mut trim = crate::Trim {
+            brake: self.seat.controls.brake,
+            gaze: (self.seat.controls.steer * f64::from(i8::MAX)).round() as i8,
+            ..Default::default()
+        };
+        for (i, w) in self.body.wheels.iter().take(4).enumerate() {
+            trim.travel[i] = (w.travel * 1e3).round() as i16;
+            if w.normal_load > 0. {
+                trim.squash[i] = (w.deflection * 1e3).round() as u8;
+            }
+        }
+        trim
+    }
     pub fn picture(&self) -> crate::Pose {
         let at = |p| self.seat.origin.translated(p);
         crate::Pose {

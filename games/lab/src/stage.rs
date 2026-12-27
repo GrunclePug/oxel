@@ -48,7 +48,7 @@ fn joined<T>(thread: ScopedJoinHandle<'_, T>) -> T {
 /// All that the lab puts into the picture: the pickup with its own model, and
 /// everything else as coloured shapes.
 struct Cast {
-    remote: crate::join::Model,
+    remote: BTreeMap<usize, Truck>,
     truck: Truck,
     solids: Solids,
     people: Figure,
@@ -75,6 +75,12 @@ struct Layers {
 /// Actors that every scene needs. Coats and the forest floor come with the first report.
 const COMPILE: usize = 5;
 impl Cast {
+    fn trucks(&self) -> impl Iterator<Item = &Truck> {
+        std::iter::once(&self.truck).chain(self.remote.values())
+    }
+    fn trucks_mut(&mut self) -> impl Iterator<Item = &mut Truck> {
+        std::iter::once(&mut self.truck).chain(self.remote.values_mut())
+    }
     fn new(gpu: &Gpu) -> Result<Self> {
         let (truck, people) = thread::scope(|s| {
             let people = s.spawn(|| Figure::new(gpu));
@@ -147,13 +153,18 @@ impl Layers {
         &mut self,
         gpu: &Gpu,
         crafts: &[Shown],
+        visitors: &[Shown],
         tree_coats: &[TrunkCoat],
         within: Option<&Card>,
     ) {
-        let worn = crafts
+        let all = crafts
             .iter()
-            .flat_map(|craft| {
-                let hide_head = craft.card.is_person() && within == Some(craft.card);
+            .map(|c| (c, within))
+            .chain(visitors.iter().map(|c| (c, None)));
+        let worn = all
+            .clone()
+            .flat_map(|(craft, inside)| {
+                let hide_head = craft.card.is_person() && inside == Some(craft.card);
                 craft
                     .coats
                     .as_deref()
@@ -208,7 +219,7 @@ impl Layers {
             };
             coats.show_sample(gpu, layer, sample, at, turn);
         };
-        for craft in crafts {
+        for (craft, within) in all {
             let hide_head = craft.card.is_person() && within == Some(craft.card);
             for (part, coated) in craft.coats.iter().flat_map(|c| c.iter()).enumerate() {
                 if hide_head && part == crate::craft::coats::PERSON_HEAD {
@@ -259,9 +270,6 @@ impl Cast {
             }
         }
         if let Some(r) = remote {
-            for (id, car) in &r.pickups {
-                parts.extend(self.remote.parts(gpu, &mut self.solids, *id, car));
-            }
             parts.extend(self.poles.parts(gpu, &mut self.solids, &r.timber));
         }
         self.solids.show(parts);
@@ -328,10 +336,17 @@ impl Actors for Cast {
             })
             .map(|job| job.map(joined))
         });
-        done.into_iter().flatten().collect()
+        done.into_iter().flatten().collect::<Result<()>>()?;
+        // Style can change between placing this picture and drawing it.
+        for other in self.remote.values_mut() {
+            other.follow_style(&self.truck);
+        }
+        Ok(())
     }
     fn prepare(&mut self, gpu: &Gpu, scene: &Scene<'_>) {
-        self.truck.prepare(gpu, scene);
+        for truck in self.trucks_mut() {
+            truck.prepare(gpu, scene);
+        }
         self.people.prepare(gpu, scene);
         self.solids.prepare(gpu, scene);
         if let Some(layers) = &mut self.layers {
@@ -342,7 +357,9 @@ impl Actors for Cast {
     }
     fn light(&mut self, gpu: &Gpu, scene: &Scene<'_>, maps: &[Mat4; 4]) {
         self.solids.light(gpu, scene, maps);
-        self.truck.light(gpu, scene, maps);
+        for truck in self.trucks_mut() {
+            truck.light(gpu, scene, maps);
+        }
         self.people.light(gpu, scene, maps);
         if let Some(layers) = &mut self.layers {
             layers.coats.light(gpu, scene, maps);
@@ -352,7 +369,9 @@ impl Actors for Cast {
     }
     fn counts(&self) -> oxel_ground_render::Visibility {
         let mut count = self.solids.counts();
-        count += self.truck.counts();
+        for visitor in self.trucks() {
+            count += visitor.counts();
+        }
         count += self.people.counts();
         count += self.props.counts();
         count += self.grown.crowd.counts();
@@ -362,7 +381,9 @@ impl Actors for Cast {
         count
     }
     fn lights(&self, out: &mut Vec<Light>) {
-        self.truck.lights(out);
+        for truck in self.trucks() {
+            truck.lights(out);
+        }
         out.extend_from_slice(&self.lights);
     }
     fn cast(
@@ -372,7 +393,9 @@ impl Actors for Cast {
         scene: &Scene<'_>,
         casters: &mut Casters,
     ) {
-        self.truck.cast(gpu, cmd, scene, casters);
+        for truck in self.trucks_mut() {
+            truck.cast(gpu, cmd, scene, casters);
+        }
         self.people.cast(gpu, cmd, scene, casters);
         self.solids.cast(gpu, cmd, scene, casters);
         if let Some(layers) = &mut self.layers {
@@ -388,7 +411,9 @@ impl Actors for Cast {
         self.carpet.as_ref().is_some_and(|c| c.floor.floored())
     }
     fn touch(&self, pass: &mut RenderPass<'_>, far: bool) {
-        self.truck.touch(pass, far);
+        for truck in self.trucks() {
+            truck.touch(pass, far);
+        }
         self.people.touch(pass, far);
         self.solids.touch(pass, far);
         // Fallen and moved trunks press grass flat wherever they lie.
@@ -412,7 +437,9 @@ impl Actors for Cast {
         self.truck.support()
     }
     fn shadow(&self, pass: &mut RenderPass<'_>, cascade: usize) {
-        self.truck.shadow(pass, cascade);
+        for truck in self.trucks() {
+            truck.shadow(pass, cascade);
+        }
         self.people.shadow(pass, cascade);
         self.solids.shadow(pass, cascade);
         self.props.shadow(pass, cascade);
@@ -444,7 +471,9 @@ impl Actors for Cast {
         draws: &mut oxel_ground_render::Indirect<'_>,
         gbuf: bool,
     ) {
-        self.truck.selected(pass, draws, gbuf);
+        for truck in self.trucks() {
+            truck.selected(pass, draws, gbuf);
+        }
         self.people.selected(pass, draws, gbuf);
         self.solids.selected(pass, draws, gbuf);
         if let Some(layers) = &self.layers {
@@ -457,7 +486,9 @@ impl Actors for Cast {
         }
     }
     fn opaque(&self, pass: &mut RenderPass<'_>) {
-        self.truck.opaque(pass);
+        for truck in self.trucks() {
+            truck.opaque(pass);
+        }
         self.people.opaque(pass);
         self.solids.opaque(pass);
         if let Some(layers) = &self.layers {
@@ -470,7 +501,9 @@ impl Actors for Cast {
         }
     }
     fn opaque_gbuffer(&self, pass: &mut RenderPass<'_>) {
-        self.truck.opaque_gbuffer(pass);
+        for truck in self.trucks() {
+            truck.opaque_gbuffer(pass);
+        }
         self.people.opaque_gbuffer(pass);
         self.solids.opaque_gbuffer(pass);
         if let Some(layers) = &self.layers {
@@ -483,7 +516,9 @@ impl Actors for Cast {
         }
     }
     fn finish_picture(&mut self, encoder: &mut CommandEncoder) {
-        self.truck.finish_picture(encoder);
+        for truck in self.trucks_mut() {
+            truck.finish_picture(encoder);
+        }
         self.people.finish_picture(encoder);
         self.solids.finish_picture(encoder);
         self.props.finish_picture(encoder);
@@ -496,14 +531,18 @@ impl Actors for Cast {
         }
     }
     fn transparent_motion(&self, pass: &mut RenderPass<'_>) {
-        self.truck.transparent_motion(pass);
+        for truck in self.trucks() {
+            truck.transparent_motion(pass);
+        }
         self.solids.transparent_motion(pass);
         if let Some(layers) = &self.layers {
             layers.coats.transparent_motion(pass);
         }
     }
     fn transparent(&self, pass: &mut RenderPass<'_>) {
-        self.truck.transparent(pass);
+        for truck in self.trucks() {
+            truck.transparent(pass);
+        }
         self.solids.transparent(pass);
         self.people.transparent(pass);
         if let Some(layers) = &self.layers {
@@ -813,6 +852,7 @@ impl Stage {
             self.epoch = report.epoch;
             self.renderer.reset();
             self.cast.truck.reset_pose();
+            self.cast.remote.clear();
             self.cast.people.reset();
             self.cast.solids.reset();
             self.cast.grown.crowd.reset();
@@ -834,7 +874,16 @@ impl Stage {
         if let Some(layers) = &mut self.cast.layers {
             let within = desk.in_a_head().then_some(desk.craft);
             let tree_coats = if woods.is_some() { tree_coats } else { &[] };
-            layers.coat(gpu, crafts, tree_coats, within);
+            layers.coat(
+                gpu,
+                crafts,
+                report
+                    .remote
+                    .as_ref()
+                    .map_or(&[][..], |r| r.guests.as_slice()),
+                tree_coats,
+                within,
+            );
         }
         self.renderer.meter.lap("coats");
         let snow = if winter(report.map) { 0.8 } else { 0. };
@@ -867,10 +916,29 @@ impl Stage {
             }
         }
         self.renderer.meter.lap("woods");
+        let remote = report.remote.as_deref();
+        let pickups = remote.map_or(&[][..], |r| r.pickups.as_slice());
+        self.cast
+            .remote
+            .retain(|id, _| pickups.iter().any(|p| p.id == *id));
+        for other in pickups {
+            let truck = self
+                .cast
+                .remote
+                .entry(other.id)
+                .or_insert_with(|| self.cast.truck.another(gpu));
+            truck.update(truck::State {
+                pose: other.pose,
+                brake: other.brake,
+                paint: crate::join::paint(other.owner, report.map),
+                laden: report.laden as f32,
+                whole: true,
+            });
+        }
         self.cast.truck.update(truck::State {
             pose,
             brake: desk.control.brake || !desk.craft.is_pickup(),
-            paint: report.map.paint,
+            paint: crate::join::paint(remote.and_then(|r| r.seat), report.map),
             laden: report.laden as f32,
             whole: report.pickup,
         });
@@ -951,6 +1019,24 @@ mod tests {
         cast.features(&kit, false, true).unwrap();
         assert!(cast.carpet.is_some() && !cast.floored());
         assert!(cast.layers.is_none());
+    }
+
+    #[test]
+    fn joined_pickups_survive_a_change_of_style() {
+        let gpu = noop();
+        let mut cast = Cast::new(&gpu).unwrap();
+        cast.remote.insert(1, cast.truck.another(&gpu));
+        let renderer = Renderer::new(
+            &gpu,
+            [64; 2],
+            TextureFormat::Rgba8UnormSrgb,
+            looks::style(0),
+            Sun::default(),
+            Some(truck::ACCESS),
+        )
+        .unwrap();
+        cast.restyle(&renderer.kit(&gpu)).unwrap();
+        assert_eq!(cast.trucks().count(), 2);
     }
 
     /// wgpu's empty backend draws nothing, but it checks every shader and

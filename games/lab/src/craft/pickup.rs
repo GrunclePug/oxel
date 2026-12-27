@@ -186,22 +186,29 @@ impl Craft for Pickup {
     }
     fn show(&self, world: &Domain) -> Shown {
         let pose = world.pose();
-        let seat = Seat {
-            gaze: DQuat::from_rotation_y(0.5 * self.controls.steer) * DVec3::Z,
-            ..SEAT
-        };
-        let driver = || sit(pose.position, DQuat::from_array(pose.orientation), &seat);
-        let hubs = pose.wheels.iter().enumerate();
-        let hubs = hubs.map(|(i, w)| (w.position, truck::wheel_turn(i, w.orientation)));
         Shown {
-            hubs: hubs.collect(),
-            turn: pose.orientation,
-            velocity: pose.velocity,
-            placed: world.placements(),
             engine: Some(engine(world.power())),
-            seated: self.manned.then(driver).into_iter().collect(),
-            rolls: DVec3::from_array(pose.velocity).length() > super::STEP_OUT,
-            ..Shown::new(&super::FLEET[0], pose.position)
+            ..show(&pose, self.controls.steer, self.manned, world.placements())
         }
+    }
+}
+
+/// A passenger is seated with the same joints, gaze and glass from either window.
+pub(crate) fn show(pose: &oxel_ground::TruckPose, steer: f64, manned: bool, placed: u64) -> Shown {
+    let seat = Seat {
+        gaze: DQuat::from_rotation_y(0.5 * steer) * DVec3::Z,
+        ..SEAT
+    };
+    let driver = || sit(pose.position, DQuat::from_array(pose.orientation), &seat);
+    let hubs = pose.wheels.iter().enumerate();
+    let hubs = hubs.map(|(i, w)| (w.position, truck::wheel_turn(i, w.orientation)));
+    Shown {
+        hubs: hubs.collect(),
+        turn: pose.orientation,
+        velocity: pose.velocity,
+        placed,
+        seated: manned.then(driver).into_iter().collect(),
+        rolls: DVec3::from_array(pose.velocity).length() > super::STEP_OUT,
+        ..Shown::new(&super::FLEET[0], pose.position)
     }
 }

@@ -367,10 +367,65 @@ struct Dress {
 type TreeKey = (Slot, u64, u64);
 type TreeCoat = Option<(Worn, Arc<Coated>)>;
 
+type Regions = Vec<Option<(std::ops::Range<usize>, [usize; 3])>>;
+
+/// A spring can use hundreds of rigid pieces without a single coat.
+/// Number only the cuts, retaining their original indices for drawing.
+/// When the shape budget overflows keep the largest cuts first.
+fn regions<'a>(pickup: bool, parts: impl ExactSizeIterator<Item = Option<&'a Cut>>) -> Regions {
+    let mut layout = vec![None; parts.len()];
+    let mut visible: Vec<_> = parts
+        .enumerate()
+        .filter_map(|(i, cut)| Some((i, cut?.surface.spots.len())))
+        .collect();
+    if !pickup && visible.len() > 256 {
+        visible.sort_by_key(|&(i, n)| (std::cmp::Reverse(n), i));
+        visible.truncate(256);
+    }
+    let width = 256 / visible.len().max(1);
+    for (order, (i, _)) in visible.into_iter().enumerate() {
+        let (start, dims) = if pickup {
+            if i == 0 {
+                (0, [4, 4, 8])
+            } else {
+                (128 + (i - 1) * 32, [2, 4, 4])
+            }
+        } else {
+            let dims = if width >= 8 {
+                [2, 2, width / 4]
+            } else {
+                [1, 1, width]
+            };
+            (order * width, dims)
+        };
+        let end = start + dims.iter().product::<usize>();
+        layout[i] = (end <= 256).then_some((start..end, dims));
+    }
+    layout
+}
+
+pub(crate) fn finish(own: &Shown) -> oxel_server::Finish {
+    let mut f = oxel_server::Finish::default();
+    let parts = own.coats.as_deref().unwrap_or_default();
+    let layout = regions(
+        own.card.is_pickup(),
+        parts.iter().map(|p| p.as_ref().map(|c| c.cut.as_ref())),
+    );
+    for (part, region) in parts.iter().zip(layout) {
+        if let (Some(c), Some((range, bins))) = (part, region) {
+            c.snapshot
+                .stains(&c.cut.surface, bins, &mut f.0.as_flattened_mut()[range]);
+        }
+    }
+    f
+}
+
 /// All coats of a world.
 #[derive(Default)]
 pub struct Wardrobe {
     dresses: Vec<Dress>,
+    parked: HashMap<usize, Dress>,
+    visitors: HashMap<u64, (oxel_server::Finish, Parts)>,
     /// The world owns the surfaces so that switching coats off frees them too.
     ready: HashMap<usize, Cuts>,
     asked: HashMap<usize, JoinHandle<Cuts>>,
@@ -392,6 +447,90 @@ impl Drop for Wardrobe {
     }
 }
 impl Wardrobe {
+    /// Joined games have just one locally simulated guest. Keep its real
+    /// coat across dismounts, but start a new trajectory on re-entry.
+    pub(crate) fn switch_guest(&mut self, from: usize, to: usize) {
+        if let Some(mut dress) = self.dresses.pop() {
+            for layer in dress.worn.iter_mut().flatten() {
+                layer.moved();
+            }
+            self.parked.insert(from, dress);
+        }
+        if let Some(dress) = self.parked.remove(&to) {
+            self.dresses.push(dress);
+        }
+    }
+
+    /// Visual layers only. Reuse the cuts but never the local driver's live
+    /// dress. A visitor cannot add mass to this world a second time.
+    pub(crate) fn visit(&mut self, craft: &mut Shown, finish: oxel_server::Finish, wait: bool) {
+        if finish == Default::default() {
+            self.visitors.remove(&craft.placed);
+            craft.coats = None;
+            return;
+        }
+        if let Some((old, parts)) = self.visitors.get(&craft.placed)
+            && old == &finish
+        {
+            craft.coats = Some(parts.clone());
+            return;
+        }
+        let Some(n) = FLEET.iter().position(|c| c == craft.card) else {
+            return;
+        };
+        let Some(cuts) = self.cuts(craft, n, wait) else {
+            return;
+        };
+        let previous = self.visitors.get(&craft.placed);
+        let count = if craft.card.is_person() {
+            cuts.len()
+        } else {
+            craft.parts.len().max(craft.hubs.len() + 1)
+        };
+        let cut_at = |i: usize| {
+            let shape = if craft.card.is_person() {
+                i
+            } else {
+                craft.parts.get(i).map_or(usize::from(i > 0), |p| p.shape)
+            };
+            cuts.get(shape)?.as_ref()
+        };
+        let layout = regions(
+            craft.card.is_pickup(),
+            (0..count).map(|i| cut_at(i).map(Arc::as_ref)),
+        );
+        let parts: Parts = layout
+            .into_iter()
+            .enumerate()
+            .map(|(i, region)| {
+                let (range, bins) = region?;
+                let bytes = &finish.0.as_flattened()[range.clone()];
+                if bytes.iter().all(|&b| b == 0) {
+                    return None;
+                }
+                let cut = cut_at(i)?;
+                let before = previous
+                    .and_then(|(_, parts)| parts.get(i)?.as_ref())
+                    .filter(|p| Arc::ptr_eq(&p.cut, cut));
+                if let Some(part) = before
+                    && let Some((old, _)) = previous
+                    && &old.0.as_flattened()[range] == bytes
+                {
+                    return Some(part.clone());
+                }
+                Some(Arc::new(Coated {
+                    cut: cut.clone(),
+                    layer: before.map(|p| p.layer.clone()).unwrap_or_default(),
+                    snapshot: Snapshot::from_stains(&cut.surface, bins, bytes),
+                    load: Load::default(),
+                    fill: 0.,
+                }))
+            })
+            .collect();
+        self.visitors.insert(craft.placed, (finish, parts.clone()));
+        craft.coats = Some(parts);
+    }
+
     /// Let `dt` seconds of the world act on what sticks to these crafts, which are there
     /// now, and give each its coats to show. With [`Settings::OFF`] it frees all coats and
     /// costs nothing.
@@ -405,6 +544,8 @@ impl Wardrobe {
     ) {
         if !settings.on {
             self.dresses.clear();
+            self.parked.clear();
+            self.visitors.clear();
             self.ready.clear();
             self.fitted.clear();
             self.asked.clear();
@@ -850,6 +991,94 @@ mod tests {
         let mut shape = Shape::default();
         shape.block(glam::DVec3::ZERO, glam::DVec3::splat(half), [1.; 3], 0.5);
         shape
+    }
+
+    #[test]
+    fn joined_buggy_springs_leave_room_for_muddy_wheels() {
+        let mut world = Domain::new_empty(oxel_server::grounds::Grounds);
+        let mut car = (Card::find("buggy").unwrap().build)();
+        car.place(&mut world, Location::ZERO, 0.);
+        let mut own = car.show(&world);
+        let mut wardrobe = Wardrobe::default();
+        wardrobe.dress(
+            &mut world,
+            std::slice::from_mut(&mut own),
+            &Settings::default(),
+            None,
+            true,
+        );
+        wardrobe.mark(&mut own, |parts| {
+            for coat in parts
+                .iter_mut()
+                .flatten()
+                .filter(|c| *c.base() == Base::RUBBER)
+            {
+                coat.spread(oxel_coat::Stuff::Dirt, 8., 0.5, |_| true);
+            }
+        });
+        let picture = finish(&own);
+        assert_ne!(picture, Default::default());
+        let mut other = car.show(&world);
+        other.placed = 8;
+        wardrobe.visit(&mut other, picture, true);
+        let copied = other.coats.as_ref().unwrap();
+        let mut tyres = 0;
+        for (i, part) in own.coats.as_ref().unwrap().iter().enumerate() {
+            if part.as_ref().is_some_and(|c| c.cut.base == Base::RUBBER) {
+                let wheel = copied[i].as_ref().expect("rubber at the same part");
+                let mut colour = [0; 1];
+                wheel
+                    .snapshot
+                    .stains(&wheel.cut.surface, [1; 3], &mut colour);
+                assert_ne!(colour, [0]);
+                tyres += 1;
+            }
+        }
+        assert!(tyres >= 4);
+    }
+
+    #[test]
+    fn joined_pickup_keeps_mud_when_the_driver_gets_out() {
+        let mut wardrobe = Wardrobe::default();
+        let mut world = Domain::new_with_pickup(oxel_server::grounds::Grounds);
+        let mut own = crate::craft::pickup::show(&world.pose(), 0., true, 0);
+        wardrobe.dress(
+            &mut world,
+            std::slice::from_mut(&mut own),
+            &Settings::default(),
+            None,
+            true,
+        );
+        wardrobe.mark(&mut own, |layers| {
+            for i in [0, 2] {
+                layers[i]
+                    .as_mut()
+                    .unwrap()
+                    .spread(oxel_coat::Stuff::Dirt, 8., 0.5, |at| at[1] < 0.);
+            }
+        });
+        let stained = finish(&own);
+        assert!(stained.0[..4].as_flattened().iter().any(|&b| b != 0));
+        assert!(stained.0[5].iter().any(|&b| b != 0));
+        let mut visitor = crate::craft::pickup::show(&world.pose(), 0., false, 8);
+        wardrobe.switch_guest(8, 9);
+        wardrobe.visit(&mut visitor, stained, true);
+        let parts = visitor.coats.as_ref().unwrap();
+        assert!(parts[0].is_some() && parts[2].is_some() && parts[1].is_none());
+        assert!(parts.iter().flatten().all(|c| c.weigh().0.kg == 0.));
+        assert_ne!(finish(&visitor), Default::default());
+        wardrobe.visit(&mut visitor, Default::default(), true);
+        assert!(visitor.coats.is_none());
+        wardrobe.switch_guest(9, 8);
+        own.coats = None;
+        wardrobe.dress(
+            &mut world,
+            std::slice::from_mut(&mut own),
+            &Settings::default(),
+            None,
+            true,
+        );
+        assert_eq!(finish(&own), stained);
     }
 
     /// Who gets other propellers keeps the mud on the hull.
