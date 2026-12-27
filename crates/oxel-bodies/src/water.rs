@@ -28,7 +28,7 @@ const AREA: f64 = CELL * CELL;
 const RING: i64 = 3;
 
 /// What a body keeps of the water from tick to tick.
-#[derive(Clone, Debug, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default)]
 pub(crate) struct Swim {
     /// Level of the water that it displaces, m from the origin of its bubble.
     pub level: Option<f64>,

@@ -34,7 +34,7 @@ impl Part {
         let index = (data >> 2) as u32;
         [Self::World, Self::Pit(index), Self::Plate(index)][(data & 3) as usize]
     }
-    fn data(self) -> u128 {
+    pub(crate) fn data(self) -> u128 {
         match self {
             Self::World => 0,
             Self::Pit(i) => u128::from(i) << 2 | 1,
@@ -52,7 +52,7 @@ impl Part {
 }
 /// The plane on which a flat side stands. A contact with it costs a thirtieth of
 /// one with the triangles of the ground under a crate.
-#[derive(Clone, Copy, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug)]
 pub(crate) struct Plate {
     pub collider: engine::ColliderHandle,
     wide: f64,
@@ -112,15 +112,16 @@ impl Plate {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Slab {
     collider: engine::ColliderHandle,
     /// The change of the tile that it shows, and the tick that read it.
     stamp: u64,
     read: u64,
-    heights: Box<[f64; FLOOR * FLOOR]>,
+    heights: Box<[f64]>,
     top: f64,
 }
-#[derive(Default)]
+#[derive(serde::Serialize, serde::Deserialize, Default)]
 pub(crate) struct Floor(BTreeMap<Key, Slab>);
 
 /// Tiles under a box that reaches from `low` to `high`, in m from `origin`.
@@ -135,6 +136,16 @@ pub(crate) fn tiles(origin: Location, low: [f64; 2], high: [f64; 2]) -> impl Ite
 }
 
 impl Floor {
+    pub(crate) fn fits(&self, world: &engine::PhysicsWorld) -> bool {
+        self.0.values().all(|s| {
+            s.heights.len() == FLOOR * FLOOR
+                && world
+                    .colliders
+                    .get(s.collider)
+                    .is_some_and(|c| c.parent().is_none())
+        })
+    }
+
     /// Bring a tile up to date for a body whose lowest point is at `low`.
     pub fn lay(
         &mut self,
@@ -154,7 +165,7 @@ impl Floor {
             let mut heights = Box::new([0.; FLOOR * FLOOR]);
             land.floor(tile, &mut heights);
             (slab.stamp, slab.read) = (stamp, now);
-            if heights != slab.heights {
+            if heights[..] != slab.heights[..] {
                 slab.top = top(&heights[..]);
                 world.colliders[slab.collider].set_shape(shape(&heights));
                 slab.heights = heights;

@@ -40,6 +40,7 @@ mod rod;
 mod seat;
 mod snap;
 mod solid;
+pub mod state;
 mod tuning;
 mod water;
 mod yard;
@@ -63,7 +64,7 @@ use std::sync::Arc;
 use yard::Yard;
 
 /// Where the origin of a [`Solid`] is and how its axes lie.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct Pose {
     pub at: Location,
     pub turn: Quat,

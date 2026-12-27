@@ -13,7 +13,7 @@ use oxel_systems::{Air, Field, Time, params::unit};
 use rapier3d_f64::prelude as engine;
 
 /// How one body stood on the ground in its last tick.
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 pub(crate) struct Footing {
     /// Depth in m to which its edges and curves sank.
     pub sunk: f64,

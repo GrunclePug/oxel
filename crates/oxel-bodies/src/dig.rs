@@ -21,7 +21,7 @@ use std::collections::BTreeMap;
 const PARTS: usize = 8;
 
 /// A body on its way into the ground.
-#[derive(Default)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Default)]
 pub(crate) struct Dig {
     /// The ground as it was before the body came, by cell. `None` does not give way.
     soils: BTreeMap<Cell, Option<Bearing>>,
@@ -35,7 +35,7 @@ pub(crate) struct Dig {
     time: f64,
 }
 /// The ground around a body that has dug itself in.
-#[derive(Clone, Copy, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug)]
 pub(crate) struct Pit {
     pub collider: engine::ColliderHandle,
     /// The box that it covers along X and Z, and the highest point in it, m from

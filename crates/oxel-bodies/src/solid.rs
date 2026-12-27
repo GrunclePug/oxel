@@ -18,7 +18,7 @@ use oxel_systems::{
 use rapier3d_f64::prelude as engine;
 
 /// One form in a [`Solid`].
-#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub struct Part {
     pub shape: Shape,
     /// Where it sits in the axes of the solid.
@@ -32,7 +32,7 @@ pub struct Part {
 
 /// A rigid thing before it is anywhere. Its axes and its origin are yours:
 /// the centre of mass follows from the parts.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub struct Solid {
     pub parts: Vec<Part>,
     /// A known surface takes precedence when the other one is known too.

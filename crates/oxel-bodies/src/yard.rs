@@ -160,7 +160,7 @@ pub(crate) struct Yard {
     /// Bodies that others move and these run into.
     pub guests: Seen<Guest>,
     grips: Grips,
-    bubbles: BTreeMap<u32, Bubble>,
+    pub(crate) bubbles: BTreeMap<u32, Bubble>,
     named: u32,
     /// Seconds since somebody looked whether a bubble has come apart.
     since: f64,
@@ -308,6 +308,27 @@ impl Yard {
         home.take_in(slot, entry, &state, asleep || holds);
         home.show(entry, 0.)
     }
+    pub(crate) fn restore_group(&mut self, mut home: Bubble, rows: Vec<(Slot, Entry, Body, bool)>) {
+        self.named += 1;
+        for (slot, mut entry, body, asleep) in rows {
+            entry.bubble = self.named;
+            home.register(slot, &entry, &body, asleep);
+            self.stirs += u64::from(entry.frail.is_some());
+            self.entries.put(slot, entry);
+        }
+        self.bubbles.insert(self.named, home);
+    }
+
+    pub(crate) fn resume(&mut self, slot: Slot, mut entry: Entry, body: &Body, asleep: bool) {
+        self.stirs += u64::from(entry.frail.is_some());
+        entry.bubble = self.bubble([body.at]);
+        self.bubbles
+            .get_mut(&entry.bubble)
+            .expect("new home")
+            .take_in(slot, &mut entry, body, asleep);
+        self.entries.put(slot, entry);
+    }
+
     /// The bubble that one of these places is close to, or else a new one.
     fn bubble<const N: usize>(&mut self, places: [Location; N]) -> u32 {
         let radius = self.motion.bubble_near;
@@ -585,6 +606,9 @@ impl Yard {
             }
         }
         there
+    }
+    pub(crate) fn held(&self, slot: Slot) -> bool {
+        self.grips.values().any(|h| h.grip.body == slot)
     }
     pub fn gripped(&self, who: Slot) -> Option<Grip> {
         self.grips.get(&who).map(|held| held.grip)

@@ -13,7 +13,7 @@ use rapier3d_f64::prelude as engine;
 use std::{f64::consts::PI, sync::Arc};
 
 /// What a rod is made of.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct Stuff {
     /// kg/m³.
     pub density: f64,
@@ -91,7 +91,7 @@ impl Stuff {
 }
 
 /// What one sees where a rod is cut across.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct Section {
     /// Half of its size along X and Z, m. Of a round one the first counts.
     pub half: [f64; 2],
@@ -144,7 +144,7 @@ impl Section {
 
 /// A straight rod along Y. Its axes and its origin are those of the whole that it was once
 /// part of, so that whoever draws it knows which part it is.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub struct Rod {
     pub stuff: Stuff,
     pub section: Section,
@@ -322,10 +322,12 @@ pub(crate) struct Load {
 }
 
 /// A rod in the world.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct Frail {
     pub rod: Arc<Rod>,
     /// The moment that its fibres feel at each place, along X and Z, N m.
     pub felt: [[f64; 2]; PLACES],
+    #[serde(skip)]
     pub root: Option<Root>,
     /// The part below touches nothing yet, because it has only just left the ground.
     pub buried: Option<f64>,

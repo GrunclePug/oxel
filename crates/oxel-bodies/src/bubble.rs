@@ -71,7 +71,7 @@ pub(crate) struct Bubble {
     pub before: crate::impact::Before,
     /// In the order of their slots.
     pub members: Vec<Slot>,
-    floor: Floor,
+    pub(crate) floor: Floor,
     watch: BTreeMap<Key, Watch>,
     /// What lay under each sleeper when it fell asleep.
     beds: BTreeMap<Slot, Under>,
@@ -206,6 +206,10 @@ impl Bubble {
     /// Give a body to the engine, in the state that others see.
     pub fn take_in(&mut self, slot: Slot, entry: &mut Entry, state: &Body, asleep: bool) {
         self.embody(slot, entry, state, asleep);
+        self.register(slot, entry, state, asleep);
+    }
+
+    pub(crate) fn register(&mut self, slot: Slot, entry: &Entry, state: &Body, asleep: bool) {
         self.before.enter(entry.handle, slot);
         let at = state.at.relative_to(self.origin);
         self.bounds = reach(self.bounds, at);
