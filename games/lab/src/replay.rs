@@ -277,6 +277,7 @@ pub fn run(opts: &Options) -> Result<()> {
                 .all(f64::is_finite),
             "invalid body at tick {tick}"
         );
+        stage.renderer.meter.begin_cpu();
         game.patient = saved && !opts.impatient;
         let mut commands = gpu.device.create_command_encoder(&Default::default());
         let foam: Vec<_> = field.world.foam().shown().collect();
@@ -318,9 +319,13 @@ pub fn run(opts: &Options) -> Result<()> {
         } else {
             // Also those that nobody sees: smoke, rain and shadows remember a few
             // pictures, and what is drawn once was drawn in one of them.
-            gpu.queue.submit([commands.finish()]);
+            let commands = commands.finish();
+            stage.renderer.meter.lap("finish");
+            gpu.queue.submit([commands]);
         }
+        stage.renderer.meter.lap("submit");
         gpu.wait()?;
+        stage.renderer.meter.end_cpu("wait");
         let total = ms(frame);
         ensure!(
             oxel_ground_render::valid_particles(field.world.particles()),
@@ -335,6 +340,10 @@ pub fn run(opts: &Options) -> Result<()> {
             missed += 1;
         }
         if let Some(file) = &mut timings {
+            let mut draw_cpu_ms = BTreeMap::new();
+            for &(label, elapsed) in stage.renderer.meter.cpu_ms() {
+                *draw_cpu_ms.entry(label).or_insert(0.) += elapsed;
+            }
             let gpu_ms: BTreeMap<_, _> = stage.renderer.meter.read(&gpu)?.into_iter().collect();
             if tick >= opts.warmup {
                 for (pass, ms) in &gpu_ms {
@@ -343,6 +352,7 @@ pub fn run(opts: &Options) -> Result<()> {
             }
             let mut row = effort(&field, tick, physics);
             for (key, value) in [
+                ("draw_cpu_ms", json!(draw_cpu_ms)),
                 ("gpu_ms", json!(gpu_ms)),
                 ("mesh_ms", json!(geometry)),
                 ("draw_ms", json!(draw)),

@@ -1099,6 +1099,7 @@ impl Renderer {
                 .expect("a look that compiles with either lighting method");
         }
         actors.prepare(gpu, &s);
+        self.meter.lap("actors");
         let over = self.over;
         let moving = self.moving.as_ref().and_then(|m| m.light);
         let mut light = moving.unwrap_or_else(|| daylight::conditions(&self.survey, over));
@@ -1144,9 +1145,11 @@ impl Renderer {
             }
         }
         actors.light(gpu, &s, &frame.light);
+        self.meter.lap("light");
         let mut frame = frame.with_actors(lens.anchor, actors);
         let focus = lens.anchor.translated(lens.focus.as_dvec3().to_array());
         frame.imprint = self.prints.update(gpu, s.imprints, focus);
+        self.meter.lap("prints");
         let lag = s.settings.lag_s;
         frame.wakes = self.wakes.update(gpu, s.wakes, lens.anchor, lag);
         frame.churns = self.churns.update(gpu, s.churns, lens.anchor);
@@ -1174,7 +1177,9 @@ impl Renderer {
             );
         }
         self.shroud.describe(&mut frame);
+        self.meter.lap("particles");
         let dip = Dip::new(lens, s.mesh, s.wakes, s.churns, s.swell, lag);
+        self.meter.lap("dip");
         self.port.see(&dip, s.settings.time);
         let dewy = dip.below || self.port.is_wet();
         depths::describe(&mut frame, lens, dip, &self.port);
@@ -1234,12 +1239,14 @@ impl Renderer {
             planet: frame.planet,
             has_globe: s.globe.is_some(),
         });
+        self.meter.lap("planet");
         let air = self.air(gpu);
         let [parcels, ..] = self.bodies.buffers();
         let [drops, _] = self.thrown.buffers();
         let [dark, dim] = [parcels, drops]
             .map(|b| group(&gpu.device, &self.layouts.dark, &[b.as_entire_binding()]));
         let upload = self.ground.upload(gpu, &self.layouts.ground, s.mesh);
+        self.meter.lap("upload");
         self.meter.begin_frame();
         if let Some(deck) = &mut self.deck {
             deck.mix(gpu, cmd, &mut self.meter);
@@ -1325,6 +1332,7 @@ impl Renderer {
             gpu.queue
                 .write_buffer(&self.uniform, size_of::<Frame>() as u64, bytes);
         }
+        self.meter.lap("rays and clouds");
         let deep = self.prints.deep_tiles(eye);
         let ground = &mut self.ground;
         ground.begin();
@@ -1361,6 +1369,7 @@ impl Renderer {
             .as_mut()
             .map(|under| under.follow(gpu, (&frame, self.shown.bytes()), &s, ground, pieces));
         ground.finish(gpu);
+        self.meter.lap("ground lists");
         let ground = &self.ground;
         if let Some((under, around)) = self.under.as_mut().zip(around) {
             under.draw(cmd, &mut self.meter, ground, &around, |p, far| {
@@ -1373,6 +1382,7 @@ impl Renderer {
             };
             actors.grow(gpu, cmd, &s, &mut on);
         }
+        self.meter.lap("grow");
         let seen = |p: &mut RenderPass<'_>| [&printed, &plain].map(|seen| ground.draw(p, seen));
         let plain_light = &self.plain;
         let lit = if traced { &self.lit } else { plain_light };
@@ -1394,6 +1404,7 @@ impl Renderer {
             p.set_pipeline(&look.track);
             ground.draw(&mut p, &tracks);
         }
+        self.meter.lap("depths");
         const SOLAR: [&str; CASCADES] = [
             "Solar depth 0",
             "Solar depth 1",
@@ -1434,6 +1445,7 @@ impl Renderer {
                 actors.crowns(&mut p, cascade);
             }
         }
+        self.meter.lap("shadow");
         self.bodies
             .look_up(cmd, &mut self.meter, &look.bodies, plain_light, &dark);
         self.thrown
@@ -1506,8 +1518,10 @@ impl Renderer {
                 .survey(cmd, &mut self.meter, &look.murk, plain_light);
         }
         let wet = screen.wet.as_ref().filter(|_| dewy);
+        self.meter.lap("air and murk");
         let clouds = screen.billows.as_ref();
         let billowed = clouds.map_or(&screen.resolved.group, |b| &b.behind);
+        self.meter.lap("sky");
         if let Some(gbuf) = screen.gbuffer.as_ref().filter(|_| wants_targets) {
             let gbuf_views = [
                 &screen.opaque.view,
@@ -1649,6 +1663,7 @@ impl Renderer {
                 }
             }
         }
+        self.meter.lap("opaque");
         if let Some(wet) = wet.filter(|_| dip.below) {
             // Glass stands in the water, so it is part of what lies behind it.
             screen.opaque.copy_to(cmd, &screen.resolved);
@@ -1872,6 +1887,7 @@ impl Renderer {
             p.draw(0..3, 0..1);
         }
         self.meter.end_frame(cmd);
+        self.meter.lap("water and output");
         upload
     }
 }

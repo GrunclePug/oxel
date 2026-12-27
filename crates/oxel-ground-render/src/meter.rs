@@ -1,6 +1,7 @@
-//! Time each pass takes on the graphics card, for measurements only.
+//! Wall time on the processor and pass times on the graphics card, for measurements only.
 use super::gpu::Gpu;
 use anyhow::{Context, Result};
+use std::time::Instant;
 use wgpu::*;
 
 /// Passes in one frame, at most.
@@ -17,6 +18,8 @@ struct Queries {
 pub struct Meter {
     queries: Option<Queries>,
     labels: Vec<&'static str>,
+    mark: Option<Instant>,
+    cpu: Vec<(&'static str, f64)>,
 }
 
 impl Meter {
@@ -51,8 +54,29 @@ impl Meter {
                     BufferUsages::COPY_DST | BufferUsages::MAP_READ,
                 ),
             }),
-            labels: Vec::new(),
+            ..Self::default()
         })
+    }
+    /// Start the wall clock before preparing the scene, when measuring a replay.
+    pub fn begin_cpu(&mut self) {
+        self.cpu.clear();
+        self.mark = self.queries.as_ref().map(|_| Instant::now());
+    }
+    /// Record time since the previous mark, including any wait on the driver.
+    pub fn lap(&mut self, label: &'static str) {
+        if let Some(last) = &mut self.mark {
+            let now = Instant::now();
+            self.cpu.push((label, (now - *last).as_secs_f64() * 1000.));
+            *last = now;
+        }
+    }
+    /// Stop at the last mark so idle time cannot enter the next sample.
+    pub fn end_cpu(&mut self, label: &'static str) {
+        self.lap(label);
+        self.mark = None;
+    }
+    pub fn cpu_ms(&self) -> &[(&'static str, f64)] {
+        &self.cpu
     }
     pub(crate) fn begin_frame(&mut self) {
         self.labels.clear();
@@ -124,5 +148,37 @@ impl Meter {
             out.push(("All", ms(b - a)));
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ordinary_pictures_do_not_start_the_clock() {
+        let mut meter = Meter::default();
+        meter.begin_cpu();
+        meter.lap("scene");
+        assert!(meter.cpu_ms().is_empty());
+        assert_eq!(meter.cpu.capacity(), 0);
+    }
+
+    #[test]
+    fn the_gpu_passes_do_not_reset_the_scene_clock() {
+        let mut meter = Meter {
+            mark: Some(Instant::now()),
+            ..Meter::default()
+        };
+        meter.lap("scene");
+        meter.begin_frame();
+        meter.end_cpu("submit");
+        meter.lap("idle");
+        assert_eq!(
+            meter.cpu_ms().iter().map(|m| m.0).collect::<Vec<_>>(),
+            ["scene", "submit"]
+        );
+        meter.begin_cpu();
+        assert!(meter.cpu_ms().is_empty());
     }
 }

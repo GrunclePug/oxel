@@ -576,9 +576,11 @@ impl Stage {
             // Trees are made for whoever comes down, and stand there once their ground does.
             self.cast.grown.crowd.plots.clear();
         }
+        self.renderer.meter.lap("truck");
         self.renderer
             .follow_clouds(gpu, Some(&sky), self.patient, report.features.clouds);
         self.renderer.weather(gpu, lately);
+        self.renderer.meter.lap("weather");
         let (wakes, churns, flames) = (wakes(crafts), churns(crafts), flames(crafts));
         let settings = Settings {
             rays,
@@ -661,11 +663,14 @@ impl Stage {
             self.renderer.mark(gpu, &(report.map.marks)(report.site));
         }
         self.cast.show(gpu, crafts, &report.poles, desk);
+        self.renderer.meter.lap("crafts");
         if let Some(layers) = &mut self.cast.layers {
             layers.coat(gpu, crafts, self.patient);
         }
+        self.renderer.meter.lap("coats");
         let snow = if winter(report.map) { 0.8 } else { 0. };
         self.cast.props.show(gpu, things, snow, self.patient);
+        self.renderer.meter.lap("props");
         if let Some(seen) = woods {
             let cold = winter(report.map);
             let moment = Moment {
@@ -690,6 +695,7 @@ impl Stage {
                     .meadow(gpu, &mut carpet.floor, crafts, report.epoch, desk);
             }
         }
+        self.renderer.meter.lap("woods");
         self.cast.truck.update(
             gpu,
             truck::State {

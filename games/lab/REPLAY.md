@@ -25,6 +25,8 @@ done
 
 `--capture` writes a PNG every `--every` frames and always the last one. `--from` leaves out all pictures before that frame, which is quicker. `--every` counts from frame 0 and not from `--from`: `--from 50 --every 40` saves frame 80 first. `--metrics` summarises frame times and the final state. `--timings` writes one JSON line per frame with wall times, what each system of the tick took and the graphics card's time per pass, and `--trace` one with the physical state, on a map with trees also the force in the cable and what became of the tree. Its `unrest` lists the tiles that have not come to rest, and why. Leave out `--capture` when timing, and run nothing else on the machine. `--blind` with `--trace` or `--timings` draws nothing, so a script can be tried, and its ticks measured, where there is no graphics card. `--sparse` draws only the frames that `--capture` saves, which makes a film at `--every 2` nearly twice as fast. A tick that has not ended after 20 s ends the replay with an error that names it.
 
+`draw_cpu_ms` in the timing log breaks down the wall time of each rendered frame after building the mesh. `submit` measures the queue call, `wait` the time until the submitted work finishes. With the HUD, `submit` includes painting the panels and finishing the command encoder. Use `--no-hud` to see `finish` separately. The wait overlaps the times in `gpu_ms`, so do not add them. The desktop runs the simulation in parallel and does not wait on the card after each frame.
+
 `tools/lab/compare.py` plays every script in `replays/` on two builds and says where they part:
 
 ```sh
