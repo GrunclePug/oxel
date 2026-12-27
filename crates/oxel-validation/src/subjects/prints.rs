@@ -467,7 +467,7 @@ fn boots(bench: &mut Bench) {
                         hole,
                         0.18 * hole,
                     )
-                    .gap("1D snow compaction lacks lateral shear and oxel-walker/footing.rs uses tyre width 0.34 m instead of boot width");
+                    .gap("1D snow compaction in oxel-soil/snow/press.rs lacks 3D unconfined lateral punching shear under a narrow boot");
             }
             _ => {}
         }

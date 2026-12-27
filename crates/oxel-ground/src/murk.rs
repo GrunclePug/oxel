@@ -267,10 +267,11 @@ impl Parcel {
     /// Too thin to be seen. Large bubbles are, down to the last one.
     fn unseen(&self, params: &MurkParams) -> bool {
         let section = if self.murky() {
+            let left = (1. - self.down).max(0.);
             self.solid()
                 .iter()
                 .zip(DIAMETER)
-                .map(|(v, d)| 1.5 * v / d)
+                .map(|(v, d)| 1.5 * v * left / d)
                 .sum()
         } else {
             1.5 * self.air / self.bubble
@@ -1025,7 +1026,7 @@ impl Murk {
                     p.down = 0.;
                 }
                 let transfer = -(-ready * dt / params.pool_tau_s).exp_m1();
-                p.settle(transfer, map, true, &params);
+                p.settle(transfer, map, !coarse, &params);
             }
             // Its sand lies down, and the rest goes into the pool.
             if p.unseen(&params) {
@@ -1188,7 +1189,12 @@ impl Murk {
             let mut p = self.parcels.remove(i);
             self.surfaced += p.air;
             foams(map, p.origin.translated(p.at), p.sigma, p.risen + p.air);
-            p.settle(1., map, true, &params);
+            if p.down > 0. {
+                p.settle(p.down, map, false, &params);
+                p.down = 0.;
+            }
+            let coarse = p.solid()[0] > 0.;
+            p.settle(1., map, !coarse, &params);
         }
     }
 }
@@ -2183,6 +2189,235 @@ mod tests {
         assert!(
             fast > 3. * slow && slow > 0.,
             "Order::Set on MurkParams::pool_tau_s must change simulation handoff: fast={fast:.3e}, slow={slow:.3e}"
+        );
+    }
+
+    #[test]
+    fn mud_becomes_water_and_settles_without_depth_or_colour_step() {
+        const PALE: [f64; 3] = [0.90, 0.80, 0.70];
+        let bed = |_: [f64; 2]| Column {
+            soil: [0., 0.05, 0.1, 0.25],
+            moisture: 1.,
+            water_level: Some(0.35),
+            ..Column::default()
+        };
+        let mut w = Domain::new_box(bed, [[-2.5, -2.5], [2.5, 2.5]]);
+        let origin = w.bed.origin;
+        let dt = 1. / 60.;
+        // Stir mud into the puddle for 0.5 s, then stop and let the cloud hand off and settle.
+        for _ in 0..30 {
+            w.bed.murk.turned(0, origin, &turning(0.4, 8., dt), 0.);
+            w.bed.murk.cut(0, [0., 0., 0., 4e-4]);
+            w.step_empty(dt, Location::ZERO);
+        }
+        let before = w.inventory().minerals_m3;
+        let measure = |w: &Domain| {
+            // Domain-integrated optical cross-section (m²) and optical-weighted pale colour
+            // across both parcels and the pool, matching `oxel-ground-render` and `pool.wgsl`.
+            let (mut parcel_tau, mut parcel_pale) = (0., 0.);
+            for p in &w.bed.murk.parcels {
+                if !p.murky() {
+                    continue;
+                }
+                let left = (1. - p.down).max(0.);
+                for (k, &v) in p.solid().iter().enumerate() {
+                    let cs = 1.5 * v * left / DIAMETER[k];
+                    parcel_tau += cs;
+                    parcel_pale += cs * PALE[k];
+                }
+            }
+            let (mut pool_tau, mut pool_pale) = (0., 0.);
+            for patch in &w.bed.map.patches {
+                let area = patch.area();
+                for c in &patch.data {
+                    for k in 0..3 {
+                        let cs = 1.5 * c.env.water.cargo[1 + k] * area / DIAMETER[k];
+                        pool_tau += cs;
+                        pool_pale += cs * PALE[k];
+                    }
+                }
+            }
+            let (t, i) = w.bed.map.index([0, 0]).expect("center cell");
+            let c = &w.bed.map.patches[t].data[i];
+            let total_tau = parcel_tau + pool_tau;
+            let pale = if total_tau > 1e-9 {
+                (parcel_pale + pool_pale) / total_tau
+            } else {
+                0.75
+            };
+            (
+                parcel_tau,
+                pool_tau,
+                total_tau,
+                pale,
+                c.env.water.bed,
+                c.env.water.bed + c.env.water.depth,
+            )
+        };
+        let (init_parcel, _, init_total, mut prev_pale, mut prev_bed, mut prev_head) = measure(&w);
+        assert!(
+            init_parcel > 0.1,
+            "expected stirred mud cloud, got {init_parcel}"
+        );
+        let mut prev_total = init_total;
+        let mut max_tau_jump = 0_f64;
+        let mut max_pale_jump = 0_f64;
+        let mut max_bed_jump = 0_f64;
+        let mut max_head_jump = 0_f64;
+        let mut peak_pool_tau = 0_f64;
+        // Let the parcel finish handing off to the pool and settle for 15 s.
+        for _ in 0..(15 * 60) {
+            w.step_empty(dt, Location::ZERO);
+            let (_, pool_tau, total_tau, pale, bed_h, head_h) = measure(&w);
+            peak_pool_tau = peak_pool_tau.max(pool_tau);
+            if prev_total > 1e-3 && total_tau > 1e-3 {
+                max_tau_jump = max_tau_jump.max((total_tau - prev_total).abs() / prev_total);
+                max_pale_jump = max_pale_jump.max((pale - prev_pale).abs());
+            }
+            max_bed_jump = max_bed_jump.max((bed_h - prev_bed).abs());
+            max_head_jump = max_head_jump.max((head_h - prev_head).abs());
+            (prev_total, prev_pale, prev_bed, prev_head) = (total_tau, pale, bed_h, head_h);
+        }
+        let after = w.inventory().minerals_m3;
+        for (k, (&a, &b)) in before.iter().zip(&after).enumerate() {
+            assert!(
+                (a - b).abs() < 1e-11,
+                "mineral {k} not conserved across mud->water->bed cycle: {a} -> {b}"
+            );
+        }
+        assert!(
+            peak_pool_tau > 0.1 * init_total,
+            "expected mud parcel to enter pool smoothly, peak_pool={peak_pool_tau:.4} vs init={init_total:.4}"
+        );
+        assert!(
+            prev_total < 0.9 * init_total,
+            "expected suspended mud to settle back toward the bed: {init_total:.4} -> {prev_total:.4}"
+        );
+        assert!(
+            max_tau_jump < 0.03,
+            "optical depth stepped by {:.2}% in one tick",
+            100. * max_tau_jump
+        );
+        assert!(
+            max_pale_jump < 0.005,
+            "water colour (pale) jumped by {max_pale_jump:.5} in one tick"
+        );
+        assert!(
+            max_bed_jump < 1e-3 && max_head_jump < 1e-3,
+            "depth stepped in one tick: bed={max_bed_jump:.4e} m, surface={max_head_jump:.4e} m"
+        );
+    }
+
+    #[test]
+    fn aged_coarse_sand_and_thinning_settle_to_bed_not_pool() {
+        let bed = |_: [f64; 2]| Column {
+            soil: [0., 0.2, 0.1, 0.2],
+            moisture: 1.,
+            water_level: Some(1.0),
+            ..Column::default()
+        };
+        let mut w = Domain::new_box(bed, [[-2.5, -2.5], [2.5, 2.5]]);
+        // 1. An aged coarse-sand parcel crossing `mixed_age_s` must settle to the bed, never the pool.
+        let mut sand = [0.; 12];
+        sand[3] = 3e-4; // mineral 1 (sand), coarse class 0
+        let mut coarse = Parcel::new(
+            Location::ZERO,
+            [0.5 * CELL, 0.5, 0.5 * CELL],
+            [0.; 3],
+            0.35,
+            1,
+        )
+        .load(sand);
+        coarse.age = w.bed.murk.params.mixed_age_s * w.bed.murk.params.mix_start + 5.;
+        let before = w.inventory().minerals_m3[1] + sand[3];
+        w.bed.murk.parcels.push(coarse);
+        for _ in 0..120 {
+            w.bed.murk.drift(&mut w.bed.map, 1. / 60.);
+        }
+        let pool_sand: f64 = w
+            .bed
+            .map
+            .patches
+            .iter()
+            .map(|t| t.data.iter().map(|c| c.env.water.cargo[7]).sum::<f64>() * t.area())
+            .sum();
+        assert_eq!(pool_sand, 0., "aged coarse sand leaked into water pool");
+        assert!(
+            (w.inventory().minerals_m3[1] - before).abs() < 1e-12,
+            "aged coarse sand not conserved"
+        );
+
+        // 2. Parcel-cap thinning must flush `p.down` to the bed and keep coarse sand out of the pool.
+        let mut w2 = Domain::new_box(bed, [[-2.5, -2.5], [2.5, 2.5]]);
+        let mut mud = [0.; 12];
+        mud[11] = 2e-4;
+        for id in 0..MOST {
+            let p = Parcel::new(
+                Location::ZERO,
+                [0.5 * CELL, 0.5, 0.5 * CELL],
+                [0.; 3],
+                0.2,
+                id as u32,
+            )
+            .load(mud);
+            w2.bed.murk.parcels.push(p);
+        }
+        // Widest two parcels get thinned: one fine mud with `down = 0.6`, one coarse sand.
+        let mut wide_mud = Parcel::new(
+            Location::ZERO,
+            [0.5 * CELL, 0.5, 0.5 * CELL],
+            [0.; 3],
+            1.1,
+            10_000,
+        )
+        .load(mud);
+        wide_mud.down = 0.6;
+        let wide_sand = Parcel::new(
+            Location::ZERO,
+            [0.5 * CELL, 0.5, 0.5 * CELL],
+            [0.; 3],
+            1.0,
+            10_001,
+        )
+        .load(sand);
+        w2.bed.murk.parcels.push(wide_mud);
+        w2.bed.murk.parcels.push(wide_sand);
+        w2.bed.murk.thin(&mut w2.bed.map);
+        let pool_mud: f64 = w2
+            .bed
+            .map
+            .patches
+            .iter()
+            .map(|t| t.data.iter().map(|c| c.env.water.cargo[15]).sum::<f64>() * t.area())
+            .sum();
+        let pool_sand2: f64 = w2
+            .bed
+            .map
+            .patches
+            .iter()
+            .map(|t| t.data.iter().map(|c| c.env.water.cargo[7]).sum::<f64>() * t.area())
+            .sum();
+        assert_eq!(pool_sand2, 0., "thin() dumped coarse sand into water pool");
+        assert!(
+            (pool_mud - 0.4 * mud[11]).abs() < 1e-10,
+            "thin() restored settled p.down grains into pool: got {pool_mud:.4e}, want {:.4e}",
+            0.4 * mud[11]
+        );
+
+        // 3. `unseen()` accounts for `1 - p.down`, matching `picture()`.
+        let mut nearly_settled = Parcel::new(
+            Location::ZERO,
+            [0.5 * CELL, 0.5, 0.5 * CELL],
+            [0.; 3],
+            0.5,
+            20_000,
+        )
+        .load(mud);
+        assert!(!nearly_settled.unseen(&w2.bed.murk.params));
+        nearly_settled.down = 0.9999;
+        assert!(
+            nearly_settled.unseen(&w2.bed.murk.params),
+            "parcel with 99.99% settled should be unseen"
         );
     }
 }
