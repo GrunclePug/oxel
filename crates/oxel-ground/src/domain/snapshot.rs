@@ -32,7 +32,31 @@ impl Domain {
     pub fn checkpoint_with_body_rows(&self) -> io::Result<Vec<u8>> {
         self.checkpoint_except(WITH_BODY_ROWS)
     }
+    /// Capture the same tick as [`Self::checkpoint_with_body_rows`] for a worker.
+    /// The worker owns the snapshot and may encode it again after a failed save.
+    pub fn freeze_with_body_rows(
+        &self,
+    ) -> io::Result<impl Fn() -> io::Result<Vec<u8>> + Send + 'static + use<>> {
+        let terrain = self
+            .bed
+            .map
+            .freeze(self.checkpoint_prefix(WITH_BODY_ROWS)?)?;
+        let dynamics = self.write_dynamics(Vec::new())?;
+        Ok(move || {
+            let mut out = terrain()?;
+            out.extend_from_slice(&dynamics);
+            state::envelope(KIND, VERSION, &out)
+        })
+    }
+
     fn checkpoint_except(&self, separate: &[&str]) -> io::Result<Vec<u8>> {
+        let out = self.checkpoint_prefix(separate)?;
+        let out = self.bed.map.write_fields(out)?;
+        let out = self.bed.map.write_sleeping(out)?;
+        state::envelope(KIND, VERSION, &self.write_dynamics(out)?)
+    }
+
+    fn checkpoint_prefix(&self, separate: &[&str]) -> io::Result<Vec<u8>> {
         self.can_snapshot()?;
         let graph = self.tick.graph.save_except(separate).map_err(invalid)?;
         // The Domain's load-bearing rest state lives in the atlas. Only a
@@ -41,7 +65,7 @@ impl Domain {
             .pickup
             .then(|| rig::state::encode(&self.truck, &rig::rigid::Parking::default()))
             .transpose()?;
-        let mut out = postcard::to_extend(
+        let out = postcard::to_extend(
             &(
                 self.bed.map.site.corners(),
                 self.bed.map.site.is_fine(),
@@ -61,12 +85,11 @@ impl Domain {
             Vec::new(),
         )
         .map_err(invalid)?;
-        out = self.bed.write_fields(out)?;
-        out = self.bed.map.write_fields(out)?;
-        out = self.bed.map.write_sleeping(out)?;
-        out = postcard::to_extend(&**self.tick.graph.look(&self.tick.dynamics), out)
-            .map_err(invalid)?;
-        state::envelope(KIND, VERSION, &out)
+        self.bed.write_fields(out)
+    }
+
+    fn write_dynamics(&self, out: Vec<u8>) -> io::Result<Vec<u8>> {
+        postcard::to_extend(&**self.tick.graph.look(&self.tick.dynamics), out).map_err(invalid)
     }
 
     fn can_snapshot(&self) -> io::Result<()> {

@@ -3,41 +3,44 @@ use super::*;
 use crate::checkpoint::{fields, invalid};
 use std::io;
 
-fields!(
-    Atlas,
-    exact_retirement,
-    snow_tracks,
-    parked,
-    climate,
-    patches,
-    serial,
-    geometry,
-    refreshed,
-    now,
-    driver,
-    travelling,
-    centres,
-    observers,
-    focus,
-    tide,
-    replan,
-    restless,
-    water,
-    water_reach,
-    drifts,
-    held,
-    guests,
-    dug,
-    holders,
-    floats,
-    imprints,
-    split,
-    leaves,
-    weave,
-    weather,
-    damp,
-    under_sky,
-    soil
+// Each sheet vector follows its encoded metadata. Keep the same declaration
+// for the direct writer, the reader and the deferred writer.
+macro_rules! atlas_fields {
+    ($([$($before:ident),+] $sheets:ident,)+ $($tail:ident),+ $(,)?) => {
+        fields!(Atlas, $($($before,)+ $sheets,)+ $($tail),+);
+
+        impl Atlas {
+            pub(crate) fn freeze(
+                &self, mut out: Vec<u8>,
+            ) -> io::Result<impl Fn() -> io::Result<Vec<u8>> + Send + 'static + use<>> {
+                $(
+                    $(out = postcard::to_extend(&self.$before, out).map_err(invalid)?;)+
+                    let $sheets = (std::mem::take(&mut out), self.$sheets.clone());
+                )+
+                $(out = postcard::to_extend(&self.$tail, out).map_err(invalid)?;)+
+                let sleeping = self.sleeping()?;
+                Ok(move || {
+                    let mut bytes = Vec::new();
+                    $(
+                        bytes.extend_from_slice(&$sheets.0);
+                        bytes = postcard::to_extend(&$sheets.1, bytes).map_err(invalid)?;
+                    )+
+                    bytes.extend_from_slice(&out);
+                    postcard::to_extend(&sleeping, bytes).map_err(invalid)
+                })
+            }
+        }
+    };
+}
+
+atlas_fields!(
+    [exact_retirement, snow_tracks, parked, climate] patches,
+    [
+        serial, geometry, refreshed, now, driver, travelling, centres, observers,
+        focus, tide, replan, restless, water, water_reach, drifts, held, guests,
+        dug, holders, floats, imprints, split
+    ] leaves,
+    weave, weather, damp, under_sky, soil
 );
 
 impl Atlas {

@@ -29,6 +29,32 @@ fn equal(a: &Domain, b: &Domain, tick: usize) {
 }
 
 #[test]
+fn frozen_body_rows_keep_the_edited_tick_after_further_play() -> std::io::Result<()> {
+    let mut world = pool();
+    let dig = Brush {
+        tool: Tool::Excavate,
+        radius: 0.42,
+        ..Default::default()
+    };
+    world.step_empty(1. / 60., Location::ZERO);
+    world.brush(Location::ZERO, dig, 1. / 60.);
+    let height = world.sample(Location::ZERO).height;
+    let expected = world.checkpoint_with_body_rows()?;
+    let frozen = world.freeze_with_body_rows()?;
+
+    world.brush(Location::ZERO, dig, 1. / 60.);
+    world.step_empty(1. / 60., Location::ZERO);
+    assert_ne!(world.sample(Location::ZERO).height, height);
+    let bytes = std::thread::spawn(frozen).join().expect("save worker")?;
+    assert!(bytes == expected);
+    let mut restored = pool();
+    restored.restore_with_body_rows(&bytes)?;
+    assert_eq!(restored.sample(Location::ZERO).height, height);
+    assert!(restored.checkpoint_with_body_rows()? == expected);
+    Ok(())
+}
+
+#[test]
 fn running_water_after_120_ticks_is_identical() {
     let mut a = pool();
     let mut params = a.soil_flow_params();
@@ -323,4 +349,32 @@ fn distant_pickup_keeps_coats_fuel_and_tracks_across_a_save() {
         assert_eq!(v.mass(), mass);
     }
     equal(&a, &b, 121);
+}
+
+#[test]
+fn marks_survive_several_writes_without_revisiting_a_whole_tile() {
+    let mut world = Domain::new_empty(|_: [f64; 2]| Column::default());
+    let edited = [[-16, 0], [-1, 15], [0, 0]];
+    world.drain_edits(|_, _, _| {});
+    for key in edited.into_iter().chain([edited[0]]) {
+        let mut cell = world.physics_cell(key);
+        cell.layer.bed += 0.01;
+        cell.sync();
+        assert!(world.replace_cells(&[(key, cell)]));
+    }
+    let before = world.checkpoint().unwrap();
+    let mut got = Vec::new();
+    world.drain_edits(|domain, at, cell| {
+        assert_eq!(domain.physics_cell(at), cell);
+        got.push(at);
+    });
+    got.sort_unstable();
+    assert_eq!(got, edited);
+    world.drain_edits(|_, _, _| panic!("already sent"));
+    assert!(world.checkpoint().unwrap() == before);
+
+    // Other rendering cursors still see the complete tile changes.
+    let mut count = 0;
+    world.visit_edits(0, |_, _| count += 1);
+    assert_eq!(count, 2 * 256);
 }

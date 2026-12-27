@@ -171,6 +171,10 @@ pub struct Patch {
     pub active: bool,
     pub awake: f64,
     pub altered: bool,
+    // Independent of the solver's news and the renderer's single revision.
+    // A session may send one picture after several physics steps.
+    #[serde(skip)]
+    pub(crate) unsent: CellMask,
     pub near: bool,
     pub soil_active: bool,
     pub wet: bool,
@@ -368,6 +372,7 @@ impl Patch {
             active: true,
             awake: 0.,
             altered: false,
+            unsent: CellMask::default(),
             near: true,
             far: 1.,
             coasts: 0.,
@@ -821,6 +826,7 @@ impl Patch {
     }
     fn runs_on(&mut self, epoch: u64, edited: CellMask) {
         self.stamp = epoch;
+        self.unsent.extend(edited);
         self.news.extend(edited);
         self.edits += 1;
         self.pace.stir(edited);
@@ -842,6 +848,7 @@ impl Patch {
     }
     /// These cells are as they were, but a picture shows them otherwise now.
     pub fn look_again(&mut self, epoch: u64, cells: CellMask) {
+        self.unsent.extend(cells);
         self.solid.mark(epoch, cells);
         self.shows.mark(epoch, cells);
         self.stamp = epoch;
@@ -864,6 +871,7 @@ impl Patch {
     }
     /// Someone brought it here as it last was at this revision.
     pub(crate) fn since(&mut self, stamp: u64) {
+        self.unsent = CellMask::ALL;
         (self.stamp, self.shows) = (
             stamp,
             Revision {
@@ -998,6 +1006,8 @@ pub struct Atlas {
     pub stamps: Mutex<Shared<StampIndex>>,
     /// Tiles put away since the last look at `stamps`, with their revisions.
     retired: Mutex<KeyMap<u64>>,
+    // Only a session draining cell edits subscribes to changes off the sheet.
+    pub(crate) unsent_tiles: Option<std::collections::BTreeSet<Key>>,
     /// A renderer that missed more changes than fit must refresh its grid.
     pub(crate) reset_before: u64,
     /// The cells of tiles as they were given to the archive.
@@ -1070,6 +1080,7 @@ impl Atlas {
             drifts: Default::default(),
             stamps: Default::default(),
             retired: Default::default(),
+            unsent_tiles: None,
             reset_before: 0,
             #[cfg(test)]
             given: Default::default(),
@@ -1148,6 +1159,9 @@ impl Atlas {
             }
             let archive = self.dormant.at(key, Default::default);
             Arc::make_mut(archive).track(local(c), change, self.serial);
+            if let Some(keys) = &mut self.unsent_tiles {
+                keys.insert(key);
+            }
             self.retired
                 .get_mut()
                 .expect("the stamp lock is sound")
@@ -1726,6 +1740,9 @@ impl Atlas {
         });
         let mut sleeping = Vec::with_capacity(retired.len());
         for (t, a) in retired {
+            if let Some(keys) = &mut self.unsent_tiles {
+                keys.insert(t.key);
+            }
             let last = self
                 .retired
                 .get_mut()

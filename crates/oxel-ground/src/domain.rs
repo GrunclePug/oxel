@@ -15,6 +15,13 @@ use oxel_systems::ground::Ground;
 use oxel_systems::{Air, Field, GRAVITY, Graph, Port, Ports, Slot, Time};
 use oxel_vehicle::{self as rig, Detail, Vehicle};
 
+fn base_cell([x, z]: Key, i: usize) -> Key {
+    [
+        x * SIDE as i128 + (i % SIDE) as i128,
+        z * SIDE as i128 + (i / SIDE) as i128,
+    ]
+}
+
 /// The longest step in seconds that a world takes in one tick. A longer one
 /// becomes ticks of 1/60 s.
 pub const LONGEST_TICK: f64 = 1. / 15.;
@@ -661,15 +668,41 @@ impl Domain {
         for t in &map.patches {
             if t.altered && t.stamp > since {
                 for i in 0..SIDE * SIDE {
-                    let key = [
-                        t.key[0] * SIDE as i128 + (i % SIDE) as i128,
-                        t.key[1] * SIDE as i128 + (i / SIDE) as i128,
-                    ];
-                    visit(key, t.fine(i));
+                    visit(base_cell(t.key, i), t.fine(i));
                 }
             }
         }
         map.serial
+    }
+
+    /// Drain the base cells written since the last call, once per cell even
+    /// across several physics steps. One consumer per session. Call at setup
+    /// (including after restore) to subscribe to tiles that leave memory.
+    /// Neither these marks nor the subscription are part of a checkpoint.
+    pub fn drain_edits(&mut self, mut visit: impl FnMut(&Self, Key, GroundCell)) {
+        let retired = self.bed.map.unsent_tiles.replace(Default::default());
+        if let Some(keys) = retired {
+            for key in keys {
+                if let Some(&i) = self.bed.map.ids.get(&key) {
+                    // Left and came back in the same batch.
+                    self.bed.map.patches[i].unsent = Default::default();
+                }
+                for i in 0..SIDE * SIDE {
+                    let at = base_cell(key, i);
+                    visit(self, at, self.physics_cell(at));
+                }
+            }
+        }
+        for slot in 0..self.bed.map.patches.len() {
+            let tile = &mut self.bed.map.patches[slot];
+            let cells = std::mem::take(&mut tile.unsent);
+            if tile.altered && cells.any() {
+                let tile = &self.bed.map.patches[slot];
+                for i in cells.iter() {
+                    visit(self, base_cell(tile.key, i), tile.fine(i));
+                }
+            }
+        }
     }
 
     /// Validate the entire batch before exposing either side of a rut.
