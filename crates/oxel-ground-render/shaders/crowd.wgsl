@@ -23,7 +23,7 @@ struct PrevCrowdInstance {
     show: vec4f,
     sway: vec4f,
     more: vec4f,
-    breeze: vec4f, // xy = breeze, z = 1 if known in last frame else 0
+    breeze: vec4f, // xy = breeze, z = known, w = previous share of shoots
 }
 @group(1) @binding(0) var<storage,read> coats: array<Coat>;
 @group(1) @binding(1) var<storage,read> crowd_joints: array<Joint>;
@@ -50,6 +50,9 @@ struct CrowdIn {
     @location(10) sway:vec4f,   // way of the top along X and Z, 1/height
     @location(11) more:vec4f,   // first joint, count of joints, tint, share of the sky
     @location(12) breeze:vec2f, // wind along X and Z in m/s
+    @location(13) foot:vec4f, // local origin and scale, or -share of sheets replaced
+    @location(14) axis:vec4f,
+    @location(15) limb:vec4f, // height, limb, openness, rank
 }
 struct CrowdOut {
     @builtin(position) @invariant clip:vec4f,
@@ -64,6 +67,17 @@ struct CrowdOut {
 struct CrowdPlace {
     p:vec3f,
     n:vec3f,
+    tan:vec3f,
+}
+struct Attached {
+    v:CrowdIn,
+    tan:vec3f,
+    side:f32,
+}
+struct BladeExpanded {
+    p:vec3f,
+    n:vec3f,
+    coverage:f32,
 }
 const CROWD_SOFT=0.12;
 fn crowd_put(j:Joint, p:vec3f)->vec3f {
@@ -95,7 +109,7 @@ fn crowd_piece_size(a:CrowdIn)->f32 {
     if (a.kind&512u)!=0u { size*=saturate(a.show.w); }
     return size*mix(1.,a.show.z,a.normal.w);
 }
-fn crowd_place_at(a:CrowdIn, time:f32, prev:bool)->CrowdPlace {
+fn crowd_place_at(a:CrowdIn, local_tan:vec3f, time:f32, prev:bool)->CrowdPlace {
     // Which joint holds it.
     let high=a.hangs*a.offset.w;
     let count=u32(a.more.y);
@@ -110,6 +124,7 @@ fn crowd_place_at(a:CrowdIn, time:f32, prev:bool)->CrowdPlace {
     let core=(a.kind&256u)!=0u;
     var p=(a.position-a.arm.xyz*(1.-size))*scale;
     var n=normalize(a.normal.xyz/scale);
+    var tan=local_tan*scale*min(size,1.);
     if count>0u {
         let ends=vec2f(crowd_joint(first,prev).at.w,crowd_joint(last,prev).more.x);
         let h=clamp(high,ends.x,ends.y);
@@ -121,9 +136,9 @@ fn crowd_place_at(a:CrowdIn, time:f32, prev:bool)->CrowdPlace {
                 let middle=select(ends.xy,ends.zw,high>h);
                 p=vec3f(middle.x+a.arm.x*scale.x,p.y+h-high,middle.y+a.arm.z*scale.z);
             }
-        } else if h!=high || a.dice.y>own.more.y || ((a.kind&1024u)!=0u && own.press[0].w<1. && a.arm.w>=own.press[0].w) {
+        } else if h!=high || a.dice.y>own.more.y || (((a.kind&1024u)!=0u || a.foot.w>0.) && own.press[0].w<1. && a.arm.w>=own.press[0].w) {
             // Gone, with all of its corners in one point.
-            return CrowdPlace(a.offset.xyz+own.at.xyz,n);
+            return CrowdPlace(a.offset.xyz+own.at.xyz,n,vec3f(0.));
         }
         // Between the middles of two joints the bend is shared out.
         let middle=0.5*(own.at.w+own.more.x);
@@ -137,9 +152,11 @@ fn crowd_place_at(a:CrowdIn, time:f32, prev:bool)->CrowdPlace {
         let aside=mix(crowd_aside(own,p),crowd_aside(next,p),share)*select(1.,0.,core);
         p=mix(crowd_put(own,p),crowd_put(next,p),share)+aside;
         n=normalize(mix(rotate_frame(n,own.turn),rotate_frame(n,next.turn),share));
+        tan=mix(rotate_frame(tan,own.turn),rotate_frame(tan,next.turn),share);
     } else {
         p=rotate_frame(p,a.turn);
         n=rotate_frame(n,a.turn);
+        tan=rotate_frame(tan,a.turn);
     }
     // The core bends like a rod that is held at its foot, the more the thinner it gets, and
     // carries the rest.
@@ -152,6 +169,7 @@ fn crowd_place_at(a:CrowdIn, time:f32, prev:bool)->CrowdPlace {
     if count==0u {
         p+=cross(about,arm);
         n=normalize(n+cross(about,n));
+        tan+=cross(about,tan);
     }
     p+=vec3f(bend.x,-0.6*dot(a.sway.xy,a.sway.xy)*a.sway.z*t*t*t,bend.y);
     // Limbs turn out of the wind, the farther the longer they are, and thrash about
@@ -174,10 +192,10 @@ fn crowd_place_at(a:CrowdIn, time:f32, prev:bool)->CrowdPlace {
         let fine=vec3f(sin(time*13.+leaf),cos(time*11.+1.3*leaf),sin(time*9.+0.7*leaf));
         p+=blow*(0.0042*limb+0.0018*fine);
     }
-    return CrowdPlace(p+a.offset.xyz,n);
+    return CrowdPlace(p+a.offset.xyz,n,tan);
 }
-fn crowd_place(a:CrowdIn)->CrowdPlace {
-    return crowd_place_at(a,frame.settings.z,false);
+fn crowd_place(a:CrowdIn, local_tan:vec3f)->CrowdPlace {
+    return crowd_place_at(a,local_tan,frame.settings.z,false);
 }
 // One copy that hangs on joints, bent for rays. `corners` are its first corner and their count.
 struct Bent {
@@ -207,9 +225,9 @@ struct Bent {
     a.show=bent.show;
     a.sway=bent.sway;
     a.more=bent.more;
-    bent_places[id.x]=vec4f(crowd_place_at(a,0.,false).p,1.);
+    bent_places[id.x]=vec4f(crowd_place_at(a,vec3f(0.),0.,false).p,1.);
 }
-fn crowd_shade(a:CrowdIn)->vec4f { return shadow_clip(crowd_place(a).p); }
+fn crowd_shade(a:CrowdIn)->vec4f { return shadow_clip(crowd_place(a,vec3f(0.)).p); }
 /// The same for leaves. A map begins so far towards the sun, and that place goes along with the
 /// eye. The next map has what lies beyond it, and half of what lies before it as well. There
 /// they leave the map one by one, or the shade of a tree top would leap.
@@ -263,14 +281,91 @@ fn crowd_least(uv:vec2f, haze:f32)->f32 {
     let least=crowd_least(s.uv,crowd_haze(s.uv));
     if textureSample(crowd_pages,crowd_sampler,s.uv,i32(coats[s.kind&255u].skin.x)).a<least { discard; }
 }
-fn crowd_eval(a:CrowdIn)->CrowdOut {
+// Work in the parent tree before applying the same sway and joint
+// deformation to a twig, its needles and their previous positions.
+fn crowd_attached(input:CrowdIn)->Attached {
+    var a=input;
+    var tan=vec3f(0.);
+    var side=0.;
+    if input.foot.w>0. {
+        let arm=rotate_frame(input.position*input.foot.w,input.axis);
+        a.position=input.foot.xyz+arm;
+        a.arm=vec4f(arm,input.limb.w);
+        a.normal=vec4f(rotate_frame(input.normal.xyz,input.axis),1.);
+        a.hangs=input.limb.x;
+        a.dice.y=input.limb.y;
+        a.dice.w*=input.limb.z;
+        a.kind|=65536u;
+        if (input.kind&1024u)!=0u {
+            // Needle ribbons carry 100 * half_width * tangent in `arm.xyz`
+            // and their signed side (-1, 0, +1) in `arm.w`.
+            tan=rotate_frame(input.arm.xyz*(0.01*input.foot.w),input.axis);
+            side=input.arm.w;
+        }
+    }
+    return Attached(a,tan,side);
+}
+// Expand cylindrical needle ribbons to at least 1 pixel wide and convert
+// excess width into coverage so subpixel needles thin smoothly without flicker.
+fn crowd_blade_expand(
+    p:vec3f,
+    n:vec3f,
+    tan:vec3f,
+    side:f32,
+    view_proj:mat4x4f,
+    view_dir:vec3f,
+)->BladeExpanded {
+    let true_half_w=length(tan);
+    if true_half_w<=1e-7 {
+        return BladeExpanded(p,n,1.);
+    }
+    let axis=tan/true_half_w;
+    var across=cross(axis,view_dir);
+    if dot(across,across)<1e-4 {
+        across=cross(axis,n);
+        if dot(across,across)<1e-4 {
+            across=cross(axis,vec3f(0.,1.,0.));
+            if dot(across,across)<1e-4 {
+                across=cross(axis,vec3f(1.,0.,0.));
+            }
+        }
+    }
+    across=normalize(across);
+    let clip_c=view_proj*vec4f(p,1.);
+    let dclip=view_proj*vec4f(across,0.);
+    let inv_w=1./max(clip_c.w,1e-4);
+    let dndc=(dclip.xy-clip_c.xy*inv_w*dclip.w)*inv_w;
+    let px_per_m=length(dndc*frame.viewport.xy*0.5);
+    let true_half_px=true_half_w*px_per_m;
+    let drawn_half_px=max(true_half_px,0.50);
+    let drawn_half_w=drawn_half_px/max(px_per_m,1e-4);
+    let coverage=saturate(true_half_px/drawn_half_px);
+    let pos=p+across*(side*drawn_half_w);
+    // Keep the botanical upward/outward normal for sunlit upper sides and dark
+    // undersides, adding a modest cylindrical roll across the needle width.
+    let normal=normalize(n+across*(side*0.42));
+    return BladeExpanded(pos,normal,coverage);
+}
+fn crowd_eye_dir(eye:vec3f, p:vec3f, fallback:vec3f)->vec3f {
+    let d=eye-p;
+    let d2=dot(d,d);
+    return select(fallback,d*inverseSqrt(d2),d2>1e-8);
+}
+fn crowd_eval(att:Attached)->CrowdOut {
+    let a=att.v;
     var o:CrowdOut;
-    let at=crowd_place(a);
-    o.p=at.p;
-    o.normal=at.n;
-    o.clip=frame.view_proj*vec4f(at.p,1.);
+    let at=crowd_place(a,att.tan);
+    let view_dir=crowd_eye_dir(frame.eye.xyz,at.p,at.n);
+    let blade=crowd_blade_expand(at.p,at.n,at.tan,att.side,frame.view_proj,view_dir);
+    o.p=blade.p;
+    o.normal=blade.n;
+    o.clip=frame.view_proj*vec4f(blade.p,1.);
+    if (a.kind&1024u)!=0u && a.foot.w<0. && a.arm.w < -a.foot.w {
+        o.clip=vec4f(0.,0.,2.,1.);
+    }
     o.uv=a.uv;
-    o.height=a.hangs*a.offset.w;
+    let is_blade=(a.kind&65536u)!=0u && (a.kind&1024u)!=0u;
+    o.height=select(a.hangs*a.offset.w,blade.coverage,is_blade);
     if (a.kind&256u)!=0u { o.height=a.position.y*a.offset.w; }
     o.kind=a.kind;
     o.more=vec4f(a.more.zw,a.show.w,a.dice.z);
@@ -278,7 +373,7 @@ fn crowd_eval(a:CrowdIn)->CrowdOut {
     return o;
 }
 @vertex fn crowd_vs(a:CrowdIn)->CrowdOut {
-    return crowd_eval(a);
+    return crowd_eval(crowd_attached(a));
 }
 struct CrowdGbufOut {
     @builtin(position) @invariant clip:vec4f,
@@ -292,8 +387,10 @@ struct CrowdGbufOut {
     @location(7) prev_p:vec3f,
     @location(8) @interpolate(flat) has_prev:f32,
 }
-@vertex fn crowd_gbuf_vs(a:CrowdIn, @builtin(instance_index) id:u32)->CrowdGbufOut {
-    let o=crowd_eval(a);
+@vertex fn crowd_gbuf_vs(input:CrowdIn, @builtin(instance_index) id:u32)->CrowdGbufOut {
+    let att=crowd_attached(input);
+    let a=att.v;
+    let o=crowd_eval(att);
     let prev=prev_crowd_instances[id];
     var prev_p=o.p;
     var known=0.;
@@ -305,8 +402,16 @@ struct CrowdGbufOut {
         pa.sway=prev.sway;
         pa.more=prev.more;
         pa.breeze=prev.breeze.xy;
-        if crowd_piece_size(pa)>0. {
-            prev_p=crowd_place_at(pa,frame.prev_info.y,true).p+frame.previous_origin.xyz;
+        // A sheet and the blades it represents have different surfaces.
+        let blade=a.foot.w>0.;
+        let same=select((a.kind&1024u)==0u || a.arm.w>=prev.breeze.w, a.arm.w<prev.breeze.w, blade);
+        if same && crowd_piece_size(pa)>0. {
+            let pat=crowd_place_at(pa,att.tan,frame.prev_info.y,true);
+            let prev_center=pat.p+frame.previous_origin.xyz;
+            // Row 3 of `prev_view_proj` holds the previous camera's forward axis.
+            let prev_fwd=vec3f(frame.prev_view_proj[0].w,frame.prev_view_proj[1].w,frame.prev_view_proj[2].w);
+            let prev_dir=normalize(select(pat.n,-prev_fwd,dot(prev_fwd,prev_fwd)>1e-8));
+            prev_p=crowd_blade_expand(prev_center,pat.n,pat.tan,att.side,frame.prev_view_proj,prev_dir).p;
             known=1.;
         }
     }
@@ -373,8 +478,22 @@ fn crowd_page(uv:vec2f, kind:u32, haze:f32)->vec4f {
     let edge=saturate((c.a-0.5)/max(fwidth(c.a),0.05)+0.5);
     return vec4f(saturate(c.rgb/max(c.a,1./255.)),mix(edge,c.a,haze));
 }
+/// Stable object-space hash per needle so coverage rounding does not crawl in motion.
+fn crowd_blade_seed(s_uv:vec2f, tone:f32)->f32 {
+    return fract(sin(dot(s_uv,vec2f(127.1,311.7))+tone*74.7)*43758.5453);
+}
 /// Only where leaves are. Those that are hidden behind others are never lit after that.
 @fragment fn crowd_cover_fs(s:CrowdOut)->@builtin(sample_mask) u32 {
+    if (s.kind&65536u)!=0u {
+        let cov=saturate(s.height);
+        if cov>=0.99 { return 15u; }
+        let seed=crowd_blade_seed(s.uv,s.more.w);
+        let k=min(u32(floor(cov*4.+seed)),4u);
+        if k==0u { discard; }
+        let few=(1u<<k)-1u;
+        let turn=u32(seed*4.)&3u;
+        return ((few<<turn)|(few>>(4u-turn)))&15u;
+    }
     // A share between two counts of samples is the one on some sheets, the other on others.
     // Not the same samples on each, or many that lie behind one another would never close
     // the gaps.
@@ -393,6 +512,11 @@ fn crowd_page(uv:vec2f, kind:u32, haze:f32)->vec4f {
     return mask;
 }
 @fragment fn crowd_cover_gbuf_fs(s:CrowdGbufOut) {
+    if (s.kind&65536u)!=0u {
+        let cov=saturate(s.height);
+        if cov<crowd_blade_seed(s.uv,s.more.w) { discard; }
+        return;
+    }
     let haze=crowd_haze(s.uv);
     if crowd_page(s.uv,s.kind,haze).a<crowd_least(s.uv,haze) { discard; }
 }
@@ -401,6 +525,9 @@ fn crowd_page(uv:vec2f, kind:u32, haze:f32)->vec4f {
 // transmit the product of all uncovered shares, in any order.
 const CROWD_SOLID=0.995;
 fn crowd_fraction(s:CrowdGbufOut)->vec4f {
+    if (s.kind&65536u)!=0u {
+        return vec4f(1.,1.,1.,saturate(s.height));
+    }
     // At rest the sixteen projection phases cover a four by four grid.
     // A full pixel footprint here would integrate across the grid twice.
     // In motion we may keep only one frame. Widen the footprint then.
@@ -420,8 +547,13 @@ fn crowd_fraction(s:CrowdGbufOut)->vec4f {
     let coverage=a+sharpen*(a-0.5)*a*(1.-a);
     return vec4f(saturate(c.rgb/max(c.a,1./255.)),coverage);
 }
+fn crowd_solid_limit(kind:u32)->f32 {
+    // Near 3D needles write depth once resolved so back shoots never bleed over
+    // front sunlit needles in unordered alpha blending; subpixel needles blend.
+    return select(CROWD_SOLID,0.80,(kind&65536u)!=0u);
+}
 @fragment fn crowd_solid_fs(s:CrowdGbufOut) {
-    if crowd_fraction(s).a<CROWD_SOLID { discard; }
+    if crowd_fraction(s).a<crowd_solid_limit(s.kind) { discard; }
 }
 struct LeafLight {
     @location(0) light:vec4f,
@@ -429,7 +561,7 @@ struct LeafLight {
 }
 @fragment fn crowd_edge_fs(s:CrowdGbufOut)->LeafLight {
     let page=crowd_fraction(s);
-    if page.a<=0. || page.a>=CROWD_SOLID { discard; }
+    if page.a<=0. || page.a>=crowd_solid_limit(s.kind) { discard; }
     let base=CrowdOut(s.clip,s.p,s.normal,s.uv,s.height,s.kind,s.more,s.open);
     return LeafLight(vec4f(crowd_lit(base,page.rgb).rgb,page.a),vec4f(page.a));
 }
@@ -438,14 +570,15 @@ struct LeafLight {
     // Only cut-outs use this pipeline. Their otherwise unused bark binding
     // holds the combined cover (1 - product of the holes) from LeafLight.
     let cover=textureLoad(crowd_tiles,vec2i(s.clip.xy),0,0).r;
-    if cover<0.5 || page.a<=0. || page.a>=CROWD_SOLID { discard; }
+    if cover<0.5 || page.a<=0. || page.a>=crowd_solid_limit(s.kind) { discard; }
     let base=CrowdOut(s.clip,s.p,s.normal,s.uv,s.height,s.kind,s.more,s.open);
     let m=surface_material(crowd_material(base,page.rgb));
     let motion=vertex_motion(s.clip.xy,s.prev_p,s.has_prev>0.5);
     return GbufferOut(vec4f(0.),motion.xy,surface_guide(m,m.n,motion.z,0.),vec4f(m.albedo,m.roughness));
 }
 @fragment fn crowd_cut_fs(s:CrowdOut)->@location(0) vec4f {
-    return crowd_lit(s,crowd_page(s.uv,s.kind,crowd_haze(s.uv)).rgb);
+    let page=select(crowd_page(s.uv,s.kind,crowd_haze(s.uv)).rgb,vec3f(1.),(s.kind&65536u)!=0u);
+    return crowd_lit(s,page);
 }
 @fragment fn crowd_fs(s:CrowdOut)->@location(0) vec4f {
     return crowd_lit(s,vec3f(1.));
@@ -456,8 +589,8 @@ struct LeafLight {
 }
 @fragment fn crowd_cut_gbuf_fs(s:CrowdGbufOut)->GbufferOut {
     let base=CrowdOut(s.clip,s.p,s.normal,s.uv,s.height,s.kind,s.more,s.open);
-    let page=crowd_page(s.uv,s.kind,crowd_haze(s.uv));
-    return gbuffer_out(crowd_material(base,page.rgb),s.p,s.prev_p,s.clip.xy,s.has_prev>0.5,1.);
+    let page=select(crowd_page(s.uv,s.kind,crowd_haze(s.uv)).rgb,vec3f(1.),(s.kind&65536u)!=0u);
+    return gbuffer_out(crowd_material(base,page),s.p,s.prev_p,s.clip.xy,s.has_prev>0.5,1.);
 }
 @fragment fn crowd_solid_gbuf_fs(s:CrowdGbufOut)->GbufferOut {
     let base=CrowdOut(s.clip,s.p,s.normal,s.uv,s.height,s.kind,s.more,s.open);
@@ -492,7 +625,7 @@ fn crowd_material(s:CrowdOut, page:vec3f)->Material {
         }
         albedo=mix(coat.low.rgb,coat.high.rgb,turned)*(0.85+0.3*s.more.x);
     }
-    if cut {
+    if cut && (s.kind&65536u)==0u {
         let layer=i32(coat.skin.x);
         let solid=max(textureSampleGrad(crowd_pages,crowd_sampler,s.uv,layer,dx,dy).a,1./255.);
         let detail=textureSampleGrad(crowd_page_slopes,crowd_sampler,s.uv,layer,dx,dy);
@@ -560,6 +693,28 @@ fn crowd_material(s:CrowdOut, page:vec3f)->Material {
             rough=mix(rough,1.,hides);
         }
     }
+    // A blade carries its own linear pigment in the two unused texture
+    // coordinates and the tone byte. Wood still uses the ordinary coat.
+    let attached_shoot=(s.kind&65536u)!=0u;
+    if attached_shoot {
+        // Geometric specular anti-aliasing (Tokuyoshi & Kaplanyan 2021) prevents
+        // 1-pixel white glints on thin twigs and curved needles while keeping waxy sheen.
+        let dndx=dpdx(n);
+        let dndy=dpdy(n);
+        let var_n=min(dot(dndx,dndx)+dot(dndy,dndy),1.);
+        let a_r=rough*rough;
+        rough=sqrt(sqrt(min(1.,a_r*a_r+0.65*var_n)));
+        if coat.finish.z>0. {
+            // Exact match to baked-sheet per-tree tint mix(0.85, 1.15, 0.5 + 0.35*(tint - 0.5)).
+            // Blue is stored sRGB-encoded in the 8-bit `tone` channel for low-light precision.
+            let bs=saturate(s.more.w);
+            let blue=select(pow((bs+0.055)/1.055,2.4),bs/12.92,bs<=0.04045);
+            albedo=vec3f(s.uv,blue)*(0.9475+0.105*s.more.x);
+            if cut {
+                rough=mix(0.65,rough,saturate(s.height));
+            }
+        }
+    }
     var m=material(albedo,rough,0.,n);
     m.owner=OCCLUDERS;
     m.kind=SURFACE_TREE;
@@ -571,21 +726,35 @@ fn crowd_material(s:CrowdOut, page:vec3f)->Material {
         let through=coat.sheet.y;
         let inside=(1.-saturate(s.open))*frame.picture.woods_darkness_in_crowns;
         m.albedo*=max(1.-(1.-coat.sheet.x)*inside,0.);
-        m.open*=max(1.-0.6*inside,0.);
+        m.open*=max(1.-select(0.6,0.68,attached_shoot)*inside,0.);
         let white=s.more.z*smoothstep(0.25,0.75,n.y)*select(0.,0.8,through<0.9);
         m.albedo=mix(m.albedo,FRESH_SNOW,white);
-        // Near by one sees from which side the sun shines on each.
-        let near=1.-smoothstep(12.,40.,far);
-        let side=dot(face,eye)*dot(face,frame.sun.xyz);
-        let size=length(face)*length(eye)*length(face)+1e-20;
-        let behind=near*(1.-smoothstep(-0.25,0.1,side/size));
-        m.sun=1.-behind;
         m.kind=SURFACE_CROWN;
-        if through>=0.001 {
-            // What shines through is yellower, and shows on the far side of the sun.
-            let past=saturate(dot(-n,frame.sun.xyz))*(1.-behind)+behind;
-            m.through=m.albedo*vec3f(1.15,1.1,0.5)*through*frame.picture.woods_light_through_leaves;
-            m.through_sun=past*0.6;
+        if attached_shoot {
+            // A 3D cylindrical needle is lit directly on its sunlit side and glows
+            // warm green along backlit edges when looking toward the sun.
+            m.sun=1.;
+            if through>=0.001 {
+                let vb=saturate(dot(-eye/max(far,1e-4),frame.sun.xyz));
+                let view_back=vb*vb;
+                let rim=1.-saturate(dot(n,frame.sun.xyz));
+                let past=saturate(0.10*rim+0.95*view_back);
+                m.through=m.albedo*vec3f(1.30,1.25,0.40)*through*frame.picture.woods_light_through_leaves;
+                m.through_sun=past*0.85;
+            }
+        } else {
+            // Near by one sees from which side the sun shines on each.
+            let near=1.-smoothstep(12.,40.,far);
+            let side=dot(face,eye)*dot(face,frame.sun.xyz);
+            let size=length(face)*length(eye)*length(face)+1e-20;
+            let behind=near*(1.-smoothstep(-0.25,0.1,side/size));
+            m.sun=1.-behind;
+            if through>=0.001 {
+                // What shines through is yellower, and shows on the far side of the sun.
+                let past=saturate(dot(-n,frame.sun.xyz))*(1.-behind)+behind;
+                m.through=m.albedo*vec3f(1.15,1.1,0.5)*through*frame.picture.woods_light_through_leaves;
+                m.through_sun=past*0.6;
+            }
         }
     }
     return m;

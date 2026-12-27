@@ -1,5 +1,5 @@
 // GPU frustum culling and indirect instancing for distant standing trees (beyond `woods.far`).
-// Emits the exact `Instance` (88 B) and `PrevInstance` (96 B) records consumed by `crowd.wgsl`.
+// Emits the exact `Instance` (136 B) and `PrevInstance` (96 B) records consumed by `crowd.wgsl`.
 const MAX_FAR_SHAPES: u32 = 1024u;
 const MAX_STEPS: u32 = 16u;
 const CHUNK_MARGIN_M: f32 = 40.;
@@ -255,8 +255,8 @@ fn far_sort(@builtin(global_invocation_id) gid: vec3u) {
     let more = vec4f(0., 0., tint, sky);
     let breeze = far_view.wind.zw;
 
-    // Pack 22 floats (88 bytes) matching `Instance` vertex stride exactly.
-    let base = dst * 22u;
+    // Pack 34 floats (136 bytes) matching `Instance` vertex stride exactly.
+    let base = dst * 34u;
     far_instances[base + 0u] = turn.x;
     far_instances[base + 1u] = turn.y;
     far_instances[base + 2u] = turn.z;
@@ -279,6 +279,9 @@ fn far_sort(@builtin(global_invocation_id) gid: vec3u) {
     far_instances[base + 19u] = more.w;
     far_instances[base + 20u] = breeze.x;
     far_instances[base + 21u] = breeze.y;
+    for (var k = 22u; k < 34u; k++) {
+        far_instances[base + k] = 0.;
+    }
 
     let prev_foot = foot - far_view.prev_origin.yzw;
     let prev_sway = vec4f(far_view.prev_wind.x, far_view.prev_wind.y, 1. / high, 2.);

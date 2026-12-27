@@ -138,7 +138,7 @@ struct MotionBounds {
 impl MotionBounds {
     fn around(self, shape: &Shape, at: &Instance) -> Option<crate::Ball> {
         // Joints may have fallen or been pressed any distance from the foot.
-        if at.more[1] > 0. {
+        if at.more[1] > 0. || at.shoot.foot[3] > 0. {
             return None;
         }
         let up = at.offset[3];
@@ -350,7 +350,11 @@ struct Instance {
     sway: [f32; 4],
     more: [f32; 4],
     breeze: [f32; 2],
+    // Local frame on a limb. With no shoot here these are all zero.
+    shoot: ShootPose,
 }
+// `crowd_far.wgsl` packs 34 f32s per Instance directly into the vertex buffer.
+const _: () = assert!(size_of::<Instance>() == 34 * 4);
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct PrevInstance {
@@ -364,6 +368,8 @@ struct PrevInstance {
 #[derive(Clone, Copy)]
 struct PrevCopy {
     bin_index: usize,
+    shoot_start: usize,
+    shoot_end: usize,
     instance: Instance,
 }
 #[repr(C)]
@@ -406,6 +412,39 @@ fn copy_key(levels: usize, foot: Location, size: [f32; 2], joints: &[Joint]) -> 
     h
 }
 
+/// A shared mesh carried by one twig of a larger shape. Its vertices are
+/// local to the twig, Y along it, Z out of its broad side.
+#[derive(Clone, Copy, Debug)]
+pub struct Shoot {
+    pub shape: usize,
+    pub at: [f32; 3],
+    pub turn: [f32; 4],
+    pub scale: f32,
+    /// Same rank and limb as the sheet that stands for it from afar.
+    pub rank: f32,
+    pub limb: f32,
+    pub hangs: f32,
+    pub open: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct ShootPose {
+    foot: [f32; 4],
+    turn: [f32; 4],
+    limb: [f32; 4],
+}
+
+params! {
+    /// Range of individual needles, in terms of their projected width.
+    #[derive(Debug)]
+    pub enum Needles {
+        Off = "off",
+        Normal = "normal",
+        Far = "far",
+    }
+}
+
 /// Of detail, at most.
 const LEVELS: usize = 4;
 params! {
@@ -414,6 +453,8 @@ params! {
     pub struct Woods {
         /// So far away single trees stand in full detail. Beyond, simpler trees take over.
         pub far: f64 = 1100., "trees in sight" [200.0..=2000., "m", 50.];
+        /// Draw the blades of the nearest shoots separately.
+        pub needles: Needles = Needles::Normal, "needles near you";
         /// Nearby trees whose geometry can block or reflect diffuse light.
         pub bounce: f64 = 32., "trees in bounced light" [0.0..=125., "m", 1.];
         /// So far away distant trees show in simpler form beyond `far`, m.
@@ -574,6 +615,7 @@ struct Hanging {
 /// No more of them than this are in the way of rays, the nearest ones.
 const BENT: usize = 96;
 struct Shape {
+    shoots: Vec<Shoot>,
     levels: Vec<Layer>,
     /// Middle and radius of a ball around it, and its height.
     middle: f32,
@@ -612,6 +654,7 @@ struct Pipelines {
 #[derive(Default)]
 pub struct Crowd {
     path: bool,
+    shoot_pixel: f32,
     coats: Vec<[Vec4; 6]>,
     filter: bool,
     cover: Option<Cover>,
@@ -641,6 +684,9 @@ pub struct Crowd {
     /// Instances of one draw each while they are sorted, kept for their room.
     bins: Vec<Vec<Instance>>,
     prev_bins: Vec<Vec<PrevInstance>>,
+    /// `(bin, index)` slots written for each copy's attached shoots in `prev_bins`,
+    /// so duplicate-copy motion invalidation clears shoots alongside their parent.
+    prev_shoot_slots: Vec<(usize, usize)>,
     /// The way the light goes.
     down: Vec3,
     bent: Vec<Bent>,
@@ -824,6 +870,16 @@ impl Crowd {
         self.count(&mut model, coats);
         self.keep(gpu, model)
     }
+    /// Associate the twigs of the finest crown with their instanced
+    /// meshes. Their shadows still come from the corresponding cut-outs.
+    pub fn shoots(&mut self, shape: usize, mut shoots: Vec<Shoot>) {
+        for shoot in &mut shoots {
+            // The GPU compares the sheet's packed rank with exactly this one.
+            shoot.rank = f16::from_f32(shoot.rank).to_f32();
+            shoot.limb = (shoot.limb * 255.).round() / 255.;
+        }
+        self.shapes[shape].shoots = shoots;
+    }
     /// Puts finer levels before those that a shape has. Only what comes near needs them, and
     /// they are most of its triangles. What shows it goes on to do so.
     ///
@@ -867,6 +923,7 @@ impl Crowd {
             .map(|l| layer(gpu, &mut self.pages, l))
             .collect();
         self.shapes.push(Shape {
+            shoots: Vec::new(),
             levels,
             middle,
             radius,
@@ -906,8 +963,31 @@ impl Crowd {
             }
             let mut start = range.start;
             let mut nearest = f32::INFINITY;
-            for i in range.clone() {
+            let mut i = range.start;
+            while i < range.end {
                 let instance = &self.ready[i as usize];
+                if instance.shoot.foot[3] > 0. {
+                    // Keep shoots of one parent tree batched together so alpha
+                    // sorting does not split a crown into one draw per twig.
+                    let mut end = i + 1;
+                    while end < range.end
+                        && self.ready[end as usize].offset == instance.offset
+                        && self.ready[end as usize].shoot.foot[3] > 0.
+                    {
+                        end += 1;
+                    }
+                    let high = 1. / instance.sway[2].max(1e-4);
+                    let centre = Vec3::from_slice(&instance.offset) + Vec3::Y * (0.5 * high);
+                    let distance = centre.distance_squared(eye);
+                    if start < i {
+                        layers.push((nearest, (*key, start..i)));
+                    }
+                    layers.push((distance, (*key, i..end)));
+                    start = end;
+                    nearest = f32::INFINITY;
+                    i = end;
+                    continue;
+                }
                 let centre = Vec3::from_slice(&instance.offset)
                     + Vec3::Y * (shape.middle * instance.offset[3]);
                 let distance = centre.distance_squared(eye);
@@ -921,6 +1001,7 @@ impl Crowd {
                 } else {
                     nearest = nearest.min(distance);
                 }
+                i += 1;
             }
             if start < range.end {
                 layers.push((nearest, (*key, start..range.end)));
@@ -1197,6 +1278,7 @@ impl Crowd {
         let emit_prev = which == 0 && wants_targets;
         if which == 0 {
             self.next_copies.clear();
+            self.prev_shoot_slots.clear();
         }
         let mut used = vec![];
         let mut first = 0;
@@ -1289,6 +1371,23 @@ impl Crowd {
                     if bins[place].is_empty() {
                         used.push((key(level, copy.shape, cut), place));
                     }
+                    let blades = if which == 0
+                        && level == 0
+                        && self.shoot_pixel > 0.
+                        && !shape.shoots.is_empty()
+                    {
+                        let share = 1. - smooth(0.8, 1.2, pixel / self.shoot_pixel);
+                        // The last packed rank may round to one.
+                        if share == 1. {
+                            1. + f32::EPSILON
+                        } else {
+                            share
+                        }
+                    } else {
+                        0.
+                    };
+                    let mut pose = ShootPose::zeroed();
+                    pose.foot[3] = -blades;
                     let inst = Instance {
                         turn: copy.turn,
                         offset: foot.extend(up).to_array(),
@@ -1301,7 +1400,9 @@ impl Crowd {
                             copy.sky,
                         ],
                         breeze: copy.breeze,
+                        shoot: pose,
                     };
+                    let mut copy_key_for_shoots = None;
                     if emit_prev {
                         let foot_world = plot.at.translated(copy.at.map(f64::from));
                         let k = (
@@ -1316,7 +1417,7 @@ impl Crowd {
                                 show: p.show,
                                 sway: p.sway,
                                 more: p.more,
-                                breeze: [p.breeze[0], p.breeze[1], 1., 0.],
+                                breeze: [p.breeze[0], p.breeze[1], 1., -p.shoot.foot[3]],
                             }
                         });
                         // Two equal copies on the same foot have no unambiguous
@@ -1324,14 +1425,23 @@ impl Crowd {
                         let entry = self.next_copies.entry(k);
                         match entry {
                             std::collections::hash_map::Entry::Vacant(slot) => {
+                                let shoot_start = self.prev_shoot_slots.len();
                                 slot.insert(Some(PrevCopy {
                                     bin_index: prev_bins[place].len(),
+                                    shoot_start,
+                                    shoot_end: shoot_start,
                                     instance: inst,
                                 }));
+                                copy_key_for_shoots = Some(k);
                             }
                             std::collections::hash_map::Entry::Occupied(mut slot) => {
                                 if let Some(other) = slot.get_mut().take() {
                                     prev_bins[place][other.bin_index] = PrevInstance::zeroed();
+                                    for &(sbin, sidx) in
+                                        &self.prev_shoot_slots[other.shoot_start..other.shoot_end]
+                                    {
+                                        prev_bins[sbin][sidx] = PrevInstance::zeroed();
+                                    }
                                 }
                                 prev = None;
                             }
@@ -1339,6 +1449,46 @@ impl Crowd {
                         prev_bins[place].push(prev.unwrap_or_else(PrevInstance::zeroed));
                     }
                     bins[place].push(inst);
+                    if blades > 0. {
+                        // A shoot inherits the tree's current and previous pose,
+                        // including joints, wind and the height of the stem.
+                        let previous =
+                            emit_prev.then(|| prev_bins[place][prev_bins[place].len() - 1]);
+                        for shoot in &shape.shoots {
+                            if shoot.rank >= blades {
+                                continue;
+                            }
+                            let bin = LEVELS * shoot.shape * (CUTS + 1) + CUTS;
+                            if bins.len() <= bin {
+                                bins.resize_with(bin + 1, Vec::new);
+                            }
+                            if bins[bin].is_empty() {
+                                used.push((key(0, shoot.shape, CUTS), bin));
+                            }
+                            let mut child = inst;
+                            child.shoot = ShootPose {
+                                foot: Vec3::from(shoot.at).extend(shoot.scale).to_array(),
+                                turn: shoot.turn,
+                                limb: [shoot.hangs, shoot.limb, shoot.open, shoot.rank],
+                            };
+                            bins[bin].push(child);
+                            if let Some(prev) = previous {
+                                if prev_bins.len() <= bin {
+                                    prev_bins.resize_with(bin + 1, Vec::new);
+                                }
+                                let sidx = prev_bins[bin].len();
+                                prev_bins[bin].push(prev);
+                                if copy_key_for_shoots.is_some() {
+                                    self.prev_shoot_slots.push((bin, sidx));
+                                }
+                            }
+                        }
+                        if let Some(k) = copy_key_for_shoots
+                            && let Some(Some(entry)) = self.next_copies.get_mut(&k)
+                        {
+                            entry.shoot_end = self.prev_shoot_slots.len();
+                        }
+                    }
                 }
             }
         }
@@ -1562,7 +1712,7 @@ impl Actors for Crowd {
                         Some(VertexBufferLayout {
                             array_stride: size_of::<Instance>() as u64,
                             step_mode: VertexStepMode::Instance,
-                            attributes: &vertex_attr_array![7=>Float32x4,8=>Float32x4,9=>Float32x4,10=>Float32x4,11=>Float32x4,12=>Float32x2],
+                            attributes: &vertex_attr_array![7=>Float32x4,8=>Float32x4,9=>Float32x4,10=>Float32x4,11=>Float32x4,12=>Float32x2,13=>Float32x4,14=>Float32x4,15=>Float32x4],
                         }),
                     ],
                     compilation_options: Default::default(),
@@ -1768,6 +1918,11 @@ impl Actors for Crowd {
             .extend(self.plots.iter().flat_map(|p| &p.joints).map(held));
         let sides = sides(lens);
         let coarser = coarser(scene);
+        self.shoot_pixel = match scene.settings.picture.woods.needles {
+            Needles::Off => 0.,
+            Needles::Normal => 0.006,
+            Needles::Far => 0.010,
+        };
         self.gather(0, lens.anchor, wants_targets, |middle, radius, core| {
             if sides
                 .iter()
@@ -2115,6 +2270,7 @@ fn tree_motion_uses_the_last_picture_even_across_shadow_views() {
     let mut encoder = device.create_command_encoder(&Default::default());
     let mut crowd = Crowd::default();
     crowd.shapes.push(Shape {
+        shoots: Vec::new(),
         levels: vec![Layer {
             page: 0,
             first: [0; 2],

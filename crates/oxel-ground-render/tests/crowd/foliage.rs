@@ -466,3 +466,178 @@ fn pine_contrast_in_the_first_fifteen_metres() {
     }
     assert!(missed.is_empty(), "missing needle contrast: {missed:?}");
 }
+
+/// The near geometry has its own pigment. Green in the gap would mean
+/// that the sheet behind the blade was still being drawn.
+#[test]
+fn a_shoot_replaces_its_sheet_by_apparent_width() {
+    use oxel_ground_render::crowd::{Needles, Shoot};
+    let mut stage = Stage::against("0.", true);
+    let white = Picture {
+        colour: image::RgbImage::from_pixel(1, 1, image::Rgb([255; 3])),
+        relief: image::RgbImage::from_pixel(1, 1, image::Rgb([128, 128, 255])),
+    };
+    stage.crowd.wear(
+        Pictures::new(&stage.gpu.device, &stage.gpu.queue, &[], &[white]).expect("one white sheet"),
+    );
+    let green = stage.crowd.coat(&Coat {
+        skin: Some(Skin::Page(0)),
+        ..GREEN
+    });
+    let mut sheet = leafy(green, 1, 0.5, f32::INFINITY);
+    for v in &mut sheet.corners {
+        v.position = [v.arm[0], 3.7 + v.arm[1], 0.];
+    }
+    let tree = stage.crowd.shape(&stage.gpu, &[sheet]);
+    let mut blade = bush(stage.coat, 1, 0.5, f32::INFINITY);
+    for v in &mut blade.corners {
+        v.position = [0.08 * v.arm[0], v.arm[1], 0.];
+        v.uv = [1., 0.];
+    }
+    let shape = stage.crowd.shape(&stage.gpu, &[blade]);
+    stage.crowd.shoots(
+        tree,
+        vec![Shoot {
+            shape,
+            at: [0., 3.7, 0.],
+            turn: [0., 0., 0., 1.],
+            scale: 1.,
+            rank: 0.5,
+            limb: 0.,
+            hangs: 3.7,
+            open: 1.,
+        }],
+    );
+    stage.crowd.plots = one(tree, None);
+    for (needles, range, close) in [
+        (Needles::Off, 1.5, false),
+        (Needles::Normal, 1.5, true),
+        (Needles::Normal, 3.5, false),
+        (Needles::Far, 3.5, true),
+        (Needles::Far, 8., false),
+    ] {
+        let mut options = settings(Upscale::Off);
+        options.picture.woods.needles = needles;
+        let (image, _) = stage.frame(lens(range), VIEW, options);
+        let centre = image.get_pixel(96, 72);
+        let beside = image.get_pixel(107, 72);
+        if close {
+            assert!(
+                centre[0] > 235 && centre[1] < 10 && beside[1] < 10,
+                "{needles:?} at {range} m: {centre:?}, {beside:?}"
+            );
+        } else {
+            assert!(
+                centre[1] > 235 && centre[0] < 10 && beside[1] > 235,
+                "{needles:?} at {range} m: {centre:?}, {beside:?}"
+            );
+        }
+    }
+}
+
+/// A cylindrical needle ribbon wider than one pixel is opaque; a subpixel
+/// needle expands to roughly a pixel and fades its coverage proportionally
+/// instead of vanishing or blooming solid.
+#[test]
+fn a_subpixel_needle_fades_into_coverage_without_vanishing() {
+    use oxel_ground_render::crowd::{Needles, Shoot};
+    let mut stage = Stage::against("0.", true);
+    let white = Picture {
+        colour: image::RgbImage::from_pixel(1, 1, image::Rgb([255; 3])),
+        relief: image::RgbImage::from_pixel(1, 1, image::Rgb([128, 128, 255])),
+    };
+    stage.crowd.wear(
+        Pictures::new(&stage.gpu.device, &stage.gpu.queue, &[], &[white]).expect("one white sheet"),
+    );
+    let green = stage.crowd.coat(&Coat {
+        skin: Some(Skin::Page(0)),
+        ..GREEN
+    });
+    let mut sheet = leafy(green, 1, 0.5, f32::INFINITY);
+    for v in &mut sheet.corners {
+        v.position = [v.arm[0], 3.7 + v.arm[1], 0.];
+    }
+    let tree = stage.crowd.shape(&stage.gpu, &[sheet]);
+
+    let make_needle = |stage: &mut Stage, width: f32| {
+        let half = 0.5 * width;
+        let arm = [0., half * 100., 0.];
+        let mut corners = Vec::new();
+        for (y, side) in [(-0.15, -1.), (-0.15, 1.), (0.0, -1.), (0.0, 1.), (0.15, 0.)] {
+            corners.push(Corner {
+                position: [0., y, 0.],
+                arm,
+                rank: side,
+                normal: [0., 0., 1.],
+                uv: [1., 0.],
+                tone: 0.,
+                open: 1.,
+                cut: true,
+                coat: stage.coat,
+                grows: true,
+                ..Corner::default()
+            });
+        }
+        let level = Level {
+            corners,
+            indices: vec![0, 1, 2, 1, 3, 2, 2, 3, 4],
+            until: f32::INFINITY,
+            whole: f32::INFINITY,
+            least: 1.,
+        };
+        stage.crowd.shape(&stage.gpu, &[level])
+    };
+    let thick = make_needle(&mut stage, 0.012);
+    let thin = make_needle(&mut stage, 0.0014);
+    let attach = |stage: &mut Stage, shape: usize| {
+        stage.crowd.shoots(
+            tree,
+            vec![Shoot {
+                shape,
+                at: [0., 3.7, 0.],
+                turn: [0., 0., 0., 1.],
+                scale: 1.,
+                rank: 0.5,
+                limb: 0.,
+                hangs: 3.7,
+                open: 1.,
+            }],
+        );
+    };
+    stage.crowd.plots = one(tree, None);
+
+    let peak_red = |img: &RgbaImage| -> u8 {
+        (92..=100)
+            .map(|x| img.get_pixel(x, 72)[0])
+            .max()
+            .unwrap_or(0)
+    };
+
+    // Thick needle (~3.5 px wide at 1.5 m) is fully opaque in both Off and Calm.
+    attach(&mut stage, thick);
+    for mode in [Upscale::Off, Upscale::Calm] {
+        let mut options = settings(mode);
+        options.picture.woods.needles = Needles::Normal;
+        let (img, _) = stage.frame(lens(1.5), VIEW, options);
+        let red = peak_red(&img);
+        assert!(
+            red > 220,
+            "thick needle should be opaque in {mode:?}, got peak red {red}"
+        );
+    }
+
+    // Thin needle (~0.40 px wide at 1.5 m) expands and attenuates into partial
+    // coverage in both Calm (continuous alpha) and Off (4x MSAA sample mask)
+    // without disappearing or saturating solid.
+    attach(&mut stage, thin);
+    for mode in [Upscale::Calm, Upscale::Off] {
+        let mut options = settings(mode);
+        options.picture.woods.needles = Needles::Normal;
+        let (img, _) = stage.frame(lens(1.5), VIEW, options);
+        let red = peak_red(&img);
+        assert!(
+            (25..=200).contains(&red),
+            "subpixel needle should blend partial coverage in {mode:?}, got peak red {red}"
+        );
+    }
+}
