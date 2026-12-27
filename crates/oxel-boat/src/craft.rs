@@ -809,7 +809,13 @@ impl Boat {
         let (hull, drives) = &self.skins;
         let name = |part: u64| DOCK | self.name << 8 | part;
         if self.near {
-            let push = ground.press(name(0), hull, &[v.hull_body(self.origin, dt)], &[], dt);
+            let bodies = [v.hull_body(self.origin, dt)];
+            let slip = &self.tuning.slip;
+            let push = if slip.enabled {
+                ground.slide(name(0), hull, &bodies, &[], dt, slip.sliding())
+            } else {
+                ground.press(name(0), hull, &bodies, &[], dt)
+            };
             v.borne = push[0].six.map(|j| j / dt);
         } else {
             v.borne = [0.; 6];

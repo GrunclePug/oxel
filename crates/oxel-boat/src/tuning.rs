@@ -27,6 +27,8 @@ params! {
         pub hull: Hull = Hull::default(), "hull";
         /// How wheel, levers and tilt answer the hands.
         pub helm: Helm = Helm::default(), "helm";
+        /// What the hull slides on when it runs ashore.
+        pub slip: Slip = Slip::default(), "slipway";
         /// How the sums are done.
         pub steps: Steps = Steps::default(), "steps";
     }
@@ -176,6 +178,58 @@ params! {
         pub abeam: f64 = 11., "air drag abeam" [0.0..=100., "m²", 0.5];
         /// How it carries the water beside it along.
         pub law: hull::Law = hull::Law::default(), "hull in the water";
+    }
+}
+params! {
+    #[derive(Debug)]
+    pub enum Surface {
+        Concrete = "concrete",
+        Wood = "wood",
+        Ice = "ice"
+    }
+}
+params! {
+    /// Assumed friction of the smooth painted bottom. Sand on the slipway
+    /// covers it where it lies. Engines and blades still cut into the bed.
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct Slip {
+        /// Use the sliding properties of the paint on hard surfaces and sand.
+        pub enabled: bool = true, "smooth hull";
+        /// Material where there is no loose ground over the slipway.
+        pub surface: Surface = Surface::Concrete, "hard surface";
+        /// Depth of water for full lubrication.
+        pub film: f64 = 0.001, "water film" [0.0001..=0.02, "m", 0.0001];
+        /// Sliding friction on dry concrete.
+        pub concrete: f64 = 0.55, "concrete dry" [0.0..=1., "", 0.01];
+        /// Sliding friction on flooded concrete.
+        pub concrete_wet: f64 = 0.40, "concrete wet" [0.0..=1., "", 0.01];
+        /// Sliding friction on dry timber.
+        pub wood: f64 = 0.35, "wood dry" [0.0..=1., "", 0.01];
+        /// Sliding friction on flooded timber.
+        pub wood_wet: f64 = 0.20, "wood wet" [0.0..=1., "", 0.01];
+        /// Sliding friction on dry ice below freezing.
+        pub ice: f64 = 0.08, "ice dry" [0.0..=1., "", 0.01];
+        /// Sliding friction on ice under meltwater.
+        pub ice_wet: f64 = 0.03, "ice wet" [0.0..=1., "", 0.01];
+        /// Sliding friction on uncovered sand. Calibrated with the bank and
+        /// outboards in together/run-ashore, which add to the freeing force.
+        pub sand: f64 = 0.22, "sand dry" [0.0..=1., "", 0.01];
+        /// Sliding friction on sand under water, before ploughing.
+        pub sand_wet: f64 = 0.17, "sand wet" [0.0..=1., "", 0.01];
+    }
+}
+impl Slip {
+    pub fn sliding(&self) -> oxel_ground::systems::ground::Sliding {
+        use oxel_ground::systems::ground::Sliding;
+        Sliding {
+            hard: match self.surface {
+                Surface::Concrete => [self.concrete, self.concrete_wet],
+                Surface::Wood => [self.wood, self.wood_wet],
+                Surface::Ice => [self.ice, self.ice_wet],
+            },
+            sand: [self.sand, self.sand_wet],
+            film: self.film,
+        }
     }
 }
 params! {

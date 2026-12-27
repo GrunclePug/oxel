@@ -14,6 +14,17 @@ use crate::{
 mod underside;
 pub use underside::{Under, Underside};
 
+/// Sliding friction of a smooth skin against a hard bed and against sand.
+/// Each pair gives the coefficient dry and under a film of water. The bed
+/// still sets the normal load and the resistance to ploughing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sliding {
+    pub hard: [f64; 2],
+    pub sand: [f64; 2],
+    /// Thickness of water for full lubrication, m.
+    pub film: f64,
+}
+
 pub trait Ground {
     fn sample(&self, x: f64, z: f64) -> Surface;
     /// How strongly the place pulls down, m/s², and at least a millimetre per second squared.
@@ -71,6 +82,19 @@ pub trait Ground {
                 six: [0.; 6],
             })
             .collect()
+    }
+    /// Like [`Self::press`], with friction for a smooth skin against each
+    /// material it touches. Grounds without those materials use ordinary contact.
+    fn slide(
+        &mut self,
+        who: u64,
+        skin: &Skin,
+        bodies: &[Body],
+        due: &[Push],
+        dt: f64,
+        _sliding: Sliding,
+    ) -> Vec<Push> {
+        self.press(who, skin, bodies, due, dt)
     }
     /// The water pushes a rod that goes through it, and gives way to it.
     fn immerse(&mut self, _rod: Immersion) -> Reaction {

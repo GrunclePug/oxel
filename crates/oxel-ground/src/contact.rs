@@ -1293,7 +1293,24 @@ impl Ground for Coupling {
         due: &[Push],
         dt: f64,
     ) -> Vec<Push> {
-        self.press_skin(crate::skin::Who::Guest(who), skin, bodies, due, dt)
+        self.press_skin(crate::skin::Who::Guest(who), (skin, None), bodies, due, dt)
+    }
+    fn slide(
+        &mut self,
+        who: u64,
+        skin: &Skin,
+        bodies: &[Body],
+        due: &[Push],
+        dt: f64,
+        sliding: ground::Sliding,
+    ) -> Vec<Push> {
+        self.press_skin(
+            crate::skin::Who::Guest(who),
+            (skin, Some(sliding)),
+            bodies,
+            due,
+            dt,
+        )
     }
     fn breathe(&mut self, at: [f64; 3], velocity: [f64; 3], air_m3: f64, largest_m: f64) {
         self.murk

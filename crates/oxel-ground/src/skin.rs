@@ -27,6 +27,7 @@ use oxel_soil::{
 };
 use oxel_systems::{
     Body, Push, Six, Slot,
+    ground::Sliding,
     skin::{Answer, Face, Medium, Skin, meet},
 };
 use oxel_vehicle::Cargo;
@@ -100,6 +101,8 @@ struct Ground {
     snow: Snow,
     /// Mud, and the depth from which on its pores are full.
     mud: f64,
+    sand: f64,
+    water: f64,
     table: f64,
 }
 
@@ -162,6 +165,7 @@ struct Bed<'a> {
     work: &'a mut Work,
     from: Location,
     grips: Vec<Grip>,
+    sliding: Option<Sliding>,
     throw: SkinThrow,
 }
 
@@ -425,6 +429,8 @@ impl Bed<'_> {
             soil: cell.layer.height(),
             snow: cell.env.snow(self.land.map.now),
             mud: cell.layer.fractions()[3],
+            sand: cell.layer.fractions()[1],
+            water: cell.env.water.depth,
             table: profile.table,
         });
         self.work.spots[i].ground = self.work.grounds.len() as u32;
@@ -467,8 +473,22 @@ impl Bed<'_> {
             });
         }
         let below = below.max(0.);
+        let soil = strong(below);
+        let grip = self.sliding.map_or(grip, |slide| {
+            let hard = below.max(1e-6) > ground.strata.depth();
+            let share = if hard { 1. } else { ground.sand };
+            let [dry, wet] = if hard { slide.hard } else { slide.sand };
+            let film = (ground.water / slide.film.max(f64::EPSILON)).clamp(0., 1.);
+            let rub = dry + (wet - dry) * film;
+            // The strength of rock and capillary bonds between sand grains still
+            // carry the load. They do not bond a smooth plate to the bed.
+            Grip {
+                rubs: (1. - share) * grip.rubs + share * rub / soil.friction.max(0.02),
+                sticks: (1. - share) * grip.sticks,
+            }
+        });
         Some((
-            Bearing::new(strong(below), reach).hold(face.out, grip, soaked(below)),
+            Bearing::new(soil, reach).hold(face.out, grip, soaked(below)),
             false,
         ))
     }
@@ -1051,6 +1071,7 @@ struct Record {
     due: Vec<Push>,
     pushes: Vec<Push>,
     stamp: u64,
+    sliding: Option<Sliding>,
     /// Its twist in the next tick if nothing but what is known pushes it, and the
     /// length of this one.
     expects: Option<(Six, f64)>,
@@ -1095,7 +1116,7 @@ impl Coupling {
     pub(crate) fn press_skin(
         &mut self,
         who: Who,
-        skin: &Skin,
+        (skin, sliding): (&Skin, Option<Sliding>),
         bodies: &[Body],
         due: &[Push],
         dt: f64,
@@ -1159,9 +1180,18 @@ impl Coupling {
                     six: [0.; 6],
                 })
                 .collect();
-        } else if !record.holds(bodies, due, self.map.changed(&record.tiles)) {
-            record.pushes =
-                self.meet_skin(&mut skins.work, &mut record.stand, skin, bodies, due, dt);
+        } else if record.sliding != sliding
+            || !record.holds(bodies, due, self.map.changed(&record.tiles))
+        {
+            record.sliding = sliding;
+            record.pushes = self.meet_skin(
+                &mut skins.work,
+                &mut record.stand,
+                (skin, sliding),
+                bodies,
+                due,
+                dt,
+            );
             record.bodies = bodies.to_vec();
             record.due = due.to_vec();
             record.stamp = self.map.changed(&record.tiles);
@@ -1185,7 +1215,7 @@ impl Coupling {
         let who = Who::Slot(slot.index().into());
         // What a propeller hands on to its body is up to its owner.
         let [one] = *bodies else {
-            return self.press_skin(who, skin, bodies, due, dt);
+            return self.press_skin(who, (skin, None), bodies, due, dt);
         };
         let more = self.skins.records.get(&who).and_then(|r| r.expects).map_or(
             [0.; 6],
@@ -1202,7 +1232,7 @@ impl Coupling {
             free: std::array::from_fn(|k| one.free[k] + more[k]),
             ..one
         };
-        let pushes = self.press_skin(who, skin, &[told], due, dt);
+        let pushes = self.press_skin(who, (skin, None), &[told], due, dt);
         let six: Six =
             std::array::from_fn(|k| pushes[0].six[k] + due.first().map_or(0., |p| p.six[k]));
         let gain =
@@ -1246,7 +1276,7 @@ impl Coupling {
         &mut self,
         work: &mut Work,
         stand: &mut Stand,
-        skin: &Skin,
+        (skin, sliding): (&Skin, Option<Sliding>),
         bodies: &[Body],
         due: &[Push],
         dt: f64,
@@ -1264,6 +1294,7 @@ impl Coupling {
             work,
             from,
             grips,
+            sliding,
             throw: SkinThrow::default(),
         };
         bed.work.sweeps.clear();

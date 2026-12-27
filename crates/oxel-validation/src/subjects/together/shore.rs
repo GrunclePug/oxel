@@ -143,15 +143,15 @@ fn fast() -> Lines {
             1.,
         )
         .must();
-        // The pull still grows while the hull climbs out of its bed. Where its furrow
-        // falls on the cells of the ground makes this 0.39 to 0.43.
+        // The pull still grows while the hull climbs out of its bed. The bank
+        // and the buried outboards contribute along with sliding friction.
         b.within(
             "cable: friction when it comes free",
             "1",
             rub,
             SALVORS[0]..=SALVORS[1] + 0.05,
         )
-        .gap("0.53 and not 0.45 at most, for a cause not found yet");
+        .must();
         b.near("sand lost", "m³", soil, 0., 1e-9).must();
         b.near("water lost", "m³", spilt, 0., 1e-9).must();
         b.curve("landing", ["s", "m/s"], curve);
