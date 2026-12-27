@@ -20,6 +20,7 @@ oxel-npc = { path = "crates/oxel-npc" }
 oxel-ui = { path = "crates/oxel-ui" }
 oxel-water = { path = "crates/oxel-water" }
 oxel-weather = { path = "crates/oxel-weather" }
+oxel-window = { path = "crates/oxel-window" }
 oxel-world = { path = "crates/oxel-world" }
 oxel-core = { path = "crates/oxel-core" }
 oxel-chunks = { path = "crates/oxel-chunks" }

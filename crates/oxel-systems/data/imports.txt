@@ -1,5 +1,5 @@
 anim asset core
-app asset audio core input landscape render ui water
+app asset audio core input landscape render ui water window
 asset
 audio
 boat ground whitewater
@@ -24,7 +24,7 @@ ground-render experimental ground hydro
 hydro soil systems
 input
 inventory asset core
-lab audio boat bodies bolts chunks chunks-render coat coat-render divide drift ground ground-render input machine-sound planet plants space validation-scenes vehicle walker whitewater
+lab audio boat bodies bolts chunks chunks-render coat coat-render divide drift ground ground-render input machine-sound planet plants space validation-scenes vehicle walker whitewater window
 landscape chunks core water
 lifeskill asset core inventory water
 machine-sound audio burn systems vehicle
@@ -52,4 +52,5 @@ walker ground hydro systems
 water
 weather asset
 whitewater ground
+window input
 world core

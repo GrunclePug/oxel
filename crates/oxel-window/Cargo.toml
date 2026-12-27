@@ -1,0 +1,18 @@
+[package]
+name = "oxel-window"
+description = "Native window, frame scheduling and presentation for Oxel"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+oxel-input = { workspace = true, features = ["window"] }
+wgpu.workspace = true
+winit.workspace = true
+
+[lints]
+workspace = true

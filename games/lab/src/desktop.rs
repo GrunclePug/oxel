@@ -11,13 +11,14 @@ use crate::{
     tuning::Habits,
     woods::{Ahead, Nursery},
 };
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use oxel_ground::systems::{
     clock::Live,
     cores,
     params::{Order, Value},
 };
 use oxel_ground_render::{Gpu, texture};
+use oxel_window::{Pace, Screen};
 use std::{
     fs::File,
     io::Write,
@@ -29,17 +30,13 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use wgpu::{
-    CommandEncoder, CurrentSurfaceTexture as SurfaceFrame, Instance, Surface, SurfaceConfiguration,
-    TextureFormat, TextureUsages, TextureView,
-};
+use wgpu::{CommandEncoder, Instance, TextureFormat, TextureUsages, TextureView};
 use winit::{
-    application::ApplicationHandler,
     dpi::LogicalSize,
     event::{ElementState, WindowEvent},
-    event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
+    event_loop::{ActiveEventLoop, EventLoop},
     keyboard::{KeyCode, PhysicalKey},
-    window::{Fullscreen, Window, WindowId},
+    window::{Fullscreen, Window},
 };
 
 /// Between two pictures of the opening, which leave the processors to those who make the world.
@@ -79,7 +76,7 @@ pub fn run(options: Options) -> Result<()> {
         farewell: None,
         error: None,
     };
-    let ran = event_loop.run_app(&mut app);
+    let ran = oxel_window::run(event_loop, &mut app);
     // Nobody opened a window. The driver must not be waking when the program ends.
     if let Some(begun) = app.begun.take() {
         drop(begun.instance.take());
@@ -135,8 +132,8 @@ impl Application {
         }));
     }
 }
-impl ApplicationHandler for Application {
-    fn resumed(&mut self, events: &ActiveEventLoop) {
+impl oxel_window::Client for Application {
+    fn open_window(&mut self, events: &ActiveEventLoop) {
         let Some(begun) = self.begun.take() else {
             return;
         };
@@ -150,14 +147,18 @@ impl ApplicationHandler for Application {
             }
         }
     }
-    fn window_event(&mut self, _: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+    fn screen(&mut self) -> Option<&mut Screen> {
+        self.active.as_mut().map(|s| &mut s.screen)
+    }
+    fn failed(&mut self, _: &ActiveEventLoop, error: anyhow::Error) {
+        self.error = Some(error);
+        self.leave();
+    }
+    fn input(&mut self, _: &ActiveEventLoop, event: WindowEvent) {
         let Some(s) = self.active.as_mut() else {
             return;
         };
-        if s.window.id() != id || !s.focus.accepts(&event) {
-            return;
-        }
-        let _ = s.input.on_window_event(&s.window, &event);
+        let _ = s.input.on_window_event(&s.screen.window, &event);
         match event {
             WindowEvent::CloseRequested => self.leave(),
             WindowEvent::Focused(true) => s.pads.forget(),
@@ -182,93 +183,64 @@ impl ApplicationHandler for Application {
                     }
                     PhysicalKey::Code(KeyCode::F11) => {
                         let new = s
+                            .screen
                             .window
                             .fullscreen()
                             .is_none()
                             .then_some(Fullscreen::Borderless(None));
-                        s.window.set_fullscreen(new);
+                        s.screen.window.set_fullscreen(new);
                     }
                     _ => {}
                 }
             }
-            WindowEvent::Resized(_) => {
-                s.dirty = true;
-                s.window.request_redraw();
-            }
-            WindowEvent::Occluded(hidden) => {
-                s.hidden = hidden;
-                s.pads.forget();
-                s.last = Instant::now();
-                if !hidden {
-                    s.window.request_redraw();
-                }
-            }
-            WindowEvent::RedrawRequested => {
-                if let Err(e) = s.draw() {
-                    self.error = Some(e);
-                    self.leave();
-                } else if let Some(limit) = self.options.start_within
-                    && matches!(s.phase, Phase::Playing(_))
-                {
-                    match s.steps.within(limit) {
-                        Ok(words) => println!("{words}"),
-                        Err(e) => self.error = Some(e),
-                    }
-                    self.leave();
-                }
-            }
+            WindowEvent::Occluded(_) => s.pads.forget(),
             _ => {}
         }
     }
-    fn about_to_wait(&mut self, events: &ActiveEventLoop) {
-        if let Some(last) = &self.farewell {
-            if last.is_there() {
-                events.exit();
-            }
-            events.set_control_flow(ControlFlow::WaitUntil(Instant::now() + CALM));
-            return;
-        }
+    fn redraw(&mut self, _: &ActiveEventLoop) {
         let Some(s) = self.active.as_mut() else {
             return;
         };
-        let size = s.window.inner_size();
-        if s.hidden || size.width == 0 || size.height == 0 {
-            events.set_control_flow(ControlFlow::Wait);
-        } else if let Some(t) = s.retry
-            && t > Instant::now()
+        if let Err(e) = s.draw() {
+            self.error = Some(e);
+            self.leave();
+        } else if let Some(limit) = self.options.start_within
+            && matches!(s.phase, Phase::Playing(_))
         {
-            events.set_control_flow(ControlFlow::WaitUntil(t));
-        } else if let Phase::Opening(_) = s.phase {
-            let now = Instant::now();
-            let due = s.last + CALM;
-            if due <= now {
-                s.window.request_redraw();
+            match s.steps.within(limit) {
+                Ok(words) => println!("{words}"),
+                Err(e) => self.error = Some(e),
             }
-            let next = if due <= now { now + CALM } else { due };
-            events.set_control_flow(ControlFlow::WaitUntil(next));
+            self.leave();
+        }
+    }
+    fn pace(&self) -> Pace {
+        if let Some(last) = &self.farewell {
+            if last.is_there() {
+                Pace::Done
+            } else {
+                Pace::Closing(CALM)
+            }
+        } else if self
+            .active
+            .as_ref()
+            .is_some_and(|s| matches!(s.phase, Phase::Opening(_)))
+        {
+            Pace::Opening(CALM)
         } else {
-            events.set_control_flow(ControlFlow::Wait);
-            s.window.request_redraw();
+            Pace::Play
         }
     }
 }
 
 /// The window with the card and the panels, which is there from the first moment.
 struct Session {
-    instance: Instance,
-    surface: Surface<'static>,
-    window: Arc<Window>,
-    config: SurfaceConfiguration,
+    screen: Screen,
     gpu: Gpu,
     input: egui_winit::State,
     display: Display,
-    last: Instant,
-    hidden: bool,
-    dirty: bool,
-    focus: oxel_input::router::Focus,
     ctrl: bool,
     pads: Reader,
-    retry: Option<Instant>,
     steps: Arc<Steps>,
     phase: Phase,
 }
@@ -336,8 +308,9 @@ impl Session {
         }
         config.present_mode = wgpu::PresentMode::Fifo;
         config.desired_maximum_frame_latency = 2;
-        surface.configure(&gpu.device, &config);
-        let display = Display::new(&gpu, config.format);
+        let format = config.format;
+        let mut screen = Screen::new(window.clone(), &instance, &gpu.device, surface, config);
+        let display = Display::new(&gpu, format);
         let input = egui_winit::State::new(
             display.ctx.clone(),
             egui::ViewportId::ROOT,
@@ -348,28 +321,21 @@ impl Session {
         );
         let play = {
             let (gpu, options, steps) = (gpu.clone(), opts.clone(), steps.clone());
-            let (size, format) = ([config.width, config.height], config.format);
+            let size = screen.size().into();
             Some(Making::start("lab-opening", move || {
                 let world = (world, nursery, wood);
                 Play::new(&gpu, size, format, (options, habits), world, &steps)
             }))
         };
+        screen.reset();
         window.request_redraw();
         Ok(Self {
-            instance,
-            surface,
-            window,
-            config,
+            screen,
             gpu,
             input,
             display,
-            last: Instant::now(),
-            hidden: false,
-            dirty: false,
-            focus: Default::default(),
             ctrl: false,
             pads: Reader::open(),
-            retry: None,
             steps: steps.clone(),
             phase: Phase::Opening(Opening {
                 place: (opts.map, opts.site()?),
@@ -381,46 +347,13 @@ impl Session {
 
     fn draw(&mut self) -> Result<()> {
         crate::memory::check()?;
-        let actual = self.window.inner_size();
-        if self.hidden || actual.width == 0 || actual.height == 0 {
-            self.last = Instant::now();
+        let Some(image) = self.screen.acquire()? else {
             return Ok(());
-        }
-        self.retry = None;
-        let size = [actual.width, actual.height];
-        if self.dirty || [self.config.width, self.config.height] != size {
-            self.config.width = actual.width;
-            self.config.height = actual.height;
-            self.surface.configure(&self.gpu.device, &self.config);
-            self.dirty = false;
-        }
-        let image = match self.surface.get_current_texture() {
-            SurfaceFrame::Success(image) => image,
-            SurfaceFrame::Suboptimal(image) => {
-                self.dirty = true;
-                image
-            }
-            SurfaceFrame::Outdated => {
-                self.dirty = true;
-                return Ok(());
-            }
-            SurfaceFrame::Lost => {
-                self.surface = self.instance.create_surface(self.window.clone())?;
-                self.dirty = true;
-                return Ok(());
-            }
-            SurfaceFrame::Timeout | SurfaceFrame::Occluded => {
-                self.last = Instant::now();
-                self.retry = Some(self.last + Duration::from_millis(65));
-                return Ok(());
-            }
-            SurfaceFrame::Validation => bail!("GPU rejected the window surface"),
         };
-        let now = Instant::now();
-        let elapsed = now
-            .duration_since(replace(&mut self.last, now))
-            .as_secs_f64();
-        let raw = self.input.take_egui_input(&self.window);
+        let size = self.screen.size().into();
+        let (now, interval) = self.screen.tick();
+        let elapsed = interval.as_secs_f64();
+        let raw = self.input.take_egui_input(&self.screen.window);
         let target = image.texture.create_view(&Default::default());
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
         self.phase.go_on()?;
@@ -433,23 +366,23 @@ impl Session {
                     self.gpu.compiling.now(),
                 );
                 let says = std::mem::take(&mut screen.platform_output);
-                self.input.handle_platform_output(&self.window, says);
+                self.input.handle_platform_output(&self.screen.window, says);
                 self.display
                     .paint(&self.gpu, encoder, &target, size, screen);
-                self.window.pre_present_notify();
-                self.gpu.queue.present(image);
+                self.screen.present(&self.gpu.queue, image);
                 return Ok(());
             }
             Phase::Playing(play) => play,
         };
-        self.pads.pass(&mut play.game.desk, self.window.has_focus());
+        self.pads
+            .pass(&mut play.game.desk, self.screen.window.has_focus());
         play.resize(&self.display.ctx);
         if play.frames == 0 {
             play.remember(&self.display.ctx);
         }
         let mut overlay = self.display.ui(raw, &mut play.game, Some(elapsed));
         let says = std::mem::take(&mut overlay.platform_output);
-        self.input.handle_platform_output(&self.window, says);
+        self.input.handle_platform_output(&self.screen.window, says);
         let asked = Instant::now();
         play.travel(&self.gpu);
         play.frames += 1;
@@ -463,8 +396,7 @@ impl Session {
         let drawn = Instant::now();
         self.display
             .paint(&self.gpu, encoder, &target, size, overlay);
-        self.window.pre_present_notify();
-        self.gpu.queue.present(image);
+        self.screen.present(&self.gpu.queue, image);
         if let (Some(file), Some(mut record)) = (&mut play.log, record) {
             // Processor time of this frame: panels, world, scene and submission.
             let marks = [now, asked, taken, drawn, Instant::now()];
@@ -685,7 +617,7 @@ mod tests {
             steps: Arc::default(),
             play: Some(Making::start("test", move || {
                 wait.recv()?;
-                bail!("this machine has no game")
+                anyhow::bail!("this machine has no game")
             })),
         });
         for _ in 0..3 {

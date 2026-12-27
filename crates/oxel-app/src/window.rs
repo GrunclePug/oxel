@@ -9,12 +9,12 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, anyhow};
 use oxel_core::{Game, Snapshot};
 use oxel_render::{AdapterChoice, Gpu, RenderConfig, RenderState, Renderer, UiDrawList};
-use winit::application::ApplicationHandler;
+use oxel_window::Screen;
 use winit::dpi::PhysicalSize;
-use winit::event::{DeviceEvent, DeviceId, ElementState, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::event::{DeviceEvent, ElementState, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::PhysicalKey;
-use winit::window::{CursorGrabMode, Window, WindowId};
+use winit::window::{CursorGrabMode, Window};
 
 use crate::Client;
 use crate::boot::{Boot, Poll, Start};
@@ -60,15 +60,12 @@ pub(crate) fn run<'a, G: Game>(
         Ok(event_loop) => event_loop,
         Err(e) => return (Err(e), boot.into_session()),
     };
-    // Redraw requests drive the loop; FIFO presentation paces it.
-    event_loop.set_control_flow(ControlFlow::Wait);
     let mut ui = UiContext::new();
     ui.set_theme(client.ui_theme);
     let mut app = App {
         client,
         options,
         boot,
-        focus: Default::default(),
         router: Router::new(options.live),
         ui,
         profile,
@@ -90,7 +87,7 @@ pub(crate) fn run<'a, G: Game>(
     // A game without terrain has its session already; one with terrain
     // sets up its saves when the session starts.
     app.start_saves();
-    let result = event_loop.run_app(&mut app).context("run event loop");
+    let result = oxel_window::run(event_loop, &mut app).context("run event loop");
     app.finish_write();
     let result = match (result, app.error) {
         (_, Some(e)) | (Err(e), None) => Err(e),
@@ -136,7 +133,6 @@ struct App<'a, G: Game> {
     client: &'a Client<G::Action>,
     options: &'a Options<'a>,
     boot: Boot<'a, G>,
-    focus: oxel_input::router::Focus,
     router: Router,
     ui: UiContext,
     profile: Option<&'a mut Profile>,
@@ -254,15 +250,11 @@ fn halves_of(base: Resolution, res: Resolution) -> u32 {
 
 /// The window and everything that draws into it, created once the event loop is running.
 struct View {
-    // Field order is drop order: the surface goes before the window it draws to.
-    surface: wgpu::Surface<'static>,
-    config: wgpu::SurfaceConfiguration,
+    screen: Screen,
     // The format frames are drawn in: the surface's, or its sRGB form.
     view_format: wgpu::TextureFormat,
     renderer: Renderer,
     gpu: Gpu,
-    window: Arc<Window>,
-    last: Instant,
     /// When the window opened, for the loading time.
     opened: Instant,
 }
@@ -316,7 +308,7 @@ impl<G: Game> App<'_, G> {
             .or_else(|| caps.formats.first().copied())
             .ok_or_else(|| anyhow!("the surface supports no formats on this adapter"))?;
         let view_format = format.add_srgb_suffix();
-        let mut config = wgpu::SurfaceConfiguration {
+        let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format,
             color_space: wgpu::SurfaceColorSpace::Auto,
@@ -331,10 +323,7 @@ impl<G: Game> App<'_, G> {
                 vec![view_format]
             },
         };
-        let size = fit(window.inner_size(), &gpu).unwrap_or(PhysicalSize::new(1, 1));
-        config.width = size.width;
-        config.height = size.height;
-        surface.configure(&gpu.device, &config);
+        let mut screen = Screen::new(window, &gpu.instance, &gpu.device, surface, config);
         let render = RenderConfig {
             width: res.width,
             height: res.height,
@@ -345,17 +334,15 @@ impl<G: Game> App<'_, G> {
         };
         let renderer =
             Renderer::new(&gpu, render, &(self.client.assets)()).context("create renderer")?;
+        screen.reset();
         let view = View {
-            surface,
-            config,
+            screen,
             view_format,
             renderer,
             gpu,
-            window,
-            last: now(),
             opened: now(),
         };
-        view.window.request_redraw();
+        view.screen.window.request_redraw();
         Ok(view)
     }
 
@@ -468,7 +455,7 @@ impl<G: Game> App<'_, G> {
                 }
                 if let Some(view) = &mut self.view {
                     // The time spent loading isn't play time.
-                    view.last = now();
+                    view.screen.reset();
                     match render.as_deref().map(RenderState::from_ron).transpose() {
                         Ok(Some(Some(state))) => view.renderer.resume(&state),
                         Ok(Some(None)) => {
@@ -506,7 +493,7 @@ impl<G: Game> App<'_, G> {
     fn close_menu(&mut self, event_loop: &ActiveEventLoop) {
         self.menu = None;
         if let Some(view) = &mut self.view {
-            view.last = now();
+            view.screen.reset();
         }
         // Opened from the pause menu: back to it, still holding the pointer free.
         if self.pause.is_some() {
@@ -634,7 +621,7 @@ impl<G: Game> App<'_, G> {
         self.route(event_loop, route);
         if let Some(view) = &mut self.view {
             // The paused time isn't owed to the simulation.
-            view.last = now();
+            view.screen.reset();
         }
     }
 
@@ -740,7 +727,7 @@ impl<G: Game> App<'_, G> {
             .context("draw the terrain")?;
         renderer.resume(&state);
         view.renderer = renderer;
-        view.last = now();
+        view.screen.reset();
         self.halves = halves;
         self.say(format!("pixel scale {}x{}", res.width, res.height));
         Ok(())
@@ -825,7 +812,7 @@ impl<G: Game> App<'_, G> {
                     view.opened.elapsed().as_secs_f64()
                 );
                 // The wait is no time the game should catch up on.
-                view.last = now();
+                view.screen.reset();
             }
             Poll::Running => {}
         }
@@ -833,9 +820,7 @@ impl<G: Game> App<'_, G> {
             .boot
             .session_mut()
             .expect("the session runs once the terrain is ready");
-        let t = now();
-        let elapsed = t.duration_since(view.last);
-        view.last = t;
+        let (t, elapsed) = view.screen.tick();
         self.fps_counter.update(elapsed);
         // Escape opens the pause menu once the game runs, in live play.
         self.router.set_menu(self.options.live);
@@ -885,7 +870,7 @@ impl<G: Game> App<'_, G> {
             .render(&view.gpu, runner.prev(), runner.curr(), alpha);
         let rendered = now();
 
-        let screen_size = (view.config.width, view.config.height);
+        let screen_size = view.screen.size();
         let scale = UiContext::recommend_scale(screen_size.1);
         self.ui.begin_frame(screen_size, scale);
 
@@ -965,26 +950,18 @@ impl<G: Game> App<'_, G> {
 /// What the loading frame says while the terrain is built.
 const LOADING: &str = "Generating the world...";
 
-/// `size`, shrunk to what the device can render to; `None` while it's zero (minimized).
-fn fit(size: PhysicalSize<u32>, gpu: &Gpu) -> Option<PhysicalSize<u32>> {
-    if size.width == 0 || size.height == 0 {
-        return None;
-    }
-    let max = gpu.device.limits().max_texture_dimension_2d;
-    Some(PhysicalSize::new(size.width.min(max), size.height.min(max)))
-}
-
 impl View {
     /// Captures or releases the pointer, and says whether it's captured now.
     /// Locked where the platform can (Wayland), confined where it can't (X11);
     /// raw motion arrives either way.
     fn grab(&self, on: bool) -> bool {
         let result = if on {
-            self.window
+            self.screen
+                .window
                 .set_cursor_grab(CursorGrabMode::Locked)
-                .or_else(|_| self.window.set_cursor_grab(CursorGrabMode::Confined))
+                .or_else(|_| self.screen.window.set_cursor_grab(CursorGrabMode::Confined))
         } else {
-            self.window.set_cursor_grab(CursorGrabMode::None)
+            self.screen.window.set_cursor_grab(CursorGrabMode::None)
         };
         let captured = match result {
             Ok(()) => on,
@@ -993,7 +970,7 @@ impl View {
                 false
             }
         };
-        self.window.set_cursor_visible(!captured);
+        self.screen.window.set_cursor_visible(!captured);
         captured
     }
 
@@ -1002,7 +979,7 @@ impl View {
     fn loading(&mut self, ui: &mut UiContext) -> anyhow::Result<()> {
         let empty = Snapshot::default();
         self.renderer.render(&self.gpu, &empty, &empty, 1.0);
-        let screen = (self.config.width, self.config.height);
+        let screen = self.screen.size();
         let scale = UiContext::recommend_scale(screen.1);
         ui.begin_frame(screen, scale);
         let font = self.renderer.ui_font();
@@ -1021,39 +998,10 @@ impl View {
         Ok(())
     }
 
-    fn resize(&mut self, size: PhysicalSize<u32>) {
-        let Some(size) = fit(size, &self.gpu) else {
-            return;
-        };
-        self.config.width = size.width;
-        self.config.height = size.height;
-        self.surface.configure(&self.gpu.device, &self.config);
-    }
-
     /// Presents the canvas; returns the present pass's GPU time when profiling.
     fn present(&mut self) -> anyhow::Result<Option<Duration>> {
-        let frame = match self.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(frame)
-            | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
-            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
-                return Ok(None);
-            }
-            wgpu::CurrentSurfaceTexture::Outdated => {
-                self.surface.configure(&self.gpu.device, &self.config);
-                return Ok(None);
-            }
-            wgpu::CurrentSurfaceTexture::Lost => {
-                self.surface = self
-                    .gpu
-                    .instance
-                    .create_surface(Arc::clone(&self.window))
-                    .context("recreate lost surface")?;
-                self.surface.configure(&self.gpu.device, &self.config);
-                return Ok(None);
-            }
-            wgpu::CurrentSurfaceTexture::Validation => {
-                return Err(anyhow!("surface validation error"));
-            }
+        let Some(frame) = self.screen.acquire()? else {
+            return Ok(None);
         };
         let target = frame.texture.create_view(&wgpu::TextureViewDescriptor {
             format: Some(self.view_format),
@@ -1063,17 +1011,16 @@ impl View {
             &self.gpu,
             &target,
             self.view_format,
-            (self.config.width, self.config.height),
+            self.screen.size(),
             false,
         );
-        self.window.pre_present_notify();
-        self.gpu.queue.present(frame);
+        self.screen.present(&self.gpu.queue, frame);
         Ok(gpu_time)
     }
 }
 
-impl<G: Game> ApplicationHandler for App<'_, G> {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+impl<G: Game> oxel_window::Client for App<'_, G> {
+    fn open_window(&mut self, event_loop: &ActiveEventLoop) {
         if self.view.is_some() || self.error.is_some() {
             return;
         }
@@ -1089,18 +1036,18 @@ impl<G: Game> ApplicationHandler for App<'_, G> {
         }
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
-        if self.error.is_some() || !self.focus.accepts(&event) {
+    fn screen(&mut self) -> Option<&mut Screen> {
+        self.view.as_mut().map(|view| &mut view.screen)
+    }
+    fn failed(&mut self, events: &ActiveEventLoop, error: anyhow::Error) {
+        self.fail(events, error);
+    }
+    fn input(&mut self, event_loop: &ActiveEventLoop, event: WindowEvent) {
+        if self.error.is_some() {
             return;
         }
         let route = match event {
             WindowEvent::CloseRequested => Route::Quit,
-            WindowEvent::Resized(size) => {
-                if let Some(view) = &mut self.view {
-                    view.resize(size);
-                }
-                Route::Ignore
-            }
             WindowEvent::Focused(focused) => {
                 if !focused {
                     self.ui.set_shift(false);
@@ -1203,51 +1150,51 @@ impl<G: Game> ApplicationHandler for App<'_, G> {
                     self.ui.is_dragging(),
                 )
             }
-            WindowEvent::RedrawRequested => {
-                let starting = self.boot.session().is_none();
-                match self.redraw() {
-                    Ok((true, action, paused)) => {
-                        if starting {
-                            self.start_saves();
-                        }
-                        if self
-                            .writing
-                            .as_ref()
-                            .is_some_and(std::thread::JoinHandle::is_finished)
-                        {
-                            self.finish_write();
-                        }
-                        self.menu_action(event_loop, action);
-                        if let Err(e) = self.pause_action(event_loop, paused) {
-                            return self.fail(event_loop, e);
-                        }
-                        let tick = self.ticks();
-                        if let (Some(a), Some(manager)) = (&mut self.autosave, &self.saves)
-                            && self.menu.is_none()
-                            && self.pause.is_none()
-                            && self.writing.is_none()
-                        {
-                            match a.due_for(tick, manager) {
-                                Ok(Some(slot)) => self.save(&slot, true),
-                                Ok(None) => {}
-                                Err(e) => self.say(format!("autosave failed: {e:#}")),
-                            }
-                        }
-                        if let Some(view) = &self.view {
-                            view.window.request_redraw();
-                        }
-                    }
-                    Ok((false, _, _)) => event_loop.exit(),
-                    Err(e) => self.fail(event_loop, e),
-                }
-                Route::Ignore
-            }
             _ => Route::Ignore,
         };
         self.route(event_loop, route);
     }
 
-    fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
+    fn redraw(&mut self, event_loop: &ActiveEventLoop) {
+        if self.error.is_some() {
+            return;
+        }
+        let starting = self.boot.session().is_none();
+        match self.redraw() {
+            Ok((true, action, paused)) => {
+                if starting {
+                    self.start_saves();
+                }
+                if self
+                    .writing
+                    .as_ref()
+                    .is_some_and(std::thread::JoinHandle::is_finished)
+                {
+                    self.finish_write();
+                }
+                self.menu_action(event_loop, action);
+                if let Err(e) = self.pause_action(event_loop, paused) {
+                    return self.fail(event_loop, e);
+                }
+                let tick = self.ticks();
+                if let (Some(a), Some(manager)) = (&mut self.autosave, &self.saves)
+                    && self.menu.is_none()
+                    && self.pause.is_none()
+                    && self.writing.is_none()
+                {
+                    match a.due_for(tick, manager) {
+                        Ok(Some(slot)) => self.save(&slot, true),
+                        Ok(None) => {}
+                        Err(e) => self.say(format!("autosave failed: {e:#}")),
+                    }
+                }
+            }
+            Ok((false, _, _)) => event_loop.exit(),
+            Err(e) => self.fail(event_loop, e),
+        }
+    }
+
+    fn device(&mut self, event: DeviceEvent) {
         if let DeviceEvent::MouseMotion { delta } = event
             && self.router.is_grabbed()
             && let Some(session) = self.boot.session_mut()

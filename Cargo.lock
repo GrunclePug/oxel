@@ -2492,6 +2492,7 @@ dependencies = [
  "oxel-render",
  "oxel-ui",
  "oxel-water",
+ "oxel-window",
  "ron",
  "serde",
  "tempfile",
@@ -2845,6 +2846,7 @@ dependencies = [
  "oxel-vehicle",
  "oxel-walker",
  "oxel-whitewater",
+ "oxel-window",
  "serde",
  "serde_json",
  "wgpu",
@@ -3208,6 +3210,16 @@ dependencies = [
  "oxel-boat",
  "oxel-ground",
  "rayon",
+]
+
+[[package]]
+name = "oxel-window"
+version = "0.164.2"
+dependencies = [
+ "anyhow",
+ "oxel-input",
+ "wgpu",
+ "winit",
 ]
 
 [[package]]
