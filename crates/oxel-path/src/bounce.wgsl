@@ -2,6 +2,7 @@ enable wgpu_ray_query;
 
 // Whatever is asked for, one draw may not hold the card for ever.
 const MOST_SAMPLES = 4096u;
+const MOST_CANDIDATES = 256u;
 struct View {
     clip: mat4x4f, inverse: mat4x4f,
     eye: vec3f, reach: f32,
@@ -24,6 +25,28 @@ fn position(pixel: vec2i, z: f32) -> vec3f {
     let uv = (vec2f(pixel) + 0.5) / vec2f(textureDimensions(depth));
     let h = view.inverse * vec4f(uv * vec2f(2.,-2.) + vec2f(-1.,1.), z, 1.);
     return h.xyz / h.w;
+}
+
+// Choose the nearer continuation on each axis. Never form a plane
+// across a depth jump. Winding always faces the shaded side of the seam.
+fn tangent(pixel:vec2i,p:vec3f,axis:vec2i)->vec3f {
+    let end=vec2i(textureDimensions(depth))-vec2i(1);
+    let a=clamp(pixel-axis,vec2i(0),end);
+    let b=clamp(pixel+axis,vec2i(0),end);
+    let za=textureLoad(depth,a,0);
+    let zb=textureLoad(depth,b,0);
+    let da=p-position(a,max(za,1e-7));
+    let db=position(b,max(zb,1e-7))-p;
+    return select(da,db,za<=0. || (zb>0. && dot(db,db)<dot(da,da)));
+}
+fn geometric(pixel:vec2i,p:vec3f,n:vec3f)->vec3f {
+    let x=tangent(pixel,p,vec2i(1,0));
+    let y=tangent(pixel,p,vec2i(0,1));
+    let size=0.002+4.*distance(p,view.eye)/f32(textureDimensions(depth).y);
+    let face=cross(x,y);
+    let outer=face*inverseSqrt(max(dot(face,face),1e-20));
+    if max(length(x),length(y))>size || abs(dot(n,outer))<0.5 { return n; }
+    return select(outer,-outer,dot(n,outer)<0.);
 }
 
 fn visible_surface(p: vec3f, incoming: vec3f, fallback: Surface) -> Surface {
@@ -57,12 +80,21 @@ fn hemisphere(n: vec3f, uv: vec2f) -> vec3f {
     return n*sqrt(1.-uv.y) + sqrt(uv.y)*(x*cos(theta)+cross(n,x)*sin(theta));
 }
 
-// All triangles in this scene are opaque. Visibility can stop at any hit.
+// Opaque triangles commit in hardware. A cutout only commits on the
+// painted part of a leaf, for the continuation and both light rays.
+fn trace_ray(p:vec3f,way:vec3f,what:u32,flags:u32)->RayIntersection {
+    var q:ray_query;
+    rayQueryInitialize(&q,scene,RayDesc(flags,what,0.,view.reach,p,way));
+    for (var i=0u; i<MOST_CANDIDATES; i++) {
+        if !rayQueryProceed(&q) { return rayQueryGetCommittedIntersection(&q); }
+        if accept(rayQueryGetCandidateIntersection(&q)) { rayQueryConfirmIntersection(&q); }
+    }
+    // A dense stack of transparent leaves may exhaust the traversal budget.
+    rayQueryTerminate(&q);
+    return rayQueryGetCommittedIntersection(&q);
+}
 fn open(p: vec3f, way: vec3f, what: u32) -> bool {
-    var q: ray_query;
-    rayQueryInitialize(&q,scene,RayDesc(5u,what,0.,view.reach,p,way));
-    rayQueryProceed(&q);
-    return rayQueryGetCommittedIntersection(&q).kind == RAY_QUERY_INTERSECTION_NONE;
+    return trace_ray(p,way,what,4u).kind == RAY_QUERY_INTERSECTION_NONE;
 }
 
 const INV_PI = 0.318309886;
@@ -75,10 +107,7 @@ fn sunlight(p: vec3f, n: vec3f, what: u32) -> vec3f {
 }
 
 fn incoming_light(p: vec3f, way: vec3f, what: u32, key: u32, sky: vec2f) -> vec3f {
-    var q: ray_query;
-    rayQueryInitialize(&q,scene,RayDesc(1u,what,0.,view.reach,p,way));
-    rayQueryProceed(&q);
-    let hit = rayQueryGetCommittedIntersection(&q);
+    let hit = trace_ray(p,way,what,0u);
     // A miss below the horizon is never a light source.
     if hit.kind == RAY_QUERY_INTERSECTION_NONE {
         return select(vec3f(0.),view.diffuse*INV_PI,way.y>0.);
@@ -98,13 +127,21 @@ fn incoming_light(p: vec3f, way: vec3f, what: u32, key: u32, sky: vec2f) -> vec3
     let z = textureLoad(depth,pixel,0);
     let guide = textureLoad(normals,pixel,0);
     let normal = guide.xyz;
-    let share = select(1.,guide.w,INDIRECT_ONLY);
-    if share <= 0. { discard; }
-    if z <= 0. || dot(normal,normal) < 0.5 { discard; }
+    let resolved=edge(pixel,z,guide.w);
+    let share = select(1.,select(guide.w,-1.-guide.w,guide.w<0.),INDIRECT_ONLY);
+    if share <= 0. || z <= 0. || dot(normal,normal) < 0.5 {
+        clear_sample(pixel);
+        if INDIRECT_ONLY { return resolved; }
+        discard;
+    }
     let p = position(pixel,z);
-    if distance(p,view.eye) > view.reach { discard; }
+    if distance(p,view.eye) > view.reach {
+        clear_sample(pixel);
+        if INDIRECT_ONLY { return resolved; }
+        discard;
+    }
     let n = normalize(normal);
-    let origin = p + (view.bias + 2e-4*distance(p,view.eye))*n;
+    let origin = p + (view.bias + 2e-4*distance(p,view.eye))*geometric(pixel,p,n);
     let index = u32(pixel.y)*textureDimensions(depth).x + u32(pixel.x) + view.seed;
     let shift = vec2f(dice(index),dice(index ^ 0x8da6b343u));
     var total = vec3f(0.);
@@ -118,5 +155,8 @@ fn incoming_light(p: vec3f, way: vec3f, what: u32, key: u32, sky: vec2f) -> vec3
         if !INDIRECT_ONLY { total += sunlight(origin,n,what); }
         total += incoming_light(origin,hemisphere(n,uv),what,key,sky);
     }
-    return vec4f(textureLoad(albedo,pixel,0).rgb * (total*(share/f32(min(view.samples,MOST_SAMPLES)))),1.);
+    let light=collect(pixel,p,n,total/f32(min(view.samples,MOST_SAMPLES)));
+    // Every eligible writer contributes to history, even beside a seam.
+    let bounce_light=textureLoad(albedo,pixel,0).rgb * light * share;
+    return resolved+vec4f((1.-resolved.a)*bounce_light,0.);
 }

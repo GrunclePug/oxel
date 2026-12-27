@@ -1,6 +1,13 @@
 //! A diffuse reference for a renderer with a ray scene and a G-buffer.
 //! The caller owns the meshes and builds the TLAS once for all lighting.
-//! Submit one draw per view before changing its inputs. There is no history.
+//! Submit one draw per view before changing its inputs.
+mod history;
+use history::History;
+pub use history::Motion;
+mod surfaces;
+pub use surfaces::{Span, Surfaces};
+mod builds;
+pub use builds::Builds;
 use bytemuck::{Pod, Zeroable};
 use wgpu::*;
 
@@ -94,12 +101,22 @@ pub enum Lighting {
     Indirect,
 }
 
+/// Geometry for a renderer that also supplies four coverage samples
+/// of opaque actors and a packed material table.
+pub struct Guides<'a> {
+    pub motion: Option<(&'a TextureView, [u32; 2])>,
+    pub paint: &'a Surfaces,
+    pub colour: &'a TextureView,
+    pub depth: &'a TextureView,
+}
+
 /// One per view. Recreate on a change of attachments, material buffer or
 /// TLAS allocation. Rebuilding the contents needs no new bindings.
 pub struct Bounce {
     pipeline: RenderPipeline,
     uniform: Buffer,
-    group: BindGroup,
+    groups: Vec<BindGroup>,
+    history: Option<History>,
 }
 
 impl Bounce {
@@ -114,6 +131,33 @@ impl Bounce {
         material_shader: &str,
         lighting: Lighting,
     ) -> Self {
+        Self::create(device, scene, material_shader, lighting, None)
+    }
+
+    pub fn guided(
+        device: &Device,
+        scene: Scene<'_>,
+        material_shader: &str,
+        guides: Guides<'_>,
+    ) -> Self {
+        Self::create(
+            device,
+            scene,
+            material_shader,
+            Lighting::Indirect,
+            Some(guides),
+        )
+    }
+
+    fn create(
+        device: &Device,
+        scene: Scene<'_>,
+        material_shader: &str,
+        lighting: Lighting,
+        guides: Option<Guides<'_>>,
+    ) -> Self {
+        let tracking = guides.as_ref().and_then(|g| g.motion);
+        let history = tracking.map(|(_, size)| History::new(device, size));
         let indirect = lighting == Lighting::Indirect;
         let label = Some("Diffuse bounce");
         let module = device.create_shader_module(ShaderModuleDescriptor {
@@ -122,6 +166,18 @@ impl Bounce {
                 [
                     include_str!("bounce.wgsl"),
                     material_shader,
+                    if history.is_some() {
+                        include_str!("reuse.wgsl")
+                    } else {
+                        "fn clear_sample(pixel:vec2i) {}
+                        fn collect(pixel:vec2i,p:vec3f,n:vec3f,fresh:vec3f)->vec3f {return fresh;}"
+                    },
+                    if guides.is_some() {
+                        concat!(include_str!("hits.wgsl"), include_str!("edges.wgsl"))
+                    } else {
+                        "fn accept(h:RayIntersection)->bool {return true;}
+                         fn edge(p:vec2i,z:f32,t:f32)->vec4f{return vec4f(0.);}"
+                    },
                     if indirect {
                         "const INDIRECT_ONLY = true;"
                     } else {
@@ -152,7 +208,7 @@ impl Bounce {
                     blend: indirect.then_some(BlendState {
                         color: BlendComponent {
                             src_factor: BlendFactor::One,
-                            dst_factor: BlendFactor::One,
+                            dst_factor: BlendFactor::OneMinusSrcAlpha,
                             operation: BlendOperation::Add,
                         },
                         alpha: BlendComponent::REPLACE,
@@ -170,7 +226,7 @@ impl Bounce {
             usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let resources = [
+        let mut resources = vec![
             uniform.as_entire_binding(),
             scene.instances.as_binding(),
             BindingResource::TextureView(scene.depth),
@@ -178,31 +234,91 @@ impl Bounce {
             BindingResource::TextureView(scene.albedo),
             scene.materials.as_entire_binding(),
         ];
-        let mut binding = 0..;
-        let entries = resources.map(|resource| BindGroupEntry {
-            binding: binding.next().expect("six bindings"),
-            resource,
-        });
-        let group = device.create_bind_group(&BindGroupDescriptor {
-            label,
-            layout: &pipeline.get_bind_group_layout(0),
-            entries: &entries,
-        });
+        if let Some(g) = guides {
+            resources.extend([
+                g.paint.faces.as_entire_binding(),
+                BindingResource::TextureView(&g.paint.leaves),
+                BindingResource::TextureView(g.colour),
+                BindingResource::TextureView(g.depth),
+            ]);
+        }
+        let make = |resources: &[BindingResource<'_>]| {
+            let entries: Vec<_> = resources
+                .iter()
+                .enumerate()
+                .map(|(i, r)| BindGroupEntry {
+                    binding: i as u32,
+                    resource: r.clone(),
+                })
+                .collect();
+            device.create_bind_group(&BindGroupDescriptor {
+                label,
+                layout: &pipeline.get_bind_group_layout(0),
+                entries: &entries,
+            })
+        };
+        let groups = if let (Some(h), Some((motion, _))) = (&history, tracking) {
+            resources.extend([
+                BindingResource::TextureView(motion),
+                h.params.as_entire_binding(),
+                h.tiles[0].as_entire_binding(),
+                h.tiles[1].as_entire_binding(),
+            ]);
+            let first = make(&resources);
+            resources.swap(12, 13);
+            vec![first, make(&resources)]
+        } else {
+            vec![make(&resources)]
+        };
         Self {
             pipeline,
             uniform,
-            group,
+            groups,
+            history,
         }
+    }
+
+    pub fn reuses(&self) -> bool {
+        self.history.is_some()
+    }
+
+    pub fn forget(&mut self) {
+        if let Some(h) = &mut self.history {
+            h.forget();
+        }
+    }
+
+    pub fn frame(
+        &mut self,
+        queue: &Queue,
+        pass: &mut RenderPass<'_>,
+        mut view: View,
+        motion: Motion,
+    ) {
+        if view.samples == 0 {
+            self.forget();
+            return;
+        }
+        let i = self
+            .history
+            .as_mut()
+            .map_or(0, |h| h.update(queue, &mut view, motion));
+        self.record(queue, pass, &view, i);
     }
 
     /// Draw into loaded linear RGBA16F. Keep sky, distant surfaces and alpha.
     pub fn draw(&self, queue: &Queue, pass: &mut RenderPass<'_>, view: &View) {
+        assert!(!self.reuses(), "use frame() with motion for temporal reuse");
+        self.record(queue, pass, view, 0);
+    }
+
+    fn record(&self, queue: &Queue, pass: &mut RenderPass<'_>, view: &View, index: usize) {
         if view.samples == 0 {
             return;
         }
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(view));
         pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &self.group, &[]);
+        pass.set_bind_group(0, &self.groups[index], &[]);
         pass.draw(0..3, 0..1);
     }
 }

@@ -103,6 +103,15 @@ fn draw(
     output: &Texture,
     view: &View,
 ) -> Vec<[f32; 3]> {
+    render(device, queue, output, |pass| bounce.draw(queue, pass, view))
+}
+
+fn render(
+    device: &Device,
+    queue: &Queue,
+    output: &Texture,
+    record: impl FnOnce(&mut RenderPass<'_>),
+) -> Vec<[f32; 3]> {
     let mut cmd = device.create_command_encoder(&Default::default());
     let attachment = RenderPassColorAttachment {
         view: &output.create_view(&Default::default()),
@@ -118,7 +127,7 @@ fn draw(
             color_attachments: &[Some(attachment)],
             ..Default::default()
         });
-        bounce.draw(queue, &mut pass, view);
+        record(&mut pass);
     }
     let buffer = device.create_buffer(&BufferDescriptor {
         label: None,
@@ -162,12 +171,12 @@ fn only_the_near_side_picks_up_strong_red_light() {
     };
     let mut cmd = device.create_command_encoder(&Default::default());
     let mut tlas = wall(&device, &mut cmd);
-    let texture = |format| {
+    let target = |format, sample_count| {
         device.create_texture(&TextureDescriptor {
             label: None,
             size: SIZE,
             mip_level_count: 1,
-            sample_count: 1,
+            sample_count,
             dimension: TextureDimension::D2,
             format,
             usage: TextureUsages::TEXTURE_BINDING
@@ -176,6 +185,7 @@ fn only_the_near_side_picks_up_strong_red_light() {
             view_formats: &[],
         })
     };
+    let texture = |format| target(format, 1);
     let depth = texture(TextureFormat::Depth32Float).create_view(&Default::default());
     let output = texture(TextureFormat::Rgba16Float);
     let [normals, albedo] = std::array::from_fn(|_| {
@@ -259,6 +269,9 @@ fn only_the_near_side_picks_up_strong_red_light() {
     let reference = draw(&device, &queue, &bounce, &output, &view);
     view.samples = 4096;
     let many = draw(&device, &queue, &bounce, &output, &view);
+    // The safety ceiling must bound both work and the divisor.
+    view.samples = 8192;
+    assert_eq!(draw(&device, &queue, &bounce, &output, &view), many);
     let error = reference
         .iter()
         .zip(many)
@@ -314,6 +327,79 @@ fn only_the_near_side_picks_up_strong_red_light() {
             .iter()
             .all(|p| (p[0] - 0.5).abs() < 0.001)
     );
+    // A single row also exercises the bottom partial tile on every rotation.
+    let motion = texture(TextureFormat::Rg16Float).create_view(&Default::default());
+    let paint = oxel_path::Surfaces::new(&device);
+    let covered = |format| target(format, 4).create_view(&Default::default());
+    let mut history = Bounce::guided(
+        &device,
+        Scene {
+            instances: &tlas,
+            materials: &materials,
+            depth: &depth,
+            normals: &normals,
+            albedo: &albedo,
+        },
+        MATERIAL,
+        oxel_path::Guides {
+            motion: Some((&motion, [SIZE.width, SIZE.height])),
+            paint: &paint,
+            colour: &covered(TextureFormat::Rgba16Float),
+            depth: &covered(TextureFormat::Depth32Float),
+        },
+    );
+    let mut sample = |scale, previous| {
+        let mut light = view;
+        if let Some(scale) = scale {
+            light.diffuse = [scale * std::f32::consts::PI; 3];
+        } else {
+            light.samples = 0;
+        }
+        render(&device, &queue, &output, |pass| {
+            history.frame(
+                &queue,
+                pass,
+                light,
+                oxel_path::Motion {
+                    previous,
+                    jitter: [0.; 2],
+                    render_per_output: [1.; 2],
+                },
+            );
+        })
+    };
+    let same = Some(view.clip);
+    assert!(
+        sample(Some(1.), None)
+            .iter()
+            .all(|p| (p[0] - 0.5).abs() < 0.001)
+    );
+    for _ in 0..4 {
+        assert!(
+            sample(Some(0.94), same)
+                .iter()
+                .all(|p| p[0] > 0.471 && p[0] < 0.5)
+        );
+    }
+    // No draw wrote the other slot. Never revive its older contents.
+    sample(None, same);
+    assert!(
+        sample(Some(1.), same)
+            .iter()
+            .all(|p| (p[0] - 0.5).abs() < 0.001)
+    );
+    // An incompatible depth, a cut and a light switch all discard the past.
+    let mut far = view.clip;
+    far[3][3] = 2.;
+    for prev in [Some(far), None] {
+        assert!(
+            sample(Some(1.), prev)
+                .iter()
+                .all(|p| (p[0] - 0.5).abs() < 0.001)
+        );
+        sample(Some(0.94), same);
+    }
+    assert!(sample(Some(0.), same).iter().all(|p| *p == [0.; 3]));
     view.samples = 0;
     assert!(
         draw(&device, &queue, &indirect, &output, &view)
