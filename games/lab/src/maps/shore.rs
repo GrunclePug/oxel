@@ -244,9 +244,9 @@ fn single() -> Vec<(Tree, Location, f64)> {
             put(Tree::alone(kind, 0.14), PLOTS[0] - 12. + 8. * k as f64, z);
         }
     }
-    // Three to run into, behind the plots.
-    for (k, thick) in [0.12, 0.3, 0.5].into_iter().enumerate() {
-        put(Tree::alone(&PINE, thick), 9. + 9. * k as f64, -97.);
+    // Three to run into, behind the plots; the smallest stands close enough for the middle one's trunk to knock it down.
+    for (x, thick) in [(13., 0.10), (18., 0.3), (27., 0.5)] {
+        put(Tree::alone(&PINE, thick), x, -97.);
     }
     // The first place on the way to the lake that is so near to it, m.
     let beach = |x: f64, far: f64| {

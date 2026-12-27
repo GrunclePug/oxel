@@ -936,6 +936,51 @@ fn a_falling_tree_meets_its_neighbour() {
     assert!(problems.is_empty(), "failures:\n{}", problems.join("\n"));
 }
 
+/// The Lake pine pair behind the plots: a 0.30 m pine felled into a 0.10 m pine 5 m away knocks
+/// the small pine cleanly to the ground.
+#[test]
+fn a_falling_pine_knocks_down_the_small_pine() {
+    let mut world = Domain::new_empty(loam);
+    let forest = Forest::join(&mut world);
+    let big = forest.plant(&mut world, Tree::alone(&PINE, 0.3), at(18., 0.), 0.);
+    let small = forest.plant(&mut world, Tree::alone(&PINE, 0.10), at(13., 0.), 0.);
+    forest.saw(&mut world, big, 0.4, [-1., 0., 0.]);
+    let mut first_touch = None;
+    let mut hit_ground = None;
+    for tick in 0..60 * 15 {
+        world.step_empty(TICK, at(15., 0.));
+        let moved = forest.moved(&world);
+        if let Some(s) = moved
+            .iter()
+            .filter(|d| d.name == small)
+            .max_by(|a, b| top(a).y.total_cmp(&top(b).y))
+        {
+            if first_touch.is_none() {
+                first_touch = Some(tick);
+            }
+            if hit_ground.is_none() && top(s).y < 0.35 * s.tree.height {
+                hit_ground = Some(tick);
+            }
+        }
+    }
+    let moved = forest.moved(&world);
+    let small_top = moved
+        .iter()
+        .filter(|d| d.name == small)
+        .map(|d| top(d).y)
+        .fold(f64::INFINITY, f64::min);
+    let small_h = Tree::alone(&PINE, 0.10).height;
+    println!(
+        "pine knock: first_touch={first_touch:?}, hit_ground={hit_ground:?}, small_top={small_top:.2} m / {small_h:.2} m, awake={}",
+        forest.awake(&world)
+    );
+    assert!(first_touch.is_some(), "falling pine never touched small pine");
+    assert!(
+        small_top < 0.35 * small_h,
+        "small pine did not go down: top {small_top:.2} m of {small_h:.2} m"
+    );
+}
+
 /// A falling tree landing on an already-sleeping log with a lower slot must not pass through it.
 #[test]
 fn a_falling_tree_rests_on_a_sleeping_log() {
