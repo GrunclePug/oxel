@@ -93,19 +93,38 @@ pub fn poles() -> Vec<Pole> {
 /// rocks on the surrounding stony hills. All six strips, lanes, poles and berths stay clear.
 pub fn things() -> Vec<Thing> {
     let mut all = Vec::new();
-    // Substantial cast-concrete proving-ground kerbs along the open west apron: full-width
-    // square crossings (18 cm tall), staggered single-wheel articulation kerbs, angled
-    // crossings, and a 22 cm high step kerb.
+    // Cast-concrete proving-ground kerbs along the open west apron: full-width double bars
+    // sunk past their vertical toe so the chamfered face starts at gravel level (~10 cm proud,
+    // climbable cleanly at 20 km/h), staggered articulation kerbs, angled crossings, and a
+    // taller step kerb before the rock-crawl garden.
     for z in [18., 25., 32., 39.] {
-        all.push(Thing::new(&kinds::WHEEL_STOP, [-52.2, z], 0.).scaled(1.8));
+        for x in [-53.45, -50.95] {
+            all.push(
+                Thing::new(&kinds::WHEEL_STOP, [x, z], 0.)
+                    .scaled(1.35)
+                    .sunk(0.04),
+            );
+        }
     }
-    for (x, z) in [(-53.6, 44.5), (-50.8, 47.5), (-53.6, 50.5), (-50.8, 53.5)] {
-        all.push(Thing::new(&kinds::WHEEL_STOP, [x, z], 0.).scaled(1.6));
+    for (x, z) in [(-53.4, 44.5), (-51.0, 47.5), (-53.4, 50.5), (-51.0, 53.5)] {
+        all.push(
+            Thing::new(&kinds::WHEEL_STOP, [x, z], 0.)
+                .scaled(1.3)
+                .sunk(0.038),
+        );
     }
     for (z, yaw) in [(58.5, 0.35), (64.5, -0.35)] {
-        all.push(Thing::new(&kinds::WHEEL_STOP, [-52.2, z], yaw).scaled(1.8));
+        all.push(
+            Thing::new(&kinds::WHEEL_STOP, [-52.2, z], yaw)
+                .scaled(1.35)
+                .sunk(0.04),
+        );
     }
-    all.push(Thing::new(&kinds::WHEEL_STOP, [-52.2, 69.5], 0.).scaled(2.2));
+    all.push(
+        Thing::new(&kinds::WHEEL_STOP, [-52.2, 69.5], 0.)
+            .scaled(1.5)
+            .sunk(0.04),
+    );
     // Kerbs edging the near apron behind the starting line and along the east border.
     for i in 0..6 {
         let mid = strips::middle(i);

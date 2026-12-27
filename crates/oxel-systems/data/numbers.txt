@@ -452,7 +452,7 @@
  114 games/lab/src/hud/parameters.rs
   74 games/lab/src/maps/bay.rs
   41 games/lab/src/maps/firs.rs
- 236 games/lab/src/maps/grounds.rs
+ 241 games/lab/src/maps/grounds.rs
  380 games/lab/src/maps/lake.rs
  132 games/lab/src/maps/lakeside.rs
  147 games/lab/src/maps/mod.rs
