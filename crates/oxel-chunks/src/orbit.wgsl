@@ -39,6 +39,62 @@ fn product(a:vec3f,b:vec3f)->f32 {
     return a.x*b.x+a.y*b.y+a.z*b.z;
 }
 
+// The integer wall test matches orbit.rs. A pair holds low then high
+// word, including the carry from each 16-bit partial product.
+fn wide(a:u32,b:u32)->vec2u {
+    let lo=(a&65535u)*(b&65535u);
+    let x=(a>>16u)*(b&65535u)+(lo>>16u);
+    let y=(a&65535u)*(b>>16u)+(x&65535u);
+    return vec2u((lo&65535u)|(y<<16u),(a>>16u)*(b>>16u)+(x>>16u)+(y>>16u));
+}
+fn fixed_mul(a:i32,b:i32)->i32 {
+    let p=wide(u32(abs(a)),u32(abs(b)));
+    let v=i32((p.y<<3u)+(((p.x>>28u)+1u)>>1u));
+    return select(v,-v,(a<0)!=(b<0));
+}
+fn square_add(sum:vec2u,a:i32)->vec2u {
+    let sq=wide(u32(abs(a)),u32(abs(a)));
+    let lo=sum.x+sq.x;
+    return vec2u(lo,sum.y+sq.y+u32(lo<sum.x));
+}
+fn fixed_scale(x:vec3f,r:f32)->f32 {
+    let a=abs(x);
+    let top=max(max(a.x,a.y),max(a.z,r));
+    return bitcast<f32>(clamp(282u-(bitcast<u32>(top)>>23u),1u,254u)<<23u);
+}
+fn wall(r:Ray,face:u32,axis:u32,end:f32,slope:f32,radius:f32,h:f32)->f32 {
+    let one=536870912.;
+    let m=fixed_scale(r.eye,max(radius,abs(h)));
+    let v=fixed_scale(r.dir,0.);
+    let a=vec3i(r.eye*m);
+    let b=vec3i(r.dir*v);
+    let ap=array<i32,6>(a.x,a.y,-a.x,-a.y,a.z,-a.z);
+    let bp=array<i32,6>(b.x,b.y,-b.x,-b.y,b.z,-b.z);
+    let s=i32(slope*one);
+    var n=fixed_mul(s,ap[face])-ap[axis];
+    var d=bp[axis]-fixed_mul(s,bp[face]);
+    if abs(d)<33554432 {
+        let ratio=end*(m/v);
+        if !(ratio>=0. && ratio<8.) {return -1.;}
+        n=i32(ratio*134217728.);
+        d=134217728;
+    } else {
+        let shift=countLeadingZeros(u32(max(abs(n),abs(d))))-2u;
+        n=n<<shift;
+        d=d<<shift;
+    }
+    let rr=square_add(vec2u(0u),fixed_mul(d,i32(radius*m)+i32(h*m)));
+    var pp=vec2u(0u);
+    for(var k=0u;k<3u;k++) {
+        pp=square_add(pp,fixed_mul(d,a[k])+fixed_mul(n,b[k]));
+    }
+    if rr.y<pp.y || (rr.y==pp.y && rr.x<=pp.x) {return 0.;}
+    let diff=rr-pp;
+    let delta=f32(diff.y-u32(rr.x<pp.x))*4294967296.+f32(diff.x);
+    let unit=one/(m*f32(d));
+    return delta*unit*unit;
+}
+
 fn walk(r:Ray)->Result {
     var out:Result;
     out.steps=65536u;
@@ -51,7 +107,8 @@ fn walk(r:Ray)->Result {
     let n=nodes[2];
     let shell=chord(radius,impact,bitcast<f32>(nodes[1]),dd);
     if shell<0. {return out;}
-    var t=max(centre-sqrt(shell),0.);
+    let roundoff=0.000003814697265625*radius*radius;
+    var t=max(centre-sqrt(shell+roundoff/dd),0.);
     let last=centre+sqrt(shell);
     let limit=r.far/sqrt(dd);
     if t>last || t>=limit {return out;}
@@ -101,15 +158,26 @@ fn walk(r:Ray)->Result {
             if t<end {
                 let word=words[(face*n+cell.y)*n+cell.x];
                 if (out.steps&65535u)<65535u {out.steps++;}
-                let q=chord(radius,impact,bitcast<f32>(word&~1u),dd);
-                if q>=0. {
-                    let hit=max(t,centre-sqrt(q));
-                    if hit<end && hit<=centre+sqrt(q) {
-                        out.hit=vec4u(face+1u,cell/stride,select(1u,255u,(word&1u)!=0u));
-                        out.distance=hit*sqrt(dd);
-                        out.level=level;
-                        return out;
-                    }
+                let h=bitcast<f32>(word&~1u);
+                let q=chord(radius,impact,h,dd);
+                let b=centre-end;
+                var delta=-1.;
+                if !coarsen && end<limit && b>0. && abs(b*b-q)*dd<=roundoff {
+                    let slope=edge(cell[axis]+u32(forward[axis])*stride);
+                    delta=wall(r,face,edges[axis],end,slope,radius,h);
+                }
+                var hit=end;
+                if delta>=0. {
+                    let gap=delta/dd;
+                    hit=max(t,end-gap/(b+sqrt(b*b+gap)));
+                } else if q>=0. && t<=centre+sqrt(q) {
+                    hit=max(t,centre-sqrt(q));
+                }
+                if select((hit < end), (delta > 0.), (delta >= 0.)) {
+                    out.hit=vec4u(face+1u,cell/stride,select(1u,255u,(word&1u)!=0u));
+                    out.distance=hit*sqrt(dd);
+                    out.level=level;
+                    return out;
                 }
             }
             if end>=limit || end>last {return out;}

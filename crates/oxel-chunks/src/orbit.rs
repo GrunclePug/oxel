@@ -32,6 +32,64 @@ fn height(word: u32) -> f32 {
     f32::from_bits(word & !1)
 }
 
+// Scale each triple into signed fixed point. The largest component is
+// below 2^29. Pairs of products and the sum of three squares then fit
+// in i32 and u64 respectively, including at the cube seams.
+fn scale(v: f32) -> f32 {
+    f32::from_bits((282 - (v.to_bits() >> 23)).clamp(1, 254) << 23)
+}
+
+fn product(a: i32, b: i32) -> i32 {
+    let p = i64::from(a) * i64::from(b);
+    (p.signum() * ((p.abs() + (1 << 28)) >> 29)) as i32
+}
+
+/// Nonnegative squared radial clearance at a wall. Eliminate division:
+/// with distance parameter N/D on the ray, compare |D*eye+N*dir|²
+/// with (D*radius)². The comparison precedes conversion back to metres.
+fn wall(
+    eye: [f32; 3],
+    dir: [f32; 3],
+    [face, axis]: [usize; 2],
+    end: f32,
+    slope: f32,
+    radius: f32,
+    h: f32,
+) -> Option<f32> {
+    const ONE: f32 = (1 << 29) as f32;
+    let scale3 = |a: [f32; 3], r| scale(a.into_iter().map(f32::abs).fold(r, f32::max));
+    let m = scale3(eye, radius.max(h.abs()));
+    let v = scale3(dir, 0.);
+    let a = eye.map(|x| (x * m) as i32);
+    let b = dir.map(|x| (x * v) as i32);
+    let pr = |[x, y, z]: [i32; 3]| [x, y, -x, -y, z, -z];
+    let s = (slope * ONE) as i32;
+    let n = product(s, pr(a)[face]) - pr(a)[axis];
+    let d = pr(b)[axis] - product(s, pr(b)[face]);
+    // For a nearly parallel plane a rounded numerator moves the wall
+    // too far. Use the already computed crossing, scaled independently
+    // of the small component. The bounded ratio keeps both products
+    // inside the same 30-bit range as the other planes.
+    let (n, d) = if d.unsigned_abs() < 1 << 25 {
+        let ratio = end * (m / v);
+        if !(0.0..8.).contains(&ratio) {
+            return None;
+        }
+        ((ratio * 134217728.) as i32, 1 << 27)
+    } else {
+        let shift = n.unsigned_abs().max(d.unsigned_abs()).leading_zeros() - 2;
+        (n << shift, d << shift)
+    };
+    let square = |x: i32| u64::from(x.unsigned_abs()).pow(2);
+    let r = product(d, (radius * m) as i32 + (h * m) as i32);
+    let p2 = (0..3)
+        .map(|k| square(product(d, a[k]) + product(n, b[k])))
+        .sum::<u64>();
+    let delta = square(r).saturating_sub(p2);
+    let unit = ONE / (m * d as f32);
+    Some(delta as f32 * unit * unit)
+}
+
 impl Orbit {
     /// Sample (face, i, j) once per cell. The word is the bits of altitude
     /// in metres with bit 0 replaced by a water flag. Radii must be positive.
@@ -123,7 +181,10 @@ impl Orbit {
         if shell < 0. {
             return out;
         }
-        let mut t = (centre - shell.sqrt()).max(0.);
+        // Begin before the roundoff interval of the first cap. Otherwise a
+        // uniform planet can start in the cell after a grazing crossing.
+        let roundoff = 32. * f32::EPSILON * radius * radius;
+        let mut t = (centre - (shell + roundoff / dd).sqrt()).max(0.);
         let last = centre + shell.sqrt();
         let limit = far / dd.sqrt();
         if t > last || t >= limit {
@@ -188,21 +249,40 @@ impl Orbit {
                     if out[7] & 65535 < 65535 {
                         out[7] += 1;
                     }
-                    let q = chord(height(word));
-                    if q >= 0. {
-                        let hit = t.max(centre - q.sqrt());
-                        if hit < end && hit <= centre + q.sqrt() {
-                            return [
-                                face as u32 + 1,
-                                (i / stride) as u32,
-                                (j / stride) as u32,
-                                if word & 1 == 0 { 1 } else { 255 },
-                                (hit * dd.sqrt()).to_bits(),
-                                level,
-                                0,
-                                out[7],
-                            ];
-                        }
+                    let h = height(word);
+                    let q = chord(h);
+                    let b = centre - end;
+                    // The chord loses precision at planetary scale. Near
+                    // an approaching wall, decide ownership at the wall
+                    // itself. Equality belongs to the next angular cell.
+                    let near_wall =
+                        !coarsen && end < limit && b > 0. && (b * b - q).abs() * dd <= roundoff;
+                    let clearance = if near_wall {
+                        let slope = self.edge(cell[axis] + usize::from(forward[axis]) * stride);
+                        wall(eye, dir, [face, edges[axis]], end, slope, radius, h)
+                    } else {
+                        None
+                    };
+                    let hit = if let Some(delta) = clearance {
+                        // Rationalised root gives the distance back from the wall.
+                        let q = delta / dd;
+                        t.max(end - q / (b + (b * b + q).sqrt()))
+                    } else if q >= 0. && t <= centre + q.sqrt() {
+                        t.max(centre - q.sqrt())
+                    } else {
+                        end
+                    };
+                    if clearance.map_or(hit < end, |margin| margin > 0.) {
+                        return [
+                            face as u32 + 1,
+                            (i / stride) as u32,
+                            (j / stride) as u32,
+                            if word & 1 == 0 { 1 } else { 255 },
+                            (hit * dd.sqrt()).to_bits(),
+                            level,
+                            0,
+                            out[7],
+                        ];
                     }
                 }
                 if end >= limit || end > last {
