@@ -390,7 +390,7 @@ impl Guest for Rolls {
             hold(self.origin.translated(wheel.position));
         }
     }
-    fn rests(&mut self, road: &dyn Road, origin: Location) -> bool {
+    fn undisturbed(&mut self, road: &dyn Road, origin: Location) -> bool {
         self.stand(origin);
         self.parking.rests(&self.with, road)
     }

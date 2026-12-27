@@ -281,8 +281,8 @@ impl Guest for Met<'_> {
     fn supports(&self, hold: &mut dyn FnMut(Location)) {
         self.mover.supports(hold);
     }
-    fn rests(&mut self, road: &dyn Road, origin: Location) -> bool {
-        if !self.mover.rests(road, origin) {
+    fn undisturbed(&mut self, road: &dyn Road, origin: Location) -> bool {
+        if !self.mover.undisturbed(road, origin) {
             return false;
         }
         // A blow collected earlier in this tick still has to reach it.

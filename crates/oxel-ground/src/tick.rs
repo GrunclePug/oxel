@@ -58,7 +58,7 @@ pub trait Guest {
     }
     /// Whether nothing needs to be integrated this tick. Check for new
     /// loads and changes in the ground before saying yes.
-    fn rests(&mut self, _road: &dyn Road, _origin: Location) -> bool {
+    fn undisturbed(&mut self, _road: &dyn Road, _origin: Location) -> bool {
         false
     }
     /// Move on by `dt` seconds. Read heights, strength and water from `ground`,
@@ -588,7 +588,7 @@ impl Tick {
             }
             for guest in guests.iter_mut() {
                 land.drive(guest.at(), |road, origin| {
-                    if !guest.rests(road, origin) {
+                    if !guest.undisturbed(road, origin) {
                         guest.drive(road, origin, dt);
                         self.guest_steps += 1;
                     }
