@@ -1,5 +1,6 @@
 //! Continuous sound. Only the audio thread touches the generators and their delay lines.
 //! The simulation replaces a complete snapshot. A late callback takes the newest one.
+pub mod impacts;
 use crate::{Falloff, Listener, SAMPLE_RATE, spatial_gains};
 use glam::DVec3;
 
@@ -19,6 +20,10 @@ pub struct Path {
 }
 
 impl Path {
+    pub fn audible(&self) -> bool {
+        self.gains != [0.; 2]
+    }
+
     pub fn new(listener: &Listener, at: DVec3, relative_velocity: DVec3, muffled: bool) -> Self {
         let offset = at - listener.pos;
         let distance = offset.length() as f32;
@@ -100,10 +105,18 @@ impl Default for Voice {
 }
 
 impl Voice {
+    /// Forget the old world without replacing the delay buffer.
+    pub fn reset(&mut self) {
+        self.active = false;
+        self.gains = [0.; 2];
+        self.low = [0.; 2];
+        self.written = 0;
+    }
+
     /// No generator work for an absent source once the fade has finished.
     /// Returns true when the generator should start afresh.
     pub fn aim(&mut self, path: Path) -> bool {
-        let starts = !self.active && path.gains != [0.; 2];
+        let starts = !self.active && path.audible();
         if starts {
             self.delay = f64::from(path.delay);
             self.filter = path.filter;
@@ -120,7 +133,7 @@ impl Voice {
             return;
         }
         let path = &mut self.path;
-        let silent = path.gains == [0.; 2];
+        let silent = !path.audible();
         // Fade out before moving the tap on a teleport. A new source starts with
         // empty history, without having to clear over a second of samples in a callback.
         let jump = (self.delay - f64::from(path.delay)).abs() > 0.08 * f64::from(RATE);

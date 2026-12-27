@@ -124,6 +124,20 @@ impl Craft for Bench {
     fn here(&self, world: &Domain) -> Option<Location> {
         Some(self.works.as_ref()?.body(world)?.at)
     }
+    fn source<'a>(&'a self, world: &'a Domain) -> Option<crate::sound::Source<'a>> {
+        let bench = self.works.as_ref()?.bench(world);
+        let all = &bench.on.all;
+        Some(crate::sound::Source::Bench(
+            oxel_machine_sound::tools::Wrench {
+                nut: bench.nut,
+                tool: bench.tool,
+                radians: all.nuts[bench.nut].turned,
+                torque: all.torque(),
+                blows: all.blows(),
+                held: all.tool().is_some(),
+            },
+        ))
+    }
     fn show(&self, world: &Domain) -> Shown {
         let key = if self.kind == Exhibit::Wheel {
             WHEEL.key

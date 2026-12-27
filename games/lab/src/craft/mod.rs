@@ -221,7 +221,7 @@ pub trait Craft: Send {
     fn params(&mut self) -> Option<&mut dyn Params> {
         None
     }
-    fn motors<'a>(&'a self, _world: &'a Domain) -> Option<crate::sound::Motors<'a>> {
+    fn source<'a>(&'a self, _world: &'a Domain) -> Option<crate::sound::Source<'a>> {
         None
     }
     /// After the tick.

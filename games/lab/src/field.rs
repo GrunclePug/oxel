@@ -458,6 +458,7 @@ impl Field {
         self.weigh();
         self.drifts = site.show.is_none().then(|| Drifts::join(&mut self.world));
         self.bodies = site.show.is_none().then(|| Bodies::join(&mut self.world));
+        self.sound.change(&mut self.world, self.bodies.as_ref());
         self.poles = (self.bodies.as_ref()).map_or_else(Poles::default, |bodies| {
             Poles::plant(&mut self.world, bodies, &(self.report.map.poles)())
         });
@@ -639,6 +640,7 @@ impl Field {
         }
         self.helm = self.crafts.len();
         self.crafts.push(ship);
+        self.sound.change(&mut self.world, self.bodies.as_ref());
         self.weigh();
         self.retune();
         self.strokes.0.clear();
@@ -939,7 +941,10 @@ impl Field {
     pub fn take(&mut self, command: Command) -> Vec<Fault> {
         match command {
             Command::Orders(orders) => self.orders = Some(orders),
-            Command::Sound(feed) => self.sound.feed = feed,
+            Command::Sound(feed) => {
+                self.sound.feed = feed;
+                self.sound.change(&mut self.world, self.bodies.as_ref());
+            }
             Command::Listen(ears) => self.sound.ears = Some(ears),
             Command::Tap(helm) => self.taps.push(helm),
             Command::Release => self.taps.0.clear(),
@@ -972,7 +977,11 @@ impl Field {
                 if let (Some(woods), true) = (&self.woods, card.is_person()) {
                     // They may have got out since the last report.
                     let here = self.crafts[self.helm].1.show(&self.world);
-                    woods.saw(&mut self.world, here.at, here.heading(), aim);
+                    self.sound.saw(
+                        woods
+                            .saw(&mut self.world, here.at, here.heading(), aim)
+                            .map(|d| (here.at, d)),
+                    );
                     return vec![];
                 }
                 let slot = if card.is_pickup() {
@@ -1099,6 +1108,7 @@ impl Simulation for Field {
         {
             free -= time;
             self.world.brush(at, brush, time);
+            self.sound.stroke(at, brush);
             // Roots notice a hole that is dug beside them.
             if let Some(woods) = &self.woods {
                 woods.forest.watch(&mut self.world, Some(at));
@@ -1167,7 +1177,12 @@ impl Simulation for Field {
 
     fn state(&mut self) -> Report {
         self.look();
-        self.sound.publish(&self.world, &self.crafts, &self.report);
+        self.sound.publish(
+            &self.world,
+            &self.crafts,
+            &self.report,
+            self.bodies.as_ref(),
+        );
         self.report.clone()
     }
 
@@ -1263,7 +1278,7 @@ pub(crate) mod tests {
         o.helm.controls.throttle = throttle;
         Command::Orders(o)
     }
-    fn orders(paused: bool) -> Command {
+    pub(crate) fn orders(paused: bool) -> Command {
         Command::Orders(Orders {
             observer: None,
             rain: 0.,

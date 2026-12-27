@@ -1,11 +1,19 @@
 //! Sounds made by the running gear. One place in the mix per vehicle or outboard.
 //! A game hands in the same slot on successive ticks, even if it changes drivers.
+mod fire;
 mod motor;
+pub mod tools;
+pub use fire::Fire;
 mod tyres;
+mod water;
+pub use water::{Surf, Water};
 
 use glam::DVec3;
 use oxel_audio::{
-    live::{Path, Scene, Voice},
+    live::{
+        Path, Scene, Voice,
+        impacts::{Events, Impacts},
+    },
     weather::{Air, Weather},
 };
 use oxel_burn::piston::{Make, Motor as Piston};
@@ -34,6 +42,12 @@ params! {
         pub engine: f64 = 1., "engines" [0.0..=2., unit::PERCENT, 0.05];
         /// Rolling, loose stones and sliding.
         pub tyres: f64 = 1., "tyres" [0.0..=2., unit::PERCENT, 0.05];
+        /// Knocks, boots, gear levers, breaking wood and tools.
+        pub knocks: f64 = 1., "impacts and steps" [0.0..=2., unit::PERCENT, 0.05];
+        /// Bow wave, splashes and wake.
+        pub water: f64 = 1., "water" [0.0..=2., unit::PERCENT, 0.05];
+        /// Rockets and flames.
+        pub fire: f64 = 1., "rockets and fire" [0.0..=2., unit::PERCENT, 0.05];
         /// Gusts at the ears and rain on the roof, ground or water.
         pub weather: f64 = 1., "wind and rain" [0.0..=2., unit::PERCENT, 0.05];
     }
@@ -66,10 +80,29 @@ impl Drive {
 }
 
 #[derive(Default, Clone, Copy)]
+pub struct Footprint {
+    /// Ground material number, as in the vehicle.
+    pub material: u32,
+    /// Normal force in N, rolling and sliding speed in m/s.
+    pub load: f32,
+    pub speed: f32,
+    pub slip: f32,
+    /// Tyre radius and compressed patch dimensions, m.
+    pub radius: f32,
+    pub length: f32,
+    pub width: f32,
+    /// Surface moisture fraction and fraction of load carried by water.
+    pub wetness: f32,
+    pub afloat: f32,
+}
+
+#[derive(Default, Clone, Copy)]
 pub struct Machine {
     pub path: Path,
     pub drive: Drive,
     pub road: Road,
+    /// Wheel order is stable. Unloaded and absent wheels have zero load.
+    pub feet: [Footprint; 6],
 }
 
 impl Machine {
@@ -79,9 +112,10 @@ impl Machine {
         let pipe = DVec3::from(body.intake).distance(DVec3::from(body.pipe));
         let drive = Drive::piston(&v.power.make, &d.motor, d.crank, d.gear, pipe, false);
         let mut road = Road::default();
+        let mut feet = [Footprint::default(); 6];
         let mut total = 0.;
         let mut standing = 0.;
-        for w in &v.wheels {
+        for (i, w) in v.wheels.iter().enumerate() {
             standing += w.mount.load();
             if !w.grounded || w.normal_load <= 0. {
                 continue;
@@ -96,7 +130,21 @@ impl Machine {
                 .abs()
                 .max(w.omega.abs() * w.mount.tyre.radius);
             road.speed += (speed * load) as f32;
-            road.slip += (libm::hypot(speed * w.slip, side) * load) as f32;
+            let slip = libm::hypot(speed * w.slip, side);
+            road.slip += (slip * load) as f32;
+            if let Some(foot) = feet.get_mut(i) {
+                *foot = Footprint {
+                    material: w.material,
+                    load: w.normal_load as f32,
+                    speed: speed as f32,
+                    slip: slip as f32,
+                    radius: w.mount.tyre.radius as f32,
+                    length: patch.length as f32,
+                    width: patch.width as f32,
+                    afloat: w.afloat as f32,
+                    wetness: 0.,
+                };
+            }
             if let Some(weight) = road.weight.get_mut(w.material as usize) {
                 *weight += load as f32;
             }
@@ -107,7 +155,12 @@ impl Machine {
             road.slip /= total as f32;
             road.weight = road.weight.map(|w| w / standing.max(total) as f32);
         }
-        Self { path, drive, road }
+        Self {
+            path,
+            drive,
+            road,
+            feet,
+        }
     }
 }
 
@@ -115,6 +168,9 @@ impl Machine {
 pub struct Tick<const N: usize> {
     pub machines: [Machine; N],
     pub weather: Weather,
+    pub events: Events,
+    pub water: Water,
+    pub fire: [Fire; 3],
     pub sound: Sound,
 }
 impl<const N: usize> Default for Tick<N> {
@@ -122,6 +178,9 @@ impl<const N: usize> Default for Tick<N> {
         Self {
             machines: [Machine::default(); N],
             weather: Weather::default(),
+            events: Events::default(),
+            water: Water::default(),
+            fire: Default::default(),
             sound: Sound::default(),
         }
     }
@@ -143,8 +202,12 @@ struct Running {
 pub struct Traffic<const N: usize> {
     slots: Box<[Running]>,
     air: Air,
-    gains: [f32; 3],
-    target: [f32; 3],
+    gains: [f32; 6],
+    target: [f32; 6],
+    knocks: Impacts,
+    water: Voice,
+    surf: Surf,
+    fires: [fire::Roar; 3],
 }
 
 impl<const N: usize> Default for Traffic<N> {
@@ -162,8 +225,12 @@ impl<const N: usize> Default for Traffic<N> {
         Self {
             slots,
             air: Air::default(),
-            gains: [0.; 3],
-            target: [0.; 3],
+            gains: [0.; 6],
+            target: [0.; 6],
+            knocks: Impacts::default(),
+            water: Voice::default(),
+            surf: Surf::default(),
+            fires: Default::default(),
         }
     }
 }
@@ -172,13 +239,31 @@ impl<const N: usize> Scene for Traffic<N> {
     type Tick = Tick<N>;
     fn tune(&mut self, tick: &Self::Tick) {
         let sound = tick.sound;
-        self.target = [sound.engine, sound.tyres, sound.weather].map(|v| {
+        self.target = [
+            sound.engine,
+            sound.tyres,
+            sound.weather,
+            sound.knocks,
+            sound.water,
+            sound.fire,
+        ]
+        .map(|v| {
             if v.is_finite() {
                 v.clamp(0., 2.) as f32
             } else {
                 0.
             }
         });
+        if self.knocks.tune(&tick.events) {
+            self.air = Air::default();
+            self.water.reset();
+            for fire in &mut self.fires {
+                fire.reset();
+            }
+            for slot in &mut self.slots {
+                slot.voice.reset();
+            }
+        }
         for (i, (slot, source)) in self.slots.iter_mut().zip(&tick.machines).enumerate() {
             if slot.voice.aim(source.path) {
                 (slot.motor, slot.tyres) = generators(i);
@@ -189,14 +274,28 @@ impl<const N: usize> Scene for Traffic<N> {
             slot.tyres.tune(source.road);
         }
         self.air.tune(tick.weather);
+        if self.water.aim(tick.water.path) {
+            self.surf = Surf::default();
+        }
+        self.surf.tune(tick.water);
+        for (i, flame) in self.fires.iter_mut().enumerate() {
+            flame.tune(tick.fire[i], i);
+        }
     }
 
     fn sample(&mut self) -> [f32; 2] {
         for (gain, target) in self.gains.iter_mut().zip(self.target) {
             *gain += 0.003 * (target - *gain);
         }
-        let [engine, road, weather] = self.gains;
+        let [engine, road, weather, knocks, water, fire] = self.gains;
         let mut frame = self.air.sample().map(|s| s * weather);
+        for (ear, hit) in frame.iter_mut().zip(self.knocks.sample()) {
+            *ear += knocks * hit;
+        }
+        self.water.mix(&mut frame, || water * self.surf.sample());
+        for flame in &mut self.fires {
+            flame.mix(&mut frame, fire);
+        }
         for slot in &mut self.slots {
             slot.voice.mix(&mut frame, || {
                 engine * slot.motor.sample() + road * slot.tyres.sample()

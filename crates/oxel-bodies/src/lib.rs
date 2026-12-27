@@ -31,6 +31,7 @@ mod dig;
 mod floor;
 mod grip;
 mod guest;
+mod impact;
 mod inertia;
 mod joint;
 mod press;
@@ -41,6 +42,7 @@ mod solid;
 mod water;
 mod yard;
 pub use grip::Grip;
+pub use impact::{Impact, ImpactMaterial};
 pub use joint::Joint;
 pub use rapier3d_f64 as rapier;
 pub use rod::{Rod, Section, Stuff};
@@ -334,6 +336,33 @@ impl Bodies {
     /// Whether it sleeps and costs nothing.
     pub fn rests(&self, world: &Domain, body: Slot) -> bool {
         world.graph().look(&self.yard).rests(body)
+    }
+    /// Report blows closing faster than this many m/s at the point of contact.
+    /// Pass `None` to stop listening and clear the last tick. Off by default.
+    pub fn report_impacts(&self, world: &mut Domain, min_speed: Option<f64>) {
+        let mut yard = world.graph_mut().edit(&self.yard);
+        match min_speed {
+            Some(speed) => {
+                yard.impacts.get_or_insert_with(Default::default).min_speed = speed.max(0.)
+            }
+            None => yard.impacts = None,
+        }
+    }
+    /// Up to 32 of the strongest blows in the last tick after enabling
+    /// [reports](Self::report_impacts). Largest impulse times closing speed
+    /// first. Drop the slice before changing the world.
+    pub fn impacts<'a>(
+        &'a self,
+        world: &'a Domain,
+    ) -> impl std::ops::Deref<Target = [Impact]> + 'a {
+        struct Hits<'a>(std::sync::RwLockReadGuard<'a, Yard>);
+        impl std::ops::Deref for Hits<'_> {
+            type Target = [Impact];
+            fn deref(&self) -> &[Impact] {
+                self.0.impacts.as_ref().map_or(&[], |hits| &hits.all)
+            }
+        }
+        Hits(world.graph().look(&self.yard))
     }
     /// How many are awake.
     pub fn awake(&self, world: &Domain) -> usize {

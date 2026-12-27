@@ -340,10 +340,17 @@ pub(crate) fn clothe(world: &mut engine::PhysicsWorld, entry: &Entry) {
     } else {
         engine::InteractionGroups::default()
     };
-    for part in entry.solid.parts.iter().filter(|p| p.touches) {
+    for (index, part) in entry
+        .solid
+        .parts
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.touches)
+    {
         let mut pose = part.pose();
         pose.translation -= engine::Vector::from_array(entry.com);
         let collider = engine::ColliderBuilder::new(part.shape.engine())
+            .user_data(index as u128)
             .position(pose)
             .density(0.)
             .friction(entry.solid.friction)

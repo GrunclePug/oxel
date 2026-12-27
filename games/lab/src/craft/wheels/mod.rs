@@ -357,8 +357,8 @@ impl Craft for Rolls {
             self.with.wears(wheel, *kg, *full);
         }
     }
-    fn motors<'a>(&'a self, _: &'a Domain) -> Option<crate::sound::Motors<'a>> {
-        Some(crate::sound::Motors::Road(&self.with))
+    fn source<'a>(&'a self, _: &'a Domain) -> Option<crate::sound::Source<'a>> {
+        Some(crate::sound::Source::Road(&self.with))
     }
     fn show(&self, _: &Domain) -> Shown {
         let v = &self.with;

@@ -304,6 +304,8 @@ impl Bubble {
         entry.frail = Some(frail);
         let below = state(entry.com);
         self.embody(slot, entry, &below, false);
+        self.before.enter(entry.handle, slot);
+        // The top can report its own hits once Yard::bear gives it a slot.
         self.embody(slot, &mut upper, &above, false);
         self.world.bodies[upper.handle].user_data |= FRESH;
         for (old, mut joint, mut ends) in held {

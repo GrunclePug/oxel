@@ -31,7 +31,7 @@ const AHEAD: f64 = 1.;
 
 pub(crate) struct Guest {
     /// The solid parts of its body.
-    pieces: Pieces,
+    pub pieces: Pieces,
     /// No part of it is farther from there, m.
     pub size: f64,
     /// The stand-in in each bubble that the body is close to.
@@ -153,8 +153,14 @@ impl Guest {
                 .soft_ccd_prediction(AHEAD)
                 .build();
             let handle = world.insert_body(body);
-            for piece in self.pieces.iter().filter(|p| p.meets.bodies) {
+            for (index, piece) in self
+                .pieces
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p.meets.bodies)
+            {
                 let collider = engine::ColliderBuilder::new(piece.shape.engine())
+                    .user_data(index as u128)
                     .position(solid::pose(piece.at, piece.turn))
                     .density(0.)
                     .friction(self.pieces.friction)

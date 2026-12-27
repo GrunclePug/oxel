@@ -1,0 +1,135 @@
+//! The same simulation, listener, note per tick and callback as in the window.
+//! Silence the continuous sources to make an accidental repeat easy to detect.
+use super::*;
+use crate::{
+    field::{Field, tests::orders},
+    options::Options,
+};
+use clap::Parser;
+use oxel_bodies::{Pose, Shape, Solid};
+use oxel_ground::systems::clock::Simulation;
+
+#[test]
+fn only_the_view_from_the_cab_uses_its_filter() {
+    let options = Options::parse_from(["lab", "--map", "grounds"]);
+    let site = options.site().unwrap();
+    let mut field = Field::new(options.map, site, 42, None);
+    let mut game = Game::new(&options, site, &mut field);
+    let pickup = Card::find("pickup").unwrap();
+    let cab = |game: &Game| {
+        let camera = game.view();
+        Ears::new(game, &camera.lens(camera.target, [800, 600], f64::MIN))
+            .mix
+            .cab
+    };
+    assert!(!cab(&game));
+    for view in ["Cab", "behind", "Bonnet", "Cab", "orbit", "Cab"] {
+        game.desk.view_from(pickup, view).unwrap();
+        assert_eq!(cab(&game), view == "Cab", "{view}");
+    }
+    game.desk.camera.following = false;
+    assert!(!cab(&game));
+}
+
+#[test]
+fn cutoff_keeps_the_source_at_the_nozzle_as_the_ship_climbs() {
+    let mut ship = crate::craft::Shown::new(&crate::craft::ship::ROCKET, Location::ZERO);
+    let mut contacts = Contacts::default();
+    assert_eq!(contacts.nozzle(1, &ship), None);
+    let from = Location::new(0., -30., 0.);
+    ship.blasts.push(oxel_ground::burn::blast::Blast {
+        from,
+        ..Default::default()
+    });
+    assert_eq!(contacts.nozzle(1, &ship), Some(from));
+    ship.blasts.clear();
+    ship.at = Location::new(0., 3., 0.);
+    assert_eq!(contacts.nozzle(1, &ship), Some(Location::new(0., -27., 0.)));
+    contacts.reset();
+    assert_eq!(contacts.nozzle(1, &ship), None);
+}
+
+fn record(walk: bool) -> Vec<f32> {
+    let options = Options::parse_from(["lab", "--map", "grounds"]);
+    let site = options.site().unwrap();
+    let mut field = Field::new(options.map, site, 42, None);
+    let game = Game::new(&options, site, &mut field);
+    let camera = game.view();
+    let lens = camera.lens(camera.target, [800, 600], f64::MIN);
+    let mut ears = Ears::new(&game, &lens);
+    ears.sound.engine = 0.;
+    ears.sound.tyres = 0.;
+    ears.sound.weather = 0.;
+    let (tx, mut play) = Playback::new(Traffic::<SLOTS>::default());
+    let Command::Orders(mut drive) = orders(false) else {
+        unreachable!()
+    };
+    drive.helm.controls.brake = true;
+    field.command(vec![
+        Command::Orders(drive),
+        Command::Sound(Some(tx)),
+        Command::Listen(ears),
+    ]);
+    field.state();
+    let mut pcm = vec![];
+    for i in 0..360 {
+        if walk && i == 5 {
+            field.command(vec![
+                orders(false),
+                Command::Enter(Card::find("person").unwrap()),
+            ]);
+        }
+        if walk && i == 45 {
+            drive.helm.controls.brake = false;
+            drive.helm.controls.throttle = 1.;
+            field.command(vec![Command::Orders(drive)]);
+        }
+        if !walk && i == 60 {
+            let pose = field.world.pose();
+            let at = pose.position.translated(oxel_ground::systems::math::rotate(
+                pose.orientation,
+                [0., 0.65, -1.3],
+            ));
+            field.bodies().unwrap().clone().add(
+                &mut field.world,
+                Solid::new(Shape::cuboid([0.4, 0.25, 0.4]), 625.),
+                Pose {
+                    at,
+                    turn: pose.orientation,
+                },
+            );
+        }
+        assert!(field.step(1. / 60.));
+        field.state();
+        let mut block = [0.; 1600];
+        play.fill(&mut block);
+        pcm.extend(block);
+    }
+    if let Some(dir) = std::env::var_os("OXEL_SOUND") {
+        let name = if walk { "walking.wav" } else { "truck-bed.wav" };
+        oxel_audio::wav::write(&std::path::PathBuf::from(dir).join(name), &pcm).unwrap();
+    }
+    pcm
+}
+
+#[test]
+fn a_crate_rings_in_the_loading_bed_then_falls_quiet() {
+    let pcm = record(false);
+    assert!(pcm[96_000..288_000].iter().any(|s| s.abs() > 0.01));
+    assert!(pcm[480_000..].iter().all(|&s| s == 0.));
+}
+
+#[test]
+fn the_walker_plants_one_boot_after_another() {
+    let pcm = record(true);
+    let mut steps = 0;
+    let mut sounding = false;
+    for block in pcm[96_000..].chunks(1600) {
+        let on = block.iter().any(|s| s.abs() > 0.003);
+        if on && !sounding {
+            steps += 1;
+        }
+        sounding = on;
+    }
+    assert!((4..=18).contains(&steps), "{steps} steps");
+}

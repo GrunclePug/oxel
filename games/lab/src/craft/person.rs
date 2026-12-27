@@ -137,6 +137,9 @@ impl Craft for Walk {
     fn moves(&mut self) -> Moves<'_> {
         Moves::Itself(self)
     }
+    fn source<'a>(&'a self, _: &'a Domain) -> Option<crate::sound::Source<'a>> {
+        Some(crate::sound::Source::Boots(&self.who))
+    }
     fn show(&self, world: &Domain) -> Shown {
         let who = &self.who;
         let (sin, cos) = (0.5 * who.yaw()).sin_cos();

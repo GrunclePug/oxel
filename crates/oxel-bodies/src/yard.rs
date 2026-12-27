@@ -144,6 +144,7 @@ const GAP: f64 = 1.;
 #[derive(Default)]
 pub(crate) struct Yard {
     pub entries: Entries,
+    pub impacts: Option<crate::impact::Impacts>,
     pub ties: Store<Tie>,
     /// Bodies that others move and these run into.
     pub guests: Seen<Guest>,
@@ -757,7 +758,11 @@ pub(crate) fn system(
         }
         drop(pushes);
         let waves = land.waves();
+        if let Some(hits) = &mut yard.impacts {
+            hits.all.clear();
+        }
         let mut outside = Outside {
+            impacts: yard.impacts.as_mut(),
             land: &mut land,
             waves: &waves,
             look: &mut look,
@@ -776,6 +781,9 @@ pub(crate) fn system(
             bubble.holds(&mut held);
             yard.stirred |= bubble.stirred;
             yard.stirs += u64::from(bubble.waves);
+        }
+        if let Some(hits) = &mut yard.impacts {
+            hits.all.sort_unstable_by(crate::Impact::strongest_first);
         }
         // Even a push of zero would round the way of who gets it.
         for (slot, guest) in yard
@@ -833,6 +841,7 @@ impl Yard {
                 } = born;
                 let slot = look.enter(vec![home.show(&entry, dt)]);
                 home.world.bodies[entry.handle].user_data = u128::from(slot.index());
+                home.before.enter(entry.handle, slot);
                 let at = home.members.partition_point(|m| *m < slot);
                 home.members.insert(at, slot);
                 solids.set(slot, entry.solid.pieces());

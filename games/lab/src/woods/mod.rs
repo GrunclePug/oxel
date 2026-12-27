@@ -235,7 +235,7 @@ impl Woods {
         from: Location,
         heading: f64,
         aim: Option<(Location, [f64; 3])>,
-    ) {
+    ) -> Option<f64> {
         const ARMS: f64 = 2.8;
         let near = |at: Location| {
             let [x, y, z] = at.relative_to(from);
@@ -249,9 +249,18 @@ impl Woods {
             knee.local[1] = world.sample(from).height + 0.6;
             self.forest.find(world, knee, ARMS)
         });
-        if let Some(Found { which, height, .. }) = found {
+        if let Some(Found {
+            which,
+            height,
+            tree,
+            ..
+        }) = found
+        {
             let away = [heading.sin(), 0., heading.cos()];
             self.forest.saw(world, which, height.max(0.15), away);
+            Some(tree.dbh)
+        } else {
+            None
         }
     }
     /// Wind the cable in or let it out, before a tick. It is gone when somebody

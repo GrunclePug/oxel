@@ -1,10 +1,10 @@
 //! Print five short 48 kHz stereo WAVs into the given directory. The pickup
 //! drives on a plane with the same engine, gearbox and contacts as in the game.
+mod support;
 use glam::DVec3;
 use oxel_audio::{
     Listener,
     live::{Mix, Path, Playback},
-    wav,
 };
 use oxel_machine_sound::{Machine, Tick, Traffic};
 use oxel_systems::ground::{Ground, Surface};
@@ -109,7 +109,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         println!("{name}  {gears:?}  {:.1} m/s at the end", v.speed());
-        wav::write(&folder.join(format!("{name}.wav")), &pcm)?;
+        support::write(&folder.join(format!("{name}.wav")), &mut pcm)?;
     }
     Ok(())
 }

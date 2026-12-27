@@ -61,6 +61,7 @@ const FELT: f64 = 1. / 60.;
 /// What a bubble needs from the world for a step.
 pub(crate) struct Outside<'a, 'p> {
     pub land: &'a mut Land,
+    pub impacts: Option<&'a mut crate::impact::Impacts>,
     /// What the water did to the bodies since their last step, see [`Land::waves`].
     pub waves: &'a Waves,
     pub look: &'a mut Writing<'p, Look<Body>>,
@@ -85,6 +86,7 @@ struct Watch {
 pub(crate) struct Bubble {
     pub origin: Location,
     pub world: engine::PhysicsWorld,
+    pub before: crate::impact::Before,
     /// In the order of their slots.
     pub members: Vec<Slot>,
     floor: Floor,
@@ -126,6 +128,7 @@ impl Bubble {
             origin: Location::at_cell(near.cell[0] & !15, near.cell[1] & !15),
             world,
             members: vec![],
+            before: Default::default(),
             floor: Floor::default(),
             watch: BTreeMap::new(),
             beds: BTreeMap::new(),
@@ -218,6 +221,7 @@ impl Bubble {
     /// Give a body to the engine, in the state that others see.
     pub fn take_in(&mut self, slot: Slot, entry: &mut Entry, state: &Body, asleep: bool) {
         self.embody(slot, entry, state, asleep);
+        self.before.enter(entry.handle, slot);
         let at = state.at.relative_to(self.origin);
         self.bounds = reach(self.bounds, at);
         self.basin.take(&entry.swim.holds);
@@ -374,6 +378,7 @@ impl Bubble {
                 .is_some_and(|e| e.bubble == name);
             if guest.enter(name, &mut self.world, self.origin, (state, grips_here), dt) {
                 let handle = guest.stand(name).expect("it entered this bubble");
+                self.before.enter(handle, slot);
                 visits.push((slot, handle, grips_here));
             }
         }
@@ -534,7 +539,31 @@ impl Bubble {
         self.touches.clear();
         let creases = snap::creases(ties, &self.members);
         let mut loads = Vec::new();
-        for _ in 0..parts as usize {
+        for step in 0..parts as usize {
+            if out.impacts.is_some() {
+                self.before.begin();
+                // On insertion the engine has yet to see the new bodies. After the
+                // first step it also knows whom a blow woke during this tick.
+                if step == 0 {
+                    for &(_, handle, _) in &visits {
+                        self.before.moving(handle, &self.world.bodies[handle]);
+                    }
+                    for &slot in &awake {
+                        let entry = entries.get(slot).expect("every member has an entry");
+                        self.before
+                            .moving(entry.handle, &self.world.bodies[entry.handle]);
+                    }
+                } else {
+                    for (handle, body) in self.world.active_bodies() {
+                        self.before.moving(handle, body);
+                    }
+                    for born in &self.born {
+                        // The new stump has not joined the active list yet.
+                        let handle = entries.get(born.from).expect("the lower part stays").handle;
+                        self.before.moving(handle, &self.world.bodies[handle]);
+                    }
+                }
+            }
             for born in &self.born {
                 let body = &mut self.world.bodies[born.entry.handle];
                 body.reset_forces(false);
@@ -575,6 +604,10 @@ impl Bubble {
                 body.add_torque(engine::Vector::new(a, b, c), false);
             }
             self.world.step_with_events(&press::Holds(holds), &());
+            if let Some(hits) = &mut out.impacts {
+                self.before
+                    .report(&self.world, self.origin, entries, guests, hits);
+            }
             // A stand-in can push its owner only through a grip or contact.
             // Even free flight rounds its pose, which looks like a tiny blow.
             // Remember a hit even if they part before the tick ends.
@@ -668,7 +701,15 @@ impl Bubble {
             if let Some(raft) = &mut act.raft {
                 let now = Motion::of(&self.world.bodies[entry.handle]);
                 raft.displace(&mut self.basin, now);
+                let dry = entry.swim.holds.is_empty();
                 raft.rest(&mut entry.swim);
+                if dry
+                    && let Some(hits) = &mut out.impacts
+                    && let Some(level) = entry.swim.level
+                {
+                    let at = place([now.at[0], level, now.at[2]], self.origin);
+                    hits.splash(act.slot, entry, at, -act.was[1]);
+                }
             }
         }
         self.basin.leave(out.land);

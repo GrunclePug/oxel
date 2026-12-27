@@ -161,3 +161,95 @@ fn several_engines_in_rain_take_no_memory_and_cannot_overload() {
     assert!(peak > 0.85);
     assert_eq!(stats.count_total, 0);
 }
+
+#[test]
+fn changing_worlds_discards_sound_still_crossing_the_old_one() {
+    let (mut tx, mut play) = Playback::new(Traffic::<1>::default());
+    let mut drive = running();
+    drive.path = Path::new(&Listener::default(), -DVec3::Z * 68.6, DVec3::ZERO, false);
+    let mut tick = Tick {
+        machines: [drive],
+        ..Default::default()
+    };
+    tx.write((tick, mix()));
+    let mut before = [0.; 9600];
+    play.fill(&mut before);
+    assert!(before.iter().all(|&s| s == 0.));
+    tick.events.reset();
+    tick.machines[0].drive = Drive::default();
+    let mut after = vec![0.; 48000];
+    let stats = allocation_counter::measure(|| {
+        tx.write((tick, mix()));
+        play.fill(&mut after);
+    });
+    assert_eq!(stats.count_total, 0);
+    assert!(after.iter().all(|&s| s == 0.));
+}
+
+#[test]
+fn a_launch_reaches_the_listener_even_after_cutoff() {
+    use oxel_machine_sound::Fire;
+    let (mut tx, mut play) = Playback::new(Traffic::<0>::default());
+    let mut tick = Tick::default();
+    let path = Path::new(&Listener::default(), -DVec3::Z * 68.6, DVec3::ZERO, false);
+    let mut pcm = vec![0.; RATE * 2];
+    for (i, block) in pcm.chunks_mut(1600).enumerate() {
+        tick.fire[0] = Fire {
+            path,
+            width: 1.4,
+            jet: if i < 12 { 2e9 } else { 0. },
+            heat: 0.,
+        };
+        tx.write((tick, mix()));
+        play.fill(block);
+    }
+    assert!(pcm[..19_198].iter().all(|&s| s == 0.));
+    assert!(rms(&pcm[20_000..37_000]) > 0.005);
+    assert!(rms(&pcm[80_000..]) < 1e-6);
+}
+
+#[test]
+fn knocks_rain_wake_and_rockets_share_the_callback_without_allocating() {
+    use oxel_audio::live::impacts::{Blow, Material};
+    use oxel_machine_sound::{Fire, Water};
+    let (mut tx, mut play) = Playback::new(Traffic::<12>::default());
+    let drive = running();
+    let path = drive.path;
+    let mut tick = Tick {
+        machines: [drive; 12],
+        water: Water {
+            path,
+            speed: 12.,
+            bow: 7500.,
+            spray: 0.2,
+            wash: 24_000.,
+        },
+        fire: [Fire {
+            path,
+            jet: 1e9,
+            heat: 3e8,
+            width: 1.,
+        }; 3],
+        weather: Weather {
+            rain: 0.01,
+            wind: 20.,
+            water: true,
+            roof: false,
+        },
+        ..Default::default()
+    };
+    let mut pcm = [0.; 1600];
+    let stats = allocation_counter::measure(|| {
+        for i in 0..60 {
+            tick.events.push(
+                path,
+                Blow::hit(Material::Steel, 0.25, 1. + f64::from(i), 3.),
+            );
+            tx.write((tick, mix()));
+            play.fill(&mut pcm);
+            assert!(pcm.iter().all(|x| x.abs() < 1.));
+        }
+    });
+    assert!(rms(&pcm) > 0.01);
+    assert_eq!(stats.count_total, 0);
+}
