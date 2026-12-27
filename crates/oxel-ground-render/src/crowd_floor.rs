@@ -103,6 +103,7 @@ fn picture(binding: u32, view: TextureViewDimension) -> BindGroupLayoutEntry {
 /// what presses there. All plants ask them, so no plant asks the ground.
 pub struct Under {
     maps: Buffer,
+    placed: Maps,
     /// One view of both maps, and one of each to draw into.
     ground: TextureView,
     layers: [TextureView; 2],
@@ -118,7 +119,8 @@ pub struct Under {
     presses: [BindGroup; 2],
     lies: RenderPipeline,
     press: ComputePipeline,
-    last: Option<(Location, f64)>,
+    last: Option<Location>,
+    drawing: Option<Location>,
 }
 /// What the passes of [`Under`] draw of the ground.
 pub(crate) struct Around([Seen; 2]);
@@ -152,7 +154,7 @@ impl Under {
             GROUND_SIDE,
             2,
             TextureFormat::Rgba32Float,
-            drawn,
+            drawn | TextureUsages::COPY_SRC,
         );
         let sides = make("Undersides", PRESS_SIDE, 2, DEPTH, drawn);
         let pressed = [(); 2].map(|()| {
@@ -285,6 +287,7 @@ impl Under {
             ),
             ground: ground_view,
             maps,
+            placed: Maps::zeroed(),
             sides: layers(&sides),
             pressed,
             trodden,
@@ -293,6 +296,7 @@ impl Under {
             presses,
             lies,
             last: None,
+            drawing: None,
         }
     }
     /// Forget what was pressed, in another world.
@@ -317,18 +321,17 @@ impl Under {
         let middle = Location::at_cell(x, z).on(eye.chart);
         let at = middle.relative_to(lens.anchor);
         let at = Vec2::new(at[0] as f32, at[2] as f32);
-        let time = scene.settings.time;
         let (moved, dt, counts) = match self.last {
-            Some((was, then)) if was.chart == middle.chart && !scene.settings.cut => {
+            Some(was) if was.chart == middle.chart && frame.prev_info.x > 0. => {
                 let [dx, _, dz] = middle.relative_to(was);
                 let far = PRESS_FINE.map(|fine| {
                     [dx, dz].map(|v| (v / CELL * fine).round().clamp(-1e6, 1e6) as i32)
                 });
-                (far, (time - then).clamp(0., 3600.), true)
+                (far, frame.previous_origin.w.min(3600.), true)
             }
             _ => ([[0; 2]; 2], 0., false),
         };
-        self.last = Some((middle, time));
+        self.drawing = Some(middle);
         let low = lens.eye.y - DEEP;
         let map =
             |cells: f64, side: u32| at.extend((1. / (cells * CELL)) as f32).extend(side as f32);
@@ -339,11 +342,12 @@ impl Under {
             under: Vec4::new(
                 low,
                 2. * DEEP,
-                dt as f32,
+                dt,
                 if counts { tuned.heals as f32 } else { 0. },
             ),
             moved: [moved[0][0], moved[0][1], moved[1][0], moved[1][1]],
         };
+        self.placed = maps;
         gpu.queue
             .write_buffer(&self.maps, 0, bytemuck::bytes_of(&maps));
         // From below, where the right hand is on the other side.
@@ -394,7 +398,6 @@ impl Under {
             p.set_bind_group(0, &self.groups[k], &[]);
             touch(&mut p, k == 1);
         }
-        self.now = 1 - self.now;
         cmd.clear_buffer(&self.trodden, 0, None);
         let mut p = cmd.begin_compute_pass(&ComputePassDescriptor {
             label: Some("Pressing plants"),
@@ -403,6 +406,10 @@ impl Under {
         p.set_pipeline(&self.press);
         p.set_bind_group(0, &self.presses[self.now], &[]);
         p.dispatch_workgroups(PRESS_SIDE / 8, PRESS_SIDE / 8, 2);
+    }
+    pub(crate) fn finish_picture(&mut self) {
+        self.last = self.drawing.take();
+        self.now = 1 - self.now;
     }
 }
 
@@ -467,12 +474,21 @@ struct PackedCut {
     until: f32,
 }
 #[repr(C)]
-#[derive(Clone, Copy, PartialEq, Pod, Zeroable)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Previous {
+    maps: Maps,
+    base: Vec4,
+    wind: Vec4,
+    eye: Vec4,
+}
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
 struct Sight {
     sides: [Vec4; 4],
     base: Vec4,
     wind: Vec4,
     more: Vec4,
+    previous: Previous,
 }
 
 /// Kinds, cuts of each, and draws of both views, as in the shader.
@@ -515,16 +531,56 @@ struct Pipelines {
     pick: ComputePipeline,
     count: ComputePipeline,
     sort: ComputePipeline,
-    layouts: [BindGroupLayout; 3],
+    remember: ComputePipeline,
+    layouts: [BindGroupLayout; 4],
     sampler: Sampler,
 }
 struct Groups {
     /// Rebind after the floor was hidden and the renderer released its maps.
     maps: Buffer,
+    ground: Texture,
     /// By which map of what is pressed is the new one.
     around: [BindGroup; 2],
     picks: BindGroup,
     shows: BindGroup,
+    remember: Option<BindGroup>,
+}
+/// Only the visible plants need a full pose. One word per planted slot finds
+/// it again even if picking and occlusion put the draws in another order.
+struct History {
+    slots: Buffer,
+    poses: Buffer,
+    ground: TextureView,
+    replaced: Vec<[u32; 2]>,
+}
+impl History {
+    fn new(device: &Device, ground: &Texture) -> Self {
+        let make = |label, size| {
+            device.create_buffer(&BufferDescriptor {
+                label: Some(label),
+                size,
+                usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
+        Self {
+            slots: make("Last draw of each plant", u64::from(ROOM) * 4),
+            poses: make("Plants last drawn", SHOWN * PICKED),
+            ground: device
+                .create_texture(&TextureDescriptor {
+                    label: Some("Last ground under plants"),
+                    size: ground.size(),
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: TextureDimension::D2,
+                    format: ground.format(),
+                    usage: TextureUsages::COPY_DST | TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                })
+                .create_view(&Default::default()),
+            replaced: Vec::new(),
+        }
+    }
 }
 /// Buffers that stay as large as they are.
 struct Kept {
@@ -557,9 +613,10 @@ pub struct Floor {
     pub side: i128,
     /// Wind near the ground along X and Z, m/s.
     pub wind: [f32; 2],
-    came: Vec2,
     zoom: f32,
-    last: Option<f64>,
+    history: Option<History>,
+    last: Option<Previous>,
+    drawing: Option<Previous>,
     /// Share of all plants that show, from 0 to 1.
     pub dense: f32,
     /// How many times farther they show than they would by themselves.
@@ -573,6 +630,7 @@ impl Floor {
     pub fn wear(&mut self, pictures: Pictures) {
         self.pictures = Some(pictures);
         self.groups = None;
+        self.last = None;
     }
     /// Their corners, 24 bytes each as `floor.bin` of `oxel-plants` has them, and their
     /// triangles. The first byte of what a [`Plant`] looks like counts through `kinds`.
@@ -631,6 +689,7 @@ impl Floor {
             count: kinds.iter().map(|k| k.cuts.len()).collect(),
         });
         self.groups = None;
+        self.last = None;
     }
     /// The plants of a tile, in the place of what it had. False if there is no room for them.
     pub fn lay(&mut self, gpu: &Gpu, tile: [i128; 2], plants: &[Plant]) -> bool {
@@ -659,6 +718,9 @@ impl Floor {
             bytemuck::cast_slice(plants),
         );
         self.tiles.insert(tile, [first, count]);
+        if let Some(history) = &mut self.history {
+            history.replaced.push([first, count]);
+        }
         self.changed = true;
         true
     }
@@ -681,6 +743,8 @@ impl Floor {
     }
     pub fn clear(&mut self) {
         self.groups = None;
+        self.history = None;
+        self.drawing = None;
         self.kept = None;
         self.chunks = None;
         self.tiles.clear();
@@ -710,12 +774,20 @@ impl Floor {
             return;
         };
         let device = &gpu.device;
-        let [around, picks, shows] = &look.layouts;
+        let [around, picks, shows, remember] = &look.layouts;
         let view = BindingResource::TextureView;
         let [_, _, colours, slopes] = &pictures.views;
+        // Without targets the colour and shadow shaders never read these bindings.
+        let (ground, slots, poses) = self
+            .history
+            .as_ref()
+            .map_or((&under.ground, &kept.order, &kept.picked), |h| {
+                (&h.ground, &h.slots, &h.poses)
+            });
         self.groups = Some(Groups {
             maps: under.maps.clone(),
-            around: under.pressed.each_ref().map(|pressed| {
+            ground: under.ground.texture().clone(),
+            around: [0, 1].map(|now| {
                 group(
                     device,
                     around,
@@ -724,8 +796,10 @@ impl Floor {
                         kept.sight.as_entire_binding(),
                         shapes.kinds.as_entire_binding(),
                         view(&under.ground),
-                        view(pressed),
+                        view(&under.pressed[now]),
                         under.trodden.as_entire_binding(),
+                        view(ground),
+                        view(&under.pressed[1 - now]),
                     ],
                 )
             }),
@@ -757,8 +831,24 @@ impl Floor {
                     view(colours),
                     view(slopes),
                     BindingResource::Sampler(&look.sampler),
+                    slots.as_entire_binding(),
+                    poses.as_entire_binding(),
                 ],
             ),
+            remember: self.history.as_ref().map(|_| {
+                group(
+                    device,
+                    remember,
+                    &[
+                        kept.picked.as_entire_binding(),
+                        kept.order.as_entire_binding(),
+                        kept.counts.as_entire_binding(),
+                        kept.draws.as_entire_binding(),
+                        slots.as_entire_binding(),
+                        poses.as_entire_binding(),
+                    ],
+                )
+            }),
         });
     }
     /// The draws of one view that `which` wants, with their numbers.
@@ -886,6 +976,15 @@ impl Actors for Floor {
                     picture(3, TextureViewDimension::D2Array),
                     picture(4, TextureViewDimension::D2Array),
                     uniform(5, VISIBLE, false),
+                    // Picking reads only today's maps. History is consumed by floor_gbuf_vs.
+                    BindGroupLayoutEntry {
+                        visibility: vertex,
+                        ..picture(6, TextureViewDimension::D2Array)
+                    },
+                    BindGroupLayoutEntry {
+                        visibility: vertex,
+                        ..picture(7, TextureViewDimension::D2Array)
+                    },
                 ],
             ),
             layout(
@@ -910,6 +1009,19 @@ impl Actors for Floor {
                     pages(4),
                     pages(5),
                     sampler_entry(6, SamplerBindingType::Filtering),
+                    buffer(7, vertex, read, false),
+                    buffer(8, vertex, read, false),
+                ],
+            ),
+            layout(
+                "Remember plants",
+                &[
+                    buffer(0, own, read, false),
+                    buffer(1, own, read, false),
+                    buffer(2, own, read, false),
+                    buffer(3, own, read, false),
+                    buffer(4, own, write, false),
+                    buffer(5, own, write, false),
                 ],
             ),
         ];
@@ -1017,7 +1129,7 @@ impl Actors for Floor {
                 gbuffer: make(
                     "Plants (G-buffer)",
                     kit.scene,
-                    "floor_vs",
+                    "floor_gbuf_vs",
                     "floor_gbuf_fs",
                     &GBUFFER_TARGETS,
                     1,
@@ -1037,6 +1149,13 @@ impl Actors for Floor {
                 pick: step("Picking plants", "floor_pick"),
                 count: step("Counting plants", "floor_count"),
                 sort: step("Sorting plants", "floor_sort"),
+                remember: compute(
+                    device,
+                    &module,
+                    "Remember plants",
+                    "floor_remember",
+                    &[Some(&layouts[3])],
+                ),
                 sampler: crate::pack::sampler(device),
                 layouts: layouts.clone(),
             }
@@ -1054,6 +1173,7 @@ impl Actors for Floor {
         scene: &Scene<'_>,
         on: &mut Growth<'_>,
     ) {
+        self.drawing = None;
         if self.hidden || self.kept.is_none() {
             return;
         }
@@ -1089,6 +1209,22 @@ impl Actors for Floor {
             }
             chunks.write(gpu, bytemuck::cast_slice(&self.lists));
         }
+        if scene.settings.wants_targets() != self.history.is_some() {
+            self.history = scene
+                .settings
+                .wants_targets()
+                .then(|| History::new(&gpu.device, on.under.ground.texture()));
+            self.groups = None;
+        }
+        if let Some(history) = &mut self.history {
+            for [first, count] in history.replaced.drain(..) {
+                cmd.clear_buffer(
+                    &history.slots,
+                    u64::from(first) * 4,
+                    Some(u64::from(count) * 4),
+                );
+            }
+        }
         if self
             .groups
             .as_ref()
@@ -1103,13 +1239,13 @@ impl Actors for Floor {
         let (Some(look), Some(groups), Some(kept)) = (&self.look, &self.groups, &self.kept) else {
             return;
         };
-        let time = scene.settings.time;
-        let dt = self.last.map_or(0., |last| (time - last).clamp(0., 1.));
-        self.last = Some(time);
+        let previous = self.last.unwrap_or_else(Previous::zeroed);
+        let dt = on.under.placed.under.z.min(1.);
         // Gusts go with the wind. They start again after some kilometres, where nobody can tell.
-        self.came += Vec2::from(self.wind) * dt as f32;
-        if self.came.length() > 4096. {
-            self.came = Vec2::ZERO;
+        let mut came = Vec2::new(previous.wind.z, previous.wind.w);
+        came += Vec2::from(self.wind) * dt;
+        if came.length() > 4096. {
+            came = Vec2::ZERO;
         }
         let corner = Location::at_cell(base[0] * side, base[1] * side)
             .on(eye.chart)
@@ -1126,16 +1262,16 @@ impl Actors for Floor {
                 (side as f64 * CELL) as f32,
                 pixel,
             ),
-            wind: Vec2::from(self.wind)
-                .extend(self.came.x)
-                .extend(self.came.y),
-            more: Vec4::new(
-                time.rem_euclid(3600.) as f32,
-                self.dense,
-                self.zoom,
-                self.lists.len() as f32,
-            ),
+            wind: Vec2::from(self.wind).extend(came.x).extend(came.y),
+            more: Vec4::new(0., self.dense, self.zoom, self.lists.len() as f32),
+            previous,
         };
+        self.drawing = Some(Previous {
+            maps: on.under.placed,
+            base: sight.base,
+            wind: sight.wind,
+            eye: lens.eye.extend(1.),
+        });
         gpu.queue
             .write_buffer(&kept.sight, 0, bytemuck::bytes_of(&sight));
         cmd.clear_buffer(&kept.counts, 0, None);
@@ -1155,6 +1291,34 @@ impl Actors for Floor {
         p.dispatch_workgroups(1, 1, 1);
         p.set_pipeline(&look.sort);
         p.dispatch_workgroups(SHOWN as u32 / 64, 1, 1);
+    }
+    fn finish_picture(&mut self, encoder: &mut CommandEncoder) {
+        self.last = self.drawing.take();
+        if self.last.is_none() {
+            self.history = None;
+            self.groups = None;
+            return;
+        }
+        let (Some(history), Some(groups), Some(look)) = (&self.history, &self.groups, &self.look)
+        else {
+            return;
+        };
+        let Some(remember) = &groups.remember else {
+            return;
+        };
+        encoder.copy_texture_to_texture(
+            groups.ground.as_image_copy(),
+            history.ground.texture().as_image_copy(),
+            groups.ground.size(),
+        );
+        encoder.clear_buffer(&history.slots, 0, None);
+        let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
+            label: Some("Remember plants"),
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(&look.remember);
+        pass.set_bind_group(0, remember, &[]);
+        pass.dispatch_workgroups((BINS / 2) as u32, 1, 1);
     }
     fn shadow(&self, pass: &mut RenderPass<'_>, cascade: usize) {
         self.shade(pass, cascade);

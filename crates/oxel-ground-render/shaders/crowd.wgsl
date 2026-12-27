@@ -89,6 +89,12 @@ fn crowd_joint(k:u32, prev:bool)->Joint {
     if prev { return prev_crowd_joints[k]; }
     return crowd_joints[k];
 }
+fn crowd_piece_size(a:CrowdIn)->f32 {
+    if (a.kind&256u)!=0u { return 1.; }
+    var size=saturate((a.show.y*(1.+CROWD_SOFT)-a.arm.w)/CROWD_SOFT);
+    if (a.kind&512u)!=0u { size*=saturate(a.show.w); }
+    return size*mix(1.,a.show.z,a.normal.w);
+}
 fn crowd_place_at(a:CrowdIn, time:f32, prev:bool)->CrowdPlace {
     // Which joint holds it.
     let high=a.hangs*a.offset.w;
@@ -100,11 +106,8 @@ fn crowd_place_at(a:CrowdIn, time:f32, prev:bool)->CrowdPlace {
         for(;k<last && high>crowd_joint(k,prev).more.x;k++) {}
     }
     let scale=vec3f(a.show.x,a.offset.w,a.show.x);
-    var size=saturate((a.show.y*(1.+CROWD_SOFT)-a.arm.w)/CROWD_SOFT);
-    if (a.kind&512u)!=0u { size*=saturate(a.show.w); }
-    size*=mix(1.,a.show.z,a.normal.w);
+    let size=crowd_piece_size(a);
     let core=(a.kind&256u)!=0u;
-    if core { size=1.; }
     var p=(a.position-a.arm.xyz*(1.-size))*scale;
     var n=normalize(a.normal.xyz/scale);
     if count>0u {
@@ -293,7 +296,8 @@ struct CrowdGbufOut {
     let o=crowd_eval(a);
     let prev=prev_crowd_instances[id];
     var prev_p=o.p;
-    if prev.breeze.z>0.5 {
+    var known=0.;
+    if prev.breeze.z>0.5 && frame.prev_info.x>0.5 {
         var pa=a;
         pa.turn=prev.turn;
         pa.offset=prev.offset;
@@ -301,9 +305,12 @@ struct CrowdGbufOut {
         pa.sway=prev.sway;
         pa.more=prev.more;
         pa.breeze=prev.breeze.xy;
-        prev_p=crowd_place_at(pa,frame.prev_info.y,true).p;
+        if crowd_piece_size(pa)>0. {
+            prev_p=crowd_place_at(pa,frame.prev_info.y,true).p+frame.previous_origin.xyz;
+            known=1.;
+        }
     }
-    return CrowdGbufOut(o.clip,o.p,o.normal,o.uv,o.height,o.kind,o.more,o.open,prev_p,prev.breeze.z);
+    return CrowdGbufOut(o.clip,o.p,o.normal,o.uv,o.height,o.kind,o.more,o.open,prev_p,known);
 }
 /// The ways on a surface along which its pictures go right and up. `flat` is its normal.
 struct CrowdWays { right:vec3f, up:vec3f }

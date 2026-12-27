@@ -2300,6 +2300,9 @@ impl Renderer {
         if let Some(history) = &mut self.history {
             history.finish(cmd, &look.remember, lit, ground, s.mesh);
         }
+        if let Some(under) = &mut self.under {
+            under.finish_picture();
+        }
         self.bodies.finish_picture();
         self.flames.finish_picture();
         actors.finish_picture(cmd);

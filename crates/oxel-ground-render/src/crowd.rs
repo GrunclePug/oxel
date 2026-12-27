@@ -358,13 +358,8 @@ struct PrevInstance {
 }
 #[derive(Clone, Copy)]
 struct PrevCopy {
-    foot: Location,
-    turn: [f32; 4],
-    up: f32,
-    show: [f32; 4],
-    sway: [f32; 4],
-    more: [f32; 4],
-    breeze: [f32; 2],
+    bin_index: usize,
+    instance: Instance,
 }
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -377,14 +372,15 @@ struct Held {
     press: [[f32; 4]; 8],
 }
 
-fn copy_key(shape: usize, level: usize, foot: Location, size: [f32; 2]) -> u64 {
+fn copy_key(levels: usize, foot: Location, size: [f32; 2], joints: &[Joint]) -> u64 {
     let mut h = 0xcbf2_9ce4_8422_2325_u64;
     let mut mix = |v: u64| {
         h ^= v;
         h = h.wrapping_mul(0x100_0000_01b3);
     };
-    mix(shape as u64);
-    mix(level as u64);
+    // Refining a shape reuses its level numbers for different meshes.
+    mix(levels as u64);
+    mix(u64::from(foot.chart));
     mix(foot.cell[0] as u64);
     mix((foot.cell[0] >> 64) as u64);
     mix(foot.cell[1] as u64);
@@ -394,6 +390,14 @@ fn copy_key(shape: usize, level: usize, foot: Location, size: [f32; 2]) -> u64 {
     }
     mix(u64::from(size[0].to_bits()));
     mix(u64::from(size[1].to_bits()));
+    // A cut or a broken branch changes which pieces exist. Joint positions,
+    // rotations and pressure, on the other hand, are part of the motion.
+    mix(joints.len() as u64);
+    for joint in joints {
+        for value in [joint.span[0], joint.span[1], joint.keeps] {
+            mix(u64::from(value.to_bits()));
+        }
+    }
     h
 }
 
@@ -599,9 +603,9 @@ pub struct Crowd {
     draws: [Vec<Draw>; CASCADES + 1],
     joints: Vec<Held>,
     prev_joints: Vec<Held>,
-    prev_copies: HashMap<u64, PrevCopy>,
+    prev_copies: HashMap<(u32, u64), Option<PrevCopy>>,
     /// Room for those of the next picture.
-    next_copies: HashMap<u64, PrevCopy>,
+    next_copies: HashMap<(u32, u64), Option<PrevCopy>>,
     ready: Vec<Instance>,
     prev_ready: Vec<PrevInstance>,
     /// Instances of one draw each while they are sorted, kept for their room.
@@ -745,6 +749,7 @@ impl Crowd {
     pub fn wear(&mut self, pictures: Pictures) {
         self.pictures = Some(pictures);
         self.group = None;
+        self.reset();
     }
     /// Keeps the triangles on the graphics card, finest level first. Both sides
     /// of them show.
@@ -987,6 +992,7 @@ impl Crowd {
     /// Forget previous-frame transforms after a world reset.
     pub fn reset(&mut self) {
         self.prev_copies.clear();
+        self.next_copies.clear();
         self.prev_joints.clear();
     }
     /// Sort what one pass sees and note its draws. `sees` says how many metres a
@@ -1003,8 +1009,9 @@ impl Crowd {
         let mut prev_bins = std::mem::take(&mut self.prev_bins);
         // Where each was before is only asked by what mixes pictures over time.
         let emit_prev = which == 0 && wants_targets;
-        let mut next_prev = std::mem::take(&mut self.next_copies);
-        next_prev.clear();
+        if which == 0 {
+            self.next_copies.clear();
+        }
         let mut used = vec![];
         let mut first = 0;
         // No copy of any shape goes farther from its foot, not even a fallen one.
@@ -1104,40 +1111,43 @@ impl Crowd {
                     };
                     if emit_prev {
                         let foot_world = plot.at.translated(copy.at.map(f64::from));
-                        let k = copy_key(copy.shape, level, foot_world, copy.size);
-                        let prev = self.prev_copies.get(&k).map(|p| {
-                            let at = p.foot.relative_to(anchor);
+                        let k = (
+                            key(level, copy.shape, cut),
+                            copy_key(shape.levels.len(), foot_world, copy.size, joints_here),
+                        );
+                        let mut prev = self.prev_copies.get(&k).copied().flatten().map(|p| {
+                            let p = p.instance;
                             PrevInstance {
                                 turn: p.turn,
-                                offset: [at[0] as f32, at[1] as f32, at[2] as f32, p.up],
+                                offset: p.offset,
                                 show: p.show,
                                 sway: p.sway,
                                 more: p.more,
                                 breeze: [p.breeze[0], p.breeze[1], 1., 0.],
                             }
                         });
+                        // Two equal copies on the same foot have no unambiguous
+                        // match. Neither may take the other's motion.
+                        let entry = self.next_copies.entry(k);
+                        match entry {
+                            std::collections::hash_map::Entry::Vacant(slot) => {
+                                slot.insert(Some(PrevCopy {
+                                    bin_index: prev_bins[place].len(),
+                                    instance: inst,
+                                }));
+                            }
+                            std::collections::hash_map::Entry::Occupied(mut slot) => {
+                                if let Some(other) = slot.get_mut().take() {
+                                    prev_bins[place][other.bin_index] = PrevInstance::zeroed();
+                                }
+                                prev = None;
+                            }
+                        }
                         prev_bins[place].push(prev.unwrap_or_else(PrevInstance::zeroed));
-                        next_prev.insert(
-                            k,
-                            PrevCopy {
-                                foot: foot_world,
-                                turn: inst.turn,
-                                up,
-                                show: inst.show,
-                                sway: inst.sway,
-                                more: inst.more,
-                                breeze: inst.breeze,
-                            },
-                        );
                     }
                     bins[place].push(inst);
                 }
             }
-        }
-        if which == 0 {
-            self.next_copies = std::mem::replace(&mut self.prev_copies, next_prev);
-        } else {
-            self.next_copies = next_prev;
         }
         let draws = &mut self.draws[which];
         draws.clear();
@@ -1493,7 +1503,6 @@ impl Actors for Crowd {
         self.ready.clear();
         self.prev_ready.clear();
         self.draws.iter_mut().for_each(Vec::clear);
-        std::mem::swap(&mut self.prev_joints, &mut self.joints);
         self.joints.clear();
         let held = |j: &Joint| Held {
             at: Vec3::from(j.at).extend(j.span[0]).to_array(),
@@ -1553,6 +1562,11 @@ impl Actors for Crowd {
             .chain([BindingResource::Sampler(&look.sampler)])
             .collect();
         self.group = Some(crate::gpu::group(&gpu.device, &look.layout, &entries));
+    }
+
+    fn finish_picture(&mut self, _: &mut CommandEncoder) {
+        std::mem::swap(&mut self.prev_copies, &mut self.next_copies);
+        std::mem::swap(&mut self.prev_joints, &mut self.joints);
     }
 
     fn light(&mut self, gpu: &Gpu, scene: &Scene<'_>, maps: &[Mat4; CASCADES]) {
@@ -1763,4 +1777,57 @@ impl Actors for Crowd {
     fn opaque_gbuffer(&self, pass: &mut RenderPass<'_>) {
         self.draw(pass, 0, None, |look| &look.gbuffer);
     }
+}
+
+#[test]
+fn tree_motion_uses_the_last_picture_even_across_shadow_views() {
+    let (device, _) = Device::noop(&DeviceDescriptor::default());
+    let mut encoder = device.create_command_encoder(&Default::default());
+    let mut crowd = Crowd::default();
+    crowd.shapes.push(Shape {
+        levels: vec![Layer {
+            page: 0,
+            first: [0; 2],
+            cuts: [[3; CUTS + 1]; 2],
+            until: 1.,
+            whole: 1.,
+            least: 1.,
+            corners: 3,
+            faces: [1, 0],
+            crowned: false,
+            casters: None,
+        }],
+        middle: 0.5,
+        radius: 1.,
+        motion: MotionBounds::default(),
+        high: 1.,
+    });
+    let view = |crowd: &mut Crowd, bend: f32, high: f32| {
+        let mut joint = Joint::default();
+        joint.span[1] = high;
+        joint.press[0][0] = bend;
+        let copy = Copy {
+            bend: [bend, 0.],
+            joints: 0..1,
+            ..Copy::default()
+        };
+        crowd.plots = vec![Arc::new(Plot::new(Location::ZERO, vec![copy], vec![joint]))];
+        crowd.ready.clear();
+        crowd.prev_ready.clear();
+        crowd.gather(0, Location::ZERO, true, |_, _, _| Some(0.01));
+        crowd.gather(1, Location::ZERO, false, |_, _, _| Some(0.01));
+        let p = crowd.prev_ready[0];
+        (p.breeze[2] > 0.).then_some(p.sway[0])
+    };
+    assert_eq!(view(&mut crowd, 0.1, 1.), None);
+    crowd.finish_picture(&mut encoder);
+    assert_eq!(view(&mut crowd, 0.2, 1.), Some(0.1));
+    assert_eq!(view(&mut crowd, 0.3, 1.), Some(0.1));
+    crowd.finish_picture(&mut encoder);
+    assert_eq!(view(&mut crowd, 0.3, 1.), Some(0.3));
+    crowd.finish_picture(&mut encoder);
+    assert_eq!(view(&mut crowd, 0.3, 0.5), None);
+    crowd.finish_picture(&mut encoder);
+    crowd.reset();
+    assert_eq!(view(&mut crowd, 0.3, 0.5), None);
 }

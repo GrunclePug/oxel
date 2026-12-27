@@ -190,6 +190,9 @@ impl Stage {
         })
     }
     fn seen(&mut self, camera: Orbit) -> (image::RgbaImage, [f64; 3]) {
+        self.sample(camera, false)
+    }
+    fn sample(&mut self, camera: Orbit, targets: bool) -> (image::RgbaImage, [f64; 3]) {
         self.world.mesh(camera.target, 1800., 2, &mut self.mesh);
         let lens = camera.lens(self.mesh.anchor, SIZE, f64::MIN);
         let target = offscreen(&self.gpu.device, SIZE);
@@ -206,6 +209,7 @@ impl Stage {
             churns: &[],
             lens: &lens,
             settings: Settings {
+                targets,
                 rays: self.rays,
                 ..Settings::default()
             },
@@ -324,6 +328,53 @@ fn one(shape: usize, leans: Option<f32>) -> Vec<Arc<Plot>> {
 
 /// The shadow of a bush, as the eye goes away from it and one level turns into the next, is
 /// never replaced all at once, whether maps or rays have it.
+#[test]
+fn leaves_follow_the_previous_joint() {
+    let mut stage = Stage::new();
+    let shape = stage
+        .crowd
+        .shape(&stage.gpu, &[bush(stage.coat, 70, 0.3, f32::INFINITY)]);
+    let camera = Orbit {
+        target: Location::new(0., 1.7, 0.),
+        yaw: 0.,
+        pitch: 0.05,
+        range: 9.,
+        ..Orbit::chase(stage.world.pose())
+    };
+    stage.crowd.plots = one(shape, Some(0.));
+    let old = stage.sample(camera.clone(), true).0;
+    stage.crowd.plots = one(shape, Some(0.1));
+    let now = stage.sample(camera, true).0;
+    let raw = stage
+        .gpu
+        .read_pixels(stage.renderer.targets().unwrap().motion)
+        .unwrap();
+    let mut count = 0;
+    let mut hit = 0;
+    for ((x, y, p), &m) in now
+        .enumerate_pixels()
+        .zip(bytemuck::cast_slice::<_, [f32; 2]>(&raw))
+    {
+        if p[1] < 100 {
+            continue;
+        }
+        assert!(oxel_ground_render::motion_known(m));
+        if m[0].abs() + m[1].abs() < 1. {
+            continue;
+        }
+        count += 1;
+        let [u, v] = (glam::vec2(x as f32, y as f32) - glam::Vec2::from(m))
+            .round()
+            .as_uvec2()
+            .to_array();
+        hit += usize::from(old.get_pixel_checked(u, v).is_some_and(|p| p[1] >= 100));
+    }
+    assert!(
+        count > 500 && hit * 10 > count * 9,
+        "{hit}/{count} reprojected leaves"
+    );
+}
+
 #[test]
 fn no_shadow_leaps_as_a_level_ends() {
     let Some(mut stage) = on_ground(SUNLIT) else {

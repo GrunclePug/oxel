@@ -6,7 +6,7 @@ use oxel_ground_render::{
     camera::Orbit,
     crowd::{Picture, Pictures},
     crowd_floor::{Cut, Growth, Kind, Plant, Stands},
-    offscreen,
+    motion_known, offscreen,
 };
 use wgpu::{CommandEncoder, RenderPass};
 
@@ -56,6 +56,13 @@ impl Actors for Meadow {
     }
     fn opaque(&self, pass: &mut RenderPass<'_>) {
         self.floor.opaque(pass);
+    }
+    fn opaque_gbuffer(&self, pass: &mut RenderPass<'_>) {
+        self.floor.opaque_gbuffer(pass);
+    }
+    fn finish_picture(&mut self, encoder: &mut CommandEncoder) {
+        self.floor.finish_picture(encoder);
+        self.board.finish_picture(encoder);
     }
 }
 
@@ -205,6 +212,9 @@ impl Stage {
         self.gpu.screenshot(&target).expect("the pixels come back")
     }
     fn draw(&mut self, camera: &Orbit) -> wgpu::Texture {
+        self.draw_with_targets(camera, false)
+    }
+    fn draw_with_targets(&mut self, camera: &Orbit, targets: bool) -> wgpu::Texture {
         // The ground stays as it is.
         if self.around != Some(camera.target) {
             self.world.mesh(camera.target, 1800., 2, &mut self.mesh);
@@ -225,6 +235,7 @@ impl Stage {
             churns: &[],
             lens: &lens,
             settings: Settings {
+                targets,
                 culling: oxel_ground_render::Culling {
                     occlusion: self.occlusion,
                     ..Default::default()
@@ -273,6 +284,105 @@ fn at(x: f64, z: f64, rank: f64) -> Plant {
         u32::from_le_bytes([0, 0, 100, 128]),
         (rank * 65535.) as u32 | 255 << 16,
     ]
+}
+
+/// Move the green sheet back onto the last picture. Its middle must land on the old
+/// middle as well, even when the new sheet fits entirely inside the old one.
+#[test]
+fn floor_motion_follows_wind_pressure_and_new_tiles() {
+    use glam::Vec2;
+    let plant = [at(4.5, 4.5, 0.1)];
+    let mut stage = Stage::new(&plant, [100., 200.], 0..1);
+    let mut camera = stage.beside();
+    camera.range = 3.;
+    // One quad, so the centre of area follows the same point when the tip bends.
+    let (mut corners, _) = sheet();
+    let indices = [0, 1, 4, 0, 4, 5];
+    for corner in corners.as_chunks_mut::<24>().0 {
+        let y = i16::from_le_bytes([corner[2], corner[3]]);
+        corner[20] = (i32::from(y) * 255 / 4096) as u8;
+    }
+    let draw = |stage: &mut Stage, previous: Option<&image::RgbaImage>| {
+        let target = stage.draw_with_targets(&camera, true);
+        let image = stage.gpu.screenshot(&target).expect("colour");
+        let motion = stage
+            .gpu
+            .read_pixels(stage.renderer.targets().expect("targets").motion)
+            .expect("motion");
+        let green = |p: &image::Rgba<u8>| p[1] > 127;
+        let mut count = 0;
+        let mut misses = 0;
+        let mut back = Vec2::ZERO;
+        let mut movement = 0_f32;
+        for ((x, y, p), &v) in image
+            .enumerate_pixels()
+            .zip(bytemuck::cast_slice::<_, [f32; 2]>(&motion))
+        {
+            if !green(p) {
+                continue;
+            }
+            count += 1;
+            assert_eq!(motion_known(v), previous.is_some(), "at {x},{y}: {v:?}");
+            if let Some(old) = previous {
+                let to = Vec2::new(x as f32, y as f32) - Vec2::from(v);
+                back += to;
+                movement = movement.max(Vec2::from(v).length());
+                let [u, v] = to.round().as_uvec2().to_array();
+                misses += usize::from(!old.get_pixel_checked(u, v).is_some_and(green));
+            }
+        }
+        assert!(count > 500, "only {count} green pixels");
+        if let Some(old) = previous {
+            let mut centre = Vec2::ZERO;
+            let mut was = 0;
+            for (x, y, _) in old.enumerate_pixels().filter(|(_, _, p)| green(p)) {
+                centre += Vec2::new(x as f32, y as f32);
+                was += 1;
+            }
+            let error = (back / count as f32).distance(centre / was as f32);
+            assert!(
+                misses * 20 < count && error < 1.5,
+                "{misses}/{count} misses, {error} px off"
+            );
+        }
+        (image, movement)
+    };
+    let mut kind = sheets([100., 200.], [1000., 2000.]);
+    kind.cuts[0].count = indices.len() as u32;
+    for stands in [Stands::Plant, Stands::Cloth] {
+        kind.stands = stands;
+        stage
+            .meadow
+            .floor
+            .shapes(&stage.gpu, &corners, &indices, std::slice::from_ref(&kind));
+        stage.meadow.floor.wind = if stands == Stands::Plant {
+            [12., 0.]
+        } else {
+            [0.; 2]
+        };
+        stage.meadow.board.show([]);
+        stage.time += 5.;
+        let (standing, _) = draw(&mut stage, None);
+        stage.meadow.floor.wind = [0.; 2];
+        stage.time += 0.27;
+        let (still, wind) = draw(&mut stage, Some(&standing));
+        if stands == Stands::Plant {
+            assert!(wind > 10., "gust moved only {wind} px");
+        }
+        stage.meadow.board.show([Part {
+            key: 1,
+            shape: 0,
+            at: Location::new(4.5, 0.25, 4.5),
+            turn: [0., 0., 0., 1.],
+        }]);
+        stage.time += 0.02;
+        let (pressed, down) = draw(&mut stage, Some(&still));
+        assert!(down > 15., "pressed down only {down} px");
+        let (_, held) = draw(&mut stage, Some(&pressed));
+        assert!(held < 0.01, "held sheet moved {held} px");
+        assert!(stage.meadow.floor.lay(&stage.gpu, [0, 0], &plant));
+        draw(&mut stage, None);
+    }
 }
 
 /// Whatever comes down on plants presses them flat, and they rise again: quickly where they
