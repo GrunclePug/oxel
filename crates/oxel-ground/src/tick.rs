@@ -293,7 +293,14 @@ impl Tick {
                 bed.map.now = bed.trace.time;
                 (bed.elapsed, bed.debris.emission_offset) = (0., 0.);
                 bed.map.begin_climate(orders.forcing);
-                orders.activate(bed, &io.read(&truck));
+                let truck = io.read(&truck);
+                orders.activate(bed, &truck);
+                let focus = orders
+                    .observer
+                    .or(orders.focus)
+                    .unwrap_or_else(|| orders.driver(bed, &truck));
+                let g = io.read(&gravity).down(focus, over.from);
+                bed.sync_wind_sea(focus, g);
                 Next::Again
             })
         });

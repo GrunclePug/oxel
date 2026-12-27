@@ -193,6 +193,9 @@ impl Geology for ChartGround {
     fn spawn(&self) -> Location {
         self.start
     }
+    fn fetch(&self) -> f64 {
+        200_000.
+    }
 }
 
 /// Procedural hills and craters, as a lightweight alternative to `oxel-planet`.

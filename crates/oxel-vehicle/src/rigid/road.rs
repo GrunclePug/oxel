@@ -240,6 +240,9 @@ impl Ground for Lent<'_> {
     fn wave(&self, x: f64, z: f64) -> Wave {
         self.0.wave(x, z)
     }
+    fn wind_wave(&self, x: f64, z: f64) -> Wave {
+        self.0.wind_wave(x, z)
+    }
     fn waves(&mut self) -> Option<&mut dyn Waves> {
         self.0.waves()
     }

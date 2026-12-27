@@ -315,6 +315,10 @@ pub struct Coupling {
     pub foam: oxel_sea::foam::Foam,
     /// Waves on their way over open water. The cells of `map` do not know of them.
     pub swell: oxel_sea::swell::Swell,
+    /// Fetch-limited wind waves shared between floating bodies and the renderer.
+    pub wind_sea: oxel_sea::wind_sea::WindSea,
+    /// Monotonic counter bumped whenever the lee-shelter grid is rebuilt.
+    lee_stamp: u64,
     pub pressure: crate::pressure::Prediction,
     /// Of each wheel by its number, and of each part of a hull by the number of the
     /// first wheel of its vehicle and its own.
@@ -383,10 +387,80 @@ impl Coupling {
             murk: Default::default(),
             foam: Default::default(),
             swell: Default::default(),
+            wind_sea: Default::default(),
+            lee_stamp: 0,
             wet_near: false,
             skins: Default::default(),
             shed: Vec::new(),
         }
+    }
+    /// Keep the fetch-limited wind wave state and its upwind lee map in sync with the
+    /// active wind, gravity, and visible water. Does zero work when calm or dry.
+    pub(crate) fn sync_wind_sea(&mut self, focus: Location, gravity: f64) {
+        let wind = self.debris.flow.wind();
+        let fetch = self.map.site.fetch();
+        let g = gravity.max(1e-3);
+        let changed = (self.wind_sea.wind_mps - wind.speed).abs() > 1e-4
+            || (self.wind_sea.towards - wind.towards).abs() > 1e-4
+            || (self.wind_sea.fetch_m - fetch).abs() > 1e-3
+            || (self.wind_sea.gravity - g).abs() > 1e-4;
+        if changed {
+            let old_lee = self.wind_sea.lee.take();
+            self.wind_sea = oxel_sea::wind_sea::WindSea::new(wind.speed, wind.towards, fetch, g);
+            if wind.speed > 0.1 {
+                self.wind_sea.lee = old_lee;
+            }
+        }
+        if wind.speed <= 0.1 {
+            self.wind_sea.lee = None;
+            return;
+        }
+        // Only build a lee map when active tiles actually contain water.
+        let water_level = self.map.patches.iter().find(|t| t.wet).and_then(|t| {
+            t.data
+                .iter()
+                .find(|c| c.env.water.depth > 0.05)
+                .map(|c| c.env.water.bed + c.env.water.depth)
+        });
+        let Some(ref_level) = water_level else {
+            return;
+        };
+        let dir = self.wind_sea.wind_dir;
+        let needs_lee = match &self.wind_sea.lee {
+            None => true,
+            Some(lee) => {
+                let half = 0.5 * lee.side as f64 * lee.spacing_m;
+                let centre = lee.origin.translated([half, 0., half]);
+                let [dx, _, dz] = focus.relative_to(centre);
+                let turned = lee.wind_dir[0] * dir[0] + lee.wind_dir[1] * dir[1] < 0.9986;
+                dx.hypot(dz) > 48. || turned
+            }
+        };
+        if needs_lee {
+            self.lee_stamp = self.lee_stamp.wrapping_add(1);
+            let site = &self.map.site;
+            let lee = oxel_sea::wind_sea::LeeMap::build(focus, dir, self.lee_stamp, |p| {
+                let col = site.column(p.cell);
+                if col.water_level.is_some_and(|wl| col.height < wl) {
+                    0.
+                } else {
+                    (col.height - ref_level).max(0.) + 18. * col.crowns
+                }
+            });
+            self.wind_sea.lee = Some(std::sync::Arc::new(lee));
+        }
+    }
+    /// Background fetch-limited wind wave at world `at`. Zero cost when calm or dry.
+    pub(crate) fn wind_wave_at(&self, at: Location) -> ground::Wave {
+        if self.wind_sea.active == 0 {
+            return ground::Wave::default();
+        }
+        let depth = self.map.sample(at).water;
+        if depth <= 1e-4 {
+            return ground::Wave::default();
+        }
+        let gust = (1. + 0.35 * self.debris.flow.gust_along(at)).clamp(0.35, 1.75);
+        self.wind_sea.eval(at, self.trace.time, depth, gust)
     }
     /// The pickup has gone somewhere else.
     pub fn leave_water(&mut self) {
@@ -1610,10 +1684,25 @@ impl Ground for Coupling {
         Some(&mut self.swell)
     }
     fn wave(&self, x: f64, z: f64) -> ground::Wave {
-        if self.swell.is_empty() {
-            return Default::default();
+        let at = self.origin.translated([x, 0., z]);
+        let mut w = if self.swell.is_empty() {
+            ground::Wave::default()
+        } else {
+            self.swell.at(at)
+        };
+        if self.wind_sea.active > 0 {
+            let ww = self.wind_wave_at(at);
+            w.height += ww.height;
+            w.slope[0] += ww.slope[0];
+            w.slope[1] += ww.slope[1];
+            w.velocity[0] += ww.velocity[0];
+            w.velocity[1] += ww.velocity[1];
+            w.velocity[2] += ww.velocity[2];
         }
-        self.swell.at(self.origin.translated([x, 0., z]))
+        w
+    }
+    fn wind_wave(&self, x: f64, z: f64) -> ground::Wave {
+        self.wind_wave_at(self.origin.translated([x, 0., z]))
     }
     fn peel(&mut self, jet: &ground::Jet) -> [f64; 3] {
         crate::jet::peel(self, jet)

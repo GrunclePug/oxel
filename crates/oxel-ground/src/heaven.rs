@@ -331,6 +331,7 @@ impl Domain {
         let Some(sky) = self.outlook() else { return };
         let now = self.graph().now();
         self.bed.debris.flow = sky.flow(now);
+        self.sync_wind_sea();
         // The stations have done the rest.
         let rests = Forcing {
             air_temp_c: self.bed.map.site.temperature(),

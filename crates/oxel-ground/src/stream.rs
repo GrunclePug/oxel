@@ -4,8 +4,8 @@ use crate::{
     Diagnostics, Domain, ImprintPatch, Imprints, Location, Mesh, MeshPatch, Particle, TruckPose,
     between,
 };
-use oxel_sea::{foam::Shown, swell};
-use oxel_sky::Lately;
+use oxel_sea::{foam::Shown, swell, wind_sea::WindSea};
+use oxel_sky::{Lately, wind::Flow};
 use oxel_systems::clock::{Mark, Picture};
 use std::sync::Arc;
 
@@ -65,6 +65,10 @@ pub struct Stream {
     pub foam: Vec<Shown>,
     /// Waves on their way over it.
     pub swell: swell::Picture,
+    /// Fetch-limited wind waves and their lee map.
+    pub wind_sea: WindSea,
+    /// Drifting wind field for shared gust patches.
+    pub wind_flow: Flow,
     pub diagnostics: Diagnostics,
     /// Of the newest tick, and the clock of the one before.
     lately: Lately,
@@ -82,6 +86,8 @@ pub struct StreamPatch {
     particles: Arc<Vec<Particle>>,
     foam: Vec<Shown>,
     swell: swell::Picture,
+    wind_sea: WindSea,
+    wind_flow: Flow,
     diagnostics: Diagnostics,
     lately: Lately,
     pose: TruckPose,
@@ -107,6 +113,8 @@ impl Picture for Stream {
         patch.foam.clear();
         patch.foam.extend(world.foam().shown());
         patch.swell.take(world.swell());
+        patch.wind_sea = world.wind_sea().clone();
+        patch.wind_flow = world.wind_flow();
         let prints = world.imprints();
         patch.imprints = prints.patch_since(sent.imprints[0], sent.imprints[1]);
         sent.imprints = [prints.owner(), prints.revision()];
@@ -132,6 +140,8 @@ impl Picture for Stream {
             particles: Arc::default(),
             foam: Vec::new(),
             swell: Default::default(),
+            wind_sea: WindSea::default(),
+            wind_flow: Flow::default(),
             diagnostics: Diagnostics::default(),
             lately: Lately::default(),
             clock: 0.,
@@ -156,6 +166,8 @@ impl Picture for Stream {
             self.particles = std::mem::take(&mut patch.particles);
             std::mem::swap(&mut self.foam, &mut patch.foam);
             std::mem::swap(&mut self.swell, &mut patch.swell);
+            self.wind_sea = std::mem::take(&mut patch.wind_sea);
+            self.wind_flow = patch.wind_flow;
             self.apart = patch.diagnostics.time - self.diagnostics.time;
             self.diagnostics = patch.diagnostics;
             self.poses = [self.poses[1], patch.pose];

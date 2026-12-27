@@ -15,6 +15,8 @@ pub struct Site {
     fine: bool,
     /// Air at the start, asked once so that every column agrees on it.
     air_c: f64,
+    /// Open-water fetch (m) for wind-driven waves.
+    fetch_m: f64,
 }
 
 pub(crate) fn smooth(low: f64, high: f64, value: f64) -> f64 {
@@ -33,6 +35,7 @@ impl Site {
             awake.iter().all(|(_, level)| *level < 4),
             "a tile starts with cells of more than 8 times 14 cm"
         );
+        let fetch_m = geology.fetch().max(0.);
         Self {
             awake: awake.into(),
             inlet: geology.inlet(),
@@ -40,15 +43,18 @@ impl Site {
             walls: None,
             fine: false,
             air_c,
+            fetch_m,
         }
     }
     /// The same ground, cut off by walls. It starts as authored, however steep.
     pub fn within(self, walls: [Location; 2], fine: bool) -> Self {
         let [x, _, z] = walls[1].relative_to(walls[0]);
         assert!(x > 0. && z > 0., "the box {walls:?} holds no cell");
+        let fetch_m = self.fetch_m.min(x.hypot(z));
         Self {
             walls: Some(walls),
             fine,
+            fetch_m,
             ..self
         }
     }
@@ -81,6 +87,13 @@ impl Site {
     }
     pub fn temperature(&self) -> f64 {
         self.air_c
+    }
+    pub fn fetch(&self) -> f64 {
+        self.fetch_m
+    }
+    /// Undisturbed geology column at one cell (single lookup, no neighbour slope check).
+    pub(crate) fn column(&self, c: Key) -> crate::Column {
+        self.geology.column(c)
     }
     pub fn standing_water(&self, key: Key) -> bool {
         self.geology.still_water(key)

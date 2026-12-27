@@ -228,6 +228,11 @@ pub trait Geology: Send + Sync {
     fn spawn(&self) -> Location {
         Location::ZERO
     }
+    /// Open-water fetch in metres for fetch-limited wind waves. Lakes span a few
+    /// hundred metres; open ocean coasts span tens to hundreds of kilometres.
+    fn fetch(&self) -> f64 {
+        320.
+    }
     /// Whether the water in a 16-cell tile is at rest until something moves
     /// it. Say no where it should flow from the first step.
     fn still_water(&self, _tile: [i128; 2]) -> bool {

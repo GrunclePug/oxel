@@ -1075,3 +1075,42 @@ fn double_power_lands_after_being_thrown_clear() {
     assert!(landed && boat.vessel.wet.keel > 0.);
     assert!(boat.vessel.speed() > 25. && boat.vessel.body.velocity.y.abs() < 2.);
 }
+
+/// Fetch-limited wind waves (`WindSea`) lift and rock a floating boat on a 320 m lake,
+/// while calm water leaves it still and lets CPU wave evaluation cost nearly nothing.
+#[test]
+fn wind_waves_lift_and_rock_a_floating_boat() {
+    let measure = |wind_mps: f64| {
+        let mut world = lake(6.);
+        world.set_wind(oxel_ground::Wind {
+            speed: wind_mps,
+            towards: 0.9,
+            roughness: 0.003,
+        });
+        let mut boat = Boat::landing_craft(Location::ZERO, 0.);
+        // Let the boat settle initially, then watch heave and roll over 4 seconds.
+        run(&mut world, &mut boat, 1.0, Controls::default(), |_| {});
+        let mut y_min = f64::INFINITY;
+        let mut y_max = f64::NEG_INFINITY;
+        let mut heel_max = 0.0_f64;
+        run(&mut world, &mut boat, 4.0, Controls::default(), |b| {
+            let y = b.pose().at.local[1];
+            y_min = y_min.min(y);
+            y_max = y_max.max(y);
+            heel_max = heel_max.max(b.gauges().heel.abs());
+        });
+        (y_max - y_min, heel_max, world.wind_sea().active)
+    };
+    let (calm_heave, calm_heel, calm_active) = measure(0.);
+    let (wind_heave, wind_heel, wind_active) = measure(8.);
+    eprintln!(
+        "calm: active={calm_active} heave={calm_heave:.5} m heel={calm_heel:.4} deg | \
+         8 m/s lake: active={wind_active} heave={wind_heave:.5} m heel={wind_heel:.4} deg"
+    );
+    assert_eq!(calm_active, 0);
+    assert!(wind_active > 0);
+    assert!(
+        wind_heave > calm_heave + 0.003 && wind_heel > calm_heel + 0.05,
+        "boat did not respond to 8 m/s fetch-limited wind waves: heave {wind_heave:.5} vs {calm_heave:.5}, heel {wind_heel:.4} vs {calm_heel:.4}"
+    );
+}

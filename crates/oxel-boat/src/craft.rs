@@ -853,11 +853,19 @@ impl Sheet {
                 + port * (step[1] * (i % ACROSS) as f64);
             let (x, z) = (p.x + shift.x, p.y + shift.z);
             let s = ground.sample(x, z);
+            let w = if s.water_depth > 0. {
+                ground.wind_wave(x, z)
+            } else {
+                Default::default()
+            };
             Spot {
-                level: s.height + s.water_depth,
-                depth: s.water_depth,
+                level: s.height + s.water_depth + w.height,
+                depth: (s.water_depth + w.height).max(0.),
                 bed: s.height,
-                flow: DVec2::from(s.water_velocity),
+                flow: DVec2::new(
+                    s.water_velocity[0] + w.velocity[0],
+                    s.water_velocity[1] + w.velocity[2],
+                ),
             }
         });
         let mut spots: Vec<Spot> = spots.collect();

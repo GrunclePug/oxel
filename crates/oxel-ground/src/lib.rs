@@ -78,8 +78,9 @@ pub use dynamics::{BankParams, SoilFlowParams};
 pub use mesh::{MeshPatch, POSTS, Piece, QUADS};
 pub use murk::MurkParams;
 pub use oxel_hydro::Seam;
-/// Foam on the water, see [`Domain::foam`], and waves, see [`Domain::swell`].
-pub use oxel_sea::{foam, swell};
+/// Foam on the water, see [`Domain::foam`], waves, see [`Domain::swell`], and
+/// fetch-limited wind waves, see [`Domain::wind_sea`].
+pub use oxel_sea::{foam, swell, wind_sea};
 pub use oxel_soil::{Plate, Profile, Soil, THROWS};
 /// Graphs of systems, for parts of your own in the ticks of a [`Domain`].
 pub use oxel_systems as systems;

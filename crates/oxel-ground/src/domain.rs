@@ -310,6 +310,7 @@ impl Domain {
         self.above = above;
         self.count_anew();
         self.follow_sky();
+        self.sync_wind_sea();
         self.show_air();
         self.show_pickup();
     }
@@ -330,6 +331,7 @@ impl Domain {
             return;
         }
         self.bed.debris.flow.set(wind);
+        self.sync_wind_sea();
         self.show_air();
     }
     /// Velocity of the air in m/s with its gusts, `above` metres over the
@@ -1099,6 +1101,22 @@ impl Domain {
     /// [`wave`](Self::wave) lifts the water of a place over what the cells tell.
     pub fn swell(&self) -> &oxel_sea::swell::Swell {
         &self.bed.swell
+    }
+    /// Background fetch-limited wind waves shared between physics and rendering.
+    pub fn wind_sea(&self) -> &oxel_sea::wind_sea::WindSea {
+        &self.bed.wind_sea
+    }
+    /// The drifting wind field driving gusts on trees, dust, and wind waves.
+    pub fn wind_flow(&self) -> oxel_sky::wind::Flow {
+        self.bed.debris.flow
+    }
+    pub(crate) fn sync_wind_sea(&mut self) {
+        let focus = self.observer.or(self.focus).unwrap_or(self.centre);
+        let g = self
+            .graph()
+            .look(&self.tick.ports.gravity)
+            .down(focus, self.graph().now());
+        self.bed.sync_wind_sea(focus, g);
     }
     /// Physical wheel frame. Row zero begins at the bottom, increasing
     /// around +X toward -Z. Columns run from -X to +X. Bins are centred.

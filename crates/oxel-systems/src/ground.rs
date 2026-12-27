@@ -127,6 +127,11 @@ pub trait Ground {
     fn wave(&self, _x: f64, _z: f64) -> Wave {
         Wave::default()
     }
+    /// Background fetch-limited wind waves at a place, separate from transient
+    /// propagated [`Self::waves`] so boats feel them without double-counting their wake.
+    fn wind_wave(&self, _x: f64, _z: f64) -> Wave {
+        Wave::default()
+    }
     /// Those waves, for whoever follows a piece of the water by himself. None where
     /// waves end with whoever makes them.
     fn waves(&mut self) -> Option<&mut dyn Waves> {

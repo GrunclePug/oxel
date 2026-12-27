@@ -131,18 +131,30 @@ impl Land {
     /// How far the waves that run on by themselves lift the water in the middle of a
     /// cell, and how they move it. The [`pool`](Self::pool) does not know of them.
     pub fn wave(&self, cell: Key) -> Wave {
-        if self.0.swell.is_empty() {
-            return Wave::default();
-        }
-        self.0.swell.at(Location {
+        let at = Location {
             chart: 0,
             cell,
             local: [0.5 * CELL, 0., 0.5 * CELL],
-        })
+        };
+        let mut w = if self.0.swell.is_empty() {
+            Wave::default()
+        } else {
+            self.0.swell.at(at)
+        };
+        if self.0.wind_sea.active > 0 {
+            let ww = self.0.wind_wave_at(at);
+            w.height += ww.height;
+            w.slope[0] += ww.slope[0];
+            w.slope[1] += ww.slope[1];
+            w.velocity[0] += ww.velocity[0];
+            w.velocity[1] += ww.velocity[1];
+            w.velocity[2] += ww.velocity[2];
+        }
+        w
     }
     /// Whether waves run on anywhere.
     pub fn swells(&self) -> bool {
-        !self.0.swell.is_empty()
+        !self.0.swell.is_empty() || self.0.wind_sea.active > 0
     }
     /// All water that the bodies of one system displace from now on, in the
     /// order of its cells. It holds until the next call. While nothing moves,
