@@ -27,6 +27,7 @@
 //! from the origin of a world: bodies that can meet share a bubble with an
 //! origin of its own.
 mod bubble;
+pub mod bumps;
 mod dig;
 mod floor;
 mod friction;

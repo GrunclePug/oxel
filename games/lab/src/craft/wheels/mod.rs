@@ -374,35 +374,18 @@ impl Guest for Rolls {
         }
     }
 }
+impl crate::craft::bumps::OnDeck for Rolls {}
 impl Mover for Rolls {
     fn solid(&mut self) -> Vec<(Body, Pieces)> {
-        let v = &self.with;
-        let ([x, y, z], [a, b, c]) = (v.velocity, v.angular_velocity);
-        let falls = !v.chassis_grounded && v.wheels.iter().all(|w| !w.grounded);
-        let body = Body {
-            at: self.at(),
-            turn: v.orientation,
-            twist: [x, y, z, a, b, c],
-            mobility: v.mobility(),
-            free: [
-                0.,
-                if falls { -v.gravity * self.dt } else { 0. },
-                0.,
-                0.,
-                0.,
-                0.,
-            ],
-        };
-        vec![(body, self.solid.clone())]
+        vec![(
+            oxel_bodies::bumps::vehicle_body(&self.with, self.at(), self.dt),
+            self.solid.clone(),
+        )]
     }
     fn shove(&mut self, _: usize, push: Push) {
-        if push.six == [0.; 6] {
-            return;
+        if oxel_bodies::bumps::shove_vehicle(&mut self.with, &mut self.parking, push) {
+            self.detail = Detail::Full;
         }
-        self.detail = Detail::Full;
-        self.parking.wake();
-        let [x, y, z, a, b, c] = push.six;
-        self.with.apply_wrench([x, y, z], [a, b, c]);
     }
 }
 

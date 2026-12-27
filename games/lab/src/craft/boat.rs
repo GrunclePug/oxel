@@ -335,6 +335,7 @@ impl Guest for Launch {
         self.refit();
     }
 }
+impl crate::craft::bumps::OnDeck for Launch {}
 impl Mover for Launch {
     fn solid(&mut self) -> Vec<(Body, Pieces)> {
         let (pose, own) = (self.with.boat.pose(), self.with.boat.body());

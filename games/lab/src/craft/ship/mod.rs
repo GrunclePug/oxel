@@ -1118,6 +1118,7 @@ impl Guest for Vessel {
         self.hear(news);
     }
 }
+impl crate::craft::bumps::OnDeck for Vessel {}
 impl Mover for Vessel {
     fn solid(&mut self) -> Vec<(Body, Pieces)> {
         let Some(f) = &self.flight else { return vec![] };

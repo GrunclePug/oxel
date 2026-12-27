@@ -723,9 +723,6 @@ impl Mover for Walk {
     fn known(&mut self, _: usize, slot: Slot) {
         self.hands.own = Some(slot);
     }
-    fn holds(&self) -> Option<Slot> {
-        self.hands.holds()
-    }
     fn solid(&mut self) -> Vec<(Body, Pieces)> {
         let who = &self.who;
         let [x, y, z] = who.velocity();
@@ -779,6 +776,11 @@ impl Mover for Walk {
             let blow = (push - pull).to_array();
             self.who.shove(blow, height.clamp(-0.9, 0.9));
         }
+    }
+}
+impl crate::craft::bumps::OnDeck for Walk {
+    fn holds(&self) -> Option<Slot> {
+        self.hands.holds()
     }
     fn stand(&mut self, around: &dyn Fn(Location) -> Vec<Floor>) -> Vec<(Slot, Push)> {
         let mut gave = vec![];

@@ -5,44 +5,33 @@
 use super::{Card, Craft};
 use crate::maps::things::{Side, sides};
 use glam::{DQuat, DVec3};
+pub use oxel_bodies::bumps::Mover;
+use oxel_bodies::bumps::{self, Met};
 use oxel_ground::{
-    Domain, Ground, Guest, Location, Road,
+    Domain, Location,
     systems::{
-        Body, Io, Linear, Next, Push, Slot, Span, Step, Time,
+        Body, Push, Slot, Span, Time,
         pieces::{Piece, Pieces, Shape},
     },
 };
 use oxel_walker::Deck;
-use std::{
-    cell::RefCell,
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
-};
+use std::{cell::RefCell, collections::BTreeMap};
 
 /// Who moves a craft through the world.
 pub enum Moves<'a> {
     /// The world does, as its pickup or among its rigid bodies.
     World,
     /// It does so itself, as a guest of the world.
-    Itself(&'a mut (dyn Mover + Send)),
+    Itself(&'a mut (dyn OnDeck + Send)),
     /// It is out of reach of this ground and of everything on it.
     Away,
 }
-/// A craft that moves itself. It meets ground and water in [`Guest::meet`].
-pub trait Mover: Guest {
-    /// Its bodies, a ship may break into several, and what of each is solid. What pushes
-    /// one of them knows it by its place in this list. As long as the pieces are the very
-    /// same ones, nobody looks at them again.
-    fn solid(&mut self) -> Vec<(Body, Pieces)>;
-    /// Under which slot the world knows one of them, in every tick.
-    fn known(&mut self, _which: usize, _slot: Slot) {}
+/// The lab also lets a walker stand on another craft.
+pub trait OnDeck: Mover {
     /// What it carries in its hands. Nobody steps onto that while they hold it.
     fn holds(&self) -> Option<Slot> {
         None
     }
-    /// What others gave one of its bodies in this tick, about its centre of mass. It moves
-    /// on from there in its [`Guest::meet`], which comes right after.
-    fn shove(&mut self, which: usize, push: Push);
     /// For somebody with feet, before the tick: `around` finds the tops of all that is
     /// solid within reach of a place. The answer is what their feet gave such things in
     /// the last tick, each about its centre of mass.
@@ -61,48 +50,25 @@ pub struct Floor {
 }
 #[derive(Default)]
 pub struct Bumps {
-    known: Vec<Known>,
-    /// What each got in this tick, until its turn comes.
-    given: Given,
-    collects: bool,
+    bodies: bumps::Bumps<&'static str>,
     /// The sides of the hulls that somebody walked on, one list for each piece.
     hulls: RefCell<BTreeMap<Slot, Hulls>>,
 }
 type Hulls = (Pieces, Vec<Vec<Side>>);
-struct Known {
-    card: &'static Card,
-    which: usize,
-    slot: Slot,
-}
-type Given = Arc<Mutex<BTreeMap<Slot, Push>>>;
-
 impl Bumps {
     /// Before a tick: show the world where all of them are. The rest of it, whoever hits
     /// them or lies in their lee, goes on from there by itself.
     pub fn meet(&mut self, world: &mut Domain, crafts: &mut [(&'static Card, Box<dyn Craft>)]) {
-        let mut here = vec![];
-        for (card, craft) in crafts.iter_mut() {
-            let Moves::Itself(mover) = craft.moves() else {
-                continue;
-            };
-            for (which, (body, pieces)) in mover.solid().into_iter().enumerate() {
-                let slot = self.show(world, (*card, which), body, pieces);
-                mover.known(which, slot);
-                here.push(slot);
-            }
-        }
-        // Somebody got into another craft, or a ship left this ground.
+        self.bodies.meet(
+            world,
+            crafts
+                .iter_mut()
+                .filter_map(|(card, craft)| match craft.moves() {
+                    Moves::Itself(mover) => Some((card.key, mover as &mut (dyn Mover + Send))),
+                    Moves::World | Moves::Away => None,
+                }),
+        );
         let ports = world.ports();
-        for gone in self.known.extract_if(.., |k| !here.contains(&k.slot)) {
-            let graph = world.graph_mut();
-            graph.edit(&ports.bodies).leave(gone.slot);
-            graph.edit(&ports.pushes).leave(gone.slot);
-            graph.edit(&ports.pieces).leave(gone.slot);
-            self.given
-                .lock()
-                .expect("no holder of the lock panicked")
-                .remove(&gone.slot);
-        }
         for (card, craft) in crafts.iter_mut() {
             let Moves::Itself(mover) = craft.moves() else {
                 continue;
@@ -137,10 +103,9 @@ impl Bumps {
             world.graph().look(&ports.pieces),
         );
         let own: Vec<Slot> = self
-            .known
-            .iter()
-            .filter(|k| k.card == own)
-            .map(|k| k.slot)
+            .bodies
+            .slots(own.key)
+            .map(|(_, slot)| slot)
             .chain(held)
             .collect();
         let others = solids.iter().filter(|(slot, _)| !own.contains(slot));
@@ -206,115 +171,19 @@ impl Bumps {
             });
         }
     }
-    fn show(
-        &mut self,
-        world: &mut Domain,
-        (card, which): (&'static Card, usize),
-        body: Body,
-        pieces: Pieces,
-    ) -> Slot {
-        let ports = world.ports();
-        let known = self
-            .known
-            .iter()
-            .find(|k| k.card == card && k.which == which)
-            .map(|k| k.slot);
-        let slot = known.unwrap_or_else(|| {
-            if !std::mem::replace(&mut self.collects, true) {
-                collect(world, self.given.clone());
-            }
-            let slot = world.graph_mut().edit(&ports.bodies).enter(vec![body]);
-            self.given
-                .lock()
-                .expect("no holder of the lock panicked")
-                .insert(slot, Push::default());
-            self.known.push(Known { card, which, slot });
-            slot
-        });
-        // One that lies still changes nothing, and wakes nobody.
-        if world.graph().look(&ports.bodies).last(slot) != Some(&[body]) {
-            world.graph_mut().edit(&ports.bodies).set(slot, vec![body]);
-        }
-        if world.graph().look(&ports.pieces).get(slot) != Some(&pieces) {
-            world.graph_mut().edit(&ports.pieces).set(slot, pieces);
-        }
-        slot
-    }
     /// Those that move themselves, for the tick.
     pub fn guests<'a>(&self, crafts: &'a mut [(&'static Card, Box<dyn Craft>)]) -> Vec<Met<'a>> {
         let met = |(card, craft): &'a mut (&'static Card, Box<dyn Craft>)| match craft.moves() {
-            Moves::Itself(mover) => {
-                let pieces = self
-                    .known
-                    .iter()
-                    .filter(|k| k.card == *card)
-                    .map(|k| (k.which, k.slot));
-                Some(Met {
-                    mover,
-                    pieces: pieces.collect(),
-                    given: self.given.clone(),
-                })
-            }
+            Moves::Itself(mover) => Some(self.bodies.guest(card.key, mover)),
             Moves::World | Moves::Away => None,
         };
         crafts.iter_mut().filter_map(met).collect()
     }
-    /// Under which one of them goes, once it has met the world.
     pub fn slot(&self, card: &Card) -> Option<Slot> {
-        self.known
-            .iter()
-            .find(|k| k.card == card && k.which == 0)
-            .map(|k| k.slot)
-    }
-}
-
-/// A craft in the tick. It gets what it ran into, and goes on from there.
-pub struct Met<'a> {
-    mover: &'a mut (dyn Mover + Send),
-    pieces: Vec<(usize, Slot)>,
-    given: Given,
-}
-impl Guest for Met<'_> {
-    fn at(&self) -> Location {
-        self.mover.at()
-    }
-    fn supports(&self, hold: &mut dyn FnMut(Location)) {
-        self.mover.supports(hold);
-    }
-    fn undisturbed(&mut self, road: &dyn Road, origin: Location) -> bool {
-        if !self.mover.undisturbed(road, origin) {
-            return false;
-        }
-        // A blow collected earlier in this tick still has to reach it.
-        let given = self.given.lock().expect("no holder of the lock panicked");
-        self.pieces
-            .iter()
-            .all(|(_, slot)| given.get(slot).is_none_or(|push| *push == Push::default()))
-    }
-    fn meet(&mut self, ground: &mut dyn Ground, origin: Location, dt: f64) {
-        self.shove();
-        self.mover.meet(ground, origin, dt);
-    }
-    fn drive(&mut self, road: &mut dyn Road, origin: Location, dt: f64) {
-        self.shove();
-        self.mover.drive(road, origin, dt);
-    }
-}
-impl Met<'_> {
-    /// Give it what others gave its pieces in this tick.
-    fn shove(&mut self) {
-        for (piece, slot) in &self.pieces {
-            let push = self
-                .given
-                .lock()
-                .expect("no holder of the lock panicked")
-                .get_mut(slot)
-                .map(std::mem::take)
-                .unwrap_or_default();
-            if push != Push::default() {
-                self.mover.shove(*piece, push);
-            }
-        }
+        self.bodies
+            .slots(card.key)
+            .find(|(which, _)| *which == 0)
+            .map(|(_, slot)| slot)
     }
 }
 
@@ -386,32 +255,12 @@ fn floor((slot, i): (Slot, usize), body: &Body, piece: &Piece) -> Option<Floor> 
     })
 }
 
-/// Takes in what those got that move themselves, after whoever ran into them.
-fn collect(world: &mut Domain, given: Given) {
-    let pushes = world.ports().pushes;
-    world.graph_mut().add("crafts", Step::new(0), |w| {
-        w.rank(Domain::TOUCH + 1);
-        let pushes = w.takes(&pushes);
-        move |io: &Io, over: Span| {
-            let mut pushes = io.take(&pushes);
-            for (slot, sum) in given
-                .lock()
-                .expect("no holder of the lock panicked")
-                .iter_mut()
-            {
-                pushes.take(*slot, over, |_, more| *sum = sum.plus(more));
-            }
-            Next::Again
-        }
-    });
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::craft::Helm;
     use oxel_bodies::{Bodies, Pose, Solid};
-    use oxel_ground::{Column, Controls};
+    use oxel_ground::{Column, Controls, Guest};
 
     /// Somebody walks along Z towards a block that is so high.
     struct Walk {
