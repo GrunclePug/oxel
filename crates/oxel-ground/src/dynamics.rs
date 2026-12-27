@@ -982,6 +982,9 @@ impl Dynamics {
     pub(crate) fn set_soil_flow_params(&mut self, params: soil_flow::SoilFlowParams) {
         self.soil.params = params;
     }
+    pub(crate) fn set_soil_params(&mut self, params: oxel_soil::SoilParams) {
+        self.bank.soil = params;
+    }
     /// All three passes of a tick, one after the other.
     #[cfg(test)]
     pub fn step(&mut self, map: &mut Atlas, env: Environment, dt: f64, d: &mut Diagnostics) {

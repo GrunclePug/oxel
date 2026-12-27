@@ -426,7 +426,7 @@ impl Bed<'_> {
         let cell = &self.land.map.patches[t as usize].data[c as usize];
         let profile = cell.profile();
         self.work.grounds.push(Ground {
-            strata: profile.strata(),
+            strata: profile.strata_with(&self.land.soil),
             height: cell.env.water.bed,
             soil: cell.layer.height(),
             snow: cell.env.snow(self.land.map.now),
@@ -463,11 +463,22 @@ impl Bed<'_> {
         let soaked = |z: f64| if z >= ground.table { ground.mud } else { 0. };
         if below < 0. && ground.snow.depth > DUSTING {
             let down = (-face.out[1]).clamp(0., 1.);
-            let under = ground.snow.carries_under(cover.max(0.05));
-            let crush = under + (ground.snow.hardness() - under) * (1. - down * down);
+            let under = ground.snow.carries_under_with(
+                cover.max(0.05),
+                &self.land.soil.snow_press,
+                &self.land.soil.snow_bonds,
+            );
+            let crush = under
+                + (ground.snow.hardness_with(&self.land.soil.snow_bonds) - under)
+                    * (1. - down * down);
             let snow = Hold::snow(crush, ground.snow.density(), grip.rubs * 2. * SNOW_RUBS);
             // Packed hard enough it hands the load on to the soil.
-            let bearing = Bearing::new(strong(0.), reach).hold(face.out, grip, soaked(0.));
+            let bearing = Bearing::new(strong(0.), reach).hold_with(
+                face.out,
+                grip,
+                soaked(0.),
+                &self.land.soil.plough,
+            );
             return Some(if down > 0.5 && bearing.head() < snow.head() {
                 (bearing, false)
             } else {
@@ -490,7 +501,12 @@ impl Bed<'_> {
             }
         });
         Some((
-            Bearing::new(soil, reach).hold(face.out, grip, soaked(below)),
+            Bearing::new(soil, reach).hold_with(
+                face.out,
+                grip,
+                soaked(below),
+                &self.land.soil.plough,
+            ),
             false,
         ))
     }
@@ -978,7 +994,7 @@ impl Medium for Bed<'_> {
             still: [0.; 3],
             drag: held
                 .hold
-                .push(face.out, face.velocity)
+                .push_with(face.out, face.velocity, &self.land.soil.plough)
                 .map(|p| p * held.area),
         }
     }

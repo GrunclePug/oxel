@@ -84,7 +84,7 @@ impl Land {
             return None;
         }
         const WIDE: f64 = 0.3;
-        let under = |pressure: f64| c.layer.strength(pressure, WIDE);
+        let under = |pressure: f64| c.layer.strength_with(pressure, WIDE, &self.0.soil);
         let plate = Plate::of(3e5, c.layer.depth() + c.layer.rut, |p| under(p).sinkage)?;
         Some(Bearing {
             top: c.env.water.bed,

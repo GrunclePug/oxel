@@ -33,13 +33,16 @@ fn take_snow(
     [pressure, covered, before]: [f64; 3],
     area: f64,
     now: f64,
+    soil: &oxel_soil::SoilParams,
 ) -> rig::Cargo {
     let density = cell.density();
     let snow = cell.env.snow(now);
     // The lugs shear while the tyre packs the snow. Using only its final
     // strength misses more of the loose snow the longer the step lasts.
     let loose_at = |strength: f64| (1. - strength / pressure).max(0.);
-    let loose = 0.5 * (loose_at(before) + loose_at(snow.carries(covered)));
+    let loose = 0.5
+        * (loose_at(before)
+            + loose_at(snow.carries_with(covered, &soil.snow_press, &soil.snow_bonds)));
     let ice = cell.lift_snow(depth * loose / cell.env.snow_depth);
     if ice <= 0. {
         return Default::default();
@@ -52,6 +55,50 @@ fn take_snow(
         snow_grain: snow.grain,
         ..Default::default()
     }
+}
+
+fn press_snow_with(env: &mut Column, load: Press, now_s: f64, soil: &oxel_soil::SoilParams) -> f64 {
+    let mut snow = env.snow(now_s);
+    let aged = snow.depth != env.snow_depth
+        || snow.bond != env.snow_bond
+        || snow.grain != env.snow_grain_m;
+    let sinks = snow.press_with(load, &soil.snow_press, &soil.snow_bonds);
+    if sinks > 0. {
+        env.water.bed += snow.depth - env.snow_depth;
+        env.snow_depth = snow.depth;
+        env.snow_pressed_m = snow.pressed;
+        env.snow_bond = snow.bond;
+        env.snow_grain_m = snow.grain;
+        if aged {
+            env.snow_rested_s = now_s;
+        }
+    }
+    sinks
+}
+
+fn squeeze_snow_with(
+    env: &mut Column,
+    load: Press,
+    now_s: f64,
+    soil: &oxel_soil::SoilParams,
+) -> [f64; 2] {
+    let mut snow = env.snow(now_s);
+    let aged = snow.depth != env.snow_depth
+        || snow.bond != env.snow_bond
+        || snow.grain != env.snow_grain_m;
+    let [ice, density] = snow.squeeze_with(load, &soil.snow_press, &soil.snow_bonds);
+    if ice > 0. {
+        env.water.bed += snow.depth - env.snow_depth;
+        env.snow_depth = snow.depth;
+        env.snow_pressed_m = snow.pressed;
+        env.snow_bond = snow.bond;
+        env.snow_grain_m = snow.grain;
+        env.snow_swe = snow.swe;
+        if aged {
+            env.snow_rested_s = now_s;
+        }
+    }
+    [ice, density]
 }
 
 /// Integrate force and area separately so normalizing to local pressure
@@ -123,13 +170,20 @@ impl Marks {
         }
     }
     /// What a load meets, on a layer that may be too thin to give way as deep soil does.
-    fn strength(&self, layer: &Layer, pressure: f64, width: f64, substrate: [f64; 2]) -> Strength {
-        let whole = layer.strength_with_bed(pressure, width, substrate);
+    fn strength(
+        &self,
+        layer: &Layer,
+        pressure: f64,
+        width: f64,
+        substrate: [f64; 2],
+        soil: &oxel_soil::SoilParams,
+    ) -> Strength {
+        let whole = layer.strength_with_bed_params(pressure, width, substrate, soil);
         let share = self.squeezes(layer, width);
         if share == 1. {
             return whole;
         }
-        let held = layer.strength(share * pressure, width);
+        let held = layer.strength_with(share * pressure, width, soil);
         let less = held.sinkage / whole.sinkage.max(f64::MIN_POSITIVE);
         Strength {
             sinkage: held.sinkage,
@@ -273,6 +327,7 @@ pub struct Coupling {
     pub(crate) gravity_field: Option<(Field<[f64; 3]>, Time)>,
     pub(crate) gravity: f64,
     pub marks: Marks,
+    pub soil: oxel_soil::SoilParams,
     pub trace: Diagnostics,
     pub debris: Debris,
     /// Share of the time to the next shot of a tool that blasts.
@@ -326,6 +381,7 @@ impl Coupling {
             gravity_field: None,
             gravity: GRAVITY,
             marks: Marks::default(),
+            soil: oxel_soil::SoilParams::default(),
             trace: Diagnostics::default(),
             memory: Vec::new(),
             hulls: BTreeMap::new(),
@@ -887,7 +943,14 @@ impl Coupling {
                 (
                     [0.; 4],
                     [0.; 4],
-                    take_snow(cell, depth, [lugs, covered / area, carried], area, now),
+                    take_snow(
+                        cell,
+                        depth,
+                        [lugs, covered / area, carried],
+                        area,
+                        now,
+                        &self.soil,
+                    ),
                 )
             } else {
                 (
@@ -1328,12 +1391,18 @@ impl Ground for Coupling {
         self.map.height(self.origin.translated([x, 0., z]))
     }
     fn loaded(&self, x: f64, z: f64, pressure: f64, width: f64) -> f64 {
+        let soil = self.soil;
         let height = |c: &GroundCell| {
             c.env.water.bed
                 - if c.env.snow_depth > 0.004 {
-                    c.env.snow(self.map.now).sinks(pressure, width)
+                    c.env.snow(self.map.now).sinks_with(
+                        pressure,
+                        width,
+                        &soil.snow_press,
+                        &soil.snow_bonds,
+                    )
                 } else {
-                    c.layer.slurry_yield(pressure, width)
+                    c.layer.slurry_yield_with(pressure, width, &soil.bearing)
                 }
         };
         self.map.mix(
@@ -1366,7 +1435,10 @@ impl Ground for Coupling {
     }
     fn strength(&self, x: f64, z: f64, pressure: f64, width: f64) -> Option<ground::Strength> {
         let (l, substrate) = self.soil(x, z)?;
-        Some(plate(self.marks.strength(&l, pressure, width, substrate)))
+        Some(plate(
+            self.marks
+                .strength(&l, pressure, width, substrate, &self.soil),
+        ))
     }
     fn apply(&mut self, c: Contact) {
         // What a guest rolls is smooth, unless it says more.
@@ -1542,9 +1614,15 @@ impl Road for Coupling {
         oxel_soil::BULK_DENSITY
     }
     fn loading(&self, x: f64, z: f64, pressure: f64, width: f64) -> f64 {
+        let soil = self.soil;
         self.map.bilinear(self.origin.translated([x, 0., z]), |c| {
             if c.env.snow_depth > 0.004 {
-                c.env.snow(self.map.now).gives(pressure, width)[1]
+                c.env.snow(self.map.now).gives_with(
+                    pressure,
+                    width,
+                    &soil.snow_press,
+                    &soil.snow_bonds,
+                )[1]
             } else {
                 0.
             }
@@ -1571,8 +1649,8 @@ impl Road for Coupling {
         }
         // The wheel takes the rut into account itself.
         let first = Layer { passes: 0., ..soil };
-        let plates =
-            PLATE_PRESSURES.map(|p| plate(self.marks.strength(&first, p, width, substrate)));
+        let plates = PLATE_PRESSURES
+            .map(|p| plate(self.marks.strength(&first, p, width, substrate, &self.soil)));
         // The cone test precedes the pass. Packing in the rut itself
         // already enters through the depth left by earlier wheels.
         let sand = soil.dry_sand();
@@ -1658,7 +1736,7 @@ impl Road for Coupling {
         let centre = self.origin.translated(c.point);
         self.open_ground();
         let (serial, now) = (self.map.serial, self.map.now + self.elapsed);
-        let marks = self.marks;
+        let (marks, soil_params) = (self.marks, self.soil);
         let mut shoves = std::mem::take(&mut self.shoves);
         let mut footprint = std::mem::take(&mut self.footprint);
         for bearing in &mut footprint {
@@ -1705,15 +1783,19 @@ impl Road for Coupling {
                     passes,
                     dt: c.dt,
                 };
-                bearing.carried = s.env.snow(now).carries(fraction);
-                s.env.press_snow(load, now);
+                bearing.carried = s.env.snow(now).carries_with(
+                    fraction,
+                    &soil_params.snow_press,
+                    &soil_params.snow_bonds,
+                );
+                press_snow_with(&mut s.env, load, now, &soil_params);
                 // What is left lies under all of the tyre, whose mean pressure squeezes it
                 // out. A single lug only presses its own shape into it.
                 let whole = Press {
                     pascals: pressure.min(c.pressure),
                     ..load
                 };
-                let [ice, density] = s.env.squeeze_snow(whole, now);
+                let [ice, density] = squeeze_snow_with(&mut s.env, whole, now, &soil_params);
                 if ice > 0. {
                     aside = rig::Cargo {
                         snow_kg: ice * 1000. * area,
@@ -1743,15 +1825,20 @@ impl Road for Coupling {
                             passes: 0.,
                             ..s.layer
                         };
-                        let held = || fresh.strength(share * pressure, c.width).sinkage;
+                        let held = || {
+                            fresh
+                                .strength_with(share * pressure, c.width, &soil_params)
+                                .sinkage
+                        };
                         (share < 1.).then(held)
                     }),
                 };
-                let rut = s.layer.press_covered(
+                let rut = s.layer.press_covered_with(
                     load,
                     area,
                     thin * c.slip_speed.hypot(c.lateral_speed),
                     fraction,
+                    &soil_params,
                 );
                 // Whatever rubble lay there is pressed onto the ground, unless its
                 // pores are full. Then a wheel kneads the soil as deep as it is

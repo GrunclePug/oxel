@@ -97,6 +97,8 @@ struct Scene<'a> {
     map: &'a Atlas,
     net: &'a Network,
     alert: &'a Alert,
+    runs_away: f64,
+    soil: &'a soil::SoilParams,
 }
 impl Scene<'_> {
     fn slot(&self, k: usize) -> usize {
@@ -116,8 +118,14 @@ fn columns(map: &Atlas, s: &Span, [i, j]: [usize; 2], [m, n]: [&Mover; 2]) -> [L
 
 impl Sheet {
     /// Cells that take part in this step, and how short it has to be.
-    fn gather(&mut self, k: usize, on: Scene, runs_away: f64, held: &mut Held) {
-        let Scene { map, net, alert } = on;
+    fn gather(&mut self, k: usize, on: Scene, held: &mut Held) {
+        let Scene {
+            map,
+            net,
+            alert,
+            runs_away,
+            soil,
+        } = on;
         self.cells.clear();
         held.movers.clear();
         (self.rate, self.moved_m3) = (0., 0.);
@@ -142,7 +150,7 @@ impl Sheet {
                 i: i as u16,
                 ..Default::default()
             });
-            let mover = Mover::of(&me.data[i], me.rubble.runs(i), runs_away);
+            let mover = Mover::of(&me.data[i], me.rubble.runs(i), runs_away, soil);
             if mover.kind != Kind::Firm {
                 self.rate = self.rate.max(mover.layer.courant_rate(me.spacing()));
             }
@@ -182,7 +190,9 @@ impl Sheet {
     }
 
     fn solve(&mut self, k: usize, on: Scene, dt: f64, held: &[Held], shares: &mut Vec<f64>) {
-        let Scene { map, net, alert } = on;
+        let Scene {
+            map, net, alert, ..
+        } = on;
         self.faces.clear();
         self.idle = false;
         if self.cells.is_empty() {
@@ -232,19 +242,17 @@ impl Sheet {
         }
     }
 
-    fn collect(
-        &mut self,
-        k: usize,
-        on: Scene,
-        dt: f64,
-        runs_away: f64,
-        held: &[Held],
-        shares: &[Vec<f64>],
-    ) {
+    fn collect(&mut self, k: usize, on: Scene, dt: f64, held: &[Held], shares: &[Vec<f64>]) {
         if self.cells.is_empty() {
             return;
         }
-        let Scene { map, net, alert } = on;
+        let Scene {
+            map,
+            net,
+            alert,
+            runs_away,
+            soil,
+        } = on;
         let own = &held[on.slot(k)];
         let slot = |i: usize| usize::from(own.lookup[i]);
         // First what moves.
@@ -381,7 +389,7 @@ impl Sheet {
             |_, s, e| {
                 let sides = [(s.a, e.a), (s.b, e.b)].map(|(t, i)| {
                     let t = map.sheet(t);
-                    Mover::of(&t.data[i], t.rubble.runs(i), runs_away)
+                    Mover::of(&t.data[i], t.rubble.runs(i), runs_away, soil)
                 });
                 let [l, r] = columns(map, s, [e.a, e.b], sides.each_ref());
                 let own = [(s.a, e.a), (s.b, e.b)]
@@ -580,7 +588,7 @@ impl Dynamics {
             ends,
         } = &mut self.soil;
         let flow = *flow;
-        let runs_away = bank.params.runs_away;
+        let (runs_away, soil) = (bank.params.runs_away, bank.soil);
         ends.resize_with(count + map.leaves.len(), Default::default);
         let rouse = |alert: &mut Alert, map: &Atlas| {
             alert.rouse(map, net, |t| t.soil_active.then_some(&t.released))
@@ -604,7 +612,13 @@ impl Dynamics {
             {
                 break;
             }
-            let on = Scene { map, net, alert };
+            let on = Scene {
+                map,
+                net,
+                alert,
+                runs_away,
+                soil: &soil,
+            };
             let busy = &alert.busy[..];
             if work.len() < busy.len() {
                 work.resize_with(busy.len(), Default::default);
@@ -616,18 +630,14 @@ impl Dynamics {
                 &mut held[..busy.len()],
                 &mut shares[..busy.len()],
             );
-            crate::workers::zip_each(work, held, |n, p, held| {
-                p.gather(busy[n], on, runs_away, held)
-            });
+            crate::workers::zip_each(work, held, |n, p, held| p.gather(busy[n], on, held));
             let held = &*held;
             let rate = work.iter().map(|p| p.rate).fold(0_f64, f64::max);
             let step = super::next_step(left, dt, rate, &mut d.cut_steps);
             crate::workers::zip_each(work, shares, |n, p, out| {
                 p.solve(busy[n], on, step, held, out)
             });
-            crate::workers::each(work, 4, |n, p| {
-                p.collect(busy[n], on, step, runs_away, held, shares)
-            });
+            crate::workers::each(work, 4, |n, p| p.collect(busy[n], on, step, held, shares));
             let (work, serial, alert) = (&*work, map.serial, &*alert);
             let settle =
                 |k: usize, end: &mut End, t: &mut Patch| match alert.place[k].map(|n| n as usize) {

@@ -61,7 +61,7 @@ pub(super) struct Mover {
     pub grip: Grip,
 }
 impl Mover {
-    pub fn of(c: &GroundCell, rubble: f64, runs_away: f64) -> Self {
+    pub fn of(c: &GroundCell, rubble: f64, runs_away: f64, soil: &soil::SoilParams) -> Self {
         let layer = c.layer;
         // Dry grains, the most common case by far where much is moving.
         let dry = layer.soil[2] == 0.
@@ -70,7 +70,7 @@ impl Mover {
             && (layer.soil[1] == 0. || layer.moisture == 0. && c.env.damp == 0.);
         if dry || layer.loose_depth() <= 0. {
             let grip = Grip {
-                rest: c.friction(),
+                rest: c.friction_with(&soil.pores),
                 ..Grip::dry(&layer)
             };
             return Self {
@@ -80,11 +80,11 @@ impl Mover {
             };
         }
         let ground = c.profile();
-        if !ground.sticks() {
+        if !ground.sticks_with(soil) {
             return Self {
                 kind: Kind::Loose,
                 layer,
-                grip: ground.strata().grip(&layer, layer.depth()),
+                grip: ground.strata_with(soil).grip(&layer, layer.depth()),
             };
         }
         let top = layer.top(rubble);
@@ -94,7 +94,7 @@ impl Mover {
             return Self {
                 kind: Kind::Rubble,
                 layer: top,
-                grip: ground.strata().grip(&layer, top.depth()),
+                grip: ground.strata_with(soil).grip(&layer, top.depth()),
             };
         }
         let kind = if layer.velocity == [0.; 2] {
@@ -133,8 +133,11 @@ impl Mover {
 }
 impl GroundCell {
     /// Friction angle of its grains as a slope.
-    fn friction(&self) -> f64 {
-        let (f, mu) = (self.layer.fractions(), self.layer.grain_friction());
+    fn friction_with(&self, pores: &soil::pores::PoreParams) -> f64 {
+        let (f, mu) = (
+            self.layer.fractions(),
+            self.layer.grain_friction_with(pores),
+        );
         (0..4).map(|k| f[k] * mu[k]).sum()
     }
 }
@@ -216,6 +219,7 @@ pub(crate) struct Lay {
     #[serde(with = "oxel_hydro::flow::snapshot::array")]
     rubs: [f64; SIDE * SIDE],
     stale: CellMask,
+    packing_deg: f64,
     #[serde(with = "oxel_hydro::flow::snapshot::array")]
     leans: [f64; SIDE * SIDE],
     /// The least friction that the soil of any column here had at its loosest. Steps are
@@ -240,6 +244,7 @@ const NOWHERE: u32 = u32::MAX;
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Bank {
     pub(crate) params: BankParams,
+    pub(crate) soil: soil::SoilParams,
     /// Columns that came to lie in another place and want to know, by their tile.
     pub asked: Vec<(Key, usize)>,
     /// Tiles whose ground got wetter.
@@ -290,6 +295,7 @@ impl Bank {
         }
         let Self {
             params,
+            soil,
             asked,
             soaked,
             round,
@@ -303,7 +309,7 @@ impl Bank {
             turn,
             ..
         } = self;
-        let fails = params.fails;
+        let (fails, soil) = (params.fails, *soil);
         *turn += 1;
         let turn = *turn;
         seen.clear();
@@ -334,8 +340,8 @@ impl Bank {
         tiles.clear();
         tiles.extend(wet.iter().copied().filter(|&k| map.patches[k].level == 0));
         survey(map, tiles, rows, turn);
-        lean_all(map, &wet, leans, turn);
-        share(looks, turn, &wet, 1, |look, &k| {
+        lean_all(map, &wet, leans, turn, &soil.pores);
+        share(looks, turn, soil, &wet, 1, |look, &k| {
             look.soaks(map, seen, k, fails)
         });
         round.clear();
@@ -382,7 +388,7 @@ impl Bank {
             }
             survey(map, tiles, rows, turn);
             let land = &*map;
-            share(looks, turn, round, SHARE, |look, &(k, i, own)| {
+            share(looks, turn, soil, round, SHARE, |look, &(k, i, own)| {
                 look.column(land, (k, i), own, fails)
             });
             round.clear();
@@ -435,9 +441,9 @@ impl Bank {
             count += 1;
         }
         let land = &*map;
-        let params = self.params;
+        let (params, soil) = (self.params, self.soil);
         crate::workers::each(&mut self.lumps[..count], 4, |_, (k, found)| {
-            lumps(land, *k, woken[*k], params, found)
+            lumps(land, *k, woken[*k], params, soil, found)
         });
         for (k, found) in &self.lumps[..count] {
             map.replan |= !found.is_empty();
@@ -450,7 +456,14 @@ impl Bank {
     }
 }
 /// The cells of a sheet among some whose soil sticks and stands free, and how high.
-fn lumps(map: &Atlas, k: usize, among: CellMask, params: BankParams, found: &mut Vec<Lump>) {
+fn lumps(
+    map: &Atlas,
+    k: usize,
+    among: CellMask,
+    params: BankParams,
+    soil: soil::SoilParams,
+    found: &mut Vec<Lump>,
+) {
     let t = map.sheet(k);
     let (n, wide) = (t.n(), t.spacing());
     let walls = map.site.corners();
@@ -543,7 +556,7 @@ fn lumps(map: &Atlas, k: usize, among: CellMask, params: BankParams, found: &mut
         if !slope && over <= 0. {
             continue;
         }
-        let ground = c.profile().strata();
+        let ground = c.profile().strata_with(&soil);
         if !ground.sticks() {
             continue;
         }
@@ -580,6 +593,7 @@ fn lumps(map: &Atlas, k: usize, among: CellMask, params: BankParams, found: &mut
 fn share<Q: Sync>(
     looks: &mut Vec<Look>,
     turn: u64,
+    soil: soil::SoilParams,
     all: &[Q],
     least: usize,
     ask: impl Fn(&mut Look, &Q) + Sync,
@@ -589,6 +603,7 @@ fn share<Q: Sync>(
     looks.resize_with(parts.max(looks.len()), Look::default);
     crate::workers::each(&mut looks[..parts], 1, |n, look| {
         look.turn = turn;
+        look.soil = soil;
         for question in all.iter().skip(n * share).take(share) {
             ask(look, question);
         }
@@ -598,6 +613,7 @@ fn share<Q: Sync>(
 /// What one thread finds out about its columns of a round.
 struct Look {
     turn: u64,
+    soil: soil::SoilParams,
     /// The ground of the columns that it asked for last, by the turn and their place.
     known: Vec<(u64, usize, Strata)>,
     /// The ways towards which a column was tried as a foot, in the same way.
@@ -610,9 +626,11 @@ struct Look {
 const KNOWN: usize = 512;
 impl Default for Look {
     fn default() -> Self {
-        let ground = GroundCell::default().profile().strata();
+        let soil = soil::SoilParams::default();
+        let ground = GroundCell::default().profile().strata_with(&soil);
         Self {
             turn: 0,
+            soil,
             known: vec![(0, 0, ground); KNOWN],
             feet: vec![(0, 0, 0); KNOWN],
             failed: vec![],
@@ -625,7 +643,11 @@ impl Look {
         let node = map.patches[k].first + i;
         let known = &mut self.known[node % KNOWN];
         if (known.0, known.1) != (self.turn, node) {
-            *known = (self.turn, node, map.patches[k].data[i].profile().strata());
+            *known = (
+                self.turn,
+                node,
+                map.patches[k].data[i].profile().strata_with(&self.soil),
+            );
         }
         known.2
     }
@@ -645,7 +667,7 @@ impl Look {
             if lay.deep[i] < 0. {
                 return;
             }
-            (lay.steps(i), gentle(map, k, i))
+            (lay.steps(i), gentle(map, k, i, &self.soil.pores))
         } else {
             if t.data[i].layer.loose_depth() <= 0. {
                 return;
@@ -703,11 +725,12 @@ impl Look {
             return;
         }
         let mut walk = Walk::new(map);
+        let pores = self.soil.pores;
         let least = t
             .data
             .iter()
             .filter(|c| c.layer.loose_depth() > 0.)
-            .map(|c| c.friction())
+            .map(|c| c.friction_with(&pores))
             .fold(f64::INFINITY, f64::min);
         for (i, c) in t.data.iter().enumerate() {
             let (here, h, dx) = (place(t, i), c.layer.height(), t.spacing());
@@ -725,7 +748,7 @@ impl Look {
                 ) << d
             });
             let stands = c.layer.loose_depth() <= 0.
-                || steepest(h, dx, c.layer.depth(), &mut top) < stands(c, c.friction());
+                || steepest(h, dx, c.layer.depth(), &mut top) < stands(c, c.friction_with(&pores));
             self.soaked_column(map, runs, (k, i), stands, steps | leaves(i, t.n()), fails);
         }
     }
@@ -778,7 +801,7 @@ impl Look {
                         .map(|(k, i)| map.patches[k].data[i])
                         .map(|c| {
                             if c.layer.loose_depth() > 0. {
-                                c.friction()
+                                c.friction_with(&self.soil.pores)
                             } else {
                                 f64::INFINITY
                             }
@@ -986,6 +1009,7 @@ fn look(map: &mut Atlas, k: usize, turn: u64) {
             near: none,
             rubs: [f64::INFINITY; SIDE * SIDE],
             stale: CellMask::ALL,
+            packing_deg: f64::NAN,
             least: f64::INFINITY,
             leans: [0.; SIDE * SIDE],
             around: [NOWHERE; 9],
@@ -1140,6 +1164,7 @@ fn lean_all(
     tiles: &[usize],
     leans: &mut Vec<(usize, [f64; SIDE * SIDE])>,
     turn: u64,
+    pores: &soil::pores::PoreParams,
 ) {
     leans.clear();
     for &k in tiles {
@@ -1150,11 +1175,15 @@ fn lean_all(
         for n in some(around) {
             let t = &mut map.patches[n];
             let lay = t.lay.as_mut().expect("somebody looked at it");
+            if lay.packing_deg != pores.packing_deg {
+                lay.stale = CellMask::ALL;
+                lay.packing_deg = pores.packing_deg;
+            }
             for i in std::mem::take(&mut lay.stale).iter() {
                 lay.rubs[i] = if lay.deep[i] < 0. {
                     f64::INFINITY
                 } else {
-                    t.data[i].friction()
+                    t.data[i].friction_with(pores)
                 };
             }
         }
@@ -1288,12 +1317,12 @@ fn row(
 }
 /// Whether a slab of a column stands whatever the soil is, because the ground leans
 /// too little.
-fn gentle(map: &Atlas, k: usize, i: usize) -> bool {
+fn gentle(map: &Atlas, k: usize, i: usize, pores: &soil::pores::PoreParams) -> bool {
     let steepest = leans(map, k, i);
     let c = &map.patches[k].data[i];
     steepest < SOAKED
         || steepest < stands(c, c.layer.least_friction())
-        || steepest < stands(c, c.friction())
+        || steepest < stands(c, c.friction_with(pores))
 }
 fn leans(map: &Atlas, k: usize, i: usize) -> f64 {
     let own = lay(map, k);
@@ -1735,7 +1764,13 @@ mod tests {
                         &mut vec![],
                         turn,
                     );
-                    lean_all(map, &[k], &mut vec![], turn);
+                    lean_all(
+                        map,
+                        &[k],
+                        &mut vec![],
+                        turn,
+                        &oxel_soil::pores::PoreParams::default(),
+                    );
                     look.soaks(map, &runs, k, BankParams::default().fails);
                 } else {
                     for i in 0..map.patches[k].data.len() {
@@ -1968,6 +2003,55 @@ mod tests {
         assert!(
             runs > 0.5 * deep,
             "full-depth slab stayed masked under 1 cm skin: runs={runs:.4} m, depth={deep:.4} m"
+        );
+    }
+
+    /// Changing `BankParams::gentle` through a `Board` order changes whether a gentle
+    /// broken wet-mud slope continues to crumble and slide.
+    #[test]
+    fn bank_params_order_changes_gentle_slope_cutoff() {
+        use oxel_systems::params::{Order, Tuned, Value};
+        let run = |gentle: f64| {
+            // Wet mud just below pore-lift saturation (moisture 0.84, repose ~0.31) on a 0.40
+            // slope: steep (0.40) > STARTS * repose (~0.34). At gentle = 0.10 it slides; at
+            // gentle = 0.45 the gentle-slope cutoff skips it so the broken band stays put.
+            let ground = |[x, _]: [f64; 2]| {
+                let h = (0.45 + 0.40 * x).clamp(0.15, 0.95);
+                Column {
+                    height: h,
+                    soil: [0., 0., 0., h],
+                    moisture: 0.84,
+                    compaction: 0.,
+                    ..Default::default()
+                }
+            };
+            let mut w =
+                Domain::new_box_of(crate::Cells::Halved(0), ground, [[-1.5, -0.5], [1.5, 0.5]]);
+            let mut tuned = Tuned::new(w.bank_params());
+            let order = Order::Set("gentle slope cutoff".into(), Value::Number(gentle));
+            assert_eq!(order.obey(&mut tuned), []);
+            w.set_bank_params(*tuned);
+            let at = Location::new(0.28, 0., 0.);
+            let spot = w.bed.map.open(at).unwrap();
+            let wide = w.bed.map.sheet(spot.sheet).spacing();
+            let before = w.bed.map.sheet(spot.sheet).data[spot.cell].layer.height();
+            for step in -4..=4 {
+                let p = Location::new(step as f64 * wide, 0., 0.);
+                if let Some(s) = w.bed.map.open(p) {
+                    let h = w.bed.map.sheet(s.sheet).data[s.cell].layer.height();
+                    let sheet = w.bed.map.sheet_mut(s.sheet);
+                    sheet.rubble.breaks(s.cell, h, 0.5 * wide);
+                    sheet.disturb(s.cell);
+                }
+            }
+            wait(&mut w, 1.5);
+            before - w.bed.map.sheet(spot.sheet).data[spot.cell].layer.height()
+        };
+        let slid = run(0.10);
+        let held = run(0.45);
+        assert!(
+            slid > held + 1e-3,
+            "Order::Set on BankParams::gentle had no observable effect: slid={slid:.5} m, held={held:.5} m"
         );
     }
 }

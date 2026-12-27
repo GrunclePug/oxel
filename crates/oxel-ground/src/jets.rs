@@ -173,6 +173,7 @@ impl Domain {
                         gone: 0.,
                         dust,
                         wide: 0.,
+                        soil: bed.soil,
                         jets: Vec::new(),
                         done: Blown::default(),
                     };
@@ -298,6 +299,7 @@ struct Work {
     dust: bool,
     /// m across the widest jet where it meets the ground.
     wide: f64,
+    soil: oxel_soil::SoilParams,
     jets: Vec<Jet>,
     done: Blown,
 }
@@ -382,7 +384,7 @@ impl Work {
                 let p = at.translated([r * turn.cos(), 0., r * turn.sin()]);
                 let load = jet.reach.at(p, [0., 1., 0.]);
                 let cell = map.full(p.cell);
-                let gone = Bears::of(&cell, map.now).lets(load.drags());
+                let gone = Bears::of(&cell, map.now, &self.soil).lets(load.drags());
                 gone.iter().sum::<f64>() > 0.
                     || cell.env.snow_swe > 0. && load.heat(273.15) > 100.
                     || cell.env.water.depth > FILM
@@ -444,7 +446,7 @@ impl Work {
             [0.; 2]
         };
         let stays = follows(turn);
-        let bears = Bears::of(cell, map.now + self.gone);
+        let bears = Bears::of(cell, map.now + self.gone, &self.soil);
         let off = |k: usize| ((k as f64 + 0.5) / parts as f64 - 0.5) * spacing;
         for k in 0..parts * parts {
             let [x, z] = [off(k % parts), off(k / parts)];
@@ -981,7 +983,7 @@ struct Bears {
 }
 impl Bears {
     /// At a time in s, as snow gets firm.
-    fn of(cell: &GroundCell, now: f64) -> Self {
+    fn of(cell: &GroundCell, now: f64, soil: &oxel_soil::SoilParams) -> Self {
         let (env, l) = (&cell.env, &cell.layer);
         let mut all = Self {
             onset: [f64::INFINITY; 5],
@@ -991,7 +993,11 @@ impl Bears {
             return all;
         }
         if env.snow_depth > COVER {
-            all.onset[4] = DRIFTS_IN * env.snow(now).drifts_at().powi(2);
+            all.onset[4] = DRIFTS_IN
+                * env
+                    .snow(now)
+                    .drifts_at_with(&soil.snow_loft, &soil.snow_bonds)
+                    .powi(2);
             all.share[4] = 1.;
             return all;
         }

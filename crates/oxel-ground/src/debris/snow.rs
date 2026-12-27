@@ -101,14 +101,14 @@ pub(super) fn kind(r: &Cargo) -> snow::Snow {
     }
 }
 /// What tearing it out at the speed at which it flies made of this snow.
-fn torn(r: &Cargo) -> snow::Torn {
-    kind(r).torn(norm(r.velocity))
+fn torn(r: &Cargo, soil: &oxel_soil::SoilParams) -> snow::Torn {
+    kind(r).torn_with(norm(r.velocity), &soil.snow_loft, &soil.snow_bonds)
 }
 
 impl Debris {
     /// Grind part of a throw to grains that hang in the air. Returns the rest.
     pub(super) fn grind(&mut self, origin: Location, mut r: Cargo, burst: f64) -> Cargo {
-        let share = (burst * LAW.smokes * torn(&r).dust).min(LAW.smokes_most);
+        let share = (burst * LAW.smokes * torn(&r, &self.soil).dust).min(LAW.smokes_most);
         let kg = share * r.snow_kg;
         if kg > 0. {
             r.snow_kg -= kg;
@@ -160,8 +160,10 @@ impl Debris {
         let cell = &mut tile.data[i];
         let kind = cell.env.snow(map.now);
         let loose = (2. - 2. * cell.density() / LAW.bonded).clamp(0., 1.);
-        let lifts = LAW.lifts([speed, tread, slip], kind.depth, kind.drifts_at());
-        let kg = (burst * lifts * dt * loose * kind.dry()).min(LAW.gives * stock);
+        let drifts = kind.drifts_at_with(&self.soil.snow_loft, &self.soil.snow_bonds);
+        let lifts = LAW.lifts([speed, tread, slip], kind.depth, drifts);
+        let kg = (burst * lifts * dt * loose * kind.dry_with(&self.soil.snow_loft))
+            .min(LAW.gives * stock);
         if kg <= roost::TRACE * dt {
             return;
         }
@@ -206,6 +208,7 @@ impl Flakes {
         id: u32,
         birth: f64,
         leaves: Leaves,
+        soil: &oxel_soil::SoilParams,
         out: &mut Vec<Self>,
     ) {
         if r.snow_kg <= 0. {
@@ -221,7 +224,7 @@ impl Flakes {
         };
         // A block that nothing turned was thrown whole, and balls are thicker than
         // the film they came from.
-        let whole = torn(&r);
+        let whole = torn(&r, soil);
         let slab = match whole.clings {
             true => volume.cbrt(),
             false => slab,
@@ -231,7 +234,7 @@ impl Flakes {
         } else {
             whole.lump
         };
-        let finest = LAW.finest(kind(&r).dry());
+        let finest = LAW.finest(kind(&r).dry_with(&soil.snow_loft));
         let strip = scale(r.source_axle, width);
         let arc = scale(r.source_tangent, length);
         let turn = |at: Vec3| scale(cross(r.source_axle, at), r.source_omega);

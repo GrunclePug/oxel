@@ -57,6 +57,23 @@ oxel_systems::params! {
     }
 }
 
+oxel_systems::params! {
+    /// Tunable soil, bank, flow, underwater murk and wheel-throw parameters for a world.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct SoilTuning {
+        /// Underlying soil, pore, ploughing, fragmentation and snow material laws.
+        pub soil: oxel_soil::SoilParams = oxel_soil::SoilParams::default(), "laws";
+        /// Stability thresholds for cohesive banks, ridges and isolated peaks.
+        pub bank: crate::BankParams = crate::BankParams::default(), "banks";
+        /// Rest-arrest thresholds for sliding soil films and rubble creeps.
+        pub flow: crate::SoilFlowParams = crate::SoilFlowParams::default(), "flow";
+        /// Underwater silt suspension and bubble plume parameters.
+        pub murk: crate::MurkParams = crate::MurkParams::default(), "murk";
+        /// Wheel-throw clod, stone and dust launch parameters.
+        pub roost: crate::RoostParams = crate::RoostParams::default(), "roost";
+    }
+}
+
 /// Contacts of a vehicle that the project simulates itself, around a centre.
 struct Contacts<F>(Location, F);
 impl<F: FnMut(&mut dyn Ground, Location, f64)> Guest for Contacts<F> {
@@ -277,6 +294,7 @@ impl Domain {
             site = site.within(walls, old.is_fine());
         }
         let (wind, above) = (self.wind(), self.above.take());
+        let (marks, tuning) = (self.bed.marks, self.soil_tuning());
         // Same store, so that a renderer sees the old prints being removed.
         let mut imprints = std::mem::take(&mut self.bed.map.imprints);
         let mut fresh = Self::build_split(site, self.pickup, self.bed.map.split);
@@ -284,6 +302,8 @@ impl Domain {
         std::mem::swap(&mut fresh.tick, &mut self.tick);
         *fresh.tick.graph.edit(&fresh.tick.dynamics) = tick::Held(Dynamics::default());
         *self = fresh;
+        self.set_marks(marks);
+        self.set_soil_tuning(tuning);
         imprints.clear();
         self.bed.map.imprints = imprints;
         self.bed.debris.flow.set(wind);
@@ -1011,6 +1031,38 @@ impl Domain {
             .0
             .set_soil_flow_params(params);
     }
+    /// Underlying soil, pore, ploughing, fragmentation and snow law parameters.
+    pub fn soil_params(&self) -> oxel_soil::SoilParams {
+        self.bed.soil
+    }
+    /// Apply soil law parameters across contact, banks, debris, ploughing and jets from now on.
+    pub fn set_soil_params(&mut self, params: oxel_soil::SoilParams) {
+        self.bed.soil = params;
+        self.bed.debris.soil = params;
+        self.tick
+            .graph
+            .edit(&self.tick.dynamics)
+            .0
+            .set_soil_params(params);
+    }
+    /// Combined soil, bank, flow, murk and wheel-throw parameters of this world.
+    pub fn soil_tuning(&self) -> crate::SoilTuning {
+        crate::SoilTuning {
+            soil: self.soil_params(),
+            bank: self.bank_params(),
+            flow: self.soil_flow_params(),
+            murk: *self.murk_params(),
+            roost: *self.roost_params(),
+        }
+    }
+    /// Apply all soil, bank, flow, murk and wheel-throw parameters from now on.
+    pub fn set_soil_tuning(&mut self, tuning: crate::SoilTuning) {
+        self.set_soil_params(tuning.soil);
+        self.set_bank_params(tuning.bank);
+        self.set_soil_flow_params(tuning.flow);
+        self.set_murk_params(tuning.murk);
+        self.set_roost_params(tuning.roost);
+    }
     /// Waves that run on over the water when whoever made them has gone. Its
     /// [`wave`](Self::wave) lifts the water of a place over what the cells tell.
     pub fn swell(&self) -> &oxel_sea::swell::Swell {
@@ -1586,5 +1638,84 @@ mod tread_tests {
         );
         w.reset(crate::divide::Divide::new(Scenario::ProvingGround, 42));
         assert_eq!(w.wind(), calm);
+    }
+
+    #[test]
+    fn soil_tuning_layers_resolve_affect_world_and_survive_reset() {
+        use oxel_systems::ground::Ground;
+        use oxel_systems::params::{
+            Configuration, Layer as ConfigLayer, Order, Scope, Tuned, Value,
+        };
+        let ground = |_: [f64; 2]| crate::Column {
+            soil: [0., 0.8, 0., 0.],
+            compaction: 0.6,
+            ..Default::default()
+        };
+        let mut w = Domain::new_box(ground, [[-1., -1.], [1., 1.]]);
+        let before = w.bed.strength(0., 0., 80e3, 0.27).unwrap();
+
+        let mut cfg = Configuration::default();
+        let beach = Scope {
+            world: "island",
+            scene: "beach",
+        };
+        let dune = Scope {
+            world: "island",
+            scene: "dune",
+        };
+        cfg.edit(
+            beach,
+            ConfigLayer::Game,
+            &Order::Set(
+                "laws/bearing/packed sand bearing".into(),
+                Value::Number(10.0),
+            ),
+        );
+        cfg.edit(
+            beach,
+            ConfigLayer::World,
+            &Order::Set("banks/gentle slope cutoff".into(), Value::Number(0.32)),
+        );
+        cfg.edit(
+            beach,
+            ConfigLayer::Scene,
+            &Order::Set(
+                "laws/sand shear/sand shear length ratio".into(),
+                Value::Number(0.96),
+            ),
+        );
+
+        let mut tuned = Tuned::new(w.soil_tuning());
+        assert_eq!(Order::Load(cfg.resolved(beach)).obey(&mut tuned), []);
+        w.set_soil_tuning(*tuned);
+        let after = w.bed.strength(0., 0., 80e3, 0.27).unwrap();
+        assert!(
+            after.sinkage < 0.8 * before.sinkage,
+            "Game layer bearing override must reach Domain::bed.strength: before={}, after={}",
+            before.sinkage,
+            after.sinkage
+        );
+        let before_ratio = before.shear_length / before.sinkage;
+        let after_ratio = after.shear_length / after.sinkage;
+        assert!(
+            after_ratio > 1.8 * before_ratio,
+            "Scene layer sand shear override must reach Domain::bed.strength: before={before_ratio}, after={after_ratio}"
+        );
+        assert!((w.bank_params().gentle - 0.32).abs() < 1e-12);
+
+        // Other scene in same world inherits Game + World but not beach's Scene override.
+        let mut dune_tuned = Tuned::new(SoilTuning::default());
+        assert_eq!(Order::Load(cfg.resolved(dune)).obey(&mut dune_tuned), []);
+        assert_eq!(dune_tuned.soil.bearing.sand, 10.0);
+        assert!((dune_tuned.bank.gentle - 0.32).abs() < 1e-12);
+        assert_eq!(
+            dune_tuned.soil.sand_shear.gives,
+            oxel_soil::SandShearParams::default().gives
+        );
+
+        // Reset preserves tuned SoilTuning across a fresh ground.
+        let expected = w.soil_tuning();
+        w.reset(ground);
+        assert_eq!(w.soil_tuning(), expected);
     }
 }

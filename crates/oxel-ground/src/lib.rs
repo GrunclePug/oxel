@@ -73,7 +73,7 @@ pub use blown::{Cover, Covering};
 pub use contact::Marks;
 pub use debris::RoostParams;
 pub(crate) use domain::Sea;
-pub use domain::{Cells, Domain, LONGEST_TICK, WaterDetail, WaterSettings};
+pub use domain::{Cells, Domain, LONGEST_TICK, SoilTuning, WaterDetail, WaterSettings};
 pub use dynamics::{BankParams, SoilFlowParams};
 pub use mesh::{MeshPatch, POSTS, Piece, QUADS};
 pub use murk::MurkParams;

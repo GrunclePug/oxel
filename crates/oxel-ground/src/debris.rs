@@ -442,6 +442,7 @@ fn merge_grain(dst: &mut Grain, dst_scatter: f64, src: &Grain, src_scatter: f64)
 pub struct Debris {
     pub budget: SoilBudget,
     pub roost: roost::RoostParams,
+    pub soil: oxel_soil::SoilParams,
     flakes: Vec<Flakes>,
     pub emission_offset: f64,
     drops: Vec<DropItem>,
@@ -639,6 +640,7 @@ impl Debris {
             id,
             self.emission_offset,
             leaves,
+            &self.soil,
             &mut self.flakes,
         );
         self.aloft.pieces += (self.flakes.len() - before) as u64;
@@ -896,7 +898,7 @@ impl Debris {
         };
         let launch_scatter = loose * norm(lump.velocity);
         let seed = self.number();
-        let pieces = lump.shatter(tread, area, loose, seed);
+        let pieces = lump.shatter_with(tread, area, loose, seed, &self.soil.breakup);
         if in_flight < taper {
             for mut g in pieces {
                 let mut birth = self.emission_offset;

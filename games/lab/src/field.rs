@@ -22,7 +22,7 @@ use glam::{DMat3, DQuat, DVec3};
 use oxel_bodies::Bodies;
 use oxel_drift::Drifts;
 use oxel_ground::{
-    Brush, Domain, Falling, Guest, Location, Marks, Stream, View, WaterSettings, Wind,
+    Brush, Domain, Falling, Guest, Location, Marks, SoilTuning, Stream, View, WaterSettings, Wind,
     sky::{billows::bricks::Changes, outlook::Clouds},
     systems::{
         self, Body,
@@ -344,10 +344,11 @@ pub struct Field {
     covered: u64,
     nature: Tuned<Nature>,
     marks: Tuned<Marks>,
+    soil: Tuned<SoilTuning>,
     storage: Tuned<store::Storage>,
     files: Option<store::Files>,
-    /// Which news of `nature` and `marks` the worlds have.
-    weighed: [u64; 2],
+    /// Which news of `nature`, `marks` and `soil` the worlds have.
+    weighed: [u64; 3],
     /// Tree stem currently being sawed by the person's chainsaw: `(target, which, height, heading)`.
     pending_cut: Option<(Location, oxel_plants::forest::Which, f64, f64)>,
     /// What sticks to the crafts, and the time of a tick that has not acted on it yet, s.
@@ -456,9 +457,10 @@ impl Field {
             covered: 0,
             nature: Tuned::default(),
             marks: Tuned::default(),
+            soil: Tuned::default(),
             storage: Tuned::default(),
             files: None,
-            weighed: [0; 2],
+            weighed: [0; 3],
             pending_cut: None,
             wardrobe: None,
             habits: Tuned::default(),
@@ -494,7 +496,7 @@ impl Field {
             .obey(&mut PlanetRef(&mut self.planet));
         self.cover();
         (self.world, self.crafts, self.woods) = begin(map, site, self.seed);
-        (self.pull, self.weighed) = (pull(&self.world), [0; 2]);
+        (self.pull, self.weighed) = (pull(&self.world), [0; 3]);
         self.overhead = Overhead::default();
         self.report.changes = None;
         self.bumps = Bumps::default();
@@ -660,8 +662,10 @@ impl Field {
     /// changed.
     fn weigh(&mut self) {
         let pulls = self.nature.news(&mut self.weighed[0]);
+        let marks = self.marks.news(&mut self.weighed[1]);
+        let soil = self.soil.news(&mut self.weighed[2]);
         // An experiment keeps the gravity and the ground that it was measured with.
-        if !(self.marks.news(&mut self.weighed[1]) || pulls) || self.report.site.show.is_some() {
+        if !(marks || soil || pulls) || self.report.site.show.is_some() {
             return;
         }
         let home = self.home.iter_mut().map(|h| (&mut h.world, &h.pull));
@@ -669,6 +673,7 @@ impl Field {
             let port = world.ports().gravity;
             *world.graph_mut().edit(&port) = pull.times(self.nature.gravity);
             world.set_marks(*self.marks);
+            world.set_soil_tuning(*self.soil);
         }
     }
     /// The ship that the player flies has come to other ground. What is on the map
@@ -682,7 +687,7 @@ impl Field {
                 let bodies = Bodies::join(&mut world);
                 ship.1.launch(&mut world, &bodies);
                 let drifts = Some(Drifts::join(&mut world));
-                self.weighed = [0; 2];
+                self.weighed = [0; 3];
                 Left {
                     changes: None,
                     pull: pull(&world),
@@ -1210,6 +1215,7 @@ impl Params for Field {
         to.group("ground", |to| {
             self.storage.params(to);
             to.group("ruts", |to| self.marks.params(to));
+            to.group("soil", |to| self.soil.params(to));
         });
         for card in FLEET {
             let away = self.home.iter_mut().flat_map(|h| &mut h.crafts);
@@ -1816,6 +1822,22 @@ pub(crate) mod tests {
             field.command(vec![orders(false)]);
             field.step(DT);
             assert_eq!(field.world.marks().spread, wide, "{map}");
+        }
+    }
+    /// Soil, bank, flow, murk and roost tuning reaches each world and leaves experiments alone.
+    #[test]
+    fn soil_tuning_reaches_each_world_but_not_experiments() {
+        let find = |key| crate::maps::find(key).unwrap();
+        let mut field = Field::new(find("lake"), &find("lake").sites[0], 42, None);
+        let default_gentle = oxel_ground::BankParams::default().gentle;
+        let path = "ground/soil/banks/gentle slope cutoff";
+        let order = Order::Set(path.into(), Value::Number(0.35));
+        assert_eq!(field.tune(&order), []);
+        for (map, gentle) in [("lake", 0.35), ("hall", default_gentle), ("grounds", 0.35)] {
+            field.command(vec![Command::Reset(find(map), &find(map).sites[0])]);
+            field.command(vec![orders(false)]);
+            field.step(DT);
+            assert_eq!(field.world.bank_params().gentle, gentle, "{map}");
         }
     }
     #[test]
