@@ -38,11 +38,7 @@ pub const RIGS: &[Rig] = &[
         pit(b, Bed::soil([0., 0., 0.6, 0.], 0.3), None, None);
     }),
     Rig::new("ruts/spin-on-mud", BOOKS, |b| {
-        spin(
-            b,
-            Bed::soil([0., 0., 0., 0.6], 0.85),
-            [Some(CAVES_IN), None],
-        );
+        spin(b, Bed::soil([0., 0., 0., 0.6], 0.85), [None; 2]);
     }),
     Rig::new("ruts/spin-on-gravel", BOOKS, |b| {
         spin(b, Bed::soil([0.6, 0., 0., 0.], 0.05), [None; 2]);
@@ -207,7 +203,6 @@ fn pit(bench: &mut Bench, bed: Bed, rest: Option<f64>, swells: Option<&'static s
 /// where the tyre lifts off the ground. Nothing else can rise.
 ///
 /// `gaps` are the notes of the two readings after the first: what bubbles, and the pull.
-const CAVES_IN: &str = "oxel-ground/dynamics/bank.rs slumps thrown broken-mud heaps beside the tyre by 3.9 cm, which this rig cannot distinguish from bubbling";
 fn spin(bench: &mut Bench, bed: Bed, gaps: [Option<&'static str>; 2]) {
     let [bubbles, pulls] = gaps;
     let mut bin = SoilBin::new(bed, [-1.5..1.5, -3.5..1.5], CORNER_WEIGHT);
@@ -299,7 +294,6 @@ fn rut_in_sand(bench: &mut Bench) {
         (0.5, 0.048, 1.16, Some(0.068)),
         (0.6, 0.039, 0.99, None),
     ];
-    const FIXED_SHARE: &str = "a fixed third of what slip digs goes aside at any slip";
     let mut ridges = vec![];
     for (slip, depth, berm, height) in ruts {
         let mut bin = SoilBin::new(sand(), [-1.1..1.1, -1.0..4.0], load);
@@ -319,8 +313,6 @@ fn rut_in_sand(bench: &mut Bench) {
         );
         if slip <= 0.5 {
             reading.fitted();
-        } else {
-            reading.gap(FIXED_SHARE);
         }
         if let Some(height) = height {
             bench.near(
@@ -353,7 +345,7 @@ fn rut_in_sand(bench: &mut Bench) {
             0.67,
             0.1,
         )
-        .gap(FIXED_SHARE);
+        .gap("a fixed third of what slip digs goes aside at any slip");
 }
 
 /// Columns of chalk in the snow show what moves beside a rolling tyre of
