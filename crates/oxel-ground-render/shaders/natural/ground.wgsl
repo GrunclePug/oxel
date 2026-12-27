@@ -669,9 +669,16 @@ fn style_ground(g:Ground)->Material {
         }
         if soil<0.999 { layer=nat_mix(layer,loose,soil); } else { layer=loose; }
     }
-    // Water fills the pores before it stands on the surface.
+    // Water fills the pores before it stands on the surface, and receding swash leaves
+    // a wet band that follows the ground relief as it drains and dries.
     // The first of it darkens the most (Lobell and Asner 2002).
-    layer.color*=mix(vec3f(1.),NAT_WET,(1.-exp(-4.*g.wet))*(1./0.981684));
+    let swash=pool_swash(g.p.xz);
+    let swash_soil=g.soil*(1.-g.paved);
+    let swash_damp=saturate(swash.x*1.25-0.25*d.n*smoothstep(0.,0.3,swash.x))*smoothstep(0.,0.05,swash.x);
+    let swash_film=saturate(swash.y*1.3-0.3*d.n*smoothstep(0.,0.3,swash.y))*smoothstep(0.,0.05,swash.y);
+    let shore_wick=select(0.,swash_soil*smoothstep(-0.07,0.,g.water)*saturate(0.85-0.25*d.n),g.water<-1e-5);
+    let wet_pore=max(g.wet,max(max(swash_damp*swash_soil,shore_wick),0.6*swash.y*g.paved));
+    layer.color*=mix(vec3f(1.),NAT_WET,(1.-exp(-4.*wet_pore))*(1./0.981684));
     var mat=0.;
     let grown=dot(g.turf,vec4f(1.));
     if grown>0.004 && snow<0.999 {
@@ -692,9 +699,9 @@ fn style_ground(g:Ground)->Material {
     let coarse=(1.-smoothstep(0.25,0.6,g.mineral.w+0.5*g.mineral.z))*g.soil;
     let wide=max(coarse,smoothstep(0.4,1.2,g.spacing));
     let open=1.-smoothstep(0.002,0.012,g.water);
-    // Drops beat it rough, see below. Only porous soil draws a capillary sheen above the waterline.
-    var film=0.85*g.soil*smoothstep(mix(0.7,0.97,wide),1.,g.wet)*open*(1.-g.rained)*(1.-mat);
-    layer.rough=mix(layer.rough,0.27,film);
+    // Drops beat it rough, see below. Only porous soil draws a capillary or swash sheen.
+    var film=0.85*swash_soil*max(smoothstep(mix(0.7,0.97,wide),1.,wet_pore),swash_film)*open*(1.-g.rained)*(1.-mat);
+    layer.rough=mix(layer.rough,mix(0.27,0.18,swash_film),film);
     if g.rained>0. {
         // What rain has filled to the top shines, near and far. The film goes up and down
         // with the crumbs, whose slopes are 0.3 to 0.6 in a field, and less on a track or

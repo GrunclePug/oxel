@@ -1182,7 +1182,7 @@ impl Renderer {
         self.meter.lap("dip");
         self.port.see(&dip, s.settings.time);
         let dewy = dip.below || self.port.is_wet();
-        depths::describe(&mut frame, lens, dip, &self.port);
+        let swash_corner = depths::describe(&mut frame, lens, dip, &self.port);
         frame.lens.w = if traced { rays::REACH } else { 0. };
         // Targets have one sample for each pixel, and are for whoever has a way of their own.
         let sheltered = traced && !wants_targets;
@@ -1387,10 +1387,22 @@ impl Renderer {
         let plain_light = &self.plain;
         let lit = if traced { &self.lit } else { plain_light };
         let look = &self.pipelines;
-        self.depths
-            .survey(cmd, &mut self.meter, &look.depths, &dip, |p, k| {
-                ground.draw(p, &charts[k])
-            });
+        let swash = depths::SwashStep {
+            corner: swash_corner,
+            time: s.settings.time,
+            cut: s.settings.cut,
+            dries_s: s.settings.picture.water.dries,
+            sheen_s: s.settings.picture.water.sheen,
+        };
+        self.depths.survey(
+            gpu,
+            cmd,
+            &mut self.meter,
+            &look.depths,
+            &dip,
+            swash,
+            |p, k| ground.draw(p, &charts[k]),
+        );
         if frame.track.z > 0. {
             let mut p = pass(
                 cmd,

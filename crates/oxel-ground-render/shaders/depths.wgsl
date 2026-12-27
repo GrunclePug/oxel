@@ -37,6 +37,34 @@ struct ChartPoint {
     return vec4f(s.land+depth,dot(size,vec3f(1.)),dot(size,GRAINS_PALE),select(-1.,air,depth>0.));
 }
 
+@group(1) @binding(0) var<uniform> swash_step: vec4f; // texel shift xz, decay damp, decay film
+@group(1) @binding(1) var swash_now: texture_2d<f32>;
+@group(1) @binding(2) var swash_was: texture_2d<f32>;
+/// Wet band left on a beach where waves or splashes reached, decaying into damp then dry sand.
+@fragment fn swash_fs(f:Fullscreen)->@location(0) vec4f {
+    let size=vec2i(textureDimensions(swash_now));
+    let at=vec2i(f.clip.xy);
+    let prev_at=at+vec2i(round(swash_step.xy));
+    var prev=vec2f(0.);
+    if all(prev_at>=vec2i(0)) && all(prev_at<size) {
+        prev=textureLoad(swash_was,prev_at,0).rg*swash_step.zw;
+    }
+    let here=textureLoad(swash_now,at,0);
+    let covered=select(0.,1.,here.w>=0.);
+    var wet=covered;
+    // Capillary fringe: water wicks into adjacent dry sand cells along the waterline.
+    if covered<=0. {
+        var near=0.;
+        for(var k=0;k<4;k++) {
+            let off=vec2i(select(0,select(-1,1,k==0),k<2),select(0,select(-1,1,k==2),k>=2));
+            let q=clamp(at+off,vec2i(0),size-vec2i(1));
+            if textureLoad(swash_now,q,0).w>=0. { near=1.; }
+        }
+        wet=0.55*near;
+    }
+    return vec4f(max(prev.x,wet),max(prev.y,covered),0.,0.);
+}
+
 const NET_GRID=256.;
 const NET_RIM=12.;
 struct Beam {

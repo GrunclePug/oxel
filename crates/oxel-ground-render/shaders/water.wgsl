@@ -352,25 +352,31 @@ fn water_ripples(w:Water)->Ripples {
 /// Rain leaves less water on the ground than its crumbs are high, by this much as on
 /// fields that nobody tills (Zobeck and Onstad 1987).
 const CRUMBS_M=0.006;
-/// Share of the ground that a film of rain hides: what fills the hollows of a relief of
-/// random heights, from half a metre wide down to two centimetres. Beside them it follows
-/// the crumbs, and `style_ground` lets it shine.
-fn water_stands(p:vec3f, depth:f32, pixel:f32)->f32 {
-    let over=depth/max(1e-6,CRUMBS_M*frame.weather[2].z);
+/// Share of the ground that shallow water hides: what fills the hollows of the ground's
+/// sub-cell relief between vertices, from a quarter metre wide down to a centimetre.
+/// On loose soil and sand this breaks up the cell-grid shoreline into organic contours;
+/// on paved asphalt it activates only in rain.
+fn water_stands(p:vec3f, depth:f32, pixel:f32, soil:f32, paved:f32)->f32 {
+    let rain_crumbs=CRUMBS_M*frame.weather[2].z;
+    let shore_crumbs=0.014*soil*(1.-paved);
+    let crumbs=max(rain_crumbs,shore_crumbs);
+    if crumbs<=1e-5 { return 1.; }
+    let over=depth/crumbs;
     if over>3. { return 1.; }
     let share=1.-exp(-1.73*over);
     var n=0.;
     var known=0.;
-    for(var k=2;k>-4;k--) {
-        let a=exp2(0.8*f32(k-2));
+    for(var k=1;k>=-4;k--) {
+        let a=exp2(0.8*f32(k-1));
         let seen=smoothstep(0.7,1.6,CELL*exp2(f32(k))/pixel);
         if seen>0. { n+=a*seen*noise_at(vec3f(p.x,0.,p.z),k,vec3f(0.)).w; }
         known+=a*a*seen*seen;
     }
     const ALL=1.4903;
     known/=ALL;
-    let level=0.6*log(max(share,1e-4)/(1.-share));
-    let shore=smoothstep(-0.12,0.12,level-n/sqrt(ALL));
+    let level=0.6*log(max(share,1e-4)/max(1.-share,1e-4));
+    let soft=mix(0.12,0.26,shore_crumbs/crumbs);
+    let shore=smoothstep(-soft,soft,level-n/sqrt(ALL));
     return mix(share,shore,known);
 }
 /// Seconds in which one sees a ring, by assumption, and how fast it grows: the

@@ -120,6 +120,16 @@ fn pool_at(p:vec2f)->vec4f {
     sum.x+=frame.pools[0].w-frame.eye.y;
     return sum;
 }
+/// Wet band left behind by receding water on the near chart: x is pore dampness,
+/// y is the glossy surface film that drains sooner.
+fn pool_swash(p:vec2f)->vec2f {
+    if frame.pools[0].z==0. { return vec2f(0.); }
+    let near=(p-frame.pools[0].xy)*frame.pools[0].z;
+    let off=abs(near-0.5);
+    let fade=1.-smoothstep(0.40,0.47,max(off.x,off.y));
+    if fade<=0. { return vec2f(0.); }
+    return fade*textureSampleLevel(pool_chart,optical_sampler,near,2,0.).rg;
+}
 /// The same with the silt and bubbles of the water around it, as far as `reach` metres.
 fn pool_about(p:vec2f, reach:f32)->vec4f {
     let here=pool_at(p);

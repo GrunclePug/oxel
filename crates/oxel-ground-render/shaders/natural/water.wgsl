@@ -126,14 +126,17 @@ fn style_water(w:Water) -> vec3f {
     let pigment=dot(cross_section,GRAINS_PALE)/max(1e-7,mineral);
     let body=water_medium(mineral,pigment,air);
     let lake=water_medium(0.,0.,0.);
+    let stand=water_stands(w.p,d,w.pixel,w.soil,w.paved);
+    let d_eff=d*stand;
+    let l_eff=l*stand;
     // Silt fills the whole depth, and bubbles its upper part.
     let bubbly=0.232*air/max(body.turn,1e-6);
-    let deep=mix(d,min(d,BUBBLES_DEEP_M),bubbly);
-    let cloud=water_cloud(body.turn*d,lake.absorb*deep+(body.absorb-lake.absorb)*d);
+    let deep=mix(d_eff,min(d_eff,BUBBLES_DEEP_M),bubbly);
+    let cloud=water_cloud(body.turn*d_eff,lake.absorb*deep+(body.absorb-lake.absorb)*d_eff);
     // Light that a cloud takes from the picture of the bed still comes through it,
     // from anywhere near.
-    let veiled=1.-exp(-body.veil*l);
-    let wide=0.5*l/w.pixel;
+    let veiled=1.-exp(-body.veil*l_eff);
+    let wide=0.5*l_eff/w.pixel;
     if veiled>0.02 && wide>2. {
         var sum=under;
         var taps=1.;
@@ -146,8 +149,8 @@ fn style_water(w:Water) -> vec3f {
         under=mix(under,sum/taps,veiled);
     }
     // On the way down to the bed, and from there to the eye.
-    let trans=exp(-body.absorb*l);
-    under*=exp(-body.fade*clamp(w.p.y-bottom.y,0.,d))*trans*cloud.left*cloud.left;
+    let trans=exp(-body.absorb*l_eff);
+    under*=exp(-body.fade*clamp(w.p.y-bottom.y,0.,d_eff))*trans*cloud.left*cloud.left;
     let sky=sky_irradiance(w.p,vec3f(0.,1.,0.),n,9u);
     let sun=frame.sun.w*frame.insolation.xyz*w.sun;
     let foam=water_foam(w);
@@ -158,7 +161,9 @@ fn style_water(w:Water) -> vec3f {
     let clouds=water_clouds(w,n);
     let through=(under+water_out(body.shine*(1.-trans)*(1.-cloud.sent)+cloud.sent)*inside*0.31831)*clouds.a+clouds.rgb;
     let reflected=water_reflect(w.p,n,reflect(-v,n),ripples.hidden+0.5*geo_var,w.uv*frame.viewport.xy);
-    let coverage=smoothstep(1e-5,1e-5+max(1e-5,w.edge*0.75),d)*water_stands(w.p,d,w.pixel);
+    let sandy=w.soil*(1.-w.paved);
+    let thin_fade=smoothstep(0.,max(0.008*sandy,w.edge*0.75),d_eff);
+    let coverage=smoothstep(1e-5,1e-5+max(1e-5,w.edge*0.75),d)*stand*mix(1.,thin_fade,sandy);
     let whole=mix(through,reflected,water_mirrors(nv,ripples.hidden+0.5*geo_var))+water_glint(w,n,2.*ripples.hidden+geo_var)+local_w.glint;
     // Light meets some 4 mm of the water in its films before it comes back, by
     // assumption, and takes the colour of the silt in there.

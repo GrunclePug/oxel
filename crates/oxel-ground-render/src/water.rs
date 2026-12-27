@@ -17,5 +17,9 @@ params! {
         /// How bright it is under water in a thick cloud of mud or bubbles, over the daylight
         /// around it.
         pub clouds: f64 = 0.2, "light in clouds" [0.0..=1., "×", 0.01];
+        /// Seconds over which wet beach sand left by receding water dries back to dry sand.
+        pub dries: f64 = 45., "wet sand dries in" [1.0..=300., "s", 1.];
+        /// Seconds over which the glossy sheen on freshly washed sand drains into the pores.
+        pub sheen: f64 = 8., "wet sheen dries in" [0.5..=60., "s", 0.5];
     }
 }
