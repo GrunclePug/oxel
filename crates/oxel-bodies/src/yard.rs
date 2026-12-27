@@ -418,18 +418,22 @@ impl Yard {
             };
             let most = joint.strength[0];
             let stiff = most / crate::bubble::TOUCH;
-            let damper = 2. * (stiff * mass.max(1e-3)).sqrt();
-            joint.engine.locked_axes = engine::JointAxesMask::empty();
-            for axis in [
-                engine::JointAxis::LinX,
-                engine::JointAxis::LinY,
-                engine::JointAxis::LinZ,
-            ] {
-                joint
-                    .engine
-                    .set_motor_model(axis, engine::MotorModel::ForceBased);
-                joint.engine.set_motor_position(axis, 0., stiff, damper);
-                joint.engine.set_motor_max_force(axis, most);
+            // Only soft ties (like wooden withies) use a force-limited spring motor; stiff bolted
+            // joints (like steel sign clamps) stay locked so they do not overshoot and catapult.
+            if stiff <= 250_000. * mass.max(1e-3) {
+                let damper = 2. * (stiff * mass.max(1e-3)).sqrt();
+                joint.engine.locked_axes = engine::JointAxesMask::empty();
+                for axis in [
+                    engine::JointAxis::LinX,
+                    engine::JointAxis::LinY,
+                    engine::JointAxis::LinZ,
+                ] {
+                    joint
+                        .engine
+                        .set_motor_model(axis, engine::MotorModel::ForceBased);
+                    joint.engine.set_motor_position(axis, 0., stiff, damper);
+                    joint.engine.set_motor_max_force(axis, most);
+                }
             }
         }
         let [(ha, ca), (hb, cb)] = [a, b].map(|s| {

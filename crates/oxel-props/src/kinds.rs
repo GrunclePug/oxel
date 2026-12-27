@@ -288,7 +288,8 @@ pub static LITTER_BIN: Kind = kind!(
 );
 /// Its origin is on top.
 pub static QUAY_BLOCK: Kind = kind!("quay_block", held(CONCRETE, Hold::Built));
-pub static WHEEL_STOP: Kind = kind!("wheel_stop", held(CONCRETE, Hold::Fixed));
+/// Pinned to the ground with steel bars.
+pub static WHEEL_STOP: Kind = kind!("wheel_stop", held(CONCRETE, Hold::Built));
 /// The same with rungs in a slot.
 pub static QUAY_LADDER: Kind = kind!("quay_ladder", held(CONCRETE, Hold::Built));
 /// Posts of pine in the bed of the lake, with planks across.

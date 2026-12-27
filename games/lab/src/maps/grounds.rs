@@ -93,30 +93,34 @@ pub fn poles() -> Vec<Pole> {
 /// rocks on the surrounding stony hills. All six strips, lanes, poles and berths stay clear.
 pub fn things() -> Vec<Thing> {
     let mut all = Vec::new();
-    // Kerb line along the open west apron: square-on pairs followed by angled crossings.
-    for z in [18., 25., 32., 39., 46.] {
-        for x in [-53.2, -51.2] {
-            all.push(Thing::new(&kinds::WHEEL_STOP, [x, z], 0.));
-        }
+    // Substantial cast-concrete proving-ground kerbs along the open west apron: full-width
+    // square crossings (18 cm tall), staggered single-wheel articulation kerbs, angled
+    // crossings, and a 22 cm high step kerb.
+    for z in [18., 25., 32., 39.] {
+        all.push(Thing::new(&kinds::WHEEL_STOP, [-52.2, z], 0.).scaled(1.8));
     }
-    for (z, yaw) in [(55., 0.35), (64., -0.35)] {
-        all.push(Thing::new(&kinds::WHEEL_STOP, [-52.2, z], yaw));
+    for (x, z) in [(-53.6, 44.5), (-50.8, 47.5), (-53.6, 50.5), (-50.8, 53.5)] {
+        all.push(Thing::new(&kinds::WHEEL_STOP, [x, z], 0.).scaled(1.6));
     }
+    for (z, yaw) in [(58.5, 0.35), (64.5, -0.35)] {
+        all.push(Thing::new(&kinds::WHEEL_STOP, [-52.2, z], yaw).scaled(1.8));
+    }
+    all.push(Thing::new(&kinds::WHEEL_STOP, [-52.2, 69.5], 0.).scaled(2.2));
     // Kerbs edging the near apron behind the starting line and along the east border.
     for i in 0..6 {
         let mid = strips::middle(i);
-        for side in [-1.1, 1.1] {
-            all.push(Thing::new(&kinds::WHEEL_STOP, [mid + side, -2.5], 0.));
+        for side in [-1.3, 1.3] {
+            all.push(Thing::new(&kinds::WHEEL_STOP, [mid + side, -2.5], 0.).scaled(1.3));
         }
     }
     for z in [30., 36., 42., 48., 54.] {
-        all.push(Thing::new(&kinds::WHEEL_STOP, [46.5, z], FRAC_PI_2));
+        all.push(Thing::new(&kinds::WHEEL_STOP, [46.8, z], FRAC_PI_2).scaled(1.4));
     }
     // Accent boulders at the stony foot of the hills beyond the field.
     let boulders = [&kinds::BOULDER_A, &kinds::BOULDER_B, &kinds::BOULDER_C];
     for (k, (at, across)) in [
-        ([-66., 28.], 2.2),
-        ([-67., 95.], 2.8),
+        ([-68., 28.], 2.1),
+        ([-69., 95.], 2.6),
         ([53., 48.], 2.5),
         ([54., 135.], 3.1),
         ([-12., 212.], 2.9),
@@ -133,18 +137,63 @@ pub fn things() -> Vec<Thing> {
                 .sunk(0.28 * kind.body().high * scale),
         );
     }
-    // Rock-crawl course beyond the kerbs on the west apron, clear of all strips and poles.
+    // Interlocking rock-crawl garden on the west apron past the kerbs: wheel-height boulder
+    // clusters staggered across the track with medium approach rocks wedged around them.
+    for (k, (at, across)) in [
+        ([-53.8, 75.5], 1.45),
+        ([-52.1, 76.4], 1.30),
+        ([-50.4, 77.2], 1.65),
+        ([-54.8, 78.2], 1.25),
+        ([-51.3, 81.5], 1.75),
+        ([-49.6, 82.6], 1.40),
+        ([-53.2, 83.4], 1.55),
+        ([-55.0, 84.8], 1.35),
+        ([-52.4, 87.8], 1.85),
+        ([-50.5, 88.9], 1.50),
+        ([-54.3, 89.6], 1.60),
+        ([-51.8, 91.2], 1.30),
+        ([-49.8, 94.5], 1.90),
+        ([-51.9, 95.6], 1.55),
+        ([-53.9, 96.4], 1.70),
+        ([-55.4, 97.5], 1.40),
+        ([-52.6, 100.8], 2.00),
+        ([-50.3, 102.0], 1.60),
+        ([-54.5, 102.8], 1.50),
+        ([-51.6, 106.5], 1.80),
+        ([-53.7, 108.0], 1.65),
+        ([-49.9, 109.2], 1.45),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let kind = boulders[k % boulders.len()];
+        let scale = across / (2. * kind.body().wide);
+        all.push(
+            Thing::new(kind, at, 1.7 * k as f64)
+                .scaled(scale)
+                .sunk(0.38 * kind.body().high * scale),
+        );
+    }
     let crawlers = [&kinds::ROCK_A, &kinds::ROCK_B, &kinds::ROCK_C];
     for (k, (at, across)) in [
-        ([-53.6, 75.], 0.72),
-        ([-50.5, 78.], 0.85),
-        ([-52.8, 82.], 0.65),
-        ([-49.8, 86.], 0.95),
-        ([-54.4, 89.], 0.80),
-        ([-51.4, 93.], 0.70),
-        ([-53.5, 98.], 1.05),
-        ([-50.2, 103.], 0.78),
-        ([-52.6, 108.], 0.90),
+        ([-52.7, 74.3], 0.90),
+        ([-50.9, 75.6], 0.85),
+        ([-53.4, 77.4], 1.00),
+        ([-51.6, 79.6], 0.95),
+        ([-54.1, 81.2], 0.88),
+        ([-50.3, 84.3], 1.05),
+        ([-52.6, 85.8], 0.92),
+        ([-55.2, 87.3], 0.86),
+        ([-50.1, 90.8], 1.00),
+        ([-53.3, 92.6], 0.95),
+        ([-51.1, 93.8], 0.85),
+        ([-54.8, 94.9], 1.05),
+        ([-50.7, 98.4], 0.95),
+        ([-53.5, 99.3], 1.00),
+        ([-51.3, 103.8], 0.92),
+        ([-54.9, 105.2], 1.05),
+        ([-52.8, 109.8], 0.95),
+        ([-50.6, 111.4], 1.00),
     ]
     .into_iter()
     .enumerate()
@@ -154,16 +203,16 @@ pub fn things() -> Vec<Thing> {
         all.push(
             Thing::new(kind, at, 1.9 * k as f64)
                 .scaled(scale)
-                .sunk(0.22 * kind.body().high * scale),
+                .sunk(0.24 * kind.body().high * scale),
         );
     }
     let rocks = strewn(kinds::ROCKS, 11, [[-170., -110.], [160., 290.]], |at| {
         let [x, z] = at;
         // A rock-crawl patch on the west apron past the kerbs.
-        if (-58. ..-47.).contains(&x) && (72. ..148.).contains(&z) {
+        if (-57.5..-48.).contains(&x) && (73. ..126.).contains(&z) {
             return Some(Strewn {
-                stones: 24.,
-                largest: 1.3,
+                stones: 36.,
+                largest: 1.1,
             });
         }
         let out = beyond(at);
@@ -185,13 +234,18 @@ pub fn things() -> Vec<Thing> {
         .into_iter()
         .filter(|rock| {
             let r = wide(rock);
-            let clear_built = all.iter().all(|t| dist(t.at, rock.at) > wide(t) + r + 0.6);
+            let [x, z] = rock.at;
+            let gap = if (-58. ..-47.5).contains(&x) && (72. ..128.).contains(&z) {
+                0.15
+            } else {
+                0.6
+            };
+            let clear_built = all.iter().all(|t| dist(t.at, rock.at) > wide(t) + r + gap);
             let clear_berths = starts.iter().all(|b| dist(b.at, rock.at) > 4. + r);
             let clear_poles = all_poles.iter().all(|p| {
                 let [px, _, pz] = p.at.relative_to(Location::ZERO);
                 dist([px, pz], rock.at) > 1.5 + r
             });
-            let [x, z] = rock.at;
             let in_lanes = (-45. - r..45. + r).contains(&x) && (-1. - r..185. + r).contains(&z);
             clear_built && clear_berths && clear_poles && !in_lanes
         })

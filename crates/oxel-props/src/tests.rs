@@ -523,10 +523,15 @@ fn a_pickup_at_20_and_80_km_h_hits_a_sign() {
     for (target, far) in [(20. / 3.6, 20.), (80. / 3.6, 120.)] {
         let mut ride = Ride::new(&[Thing::new(&kinds::ACCESSIBLE_SIGN, [0.3, far], 0.)]);
         let mut met = 0.;
+        let mut high_plate = 0_f64;
         for _ in 0..(20. / DT) as usize {
             ride.at(target);
-            if ride.things.seen().apart.is_empty() {
+            let seen = ride.things.seen();
+            if seen.apart.is_empty() {
                 met = ride.world.pose().velocity[2];
+            }
+            for p in seen.apart.iter().filter(|p| p.member == 1) {
+                high_plate = high_plate.max(p.at.relative_to(Location::ZERO)[1]);
             }
             if ride.z() > far + 10. {
                 break;
@@ -555,6 +560,12 @@ fn a_pickup_at_20_and_80_km_h_hits_a_sign() {
             ride.world.pose().position.relative_to(Location::ZERO)[0],
             ride.things.seen().apart.len()
         );
+        if target < 10. {
+            assert!(
+                high_plate < 3.0,
+                "at 20 km/h the plate catapulted to {high_plate:.2} m"
+            );
+        }
     }
 }
 /// A thick pine mooring pile resists a gentle nudge and breaks or tilts under a hard hit.
