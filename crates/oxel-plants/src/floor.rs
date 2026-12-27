@@ -268,26 +268,44 @@ impl Chances {
         }
     }
     /// What the sea leaves on its beach, and the first grass above it.
-    fn shore(&self, at: Location, site: &Site, crowns: &Crowns, turf: f64, detail: f64) -> Floor {
+    fn shore(
+        &self,
+        at: Location,
+        site: &Site,
+        crowns: &Crowns,
+        grass: f64,
+        other: f64,
+        detail: f64,
+    ) -> (Floor, f64) {
         let lies = self.lies * (1. - site.trodden);
+        let sandy = smooth(0.5, 0.9, self.coarse * (1. - self.gravel));
+        let warm = smooth(0., 7., site.warm);
+        let open = 1. - crowns.shade;
+        let turf = grass + other;
+        // On coastal sand dunes from the planet (`grown` present, dry sand, no strand), marram
+        // replaces ordinary grass tufts (Huiskes 1979).
+        let dune =
+            if site.grown.is_some() && site.storm.is_none() && site.strand <= 0. && other <= 0. {
+                lies * sandy * open * warm
+            } else {
+                0.
+            };
         let above = site
             .storm
             .map_or(0., |up| smooth(0.03, 0.35, up) * (1. - smooth(5., 10., up)));
         // It holds the sand that the wind blows together behind the line of storms, in tufts with
         // bare sand between them, and other grass follows once that lies still (Huiskes 1979).
-        let marram = lies
-            * 0.2
-            * above
-            * smooth(0.5, 0.9, self.coarse * (1. - self.gravel))
-            * (1. - crowns.shade)
-            * (1. - smooth(0.2, 0.7, turf))
-            * smooth(0., 7., site.warm);
-        Floor {
-            wrack: lies * Field::new(at, 2.9, 15, detail).share(0.8 * site.strand),
-            drift: lies * 0.16 * site.strand,
-            marram: Field::new(at, 3.3, 16, detail).share(marram),
-            ..Floor::default()
-        }
+        let marram = lies * 0.2 * above * sandy * open * (1. - smooth(0.2, 0.7, turf)) * warm;
+        let marram = Field::new(at, 3.3, 16, detail).share(marram) + dune * grass;
+        (
+            Floor {
+                wrack: lies * Field::new(at, 2.9, 15, detail).share(0.8 * site.strand),
+                drift: lies * 0.16 * site.strand,
+                marram: marram.min(1.),
+                ..Floor::default()
+            },
+            dune,
+        )
     }
     /// Shares under green grass, dry grass, moss and litter.
     fn turf(
@@ -386,7 +404,7 @@ pub fn cover(at: Location, site: &Site, crowns: &Crowns, season: Season, detail:
         let stony = site.soil[0] / site.soil.iter().sum::<f64>().max(1e-6);
         return Floor {
             stones: 0.8 * stony * (1. - site.paved) * smooth(-0.1, 0.1, site.above),
-            ..chances.shore(at, site, crowns, 0., detail)
+            ..chances.shore(at, site, crowns, 0., 0., detail).0
         };
     }
     let field = |size, salt| Field::new(at, size, salt, detail);
@@ -400,7 +418,8 @@ pub fn cover(at: Location, site: &Site, crowns: &Crowns, season: Season, detail:
         Season::Winter => [0., 0.15],
     };
     let [green, dry, moss, litter] = chances.turf(at, site, crowns, season, detail);
-    let shore = chances.shore(at, site, crowns, green + dry + moss + litter, detail);
+    let (shore, dune) = chances.shore(at, site, crowns, green + dry, moss + litter, detail);
+    let (green, dry) = (green * (1. - dune), dry * (1. - dune));
     let pointed = field(2.3, 6).share(conifers.clamp(0.02, 0.98));
 
     let field_layer = grows * (1. - 0.85 * dark);

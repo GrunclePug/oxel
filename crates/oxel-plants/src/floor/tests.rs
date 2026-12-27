@@ -447,3 +447,52 @@ fn a_beach_has_its_line_of_weed_and_its_grass() {
     }
     assert!(lines > 15 && tufts > 20, "{lines} and {tufts}");
 }
+/// Planet dunes carry grass turf on dry pure sand behind the strand line; it becomes marram.
+#[test]
+fn dunes_grow_marram_from_planet_turf() {
+    let dune = Site {
+        height: 2.5,
+        soil: [0., 2., 0., 0.],
+        moisture: 0.1,
+        warm: 14.,
+        grown: Some([0.22, 0.38, 0., 0.]),
+        strand: 0.,
+        storm: None,
+        ..LOAM
+    };
+    let on_dune = cover(
+        Location::ZERO,
+        &dune,
+        &Crowns::default(),
+        Season::Summer,
+        10.,
+    );
+    assert!(
+        on_dune.marram > 0.3 && on_dune.green < 0.01 && on_dune.dry < 0.01,
+        "expected marram on sand dune, got {on_dune:?}"
+    );
+    let trough = Site {
+        grown: Some([0.; 4]),
+        ..dune
+    };
+    let in_trough = cover(
+        Location::ZERO,
+        &trough,
+        &Crowns::default(),
+        Season::Summer,
+        10.,
+    );
+    assert!(in_trough.marram < 0.01, "trough should be bare sand");
+    let wet = Site { strand: 1., ..dune };
+    let on_strand = cover(
+        Location::ZERO,
+        &wet,
+        &Crowns::default(),
+        Season::Summer,
+        10.,
+    );
+    assert!(
+        on_strand.wrack > 0.3 && on_strand.marram < 0.01,
+        "strand line carries wrack, not marram: {on_strand:?}"
+    );
+}
