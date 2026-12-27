@@ -60,9 +60,42 @@ pub struct Frame {
     pub cells: Vec<Cell>,
 }
 
+const PAGE_CELLS: usize = 8192;
+
 impl Frame {
-    pub fn encode(&self) -> Result<Vec<u8>> {
-        Ok(state::encode(*b"VIEW", 1, self)?)
+    /// Every page belongs to this one tick. Never re-sample a moving host
+    /// halfway through the first view, even on a slow connection.
+    pub fn pages(mut self) -> impl ExactSizeIterator<Item = std::io::Result<Vec<u8>>> {
+        let mut cells = std::mem::take(&mut self.cells).into_iter();
+        let pages = cells.len().div_ceil(PAGE_CELLS).max(1);
+        (0..pages).map(move |_| {
+            self.cells.clear();
+            self.cells.extend(cells.by_ref().take(PAGE_CELLS));
+            state::encode(*b"VIEW", 1, &self)
+        })
+    }
+
+    fn append(view: &mut Option<Self>, bytes: &[u8]) -> std::io::Result<()> {
+        let page: Self = state::decode(*b"VIEW", 1, bytes)?;
+        if page.seat >= 2 || page.cells.len() > PAGE_CELLS {
+            return Err(state::invalid("invalid view page"));
+        }
+        if let Some(first) = view {
+            if first.tick != page.tick
+                || first.seat != page.seat
+                || first.cars != page.cars
+                || first.walkers != page.walkers
+                || first.dug != page.dug
+                || first.lag_ms != page.lag_ms
+                || page.cells.is_empty()
+            {
+                return Err(state::invalid("mixed view pages"));
+            }
+            first.cells.extend(page.cells);
+        } else {
+            *view = Some(page);
+        }
+        Ok(())
     }
 }
 
@@ -92,12 +125,13 @@ impl Client {
     }
 
     pub fn exchange(&mut self, input: Input) -> Result<Frame> {
-        let bytes = self.link.exchange(&state::encode(*b"PLAY", 1, &input)?)?;
-        self.received += bytes.len();
-        ensure!(!bytes.is_empty(), "host refused seat or input");
-        let frame: Frame = state::decode(*b"VIEW", 1, &bytes)?;
-        ensure!(frame.seat < 2, "bad seat");
-        Ok(frame)
+        let mut view = None;
+        self.received += self
+            .link
+            .exchange(&state::encode(*b"PLAY", 1, &input)?, |page| {
+                Frame::append(&mut view, page)
+            })?;
+        view.ok_or_else(|| anyhow::anyhow!("host refused seat or input"))
     }
 }
 
@@ -116,4 +150,50 @@ fn only_finite_controls_and_local_seats() {
     assert!(!valid(&input));
     input.dig = Some([0., -100.]);
     assert!(valid(&input));
+}
+
+#[test]
+fn one_returning_view_can_exceed_32_mib() -> Result<()> {
+    use oxel_net::transport::local::{Event, Listener};
+    let mut listener = Listener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))?;
+    let mut client = Client {
+        link: Link::connect(listener.address, listener.certificate.clone())?,
+        received: 0,
+    };
+    let at = Location::ZERO;
+    let turn = [0., 0., 0., 1.];
+    let pickup = Pickup {
+        at,
+        turn,
+        velocity: [0.; 3],
+        hubs: [(at, turn); 4],
+        occupied: false,
+        asleep: true,
+    };
+    let cell = oxel_ground::Domain::new_empty(grounds::Grounds).physics_cell([0; 2]);
+    let n = 8 * PAGE_CELLS + 1;
+    let saved = Frame {
+        tick: 601,
+        seat: 0,
+        cars: [pickup; 2],
+        walkers: [at; 2],
+        dug: [3, 3],
+        lag_ms: 0,
+        cells: (0..n).map(|i| ([i as i128, 0], cell)).collect(),
+    };
+    let received = std::thread::scope(|s| -> Result<_> {
+        let run = s.spawn(|| client.exchange(Input::default()));
+        let Some(Event::Request(call)) = listener.events.blocking_recv() else {
+            anyhow::bail!("no admission request");
+        };
+        call.pages(saved.pages());
+        run.join().expect("returning driver")
+    })?;
+    assert!(client.received > 32 << 20);
+    assert_eq!(received.tick, 601);
+    assert_eq!(received.cells.len(), n);
+    for (i, row) in received.cells.iter().enumerate() {
+        assert_eq!(*row, ([i as i128, 0], cell));
+    }
+    Ok(())
 }

@@ -5,7 +5,8 @@ use std::{net::SocketAddrV4, thread};
 use tokio::sync::{mpsc, oneshot};
 
 const INPUT: usize = 512;
-const FRAME: usize = 32 << 20;
+const MAX_PAGE: usize = 8 << 20;
+const MAX_PAGES: usize = 128;
 // A first view contains every edited cell. Allow a busy host to build and
 // transfer it. The smaller deadline still applies to admission and input.
 const VIEW_LIMIT: Duration = Duration::from_secs(20);
@@ -27,7 +28,7 @@ fn config() -> Arc<TransportConfig> {
     Arc::new(t)
 }
 
-type Reply = Box<dyn FnOnce() -> io::Result<Vec<u8>> + Send>;
+type Reply = Box<dyn ExactSizeIterator<Item = io::Result<Vec<u8>>> + Send>;
 
 pub struct Call {
     pub peer: u64,
@@ -36,11 +37,12 @@ pub struct Call {
 }
 
 impl Call {
-    pub fn answer(self, bytes: Vec<u8>) {
-        self.encode(move || Ok(bytes));
+    pub fn refuse(self) {
+        self.pages(std::iter::empty());
     }
-    pub fn encode(self, write: impl FnOnce() -> io::Result<Vec<u8>> + Send + 'static) {
-        let _ = self.reply.send(Box::new(write));
+    /// Consume the immutable snapshot one page at a time on a worker.
+    pub fn pages(self, pages: impl ExactSizeIterator<Item = io::Result<Vec<u8>>> + Send + 'static) {
+        let _ = self.reply.send(Box::new(pages));
     }
 }
 
@@ -59,16 +61,33 @@ async fn serve(peer: u64, client: Connection, send: &mpsc::Sender<Event>) -> io:
         send.send(Event::Request(Call { peer, input, reply }))
             .await
             .map_err(|_| ErrorKind::BrokenPipe)?;
-        let write = rx.await.map_err(|_| ErrorKind::ConnectionAborted)?;
-        let bytes = tokio::task::spawn_blocking(write)
-            .await
-            .map_err(Error::other)??;
-        if bytes.len() > FRAME {
+        let mut pages = rx.await.map_err(|_| ErrorKind::ConnectionAborted)?;
+        let n = pages.len();
+        if n > MAX_PAGES {
             return Err(ErrorKind::InvalidInput.into());
         }
-        timeout(VIEW_LIMIT, out.write_all(&bytes))
+        timeout(VIEW_LIMIT, out.write_all(&[n as u8]))
             .await?
             .map_err(Error::other)?;
+        for _ in 0..n {
+            let (rest, page) = tokio::task::spawn_blocking(move || {
+                let page = pages.next();
+                (pages, page)
+            })
+            .await
+            .map_err(Error::other)?;
+            pages = rest;
+            let bytes = page.ok_or(ErrorKind::UnexpectedEof)??;
+            if bytes.is_empty() || bytes.len() > MAX_PAGE {
+                return Err(ErrorKind::InvalidInput.into());
+            }
+            timeout(VIEW_LIMIT, async {
+                out.write_all(&(bytes.len() as u32).to_le_bytes()).await?;
+                out.write_all(&bytes).await
+            })
+            .await?
+            .map_err(Error::other)?;
+        }
         out.finish().map_err(Error::other)?;
     }
 }
@@ -177,18 +196,54 @@ impl Link {
         })
     }
 
-    pub fn exchange(&mut self, input: &[u8]) -> io::Result<Vec<u8>> {
+    /// Read one reply to completion. The caller stages the pages until FIN.
+    /// Count and length limits apply before allocating or decoding each page.
+    pub fn exchange(
+        &mut self,
+        input: &[u8],
+        mut receive: impl FnMut(&[u8]) -> io::Result<()>,
+    ) -> io::Result<usize> {
         if input.len() > INPUT {
             return Err(ErrorKind::InvalidInput.into());
         }
         self.runtime.block_on(async {
-            timeout(VIEW_LIMIT, async {
+            let (mut incoming, count) = timeout(VIEW_LIMIT, async {
                 let (mut out, mut incoming) = self.client.open_bi().await.map_err(Error::other)?;
                 out.write_all(input).await.map_err(Error::other)?;
                 out.finish().map_err(Error::other)?;
-                incoming.read_to_end(FRAME).await.map_err(Error::other)
+                let mut count = [0];
+                incoming
+                    .read_exact(&mut count)
+                    .await
+                    .map_err(Error::other)?;
+                Ok::<_, Error>((incoming, usize::from(count[0])))
             })
-            .await?
+            .await??;
+            if count > MAX_PAGES {
+                return Err(ErrorKind::InvalidData.into());
+            }
+            let mut buffer = Vec::new();
+            let mut total = 1;
+            for _ in 0..count {
+                let mut size = [0; 4];
+                timeout(VIEW_LIMIT, incoming.read_exact(&mut size))
+                    .await?
+                    .map_err(Error::other)?;
+                let len = u32::from_le_bytes(size) as usize;
+                if !(1..=MAX_PAGE).contains(&len) {
+                    return Err(ErrorKind::InvalidData.into());
+                }
+                buffer.resize(len, 0);
+                timeout(VIEW_LIMIT, incoming.read_exact(&mut buffer))
+                    .await?
+                    .map_err(Error::other)?;
+                receive(&buffer)?;
+                total += 4 + len;
+            }
+            timeout(VIEW_LIMIT, incoming.read_to_end(0))
+                .await?
+                .map_err(Error::other)?;
+            Ok(total)
         })
     }
 }

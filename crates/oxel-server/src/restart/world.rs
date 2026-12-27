@@ -260,7 +260,7 @@ fn play(game: &mut Game, listener: &mut Listener) -> Result<()> {
                 Event::Request(call) => call,
             };
             let Ok(input) = Input::parse(&call.input) else {
-                call.answer(vec![]);
+                call.refuse();
                 continue;
             };
             let i = if let Some(i) = seats.iter().position(|s| s.peer == Some(call.peer)) {
@@ -269,7 +269,7 @@ fn play(game: &mut Game, listener: &mut Listener) -> Result<()> {
                 let Some(i) = (0..seats.len()).find(|&i| {
                     seats[i].peer.is_none() && input.seat.is_none_or(|s| usize::from(s) == i)
                 }) else {
-                    call.answer(vec![]);
+                    call.refuse();
                     continue;
                 };
                 game.cars[i].take(i as u64, Keys::Owner)?;
@@ -306,7 +306,7 @@ fn play(game: &mut Game, listener: &mut Listener) -> Result<()> {
             if let Some(call) = seat.reply.take() {
                 let frame = game.view(i, seat.seen);
                 seat.seen = Some(game.tick);
-                call.encode(move || frame.encode().map_err(std::io::Error::other));
+                call.pages(frame.pages());
                 if seat.leave {
                     *seat = Seat::default();
                 }
@@ -380,7 +380,10 @@ pub fn proof() -> Result<()> {
         }
         if one.tick == two.tick {
             ensure!(
-                one.cars == two.cars && views[0] == views[1],
+                one.cars == two.cars
+                    && one.walkers == two.walkers
+                    && one.dug == two.dug
+                    && views[0] == views[1],
                 "clients disagree at tick {}",
                 one.tick
             );
