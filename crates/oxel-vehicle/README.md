@@ -2,7 +2,7 @@
 
 Vehicles with one to eight wheels as data, and the dynamics that drive them: tyres, suspension, steering, brakes, driveline, petrol engine, gearbox, what sticks to a tread, water, and a rider who balances what has two wheels. SI units, right-handed axes with +X to the left, +Y up and +Z ahead.
 
-Ready to drive in `fleet`: an off-road pickup, a motorcycle that leans, countersteers and falls over, a buggy, a six-wheeler and a rally car. A bench drives a single wheel through a soil bin.
+Ready to drive in `fleet`: a four-door sedan, an off-road pickup, a motorcycle that leans, countersteers and falls over, a buggy, a six-wheeler and a rally car. A bench drives a single wheel through a soil bin.
 
 ## What it computes
 
@@ -39,13 +39,46 @@ for _ in 0..120 {
 assert!(v.velocity[2] > 5.);
 ```
 
+## Unattended traffic
+
+Pass a requested `Detail` to `Vehicle::step_at` and read `Vehicle::detail()` for
+the solver that actually ran. The far solver samples the middle of each
+axle, shares the engine, gearbox and tyres with the full solver, and leaves
+one pressure reading per wheel. It keeps the dirt already on each tread.
+It cannot resolve a rut under just one wheel or throw loose soil. Water,
+flight, a rider, a handbrake slide or a push can require full contact.
+Keep driven vehicles close to a player in full detail. `traffic::Traffic`
+chooses among the others by distance, closing speed and scene budget.
+
+For groups that share a patch, `traffic::Lot` advances the awake vehicles
+over the elapsed time. A road can distribute the axle calculations among
+its workers. The group applies their reactions in a fixed order afterwards.
+Use `drive` when an order changes and `wake` before a push or a load change.
+Call `disturbed` if the ground or gravity changes under the group. Otherwise
+an entirely parked group needs no visits to vehicles or ground.
+
 ## Running tests
 
 ```sh
 cargo test -p oxel-vehicle
 ```
 
-The integration tests are two programs: `fleet`, what all vehicles have to do and what only a motorcycle does, and `pickup` with the parts `banks`, `bed`, `body`, `cargo`, `driveline`, `envelope`, `flight`, `grip`, `patch`, `power`, `road`, `rut`, `sand`, `tread`.
+The integration tests cover the whole fleet, the pickup and traffic.
+For the 60-second comparison, run the following on a CPU.
+
+```sh
+cargo test --profile play -p oxel-vehicle --test traffic compare_detail -- --ignored --nocapture
+```
+
+This compares travel, final speed, total turn and bogging on uniform fresh
+columns, including five changes of detail. Run the two timing tests alone
+on an idle machine. The first counts road calls on a uniform surface. The
+second includes reading and changing the actual ground.
+
+```sh
+cargo test --profile play -p oxel-vehicle --test traffic cost_of_traffic -- --ignored --nocapture
+cargo test --profile play -p oxel-ground --lib distant_on_the_map -- --ignored --nocapture
+```
 
 ## Models
 

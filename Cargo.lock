@@ -3342,6 +3342,7 @@ name = "oxel-vehicle"
 version = "0.164.2"
 dependencies = [
  "oxel-burn",
+ "oxel-soil",
  "oxel-systems",
  "serde",
 ]
