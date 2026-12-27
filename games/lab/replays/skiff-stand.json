@@ -1,0 +1,9 @@
+[
+  {"tick":0,"relocate":[-30,0,68]},
+  {"tick":2,"craft":"skiff"},
+  {"tick":3,"watch":{"beside":[3.5,1.7,-6.5]}},
+  {"tick":45,"keys":["I"]},
+  {"tick":120,"keys":["I","U"]},
+  {"tick":325,"keys":["B"]},
+  {"tick":550,"keys":[]}
+]

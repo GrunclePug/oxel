@@ -22,7 +22,7 @@ use oxel_boat::Boat;
 use oxel_bodies::Bodies;
 use oxel_ground::{Domain, Location};
 use oxel_ground_render::camera::Lens;
-use oxel_machine_sound::{Drive, Engine, Machine, Sound, Tick, Traffic};
+use oxel_machine_sound::{Drive, Engine, Machine, Sound, Tick, Traffic, Water};
 use oxel_vehicle::Vehicle;
 
 // A card keeps its own slot when the player gets out or fetches another craft.
@@ -162,6 +162,7 @@ impl Ears {
             roof: mix.cab || report.falling.misses(at),
             water: below.water > 0.,
         };
+        let mut nearest_wake = f64::INFINITY;
         for ((card, craft), shown) in crafts.iter().zip(report.crafts.iter()) {
             if shown.at.chart != at.chart || airless(shown) {
                 continue;
@@ -223,11 +224,25 @@ impl Ears {
                 }
                 Some(Source::Water(boat)) => {
                     let pose = boat.pose();
-                    tick.water = water::water(boat, world, path(pose.at, false));
-                    for (slot, d) in tick.machines[FLEET.len()..]
-                        .iter_mut()
-                        .zip(&boat.vessel.drives)
-                    {
+                    // One wake voice follows the nearer boat. Keep the skiff's
+                    // motor in its own card slot even when both are running.
+                    let distance = DVec3::from(pose.at.relative_to(at)).length_squared();
+                    if distance < nearest_wake {
+                        let wake = water::water(boat, world, path(pose.at, false));
+                        if has_wake(wake) {
+                            nearest_wake = distance;
+                            tick.water = wake;
+                        }
+                    }
+                    let start = if boat.skiff().is_some() {
+                        FLEET
+                            .iter()
+                            .position(|c| c == *card)
+                            .expect("registered skiff")
+                    } else {
+                        FLEET.len()
+                    };
+                    for (slot, d) in tick.machines[start..].iter_mut().zip(&boat.vessel.drives) {
                         let leg = d.hub - d.pivot;
                         let hub = pose.place(d.pivot + d.lean(boat.vessel.wheel) * leg);
                         let depth = immersion(world, hub);
@@ -274,6 +289,10 @@ impl Ears {
         tick.events = contacts.events;
         (tick, mix)
     }
+}
+
+fn has_wake(w: Water) -> bool {
+    w.speed > 0. || w.bow > 0. || w.spray > 0. || w.wash > 0.
 }
 
 fn submerged(world: &Domain, point: Location) -> bool {
@@ -332,6 +351,19 @@ mod connection {
     use crate::{field::Field, options::Options};
     use clap::Parser;
     use oxel_ground::systems::clock::Simulation;
+
+    #[test]
+    fn a_quiet_hull_leaves_the_wake_voice_for_the_other_boat() {
+        assert!(!has_wake(Water::default()));
+        assert!(has_wake(Water {
+            speed: 1.,
+            ..Water::default()
+        }));
+        assert!(has_wake(Water {
+            wash: 500.,
+            ..Water::default()
+        }));
+    }
 
     #[test]
     fn a_live_pickup_reaches_only_the_connected_ears() {

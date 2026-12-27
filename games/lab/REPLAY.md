@@ -47,7 +47,7 @@ A script is a list of changes. Each applies before its `tick` and holds until ch
 
 | Field | Meaning |
 | --- | --- |
-| `craft` | get into pickup, sedan, rally, buggy, sixwheeler, motorcycle, crate, boat, person, and on Lake lander, rocket or orbiter. One that is not on the map yet appears beside the last. The person looks out of their own eyes at a `range` below 0.5 |
+| `craft` | get into pickup, sedan, rally, buggy, sixwheeler, motorcycle, crate, boat, skiff, person, and on Lake lander, rocket or orbiter. One that is not on the map yet appears beside the last. The person looks out of their own eyes at a `range` below 0.5 |
 | `throttle`, `steer` | −1 to 1, in every craft |
 | `keys` | the keys of the craft that are held, `["ShiftLeft","B"]`. `[]` lets go |
 | `press` | taps keys of the lab once, as a finger does: `["E"]` gets out, or into what is near |
@@ -80,6 +80,12 @@ Distances are metres, Y is up and the truck starts facing +Z.
 
 For a repeatable drive, set `"set":{"driving help":"full"}`, `"some"` or
 `"off"`. With `"by device"` a replay starts on the keyboard setting, full.
+At `--map lake --site slip`, [row the skiff](replays/skiff-row.json) for
+560 frames or [stand at the rail and right it](replays/skiff-stand.json) for
+610 frames. Hold J and K together to row, either one to turn. I stands up,
+U and O shift weight to port and starboard, and B pulls the boat upright
+and bails it. W and S run the outboard, A and D turn its tiller.
+
 On wheeled vehicles `"keys":["B"]` holds the handbrake. Release it with
 `"keys":[]`. The trace records the selected level in `input.drivingHelp`
 and the brake in `input.handbrake`. A held handbrake or a double press of

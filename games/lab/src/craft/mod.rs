@@ -48,6 +48,7 @@ pub static FLEET: &[Card] = &[
     ship::ORBITER,
     bolts::WHEEL,
     bolts::FLANGE,
+    boat::SKIFF,
 ];
 
 pub struct Card {

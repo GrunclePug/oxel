@@ -1,4 +1,4 @@
-//! The landing craft of `oxel-boat`: hull, engines and waves are all there.
+//! The landing craft and skiff of `oxel-boat`: hull, engines and waves are all there.
 //! Here it only gets a helm, a place on the water and gauges.
 use super::{
     Camera, Card, Craft, Engine, Eye, Helm, Shape, Shown,
@@ -6,7 +6,14 @@ use super::{
 };
 use egui::Key;
 use glam::{DQuat, DVec3};
-use oxel_boat::{Boat, Controls, designs::FIRST, look, race::Racing, vessel::Vessel};
+use oxel_boat::{
+    Boat, Controls,
+    designs::FIRST,
+    look,
+    race::Racing,
+    skiff::{Design, Orders},
+    vessel::Vessel,
+};
 use oxel_ground::{
     Domain, Ground, Guest, Location,
     systems::{
@@ -57,6 +64,60 @@ pub const CARD: Card = Card {
     bench: false,
 };
 
+pub const SKIFF: Card = Card {
+    key: "skiff",
+    label: "Skiff",
+    stick: ["Ahead, astern", "Tiller", "Stop with the engine"],
+    keys: &[
+        Key::J,
+        Key::K,
+        Key::U,
+        Key::I,
+        Key::O,
+        Key::B,
+        Key::Q,
+        Key::Z,
+    ],
+    help: &[
+        ("Row port, starboard", "J    K"),
+        ("Move to port, starboard", "U    O"),
+        ("Stand", "I"),
+        ("Right and bail", "B"),
+        ("Engine up, down", "Q    Z"),
+    ],
+    camera: Camera {
+        range: 8.,
+        lift: 0.5,
+        behind: true,
+    },
+    eyes: &[],
+    reach: 4.,
+    only: None,
+    build: || Box::new(Launch::with(skiff())),
+    shapes: || {
+        look::skiff::shapes(&skiff())
+            .into_iter()
+            .map(shown)
+            .collect()
+    },
+    hooks: &[],
+    switches: &[],
+    bench: false,
+};
+
+fn skiff() -> Boat {
+    Design::example().launch(Location::ZERO, 0.)
+}
+
+fn fitted(boat: &Boat) -> Arc<Vec<Shape>> {
+    let shapes = if boat.skiff().is_some() {
+        look::skiff::shapes(boat)
+    } else {
+        look::shapes_of(&boat.vessel)
+    };
+    Arc::new(shapes.into_iter().map(shown).collect())
+}
+
 struct Launch {
     with: Racing,
     placed: u64,
@@ -64,13 +125,17 @@ struct Launch {
     fitted: (u64, Arc<Vec<Shape>>),
     /// What others run into.
     solid: [Pieces; 2],
+    centre: DVec3,
 }
 impl Launch {
     fn new() -> Self {
-        let boat = Boat::landing_craft(Location::ZERO, 0.);
+        Self::with(Boat::landing_craft(Location::ZERO, 0.))
+    }
+    fn with(boat: Boat) -> Self {
         Self {
-            fitted: (boat.fit(), Arc::new(shapes())),
-            solid: contacts(&boat.vessel),
+            fitted: (boat.fit(), fitted(&boat)),
+            solid: contacts(&boat),
+            centre: boat.vessel.centre,
             with: Racing::new(boat),
             placed: 0,
         }
@@ -79,12 +144,13 @@ impl Launch {
     fn refit(&mut self) {
         let boat = &self.with.boat;
         if self.fitted.0 != boat.fit() {
-            let shapes = look::shapes_of(&boat.vessel);
-            self.fitted = (
-                boat.fit(),
-                Arc::new(shapes.into_iter().map(shown).collect()),
-            );
-            self.solid = contacts(&boat.vessel);
+            self.fitted = (boat.fit(), fitted(boat));
+            self.solid = contacts(boat);
+            self.centre = boat.vessel.centre;
+        } else if self.centre != boat.vessel.centre {
+            // The rower has moved. Contacts, like meshes, follow the hull.
+            self.solid = contacts(boat);
+            self.centre = boat.vessel.centre;
         }
     }
 }
@@ -118,6 +184,13 @@ impl Craft for Launch {
         self.place(world, found, heading);
     }
     fn steer(&mut self, helm: Option<&Helm>, dt: f64) {
+        let orders = helm.map_or_else(Orders::default, |h| Orders {
+            row: [h.held.has(Key::J), h.held.has(Key::K)],
+            stand: h.held.has(Key::I),
+            side: f64::from(h.held.has(Key::U)) - f64::from(h.held.has(Key::O)),
+            right: h.held.has(Key::B),
+        });
+        self.with.boat.crew(orders);
         let way = self.with.boat.gauges().speed;
         let c = &mut self.with.boat.controls;
         let Some(helm) = helm else {
@@ -166,11 +239,29 @@ impl Craft for Launch {
         } else {
             ("Trim", format!("{:.1}\u{b0}", g.trim))
         };
+        let (card, parts, gauges) = if self.with.boat.skiff().is_some() {
+            let heel = g.heel;
+            (
+                SKIFF.key,
+                look::skiff::parts(&self.with.boat),
+                vec![
+                    ("Heel", format!("{heel:.0}°")),
+                    ("Aboard", format!("{:.0} L", g.aboard * 1000.)),
+                    ("Water below", below),
+                ],
+            )
+        } else {
+            (
+                CARD.key,
+                look::parts(&pose),
+                vec![lies, ("Water below", below)],
+            )
+        };
         Shown {
             turn: pose.turn.to_array(),
             velocity: pose.velocity.to_array(),
             placed: self.placed,
-            parts: look::parts(&pose)
+            parts: parts
                 .iter()
                 .map(|p| Part {
                     key: 0,
@@ -180,7 +271,7 @@ impl Craft for Launch {
                 })
                 .collect(),
             fitted: Some(self.fitted.clone()),
-            gauges: vec![lies, ("Water below", below)],
+            gauges,
             engine: Some(Engine {
                 turns: g.rpm * TAU / 60.,
                 limit: g.limit * TAU / 60.,
@@ -189,7 +280,7 @@ impl Craft for Launch {
             }),
             churn: self.with.water.shown().cloned(),
             wake: self.with.boat.wake().cloned(),
-            ..Shown::new(Card::find(CARD.key).expect("in the fleet"), pose.at)
+            ..Shown::new(Card::find(card).expect("in the fleet"), pose.at)
         }
     }
 }
@@ -226,7 +317,53 @@ impl Mover for Launch {
 
 /// Both versions carry people, bump other bodies and meet trunks. The
 /// second lets distant spray fall straight back into the lake.
-fn contacts(boat: &Vessel) -> [Pieces; 2] {
+fn contacts(boat: &Boat) -> [Pieces; 2] {
+    let Some(s) = boat.skiff() else {
+        return launch_contacts(&boat.vessel);
+    };
+    let centre = boat.vessel.centre;
+    let lines = s.lines();
+    let well = &boat.vessel.wells[0];
+    let mut pieces = vec![];
+    let mut block = |a: DVec3, b: DVec3| {
+        pieces.push(Piece::block([a, b].map(|p| (p - centre).to_array())));
+    };
+    // Short blocks follow the taper and leave the open well clear.
+    let dz = lines.length / 12.;
+    for i in 0..12 {
+        let z = f64::from(i) * dz;
+        let section = lines.section(z + 0.5 * dz);
+        let [x, y] = section.side[2];
+        let floor = well.floor.max(section.side[1][1] + 0.015);
+        block(
+            DVec3::new(-x, section.side[0][1], z),
+            DVec3::new(x, floor, z + dz),
+        );
+        for side in [-1., 1.] {
+            let mid = side * (x - 0.025);
+            block(
+                DVec3::new(mid - 0.025, floor, z),
+                DVec3::new(mid + 0.025, y, z + dz),
+            );
+        }
+    }
+    let stern = lines.section(0.).side[2][0];
+    block(
+        DVec3::new(-stern, well.floor, 0.),
+        DVec3::new(stern, lines.depth, 0.05),
+    );
+    for &[z, y] in s.seats() {
+        let half = lines.section(z).side[1][0];
+        block(
+            DVec3::new(-half, y - 0.04, z - 0.12),
+            DVec3::new(half, y, z + 0.12),
+        );
+    }
+    let all = Pieces::new(pieces);
+    [all.clone(), all]
+}
+
+fn launch_contacts(boat: &Vessel) -> [Pieces; 2] {
     let all = solid(boat);
     let distant = Pieces::new(all.iter().cloned().map(|mut p| {
         p.meets.grains = false;
@@ -339,6 +476,36 @@ mod tests {
     use oxel_ground::Column;
 
     #[test]
+    fn the_skiff_keeps_its_own_parts_and_helm_after_placement() {
+        let mut world = Domain::new_empty(|_: [f64; 2]| Column {
+            height: -5.,
+            water_level: Some(0.),
+            ..Column::default()
+        });
+        let mut craft = Launch::with(skiff());
+        craft.place(&mut world, Location::ZERO, 0.);
+        let before = craft.solid().remove(0).1;
+        let helm = Helm {
+            held: [Key::I, Key::O].into_iter().collect(),
+            ..Helm::default()
+        };
+        craft.steer(Some(&helm), 1. / 60.);
+        world.step_among(
+            1. / 60.,
+            oxel_ground::Controls::default(),
+            Some(craft.at()),
+            &mut [&mut craft],
+        );
+        let view = craft.show(&world);
+        assert_eq!(view.card.key, SKIFF.key);
+        assert_ne!(before, craft.solid().remove(0).1);
+        let skiff = craft.with.boat.skiff().expect("still a skiff");
+        assert!(skiff.hip().x < 0.);
+        let meshes = view.fitted.expect("fitted").1;
+        assert!(view.parts.iter().all(|p| p.shape < meshes.len()));
+    }
+
+    #[test]
     fn its_own_spray_cannot_keep_the_distant_launch_in_full_detail() {
         let mut craft = Launch::new();
         let close = craft.solid().remove(0).1;
@@ -430,3 +597,5 @@ mod tests {
 
 #[cfg(test)]
 mod fleet;
+#[cfg(test)]
+mod trials;

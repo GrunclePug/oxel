@@ -100,7 +100,7 @@ pub struct Options {
     /// dirt, gravel, sand, wet-sand, mud and flooded. A wrong name lists them
     #[arg(long, visible_alias = "site")]
     scenario: Option<String>,
-    /// What to start in: pickup, person, crate, boat, wheel or flange, and on the
+    /// What to start in: pickup, person, crate, boat, skiff, wheel or flange, and on the
     /// lake lander, rocket or orbiter. Any other than the pickup is put beside it
     /// where the map has no place for it.
     #[arg(long, value_parser=craft)]
