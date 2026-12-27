@@ -254,6 +254,13 @@
    6 crates/oxel-plants/src/strength.rs
   26 crates/oxel-plants/src/sway.rs
    4 crates/oxel-plants/src/water.rs
+  13 crates/oxel-plants/src/winch.rs
+  37 crates/oxel-plants/src/woods.rs
+   3 crates/oxel-plants-render/src/bits.rs
+  21 crates/oxel-plants-render/src/class.rs
+ 154 crates/oxel-plants-render/src/floor.rs
+  22 crates/oxel-plants-render/src/show.rs
+  52 crates/oxel-plants-render/src/torn.rs
    8 crates/oxel-props-render/src/cut.rs
    5 crates/oxel-props-render/src/finish.rs
    8 crates/oxel-props-render/src/show.rs
@@ -475,10 +482,3 @@
    9 games/lab/src/truck/tyre.rs
    2 games/lab/src/tuning.rs
   22 games/lab/src/weather.rs
-   3 games/lab/src/woods/bits.rs
-  21 games/lab/src/woods/class.rs
- 154 games/lab/src/woods/floor.rs
-   6 games/lab/src/woods/mod.rs
-  22 games/lab/src/woods/show.rs
-  83 games/lab/src/woods/torn.rs
-  13 games/lab/src/woods/winch.rs

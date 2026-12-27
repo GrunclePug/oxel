@@ -19,6 +19,8 @@ pub mod species;
 pub mod strength;
 pub mod sway;
 pub mod water;
+pub mod winch;
+pub mod woods;
 pub use roots::{LAW, Law, Roots};
 pub use soil::{Ground, Soil};
 pub use species::{Species, Tree};

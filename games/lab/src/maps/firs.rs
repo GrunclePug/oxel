@@ -4,8 +4,8 @@ use super::{
     snow::{beyond, column},
     strips::strip,
 };
-use crate::woods::{Plan, between_cells};
 use oxel_ground::{Column, Location};
+use oxel_plants::woods::{Plan, between_cells};
 use oxel_plants::{
     Species,
     floor::{Crowns, Season, Site, turf},

@@ -1,7 +1,7 @@
 //! Puts grass, ferns, moss, litter and stones into the picture. What stands where comes from the
 //! rule in `oxel-plants`, worked out tile by tile beside the frames, and the graphics card does
 //! the rest.
-use super::{Moment, Plan, SEED, Seen};
+use crate::show::Moment;
 use anyhow::Result;
 use oxel_ground::{CELL, Location};
 use oxel_ground_render::{
@@ -13,6 +13,7 @@ use oxel_plants::{
     floor::{self, Kind, Lay, Models, SIDE, Season, Tile, lay, tile_corner, tile_of},
     grove::{self, Grove, Lush, Name, Stem},
     shape::pictures::FLOOR,
+    woods::{Plan, SEED, Seen},
 };
 use std::{
     collections::{HashMap, VecDeque},

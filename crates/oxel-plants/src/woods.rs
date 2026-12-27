@@ -1,18 +1,16 @@
-//! Trees in the lab: what grows on a map, what a frame has to know of it, and
-//! how it is drawn. Roots, wood and wind are in `oxel-plants`.
-mod bits;
-mod class;
-mod floor;
-mod show;
-mod torn;
-mod winch;
+//! Trees of a world: what grows on a map, what a frame has to know of it,
+//! torn floors, flying bits and the winch. Drawing is in `oxel-plants-render`.
+pub use crate::winch::Line;
+use crate::winch::{self, Winch};
 
-use bits::Flown;
-pub use floor::Carpet;
-pub use show::{Ahead, Grown, Moment, Nursery};
-pub use winch::Line;
-use winch::Winch;
-
+use crate::{
+    Tree,
+    bits::{Bit, Bits, Flies, Under},
+    floor::Site,
+    forest::{Drawn, Forest, Found},
+    grove::{Cover, Grove, Lush, Name, Stem, Tile},
+    math::DVec3,
+};
 use oxel_ground::{
     CELL, Column, Domain, Location,
     systems::{
@@ -20,15 +18,88 @@ use oxel_ground::{
         params::{Params, Tuned, Walk},
     },
 };
-use oxel_plants::{
-    Tree,
-    bits::{Bits, Flies, Under},
-    floor::Site,
-    forest::{Drawn, Forest, Found},
-    grove::{Cover, Grove, Lush, Name, Stem, Tile},
-    math::DVec3,
-};
 use std::{collections::BTreeMap, sync::Arc};
+
+/// What flies off trees at one tick.
+#[derive(Clone, Debug, Default)]
+pub struct Flown {
+    pub origin: Location,
+    pub all: Vec<Bit>,
+    pub lasts: f64,
+}
+
+/// Light that gravel, sand, dirt and mud send back, dry, and over that when they are wet, as
+/// the ground has them.
+const SOILS: [[f64; 3]; 4] = [
+    [0.183, 0.166, 0.144],
+    [0.364, 0.238, 0.123],
+    [0.157, 0.086, 0.045],
+    [0.088, 0.050, 0.029],
+];
+const WET: [f64; 3] = [0.41, 0.37, 0.34];
+/// Grass, dry grass, moss and litter.
+const TURFS: [[f64; 3]; 4] = [
+    [0.060, 0.088, 0.027],
+    [0.215, 0.165, 0.085],
+    [0.050, 0.066, 0.018],
+    [0.095, 0.060, 0.034],
+];
+fn mixed(of: [[f64; 3]; 4], by: [f64; 4]) -> [f64; 3] {
+    std::array::from_fn(|k| (0..4).map(|j| of[j][k] * by[j]).sum())
+}
+
+/// The ground where a plate came out, as it was before.
+#[derive(Clone, Copy, Debug)]
+pub struct Place {
+    soil: [f64; 3],
+    floor: [f64; 3],
+    stones: f64,
+}
+impl Place {
+    /// Light that its soil sends back.
+    pub fn soil(&self) -> [f64; 3] {
+        self.soil
+    }
+    /// Light that its forest floor sends back.
+    pub fn floor(&self) -> [f64; 3] {
+        self.floor
+    }
+    /// Share of stones in its soil.
+    pub fn stones(&self) -> f64 {
+        self.stones
+    }
+    /// Of a plate that has just begun to rise.
+    pub fn of(world: &Domain, piece: &Drawn) -> Option<Self> {
+        let [radius, ..] = piece.plate?;
+        // At its edge, for the middle may be gone already.
+        let edge = |k: usize| {
+            let (s, c) = (k as f64 * std::f64::consts::FRAC_PI_2).sin_cos();
+            let at = piece.home.unwrap_or_default().to_array();
+            let at = piece.origin.translated(at);
+            world.sample(at.translated([1.15 * radius * c, 0., 1.15 * radius * s]))
+        };
+        let around: [_; 4] = std::array::from_fn(edge);
+        let mean = |of: &dyn Fn(usize) -> [f64; 4]| -> [f64; 4] {
+            std::array::from_fn(|j| (0..4).map(|k| 0.25 * of(k)[j]).sum())
+        };
+        let minerals = mean(&|k| around[k].material);
+        let turf = mean(&|k| around[k].turf);
+        let moist = around.iter().map(|s| 0.25 * s.moisture).sum::<f64>();
+        // Below the first hand it is never quite dry.
+        let wet = (0.12 + moist).clamp(0., 1.);
+        let damp =
+            |c: [f64; 3], wet: f64| std::array::from_fn(|k| c[k] * (1. + wet * (WET[k] - 1.)));
+        let soil = damp(mixed(SOILS, minerals), wet);
+        let covered = turf.iter().sum::<f64>().clamp(0., 1.);
+        let bare = damp(mixed(SOILS, minerals), (1.1 * moist).min(1.));
+        let turf = mixed(TURFS, turf);
+        Some(Self {
+            soil,
+            floor: std::array::from_fn(|k| turf[k] + (1. - covered) * bare[k]),
+            stones: minerals[0],
+        })
+    }
+}
 
 /// What grows on a map.
 #[derive(Clone, Copy)]
@@ -47,7 +118,7 @@ pub struct Plan {
     pub site: fn(Location) -> Site,
 }
 impl Plan {
-    fn grove(&self, lush: Lush) -> Grove {
+    pub fn grove(&self, lush: Lush) -> Grove {
         let grove = Grove::new(SEED, self.cover).turned(lush);
         match self.holds {
             Some(holds) => grove.where_it_holds(holds),
@@ -55,7 +126,7 @@ impl Plan {
         }
     }
 }
-const SEED: u64 = 11;
+pub const SEED: u64 = 11;
 /// Trees on bare rock would have nothing that holds them, so none grows on less loose soil
 /// than this, m.
 const SHALLOW: f64 = 0.1;
@@ -77,7 +148,7 @@ pub fn between_cells(at: Location, height: impl Fn([f64; 2]) -> f64) -> f64 {
 /// Standing stems on tiles that have changed, tagged with their revision count.
 pub type Known = Arc<BTreeMap<Tile, (u64, Arc<[Stem]>)>>;
 
-type Places = Arc<BTreeMap<Name, torn::Place>>;
+pub type Places = Arc<BTreeMap<Name, Place>>;
 
 /// The trees of a world, on its thread.
 pub struct Woods {
@@ -109,10 +180,10 @@ pub struct Seen {
     pub known: Known,
     /// Whatever moved, one by one.
     pub pieces: Arc<[Drawn]>,
-    places: Places,
-    flown: Arc<Flown>,
+    pub places: Places,
+    pub flown: Arc<Flown>,
     /// How far this moment is after the one of `flown`, s.
-    ahead: f64,
+    pub ahead: f64,
     /// The cable, while it is tied to one.
     pub line: Option<Line>,
     pub air: Everywhere<Air>,
@@ -241,7 +312,7 @@ impl Woods {
         world: &Domain,
         from: Location,
         aim: Option<(Location, [f64; 3])>,
-    ) -> Option<(Location, oxel_plants::forest::Which, f64, f64)> {
+    ) -> Option<(Location, crate::forest::Which, f64, f64)> {
         let near = |at: Location| {
             let [x, y, z] = at.relative_to(from);
             (x.hypot(z) < SAW_ARMS && (-0.5..SAW_HIGH).contains(&y)).then_some(())
@@ -267,7 +338,7 @@ impl Woods {
         let found = self.forest.find(world, knee, SAW_ARMS)?;
         let cut_h = found.height.max(MIN_CUT);
         let at = match found.which {
-            oxel_plants::forest::Which::Stem(name) => {
+            crate::forest::Which::Stem(name) => {
                 let mut p = self
                     .forest
                     .standing(world, name.tile)
@@ -277,7 +348,7 @@ impl Woods {
                 p.local[1] = world.sample(p).height + cut_h;
                 p
             }
-            oxel_plants::forest::Which::Piece(slot) => world
+            crate::forest::Which::Piece(slot) => world
                 .graph()
                 .look(&world.ports().bodies)
                 .last(slot)
@@ -291,13 +362,7 @@ impl Woods {
         x.hypot(z) < SAW_ARMS && y.abs() < SAW_HIGH
     }
     /// Finish a chainsaw cut on a previously found stem.
-    pub fn cut(
-        &self,
-        world: &mut Domain,
-        which: oxel_plants::forest::Which,
-        height: f64,
-        heading: f64,
-    ) {
+    pub fn cut(&self, world: &mut Domain, which: crate::forest::Which, height: f64, heading: f64) {
         let away = [heading.sin(), 0., heading.cos()];
         self.forest.saw(world, which, height, away);
     }
@@ -360,7 +425,7 @@ impl Woods {
         for piece in &pieces {
             if piece.plate.is_some()
                 && !self.places.contains_key(&piece.name)
-                && let Some(place) = torn::Place::of(world, piece)
+                && let Some(place) = Place::of(world, piece)
             {
                 Arc::make_mut(&mut self.places).insert(piece.name, place);
             }

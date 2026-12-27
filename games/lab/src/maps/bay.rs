@@ -1,9 +1,9 @@
 //! What grows on the planet around the place where a game begins: whatever the planet
 //! says for its warmth and its rain, see `oxel_planet::cover`.
 use super::noise::{bumps, hills, smooth};
-use crate::woods::{Plan, between_cells, feeds};
 use oxel_ground::{CELL, Column, Geology, Location};
 use oxel_planet::places::{PLACES, planet};
+use oxel_plants::woods::{Plan, between_cells, feeds};
 use oxel_plants::{
     Species,
     floor::Site,

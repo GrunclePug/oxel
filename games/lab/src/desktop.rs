@@ -9,7 +9,6 @@ use crate::{
     pad::Reader,
     stage::{Picture, Stage, begin},
     tuning::Habits,
-    woods::{Ahead, Nursery},
 };
 use anyhow::{Context, Result};
 use oxel_ground::systems::{
@@ -18,6 +17,7 @@ use oxel_ground::systems::{
     params::{Order, Value},
 };
 use oxel_ground_render::{Gpu, texture};
+use oxel_plants_render::{Ahead, Nursery};
 use oxel_window::{Pace, Screen};
 use std::{
     fs::File,

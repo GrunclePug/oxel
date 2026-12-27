@@ -1,30 +1,20 @@
 //! What flies off trees, as copies of a few small shapes.
-use super::{
-    class::corners,
-    torn::{Place, whole},
-};
-use oxel_ground::Location;
+use crate::{class::corners, torn::whole};
 use oxel_ground_render::{
     Crowd, Gpu,
     crowd::{Copy, Model, Plot},
 };
 use oxel_plants::{
-    bits::{Bit, Kind},
+    bits::Kind,
     grove::Name,
     shape::bit,
+    woods::{Flown, Place},
 };
 use std::{
     collections::{BTreeMap, HashMap},
     sync::Arc,
 };
 
-/// What they are at one tick.
-#[derive(Clone, Debug, Default)]
-pub struct Flown {
-    pub origin: Location,
-    pub all: Vec<Bit>,
-    pub lasts: f64,
-}
 /// The kind, the species and the colour of its soil, and one of a few looks.
 type Key = (Kind, &'static str, [i32; 3], u32);
 const LOOKS: u32 = 3;

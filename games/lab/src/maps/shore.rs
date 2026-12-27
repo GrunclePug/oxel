@@ -7,8 +7,8 @@ use super::{
     lake::{LANDING, MEADOW, PAD, beside, column, landing, river, shore},
     noise::{bumps, hills, smooth},
 };
-use crate::woods::{Plan, between_cells, feeds};
 use oxel_ground::{Column, Location};
+use oxel_plants::woods::{Plan, between_cells, feeds};
 use oxel_plants::{
     Species, Tree,
     floor::{Crowns, Season, Site, turf},

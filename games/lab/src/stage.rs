@@ -10,7 +10,6 @@ use crate::{
     making::{Making, Step, Steps},
     maps::{Map, Site, things},
     truck::{self, Truck},
-    woods::{self, Ahead, Carpet, Grown, Moment, Nursery, Seen},
 };
 use anyhow::Result;
 use glam::Mat4;
@@ -20,6 +19,8 @@ use oxel_ground_render::{
     Actors, Casters, Churn, Flame, Gpu, Kit, Light, MeshUpload, OCCLUDERS, Occluder, Part,
     Renderer, Scene, Settings, Skylight, Solids, Style, Sun, Wake, crowd_floor::Growth,
 };
+use oxel_plants::woods::{self, Seen};
+use oxel_plants_render::{Ahead, Carpet, Grown, Moment, Nursery};
 use oxel_props_render::Props;
 use oxel_walker::draw::{Figure, Look};
 use oxel_whitewater::churn::ACROSS;
@@ -1125,5 +1126,43 @@ mod tests {
             max_ground_err < 0.01,
             "standing ground error {max_ground_err:.4} px"
         );
+    }
+    /// Shapes take room on the graphics card and time before a wood is whole. There were 692 of
+    /// them once, most of a gigabyte.
+    #[test]
+    fn a_whole_wood_shares_few_shapes() {
+        use oxel_ground::CELL;
+        use oxel_ground_render::Picture;
+        use oxel_plants::{
+            forest::looks,
+            grove::{Lush, SIDE},
+        };
+        use oxel_plants_render::class::{Class, Levels};
+        use std::collections::HashSet;
+
+        for map in ["lake", "snow", "divide"] {
+            let map_entry = crate::maps::find(map).unwrap();
+            let plan = (map_entry.woods)(&map_entry.sites[0]).unwrap();
+            let grove = plan.grove(Lush::default());
+            let far = (Picture::default().woods.far / (SIDE as f64 * CELL)).ceil() as i128;
+            let tiles = (-far..=far).flat_map(|x| (-far..=far).map(move |z| [x, z]));
+            let (mut stems, mut classes) = (0, HashSet::new());
+            for stem in tiles.flat_map(|tile| grove.stand(tile)) {
+                stems += 1;
+                classes.insert(Class::of(&stem.tree, looks(stem.seed), false));
+            }
+            let levels = classes.iter().flat_map(|c| {
+                [Levels::Finest, Levels::Most]
+                    .into_iter()
+                    .flat_map(|levels| c.draw(levels).levels)
+            });
+            // As `Crowd` packs them.
+            let bytes: usize = levels
+                .map(|l| 44 * l.corners.len() + 4 * l.indices.len())
+                .sum();
+            let (shapes, megabytes) = (classes.len(), bytes / 1_000_000);
+            println!("{stems} trees on {map} have {shapes} shapes of {megabytes} MB");
+            assert!(stems > 5000 && shapes < 400 && megabytes < 256);
+        }
     }
 }

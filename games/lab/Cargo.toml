@@ -43,6 +43,7 @@ oxel-coat-render.workspace = true
 oxel-divide.workspace = true
 oxel-drift.workspace = true
 oxel-plants.workspace = true
+oxel-plants-render.workspace = true
 oxel-whitewater.workspace = true
 oxel-ground-render.workspace = true
 oxel-validation-scenes.workspace = true

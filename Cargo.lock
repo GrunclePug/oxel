@@ -2878,6 +2878,7 @@ dependencies = [
  "oxel-machine-sound",
  "oxel-planet",
  "oxel-plants",
+ "oxel-plants-render",
  "oxel-props",
  "oxel-props-render",
  "oxel-roads-render",
@@ -3034,6 +3035,18 @@ dependencies = [
  "oxel-soil",
  "oxel-systems",
  "rayon",
+]
+
+[[package]]
+name = "oxel-plants-render"
+version = "0.164.2"
+dependencies = [
+ "anyhow",
+ "image",
+ "oxel-ground",
+ "oxel-ground-render",
+ "oxel-plants",
+ "wgpu",
 ]
 
 [[package]]

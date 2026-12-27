@@ -3,9 +3,9 @@ use crate::{
     field::Field,
     game::Game,
     options::{MEDIA, entry},
-    woods::{Seen, Woods},
 };
 use oxel_ground::{Controls, Domain, Location, Mesh, TerrainSample, systems::clock::Frame};
+use oxel_plants::woods::{Seen, Woods};
 use serde_json::{Value, json};
 
 fn drive_input(control: &Controls) -> Value {

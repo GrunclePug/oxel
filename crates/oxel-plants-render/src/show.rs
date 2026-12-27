@@ -1,8 +1,7 @@
 //! Puts trees into the picture. Those that stand come from the same rule as in
 //! the world, worked out beside the frames, so far ones cost the world
 //! nothing. Those that moved come from the world piece by piece.
-use super::{
-    Line, Plan, Seen,
+use crate::{
     bits::Bits,
     class::{Class, Drawing, Levels, pictures},
     torn,
@@ -17,6 +16,7 @@ use oxel_plants::{
     grove::{Lush, Name, SIDE, Stem, Tile, corner, tile_of},
     math::{DQuat, DVec3, STANDARD_GRAVITY, dvec3},
     sway::{Gusts, Sway, Swing},
+    woods::{Line, Plan, Seen},
 };
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque, hash_map::Entry},
@@ -1186,19 +1186,51 @@ fn rope(crowd: &mut Crowd, gpu: &Gpu) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::maps;
     use oxel_ground::{Column, Domain};
+    use oxel_plants::{
+        Tree,
+        floor::Site,
+        grove::{Cover, Layer},
+        species::*,
+    };
     use std::{
         thread::sleep,
         time::{Duration, Instant},
     };
 
-    fn plan(map: &str) -> &'static Plan {
-        let map = maps::find(map).unwrap();
-        (map.woods)(&map.sites[0]).unwrap()
+    fn cover(at: Location) -> Option<Cover> {
+        let [x, _, z] = at.relative_to(Location::ZERO);
+        if x.hypot(z) > 620. {
+            return None;
+        }
+        Some(Cover::of([
+            Layer::new(
+                vec![(&SPRUCE, 0.45), (&PINE, 0.3), (&BIRCH, 0.25)],
+                380.,
+                65.,
+            ),
+            Layer::new(vec![(&BIRCH, 0.5), (&HAZEL, 0.3), (&OAK, 0.2)], 180., 22.),
+        ]))
     }
+    fn single() -> Vec<(Tree, Location, f64)> {
+        vec![(Tree::aged(&BIRCH, 40.), Location::new(10., 0., 10.), 0.)]
+    }
+    fn flat(_: Location) -> f64 {
+        0.
+    }
+    fn site(_: Location) -> Site {
+        Site::of(&Column::default(), 7.)
+    }
+    const MIXED: Plan = Plan {
+        cover,
+        holds: None,
+        single,
+        ground: flat,
+        far: None,
+        site,
+    };
     fn lake() -> &'static Plan {
-        plan("lake")
+        &MIXED
     }
     /// Its wood in a world where nothing has happened.
     fn empty() -> Seen {
@@ -1303,34 +1335,6 @@ mod tests {
         // No more hands for later pictures than a game can spare. Two are at work.
         (5..30).for_each(|n| open.later(class(n), Levels::Middle));
         assert_eq!(all(&mut open).len(), HANDS - 2);
-    }
-    /// Shapes take room on the graphics card and time before a wood is whole. There were 692 of
-    /// them once, most of a gigabyte.
-    #[test]
-    fn a_whole_wood_shares_few_shapes() {
-        for map in ["lake", "snow", "divide"] {
-            let plan = plan(map);
-            let grove = plan.grove(Lush::default());
-            let far = (Picture::default().woods.far / (SIDE as f64 * CELL)).ceil() as i128;
-            let tiles = (-far..=far).flat_map(|x| (-far..=far).map(move |z| [x, z]));
-            let (mut stems, mut classes) = (0, HashSet::new());
-            for stem in tiles.flat_map(|tile| grove.stand(tile)) {
-                stems += 1;
-                classes.insert(Class::of(&stem.tree, looks(stem.seed), false));
-            }
-            let levels = classes.iter().flat_map(|c| {
-                [Levels::Finest, Levels::Most]
-                    .into_iter()
-                    .flat_map(|levels| c.draw(levels).levels)
-            });
-            // As `Crowd` packs them.
-            let bytes: usize = levels
-                .map(|l| 44 * l.corners.len() + 4 * l.indices.len())
-                .sum();
-            let (shapes, megabytes) = (classes.len(), bytes / 1_000_000);
-            println!("{stems} trees on {map} have {shapes} shapes of {megabytes} MB");
-            assert!(stems > 5000 && shapes < 400 && megabytes < 256);
-        }
     }
     #[test]
     fn a_wood_grows_frame_by_frame() {

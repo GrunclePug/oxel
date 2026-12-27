@@ -45,6 +45,7 @@ oxel-whitewater = { path = "crates/oxel-whitewater" }
 oxel-drift = { path = "crates/oxel-drift" }
 oxel-sky = { path = "crates/oxel-sky" }
 oxel-plants = { path = "crates/oxel-plants" }
+oxel-plants-render = { path = "crates/oxel-plants-render" }
 oxel-matter = { path = "crates/oxel-matter" }
 oxel-coat = { path = "crates/oxel-coat" }
 oxel-coat-render = { path = "crates/oxel-coat-render" }

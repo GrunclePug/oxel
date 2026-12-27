@@ -6,7 +6,6 @@ use crate::{
     field::{Command, Field, stays},
     maps::{Map, Site},
     stage,
-    woods::{Ahead, Nursery},
 };
 use anyhow::{Result, ensure};
 use oxel_ground::systems::{
@@ -14,6 +13,7 @@ use oxel_ground::systems::{
     cores,
     params::{Configuration, Order},
 };
+use oxel_plants_render::{Ahead, Nursery};
 use std::{
     sync::{
         Arc,

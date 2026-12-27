@@ -16,7 +16,6 @@ use crate::{
     },
     sight::Obstacle,
     weather::{self, Overhead, Passes},
-    woods::{self, Woods},
 };
 use glam::{DMat3, DQuat, DVec3};
 use oxel_bodies::Bodies;
@@ -33,6 +32,7 @@ use oxel_ground::{
     },
 };
 use oxel_planet::{places, tuning::Covering};
+use oxel_plants::woods::{self, Woods};
 use std::{
     collections::{BTreeMap, HashSet, VecDeque},
     f64::consts::PI,

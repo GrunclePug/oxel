@@ -1,13 +1,13 @@
 //! A cable from a craft to a tree, and what gave way at its end.
-use oxel_ground::{
-    Domain, Location, Material,
-    systems::{Slot, params, params::unit},
-};
-use oxel_plants::{
+use crate::{
     Tree,
     forest::{Drawn, End, Forest, Found, Which},
     grove::Name,
     math::{DQuat, DVec3, dvec3},
+};
+use oxel_ground::{
+    Domain, Location, Material,
+    systems::{Slot, params, params::unit},
 };
 use std::f64::consts::FRAC_1_SQRT_2;
 
@@ -276,8 +276,8 @@ pub fn pointed(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::species::BIRCH;
     use oxel_ground::Column;
-    use oxel_plants::species::BIRCH;
 
     /// Who points a metre beside a birch 20 m away gets that one, and not the one that
     /// stands right behind the truck.

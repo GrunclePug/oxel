@@ -1,79 +1,15 @@
 //! What comes out of the ground with a tree, and what stays there: the plate of roots and
 //! soil, the roots that hold it to the ground until they part, and their ends in the pit.
-use super::class::{Class, corners};
-use oxel_ground::{Domain, Location};
+use crate::class::{Class, corners};
+use oxel_ground::Location;
 use oxel_ground_render::crowd::{Coat, Copy, Joint, Level, Woods};
 use oxel_plants::{
     forest::{Break, Drawn, Edge, Hinge, Root},
     math::{DQuat, DVec3, Draw, PI},
     shape::{Detail, Part, Plate, Stand, fibre, is_foot, plate, root, sawn, splinters},
     species::Species,
+    woods::Place,
 };
-
-/// Light that gravel, sand, dirt and mud send back, dry, and over that when they are wet, as
-/// the ground has them.
-const SOILS: [[f64; 3]; 4] = [
-    [0.183, 0.166, 0.144],
-    [0.364, 0.238, 0.123],
-    [0.157, 0.086, 0.045],
-    [0.088, 0.050, 0.029],
-];
-const WET: [f64; 3] = [0.41, 0.37, 0.34];
-/// Grass, dry grass, moss and litter.
-const TURFS: [[f64; 3]; 4] = [
-    [0.060, 0.088, 0.027],
-    [0.215, 0.165, 0.085],
-    [0.050, 0.066, 0.018],
-    [0.095, 0.060, 0.034],
-];
-fn mixed(of: [[f64; 3]; 4], by: [f64; 4]) -> [f64; 3] {
-    std::array::from_fn(|k| (0..4).map(|j| of[j][k] * by[j]).sum())
-}
-
-/// The ground where a plate came out, as it was before.
-#[derive(Clone, Copy, Debug)]
-pub struct Place {
-    soil: [f64; 3],
-    floor: [f64; 3],
-    stones: f64,
-}
-impl Place {
-    /// Light that its soil sends back.
-    pub fn soil(&self) -> [f64; 3] {
-        self.soil
-    }
-    /// Of a plate that has just begun to rise.
-    pub fn of(world: &Domain, piece: &Drawn) -> Option<Self> {
-        let [radius, ..] = piece.plate?;
-        // At its edge, for the middle may be gone already.
-        let edge = |k: usize| {
-            let (s, c) = (k as f64 * std::f64::consts::FRAC_PI_2).sin_cos();
-            let at = piece.home.unwrap_or_default().to_array();
-            let at = piece.origin.translated(at);
-            world.sample(at.translated([1.15 * radius * c, 0., 1.15 * radius * s]))
-        };
-        let around: [_; 4] = std::array::from_fn(edge);
-        let mean = |of: &dyn Fn(usize) -> [f64; 4]| -> [f64; 4] {
-            std::array::from_fn(|j| (0..4).map(|k| 0.25 * of(k)[j]).sum())
-        };
-        let minerals = mean(&|k| around[k].material);
-        let turf = mean(&|k| around[k].turf);
-        let moist = around.iter().map(|s| 0.25 * s.moisture).sum::<f64>();
-        // Below the first hand it is never quite dry.
-        let wet = (0.12 + moist).clamp(0., 1.);
-        let damp =
-            |c: [f64; 3], wet: f64| std::array::from_fn(|k| c[k] * (1. + wet * (WET[k] - 1.)));
-        let soil = damp(mixed(SOILS, minerals), wet);
-        let covered = turf.iter().sum::<f64>().clamp(0., 1.);
-        let bare = damp(mixed(SOILS, minerals), (1.1 * moist).min(1.));
-        let turf = mixed(TURFS, turf);
-        Some(Self {
-            soil,
-            floor: std::array::from_fn(|k| turf[k] + (1. - covered) * bare[k]),
-            stones: minerals[0],
-        })
-    }
-}
 
 /// Which plates look alike.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -94,8 +30,8 @@ impl Kind {
         Some(Self {
             class,
             size: [radius, depth].map(|v| step(v, SIZE)),
-            colours: [place.soil, place.floor].map(|c| c.map(|v| step(v, SHADE))),
-            stones: (4. * place.stones).round() as i32,
+            colours: [place.soil(), place.floor()].map(|c| c.map(|v| step(v, SHADE))),
+            stones: (4. * place.stones()).round() as i32,
         })
     }
     fn size(&self) -> [f64; 2] {

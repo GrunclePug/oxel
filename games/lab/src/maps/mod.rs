@@ -12,14 +12,15 @@ mod snow;
 mod strips;
 mod valley;
 
+use crate::craft::Card;
 pub use crate::craft::poles::Pole;
-use crate::{craft::Card, woods::Plan};
 use anyhow::{Result, bail};
 use egui::Color32;
 use oxel_divide::{Scenario, open};
 use oxel_ground::{CELL, Column, Domain, Geology, Location, Wind};
 use oxel_ground_render::{Mark, Sun};
 use oxel_planet::places::{PLACES, Place, planet};
+use oxel_plants::woods::Plan;
 pub use oxel_props as things;
 pub use oxel_roads_render as road;
 use oxel_validation_scenes::{Show, scene::Stand};

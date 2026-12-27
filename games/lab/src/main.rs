@@ -25,7 +25,6 @@ mod trace;
 mod truck;
 mod tuning;
 mod weather;
-mod woods;
 
 use clap::Parser;
 fn main() -> anyhow::Result<()> {

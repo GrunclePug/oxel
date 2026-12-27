@@ -14,7 +14,7 @@ use crate::{
     options::{self, Options, WatchInput},
     pilot::{Driver, Watch},
     sight::{Along, Sight},
-    tuning, weather, woods,
+    tuning, weather,
 };
 use anyhow::{Result, bail};
 use glam::{DQuat, DVec3};
@@ -32,6 +32,7 @@ use oxel_ground_render::{
     Scene, Settings, Skylight,
     camera::{Lens, Orbit},
 };
+use oxel_plants::woods;
 use std::{f64::consts::TAU, iter::zip};
 
 pub struct Game {
