@@ -27,6 +27,8 @@ pub struct Rolling {
     /// Middle of the rubber that bears, from the middle of the tyre along the axle, m.
     /// On the side of a rut that is less than the whole tyre.
     pub across: f64,
+    /// Snow carries this patch, including where individual lugs have cleared a cell.
+    pub on_snow: bool,
     pub slip: f64,
     pub tread_speed: f64,
     /// Depth in m of the rut that the wheel comes to.

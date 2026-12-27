@@ -533,6 +533,7 @@ impl<const W: usize> Patch<W> {
         let down = inverse(w.orientation, sub(point, w.position));
         let rolling = Rolling {
             tyre: v.tyre,
+            on_snow: is_snow(&hit.bed),
             size: self.tyre,
             hub: w.position,
             axle: rotate(v.orientation, w.local_axle()),

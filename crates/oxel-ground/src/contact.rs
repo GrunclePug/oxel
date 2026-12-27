@@ -786,7 +786,12 @@ impl Coupling {
             }
             .min(covered * sheet)
             .min(covered * reach);
-            let on_snow = cell.env.snow_depth > 0.004;
+            // A patch still riding on snow cannot scrape out the dirt between
+            // the remaining ridges. Wait until the tyre itself bears on soil.
+            if wheel.on_snow && cell.env.snow_depth == 0. {
+                continue;
+            }
+            let on_snow = wheel.on_snow || cell.env.snow_depth > 0.004;
             let (soil, dragged, snow) = if on_snow {
                 let covered = patch.min(area);
                 // Snow that has been packed carries the tyre as a whole, or its lugs alone
@@ -1517,7 +1522,7 @@ impl Road for Coupling {
             };
             let mut berm = [0.; 4];
             let mut aside = rig::Cargo::default();
-            let on_snow = s.env.snow_depth > 0.004;
+            let on_snow = wheel.on_snow || s.env.snow_depth > 0.004;
             if on_snow {
                 let passes = if c.length > 0. {
                     c.hub_speed.abs() * c.dt / c.length
@@ -1784,7 +1789,9 @@ mod tests {
         let area = CELL * CELL;
         let pressure = 110000.;
         let dt = 1. / 240.;
-        for snow in [false, true] {
+        // A dusting below a millimetre still leaves the soil bearing the load.
+        for depth in [0., 0.0005, 0.35] {
+            let snow = depth > 0.004;
             let mut reference = 0.;
             for scale in [1., 0.5_f64, 0.05] {
                 let mut world = crate::divide::open(Scenario::Rollover, 42);
@@ -1795,10 +1802,8 @@ mod tests {
                         let s = &mut b.map.patches[t].data[i];
                         *s = Default::default();
                         s.layer.soil = [0., 0.6, 0., 0.];
-                        if snow {
-                            s.env.snow_depth = 0.35;
-                            s.env.snow_swe = 0.0525;
-                        }
+                        s.env.snow_depth = depth;
+                        s.env.snow_swe = 0.15 * depth;
                         s.sync();
                     }
                 }
