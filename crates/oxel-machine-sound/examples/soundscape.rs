@@ -6,7 +6,7 @@ use oxel_audio::{
     live::{Mix, Path, Playback},
     weather::Weather,
 };
-use oxel_machine_sound::{Drive, Machine, Road, Tick, Traffic};
+use oxel_machine_sound::{Drive, Engine, Machine, Road, Tick, Traffic};
 use oxel_machine_sound::{Fire, Water};
 use std::{hint::black_box, time::Instant};
 
@@ -24,6 +24,11 @@ fn main() {
         machines: std::array::from_fn(|i| Machine {
             path: path(i as f64 - 6.),
             drive: Drive {
+                engine: if i == 0 {
+                    Engine::Outboard
+                } else {
+                    Engine::Pickup
+                },
                 hz: 96. + i as f32 * 9.,
                 load: 0.85,
                 gear: 2,

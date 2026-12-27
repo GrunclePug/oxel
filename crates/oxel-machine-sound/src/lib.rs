@@ -1,5 +1,6 @@
 //! Sounds made by the running gear. One place in the mix per vehicle or outboard.
 //! A game hands in the same slot on successive ticks, even if it changes drivers.
+mod bank;
 mod contacts;
 mod fire;
 mod gravel;
@@ -20,6 +21,7 @@ use oxel_burn::piston::{Make, Motor as Piston};
 use oxel_systems::{params, params::unit};
 use oxel_vehicle::Vehicle;
 
+pub use bank::Engine;
 pub use motor::Drive;
 pub use tyres::Road;
 
@@ -53,10 +55,25 @@ params! {
     }
 }
 
+impl Engine {
+    /// The two road fours differ in compression even with a tuned limiter.
+    pub fn road(make: &Make) -> Self {
+        match make.cylinders as u32 {
+            1 | 2 => Self::Motorcycle,
+            3 | 4 if make.cycle.ratio >= 11. => Self::Rally,
+            3 | 4 => Self::Buggy,
+            5 | 6 => Self::Pickup,
+            _ => Self::SixWheeler,
+        }
+    }
+}
+
 impl Drive {
-    /// Each cylinder fires once every two turns. Manifold pressure follows the
-    /// air charge even while a shift or a hill changes the load at a fixed rpm.
+    /// Each cylinder fires once every two turns. Positive brake torque as a
+    /// fraction of full charge at this speed sets the load. Overrun stays on
+    /// the closed-throttle track while the crank is still turning.
     pub fn piston(
+        engine: Engine,
         make: &Make,
         motor: &Piston,
         crank: f64,
@@ -64,14 +81,22 @@ impl Drive {
         pipe: f64,
         marine: bool,
     ) -> Self {
-        let charge = motor.p / motor.air.pressure.max(1.);
+        // Compare at the same temperature and back pressure, even at altitude.
+        // Neither the starter nor the limiter belongs in the full-load reference.
+        let mut reference = *motor;
+        reference.pedal.starter = false;
+        let torque = reference.torque(make, crank);
+        reference.pedal.gas = 1.;
+        reference.p = motor.air.pressure;
+        let full = reference.torque(make, crank.min(0.99 * make.limit));
         Self {
             hz: if motor.fires {
                 (crank * make.cylinders / (2. * std::f64::consts::TAU)) as f32
             } else {
                 0.
             },
-            load: ((charge - 0.32) / 0.68).clamp(0., 1.) as f32,
+            load: (torque / full.max(1.)).clamp(0., 1.) as f32,
+            engine,
             gear,
             pipe: pipe as f32,
             marine,
@@ -135,7 +160,15 @@ impl Machine {
         let d = &v.power.drive;
         let body = &v.build.body;
         let pipe = DVec3::from(body.intake).distance(DVec3::from(body.pipe));
-        let drive = Drive::piston(&v.power.make, &d.motor, d.crank, d.gear, pipe, false);
+        let drive = Drive::piston(
+            Engine::road(&v.power.make),
+            &v.power.make,
+            &d.motor,
+            d.crank,
+            d.gear,
+            pipe,
+            false,
+        );
         let mut road = Road::default();
         let mut feet = [Footprint::default(); 6];
         let mut total = 0.;
@@ -212,11 +245,12 @@ impl<const N: usize> Default for Tick<N> {
     }
 }
 
+fn motor(i: usize) -> motor::Motor {
+    motor::Motor::new(0xdec4_051b ^ i as u32)
+}
+
 fn generators(i: usize) -> (motor::Motor, tyres::Tyres) {
-    (
-        motor::Motor::new(0xdec4_051b ^ i as u32),
-        tyres::Tyres::new(0xf109_0d41 ^ i as u32),
-    )
+    (motor(i), tyres::Tyres::new(0xf109_0d41 ^ i as u32))
 }
 
 struct Running {
@@ -293,6 +327,9 @@ impl<const N: usize> Scene for Traffic<N> {
         for (i, (slot, source)) in self.slots.iter_mut().zip(&tick.machines).enumerate() {
             if slot.voice.aim(source.path) {
                 (slot.motor, slot.tyres) = generators(i);
+            } else if self.gains[0] == 0. && self.target[0] > 0. {
+                // The muted engine stopped advancing. Start at the current speed.
+                slot.motor = motor(i);
             }
             let mut drive = source.drive;
             drive.pipe *= sound.pipe as f32;
@@ -312,6 +349,9 @@ impl<const N: usize> Scene for Traffic<N> {
     fn sample(&mut self) -> [f32; 2] {
         for (gain, target) in self.gains.iter_mut().zip(self.target) {
             *gain += 0.003 * (target - *gain);
+            if *gain < 1e-7 && target == 0. {
+                *gain = 0.;
+            }
         }
         let [engine, road, weather, knocks, water, fire] = self.gains;
         let mut frame = self.air.sample().map(|s| s * weather);
@@ -324,7 +364,12 @@ impl<const N: usize> Scene for Traffic<N> {
         }
         for slot in &mut self.slots {
             slot.voice.mix(&mut frame, || {
-                engine * slot.motor.sample() + road * slot.tyres.sample()
+                let motor = if engine > 0. {
+                    engine * slot.motor.sample()
+                } else {
+                    0.
+                };
+                motor + road * slot.tyres.sample()
             });
         }
         frame

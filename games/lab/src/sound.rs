@@ -22,7 +22,7 @@ use oxel_boat::Boat;
 use oxel_bodies::Bodies;
 use oxel_ground::{Domain, Location};
 use oxel_ground_render::camera::Lens;
-use oxel_machine_sound::{Drive, Machine, Sound, Tick, Traffic};
+use oxel_machine_sound::{Drive, Engine, Machine, Sound, Tick, Traffic};
 use oxel_vehicle::Vehicle;
 
 // A card keeps its own slot when the player gets out or fetches another craft.
@@ -233,6 +233,7 @@ impl Ears {
                         let wet = submerged(world, hub);
                         slot.path = path(pose.place(d.pivot), wet);
                         slot.drive = Drive::piston(
+                            Engine::Outboard,
                             &d.make,
                             &d.motor,
                             d.crank,

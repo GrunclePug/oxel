@@ -1,8 +1,9 @@
-//! One valve opening per firing, with a damped return from the open tailpipe.
+//! Follow the crank through the dyno recordings and the adjustable pipe.
 
+use super::Engine;
 use std::f32::consts::TAU;
 
-pub(super) const RATE: f32 = 48_000.0;
+pub(super) const RATE: f32 = oxel_audio::SAMPLE_RATE as f32;
 const ROUND_TRIP: f32 = 2.0 * RATE / 480.0;
 
 /// A 10 ms time constant, settling to exactly zero before subnormal values.
@@ -52,6 +53,8 @@ impl Ring {
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct Drive {
+    /// Keep this bank for the lifetime of an active voice.
+    pub engine: Engine,
     /// Combustions per second over all cylinders. Zero when stalled.
     pub hz: f32,
     /// Fraction of full load.
@@ -62,20 +65,40 @@ pub struct Drive {
     pub marine: bool,
 }
 
+/// Per-sample exponential approach with separate rise and fall times in seconds.
+struct Smoother {
+    rise: f32,
+    fall: f32,
+}
+
+impl Smoother {
+    fn new(rise: f32, fall: f32) -> Self {
+        let fraction = |time: f32| -libm::expm1f(-1. / (RATE * time));
+        Self {
+            rise: fraction(rise),
+            fall: fraction(fall),
+        }
+    }
+
+    fn step(&self, value: f32, target: f32) -> f32 {
+        let delta = target - value;
+        let next = value + delta * if delta >= 0. { self.rise } else { self.fall };
+        if next < 1e-7 { 0. } else { next }
+    }
+}
+
 const HISTORY: usize = 2048;
 
 pub struct Motor {
     target: Drive,
+    speed: Smoother,
+    charge: Smoother,
     seed: u32,
     hz: f32,
     load: f32,
     gain: f32,
     shift: f32,
-    phase: f32,
-    size: f32,
-    width: f32,
-    turbulence: f32,
-    filtered: f32,
+    phase: f64,
     mean: f32,
     delay: f32,
     exhaust: [f32; HISTORY],
@@ -90,16 +113,15 @@ impl Motor {
     pub fn new(seed: u32) -> Self {
         Self {
             target: Drive::default(),
+            speed: Smoother::new(0.010, 0.015),
+            charge: Smoother::new(0.014, 0.025),
             seed: (seed ^ 0x9e37_79b9).max(1),
             hz: 0.0,
             load: 0.0,
             gain: 0.0,
             shift: 0.0,
-            phase: 1.0,
-            size: 1.0,
-            width: 1.0,
-            turbulence: 0.0,
-            filtered: 0.0,
+            // Give identical engines on the same hull separate crank positions.
+            phase: 192. * f64::from(seed.wrapping_mul(0x9e37_79b9)) / f64::from(u32::MAX),
             mean: 0.0,
             delay: 1.0,
             exhaust: [0.0; HISTORY],
@@ -141,8 +163,6 @@ impl Motor {
     }
 
     fn fire(&mut self) {
-        self.size = 1.0 + 0.085 * noise(&mut self.seed);
-        self.width = 0.49 - 0.08 * self.load + 0.035 * noise(&mut self.seed);
         if self.target.marine {
             // Minnaert (1933), f ≈ 3.3 / radius in metres.
             let radius = 0.012 + 0.007 * noise(&mut self.seed);
@@ -163,8 +183,11 @@ impl Motor {
             self.marine = f32::from(self.target.marine);
             self.delay = self.target.pipe * ROUND_TRIP;
         }
-        follow(&mut self.hz, self.target.hz);
-        follow(&mut self.load, self.target.load);
+        let running = self.target.hz > 0.;
+        if running {
+            self.hz = self.speed.step(self.hz, self.target.hz);
+        }
+        self.load = self.charge.step(self.load, self.target.load);
         follow(&mut self.marine, f32::from(self.target.marine));
         // The clutch unloads the engine briefly. The actual gear ratio and
         // crank acceleration are already reflected in the incoming rate.
@@ -172,16 +195,13 @@ impl Motor {
         let running = self.target.hz > 0.0;
         // More gas passes the pipe per second as the crank speeds up.
         let flow = 0.88 + 0.34 * (self.hz / 280.).min(1.);
-        let level = flow * (0.22 + 0.47 * self.load) * (1.0 - 0.74 * self.shift);
+        let level = flow * (0.34 + 0.78 * self.load) * (1.0 - 0.74 * self.shift);
         self.gain += 0.004 * (f32::from(running) * level - self.gain);
         if !running && self.gain < 1e-6 {
             self.gain = 0.0;
-            self.phase = 1.0;
             // No pressure or clutch transient should survive a long stop.
             self.shift = 0.0;
             self.mean = 0.0;
-            self.turbulence = 0.0;
-            self.filtered = 0.0;
             self.echo = 0.0;
             self.exhaust.fill(0.0);
             self.bubble = Ring::default();
@@ -189,20 +209,13 @@ impl Motor {
             return 0.0;
         }
 
-        self.phase += self.hz / RATE;
-        if self.phase >= 1.0 {
-            self.phase -= 1.0;
+        let previous = self.phase;
+        self.phase += f64::from(self.hz) / f64::from(RATE);
+        if self.phase as u64 != previous as u64 {
             self.fire();
         }
-        // Quick rise, slower release. Both ends meet zero, so a new
-        // cylinder can have a different strength without a step.
-        let x = (self.phase / self.width).min(1.0);
-        let tail = 1.0 - x;
-        let puff = self.size * 9.48 * x * tail * tail * tail;
-        self.turbulence += 0.26 * (noise(&mut self.seed) - self.turbulence);
-        let gas = puff * (1.0 + (0.12 + 0.19 * self.load) * self.turbulence);
-        self.filtered += 0.37 * (gas - self.filtered);
-        let pressure = self.pipe(self.filtered);
+        let gas = self.target.engine.sample(self.hz, self.load, self.phase);
+        let pressure = self.pipe(gas);
         self.submerged += 0.065 * (pressure - self.submerged);
         let water = self.submerged + self.bubble.sample();
         let sound = pressure + self.marine * (water - pressure);
@@ -230,10 +243,13 @@ mod tests {
         };
         short.tune(drive);
         long.tune(Drive { pipe: 2.0, ..drive });
-        for _ in 0..200 {
+        let first = short.sample();
+        assert_eq!(first, long.sample());
+        for _ in 1..200 {
             assert_eq!(short.sample(), long.sample());
         }
-        assert!(short.sample() < long.sample());
+        // The polarity of the recorded pressure depends on crank position.
+        assert!((short.sample() - long.sample()) * first < 0.);
     }
 
     #[test]

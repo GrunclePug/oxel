@@ -14,6 +14,7 @@ fn running() -> Machine {
     let mut v = Vehicle::new(fleet::pickup());
     v.power.drive.crank = 50. * std::f64::consts::TAU;
     v.power.drive.motor.p = 90_000.;
+    v.power.drive.motor.pedal.gas = 1.;
     let path = Path::new(&Listener::default(), -DVec3::Z * 3., DVec3::ZERO, false);
     Machine::vehicle(path, &v)
 }
@@ -81,7 +82,7 @@ fn six_cylinders_at_3000_rpm_and_four_octaves_lower() {
 #[test]
 fn tick_rate_and_a_pedal_step_do_not_click_or_change_loudness() {
     let mut levels = Vec::new();
-    for hz in [30, 60, 250] {
+    for hz in [15, 30, 60, 240, 250] {
         let pcm = render(hz, 1., |t, m| {
             m.drive.load = if t < 0.5 { 0. } else { 1. };
             m.drive.hz = 110. + 40. * t;
@@ -134,6 +135,13 @@ fn several_engines_in_rain_take_no_memory_and_cannot_overload() {
         },
         ..Default::default()
     };
+    // The cranks start at different angles. Sweep through beats so their
+    // peaks coincide and the limiter really has to work.
+    tick.sound.engine = 2.;
+    for (i, machine) in tick.machines.iter_mut().enumerate() {
+        machine.drive.hz = 125. + 4. * i as f32;
+        machine.drive.load = 1.;
+    }
     let mut output = [0.; 514];
     let mut peak = 0_f32;
     let stats = allocation_counter::measure(|| {
@@ -158,7 +166,7 @@ fn several_engines_in_rain_take_no_memory_and_cannot_overload() {
             }
         }
     });
-    assert!(peak > 0.85);
+    assert!(peak > 0.85, "peak {peak}");
     assert_eq!(stats.count_total, 0);
 }
 
@@ -252,4 +260,98 @@ fn knocks_rain_wake_and_rockets_share_the_callback_without_allocating() {
     });
     assert!(rms(&pcm) > 0.01);
     assert_eq!(stats.count_total, 0);
+}
+
+/// Integrate one-sided power in 25 Hz bins over the settled second.
+fn spectrum(pcm: &[f32]) -> (f64, f64) {
+    const N: usize = RATE / 25;
+    let windowed: Vec<_> = pcm[RATE..]
+        .iter()
+        .enumerate()
+        .map(|(i, &sample)| {
+            let phase = std::f64::consts::TAU * (i % N) as f64 / N as f64;
+            f64::from(sample) * (1. - libm::cos(phase))
+        })
+        .collect();
+    let mut total = 0_f64;
+    let mut high = 0.;
+    let mut moment = 0.;
+    for bin in 1..=N / 2 {
+        let hz = (bin * 25) as f64;
+        let angle = std::f64::consts::TAU * hz / RATE as f64;
+        let (sin, cos) = (libm::sin(angle), libm::cos(angle));
+        for frame in windowed.as_chunks::<N>().0.iter().step_by(4) {
+            let (mut a, mut b) = (0., 0.);
+            for &sample in frame {
+                (a, b) = (cos * a - sin * b + sample, sin * a + cos * b);
+            }
+            let power = a * a + b * b;
+            if hz > 2000. {
+                high += power;
+            }
+            moment += power * hz;
+            total += power;
+        }
+    }
+    (moment / total, 10. * libm::log10(high / total))
+}
+
+#[test]
+fn idle_has_overtones_and_load_keeps_detail_without_hiss() {
+    let idle = render(60, 1., |_, m| {
+        m.drive.hz = 30.;
+        m.drive.load = 0.;
+    });
+    let pull = render(60, 1., |_, m| m.drive.load = 1.);
+    let (centre, _) = spectrum(&idle);
+    let (_, high) = spectrum(&pull);
+    println!("Idle centre {centre:.1} Hz, loaded power above 2 kHz {high:.1} dB");
+    assert!(centre > 125.);
+    // Broad envelope of two-second windows of the pickup reference in engines/README.md.
+    assert!((-37. ..=-17.).contains(&high));
+}
+
+#[test]
+fn fleet_selects_the_dyno_and_tracks_brake_torque() {
+    use oxel_machine_sound::Engine;
+    for (build, bank) in [
+        (fleet::pickup(), Engine::Pickup),
+        (fleet::motorcycle(), Engine::Motorcycle),
+        (fleet::buggy(), Engine::Buggy),
+        (fleet::sixwheeler(), Engine::SixWheeler),
+        (fleet::rally(), Engine::Rally),
+    ] {
+        let mut v = Vehicle::new(build);
+        let d = &mut v.power.drive;
+        d.crank = 0.7 * v.power.make.limit;
+        d.motor.p = d.motor.air.pressure;
+        d.motor.pedal.gas = 1.;
+        let pull = Machine::vehicle(Path::default(), &v).drive;
+        assert_eq!(pull.engine, bank);
+        assert!(pull.load > 0.9, "{bank:?} {}", pull.load);
+        // Same speed and pressure. The closed pedal cuts fuel on overrun.
+        v.power.drive.motor.pedal.gas = 0.;
+        let overrun = Machine::vehicle(Path::default(), &v).drive;
+        assert_eq!(overrun.hz, pull.hz);
+        assert_eq!(overrun.load, 0.);
+    }
+}
+
+#[test]
+fn the_starter_and_waterline_do_not_select_the_load_or_bank() {
+    use oxel_machine_sound::Engine;
+    let v = Vehicle::new(fleet::pickup());
+    let make = &v.power.make;
+    let mut piston = v.power.drive.motor;
+    piston.air.pressure = 55_000.;
+    piston.p = 0.8 * piston.air.pressure;
+    piston.pedal.gas = 0.5;
+    let drive = |motor, wet| Drive::piston(Engine::Outboard, make, &motor, 30., 1, 1., wet);
+    let dry = drive(piston, false);
+    piston.pedal.starter = true;
+    let wet = drive(piston, true);
+    assert_eq!(dry.engine, Engine::Outboard);
+    assert_eq!(wet.engine, dry.engine);
+    assert_eq!(wet.load, dry.load);
+    assert!((0. ..1.).contains(&dry.load), "{}", dry.load);
 }
