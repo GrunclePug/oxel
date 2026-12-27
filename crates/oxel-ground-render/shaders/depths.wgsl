@@ -136,11 +136,7 @@ fn depths_lobe(mu:f32)->f32 {
     let p=unproject(f.uv,z);
     let over=max(water_over(p),0.);
     let pool=pool_at(p.xz);
-    let m=pool_medium(pool,over);
-    // What stands in silt gets light from the sides as the silt before it does.
-    let clear=water_medium(0.,0.,0.);
-    let left=mix(vec3f(frame.picture.water_light_in_clouds),vec3f(1.),exp((clear.fade-m.fade)*over)*pool_lit(m,pool,over).left);
-    let d=depths_even(p,here.rgb*exp(-clear.fade*over)*left,1.);
+    let d=depths_even(p,here.rgb*pool_daylight(pool,over),1.);
     // See `behind_shows`. The brush is above that.
     return vec4f(style_depths(d),select(here.a*dot(d.through,MURK_WEIGHTS),here.a,here.a>1.));
 }

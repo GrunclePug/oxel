@@ -172,6 +172,16 @@ fn pool_lit(m:Medium, pool:vec4f, over:f32)->Lit {
 /// Light finds its way into the shade of a cloud from the parts beside it. Share of
 /// the sun that is left in full shade, by assumption.
 const CLOUD_SHADE=0.3;
+/// Daylight reaching `over` metres below the surface of `pool`, relative to open
+/// daylight at the surface. Shared by underwater shading and camera exposure so
+/// thick silt cannot blow exposure open while shaded clouds stay clamped.
+fn pool_daylight(pool:vec4f, over:f32)->vec3f {
+    if over<=0. { return vec3f(1.); }
+    let m=pool_medium(pool,over);
+    let clear=water_medium(0.,0.,0.);
+    let left=exp((clear.fade-m.fade)*over)*pool_lit(m,pool,over).left;
+    return exp(-clear.fade*over)*mix(vec3f(frame.picture.water_light_in_clouds),vec3f(1.),left);
+}
 /// Metres of water over a point, below zero in the air.
 fn water_over(p:vec3f)->f32 { return pool_at(p.xz).x-(p.y-frame.eye.y); }
 /// How much the chart says about a place: all within it, and nothing at its rim or without one.

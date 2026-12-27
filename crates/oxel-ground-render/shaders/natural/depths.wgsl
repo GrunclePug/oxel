@@ -1,11 +1,14 @@
 /// A camera opens up as it gets darker with depth, by two thirds of the loss.
 /// It starts from nothing at the surface, so both halves of a split picture
 /// have one exposure.
-fn depths_exposure(over:f32)->f32 {
-    let m=pool_medium(pool_at(frame.eye.xz),over);
-    let left=dot(exp(-m.fade*over)*water_daylight(),vec3f(0.2126,0.7152,0.0722))
-        /max(dot(water_daylight(),vec3f(0.2126,0.7152,0.0722)),1e-6);
+fn depths_opens(pool:vec4f, over:f32)->f32 {
+    let day=water_daylight();
+    let left=dot(pool_daylight(pool,over)*day,vec3f(0.2126,0.7152,0.0722))
+        /max(dot(day,vec3f(0.2126,0.7152,0.0722)),1e-6);
     return pow(max(left,0.004),-0.67);
+}
+fn depths_exposure(over:f32)->f32 {
+    return depths_opens(pool_at(frame.eye.xz),over);
 }
 fn style_depths(d:Depths)->vec3f {
     return (d.seen*d.through+d.glow)*depths_exposure(d.over);

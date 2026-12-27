@@ -434,12 +434,11 @@ struct MurkLid {
     let p=frame.eye.xyz+ray*(front.x/front.a);
     let clear=water_medium(0.,0.,0.);
     let cloud=murk_sends(load,textureLoad(murk_orders,vec2i(f.clip.xy),0),clear.absorb,front.y/front.a);
-    let sent=cloud+clear.shine*(1.-cloud);
     // Into the shade of a thing light comes from its sides. Under a cloud that comes
     // through as much of the same cloud, so there it gets dark.
     let day=water_shaded(mix(CLOUD_SHADE,1.,body.sunlit))*exp(-clear.fade*abs(water_over(p)))
         *mix(frame.picture.water_light_in_clouds,1.,saturate(front.z/front.a));
-    let light=day*0.31831*water_around(sent,ray.y);
+    let light=day*0.31831*water_around(clear.shine+(1.-clear.shine)*cloud,ray.y);
     return vec4f(murk_seen(p,light),1.)*front.a;
 }
 @fragment fn murk_lit_above_fs(f:Fullscreen)->@location(0) vec4f {
