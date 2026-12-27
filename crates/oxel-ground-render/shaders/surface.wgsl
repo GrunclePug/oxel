@@ -583,8 +583,12 @@ struct Wet {
     @location(8) state:vec4f,
     @location(9) cover:vec4f,    // loose soil, asphalt, snow, share of the label left
 }
+/// Displaced water surface position for a weathered terrain post, combining boat wakes,
+/// propagated swell, and fetch-limited wind waves. Shared with motion reprojection.
 fn wet_position(a:Post)->vec3f {
-    let depth=a.point.w+wake_lift(wake_at(a.point.xz,false).x,a.point.w);
+    let step=max(CELL,0.012*distance(a.point.xz,frame.focus.xz));
+    let wave=wake_at(a.point.xz,false).x+wind_wave_height(a.point.xz,a.point.w,step);
+    let depth=a.point.w+wake_lift(wave,a.point.w);
     return a.point.xyz+vec3f(0.,depth,0.);
 }
 struct DrawnPiece { place:vec4f, away:vec4f, ids:vec4u }

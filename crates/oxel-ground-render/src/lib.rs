@@ -54,6 +54,7 @@ mod visibility;
 mod wakes;
 mod water;
 mod weathered;
+mod wind_sea;
 
 pub use actors::{Actors, Kit, OCCLUDERS, Occluder};
 pub use churn::{CHURN_SIDE, CHURNS, Churn};
@@ -737,6 +738,8 @@ pub struct Renderer {
     prints: prints::Prints,
     water: Option<WaterGpu>,
     dry_water: [TextureView; 6],
+    /// Fetch-limited wind waves and drifting gust field from the active simulation.
+    sea_state: Option<(oxel_ground::wind_sea::WindSea, oxel_ground::sky::wind::Flow)>,
     flames: flames::Flames,
     lights: Vec<Light>,
     planet: globe::Planet,
@@ -980,6 +983,7 @@ impl Renderer {
             prints,
             water: None,
             dry_water,
+            sea_state: None,
             flames: flames::Flames::new(device),
             lights: vec![],
             planet: globe::Planet::new(device),
@@ -1169,6 +1173,15 @@ impl Renderer {
     /// `Domain::lately` and `Stream::lately`. Without that it stays as the mesh has it.
     pub fn weather(&mut self, gpu: &Gpu, lately: &Lately) {
         self.weathered.follow(gpu, lately);
+    }
+    /// Share the simulation's fetch-limited wind waves and drifting gust field with the
+    /// renderer so water geometry, ripples, lee, and cat's paws match what lifts boats.
+    pub fn wind_sea(
+        &mut self,
+        sea: &oxel_ground::wind_sea::WindSea,
+        flow: oxel_ground::sky::wind::Flow,
+    ) {
+        self.sea_state = Some((sea.clone(), flow));
     }
     /// Hand this to a new actor's `restyle` before the first draw.
     pub fn kit<'a>(&'a self, gpu: &'a Gpu) -> Kit<'a> {
@@ -1437,11 +1450,35 @@ impl Renderer {
                 self.rays.as_ref().map(|r| r.nothing()),
             );
         }
+        let sea_time = (s.settings.time - lag).max(0.);
+        let fallback_sea;
+        let fallback_flow;
+        let (active_sea, active_flow) = if let Some((sea, flow)) = &self.sea_state {
+            (sea, flow)
+        } else {
+            let w = s.settings.falling.wind;
+            let speed = w[0].hypot(w[1]);
+            let towards = if speed > 1e-4 { w[0].atan2(w[1]) } else { 0. };
+            fallback_sea =
+                oxel_ground::wind_sea::WindSea::new(speed, towards, 320., s.settings.gravity);
+            let mut fl = oxel_ground::sky::wind::Flow::default();
+            if speed > 1e-4 {
+                fl.set(oxel_ground::Wind {
+                    speed,
+                    towards,
+                    roughness: 0.003,
+                });
+                fl.pass(sea_time);
+            }
+            fallback_flow = fl;
+            (&fallback_sea, &fallback_flow)
+        };
         if let Some(water) = &mut self.water {
             frame.wakes = water.wakes.update(gpu, s.wakes, lens.anchor, lag);
             frame.churns = water.churns.update(gpu, s.churns, lens.anchor);
             frame.sheets = water.sheets.update(gpu, s.foam, lens.anchor, eye);
             frame.swells = water.swells.update(gpu, s.swell, lens.anchor, eye, lag);
+            wind_sea::describe(&mut frame, active_sea, active_flow, lens.anchor, sea_time);
         }
         self.haze
             .upload(gpu, &self.layouts.haze, lens, s.particles, lag);
@@ -1475,7 +1512,15 @@ impl Renderer {
         let caustics = water_look != WaterLook::Simple;
         let swash_active = self.water.as_ref().is_some_and(|w| w.depths.swash_active());
         let (dip, dewy, swash_corner) = if water_on {
-            let dip = Dip::new(lens, s.mesh, s.wakes, s.churns, s.swell, lag);
+            let dip = Dip::new(
+                lens,
+                s.mesh,
+                s.wakes,
+                s.churns,
+                s.swell,
+                Some((active_sea, sea_time)),
+                lag,
+            );
             self.meter.lap("dip");
             self.port.see(&dip, s.settings.time);
             let dewy = dip.below || self.port.is_wet();

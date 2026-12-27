@@ -12,7 +12,7 @@ use super::{
 };
 use crate::camera::{Lens, NEAR};
 use glam::{DVec2, DVec3, Vec3, Vec4};
-use oxel_ground::{CELL, Mesh, swell::Picture};
+use oxel_ground::{CELL, Mesh, swell::Picture, wind_sea::WindSea};
 use wgpu::*;
 
 /// Metres from the eye to the glass, which makes it 62 mm high. As wide as the
@@ -84,6 +84,7 @@ impl Dip {
         wakes: &[Wake<'_>],
         churns: &[Churn<'_>],
         swell: Option<&Picture>,
+        wind_sea: Option<(&WindSea, f64)>,
         lag_s: f64,
     ) -> Self {
         let mut dip = Self {
@@ -111,7 +112,10 @@ impl Dip {
                     .map(f64::from)
                     .fold((0., 0.), |(sum, most), h| (sum + h, most + h.abs()));
                 let waves = swell.map_or([0.; 2], |s| s.lifts(at, lag_s));
-                let (lift, ride) = (lift + waves[0], ride + waves[1]);
+                let (wind_h, wind_ride) = wind_sea.map_or((0., 0.), |(sea, t)| {
+                    (sea.eval(at, t, 2.0, 1.0).height, sea.max_amplitude())
+                });
+                let (lift, ride) = (lift + waves[0] + wind_h, ride + waves[1] + wind_ride);
                 let over = level - at.local[1];
                 dip.above |= over < ride + CLIMB;
                 dip.below |= over > -ride - CLIMB;

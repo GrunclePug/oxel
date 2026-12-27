@@ -558,6 +558,7 @@ impl Play {
             ),
             sky: self.game.light(),
             lately: &self.game.lately,
+            sea: (&shown.wind_sea, shown.wind_flow),
         };
         self.stage
             .draw(gpu, encoder, target, &self.game.desk, picture)?;

@@ -323,6 +323,7 @@ pub fn run(opts: &Options) -> Result<()> {
                 ),
                 sky: game.light(),
                 lately: &game.lately,
+                sea: (field.world.wind_sea(), field.world.wind_flow()),
             },
         )?;
         game.desk.visibility = stage.renderer.counts();

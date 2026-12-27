@@ -24,7 +24,9 @@ struct ChartPoint {
     let a=post_of(c);
     let pool=frame.pools[cascade_index.x];
     let uv=(a.point.xz-pool.xy)*pool.z;
-    let depth=a.point.w+wake_lift(wake_at(a.point.xz,false).x,a.point.w);
+    let step=max(CELL,0.012*distance(a.point.xz,frame.focus.xz));
+    let wave=wake_at(a.point.xz,false).x+wind_wave_height(a.point.xz,a.point.w,step);
+    let depth=a.point.w+wake_lift(wave,a.point.w);
     // The chart has 16 bits, which are 3 cm coarse 40 m from where it counts, and
     // each such step gathered light into a bright line.
     return ChartPoint(vec4f(uv*vec2f(2.,-2.)+vec2f(-1.,1.),0.5,1.),a.point.y-frame.pools[0].w,a.sediment,depth);

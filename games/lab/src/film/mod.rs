@@ -398,6 +398,7 @@ impl<'a> Studio<'a> {
             settings,
         };
         eye.renderer.weather(self.gpu, &world.lately());
+        eye.renderer.wind_sea(world.wind_sea(), world.wind_flow());
         eye.renderer
             .draw(self.gpu, &mut commands, &self.view, scene, eye.actors);
         self.gpu.queue.submit([commands.finish()]);

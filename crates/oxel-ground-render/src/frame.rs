@@ -130,6 +130,10 @@ pub struct Frame {
     pub(super) lights_info: [u32; 4],
     pub(super) lights: [crate::lights::GpuLight; crate::lights::LIGHTS],
     pub(super) ripples: [Vec4; 3],
+    pub(super) wind_waves: [Vec4; oxel_ground::wind_sea::COMPONENTS],
+    pub(super) wind_meta: [Vec4; 4],
+    pub(super) wind_gusts: [Vec4; 2],
+    pub(super) lee_grid: [[u32; 4]; 64],
     tuning: [[f32; 4]; 8],
 }
 
@@ -318,6 +322,10 @@ impl Frame {
                     Vec4::new(0., 0., g as f32, (g / STANDARD_GRAVITY).sqrt() as f32),
                 ]
             },
+            wind_waves: [Vec4::ZERO; oxel_ground::wind_sea::COMPONENTS],
+            wind_meta: [Vec4::ZERO; 4],
+            wind_gusts: [Vec4::ZERO; 2],
+            lee_grid: [[u32::MAX; 4]; 64],
             settings: Vec4::new(
                 settings.view as f32,
                 settings.quality as f32,

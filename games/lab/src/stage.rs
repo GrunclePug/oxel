@@ -18,7 +18,11 @@ use crate::{
 use anyhow::Result;
 use glam::Mat4;
 use oxel_coat_render::Coats;
-use oxel_ground::{Location, TruckPose, sky::Lately};
+use oxel_ground::{
+    Location, TruckPose,
+    sky::{Lately, wind::Flow},
+    wind_sea::WindSea,
+};
 use oxel_ground_render::{
     Actors, Casters, Churn, Flame, Gpu, Kit, Light, MeshUpload, OCCLUDERS, Occluder, Part,
     Renderer, Scene, Settings, Skylight, Solids, Style, Sun, Wake, crowd_floor::Growth,
@@ -589,6 +593,8 @@ pub struct Picture<'a> {
     /// Where weather passes.
     pub sky: Skylight,
     pub lately: &'a Lately,
+    /// Fetch-limited wind waves and drifting gust field from the active simulation.
+    pub sea: (&'a WindSea, Flow),
 }
 impl Stage {
     pub fn new(gpu: &Gpu, size: [u32; 2], format: TextureFormat, desk: &Desk) -> Result<Self> {
@@ -698,6 +704,7 @@ impl Stage {
             scene,
             sky,
             lately,
+            sea,
         } = picture;
         self.renderer.meter.lap("scene");
         self.dress(gpu, desk, report, (crafts, woods, tree_coats, things), pose)?;
@@ -717,6 +724,7 @@ impl Stage {
         self.renderer
             .follow_clouds(gpu, Some(&sky), self.patient, report.features.clouds);
         self.renderer.weather(gpu, lately);
+        self.renderer.wind_sea(sea.0, sea.1);
         self.renderer.meter.lap("weather");
         let (wakes, churns, flames) = (wakes(crafts), churns(crafts), flames(crafts));
         let settings = Settings {
