@@ -57,6 +57,37 @@ fn a_cut_stands_as_high_as_culmann_says() {
 }
 
 #[test]
+fn a_cut_breaks_at_the_back_where_culmann_says() {
+    // Just above the critical cut height, the failure plane exits at H / tan(45° + phi/2).
+    for (soil, damp) in [([0., 0., 1., 0.], 0.5), ([0., 1., 0., 0.], 0.3)] {
+        let height = 1.05 * cut(soil, damp, 10.);
+        let share = |d: f64| soil.map(|s| s * d);
+        let ground = Profile {
+            table: height + 10.,
+            ..column(share(height + 1.), damp, 0.)
+        }
+        .strata();
+        let slices = [Slice {
+            top: height,
+            depth: ground.depth(),
+            load: 0.,
+            stands: 0.,
+        }; 60];
+        let w = wedge(&slices, |_| ground, 0., f64::NEG_INFINITY, CELL).expect("cut fails");
+        assert!(w.safety < 1., "safety {}", w.safety);
+        let phi = ground.at(0.5 * height).friction.atan();
+        let expected_slope = (std::f64::consts::FRAC_PI_4 + 0.5 * phi).tan();
+        let expected_back = height / expected_slope;
+        let got_back = w.count as f64 * CELL;
+        assert!(
+            (got_back - expected_back).abs() <= CELL + 0.12 * expected_back,
+            "rear release at {got_back:.3} m (slope {}), Culmann gives {expected_back:.3} m (slope {expected_slope:.3})",
+            w.slope
+        );
+    }
+}
+
+#[test]
 fn ground_water_brings_a_cut_down() {
     let loam = [0., 0., 1., 0.];
     let (dry, wet) = (cut(loam, 0.5, 10.), cut(loam, 0.5, -1.));

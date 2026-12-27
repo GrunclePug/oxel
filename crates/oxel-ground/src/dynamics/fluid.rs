@@ -611,6 +611,7 @@ impl Fluid {
         // and pin nine tiles at the finest resolution. Ask the soil solver
         // where either end of an altered face could give way, including
         // faces transverse to the current and the lip of a dry bank.
+        let gentle = super::bank::BankParams::default().gentle;
         for s in &network.spans {
             let [a, b] = [s.a, s.b].map(|k| blocks[k].moved);
             if !a.any() && !b.any() {
@@ -622,7 +623,7 @@ impl Fluid {
                 }
                 let ends = [(s.a, edge.a), (s.b, edge.b)];
                 let [left, right] = ends.map(|(k, i)| map.patches[k].data[i].env.water.bed);
-                if (left - right).abs() > super::bank::GENTLE * s.distance {
+                if (left - right).abs() > gentle * s.distance {
                     for (k, i) in ends {
                         let tile = &mut map.patches[k];
                         map.replan |= !tile.soil_active;

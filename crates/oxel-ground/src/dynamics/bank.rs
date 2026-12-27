@@ -11,12 +11,29 @@ use crate::{
 };
 use oxel_soil::{self as soil, Grip, Layer, STARTS, Slice, Strata};
 
+oxel_systems::params! {
+    /// Stability thresholds for cohesive banks, ridges and isolated soil peaks.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct BankParams {
+        /// A column with a lower safety than this has failed. The rest is for rounding.
+        pub fails: f64 = 0.999, "wedge failure safety" [0.5..=1.0, "", 0.001];
+        /// How high a one-cell ridge may stand over both sides, in cell widths.
+        pub lump: f64 = 1.25, "ridge crumble aspect" [0.5..=2.5, "", 0.05];
+        /// How high an isolated four-sided peak may stand before crumbling, in cell widths.
+        pub peak: f64 = 0.85, "peak crumble aspect" [0.4..=1.5, "", 0.05];
+        /// Minimum loosened thickness of a sliding heap, in cell widths.
+        pub least: f64 = 0.5, "min loosened widths" [0.1..=1.5, "", 0.05];
+        /// Slope below which broken soil is too gentle to check for sliding.
+        pub gentle: f64 = 0.17, "gentle slope cutoff" [0.05..=0.5, "", 0.01];
+        /// Speed [m/s] above which a thin top layer is treated as tyre-dragged, not free fall.
+        pub runs_away: f64 = 30., "runaway speed cap" [5.0..=100.0, "m/s", 1.0];
+    }
+}
+
 /// Columns that a wedge can reach in from its foot, and how far away a foot is
 /// looked for from a column that something happened to.
 const REACH: usize = 24;
 const SEARCH: i128 = 16;
-/// A column with a lower safety than this has failed. The rest is for rounding.
-const FAILS: f64 = 0.999;
 
 /// Most of the weight of soaked soil that water carries: in mud as loose as it gets,
 /// 1280 kg/m³ and half pores. Friction holds the rest.
@@ -24,20 +41,6 @@ const LIFTS: f64 = 0.558;
 /// Slope up to which soaked soil stands whatever it is made of: what [`stands`] says
 /// for mud, whose friction of 0.40 is the least.
 const SOAKED: f64 = 0.17;
-
-/// How high a lump or a ridge as wide as one cell may stand over the ground on both sides
-/// of it, in its widths. Clods are about as high as wide. What a wheel, a boot or a spade
-/// leaves is broken, and only ground that nobody touched holds as one piece. More than the
-/// steepest heap of damp dirt, or what has come to rest would break again.
-const LUMP: f64 = 1.25;
-/// How deep a heap comes loose at least, in widths of a cell. A thinner film trickles for a
-/// minute.
-const LEAST: f64 = 0.5;
-/// Speed in m/s that no soil reaches by itself, from a fall of 45 m.
-const RUNS_AWAY: f64 = 30.;
-/// The slope up to which nobody has to ask whether broken soil lies there, by the friction
-/// of mud that is full of water.
-pub(super) const GENTLE: f64 = 0.17;
 
 /// How a column takes part in the slides of a step.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -87,7 +90,7 @@ impl Mover {
         let top = layer.top(rubble);
         // Nothing here falls as fast as this. A thin top that seems to has not got that
         // momentum by itself: a tyre gave it to the whole column, which it drags along.
-        if rubble > 0. && top.velocity[0].hypot(top.velocity[1]) < RUNS_AWAY {
+        if rubble > 0. && top.velocity[0].hypot(top.velocity[1]) < BankParams::default().runs_away {
             return Self {
                 kind: Kind::Rubble,
                 layer: top,
@@ -432,8 +435,10 @@ fn lumps(map: &Atlas, k: usize, among: CellMask, found: &mut Vec<Lump>) {
     let walls = map.site.corners();
     // The address of the first of its cells in the grid that they belong to.
     let corner = t.key.map(|v| v * SIDE as i128);
-    // How far it goes down to the next cell over the width of this one.
-    let falls = |i: usize, axis: usize, way: i128| {
+    // Unscaled vertical drop to the neighbour (m) and slope (drop / centre distance).
+    // Keeping drop unscaled prevents peaks at leaf-to-patch borders from hiding behind
+    // the coarser neighbour spacing.
+    let falls = |i: usize, axis: usize, way: i128| -> Option<(f64, f64)> {
         let high = t.data[i].layer.height();
         let at = [i % n, i / n];
         let to = at[axis] as i128 + way;
@@ -443,7 +448,8 @@ fn lumps(map: &Atlas, k: usize, among: CellMask, found: &mut Vec<Lump>) {
             } else {
                 [at[0], to as usize]
             };
-            return Some(high - t.data[x + n * z].layer.height());
+            let drop = high - t.data[x + n * z].layer.height();
+            return Some((drop, drop / wide));
         }
         if t.level > 0 {
             return None;
@@ -460,8 +466,10 @@ fn lumps(map: &Atlas, k: usize, among: CellMask, found: &mut Vec<Lump>) {
         }?;
         let other = map.sheet(spot.sheet);
         let apart = 0.5 * (wide + other.spacing());
-        (other.active || other.split.is_some())
-            .then(|| (high - other.data[spot.cell].layer.height()) * wide / apart)
+        (other.active || other.split.is_some()).then(|| {
+            let drop = high - other.data[spot.cell].layer.height();
+            (drop, drop / apart)
+        })
     };
     // Finer cells speak for themselves.
     for i in among.without(t.covered).iter() {
@@ -476,24 +484,41 @@ fn lumps(map: &Atlas, k: usize, among: CellMask, found: &mut Vec<Lump>) {
             continue;
         }
         let sides = [0, 1].map(|axis| [-1, 1].map(|way| falls(i, axis, way)));
-        let most =
-            |falls: &[Option<f64>; 2]| falls.iter().flatten().fold(0., |a: f64, b| a.max(*b));
-        let [x, z] = [most(&sides[0]), most(&sides[1])];
+        let most_drop = |falls: &[Option<(f64, f64)>; 2]| {
+            falls.iter().flatten().fold(0., |a: f64, b| a.max(b.0))
+        };
+        let most_slope = |falls: &[Option<(f64, f64)>; 2]| {
+            falls.iter().flatten().fold(0., |a: f64, b| a.max(b.1))
+        };
+        let [x_drop, z_drop] = [most_drop(&sides[0]), most_drop(&sides[1])];
+        let [x_slope, z_slope] = [most_slope(&sides[0]), most_slope(&sides[1])];
         // Broken soil lies at the slope of a heap, whatever is beside it.
-        let slides = t.rubble.broken(i, c.layer.height()).min(x.max(z)).min(deep);
-        let steep = x.hypot(z) / wide;
-        // Over the higher of the two sides of it, along the way where that is lower. All of
-        // it comes loose, down to the ground beside it: a part would lie on the stump.
-        let over = sides
-            .map(|[a, b]| a.zip(b).map_or(0., |(a, b)| a.min(b)))
+        let slides = t
+            .rubble
+            .broken(i, c.layer.height())
+            .min(x_drop.max(z_drop))
+            .min(deep);
+        let steep = x_slope.hypot(z_slope);
+        // Over the higher of the two sides of a ridge, or above all four neighbours of an
+        // isolated peak. All of it comes loose, down to the ground beside it.
+        let ridge = sides
+            .map(|[a, b]| a.zip(b).map_or(0., |(a, b)| a.0.min(b.0)))
             .into_iter()
             .fold(0., f64::max);
-        let over = if over > LUMP * wide {
-            over.min(deep)
+        let peak = sides
+            .iter()
+            .flatten()
+            .try_fold(f64::INFINITY, |a, s| Some(a.min((*s)?.0)))
+            .unwrap_or(0.);
+        let params = BankParams::default();
+        let over = if ridge > params.lump * wide {
+            ridge.min(deep)
+        } else if peak > params.peak * wide {
+            peak.min(deep)
         } else {
             0.
         };
-        let slope = slides > 0.1 * wide && steep > GENTLE;
+        let slope = slides > 0.1 * wide && steep > params.gentle;
         if !slope && over <= 0. {
             continue;
         }
@@ -504,7 +529,7 @@ fn lumps(map: &Atlas, k: usize, among: CellMask, found: &mut Vec<Lump>) {
         let rest = ground.grip(&c.layer, slides.max(over)).repose();
         // What lies above the slope of the heap runs off.
         let slides = if slope && steep > STARTS * rest {
-            slides.min((x.hypot(z) - rest * wide).max(LEAST * wide))
+            slides.min(((steep - rest) * wide).max(params.least * wide))
         } else {
             0.
         };
@@ -857,7 +882,8 @@ impl Look {
         }
         let slices = &slices[..count + usize::from(ends)];
         let own = |k: usize| self.ground(map, columns[k]);
-        let Some(wedge) = soil::wedge(slices, own, low, pond, width).filter(|w| w.safety < FAILS)
+        let Some(wedge) = soil::wedge(slices, own, low, pond, width)
+            .filter(|w| w.safety < BankParams::default().fails)
         else {
             return;
         };
@@ -1354,7 +1380,7 @@ pub(super) fn along(slopes: [[f64; 2]; 2]) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use super::LUMP;
+    use super::{BankParams, SIDE, add};
     use crate::*;
     const LOAM: [f64; 4] = [0., 0., 1., 0.];
     const SAND: [f64; 4] = [0., 1., 0., 0.];
@@ -1502,7 +1528,7 @@ mod tests {
                 for i in (1..n - 1).flat_map(|z| (1..n - 1).map(move |x| x + n * z)) {
                     let [x, z] = [1, n].map(|to| h(i) - h(i - to).max(h(i + to)));
                     assert!(
-                        x.max(z) < 1.1 * LUMP * t.spacing(),
+                        x.max(z) < 1.1 * BankParams::default().lump * t.spacing(),
                         "{} m high at {i} and {rate} a second",
                         x.max(z)
                     );
@@ -1709,5 +1735,89 @@ mod tests {
         wait(&mut w, 3.);
         let slope = (w.sample(at(-0.35)).height - w.sample(at(0.35)).height) / 0.7;
         assert!(slope < 0.66, "{slope}");
+    }
+
+    /// Digging a trench or cutting beside a poured pile leaves steep cut faces intact
+    /// without isolated one-cell spikes higher than all four neighbours.
+    #[test]
+    fn digging_leaves_no_isolated_peaks_beside_the_cut() {
+        for (label, soil, moisture, material) in [
+            ("damp dirt", [0.03, 0.05, 0.42, 0.], 0.25, Material::Dirt),
+            ("dry dirt", [0.03, 0.05, 0.42, 0.], 0.05, Material::Dirt),
+            ("wet sand", [0., 0.5, 0., 0.], 0.35, Material::Sand),
+            ("mud", [0., 0.05, 0.15, 0.3], 0.75, Material::Mud),
+        ] {
+            let ground = move |_: [f64; 2]| Column {
+                height: 0.5,
+                soil,
+                moisture,
+                compaction: 0.3,
+                ..Default::default()
+            };
+            let mut w = Domain::new_box(ground, [[-2.5, -2.5], [2.5, 2.5]]);
+            let pour = Brush {
+                tool: Tool::PourSoil,
+                material,
+                radius: 0.6,
+                strength: 0.8,
+                moisture,
+            };
+            let dig = Brush {
+                tool: Tool::Excavate,
+                material,
+                radius: 0.5,
+                strength: 0.9,
+                moisture: 0.,
+            };
+            for _ in 0..45 {
+                w.brush(Location::new(-0.3, 0., 0.), pour, 1. / 60.);
+                w.step_empty(1. / 60., Location::ZERO);
+            }
+            for _ in 0..45 {
+                w.brush(Location::new(0.35, 0., 0.), dig, 1. / 60.);
+                w.step_empty(1. / 60., Location::ZERO);
+            }
+            wait(&mut w, 6.);
+            // Check every refined leaf cell (including borders) for isolated 4-sided peaks.
+            let map = &w.bed.map;
+            let mut max_peak = 0_f64;
+            for leaf in &map.leaves {
+                let n = leaf.n();
+                let corner = leaf.key.map(|v| v * SIDE as i128);
+                for i in 0..leaf.data.len() {
+                    let h = leaf.data[i].layer.height();
+                    let at = [i % n, i / n];
+                    let mut min_drop = f64::INFINITY;
+                    let mut all = true;
+                    for (axis, way) in [(0, -1_i128), (0, 1), (1, -1), (1, 1)] {
+                        let to = at[axis] as i128 + way;
+                        let other_h = if (0..n as i128).contains(&to) {
+                            let [x, z] = if axis == 0 {
+                                [to as usize, at[1]]
+                            } else {
+                                [at[0], to as usize]
+                            };
+                            Some(leaf.data[x + n * z].layer.height())
+                        } else {
+                            let mut c = add(corner, at[0] as i128, at[1] as i128);
+                            c[axis] += way;
+                            map.spot(c)
+                                .map(|s| map.sheet(s.sheet).data[s.cell].layer.height())
+                        };
+                        match other_h {
+                            Some(oh) => min_drop = min_drop.min(h - oh),
+                            None => all = false,
+                        }
+                    }
+                    if all && min_drop > 0. {
+                        max_peak = max_peak.max(min_drop);
+                    }
+                }
+            }
+            assert!(
+                max_peak < 0.04,
+                "{label}: isolated peak {max_peak:.4} m above all four neighbours"
+            );
+        }
     }
 }

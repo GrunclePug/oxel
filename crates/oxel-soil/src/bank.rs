@@ -4,24 +4,28 @@
 use super::{FLOWING_SAND, G, Layer, Strata, contact::DAMP_REPOSE, pores, weighted};
 use pores::WATER_DENSITY;
 
+oxel_systems::params! {
+    /// Strength and yield thresholds for cohesive soil banks and rubble slides.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct BankLaws {
+        /// Below this cohesion [Pa] soil counts as loose grains (holds a 5 mm step).
+        pub sticks_pa: f64 = 20., "cohesion stick threshold" [1.0..=200.0, "Pa", 1.0];
+        /// Least yield stress [Pa] under which wet mud flows (Coussot 1994).
+        pub mud_yield_pa: f64 = 20., "mud yield stress" [1.0..=200.0, "Pa", 1.0];
+        /// Share of crumb cohesion kept while lumps roll.
+        pub rolling_cohesion: f64 = 0.8, "rolling lump cohesion" [0.1..=1.0, "", 0.05];
+        /// Critical compaction above which wet soil must dilate before shearing (Iverson et al. 2000).
+        pub critical_compaction: f64 = 0.73, "critical state compaction" [0.3..=0.95, "", 0.01];
+        /// Conductivity [m/s] above which dense soil drains fast enough to slide.
+        pub drains_mps: f64 = 1e-3, "drainage slide conductivity" [1e-5..=0.05, "m/s", 1e-4];
+    }
+}
+
 /// Below this cohesion [Pa] soil counts as loose grains. It holds a step of 5 mm.
 pub(super) const STICKS: f64 = 20.;
-/// The least stress [Pa] under which wet mud flows, a few to a hundred (Coussot 1994). It
-/// keeps a skin of it where it is, on a slope where a deeper layer runs.
-const YIELDS: f64 = 20.;
-/// How much of what lumps of damp soil hold by sticking they still hold while they roll. A
-/// choice: with half of it, a heap that slides runs out into a flat skirt with a shelf
-/// around its top, and with all of it a high bank goes on crumbling for a minute.
-const ROLLS: f64 = 0.8;
 /// How many times as steep as it came to lie a heap has to be before it slides again. Dry
 /// sand starts at 34° and stops at 31°.
 pub const STARTS: f64 = 1.1;
-/// Compaction above which wet soil has to swell before it can shear. Loamy sand
-/// has its critical porosity of 0.44 between 0.52 as dumped and 0.41 as trodden
-/// (Iverson and others 2000).
-const CRITICAL: f64 = 0.73;
-/// Conductivity [m/s] above which dense soil swells fast enough to slide.
-const DRAINS: f64 = 1e-3;
 
 /// What keeps a layer from moving, as slopes: a force over its weight.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -153,7 +157,7 @@ pub fn wedge(
     pond: f64,
     width: f64,
 ) -> Option<Wedge> {
-    const SLOPES: [f64; 9] = [0., 0.2, 0.35, 0.5, 0.7, 1., 1.5, 2.2, 3.5];
+    const SLOPES: [f64; 10] = [0., 0.2, 0.35, 0.5, 0.7, 1., 1.5, 1.8, 2.2, 3.5];
     let mut worst: Option<Wedge> = None;
     for slope in SLOPES {
         // How steep the plane is below each column that lies on it.
@@ -288,12 +292,13 @@ impl Strata {
         // hold. Between sand grains the water changes nothing as long as it lies level.
         let fines = parts[2] + parts[3];
         let rest = rest + (layer.rest_slope() * (1. - lift) - rest).min(0.) * fines;
+        let laws = BankLaws::default();
         let most = weighted(parts, DAMP_REPOSE) * (1. - lift) - rest;
-        let holds = (YIELDS * parts[3] / weight).min(most.max(0.));
+        let holds = (laws.mud_yield_pa * parts[3] / weight).min(most.max(0.));
         let rest = rest + holds;
         Grip {
             rest,
-            flow: (rubs * (1. - lift) + ROLLS * sticks + holds).min(rest / STARTS),
+            flow: (rubs * (1. - lift) + laws.rolling_cohesion * sticks + holds).min(rest / STARTS),
             lift,
             fall: 0.,
             grain: grain(parts),
@@ -306,9 +311,12 @@ impl Strata {
 /// Dense soil swells then and sucks at its water, and unless more can come in
 /// fast, it only creeps, by less than a millimetre in a second.
 pub(super) fn yields(layer: &Layer) -> f64 {
-    if layer.compaction <= CRITICAL || pores::conductivity(layer.fractions()) > DRAINS {
+    let laws = BankLaws::default();
+    if layer.compaction <= laws.critical_compaction
+        || pores::conductivity(layer.fractions()) > laws.drains_mps
+    {
         1.
     } else {
-        1. - smooth((layer.compaction - CRITICAL) / 0.1)
+        1. - smooth((layer.compaction - laws.critical_compaction) / 0.1)
     }
 }
