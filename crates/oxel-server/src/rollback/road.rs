@@ -130,8 +130,12 @@ impl Track {
         );
         let id = self.table[row * self.columns + column];
         let s = &self.sheets[id];
-        let a = ((x - s.first[0]) / s.pitch + 0.5).floor() as usize;
-        let b = ((z - s.first[1]) / s.pitch + 0.5).floor() as usize;
+        // Subtracting the sheet origin first can round a contact just
+        // below zero onto the first cell of the next sheet. Find the
+        // signed world cells first, including at a refinement boundary.
+        let cell = |x: f64| (x / s.pitch).floor() as i64;
+        let a = (cell(x) - cell(s.first[0])) as usize;
+        let b = (cell(z) - cell(s.first[1])) as usize;
         assert!(a < s.n && b < s.n, "bad sheet lookup");
         (id, b * s.n + a)
     }
@@ -290,5 +294,24 @@ fn a_prediction_can_reach_beyond_resident_ground() -> Result<()> {
     assert!(world.contact_patch(at).is_none());
     let track = Track::capture(&world, &[car])?;
     assert_eq!(*track.cell(-432., 965.), world.physics_cell(at.cell));
+    Ok(())
+}
+
+#[test]
+fn the_last_cell_below_zero_belongs_to_the_previous_sheet() -> Result<()> {
+    let world = Domain::new_empty(crate::strip::bed());
+    let track = Track::capture(&world, &[Car::new(0, 0., 0.)])?;
+    // Contact from the two-pickup rollback. Subtracting the first cell
+    // centre used to map both coordinates to 16 in a 16 by 16 sheet.
+    let (x, z) = (-8.958881905183547e-17, -1.7499424742131168e-16);
+    let (id, i) = track.index(x, z);
+    assert_eq!(i, track.sheets[id].cells.len() - 1);
+    let (other, j) = track.index(0., 0.);
+    assert_ne!(id, other);
+    assert_eq!(j, 0);
+    let (east, k) = track.index(0., z);
+    assert_ne!(east, id);
+    let n = track.sheets[east].n;
+    assert_eq!(k, (n - 1) * n);
     Ok(())
 }
