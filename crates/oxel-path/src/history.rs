@@ -42,8 +42,8 @@ fn compatible(a: &View, b: &View) -> bool {
 }
 
 impl History {
-    pub fn new(device: &Device, size: [u32; 2]) -> Self {
-        let [width, height] = size.map(|v| u64::from(v.div_ceil(2)));
+    pub fn new(device: &Device, size: [u32; 2], stride: u32) -> Self {
+        let [width, height] = size.map(|v| u64::from(v.div_ceil(stride)));
         let make = |size, usage| {
             device.create_buffer(&BufferDescriptor {
                 label: Some("Diffuse samples"),

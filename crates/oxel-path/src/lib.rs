@@ -1,6 +1,8 @@
 //! A diffuse reference for a renderer with a ray scene and a G-buffer.
 //! The caller owns the meshes and builds the TLAS once for all lighting.
 //! Submit one draw per view before changing its inputs.
+mod filter;
+pub use filter::Filter;
 mod history;
 use history::History;
 pub use history::Motion;
@@ -117,6 +119,22 @@ pub struct Bounce {
     uniform: Buffer,
     groups: Vec<BindGroup>,
     history: Option<History>,
+    filter: Option<Filter>,
+}
+
+fn composite(indirect: bool) -> ColorTargetState {
+    ColorTargetState {
+        format: TextureFormat::Rgba16Float,
+        blend: indirect.then_some(BlendState {
+            color: BlendComponent {
+                src_factor: BlendFactor::One,
+                dst_factor: BlendFactor::OneMinusSrcAlpha,
+                operation: BlendOperation::Add,
+            },
+            alpha: BlendComponent::REPLACE,
+        }),
+        write_mask: ColorWrites::COLOR,
+    }
 }
 
 impl Bounce {
@@ -131,7 +149,7 @@ impl Bounce {
         material_shader: &str,
         lighting: Lighting,
     ) -> Self {
-        Self::create(device, scene, material_shader, lighting, None)
+        Self::create(device, scene, material_shader, lighting, None, None)
     }
 
     pub fn guided(
@@ -146,7 +164,32 @@ impl Bounce {
             material_shader,
             Lighting::Indirect,
             Some(guides),
+            None,
         )
+    }
+
+    /// Reuse one sample per pixel and filter it before applying albedo.
+    /// The spare linear RGBA16F target is only live during this pass.
+    pub fn filtered(
+        device: &Device,
+        scene: Scene<'_>,
+        material_shader: &str,
+        guides: Guides<'_>,
+        spare: &TextureView,
+    ) -> Self {
+        let (_, size) = guides.motion.expect("filtered bounce requires motion");
+        let filter = Filter::new(device, &scene, spare, size);
+        Self::create(
+            device,
+            scene,
+            material_shader,
+            Lighting::Indirect,
+            Some(guides),
+            Some(filter),
+        )
+    }
+    pub fn filter(&self) -> Option<&Filter> {
+        self.filter.as_ref()
     }
 
     fn create(
@@ -155,9 +198,11 @@ impl Bounce {
         material_shader: &str,
         lighting: Lighting,
         guides: Option<Guides<'_>>,
+        filter: Option<Filter>,
     ) -> Self {
         let tracking = guides.as_ref().and_then(|g| g.motion);
-        let history = tracking.map(|(_, size)| History::new(device, size));
+        let history = tracking
+            .map(|(_, size)| History::new(device, size, if filter.is_some() { 1 } else { 2 }));
         let indirect = lighting == Lighting::Indirect;
         let label = Some("Diffuse bounce");
         let module = device.create_shader_module(ShaderModuleDescriptor {
@@ -167,6 +212,18 @@ impl Bounce {
                     include_str!("bounce.wgsl"),
                     material_shader,
                     if history.is_some() {
+                        include_str!("previous.wgsl")
+                    } else {
+                        ""
+                    },
+                    if filter.is_some() {
+                        include_str!("temporal.wgsl")
+                    } else {
+                        include_str!("raw.wgsl")
+                    },
+                    if filter.is_some() {
+                        ""
+                    } else if history.is_some() {
                         include_str!("reuse.wgsl")
                     } else {
                         "fn clear_sample(pixel:vec2i) {}
@@ -188,6 +245,11 @@ impl Bounce {
                 .into(),
             ),
         });
+        let targets = if filter.is_some() {
+            vec![Some(TextureFormat::Rgba16Float.into()); 2]
+        } else {
+            vec![Some(composite(indirect))]
+        };
         let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
             label,
             layout: None,
@@ -203,18 +265,7 @@ impl Bounce {
             fragment: Some(FragmentState {
                 module: &module,
                 entry_point: Some("bounce"),
-                targets: &[Some(ColorTargetState {
-                    format: TextureFormat::Rgba16Float,
-                    blend: indirect.then_some(BlendState {
-                        color: BlendComponent {
-                            src_factor: BlendFactor::One,
-                            dst_factor: BlendFactor::OneMinusSrcAlpha,
-                            operation: BlendOperation::Add,
-                        },
-                        alpha: BlendComponent::REPLACE,
-                    }),
-                    write_mask: ColorWrites::COLOR,
-                })],
+                targets: &targets,
                 compilation_options: Default::default(),
             }),
             multiview_mask: None,
@@ -230,7 +281,7 @@ impl Bounce {
             uniform.as_entire_binding(),
             scene.instances.as_binding(),
             BindingResource::TextureView(scene.depth),
-            BindingResource::TextureView(scene.normals),
+            BindingResource::TextureView(filter.as_ref().map_or(scene.normals, Filter::geometry)),
             BindingResource::TextureView(scene.albedo),
             scene.materials.as_entire_binding(),
         ];
@@ -275,6 +326,7 @@ impl Bounce {
             uniform,
             groups,
             history,
+            filter,
         }
     }
 

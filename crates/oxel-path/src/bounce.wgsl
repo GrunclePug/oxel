@@ -58,7 +58,7 @@ fn visible_surface(p: vec3f, incoming: vec3f, fallback: Surface) -> Surface {
     let pixel = vec2i(uv * vec2f(size));
     let z = textureLoad(depth,pixel,0);
     if z <= 0. { return fallback; }
-    let n = textureLoad(normals,pixel,0).xyz;
+    let n = unpack_normal(textureLoad(normals,pixel,0));
     if dot(n,n) < 0.5 || dot(n,incoming) >= 0. || distance(position(pixel,z),p) > view.bias + 2.*clip.w/f32(size.y) {
         return fallback;
     }
@@ -122,41 +122,20 @@ fn incoming_light(p: vec3f, way: vec3f, what: u32, key: u32, sky: vec2f) -> vec3
     return material.colour * light;
 }
 
-@fragment fn bounce(@builtin(position) xy: vec4f) -> @location(0) vec4f {
-    let pixel = vec2i(xy.xy);
-    let z = textureLoad(depth,pixel,0);
-    let guide = textureLoad(normals,pixel,0);
-    let normal = guide.xyz;
-    let resolved=edge(pixel,z,guide.w);
-    let share = select(1.,select(guide.w,-1.-guide.w,guide.w<0.),INDIRECT_ONLY);
-    if share <= 0. || z <= 0. || dot(normal,normal) < 0.5 {
-        clear_sample(pixel);
-        if INDIRECT_ONLY { return resolved; }
-        discard;
-    }
-    let p = position(pixel,z);
-    if distance(p,view.eye) > view.reach {
-        clear_sample(pixel);
-        if INDIRECT_ONLY { return resolved; }
-        discard;
-    }
-    let n = normalize(normal);
+fn integrate(pixel:vec2i,p:vec3f,n:vec3f,seed:u32,first:u32)->vec3f {
     let origin = p + (view.bias + 2e-4*distance(p,view.eye))*geometric(pixel,p,n);
-    let index = u32(pixel.y)*textureDimensions(depth).x + u32(pixel.x) + view.seed;
+    let index = u32(pixel.y)*textureDimensions(depth).x + u32(pixel.x) + seed;
     let shift = vec2f(dice(index),dice(index ^ 0x8da6b343u));
     var total = vec3f(0.);
     for (var i=0u; i<view.samples && i<MOST_SAMPLES; i++) {
-        let key = index + i*0x9e3779b9u;
+        let key = index + (first+i)*0x9e3779b9u;
         let what = mask(dice(key ^ 0xb5297a4du));
-        let uv = fract(shift + f32(i)*vec2f(0.754877666,0.569840296));
+        let uv = fract(shift + f32(first+i)*vec2f(0.754877666,0.569840296));
         let sky = vec2f(dice(key ^ 0x68e31da4u),dice(key ^ 0x1b56c4e9u));
         // One cosine-weighted continuation. Its pdf cancels the Lambertian
         // cosine / pi. The sun and sky use separate visibility queries.
         if !INDIRECT_ONLY { total += sunlight(origin,n,what); }
         total += incoming_light(origin,hemisphere(n,uv),what,key,sky);
     }
-    let light=collect(pixel,p,n,total/f32(min(view.samples,MOST_SAMPLES)));
-    // Every eligible writer contributes to history, even beside a seam.
-    let bounce_light=textureLoad(albedo,pixel,0).rgb * light * share;
-    return resolved+vec4f((1.-resolved.a)*bounce_light,0.);
+    return total/f32(min(view.samples,MOST_SAMPLES));
 }

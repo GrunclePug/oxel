@@ -1,16 +1,6 @@
 // Reprojection and neighbour selection after Bevy Solari 0.20. See NOTICE.
 // Diffuse samples here share the same cosine distribution. Carry their
 // mean and effective count, before multiplying by the receiving albedo.
-struct Previous {
-    clip: mat4x4f,
-    sampling: vec4f, // change in jitter, then render pixels per output pixel
-    frame: u32, valid: u32, jitter: vec2f,
-}
-@group(0) @binding(10) var motion: texture_2d<f32>;
-@group(0) @binding(11) var<uniform> prev: Previous;
-@group(0) @binding(12) var<storage,read> was: array<vec4u>;
-@group(0) @binding(13) var<storage,read_write> next_samples: array<vec4u>;
-
 // One writer per 2x2 tile, rotating among its four sample positions.
 fn tile_id(tile:vec2i)->u32 {
     return u32(tile.y)*((textureDimensions(depth).x+1u)/2u)+u32(tile.x);

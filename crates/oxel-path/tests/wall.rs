@@ -129,6 +129,15 @@ fn render(
         });
         record(&mut pass);
     }
+    read(device, queue, cmd, output)
+}
+
+fn read(
+    device: &Device,
+    queue: &Queue,
+    mut cmd: CommandEncoder,
+    output: &Texture,
+) -> Vec<[f32; 3]> {
     let buffer = device.create_buffer(&BufferDescriptor {
         label: None,
         size: 256,
@@ -400,6 +409,108 @@ fn only_the_near_side_picks_up_strong_red_light() {
         sample(Some(0.94), same);
     }
     assert!(sample(Some(0.), same).iter().all(|p| *p == [0.; 3]));
+    // The wall has moved out of range. Every continuation now sees
+    // uniform sky. A different actor or previous vertex depth must reject
+    // old illumination even with exactly zero screen-space velocity.
+    let spare = texture(TextureFormat::Rgba16Float).create_view(&Default::default());
+    let mut filtered = Bounce::filtered(
+        &device,
+        Scene {
+            instances: &tlas,
+            materials: &materials,
+            depth: &depth,
+            normals: &normals,
+            albedo: &albedo,
+        },
+        MATERIAL,
+        oxel_path::Guides {
+            motion: Some((&motion, [SIZE.width, SIZE.height])),
+            paint: &paint,
+            colour: &covered(TextureFormat::Rgba16Float),
+            depth: &covered(TextureFormat::Depth32Float),
+        },
+        &spare,
+    );
+    let mut estimate = |strength: f32, z: f64, actor: f64, reach: f32, jitter: f32| {
+        let mut cmd = device.create_command_encoder(&Default::default());
+        let guide = filtered.filter().unwrap().geometry();
+        fn clear(view: &TextureView, c: Color) -> Option<RenderPassColorAttachment<'_>> {
+            Some(RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: Operations {
+                    load: LoadOp::Clear(c),
+                    store: StoreOp::Store,
+                },
+            })
+        }
+        drop(cmd.begin_render_pass(&RenderPassDescriptor {
+            color_attachments: &[clear(
+                guide,
+                Color {
+                    r: 0.,
+                    g: 1.,
+                    b: z,
+                    a: actor + 0.25,
+                },
+            )],
+            ..Default::default()
+        }));
+        let mut pass = filtered.filter().unwrap().begin(&mut cmd, None);
+        let mut sky = view;
+        sky.reach = reach;
+        sky.diffuse = [strength * std::f32::consts::PI; 3];
+        filtered.frame(
+            &queue,
+            &mut pass,
+            sky,
+            oxel_path::Motion {
+                previous: same,
+                jitter: [jitter, 0.],
+                render_per_output: [1.; 2],
+            },
+        );
+        drop(pass);
+        let colour = output.create_view(&Default::default());
+        for step in filtered.filter().unwrap().stages(&colour) {
+            let mut pass = cmd.begin_render_pass(&RenderPassDescriptor {
+                color_attachments: &[clear(step.target, Color::BLACK)],
+                ..Default::default()
+            });
+            step.draw(&mut pass);
+        }
+        read(&device, &queue, cmd, &output)
+    };
+    for (strength, z, actor, expected) in [
+        (1., 0.5, 11., 0.5),
+        (0.94, 0.5, 11., 0.485),
+        (1., 0.25, 11., 0.5),
+        (0.94, 0.5, 12., 0.47),
+        (1., 0., 12., 0.5),
+        (0., 0.5, 12., 0.),
+    ] {
+        for rgb in estimate(strength, z, actor, view.reach, 0.) {
+            assert!(
+                rgb.iter().all(|v| (v - expected).abs() < 0.001),
+                "{rgb:?} vs {expected}"
+            );
+        }
+    }
+    // A subpixel shift samples both old texels. Even at the border
+    // their surviving weights renormalize to the same uniform light.
+    estimate(1., 0.5, 11., view.reach, 0.);
+    for rgb in estimate(0.94, 0.5, 11., view.reach, 0.375) {
+        assert!((rgb[0] - 0.485).abs() < 0.001);
+    }
+    assert!(
+        estimate(1., 0.5, 11., 0.1, 0.)
+            .iter()
+            .all(|rgb| *rgb == [0.; 3])
+    );
+    for rgb in estimate(0.94, 0.5, 11., view.reach, 0.) {
+        assert!((rgb[0] - 0.47).abs() < 0.001);
+    }
     view.samples = 0;
     assert!(
         draw(&device, &queue, &indirect, &output, &view)
