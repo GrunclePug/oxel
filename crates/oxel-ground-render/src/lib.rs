@@ -1450,35 +1450,50 @@ impl Renderer {
                 self.rays.as_ref().map(|r| r.nothing()),
             );
         }
-        let sea_time = (s.settings.time - lag).max(0.);
+        // `s.settings.time` is already the interpolated render timestamp (`clock.rs` subtracts
+        // `lag_s` once). Only build a fallback wind sea when water rendering is enabled.
+        let sea_time = s.settings.time.max(0.);
         let fallback_sea;
         let fallback_flow;
-        let (active_sea, active_flow) = if let Some((sea, flow)) = &self.sea_state {
-            (sea, flow)
-        } else {
-            let w = s.settings.falling.wind;
-            let speed = w[0].hypot(w[1]);
-            let towards = if speed > 1e-4 { w[0].atan2(w[1]) } else { 0. };
-            fallback_sea =
-                oxel_ground::wind_sea::WindSea::new(speed, towards, 320., s.settings.gravity);
-            let mut fl = oxel_ground::sky::wind::Flow::default();
-            if speed > 1e-4 {
-                fl.set(oxel_ground::Wind {
-                    speed,
-                    towards,
-                    roughness: 0.003,
-                });
-                fl.pass(sea_time);
+        let active_sea_flow = if water_on {
+            if let Some((sea, flow)) = &self.sea_state {
+                Some((sea, flow))
+            } else {
+                let w = s.settings.falling.wind;
+                let speed = w[0].hypot(w[1]);
+                let towards = if speed > 1e-4 { w[0].atan2(w[1]) } else { 0. };
+                fallback_sea =
+                    oxel_ground::wind_sea::WindSea::new(speed, towards, 320., s.settings.gravity);
+                let mut fl = oxel_ground::sky::wind::Flow::default();
+                if speed > 1e-4 {
+                    fl.set(oxel_ground::Wind {
+                        speed,
+                        towards,
+                        roughness: 0.003,
+                    });
+                    fl.pass(sea_time);
+                }
+                fallback_flow = fl;
+                Some((&fallback_sea, &fallback_flow))
             }
-            fallback_flow = fl;
-            (&fallback_sea, &fallback_flow)
+        } else {
+            None
         };
         if let Some(water) = &mut self.water {
             frame.wakes = water.wakes.update(gpu, s.wakes, lens.anchor, lag);
             frame.churns = water.churns.update(gpu, s.churns, lens.anchor);
             frame.sheets = water.sheets.update(gpu, s.foam, lens.anchor, eye);
             frame.swells = water.swells.update(gpu, s.swell, lens.anchor, eye, lag);
-            wind_sea::describe(&mut frame, active_sea, active_flow, lens.anchor, sea_time);
+            if let Some((active_sea, active_flow)) = active_sea_flow {
+                wind_sea::describe(
+                    &mut frame,
+                    active_sea,
+                    active_flow,
+                    lens.anchor,
+                    sea_time,
+                    lag,
+                );
+            }
         }
         self.haze
             .upload(gpu, &self.layouts.haze, lens, s.particles, lag);
@@ -1518,7 +1533,7 @@ impl Renderer {
                 s.wakes,
                 s.churns,
                 s.swell,
-                Some((active_sea, sea_time)),
+                active_sea_flow.map(|(sea, flow)| (sea, flow, sea_time)),
                 lag,
             );
             self.meter.lap("dip");

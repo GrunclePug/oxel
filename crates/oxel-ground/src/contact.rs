@@ -395,9 +395,29 @@ impl Coupling {
         }
     }
     /// Keep the fetch-limited wind wave state and its upwind lee map in sync with the
-    /// active wind, gravity, and visible water. Does zero work when calm or dry.
+    /// active wind, gravity, and visible water. Does zero work on dry maps or in calm air.
     pub(crate) fn sync_wind_sea(&mut self, focus: Location, gravity: f64) {
         let wind = self.debris.flow.wind();
+        if wind.speed <= 1e-4 {
+            if !self.wind_sea.is_calm() || self.wind_sea.lee.is_some() {
+                self.wind_sea = oxel_sea::wind_sea::WindSea::default();
+            }
+            return;
+        }
+        // Check all wet tiles for a qualifying water depth before building any wave spectrum or
+        // lee grid; dry maps keep an empty calm state with zero ongoing cost.
+        let water_level = self.map.patches.iter().filter(|t| t.wet).find_map(|t| {
+            t.data
+                .iter()
+                .find(|c| c.env.water.depth > 0.05)
+                .map(|c| c.env.water.bed + c.env.water.depth)
+        });
+        let Some(ref_level) = water_level else {
+            if !self.wind_sea.is_calm() || self.wind_sea.lee.is_some() {
+                self.wind_sea = oxel_sea::wind_sea::WindSea::default();
+            }
+            return;
+        };
         let fetch = self.map.site.fetch();
         let g = gravity.max(1e-3);
         let changed = (self.wind_sea.wind_mps - wind.speed).abs() > 1e-4
@@ -406,7 +426,14 @@ impl Coupling {
             || (self.wind_sea.gravity - g).abs() > 1e-4;
         if changed {
             let old_lee = self.wind_sea.lee.take();
-            self.wind_sea = oxel_sea::wind_sea::WindSea::new(wind.speed, wind.towards, fetch, g);
+            self.wind_sea = self.wind_sea.rebuild_preserving_phase(
+                wind.speed,
+                wind.towards,
+                fetch,
+                g,
+                focus,
+                self.trace.time,
+            );
             if wind.speed > 0.1 {
                 self.wind_sea.lee = old_lee;
             }
@@ -415,16 +442,6 @@ impl Coupling {
             self.wind_sea.lee = None;
             return;
         }
-        // Only build a lee map when active tiles actually contain water.
-        let water_level = self.map.patches.iter().find(|t| t.wet).and_then(|t| {
-            t.data
-                .iter()
-                .find(|c| c.env.water.depth > 0.05)
-                .map(|c| c.env.water.bed + c.env.water.depth)
-        });
-        let Some(ref_level) = water_level else {
-            return;
-        };
         let dir = self.wind_sea.wind_dir;
         let needs_lee = match &self.wind_sea.lee {
             None => true,

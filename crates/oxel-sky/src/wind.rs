@@ -169,6 +169,17 @@ impl Flow {
             (TAU * crests.fract() + phase).rem_euclid(TAU) as f32
         })
     }
+    /// Copy of this flow rewound by `lag_s` seconds along the current mean wind so
+    /// interpolated rendering evaluates gusts at the exact same timestamp as waves.
+    pub fn rewound(&self, lag_s: f64) -> Self {
+        let mut out = *self;
+        if lag_s > 0. && out.wind.speed > 0. {
+            let [x, z] = out.wind.way();
+            let d = out.wind.speed * lag_s;
+            out.drift = out.drift.translated([-x * d, 0., -z * d]);
+        }
+        out
+    }
     /// A new wind from now on. Refuses what is none and caps what the law does
     /// not hold for.
     pub fn set(&mut self, wind: Wind) {

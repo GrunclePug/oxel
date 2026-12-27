@@ -166,7 +166,7 @@ fn style_water(w:Water) -> vec3f {
     let through=(under+water_out(body.shine*(1.-trans)*(1.-cloud.sent)+cloud.sent)*inside*0.31831)*clouds.a+clouds.rgb;
     let var_uc=ripples.hidden_uc+vec2f(0.5*geo_var);
     let view_var=water_view_variance(v,var_uc);
-    let reflected=water_reflect_aniso(w.p,n,reflect(-v,n),v,var_uc,ripples.cone_var,w.pixel,w.uv*frame.viewport.xy);
+    let reflected=water_reflect_aniso(w.p,n,reflect(-v,n),v,var_uc,ripples.cone_var_uc,w.pixel,w.uv*frame.viewport.xy);
     let sandy=w.soil*(1.-w.paved);
     let thin_fade=smoothstep(0.,max(1e-5,max(0.024*sandy,w.edge*1.25)),d_eff);
     let coverage=smoothstep(1e-5,1e-5+max(1e-5,w.edge*0.75),d)*stand*mix(1.,thin_fade,sandy);

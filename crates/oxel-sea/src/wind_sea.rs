@@ -19,14 +19,17 @@ use std::sync::Arc;
 /// Number of directional wave components shared between physics and rendering.
 pub const COMPONENTS: usize = 24;
 
-/// Shortest wavelength (m) resolved explicitly for both floating bodies and rendering.
-/// Everything shorter lives in the anisotropic Cox–Munk slope variance budget.
-pub const CUTOFF_WAVELENGTH_M: f64 = 0.20;
+/// Shortest wavelength (m) resolved explicitly for floating bodies, the finest water vertex
+/// mesh (`2 * CELL = 0.28125 m` Nyquist), and fragment normals. Everything shorter lives in
+/// the empirical anisotropic Cox–Munk (1954) micro-slope variance budget.
+pub const CUTOFF_WAVELENGTH_M: f64 = 0.30;
 
-/// Side length (cells) and cell spacing (m) of the local upwind lee-shelter grid
-/// (`32×32` at `16 m` = `512 m × 512 m`, packed into 1 KiB of `Frame` with zero texture bindings).
+/// Side length (cells) and exact cell-multiple spacing (m) of the local upwind lee-shelter
+/// grid (`32×32` at `114 * CELL = 16.03125 m` ≈ `513 m × 513 m`, packed into 1 KiB of
+/// `Frame` with zero texture bindings and zero snap rounding drift).
 pub const LEE_SIDE: usize = 32;
-pub const LEE_CELL_M: f64 = 16.;
+pub const LEE_STEP_CELLS: i128 = 114;
+pub const LEE_CELL_M: f64 = LEE_STEP_CELLS as f64 * CELL;
 
 /// Fully developed Pierson–Moskowitz (1964) dimensionless energy and peak frequency in `U_10`
 /// (`E~ = alpha / (5 * (2*pi*f_p~)^4)` with `alpha = 0.0081`, `f_p~ = 0.130`).
@@ -181,8 +184,9 @@ impl LeeMap {
         let side = LEE_SIDE;
         let spacing = LEE_CELL_M;
         let half = 0.5 * (side as f64) * spacing;
-        // Snap origin to whole grid cells so moving the camera does not crawl the grid.
-        let step_cells = (spacing / CELL).round().max(1.) as i128;
+        // Snap origin to whole sampling pitches (`LEE_STEP_CELLS`) so moving the camera never
+        // crawls the grid or drifts relative to `spacing_m`.
+        let step_cells = LEE_STEP_CELLS;
         let origin = Location::at_cell(
             (centre.cell[0] - (half / CELL).round() as i128).div_euclid(step_cells) * step_cells,
             (centre.cell[1] - (half / CELL).round() as i128).div_euclid(step_cells) * step_cells,
@@ -240,23 +244,33 @@ impl LeeMap {
         }
     }
 
-    /// Bilinear lee wind-speed factor in `[MIN_LEE, 1.0]` at world `at` (`1.0` outside map).
+    /// Bilinear lee wind-speed factor in `[MIN_LEE, 1.0]` at world `at`, matching GPU
+    /// `wind_lee_at` including the smooth `6%` border taper to open water (`1.0`).
     pub fn at(&self, at: Location) -> f64 {
         let [dx, _, dz] = at.relative_to(self.origin);
-        let gx = dx / self.spacing_m - 0.5;
-        let gz = dz / self.spacing_m - 0.5;
-        let last = (self.side - 1) as f64;
-        if gx < 0. || gx >= last || gz < 0. || gz >= last {
+        let width = self.side as f64 * self.spacing_m;
+        let u = dx / width;
+        let v = dz / width;
+        let edge = u.min(1. - u).min(v.min(1. - v));
+        let inside = smoothstep(0., 0.06, edge);
+        if inside <= 0. {
             return 1.;
         }
+        let last = (self.side - 1) as f64;
+        let gx = (u * self.side as f64 - 0.5).clamp(0., last - 1e-6);
+        let gz = (v * self.side as f64 - 0.5).clamp(0., last - 1e-6);
         let x0 = gx.floor() as usize;
         let z0 = gz.floor() as usize;
+        let x1 = (x0 + 1).min(self.side - 1);
+        let z1 = (z0 + 1).min(self.side - 1);
         let fx = gx - x0 as f64;
         let fz = gz - z0 as f64;
         let s = self.side;
-        let v = |x, z| f64::from(self.shelter[z * s + x]) / 255.;
-        (v(x0, z0) * (1. - fx) + v(x0 + 1, z0) * fx) * (1. - fz)
-            + (v(x0, z0 + 1) * (1. - fx) + v(x0 + 1, z0 + 1) * fx) * fz
+        let sample = |x, z| f64::from(self.shelter[z * s + x]) / 255.;
+        let a = sample(x0, z0) * (1. - fx) + sample(x1, z0) * fx;
+        let b = sample(x0, z1) * (1. - fx) + sample(x1, z1) * fx;
+        let val = a * (1. - fz) + b * fz;
+        1. + (val - 1.) * inside
     }
 }
 
@@ -282,6 +296,12 @@ pub struct WindSea {
     pub state: SeaState,
     pub components: [Component; COMPONENTS],
     pub active: usize,
+    /// Realized resolved surface-elevation variance `m0_resolved = 0.5 * sum(a_i^2)` (m²)
+    /// after spectral truncation at [`CUTOFF_WAVELENGTH_M`] and any Cox–Munk slope cap.
+    /// Reported separately from bulk `state.significant_height_m`; sub-cutoff roughness uses
+    /// the empirical Cox–Munk (1954) slope-variance budget rather than integrating the omitted
+    /// elevation tail.
+    pub resolved_m0: f64,
     /// Full resolved slope variance `[along, across]` at `lee = 1, depth = inf, gust = 1`.
     pub resolved_variance: [f64; 2],
     pub lee: Option<Arc<LeeMap>>,
@@ -312,6 +332,7 @@ impl WindSea {
             state,
             components: [Component::default(); COMPONENTS],
             active: 0,
+            resolved_m0: 0.,
             resolved_variance: [0.; 2],
             lee: None,
         };
@@ -368,16 +389,20 @@ impl WindSea {
             if amplitude <= 1e-6 {
                 continue;
             }
-            // Directional spreading cos^(2s)(theta/2) after Hasselmann et al. (1980,
-            // J. Phys. Oceanogr. 10, 1264-1280): narrow near the spectral peak (s_p ≈ 9.77),
-            // broadening on the high-frequency tail as (f/f_p)^(-2.33).
+            // Published Hasselmann et al. (1980, J. Phys. Oceanogr. 10, 1264-1280) eqs. (4)-(5)
+            // directional spreading `cos^(2s)(theta / 2)`, switching at `f / f_p = 1.05` with
+            // wave-age-dependent high-frequency tail exponent `mu = -2.33 - 1.45*(U_10/c_p - 1.17)`.
+            // Sampled angles are truncated to the forward half-space `|theta| <= pi / 2` (no
+            // upwind-travelling energy).
             let ratio = omega / state.peak_omega;
-            let spread_s = if ratio >= 1. {
-                9.77 * ratio.powf(-2.33)
-            } else {
+            let cp = g / state.peak_omega;
+            let spread_s = if ratio <= 1.05 {
                 6.97 * ratio.powf(4.06)
+            } else {
+                let mu = (-2.33 - 1.45 * (wind_mps / cp - 1.17)).clamp(-5.0, -1.5);
+                9.77 * ratio.powf(mu)
             }
-            .clamp(2.5, 10.0);
+            .clamp(1.5, 12.0);
             // Stratified golden-ratio quantile with alternating +/- signs balances left/right.
             let q = ((i as f64 + 0.5) * 0.618_033_988_75).fract();
             let half_angle = inverse_cos2s_half(q, spread_s);
@@ -423,9 +448,42 @@ impl WindSea {
             res_var[0] *= cap * cap;
             res_var[1] *= cap * cap;
         }
+        let resolved_m0: f64 = sea.components[..active]
+            .iter()
+            .map(|c| 0.5 * c.amplitude * c.amplitude)
+            .sum();
         sea.active = active;
+        sea.resolved_m0 = resolved_m0;
         sea.resolved_variance = res_var;
         sea
+    }
+
+    /// Rebuild the spectrum for updated `(wind_mps, towards, fetch_m, gravity)` while
+    /// preserving each component's instantaneous phase at `(ref_pos, time_s)` so changing
+    /// wind or gravity never causes a phase jump `Δk·p - Δω·t`.
+    pub fn rebuild_preserving_phase(
+        &self,
+        wind_mps: f64,
+        towards: f64,
+        fetch_m: f64,
+        gravity: f64,
+        ref_pos: Location,
+        time_s: f64,
+    ) -> Self {
+        let mut next = Self::new(wind_mps, towards, fetch_m, gravity);
+        if self.active == 0 || next.active == 0 {
+            return next;
+        }
+        for (i, nc) in next.components[..next.active].iter_mut().enumerate() {
+            let old = &self.components[i.min(self.active - 1)];
+            let old_per_m = [old.kx / TAU, old.kz / TAU];
+            let old_phase =
+                (turns(ref_pos, old_per_m) * TAU - old.omega * time_s + old.phase0).rem_euclid(TAU);
+            let new_per_m = [nc.kx / TAU, nc.kz / TAU];
+            let new_base = (turns(ref_pos, new_per_m) * TAU - nc.omega * time_s).rem_euclid(TAU);
+            nc.phase0 = (old_phase - new_base).rem_euclid(TAU);
+        }
+        next
     }
 
     /// True when no wind waves or wind slope variance are active (zero CPU cost fast path).
@@ -773,5 +831,78 @@ mod tests {
                 w.height
             );
         }
+    }
+
+    #[test]
+    fn rebuild_preserves_phase_coherence_far_from_origin_and_late_in_time() {
+        let ref_pos = Location::at_cell(1_i128 << 60, -(1_i128 << 58));
+        let t = 1_000_000.25;
+        let before = WindSea::new(6.0, 0.5, 320., GRAVITY);
+        let after = before.rebuild_preserving_phase(6.4, 0.55, 320., 1.62, ref_pos, t);
+        assert!(before.active > 0 && after.active > 0);
+        for (i, nc) in after.components[..after.active].iter().enumerate() {
+            let oc = &before.components[i.min(before.active - 1)];
+            let p_old = (turns(ref_pos, [oc.kx / TAU, oc.kz / TAU]) * TAU - oc.omega * t
+                + oc.phase0)
+                .rem_euclid(TAU);
+            let p_new = (turns(ref_pos, [nc.kx / TAU, nc.kz / TAU]) * TAU - nc.omega * t
+                + nc.phase0)
+                .rem_euclid(TAU);
+            let diff = (p_new - p_old + PI).rem_euclid(TAU) - PI;
+            assert!(
+                diff.abs() < 1e-6,
+                "component {i} jumped phase by {diff:.3e} rad at (2^60, 1e6 s)"
+            );
+        }
+    }
+
+    #[test]
+    fn lee_border_fade_and_resolved_m0_accounting_are_consistent() {
+        // Exact integer cell multiple eliminates origin-snapping pitch drift.
+        assert!((LEE_CELL_M - LEE_STEP_CELLS as f64 * CELL).abs() < 1e-12);
+        let map = LeeMap::build(Location::ZERO, [0., 1.], 1, |_| 25.);
+        let width = map.side as f64 * map.spacing_m;
+        // Center is deeply sheltered; 1% from border is smoothly tapered towards 1.0; outside is 1.0.
+        let center = map.at(map.origin.translated([0.5 * width, 0., 0.5 * width]));
+        let edge_mid = map.at(map.origin.translated([0.03 * width, 0., 0.5 * width]));
+        let outside = map.at(map.origin.translated([-1., 0., 0.5 * width]));
+        assert!(center < 0.40 && edge_mid > center + 0.15 && edge_mid < 0.99);
+        assert_eq!(outside, 1.);
+
+        // Realized resolved m0 is reported explicitly and bounded by bulk (Hs/4)^2.
+        let sea = WindSea::new(8., 0.5, 320., GRAVITY);
+        let bulk_m0 = (sea.state.significant_height_m * 0.25).powi(2);
+        assert!(sea.resolved_m0 > 0. && sea.resolved_m0 <= bulk_m0 + 1e-12);
+        // Cutoff wavelength strictly exceeds the finest terrain mesh Nyquist (2 * CELL = 0.28125 m).
+        assert!(CUTOFF_WAVELENGTH_M > 2. * CELL);
+    }
+
+    #[test]
+    #[ignore = "a measurement"]
+    fn wind_sea_cpu_cost() {
+        use std::time::Instant;
+        let sea = WindSea::new(8., 0.5, 320., GRAVITY);
+        let mut sum = 0.0_f64;
+        // Typical Lake step: ~32 hull/contact wave queries per tick + occasional LeeMap rebuild.
+        let n_steps = 10_000;
+        let t0 = Instant::now();
+        for s in 0..n_steps {
+            let t = s as f64 / 60.;
+            for q in 0..32 {
+                let p = Location::new(q as f64 * 0.3, 0., (s % 16) as f64 * 0.5);
+                sum += sea.eval(p, t, 4.0, 1.05).height;
+            }
+        }
+        let per_step_ms = t0.elapsed().as_secs_f64() * 1e3 / n_steps as f64;
+        let t1 = Instant::now();
+        let lee = LeeMap::build(Location::ZERO, [0., 1.], 1, |p| {
+            let [_, _, z] = p.relative_to(Location::ZERO);
+            if z <= 0. { 18. } else { 0. }
+        });
+        let lee_ms = t1.elapsed().as_secs_f64() * 1e3;
+        println!(
+            "WindSea CPU: 32 evals/step = {per_step_ms:.4} ms, LeeMap::build = {lee_ms:.4} ms (sum={sum:.3}, lee={:.2})",
+            lee.at(Location::new(0., 0., 20.))
+        );
     }
 }

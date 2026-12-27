@@ -16,7 +16,9 @@ pub(crate) fn describe(
     flow: &Flow,
     anchor: Location,
     time_s: f64,
+    lag_s: f64,
 ) {
+    let flow = flow.rewound(lag_s);
     let packed = sea.pack_gpu(anchor, time_s);
     for (dst, src) in frame.wind_waves.iter_mut().zip(packed.components) {
         *dst = Vec4::from_array(src);

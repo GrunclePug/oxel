@@ -70,7 +70,7 @@ fn water_smeared(h:vec3f,point:vec3f,smear:f32,horiz:f32,clip_xy:vec2f,fast:bool
     for(var k=-half_taps;k<=half_taps;k++) {
         let u=step_u*(f32(k)+jitter);
         let w=exp(-0.5*u*u);
-        let dx=wide*sin(2.39996*f32(k)+6.2831853*pixel_dice(clip_xy+vec2f(17.,31.)))*0.5;
+        let dx=1.4142135*wide*sin(2.39996*f32(k)+6.2831853*pixel_dice(clip_xy+vec2f(17.,31.)));
         let at=vec2f(clamp(h.x+dx,frame.viewport.z,1.-frame.viewport.z),clamp(h.y+tall_col*u,frame.viewport.w,1.-frame.viewport.w));
         let z=behind_depth(at);
         let is_sky=z<=0. && at.y>0.;
@@ -207,13 +207,14 @@ fn water_view_variance(view:vec3f, var_uc:vec2f)->vec2f {
 // Reverse-Z crossing of the reflected ray and the opaque depth field, integrated over the
 // pixel's anisotropic slope cone so ripples stretch and bend the bank smoothly instead of
 // switching abruptly between sky and bank.
-fn water_reflect_aniso(p:vec3f,n:vec3f,toward:vec3f,view:vec3f,var_uc:vec2f,cone_var:f32,w_pixel:f32,clip_xy:vec2f) -> vec3f {
+fn water_reflect_aniso(p:vec3f,n:vec3f,toward:vec3f,view:vec3f,var_uc:vec2f,cone_var_uc:vec2f,w_pixel:f32,clip_xy:vec2f) -> vec3f {
     let view_var=water_view_variance(view,var_uc);
+    let cone_view=water_view_variance(view,var_uc+cone_var_uc);
     let blur=frame.picture.water_blur_of_mirrors;
     // Unclamped incidence-plane slope variance (capped only at 0.025 -> ~18 deg half-spread)
-    // plus analytical pixel-footprint slope spread of resolved waves.
-    let var_par=min((view_var.x+cone_var)*blur*blur,0.025);
-    let var_perp=min((view_var.y+0.5*cone_var)*blur*blur,0.025);
+    // plus anisotropic per-axis pixel-footprint slope spread of resolved waves.
+    let var_par=min(cone_view.x*blur*blur,0.025);
+    let var_perp=min(cone_view.y*blur*blur,0.025);
     let spread_v=2.*sqrt(var_par);
     let nv=clamp(dot(view,n),0.05,1.);
     let spread_h=2.*nv*sqrt(var_perp);
@@ -410,10 +411,11 @@ fn water_reflect_aniso(p:vec3f,n:vec3f,toward:vec3f,view:vec3f,var_uc:vec2f,cone
     if sky_weight>1e-4 {
         color+=sky_weight*water_sky(p,environment,view_var.x,spread_v,fast);
     }
-    // On a steep wave back where the mirror ray turns below the horizon, only the upper tail
-    // of the Gaussian slope cone clears the wave ahead; the rest sees shadowed water/trough.
-    if toward.y<0. {
-        let clear_share=water_phi(toward.y/max(spread_v,0.04));
+    // Smooth Gaussian horizon visibility applied continuously across both sides of `toward.y == 0`
+    // so grazing wave backs transition into shadowed trough self-reflection without a step at 0.
+    let horiz_s=max(spread_v,0.04);
+    if toward.y<2.5*horiz_s {
+        let clear_share=water_phi(toward.y/horiz_s);
         let trough=0.28*style_sky(normalize(vec3f(environment.x,0.06,environment.z)));
         color=mix(trough,color,clear_share);
     }
@@ -422,7 +424,7 @@ fn water_reflect_aniso(p:vec3f,n:vec3f,toward:vec3f,view:vec3f,var_uc:vec2f,cone
 
 fn water_reflect(p:vec3f,n:vec3f,toward:vec3f,hidden:f32,w_pixel:f32,clip_xy:vec2f) -> vec3f {
     let view=normalize(frame.eye.xyz-p);
-    return water_reflect_aniso(p,n,toward,view,vec2f(hidden),0.,w_pixel,clip_xy);
+    return water_reflect_aniso(p,n,toward,view,vec2f(hidden),vec2f(0.),w_pixel,clip_xy);
 }
 
 // Exact unpolarized dielectric reflectance for air to water.
@@ -481,40 +483,36 @@ fn wind_lee_at(xz:vec2f)->f32 {
 }
 
 /// Elongated boundary-layer wind streaks ("cat's paws") aligned with the mean wind.
-fn wind_streaks(xz:vec2f, pixel:f32)->f32 {
+/// Evaluated at fixed world scale (view-independent) so total local slope variance stays
+/// strictly invariant across viewing distance.
+fn wind_streaks(xz:vec2f)->f32 {
     let dir=frame.wind_meta[0].zw;
     let cross_w=vec2f(dir.y,-dir.x);
     let world_xz=coarse(vec3f(xz.x,0.,xz.y)).xz;
     let u=dot(world_xz,dir)-frame.wind_meta[3].x;
     let c=dot(world_xz,cross_w);
-    let seen1=smoothstep(0.5,2.5,14./max(pixel,0.01));
-    let seen2=smoothstep(0.5,2.5,36./max(pixel,0.01));
-    var s=0.;
-    if seen1>0. {
-        s+=0.55*seen1*textureSampleLevel(noise_volume,pack_sampler,(vec3f(c*(1./14.),0.,u*(1./70.))+vec3f(3.1,0.,11.7))*(1./32.),0.).w;
-    }
-    if seen2>0. {
-        s+=0.45*seen2*textureSampleLevel(noise_volume,pack_sampler,(vec3f(c*(1./36.),0.,u*(1./180.))+vec3f(17.3,0.,5.2))*(1./32.),0.).w;
-    }
-    return s;
+    let s1=textureSampleLevel(noise_volume,pack_sampler,(vec3f(c*(1./14.),0.,u*(1./70.))+vec3f(3.1,0.,11.7))*(1./32.),0.).w;
+    let s2=textureSampleLevel(noise_volume,pack_sampler,(vec3f(c*(1./36.),0.,u*(1./180.))+vec3f(17.3,0.,5.2))*(1./32.),0.).w;
+    return 0.55*s1+0.45*s2;
 }
 
-/// Resolved wind-wave elevation (m) matching `oxel_sea::wind_sea::WindSea::eval`, attenuated
-/// smoothly on coarse LOD mesh rings so distant vertices do not alias short waves.
+/// Resolved physical wind-wave elevation (m) matching `oxel_sea::wind_sea::WindSea::eval`,
+/// unscaled by artistic shading controls and attenuated only on coarser LOD mesh rings
+/// (at finest `vertex_step = CELL = 0.140625 m`, all waves >= `CUTOFF_WAVELENGTH_M = 0.30 m`
+/// exceed the 2-cell Nyquist limit).
 fn wind_wave_height(xz:vec2f, depth:f32, vertex_step:f32)->f32 {
     let count=u32(frame.wind_meta[1].x+0.5);
-    let r=frame.picture.water_ripples;
-    if count==0u || depth<=1e-4 || r<=0. { return 0.; }
+    if count==0u || depth<=1e-4 { return 0.; }
     let lee=wind_lee_at(xz);
     let gust_factor=clamp(1.+0.35*wind_gust_along(xz),0.35,1.75);
     let gust_wave=clamp(1.+0.25*(gust_factor-1.),0.55,1.45);
-    let env=lee*gust_wave*r*smoothstep(0.,0.08,depth);
+    let env=lee*gust_wave*smoothstep(0.,0.08,depth);
     var eta=0.;
     for(var i=0u;i<count;i++) {
         let w=frame.wind_waves[i];
         let k=length(w.xy);
         let lambda=6.2831853/max(k,1e-6);
-        let mesh_ok=smoothstep(2.5,5.5,lambda/max(vertex_step,0.01));
+        let mesh_ok=smoothstep(2.0,4.0,lambda/max(vertex_step,0.01));
         if mesh_ok<=0. { continue; }
         let a=w.z*env*tanh(k*depth)*mesh_ok;
         eta+=a*cos(dot(w.xy,xz)+w.w);
@@ -524,10 +522,10 @@ fn wind_wave_height(xz:vec2f, depth:f32, vertex_step:f32)->f32 {
 }
 
 struct Ripples {
-    slope:vec2f,      // resolved surface slope (d eta / dx, d eta / dz)
-    hidden_uc:vec2f,  // anisotropic unresolved slope variance [along_wind, cross_wind]
-    hidden:f32,       // isotropic mean unresolved slope variance
-    cone_var:f32,     // analytical pixel-footprint slope variance of resolved waves
+    slope:vec2f,       // resolved surface slope (d eta / dx, d eta / dz)
+    hidden_uc:vec2f,   // anisotropic unresolved slope variance [along_wind, cross_wind]
+    hidden:f32,        // isotropic mean unresolved slope variance
+    cone_var_uc:vec2f, // anisotropic pixel-footprint slope variance of resolved waves
 }
 /// How steep the wind makes caustic ripples on the periodic 9 m underwater net.
 fn ripple_wind()->f32 {
@@ -579,13 +577,13 @@ fn water_ripples(w:Water)->Ripples {
     var slope=vec2f(0.);
     var full_res=vec2f(0.);
     var drawn_var=vec2f(0.);
-    var cone_var=0.;
+    var cone_var_uc=vec2f(0.);
     var hidden_uc=vec2f((1.-calm)*0.005);
 
     if (u10>1e-4 || count>0u) && r>0. && calm>0. {
         let lee=wind_lee_at(w.p.xz);
         let g_along=wind_gust_along(w.p.xz);
-        let streaks=wind_streaks(w.p.xz,pixel);
+        let streaks=wind_streaks(w.p.xz);
         let gust_wind=clamp(1.+0.35*g_along+0.25*streaks,0.22,1.85);
         let gust_wave=clamp(1.+0.25*(clamp(1.+0.35*g_along,0.35,1.75)-1.),0.55,1.45);
         let u_eff=u10*lee*gust_wind;
@@ -614,12 +612,12 @@ fn water_ripples(w:Water)->Ripples {
             if seen>0. {
                 let ds=-seen*a*sin(dot(c.xy,w.p.xz)+c.w);
                 slope+=ds*c.xy;
-                // Analytical slope variation of this resolved wave across one pixel footprint.
+                // Anisotropic per-axis slope variation of this resolved wave across one pixel.
                 let kp=min(phase_step,2.5);
-                cone_var+=(1./12.)*kp*kp*s2*0.5*(v_uc.x+v_uc.y);
+                cone_var_uc+=(1./12.)*kp*kp*s2*v_uc;
             }
         }
-        // Exact conservation: drawn_var + wind_hidden_uc == max(cm, full_res) at every distance.
+        // Exact view-independent conservation: drawn_var + wind_hidden_uc == max(cm, full_res).
         let total_uc=max(vec2f(cm_u,cm_c),full_res);
         hidden_uc+=max(total_uc-drawn_var,vec2f(0.));
     }
@@ -651,7 +649,7 @@ fn water_ripples(w:Water)->Ripples {
     let rings=drops_ring(w.p,w.depth,w.pixel);
     slope+=rings.slope;
     hidden_uc+=vec2f(rings.hidden);
-    return Ripples(slope,hidden_uc,0.5*(hidden_uc.x+hidden_uc.y),cone_var);
+    return Ripples(slope,hidden_uc,0.5*(hidden_uc.x+hidden_uc.y),cone_var_uc);
 }
 /// Rain leaves less water on the ground than its crumbs are high, by this much as on
 /// fields that nobody tills (Zobeck and Onstad 1987).
@@ -698,7 +696,7 @@ fn water_leans(ray:vec3f,variance:f32)->vec3f {
     return normalize(vec3f(ray.x,sqrt(up*up+1.5*variance),ray.z));
 }
 fn drops_ring(p:vec3f, depth:f32, pixel:f32)->Ripples {
-    var out=Ripples(vec2f(0.),vec2f(0.),0.,0.);
+    var out=Ripples(vec2f(0.),vec2f(0.),0.,vec2f(0.));
     let rate=drops_land();
     if rate<=0. || fall_misses(p-frame.eye.xyz,frame.falls[2].w) { return out; }
     // A film as thin as the drops has no waves.

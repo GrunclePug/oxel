@@ -12,7 +12,7 @@ use super::{
 };
 use crate::camera::{Lens, NEAR};
 use glam::{DVec2, DVec3, Vec3, Vec4};
-use oxel_ground::{CELL, Mesh, swell::Picture, wind_sea::WindSea};
+use oxel_ground::{CELL, Mesh, sky::wind::Flow, swell::Picture, wind_sea::WindSea};
 use wgpu::*;
 
 /// Metres from the eye to the glass, which makes it 62 mm high. As wide as the
@@ -84,7 +84,7 @@ impl Dip {
         wakes: &[Wake<'_>],
         churns: &[Churn<'_>],
         swell: Option<&Picture>,
-        wind_sea: Option<(&WindSea, f64)>,
+        wind_sea: Option<(&WindSea, &Flow, f64)>,
         lag_s: f64,
     ) -> Self {
         let mut dip = Self {
@@ -95,12 +95,13 @@ impl Dip {
             line: None,
             level: f64::from(lens.focus.y),
         };
+        let flow_at_frame = wind_sea.map(|(_, flow, _)| flow.rewound(lag_s));
         for i in 0..=8 {
             for k in 0..=4 {
                 let ndc = DVec2::new(f64::from(i) / 4. - 1., f64::from(k) / 2. - 1.);
                 let at: DVec3 = lens.inverse.project_point3(ndc.extend(NEAR / GLASS));
                 let at = lens.anchor.translated(at.to_array());
-                let Some(level) = mesh.water_at(at) else {
+                let Some([level, depth]) = mesh.water_depth_at(at) else {
                     dip.above = true;
                     continue;
                 };
@@ -112,10 +113,17 @@ impl Dip {
                     .map(f64::from)
                     .fold((0., 0.), |(sum, most), h| (sum + h, most + h.abs()));
                 let waves = swell.map_or([0.; 2], |s| s.lifts(at, lag_s));
-                let (wind_h, wind_ride) = wind_sea.map_or((0., 0.), |(sea, t)| {
-                    (sea.eval(at, t, 2.0, 1.0).height, sea.max_amplitude())
-                });
-                let (lift, ride) = (lift + waves[0] + wind_h, ride + waves[1] + wind_ride);
+                let (wind_h, wind_ride) = match (wind_sea, &flow_at_frame) {
+                    (Some((sea, _, t)), Some(flow)) if sea.active > 0 => {
+                        let gust = (1. + 0.35 * flow.gust_along(at)).clamp(0.35, 1.75);
+                        (sea.eval(at, t, depth, gust).height, sea.max_amplitude())
+                    }
+                    _ => (0., 0.),
+                };
+                // Apply the same combined breaking cap (`wake_lift` in surface.wgsl) as the drawn mesh.
+                let raw_lift = lift + waves[0] + wind_h;
+                let lift = raw_lift.clamp(-0.7 * depth, 0.4 * depth + 0.04);
+                let ride = (ride + waves[1] + wind_ride).min(0.7 * depth + 0.04);
                 let over = level - at.local[1];
                 dip.above |= over < ride + CLIMB;
                 dip.below |= over > -ride - CLIMB;
