@@ -649,28 +649,42 @@ impl Archive {
         t.adapt(0);
         let mut difference = Inventory::from_cells(&t.data, CELL * CELL);
         difference.offset_bed(&t.baseline, -1.);
-        Arc::new(Self {
-            exact: Some(Box::new(Exact {
+        Self::from_columns(
+            Exact {
                 data: t.data.clone(),
                 rubble: t.rubble.clone(),
                 difference,
-            })),
+            },
+            t.data
+                .iter()
+                .any(|c| c.env.snow_swe > 0. || c.env.snow_liquid > 0.),
+            t.stamp,
+            t.sky.as_ref().and_then(|s| s.keep()).map(Box::new),
+        )
+    }
+
+    pub(crate) fn from_columns(
+        exact: Exact,
+        has_snow: bool,
+        stamp: u64,
+        sky: Option<Box<Kept>>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            exact: Some(Box::new(exact)),
             coded: 0,
             signed: 0,
             films: 0,
             spots: 0,
             books: 0,
-            has_snow: t
-                .data
-                .iter()
-                .any(|c| c.env.snow_swe > 0. || c.env.snow_liquid > 0.),
-            stamp: t.stamp,
+            has_snow,
+            stamp,
             cells: CellMask::ALL,
             snow: Snowpack::default(),
-            sky: t.sky.as_ref().and_then(|s| s.keep()).map(Box::new),
+            sky,
             bytes: Default::default(),
         })
     }
+
     /// Puts a tile away at the time `now` in s and leaves in it what will come
     /// back. `next` is the revision of ground that had to be rounded for it.
     /// Nothing remains of a tile that is as generated.
@@ -882,6 +896,12 @@ impl Archive {
     #[inline]
     fn lay(&self, c: &mut GroundCell, i: usize) {
         if let Some(e) = &self.exact {
+            #[cfg(feature = "store")]
+            let i = if e.data.len() == 4 {
+                crate::atlas::store::quarter(i)
+            } else {
+                i
+            };
             *c = e.data[i];
             return;
         }
@@ -1008,8 +1028,20 @@ impl Archive {
     pub fn restore(self: Arc<Self>, t: &mut Patch) {
         debug_assert_eq!(t.level, 0);
         if let Some(e) = &self.exact {
-            t.data = e.data.clone();
-            t.rubble = e.rubble.clone();
+            #[cfg(feature = "store")]
+            if e.data.len() == 4 {
+                for (i, cell) in t.data.iter_mut().enumerate() {
+                    *cell = e.data[crate::atlas::store::quarter(i)];
+                }
+            } else {
+                t.data = e.data.clone();
+                t.rubble = e.rubble.clone();
+            }
+            #[cfg(not(feature = "store"))]
+            {
+                t.data = e.data.clone();
+                t.rubble = e.rubble.clone();
+            }
         } else {
             self.apply(&mut t.data);
         }

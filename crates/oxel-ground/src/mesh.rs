@@ -96,6 +96,8 @@ pub(crate) trait Reads {
     fn ground(&mut self, at: Location) -> TerrainSample {
         self.sample(at)
     }
+    /// Average stored changes across the area served by a distant vertex.
+    fn distant(&self, _: Location, _: usize, _: &mut f64) {}
     /// The free water alone.
     fn water(&mut self, at: Location) -> Wet;
     /// What covers the square of a vertex at a level of the mesh, from the water

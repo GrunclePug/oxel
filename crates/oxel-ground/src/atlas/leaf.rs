@@ -951,6 +951,82 @@ fn fill(room: &mut [f64], sorted: &mut Vec<f64>, mean: f64) {
     room[deepest] = (room[deepest] + error).max(0.);
 }
 
+#[cfg(feature = "store")]
+impl Atlas {
+    /// A leaf reads the host cell and its four neighbours. Record the
+    /// provisional slope once, before installing any part of this batch.
+    pub(super) fn before_detail(&self, ready: &[Key]) -> Vec<(Key, Option<Vec<GroundCell>>)> {
+        self.leaves
+            .iter()
+            .filter_map(|leaf| {
+                let key = leaf.key;
+                let affected =
+                    [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]]
+                        .into_iter()
+                        .any(|[x, z]| {
+                            ready
+                                .binary_search(&self.split.host(add(key, x, z)))
+                                .is_ok()
+                        });
+                affected.then(|| {
+                    (
+                        key,
+                        (leaf.altered || leaf.moves()).then(|| self.unfold(key)),
+                    )
+                })
+            })
+            .collect()
+    }
+
+    /// Follow the new parent stocks, then add only the change of slope and
+    /// relief. An existing local cut keeps its deviation from the preview.
+    pub(super) fn restore_detail(&mut self, key: Key, previous: Option<Vec<GroundCell>>) {
+        let slot = self.leaf_ids[&key];
+        let host = self.ids[&self.split.host(key)];
+        if let Some(mut old) = previous {
+            self.hand_down(slot);
+            let new = self.unfold(key);
+            let leaf = &mut self.leaves[slot];
+            let mut group = Vec::new();
+            for k in 0..self.split.count() {
+                // Compare the two shapes at the same parent mean.
+                let was = self.split.mean(&old, k);
+                self.split.follow(&mut old, k, &leaf.above[k], &was);
+                group.clear();
+                for i in self.split.below(k) {
+                    let mut cell = leaf.data[i];
+                    if cell == old[i] {
+                        cell = new[i];
+                    } else {
+                        let from = Relief::lanes(&old[i]);
+                        let to = Relief::lanes(&new[i]);
+                        Relief::press_by(std::array::from_fn(|j| to[j] - from[j]), &mut cell);
+                    }
+                    group.push(cell);
+                }
+                let before = merge(&group, self.split.pitch());
+                spread(
+                    &mut group,
+                    self.split.pitch(),
+                    &leaf.above[k],
+                    &before,
+                    Gain::Level,
+                );
+                for (i, cell) in self.split.below(k).zip(group.drain(..)) {
+                    leaf.data[i] = cell;
+                }
+            }
+            leaf.wet = leaf.data.iter().any(|c| c.env.water.depth > 0.);
+            leaf.touch(self.serial);
+        } else {
+            self.leaves[slot] = self.make_leaf(key);
+        }
+        self.patches[host].hosts |= self.leaves[slot].moves();
+        self.patches[host].look_again(self.serial, CellMask::ALL);
+        self.weave += 1;
+    }
+}
+
 /// What the finer cells of a leaf at rest show beyond the cells above: rock
 /// that was cut, depth and packing of the soil, depth and density of the snow.
 /// Everything else follows from the cells above.
@@ -1031,8 +1107,12 @@ impl Relief {
     }
     /// Give a finer cell its own shape again.
     fn press(&self, i: usize, c: &mut GroundCell) {
-        let [rock, loose, packed, snow, density] =
-            std::array::from_fn(|l| self.0[l].as_ref().map_or(0., |v| v.at(i)));
+        Self::press_by(
+            std::array::from_fn(|l| self.0[l].as_ref().map_or(0., |v| v.at(i))),
+            c,
+        );
+    }
+    fn press_by([rock, loose, packed, snow, density]: [f64; 5], c: &mut GroundCell) {
         c.layer.bed += rock;
         // A trace that has come to lie here since has no shape of its own. Its share
         // of the old one would be endless.

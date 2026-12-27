@@ -1071,6 +1071,23 @@ impl Atlas {
             _ => numbers(&self.full(c)),
         }
     }
+    fn mark_wake(&mut self, t: &mut Patch) {
+        // A portable checkpoint keeps exact retirement even when it is
+        // restored without a disk. Give both worlds the same mesh revision.
+        if self.exact_retirement && t.altered {
+            t.look_again(self.serial, CellMask::ALL);
+        }
+        // The reader tracks the initial weather pass independently of
+        // whether this atlas preserves exact or rounded sleeping sheets.
+        #[cfg(feature = "store")]
+        if t.active
+            && t.sky.is_some()
+            && let Some(store) = &mut self.store
+        {
+            store.joined_weather(t.key);
+        }
+    }
+
     pub fn ensure(&mut self, id: Key, lev: usize) -> usize {
         if let Some(&i) = self.ids.get(&id) {
             let t = &mut self.patches[i];
@@ -1079,6 +1096,10 @@ impl Atlas {
                     self.climate.resume(id).apply(t);
                     if let Some(w) = &self.weather {
                         w.join(t);
+                        #[cfg(feature = "store")]
+                        if let Some(store) = &mut self.store {
+                            store.joined_weather(t.key);
+                        }
                     }
                 }
                 if !t.active {
@@ -1102,6 +1123,7 @@ impl Atlas {
             self.weather.as_ref(),
             true,
         );
+        self.mark_wake(&mut t);
         t.comes(self.serial);
         self.refreshed += t.data.len();
         self.geometry += 1;
@@ -1244,8 +1266,30 @@ impl Atlas {
         self.activate_around(centre);
     }
     pub fn activate_around(&mut self, centre: Location) {
+        #[cfg(feature = "store")]
+        if self.store.is_some() {
+            let start = std::time::Instant::now();
+            let previous = self.driver;
+            self.finish_reads();
+            self.activate_tiles(centre);
+            if self.driver != previous {
+                self.store
+                    .as_mut()
+                    .expect("attached")
+                    .ahead(previous, self.driver, &self.ids);
+            }
+            self.store
+                .as_mut()
+                .expect("attached")
+                .record_activation(start.elapsed());
+            return;
+        }
+        self.activate_tiles(centre);
+    }
+    fn activate_tiles(&mut self, centre: Location) {
         let a = tile(centre.cell);
-        if self.driver == a && !self.replan {
+        let moved = self.driver != a;
+        if !moved && !self.replan {
             return;
         }
         self.driver = a;
@@ -1392,6 +1436,28 @@ impl Atlas {
                 }
             }
         }
+        // Discard clean stand-ins that have left the window. A dirty
+        // one must keep its changes until the reader restores its detail.
+        #[cfg(feature = "store")]
+        if let Some(store) = &mut self.store {
+            store.retain_reads(|k, read| {
+                let i = self.ids[k];
+                let t = &mut self.patches[i];
+                // Until the old relief arrives, the current leaf carries
+                // changes relative to the preview. Do not flatten it.
+                if t.covered.any() {
+                    plan.known[i] = Some((0, true));
+                    return true;
+                }
+                if !read.dirty(t) && plan.known[i].is_none_or(|(_, active)| t.active && !active) {
+                    t.altered = false;
+                    return false;
+                }
+                let wanted = plan.known[i].get_or_insert((t.level, t.active));
+                wanted.1 |= t.active;
+                true
+            });
+        }
         // Finer cells need the full resolution under them.
         self.retire_leaves(|tile| plan.known[tile] == Some((0, true)));
         // Only the hot working set participates in the next pressure, flow
@@ -1420,7 +1486,9 @@ impl Atlas {
             if let Some(want) = plan.known.swap_remove(i) {
                 plan.new.insert(key, Some(want));
             }
-            if t.rests() && t.stop() {
+            // A cancelled preview must never retire over the exact sheet,
+            // even if a wave in its coarse cells is coming to rest.
+            if (t.altered || !self.stored(key)) && t.rests() && t.stop() {
                 t.touch(self.serial);
             }
             self.ids.remove(&key);
@@ -1451,6 +1519,8 @@ impl Atlas {
             }));
         }
         let exact = self.exact_retirement;
+        #[cfg(feature = "store")]
+        let saving = (self.store.is_some() && !retired.is_empty()).then(std::time::Instant::now);
         crate::workers::each(&mut retired, 2, |_, (t, archive)| {
             *archive = if exact {
                 Some(Archive::exact(t))
@@ -1458,6 +1528,7 @@ impl Atlas {
                 Archive::encode(t, site, next, now)
             }
         });
+        let mut sleeping = Vec::with_capacity(retired.len());
         for (t, a) in retired {
             let last = self
                 .retired
@@ -1465,16 +1536,27 @@ impl Atlas {
                 .expect("no holder of the lock panicked")
                 .entry(t.key)
                 .or_default();
-            *last = t.stamp.max(*last);
+            // The distant footprint switches from live to stored detail.
+            let stamp = if self.store.is_some() {
+                self.serial
+            } else {
+                t.stamp
+            };
+            *last = stamp.max(*last);
             if let Some(a) = a {
                 if t.active && a.has_snow {
                     self.climate.retire(&t);
                 }
-                self.sleep_tile(t.key, a);
+                sleeping.push((t.key, a));
             } else if let (Some(w), Some(s)) = (&mut self.weather, &t.sky) {
                 w.lost += s.gave;
             }
         }
+        #[cfg(feature = "store")]
+        if let (Some(start), Some(store)) = (saving, &mut self.store) {
+            store.record_retirement(start.elapsed());
+        }
+        self.sleep_tiles(sleeping, moved);
         let mut fresh = Vec::new();
         let Plan { known, new } = plan;
         let known: Vec<_> = known
@@ -1488,6 +1570,10 @@ impl Atlas {
                     self.climate.resume(t.key).apply(t);
                     if let Some(w) = &self.weather {
                         w.join(t);
+                        #[cfg(feature = "store")]
+                        if let Some(store) = &mut self.store {
+                            store.joined_weather(t.key);
+                        }
                     }
                 }
                 t.active = active;
@@ -1539,6 +1625,7 @@ impl Atlas {
             if t.altered && t.wet && t.level > 0 {
                 t.shows.mark(serial, CellMask::ALL);
             }
+            self.mark_wake(&mut t);
             t.comes(serial);
             self.refreshed += t.data.len();
             self.geometry += 1;
@@ -1982,7 +2069,7 @@ impl Atlas {
 #[derive(Clone, Default)]
 pub(crate) struct StampIndex {
     pub(crate) reset_before: u64,
-    stored: bool,
+    pub(crate) stored: bool,
     last: u64,
     all: Pyramid,
     /// Without what only moved water.

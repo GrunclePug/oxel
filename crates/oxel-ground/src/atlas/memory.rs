@@ -16,8 +16,10 @@ impl Atlas {
         self.dormant.remove(&key)
     }
 
-    pub(super) fn sleep_tile(&mut self, key: Key, archive: Arc<Archive>) {
-        self.dormant.insert(key, archive);
+    pub(super) fn sleep_tiles(&mut self, tiles: Vec<(Key, Arc<Archive>)>, _moved: bool) {
+        for (key, archive) in tiles {
+            self.dormant.insert(key, archive);
+        }
     }
 
     pub(crate) fn sleeping_keys(&self) -> Vec<Key> {

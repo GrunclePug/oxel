@@ -287,6 +287,17 @@ pub(crate) struct Since {
     pub gave: f64,
 }
 impl Since {
+    /// A station can advance without moving a visible cell.
+    #[cfg(feature = "store")]
+    pub(super) fn revision(&self) -> Option<(u64, u64)> {
+        let clock = match &self.until {
+            Until::Start => return None,
+            Until::At(then, _) => then.clock(),
+            Until::Kept(then, _) => then.clock,
+        };
+        Some((clock.to_bits(), self.gave.to_bits()))
+    }
+
     /// Ground as authored.
     fn new(lies: Arc<[Lie]>) -> Self {
         let (mean, until) = (Lie::mean(&lies), Until::Start);

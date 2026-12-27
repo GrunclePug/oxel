@@ -1,14 +1,20 @@
-//! The normal atlas owns hot patches. A bounded hand-off keeps the newest
-//! retiring copy readable until the writer publishes its root.
+//! The atlas owns hot patches. Each dirty tile has one pending copy until
+//! the writer publishes its revision. A single wake can cover many changes.
 use super::*;
 use crate::checkpoint::invalid;
 use oxel_chunks::{Address, Edit, WorldStore};
 use std::{io, path::Path, sync::mpsc, thread};
+mod balance;
 mod bands;
+mod far;
+mod pump;
 pub use bands::{GroundQuantity, SheetBands};
+pub(crate) use far::{Active, quarter};
+pub use pump::Loading;
 
 #[derive(Clone)]
 struct Tile {
+    page: far::Page,
     archive: Arc<Archive>,
     reliefs: leaf::Reliefs,
     fine: Option<Arc<FineBox>>,
@@ -23,17 +29,26 @@ struct FineBox {
     leaves: BTreeMap<Key, (Shared<Vec<GroundCell>>, Rubble)>,
 }
 
-const QUEUE: usize = 16;
+const QUEUE: usize = 1;
 const CACHE: usize = 8;
 const PAGE_CACHE_BYTES: usize = 4 * 1024 * 1024;
 
 struct State {
     pending: KeyMap<Tile>,
+    ledger: balance::Transfer,
     recent: std::collections::VecDeque<(Key, Tile)>,
     error: Option<String>,
 }
 
 impl State {
+    fn remember(&mut self, key: Key, tile: &Tile) {
+        self.recent.retain(|(k, _)| *k != key);
+        if self.recent.len() == CACHE {
+            self.recent.pop_front();
+        }
+        self.recent.push_back((key, tile.clone()));
+    }
+
     fn fail(&mut self, error: io::Error) {
         if self.error.is_none() {
             eprintln!("Ground store stopped writing: {error}");
@@ -48,11 +63,13 @@ impl State {
 }
 
 enum Work {
-    Save(Key, Tile),
+    Dirty,
     Flush(mpsc::Sender<()>),
 }
 
 struct Writer {
+    #[cfg(test)]
+    disk: Mutex<()>,
     db: WorldStore,
     site: Site,
     state: Mutex<State>,
@@ -64,14 +81,7 @@ fn address([x, z]: Key) -> Address {
 
 impl Writer {
     fn keys(&self) -> io::Result<Vec<Key>> {
-        let mut keys: Vec<_> = self
-            .state
-            .lock()
-            .expect("store lock")
-            .pending
-            .keys()
-            .copied()
-            .collect();
+        let mut keys = Vec::new();
         let start = self
             .db
             .at(0)?
@@ -89,79 +99,103 @@ impl Writer {
         Ok(keys)
     }
 
-    fn commit(&self, key: Key, tile: &Tile) -> io::Result<()> {
+    fn commit(&self, dirty: &[(Key, Tile)], ledger: balance::Transfer) -> io::Result<()> {
         let parent = self.db.head()?;
-        let address = address(key);
-        let old = self.db.read_cube(parent.root, address)?;
-        let new = bands::encode(&self.site, key, tile)?;
+        let sources = ledger.supplies();
+        let saved: Vec<_> = dirty
+            .iter()
+            .map(|(key, t)| bands::encode(&self.site, *key, t).map(|b| (address(*key), b)))
+            .collect::<io::Result<_>>()?;
         let mut edits = Vec::new();
-        for (&band, bytes) in &new {
-            if old.get(&band) != Some(bytes) {
-                edits.push(Edit {
-                    address,
-                    band,
-                    values: Some(bytes),
-                });
+        for (a, new) in &saved {
+            let old = self.db.read_cube(parent.root, *a)?;
+            for (&band, bytes) in new {
+                if old.get(&band) != Some(bytes) {
+                    edits.push(Edit {
+                        address: *a,
+                        band,
+                        values: Some(bytes),
+                    });
+                }
+            }
+            for &band in old.keys() {
+                if !new.contains_key(&band) {
+                    edits.push(Edit {
+                        address: *a,
+                        band,
+                        values: None,
+                    });
+                }
             }
         }
-        for &band in old.keys() {
-            if !new.contains_key(&band) {
-                edits.push(Edit {
-                    address,
-                    band,
-                    values: None,
-                });
-            }
-        }
-        if !edits.is_empty() {
-            self.db.commit(parent, &edits, &[])?;
+        if !edits.is_empty() || !sources.is_empty() {
+            self.db.commit(parent, &edits, &sources)?;
         }
         Ok(())
     }
 
     fn run(&self, rx: mpsc::Receiver<Work>) {
         for job in rx {
-            match job {
-                Work::Save(key, tile) => {
-                    if self.state.lock().expect("store lock").error.is_some() {
-                        continue;
-                    }
-                    let result = self.commit(key, &tile);
-                    let mut state = self.state.lock().expect("store lock");
-                    if let Err(error) = result {
-                        state.fail(error);
-                    } else if state
-                        .pending
-                        .get(&key)
-                        .is_some_and(|t| Arc::ptr_eq(&t.archive, &tile.archive))
-                    {
-                        state.pending.remove(&key);
+            #[cfg(test)]
+            let _gate = self.disk.lock().expect("disk gate");
+            // A signal covers all current dirty keys. Another change while
+            // this snapshot is being written leaves its own signal behind.
+            let (mut dirty, ledger) = {
+                let mut state = self.state.lock().expect("store lock");
+                let dirty = if state.error.is_some() {
+                    vec![]
+                } else {
+                    state.pending.iter().map(|(&k, t)| (k, t.clone())).collect()
+                };
+                (dirty, std::mem::take(&mut state.ledger))
+            };
+            dirty.sort_unstable_by_key(|(k, _)| *k);
+            if !dirty.is_empty() {
+                let result = self.commit(&dirty, ledger);
+                let mut state = self.state.lock().expect("store lock");
+                if let Err(error) = result {
+                    state.fail(error);
+                } else {
+                    for (key, tile) in &dirty {
+                        if state
+                            .pending
+                            .get(key)
+                            .is_some_and(|t| Arc::ptr_eq(&t.page, &tile.page))
+                        {
+                            state.pending.remove(key);
+                            state.remember(*key, tile);
+                        }
                     }
                 }
-                Work::Flush(done) => {
-                    let _ = done.send(());
-                }
+            }
+            if let Work::Flush(done) = job {
+                let _ = done.send(());
             }
         }
     }
 }
 
-/// A negative lookup needs no I/O. Collisions in this fixed-size filter cost
-/// a tree lookup. The tree is authoritative even after the filter fills up.
-struct Filter(Box<[u64]>);
-impl Filter {
-    fn bit(key: Key) -> (usize, u64) {
-        use std::hash::{BuildHasher, BuildHasherDefault};
-        let hash = BuildHasherDefault::<keys::KeyHasher>::default().hash_one(key);
-        ((hash as usize >> 6) & 65535, 1 << (hash & 63))
-    }
-    fn insert(&mut self, key: Key) {
-        let (i, bit) = Self::bit(key);
-        self.0[i] |= bit;
-    }
-    fn contains(&self, key: Key) -> bool {
-        let (i, bit) = Self::bit(key);
-        self.0[i] & bit != 0
+// Edits include changes too small to draw, seepage and changes handed
+// up from a leaf even when its mean did not move. A leaf can also open
+// or close without changing that mean.
+#[derive(PartialEq)]
+struct Revision {
+    edits: u64,
+    stamp: u64,
+    level: usize,
+    weather: Option<(u64, u64)>,
+    covered: CellMask,
+}
+
+impl From<&Patch> for Revision {
+    fn from(t: &Patch) -> Self {
+        Self {
+            edits: t.edits,
+            stamp: t.stamp,
+            level: t.level,
+            weather: t.sky.as_ref().and_then(Since::revision),
+            covered: t.covered,
+        }
     }
 }
 
@@ -169,7 +203,15 @@ pub(super) struct Store {
     writer: Arc<Writer>,
     tx: Option<mpsc::SyncSender<Work>>,
     task: Option<thread::JoinHandle<()>>,
-    filter: Filter,
+    far: far::Index,
+    // Sheets that left while a dirty neighbour was waiting for its detail.
+    // They can be read immediately, but cannot be published on their own.
+    staged: KeyMap<Tile>,
+    amounts: KeyMap<balance::Amounts>,
+    captured: KeyMap<Revision>,
+    reads: pump::Reads,
+    stats: Loading,
+    waits: std::sync::atomic::AtomicU64,
 }
 
 impl Store {
@@ -178,6 +220,8 @@ impl Store {
             std::fs::create_dir_all(parent)?;
         }
         let writer = Arc::new(Writer {
+            #[cfg(test)]
+            disk: Mutex::new(()),
             db: WorldStore::open_bounded(
                 path,
                 world,
@@ -189,15 +233,24 @@ impl Store {
             site,
             state: Mutex::new(State {
                 pending: KeyMap::default(),
+                ledger: Default::default(),
                 recent: Default::default(),
                 error: None,
             }),
         });
-        let mut filter = Filter(vec![0; 65536].into_boxed_slice());
+        let mut far = far::Index::default();
+        let mut amounts = KeyMap::default();
+        let head = writer.db.head()?;
         for k in writer.keys()? {
-            filter.insert(k);
+            let prefix = writer
+                .db
+                .read_prefix(head.root, address(k), far::BAND.step)?;
+            let summary = far::Far::read(&writer.site, k, prefix)?;
+            amounts.insert(k, balance::count(&summary.land.difference())?);
+            far.put(k, Arc::new(std::sync::OnceLock::from(summary)));
         }
         let (tx, rx) = mpsc::sync_channel(QUEUE);
+        let reads = pump::Reads::start(writer.clone())?;
         let reader = writer.clone();
         let task = thread::Builder::new()
             .name("ground saves".into())
@@ -206,12 +259,21 @@ impl Store {
             writer,
             tx: Some(tx),
             task: Some(task),
-            filter,
+            far,
+            staged: Default::default(),
+            amounts,
+            captured: Default::default(),
+            reads,
+            stats: Loading::default(),
+            waits: Default::default(),
         })
     }
 
     fn read(&self, key: Key) -> io::Result<Option<Tile>> {
-        if !self.filter.contains(key) {
+        if let Some(t) = self.staged.get(&key) {
+            return Ok(Some(t.clone()));
+        }
+        if self.far.get(key).is_none() {
             return Ok(None);
         }
         {
@@ -223,6 +285,8 @@ impl Store {
                 return Ok(Some(t.clone()));
             }
         }
+        self.waits
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let db = &self.writer.db;
         let data = db.read_cube(db.head()?.root, address(key))?;
         if data.is_empty() {
@@ -230,18 +294,8 @@ impl Store {
         }
         let tile = bands::decode(&self.writer.site, key, data)?;
         let mut state = self.writer.state.lock().expect("store lock");
-        if state.recent.len() == CACHE {
-            state.recent.pop_front();
-        }
-        state.recent.push_back((key, tile.clone()));
+        state.remember(key, &tile);
         Ok(Some(tile))
-    }
-
-    fn get(&self, key: Key) -> Option<Tile> {
-        self.read(key).unwrap_or_else(|e| {
-            self.writer.state.lock().expect("store lock").fail(e);
-            None
-        })
     }
 
     fn send(&self, work: Work) -> io::Result<()> {
@@ -252,23 +306,77 @@ impl Store {
             .map_err(|_| io::Error::other("ground writer exited"))
     }
 
-    fn save(&mut self, key: Key, tile: Tile) {
-        self.filter.insert(key);
+    // Keep the solver's balance independently of the writer's encoded
+    // stock. Coalescing A -> B and B -> C also combines both transfers.
+    fn batch(&mut self, tiles: Vec<(Key, Tile)>, frame: balance::Frame) {
+        if tiles.is_empty() && self.staged.is_empty() && frame.is_empty() {
+            return;
+        }
+        let mut ledger = balance::Transfer::default();
+        let mut batch = std::mem::take(&mut self.staged);
+        batch.extend(tiles);
+        if batch.len() != frame.len()
+            || frame.iter().any(|(key, stocks)| {
+                batch
+                    .get(key)
+                    .is_none_or(|t| t.archive.difference() != *stocks)
+            })
+        {
+            self.writer
+                .state
+                .lock()
+                .expect("store lock")
+                .fail(invalid("incomplete ground frame"));
+            self.staged = batch;
+            return;
+        }
+        for (key, stocks) in frame {
+            let now = match balance::count(&stocks) {
+                Ok(n) => n,
+                Err(e) => {
+                    self.writer.state.lock().expect("store lock").fail(e);
+                    self.staged = batch;
+                    return;
+                }
+            };
+            let was = self.amounts.insert(key, now).unwrap_or_default();
+            ledger.change(was, now);
+        }
         {
             let mut state = self.writer.state.lock().expect("store lock");
-            state.recent.retain(|(k, _)| *k != key);
-            state.pending.insert(key, tile.clone());
+            state.ledger.include(ledger);
+            for (key, tile) in batch {
+                self.far.put(key, tile.page.clone());
+                state.recent.retain(|(k, _)| *k != key);
+                if state.pending.insert(key, tile).is_some() {
+                    self.stats.merged += 1;
+                }
+            }
             // Keep subsequent edits in memory if this disk has failed.
             if state.error.is_some() {
                 return;
             }
         }
-        if let Err(e) = self.send(Work::Save(key, tile)) {
-            self.writer.state.lock().expect("store lock").fail(e);
+        match self
+            .tx
+            .as_ref()
+            .expect("writer running")
+            .try_send(Work::Dirty)
+        {
+            Ok(()) => {}
+            Err(mpsc::TrySendError::Full(_)) => self.stats.coalesced += 1,
+            Err(mpsc::TrySendError::Disconnected(_)) => self
+                .writer
+                .state
+                .lock()
+                .expect("store lock")
+                .fail(io::Error::other("ground writer exited")),
         }
     }
 
     fn flush(&self) -> io::Result<()> {
+        self.waits
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let (tx, rx) = mpsc::channel();
         self.send(Work::Flush(tx))?;
         rx.recv()
@@ -288,23 +396,57 @@ impl Drop for Store {
     }
 }
 
+impl Store {
+    pub(super) fn record_activation(&mut self, elapsed: std::time::Duration) {
+        self.stats.activation_time += elapsed;
+    }
+
+    pub(super) fn record_retirement(&mut self, elapsed: std::time::Duration) {
+        self.stats.save_time += elapsed;
+    }
+
+    pub(super) fn retain_reads(&mut self, keep: impl FnMut(&Key, &pump::Read) -> bool) {
+        let mut keep = keep;
+        self.reads.active.retain(|key, read| keep(key, read));
+    }
+}
+
 impl Atlas {
+    pub(super) fn finish_reads(&mut self) {
+        if let Err(error) = self.arrive(false) {
+            self.store
+                .as_ref()
+                .expect("attached")
+                .writer
+                .state
+                .lock()
+                .expect("store lock")
+                .fail(error);
+        }
+    }
+
     pub(crate) fn stored(&self, key: Key) -> bool {
-        self.store.as_ref().is_some_and(|s| s.filter.contains(key))
+        self.store
+            .as_ref()
+            .is_some_and(|s| s.far.get(key).is_some())
     }
 
     pub(crate) fn archived(&self, key: Key) -> Option<Arc<Archive>> {
         self.dormant
             .get(&key)
             .cloned()
-            .or_else(|| Some(self.store.as_ref()?.get(key)?.archive))
+            .or_else(|| self.store.as_ref()?.distant(key))
     }
 
     pub(super) fn wake_tile(&mut self, key: Key) -> Option<Arc<Archive>> {
         if let Some(a) = self.dormant.remove(&key) {
             return Some(a);
         }
-        let tile = self.store.as_ref()?.get(key)?;
+        let store = self.store.as_mut()?;
+        let start = std::time::Instant::now();
+        let tile = store.wake(key);
+        store.stats.load_time += start.elapsed();
+        let tile = tile?;
         self.reliefs
             .extend(tile.reliefs.iter().map(|(&k, v)| (k, v.clone())));
         Some(tile.archive)
@@ -312,48 +454,88 @@ impl Atlas {
 
     fn shapes(&self, key: Key) -> leaf::Reliefs {
         let mut shapes = leaf::Reliefs::default();
-        for (&k, v) in self
-            .reliefs
-            .iter()
-            .filter(|(k, _)| self.split.host(**k) == key)
-        {
-            shapes.insert(k, v.clone());
-        }
-        for t in self.leaves.iter().filter(|t| self.split.host(t.key) == key) {
-            shapes.remove(&t.key);
-            if let Some(shape) = self.shape_of(t) {
-                shapes.insert(t.key, Arc::new(shape));
+        let span = 1 << self.split.0;
+        for z in 0..span {
+            for x in 0..span {
+                let k = add(key.map(|v| v << self.split.0), x, z);
+                if let Some(&i) = self.leaf_ids.get(&k) {
+                    if let Some(shape) = self.shape_of(&self.leaves[i]) {
+                        shapes.insert(k, Arc::new(shape));
+                    }
+                } else if let Some(shape) = self.reliefs.get(&k) {
+                    shapes.insert(k, shape.clone());
+                }
             }
         }
         shapes
     }
 
-    pub(super) fn sleep_tile(&mut self, key: Key, archive: Arc<Archive>) {
-        if self.store.is_none() {
-            self.dormant.insert(key, archive);
+    pub(super) fn sleep_tiles(&mut self, tiles: Vec<(Key, Arc<Archive>)>, moved: bool) {
+        // A cut stays awake for seconds. Submit changes as the driver moves
+        // so the first retirement does not have to copy that entire trail.
+        if !moved && tiles.is_empty() && self.store.as_ref().is_none_or(|s| s.staged.is_empty()) {
             return;
         }
-        let reliefs = self.shapes(key);
-        for k in reliefs.keys() {
-            self.reliefs.remove(k);
+        if self.store.is_none() {
+            for (key, archive) in tiles {
+                self.dormant.insert(key, archive);
+            }
+            return;
         }
-        self.store.as_mut().expect("attached").save(
-            key,
-            Tile {
-                archive,
-                reliefs,
-                fine: None,
-            },
-        );
+        let start = std::time::Instant::now();
+        let blocked = self
+            .store
+            .as_ref()
+            .expect("attached")
+            .reads
+            .active
+            .iter()
+            .any(|(k, read)| {
+                let t = &self.patches[self.ids[k]];
+                read.dirty(t)
+            });
+        let live = if blocked { vec![] } else { self.changed_live() };
+        let frame = (!blocked)
+            .then(|| self.measure(&live, tiles.iter().map(|(k, a)| (*k, a.difference()))));
+        let batch: Vec<_> = tiles
+            .into_iter()
+            .map(|(key, archive)| {
+                let reliefs = self.shapes(key);
+                for k in reliefs.keys() {
+                    self.reliefs.remove(k);
+                }
+                (
+                    key,
+                    Tile {
+                        page: Default::default(),
+                        archive,
+                        reliefs,
+                        fine: None,
+                    },
+                )
+            })
+            .collect();
+        let store = self.store.as_mut().expect("attached");
+        for (key, _) in &batch {
+            store.captured.remove(key);
+        }
+        if let Some(frame) = frame {
+            // The neighbour receiving a retiring tile's water can still
+            // be live. Publish both sheets in the same root.
+            self.publish(&live, batch, frame);
+        } else {
+            for (key, tile) in batch {
+                store.far.put(key, tile.page.clone());
+                store.staged.insert(key, tile);
+            }
+        }
+        self.store.as_mut().expect("attached").stats.save_time += start.elapsed();
     }
 
     pub(crate) fn sleeping_keys(&self) -> Vec<Key> {
         let mut keys: Vec<_> = self.dormant.keys().collect();
         if let Some(store) = &self.store {
-            match store.writer.keys() {
-                Ok(more) => keys.extend(more.into_iter().filter(|k| !self.ids.contains_key(k))),
-                Err(e) => store.writer.state.lock().expect("store lock").fail(e),
-            }
+            keys.extend(store.far.keys().filter(|k| !self.ids.contains_key(k)));
         }
         keys.sort_unstable();
         keys.dedup();
@@ -366,7 +548,13 @@ impl Atlas {
         let mut dormant = self.dormant.clone();
         let mut reliefs = self.reliefs.clone();
         if let Some(store) = &self.store {
-            for key in store.writer.keys()? {
+            if !store.reads.active.is_empty() {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "finish loading ground before checkpointing",
+                ));
+            }
+            for key in store.far.keys() {
                 if !self.ids.contains_key(&key)
                     && let Some(t) = store.read(key)?
                 {
@@ -378,14 +566,37 @@ impl Atlas {
         Ok((dormant, reliefs))
     }
 
-    fn flush(&mut self) -> io::Result<()> {
-        if self.store.is_none() {
-            return Ok(());
-        }
-        for t in &self.patches {
-            if !t.altered {
-                continue;
-            }
+    fn changed_live(&self) -> Vec<usize> {
+        let store = self.store.as_ref().expect("attached");
+        let changed =
+            |t: &Patch| t.altered && store.captured.get(&t.key) != Some(&Revision::from(t));
+        self.patches
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| {
+                if !t.altered || store.reads.active.contains_key(&t.key) {
+                    return None;
+                }
+                // A leaf stores its shape relative to the neighbouring slope.
+                // Rebuild it also when a neighbour changed or just retired.
+                let new_slope = || {
+                    t.covered.any()
+                        && [[1, 0], [-1, 0], [0, 1], [0, -1]]
+                            .into_iter()
+                            .any(|[x, z]| {
+                                self.ids
+                                    .get(&add(t.key, x, z))
+                                    .is_none_or(|&j| changed(&self.patches[j]))
+                            })
+                };
+                (changed(t) || new_slope()).then_some(i)
+            })
+            .collect()
+    }
+
+    fn publish(&mut self, live: &[usize], mut batch: Vec<(Key, Tile)>, frame: balance::Frame) {
+        for &i in live {
+            let t = &self.patches[i];
             let archive = Archive::exact(&mut t.clone());
             let fine = self.site.is_fine().then(|| {
                 Arc::new(FineBox {
@@ -417,15 +628,33 @@ impl Atlas {
             } else {
                 self.shapes(t.key)
             };
-            self.store.as_mut().expect("attached").save(
+            batch.push((
                 t.key,
                 Tile {
+                    page: Default::default(),
                     archive,
                     reliefs,
                     fine,
                 },
-            );
+            ));
         }
+        let store = self.store.as_mut().expect("attached");
+        store.batch(batch, frame);
+        for &i in live {
+            let t = &self.patches[i];
+            store.captured.insert(t.key, Revision::from(t));
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        if self.store.is_none() {
+            return Ok(());
+        }
+        self.arrive(true)?;
+        self.store.as_mut().expect("attached").captured.clear();
+        let live = self.changed_live();
+        let frame = self.measure(&live, std::iter::empty());
+        self.publish(&live, Vec::new(), frame);
         self.store.as_ref().expect("attached").flush()
     }
 }
@@ -448,7 +677,7 @@ impl crate::Domain {
                 "a world is open",
             ));
         }
-        let mut store = Store::open(map.site.clone(), path.as_ref(), world, seed, generator)?;
+        let store = Store::open(map.site.clone(), path.as_ref(), world, seed, generator)?;
         let mut found = Vec::new();
         for (i, t) in map.patches.iter().enumerate() {
             if !t.altered
@@ -511,6 +740,7 @@ impl crate::Domain {
         }
         // Convert any changes made before the switch with the old archive's
         // own decoder. The decoded amount is now the starting balance.
+        let mut prior = Vec::new();
         for (key, a) in std::mem::take(&mut map.dormant).iter() {
             let mut t = Patch::new(key, &map.site, 0);
             a.clone().restore(&mut t);
@@ -520,17 +750,27 @@ impl crate::Domain {
             for k in reliefs.keys() {
                 map.reliefs.remove(k);
             }
-            store.save(
+            prior.push((
                 key,
                 Tile {
+                    page: Default::default(),
                     archive,
                     reliefs,
                     fine: None,
                 },
-            );
+            ));
         }
         map.exact_retirement = true;
         map.store = Some(store);
+        map.serial += 1;
+        if !prior.is_empty() {
+            let live = map.changed_live();
+            let frame = map.measure(
+                &live,
+                prior.iter().map(|(k, t)| (*k, t.archive.difference())),
+            );
+            map.publish(&live, prior, frame);
+        }
         self.id = Self::next_id();
         Ok(())
     }
@@ -539,8 +779,7 @@ impl crate::Domain {
         self.bed.map.store.is_some()
     }
 
-    /// Wait for a durable root including edits under the player. At ordinary
-    /// retirement only sleeping tiles go to the writer.
+    /// Wait for a durable root including edits under the player.
     pub fn flush_store(&mut self) -> io::Result<()> {
         self.bed.map.flush()
     }
@@ -555,7 +794,9 @@ impl crate::Domain {
         let map = &mut self.bed.map;
         (map.dormant, map.reliefs) = map.sleeping()?;
         map.store = None;
+        map.serial += 1;
         map.exact_retirement = false;
+        self.id = Self::next_id();
         Ok(())
     }
 }
@@ -600,5 +841,277 @@ fn a_deferred_change_above_a_permanent_leaf_is_saved() -> io::Result<()> {
     other.open_store(&path, 1, 2, 3)?;
     let map = &other.bed.map;
     assert_eq!(map.leaf_cell(map.leaf_ids[&[0, 0]], 0), visible);
+    Ok(())
+}
+
+#[test]
+fn a_stopped_disk_cannot_hold_up_either_side_of_a_tick() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("slow");
+    let site = Site::new(Arc::new(|_: [f64; 2]| crate::Column::default()));
+    let key = [-101, 7];
+    let mut t = Patch::new(key, &site, 0);
+    t.data[53].env.water.depth = 0.5;
+    let mut map = Atlas::new(site.clone());
+    map.store = Some(Store::open(site.clone(), &path, 7, 42, 1)?);
+    map.sleep_tiles(vec![(key, Archive::exact(&mut t))], false);
+    map.flush()?;
+    let writer = map.store.as_ref().unwrap().writer.clone();
+    writer.state.lock().unwrap().recent.clear();
+    // Pause both workers before I/O. Receipt of any synchronous reply in
+    // the following section would now be impossible.
+    let gate = writer.disk.lock().unwrap();
+    let at = map.ensure(key, 0);
+    assert_eq!(map.patches[at].data[53].env.water.depth, 0.5 / 64.);
+    // Edit a single unrelated column while the fine water is in flight.
+    let pit = &mut map.patches[at];
+    pit.data[0].layer.bed -= 0.125;
+    pit.data[0].sync();
+    pit.rubble.breaks(0, 0., 0.1);
+    // The authentic water was all in column 53. The provisional
+    // water in column 0 must leave when the detail returns.
+    let mut cut = t.data[0];
+    cut.layer.bed -= 0.125;
+    cut.sync();
+    let other = [1, 0];
+    let mut edited = Patch::new(other, &site, 0);
+    for i in 1..=64 {
+        edited.data[17].layer.rut = f64::from(i) / 2048.;
+        map.sleep_tiles(vec![(other, Archive::exact(&mut edited))], false);
+    }
+    let store = map.store.as_ref().unwrap();
+    assert_eq!(store.stats.requests, 1);
+    assert!(store.stats.coalesced > 0);
+    assert!(store.stats.merged > 0);
+    assert_eq!(
+        store
+            .read(other)?
+            .unwrap()
+            .archive
+            .exact
+            .as_ref()
+            .unwrap()
+            .data[17],
+        edited.data[17]
+    );
+    assert_eq!(store.waits.load(std::sync::atomic::Ordering::Relaxed), 1);
+    drop(gate);
+    map.flush()?;
+    assert_eq!(map.patches[at].data[53], t.data[53]);
+    assert_eq!(map.patches[at].data[0], cut);
+    assert_eq!(map.patches[at].data[1], t.data[1]);
+    assert_eq!(map.patches[at].rubble.broken(0, 0.), 0.1);
+    drop(map);
+    drop(writer);
+    let store = Store::open(site, &path, 7, 42, 1)?;
+    let restored = store.read(key)?.unwrap();
+    let e = restored.archive.exact.as_ref().unwrap();
+    assert_eq!(e.data[0], cut);
+    assert_eq!(e.data[1], t.data[1]);
+    assert_eq!(e.rubble.broken(0, 0.), 0.1);
+    assert_eq!(
+        store
+            .read(other)?
+            .unwrap()
+            .archive
+            .exact
+            .as_ref()
+            .unwrap()
+            .data[17],
+        edited.data[17]
+    );
+    Ok(())
+}
+
+#[test]
+fn a_leaf_made_before_the_read_gets_its_saved_rut() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("shapes");
+    let site = Site::new(Arc::new(|_: [f64; 2]| crate::Column::default()));
+    let open = || -> io::Result<Atlas> {
+        let mut map = Atlas::new(site.clone());
+        map.store = Some(Store::open(site.clone(), &path, 7, 42, 1)?);
+        Ok(map)
+    };
+    let key = [48, -2];
+    let mut map = open()?;
+    assert_eq!(map.refine([key]), 1);
+    let leaf = &mut map.leaves[0];
+    for (i, change) in [(0, -0.125), (1, 0.125)] {
+        leaf.data[i].layer.bed += change;
+        leaf.data[i].sync();
+    }
+    map.patches[0].altered = true;
+    map.flush()?;
+    drop(map);
+    for visit in 0..2 {
+        let mut map = open()?;
+        let writer = map.store.as_ref().unwrap().writer.clone();
+        let gate = writer.disk.lock().unwrap();
+        assert_eq!(map.refine([key]), 1);
+        let bed = map.leaves[0].data[0].layer.bed;
+        if visit == 0 {
+            // A second cut in this leaf while the first one is on disk.
+            let leaf = &mut map.leaves[0];
+            for (i, change) in [(4, -0.0625), (5, 0.0625)] {
+                leaf.data[i].layer.bed += change;
+                leaf.data[i].sync();
+            }
+            leaf.touch(map.serial);
+            map.hand_up(0);
+            let [x, z] = map.split.host(key);
+            map.activate_around(Location::at_cell((x + 5) * 16, z * 16));
+            assert!(map.leaf_ids.contains_key(&key));
+        }
+        drop(gate);
+        map.flush()?;
+        let leaf = &map.leaves[map.leaf_ids[&key]];
+        assert!((leaf.data[0].layer.bed - bed + 0.125).abs() < 1e-4);
+        assert!((leaf.data[4].layer.bed - bed + 0.0625).abs() < 1e-4);
+    }
+    Ok(())
+}
+
+#[test]
+fn clean_reads_leave_the_window_even_if_the_disk_stops() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let site = Site::new(Arc::new(|_: [f64; 2]| crate::Column::default()));
+    let mut map = Atlas::new(site.clone());
+    map.store = Some(Store::open(
+        site.clone(),
+        &dir.path().join("travel"),
+        7,
+        42,
+        1,
+    )?);
+    let mut patch = Patch::new([0, 0], &site, 0);
+    patch.data[19].layer.rut = 0.01;
+    let archive = Archive::exact(&mut patch);
+    map.sleep_tiles((0..96).map(|i| ([i, 0], archive.clone())).collect(), false);
+    map.flush()?;
+    let writer = map.store.as_ref().unwrap().writer.clone();
+    writer.state.lock().unwrap().recent.clear();
+    let gate = writer.disk.lock().unwrap();
+    for sky in [false, true] {
+        if sky {
+            use oxel_sky::{Planet, Sky, Spell, Stations};
+            let sky = Sky::new(
+                Planet::earth(),
+                Default::default(),
+                0.,
+                Spell::fair(0., 18.),
+            );
+            map.begin_weather(Stations::new(&sky, [0., 1.]).first().clone());
+        }
+        for i in (0..96).step_by(6) {
+            map.activate_around(Location::at_cell(16 * i, 0));
+            let store = map.store.as_ref().unwrap();
+            assert!(store.reads.active.len() <= 19);
+            assert!(map.patches.len() <= 361);
+            assert!(writer.state.lock().unwrap().pending.is_empty());
+        }
+    }
+    drop(gate);
+    Ok(())
+}
+
+#[test]
+fn observer_and_replacement_survive_a_cold_promotion() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("observer");
+    let make = || crate::Domain::new_empty(|_: [f64; 2]| crate::Column::default());
+    let at = Location::at_cell(1600, 0);
+    let adjacent = add(at.cell, 1, 0);
+    let mut w = make();
+    w.open_store(&path, 1, 42, 1)?;
+    let dry = w.physics_cell(at.cell);
+    let mut wet = dry;
+    wet.env.water.depth = 0.5;
+    assert!(w.replace_cells(&[(at.cell, wet), (adjacent, wet)]));
+    drop(w);
+
+    let mut w = make();
+    w.open_store(&path, 1, 42, 1)?;
+    let map = &mut w.bed.map;
+    let writer = map.store.as_ref().unwrap().writer.clone();
+    let gate = writer.disk.lock().unwrap();
+    map.activate(Location::ZERO, at);
+    map.activate(Location::at_cell(32, 0), at);
+    assert!(
+        map.store
+            .as_ref()
+            .unwrap()
+            .reads
+            .active
+            .contains_key(&tile(at.cell))
+    );
+    assert!(w.replace_cells(&[(at.cell, dry)]));
+    let cursor = w.visit_edits(0, |_, _| {});
+    drop(gate);
+    w.flush_store()?;
+    let mut seen = None;
+    w.visit_edits(cursor, |k, c| {
+        if k == adjacent {
+            seen = Some(c)
+        }
+    });
+    assert_eq!(seen, Some(wet));
+    assert_eq!(w.physics_cell(at.cell), dry);
+    drop(w);
+    drop(writer);
+    let mut w = make();
+    w.open_store(&path, 1, 42, 1)?;
+    w.bed.map.ensure(tile(at.cell), 0);
+    w.flush_store()?;
+    assert_eq!(w.physics_cell(at.cell), dry);
+    assert_eq!(w.physics_cell(adjacent), wet);
+    Ok(())
+}
+
+#[test]
+fn a_cut_during_loading_keeps_the_slope_across_a_late_neighbour() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("slope");
+    let site = Site::new(Arc::new(|_: [f64; 2]| crate::Column::default()));
+    let open = || -> io::Result<Atlas> {
+        let mut map = Atlas::new(site.clone());
+        map.store = Some(Store::open(site.clone(), &path, 7, 42, 1)?);
+        Ok(map)
+    };
+    let mut map = open()?;
+    let mut ramp = Vec::new();
+    for x in [0, 1] {
+        let key = [x, 0];
+        let mut t = Patch::new(key, &site, 0);
+        for (i, c) in t.data.iter_mut().enumerate() {
+            c.layer.bed = (x as usize * SIDE + i % SIDE) as f64 / 8.;
+            c.sync();
+        }
+        ramp.push((key, Archive::exact(&mut t)));
+    }
+    map.sleep_tiles(ramp, false);
+    map.flush()?;
+    drop(map);
+    let mut map = open()?;
+    let key = [1, 0];
+    let writer = map.store.as_ref().unwrap().writer.clone();
+    let gate = writer.disk.lock().unwrap();
+    assert_eq!(map.refine([key]), 1);
+    let leaf = &mut map.leaves[0];
+    for (i, change) in [(0, -0.125), (1, 0.125)] {
+        leaf.data[i].layer.bed += change;
+        leaf.data[i].sync();
+    }
+    leaf.touch(map.serial);
+    map.hand_up(0);
+    drop(gate);
+    map.flush()?;
+    let interior = map.leaves[0].data[4].layer.bed;
+    assert!((interior - (10. - 0.25) / 8.).abs() < 1e-8);
+    map.ensure([1, 0], 0);
+    map.flush()?;
+    let data = &map.leaves[0].data;
+    assert!((data[14].layer.bed - (15. - 0.25) / 8.).abs() < 1e-8);
+    assert!((data[0].layer.bed - (8. - 0.25) / 8. + 0.125).abs() < 1e-8);
     Ok(())
 }

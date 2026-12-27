@@ -268,6 +268,16 @@ fn far_apart(index: &StampIndex, t: &Tile, since: u64, level: usize, asks: &mut 
         return;
     }
     let [_, solid] = t.cells(index, since);
+    if index.stored {
+        // A vertex averages all edited ground in its half-open square,
+        // including cuts that touch none of the usual sample locations.
+        let half = 1_i128 << (level - 1);
+        asks.square(
+            t.key
+                .map(|k| over([k * ALL - half + 1, k * ALL + ALL - 1 + half], level)),
+            GROUND,
+        );
+    }
     // Which place reads the tile from so many cells away, and which of its cells.
     let from = |axis: usize, away: i128| {
         let first = t.key[axis] * ALL;

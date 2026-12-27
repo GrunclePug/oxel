@@ -638,6 +638,8 @@ impl Domain {
         map.serial += 1;
         for &(key, cell) in changes {
             let id = map.ensure(tile(key), 0);
+            #[cfg(feature = "store")]
+            map.note_replacement(key);
             let t = &mut map.patches[id];
             let i = local(key);
             t.data[i] = cell;

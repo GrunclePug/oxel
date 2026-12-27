@@ -909,6 +909,8 @@ thread_local! {
 /// Reads places one after the other. It finds each tile and each cell once for all
 /// places close together that show it. The land stands still meanwhile.
 pub(crate) struct Reader<'a> {
+    #[cfg(feature = "store")]
+    pub(crate) active: Option<&'a crate::atlas::store::Active>,
     look: Look<'a>,
     /// Whether there is any finer cell.
     finer: bool,
@@ -920,11 +922,20 @@ impl Drop for Reader<'_> {
     }
 }
 impl<'a> Reader<'a> {
+    #[cfg(feature = "store")]
+    pub(crate) fn distant_height(&self, at: Location, level: usize, height: &mut f64) {
+        if let Some(active) = self.active {
+            self.look.map.distant_height(active, at.cell, level, height);
+        }
+    }
+
     pub fn new(look: Look<'a>) -> Self {
         let finer = !(look.map.leaves.is_empty() && look.map.reliefs.is_empty());
         Self {
             look,
             finer,
+            #[cfg(feature = "store")]
+            active: None,
             rooms: ROOMS.take().unwrap_or_default(),
         }
     }

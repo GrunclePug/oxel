@@ -161,6 +161,9 @@ fn trip(metres: usize, report: bool, disk: bool) -> io::Result<()> {
 
     // Stop marking outside the final centre's 21 m active radius.
     let mark_here = |m: usize| m > 0 && m.is_multiple_of(10) && m + 30 <= metres;
+    let before = world.loading();
+    let mut handoffs = Vec::with_capacity(2 * metres / STEP_M);
+    let mut activation = Vec::with_capacity(2 * metres / STEP_M);
     let mut marks = Vec::with_capacity(metres / 10);
     let mut ticks = Vec::with_capacity(2 * metres / STEP_M);
     let centre = |m: usize| Location::new(0., 0., m as f64);
@@ -168,9 +171,13 @@ fn trip(metres: usize, report: bool, disk: bool) -> io::Result<()> {
         memory(&world, 0);
     }
     for m in (STEP_M..=metres).step_by(STEP_M) {
+        let a = world.loading();
         let start = Instant::now();
         world.step_empty(DT, centre(m));
         ticks.push(start.elapsed());
+        let b = world.loading();
+        activation.push(b.activation_time - a.activation_time);
+        handoffs.push((b.load_time - a.load_time) + (b.save_time - a.save_time));
         if mark_here(m) {
             let at = centre(m).translated([1., 0., 0.]);
             marks.push(cut(&mut world, at, 0.8 + 0.05 * ((m / 10) % 11) as f64));
@@ -203,9 +210,13 @@ fn trip(metres: usize, report: bool, disk: bool) -> io::Result<()> {
         assert!(dormant > 0 && bytes > 0);
     }
     for m in (0..metres).step_by(STEP_M).rev() {
+        let a = world.loading();
         let start = Instant::now();
         world.step_empty(DT, centre(m));
         ticks.push(start.elapsed());
+        let b = world.loading();
+        activation.push(b.activation_time - a.activation_time);
+        handoffs.push((b.load_time - a.load_time) + (b.save_time - a.save_time));
         if mark_here(m) {
             marks[m / 10 - 1].check(&world);
         }
@@ -215,6 +226,16 @@ fn trip(metres: usize, report: bool, disk: bool) -> io::Result<()> {
     }
     for rut in &ruts {
         rut.check(&world);
+    }
+    let after = world.loading();
+    assert_eq!(before.waits, after.waits, "disk waits while driving");
+    if report {
+        eprintln!(
+            "store at turn-in {after:?}, driving waits={}",
+            after.waits - before.waits
+        );
+        times("store handoff", &mut handoffs);
+        times("whole activation", &mut activation);
     }
     if disk {
         world.flush_store()?;
@@ -307,4 +328,88 @@ fn a_box_uses_the_actual_mean_of_its_authored_fine_ground() -> io::Result<()> {
 #[ignore = "reference for the 5 km out and back drive"]
 fn five_km_in_memory_at_300_m_per_s() -> io::Result<()> {
     trip(5_000, true, false)
+}
+
+#[test]
+fn excavated_ground_changes_a_distant_mesh_after_restart() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("cut");
+    // Off the coarse lattice and across a signed tile seam, 2 km from the eye.
+    let at = Location::at_cell(-14224, 19);
+    let mut w = Domain::new_empty(ground);
+    let original = w.physics_cell(at.cell);
+    open(&mut w, &path)?;
+    w.step_empty(DT, at);
+    let shown = |w: &Domain, mesh: &mut oxel_ground::Mesh| {
+        w.mesh(Location::ZERO, 2400., 0, mesh);
+        let [x, _, z] = at.relative_to(mesh.anchor);
+        mesh.triangles()
+            .into_iter()
+            .flatten()
+            .filter(|v| (x - f64::from(v.position[0])).hypot(z - f64::from(v.position[2])) < 150.)
+            .map(|v| f64::from(original.env.water.bed as f32) - f64::from(v.position[1]))
+            .fold(0., f64::max)
+    };
+    let mut mesh = oxel_ground::Mesh::default();
+    assert_eq!(shown(&w, &mut mesh), 0.);
+    let mark = cut(&mut w, at, 3.);
+    let live = shown(&w, &mut mesh);
+    assert!(live > 0., "the distant mesh missed a live edit");
+    w.flush_store()?;
+    let before = w.inventory();
+    drop(w);
+
+    let mut w = Domain::new_empty(ground);
+    let mut reopened = oxel_ground::Mesh::default();
+    assert_eq!(shown(&w, &mut reopened), 0.);
+    open(&mut w, &path)?;
+    assert_eq!(w.active_pitch(at), None);
+    let coarse = w.physics_cell(at.cell);
+    assert!(coarse.env.water.bed < original.env.water.bed);
+    assert!(coarse.env.water.bed > mark.layer.height());
+    let depth = shown(&w, &mut reopened);
+    assert!(depth > 0., "the coarse grid missed the hole");
+    assert_eq!(depth, live);
+    eprintln!("2 km distant vertex lowered by {depth:.9} m, active and reopened");
+    assert_eq!(w.active_pitch(at), None);
+    assert_eq!(w.inventory(), before);
+    w.step_empty(DT, at);
+    w.flush_store()?;
+    mark.check(&w);
+    drop(w);
+
+    // A visible-scale fixture at the same off-grid location. Each row
+    // comes from the server's replacement path, before any of it retires.
+    let path = dir.path().join("crater");
+    let mut w = Domain::new_empty(ground);
+    open(&mut w, &path)?;
+    let radius = 200_i128;
+    let mut row = Vec::new();
+    for z in -radius..=radius {
+        row.clear();
+        for x in -radius..=radius {
+            let depth = 12. * (1. - (x * x + z * z) as f64 / (radius * radius) as f64);
+            if depth > 0. {
+                let key = [at.cell[0] + x, at.cell[1] + z];
+                let mut cell = w.generated_cell(key);
+                cell.layer.bed -= depth;
+                cell.sync();
+                row.push((key, cell));
+            }
+        }
+        assert!(w.replace_cells(&row));
+    }
+    let live = shown(&w, &mut mesh);
+    assert!(
+        live > 0.1,
+        "the 56 m crater lowered the mesh by only {live} m"
+    );
+    w.flush_store()?;
+    drop(w);
+    let mut w = Domain::new_empty(ground);
+    open(&mut w, &path)?;
+    assert_eq!(w.active_pitch(at), None);
+    assert_eq!(shown(&w, &mut mesh), live);
+    eprintln!("56 m crater at 2 km lowered the mesh by {live:.6} m, active and reopened");
+    Ok(())
 }

@@ -70,28 +70,68 @@ In F2, open **ground** and enable **world kept in the store**. It starts off.
 Experiments keep their own measured initial conditions.
 An edit already made in the running world wins over that tile on disk.
 
-- Each retiring tile enters a bounded writer queue. A returning player sees
-  the latest pending version even while an older commit is being written.
-  A cold revisit can read synchronously. A full queue makes retirement wait.
-  The queue holds 16 jobs, the read cache holds eight tiles and the database
-  page cache has a 4 MiB budget. The lookup filter occupies 512 KiB.
-  If the disk fails, writes stop and pending edits stay in memory. This
-  exceptional path can grow until the game handles the error.
-- `flush_store()` also saves the tiles still under the player and waits for
-  durable publication. Use it at a save point to handle I/O errors. Drop
-  makes the same attempt on orderly exit. A crash can lose uncommitted edits.
-- `close_store()` brings the sleeping terrain into memory. It keeps the file.
-  A checkpoint includes every sleeping tile and resumes without the original
-  file, retaining exact retirement. Close any attached store before restore.
+- A move to another tile submits the latest edits even before they
+  retire. Retirement captures retiring sheets and live changes together.
+  Unchanged live sheets keep their previous revision. A leaf also follows
+  changes to the neighbours that set its slope. Each batch includes
+  the other side of a transfer even when the neighbouring
+  sheet is still active. If a dirty tile is awaiting its old detail, the
+  retiring sheets stay readable in memory until the whole set can go to
+  the writer. One signal wakes it. A full signal queue already promises a wake, so a later edit
+  only replaces that sheet in the pending table. While a root is being
+  written the latest pending version wins. An old acknowledgement can
+  release only the revision it covered.
+- Open reads the step-8 prefix for each changed tile. The full sheets
+  on the active rings, eight recent sheets and a 4 MiB database page cache
+  are separate. The overview index grows with the changed area. A writer
+  falling behind also needs one entry per distinct outstanding tile.
+- As the driver changes tiles the reader looks ahead by 30 moves, up
+  to 72 tiles along either axis. At most 32 speculative sheets occupy
+  the 64-slot request queue. A turn can discard those requests. When a
+  tile returns cold the solver uses its four wide cells. A reader
+  fetches fine columns beside the tick. A tick takes ready replies, keeping
+  changes made on the wide cells while it waited. A replacement from
+  the server overrides that entire cell. Other local changes move onto
+  the restored fine pattern. Clean requests outside
+  the active window expire. `loading()` reports foreground disk operations,
+  hand-off time, full activation time, requests, ready sheets and merges.
+  Activation includes site generation, solver resolution changes and
+  planning. Hand-off covers the store-specific preparation and delivery.
+- `flush_store()` completes outstanding reads, includes the active edits
+  under the player in one batch and waits for durable publication. Use it
+  at a save point to handle I/O errors. Drop makes the same attempt on
+  orderly exit. A crash can lose uncommitted edits. A disk failure stops
+  publication and leaves pending edits in memory.
+- `close_store()` brings sleeping terrain into memory. It keeps the file.
+  A portable checkpoint includes the sleeping tiles. If a read is still
+  pending, finish it with `flush_store()` before checkpointing. Close an
+  attached store before restore.
 
 Each tile has flat address `[tile_x, tile_z, 0]` at level 0. Each
 `GroundQuantity` uses replace semantics. Samples at steps 16, 8, 4, 2 and 1
 follow the nested order of `oxel_chunks::Layout`. Each changed value carries
 its one-byte index and eight little-endian bytes. Missing samples come from
-the generator. The tile header in quantity 0 holds its revision, weather,
-fine relief and balance. Loading recomputes that balance from the reconstructed
-cells. This checks tile amounts, including sediment, independently of the
-checkpoint checksum.
+the generator. `WorldStore::read_prefix(root, address, 8)` opens just
+steps 16 and 8. Their four samples supply the actual material, rut,
+temperature and contact values. Quantity 0 at step 8 holds a stock
+account for each quarter in cubic metres plus the time and weather
+record. A cold solver divides those volumes by the quarter's area.
+The signed volume of surface change lets the distant mesh integrate
+holes between lattice points over each vertex's footprint. Step 1 holds
+fine reliefs and, for fully refined boxes, the author's fine cells.
+The wide cells exist only in the runtime cache.
+
+Additive quantities 128 through 132 hold signed changes in nanolitres
+for water in all its ground phases, gravel, sand, dirt and mud. Each
+suspended mineral counts once. The atlas measures the live, retiring and
+deferred inventory before assembling the write set. It rejects a missing
+sheet or a changed amount. Encoding counts the fine columns again against
+their own generator.
+The tree checks the net change against the transfer from the live
+solver in the same transaction. An internal transfer between two
+saved neighbours needs no supply. This checks the boundary between
+live and saved ground. The simulation remains responsible for checking
+external sources such as rain and excavation against its own diagnostics.
 
 ## Dependencies and data
 
@@ -99,6 +139,7 @@ Depends on optional `oxel-chunks` (world commits and tile layout), `postcard` an
 
 ## Tests and examples
 
+- `cargo test --profile play -p oxel-ground --features store --test ground_store -- --exact excavated_ground_changes_a_distant_mesh_after_restart --nocapture` checks the emitted triangles at a fixed eye 2 km away. It measures an off-grid brush stroke and a 56 m crater while live and after reopening.
 - `cargo test --profile play -p oxel-ground --features store --test ground_store -- --ignored --test-threads=1 --nocapture` runs the same route with both archives. For process memory comparisons run each test separately. A pickup makes four ruts first. A vehicle-free simulation centre then travels 5 km each way at 300 m/s, cutting a mark every 10 m on the way out. The timings cover the moving simulation ticks. They exclude the brush, turnaround, restart and rendering. The disk run checks every mark again after reopening.
 - `cargo test -p oxel-ground` (unit and integration tests; `#[ignore]` marks slow or profiling runs)
 - `cargo run --release -p oxel-ground --example tour -- divide` (also `drive_bench`, `throw_bench`, `imprint_map`, `sky_drive`)

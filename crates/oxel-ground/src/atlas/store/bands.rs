@@ -6,7 +6,7 @@ use super::*;
 use oxel_chunks::{Band, Layout, Merge, Quantity};
 use std::sync::OnceLock;
 
-type Bands = BTreeMap<Band, Vec<u8>>;
+pub(super) type Bands = BTreeMap<Band, Vec<u8>>;
 const N: usize = SIDE * SIDE;
 const META: Band = Band {
     quantity: 0,
@@ -96,6 +96,7 @@ pub(super) fn schema() -> Vec<Quantity> {
             id,
             merge: Merge::Replace,
         })
+        .chain(balance::schema())
         .collect()
 }
 
@@ -255,6 +256,20 @@ fn decode_columns(
     Ok(())
 }
 
+// The prefix keeps the same four indices at pitches 8 and 16, expressed
+// in units of the wide cell here.
+pub(super) fn decode_prefix(data: &mut [GroundCell; 4], bands: Bands) -> io::Result<()> {
+    let mut prefix = Bands::new();
+    for (mut b, bytes) in bands {
+        if !matches!(b.step, 8 | 16) {
+            return Err(invalid("invalid ground prefix step"));
+        }
+        b.step /= 8;
+        prefix.insert(b, bytes);
+    }
+    decode_columns(data, &mut Rubble::new(4), prefix, 2)
+}
+
 pub(super) fn encode(site: &Site, key: Key, saved: &Tile) -> io::Result<Bands> {
     let exact = saved
         .archive
@@ -263,25 +278,33 @@ pub(super) fn encode(site: &Site, key: Key, saved: &Tile) -> io::Result<Bands> {
         .ok_or_else(|| invalid("expected exact ground"))?;
     let base = site.tile(key);
     let mut bands = encode_columns(&base, &exact.data, &exact.rubble, SIDE);
-    let meta = postcard::to_allocvec(&(
-        saved.archive.stamp,
-        &saved.archive.sky,
-        exact.difference,
-        &saved.reliefs,
-        &saved.fine,
-    ))
-    .map_err(invalid)?;
+    let meta = postcard::to_allocvec(&(&saved.reliefs, &saved.fine)).map_err(invalid)?;
+    // The writer receives a separately measured inventory with the patch.
+    // Count the actual cells here to catch a changed or dropped column.
+    let mut stocks = crate::Inventory::from_cells(&exact.data, CELL * CELL);
+    let initial = saved.fine.as_ref().map_or_else(
+        || crate::Inventory::from_cells(&base, CELL * CELL),
+        |f| f.baseline,
+    );
+    stocks.offset_bed(&initial, -1.);
+    if stocks != exact.difference {
+        return Err(invalid("ground stock changed during hand-off"));
+    }
+    balance::insert(&mut bands, &stocks)?;
     bands.insert(META, meta);
+    let header = far::Header::measure(&base, &saved.archive);
+    saved.page.get_or_init(|| header.sample(&saved.archive));
+    bands.insert(far::BAND, postcard::to_allocvec(&header).map_err(invalid)?);
     Ok(bands)
 }
 
 pub(super) fn decode(site: &Site, key: Key, mut bands: Bands) -> io::Result<Tile> {
+    let header = far::Header::take(&mut bands)?;
     let meta = bands
         .remove(&META)
         .ok_or_else(|| invalid("ground tile header missing"))?;
     let mut input = &meta[..];
-    let (stamp, sky, amounts, reliefs): (_, _, crate::Inventory, leaf::Reliefs) =
-        crate::checkpoint::take(&mut input)?;
+    let reliefs: leaf::Reliefs = crate::checkpoint::take(&mut input)?;
     let fine: Option<Arc<FineBox>> = crate::checkpoint::take(&mut input)?;
     if fine.is_some() != site.is_fine() {
         return Err(invalid("different ground refinement"));
@@ -290,28 +313,190 @@ pub(super) fn decode(site: &Site, key: Key, mut bands: Bands) -> io::Result<Tile
         return Err(invalid("trailing ground tile header"));
     }
     let mut t = Patch::new(key, site, 0);
+    let base = t.data.clone();
     if let Some(f) = &fine {
         t.baseline = f.baseline;
     }
     decode_columns(&mut t.data, &mut t.rubble, bands, SIDE)?;
-    t.stamp = stamp;
+    t.stamp = header.stamp;
     let mut archive = Archive::exact(&mut t);
-    Arc::get_mut(&mut archive).expect("new archive").sky = sky;
-    if archive.difference() != amounts {
-        return Err(invalid(
-            "ground tile amounts disagree with regenerated site",
-        ));
-    }
+    header.check(&base, &archive)?;
+    let overview = header.sample(&archive);
+    Arc::get_mut(&mut archive).expect("new archive").sky = header.sky;
     Ok(Tile {
+        page: Arc::new(OnceLock::from(overview)),
         archive,
         reliefs,
         fine,
     })
 }
 
+/// Transfer edits made while the reader worked. Non-stock lanes take the
+/// latest edit. For a stock, keep the spatial pattern of the change against
+/// the stand-in. If the real donor was drier, the rest of the same coarse
+/// cell supplies the shortfall. Nothing crosses a coarse face here.
+pub(super) fn refine(
+    t: &mut Patch,
+    coarse: &Archive,
+    fine: &Archive,
+    replaced: CellMask,
+) -> io::Result<()> {
+    use GroundQuantity as Q;
+    let preview = coarse.exact.as_ref().expect("coarse read");
+    let exact = fine.exact.as_ref().expect("fine read");
+    let mut data = exact.data.clone();
+    let mut rubble = exact.rubble.clone();
+    // Clean stand-ins need no per-column merge.
+    if !replaced.any()
+        && t.data
+            .iter()
+            .enumerate()
+            .all(|(i, c)| *c == preview.data[quarter(i)])
+        && t.rubble.0.iter().all(|&v| v == 0.)
+        && t.rubble.1.iter().all(|v| v.is_infinite())
+        && t.rubble
+            .2
+            .iter()
+            .all(|v| v.steep == 0. && v.rest == 0. && v.deep == 0. && v.loose == 0.)
+    {
+        t.data = data;
+        t.rubble = rubble;
+        return Ok(());
+    }
+    let mut rows = Vec::new();
+    let neutral = Rubble::new(1);
+    for (q, initial) in preview.data.iter().enumerate() {
+        let index = |j: usize| (q / 2 * 8 + j / 8) * SIDE + q % 2 * 8 + j % 8;
+        let old = values(initial, &neutral, 0);
+        rows.clear();
+        let mut deficit = [0.; COUNT];
+        let mut changed = false;
+        for i in (0..64).map(index) {
+            let mut row = values(&data[i], &rubble, i);
+            let live = values(&t.data[i], &t.rubble, i);
+            if replaced.contains(i) {
+                changed = true;
+                rows.push(live);
+                continue;
+            }
+            // A new footprint may change only the displaced volume,
+            // or only its level. Install the complete contact in both cases.
+            let volume = Q::Displacement as usize - 1;
+            if live[..2] != old[..2] || live[volume] != old[volume] {
+                row[volume] = live[volume];
+                row[..2].copy_from_slice(&live[..2]);
+                changed = true;
+            }
+            for k in 2..COUNT {
+                if old[k] == live[k] {
+                    continue;
+                }
+                changed = true;
+                let id = k + 1;
+                if (Q::Gravel as usize..=Q::Mud as usize).contains(&id)
+                    || (Q::Air as usize..=Q::MudClay as usize).contains(&id)
+                    || (Q::SnowDepth as usize..=Q::Liquid as usize).contains(&id)
+                    || [Q::Water, Q::PoreWater, Q::Bed]
+                        .iter()
+                        .any(|&v| v as usize == id)
+                {
+                    let delta = f64::from_bits(live[k]) - f64::from_bits(old[k]);
+                    let mut next = f64::from_bits(row[k]) + delta;
+                    if id != Q::Bed as usize && next < 0. {
+                        deficit[k] -= next;
+                        next = 0.;
+                    }
+                    row[k] = next.to_bits();
+                } else {
+                    row[k] = live[k];
+                }
+            }
+            rows.push(row);
+        }
+        if !changed {
+            continue;
+        }
+        for (k, missing) in deficit.into_iter().enumerate().filter(|(_, n)| *n > 0.) {
+            let total: f64 = rows
+                .iter()
+                .enumerate()
+                .filter(|(j, _)| !replaced.contains(index(*j)))
+                .map(|(_, r)| f64::from_bits(r[k]))
+                .sum();
+            if total > 0. {
+                let scale = (1. - missing / total).max(0.);
+                for (_, row) in rows
+                    .iter_mut()
+                    .enumerate()
+                    .filter(|(j, _)| !replaced.contains(index(*j)))
+                {
+                    row[k] = (f64::from_bits(row[k]) * scale).to_bits();
+                }
+            }
+        }
+        for (i, row) in (0..64).map(index).zip(rows.drain(..)) {
+            restore(&mut data[i], &mut rubble, i, row)?;
+            if !replaced.contains(i) && data[i] != exact.data[i] {
+                let e = &mut data[i].env;
+                e.soak = e.soak.min(e.pore_water);
+                if e.soak == 0. {
+                    e.front = 0.;
+                }
+                data[i].sync();
+            }
+        }
+    }
+    t.data = data;
+    t.rubble = rubble;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_displacement_over_an_empty_cell_keeps_its_level() -> io::Result<()> {
+        let site = Site::new(Arc::new(|_: [f64; 2]| crate::Column::default()));
+        let mut t = Patch::new([0, 0], &site, 0);
+        t.data[0].env.displacement = 0.5;
+        t.data[0].env.displacement_level_m = Some(0.25);
+        let exact = Archive::exact(&mut t);
+        let coarse = far::Far::reduce(&site.tile(t.key), &exact).land;
+        coarse.clone().restore(&mut t);
+        let preview = t.data[3].env;
+        assert_eq!(preview.displacement_level_m, Some(0.25));
+        assert!(preview.displacement > 0.);
+        t.data[3].env.displacement_level_m = Some(0.5);
+        t.data[5].env.displacement = 0.125;
+        refine(&mut t, &coarse, &exact, CellMask::default())?;
+        assert_eq!(t.data[3].env.displacement_level_m, Some(0.5));
+        assert_eq!(t.data[3].env.displacement, preview.displacement);
+        assert_eq!(t.data[4].env.displacement_level_m, None);
+        assert_eq!(t.data[5].env.displacement_level_m, Some(0.25));
+        assert_eq!(t.data[5].env.displacement, 0.125);
+        Ok(())
+    }
+
+    #[test]
+    fn a_dry_donor_cannot_leave_more_soak_than_pore_water() -> io::Result<()> {
+        let site = Site::new(Arc::new(|_: [f64; 2]| crate::Column {
+            soil: [0., 0.5, 0., 0.],
+            ..Default::default()
+        }));
+        let mut t = Patch::new([0, 0], &site, 0);
+        t.data[0].env.pore_water = 0.064;
+        t.data[0].env.soak = 0.064;
+        let exact = Archive::exact(&mut t);
+        let coarse = far::Far::reduce(&site.tile(t.key), &exact).land;
+        coarse.clone().restore(&mut t);
+        t.data[3].env.pore_water = 0.;
+        t.data[3].env.soak = 0.;
+        refine(&mut t, &coarse, &exact, CellMask::default())?;
+        assert!((t.data[0].env.pore_water - 0.063).abs() < 1e-12);
+        assert_eq!(t.data[0].env.soak, t.data[0].env.pore_water);
+        Ok(())
+    }
 
     #[test]
     fn prediction_sheets_use_the_same_nested_bands() -> io::Result<()> {
@@ -353,6 +538,7 @@ mod tests {
             restore(&mut t.data[i], &mut t.rubble, i, row)?;
         }
         let saved = Tile {
+            page: Default::default(),
             archive: Archive::exact(&mut t),
             reliefs: Default::default(),
             fine: None,
@@ -406,15 +592,24 @@ mod tests {
                 0.5
             };
             t.data[0] = last;
-            store.save(
-                key,
-                Tile {
-                    archive: Archive::exact(&mut t),
-                    reliefs: Default::default(),
-                    fine: None,
-                },
+            let archive = Archive::exact(&mut t);
+            let frame = [(key, archive.difference())].into_iter().collect();
+            store.batch(
+                vec![(
+                    key,
+                    Tile {
+                        page: Default::default(),
+                        archive,
+                        reliefs: Default::default(),
+                        fine: None,
+                    },
+                )],
+                frame,
             );
             assert_eq!(store.read(key)?.unwrap().archive.point(initial, 0), last);
+            if i == 31 {
+                store.flush()?;
+            }
         }
         store.flush()?;
         drop(store);
@@ -422,7 +617,7 @@ mod tests {
         let store = Store::open(site, &path, 37, 42, 1)?;
         let db = &store.writer.db;
         let head = db.head()?;
-        assert_eq!(head.version, 32);
+        assert!((2..=32).contains(&head.version));
         let water = Band {
             step: 16,
             quantity: GroundQuantity::Water as u16,

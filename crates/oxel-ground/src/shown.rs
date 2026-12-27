@@ -74,6 +74,8 @@ impl Domain {
             waits: true,
             finer,
             news: &news,
+            #[cfg(feature = "store")]
+            active: Default::default(),
         };
         crate::workers::inside(|| mesh::look_at(origin, radius_m, detail, out, Some(now), &shown));
         out.fresh
@@ -104,6 +106,8 @@ impl Mesh {
                     waits: false,
                     finer: fresh.finer,
                     news: &news,
+                    #[cfg(feature = "store")]
+                    active: Default::default(),
                 },
             );
         });
@@ -122,6 +126,8 @@ pub(crate) struct Fresh {
 
 /// Land as it lies, for a mesh. Its finer rings show the finer cells.
 struct Shown<'a> {
+    #[cfg(feature = "store")]
+    active: crate::atlas::store::Active,
     look: Look<'a>,
     index: &'a StampIndex,
     /// Whether what nobody has touched can wait.
@@ -136,7 +142,14 @@ impl mesh::Land for Shown<'_> {
         self.finer
     }
     fn reader(&self) -> impl mesh::Reads {
-        Reader::new(self.look)
+        let reader = Reader::new(self.look);
+        #[cfg(feature = "store")]
+        let reader = {
+            let mut reader = reader;
+            reader.active = Some(&self.active);
+            reader
+        };
+        reader
     }
     fn serial(&self) -> u64 {
         self.index.serial()
@@ -157,6 +170,11 @@ impl mesh::Land for Shown<'_> {
 }
 
 impl mesh::Reads for Reader<'_> {
+    #[cfg(feature = "store")]
+    fn distant(&self, at: Location, level: usize, height: &mut f64) {
+        self.distant_height(at, level, height);
+    }
+
     fn sample(&mut self, at: Location) -> TerrainSample {
         Reader::sample(self, at)
     }
