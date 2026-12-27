@@ -12,9 +12,10 @@
    2 crates/oxel-boat/src/tuning.rs
   13 crates/oxel-boat/src/vessel.rs
    5 crates/oxel-boat/src/waves.rs
-  19 crates/oxel-bodies/src/bubble.rs
+  21 crates/oxel-bodies/src/bubble.rs
    6 crates/oxel-bodies/src/dig.rs
    1 crates/oxel-bodies/src/floor.rs
+   3 crates/oxel-bodies/src/grip.rs
    4 crates/oxel-bodies/src/guest.rs
    3 crates/oxel-bodies/src/inertia.rs
    8 crates/oxel-bodies/src/press.rs
@@ -368,8 +369,8 @@
   84 crates/oxel-walker/src/footing.rs
   28 crates/oxel-walker/src/gait.rs
   67 crates/oxel-walker/src/limbs.rs
-  25 crates/oxel-walker/src/person.rs
-  82 crates/oxel-walker/src/pose.rs
+  26 crates/oxel-walker/src/person.rs
+  89 crates/oxel-walker/src/pose.rs
   78 crates/oxel-walker/src/skeleton.rs
  259 crates/oxel-walker/src/step.rs
    3 crates/oxel-walker/src/stride/mod.rs
@@ -392,10 +393,11 @@
   24 games/lab/src/craft/boat.rs
    4 games/lab/src/craft/bolts.rs
    4 games/lab/src/craft/bumps.rs
-  76 games/lab/src/craft/cargo.rs
+  99 games/lab/src/craft/cargo.rs
    1 games/lab/src/craft/exhibit.rs
+  55 games/lab/src/craft/hands.rs
    2 games/lab/src/craft/mod.rs
-  25 games/lab/src/craft/person.rs
+  26 games/lab/src/craft/person.rs
   34 games/lab/src/craft/pickup.rs
   32 games/lab/src/craft/poles.rs
    7 games/lab/src/craft/ship/aloft.rs
@@ -429,7 +431,7 @@
   41 games/lab/src/maps/firs.rs
   33 games/lab/src/maps/grounds.rs
  211 games/lab/src/maps/lake.rs
- 132 games/lab/src/maps/mod.rs
+ 136 games/lab/src/maps/mod.rs
    6 games/lab/src/maps/noise.rs
  141 games/lab/src/maps/shore.rs
  223 games/lab/src/maps/snow.rs

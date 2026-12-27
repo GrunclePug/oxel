@@ -7,8 +7,7 @@
    3 crates/oxel-boat/src/tow.rs
    8 crates/oxel-boat/src/vessel.rs
    8 crates/oxel-boat/src/waves.rs
-   5 crates/oxel-bodies/src/water.rs
-   2 crates/oxel-bodies/src/yard.rs
+   2 crates/oxel-bodies/src/bubble.rs
    1 crates/oxel-burn/src/nozzle.rs
    1 crates/oxel-ground-render/shaders/water.wgsl
    2 crates/oxel-ground/src/atlas.rs
