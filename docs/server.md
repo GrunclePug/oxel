@@ -111,19 +111,28 @@ At 20 Hz, 10 new 512 B bands per commit cost 368.64 MB/h before deduplication
 and metadata. [One simulated hour](../crates/oxel-server/README.md#return-after-an-hour)
 at eight changed bands/s grew the file by 140.38 MB before reuse.
 
-Durable writes missed 50 ms deadlines on the test disk. Run the
-[bounded writer](../crates/oxel-chunks/src/writer.rs) off the simulation
-thread. Number live frames separately from durable commits. Keep the last
-10 s of live frames in memory. Coalesce dirty bands and signed supplies
-against the last durable parent once a second and drain on stop. This saves
-the interval's net change. Retaining every intermediate root on disk would
-require writing several distinct commits in one transaction.
-Acknowledge purchases and transfers only after durability. Pause edits at
-2 s of lag or on disk failure. Save identities, entities, joints, clock,
-allocator and game schema with the root. Sync the
-manifest last and retain its predecessor. After rollback change epoch. Rejoin
-by stable identity. Preserve unknown minor fields and migrate major changes
-into a new generation. Refuse incompatible generators and clients.
+**Play continues through a disk stall.** Number live frames at 20 Hz and
+durable commits independently. Hand one immutable snapshot at a time to
+the [writer](../crates/oxel-chunks/src/writer.rs) once a second. While it
+writes, merge further changes by band. Preserve the latest replacement or
+reset and the net signed source amounts, including both sides of a transfer.
+Retire only the acknowledged prefix. Under pressure release old replay frames
+and unpinned history first. Never discard the current dirty state.
+
+For the eight-player hour, a stalled writer leaves 128 distinct changed
+bands of 512 B, or 65,536 B of pending values. At most one frozen batch
+can hold another 65,536 B, plus keys, source totals and allocator overhead.
+The bound grows with the distinct places touched, even in an infinite world.
+Warn players when unsaved changes exceed five seconds of lag. Keep driving
+and digging. Only confirm purchases and account transfers after durable
+acknowledgement. Drain on a clean stop. A power cut loses everything since
+the last successful sync, possibly the entire stall. Reopen the last verified
+root, change epoch and rejoin by stable identity.
+
+Save identities, entities, joints, clock, allocator and game schema with
+the root. Sync the manifest last and retain its predecessor. Preserve
+unknown minor fields and migrate major changes into a new generation.
+Refuse incompatible generators and clients.
 
 ## Capacity and integration
 
