@@ -241,3 +241,27 @@ mod tests {
         Ok(())
     }
 }
+
+/// Disk coverage at a join barrier. The store defines Address and Slice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Coverage<Address, Slice> {
+    pub address: Address,
+    pub quantity: u16,
+    pub slice: Slice,
+    pub version: u64,
+}
+
+/// A group digest narrows the detailed inventory exchange.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Inventory {
+    pub group: u32,
+    pub digest: u64,
+}
+
+/// A seat may propose changes, never assign their committed version.
+/// Each element names an authorised handle, quantity and a store diff.
+#[derive(Clone, Copy, Debug)]
+pub struct Proposal<'a, Diff> {
+    pub action: u64,
+    pub edits: &'a [(u32, u16, Diff)],
+}

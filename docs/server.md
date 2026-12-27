@@ -1,12 +1,15 @@
 # One world for the driver and the passenger
 
+This is the target design. The [loopback proof](../crates/oxel-server) exercises
+a straight drive, persistent heights and a small shared excavation.
+
 ## 1. Who drives what
 
 The server advances the world once by elapsed time. Players send controls. The
 server returns the state it reached, including which input it used. Replaying
 inputs everywhere would require identical steps, floating point and loaded
 neighbours. Waiting for the slowest peer would also put its delay in the
-steering wheel. Only the machine at the wheel needs to guess ahead.
+steering wheel. The driver can respond immediately by predicting locally.
 
 `oxel-server` hosts the simulation without a window. A solo game runs the same
 host inside its process, passing commands and borrowing snapshots directly.
@@ -20,7 +23,9 @@ long gaps. Independently, send held controls at 60 Hz and nearby state at
 20 Hz. Renew a seat before its sequence wraps. Drop older samples, hold for
 at most 250 ms, then brake. Send one-shot actions reliably with an action
 number and apply once. Tag each snapshot with server time and the last applied
-sequence. Interpolate others about two snapshots behind, extrapolate for at
+sequence. Keep movers out of the place log. Send only the newest pose, delta
+coded against the last acknowledged pose. On a missing base request a fresh
+absolute pose. Interpolate others about two snapshots behind, extrapolate for at
 most 100 ms, then hold. Estimate clock offset from repeated round trips.
 
 **At the wheel.** Step the local rig immediately. Keep 500 ms of dated controls,
@@ -67,23 +72,42 @@ Water, obscuring smoke, heat and wind that affect play stay authoritative.
 
 ### What the server needs from oxel-chunks
 
-Use its [contract](../crates/oxel-chunks/README.md) directly. One world writer
-assigns increasing u64 versions in address order per step. Zero is generated.
-Each address retains its last version. A complete OXCB replacement costs
-88 B plus 12 B per brick and its payload. An empty one resets the cube.
-Send exactly the encoded disk bytes. Validate world, generator, checksum,
-format and version before installation. Ignore stale copies. A late client
-can skip intermediate versions. Acknowledge only installed versions.
+**Join.** Keep the same region store on both disks. Index the client's cubes by
+world, generator and epoch with version and coverage (quantity, half-open box,
+step on each axis). Compare hashes of sorted groups inside server-approved
+interest, then exchange details only for differing groups. Subscribe at the
+same commit frontier as the comparison and buffer newer changes until caught
+up. Check content on read. A bad cache starts from generated data.
 
-Give the saver and each peer separate `Changes::since` cursors. Coalesce by
-address, serve contact first, then nearest and newest with an age allowance.
-Advance only through a completed prefix. On eviction, journal gap or new
-interest compare the relevant address versions again. Bound queues, e.g.
-256 KiB/s per peer and 1 MiB per record, cancel superseded work. Pass **all**
-observers, velocity and awake islands to tier selection. Pixel feedback can
-select drawing bricks only. Need pooled immutable records held through send
-and flush, a cheap latest-version scan by region, and a durable world high-water
-mark including resets.
+**One diff.** Keep the [OXCB envelope](../crates/oxel-chunks/README.md).
+The header supplies world, address, generator, time and version after. Each
+DIFF brick adds quantity, slice, version before, merge rule and values. Pass
+the same bytes to log, network and upload decoder. A single writer assigns
+increasing versions in address order. Apply a cube's bricks atomically against
+the exact predecessor. On a gap request the missing chain. Acknowledge only
+after installation. For partial coverage advance only the slices proved current.
+At step 16 retain the known samples, fetch intervening index ranges from the
+one hierarchically ordered full-size array on approach. No coarse disk copy.
+
+**Propose.** Predict on a private overlay. Submit an action ID and a bounded
+group of changes against known versions. The host checks identity, reach,
+rights, amounts and registry rules, then orders concurrent actions by server
+step, player ID and action ID. Merge signed integer transfers against remaining
+stock. Two digs of 3 kg and 2 kg remove exactly 5 kg and credit 5 kg elsewhere.
+Never let a client choose the merge law. Recompute compaction from contacts,
+take the maximum for a new high-water mark and reject stale replacements.
+Decline the whole group on any conflict or shortage. Deduplicate retries.
+Commit the new states and diffs together, publish to all holders and retire or
+undo each local guess. Use a transaction boundary across cubes.
+
+**Keep history short.** Batch physics into at most 10 commits/s nearby, 2/s
+at medium range and 0.5/s far away, none asleep. At 60 steps/s that is 6, 30
+or 120 steps per commit. Fold a chain once its bytes exceed the state. On
+a gap beyond retention, install the current state as a new baseline. Serve
+contact first, then nearest and newest with an age allowance. Bound each peer
+to 256 KiB/s and records to 1 MiB. Use pooled buffers. Combine all observers,
+velocity, local per-axis resolution tables and awake islands for physics.
+Screen feedback selects drawing bricks only.
 
 **Leave and return.** Release the seat, brake unattended vehicles and save
 player, entities, joints, world clock, generator, game schema and allocator
@@ -138,6 +162,32 @@ checked for this design. The Rust entries offer MIT or Apache-2.0.
 | [Lightyear](https://docs.rs/crate/lightyear/0.31.0) | 0.31.0, Oct 2026 | yes, includes prediction | both through Aeronet |
 | [GameNetworkingSockets](https://github.com/ValveSoftware/GameNetworkingSockets/releases) | v1.6.1, BSD-3-Clause | no, C++ binding upkeep | native, would need a bridge |
 
+### SpacetimeDB 2.19.0
+
+Keep the ground log in chunks. Borrow two ideas from SpacetimeDB. Its
+[reducers](https://spacetimedb.com/docs/functions/reducers/) group mutations
+in one transaction and its [log](https://github.com/clockworklabs/SpacetimeDB/tree/v2.19.0/crates/commitlog)
+gives commits an order. Its [subscription protocol](https://github.com/clockworklabs/SpacetimeDB/blob/v2.19.0/crates/client-api-messages/src/websocket/v2.rs)
+can register a batch at a single offset, then deliver later changes without a
+gap. That is the join barrier above.
+
+The same protocol starts with matching rows and sends row inserts and deletes.
+The [Rust SDK](https://spacetimedb.com/docs/clients/rust/) can keep a live
+cache across a transient disconnect. I found no subscribe field for resuming
+an on-disk cube list at independent slice versions. Packing a cube into a row
+would resend the row. Splitting it into many rows still leaves us to implement
+coverage, refinement and history. Rust reducers run under a
+[WebAssembly fuel budget](https://github.com/clockworklabs/SpacetimeDB/blob/v2.19.0/crates/core/src/host/wasmtime/wasmtime_module.rs).
+The native threaded solver would stay outside as a client.
+
+The [server licence](https://github.com/clockworklabs/SpacetimeDB/blob/v2.19.0/LICENSE.txt)
+is BSL 1.1. Its grant permits one production instance per application or
+service and excludes the defined database service. It names 11 December 2031
+for AGPLv3 with a linking exception, with an earlier fourth-anniversary clause.
+Check licensing before scaling out. Keep it optional behind an account,
+permissions, inventory or chat interface. Give each item one authoritative
+owner so a dig never depends on two databases committing together.
+
 **Integration by file** (paths relative to each crate's src directory)
 
 - Ground `domain.rs`, `tick.rs`, `atlas.rs` and `archive.rs` need guest rigs
@@ -153,4 +203,4 @@ checked for this design. The Rust entries offer MIT or Apache-2.0.
   replay counter in `replay.rs` out of world time.
 - App `session.rs`, `router.rs` and `saves.rs` select local or remote play
   and route saves to the host. Core `save.rs` can import legacy RON entities,
-  which lack chunk contents. Retire `chunk.rs` through the chunks migration.
+  which lack chunk contents. Deprecate core `chunk.rs` and migrate terrain generators to cube addresses.
