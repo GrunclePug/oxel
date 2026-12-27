@@ -33,6 +33,7 @@ default-filter = """not (
 # These measure real milliseconds, so they run alone. The retries cover other
 # work on the same machine.
 [[profile.sim.overrides]]
-filter = "(package(oxel-ground) & binary(stream)) | (package(oxel-systems) & binary(clock))"
+filter = """(package(oxel-ground) & binary(stream)) | (package(oxel-systems) & binary(clock))
+    | (package(oxel-lab) & test(/(^|::)thousands_of_stones_cost_next_to_nothing$/))"""
 threads-required = "num-test-threads"
 retries = 3
