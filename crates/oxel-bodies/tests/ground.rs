@@ -79,6 +79,12 @@ fn a_stack_stands_and_sleeps() {
             assert!(x.hypot(z) < 0.02);
         }
         assert_eq!(bodies.awake(&world), 0);
+        let mut moved = Vec::new();
+        for _ in 0..60 {
+            run(&mut world, TICK);
+            bodies.moved(&world, &mut moved);
+            assert!(moved.is_empty(), "stepped a sleeping body on {depth:?}");
+        }
     }
 }
 

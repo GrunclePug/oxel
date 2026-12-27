@@ -209,6 +209,22 @@ fn only_what_is_wet_drips() {
     );
 }
 
+#[test]
+fn a_settled_coat_takes_no_steps() {
+    let mut coat = Coat::new(plate(), Base::PAINT);
+    coat.spread(Stuff::Mud, 1., 0.6, |p| p[1] > 0.004);
+    let motion = Motion::default();
+    let mut gone = vec![];
+    for _ in 0..60 {
+        coat.step(&motion, &DAMP, 1. / 60., &mut gone);
+    }
+    assert!(coat.stats().coated > 0);
+    for _ in 0..60 {
+        coat.step(&motion, &DAMP, 1. / 60., &mut gone);
+        assert_eq!(coat.stats().rounds, 0);
+    }
+}
+
 /// What holds still costs nothing, however much of it there is.
 #[test]
 fn still_tiles_sleep() {
