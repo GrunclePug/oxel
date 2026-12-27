@@ -165,7 +165,7 @@ impl Block {
             .collect()
     }
     /// Lets go of tiles and hands on all that they still hold.
-    fn end(&mut self, gone: &[u32]) {
+    pub(crate) fn end(&mut self, gone: &[u32]) {
         let volume = self.cell.powi(3);
         for &place in gone {
             self.hand(place, Shares::NONE);
