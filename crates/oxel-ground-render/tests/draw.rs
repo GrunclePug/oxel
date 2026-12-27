@@ -2190,8 +2190,10 @@ fn snow_is_white_on_the_screen_and_soil_is_not() {
     stage.renderer.set_sun(&stage.gpu, sun(21.));
     stage.world.set_weather(0., -5., false);
     let clouds = stage.world.clouds();
-    let shades = (0..40).find_map(|i| {
-        let camera = above(Location::new(f64::from(i) * 250. - 5000., 0.5, 6000.));
+    // Clouds stand in groups with clear lanes between them, so one line may miss them all.
+    let shades = (0..160).find_map(|i| {
+        let [x, z] = [i % 40, i / 40].map(f64::from);
+        let camera = above(Location::new(x * 250. - 5000., 0.5, 6000. + z * 2500.));
         let sky = Skylight {
             day: None,
             clouds: clouds.clone(),
