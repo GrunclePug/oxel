@@ -273,6 +273,10 @@ pub struct Boat {
     near: bool,
     /// Counts how often other engines or propellers came on it.
     fit: u64,
+    /// Bare mass, centre of mass in hull axes and diagonal inertia before coats.
+    bare: (f64, DVec3, DVec3),
+    /// Extra coat mass, first moment and second moments in hull axes.
+    coat: (f64, DVec3, [f64; 6]),
 }
 static NAMES: AtomicU64 = AtomicU64::new(0);
 static FITS: AtomicU64 = AtomicU64::new(0);
@@ -287,6 +291,7 @@ impl Boat {
     }
 
     pub(crate) fn launch(vessel: Vessel, tuning: Tuning, at: Location, heading: f64) -> Self {
+        let bare = (vessel.body.mass, vessel.centre, vessel.body.inertia);
         let skins = limbs::skins(&vessel);
         let mut boat = Self {
             controls: Controls::default(),
@@ -322,6 +327,8 @@ impl Boat {
             swept: vec![],
             breath: vec![],
             fit: 0,
+            bare,
+            coat: (0., DVec3::ZERO, [0.; 6]),
             skins,
             name: NAMES.fetch_add(1, Relaxed),
             near: false,
@@ -385,6 +392,12 @@ impl Boat {
         self.contact = Contact::default();
         self.gathered.clear();
         self.shafts = vec![0.; self.vessel.drives.len()];
+        self.bare = (
+            self.vessel.body.mass,
+            self.vessel.centre,
+            self.vessel.body.inertia,
+        );
+        self.coat = (0., DVec3::ZERO, [0.; 6]);
         self.fitted();
         self.draw();
     }
@@ -410,8 +423,57 @@ impl Boat {
             })
             .collect();
         designs::first_hull(&mut self.vessel, &self.tuning);
+        self.bare = (
+            self.vessel.body.mass,
+            self.vessel.centre,
+            self.vessel.body.inertia,
+        );
+        let (kg, first, second) = self.coat;
+        self.coat = (0., DVec3::ZERO, [0.; 6]);
+        if kg > 0. {
+            self.wear(kg, first.to_array(), second);
+        }
         self.still = 0.;
         self.fitted();
+    }
+    /// Add the weight of what sticks to the hull and engines, in hull axes (from the keel
+    /// at the transom): kg, first moment in kg m and second moments `xx, yy, zz, xy, yz, zx`
+    /// in kg m². Shifts mass, centre of mass, inertia and trim without teleporting the hull.
+    pub fn wear(&mut self, kg: f64, first: [f64; 3], second: [f64; 6]) {
+        let (kg, first, second) = if kg > 0. {
+            (kg, DVec3::from_array(first), second)
+        } else {
+            (0., DVec3::ZERO, [0.; 6])
+        };
+        let delta_kg = (kg - self.coat.0).abs();
+        let delta_first = (first - self.coat.1).length();
+        if delta_kg < 1e-6 && delta_first < 1e-6 {
+            return;
+        }
+        let (m0, c0, i0) = self.bare;
+        let mass = m0 + kg;
+        let centre = (c0 * m0 + first) / mass;
+        let d0 = c0 - centre;
+        let bare_i = i0
+            + DVec3::new(
+                d0.y * d0.y + d0.z * d0.z,
+                d0.z * d0.z + d0.x * d0.x,
+                d0.x * d0.x + d0.y * d0.y,
+            ) * m0;
+        let [xx, yy, zz, ..] = second;
+        let sx = (xx - 2. * first.x * centre.x + kg * centre.x * centre.x).max(0.);
+        let sy = (yy - 2. * first.y * centre.y + kg * centre.y * centre.y).max(0.);
+        let sz = (zz - 2. * first.z * centre.z + kg * centre.z * centre.z).max(0.);
+        let coat_i = DVec3::new(sy + sz, sz + sx, sx + sy);
+        let old = self.vessel.centre;
+        self.vessel.body.at += self.vessel.body.turn * (centre - old);
+        self.vessel.centre = centre;
+        self.vessel.body.mass = mass;
+        self.vessel.body.inertia = bare_i + coat_i;
+        self.coat = (kg, first, second);
+        if delta_kg > 1e-3 || (centre - old).length() > 1e-4 {
+            self.still = 0.;
+        }
     }
     /// After other parts came on it.
     fn fitted(&mut self) {
@@ -1253,5 +1315,58 @@ impl Boat {
     }
     pub fn body(&self) -> &Body {
         &self.vessel.body
+    }
+}
+
+#[cfg(test)]
+mod coat_tests {
+    use super::*;
+    use crate::body::Sea;
+
+    #[test]
+    fn bow_coat_shifts_mass_centre_inertia_and_trim() {
+        let mut clean = Boat::landing_craft(Location::ZERO, 0.);
+        let mut muddy = Boat::landing_craft(Location::ZERO, 0.);
+        let bare_mass = muddy.vessel.body.mass;
+        let bare_centre = muddy.vessel.centre;
+        let bare_inertia = muddy.vessel.body.inertia;
+
+        // 600 kg of wet mud plastered at the bow (0, 0.5, 8.5) in hull axes.
+        let kg = 600.;
+        let p = [0., 0.5, 8.5];
+        muddy.wear(
+            kg,
+            [kg * p[0], kg * p[1], kg * p[2]],
+            [
+                0.,
+                kg * p[1] * p[1],
+                kg * p[2] * p[2],
+                0.,
+                kg * p[1] * p[2],
+                0.,
+            ],
+        );
+
+        assert!((muddy.vessel.body.mass - (bare_mass + kg)).abs() < 1e-6);
+        assert!(muddy.vessel.centre.z > bare_centre.z + 0.4);
+        assert!(muddy.vessel.body.inertia.x > bare_inertia.x);
+
+        let sea = Sea::default();
+        for _ in 0..600 {
+            clean.vessel.step(&sea, 1. / 60.);
+            muddy.vessel.step(&sea, 1. / 60.);
+        }
+        assert!(
+            muddy.vessel.trim() < clean.vessel.trim() - 1.,
+            "bow mud should trim bow down: clean={}, muddy={}",
+            clean.vessel.trim(),
+            muddy.vessel.trim()
+        );
+        assert!(
+            muddy.vessel.wet.volume > clean.vessel.wet.volume + 0.5,
+            "muddy hull should displace more water: clean={}, muddy={}",
+            clean.vessel.wet.volume,
+            muddy.vessel.wet.volume
+        );
     }
 }

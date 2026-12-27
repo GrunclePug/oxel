@@ -102,7 +102,10 @@ impl Craft for Pickup {
         world.relocate(at, heading);
         // A soil bin has a wheel without a coat.
         let wheels = if world.carriage().is_none() { 4 } else { 0 };
-        (0..wheels).for_each(|wheel| world.wheel_wears(wheel, 0., 0.));
+        world.body_wears(oxel_vehicle::CoatLoad::default());
+        (0..wheels).for_each(|wheel| {
+            world.wheel_wears(wheel, oxel_vehicle::CoatLoad::default(), 0.);
+        });
     }
     fn recover(&mut self, world: &mut Domain, _: Location, _: f64) {
         world.rescue();
@@ -139,10 +142,43 @@ impl Craft for Pickup {
         if !world.has_pickup() || world.carriage().is_some() {
             return;
         }
+        let body = coats
+            .first()
+            .and_then(Option::as_ref)
+            .map(|coat| {
+                let (load, _) = coat.weigh();
+                oxel_vehicle::CoatLoad {
+                    kg: load.kg,
+                    first: load.first,
+                    second: load.second,
+                }
+            })
+            .unwrap_or_default();
+        world.body_wears(body);
         for wheel in 0..4 {
-            let coat = coats.get(wheel + 1).and_then(Option::as_ref);
-            let [kg, full] = coat.map_or([0.; 2], |c| c.rides());
-            world.wheel_wears(wheel, kg, full);
+            let (coat, full) = match coats.get(wheel + 1).and_then(Option::as_ref) {
+                Some(coat) => {
+                    let (load, full) = coat.weigh();
+                    // Even wheels flip around Y in `truck::wheel_turn` (x -> -x, z -> -z).
+                    let [x, y, z] = load.first;
+                    let [xx, yy, zz, xy, yz, zx] = load.second;
+                    let (first, second) = if wheel % 2 == 0 {
+                        ([-x, y, -z], [xx, yy, zz, -xy, -yz, zx])
+                    } else {
+                        (load.first, load.second)
+                    };
+                    (
+                        oxel_vehicle::CoatLoad {
+                            kg: load.kg,
+                            first,
+                            second,
+                        },
+                        full,
+                    )
+                }
+                None => (oxel_vehicle::CoatLoad::default(), 0.),
+            };
+            world.wheel_wears(wheel, coat, full);
         }
     }
     fn source<'a>(&'a self, world: &'a Domain) -> Option<crate::sound::Source<'a>> {

@@ -141,7 +141,10 @@ impl Solid {
     }
     /// What of it others run into, from its centre of mass: all but ballast.
     pub fn pieces(&self) -> Pieces {
-        let com = self.centre_of_mass();
+        self.pieces_about(self.centre_of_mass())
+    }
+    /// The same, measured from a shifted centre of mass (e.g. with a coat on).
+    pub(crate) fn pieces_about(&self, com: Vec3) -> Pieces {
         let parts = self.parts.iter().filter(|p| p.touches);
         Pieces::new(parts.map(|p| {
             Piece::new(p.shape.clone())
@@ -175,7 +178,7 @@ impl Solid {
                 .collect(),
         )
     }
-    pub(crate) fn weight(&self) -> engine::MassProperties {
+    pub(crate) fn bare_weight(&self) -> Weight {
         let parts: Vec<_> = self
             .parts
             .iter()
@@ -190,7 +193,10 @@ impl Solid {
             "a body needs a mass, not {} kg",
             all.mass
         );
-        all.engine()
+        all
+    }
+    pub(crate) fn weight(&self) -> engine::MassProperties {
+        self.bare_weight().engine()
     }
 }
 

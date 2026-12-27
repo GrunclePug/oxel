@@ -860,7 +860,11 @@ impl Field {
             }
             self.coats_ms = start.elapsed().as_secs_f64() * 1000.;
         } else {
-            self.wardrobe = None;
+            if self.wardrobe.take().is_some() {
+                for (_, craft) in &mut self.crafts {
+                    craft.wears(&mut self.world, &[]);
+                }
+            }
             self.coats_ms = 0.;
         }
         self.report.crafts = crafts.into();

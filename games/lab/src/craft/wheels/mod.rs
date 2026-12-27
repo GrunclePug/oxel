@@ -292,16 +292,28 @@ impl Craft for Rolls {
         Some(&mut self.tuned)
     }
     fn wears(&mut self, _: &mut Domain, coats: &[Option<Arc<Coated>>]) {
-        let mut all = [[0f64; 2]; 8];
-        for (part, wheel) in self.kind.rig.rolling() {
-            let Some(coat) = coats.get(part).and_then(Option::as_ref) else {
-                continue;
-            };
-            let [kg, full] = coat.rides();
-            all[wheel] = [all[wheel][0] + kg, all[wheel][1].max(full)];
-        }
-        for (wheel, [kg, full]) in all.iter().enumerate().take(self.with.wheels.len()) {
-            self.with.wears(wheel, *kg, *full);
+        let (body, all) = self.kind.rig.weigh_parts(
+            &self.with,
+            rig::Shows {
+                manned: self.manned,
+            },
+            coats,
+        );
+        self.with.body_wears(oxel_vehicle::CoatLoad {
+            kg: body.kg,
+            first: body.first,
+            second: body.second,
+        });
+        for (wheel, (load, full)) in all.iter().enumerate().take(self.with.wheels.len()) {
+            self.with.wears(
+                wheel,
+                oxel_vehicle::CoatLoad {
+                    kg: load.kg,
+                    first: load.first,
+                    second: load.second,
+                },
+                *full,
+            );
         }
     }
     fn source<'a>(&'a self, _: &'a Domain) -> Option<crate::sound::Source<'a>> {

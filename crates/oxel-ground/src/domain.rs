@@ -448,9 +448,13 @@ impl Domain {
     pub fn rebuild(&mut self, build: std::sync::Arc<rig::Build>) {
         self.truck.rebuild(build);
     }
+    /// The sprung body of the pickup wears a coat, see [`rig::Vehicle::body_wears`].
+    pub fn body_wears(&mut self, coat: rig::CoatLoad) {
+        self.truck.body_wears(coat);
+    }
     /// The wheels of the pickup wear coats, see [`rig::Vehicle::wears`].
-    pub fn wheel_wears(&mut self, wheel: usize, kg: f64, full: f64) {
-        if let Some(held) = self.truck.wears(wheel, kg, full) {
+    pub fn wheel_wears(&mut self, wheel: usize, coat: rig::CoatLoad, full: f64) {
+        if let Some(held) = self.truck.wears(wheel, coat, full) {
             self.bed.cargo(held);
         }
     }

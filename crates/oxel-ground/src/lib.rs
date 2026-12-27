@@ -84,7 +84,9 @@ pub use oxel_soil::{Plate, Profile, Soil, THROWS};
 pub use oxel_systems as systems;
 /// What a [`Guest`] meets.
 pub use oxel_systems::ground::{Contact, Ground, Immersion, Jet, Reaction, Underside};
-pub use oxel_vehicle::{Controls as VehicleControls, Road, Rolling, Tread, TreadCell, Vehicle};
+pub use oxel_vehicle::{
+    CoatLoad, Controls as VehicleControls, Road, Rolling, Tread, TreadCell, Vehicle,
+};
 pub use tick::{Guest, Land};
 mod frame;
 mod wind;

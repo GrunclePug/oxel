@@ -361,18 +361,42 @@ impl Rig {
         }
         parts
     }
-    /// Which of them turn with a wheel, and with which.
-    pub fn rolling(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
-        let mut next = 0;
-        let drawn = self.links.iter().filter(|l| l.shape.is_some());
-        drawn.filter_map(move |link| {
-            let part = next;
-            next += link.coil.as_ref().map_or(1, |c| c.pieces);
-            match link.on {
-                On::Wheel(wheel) => Some((part, wheel)),
-                _ => None,
+    /// Walk every drawn part in order and fold its coat load into body or wheel axes.
+    pub fn weigh_parts(
+        &self,
+        v: &Vehicle,
+        shows: Shows,
+        coats: &[Option<std::sync::Arc<crate::craft::coats::Coated>>],
+    ) -> (oxel_coat::Load, [(oxel_coat::Load, f64); 8]) {
+        let mut body = oxel_coat::Load::default();
+        let mut wheels = [(oxel_coat::Load::default(), 0f64); 8];
+        let mut next = 0usize;
+        for link in self.links.iter().filter(|l| l.shape.is_some()) {
+            let count = link.coil.as_ref().map_or(1, |c| c.pieces);
+            for k in 0..count {
+                let part = next + k;
+                let Some(coat) = coats.get(part).and_then(Option::as_ref) else {
+                    continue;
+                };
+                let (load, full) = coat.weigh();
+                if load.kg <= 0. && full <= 0. {
+                    continue;
+                }
+                match link.on {
+                    On::Wheel(wheel) if wheel < wheels.len() => {
+                        let off = (link.joint - self.hubs[wheel]).to_array();
+                        wheels[wheel].0.add(&load.in_frame(off, [0., 0., 0., 1.]));
+                        wheels[wheel].1 = wheels[wheel].1.max(full);
+                    }
+                    _ => {
+                        let (joint, turn, _) = self.place(v, shows, link);
+                        body.add(&load.in_frame(joint.to_array(), turn.to_array()));
+                    }
+                }
             }
-        })
+            next += count;
+        }
+        (body, wheels)
     }
     fn find(&self, name: &str) -> Option<&Link> {
         self.links.iter().find(|l| l.name == name)

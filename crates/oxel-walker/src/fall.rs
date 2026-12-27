@@ -146,7 +146,13 @@ impl Fall {
 impl Person {
     /// Moments of inertia of the whole body about its own axes to the left, up and ahead.
     pub fn inertia(&self) -> Vec3 {
-        GYRATION.map(|r| self.mass() * r * r)
+        let base = self.build.mass + self.build.load;
+        let extra = if self.coat_inertia == [0.; 3] {
+            GYRATION.map(|r| self.coat_kg * r * r)
+        } else {
+            self.coat_inertia
+        };
+        std::array::from_fn(|i| base * GYRATION[i] * GYRATION[i] + extra[i].max(0.))
     }
     /// The turn of the whole body of somebody who swims.
     pub fn floats(&self) -> Option<Quat> {

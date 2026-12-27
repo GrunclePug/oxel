@@ -250,7 +250,7 @@ impl Dressed {
         let drum = Mesh::drum(0.44, 0.28, 0.04);
         let drum = Arc::new(Surface::new(&drum.corners, &drum.triangles, 0.04));
         let mut world = Domain::new_with_pickup(move |_: [f64; 2]| ground);
-        (0..4).for_each(|wheel| world.wheel_wears(wheel, 0., 0.));
+        (0..4).for_each(|wheel| world.wheel_wears(wheel, oxel_ground::CoatLoad::default(), 0.));
         Self {
             world,
             body: Worn::new(Coat::new(body, Base::PAINT)),
@@ -270,9 +270,24 @@ impl Dressed {
             let pose = self.world.pose();
             let world = &mut self.world;
             world.wear(&mut self.body, pose.position, pose.orientation, DT);
+            let body_load = self.body.coat.load();
+            world.body_wears(oxel_ground::CoatLoad {
+                kg: body_load.kg,
+                first: body_load.first,
+                second: body_load.second,
+            });
             for (k, (worn, w)) in self.wheels.iter_mut().zip(&pose.wheels).enumerate() {
                 world.wear(worn, w.position, w.orientation, DT);
-                world.wheel_wears(k, worn.coat.load().kg, 0.);
+                let load = worn.coat.load();
+                world.wheel_wears(
+                    k,
+                    oxel_ground::CoatLoad {
+                        kg: load.kg,
+                        first: load.first,
+                        second: load.second,
+                    },
+                    0.,
+                );
             }
         }
     }

@@ -119,11 +119,21 @@ impl Coupled {
 }
 
 impl Vehicle {
-    pub(super) fn distribution(&self, i: usize) -> Option<Distribution> {
+    pub(super) fn wheel_distribution(&self, i: usize) -> Option<Distribution> {
+        let w = &self.wheels[i];
+        if w.coat.kg > 0. && (w.coat.first != [0.; 3] || w.coat.second != [0.; 6]) {
+            return Some(Distribution {
+                first: w.coat.first,
+                inertia: w.coat.inertia(),
+            });
+        }
         self.treads[i]
             .as_deref()
-            .filter(|_| self.wheels[i].coating_kg > 0.)
-            .map(|t| t.distribution.body(&self.wheels[i]))
+            .filter(|_| w.coating_kg > 0.)
+            .map(|t| t.distribution)
+    }
+    pub(super) fn distribution(&self, i: usize) -> Option<Distribution> {
+        self.wheel_distribution(i).map(|d| d.body(&self.wheels[i]))
     }
     /// Canonical momenta per unit hub mass and spin inertia, in a frame
     /// translating with velocity origin. Rotating the spindle conserves
@@ -187,7 +197,7 @@ impl<const W: usize> Motion<W> {
             let hxa = cross(axis, d.first);
             r.guide_speed += dot(dh, way) / w.mass();
             r.spin_speed += (dot(axis, add(j, cross(d.first, hub)))
-                - w.coating_kg * w.mount.tyre.radius.powi(2) * r.spin_speed)
+                - (w.inertia() - w.mount.inertia) * r.spin_speed)
                 / w.inertia();
             // Partial derivatives of kinetic energy w.r.t. travel and
             // relative spin angle at fixed generalized velocity.

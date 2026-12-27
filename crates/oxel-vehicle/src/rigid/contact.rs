@@ -26,8 +26,14 @@ fn is_snow(bed: &Surface) -> bool {
 }
 /// What a tyre holds on this ground at most and what its rolling takes, both over its
 /// load. Where the ground says itself how much shear it bears, that counts instead.
-pub(super) fn holds(grips: &Grips, kind: TyreKind, tyre: &Tyre, bed: &Surface) -> [f64; 2] {
-    let tread = bite(grips, kind, bed);
+pub(super) fn holds(
+    grips: &Grips,
+    kind: TyreKind,
+    tyre: &Tyre,
+    bed: &Surface,
+    fill: f64,
+) -> [f64; 2] {
+    let tread = bite(grips, kind, bed, fill);
     if is_snow(bed) {
         let frozen = ((bed.snow_density - 550.) / 367.).clamp(0., 1.);
         let mu = if kind == TyreKind::Chains {
@@ -48,20 +54,32 @@ pub(super) fn holds(grips: &Grips, kind: TyreKind, tyre: &Tyre, bed: &Surface) -
     // Somebody may turn up what water or ice takes until nothing is left.
     [(mu * tread).max(0.), rolling]
 }
-/// Grip relative to the off-road tyre on the same ground.
-fn bite(grips: &Grips, tyre: TyreKind, bed: &Surface) -> f64 {
+/// Grip relative to the off-road tyre on the same ground, reduced when mud or snow fills
+/// the grooves (`fill` in 0..=1).
+fn bite(grips: &Grips, tyre: TyreKind, bed: &Surface, fill: f64) -> f64 {
+    let fill = if tyre == TyreKind::Chains {
+        0.
+    } else {
+        fill.clamp(0., 1.)
+    };
     let [road, dry, wet, snow] = grips.kind(tyre);
     if is_snow(bed) {
-        return snow;
+        return snow * (1. - 0.5 * fill);
     }
     if bed.material == 0 {
-        return road;
+        return road * (1. - 0.5 * fill);
     }
     // In dry sand the grains shear first. Even smooth road tyres can
     // mobilise the full strength of the sand (Turnage 1972, TR 3-666).
     let dry = if bed.material == 2 { 1. } else { dry };
     let t = ((bed.moisture - 0.44) / 0.56).clamp(0., 1.);
-    dry + (wet - dry) * t * t * (3. - 2. * t)
+    let bare = dry + (wet - dry) * t * t * (3. - 2. * t);
+    let loss = if bed.material == 4 {
+        0.5
+    } else {
+        0.25 + 0.25 * t
+    };
+    bare * (1. - loss * fill)
 }
 
 struct Patch<const W: usize> {
@@ -199,13 +217,14 @@ impl<const W: usize> Patch<W> {
             sunk = g.height(x, z) - g.loaded(x, z, presses, wide);
             compaction_n = g.loading(x, z, presses, wide) * wide;
         }
+        let fill = hit.wheel.map_or(0., |i| v.wheels[i].coverage);
         let tread = if wheel {
-            bite(grips, v.tyre, &hit.bed)
+            bite(grips, v.tyre, &hit.bed, fill)
         } else {
             1.
         };
         let [grip, rolling] = if wheel {
-            holds(grips, v.tyre, &tyre, &hit.bed)
+            holds(grips, v.tyre, &tyre, &hit.bed, fill)
         } else {
             [v.build.body.slides[usize::from(on_snow)], 0.]
         };

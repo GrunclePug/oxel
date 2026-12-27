@@ -29,11 +29,24 @@ fn inverse_mass<const W: usize>(
     let body = &v.build.body;
     for i in 0..6 {
         m[i][i] = if i < 3 {
-            body.mass
+            body.mass + v.body_coat.kg
         } else {
             body.inertia[i - 3]
         };
         inv[i][i] = 1.;
+    }
+    if v.body_coat.kg > 0. {
+        let [hx, hy, hz] = v.body_coat.first;
+        // Upper-right -[h]_x and lower-left +[h]_x couple body translation and spin.
+        let skew = [[0., hz, -hy], [-hz, 0., hx], [hy, -hx, 0.]];
+        let extra = v.body_coat.inertia();
+        for i in 0..3 {
+            for j in 0..3 {
+                m[i][3 + j] += skew[i][j];
+                m[3 + i][j] -= skew[i][j];
+                m[3 + i][3 + j] += extra[i][j];
+            }
+        }
     }
     for wh in &v.wheels {
         let at = wh.local_position();
@@ -349,10 +362,10 @@ impl<const W: usize> Constraint<W> {
 
 impl Vehicle {
     pub fn mass(&self) -> f64 {
-        self.build.body.mass + self.wheels.iter().map(Wheel::mass).sum::<f64>()
+        self.build.body.mass + self.body_coat.kg + self.wheels.iter().map(Wheel::mass).sum::<f64>()
     }
     pub(super) fn local_com(&self) -> Vec3 {
-        let mut offset = [0.; 3];
+        let mut offset = self.body_coat.first;
         for (i, w) in self.wheels.iter().enumerate() {
             offset = add(offset, scale(w.local_position(), w.mass()));
             if let Some(d) = self.distribution(i) {
@@ -369,18 +382,28 @@ impl Vehicle {
     }
     /// Total linear momentum and angular momentum about the moving system COM.
     pub fn momenta(&self) -> (Vec3, Vec3) {
-        let mut p = scale(self.velocity, self.build.body.mass);
+        let v_local = inverse(self.orientation, self.velocity);
         let local = inverse(self.orientation, self.angular_velocity);
-        let mut l = rotate(
-            self.orientation,
-            from_fn(|i| self.build.body.inertia[i] * local[i]),
-        );
+        let mut p_body = scale(v_local, self.build.body.mass + self.body_coat.kg);
+        let mut l_body: Vec3 = from_fn(|i| self.build.body.inertia[i] * local[i]);
+        if self.body_coat.kg > 0. {
+            p_body = add(p_body, cross(local, self.body_coat.first));
+            l_body = add(
+                l_body,
+                add(
+                    self.body_coat.moment(local),
+                    cross(self.body_coat.first, v_local),
+                ),
+            );
+        }
+        let mut p = rotate(self.orientation, p_body);
+        let mut l = rotate(self.orientation, l_body);
         for (i, w) in self.wheels.iter().enumerate() {
             let mut j = scale(w.velocity, w.mass());
             let axle = rotate(self.orientation, w.local_axle());
             let mut spin = scale(axle, w.inertia() * w.omega);
-            if let Some(t) = self.treads[i].as_deref().filter(|_| w.coating_kg > 0.) {
-                let d = t.distribution.world(w);
+            if let Some(local_d) = self.wheel_distribution(i) {
+                let d = local_d.world(w);
                 let rate = rotor(axle, self.angular_velocity, w.omega);
                 j = add(j, cross(rate, d.first));
                 spin = add(
@@ -612,5 +635,153 @@ impl Vehicle {
             brake[i] = (brake[i] - (m.q.spin[i] - before.spin[i]).abs() * w.inertia()).max(0.);
         }
         m.store(self);
+    }
+}
+
+#[cfg(test)]
+mod coat_tests {
+    use super::*;
+    use crate::rigid::contact::holds;
+
+    struct Flat(Surface);
+    impl Ground for Flat {
+        fn sample(&self, _x: f64, _z: f64) -> Surface {
+            self.0
+        }
+    }
+    impl Road for Flat {}
+
+    #[test]
+    fn body_and_wheel_coats_shift_mass_com_inertia_and_conserve_momenta() {
+        let mut v = Vehicle::default();
+        let bare_mass = v.mass();
+        let bare_com = v.center_of_mass();
+        let bare_mob = v.mobility();
+
+        // 200 kg eccentric mud lump at front-left (+0.8, 0.3, +1.5) of the sprung body.
+        let m_body = 200.;
+        let r_body = [0.8, 0.3, 1.5];
+        v.body_wears(CoatLoad {
+            kg: m_body,
+            first: scale(r_body, m_body),
+            second: [
+                m_body * r_body[0] * r_body[0],
+                m_body * r_body[1] * r_body[1],
+                m_body * r_body[2] * r_body[2],
+                m_body * r_body[0] * r_body[1],
+                m_body * r_body[1] * r_body[2],
+                m_body * r_body[2] * r_body[0],
+            ],
+        });
+
+        // 15 kg eccentric mud lump on wheel 0 tread at (0.05, 0.44, 0.0).
+        let m_wheel = 15.;
+        let r_wheel = [0.05, 0.44, 0.];
+        v.wears(
+            0,
+            CoatLoad {
+                kg: m_wheel,
+                first: scale(r_wheel, m_wheel),
+                second: [
+                    m_wheel * r_wheel[0] * r_wheel[0],
+                    m_wheel * r_wheel[1] * r_wheel[1],
+                    0.,
+                    m_wheel * r_wheel[0] * r_wheel[1],
+                    0.,
+                    0.,
+                ],
+            },
+            0.8,
+        );
+
+        assert!((v.mass() - (bare_mass + m_body + m_wheel)).abs() < 1e-9);
+        assert!(
+            v.center_of_mass()[0] > bare_com[0] + 0.07,
+            "COM x shift: {} vs {}",
+            v.center_of_mass()[0],
+            bare_com[0]
+        );
+        assert!(
+            v.center_of_mass()[2] > bare_com[2] + 0.14,
+            "COM z shift: {} vs {}",
+            v.center_of_mass()[2],
+            bare_com[2]
+        );
+        assert!(v.mobility()[0][0] < bare_mob[0][0]);
+        assert!(v.mobility()[4][4] < bare_mob[4][4]);
+
+        // Free tumble must conserve linear and angular momenta to machine precision.
+        v.velocity = [3., 1., -2.];
+        v.angular_velocity = [0.4, -0.7, 0.5];
+        v.wheels[0].omega = 12.;
+        v.sync_wheels();
+        let (p0, l0) = v.momenta();
+        let mut brake = [0.; 4];
+        for _ in 0..40 {
+            v.drift::<4>(1. / 120., &mut brake, [true; 4]);
+        }
+        let (p1, l1) = v.momenta();
+        assert!(
+            norm(sub(p1, p0)) < 1e-8 * norm(p0).max(1.),
+            "linear momentum drifted: {p0:?} -> {p1:?}"
+        );
+        assert!(
+            norm(sub(l1, l0)) < 1e-7 * norm(l0).max(1.),
+            "angular momentum drifted: {l0:?} -> {l1:?}"
+        );
+    }
+
+    #[test]
+    fn filled_tread_grooves_slip_more_in_mud_and_snow() {
+        let grips = &Vehicle::default().build.grips;
+        let tyre = &Vehicle::default().wheels[0].mount.tyre;
+        let mud = Surface {
+            material: 4,
+            moisture: 0.9,
+            ..Surface::default()
+        };
+        let snow = Surface {
+            material: 5,
+            snow_depth: 0.2,
+            snow_density: 300.,
+            ..Surface::default()
+        };
+        let [clean_mud, _] = holds(grips, TyreKind::Mud, tyre, &mud, 0.);
+        let [filled_mud, _] = holds(grips, TyreKind::Mud, tyre, &mud, 1.);
+        assert!(
+            filled_mud < 0.6 * clean_mud,
+            "mud-filled tread should lose grip: clean={clean_mud}, filled={filled_mud}"
+        );
+        let [clean_snow, _] = holds(grips, TyreKind::OffRoad, tyre, &snow, 0.);
+        let [filled_snow, _] = holds(grips, TyreKind::OffRoad, tyre, &snow, 1.);
+        assert!(
+            filled_snow < 0.6 * clean_snow,
+            "snow-filled tread should lose grip: clean={clean_snow}, filled={filled_snow}"
+        );
+
+        // Drive two identical pickups on flat mud: clean vs mud-filled grooves.
+        let mut road = Flat(mud);
+        let mut clean = Vehicle::spawn(0., 0., 0., &road);
+        let mut clogged = Vehicle::spawn(0., 0., 0., &road);
+        for w in 0..4 {
+            clean.wears(w, CoatLoad::default(), 0.);
+            clogged.wears(w, CoatLoad::mass(2.), 1.);
+        }
+        let controls = Controls {
+            throttle: 1.,
+            four_wheel_drive: true,
+            tyre: TyreKind::Mud,
+            ..Controls::default()
+        };
+        for _ in 0..90 {
+            clean.step(1. / 60., controls, &mut road);
+            clogged.step(1. / 60., controls, &mut road);
+        }
+        assert!(
+            clogged.position[2] < clean.position[2] * 0.85,
+            "clogged treads should slip more: clean z={}, clogged z={}",
+            clean.position[2],
+            clogged.position[2]
+        );
     }
 }

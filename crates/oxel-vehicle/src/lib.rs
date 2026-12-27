@@ -9,6 +9,6 @@ pub mod state;
 pub mod tuning;
 pub use build::Build;
 pub use rigid::{
-    Cargo, Controls, DrivingHelp, PatchPlane, Road, Rolling, Tread, TreadCell, TyreKind, Vehicle,
-    Wheel,
+    Cargo, CoatLoad, Controls, DrivingHelp, PatchPlane, Road, Rolling, Tread, TreadCell, TyreKind,
+    Vehicle, Wheel,
 };

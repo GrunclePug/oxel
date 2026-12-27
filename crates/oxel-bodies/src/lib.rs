@@ -300,6 +300,17 @@ impl Bodies {
             },
         );
     }
+    /// Update the coat weight on a body, in the axes of its [`Solid`]: kg, first moment in
+    /// kg m and second moments `xx, yy, zz, xy, yz, zx` in kg m². Shifts mass, centre of mass
+    /// and inertia without moving the body in the world.
+    pub fn weigh(&self, world: &mut Domain, body: Slot, kg: f64, first: Vec3, second: [f64; 6]) {
+        let graph = world.graph_mut();
+        let updated = graph.edit(&self.yard).weigh(body, kg, first, second);
+        if let Some((pieces, shown)) = updated {
+            graph.edit(&self.ports.pieces).set(body, pieces);
+            graph.edit(&self.ports.bodies).set(body, vec![shown]);
+        }
+    }
     /// Let a body go its way at this velocity in m/s and spin in rad/s, whatever
     /// pushes it, as if its mass were endless: a lift, a carriage in a test rig.
     /// `None` lets go of it. False if it had left.
@@ -414,5 +425,71 @@ impl Bodies {
     /// Whether a joint still holds.
     pub fn holds(&self, world: &Domain, link: Link) -> bool {
         world.graph().look(&self.yard).holds(link)
+    }
+}
+
+#[cfg(test)]
+mod coat_tests {
+    use super::*;
+    use oxel_ground::Column;
+
+    #[test]
+    fn coat_weight_shifts_mass_com_inertia_and_draught() {
+        let pool = |_: [f64; 2]| Column {
+            height: -3.,
+            water_level: Some(0.),
+            ..Column::default()
+        };
+        let mut world = Domain::new_empty(pool);
+        let bodies = Bodies::join(&mut world);
+        let crate_solid = Solid::new(Shape::cuboid([0.5, 0.5, 0.5]), 300.);
+        let clean = bodies.add(
+            &mut world,
+            crate_solid.clone(),
+            Pose::at(Location::new(-3., 0., 0.)),
+        );
+        let muddy = bodies.add(&mut world, crate_solid, Pose::at(Location::new(3., 0., 0.)));
+
+        let before_pose = bodies.pose(&world, muddy).unwrap();
+        let before_state = bodies.state(&world, muddy).unwrap();
+
+        // 150 kg of mud stuck to the +X side (0.5, 0, 0) of the crate.
+        let kg = 150.;
+        bodies.weigh(
+            &mut world,
+            muddy,
+            kg,
+            [kg * 0.5, 0., 0.],
+            [kg * 0.25, 0., 0., 0., 0., 0.],
+        );
+
+        let after_pose = bodies.pose(&world, muddy).unwrap();
+        let after_state = bodies.state(&world, muddy).unwrap();
+        // Solid origin stays put in world space while COM and mobility shift.
+        let drift = oxel_systems::math::norm(after_pose.at.relative_to(before_pose.at));
+        assert!(
+            drift < 1e-9,
+            "weigh must not teleport the solid: drift={drift}"
+        );
+        assert!(after_state.mobility[0][0] < before_state.mobility[0][0] * 0.75);
+
+        for _ in 0..240 {
+            world.step_empty(1. / 60., Location::ZERO);
+        }
+        let clean_pose = bodies.pose(&world, clean).unwrap();
+        let muddy_pose = bodies.pose(&world, muddy).unwrap();
+        assert!(
+            muddy_pose.at.local[1] < clean_pose.at.local[1] - 0.1,
+            "muddy crate should float lower: clean={}, muddy={}",
+            clean_pose.at.local[1],
+            muddy_pose.at.local[1]
+        );
+        // +X side is heavier, so local +X dips downward in world space.
+        let right_world = rotate(muddy_pose.turn, [1., 0., 0.]);
+        assert!(
+            right_world[1] < -0.15,
+            "mud on +X side should tilt crate: +X_y={}",
+            right_world[1]
+        );
     }
 }

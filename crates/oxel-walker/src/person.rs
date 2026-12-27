@@ -266,6 +266,11 @@ pub struct Person {
     pub(crate) limbs: Limbs,
     /// Neither foot was on the ground at the end of the last step of time.
     pub(crate) airborne: bool,
+    /// Extra coat mass (kg), first moment (kg m) and added inertia (kg m²) about the hips
+    /// in the person's own facing axes (+X left, +Y up, +Z ahead).
+    pub(crate) coat_kg: f64,
+    pub(crate) coat_first: Vec3,
+    pub(crate) coat_inertia: Vec3,
 }
 
 /// The water around the body in this tick.
@@ -420,6 +425,9 @@ impl Person {
             books: Books::default(),
             limbs: Limbs::default(),
             airborne: false,
+            coat_kg: 0.,
+            coat_first: [0.; 3],
+            coat_inertia: [0.; 3],
         };
         person.plant();
         person
@@ -482,7 +490,23 @@ impl Person {
         self.yaw
     }
     pub fn mass(&self) -> f64 {
-        self.build.mass + self.build.load
+        self.build.mass + self.build.load + self.coat_kg
+    }
+    /// Set what sticks to this person's clothes and boots: mass in kg, first moment in kg m
+    /// and added moments of inertia in kg m² about the hips in person axes (+X left, +Y up, +Z ahead).
+    pub fn wear(&mut self, kg: f64, first: Vec3, inertia: Vec3) {
+        let (kg, first, inertia) = if kg > 0. {
+            (kg, first, inertia)
+        } else {
+            (0., [0.; 3], [0.; 3])
+        };
+        let changed = (kg - self.coat_kg).abs() > 1e-4
+            || norm(sub(first, self.coat_first)) > 1e-4
+            || norm(sub(inertia, self.coat_inertia)) > 1e-4;
+        (self.coat_kg, self.coat_first, self.coat_inertia) = (kg, first, inertia);
+        if changed {
+            self.still = 0.;
+        }
     }
     /// 1 fresh, 0 spent.
     pub fn stamina(&self) -> f64 {
@@ -686,4 +710,42 @@ pub(crate) fn reach_back(aside: f64) -> f64 {
 /// for a foot that comes down on it.
 pub(crate) fn tips_toward(pitch: f64) -> f64 {
     (20. * (pitch + 0.1)).clamp(-1., 1.)
+}
+
+#[cfg(test)]
+mod coat_tests {
+    use super::*;
+    use oxel_ground::{Column, Domain};
+
+    #[test]
+    fn coat_weight_increases_mass_inertia_sinkage_and_lean() {
+        let mud = |_: [f64; 2]| Column {
+            soil: [0., 0., 0., 0.5],
+            moisture: 0.9,
+            ..Column::default()
+        };
+        let mut world_clean = Domain::new_empty(mud);
+        let mut world_muddy = Domain::new_empty(mud);
+        let mut clean = Person::new(Location::ZERO, 0.);
+        let mut muddy = Person::new(Location::ZERO, 0.);
+        muddy.wear(20., [4., -10., 0.], [6., 2., 6.]);
+        assert!((muddy.mass() - (clean.mass() + 20.)).abs() < 1e-9);
+        assert!(muddy.inertia()[0] > clean.inertia()[0] + 5.);
+        for _ in 0..30 {
+            world_clean.step_with(1. / 60., Location::ZERO, |g, o, dt| clean.meet(g, o, dt));
+            world_muddy.step_with(1. / 60., Location::ZERO, |g, o, dt| muddy.meet(g, o, dt));
+        }
+        assert!(
+            muddy.soles()[0].sunk > clean.soles()[0].sunk,
+            "mud-laden person should sink deeper: clean={}, muddy={}",
+            clean.soles()[0].sunk,
+            muddy.soles()[0].sunk
+        );
+        assert!(
+            muddy.tip[0].abs() > clean.tip[0].abs() + 0.02,
+            "asymmetric coat should shift balance tip: clean={:?}, muddy={:?}",
+            clean.tip,
+            muddy.tip
+        );
+    }
 }

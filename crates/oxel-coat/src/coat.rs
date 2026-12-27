@@ -203,6 +203,45 @@ impl Load {
             *a += b;
         }
     }
+    /// Add another load in the same axes.
+    pub fn add(&mut self, other: &Self) {
+        self.plus(other);
+    }
+    /// Express this load in a parent frame where its origin lies at `at` and its axes are
+    /// turned by `turn`.
+    pub fn in_frame(&self, at: Vec3, turn: Quat) -> Self {
+        if self.kg <= 0. {
+            return Self::default();
+        }
+        let rh = rotate(turn, self.first);
+        let first = add(scale(at, self.kg), rh);
+        let [xx, yy, zz, xy, yz, zx] = self.second;
+        let s = [[xx, xy, zx], [xy, yy, yz], [zx, yz, zz]];
+        let cols = [
+            rotate(turn, [1., 0., 0.]),
+            rotate(turn, [0., 1., 0.]),
+            rotate(turn, [0., 0., 1.]),
+        ];
+        let mut out = [[0.; 3]; 3];
+        for i in 0..3 {
+            for j in 0..3 {
+                let mut rot = 0.;
+                for a in 0..3 {
+                    for b in 0..3 {
+                        rot += cols[a][i] * s[a][b] * cols[b][j];
+                    }
+                }
+                out[i][j] = rot + self.kg * at[i] * at[j] + at[i] * rh[j] + rh[i] * at[j];
+            }
+        }
+        Self {
+            kg: self.kg,
+            first,
+            second: [
+                out[0][0], out[1][1], out[2][2], out[0][1], out[1][2], out[2][0],
+            ],
+        }
+    }
     /// Moments of inertia about the three axes, kg m².
     pub fn inertia(&self) -> Vec3 {
         let [x, y, z, ..] = self.second;

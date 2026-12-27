@@ -136,7 +136,13 @@ impl Vehicle {
         let ahead = dot(self.velocity, self.forward());
         let speed = ahead.max(0.);
         let bed = ground.sample(front.position[0], front.position[2]);
-        let [grip, _] = holds(&self.build.grips, self.tyre, &front.mount.tyre, &bed);
+        let [grip, _] = holds(
+            &self.build.grips,
+            self.tyre,
+            &front.mount.tyre,
+            &bed,
+            front.coverage,
+        );
         // They know what the ground holds and how tight they can turn.
         let tightest = (0.8 * steering.lock).tan() / base;
         // A wheel in the air holds nothing, so on rough ground they lean less.

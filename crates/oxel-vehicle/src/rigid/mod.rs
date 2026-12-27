@@ -165,6 +165,38 @@ pub struct PatchPlane {
     pub load: f64,
 }
 
+/// Extra mass sticking to a body or wheel, about its origin and in its own axes.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+pub struct CoatLoad {
+    pub kg: f64,
+    /// First moment in kg m, sum of `m r`.
+    pub first: Vec3,
+    /// Second moments in kg m², sums of `m (x², y², z², x y, y z, z x)`.
+    pub second: [f64; 6],
+}
+impl CoatLoad {
+    /// Mass centred at the origin, kg.
+    pub fn mass(kg: f64) -> Self {
+        Self {
+            kg,
+            ..Self::default()
+        }
+    }
+    /// Inertia tensor about the origin, kg m².
+    pub fn inertia(&self) -> [Vec3; 3] {
+        let [xx, yy, zz, xy, yz, zx] = self.second;
+        [
+            [yy + zz, -xy, -zx],
+            [-xy, zz + xx, -yz],
+            [-zx, -yz, xx + yy],
+        ]
+    }
+    /// Angular momentum `I ω` about the origin, kg m²/s.
+    pub fn moment(&self, w: Vec3) -> Vec3 {
+        self.inertia().map(|row| dot(row, w))
+    }
+}
+
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct Wheel {
     /// How it hangs on the body, as the build has it.
@@ -191,6 +223,7 @@ pub struct Wheel {
     pub slip: f64,
     pub patch_speed: PatchSpeed,
     pub coating_kg: f64,
+    pub coat: CoatLoad,
     pub cargo: Cargo,
     pub coverage: f64,
     pub material: u32,
@@ -233,6 +266,7 @@ impl Wheel {
             slip: 0.,
             patch_speed: PatchSpeed::default(),
             coating_kg: 0.,
+            coat: CoatLoad::default(),
             cargo: Cargo::default(),
             coverage: 0.,
             material: 0,
@@ -263,7 +297,13 @@ impl Wheel {
         self.mount.mass + self.coating_kg
     }
     pub fn inertia(&self) -> f64 {
-        self.mount.inertia + self.coating_kg * self.mount.tyre.radius.powi(2)
+        let spin_extra = self.coat.second[1] + self.coat.second[2];
+        let extra = if spin_extra > 0. {
+            spin_extra
+        } else {
+            self.coating_kg * self.mount.tyre.radius.powi(2)
+        };
+        self.mount.inertia + extra
     }
     /// Its middle from the reference of the body.
     pub fn local_position(&self) -> Vec3 {
@@ -294,6 +334,8 @@ pub struct Vehicle {
     pub moulds: Vec<Arc<Mould>>,
     /// Its wheels wear coats, see [`Self::wears`].
     pub coated: bool,
+    /// Mass, first moment and second moments sticking to the sprung body, in body axes.
+    pub body_coat: CoatLoad,
     pub chassis_grounded: bool,
     /// N that each point of the body bears along the normal, ahead and aside.
     pub leans: Vec<Vec3>,
@@ -342,6 +384,7 @@ impl Vehicle {
             treads: build.mounts.iter().map(|_| None).collect(),
             moulds: build.mounts.iter().map(|m| Mould::of(&m.tyre)).collect(),
             coated: false,
+            body_coat: CoatLoad::default(),
             chassis_grounded: false,
             leans: vec![[0.; 3]; build.body.points.len()],
             braking: 0.,
@@ -374,7 +417,8 @@ impl Vehicle {
                 // A tread of another size cannot hold what stuck to the old one.
                 if !self.moulds[i].fits(self.treads[i].as_deref()) {
                     self.treads[i] = None;
-                    (w.coating_kg, w.cargo, w.coverage) = (0., Cargo::default(), 0.);
+                    (w.coating_kg, w.coat, w.cargo, w.coverage) =
+                        (0., CoatLoad::default(), Cargo::default(), 0.);
                 }
             }
             w.mount = *mount;
@@ -502,13 +546,26 @@ impl Vehicle {
             .find(|&at| fits(at))
             .unwrap_or(here)
     }
-    /// Somebody else keeps what sticks to a wheel: so many kg, which fill this share of the
-    /// voids of its tread. From then on its own treads take nothing and give nothing.
-    /// Returns what this one held until now, if anything.
-    pub fn wears(&mut self, wheel: usize, kg: f64, full: f64) -> Option<Cargo> {
+    /// What sticks to the sprung body: mass, first moment and second moments in body axes.
+    pub fn body_wears(&mut self, coat: CoatLoad) {
+        self.body_coat = if coat.kg > 0. {
+            coat
+        } else {
+            CoatLoad::default()
+        };
+    }
+    /// Somebody else keeps what sticks to a wheel: its mass distribution in wheel axes,
+    /// and which share of the voids of its tread it fills. From then on its own treads
+    /// take nothing and give nothing. Returns what this one held until now, if anything.
+    pub fn wears(&mut self, wheel: usize, coat: CoatLoad, full: f64) -> Option<Cargo> {
         self.coated = true;
         let w = &mut self.wheels[wheel];
-        (w.coating_kg, w.coverage) = (kg, full.clamp(0., 1.));
+        w.coat = if coat.kg > 0. {
+            coat
+        } else {
+            CoatLoad::default()
+        };
+        (w.coating_kg, w.coverage) = (w.coat.kg, full.clamp(0., 1.));
         self.treads[wheel].take()?;
         let held = std::mem::take(&mut w.cargo);
         Some(Cargo {
@@ -528,11 +585,13 @@ impl Vehicle {
         v.tyre = self.tyre;
         v.treads = std::mem::take(&mut self.treads);
         v.coated = self.coated;
+        v.body_coat = self.body_coat;
         v.power = self.power.clone();
         v.power.stands();
         v.air = self.air;
         for (w, old) in v.wheels.iter_mut().zip(&self.wheels) {
             w.coating_kg = old.coating_kg;
+            w.coat = old.coat;
             w.cargo = old.cargo;
             w.coverage = old.coverage;
             w.spin = old.spin;

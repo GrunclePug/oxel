@@ -3,6 +3,7 @@
 use super::{
     Camera, Card, Craft, Engine, Eye, Helm, Shape, Shown,
     bumps::{Mover, Moves},
+    coats::Coated,
 };
 use egui::Key;
 use glam::{DQuat, DVec3};
@@ -223,6 +224,23 @@ impl Craft for Launch {
     }
     fn source<'a>(&'a self, _: &'a Domain) -> Option<crate::sound::Source<'a>> {
         Some(crate::sound::Source::Water(&self.with.boat))
+    }
+    fn wears(&mut self, _: &mut Domain, coats: &[Option<Arc<Coated>>]) {
+        let pose = self.with.boat.pose();
+        let hull_origin = pose.place(DVec3::ZERO);
+        let inv_turn = pose.turn.inverse();
+        let mut total = oxel_coat::Load::default();
+        for (part, coat) in look::parts(&pose).iter().zip(coats) {
+            let Some(coat) = coat else { continue };
+            let (load, _) = coat.weigh();
+            if load.kg <= 0. {
+                continue;
+            }
+            let at = inv_turn * DVec3::from(part.at.relative_to(hull_origin));
+            let turn = inv_turn * part.turn;
+            total.add(&load.in_frame(at.to_array(), turn.to_array()));
+        }
+        self.with.boat.wear(total.kg, total.first, total.second);
     }
     fn show(&self, _: &Domain) -> Shown {
         let (pose, g) = (self.with.boat.pose(), self.with.boat.gauges());

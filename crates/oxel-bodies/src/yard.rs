@@ -68,6 +68,8 @@ pub(crate) struct Entry {
     pub lain: bool,
     /// World time when this body went to sleep, so surface wetness dries while asleep.
     pub slept: Option<oxel_systems::Time>,
+    /// Extra coat mass, first moment and second moments in the solid's axes.
+    pub coat: (f64, Vec3, [f64; 6]),
 }
 impl Entry {
     pub fn new(solid: Solid) -> Self {
@@ -98,6 +100,7 @@ impl Entry {
             frail: None,
             lain: false,
             slept: None,
+            coat: (0., [0.; 3], [0.; 6]),
         }
     }
     /// How it stands in the ground, if it does.
@@ -561,6 +564,71 @@ impl Yard {
         }
         tie.ends.into_iter().for_each(|end| self.firm(end));
         true
+    }
+    /// Update mass, centre of mass and inertia for a coat on this body, in its solid's axes.
+    /// Returns updated `Pieces` and `Body` when the coat changed.
+    pub fn weigh(
+        &mut self,
+        slot: Slot,
+        kg: f64,
+        first: Vec3,
+        second: [f64; 6],
+    ) -> Option<(oxel_systems::pieces::Pieces, Body)> {
+        let (kg, first, second) = if kg > 0. {
+            (kg, first, second)
+        } else {
+            (0., [0.; 3], [0.; 6])
+        };
+        let entry = self.entries.get_mut(slot)?;
+        let delta_kg = (kg - entry.coat.0).abs();
+        let delta_first = norm(sub(first, entry.coat.1));
+        if delta_kg < 1e-6 && delta_first < 1e-6 {
+            return None;
+        }
+        let bare = entry.solid.bare_weight();
+        let combined = match crate::inertia::Weight::from_load(kg, first, second) {
+            Some(coat) => crate::inertia::Weight::sum(&[bare, coat]).engine(),
+            None => bare.engine(),
+        };
+        let new_com = combined.local_com.to_array();
+        let shift = sub(new_com, entry.com);
+        entry.coat = (kg, first, second);
+        entry.weight = combined;
+        entry.com = new_com;
+        entry.bases = seat::bases(&entry.solid, new_com);
+        let bubble_id = entry.bubble;
+        let handle = entry.handle;
+        let pieces = entry.solid.pieces_about(new_com);
+        let home = self
+            .bubbles
+            .get_mut(&bubble_id)
+            .expect("every body is in a bubble");
+        let wake = delta_kg > 1e-4 || norm(shift) > 1e-4;
+        let mut weight = combined;
+        weight.local_com = engine::Vector::ZERO;
+        let body = &mut home.world.bodies[handle];
+        if norm(shift) > 0. {
+            let turn = body.rotation().to_array();
+            let pos = add(body.translation().to_array(), rotate(turn, shift));
+            body.set_translation(engine::Vector::from_array(pos), wake);
+        }
+        body.set_additional_mass_properties(weight, wake);
+        let colliders: Vec<_> = body.colliders().to_vec();
+        let shift_v = engine::Vector::from_array(shift);
+        for c in colliders {
+            if let Some(col) = home.world.colliders.get_mut(c) {
+                let mut p = *col.position_wrt_parent().unwrap_or(&engine::Pose::IDENTITY);
+                p.translation -= shift_v;
+                col.set_position_wrt_parent(p);
+            }
+        }
+        home.world.bodies[handle].recompute_mass_properties_from_colliders(&home.world.colliders);
+        if wake {
+            home.world.wake_up(handle, true);
+        }
+        let entry = self.entries.get(slot).expect("just updated");
+        let shown = home.show(entry, 0.);
+        Some((pieces, shown))
     }
     /// Lead a body, or let it go.
     pub fn lead(&mut self, slot: Slot, twist: Option<Six>) -> bool {
